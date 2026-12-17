@@ -88,17 +88,8 @@ body,
   flex: 1 1 0;
   height: 100%;
   min-height: 0;
-  align-items: stretch !important;
   overflow: auto;
   font-family: 'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
-}
-
-.qs-cm-wrapper .cm-gutters {
-  min-height: 100% !important;
-}
-
-.qs-cm-wrapper .cm-gutters {
-  min-height: 100%;
 }
 
 /* Desktop Qt-style QuickEntryBar & StatusBar */
@@ -322,7 +313,65 @@ body,
   text-decoration: line-through;
 }
 
+.qs-vgrid-table--fixed {
+  table-layout: fixed;
+  min-width: 0;
+}
+
+.qs-vgrid-row-fixed {
+  height: 31px;
+}
+
+.qs-vgrid-td--editable {
+  position: relative;
+  height: 31px;
+  padding: 0 10px;
+  vertical-align: middle;
+  box-sizing: border-box;
+}
+
+.qs-vgrid-td--selected {
+  box-shadow: inset 0 0 0 1.5px var(--qs-accent);
+}
+
+.qs-vgrid-cell-display {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  height: 30px;
+  line-height: 30px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.qs-vgrid-inline-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0 9px;
+  border: none;
+  outline: none;
+  box-sizing: border-box;
+  background: var(--qs-ed-background);
+  color: var(--qs-ed-foreground);
+  font-size: 12.5px;
+  line-height: 30px;
+  box-shadow: inset 0 0 0 2px var(--qs-accent);
+  z-index: 2;
+}
+
 /* Tree node single-line Desktop alignment */
+.qs-nav-tree,
+.qs-nav-tree .ant-tree-treenode,
+.qs-nav-tree .ant-tree-node-content-wrapper {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 .qs-nav-tree .ant-tree-treenode {
   align-items: center;
   padding-bottom: 1px;
@@ -395,6 +444,16 @@ body,
   gap: 6px;
   width: 100%;
   min-width: 0;
+}
+
+.qs-nav-tree .ant-tree-drop-indicator {
+  background-color: var(--qs-accent) !important;
+  height: 2px !important;
+}
+
+.qs-nav-tree .ant-tree-treenode.drag-over > .ant-tree-node-content-wrapper {
+  background: var(--qs-accentSoft) !important;
+  box-shadow: inset 0 0 0 1px var(--qs-accentBorder);
 }
 
 /* Full-height flat AntD Tabs inside Workbench workspace & result pane */

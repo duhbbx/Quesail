@@ -21,11 +21,14 @@ func normalizeGrantScopeName(raw string) string {
 }
 
 func normalizeAccessMode(raw string) string {
-	m := strings.ToLower(strings.TrimSpace(raw))
-	if m == "write" {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "ddl":
+		return "ddl"
+	case "write":
 		return "write"
+	default:
+		return "read"
 	}
-	return "read"
 }
 
 // CreateUserAssetGrant inserts or updates a fine-grained (user, asset, database, schema) grant.

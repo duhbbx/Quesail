@@ -213,6 +213,9 @@ func (s *Server) handleWorkbenchLSP(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return
 		}
+		if lintDiags := s.sqllintDiagnostics(dCtx, sqlText, asset.EnvTier); len(lintDiags) > 0 {
+			res.Diagnostics = append(res.Diagnostics, lintDiags...)
+		}
 		if !res.MetadataFresh {
 			s.triggerAsyncMetadataWarm(p.User.ID, asset, targetDB, schema)
 		}

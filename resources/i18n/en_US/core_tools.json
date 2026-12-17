@@ -1333,6 +1333,7 @@
     "环境变量配置不能超过 128 项。": "Environment variable configuration cannot exceed 128 items.",
     "现有达梦任务的注释随原始作业配置保留。": "Comments on existing DM (Dameng) tasks are preserved with the original job configuration.",
     "生成 SQL 已停止": "SQL generation stopped",
+    "生成字段由数据库自动计算": "Generated column is automatically computed by the database",
     "生成建表 DDL 需要有效的表名与列定义。": "Generating table creation DDL requires a valid table name and column definitions.",
     "用户:%1": "User: %1",
     "用户和角色在实例级定义。账号名统一为小写。对象权限使用当前数据库。": "Users and roles are defined at the instance level. Account names are normalized to lowercase. Object privileges use the current database.",

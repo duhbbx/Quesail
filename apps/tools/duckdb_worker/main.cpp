@@ -235,7 +235,7 @@ int main(int argc, char *argv[]) {
             const auto params = req.value(QStringLiteral("params")).toArray();
             const int maxRows = qBound(1, req.value(QStringLiteral("maxRows")).toInt(1000), 100000);
             const int maxCell = qBound(1, req.value(QStringLiteral("maxCell")).toInt(65536), 1048576);
-            const qint64 maxBytes = qBound<qint64>(1024, qint64(req.value(QStringLiteral("maxBytes")).toDouble(16 * 1024 * 1024)), 20 * 1024 * 1024);
+            const qint64 maxBytes = qBound(qint64(1024), qint64(req.value(QStringLiteral("maxBytes")).toDouble(16 * 1024 * 1024)), qint64(20 * 1024 * 1024));
 
             Prepared prepared;
             if (duckdb_prepare(instance.conn, sql.constData(), &prepared.value) != DuckDBSuccess) {

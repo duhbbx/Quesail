@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Button, Dropdown, Space, Tabs } from 'antd';
+import { Button, Card, Dropdown, Space, Tabs, Tag, Typography } from 'antd';
 import type { MenuProps } from 'antd';
 import {
   AppstoreOutlined,
+  AuditOutlined,
   BookOutlined,
   BranchesOutlined,
   CloudServerOutlined,
@@ -16,11 +17,18 @@ import {
   ExperimentOutlined,
   FileSearchOutlined,
   FileTextOutlined,
+  FireOutlined,
+  HistoryOutlined,
+  KeyOutlined,
   LineChartOutlined,
   PlusOutlined,
   RadarChartOutlined,
   RobotOutlined,
+  RocketOutlined,
+  SafetyCertificateOutlined,
   SearchOutlined,
+  SendOutlined,
+  SettingOutlined,
   SwapOutlined,
   TableOutlined,
   ThunderboltOutlined,
@@ -29,9 +37,12 @@ import {
 } from '@ant-design/icons';
 import { api } from '../api/client';
 import { useApp } from '../contexts/AppContext';
-import type { AssetItem, CatalogNode, CatalogNodeKind, SymbolInfoResponse } from '../types/api';
+import type { AssetItem, BreakGlassSession, CatalogNode, CatalogNodeKind, SymbolInfoResponse } from '../types/api';
 import { resolvePreferredDatabase } from '../utils/assetScope';
-import { resolveEngineFamily } from '../utils/engineProfiles';
+import { resolveEngineFamily, resolveEngineProfile } from '../utils/engineProfiles';
+import { formatQualifiedSqlName } from '../utils/sqlIdentifiers';
+import { DbDriverIcon } from '../components/DbDriverIcon';
+import { EnvBadge } from '../components/EnvBadge';
 import { inferChangeTicketKind } from '../utils/ticketKinds';
 import { ProdWatermarkGuard } from '../components/ProdWatermarkGuard';
 import { SplitPane } from '../components/workbench/SplitPane';
@@ -52,6 +63,10 @@ import { RedisBrowserTabView } from '../components/workbench/RedisBrowserTabView
 import { InfraBrowserTabView } from '../components/workbench/InfraBrowserTabView';
 import { MigrationTabView } from '../components/workbench/MigrationTabView';
 import { DataTasksTabView } from '../components/workbench/DataTasksTabView';
+import { OnlineDdlTabView } from '../components/workbench/OnlineDdlTabView';
+import { BreakGlassModal } from '../components/workbench/BreakGlassModal';
+import { WireProxyConnectModal } from '../components/workbench/WireProxyConnectModal';
+import { realtimeEvents } from '../api/realtime';
 import { NoSqlMqBrowserTabView } from '../components/workbench/NoSqlMqBrowserTabView';
 import { MongoWorkbenchTabView } from '../components/workbench/MongoWorkbenchTabView';
 import { EsWorkbenchTabView } from '../components/workbench/EsWorkbenchTabView';
@@ -59,7 +74,7 @@ import { MqWorkbenchTabView } from '../components/workbench/MqWorkbenchTabView';
 import { ConfigWorkbenchTabView } from '../components/workbench/ConfigWorkbenchTabView';
 import { GraphWorkbenchTabView } from '../components/workbench/GraphWorkbenchTabView';
 import { TimeSeriesWorkbenchTabView } from '../components/workbench/TimeSeriesWorkbenchTabView';
-import { AiAssistantDrawer } from '../components/workbench/AiAssistantDrawer';
+import { AiAssistantDrawer, type AiPendingAction } from '../components/workbench/AiAssistantDrawer';
 import { SqlHistoryDrawer } from '../components/workbench/SqlHistoryDrawer';
 import { CommandPaletteModal } from '../components/workbench/CommandPaletteModal';
 import type { WorkspaceTab, WorkspaceTabKind } from '../components/workbench/workbenchTypes';
@@ -81,7 +96,8 @@ export type WorkbenchToolId =
   | 'mq_workbench'
   | 'config_workbench'
   | 'graph_workbench'
-  | 'timeseries_workbench';
+  | 'timeseries_workbench'
+  | 'online_ddl';
 
 const DRAFT_STORAGE_KEY = 'quesail_workbench_tabs_v1';
 const META_CACHE_STORAGE_KEY = 'quesail_meta_cache_v1';
@@ -156,28 +172,25 @@ function loadInitialTabs(defaultAssetId: string): WorkspaceTab[] {
     if (raw) {
       const parsed = JSON.parse(raw) as Array<Partial<WorkspaceTab>>;
       if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed.map((item, idx) => ({
-          key: item.key || `tab-${idx + 1}`,
-          kind: 'query',
-          title: item.title || `查询 ${idx + 1}`,
-          assetId: item.assetId || defaultAssetId,
-          database: item.database,
-          sql: typeof item.sql === 'string' ? item.sql : DEFAULT_SQL
-        }));
+        const filtered = parsed.filter(
+          (item) => !(item.key === 'tab-1' && item.sql === DEFAULT_SQL)
+        );
+        if (filtered.length > 0) {
+          return filtered.map((item, idx) => ({
+            key: item.key || `tab-${idx + 1}`,
+            kind: 'query',
+            title: item.title || `查询 ${idx + 1}`,
+            assetId: item.assetId || defaultAssetId,
+            database: item.database,
+            sql: typeof item.sql === 'string' ? item.sql : ''
+          }));
+        }
       }
     }
   } catch {
     // ignore corrupt drafts
   }
-  return [
-    {
-      key: 'tab-1',
-      kind: 'query',
-      title: '查询 1',
-      assetId: defaultAssetId,
-      sql: DEFAULT_SQL
-    }
-  ];
+  return [];
 }
 
 function tabIcon(kind: WorkspaceTabKind): React.ReactNode {
@@ -226,6 +239,8 @@ function tabIcon(kind: WorkspaceTabKind): React.ReactNode {
       return <DeploymentUnitOutlined />;
     case 'timeseries_workbench':
       return <LineChartOutlined />;
+    case 'online_ddl':
+      return <RocketOutlined />;
     default:
       return <CodeOutlined />;
   }
@@ -234,7 +249,19 @@ function tabIcon(kind: WorkspaceTabKind): React.ReactNode {
 export const WorkbenchPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { assets, projects, activeAssetId, setActiveAssetId, openTicketModal } = useApp();
+  const {
+    assets,
+    projects,
+    activeAssetId,
+    setActiveAssetId,
+    openTicketModal,
+    themeSpec,
+    user,
+    pendingApprovalCount,
+    setAccessRequestModalOpen,
+    canAccessMenu,
+    canAccessAdmin
+  } = useApp();
 
   const dbAssets = useMemo(() => assets.filter((a) => a.assetKind === 'database'), [assets]);
   const sshAssets = useMemo(() => assets.filter((a) => a.assetKind === 'ssh'), [assets]);
@@ -244,6 +271,7 @@ export const WorkbenchPage: React.FC = () => {
   );
 
   const [selectedDb, setSelectedDb] = useState<string | undefined>(selectedAsset?.dbName);
+  const [selectedSchema, setSelectedSchema] = useState<string | undefined>(undefined);
   const initialMetaRef = useRef<{ schemas: ScopedSchemaMap; status: ScopedMetaStatus } | null>(null);
   if (!initialMetaRef.current) {
     initialMetaRef.current = loadStoredMetaCache();
@@ -254,11 +282,80 @@ export const WorkbenchPage: React.FC = () => {
   const [catalogObjects, setCatalogObjects] = useState<CatalogNode[]>([]);
 
   const [tabs, setTabs] = useState<WorkspaceTab[]>(() => loadInitialTabs(selectedAsset?.id || ''));
-  const [activeTabKey, setActiveTabKey] = useState<string>(() => tabs[0]?.key || 'tab-1');
+  const [activeTabKey, setActiveTabKey] = useState<string>(() => tabs[0]?.key || '');
 
   const [historyOpen, setHistoryOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [breakGlassOpen, setBreakGlassOpen] = useState(false);
+  const [wireProxyOpen, setWireProxyOpen] = useState(false);
+  const [activeBreakGlass, setActiveBreakGlass] = useState<BreakGlassSession[]>([]);
+  const [bgMfaRequired, setBgMfaRequired] = useState(false);
+  const [bgNowMs, setBgNowMs] = useState(() => Date.now());
   const [aiOpen, setAiOpen] = useState(false);
+  const [aiPendingAction, setAiPendingAction] = useState<AiPendingAction | null>(null);
+
+  const loadBreakGlassState = useCallback(async () => {
+    try {
+      const res = await api.getMyActiveBreakGlass();
+      setActiveBreakGlass(res.sessions || []);
+      setBgMfaRequired(Boolean(res.mfaRequired));
+    } catch {
+      // ignore initial auth transition
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadBreakGlassState();
+    const unsubBG = realtimeEvents.on('break_glass.updated', () => {
+      void loadBreakGlassState();
+    });
+    return () => {
+      unsubBG();
+    };
+  }, [loadBreakGlassState]);
+
+  useEffect(() => {
+    if (activeBreakGlass.length === 0) return;
+    setBgNowMs(Date.now());
+    const timer = window.setInterval(() => setBgNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [activeBreakGlass.length]);
+  const [aiWidth, setAiWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('quesail_wb_ai_width_v1') || '400');
+      if (Number.isFinite(saved) && saved >= 320 && saved <= 680) {
+        return saved;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 400;
+  });
+  const [resizingAi, setResizingAi] = useState(false);
+
+  useEffect(() => {
+    if (!resizingAi) return;
+    const handleMove = (ev: MouseEvent) => {
+      const clamped = Math.min(680, Math.max(320, window.innerWidth - ev.clientX));
+      setAiWidth(clamped);
+      try {
+        localStorage.setItem('quesail_wb_ai_width_v1', String(Math.round(clamped)));
+      } catch {
+        // ignore storage errors
+      }
+    };
+    const handleUp = () => setResizingAi(false);
+    window.addEventListener('mousemove', handleMove);
+    window.addEventListener('mouseup', handleUp);
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+    return () => {
+      window.removeEventListener('mousemove', handleMove);
+      window.removeEventListener('mouseup', handleUp);
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
+    };
+  }, [resizingAi]);
 
   const activeTab = useMemo(
     () => tabs.find((x) => x.key === activeTabKey) || tabs[0],
@@ -348,16 +445,16 @@ export const WorkbenchPage: React.FC = () => {
     []
   );
 
-  // Sync default database & auto-warm metadata when active asset changes
+  // Sync default database & auto-warm metadata only when an active tab targets selectedAsset
   useEffect(() => {
     if (selectedAsset) {
       const preferredDb = resolvePreferredDatabase(selectedAsset);
       setSelectedDb(preferredDb);
-      if (isSqlMetadataAsset(selectedAsset)) {
-        void warmScopeMetadata(selectedAsset.id, preferredDb, false);
+      if (activeTab && activeTab.assetId === selectedAsset.id && isSqlMetadataAsset(selectedAsset)) {
+        void warmScopeMetadata(selectedAsset.id, activeTab.database || preferredDb, false);
       }
     }
-  }, [selectedAsset, warmScopeMetadata]);
+  }, [activeTab, selectedAsset, warmScopeMetadata]);
 
   // Persist query tab drafts cleanly
   useEffect(() => {
@@ -366,6 +463,8 @@ export const WorkbenchPage: React.FC = () => {
       .map(({ key, title, assetId, database, sql }) => ({ key, title, assetId, database, sql }));
     if (queryDrafts.length > 0) {
       localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(queryDrafts));
+    } else {
+      localStorage.removeItem(DRAFT_STORAGE_KEY);
     }
   }, [tabs]);
 
@@ -389,6 +488,15 @@ export const WorkbenchPage: React.FC = () => {
           tb.key === nextTab.key
             ? {
                 ...tb,
+                ...(nextTab.kind === 'data_generator' || nextTab.kind === 'online_ddl'
+                  ? {
+                      assetId: nextTab.assetId,
+                      database: nextTab.database,
+                      schema: nextTab.schema,
+                      table: nextTab.table,
+                      ...(nextTab.sql !== undefined ? { sql: nextTab.sql } : {})
+                    }
+                  : {}),
                 ...(nextTab.initialWhereClause !== undefined ? { initialWhereClause: nextTab.initialWhereClause } : {}),
                 ...(nextTab.database !== undefined ? { database: nextTab.database } : {}),
                 ...(nextTab.collection !== undefined ? { collection: nextTab.collection } : {}),
@@ -749,7 +857,13 @@ export const WorkbenchPage: React.FC = () => {
   );
 
   const handleNewQuery = useCallback(
-    (initialSql?: string, title?: string, targetAssetId?: string, targetDatabase?: string) => {
+    (
+      initialSql?: string,
+      title?: string,
+      targetAssetId?: string,
+      targetDatabase?: string,
+      targetSchema?: string
+    ) => {
       let resolvedAsset =
         (targetAssetId ? assets.find((a) => a.id === targetAssetId) : null) || selectedAsset;
       if (initialSql === undefined && !targetAssetId && resolvedAsset) {
@@ -784,13 +898,16 @@ export const WorkbenchPage: React.FC = () => {
               resolvedAsset,
               resolvedAsset?.id === selectedAsset?.id ? selectedDb : undefined
             ),
+          schema:
+            targetSchema ||
+            (resolvedAsset?.id === selectedAsset?.id ? selectedSchema : undefined),
           sql: initialSql ?? '-- Quesail Web SQL 查询工作台\nSELECT 1;\n\n'
         };
         return [...prev, newTab];
       });
       setActiveTabKey(nextKey);
     },
-    [assets, dbAssets, selectedAsset, selectedDb, handleOpenEngineWorkbench]
+    [assets, dbAssets, selectedAsset, selectedDb, selectedSchema, handleOpenEngineWorkbench]
   );
 
   const handleOpenTool = useCallback(
@@ -853,7 +970,8 @@ export const WorkbenchPage: React.FC = () => {
         data_compare: { key: 'tool:data_compare', title: '数据对比' },
         object_search: { key: 'tool:object_search', title: '对象搜索' },
         migration: { key: 'tool:migration', title: '跨库迁移' },
-        data_tasks: { key: 'tool:data_tasks', title: '数据任务与血缘' }
+        data_tasks: { key: 'tool:data_tasks', title: '数据任务与血缘' },
+        online_ddl: { key: 'tool:online_ddl', title: '无锁 DDL 变更' }
       };
       openOrFocusTab({
         key: meta[tool].key,
@@ -888,7 +1006,7 @@ export const WorkbenchPage: React.FC = () => {
       setPaletteOpen(true);
     };
     const onOpenAiEvent = () => {
-      setAiOpen(true);
+      setAiOpen((v) => !v);
     };
     const onOpenSshOpsEvent = (ev: Event) => {
       const customEv = ev as CustomEvent<{ assetId?: string } | undefined>;
@@ -925,6 +1043,7 @@ export const WorkbenchPage: React.FC = () => {
       openSshOps?: boolean;
       sshAssetId?: string;
       openTool?: WorkbenchToolId;
+      openOnlineDdl?: { assetId: string; ticketId: string; sql: string };
     } | null;
     if (state?.newQuery) {
       handleNewQuery();
@@ -941,8 +1060,19 @@ export const WorkbenchPage: React.FC = () => {
     } else if (state?.openTool) {
       handleOpenTool(state.openTool);
       navigate('.', { replace: true, state: null });
+    } else if (state?.openOnlineDdl) {
+      setActiveAssetId(state.openOnlineDdl.assetId);
+      openOrFocusTab({
+        key: 'tool:online_ddl',
+        kind: 'online_ddl',
+        title: '无锁 DDL 变更',
+        assetId: state.openOnlineDdl.assetId,
+        ticketId: state.openOnlineDdl.ticketId,
+        sql: state.openOnlineDdl.sql
+      });
+      navigate('.', { replace: true, state: null });
     }
-  }, [location.state, handleNewQuery, handleOpenSshOps, handleOpenTool, navigate]);
+  }, [location.state, handleNewQuery, handleOpenSshOps, handleOpenTool, openOrFocusTab, setActiveAssetId, navigate]);
 
   const treeActions = useMemo<CatalogTreeActions>(
     () => ({
@@ -1015,12 +1145,13 @@ export const WorkbenchPage: React.FC = () => {
           objects
         });
       },
-      onNewQuery: (sql, title, assetId, database) => handleNewQuery(sql, title, assetId, database),
+      onNewQuery: (sql, title, assetId, database, schema) =>
+        handleNewQuery(sql, title, assetId, database, schema),
       onGenerateSelect: (node, assetOverride) => {
         const targetAsset = assetOverride || selectedAsset;
         const isMongo =
           node.kind === 'mongoCollection' || (targetAsset?.driverKey || '').toLowerCase().includes('mongo');
-        const fullName = node.schema ? `${node.schema}.${node.table || node.name}` : node.table || node.name;
+        const fullName = formatQualifiedSqlName([node.schema, node.table || node.name], targetAsset?.driverKey);
         const stmt = isMongo
           ? JSON.stringify({ find: node.table || node.name, limit: 100 }, null, 2)
           : `SELECT *\nFROM ${fullName}\nLIMIT 100;`;
@@ -1033,6 +1164,7 @@ export const WorkbenchPage: React.FC = () => {
                     ...tb,
                     assetId: assetOverride?.id || tb.assetId,
                     database: targetDb || tb.database,
+                    schema: node.schema || tb.schema,
                     sql: tb.sql?.trim() ? `${tb.sql.trimEnd()}\n\n${stmt}` : stmt
                   }
                 : tb
@@ -1044,7 +1176,8 @@ export const WorkbenchPage: React.FC = () => {
             stmt,
             isMongo ? `FIND ${node.name}` : `SELECT ${node.name}`,
             assetOverride?.id,
-            targetDb
+            targetDb,
+            node.schema
           );
         }
       },
@@ -1057,6 +1190,60 @@ export const WorkbenchPage: React.FC = () => {
           schema,
           kind: inferChangeTicketKind(sql, targetAsset?.driverKey),
           title
+        });
+      },
+      onOpenCreateTable: (tblAsset: AssetItem, database?: string, schema?: string) => {
+        setActiveAssetId(tblAsset.id);
+        openOrFocusTab({
+          key: `create-table:${tblAsset.id}:${database || ''}:${schema || 'public'}:${Date.now()}`,
+          kind: 'table_design',
+          mode: 'create',
+          title: `新建表 (${schema || 'public'})`,
+          assetId: tblAsset.id,
+          database: database || tblAsset.dbName,
+          schema: schema || 'public',
+          table: 'new_table'
+        });
+      },
+      onOpenDataGenerator: (genAsset: AssetItem, database?: string, schema?: string, table?: string) => {
+        setActiveAssetId(genAsset.id);
+        openOrFocusTab({
+          key: 'tool:data_generator',
+          kind: 'data_generator',
+          title: '数据生成',
+          assetId: genAsset.id,
+          database: database || genAsset.dbName,
+          schema,
+          table
+        });
+      },
+      onOpenOnlineDdl: (
+        ddlAsset: AssetItem,
+        database?: string,
+        schema?: string,
+        table?: string,
+        initialSql?: string
+      ) => {
+        setActiveAssetId(ddlAsset.id);
+        openOrFocusTab({
+          key: 'tool:online_ddl',
+          kind: 'online_ddl',
+          title: '无锁 DDL 变更',
+          assetId: ddlAsset.id,
+          database: database || ddlAsset.dbName,
+          schema,
+          table,
+          sql: initialSql
+        });
+      },
+      onOpenErDiagram: (erAsset: AssetItem, database?: string) => {
+        setActiveAssetId(erAsset.id);
+        openOrFocusTab({
+          key: `tool:er_diagram:${erAsset.id}`,
+          kind: 'er_diagram',
+          title: `${erAsset.assetName} ER 模型`,
+          assetId: erAsset.id,
+          database: database || erAsset.dbName
         });
       },
       onOpenSshOps: (sshAsset: AssetItem) => {
@@ -1197,121 +1384,438 @@ export const WorkbenchPage: React.FC = () => {
               assets={assets}
               projects={projects}
               selectedAsset={assets.find((a) => a.id === activeAssetId) || selectedAsset}
-              onSelectAsset={(id) => setActiveAssetId(id)}
+              onSelectAsset={(id) => {
+                if (id !== activeAssetId) setSelectedSchema(undefined);
+                setActiveAssetId(id);
+              }}
               selectedDb={selectedDb}
-              onSelectDb={setSelectedDb}
+              onSelectDb={(db) => {
+                if (db !== selectedDb) setSelectedSchema(undefined);
+                setSelectedDb(db);
+              }}
+              selectedSchema={selectedSchema}
+              onSelectSchema={setSelectedSchema}
               actions={treeActions}
               onSchemaMapChange={handleCatalogSchemaChange}
               onCatalogObjectsChange={setCatalogObjects}
             />
           }
           second={
-            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0, height: '100%' }}>
-              <Tabs
-                className="qs-workbench-tabs"
-                type="editable-card"
-                size="small"
-                activeKey={activeTab?.key}
-                onChange={setActiveTabKey}
-                tabBarExtraContent={{
-                  right: (
-                    <Space size={4} style={{ paddingRight: 6 }}>
-                      <Button
+            <div style={{ flex: 1, display: 'flex', minWidth: 0, minHeight: 0, height: '100%' }}>
+              <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0, height: '100%' }}>
+              {tabs.length === 0 ? (
+                <div
+                  style={{
+                    flex: 1,
+                    overflow: 'auto',
+                    background: themeSpec.colors.bgCanvas,
+                    padding: '32px 28px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center'
+                  }}
+                >
+                  <div style={{ width: '100%', maxWidth: 920, display: 'flex', flexDirection: 'column', gap: 20 }}>
+                    <div>
+                      <Typography.Title level={4} style={{ margin: 0, color: themeSpec.colors.textPrimary }}>
+                        欢迎使用 Quesail 工作台{user?.displayName || user?.username ? `，${user.displayName || user.username}` : ''}
+                      </Typography.Title>
+                      <Typography.Text style={{ color: themeSpec.colors.textSecondary, fontSize: 13 }}>
+                        双击左侧连接或数据库对象快速打开，或直接从下方快捷入口开始操作；所有打开的标签页均支持自由关闭。
+                      </Typography.Text>
+                    </div>
+
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fill, minmax(215px, 1fr))',
+                        gap: 12
+                      }}
+                    >
+                      <Card
                         size="small"
-                        type={aiOpen ? 'primary' : 'text'}
-                        icon={<RobotOutlined />}
-                        onClick={() => setAiOpen((v) => !v)}
-                      >
-                        AI 助手
-                      </Button>
-                      <Dropdown
-                        trigger={['click']}
-                        menu={{
-                          items: [
-                            {
-                              key: 'query_library',
-                              icon: <BookOutlined />,
-                              label: '查询库',
-                              onClick: () => handleOpenTool('query_library')
-                            },
-                            {
-                              key: 'object_search',
-                              icon: <SearchOutlined />,
-                              label: '全局对象搜索',
-                              onClick: () => handleOpenTool('object_search')
-                            },
-                            {
-                              key: 'er_diagram',
-                              icon: <DeploymentUnitOutlined />,
-                              label: 'ER 模型图',
-                              onClick: () => handleOpenTool('er_diagram')
-                            },
-                            {
-                              key: 'schema_compare',
-                              icon: <DiffOutlined />,
-                              label: '结构对比与同步',
-                              onClick: () => handleOpenTool('schema_compare')
-                            },
-                            {
-                              key: 'data_compare',
-                              icon: <SwapOutlined />,
-                              label: '数据对比与同步',
-                              onClick: () => handleOpenTool('data_compare')
-                            },
-                            {
-                              key: 'migration',
-                              icon: <CloudSyncOutlined />,
-                              label: '跨库迁移 (SSE)',
-                              onClick: () => handleOpenTool('migration')
-                            },
-                            {
-                              key: 'data_tasks',
-                              icon: <BranchesOutlined />,
-                              label: '数据任务与血缘',
-                              onClick: () => handleOpenTool('data_tasks')
-                            },
-                            {
-                              key: 'data_generator',
-                              icon: <ExperimentOutlined />,
-                              label: '数据生成器',
-                              onClick: () => handleOpenTool('data_generator')
-                            },
-                            { type: 'divider' },
-                            {
-                              key: 'ssh_ops',
-                              icon: <CloudServerOutlined />,
-                              label: 'SSH 运维终端',
-                              onClick: () => handleOpenSshOps()
-                            },
-                            {
-                              key: 'palette',
-                              icon: <SearchOutlined />,
-                              label: '命令面板 (⌘K)',
-                              onClick: () => setPaletteOpen(true)
-                            }
-                          ] as MenuProps['items']
+                        hoverable
+                        style={{
+                          background: themeSpec.colors.bgSurface,
+                          borderColor: themeSpec.colors.border
+                        }}
+                        onClick={() => {
+                          if (!selectedAsset) {
+                            setAccessRequestModalOpen(true);
+                            return;
+                          }
+                          const fam = resolveEngineFamily(selectedAsset.driverKey, selectedAsset.assetKind);
+                          if (fam === 'sql') {
+                            handleNewQuery();
+                          } else {
+                            handleOpenEngineWorkbench(selectedAsset);
+                          }
                         }}
                       >
-                        <Button size="small" type="text" icon={<AppstoreOutlined />}>
-                          工作台工具
-                        </Button>
-                      </Dropdown>
+                        <Space direction="vertical" size={4}>
+                          <Space size={8}>
+                            <CodeOutlined style={{ fontSize: 16, color: themeSpec.colors.accentText }} />
+                            <Typography.Text strong>
+                              {selectedAsset && resolveEngineFamily(selectedAsset.driverKey, selectedAsset.assetKind) !== 'sql'
+                                ? `打开${resolveEngineProfile(selectedAsset).displayGroup}工作台`
+                                : '新建 SQL 查询'}
+                            </Typography.Text>
+                          </Space>
+                          <Typography.Text style={{ fontSize: 12, color: themeSpec.colors.textSecondary }}>
+                            {selectedAsset
+                              ? `基于 ${selectedAsset.assetName} 打开工作台`
+                              : '当前暂无可用数据源，点击先申请访问权限'}
+                          </Typography.Text>
+                        </Space>
+                      </Card>
+
+                      <Card
+                        size="small"
+                        hoverable
+                        style={{
+                          background: themeSpec.colors.bgSurface,
+                          borderColor: themeSpec.colors.border
+                        }}
+                        onClick={() => setAccessRequestModalOpen(true)}
+                      >
+                        <Space direction="vertical" size={4}>
+                          <Space size={8}>
+                            <SafetyCertificateOutlined style={{ fontSize: 16, color: themeSpec.colors.accentText }} />
+                            <Typography.Text strong>申请库 / Schema 权限</Typography.Text>
+                          </Space>
+                          <Typography.Text style={{ fontSize: 12, color: themeSpec.colors.textSecondary }}>
+                            用文字说明需要的数据库与读写需求，提交管理员审批分配
+                          </Typography.Text>
+                        </Space>
+                      </Card>
+
+                      <Card
+                        size="small"
+                        hoverable
+                        style={{
+                          background: themeSpec.colors.bgSurface,
+                          borderColor: themeSpec.colors.border
+                        }}
+                        onClick={() => {
+                          if (dbAssets.length > 0) {
+                            openTicketModal({
+                              assetId: selectedAsset?.id,
+                              database: selectedDb || selectedAsset?.dbName
+                            });
+                          } else {
+                            navigate('/tickets');
+                          }
+                        }}
+                      >
+                        <Space direction="vertical" size={4}>
+                          <Space size={8}>
+                            <SendOutlined style={{ fontSize: 16, color: themeSpec.colors.accentText }} />
+                            <Typography.Text strong>提交变更工单</Typography.Text>
+                          </Space>
+                          <Typography.Text style={{ fontSize: 12, color: themeSpec.colors.textSecondary }}>
+                            发起 DDL 结构变更、数据变更或合规导出审批工单
+                          </Typography.Text>
+                        </Space>
+                      </Card>
+
+                      <Card
+                        size="small"
+                        hoverable
+                        style={{
+                          background: themeSpec.colors.bgSurface,
+                          borderColor: themeSpec.colors.border
+                        }}
+                        onClick={() => navigate('/tickets')}
+                      >
+                        <Space direction="vertical" size={4}>
+                          <Space size={8}>
+                            <AuditOutlined style={{ fontSize: 16, color: themeSpec.colors.accentText }} />
+                            <Typography.Text strong>工单审批中心</Typography.Text>
+                            {pendingApprovalCount > 0 && (
+                              <Tag color="red" style={{ margin: 0 }}>
+                                {pendingApprovalCount} 待办
+                              </Tag>
+                            )}
+                          </Space>
+                          <Typography.Text style={{ fontSize: 12, color: themeSpec.colors.textSecondary }}>
+                            查看我发起的工单、审批流进度与历史执行结果
+                          </Typography.Text>
+                        </Space>
+                      </Card>
+
+                      {(canAccessMenu('ssh') || sshAssets.length > 0) && (
+                        <Card
+                          size="small"
+                          hoverable
+                          style={{
+                            background: themeSpec.colors.bgSurface,
+                            borderColor: themeSpec.colors.border
+                          }}
+                          onClick={() => handleOpenSshOps()}
+                        >
+                          <Space direction="vertical" size={4}>
+                            <Space size={8}>
+                              <CloudServerOutlined style={{ fontSize: 16, color: themeSpec.colors.accentText }} />
+                              <Typography.Text strong>SSH 运维终端</Typography.Text>
+                            </Space>
+                            <Typography.Text style={{ fontSize: 12, color: themeSpec.colors.textSecondary }}>
+                              在工作台标签页打开安全审计 SSH 终端会话
+                            </Typography.Text>
+                          </Space>
+                        </Card>
+                      )}
+
+                      {canAccessMenu('diagnostics') && (
+                        <Card
+                          size="small"
+                          hoverable
+                          style={{
+                            background: themeSpec.colors.bgSurface,
+                            borderColor: themeSpec.colors.border
+                          }}
+                          onClick={() => navigate('/diagnostics')}
+                        >
+                          <Space direction="vertical" size={4}>
+                            <Space size={8}>
+                              <RadarChartOutlined style={{ fontSize: 16, color: themeSpec.colors.accentText }} />
+                              <Typography.Text strong>巡检与慢 SQL 诊断</Typography.Text>
+                            </Space>
+                            <Typography.Text style={{ fontSize: 12, color: themeSpec.colors.textSecondary }}>
+                              查看实例健康评分、慢 SQL 索引建议与实时会话锁阻塞
+                            </Typography.Text>
+                          </Space>
+                        </Card>
+                      )}
+
+                      {canAccessAdmin && (
+                        <Card
+                          size="small"
+                          hoverable
+                          style={{
+                            background: themeSpec.colors.bgSurface,
+                            borderColor: themeSpec.colors.border
+                          }}
+                          onClick={() => navigate('/admin')}
+                        >
+                          <Space direction="vertical" size={4}>
+                            <Space size={8}>
+                              <SettingOutlined style={{ fontSize: 16, color: themeSpec.colors.accentText }} />
+                              <Typography.Text strong>系统后台管理</Typography.Text>
+                            </Space>
+                            <Typography.Text style={{ fontSize: 12, color: themeSpec.colors.textSecondary }}>
+                              配置数据源、用户授权、审批流模板与环境安全策略
+                            </Typography.Text>
+                          </Space>
+                        </Card>
+                      )}
+                    </div>
+
+                    {dbAssets.length > 0 && (
+                      <Card
+                        size="small"
+                        title="快速进入已授权数据源"
+                        style={{
+                          background: themeSpec.colors.bgSurface,
+                          borderColor: themeSpec.colors.border
+                        }}
+                      >
+                        <Space size={[8, 8]} wrap>
+                          {dbAssets.slice(0, 8).map((a) => (
+                            <Button
+                              key={a.id}
+                              size="small"
+                              onClick={() => {
+                                setActiveAssetId(a.id);
+                                const fam = resolveEngineFamily(a.driverKey, a.assetKind);
+                                const dbName = resolvePreferredDatabase(a);
+                                if (fam === 'sql') {
+                                  handleNewQuery(undefined, undefined, a.id, dbName);
+                                } else {
+                                  handleOpenEngineWorkbench(a, dbName);
+                                }
+                              }}
+                            >
+                              <Space size={6}>
+                                <DbDriverIcon driverKey={a.driverKey} assetKind={a.assetKind} size={14} />
+                                <EnvBadge env={a.envTier} />
+                                <span>{a.assetName}</span>
+                              </Space>
+                            </Button>
+                          ))}
+                        </Space>
+                      </Card>
+                    )}
+
+                    <Space size={8} wrap>
+                      <Button icon={<BookOutlined />} onClick={() => handleOpenTool('query_library')}>
+                        查询库
+                      </Button>
+                      <Button icon={<SearchOutlined />} onClick={() => handleOpenTool('object_search')}>
+                        全局对象搜索
+                      </Button>
+                      <Button icon={<HistoryOutlined />} onClick={() => setHistoryOpen(true)}>
+                        SQL 执行历史
+                      </Button>
+                      <Button icon={<RocketOutlined />} onClick={() => handleOpenTool('online_ddl')}>
+                        无锁 DDL 变更
+                      </Button>
+                      <Button icon={<KeyOutlined />} onClick={() => setWireProxyOpen(true)}>
+                        零密码代理
+                      </Button>
+                      <Button danger icon={<FireOutlined />} onClick={() => setBreakGlassOpen(true)}>
+                        紧急通道
+                      </Button>
+                      <Button icon={<RobotOutlined />} onClick={() => setAiOpen(true)}>
+                        AI 助手
+                      </Button>
+                      <Button icon={<AppstoreOutlined />} onClick={() => setPaletteOpen(true)}>
+                        命令面板 (⌘K)
+                      </Button>
                     </Space>
-                  )
-                }}
-                onEdit={(targetKey, action) => {
-                  if (action === 'add') {
-                    handleNewQuery();
-                  } else if (action === 'remove' && tabs.length > 1) {
-                    const idx = tabs.findIndex((tb) => tb.key === targetKey);
-                    const next = tabs.filter((tb) => tb.key !== targetKey);
-                    setTabs(next);
-                    if (activeTabKey === targetKey) {
-                      const fallback = next[Math.max(0, idx - 1)] || next[0];
-                      if (fallback) setActiveTabKey(fallback.key);
+                  </div>
+                </div>
+              ) : (
+                <Tabs
+                  className="qs-workbench-tabs"
+                  type="editable-card"
+                  size="small"
+                  activeKey={activeTab?.key}
+                  onChange={setActiveTabKey}
+                  tabBarExtraContent={{
+                    right: (
+                      <Space size={4} style={{ paddingRight: 6 }}>
+                        {activeBreakGlass.length > 0 && (() => {
+                          const sess = activeBreakGlass[0];
+                          const remSec = Math.max(0, Math.floor((sess.expireMs - bgNowMs) / 1000));
+                          const mm = String(Math.floor(remSec / 60)).padStart(2, '0');
+                          const ss = String(remSec % 60).padStart(2, '0');
+                          return (
+                            <Tag
+                              color="red"
+                              style={{ margin: 0, cursor: 'pointer' }}
+                              onClick={async () => {
+                                await api.revokeBreakGlass(sess.id);
+                                await loadBreakGlassState();
+                              }}
+                            >
+                              {`紧急 ${sess.sessionNo} · ${mm}:${ss} (点击结束)`}
+                            </Tag>
+                          );
+                        })()}
+                        <Button
+                          size="small"
+                          type={aiOpen ? 'primary' : 'text'}
+                          icon={<RobotOutlined />}
+                          onClick={() => setAiOpen((v) => !v)}
+                        >
+                          AI 助手
+                        </Button>
+                        <Dropdown
+                          trigger={['click']}
+                          menu={{
+                            items: [
+                              {
+                                key: 'query_library',
+                                icon: <BookOutlined />,
+                                label: '查询库',
+                                onClick: () => handleOpenTool('query_library')
+                              },
+                              {
+                                key: 'object_search',
+                                icon: <SearchOutlined />,
+                                label: '全局对象搜索',
+                                onClick: () => handleOpenTool('object_search')
+                              },
+                              {
+                                key: 'er_diagram',
+                                icon: <DeploymentUnitOutlined />,
+                                label: 'ER 模型图',
+                                onClick: () => handleOpenTool('er_diagram')
+                              },
+                              {
+                                key: 'schema_compare',
+                                icon: <DiffOutlined />,
+                                label: '结构对比与同步',
+                                onClick: () => handleOpenTool('schema_compare')
+                              },
+                              {
+                                key: 'data_compare',
+                                icon: <SwapOutlined />,
+                                label: '数据对比与同步',
+                                onClick: () => handleOpenTool('data_compare')
+                              },
+                              {
+                                key: 'migration',
+                                icon: <CloudSyncOutlined />,
+                                label: '跨库迁移 (SSE)',
+                                onClick: () => handleOpenTool('migration')
+                              },
+                              {
+                                key: 'data_tasks',
+                                icon: <BranchesOutlined />,
+                                label: '数据任务与血缘',
+                                onClick: () => handleOpenTool('data_tasks')
+                              },
+                              {
+                                key: 'online_ddl',
+                                icon: <RocketOutlined />,
+                                label: '无锁 DDL 变更',
+                                onClick: () => handleOpenTool('online_ddl')
+                              },
+                              {
+                                key: 'wire_proxy',
+                                icon: <KeyOutlined />,
+                                label: '零密码代理凭据',
+                                onClick: () => setWireProxyOpen(true)
+                              },
+                              {
+                                key: 'break_glass',
+                                icon: <FireOutlined />,
+                                label: '紧急通道 (Break-Glass)',
+                                onClick: () => setBreakGlassOpen(true)
+                              },
+                              {
+                                key: 'data_generator',
+                                icon: <ExperimentOutlined />,
+                                label: '数据生成器',
+                                onClick: () => handleOpenTool('data_generator')
+                              },
+                              { type: 'divider' },
+                              {
+                                key: 'ssh_ops',
+                                icon: <CloudServerOutlined />,
+                                label: 'SSH 运维终端',
+                                onClick: () => handleOpenSshOps()
+                              },
+                              {
+                                key: 'palette',
+                                icon: <SearchOutlined />,
+                                label: '命令面板 (⌘K)',
+                                onClick: () => setPaletteOpen(true)
+                              }
+                            ] as MenuProps['items']
+                          }}
+                        >
+                          <Button size="small" type="text" icon={<AppstoreOutlined />}>
+                            工作台工具
+                          </Button>
+                        </Dropdown>
+                      </Space>
+                    )
+                  }}
+                  onEdit={(targetKey, action) => {
+                    if (action === 'add') {
+                      handleNewQuery();
+                    } else if (action === 'remove') {
+                      const idx = tabs.findIndex((tb) => tb.key === targetKey);
+                      const next = tabs.filter((tb) => tb.key !== targetKey);
+                      setTabs(next);
+                      if (activeTabKey === targetKey) {
+                        const fallback = next[Math.max(0, idx - 1)] || next[0];
+                        setActiveTabKey(fallback ? fallback.key : '');
+                      }
                     }
-                  }
-                }}
+                  }}
                 addIcon={<PlusOutlined />}
                 items={tabs.map((tb) => {
                   const tabAsset = dbAssets.find((a) => a.id === tb.assetId) || selectedAsset;
@@ -1340,7 +1844,7 @@ export const WorkbenchPage: React.FC = () => {
                           setTabs((prev) =>
                             prev.map((item) =>
                               item.key === tb.key
-                                ? { ...item, assetId: nextAssetId, database: nextDb }
+                                ? { ...item, assetId: nextAssetId, database: nextDb, schema: undefined }
                                 : item
                             )
                           );
@@ -1351,11 +1855,21 @@ export const WorkbenchPage: React.FC = () => {
                         onChangeDatabase={(nextDb) => {
                           setSelectedDb(nextDb);
                           setTabs((prev) =>
-                            prev.map((item) => (item.key === tb.key ? { ...item, database: nextDb } : item))
+                            prev.map((item) =>
+                              item.key === tb.key ? { ...item, database: nextDb, schema: undefined } : item
+                            )
                           );
                           if (tabAsset) {
                             void warmScopeMetadata(tabAsset.id, nextDb, false);
                           }
+                        }}
+                        onChangeSchema={(nextSchema) => {
+                          if (tabAsset?.id === selectedAsset?.id) {
+                            setSelectedSchema(nextSchema || undefined);
+                          }
+                          setTabs((prev) =>
+                            prev.map((item) => (item.key === tb.key ? { ...item, schema: nextSchema } : item))
+                          );
                         }}
                         schemaCompletionMap={schemaMapByScope[tabScopeKey] ?? EMPTY_SCHEMA_MAP}
                         metadataStatus={metadataStatusByScope[tabScopeKey]}
@@ -1363,12 +1877,23 @@ export const WorkbenchPage: React.FC = () => {
                           tabAsset ? warmScopeMetadata(tabAsset.id, tabDb, Boolean(force)) : undefined
                         }
                         onOpenHistory={() => setHistoryOpen(true)}
-                        onOpenInNewTab={(sqlText, title) => handleNewQuery(sqlText, title, tabAsset?.id)}
+                        onOpenInNewTab={(sqlText, title) =>
+                          handleNewQuery(sqlText, title, tabAsset?.id, tabDb, tb.schema)
+                        }
                         onGotoSymbol={(info) => handleGotoSymbol(info, tabAsset, tabDb)}
                         onOpenDataTasks={() => handleOpenTool('data_tasks')}
                         onOpenDedicatedWorkbench={(targetAsset, targetDb) =>
                           handleOpenEngineWorkbench(targetAsset, targetDb)
                         }
+                        onAskAiFix={(errorText, sqlText) => {
+                          setAiOpen(true);
+                          setAiPendingAction({
+                            id: Date.now(),
+                            mode: 'fix_error',
+                            errorText,
+                            sql: sqlText
+                          });
+                        }}
                       />
                     );
                   } else if (tb.kind === 'table_data') {
@@ -1402,6 +1927,7 @@ export const WorkbenchPage: React.FC = () => {
                         database={tabDb}
                         schema={tb.schema || 'public'}
                         table={tb.table || tb.title}
+                        mode={tb.mode || 'edit'}
                       />
                     );
                   } else if (tb.kind === 'object_source' && tb.node) {
@@ -1444,6 +1970,9 @@ export const WorkbenchPage: React.FC = () => {
                       <DataGeneratorTabView
                         asset={tabAsset}
                         dbAssets={dbAssets}
+                        initialDatabase={tb.database}
+                        initialSchema={tb.schema}
+                        initialTable={tb.table}
                         onOpenInQuery={(sqlText, title, assetId) => handleNewQuery(sqlText, title, assetId)}
                       />
                     );
@@ -1560,6 +2089,15 @@ export const WorkbenchPage: React.FC = () => {
                         onOpenInQuery={(sqlText, title, assetId) => handleNewQuery(sqlText, title, assetId)}
                       />
                     );
+                  } else if (tb.kind === 'online_ddl') {
+                    content = (
+                      <OnlineDdlTabView
+                        assets={dbAssets}
+                        defaultAssetId={tabAsset?.id}
+                        initialSql={tb.sql}
+                        initialTicketId={tb.ticketId}
+                      />
+                    );
                   } else if (tb.kind === 'nosql_mq') {
                     content = <NoSqlMqBrowserTabView initialAssetId={tb.assetId} assets={assets} />;
                   } else if (tb.kind === 'objects_list') {
@@ -1583,11 +2121,63 @@ export const WorkbenchPage: React.FC = () => {
                         <span>{tb.title}</span>
                       </Space>
                     ),
-                    closable: tabs.length > 1,
+                    closable: true,
                     children: content
                   };
                 })}
               />
+              )}
+              </div>
+              <div
+                style={{
+                  display: aiOpen ? 'flex' : 'none',
+                  flexShrink: 0,
+                  width: aiWidth,
+                  height: '100%',
+                  position: 'relative',
+                  minHeight: 0
+                }}
+              >
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    setResizingAi(true);
+                  }}
+                  style={{
+                    position: 'absolute',
+                    left: -2,
+                    top: 0,
+                    bottom: 0,
+                    width: 5,
+                    cursor: 'col-resize',
+                    zIndex: 5,
+                    background: resizingAi ? themeSpec.colors.accent : 'transparent'
+                  }}
+                />
+                <AiAssistantDrawer
+                  open={aiOpen}
+                  onClose={() => setAiOpen(false)}
+                  asset={selectedAsset}
+                  database={activeTab?.database || selectedDb}
+                  schema={activeTab?.schema}
+                  currentSql={activeTab?.kind === 'query' ? activeTab.sql || '' : ''}
+                  schemaSummary={schemaSummary}
+                  pendingAction={aiPendingAction}
+                  onInsertSql={insertHistorySql}
+                  onOpenInNewTab={(sqlText, title) => handleNewQuery(sqlText, title, selectedAsset?.id)}
+                  onCreateTicket={(sqlText, title) =>
+                    openTicketModal({
+                      assetId: selectedAsset?.id,
+                      database: activeTab?.database || selectedDb,
+                      schema: activeTab?.schema,
+                      title: title || 'AI 建议 SQL 变更',
+                      sql: sqlText
+                    })
+                  }
+                />
+              </div>
             </div>
           }
         />
@@ -1596,9 +2186,12 @@ export const WorkbenchPage: React.FC = () => {
       <SqlHistoryDrawer
         open={historyOpen}
         assetId={selectedAsset?.id || null}
+        dbAssets={dbAssets}
         onClose={() => setHistoryOpen(false)}
         onInsertSql={insertHistorySql}
-        onOpenInNewTab={(sqlText) => handleNewQuery(sqlText)}
+        onOpenInNewTab={(sqlText, histAssetId) =>
+          handleNewQuery(sqlText, undefined, histAssetId || selectedAsset?.id)
+        }
       />
 
       <CommandPaletteModal
@@ -1621,15 +2214,22 @@ export const WorkbenchPage: React.FC = () => {
         }}
       />
 
-      <AiAssistantDrawer
-        open={aiOpen}
-        onClose={() => setAiOpen(false)}
-        asset={selectedAsset}
-        database={activeTab?.database || selectedDb}
-        currentSql={activeTab?.kind === 'query' ? activeTab.sql || '' : ''}
-        schemaSummary={schemaSummary}
-        onInsertSql={insertHistorySql}
-        onOpenInNewTab={(sqlText, title) => handleNewQuery(sqlText, title, selectedAsset?.id)}
+      <BreakGlassModal
+        open={breakGlassOpen}
+        assets={assets}
+        defaultAssetId={selectedAsset?.id}
+        mfaRequired={bgMfaRequired}
+        onClose={() => setBreakGlassOpen(false)}
+        onActivated={() => {
+          void loadBreakGlassState();
+        }}
+      />
+
+      <WireProxyConnectModal
+        open={wireProxyOpen}
+        assets={assets}
+        defaultAssetId={selectedAsset?.id}
+        onClose={() => setWireProxyOpen(false)}
       />
     </ProdWatermarkGuard>
   );

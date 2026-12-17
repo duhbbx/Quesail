@@ -19,11 +19,12 @@ export const RequestAccessModal: React.FC<RequestAccessModalProps> = ({
   const { accessRequestModalOpen, setAccessRequestModalOpen } = useApp();
   const [form] = Form.useForm<{
     requestedScope: string;
-    accessMode: 'read' | 'write';
+    accessMode: 'read' | 'write' | 'ddl';
     expireHours: number;
     reason: string;
   }>();
   const [submitting, setSubmitting] = useState(false);
+  const selectedAccessMode = Form.useWatch('accessMode', form);
 
   const isOpen = controlledOpen !== undefined ? controlledOpen : accessRequestModalOpen;
   const close = () => {
@@ -35,7 +36,7 @@ export const RequestAccessModal: React.FC<RequestAccessModalProps> = ({
   const handleOk = async () => {
     let vals: {
       requestedScope: string;
-      accessMode: 'read' | 'write';
+      accessMode: 'read' | 'write' | 'ddl';
       expireHours: number;
       reason: string;
     };
@@ -107,6 +108,7 @@ export const RequestAccessModal: React.FC<RequestAccessModalProps> = ({
               <Radio.Group>
                 <Radio value="read">只读查询 (Read)</Radio>
                 <Radio value="write">读写变更 (Write)</Radio>
+                <Radio value="ddl">结构变更 DDL（仅开发环境）</Radio>
               </Radio.Group>
             </Form.Item>
 
@@ -122,6 +124,16 @@ export const RequestAccessModal: React.FC<RequestAccessModalProps> = ({
               />
             </Form.Item>
           </Space>
+
+          {selectedAccessMode === 'ddl' && (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message="结构变更 (DDL) 权限仅限开发环境 (dev)"
+              description="包含读写数据及建表、改表、索引等结构变更能力；测试与生产环境不可授予直接 DDL，请通过「DDL 结构变更」工单审批执行。"
+            />
+          )}
 
           <Form.Item
             name="reason"

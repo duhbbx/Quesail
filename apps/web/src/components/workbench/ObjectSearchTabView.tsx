@@ -1,24 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Empty, Input, Segmented, Select, Space, Table, Tag } from 'antd';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Button, Empty, Input, Segmented, Select, Space, Spin, Table, Tag, Typography } from 'antd';
 import { CodeOutlined, ReloadOutlined, SearchOutlined, TableOutlined, ToolOutlined } from '@ant-design/icons';
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
-import type { AssetItem, CatalogNode } from '../../types/api';
-import { discoverAssetTableDetails } from './tableMetadataHelper';
+import type { AssetItem, CatalogNode, GlobalSearchItem } from '../../types/api';
+import { EnvBadge } from '../EnvBadge';
 import { showErrorModal } from '../ErrorDialog';
 
 type SearchScope = 'all' | 'table' | 'column' | 'object';
-
-interface SearchEntry {
-  key: string;
-  scope: Exclude<SearchScope, 'all'>;
-  name: string;
-  schema: string;
-  parentTable?: string;
-  detail: string;
-  comment?: string;
-  node: CatalogNode;
-}
 
 interface ObjectSearchTabViewProps {
   asset: AssetItem | null;
@@ -40,113 +29,112 @@ export const ObjectSearchTabView: React.FC<ObjectSearchTabViewProps> = ({
   const { themeSpec } = useApp();
   const c = themeSpec.colors;
 
-  const [selectedAssetId, setSelectedAssetId] = useState<string>(asset?.id || dbAssets[0]?.id || '');
-  const targetAsset = useMemo(
-    () => dbAssets.find((a) => a.id === selectedAssetId) || asset || dbAssets[0] || null,
-    [dbAssets, selectedAssetId, asset]
-  );
-
+  const [selectedAssetId, setSelectedAssetId] = useState<string>('__ALL__');
   const [keyword, setKeyword] = useState('');
   const [scope, setScope] = useState<SearchScope>('all');
   const [loading, setLoading] = useState(false);
-  const [entries, setEntries] = useState<SearchEntry[]>([]);
+  const [serverItems, setServerItems] = useState<GlobalSearchItem[]>([]);
+  const [scannedAssets, setScannedAssets] = useState(0);
+  const [truncated, setTruncated] = useState(false);
+  const reqSeqRef = useRef(0);
 
-  const rebuildIndex = useCallback(async () => {
-    if (!targetAsset) return;
-    setLoading(true);
-    try {
-      const list: SearchEntry[] = [];
-      const { details } = await discoverAssetTableDetails(targetAsset, targetAsset.dbName, 30);
-      for (const tbl of details) {
-        const node: CatalogNode = {
-          id: `search:${tbl.schema}.${tbl.table}`,
-          name: tbl.table,
-          kind: 'table',
-          database: tbl.database || targetAsset.dbName,
-          schema: tbl.schema,
-          table: tbl.table,
-          comment: tbl.comment
-        };
-        list.push({
-          key: `tbl:${tbl.schema}.${tbl.table}`,
-          scope: 'table',
-          name: tbl.table,
-          schema: tbl.schema,
-          detail: `${tbl.columns.length} 列`,
-          comment: tbl.comment,
-          node
+  const runServerSearch = useCallback(
+    async (refresh = false) => {
+      const seq = ++reqSeqRef.current;
+      setLoading(true);
+      try {
+        const res = await api.globalSearchObjects({
+          q: keyword.trim(),
+          assetId: selectedAssetId === '__ALL__' ? undefined : selectedAssetId,
+          scope,
+          limit: 180,
+          refresh
         });
-        for (const col of tbl.columns) {
+        if (seq !== reqSeqRef.current) return;
+        setServerItems(res.items || []);
+        setScannedAssets(res.scannedAssets || 0);
+        setTruncated(Boolean(res.truncated));
+      } catch (err) {
+        if (seq !== reqSeqRef.current) return;
+        const targetAsset = selectedAssetId !== '__ALL__' ? dbAssets.find((a) => a.id === selectedAssetId) : asset;
+        showErrorModal({
+          key: `global-search-err:${selectedAssetId}`,
+          title: '服务端全局对象检索失败',
+          error: err,
+          asset: targetAsset || undefined
+        });
+      } finally {
+        if (seq === reqSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [asset, dbAssets, keyword, scope, selectedAssetId]
+  );
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void runServerSearch(false);
+    }, 240);
+    return () => window.clearTimeout(timer);
+  }, [runServerSearch]);
+
+  // Include loaded catalog routines (functions/procedures/triggers/packages) when keyword matches
+  const mergedItems = useMemo(() => {
+    const q = keyword.trim().toLowerCase();
+    const list = [...serverItems];
+    if (scope === 'all' || scope === 'object') {
+      const seen = new Set(list.map((i) => i.key));
+      for (const obj of catalogObjects) {
+        if (
+          obj.kind !== 'view' &&
+          obj.kind !== 'materialized_view' &&
+          obj.kind !== 'function' &&
+          obj.kind !== 'procedure' &&
+          obj.kind !== 'trigger' &&
+          obj.kind !== 'package'
+        ) {
+          continue;
+        }
+        const hay = `${obj.name} ${obj.schema || ''} ${obj.comment || ''}`.toLowerCase();
+        if (q && !hay.includes(q)) continue;
+        const objKey = `cat:${obj.kind}:${obj.schema || ''}.${obj.name}`;
+        if (!seen.has(objKey)) {
+          seen.add(objKey);
           list.push({
-            key: `col:${tbl.schema}.${tbl.table}.${col.name}`,
-            scope: 'column',
-            name: col.name,
-            schema: tbl.schema,
-            parentTable: tbl.table,
-            detail: `${col.type}${col.primaryKey ? ' · PK' : ''}`,
-            comment: col.comment,
-            node
+            key: objKey,
+            scope: 'object',
+            assetId: asset?.id || dbAssets[0]?.id || '',
+            assetName: asset?.assetName || dbAssets[0]?.assetName || '当前连接',
+            driverKey: asset?.driverKey || '',
+            envTier: asset?.envTier || 'dev',
+            database: obj.database || asset?.dbName || '',
+            schema: obj.schema || 'public',
+            name: obj.name,
+            detail: obj.kind.toUpperCase(),
+            comment: obj.comment,
+            kind: obj.kind
           });
         }
       }
-
-      // Also include cached/root catalog views/functions/procedures/triggers
-      const extraObjects = [...catalogObjects];
-      if (extraObjects.length === 0) {
-        try {
-          const root = await api.getWorkbenchCatalog(targetAsset.id, undefined);
-          extraObjects.push(...(root.nodes || []));
-        } catch {
-          // ignore
-        }
-      }
-      for (const obj of extraObjects) {
-        if (obj.kind === 'view' || obj.kind === 'materialized_view' || obj.kind === 'function' || obj.kind === 'procedure' || obj.kind === 'trigger' || obj.kind === 'package') {
-          const objKey = `obj:${obj.kind}:${obj.schema || ''}.${obj.name}`;
-          if (!list.some((e) => e.key === objKey)) {
-            list.push({
-              key: objKey,
-              scope: 'object',
-              name: obj.name,
-              schema: obj.schema || 'public',
-              detail: obj.kind.toUpperCase(),
-              comment: obj.comment,
-              node: obj
-            });
-          }
-        }
-      }
-      setEntries(list);
-    } catch (err) {
-      showErrorModal({
-        key: `obj-search-index:${targetAsset.id}`,
-        title: `${targetAsset.assetName} 构建对象检索索引失败`,
-        error: err,
-        asset: targetAsset
-      });
-    } finally {
-      setLoading(false);
     }
-  }, [targetAsset, catalogObjects]);
+    return list;
+  }, [asset, catalogObjects, dbAssets, keyword, scope, serverItems]);
 
-  useEffect(() => {
-    void rebuildIndex();
-  }, [rebuildIndex]);
-
-  const filtered = useMemo(() => {
-    const q = keyword.trim().toLowerCase();
-    return entries.filter((e) => {
-      if (scope !== 'all' && e.scope !== scope) return false;
-      if (!q) return true;
-      return (
-        e.name.toLowerCase().includes(q) ||
-        e.schema.toLowerCase().includes(q) ||
-        (e.parentTable || '').toLowerCase().includes(q) ||
-        (e.comment || '').toLowerCase().includes(q) ||
-        e.detail.toLowerCase().includes(q)
-      );
-    });
-  }, [entries, keyword, scope]);
+  const toCatalogNodeAndAsset = (row: GlobalSearchItem): { node: CatalogNode; targetAsset?: AssetItem } => {
+    const targetAsset = dbAssets.find((a) => a.id === row.assetId) || asset || undefined;
+    const tblName = row.parentTable || row.name;
+    const node: CatalogNode = {
+      id: `gsearch:${row.key}`,
+      name: row.scope === 'object' ? row.name : tblName,
+      kind: row.kind === 'column' ? 'table' : (row.kind as CatalogNode['kind']),
+      database: row.database || targetAsset?.dbName,
+      schema: row.schema || 'public',
+      table: tblName,
+      comment: row.comment
+    };
+    return { node, targetAsset };
+  };
 
   return (
     <div className="qs-flat-pane">
@@ -166,19 +154,25 @@ export const ObjectSearchTabView: React.FC<ObjectSearchTabViewProps> = ({
         <Space wrap size={8}>
           <Select
             size="small"
-            style={{ width: 210 }}
-            value={targetAsset?.id}
+            showSearch
+            optionFilterProp="label"
+            popupMatchSelectWidth={false}
+            style={{ width: 220 }}
+            value={selectedAssetId}
             onChange={setSelectedAssetId}
-            options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.driverKey})` }))}
+            options={[
+              { value: '__ALL__', label: `全部已授权连接 (${dbAssets.length})` },
+              ...dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.driverKey})` }))
+            ]}
           />
           <Input
             size="small"
             autoFocus
             prefix={<SearchOutlined style={{ color: c.textMuted }} />}
-            placeholder="全局模糊查找表名、列名、注释、视图或过程..."
+            placeholder="跨库跨连接模糊搜索表名、字段名、类型或注释"
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
-            style={{ width: 280 }}
+            style={{ width: 300 }}
             allowClear
           />
           <Segmented
@@ -186,7 +180,7 @@ export const ObjectSearchTabView: React.FC<ObjectSearchTabViewProps> = ({
             value={scope}
             onChange={(v) => setScope(v as SearchScope)}
             options={[
-              { value: 'all', label: `全部 (${entries.length})` },
+              { value: 'all', label: `全部 (${mergedItems.length})` },
               { value: 'table', label: '表' },
               { value: 'column', label: '字段' },
               { value: 'object', label: '视图/例程' }
@@ -194,26 +188,46 @@ export const ObjectSearchTabView: React.FC<ObjectSearchTabViewProps> = ({
           />
         </Space>
 
-        <Button size="small" icon={<ReloadOutlined spin={loading} />} onClick={() => void rebuildIndex()}>
-          重建索引
-        </Button>
+        <Space size={8}>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            已扫描 {scannedAssets} 个连接{truncated ? '（已截断前 180 条）' : ''}
+          </Typography.Text>
+          <Button size="small" icon={<ReloadOutlined spin={loading} />} onClick={() => void runServerSearch(true)}>
+            刷新元数据索引
+          </Button>
+        </Space>
       </div>
 
       <div style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: 8 }}>
-        {filtered.length === 0 ? (
+        {loading && mergedItems.length === 0 ? (
+          <div style={{ padding: 48, textAlign: 'center' }}>
+            <Spin />
+          </div>
+        ) : mergedItems.length === 0 ? (
           <Empty style={{ marginTop: 40 }} description="未匹配到相关数据库对象" />
         ) : (
-          <Table
+          <Table<GlobalSearchItem>
             size="small"
             rowKey="key"
+            loading={loading}
             pagination={{ pageSize: 30, size: 'small' }}
-            dataSource={filtered}
+            dataSource={mergedItems}
             columns={[
+              {
+                title: '连接 / 环境',
+                width: 200,
+                render: (_, row) => (
+                  <Space size={4}>
+                    <EnvBadge env={row.envTier} style={{ fontSize: 10, lineHeight: '14px', padding: '0 4px' }} />
+                    <span style={{ fontSize: 12 }}>{row.assetName}</span>
+                  </Space>
+                )
+              },
               {
                 title: '分类',
                 dataIndex: 'scope',
-                width: 90,
-                render: (s: SearchEntry['scope']) =>
+                width: 78,
+                render: (s: GlobalSearchItem['scope']) =>
                   s === 'table' ? (
                     <Tag color="blue">表</Tag>
                   ) : s === 'column' ? (
@@ -223,7 +237,16 @@ export const ObjectSearchTabView: React.FC<ObjectSearchTabViewProps> = ({
                   )
               },
               {
-                title: '名称',
+                title: '库 / Schema',
+                width: 150,
+                render: (_, row) => (
+                  <span className="qs-mono" style={{ fontSize: 12 }}>
+                    {row.database && row.schema ? `${row.database}.${row.schema}` : row.schema || row.database || '-'}
+                  </span>
+                )
+              },
+              {
+                title: '对象 / 字段名',
                 dataIndex: 'name',
                 render: (n: string, row) => (
                   <span className="qs-mono" style={{ fontWeight: 600 }}>
@@ -231,18 +254,18 @@ export const ObjectSearchTabView: React.FC<ObjectSearchTabViewProps> = ({
                   </span>
                 )
               },
-              { title: 'Schema', dataIndex: 'schema', width: 120, render: (v: string) => <span className="qs-mono">{v}</span> },
-              { title: '类型 / 摘要', dataIndex: 'detail', width: 160, render: (v: string) => <span className="qs-mono">{v}</span> },
+              { title: '类型 / 摘要', dataIndex: 'detail', width: 150, render: (v: string) => <span className="qs-mono">{v}</span> },
               { title: '注释', dataIndex: 'comment', ellipsis: true },
               {
                 title: '快捷跳转',
-                width: 190,
-                render: (_, row) =>
-                  row.scope === 'object' ? (
+                width: 168,
+                render: (_, row) => {
+                  const { node, targetAsset } = toCatalogNodeAndAsset(row);
+                  return row.scope === 'object' ? (
                     <Button
                       size="small"
                       icon={<CodeOutlined />}
-                      onClick={() => onOpenObjectSource(row.node, targetAsset || undefined)}
+                      onClick={() => onOpenObjectSource(node, targetAsset)}
                     >
                       查看源码
                     </Button>
@@ -251,19 +274,20 @@ export const ObjectSearchTabView: React.FC<ObjectSearchTabViewProps> = ({
                       <Button
                         size="small"
                         icon={<TableOutlined />}
-                        onClick={() => onOpenTableData(row.node, targetAsset || undefined)}
+                        onClick={() => onOpenTableData(node, targetAsset)}
                       >
                         数据
                       </Button>
                       <Button
                         size="small"
                         icon={<ToolOutlined />}
-                        onClick={() => onOpenTableDesign(row.node, targetAsset || undefined)}
+                        onClick={() => onOpenTableDesign(node, targetAsset)}
                       >
                         结构
                       </Button>
                     </Space>
-                  )
+                  );
+                }
               }
             ]}
           />

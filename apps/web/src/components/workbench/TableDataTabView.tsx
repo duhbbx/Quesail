@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Alert,
@@ -51,8 +51,10 @@ import type {
 } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { CellInspectorDrawer } from './CellInspectorDrawer';
+import { TableImportWizardModal } from './TableImportWizardModal';
 import type { InspectedCellPayload } from './workbenchTypes';
 import { showErrorModal } from '../ErrorDialog';
+import { formatQualifiedSqlName, quoteSqlIdentifier } from '../../utils/sqlIdentifiers';
 
 interface TableDataTabViewProps {
   asset: AssetItem | null;
@@ -84,7 +86,7 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
   onOpenRelatedTable
 }) => {
   const navigate = useNavigate();
-  const { envPolicies, themeSpec, hasCapability, canAccessAdmin, openTicketModal } = useApp();
+  const { envPolicies, themeSpec, preferences, hasCapability, canAccessAdmin, openTicketModal } = useApp();
   const canManageAssets = hasCapability('assets:manage');
 
   const [loading, setLoading] = useState(false);
@@ -104,6 +106,8 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
 
   const [editingCell, setEditingCell] = useState<{ rowKey: string; colIdx: number } | null>(null);
   const [editingText, setEditingText] = useState('');
+  const [colWidths, setColWidths] = useState<Record<string, number>>({});
+  const skipBlurCommitRef = useRef(false);
 
   const [previewSqlModal, setPreviewSqlModal] = useState<{ open: boolean; sql: string; title: string }>({
     open: false,
@@ -115,7 +119,6 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
   const [rowDrawerOpen, setRowDrawerOpen] = useState(false);
   const [rowDrawerIdx, setRowDrawerIdx] = useState(0);
   const [importModalOpen, setImportModalOpen] = useState(false);
-  const [importRawText, setImportRawText] = useState('');
 
   const loadData = useCallback(async () => {
     if (!asset) return;
@@ -213,18 +216,19 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
         typeof val === 'number' || typeof val === 'boolean'
           ? String(val)
           : `'${String(val).replace(/'/g, "''")}'`;
-      const whereClause = `${fkInfo.refCol} = ${literal}`;
+      const quotedRefCol = quoteSqlIdentifier(fkInfo.refCol, asset?.driverKey);
+      const whereClause = `${quotedRefCol} = ${literal}`;
       if (onOpenRelatedTable) {
         onOpenRelatedTable({ schema: targetSchema, table: targetTable, whereClause });
       } else if (onOpenInQuery) {
-        const qualified = targetSchema ? `${targetSchema}.${targetTable}` : targetTable;
+        const qualified = formatQualifiedSqlName([targetSchema, targetTable], asset?.driverKey);
         onOpenInQuery(
           `SELECT *\nFROM ${qualified}\nWHERE ${whereClause}\nLIMIT 100;`,
           `FK: ${targetTable}`
         );
       }
     },
-    [onOpenInQuery, onOpenRelatedTable, schema]
+    [asset?.driverKey, onOpenInQuery, onOpenRelatedTable, schema]
   );
 
   const selectedFkJump = useMemo(() => {
@@ -258,6 +262,67 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
     return data.columns.map((_, i) => i).filter((i) => !hiddenCols.has(data.columns[i]));
   }, [data, hiddenCols]);
 
+  const protectedColumns = data?.protectedColumns || {};
+  const autoIncrementSet = useMemo(
+    () => new Set(data?.autoIncrementColumns || []),
+    [data?.autoIncrementColumns]
+  );
+  const getProtectedReason = useCallback(
+    (colName: string) => protectedColumns[colName] || '',
+    [protectedColumns]
+  );
+
+  useEffect(() => {
+    if (!data) return;
+    setColWidths((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      const sampleCount = Math.min(data.rows.length, 30);
+      data.columns.forEach((colName, ci) => {
+        if (typeof next[colName] === 'number' && next[colName] > 0) return;
+        const colType = data.columnTypes[ci] || 'TEXT';
+        const isPk = data.primaryKeyColumns.includes(colName);
+        const hasFk = fkByColumn.has(colName.toLowerCase());
+        let est = colName.length * 8 + colType.length * 6 + (isPk ? 36 : 0) + (hasFk ? 64 : 0) + 44;
+        for (let r = 0; r < sampleCount; r += 1) {
+          const val = data.rows[r]?.[ci];
+          const textLen = val === null || val === undefined ? 4 : String(val).length;
+          est = Math.max(est, Math.round(textLen * 7.5 + 48));
+        }
+        next[colName] = Math.min(280, Math.max(130, est));
+        changed = true;
+      });
+      return changed ? next : prev;
+    });
+  }, [data, fkByColumn]);
+
+  const getColWidth = useCallback((colName: string) => colWidths[colName] ?? 160, [colWidths]);
+
+  const totalGridWidth = useMemo(() => {
+    if (!data) return 86;
+    return 40 + 46 + visibleColIndices.reduce((sum, ci) => sum + getColWidth(data.columns[ci]), 0);
+  }, [data, getColWidth, visibleColIndices]);
+
+  const startResizeCol = useCallback(
+    (colName: string, e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const startX = e.clientX;
+      const startWidth = colWidths[colName] ?? 160;
+      const onMove = (ev: MouseEvent) => {
+        const nextWidth = Math.min(640, Math.max(80, Math.round(startWidth + ev.clientX - startX)));
+        setColWidths((prev) => (prev[colName] === nextWidth ? prev : { ...prev, [colName]: nextWidth }));
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    },
+    [colWidths]
+  );
+
   const changes = useMemo<TableDataChangeOp[]>(() => {
     if (!data) return [];
     const pkCols = data.primaryKeyColumns.length > 0 ? data.primaryKeyColumns : [data.columns[0]].filter(Boolean);
@@ -272,20 +337,45 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
       return pk;
     };
 
+    const buildFullObj = (rowVals: CellVal[]): Record<string, CellVal> => {
+      const obj: Record<string, CellVal> = {};
+      data.columns.forEach((colName, idx) => {
+        obj[colName] = rowVals[idx] ?? null;
+      });
+      return obj;
+    };
+
     for (const r of rows) {
       if (r.isNew && r.isDeleted) continue;
       if (r.isNew) {
-        const values: Record<string, CellVal> = {};
+        const nonNullValues: Record<string, CellVal> = {};
         data.columns.forEach((col, i) => {
-          values[col] = r.values[i] ?? null;
+          if (getProtectedReason(col)) return;
+          const v = r.values[i];
+          if (v !== null && v !== undefined) {
+            nonNullValues[col] = v;
+          }
         });
+        const buildWritableObj = (): Record<string, CellVal> => {
+          const obj: Record<string, CellVal> = {};
+          data.columns.forEach((col, i) => {
+            if (!getProtectedReason(col)) obj[col] = r.values[i] ?? null;
+          });
+          return Object.keys(obj).length > 0 ? obj : buildFullObj(r.values);
+        };
+        const values = Object.keys(nonNullValues).length > 0 ? nonNullValues : buildWritableObj();
         ops.push({ op: 'insert', values });
       } else if (r.isDeleted) {
-        ops.push({ op: 'delete', primaryKey: buildPkObj(r.original) });
+        ops.push({
+          op: 'delete',
+          primaryKey: buildPkObj(r.original),
+          originalRow: buildFullObj(r.original)
+        });
       } else {
         const changedValues: Record<string, CellVal> = {};
         let hasChange = false;
         data.columns.forEach((col, i) => {
+          if (getProtectedReason(col)) return;
           if (r.values[i] !== r.original[i]) {
             changedValues[col] = r.values[i] ?? null;
             hasChange = true;
@@ -295,17 +385,18 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
           ops.push({
             op: 'update',
             primaryKey: buildPkObj(r.original),
+            originalRow: buildFullObj(r.original),
             values: changedValues
           });
         }
       }
     }
     return ops;
-  }, [data, rows]);
+  }, [data, getProtectedReason, rows]);
 
   const hasDirtyChanges = changes.length > 0;
 
-  const commitCellEdit = () => {
+  const commitCellEdit = (advanceDirection: 1 | -1 | 0 = 0) => {
     if (!editingCell) return;
     const { rowKey, colIdx } = editingCell;
     const colType = (data?.columnTypes[colIdx] || '').toLowerCase();
@@ -323,15 +414,44 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
       else if (editingText.trim().toLowerCase() === 'false') parsed = false;
     }
 
-    setRows((prev) =>
-      prev.map((r) => {
-        if (r.rowKey !== rowKey) return r;
-        const nextVals = [...r.values];
-        nextVals[colIdx] = parsed;
-        return { ...r, values: nextVals };
-      })
-    );
+    const updatedRows = rows.map((r) => {
+      if (r.rowKey !== rowKey) return r;
+      const nextVals = [...r.values];
+      nextVals[colIdx] = parsed;
+      return { ...r, values: nextVals };
+    });
+    setRows(updatedRows);
+
+    if (advanceDirection !== 0 && visibleColIndices.length > 0) {
+      const pos = visibleColIndices.indexOf(colIdx);
+      let nextPos = pos + advanceDirection;
+      while (
+        nextPos >= 0 &&
+        nextPos < visibleColIndices.length &&
+        Boolean(getProtectedReason(data?.columns[visibleColIndices[nextPos]] || ''))
+      ) {
+        nextPos += advanceDirection;
+      }
+      if (pos >= 0 && nextPos >= 0 && nextPos < visibleColIndices.length) {
+        const nextColIdx = visibleColIndices[nextPos];
+        const targetRow = updatedRows.find((r) => r.rowKey === rowKey);
+        const nextVal = targetRow?.values[nextColIdx];
+        skipBlurCommitRef.current = true;
+        setSelectedCell({ rowKey, colIdx: nextColIdx });
+        setEditingCell({ rowKey, colIdx: nextColIdx });
+        setEditingText(nextVal === null || nextVal === undefined ? '' : String(nextVal));
+        window.requestAnimationFrame(() => {
+          skipBlurCommitRef.current = false;
+        });
+        return;
+      }
+    }
+
+    skipBlurCommitRef.current = true;
     setEditingCell(null);
+    window.requestAnimationFrame(() => {
+      skipBlurCommitRef.current = false;
+    });
   };
 
   const handleAddRow = () => {
@@ -357,7 +477,10 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
       isNew: true,
       isDeleted: false,
       original: data.columns.map(() => null),
-      values: [...src.values]
+      values: src.values.map((v, colIdx) => {
+        const colName = data.columns[colIdx] || '';
+        return getProtectedReason(colName) || autoIncrementSet.has(colName) ? null : v;
+      })
     }));
     setRows((prev) => [...clones, ...prev]);
     setSelectedRowKeys(new Set());
@@ -370,7 +493,7 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
       return;
     }
     const exportRows = rows.filter((r) => !r.isDeleted);
-    const fullName = schema ? `${schema}.${table}` : table;
+    const fullName = formatQualifiedSqlName([schema, table], asset?.driverKey);
     if (fmt === 'markdown') {
       const cols = visibleColIndices.map((ci) => data.columns[ci]);
       const head = `| ${cols.join(' | ')} |`;
@@ -396,7 +519,7 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
       content = JSON.stringify(objs, null, 2);
       mime = 'application/json';
     } else if (fmt === 'sql_insert') {
-      const cols = data.columns.join(', ');
+      const cols = data.columns.map((col) => quoteSqlIdentifier(col, asset?.driverKey)).join(', ');
       content = exportRows
         .map((r) => {
           const vals = r.values
@@ -423,71 +546,6 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
     URL.revokeObjectURL(url);
     message.success(`已导出 ${exportRows.length} 行`);
   };
-
-  const parsedImport = useMemo(() => {
-    const raw = importRawText.trim();
-    if (!raw || !data) return { rows: [] as CellVal[][], sql: '' };
-    const colLowerMap = new Map<string, number>();
-    data.columns.forEach((c, idx) => colLowerMap.set(c.toLowerCase(), idx));
-    const mappedRows: CellVal[][] = [];
-    try {
-      if (raw.startsWith('[')) {
-        const arr = JSON.parse(raw);
-        if (Array.isArray(arr)) {
-          for (const rec of arr.slice(0, 200)) {
-            if (!rec || typeof rec !== 'object') continue;
-            const rowVals: CellVal[] = data.columns.map(() => null);
-            Object.entries(rec as Record<string, unknown>).forEach(([k, v]) => {
-              const ci = colLowerMap.get(k.toLowerCase());
-              if (ci !== undefined) {
-                rowVals[ci] = v === undefined || v === null ? null : typeof v === 'object' ? JSON.stringify(v) : (v as CellVal);
-              }
-            });
-            mappedRows.push(rowVals);
-          }
-        }
-      } else {
-        const lines = raw.split(/\r?\n/).filter((l) => l.trim() !== '');
-        if (lines.length > 0) {
-          const splitCsv = (line: string) => line.split(',').map((s) => s.trim().replace(/^"|"$/g, ''));
-          const firstCols = splitCsv(lines[0]);
-          const hasHeader = firstCols.some((h) => colLowerMap.has(h.toLowerCase()));
-          const startIdx = hasHeader ? 1 : 0;
-          const headerMapping = hasHeader
-            ? firstCols.map((h) => colLowerMap.get(h.toLowerCase()) ?? -1)
-            : data.columns.map((_, i) => i);
-          for (let li = startIdx; li < Math.min(lines.length, startIdx + 200); li++) {
-            const parts = splitCsv(lines[li]);
-            const rowVals: CellVal[] = data.columns.map(() => null);
-            parts.forEach((p, idx) => {
-              const targetIdx = headerMapping[idx];
-              if (targetIdx !== undefined && targetIdx >= 0 && targetIdx < rowVals.length) {
-                rowVals[targetIdx] = p === '' || p.toUpperCase() === 'NULL' ? null : p;
-              }
-            });
-            mappedRows.push(rowVals);
-          }
-        }
-      }
-    } catch {
-      return { rows: [] as CellVal[][], sql: '-- 解析失败：请检查 JSON 数组或 CSV 格式' };
-    }
-    const fullName = schema ? `${schema}.${table}` : table;
-    const cols = data.columns.join(', ');
-    const sql = mappedRows
-      .map((r) => {
-        const vals = r
-          .map((v) => {
-            if (v === null || v === undefined) return 'NULL';
-            if (typeof v === 'number' || typeof v === 'boolean') return String(v);
-            return `'${String(v).replace(/'/g, "''")}'`;
-          })
-          .join(', ');
-        return `INSERT INTO ${fullName} (${cols}) VALUES (${vals});`;
-      })
-      .join('\n');
-    return { rows: mappedRows, sql };
-  }, [importRawText, data, schema, table]);
 
   const exportMenuItems: MenuProps['items'] = [
     { key: 'csv', label: '导出当前页 CSV', onClick: () => handleExportTable('csv') },
@@ -728,6 +786,27 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
           >
             行转列
           </Button>
+          <Button
+            size="small"
+            icon={<FileSearchOutlined />}
+            disabled={!selectedCell || !data}
+            onClick={() => {
+              if (!selectedCell || !data) return;
+              const rowIdx = rows.findIndex((r) => r.rowKey === selectedCell.rowKey);
+              if (rowIdx < 0) return;
+              const colName = data.columns[selectedCell.colIdx];
+              const colType = data.columnTypes[selectedCell.colIdx] || 'TEXT';
+              const rawVal = rows[rowIdx].values[selectedCell.colIdx];
+              setInspectedCell({
+                column: colName,
+                columnType: colType,
+                value: rawVal === null || rawVal === undefined ? '' : String(rawVal),
+                rowIndex: rowIdx
+              });
+            }}
+          >
+            检视单元格
+          </Button>
           <Button size="small" icon={<UploadOutlined />} onClick={() => setImportModalOpen(true)}>
             导入数据
           </Button>
@@ -751,19 +830,11 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
             icon={isWriteRestricted ? <SendOutlined /> : <CheckOutlined />}
             loading={committing}
             disabled={!hasDirtyChanges}
+            style={{ minWidth: 112 }}
             onClick={() => void handleCommit()}
           >
             {isWriteRestricted ? '提交修改 (转工单)' : `提交修改 (${changes.length})`}
           </Button>
-          {selectedFkJump && (
-            <Button
-              size="small"
-              icon={<LinkOutlined />}
-              onClick={() => handleNavigateForeignKey(selectedFkJump.fkInfo, selectedFkJump.val)}
-            >
-              跳转父表 {selectedFkJump.fkInfo.fk.refTable}
-            </Button>
-          )}
         </Space>
 
         <Space size={6}>
@@ -823,7 +894,16 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
           background: themeSpec.colors.bgSurface
         }}
       >
-        <table className="qs-vgrid-table">
+        <table className="qs-vgrid-table qs-vgrid-table--fixed" style={{ width: totalGridWidth }}>
+          <colgroup>
+            <col style={{ width: 40 }} />
+            <col style={{ width: 46 }} />
+            {data &&
+              visibleColIndices.map((ci) => {
+                const colName = data.columns[ci];
+                return <col key={`col-${colName}`} style={{ width: getColWidth(colName) }} />;
+              })}
+          </colgroup>
           <thead style={{ position: 'sticky', top: 0, zIndex: 2 }}>
             <tr>
               <th className="qs-vgrid-th" style={{ width: 40, textAlign: 'center' }}>
@@ -843,14 +923,20 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
                 visibleColIndices.map((ci) => {
                   const colName = data.columns[ci];
                   const colType = data.columnTypes[ci] || 'TEXT';
+                  const colComment = preferences.queryResult.showGridColumnComments
+                    ? tableDetail?.columns?.find((c) => c.name.toLowerCase() === colName.toLowerCase())?.comment
+                    : undefined;
                   const isPk = data.primaryKeyColumns.includes(colName);
+                  const protectedReason = getProtectedReason(colName);
+                  const isAutoInc = autoIncrementSet.has(colName);
                   const fkInfo = fkByColumn.get(colName.toLowerCase());
                   const isSorted = orderBy === colName;
                   return (
                     <th
                       key={colName}
                       className="qs-vgrid-th"
-                      style={{ cursor: 'pointer', minWidth: 130 }}
+                      title={colComment ? `${colName} (${colType}) — ${colComment}` : `${colName} (${colType})`}
+                      style={{ cursor: 'pointer', overflow: 'hidden', textOverflow: 'ellipsis' }}
                       onClick={() => {
                         if (orderBy === colName) {
                           setOrderDir((d) => (d === 'ASC' ? 'DESC' : 'ASC'));
@@ -885,11 +971,46 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
                             </Tag>
                           </Tooltip>
                         )}
+                        {protectedReason ? (
+                          <Tooltip title={protectedReason}>
+                            <Tag style={{ margin: 0, fontSize: 10, lineHeight: '14px', padding: '0 4px' }}>
+                              只读
+                            </Tag>
+                          </Tooltip>
+                        ) : (
+                          isAutoInc && (
+                            <Tooltip title="自增字段，新增行留空时由数据库自动生成">
+                              <Tag style={{ margin: 0, fontSize: 10, lineHeight: '14px', padding: '0 4px' }}>
+                                自增
+                              </Tag>
+                            </Tooltip>
+                          )
+                        )}
                         <span style={{ fontSize: 10, color: themeSpec.colors.textMuted, fontWeight: 400 }}>
                           {colType}
                         </span>
+                        {colComment && (
+                          <span
+                            style={{
+                              fontSize: 10,
+                              color: themeSpec.colors.textSecondary,
+                              fontWeight: 400,
+                              maxWidth: 110,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap'
+                            }}
+                          >
+                            {colComment}
+                          </span>
+                        )}
                         {isSorted && (orderDir === 'ASC' ? <SortAscendingOutlined /> : <SortDescendingOutlined />)}
                       </Space>
+                      <div
+                        className="qs-vgrid-resizer"
+                        onClick={(e) => e.stopPropagation()}
+                        onMouseDown={(e) => startResizeCol(colName, e)}
+                      />
                     </th>
                   );
                 })}
@@ -897,10 +1018,13 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
           </thead>
           <tbody>
             {rows.map((row, rowIdx) => {
-              const rowCls = `qs-vgrid-tr ${row.isDeleted ? 'qs-cell-row-deleted' : ''}`;
+              const rowCls = `qs-vgrid-tr qs-vgrid-row-fixed ${row.isDeleted ? 'qs-cell-row-deleted' : ''}`;
               return (
                 <tr key={row.rowKey} className={rowCls}>
-                  <td className="qs-vgrid-td" style={{ textAlign: 'center', background: themeSpec.colors.bgSubtle }}>
+                  <td
+                    className="qs-vgrid-td qs-vgrid-td--editable"
+                    style={{ textAlign: 'center', padding: '0 6px', background: themeSpec.colors.bgSubtle }}
+                  >
                     <Checkbox
                       checked={selectedRowKeys.has(row.rowKey)}
                       onChange={(e) => {
@@ -914,10 +1038,21 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
                     />
                   </td>
                   <td
-                    className="qs-vgrid-td"
-                    style={{ textAlign: 'center', color: themeSpec.colors.textMuted, background: themeSpec.colors.bgSubtle }}
+                    className="qs-vgrid-td qs-vgrid-td--editable"
+                    style={{
+                      textAlign: 'center',
+                      padding: '0 6px',
+                      color: themeSpec.colors.textMuted,
+                      background: themeSpec.colors.bgSubtle
+                    }}
                   >
-                    {row.isNew ? <Tag color="processing" style={{ margin: 0, fontSize: 10 }}>NEW</Tag> : rowIdx + 1}
+                    {row.isNew ? (
+                      <Tag color="processing" style={{ margin: 0, fontSize: 10, lineHeight: '16px' }}>
+                        NEW
+                      </Tag>
+                    ) : (
+                      rowIdx + 1
+                    )}
                   </td>
                   {data &&
                     visibleColIndices.map((ci) => {
@@ -926,141 +1061,155 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
                       const isEditing = editingCell?.rowKey === row.rowKey && editingCell?.colIdx === ci;
                       const colName = data.columns[ci];
                       const colType = data.columnTypes[ci] || 'TEXT';
+                      const protectedReason = getProtectedReason(colName);
+                      const isAutoInc = autoIncrementSet.has(colName);
                       const fkInfo = fkByColumn.get(colName.toLowerCase());
                       const isCellSelected = selectedCell?.rowKey === row.rowKey && selectedCell?.colIdx === ci;
 
                       return (
                         <td
                           key={`${row.rowKey}-${colName}`}
-                          className={`qs-vgrid-td ${isDirty ? 'qs-cell-dirty' : ''}`}
-                          style={{
-                            maxWidth: 280,
-                            outline: isCellSelected ? `1.5px solid ${themeSpec.colors.accent}` : undefined
-                          }}
+                          className={`qs-vgrid-td qs-vgrid-td--editable ${isDirty ? 'qs-cell-dirty' : ''} ${
+                            isCellSelected ? 'qs-vgrid-td--selected' : ''
+                          }`}
                           onClick={() => setSelectedCell({ rowKey: row.rowKey, colIdx: ci })}
                           onDoubleClick={() => {
+                            if (protectedReason) {
+                              message.info(`${colName}：${protectedReason}`);
+                              return;
+                            }
+                            skipBlurCommitRef.current = false;
+                            setSelectedCell({ rowKey: row.rowKey, colIdx: ci });
                             setEditingCell({ rowKey: row.rowKey, colIdx: ci });
                             setEditingText(val === null || val === undefined ? '' : String(val));
                           }}
                         >
-                          {isEditing ? (
-                            <Input
-                              size="small"
-                              autoFocus
-                              value={editingText}
-                              onChange={(e) => setEditingText(e.target.value)}
-                              onPressEnter={commitCellEdit}
-                              onBlur={commitCellEdit}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Escape') {
-                                  setEditingCell(null);
-                                }
-                              }}
-                            />
-                          ) : (
-                            <Dropdown
-                              trigger={['contextMenu']}
-                              menu={{
-                                items: [
-                                  {
-                                    key: 'edit',
-                                    label: '编辑单元格',
-                                    onClick: () => {
-                                      setEditingCell({ rowKey: row.rowKey, colIdx: ci });
-                                      setEditingText(val === null || val === undefined ? '' : String(val));
+                          <Dropdown
+                            trigger={['contextMenu']}
+                            menu={{
+                              items: [
+                                {
+                                  key: 'edit',
+                                  label: '编辑单元格',
+                                  disabled: Boolean(protectedReason),
+                                  onClick: () => {
+                                    if (protectedReason) {
+                                      message.info(`${colName}：${protectedReason}`);
+                                      return;
                                     }
-                                  },
-                                  {
-                                    key: 'inspect',
-                                    icon: <FileSearchOutlined />,
-                                    label: '在检视器中查看 (JSON/XML/YAML/Hex)',
-                                    onClick: () =>
-                                      setInspectedCell({
-                                        column: colName,
-                                        columnType: colType,
-                                        value: val === null || val === undefined ? '' : String(val),
-                                        rowIndex: rowIdx
+                                    skipBlurCommitRef.current = false;
+                                    setEditingCell({ rowKey: row.rowKey, colIdx: ci });
+                                    setEditingText(val === null || val === undefined ? '' : String(val));
+                                  }
+                                },
+                                {
+                                  key: 'inspect',
+                                  icon: <FileSearchOutlined />,
+                                  label: '在检视器中查看 (JSON/XML/YAML/Hex)',
+                                  onClick: () =>
+                                    setInspectedCell({
+                                      column: colName,
+                                      columnType: colType,
+                                      value: val === null || val === undefined ? '' : String(val),
+                                      rowIndex: rowIdx
+                                    })
+                                },
+                                {
+                                  key: 'set_null',
+                                  label: '设为 NULL',
+                                  disabled: Boolean(protectedReason),
+                                  onClick: () => {
+                                    if (protectedReason) {
+                                      message.info(`${colName}：${protectedReason}`);
+                                      return;
+                                    }
+                                    setRows((prev) =>
+                                      prev.map((r) => {
+                                        if (r.rowKey !== row.rowKey) return r;
+                                        const nextVals = [...r.values];
+                                        nextVals[ci] = null;
+                                        return { ...r, values: nextVals };
                                       })
-                                  },
-                                  {
-                                    key: 'set_null',
-                                    label: '设为 NULL',
-                                    onClick: () =>
-                                      setRows((prev) =>
-                                        prev.map((r) => {
-                                          if (r.rowKey !== row.rowKey) return r;
-                                          const nextVals = [...r.values];
-                                          nextVals[ci] = null;
-                                          return { ...r, values: nextVals };
-                                        })
-                                      )
-                                  },
-                                  ...(fkInfo && val !== null && val !== undefined
-                                    ? [
-                                        {
-                                          key: 'fk_jump',
-                                          icon: <LinkOutlined />,
-                                          label: `跳转关联父表 ${fkInfo.fk.refTable}`,
-                                          onClick: () => handleNavigateForeignKey(fkInfo, val)
-                                        }
-                                      ]
-                                    : [])
-                                ]
-                              }}
+                                    );
+                                  }
+                                },
+                                ...(fkInfo && val !== null && val !== undefined
+                                  ? [
+                                      {
+                                        key: 'fk_jump',
+                                        icon: <LinkOutlined />,
+                                        label: `跳转关联父表 ${fkInfo.fk.refTable}`,
+                                        onClick: () => handleNavigateForeignKey(fkInfo, val)
+                                      }
+                                    ]
+                                  : [])
+                              ]
+                            }}
+                          >
+                            <div
+                              className="qs-vgrid-cell-display"
+                              style={{ visibility: isEditing ? 'hidden' : 'visible' }}
                             >
-                              <div
+                              <span
                                 style={{
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'space-between',
-                                  gap: 6,
-                                  minWidth: 0
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  flex: 1
                                 }}
                               >
-                                <span
-                                  style={{
-                                    overflow: 'hidden',
-                                    textOverflow: 'ellipsis',
-                                    flex: 1
-                                  }}
-                                >
-                                  {val === null || val === undefined ? (
-                                    <Tag style={{ fontSize: 10, lineHeight: '16px', margin: 0, opacity: 0.7 }}>
-                                      NULL
-                                    </Tag>
-                                  ) : (
-                                    <span className="qs-mono">{String(val)}</span>
-                                  )}
-                                </span>
+                                {val === null || val === undefined ? (
+                                  <Tag style={{ fontSize: 10, lineHeight: '16px', margin: 0, opacity: 0.7 }}>
+                                    {row.isNew && (protectedReason || isAutoInc) ? 'AUTO' : 'NULL'}
+                                  </Tag>
+                                ) : (
+                                  <span className="qs-mono">{String(val)}</span>
+                                )}
+                              </span>
+                              {fkInfo && val !== null && val !== undefined && (
                                 <Space size={4} style={{ flexShrink: 0 }}>
-                                  {fkInfo && val !== null && val !== undefined && (
-                                    <Tooltip title={`外键跳转 ${fkInfo.fk.refTable} (${fkInfo.refCol} = ${String(val)})`}>
-                                      <LinkOutlined
-                                        style={{ color: themeSpec.colors.accent, fontSize: 12, cursor: 'pointer' }}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          handleNavigateForeignKey(fkInfo, val);
-                                        }}
-                                      />
-                                    </Tooltip>
-                                  )}
-                                  <Tooltip title="结构化检视 (JSON/XML/YAML/Hex)">
-                                    <FileSearchOutlined
-                                      style={{ color: themeSpec.colors.textMuted, fontSize: 12, flexShrink: 0 }}
+                                  <Tooltip title={`外键跳转 ${fkInfo.fk.refTable} (${fkInfo.refCol} = ${String(val)})`}>
+                                    <LinkOutlined
+                                      style={{ color: themeSpec.colors.accent, fontSize: 12, cursor: 'pointer' }}
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        setInspectedCell({
-                                          column: colName,
-                                          columnType: colType,
-                                          value: val === null || val === undefined ? '' : String(val),
-                                          rowIndex: rowIdx
-                                        });
+                                        handleNavigateForeignKey(fkInfo, val);
                                       }}
                                     />
                                   </Tooltip>
                                 </Space>
-                              </div>
-                            </Dropdown>
+                              )}
+                            </div>
+                          </Dropdown>
+                          {isEditing && (
+                            <input
+                              className="qs-vgrid-inline-input qs-mono"
+                              autoFocus
+                              value={editingText}
+                              onChange={(e) => setEditingText(e.target.value)}
+                              onClick={(e) => e.stopPropagation()}
+                              onDoubleClick={(e) => e.stopPropagation()}
+                              onBlur={() => {
+                                if (!skipBlurCommitRef.current) {
+                                  commitCellEdit(0);
+                                }
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  commitCellEdit(0);
+                                } else if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  skipBlurCommitRef.current = true;
+                                  setEditingCell(null);
+                                  window.requestAnimationFrame(() => {
+                                    skipBlurCommitRef.current = false;
+                                  });
+                                } else if (e.key === 'Tab') {
+                                  e.preventDefault();
+                                  commitCellEdit(e.shiftKey ? -1 : 1);
+                                }
+                              }}
+                            />
                           )}
                         </td>
                       );
@@ -1073,13 +1222,25 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
       </div>
 
       {/* Footer Info */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <Space size={8}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <Space size={8} wrap>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            双击单元格直接编辑 · 点击放大镜图标或右键打开 JSON / XML / YAML / Hex 检视器
+            双击单元格直接编辑 · Tab / Shift+Tab 切换相邻列 · 选中单元格后可点击工具栏「检视单元格」或右键查看 JSON / XML / YAML / Hex
           </Typography.Text>
           {Boolean(data?.maskedCount) && (
-            <Tag color="purple">已动态脱敏 {data?.maskedCount} 处敏感字段</Tag>
+            <Tag color="purple">
+              已动态脱敏 {data?.maskedCount} 处敏感字段
+              {data?.maskedColumns?.length ? ` (${data.maskedColumns.join(', ')})` : ''}
+            </Tag>
+          )}
+          {selectedFkJump && (
+            <Button
+              size="small"
+              icon={<LinkOutlined />}
+              onClick={() => handleNavigateForeignKey(selectedFkJump.fkInfo, selectedFkJump.val)}
+            >
+              跳转父表 {selectedFkJump.fkInfo.fk.refTable}
+            </Button>
           )}
         </Space>
         {data && (
@@ -1212,85 +1373,40 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
         )}
       </Drawer>
 
-      {/* CSV / JSON Import Wizard Modal */}
-      <Modal
-        title={`导入数据到 ${schema}.${table}`}
+      <TableImportWizardModal
         open={importModalOpen}
-        width={700}
-        onCancel={() => setImportModalOpen(false)}
-        footer={[
-          <Button key="close" onClick={() => setImportModalOpen(false)}>
-            取消
-          </Button>,
-          onOpenInQuery && (
-            <Button
-              key="open-sql"
-              icon={<CodeOutlined />}
-              disabled={parsedImport.rows.length === 0}
-              onClick={() => {
-                setImportModalOpen(false);
-                onOpenInQuery(parsedImport.sql, `导入 ${table} (${parsedImport.rows.length} 行)`);
-              }}
-            >
-              在查询页打开 INSERT SQL
-            </Button>
-          ),
-          <Button
-            key="append"
-            type="primary"
-            disabled={parsedImport.rows.length === 0}
-            onClick={() => {
-              if (!data) return;
-              const appended: DraftRow[] = parsedImport.rows.map((vals, i) => ({
-                rowKey: `imp-${Date.now()}-${i}`,
-                isNew: true,
-                isDeleted: false,
-                original: data.columns.map(() => null),
-                values: vals
-              }));
-              setRows((prev) => [...appended, ...prev]);
-              setImportModalOpen(false);
-              setImportRawText('');
-              message.success(`已向草稿追加 ${appended.length} 行（可通过预览 SQL / 提交修改落库）`);
-            }}
-          >
-            追加到编辑草稿 ({parsedImport.rows.length} 行)
-          </Button>
-        ].filter(Boolean)}
-      >
-        <Space direction="vertical" style={{ width: '100%' }} size={10}>
-          <Space style={{ justifyContent: 'space-between', width: '100%' }}>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              支持粘贴 CSV（首行含列名自动映射）或 JSON 对象数组；单次最多预览 200 行。
-            </Typography.Text>
-            <input
-              type="file"
-              accept=".csv,.json,.txt"
-              onChange={async (e) => {
-                const f = e.target.files?.[0];
-                e.target.value = '';
-                if (!f) return;
-                setImportRawText(await f.text());
-              }}
-            />
-          </Space>
-          <Input.TextArea
-            rows={6}
-            className="qs-mono"
-            placeholder={data ? `${data.columns.slice(0, 4).join(',')}\nval1,val2,val3,val4` : '粘贴 CSV 或 JSON 数组'}
-            value={importRawText}
-            onChange={(e) => setImportRawText(e.target.value)}
-          />
-          <div style={{ height: 180, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-            <CodeMirrorEditor
-              value={parsedImport.sql || '-- 映射后的 INSERT SQL 预览将在此显示'}
-              language="sql"
-              dialect={asset?.driverKey}
-              readOnly
-            />
-          </div>
-        </Space>
-      </Modal>
+        asset={asset}
+        database={database}
+        schema={schema}
+        table={table}
+        tableColumns={data?.columns || []}
+        tableColumnTypes={data?.columnTypes || []}
+        isWriteRestricted={isWriteRestricted}
+        onClose={() => setImportModalOpen(false)}
+        onReloadTableData={loadData}
+        onOpenInQuery={onOpenInQuery}
+        onSubmitTicket={(sql, title) =>
+          openTicketModal({
+            sql,
+            assetId: asset?.id,
+            database: database || asset?.dbName,
+            schema,
+            kind: 'dml_change',
+            title
+          })
+        }
+        onAppendDraftRows={(mappedRows) => {
+          if (!data) return;
+          const appended: DraftRow[] = mappedRows.map((vals, i) => ({
+            rowKey: `imp-${Date.now()}-${i}`,
+            isNew: true,
+            isDeleted: false,
+            original: data.columns.map(() => null),
+            values: vals
+          }));
+          setRows((prev) => [...appended, ...prev]);
+        }}
+      />
     </div>
   );
 };

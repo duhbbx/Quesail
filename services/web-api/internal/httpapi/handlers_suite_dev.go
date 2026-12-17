@@ -418,6 +418,7 @@ func (s *Server) handleCreateExport(w http.ResponseWriter, r *http.Request) {
 		"format":   job.Format,
 		"maxRows":  maxRows,
 	})
+	s.recordExfiltrationCheck(r.Context(), p, asset, "export", int64(maxRows), clientIP(r))
 
 	go s.runExportJob(job, asset, p, maxRows)
 	writeJSON(w, http.StatusCreated, map[string]any{"job": job})
@@ -468,7 +469,7 @@ func (s *Server) runExportJob(job db.ExportJob, asset db.Asset, principal *rbac.
 		return
 	}
 
-	maskedRows, maskCount := rbac.MaskQueryRows(qRes.Columns, qRes.Rows, principal.MaskingRules)
+	maskedRows, maskCount, _, _ := s.applyDynamicMasking(ctx, principal, asset, job.DatabaseName, "", qRes.Columns, qRes.Rows)
 
 	ext := "." + job.Format
 	outPath := filepath.Join(s.exportBaseDir(), "exports", job.ID+ext)
@@ -734,7 +735,7 @@ func (s *Server) handleRunScheduledSQL(w http.ResponseWriter, r *http.Request) {
 			job.LastSummary = qRes.Error
 		}
 	} else {
-		maskedRows, _ := rbac.MaskQueryRows(qRes.Columns, qRes.Rows, p.MaskingRules)
+		maskedRows, _, _, _ := s.applyDynamicMasking(r.Context(), p, asset, targetDB, "", qRes.Columns, qRes.Rows)
 		qRes.Rows = maskedRows
 		job.LastStatus = "succeeded"
 		job.LastSummary = fmt.Sprintf("rows=%d, affected=%d, elapsed=%dms", len(qRes.Rows), qRes.AffectedRows, qRes.ElapsedMs)

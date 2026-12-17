@@ -2,19 +2,21 @@ name: quesail-platform
 
 services:
   # ---------------------------------------------------------------------------
-  # 1. Default Single-Node SQLite Quickstart (Zero external DB required)
+  # 1. Default Single-Node SQLite Quickstart (Pull-and-run, zero external DB)
   #    Usage: docker compose up -d
+  #    Source build: docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
   # ---------------------------------------------------------------------------
   quesail-web:
-    build:
-      context: ../..
-      dockerfile: deploy/docker/${QUESAIL_DOCKERFILE:-Dockerfile.full}
-    image: quesail/web:${QUESAIL_TAG:-v1.0.0-full}
+    image: ${QUESAIL_IMAGE:-ghcr.io/duhbbx/quesail-web}:${QUESAIL_TAG:-latest}
     container_name: quesail-web
     restart: unless-stopped
     ports:
       - "${QUESAIL_HTTP_PORT:-8080}:8080"
+      - "${QUESAIL_PROXY_PG_PORT:-15432}:15432"
+      - "${QUESAIL_PROXY_MYSQL_PORT:-13306}:13306"
+      - "${QUESAIL_PROXY_REDIS_PORT:-16379}:16379"
     environment:
+      TZ: "${TZ:-Asia/Shanghai}"
       QUESAIL_LISTEN_ADDR: ":8080"
       QUESAIL_DB_DRIVER: "${QUESAIL_DB_DRIVER:-sqlite}"
       QUESAIL_DB_DSN: "${QUESAIL_DB_DSN:-/var/lib/quesail/data/quesail.db}"
@@ -24,10 +26,24 @@ services:
       QUESAIL_RECORDINGS_DIR: "/var/lib/quesail/recordings"
       QUESAIL_RECORDING_MAX_BYTES: "${QUESAIL_RECORDING_MAX_BYTES:-52428800}"
       QUESAIL_DRIVERS_DIR: "/var/lib/quesail/drivers"
+      QUESAIL_PROXY_PG_ADDR: "${QUESAIL_PROXY_PG_ADDR:-:15432}"
+      QUESAIL_PROXY_MYSQL_ADDR: "${QUESAIL_PROXY_MYSQL_ADDR:-:13306}"
+      QUESAIL_PROXY_REDIS_ADDR: "${QUESAIL_PROXY_REDIS_ADDR:-:16379}"
     volumes:
       - quesail_data:/var/lib/quesail/data
       - quesail_recordings:/var/lib/quesail/recordings
       - quesail_drivers:/var/lib/quesail/drivers
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/api/v1/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "5"
     security_opt:
       - no-new-privileges:true
     networks:
@@ -43,7 +59,8 @@ services:
     profiles: ["tls"]
     restart: unless-stopped
     depends_on:
-      - quesail-web
+      quesail-web:
+        condition: service_healthy
     ports:
       - "80:80"
       - "443:443"
@@ -53,12 +70,17 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
     networks:
       - quesail-net
 
   # ---------------------------------------------------------------------------
   # 3. Optional PostgreSQL 16 Business Metadata DB (Profile: postgres)
-  #    Usage: QUESAIL_DB_DRIVER=postgresql QUESAIL_DB_DSN="postgres://<user>:<password>@postgres:5432/quesail?sslmode=disable" docker compose --profile postgres up -d
+  #    Usage: QUESAIL_DB_DRIVER=postgresql QUESAIL_DB_DSN="postgres://quesail:<password>@postgres:5432/quesail?sslmode=disable" docker compose --profile postgres up -d
   # ---------------------------------------------------------------------------
   postgres:
     image: postgres:16-alpine
@@ -76,12 +98,17 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
     networks:
       - quesail-net
 
   # ---------------------------------------------------------------------------
   # 4. Optional MySQL 8.0 Business Metadata DB (Profile: mysql)
-  #    Usage: QUESAIL_DB_DRIVER=mysql QUESAIL_DB_DSN="quesail:change_me_mysql@tcp(mysql:3306)/quesail?charset=utf8mb4&parseTime=true" docker compose --profile mysql up -d
+  #    Usage: QUESAIL_DB_DRIVER=mysql QUESAIL_DB_DSN="quesail:<password>@tcp(mysql:3306)/quesail?charset=utf8mb4&parseTime=true" docker compose --profile mysql up -d
   # ---------------------------------------------------------------------------
   mysql:
     image: mysql:8.0
@@ -101,12 +128,17 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
     networks:
       - quesail-net
 
   # ---------------------------------------------------------------------------
-  # 5. Optional External Oracle 19c+ Metadata Wiring Reference (Profile: oracle-external)
-  #    Note: Uses pure-Go go-ora/v2 EasyConnect DSN (host:port/service_name), no Instant Client required.
+  # 5. Optional External Oracle 19c+ Metadata Wiring Reference
+  #    Uses pure-Go go-ora/v2 EasyConnect DSN (host:port/service_name), no Instant Client required.
   #    Example: QUESAIL_DB_DRIVER=oracle QUESAIL_DB_DSN="oracle://quesail:password@oracle-host:1521/ORCLPDB1"
   # ---------------------------------------------------------------------------
 

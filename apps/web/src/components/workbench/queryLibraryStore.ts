@@ -13,6 +13,14 @@ const STORAGE_KEY = 'quesail_query_library_v1';
 
 const SEED_QUERIES: SavedQueryItem[] = [
   {
+    id: 'seed-orders-param-template',
+    title: '订单状态与时间区间参数化排查',
+    description: '带 :status 和 {{start_date}} 参数占位符的可复用排查模板',
+    tags: ['参数化模板', '订单'],
+    sql: `SELECT id, order_no, user_id, status, amount_cents, created_at\nFROM public.orders\nWHERE status = :status\n  AND created_at >= {{start_date}}\nORDER BY id DESC\nLIMIT 100;`,
+    updatedMs: 1734337000000
+  },
+  {
     id: 'seed-orders-trend',
     title: '订单按日成交趋势统计',
     description: '按天与状态统计订单量、GMV 金额汇总（可直接配合图表页签使用）',

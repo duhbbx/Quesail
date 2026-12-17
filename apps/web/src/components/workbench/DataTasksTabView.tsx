@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Button,
@@ -6,8 +6,11 @@ import {
   Empty,
   Form,
   Input,
+  InputNumber,
   Modal,
   Popconfirm,
+  Progress,
+  Segmented,
   Select,
   Space,
   Statistic,
@@ -15,18 +18,24 @@ import {
   Table,
   Tabs,
   Tag,
+  Tooltip,
   Typography,
   message
 } from 'antd';
 import {
   BranchesOutlined,
+  ClearOutlined,
   ClockCircleOutlined,
+  CodeOutlined,
   DeleteOutlined,
   DownloadOutlined,
   EditOutlined,
   PlayCircleOutlined,
   PlusOutlined,
-  ReloadOutlined
+  ReloadOutlined,
+  SearchOutlined,
+  SendOutlined,
+  StopOutlined
 } from '@ant-design/icons';
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
@@ -35,11 +44,15 @@ import type {
   DependenciesResponse,
   ExportJobItem,
   NotificationChannel,
-  ScheduledSqlTask
+  ScheduledSqlTask,
+  TableDetailResponse
 } from '../../types/api';
+import { canWriteAssetDirectly } from '../../utils/engineProfiles';
+import { formatQualifiedSqlName, quoteSqlIdentifier } from '../../utils/sqlIdentifiers';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { EnvBadge } from '../EnvBadge';
 import { showErrorModal } from '../ErrorDialog';
+import { discoverAssetTableDetails } from './tableMetadataHelper';
 
 interface DataTasksTabViewProps {
   dbAssets: AssetItem[];
@@ -61,7 +74,7 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
   defaultDatabase,
   onOpenInQuery
 }) => {
-  const { themeSpec } = useApp();
+  const { themeSpec, envPolicies, hasCapability, openTicketModal } = useApp();
   const c = themeSpec.colors;
 
   // Sub-tab 1: Async Masked Export Center
@@ -90,6 +103,218 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
   const [depData, setDepData] = useState<DependenciesResponse | null>(null);
   const [depFilter, setDepFilter] = useState('');
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
+
+  // Sub-tab 4: Data Archiving & TTL Cleanup Wizard
+  const [archAssetId, setArchAssetId] = useState<string>(defaultAssetId || dbAssets[0]?.id || '');
+  const [archTables, setArchTables] = useState<TableDetailResponse[]>([]);
+  const [archTableName, setArchTableName] = useState<string>('');
+  const [archTimeCol, setArchTimeCol] = useState<string>('');
+  const [archDays, setArchDays] = useState<number>(90);
+  const [archExtraWhere, setArchExtraWhere] = useState<string>('');
+  const [archMode, setArchMode] = useState<'archive_and_delete' | 'delete_only'>('archive_and_delete');
+  const [archTargetTable, setArchTargetTable] = useState<string>('');
+  const [archBatchSize, setArchBatchSize] = useState<number>(500);
+  const [archSleepMs, setArchSleepMs] = useState<number>(200);
+  const [archCountLoading, setArchCountLoading] = useState(false);
+  const [archMatchedCount, setArchMatchedCount] = useState<number | null>(null);
+  const [archRunning, setArchRunning] = useState(false);
+  const [archProgress, setArchProgress] = useState<{ batch: number; processed: number; maxBatches: number } | null>(null);
+  const archAbortRef = useRef(false);
+
+  const archAsset = useMemo(
+    () => dbAssets.find((a) => a.id === archAssetId) || dbAssets[0] || null,
+    [dbAssets, archAssetId]
+  );
+
+  const activeArchTable = useMemo(
+    () => archTables.find((t) => t.table === archTableName) || archTables[0] || null,
+    [archTables, archTableName]
+  );
+
+  useEffect(() => {
+    if (!archAsset) {
+      setArchTables([]);
+      return;
+    }
+    let active = true;
+    void discoverAssetTableDetails(archAsset, archAsset.dbName, 30)
+      .then((res) => {
+        if (!active) return;
+        setArchTables(res.details);
+        if (res.details[0]) {
+          setArchTableName(res.details[0].table);
+        } else {
+          setArchTableName('');
+        }
+      })
+      .catch(() => {
+        if (active) setArchTables([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [archAsset]);
+
+  useEffect(() => {
+    if (!activeArchTable) {
+      setArchTimeCol('');
+      setArchTargetTable('');
+      setArchMatchedCount(null);
+      return;
+    }
+    const timeCandidate =
+      activeArchTable.columns.find((col) => {
+        const t = (col.type || '').toLowerCase();
+        const n = col.name.toLowerCase();
+        return t.includes('date') || t.includes('time') || n.includes('created') || n.includes('updated') || n.endsWith('_at');
+      }) || activeArchTable.columns[0];
+    setArchTimeCol(timeCandidate?.name || '');
+    setArchTargetTable(`${activeArchTable.table}_archive`);
+    setArchMatchedCount(null);
+  }, [activeArchTable]);
+
+  const archPlan = useMemo(() => {
+    if (!archAsset || !activeArchTable || !archTimeCol) {
+      return { fullSrc: '', fullTgt: '', countSql: '', batchSql: '', previewSql: '' };
+    }
+    const dialect = archAsset.driverKey;
+    const d = (dialect || '').toLowerCase();
+    const fullSrc = formatQualifiedSqlName([activeArchTable.schema, activeArchTable.table], dialect);
+    const tgtRaw = (archTargetTable || `${activeArchTable.table}_archive`).trim();
+    const fullTgt = tgtRaw.includes('.')
+      ? formatQualifiedSqlName(tgtRaw.split('.'), dialect)
+      : formatQualifiedSqlName([activeArchTable.schema, tgtRaw], dialect);
+    const qCol = quoteSqlIdentifier(archTimeCol, dialect);
+    const safeDays = Math.max(1, Math.min(3650, Number(archDays || 90)));
+
+    let timeCutoff = `CURRENT_TIMESTAMP - INTERVAL '${safeDays}' DAY`;
+    if (d.includes('mysql') || d.includes('maria') || d.includes('tidb') || d.includes('doris') || d.includes('starrocks')) {
+      timeCutoff = `DATE_SUB(NOW(), INTERVAL ${safeDays} DAY)`;
+    } else if (d.includes('postgres') || d.includes('kingbase') || d.includes('vastbase') || d.includes('highgo') || d.includes('opengauss') || d.includes('gauss') || d.includes('duckdb')) {
+      timeCutoff = `CURRENT_TIMESTAMP - INTERVAL '${safeDays} days'`;
+    } else if (d.includes('mssql') || d.includes('sqlserver')) {
+      timeCutoff = `DATEADD(day, -${safeDays}, GETDATE())`;
+    } else if (d.includes('sqlite')) {
+      timeCutoff = `datetime('now', '-${safeDays} days')`;
+    } else if (d.includes('oracle') || d.includes('dameng') || d === 'dm' || d === 'dm8' || d.includes('yashan')) {
+      timeCutoff = `SYSTIMESTAMP - NUMTODSINTERVAL(${safeDays}, 'DAY')`;
+    }
+
+    const extra = archExtraWhere.trim();
+    const predicate = extra ? `${qCol} < ${timeCutoff} AND (${extra})` : `${qCol} < ${timeCutoff}`;
+    const countSql = `SELECT COUNT(*) AS match_count FROM ${fullSrc} WHERE ${predicate};`;
+
+    let insertStmt = '';
+    let deleteStmt = '';
+    if (d.includes('postgres') || d.includes('kingbase') || d.includes('vastbase') || d.includes('highgo') || d.includes('opengauss') || d.includes('gauss')) {
+      insertStmt = `INSERT INTO ${fullTgt} SELECT * FROM ${fullSrc} WHERE ${predicate} LIMIT ${archBatchSize};`;
+      deleteStmt = `DELETE FROM ${fullSrc} WHERE ctid IN (SELECT ctid FROM ${fullSrc} WHERE ${predicate} LIMIT ${archBatchSize});`;
+    } else if (d.includes('oracle') || d.includes('dameng') || d === 'dm' || d === 'dm8' || d.includes('yashan')) {
+      insertStmt = `INSERT INTO ${fullTgt} SELECT * FROM ${fullSrc} WHERE ${predicate} AND ROWNUM <= ${archBatchSize};`;
+      deleteStmt = `DELETE FROM ${fullSrc} WHERE ${predicate} AND ROWNUM <= ${archBatchSize};`;
+    } else if (d.includes('mssql') || d.includes('sqlserver')) {
+      insertStmt = `INSERT INTO ${fullTgt} SELECT TOP (${archBatchSize}) * FROM ${fullSrc} WHERE ${predicate};`;
+      deleteStmt = `DELETE TOP (${archBatchSize}) FROM ${fullSrc} WHERE ${predicate};`;
+    } else if (d.includes('sqlite')) {
+      insertStmt = `INSERT INTO ${fullTgt} SELECT * FROM ${fullSrc} WHERE ${predicate} LIMIT ${archBatchSize};`;
+      deleteStmt = `DELETE FROM ${fullSrc} WHERE rowid IN (SELECT rowid FROM ${fullSrc} WHERE ${predicate} LIMIT ${archBatchSize});`;
+    } else {
+      insertStmt = `INSERT INTO ${fullTgt} SELECT * FROM ${fullSrc} WHERE ${predicate} LIMIT ${archBatchSize};`;
+      deleteStmt = `DELETE FROM ${fullSrc} WHERE ${predicate} LIMIT ${archBatchSize};`;
+    }
+
+    const stmts = archMode === 'archive_and_delete' ? [insertStmt, deleteStmt] : [deleteStmt];
+    const batchSql = stmts.join('\n');
+    const previewSql = `-- 待归档/清理行数预估:\n${countSql}\n\n-- 单批分片执行 (${archBatchSize} 行/批，间隔 ${archSleepMs}ms):\n${batchSql}`;
+    return { fullSrc, fullTgt, countSql, batchSql, previewSql };
+  }, [archAsset, activeArchTable, archTimeCol, archDays, archExtraWhere, archMode, archTargetTable, archBatchSize, archSleepMs]);
+
+  const archEnvPolicy = useMemo(
+    () => envPolicies.find((p) => p.envTier === (archAsset?.envTier === 'staging' ? 'prod' : archAsset?.envTier)),
+    [envPolicies, archAsset]
+  );
+
+  const canExecuteArchiveDirectly = Boolean(
+    archAsset &&
+      !archEnvPolicy?.requireTicket &&
+      canWriteAssetDirectly(archAsset, hasCapability('query:write_direct'), archAsset.dbName)
+  );
+
+  const handleCountArchiveRows = async () => {
+    if (!archAsset || !archPlan.countSql) return;
+    setArchCountLoading(true);
+    try {
+      const res = await api.runWorkbenchQuery(archAsset.id, {
+        database: archAsset.dbName,
+        schema: activeArchTable?.schema || undefined,
+        sql: archPlan.countSql,
+        maxRows: 10
+      });
+      const rawVal = res.rows?.[0]?.[0];
+      const countNum = Number(rawVal ?? 0);
+      setArchMatchedCount(Number.isFinite(countNum) ? countNum : 0);
+      message.success(`统计完成：当前符合条件的待处理记录共 ${Number.isFinite(countNum) ? countNum : 0} 行`);
+    } catch (err) {
+      showErrorModal({
+        key: `archive-count:${archAsset.id}`,
+        title: '统计待归档行数失败',
+        error: err,
+        asset: archAsset
+      });
+    } finally {
+      setArchCountLoading(false);
+    }
+  };
+
+  const handleRunArchiveBatches = () => {
+    if (!archAsset || !activeArchTable || !archPlan.batchSql || !canExecuteArchiveDirectly) return;
+    Modal.confirm({
+      title: `确认对 ${archPlan.fullSrc} 执行分批${archMode === 'archive_and_delete' ? '归档并清理' : 'TTL 清理'}`,
+      content: `每批最多处理 ${archBatchSize} 行，批次间隔 ${archSleepMs}ms，单次最多安全推进 50 批。`,
+      okText: '开始分批执行',
+      cancelText: '取消',
+      onOk: async () => {
+        archAbortRef.current = false;
+        setArchRunning(true);
+        const maxBatches = 50;
+        let processed = 0;
+        setArchProgress({ batch: 0, processed: 0, maxBatches });
+        try {
+          for (let b = 1; b <= maxBatches; b += 1) {
+            if (archAbortRef.current) {
+              message.warning(`已停止分批归档：共执行 ${b - 1} 批，累计影响 ${processed} 行`);
+              break;
+            }
+            const res = await api.runWorkbenchQuery(archAsset.id, {
+              database: archAsset.dbName,
+              schema: activeArchTable.schema || undefined,
+              sql: archPlan.batchSql,
+              maxRows: 100
+            });
+            const affected = Number(res.affectedRows || 0);
+            processed += affected;
+            setArchProgress({ batch: b, processed, maxBatches });
+            if (affected === 0 || affected < archBatchSize) {
+              message.success(`数据归档/清理已完成：共执行 ${b} 批，累计处理 ${processed} 行`);
+              break;
+            }
+            if (archSleepMs > 0) {
+              await new Promise((resolve) => window.setTimeout(resolve, archSleepMs));
+            }
+          }
+        } catch (err) {
+          showErrorModal({
+            key: `archive-exec:${archAsset.id}`,
+            title: `分批归档/清理中断（此前累计 ${processed} 行）`,
+            error: err,
+            asset: archAsset
+          });
+        } finally {
+          setArchRunning(false);
+        }
+      }
+    });
+  };
 
   const loadExports = useCallback(async () => {
     setExportsLoading(true);
@@ -476,6 +701,9 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
                   <Space wrap size={8}>
                     <Select
                       size="small"
+                      showSearch
+                      optionFilterProp="label"
+                      popupMatchSelectWidth={false}
                       style={{ width: 240 }}
                       value={depAssetId}
                       onChange={(id) => {
@@ -647,6 +875,273 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
                 )}
               </Space>
             )
+          },
+          {
+            key: 'archive',
+            label: (
+              <Space size={5}>
+                <ClearOutlined />
+                <span>数据归档与清理</span>
+              </Space>
+            ),
+            children: (
+              <Space direction="vertical" style={{ width: '100%' }} size={12}>
+                <Alert
+                  type="info"
+                  showIcon
+                  message="低锁分批归档 / TTL 清理向导：按时间条件小事务限速推进，降低大表一次性删除导致的锁等待与主从延迟"
+                />
+
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    gap: 10,
+                    alignItems: 'center',
+                    padding: 10,
+                    borderRadius: 6,
+                    background: c.bgSubtle,
+                    border: `1px solid ${c.borderSubtle}`
+                  }}
+                >
+                  <Select
+                    size="small"
+                    showSearch
+                    optionFilterProp="label"
+                    popupMatchSelectWidth={false}
+                    style={{ width: 220 }}
+                    value={archAsset?.id}
+                    onChange={setArchAssetId}
+                    placeholder="选择数据源"
+                    options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.driverKey})` }))}
+                  />
+                  <Select
+                    size="small"
+                    showSearch
+                    optionFilterProp="label"
+                    popupMatchSelectWidth={false}
+                    style={{ width: 210 }}
+                    value={activeArchTable?.table}
+                    onChange={setArchTableName}
+                    placeholder="搜索并选择源表"
+                    options={archTables.map((t) => ({
+                      value: t.table,
+                      label: t.schema ? `${t.schema}.${t.table}` : t.table
+                    }))}
+                  />
+                  <Select
+                    size="small"
+                    showSearch
+                    style={{ width: 165 }}
+                    value={archTimeCol || undefined}
+                    onChange={setArchTimeCol}
+                    placeholder="时间基准列"
+                    options={(activeArchTable?.columns || []).map((col) => ({
+                      value: col.name,
+                      label: `${col.name} (${col.type})`
+                    }))}
+                  />
+                  <Space size={4}>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      保留最近
+                    </Typography.Text>
+                    <InputNumber
+                      size="small"
+                      min={1}
+                      max={3650}
+                      addonAfter="天"
+                      style={{ width: 104 }}
+                      value={archDays}
+                      onChange={(v) => typeof v === 'number' && setArchDays(v)}
+                    />
+                  </Space>
+                  <Segmented
+                    size="small"
+                    value={archMode}
+                    onChange={(val) => setArchMode(val as 'archive_and_delete' | 'delete_only')}
+                    options={[
+                      { value: 'archive_and_delete', label: '归档并清理' },
+                      { value: 'delete_only', label: '仅分批清理' }
+                    ]}
+                  />
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    gap: 10,
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: 10,
+                    borderRadius: 6,
+                    background: c.bgSubtle,
+                    border: `1px solid ${c.borderSubtle}`
+                  }}
+                >
+                  <Space wrap size={8}>
+                    {archMode === 'archive_and_delete' && (
+                      <Input
+                        size="small"
+                        addonBefore="归档目标表"
+                        style={{ width: 250 }}
+                        value={archTargetTable}
+                        onChange={(e) => setArchTargetTable(e.target.value)}
+                      />
+                    )}
+                    <Input
+                      size="small"
+                      addonBefore="附加 WHERE"
+                      placeholder="例如: status = 'CLOSED'"
+                      style={{ width: 250 }}
+                      value={archExtraWhere}
+                      onChange={(e) => setArchExtraWhere(e.target.value)}
+                    />
+                    <Select
+                      size="small"
+                      style={{ width: 125 }}
+                      value={archBatchSize}
+                      onChange={setArchBatchSize}
+                      options={[100, 500, 1000, 2000].map((n) => ({ value: n, label: `${n} 行/批` }))}
+                    />
+                    <Select
+                      size="small"
+                      style={{ width: 120 }}
+                      value={archSleepMs}
+                      onChange={setArchSleepMs}
+                      options={[
+                        { value: 0, label: '无休眠' },
+                        { value: 200, label: '休眠 200ms' },
+                        { value: 500, label: '休眠 500ms' },
+                        { value: 1000, label: '休眠 1000ms' }
+                      ]}
+                    />
+                  </Space>
+
+                  <Space wrap size={6}>
+                    <Button
+                      size="small"
+                      icon={<SearchOutlined />}
+                      loading={archCountLoading}
+                      disabled={!archPlan.countSql || archRunning}
+                      onClick={() => void handleCountArchiveRows()}
+                    >
+                      统计待归档行数
+                    </Button>
+                    <Tooltip
+                      title={
+                        canExecuteArchiveDirectly
+                          ? '按小批次低锁限速执行归档/清理'
+                          : '生产环境、只读或无直写权限资产请先预览并转工单审批'
+                      }
+                    >
+                      <Button
+                        size="small"
+                        type="primary"
+                        icon={<PlayCircleOutlined />}
+                        loading={archRunning}
+                        disabled={!archPlan.batchSql || !canExecuteArchiveDirectly}
+                        onClick={handleRunArchiveBatches}
+                      >
+                        分批执行
+                      </Button>
+                    </Tooltip>
+                    {archRunning && (
+                      <Button
+                        size="small"
+                        danger
+                        icon={<StopOutlined />}
+                        onClick={() => {
+                          archAbortRef.current = true;
+                        }}
+                      >
+                        停止
+                      </Button>
+                    )}
+                    {onOpenInQuery && (
+                      <Button
+                        size="small"
+                        icon={<CodeOutlined />}
+                        disabled={!archPlan.previewSql}
+                        onClick={() =>
+                          onOpenInQuery(
+                            archPlan.previewSql,
+                            `归档清理 (${activeArchTable?.table || ''})`,
+                            archAsset?.id
+                          )
+                        }
+                      >
+                        在查询页打开
+                      </Button>
+                    )}
+                    <Button
+                      size="small"
+                      icon={<SendOutlined />}
+                      disabled={!archPlan.batchSql}
+                      onClick={() =>
+                        openTicketModal({
+                          sql: archPlan.batchSql,
+                          assetId: archAsset?.id,
+                          database: archAsset?.dbName,
+                          schema: activeArchTable?.schema,
+                          kind: 'dml_change',
+                          title: `数据归档清理: ${activeArchTable?.table || ''}`
+                        })
+                      }
+                    >
+                      转工单审批
+                    </Button>
+                  </Space>
+                </div>
+
+                {archMatchedCount !== null && (
+                  <Alert
+                    type={archMatchedCount > 0 ? 'warning' : 'success'}
+                    showIcon
+                    message={`当前满足条件的历史数据共 ${archMatchedCount.toLocaleString()} 行（按每批 ${archBatchSize} 行约需 ${Math.ceil(
+                      archMatchedCount / Math.max(archBatchSize, 1)
+                    )} 批）`}
+                  />
+                )}
+
+                {archRunning && archProgress && (
+                  <div
+                    style={{
+                      padding: '8px 12px',
+                      borderRadius: 6,
+                      background: c.bgSubtle,
+                      border: `1px solid ${c.borderSubtle}`,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 12
+                    }}
+                  >
+                    <Typography.Text strong style={{ fontSize: 12, flexShrink: 0 }}>
+                      正在分批执行归档/清理
+                    </Typography.Text>
+                    <div style={{ flex: 1 }}>
+                      <Progress
+                        percent={Math.round((archProgress.batch / archProgress.maxBatches) * 100)}
+                        size="small"
+                        status="active"
+                      />
+                    </div>
+                    <Typography.Text type="secondary" style={{ fontSize: 12, flexShrink: 0 }}>
+                      第 {archProgress.batch} 批 · 累计处理 {archProgress.processed} 行
+                    </Typography.Text>
+                  </div>
+                )}
+
+                <div style={{ height: 320, display: 'flex', flexDirection: 'column' }}>
+                  <CodeMirrorEditor
+                    value={archPlan.previewSql || '-- 请选择源表与时间列后预览分批归档 SQL'}
+                    language="sql"
+                    dialect={archAsset?.driverKey}
+                    readOnly
+                  />
+                </div>
+              </Space>
+            )
           }
         ]}
       />
@@ -685,6 +1180,9 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
         <Space direction="vertical" style={{ width: '100%' }} size={10}>
           <Space wrap style={{ width: '100%' }}>
             <Select
+              showSearch
+              optionFilterProp="label"
+              popupMatchSelectWidth={false}
               style={{ width: 240 }}
               value={exportAssetId}
               onChange={(id) => {

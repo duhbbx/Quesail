@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -324,6 +326,90 @@ func (s *Server) handleListEnvPolicies(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
+func clampWatermarkInt(v any, def, minVal, maxVal int) int {
+	var parsed float64
+	switch n := v.(type) {
+	case float64:
+		parsed = n
+	case int:
+		parsed = float64(n)
+	case int64:
+		parsed = float64(n)
+	default:
+		return def
+	}
+	if math.IsNaN(parsed) || math.IsInf(parsed, 0) {
+		return def
+	}
+	iv := int(math.Round(parsed))
+	if iv < minVal {
+		return minVal
+	}
+	if iv > maxVal {
+		return maxVal
+	}
+	return iv
+}
+
+func sanitizeEnvPolicyWatermarkJSON(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return json.RawMessage(`{}`)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(trimmed, &root); err != nil || root == nil {
+		return json.RawMessage(`{}`)
+	}
+	if wmRaw, ok := root["watermark"]; ok {
+		if wmMap, ok := wmRaw.(map[string]any); ok {
+			opacity := 0.08
+			if v, exists := wmMap["opacity"]; exists {
+				if f, ok := v.(float64); ok && !math.IsNaN(f) && !math.IsInf(f, 0) {
+					if f < 0.02 {
+						opacity = 0.02
+					} else if f > 0.45 {
+						opacity = 0.45
+					} else {
+						opacity = math.Round(f*100) / 100
+					}
+				}
+			}
+			tone := "danger"
+			if tStr, ok := wmMap["tone"].(string); ok {
+				switch strings.ToLower(strings.TrimSpace(tStr)) {
+				case "danger", "warning", "accent", "neutral":
+					tone = strings.ToLower(strings.TrimSpace(tStr))
+				}
+			}
+			showUserAsset := true
+			if b, ok := wmMap["showUserAsset"].(bool); ok {
+				showUserAsset = b
+			}
+			showTimestamp := true
+			if b, ok := wmMap["showTimestamp"].(bool); ok {
+				showTimestamp = b
+			}
+			root["watermark"] = map[string]any{
+				"opacity":       opacity,
+				"fontSize":      clampWatermarkInt(wmMap["fontSize"], 13, 10, 32),
+				"fontWeight":    clampWatermarkInt(wmMap["fontWeight"], 600, 300, 900),
+				"rotate":        clampWatermarkInt(wmMap["rotate"], -24, -90, 90),
+				"gapX":          clampWatermarkInt(wmMap["gapX"], 140, 40, 400),
+				"gapY":          clampWatermarkInt(wmMap["gapY"], 120, 40, 400),
+				"zIndex":        clampWatermarkInt(wmMap["zIndex"], 20, 1, 100),
+				"tone":          tone,
+				"showUserAsset": showUserAsset,
+				"showTimestamp": showTimestamp,
+			}
+		}
+	}
+	encoded, err := json.Marshal(root)
+	if err != nil {
+		return json.RawMessage(`{}`)
+	}
+	return encoded
+}
+
 func (s *Server) handleUpsertEnvPolicy(w http.ResponseWriter, r *http.Request) {
 	actor, _ := rbac.FromContext(r.Context())
 	var req db.EnvPolicy
@@ -335,12 +421,29 @@ func (s *Server) handleUpsertEnvPolicy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "missing_env_tier", "envTier 不能为空")
 		return
 	}
+	req.WatermarkText = truncateRunes(strings.TrimSpace(req.WatermarkText), 128)
+	trimmedPolicy := bytes.TrimSpace(req.PolicyJSON)
+	if len(trimmedPolicy) == 0 || bytes.Equal(trimmedPolicy, []byte("null")) {
+		if existing, err := s.store.GetEnvPolicy(r.Context(), req.EnvTier); err == nil && len(bytes.TrimSpace(existing.PolicyJSON)) > 0 {
+			req.PolicyJSON = sanitizeEnvPolicyWatermarkJSON(existing.PolicyJSON)
+		} else {
+			req.PolicyJSON = json.RawMessage(`{}`)
+		}
+	} else {
+		req.PolicyJSON = sanitizeEnvPolicyWatermarkJSON(trimmedPolicy)
+	}
 	saved, err := s.store.UpsertEnvPolicy(r.Context(), req)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "save_failed", err.Error())
 		return
 	}
 	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, "", saved.EnvTier, "rbac", "update_env_policy", "high", clientIP(r), nil)
+	if s.events != nil {
+		s.events.Broadcast("env_policies.updated", map[string]any{
+			"envTier": saved.EnvTier,
+			"policy":  saved,
+		})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"policy": saved})
 }
 
@@ -659,6 +762,12 @@ func (s *Server) handleUpdateAsset(w http.ResponseWriter, r *http.Request) {
 	if req.RecEnabled != nil {
 		existing.RecEnabled = *req.RecEnabled
 	}
+	if req.NetworkZoneID != "" {
+		existing.NetworkZoneID = req.NetworkZoneID
+	}
+	if req.JumpProfileID != "" {
+		existing.JumpProfileID = req.JumpProfileID
+	}
 	trimmedKey := strings.TrimSpace(req.PrivateKey)
 	hasSecretChanges := req.Password != "" ||
 		trimmedKey != "" ||
@@ -693,7 +802,17 @@ func (s *Server) handleUpdateAsset(w http.ResponseWriter, r *http.Request) {
 			sec.Token = req.Token
 		}
 		if len(req.Options) > 0 {
-			sec.Options = req.Options
+			if sec.Options == nil {
+				sec.Options = make(map[string]string, len(req.Options))
+			}
+			for k, v := range req.Options {
+				trimmedVal := strings.TrimSpace(v)
+				if trimmedVal == "" {
+					delete(sec.Options, k)
+				} else {
+					sec.Options[k] = trimmedVal
+				}
+			}
 		}
 		if sec.PrivateKey != "" && (trimmedKey != "" || req.Passphrase != "") {
 			if err := sshproxy.ValidatePrivateKey(sec.PrivateKey, sec.Passphrase); err != nil {

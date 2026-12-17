@@ -207,3 +207,71 @@ func TestSQLiteStoreEndToEndAndConcurrency(t *testing.T) {
 		t.Fatalf("expected 80 audit logs, got %d (err=%v)", len(logs), err)
 	}
 }
+
+func TestMigrateUpgradesExistingV6Database(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "upgrade.db")
+	st, err := Open(ctx, "sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("Open sqlite: %v", err)
+	}
+	defer st.Close()
+
+	phaseTables := []string{
+		"ticket_dml_snapshot",
+		"release_pipeline",
+		"schema_drift_check",
+		"data_archive_job",
+		"data_access_policy",
+		"sys_dist_lock",
+	}
+	for _, tbl := range phaseTables {
+		if _, err := st.execWrite(ctx, "DROP TABLE "+tbl); err != nil {
+			t.Fatalf("drop %s: %v", tbl, err)
+		}
+	}
+	if _, err := st.execWrite(ctx, "DELETE FROM schema_migrations WHERE version_id = ?", migrationV7ID); err != nil {
+		t.Fatalf("delete migration %s: %v", migrationV7ID, err)
+	}
+
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate v6->v7: %v", err)
+	}
+
+	for _, tbl := range phaseTables {
+		var found int
+		if err := st.queryRow(ctx, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?", tbl).Scan(&found); err != nil {
+			t.Fatalf("query sqlite_master %s: %v", tbl, err)
+		}
+		if found != 1 {
+			t.Fatalf("expected table %s to be recreated after v7 migration", tbl)
+		}
+	}
+	var migCount int
+	if err := st.queryRow(ctx, "SELECT COUNT(*) FROM schema_migrations WHERE version_id = ?", migrationV7ID).Scan(&migCount); err != nil || migCount != 1 {
+		t.Fatalf("expected migration %s recorded, got count=%d err=%v", migrationV7ID, migCount, err)
+	}
+	if _, err := st.ListSchemaDriftChecks(ctx); err != nil {
+		t.Fatalf("ListSchemaDriftChecks after upgrade: %v", err)
+	}
+	if _, err := st.ListReleasePipelines(ctx, 10); err != nil {
+		t.Fatalf("ListReleasePipelines after upgrade: %v", err)
+	}
+	if _, err := st.ListDataArchiveJobs(ctx); err != nil {
+		t.Fatalf("ListDataArchiveJobs after upgrade: %v", err)
+	}
+	if _, err := st.ListDataAccessPolicies(ctx); err != nil {
+		t.Fatalf("ListDataAccessPolicies after upgrade: %v", err)
+	}
+
+	// Defensive fallback: missing table should be ensured even when all migration IDs are already present.
+	if _, err := st.execWrite(ctx, "DROP TABLE schema_drift_check"); err != nil {
+		t.Fatalf("drop schema_drift_check: %v", err)
+	}
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate defensive pass: %v", err)
+	}
+	if _, err := st.ListSchemaDriftChecks(ctx); err != nil {
+		t.Fatalf("ListSchemaDriftChecks after defensive ensure: %v", err)
+	}
+}

@@ -177,6 +177,132 @@ export function canWriteAssetDirectly(
     return hasWriteDirectCap;
   }
   return activeScopes.some(
-    (sc) => matchesScopeDb(database, sc.databaseName || '*') && sc.accessMode === 'write'
+    (sc) =>
+      matchesScopeDb(database, sc.databaseName || '*') &&
+      (sc.accessMode === 'write' || sc.accessMode === 'ddl')
   );
+}
+
+/**
+ * Reports whether the current user is allowed to execute direct DDL changes against
+ * an asset. For non-admin users, direct DDL grants are restricted strictly to dev assets.
+ */
+export function canDdlAssetDirectly(
+  asset: AssetItem | null | undefined,
+  hasWriteDirectCap: boolean,
+  canManageAllAssets: boolean,
+  database?: string
+): boolean {
+  if (!asset || asset.readOnly || asset.envTier === 'prod') {
+    return false;
+  }
+  if (canManageAllAssets) {
+    return true;
+  }
+  if (asset.envTier !== 'dev') {
+    return false;
+  }
+  const now = Date.now();
+  const activeScopes = (asset.grantedScopes || []).filter(
+    (sc) => !sc.expireMs || sc.expireMs > now
+  );
+  if (activeScopes.length === 0) {
+    return hasWriteDirectCap;
+  }
+  return activeScopes.some(
+    (sc) => matchesScopeDb(database, sc.databaseName || '*') && sc.accessMode === 'ddl'
+  );
+}
+
+export type EngineContextSelectorMode =
+  | 'database_only'
+  | 'schema_only'
+  | 'database_and_schema'
+  | 'none';
+
+/**
+ * Classifies how a database engine exposes Database vs Schema hierarchy:
+ * - schema_only: Oracle / Dameng / Yashan / OceanBase-Oracle
+ * - database_and_schema: PostgreSQL family / SQL Server / DB2 / Snowflake / Redshift / DuckDB
+ * - none: single-file SQLite / Access
+ * - database_only: MySQL family / ClickHouse / Doris / StarRocks / MongoDB / Redis / TSDB / etc.
+ */
+export function resolveContextSelectorMode(driverKey?: string): EngineContextSelectorMode {
+  const d = (driverKey || '').trim().toLowerCase();
+  if (!d) return 'database_only';
+
+  if (d === 'sqlite' || d === 'access') {
+    return 'none';
+  }
+
+  // Oracle family (database = service/SID configured at connection level, objects live under Schemas)
+  if (
+    !(d.includes('mysql') || d === 'obmysql') &&
+    (d.includes('oracle') ||
+      d.includes('dameng') ||
+      d === 'dm' ||
+      d === 'dm8' ||
+      d.includes('yashan') ||
+      d.includes('firebird'))
+  ) {
+    return 'schema_only';
+  }
+
+  // Two-level Database -> Schema engines
+  if (
+    d.includes('postgres') ||
+    d === 'pg' ||
+    d.includes('highgo') ||
+    d.includes('vastbase') ||
+    d.includes('kingbase') ||
+    d.includes('opengauss') ||
+    d.includes('gauss') ||
+    d.includes('ivorysql') ||
+    d.includes('sqlserver') ||
+    d.includes('mssql') ||
+    d.includes('db2') ||
+    d.includes('snowflake') ||
+    d.includes('redshift') ||
+    d.includes('hologres') ||
+    d.includes('spanner_postgres') ||
+    d.includes('duckdb') ||
+    d.includes('greenplum') ||
+    d.includes('vertica')
+  ) {
+    return 'database_and_schema';
+  }
+
+  return 'database_only';
+}
+
+export function pickPreferredSchema(
+  schemas: string[],
+  driverKey?: string,
+  username?: string,
+  currentSchema?: string
+): string | undefined {
+  if (schemas.length === 0) return currentSchema || undefined;
+  const trimmedCurrent = (currentSchema || '').trim();
+  if (trimmedCurrent) {
+    const exact = schemas.find((s) => s === trimmedCurrent);
+    if (exact) return exact;
+    const ci = schemas.find((s) => s.toLowerCase() === trimmedCurrent.toLowerCase());
+    if (ci) return ci;
+  }
+
+  const d = (driverKey || '').trim().toLowerCase();
+  if (d.includes('mssql') || d.includes('sqlserver')) {
+    const dbo = schemas.find((s) => s.toLowerCase() === 'dbo');
+    if (dbo) return dbo;
+  }
+  if (d.includes('oracle') || d.includes('dameng') || d === 'dm' || d === 'dm8' || d.includes('yashan')) {
+    const userUpper = (username || '').trim().toUpperCase();
+    if (userUpper) {
+      const own = schemas.find((s) => s.toUpperCase() === userUpper);
+      if (own) return own;
+    }
+  }
+  const pub = schemas.find((s) => s.toLowerCase() === 'public');
+  if (pub) return pub;
+  return schemas[0];
 }

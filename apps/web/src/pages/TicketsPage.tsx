@@ -17,6 +17,7 @@ import {
   Space,
   Spin,
   Table,
+  Tabs,
   Tag,
   Timeline,
   Typography,
@@ -57,6 +58,7 @@ import type {
   RelatedTableImpact,
   SymbolInfoResponse,
   TableDetailResponse,
+  TicketDMLSnapshot,
   TicketImpactReport,
   TicketItem,
   TicketKind,
@@ -67,6 +69,7 @@ import { EnvBadge } from '../components/EnvBadge';
 import { CodeMirrorEditor, formatSqlQuick } from '../components/CodeMirrorEditor';
 import { WorkflowGraphCanvas, type RuntimeNodeStatus } from '../components/WorkflowGraphCanvas';
 import { showErrorModal } from '../components/ErrorDialog';
+import { ReleasePipelinePanel } from '../components/tickets/ReleasePipelinePanel';
 
 async function copySqlText(text: string, label = 'SQL'): Promise<void> {
   if (!text) {
@@ -361,8 +364,11 @@ export const TicketsPage: React.FC = () => {
   const [filterState, setFilterState] = useState<string>('');
   const [filterKind, setFilterKind] = useState<string>('');
   const [ticketScope, setTicketScope] = useState<'all' | 'mine' | 'pending_me'>('all');
+  const [activeView, setActiveView] = useState<'tickets' | 'releases'>('tickets');
 
   const [detailTicket, setDetailTicket] = useState<TicketItem | null>(null);
+  const [detailSnapshots, setDetailSnapshots] = useState<TicketDMLSnapshot[]>([]);
+  const [loadingSnapshots, setLoadingSnapshots] = useState(false);
   const [detailFormattedSql, setDetailFormattedSql] = useState<string | null>(null);
   const [detailFormattedRollbackSql, setDetailFormattedRollbackSql] = useState<string | null>(null);
   const [detailFormatting, setDetailFormatting] = useState(false);
@@ -404,13 +410,19 @@ export const TicketsPage: React.FC = () => {
   const [createSql, setCreateSql] = useState('');
   const [createReason, setCreateReason] = useState('');
   const [createScopeDesc, setCreateScopeDesc] = useState('');
-  const [createPermMode, setCreatePermMode] = useState<'read' | 'write'>('read');
+  const [createPermMode, setCreatePermMode] = useState<'read' | 'write' | 'ddl'>('read');
   const [createExportCap, setCreateExportCap] = useState(5000);
   const [createExpireHours, setCreateExpireHours] = useState(168);
   const [policyPreview, setPolicyPreview] = useState<PolicyCheckResponse | null>(null);
   const [impactPreview, setImpactPreview] = useState<TicketImpactReport | null>(null);
   const [prechecking, setPrechecking] = useState(false);
   const prefillRef = useRef<{ database?: string; schema?: string }>({});
+
+  // Reject Modal (optional remark)
+  const [rejectModalOpen, setRejectModalOpen] = useState(false);
+  const [rejectTargetTicket, setRejectTargetTicket] = useState<TicketItem | null>(null);
+  const [rejectRemark, setRejectRemark] = useState('');
+  const [rejectSubmitting, setRejectSubmitting] = useState(false);
 
   // Schedule Execution Window Modal
   const [schedModalOpen, setSchedModalOpen] = useState(false);
@@ -478,6 +490,33 @@ export const TicketsPage: React.FC = () => {
     });
     return unsub;
   }, [loadMyAccessRequests]);
+
+  useEffect(() => {
+    if (!detailTicket?.id) {
+      setDetailSnapshots([]);
+      setLoadingSnapshots(false);
+      return;
+    }
+    let cancelled = false;
+    setLoadingSnapshots(true);
+    setDetailSnapshots([]);
+    api
+      .listTicketSnapshots(detailTicket.id)
+      .then((res) => {
+        if (!cancelled) {
+          setDetailSnapshots(Array.isArray(res.items) ? res.items : []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setDetailSnapshots([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingSnapshots(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [detailTicket?.id]);
 
   useEffect(() => {
     const st = location.state as
@@ -773,13 +812,25 @@ export const TicketsPage: React.FC = () => {
     }
   };
 
-  const handleApprove = async (decision: 'approve' | 'reject', targetTicketId?: string) => {
+  const handleApprove = async (
+    decision: 'approve' | 'reject',
+    targetTicketId?: string,
+    customRemark?: string
+  ) => {
     const id = targetTicketId || detailTicket?.id;
     if (!id) return;
+    const remark =
+      customRemark !== undefined
+        ? customRemark
+        : targetTicketId
+        ? decision === 'approve'
+          ? '同意执行'
+          : ''
+        : approveRemark.trim();
     try {
       const updated = await api.approveTicket(id, {
         decision,
-        remark: targetTicketId ? (decision === 'approve' ? '同意执行' : '已驳回') : approveRemark
+        remark
       });
       if (detailTicket && detailTicket.id === id) {
         setDetailTicket(updated);
@@ -889,6 +940,26 @@ export const TicketsPage: React.FC = () => {
   const detailIsSql = detailFamily === 'sql';
   const detailIsJsonPayload =
     detailFamily === 'mongo' || detailFamily === 'search' || detailFamily === 'mq' || detailFamily === 'config';
+
+  const detailApprovers = useMemo(() => {
+    const list = detailTicket?.approvals || [];
+    const uniqueApproveMap = new Map<string, (typeof list)[number]>();
+    let latestReject: (typeof list)[number] | null = null;
+    for (const ap of list) {
+      if (ap.decision === 'approve') {
+        const key = ap.approverId || ap.approverName || ap.id;
+        uniqueApproveMap.set(key, ap);
+      } else if (ap.decision === 'reject') {
+        if (!latestReject || ap.decidedMs >= latestReject.decidedMs) {
+          latestReject = ap;
+        }
+      }
+    }
+    return {
+      approved: Array.from(uniqueApproveMap.values()),
+      rejected: latestReject
+    };
+  }, [detailTicket?.approvals]);
 
   useEffect(() => {
     setDetailFormattedSql(null);
@@ -1061,42 +1132,46 @@ export const TicketsPage: React.FC = () => {
             <Typography.Title level={5} style={{ margin: 0 }}>
               {t('tickets.title')}
             </Typography.Title>
-            <Select
-              allowClear
-              placeholder="工单状态"
-              style={{ width: 130 }}
-              value={filterState || undefined}
-              onChange={(v) => setFilterState(v || '')}
-              options={[
-                { value: 'pending', label: t('tickets.state.pending') },
-                { value: 'approved', label: t('tickets.state.approved') },
-                { value: 'succeeded', label: t('tickets.state.succeeded') },
-                { value: 'rejected', label: t('tickets.state.rejected') }
-              ]}
-            />
-            <Select
-              allowClear
-              placeholder="工单类型"
-              style={{ width: 155 }}
-              value={filterKind || undefined}
-              onChange={(v) => setFilterKind(v || '')}
-              options={[
-                { value: 'ddl_change', label: t('tickets.kind.ddl_change') },
-                { value: 'dml_change', label: t('tickets.kind.dml_change') },
-                { value: 'data_export', label: t('tickets.kind.data_export') },
-                { value: 'perm_grant', label: t('tickets.kind.perm_grant') }
-              ]}
-            />
-            <Segmented
-              size="small"
-              value={ticketScope}
-              onChange={(v) => setTicketScope(v as 'all' | 'mine' | 'pending_me')}
-              options={[
-                { value: 'all', label: '全部可见工单' },
-                { value: 'mine', label: '我发起的' },
-                { value: 'pending_me', label: '待我审批' }
-              ]}
-            />
+            {activeView === 'tickets' && (
+              <>
+                <Select
+                  allowClear
+                  placeholder="工单状态"
+                  style={{ width: 130 }}
+                  value={filterState || undefined}
+                  onChange={(v) => setFilterState(v || '')}
+                  options={[
+                    { value: 'pending', label: t('tickets.state.pending') },
+                    { value: 'approved', label: t('tickets.state.approved') },
+                    { value: 'succeeded', label: t('tickets.state.succeeded') },
+                    { value: 'rejected', label: t('tickets.state.rejected') }
+                  ]}
+                />
+                <Select
+                  allowClear
+                  placeholder="工单类型"
+                  style={{ width: 155 }}
+                  value={filterKind || undefined}
+                  onChange={(v) => setFilterKind(v || '')}
+                  options={[
+                    { value: 'ddl_change', label: t('tickets.kind.ddl_change') },
+                    { value: 'dml_change', label: t('tickets.kind.dml_change') },
+                    { value: 'data_export', label: t('tickets.kind.data_export') },
+                    { value: 'perm_grant', label: t('tickets.kind.perm_grant') }
+                  ]}
+                />
+                <Segmented
+                  size="small"
+                  value={ticketScope}
+                  onChange={(v) => setTicketScope(v as 'all' | 'mine' | 'pending_me')}
+                  options={[
+                    { value: 'all', label: '全部可见工单' },
+                    { value: 'mine', label: '我发起的' },
+                    { value: 'pending_me', label: '待我审批' }
+                  ]}
+                />
+              </>
+            )}
           </Space>
 
           <Space size={8}>
@@ -1115,7 +1190,33 @@ export const TicketsPage: React.FC = () => {
             </Button>
           </Space>
         </div>
+        <Tabs
+          size="small"
+          style={{ marginTop: 8, marginBottom: -8 }}
+          activeKey={activeView}
+          onChange={(k) => setActiveView(k as 'tickets' | 'releases')}
+          items={[
+            { key: 'tickets', label: '工单审批列表' },
+            { key: 'releases', label: '多环境发布单' }
+          ]}
+        />
       </Card>
+
+      {activeView === 'releases' ? (
+        <ReleasePipelinePanel
+          onOpenTicket={async (ticketId) => {
+            setActiveView('tickets');
+            try {
+              const tkt = await api.getTicket(ticketId);
+              setSseLogs([]);
+              setDetailTicket(tkt);
+            } catch (err) {
+              showErrorModal({ key: 'open-release-ticket', title: '加载关联工单失败', error: err });
+            }
+          }}
+        />
+      ) : (
+        <>
 
       {myAccessRequests.length > 0 && (
         <Card
@@ -1139,8 +1240,15 @@ export const TicketsPage: React.FC = () => {
               {
                 title: '权限',
                 dataIndex: 'accessMode',
-                width: 80,
-                render: (m: string) => (m === 'write' ? <Tag color="orange">读写</Tag> : <Tag color="green">只读</Tag>)
+                width: 115,
+                render: (m: string) =>
+                  m === 'ddl' ? (
+                    <Tag color="purple">结构变更 DDL</Tag>
+                  ) : m === 'write' ? (
+                    <Tag color="orange">读写</Tag>
+                  ) : (
+                    <Tag color="green">只读</Tag>
+                  )
               },
               {
                 title: '状态',
@@ -1342,14 +1450,18 @@ export const TicketsPage: React.FC = () => {
                           批准
                         </Button>
                       </Popconfirm>
-                      <Popconfirm
-                        title={`确认驳回工单 ${record.ticketNo}？`}
-                        onConfirm={() => void handleApprove('reject', record.id)}
+                      <Button
+                        size="small"
+                        danger
+                        icon={<CloseOutlined />}
+                        onClick={() => {
+                          setRejectTargetTicket(record);
+                          setRejectRemark('');
+                          setRejectModalOpen(true);
+                        }}
                       >
-                        <Button size="small" danger icon={<CloseOutlined />}>
-                          驳回
-                        </Button>
-                      </Popconfirm>
+                        驳回
+                      </Button>
                     </>
                   )}
                   {record.ticketState === 'approved' && canExecute && (
@@ -1377,6 +1489,8 @@ export const TicketsPage: React.FC = () => {
           ]}
         />
       </Card>
+        </>
+      )}
 
       {/* Ticket Detail Drawer */}
       <Drawer
@@ -1421,6 +1535,25 @@ export const TicketsPage: React.FC = () => {
                   ? new Date(detailTicket.createdMs).toLocaleString()
                   : '-'}
               </Descriptions.Item>
+              <Descriptions.Item label={detailTicket.ticketState === 'rejected' ? '驳回人' : '批准人'}>
+                {detailApprovers.approved.length === 0 && !detailApprovers.rejected ? (
+                  <Typography.Text type="secondary">待审批</Typography.Text>
+                ) : (
+                  <Space size={4} wrap>
+                    {detailApprovers.approved.map((ap) => (
+                      <Tag key={ap.id} color="success" style={{ margin: 0 }}>
+                        {ap.approverName || ap.approverId}（{new Date(ap.decidedMs).toLocaleString()}）
+                      </Tag>
+                    ))}
+                    {detailApprovers.rejected && (
+                      <Tag color="error" style={{ margin: 0 }}>
+                        {detailApprovers.rejected.approverName || detailApprovers.rejected.approverId}（驳回{' '}
+                        {new Date(detailApprovers.rejected.decidedMs).toLocaleString()}）
+                      </Tag>
+                    )}
+                  </Space>
+                )}
+              </Descriptions.Item>
               <Descriptions.Item label="绑定快照版本">
                 <span className="qs-mono">{detailTicket.workflowVerId}</span>
               </Descriptions.Item>
@@ -1437,6 +1570,15 @@ export const TicketsPage: React.FC = () => {
                 </Descriptions.Item>
               ) : null}
             </Descriptions>
+
+            {detailTicket.ticketState === 'rejected' && detailApprovers.rejected?.remark && (
+              <Alert
+                type="error"
+                showIcon
+                message={`驳回处理意见（${detailApprovers.rejected.approverName || detailApprovers.rejected.approverId}）`}
+                description={detailApprovers.rejected.remark}
+              />
+            )}
 
             {detailTicket.ticketKind !== 'perm_grant' && detailIsSql && (
               <TicketImpactCard
@@ -1529,6 +1671,47 @@ export const TicketsPage: React.FC = () => {
               </div>
             )}
 
+            {loadingSnapshots && (
+              <Card size="small" title="执行前数据快照 (精准闪回)">
+                <Spin size="small" />
+              </Card>
+            )}
+
+            {detailSnapshots.length > 0 && (
+              <Card size="small" title={`执行前数据快照 (精准闪回 · ${detailSnapshots.length} 项)`}>
+                <Space direction="vertical" style={{ width: '100%' }} size={8}>
+                  {detailSnapshots.map((s) => (
+                    <div
+                      key={s.id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: 8
+                      }}
+                    >
+                      <Space size={6} wrap>
+                        <Tag color={s.operation === 'DELETE' ? 'red' : 'orange'}>{s.operation}</Tag>
+                        <span className="qs-mono">{s.tableName || '-'}</span>
+                        <Tag color="blue">{s.rowCount} 行</Tag>
+                        {s.schemaName && <Tag>{s.schemaName}</Tag>}
+                      </Space>
+                      {s.rollbackSql && (
+                        <Button
+                          size="small"
+                          icon={<CopyOutlined />}
+                          onClick={() => void copySqlText(s.rollbackSql || '', '快照逆向回滚 SQL')}
+                        >
+                          复制逆向 SQL
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </Space>
+              </Card>
+            )}
+
             {detailTicket.rollbackSql && (
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -1586,7 +1769,7 @@ export const TicketsPage: React.FC = () => {
                 <Space direction="vertical" style={{ width: '100%' }}>
                   <Input.TextArea
                     rows={2}
-                    placeholder="填写审批意见（可选）"
+                    placeholder="填写审批或驳回处理意见（非必填）"
                     value={approveRemark}
                     onChange={(e) => setApproveRemark(e.target.value)}
                   />
@@ -1609,13 +1792,30 @@ export const TicketsPage: React.FC = () => {
                   <Button type="primary" icon={<PlayCircleOutlined />} onClick={() => void handleExecute()}>
                     {t('tickets.execute')}
                   </Button>
+                  {(detailTicket.ticketKind === 'ddl_change' || detailTicket.ticketKind === 'sql_change') && (
+                    <Button
+                      onClick={() =>
+                        navigate('/workbench', {
+                          state: {
+                            openOnlineDdl: {
+                              assetId: detailTicket.assetId,
+                              ticketId: detailTicket.id,
+                              sql: detailPayload?.sql || ''
+                            }
+                          }
+                        })
+                      }
+                    >
+                      无锁 DDL 执行
+                    </Button>
+                  )}
                   <Button icon={<CalendarOutlined />} onClick={() => openScheduleModal(detailTicket)}>
                     预约执行窗口
                   </Button>
                 </>
               )}
               {(detailTicket.ticketState === 'succeeded' || detailTicket.ticketState === 'failed') &&
-                detailTicket.rollbackSql && (
+                (detailTicket.rollbackSql || detailSnapshots.length > 0) && (
                   <Button icon={<RollbackOutlined />} onClick={handleCreateRollback}>
                     {t('tickets.createRollback')}
                   </Button>
@@ -1632,22 +1832,51 @@ export const TicketsPage: React.FC = () => {
 
             <div>
               <Typography.Text strong>审批流转记录</Typography.Text>
-              <Timeline
-                style={{ marginTop: 10 }}
-                items={(detailTicket.approvals || []).map((ap) => ({
-                  color: ap.decision === 'reject' ? 'red' : 'green',
-                  children: (
-                    <div>
-                      <Typography.Text strong>{ap.approverName || ap.approverId}</Typography.Text>{' '}
-                      <Tag>{ap.decision.toUpperCase()}</Tag>
-                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                        {new Date(ap.decidedMs).toLocaleString()}
-                      </Typography.Text>
-                      {ap.remark && <div style={{ marginTop: 2 }}>{ap.remark}</div>}
-                    </div>
-                  )
-                }))}
-              />
+              {(detailTicket.approvals || []).length === 0 ? (
+                <div style={{ marginTop: 8 }}>
+                  <Typography.Text type="secondary">暂无审批记录</Typography.Text>
+                </div>
+              ) : (
+                <Timeline
+                  style={{ marginTop: 10 }}
+                  items={(detailTicket.approvals || []).map((ap) => {
+                    const decisionLabel =
+                      ap.decision === 'approve'
+                        ? '已批准'
+                        : ap.decision === 'reject'
+                        ? '已驳回'
+                        : ap.decision === 'transfer'
+                        ? '已转交'
+                        : '处理意见';
+                    const decisionColor =
+                      ap.decision === 'approve'
+                        ? 'success'
+                        : ap.decision === 'reject'
+                        ? 'error'
+                        : ap.decision === 'transfer'
+                        ? 'processing'
+                        : 'default';
+                    return {
+                      color: ap.decision === 'reject' ? 'red' : ap.decision === 'approve' ? 'green' : 'blue',
+                      children: (
+                        <div>
+                          <Typography.Text strong>{ap.approverName || ap.approverId}</Typography.Text>{' '}
+                          <Tag color={decisionColor}>{decisionLabel}</Tag>
+                          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                            {new Date(ap.decidedMs).toLocaleString()}
+                          </Typography.Text>
+                          {ap.remark && (
+                            <div style={{ marginTop: 2 }}>
+                              <Typography.Text type="secondary">处理意见：</Typography.Text>
+                              <span>{ap.remark}</span>
+                            </div>
+                          )}
+                        </div>
+                      )
+                    };
+                  })}
+                />
+              )}
             </div>
           </Space>
         )}
@@ -1872,6 +2101,7 @@ export const TicketsPage: React.FC = () => {
                   <Radio.Group value={createPermMode} onChange={(e) => setCreatePermMode(e.target.value)}>
                     <Radio value="read">只读查询 (Read)</Radio>
                     <Radio value="write">读写变更 (Write)</Radio>
+                    <Radio value="ddl">结构变更 DDL（仅开发环境）</Radio>
                   </Radio.Group>
                 </Form.Item>
                 <Form.Item label="临时授权有效期" style={{ width: 200 }}>
@@ -1888,6 +2118,14 @@ export const TicketsPage: React.FC = () => {
                   />
                 </Form.Item>
               </Space>
+              {createPermMode === 'ddl' && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  message="结构变更 (DDL) 权限仅限开发环境 (dev)"
+                  description="仅开发环境资产可获批直接 DDL 权限；非开发环境需通过「DDL 结构变更」工单审批执行。"
+                />
+              )}
             </Space>
           )}
 
@@ -1916,6 +2154,47 @@ export const TicketsPage: React.FC = () => {
           )}
 
           {impactPreview && <TicketImpactCard impact={impactPreview} />}
+        </Form>
+      </Modal>
+
+      {/* Reject Ticket Modal */}
+      <Modal
+        title={rejectTargetTicket ? `驳回工单 · ${rejectTargetTicket.ticketNo}` : '驳回工单'}
+        open={rejectModalOpen}
+        onCancel={() => setRejectModalOpen(false)}
+        okText="确认驳回"
+        okButtonProps={{ danger: true }}
+        confirmLoading={rejectSubmitting}
+        onOk={async () => {
+          if (!rejectTargetTicket) return;
+          setRejectSubmitting(true);
+          try {
+            await handleApprove('reject', rejectTargetTicket.id, rejectRemark.trim());
+            setRejectModalOpen(false);
+            setRejectTargetTicket(null);
+            setRejectRemark('');
+          } finally {
+            setRejectSubmitting(false);
+          }
+        }}
+      >
+        <Form layout="vertical">
+          {rejectTargetTicket && (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message={rejectTargetTicket.title}
+            />
+          )}
+          <Form.Item label="处理意见（非必填）">
+            <Input.TextArea
+              rows={3}
+              placeholder="可填写驳回原因、风险提示或修改建议（不填也可直接驳回）"
+              value={rejectRemark}
+              onChange={(e) => setRejectRemark(e.target.value)}
+            />
+          </Form.Item>
         </Form>
       </Modal>
 

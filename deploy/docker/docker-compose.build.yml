@@ -1,0 +1,14 @@
+# Local source-build override for deploy/docker/docker-compose.yml
+# Usage:
+#   docker compose -f deploy/docker/docker-compose.yml -f deploy/docker/docker-compose.build.yml up -d --build
+#   QUESAIL_DOCKERFILE=Dockerfile.slim docker compose -f deploy/docker/docker-compose.yml -f deploy/docker/docker-compose.build.yml up -d --build
+
+services:
+  quesail-web:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/${QUESAIL_DOCKERFILE:-Dockerfile.full}
+      args:
+        QUESAIL_VERSION: ${QUESAIL_VERSION:-dev}
+        VCS_REF: ${VCS_REF:-local}
+    image: ${QUESAIL_IMAGE:-quesail/web}:${QUESAIL_TAG:-v1.0.0-full}

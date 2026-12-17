@@ -679,6 +679,9 @@ func (s *Service) Execute(ctx context.Context, ticketID string, executor db.User
 				stmts = []string{payload.SQL}
 			}
 		}
+		if !nonSQL && tkt.TicketKind != "data_export" && !prof.ReadOnly {
+			s.capturePreChangeSnapshots(ctx, tkt, asset, prof, payload, stmts, searchPathPrefix, executor.ID)
+		}
 		var logs []ExecStatementLog
 		failed := false
 		for idx, stmt := range stmts {
@@ -715,6 +718,7 @@ func (s *Service) Execute(ctx context.Context, ticketID string, executor db.User
 				TenantUserID: executor.ID,
 				Profile:      prof,
 				Database:     prof.Database,
+				Schema:       strings.TrimSpace(payload.Schema),
 				SQL:          execSQL,
 				TicketExec:   true, // Mandatory isolated non-pooled short connection
 				Limits:       worker.QueryLimits{MaxRows: maxRows, MaxBytes: 16 * 1024 * 1024, MaxCellBytes: 65536},

@@ -37,6 +37,17 @@ func NewHub() *Hub {
 	}
 }
 
+// SubscriberCount returns the number of active SSE subscribers connected to this node.
+func (h *Hub) SubscriberCount() int {
+	if h == nil {
+		return 0
+	}
+	h.mu.RLock()
+	n := len(h.subs)
+	h.mu.RUnlock()
+	return n
+}
+
 // Subscribe registers a listener for userID and returns a buffered channel plus an unsubscribe func.
 func (h *Hub) Subscribe(userID string, isSuperAdmin bool) (<-chan Event, func()) {
 	subID := h.seq.Add(1)

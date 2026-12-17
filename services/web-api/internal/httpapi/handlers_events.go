@@ -43,6 +43,7 @@ func (s *Server) computeUserPendingCount(ctx context.Context, userID string, isS
 }
 
 func (s *Server) pushTicketEvents(tkt db.Ticket, reason string) {
+	s.notifyTicketAsync(tkt, reason)
 	if s.events == nil {
 		return
 	}

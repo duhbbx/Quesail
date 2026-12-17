@@ -24,7 +24,8 @@ export type WorkspaceTabKind =
   | 'mq_workbench'
   | 'config_workbench'
   | 'graph_workbench'
-  | 'timeseries_workbench';
+  | 'timeseries_workbench'
+  | 'online_ddl';
 
 export interface WorkspaceTab {
   key: string;
@@ -34,6 +35,7 @@ export interface WorkspaceTab {
   database?: string;
   schema?: string;
   table?: string;
+  mode?: 'create' | 'edit';
   collection?: string;
   initialSection?: 'documents' | 'aggregation' | 'indexes' | 'command';
   initialWhereClause?: string;
@@ -41,6 +43,7 @@ export interface WorkspaceTab {
   objectKind?: CatalogNodeKind;
   folderKind?: string;
   sql?: string;
+  ticketId?: string;
   node?: CatalogNode;
   objects?: CatalogNode[];
 }

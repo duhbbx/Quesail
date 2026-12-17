@@ -25,6 +25,7 @@ import (
 
 	"github.com/quesail/quesail/services/web-api/internal/db"
 	"github.com/quesail/quesail/services/web-api/internal/rbac"
+	"github.com/quesail/quesail/services/web-api/internal/worker"
 )
 
 // ---------------- NoSQL / MQ Inspector (MongoDB / Kafka / ZooKeeper / ClickHouse) ----------------
@@ -654,6 +655,9 @@ func (s *Server) processDueTicketSchedules(ctx context.Context) {
 	if ctx.Err() != nil || s.store == nil || s.ticket == nil {
 		return
 	}
+	if ok, err := s.store.TryAcquireDistLock(ctx, "scheduler:ticket_exec", firstString(s.nodeID, "node-local"), 4000); err != nil || !ok {
+		return
+	}
 	due, err := s.store.ListDueTicketSchedules(ctx, time.Now().UnixMilli())
 	if err != nil || len(due) == 0 {
 		return
@@ -762,5 +766,43 @@ func (s *Server) handlePrometheusMetrics(w http.ResponseWriter, r *http.Request)
 	fmt.Fprintf(&b, "# HELP quesail_migration_jobs_total Total persisted migration jobs.\n")
 	fmt.Fprintf(&b, "# TYPE quesail_migration_jobs_total gauge\n")
 	fmt.Fprintf(&b, "quesail_migration_jobs_total %d\n", migrationCount)
+
+	var sseSubs int
+	if s.events != nil {
+		sseSubs = s.events.SubscriberCount()
+	}
+	fmt.Fprintf(&b, "# HELP quesail_events_subscribers Active SSE event stream subscribers on this node.\n")
+	fmt.Fprintf(&b, "# TYPE quesail_events_subscribers gauge\n")
+	fmt.Fprintf(&b, "quesail_events_subscribers %d\n", sseSubs)
+
+	var activeLocks int
+	if s.store != nil {
+		if locks, err := s.store.ListDistLocks(r.Context()); err == nil {
+			nowMs := time.Now().UnixMilli()
+			for _, lk := range locks {
+				if lk.LeaseUntilMs >= nowMs {
+					activeLocks++
+				}
+			}
+		}
+	}
+	fmt.Fprintf(&b, "# HELP quesail_cluster_active_locks Active distributed lease locks held in control plane.\n")
+	fmt.Fprintf(&b, "# TYPE quesail_cluster_active_locks gauge\n")
+	fmt.Fprintf(&b, "quesail_cluster_active_locks %d\n", activeLocks)
+
+	if sp, ok := s.worker.(worker.StatsProvider); ok {
+		ps := sp.Stats()
+		for _, ln := range ps.Lanes {
+			connVal := 0
+			if ln.Connected {
+				connVal = 1
+			}
+			fmt.Fprintf(&b, "quesail_worker_lane_connected{lane=%q} %d\n", ln.Name, connVal)
+			fmt.Fprintf(&b, "quesail_worker_lane_inflight{lane=%q} %d\n", ln.Name, ln.InFlight)
+			fmt.Fprintf(&b, "quesail_worker_lane_calls_total{lane=%q} %d\n", ln.Name, ln.TotalCalls)
+			fmt.Fprintf(&b, "quesail_worker_lane_errors_total{lane=%q} %d\n", ln.Name, ln.TotalErrors)
+			fmt.Fprintf(&b, "quesail_worker_lane_reconnects_total{lane=%q} %d\n", ln.Name, ln.Reconnects)
+		}
+	}
 	_, _ = io.WriteString(w, b.String())
 }

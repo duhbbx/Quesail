@@ -12,6 +12,7 @@ import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { SplitPane } from './SplitPane';
 import { discoverAssetTableDetails } from './tableMetadataHelper';
 import { showErrorModal } from '../ErrorDialog';
+import { formatQualifiedSqlName, quoteSqlIdentifier } from '../../utils/sqlIdentifiers';
 
 type DiffKind = 'only_source' | 'only_target' | 'modified' | 'identical';
 
@@ -39,27 +40,30 @@ interface SchemaCompareTabViewProps {
   onOpenInQuery: (sql: string, title: string, assetId?: string) => void;
 }
 
-function buildCreateTableSql(d: TableDetailResponse): string {
-  const fullName = d.schema ? `${d.schema}.${d.table}` : d.table;
+function buildCreateTableSql(d: TableDetailResponse, dialect?: string): string {
+  const fullName = formatQualifiedSqlName([d.schema, d.table], dialect);
   const colLines = d.columns.map((col) => {
     const nullPart = col.nullable ? '' : ' NOT NULL';
     const defPart = col.defaultValue ? ` DEFAULT ${col.defaultValue}` : '';
-    return `  ${col.name} ${col.type}${nullPart}${defPart}`;
+    return `  ${quoteSqlIdentifier(col.name, dialect)} ${col.type}${nullPart}${defPart}`;
   });
-  const pks = d.columns.filter((c) => c.primaryKey).map((c) => c.name);
+  const pks = d.columns.filter((c) => c.primaryKey).map((c) => quoteSqlIdentifier(c.name, dialect));
   if (pks.length > 0) {
     colLines.push(`  PRIMARY KEY (${pks.join(', ')})`);
   }
   const idxLines = (d.indexes || []).map((idx) => {
     const uq = idx.unique ? 'UNIQUE ' : '';
-    return `CREATE ${uq}INDEX ${idx.name} ON ${fullName} (${idx.columns.join(', ')});`;
+    const idxName = quoteSqlIdentifier(idx.name, dialect);
+    const idxCols = idx.columns.map((c) => quoteSqlIdentifier(c, dialect)).join(', ');
+    return `CREATE ${uq}INDEX ${idxName} ON ${fullName} (${idxCols});`;
   });
   return [`CREATE TABLE ${fullName} (\n${colLines.join(',\n')}\n);`, ...idxLines].join('\n');
 }
 
 function buildSyncSqlForTable(
   source: TableDetailResponse | undefined,
-  target: TableDetailResponse | undefined
+  target: TableDetailResponse | undefined,
+  dialect?: string
 ): { status: DiffKind; columnDiffs: ColumnDiffRow[]; syncSql: string } {
   if (source && !target) {
     return {
@@ -70,11 +74,11 @@ function buildSyncSqlForTable(
         targetType: '(缺失)',
         status: 'only_source'
       })),
-      syncSql: buildCreateTableSql(source)
+      syncSql: buildCreateTableSql(source, dialect)
     };
   }
   if (!source && target) {
-    const fullName = target.schema ? `${target.schema}.${target.table}` : target.table;
+    const fullName = formatQualifiedSqlName([target.schema, target.table], dialect);
     return {
       status: 'only_target',
       columnDiffs: target.columns.map((c) => ({
@@ -98,7 +102,7 @@ function buildSyncSqlForTable(
   const allColNames = Array.from(new Set([...srcCols.keys(), ...tgtCols.keys()]));
   const columnDiffs: ColumnDiffRow[] = [];
   const alterStmts: string[] = [];
-  const fullName = target.schema ? `${target.schema}.${target.table}` : target.table;
+  const fullName = formatQualifiedSqlName([target.schema, target.table], dialect);
   let hasDiff = false;
 
   for (const key of allColNames) {
@@ -113,7 +117,7 @@ function buildSyncSqlForTable(
         status: 'only_source'
       });
       alterStmts.push(
-        `ALTER TABLE ${fullName} ADD COLUMN ${sc.name} ${sc.type}${sc.nullable ? '' : ' NOT NULL'}${sc.defaultValue ? ` DEFAULT ${sc.defaultValue}` : ''};`
+        `ALTER TABLE ${fullName} ADD COLUMN ${quoteSqlIdentifier(sc.name, dialect)} ${sc.type}${sc.nullable ? '' : ' NOT NULL'}${sc.defaultValue ? ` DEFAULT ${sc.defaultValue}` : ''};`
       );
     } else if (!sc && tc) {
       hasDiff = true;
@@ -123,14 +127,14 @@ function buildSyncSqlForTable(
         targetType: `${tc.type}${tc.nullable ? '' : ' NOT NULL'}`,
         status: 'only_target'
       });
-      alterStmts.push(`-- 目标库多出列: ALTER TABLE ${fullName} DROP COLUMN ${tc.name};`);
+      alterStmts.push(`-- 目标库多出列: ALTER TABLE ${fullName} DROP COLUMN ${quoteSqlIdentifier(tc.name, dialect)};`);
     } else if (sc && tc) {
       const sigS = `${sc.type.toUpperCase()} ${sc.nullable ? 'NULL' : 'NOT NULL'}`;
       const sigT = `${tc.type.toUpperCase()} ${tc.nullable ? 'NULL' : 'NOT NULL'}`;
       if (sigS !== sigT) {
         hasDiff = true;
         columnDiffs.push({ column: sc.name, sourceType: sigS, targetType: sigT, status: 'modified' });
-        alterStmts.push(`ALTER TABLE ${fullName} MODIFY COLUMN ${sc.name} ${sc.type}${sc.nullable ? '' : ' NOT NULL'};`);
+        alterStmts.push(`ALTER TABLE ${fullName} MODIFY COLUMN ${quoteSqlIdentifier(sc.name, dialect)} ${sc.type}${sc.nullable ? '' : ' NOT NULL'};`);
       } else {
         columnDiffs.push({ column: sc.name, sourceType: sigS, targetType: sigT, status: 'identical' });
       }
@@ -180,7 +184,7 @@ export const SchemaCompareTabView: React.FC<SchemaCompareTabViewProps> = ({
         const s = srcMap.get(nameKey);
         const t = tgtMap.get(nameKey);
         const ref = s || t!;
-        const { status, columnDiffs, syncSql } = buildSyncSqlForTable(s, t);
+        const { status, columnDiffs, syncSql } = buildSyncSqlForTable(s, t, targetAsset?.driverKey);
         return {
           key: `${ref.schema}.${ref.table}`,
           schema: ref.schema,

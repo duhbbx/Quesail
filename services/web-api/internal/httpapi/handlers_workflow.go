@@ -515,6 +515,12 @@ func (s *Server) handleApproveTicket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "approve_failed", err.Error())
 		return
 	}
+	if detail, dErr := s.ticket.GetDetail(r.Context(), updated.ID); dErr == nil {
+		s.enrichTicketDetail(r.Context(), &detail)
+		s.pushTicketEvents(detail.Ticket, "approved")
+		writeJSON(w, http.StatusOK, detail)
+		return
+	}
 	single := []db.Ticket{updated}
 	s.enrichTickets(r.Context(), single)
 	updated = single[0]
@@ -531,6 +537,12 @@ func (s *Server) handleExecuteTicket(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "execute_failed", err.Error())
+		return
+	}
+	if detail, dErr := s.ticket.GetDetail(r.Context(), executed.ID); dErr == nil {
+		s.enrichTicketDetail(r.Context(), &detail)
+		s.pushTicketEvents(detail.Ticket, "executed")
+		writeJSON(w, http.StatusOK, detail)
 		return
 	}
 	single := []db.Ticket{executed}

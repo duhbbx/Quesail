@@ -75,8 +75,15 @@ import type {
 } from '../../types/api';
 import { CodeMirrorEditor, formatSqlQuick } from '../CodeMirrorEditor';
 import { expandStatementStars, findAllStarExpansionsInStatement, findProjectionStarOffsets } from '../../utils/sqlStarExpand';
-import { getGrantedDatabases, isDatabaseAllowedByGrants, resolvePreferredDatabase } from '../../utils/assetScope';
-import { resolveEngineProfile } from '../../utils/engineProfiles';
+import { quoteSqlIdentifier, quoteSqlTableRef } from '../../utils/sqlIdentifiers';
+import { getGrantedDatabases, getGrantedSchemas, isDatabaseAllowedByGrants, isSchemaAllowedByGrants, resolvePreferredDatabase } from '../../utils/assetScope';
+import { pickPreferredSchema, resolveContextSelectorMode, resolveEngineProfile, canWriteAssetDirectly } from '../../utils/engineProfiles';
+import {
+  loadSavedParamBindings,
+  saveParamBindings,
+  scanSqlParameters,
+  substituteSqlParameters
+} from '../../utils/sqlParameters';
 import { inferChangeTicketKind } from '../../utils/ticketKinds';
 import { DbDriverIcon } from '../DbDriverIcon';
 import { VirtualResultGrid } from '../VirtualResultGrid';
@@ -97,6 +104,7 @@ interface QueryTabViewProps {
   onChangeSql: (sql: string) => void;
   onChangeAsset: (assetId: string) => void;
   onChangeDatabase: (db: string) => void;
+  onChangeSchema?: (schema: string) => void;
   schemaCompletionMap: Record<string, string[]>;
   metadataStatus?: { ready: boolean; objectCount: number; loading: boolean; failed?: boolean };
   onRefreshMetadata?: (force?: boolean) => Promise<void> | void;
@@ -105,150 +113,29 @@ interface QueryTabViewProps {
   onGotoSymbol?: (info: SymbolInfoResponse) => void;
   onOpenDataTasks?: () => void;
   onOpenDedicatedWorkbench?: (asset: AssetItem, database?: string) => void;
+  onAskAiFix?: (errorText: string, sql: string) => void;
 }
 
-const PARAM_BIND_STORAGE_KEY = 'quesail_sql_param_bindings_v1';
+function isMutatingSqlStatement(sqlText: string): boolean {
+  const stripped = sqlText
+    .replace(/^\s*(?:--[^\n]*\n|\/\*[\s\S]*?\*\/\s*)*/g, '')
+    .trim();
+  return /^(INSERT|UPDATE|DELETE|MERGE|REPLACE|UPSERT|CREATE|ALTER|DROP|TRUNCATE|RENAME)\b/i.test(stripped);
+}
 
-function scanSqlParameters(sqlText: string): {
-  params: string[];
-  spans: Array<{ start: number; end: number; key: string }>;
-} {
-  const spans: Array<{ start: number; end: number; key: string }> = [];
-  const seen = new Set<string>();
-  const params: string[] = [];
-
-  let inSingle = false;
-  let inDouble = false;
-  let inBacktick = false;
-  let inLineComment = false;
-  let inBlockComment = false;
-
-  for (let i = 0; i < sqlText.length; i++) {
-    const ch = sqlText[i];
-    const nxt = sqlText[i + 1] || '';
-
-    if (inLineComment) {
-      if (ch === '\n') inLineComment = false;
-      continue;
-    }
-    if (inBlockComment) {
-      if (ch === '*' && nxt === '/') {
-        inBlockComment = false;
-        i++;
-      }
-      continue;
-    }
-    if (inSingle) {
-      if (ch === "'" && nxt === "'") i++;
-      else if (ch === '\\' && nxt) i++;
-      else if (ch === "'") inSingle = false;
-      continue;
-    }
-    if (inDouble) {
-      if (ch === '"' && nxt === '"') i++;
-      else if (ch === '"') inDouble = false;
-      continue;
-    }
-    if (inBacktick) {
-      if (ch === '`') inBacktick = false;
-      continue;
-    }
-
-    if (ch === '-' && nxt === '-') {
-      inLineComment = true;
-      i++;
-      continue;
-    }
-    if (ch === '/' && nxt === '*') {
-      inBlockComment = true;
-      i++;
-      continue;
-    }
-    if (ch === "'") {
-      inSingle = true;
-      continue;
-    }
-    if (ch === '"') {
-      inDouble = true;
-      continue;
-    }
-    if (ch === '`') {
-      inBacktick = true;
-      continue;
-    }
-
-    // ${var}
-    if (ch === '$' && nxt === '{') {
-      const m = /^\$\{([a-zA-Z_][a-zA-Z0-9_]*)\}/.exec(sqlText.slice(i));
-      if (m) {
-        const key = m[0];
-        spans.push({ start: i, end: i + key.length, key });
-        if (!seen.has(key)) {
-          seen.add(key);
-          params.push(key);
-        }
-        i += key.length - 1;
-        continue;
-      }
-    }
-
-    // :param (exclude ::cast) or @param (exclude @@global)
-    if (ch === ':' || ch === '@') {
-      const prev = i > 0 ? sqlText[i - 1] : '';
-      if (prev !== ch && !/[a-zA-Z0-9_]/.test(prev) && /[a-zA-Z_]/.test(nxt)) {
-        const m = /^[:@]([a-zA-Z_][a-zA-Z0-9_]*)/.exec(sqlText.slice(i));
-        if (m) {
-          const key = m[0];
-          spans.push({ start: i, end: i + key.length, key });
-          if (!seen.has(key)) {
-            seen.add(key);
-            params.push(key);
-          }
-          i += key.length - 1;
-        }
-      }
-    }
+function wrapStatementsInTransaction(stmts: string[], driverKey?: string): string {
+  const cleaned = stmts.map((s) => s.trim().replace(/;+\s*$/, '') + ';').join('\n');
+  const d = (driverKey || '').toLowerCase();
+  if (d.includes('mysql') || d.includes('maria') || d.includes('tidb')) {
+    return `START TRANSACTION;\n${cleaned}\nCOMMIT;`;
   }
-
-  return { params, spans };
-}
-
-function formatSqlParamLiteral(rawVal: string, autoQuote: boolean): string {
-  const trimmed = rawVal.trim();
-  if (trimmed === '') return "''";
-  if (!autoQuote) return rawVal;
-  if (/^-?\d+(\.\d+)?$/.test(trimmed)) return trimmed;
-  if (/^(NULL|TRUE|FALSE)$/i.test(trimmed)) return trimmed.toUpperCase();
-  if (/^'.*'$/.test(trimmed)) return trimmed;
-  return `'${rawVal.replace(/'/g, "''")}'`;
-}
-
-function substituteSqlParameters(
-  sqlText: string,
-  values: Record<string, string>,
-  autoQuote: boolean
-): string {
-  const { spans } = scanSqlParameters(sqlText);
-  if (spans.length === 0) return sqlText;
-  let out = '';
-  let cursor = 0;
-  for (const sp of spans) {
-    out += sqlText.slice(cursor, sp.start);
-    const val = values[sp.key] ?? '';
-    out += formatSqlParamLiteral(val, autoQuote);
-    cursor = sp.end;
+  if (d.includes('sqlserver') || d.includes('mssql')) {
+    return `BEGIN TRANSACTION;\n${cleaned}\nCOMMIT TRANSACTION;`;
   }
-  out += sqlText.slice(cursor);
-  return out;
-}
-
-function loadSavedParamBindings(): Record<string, string> {
-  try {
-    const raw = sessionStorage.getItem(PARAM_BIND_STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
-  } catch {
-    return {};
+  if (d.includes('oracle') || d.includes('dameng') || d === 'dm' || d === 'dm8') {
+    return `${cleaned}\nCOMMIT;`;
   }
+  return `BEGIN;\n${cleaned}\nCOMMIT;`;
 }
 
 const SQL_SNIPPETS: Array<{ key: string; label: string; sql: string }> = [
@@ -301,6 +188,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   onChangeSql,
   onChangeAsset,
   onChangeDatabase,
+  onChangeSchema,
   schemaCompletionMap,
   metadataStatus,
   onRefreshMetadata,
@@ -308,7 +196,8 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   onOpenInNewTab,
   onGotoSymbol,
   onOpenDataTasks,
-  onOpenDedicatedWorkbench
+  onOpenDedicatedWorkbench,
+  onAskAiFix
 }) => {
   const navigate = useNavigate();
   const { envPolicies, themeSpec, preferences, hasCapability, canAccessAdmin, openTicketModal } = useApp();
@@ -340,6 +229,16 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   const [maxRows, setMaxRows] = useState<number>(preferences?.queryResult?.queryRowLimit || 1000);
   const [databases, setDatabases] = useState<string[]>([]);
   const [schemas, setSchemas] = useState<string[]>([]);
+  const [loadingContext, setLoadingContext] = useState(false);
+  const [contextReloadNonce, setContextReloadNonce] = useState(0);
+  const schemaRef = useRef(schema);
+  schemaRef.current = schema;
+  const onChangeSchemaRef = useRef(onChangeSchema);
+  onChangeSchemaRef.current = onChangeSchema;
+  const onChangeDatabaseRef = useRef(onChangeDatabase);
+  onChangeDatabaseRef.current = onChangeDatabase;
+  const onRefreshMetadataRef = useRef(onRefreshMetadata);
+  onRefreshMetadataRef.current = onRefreshMetadata;
   const [activeBottomTab, setActiveBottomTab] = useState<string>('result-0');
   const [inspectedCell, setInspectedCell] = useState<InspectedCellPayload | null>(null);
 
@@ -375,67 +274,216 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   const [targetDialect, setTargetDialect] = useState<string>('mysql');
   const [convertResult, setConvertResult] = useState<ConvertSqlResponse | null>(null);
 
+  // Manual transaction buffer state (for non-prod writable SQL connections)
+  const [txMode, setTxMode] = useState<'auto' | 'manual'>('auto');
+  const [txStagedSqls, setTxStagedSqls] = useState<string[]>([]);
+  const [txCommitting, setTxCommitting] = useState(false);
+  const [txPreviewOpen, setTxPreviewOpen] = useState(false);
+
+  const canUseManualTx = Boolean(
+    asset &&
+      engineProfile.supportsSqlTools &&
+      !asset.readOnly &&
+      asset.envTier !== 'prod' &&
+      canWriteAssetDirectly(asset, hasCapability('query:write_direct'), database)
+  );
+
+  useEffect(() => {
+    setTxMode('auto');
+    setTxStagedSqls([]);
+  }, [asset?.id, database]);
+
+  const detectedSqlParams = useMemo(() => scanSqlParameters(sql).params, [sql]);
+
   // Server-side Async Masked Export Modal state
   const [maskedExportOpen, setMaskedExportOpen] = useState(false);
   const [maskedFormat, setMaskedFormat] = useState<'csv' | 'jsonl' | 'sql'>('csv');
   const [creatingExport, setCreatingExport] = useState(false);
   const [maskedExportResult, setMaskedExportResult] = useState<ExportJobItem | null>(null);
 
+  const contextMode = useMemo(() => resolveContextSelectorMode(asset?.driverKey), [asset?.driverKey]);
+
+  const dbOptions = useMemo(() => {
+    const { restricted, databases: grantedDbs } = getGrantedDatabases(asset);
+    if (restricted) {
+      const merged = new Set<string>();
+      databases.forEach((d) => {
+        if (isDatabaseAllowedByGrants(asset, d)) merged.add(d);
+      });
+      grantedDbs.forEach((d) => {
+        if (!d.includes('*')) merged.add(d);
+      });
+      if (database && isDatabaseAllowedByGrants(asset, database)) {
+        merged.add(database);
+      }
+      return Array.from(merged).filter(Boolean);
+    }
+    const merged = new Set<string>(databases);
+    if (database) merged.add(database);
+    if (asset?.dbName) merged.add(asset.dbName);
+    return Array.from(merged).filter(Boolean);
+  }, [asset, databases, database]);
+
+  const schemaOptions = useMemo(() => {
+    const activeDb = resolvePreferredDatabase(asset, database) || dbOptions[0];
+    const { restricted, schemas: grantedSchemas } = getGrantedSchemas(asset, activeDb);
+    const merged = new Set<string>();
+    schemas.forEach((s) => {
+      if (!restricted || isSchemaAllowedByGrants(asset, activeDb, s)) merged.add(s);
+    });
+    if (restricted) {
+      grantedSchemas.forEach((s) => {
+        if (!s.includes('*')) merged.add(s);
+      });
+    }
+    if (schema && (!restricted || isSchemaAllowedByGrants(asset, activeDb, schema))) {
+      merged.add(schema);
+    }
+    return Array.from(merged).filter(Boolean);
+  }, [asset, database, dbOptions, schemas, schema]);
+
+  const showDatabaseSelector = Boolean(
+    asset && (contextMode === 'database_only' || contextMode === 'database_and_schema' || dbOptions.length > 1)
+  );
+  const showSchemaSelector = Boolean(
+    asset &&
+      (contextMode === 'schema_only' ||
+        contextMode === 'database_and_schema' ||
+        (contextMode !== 'database_only' && schemaOptions.length > 0))
+  );
+  const effectiveSchema = schema || (showSchemaSelector ? schemaOptions[0] : undefined);
+
   // Load database & schema list for the selected connection in Row 2
   useEffect(() => {
     if (!asset) {
       setDatabases([]);
       setSchemas([]);
+      setLoadingContext(false);
       return;
     }
-    const { restricted, databases: grantedDbs } = getGrantedDatabases(asset);
+    const contextMode = resolveContextSelectorMode(asset.driverKey);
+    const { restricted: dbRestricted, databases: grantedDbs } = getGrantedDatabases(asset);
     const effectiveDb = resolvePreferredDatabase(asset, database);
     if (effectiveDb && effectiveDb !== database) {
-      onChangeDatabase(effectiveDb);
+      onChangeDatabaseRef.current(effectiveDb);
     }
     let active = true;
+    setLoadingContext(true);
     (async () => {
+      const dbSet = new Set<string>();
+      const schemaSet = new Set<string>();
+      let schemaConnFailed = false;
       try {
         const res = await api.getWorkbenchSchema(asset.id, effectiveDb);
         if (!active) return;
-        const list =
-          res.databases && res.databases.length > 0
-            ? res.databases
-            : restricted && grantedDbs.length > 0
-            ? grantedDbs
-            : effectiveDb
-            ? [effectiveDb]
-            : asset.dbName
-            ? [asset.dbName]
-            : [];
-        setDatabases(list);
-        setSchemas(Array.isArray(res.schemas) ? res.schemas : []);
-      } catch {
-        if (active) {
-          setDatabases(
-            restricted && grantedDbs.length > 0
-              ? grantedDbs
-              : effectiveDb
-              ? [effectiveDb]
-              : asset.dbName
-              ? [asset.dbName]
-              : []
-          );
-          setSchemas([]);
+        (res.databases || []).forEach((d) => {
+          if (d) dbSet.add(d);
+        });
+        (res.schemas || []).forEach((s) => {
+          if (s) schemaSet.add(s);
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err || '');
+        if (/502|bad gateway|worker rpc error|can't connect|unknown .* host|refused|no such host|lookup|timeout|timed out|eof|unreachable|denied|password|decrypt|连接|未安装|无法打开|无权访问|无效的用户名/i.test(msg)) {
+          schemaConnFailed = true;
         }
       }
-    })();
+
+      const needMoreDbs =
+        (contextMode === 'database_only' || contextMode === 'database_and_schema') && dbSet.size === 0;
+      const needMoreSchemas =
+        (contextMode === 'schema_only' || contextMode === 'database_and_schema') && schemaSet.size === 0;
+
+      if (!schemaConnFailed && (needMoreDbs || needMoreSchemas)) {
+        try {
+          const catRes = await api.getWorkbenchCatalog(asset.id, {
+            id: `conn:${asset.id}`,
+            name: asset.assetName,
+            kind: 'connection',
+            database: effectiveDb || asset.dbName
+          });
+          if (!active) return;
+          const nodes = catRes.nodes || [];
+          const dbNodes = nodes.filter((n) => n.kind === 'database');
+          dbNodes.forEach((n) => {
+            if (n.name) dbSet.add(n.name);
+          });
+          nodes
+            .filter((n) => n.kind === 'schema')
+            .forEach((n) => {
+              if (n.name) schemaSet.add(n.name);
+            });
+
+          if (contextMode === 'database_and_schema' && schemaSet.size === 0) {
+            const targetDbName = effectiveDb || asset.dbName || dbNodes[0]?.name;
+            const matchedDbNode = dbNodes.find((n) => n.name === targetDbName) || dbNodes[0];
+            if (matchedDbNode) {
+              try {
+                const subRes = await api.getWorkbenchCatalog(asset.id, matchedDbNode);
+                if (!active) return;
+                (subRes.nodes || [])
+                  .filter((n) => n.kind === 'schema')
+                  .forEach((n) => {
+                    if (n.name) schemaSet.add(n.name);
+                  });
+              } catch {
+                // ignore child schema fallback failure
+              }
+            }
+          }
+        } catch {
+          // ignore catalog fallback failure
+        }
+      }
+
+      if (!active) return;
+
+      if (dbRestricted) {
+        grantedDbs.forEach((d) => {
+          if (!d.includes('*')) dbSet.add(d);
+        });
+      }
+      if (effectiveDb && (!dbRestricted || isDatabaseAllowedByGrants(asset, effectiveDb))) {
+        dbSet.add(effectiveDb);
+      } else if (asset.dbName && (!dbRestricted || isDatabaseAllowedByGrants(asset, asset.dbName))) {
+        dbSet.add(asset.dbName);
+      }
+
+      const { restricted: schRestricted, schemas: grantedSchemas } = getGrantedSchemas(asset, effectiveDb);
+      if (schRestricted) {
+        grantedSchemas.forEach((s) => {
+          if (!s.includes('*')) schemaSet.add(s);
+        });
+      }
+
+      const finalDbs = Array.from(dbSet).filter((d) => !dbRestricted || isDatabaseAllowedByGrants(asset, d));
+      const finalSchemas = Array.from(schemaSet).filter(
+        (s) => !schRestricted || isSchemaAllowedByGrants(asset, effectiveDb, s)
+      );
+
+      setDatabases(finalDbs);
+      setSchemas(finalSchemas);
+
+      if ((contextMode === 'schema_only' || contextMode === 'database_and_schema' || finalSchemas.length > 0) && onChangeSchemaRef.current) {
+        const preferred = pickPreferredSchema(finalSchemas, asset.driverKey, asset.username, schemaRef.current);
+        if (preferred && preferred !== schemaRef.current) {
+          onChangeSchemaRef.current(preferred);
+        }
+      }
+    })().finally(() => {
+      if (active) setLoadingContext(false);
+    });
     return () => {
       active = false;
     };
-  }, [asset, database, onChangeDatabase]);
+  }, [asset, database, contextReloadNonce]);
 
   // Ensure metadata cache is warmed when a query tab opens or changes asset/database
   useEffect(() => {
     if (asset && !metadataStatus?.ready && !metadataStatus?.loading && !metadataStatus?.failed) {
-      void onRefreshMetadata?.(false);
+      void onRefreshMetadataRef.current?.(false);
     }
-  }, [asset, database, metadataStatus?.ready, metadataStatus?.loading, metadataStatus?.failed, onRefreshMetadata]);
+  }, [asset, database, metadataStatus?.ready, metadataStatus?.loading, metadataStatus?.failed]);
 
   const docVersionRef = useRef(0);
 
@@ -474,7 +522,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           tabId: tabKey,
           assetId: asset.id,
           database,
-          schema: schema || undefined,
+          schema: effectiveSchema,
           version,
           sql
         });
@@ -487,7 +535,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         tabId: tabKey,
         assetId: asset.id,
         database,
-        schema: schema || undefined,
+        schema: effectiveSchema,
         version,
         sql
       });
@@ -502,7 +550,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           {
             driver: asset.driverKey,
             database,
-            schema: schema || undefined,
+            schema: effectiveSchema,
             sql
           },
           ctrl.signal
@@ -522,7 +570,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       ctrl.abort();
       window.clearTimeout(timer);
     };
-  }, [asset, database, metadataStatus?.objectCount, metadataStatus?.ready, schema, sql, tabKey]);
+  }, [asset, database, effectiveSchema, metadataStatus?.objectCount, metadataStatus?.ready, sql, tabKey]);
 
   const handleRequestCompletions = useCallback(
     async ({
@@ -543,7 +591,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         {
           driver: asset.driverKey,
           database,
-          schema: schema || undefined,
+          schema: effectiveSchema,
           sql: docSql,
           cursor,
           maxItems: 128,
@@ -553,7 +601,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         signal
       );
     },
-    [asset, database, schema, tabKey]
+    [asset, database, effectiveSchema, tabKey]
   );
 
   const jumpEditorTo = useCallback((line: number) => {
@@ -618,6 +666,8 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       truncated: Boolean(rs.truncated ?? result?.truncated),
       cellTruncated: Boolean(rs.cellTruncated ?? result?.cellTruncated),
       maskedCount: result?.maskedCount,
+      maskedColumns: result?.maskedColumns,
+      breakGlassNo: result?.breakGlassNo,
       appliedEnvPolicy: result?.appliedEnvPolicy,
       error: rs.error
     };
@@ -687,18 +737,40 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       return sqlLspClient.requestHover(tabKey, asset.id, {
         driver: asset.driverKey,
         database,
-        schema: schema || undefined,
+        schema: effectiveSchema,
         sql: docSql,
         cursor,
         version: docVersionRef.current
       });
     },
-    [asset, database, schema, tabKey]
+    [asset, database, effectiveSchema, tabKey]
   );
 
   const executeSqlDirectly = useCallback(
     async (sqlToRun: string) => {
       if (!asset) return;
+      if (txMode === 'manual' && canUseManualTx && isMutatingSqlStatement(sqlToRun)) {
+        setTxStagedSqls((prev) => {
+          const next = [...prev, sqlToRun.trim()];
+          message.info(`已暂存到手动事务缓冲区（共 ${next.length} 条），点击「COMMIT 提交」统一生效`);
+          setResult({
+            columns: [],
+            columnTypes: [],
+            rows: [],
+            affectedRows: 0,
+            elapsedMs: 0,
+            truncated: false,
+            cellTruncated: false,
+            messages: [
+              `[手动事务] 已暂存第 ${next.length} 条写入语句：`,
+              sqlToRun.trim()
+            ]
+          });
+          setActiveBottomTab('messages');
+          return next;
+        });
+        return;
+      }
       const reqId = `req-${Date.now()}`;
       setActiveRequestId(reqId);
       cancelledRef.current = false;
@@ -707,6 +779,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         const res = await api.runWorkbenchQuery(asset.id, {
           requestId: reqId,
           database,
+          schema: effectiveSchema,
           sql: sqlToRun,
           maxRows
         });
@@ -735,7 +808,8 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
               : undefined,
             onOpenDrivers: canAccessAdmin
               ? (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
-              : undefined
+              : undefined,
+            onAskAiFix: onAskAiFix ? (rawErr) => onAskAiFix(rawErr, sqlToRun) : undefined
           });
           setResult({
             columns: [],
@@ -755,8 +829,69 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         setActiveRequestId(null);
       }
     },
-    [asset, canManageAssets, database, maxRows, navigate, onRefreshMetadata, tabKey]
+    [asset, canAccessAdmin, canManageAssets, canUseManualTx, database, effectiveSchema, maxRows, navigate, onAskAiFix, onRefreshMetadata, tabKey, txMode]
   );
+
+  const handleCommitManualTx = useCallback(async () => {
+    if (!asset || txStagedSqls.length === 0) return;
+    const bundled = wrapStatementsInTransaction(txStagedSqls, asset.driverKey);
+    setTxCommitting(true);
+    try {
+      const res = await api.runWorkbenchQuery(asset.id, {
+        requestId: `tx-commit-${Date.now()}`,
+        database,
+        schema: effectiveSchema,
+        sql: bundled,
+        maxRows: 100
+      });
+      setResult(res);
+      setActiveBottomTab('messages');
+      if (res.error) {
+        showErrorModal({
+          key: `tx-commit-err:${asset.id}`,
+          title: '手动事务 COMMIT 执行失败',
+          error: new Error(res.error),
+          asset,
+          onAskAiFix: onAskAiFix ? (rawErr) => onAskAiFix(rawErr, bundled) : undefined
+        });
+        return;
+      }
+      const count = txStagedSqls.length;
+      const hadDdl = txStagedSqls.some((s) => /\b(CREATE|ALTER|DROP|TRUNCATE|RENAME)\b/i.test(s));
+      setTxStagedSqls([]);
+      message.success(`事务 COMMIT 成功，已原子提交 ${count} 条语句`);
+      if (hadDdl) {
+        void onRefreshMetadata?.(true);
+      }
+    } catch (err) {
+      showErrorModal({
+        key: `tx-commit-err:${asset.id}`,
+        title: '手动事务 COMMIT 失败',
+        error: err,
+        asset,
+        onAskAiFix: onAskAiFix ? (rawErr) => onAskAiFix(rawErr, bundled) : undefined
+      });
+    } finally {
+      setTxCommitting(false);
+    }
+  }, [asset, database, effectiveSchema, onRefreshMetadata, txStagedSqls]);
+
+  const handleRollbackManualTx = useCallback(() => {
+    const count = txStagedSqls.length;
+    setTxStagedSqls([]);
+    setResult({
+      columns: [],
+      columnTypes: [],
+      rows: [],
+      affectedRows: 0,
+      elapsedMs: 0,
+      truncated: false,
+      cellTruncated: false,
+      messages: [`[手动事务] 已执行 ROLLBACK，丢弃 ${count} 条未提交写入语句`]
+    });
+    setActiveBottomTab('messages');
+    message.info(`已回滚并清空 ${count} 条暂存语句`);
+  }, [txStagedSqls.length]);
 
   const handleRun = useCallback(
     async (mode: 'all' | 'selection' | 'current') => {
@@ -844,7 +979,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           const res = await api.completeSql(asset.id, {
             driver: asset.driverKey,
             database,
-            schema: schema || undefined,
+            schema: effectiveSchema,
             sql: nextSql,
             cursor: starEnd,
             maxItems: 32,
@@ -891,7 +1026,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       return;
     }
     try {
-      const res = await api.explainSql(asset.id, { database, sql: targetSql });
+      const res = await api.explainSql(asset.id, { database, schema: effectiveSchema, sql: targetSql });
       setExplainResult(res);
       setActiveBottomTab('explain');
     } catch (err) {
@@ -916,7 +1051,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
     const sqlToCheck = (selectedSql.trim() || sql).trim();
     if (!sqlToCheck) return;
     try {
-      const rep = await api.policyCheck(asset.id, { database, sql: sqlToCheck });
+      const rep = await api.policyCheck(asset.id, { database, schema: effectiveSchema, sql: sqlToCheck });
       setPolicyReport(rep);
       setPolicyModalOpen(true);
     } catch (err) {
@@ -937,6 +1072,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       const res = await api.optimizeSql(asset.id, {
         driver: asset.driverKey,
         database,
+        schema: effectiveSchema,
         sql: targetSql
       });
       setOptimizeResult(res);
@@ -996,7 +1132,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
             sql,
             assetId: asset?.id,
             database: database || asset?.dbName,
-            schema: schema || schemas[0],
+            schema: effectiveSchema,
             kind: 'data_export'
           })
       });
@@ -1028,9 +1164,9 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       content = JSON.stringify(objects, null, 2);
       mime = 'application/json';
     } else if (fmt === 'sql_insert') {
-      const tableMatch = /\bFROM\s+([a-zA-Z0-9_."`]+)/i.exec(sql);
-      const tblName = tableMatch ? tableMatch[1] : 'exported_table';
-      const cols = target.columns.join(', ');
+      const tableMatch = /\bFROM\s+([^\s,;()]+)/i.exec(sql);
+      const tblName = tableMatch ? quoteSqlTableRef(tableMatch[1], asset?.driverKey) : 'exported_table';
+      const cols = target.columns.map((c) => quoteSqlIdentifier(c, asset?.driverKey)).join(', ');
       content = target.rows
         .map((r) => {
           const vals = r
@@ -1199,8 +1335,21 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
               </Tag>
             )}
             {Boolean(result?.maskedCount) && (
-              <Tag color="purple" style={{ margin: 0 }}>
-                {t('workbench.maskedInfo', { count: result?.maskedCount || 0 })}
+              <Tooltip
+                title={
+                  result?.maskedColumns?.length
+                    ? `脱敏列: ${result.maskedColumns.join(', ')}`
+                    : undefined
+                }
+              >
+                <Tag color="purple" style={{ margin: 0 }}>
+                  {t('workbench.maskedInfo', { count: result?.maskedCount || 0 })}
+                </Tag>
+              </Tooltip>
+            )}
+            {result?.breakGlassNo && (
+              <Tag color="red" style={{ margin: 0 }}>
+                {`紧急通道 ${result.breakGlassNo}`}
               </Tag>
             )}
             {result?.appliedEnvPolicy && (
@@ -1450,27 +1599,6 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
     return items;
   }, [resultSets, result, explainResult, flatPlanRows, diagnostics, errorCount, themeSpec, t, jumpEditorTo, pinnedResults, resultFilter, hiddenCols, activeResultSet]);
 
-  const dbOptions = useMemo(() => {
-    const { restricted, databases: grantedDbs } = getGrantedDatabases(asset);
-    if (restricted) {
-      const merged = new Set<string>();
-      databases.forEach((d) => {
-        if (isDatabaseAllowedByGrants(asset, d)) merged.add(d);
-      });
-      grantedDbs.forEach((d) => {
-        if (!d.includes('*')) merged.add(d);
-      });
-      if (database && isDatabaseAllowedByGrants(asset, database)) {
-        merged.add(database);
-      }
-      return Array.from(merged).filter(Boolean);
-    }
-    const merged = new Set<string>(databases);
-    if (database) merged.add(database);
-    if (asset?.dbName) merged.add(asset.dbName);
-    return Array.from(merged).filter(Boolean);
-  }, [asset, databases, database]);
-
   const editorSection = (
     <div className="qs-flat-pane">
       {/* Row 1: Tool strip */}
@@ -1604,7 +1732,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
                 sql,
                 assetId: asset?.id,
                 database: database || asset?.dbName,
-                schema: schema || schemas[0],
+                schema: effectiveSchema,
                 kind: inferChangeTicketKind(sql, asset?.driverKey)
               })
             }
@@ -1642,12 +1770,20 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         <Space wrap size={6}>
           <Select
             size="small"
+            showSearch
+            popupMatchSelectWidth={false}
             style={{ minWidth: 185, maxWidth: 260 }}
             value={asset?.id}
             onChange={(nextAssetId) => onChangeAsset(nextAssetId)}
-            placeholder="选择数据库连接"
+            placeholder="搜索并选择数据库连接"
+            filterOption={(input, option) =>
+              String((option as { searchText?: string } | undefined)?.searchText || '').includes(
+                input.trim().toLowerCase()
+              )
+            }
             options={dbAssets.map((a) => ({
               value: a.id,
+              searchText: `${a.assetName} ${a.driverKey} ${a.envTier} ${a.endpointHidden ? '' : a.host || ''}`.toLowerCase(),
               label: (
                 <Space size={6} style={{ alignItems: 'center' }}>
                   <DbDriverIcon driverKey={a.driverKey} assetKind={a.assetKind} size={14} />
@@ -1658,14 +1794,50 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
               )
             }))}
           />
-          {dbOptions.length > 0 && (
+          {showDatabaseSelector && (
             <Select
               size="small"
-              style={{ minWidth: 125, maxWidth: 190 }}
-              value={resolvePreferredDatabase(asset, database) || dbOptions[0]}
+              showSearch
+              loading={loadingContext}
+              popupMatchSelectWidth={false}
+              style={{ minWidth: 130, maxWidth: 200 }}
+              value={resolvePreferredDatabase(asset, database) || dbOptions[0] || undefined}
               onChange={(nextDb) => onChangeDatabase(nextDb)}
               prefix={<DatabaseOutlined />}
+              placeholder="搜索 / 选择数据库"
+              filterOption={(input, option) =>
+                String(option?.label || '').toLowerCase().includes(input.trim().toLowerCase())
+              }
+              notFoundContent={loadingContext ? '正在加载数据库列表' : '暂无可选数据库'}
+              onOpenChange={(open) => {
+                if (open && dbOptions.length === 0 && !loadingContext) {
+                  setContextReloadNonce((n) => n + 1);
+                }
+              }}
               options={dbOptions.map((d) => ({ value: d, label: d }))}
+            />
+          )}
+          {showSchemaSelector && (
+            <Select
+              size="small"
+              showSearch
+              loading={loadingContext}
+              popupMatchSelectWidth={false}
+              style={{ minWidth: 125, maxWidth: 195 }}
+              value={effectiveSchema}
+              onChange={(nextSchema) => onChangeSchema?.(nextSchema)}
+              prefix={<ApartmentOutlined />}
+              placeholder="搜索 / 选择 Schema"
+              filterOption={(input, option) =>
+                String(option?.label || '').toLowerCase().includes(input.trim().toLowerCase())
+              }
+              notFoundContent={loadingContext ? '正在加载 Schema 列表' : '暂无可选 Schema'}
+              onOpenChange={(open) => {
+                if (open && schemaOptions.length === 0 && !loadingContext) {
+                  setContextReloadNonce((n) => n + 1);
+                }
+              }}
+              options={schemaOptions.map((s) => ({ value: s, label: s }))}
             />
           )}
           <Tooltip title="运行全部 SQL (⌘/Ctrl + Enter)">
@@ -1710,6 +1882,24 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         </Space>
 
         <Space size={6}>
+          {detectedSqlParams.length > 0 && (
+            <Tooltip title={`识别到参数占位符: ${detectedSqlParams.join(', ')}`}>
+              <Tag color="purple" style={{ margin: 0 }}>
+                参数 {detectedSqlParams.length}
+              </Tag>
+            </Tooltip>
+          )}
+          {canUseManualTx && (
+            <Segmented
+              size="small"
+              value={txMode}
+              onChange={(v) => setTxMode(v as 'auto' | 'manual')}
+              options={[
+                { value: 'auto', label: '自动提交' },
+                { value: 'manual', label: '手动事务' }
+              ]}
+            />
+          )}
           <Space size={4}>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               缓存上限
@@ -1729,6 +1919,48 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           </Dropdown>
         </Space>
       </div>
+
+      {/* Active Manual Transaction Bar */}
+      {txMode === 'manual' && canUseManualTx && (
+        <Alert
+          type={txStagedSqls.length > 0 ? 'warning' : 'info'}
+          showIcon
+          banner
+          message={
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <span style={{ fontSize: 12 }}>
+                手动事务模式已开启（只读查询立即执行，写入语句先进入暂存缓冲区，共 {txStagedSqls.length} 条）
+              </span>
+              <Space size={6}>
+                <Button
+                  size="small"
+                  disabled={txStagedSqls.length === 0}
+                  onClick={() => setTxPreviewOpen(true)}
+                >
+                  预览事务脚本
+                </Button>
+                <Button
+                  size="small"
+                  type="primary"
+                  loading={txCommitting}
+                  disabled={txStagedSqls.length === 0}
+                  onClick={() => void handleCommitManualTx()}
+                >
+                  COMMIT 提交
+                </Button>
+                <Button
+                  size="small"
+                  danger
+                  disabled={txStagedSqls.length === 0 || txCommitting}
+                  onClick={handleRollbackManualTx}
+                >
+                  ROLLBACK 回滚
+                </Button>
+              </Space>
+            </div>
+          }
+        />
+      )}
 
       {/* Dedicated Workbench Banner when non-SQL engine is selected inside a SQL Query tab */}
       {asset && !engineProfile.supportsSqlTools && engineProfile.family !== 'sql' && onOpenDedicatedWorkbench && (
@@ -2049,7 +2281,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
                 rollbackSql: policyReport?.rollbackPlan?.rollbackSql,
                 assetId: asset?.id,
                 database: database || asset?.dbName,
-                schema: schema || schemas[0],
+                schema: effectiveSchema,
                 kind: inferChangeTicketKind(sql, asset?.driverKey)
               });
             }}
@@ -2105,15 +2337,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         onCancel={() => setParamModal((prev) => ({ ...prev, open: false }))}
         okText="应用参数并运行"
         onOk={() => {
-          try {
-            const existing = loadSavedParamBindings();
-            sessionStorage.setItem(
-              PARAM_BIND_STORAGE_KEY,
-              JSON.stringify({ ...existing, ...paramModal.values })
-            );
-          } catch {
-            // ignore sessionStorage errors
-          }
+          saveParamBindings(paramModal.values);
           const finalSql = substituteSqlParameters(
             paramModal.rawSql,
             paramModal.values,
@@ -2125,7 +2349,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       >
         <Space direction="vertical" style={{ width: '100%' }} size={10}>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            检测到 {paramModal.params.length} 个绑定参数，参数值将暂存于当前浏览器会话（sessionStorage）：
+            检测到 {paramModal.params.length} 个绑定参数（支持 :param / {"{{param}}"} / ${"{param}"}），参数值自动保存以方便复用：
           </Typography.Text>
           {paramModal.params.map((p) => (
             <Input
@@ -2148,6 +2372,14 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           >
             非数值字符串自动包裹单引号并转义
           </Checkbox>
+          <div style={{ height: 130, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+            <CodeMirrorEditor
+              value={substituteSqlParameters(paramModal.rawSql, paramModal.values, paramModal.autoQuote)}
+              language="sql"
+              dialect={asset?.driverKey}
+              readOnly
+            />
+          </div>
         </Space>
       </Modal>
 
@@ -2493,6 +2725,48 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
             />
           )}
         </Space>
+      </Modal>
+
+      <Modal
+        title={`手动事务脚本预览 (${txStagedSqls.length} 条写入语句)`}
+        open={txPreviewOpen}
+        width={720}
+        onCancel={() => setTxPreviewOpen(false)}
+        footer={[
+          <Button key="close" onClick={() => setTxPreviewOpen(false)}>
+            关闭
+          </Button>,
+          <Button
+            key="rollback"
+            danger
+            onClick={() => {
+              setTxPreviewOpen(false);
+              handleRollbackManualTx();
+            }}
+          >
+            ROLLBACK 回滚
+          </Button>,
+          <Button
+            key="commit"
+            type="primary"
+            loading={txCommitting}
+            onClick={() => {
+              setTxPreviewOpen(false);
+              void handleCommitManualTx();
+            }}
+          >
+            COMMIT 提交
+          </Button>
+        ]}
+      >
+        <div style={{ height: 280, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+          <CodeMirrorEditor
+            value={wrapStatementsInTransaction(txStagedSqls, asset?.driverKey)}
+            language="sql"
+            dialect={asset?.driverKey}
+            readOnly
+          />
+        </div>
       </Modal>
     </div>
   );

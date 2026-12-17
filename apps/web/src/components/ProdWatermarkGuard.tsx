@@ -3,6 +3,7 @@ import { Watermark } from 'antd';
 import type { AssetItem } from '../types/api';
 import { useApp } from '../contexts/AppContext';
 import { useI18n } from '../i18n';
+import { buildWatermarkLines, normalizeWatermarkStyle, resolveWatermarkColor } from '../utils/watermark';
 
 interface ProdWatermarkGuardProps {
   asset: AssetItem | null | undefined;
@@ -18,31 +19,33 @@ export const ProdWatermarkGuard: React.FC<ProdWatermarkGuardProps> = ({ asset, c
     [envPolicies, asset]
   );
 
-  const shouldRenderWatermark = Boolean(
-    asset && (asset.envTier === 'prod' || policy?.watermarkOn)
-  );
+  const shouldRenderWatermark = Boolean(asset && (policy ? policy.watermarkOn : asset.envTier === 'prod'));
+  const wmStyle = useMemo(() => normalizeWatermarkStyle(policy), [policy]);
 
   const content = useMemo(() => {
     if (!shouldRenderWatermark || !asset) return undefined;
     const prefix = policy?.watermarkText || t('common.prodWatermarkPrefix');
-    const who = user?.username || 'guest';
-    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
-    return [prefix, `${asset.assetName} · ${who}`, stamp];
-  }, [shouldRenderWatermark, asset, policy, t, user]);
+    return buildWatermarkLines({
+      prefix,
+      assetName: asset.assetName,
+      username: user?.username || 'guest',
+      style: wmStyle
+    });
+  }, [shouldRenderWatermark, asset, policy, t, user, wmStyle]);
 
   if (!shouldRenderWatermark) {
     return <>{children}</>;
   }
 
-  const fontColor = themeSpec.isDark ? 'rgba(252, 165, 165, 0.08)' : 'rgba(155, 28, 28, 0.075)';
+  const fontColor = resolveWatermarkColor(wmStyle.tone, wmStyle.opacity, themeSpec);
 
   return (
     <Watermark
       content={content}
-      gap={[140, 120]}
-      rotate={-24}
-      zIndex={20}
-      font={{ color: fontColor, fontSize: 13, fontWeight: 600 }}
+      gap={[wmStyle.gapX, wmStyle.gapY]}
+      rotate={wmStyle.rotate}
+      zIndex={wmStyle.zIndex}
+      font={{ color: fontColor, fontSize: wmStyle.fontSize, fontWeight: wmStyle.fontWeight }}
       style={{ height: '100%', display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}
     >
       {children}

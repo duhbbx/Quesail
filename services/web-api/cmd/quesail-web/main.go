@@ -111,6 +111,7 @@ func main() {
 		RecStorage: recStorage,
 		Audit:      auditSvc,
 	})
+	defer apiSrv.Close()
 
 	httpSrv := &http.Server{
 		Addr:              cfg.ListenAddr,

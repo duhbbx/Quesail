@@ -28,7 +28,7 @@ interface GrantRowDraft {
   assetId: string;
   databaseName: string;
   schemaName: string;
-  accessMode: 'read' | 'write';
+  accessMode: 'read' | 'write' | 'ddl';
   expireHours: number;
 }
 
@@ -93,18 +93,30 @@ export const AccessRequestsPanel: React.FC<AccessRequestsPanelProps> = ({ assets
   const openReviewModal = (req: DBAccessRequest) => {
     setReviewTarget(req);
     setReviewRemark('');
+    const defaultAsset =
+      req.accessMode === 'ddl'
+        ? assets.find((a) => a.envTier === 'dev') || assets[0]
+        : assets[0];
+    const defaultMode: GrantRowDraft['accessMode'] =
+      req.accessMode === 'ddl'
+        ? defaultAsset?.envTier === 'dev'
+          ? 'ddl'
+          : 'write'
+        : req.accessMode === 'write'
+        ? 'write'
+        : 'read';
     setGrantRows([
       {
         key: `${Date.now()}-0`,
-        assetId: assets[0]?.id || '',
+        assetId: defaultAsset?.id || '',
         databaseName: '*',
         schemaName: '*',
-        accessMode: req.accessMode === 'write' ? 'write' : 'read',
+        accessMode: defaultMode,
         expireHours: req.expireHours || 0
       }
     ]);
-    if (assets[0]?.id) {
-      void preloadAssetSchema(assets[0].id);
+    if (defaultAsset?.id) {
+      void preloadAssetSchema(defaultAsset.id);
     }
   };
 
@@ -197,11 +209,11 @@ export const AccessRequestsPanel: React.FC<AccessRequestsPanelProps> = ({ assets
           { title: '申请库 / Schema 说明', dataIndex: 'requestedScope', width: 260, ellipsis: true },
           {
             title: '权限 / 期限',
-            width: 130,
+            width: 170,
             render: (_, r) => (
               <Space size={4}>
-                <Tag color={r.accessMode === 'write' ? 'orange' : 'green'}>
-                  {r.accessMode === 'write' ? '读写' : '只读'}
+                <Tag color={r.accessMode === 'ddl' ? 'purple' : r.accessMode === 'write' ? 'orange' : 'green'}>
+                  {r.accessMode === 'ddl' ? 'DDL（仅开发）' : r.accessMode === 'write' ? '读写' : '只读'}
                 </Tag>
                 <Tag>{r.expireHours > 0 ? `${r.expireHours}h` : '长期'}</Tag>
               </Space>
@@ -290,7 +302,12 @@ export const AccessRequestsPanel: React.FC<AccessRequestsPanelProps> = ({ assets
                 {reviewTarget.applicantName} {reviewTarget.applicantEmail ? `(${reviewTarget.applicantEmail})` : ''}
               </Descriptions.Item>
               <Descriptions.Item label="申请权限 / 期限">
-                {reviewTarget.accessMode === 'write' ? '读写变更' : '只读查询'} ·{' '}
+                {reviewTarget.accessMode === 'ddl'
+                  ? '结构变更 DDL（仅开发环境）'
+                  : reviewTarget.accessMode === 'write'
+                  ? '读写变更'
+                  : '只读查询'}{' '}
+                ·{' '}
                 {reviewTarget.expireHours > 0 ? `${reviewTarget.expireHours} 小时` : '长期有效'}
               </Descriptions.Item>
               <Descriptions.Item label="申请库 / Schema 说明" span={2}>
@@ -310,6 +327,8 @@ export const AccessRequestsPanel: React.FC<AccessRequestsPanelProps> = ({ assets
 
             {grantRows.map((row, idx) => {
               const meta = schemaByAsset[row.assetId];
+              const rowAsset = assets.find((a) => a.id === row.assetId);
+              const isRowDev = rowAsset?.envTier === 'dev';
               return (
                 <Card
                   key={row.key}
@@ -335,9 +354,21 @@ export const AccessRequestsPanel: React.FC<AccessRequestsPanelProps> = ({ assets
                       style={{ width: 250 }}
                       value={row.assetId || undefined}
                       onChange={(val) => {
+                        const pickedAsset = assets.find((a) => a.id === val);
+                        let downgraded = false;
                         setGrantRows((prev) =>
-                          prev.map((x) => (x.key === row.key ? { ...x, assetId: val } : x))
+                          prev.map((x) => {
+                            if (x.key !== row.key) return x;
+                            if (x.accessMode === 'ddl' && pickedAsset && pickedAsset.envTier !== 'dev') {
+                              downgraded = true;
+                              return { ...x, assetId: val, accessMode: 'write' };
+                            }
+                            return { ...x, assetId: val };
+                          })
                         );
+                        if (downgraded) {
+                          message.info('非开发环境不可授予 DDL 权限，已自动切换为读写');
+                        }
                         void preloadAssetSchema(val);
                       }}
                       options={assets.map((a) => ({
@@ -384,7 +415,7 @@ export const AccessRequestsPanel: React.FC<AccessRequestsPanelProps> = ({ assets
                     />
 
                     <Select
-                      style={{ width: 105 }}
+                      style={{ width: 135 }}
                       value={row.accessMode}
                       onChange={(val) =>
                         setGrantRows((prev) =>
@@ -393,7 +424,8 @@ export const AccessRequestsPanel: React.FC<AccessRequestsPanelProps> = ({ assets
                       }
                       options={[
                         { value: 'read', label: '只读' },
-                        { value: 'write', label: '读写' }
+                        { value: 'write', label: '读写' },
+                        { value: 'ddl', label: 'DDL (仅开发)', disabled: Boolean(rowAsset && !isRowDev) }
                       ]}
                     />
 
@@ -421,19 +453,31 @@ export const AccessRequestsPanel: React.FC<AccessRequestsPanelProps> = ({ assets
             <Button
               size="small"
               icon={<PlusOutlined />}
-              onClick={() =>
+              onClick={() => {
+                const defaultAsset =
+                  reviewTarget.accessMode === 'ddl'
+                    ? assets.find((a) => a.envTier === 'dev') || assets[0]
+                    : assets[0];
+                const defaultMode: GrantRowDraft['accessMode'] =
+                  reviewTarget.accessMode === 'ddl'
+                    ? defaultAsset?.envTier === 'dev'
+                      ? 'ddl'
+                      : 'write'
+                    : reviewTarget.accessMode === 'write'
+                    ? 'write'
+                    : 'read';
                 setGrantRows((prev) => [
                   ...prev,
                   {
                     key: `${Date.now()}-${prev.length}`,
-                    assetId: assets[0]?.id || '',
+                    assetId: defaultAsset?.id || '',
                     databaseName: '*',
                     schemaName: '*',
-                    accessMode: reviewTarget.accessMode === 'write' ? 'write' : 'read',
+                    accessMode: defaultMode,
                     expireHours: reviewTarget.expireHours || 0
                   }
-                ])
-              }
+                ]);
+              }}
             >
               添加一条数据库 / Schema 授权
             </Button>

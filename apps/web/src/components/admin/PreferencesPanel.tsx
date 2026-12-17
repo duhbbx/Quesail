@@ -662,6 +662,47 @@ export const PreferencesPanel: React.FC = () => {
               }
             />
             <RowItem
+              label="显示对象树节点数量"
+              desc="在表、视图、函数、列等目录节点旁展示已加载对象数量"
+              control={
+                <Switch
+                  checked={draft.objectNavigation.showCounts}
+                  onChange={(v) => patchSection('objectNavigation', { showCounts: v })}
+                />
+              }
+            />
+            <RowItem
+              label="展开库 / Schema 时预加载对象数量"
+              desc="自动后台统计下级「表 / 视图 / 函数」等目录数量（可能略微增加首次展开请求）"
+              control={
+                <Switch
+                  checked={draft.objectNavigation.prefetchCounts}
+                  disabled={!draft.objectNavigation.showCounts}
+                  onChange={(v) => patchSection('objectNavigation', { prefetchCounts: v })}
+                />
+              }
+            />
+            <RowItem
+              label="显示表估算行数"
+              desc="当数据源返回表属性时在表节点旁展示估算行数（如 ~1.2K 行）"
+              control={
+                <Switch
+                  checked={draft.objectNavigation.showTableRowCounts}
+                  disabled={!draft.objectNavigation.showCounts}
+                  onChange={(v) => patchSection('objectNavigation', { showTableRowCounts: v })}
+                />
+              }
+            />
+            <RowItem
+              label="在对象树展示字段列表"
+              control={
+                <Switch
+                  checked={draft.objectNavigation.showColumns}
+                  onChange={(v) => patchSection('objectNavigation', { showColumns: v })}
+                />
+              }
+            />
+            <RowItem
               label="在对象树节点右侧展示注释"
               desc="实时控制左侧对象导航树是否渲染表/对象注释"
               control={

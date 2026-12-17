@@ -13,9 +13,11 @@ import {
   Menu,
   Modal,
   Popconfirm,
+  Progress,
   Result,
   Segmented,
   Select,
+  Slider,
   Space,
   Statistic,
   Switch,
@@ -23,37 +25,45 @@ import {
   Tag,
   Tooltip,
   Typography,
+  Watermark,
   message
 } from 'antd';
 import type { MenuProps } from 'antd';
 import {
   ApiOutlined,
   BellOutlined,
+  BgColorsOutlined,
   CheckCircleOutlined,
   CloseCircleOutlined,
   CloudDownloadOutlined,
+  CloudServerOutlined,
   CodeOutlined,
   CopyOutlined,
   DashboardOutlined,
   DatabaseOutlined,
   DeleteOutlined,
   EditOutlined,
+  FireOutlined,
   FolderOutlined,
   ImportOutlined,
   KeyOutlined,
+  LockOutlined,
   PlusOutlined,
   RadarChartOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
   SafetyOutlined,
   SaveOutlined,
+  SearchOutlined,
   SendOutlined,
   SettingOutlined,
+  StopOutlined,
   TeamOutlined,
-  UploadOutlined,
+  ThunderboltOutlined,
   UserOutlined
 } from '@ant-design/icons';
 import { api } from '../api/client';
+import { sqlLspClient } from '../api/sqlLspClient';
 import { useApp } from '../contexts/AppContext';
 import { useI18n } from '../i18n';
 import type {
@@ -61,6 +71,7 @@ import type {
   AssetItem,
   DesktopSyncBundle,
   EnvPolicyItem,
+  HaClusterStatus,
   MfaSetupResponse,
   MfaStatusResponse,
   NotificationChannel,
@@ -68,17 +79,34 @@ import type {
   RoleItem,
   RolePermissionMatrix,
   SshCmdRule,
-  UserItem
+  UserItem,
+  WatermarkStyleConfig,
+  WatermarkTone
 } from '../types/api';
 import { CodeMirrorEditor } from '../components/CodeMirrorEditor';
 import { DriverManagerPanel } from '../components/admin/DriverManagerPanel';
+import { AssetConnectionModal } from '../components/admin/AssetConnectionModal';
 import { UserGrantsDrawer } from '../components/admin/UserGrantsDrawer';
 import { AccessRequestsPanel } from '../components/admin/AccessRequestsPanel';
 import { PreferencesPanel } from '../components/admin/PreferencesPanel';
+import { SqlLintRulesPanel } from '../components/admin/SqlLintRulesPanel';
+import { SensitiveDataPanel } from '../components/admin/SensitiveDataPanel';
+import { BreakGlassPanel } from '../components/admin/BreakGlassPanel';
+import { NotificationChannelsPanel } from '../components/admin/NotificationChannelsPanel';
+import { WireProxyEdgePanel } from '../components/admin/WireProxyEdgePanel';
+import { SsoSecurityPanel } from '../components/admin/SsoSecurityPanel';
+import { DataAccessPolicyPanel } from '../components/admin/DataAccessPolicyPanel';
 import { showErrorModal } from '../components/ErrorDialog';
 import { validateStrongPassword } from '../components/ChangePasswordModal';
 import { DbDriverIcon } from '../components/DbDriverIcon';
 import { EnvBadge } from '../components/EnvBadge';
+import {
+  DEFAULT_WATERMARK_STYLE,
+  buildWatermarkLines,
+  normalizeWatermarkStyle,
+  resolveWatermarkColor,
+  withWatermarkStyle
+} from '../utils/watermark';
 
 function generateStrongInitialPassword(length = 16): string {
   const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -118,6 +146,7 @@ export const AdminPage: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const {
+    user,
     assets: appAssets,
     projects: appProjects,
     themeSpec,
@@ -153,19 +182,31 @@ export const AdminPage: React.FC = () => {
   const [probingAssetIds, setProbingAssetIds] = useState<Record<string, boolean>>({});
   const [testingAssetIds, setTestingAssetIds] = useState<Record<string, boolean>>({});
   const [batchProbing, setBatchProbing] = useState(false);
+  const [batchTesting, setBatchTesting] = useState(false);
+  const [wmPreviewTier, setWmPreviewTier] = useState<'prod' | 'test' | 'dev'>('prod');
+  const [savingEnvTier, setSavingEnvTier] = useState<string | null>(null);
+  const [batchProgress, setBatchProgress] = useState<{
+    mode: 'test' | 'probe';
+    done: number;
+    total: number;
+    ok: number;
+    fail: number;
+  } | null>(null);
+  const batchAbortRef = useRef(false);
+  const [selectedAssetRowKeys, setSelectedAssetRowKeys] = useState<React.Key[]>([]);
+  const [assetSearch, setAssetSearch] = useState('');
+  const [assetKindFilter, setAssetKindFilter] = useState<string | undefined>(undefined);
+  const [assetDriverFilter, setAssetDriverFilter] = useState<string | undefined>(undefined);
+  const [assetEnvFilter, setAssetEnvFilter] = useState<string | undefined>(undefined);
+  const [assetProjectFilter, setAssetProjectFilter] = useState<string | undefined>(undefined);
+  const [assetStatusFilter, setAssetStatusFilter] = useState<
+    'conn_ok' | 'conn_fail' | 'conn_untested' | 'ping_ok' | 'ping_fail' | 'driver_missing' | 'no_secret' | undefined
+  >(undefined);
   const [editingRole, setEditingRole] = useState<RoleItem | null>(null);
   const [projModalOpen, setProjModalOpen] = useState(false);
   const [projForm] = Form.useForm();
   const [assetModalOpen, setAssetModalOpen] = useState(false);
   const [editingAsset, setEditingAsset] = useState<AssetItem | null>(null);
-  const [assetForm] = Form.useForm();
-  const formAssetKind = Form.useWatch('assetKind', assetForm);
-  const formDriverKey = Form.useWatch('driverKey', assetForm);
-  const isSshForm = formAssetKind === 'ssh' || formDriverKey === 'ssh';
-  const [sshAuthMode, setSshAuthMode] = useState<'password' | 'private_key' | 'both'>('password');
-  const [sshKeyFileName, setSshKeyFileName] = useState<string>('');
-  const [assetSaving, setAssetSaving] = useState(false);
-  const sshKeyFileInputRef = useRef<HTMLInputElement | null>(null);
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [ruleForm] = Form.useForm();
 
@@ -185,6 +226,7 @@ export const AdminPage: React.FC = () => {
   const [syncLoading, setSyncLoading] = useState(false);
 
   const [metricsText, setMetricsText] = useState('');
+  const [haStatus, setHaStatus] = useState<HaClusterStatus | null>(null);
   const [metricsLoading, setMetricsLoading] = useState(false);
 
   const loadAll = async () => {
@@ -232,8 +274,12 @@ export const AdminPage: React.FC = () => {
   const loadPrometheusMetrics = async () => {
     setMetricsLoading(true);
     try {
-      const txt = await api.getPrometheusMetrics();
+      const [txt, ha] = await Promise.all([
+        api.getPrometheusMetrics(),
+        api.getHaStatus().catch(() => null)
+      ]);
       setMetricsText(txt);
+      if (ha) setHaStatus(ha);
     } catch (err) {
       showErrorModal({ key: 'admin-metrics', title: '获取运行指标失败', error: err });
     } finally {
@@ -275,18 +321,6 @@ export const AdminPage: React.FC = () => {
       return;
     }
     setEditingAsset(null);
-    setSshAuthMode('password');
-    setSshKeyFileName('');
-    assetForm.resetFields();
-    assetForm.setFieldsValue({
-      projectId: projects[0]?.id,
-      assetKind: 'database',
-      driverKey: 'postgresql',
-      envTier: 'test',
-      port: 5432,
-      recEnabled: -1,
-      hideEndpoint: false
-    });
     setAssetModalOpen(true);
   };
 
@@ -296,50 +330,7 @@ export const AdminPage: React.FC = () => {
       return;
     }
     setEditingAsset(asset);
-    setSshAuthMode('password');
-    setSshKeyFileName('');
-    assetForm.resetFields();
-    assetForm.setFieldsValue({
-      projectId: asset.projectId,
-      assetName: asset.assetName,
-      assetKind: asset.assetKind,
-      driverKey: asset.driverKey,
-      envTier: asset.envTier,
-      host: asset.host,
-      port: asset.port,
-      dbName: asset.assetKind === 'ssh' || asset.driverKey === 'ssh' ? undefined : asset.dbName,
-      username: asset.username,
-      readOnly: asset.readOnly,
-      recEnabled: asset.recEnabled,
-      hideEndpoint: Boolean(asset.hideEndpoint ?? asset.endpointHidden)
-    });
     setAssetModalOpen(true);
-  };
-
-  const handleSshKeyFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    if (file.size > 256 * 1024) {
-      showErrorModal({
-        key: 'ssh-key-too-large',
-        title: '私钥文件过大',
-        error: '请选择大小不超过 256 KB 的 OpenSSH / PEM 私钥文件'
-      });
-      return;
-    }
-    try {
-      const content = await file.text();
-      assetForm.setFieldValue('privateKey', content);
-      setSshKeyFileName(file.name);
-      message.success(`已读取私钥文件 ${file.name}`);
-    } catch (err) {
-      showErrorModal({
-        key: 'ssh-key-read-failed',
-        title: '读取本地私钥文件失败',
-        error: err
-      });
-    }
   };
 
   const validatePasswordRule = (val: string) => {
@@ -463,7 +454,8 @@ export const AdminPage: React.FC = () => {
             )
           },
           { key: 'roles', icon: <TeamOutlined />, label: t('admin.tabRoles') },
-          { key: 'projects', icon: <FolderOutlined />, label: t('admin.tabProjects') }
+          { key: 'projects', icon: <FolderOutlined />, label: t('admin.tabProjects') },
+          { key: 'break-glass', icon: <FireOutlined />, label: '临时提权与紧急通道' }
         ]
       },
       {
@@ -473,7 +465,11 @@ export const AdminPage: React.FC = () => {
         children: [
           { key: 'assets', icon: <DatabaseOutlined />, label: t('admin.tabAssets') },
           { key: 'drivers', icon: <ApiOutlined />, label: '驱动与运行时' },
+          { key: 'wire-proxy-edge', icon: <CloudServerOutlined />, label: '零密码代理与内网网关' },
           { key: 'env-policies', icon: <SafetyOutlined />, label: t('admin.tabEnvPolicies') },
+          { key: 'sensitive-data', icon: <LockOutlined />, label: '敏感数据与脱敏' },
+          { key: 'data-access-policies', icon: <LockOutlined />, label: '行列级访问控制' },
+          { key: 'sql-lint', icon: <CodeOutlined />, label: 'SQL 规范规则' },
           { key: 'ssh-rules', icon: <CodeOutlined />, label: t('admin.tabSshRules') }
         ]
       },
@@ -483,6 +479,7 @@ export const AdminPage: React.FC = () => {
         label: '通知与认证',
         children: [
           { key: 'notifications', icon: <BellOutlined />, label: '通知渠道' },
+          { key: 'sso-security', icon: <SafetyCertificateOutlined />, label: 'SSO 与安全风控' },
           { key: 'mfa', icon: <SafetyCertificateOutlined />, label: 'MFA 二次验证' }
         ]
       },
@@ -574,20 +571,229 @@ export const AdminPage: React.FC = () => {
     }
   };
 
-  const handleBatchProbe = async () => {
-    setBatchProbing(true);
+  const projectNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    projects.forEach((p) => map.set(p.id, p.projName));
+    return map;
+  }, [projects]);
+
+  const assetDriverOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    assets.forEach((a) => {
+      const k = (a.driverKey || '').trim();
+      if (!k) return;
+      counts.set(k, (counts.get(k) || 0) + 1);
+    });
+    return Array.from(counts.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([drv, count]) => ({ value: drv, label: `${drv} (${count})` }));
+  }, [assets]);
+
+  const filteredAssets = useMemo(() => {
+    const q = assetSearch.trim().toLowerCase();
+    return assets.filter((a) => {
+      if (assetKindFilter && a.assetKind !== assetKindFilter) return false;
+      if (assetDriverFilter && a.driverKey !== assetDriverFilter) return false;
+      if (assetEnvFilter && a.envTier !== assetEnvFilter) return false;
+      if (assetProjectFilter) {
+        if (assetProjectFilter === '__none__') {
+          if (a.projectId && projectNameById.has(a.projectId)) return false;
+        } else if (a.projectId !== assetProjectFilter) {
+          return false;
+        }
+      }
+      if (assetStatusFilter) {
+        const diag = diagByAsset[a.id];
+        const drv = diag?.driver || a.driverInfo;
+        const isLocal = ['sqlite', 'duckdb'].includes((a.driverKey || '').toLowerCase());
+        switch (assetStatusFilter) {
+          case 'conn_ok':
+            if (!diag?.connTested || !diag.connOk) return false;
+            break;
+          case 'conn_fail':
+            if (!diag?.connTested || diag.connOk) return false;
+            break;
+          case 'conn_untested':
+            if (diag?.connTested) return false;
+            break;
+          case 'ping_ok':
+            if (!diag?.pingOk) return false;
+            break;
+          case 'ping_fail':
+            if (!diag || diag.pingOk) return false;
+            break;
+          case 'driver_missing':
+            if (!drv || drv.hasDriver) return false;
+            break;
+          case 'no_secret':
+            if (a.hasSecret !== false || isLocal) return false;
+            break;
+          default:
+            break;
+        }
+      }
+      if (!q) return true;
+      const projName = a.projectId ? projectNameById.get(a.projectId) || '' : '';
+      const haystack = [
+        a.assetName,
+        a.driverKey,
+        a.assetKind,
+        a.envTier,
+        a.endpointHidden ? '' : a.host,
+        !a.endpointHidden && a.port > 0 ? String(a.port) : '',
+        a.dbName || '',
+        a.username || '',
+        projName
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [
+    assets,
+    assetSearch,
+    assetKindFilter,
+    assetDriverFilter,
+    assetEnvFilter,
+    assetProjectFilter,
+    assetStatusFilter,
+    diagByAsset,
+    projectNameById
+  ]);
+
+  const hasAssetFilters = Boolean(
+    assetSearch.trim() ||
+      assetKindFilter ||
+      assetDriverFilter ||
+      assetEnvFilter ||
+      assetProjectFilter ||
+      assetStatusFilter
+  );
+
+  const selectedAssetsList = useMemo(() => {
+    if (selectedAssetRowKeys.length === 0) return [];
+    const selectedSet = new Set(selectedAssetRowKeys.map(String));
+    return assets.filter((a) => selectedSet.has(a.id));
+  }, [assets, selectedAssetRowKeys]);
+
+  const assetDiagSummary = useMemo(() => {
+    let connOk = 0;
+    let connFail = 0;
+    let connUntested = 0;
+    let driverMissing = 0;
+    filteredAssets.forEach((a) => {
+      const diag = diagByAsset[a.id];
+      const drv = diag?.driver || a.driverInfo;
+      if (drv && !drv.hasDriver) driverMissing += 1;
+      if (!diag || !diag.connTested) {
+        connUntested += 1;
+      } else if (diag.connOk) {
+        connOk += 1;
+      } else {
+        connFail += 1;
+      }
+    });
+    return { connOk, connFail, connUntested, driverMissing };
+  }, [filteredAssets, diagByAsset]);
+
+  const resetAssetFilters = () => {
+    setAssetSearch('');
+    setAssetKindFilter(undefined);
+    setAssetDriverFilter(undefined);
+    setAssetEnvFilter(undefined);
+    setAssetProjectFilter(undefined);
+    setAssetStatusFilter(undefined);
+  };
+
+  const runBatchAssetDiagnostics = async (includeConnTest: boolean) => {
+    const targets = selectedAssetsList.length > 0 ? selectedAssetsList : filteredAssets;
+    if (targets.length === 0) {
+      message.info('当前没有可检测的资产');
+      return;
+    }
+
+    batchAbortRef.current = false;
+    const setBusy = includeConnTest ? setBatchTesting : setBatchProbing;
+    const setRowBusy = includeConnTest ? setTestingAssetIds : setProbingAssetIds;
+    const mode: 'test' | 'probe' = includeConnTest ? 'test' : 'probe';
+    const chunkSize = includeConnTest ? 8 : 16;
+
+    setBusy(true);
+    setBatchProgress({ mode, done: 0, total: targets.length, ok: 0, fail: 0 });
+
+    let done = 0;
+    let okCount = 0;
+    let failCount = 0;
+    let aborted = false;
+
     try {
-      const res = await api.batchProbeAssets({ includeConnTest: false });
-      setDiagByAsset((prev) => ({ ...prev, ...res.items }));
-      const total = Object.keys(res.items).length;
-      const okCount = Object.values(res.items).filter((x) => x.pingOk && x.driver?.hasDriver).length;
-      message.success(`批量探测完成：共 ${total} 个资产，其中 ${okCount} 个驱动就绪且网络可达`);
+      for (let i = 0; i < targets.length; i += chunkSize) {
+        if (batchAbortRef.current) {
+          aborted = true;
+          break;
+        }
+        const chunk = targets.slice(i, i + chunkSize);
+        const ids = chunk.map((a) => a.id);
+        setRowBusy((prev) => {
+          const next = { ...prev };
+          ids.forEach((id) => {
+            next[id] = true;
+          });
+          return next;
+        });
+
+        try {
+          const res = await api.batchProbeAssets({ assetIds: ids, includeConnTest });
+          const items = res.items || {};
+          setDiagByAsset((prev) => ({ ...prev, ...items }));
+          chunk.forEach((a) => {
+            const d = items[a.id];
+            const passed = includeConnTest ? Boolean(d?.connOk) : Boolean(d?.pingOk && d?.driver?.hasDriver);
+            if (passed) {
+              okCount += 1;
+            } else {
+              failCount += 1;
+            }
+          });
+          done += chunk.length;
+          setBatchProgress({ mode, done, total: targets.length, ok: okCount, fail: failCount });
+        } finally {
+          setRowBusy((prev) => {
+            const next = { ...prev };
+            ids.forEach((id) => {
+              next[id] = false;
+            });
+            return next;
+          });
+        }
+      }
+
+      if (aborted) {
+        message.warning(
+          `已中止批量${includeConnTest ? '连接测试' : '探测'}：已完成 ${done}/${targets.length}，成功 ${okCount}，失败 ${failCount}`
+        );
+      } else if (failCount > 0) {
+        message.warning(
+          `批量${includeConnTest ? '连接测试' : '探测'}完成：共 ${targets.length} 个，成功 ${okCount} 个，失败 ${failCount} 个`
+        );
+      } else {
+        message.success(
+          `批量${includeConnTest ? '连接测试' : '探测'}完成：${targets.length} 个资产全部通过`
+        );
+      }
     } catch (err) {
-      showErrorModal({ key: 'admin-batch-probe', title: '批量资产探测失败', error: err });
+      showErrorModal({
+        key: includeConnTest ? 'admin-batch-test' : 'admin-batch-probe',
+        title: includeConnTest ? '批量连接测试失败' : '批量资产探测失败',
+        error: err
+      });
     } finally {
-      setBatchProbing(false);
+      setBusy(false);
     }
   };
+
+  const handleBatchProbe = () => runBatchAssetDiagnostics(false);
+  const handleBatchTestConnections = () => runBatchAssetDiagnostics(true);
 
   const renderActiveSection = () => {
     switch (activeTab) {
@@ -788,12 +994,40 @@ export const AdminPage: React.FC = () => {
             size="small"
             title={t('admin.tabAssets')}
             extra={
-              <Space size={8}>
+              <Space size={8} wrap>
+                {canManageAssets && (
+                  <Button
+                    size="small"
+                    icon={<ThunderboltOutlined />}
+                    loading={batchTesting}
+                    disabled={batchProbing || filteredAssets.length === 0}
+                    onClick={() => void handleBatchTestConnections()}
+                  >
+                    {selectedAssetsList.length > 0
+                      ? `一键测试已选 (${selectedAssetsList.length})`
+                      : hasAssetFilters
+                      ? `一键测试筛选 (${filteredAssets.length})`
+                      : `一键测试连接 (${assets.length})`}
+                  </Button>
+                )}
+                {canManageAssets && (batchTesting || batchProbing) && (
+                  <Button
+                    size="small"
+                    danger
+                    icon={<StopOutlined />}
+                    onClick={() => {
+                      batchAbortRef.current = true;
+                    }}
+                  >
+                    停止
+                  </Button>
+                )}
                 {canManageAssets && (
                   <Button
                     size="small"
                     icon={<RadarChartOutlined />}
                     loading={batchProbing}
+                    disabled={batchTesting || filteredAssets.length === 0}
                     onClick={() => void handleBatchProbe()}
                   >
                     批量探测 (DNS / Ping)
@@ -821,11 +1055,211 @@ export const AdminPage: React.FC = () => {
                 description="仅可只读查看已授权的连接摘要；新建、导入、编辑或删除连接资产均已禁用。"
               />
             )}
+
+            {/* Search & Multi-Facet Filter Bar */}
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+                padding: '8px 10px',
+                marginBottom: 10,
+                borderRadius: 6,
+                background: themeSpec.colors.bgSubtle,
+                border: `1px solid ${themeSpec.colors.borderSubtle}`
+              }}
+            >
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                <Input
+                  size="small"
+                  allowClear
+                  prefix={<SearchOutlined />}
+                  placeholder="搜索名称、主机、端口、库名、驱动或项目"
+                  value={assetSearch}
+                  onChange={(e) => setAssetSearch(e.target.value)}
+                  style={{ width: 260 }}
+                />
+                <Select
+                  size="small"
+                  allowClear
+                  placeholder="资产类别"
+                  value={assetKindFilter}
+                  onChange={setAssetKindFilter}
+                  style={{ width: 120 }}
+                  options={[
+                    { value: 'database', label: '数据库' },
+                    { value: 'ssh', label: 'SSH 主机' },
+                    { value: 'k8s', label: 'Kubernetes' },
+                    { value: 'object_storage', label: '对象存储' }
+                  ]}
+                />
+                <Select
+                  size="small"
+                  allowClear
+                  showSearch
+                  placeholder="驱动类型"
+                  value={assetDriverFilter}
+                  onChange={setAssetDriverFilter}
+                  style={{ width: 150 }}
+                  options={assetDriverOptions}
+                />
+                <Select
+                  size="small"
+                  allowClear
+                  placeholder="环境分级"
+                  value={assetEnvFilter}
+                  onChange={setAssetEnvFilter}
+                  style={{ width: 115 }}
+                  options={[
+                    { value: 'dev', label: '开发 (dev)' },
+                    { value: 'test', label: '测试 (test)' },
+                    { value: 'staging', label: '预发 (staging)' },
+                    { value: 'prod', label: '生产 (prod)' }
+                  ]}
+                />
+                <Select
+                  size="small"
+                  allowClear
+                  showSearch
+                  optionFilterProp="label"
+                  placeholder="所属项目"
+                  value={assetProjectFilter}
+                  onChange={setAssetProjectFilter}
+                  style={{ width: 150 }}
+                  options={[
+                    ...projects.map((p) => ({ value: p.id, label: p.projName })),
+                    { value: '__none__', label: '未归属项目' }
+                  ]}
+                />
+                <Select
+                  size="small"
+                  allowClear
+                  placeholder="状态筛选"
+                  value={assetStatusFilter}
+                  onChange={setAssetStatusFilter}
+                  style={{ width: 145 }}
+                  options={[
+                    { value: 'conn_ok', label: '连接测试成功' },
+                    { value: 'conn_fail', label: '连接测试失败' },
+                    { value: 'conn_untested', label: '尚未测试连接' },
+                    { value: 'ping_ok', label: '网络探测可达' },
+                    { value: 'ping_fail', label: '网络探测不通' },
+                    { value: 'driver_missing', label: '缺少驱动' },
+                    { value: 'no_secret', label: '未设密码/凭据' }
+                  ]}
+                />
+                {hasAssetFilters && (
+                  <Button size="small" onClick={resetAssetFilters}>
+                    重置筛选
+                  </Button>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <Space size={6} wrap>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    显示 {filteredAssets.length} / {assets.length} 个资产
+                  </Typography.Text>
+                  {assetDiagSummary.connOk > 0 && (
+                    <Tag
+                      color="success"
+                      style={{ margin: 0, cursor: 'pointer' }}
+                      onClick={() => setAssetStatusFilter((prev) => (prev === 'conn_ok' ? undefined : 'conn_ok'))}
+                    >
+                      连接成功 {assetDiagSummary.connOk}
+                    </Tag>
+                  )}
+                  {assetDiagSummary.connFail > 0 && (
+                    <Tag
+                      color="error"
+                      style={{ margin: 0, cursor: 'pointer' }}
+                      onClick={() => setAssetStatusFilter((prev) => (prev === 'conn_fail' ? undefined : 'conn_fail'))}
+                    >
+                      连接失败 {assetDiagSummary.connFail}
+                    </Tag>
+                  )}
+                  {assetDiagSummary.driverMissing > 0 && (
+                    <Tag
+                      color="warning"
+                      style={{ margin: 0, cursor: 'pointer' }}
+                      onClick={() =>
+                        setAssetStatusFilter((prev) => (prev === 'driver_missing' ? undefined : 'driver_missing'))
+                      }
+                    >
+                      缺驱动 {assetDiagSummary.driverMissing}
+                    </Tag>
+                  )}
+                  <Tag
+                    style={{ margin: 0, cursor: 'pointer' }}
+                    onClick={() =>
+                      setAssetStatusFilter((prev) => (prev === 'conn_untested' ? undefined : 'conn_untested'))
+                    }
+                  >
+                    未测 {assetDiagSummary.connUntested}
+                  </Tag>
+                </Space>
+
+                {selectedAssetsList.length > 0 && (
+                  <Space size={6}>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      已勾选 {selectedAssetsList.length} 项
+                    </Typography.Text>
+                    <Button size="small" type="link" style={{ padding: 0, height: 'auto' }} onClick={() => setSelectedAssetRowKeys([])}>
+                      清空勾选
+                    </Button>
+                  </Space>
+                )}
+              </div>
+            </div>
+
+            {(batchTesting || batchProbing) && batchProgress && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 12,
+                  padding: '6px 10px',
+                  marginBottom: 10,
+                  borderRadius: 6,
+                  background: themeSpec.colors.bgSubtle,
+                  border: `1px solid ${themeSpec.colors.borderSubtle}`
+                }}
+              >
+                <Typography.Text strong style={{ fontSize: 12, flexShrink: 0 }}>
+                  {batchProgress.mode === 'test' ? '正在批量测试连接' : '正在批量探测网络'}
+                </Typography.Text>
+                <div style={{ flex: 1, minWidth: 160 }}>
+                  <Progress
+                    percent={batchProgress.total > 0 ? Math.round((batchProgress.done / batchProgress.total) * 100) : 0}
+                    size="small"
+                    status="active"
+                  />
+                </div>
+                <Typography.Text type="secondary" style={{ fontSize: 12, flexShrink: 0 }}>
+                  已完成 {batchProgress.done} / {batchProgress.total} · 成功 {batchProgress.ok} · 失败 {batchProgress.fail}
+                </Typography.Text>
+              </div>
+            )}
+
             <Table
               rowKey="id"
               size="small"
               scroll={{ x: 'max-content' }}
-              dataSource={assets}
+              dataSource={filteredAssets}
+              rowSelection={
+                canManageAssets
+                  ? {
+                      selectedRowKeys: selectedAssetRowKeys,
+                      onChange: (keys) => setSelectedAssetRowKeys(keys)
+                    }
+                  : undefined
+              }
+              pagination={{
+                pageSize: 20,
+                showSizeChanger: true,
+                pageSizeOptions: ['10', '20', '50', '100'],
+                showTotal: (totalCount) => `共 ${totalCount} 条`
+              }}
               columns={[
                 {
                   title: '资产名称',
@@ -987,8 +1421,25 @@ export const AdminPage: React.FC = () => {
                       );
                     }
                     return (
-                      <Tooltip title={diag.connMessage || '连接失败'}>
-                        <Tag color="error" style={{ margin: 0 }}>
+                      <Tooltip title={`${diag.connMessage || '连接失败'}（点击查看详情）`}>
+                        <Tag
+                          color="error"
+                          style={{ margin: 0, cursor: 'pointer' }}
+                          onClick={() =>
+                            showErrorModal({
+                              key: `admin-test:${a.id}`,
+                              title: `${a.assetName} 连接测试失败`,
+                              error: diag.connMessage || '连接失败',
+                              asset: a,
+                              canManageAssets,
+                              onEditAsset: canManageAssets ? openEditAssetModal : undefined,
+                              onOpenDrivers: (drvKey) => {
+                                setDriverFilterKey(drvKey || a.driverKey);
+                                handleSelectSection('drivers');
+                              }
+                            })
+                          }
+                        >
                           失败
                         </Tag>
                       </Tooltip>
@@ -1069,113 +1520,553 @@ export const AdminPage: React.FC = () => {
             />
           </Card>
         );
-      case 'env-policies':
+      case 'env-policies': {
+        const activeWmPolicy =
+          envPolicies.find((x) => x.envTier === wmPreviewTier) ||
+          envPolicies[0] || {
+            id: '',
+            envTier: wmPreviewTier,
+            watermarkOn: wmPreviewTier === 'prod',
+            watermarkText: wmPreviewTier === 'prod' ? t('common.prodWatermarkPrefix') : `${wmPreviewTier.toUpperCase()} 环境`,
+            requireTicket: wmPreviewTier === 'prod',
+            allowDirectDdl: wmPreviewTier === 'dev',
+            sshRecDefault: wmPreviewTier === 'prod',
+            exportRowCap: 1000,
+            policy: {},
+            updatedMs: 0
+          };
+        const activeWmStyle = normalizeWatermarkStyle(activeWmPolicy);
+        const updateActivePolicy = (updater: (prevPolicy: EnvPolicyItem) => EnvPolicyItem) => {
+          setEnvPolicies((prev) =>
+            prev.map((x) => (x.envTier === activeWmPolicy.envTier ? updater(x) : x))
+          );
+        };
+        const patchActiveWmStyle = (patch: Partial<WatermarkStyleConfig>) => {
+          updateActivePolicy((prevPolicy) => withWatermarkStyle(prevPolicy, patch));
+        };
+        const previewLines = buildWatermarkLines({
+          prefix: activeWmPolicy.watermarkText || (activeWmPolicy.envTier === 'prod' ? t('common.prodWatermarkPrefix') : `${activeWmPolicy.envTier.toUpperCase()} 环境`),
+          assetName: `demo-${activeWmPolicy.envTier}-pg`,
+          username: user?.username || 'admin',
+          style: activeWmStyle
+        });
+        const previewColor = resolveWatermarkColor(activeWmStyle.tone, activeWmStyle.opacity, themeSpec);
+
         return (
-          <Card size="small" title={t('admin.tabEnvPolicies')}>
-            <Table
-              rowKey="envTier"
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            <Card size="small" title={t('admin.tabEnvPolicies')}>
+              <Table
+                rowKey="envTier"
+                size="small"
+                scroll={{ x: 'max-content' }}
+                pagination={false}
+                dataSource={envPolicies}
+                columns={[
+                  { title: '环境分级', dataIndex: 'envTier', render: (e) => <EnvBadge env={e} /> },
+                  {
+                    title: '全局防呆水印',
+                    dataIndex: 'watermarkOn',
+                    render: (v: boolean, p) => (
+                      <Switch
+                        size="small"
+                        checked={v}
+                        onChange={(checked) =>
+                          setEnvPolicies((prev) =>
+                            prev.map((x) => (x.envTier === p.envTier ? { ...x, watermarkOn: checked } : x))
+                          )
+                        }
+                      />
+                    )
+                  },
+                  {
+                    title: '水印样式摘要',
+                    render: (_, p) => {
+                      const st = normalizeWatermarkStyle(p);
+                      return (
+                        <Space size={6}>
+                          {p.watermarkOn ? (
+                            <Tag color="blue" style={{ margin: 0 }}>
+                              {Math.round(st.opacity * 100)}% · {st.fontSize}px · {st.rotate}°
+                            </Tag>
+                          ) : (
+                            <Tag style={{ margin: 0 }}>已关闭</Tag>
+                          )}
+                          <Button
+                            size="small"
+                            type="link"
+                            style={{ padding: 0, height: 'auto' }}
+                            onClick={() => setWmPreviewTier(p.envTier)}
+                          >
+                            配置水印
+                          </Button>
+                        </Space>
+                      );
+                    }
+                  },
+                  {
+                    title: '强制工单变更',
+                    dataIndex: 'requireTicket',
+                    render: (v: boolean, p) => (
+                      <Switch
+                        size="small"
+                        checked={v}
+                        onChange={(checked) =>
+                          setEnvPolicies((prev) =>
+                            prev.map((x) => (x.envTier === p.envTier ? { ...x, requireTicket: checked } : x))
+                          )
+                        }
+                      />
+                    )
+                  },
+                  {
+                    title: '允许直接 DDL',
+                    dataIndex: 'allowDirectDdl',
+                    render: (v: boolean, p) => (
+                      <Switch
+                        size="small"
+                        checked={v}
+                        onChange={(checked) =>
+                          setEnvPolicies((prev) =>
+                            prev.map((x) => (x.envTier === p.envTier ? { ...x, allowDirectDdl: checked } : x))
+                          )
+                        }
+                      />
+                    )
+                  },
+                  {
+                    title: 'SSH 默认录屏',
+                    dataIndex: 'sshRecDefault',
+                    render: (v: boolean, p) => (
+                      <Switch
+                        size="small"
+                        checked={v}
+                        onChange={(checked) =>
+                          setEnvPolicies((prev) =>
+                            prev.map((x) => (x.envTier === p.envTier ? { ...x, sshRecDefault: checked } : x))
+                          )
+                        }
+                      />
+                    )
+                  },
+                  {
+                    title: '直接导出上限',
+                    dataIndex: 'exportRowCap',
+                    render: (v: number, p) => (
+                      <InputNumber
+                        size="small"
+                        value={v}
+                        onChange={(val) =>
+                          setEnvPolicies((prev) =>
+                            prev.map((x) => (x.envTier === p.envTier ? { ...x, exportRowCap: val || 1000 } : x))
+                          )
+                        }
+                      />
+                    )
+                  },
+                  {
+                    title: t('common.actions'),
+                    render: (_, p) => (
+                      <Button
+                        size="small"
+                        type="primary"
+                        icon={<SaveOutlined />}
+                        loading={savingEnvTier === p.envTier}
+                        onClick={async () => {
+                          setSavingEnvTier(p.envTier);
+                          try {
+                            await api.updateEnvPolicy(p);
+                            await refreshEnvPolicies();
+                            message.success(`${p.envTier.toUpperCase()} 环境策略已保存`);
+                          } finally {
+                            setSavingEnvTier(null);
+                          }
+                        }}
+                      >
+                        {t('common.save')}
+                      </Button>
+                    )
+                  }
+                ]}
+              />
+            </Card>
+
+            <Card
               size="small"
-              scroll={{ x: 'max-content' }}
-              pagination={false}
-              dataSource={envPolicies}
-              columns={[
-                { title: '环境分级', dataIndex: 'envTier', render: (e) => <EnvBadge env={e} /> },
-                {
-                  title: '全局防呆水印',
-                  dataIndex: 'watermarkOn',
-                  render: (v: boolean, p) => (
-                    <Switch
-                      size="small"
-                      checked={v}
-                      onChange={(checked) =>
-                        setEnvPolicies((prev) =>
-                          prev.map((x) => (x.envTier === p.envTier ? { ...x, watermarkOn: checked } : x))
-                        )
-                      }
-                    />
-                  )
-                },
-                {
-                  title: '强制工单变更',
-                  dataIndex: 'requireTicket',
-                  render: (v: boolean, p) => (
-                    <Switch
-                      size="small"
-                      checked={v}
-                      onChange={(checked) =>
-                        setEnvPolicies((prev) =>
-                          prev.map((x) => (x.envTier === p.envTier ? { ...x, requireTicket: checked } : x))
-                        )
-                      }
-                    />
-                  )
-                },
-                {
-                  title: '允许直接 DDL',
-                  dataIndex: 'allowDirectDdl',
-                  render: (v: boolean, p) => (
-                    <Switch
-                      size="small"
-                      checked={v}
-                      onChange={(checked) =>
-                        setEnvPolicies((prev) =>
-                          prev.map((x) => (x.envTier === p.envTier ? { ...x, allowDirectDdl: checked } : x))
-                        )
-                      }
-                    />
-                  )
-                },
-                {
-                  title: 'SSH 默认录屏',
-                  dataIndex: 'sshRecDefault',
-                  render: (v: boolean, p) => (
-                    <Switch
-                      size="small"
-                      checked={v}
-                      onChange={(checked) =>
-                        setEnvPolicies((prev) =>
-                          prev.map((x) => (x.envTier === p.envTier ? { ...x, sshRecDefault: checked } : x))
-                        )
-                      }
-                    />
-                  )
-                },
-                {
-                  title: '直接导出上限',
-                  dataIndex: 'exportRowCap',
-                  render: (v: number, p) => (
-                    <InputNumber
-                      size="small"
-                      value={v}
-                      onChange={(val) =>
-                        setEnvPolicies((prev) =>
-                          prev.map((x) => (x.envTier === p.envTier ? { ...x, exportRowCap: val || 1000 } : x))
-                        )
-                      }
-                    />
-                  )
-                },
-                {
-                  title: t('common.actions'),
-                  render: (_, p) => (
-                    <Button
-                      size="small"
-                      type="primary"
-                      icon={<SaveOutlined />}
-                      onClick={async () => {
-                        await api.updateEnvPolicy(p);
+              title={
+                <Space size={8}>
+                  <BgColorsOutlined style={{ color: themeSpec.colors.accent }} />
+                  <span>防呆水印样式配置与实时预览</span>
+                </Space>
+              }
+              extra={
+                <Space size={8} wrap>
+                  <Segmented
+                    size="small"
+                    value={wmPreviewTier}
+                    onChange={(val) => setWmPreviewTier(val as 'prod' | 'test' | 'dev')}
+                    options={[
+                      { value: 'prod', label: '生产 (prod)' },
+                      { value: 'test', label: '测试 (test)' },
+                      { value: 'dev', label: '开发 (dev)' }
+                    ]}
+                  />
+                  <Button
+                    size="small"
+                    onClick={() => patchActiveWmStyle({ ...DEFAULT_WATERMARK_STYLE })}
+                  >
+                    恢复默认样式
+                  </Button>
+                  <Button
+                    size="small"
+                    type="primary"
+                    icon={<SaveOutlined />}
+                    loading={savingEnvTier === activeWmPolicy.envTier}
+                    onClick={async () => {
+                      setSavingEnvTier(activeWmPolicy.envTier);
+                      try {
+                        await api.updateEnvPolicy(activeWmPolicy);
                         await refreshEnvPolicies();
-                        message.success(`${p.envTier.toUpperCase()} 环境策略已保存`);
+                        message.success(`${activeWmPolicy.envTier.toUpperCase()} 水印配置已保存并全员生效`);
+                      } finally {
+                        setSavingEnvTier(null);
+                      }
+                    }}
+                  >
+                    保存当前环境水印
+                  </Button>
+                </Space>
+              }
+            >
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'stretch' }}>
+                {/* Left Controls */}
+                <div
+                  style={{
+                    flex: '1 1 380px',
+                    maxWidth: 460,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 12,
+                    padding: 12,
+                    borderRadius: 6,
+                    background: themeSpec.colors.bgSubtle,
+                    border: `1px solid ${themeSpec.colors.borderSubtle}`
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <Space size={8}>
+                      <EnvBadge env={activeWmPolicy.envTier} />
+                      <Typography.Text strong style={{ fontSize: 13 }}>
+                        启用当前环境全局水印
+                      </Typography.Text>
+                    </Space>
+                    <Switch
+                      size="small"
+                      checked={activeWmPolicy.watermarkOn}
+                      onChange={(checked) =>
+                        updateActivePolicy((prevPolicy) => ({ ...prevPolicy, watermarkOn: checked }))
+                      }
+                    />
+                  </div>
+
+                  <div>
+                    <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>
+                      水印前缀文案
+                    </Typography.Text>
+                    <Input
+                      size="small"
+                      maxLength={64}
+                      placeholder={t('common.prodWatermarkPrefix')}
+                      value={activeWmPolicy.watermarkText || ''}
+                      onChange={(e) =>
+                        updateActivePolicy((prevPolicy) => ({ ...prevPolicy, watermarkText: e.target.value }))
+                      }
+                    />
+                  </div>
+
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 }}>
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        水印深度（透明度）
+                      </Typography.Text>
+                      <InputNumber
+                        size="small"
+                        min={2}
+                        max={45}
+                        step={1}
+                        addonAfter="%"
+                        style={{ width: 92 }}
+                        value={Math.round(activeWmStyle.opacity * 100)}
+                        onChange={(val) => {
+                          if (typeof val === 'number') {
+                            patchActiveWmStyle({ opacity: Math.min(0.45, Math.max(0.02, val / 100)) });
+                          }
+                        }}
+                      />
+                    </div>
+                    <Slider
+                      min={2}
+                      max={45}
+                      step={1}
+                      value={Math.round(activeWmStyle.opacity * 100)}
+                      onChange={(val) => patchActiveWmStyle({ opacity: val / 100 })}
+                    />
+                  </div>
+
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 }}>
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        字体大小
+                      </Typography.Text>
+                      <InputNumber
+                        size="small"
+                        min={10}
+                        max={32}
+                        step={1}
+                        addonAfter="px"
+                        style={{ width: 92 }}
+                        value={activeWmStyle.fontSize}
+                        onChange={(val) => {
+                          if (typeof val === 'number') patchActiveWmStyle({ fontSize: val });
+                        }}
+                      />
+                    </div>
+                    <Slider
+                      min={10}
+                      max={32}
+                      step={1}
+                      value={activeWmStyle.fontSize}
+                      onChange={(val) => patchActiveWmStyle({ fontSize: val })}
+                    />
+                  </div>
+
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 }}>
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        旋转角度
+                      </Typography.Text>
+                      <InputNumber
+                        size="small"
+                        min={-90}
+                        max={90}
+                        step={1}
+                        addonAfter="°"
+                        style={{ width: 92 }}
+                        value={activeWmStyle.rotate}
+                        onChange={(val) => {
+                          if (typeof val === 'number') patchActiveWmStyle({ rotate: val });
+                        }}
+                      />
+                    </div>
+                    <Slider
+                      min={-90}
+                      max={90}
+                      step={1}
+                      value={activeWmStyle.rotate}
+                      onChange={(val) => patchActiveWmStyle({ rotate: val })}
+                    />
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                    <div>
+                      <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>
+                        字重
+                      </Typography.Text>
+                      <Select
+                        size="small"
+                        style={{ width: '100%' }}
+                        value={activeWmStyle.fontWeight}
+                        onChange={(val) => patchActiveWmStyle({ fontWeight: val })}
+                        options={[
+                          { value: 400, label: '400 常规' },
+                          { value: 500, label: '500 中等' },
+                          { value: 600, label: '600 半粗' },
+                          { value: 700, label: '700 加粗' }
+                        ]}
+                      />
+                    </div>
+                    <div>
+                      <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>
+                        水印色调
+                      </Typography.Text>
+                      <Select
+                        size="small"
+                        style={{ width: '100%' }}
+                        value={activeWmStyle.tone}
+                        onChange={(val) => patchActiveWmStyle({ tone: val as WatermarkTone })}
+                        options={[
+                          { value: 'danger', label: '警示红 (Danger)' },
+                          { value: 'warning', label: '告警橙 (Warning)' },
+                          { value: 'accent', label: '主题蓝 (Accent)' },
+                          { value: 'neutral', label: '中性灰 (Neutral)' }
+                        ]}
+                      />
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
+                    <div>
+                      <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>
+                        横向间距
+                      </Typography.Text>
+                      <InputNumber
+                        size="small"
+                        min={40}
+                        max={400}
+                        addonAfter="px"
+                        style={{ width: '100%' }}
+                        value={activeWmStyle.gapX}
+                        onChange={(val) => {
+                          if (typeof val === 'number') patchActiveWmStyle({ gapX: val });
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>
+                        纵向间距
+                      </Typography.Text>
+                      <InputNumber
+                        size="small"
+                        min={40}
+                        max={400}
+                        addonAfter="px"
+                        style={{ width: '100%' }}
+                        value={activeWmStyle.gapY}
+                        onChange={(val) => {
+                          if (typeof val === 'number') patchActiveWmStyle({ gapY: val });
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>
+                        叠加层级
+                      </Typography.Text>
+                      <InputNumber
+                        size="small"
+                        min={1}
+                        max={100}
+                        style={{ width: '100%' }}
+                        value={activeWmStyle.zIndex}
+                        onChange={(val) => {
+                          if (typeof val === 'number') patchActiveWmStyle({ zIndex: val });
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, paddingTop: 2 }}>
+                    <Checkbox
+                      checked={activeWmStyle.showUserAsset}
+                      onChange={(e) => patchActiveWmStyle({ showUserAsset: e.target.checked })}
+                    >
+                      显示连接名与操作人
+                    </Checkbox>
+                    <Checkbox
+                      checked={activeWmStyle.showTimestamp}
+                      onChange={(e) => patchActiveWmStyle({ showTimestamp: e.target.checked })}
+                    >
+                      显示时间戳
+                    </Checkbox>
+                  </div>
+                </div>
+
+                {/* Right Live WYSIWYG Preview */}
+                <div
+                  style={{
+                    flex: '1 1 360px',
+                    minWidth: 320,
+                    minHeight: 340,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    borderRadius: 6,
+                    overflow: 'hidden',
+                    border: `1px solid ${themeSpec.colors.border}`,
+                    background: themeSpec.colors.bgSurface
+                  }}
+                >
+                  <div
+                    style={{
+                      padding: '8px 12px',
+                      background: themeSpec.colors.bgPanelHeader,
+                      borderBottom: `1px solid ${themeSpec.colors.borderSubtle}`,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8
+                    }}
+                  >
+                    <Space size={6}>
+                      <EnvBadge env={activeWmPolicy.envTier} />
+                      <Typography.Text strong style={{ fontSize: 12.5 }}>
+                        工作台实时水印预览
+                      </Typography.Text>
+                    </Space>
+                    <Tag color={activeWmPolicy.watermarkOn ? 'success' : 'default'} style={{ margin: 0 }}>
+                      {activeWmPolicy.watermarkOn ? '已启用' : '未启用（仅预览样式）'}
+                    </Tag>
+                  </div>
+
+                  <Watermark
+                    content={previewLines}
+                    gap={[activeWmStyle.gapX, activeWmStyle.gapY]}
+                    rotate={activeWmStyle.rotate}
+                    zIndex={activeWmStyle.zIndex}
+                    font={{
+                      color: previewColor,
+                      fontSize: activeWmStyle.fontSize,
+                      fontWeight: activeWmStyle.fontWeight
+                    }}
+                    style={{ flex: 1, minHeight: 290, display: 'flex', flexDirection: 'column' }}
+                  >
+                    <div
+                      style={{
+                        flex: 1,
+                        padding: 16,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        justifyContent: 'space-between',
+                        background: themeSpec.editor.background
                       }}
                     >
-                      {t('common.save')}
-                    </Button>
-                  )
-                }
-              ]}
-            />
-          </Card>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <Typography.Text className="qs-mono" style={{ fontSize: 12.5, color: themeSpec.editor.foreground }}>
+                          SELECT order_no, customer_id, status, amount_cents
+                        </Typography.Text>
+                        <Typography.Text className="qs-mono" style={{ fontSize: 12.5, color: themeSpec.editor.foreground }}>
+                          FROM public.orders
+                        </Typography.Text>
+                        <Typography.Text className="qs-mono" style={{ fontSize: 12.5, color: themeSpec.editor.foreground }}>
+                          WHERE created_at &gt;= CURRENT_DATE - INTERVAL &apos;7 days&apos;
+                        </Typography.Text>
+                        <Typography.Text className="qs-mono" style={{ fontSize: 12.5, color: themeSpec.editor.foreground }}>
+                          ORDER BY id DESC LIMIT 100;
+                        </Typography.Text>
+                      </div>
+
+                      <div
+                        style={{
+                          marginTop: 18,
+                          padding: 10,
+                          borderRadius: 4,
+                          border: `1px solid ${themeSpec.colors.borderSubtle}`,
+                          background: themeSpec.colors.bgSubtle
+                        }}
+                      >
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                          当前参数：透明度 {Math.round(activeWmStyle.opacity * 100)}% · 字号 {activeWmStyle.fontSize}px · 字重{' '}
+                          {activeWmStyle.fontWeight} · 角度 {activeWmStyle.rotate}° · 间距 {activeWmStyle.gapX}×
+                          {activeWmStyle.gapY}px · 层级 z={activeWmStyle.zIndex}
+                        </Typography.Text>
+                      </div>
+                    </div>
+                  </Watermark>
+                </div>
+              </div>
+            </Card>
+          </Space>
         );
+      }
+      case 'sql-lint':
+        return <SqlLintRulesPanel />;
       case 'ssh-rules':
         return (
           <Card
@@ -1219,8 +2110,19 @@ export const AdminPage: React.FC = () => {
             />
           </Card>
         );
+      case 'break-glass':
+        return <BreakGlassPanel roles={roles} />;
+      case 'sensitive-data':
+        return <SensitiveDataPanel assets={assets} roles={roles} />;
+      case 'data-access-policies':
+        return <DataAccessPolicyPanel assets={assets} roles={roles} users={users} />;
+      case 'wire-proxy-edge':
+        return <WireProxyEdgePanel />;
+      case 'sso-security':
+        return <SsoSecurityPanel channels={channels} />;
       case 'notifications':
         return (
+          <>
           <Card
             size="small"
             title="通知渠道 (飞书 / 钉钉 / 企微)"
@@ -1328,6 +2230,8 @@ export const AdminPage: React.FC = () => {
               ]}
             />
           </Card>
+          <NotificationChannelsPanel channels={channels} />
+          </>
         );
       case 'mfa':
         return (
@@ -1555,46 +2459,132 @@ export const AdminPage: React.FC = () => {
             </Space>
           </Card>
         );
-      case 'metrics':
+      case 'metrics': {
+        const lspStats = sqlLspClient.getStats();
         return (
-          <Card
-            size="small"
-            title="Prometheus /metrics 实时运行时观测快照"
-            extra={
-              <Button
-                size="small"
-                type="primary"
-                icon={<ReloadOutlined spin={metricsLoading} />}
-                onClick={() => void loadPrometheusMetrics()}
-              >
-                刷新指标
-              </Button>
-            }
-          >
-            <Space direction="vertical" style={{ width: '100%' }} size={12}>
-              {parsedMetricsSummary.length > 0 && (
-                <Space wrap size={10}>
-                  {parsedMetricsSummary.map((m) => (
-                    <Card key={m.name} size="small">
-                      <Statistic
-                        title={<span className="qs-mono" style={{ fontSize: 11 }}>{m.name}</span>}
-                        value={m.val}
-                        valueStyle={{ fontSize: 15 }}
+          <Space direction="vertical" style={{ width: '100%' }} size={12}>
+            <Card
+              size="small"
+              title="集群高可用状态与 Worker UDS 多路复用通道"
+              extra={
+                <Button
+                  size="small"
+                  type="primary"
+                  icon={<ReloadOutlined spin={metricsLoading} />}
+                  onClick={() => void loadPrometheusMetrics()}
+                >
+                  刷新指标
+                </Button>
+              }
+            >
+              {haStatus ? (
+                <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                  <Space wrap size={16}>
+                    <Statistic title="当前副本 Node ID" value={haStatus.nodeId} />
+                    <Statistic
+                      title="控制面存储与 HA 状态"
+                      value={haStatus.dbDriver.toUpperCase()}
+                      suffix={
+                        <Tag color={haStatus.haReady ? 'green' : 'gold'} style={{ marginLeft: 6 }}>
+                          {haStatus.haReady ? '多副本 HA 就绪' : 'SQLite 单节点'}
+                        </Tag>
+                      }
+                    />
+                    <Statistic title="SSE 在线订阅" value={haStatus.sseSubscribers} />
+                    <Statistic title="Goroutines" value={haStatus.goroutines} />
+                    <Statistic title="运行时长 (s)" value={Math.round(haStatus.uptimeSec)} />
+                    <Statistic title="分布式租约锁数" value={haStatus.distLocks.length} />
+                  </Space>
+
+                  <div>
+                    <Space size={8} style={{ marginBottom: 6 }}>
+                      <Typography.Text strong style={{ fontSize: 12.5 }}>
+                        Go ↔ C++ quesail-worker UDS 持久化多路复用通道
+                      </Typography.Text>
+                      <Tag color={lspStats.connected ? 'green' : 'default'}>
+                        浏览器 SQL LSP WS: {lspStats.connected ? '已连接' : 'HTTP 降级'} (打开文档 {lspStats.openDocs})
+                      </Tag>
+                    </Space>
+                    <Table
+                      rowKey="name"
+                      size="small"
+                      pagination={false}
+                      dataSource={haStatus.workerPool?.lanes || []}
+                      columns={[
+                        {
+                          title: '通道名称',
+                          dataIndex: 'name',
+                          render: (v: string) => <Tag color={v === 'fast' ? 'blue' : 'purple'}>{v}</Tag>
+                        },
+                        {
+                          title: '连接状态',
+                          dataIndex: 'connected',
+                          render: (ok: boolean) => <Tag color={ok ? 'green' : 'default'}>{ok ? '长连接在线' : '按需懒建连'}</Tag>
+                        },
+                        { title: '当前并发 InFlight', dataIndex: 'inFlight' },
+                        { title: '累计调用', dataIndex: 'totalCalls' },
+                        { title: '错误数', dataIndex: 'totalErrors' },
+                        { title: '重连次数', dataIndex: 'reconnects' }
+                      ]}
+                    />
+                  </div>
+
+                  {haStatus.distLocks.length > 0 && (
+                    <div>
+                      <Typography.Text strong style={{ fontSize: 12.5 }}>
+                        分布式协调租约锁 (sys_dist_lock)
+                      </Typography.Text>
+                      <Table
+                        rowKey="lockKey"
+                        size="small"
+                        pagination={false}
+                        style={{ marginTop: 6 }}
+                        dataSource={haStatus.distLocks}
+                        columns={[
+                          { title: '锁键名', dataIndex: 'lockKey', render: (k: string) => <span className="qs-mono">{k}</span> },
+                          { title: '持有节点', dataIndex: 'ownerId', render: (o: string) => <Tag>{o}</Tag> },
+                          {
+                            title: '租约过期时间',
+                            dataIndex: 'leaseUntilMs',
+                            render: (ms: number) => new Date(ms).toLocaleString()
+                          }
+                        ]}
                       />
-                    </Card>
-                  ))}
+                    </div>
+                  )}
                 </Space>
+              ) : (
+                <Typography.Text type="secondary">点击右上角「刷新指标」加载集群高可用与 UDS 多路复用状态</Typography.Text>
               )}
-              <div style={{ height: 340, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-                <CodeMirrorEditor
-                  value={metricsText || '# 点击「刷新指标」读取 /metrics 文本'}
-                  language="text"
-                  readOnly
-                />
-              </div>
-            </Space>
-          </Card>
+            </Card>
+
+            <Card size="small" title="Prometheus /metrics 实时运行时观测快照">
+              <Space direction="vertical" style={{ width: '100%' }} size={12}>
+                {parsedMetricsSummary.length > 0 && (
+                  <Space wrap size={10}>
+                    {parsedMetricsSummary.map((m) => (
+                      <Card key={m.name} size="small">
+                        <Statistic
+                          title={<span className="qs-mono" style={{ fontSize: 11 }}>{m.name}</span>}
+                          value={m.val}
+                          valueStyle={{ fontSize: 15 }}
+                        />
+                      </Card>
+                    ))}
+                  </Space>
+                )}
+                <div style={{ height: 340, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+                  <CodeMirrorEditor
+                    value={metricsText || '# 点击「刷新指标」读取 /metrics 文本'}
+                    language="text"
+                    readOnly
+                  />
+                </div>
+              </Space>
+            </Card>
+          </Space>
         );
+      }
       case 'drivers':
         return <DriverManagerPanel initialDriverKey={driverFilterKey} />;
       default:
@@ -2089,292 +3079,18 @@ export const AdminPage: React.FC = () => {
       </Modal>
 
       {/* Create / Edit Asset Modal */}
-      <Modal
-        width={560}
-        confirmLoading={assetSaving}
-        title={
-          editingAsset
-            ? `编辑连接 / 凭据 · ${editingAsset.assetName}`
-            : '新增资产（凭据将由 AES-256-GCM 加密落盘）'
-        }
+      <AssetConnectionModal
         open={assetModalOpen}
-        onCancel={() => {
-          if (assetSaving) return;
+        editingAsset={editingAsset}
+        projects={projects}
+        onClose={() => {
           setAssetModalOpen(false);
           setEditingAsset(null);
-          setSshKeyFileName('');
         }}
-        onOk={async () => {
-          let vals: Record<string, unknown>;
-          try {
-            vals = (await assetForm.validateFields()) as Record<string, unknown>;
-          } catch {
-            return;
-          }
-          const payload: Record<string, unknown> = { ...vals };
-          if (vals.assetKind === 'ssh' || vals.driverKey === 'ssh') {
-            delete payload.dbName;
-          }
-          setAssetSaving(true);
-          try {
-            if (editingAsset) {
-              await api.updateAsset(editingAsset.id, payload);
-              message.success(`已更新资产 ${String(vals.assetName || editingAsset.assetName)}`);
-            } else {
-              await api.createAsset(payload);
-              message.success(`已新增资产 ${String(vals.assetName || '')}`);
-            }
-            assetForm.resetFields();
-            setSshKeyFileName('');
-            setAssetModalOpen(false);
-            setEditingAsset(null);
-            await Promise.all([loadAll(), refreshAssets()]);
-          } catch (err) {
-            showErrorModal({
-              key: `admin-save-asset:${editingAsset?.id || 'create'}`,
-              title: editingAsset ? '更新资产配置失败' : '新增资产失败',
-              error: err,
-              asset: editingAsset
-            });
-          } finally {
-            setAssetSaving(false);
-          }
+        onSaved={async () => {
+          await Promise.all([loadAll(), refreshAssets()]);
         }}
-      >
-        <input
-          ref={sshKeyFileInputRef}
-          type="file"
-          style={{ display: 'none' }}
-          onChange={(e) => void handleSshKeyFileSelected(e)}
-        />
-        <Form
-          form={assetForm}
-          layout="vertical"
-          initialValues={{ assetKind: 'database', driverKey: 'postgresql', envTier: 'test', port: 5432, recEnabled: -1 }}
-        >
-          <Form.Item name="projectId" label="所属项目分组">
-            <Select
-              allowClear
-              placeholder="选择项目分组"
-              options={projects.map((p) => ({ value: p.id, label: p.projName }))}
-            />
-          </Form.Item>
-          <Form.Item name="assetName" label="资产名称" rules={[{ required: true }]}>
-            <Input />
-          </Form.Item>
-          <Space style={{ width: '100%' }}>
-            <Form.Item name="assetKind" label="类别" style={{ width: 150 }}>
-              <Select
-                options={[
-                  { value: 'database', label: 'Database' },
-                  { value: 'ssh', label: 'SSH Host' }
-                ]}
-                onChange={(kindVal: string) => {
-                  const curPort = assetForm.getFieldValue('port') as number | undefined;
-                  const curDrv = assetForm.getFieldValue('driverKey') as string | undefined;
-                  if (kindVal === 'ssh') {
-                    assetForm.setFieldsValue({
-                      driverKey: 'ssh',
-                      dbName: undefined,
-                      port: !curPort || [5432, 3306, 1521, 1433, 5236].includes(curPort) ? 22 : curPort
-                    });
-                  } else if (curDrv === 'ssh') {
-                    assetForm.setFieldsValue({
-                      driverKey: 'postgresql',
-                      port: !curPort || curPort === 22 ? 5432 : curPort
-                    });
-                  }
-                }}
-              />
-            </Form.Item>
-            <Form.Item name="driverKey" label="驱动类型" style={{ width: 190 }}>
-              <Select
-                showSearch
-                onChange={(drvVal: string) => {
-                  const curPort = assetForm.getFieldValue('port') as number | undefined;
-                  if (drvVal === 'ssh') {
-                    assetForm.setFieldsValue({
-                      assetKind: 'ssh',
-                      dbName: undefined,
-                      port: !curPort || [5432, 3306, 1521, 1433, 5236].includes(curPort) ? 22 : curPort
-                    });
-                  } else if (assetForm.getFieldValue('assetKind') === 'ssh') {
-                    assetForm.setFieldsValue({
-                      assetKind: 'database',
-                      port: !curPort || curPort === 22 ? 5432 : curPort
-                    });
-                  }
-                }}
-                options={[
-                  { value: 'postgresql', label: 'PostgreSQL' },
-                  { value: 'mysql', label: 'MySQL' },
-                  { value: 'mariadb', label: 'MariaDB' },
-                  { value: 'oracle', label: 'Oracle' },
-                  { value: 'sqlserver', label: 'SQL Server' },
-                  { value: 'sqlite', label: 'SQLite' },
-                  { value: 'dameng', label: '达梦 DM8' },
-                  { value: 'kingbase', label: '人大金仓 KingbaseES' },
-                  { value: 'gaussdb', label: '华为 GaussDB' },
-                  { value: 'opengauss', label: 'openGauss' },
-                  { value: 'vastbase', label: '海量 Vastbase' },
-                  { value: 'highgo', label: '瀚高 HighGo' },
-                  { value: 'oceanbase', label: 'OceanBase (MySQL)' },
-                  { value: 'oceanbase-oracle', label: 'OceanBase (Oracle)' },
-                  { value: 'tidb', label: 'TiDB' },
-                  { value: 'doris', label: 'Apache Doris' },
-                  { value: 'starrocks', label: 'StarRocks' },
-                  { value: 'clickhouse', label: 'ClickHouse' },
-                  { value: 'duckdb', label: 'DuckDB' },
-                  { value: 'db2', label: 'IBM Db2' },
-                  { value: 'redis', label: 'Redis' },
-                  { value: 'mongodb', label: 'MongoDB' },
-                  { value: 'elasticsearch', label: 'Elasticsearch' },
-                  { value: 'ssh', label: 'SSH Host' }
-                ]}
-              />
-            </Form.Item>
-            <Form.Item name="envTier" label="环境分级" style={{ width: 150 }}>
-              <Select
-                options={[
-                  { value: 'dev', label: '开发 (Dev)' },
-                  { value: 'test', label: '测试 (Test)' },
-                  { value: 'staging', label: '预发 (Staging)' },
-                  { value: 'prod', label: '生产 (Prod)' }
-                ]}
-              />
-            </Form.Item>
-          </Space>
-          <Space style={{ width: '100%' }}>
-            <Form.Item name="host" label="主机地址" rules={[{ required: true }]} style={{ width: 340 }}>
-              <Input />
-            </Form.Item>
-            <Form.Item name="port" label="端口" style={{ width: 160 }}>
-              <InputNumber style={{ width: '100%' }} />
-            </Form.Item>
-          </Space>
-
-          {isSshForm ? (
-            <>
-              <Form.Item name="username" label="用户名">
-                <Input placeholder="root" />
-              </Form.Item>
-
-              <Form.Item label="认证方式">
-                <Segmented
-                  block
-                  value={sshAuthMode}
-                  onChange={(v) => setSshAuthMode(v as 'password' | 'private_key' | 'both')}
-                  options={[
-                    { label: '密码认证', value: 'password' },
-                    { label: '私钥认证', value: 'private_key' },
-                    { label: '密码 + 私钥', value: 'both' }
-                  ]}
-                />
-              </Form.Item>
-
-              {editingAsset?.hasSecret && (
-                <Space direction="vertical" size={6} style={{ width: '100%', marginBottom: 12 }}>
-                  <Alert
-                    type="info"
-                    showIcon
-                    message="当前主机已保存凭据：留空密码或私钥将保留原有配置不变"
-                  />
-                  <Space size={16}>
-                    <Form.Item name="clearPassword" valuePropName="checked" noStyle>
-                      <Checkbox>清除已保存密码</Checkbox>
-                    </Form.Item>
-                    <Form.Item name="clearPrivateKey" valuePropName="checked" noStyle>
-                      <Checkbox>清除已保存私钥</Checkbox>
-                    </Form.Item>
-                  </Space>
-                </Space>
-              )}
-
-              {(sshAuthMode === 'password' || sshAuthMode === 'both') && (
-                <Form.Item
-                  name="password"
-                  label={editingAsset ? '新密码（留空则保持原密码不变）' : 'SSH 密码（AES-256-GCM 加密存储）'}
-                >
-                  <Input.Password placeholder={editingAsset ? '留空不修改' : '输入 SSH 登录密码'} />
-                </Form.Item>
-              )}
-
-              {(sshAuthMode === 'private_key' || sshAuthMode === 'both') && (
-                <>
-                  <Space wrap style={{ marginBottom: 8 }}>
-                    <Button
-                      size="small"
-                      icon={<UploadOutlined />}
-                      onClick={() => sshKeyFileInputRef.current?.click()}
-                    >
-                      选择本地私钥文件
-                    </Button>
-                    <Button
-                      size="small"
-                      onClick={() => {
-                        assetForm.setFieldValue('privateKey', '');
-                        setSshKeyFileName('');
-                      }}
-                    >
-                      清空私钥
-                    </Button>
-                    {sshKeyFileName && <Tag color="blue">{sshKeyFileName}</Tag>}
-                  </Space>
-                  <Form.Item
-                    name="privateKey"
-                    label="SSH 私钥（OpenSSH / PEM 格式）"
-                    extra="支持 id_ed25519 / id_rsa / .pem 文件导入或直接粘贴；服务端使用 AES-256-GCM 加密保存。"
-                  >
-                    <Input.TextArea
-                      rows={5}
-                      className="qs-mono"
-                      placeholder="粘贴 OpenSSH / PEM 私钥内容，或点击上方「选择本地私钥文件」导入"
-                    />
-                  </Form.Item>
-                  <Form.Item name="passphrase" label="私钥口令（Passphrase，未加密私钥留空）">
-                    <Input.Password placeholder="若私钥设置了口令请填写" />
-                  </Form.Item>
-                </>
-              )}
-
-              <Form.Item name="recEnabled" label="SSH 录屏覆盖设置">
-                <Select
-                  options={[
-                    { value: -1, label: '跟随环境策略默认值' },
-                    { value: 1, label: '强制开启录屏' },
-                    { value: 0, label: '关闭录屏' }
-                  ]}
-                />
-              </Form.Item>
-            </>
-          ) : (
-            <>
-              <Space style={{ width: '100%' }}>
-                <Form.Item name="dbName" label="默认数据库 / 文件路径" style={{ width: 250 }}>
-                  <Input placeholder="postgres / app.db" />
-                </Form.Item>
-                <Form.Item name="username" label="用户名" style={{ width: 250 }}>
-                  <Input />
-                </Form.Item>
-              </Space>
-              <Form.Item
-                name="password"
-                label={editingAsset ? '新密码（留空则保持原密码不变）' : '密码（AES-256-GCM 加密存储）'}
-              >
-                <Input.Password placeholder={editingAsset ? '留空不修改' : '输入连接密码'} />
-              </Form.Item>
-            </>
-          )}
-
-          <Form.Item
-            name="hideEndpoint"
-            label="对普通用户隐藏连接地址 Host/Port/用户名"
-            valuePropName="checked"
-          >
-            <Switch />
-          </Form.Item>
-        </Form>
-      </Modal>
+      />
 
       {/* Create SSH Rule Modal */}
       <Modal

@@ -645,3 +645,254 @@ func TestWorkflowPresetsListAndApplyHTTP(t *testing.T) {
 		t.Fatalf("expected 5 created & 1 skipped on applyAll, got created=%d skipped=%v", len(allOut.Created), allOut.Skipped)
 	}
 }
+
+func TestDevOnlyDDLGrantRequestAndEnforcement(t *testing.T) {
+	mockW := &worker.MockClient{
+		QueryFn: func(_ context.Context, _ worker.QueryParams) (worker.QueryResult, error) {
+			return worker.QueryResult{AffectedRows: 1, ElapsedMs: 2}, nil
+		},
+	}
+	ts, _, _ := setupTestServerWithMock(t, mockW)
+	client := ts.Client()
+
+	resp, raw := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/bootstrap", "", map[string]any{
+		"username": "admin", "displayName": "Admin", "email": "admin@quesail.io", "password": "AdminPass123!",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("bootstrap failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var boot struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &boot)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/projects", boot.AccessToken, map[string]any{
+		"projCode": "core", "projName": "Core",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create project failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var projOut struct {
+		Project db.Project `json:"project"`
+	}
+	_ = json.Unmarshal(raw, &projOut)
+
+	mkAsset := func(name, env string) db.Asset {
+		r, b := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets", boot.AccessToken, map[string]any{
+			"projectId": projOut.Project.ID, "assetName": name, "assetKind": "database",
+			"driverKey": "postgresql", "envTier": env, "host": "127.0.0.1", "port": 5432,
+			"dbName": "app", "username": "postgres",
+		})
+		if r.StatusCode != 201 {
+			t.Fatalf("create asset %s failed (%d): %s", name, r.StatusCode, string(b))
+		}
+		var out struct {
+			Asset db.Asset `json:"asset"`
+		}
+		_ = json.Unmarshal(b, &out)
+		return out.Asset
+	}
+	pgDev := mkAsset("pg-dev", "dev")
+	pgTest := mkAsset("pg-test", "test")
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/roles", boot.AccessToken, map[string]any{
+		"roleCode": "dev_ddl_test",
+		"roleName": "Dev DDL Test",
+		"perms": map[string]any{
+			"menus":        []string{"workbench", "tickets"},
+			"capabilities": []string{"query:read", "ticket:submit_sql", "ticket:submit_perm"},
+		},
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create role failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var roleOut struct {
+		Role db.Role `json:"role"`
+	}
+	_ = json.Unmarshal(raw, &roleOut)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users", boot.AccessToken, map[string]any{
+		"username": "dev_ddl", "displayName": "DDL开发者", "email": "dev_ddl@quesail.io",
+		"password": "DevStrong!2026", "mustResetPw": false, "roleIds": []string{roleOut.Role.ID},
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create user failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var userOut struct {
+		User db.User `json:"user"`
+	}
+	_ = json.Unmarshal(raw, &userOut)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/login", "", map[string]any{
+		"mode": "local", "username": "dev_ddl", "password": "DevStrong!2026",
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("login dev failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var devTok struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &devTok)
+
+	// 1. Developer submits free-text access request for DDL permission.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/access-requests", devTok.AccessToken, map[string]any{
+		"requestedScope": "app.public 开发环境需要建表和改表",
+		"accessMode":     "ddl",
+		"expireHours":    168,
+		"reason":         "新功能需求建表联调",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("submit ddl access request failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var reqOut struct {
+		Request db.DBAccessRequest `json:"request"`
+	}
+	_ = json.Unmarshal(raw, &reqOut)
+	if reqOut.Request.AccessMode != "ddl" {
+		t.Fatalf("expected accessMode=ddl, got %q", reqOut.Request.AccessMode)
+	}
+
+	// 2. Granting ddl on test (non-dev) asset MUST fail with 400 ddl_grant_dev_only.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/access-requests/"+reqOut.Request.ID+"/review", boot.AccessToken, map[string]any{
+		"decision": "approve",
+		"grants": []map[string]any{
+			{"assetId": pgTest.ID, "databaseName": "app", "schemaName": "public", "accessMode": "ddl"},
+		},
+	})
+	if resp.StatusCode != 400 || !strings.Contains(string(raw), "ddl_grant_dev_only") {
+		t.Fatalf("expected 400 ddl_grant_dev_only for test asset, got %d: %s", resp.StatusCode, string(raw))
+	}
+
+	// 3. Grant write (not ddl) on dev asset -> DML INSERT allowed (200), DDL ALTER TABLE blocked (403 grant_ddl_required).
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users/"+userOut.User.ID+"/grants", boot.AccessToken, map[string]any{
+		"assetId": pgDev.ID, "databaseName": "app", "schemaName": "public", "accessMode": "write",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("grant dev write failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+pgDev.ID+"/query", devTok.AccessToken, map[string]any{
+		"database": "app", "schema": "public", "sql": "INSERT INTO t VALUES (1);",
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected write grant to allow INSERT on dev, got %d: %s", resp.StatusCode, string(raw))
+	}
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+pgDev.ID+"/query", devTok.AccessToken, map[string]any{
+		"database": "app", "schema": "public", "sql": "ALTER TABLE t ADD COLUMN c INT;",
+	})
+	if resp.StatusCode != 403 || !strings.Contains(string(raw), "grant_ddl_required") {
+		t.Fatalf("expected 403 grant_ddl_required when only write granted, got %d: %s", resp.StatusCode, string(raw))
+	}
+
+	// 4. Approve ddl access request on dev asset -> both ALTER TABLE (200) and INSERT (200) succeed.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/access-requests/"+reqOut.Request.ID+"/review", boot.AccessToken, map[string]any{
+		"decision": "approve",
+		"grants": []map[string]any{
+			{"assetId": pgDev.ID, "databaseName": "app", "schemaName": "public", "accessMode": "ddl"},
+		},
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("approve dev ddl access request failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+pgDev.ID+"/query", devTok.AccessToken, map[string]any{
+		"database": "app", "schema": "public", "sql": "ALTER TABLE t ADD COLUMN c INT;",
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected dev ddl grant to allow ALTER TABLE, got %d: %s", resp.StatusCode, string(raw))
+	}
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+pgDev.ID+"/query", devTok.AccessToken, map[string]any{
+		"database": "app", "schema": "public", "sql": "INSERT INTO t VALUES (2);",
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected dev ddl grant to also allow INSERT, got %d: %s", resp.StatusCode, string(raw))
+	}
+}
+
+func TestNormalizeTableDataCommitChanges(t *testing.T) {
+	raw := json.RawMessage(`[
+		{"op":"insert","values":{"CUSTOMER_ID":1,"FULL_NAME":"Alice"}},
+		{"op":"update","primaryKey":{"CUSTOMER_ID":2},"originalRow":{"CUSTOMER_ID":2,"FULL_NAME":"Bob"},"values":{"FULL_NAME":"Bobby"}},
+		{"op":"delete","primaryKey":{"CUSTOMER_ID":3}},
+		{"state":"modified","original":{"CUSTOMER_ID":4},"values":{"FULL_NAME":"Keep"}}
+	]`)
+	out := normalizeTableDataCommitChanges(raw)
+	var got []map[string]any
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("unmarshal normalized changes failed: %v", err)
+	}
+	if len(got) != 4 {
+		t.Fatalf("expected 4 items, got %d", len(got))
+	}
+	if got[0]["state"] != "inserted" {
+		t.Fatalf("expected insert->inserted, got %v", got[0]["state"])
+	}
+	if got[1]["state"] != "modified" {
+		t.Fatalf("expected update->modified, got %v", got[1]["state"])
+	}
+	orig1, _ := got[1]["original"].(map[string]any)
+	if orig1["FULL_NAME"] != "Bob" || orig1["CUSTOMER_ID"] == nil {
+		t.Fatalf("expected merged original on update, got %+v", got[1]["original"])
+	}
+	if got[2]["state"] != "deleted" {
+		t.Fatalf("expected delete->deleted, got %v", got[2]["state"])
+	}
+	orig2, _ := got[2]["original"].(map[string]any)
+	if orig2["CUSTOMER_ID"] == nil {
+		t.Fatalf("expected primaryKey copied to original on delete, got %+v", got[2]["original"])
+	}
+	if got[3]["state"] != "modified" {
+		t.Fatalf("expected canonical state preserved, got %v", got[3]["state"])
+	}
+}
+
+func TestSQLLintHTTPAndGlobalHistory(t *testing.T) {
+	ts, _, _ := setupTestServerWithMock(t, nil)
+	client := ts.Client()
+
+	resp, raw := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/bootstrap", "", map[string]any{
+		"username": "admin", "displayName": "Admin", "email": "admin@quesail.io", "password": "AdminPass123!",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("bootstrap failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var boot struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &boot)
+
+	// 1. GET default rules
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/sql-lint/rules", boot.AccessToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("get sql-lint rules failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var rulesOut struct {
+		Rules   []map[string]any `json:"rules"`
+		CanEdit bool             `json:"canEdit"`
+	}
+	if err := json.Unmarshal(raw, &rulesOut); err != nil || len(rulesOut.Rules) < 8 || !rulesOut.CanEdit {
+		t.Fatalf("unexpected sql-lint rules response: %s", string(raw))
+	}
+
+	// 2. Test sandbox against SQL with SELECT * and UPDATE without WHERE
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/sql-lint/test", boot.AccessToken, map[string]any{
+		"sql":     "SELECT * FROM orders;\nUPDATE orders SET status = 'PAID';",
+		"envTier": "prod",
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("test sql-lint failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var testOut struct {
+		Blocked    bool             `json:"blocked"`
+		ErrorCount int              `json:"errorCount"`
+		Violations []map[string]any `json:"violations"`
+	}
+	_ = json.Unmarshal(raw, &testOut)
+	if !testOut.Blocked || testOut.ErrorCount == 0 || len(testOut.Violations) < 2 {
+		t.Fatalf("expected prod sql-lint test to block and report violations, got: %s", string(raw))
+	}
+
+	// 3. Global workbench history returns 200 JSON items
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/workbench/history?limit=20", boot.AccessToken, nil)
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), `"items"`) {
+		t.Fatalf("global workbench history failed (%d): %s", resp.StatusCode, string(raw))
+	}
+}

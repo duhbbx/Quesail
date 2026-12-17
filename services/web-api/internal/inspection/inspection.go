@@ -212,6 +212,7 @@ func (s *Service) BuildWorkerProfile(asset db.Asset) (worker.Profile, error) {
 	driversDir := s.driversDir
 	s.mu.Unlock()
 	opts := drivers.ApplyInstalledJarOption(driversDir, asset.DriverKey, sec.Options)
+	sslMode := strings.TrimSpace(sec.Options["sslMode"])
 	return worker.Profile{
 		ConnectionID: asset.ID,
 		Driver:       asset.DriverKey,
@@ -222,6 +223,8 @@ func (s *Service) BuildWorkerProfile(asset db.Asset) (worker.Profile, error) {
 		Password:     sec.Password,
 		Environment:  asset.EnvTier,
 		ReadOnly:     worker.EffectiveReadOnly(asset.DriverKey, asset.ReadOnly),
+		TLSEnabled:   sslMode == "require" || sslMode == "verify-ca" || sslMode == "verify-full",
+		SSLMode:      sslMode,
 		Options:      opts,
 	}, nil
 }

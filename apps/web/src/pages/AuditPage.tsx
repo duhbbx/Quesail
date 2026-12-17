@@ -1,24 +1,41 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Alert,
   Button,
   Card,
+  Col,
   Drawer,
   Input,
   Modal,
+  Row,
   Select,
   Space,
+  Statistic,
   Table,
   Tabs,
   Tag,
-  Typography
+  Typography,
+  message
 } from 'antd';
-import { EyeOutlined, PlaySquareOutlined, SearchOutlined } from '@ant-design/icons';
+import {
+  DownloadOutlined,
+  EyeOutlined,
+  PlaySquareOutlined,
+  SafetyCertificateOutlined,
+  SearchOutlined
+} from '@ant-design/icons';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
-import type { AuditLogItem, SshRecordingItem } from '../types/api';
+import type {
+  AuditLogItem,
+  ComplianceReport,
+  SshRecordingItem,
+  WatermarkTraceResponse
+} from '../types/api';
 import { EnvBadge } from '../components/EnvBadge';
 import { CodeMirrorEditor } from '../components/CodeMirrorEditor';
 import { AsciinemaPlayer } from '../components/AsciinemaPlayer';
+import { showErrorModal } from '../components/ErrorDialog';
 
 export const AuditPage: React.FC = () => {
   const { t } = useI18n();
@@ -29,6 +46,56 @@ export const AuditPage: React.FC = () => {
   const [queryText, setQueryText] = useState<string>('');
   const [detailLog, setDetailLog] = useState<AuditLogItem | null>(null);
   const [replayItem, setReplayItem] = useState<{ rec: SshRecordingItem; cast: string } | null>(null);
+
+  const [reportRangeHours, setReportRangeHours] = useState<number>(168);
+  const [complianceReport, setComplianceReport] = useState<ComplianceReport | null>(null);
+  const [loadingReport, setLoadingReport] = useState(false);
+
+  const [watermarkInput, setWatermarkInput] = useState('');
+  const [watermarkWindowMin, setWatermarkWindowMin] = useState(60);
+  const [traceResult, setTraceResult] = useState<WatermarkTraceResponse | null>(null);
+  const [tracing, setTracing] = useState(false);
+
+  const loadComplianceReport = async (hours = reportRangeHours) => {
+    setLoadingReport(true);
+    try {
+      const endMs = Date.now();
+      const startMs = endMs - hours * 3600 * 1000;
+      const rep = await api.getComplianceReport({ startMs, endMs });
+      setComplianceReport(rep);
+    } catch (err) {
+      showErrorModal({ key: 'compliance-report-load', title: '加载合规审计报表失败', error: err });
+    } finally {
+      setLoadingReport(false);
+    }
+  };
+
+  const handleDownloadReport = async (format: 'csv' | 'markdown') => {
+    try {
+      const endMs = Date.now();
+      const startMs = endMs - reportRangeHours * 3600 * 1000;
+      await api.downloadComplianceReport(format, { startMs, endMs });
+      message.success(`已导出 ${format.toUpperCase()} 合规审计报告`);
+    } catch (err) {
+      showErrorModal({ key: 'compliance-report-export', title: '导出合规审计报告失败', error: err });
+    }
+  };
+
+  const handleTraceWatermark = async () => {
+    if (!watermarkInput.trim()) {
+      message.warning('请先粘贴水印文本（如 用户名 · IP · 时间）');
+      return;
+    }
+    setTracing(true);
+    try {
+      const res = await api.traceWatermark(watermarkInput.trim(), watermarkWindowMin);
+      setTraceResult(res);
+    } catch (err) {
+      showErrorModal({ key: 'watermark-trace', title: '水印溯源查询失败', error: err });
+    } finally {
+      setTracing(false);
+    }
+  };
 
   const loadLogs = async () => {
     const res = await api.listAuditLogs({
@@ -51,6 +118,8 @@ export const AuditPage: React.FC = () => {
 
   useEffect(() => {
     void loadRecordings();
+    void loadComplianceReport(168);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleReplay = async (rec: SshRecordingItem) => {
@@ -228,6 +297,235 @@ export const AuditPage: React.FC = () => {
                     }
                   ]}
                 />
+              </Card>
+            )
+          },
+          {
+            key: 'compliance',
+            label: '合规审计报表',
+            children: (
+              <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                <Card
+                  size="small"
+                  title={
+                    <Space size={8}>
+                      <SafetyCertificateOutlined />
+                      <span>安全合规周期审计报告</span>
+                    </Space>
+                  }
+                  extra={
+                    <Space size={8}>
+                      <Select
+                        size="small"
+                        style={{ width: 140 }}
+                        value={reportRangeHours}
+                        onChange={(v) => {
+                          setReportRangeHours(v);
+                          void loadComplianceReport(v);
+                        }}
+                        options={[
+                          { value: 24, label: '最近 24 小时' },
+                          { value: 168, label: '最近 7 天' },
+                          { value: 720, label: '最近 30 天' }
+                        ]}
+                      />
+                      <Button size="small" loading={loadingReport} onClick={() => void loadComplianceReport()}>
+                        刷新统计
+                      </Button>
+                      <Button size="small" icon={<DownloadOutlined />} onClick={() => void handleDownloadReport('csv')}>
+                        导出 CSV
+                      </Button>
+                      <Button
+                        size="small"
+                        type="primary"
+                        icon={<DownloadOutlined />}
+                        onClick={() => void handleDownloadReport('markdown')}
+                      >
+                        导出 Markdown 报告
+                      </Button>
+                    </Space>
+                  }
+                >
+                  {complianceReport && (
+                    <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                      <Row gutter={12}>
+                        <Col span={4}>
+                          <Statistic title="审计总事件" value={complianceReport.totalEvents} />
+                        </Col>
+                        <Col span={4}>
+                          <Statistic title="高危/严重" value={complianceReport.highRiskCount} />
+                        </Col>
+                        <Col span={4}>
+                          <Statistic title="失败/拦截" value={complianceReport.failedLogins} />
+                        </Col>
+                        <Col span={4}>
+                          <Statistic title="工单变更" value={complianceReport.ticketOps} />
+                        </Col>
+                        <Col span={4}>
+                          <Statistic title="查询与导出" value={complianceReport.queryOps} />
+                        </Col>
+                        <Col span={4}>
+                          <Statistic title="SSH 运维" value={complianceReport.sshOps} />
+                        </Col>
+                      </Row>
+
+                      <Row gutter={12}>
+                        <Col span={12}>
+                          <Card size="small" title="按操作类型分布">
+                            <Table
+                              rowKey="key"
+                              size="small"
+                              pagination={false}
+                              dataSource={complianceReport.byOpKind}
+                              columns={[
+                                { title: '类别', dataIndex: 'key', render: (k: string) => <Tag>{k}</Tag> },
+                                { title: '事件数', dataIndex: 'count' }
+                              ]}
+                            />
+                          </Card>
+                        </Col>
+                        <Col span={12}>
+                          <Card size="small" title="活跃操作人 Top 排行">
+                            <Table
+                              rowKey="key"
+                              size="small"
+                              pagination={false}
+                              dataSource={complianceReport.topUsers.slice(0, 10)}
+                              columns={[
+                                { title: '用户名', dataIndex: 'key', render: (k: string) => <span className="qs-mono">{k}</span> },
+                                { title: '事件数', dataIndex: 'count' }
+                              ]}
+                            />
+                          </Card>
+                        </Col>
+                      </Row>
+
+                      <Card size="small" title="高危审计事件明细">
+                        <Table
+                          rowKey="id"
+                          size="small"
+                          pagination={{ pageSize: 8 }}
+                          dataSource={complianceReport.highRiskEvents}
+                          columns={[
+                            {
+                              title: '时间',
+                              dataIndex: 'createdMs',
+                              width: 170,
+                              render: (ms: number) => new Date(ms).toLocaleString()
+                            },
+                            { title: '用户', dataIndex: 'username', width: 110 },
+                            { title: '动作', dataIndex: 'opAction', width: 160, render: (v: string) => <Tag color="red">{v}</Tag> },
+                            { title: 'IP', dataIndex: 'clientIp', width: 130 },
+                            {
+                              title: '操作',
+                              width: 90,
+                              render: (_, r) => (
+                                <Button size="small" icon={<EyeOutlined />} onClick={() => setDetailLog(r)}>
+                                  详情
+                                </Button>
+                              )
+                            }
+                          ]}
+                        />
+                      </Card>
+                    </Space>
+                  )}
+                </Card>
+              </Space>
+            )
+          },
+          {
+            key: 'watermark',
+            label: '水印溯源追踪',
+            children: (
+              <Card size="small" title="泄密截图水印逆向追踪">
+                <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                  <Alert
+                    type="info"
+                    showIcon
+                    message="将外泄截图或导屏上的防泄密水印字符（如：alice · 10.0.1.5 · 2026-12-17 14:20）粘贴到下方，系统将自动解析用户、来源 IP 与时间窗并关联还原该时段的全部审计行为。"
+                  />
+                  <Space wrap style={{ width: '100%' }}>
+                    <Input
+                      allowClear
+                      style={{ width: 420 }}
+                      placeholder="输入水印文本，如 alice 10.0.1.5 2026-12-17 14:20"
+                      value={watermarkInput}
+                      onChange={(e) => setWatermarkInput(e.target.value)}
+                      onPressEnter={() => void handleTraceWatermark()}
+                    />
+                    <Select
+                      style={{ width: 130 }}
+                      value={watermarkWindowMin}
+                      onChange={setWatermarkWindowMin}
+                      options={[
+                        { value: 30, label: '前后 30 分钟' },
+                        { value: 60, label: '前后 1 小时' },
+                        { value: 1440, label: '前后 24 小时' }
+                      ]}
+                    />
+                    <Button
+                      type="primary"
+                      icon={<SearchOutlined />}
+                      loading={tracing}
+                      onClick={() => void handleTraceWatermark()}
+                    >
+                      开始溯源检索
+                    </Button>
+                  </Space>
+
+                  {traceResult && (
+                    <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                      <Alert type="success" showIcon message={traceResult.summary} />
+                      {traceResult.matchedUsers && traceResult.matchedUsers.length > 0 && (
+                        <Card size="small" title="匹配账号档案">
+                          <Space wrap>
+                            {traceResult.matchedUsers.map((u) => (
+                              <Tag key={u.id} color="blue">
+                                {`${u.displayName} (${u.username}) · ${u.email || '-'}`}
+                              </Tag>
+                            ))}
+                          </Space>
+                        </Card>
+                      )}
+                      <Table
+                        rowKey="id"
+                        size="small"
+                        dataSource={traceResult.events}
+                        pagination={{ pageSize: 10 }}
+                        columns={[
+                          {
+                            title: '时间',
+                            dataIndex: 'createdMs',
+                            width: 170,
+                            render: (ms: number) => new Date(ms).toLocaleString()
+                          },
+                          { title: '用户', dataIndex: 'username', width: 110 },
+                          { title: '类别', dataIndex: 'opKind', width: 100, render: (v: string) => <Tag>{v}</Tag> },
+                          { title: '动作', dataIndex: 'opAction', width: 150 },
+                          {
+                            title: '风险',
+                            dataIndex: 'riskLevel',
+                            width: 90,
+                            render: (r: string) => (
+                              <Tag color={r === 'high' || r === 'critical' ? 'red' : 'blue'}>{r}</Tag>
+                            )
+                          },
+                          { title: '来源 IP', dataIndex: 'clientIp', width: 130 },
+                          {
+                            title: '载荷详情',
+                            width: 90,
+                            render: (_, r) => (
+                              <Button size="small" icon={<EyeOutlined />} onClick={() => setDetailLog(r)}>
+                                查看
+                              </Button>
+                            )
+                          }
+                        ]}
+                      />
+                    </Space>
+                  )}
+                </Space>
               </Card>
             )
           }

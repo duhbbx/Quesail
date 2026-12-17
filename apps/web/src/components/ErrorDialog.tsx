@@ -1,5 +1,5 @@
 import { Alert, Button, Modal, Space, Tag, Typography, message } from 'antd';
-import { CopyOutlined, EditOutlined, ToolOutlined } from '@ant-design/icons';
+import { CopyOutlined, EditOutlined, RobotOutlined, ToolOutlined } from '@ant-design/icons';
 import type { AssetItem } from '../types/api';
 
 const { Text } = Typography;
@@ -29,6 +29,7 @@ export interface ShowErrorModalOptions {
   canManageAssets?: boolean;
   onEditAsset?: (asset: AssetItem) => void;
   onOpenDrivers?: (driverKey?: string) => void;
+  onAskAiFix?: (rawError: string, asset?: AssetItem | null) => void;
 }
 
 const activeModalKeys = new Set<string>();
@@ -317,6 +318,12 @@ export function showErrorModal(opts: ShowErrorModalOptions): void {
 
   const canShowDrivers = diag.category === 'driver' && Boolean(opts.onOpenDrivers);
 
+  const canShowAskAi =
+    Boolean(opts.onAskAiFix) &&
+    diag.category !== 'missing_password' &&
+    diag.category !== 'driver' &&
+    diag.category !== 'decrypt';
+
   modalRef = Modal.error({
     title: opts.title,
     width: 580,
@@ -391,8 +398,24 @@ export function showErrorModal(opts: ShowErrorModalOptions): void {
           </pre>
         </div>
 
-        {(canShowEditAsset || canShowDrivers) && (
+        {(canShowEditAsset || canShowDrivers || canShowAskAi) && (
           <Space wrap>
+            {canShowAskAi && opts.onAskAiFix && (
+              <Button
+                type="primary"
+                size="small"
+                icon={<RobotOutlined />}
+                onClick={() => {
+                  const handler = opts.onAskAiFix;
+                  const targetAsset = opts.asset;
+                  modalRef?.destroy();
+                  clearKey();
+                  handler?.(rawMsg, targetAsset);
+                }}
+              >
+                AI 诊断并修复
+              </Button>
+            )}
             {canShowEditAsset && opts.asset && opts.onEditAsset && (
               <Button
                 type="primary"

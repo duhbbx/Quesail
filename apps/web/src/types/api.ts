@@ -123,10 +123,12 @@ export interface AssetDriverInfo {
   message?: string;
 }
 
+export type AssetAccessMode = 'read' | 'write' | 'ddl';
+
 export interface AssetGrantScope {
   databaseName: string;
   schemaName: string;
-  accessMode: 'read' | 'write' | string;
+  accessMode: AssetAccessMode | string;
   expireMs: number;
 }
 
@@ -161,12 +163,681 @@ export interface UserAssetGrant {
   envTier?: string;
   databaseName: string;
   schemaName: string;
-  accessMode: 'read' | 'write' | string;
+  accessMode: AssetAccessMode | string;
   expireMs: number;
   grantedBy: string;
   remark?: string;
   createdMs: number;
   updatedMs: number;
+}
+
+export interface GlobalSearchItem {
+  key: string;
+  scope: 'table' | 'column' | 'object';
+  assetId: string;
+  assetName: string;
+  driverKey: string;
+  envTier: EnvTier;
+  database: string;
+  schema: string;
+  parentTable?: string;
+  name: string;
+  detail: string;
+  comment?: string;
+  primaryKey?: boolean;
+  kind: 'table' | 'view' | 'column' | string;
+}
+
+export interface GlobalSearchResponse {
+  items: GlobalSearchItem[];
+  total: number;
+  scannedAssets: number;
+  truncated: boolean;
+}
+
+export interface ParsedImportFileResponse {
+  format: 'xlsx' | 'csv' | 'tsv' | 'json' | 'sql' | string;
+  fileName: string;
+  sheets?: string[];
+  selectedSheet?: string;
+  columns: string[];
+  rows: string[][];
+  totalRows: number;
+  truncated: boolean;
+  statements?: string[];
+}
+
+export interface TicketDMLSnapshot {
+  id: string;
+  ticketId: string;
+  assetId: string;
+  databaseName?: string;
+  schemaName?: string;
+  tableName: string;
+  operation: 'UPDATE' | 'DELETE' | string;
+  rowCount: number;
+  rollbackSql: string;
+  createdMs: number;
+}
+
+export interface ReleaseStage {
+  stageIndex: number;
+  stageName: string;
+  envTier: string;
+  assetId: string;
+  assetName?: string;
+  database?: string;
+  schema?: string;
+  ticketId?: string;
+  ticketNo?: string;
+  stageState: 'pending' | 'active' | 'succeeded' | 'failed' | 'skipped' | string;
+  executedMs?: number;
+}
+
+export interface ReleasePipeline {
+  id: string;
+  releaseNo: string;
+  title: string;
+  description?: string;
+  ticketKind: string;
+  sqlScript: string;
+  stages: ReleaseStage[];
+  curStage: number;
+  releaseState: 'running' | 'completed' | 'failed' | 'aborted' | string;
+  createdBy: string;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface SlowSQLFingerprint {
+  digest: string;
+  fingerprint: string;
+  sampleSql: string;
+  execCount: number;
+  totalTimeMs: number;
+  avgTimeMs: number;
+  maxTimeMs: number;
+  rowsExamined: number;
+  totalTimePct: number;
+  optimizationHint: string;
+}
+
+export interface SlowSQLFingerprintsResponse {
+  assetId: string;
+  totalTimeMs: number;
+  items: SlowSQLFingerprint[];
+}
+
+export interface TableStorageStatItem {
+  schema: string;
+  table: string;
+  rowEstimate: number;
+  dataBytes: number;
+  indexBytes: number;
+  totalBytes: number;
+  deadTuples: number;
+  bloatPct: number;
+}
+
+export interface TableStorageStatsSummary {
+  totalTables: number;
+  totalBytes: number;
+  totalDataBytes: number;
+  totalIndexBytes: number;
+  highBloatCount: number;
+}
+
+export interface TableStorageStatsResponse {
+  assetId: string;
+  driverKey: string;
+  supported: boolean;
+  note?: string;
+  summary: TableStorageStatsSummary;
+  items: TableStorageStatItem[];
+}
+
+export interface LDAPProviderConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  useTls: boolean;
+  baseDn: string;
+  bindUserFmt: string;
+  roleMapping: Record<string, string>;
+  defaultRole: string;
+}
+
+export interface OIDCProviderConfig {
+  enabled: boolean;
+  issuer: string;
+  clientId: string;
+  clientSecret?: string;
+  tokenEndpoint: string;
+  userInfoUrl: string;
+  redirectUri: string;
+  roleMapping: Record<string, string>;
+  defaultRole: string;
+}
+
+export interface AuthProviderConfig {
+  ldap: LDAPProviderConfig;
+  oidc: OIDCProviderConfig;
+}
+
+export interface PublicAuthProviders {
+  ldapEnabled: boolean;
+  oidcEnabled: boolean;
+  oidcAuthorizeUrl?: string;
+  oidcClientId?: string;
+  oidcRedirectUri?: string;
+  enforceMfaForAdmins: boolean;
+  enforceMfaAllUsers: boolean;
+}
+
+export interface SecurityPolicy {
+  ipAllowlistEnabled: boolean;
+  ipAllowlistCidrs: string[];
+  enforceMfaForAdmins: boolean;
+  enforceMfaAllUsers: boolean;
+  exportRateLimitPerHour: number;
+  maxQueryRowsAlert: number;
+  notifyChannelId?: string;
+}
+
+export interface DataAccessPolicy {
+  id: string;
+  name: string;
+  assetId?: string;
+  databaseName?: string;
+  schemaName?: string;
+  tableName?: string;
+  subjectType: 'role' | 'user' | string;
+  subjectId: string;
+  deniedColumns: string[];
+  rowFilterExpr?: string;
+  enabled: boolean;
+  createdBy: string;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface ComplianceReportStat {
+  key: string;
+  count: number;
+}
+
+export interface ComplianceReport {
+  fromMs: number;
+  toMs: number;
+  totalEvents: number;
+  highRiskCount: number;
+  failedLogins: number;
+  ticketOps: number;
+  queryOps: number;
+  sshOps: number;
+  byOpKind: ComplianceReportStat[];
+  byRiskLevel: ComplianceReportStat[];
+  topUsers: ComplianceReportStat[];
+  highRiskEvents: AuditLogItem[];
+}
+
+export interface WatermarkTraceResponse {
+  query: string;
+  parsedTokens: {
+    ips?: string[];
+    dates?: string[];
+    terms?: string[];
+  };
+  matchedUsers: UserItem[];
+  events: AuditLogItem[];
+  summary: string;
+}
+
+export interface WorkerLaneStats {
+  name: string;
+  connected: boolean;
+  inFlight: number;
+  totalCalls: number;
+  totalErrors: number;
+  reconnects: number;
+}
+
+export interface DistLockItem {
+  lockKey: string;
+  ownerId: string;
+  leaseUntilMs: number;
+  updatedMs: number;
+}
+
+export interface HaClusterStatus {
+  nodeId: string;
+  hostname: string;
+  dbDriver: string;
+  haReady: boolean;
+  uptimeSec: number;
+  goroutines: number;
+  sseSubscribers: number;
+  activeSshSessions: number;
+  workerPool?: {
+    socketPath?: string;
+    lanes?: WorkerLaneStats[];
+  };
+  distLocks: DistLockItem[];
+}
+
+export interface SchemaDriftDiff {
+  kind:
+    | 'missing_table'
+    | 'extra_table'
+    | 'missing_column'
+    | 'extra_column'
+    | 'column_type_mismatch'
+    | 'nullable_mismatch'
+    | string;
+  table: string;
+  column?: string;
+  baselineVal?: string;
+  targetVal?: string;
+  detail: string;
+}
+
+export interface SchemaDriftCheck {
+  id: string;
+  name: string;
+  baselineAssetId: string;
+  baselineDb?: string;
+  baselineSchema?: string;
+  targetAssetId: string;
+  targetDb?: string;
+  targetSchema?: string;
+  cronExpr?: string;
+  notifyChannelId?: string;
+  enabled: boolean;
+  lastState: 'clean' | 'drifted' | 'error' | 'never' | string;
+  lastDriftCount: number;
+  diffs: SchemaDriftDiff[];
+  lastRunMs: number;
+  createdBy: string;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface SlowSQLFingerprint {
+  digest: string;
+  fingerprint: string;
+  sampleSql: string;
+  execCount: number;
+  totalTimeMs: number;
+  avgTimeMs: number;
+  maxTimeMs: number;
+  rowsExamined: number;
+  totalTimePct: number;
+  optimizationHint: string;
+}
+
+export interface SlowSQLFingerprintsResponse {
+  assetId: string;
+  totalTimeMs: number;
+  items: SlowSQLFingerprint[];
+}
+
+export interface TableStorageStatItem {
+  schema: string;
+  table: string;
+  rowEstimate: number;
+  dataBytes: number;
+  indexBytes: number;
+  totalBytes: number;
+  deadTuples: number;
+  bloatPct: number;
+}
+
+export interface TableStorageStatsSummary {
+  totalTables: number;
+  totalBytes: number;
+  totalDataBytes: number;
+  totalIndexBytes: number;
+  highBloatCount: number;
+}
+
+export interface TableStorageStatsResponse {
+  assetId: string;
+  driverKey: string;
+  supported: boolean;
+  note?: string;
+  summary: TableStorageStatsSummary;
+  items: TableStorageStatItem[];
+}
+
+export interface LDAPProviderConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  useTls: boolean;
+  baseDn: string;
+  bindUserFmt: string;
+  roleMapping: Record<string, string>;
+  defaultRole: string;
+}
+
+export interface OIDCProviderConfig {
+  enabled: boolean;
+  issuer: string;
+  clientId: string;
+  clientSecret?: string;
+  tokenEndpoint: string;
+  userInfoUrl: string;
+  redirectUri: string;
+  roleMapping: Record<string, string>;
+  defaultRole: string;
+}
+
+export interface AuthProviderConfig {
+  ldap: LDAPProviderConfig;
+  oidc: OIDCProviderConfig;
+}
+
+export interface PublicAuthProviders {
+  ldapEnabled: boolean;
+  oidcEnabled: boolean;
+  oidcAuthorizeUrl?: string;
+  oidcClientId?: string;
+  oidcRedirectUri?: string;
+  enforceMfaForAdmins: boolean;
+  enforceMfaAllUsers: boolean;
+}
+
+export interface SecurityPolicy {
+  ipAllowlistEnabled: boolean;
+  ipAllowlistCidrs: string[];
+  enforceMfaForAdmins: boolean;
+  enforceMfaAllUsers: boolean;
+  exportRateLimitPerHour: number;
+  maxQueryRowsAlert: number;
+  notifyChannelId?: string;
+}
+
+export interface DataAccessPolicy {
+  id: string;
+  name: string;
+  assetId?: string;
+  databaseName?: string;
+  schemaName?: string;
+  tableName?: string;
+  subjectType: 'role' | 'user' | string;
+  subjectId: string;
+  deniedColumns: string[];
+  rowFilterExpr?: string;
+  enabled: boolean;
+  createdBy: string;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface ComplianceReportStat {
+  key: string;
+  count: number;
+}
+
+export interface ComplianceReport {
+  fromMs: number;
+  toMs: number;
+  totalEvents: number;
+  highRiskCount: number;
+  failedLogins: number;
+  ticketOps: number;
+  queryOps: number;
+  sshOps: number;
+  byOpKind: ComplianceReportStat[];
+  byRiskLevel: ComplianceReportStat[];
+  topUsers: ComplianceReportStat[];
+  highRiskEvents: AuditLogItem[];
+}
+
+export interface WatermarkTraceResponse {
+  query: string;
+  parsedTokens: {
+    ips?: string[];
+    dates?: string[];
+    terms?: string[];
+  };
+  matchedUsers: UserItem[];
+  events: AuditLogItem[];
+  summary: string;
+}
+
+export interface WorkerLaneStats {
+  name: string;
+  connected: boolean;
+  inFlight: number;
+  totalCalls: number;
+  totalErrors: number;
+  reconnects: number;
+}
+
+export interface DistLockItem {
+  lockKey: string;
+  ownerId: string;
+  leaseUntilMs: number;
+  updatedMs: number;
+}
+
+export interface HaClusterStatus {
+  nodeId: string;
+  hostname: string;
+  dbDriver: string;
+  haReady: boolean;
+  uptimeSec: number;
+  goroutines: number;
+  sseSubscribers: number;
+  activeSshSessions: number;
+  workerPool?: {
+    socketPath?: string;
+    lanes?: WorkerLaneStats[];
+  };
+  distLocks: DistLockItem[];
+}
+
+export interface DataArchiveJob {
+  id: string;
+  name: string;
+  assetId: string;
+  databaseName?: string;
+  schemaName?: string;
+  sourceTable: string;
+  targetTable: string;
+  timeColumn: string;
+  retainDays: number;
+  extraWhere?: string;
+  batchSize: number;
+  sleepMs: number;
+  deleteSource: boolean;
+  cronExpr?: string;
+  enabled: boolean;
+  lastState: 'succeeded' | 'dry_run' | 'failed' | 'never' | string;
+  lastArchivedRows: number;
+  lastDeletedRows: number;
+  lastError?: string;
+  lastRunMs: number;
+  createdBy: string;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface SlowSQLFingerprint {
+  digest: string;
+  fingerprint: string;
+  sampleSql: string;
+  execCount: number;
+  totalTimeMs: number;
+  avgTimeMs: number;
+  maxTimeMs: number;
+  rowsExamined: number;
+  totalTimePct: number;
+  optimizationHint: string;
+}
+
+export interface SlowSQLFingerprintsResponse {
+  assetId: string;
+  totalTimeMs: number;
+  items: SlowSQLFingerprint[];
+}
+
+export interface TableStorageStatItem {
+  schema: string;
+  table: string;
+  rowEstimate: number;
+  dataBytes: number;
+  indexBytes: number;
+  totalBytes: number;
+  deadTuples: number;
+  bloatPct: number;
+}
+
+export interface TableStorageStatsSummary {
+  totalTables: number;
+  totalBytes: number;
+  totalDataBytes: number;
+  totalIndexBytes: number;
+  highBloatCount: number;
+}
+
+export interface TableStorageStatsResponse {
+  assetId: string;
+  driverKey: string;
+  supported: boolean;
+  note?: string;
+  summary: TableStorageStatsSummary;
+  items: TableStorageStatItem[];
+}
+
+export interface LDAPProviderConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  useTls: boolean;
+  baseDn: string;
+  bindUserFmt: string;
+  roleMapping: Record<string, string>;
+  defaultRole: string;
+}
+
+export interface OIDCProviderConfig {
+  enabled: boolean;
+  issuer: string;
+  clientId: string;
+  clientSecret?: string;
+  tokenEndpoint: string;
+  userInfoUrl: string;
+  redirectUri: string;
+  roleMapping: Record<string, string>;
+  defaultRole: string;
+}
+
+export interface AuthProviderConfig {
+  ldap: LDAPProviderConfig;
+  oidc: OIDCProviderConfig;
+}
+
+export interface PublicAuthProviders {
+  ldapEnabled: boolean;
+  oidcEnabled: boolean;
+  oidcAuthorizeUrl?: string;
+  oidcClientId?: string;
+  oidcRedirectUri?: string;
+  enforceMfaForAdmins: boolean;
+  enforceMfaAllUsers: boolean;
+}
+
+export interface SecurityPolicy {
+  ipAllowlistEnabled: boolean;
+  ipAllowlistCidrs: string[];
+  enforceMfaForAdmins: boolean;
+  enforceMfaAllUsers: boolean;
+  exportRateLimitPerHour: number;
+  maxQueryRowsAlert: number;
+  notifyChannelId?: string;
+}
+
+export interface DataAccessPolicy {
+  id: string;
+  name: string;
+  assetId?: string;
+  databaseName?: string;
+  schemaName?: string;
+  tableName?: string;
+  subjectType: 'role' | 'user' | string;
+  subjectId: string;
+  deniedColumns: string[];
+  rowFilterExpr?: string;
+  enabled: boolean;
+  createdBy: string;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface ComplianceReportStat {
+  key: string;
+  count: number;
+}
+
+export interface ComplianceReport {
+  fromMs: number;
+  toMs: number;
+  totalEvents: number;
+  highRiskCount: number;
+  failedLogins: number;
+  ticketOps: number;
+  queryOps: number;
+  sshOps: number;
+  byOpKind: ComplianceReportStat[];
+  byRiskLevel: ComplianceReportStat[];
+  topUsers: ComplianceReportStat[];
+  highRiskEvents: AuditLogItem[];
+}
+
+export interface WatermarkTraceResponse {
+  query: string;
+  parsedTokens: {
+    ips?: string[];
+    dates?: string[];
+    terms?: string[];
+  };
+  matchedUsers: UserItem[];
+  events: AuditLogItem[];
+  summary: string;
+}
+
+export interface WorkerLaneStats {
+  name: string;
+  connected: boolean;
+  inFlight: number;
+  totalCalls: number;
+  totalErrors: number;
+  reconnects: number;
+}
+
+export interface DistLockItem {
+  lockKey: string;
+  ownerId: string;
+  leaseUntilMs: number;
+  updatedMs: number;
+}
+
+export interface HaClusterStatus {
+  nodeId: string;
+  hostname: string;
+  dbDriver: string;
+  haReady: boolean;
+  uptimeSec: number;
+  goroutines: number;
+  sseSubscribers: number;
+  activeSshSessions: number;
+  workerPool?: {
+    socketPath?: string;
+    lanes?: WorkerLaneStats[];
+  };
+  distLocks: DistLockItem[];
 }
 
 export interface DBAccessRequest {
@@ -176,7 +847,7 @@ export interface DBAccessRequest {
   applicantName: string;
   applicantEmail?: string;
   requestedScope: string;
-  accessMode: 'read' | 'write' | string;
+  accessMode: AssetAccessMode | string;
   expireHours: number;
   reason: string;
   reqState: 'pending' | 'approved' | 'rejected' | 'cancelled' | string;
@@ -203,6 +874,8 @@ export interface AssetItem {
   username?: string;
   readOnly: boolean;
   recEnabled: -1 | 0 | 1;
+  networkZoneId?: string;
+  jumpProfileId?: string;
   hideEndpoint?: boolean;
   endpointHidden?: boolean;
   hasSecret?: boolean;
@@ -244,6 +917,26 @@ export interface QuesailImportResult {
   totalInput: number;
 }
 
+export type WatermarkTone = 'danger' | 'warning' | 'accent' | 'neutral';
+
+export interface WatermarkStyleConfig {
+  opacity: number;
+  fontSize: number;
+  fontWeight: number;
+  rotate: number;
+  gapX: number;
+  gapY: number;
+  zIndex: number;
+  tone: WatermarkTone;
+  showUserAsset: boolean;
+  showTimestamp: boolean;
+}
+
+export interface EnvPolicyExtraConfig {
+  watermark?: Partial<WatermarkStyleConfig>;
+  [key: string]: unknown;
+}
+
 export interface EnvPolicyItem {
   id: string;
   envTier: 'dev' | 'test' | 'prod';
@@ -253,6 +946,7 @@ export interface EnvPolicyItem {
   allowDirectDdl: boolean;
   sshRecDefault: boolean;
   exportRowCap: number;
+  policy?: EnvPolicyExtraConfig;
   policyJson?: Record<string, unknown>;
   updatedMs: number;
 }
@@ -311,6 +1005,8 @@ export interface QueryResultResponse {
   truncated: boolean;
   cellTruncated: boolean;
   maskedCount?: number;
+  maskedColumns?: string[];
+  breakGlassNo?: string;
   appliedEnvPolicy?: string;
   messages?: string[];
   resultSets?: QueryResultSet[];
@@ -370,6 +1066,7 @@ export interface CatalogNode {
   hasChildren?: boolean;
   editable?: boolean;
   ddl?: string;
+  tableProperties?: Record<string, unknown>;
   children?: CatalogNode[];
 }
 
@@ -496,6 +1193,8 @@ export interface TableDataResponse {
   columns: string[];
   columnTypes: string[];
   primaryKeyColumns: string[];
+  protectedColumns?: Record<string, string>;
+  autoIncrementColumns?: string[];
   rows: Array<Array<string | number | boolean | null>>;
   page: number;
   pageSize: number;
@@ -505,6 +1204,7 @@ export interface TableDataResponse {
   editable: boolean;
   readOnlyReason?: string;
   maskedCount?: number;
+  maskedColumns?: string[];
 }
 
 export interface TableDataChangeOp {
@@ -612,6 +1312,7 @@ export interface WarmMetadataResponse {
 export interface QueryHistoryItem {
   id: string;
   assetId: string;
+  actorUsername?: string;
   database?: string;
   sql: string;
   elapsedMs: number;
@@ -1108,17 +1809,29 @@ export interface AiConfigResponse {
 export interface AiChatRequest {
   assetId?: string;
   database?: string;
+  schema?: string;
   mode: 'chat' | 'generate_sql' | 'explain' | 'optimize' | 'fix_error';
   prompt: string;
   currentSql?: string;
   errorText?: string;
   schemaSummary?: string;
+  explainPlan?: string;
+  history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+  autoFetchContext?: boolean;
+}
+
+export interface AiChatContextMeta {
+  tablesCount?: number;
+  hasExplain?: boolean;
+  dialect?: string;
+  autoEnriched?: boolean;
 }
 
 export interface AiChatResponse {
   reply: string;
   suggestedSql?: string;
   provider: string;
+  context?: AiChatContextMeta;
 }
 
 export interface MigrationOptions {
@@ -1150,6 +1863,182 @@ export interface MigrationJobItem {
   createdBy: string;
   createdMs: number;
   updatedMs: number;
+}
+
+export interface SlowSQLFingerprint {
+  digest: string;
+  fingerprint: string;
+  sampleSql: string;
+  execCount: number;
+  totalTimeMs: number;
+  avgTimeMs: number;
+  maxTimeMs: number;
+  rowsExamined: number;
+  totalTimePct: number;
+  optimizationHint: string;
+}
+
+export interface SlowSQLFingerprintsResponse {
+  assetId: string;
+  totalTimeMs: number;
+  items: SlowSQLFingerprint[];
+}
+
+export interface TableStorageStatItem {
+  schema: string;
+  table: string;
+  rowEstimate: number;
+  dataBytes: number;
+  indexBytes: number;
+  totalBytes: number;
+  deadTuples: number;
+  bloatPct: number;
+}
+
+export interface TableStorageStatsSummary {
+  totalTables: number;
+  totalBytes: number;
+  totalDataBytes: number;
+  totalIndexBytes: number;
+  highBloatCount: number;
+}
+
+export interface TableStorageStatsResponse {
+  assetId: string;
+  driverKey: string;
+  supported: boolean;
+  note?: string;
+  summary: TableStorageStatsSummary;
+  items: TableStorageStatItem[];
+}
+
+export interface LDAPProviderConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  useTls: boolean;
+  baseDn: string;
+  bindUserFmt: string;
+  roleMapping: Record<string, string>;
+  defaultRole: string;
+}
+
+export interface OIDCProviderConfig {
+  enabled: boolean;
+  issuer: string;
+  clientId: string;
+  clientSecret?: string;
+  tokenEndpoint: string;
+  userInfoUrl: string;
+  redirectUri: string;
+  roleMapping: Record<string, string>;
+  defaultRole: string;
+}
+
+export interface AuthProviderConfig {
+  ldap: LDAPProviderConfig;
+  oidc: OIDCProviderConfig;
+}
+
+export interface PublicAuthProviders {
+  ldapEnabled: boolean;
+  oidcEnabled: boolean;
+  oidcAuthorizeUrl?: string;
+  oidcClientId?: string;
+  oidcRedirectUri?: string;
+  enforceMfaForAdmins: boolean;
+  enforceMfaAllUsers: boolean;
+}
+
+export interface SecurityPolicy {
+  ipAllowlistEnabled: boolean;
+  ipAllowlistCidrs: string[];
+  enforceMfaForAdmins: boolean;
+  enforceMfaAllUsers: boolean;
+  exportRateLimitPerHour: number;
+  maxQueryRowsAlert: number;
+  notifyChannelId?: string;
+}
+
+export interface DataAccessPolicy {
+  id: string;
+  name: string;
+  assetId?: string;
+  databaseName?: string;
+  schemaName?: string;
+  tableName?: string;
+  subjectType: 'role' | 'user' | string;
+  subjectId: string;
+  deniedColumns: string[];
+  rowFilterExpr?: string;
+  enabled: boolean;
+  createdBy: string;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface ComplianceReportStat {
+  key: string;
+  count: number;
+}
+
+export interface ComplianceReport {
+  fromMs: number;
+  toMs: number;
+  totalEvents: number;
+  highRiskCount: number;
+  failedLogins: number;
+  ticketOps: number;
+  queryOps: number;
+  sshOps: number;
+  byOpKind: ComplianceReportStat[];
+  byRiskLevel: ComplianceReportStat[];
+  topUsers: ComplianceReportStat[];
+  highRiskEvents: AuditLogItem[];
+}
+
+export interface WatermarkTraceResponse {
+  query: string;
+  parsedTokens: {
+    ips?: string[];
+    dates?: string[];
+    terms?: string[];
+  };
+  matchedUsers: UserItem[];
+  events: AuditLogItem[];
+  summary: string;
+}
+
+export interface WorkerLaneStats {
+  name: string;
+  connected: boolean;
+  inFlight: number;
+  totalCalls: number;
+  totalErrors: number;
+  reconnects: number;
+}
+
+export interface DistLockItem {
+  lockKey: string;
+  ownerId: string;
+  leaseUntilMs: number;
+  updatedMs: number;
+}
+
+export interface HaClusterStatus {
+  nodeId: string;
+  hostname: string;
+  dbDriver: string;
+  haReady: boolean;
+  uptimeSec: number;
+  goroutines: number;
+  sseSubscribers: number;
+  activeSshSessions: number;
+  workerPool?: {
+    socketPath?: string;
+    lanes?: WorkerLaneStats[];
+  };
+  distLocks: DistLockItem[];
 }
 
 export interface CreateMigrationPayload {
@@ -1425,6 +2314,7 @@ export interface PlatformPreferences {
     showSystemObjects: boolean;
     showColumns: boolean;
     showCounts: boolean;
+    prefetchCounts: boolean;
     showComments: boolean;
     showTableRowCounts: boolean;
     sortObjectsAlphabetically: boolean;
@@ -1466,6 +2356,92 @@ export interface PreferencesResponse {
   preferences: PlatformPreferences;
   canEdit: boolean;
   updatedMs: number;
+}
+
+export interface UserWorkbenchPreferences {
+  objectNavigation?: {
+    showCounts?: boolean;
+    prefetchCounts?: boolean;
+    showTableRowCounts?: boolean;
+    showComments?: boolean;
+    showColumns?: boolean;
+    showSystemObjects?: boolean;
+    sortObjectsAlphabetically?: boolean;
+    sortCaseInsensitive?: boolean;
+    autoRefreshOnExpand?: boolean;
+    hiddenTablePrefixes?: string;
+  };
+  queryResult?: {
+    showGridColumnComments?: boolean;
+    showColumnTypeInGridHeader?: boolean;
+  };
+}
+
+export interface UserWorkbenchPreferencesResponse {
+  preferences: UserWorkbenchPreferences;
+  updatedMs: number;
+}
+
+export type ConnectionSortMode = 'custom' | 'name_asc' | 'name_desc' | 'env' | 'driver';
+
+export interface UserConnectionGroup {
+  id: string;
+  name: string;
+}
+
+export interface UserConnectionLayout {
+  groups: UserConnectionGroup[];
+  groupOrder: string[];
+  assetGroupMap: Record<string, string>;
+  groupAssetOrder: Record<string, string[]>;
+  sortMode: ConnectionSortMode;
+  pinnedAssetIds: string[];
+}
+
+export interface UserConnectionLayoutResponse {
+  layout: UserConnectionLayout;
+  updatedMs: number;
+}
+
+export type SqlLintAction = 'off' | 'warn' | 'block';
+
+export interface SqlLintRuleConfig {
+  id: string;
+  category: string;
+  name: string;
+  description: string;
+  prodAction: SqlLintAction;
+  testAction: SqlLintAction;
+  devAction: SqlLintAction;
+  threshold?: number;
+  unit?: string;
+}
+
+export interface SqlLintViolation {
+  ruleId: string;
+  ruleName: string;
+  action: 'warn' | 'block';
+  severity: 'warning' | 'error';
+  line: number;
+  column: number;
+  endLine: number;
+  endColumn: number;
+  statementIndex: number;
+  statementPreview: string;
+  message: string;
+}
+
+export interface SqlLintRulesResponse {
+  rules: SqlLintRuleConfig[];
+  canEdit: boolean;
+  updatedMs: number;
+}
+
+export interface SqlLintTestResponse {
+  violations: SqlLintViolation[];
+  blocked: boolean;
+  errorCount: number;
+  warningCount: number;
 }
 
 export interface DesktopSyncBundle {
@@ -1510,4 +2486,1074 @@ export interface DriverCatalogItem {
 export interface DriverListResponse {
   runtime: DriverRuntimeInfo;
   drivers: DriverCatalogItem[];
+}
+
+export type SensitiveCategory =
+  | 'phone'
+  | 'id_card'
+  | 'email'
+  | 'bank_card'
+  | 'credential'
+  | 'name'
+  | 'address'
+  | 'financial'
+  | 'custom';
+
+export type MaskAlgorithm =
+  | 'phone'
+  | 'email'
+  | 'id_card'
+  | 'bank_card'
+  | 'name'
+  | 'keep_ends'
+  | 'redact_full'
+  | 'hash_sha256'
+  | 'nullify';
+
+export interface SensitiveColumnTag {
+  id: string;
+  assetId: string;
+  assetName?: string;
+  databaseName: string;
+  schemaName: string;
+  tableName: string;
+  columnName: string;
+  category: SensitiveCategory | string;
+  sensitivityLvl: 'P1' | 'P2' | 'P3' | 'P4' | string;
+  maskAlgo: MaskAlgorithm | string;
+  keepPrefix: number;
+  keepSuffix: number;
+  exemptRoles: string[];
+  detectSource: string;
+  confidence: number;
+  enabled: boolean;
+  remark?: string;
+  updatedBy: string;
+  updatedMs: number;
+}
+
+export interface SensitiveScanResponse {
+  scannedTables: number;
+  scannedCols: number;
+  found: number;
+  created: number;
+  updated: number;
+  items: SensitiveColumnTag[];
+}
+
+export interface BreakGlassPolicy {
+  enabled: boolean;
+  maxDurationMinutes: number;
+  defaultDurationMinutes: number;
+  allowedRoleCodes: string[];
+  requireMfaIfEnabled: boolean;
+  allowProdWrite: boolean;
+  allowProdDdl: boolean;
+  allowUnmask: boolean;
+}
+
+export interface BreakGlassSession {
+  id: string;
+  sessionNo: string;
+  userId: string;
+  username: string;
+  assetId: string;
+  assetName?: string;
+  driverKey?: string;
+  envTier?: string;
+  databaseName: string;
+  schemaName: string;
+  accessScope: string;
+  incidentRef: string;
+  reason: string;
+  sessionState: 'active' | 'revoked' | 'expired';
+  reviewState: 'pending' | 'reviewed';
+  reviewerId?: string;
+  reviewerName?: string;
+  reviewNote?: string;
+  mfaVerified: boolean;
+  startedMs: number;
+  expireMs: number;
+  endedMs: number;
+  reviewedMs: number;
+}
+
+export interface NotifySettings {
+  publicBaseUrl: string;
+  subscribedEvents: string[];
+}
+
+export interface NotificationDeliveryLog {
+  id: string;
+  channelId: string;
+  channelName: string;
+  channelType: string;
+  eventKind: string;
+  refId?: string;
+  title: string;
+  deliveryState: 'sent' | 'failed';
+  httpCode: number;
+  latencyMs: number;
+  errorMsg?: string;
+  payloadPreview?: string;
+  createdMs: number;
+}
+
+export interface OnlineDDLTools {
+  ghostInstalled: boolean;
+  ghostPath?: string;
+  ghostVersion?: string;
+  ptoscInstalled: boolean;
+  ptoscPath?: string;
+  ptoscVersion?: string;
+  nativeSupported: boolean;
+}
+
+export interface OnlineDDLAnalysis {
+  parsed: {
+    kind: string;
+    database?: string;
+    table: string;
+    alterSpec: string;
+    operations: string[];
+  };
+  driver: string;
+  tableRows: number;
+  dataBytes: number;
+  indexBytes: number;
+  hasPrimaryKey: boolean;
+  lockLevel: 'INSTANT' | 'INPLACE' | 'COPY_REBUILD' | string;
+  riskLevel: 'low' | 'medium' | 'high' | string;
+  recommendedTool: 'gh-ost' | 'pt-osc' | 'native_online' | string;
+  warnings: string[];
+  cmdPreview: string;
+  nativeSql?: string;
+}
+
+export interface OnlineDDLJob {
+  id: string;
+  ticketId?: string;
+  assetId: string;
+  assetName?: string;
+  databaseName: string;
+  tableName: string;
+  alterSql: string;
+  ddlTool: 'gh-ost' | 'pt-osc' | 'native_online' | string;
+  jobState: 'pending' | 'running' | 'paused' | 'cutting_over' | 'succeeded' | 'failed' | 'aborted' | string;
+  progressPct: number;
+  copiedRows: number;
+  totalRows: number;
+  etaSec: number;
+  throttled: boolean;
+  maxLoad?: string;
+  criticalLoad?: string;
+  chunkSize: number;
+  cutoverMode: 'auto' | 'manual' | string;
+  socketPath?: string;
+  cmdPreview?: string;
+  logs: string[];
+  errorMsg?: string;
+  createdBy: string;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface SlowSQLFingerprint {
+  digest: string;
+  fingerprint: string;
+  sampleSql: string;
+  execCount: number;
+  totalTimeMs: number;
+  avgTimeMs: number;
+  maxTimeMs: number;
+  rowsExamined: number;
+  totalTimePct: number;
+  optimizationHint: string;
+}
+
+export interface SlowSQLFingerprintsResponse {
+  assetId: string;
+  totalTimeMs: number;
+  items: SlowSQLFingerprint[];
+}
+
+export interface TableStorageStatItem {
+  schema: string;
+  table: string;
+  rowEstimate: number;
+  dataBytes: number;
+  indexBytes: number;
+  totalBytes: number;
+  deadTuples: number;
+  bloatPct: number;
+}
+
+export interface TableStorageStatsSummary {
+  totalTables: number;
+  totalBytes: number;
+  totalDataBytes: number;
+  totalIndexBytes: number;
+  highBloatCount: number;
+}
+
+export interface TableStorageStatsResponse {
+  assetId: string;
+  driverKey: string;
+  supported: boolean;
+  note?: string;
+  summary: TableStorageStatsSummary;
+  items: TableStorageStatItem[];
+}
+
+export interface LDAPProviderConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  useTls: boolean;
+  baseDn: string;
+  bindUserFmt: string;
+  roleMapping: Record<string, string>;
+  defaultRole: string;
+}
+
+export interface OIDCProviderConfig {
+  enabled: boolean;
+  issuer: string;
+  clientId: string;
+  clientSecret?: string;
+  tokenEndpoint: string;
+  userInfoUrl: string;
+  redirectUri: string;
+  roleMapping: Record<string, string>;
+  defaultRole: string;
+}
+
+export interface AuthProviderConfig {
+  ldap: LDAPProviderConfig;
+  oidc: OIDCProviderConfig;
+}
+
+export interface PublicAuthProviders {
+  ldapEnabled: boolean;
+  oidcEnabled: boolean;
+  oidcAuthorizeUrl?: string;
+  oidcClientId?: string;
+  oidcRedirectUri?: string;
+  enforceMfaForAdmins: boolean;
+  enforceMfaAllUsers: boolean;
+}
+
+export interface SecurityPolicy {
+  ipAllowlistEnabled: boolean;
+  ipAllowlistCidrs: string[];
+  enforceMfaForAdmins: boolean;
+  enforceMfaAllUsers: boolean;
+  exportRateLimitPerHour: number;
+  maxQueryRowsAlert: number;
+  notifyChannelId?: string;
+}
+
+export interface DataAccessPolicy {
+  id: string;
+  name: string;
+  assetId?: string;
+  databaseName?: string;
+  schemaName?: string;
+  tableName?: string;
+  subjectType: 'role' | 'user' | string;
+  subjectId: string;
+  deniedColumns: string[];
+  rowFilterExpr?: string;
+  enabled: boolean;
+  createdBy: string;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface ComplianceReportStat {
+  key: string;
+  count: number;
+}
+
+export interface ComplianceReport {
+  fromMs: number;
+  toMs: number;
+  totalEvents: number;
+  highRiskCount: number;
+  failedLogins: number;
+  ticketOps: number;
+  queryOps: number;
+  sshOps: number;
+  byOpKind: ComplianceReportStat[];
+  byRiskLevel: ComplianceReportStat[];
+  topUsers: ComplianceReportStat[];
+  highRiskEvents: AuditLogItem[];
+}
+
+export interface WatermarkTraceResponse {
+  query: string;
+  parsedTokens: {
+    ips?: string[];
+    dates?: string[];
+    terms?: string[];
+  };
+  matchedUsers: UserItem[];
+  events: AuditLogItem[];
+  summary: string;
+}
+
+export interface WorkerLaneStats {
+  name: string;
+  connected: boolean;
+  inFlight: number;
+  totalCalls: number;
+  totalErrors: number;
+  reconnects: number;
+}
+
+export interface DistLockItem {
+  lockKey: string;
+  ownerId: string;
+  leaseUntilMs: number;
+  updatedMs: number;
+}
+
+export interface HaClusterStatus {
+  nodeId: string;
+  hostname: string;
+  dbDriver: string;
+  haReady: boolean;
+  uptimeSec: number;
+  goroutines: number;
+  sseSubscribers: number;
+  activeSshSessions: number;
+  workerPool?: {
+    socketPath?: string;
+    lanes?: WorkerLaneStats[];
+  };
+  distLocks: DistLockItem[];
+}
+
+export interface WireProxyListenerStatus {
+  protocol: string;
+  listenAddr: string;
+  active: boolean;
+  error?: string;
+}
+
+export interface WireProxyToken {
+  id: string;
+  tokenPrefix: string;
+  userId: string;
+  username: string;
+  assetId: string;
+  assetName?: string;
+  driverKey?: string;
+  envTier?: string;
+  databaseName: string;
+  accessMode: 'read' | 'write';
+  protocolKind: string;
+  tokenState: 'active' | 'revoked' | 'expired';
+  expireMs: number;
+  connCount: number;
+  lastUsedMs: number;
+  createdMs: number;
+}
+
+export interface WireProxyActiveSession {
+  id: string;
+  protocol: string;
+  tokenId: string;
+  username: string;
+  assetId: string;
+  assetName: string;
+  database: string;
+  accessMode: string;
+  clientAddr: string;
+  startedMs: number;
+  commandCount: number;
+}
+
+export interface EdgeAgent {
+  id: string;
+  agentName: string;
+  zoneId: string;
+  agentState: 'offline' | 'online' | 'disabled' | string;
+  agentVer?: string;
+  hostName?: string;
+  remoteIp?: string;
+  activeTunnels: number;
+  lastHbMs: number;
+  remark?: string;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface GlobalSearchItem {
+  key: string;
+  scope: 'table' | 'column' | 'object';
+  assetId: string;
+  assetName: string;
+  driverKey: string;
+  envTier: EnvTier;
+  database: string;
+  schema: string;
+  parentTable?: string;
+  name: string;
+  detail: string;
+  comment?: string;
+  primaryKey?: boolean;
+  kind: 'table' | 'view' | 'column' | string;
+}
+
+export interface GlobalSearchResponse {
+  items: GlobalSearchItem[];
+  total: number;
+  scannedAssets: number;
+  truncated: boolean;
+}
+
+export interface ParsedImportFileResponse {
+  format: 'xlsx' | 'csv' | 'tsv' | 'json' | 'sql' | string;
+  fileName: string;
+  sheets?: string[];
+  selectedSheet?: string;
+  columns: string[];
+  rows: string[][];
+  totalRows: number;
+  truncated: boolean;
+  statements?: string[];
+}
+
+export interface TicketDMLSnapshot {
+  id: string;
+  ticketId: string;
+  assetId: string;
+  databaseName?: string;
+  schemaName?: string;
+  tableName: string;
+  operation: 'UPDATE' | 'DELETE' | string;
+  rowCount: number;
+  rollbackSql: string;
+  createdMs: number;
+}
+
+export interface ReleaseStage {
+  stageIndex: number;
+  stageName: string;
+  envTier: string;
+  assetId: string;
+  assetName?: string;
+  database?: string;
+  schema?: string;
+  ticketId?: string;
+  ticketNo?: string;
+  stageState: 'pending' | 'active' | 'succeeded' | 'failed' | 'skipped' | string;
+  executedMs?: number;
+}
+
+export interface ReleasePipeline {
+  id: string;
+  releaseNo: string;
+  title: string;
+  description?: string;
+  ticketKind: string;
+  sqlScript: string;
+  stages: ReleaseStage[];
+  curStage: number;
+  releaseState: 'running' | 'completed' | 'failed' | 'aborted' | string;
+  createdBy: string;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface SlowSQLFingerprint {
+  digest: string;
+  fingerprint: string;
+  sampleSql: string;
+  execCount: number;
+  totalTimeMs: number;
+  avgTimeMs: number;
+  maxTimeMs: number;
+  rowsExamined: number;
+  totalTimePct: number;
+  optimizationHint: string;
+}
+
+export interface SlowSQLFingerprintsResponse {
+  assetId: string;
+  totalTimeMs: number;
+  items: SlowSQLFingerprint[];
+}
+
+export interface TableStorageStatItem {
+  schema: string;
+  table: string;
+  rowEstimate: number;
+  dataBytes: number;
+  indexBytes: number;
+  totalBytes: number;
+  deadTuples: number;
+  bloatPct: number;
+}
+
+export interface TableStorageStatsSummary {
+  totalTables: number;
+  totalBytes: number;
+  totalDataBytes: number;
+  totalIndexBytes: number;
+  highBloatCount: number;
+}
+
+export interface TableStorageStatsResponse {
+  assetId: string;
+  driverKey: string;
+  supported: boolean;
+  note?: string;
+  summary: TableStorageStatsSummary;
+  items: TableStorageStatItem[];
+}
+
+export interface LDAPProviderConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  useTls: boolean;
+  baseDn: string;
+  bindUserFmt: string;
+  roleMapping: Record<string, string>;
+  defaultRole: string;
+}
+
+export interface OIDCProviderConfig {
+  enabled: boolean;
+  issuer: string;
+  clientId: string;
+  clientSecret?: string;
+  tokenEndpoint: string;
+  userInfoUrl: string;
+  redirectUri: string;
+  roleMapping: Record<string, string>;
+  defaultRole: string;
+}
+
+export interface AuthProviderConfig {
+  ldap: LDAPProviderConfig;
+  oidc: OIDCProviderConfig;
+}
+
+export interface PublicAuthProviders {
+  ldapEnabled: boolean;
+  oidcEnabled: boolean;
+  oidcAuthorizeUrl?: string;
+  oidcClientId?: string;
+  oidcRedirectUri?: string;
+  enforceMfaForAdmins: boolean;
+  enforceMfaAllUsers: boolean;
+}
+
+export interface SecurityPolicy {
+  ipAllowlistEnabled: boolean;
+  ipAllowlistCidrs: string[];
+  enforceMfaForAdmins: boolean;
+  enforceMfaAllUsers: boolean;
+  exportRateLimitPerHour: number;
+  maxQueryRowsAlert: number;
+  notifyChannelId?: string;
+}
+
+export interface DataAccessPolicy {
+  id: string;
+  name: string;
+  assetId?: string;
+  databaseName?: string;
+  schemaName?: string;
+  tableName?: string;
+  subjectType: 'role' | 'user' | string;
+  subjectId: string;
+  deniedColumns: string[];
+  rowFilterExpr?: string;
+  enabled: boolean;
+  createdBy: string;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface ComplianceReportStat {
+  key: string;
+  count: number;
+}
+
+export interface ComplianceReport {
+  fromMs: number;
+  toMs: number;
+  totalEvents: number;
+  highRiskCount: number;
+  failedLogins: number;
+  ticketOps: number;
+  queryOps: number;
+  sshOps: number;
+  byOpKind: ComplianceReportStat[];
+  byRiskLevel: ComplianceReportStat[];
+  topUsers: ComplianceReportStat[];
+  highRiskEvents: AuditLogItem[];
+}
+
+export interface WatermarkTraceResponse {
+  query: string;
+  parsedTokens: {
+    ips?: string[];
+    dates?: string[];
+    terms?: string[];
+  };
+  matchedUsers: UserItem[];
+  events: AuditLogItem[];
+  summary: string;
+}
+
+export interface WorkerLaneStats {
+  name: string;
+  connected: boolean;
+  inFlight: number;
+  totalCalls: number;
+  totalErrors: number;
+  reconnects: number;
+}
+
+export interface DistLockItem {
+  lockKey: string;
+  ownerId: string;
+  leaseUntilMs: number;
+  updatedMs: number;
+}
+
+export interface HaClusterStatus {
+  nodeId: string;
+  hostname: string;
+  dbDriver: string;
+  haReady: boolean;
+  uptimeSec: number;
+  goroutines: number;
+  sseSubscribers: number;
+  activeSshSessions: number;
+  workerPool?: {
+    socketPath?: string;
+    lanes?: WorkerLaneStats[];
+  };
+  distLocks: DistLockItem[];
+}
+
+export interface SchemaDriftDiff {
+  kind:
+    | 'missing_table'
+    | 'extra_table'
+    | 'missing_column'
+    | 'extra_column'
+    | 'column_type_mismatch'
+    | 'nullable_mismatch'
+    | string;
+  table: string;
+  column?: string;
+  baselineVal?: string;
+  targetVal?: string;
+  detail: string;
+}
+
+export interface SchemaDriftCheck {
+  id: string;
+  name: string;
+  baselineAssetId: string;
+  baselineDb?: string;
+  baselineSchema?: string;
+  targetAssetId: string;
+  targetDb?: string;
+  targetSchema?: string;
+  cronExpr?: string;
+  notifyChannelId?: string;
+  enabled: boolean;
+  lastState: 'clean' | 'drifted' | 'error' | 'never' | string;
+  lastDriftCount: number;
+  diffs: SchemaDriftDiff[];
+  lastRunMs: number;
+  createdBy: string;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface SlowSQLFingerprint {
+  digest: string;
+  fingerprint: string;
+  sampleSql: string;
+  execCount: number;
+  totalTimeMs: number;
+  avgTimeMs: number;
+  maxTimeMs: number;
+  rowsExamined: number;
+  totalTimePct: number;
+  optimizationHint: string;
+}
+
+export interface SlowSQLFingerprintsResponse {
+  assetId: string;
+  totalTimeMs: number;
+  items: SlowSQLFingerprint[];
+}
+
+export interface TableStorageStatItem {
+  schema: string;
+  table: string;
+  rowEstimate: number;
+  dataBytes: number;
+  indexBytes: number;
+  totalBytes: number;
+  deadTuples: number;
+  bloatPct: number;
+}
+
+export interface TableStorageStatsSummary {
+  totalTables: number;
+  totalBytes: number;
+  totalDataBytes: number;
+  totalIndexBytes: number;
+  highBloatCount: number;
+}
+
+export interface TableStorageStatsResponse {
+  assetId: string;
+  driverKey: string;
+  supported: boolean;
+  note?: string;
+  summary: TableStorageStatsSummary;
+  items: TableStorageStatItem[];
+}
+
+export interface LDAPProviderConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  useTls: boolean;
+  baseDn: string;
+  bindUserFmt: string;
+  roleMapping: Record<string, string>;
+  defaultRole: string;
+}
+
+export interface OIDCProviderConfig {
+  enabled: boolean;
+  issuer: string;
+  clientId: string;
+  clientSecret?: string;
+  tokenEndpoint: string;
+  userInfoUrl: string;
+  redirectUri: string;
+  roleMapping: Record<string, string>;
+  defaultRole: string;
+}
+
+export interface AuthProviderConfig {
+  ldap: LDAPProviderConfig;
+  oidc: OIDCProviderConfig;
+}
+
+export interface PublicAuthProviders {
+  ldapEnabled: boolean;
+  oidcEnabled: boolean;
+  oidcAuthorizeUrl?: string;
+  oidcClientId?: string;
+  oidcRedirectUri?: string;
+  enforceMfaForAdmins: boolean;
+  enforceMfaAllUsers: boolean;
+}
+
+export interface SecurityPolicy {
+  ipAllowlistEnabled: boolean;
+  ipAllowlistCidrs: string[];
+  enforceMfaForAdmins: boolean;
+  enforceMfaAllUsers: boolean;
+  exportRateLimitPerHour: number;
+  maxQueryRowsAlert: number;
+  notifyChannelId?: string;
+}
+
+export interface DataAccessPolicy {
+  id: string;
+  name: string;
+  assetId?: string;
+  databaseName?: string;
+  schemaName?: string;
+  tableName?: string;
+  subjectType: 'role' | 'user' | string;
+  subjectId: string;
+  deniedColumns: string[];
+  rowFilterExpr?: string;
+  enabled: boolean;
+  createdBy: string;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface ComplianceReportStat {
+  key: string;
+  count: number;
+}
+
+export interface ComplianceReport {
+  fromMs: number;
+  toMs: number;
+  totalEvents: number;
+  highRiskCount: number;
+  failedLogins: number;
+  ticketOps: number;
+  queryOps: number;
+  sshOps: number;
+  byOpKind: ComplianceReportStat[];
+  byRiskLevel: ComplianceReportStat[];
+  topUsers: ComplianceReportStat[];
+  highRiskEvents: AuditLogItem[];
+}
+
+export interface WatermarkTraceResponse {
+  query: string;
+  parsedTokens: {
+    ips?: string[];
+    dates?: string[];
+    terms?: string[];
+  };
+  matchedUsers: UserItem[];
+  events: AuditLogItem[];
+  summary: string;
+}
+
+export interface WorkerLaneStats {
+  name: string;
+  connected: boolean;
+  inFlight: number;
+  totalCalls: number;
+  totalErrors: number;
+  reconnects: number;
+}
+
+export interface DistLockItem {
+  lockKey: string;
+  ownerId: string;
+  leaseUntilMs: number;
+  updatedMs: number;
+}
+
+export interface HaClusterStatus {
+  nodeId: string;
+  hostname: string;
+  dbDriver: string;
+  haReady: boolean;
+  uptimeSec: number;
+  goroutines: number;
+  sseSubscribers: number;
+  activeSshSessions: number;
+  workerPool?: {
+    socketPath?: string;
+    lanes?: WorkerLaneStats[];
+  };
+  distLocks: DistLockItem[];
+}
+
+export interface DataArchiveJob {
+  id: string;
+  name: string;
+  assetId: string;
+  databaseName?: string;
+  schemaName?: string;
+  sourceTable: string;
+  targetTable: string;
+  timeColumn: string;
+  retainDays: number;
+  extraWhere?: string;
+  batchSize: number;
+  sleepMs: number;
+  deleteSource: boolean;
+  cronExpr?: string;
+  enabled: boolean;
+  lastState: 'succeeded' | 'dry_run' | 'failed' | 'never' | string;
+  lastArchivedRows: number;
+  lastDeletedRows: number;
+  lastError?: string;
+  lastRunMs: number;
+  createdBy: string;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface SlowSQLFingerprint {
+  digest: string;
+  fingerprint: string;
+  sampleSql: string;
+  execCount: number;
+  totalTimeMs: number;
+  avgTimeMs: number;
+  maxTimeMs: number;
+  rowsExamined: number;
+  totalTimePct: number;
+  optimizationHint: string;
+}
+
+export interface SlowSQLFingerprintsResponse {
+  assetId: string;
+  totalTimeMs: number;
+  items: SlowSQLFingerprint[];
+}
+
+export interface TableStorageStatItem {
+  schema: string;
+  table: string;
+  rowEstimate: number;
+  dataBytes: number;
+  indexBytes: number;
+  totalBytes: number;
+  deadTuples: number;
+  bloatPct: number;
+}
+
+export interface TableStorageStatsSummary {
+  totalTables: number;
+  totalBytes: number;
+  totalDataBytes: number;
+  totalIndexBytes: number;
+  highBloatCount: number;
+}
+
+export interface TableStorageStatsResponse {
+  assetId: string;
+  driverKey: string;
+  supported: boolean;
+  note?: string;
+  summary: TableStorageStatsSummary;
+  items: TableStorageStatItem[];
+}
+
+export interface LDAPProviderConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  useTls: boolean;
+  baseDn: string;
+  bindUserFmt: string;
+  roleMapping: Record<string, string>;
+  defaultRole: string;
+}
+
+export interface OIDCProviderConfig {
+  enabled: boolean;
+  issuer: string;
+  clientId: string;
+  clientSecret?: string;
+  tokenEndpoint: string;
+  userInfoUrl: string;
+  redirectUri: string;
+  roleMapping: Record<string, string>;
+  defaultRole: string;
+}
+
+export interface AuthProviderConfig {
+  ldap: LDAPProviderConfig;
+  oidc: OIDCProviderConfig;
+}
+
+export interface PublicAuthProviders {
+  ldapEnabled: boolean;
+  oidcEnabled: boolean;
+  oidcAuthorizeUrl?: string;
+  oidcClientId?: string;
+  oidcRedirectUri?: string;
+  enforceMfaForAdmins: boolean;
+  enforceMfaAllUsers: boolean;
+}
+
+export interface SecurityPolicy {
+  ipAllowlistEnabled: boolean;
+  ipAllowlistCidrs: string[];
+  enforceMfaForAdmins: boolean;
+  enforceMfaAllUsers: boolean;
+  exportRateLimitPerHour: number;
+  maxQueryRowsAlert: number;
+  notifyChannelId?: string;
+}
+
+export interface DataAccessPolicy {
+  id: string;
+  name: string;
+  assetId?: string;
+  databaseName?: string;
+  schemaName?: string;
+  tableName?: string;
+  subjectType: 'role' | 'user' | string;
+  subjectId: string;
+  deniedColumns: string[];
+  rowFilterExpr?: string;
+  enabled: boolean;
+  createdBy: string;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface ComplianceReportStat {
+  key: string;
+  count: number;
+}
+
+export interface ComplianceReport {
+  fromMs: number;
+  toMs: number;
+  totalEvents: number;
+  highRiskCount: number;
+  failedLogins: number;
+  ticketOps: number;
+  queryOps: number;
+  sshOps: number;
+  byOpKind: ComplianceReportStat[];
+  byRiskLevel: ComplianceReportStat[];
+  topUsers: ComplianceReportStat[];
+  highRiskEvents: AuditLogItem[];
+}
+
+export interface WatermarkTraceResponse {
+  query: string;
+  parsedTokens: {
+    ips?: string[];
+    dates?: string[];
+    terms?: string[];
+  };
+  matchedUsers: UserItem[];
+  events: AuditLogItem[];
+  summary: string;
+}
+
+export interface WorkerLaneStats {
+  name: string;
+  connected: boolean;
+  inFlight: number;
+  totalCalls: number;
+  totalErrors: number;
+  reconnects: number;
+}
+
+export interface DistLockItem {
+  lockKey: string;
+  ownerId: string;
+  leaseUntilMs: number;
+  updatedMs: number;
+}
+
+export interface HaClusterStatus {
+  nodeId: string;
+  hostname: string;
+  dbDriver: string;
+  haReady: boolean;
+  uptimeSec: number;
+  goroutines: number;
+  sseSubscribers: number;
+  activeSshSessions: number;
+  workerPool?: {
+    socketPath?: string;
+    lanes?: WorkerLaneStats[];
+  };
+  distLocks: DistLockItem[];
 }

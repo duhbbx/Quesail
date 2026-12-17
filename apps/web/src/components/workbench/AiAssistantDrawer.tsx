@@ -1,18 +1,21 @@
-import React, { useEffect, useState } from 'react';
-import { Button, Drawer, Form, Input, InputNumber, Space, Tag, Typography, message } from 'antd';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Button, Form, Input, InputNumber, Space, Tag, Typography, message } from 'antd';
 import {
   BugOutlined,
+  ClearOutlined,
+  CloseOutlined,
   CodeOutlined,
   InfoCircleOutlined,
   PlusOutlined,
   RobotOutlined,
+  SafetyCertificateOutlined,
   SendOutlined,
   SettingOutlined,
   ThunderboltOutlined
 } from '@ant-design/icons';
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
-import type { AiChatRequest, AssetItem } from '../../types/api';
+import type { AiChatContextMeta, AiChatRequest, AssetItem } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { showErrorModal } from '../ErrorDialog';
 
@@ -22,6 +25,15 @@ interface ChatMsg {
   text: string;
   suggestedSql?: string;
   provider?: string;
+  contextMeta?: AiChatContextMeta;
+}
+
+export interface AiPendingAction {
+  id: number;
+  mode: AiChatRequest['mode'];
+  prompt?: string;
+  errorText?: string;
+  sql?: string;
 }
 
 interface AiAssistantDrawerProps {
@@ -29,10 +41,13 @@ interface AiAssistantDrawerProps {
   onClose: () => void;
   asset: AssetItem | null;
   database?: string;
+  schema?: string;
   currentSql: string;
   schemaSummary: string;
+  pendingAction?: AiPendingAction | null;
   onInsertSql: (sql: string) => void;
   onOpenInNewTab: (sql: string, title?: string) => void;
+  onCreateTicket?: (sql: string, title?: string) => void;
 }
 
 export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
@@ -40,10 +55,13 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   onClose,
   asset,
   database,
+  schema,
   currentSql,
   schemaSummary,
+  pendingAction,
   onInsertSql,
-  onOpenInNewTab
+  onOpenInNewTab,
+  onCreateTicket
 }) => {
   const { themeSpec, hasCapability } = useApp();
   const c = themeSpec.colors;
@@ -59,14 +77,17 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   const [cfgTemp, setCfgTemp] = useState(0.2);
   const [hasApiKey, setHasApiKey] = useState(false);
 
-  const [messages, setMessages] = useState<ChatMsg[]>([
-    {
-      id: 'welcome',
-      role: 'assistant',
-      provider: 'quesail-copilot',
-      text: '你好，我是 Quesail AI SQL 助手。可以结合当前连接的表结构为你生成 SQL、解释语句、给出索引优化建议或诊断 SQL 报错。'
-    }
-  ]);
+  const INITIAL_WELCOME: ChatMsg = {
+    id: 'welcome',
+    role: 'assistant',
+    provider: 'quesail-copilot',
+    text: '你好，我是 Quesail AI DBA 助手。我会自动感知当前连接的表结构并在优化/解释时结合 EXPLAIN 执行计划，支持多轮追问、报错一键修复与转变更工单。'
+  };
+
+  const [messages, setMessages] = useState<ChatMsg[]>([INITIAL_WELCOME]);
+  const lastActionIdRef = useRef<number | null>(null);
+  const messagesRef = useRef<ChatMsg[]>(messages);
+  messagesRef.current = messages;
 
   useEffect(() => {
     if (open) {
@@ -86,46 +107,79 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
     }
   }, [open]);
 
-  const sendRequest = async (mode: AiChatRequest['mode'], customPrompt?: string) => {
-    const userText = (customPrompt ?? prompt).trim();
-    if (!userText && mode === 'chat') return;
-    const displayLabel =
-      userText ||
-      (mode === 'optimize'
-        ? '请审查并优化当前编辑器 SQL'
-        : mode === 'explain'
-        ? '请解释当前 SQL 的语义与性能影响'
-        : '请诊断当前 SQL 的报错并给出修复建议');
+  const sendRequest = useCallback(
+    async (
+      mode: AiChatRequest['mode'],
+      customPrompt?: string,
+      override?: { errorText?: string; sql?: string }
+    ) => {
+      const userText = (customPrompt ?? prompt).trim();
+      if (!userText && mode === 'chat') return;
+      const displayLabel =
+        userText ||
+        (mode === 'optimize'
+          ? '请审查并优化当前编辑器 SQL'
+          : mode === 'explain'
+          ? '请解释当前 SQL 的语义与性能影响'
+          : '请诊断当前 SQL 的报错并给出修复建议');
 
-    setMessages((prev) => [...prev, { id: `u-${Date.now()}`, role: 'user', text: displayLabel }]);
-    if (!customPrompt) setPrompt('');
-    setLoading(true);
-    try {
-      const res = await api.aiChat({
-        assetId: asset?.id,
-        database,
-        mode,
-        prompt: displayLabel,
-        currentSql,
-        schemaSummary
-      });
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `a-${Date.now()}`,
-          role: 'assistant',
-          text: res.reply,
-          suggestedSql: res.suggestedSql,
-          provider: res.provider
-        }
-      ]);
-      setProviderName(res.provider);
-    } catch (err) {
-      showErrorModal({ key: 'ai-chat-request', title: 'AI SQL 助手请求失败', error: err, asset });
-    } finally {
-      setLoading(false);
+      const recentHistory = messagesRef.current
+        .filter((m) => m.id !== 'welcome')
+        .slice(-6)
+        .map((m) => ({ role: m.role, content: m.text }));
+
+      setMessages((prev) => [...prev, { id: `u-${Date.now()}`, role: 'user', text: displayLabel }]);
+      if (!customPrompt) setPrompt('');
+      setLoading(true);
+      try {
+        const res = await api.aiChat({
+          assetId: asset?.id,
+          database,
+          schema,
+          mode,
+          prompt: displayLabel,
+          currentSql: override?.sql ?? currentSql,
+          errorText: override?.errorText,
+          schemaSummary,
+          history: recentHistory,
+          autoFetchContext: true
+        });
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `a-${Date.now()}`,
+            role: 'assistant',
+            text: res.reply,
+            suggestedSql: res.suggestedSql,
+            provider: res.provider,
+            contextMeta: res.context
+          }
+        ]);
+        setProviderName(res.provider);
+      } catch (err) {
+        showErrorModal({ key: 'ai-chat-request', title: 'AI SQL 助手请求失败', error: err, asset });
+      } finally {
+        setLoading(false);
+      }
+    },
+    [asset, currentSql, database, prompt, schema, schemaSummary]
+  );
+
+  useEffect(() => {
+    if (!open || !pendingAction || pendingAction.id === lastActionIdRef.current) {
+      return;
     }
-  };
+    lastActionIdRef.current = pendingAction.id;
+    const defaultPrompt =
+      pendingAction.prompt ||
+      (pendingAction.errorText
+        ? `请诊断并修复以下执行报错：\n${pendingAction.errorText}`
+        : '请诊断并修复当前 SQL');
+    void sendRequest(pendingAction.mode, defaultPrompt, {
+      errorText: pendingAction.errorText,
+      sql: pendingAction.sql
+    });
+  }, [open, pendingAction, sendRequest]);
 
   const handleSaveConfig = async () => {
     try {
@@ -149,28 +203,65 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
     canConfigureFromApi ?? (hasCapability('settings:manage') || hasCapability('ai:configure'));
 
   return (
-    <Drawer
-      title={
-        <Space>
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        width: '100%',
+        height: '100%',
+        minWidth: 0,
+        minHeight: 0,
+        background: c.bgSurface,
+        borderLeft: `1px solid ${c.borderSubtle}`
+      }}
+    >
+      <div
+        style={{
+          height: 38,
+          padding: '0 10px',
+          borderBottom: `1px solid ${c.borderSubtle}`,
+          background: c.bgSubtle,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          flexShrink: 0
+        }}
+      >
+        <Space size={6} style={{ minWidth: 0 }}>
           <RobotOutlined style={{ color: c.accent }} />
-          <span>AI SQL 助手</span>
+          <span style={{ fontWeight: 600, fontSize: 13, color: c.textPrimary }}>AI SQL 助手</span>
           <Tag style={{ margin: 0, fontSize: 10.5 }}>{providerName}</Tag>
         </Space>
-      }
-      width={480}
-      open={open}
-      onClose={onClose}
-      extra={
-        canConfigure ? (
-          <Button size="small" icon={<SettingOutlined />} onClick={() => setShowConfig((s) => !s)}>
-            模型配置
-          </Button>
-        ) : (
-          <Tag style={{ margin: 0 }}>仅管理员可配置</Tag>
-        )
-      }
-    >
-      <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: 10 }}>
+        <Space size={4} style={{ flexShrink: 0 }}>
+          {canConfigure ? (
+            <Button size="small" icon={<SettingOutlined />} onClick={() => setShowConfig((s) => !s)}>
+              模型配置
+            </Button>
+          ) : (
+            <Tag style={{ margin: 0 }}>仅管理员可配置</Tag>
+          )}
+          <Button
+            size="small"
+            type="text"
+            icon={<CloseOutlined />}
+            onClick={onClose}
+            title="收起 AI 助手"
+          />
+        </Space>
+      </div>
+
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 10,
+          padding: '10px 12px',
+          overflow: 'hidden'
+        }}
+      >
         {canConfigure && showConfig && (
           <div
             style={{
@@ -220,6 +311,13 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
           <Button size="small" icon={<BugOutlined />} onClick={() => void sendRequest('fix_error')}>
             诊断修复
           </Button>
+          <Button
+            size="small"
+            icon={<ClearOutlined />}
+            onClick={() => setMessages([INITIAL_WELCOME])}
+          >
+            清空对话
+          </Button>
         </Space>
 
         {/* Chat History */}
@@ -233,8 +331,33 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
                 background: m.role === 'user' ? c.accentSoft : c.bgSubtle
               }}
             >
-              <div style={{ fontSize: 11, color: c.textMuted, marginBottom: 4 }}>
-                {m.role === 'user' ? '我' : `Quesail Copilot (${m.provider || 'assistant'})`}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 6,
+                  flexWrap: 'wrap',
+                  fontSize: 11,
+                  color: c.textMuted,
+                  marginBottom: 4
+                }}
+              >
+                <span>{m.role === 'user' ? '我' : `Quesail Copilot (${m.provider || 'assistant'})`}</span>
+                {m.role === 'assistant' && m.contextMeta && (
+                  <Space size={4}>
+                    {(m.contextMeta.tablesCount ?? 0) > 0 && (
+                      <Tag color="blue" style={{ margin: 0, fontSize: 10 }}>
+                        已感知 {m.contextMeta.tablesCount} 张表
+                      </Tag>
+                    )}
+                    {m.contextMeta.hasExplain && (
+                      <Tag color="purple" style={{ margin: 0, fontSize: 10 }}>
+                        已附带 EXPLAIN
+                      </Tag>
+                    )}
+                  </Space>
+                )}
               </div>
               <div style={{ whiteSpace: 'pre-wrap', fontSize: 12.5, lineHeight: 1.6, color: c.textPrimary }}>
                 {m.text}
@@ -244,7 +367,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
                   <div style={{ height: 140, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
                     <CodeMirrorEditor value={m.suggestedSql} language="sql" dialect={asset?.driverKey} readOnly />
                   </div>
-                  <Space size={6} style={{ marginTop: 6 }}>
+                  <Space size={6} wrap style={{ marginTop: 6 }}>
                     <Button size="small" icon={<CodeOutlined />} onClick={() => onInsertSql(m.suggestedSql!)}>
                       插入当前编辑器
                     </Button>
@@ -256,6 +379,15 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
                     >
                       新建查询页打开
                     </Button>
+                    {onCreateTicket && (
+                      <Button
+                        size="small"
+                        icon={<SafetyCertificateOutlined />}
+                        onClick={() => onCreateTicket(m.suggestedSql!, 'AI 建议 SQL 变更')}
+                      >
+                        转变更工单
+                      </Button>
+                    )}
                   </Space>
                 </div>
               )}
@@ -267,7 +399,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
         <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
           <Input.TextArea
             rows={2}
-            placeholder="描述需求（如：按天统计 orders 表金额最高的客户 Top 10）..."
+            placeholder="描述需求（如：按天统计 orders 表金额最高的客户 Top 10）"
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             onKeyDown={(e) => {
@@ -291,6 +423,8 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
           当前上下文：{asset?.assetName || '未选连接'} ({asset?.driverKey || 'sql'}) · ⌘/Ctrl+Enter 发送
         </Typography.Text>
       </div>
-    </Drawer>
+    </div>
   );
 };
+
+export const AiAssistantPane = AiAssistantDrawer;

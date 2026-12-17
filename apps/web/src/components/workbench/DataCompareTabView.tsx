@@ -8,6 +8,7 @@ import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { SplitPane } from './SplitPane';
 import { discoverAssetTableDetails } from './tableMetadataHelper';
 import { showErrorModal } from '../ErrorDialog';
+import { formatQualifiedSqlName, quoteSqlIdentifier } from '../../utils/sqlIdentifiers';
 
 type RowDiffStatus = 'only_source' | 'only_target' | 'modified' | 'identical';
 
@@ -112,7 +113,8 @@ export const DataCompareTabView: React.FC<DataCompareTabViewProps> = ({
       const tgtDetail = tgtTables.find((t) => t.table === tgtTableName);
       const srcSchema = srcDetail?.schema || 'public';
       const tgtSchema = tgtDetail?.schema || 'public';
-      const fullTarget = tgtSchema ? `${tgtSchema}.${tgtTableName}` : tgtTableName;
+      const targetDialect = tgtAsset?.driverKey;
+      const fullTarget = formatQualifiedSqlName([tgtSchema, tgtTableName], targetDialect);
 
       const [sData, tData] = await Promise.all([
         api.getTableData(srcAsset.id, { database: srcAsset.dbName, schema: srcSchema, table: srcTableName, page: 1, pageSize: 500 }),
@@ -120,6 +122,7 @@ export const DataCompareTabView: React.FC<DataCompareTabViewProps> = ({
       ]);
 
       const matchKey = keyColumn || sData.primaryKeyColumns[0] || sData.columns[0];
+      const quotedMatchKey = quoteSqlIdentifier(matchKey, targetDialect);
       const sKeyIdx = sData.columns.indexOf(matchKey);
       const tKeyIdx = tData.columns.indexOf(matchKey);
       if (sKeyIdx < 0 || tKeyIdx < 0) {
@@ -155,6 +158,7 @@ export const DataCompareTabView: React.FC<DataCompareTabViewProps> = ({
         const tv = tMap.get(kVal) || null;
         if (sv && !tv) {
           const cols = Object.keys(sv);
+          const quotedCols = cols.map((cn) => quoteSqlIdentifier(cn, targetDialect));
           const vals = cols.map((cn) => sqlLiteral(sv[cn]));
           return {
             rowId: `r-${idx}`,
@@ -163,7 +167,7 @@ export const DataCompareTabView: React.FC<DataCompareTabViewProps> = ({
             sourceVals: sv,
             targetVals: null,
             changedCols: cols,
-            syncSql: `INSERT INTO ${fullTarget} (${cols.join(', ')}) VALUES (${vals.join(', ')});`
+            syncSql: `INSERT INTO ${fullTarget} (${quotedCols.join(', ')}) VALUES (${vals.join(', ')});`
           };
         }
         if (!sv && tv) {
@@ -174,12 +178,14 @@ export const DataCompareTabView: React.FC<DataCompareTabViewProps> = ({
             sourceVals: null,
             targetVals: tv,
             changedCols: Object.keys(tv),
-            syncSql: `DELETE FROM ${fullTarget} WHERE ${matchKey} = ${sqlLiteral(tv[matchKey])};`
+            syncSql: `DELETE FROM ${fullTarget} WHERE ${quotedMatchKey} = ${sqlLiteral(tv[matchKey])};`
           };
         }
         const changed = sharedCols.filter((cn) => String(sv?.[cn] ?? 'NULL') !== String(tv?.[cn] ?? 'NULL'));
         if (changed.length > 0 && sv) {
-          const setClause = changed.map((cn) => `${cn} = ${sqlLiteral(sv[cn])}`).join(', ');
+          const setClause = changed
+            .map((cn) => `${quoteSqlIdentifier(cn, targetDialect)} = ${sqlLiteral(sv[cn])}`)
+            .join(', ');
           return {
             rowId: `r-${idx}`,
             keyDisplay: kVal,
@@ -187,7 +193,7 @@ export const DataCompareTabView: React.FC<DataCompareTabViewProps> = ({
             sourceVals: sv,
             targetVals: tv,
             changedCols: changed,
-            syncSql: `UPDATE ${fullTarget} SET ${setClause} WHERE ${matchKey} = ${sqlLiteral(sv[matchKey])};`
+            syncSql: `UPDATE ${fullTarget} SET ${setClause} WHERE ${quotedMatchKey} = ${sqlLiteral(sv[matchKey])};`
           };
         }
         return {

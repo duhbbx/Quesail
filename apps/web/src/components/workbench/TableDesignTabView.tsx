@@ -38,19 +38,65 @@ import type {
 } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { showErrorModal } from '../ErrorDialog';
+import { canDdlAssetDirectly } from '../../utils/engineProfiles';
+import { buildCreateTableDdl } from '../../utils/tableDdlBuilder';
 
 interface TableDesignTabViewProps {
   asset: AssetItem | null;
   database?: string;
   schema: string;
   table: string;
+  mode?: 'create' | 'edit';
+}
+
+function buildStarterCreateDraft(database?: string, schema = 'public', table = 'new_table'): TableDetailResponse {
+  return {
+    database,
+    schema: schema || 'public',
+    table: table || 'new_table',
+    comment: '',
+    columns: [
+      {
+        name: 'id',
+        type: 'BIGINT',
+        nullable: false,
+        primaryKey: true,
+        autoIncrement: true,
+        defaultValue: '',
+        comment: '主键 ID'
+      },
+      {
+        name: 'name',
+        type: 'VARCHAR(128)',
+        nullable: false,
+        primaryKey: false,
+        autoIncrement: false,
+        defaultValue: '',
+        comment: '名称'
+      },
+      {
+        name: 'created_at',
+        type: 'TIMESTAMP',
+        nullable: false,
+        primaryKey: false,
+        autoIncrement: false,
+        defaultValue: 'CURRENT_TIMESTAMP',
+        comment: '创建时间'
+      }
+    ],
+    indexes: [],
+    foreignKeys: [],
+    constraints: [],
+    partitions: []
+  };
 }
 
 export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
   asset,
   database,
   schema,
-  table
+  table,
+  mode = 'edit'
 }) => {
   const navigate = useNavigate();
   const { envPolicies, hasCapability, canAccessAdmin, openTicketModal } = useApp();
@@ -66,6 +112,14 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
 
   const loadDetail = useCallback(async () => {
     if (!asset) return;
+    if (mode === 'create') {
+      const starter = buildStarterCreateDraft(database || asset.dbName, schema || 'public', table || 'new_table');
+      setOriginal(null);
+      setDraft(starter);
+      setDdlPreview(null);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const res = await api.getTableDetail(asset.id, { database, schema, table });
@@ -88,7 +142,7 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [asset, database, schema, table]);
+  }, [asset, canAccessAdmin, canManageAssets, database, mode, navigate, schema, table]);
 
   useEffect(() => {
     void loadDetail();
@@ -96,6 +150,15 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
 
   const refreshDdlPreview = useCallback(async () => {
     if (!asset || !draft) return;
+    if (mode === 'create') {
+      const ddl = buildCreateTableDdl(draft, asset.driverKey);
+      setDdlPreview({
+        ddl,
+        statements: ddl.split(';').map((s) => s.trim()).filter(Boolean),
+        isDestructive: false
+      });
+      return;
+    }
     setPreviewLoading(true);
     try {
       const res = await api.previewTableDdl(asset.id, {
@@ -117,7 +180,7 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
     } finally {
       setPreviewLoading(false);
     }
-  }, [asset, database, schema, table, original, draft]);
+  }, [asset, database, draft, mode, original, schema, table]);
 
   useEffect(() => {
     if (activeSubTab === 'ddl' && draft) {
@@ -135,7 +198,8 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
       !asset.readOnly &&
       asset.envTier !== 'prod' &&
       !activePolicy?.requireTicket &&
-      (activePolicy ? activePolicy.allowDirectDdl : true)
+      (activePolicy ? activePolicy.allowDirectDdl : true) &&
+      canDdlAssetDirectly(asset, hasCapability('query:write_direct'), hasCapability('assets:manage'), database)
   );
 
   const updateColumn = (idx: number, patch: Partial<TableColumnDef>) => {
@@ -160,20 +224,41 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
   };
 
   const handleApplyDirect = async () => {
-    if (!asset || !ddlPreview?.ddl) return;
+    if (!asset || !draft) return;
+    let ddlSql = ddlPreview?.ddl;
+    if (mode === 'create') {
+      if (!draft.table.trim()) {
+        message.warning('请输入新表名');
+        return;
+      }
+      ddlSql = buildCreateTableDdl(draft, asset.driverKey);
+    } else if (!ddlSql) {
+      const res = await api.previewTableDdl(asset.id, {
+        database,
+        schema,
+        table,
+        comment: draft.comment,
+        original: original || undefined,
+        draft
+      });
+      ddlSql = res.ddl;
+    }
+    if (!ddlSql) return;
     setApplying(true);
     try {
       await api.runWorkbenchQuery(asset.id, {
         database,
-        sql: ddlPreview.ddl,
+        sql: ddlSql,
         maxRows: 100
       });
-      message.success('DDL 已直接应用到目标库');
-      await loadDetail();
+      message.success(mode === 'create' ? `已成功创建表 ${draft.table}` : 'DDL 已直接应用到目标库');
+      if (mode === 'edit') {
+        await loadDetail();
+      }
     } catch (err) {
       showErrorModal({
-        key: `table-design-apply:${asset.id}:${table}`,
-        title: '应用表结构 DDL 失败',
+        key: `table-design-apply:${asset.id}:${draft.table || table}`,
+        title: mode === 'create' ? '执行建表 DDL 失败' : '应用表结构 DDL 失败',
         error: err,
         asset,
         canManageAssets,
@@ -187,8 +272,13 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
   };
 
   const handleSubmitTicket = async () => {
-    let sql = ddlPreview?.ddl;
-    if (!sql && asset && draft) {
+    if (!draft) return;
+    if (mode === 'create' && !draft.table.trim()) {
+      message.warning('请输入新表名');
+      return;
+    }
+    let sql = mode === 'create' ? buildCreateTableDdl(draft, asset?.driverKey) : ddlPreview?.ddl;
+    if (!sql && asset) {
       try {
         const res = await api.previewTableDdl(asset.id, {
           database,
@@ -200,16 +290,18 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
         });
         sql = res.ddl;
       } catch {
-        sql = `-- 表结构变更: ${schema}.${table}`;
+        sql = `-- 表结构变更: ${draft.schema || schema}.${draft.table || table}`;
       }
     }
+    const effectiveSchema = draft.schema || schema;
+    const effectiveTable = draft.table || table;
     openTicketModal({
-      sql: sql || `-- 表结构变更: ${schema}.${table}`,
+      sql: sql || `-- 表结构变更: ${effectiveSchema}.${effectiveTable}`,
       assetId: asset?.id,
       database: database || asset?.dbName,
-      schema,
+      schema: effectiveSchema,
       kind: 'ddl_change',
-      title: `表结构设计变更: ${schema}.${table}`
+      title: mode === 'create' ? `新建表工单: ${effectiveSchema}.${effectiveTable}` : `表结构设计变更: ${effectiveSchema}.${effectiveTable}`
     });
   };
 
@@ -234,9 +326,29 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
       {/* Header Bar */}
       <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
         <Space wrap size={8}>
-          <Typography.Text strong className="qs-mono">
-            {schema}.{table}
-          </Typography.Text>
+          {mode === 'create' ? (
+            <>
+              <Tag color="processing">新建表</Tag>
+              <Input
+                size="small"
+                addonBefore="Schema"
+                value={draft.schema}
+                onChange={(e) => setDraft((prev) => (prev ? { ...prev, schema: e.target.value } : prev))}
+                style={{ width: 170 }}
+              />
+              <Input
+                size="small"
+                addonBefore="表名"
+                value={draft.table}
+                onChange={(e) => setDraft((prev) => (prev ? { ...prev, table: e.target.value } : prev))}
+                style={{ width: 200 }}
+              />
+            </>
+          ) : (
+            <Typography.Text strong className="qs-mono">
+              {schema}.{table}
+            </Typography.Text>
+          )}
           {draft.engine && <Tag>{draft.engine}</Tag>}
           {draft.charset && <Tag>{draft.charset}</Tag>}
           <Input
@@ -269,7 +381,7 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
               loading={applying}
               onClick={() => void handleApplyDirect()}
             >
-              直接应用 DDL
+              {mode === 'create' ? '直接创建表' : '直接应用 DDL'}
             </Button>
           )}
           <Button

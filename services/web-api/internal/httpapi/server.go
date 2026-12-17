@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -21,13 +22,16 @@ import (
 	"github.com/quesail/quesail/services/web-api/internal/config"
 	"github.com/quesail/quesail/services/web-api/internal/crypto"
 	"github.com/quesail/quesail/services/web-api/internal/db"
+	"github.com/quesail/quesail/services/web-api/internal/edgeagent"
 	"github.com/quesail/quesail/services/web-api/internal/events"
 	"github.com/quesail/quesail/services/web-api/internal/inspection"
+	"github.com/quesail/quesail/services/web-api/internal/onlineddl"
 	"github.com/quesail/quesail/services/web-api/internal/rbac"
 	"github.com/quesail/quesail/services/web-api/internal/recording"
 	"github.com/quesail/quesail/services/web-api/internal/sshproxy"
 	"github.com/quesail/quesail/services/web-api/internal/ticket"
 	"github.com/quesail/quesail/services/web-api/internal/ui"
+	"github.com/quesail/quesail/services/web-api/internal/wireproxy"
 	"github.com/quesail/quesail/services/web-api/internal/worker"
 )
 
@@ -48,11 +52,17 @@ type Server struct {
 	migHub       *migrationHub
 	events       *events.Hub
 	wsTickets    *auth.WSTicketStore
-	warmMu         sync.Mutex
-	warmInFlight   map[string]time.Time
+	onlineDDL    *onlineddl.Manager
+	edgeHub      *edgeagent.Hub
+	wireProxy    *wireproxy.Service
+	warmMu       sync.Mutex
+	warmInFlight map[string]time.Time
+	exfilMu      sync.Mutex
+	exfilBuckets map[string][]int64
 	assetDiagCache sync.Map
 	dataDir        string
-	startedAt    time.Time
+	nodeID         string
+	startedAt      time.Time
 	httpRequests atomic.Uint64
 	bgCtx        context.Context
 	bgCancel     context.CancelFunc
@@ -77,24 +87,48 @@ type Deps struct {
 // NewServer constructs an HTTP API Server.
 func NewServer(d Deps) *Server {
 	bgCtx, bgCancel := context.WithCancel(context.Background())
+	evHub := events.NewHub()
+	edgeHub := edgeagent.NewHub(d.Store, evHub)
+	dialViaZoneOrTCP := func(ctx context.Context, asset db.Asset, host string, port int) (net.Conn, error) {
+		if strings.TrimSpace(asset.NetworkZoneID) != "" && edgeHub != nil {
+			if conn, err := edgeHub.DialZone(ctx, strings.TrimSpace(asset.NetworkZoneID), host, port); err == nil {
+				return conn, nil
+			}
+		}
+		dl := net.Dialer{Timeout: 6 * time.Second}
+		return dl.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	}
+	hostName, _ := os.Hostname()
+	nodeID := strings.TrimSpace(os.Getenv("QUESAIL_NODE_ID"))
+	if nodeID == "" {
+		uid := db.NewUUIDv7()
+		if len(uid) > 8 {
+			uid = uid[len(uid)-8:]
+		}
+		nodeID = firstString(hostName, "node") + "-" + uid
+	}
 	srv := &Server{
-		cfg:        d.Config,
-		store:      d.Store,
-		vault:      d.Vault,
-		auth:       d.Auth,
-		rbac:       d.RBAC,
-		worker:     d.Worker,
-		ticket:     d.Ticket,
-		inspection: d.Inspection,
-		ssh:        d.SSH,
-		recStorage: d.RecStorage,
-		audit:      d.Audit,
+		cfg:          d.Config,
+		store:        d.Store,
+		vault:        d.Vault,
+		auth:         d.Auth,
+		rbac:         d.RBAC,
+		worker:       d.Worker,
+		ticket:       d.Ticket,
+		inspection:   d.Inspection,
+		ssh:          d.SSH,
+		recStorage:   d.RecStorage,
+		audit:        d.Audit,
 		spa:          ui.NewSPAHandler(d.Config.WebDir, d.Config.EmbedUI),
 		migHub:       newMigrationHub(),
-		events:       events.NewHub(),
+		events:       evHub,
 		wsTickets:    auth.NewWSTicketStore(),
+		onlineDDL:    onlineddl.NewManager(d.Store, d.Worker, evHub),
+		edgeHub:      edgeHub,
+		wireProxy:    wireproxy.NewService(d.Store, d.Vault, d.Audit, dialViaZoneOrTCP),
 		warmInFlight: make(map[string]time.Time),
 		dataDir:      d.DataDir,
+		nodeID:       nodeID,
 		startedAt:    time.Now(),
 		bgCtx:        bgCtx,
 		bgCancel:     bgCancel,
@@ -122,11 +156,22 @@ func NewServer(d Deps) *Server {
 		})
 	}
 	srv.startTicketScheduler()
+	srv.startEnterpriseSweeper()
+	if srv.wireProxy != nil && (d.Config.ProxyPGAddr != "" || d.Config.ProxyMySQLAddr != "" || d.Config.ProxyRedisAddr != "") {
+		srv.wireProxy.Start(bgCtx, wireproxy.Config{
+			PGAddr:    d.Config.ProxyPGAddr,
+			MySQLAddr: d.Config.ProxyMySQLAddr,
+			RedisAddr: d.Config.ProxyRedisAddr,
+		})
+	}
 	return srv
 }
 
 // Close stops background workers owned by the Server.
 func (s *Server) Close() {
+	if s.wireProxy != nil {
+		s.wireProxy.Close()
+	}
 	if s.bgCancel != nil {
 		s.bgCancel()
 	}
@@ -146,8 +191,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/auth/me", s.rbac.MiddlewareAllowPasswordReset(s.handleMe))
 	mux.HandleFunc("POST /api/v1/auth/ws-ticket", s.rbac.Middleware("", s.handleIssueWSTicket))
 	mux.HandleFunc("GET /api/v1/events/stream", s.rbac.Middleware("", s.handleEventStreamSSE))
+	mux.HandleFunc("GET /api/v1/auth/providers/public", s.handleGetPublicProviders)
 	mux.HandleFunc("GET /api/v1/auth/providers", s.rbac.Middleware("settings:manage", s.handleGetProviders))
 	mux.HandleFunc("PUT /api/v1/auth/providers", s.rbac.Middleware("settings:manage", s.handlePutProviders))
+	mux.HandleFunc("GET /api/v1/security/policy", s.rbac.Middleware("settings:manage", s.handleGetSecurityPolicy))
+	mux.HandleFunc("PUT /api/v1/security/policy", s.rbac.Middleware("settings:manage", s.handlePutSecurityPolicy))
+	mux.HandleFunc("GET /api/v1/security/data-policies", s.rbac.Middleware("policies:manage", s.handleListDataAccessPolicies))
+	mux.HandleFunc("POST /api/v1/security/data-policies", s.rbac.Middleware("policies:manage", s.handleSaveDataAccessPolicy))
+	mux.HandleFunc("DELETE /api/v1/security/data-policies/{policyId}", s.rbac.Middleware("policies:manage", s.handleDeleteDataAccessPolicy))
 	mux.HandleFunc("GET /api/v1/auth/mfa/status", s.rbac.Middleware("", s.handleMFAStatus))
 	mux.HandleFunc("POST /api/v1/auth/mfa/setup", s.rbac.Middleware("", s.handleMFASetup))
 	mux.HandleFunc("POST /api/v1/auth/mfa/verify", s.rbac.Middleware("", s.handleMFAVerify))
@@ -200,7 +251,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/workbench/scheduled-sql/{jobId}/run", s.rbac.Middleware("query:read", s.handleRunScheduledSQL))
 	mux.HandleFunc("GET /api/v1/workbench/{assetId}/schema", s.rbac.Middleware("query:read", s.handleWorkbenchSchema))
 	mux.HandleFunc("GET /api/v1/workbench/{assetId}/dependencies", s.rbac.Middleware("query:read", s.handleWorkbenchDependencies))
+	mux.HandleFunc("GET /api/v1/workbench/history", s.rbac.Middleware("query:read", s.handleWorkbenchGlobalHistory))
+	mux.HandleFunc("GET /api/v1/workbench/search", s.rbac.Middleware("query:read", s.handleGlobalObjectSearch))
+	mux.HandleFunc("POST /api/v1/workbench/import/parse", s.rbac.Middleware("query:read", s.handleParseImportFile))
 	mux.HandleFunc("GET /api/v1/workbench/{assetId}/history", s.rbac.Middleware("query:read", s.handleWorkbenchHistory))
+	mux.HandleFunc("GET /api/v1/sql-lint/rules", s.rbac.Middleware("", s.handleGetSQLLintRules))
+	mux.HandleFunc("PUT /api/v1/sql-lint/rules", s.rbac.Middleware("policies:manage", s.handleSaveSQLLintRules))
+	mux.HandleFunc("POST /api/v1/sql-lint/rules/reset", s.rbac.Middleware("policies:manage", s.handleResetSQLLintRules))
+	mux.HandleFunc("POST /api/v1/sql-lint/test", s.rbac.Middleware("", s.handleTestSQLLintRules))
 	mux.HandleFunc("POST /api/v1/workbench/{assetId}/exports", s.rbac.Middleware("export:direct", s.handleCreateExport))
 	mux.HandleFunc("POST /api/v1/workbench/{assetId}/table-data/commit", s.rbac.Middleware("query:read", s.handleWorkbenchTableDataCommit))
 	mux.HandleFunc("GET /api/v1/workbench/lsp", s.rbac.Middleware("query:read", s.handleWorkbenchLSP))
@@ -239,7 +297,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/tickets/{ticketId}/approve", s.rbac.Middleware("ticket:approve", s.handleApproveTicket))
 	mux.HandleFunc("POST /api/v1/tickets/{ticketId}/execute", s.rbac.Middleware("ticket:execute", s.handleExecuteTicket))
 	mux.HandleFunc("GET /api/v1/tickets/{ticketId}/events", s.rbac.Middleware("", s.handleTicketEventsSSE))
+	mux.HandleFunc("GET /api/v1/tickets/{ticketId}/snapshots", s.rbac.Middleware("", s.handleListTicketSnapshots))
 	mux.HandleFunc("POST /api/v1/tickets/{ticketId}/rollback", s.rbac.Middleware("ticket:submit_sql", s.handleRollbackTicket))
+	mux.HandleFunc("GET /api/v1/releases", s.rbac.Middleware("", s.handleListReleases))
+	mux.HandleFunc("POST /api/v1/releases", s.rbac.Middleware("", s.handleCreateRelease))
+	mux.HandleFunc("GET /api/v1/releases/{releaseId}", s.rbac.Middleware("", s.handleGetRelease))
+	mux.HandleFunc("POST /api/v1/releases/{releaseId}/advance", s.rbac.Middleware("", s.handleAdvanceRelease))
+	mux.HandleFunc("POST /api/v1/releases/{releaseId}/abort", s.rbac.Middleware("", s.handleAbortRelease))
 	mux.HandleFunc("GET /api/v1/tickets/{ticketId}/schedule", s.rbac.Middleware("", s.handleGetTicketSchedule))
 	mux.HandleFunc("POST /api/v1/tickets/{ticketId}/schedule", s.rbac.Middleware("ticket:execute", s.handleScheduleTicket))
 
@@ -249,8 +313,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/inspections/{assetId}/run", s.rbac.Middleware("inspections:manage", s.handleRunInspection))
 	mux.HandleFunc("GET /api/v1/inspections/reports", s.rbac.Middleware("diagnostics:read", s.handleListInspectReports))
 	mux.HandleFunc("GET /api/v1/diagnostics/{assetId}/slow-sql", s.rbac.Middleware("diagnostics:read", s.handleSlowSQL))
+	mux.HandleFunc("GET /api/v1/diagnostics/{assetId}/slow-fingerprints", s.rbac.Middleware("diagnostics:read", s.handleSlowSQLFingerprints))
+	mux.HandleFunc("GET /api/v1/diagnostics/{assetId}/storage-stats", s.rbac.Middleware("diagnostics:read", s.handleTableStorageStats))
 	mux.HandleFunc("GET /api/v1/diagnostics/{assetId}/monitor", s.rbac.Middleware("diagnostics:read", s.handleDBMonitor))
 	mux.HandleFunc("POST /api/v1/diagnostics/{assetId}/sessions/{sessionId}/kill", s.rbac.Middleware("diagnostics:kill_session", s.handleKillSession))
+	mux.HandleFunc("GET /api/v1/schema-drifts", s.rbac.Middleware("diagnostics:read", s.handleListSchemaDrifts))
+	mux.HandleFunc("POST /api/v1/schema-drifts", s.rbac.Middleware("inspections:manage", s.handleSaveSchemaDrift))
+	mux.HandleFunc("DELETE /api/v1/schema-drifts/{driftId}", s.rbac.Middleware("inspections:manage", s.handleDeleteSchemaDrift))
+	mux.HandleFunc("POST /api/v1/schema-drifts/{driftId}/run", s.rbac.Middleware("inspections:manage", s.handleRunSchemaDrift))
+	mux.HandleFunc("GET /api/v1/data-archives", s.rbac.Middleware("diagnostics:read", s.handleListDataArchives))
+	mux.HandleFunc("POST /api/v1/data-archives", s.rbac.Middleware("inspections:manage", s.handleSaveDataArchive))
+	mux.HandleFunc("DELETE /api/v1/data-archives/{jobId}", s.rbac.Middleware("inspections:manage", s.handleDeleteDataArchive))
+	mux.HandleFunc("POST /api/v1/data-archives/{jobId}/run", s.rbac.Middleware("inspections:manage", s.handleRunDataArchive))
 
 	// SSH / SFTP / ServerOps / Recordings / Audit
 	mux.HandleFunc("GET /api/v1/ssh/presets", s.rbac.Middleware("", s.handleSSHPresets))
@@ -267,6 +341,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/recordings", s.rbac.Middleware("audit:read", s.handleListRecordings))
 	mux.HandleFunc("GET /api/v1/recordings/{recordingId}/cast", s.rbac.Middleware("audit:read", s.handleGetRecordingCast))
 	mux.HandleFunc("GET /api/v1/audit/logs", s.rbac.Middleware("audit:read", s.handleListAuditLogs))
+	mux.HandleFunc("GET /api/v1/audit/compliance-report", s.rbac.Middleware("audit:read", s.handleComplianceReport))
+	mux.HandleFunc("GET /api/v1/audit/watermark-trace", s.rbac.Middleware("audit:read", s.handleWatermarkTrace))
 
 	// Notification Channels, Desktop Sync, Drivers & Prometheus Metrics
 	mux.HandleFunc("GET /api/v1/drivers", s.rbac.Middleware("", s.handleListDrivers))
@@ -280,13 +356,74 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/preferences", s.rbac.Middleware("", s.handleGetPreferences))
 	mux.HandleFunc("PUT /api/v1/preferences", s.rbac.Middleware("settings:manage", s.handleSavePreferences))
 	mux.HandleFunc("POST /api/v1/preferences/reset", s.rbac.Middleware("settings:manage", s.handleResetPreferences))
+	mux.HandleFunc("GET /api/v1/me/connection-layout", s.rbac.Middleware("", s.handleGetMyConnectionLayout))
+	mux.HandleFunc("PUT /api/v1/me/connection-layout", s.rbac.Middleware("", s.handleSaveMyConnectionLayout))
+	mux.HandleFunc("DELETE /api/v1/me/connection-layout", s.rbac.Middleware("", s.handleResetMyConnectionLayout))
+	mux.HandleFunc("GET /api/v1/me/preferences", s.rbac.Middleware("", s.handleGetMyPreferences))
+	mux.HandleFunc("PUT /api/v1/me/preferences", s.rbac.Middleware("", s.handleSaveMyPreferences))
+	mux.HandleFunc("DELETE /api/v1/me/preferences", s.rbac.Middleware("", s.handleResetMyPreferences))
 	mux.HandleFunc("GET /api/v1/sync/desktop-bundle", s.rbac.Middleware("", s.handleDesktopSyncBundle))
+
+	// Pillar 1: Sensitive Data Auto-Discovery & Masking
+	mux.HandleFunc("GET /api/v1/sensitive/columns", s.rbac.Middleware("query:read", s.handleListSensitiveColumns))
+	mux.HandleFunc("POST /api/v1/sensitive/scan", s.rbac.Middleware("policies:manage", s.handleScanSensitiveColumns))
+	mux.HandleFunc("POST /api/v1/sensitive/columns", s.rbac.Middleware("policies:manage", s.handleUpsertSensitiveColumn))
+	mux.HandleFunc("PATCH /api/v1/sensitive/columns/{tagId}", s.rbac.Middleware("policies:manage", s.handleUpdateSensitiveColumn))
+	mux.HandleFunc("DELETE /api/v1/sensitive/columns/{tagId}", s.rbac.Middleware("policies:manage", s.handleDeleteSensitiveColumn))
+	mux.HandleFunc("POST /api/v1/sensitive/preview", s.rbac.Middleware("", s.handlePreviewSensitiveMask))
+
+	// Pillar 2: Break-Glass Emergency Elevation & Audit Review
+	mux.HandleFunc("GET /api/v1/break-glass/policy", s.rbac.Middleware("", s.handleGetBreakGlassPolicy))
+	mux.HandleFunc("PUT /api/v1/break-glass/policy", s.rbac.Middleware("policies:manage", s.handleSaveBreakGlassPolicy))
+	mux.HandleFunc("GET /api/v1/break-glass/active", s.rbac.Middleware("", s.handleMyActiveBreakGlass))
+	mux.HandleFunc("GET /api/v1/break-glass/sessions", s.rbac.Middleware("", s.handleListBreakGlassSessions))
+	mux.HandleFunc("POST /api/v1/break-glass/sessions", s.rbac.Middleware("", s.handleActivateBreakGlass))
+	mux.HandleFunc("POST /api/v1/break-glass/sessions/{sessionId}/revoke", s.rbac.Middleware("", s.handleRevokeBreakGlass))
+	mux.HandleFunc("GET /api/v1/break-glass/sessions/{sessionId}/audit", s.rbac.Middleware("", s.handleBreakGlassAuditLogs))
+	mux.HandleFunc("POST /api/v1/break-glass/sessions/{sessionId}/review", s.rbac.Middleware("", s.handleReviewBreakGlass))
+
+	// Pillar 3: Interactive IM Cards Settings, Delivery Logs & Signed Public Callbacks
+	mux.HandleFunc("GET /api/v1/notifications/settings", s.rbac.Middleware("settings:manage", s.handleGetNotifySettings))
+	mux.HandleFunc("PUT /api/v1/notifications/settings", s.rbac.Middleware("settings:manage", s.handleSaveNotifySettings))
+	mux.HandleFunc("GET /api/v1/notifications/deliveries", s.rbac.Middleware("settings:manage", s.handleListNotifyDeliveries))
+	mux.HandleFunc("POST /api/v1/notifications/channels/{channelId}/test-card", s.rbac.Middleware("settings:manage", s.handleTestNotificationCard))
+	mux.HandleFunc("POST /api/v1/callbacks/im/feishu", s.handleFeishuCallback)
+	mux.HandleFunc("POST /api/v1/callbacks/im/dingtalk", s.handleDingTalkWeComCallback)
+	mux.HandleFunc("POST /api/v1/callbacks/im/wecom", s.handleDingTalkWeComCallback)
+	mux.HandleFunc("GET /api/v1/callbacks/im/action", s.handleIMActionConfirmPage)
+	mux.HandleFunc("POST /api/v1/callbacks/im/action", s.handleIMActionSubmit)
+
+	// Pillar 4: Online Schema Change (gh-ost / pt-osc / native online DDL)
+	mux.HandleFunc("GET /api/v1/online-ddl/tools", s.rbac.Middleware("query:read", s.handleOnlineDDLTools))
+	mux.HandleFunc("POST /api/v1/online-ddl/analyze", s.rbac.Middleware("query:read", s.handleAnalyzeOnlineDDL))
+	mux.HandleFunc("GET /api/v1/online-ddl/jobs", s.rbac.Middleware("query:read", s.handleListOnlineDDLJobs))
+	mux.HandleFunc("GET /api/v1/online-ddl/jobs/{jobId}", s.rbac.Middleware("query:read", s.handleGetOnlineDDLJob))
+	mux.HandleFunc("POST /api/v1/online-ddl/jobs", s.rbac.Middleware("query:read", s.handleStartOnlineDDLJob))
+	mux.HandleFunc("POST /api/v1/online-ddl/jobs/{jobId}/control", s.rbac.Middleware("query:read", s.handleControlOnlineDDLJob))
+
+	// Pillar 5: Zero-Password Wire Proxy & Intranet Edge Agent Tunnel
+	mux.HandleFunc("GET /api/v1/wire-proxy/status", s.rbac.Middleware("query:read", s.handleWireProxyStatus))
+	mux.HandleFunc("GET /api/v1/wire-proxy/tokens", s.rbac.Middleware("query:read", s.handleListWireProxyTokens))
+	mux.HandleFunc("POST /api/v1/wire-proxy/tokens", s.rbac.Middleware("query:read", s.handleCreateWireProxyToken))
+	mux.HandleFunc("POST /api/v1/wire-proxy/tokens/{tokenId}/revoke", s.rbac.Middleware("query:read", s.handleRevokeWireProxyToken))
+	mux.HandleFunc("GET /api/v1/wire-proxy/sessions", s.rbac.Middleware("assets:manage", s.handleListWireProxySessions))
+	mux.HandleFunc("POST /api/v1/wire-proxy/sessions/{sessionId}/terminate", s.rbac.Middleware("assets:manage", s.handleTerminateWireProxySession))
+	mux.HandleFunc("GET /api/v1/edge/connect", s.handleEdgeAgentConnectWS)
+	mux.HandleFunc("GET /api/v1/edge/agents", s.rbac.Middleware("assets:manage", s.handleListEdgeAgents))
+	mux.HandleFunc("POST /api/v1/edge/agents", s.rbac.Middleware("assets:manage", s.handleCreateEdgeAgent))
+	mux.HandleFunc("POST /api/v1/edge/agents/{agentId}/rotate-token", s.rbac.Middleware("assets:manage", s.handleRotateEdgeAgentToken))
+	mux.HandleFunc("PATCH /api/v1/edge/agents/{agentId}", s.rbac.Middleware("assets:manage", s.handleUpdateEdgeAgentState))
+	mux.HandleFunc("DELETE /api/v1/edge/agents/{agentId}", s.rbac.Middleware("assets:manage", s.handleDeleteEdgeAgent))
+	mux.HandleFunc("POST /api/v1/edge/agents/{agentId}/probe", s.rbac.Middleware("assets:manage", s.handleProbeViaEdgeAgent))
+
+	mux.HandleFunc("GET /api/v1/system/ha-status", s.rbac.Middleware("settings:manage", s.handleGetHaStatus))
+	mux.HandleFunc("POST /api/v1/system/dist-lock/acquire", s.rbac.Middleware("settings:manage", s.handleAcquireDistLock))
 	mux.HandleFunc("GET /metrics", s.handlePrometheusMetrics)
 
 	// SPA Static fallback
 	mux.Handle("/", s.spa)
 
-	return s.recoverMiddleware(s.metricsMiddleware(mux))
+	return s.recoverMiddleware(s.metricsMiddleware(s.ipAllowlistMiddleware(mux)))
 }
 
 func (s *Server) metricsMiddleware(next http.Handler) http.Handler {

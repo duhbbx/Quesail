@@ -23,6 +23,7 @@ import type {
 import { CodeMirrorEditor, formatSqlQuick, type CompletionRequest } from '../CodeMirrorEditor';
 import { SplitPane } from './SplitPane';
 import { showErrorModal } from '../ErrorDialog';
+import { canDdlAssetDirectly } from '../../utils/engineProfiles';
 
 interface ObjectSourceTabViewProps {
   asset: AssetItem | null;
@@ -114,7 +115,7 @@ function combinePackageSource(spec: string, body: string): string {
 }
 
 export const ObjectSourceTabView: React.FC<ObjectSourceTabViewProps> = ({ asset, node, onGotoSymbol }) => {
-  const { envPolicies, themeSpec, openTicketModal } = useApp();
+  const { envPolicies, themeSpec, hasCapability, openTicketModal } = useApp();
 
   const [loading, setLoading] = useState(false);
   const [sourceInfo, setSourceInfo] = useState<ObjectSourceResponse | null>(null);
@@ -246,7 +247,13 @@ export const ObjectSourceTabView: React.FC<ObjectSourceTabViewProps> = ({ asset,
       !asset.readOnly &&
       asset.envTier !== 'prod' &&
       !activePolicy?.requireTicket &&
-      (activePolicy ? activePolicy.allowDirectDdl : true)
+      (activePolicy ? activePolicy.allowDirectDdl : true) &&
+      canDdlAssetDirectly(
+        asset,
+        hasCapability('query:write_direct'),
+        hasCapability('assets:manage'),
+        node.database || asset.dbName
+      )
   );
 
   const handleRequestCompletions = useCallback(

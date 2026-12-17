@@ -14,7 +14,8 @@ import type {
   HealthResponse,
   PlatformPreferences,
   ProjectItem,
-  TicketKind
+  TicketKind,
+  UserWorkbenchPreferences
 } from '../types/api';
 import {
   QUESAIL_THEMES,
@@ -106,6 +107,7 @@ export const DEFAULT_PLATFORM_PREFERENCES: PlatformPreferences = {
     showSystemObjects: true,
     showColumns: true,
     showCounts: true,
+    prefetchCounts: true,
     showComments: false,
     showTableRowCounts: true,
     sortObjectsAlphabetically: true,
@@ -163,6 +165,10 @@ interface AppContextValue {
   preferences: PlatformPreferences;
   setPreferences: (prefs: PlatformPreferences) => void;
   refreshPreferences: () => Promise<void>;
+  userPreferences: UserWorkbenchPreferences;
+  hasUserPreferencesOverride: boolean;
+  updateUserPreferences: (patch: UserWorkbenchPreferences) => Promise<void>;
+  resetUserPreferences: () => Promise<void>;
   pendingApprovalCount: number;
   refreshPendingApprovalCount: () => Promise<void>;
   pendingAccessRequestCount: number;
@@ -196,7 +202,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [activeAssetId, setActiveAssetId] = useState<string | null>(null);
   const [envPolicies, setEnvPolicies] = useState<EnvPolicyItem[]>([]);
-  const [preferences, setPreferences] = useState<PlatformPreferences>(DEFAULT_PLATFORM_PREFERENCES);
+  const [platformPreferences, setPlatformPreferences] = useState<PlatformPreferences>(DEFAULT_PLATFORM_PREFERENCES);
+  const [userPreferences, setUserPreferences] = useState<UserWorkbenchPreferences>({});
   const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
   const [pendingAccessRequestCount, setPendingAccessRequestCount] = useState(0);
   const [realtimeStatus, setRealtimeStatus] = useState<RealtimeStatus>('idle');
@@ -265,13 +272,147 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!getAccessToken() || userRef.current?.mustResetPw) {
       return;
     }
+    const uid = userRef.current?.id;
+    const localKey = uid ? `quesail_user_prefs_v1:${uid}` : '';
+    if (localKey) {
+      try {
+        const cached = localStorage.getItem(localKey);
+        if (cached) {
+          const parsed = JSON.parse(cached) as UserWorkbenchPreferences;
+          if (parsed && typeof parsed === 'object') {
+            setUserPreferences(parsed);
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
     try {
-      const res = await api.getPreferences();
-      if (res?.preferences) {
-        setPreferences(res.preferences);
+      const [platRes, userRes] = await Promise.allSettled([api.getPreferences(), api.getMyPreferences()]);
+      if (platRes.status === 'fulfilled' && platRes.value?.preferences) {
+        setPlatformPreferences({
+          ...DEFAULT_PLATFORM_PREFERENCES,
+          ...platRes.value.preferences,
+          objectNavigation: {
+            ...DEFAULT_PLATFORM_PREFERENCES.objectNavigation,
+            ...(platRes.value.preferences.objectNavigation || {})
+          },
+          queryResult: {
+            ...DEFAULT_PLATFORM_PREFERENCES.queryResult,
+            ...(platRes.value.preferences.queryResult || {})
+          }
+        });
+      }
+      if (userRes.status === 'fulfilled' && userRes.value?.preferences) {
+        const uPrefs = userRes.value.preferences;
+        setUserPreferences(uPrefs);
+        if (localKey) {
+          try {
+            localStorage.setItem(localKey, JSON.stringify(uPrefs));
+          } catch {
+            // ignore
+          }
+        }
       }
     } catch {
       // keep fallback defaults
+    }
+  }, []);
+
+  const preferences = useMemo<PlatformPreferences>(() => {
+    return {
+      ...platformPreferences,
+      objectNavigation: {
+        ...platformPreferences.objectNavigation,
+        ...(userPreferences.objectNavigation || {})
+      },
+      queryResult: {
+        ...platformPreferences.queryResult,
+        ...(userPreferences.queryResult || {})
+      }
+    };
+  }, [platformPreferences, userPreferences]);
+
+  const setPreferences = useCallback((prefs: PlatformPreferences) => {
+    setPlatformPreferences(prefs);
+  }, []);
+
+  const hasUserPreferencesOverride = useMemo(() => {
+    const on = userPreferences.objectNavigation;
+    const qr = userPreferences.queryResult;
+    return Boolean(
+      (on && Object.values(on).some((v) => v !== undefined)) ||
+        (qr && Object.values(qr).some((v) => v !== undefined))
+    );
+  }, [userPreferences]);
+
+  const updateUserPreferences = useCallback(
+    async (patch: UserWorkbenchPreferences) => {
+      const next: UserWorkbenchPreferences = {
+        ...userPreferences,
+        objectNavigation:
+          userPreferences.objectNavigation || patch.objectNavigation
+            ? {
+                ...(userPreferences.objectNavigation || {}),
+                ...(patch.objectNavigation || {})
+              }
+            : undefined,
+        queryResult:
+          userPreferences.queryResult || patch.queryResult
+            ? {
+                ...(userPreferences.queryResult || {}),
+                ...(patch.queryResult || {})
+              }
+            : undefined
+      };
+      setUserPreferences(next);
+      const uid = userRef.current?.id;
+      if (uid) {
+        try {
+          localStorage.setItem(`quesail_user_prefs_v1:${uid}`, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+      }
+      if (!getAccessToken() || userRef.current?.mustResetPw) return;
+      try {
+        const res = await api.saveMyPreferences(next);
+        if (res?.preferences) {
+          setUserPreferences(res.preferences);
+          if (uid) {
+            try {
+              localStorage.setItem(`quesail_user_prefs_v1:${uid}`, JSON.stringify(res.preferences));
+            } catch {
+              // ignore
+            }
+          }
+        }
+      } catch {
+        message.warning('同步个人显示首选项到服务端失败');
+      }
+    },
+    [userPreferences]
+  );
+
+  const resetUserPreferences = useCallback(async () => {
+    setUserPreferences({});
+    const uid = userRef.current?.id;
+    if (uid) {
+      try {
+        localStorage.removeItem(`quesail_user_prefs_v1:${uid}`);
+      } catch {
+        // ignore
+      }
+    }
+    if (!getAccessToken() || userRef.current?.mustResetPw) {
+      message.success('已恢复平台默认显示设置');
+      return;
+    }
+    try {
+      await api.resetMyPreferences();
+      message.success('已恢复平台默认显示设置');
+    } catch {
+      message.warning('重置服务端个人显示首选项失败');
     }
   }, []);
 
@@ -381,10 +522,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
     const unsubPrefsUpdated = realtimeEvents.on<{ preferences?: PlatformPreferences }>('preferences.updated', (payload) => {
       if (payload?.preferences) {
-        setPreferences(payload.preferences);
+        setPlatformPreferences(payload.preferences);
       } else {
         void refreshPreferences();
       }
+    });
+    const unsubEnvPolicies = realtimeEvents.on('env_policies.updated', () => {
+      void refreshEnvPolicies();
     });
     const unsubRevoked = realtimeEvents.on('auth.revoked', () => {
       setAccessToken(null);
@@ -409,9 +553,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubAccessPending();
       unsubGrantsUpdated();
       unsubPrefsUpdated();
+      unsubEnvPolicies();
       unsubRevoked();
     };
-  }, [user, refreshAssets, refreshPreferences]);
+  }, [user, refreshAssets, refreshEnvPolicies, refreshPreferences]);
 
   useEffect(() => {
     const onAuthExpired = () => {
@@ -471,6 +616,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setUser(null);
     setAssets([]);
     setProjects([]);
+    setUserPreferences({});
     setPendingApprovalCount(0);
     setPendingAccessRequestCount(0);
     setAccessRequestModalOpen(false);
@@ -506,6 +652,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       preferences,
       setPreferences,
       refreshPreferences,
+      userPreferences,
+      hasUserPreferencesOverride,
+      updateUserPreferences,
+      resetUserPreferences,
       pendingApprovalCount,
       refreshPendingApprovalCount,
       pendingAccessRequestCount,

@@ -52,9 +52,30 @@ class SqlLspClient {
   private readonly openDocs = new Map<string, LspDocSnapshot>();
   private readonly diagListeners = new Map<string, Set<DiagnosticsListener>>();
   private readonly pendingReqs = new Map<string, PendingRpc>();
+  private syncChannel: BroadcastChannel | null = null;
+
+  private ensureSyncChannel(): void {
+    if (this.syncChannel || typeof BroadcastChannel === 'undefined') return;
+    try {
+      this.syncChannel = new BroadcastChannel('quesail_lsp_sync_v1');
+      this.syncChannel.onmessage = (ev) => {
+        const msg = ev.data as { kind?: string; assetId?: string } | null;
+        if (msg?.kind === 'metadata_invalidated' && msg.assetId && this.isConnected()) {
+          for (const doc of this.openDocs.values()) {
+            if (doc.assetId === msg.assetId) {
+              this.syncDoc(doc, 'change');
+            }
+          }
+        }
+      };
+    } catch {
+      this.syncChannel = null;
+    }
+  }
 
   connect(): void {
     this.enabled = true;
+    this.ensureSyncChannel();
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
@@ -65,6 +86,10 @@ class SqlLspClient {
   disconnect(): void {
     this.enabled = false;
     this.connecting = false;
+    if (this.syncChannel) {
+      this.syncChannel.close();
+      this.syncChannel = null;
+    }
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -88,6 +113,29 @@ class SqlLspClient {
 
   isConnected(): boolean {
     return Boolean(this.ws && this.ws.readyState === WebSocket.OPEN);
+  }
+
+  notifyMetadataInvalidated(assetId: string): void {
+    this.ensureSyncChannel();
+    try {
+      this.syncChannel?.postMessage({ kind: 'metadata_invalidated', assetId });
+    } catch {
+      // ignore cross-tab broadcast failure
+    }
+  }
+
+  getStats(): {
+    connected: boolean;
+    openDocs: number;
+    pendingRequests: number;
+    reconnectAttempt: number;
+  } {
+    return {
+      connected: this.isConnected(),
+      openDocs: this.openDocs.size,
+      pendingRequests: this.pendingReqs.size,
+      reconnectAttempt: this.reconnectAttempt
+    };
   }
 
   onDiagnostics(tabId: string, cb: DiagnosticsListener): () => void {

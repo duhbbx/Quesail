@@ -356,17 +356,31 @@ func (s *Server) handleWorkbenchTableData(w http.ResponseWriter, r *http.Request
 	if offset < 0 {
 		offset = 0
 	}
+	targetDB := firstString(req.Database, asset.DBName)
+	deniedCols, rowFilters, _ := s.resolveUserDataPolicies(r.Context(), p, asset.ID, targetDB, req.Schema, req.Table)
+	effectiveFilter := strings.TrimSpace(req.FilterExpression)
+	if len(rowFilters) > 0 {
+		rlsExpr := strings.Join(rowFilters, ") AND (")
+		if effectiveFilter != "" {
+			effectiveFilter = fmt.Sprintf("(%s) AND (%s)", rlsExpr, effectiveFilter)
+		} else if len(rowFilters) == 1 {
+			effectiveFilter = rowFilters[0]
+		} else {
+			effectiveFilter = "(" + rlsExpr + ")"
+		}
+	}
+
 	tdRes, err := s.worker.TableData(r.Context(), worker.TableDataParams{
 		RequestID:        firstString(strings.TrimSpace(req.RequestID), db.NewUUIDv7()),
 		TenantUserID:     p.User.ID,
 		Profile:          prof,
-		Database:         firstString(req.Database, asset.DBName),
+		Database:         targetDB,
 		Schema:           req.Schema,
 		Table:            req.Table,
 		Kind:             req.Kind,
 		PageSize:         pageSize,
 		Offset:           offset,
-		FilterExpression: req.FilterExpression,
+		FilterExpression: effectiveFilter,
 		Filters:          req.Filters,
 		Order:            req.Order,
 	})
@@ -375,7 +389,8 @@ func (s *Server) handleWorkbenchTableData(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	maskedRows, maskedCount := rbac.MaskQueryRows(tdRes.Columns, tdRes.Rows, p.MaskingRules)
+	maskedRows, maskedCount, maskedCols, _ := s.applyDynamicMasking(r.Context(), p, asset, targetDB, req.Schema, tdRes.Columns, tdRes.Rows)
+	maskedCount += applyColumnAccessMask(tdRes.Columns, maskedRows, deniedCols)
 	tdRes.Rows = maskedRows
 	if maskedCount > 0 && !p.IsSuperAdmin {
 		tdRes.Editable = false
@@ -384,11 +399,65 @@ func (s *Server) handleWorkbenchTableData(w http.ResponseWriter, r *http.Request
 
 	writeJSON(w, http.StatusOK, struct {
 		worker.TableDataResult
-		MaskedCount int `json:"maskedCount"`
+		MaskedCount   int      `json:"maskedCount"`
+		MaskedColumns []string `json:"maskedColumns,omitempty"`
 	}{
 		TableDataResult: tdRes,
 		MaskedCount:     maskedCount,
+		MaskedColumns:   maskedCols,
 	})
+}
+
+func normalizeTableDataCommitChanges(raw json.RawMessage) json.RawMessage {
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return raw
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return raw
+	}
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		if _, hasState := item["state"]; !hasState || strings.TrimSpace(fmt.Sprint(item["state"])) == "" {
+			if rawOp, ok := item["op"].(string); ok {
+				switch strings.ToLower(strings.TrimSpace(rawOp)) {
+				case "insert", "inserted":
+					item["state"] = "inserted"
+				case "update", "updated", "modify", "modified":
+					item["state"] = "modified"
+				case "delete", "deleted":
+					item["state"] = "deleted"
+				case "clean":
+					item["state"] = "clean"
+				}
+			}
+		}
+		if _, hasOriginal := item["original"]; !hasOriginal || item["original"] == nil {
+			orig := make(map[string]any)
+			if origRow, ok := item["originalRow"].(map[string]any); ok {
+				for k, v := range origRow {
+					orig[k] = v
+				}
+			}
+			if pkMap, ok := item["primaryKey"].(map[string]any); ok {
+				for k, v := range pkMap {
+					if _, exists := orig[k]; !exists {
+						orig[k] = v
+					}
+				}
+			}
+			if len(orig) > 0 {
+				item["original"] = orig
+			}
+		}
+	}
+	encoded, err := json.Marshal(items)
+	if err != nil {
+		return raw
+	}
+	return encoded
 }
 
 func (s *Server) handleWorkbenchTableDataCommit(w http.ResponseWriter, r *http.Request) {
@@ -415,15 +484,20 @@ func (s *Server) handleWorkbenchTableDataCommit(w http.ResponseWriter, r *http.R
 		return
 	}
 	envPol, _ := s.store.GetEnvPolicy(r.Context(), asset.EnvTier)
+	bgCommitNo := ""
 	if !req.PreviewOnly {
-		if asset.ReadOnly || envPol.RequireTicket {
-			writeError(w, http.StatusForbidden, "ticket_required", "当前环境或数据源配置要求写操作通过审批工单执行")
-			return
-		}
-		canWriteScope, errCode, errMsg := s.rbac.CanDirectWriteAssetScope(r.Context(), p, asset, firstString(req.Database, asset.DBName), req.Schema)
-		if !canWriteScope {
-			writeError(w, http.StatusForbidden, errCode, errMsg)
-			return
+		if bgSess, hasBG := s.activeBreakGlassFor(r.Context(), p.User.ID, asset.ID, firstString(req.Database, asset.DBName), req.Schema, "write"); hasBG {
+			bgCommitNo = bgSess.SessionNo
+		} else {
+			if asset.ReadOnly || envPol.RequireTicket {
+				writeError(w, http.StatusForbidden, "ticket_required", "当前环境或数据源配置要求写操作通过审批工单执行")
+				return
+			}
+			canWriteScope, errCode, errMsg := s.rbac.CanDirectWriteAssetScope(r.Context(), p, asset, firstString(req.Database, asset.DBName), req.Schema)
+			if !canWriteScope {
+				writeError(w, http.StatusForbidden, errCode, errMsg)
+				return
+			}
 		}
 	}
 	prof, err := s.inspection.BuildWorkerProfile(asset)
@@ -447,21 +521,26 @@ func (s *Server) handleWorkbenchTableDataCommit(w http.ResponseWriter, r *http.R
 		Table:        req.Table,
 		Kind:         req.Kind,
 		PreviewOnly:  req.PreviewOnly,
-		Changes:      req.Changes,
+		Changes:      normalizeTableDataCommitChanges(req.Changes),
 	})
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "worker_data_commit_failed", enrichWorkerError(asset, err))
 		return
 	}
 	if !req.PreviewOnly {
-		_ = s.audit.Record(r.Context(), p.User.ID, p.User.Username, asset.ID, asset.EnvTier, "query", "workbench_data_commit", riskForSQL(true, asset.EnvTier), clientIP(r), map[string]any{
-			"database":   dbName,
-			"schema":     req.Schema,
-			"table":      req.Table,
-			"inserted":   res.Inserted,
-			"updated":    res.Updated,
-			"deleted":    res.Deleted,
-			"rolledBack": res.RolledBack,
+		auditRisk := riskForSQL(true, asset.EnvTier)
+		if bgCommitNo != "" {
+			auditRisk = "critical"
+		}
+		_ = s.audit.Record(r.Context(), p.User.ID, p.User.Username, asset.ID, asset.EnvTier, "query", "workbench_data_commit", auditRisk, clientIP(r), map[string]any{
+			"database":     dbName,
+			"schema":       req.Schema,
+			"table":        req.Table,
+			"inserted":     res.Inserted,
+			"updated":      res.Updated,
+			"deleted":      res.Deleted,
+			"rolledBack":   res.RolledBack,
+			"breakGlassNo": bgCommitNo,
 		})
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -628,6 +707,9 @@ func (s *Server) handleWorkbenchDiagnoseSQL(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "worker_diagnose_sql_failed", err.Error())
 		return
+	}
+	if lintDiags := s.sqllintDiagnostics(r.Context(), req.SQL, asset.EnvTier); len(lintDiags) > 0 {
+		res.Diagnostics = append(res.Diagnostics, lintDiags...)
 	}
 	if !res.MetadataFresh {
 		s.triggerAsyncMetadataWarm(p.User.ID, asset, targetDB, req.Schema)
@@ -892,6 +974,35 @@ func (s *Server) handleWorkbenchHistory(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
+func (s *Server) handleWorkbenchGlobalHistory(w http.ResponseWriter, r *http.Request) {
+	p, _ := rbac.FromContext(r.Context())
+	assetID := strings.TrimSpace(r.URL.Query().Get("assetId"))
+	if assetID != "" {
+		if _, ok := s.loadAuthorizedAsset(w, r, assetID, "", ""); !ok {
+			return
+		}
+	}
+	limit, offset := parseLimitOffset(r, 100)
+	filter := db.AuditFilter{
+		AssetID: assetID,
+		OpKind:  "query",
+		Limit:   limit,
+		Offset:  offset,
+	}
+	if !rbac.CanManageAllAssets(p) {
+		filter.UserID = p.User.ID
+	}
+	items, err := s.audit.Search(r.Context(), filter)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		return
+	}
+	if items == nil {
+		items = []db.AuditLog{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
 var (
 	sqlUseDBRe        = regexp.MustCompile(`(?i)\bUSE\s+[` + "`\"" + `]?([a-zA-Z0-9_$-]+)[` + "`\"" + `]?\b`)
 	sqlQualifiedRefRe = regexp.MustCompile(`(?i)\b(?:FROM|JOIN|INTO|UPDATE|TABLE|TRUNCATE)\s+[` + "`\"" + `]?([a-zA-Z0-9_$-]+)[` + "`\"" + `]?\s*\.\s*[` + "`\"" + `]?[a-zA-Z0-9_$-]+[` + "`\"" + `]?`)
@@ -984,19 +1095,36 @@ func (s *Server) handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
 		isWrite = isWriteStatement(req.SQL)
 		isDDL = isDDLStatement(req.SQL)
 	}
+	bgWriteNo := ""
 	if isWrite {
-		if asset.ReadOnly || envPol.RequireTicket {
-			writeError(w, http.StatusForbidden, "ticket_required", "当前生产环境或只读数据源禁止直接写入，请提交变更工单审批执行")
-			return
+		neededScope := "write"
+		if isDDL {
+			neededScope = "ddl"
 		}
-		canWriteScope, errCode, errMsg := s.rbac.CanDirectWriteAssetScope(r.Context(), p, asset, targetDB, req.Schema)
-		if !canWriteScope {
-			writeError(w, http.StatusForbidden, errCode, errMsg)
-			return
-		}
-		if (family == "sql" || family == "graph" || family == "timeseries") && !envPol.AllowDirectDDL && isDDL {
-			writeError(w, http.StatusForbidden, "ddl_forbidden", "当前环境禁止直接执行 DDL，请提交变更工单")
-			return
+		if bgSess, hasBG := s.activeBreakGlassFor(r.Context(), p.User.ID, asset.ID, targetDB, req.Schema, neededScope); hasBG {
+			bgWriteNo = bgSess.SessionNo
+		} else {
+			if asset.ReadOnly || envPol.RequireTicket {
+				writeError(w, http.StatusForbidden, "ticket_required", "当前生产环境或只读数据源禁止直接写入，请提交变更工单审批执行")
+				return
+			}
+			if isDDL {
+				if (family == "sql" || family == "graph" || family == "timeseries") && !envPol.AllowDirectDDL {
+					writeError(w, http.StatusForbidden, "ddl_forbidden", "当前环境禁止直接执行 DDL，请提交变更工单")
+					return
+				}
+				canDDL, errCode, errMsg := s.rbac.CanDirectDDLAssetScope(r.Context(), p, asset, targetDB, req.Schema)
+				if !canDDL {
+					writeError(w, http.StatusForbidden, errCode, errMsg)
+					return
+				}
+			} else {
+				canWriteScope, errCode, errMsg := s.rbac.CanDirectWriteAssetScope(r.Context(), p, asset, targetDB, req.Schema)
+				if !canWriteScope {
+					writeError(w, http.StatusForbidden, errCode, errMsg)
+					return
+				}
+			}
 		}
 	}
 
@@ -1017,6 +1145,7 @@ func (s *Server) handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
 		TenantUserID: p.User.ID,
 		Profile:      prof,
 		Database:     firstString(req.Database, asset.DBName),
+		Schema:       strings.TrimSpace(req.Schema),
 		SQL:          req.SQL,
 		TicketExec:   false,
 		Limits:       worker.QueryLimits{MaxRows: maxRows, MaxBytes: 4 * 1024 * 1024, MaxCellBytes: 65536},
@@ -1029,13 +1158,37 @@ func (s *Server) handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
 		s.clearWarmThrottle(asset.ID)
 	}
 
-	// Layer 4 dynamic PII masking across primary result and multi-statement resultSets.
-	maskedRows, maskCount := rbac.MaskQueryRows(qRes.Columns, qRes.Rows, p.MaskingRules)
+	// Layer 4 dynamic PII masking across primary result and multi-statement resultSets (asset tags + role rules + Break-Glass unmask).
+	deniedCols, _, _ := s.resolveUserDataPolicies(r.Context(), p, asset.ID, targetDB, req.Schema, "")
+	maskedRows, maskCount, maskedCols, bgUnmaskNo := s.applyDynamicMasking(r.Context(), p, asset, targetDB, req.Schema, qRes.Columns, qRes.Rows)
+	maskCount += applyColumnAccessMask(qRes.Columns, maskedRows, deniedCols)
 	qRes.Rows = maskedRows
+	colSeen := make(map[string]bool, len(maskedCols))
+	for _, mc := range maskedCols {
+		colSeen[mc] = true
+	}
+	totalReturnedRows := int64(len(qRes.Rows))
 	for i := range qRes.ResultSets {
-		rsMasked, rsCount := rbac.MaskQueryRows(qRes.ResultSets[i].Columns, qRes.ResultSets[i].Rows, p.MaskingRules)
+		rsMasked, rsCount, rsCols, rsBG := s.applyDynamicMasking(r.Context(), p, asset, targetDB, req.Schema, qRes.ResultSets[i].Columns, qRes.ResultSets[i].Rows)
+		rsCount += applyColumnAccessMask(qRes.ResultSets[i].Columns, rsMasked, deniedCols)
 		qRes.ResultSets[i].Rows = rsMasked
+		totalReturnedRows += int64(len(rsMasked))
 		maskCount += rsCount
+		for _, mc := range rsCols {
+			if !colSeen[mc] {
+				colSeen[mc] = true
+				maskedCols = append(maskedCols, mc)
+			}
+		}
+		if bgUnmaskNo == "" && rsBG != "" {
+			bgUnmaskNo = rsBG
+		}
+	}
+	s.recordExfiltrationCheck(r.Context(), p, asset, "query", totalReturnedRows, clientIP(r))
+	effectiveBG := firstString(bgWriteNo, bgUnmaskNo)
+	queryRisk := riskForSQL(isWrite, asset.EnvTier)
+	if effectiveBG != "" {
+		queryRisk = "critical"
 	}
 
 	if family != "sql" {
@@ -1045,41 +1198,46 @@ func (s *Server) handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
 			auditModule = "mongodb"
 		}
 		_ = s.audit.Record(r.Context(), p.User.ID, p.User.Username, asset.ID, asset.EnvTier, auditModule, auditPrefix+"_"+firstString(cmdName, "command"), riskForSQL(isWrite || isDDL, asset.EnvTier), clientIP(r), map[string]any{
-			"database":    targetDB,
-			"commandName": cmdName,
-			"isWrite":     isWrite,
-			"isDDL":       isDDL,
-			"payload":     truncateStr(req.SQL, 2000),
-			"elapsedMs":   qRes.ElapsedMs,
-			"maskCount":   maskCount,
+			"database":     targetDB,
+			"commandName":  cmdName,
+			"isWrite":      isWrite,
+			"isDDL":        isDDL,
+			"payload":      truncateStr(req.SQL, 2000),
+			"elapsedMs":    qRes.ElapsedMs,
+			"maskCount":    maskCount,
+			"breakGlassNo": effectiveBG,
 		})
 	} else {
-		_ = s.audit.Record(r.Context(), p.User.ID, p.User.Username, asset.ID, asset.EnvTier, "query", "workbench_query", riskForSQL(isWrite, asset.EnvTier), clientIP(r), map[string]any{
-			"database":  targetDB,
-			"sql":       truncateStr(req.SQL, 2000),
-			"elapsedMs": qRes.ElapsedMs,
-			"maskCount": maskCount,
+		_ = s.audit.Record(r.Context(), p.User.ID, p.User.Username, asset.ID, asset.EnvTier, "query", "workbench_query", queryRisk, clientIP(r), map[string]any{
+			"database":     targetDB,
+			"sql":          truncateStr(req.SQL, 2000),
+			"elapsedMs":    qRes.ElapsedMs,
+			"maskCount":    maskCount,
+			"breakGlassNo": effectiveBG,
 		})
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"requestId": reqID,
-		"result":    qRes,
-		"maskCount": maskCount,
-		"envPolicy": envPol,
+		"requestId":     reqID,
+		"result":        qRes,
+		"maskCount":     maskCount,
+		"maskedColumns": maskedCols,
+		"envPolicy":     envPol,
+		"breakGlassNo":  effectiveBG,
 	})
 }
 
 func (s *Server) handleWorkbenchPolicyCheck(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Database string `json:"database"`
+		Schema   string `json:"schema"`
 		SQL      string `json:"sql"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	asset, ok := s.loadAuthorizedAsset(w, r, r.PathValue("assetId"), req.Database, "")
+	asset, ok := s.loadAuthorizedAssetScope(w, r, r.PathValue("assetId"), req.Database, req.Schema, "")
 	if !ok {
 		return
 	}
@@ -1103,9 +1261,10 @@ func (s *Server) handleWorkbenchPolicyCheck(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadGateway, "policy_check_failed", err.Error())
 		return
 	}
+	appendSQLLintToPolicyCheck(&polRes, s.evaluateSQLLint(r.Context(), req.SQL, asset.EnvTier))
 	rbRes, _ := s.worker.RollbackPlan(r.Context(), worker.RollbackPlanParams{
 		Driver: asset.DriverKey,
-		Schema: firstString(req.Database, asset.DBName),
+		Schema: firstString(req.Schema, firstString(req.Database, asset.DBName)),
 		SQL:    req.SQL,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{

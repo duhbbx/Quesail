@@ -9,6 +9,7 @@
 #include "quesail/health_inspection.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "quesail/query_plan.hpp"
+#include "quesail/query_context.hpp"
 #include "quesail/server_tools.hpp"
 #include "quesail/source_design.hpp"
 #include "quesail/sql.hpp"
@@ -130,6 +131,37 @@ QJsonValue cellToJson(const QVariant &value) {
     default:
         return QJsonValue::fromVariant(value);
     }
+}
+
+bool supportsSessionSchemaSwitch(DatabaseKind driver) {
+    return driver == DatabaseKind::BigQuery ||
+           driver == DatabaseKind::Iris ||
+           isStreamingSql(driver) ||
+           usesNativePostgres(driver) ||
+           driver == DatabaseKind::DuckDb ||
+           driver == DatabaseKind::Ignite2 ||
+           driver == DatabaseKind::Ignite3 ||
+           isCqlFamily(driver) ||
+           driver == DatabaseKind::Dremio ||
+           isTrinoFamily(driver) ||
+           driver == DatabaseKind::Snowflake ||
+           driver == DatabaseKind::DatabricksSql ||
+           usesSparkObjectDialect(driver) ||
+           isHiveThrift(driver) ||
+           usesTranswarpWarehouse(driver) ||
+           driver == DatabaseKind::Impala ||
+           driver == DatabaseKind::Phoenix ||
+           driver == DatabaseKind::Exasol ||
+           driver == DatabaseKind::Vertica ||
+           driver == DatabaseKind::Oscar ||
+           usesPostgresCompatibleSql(driver) ||
+           driver == DatabaseKind::Redshift ||
+           usesJdbcCatalog(driver) ||
+           driver == DatabaseKind::Dameng ||
+           driver == DatabaseKind::SunDb ||
+           driver == DatabaseKind::XuguDb ||
+           usesOracleSql(driver) ||
+           driver == DatabaseKind::YashanDb;
 }
 
 bool isReadOnlySqlStatement(const QString &sql, sql::Dialect dialect) {
@@ -1009,12 +1041,14 @@ struct SessionPoolKey {
     QString connectionId;
     QString database;
     bool readOnly = false;
+    QString schema;
 
     bool operator==(const SessionPoolKey &other) const {
         return tenantUserId == other.tenantUserId &&
                connectionId == other.connectionId &&
                database == other.database &&
-               readOnly == other.readOnly;
+               readOnly == other.readOnly &&
+               schema == other.schema;
     }
 };
 
@@ -1483,7 +1517,37 @@ bool parseWorkerConnectionProfile(const QJsonObject &obj,
     }
 
     if (obj.value(QStringLiteral("options")).isObject()) {
-        readConnectionOptions(profile, obj.value(QStringLiteral("options")).toObject());
+        const QJsonObject optsObj = obj.value(QStringLiteral("options")).toObject();
+        readConnectionOptions(profile, optsObj);
+        if (optsObj.contains(QStringLiteral("connectTimeout")) && !optsObj.value(QStringLiteral("advanced")).isObject()) {
+            const QJsonValue ctVal = optsObj.value(QStringLiteral("connectTimeout"));
+            if (ctVal.isDouble()) {
+                profile.advanced.connectTimeout = qBound(1, ctVal.toInt(5), 600);
+            } else {
+                bool ok = false;
+                const int ct = ctVal.toString().toInt(&ok);
+                if (ok)
+                    profile.advanced.connectTimeout = qBound(1, ct, 600);
+            }
+        }
+        if (optsObj.contains(QStringLiteral("readTimeout")) && !optsObj.value(QStringLiteral("advanced")).isObject()) {
+            const QJsonValue rtVal = optsObj.value(QStringLiteral("readTimeout"));
+            if (rtVal.isDouble()) {
+                profile.advanced.readTimeout = qBound(0, rtVal.toInt(0), 86400);
+            } else {
+                bool ok = false;
+                const int rt = rtVal.toString().toInt(&ok);
+                if (ok)
+                    profile.advanced.readTimeout = qBound(0, rt, 86400);
+            }
+        }
+        if (optsObj.contains(QStringLiteral("extraOptions")) && profile.advanced.extraOptions.isEmpty())
+            profile.advanced.extraOptions = optsObj.value(QStringLiteral("extraOptions")).toString();
+        if (optsObj.contains(QStringLiteral("charset")) && profile.advanced.charset.isEmpty())
+            profile.advanced.charset = optsObj.value(QStringLiteral("charset")).toString();
+        if (optsObj.contains(QStringLiteral("applicationName")) &&
+            optsObj.value(QStringLiteral("advanced")).toObject().value(QStringLiteral("applicationName")).isUndefined())
+            profile.advanced.applicationName = optsObj.value(QStringLiteral("applicationName")).toString();
     }
 
     const QString dbOverride = databaseOverride.trimmed();
@@ -2376,11 +2440,16 @@ QJsonObject WorkerRpcServer::Impl::handleQuery(const QJsonValue &id,
 
     const QString tenantUserId = params.value(QStringLiteral("tenantUserId")).toString().trimmed();
     const bool ticketExec = params.value(QStringLiteral("ticketExec")).toBool(false);
+    QString reqSchema = params.value(QStringLiteral("schema")).toString().trimmed();
+    if (!supportsSessionSchemaSwitch(profile.driver) || profile.http.enabled) {
+        reqSchema.clear();
+    }
     const SessionPoolKey poolKey{
         tenantUserId,
         profile.id,
         profile.database,
         profile.readOnly,
+        reqSchema,
     };
 
     QElapsedTimer timer;
@@ -2401,6 +2470,18 @@ QJsonObject WorkerRpcServer::Impl::handleQuery(const QJsonValue &id,
         return makeRpcErrorObject(id,
                                   static_cast<int>(WorkerRpcErrorCode::Cancelled),
                                   QStringLiteral("request cancelled"));
+    }
+
+    if (!reqSchema.isEmpty()) {
+        try {
+            applyQuerySchema(*lease, profile, reqSchema, cancel);
+        } catch (const std::exception &ex) {
+            lease.invalidate();
+            return makeRpcErrorObject(
+                id,
+                static_cast<int>(WorkerRpcErrorCode::ExecutionError),
+                scrubWorkerSecret(QString::fromUtf8(ex.what()), profile.password));
+        }
     }
 
     QueryResult lastResult;
@@ -5407,6 +5488,20 @@ QJsonObject WorkerRpcServer::Impl::handleTableData(const QJsonValue &id,
             pkNames.append(res.schema.columns.at(idx).name);
     }
 
+    QJsonObject protectedCols;
+    QJsonArray autoIncCols;
+    for (const auto &col : res.schema.columns) {
+        if (!col.protectedReason.isEmpty() || !col.generatedExpression.isEmpty()) {
+            const QString reason = !col.protectedReason.isEmpty()
+                                       ? col.protectedReason
+                                       : QStringLiteral("生成字段由数据库自动计算");
+            protectedCols.insert(col.name, reason);
+        }
+        if (col.autoIncrement) {
+            autoIncCols.append(col.name);
+        }
+    }
+
     return makeRpcSuccessObject(
         id,
         QJsonObject{
@@ -5417,6 +5512,8 @@ QJsonObject WorkerRpcServer::Impl::handleTableData(const QJsonValue &id,
             {QStringLiteral("editable"), res.editable},
             {QStringLiteral("readOnlyReason"), res.readOnlyReason},
             {QStringLiteral("primaryKeyColumns"), QJsonArray::fromStringList(pkNames)},
+            {QStringLiteral("protectedColumns"), protectedCols},
+            {QStringLiteral("autoIncrementColumns"), autoIncCols},
             {QStringLiteral("versions"), QJsonArray::fromStringList(res.versions)},
             {QStringLiteral("elapsedMs"), static_cast<qint64>(timer.elapsed())},
             {QStringLiteral("truncated"), res.result.truncated},
@@ -5605,7 +5702,16 @@ QJsonObject WorkerRpcServer::Impl::handleDataCommit(const QJsonValue &id,
             for (auto it = valsObj.constBegin(); it != valsObj.constEnd(); ++it) {
                 const int idx = resolveTableColumnIndex(tableDef, it.key());
                 if (idx >= 0) {
-                    change.values[idx] = it.value().toVariant();
+                    const auto &colDef = tableDef.columns.at(idx);
+                    const bool isProtectedCol = !colDef.protectedReason.isEmpty() || !colDef.generatedExpression.isEmpty();
+                    const QVariant val = it.value().toVariant();
+                    if (change.state == DataRowState::Inserted && isProtectedCol && (!val.isValid() || val.isNull())) {
+                        continue;
+                    }
+                    if (change.state == DataRowState::Modified && isProtectedCol && val == change.values.at(idx)) {
+                        continue;
+                    }
+                    change.values[idx] = val;
                     change.touched.insert(idx);
                 }
             }

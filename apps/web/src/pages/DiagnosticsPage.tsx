@@ -11,6 +11,7 @@ import {
   Modal,
   Progress,
   Row,
+  Segmented,
   Select,
   Space,
   Statistic,
@@ -23,9 +24,13 @@ import {
 } from 'antd';
 import {
   BulbOutlined,
+  CopyOutlined,
   DownloadOutlined,
+  FileSearchOutlined,
   PlusOutlined,
+  ReloadOutlined,
   RocketOutlined,
+  SearchOutlined,
   StopOutlined,
   ThunderboltOutlined
 } from '@ant-design/icons';
@@ -42,6 +47,10 @@ import type {
 import { ProdWatermarkGuard } from '../components/ProdWatermarkGuard';
 import { EnvBadge } from '../components/EnvBadge';
 import { CodeMirrorEditor } from '../components/CodeMirrorEditor';
+import { SchemaDriftPanel } from '../components/diagnostics/SchemaDriftPanel';
+import { DataArchivePanel } from '../components/diagnostics/DataArchivePanel';
+import { LockTopologyPanel } from '../components/diagnostics/LockTopologyPanel';
+import { ObservabilityPanel } from '../components/diagnostics/ObservabilityPanel';
 
 const CATEGORY_LABEL: Record<InspectionFinding['category'], string> = {
   configuration: '参数配置',
@@ -52,7 +61,7 @@ const CATEGORY_LABEL: Record<InspectionFinding['category'], string> = {
 };
 
 export const DiagnosticsPage: React.FC = () => {
-  const { assets, activeAssetId, setActiveAssetId, themeSpec, openTicketModal } = useApp();
+  const { assets, activeAssetId, setActiveAssetId, themeSpec, openTicketModal, hasCapability } = useApp();
   const { t } = useI18n();
 
   const dbAssets = useMemo(() => assets.filter((a) => a.assetKind === 'database'), [assets]);
@@ -71,6 +80,18 @@ export const DiagnosticsPage: React.FC = () => {
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
   const [cronExpr, setCronExpr] = useState('0 3 * * *');
   const [webhookUrl, setWebhookUrl] = useState('');
+  const [autoRefreshSec, setAutoRefreshSec] = useState<0 | 5 | 10 | 30>(0);
+  const [refreshingMonitor, setRefreshingMonitor] = useState(false);
+  const [sessionSearch, setSessionSearch] = useState('');
+  const [sessionFilterMode, setSessionFilterMode] = useState<'all' | 'blocking' | 'active' | 'slow'>('all');
+  const [inspectSessionSql, setInspectSessionSql] = useState<{
+    sessionId: string;
+    user: string;
+    host?: string;
+    state: string;
+    durationMs: number;
+    sqlText: string;
+  } | null>(null);
 
   const loadAll = async () => {
     const [repRes, schedRes] = await Promise.all([
@@ -93,6 +114,57 @@ export const DiagnosticsPage: React.FC = () => {
     void loadAll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedAsset?.id]);
+
+  const refreshMonitorOnly = async () => {
+    if (!selectedAsset) return;
+    setRefreshingMonitor(true);
+    try {
+      const monRes = await api.getDbMonitor(selectedAsset.id);
+      setMonitor(monRes);
+    } finally {
+      setRefreshingMonitor(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!selectedAsset || autoRefreshSec <= 0) return;
+    const timer = window.setInterval(() => {
+      void api
+        .getDbMonitor(selectedAsset.id)
+        .then((monRes) => setMonitor(monRes))
+        .catch(() => {
+          // ignore transient poll errors
+        });
+    }, autoRefreshSec * 1000);
+    return () => window.clearInterval(timer);
+  }, [selectedAsset, autoRefreshSec]);
+
+  const filteredSessions = useMemo(() => {
+    if (!monitor) return [];
+    const blockingSet = new Set<string>();
+    monitor.lockEdges.forEach((e) => {
+      blockingSet.add(e.blockingSessionId);
+      blockingSet.add(e.waitingSessionId);
+    });
+    const q = sessionSearch.trim().toLowerCase();
+    return monitor.sessions.filter((s) => {
+      if (sessionFilterMode === 'blocking') {
+        const involved = Boolean(s.blockingSessionId) || blockingSet.has(s.sessionId) || s.state === 'waiting';
+        if (!involved) return false;
+      } else if (sessionFilterMode === 'active') {
+        if (s.state !== 'active' && s.state !== 'running') return false;
+      } else if (sessionFilterMode === 'slow') {
+        if ((s.durationMs || 0) < 1000) return false;
+      }
+      if (!q) return true;
+      return (
+        s.sessionId.toLowerCase().includes(q) ||
+        (s.user || '').toLowerCase().includes(q) ||
+        (s.host || '').toLowerCase().includes(q) ||
+        (s.sqlText || '').toLowerCase().includes(q)
+      );
+    });
+  }, [monitor, sessionSearch, sessionFilterMode]);
 
   const latestReport = useMemo(
     () => reports.find((r) => !selectedAsset || r.assetId === selectedAsset.id) || reports[0] || null,
@@ -161,76 +233,6 @@ export const DiagnosticsPage: React.FC = () => {
       })
       .join(' ');
   }, [reports]);
-
-  // Build Lock Wait Blocking Tree hierarchy (blockerPid / blockingSessionId -> waiting sessions)
-  const lockTreeRows = useMemo(() => {
-    if (!monitor) return [];
-    const byId = new Map(monitor.sessions.map((s) => [s.sessionId, s]));
-    const blockerOf = new Map<string, string>();
-    const lockModeOf = new Map<string, string>();
-
-    monitor.sessions.forEach((s) => {
-      if (s.blockingSessionId) blockerOf.set(s.sessionId, s.blockingSessionId);
-    });
-    monitor.lockEdges.forEach((e) => {
-      blockerOf.set(e.waitingSessionId, e.blockingSessionId);
-      lockModeOf.set(e.waitingSessionId, e.lockMode);
-    });
-
-    if (blockerOf.size === 0) return [];
-
-    const involvedIds = new Set<string>();
-    const childrenMap = new Map<string, string[]>();
-    for (const [waiter, blocker] of blockerOf.entries()) {
-      involvedIds.add(waiter);
-      involvedIds.add(blocker);
-      const list = childrenMap.get(blocker) || [];
-      if (!list.includes(waiter)) list.push(waiter);
-      childrenMap.set(blocker, list);
-    }
-
-    const roots = Array.from(involvedIds).filter((id) => !blockerOf.has(id));
-    const flat: Array<{
-      key: string;
-      sessionId: string;
-      blockerPid?: string;
-      depth: number;
-      isRootBlocker: boolean;
-      lockMode?: string;
-      user: string;
-      state: string;
-      durationMs: number;
-      sqlText: string;
-    }> = [];
-    const visited = new Set<string>();
-
-    const walk = (sid: string, depth: number) => {
-      if (visited.has(sid)) return;
-      visited.add(sid);
-      const sess = byId.get(sid);
-      const children = childrenMap.get(sid) || [];
-      flat.push({
-        key: `${depth}-${sid}`,
-        sessionId: sid,
-        blockerPid: blockerOf.get(sid),
-        depth,
-        isRootBlocker: depth === 0 && children.length > 0,
-        lockMode: lockModeOf.get(sid) || sess?.waitEvent,
-        user: sess?.user || '-',
-        state: sess?.state || (depth === 0 ? 'blocking' : 'waiting'),
-        durationMs: sess?.durationMs ?? 0,
-        sqlText: sess?.sqlText || ''
-      });
-      children.forEach((childId) => walk(childId, depth + 1));
-    };
-
-    roots.forEach((r) => walk(r, 0));
-    // Include any cycle nodes if a deadlock loop existed
-    Array.from(involvedIds).forEach((id) => {
-      if (!visited.has(id)) walk(id, 0);
-    });
-    return flat;
-  }, [monitor]);
 
   return (
     <ProdWatermarkGuard asset={selectedAsset}>
@@ -430,6 +432,54 @@ export const DiagnosticsPage: React.FC = () => {
               label: t('diagnostics.tabMonitor'),
               children: monitor && (
                 <Space direction="vertical" style={{ width: '100%' }} size={12}>
+                  <Card size="small">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                      <Space wrap size={8}>
+                        <Input
+                          size="small"
+                          allowClear
+                          prefix={<SearchOutlined />}
+                          placeholder="按 SID、用户、客户端或 SQL 搜索会话"
+                          value={sessionSearch}
+                          onChange={(e) => setSessionSearch(e.target.value)}
+                          style={{ width: 240 }}
+                        />
+                        <Segmented
+                          size="small"
+                          value={sessionFilterMode}
+                          onChange={(v) => setSessionFilterMode(v as 'all' | 'blocking' | 'active' | 'slow')}
+                          options={[
+                            { value: 'all', label: `全部 (${monitor.sessions.length})` },
+                            { value: 'blocking', label: '阻塞/等待' },
+                            { value: 'active', label: '活跃中' },
+                            { value: 'slow', label: '慢会话 >=1s' }
+                          ]}
+                        />
+                      </Space>
+                      <Space size={8}>
+                        <Select<0 | 5 | 10 | 30>
+                          size="small"
+                          value={autoRefreshSec}
+                          onChange={setAutoRefreshSec}
+                          style={{ width: 118 }}
+                          options={[
+                            { value: 0, label: '手动刷新' },
+                            { value: 5, label: '每 5 秒刷新' },
+                            { value: 10, label: '每 10 秒刷新' },
+                            { value: 30, label: '每 30 秒刷新' }
+                          ]}
+                        />
+                        <Button
+                          size="small"
+                          icon={<ReloadOutlined spin={refreshingMonitor} />}
+                          onClick={() => void refreshMonitorOnly()}
+                        >
+                          立即刷新
+                        </Button>
+                      </Space>
+                    </div>
+                  </Card>
+
                   <Row gutter={12}>
                     <Col xs={12} md={5}>
                       <Card size="small">
@@ -464,99 +514,21 @@ export const DiagnosticsPage: React.FC = () => {
                     </Col>
                   </Row>
 
-                  {monitor.lockEdges.length > 0 && (
-                    <Alert
-                      type="error"
-                      showIcon
-                      message="检测到锁等待阻塞链路"
-                      description={monitor.lockEdges
-                        .map((e) => `会话 #${e.waitingSessionId} 正在等待会话 #${e.blockingSessionId} (${e.lockMode})`)
-                        .join('；')}
-                    />
-                  )}
+                  <LockTopologyPanel
+                    asset={selectedAsset}
+                    monitor={monitor}
+                    canKillSession={hasCapability('diagnostics:kill_session')}
+                    onKillSession={handleKillSession}
+                    onRefresh={() => void refreshMonitorOnly()}
+                    refreshing={refreshingMonitor}
+                  />
 
-                  <Card size="small" title="Lock Wait 阻塞树视图 (blockerPid 层级)">
-                    {lockTreeRows.length === 0 ? (
-                      <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
-                        当前无活跃锁等待阻塞链
-                      </Typography.Text>
-                    ) : (
-                      <Table
-                        rowKey="key"
-                        size="small"
-                        pagination={false}
-                        dataSource={lockTreeRows}
-                        columns={[
-                          {
-                            title: '阻塞树层级 (PID / SID)',
-                            width: 220,
-                            render: (_, row) => (
-                              <Space size={6} style={{ paddingLeft: row.depth * 20 }}>
-                                {row.depth > 0 && (
-                                  <span className="qs-mono" style={{ color: themeSpec.colors.textMuted }}>
-                                    ↳
-                                  </span>
-                                )}
-                                <Tag color={row.isRootBlocker ? 'red' : 'orange'} style={{ margin: 0 }}>
-                                  #{row.sessionId}
-                                </Tag>
-                                {row.isRootBlocker && (
-                                  <Tag color="error" style={{ margin: 0 }}>
-                                    根阻塞源
-                                  </Tag>
-                                )}
-                              </Space>
-                            )
-                          },
-                          {
-                            title: 'blockerPid',
-                            dataIndex: 'blockerPid',
-                            width: 110,
-                            render: (b?: string) => (b ? <span className="qs-mono">#{b}</span> : '-')
-                          },
-                          { title: '用户', dataIndex: 'user', width: 100 },
-                          {
-                            title: '锁模式 / 状态',
-                            width: 150,
-                            render: (_, row) => (
-                              <Space size={4}>
-                                <Tag color={row.isRootBlocker ? 'warning' : 'error'}>{row.state}</Tag>
-                                {row.lockMode && <Tag>{row.lockMode}</Tag>}
-                              </Space>
-                            )
-                          },
-                          { title: '耗时 (ms)', dataIndex: 'durationMs', width: 95 },
-                          {
-                            title: 'SQL',
-                            dataIndex: 'sqlText',
-                            ellipsis: true,
-                            render: (s: string) => <span className="qs-mono">{s || '-'}</span>
-                          },
-                          {
-                            title: t('common.actions'),
-                            width: 130,
-                            render: (_, row) => (
-                              <Button
-                                size="small"
-                                danger
-                                type={row.isRootBlocker ? 'primary' : 'default'}
-                                icon={<StopOutlined />}
-                                onClick={() => handleKillSession(row.sessionId)}
-                              >
-                                {row.isRootBlocker ? 'Kill 阻塞源' : t('diagnostics.killSession')}
-                              </Button>
-                            )
-                          }
-                        ]}
-                      />
-                    )}
-                  </Card>
-
-                  <Card size="small" title="实时活动会话明细">
+                  <Card size="small" title={`实时活动会话明细 (${filteredSessions.length}/${monitor.sessions.length})`}>
                     <Table
                       rowKey="sessionId"
                       size="small"
-                      dataSource={monitor.sessions}
+                      pagination={{ pageSize: 15, size: 'small' }}
+                      dataSource={filteredSessions}
                       columns={[
                         { title: 'SID', dataIndex: 'sessionId', width: 80 },
                         { title: '用户', dataIndex: 'user', width: 110 },
@@ -573,7 +545,25 @@ export const DiagnosticsPage: React.FC = () => {
                           title: 'SQL',
                           dataIndex: 'sqlText',
                           ellipsis: true,
-                          render: (sql: string) => <span className="qs-mono">{sql}</span>
+                          render: (sql: string, row) => (
+                            <Space size={6} style={{ maxWidth: '100%' }}>
+                              <span
+                                className="qs-mono"
+                                style={{ cursor: sql ? 'pointer' : 'default' }}
+                                onClick={() => sql && setInspectSessionSql(row)}
+                              >
+                                {sql || '-'}
+                              </span>
+                              {sql && (
+                                <Button
+                                  size="small"
+                                  type="text"
+                                  icon={<FileSearchOutlined />}
+                                  onClick={() => setInspectSessionSql(row)}
+                                />
+                              )}
+                            </Space>
+                          )
                         },
                         {
                           title: t('common.actions'),
@@ -629,6 +619,33 @@ export const DiagnosticsPage: React.FC = () => {
                   />
                 </Card>
               )
+            },
+            {
+              key: 'observability',
+              label: '慢 SQL 指纹与存储膨胀',
+              children: (
+                <ObservabilityPanel
+                  asset={selectedAsset}
+                  onOpenTicket={(sql, title) =>
+                    openTicketModal({
+                      assetId: selectedAsset?.id,
+                      database: selectedAsset?.dbName,
+                      title,
+                      sql
+                    })
+                  }
+                />
+              )
+            },
+            {
+              key: 'schema_drift',
+              label: '结构漂移巡检',
+              children: <SchemaDriftPanel />
+            },
+            {
+              key: 'data_archive',
+              label: '定时归档清理',
+              children: <DataArchivePanel />
             }
           ]}
         />
@@ -809,6 +826,55 @@ export const DiagnosticsPage: React.FC = () => {
                   readOnly
                 />
               </div>
+            </div>
+          </Space>
+        )}
+      </Modal>
+      <Modal
+        open={Boolean(inspectSessionSql)}
+        title={`会话 #${inspectSessionSql?.sessionId || ''} SQL 详情`}
+        width={680}
+        onCancel={() => setInspectSessionSql(null)}
+        footer={[
+          <Button
+            key="copy"
+            icon={<CopyOutlined />}
+            onClick={() => {
+              if (inspectSessionSql?.sqlText) {
+                void navigator.clipboard?.writeText(inspectSessionSql.sqlText);
+                message.success('已复制会话 SQL');
+              }
+            }}
+          >
+            复制 SQL
+          </Button>,
+          <Button
+            key="kill"
+            danger
+            icon={<StopOutlined />}
+            onClick={() => {
+              const sid = inspectSessionSql?.sessionId;
+              setInspectSessionSql(null);
+              if (sid) handleKillSession(sid);
+            }}
+          >
+            {t('diagnostics.killSession')}
+          </Button>,
+          <Button key="close" type="primary" onClick={() => setInspectSessionSql(null)}>
+            关闭
+          </Button>
+        ]}
+      >
+        {inspectSessionSql && (
+          <Space direction="vertical" size={10} style={{ width: '100%' }}>
+            <Space size={8} wrap>
+              <Tag color={inspectSessionSql.state === 'waiting' ? 'red' : 'green'}>{inspectSessionSql.state}</Tag>
+              <Tag>用户: {inspectSessionSql.user || '-'}</Tag>
+              {inspectSessionSql.host && <Tag>客户端: {inspectSessionSql.host}</Tag>}
+              <Tag>耗时: {inspectSessionSql.durationMs} ms</Tag>
+            </Space>
+            <div style={{ height: 220, display: 'flex', flexDirection: 'column' }}>
+              <CodeMirrorEditor value={inspectSessionSql.sqlText || ''} language="sql" dialect={selectedAsset?.driverKey} readOnly />
             </div>
           </Space>
         )}

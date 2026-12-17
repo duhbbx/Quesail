@@ -41,13 +41,16 @@ export const UserGrantsDrawer: React.FC<UserGrantsDrawerProps> = ({ user, assets
     assetId: string;
     databaseName: string;
     schemaName: string;
-    accessMode: 'read' | 'write';
+    accessMode: 'read' | 'write' | 'ddl';
     expireHours: number;
     remark?: string;
   }>();
 
   const selectedAssetId = Form.useWatch('assetId', form);
   const selectedDbName = Form.useWatch('databaseName', form);
+  const selectedAccessMode = Form.useWatch('accessMode', form);
+  const selectedAssetObj = assets.find((a) => a.id === selectedAssetId);
+  const isDevSelectedAsset = selectedAssetObj?.envTier === 'dev';
 
   const loadGrants = useCallback(async () => {
     if (!user) return;
@@ -78,6 +81,13 @@ export const UserGrantsDrawer: React.FC<UserGrantsDrawerProps> = ({ user, assets
       setGrants([]);
     }
   }, [user, form, loadGrants]);
+
+  useEffect(() => {
+    if (selectedAssetObj && selectedAssetObj.envTier !== 'dev' && selectedAccessMode === 'ddl') {
+      form.setFieldsValue({ accessMode: 'write' });
+      message.info('非开发环境资产不可授予 DDL 权限，已自动切换为读写变更');
+    }
+  }, [selectedAssetObj, selectedAccessMode, form]);
 
   useEffect(() => {
     if (!selectedAssetId) {
@@ -127,7 +137,7 @@ export const UserGrantsDrawer: React.FC<UserGrantsDrawerProps> = ({ user, assets
       assetId: string;
       databaseName: string;
       schemaName: string;
-      accessMode: 'read' | 'write';
+      accessMode: 'read' | 'write' | 'ddl';
       expireHours: number;
       remark?: string;
     };
@@ -233,11 +243,16 @@ export const UserGrantsDrawer: React.FC<UserGrantsDrawerProps> = ({ user, assets
                 />
               </Form.Item>
 
-              <Form.Item name="accessMode" label="权限级别" style={{ width: 130 }}>
+              <Form.Item name="accessMode" label="权限级别" style={{ width: 185 }}>
                 <Select
                   options={[
                     { value: 'read', label: '只读查询' },
-                    { value: 'write', label: '读写变更' }
+                    { value: 'write', label: '读写变更' },
+                    {
+                      value: 'ddl',
+                      label: '结构变更 DDL (仅开发)',
+                      disabled: Boolean(selectedAssetObj && !isDevSelectedAsset)
+                    }
                   ]}
                 />
               </Form.Item>
@@ -307,7 +322,13 @@ export const UserGrantsDrawer: React.FC<UserGrantsDrawerProps> = ({ user, assets
                 title: '权限',
                 dataIndex: 'accessMode',
                 render: (m: string) =>
-                  m === 'write' ? <Tag color="orange">读写</Tag> : <Tag color="green">只读</Tag>
+                  m === 'ddl' ? (
+                    <Tag color="purple">结构变更 DDL</Tag>
+                  ) : m === 'write' ? (
+                    <Tag color="orange">读写</Tag>
+                  ) : (
+                    <Tag color="green">只读</Tag>
+                  )
               },
               {
                 title: '有效期',

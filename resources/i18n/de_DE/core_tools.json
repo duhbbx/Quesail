@@ -1333,6 +1333,7 @@
     "环境变量配置不能超过 128 项。": "Die Konfiguration der Umgebungsvariablen darf 128 Einträge nicht überschreiten.",
     "现有达梦任务的注释随原始作业配置保留。": "Kommentare bestehender DM (Dameng)-Aufgaben bleiben mit der ursprünglichen Jobkonfiguration erhalten.",
     "生成 SQL 已停止": "SQL-Generierung gestoppt",
+    "生成字段由数据库自动计算": "Generierte Spalte wird automatisch von der Datenbank berechnet",
     "生成建表 DDL 需要有效的表名与列定义。": "Zum Generieren der Tabellen-Erstellungs-DDL sind ein gültiger Tabellenname und gültige Spaltendefinitionen erforderlich.",
     "用户:%1": "Benutzer: %1",
     "用户和角色在实例级定义。账号名统一为小写。对象权限使用当前数据库。": "Benutzer und Rollen werden auf Instanzebene definiert. Kontonamen werden einheitlich in Kleinbuchstaben geführt. Objektberechtigungen gelten für die aktuelle Datenbank.",

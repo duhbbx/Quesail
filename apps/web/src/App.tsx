@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { Button, ConfigProvider, Result, Spin } from 'antd';
 import { I18nProvider, useI18n } from './i18n';
@@ -84,9 +84,14 @@ const RequireRouteAccess: React.FC<{
 };
 
 const ThemedRouter: React.FC = () => {
-  const { themeSpec } = useApp();
+  const { themeSpec, user } = useApp();
   const { antdLocale } = useI18n();
   const antdThemeCfg = useMemo(() => buildAntdThemeConfig(themeSpec), [themeSpec]);
+
+  useEffect(() => {
+    const userLabel = user?.displayName?.trim() || user?.username?.trim();
+    document.title = userLabel ? `Quesail Platform - ${userLabel}` : 'Quesail Platform';
+  }, [user?.displayName, user?.username]);
 
   return (
     <ConfigProvider theme={antdThemeCfg} locale={antdLocale}>

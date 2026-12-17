@@ -16,6 +16,7 @@ __pycache__/
 *.keystore
 .env
 .env.*
+!.env.example
 *.dmp
 *.crash
 secrets.json

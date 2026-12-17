@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -124,6 +125,10 @@ func (s *Server) handleCreateUserGrant(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(req.AccessMode), "ddl") && !strings.EqualFold(asset.EnvTier, "dev") {
+		writeError(w, http.StatusBadRequest, "ddl_grant_dev_only", fmt.Sprintf("结构变更 (DDL) 权限仅允许授予开发环境 (dev) 资产，当前资产「%s」属于 %s 环境", asset.AssetName, asset.EnvTier))
 		return
 	}
 
@@ -270,6 +275,7 @@ func (s *Server) handleCreateAccessRequest(w http.ResponseWriter, r *http.Reques
 		"accessMode":     created.AccessMode,
 	})
 	s.pushAccessRequestEvents(created, "created")
+	s.notifyAccessRequestAsync(created)
 	writeJSON(w, http.StatusCreated, map[string]any{"request": created})
 }
 
@@ -359,7 +365,13 @@ func (s *Server) handleReviewAccessRequest(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	createdGrants := make([]db.UserAssetGrant, 0, len(body.Grants))
+	type resolvedGrant struct {
+		asset db.Asset
+		mode  string
+		hours int
+		input grantAssignInput
+	}
+	resolved := make([]resolvedGrant, 0, len(body.Grants))
 	for _, gi := range body.Grants {
 		if strings.TrimSpace(gi.AssetID) == "" {
 			writeError(w, http.StatusBadRequest, "missing_asset_id", "分配项缺少目标资产")
@@ -374,30 +386,39 @@ func (s *Server) handleReviewAccessRequest(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
 			return
 		}
+		mode := strings.TrimSpace(gi.AccessMode)
+		if mode == "" {
+			mode = existing.AccessMode
+		}
+		if strings.EqualFold(mode, "ddl") && !strings.EqualFold(asset.EnvTier, "dev") {
+			writeError(w, http.StatusBadRequest, "ddl_grant_dev_only", fmt.Sprintf("结构变更 (DDL) 权限仅允许授予开发环境 (dev) 资产，当前资产「%s」属于 %s 环境", asset.AssetName, asset.EnvTier))
+			return
+		}
 		hours := gi.ExpireHours
 		if hours == 0 {
 			hours = existing.ExpireHours
 		}
+		resolved = append(resolved, resolvedGrant{asset: asset, mode: mode, hours: hours, input: gi})
+	}
+
+	createdGrants := make([]db.UserAssetGrant, 0, len(resolved))
+	for _, item := range resolved {
 		var expireMs int64
-		if hours > 0 {
-			expireMs = time.Now().Add(time.Duration(hours) * time.Hour).UnixMilli()
-		}
-		mode := gi.AccessMode
-		if strings.TrimSpace(mode) == "" {
-			mode = existing.AccessMode
+		if item.hours > 0 {
+			expireMs = time.Now().Add(time.Duration(item.hours) * time.Hour).UnixMilli()
 		}
 		g, err := s.store.CreateUserAssetGrant(r.Context(), db.UserAssetGrant{
 			UserID:       existing.ApplicantID,
-			AssetID:      asset.ID,
-			AssetName:    asset.AssetName,
-			DriverKey:    asset.DriverKey,
-			EnvTier:      asset.EnvTier,
-			DatabaseName: gi.DatabaseName,
-			SchemaName:   gi.SchemaName,
-			AccessMode:   mode,
+			AssetID:      item.asset.ID,
+			AssetName:    item.asset.AssetName,
+			DriverKey:    item.asset.DriverKey,
+			EnvTier:      item.asset.EnvTier,
+			DatabaseName: item.input.DatabaseName,
+			SchemaName:   item.input.SchemaName,
+			AccessMode:   item.mode,
 			ExpireMs:     expireMs,
 			GrantedBy:    actor.User.ID,
-			Remark:       firstString(strings.TrimSpace(gi.Remark), "审批单 "+existing.RequestNo),
+			Remark:       firstString(strings.TrimSpace(item.input.Remark), "审批单 "+existing.RequestNo),
 		})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "grant_failed", err.Error())

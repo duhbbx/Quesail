@@ -1,3 +1,5 @@
+import { quoteSqlIdentifier } from './sqlIdentifiers';
+
 export interface StarExpansionMatch {
   from: number;
   to: number;
@@ -33,32 +35,6 @@ interface SelectProjectionBlock {
   depth: number;
   tables: TableRef[];
 }
-
-const RESERVED_IDENT_WORDS = new Set([
-  'order',
-  'group',
-  'select',
-  'from',
-  'where',
-  'join',
-  'user',
-  'desc',
-  'asc',
-  'key',
-  'index',
-  'table',
-  'column',
-  'values',
-  'default',
-  'primary',
-  'references',
-  'check',
-  'limit',
-  'offset',
-  'union',
-  'all',
-  'distinct'
-]);
 
 const TABLE_ALIAS_STOP_WORDS = new Set([
   'where',
@@ -142,17 +118,7 @@ function unquoteIdent(raw: string): { clean: string; quoted: boolean } {
 }
 
 export function quoteIdentIfNeeded(ident: string, dialect?: string): string {
-  const needsQuote =
-    !/^[a-zA-Z_][a-zA-Z0-9_$]*$/.test(ident) || RESERVED_IDENT_WORDS.has(ident.toLowerCase());
-  if (!needsQuote) return ident;
-  const d = (dialect || '').toLowerCase();
-  if (d.includes('mysql') || d.includes('maria') || d.includes('tidb') || d.includes('doris') || d.includes('starrocks')) {
-    return `\`${ident.replace(/`/g, '``')}\``;
-  }
-  if (d.includes('sqlserver') || d.includes('mssql')) {
-    return `[${ident.replace(/\]/g, ']]')}]`;
-  }
-  return `"${ident.replace(/"/g, '""')}"`;
+  return quoteSqlIdentifier(ident, dialect, 'minimal');
 }
 
 function tokenizeSql(sql: string): SqlToken[] {

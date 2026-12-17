@@ -6,12 +6,16 @@ import type {
   AssetDiagnosticResult,
   AssetItem,
   AuditLogItem,
+  AuthProviderConfig,
   AuthUser,
   CatalogNode,
   CatalogResponse,
+  ComplianceReport,
   CompleteSqlResponse,
   ConvertSqlResponse,
   CreateMigrationPayload,
+  DataAccessPolicy,
+  DataArchiveJob,
   DBAccessRequest,
   DbMonitorSnapshot,
   DependenciesResponse,
@@ -20,16 +24,41 @@ import type {
   DriverCatalogItem,
   DriverListResponse,
   DriverRuntimeInfo,
+  PublicAuthProviders,
+  ReleasePipeline,
+  ReleaseStage,
+  SchemaDriftCheck,
+  SecurityPolicy,
+  SensitiveColumnTag,
+  WatermarkTraceResponse,
+  SensitiveScanResponse,
+  SlowSQLFingerprintsResponse,
+  TableStorageStatsResponse,
+  BreakGlassPolicy,
+  BreakGlassSession,
+  NotifySettings,
+  NotificationDeliveryLog,
+  OnlineDDLTools,
+  OnlineDDLAnalysis,
+  OnlineDDLJob,
+  TicketDMLSnapshot,
+  WireProxyListenerStatus,
+  WireProxyToken,
+  WireProxyActiveSession,
+  EdgeAgent,
   EnvPolicyItem,
   ExplainResponse,
   ExportJobItem,
   FormatSqlResponse,
+  GlobalSearchResponse,
+  HaClusterStatus,
   HealthResponse,
   InfraInspectResponse,
   InspectionReport,
   InspectionSchedule,
   MfaSetupResponse,
   MfaStatusResponse,
+  ParsedImportFileResponse,
   MfaVerifyResponse,
   MigrationJobItem,
   NoSqlInspectResponse,
@@ -59,6 +88,9 @@ import type {
   ServerOpsResponse,
   SftpEntry,
   SlowSqlEntry,
+  SqlLintRuleConfig,
+  SqlLintRulesResponse,
+  SqlLintTestResponse,
   SshBatchExecResponse,
   SshCmdRule,
   SshCommandCheckResponse,
@@ -81,7 +113,11 @@ import type {
   TicketPayload,
   TicketScheduleInfo,
   UserAssetGrant,
+  UserConnectionLayout,
+  UserConnectionLayoutResponse,
   UserItem,
+  UserWorkbenchPreferences,
+  UserWorkbenchPreferencesResponse,
   WarmMetadataResponse,
   WorkflowPresetItem,
   WorkflowTemplate,
@@ -664,8 +700,10 @@ export const api = {
   },
 
   login: async (payload: {
-    username: string;
-    password: string;
+    username?: string;
+    password?: string;
+    code?: string;
+    redirectUri?: string;
     authSource?: 'local' | 'ldap' | 'oidc';
   }): Promise<{ accessToken: string; user: AuthUser }> => {
     const mode = payload.authSource || 'local';
@@ -832,6 +870,8 @@ export const api = {
       secretPassword?: string;
       privateKey?: string;
       passphrase?: string;
+      token?: string;
+      options?: Record<string, string>;
     }
   ): Promise<AssetItem> => {
     const raw = await request<RawRecord>('/assets', {
@@ -848,6 +888,8 @@ export const api = {
       secretPassword?: string;
       privateKey?: string;
       passphrase?: string;
+      token?: string;
+      options?: Record<string, string>;
       clearPassword?: boolean;
       clearPrivateKey?: boolean;
     }
@@ -883,7 +925,7 @@ export const api = {
       assetId: string;
       databaseName?: string;
       schemaName?: string;
-      accessMode?: 'read' | 'write';
+      accessMode?: 'read' | 'write' | 'ddl';
       expireHours?: number;
       remark?: string;
     }
@@ -917,7 +959,7 @@ export const api = {
 
   createAccessRequest: async (payload: {
     requestedScope: string;
-    accessMode?: 'read' | 'write';
+    accessMode?: 'read' | 'write' | 'ddl';
     expireHours?: number;
     reason: string;
   }): Promise<DBAccessRequest> => {
@@ -944,7 +986,7 @@ export const api = {
         assetId: string;
         databaseName?: string;
         schemaName?: string;
-        accessMode?: 'read' | 'write';
+        accessMode?: 'read' | 'write' | 'ddl';
         expireHours?: number;
         remark?: string;
       }>;
@@ -1002,6 +1044,8 @@ export const api = {
         ...raw.result,
         requestId: raw.requestId ?? raw.result.requestId,
         maskedCount: raw.maskCount ?? raw.result.maskedCount,
+        maskedColumns: Array.isArray(raw.maskedColumns) ? raw.maskedColumns : undefined,
+        breakGlassNo: raw.breakGlassNo || undefined,
         appliedEnvPolicy: raw.envPolicy?.envTier ?? raw.result.appliedEnvPolicy
       } as QueryResultResponse;
     }
@@ -1089,6 +1133,10 @@ export const api = {
         hasChildren: n.hasChildren ?? n.expandable,
         editable: n.editable,
         ddl: n.ddl,
+        tableProperties:
+          n.tableProperties && typeof n.tableProperties === 'object'
+            ? (n.tableProperties as Record<string, unknown>)
+            : undefined,
         children: n.children
       };
     });
@@ -1217,6 +1265,15 @@ export const api = {
         order: payload.orderBy ? [{ column: payload.orderBy, direction: payload.orderDir || 'ASC' }] : undefined
       })
     });
+    const protectedColumns =
+      raw.protectedColumns && typeof raw.protectedColumns === 'object' && !Array.isArray(raw.protectedColumns)
+        ? Object.fromEntries(
+            Object.entries(raw.protectedColumns as Record<string, unknown>).map(([k, v]) => [k, String(v ?? '')])
+          )
+        : undefined;
+    const autoIncrementColumns = Array.isArray(raw.autoIncrementColumns)
+      ? raw.autoIncrementColumns.map((x) => String(x))
+      : undefined;
     return {
       database: raw.database ?? payload.database,
       schema: raw.schema ?? payload.schema,
@@ -1224,6 +1281,8 @@ export const api = {
       columns: Array.isArray(raw.columns) ? raw.columns : [],
       columnTypes: Array.isArray(raw.columnTypes) ? raw.columnTypes : [],
       primaryKeyColumns: Array.isArray(raw.primaryKeyColumns) ? raw.primaryKeyColumns : [],
+      protectedColumns,
+      autoIncrementColumns,
       rows: Array.isArray(raw.rows) ? raw.rows : [],
       page: raw.page ?? page,
       pageSize: raw.pageSize ?? pageSize,
@@ -1232,11 +1291,29 @@ export const api = {
       elapsedMs: Number(raw.elapsedMs || 0),
       editable: raw.editable !== undefined ? Boolean(raw.editable) : true,
       readOnlyReason: raw.readOnlyReason,
-      maskedCount: raw.maskedCount
+      maskedCount: raw.maskedCount,
+      maskedColumns: Array.isArray(raw.maskedColumns) ? raw.maskedColumns : undefined
     };
   },
 
   commitTableData: async (assetId: string, payload: TableDataCommitPayload): Promise<TableDataCommitResponse> => {
+    const normalizedChanges = (payload.changes || []).map((ch) => {
+      const state =
+        ch.op === 'insert'
+          ? 'inserted'
+          : ch.op === 'delete'
+          ? 'deleted'
+          : 'modified';
+      const original = {
+        ...(ch.originalRow || {}),
+        ...(ch.primaryKey || {})
+      };
+      return {
+        ...ch,
+        state,
+        ...(Object.keys(original).length > 0 ? { original } : {})
+      };
+    });
     try {
       const raw = await request<RawRecord>(`/workbench/${assetId}/table-data/commit`, {
         method: 'POST',
@@ -1245,7 +1322,7 @@ export const api = {
           schema: payload.schema,
           table: payload.table,
           previewOnly: Boolean(payload.dryRun),
-          changes: payload.changes
+          changes: normalizedChanges
         })
       });
       const affected =
@@ -1288,7 +1365,10 @@ export const api = {
     }
   },
 
-  explainSql: async (assetId: string, payload: { database?: string; sql: string }): Promise<ExplainResponse> => {
+  explainSql: async (
+    assetId: string,
+    payload: { database?: string; schema?: string; sql: string }
+  ): Promise<ExplainResponse> => {
     const raw = await request<RawRecord>(`/workbench/${assetId}/explain`, {
       method: 'POST',
       body: JSON.stringify(payload)
@@ -1381,22 +1461,45 @@ export const api = {
   cancelQuery: (requestId: string) =>
     request<{ cancelled: boolean }>(`/workbench/cancel/${encodeURIComponent(requestId)}`, { method: 'POST' }),
 
-  listQueryHistory: async (assetId: string): Promise<{ items: QueryHistoryItem[] }> => {
-    const raw = await request<{ items: RawRecord[] }>(`/workbench/${assetId}/history`, { method: 'GET' });
+  listQueryHistory: async (assetId?: string | null, limit = 100): Promise<{ items: QueryHistoryItem[] }> => {
+    const path = assetId
+      ? `/workbench/${encodeURIComponent(assetId)}/history?limit=${limit}`
+      : `/workbench/history?limit=${limit}`;
+    const raw = await request<{ items: RawRecord[] }>(path, { method: 'GET' });
     const items: QueryHistoryItem[] = (raw.items || []).map((it) => ({
       id: String(it.id || ''),
-      assetId: String(it.assetId || assetId),
+      assetId: String(it.assetId || assetId || ''),
+      actorUsername: it.actorUsername ? String(it.actorUsername) : undefined,
       database: it.database ?? it.detailJson?.database,
       sql: String(it.sql ?? it.detailJson?.sql ?? ''),
       elapsedMs: Number(it.elapsedMs ?? it.detailJson?.elapsedMs ?? 0),
-      rowCount: it.rowCount,
-      affectedRows: it.affectedRows,
-      status: (it.status || 'succeeded') as QueryHistoryItem['status'],
-      error: it.error,
+      rowCount: it.rowCount ?? it.detailJson?.rowCount,
+      affectedRows: it.affectedRows ?? it.detailJson?.affectedRows,
+      status: (it.status || (it.detailJson?.error ? 'failed' : 'succeeded')) as QueryHistoryItem['status'],
+      error: it.error ?? it.detailJson?.error,
       executedMs: Number(it.executedMs ?? it.createdMs ?? Date.now())
     }));
     return { items };
   },
+
+  getSqlLintRules: () => request<SqlLintRulesResponse>('/sql-lint/rules', { method: 'GET' }),
+
+  saveSqlLintRules: (rules: SqlLintRuleConfig[]) =>
+    request<SqlLintRulesResponse>('/sql-lint/rules', {
+      method: 'PUT',
+      body: JSON.stringify({ rules })
+    }),
+
+  resetSqlLintRules: () =>
+    request<SqlLintRulesResponse>('/sql-lint/rules/reset', {
+      method: 'POST'
+    }),
+
+  testSqlLintRules: (payload: { sql: string; envTier: string; rules?: SqlLintRuleConfig[] }) =>
+    request<SqlLintTestResponse>('/sql-lint/test', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
 
   // Workflows
   listWorkflows: async (): Promise<{ items: WorkflowTemplate[] }> => {
@@ -1931,6 +2034,36 @@ export const api = {
       { method: 'GET' }
     ),
 
+  globalSearchObjects: (params: {
+    q?: string;
+    assetId?: string;
+    database?: string;
+    scope?: 'all' | 'table' | 'column' | 'object';
+    limit?: number;
+    refresh?: boolean;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params.q) qs.set('q', params.q);
+    if (params.assetId) qs.set('assetId', params.assetId);
+    if (params.database) qs.set('database', params.database);
+    if (params.scope) qs.set('scope', params.scope);
+    if (params.limit) qs.set('limit', String(params.limit));
+    if (params.refresh) qs.set('refresh', 'true');
+    const qStr = qs.toString();
+    return request<GlobalSearchResponse>(`/workbench/search${qStr ? `?${qStr}` : ''}`, { method: 'GET' });
+  },
+
+  parseImportFile: (file: File, opts?: { sheet?: string; maxRows?: number }) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    if (opts?.sheet) fd.append('sheet', opts.sheet);
+    if (opts?.maxRows) fd.append('maxRows', String(opts.maxRows));
+    return request<ParsedImportFileResponse>('/workbench/import/parse', {
+      method: 'POST',
+      body: fd
+    });
+  },
+
   // Async Masked Exports & Scheduled SQL
   listExports: async (): Promise<{ items: ExportJobItem[] }> =>
     ensureItems(await request<{ items?: ExportJobItem[] | null }>('/exports', { method: 'GET' })),
@@ -2100,6 +2233,27 @@ export const api = {
       method: 'POST'
     }),
 
+  getMyConnectionLayout: () => request<UserConnectionLayoutResponse>('/me/connection-layout', { method: 'GET' }),
+
+  saveMyConnectionLayout: (layout: UserConnectionLayout) =>
+    request<UserConnectionLayoutResponse>('/me/connection-layout', {
+      method: 'PUT',
+      body: JSON.stringify({ layout })
+    }),
+
+  resetMyConnectionLayout: () => request<UserConnectionLayoutResponse>('/me/connection-layout', { method: 'DELETE' }),
+
+  getMyPreferences: () => request<UserWorkbenchPreferencesResponse>('/me/preferences', { method: 'GET' }),
+
+  saveMyPreferences: (preferences: UserWorkbenchPreferences) =>
+    request<UserWorkbenchPreferencesResponse>('/me/preferences', {
+      method: 'PUT',
+      body: JSON.stringify({ preferences })
+    }),
+
+  resetMyPreferences: () =>
+    request<UserWorkbenchPreferencesResponse>('/me/preferences', { method: 'DELETE' }),
+
   issueWsTicket: () =>
     request<{ ticket: string; expiresInSec: number }>('/auth/ws-ticket', { method: 'POST' }),
 
@@ -2143,7 +2297,443 @@ export const api = {
       throw new ApiError(res.status, errMsg);
     }
     return await res.text();
-  }
+  },
+
+  // Pillar 1: Sensitive Data Auto-Discovery & Masking
+  listSensitiveColumns: async (params?: {
+    assetId?: string;
+    category?: string;
+    sensitivityLvl?: string;
+    enabledOnly?: boolean;
+    keyword?: string;
+  }): Promise<{ items: SensitiveColumnTag[] }> => {
+    const qs = new URLSearchParams();
+    if (params?.assetId) qs.set('assetId', params.assetId);
+    if (params?.category) qs.set('category', params.category);
+    if (params?.sensitivityLvl) qs.set('sensitivityLvl', params.sensitivityLvl);
+    if (params?.enabledOnly) qs.set('enabledOnly', 'true');
+    if (params?.keyword) qs.set('keyword', params.keyword);
+    const qStr = qs.toString();
+    return ensureItems(await request<{ items?: SensitiveColumnTag[] | null }>(`/sensitive/columns${qStr ? `?${qStr}` : ''}`, { method: 'GET' }));
+  },
+
+  scanSensitiveColumns: (payload: {
+    assetId: string;
+    database?: string;
+    sampleRows?: number;
+    maxSampleTables?: number;
+    forceOverwrite?: boolean;
+  }) =>
+    request<SensitiveScanResponse>('/sensitive/scan', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  upsertSensitiveColumn: async (payload: Partial<SensitiveColumnTag> & { assetId: string; tableName: string; columnName: string }): Promise<SensitiveColumnTag> => {
+    const raw = await request<{ item: SensitiveColumnTag }>('/sensitive/columns', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    return raw.item;
+  },
+
+  updateSensitiveColumn: async (tagId: string, payload: Partial<SensitiveColumnTag>): Promise<SensitiveColumnTag> => {
+    const raw = await request<{ item: SensitiveColumnTag }>(`/sensitive/columns/${encodeURIComponent(tagId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload)
+    });
+    return raw.item;
+  },
+
+  deleteSensitiveColumn: (tagId: string) =>
+    request<{ deleted: boolean }>(`/sensitive/columns/${encodeURIComponent(tagId)}`, { method: 'DELETE' }),
+
+  previewSensitiveMask: (payload: { maskAlgo: string; keepPrefix: number; keepSuffix: number; samples: string[] }) =>
+    request<{ items: Array<{ raw: string; masked: string }> }>('/sensitive/preview', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  // Pillar 2: Break-Glass Emergency Elevation
+  getBreakGlassPolicy: async (): Promise<BreakGlassPolicy> => {
+    const raw = await request<{ policy: BreakGlassPolicy }>('/break-glass/policy', { method: 'GET' });
+    return raw.policy;
+  },
+
+  saveBreakGlassPolicy: async (policy: BreakGlassPolicy): Promise<BreakGlassPolicy> => {
+    const raw = await request<{ policy: BreakGlassPolicy }>('/break-glass/policy', {
+      method: 'PUT',
+      body: JSON.stringify(policy)
+    });
+    return raw.policy;
+  },
+
+  getMyActiveBreakGlass: (assetId?: string) => {
+    const qs = assetId ? `?assetId=${encodeURIComponent(assetId)}` : '';
+    return request<{ sessions: BreakGlassSession[]; expiringGrants: UserAssetGrant[]; mfaRequired: boolean }>(`/break-glass/active${qs}`, { method: 'GET' });
+  },
+
+  listBreakGlassSessions: async (params?: { state?: string; reviewState?: string; mine?: boolean; assetId?: string }): Promise<{ items: BreakGlassSession[] }> => {
+    const qs = new URLSearchParams();
+    if (params?.state) qs.set('state', params.state);
+    if (params?.reviewState) qs.set('reviewState', params.reviewState);
+    if (params?.mine) qs.set('mine', 'true');
+    if (params?.assetId) qs.set('assetId', params.assetId);
+    const qStr = qs.toString();
+    return ensureItems(await request<{ items?: BreakGlassSession[] | null }>(`/break-glass/sessions${qStr ? `?${qStr}` : ''}`, { method: 'GET' }));
+  },
+
+  activateBreakGlass: async (payload: {
+    assetId: string;
+    databaseName?: string;
+    schemaName?: string;
+    scopes: string[];
+    durationMinutes: number;
+    incidentRef: string;
+    reason: string;
+    mfaCode?: string;
+  }): Promise<BreakGlassSession> => {
+    const raw = await request<{ session: BreakGlassSession }>('/break-glass/sessions', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    return raw.session;
+  },
+
+  revokeBreakGlass: async (sessionId: string): Promise<BreakGlassSession> => {
+    const raw = await request<{ session: BreakGlassSession }>(`/break-glass/sessions/${encodeURIComponent(sessionId)}/revoke`, { method: 'POST' });
+    return raw.session;
+  },
+
+  getBreakGlassAudit: (sessionId: string) =>
+    request<{ session: BreakGlassSession; items: AuditLogItem[] }>(`/break-glass/sessions/${encodeURIComponent(sessionId)}/audit`, { method: 'GET' }),
+
+  reviewBreakGlass: async (sessionId: string, note: string): Promise<BreakGlassSession> => {
+    const raw = await request<{ session: BreakGlassSession }>(`/break-glass/sessions/${encodeURIComponent(sessionId)}/review`, {
+      method: 'POST',
+      body: JSON.stringify({ note })
+    });
+    return raw.session;
+  },
+
+  // Pillar 3: Interactive IM Notification Settings, Test Card & Delivery Logs
+  getNotifySettings: () =>
+    request<{ settings: NotifySettings; supportedEvents: string[] }>('/notifications/settings', { method: 'GET' }),
+
+  saveNotifySettings: async (settings: NotifySettings): Promise<NotifySettings> => {
+    const raw = await request<{ settings: NotifySettings }>('/notifications/settings', {
+      method: 'PUT',
+      body: JSON.stringify(settings)
+    });
+    return raw.settings;
+  },
+
+  listNotifyDeliveries: async (channelId?: string): Promise<{ items: NotificationDeliveryLog[] }> => {
+    const qs = channelId ? `?channelId=${encodeURIComponent(channelId)}` : '';
+    return ensureItems(await request<{ items?: NotificationDeliveryLog[] | null }>(`/notifications/deliveries${qs}`, { method: 'GET' }));
+  },
+
+  testNotificationCard: (channelId: string) =>
+    request<{ ok: boolean; delivery: NotificationDeliveryLog }>(`/notifications/channels/${encodeURIComponent(channelId)}/test-card`, { method: 'POST' }),
+
+  // Pillar 4: Online Schema Change
+  getOnlineDDLTools: async (): Promise<OnlineDDLTools> => {
+    const raw = await request<{ tools: OnlineDDLTools }>('/online-ddl/tools', { method: 'GET' });
+    return raw.tools;
+  },
+
+  analyzeOnlineDDL: (payload: {
+    assetId: string;
+    database?: string;
+    sql: string;
+    tool?: string;
+    options?: { chunkSize?: number; maxLoad?: string; criticalLoad?: string; cutoverMode?: string };
+  }) =>
+    request<{ analysis: OnlineDDLAnalysis; tools: OnlineDDLTools }>('/online-ddl/analyze', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  listOnlineDDLJobs: async (assetId?: string): Promise<{ items: OnlineDDLJob[] }> => {
+    const qs = assetId ? `?assetId=${encodeURIComponent(assetId)}` : '';
+    return ensureItems(await request<{ items?: OnlineDDLJob[] | null }>(`/online-ddl/jobs${qs}`, { method: 'GET' }));
+  },
+
+  getOnlineDDLJob: async (jobId: string): Promise<OnlineDDLJob> => {
+    const raw = await request<{ job: OnlineDDLJob }>(`/online-ddl/jobs/${encodeURIComponent(jobId)}`, { method: 'GET' });
+    return raw.job;
+  },
+
+  startOnlineDDLJob: async (payload: {
+    assetId: string;
+    database?: string;
+    ticketId?: string;
+    alterSql: string;
+    ddlTool: string;
+    options?: { chunkSize?: number; maxLoad?: string; criticalLoad?: string; cutoverMode?: string };
+  }): Promise<OnlineDDLJob> => {
+    const raw = await request<{ job: OnlineDDLJob }>('/online-ddl/jobs', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    return raw.job;
+  },
+
+  controlOnlineDDLJob: async (jobId: string, action: 'throttle' | 'no-throttle' | 'cutover' | 'abort' | 'update-chunk', value?: string): Promise<OnlineDDLJob> => {
+    const raw = await request<{ job: OnlineDDLJob }>(`/online-ddl/jobs/${encodeURIComponent(jobId)}/control`, {
+      method: 'POST',
+      body: JSON.stringify({ action, value })
+    });
+    return raw.job;
+  },
+
+  // Pillar 5: Zero-Password Wire Proxy & Edge Agents
+  getWireProxyStatus: () =>
+    request<{ listeners: WireProxyListenerStatus[]; activeSessions: number }>('/wire-proxy/status', { method: 'GET' }),
+
+  listWireProxyTokens: async (params?: { assetId?: string; state?: string; mine?: boolean }): Promise<{ items: WireProxyToken[] }> => {
+    const qs = new URLSearchParams();
+    if (params?.assetId) qs.set('assetId', params.assetId);
+    if (params?.state) qs.set('state', params.state);
+    if (params?.mine) qs.set('mine', 'true');
+    const qStr = qs.toString();
+    return ensureItems(await request<{ items?: WireProxyToken[] | null }>(`/wire-proxy/tokens${qStr ? `?${qStr}` : ''}`, { method: 'GET' }));
+  },
+
+  createWireProxyToken: (payload: { assetId: string; database?: string; accessMode?: 'read' | 'write'; expireHours?: number }) =>
+    request<{ token: WireProxyToken; rawToken: string; proxyHost: string; proxyPort: number; cliSnippet: string }>('/wire-proxy/tokens', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  revokeWireProxyToken: (tokenId: string) =>
+    request<{ revoked: boolean }>(`/wire-proxy/tokens/${encodeURIComponent(tokenId)}/revoke`, { method: 'POST' }),
+
+  listWireProxySessions: async (): Promise<{ items: WireProxyActiveSession[] }> =>
+    ensureItems(await request<{ items?: WireProxyActiveSession[] | null }>('/wire-proxy/sessions', { method: 'GET' })),
+
+  terminateWireProxySession: (sessionId: string) =>
+    request<{ terminated: boolean }>(`/wire-proxy/sessions/${encodeURIComponent(sessionId)}/terminate`, { method: 'POST' }),
+
+  listEdgeAgents: async (zoneId?: string): Promise<{ items: EdgeAgent[] }> => {
+    const qs = zoneId ? `?zoneId=${encodeURIComponent(zoneId)}` : '';
+    return ensureItems(await request<{ items?: EdgeAgent[] | null }>(`/edge/agents${qs}`, { method: 'GET' }));
+  },
+
+  createEdgeAgent: (payload: { agentName: string; zoneId: string; remark?: string }) =>
+    request<{ agent: EdgeAgent; rawToken: string; installCommand: string }>('/edge/agents', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  rotateEdgeAgentToken: (agentId: string) =>
+    request<{ agent: EdgeAgent; rawToken: string; installCommand: string }>(`/edge/agents/${encodeURIComponent(agentId)}/rotate-token`, { method: 'POST' }),
+
+  updateEdgeAgentState: async (agentId: string, agentState: 'offline' | 'disabled'): Promise<EdgeAgent> => {
+    const raw = await request<{ agent: EdgeAgent }>(`/edge/agents/${encodeURIComponent(agentId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ agentState })
+    });
+    return raw.agent;
+  },
+
+  deleteEdgeAgent: (agentId: string) =>
+    request<{ deleted: boolean }>(`/edge/agents/${encodeURIComponent(agentId)}`, { method: 'DELETE' }),
+
+  probeViaEdgeAgent: (agentId: string, payload: { host: string; port: number }) =>
+    request<{ ok: boolean; latencyMs: number; error?: string }>(`/edge/agents/${encodeURIComponent(agentId)}/probe`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  // Phase 2: DML Snapshots, Multi-Env Release Pipelines, Schema Drift & Data Archiving
+  listTicketSnapshots: async (ticketId: string): Promise<{ items: TicketDMLSnapshot[] }> =>
+    ensureItems(
+      await request<{ items?: TicketDMLSnapshot[] | null }>(`/tickets/${encodeURIComponent(ticketId)}/snapshots`, {
+        method: 'GET'
+      })
+    ),
+
+  listReleases: async (): Promise<{ items: ReleasePipeline[] }> =>
+    ensureItems(await request<{ items?: ReleasePipeline[] | null }>('/releases', { method: 'GET' })),
+
+  createRelease: async (payload: {
+    title: string;
+    description?: string;
+    ticketKind?: string;
+    sqlScript: string;
+    stages: Array<Pick<ReleaseStage, 'stageName' | 'assetId' | 'database' | 'schema'>>;
+  }): Promise<ReleasePipeline> => {
+    const raw = await request<{ release: ReleasePipeline }>('/releases', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    return raw.release;
+  },
+
+  getRelease: async (releaseId: string): Promise<ReleasePipeline> => {
+    const raw = await request<{ release: ReleasePipeline }>(`/releases/${encodeURIComponent(releaseId)}`, {
+      method: 'GET'
+    });
+    return raw.release;
+  },
+
+  advanceRelease: async (releaseId: string): Promise<ReleasePipeline> => {
+    const raw = await request<{ release: ReleasePipeline }>(`/releases/${encodeURIComponent(releaseId)}/advance`, {
+      method: 'POST',
+      body: JSON.stringify({})
+    });
+    return raw.release;
+  },
+
+  abortRelease: async (releaseId: string): Promise<ReleasePipeline> => {
+    const raw = await request<{ release: ReleasePipeline }>(`/releases/${encodeURIComponent(releaseId)}/abort`, {
+      method: 'POST',
+      body: JSON.stringify({})
+    });
+    return raw.release;
+  },
+
+  listSchemaDrifts: async (): Promise<{ items: SchemaDriftCheck[] }> =>
+    ensureItems(await request<{ items?: SchemaDriftCheck[] | null }>('/schema-drifts', { method: 'GET' })),
+
+  saveSchemaDrift: async (payload: Partial<SchemaDriftCheck>): Promise<SchemaDriftCheck> => {
+    const raw = await request<{ item: SchemaDriftCheck }>('/schema-drifts', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    return raw.item;
+  },
+
+  deleteSchemaDrift: (driftId: string) =>
+    request<{ deleted: boolean }>(`/schema-drifts/${encodeURIComponent(driftId)}`, { method: 'DELETE' }),
+
+  runSchemaDrift: async (driftId: string): Promise<SchemaDriftCheck> => {
+    const raw = await request<{ item: SchemaDriftCheck }>(`/schema-drifts/${encodeURIComponent(driftId)}/run`, {
+      method: 'POST',
+      body: JSON.stringify({})
+    });
+    return raw.item;
+  },
+
+  listDataArchives: async (): Promise<{ items: DataArchiveJob[] }> =>
+    ensureItems(await request<{ items?: DataArchiveJob[] | null }>('/data-archives', { method: 'GET' })),
+
+  saveDataArchive: async (payload: Partial<DataArchiveJob>): Promise<DataArchiveJob> => {
+    const raw = await request<{ item: DataArchiveJob }>('/data-archives', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    return raw.item;
+  },
+
+  deleteDataArchive: (jobId: string) =>
+    request<{ deleted: boolean }>(`/data-archives/${encodeURIComponent(jobId)}`, { method: 'DELETE' }),
+
+  runDataArchive: (jobId: string, dryRun = false) =>
+    request<{ item: DataArchiveJob; matchedRows: number; dryRun: boolean }>(
+      `/data-archives/${encodeURIComponent(jobId)}/run`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ dryRun })
+      }
+    ),
+
+  listSlowSqlFingerprints: async (assetId: string, limit = 100): Promise<SlowSQLFingerprintsResponse> =>
+    request<SlowSQLFingerprintsResponse>(
+      `/diagnostics/${encodeURIComponent(assetId)}/slow-fingerprints?limit=${encodeURIComponent(String(limit))}`,
+      { method: 'GET' }
+    ),
+
+  getTableStorageStats: async (
+    assetId: string,
+    params?: { database?: string; schema?: string; limit?: number }
+  ): Promise<TableStorageStatsResponse> => {
+    const qs = new URLSearchParams();
+    if (params?.database) qs.set('database', params.database);
+    if (params?.schema) qs.set('schema', params.schema);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const qStr = qs.toString();
+    return request<TableStorageStatsResponse>(
+      `/diagnostics/${encodeURIComponent(assetId)}/storage-stats${qStr ? `?${qStr}` : ''}`,
+      { method: 'GET' }
+    );
+  },
+
+  // Phase 4: Enterprise SSO, IP Allowlist & Risk Control, RLS/CLS, Compliance Audit
+  getPublicAuthProviders: () =>
+    request<PublicAuthProviders>('/auth/providers/public', { method: 'GET' }),
+
+  getAuthProviders: () =>
+    request<AuthProviderConfig>('/auth/providers', { method: 'GET' }),
+
+  saveAuthProviders: (payload: AuthProviderConfig) =>
+    request<AuthProviderConfig>('/auth/providers', {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    }),
+
+  getSecurityPolicy: () =>
+    request<{ policy: SecurityPolicy; currentIp: string }>('/security/policy', { method: 'GET' }),
+
+  saveSecurityPolicy: (payload: SecurityPolicy & { force?: boolean }) =>
+    request<{ policy: SecurityPolicy; currentIp: string }>('/security/policy', {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    }),
+
+  listDataAccessPolicies: async (): Promise<{ items: DataAccessPolicy[] }> =>
+    ensureItems(await request<{ items?: DataAccessPolicy[] | null }>('/security/data-policies', { method: 'GET' })),
+
+  saveDataAccessPolicy: async (payload: Partial<DataAccessPolicy>): Promise<DataAccessPolicy> => {
+    const raw = await request<{ item: DataAccessPolicy }>('/security/data-policies', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    return raw.item;
+  },
+
+  deleteDataAccessPolicy: (policyId: string) =>
+    request<{ deleted: boolean }>(`/security/data-policies/${encodeURIComponent(policyId)}`, {
+      method: 'DELETE'
+    }),
+
+  getComplianceReport: async (params?: { startMs?: number; endMs?: number }): Promise<ComplianceReport> => {
+    const qs = new URLSearchParams({ format: 'json' });
+    if (params?.startMs) qs.set('startMs', String(params.startMs));
+    if (params?.endMs) qs.set('endMs', String(params.endMs));
+    return request<ComplianceReport>(`/audit/compliance-report?${qs.toString()}`, { method: 'GET' });
+  },
+
+  downloadComplianceReport: async (format: 'csv' | 'markdown', params?: { startMs?: number; endMs?: number }): Promise<void> => {
+    const qs = new URLSearchParams({ format });
+    if (params?.startMs) qs.set('startMs', String(params.startMs));
+    if (params?.endMs) qs.set('endMs', String(params.endMs));
+    const token = getAccessToken();
+    const res = await fetch(`/api/v1/audit/compliance-report?${qs.toString()}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {}
+    });
+    if (!res.ok) {
+      throw new Error(`导出合规报告失败 (${res.status})`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = format === 'csv' ? 'quesail-compliance-report.csv' : 'quesail-compliance-report.md';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+
+  traceWatermark: async (q: string, windowMinutes = 60): Promise<WatermarkTraceResponse> =>
+    request<WatermarkTraceResponse>(
+      `/audit/watermark-trace?q=${encodeURIComponent(q)}&windowMinutes=${encodeURIComponent(String(windowMinutes))}`,
+      { method: 'GET' }
+    ),
+
+  getHaStatus: () => request<HaClusterStatus>('/system/ha-status', { method: 'GET' })
 };
 
 export function buildSshWsUrl(assetId: string, ticket: string): string {

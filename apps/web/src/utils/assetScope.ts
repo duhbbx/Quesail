@@ -81,3 +81,47 @@ export function resolvePreferredDatabase(
   const explicit = databases.find((d) => !d.includes('*'));
   return explicit || databases[0];
 }
+
+export function getGrantedSchemas(
+  asset?: AssetItem | null,
+  database?: string
+): { restricted: boolean; schemas: string[] } {
+  const now = Date.now();
+  const activeScopes = (asset?.grantedScopes || []).filter(
+    (sc) => !sc.expireMs || sc.expireMs > now
+  );
+  if (activeScopes.length === 0) {
+    return { restricted: false, schemas: [] };
+  }
+  const targetDb = (database || asset?.dbName || '').trim();
+  const matching = activeScopes.filter((sc) => {
+    const dbPat = (sc.databaseName || '*').trim();
+    if (!targetDb || dbPat === '*') return true;
+    return matchesGrantPattern(targetDb, dbPat);
+  });
+  if (matching.length === 0) {
+    return { restricted: true, schemas: [] };
+  }
+  if (matching.some((sc) => (sc.schemaName || '').trim() === '*')) {
+    return { restricted: false, schemas: [] };
+  }
+  const schemas = Array.from(
+    new Set(matching.map((sc) => (sc.schemaName || '').trim()).filter((s) => s.length > 0 && s !== '*'))
+  );
+  if (schemas.length === 0) {
+    return { restricted: false, schemas: [] };
+  }
+  return { restricted: true, schemas };
+}
+
+export function isSchemaAllowedByGrants(
+  asset?: AssetItem | null,
+  database?: string,
+  schemaName?: string
+): boolean {
+  const { restricted, schemas } = getGrantedSchemas(asset, database);
+  if (!restricted) return true;
+  const trimmed = (schemaName || '').trim();
+  if (!trimmed) return false;
+  return schemas.some((pat) => matchesGrantPattern(trimmed, pat));
+}

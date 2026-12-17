@@ -15,11 +15,12 @@ RUN pnpm typecheck && pnpm build
 # Stage 2: Build Go Control Plane (services/web-api, pure Go CGO_ENABLED=0)
 ################################################################################
 FROM golang:1.24-alpine AS go-builder
+ARG TARGETARCH
 WORKDIR /src/services/web-api
 COPY services/web-api/go.mod services/web-api/go.sum* ./
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build go mod download
 COPY services/web-api/ ./
-RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/quesail-web ./cmd/quesail-web
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build env CGO_ENABLED=0 GOOS=linux ${TARGETARCH:+GOARCH=$TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/quesail-web ./cmd/quesail-web
 
 COPY apps/tools/mongo_worker /src/apps/tools/mongo_worker
 COPY apps/tools/cassandra_worker /src/apps/tools/cassandra_worker
@@ -36,7 +37,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
       "nebula_worker:quesail-nebula-worker" \
       "servicebus_worker:quesail-servicebus-worker"; do \
       dir="${w%%:*}"; bin="${w##*:}"; \
-      cd "/src/apps/tools/${dir}" && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o "/out/${bin}" .; \
+      cd "/src/apps/tools/${dir}" && env CGO_ENABLED=0 GOOS=linux ${TARGETARCH:+GOARCH=$TARGETARCH} go build -trimpath -ldflags="-s -w" -o "/out/${bin}" .; \
     done
 
 ################################################################################
@@ -67,17 +68,40 @@ RUN --mount=type=cache,target=/root/.ccache \
       -DQUESAIL_BUILD_TESTS=OFF \
       -DQUESAIL_WITH_JDBC=OFF \
       -DQUESAIL_ENABLE_PCH=OFF \
+      -DQUESAIL_SHARED_CORE=OFF \
       -DCMAKE_C_COMPILER_LAUNCHER=ccache \
       -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
  && CCACHE_DIR=/root/.ccache CCACHE_MAXSIZE=2G cmake --build /tmp/build-worker --target quesail-worker \
  && install -Dm755 /tmp/build-worker/quesail-worker /out/quesail-worker
 
 ################################################################################
+# Stage 3b: Build standalone C++20 quesail-duckdb-worker (links libduckdb.so)
+################################################################################
+FROM worker-builder AS duckdb-worker-builder
+ARG TARGETARCH
+ARG DUCKDB_VERSION=1.4.4
+RUN --mount=type=cache,target=/root/.cache/duckdb \
+    TARGETARCH="${TARGETARCH:-}" DUCKDB_VERSION="${DUCKDB_VERSION:-1.4.4}" python3 -c 'import os, platform, socket, urllib.request, zipfile; socket.setdefaulttimeout(60); arch = os.environ.get("TARGETARCH") or platform.machine(); darch = {"amd64": "amd64", "x86_64": "amd64", "arm64": "arm64", "aarch64": "arm64"}.get(arch); assert darch, f"Unsupported arch: {arch}"; ver = os.environ.get("DUCKDB_VERSION", "1.4.4"); cache_zip = f"/root/.cache/duckdb/libduckdb-linux-{darch}-{ver}.zip"; os.makedirs("/opt/duckdb", exist_ok=True); os.makedirs("/out", exist_ok=True); url = f"https://github.com/duckdb/duckdb/releases/download/v{ver}/libduckdb-linux-{darch}.zip"; os.path.isfile(cache_zip) or (urllib.request.urlretrieve(url, cache_zip + ".tmp"), os.replace(cache_zip + ".tmp", cache_zip)); zf = zipfile.ZipFile(cache_zip); zf.extractall("/opt/duckdb"); zf.close()' \
+ && g++ -O2 -std=c++20 -fPIC \
+    /src/apps/tools/duckdb_worker/main.cpp \
+    -I/opt/duckdb $(pkg-config --cflags --libs Qt6Core) \
+    -L/opt/duckdb -lduckdb \
+    -Wl,-rpath,/usr/local/lib/quesail/duckdb \
+    -o /out/quesail-duckdb-worker \
+ && install -Dm644 /opt/duckdb/libduckdb.so /out/libduckdb.so
+
+################################################################################
 # Stage 4: Minimal Slim Runtime Image (No JDK)
 ################################################################################
 FROM debian:bookworm-slim AS runtime
+ARG QUESAIL_VERSION=dev
+ARG VCS_REF=unknown
 LABEL org.opencontainers.image.title="Quesail Platform (Slim)" \
-      org.opencontainers.image.description="Self-hosted Quesail Web Workbench, Governance Control Plane & C++ Worker"
+      org.opencontainers.image.description="Self-hosted Quesail Web Workbench, Governance Control Plane & C++ Worker" \
+      org.opencontainers.image.source="https://github.com/duhbbx/Quesail" \
+      org.opencontainers.image.version="${QUESAIL_VERSION}" \
+      org.opencontainers.image.revision="${VCS_REF}" \
+      org.opencontainers.image.licenses="Apache-2.0"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libqt6core6 libqt6core5compat6 libqt6network6 libqt6sql6 zlib1g \
@@ -99,6 +123,8 @@ COPY --from=go-builder /out/quesail-zookeeper-worker /usr/local/bin/quesail-zook
 COPY --from=go-builder /out/quesail-nebula-worker /usr/local/bin/quesail-nebula-worker
 COPY --from=go-builder /out/quesail-servicebus-worker /usr/local/bin/quesail-servicebus-worker
 COPY --from=worker-builder /out/quesail-worker /usr/local/bin/quesail-worker
+COPY --from=duckdb-worker-builder /out/quesail-duckdb-worker /usr/local/bin/quesail-duckdb-worker
+COPY --from=duckdb-worker-builder /out/libduckdb.so /usr/local/lib/quesail/duckdb/libduckdb.so
 COPY deploy/docker/entrypoint.sh /usr/local/bin/quesail-entrypoint.sh
 RUN chmod 755 /usr/local/bin/quesail-entrypoint.sh
 

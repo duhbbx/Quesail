@@ -134,7 +134,7 @@ type UserAssetGrant struct {
 	EnvTier      string `json:"envTier,omitempty"`
 	DatabaseName string `json:"databaseName"` // "*" or specific DB
 	SchemaName   string `json:"schemaName"`   // "*" or specific schema
-	AccessMode   string `json:"accessMode"`   // read | write
+	AccessMode   string `json:"accessMode"`   // read | write | ddl
 	ExpireMs     int64  `json:"expireMs"`     // 0 = permanent
 	GrantedBy    string `json:"grantedBy"`
 	Remark       string `json:"remark,omitempty"`
@@ -150,7 +150,7 @@ type DBAccessRequest struct {
 	ApplicantName  string          `json:"applicantName"`
 	ApplicantEmail string          `json:"applicantEmail,omitempty"`
 	RequestedScope string          `json:"requestedScope"`
-	AccessMode     string          `json:"accessMode"`  // read | write
+	AccessMode     string          `json:"accessMode"`  // read | write | ddl
 	ExpireHours    int             `json:"expireHours"` // 0 = permanent
 	Reason         string          `json:"reason"`
 	ReqState       string          `json:"reqState"` // pending | approved | rejected | cancelled
@@ -409,6 +409,271 @@ type TicketSchedule struct {
 	ErrorMsg    string `json:"errorMsg,omitempty"`
 	ScheduledBy string `json:"scheduledBy"`
 	UpdatedMs   int64  `json:"updatedMs"`
+}
+
+// SensitiveColumnTag represents sensitive_column_tag (column classification & dynamic masking policy).
+type SensitiveColumnTag struct {
+	ID             string   `json:"id"`
+	AssetID        string   `json:"assetId"`
+	AssetName      string   `json:"assetName,omitempty"`
+	DatabaseName   string   `json:"databaseName"`
+	SchemaName     string   `json:"schemaName"`
+	TableName      string   `json:"tableName"`
+	ColumnName     string   `json:"columnName"`
+	Category       string   `json:"category"`       // phone | id_card | email | bank_card | credential | name | address | financial | custom
+	SensitivityLvl string   `json:"sensitivityLvl"` // P1 | P2 | P3 | P4
+	MaskAlgo       string   `json:"maskAlgo"`       // phone | email | id_card | bank_card | name | keep_ends | redact_full | hash_sha256 | nullify
+	KeepPrefix     int      `json:"keepPrefix"`
+	KeepSuffix     int      `json:"keepSuffix"`
+	ExemptRoles    []string `json:"exemptRoles"`
+	DetectSource   string   `json:"detectSource"` // auto_scan | sample_scan | manual
+	Confidence     int      `json:"confidence"`
+	Enabled        bool     `json:"enabled"`
+	Remark         string   `json:"remark,omitempty"`
+	UpdatedBy      string   `json:"updatedBy"`
+	UpdatedMs      int64    `json:"updatedMs"`
+}
+
+// BreakGlassSession represents break_glass_session (time-bound emergency elevation window).
+type BreakGlassSession struct {
+	ID           string `json:"id"`
+	SessionNo    string `json:"sessionNo"`
+	UserID       string `json:"userId"`
+	Username     string `json:"username"`
+	AssetID      string `json:"assetId"`
+	AssetName    string `json:"assetName,omitempty"`
+	DriverKey    string `json:"driverKey,omitempty"`
+	EnvTier      string `json:"envTier,omitempty"`
+	DatabaseName string `json:"databaseName"`
+	SchemaName   string `json:"schemaName"`
+	AccessScope  string `json:"accessScope"` // comma-separated: write, ddl, unmask
+	IncidentRef  string `json:"incidentRef"`
+	Reason       string `json:"reason"`
+	SessionState string `json:"sessionState"` // active | revoked | expired
+	ReviewState  string `json:"reviewState"`  // pending | reviewed
+	ReviewerID   string `json:"reviewerId,omitempty"`
+	ReviewerName string `json:"reviewerName,omitempty"`
+	ReviewNote   string `json:"reviewNote,omitempty"`
+	MFAVerified  bool   `json:"mfaVerified"`
+	StartedMs    int64  `json:"startedMs"`
+	ExpireMs     int64  `json:"expireMs"`
+	EndedMs      int64  `json:"endedMs"`
+	ReviewedMs   int64  `json:"reviewedMs"`
+}
+
+// NotificationDeliveryLog represents notification_delivery_log (webhook/IM delivery trace).
+type NotificationDeliveryLog struct {
+	ID             string `json:"id"`
+	ChannelID      string `json:"channelId"`
+	ChannelName    string `json:"channelName"`
+	ChannelType    string `json:"channelType"`
+	EventKind      string `json:"eventKind"`
+	RefID          string `json:"refId,omitempty"`
+	Title          string `json:"title"`
+	DeliveryState  string `json:"deliveryState"` // sent | failed
+	HTTPCode       int    `json:"httpCode"`
+	LatencyMs      int64  `json:"latencyMs"`
+	ErrorMsg       string `json:"errorMsg,omitempty"`
+	PayloadPreview string `json:"payloadPreview,omitempty"`
+	CreatedMs      int64  `json:"createdMs"`
+}
+
+// OnlineDDLJob represents online_ddl_job (gh-ost / pt-osc / native online DDL run).
+type OnlineDDLJob struct {
+	ID           string   `json:"id"`
+	TicketID     string   `json:"ticketId,omitempty"`
+	AssetID      string   `json:"assetId"`
+	AssetName    string   `json:"assetName,omitempty"`
+	DatabaseName string   `json:"databaseName"`
+	TableName    string   `json:"tableName"`
+	AlterSQL     string   `json:"alterSql"`
+	DDLTool      string   `json:"ddlTool"`  // gh-ost | pt-osc | native_online
+	JobState     string   `json:"jobState"` // pending | running | paused | cutting_over | succeeded | failed | aborted
+	ProgressPct  int      `json:"progressPct"`
+	CopiedRows   int64    `json:"copiedRows"`
+	TotalRows    int64    `json:"totalRows"`
+	EtaSec       int      `json:"etaSec"`
+	Throttled    bool     `json:"throttled"`
+	MaxLoad      string   `json:"maxLoad,omitempty"`
+	CriticalLoad string   `json:"criticalLoad,omitempty"`
+	ChunkSize    int      `json:"chunkSize"`
+	CutoverMode  string   `json:"cutoverMode"` // auto | manual
+	SocketPath   string   `json:"socketPath,omitempty"`
+	CmdPreview   string   `json:"cmdPreview,omitempty"`
+	Logs         []string `json:"logs"`
+	ErrorMsg     string   `json:"errorMsg,omitempty"`
+	CreatedBy    string   `json:"createdBy"`
+	CreatedMs    int64    `json:"createdMs"`
+	UpdatedMs    int64    `json:"updatedMs"`
+}
+
+// WireProxyToken represents wire_proxy_token (zero-password ephemeral database proxy credential).
+type WireProxyToken struct {
+	ID           string `json:"id"`
+	TokenPrefix  string `json:"tokenPrefix"`
+	TokenHash    string `json:"-"`
+	UserID       string `json:"userId"`
+	Username     string `json:"username"`
+	AssetID      string `json:"assetId"`
+	AssetName    string `json:"assetName,omitempty"`
+	DriverKey    string `json:"driverKey,omitempty"`
+	EnvTier      string `json:"envTier,omitempty"`
+	DatabaseName string `json:"databaseName"`
+	AccessMode   string `json:"accessMode"`   // read | write
+	ProtocolKind string `json:"protocolKind"` // postgresql | mysql | redis | tcp
+	TokenState   string `json:"tokenState"`   // active | revoked | expired
+	ExpireMs     int64  `json:"expireMs"`
+	ConnCount    int    `json:"connCount"`
+	LastUsedMs   int64  `json:"lastUsedMs"`
+	CreatedMs    int64  `json:"createdMs"`
+}
+
+// EdgeAgent represents edge_agent (reverse WebSocket intranet gateway node).
+type EdgeAgent struct {
+	ID            string `json:"id"`
+	AgentName     string `json:"agentName"`
+	ZoneID        string `json:"zoneId"`
+	TokenHash     string `json:"-"`
+	AgentState    string `json:"agentState"` // offline | online | disabled
+	AgentVer      string `json:"agentVer,omitempty"`
+	HostName      string `json:"hostName,omitempty"`
+	RemoteIP      string `json:"remoteIp,omitempty"`
+	ActiveTunnels int    `json:"activeTunnels"`
+	LastHBMs      int64  `json:"lastHbMs"`
+	Remark        string `json:"remark,omitempty"`
+	CreatedMs     int64  `json:"createdMs"`
+	UpdatedMs     int64  `json:"updatedMs"`
+}
+
+// TicketDMLSnapshot captures pre-change rows and exact reverse SQL for UPDATE/DELETE tickets.
+type TicketDMLSnapshot struct {
+	ID           string `json:"id"`
+	TicketID     string `json:"ticketId"`
+	AssetID      string `json:"assetId"`
+	DatabaseName string `json:"databaseName,omitempty"`
+	SchemaName   string `json:"schemaName,omitempty"`
+	TableName    string `json:"tableName"`
+	Operation    string `json:"operation"` // UPDATE | DELETE
+	RowCount     int    `json:"rowCount"`
+	SnapshotBlob string `json:"-"`
+	RollbackSQL  string `json:"rollbackSql"`
+	CreatedMs    int64  `json:"createdMs"`
+}
+
+// ReleaseStage represents one environment step in a multi-environment ReleasePipeline.
+type ReleaseStage struct {
+	StageIndex  int    `json:"stageIndex"`
+	StageName   string `json:"stageName"`
+	EnvTier     string `json:"envTier"`
+	AssetID     string `json:"assetId"`
+	AssetName   string `json:"assetName,omitempty"`
+	Database    string `json:"database,omitempty"`
+	Schema      string `json:"schema,omitempty"`
+	TicketID    string `json:"ticketId,omitempty"`
+	TicketNo    string `json:"ticketNo,omitempty"`
+	StageState  string `json:"stageState"` // pending | active | succeeded | failed | skipped
+	ExecutedMs  int64  `json:"executedMs,omitempty"`
+}
+
+// ReleasePipeline coordinates multi-environment sequential SQL rollout.
+type ReleasePipeline struct {
+	ID           string         `json:"id"`
+	ReleaseNo    string         `json:"releaseNo"`
+	Title        string         `json:"title"`
+	Description  string         `json:"description,omitempty"`
+	TicketKind   string         `json:"ticketKind"`
+	SQLScript    string         `json:"sqlScript"`
+	Stages       []ReleaseStage `json:"stages"`
+	CurStage     int            `json:"curStage"`
+	ReleaseState string         `json:"releaseState"` // running | completed | failed | aborted
+	CreatedBy    string         `json:"createdBy"`
+	CreatedMs    int64          `json:"createdMs"`
+	UpdatedMs    int64          `json:"updatedMs"`
+}
+
+// SchemaDriftDiff captures a single structural discrepancy between baseline and target schemas.
+type SchemaDriftDiff struct {
+	Kind        string `json:"kind"` // missing_table | extra_table | missing_column | extra_column | column_type_mismatch | nullable_mismatch
+	Table       string `json:"table"`
+	Column      string `json:"column,omitempty"`
+	BaselineVal string `json:"baselineVal,omitempty"`
+	TargetVal   string `json:"targetVal,omitempty"`
+	Detail      string `json:"detail"`
+}
+
+// SchemaDriftCheck stores configuration and latest comparison results for structural drift monitoring.
+type SchemaDriftCheck struct {
+	ID              string            `json:"id"`
+	Name            string            `json:"name"`
+	BaselineAssetID string            `json:"baselineAssetId"`
+	BaselineDB      string            `json:"baselineDb,omitempty"`
+	BaselineSchema  string            `json:"baselineSchema,omitempty"`
+	TargetAssetID   string            `json:"targetAssetId"`
+	TargetDB        string            `json:"targetDb,omitempty"`
+	TargetSchema    string            `json:"targetSchema,omitempty"`
+	CronExpr        string            `json:"cronExpr,omitempty"`
+	NotifyChannelID string            `json:"notifyChannelId,omitempty"`
+	Enabled         bool              `json:"enabled"`
+	LastState       string            `json:"lastState"` // clean | drifted | error | never
+	LastDriftCount  int               `json:"lastDriftCount"`
+	Diffs           []SchemaDriftDiff `json:"diffs"`
+	LastRunMs       int64             `json:"lastRunMs"`
+	CreatedBy       string            `json:"createdBy"`
+	CreatedMs       int64             `json:"createdMs"`
+	UpdatedMs       int64             `json:"updatedMs"`
+}
+
+// DataArchiveJob configures throttled archival and cleanup of historical table rows.
+type DataArchiveJob struct {
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	AssetID          string `json:"assetId"`
+	DatabaseName     string `json:"databaseName,omitempty"`
+	SchemaName       string `json:"schemaName,omitempty"`
+	SourceTable      string `json:"sourceTable"`
+	TargetTable      string `json:"targetTable"`
+	TimeColumn       string `json:"timeColumn"`
+	RetainDays       int    `json:"retainDays"`
+	ExtraWhere       string `json:"extraWhere,omitempty"`
+	BatchSize        int    `json:"batchSize"`
+	SleepMs          int    `json:"sleepMs"`
+	DeleteSource     bool   `json:"deleteSource"`
+	CronExpr         string `json:"cronExpr,omitempty"`
+	Enabled          bool   `json:"enabled"`
+	LastState        string `json:"lastState"` // succeeded | dry_run | failed | never
+	LastArchivedRows int64  `json:"lastArchivedRows"`
+	LastDeletedRows  int64  `json:"lastDeletedRows"`
+	LastError        string `json:"lastError,omitempty"`
+	LastRunMs        int64  `json:"lastRunMs"`
+	CreatedBy        string `json:"createdBy"`
+	CreatedMs        int64  `json:"createdMs"`
+	UpdatedMs        int64  `json:"updatedMs"`
+}
+
+// DataAccessPolicy defines row-level WHERE predicates and column-level denial rules.
+type DataAccessPolicy struct {
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	AssetID       string   `json:"assetId,omitempty"`
+	DatabaseName  string   `json:"databaseName,omitempty"`
+	SchemaName    string   `json:"schemaName,omitempty"`
+	TableName     string   `json:"tableName,omitempty"`
+	SubjectType   string   `json:"subjectType"` // role | user
+	SubjectID     string   `json:"subjectId"`
+	DeniedColumns []string `json:"deniedColumns"`
+	RowFilterExpr string   `json:"rowFilterExpr,omitempty"`
+	Enabled       bool     `json:"enabled"`
+	CreatedBy     string   `json:"createdBy"`
+	CreatedMs     int64    `json:"createdMs"`
+	UpdatedMs     int64    `json:"updatedMs"`
+}
+
+// DistLock represents a lease row in sys_dist_lock used to coordinate HA replicas.
+type DistLock struct {
+	LockKey      string `json:"lockKey"`
+	OwnerID      string `json:"ownerId"`
+	LeaseUntilMs int64  `json:"leaseUntilMs"`
+	UpdatedMs    int64  `json:"updatedMs"`
 }
 
 func nullStr(s string) sql.NullString {

@@ -36,6 +36,9 @@ type Config struct {
 	MaxFailedLogins  int
 	LockoutDuration  time.Duration
 	ImportQuesail    string
+	ProxyPGAddr      string
+	ProxyMySQLAddr   string
+	ProxyRedisAddr   string
 }
 
 // Default returns a Config populated from environment variables and sensible defaults.
@@ -57,6 +60,9 @@ func Default() Config {
 		RefreshTokenTTL:  7 * 24 * time.Hour,
 		MaxFailedLogins:  envInt("QUESAIL_MAX_FAILED_LOGINS", 5),
 		LockoutDuration:  15 * time.Minute,
+		ProxyPGAddr:      envOr("QUESAIL_PROXY_PG_ADDR", ":15432"),
+		ProxyMySQLAddr:   envOr("QUESAIL_PROXY_MYSQL_ADDR", ":13306"),
+		ProxyRedisAddr:   envOr("QUESAIL_PROXY_REDIS_ADDR", ":16379"),
 	}
 }
 
@@ -86,6 +92,9 @@ func ParseFlags(args []string) (Config, error) {
 	fs.BoolVar(&cfg.EmbedUI, "embed-ui", cfg.EmbedUI, "Serve embedded SPA static files (requires embed_ui build tag)")
 	fs.BoolVar(&cfg.CookieSecure, "cookie-secure", cfg.CookieSecure, "Set Secure flag on refresh cookies")
 	fs.StringVar(&cfg.ImportQuesail, "import-quesail", "", "Import sanitized Quesail connections JSON file ('-' for stdin) and exit")
+	fs.StringVar(&cfg.ProxyPGAddr, "proxy-pg-addr", cfg.ProxyPGAddr, "Wire Proxy PostgreSQL listen address (empty to disable)")
+	fs.StringVar(&cfg.ProxyMySQLAddr, "proxy-mysql-addr", cfg.ProxyMySQLAddr, "Wire Proxy MySQL listen address (empty to disable)")
+	fs.StringVar(&cfg.ProxyRedisAddr, "proxy-redis-addr", cfg.ProxyRedisAddr, "Wire Proxy Redis listen address (empty to disable)")
 
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err

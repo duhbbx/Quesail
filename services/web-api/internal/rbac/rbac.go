@@ -215,7 +215,7 @@ func (e *Enforcer) CanDirectWriteAssetScope(ctx context.Context, p *Principal, a
 			if schema != "" && g.SchemaName != "*" && !matchWildcardList(schema, []string{g.SchemaName}) {
 				continue
 			}
-			if strings.EqualFold(g.AccessMode, "write") {
+			if strings.EqualFold(g.AccessMode, "write") || strings.EqualFold(g.AccessMode, "ddl") {
 				return true, "", ""
 			}
 		}
@@ -225,6 +225,42 @@ func (e *Enforcer) CanDirectWriteAssetScope(ctx context.Context, p *Principal, a
 		return true, "", ""
 	}
 	return false, "write_forbidden", "当前角色无权直接执行写操作，请提交变更工单"
+}
+
+// CanDirectDDLAssetScope determines whether a user may execute direct DDL statements against an asset.
+// For non-admin users, direct DDL grants are strictly restricted to dev assets.
+func (e *Enforcer) CanDirectDDLAssetScope(ctx context.Context, p *Principal, asset db.Asset, database, schema string) (bool, string, string) {
+	if p == nil {
+		return false, "unauthorized", "未登录或会话已过期"
+	}
+	if CanManageAllAssets(p) {
+		return true, "", ""
+	}
+	if !strings.EqualFold(asset.EnvTier, "dev") {
+		return false, "ddl_dev_only", "普通开发者的直接结构变更 (DDL) 权限仅限开发环境 (dev)，非开发环境请提交 DDL 结构变更工单审批"
+	}
+	grants, err := e.store.ListUserAssetGrants(ctx, p.User.ID, asset.ID, true, time.Now().UnixMilli())
+	if err != nil {
+		return false, "grant_check_failed", err.Error()
+	}
+	if len(grants) > 0 {
+		for _, g := range grants {
+			if database != "" && g.DatabaseName != "*" && !matchWildcardList(database, []string{g.DatabaseName}) {
+				continue
+			}
+			if schema != "" && g.SchemaName != "*" && !matchWildcardList(schema, []string{g.SchemaName}) {
+				continue
+			}
+			if strings.EqualFold(g.AccessMode, "ddl") {
+				return true, "", ""
+			}
+		}
+		return false, "grant_ddl_required", "当前数据库或 Schema 未授予结构变更 (DDL) 权限，请在「申请库权限」中申请开发环境 DDL 权限或提交 DDL 结构变更工单"
+	}
+	if p.HasCapability("query:write_direct") {
+		return true, "", ""
+	}
+	return false, "ddl_forbidden", "当前角色无权直接执行 DDL 结构变更，请申请开发环境 DDL 权限或提交变更工单"
 }
 
 // CanWriteAssetScope checks whether explicit grants allow writing in the target database/schema.
@@ -249,7 +285,7 @@ func (e *Enforcer) CanWriteAssetScope(ctx context.Context, p *Principal, asset d
 		if schema != "" && g.SchemaName != "*" && !matchWildcardList(schema, []string{g.SchemaName}) {
 			continue
 		}
-		if strings.EqualFold(g.AccessMode, "write") {
+		if strings.EqualFold(g.AccessMode, "write") || strings.EqualFold(g.AccessMode, "ddl") {
 			return true, nil
 		}
 	}

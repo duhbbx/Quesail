@@ -1,0 +1,242 @@
+name: Build & Push Quesail Web Docker Images
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: Docker image variant to build
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - full
+          - slim
+      tag_override:
+        description: Optional custom version tag (e.g. edge, v0.62.0-preview)
+        required: false
+        default: ''
+        type: string
+      push_latest:
+        description: Update :latest / :full / :slim moving tags
+        required: false
+        default: true
+        type: boolean
+      push_dockerhub:
+        description: Also push multi-arch manifests to Docker Hub (requires DOCKERHUB_USERNAME and DOCKERHUB_TOKEN secrets)
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: publish-docker-${{ github.ref }}-${{ inputs.variant || 'all' }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare Image Metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version_tag: ${{ steps.meta.outputs.version_tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      should_push_latest: ${{ steps.meta.outputs.should_push_latest }}
+      variants_json: ${{ steps.meta.outputs.variants_json }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: meta
+        run: |
+          cmake_ver="$(sed -nE 's/^project\(Quesail VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' CMakeLists.txt)"
+          cmake_suffix="$(sed -nE 's/^set\(QUESAIL_VERSION_SUFFIX "([^"]*)".*/\1/p' CMakeLists.txt | head -n 1)"
+          base_tag="v${cmake_ver}"
+          if [[ -n "$cmake_suffix" ]]; then
+            base_tag="${base_tag}-${cmake_suffix}"
+          fi
+
+          override="${{ inputs.tag_override }}"
+          if [[ -n "$override" ]]; then
+            version_tag="$override"
+          elif [[ "${{ github.event_name }}" == "push" && "${{ github.ref_type }}" == "tag" ]]; then
+            version_tag="${{ github.ref_name }}"
+          else
+            short_sha="$(git rev-parse --short HEAD)"
+            version_tag="${base_tag}-${short_sha}"
+          fi
+
+          is_prerelease="false"
+          if [[ "$version_tag" == *-beta.* || "$version_tag" == *-rc.* || "$version_tag" == *-dev* ]]; then
+            is_prerelease="true"
+          fi
+
+          should_push_latest="false"
+          if [[ "${{ inputs.push_latest }}" == "true" ]]; then
+            should_push_latest="true"
+          elif [[ "${{ github.event_name }}" == "push" && "$is_prerelease" == "false" ]]; then
+            should_push_latest="true"
+          fi
+          if [[ "${{ github.event_name }}" == "push" && "$is_prerelease" == "true" ]]; then
+            should_push_latest="false"
+          fi
+
+          case "${{ inputs.variant || 'all' }}" in
+            full) variants_json='["full"]' ;;
+            slim) variants_json='["slim"]' ;;
+            *)    variants_json='["full","slim"]' ;;
+          esac
+
+          echo "version_tag=$version_tag" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$is_prerelease" >> "$GITHUB_OUTPUT"
+          echo "should_push_latest=$should_push_latest" >> "$GITHUB_OUTPUT"
+          echo "variants_json=$variants_json" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build & Push ${{ matrix.variant }} (${{ matrix.arch }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJson(needs.prepare.outputs.variants_json) }}
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx
+        run: |
+          docker buildx create --name quesail-builder --driver docker-container --use || docker buildx use quesail-builder
+          docker buildx inspect --bootstrap
+
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Log in to Docker Hub (optional)
+        if: ${{ inputs.push_dockerhub == true && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+        env:
+          DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASS: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          printf '%s\n' "$DOCKERHUB_PASS" | docker login --username "$DOCKERHUB_USER" --password-stdin
+
+      - name: Build, smoke check, and push architecture image
+        env:
+          VARIANT: ${{ matrix.variant }}
+          ARCH: ${{ matrix.arch }}
+          VERSION_TAG: ${{ needs.prepare.outputs.version_tag }}
+          PUSH_DOCKERHUB: ${{ inputs.push_dockerhub }}
+          DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          ghcr_image="ghcr.io/${owner}/quesail-web"
+          arch_tag="${ghcr_image}:${VERSION_TAG}-${VARIANT}-${ARCH}"
+
+          docker buildx build \
+            --file "deploy/docker/Dockerfile.${VARIANT}" \
+            --platform "linux/${ARCH}" \
+            --build-arg "QUESAIL_VERSION=${VERSION_TAG}" \
+            --build-arg "VCS_REF=${GITHUB_SHA}" \
+            --cache-from "type=gha,scope=quesail-web-${VARIANT}-${ARCH}" \
+            --cache-to "type=gha,mode=max,scope=quesail-web-${VARIANT}-${ARCH}" \
+            --tag "$arch_tag" \
+            --load \
+            .
+
+          echo "Running container binary & asset smoke check..."
+          docker run --rm --entrypoint /bin/sh "$arch_tag" -c '
+            set -e
+            test -x /usr/local/bin/quesail-web
+            test -x /usr/local/bin/quesail-worker
+            test -x /usr/local/bin/quesail-mongo-worker
+            test -x /usr/local/bin/quesail-kafka-worker
+            test -f /opt/quesail/web/index.html
+            test -x /usr/local/bin/quesail-entrypoint.sh
+          '
+          if [[ "$VARIANT" == "full" ]]; then
+            docker run --rm --entrypoint /bin/sh "$arch_tag" -c '
+              set -e
+              java -version
+              test -f /usr/local/lib/quesail/jdbc/quesail-jdbc-bridge.jar
+            '
+          fi
+
+          docker push "$arch_tag"
+
+          if [[ "$PUSH_DOCKERHUB" == "true" && -n "$DOCKERHUB_USER" ]]; then
+            dh_tag="${DOCKERHUB_USER}/quesail-web:${VERSION_TAG}-${VARIANT}-${ARCH}"
+            docker tag "$arch_tag" "$dh_tag"
+            docker push "$dh_tag"
+          fi
+
+  publish:
+    name: Publish Multi-Arch Manifests
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Log in to Docker Hub (optional)
+        if: ${{ inputs.push_dockerhub == true && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+        env:
+          DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASS: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          printf '%s\n' "$DOCKERHUB_PASS" | docker login --username "$DOCKERHUB_USER" --password-stdin
+
+      - name: Create and inspect multi-arch manifest lists
+        env:
+          VERSION_TAG: ${{ needs.prepare.outputs.version_tag }}
+          VARIANTS_JSON: ${{ needs.prepare.outputs.variants_json }}
+          SHOULD_PUSH_LATEST: ${{ needs.prepare.outputs.should_push_latest }}
+          PUSH_DOCKERHUB: ${{ inputs.push_dockerhub }}
+          DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          registries=("ghcr.io/${owner}/quesail-web")
+          if [[ "$PUSH_DOCKERHUB" == "true" && -n "$DOCKERHUB_USER" ]]; then
+            registries+=("${DOCKERHUB_USER}/quesail-web")
+          fi
+
+          for image in "${registries[@]}"; do
+            if [[ "$VARIANTS_JSON" == *'"full"'* ]]; then
+              tags=(--tag "${image}:${VERSION_TAG}-full" --tag "${image}:${VERSION_TAG}")
+              if [[ "$SHOULD_PUSH_LATEST" == "true" ]]; then
+                tags+=(--tag "${image}:full" --tag "${image}:latest")
+              fi
+              docker buildx imagetools create "${tags[@]}" \
+                "${image}:${VERSION_TAG}-full-amd64" \
+                "${image}:${VERSION_TAG}-full-arm64"
+              docker buildx imagetools inspect "${image}:${VERSION_TAG}-full"
+            fi
+
+            if [[ "$VARIANTS_JSON" == *'"slim"'* ]]; then
+              tags=(--tag "${image}:${VERSION_TAG}-slim")
+              if [[ "$SHOULD_PUSH_LATEST" == "true" ]]; then
+                tags+=(--tag "${image}:slim")
+              fi
+              docker buildx imagetools create "${tags[@]}" \
+                "${image}:${VERSION_TAG}-slim-amd64" \
+                "${image}:${VERSION_TAG}-slim-arm64"
+              docker buildx imagetools inspect "${image}:${VERSION_TAG}-slim"
+            fi
+          done

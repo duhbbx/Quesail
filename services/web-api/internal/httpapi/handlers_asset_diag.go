@@ -159,6 +159,17 @@ func (s *Server) runAssetDiagnostics(ctx context.Context, asset db.Asset, p *rba
 					res.PingMethod = "skipped"
 					res.PingOK = false
 					res.PingError = "未配置有效端口，无法执行 TCP 连通性探测"
+				} else if strings.TrimSpace(asset.NetworkZoneID) != "" && s.edgeHub != nil {
+					res.PingMethod = "edge_tunnel:" + strings.TrimSpace(asset.NetworkZoneID)
+					edgeOK, edgeLat, edgeErr := s.edgeHub.ProbeZone(ctx, strings.TrimSpace(asset.NetworkZoneID), host, port)
+					res.PingOK = edgeOK
+					res.PingLatencyMs = edgeLat
+					if !edgeOK {
+						res.PingError = edgeErr
+						if hideEndpoint {
+							res.PingError = "通过 Edge Agent 探测目标网络不可达"
+						}
+					}
 				} else {
 					pingStart := time.Now()
 					dialer := net.Dialer{Timeout: 3 * time.Second}
@@ -322,8 +333,8 @@ func (s *Server) handleBatchProbeAssets(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
 		return
 	}
-	if len(assets) > 50 {
-		assets = assets[:50]
+	if len(assets) > 200 {
+		assets = assets[:200]
 	}
 
 	results := make(map[string]AssetDiagnosticResult, len(assets))

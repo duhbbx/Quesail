@@ -89,6 +89,7 @@ type ObjectNavigationPreferences struct {
 	ShowSystemObjects       bool   `json:"showSystemObjects"`
 	ShowColumns             bool   `json:"showColumns"`
 	ShowCounts              bool   `json:"showCounts"`
+	PrefetchCounts          bool   `json:"prefetchCounts"`
 	ShowComments            bool   `json:"showComments"`
 	ShowTableRowCounts      bool   `json:"showTableRowCounts"`
 	SortObjectsAlphabetically bool `json:"sortObjectsAlphabetically"`
@@ -188,6 +189,7 @@ func defaultPlatformPreferences() PlatformPreferences {
 			ShowSystemObjects:         true,
 			ShowColumns:               true,
 			ShowCounts:                true,
+			PrefetchCounts:            true,
 			ShowComments:              false,
 			ShowTableRowCounts:        true,
 			SortObjectsAlphabetically: true,

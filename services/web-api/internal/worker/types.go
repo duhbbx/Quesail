@@ -111,6 +111,7 @@ type QueryParams struct {
 	TenantUserID string      `json:"tenantUserId"`
 	Profile      Profile     `json:"profile"`
 	Database     string      `json:"database"`
+	Schema       string      `json:"schema,omitempty"`
 	SQL          string      `json:"sql"`
 	TicketExec   bool        `json:"ticketExec"`
 	Limits       QueryLimits `json:"limits"`
@@ -441,8 +442,10 @@ type TableDataResult struct {
 	HasMore           bool     `json:"hasMore"`
 	Editable          bool     `json:"editable"`
 	ReadOnlyReason    string   `json:"readOnlyReason"`
-	PrimaryKeyColumns []string `json:"primaryKeyColumns"`
-	Versions          []string `json:"versions,omitempty"`
+	PrimaryKeyColumns    []string          `json:"primaryKeyColumns"`
+	ProtectedColumns     map[string]string `json:"protectedColumns,omitempty"`
+	AutoIncrementColumns []string          `json:"autoIncrementColumns,omitempty"`
+	Versions             []string          `json:"versions,omitempty"`
 	ElapsedMs         int64    `json:"elapsedMs"`
 	Truncated         bool     `json:"truncated"`
 	CellTruncated     bool     `json:"cellTruncated"`

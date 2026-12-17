@@ -16,6 +16,7 @@ import { useApp } from '../../contexts/AppContext';
 import type { AssetItem } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { SplitPane } from './SplitPane';
+import { scanSqlParameters } from '../../utils/sqlParameters';
 import {
   deleteQueryItem,
   exportSavedQueriesJson,
@@ -316,6 +317,11 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
                             {tg}
                           </Tag>
                         ))}
+                        {scanSqlParameters(item.sql).params.length > 0 && (
+                          <Tag color="purple" style={{ margin: 0, fontSize: 10.5 }}>
+                            参数 {scanSqlParameters(item.sql).params.length}
+                          </Tag>
+                        )}
                       </Space>
                     </div>
                   );
@@ -361,6 +367,11 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
                   >
                     复制 SQL
                   </Button>
+                  {scanSqlParameters(sqlDraft).params.map((prm) => (
+                    <Tag key={prm} color="purple" style={{ margin: 0 }}>
+                      {prm}
+                    </Tag>
+                  ))}
                 </Space>
                 <Button size="small" danger icon={<DeleteOutlined />} onClick={() => void handleDelete()}>
                   删除

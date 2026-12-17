@@ -810,8 +810,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
           width: '100%'
         },
         '.cm-scroller': {
-          overflow: 'auto',
-          alignItems: 'stretch'
+          overflow: 'auto'
         },
         '.cm-content': {
           caretColor: themeSpec.colors.accent,
@@ -837,7 +836,6 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
         '.cm-gutters': {
           backgroundColor: ed.gutterBg,
           color: ed.gutterText,
-          minHeight: '100%',
           borderRight: `1px solid ${themeSpec.colors.borderSubtle}`
         },
         '.cm-activeLineGutter': {
@@ -1406,7 +1404,20 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
     if (diagnostics && diagnostics.length > 0) {
       view.dispatch({ effects: setDiagnosticsEffect.of(diagnostics) });
     }
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver((entries) => {
+            const entry = entries[0];
+            if (entry && entry.contentRect.width > 0 && entry.contentRect.height > 0) {
+              view.requestMeasure();
+            }
+          })
+        : null;
+    if (resizeObserver && hostRef.current) {
+      resizeObserver.observe(hostRef.current);
+    }
     return () => {
+      resizeObserver?.disconnect();
       completionAbortRef.current?.abort();
       view.destroy();
       viewRef.current = null;

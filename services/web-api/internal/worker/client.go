@@ -38,12 +38,37 @@ type udsMuxLane struct {
 	dialTimeout time.Duration
 	seq         *atomic.Uint64
 
+	totalCalls  atomic.Uint64
+	totalErrors atomic.Uint64
+	reconnects  atomic.Uint64
+
 	writeMu sync.Mutex
 	dialMu  sync.Mutex
 	mu      sync.Mutex
 	conn    net.Conn
 	pending map[uint64]chan rpcCallOutcome
 	closed  bool
+}
+
+// LaneStats describes real-time multiplexing telemetry for one UDS lane.
+type LaneStats struct {
+	Name        string `json:"name"`
+	Connected   bool   `json:"connected"`
+	InFlight    int    `json:"inFlight"`
+	TotalCalls  uint64 `json:"totalCalls"`
+	TotalErrors uint64 `json:"totalErrors"`
+	Reconnects  uint64 `json:"reconnects"`
+}
+
+// PoolStats aggregates worker UDS persistent lane statistics.
+type PoolStats struct {
+	SocketPath string      `json:"socketPath"`
+	Lanes      []LaneStats `json:"lanes"`
+}
+
+// StatsProvider is implemented by worker clients exposing mux telemetry.
+type StatsProvider interface {
+	Stats() PoolStats
 }
 
 func newUDSMuxLane(name, socketPath string, dialTimeout time.Duration, seq *atomic.Uint64) *udsMuxLane {
@@ -103,6 +128,7 @@ func (l *udsMuxLane) ensureConn(ctx context.Context) (net.Conn, bool, error) {
 		return existing, false, nil
 	}
 	l.conn = newConn
+	l.reconnects.Add(1)
 	l.mu.Unlock()
 
 	go l.readLoop(newConn)
@@ -365,23 +391,57 @@ func (c *UDSClient) call(ctx context.Context, method string, params any, out any
 	}
 
 	lane := c.laneForMethod(method)
+	lane.totalCalls.Add(1)
 	resp, isFresh, err := lane.roundTripOnce(callCtx, method, params)
 	// Transparently redial once if an already-open idle socket hit EOF/write failure before completing.
 	if err != nil && !isFresh && callCtx.Err() == nil {
 		resp, _, err = lane.roundTripOnce(callCtx, method, params)
 	}
 	if err != nil {
+		lane.totalErrors.Add(1)
 		return err
 	}
 	if resp.Error != nil {
+		lane.totalErrors.Add(1)
 		return resp.Error
 	}
 	if out != nil && len(resp.Result) > 0 {
 		if err := json.Unmarshal(resp.Result, out); err != nil {
+			lane.totalErrors.Add(1)
 			return fmt.Errorf("decode worker result for %s: %w", method, err)
 		}
 	}
 	return nil
+}
+
+func (l *udsMuxLane) stats() LaneStats {
+	l.mu.Lock()
+	connected := l.conn != nil && !l.closed
+	inFlight := len(l.pending)
+	l.mu.Unlock()
+	return LaneStats{
+		Name:        l.name,
+		Connected:   connected,
+		InFlight:    inFlight,
+		TotalCalls:  l.totalCalls.Load(),
+		TotalErrors: l.totalErrors.Load(),
+		Reconnects:  l.reconnects.Load(),
+	}
+}
+
+// Stats returns live multiplexed UDS lane metrics.
+func (c *UDSClient) Stats() PoolStats {
+	var lanes []LaneStats
+	if c.fastLane != nil {
+		lanes = append(lanes, c.fastLane.stats())
+	}
+	if c.queryLane != nil {
+		lanes = append(lanes, c.queryLane.stats())
+	}
+	return PoolStats{
+		SocketPath: c.socketPath,
+		Lanes:      lanes,
+	}
 }
 
 func (c *UDSClient) Ping(ctx context.Context) (PingResult, error) {
