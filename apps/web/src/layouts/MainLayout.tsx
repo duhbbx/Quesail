@@ -307,6 +307,8 @@ export const MainLayout: React.FC = () => {
             gap: 4,
             minWidth: 0,
             flex: 1,
+            height: '100%',
+            paddingRight: 8,
             overflowX: 'auto',
             overflowY: 'hidden'
           }}
@@ -406,7 +408,7 @@ export const MainLayout: React.FC = () => {
                   overflowCount={99}
                   color={themeSpec.colors.danger}
                   style={{ backgroundColor: themeSpec.colors.danger }}
-                  offset={[-4, 4]}
+                  offset={[-5, 6]}
                 >
                   {btn}
                 </Badge>
