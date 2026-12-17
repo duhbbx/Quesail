@@ -120,6 +120,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     s.minimalSqlIdentifierQuoting = flag("minimalSqlIdentifierQuoting", false);
     s.showGridColumnComments = flag("showGridColumnComments", true);
     s.freezeTransposedFieldColumns = flag("freezeTransposedFieldColumns", true);
+    s.allowExplicitColumnQueryEditing = flag("allowExplicitColumnQueryEditing", true);
     s.defaultQueryRunCurrent = flag("defaultQueryRunCurrent", false);
     s.confirmBeforeExit = flag("confirmBeforeExit", false);
     const QString damengUnit = root.value("damengVarcharUnit").toString(QStringLiteral("auto")).trimmed().toUpper();
@@ -489,6 +490,7 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"minimalSqlIdentifierQuoting", s.minimalSqlIdentifierQuoting},
                      {"showGridColumnComments", s.showGridColumnComments},
                      {"freezeTransposedFieldColumns", s.freezeTransposedFieldColumns},
+                     {"allowExplicitColumnQueryEditing", s.allowExplicitColumnQueryEditing},
                      {"defaultQueryRunCurrent", s.defaultQueryRunCurrent},
                      {"confirmBeforeExit", s.confirmBeforeExit},
                      {"damengVarcharUnit", s.damengVarcharUnit},
@@ -730,6 +732,7 @@ QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
     obj.insert(QStringLiteral("minimalSqlIdentifierQuoting"), settings.minimalSqlIdentifierQuoting);
     obj.insert(QStringLiteral("showGridColumnComments"), settings.showGridColumnComments);
     obj.insert(QStringLiteral("freezeTransposedFieldColumns"), settings.freezeTransposedFieldColumns);
+    obj.insert(QStringLiteral("allowExplicitColumnQueryEditing"), settings.allowExplicitColumnQueryEditing);
     obj.insert(QStringLiteral("formatSqlOnSave"), settings.formatSqlOnSave);
     obj.insert(QStringLiteral("autoReloadExternalScripts"), settings.autoReloadExternalScripts);
     obj.insert(QStringLiteral("advanceCursorOnLineComment"), settings.advanceCursorOnLineComment);
@@ -892,6 +895,8 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
         target.showGridColumnComments = obj.value(QStringLiteral("showGridColumnComments")).toBool(target.showGridColumnComments);
     if (obj.contains(QStringLiteral("freezeTransposedFieldColumns")))
         target.freezeTransposedFieldColumns = obj.value(QStringLiteral("freezeTransposedFieldColumns")).toBool(target.freezeTransposedFieldColumns);
+    if (obj.contains(QStringLiteral("allowExplicitColumnQueryEditing")))
+        target.allowExplicitColumnQueryEditing = obj.value(QStringLiteral("allowExplicitColumnQueryEditing")).toBool(target.allowExplicitColumnQueryEditing);
     if (obj.contains(QStringLiteral("formatSqlOnSave")))
         target.formatSqlOnSave = obj.value(QStringLiteral("formatSqlOnSave")).toBool(target.formatSqlOnSave);
     if (obj.contains(QStringLiteral("autoReloadExternalScripts")))

@@ -1301,6 +1301,31 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
     }
     return out;
 }
+
+static bool schemaColumnsCompatible(const TableDefinition& live, const TableDefinition& edited) {
+    if (!edited.node.tableProperties.value(QStringLiteral("projectedColumns")).toBool())
+        return live.columns == edited.columns;
+    if (edited.columns.isEmpty() || edited.columns.size() > live.columns.size())
+        return false;
+    QSet<int> matchedLive;
+    for (const auto& col : edited.columns) {
+        int found = -1;
+        for (int i = 0; i < live.columns.size(); ++i) {
+            if (live.columns[i].name == col.name) {
+                found = i;
+                break;
+            }
+        }
+        if (found < 0 || matchedLive.contains(found) || live.columns[found] != col)
+            return false;
+        matchedLive.insert(found);
+    }
+    const auto livePks = primaryKeyColumns(live);
+    if (livePks.isEmpty() || primaryKeyColumns(edited).size() != livePks.size())
+        return false;
+    return std::all_of(livePks.cbegin(), livePks.cend(), [&](int pk) { return matchedLive.contains(pk); });
+}
+
 DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinition& schema,const QVector<DataRowChange>& changes,const Cancellation& cancel) {
     if (isGenericJdbc(p.driver)) {
         try {
@@ -1595,7 +1620,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             databricksStructure=readTableDefinition(*db,connection,schema.node,cancel,false);
             const auto restriction=driverEditRestriction(*db,p.driver,databricksStructure->node,cancel);
             if (!restriction.isEmpty()) fail(restriction);
-            if (databricksStructure->node.key!=queryEditIdentity || databricksStructure->columns!=schema.columns)
+            if (databricksStructure->node.key!=queryEditIdentity || !schemaColumnsCompatible(*databricksStructure, schema))
                 fail("表结构或身份已改变，请重新加载。");
             driverEditTransaction(*db,TransactionAction::Begin,cancel);
             transaction=true;
@@ -1653,7 +1678,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 check(*db,"START TRANSACTION",{},cancel);
                 check(*db,"LOCK TABLE "+table+" IN EXCLUSIVE MODE WAIT 5",{},cancel);
                 const auto live=readInterSystemsTable(*db,connection,schema.node,cancel,false);
-                if (live.node.key.isEmpty() || live.node.key!=schema.node.key || live.columns!=schema.columns ||
+                if (live.node.key.isEmpty() || live.node.key!=schema.node.key || !schemaColumnsCompatible(live, schema) ||
                     !live.node.tableProperties.value("interSystemsWritable").toBool())
                     fail("InterSystems 表身份、字段或写入能力发生变化，请刷新后提交。");
             }
@@ -1719,7 +1744,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if (p.driver==K::KwDb && (kwdbTimeSeries(currentSchema.node) || currentSchema.primaryKeyName.isEmpty() ||
             schema.node.key.isEmpty() || currentSchema.node.key!=schema.node.key))
             fail("KWDB 表已改变或缺少可用主键，请重新加载。");
-        if (currentSchema.columns != schema.columns ||
+        if (!schemaColumnsCompatible(currentSchema, schema) ||
             (p.driver==K::Phoenix && (currentSchema.node.key.isEmpty() || currentSchema.node.key!=schema.node.key)) ||
             (usesTranswarpWarehouse(p.driver) && (transwarpTransactionType(p.driver,currentSchema)!=transwarpTransactionType(p.driver,schema) || currentSchema.node.key!=schema.node.key)) ||
             (p.driver == K::TdSql && (currentSchema.tdSqlShardKey != schema.tdSqlShardKey ||
@@ -1807,7 +1832,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     for (const auto key:keys)
                         if (!touched.contains(key) || (!schema.columns[key].nullable && isNull(change.values[key])))
                             fail("新增 Phoenix 记录时请填写完整行键。");
-                    requirePhoenixNewRow(*db,connection,currentSchema,change.values,cancel);
+                    requirePhoenixNewRow(*db,connection,schema,change.values,cancel);
                 } else {
                     if (touched.isEmpty()) continue;
                     for (const auto key:keys) touched<<key;
@@ -1819,7 +1844,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     const auto& value=change.state==DataRowState::Modified && column.primaryKey
                         ? change.original[index] : change.values[index];
                     if (change.defaulted.contains(index)) {
-                        const auto& initial=currentSchema.columns[index].defaultExpression;
+                        const auto& initial=schema.columns[index].defaultExpression;
                         const auto bytes=initial.toUtf8();
                         std::string error;
                         if (!sql::isSingleStatement(std::string_view(bytes.constData(),bytes.size()),scriptDialect(p.driver),error))
@@ -1838,6 +1863,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 if (p.driver == K::GoldenDb) {
                     for (const auto& key : schema.goldenDbShardKeys) {
                         const auto index = dataColumn(schema,key);
+                        if (index < 0) fail("缺少 GoldenDB 分表键字段。");
                         if (!touched.contains(index) && schema.columns[index].autoIncrement) continue;
                         if (!touched.contains(index) || isNull(change.values[index]))
                             fail("新增记录必须填写非空分表键。");
@@ -1845,6 +1871,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 }
                 if (p.driver == K::TdSql && !schema.tdSqlShardKey.isEmpty()) {
                     const auto key = dataColumn(schema,schema.tdSqlShardKey);
+                    if (key < 0) fail("缺少 TDSQL 分表键字段。");
                     const auto& field = schema.columns[key];
                     if (!touched.contains(key)) {
                         if (!field.autoIncrement) fail("新增记录必须填写分表键。");
@@ -1878,7 +1905,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 if (transwarp && fields.isEmpty()) fail("请填写至少一个字段再新增记录。");
                 for (const auto& key:rowKey) {
                     const auto position=dataColumn(schema,key);
-                    if (!touched.contains(position) || isNull(change.values[position]))
+                    if (position < 0 || !touched.contains(position) || isNull(change.values[position]))
                         fail("新增 Holodesk 记录需要填写所有 Rowkey 字段。");
                 }
                 sql = "INSERT INTO " + table;
@@ -1894,7 +1921,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 if (touched.isEmpty()) continue;
                 QStringList fields;
                 for (const auto index:touched) fields<<cols[index]+" = "+
-                    (change.defaulted.contains(index) ? ((transwarp || p.driver==K::GBase8a || isInterSystems(p.driver) || usesInformixObjectCatalog(p.driver)) ? "("+currentSchema.columns[index].defaultExpression+")" :
+                    (change.defaulted.contains(index) ? ((transwarp || p.driver==K::GBase8a || isInterSystems(p.driver) || usesInformixObjectCatalog(p.driver)) ? "("+schema.columns[index].defaultExpression+")" :
                         p.driver==K::Teradata ? "DEFAULT("+cols[index]+")" : QString("DEFAULT")) :
                         bindColumn(args,change.values[index],p.driver,schema.columns[index]));
                 if (p.driver == K::GoldenDb && std::any_of(touched.cbegin(), touched.cend(), [&](int field) {
@@ -1903,9 +1930,11 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     fail("请通过原生 SQL 迁移 GoldenDB 分表键。");
                 if (p.driver == K::GoldenDb && !schema.goldenDbPlacement.isEmpty() && schema.goldenDbShardKeys.isEmpty())
                     fail("此表采用高级分布方式，请通过原生 SQL 修改记录。");
-                if (p.driver == K::TdSql && !schema.tdSqlShardKey.isEmpty() &&
-                    touched.contains(dataColumn(schema,schema.tdSqlShardKey)))
-                    fail("TDSQL 分表键不能更新。");
+                if (p.driver == K::TdSql && !schema.tdSqlShardKey.isEmpty()) {
+                    const auto shardCol = dataColumn(schema, schema.tdSqlShardKey);
+                    if (shardCol >= 0 && touched.contains(shardCol))
+                        fail("TDSQL 分表键不能更新。");
+                }
                 sql="UPDATE "+table+" SET "+fields.join(", ")+output+" WHERE "+keyWhere(schema,change.original,args,p.driver,change.version);
             } else if(change.state==DataRowState::Deleted) {
                 sql=QString(p.driver==K::ArgoDb ? "DELETE FROM TABLE " : "DELETE FROM ")+table+output+

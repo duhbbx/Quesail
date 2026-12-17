@@ -56,6 +56,7 @@ struct ApplicationSettings {
          defaultTablePkSortDescending = false, hoverDdlPreview = true,
          minimalSqlIdentifierQuoting = false, showGridColumnComments = true,
          freezeTransposedFieldColumns = true,
+         allowExplicitColumnQueryEditing = true,
          defaultQueryRunCurrent = false, confirmBeforeExit = false,
          formatSqlOnSave = false, autoReloadExternalScripts = false,
          advanceCursorOnLineComment = false, showResultTabTooltips = true,

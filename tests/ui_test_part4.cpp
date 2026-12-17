@@ -7091,3 +7091,136 @@ void UiTest::dataPaneTransposeFrozenColumnsAndInspectorDetails() {
     QVERIFY(!dTransposedGrid->isVisibleTo(&dataPane));
     QVERIFY(!dInspectorBtn->isChecked());
 }
+
+void UiTest::explicitColumnQueryEditingPreferenceAndWorkflow() {
+    using namespace quesail;
+
+    // 1. Default value, persistence, export/import round-trip
+    QTemporaryDir prefDir;
+    QVERIFY(prefDir.isValid());
+    ApplicationSettings settings;
+    QVERIFY(settings.allowExplicitColumnQueryEditing);
+    const QByteArray bundle = exportSanitizedSettingsBundle(settings);
+    ApplicationSettings imported;
+    imported.allowExplicitColumnQueryEditing = false;
+    QVERIFY(importSanitizedSettingsBundle(bundle, imported));
+    QVERIFY(imported.allowExplicitColumnQueryEditing);
+
+    settings.allowExplicitColumnQueryEditing = false;
+    saveApplicationSettings(localStorePath(prefDir.path()), settings);
+    QVERIFY(!loadApplicationSettings(localStorePath(prefDir.path())).allowExplicitColumnQueryEditing);
+
+    // 2. Preferences UI switch checks default and toggles value
+    QWidget host;
+    ApplicationSettingsEditor editor(&host, localStorePath(prefDir.path()), ApplicationSettings{});
+    QTimer::singleShot(0, &host, [&] {
+        auto *dialog = host.findChild<QDialog *>(QStringLiteral("applicationSettings"));
+        QVERIFY(dialog && dialog->isVisible());
+        auto *toggle = dialog->findChild<QCheckBox *>(QStringLiteral("settingsAllowExplicitColumnQueryEditing"));
+        QVERIFY(toggle);
+        QVERIFY(toggle->isChecked());
+        toggle->setChecked(false);
+        auto *box = dialog->findChild<QDialogButtonBox *>();
+        QVERIFY(box);
+        QAbstractButton *acceptBtn = nullptr;
+        for (auto *btn : box->buttons()) {
+            if (box->buttonRole(btn) == QDialogButtonBox::AcceptRole) {
+                acceptBtn = btn;
+                break;
+            }
+        }
+        QVERIFY(acceptBtn);
+        acceptBtn->click();
+    });
+    QVERIFY(editor.open(sql::compiler::Dialect::SQLite, {}, 0, {}));
+    QVERIFY(!editor.settings().allowExplicitColumnQueryEditing);
+
+    // 3. End-to-end MainWindow workflow with SQLite fixture
+    QTemporaryDir directory;
+    const QString dataDir = withSqliteFixture(directory.path());
+    ConnectionProfile dbProfile;
+    dbProfile.id = QStringLiteral("sqlite-fixture");
+    dbProfile.driver = DatabaseKind::SQLite;
+    dbProfile.database = quesail::test::sqliteFixture(directory.path());
+    {
+        const auto cancel = cancellation();
+        auto db = connectDatabase(dbProfile);
+        QVERIFY(db);
+        QVERIFY(db->execute(
+            "CREATE TABLE explicit_customers (customer_id INTEGER PRIMARY KEY, full_name TEXT NOT NULL, email TEXT)",
+            {}, cancel).error.isEmpty());
+        QVERIFY(db->execute(
+            "INSERT INTO explicit_customers (customer_id, full_name, email) VALUES "
+            "(1, 'Alice', 'alice@example.com'), (2, 'Bob', 'bob@test.org')",
+            {}, cancel).error.isEmpty());
+    }
+
+    {
+        MainWindow window(dataDir);
+        window.resize(1100, 760);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
+        QVERIFY(tabs);
+        auto *pane = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(pane && pane->editor);
+
+        pane->editor->setPlainText(QStringLiteral("SELECT customer_id, email FROM explicit_customers WHERE email LIKE '%a%';"));
+        auto *runBtn = pane->findChild<QToolButton *>(QStringLiteral("runQuery"));
+        QVERIFY(runBtn);
+        QSignalSpy finished(&window, &MainWindow::queryFinished);
+        runBtn->click();
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(pane->editingResultRows(), 5000);
+
+        auto *rowEditor = pane->findChild<CachedQueryRowsEditor *>(QStringLiteral("queryResultEditor"));
+        QVERIFY(rowEditor && rowEditor->model());
+        QCOMPARE(rowEditor->model()->rowCount(), 1);
+        QVERIFY(rowEditor->model()->setData(rowEditor->model()->index(0, 1), QStringLiteral("alice.ui@example.com"), Qt::EditRole));
+        auto *commitBtn = rowEditor->findChild<QToolButton *>(QStringLiteral("commitCachedQueryRows"));
+        QVERIFY(commitBtn && commitBtn->isEnabled());
+        commitBtn->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!pane->committingResultEdits() && !pane->hasResultEdits(), 5000);
+
+        const auto cancel = cancellation();
+        auto db = connectDatabase(dbProfile);
+        const auto check = db->execute("SELECT customer_id, full_name, email FROM explicit_customers ORDER BY customer_id", {}, cancel);
+        QCOMPARE(check.rows.size(), 2);
+        QCOMPARE(check.rows[0][1].toString(), QStringLiteral("Alice"));
+        QCOMPARE(check.rows[0][2].toString(), QStringLiteral("alice.ui@example.com"));
+        QVERIFY(window.close());
+    }
+
+    // 4. Disabling preference blocks explicit-column editing while keeping SELECT * editable
+    ApplicationSettings disabledSettings = loadApplicationSettings(localStorePath(dataDir));
+    disabledSettings.allowExplicitColumnQueryEditing = false;
+    saveApplicationSettings(localStorePath(dataDir), disabledSettings);
+
+    {
+        MainWindow window(dataDir);
+        window.resize(1100, 760);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
+        QVERIFY(tabs);
+        auto *pane = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(pane && pane->editor);
+        auto *runBtn = pane->findChild<QToolButton *>(QStringLiteral("runQuery"));
+        QVERIFY(runBtn);
+
+        QSignalSpy finished(&window, &MainWindow::queryFinished);
+        pane->editor->setPlainText(QStringLiteral("SELECT customer_id, email FROM explicit_customers;"));
+        runBtn->click();
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QTest::qWait(50);
+        QVERIFY(!pane->editingResultRows());
+
+        pane->editor->setPlainText(QStringLiteral("SELECT * FROM explicit_customers;"));
+        runBtn->click();
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(pane->editingResultRows(), 5000);
+        QVERIFY(window.close());
+    }
+}

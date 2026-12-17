@@ -983,6 +983,10 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   freezeTransposedColumns->setObjectName("settingsFreezeTransposedColumns");
   freezeTransposedColumns->setChecked(settings.freezeTransposedFieldColumns);
   query->addRow(freezeTransposedColumns, "开启后，横向滚动行转列结果或表数据时，字段名与类型列保持固定不动。");
+  auto *explicitColumnQueryEdit = new PreferenceSwitch("允许显式列查询编辑结果集");
+  explicitColumnQueryEdit->setObjectName("settingsAllowExplicitColumnQueryEditing");
+  explicitColumnQueryEdit->setChecked(settings.allowExplicitColumnQueryEditing);
+  query->addRow(explicitColumnQueryEdit, "开启后，单表显式列出纯列名（无别名或表达式）且包含主键列的 SELECT 查询也可直接行内编辑。");
   auto *formatting = new QWidget;
   auto *layout = new QVBoxLayout(formatting);
   formatting->setObjectName("settingsPage");
@@ -1821,6 +1825,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.minimalSqlIdentifierQuoting = minimalQuoting->isChecked();
       settings.showGridColumnComments = showGridComments->isChecked();
       settings.freezeTransposedFieldColumns = freezeTransposedColumns->isChecked();
+      settings.allowExplicitColumnQueryEditing = explicitColumnQueryEdit->isChecked();
       settings.resultsBeside = resultLayout->currentIndex() == 1;
       settings.autoMetadata = autoMetadata->isChecked();
       settings.sshDefaults = {sshKeepAlive->value(), sshConnect->value(), sshOperation->value(), sshCompression->isChecked()};

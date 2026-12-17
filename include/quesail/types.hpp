@@ -161,6 +161,7 @@ struct QueryExecutionOptions {
     bool trackSessionDatabase = false;
     bool confirmedRedisFlush = false;
     bool trackResultSource = false;
+    bool allowExplicitColumnResultEditing = true;
     int statementLimit = sql::defaultQueryStatements;
     bool atomicScript = false;
 };

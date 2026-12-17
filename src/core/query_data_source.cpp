@@ -51,10 +51,18 @@
 
 namespace quesail {
 namespace {
+struct ExplicitColumn {
+    QStringList qualifiers;
+    QString name;
+    QString identifier;
+    bool quoted = false;
+};
+
 struct Relation {
     QStringList names;
     QStringList identifiers;
     QString filter;
+    QVector<ExplicitColumn> explicitColumns;
 };
 
 bool portableFilter(const QByteArray& bytes, const std::vector<sql::Token>& tokens,
@@ -90,48 +98,133 @@ bool portableFilter(const QByteArray& bytes, const std::vector<sql::Token>& toke
     return true;
 }
 
-std::optional<Relation> simpleSelect(const QString& text, DatabaseKind kind, bool iotdbTable = true) {
+std::optional<Relation> simpleSelect(const QString& text, DatabaseKind kind,
+                                     bool iotdbTable = true, bool allowExplicitColumns = true) {
     const auto bytes = text.toUtf8();
     if (bytes.isEmpty() || bytes.size() >= 4096 || bytes.contains('\0'))
         return {};
-    const auto lexed = sql::lex({bytes.constData(), std::size_t(bytes.size())}, scriptDialect(kind,iotdbTable));
+    const auto lexed = sql::lex({bytes.constData(), std::size_t(bytes.size())}, scriptDialect(kind, iotdbTable));
     const auto& tokens = lexed.tokens;
     if (!lexed.diagnostics.empty() || tokens.size() < 4)
         return {};
     const auto raw = [&](std::size_t i) {
         return bytes.mid(tokens[i].begin, tokens[i].end - tokens[i].begin);
     };
-    if (raw(0).toUpper() != "SELECT" || raw(1) != "*" || raw(2).toUpper() != "FROM")
+    if (raw(0).toUpper() != "SELECT")
         return {};
+    std::size_t end = tokens.size();
+    if (raw(end - 1) == ";") --end;
+    const auto decodeIdentifierToken = [&](std::size_t idx, QString& outName, QString& outIdentifier, bool& outQuoted) -> bool {
+        if (idx >= end)
+            return false;
+        const auto part = raw(idx);
+        if (tokens[idx].kind != sql::TokenKind::Identifier && tokens[idx].kind != sql::TokenKind::Word)
+            return false;
+        auto identifier = QString::fromUtf8(part);
+        auto name = identifier;
+        const bool unicodeDelimited = (kind == DatabaseKind::IvorySql || kind == DatabaseKind::HighGo) &&
+            identifier.startsWith("U&\"", Qt::CaseInsensitive);
+        outQuoted = (tokens[idx].kind == sql::TokenKind::Identifier);
+        if (unicodeDelimited) {
+            name = decodeIvorySqlIdentifier(identifier);
+            outQuoted = true;
+        } else if (outQuoted) {
+            const QChar close = identifier.startsWith('[') ? QChar(']') : identifier.front();
+            name = identifier.mid(1, identifier.size() - 2);
+            name.replace(QString(2, close), QString(close));
+        }
+        if (name.isEmpty() || (!unicodeDelimited && part.contains('\\')) || name.startsWith('#'))
+            return false;
+        outName = std::move(name);
+        outIdentifier = std::move(identifier);
+        return true;
+    };
+    Relation relation;
+    std::size_t fromIdx = 2;
+    if (raw(1) == "*") {
+        if (2 >= end || tokens[2].kind != sql::TokenKind::Word || raw(2).toUpper() != "FROM")
+            return {};
+        fromIdx = 2;
+    } else {
+        if (!allowExplicitColumns)
+            return {};
+        static const QSet<QByteArray> reservedProjectionWords{
+            "DISTINCT", "ALL", "TOP", "FIRST", "SKIP", "UNIQUE", "FROM",
+            "WHERE", "AS", "SELECT", "INTO", "NULL", "TRUE", "FALSE", "CASE", "NOT", "AND", "OR"
+        };
+        std::size_t pos = 1;
+        bool foundFrom = false;
+        while (pos < end) {
+            QStringList itemNames;
+            QStringList itemIdentifiers;
+            bool lastQuoted = false;
+            while (true) {
+                QString segName, segId;
+                bool segQuoted = false;
+                if (!decodeIdentifierToken(pos, segName, segId, segQuoted))
+                    return {};
+                const QByteArray upperRaw = raw(pos).toUpper();
+                if (!segQuoted && (reservedProjectionWords.contains(upperRaw) ||
+                                   (kind == DatabaseKind::SQLServer && raw(pos).startsWith('@'))))
+                    return {};
+                if (itemNames.size() == 3)
+                    return {};
+                itemNames << segName;
+                itemIdentifiers << segId;
+                lastQuoted = segQuoted;
+                ++pos;
+                if (pos < end && tokens[pos].kind == sql::TokenKind::Symbol && raw(pos) == ".") {
+                    ++pos;
+                    if (pos >= end)
+                        return {};
+                    continue;
+                }
+                break;
+            }
+            ExplicitColumn col;
+            col.name = itemNames.takeLast();
+            col.identifier = itemIdentifiers.last();
+            col.qualifiers = std::move(itemNames);
+            col.quoted = lastQuoted;
+            if (relation.explicitColumns.size() >= 256)
+                return {};
+            relation.explicitColumns.push_back(std::move(col));
+            if (pos >= end)
+                return {};
+            if (tokens[pos].kind == sql::TokenKind::Symbol && raw(pos) == ",") {
+                ++pos;
+                if (pos >= end)
+                    return {};
+                if (tokens[pos].kind == sql::TokenKind::Word && raw(pos).toUpper() == "FROM")
+                    return {};
+                continue;
+            }
+            if (tokens[pos].kind == sql::TokenKind::Word && raw(pos).toUpper() == "FROM") {
+                fromIdx = pos;
+                foundFrom = true;
+                break;
+            }
+            return {};
+        }
+        if (!foundFrom || relation.explicitColumns.isEmpty())
+            return {};
+    }
     // The script lexer keeps T-SQL @locals and @@registers as whole
     // words. A table variable cannot be reopened as a physical object,
     // and a new batch cannot reproduce a variable-dependent filter.
     // Decline the shortcut entirely instead of dropping its WHERE clause.
     if (kind == DatabaseKind::SQLServer &&
-        std::any_of(tokens.begin() + 3, tokens.end(), [&](const sql::Token &token) {
+        std::any_of(tokens.begin() + 1, tokens.end(), [&](const sql::Token &token) {
             return token.kind == sql::TokenKind::Word && bytes.at(int(token.begin)) == '@';
         }))
         return {};
-    std::size_t end = tokens.size();
-    if (raw(end - 1) == ";") --end;
-    Relation relation;
-    std::size_t i = 3;
+    std::size_t i = fromIdx + 1;
     while (i < end) {
-        const auto part = raw(i);
-        if (tokens[i].kind != sql::TokenKind::Identifier && tokens[i].kind != sql::TokenKind::Word)
+        QString name, identifier;
+        bool segQuoted = false;
+        if (!decodeIdentifierToken(i, name, identifier, segQuoted))
             return {};
-        auto identifier = QString::fromUtf8(part);
-        auto name = identifier;
-        const bool unicodeDelimited = (kind==DatabaseKind::IvorySql || kind==DatabaseKind::HighGo) &&
-            identifier.startsWith("U&\"",Qt::CaseInsensitive);
-        if (unicodeDelimited) name=decodeIvorySqlIdentifier(identifier);
-        else if (tokens[i].kind == sql::TokenKind::Identifier) {
-            const QChar close = identifier.startsWith('[') ? QChar(']') : identifier.front();
-            name = identifier.mid(1, identifier.size() - 2);
-            name.replace(QString(2, close), QString(close));
-        }
-        if (name.isEmpty() || (!unicodeDelimited && part.contains('\\')) || name.startsWith('#') ||
-            relation.names.size() == (kind==DatabaseKind::Dremio || (kind==DatabaseKind::IoTDb && !iotdbTable) ? 128 : (isGenericJdbc(kind) || isTrinoFamily(kind) || kind==DatabaseKind::KwDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::BigQuery || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Materialize) ? 3 : 2))
+        if (relation.names.size() == (kind==DatabaseKind::Dremio || (kind==DatabaseKind::IoTDb && !iotdbTable) ? 128 : (isGenericJdbc(kind) || isTrinoFamily(kind) || kind==DatabaseKind::KwDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::BigQuery || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Materialize) ? 3 : 2))
             return {};
         relation.names << name;
         relation.identifiers << identifier;
@@ -139,10 +232,25 @@ std::optional<Relation> simpleSelect(const QString& text, DatabaseKind kind, boo
         if (i == end || raw(i) != ".") break;
         if (++i == end) return {};
     }
+    if (relation.names.isEmpty())
+        return {};
     if (kind==DatabaseKind::BigQuery && relation.names.size()==1 && relation.names.front().contains('.')) {
         const auto parts=relation.names.front().split('.');
         if (parts.size()>3 || parts.contains(QString{})) return {};
         relation.names=parts;
+    }
+    if (!relation.explicitColumns.isEmpty()) {
+        for (const auto& col : relation.explicitColumns) {
+            if (col.qualifiers.isEmpty())
+                continue;
+            if (col.qualifiers.size() > relation.names.size())
+                return {};
+            const qsizetype offset = relation.names.size() - col.qualifiers.size();
+            for (qsizetype q = 0; q < col.qualifiers.size(); ++q) {
+                if (col.qualifiers[q].compare(relation.names[offset + q], Qt::CaseInsensitive) != 0)
+                    return {};
+            }
+        }
     }
     if (i == end)
         return relation;
@@ -868,9 +976,87 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
     return databaseId + '/' + row.value(1).toString() + '/' + QString::number(id);
 }
 
+static std::optional<TableDefinition> projectEditableSchema(
+    const TableDefinition& fullSchema,
+    const QVector<ExplicitColumn>& explicitColumns,
+    const QueryResult& snapshot,
+    DatabaseKind kind) {
+    if (!fullSchema.exists)
+        return {};
+    if (explicitColumns.isEmpty()) {
+        QStringList columns;
+        for (const auto& column : fullSchema.columns)
+            columns << column.name;
+        if (columns != snapshot.columns)
+            return {};
+        return fullSchema;
+    }
+    if (snapshot.columns.size() != explicitColumns.size() || snapshot.columns.isEmpty())
+        return {};
+    const auto fullPks = primaryKeyColumns(fullSchema);
+    if (fullPks.isEmpty())
+        return {};
+    const bool allowQuotedCaseFallback =
+        (kind == DatabaseKind::SQLite || isMySqlFamily(kind) || kind == DatabaseKind::SQLServer);
+    TableDefinition projected = fullSchema;
+    projected.columns.clear();
+    QSet<int> usedIndices;
+    for (qsizetype i = 0; i < explicitColumns.size(); ++i) {
+        const auto& explicitCol = explicitColumns[i];
+        int matched = -1;
+        for (int c = 0; c < fullSchema.columns.size(); ++c) {
+            if (fullSchema.columns[c].name == explicitCol.name) {
+                matched = c;
+                break;
+            }
+        }
+        if (matched < 0 && (!explicitCol.quoted || allowQuotedCaseFallback)) {
+            int ciMatch = -1;
+            int ciCount = 0;
+            for (int c = 0; c < fullSchema.columns.size(); ++c) {
+                if (fullSchema.columns[c].name.compare(explicitCol.name, Qt::CaseInsensitive) == 0) {
+                    ciMatch = c;
+                    ++ciCount;
+                }
+            }
+            if (ciCount == 1)
+                matched = ciMatch;
+        }
+        if (matched < 0 || usedIndices.contains(matched))
+            return {};
+        const auto& colDef = fullSchema.columns[matched];
+        if (snapshot.columns[i].compare(colDef.name, Qt::CaseInsensitive) != 0)
+            return {};
+        usedIndices.insert(matched);
+        projected.columns.push_back(colDef);
+    }
+    if (primaryKeyColumns(projected).size() != fullPks.size())
+        return {};
+    if (kind == DatabaseKind::TdSql && !fullSchema.tdSqlShardKey.isEmpty()) {
+        const bool hasShard = std::any_of(projected.columns.cbegin(), projected.columns.cend(), [&](const TableColumn& c) {
+            return c.name == fullSchema.tdSqlShardKey;
+        });
+        if (!hasShard)
+            return {};
+    }
+    if (kind == DatabaseKind::GoldenDb && !fullSchema.goldenDbShardKeys.isEmpty()) {
+        for (const auto& shardKey : fullSchema.goldenDbShardKeys) {
+            const bool hasShard = std::any_of(projected.columns.cbegin(), projected.columns.cend(), [&](const TableColumn& c) {
+                return c.name == shardKey;
+            });
+            if (!hasShard)
+                return {};
+        }
+    }
+    if (projected.columns != fullSchema.columns)
+        projected.node.tableProperties[QStringLiteral("projectedColumns")] = true;
+    return projected;
+}
+
 static std::shared_ptr<const EditableQuerySnapshot> editSnapshot(
     Database& db, const ConnectionProfile& profile, const QueryDataSource& source,
-    const QueryResult& snapshot, const Cancellation& cancel) {
+    const QueryResult& snapshot, const Cancellation& cancel,
+    const QVector<ExplicitColumn>& explicitColumns = {}) {
     if (profile.http.enabled || snapshot.cellTruncated || !snapshot.error.isEmpty() || snapshot.cancelled)
         return {};
     CatalogNode node;
@@ -938,9 +1124,11 @@ static std::shared_ptr<const EditableQuerySnapshot> editSnapshot(
             !std::all_of(schema.columns.cbegin(),schema.columns.cend(),verticaScalarColumn))) return {};
     if (profile.driver==DatabaseKind::DatabricksSql && !schema.node.tableProperties.value("databricksCatalogCommits").toBool())
         return {};
+    auto projectedSchema = projectEditableSchema(schema, explicitColumns, snapshot, profile.driver);
+    if (!projectedSchema) return {};
+    schema = std::move(*projectedSchema);
     QStringList columns;
     for (const auto& column : schema.columns) columns << column.name;
-    if (!schema.exists || columns!=snapshot.columns) return {};
     if (profile.driver==DatabaseKind::Firebird && snapshot.truncated) return {};
     if (usesInformixObjectCatalog(profile.driver) &&
         (snapshot.truncated || schema.node.key != identity ||
@@ -954,6 +1142,7 @@ static std::shared_ptr<const EditableQuerySnapshot> editSnapshot(
     if (profile.driver == DatabaseKind::SQLite &&
         queryEditTableIdentity(db, node, cancel, profile.driver) != identity) return {};
     if (profile.driver==DatabaseKind::Hive || usesSparkObjectDialect(profile.driver) || profile.driver==DatabaseKind::Impala) {
+        if (!explicitColumns.isEmpty()) return {};
         const bool spark=usesSparkObjectDialect(profile.driver);
         const bool impala=profile.driver==DatabaseKind::Impala;
         if (snapshot.rows.isEmpty() || snapshot.rows.size()>250 || snapshot.truncated ||
@@ -1001,7 +1190,8 @@ static std::shared_ptr<const EditableQuerySnapshot> editSnapshot(
 
 std::optional<QueryDataSource> queryDataSource(Database& database, const ConnectionProfile& profile,
                                                const QString& text, const Cancellation& cancel,
-                                               const QueryResult* snapshot) {
+                                               const QueryResult* snapshot,
+                                               bool allowExplicitColumns) {
     using K = DatabaseKind;
     const auto kind = profile.driver;
     const bool directCatalog = kind == K::Firebird || kind == K::Db2 || isH2Family(kind) ||
@@ -1017,10 +1207,14 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
                 QRegularExpression::CaseInsensitiveOption);
             if (alternateMode.match(profile.jdbcConnectionUrl.trimmed()).hasMatch()) return {};
         }
-        const auto relation = simpleSelect(text, kind,profile.iotdbTable);
+        const auto relation = simpleSelect(text, kind, profile.iotdbTable, allowExplicitColumns);
         if (!relation)
             return {};
+        const bool explicitProjection = !relation->explicitColumns.isEmpty();
+        if (explicitProjection && !snapshot)
+            return {};
         if (isGenericJdbc(kind)) {
+            if (explicitProjection) return {};
             // Only a fully qualified SELECT * produced from the same catalog rules
             // can attach an editable snapshot to an arbitrary query result.
             const auto names=readGenericJdbcNames(database,cancel);
@@ -1073,10 +1267,12 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
             if (snapshot && !profile.http.enabled && !table.node.key.isEmpty() &&
                 table.node.tableProperties.value("interSystemsWritable").toBool() &&
                 std::all_of(table.columns.cbegin(),table.columns.cend(),interSystemsScalar))
-                source.editableSnapshot=editSnapshot(database,profile,source,*snapshot,cancel);
+                source.editableSnapshot=editSnapshot(database,profile,source,*snapshot,cancel,relation->explicitColumns);
+            if (explicitProjection && !source.editableSnapshot) return {};
             return source;
         }
         if (isStreamingSql(kind)) {
+            if (explicitProjection) return {};
             CatalogNode node;
             node.kind="table";
             node.database=profile.database;
@@ -1106,6 +1302,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
             return source;
         }
         if (kind==K::Dremio) {
+            if (explicitProjection) return {};
             if (relation->names.size()<2) return {};
             auto parts=relation->names;
             CatalogNode node;
@@ -1153,6 +1350,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
             return source;
         }
         if (isTrinoFamily(kind)) {
+            if (explicitProjection) return {};
             const auto namespaces=database.execute("SELECT current_catalog,current_schema",{1,8192,1024},cancel);
             if (namespaces.cancelled || !namespaces.error.isEmpty() || namespaces.rows.size()!=1) return {};
             CatalogNode node;
@@ -1185,14 +1383,16 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
             QueryDataSource source{table.node.database,table.node.schema,node.object,relation->filter};
             if (!snapshot || profile.http.enabled || kwdbTimeSeries(table.node) || table.node.key.isEmpty() ||
                 snapshot->truncated || snapshot->cellTruncated || snapshot->cancelled || !snapshot->error.isEmpty() ||
-                primaryKeyColumns(table).isEmpty()) return source;
-            QStringList fields;
-            for (const auto& field:table.columns) fields<<field.name;
-            if (snapshot->columns!=fields) return source;
-            source.editableSnapshot=std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{table,{}});
+                primaryKeyColumns(table).isEmpty())
+                return explicitProjection ? std::optional<QueryDataSource>{} : source;
+            auto projected = projectEditableSchema(table, relation->explicitColumns, *snapshot, kind);
+            if (!projected)
+                return explicitProjection ? std::optional<QueryDataSource>{} : source;
+            source.editableSnapshot=std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{std::move(*projected),{}});
             return source;
         }
         if (kind==K::CnosDb) {
+            if (explicitProjection) return {};
             CatalogNode node;
             node.kind="table";
             node.database=relation->names.size()==2?relation->names.front():profile.database;
@@ -1209,6 +1409,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
             return source;
         }
         if (kind==K::IoTDb) {
+            if (explicitProjection) return {};
             CatalogNode node;
             node.kind=profile.iotdbTable?"table":"iotdbDevice";
             if (profile.iotdbTable) {
@@ -1227,6 +1428,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
             return source;
         }
         if (kind==K::Tdengine) {
+            if (explicitProjection) return {};
             if (relation->names.empty() || relation->names.size()>2) return {};
             CatalogNode node;
             node.kind="table";
@@ -1250,6 +1452,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
             return source;
         }
         if (kind==K::QuestDb) {
+            if (explicitProjection) return {};
             if (relation->names.size()!=1) return {};
             CatalogNode node;
             node.kind="table";
@@ -1289,7 +1492,8 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
                 result.rows.size()!=1 || result.rows.front().value(1).toString()!=name)
                 return {};
             QueryDataSource source{profile.database,schema,name,relation->filter};
-            if (snapshot) source.editableSnapshot=editSnapshot(database,profile,source,*snapshot,cancel);
+            if (snapshot) source.editableSnapshot=editSnapshot(database,profile,source,*snapshot,cancel,relation->explicitColumns);
+            if (explicitProjection && !source.editableSnapshot) return {};
             return source;
         }
         if (kind==K::GBase8a) {
@@ -1309,7 +1513,8 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
             if (match.cancelled || match.truncated || match.cellTruncated || !match.error.isEmpty() || match.rows.size()!=1)
                 return {};
             QueryDataSource source{match.rows.front().value(0).toString(),{},match.rows.front().value(1).toString(),relation->filter};
-            if (snapshot) source.editableSnapshot=editSnapshot(database,profile,source,*snapshot,cancel);
+            if (snapshot) source.editableSnapshot=editSnapshot(database,profile,source,*snapshot,cancel,relation->explicitColumns);
+            if (explicitProjection && !source.editableSnapshot) return {};
             return source;
         }
         if (kind==K::Exasol) {
@@ -1322,7 +1527,8 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
             if (match.cancelled || match.truncated || match.cellTruncated || !match.error.isEmpty() || match.rows.size()!=1)
                 return {};
             QueryDataSource source{profile.database,match.rows.front().value(0).toString(),match.rows.front().value(1).toString(),relation->filter};
-            if (snapshot) source.editableSnapshot=editSnapshot(database,profile,source,*snapshot,cancel);
+            if (snapshot) source.editableSnapshot=editSnapshot(database,profile,source,*snapshot,cancel,relation->explicitColumns);
+            if (explicitProjection && !source.editableSnapshot) return {};
             return source;
         }
         if (kind==K::Teradata) {
@@ -1334,7 +1540,8 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
             if (match.cancelled || match.truncated || match.cellTruncated || !match.error.isEmpty() || match.rows.size()!=1)
                 return {};
             QueryDataSource source{match.rows.front().value(0).toString(),{},match.rows.front().value(1).toString(),relation->filter};
-            if (snapshot) source.editableSnapshot=editSnapshot(database,profile,source,*snapshot,cancel);
+            if (snapshot) source.editableSnapshot=editSnapshot(database,profile,source,*snapshot,cancel,relation->explicitColumns);
+            if (explicitProjection && !source.editableSnapshot) return {};
             return source;
         }
         if (kind==K::Vertica) {
@@ -1348,7 +1555,8 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
                 return {};
             QueryDataSource source{profile.database,match.rows.front().value(0).toString(),
                                    match.rows.front().value(1).toString(),relation->filter};
-            if (snapshot) source.editableSnapshot=editSnapshot(database,profile,source,*snapshot,cancel);
+            if (snapshot) source.editableSnapshot=editSnapshot(database,profile,source,*snapshot,cancel,relation->explicitColumns);
+            if (explicitProjection && !source.editableSnapshot) return {};
             return source;
         }
         if (kind==K::SapHana) {
@@ -1366,15 +1574,17 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
             QueryDataSource source{table.node.database,table.node.schema,table.node.object,relation->filter};
             if (!snapshot || table.node.key.isEmpty() || primaryKeyColumns(table).isEmpty() ||
                 snapshot->truncated || snapshot->cellTruncated || snapshot->cancelled || !snapshot->error.isEmpty() ||
-                !std::all_of(table.columns.cbegin(),table.columns.cend(),hanaScalarColumn)) return source;
-            QStringList fields;
-            for (const auto& column : table.columns) fields<<column.name;
-            if (fields!=snapshot->columns) return source;
-            source.editableSnapshot=std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{std::move(table),{}});
+                !std::all_of(table.columns.cbegin(),table.columns.cend(),hanaScalarColumn))
+                return explicitProjection ? std::optional<QueryDataSource>{} : source;
+            auto projected = projectEditableSchema(table, relation->explicitColumns, *snapshot, kind);
+            if (!projected)
+                return explicitProjection ? std::optional<QueryDataSource>{} : source;
+            source.editableSnapshot=std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{std::move(*projected),{}});
             return source;
         }
         if (kind==K::BigQuery || isSpanner(kind)) {
             const bool bigquery=kind==K::BigQuery;
+            if (explicitProjection && bigquery) return {};
             CatalogNode node;
             node.kind="table";
             node.database=bigquery ? profile.database.section('.',0,0) : profile.database;
@@ -1393,18 +1603,23 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
                 keys.isEmpty() || snapshot->truncated || snapshot->cellTruncated || snapshot->cancelled ||
                 !snapshot->error.isEmpty() || !std::all_of(table.columns.cbegin(),table.columns.cend(),
                     bigquery ? bigQueryScalarColumn : kind==K::SpannerPostgres ? spannerPostgresScalarColumn : spannerScalarColumn))
-                return source;
-            QStringList fields;
-            for (const auto& column : table.columns) fields<<column.name;
-            if (fields!=snapshot->columns) return source;
+                return explicitProjection ? std::optional<QueryDataSource>{} : source;
+            auto projected = projectEditableSchema(table, relation->explicitColumns, *snapshot, kind);
+            if (!projected)
+                return explicitProjection ? std::optional<QueryDataSource>{} : source;
+            const auto projectedKeys = primaryKeyColumns(*projected);
             for (const auto& row : snapshot->rows) {
-                if (row.size()!=fields.size()) return source;
-                for (const auto field : keys) if (row[field].isNull()) return source;
+                if (row.size()!=projected->columns.size())
+                    return explicitProjection ? std::optional<QueryDataSource>{} : source;
+                for (const auto field : projectedKeys)
+                    if (row[field].isNull())
+                        return explicitProjection ? std::optional<QueryDataSource>{} : source;
             }
-            source.editableSnapshot=std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{std::move(table),{}});
+            source.editableSnapshot=std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{std::move(*projected),{}});
             return source;
         }
         if (kind==K::Access) {
+            if (explicitProjection) return {};
             if (relation->names.size()!=1) return {};
             CatalogNode node;
             node.kind="table";
@@ -1426,6 +1641,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
             return source;
         }
         if (kind==K::ManticoreSearch) {
+            if (explicitProjection) return {};
             if (relation->names.size()!=1) return {};
             CatalogNode node;
             node.kind="table";
@@ -1452,12 +1668,13 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
             auto source = catalogTable(database, profile, *relation, cancel);
             if (source && supportsCachedQueryEditing(kind) && snapshot) {
                 try {
-                    source->editableSnapshot=editSnapshot(database,profile,*source,*snapshot,cancel);
+                    source->editableSnapshot=editSnapshot(database,profile,*source,*snapshot,cancel,relation->explicitColumns);
                 } catch (const std::exception&) {
                     if (cancel->load()) return {};
                     if (kind!=K::HsqlDb) throw;
                 }
             }
+            if (explicitProjection && (!source || !source->editableSnapshot)) return {};
             return source;
         }
         const auto name = relation->names.last();
@@ -1479,7 +1696,8 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
             if (row.value(0).toString() != "main" || row.value(2).toString() != "table")
                 return {};
             QueryDataSource source{"main", "main", row.value(1).toString(), relation->filter};
-            if (snapshot) source.editableSnapshot = editSnapshot(database, profile, source, *snapshot, cancel);
+            if (snapshot) source.editableSnapshot = editSnapshot(database, profile, source, *snapshot, cancel, relation->explicitColumns);
+            if (explicitProjection && !source.editableSnapshot) return {};
             return source;
         }
         if (isMySqlFamily(kind)) {
@@ -1519,11 +1737,12 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
                 // PROCESS may be withheld from otherwise editable tables. Keep the
                 // normal table data page available if the stronger check fails.
                 try {
-                    source.editableSnapshot = editSnapshot(database, profile, source, *snapshot, cancel);
+                    source.editableSnapshot = editSnapshot(database, profile, source, *snapshot, cancel, relation->explicitColumns);
                 } catch (const std::exception&) {
                     if (cancel->load()) return {};
                 }
             }
+            if (explicitProjection && !source.editableSnapshot) return {};
             return source;
         }
         QueryResult match;
@@ -1602,11 +1821,12 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
         if ((kind==K::SQLServer || usesPostgresResultValues(kind)) && snapshot &&
             (kind!=K::Doltgres || owned)) {
             try {
-                source.editableSnapshot=editSnapshot(database,profile,source,*snapshot,cancel);
+                source.editableSnapshot=editSnapshot(database,profile,source,*snapshot,cancel,relation->explicitColumns);
             } catch (const std::exception&) {
                 if (cancel->load()) return {};
             }
         }
+        if (explicitProjection && !source.editableSnapshot) return {};
         return source;
     } catch (const std::exception&) {
         // Missing catalog privileges or old server versions only remove the shortcut.

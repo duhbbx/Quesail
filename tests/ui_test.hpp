@@ -515,4 +515,5 @@ private slots:
     void workspaceTabsDoubleClickInlineRenameAndPersistence();
     void calmToolbarHighlightsAndFullTableTranspose();
     void dataPaneTransposeFrozenColumnsAndInspectorDetails();
+    void explicitColumnQueryEditingPreferenceAndWorkflow();
 };

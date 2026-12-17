@@ -335,7 +335,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
          [path = quesail::localStorePath(dataDirectory_)](const QString &profile,const QString &database,const QString &sql) {
              return expandStoredQuerySnippets(path,profile,database,sql);
          }},
-        preferences_.querySafety, preferences_.queryStatementLimit, this);
+        preferences_.querySafety, preferences_.queryStatementLimit,
+        preferences_.allowExplicitColumnQueryEditing, this);
     connect(querySessions_, &QuerySessionController::activityChanged,
             this, &MainWindow::refreshWorkspaceActivity);
     connect(querySessions_, &QuerySessionController::operationFinished,
@@ -1111,6 +1112,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                 if (pane->limit)
                     limits.maxRows = pane->limit->currentData().toInt();
                 const quint64 generation = pane->resultPageGeneration(targetPage);
+                const bool allowExplicitColumns = preferences_.allowExplicitColumnQueryEditing;
                 QPointer<QueryPane> paneGuard(pane);
                 QPointer<QWidget> pageGuard(targetPage);
                 struct RefreshedPageData {
@@ -1118,7 +1120,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                     std::optional<quesail::QueryDataSource> source;
                 };
                 runDatabaseJob(pane,
-                    [target = std::move(target), schemaName, sourceSql, limits]() -> RefreshedPageData {
+                    [target = std::move(target), schemaName, sourceSql, limits, allowExplicitColumns]() -> RefreshedPageData {
                         const auto cancel = quesail::cancellation();
                         auto db = quesail::connectDatabase(target);
                         if (!schemaName.isEmpty())
@@ -1129,7 +1131,8 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                             auto sourceProfile = target;
                             if (target.driver == quesail::DatabaseKind::BigQuery && !schemaName.isEmpty())
                                 sourceProfile.database = target.database.section('.', 0, 0) + QLatin1Char('.') + schemaName;
-                            payload.source = quesail::queryDataSource(*db, sourceProfile, sourceSql, cancel, &payload.result);
+                            payload.source = quesail::queryDataSource(*db, sourceProfile, sourceSql, cancel, &payload.result,
+                                                                      allowExplicitColumns);
                             if (payload.source)
                                 payload.source->sourceSql = sourceSql;
                         }
