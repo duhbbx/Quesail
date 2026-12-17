@@ -844,6 +844,517 @@ auto Completer::clickHouseSettingsGrammar() -> bool {
     return true;
   }
 
+namespace {
+
+char preferredStringLiteralQuote(Dialect dialect) {
+  switch (dialect) {
+  case Dialect::Access:
+  case Dialect::CouchbaseSql:
+    return '"';
+  default:
+    return '\'';
+  }
+}
+
+bool dialectSupportsIlike(Dialect dialect) {
+  switch (dialect) {
+  case Dialect::PostgreSQL:
+  case Dialect::Snowflake:
+  case Dialect::Trino:
+  case Dialect::Vertica:
+  case Dialect::Netezza:
+  case Dialect::Databend:
+  case Dialect::SparkSql:
+    return true;
+  default:
+    return false;
+  }
+}
+
+bool dialectSupportsRegexp(Dialect dialect) {
+  switch (dialect) {
+  case Dialect::MySQL:
+  case Dialect::MariaDB:
+  case Dialect::OceanBase:
+  case Dialect::TiDB:
+  case Dialect::SQLite:
+  case Dialect::Snowflake:
+  case Dialect::Trino:
+  case Dialect::SparkSql:
+    return true;
+  default:
+    return false;
+  }
+}
+
+bool dialectSupportsRlike(Dialect dialect) {
+  switch (dialect) {
+  case Dialect::MySQL:
+  case Dialect::MariaDB:
+  case Dialect::OceanBase:
+  case Dialect::TiDB:
+  case Dialect::Snowflake:
+  case Dialect::SparkSql:
+    return true;
+  default:
+    return false;
+  }
+}
+
+bool dialectSupportsSimilarTo(Dialect dialect, const LanguageOptions &language) {
+  return (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(language.extension)) ||
+         dialect == Dialect::Firebird || dialect == Dialect::HsqlDb;
+}
+
+bool isStringLikeType(ValueType category, TypeFamily family) {
+  if (category == ValueType::String) return true;
+  return family == TypeFamily::String ||
+         family == TypeFamily::Character ||
+         family == TypeFamily::VarCharacter;
+}
+
+} // namespace
+
+auto Completer::predicateOperatorGrammar() -> bool {
+    if (before.empty() || parameterPrefix || quotedPrefix || !qualifier.empty() || followingDot)
+      return false;
+    if (before.back().kind == TokenKind::End || before.back().range.end > result.replacement.begin)
+      return false;
+    if (isInterSystemsSql(dialect) && !prefix.empty() && prefix.front() == '%')
+      return false;
+
+    std::vector<const Token *> terms;
+    std::size_t closed = 0;
+    for (std::size_t i = before.size(), scanned = 0; i && scanned < 384; --i, ++scanned) {
+      if ((scanned & 63u) == 0) stop();
+      const auto &t = before.at(i - 1);
+      if (t.kind == TokenKind::Comment) continue;
+      if (t.kind == TokenKind::Symbol && t.value == ")") {
+        if (!closed) terms.push_back(&t);
+        ++closed;
+        continue;
+      }
+      if (t.kind == TokenKind::Symbol && t.value == "(") {
+        if (!closed) break;
+        --closed;
+        continue;
+      }
+      if (closed) continue;
+      if (t.kind == TokenKind::Symbol && t.value == ";") break;
+      terms.push_back(&t);
+      if (t.kind == TokenKind::Word) {
+        const auto w = fold(t.value);
+        if (w == "SELECT" || w == "UPDATE" || w == "DELETE" || w == "MERGE") break;
+      }
+    }
+    if (terms.size() < 2) return false;
+    std::reverse(terms.begin(), terms.end());
+
+    const auto word = [&](std::size_t i) -> std::string {
+      return i < terms.size() && terms[i]->kind == TokenKind::Word ? fold(terms[i]->value) : std::string{};
+    };
+    static const std::set<std::string_view> clauses{
+        "SELECT", "FROM", "JOIN", "APPLY", "WHERE", "ON", "GROUP", "HAVING",
+        "ORDER", "LIMIT", "OFFSET", "FETCH", "WINDOW", "UNION", "EXCEPT",
+        "INTERSECT", "INTO", "FOR", "RETURNING", "QUALIFY", "CONNECT", "START",
+        "USING", "SET", "VALUES", "UPDATE", "DELETE", "MERGE", "WHEN", "THEN",
+        "ELSE", "END"};
+    std::size_t head = 0;
+    bool hasHead = false;
+    for (std::size_t i = 0; i < terms.size(); ++i) {
+      const auto token = word(i);
+      if (token.empty()) continue;
+      if (i > 0 && isSymbol(*terms[i - 1], ".")) continue;
+      if (dialect == Dialect::Db2 && token == "ORDER" && word(i + 1) == "OF") continue;
+      if (clauses.count(token)) {
+        head = i;
+        hasHead = true;
+      }
+    }
+    if (!hasHead) return false;
+
+    const auto clause = word(head);
+    const bool hierarchyGrammar = dialect == Dialect::Oracle || dialect == Dialect::Exasol;
+    const bool hierarchyClause = hierarchyGrammar && (clause == "CONNECT" || clause == "START");
+    bool allowedClause = clause == "WHERE" || clause == "HAVING" || clause == "QUALIFY" || hierarchyClause;
+    if (clause == "ON") {
+      for (std::size_t i = 0; i < head; ++i) {
+        const auto w = word(i);
+        if (w == "JOIN" || w == "APPLY" || w == "USING" || w == "MERGE") {
+          allowedClause = true;
+          break;
+        }
+      }
+    } else if (clause == "WHEN") {
+      allowedClause = !caseFrames.empty() && caseFrames.back().phase == CasePhase::Condition;
+    }
+    if (!allowedClause) return false;
+
+    std::size_t predStart = head + 1;
+    if (clause == "CONNECT" && word(predStart) == "BY") {
+      ++predStart;
+      if (dialect == Dialect::Oracle && word(predStart) == "NOCYCLE") ++predStart;
+    } else if (clause == "START" && word(predStart) == "WITH") {
+      ++predStart;
+    }
+    if (predStart >= terms.size()) return false;
+
+    enum class Stage {
+      Start,
+      Operand,
+      Dot,
+      ExprInfix,
+      AfterNot,
+      AfterIs,
+      AfterIsNot,
+      AfterIsDistinct,
+      AfterNotSimilar,
+      AfterPredicateOp,
+      AfterBetween,
+      AfterBetweenLow,
+      AfterBetweenAnd,
+      Complete
+    };
+
+    const auto isComparisonSym = [](std::string_view v) {
+      return v == "=" || v == "!=" || v == "<>" || v == "<" || v == "<=" ||
+             v == ">" || v == ">=" || v == "<=>";
+    };
+    const auto isExprInfixSym = [](std::string_view v) {
+      return v == "+" || v == "-" || v == "*" || v == "/" || v == "%" ||
+             v == "||" || v == "->" || v == "->>" || v == "#>" || v == "#>>" ||
+             v == "::";
+    };
+    const auto isOperandToken = [](const Token &t) {
+      return ident(t) || t.kind == TokenKind::String || t.kind == TokenKind::Number ||
+             t.kind == TokenKind::BinaryLiteral || t.kind == TokenKind::Variable;
+    };
+
+    Stage stage = Stage::Start;
+    for (std::size_t i = predStart; i < terms.size(); ++i) {
+      const auto &tok = *terms[i];
+      const auto w = tok.kind == TokenKind::Word ? fold(tok.value) : std::string{};
+      if (w == "AND") {
+        if (stage == Stage::AfterBetweenLow) stage = Stage::AfterBetweenAnd;
+        else stage = Stage::Start;
+        continue;
+      }
+      if (w == "OR") {
+        stage = Stage::Start;
+        continue;
+      }
+      if (stage == Stage::Start) {
+        if (w == "NOT" || (hierarchyClause && w == "PRIOR")) continue;
+        if (w == "EXISTS") {
+          stage = Stage::AfterPredicateOp;
+          continue;
+        }
+        if (isOperandToken(tok)) stage = Stage::Operand;
+        else if (isSymbol(tok, ")")) stage = Stage::Complete;
+        else stage = Stage::ExprInfix;
+        continue;
+      }
+      if (stage == Stage::Dot) {
+        if (ident(tok)) stage = Stage::Operand;
+        else stage = Stage::ExprInfix;
+        continue;
+      }
+      if (stage == Stage::ExprInfix) {
+        if (isOperandToken(tok) || isSymbol(tok, ")")) stage = Stage::Operand;
+        continue;
+      }
+      if (stage == Stage::Operand) {
+        if (isSymbol(tok, ".")) {
+          stage = Stage::Dot;
+        } else if (isSymbol(tok, ")")) {
+          stage = Stage::Operand;
+        } else if (tok.kind == TokenKind::Symbol && isExprInfixSym(tok.value)) {
+          stage = Stage::ExprInfix;
+        } else if (tok.kind == TokenKind::Symbol && isComparisonSym(tok.value)) {
+          stage = Stage::AfterPredicateOp;
+        } else if (w == "NOT") {
+          stage = Stage::AfterNot;
+        } else if (w == "IS") {
+          stage = Stage::AfterIs;
+        } else if (w == "BETWEEN") {
+          stage = Stage::AfterBetween;
+        } else if (w == "LIKE" || w == "ILIKE" || w == "IN" || w == "REGEXP" || w == "RLIKE" || w == "GLOB") {
+          stage = Stage::AfterPredicateOp;
+        } else if (w == "SIMILAR") {
+          stage = Stage::AfterNotSimilar;
+        } else if (tok.kind == TokenKind::Word) {
+          stage = Stage::Operand;
+        } else {
+          stage = Stage::Complete;
+        }
+        continue;
+      }
+      if (stage == Stage::AfterNot) {
+        if (w == "LIKE" || w == "ILIKE" || w == "IN" || w == "REGEXP" || w == "RLIKE" || w == "GLOB") {
+          stage = Stage::AfterPredicateOp;
+        } else if (w == "BETWEEN") {
+          stage = Stage::AfterBetween;
+        } else if (w == "SIMILAR") {
+          stage = Stage::AfterNotSimilar;
+        } else {
+          stage = Stage::AfterPredicateOp;
+        }
+        continue;
+      }
+      if (stage == Stage::AfterNotSimilar) {
+        if (w == "TO") stage = Stage::AfterPredicateOp;
+        else stage = Stage::Complete;
+        continue;
+      }
+      if (stage == Stage::AfterIs) {
+        if (w == "NOT") stage = Stage::AfterIsNot;
+        else if (w == "DISTINCT") stage = Stage::AfterIsDistinct;
+        else stage = Stage::Complete;
+        continue;
+      }
+      if (stage == Stage::AfterIsNot) {
+        if (w == "DISTINCT") stage = Stage::AfterIsDistinct;
+        else stage = Stage::Complete;
+        continue;
+      }
+      if (stage == Stage::AfterIsDistinct) {
+        if (w == "FROM") stage = Stage::AfterPredicateOp;
+        else stage = Stage::Complete;
+        continue;
+      }
+      if (stage == Stage::AfterBetween) {
+        if (isOperandToken(tok) || isSymbol(tok, ")")) stage = Stage::AfterBetweenLow;
+        continue;
+      }
+      if (stage == Stage::AfterBetweenLow) {
+        continue;
+      }
+      if (stage == Stage::AfterBetweenAnd || stage == Stage::AfterPredicateOp) {
+        stage = Stage::Complete;
+        continue;
+      }
+      // Stage::Complete stays Complete until AND / OR resets it.
+    }
+
+    if (stage != Stage::Operand && stage != Stage::AfterNot &&
+        stage != Stage::AfterIs && stage != Stage::AfterIsNot)
+      return false;
+
+    const auto next = nextCompletionToken();
+    const bool operatorAlreadyFollows = next != tokens.end() && (
+        (next->kind == TokenKind::Symbol && isComparisonSym(next->value)) ||
+        (next->kind == TokenKind::Word && [&]() {
+          const auto nw = fold(next->value);
+          return nw == "LIKE" || nw == "ILIKE" || nw == "IN" || nw == "BETWEEN" ||
+                 nw == "IS" || nw == "NOT" || nw == "REGEXP" || nw == "RLIKE" ||
+                 nw == "SIMILAR" || nw == "GLOB";
+        }()));
+    if (operatorAlreadyFollows) return false;
+
+    const bool literalFollows = next != tokens.end() &&
+        (next->kind == TokenKind::String || next->kind == TokenKind::BinaryLiteral);
+    const bool parenFollows = next != tokens.end() && isSymbol(*next, "(");
+    const bool valueFollows = literalFollows || parenFollows || (next != tokens.end() && (
+        next->kind == TokenKind::Number || next->kind == TokenKind::Identifier ||
+        next->kind == TokenKind::Variable ||
+        (next->kind == TokenKind::Word && [&]() {
+          const auto nw = fold(next->value);
+          static const std::set<std::string_view> clauseStop{
+              "AND", "OR", "GROUP", "HAVING", "ORDER", "LIMIT", "OFFSET", "FETCH",
+              "WINDOW", "UNION", "EXCEPT", "INTERSECT", "QUALIFY", "FOR",
+              "RETURNING", "THEN", "ELSE", "END", "FROM", "WHERE"};
+          return clauseStop.count(nw) == 0;
+        }())));
+    const bool needsTrailingSpace = next != tokens.end() && next->kind != TokenKind::End &&
+        next->range.begin == result.replacement.end;
+    const std::string pad = needsTrailingSpace ? " " : "";
+
+    std::size_t operandEnd = before.size();
+    if (stage == Stage::AfterNot || stage == Stage::AfterIs || stage == Stage::AfterIsNot) {
+      std::size_t skipWords = (stage == Stage::AfterIsNot) ? 2 : 1;
+      for (std::size_t idx = before.size(); idx > 0 && skipWords > 0; --idx) {
+        if (before[idx - 1].kind == TokenKind::Comment) continue;
+        --skipWords;
+        operandEnd = idx - 1;
+      }
+    }
+    const auto lhsType = resolvePrecedingColumnType(operandEnd);
+    const bool isStringLhs = lhsType && isStringLikeType(lhsType->category, lhsType->family);
+    const bool isTemporalLhs = lhsType &&
+        (lhsType->family == TypeFamily::Date ||
+         lhsType->family == TypeFamily::Time ||
+         lhsType->family == TypeFamily::Timestamp);
+    const bool isBooleanLhs = lhsType &&
+        (lhsType->category == ValueType::Boolean || lhsType->family == TypeFamily::Boolean);
+    const bool isJsonLhs = dialect == Dialect::PostgreSQL && lhsType && lhsType->isJson;
+
+    std::vector<PredicateOperatorChoice> choices;
+    const char quoteCh = preferredStringLiteralQuote(dialect);
+    auto makeLikeChoice = [&](const std::string &kw, const char *detail, int priority) -> PredicateOperatorChoice {
+      if (isStringLhs && !literalFollows && !valueFollows && options.snippets) {
+        const std::string tpl = kw + " " + quoteCh + "%%" + quoteCh;
+        return {kw, tpl, detail, CompletionKind::Snippet, priority, kw.size() + 3, true};
+      }
+      return {kw, kw + pad, detail, CompletionKind::Keyword, priority, std::string::npos, true};
+    };
+
+    if (stage == Stage::AfterIs) {
+      choices.push_back({"NULL", "NULL" + pad, "null predicate", CompletionKind::Keyword, 165, std::string::npos, true});
+      choices.push_back({"NOT NULL", "NOT NULL" + pad, "non-null predicate", CompletionKind::Keyword, 164, std::string::npos, true});
+      if (dialect == Dialect::PostgreSQL || dialect == Dialect::Trino) {
+        choices.push_back({"DISTINCT FROM", "DISTINCT FROM" + pad, "null-safe inequality", CompletionKind::Keyword, 152, std::string::npos, true});
+        choices.push_back({"NOT DISTINCT FROM", "NOT DISTINCT FROM" + pad, "null-safe equality", CompletionKind::Keyword, 151, std::string::npos, true});
+      }
+      if (isBooleanLhs) {
+        choices.push_back({"TRUE", "TRUE" + pad, "boolean check", CompletionKind::Keyword, 158, std::string::npos, true});
+        choices.push_back({"FALSE", "FALSE" + pad, "boolean check", CompletionKind::Keyword, 157, std::string::npos, true});
+      }
+    } else if (stage == Stage::AfterIsNot) {
+      choices.push_back({"NULL", "NULL" + pad, "non-null predicate", CompletionKind::Keyword, 165, std::string::npos, true});
+      if (dialect == Dialect::PostgreSQL || dialect == Dialect::Trino) {
+        choices.push_back({"DISTINCT FROM", "DISTINCT FROM" + pad, "null-safe equality", CompletionKind::Keyword, 152, std::string::npos, true});
+      }
+      if (isBooleanLhs) {
+        choices.push_back({"TRUE", "TRUE" + pad, "boolean check", CompletionKind::Keyword, 158, std::string::npos, true});
+        choices.push_back({"FALSE", "FALSE" + pad, "boolean check", CompletionKind::Keyword, 157, std::string::npos, true});
+      }
+    } else if (stage == Stage::AfterNot) {
+      choices.push_back(makeLikeChoice("LIKE", "pattern negation", isStringLhs ? 165 : 155));
+      if (dialectSupportsIlike(dialect))
+        choices.push_back(makeLikeChoice("ILIKE", "case-insensitive pattern negation", isStringLhs ? 164 : 154));
+      if (options.snippets && !valueFollows && !parenFollows)
+        choices.push_back({"IN", "IN ()", "list exclusion", CompletionKind::Snippet, 158, 4, true});
+      else
+        choices.push_back({"IN", "IN" + pad, "list exclusion", CompletionKind::Keyword, 158, std::string::npos, true});
+      choices.push_back({"BETWEEN", "BETWEEN" + pad, "range exclusion", CompletionKind::Keyword, 156, std::string::npos, true});
+      if (dialectSupportsRegexp(dialect))
+        choices.push_back({"REGEXP", "REGEXP" + pad, "regular expression negation", CompletionKind::Keyword, 149, std::string::npos, true});
+      if (dialectSupportsRlike(dialect))
+        choices.push_back({"RLIKE", "RLIKE" + pad, "regular expression negation", CompletionKind::Keyword, 148, std::string::npos, true});
+      if (dialectSupportsSimilarTo(dialect, options.language))
+        choices.push_back({"SIMILAR TO", "SIMILAR TO" + pad, "SQL pattern negation", CompletionKind::Keyword, 147, std::string::npos, true});
+    } else if (isJsonLhs) {
+      // Stage::Operand on PostgreSQL JSON / JSONB column
+      choices.push_back({"->>", "->>", "extract JSON field as text", CompletionKind::Keyword, 166, std::string::npos, false});
+      choices.push_back({"->", "->", "extract JSON object field", CompletionKind::Keyword, 165, std::string::npos, false});
+      choices.push_back({"@>", "@>" + pad, "JSON contains", CompletionKind::Keyword, 164, std::string::npos, false});
+      choices.push_back({"?", "?" + pad, "JSON key exists", CompletionKind::Keyword, 163, std::string::npos, false});
+      choices.push_back({"IS NULL", "IS NULL" + pad, "null predicate", CompletionKind::Keyword, 156, std::string::npos, true});
+      choices.push_back({"IS NOT NULL", "IS NOT NULL" + pad, "non-null predicate", CompletionKind::Keyword, 155, std::string::npos, true});
+      choices.push_back({"=", "=" + pad, "equality comparison", CompletionKind::Keyword, 154, std::string::npos, false});
+      choices.push_back({"<>", "<>" + pad, "inequality comparison", CompletionKind::Keyword, 153, std::string::npos, false});
+    } else if (isBooleanLhs) {
+      // Stage::Operand on Boolean column
+      choices.push_back({"IS TRUE", "IS TRUE" + pad, "true check", CompletionKind::Keyword, 166, std::string::npos, true});
+      choices.push_back({"IS FALSE", "IS FALSE" + pad, "false check", CompletionKind::Keyword, 165, std::string::npos, true});
+      choices.push_back({"IS NULL", "IS NULL" + pad, "null predicate", CompletionKind::Keyword, 164, std::string::npos, true});
+      choices.push_back({"IS NOT NULL", "IS NOT NULL" + pad, "non-null predicate", CompletionKind::Keyword, 163, std::string::npos, true});
+      choices.push_back({"=", "=" + pad, "equality comparison", CompletionKind::Keyword, 162, std::string::npos, false});
+      choices.push_back({"<>", "<>" + pad, "inequality comparison", CompletionKind::Keyword, 158, std::string::npos, false});
+      choices.push_back({"!=", "!=" + pad, "inequality comparison", CompletionKind::Keyword, 157, std::string::npos, false});
+      choices.push_back({"IS", "IS" + pad, "boolean or null predicate", CompletionKind::Keyword, 150, std::string::npos, true});
+      choices.push_back(makeLikeChoice("LIKE", "pattern matching", 140));
+    } else if (isTemporalLhs) {
+      // Stage::Operand on Date / Time / Timestamp column
+      if (!literalFollows) {
+        choices.push_back({">=", ">=" + pad, "greater-or-equal comparison", CompletionKind::Keyword, 166, std::string::npos, false});
+        choices.push_back({"<=", "<=" + pad, "less-or-equal comparison", CompletionKind::Keyword, 165, std::string::npos, false});
+        if (options.snippets && !valueFollows && !parenFollows) {
+          choices.push_back({"BETWEEN", "BETWEEN  AND ", "inclusive range", CompletionKind::Snippet, 164, 8, true});
+        } else {
+          choices.push_back({"BETWEEN", "BETWEEN" + pad, "inclusive range", CompletionKind::Keyword, 164, std::string::npos, true});
+        }
+        choices.push_back({"=", "=" + pad, "equality comparison", CompletionKind::Keyword, 163, std::string::npos, false});
+        choices.push_back({">", ">" + pad, "greater-than comparison", CompletionKind::Keyword, 162, std::string::npos, false});
+        choices.push_back({"<", "<" + pad, "less-than comparison", CompletionKind::Keyword, 161, std::string::npos, false});
+        choices.push_back({"<>", "<>" + pad, "inequality comparison", CompletionKind::Keyword, 160, std::string::npos, false});
+        choices.push_back({"!=", "!=" + pad, "inequality comparison", CompletionKind::Keyword, 159, std::string::npos, false});
+        if (options.snippets && !valueFollows && !parenFollows) {
+          const bool lower = options.keywordCase == KeywordCase::Lower;
+          if (lhsType->family == TypeFamily::Date) {
+            choices.push_back({">= CURRENT_DATE", lower ? ">= current_date" : ">= CURRENT_DATE",
+                               "on or after today", CompletionKind::Snippet, 158, std::string::npos, false});
+          } else {
+            choices.push_back({">= CURRENT_TIMESTAMP", lower ? ">= current_timestamp" : ">= CURRENT_TIMESTAMP",
+                               "on or after now", CompletionKind::Snippet, 158, std::string::npos, false});
+          }
+        }
+        if (options.snippets && !valueFollows && !parenFollows) {
+          choices.push_back({"IN", "IN ()", "set membership", CompletionKind::Snippet, 156, 4, true});
+          choices.push_back({"NOT IN", "NOT IN ()", "set exclusion", CompletionKind::Snippet, 152, 8, true});
+        } else {
+          choices.push_back({"IN", "IN" + pad, "set membership", CompletionKind::Keyword, 156, std::string::npos, true});
+          choices.push_back({"NOT IN", "NOT IN" + pad, "set exclusion", CompletionKind::Keyword, 152, std::string::npos, true});
+        }
+        choices.push_back({"IS NULL", "IS NULL" + pad, "null predicate", CompletionKind::Keyword, 155, std::string::npos, true});
+        choices.push_back({"IS NOT NULL", "IS NOT NULL" + pad, "non-null predicate", CompletionKind::Keyword, 154, std::string::npos, true});
+      } else {
+        choices.push_back({"=", "=" + pad, "equality comparison", CompletionKind::Keyword, 163, std::string::npos, false});
+        choices.push_back({">=", ">=" + pad, "greater-or-equal comparison", CompletionKind::Keyword, 166, std::string::npos, false});
+        choices.push_back({"<=", "<=" + pad, "less-or-equal comparison", CompletionKind::Keyword, 165, std::string::npos, false});
+      }
+      choices.push_back(makeLikeChoice("LIKE", "pattern matching", 142));
+    } else {
+      // Stage::Operand
+      const int likePrio = isStringLhs ? 166 : 150;
+      const int eqPrio = isStringLhs ? 160 : 165;
+      choices.push_back(makeLikeChoice("LIKE", "pattern matching", likePrio));
+      if (dialectSupportsIlike(dialect))
+        choices.push_back(makeLikeChoice("ILIKE", "case-insensitive pattern matching", likePrio - 1));
+      choices.push_back(makeLikeChoice("NOT LIKE", "pattern negation", likePrio - 4));
+      if (dialectSupportsIlike(dialect))
+        choices.push_back(makeLikeChoice("NOT ILIKE", "case-insensitive pattern negation", likePrio - 5));
+      if (!literalFollows) {
+        choices.push_back({"=", "=" + pad, "equality comparison", CompletionKind::Keyword, eqPrio, std::string::npos, false});
+        choices.push_back({"<>", "<>" + pad, "inequality comparison", CompletionKind::Keyword, eqPrio - 2, std::string::npos, false});
+        choices.push_back({"!=", "!=" + pad, "inequality comparison", CompletionKind::Keyword, eqPrio - 3, std::string::npos, false});
+        if (!isStringLhs) {
+          choices.push_back({">", ">" + pad, "greater-than comparison", CompletionKind::Keyword, 159, std::string::npos, false});
+          choices.push_back({"<", "<" + pad, "less-than comparison", CompletionKind::Keyword, 158, std::string::npos, false});
+          choices.push_back({">=", ">=" + pad, "greater-or-equal comparison", CompletionKind::Keyword, 157, std::string::npos, false});
+          choices.push_back({"<=", "<=" + pad, "less-or-equal comparison", CompletionKind::Keyword, 156, std::string::npos, false});
+        }
+      } else {
+        choices.push_back({"=", "=" + pad, "equality comparison", CompletionKind::Keyword, 160, std::string::npos, false});
+        choices.push_back({"<>", "<>" + pad, "inequality comparison", CompletionKind::Keyword, 155, std::string::npos, false});
+        choices.push_back({"!=", "!=" + pad, "inequality comparison", CompletionKind::Keyword, 154, std::string::npos, false});
+      }
+      if (!literalFollows) {
+        if (options.snippets && !valueFollows && !parenFollows) {
+          choices.push_back({"IN", "IN ()", "set membership", CompletionKind::Snippet, 159, 4, true});
+          choices.push_back({"NOT IN", "NOT IN ()", "set exclusion", CompletionKind::Snippet, 153, 8, true});
+          choices.push_back({"BETWEEN", "BETWEEN  AND ", "inclusive range", CompletionKind::Snippet, 157, 8, true});
+        } else {
+          choices.push_back({"IN", "IN" + pad, "set membership", CompletionKind::Keyword, 159, std::string::npos, true});
+          choices.push_back({"NOT IN", "NOT IN" + pad, "set exclusion", CompletionKind::Keyword, 153, std::string::npos, true});
+          choices.push_back({"BETWEEN", "BETWEEN" + pad, "inclusive range", CompletionKind::Keyword, 157, std::string::npos, true});
+        }
+        choices.push_back({"IS NULL", "IS NULL" + pad, "null predicate", CompletionKind::Keyword, 155, std::string::npos, true});
+        choices.push_back({"IS NOT NULL", "IS NOT NULL" + pad, "non-null predicate", CompletionKind::Keyword, 154, std::string::npos, true});
+        choices.push_back({"IS", "IS" + pad, "null or boolean predicate", CompletionKind::Keyword, 149, std::string::npos, true});
+      }
+      if (dialectSupportsRegexp(dialect))
+        choices.push_back({"REGEXP", "REGEXP" + pad, "regular expression match", CompletionKind::Keyword, isStringLhs ? 156 : 146, std::string::npos, true});
+      if (dialectSupportsRlike(dialect))
+        choices.push_back({"RLIKE", "RLIKE" + pad, "regular expression match", CompletionKind::Keyword, isStringLhs ? 155 : 145, std::string::npos, true});
+      if (dialectSupportsSimilarTo(dialect, options.language))
+        choices.push_back({"SIMILAR TO", "SIMILAR TO" + pad, "SQL pattern match", CompletionKind::Keyword, isStringLhs ? 154 : 144, std::string::npos, true});
+    }
+
+    const auto typed = fold(prefix);
+    if (!typed.empty()) {
+      const bool hasMatch = std::any_of(choices.begin(), choices.end(), [&](const auto &choice) {
+        return nameMatch(choice.label, prefix, true, false).has_value() ||
+               choice.label.rfind(typed, 0) == 0;
+      });
+      if (!hasMatch) return false;
+    }
+
+    predicateOperatorChoices = std::move(choices);
+    expect = Expect::PredicateOperator;
+    return true;
+  }
+
 auto Completer::selectContinuationGrammar(bool historicalAlias) -> bool {
     if (before.size() < 2 || parameterPrefix ||
         (!qualifier.empty() && dialect != Dialect::Oracle)) return false;
@@ -1449,6 +1960,7 @@ auto Completer::caseGrammar() -> bool {
     else if (complete && frame.phase==CasePhase::Condition && !frame.pendingBetween) {
       if (isInterSystemsSql(dialect) && !prefix.empty() && prefix.front() == '%') offer("%STARTSWITH");
       offer("THEN");
+      predicateOperatorGrammar();
     }
     else if (complete && frame.phase==CasePhase::Result) {
       offer("WHEN");
@@ -4509,7 +5021,7 @@ void Completer::grammar() {
     }
     if (duckDbColumnSelectorGrammar() || duckDbWildcardGrammar() || wildcardExclusionGrammar() || dorisWildcardContinuation() || starRocksQualifyGrammar() ||
         objectGrammar()) return;
-    if(rowOrdinalityGrammar() || selectContinuationGrammar())return;
+    if(rowOrdinalityGrammar() || predicateOperatorGrammar() || selectContinuationGrammar())return;
     const auto boundary = [](const Token &token) {
       if (token.kind == TokenKind::Symbol) return token.value == ";";
       if (token.kind != TokenKind::Word) return false;

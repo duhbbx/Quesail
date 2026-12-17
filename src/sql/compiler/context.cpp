@@ -709,4 +709,202 @@ ExpectedTokenSet expectedTokensAtCursor(Dialect dialect,
   auto comp = compile(dialect, std::move(sql), std::move(options), nullptr, {});
   return comp ? comp->expectedTokens : ExpectedTokenSet{byteOffset};
 }
+
+std::optional<char> convertFullwidthSqlPunctuation(Dialect dialect,
+                                                   std::string_view prefixSql,
+                                                   std::string_view fullwidthUtf8,
+                                                   LanguageOptions options) {
+  auto mapFullwidth = [](std::string_view u8) -> std::optional<char> {
+    if (u8 == "\xEF\xBC\x9B") return ';'; // ；
+    if (u8 == "\xEF\xBC\x8C") return ','; // ，
+    if (u8 == "\xEF\xBC\x88") return '('; // （
+    if (u8 == "\xEF\xBC\x89") return ')'; // ）
+    if (u8 == "\xEF\xBC\x9D") return '='; // ＝
+    if (u8 == "\xEF\xBC\x9C") return '<'; // ＜
+    if (u8 == "\xEF\xBC\x9E") return '>'; // ＞
+    if (u8 == "\xEF\xBC\x9A") return ':'; // ：
+    return std::nullopt;
+  };
+  const auto asciiOpt = mapFullwidth(fullwidthUtf8);
+  if (!asciiOpt || prefixSql.empty() || prefixSql.size() > 512 * 1024)
+    return std::nullopt;
+  const char ascii = *asciiOpt;
+
+  std::string probe;
+  probe.reserve(prefixSql.size() + 1);
+  probe.append(prefixSql);
+  probe.push_back(ascii);
+
+  LanguageOptions lexOpts = options;
+  lexOpts.limits.sourceBytes = std::max<std::size_t>(lexOpts.limits.sourceBytes, probe.size() + 64);
+  Compilation probeComp(dialect, probe, lexOpts, "<input>");
+  if (lex(probeComp, true).has_value() || probeComp.tokens.empty())
+    return std::nullopt;
+
+  std::optional<std::size_t> lastIdx;
+  for (std::size_t idx = probeComp.tokens.size(); idx > 0; --idx) {
+    if (probeComp.tokens[idx - 1].kind != TokenKind::End) {
+      lastIdx = idx - 1;
+      break;
+    }
+  }
+  if (!lastIdx)
+    return std::nullopt;
+  const auto &lastTok = probeComp.tokens[*lastIdx];
+  if (lastTok.kind != TokenKind::Symbol ||
+      lastTok.range.end != prefixSql.size() + 1 ||
+      lastTok.value.empty() ||
+      lastTok.value.back() != ascii)
+    return std::nullopt;
+  if (ascii == ';' && lastTok.range.begin != prefixSql.size())
+    return std::nullopt;
+
+  std::size_t stmtStartIdx = 0;
+  for (std::size_t idx = *lastIdx; idx > 0; --idx) {
+    const auto &tok = probeComp.tokens[idx - 1];
+    if (tok.kind == TokenKind::Symbol && tok.value == ";") {
+      stmtStartIdx = idx;
+      break;
+    }
+  }
+
+  std::optional<std::size_t> firstNonCommentIdx;
+  std::optional<std::size_t> prevNonCommentIdx;
+  std::size_t parenDepth = 0;
+  std::size_t bracketDepth = 0;
+  for (std::size_t idx = stmtStartIdx; idx < *lastIdx; ++idx) {
+    const auto &tok = probeComp.tokens[idx];
+    if (tok.kind == TokenKind::Comment)
+      continue;
+    if (!firstNonCommentIdx)
+      firstNonCommentIdx = idx;
+    prevNonCommentIdx = idx;
+    if (tok.kind == TokenKind::Symbol && tok.value == "(") {
+      ++parenDepth;
+      ++bracketDepth;
+    } else if (tok.kind == TokenKind::Symbol && tok.value == ")") {
+      if (parenDepth > 0) --parenDepth;
+      if (bracketDepth > 0) --bracketDepth;
+    } else if (tok.kind == TokenKind::Symbol && tok.value == "[") {
+      ++bracketDepth;
+    } else if (tok.kind == TokenKind::Symbol && tok.value == "]" && bracketDepth > 0) {
+      --bracketDepth;
+    }
+  }
+  if (!firstNonCommentIdx)
+    return std::nullopt;
+
+  auto asciiUpperWord = [](std::string_view v) {
+    std::string out(v);
+    for (char &ch : out)
+      ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    return out;
+  };
+  auto isAsciiWord = [](const Token &t) {
+    if (t.kind != TokenKind::Word || t.value.empty())
+      return false;
+    const unsigned char head = static_cast<unsigned char>(t.value.front());
+    if (!((head >= 'A' && head <= 'Z') || (head >= 'a' && head <= 'z')))
+      return false;
+    return std::all_of(t.value.begin(), t.value.end(), [](unsigned char ch) {
+      return ch < 128;
+    });
+  };
+  auto isRecognizedSqlStarter = [&](const Token &t) {
+    if (t.kind == TokenKind::Symbol && t.value == "(")
+      return true;
+    if (!isAsciiWord(t))
+      return false;
+    const std::string up = asciiUpperWord(t.value);
+    static const std::array<std::string_view, 48> starters{
+        "SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE", "CREATE", "ALTER",
+        "DROP", "TRUNCATE", "REPLACE", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "USE",
+        "SET", "CALL", "EXEC", "EXECUTE", "BEGIN", "DECLARE", "GRANT", "REVOKE",
+        "PRAGMA", "VACUUM", "ANALYZE", "OPTIMIZE", "FLUSH", "VALUES", "TABLE", "COPY",
+        "LOAD", "IMPORT", "EXPORT", "LOCK", "UNLOCK", "COMMIT", "ROLLBACK", "SAVEPOINT",
+        "PREPARE", "DEALLOCATE", "DO", "RETURN", "IF", "WHILE", "LOOP", "FOR"};
+    if (std::find(starters.begin(), starters.end(), std::string_view(up)) != starters.end())
+      return true;
+    return up == "CASE" || up == "UPSERT" || up == "COMMENT" || up == "RENAME" ||
+           up == "REFRESH" || up == "ATTACH" || up == "DETACH";
+  };
+
+  const Token &firstTok = probeComp.tokens[*firstNonCommentIdx];
+  if (ascii == ';') {
+    if (bracketDepth > 0)
+      return std::nullopt;
+    const auto firstTokenByte = firstTok.range.begin;
+    if (firstTokenByte >= prefixSql.size())
+      return std::nullopt;
+    std::string stmtText;
+    stmtText.reserve(prefixSql.size() - firstTokenByte + 1);
+    stmtText.append(prefixSql.substr(firstTokenByte));
+    stmtText.push_back(';');
+    if (stmtText.size() > 64 * 1024)
+      return std::nullopt;
+
+    LanguageOptions parseOpts = options;
+    parseOpts.limits.sourceBytes = 64 * 1024;
+    parseOpts.limits.tokens = 8192;
+    parseOpts.limits.nodes = 8192;
+    parseOpts.limits.statements = 8;
+    parseOpts.limits.diagnostics = 16;
+
+    auto comp = compile(dialect, stmtText, std::move(parseOpts), nullptr, {});
+    if (!comp)
+      return std::nullopt;
+    if (comp->syntaxValid)
+      return ';';
+    if (!isAsciiWord(firstTok) || comp->diagnostics.empty())
+      return std::nullopt;
+    const bool ok = std::all_of(comp->diagnostics.begin(), comp->diagnostics.end(), [&](const Diagnostic &d) {
+      return d.code == DiagnosticCode::UnsupportedSyntax ||
+             d.code == DiagnosticCode::UnsupportedVersion ||
+             d.range.begin >= stmtText.size();
+    });
+    return ok ? std::optional<char>(';') : std::nullopt;
+  }
+
+  if (!isRecognizedSqlStarter(firstTok))
+    return std::nullopt;
+
+  if (ascii == ')') {
+    return parenDepth > 0 ? std::optional<char>(')') : std::nullopt;
+  }
+
+  if (ascii == ':') {
+    if (lastTok.value == "::")
+      return ':';
+    if (prevNonCommentIdx) {
+      const Token &prev = probeComp.tokens[*prevNonCommentIdx];
+      if ((prev.kind == TokenKind::Word || prev.kind == TokenKind::Identifier ||
+           (prev.kind == TokenKind::Symbol && prev.value == ")")) &&
+          prev.range.end == prefixSql.size())
+        return ':';
+      if (prev.kind == TokenKind::Symbol) {
+        const std::string_view sv = prev.value;
+        if (sv == "=" || sv == "(" || sv == "," || sv == "+" || sv == "-" ||
+            sv == "*" || sv == "/" || sv == "<" || sv == ">" || sv == "<=" ||
+            sv == ">=" || sv == "<>" || sv == "!=" || sv == ":=")
+          return ':';
+      } else if (prev.kind == TokenKind::Word) {
+        const std::string up = asciiUpperWord(prev.value);
+        if (up == "WHERE" || up == "AND" || up == "OR" || up == "VALUES" ||
+            up == "SET" || up == "IN" || up == "LIKE" || up == "ILIKE" ||
+            up == "LIMIT" || up == "OFFSET" || up == "HAVING" || up == "ON" ||
+            up == "WHEN" || up == "THEN" || up == "ELSE" || up == "RETURN")
+          return ':';
+      }
+    }
+    return std::nullopt;
+  }
+
+  return ascii;
+}
+
+bool shouldConvertFullwidthSemicolon(Dialect dialect,
+                                     std::string_view prefixSql,
+                                     LanguageOptions options) {
+  return convertFullwidthSqlPunctuation(dialect, prefixSql, "\xEF\xBC\x9B", std::move(options)) == ';';
+}
 } // namespace quesail::sql::compiler

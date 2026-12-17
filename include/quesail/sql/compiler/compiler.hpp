@@ -51,6 +51,13 @@ std::unique_ptr<Compilation> compile(Dialect dialect, std::string sql,
                                      const CatalogSnapshot *catalog = nullptr,
                                      NameResolutionContext names = {},
                                      std::string file = "<input>");
+bool shouldConvertFullwidthSemicolon(Dialect dialect,
+                                     std::string_view prefixSql,
+                                     LanguageOptions options = {});
+std::optional<char> convertFullwidthSqlPunctuation(Dialect dialect,
+                                                   std::string_view prefixSql,
+                                                   std::string_view fullwidthUtf8,
+                                                   LanguageOptions options = {});
 struct GenerationOptions {
   std::size_t maxBytes = 2 * 1024 * 1024, maxNesting = 128, maxVisits = 250000;
   std::function<bool()> shouldStop;

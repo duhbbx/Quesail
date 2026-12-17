@@ -132,6 +132,127 @@ void Completer::joinColumns() {
     }
   }
 
+auto Completer::resolvePrecedingColumnType(std::size_t endIdx) -> std::optional<ExpectedComparisonType> {
+    auto prevNonComment = [&](std::size_t end) -> std::optional<std::size_t> {
+      while (end > 0) {
+        --end;
+        if (before[end].kind != TokenKind::Comment) return end;
+      }
+      return std::nullopt;
+    };
+    const auto lhsTokOpt = prevNonComment(endIdx);
+    if (!lhsTokOpt) return std::nullopt;
+    const auto &lhsTok = before[*lhsTokOpt];
+    if (lhsTok.kind == TokenKind::String)
+      return ExpectedComparisonType{ValueType::String, TypeFamily::VarCharacter};
+    if (isSymbol(lhsTok, ")")) {
+      const auto openOpt = openingParenthesis(*lhsTokOpt);
+      if (openOpt && *openOpt > 0) {
+        if (const auto fnOpt = prevNonComment(*openOpt); fnOpt && before[*fnOpt].kind == TokenKind::Word) {
+          const auto fn = fold(before[*fnOpt].value);
+          static const std::set<std::string_view> stringFuncs{
+              "LOWER", "LCASE", "UPPER", "UCASE", "TRIM", "LTRIM", "RTRIM", "BTRIM",
+              "SUBSTR", "SUBSTRING", "LEFT", "RIGHT", "CONCAT", "CONCAT_WS",
+              "REPLACE", "REGEXP_REPLACE", "REVERSE", "LPAD", "RPAD", "SPLIT_PART",
+              "INITCAP", "TRANSLATE", "TO_CHAR", "CHR", "CHAR",
+              "GROUP_CONCAT", "STRING_AGG", "LISTAGG"};
+          if (stringFuncs.count(fn))
+            return ExpectedComparisonType{ValueType::String, TypeFamily::VarCharacter};
+          if (fn == "CAST" || fn == "TRY_CAST") {
+            std::size_t depth = 0;
+            for (std::size_t k = *openOpt + 1; k + 1 < *lhsTokOpt; ++k) {
+              if (before[k].kind == TokenKind::Comment) continue;
+              if (isSymbol(before[k], "(")) {
+                ++depth;
+                continue;
+              }
+              if (isSymbol(before[k], ")")) {
+                if (depth) --depth;
+                continue;
+              }
+              if (depth == 0 && wordAt(before, k, "AS")) {
+                if (const auto nextNonComment = [&]() -> std::optional<std::size_t> {
+                      for (std::size_t j = k + 1; j < *lhsTokOpt; ++j)
+                        if (before[j].kind != TokenKind::Comment) return j;
+                      return std::nullopt;
+                    }()) {
+                  if (before[*nextNonComment].kind == TokenKind::Word) {
+                    const auto typeWord = fold(before[*nextNonComment].value);
+                    if (typeWord == "CHAR" || typeWord == "VARCHAR" || typeWord == "VARCHAR2" ||
+                        typeWord == "NVARCHAR" || typeWord == "NVARCHAR2" || typeWord == "NCHAR" ||
+                        typeWord == "TEXT" || typeWord == "CLOB" || typeWord == "STRING" ||
+                        typeWord == "CHARACTER")
+                      return ExpectedComparisonType{ValueType::String, TypeFamily::VarCharacter};
+                  }
+                }
+                break;
+              }
+            }
+          }
+          if (fn == "COALESCE" || fn == "IFNULL" || fn == "NVL" || fn == "NULLIF") {
+            std::size_t depth = 0;
+            std::optional<std::size_t> firstArgEnd;
+            for (std::size_t k = *openOpt + 1; k < *lhsTokOpt; ++k) {
+              if (before[k].kind == TokenKind::Comment) continue;
+              if (isSymbol(before[k], "(")) ++depth;
+              else if (isSymbol(before[k], ")")) {
+                if (depth) --depth;
+              } else if (depth == 0 && isSymbol(before[k], ",")) {
+                firstArgEnd = k;
+                break;
+              }
+            }
+            if (firstArgEnd && *firstArgEnd > *openOpt + 1)
+              return resolvePrecedingColumnType(*firstArgEnd);
+          }
+        }
+      }
+      return std::nullopt;
+    }
+    if (!ident(lhsTok)) return std::nullopt;
+    std::vector<std::string> parts;
+    parts.push_back(canonical(lhsTok));
+    std::size_t pos = *lhsTokOpt;
+    while (const auto dotOpt = prevNonComment(pos)) {
+      if (!isSymbol(before[*dotOpt], ".")) break;
+      const auto qOpt = prevNonComment(*dotOpt);
+      if (!qOpt || !ident(before[*qOpt])) break;
+      parts.push_back(canonical(before[*qOpt]));
+      pos = *qOpt;
+    }
+    std::reverse(parts.begin(), parts.end());
+    if (parts.empty()) return std::nullopt;
+    const std::string &colName = parts.back();
+    std::optional<ExpectedComparisonType> foundType;
+    const bool qualified = parts.size() >= 2;
+    for (const auto &relation : visible) {
+      if (qualified) {
+        if (!matchesTablePath(relation.table, relation.alias, parts, parts.size() - 1) &&
+            !(parts.size() == 2 && relationKey(relation.alias) == relationKey(parts.front())))
+          continue;
+      }
+      auto table = definition(relation);
+      if (!table) continue;
+      for (const auto &col : table->columns) {
+        if (columnKey(col.name) == columnKey(colName)) {
+          const TypeFamily fam = col.sqlType ? col.sqlType->family : TypeFamily::Unknown;
+          bool colJson = false;
+          if (col.sqlType && !col.sqlType->opaqueName.empty()) {
+            const auto oq = fold(col.sqlType->opaqueName.back());
+            colJson = (oq == "JSON" || oq == "JSONB");
+          }
+          if (col.type == ValueType::Unknown && fam == TypeFamily::Unknown && !colJson) continue;
+          if (!foundType) foundType = ExpectedComparisonType{col.type, fam, colJson};
+          else if (foundType->category != col.type || foundType->family != fam || foundType->isJson != colJson)
+            return std::nullopt;
+          break;
+        }
+      }
+      if (qualified && foundType) return foundType;
+    }
+    return foundType;
+  }
+
 auto Completer::expectedComparisonType() -> std::optional<ExpectedComparisonType> {
     if (expect != Expect::Expression || before.empty()) return std::nullopt;
     auto prevNonComment = [&](std::size_t end) -> std::optional<std::size_t> {
@@ -160,43 +281,7 @@ auto Completer::expectedComparisonType() -> std::optional<ExpectedComparisonType
       }
     }
     if (!matchedOp) return std::nullopt;
-    auto lhsTokOpt = prevNonComment(lhsEnd);
-    if (!lhsTokOpt || !ident(before[*lhsTokOpt])) return std::nullopt;
-    std::vector<std::string> parts;
-    parts.push_back(canonical(before[*lhsTokOpt]));
-    std::size_t pos = *lhsTokOpt;
-    while (const auto dotOpt = prevNonComment(pos)) {
-      if (!isSymbol(before[*dotOpt], ".")) break;
-      const auto qOpt = prevNonComment(*dotOpt);
-      if (!qOpt || !ident(before[*qOpt])) break;
-      parts.push_back(canonical(before[*qOpt]));
-      pos = *qOpt;
-    }
-    std::reverse(parts.begin(), parts.end());
-    if (parts.empty()) return std::nullopt;
-    const std::string &colName = parts.back();
-    std::optional<ExpectedComparisonType> foundType;
-    const bool qualified = parts.size() >= 2;
-    for (const auto &relation : visible) {
-      if (qualified) {
-        if (!matchesTablePath(relation.table, relation.alias, parts, parts.size() - 1) &&
-            !(parts.size() == 2 && relationKey(relation.alias) == relationKey(parts.front())))
-          continue;
-      }
-      auto table = definition(relation);
-      if (!table) continue;
-      for (const auto &col : table->columns) {
-        if (columnKey(col.name) == columnKey(colName)) {
-          const TypeFamily fam = col.sqlType ? col.sqlType->family : TypeFamily::Unknown;
-          if (col.type == ValueType::Unknown && fam == TypeFamily::Unknown) continue;
-          if (!foundType) foundType = ExpectedComparisonType{col.type, fam};
-          else if (foundType->category != col.type || foundType->family != fam) return std::nullopt;
-          break;
-        }
-      }
-      if (qualified && foundType) return foundType;
-    }
-    return foundType;
+    return resolvePrecedingColumnType(lhsEnd);
   }
 
 void Completer::suggestJoinOnConditions() {
@@ -2902,6 +2987,25 @@ void Completer::keywords() {
         add("STRICT", "STRICT", "exactly one result row", CompletionKind::Keyword, 110);
       return;
     }
+    if (expect == Expect::PredicateOperator) {
+      for (const auto &choice : predicateOperatorChoices) {
+        std::string insert = choice.insertText;
+        if (choice.isKeywordPhrase && options.keywordCase != KeywordCase::Upper) {
+          const bool preserve = options.keywordCase == KeywordCase::Preserve;
+          const bool typed = preserve && !prefix.empty() && choice.label.rfind(fold(prefix), 0) == 0;
+          if (!preserve || (typed && prefix != fold(prefix))) {
+            for (std::size_t i = 0; i < insert.size() && ((insert[i] >= 'A' && insert[i] <= 'Z') || insert[i] == ' '); ++i)
+              if (insert[i] >= 'A' && insert[i] <= 'Z') insert[i] += 'a' - 'A';
+          }
+          if (typed) {
+            const auto n = std::min(prefix.size(), insert.size());
+            insert.replace(0, n, prefix.substr(0, n));
+          }
+        }
+        add(choice.label, insert, choice.detail, choice.kind, choice.priority, choice.cursor);
+      }
+      return;
+    }
     if(expect==Expect::FixedKeywords || expect==Expect::SelectContinuation) {
       int priority=150;
       for(const auto &word:keywordChoices) {
@@ -3515,6 +3619,25 @@ void Completer::snippets() {
         !qualifier.empty())
       return;
     postgresDistanceSnippet();
+    if (expect == Expect::Expression && !before.empty()) {
+      for (std::size_t idx = before.size(); idx > 0; --idx) {
+        if (before[idx - 1].kind == TokenKind::Comment) continue;
+        if (before[idx - 1].kind == TokenKind::Word) {
+          const auto kw = fold(before[idx - 1].value);
+          if (kw == "LIKE" || kw == "ILIKE") {
+            const auto next = nextCompletionToken();
+            const bool literalFollows = next != tokens.end() &&
+                (next->kind == TokenKind::String || next->kind == TokenKind::BinaryLiteral);
+            if (!literalFollows) {
+              const char q = (dialect == Dialect::Access || dialect == Dialect::CouchbaseSql) ? '"' : '\'';
+              const std::string tpl = std::string(1, q) + "%%" + q;
+              add(tpl, tpl, "LIKE pattern wildcard", CompletionKind::Snippet, 168, 2);
+            }
+          }
+        }
+        break;
+      }
+    }
     // Expand the exact abbreviation at a statement boundary only. Never
     // replace the remainder of a longer identifier or an existing SQL clause.
     if (expect == Expect::Statement && !routineHeader && !prefix.empty() &&

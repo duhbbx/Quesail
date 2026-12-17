@@ -3060,7 +3060,7 @@ auto Completer::run() -> CompletionResult {
                               (mysql(dialect) && !prefix.empty() && qualifier.empty())))
           variables();
       } else if (expect != Expect::Type && expect != Expect::CreateObject && expect != Expect::QueryStart && expect != Expect::ObjectDeclaration && expect != Expect::InspectionKeyword && expect != Expect::FixedKeywords &&
-                 expect != Expect::SelectContinuation) {
+                 expect != Expect::SelectContinuation && expect != Expect::PredicateOperator) {
         if (!oracleCollectionIndexSite) {
           if (expect == Expect::Expression && qualifier.empty() && !parameterPrefix && !quotedPrefix)
             suggestJoinOnConditions();

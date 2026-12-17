@@ -3176,6 +3176,118 @@ void WorkbenchRegressionTest::testSprintRBugFixesAndRegressions() {
             QStringLiteral(" "), QStringLiteral("t1 "), 3));
         QVERIFY(!SqlEditor::shouldAutoTriggerCompletionOnSpace(
             QStringLiteral("a"), QStringLiteral("SELECT a"), 8));
+        QVERIFY(SqlEditor::shouldAutoTriggerCompletionOnSpace(
+            QStringLiteral(" "), QStringLiteral("SELECT * FROM CUSTOMERS WHERE EMAIL  "), 37));
+        QVERIFY(SqlEditor::shouldAutoTriggerCompletionOnSpace(
+            QStringLiteral(" "), QStringLiteral("WHERE t  "), 9));
+        QVERIFY(SqlEditor::shouldAutoTriggerCompletionOnSpace(
+            QStringLiteral(" "), QStringLiteral("SELECT * FROM CUSTOMERS WHERE EMAIL  '%a%'"), 37));
+        QVERIFY(!SqlEditor::shouldAutoTriggerCompletionOnSpace(
+            QStringLiteral(" "), QStringLiteral("   "), 3));
+    }
+    // Smart fullwidth Chinese semicolon (；) conversion in SqlEditor
+    {
+        SqlEditor editor;
+        editor.setDiagnosticContext(quesail::DatabaseKind::PostgreSQL, QStringLiteral("app"), QStringLiteral("public"));
+
+        editor.setPlainText(QStringLiteral("SELECT * FROM customers WHERE email LIKE '%a%'"));
+        editor.moveCursor(QTextCursor::End);
+        QInputMethodEvent evEnd;
+        evEnd.setCommitString(QString(QChar(0xFF1B)));
+        QCoreApplication::sendEvent(&editor, &evEnd);
+        QCOMPARE(editor.toPlainText(), QStringLiteral("SELECT * FROM customers WHERE email LIKE '%a%';"));
+
+        editor.setPlainText(QStringLiteral("SELECT * FROM customers WHERE name = '测试'"));
+        {
+            QTextCursor c = editor.textCursor();
+            c.setPosition(editor.toPlainText().size() - 1); // inside '测试|'
+            editor.setTextCursor(c);
+        }
+        QInputMethodEvent evInString;
+        evInString.setCommitString(QString(QChar(0xFF1B)));
+        QCoreApplication::sendEvent(&editor, &evInString);
+        QCOMPARE(editor.toPlainText(),
+                 QStringLiteral("SELECT * FROM customers WHERE name = '测试") + QChar(0xFF1B) + QLatin1Char('\''));
+
+        editor.setPlainText(QStringLiteral("-- 中文注释"));
+        editor.moveCursor(QTextCursor::End);
+        QInputMethodEvent evComment;
+        evComment.setCommitString(QString(QChar(0xFF1B)));
+        QCoreApplication::sendEvent(&editor, &evComment);
+        QCOMPARE(editor.toPlainText(), QStringLiteral("-- 中文注释") + QChar(0xFF1B));
+
+        editor.setPlainText(QStringLiteral("SELECT * FROM "));
+        editor.moveCursor(QTextCursor::End);
+        QInputMethodEvent evMulti;
+        evMulti.setCommitString(QStringLiteral("用户表") + QChar(0xFF1B));
+        QCoreApplication::sendEvent(&editor, &evMulti);
+        QCOMPARE(editor.toPlainText(), QStringLiteral("SELECT * FROM 用户表;"));
+
+        editor.setPlainText(QStringLiteral("SELECT 1"));
+        editor.moveCursor(QTextCursor::End);
+        QKeyEvent evKey(QEvent::KeyPress, Qt::Key_Semicolon, Qt::NoModifier, QString(QChar(0xFF1B)));
+        QCoreApplication::sendEvent(&editor, &evKey);
+        QCOMPARE(editor.toPlainText(), QStringLiteral("SELECT 1;"));
+
+        SqlEditor redisEditor;
+        redisEditor.setDiagnosticContext(quesail::DatabaseKind::Redis, QString(), QString());
+        redisEditor.setPlainText(QStringLiteral("SET k v"));
+        redisEditor.moveCursor(QTextCursor::End);
+        QInputMethodEvent evRedis;
+        evRedis.setCommitString(QString(QChar(0xFF1B)));
+        QCoreApplication::sendEvent(&redisEditor, &evRedis);
+        QCOMPARE(redisEditor.toPlainText(), QStringLiteral("SET k v") + QChar(0xFF1B));
+
+        // Generalized fullwidth punctuation (，, （, ）, ＝) and setting toggle
+        editor.setPlainText(QStringLiteral("SELECT COUNT"));
+        editor.moveCursor(QTextCursor::End);
+        {
+            QInputMethodEvent evOpen;
+            evOpen.setCommitString(QString(QChar(0xFF08)));
+            QCoreApplication::sendEvent(&editor, &evOpen);
+        }
+        editor.insertPlainText(QStringLiteral("id"));
+        {
+            QKeyEvent evClose(QEvent::KeyPress, Qt::Key_ParenRight, Qt::NoModifier, QString(QChar(0xFF09)));
+            QCoreApplication::sendEvent(&editor, &evClose);
+        }
+        {
+            QInputMethodEvent evComma;
+            evComma.setCommitString(QString(QChar(0xFF0C)));
+            QCoreApplication::sendEvent(&editor, &evComma);
+        }
+        editor.insertPlainText(QStringLiteral(" name FROM t WHERE id "));
+        {
+            QKeyEvent evEq(QEvent::KeyPress, Qt::Key_Equal, Qt::NoModifier, QString(QChar(0xFF1D)));
+            QCoreApplication::sendEvent(&editor, &evEq);
+        }
+        QCOMPARE(editor.toPlainText(), QStringLiteral("SELECT COUNT(id), name FROM t WHERE id ="));
+
+        editor.setSmartFullwidthPunctuationEnabled(false);
+        QVERIFY(!editor.smartFullwidthPunctuationEnabled());
+        editor.setPlainText(QStringLiteral("SELECT 1"));
+        editor.moveCursor(QTextCursor::End);
+        {
+            QInputMethodEvent evDisabled;
+            evDisabled.setCommitString(QString(QChar(0xFF1B)));
+            QCoreApplication::sendEvent(&editor, &evDisabled);
+        }
+        QCOMPARE(editor.toPlainText(), QStringLiteral("SELECT 1") + QChar(0xFF1B));
+
+        // Settings persistence round-trip for smartFullwidthPunctuation
+        {
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            const QString path = dir.filePath(QStringLiteral("settings.json"));
+            ApplicationSettings defSettings;
+            QVERIFY(defSettings.smartFullwidthPunctuation);
+            defSettings.smartFullwidthPunctuation = false;
+            saveApplicationSettings(path, defSettings);
+            const ApplicationSettings reloaded = loadApplicationSettings(path);
+            QVERIFY(!reloaded.smartFullwidthPunctuation);
+            editor.applyPreferences(reloaded);
+            QVERIFY(!editor.smartFullwidthPunctuationEnabled());
+        }
     }
 
     // R8 (#16074): PgBouncer logical database alias preserved over backend reported physical DB

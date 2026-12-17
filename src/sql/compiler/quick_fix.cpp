@@ -146,6 +146,79 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
     if (dedup.insert(sig).second) fixes.push_back(std::move(fix));
   };
 
+  // Fullwidth punctuation cleanup outside string/comment/quoted-identifier tokens.
+  {
+    std::vector<SourceRange> opaqueRanges;
+    opaqueRanges.reserve(compilation.tokens.size());
+    for (const auto &tok : compilation.tokens) {
+      if (tok.range.end <= tok.range.begin) continue;
+      if (tok.kind == TokenKind::String || tok.kind == TokenKind::BinaryLiteral ||
+          tok.kind == TokenKind::Comment || tok.kind == TokenKind::Identifier ||
+          tok.kind == TokenKind::AccessDateTime || tok.kind == TokenKind::IoTDbTreeDateTime) {
+        opaqueRanges.push_back(tok.range);
+      }
+    }
+    std::sort(opaqueRanges.begin(), opaqueRanges.end(), [](const SourceRange &a, const SourceRange &b) {
+      return a.begin < b.begin;
+    });
+
+    std::vector<TextEdit> fullwidthEdits;
+    std::size_t opaqueIdx = 0;
+    bool inCurvedSingle = false;
+    bool inCurvedDouble = false;
+    for (std::size_t i = 0; i < source.size();) {
+      while (opaqueIdx < opaqueRanges.size() && opaqueRanges[opaqueIdx].end <= i)
+        ++opaqueIdx;
+      if (opaqueIdx < opaqueRanges.size() && opaqueRanges[opaqueIdx].begin <= i) {
+        i = opaqueRanges[opaqueIdx].end;
+        continue;
+      }
+      if (i + 3 <= source.size()) {
+        const std::string_view tri(source.data() + i, 3);
+        const char *repl = nullptr;
+        if (tri == "\xE2\x80\x98" || tri == "\xE2\x80\x99") { // ‘ or ’
+          repl = "'";
+          inCurvedSingle = !inCurvedSingle;
+        } else if (tri == "\xE2\x80\x9C" || tri == "\xE2\x80\x9D") { // “ or ”
+          repl = "\"";
+          inCurvedDouble = !inCurvedDouble;
+        } else if (!inCurvedSingle && !inCurvedDouble) {
+          if (tri == "\xEF\xBC\x9B") repl = ";";      // ；
+          else if (tri == "\xEF\xBC\x8C") repl = ","; // ，
+          else if (tri == "\xEF\xBC\x88") repl = "("; // （
+          else if (tri == "\xEF\xBC\x89") repl = ")"; // ）
+          else if (tri == "\xEF\xBC\x9D") repl = "="; // ＝
+          else if (tri == "\xEF\xBC\x9C") repl = "<"; // ＜
+          else if (tri == "\xEF\xBC\x9E") repl = ">"; // ＞
+          else if (tri == "\xEF\xBC\x9A") repl = ":"; // ：
+        }
+        if (repl) {
+          fullwidthEdits.push_back({{i, i + 3}, repl});
+          i += 3;
+          continue;
+        }
+      }
+      ++i;
+    }
+
+    if (!fullwidthEdits.empty()) {
+      const bool cursorRelevant =
+          cursor == std::string::npos ||
+          std::any_of(fullwidthEdits.begin(), fullwidthEdits.end(), [&](const TextEdit &e) {
+            return hasRangeOverlap(e.range, cursor);
+          }) ||
+          std::any_of(compilation.diagnostics.begin(), compilation.diagnostics.end(), [&](const Diagnostic &d) {
+            return hasRangeOverlap(d.range, cursor);
+          });
+      if (cursorRelevant) {
+        pushFix({"fix.replace_fullwidth_punctuation",
+                 "Replace fullwidth punctuation with ASCII equivalents",
+                 true,
+                 std::move(fullwidthEdits)});
+      }
+    }
+  }
+
   for (const auto &diag : compilation.diagnostics) {
     if (!hasRangeOverlap(diag.range, cursor)) continue;
     const auto *stmt = enclosingStatement(compilation.model, diag.range);

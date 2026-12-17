@@ -102,6 +102,12 @@ constexpr auto sqlLocalFont = "quesailSqlLocalFont";
 constexpr auto sqlLocalIndent = "quesailSqlLocalIndent";
 constexpr auto sqlAppearanceWatch = "quesailSqlAppearanceWatch";
 
+bool isCandidateFullwidthSqlPunctuation(QChar ch) {
+  const auto uc = ch.unicode();
+  return uc == 0xFF1B || uc == 0xFF0C || uc == 0xFF08 || uc == 0xFF09 ||
+         uc == 0xFF1D || uc == 0xFF1C || uc == 0xFF1E || uc == 0xFF1A;
+}
+
 void refreshSqlTextAppearance(QWidget &widget) {
   QFont font = widget.property(sqlLocalFont).value<QFont>();
   int indent = qMax(1, widget.property(sqlLocalIndent).toInt());
@@ -1806,6 +1812,39 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
     return;
   }
   const bool completionWasVisible = completionVisible();
+  if (event->text().size() == 1 &&
+      !(event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) &&
+      !overwriteMode()) {
+    const QChar typedChar = event->text().at(0);
+    if (isCandidateFullwidthSqlPunctuation(typedChar)) {
+      const auto tc = textCursor();
+      QTextCursor prefixCursor(document());
+      prefixCursor.setPosition(qMin(tc.anchor(), tc.position()));
+      prefixCursor.setPosition(0, QTextCursor::KeepAnchor);
+      if (const auto converted = convertTypedFullwidthPunctuation(prefixCursor.selectedText(), typedChar)) {
+        const auto mappedKey = [&]() -> int {
+          switch (converted->unicode()) {
+          case ';': return Qt::Key_Semicolon;
+          case ',': return Qt::Key_Comma;
+          case '(': return Qt::Key_ParenLeft;
+          case ')': return Qt::Key_ParenRight;
+          case '=': return Qt::Key_Equal;
+          case '<': return Qt::Key_Less;
+          case '>': return Qt::Key_Greater;
+          case ':': return Qt::Key_Colon;
+          default: return event->key();
+          }
+        }();
+        const QString asciiText(*converted);
+        QKeyEvent rewritten(event->type(), mappedKey, event->modifiers(),
+                            asciiText, event->isAutoRepeat(), event->count());
+        QPlainTextEdit::keyPressEvent(&rewritten);
+        event->accept();
+        requestCompletionForText(asciiText);
+        return;
+      }
+    }
+  }
   QPlainTextEdit::keyPressEvent(event);
   if (event->key() == Qt::Key_Backspace &&
       !(event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
@@ -1939,8 +1978,68 @@ bool SqlEditor::handleEmacsKey(QKeyEvent *event) {
   return true;
 }
 
+std::optional<QChar> SqlEditor::convertTypedFullwidthPunctuation(const QString &prefixText,
+                                                               QChar fullwidthChar) const {
+  if (!smartFullwidthPunctuation_ || !isCandidateFullwidthSqlPunctuation(fullwidthChar) ||
+      isReadOnly() || largeDocument_ ||
+      quesail::isCommandDatabase(diagnosticKind_) ||
+      quesail::supportsSearchIndexManagement(diagnosticKind_) ||
+      quesail::isMongoFamily(diagnosticKind_))
+    return std::nullopt;
+  const auto effKind =
+      diagnosticKind_ != quesail::DatabaseKind::Unknown ? diagnosticKind_ : quesail::DatabaseKind::PostgreSQL;
+  const auto versions = serverVersions();
+  const auto knownProfile = quesail::compilerProfileFor(effKind, versions);
+  const auto dialect = knownProfile ? knownProfile->dialect : highlightDialect_;
+  quesail::sql::compiler::LanguageOptions lang;
+  lang.extension =
+      (knownProfile && knownProfile->extension != quesail::sql::compiler::SqlExtension::None)
+          ? knownProfile->extension
+          : extension_;
+  if (effKind == quesail::DatabaseKind::SQLite)
+    quesail::configureSqliteCompiler(lang);
+  lang.setServerVersions(versions);
+  QString normalized = prefixText;
+  normalized.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+  const QByteArray bytes = normalized.toUtf8();
+  const QByteArray fwBytes = QString(fullwidthChar).toUtf8();
+  const auto converted = quesail::sql::compiler::convertFullwidthSqlPunctuation(
+      dialect,
+      std::string_view(bytes.constData(), std::size_t(bytes.size())),
+      std::string_view(fwBytes.constData(), std::size_t(fwBytes.size())),
+      lang);
+  if (!converted)
+    return std::nullopt;
+  return QLatin1Char(*converted);
+}
+
+bool SqlEditor::shouldConvertTypedFullwidthSemicolon(const QString &prefixText) const {
+  return convertTypedFullwidthPunctuation(prefixText, QChar(0xFF1B)) == QLatin1Char(';');
+}
+
 void SqlEditor::inputMethodEvent(QInputMethodEvent *event) {
-  const auto committed = event->commitString();
+  auto committed = event->commitString();
+  if (event->preeditString().isEmpty() && !committed.isEmpty() && event->replacementLength() == 0) {
+    const QChar tailChar = committed.at(committed.size() - 1);
+    if (isCandidateFullwidthSqlPunctuation(tailChar)) {
+      const auto tc = textCursor();
+      QTextCursor prefixCursor(document());
+      prefixCursor.setPosition(qMin(tc.anchor(), tc.position()));
+      prefixCursor.setPosition(0, QTextCursor::KeepAnchor);
+      const QString prefix = prefixCursor.selectedText() + committed.left(committed.size() - 1);
+      if (const auto converted = convertTypedFullwidthPunctuation(prefix, tailChar)) {
+        committed[committed.size() - 1] = *converted;
+        QInputMethodEvent rewritten(QString(), event->attributes());
+        rewritten.setCommitString(committed, event->replacementStart(), event->replacementLength());
+        QPlainTextEdit::inputMethodEvent(&rewritten);
+        event->setAccepted(rewritten.isAccepted());
+        const bool triggerPunct = (*converted == QLatin1Char('(') || *converted == QLatin1Char(',') ||
+                                   *converted == QLatin1Char(':'));
+        requestCompletionForText(triggerPunct ? QString(*converted) : committed);
+        return;
+      }
+    }
+  }
   QPlainTextEdit::inputMethodEvent(event);
   requestCompletionForText(committed);
 }
@@ -1950,9 +2049,12 @@ bool SqlEditor::shouldAutoTriggerCompletionOnSpace(const QString &inserted,
                                                    int columnInBlock) {
   if (inserted != QLatin1String(" ") || columnInBlock < 2 || columnInBlock > blockText.size())
     return false;
-  const int end = columnInBlock - 1;
-  if (blockText.at(end - 1).isSpace())
-    return false;
+  int end = columnInBlock - 1;
+  if (blockText.at(end - 1).isSpace()) {
+    while (end > 0 && blockText.at(end - 1).isSpace())
+      --end;
+    return end > 0;
+  }
   int start = end;
   while (start > 0) {
     const QChar ch = blockText.at(start - 1);
@@ -3470,6 +3572,7 @@ bool SqlEditor::viewportEvent(QEvent *event) {
 void SqlEditor::applyPreferences(const ApplicationSettings &settings, int fontSizeOverride) {
   completionAcceptOnEnter_ = settings.completionAcceptOnEnter;
   uppercaseKeywordsOnSpace_ = settings.uppercaseKeywordsOnSpace;
+  smartFullwidthPunctuation_ = settings.smartFullwidthPunctuation;
   completionPrefixOnly_ = settings.completionPrefixOnly;
   completionController_->setQualifyColumnsWithAlias(settings.completionQualifyWithAlias);
   completionController_->setSuggestSequenceNames(settings.completionSequenceNames);

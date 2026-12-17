@@ -129,6 +129,7 @@ struct ApplicationSettings {
     bool sqlInlayHintsEnabled = true;
     QStringList sqlLintDisabledRules;
     bool uppercaseKeywordsOnSpace = false;
+    bool smartFullwidthPunctuation = true;
     bool completionQualifyWithAlias = false;
     bool completionSequenceNames = true;
     bool completionPrefixOnly = false;

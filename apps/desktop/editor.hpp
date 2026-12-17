@@ -216,6 +216,11 @@ public:
                                                    int columnInBlock);
     static bool shouldAcceptCompletionOnKey(int key, Qt::KeyboardModifiers modifiers,
                                             bool acceptOnEnter = true);
+    void setSmartFullwidthPunctuationEnabled(bool enabled) { smartFullwidthPunctuation_ = enabled; }
+    bool smartFullwidthPunctuationEnabled() const { return smartFullwidthPunctuation_; }
+    std::optional<QChar> convertTypedFullwidthPunctuation(const QString &prefixText,
+                                                          QChar fullwidthChar) const;
+    bool shouldConvertTypedFullwidthSemicolon(const QString &prefixText) const;
     bool insertSnippetWithPlaceholders(const QString &rawSnippet);
     bool advanceSnippetTabStop();
 signals:
@@ -279,6 +284,7 @@ private:
     bool completionEnabled_=true;
     bool completionAcceptOnEnter_ = true;
     bool uppercaseKeywordsOnSpace_ = false;
+    bool smartFullwidthPunctuation_ = true;
     bool completionPrefixOnly_ = false;
     int completionPrefix_=1;
     double lineSpacingFactor_ = 1.0;

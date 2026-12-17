@@ -11083,6 +11083,288 @@ int main() {
       check(itemIndex(ekr3, "HAVING") >= 0,
             "Expected HAVING must appear after GROUP BY key");
     }
+    // Predicate operator and string LIKE '%%' / "%%" completion tests
+    {
+      MemoryCatalog likeCat;
+      likeCat.tables.push_back({
+          "app",
+          "public",
+          "customers",
+          {{"customer_id", ValueType::Integer},
+           {"full_name", ValueType::String},
+           {"email", ValueType::String},
+           {"city", ValueType::String},
+           {"created_at", ValueType::Unknown, std::make_shared<SqlType>(SqlType{TypeFamily::Timestamp, Nullability::Nullable})}},
+          true,
+          true});
+      likeCat.tables.push_back({
+          "app",
+          "public",
+          "CUSTOMERS",
+          {{"CUSTOMER_ID", ValueType::Integer},
+           {"FULL_NAME", ValueType::String},
+           {"EMAIL", ValueType::String},
+           {"CITY", ValueType::String},
+           {"CREATED_AT", ValueType::Unknown, std::make_shared<SqlType>(SqlType{TypeFamily::Timestamp, Nullability::Nullable})}},
+          true,
+          true});
+
+      // 1. User scenario: cursor between EMAIL and '%a%' suggests LIKE (without extra '%%')
+      const std::string q1 =
+          "select CUSTOMER_ID, FULL_NAME, EMAIL, CITY, CREATED_AT from CUSTOMERS WHERE EMAIL   '%a%'";
+      const auto pos1 = q1.find("EMAIL   ") + 7;
+      const auto r1 = completeSql(Dialect::PostgreSQL, q1, pos1, &likeCat, {"app", "public", Dialect::PostgreSQL});
+      const auto *likeBetween = find(r1, "LIKE", CompletionKind::Keyword);
+      check(likeBetween && likeBetween->insertText == "LIKE" && !find(r1, "CUSTOMER_ID", CompletionKind::Column),
+            "WHERE EMAIL | '%a%' must suggest LIKE keyword without duplicate '%%' or unrelated columns");
+
+      // 1b. Partial prefix before existing literal: WHERE EMAIL li| '%a%'
+      const std::string q1b = "SELECT EMAIL FROM CUSTOMERS WHERE EMAIL li '%a%'";
+      const auto r1b = completeSql(Dialect::PostgreSQL, q1b, q1b.find("li ") + 2, &likeCat, {"app", "public", Dialect::PostgreSQL});
+      const auto *likePrefixBetween = find(r1b, "LIKE", CompletionKind::Keyword);
+      check(likePrefixBetween && likePrefixBetween->insertText == "LIKE",
+            "WHERE EMAIL li| '%a%' must replace li with LIKE");
+
+      // 2. String column with no trailing literal -> LIKE '%%' snippet with cursor between %%
+      const std::string q2 = "SELECT CUSTOMER_ID, EMAIL FROM CUSTOMERS WHERE EMAIL ";
+      const auto r2 = completeSql(Dialect::PostgreSQL, q2, q2.size(), &likeCat, {"app", "public", Dialect::PostgreSQL});
+      const auto *likePg = find(r2, "LIKE", CompletionKind::Snippet);
+      check(likePg && likePg->insertText == "LIKE '%%'" && likePg->cursor == 7,
+            "PostgreSQL string column LIKE must expand to LIKE '%%' with cursor between %%");
+      const auto *ilikePg = find(r2, "ILIKE", CompletionKind::Snippet);
+      check(ilikePg && ilikePg->insertText == "ILIKE '%%'" && ilikePg->cursor == 8,
+            "PostgreSQL string column ILIKE must expand to ILIKE '%%' with cursor between %%");
+
+      // 3. Access & CouchbaseSql use double quotes "%%" for string literals
+      const auto rAccess = completeSql(Dialect::Access, q2, q2.size(), &likeCat, {"app", "public", Dialect::Access});
+      const auto *likeAccess = find(rAccess, "LIKE", CompletionKind::Snippet);
+      check(likeAccess && likeAccess->insertText == "LIKE \"%%\"" && likeAccess->cursor == 7,
+            "Access string column LIKE must expand to LIKE \"%%\" with cursor between %%");
+      const auto rCouch = completeSql(Dialect::CouchbaseSql, q2, q2.size(), &likeCat, {"app", "public", Dialect::CouchbaseSql});
+      const auto *likeCouch = find(rCouch, "LIKE", CompletionKind::Snippet);
+      check(likeCouch && likeCouch->insertText == "LIKE \"%%\"" && likeCouch->cursor == 7,
+            "CouchbaseSql string column LIKE must expand to LIKE \"%%\" with cursor between %%");
+
+      // 4. Lowercase keywordCase respects casing in snippet
+      CompletionOptions lowerOpts;
+      lowerOpts.keywordCase = KeywordCase::Lower;
+      const auto rLower = completeSql(Dialect::MySQL, q2, q2.size(), &likeCat, {"app", "public", Dialect::MySQL}, lowerOpts);
+      const auto *likeLower = find(rLower, "LIKE", CompletionKind::Snippet);
+      check(likeLower && likeLower->insertText == "like '%%'" && likeLower->cursor == 7 &&
+                !find(rLower, "ILIKE", CompletionKind::Snippet),
+            "MySQL lower keywordCase LIKE must expand to like '%%' and not offer ILIKE");
+
+      // 5. Numeric column offers = / IN / BETWEEN before LIKE keyword without '%%'
+      const std::string qInt = "SELECT * FROM CUSTOMERS WHERE CUSTOMER_ID ";
+      const auto rInt = completeSql(Dialect::PostgreSQL, qInt, qInt.size(), &likeCat, {"app", "public", Dialect::PostgreSQL});
+      check(!find(rInt, "LIKE", CompletionKind::Snippet) && find(rInt, "LIKE", CompletionKind::Keyword) &&
+                find(rInt, "=", CompletionKind::Keyword) && !rInt.items.empty() && rInt.items.front().label == "=",
+            "Integer column must prioritize = over LIKE and not append '%%'");
+
+      // 6. String function RHS/LHS: WHERE LOWER(EMAIL) |
+      const std::string qFn = "SELECT * FROM CUSTOMERS WHERE LOWER(EMAIL) ";
+      const auto rFn = completeSql(Dialect::PostgreSQL, qFn, qFn.size(), &likeCat, {"app", "public", Dialect::PostgreSQL});
+      const auto *likeFn = find(rFn, "LIKE", CompletionKind::Snippet);
+      check(likeFn && likeFn->insertText == "LIKE '%%'" && likeFn->cursor == 7,
+            "LOWER(EMAIL) must trigger string LIKE '%%' completion");
+
+      // 7. Compound predicate AND / HAVING / UPDATE WHERE / CASE WHEN
+      const std::string qCompound = "SELECT CITY, COUNT(*) FROM CUSTOMERS WHERE CUSTOMER_ID = 1 AND EMAIL ";
+      const auto rComp = completeSql(Dialect::MySQL, qCompound, qCompound.size(), &likeCat, {"app", "public", Dialect::MySQL});
+      check(find(rComp, "LIKE", CompletionKind::Snippet) != nullptr,
+            "Compound AND string column must suggest LIKE '%%'");
+      const std::string qNot = "UPDATE CUSTOMERS SET CITY = 'x' WHERE EMAIL NOT ";
+      const auto rNot = completeSql(Dialect::PostgreSQL, qNot, qNot.size(), &likeCat, {"app", "public", Dialect::PostgreSQL});
+      check(find(rNot, "LIKE", CompletionKind::Snippet) != nullptr && find(rNot, "IN", CompletionKind::Snippet) != nullptr,
+            "UPDATE WHERE EMAIL NOT | must suggest LIKE '%%' and IN ()");
+      const std::string qCase = "SELECT CASE WHEN EMAIL  FROM CUSTOMERS";
+      const auto rCase = completeSql(Dialect::SQLite, qCase, qCase.find("EMAIL ") + 6, &likeCat, {"app", "public", Dialect::SQLite});
+      check(find(rCase, "LIKE", CompletionKind::Snippet) != nullptr,
+            "CASE WHEN EMAIL | must suggest LIKE '%%'");
+
+      // 8. Completed predicate returns to AND / OR / ORDER BY, not predicate operators
+      const std::string qDone = "SELECT * FROM CUSTOMERS WHERE EMAIL LIKE '%a%' ";
+      const auto rDone = completeSql(Dialect::PostgreSQL, qDone, qDone.size(), &likeCat, {"app", "public", Dialect::PostgreSQL});
+      check(find(rDone, "AND", CompletionKind::Keyword) && !find(rDone, "LIKE", CompletionKind::Snippet),
+            "Completed LIKE predicate must suggest AND/OR instead of repeating LIKE");
+    }
+    // Smart fullwidth Chinese semicolon (；) conversion checks
+    {
+      check(shouldConvertFullwidthSemicolon(Dialect::PostgreSQL, "SELECT * FROM customers WHERE email LIKE '%a%'"),
+            "complete SELECT statement must convert trailing fullwidth semicolon");
+      check(shouldConvertFullwidthSemicolon(Dialect::PostgreSQL, "SELECT * FROM 用户表"),
+            "SELECT with UTF-8 identifier must convert trailing fullwidth semicolon");
+      check(shouldConvertFullwidthSemicolon(Dialect::PostgreSQL, "SELECT 1 /* 注释 */"),
+            "SELECT with trailing block comment must convert trailing fullwidth semicolon");
+      check(shouldConvertFullwidthSemicolon(Dialect::PostgreSQL, "-- 注释\nSELECT 1"),
+            "SELECT preceded by line comment must convert trailing fullwidth semicolon");
+      check(shouldConvertFullwidthSemicolon(Dialect::PostgreSQL, "SELECT 1;\nSELECT 2"),
+            "second statement after semicolon must convert trailing fullwidth semicolon");
+      check(shouldConvertFullwidthSemicolon(Dialect::PostgreSQL, "SELECT * FROM users WHERE name = '张三'"),
+            "SELECT ending with closed string literal must convert");
+      check(shouldConvertFullwidthSemicolon(Dialect::PostgreSQL, R"(SELECT * FROM users WHERE name = '张三\')"),
+            "PostgreSQL ordinary string literal ends at single-quote after backslash");
+      check(shouldConvertFullwidthSemicolon(Dialect::MySQL, "CREATE PROCEDURE p() BEGIN SELECT 1"),
+            "MySQL inner statement ending inside CREATE PROCEDURE block must convert");
+
+      check(!shouldConvertFullwidthSemicolon(Dialect::PostgreSQL, "SELECT * FROM users WHERE name = '张三"),
+            "unclosed string literal must keep fullwidth semicolon");
+      check(!shouldConvertFullwidthSemicolon(Dialect::PostgreSQL, "SELECT * FROM users WHERE name = '张三''"),
+            "escaped single quote inside string must keep fullwidth semicolon");
+      check(!shouldConvertFullwidthSemicolon(Dialect::MySQL, R"(SELECT * FROM users WHERE name = '张三\')"),
+            "MySQL backslash-escaped quote keeps string open and must keep fullwidth semicolon");
+      check(!shouldConvertFullwidthSemicolon(Dialect::PostgreSQL, R"(SELECT * FROM users WHERE name = E'张三\')"),
+            "PostgreSQL E-string backslash-escaped quote must keep fullwidth semicolon");
+      check(!shouldConvertFullwidthSemicolon(Dialect::PostgreSQL, "SELECT * FROM customers WHERE email LIKE '%测试"),
+            "cursor inside LIKE pattern string must keep fullwidth semicolon");
+      check(!shouldConvertFullwidthSemicolon(Dialect::PostgreSQL, "SELECT 1 -- 注释"),
+            "single-line comment must keep fullwidth semicolon");
+      check(!shouldConvertFullwidthSemicolon(Dialect::MySQL, "SELECT 1 # 注释"),
+            "MySQL hash comment must keep fullwidth semicolon");
+      check(!shouldConvertFullwidthSemicolon(Dialect::PostgreSQL, "SELECT 1 /* 注释"),
+            "unclosed block comment must keep fullwidth semicolon");
+      check(!shouldConvertFullwidthSemicolon(Dialect::PostgreSQL, R"(SELECT "中文)"),
+            "unclosed double-quoted identifier must keep fullwidth semicolon");
+      check(!shouldConvertFullwidthSemicolon(Dialect::MySQL, "SELECT `中文"),
+            "unclosed backtick identifier must keep fullwidth semicolon");
+      check(!shouldConvertFullwidthSemicolon(Dialect::SQLServer, "SELECT [中文"),
+            "unclosed bracket identifier must keep fullwidth semicolon");
+      check(!shouldConvertFullwidthSemicolon(Dialect::PostgreSQL, "SELECT $$中文"),
+            "unclosed dollar-quoted string must keep fullwidth semicolon");
+      check(!shouldConvertFullwidthSemicolon(Dialect::PostgreSQL, ""),
+            "empty input must keep fullwidth semicolon");
+      check(!shouldConvertFullwidthSemicolon(Dialect::PostgreSQL, "   \n  "),
+            "whitespace-only input must keep fullwidth semicolon");
+      check(!shouldConvertFullwidthSemicolon(Dialect::PostgreSQL, "-- 仅注释"),
+            "comment-only input must keep fullwidth semicolon");
+      check(!shouldConvertFullwidthSemicolon(Dialect::PostgreSQL, "SELECT 1;"),
+            "immediately after existing semicolon must keep fullwidth semicolon");
+      check(!shouldConvertFullwidthSemicolon(Dialect::PostgreSQL, "SELECT * FROM users WHERE"),
+            "incomplete WHERE clause must keep fullwidth semicolon");
+      check(!shouldConvertFullwidthSemicolon(Dialect::PostgreSQL, "SELECT * FROM (SELECT 1"),
+            "unclosed parenthesis must keep fullwidth semicolon");
+      check(!shouldConvertFullwidthSemicolon(Dialect::PostgreSQL, "待办：检查用户"),
+            "free-form Chinese prose must keep fullwidth semicolon");
+
+      // Generalized fullwidth punctuation conversion checks
+      check(convertFullwidthSqlPunctuation(Dialect::PostgreSQL, "SELECT a", "，") == ',',
+            "comma after SQL projection column must convert");
+      check(convertFullwidthSqlPunctuation(Dialect::PostgreSQL, "SELECT COUNT", "（") == '(',
+            "opening paren after SQL function must convert");
+      check(convertFullwidthSqlPunctuation(Dialect::PostgreSQL, "SELECT COUNT(*", "）") == ')',
+            "closing paren with open paren must convert");
+      check(!convertFullwidthSqlPunctuation(Dialect::PostgreSQL, "SELECT 1", "）").has_value(),
+            "unbalanced closing paren must not convert");
+      check(convertFullwidthSqlPunctuation(Dialect::PostgreSQL, "SELECT * FROM t WHERE a ", "＝") == '=',
+            "fullwidth equals in WHERE must convert");
+      check(convertFullwidthSqlPunctuation(Dialect::PostgreSQL, "SELECT * FROM t WHERE a !", "＝") == '=',
+            "merged != comparison operator must convert");
+      check(convertFullwidthSqlPunctuation(Dialect::PostgreSQL, "SELECT * FROM t WHERE a ", "＜") == '<',
+            "fullwidth < must convert");
+      check(convertFullwidthSqlPunctuation(Dialect::PostgreSQL, "SELECT * FROM t WHERE a <", "＞") == '>',
+            "merged <> inequality must convert");
+      check(convertFullwidthSqlPunctuation(Dialect::PostgreSQL, "SELECT col", "：") == ':',
+            "adjacent colon for :: cast must convert");
+      check(convertFullwidthSqlPunctuation(Dialect::PostgreSQL, "SELECT col:", "：") == ':',
+            "second colon of :: cast must convert");
+      check(convertFullwidthSqlPunctuation(Dialect::PostgreSQL, "SELECT * FROM t WHERE id = ", "：") == ':',
+            "colon after = for bind param must convert");
+      check(!convertFullwidthSqlPunctuation(Dialect::PostgreSQL, "SELECT '你好", "，").has_value(),
+            "fullwidth comma inside string must stay fullwidth");
+      check(!convertFullwidthSqlPunctuation(Dialect::PostgreSQL, "SELECT 1 -- 注释", "，").has_value(),
+            "fullwidth comma inside comment must stay fullwidth");
+      check(!convertFullwidthSqlPunctuation(Dialect::PostgreSQL, "待办：检查用户", "，").has_value(),
+            "Chinese prose comma must stay fullwidth");
+      check(!convertFullwidthSqlPunctuation(Dialect::PostgreSQL, "待办：更新", "（").has_value(),
+            "Chinese prose paren must stay fullwidth");
+    }
+    // Pasted fullwidth punctuation Quick Fix checks
+    {
+      const std::string pasted =
+          "SELECT a， b FROM t WHERE name ＝ ‘你好，世界’ AND tag = '保持，；原样' -- 注释，；\n；";
+      auto comp = compile(Dialect::PostgreSQL, pasted, {}, nullptr, {});
+      check(comp != nullptr, "compile pasted SQL failed");
+      const auto fixes = computeSqlQuickFixes(Dialect::PostgreSQL, pasted, *comp, nullptr, {});
+      const auto it = std::find_if(fixes.begin(), fixes.end(), [](const QuickFix &f) {
+        return f.id == "fix.replace_fullwidth_punctuation";
+      });
+      check(it != fixes.end(), "missing fix.replace_fullwidth_punctuation quick fix");
+      std::string patched = pasted;
+      auto edits = it->edits;
+      std::sort(edits.begin(), edits.end(), [](const TextEdit &a, const TextEdit &b) {
+        return a.range.begin > b.range.begin;
+      });
+      for (const auto &e : edits)
+        patched.replace(e.range.begin, e.range.end - e.range.begin, e.replacement);
+      check(patched == "SELECT a, b FROM t WHERE name = '你好，世界' AND tag = '保持，；原样' -- 注释，；\n;",
+            "Quick Fix must convert code punctuation and curved quotes while keeping inner string/comment punctuation");
+    }
+    // LIKE RHS '%%' completion and Temporal / Boolean / JSON predicate priority checks
+    {
+      MemoryCatalog typedCat;
+      SqlType jsonbType;
+      jsonbType.opaqueName = {"pg_catalog", "jsonb"};
+      typedCat.tables.push_back({
+          "app",
+          "public",
+          "events",
+          {{"id", ValueType::Integer},
+           {"email", ValueType::String},
+           {"created_at", ValueType::Unknown, std::make_shared<SqlType>(SqlType{TypeFamily::Timestamp, Nullability::Nullable})},
+           {"birth_date", ValueType::Unknown, std::make_shared<SqlType>(SqlType{TypeFamily::Date, Nullability::Nullable})},
+           {"is_active", ValueType::Boolean},
+           {"payload", ValueType::Unknown, std::make_shared<SqlType>(jsonbType)}},
+          true,
+          true});
+
+      // 1. Typing 'LIKE ' (space after manually typed LIKE) triggers '%%' / "%%" snippet
+      const std::string qLikePg = "SELECT * FROM events WHERE email LIKE ";
+      const auto rLikePg = completeSql(Dialect::PostgreSQL, qLikePg, qLikePg.size(), &typedCat, {"app", "public", Dialect::PostgreSQL});
+      const auto *rhsPg = find(rLikePg, "'%%'", CompletionKind::Snippet);
+      check(rhsPg && rhsPg->insertText == "'%%'" && rhsPg->cursor == 2,
+            "PostgreSQL LIKE | must suggest '%%' snippet with cursor between %%");
+
+      const std::string qLikeAcc = "SELECT * FROM events WHERE email LIKE ";
+      const auto rLikeAcc = completeSql(Dialect::Access, qLikeAcc, qLikeAcc.size(), &typedCat, {"app", "public", Dialect::Access});
+      const auto *rhsAcc = find(rLikeAcc, "\"%%\"", CompletionKind::Snippet);
+      check(rhsAcc && rhsAcc->insertText == "\"%%\"" && rhsAcc->cursor == 2,
+            "Access LIKE | must suggest \"%%\" snippet with cursor between %%");
+
+      const std::string qLikeExisting = "SELECT * FROM events WHERE email LIKE '%a%'";
+      const auto rLikeExisting = completeSql(Dialect::PostgreSQL, qLikeExisting, qLikeExisting.find("LIKE ") + 5,
+                                             &typedCat, {"app", "public", Dialect::PostgreSQL});
+      check(!find(rLikeExisting, "'%%'", CompletionKind::Snippet),
+            "LIKE | '%a%' must not suggest duplicate '%%'");
+
+      // 2. Temporal column prioritizes >=, <=, BETWEEN and offers >= CURRENT_DATE / CURRENT_TIMESTAMP
+      const std::string qTs = "SELECT * FROM events WHERE created_at ";
+      const auto rTs = completeSql(Dialect::PostgreSQL, qTs, qTs.size(), &typedCat, {"app", "public", Dialect::PostgreSQL});
+      check(!rTs.items.empty() && rTs.items.front().label == ">=" &&
+                find(rTs, ">= CURRENT_TIMESTAMP", CompletionKind::Snippet) != nullptr &&
+                find(rTs, "BETWEEN", CompletionKind::Snippet) != nullptr,
+            "Timestamp column must prioritize >= and offer >= CURRENT_TIMESTAMP and BETWEEN");
+
+      const std::string qDt = "SELECT * FROM events WHERE birth_date ";
+      const auto rDt = completeSql(Dialect::PostgreSQL, qDt, qDt.size(), &typedCat, {"app", "public", Dialect::PostgreSQL});
+      check(find(rDt, ">= CURRENT_DATE", CompletionKind::Snippet) != nullptr,
+            "Date column must offer >= CURRENT_DATE");
+
+      // 3. Boolean column prioritizes IS TRUE / IS FALSE / IS NULL
+      const std::string qBool = "SELECT * FROM events WHERE is_active ";
+      const auto rBool = completeSql(Dialect::PostgreSQL, qBool, qBool.size(), &typedCat, {"app", "public", Dialect::PostgreSQL});
+      check(!rBool.items.empty() && rBool.items.front().label == "IS TRUE" &&
+                find(rBool, "IS FALSE", CompletionKind::Keyword) != nullptr,
+            "Boolean column must prioritize IS TRUE and IS FALSE");
+
+      // 4. PostgreSQL JSONB column prioritizes ->>, ->, @>, ?
+      const std::string qJson = "SELECT * FROM events WHERE payload ";
+      const auto rJson = completeSql(Dialect::PostgreSQL, qJson, qJson.size(), &typedCat, {"app", "public", Dialect::PostgreSQL});
+      check(!rJson.items.empty() && rJson.items.front().label == "->>" &&
+                find(rJson, "->", CompletionKind::Keyword) != nullptr &&
+                find(rJson, "@>", CompletionKind::Keyword) != nullptr &&
+                find(rJson, "?", CompletionKind::Keyword) != nullptr,
+            "PostgreSQL JSONB column must prioritize ->>, ->, @>, ?");
+    }
     CompletionOptions o;
     o.language.shouldStop = [] { return true; };
     r = completeSql(pg, "SELECT x", 8, &c, {}, o);

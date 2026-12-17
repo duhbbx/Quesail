@@ -202,7 +202,8 @@ class Completer {
     Type,
     CreateObject,
     Constraint, WriteColumn, ReferenceColumn, ColumnList, JoinColumn, OutputColumn,
-    CatalogObject, ObjectDeclaration, InspectionKeyword, FixedKeywords, VariableTarget, SelectContinuation, CursorName,
+    CatalogObject, ObjectDeclaration, InspectionKeyword, FixedKeywords, VariableTarget, SelectContinuation,
+    PredicateOperator, CursorName,
     CursorUpdateColumn,
     JoinedUpdateColumn,
     ScalarVariable
@@ -210,7 +211,17 @@ class Completer {
   Expect expect = Expect::Expression;
   enum class AliasClause { None, OrderBy, GroupBy, Having, Qualify };
   AliasClause aliasClause = AliasClause::None;
+  struct PredicateOperatorChoice {
+    std::string label;
+    std::string insertText;
+    std::string detail;
+    CompletionKind kind = CompletionKind::Keyword;
+    int priority = 150;
+    std::size_t cursor = std::string::npos;
+    bool isKeywordPhrase = true;
+  };
   std::vector<std::string> inspectionWords, keywordChoices;
+  std::vector<PredicateOperatorChoice> predicateOperatorChoices;
   CatalogObjectKind objectKind=CatalogObjectKind::Table;
   std::vector<std::string> columnListTarget, listColumns;
   std::unordered_map<std::string, std::string> listColumnComments;
@@ -824,6 +835,7 @@ class Completer {
   void dorisStructChoices();
   void clickHouseTupleChoices();
   bool clickHouseSettingsGrammar();
+  bool predicateOperatorGrammar();
   bool selectContinuationGrammar(bool historicalAlias = false);
   bool dorisWildcardContinuation();
   AliasClause aliasClauseAtCursor();
@@ -1121,7 +1133,9 @@ class Completer {
   struct ExpectedComparisonType {
     ValueType category = ValueType::Unknown;
     TypeFamily family = TypeFamily::Unknown;
+    bool isJson = false;
   };
+  std::optional<ExpectedComparisonType> resolvePrecedingColumnType(std::size_t endIdx);
   std::optional<ExpectedComparisonType> expectedComparisonType();
   void grammarKeyword(const std::string &word, const char *detail, int priority);
   void keywords();

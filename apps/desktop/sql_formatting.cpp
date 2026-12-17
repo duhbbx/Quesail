@@ -883,6 +883,10 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   uppercaseOnSpace->setObjectName("settingsUppercaseKeywordsOnSpace");
   uppercaseOnSpace->setChecked(settings.uppercaseKeywordsOnSpace);
   editor->addRow(uppercaseOnSpace, "仅处理光标前的完整关键字，跳过注释、字符串和带引号的名称。");
+  auto *smartFullwidthPunctuation = new PreferenceSwitch("自动转换 SQL 代码区的中文全角标点");
+  smartFullwidthPunctuation->setObjectName("settingsSmartFullwidthPunctuation");
+  smartFullwidthPunctuation->setChecked(settings.smartFullwidthPunctuation);
+  editor->addRow(smartFullwidthPunctuation, "输入中文全角分号、逗号、括号和比较符号时自动转为英文半角，跳过字符串、注释和带引号的名称。");
   auto *acceptOnEnter = new PreferenceSwitch("回车键接受补全");
   acceptOnEnter->setObjectName("settingsCompletionAcceptOnEnter");
   acceptOnEnter->setChecked(settings.completionAcceptOnEnter);
@@ -1797,6 +1801,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.editorCompletion = completion->isChecked();
       settings.completionAcceptOnEnter = acceptOnEnter->isChecked();
       settings.uppercaseKeywordsOnSpace = uppercaseOnSpace->isChecked();
+      settings.smartFullwidthPunctuation = smartFullwidthPunctuation->isChecked();
       settings.completionQualifyWithAlias = qualifyWithAlias->isChecked();
       settings.completionSequenceNames = sequenceNames->isChecked();
       settings.completionPrefixOnly = prefixOnly->isChecked();
