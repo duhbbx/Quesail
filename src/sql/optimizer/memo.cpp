@@ -406,6 +406,8 @@ class Memo {
   std::map<TraitKey, PlanId> winners;
   std::set<TraitKey> solving;
   PhysicalPlan *physical = nullptr;
+  const OptimizerDialectPolicy dialectPolicy =
+      optimizerDialectPolicy(logical.program.sourceProfile());
   bool baseline = false;
   std::size_t expressionCount = 0, physicalCount = 0;
   const RelNode &node(RelId id) const { return logical.nodes.at(id); }
@@ -460,10 +462,38 @@ class Memo {
         c.fail(q.origin, "invalid column distinct/null statistics");
     if (out.columns.size() > 4096 || out.indexes.size() > 4096)
       c.fail(q.origin, "table statistics exceed column/index limits");
+    if (out.partitioning) {
+      if (out.partitioning->totalPartitions > 65536 ||
+          out.partitioning->partitions.size() > 4096)
+        c.fail(q.origin, "table partitioning statistics exceed limits");
+    }
     std::size_t bytes = sizeof(out) + out.provenance.size() + out.name.size() +
                         out.schema.size() + out.database.size();
-    for (const auto &col : out.columns)
+    for (const auto &col : out.columns) {
+      if (col.mcv.size() > 256 || col.histogram.size() > 256)
+        c.fail(q.origin, "column MCV or histogram exceeds limit");
+      double mcvSum = 0.0;
+      for (const auto &m : col.mcv) {
+        if (!std::isfinite(m.frequency) || m.frequency < 0.0 || m.frequency > 1.0)
+          c.fail(q.origin, "invalid MCV frequency");
+        mcvSum += m.frequency;
+        bytes += sizeof(m) + m.value.size();
+      }
+      if (mcvSum > 1.0001)
+        c.fail(q.origin, "MCV frequency sum exceeds 1");
+      for (const auto &h : col.histogram) {
+        if (!std::isfinite(h.lower) || !std::isfinite(h.upper) ||
+            h.lower > h.upper || !std::isfinite(h.frequency) ||
+            h.frequency < 0.0 || h.frequency > 1.0)
+          c.fail(q.origin, "invalid histogram bucket");
+        bytes += sizeof(h);
+      }
       bytes += sizeof(col) + col.name.size();
+    }
+    if (out.partitioning) {
+      bytes += sizeof(*out.partitioning) + out.partitioning->column.size() +
+               out.partitioning->partitions.size() * sizeof(PartitionRangeBound);
+    }
     for (const auto &index : out.indexes) {
       if (index.columns.size() > 4096 ||
           (index.pages && (!std::isfinite(*index.pages) || *index.pages < 0)))
@@ -517,6 +547,125 @@ class Memo {
       if (value.name == col.name && value.nullFraction)
         return *value.nullFraction;
     return 0.1;
+  }
+  const ColumnStatistics *findColumnStats(const ColumnRef &col) {
+    if (!hasSourceStatistics(col))
+      return nullptr;
+    const auto &t = table(col.query, col.table);
+    for (const auto &cs : t.columns)
+      if (cs.name == col.name)
+        return &cs;
+    return nullptr;
+  }
+  std::optional<double> numericLiteral(ExpressionRef ref) const {
+    const auto &e = modelExpression(logical, ref);
+    std::string text;
+    if (e.kind == ExprKind::Number) {
+      text = e.value;
+    } else if (e.kind == ExprKind::Unary && e.value == "-" && e.operands.size() == 1) {
+      const auto &inner = modelExpression(logical, {ref.query, e.operands.front()});
+      if (inner.kind == ExprKind::Number)
+        text = "-" + inner.value;
+    }
+    if (text.empty())
+      return {};
+    try {
+      std::size_t pos = 0;
+      const double v = std::stod(text, &pos);
+      if (pos == text.size() && std::isfinite(v))
+        return v;
+    } catch (...) {
+    }
+    return {};
+  }
+  std::optional<std::string> literalKey(ExpressionRef ref) const {
+    const auto &e = modelExpression(logical, ref);
+    if (e.kind == ExprKind::String)
+      return e.value;
+    if (e.kind == ExprKind::Boolean)
+      return uppercase(e.value) == "TRUE" ? "true" : "false";
+    if (e.kind == ExprKind::Number)
+      return e.value;
+    if (e.kind == ExprKind::Unary && e.value == "-" && e.operands.size() == 1) {
+      const auto &inner = modelExpression(logical, {ref.query, e.operands.front()});
+      if (inner.kind == ExprKind::Number)
+        return "-" + inner.value;
+    }
+    return {};
+  }
+  static double histogramCdf(const ColumnStatistics &cs, double value, bool inclusive) {
+    double mass = 0.0;
+    for (const auto &b : cs.histogram) {
+      if (value < b.lower)
+        continue;
+      if (value > b.upper) {
+        mass += b.frequency;
+      } else if (b.upper <= b.lower) {
+        if (inclusive || value > b.lower)
+          mass += b.frequency;
+      } else {
+        const double frac = std::clamp((value - b.lower) / (b.upper - b.lower), 0.0, 1.0);
+        mass += b.frequency * frac;
+      }
+    }
+    return std::clamp(mass, 0.0, 1.0);
+  }
+  std::optional<double> mcvEqualitySelectivity(const ColumnRef &col,
+                                               const std::string &key,
+                                               double nonNull,
+                                               bool &assumed) {
+    const auto *cs = findColumnStats(col);
+    if (!cs || cs->mcv.empty())
+      return {};
+    const auto &t = table(col.query, col.table);
+    double mcvSum = 0.0;
+    for (const auto &entry : cs->mcv)
+      mcvSum += entry.frequency;
+    for (const auto &entry : cs->mcv) {
+      if (entry.value == key) {
+        assumed = (t.source == StatisticsSource::Assumed);
+        return std::clamp(entry.frequency, 0.0, nonNull);
+      }
+    }
+    const double residual = std::max(0.0, nonNull - mcvSum);
+    const double remNdv = std::max(1.0, ndv(col).first - double(cs->mcv.size()));
+    assumed = true;
+    return std::clamp(residual / remNdv, 0.0, nonNull);
+  }
+  std::optional<double> histogramRangeSelectivity(const ColumnRef &col,
+                                                  std::string_view op,
+                                                  double value,
+                                                  double nonNull,
+                                                  bool &assumed) {
+    const auto *cs = findColumnStats(col);
+    if (!cs || cs->histogram.empty())
+      return {};
+    const auto &t = table(col.query, col.table);
+    assumed = (t.source == StatisticsSource::Assumed);
+    if (op == "<")
+      return std::clamp(histogramCdf(*cs, value, false), 0.0, nonNull);
+    if (op == "<=")
+      return std::clamp(histogramCdf(*cs, value, true), 0.0, nonNull);
+    if (op == ">")
+      return std::clamp(nonNull - histogramCdf(*cs, value, true), 0.0, nonNull);
+    if (op == ">=")
+      return std::clamp(nonNull - histogramCdf(*cs, value, false), 0.0, nonNull);
+    return {};
+  }
+  std::optional<double> advancedColumnPredicateSelectivity(
+      const ColumnRef &col, const std::string &op, ExpressionRef litRef, bool &assumed) {
+    const double nonNull = 1.0 - nullFraction(col);
+    if (op == "=" || op == "<=>" || op == "IS NOT DISTINCT FROM") {
+      if (const auto key = literalKey(litRef))
+        return mcvEqualitySelectivity(col, *key, nonNull, assumed);
+      return {};
+    }
+    if (op == "<" || op == "<=" || op == ">" || op == ">=") {
+      if (const auto num = numericLiteral(litRef))
+        return histogramRangeSelectivity(col, op, *num, nonNull, assumed);
+      return {};
+    }
+    return {};
   }
   struct Truth {
     double yes = .25, no = .65;
@@ -846,6 +995,25 @@ class Memo {
       if (known)
         if (auto col = resolveColumn(logical, {ref.query, e.operands[0]})) {
           const auto nonNull = 1 - nullFraction(*col);
+          const auto *cs = findColumnStats(*col);
+          if (cs && !cs->mcv.empty()) {
+            double totalProb = 0.0;
+            bool mcvAssumed = false;
+            for (std::size_t i = 1; i < e.operands.size(); ++i) {
+              if (const auto key = literalKey({ref.query, e.operands[i]})) {
+                bool itemAssumed = false;
+                if (const auto p = mcvEqualitySelectivity(*col, *key, nonNull, itemAssumed)) {
+                  totalProb += *p;
+                  mcvAssumed |= itemAssumed;
+                }
+              }
+            }
+            totalProb = std::clamp(totalProb, 0.0, nonNull);
+            Truth out{totalProb, null ? 0 : nonNull - totalProb, mcvAssumed};
+            if (e.value == "NOT IN")
+              std::swap(out.yes, out.no);
+            return out;
+          }
           const auto equal =
               nonNull * std::min(1., double(values.size()) / ndv(*col).first);
           Truth out{equal, null ? 0 : nonNull - equal, true};
@@ -853,6 +1021,32 @@ class Memo {
             std::swap(out.yes, out.no);
           return out;
         }
+    }
+    if (e.kind == ExprKind::Between && !e.query && e.operands.size() == 3) {
+      auto col = resolveColumn(logical, {ref.query, e.operands[0]});
+      auto low = numericLiteral({ref.query, e.operands[1]});
+      auto high = numericLiteral({ref.query, e.operands[2]});
+      if (col && low && high) {
+        const double nonNull = 1.0 - nullFraction(*col);
+        if (*low > *high) {
+          Truth emptyRange{0.0, nonNull, !knownNullFraction(*col)};
+          if (e.value == "NOT BETWEEN")
+            std::swap(emptyRange.yes, emptyRange.no);
+          return emptyRange;
+        }
+        const auto *cs = findColumnStats(*col);
+        if (cs && !cs->histogram.empty()) {
+          const double hi = histogramCdf(*cs, *high, true);
+          const double lo = histogramCdf(*cs, *low, false);
+          const double inRange = std::clamp(hi - lo, 0.0, nonNull);
+          const auto &t = table(col->query, col->table);
+          Truth out{inRange, std::max(0.0, nonNull - inRange),
+                    t.source == StatisticsSource::Assumed};
+          if (e.value == "NOT BETWEEN")
+            std::swap(out.yes, out.no);
+          return out;
+        }
+      }
     }
     if (e.kind == ExprKind::Binary && e.operands.size() == 2) {
       if (e.value == "AND" || e.value == "OR") {
@@ -921,8 +1115,19 @@ class Memo {
               out.yes += n * bn;
               out.no = 1 - out.yes;
             }
-          } else if (nullSafe)
-            out.no = 1 - out.yes;
+          } else {
+            const ExprId litExpr = a ? e.operands[1] : e.operands[0];
+            bool mcvAssumed = false;
+            if (const auto mcvProb = advancedColumnPredicateSelectivity(
+                    col, "=", {ref.query, litExpr}, mcvAssumed)) {
+              out = {*mcvProb, std::max(0.0, nonNull - *mcvProb), mcvAssumed};
+              if (nullSafe) {
+                out.no = 1 - out.yes;
+              }
+            } else if (nullSafe) {
+              out.no = 1 - out.yes;
+            }
+          }
         } else if (left.kind == ExprKind::Number &&
                    right.kind == ExprKind::Number && left.value == right.value)
           out = {1, 0, false};
@@ -941,6 +1146,20 @@ class Memo {
           return (e.value == "<=" || e.value == ">=")
                      ? Truth{nonNull, 0, !knownNullFraction(*a)}
                      : Truth{0, nonNull, !knownNullFraction(*a)};
+        if (a && !b) {
+          bool histAssumed = false;
+          if (const auto p = advancedColumnPredicateSelectivity(
+                  *a, e.value, {ref.query, e.operands[1]}, histAssumed))
+            return {*p, std::max(0.0, nonNull - *p), histAssumed};
+        } else if (b && !a) {
+          const std::string flipped = e.value == "<" ? ">"
+                                    : e.value == "<=" ? ">="
+                                    : e.value == ">" ? "<" : "<=";
+          bool histAssumed = false;
+          if (const auto p = advancedColumnPredicateSelectivity(
+                  *b, flipped, {ref.query, e.operands[0]}, histAssumed))
+            return {*p, std::max(0.0, nonNull - *p), histAssumed};
+        }
         return {nonNull / 3, nonNull * 2 / 3, true};
       }
       if (e.value == "LIKE" || e.value == "NOT LIKE" || e.value == "ILIKE" ||
@@ -3911,6 +4130,276 @@ class Memo {
         :"merge ordered integer keys; retain only the current duplicate run";
     return base;
   }
+  struct TopNPerGroupInfo {
+    RelId windowRelId = 0;
+    std::size_t limit = 0;
+    double partitions = 1.0;
+  };
+  static bool isRankingWindowName(std::string upperName) {
+    return upperName == "ROW_NUMBER" || upperName == "RANK" || upperName == "DENSE_RANK";
+  }
+  std::optional<TopNPerGroupInfo> detectTopNPerGroup(const RelNode &filterNode,
+                                                      double fallbackInputRows) {
+    if (!dialectPolicy.supportsTopNPerGroupPushdown ||
+        filterNode.kind != RelKind::Filter || filterNode.inputs.size() != 1 ||
+        filterNode.predicates.empty())
+      return {};
+
+    RelId cur = filterNode.inputs.front();
+    const RelNode *projectNode = nullptr;
+    const RelNode *windowNode = nullptr;
+    RelId windowId = 0;
+    for (int depth = 0; depth < 6; ++depth) {
+      const auto &r = node(cur);
+      if (r.kind == RelKind::Window) {
+        windowNode = &r;
+        windowId = cur;
+        break;
+      }
+      if ((r.kind == RelKind::Project || r.kind == RelKind::Subquery ||
+           r.kind == RelKind::Rename || r.kind == RelKind::Coerce) &&
+          r.inputs.size() == 1 && !r.materialized && !r.correlated && !r.scalar) {
+        if (r.kind == RelKind::Project && !projectNode)
+          projectNode = &r;
+        cur = r.inputs.front();
+        continue;
+      }
+      break;
+    }
+    if (!windowNode || windowNode->inputs.size() != 1)
+      return {};
+
+    std::vector<ExpressionRef> rankWindows;
+    for (const auto &wg : windowNode->windowGroups) {
+      for (const auto &wref : wg.functions) {
+        const auto &we = modelExpression(logical, wref);
+        if (we.kind == ExprKind::Window && !we.operands.empty()) {
+          const auto &call = modelExpression(logical, {wref.query, we.operands.front()});
+          if (!call.name.empty() && isRankingWindowName(uppercase(call.name.back())))
+            rankWindows.push_back(wref);
+        }
+      }
+    }
+    if (rankWindows.empty())
+      return {};
+
+    auto isRankColumn = [&](const ColumnRef &col) -> std::optional<ExpressionRef> {
+      if (projectNode) {
+        const std::size_t n = std::min(projectNode->outputs.size(), projectNode->keys.size());
+        for (std::size_t i = 0; i < n; ++i) {
+          if (projectNode->outputs[i].name != col.name &&
+              !sameColumn(projectNode->outputs[i], col))
+            continue;
+          const auto kref = projectNode->keys[i];
+          const auto &ke = modelExpression(logical, kref);
+          if (ke.kind == ExprKind::Window && !ke.operands.empty()) {
+            const auto &call = modelExpression(logical, {kref.query, ke.operands.front()});
+            if (!call.name.empty() && isRankingWindowName(uppercase(call.name.back())))
+              return kref;
+          }
+        }
+      }
+      return {};
+    };
+
+    std::optional<std::size_t> bestLimit;
+    std::optional<ExpressionRef> matchedWindow;
+    for (const auto &pred : filterNode.predicates) {
+      const auto &e = modelExpression(logical, pred);
+      if (e.kind != ExprKind::Binary || e.operands.size() != 2)
+        continue;
+      const ExpressionRef lhs{pred.query, e.operands[0]};
+      const ExpressionRef rhs{pred.query, e.operands[1]};
+      auto a = resolveColumn(logical, lhs);
+      auto b = resolveColumn(logical, rhs);
+      std::string op = e.value;
+      std::optional<ColumnRef> col;
+      std::optional<double> num;
+      if (a && !b) {
+        col = a;
+        num = numericLiteral(rhs);
+      } else if (b && !a) {
+        col = b;
+        num = numericLiteral(lhs);
+        op = (op == "<") ? ">" : (op == "<=") ? ">=" : (op == ">") ? "<"
+           : (op == ">=") ? "<=" : op;
+      }
+      if (!col || !num || !std::isfinite(*num))
+        continue;
+      const auto winExpr = isRankColumn(*col);
+      if (!winExpr)
+        continue;
+      std::optional<std::size_t> lim;
+      if (op == "<=" && *num >= 1.0 && *num <= 10000.0)
+        lim = static_cast<std::size_t>(std::floor(*num));
+      else if (op == "<" && *num > 1.0 && *num <= 10001.0) {
+        const double ceilMinus = std::ceil(*num) - 1.0;
+        if (ceilMinus >= 1.0)
+          lim = static_cast<std::size_t>(ceilMinus);
+      } else if (op == "=" && std::floor(*num) == 1.0 && *num == 1.0) {
+        lim = 1;
+      }
+      if (lim && (!bestLimit || *lim < *bestLimit)) {
+        bestLimit = *lim;
+        matchedWindow = *winExpr;
+      }
+    }
+    if (!bestLimit || !matchedWindow)
+      return {};
+
+    double partEst = 1.0;
+    const auto &we = modelExpression(logical, *matchedWindow);
+    const std::size_t partCount =
+        we.extraOrEmpty().window ? we.extraOrEmpty().window->partitions : 0;
+    for (std::size_t pIdx = 0; pIdx < partCount && 1 + pIdx < we.operands.size(); ++pIdx) {
+      const ExpressionRef pRef{matchedWindow->query, we.operands[1 + pIdx]};
+      if (const auto pCol = resolveColumn(logical, pRef)) {
+        partEst = std::min(std::max(1.0, fallbackInputRows),
+                           partEst * ndv(*pCol).first);
+      } else {
+        partEst = std::min(std::max(1.0, fallbackInputRows),
+                           partEst * std::sqrt(std::max(1.0, fallbackInputRows)));
+      }
+    }
+    partEst = std::clamp(partEst, 1.0, std::max(1.0, fallbackInputRows));
+    return TopNPerGroupInfo{windowId, *bestLimit, partEst};
+  }
+  std::pair<std::size_t, std::size_t> estimatePrunedPartitions(
+      const TableStatistics &t, QueryId scanQuery, std::size_t scanTable,
+      const RelNode &filterNode) {
+    if (!dialectPolicy.supportsPartitionPruning || !t.partitioning ||
+        t.partitioning->totalPartitions <= 1)
+      return {0, 0};
+    const std::size_t total = t.partitioning->totalPartitions;
+    const std::string &partCol = t.partitioning->column;
+    if (partCol.empty())
+      return {total, total};
+
+    bool matchedAny = false;
+    std::optional<double> minVal, maxVal;
+    bool minIncl = true, maxIncl = true;
+    std::vector<std::string> allowedList;
+    bool hasExactOrIn = false;
+    std::size_t exactInCount = total;
+    double rangeSel = 1.0;
+
+    auto matchScanPartCol = [&](const ColumnRef &col) {
+      return col.query == scanQuery && col.table == scanTable && col.name == partCol;
+    };
+    auto applyBound = [&](const std::string &op, ExpressionRef litRef, ExpressionRef predRef) {
+      matchedAny = true;
+      if (op == "=") {
+        if (const auto k = literalKey(litRef)) {
+          hasExactOrIn = true;
+          exactInCount = std::min<std::size_t>(exactInCount, 1);
+          allowedList = {*k};
+        }
+        if (const auto num = numericLiteral(litRef)) {
+          minVal = minVal ? std::max(*minVal, *num) : *num;
+          maxVal = maxVal ? std::min(*maxVal, *num) : *num;
+          minIncl = true;
+          maxIncl = true;
+        }
+      } else if (const auto num = numericLiteral(litRef)) {
+        if (op == ">" || op == ">=") {
+          if (!minVal || *num > *minVal) {
+            minVal = *num;
+            minIncl = (op == ">=");
+          }
+        } else if (op == "<" || op == "<=") {
+          if (!maxVal || *num < *maxVal) {
+            maxVal = *num;
+            maxIncl = (op == "<=");
+          }
+        }
+        rangeSel = std::min(rangeSel, selectivity(predRef).first);
+      }
+    };
+
+    for (const auto &pred : filterNode.predicates) {
+      const auto &e = modelExpression(logical, pred);
+      if (e.kind == ExprKind::Binary && e.operands.size() == 2) {
+        const ExpressionRef lhs{pred.query, e.operands[0]};
+        const ExpressionRef rhs{pred.query, e.operands[1]};
+        auto a = resolveColumn(logical, lhs);
+        auto b = resolveColumn(logical, rhs);
+        if (a && !b && matchScanPartCol(*a)) {
+          applyBound(e.value, rhs, pred);
+        } else if (b && !a && matchScanPartCol(*b)) {
+          const std::string flipped = e.value == "<" ? ">" : e.value == "<=" ? ">="
+                                    : e.value == ">" ? "<" : e.value == ">=" ? "<=" : e.value;
+          applyBound(flipped, lhs, pred);
+        }
+      } else if (e.kind == ExprKind::Between && !e.query &&
+                 e.value == "BETWEEN" && e.operands.size() == 3) {
+        auto col = resolveColumn(logical, {pred.query, e.operands[0]});
+        auto low = numericLiteral({pred.query, e.operands[1]});
+        auto high = numericLiteral({pred.query, e.operands[2]});
+        if (col && matchScanPartCol(*col) && low && high) {
+          matchedAny = true;
+          if (!minVal || *low > *minVal) { minVal = *low; minIncl = true; }
+          if (!maxVal || *high < *maxVal) { maxVal = *high; maxIncl = true; }
+          rangeSel = std::min(rangeSel, selectivity(pred).first);
+        }
+      } else if (e.kind == ExprKind::In && !e.query &&
+                 e.value == "IN" && e.operands.size() >= 2) {
+        auto col = resolveColumn(logical, {pred.query, e.operands[0]});
+        if (col && matchScanPartCol(*col)) {
+          std::vector<std::string> keys;
+          bool allKnown = true;
+          for (std::size_t idx = 1; idx < e.operands.size(); ++idx) {
+            if (const auto k = literalKey({pred.query, e.operands[idx]}))
+              keys.push_back(*k);
+            else
+              allKnown = false;
+          }
+          if (allKnown && !keys.empty()) {
+            matchedAny = true;
+            hasExactOrIn = true;
+            exactInCount = std::min(exactInCount, keys.size());
+            allowedList = std::move(keys);
+          }
+        }
+      }
+    }
+    if (!matchedAny)
+      return {total, total};
+
+    if (!t.partitioning->partitions.empty()) {
+      std::size_t hits = 0;
+      for (const auto &part : t.partitioning->partitions) {
+        bool ok = true;
+        if (maxVal && part.lowerInclusive) {
+          if (maxIncl ? (*maxVal < *part.lowerInclusive)
+                      : (*maxVal <= *part.lowerInclusive))
+            ok = false;
+        }
+        if (ok && minVal && part.upperExclusive) {
+          if (*minVal >= *part.upperExclusive)
+            ok = false;
+        }
+        if (ok && !part.listValues.empty() && !allowedList.empty()) {
+          const bool anyMatch = std::any_of(allowedList.begin(), allowedList.end(),
+              [&](const std::string &v) {
+                return std::find(part.listValues.begin(), part.listValues.end(), v) !=
+                       part.listValues.end();
+              });
+          if (!anyMatch)
+            ok = false;
+        }
+        if (ok)
+          ++hits;
+      }
+      return {std::min(hits, total), total};
+    }
+
+    if (hasExactOrIn)
+      return {std::min(exactInCount, total), total};
+    const std::size_t est = std::clamp<std::size_t>(
+        static_cast<std::size_t>(std::ceil(double(total) * rangeSel)), 1, total);
+    return {est, total};
+  }
+
   PlanId enforce(PlanId input, const std::vector<OrderKey> &required) {
     if (required.empty() || ordered(physical->nodes[input].orderKeys, required))
       return input;
@@ -4170,8 +4659,14 @@ class Memo {
           std::string(statisticsSourceName(t.source)) + ": " + t.provenance;
       base.self.cpu = base.rows * .1;
       base.self.io = std::max(
-          1.0, std::ceil(base.rows * base.rowBytes / c.options.pageBytes));
+          1.0, std::ceil(base.rows * base.rowBytes / c.options.pageBytes) *
+                   dialectPolicy.scanIoMultiplier);
+      if (t.partitioning && t.partitioning->totalPartitions > 0) {
+        base.totalPartitions = t.partitioning->totalPartitions;
+        base.scannedPartitions = t.partitioning->totalPartitions;
+      }
       auto best = addPlan(base);
+      if (dialectPolicy.supportsBitmapOrIndexScan)
       for (const auto &index : t.indexes)
         if (index.ordered && !index.columns.empty()) {
           const double indexPages = index.pages.value_or(
@@ -4341,7 +4836,39 @@ class Memo {
                   const bool isEq = (cn.text == "=");
                   const double dNdV = std::max(1.0, ndv(col).first);
                   const double nonNull = 1.0 - nullFraction(col);
-                  const double est = isEq ? nonNull / dNdV : std::min(0.35, nonNull * 0.35);
+                  double est = isEq ? nonNull / dNdV : std::min(0.35, nonNull * 0.35);
+                  bool statAssumed = false;
+                  if (isEq) {
+                    std::optional<std::string> k;
+                    if (valNode->kind == RexKind::String)
+                      k = valNode->text;
+                    else if (valNode->kind == RexKind::Boolean)
+                      k = valNode->boolValue ? "true" : "false";
+                    else if (valNode->kind == RexKind::Int64)
+                      k = std::to_string(valNode->intValue);
+                    else if (valNode->kind == RexKind::Double)
+                      k = valNode->text;
+                    if (k) {
+                      if (const auto mp = mcvEqualitySelectivity(col, *k, nonNull, statAssumed))
+                        est = *mp;
+                    }
+                  } else {
+                    std::optional<double> num;
+                    if (valNode->kind == RexKind::Int64)
+                      num = double(valNode->intValue);
+                    else if (valNode->kind == RexKind::Double)
+                      num = valNode->doubleValue;
+                    if (num) {
+                      std::string op = cn.text;
+                      if (refNode == &rn) {
+                        op = (op == "<") ? ">" : (op == "<=") ? ">="
+                           : (op == ">") ? "<" : "<=";
+                      }
+                      if (const auto hp = histogramRangeSelectivity(
+                              col, op, *num, nonNull, statAssumed))
+                        est = *hp;
+                    }
+                  }
                   atomicPreds.push_back({col.name, isEq, std::clamp(est, 1.0 / std::max(1.0, t.rows), 1.0)});
                 }
               }
@@ -4391,6 +4918,34 @@ class Memo {
           }
         }
 
+        const auto [prunedParts, totalParts] =
+            estimatePrunedPartitions(t, scan.query, *scan.table, n);
+        const bool partitionPruned = totalParts > 1 && prunedParts < totalParts;
+        const double partitionRatio =
+            partitionPruned ? double(prunedParts) / double(totalParts) : 1.0;
+        if (partitionPruned) {
+          auto prunedScan = base;
+          prunedScan.kind = PhysicalKind::TableScan;
+          prunedScan.inputs.clear();
+          prunedScan.scanOrdinals = ordinals;
+          prunedScan.object = (t.schema.empty() ? "" : t.schema + ".") + t.name;
+          prunedScan.totalPartitions = totalParts;
+          prunedScan.scannedPartitions = prunedParts;
+          prunedScan.self.cpu = bounded(t.rows * partitionRatio * (.1 + filterTermsCount));
+          prunedScan.self.io = prunedParts == 0
+              ? 0.0
+              : std::max(1.0, std::ceil(t.rows * t.averageRowBytes * partitionRatio /
+                                        c.options.pageBytes) *
+                                  dialectPolicy.scanIoMultiplier);
+          prunedScan.description =
+              std::string(statisticsSourceName(t.source)) + ": " + t.provenance +
+              "; partition pruning (" + std::to_string(prunedParts) + "/" +
+              std::to_string(totalParts) + " partitions)";
+          clearNodeOrdering(prunedScan);
+          best = choose(best, addPlan(std::move(prunedScan)));
+        }
+
+        if (dialectPolicy.supportsBitmapOrIndexScan)
         for (const auto &index : t.indexes) {
           if (index.columns.empty())
             continue;
@@ -4444,6 +4999,10 @@ class Memo {
             candidate.backwardIndexScan = backward;
             candidate.indexSeekColumns = seekCols;
             candidate.indexResidualPredicates = residualCount;
+            if (totalParts > 0) {
+              candidate.totalPartitions = totalParts;
+              candidate.scannedPartitions = partitionPruned ? prunedParts : totalParts;
+            }
             if (covering) {
               candidate.description = backward
                   ? "backward ordered index-only covering scan"
@@ -4480,6 +5039,27 @@ class Memo {
             best = choose(best, addPlan(candidate));
           }
         }
+      }
+      if (const auto topN = detectTopNPerGroup(n, inputRows)) {
+        const auto &winNode = node(topN->windowRelId);
+        const auto winChild = solve(intern(winNode.inputs.front()));
+        const auto &winInput = physical->nodes[winChild];
+        auto topCandidate = base;
+        topCandidate.kind = PhysicalKind::Window;
+        topCandidate.inputs = {winChild};
+        topCandidate.topNPerGroupLimit = topN->limit;
+        topCandidate.rows = std::min(winInput.rows,
+            std::max(1.0, topN->partitions) * double(topN->limit));
+        topCandidate.self.cpu = bounded(
+            winInput.rows * std::log2(std::max(2.0, double(topN->limit) + 1.0)));
+        topCandidate.self.memory = std::min(
+            c.options.memoryBytes, bounded(topCandidate.rows * base.rowBytes));
+        topCandidate.self.io = topCandidate.self.memory > c.options.memoryBytes
+            ? 2.0 * topCandidate.self.memory / c.options.pageBytes
+            : 0.0;
+        topCandidate.description = "top-N per group (limit " +
+            std::to_string(topN->limit) + " per partition)";
+        best = choose(best, addPlan(std::move(topCandidate)));
       }
       return best;
     }
@@ -4560,8 +5140,9 @@ class Memo {
           const auto bytes = bounded(build.rows * build.rowBytes * 1.3);
           hash.self.memory = bytes;
           hash.self.cpu = bounded(
-              (left.rows + right.rows) * 3 +
-              base.rows * std::max<std::size_t>(1, n.predicates.size()));
+              ((left.rows + right.rows) * 3 +
+               base.rows * std::max<std::size_t>(1, n.predicates.size())) *
+              dialectPolicy.hashJoinMultiplier);
           hash.self.io = 0;
           if (bytes > c.options.memoryBytes) {
             const auto passes =
@@ -4890,8 +5471,14 @@ class Memo {
     }
     case RelKind::Subquery:
       base.kind = PhysicalKind::Subquery;
-      base.description = n.materialized ? "explicitly materialized CTE boundary" :
-          n.correlated ? "correlated subquery dependency" : "derived/CTE/scalar dependency";
+      base.cteMaterialized = n.materialized;
+      base.description =
+          (n.materialized && n.cteReferenceCount >= 2)
+              ? ("auto-materialized shared CTE (" +
+                 std::to_string(n.cteReferenceCount) + " references)")
+              : n.materialized ? "explicitly materialized CTE boundary"
+              : n.correlated ? "correlated subquery dependency"
+                             : "derived/CTE/scalar dependency";
       base.self.cpu = base.rows * .01;
       if (n.materialized) {
         base.self.memory=bounded(base.rows*base.rowBytes);

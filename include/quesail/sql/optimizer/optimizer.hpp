@@ -78,9 +78,32 @@ enum class PhysicalKind {
   Pivot
 };
 enum class StatisticsSource { Assumed, Manual, ServerCatalog };
+struct McvEntry {
+  std::string value;
+  double frequency = 0.0;
+};
+struct HistogramBucket {
+  double lower = 0.0;
+  double upper = 0.0;
+  double frequency = 0.0;
+  double distinct = 1.0;
+};
+struct PartitionRangeBound {
+  std::string name;
+  std::optional<double> lowerInclusive;
+  std::optional<double> upperExclusive;
+  std::vector<std::string> listValues;
+};
+struct PartitionStatistics {
+  std::string column;
+  std::size_t totalPartitions = 0;
+  std::vector<PartitionRangeBound> partitions;
+};
 struct ColumnStatistics {
   std::string name;
   std::optional<double> distinct, nullFraction, averageBytes;
+  std::vector<McvEntry> mcv{};
+  std::vector<HistogramBucket> histogram{};
 };
 struct IndexStatistics {
   std::string name;
@@ -97,6 +120,7 @@ struct TableStatistics {
   std::vector<ColumnStatistics> columns;
   std::vector<IndexStatistics> indexes;
   std::string provenance;
+  std::optional<PartitionStatistics> partitioning{};
 };
 // Implementations must use immutable local data; never query a live database
 // from inside the planner. Server catalog reads belong to the caller's worker.
@@ -160,6 +184,7 @@ struct RelNode {
   std::size_t valueCount = 1;
   compiler::QueryId workingTableOf = 0;
   RelId workingSeed = 0; // Estimation context; never a child of the work-table scan.
+  std::size_t cteReferenceCount = 0;
 };
 struct LogicalPlan {
   compiler::ModelProgram program;
@@ -198,6 +223,10 @@ struct PhysicalNode {
   bool backwardIndexScan = false;
   std::vector<std::string> indexSeekColumns;
   std::size_t indexResidualPredicates = 0;
+  std::size_t totalPartitions = 0;
+  std::size_t scannedPartitions = 0;
+  bool cteMaterialized = false;
+  std::optional<std::size_t> topNPerGroupLimit{};
 };
 struct PhysicalPlan {
   std::vector<PhysicalNode> nodes;

@@ -1,5 +1,6 @@
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/materialized_view.hpp"
+#include "quesail/sql/optimizer/plan_compare.hpp"
 #include "quesail/sql/optimizer/plan_sql.hpp"
 #include "quesail/sql/optimizer/rel_metadata.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
@@ -1538,6 +1539,366 @@ void phase6bPhysicalAndAdviceTests() {
   }
 }
 
+void phase10OptimizerUpgradesTests() {
+  // 1. Expanded OptimizerDialectPolicy (Dameng, Kingbase/PG, openGauss, OceanBase, TiDB, DuckDB, ClickHouse)
+  {
+    const auto dm = opt::optimizerDialectPolicy({sc::Dialect::Oracle, sc::SqlExtension::Dameng});
+    check(dm.supportsPlanSql && dm.engineFamily == "dameng" && dm.requiresDualForTablelessSelect,
+          "Dameng optimizer policy mismatch");
+    const auto og = opt::optimizerDialectPolicy({sc::Dialect::PostgreSQL, sc::SqlExtension::OpenGauss});
+    check(og.supportsPlanSql && og.engineFamily == "opengauss" && og.supportsCteMaterializedHint,
+          "openGauss optimizer policy mismatch");
+    const auto kb = opt::optimizerDialectPolicy({sc::Dialect::PostgreSQL, sc::SqlExtension::None});
+    check(kb.supportsPlanSql && kb.engineFamily == "postgresql" && kb.supportsParallelScan,
+          "Kingbase/PostgreSQL optimizer policy mismatch");
+    const auto obMysql = opt::optimizerDialectPolicy({sc::Dialect::OceanBase, sc::SqlExtension::None});
+    check(obMysql.supportsPlanSql && obMysql.storageLayout == opt::StorageLayout::HybridHtap &&
+              obMysql.engineFamily == "oceanbase-mysql",
+          "OceanBase MySQL optimizer policy mismatch");
+    const auto obOra = opt::optimizerDialectPolicy({sc::Dialect::Oracle, sc::SqlExtension::OceanBaseOracle});
+    check(obOra.supportsPlanSql && obOra.storageLayout == opt::StorageLayout::HybridHtap &&
+              obOra.engineFamily == "oceanbase-oracle",
+          "OceanBase Oracle optimizer policy mismatch");
+    const auto tidb = opt::optimizerDialectPolicy({sc::Dialect::TiDB, sc::SqlExtension::None});
+    check(tidb.supportsPlanSql && tidb.storageLayout == opt::StorageLayout::HybridHtap &&
+              tidb.engineFamily == "tidb",
+          "TiDB optimizer policy mismatch");
+    const auto duck = opt::optimizerDialectPolicy({sc::Dialect::PostgreSQL, sc::SqlExtension::DuckDb});
+    check(!duck.supportsPlanSql && duck.storageLayout == opt::StorageLayout::Columnar &&
+              duck.scanIoMultiplier < 0.5 && duck.engineFamily == "duckdb",
+          "DuckDB optimizer policy mismatch");
+    const auto ch = opt::optimizerDialectPolicy({sc::Dialect::MySQL, sc::SqlExtension::ClickHouse});
+    check(ch.supportsPlanSql && ch.storageLayout == opt::StorageLayout::Columnar &&
+              ch.scanIoMultiplier < 0.5 && ch.engineFamily == "clickhouse",
+          "ClickHouse optimizer policy mismatch");
+
+    // Verify Plan SQL generation for newly enabled policies
+    sc::MemoryCatalog policyCat;
+    policyCat.tables.push_back({"", "public", "orders", {{"id", sc::ValueType::Integer}, {"amount", sc::ValueType::Decimal}}});
+    const auto pgCompiledPolicy = sc::compile(
+        sc::Dialect::PostgreSQL, "SELECT id, amount FROM public.orders WHERE amount > 10 ORDER BY id LIMIT 5;",
+        {}, &policyCat);
+    check(pgCompiledPolicy->ok(), "policy catalog query failed compile");
+    const auto baseOpt = opt::optimize(pgCompiledPolicy->model);
+    check(baseOpt.ok(), "base query failed optimize");
+    for (const auto prof : {
+             sc::DialectProfile{sc::Dialect::Oracle, sc::SqlExtension::Dameng},
+             sc::DialectProfile{sc::Dialect::PostgreSQL, sc::SqlExtension::OpenGauss},
+             sc::DialectProfile{sc::Dialect::OceanBase, sc::SqlExtension::None},
+             sc::DialectProfile{sc::Dialect::Oracle, sc::SqlExtension::OceanBaseOracle},
+             sc::DialectProfile{sc::Dialect::TiDB, sc::SqlExtension::None},
+             sc::DialectProfile{sc::Dialect::MySQL, sc::SqlExtension::ClickHouse}}) {
+      const auto gen = opt::generatePlanSql(baseOpt, prof);
+      check(gen.ok() && !gen.sql.empty(),
+            std::string("Plan SQL generation failed for engine ") +
+                std::string(opt::optimizerDialectPolicy(prof).engineFamily) +
+                ": " + (gen.diagnostics.empty() ? "empty" : gen.diagnostics.front().message));
+    }
+
+    // Columnar DuckDB scan I/O cost must be strictly lower than row-store PostgreSQL scan I/O
+    opt::MemoryStatistics scanStats;
+    scanStats.tables.push_back({"", "", "orders", 100000.0, 128.0});
+    const auto pgCompiled = sc::compile(sc::Dialect::PostgreSQL, "SELECT id FROM orders;");
+    sc::LanguageOptions duckOpts;
+    duckOpts.extension = sc::SqlExtension::DuckDb;
+    const auto duckCompiled = sc::compile(sc::Dialect::PostgreSQL, "SELECT id FROM orders;", duckOpts);
+    check(pgCompiled->ok() && duckCompiled->ok(), "DuckDB/PG scan fixture failed");
+    const auto pgScanPlan = opt::optimize(pgCompiled->model, &scanStats);
+    const auto duckScanPlan = opt::optimize(duckCompiled->model, &scanStats);
+    check(pgScanPlan.ok() && duckScanPlan.ok(), "scan plans failed");
+    check(duckScanPlan.best.nodes[duckScanPlan.best.root].total.io <
+              pgScanPlan.best.nodes[pgScanPlan.best.root].total.io,
+          "DuckDB columnar scan I/O multiplier did not reduce I/O vs row-store PG");
+  }
+
+  // 2. MCV + Equi-height Histogram selectivity & access-path differentiation
+  {
+    sc::MemoryCatalog cat;
+    cat.tables.push_back({"", "", "orders", {
+        {"id", sc::ValueType::Integer},
+        {"status", sc::ValueType::String},
+        {"amount", sc::ValueType::Decimal}}});
+    opt::MemoryStatistics stats;
+    opt::TableStatistics ts{"", "", "orders", 100000.0, 64.0};
+    opt::ColumnStatistics statusCol;
+    statusCol.name = "status";
+    statusCol.distinct = 10.0;
+    statusCol.nullFraction = 0.0;
+    statusCol.mcv = {{"active", 0.90}, {"pending", 0.08}};
+    opt::ColumnStatistics amountCol;
+    amountCol.name = "amount";
+    amountCol.distinct = 5000.0;
+    amountCol.nullFraction = 0.0;
+    amountCol.histogram = {
+        {0.0, 200.0, 0.25, 1000.0},
+        {200.0, 400.0, 0.25, 1000.0},
+        {400.0, 800.0, 0.25, 1500.0},
+        {800.0, 1000.0, 0.25, 1500.0},
+    };
+    ts.columns = {statusCol, amountCol};
+    ts.indexes.push_back({"idx_orders_status", {"status"}, false, true, 80.0});
+    stats.tables.push_back(ts);
+
+    const auto compilePg = [&](const std::string &sql) {
+      auto c = sc::compile(sc::Dialect::PostgreSQL, sql, {}, &cat);
+      check(c->ok(), "catalog PG query failed: " + sql);
+      return c->model;
+    };
+    const auto activePlan = opt::optimize(
+        compilePg("SELECT id FROM orders WHERE status = 'active';"), &stats);
+    const auto rarePlan = opt::optimize(
+        compilePg("SELECT id FROM orders WHERE status = 'rare';"), &stats);
+    check(activePlan.ok() && rarePlan.ok(), "MCV queries failed optimize");
+    const double activeRows = activePlan.best.nodes[activePlan.best.root].rows;
+    const double rareRows = rarePlan.best.nodes[rarePlan.best.root].rows;
+    check(std::abs(activeRows - 90000.0) < 5000.0,
+          "MCV hot-value estimate off: " + std::to_string(activeRows));
+    check(rareRows < 1000.0,
+          "MCV rare-value estimate too high: " + std::to_string(rareRows));
+
+    const auto findScanKind = [](const opt::PhysicalPlan &p) {
+      std::vector<opt::PlanId> work;
+      if (p.root) work.push_back(p.root);
+      std::vector<bool> seen(p.nodes.size(), false);
+      while (!work.empty()) {
+        const auto id = work.back();
+        work.pop_back();
+        if (!id || id >= p.nodes.size() || seen[id]) continue;
+        seen[id] = true;
+        const auto &pn = p.nodes[id];
+        if (pn.kind == opt::PhysicalKind::IndexScan) return opt::PhysicalKind::IndexScan;
+        if (pn.kind == opt::PhysicalKind::TableScan) return opt::PhysicalKind::TableScan;
+        for (const auto child : pn.inputs) work.push_back(child);
+      }
+      return opt::PhysicalKind::Empty;
+    };
+    check(findScanKind(activePlan.best) == opt::PhysicalKind::TableScan,
+          "90% MCV equality incorrectly chose IndexScan over TableScan");
+    check(findScanKind(rarePlan.best) == opt::PhysicalKind::IndexScan,
+          "0.25% non-MCV equality failed to choose IndexScan");
+
+    const auto gtPlan = opt::optimize(
+        compilePg("SELECT id FROM orders WHERE amount > 900;"), &stats);
+    const auto btwPlan = opt::optimize(
+        compilePg("SELECT id FROM orders WHERE amount BETWEEN 200 AND 400;"), &stats);
+    check(gtPlan.ok() && btwPlan.ok(), "histogram range queries failed optimize");
+    const double gtRows = gtPlan.best.nodes[gtPlan.best.root].rows;
+    const double btwRows = btwPlan.best.nodes[btwPlan.best.root].rows;
+    check(std::abs(gtRows - 12500.0) < 500.0,
+          "histogram > 900 estimate expected ~12500, got " + std::to_string(gtRows));
+    check(std::abs(btwRows - 25000.0) < 500.0,
+          "histogram BETWEEN 200 AND 400 estimate expected ~25000, got " + std::to_string(btwRows));
+  }
+
+  // 3. CTE Auto-Materialization (>= 2 references) vs single-use inline vs NOT MATERIALIZED
+  {
+    sc::MemoryCatalog cat;
+    cat.tables.push_back({"", "", "orders", {{"id", sc::ValueType::Integer}, {"amount", sc::ValueType::Decimal}}});
+    const auto compilePg = [&](const std::string &sql) {
+      auto c = sc::compile(sc::Dialect::PostgreSQL, sql, {}, &cat);
+      check(c->ok(), "CTE SQL failed compile: " + sql);
+      return c->model;
+    };
+
+    const auto singlePlan = opt::optimize(
+        compilePg("WITH c AS (SELECT id, amount FROM orders) SELECT id FROM c WHERE amount > 10;"));
+    const auto multiPlan = opt::optimize(
+        compilePg("WITH c AS (SELECT id, amount FROM orders) "
+                  "SELECT a.id, b.amount FROM c a JOIN c b ON a.id = b.id;"));
+    const auto forcedInlinePlan = opt::optimize(
+        compilePg("WITH c AS NOT MATERIALIZED (SELECT id, amount FROM orders) "
+                  "SELECT a.id, b.amount FROM c a JOIN c b ON a.id = b.id;"));
+    check(singlePlan.ok() && multiPlan.ok() && forcedInlinePlan.ok(), "CTE plans failed optimize");
+
+    const auto hasMaterializedSubquery = [](const opt::OptimizationResult &res) {
+      std::vector<opt::PlanId> work;
+      if (res.best.root) work.push_back(res.best.root);
+      std::vector<bool> seen(res.best.nodes.size(), false);
+      while (!work.empty()) {
+        const auto id = work.back();
+        work.pop_back();
+        if (!id || id >= res.best.nodes.size() || seen[id]) continue;
+        seen[id] = true;
+        const auto &pn = res.best.nodes[id];
+        if (pn.kind == opt::PhysicalKind::Subquery && pn.cteMaterialized)
+          return true;
+        for (const auto child : pn.inputs) work.push_back(child);
+      }
+      return false;
+    };
+    check(!hasMaterializedSubquery(singlePlan), "single-use Default CTE must stay inlined");
+    check(hasMaterializedSubquery(multiPlan), "shared 2-use Default CTE must auto-materialize");
+    check(!hasMaterializedSubquery(forcedInlinePlan), "NOT MATERIALIZED CTE hint was ignored");
+  }
+
+  // 4. Top-N per Group pushdown (ROW_NUMBER() OVER (PARTITION BY dept_id ...) WHERE rn <= 3)
+  {
+    sc::MemoryCatalog cat;
+    cat.tables.push_back({"", "", "emp", {
+        {"id", sc::ValueType::Integer},
+        {"dept_id", sc::ValueType::Integer},
+        {"salary", sc::ValueType::Decimal}}});
+    opt::MemoryStatistics stats;
+    opt::TableStatistics emp{"", "", "emp", 100000.0, 48.0};
+    opt::ColumnStatistics deptCol;
+    deptCol.name = "dept_id";
+    deptCol.distinct = 100.0;
+    emp.columns = {deptCol};
+    stats.tables.push_back(emp);
+
+    const auto compiled = sc::compile(
+        sc::Dialect::PostgreSQL,
+        "SELECT id, dept_id, rn FROM ("
+        "SELECT id, dept_id, ROW_NUMBER() OVER (PARTITION BY dept_id ORDER BY salary DESC) AS rn FROM emp"
+        ") ranked WHERE rn <= 3;",
+        {}, &cat);
+    check(compiled->ok(), "Top-N per group query failed compile");
+    const auto topPlan = opt::optimize(compiled->model, &stats);
+    check(topPlan.ok(), "Top-N per group optimize failed");
+    std::optional<std::size_t> foundTopN;
+    {
+      std::vector<opt::PlanId> work;
+      if (topPlan.best.root) work.push_back(topPlan.best.root);
+      std::vector<bool> seen(topPlan.best.nodes.size(), false);
+      while (!work.empty()) {
+        const auto id = work.back();
+        work.pop_back();
+        if (!id || id >= topPlan.best.nodes.size() || seen[id]) continue;
+        seen[id] = true;
+        const auto &pn = topPlan.best.nodes[id];
+        if (pn.kind == opt::PhysicalKind::Window && pn.topNPerGroupLimit) {
+          foundTopN = pn.topNPerGroupLimit;
+          break;
+        }
+        for (const auto child : pn.inputs) work.push_back(child);
+      }
+    }
+    check(foundTopN && *foundTopN == 3, "Top-N per group physical window pushdown not chosen");
+    check(topPlan.best.nodes[topPlan.best.root].rows <= 350.0,
+          "Top-N per group output rows expected <= 300, got " +
+              std::to_string(topPlan.best.nodes[topPlan.best.root].rows));
+  }
+
+  // 5. Static Partition Pruning
+  {
+    sc::MemoryCatalog cat;
+    cat.tables.push_back({"", "", "events", {
+        {"id", sc::ValueType::Integer},
+        {"month_id", sc::ValueType::Integer},
+        {"payload", sc::ValueType::String}}});
+    opt::MemoryStatistics stats;
+    opt::TableStatistics ev{"", "", "events", 120000.0, 128.0};
+    opt::PartitionStatistics ps;
+    ps.column = "month_id";
+    ps.totalPartitions = 12;
+    for (int m = 1; m <= 12; ++m)
+      ps.partitions.push_back({"p" + std::to_string(m), double(m), double(m + 1), {}});
+    ev.partitioning = ps;
+    stats.tables.push_back(ev);
+
+    const auto compilePg = [&](const std::string &sql) {
+      auto c = sc::compile(sc::Dialect::PostgreSQL, sql, {}, &cat);
+      check(c->ok(), "partition query failed compile: " + sql);
+      return c->model;
+    };
+    const auto unpruned = opt::optimize(compilePg("SELECT id FROM events;"), &stats);
+    const auto eqPruned = opt::optimize(compilePg("SELECT id FROM events WHERE month_id = 3;"), &stats);
+    const auto rangePruned = opt::optimize(
+        compilePg("SELECT id FROM events WHERE month_id BETWEEN 2 AND 4;"), &stats);
+    check(unpruned.ok() && eqPruned.ok() && rangePruned.ok(), "partition plans failed optimize");
+
+    const auto scanParts = [](const opt::PhysicalPlan &p) -> std::pair<std::size_t, std::size_t> {
+      std::vector<opt::PlanId> work;
+      if (p.root) work.push_back(p.root);
+      std::vector<bool> seen(p.nodes.size(), false);
+      while (!work.empty()) {
+        const auto id = work.back();
+        work.pop_back();
+        if (!id || id >= p.nodes.size() || seen[id]) continue;
+        seen[id] = true;
+        const auto &pn = p.nodes[id];
+        if (pn.kind == opt::PhysicalKind::TableScan || pn.kind == opt::PhysicalKind::IndexScan)
+          return {pn.scannedPartitions, pn.totalPartitions};
+        for (const auto child : pn.inputs) work.push_back(child);
+      }
+      return {0, 0};
+    };
+    check(scanParts(unpruned.best) == std::make_pair<std::size_t, std::size_t>(12, 12),
+          "unpruned partition count mismatch");
+    check(scanParts(eqPruned.best) == std::make_pair<std::size_t, std::size_t>(1, 12),
+          "month_id = 3 should prune to 1/12 partitions");
+    check(scanParts(rangePruned.best) == std::make_pair<std::size_t, std::size_t>(3, 12),
+          "month_id BETWEEN 2 AND 4 should prune to 3/12 partitions");
+    check(eqPruned.best.nodes[eqPruned.best.root].total.io <
+              unpruned.best.nodes[unpruned.best.root].total.io,
+          "partition-pruned scan I/O was not reduced vs unpruned scan");
+  }
+
+  // 6. Live EXPLAIN parsing (PG JSON/Text, MySQL JSON, SQLite EQP) & PlanComparisonReport
+  {
+    sc::MemoryCatalog cat;
+    cat.tables.push_back({"", "", "orders", {{"id", sc::ValueType::Integer}, {"status", sc::ValueType::String}}});
+    opt::MemoryStatistics stats;
+    opt::TableStatistics orders{"", "", "orders", 10000.0, 64.0};
+    orders.columns.push_back({"id", 10000.0, 0.0, 4.0});
+    orders.indexes.push_back({"idx_orders_id", {"id"}, true, true, 12.0});
+    stats.tables.push_back(orders);
+    const auto compiled = sc::compile(
+        sc::Dialect::PostgreSQL, "SELECT id FROM orders WHERE id = 42;", {}, &cat);
+    check(compiled->ok(), "live explain test query failed compile");
+    const auto localRes = opt::optimize(compiled->model, &stats);
+    check(localRes.ok(), "live explain local plan failed");
+
+    const std::string pgJsonExplain = R"([
+      {
+        "Plan": {
+          "Node Type": "Seq Scan",
+          "Relation Name": "orders",
+          "Plan Rows": 100,
+          "Actual Rows": 50000,
+          "Actual Loops": 1,
+          "Total Cost": 420.5
+        }
+      }
+    ])";
+    const auto pgParsed = opt::parseLiveExplain(sc::Dialect::PostgreSQL, pgJsonExplain);
+    check(pgParsed.parsed && pgParsed.analyzeData && pgParsed.roots.size() == 1,
+          "PG JSON EXPLAIN failed to parse");
+    const auto report = opt::compareEstimatedAndLivePlan(localRes.best, pgParsed, 5.0);
+    check(!report.compatible, "Expected plan mismatch report to be incompatible");
+    bool hasMissingIdx = false, hasDriftCritical = false;
+    for (const auto &f : report.findings) {
+      if (f.kind == opt::PlanDiffKind::MissingLiveIndexUsage)
+        hasMissingIdx = true;
+      if (f.kind == opt::PlanDiffKind::CardinalityDrift &&
+          f.severity == opt::PlanDiffSeverity::Critical)
+        hasDriftCritical = true;
+    }
+    check(hasMissingIdx && hasDriftCritical,
+          "Expected MissingLiveIndexUsage and Critical CardinalityDrift findings");
+
+    const std::string mysqlJsonExplain = R"({
+      "query_block": {
+        "select_id": 1,
+        "nested_loop": [
+          {"table": {"table_name": "orders", "access_type": "ALL", "rows_examined_per_scan": 10000}},
+          {"table": {"table_name": "items", "access_type": "ref", "key": "idx_items_order", "rows_examined_per_scan": 25}}
+        ]
+      }
+    })";
+    const auto mysqlParsed = opt::parseLiveExplain(sc::Dialect::MySQL, mysqlJsonExplain);
+    check(mysqlParsed.parsed && mysqlParsed.roots.size() == 1 &&
+              mysqlParsed.roots.front().children.size() == 2,
+          "MySQL EXPLAIN FORMAT=JSON failed to parse");
+
+    const std::string sqliteEqp = "SCAN orders\nSEARCH items USING INDEX idx_items_order (order_id=?)";
+    const auto sqliteParsed = opt::parseLiveExplain(sc::Dialect::SQLite, sqliteEqp);
+    check(sqliteParsed.parsed && sqliteParsed.roots.size() == 2 &&
+              sqliteParsed.roots[0].sequentialScan && sqliteParsed.roots[1].usesIndex,
+          "SQLite EXPLAIN QUERY PLAN failed to parse");
+  }
+}
+
 int main() {
   try {
     sqlGlotPredicateSimplification();
@@ -2665,6 +3026,7 @@ int main() {
     phase5RexAndMultiDialectTests();
     phase6aRexSimplificationTests();
     phase6bPhysicalAndAdviceTests();
+    phase10OptimizerUpgradesTests();
     std::cout << "PASS optimizer: relational lowering, memo, rules, costs, "
                  "indexes, barriers, resource limits\n";
     return 0;

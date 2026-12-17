@@ -3,6 +3,7 @@
 #include "optimizer_internal.hpp"
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 namespace quesail::sql::optimizer {
 namespace {
 using namespace compiler;
@@ -12,6 +13,7 @@ class Builder {
   std::map<QueryId, RelId> queries;
   std::map<QueryId, RelId> workingSeeds;
   std::map<QueryId, bool> outerDependencies;
+  std::unordered_map<QueryId, std::size_t> cteReferenceCounts;
   std::set<QueryId> active;
   std::size_t depth = 0;
   RelId append(RelNode node) {
@@ -369,6 +371,18 @@ class Builder {
           n.outputs.push_back({q.id, r.table, col.name});
       if (n.outputs.empty())
         n.outputs.push_back({q.id, r.table, "*"});
+      if (t.query && !t.workingTableOf) {
+        if (const auto rc = cteReferenceCounts.find(t.query);
+            rc != cteReferenceCounts.end()) {
+          n.cteReferenceCount = rc->second;
+          if (t.cteMaterialization == CteMaterialization::Default &&
+              n.cteReferenceCount >= 2 && !n.correlated && !t.ordinalityColumn &&
+              !n.inputs.empty() &&
+              n.outputs.size() == plan.nodes.at(n.inputs.front()).outputs.size()) {
+            n.materialized = true;
+          }
+        }
+      }
       const auto result = append(std::move(n));
       if (t.pivot || t.unpivot) {
         RelNode transformed;
@@ -424,6 +438,19 @@ class Builder {
 public:
   Builder(PlannerContext &c) : context(c), plan(c.result.logical) {
     plan.nodes.emplace_back();
+    std::set<QueryId> cteQueries;
+    for (const auto &q : plan.program.queries) {
+      for (const auto &cte : q.ctes) {
+        if (cte.query)
+          cteQueries.insert(cte.query);
+      }
+    }
+    for (const auto &q : plan.program.queries) {
+      for (const auto &tbl : q.tables) {
+        if (tbl.query && !tbl.workingTableOf && cteQueries.count(tbl.query))
+          ++cteReferenceCounts[tbl.query];
+      }
+    }
   }
   RelId run(QueryId id) {
     context.stop();

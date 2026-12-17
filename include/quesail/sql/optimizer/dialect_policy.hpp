@@ -20,6 +20,12 @@ enum class IdentifierQuoteStyle {
   Bracket      // [...]
 };
 
+enum class StorageLayout {
+  RowStore,
+  Columnar,
+  HybridHtap
+};
+
 struct OptimizerDialectPolicy {
   compiler::DialectProfile profile{};
   bool supportsPlanSql = false;
@@ -32,6 +38,17 @@ struct OptimizerDialectPolicy {
   bool requiresDualForTablelessSelect = false;
   bool supportsBooleanLiterals = true;
   bool supportsNativeValues = true;
+
+  StorageLayout storageLayout = StorageLayout::RowStore;
+  bool supportsHashJoin = true;
+  bool supportsMergeJoin = true;
+  bool supportsParallelScan = false;
+  bool supportsPartitionPruning = true;
+  bool supportsBitmapOrIndexScan = true;
+  bool supportsTopNPerGroupPushdown = true;
+  double scanIoMultiplier = 1.0;
+  double hashJoinMultiplier = 1.0;
+  std::string_view engineFamily = "generic";
 
   std::string quoteIdentifier(std::string_view text) const;
 };
