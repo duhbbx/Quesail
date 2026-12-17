@@ -8,6 +8,7 @@ import {
   Form,
   Input,
   Modal,
+  Radio,
   Select,
   Space,
   Switch,
@@ -19,6 +20,7 @@ import {
 import {
   CheckCircleOutlined,
   DeleteOutlined,
+  FileTextOutlined,
   HistoryOutlined,
   PlusOutlined,
   RocketOutlined,
@@ -58,17 +60,42 @@ export const WorkflowsPage: React.FC = () => {
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [validation, setValidation] = useState<WorkflowValidationResponse | null>(null);
   const [versionsDrawerOpen, setVersionsDrawerOpen] = useState(false);
+  const [draftsDrawerOpen, setDraftsDrawerOpen] = useState(false);
   const [newTplModalOpen, setNewTplModalOpen] = useState(false);
   const [newTplName, setNewTplName] = useState('');
+  const [newTplInitMode, setNewTplInitMode] = useState<'blank' | 'starter' | 'clone'>('blank');
 
-  const loadWorkflows = async () => {
+  const buildStarterGraph = (): WorkflowTemplate['draftGraph'] => ({
+    nodes: [
+      { id: 'n-start', type: 'quesailNode', position: { x: 80, y: 150 }, data: { kind: 'start', label: '开始触发' } },
+      {
+        id: 'n-approve',
+        type: 'quesailNode',
+        position: { x: 340, y: 150 },
+        data: { kind: 'approval', label: 'DBA 审批', approvalMode: 'single', approverType: 'role', approverRoles: ['dba'] }
+      },
+      { id: 'n-end', type: 'quesailNode', position: { x: 600, y: 150 }, data: { kind: 'end', label: '归档结束' } }
+    ],
+    edges: [
+      { id: 'e-1', source: 'n-start', target: 'n-approve' },
+      { id: 'e-2', source: 'n-approve', target: 'n-end' }
+    ]
+  });
+
+  const loadWorkflows = async (preferredId?: string) => {
     const res = await api.listWorkflows();
     setWorkflows(res.items);
     if (res.items.length > 0) {
-      const target = res.items.find((w) => w.id === selectedWfId) || res.items[0];
+      const targetId = preferredId ?? selectedWfId;
+      const target = res.items.find((w) => w.id === targetId) || res.items[0];
       setSelectedWfId(target.id);
       setNodes(target.draftGraph?.nodes || []);
       setEdges(target.draftGraph?.edges || []);
+      if (preferredId && preferredId !== selectedWfId) {
+        setSelectedNodeId(null);
+        setSelectedEdgeId(null);
+        setValidation(null);
+      }
     }
   };
 
@@ -144,8 +171,8 @@ export const WorkflowsPage: React.FC = () => {
       ...currentWf,
       draftGraph: { nodes, edges }
     });
-    message.success('草稿已保存');
-    await loadWorkflows();
+    message.success('草稿已保存（可在「模板与草稿箱」随时查看与继续编辑）');
+    await loadWorkflows(currentWf.id);
   };
 
   const handleValidate = async () => {
@@ -174,7 +201,18 @@ export const WorkflowsPage: React.FC = () => {
     await api.saveWorkflowDraft({ ...currentWf, draftGraph: { nodes, edges } });
     const ver = await api.publishWorkflow(currentWf.id, { nodes, edges });
     message.success(`已发布不可变版本 v${ver.verNum} (${ver.id})`);
-    await loadWorkflows();
+    await loadWorkflows(currentWf.id);
+  };
+
+  const draftCount = useMemo(
+    () => workflows.filter((w) => !w.activeVerId || w.hasDraft).length,
+    [workflows]
+  );
+
+  const workflowStatusTag = (w: WorkflowTemplate) => {
+    if (!w.activeVerId) return <Tag color="orange">未发布草稿</Tag>;
+    if (w.hasDraft) return <Tag color="gold">已发布 · 有新草稿</Tag>;
+    return <Tag color="green">已发布</Tag>;
   };
 
   return (
@@ -187,15 +225,25 @@ export const WorkflowsPage: React.FC = () => {
               {t('workflows.title')}
             </Typography.Title>
             <Select
-              style={{ width: 260 }}
+              style={{ width: 290 }}
               value={selectedWfId || undefined}
               onChange={handleSelectWorkflow}
               options={workflows.map((w) => ({
                 value: w.id,
-                label: `${w.tplName}${w.activeVerId ? ' (已发布)' : ' (草稿)'}`
+                label: `${w.tplName} (${!w.activeVerId ? '未发布草稿' : w.hasDraft ? '已发布 · 有新草稿' : '已发布'})`
               }))}
             />
-            <Button icon={<PlusOutlined />} onClick={() => setNewTplModalOpen(true)}>
+            {currentWf && workflowStatusTag(currentWf)}
+            <Button icon={<FileTextOutlined />} onClick={() => setDraftsDrawerOpen(true)}>
+              模板与草稿箱 ({workflows.length}{draftCount > 0 ? ` · ${draftCount}草稿` : ''})
+            </Button>
+            <Button
+              icon={<PlusOutlined />}
+              onClick={() => {
+                setNewTplInitMode('blank');
+                setNewTplModalOpen(true);
+              }}
+            >
               新建模板
             </Button>
           </Space>
@@ -523,27 +571,113 @@ export const WorkflowsPage: React.FC = () => {
         />
       </Drawer>
 
+      {/* Drafts & Templates Drawer */}
+      <Drawer
+        title="审批流模板与草稿箱"
+        width={620}
+        open={draftsDrawerOpen}
+        onClose={() => setDraftsDrawerOpen(false)}
+      >
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="点击「保存草稿」后会保存当前画布为草稿版本（ver=0），不会影响已发布并正在运行的工单；切换后点击「打开编辑」即可继续修改。"
+        />
+        <Table
+          rowKey="id"
+          size="small"
+          dataSource={workflows}
+          pagination={false}
+          columns={[
+            { title: '模板名称', dataIndex: 'tplName', ellipsis: true },
+            {
+              title: '当前状态',
+              render: (_: unknown, w: WorkflowTemplate) => workflowStatusTag(w)
+            },
+            {
+              title: '节点数',
+              render: (_: unknown, w: WorkflowTemplate) => w.draftGraph?.nodes?.length || 0
+            },
+            {
+              title: '最近更新',
+              dataIndex: 'updatedMs',
+              render: (ms: number) => (ms ? new Date(ms).toLocaleString() : '-')
+            },
+            {
+              title: '操作',
+              render: (_: unknown, w: WorkflowTemplate) => (
+                <Button
+                  size="small"
+                  type={w.id === selectedWfId ? 'primary' : 'default'}
+                  onClick={() => {
+                    handleSelectWorkflow(w.id);
+                    setDraftsDrawerOpen(false);
+                  }}
+                >
+                  {w.id === selectedWfId ? '编辑中' : '打开编辑'}
+                </Button>
+              )
+            }
+          ]}
+        />
+      </Drawer>
+
       <Modal
         title="新建审批流模板"
         open={newTplModalOpen}
         onCancel={() => setNewTplModalOpen(false)}
         onOk={async () => {
-          if (!newTplName.trim()) return;
+          if (!newTplName.trim()) {
+            message.warning('请输入审批流模板名称');
+            return;
+          }
+          const initialGraph =
+            newTplInitMode === 'starter'
+              ? buildStarterGraph()
+              : newTplInitMode === 'clone' && nodes.length > 0
+              ? { nodes: JSON.parse(JSON.stringify(nodes)), edges: JSON.parse(JSON.stringify(edges)) }
+              : { nodes: [], edges: [] };
           const created = await api.saveWorkflowDraft({
             tplName: newTplName.trim(),
-            draftGraph: nodes.length > 0 || edges.length > 0 ? { nodes, edges } : undefined
+            draftGraph: initialGraph
           });
           setNewTplName('');
+          setNewTplInitMode('blank');
           setNewTplModalOpen(false);
-          await loadWorkflows();
-          setSelectedWfId(created.id);
+          await loadWorkflows(created.id);
+          message.success(`已创建模板「${created.tplName}」并切换到编辑画布`);
         }}
       >
-        <Input
-          placeholder="例如：核心库高危导出审批流"
-          value={newTplName}
-          onChange={(e) => setNewTplName(e.target.value)}
-        />
+        <Space direction="vertical" style={{ width: '100%' }} size={12}>
+          <div>
+            <Typography.Text strong style={{ display: 'block', marginBottom: 6 }}>
+              模板名称
+            </Typography.Text>
+            <Input
+              placeholder="例如：核心库高危导出审批流"
+              value={newTplName}
+              onChange={(e) => setNewTplName(e.target.value)}
+            />
+          </div>
+          <div>
+            <Typography.Text strong style={{ display: 'block', marginBottom: 6 }}>
+              初始画布内容
+            </Typography.Text>
+            <Radio.Group
+              value={newTplInitMode}
+              onChange={(e) => setNewTplInitMode(e.target.value)}
+            >
+              <Space direction="vertical">
+                <Radio value="blank">空白画布（从零编排节点）</Radio>
+                <Radio value="starter">最小骨架（开始 -&gt; DBA 审批 -&gt; 结束）</Radio>
+                <Radio value="clone" disabled={nodes.length === 0}>
+                  复制当前画布流程 ({nodes.length} 个节点)
+                </Radio>
+              </Space>
+            </Radio.Group>
+          </div>
+        </Space>
       </Modal>
     </div>
   );

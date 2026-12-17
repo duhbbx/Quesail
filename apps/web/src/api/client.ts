@@ -1608,31 +1608,49 @@ export const api = {
       const tpl = (item.template ?? item) as RawRecord;
       const ver = item.version as RawRecord | null | undefined;
       const rawGraph = (ver?.graph ?? ver?.graphJson ?? tpl.draftGraph ?? { nodes: [], edges: [] }) as RawRecord;
-      const normVer = ver
-        ? {
-            id: String(ver.id || ''),
-            tplId: String(ver.tplId || tpl.id || ''),
-            verNum: Number(ver.verNum || 1),
-            graphJson: {
-              nodes: Array.isArray(rawGraph.nodes) ? rawGraph.nodes : [],
-              edges: Array.isArray(rawGraph.edges) ? rawGraph.edges : []
-            },
-            createdBy: String(ver.createdBy || 'admin'),
-            createdMs: Number(ver.createdMs || Date.now())
-          }
-        : undefined;
+      const normalizeVer = (v: RawRecord): WorkflowVersion => {
+        const g = (v.graph ?? v.graphJson ?? { nodes: [], edges: [] }) as RawRecord;
+        return {
+          id: String(v.id || ''),
+          tplId: String(v.tplId || tpl.id || ''),
+          verNum: Number(v.verNum ?? 0),
+          graphJson: {
+            nodes: Array.isArray(g.nodes) ? g.nodes : [],
+            edges: Array.isArray(g.edges) ? g.edges : []
+          },
+          createdBy: String(v.createdBy || 'admin'),
+          createdMs: Number(v.createdMs || Date.now())
+        };
+      };
+      const rawVers = Array.isArray(item.versions)
+        ? item.versions
+        : Array.isArray(tpl.versions)
+        ? tpl.versions
+        : null;
+      const versions: WorkflowVersion[] = rawVers
+        ? rawVers.map(normalizeVer).filter((v) => v.verNum > 0)
+        : ver && Number(ver.verNum ?? 0) > 0
+        ? [normalizeVer(ver)]
+        : [];
+      const hasDraft =
+        item.hasDraft !== undefined
+          ? Boolean(item.hasDraft)
+          : tpl.hasDraft !== undefined
+          ? Boolean(tpl.hasDraft)
+          : Boolean((ver && Number(ver.verNum ?? -1) === 0) || !tpl.activeVerId);
       return {
         id: String(tpl.id || ''),
         tplName: String(tpl.tplName || '未命名审批流'),
         projectId: tpl.projectId ?? null,
         activeVerId: tpl.activeVerId ?? null,
+        hasDraft,
         isEnabled: tpl.isEnabled !== undefined ? Boolean(tpl.isEnabled) : true,
         matchJson: tpl.matchJson ?? tpl.match ?? { envTiers: ['prod'], ticketKinds: ['sql_change'] },
         draftGraph: {
           nodes: Array.isArray(rawGraph.nodes) ? rawGraph.nodes : [],
           edges: Array.isArray(rawGraph.edges) ? rawGraph.edges : []
         },
-        versions: normVer ? [normVer] : Array.isArray(tpl.versions) ? tpl.versions : [],
+        versions,
         createdMs: Number(tpl.createdMs || Date.now()),
         updatedMs: Number(tpl.updatedMs || Date.now())
       };
@@ -1654,7 +1672,12 @@ export const api = {
       if (payload.id) {
         const idx = previewStore.workflows.findIndex((w) => w.id === payload.id);
         if (idx >= 0) {
-          previewStore.workflows[idx] = { ...previewStore.workflows[idx], ...payload, updatedMs: Date.now() };
+          previewStore.workflows[idx] = {
+            ...previewStore.workflows[idx],
+            ...payload,
+            hasDraft: true,
+            updatedMs: Date.now()
+          };
           return previewStore.workflows[idx];
         }
       }
@@ -1662,9 +1685,10 @@ export const api = {
         id: `wf-${Date.now()}`,
         tplName: payload.tplName || '新建审批流',
         projectId: payload.projectId ?? null,
+        hasDraft: true,
         isEnabled: true,
         matchJson: payload.matchJson || { envTiers: ['prod'], ticketKinds: ['sql_change'] },
-        draftGraph: payload.draftGraph || clone(DEMO_WORKFLOWS[0].draftGraph),
+        draftGraph: payload.draftGraph ?? { nodes: [], edges: [] },
         versions: [],
         createdMs: Date.now(),
         updatedMs: Date.now()
@@ -1680,13 +1704,14 @@ export const api = {
       tplName: String(tpl.tplName || body.tplName),
       projectId: tpl.projectId ?? null,
       activeVerId: tpl.activeVerId ?? null,
+      hasDraft: true,
       isEnabled: tpl.isEnabled !== undefined ? Boolean(tpl.isEnabled) : true,
       matchJson: tpl.matchJson ?? tpl.match ?? body.match,
       draftGraph: {
         nodes: Array.isArray(rawGraph.nodes) ? rawGraph.nodes : [],
         edges: Array.isArray(rawGraph.edges) ? rawGraph.edges : []
       },
-      versions: Array.isArray(tpl.versions) ? tpl.versions : [],
+      versions: Array.isArray(tpl.versions) ? tpl.versions.filter((v: RawRecord) => Number(v.verNum ?? 0) > 0) : [],
       createdMs: Number(tpl.createdMs || Date.now()),
       updatedMs: Number(tpl.updatedMs || Date.now())
     };
@@ -1776,6 +1801,8 @@ export const api = {
         };
         if (wf) {
           wf.activeVerId = ver.id;
+          wf.hasDraft = false;
+          wf.draftGraph = clone(graphJson);
           wf.versions = [ver, ...(wf.versions || [])];
         }
         return ver;

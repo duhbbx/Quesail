@@ -519,12 +519,35 @@ func (s *Store) GetWorkflowVersion(ctx context.Context, verID string) (WorkflowV
 	return v, nil
 }
 
-// GetWorkflowDraftOrActiveVersion loads draft version (ver_num=0) or active published version for a template.
+// ListWorkflowPublishedVersions lists immutable published versions (ver_num > 0) for a workflow template.
+func (s *Store) ListWorkflowPublishedVersions(ctx context.Context, tplID string) ([]WorkflowVersion, error) {
+	rows, err := s.queryRows(ctx,
+		"SELECT id, tpl_id, ver_num, graph_json, created_by, created_ms FROM workflow_ver WHERE tpl_id = ? AND ver_num > 0 ORDER BY ver_num DESC",
+		tplID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []WorkflowVersion{}
+	for rows.Next() {
+		var v WorkflowVersion
+		var graphRaw string
+		if err := rows.Scan(&v.ID, &v.TplID, &v.VerNum, &graphRaw, &v.CreatedBy, &v.CreatedMs); err != nil {
+			return nil, err
+		}
+		v.GraphJSON = json.RawMessage(graphRaw)
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// GetWorkflowDraftOrActiveVersion loads draft version (ver_num=0) first, or latest published version for a template.
 func (s *Store) GetWorkflowDraftOrActiveVersion(ctx context.Context, tplID string) (WorkflowVersion, error) {
 	var v WorkflowVersion
 	var graphRaw string
 	err := s.queryRow(ctx,
-		"SELECT id, tpl_id, ver_num, graph_json, created_by, created_ms FROM workflow_ver WHERE tpl_id = ? ORDER BY ver_num DESC"+s.dialect.paginateSQL(1, 0),
+		"SELECT id, tpl_id, ver_num, graph_json, created_by, created_ms FROM workflow_ver WHERE tpl_id = ? ORDER BY CASE WHEN ver_num = 0 THEN 0 ELSE 1 END ASC, ver_num DESC"+s.dialect.paginateSQL(1, 0),
 		tplID,
 	).Scan(&v.ID, &v.TplID, &v.VerNum, &graphRaw, &v.CreatedBy, &v.CreatedMs)
 	if errors.Is(err, sql.ErrNoRows) {

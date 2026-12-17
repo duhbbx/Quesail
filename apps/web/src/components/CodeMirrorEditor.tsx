@@ -509,6 +509,59 @@ function buildLocalSqlCompletions(
     /\b(FROM|JOIN|UPDATE|INTO|TABLE|VIEW|TRUNCATE|DESC|DESCRIBE|EXPLAIN)\s+[\w$]*$/i.test(linePrefix);
   const isExprClause =
     /(?:\b(?:SELECT|WHERE|ON|AND|OR|SET|BY|HAVING|CASE|WHEN)|,|\()\s+[\w$]*$/i.test(linePrefix);
+  const afterSelectProjection = /\bSELECT(?:\s+(?:ALL|DISTINCT))?\s+[\w$]*$/i.test(linePrefix);
+  const hasFromInStmt = /\bFROM\b/i.test(stmtSql) || referencedTables.size > 0;
+
+  if (afterSelectProjection && !hasFromInStmt && !optionsOnlyObjects) {
+    if (!prefix || '*'.startsWith(prefix)) {
+      pushUnique({
+        label: '* FROM',
+        type: 'snippet',
+        detail: '查询全部字段并指定表',
+        boost: 98,
+        apply: (view, completion, from, to) => {
+          const insertText = '* FROM table_name';
+          view.dispatch({
+            changes: { from, to, insert: insertText },
+            selection: { anchor: from + 7, head: from + 17 },
+            userEvent: 'input.complete',
+            annotations: pickedCompletion.of(completion)
+          });
+        }
+      });
+      pushUnique({
+        label: '*',
+        type: 'snippet',
+        detail: '所有列',
+        boost: 95
+      });
+    }
+    if (!prefix || 'count(*)'.startsWith(prefix)) {
+      pushUnique({
+        label: 'COUNT(*)',
+        type: 'snippet',
+        detail: '统计行数',
+        boost: 92,
+        apply: (view, completion, from, to) => {
+          const insertText = 'COUNT(*) FROM table_name';
+          view.dispatch({
+            changes: { from, to, insert: insertText },
+            selection: { anchor: from + 14, head: from + 24 },
+            userEvent: 'input.complete',
+            annotations: pickedCompletion.of(completion)
+          });
+        }
+      });
+    }
+    if (!prefix || 'distinct'.startsWith(prefix)) {
+      pushUnique({
+        label: 'DISTINCT',
+        type: 'keyword',
+        detail: '去重',
+        boost: 90
+      });
+    }
+  }
 
   if (entries.length > 0 && (!isTableClause || isExprClause)) {
     for (const refTbl of referencedTables) {
@@ -528,14 +581,19 @@ function buildLocalSqlCompletions(
     }
   }
 
-  for (const [tblKey, cols] of entries) {
-    if (matchesPrefix(tblKey)) {
-      pushUnique({
-        label: tblKey,
-        type: 'class',
-        detail: `${cols.length} 列`,
-        boost: prefixBoost(tblKey, isTableClause ? 95 : 82, 66) - (tblKey.includes('.') ? 3 : 0)
-      });
+  const allowTableSuggestions = isTableClause || !afterSelectProjection || hasFromInStmt || Boolean(prefix);
+  if (allowTableSuggestions) {
+    for (const [tblKey, cols] of entries) {
+      if (matchesPrefix(tblKey)) {
+        const defaultStartBoost = isTableClause ? 95 : afterSelectProjection && !hasFromInStmt ? 28 : 82;
+        const defaultContainsBoost = isTableClause ? 78 : afterSelectProjection && !hasFromInStmt ? 18 : 66;
+        pushUnique({
+          label: tblKey,
+          type: 'class',
+          detail: `${cols.length} 列`,
+          boost: prefixBoost(tblKey, defaultStartBoost, defaultContainsBoost) - (tblKey.includes('.') ? 3 : 0)
+        });
+      }
     }
   }
 
@@ -580,6 +638,61 @@ function buildLocalSqlCompletions(
   return out.slice(0, 80);
 }
 
+function splitStatementsForFormat(input: string): Array<{ body: string; hasSemicolon: boolean }> {
+  const result: Array<{ body: string; hasSemicolon: boolean }> = [];
+  let start = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inBacktick = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    const nxt = input[i + 1] || '';
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && nxt === '/') {
+        inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
+    if (!inSingle && !inDouble && !inBacktick) {
+      if (ch === '-' && nxt === '-') {
+        inLineComment = true;
+        i++;
+        continue;
+      }
+      if (ch === '/' && nxt === '*') {
+        inBlockComment = true;
+        i++;
+        continue;
+      }
+      if (ch === ';') {
+        const piece = input.slice(start, i).trim();
+        if (piece) result.push({ body: piece, hasSemicolon: true });
+        start = i + 1;
+        continue;
+      }
+    }
+    if (ch === "'" && !inDouble && !inBacktick) {
+      if (inSingle && nxt === "'") i++;
+      else inSingle = !inSingle;
+    } else if (ch === '"' && !inSingle && !inBacktick) {
+      inDouble = !inDouble;
+    } else if (ch === '`' && !inSingle && !inDouble) {
+      inBacktick = !inBacktick;
+    }
+  }
+  const tail = input.slice(start).trim();
+  if (tail) result.push({ body: tail, hasSemicolon: false });
+  return result;
+}
+
 export function formatSqlQuick(input: string): string {
   const keywords = [
     'SELECT',
@@ -603,19 +716,27 @@ export function formatSqlQuick(input: string): string {
     'SET',
     'DELETE FROM',
     'CREATE TABLE',
+    'CREATE OR REPLACE VIEW',
     'CREATE INDEX',
     'ALTER TABLE'
   ];
-  let formatted = input.replace(/\s+/g, ' ').trim();
-  for (const kw of keywords) {
-    const re = new RegExp(`\\b${kw}\\b`, 'gi');
-    formatted = formatted.replace(re, `\n${kw}`);
-  }
-  return formatted
-    .replace(/^\n+/, '')
-    .split('\n')
-    .map((line) => (line.startsWith('AND ') || line.startsWith('OR ') ? `  ${line}` : line))
-    .join('\n');
+  const stmts = splitStatementsForFormat(input);
+  if (stmts.length === 0) return '';
+  return stmts
+    .map(({ body, hasSemicolon }) => {
+      let formatted = body.replace(/\s+/g, ' ').trim();
+      for (const kw of keywords) {
+        const re = new RegExp(`\\b${kw}\\b`, 'gi');
+        formatted = formatted.replace(re, `\n${kw}`);
+      }
+      const clean = formatted
+        .replace(/^\n+/, '')
+        .split('\n')
+        .map((line) => (line.startsWith('AND ') || line.startsWith('OR ') ? `  ${line}` : line))
+        .join('\n');
+      return hasSemicolon ? `${clean};` : clean;
+    })
+    .join('\n\n');
 }
 
 export function formatJsonQuick(input: string): string {
@@ -831,7 +952,11 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
         };
       });
 
-      if (options.length > 0 && res && !res.metadataFresh && schemaTablesRef.current) {
+      const coldMergeEligible =
+        Boolean(dotMatch) ||
+        /\b(FROM|JOIN|UPDATE|INTO|TABLE|VIEW|TRUNCATE|DESC|DESCRIBE|EXPLAIN)\s+[\w$]*$/i.test(linePrefix) ||
+        /\b(?:FROM|JOIN|UPDATE|INTO)\b/i.test(extractCurrentStatement(fullSql, context.pos));
+      if (options.length > 0 && res && !res.metadataFresh && coldMergeEligible && schemaTablesRef.current) {
         const localObjs = buildLocalSqlCompletions(
           fullSql,
           context.pos,

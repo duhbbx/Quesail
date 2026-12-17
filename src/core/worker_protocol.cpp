@@ -15,6 +15,7 @@
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql_policy_guard.hpp"
@@ -2921,17 +2922,59 @@ QJsonObject WorkerRpcServer::Impl::handleFormatSql(const QJsonValue &id, const Q
         }
     }
 
-    const sql::Dialect dialect = scriptDialect(kind);
     const QByteArray utf8 = sql.toUtf8();
-    const std::string formatted = sql::format(
-        std::string_view(utf8.constData(), static_cast<std::size_t>(utf8.size())),
-        dialect);
+    const auto frontend = compilerProfileFor(kind, {});
+    if (frontend) {
+        sql::compiler::FormatStyle style;
+        style.blankLinesBetweenStatements = 1;
+        style.maxEmptyLines = 1;
+        sql::compiler::FormatOptions options;
+        options.allowIncompleteParentheses = true;
+        options.language.extension = frontend->extension;
+        if (kind == DatabaseKind::SQLite)
+            configureSqliteCompiler(options.language);
+        options.language.limits.sourceBytes = 1024 * 1024;
+        options.maxOutputBytes = 4 * 1024 * 1024;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        options.shouldStop = [deadline] {
+            return std::chrono::steady_clock::now() >= deadline;
+        };
+        try {
+            const sql::compiler::FormatResult formattedResult = sql::compiler::formatSql(
+                frontend->dialect,
+                utf8.toStdString(),
+                style,
+                options);
+            if (formattedResult.ok() && !formattedResult.sql.empty()) {
+                return makeRpcSuccessObject(
+                    id,
+                    QJsonObject{
+                        {QStringLiteral("formattedSql"),
+                         QString::fromUtf8(formattedResult.sql.data(), static_cast<int>(formattedResult.sql.size()))},
+                    });
+            }
+        } catch (...) {
+            // Fall back to lexical formatter below on unexpected compiler errors.
+        }
+    }
 
-    return makeRpcSuccessObject(
-        id,
-        QJsonObject{
-            {QStringLiteral("formattedSql"), QString::fromUtf8(formatted.data(), static_cast<int>(formatted.size()))},
-        });
+    try {
+        const sql::Dialect dialect = scriptDialect(kind);
+        const std::string formatted = sql::format(
+            std::string_view(utf8.constData(), static_cast<std::size_t>(utf8.size())),
+            dialect);
+
+        return makeRpcSuccessObject(
+            id,
+            QJsonObject{
+                {QStringLiteral("formattedSql"), QString::fromUtf8(formatted.data(), static_cast<int>(formatted.size()))},
+            });
+    } catch (const std::exception &ex) {
+        return makeRpcErrorObject(
+            id,
+            static_cast<int>(WorkerRpcErrorCode::ExecutionError),
+            QString::fromUtf8(ex.what()));
+    }
 }
 
 QJsonObject WorkerRpcServer::Impl::handleHealthInspect(const QJsonValue &id,

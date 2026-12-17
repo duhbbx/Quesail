@@ -608,6 +608,7 @@ export interface WorkflowTemplate {
   tplName: string;
   projectId?: string | null;
   activeVerId?: string | null;
+  hasDraft?: boolean;
   isEnabled: boolean;
   matchJson: {
     envTiers?: EnvTier[];

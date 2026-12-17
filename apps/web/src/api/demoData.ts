@@ -2181,16 +2181,74 @@ export function formatDemoSql(sqlText: string): string {
     'CREATE INDEX',
     'ALTER TABLE'
   ];
-  let formatted = sqlText.replace(/\s+/g, ' ').trim();
-  for (const kw of keywords) {
-    const re = new RegExp(`\\b${kw}\\b`, 'gi');
-    formatted = formatted.replace(re, `\n${kw}`);
+
+  const stmts: Array<{ body: string; hasSemicolon: boolean }> = [];
+  let start = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inBacktick = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  for (let i = 0; i < sqlText.length; i++) {
+    const ch = sqlText[i];
+    const nxt = sqlText[i + 1] || '';
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && nxt === '/') {
+        inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
+    if (!inSingle && !inDouble && !inBacktick) {
+      if (ch === '-' && nxt === '-') {
+        inLineComment = true;
+        i++;
+        continue;
+      }
+      if (ch === '/' && nxt === '*') {
+        inBlockComment = true;
+        i++;
+        continue;
+      }
+      if (ch === ';') {
+        const piece = sqlText.slice(start, i).trim();
+        if (piece) stmts.push({ body: piece, hasSemicolon: true });
+        start = i + 1;
+        continue;
+      }
+    }
+    if (ch === "'" && !inDouble && !inBacktick) {
+      if (inSingle && nxt === "'") i++;
+      else inSingle = !inSingle;
+    } else if (ch === '"' && !inSingle && !inBacktick) {
+      inDouble = !inDouble;
+    } else if (ch === '`' && !inSingle && !inDouble) {
+      inBacktick = !inBacktick;
+    }
   }
-  return formatted
-    .replace(/^\n+/, '')
-    .split('\n')
-    .map((line) => (line.startsWith('AND ') || line.startsWith('OR ') ? `  ${line}` : line))
-    .join('\n');
+  const tail = sqlText.slice(start).trim();
+  if (tail) stmts.push({ body: tail, hasSemicolon: false });
+  if (stmts.length === 0) return '';
+
+  return stmts
+    .map(({ body, hasSemicolon }) => {
+      let formatted = body.replace(/\s+/g, ' ').trim();
+      for (const kw of keywords) {
+        const re = new RegExp(`\\b${kw}\\b`, 'gi');
+        formatted = formatted.replace(re, `\n${kw}`);
+      }
+      const clean = formatted
+        .replace(/^\n+/, '')
+        .split('\n')
+        .map((line) => (line.startsWith('AND ') || line.startsWith('OR ') ? `  ${line}` : line))
+        .join('\n');
+      return hasSemicolon ? `${clean};` : clean;
+    })
+    .join('\n\n');
 }
 
 export function diagnoseDemoSql(sqlText: string): DiagnoseSqlResponse {

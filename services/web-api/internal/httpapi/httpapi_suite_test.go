@@ -528,6 +528,60 @@ func TestSuiteGroups1To5EndToEnd(t *testing.T) {
 		t.Fatalf("publish workflow: %d", resp.StatusCode)
 	}
 
+	// Saving a modified draft on an already-published template must keep verNum=0 draft visible on list.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workflows", adminAuth.AccessToken, map[string]any{
+		"id": wfOut.Template.ID, "tplName": "Suite Flow", "isEnabled": true,
+		"graph": workflow.Graph{
+			Nodes: []workflow.Node{
+				{ID: "s", Type: workflow.NodeStart},
+				{ID: "p", Type: workflow.NodePolicyCheck},
+				{ID: "a", Type: workflow.NodeApproval, Data: workflow.NodeData{Mode: workflow.ApprovalSingle, AssigneeRoles: []string{"dba"}}},
+				{ID: "e", Type: workflow.NodeEnd},
+			},
+			Edges: []workflow.Edge{
+				{ID: "e1", Source: "s", Target: "p"},
+				{ID: "e2", Source: "p", Target: "a"},
+				{ID: "e3", Source: "a", Target: "e"},
+			},
+		},
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("save workflow draft after publish (%d): %s", resp.StatusCode, string(raw))
+	}
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/workflows", adminAuth.AccessToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("list workflows (%d): %s", resp.StatusCode, string(raw))
+	}
+	var listWfOut struct {
+		Items []struct {
+			Template db.WorkflowTemplate  `json:"template"`
+			Version  *db.WorkflowVersion  `json:"version"`
+			HasDraft bool                 `json:"hasDraft"`
+			Versions []db.WorkflowVersion `json:"versions"`
+		} `json:"items"`
+	}
+	_ = json.Unmarshal(raw, &listWfOut)
+	var matchedDraftCheck bool
+	for _, it := range listWfOut.Items {
+		if it.Template.ID == wfOut.Template.ID {
+			matchedDraftCheck = true
+			if !it.HasDraft || it.Version == nil || it.Version.VerNum != 0 {
+				t.Fatalf("expected verNum=0 draft to take priority after save; got hasDraft=%v ver=%+v", it.HasDraft, it.Version)
+			}
+			var g workflow.Graph
+			_ = json.Unmarshal(it.Version.GraphJSON, &g)
+			if len(g.Nodes) != 4 {
+				t.Fatalf("expected draft graph to have 4 nodes, got %d", len(g.Nodes))
+			}
+			if len(it.Versions) != 1 || it.Versions[0].VerNum != 1 {
+				t.Fatalf("expected published versions=[v1] without v0, got %+v", it.Versions)
+			}
+		}
+	}
+	if !matchedDraftCheck {
+		t.Fatalf("published+drafted workflow missing from GET /workflows")
+	}
+
 	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/tickets", devAuth.AccessToken, map[string]any{
 		"ticketKind": "sql_change", "projectId": projOut.Project.ID, "assetId": dbAssetOut.Asset.ID,
 		"title": "Scheduled index add", "workflowTplId": wfOut.Template.ID,

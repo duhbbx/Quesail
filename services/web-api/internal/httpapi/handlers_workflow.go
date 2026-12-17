@@ -20,14 +20,20 @@ func (s *Server) handleListWorkflows(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type item struct {
-		Template db.WorkflowTemplate `json:"template"`
-		Version  *db.WorkflowVersion `json:"version,omitempty"`
+		Template db.WorkflowTemplate  `json:"template"`
+		Version  *db.WorkflowVersion  `json:"version,omitempty"`
+		HasDraft bool                 `json:"hasDraft"`
+		Versions []db.WorkflowVersion `json:"versions,omitempty"`
 	}
 	out := make([]item, 0, len(tpls))
 	for _, t := range tpls {
 		it := item{Template: t}
 		if v, err := s.store.GetWorkflowDraftOrActiveVersion(r.Context(), t.ID); err == nil {
 			it.Version = &v
+			it.HasDraft = v.VerNum == 0
+		}
+		if vers, err := s.store.ListWorkflowPublishedVersions(r.Context(), t.ID); err == nil && len(vers) > 0 {
+			it.Versions = vers
 		}
 		out = append(out, it)
 	}

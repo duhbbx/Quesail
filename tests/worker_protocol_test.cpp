@@ -1073,6 +1073,48 @@ private slots:
         QVERIFY2(sawUsersTbl,
                  qPrintable(QString::fromUtf8(QJsonDocument(compClause).toJson(QJsonDocument::Compact))));
 
+        // 12b. worker.complete_sql after SELECT offers * FROM and * snippets
+        const QString selectPrefixSql = QStringLiteral("SELECT ");
+        const QJsonObject compSelect = callRpc(
+            QStringLiteral("comp-select"),
+            QStringLiteral("worker.complete_sql"),
+            QJsonObject{
+                {QStringLiteral("driver"), QStringLiteral("sqlite")},
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("connectionId"), QStringLiteral("conn-sqlite-1")},
+                {QStringLiteral("database"), dbPath},
+                {QStringLiteral("sql"), selectPrefixSql},
+                {QStringLiteral("cursor"), selectPrefixSql.size()},
+                {QStringLiteral("automatic"), true},
+            });
+        const QJsonArray selectItems = compSelect.value(QStringLiteral("result")).toObject().value(QStringLiteral("items")).toArray();
+        bool sawStarFromSnippet = false;
+        for (const auto &v : selectItems) {
+            const QJsonObject item = v.toObject();
+            if (item.value(QStringLiteral("kind")).toString() == QLatin1String("snippet") &&
+                item.value(QStringLiteral("label")).toString() == QLatin1String("* FROM") &&
+                item.value(QStringLiteral("insertText")).toString() == QLatin1String("* FROM table_name")) {
+                sawStarFromSnippet = true;
+                break;
+            }
+        }
+        QVERIFY2(sawStarFromSnippet,
+                 qPrintable(QString::fromUtf8(QJsonDocument(compSelect).toJson(QJsonDocument::Compact))));
+
+        // 12c. worker.format_sql uses compiler formatter and inserts blank lines between statements
+        const QJsonObject fmtResp = callRpc(
+            QStringLiteral("fmt1"),
+            QStringLiteral("worker.format_sql"),
+            QJsonObject{
+                {QStringLiteral("driver"), QStringLiteral("sqlite")},
+                {QStringLiteral("sql"), QStringLiteral("select id,email from users where id=1;select * from users;")},
+            });
+        QVERIFY2(!fmtResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(fmtResp).toJson(QJsonDocument::Compact))));
+        const QString formattedSql = fmtResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("formattedSql")).toString();
+        QVERIFY2(formattedSql.contains(QStringLiteral("\n\nSELECT")),
+                 qPrintable(formattedSql));
+
         // 13. Schema caching + DDL auto-invalidation + manual invalidate
         const QJsonObject schema1 = callRpc(
             QStringLiteral("sch1"),
