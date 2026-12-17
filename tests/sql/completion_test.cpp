@@ -10968,6 +10968,32 @@ int main() {
       auto cCancelled = cache.compileStatement(Dialect::PostgreSQL, q1, cancelOpts, &c, {"app", "public"}, 2);
       check(cCancelled && cache.stats().entries == 0, "Cancelled compilation must not be cached");
 
+      // Statement-level targeted dependency invalidation (invalidateObjects / invalidateSchema)
+      cache.clear();
+      const std::string qUsers = "SELECT id, name FROM users";
+      const std::string qOrders = "SELECT id FROM orders";
+      const std::string qSales = "SELECT id FROM sales.invoices";
+      auto u1 = cache.compileStatement(Dialect::PostgreSQL, qUsers, {}, &c, {"app", "public"}, 10);
+      auto o1 = cache.compileStatement(Dialect::PostgreSQL, qOrders, {}, &c, {"app", "public"}, 10);
+      auto s1 = cache.compileStatement(Dialect::PostgreSQL, qSales, {}, &c, {"app", "public"}, 10);
+      check(u1 && o1 && s1, "Targeted invalidation statements must compile");
+      const auto depsUsers = extractStatementDependencies(*u1);
+      check(depsUsers.tables.count("users") == 1 && depsUsers.tables.count("orders") == 0,
+            "extractStatementDependencies must record referenced table without unrelated tables");
+      const std::size_t evictedOrders = cache.invalidateObjects({"orders"});
+      check(evictedOrders == 1 && cache.stats().targetedInvalidations == 1 && cache.stats().entries == 2,
+            "invalidateObjects must evict only matching statements");
+      auto u1Hit = cache.compileStatement(Dialect::PostgreSQL, qUsers, {}, &c, {"app", "public"}, 10);
+      check(u1Hit == u1, "Unaffected cached statement must remain valid after invalidateObjects");
+      const auto missesBeforeOrders = cache.stats().misses;
+      auto o2 = cache.compileStatement(Dialect::PostgreSQL, qOrders, {}, &c, {"app", "public"}, 10);
+      check(o2 && cache.stats().misses == missesBeforeOrders + 1,
+            "Evicted orders statement must recompile after invalidateObjects");
+      const std::size_t evictedSales = cache.invalidateSchema("sales");
+      check(evictedSales == 1, "invalidateSchema must evict schema-qualified statement");
+      auto u1AfterSchema = cache.compileStatement(Dialect::PostgreSQL, qUsers, {}, &c, {"app", "public"}, 10);
+      check(u1AfterSchema == u1, "Public schema statement must survive sales schema invalidation");
+
       MemoryCatalog richCat;
       SqlType addrStruct{TypeFamily::Unknown, Nullability::Nullable};
       addrStruct.structured = std::make_shared<StructuredSqlType>(StructuredSqlType{

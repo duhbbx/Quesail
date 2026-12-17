@@ -2920,6 +2920,58 @@ void UiTest::localOptimizationComparesLiveExplainPlan() {
     QCOMPARE(stage, 2);
 }
 
+void UiTest::sqlDocumentSnapshotSharesArtifactsAcrossConsumers() {
+    using namespace quesail::sql::compiler;
+    SqlEditor editor;
+    editor.setDiagnosticContext(quesail::DatabaseKind::PostgreSQL, "app", "public", false, {});
+    const QString sql = QStringLiteral("SELECT '中文' AS label, id FROM users;\nSELECT total FROM orders;");
+    editor.setPlainText(sql);
+
+    const auto snap1 = editor.documentSnapshot();
+    const auto snap2 = editor.documentSnapshot();
+    QVERIFY(snap1 != nullptr);
+    QCOMPARE(snap1.get(), snap2.get());
+    QCOMPARE(snap1->revision(), snap2->revision());
+
+    LanguageOptions opts;
+    const auto outline1 = snap1->outline(opts);
+    const auto outline2 = snap1->outline(opts);
+    QVERIFY(outline1 != nullptr);
+    QCOMPARE(outline1.get(), outline2.get());
+    QCOMPARE(snap1->outlineComputations(), std::uint64_t(1));
+
+    const NameResolutionContext ctx{"app", "public", Dialect::PostgreSQL};
+    const auto comp1 = snap1->syntaxCompilation(opts, ctx);
+    QVERIFY(comp1 != nullptr);
+    QCOMPARE(snap1->syntaxComputations(), std::uint64_t(1));
+
+    const auto cancel = std::make_shared<std::atomic_bool>(false);
+    const auto checked = checkEditorSql(sql, quesail::DatabaseKind::PostgreSQL, "app", "public",
+                                        cancel, {}, false, {}, {}, true, {}, snap1);
+    QVERIFY(checked.diagnostics.isEmpty());
+    // checkEditorSql reuses the shared syntax compilation when language options match,
+    // or caches a matching syntaxCompilation variant cleanly on the snapshot.
+    const auto countAfterCheck = snap1->syntaxComputations();
+    QVERIFY(countAfterCheck >= std::uint64_t(1));
+    const auto checkedAgain = checkEditorSql(sql, quesail::DatabaseKind::PostgreSQL, "app", "public",
+                                             cancel, {}, false, {}, {}, true, {}, snap1);
+    QVERIFY(checkedAgain.diagnostics.isEmpty());
+    QCOMPARE(snap1->syntaxComputations(), countAfterCheck);
+
+    // Multi-byte UTF-8 byte offset -> UTF-16 offset accuracy around '中文'
+    const QByteArray utf8 = snap1->utf8();
+    const int labelByteOffset = utf8.indexOf("label");
+    QVERIFY(labelByteOffset > 0);
+    QCOMPARE(snap1->utf16OffsetForByte(std::size_t(labelByteOffset)), sql.indexOf("label"));
+
+    // Editing invalidates snapshot and increments revision
+    editor.setPlainText(sql + QStringLiteral("\nSELECT 1;"));
+    const auto snap3 = editor.documentSnapshot();
+    QVERIFY(snap3 != nullptr);
+    QVERIFY(snap3.get() != snap1.get());
+    QVERIFY(snap3->revision() != snap1->revision());
+}
+
 void UiTest::queryToolbarHitTargetsFollowTheVisibleTab() {
     QTemporaryDir owned;MainWindow window(withSqliteFixture(owned.path()));window.resize(1728,970);window.show();
     auto* tabs=window.findChild<QTabWidget*>("queryTabs");

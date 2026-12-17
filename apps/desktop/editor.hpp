@@ -1,5 +1,6 @@
 #pragma once
 #include "sql_text_view.hpp"
+#include "sql_document_snapshot.hpp"
 #include <QByteArray>
 #include <QHash>
 #include <QMap>
@@ -97,6 +98,7 @@ class SqlEditor : public SqlTextView {
     mutable QString snapshotText_;
     mutable int snapshotRevision_ = -1;
     mutable const QTextDocument *snapshotDocument_ = nullptr;
+    mutable SqlDocumentSnapshotPtr documentSnapshot_;
     Q_OBJECT
 public:
     explicit SqlEditor(QWidget* parent = nullptr, QWidget* completionHost = nullptr);
@@ -109,6 +111,7 @@ public:
     bool largeDocument() const { return largeDocument_; }
     bool hasBoundedSqlSelection() const;
     QString textSnapshot() const;
+    SqlDocumentSnapshotPtr documentSnapshot() const;
     void installLargeDocument(QTextDocument *source);
     void setPlainText(const QString &text);
 

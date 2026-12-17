@@ -1,6 +1,7 @@
 #pragma once
 #include "quesail/metadata_cache.hpp"
 #include "quesail/sql/compiler/completion.hpp"
+#include "sql_document_snapshot.hpp"
 #include <QHash>
 #include <QObject>
 #include <QTimer>
@@ -98,6 +99,7 @@ public:
   void setSuggestSequenceNames(bool enabled);
   void setKeywordCase(quesail::sql::compiler::KeywordCase value);
   int autoTriggerDelayMs() const { return autoTriggerDelayMs_; }
+  void setDocumentSnapshotProvider(std::function<SqlDocumentSnapshotPtr()> provider);
   static bool isInsideCteColumnList(const QString &sql, int cursorOffset);
   static QString normalizeCteColumnInsertText(const QString &sql, int cursorOffset,
                                               const QString &insertText, const QString &itemKind);
@@ -112,6 +114,7 @@ signals:
 
 private:
   Read read_;
+  std::function<SqlDocumentSnapshotPtr()> snapshotProvider_;
   QVector<QPair<QString,QString>> snippets_;
   QHash<QString, QString> abbreviations_;
   QTimer timer_, metadataDelay_, signatureTimer_;

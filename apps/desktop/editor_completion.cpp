@@ -109,6 +109,7 @@ public:
   QVector<quesail::MetadataSnapshotPtr> related;
   SqlCompletionController::Activation activation = SqlCompletionController::Activation::Automatic;
   std::shared_ptr<std::atomic_bool> cancel;
+  SqlDocumentSnapshotPtr docSnapshot;
   void run() override;
   void runGuardedInner();
   void appendCatalogItems(EditorCompletionResult &, const sc::CompletionOptions &, const QStringList &,
@@ -930,7 +931,11 @@ void CompletionTask::runGuardedInner() {
     options.language.shouldStop = [flag = cancel, deadline] {
       return flag->load() || std::chrono::steady_clock::now() > deadline;
     };
-    const auto bytes = text.toUtf8();
+    const bool useDocSnap = docSnapshot &&
+                            docSnapshot->kind() == kind &&
+                            docSnapshot->versions() == versions &&
+                            docSnapshot->text() == text;
+    const auto bytes = useDocSnap ? docSnapshot->utf8() : text.toUtf8();
     if (bytes.size() > options.language.limits.sourceBytes) {
       emit completed(result);
       return;
@@ -959,6 +964,8 @@ void CompletionTask::runGuardedInner() {
                         hasMetadata ? &catalog : nullptr, context, options);
     std::unordered_map<std::size_t,int> positions{{0,0}};
     const auto documentPosition=[&](std::size_t offset) {
+      if (useDocSnap)
+        return docSnapshot->utf16OffsetForByte(offset);
       auto [entry,inserted]=positions.try_emplace(offset);
       if (inserted)
         entry->second = quesail::ui::editorLength({bytes.constData(), offset});
@@ -1213,6 +1220,10 @@ SqlCompletionController::~SqlCompletionController() {
   if (cancel_)
     cancel_->store(true);
 }
+void SqlCompletionController::setDocumentSnapshotProvider(
+    std::function<SqlDocumentSnapshotPtr()> provider) {
+  snapshotProvider_ = std::move(provider);
+}
 void SqlCompletionController::setContext(quesail::DatabaseKind kind,
                                          const QString &database,
                                          const QString &schema,
@@ -1322,6 +1333,14 @@ void SqlCompletionController::startSignatureHelp() {
     return;
   }
   auto snapshot = read_();
+  SqlDocumentSnapshotPtr docSnap;
+  if (snapshotProvider_ && !snapshot.first.isEmpty()) {
+    docSnap = snapshotProvider_();
+    if (docSnap && docSnap->text() == snapshot.first)
+      snapshot.first = docSnap->text();
+    else
+      docSnap.reset();
+  }
   if (snapshot.first.size() > 256 * 1024 || snapshot.second > snapshot.first.size()) {
     signatureRequested_ = false;
     emit signatureHelpReady(signatureGeneration_, {});
@@ -1535,6 +1554,14 @@ void SqlCompletionController::start() {
     return;
   }
   auto snapshot = read_();
+  SqlDocumentSnapshotPtr docSnap;
+  if (snapshotProvider_ && !snapshot.first.isEmpty()) {
+    docSnap = snapshotProvider_();
+    if (docSnap && docSnap->text() == snapshot.first)
+      snapshot.first = docSnap->text();
+    else
+      docSnap.reset();
+  }
   if (snapshot.first.size() > 256 * 1024 || snapshot.second > snapshot.first.size()) {
     completionSlots.release();
     requested_ = false;
@@ -1576,6 +1603,7 @@ void SqlCompletionController::start() {
   }
   auto *task = new CompletionTask;
   task->text = std::move(snapshot.first);
+  task->docSnapshot = std::move(docSnap);
   task->cursor = snapshot.second;
   if (insertionEnd_ == task->cursor)
     task->recentInputLength = insertionEnd_ - insertionStart_;

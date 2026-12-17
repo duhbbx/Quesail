@@ -597,7 +597,7 @@ if(QUESAIL_ENABLE_PCH)
 endif()
 
 set(quesail_desktop_editor_sources
-    apps/desktop/editor.cpp apps/desktop/sql_text_view.cpp apps/desktop/editor_completion.cpp
+    apps/desktop/editor.cpp apps/desktop/sql_document_snapshot.cpp apps/desktop/sql_text_view.cpp apps/desktop/editor_completion.cpp
     apps/desktop/editor_completion_popup.cpp apps/desktop/editor_diagnostics.cpp apps/desktop/editor_search.cpp
     apps/desktop/editor_commands.cpp apps/desktop/result_model.cpp apps/desktop/cell_inspector_drawer.cpp
     apps/desktop/sql_ast_view.cpp apps/desktop/sql_outline.cpp apps/desktop/neo4j_graph_view.cpp

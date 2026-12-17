@@ -3,6 +3,7 @@
 #include "quesail/metadata_cache.hpp"
 #include "quesail/query_safety.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
+#include "sql_document_snapshot.hpp"
 #include <QObject>
 #include <QTimer>
 #include <QVector>
@@ -70,7 +71,8 @@ SqlCheckResult checkEditorSql(const QString &, quesail::DatabaseKind,
                               bool calciteExtensions=false, quesail::sql::compiler::ServerVersionOptions versions = {},
                               const QVector<quesail::MetadataSnapshotPtr> &related = {},
                               bool staticLint = true,
-                              const QStringList &disabledLintRules = {});
+                              const QStringList &disabledLintRules = {},
+                              SqlDocumentSnapshotPtr docSnapshot = {});
 class SqlDiagnosticController final : public QObject {
   Q_OBJECT
 public:
@@ -89,12 +91,14 @@ public:
   bool staticLintEnabled() const { return staticLintEnabled_; }
   void setDisabledLintRules(const QStringList &rules);
   QStringList disabledLintRules() const { return disabledLintRules_; }
+  void setDocumentSnapshotProvider(std::function<SqlDocumentSnapshotPtr()> provider);
 signals:
   void updated(const SqlCheckResult &);
 
 private:
   void launch();
   std::function<QString()> source_;
+  std::function<SqlDocumentSnapshotPtr()> snapshotProvider_;
   QTimer timer_, expiry_;
   void scheduleExpiry();
   quesail::MetadataSnapshotPtr snapshot_;
