@@ -11567,6 +11567,45 @@ int main() {
               "SQL:2023 JSON_VALUE function completion must be available");
       }
     }
+    // Phase 24: CompletionProvider pipeline trace & Dameng additive tail probe separation
+    {
+      MemoryCatalog dmCat;
+      dmCat.tables.push_back({"APP", "PUBLIC", "USERS",
+                              {{"ID", ValueType::Integer}, {"NAME", ValueType::String}}, true, true});
+      CompletionOptions dmTraceOpts;
+      dmTraceOpts.language.extension = SqlExtension::Dameng;
+      dmTraceOpts.enableTrace = true;
+
+      for (const std::string sql : {"SELECT * FROM users WHERE name ",
+                                    "SELECT * FROM users START WITH name "}) {
+        const auto rDmPred = completeSql(Dialect::Oracle, sql, sql.size(), &dmCat,
+                                         {"APP", "PUBLIC", Dialect::Oracle}, dmTraceOpts);
+        const auto *dmLike = find(rDmPred, "LIKE", CompletionKind::Snippet);
+        check(dmLike && dmLike->insertText == "LIKE '%%'" && dmLike->cursor == 7,
+              "Dameng predicate site must suggest LIKE '%%' via pipeline");
+        check(!rDmPred.providerTrace.empty() &&
+                  rDmPred.providerTrace.back().providerId == "predicate_operator" &&
+                  rDmPred.providerTrace.back().claimed,
+              "Dameng predicate site trace must show predicate_operator claimed");
+      }
+
+      const std::string dmTailSql = "SELECT * FROM users WHERE id = 1 ";
+      const auto rDmTail = completeSql(Dialect::Oracle, dmTailSql, dmTailSql.size(), &dmCat,
+                                       {"APP", "PUBLIC", Dialect::Oracle}, dmTraceOpts);
+      check(find(rDmTail, "FOR READ ONLY", CompletionKind::Keyword) != nullptr &&
+                find(rDmTail, "FOR UPDATE", CompletionKind::Keyword) != nullptr,
+            "Dameng completed predicate tail must retain FOR READ ONLY / FOR UPDATE additive hints");
+
+      CompletionOptions pgTraceOpts;
+      pgTraceOpts.enableTrace = true;
+      const std::string pgTailSql = "SELECT * FROM users ";
+      const auto rPgTail = completeSql(Dialect::PostgreSQL, pgTailSql, pgTailSql.size(), &c,
+                                       {"app", "public", Dialect::PostgreSQL}, pgTraceOpts);
+      check(!rPgTail.providerTrace.empty() &&
+                rPgTail.providerTrace.back().providerId == "select_continuation" &&
+                rPgTail.providerTrace.back().claimed,
+            "PostgreSQL query tail trace must show select_continuation claimed");
+    }
     CompletionOptions o;
     o.language.shouldStop = [] { return true; };
     r = completeSql(pg, "SELECT x", 8, &c, {}, o);

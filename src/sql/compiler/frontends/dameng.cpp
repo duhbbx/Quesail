@@ -131,7 +131,7 @@ void DamengParser::queryTail(SelectStatement &query) {
 }
 
 void DamengParser::lockingRead(SelectStatement &query) {
-  if (completionNameAhead()) nameCompletionProbe_->keywords = {"FOR READ ONLY", "FOR UPDATE"};
+  if (completionNameAhead()) nameCompletionProbe_->additiveTailKeywords = {"FOR READ ONLY", "FOR UPDATE"};
   if (nameCompletionProbe_ && at("FOR") && cursor_ + 1 < tokens_.size() &&
       tokens_[cursor_ + 1].range.begin == nameCompletionProbe_->offset)
     nameCompletionProbe_->keywords = {"READ ONLY", "UPDATE"};

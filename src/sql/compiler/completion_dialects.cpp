@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "completion_pipeline.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 
 namespace quesail::sql::compiler::completion_detail {
@@ -4595,10 +4596,6 @@ void Completer::grammar() {
         expect = Expect::Relation;
         return;
       }
-      if (options.language.extension == SqlExtension::Dameng &&
-          nameSite.kind == NameCompletionKind::None &&
-          predicateOperatorGrammar())
-        return;
       if (!quotedPrefix && !parameterPrefix && qualifier.empty())
         keywordChoices = std::move(nameSite.keywords);
       punctuationCompletion = nameSite.keywordPunctuation;
@@ -4959,9 +4956,53 @@ void Completer::grammar() {
       expect = Expect::Expression;
       return;
     }
-    if (duckDbColumnSelectorGrammar() || duckDbWildcardGrammar() || wildcardExclusionGrammar() || dorisWildcardContinuation() || starRocksQualifyGrammar() ||
-        objectGrammar()) return;
-    if(rowOrdinalityGrammar() || predicateOperatorGrammar() || selectContinuationGrammar())return;
+    CompletionPipeline pipeline;
+    pipeline.add("dialect_column_wildcard", "clause_grammar", [](Completer &c) {
+      return c.duckDbColumnSelectorGrammar() || c.duckDbWildcardGrammar() ||
+             c.wildcardExclusionGrammar() || c.dorisWildcardContinuation() ||
+             c.starRocksQualifyGrammar();
+    });
+    pipeline.add("object_ddl", "clause_grammar", [](Completer &c) {
+      return c.objectGrammar();
+    });
+    pipeline.add("row_ordinality", "clause_grammar", [](Completer &c) {
+      return c.rowOrdinalityGrammar();
+    });
+    pipeline.add("predicate_operator", "predicate_operator", [](Completer &c) {
+      return c.predicateOperatorGrammar();
+    });
+    pipeline.add("select_continuation", "tail_continuation", [](Completer &c) {
+      if (!c.selectContinuationGrammar()) return false;
+      if (!c.nameSite.additiveTailKeywords.empty() && !c.quotedPrefix &&
+          !c.parameterPrefix && c.qualifier.empty()) {
+        const auto typed = fold(c.prefix);
+        for (const auto &kw : c.nameSite.additiveTailKeywords) {
+          if (!typed.empty() && kw.rfind(typed, 0) != 0) continue;
+          if (std::find(c.keywordChoices.begin(), c.keywordChoices.end(), kw) ==
+              c.keywordChoices.end()) {
+            c.keywordChoices.push_back(kw);
+          }
+        }
+      }
+      return true;
+    });
+    pipeline.add("additive_tail_probe", "tail_continuation", [](Completer &c) {
+      if (c.nameSite.additiveTailKeywords.empty() || c.quotedPrefix ||
+          c.parameterPrefix || !c.qualifier.empty())
+        return false;
+      const auto typed = fold(c.prefix);
+      std::vector<std::string> matched;
+      for (const auto &kw : c.nameSite.additiveTailKeywords) {
+        if (typed.empty() || kw.rfind(typed, 0) == 0) matched.push_back(kw);
+      }
+      if (matched.empty()) return false;
+      c.keywordChoices = std::move(matched);
+      c.punctuationCompletion = c.nameSite.keywordPunctuation;
+      c.expect = Expect::FixedKeywords;
+      return true;
+    });
+    if (pipeline.execute(*this, options.enableTrace ? &result.providerTrace : nullptr))
+      return;
     const auto boundary = [](const Token &token) {
       if (token.kind == TokenKind::Symbol) return token.value == ";";
       if (token.kind != TokenKind::Word) return false;

@@ -26,6 +26,11 @@ struct CompletionItem {
   int priority = 0;
   std::string comment;
 };
+struct CompletionProviderTrace {
+  std::string providerId;
+  std::string stage;
+  bool claimed = false;
+};
 struct CompletionOptions {
   LanguageOptions language;
   std::size_t maxItems = 128, maxCatalogEntries = 4096;
@@ -42,6 +47,8 @@ struct CompletionOptions {
   bool suggestSequenceNames = true;
   // Automatic popups must leave Enter available when naming a new alias.
   bool automatic = false;
+  // Record which CompletionProvider stage claimed the completion site.
+  bool enableTrace = false;
   // Optional lower-case object/column MRU weights from host session history.
   std::unordered_map<std::string, int> recentUsage = {};
 };
@@ -58,6 +65,8 @@ struct CompletionResult {
   // A host may offer a separate table + linked alias snippet. Never edit the
   // projection as a side effect of accepting ordinary relation completions.
   std::vector<SourceRange> projectionAliasSites;
+  // Populated only when CompletionOptions::enableTrace is enabled.
+  std::vector<CompletionProviderTrace> providerTrace;
 };
 // Read-only completion against an immutable, in-memory catalog. UTF-8 cursor
 // and replacement ranges; no connection, execution, or persistence.

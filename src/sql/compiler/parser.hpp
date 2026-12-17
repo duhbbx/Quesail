@@ -429,6 +429,7 @@ struct NameCompletionProbe {
   std::vector<SqlServerDynamicParameter> sqlServerDynamicParameters = {};
   std::vector<std::string> sqlServerExecKeywords = {};
   std::vector<std::string> keywords = {};
+  std::vector<std::string> additiveTailKeywords = {};
   bool keywordPunctuation = false;
   Db2OrderSite db2OrderSite = Db2OrderSite::None;
   bool db2WindowOrder = false;
