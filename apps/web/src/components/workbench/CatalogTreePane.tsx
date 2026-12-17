@@ -126,17 +126,44 @@ function collectLoadedObjects(nodes: CatalogNode[], acc: CatalogNode[] = []): Ca
   return acc;
 }
 
+const DRIVER_SHORT_LABELS: Array<[string, string]> = [
+  ['oceanbase', 'OB'],
+  ['dameng', 'DM8'],
+  ['dm8', 'DM8'],
+  ['elastic', 'ES'],
+  ['vastbase', 'Vast'],
+  ['highgo', 'HighGo'],
+  ['kingbase', 'KingB'],
+  ['opengauss', 'OGauss'],
+  ['gauss', 'Gauss'],
+  ['postgres', 'PG'],
+  ['mysql', 'MySQL'],
+  ['mariadb', 'Maria'],
+  ['oracle', 'Oracle'],
+  ['sqlite', 'SQLite'],
+  ['mssql', 'MSSQL'],
+  ['sqlserver', 'MSSQL'],
+  ['clickhouse', 'CH'],
+  ['influx', 'Influx'],
+  ['redis', 'Redis'],
+  ['mongo', 'Mongo'],
+  ['tidb', 'TiDB'],
+  ['doris', 'Doris'],
+  ['starrocks', 'SR'],
+  ['duckdb', 'Duck'],
+  ['tdengine', 'TD'],
+  ['kafka', 'Kafka'],
+  ['zookeeper', 'ZK'],
+  ['db2', 'Db2'],
+  ['ssh', 'SSH']
+];
+
 function driverShortLabel(driverKey: string): string {
   const k = (driverKey || '').toLowerCase();
-  if (k.includes('postgres')) return 'PG';
-  if (k.includes('mysql')) return 'MySQL';
-  if (k.includes('mariadb')) return 'Maria';
-  if (k.includes('oracle')) return 'Oracle';
-  if (k.includes('sqlite')) return 'SQLite';
-  if (k.includes('mssql') || k.includes('sqlserver')) return 'MSSQL';
-  if (k.includes('clickhouse')) return 'CH';
-  if (k.includes('ssh')) return 'SSH';
-  return driverKey.toUpperCase().slice(0, 6) || 'DB';
+  for (const [needle, label] of DRIVER_SHORT_LABELS) {
+    if (k.includes(needle)) return label;
+  }
+  return driverKey.toUpperCase().slice(0, 5) || 'DB';
 }
 
 export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
@@ -842,13 +869,23 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           title: (
             <Dropdown menu={{ items: buildConnectionContextMenu(asset) }} trigger={['contextMenu']}>
               <div className="qs-tree-node-wrap" title={`${asset.assetName} · ${asset.driverKey} · ${endpoint}`}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, overflow: 'hidden', flex: 1 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, overflow: 'hidden', flex: 1 }}>
                   <Tag
+                    title={asset.driverKey}
                     style={{
                       margin: 0,
+                      width: 48,
+                      minWidth: 48,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      textAlign: 'center',
                       fontSize: 10,
                       lineHeight: '14px',
-                      padding: '0 4px',
+                      padding: '0 2px',
+                      boxSizing: 'border-box',
+                      overflow: 'hidden',
+                      whiteSpace: 'nowrap',
                       flexShrink: 0,
                       backgroundColor: isSsh ? themeSpec.colors.bgSubtle : themeSpec.colors.accentSoft,
                       color: isSsh ? themeSpec.colors.textSecondary : themeSpec.colors.accentText,
