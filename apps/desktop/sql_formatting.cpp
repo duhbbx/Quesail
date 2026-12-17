@@ -887,6 +887,10 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   smartFullwidthPunctuation->setObjectName("settingsSmartFullwidthPunctuation");
   smartFullwidthPunctuation->setChecked(settings.smartFullwidthPunctuation);
   editor->addRow(smartFullwidthPunctuation, "输入中文全角分号、逗号、括号和比较符号时自动转为英文半角，跳过字符串、注释和带引号的名称。");
+  auto *autoCloseBracketsAndQuotes = new PreferenceSwitch("自动闭合括号和引号");
+  autoCloseBracketsAndQuotes->setObjectName("settingsAutoCloseBracketsAndQuotes");
+  autoCloseBracketsAndQuotes->setChecked(settings.autoCloseBracketsAndQuotes);
+  editor->addRow(autoCloseBracketsAndQuotes, "输入括号或引号时自动补全右半边、支持选中文本包裹与退格成对删除，跳过注释与已有字符串内部。");
   auto *acceptOnEnter = new PreferenceSwitch("回车键接受补全");
   acceptOnEnter->setObjectName("settingsCompletionAcceptOnEnter");
   acceptOnEnter->setChecked(settings.completionAcceptOnEnter);
@@ -1802,6 +1806,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.completionAcceptOnEnter = acceptOnEnter->isChecked();
       settings.uppercaseKeywordsOnSpace = uppercaseOnSpace->isChecked();
       settings.smartFullwidthPunctuation = smartFullwidthPunctuation->isChecked();
+      settings.autoCloseBracketsAndQuotes = autoCloseBracketsAndQuotes->isChecked();
       settings.completionQualifyWithAlias = qualifyWithAlias->isChecked();
       settings.completionSequenceNames = sequenceNames->isChecked();
       settings.completionPrefixOnly = prefixOnly->isChecked();

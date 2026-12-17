@@ -723,12 +723,102 @@ std::optional<char> convertFullwidthSqlPunctuation(Dialect dialect,
     if (u8 == "\xEF\xBC\x9C") return '<'; // ＜
     if (u8 == "\xEF\xBC\x9E") return '>'; // ＞
     if (u8 == "\xEF\xBC\x9A") return ':'; // ：
+    if (u8 == "\xE2\x80\x98" || u8 == "\xE2\x80\x99") return '\''; // ‘ ’
+    if (u8 == "\xE2\x80\x9C" || u8 == "\xE2\x80\x9D") return '"';  // “ ”
     return std::nullopt;
   };
   const auto asciiOpt = mapFullwidth(fullwidthUtf8);
   if (!asciiOpt || prefixSql.empty() || prefixSql.size() > 512 * 1024)
     return std::nullopt;
   const char ascii = *asciiOpt;
+
+  if (ascii == '\'' || ascii == '"') {
+    auto asciiUpperWord = [](std::string_view v) {
+      std::string out(v);
+      for (char &ch : out)
+        ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+      return out;
+    };
+    auto isAsciiWord = [](const Token &t) {
+      if (t.kind != TokenKind::Word || t.value.empty())
+        return false;
+      const unsigned char head = static_cast<unsigned char>(t.value.front());
+      if (!((head >= 'A' && head <= 'Z') || (head >= 'a' && head <= 'z')))
+        return false;
+      return std::all_of(t.value.begin(), t.value.end(), [](unsigned char ch) {
+        return ch < 128;
+      });
+    };
+    auto isStarterWord = [&](const Token &t) {
+      if (t.kind == TokenKind::Symbol && t.value == "(") return true;
+      if (!isAsciiWord(t)) return false;
+      const std::string up = asciiUpperWord(t.value);
+      static const std::array<std::string_view, 18> starters{
+          "SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE", "CREATE", "ALTER",
+          "DROP", "SHOW", "EXPLAIN", "SET", "CALL", "EXEC", "EXECUTE", "VALUES",
+          "WHERE", "CASE"};
+      return std::find(starters.begin(), starters.end(), std::string_view(up)) != starters.end();
+    };
+    // Case 1: Opening quote in clean SQL code position.
+    std::string openProbe;
+    openProbe.reserve(prefixSql.size() + 1);
+    openProbe.append(prefixSql);
+    openProbe.push_back(';');
+    LanguageOptions lexOpts = options;
+    lexOpts.limits.sourceBytes = std::max<std::size_t>(lexOpts.limits.sourceBytes, openProbe.size() + 64);
+    Compilation openComp(dialect, openProbe, lexOpts, "<input>");
+    if (!lex(openComp, true).has_value() && !openComp.tokens.empty()) {
+      std::optional<std::size_t> endIdx;
+      for (std::size_t i = openComp.tokens.size(); i > 0; --i) {
+        if (openComp.tokens[i - 1].kind != TokenKind::End) {
+          endIdx = i - 1;
+          break;
+        }
+      }
+      if (endIdx && openComp.tokens[*endIdx].kind == TokenKind::Symbol &&
+          openComp.tokens[*endIdx].value == ";" &&
+          openComp.tokens[*endIdx].range.begin == prefixSql.size()) {
+        std::size_t stmtStart = 0;
+        for (std::size_t i = *endIdx; i > 0; --i) {
+          if (openComp.tokens[i - 1].kind == TokenKind::Symbol && openComp.tokens[i - 1].value == ";") {
+            stmtStart = i;
+            break;
+          }
+        }
+        for (std::size_t i = stmtStart; i < *endIdx; ++i) {
+          if (openComp.tokens[i].kind == TokenKind::Comment) continue;
+          if (isStarterWord(openComp.tokens[i])) return ascii;
+          break;
+        }
+        return std::nullopt;
+      }
+    }
+    // Case 2: Closing quote for an already-open string/identifier token.
+    std::string closeProbe;
+    closeProbe.reserve(prefixSql.size() + 2);
+    closeProbe.append(prefixSql);
+    closeProbe.push_back(ascii);
+    closeProbe.push_back(';');
+    LanguageOptions closeOpts = options;
+    closeOpts.limits.sourceBytes = std::max<std::size_t>(closeOpts.limits.sourceBytes, closeProbe.size() + 64);
+    Compilation closeComp(dialect, closeProbe, closeOpts, "<input>");
+    if (!lex(closeComp, true).has_value() && !closeComp.tokens.empty()) {
+      std::optional<std::size_t> endIdx;
+      for (std::size_t i = closeComp.tokens.size(); i > 0; --i) {
+        if (closeComp.tokens[i - 1].kind != TokenKind::End) {
+          endIdx = i - 1;
+          break;
+        }
+      }
+      if (endIdx && closeComp.tokens[*endIdx].kind == TokenKind::Symbol &&
+          closeComp.tokens[*endIdx].value == ";" &&
+          closeComp.tokens[*endIdx].range.begin == prefixSql.size() + 1 &&
+          closeComp.tokens[*endIdx].range.end == prefixSql.size() + 2) {
+        return ascii;
+      }
+    }
+    return std::nullopt;
+  }
 
   std::string probe;
   probe.reserve(prefixSql.size() + 1);
@@ -906,5 +996,125 @@ bool shouldConvertFullwidthSemicolon(Dialect dialect,
                                      std::string_view prefixSql,
                                      LanguageOptions options) {
   return convertFullwidthSqlPunctuation(dialect, prefixSql, "\xEF\xBC\x9B", std::move(options)) == ';';
+}
+
+bool isInsideSqlOpaqueToken(Dialect dialect,
+                            std::string_view prefixSql,
+                            LanguageOptions options) {
+  if (prefixSql.empty() || prefixSql.size() > 512 * 1024)
+    return false;
+  std::string probe;
+  probe.reserve(prefixSql.size() + 1);
+  probe.append(prefixSql);
+  probe.push_back(';');
+  LanguageOptions lexOpts = std::move(options);
+  lexOpts.limits.sourceBytes = std::max<std::size_t>(lexOpts.limits.sourceBytes, probe.size() + 64);
+  Compilation comp(dialect, probe, lexOpts, "<input>");
+  if (lex(comp, true).has_value() || comp.tokens.empty())
+    return true;
+  for (std::size_t i = comp.tokens.size(); i > 0; --i) {
+    const auto &tok = comp.tokens[i - 1];
+    if (tok.kind == TokenKind::End) continue;
+    return !(tok.kind == TokenKind::Symbol && tok.value == ";" &&
+             tok.range.begin == prefixSql.size() && tok.range.end == prefixSql.size() + 1);
+  }
+  return true;
+}
+
+std::vector<SourceRange> computeAstSelectionChain(Dialect dialect,
+                                                  const std::string &sql,
+                                                  SourceRange selection,
+                                                  LanguageOptions options) {
+  if (sql.empty()) return {};
+  selection.begin = std::min(selection.begin, sql.size());
+  selection.end = std::min(selection.end, sql.size());
+  if (selection.end < selection.begin) std::swap(selection.begin, selection.end);
+
+  options.limits.sourceBytes = std::max<std::size_t>(options.limits.sourceBytes, sql.size() + 64);
+  options.limits.tokens = std::max<std::size_t>(options.limits.tokens, 32768);
+  options.limits.statements = std::max<std::size_t>(options.limits.statements, 64);
+  auto comp = compile(dialect, sql, std::move(options), nullptr, {});
+  if (!comp) return {{0, sql.size()}};
+
+  std::vector<SourceRange> candidates;
+  auto pushRange = [&](SourceRange r) {
+    if (r.begin < r.end && r.end <= sql.size() &&
+        r.begin <= selection.begin && selection.end <= r.end) {
+      candidates.push_back(r);
+    }
+  };
+
+  for (const auto &tok : comp->tokens) {
+    if (tok.kind != TokenKind::End)
+      pushRange(tok.range);
+  }
+
+  // Enclosing parenthesized spans from lexical structure.
+  std::vector<std::size_t> parenStack;
+  for (const auto &tok : comp->tokens) {
+    if (tok.kind == TokenKind::Symbol && tok.value == "(") {
+      parenStack.push_back(tok.range.begin);
+    } else if (tok.kind == TokenKind::Symbol && tok.value == ")" && !parenStack.empty()) {
+      const std::size_t openPos = parenStack.back();
+      parenStack.pop_back();
+      pushRange({openPos, tok.range.end});
+      if (openPos + 1 < tok.range.begin)
+        pushRange({openPos + 1, tok.range.begin});
+    }
+  }
+
+  // Statement span around selection delimited by top-level semicolons.
+  {
+    std::size_t stmtBegin = 0;
+    std::size_t stmtEnd = sql.size();
+    bool sawBegin = false;
+    for (const auto &tok : comp->tokens) {
+      if (tok.kind == TokenKind::End) break;
+      if (tok.kind == TokenKind::Symbol && tok.value == ";") {
+        if (tok.range.end <= selection.begin) {
+          stmtBegin = tok.range.end;
+          sawBegin = true;
+        } else if (tok.range.begin >= selection.end) {
+          stmtEnd = tok.range.end;
+          break;
+        }
+      }
+    }
+    (void)sawBegin;
+    while (stmtBegin < stmtEnd && std::isspace(static_cast<unsigned char>(sql[stmtBegin])))
+      ++stmtBegin;
+    while (stmtEnd > stmtBegin && std::isspace(static_cast<unsigned char>(sql[stmtEnd - 1])))
+      --stmtEnd;
+    pushRange({stmtBegin, stmtEnd});
+  }
+
+  for (const auto &q : comp->model.queries) {
+    pushRange(q.origin);
+    for (const auto &e : q.expressions)
+      pushRange(e.origin);
+    for (const auto &t : q.tables)
+      pushRange(t.sourceNameOrigin);
+    for (const auto &w : q.namedWindows)
+      pushRange(w.origin);
+  }
+  pushRange({0, sql.size()});
+
+  std::sort(candidates.begin(), candidates.end(), [](const SourceRange &a, const SourceRange &b) {
+    const auto la = a.end - a.begin;
+    const auto lb = b.end - b.begin;
+    if (la != lb) return la < lb;
+    return a.begin < b.begin;
+  });
+  candidates.erase(std::unique(candidates.begin(), candidates.end(), [](const SourceRange &a, const SourceRange &b) {
+    return a.begin == b.begin && a.end == b.end;
+  }), candidates.end());
+
+  const std::size_t selLen = selection.end - selection.begin;
+  std::vector<SourceRange> chain;
+  for (const auto &r : candidates) {
+    if ((r.end - r.begin) > selLen)
+      chain.push_back(r);
+  }
+  return chain;
 }
 } // namespace quesail::sql::compiler

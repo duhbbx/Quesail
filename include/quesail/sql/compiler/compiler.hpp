@@ -58,6 +58,13 @@ std::optional<char> convertFullwidthSqlPunctuation(Dialect dialect,
                                                    std::string_view prefixSql,
                                                    std::string_view fullwidthUtf8,
                                                    LanguageOptions options = {});
+bool isInsideSqlOpaqueToken(Dialect dialect,
+                            std::string_view prefixSql,
+                            LanguageOptions options = {});
+std::vector<SourceRange> computeAstSelectionChain(Dialect dialect,
+                                                  const std::string &sql,
+                                                  SourceRange selection,
+                                                  LanguageOptions options = {});
 struct GenerationOptions {
   std::size_t maxBytes = 2 * 1024 * 1024, maxNesting = 128, maxVisits = 250000;
   std::function<bool()> shouldStop;

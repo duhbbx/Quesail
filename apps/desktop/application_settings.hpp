@@ -130,6 +130,7 @@ struct ApplicationSettings {
     QStringList sqlLintDisabledRules;
     bool uppercaseKeywordsOnSpace = false;
     bool smartFullwidthPunctuation = true;
+    bool autoCloseBracketsAndQuotes = true;
     bool completionQualifyWithAlias = false;
     bool completionSequenceNames = true;
     bool completionPrefixOnly = false;

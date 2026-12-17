@@ -105,7 +105,8 @@ constexpr auto sqlAppearanceWatch = "quesailSqlAppearanceWatch";
 bool isCandidateFullwidthSqlPunctuation(QChar ch) {
   const auto uc = ch.unicode();
   return uc == 0xFF1B || uc == 0xFF0C || uc == 0xFF08 || uc == 0xFF09 ||
-         uc == 0xFF1D || uc == 0xFF1C || uc == 0xFF1E || uc == 0xFF1A;
+         uc == 0xFF1D || uc == 0xFF1C || uc == 0xFF1E || uc == 0xFF1A ||
+         uc == 0x2018 || uc == 0x2019 || uc == 0x201C || uc == 0x201D;
 }
 
 void refreshSqlTextAppearance(QWidget &widget) {
@@ -1098,7 +1099,10 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
               diagnosticStatus_ += QStringLiteral(" · ") + quesail::trText(sync);
             refreshDiagnostics();
           });
-  connect(this, &QPlainTextEdit::textChanged, this, [this] { setLiveSafetyMarks({}); });
+  connect(this, &QPlainTextEdit::textChanged, this, [this] {
+    setLiveSafetyMarks({});
+    astSelectionStack_.clear();
+  });
   completionController_ = new SqlCompletionController(
       [this] {
         return std::pair<QString, int>{document()->characterCount() > sqlSelectionLimit + 1
@@ -1108,6 +1112,8 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
       this);
   completionController_->setDocumentSnapshotProvider([this] { return documentSnapshot(); });
   connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] {
+    if (!applyingAstSelection_)
+      astSelectionStack_.clear();
     if (!largeDocument_)
       completionController_->invalidate();
     if (signaturePopup_ && signaturePopup_->isVisible() && !isReadOnly() && !largeDocument_)
@@ -1116,6 +1122,8 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
   // A selection can change just the anchor, leaving both the document
   // revision and the caret unchanged. Tab now belongs to the selection.
   connect(this, &QPlainTextEdit::selectionChanged, this, [this] {
+    if (!applyingAstSelection_)
+      astSelectionStack_.clear();
     if (!aliasReferences_.isEmpty()) scheduleEditorSelections();
     if (textCursor().hasSelection())
       dismissCompletion();
@@ -1775,6 +1783,17 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
     event->accept();
     return;
   }
+  if ((event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier | Qt::ShiftModifier)) ==
+      Qt::AltModifier) {
+    if (event->key() == Qt::Key_Up && expandAstSelection()) {
+      event->accept();
+      return;
+    }
+    if (event->key() == Qt::Key_Down && shrinkAstSelection()) {
+      event->accept();
+      return;
+    }
+  }
   if (isManualCompletionShortcut(event)) {
     showCompletion();
     event->accept();
@@ -1812,6 +1831,8 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
     return;
   }
   const bool completionWasVisible = completionVisible();
+  if (handleAutoCloseKey(event))
+    return;
   if (event->text().size() == 1 &&
       !(event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) &&
       !overwriteMode()) {
@@ -1832,6 +1853,8 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
           case '<': return Qt::Key_Less;
           case '>': return Qt::Key_Greater;
           case ':': return Qt::Key_Colon;
+          case '\'': return Qt::Key_Apostrophe;
+          case '"': return Qt::Key_QuoteDbl;
           default: return event->key();
           }
         }();
@@ -1978,14 +2001,8 @@ bool SqlEditor::handleEmacsKey(QKeyEvent *event) {
   return true;
 }
 
-std::optional<QChar> SqlEditor::convertTypedFullwidthPunctuation(const QString &prefixText,
-                                                               QChar fullwidthChar) const {
-  if (!smartFullwidthPunctuation_ || !isCandidateFullwidthSqlPunctuation(fullwidthChar) ||
-      isReadOnly() || largeDocument_ ||
-      quesail::isCommandDatabase(diagnosticKind_) ||
-      quesail::supportsSearchIndexManagement(diagnosticKind_) ||
-      quesail::isMongoFamily(diagnosticKind_))
-    return std::nullopt;
+std::pair<quesail::sql::compiler::Dialect, quesail::sql::compiler::LanguageOptions>
+SqlEditor::editorCompilerContext() const {
   const auto effKind =
       diagnosticKind_ != quesail::DatabaseKind::Unknown ? diagnosticKind_ : quesail::DatabaseKind::PostgreSQL;
   const auto versions = serverVersions();
@@ -1999,6 +2016,18 @@ std::optional<QChar> SqlEditor::convertTypedFullwidthPunctuation(const QString &
   if (effKind == quesail::DatabaseKind::SQLite)
     quesail::configureSqliteCompiler(lang);
   lang.setServerVersions(versions);
+  return {dialect, lang};
+}
+
+std::optional<QChar> SqlEditor::convertTypedFullwidthPunctuation(const QString &prefixText,
+                                                               QChar fullwidthChar) const {
+  if (!smartFullwidthPunctuation_ || !isCandidateFullwidthSqlPunctuation(fullwidthChar) ||
+      isReadOnly() || largeDocument_ ||
+      quesail::isCommandDatabase(diagnosticKind_) ||
+      quesail::supportsSearchIndexManagement(diagnosticKind_) ||
+      quesail::isMongoFamily(diagnosticKind_))
+    return std::nullopt;
+  const auto [dialect, lang] = editorCompilerContext();
   QString normalized = prefixText;
   normalized.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
   const QByteArray bytes = normalized.toUtf8();
@@ -2011,6 +2040,195 @@ std::optional<QChar> SqlEditor::convertTypedFullwidthPunctuation(const QString &
   if (!converted)
     return std::nullopt;
   return QLatin1Char(*converted);
+}
+
+bool SqlEditor::handleAutoCloseKey(QKeyEvent *event) {
+  if (!autoCloseBracketsAndQuotes_ || isReadOnly() || largeDocument_ || overwriteMode() ||
+      quesail::isCommandDatabase(diagnosticKind_) ||
+      quesail::supportsSearchIndexManagement(diagnosticKind_) ||
+      quesail::isMongoFamily(diagnosticKind_))
+    return false;
+  if (event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))
+    return false;
+
+  auto matchingClose = [](QChar ch) -> QChar {
+    switch (ch.unicode()) {
+    case '(': return QLatin1Char(')');
+    case '[': return QLatin1Char(']');
+    case '\'': return QLatin1Char('\'');
+    case '"': return QLatin1Char('"');
+    case '`': return QLatin1Char('`');
+    default: return QChar();
+    }
+  };
+  auto isCloser = [](QChar ch) {
+    const auto u = ch.unicode();
+    return u == ')' || u == ']' || u == '\'' || u == '"' || u == '`';
+  };
+
+  QTextCursor tc = textCursor();
+  const int docChars = document()->characterCount();
+
+  // Backspace deletes an immediately surrounding empty pair: (), [], '', "", ``
+  if (event->key() == Qt::Key_Backspace && !tc.hasSelection()) {
+    const int pos = tc.position();
+    if (pos > 0 && pos < docChars - 1) {
+      const QChar left = document()->characterAt(pos - 1);
+      const QChar right = document()->characterAt(pos);
+      const QChar expected = matchingClose(left);
+      if (!expected.isNull() && expected == right) {
+        tc.beginEditBlock();
+        tc.setPosition(pos - 1);
+        tc.setPosition(pos + 1, QTextCursor::KeepAnchor);
+        tc.removeSelectedText();
+        tc.endEditBlock();
+        setTextCursor(tc);
+        dismissCompletion();
+        event->accept();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  if (event->text().size() != 1)
+    return false;
+  const QChar typed = event->text().at(0);
+  const QChar closer = matchingClose(typed);
+
+  // Surround current selection when typing an opener.
+  if (tc.hasSelection()) {
+    if (closer.isNull())
+      return false;
+    const int selStart = tc.selectionStart();
+    const int selEnd = tc.selectionEnd();
+    const QString selected = tc.selectedText().replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+    tc.beginEditBlock();
+    tc.insertText(QString(typed) + selected + QString(closer));
+    tc.setPosition(selStart + 1);
+    tc.setPosition(selEnd + 1, QTextCursor::KeepAnchor);
+    tc.endEditBlock();
+    setTextCursor(tc);
+    event->accept();
+    return true;
+  }
+
+  const int pos = tc.position();
+  // Skip over matching closer immediately after cursor (unless quote is backslash-escaped).
+  if (isCloser(typed) && pos < docChars - 1 && document()->characterAt(pos) == typed) {
+    if (typed == QLatin1Char('\'') || typed == QLatin1Char('"') || typed == QLatin1Char('`')) {
+      int backslashes = 0;
+      for (int k = pos - 1; k >= 0 && document()->characterAt(k) == QLatin1Char('\\'); --k)
+        ++backslashes;
+      if ((backslashes % 2) != 0)
+        return false;
+    }
+    tc.setPosition(pos + 1);
+    setTextCursor(tc);
+    event->accept();
+    return true;
+  }
+
+  if (closer.isNull())
+    return false;
+
+  if (pos < docChars - 1) {
+    const QChar nextCh = document()->characterAt(pos);
+    if (nextCh.isLetterOrNumber() || nextCh == QLatin1Char('_'))
+      return false;
+  }
+
+  if (typed == QLatin1Char('\'') || typed == QLatin1Char('"') || typed == QLatin1Char('`')) {
+    if (pos > 0) {
+      const QChar prevCh = document()->characterAt(pos - 1);
+      if (prevCh.isLetterOrNumber() || prevCh == QLatin1Char('_')) {
+        const QChar up = prevCh.toUpper();
+        const bool stringPrefix = typed == QLatin1Char('\'') &&
+            (up == QLatin1Char('E') || up == QLatin1Char('N') || up == QLatin1Char('B') ||
+             up == QLatin1Char('X') || up == QLatin1Char('U')) &&
+            (pos == 1 || (!document()->characterAt(pos - 2).isLetterOrNumber() &&
+                          document()->characterAt(pos - 2) != QLatin1Char('_')));
+        if (!stringPrefix)
+          return false;
+      }
+    }
+  }
+
+  QTextCursor prefixCursor(document());
+  prefixCursor.setPosition(pos);
+  prefixCursor.setPosition(0, QTextCursor::KeepAnchor);
+  QString prefix = prefixCursor.selectedText();
+  prefix.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+  const QByteArray utf8Prefix = prefix.toUtf8();
+  const auto [dialect, lang] = editorCompilerContext();
+  if (quesail::sql::compiler::isInsideSqlOpaqueToken(
+          dialect, std::string_view(utf8Prefix.constData(), std::size_t(utf8Prefix.size())), lang))
+    return false;
+
+  tc.beginEditBlock();
+  tc.insertText(QString(typed) + QString(closer));
+  tc.setPosition(pos + 1);
+  tc.endEditBlock();
+  setTextCursor(tc);
+  event->accept();
+  requestCompletionForText(QString(typed));
+  return true;
+}
+
+bool SqlEditor::expandAstSelection() {
+  if (largeDocument_ || quesail::isCommandDatabase(diagnosticKind_) ||
+      quesail::supportsSearchIndexManagement(diagnosticKind_) ||
+      quesail::isMongoFamily(diagnosticKind_))
+    return false;
+  const QString snapshot = textSnapshot();
+  if (snapshot.isEmpty())
+    return false;
+  const QTextCursor tc = textCursor();
+  const int selStart = qBound(0, tc.selectionStart(), snapshot.size());
+  const int selEnd = qBound(selStart, tc.selectionEnd(), snapshot.size());
+
+  const QByteArray utf8Full = snapshot.toUtf8();
+  const std::string sql(utf8Full.constData(), std::size_t(utf8Full.size()));
+  const std::size_t byteBegin = std::size_t(snapshot.left(selStart).toUtf8().size());
+  const std::size_t byteEnd = std::size_t(snapshot.left(selEnd).toUtf8().size());
+
+  const auto [dialect, lang] = editorCompilerContext();
+  const auto chain = quesail::sql::compiler::computeAstSelectionChain(
+      dialect, sql, {byteBegin, byteEnd}, lang);
+  for (const auto &r : chain) {
+    if (r.end > sql.size() || r.begin >= r.end)
+      continue;
+    const int newStart = utf16UnitsInUtf8(utf8Full.constData(), r.begin);
+    const int newEnd = utf16UnitsInUtf8(utf8Full.constData(), r.end);
+    if (newStart <= selStart && selEnd <= newEnd && (newEnd - newStart) > (selEnd - selStart)) {
+      astSelectionStack_.push_back({tc.anchor(), tc.position()});
+      applyingAstSelection_ = true;
+      QTextCursor nextCursor(document());
+      nextCursor.setPosition(newStart);
+      nextCursor.setPosition(newEnd, QTextCursor::KeepAnchor);
+      setTextCursor(nextCursor);
+      applyingAstSelection_ = false;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool SqlEditor::shrinkAstSelection() {
+  if (astSelectionStack_.isEmpty())
+    return false;
+  const auto prev = astSelectionStack_.takeLast();
+  const int maxPos = qMax(0, document()->characterCount() - 1);
+  const int anchor = qBound(0, prev.first, maxPos);
+  const int pos = qBound(0, prev.second, maxPos);
+  applyingAstSelection_ = true;
+  QTextCursor tc(document());
+  tc.setPosition(anchor);
+  if (anchor != pos)
+    tc.setPosition(pos, QTextCursor::KeepAnchor);
+  setTextCursor(tc);
+  applyingAstSelection_ = false;
+  return true;
 }
 
 bool SqlEditor::shouldConvertTypedFullwidthSemicolon(const QString &prefixText) const {
@@ -3573,6 +3791,7 @@ void SqlEditor::applyPreferences(const ApplicationSettings &settings, int fontSi
   completionAcceptOnEnter_ = settings.completionAcceptOnEnter;
   uppercaseKeywordsOnSpace_ = settings.uppercaseKeywordsOnSpace;
   smartFullwidthPunctuation_ = settings.smartFullwidthPunctuation;
+  autoCloseBracketsAndQuotes_ = settings.autoCloseBracketsAndQuotes;
   completionPrefixOnly_ = settings.completionPrefixOnly;
   completionController_->setQualifyColumnsWithAlias(settings.completionQualifyWithAlias);
   completionController_->setSuggestSequenceNames(settings.completionSequenceNames);

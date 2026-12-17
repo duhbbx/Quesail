@@ -319,6 +319,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     }
     s.uppercaseKeywordsOnSpace = flag("uppercaseKeywordsOnSpace", false);
     s.smartFullwidthPunctuation = flag("smartFullwidthPunctuation", true);
+    s.autoCloseBracketsAndQuotes = flag("autoCloseBracketsAndQuotes", true);
     s.completionQualifyWithAlias = flag("completionQualifyWithAlias", false);
     s.completionSequenceNames = flag("completionSequenceNames", true);
     s.completionPrefixOnly = flag("completionPrefixOnly", false);
@@ -609,6 +610,7 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"sqlLintDisabledRules", QJsonArray::fromStringList(s.sqlLintDisabledRules)},
                      {"uppercaseKeywordsOnSpace", s.uppercaseKeywordsOnSpace},
                      {"smartFullwidthPunctuation", s.smartFullwidthPunctuation},
+                     {"autoCloseBracketsAndQuotes", s.autoCloseBracketsAndQuotes},
                      {"completionQualifyWithAlias", s.completionQualifyWithAlias},
                      {"completionSequenceNames", s.completionSequenceNames},
                      {"completionPrefixOnly", s.completionPrefixOnly},

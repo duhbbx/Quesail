@@ -3281,12 +3281,102 @@ void WorkbenchRegressionTest::testSprintRBugFixesAndRegressions() {
             const QString path = dir.filePath(QStringLiteral("settings.json"));
             ApplicationSettings defSettings;
             QVERIFY(defSettings.smartFullwidthPunctuation);
+            QVERIFY(defSettings.autoCloseBracketsAndQuotes);
             defSettings.smartFullwidthPunctuation = false;
+            defSettings.autoCloseBracketsAndQuotes = false;
             saveApplicationSettings(path, defSettings);
             const ApplicationSettings reloaded = loadApplicationSettings(path);
             QVERIFY(!reloaded.smartFullwidthPunctuation);
+            QVERIFY(!reloaded.autoCloseBracketsAndQuotes);
             editor.applyPreferences(reloaded);
             QVERIFY(!editor.smartFullwidthPunctuationEnabled());
+            QVERIFY(!editor.autoCloseBracketsAndQuotesEnabled());
+        }
+
+        // Phase 19A: Auto-close, skip-close, surround selection, empty-pair Backspace, and curved quotes
+        {
+            SqlEditor pairEditor;
+            pairEditor.setDiagnosticContext(quesail::DatabaseKind::PostgreSQL, QStringLiteral("app"), QStringLiteral("public"));
+            pairEditor.setPlainText(QStringLiteral("SELECT COUNT"));
+            pairEditor.moveCursor(QTextCursor::End);
+
+            QKeyEvent openParen(QEvent::KeyPress, Qt::Key_ParenLeft, Qt::NoModifier, QStringLiteral("("));
+            QCoreApplication::sendEvent(&pairEditor, &openParen);
+            QCOMPARE(pairEditor.toPlainText(), QStringLiteral("SELECT COUNT()"));
+            QCOMPARE(pairEditor.textCursor().position(), 13);
+
+            QKeyEvent skipParen(QEvent::KeyPress, Qt::Key_ParenRight, Qt::NoModifier, QStringLiteral(")"));
+            QCoreApplication::sendEvent(&pairEditor, &skipParen);
+            QCOMPARE(pairEditor.toPlainText(), QStringLiteral("SELECT COUNT()"));
+            QCOMPARE(pairEditor.textCursor().position(), 14);
+
+            // Empty-pair Backspace deletes both ( and )
+            {
+                QTextCursor c = pairEditor.textCursor();
+                c.setPosition(13);
+                pairEditor.setTextCursor(c);
+                QKeyEvent bs(QEvent::KeyPress, Qt::Key_Backspace, Qt::NoModifier);
+                QCoreApplication::sendEvent(&pairEditor, &bs);
+                QCOMPARE(pairEditor.toPlainText(), QStringLiteral("SELECT COUNT"));
+            }
+
+            // Surround selected text with single quotes
+            pairEditor.setPlainText(QStringLiteral("SELECT * FROM users WHERE name = Alice"));
+            {
+                QTextCursor c = pairEditor.textCursor();
+                c.setPosition(33);
+                c.setPosition(38, QTextCursor::KeepAnchor); // "Alice"
+                pairEditor.setTextCursor(c);
+                QKeyEvent quoteKey(QEvent::KeyPress, Qt::Key_Apostrophe, Qt::NoModifier, QStringLiteral("'"));
+                QCoreApplication::sendEvent(&pairEditor, &quoteKey);
+                QCOMPARE(pairEditor.toPlainText(), QStringLiteral("SELECT * FROM users WHERE name = 'Alice'"));
+                QCOMPARE(pairEditor.textCursor().selectedText(), QStringLiteral("Alice"));
+            }
+
+            // Curved quote IME conversion when closing an open string literal
+            pairEditor.setPlainText(QStringLiteral("SELECT * FROM users WHERE name = '你好"));
+            pairEditor.moveCursor(QTextCursor::End);
+            {
+                QInputMethodEvent evCloseCurly;
+                evCloseCurly.setCommitString(QString(QChar(0x2019)));
+                QCoreApplication::sendEvent(&pairEditor, &evCloseCurly);
+                QCOMPARE(pairEditor.toPlainText(), QStringLiteral("SELECT * FROM users WHERE name = '你好'"));
+            }
+
+            // Toggle off disables auto-close
+            pairEditor.setAutoCloseBracketsAndQuotesEnabled(false);
+            pairEditor.setPlainText(QStringLiteral("SELECT "));
+            pairEditor.moveCursor(QTextCursor::End);
+            QKeyEvent singleParen(QEvent::KeyPress, Qt::Key_ParenLeft, Qt::NoModifier, QStringLiteral("("));
+            QCoreApplication::sendEvent(&pairEditor, &singleParen);
+            QCOMPARE(pairEditor.toPlainText(), QStringLiteral("SELECT ("));
+        }
+
+        // Phase 19C: AST structural selection expand (Alt+Up) & shrink (Alt+Down)
+        {
+            SqlEditor astEditor;
+            astEditor.setDiagnosticContext(quesail::DatabaseKind::PostgreSQL, QStringLiteral("app"), QStringLiteral("public"));
+            astEditor.setPlainText(QStringLiteral("SELECT id, email FROM events WHERE email LIKE '%测试%' AND id = 1;"));
+            QTextCursor c = astEditor.textCursor();
+            const int emailPos = astEditor.toPlainText().lastIndexOf(QStringLiteral("email")) + 2;
+            c.setPosition(emailPos);
+            astEditor.setTextCursor(c);
+
+            QKeyEvent expand1(QEvent::KeyPress, Qt::Key_Up, Qt::AltModifier);
+            QCoreApplication::sendEvent(&astEditor, &expand1);
+            QCOMPARE(astEditor.textCursor().selectedText(), QStringLiteral("email"));
+
+            QKeyEvent expand2(QEvent::KeyPress, Qt::Key_Up, Qt::AltModifier);
+            QCoreApplication::sendEvent(&astEditor, &expand2);
+            QCOMPARE(astEditor.textCursor().selectedText(), QStringLiteral("email LIKE '%测试%'"));
+
+            QKeyEvent expand3(QEvent::KeyPress, Qt::Key_Up, Qt::AltModifier);
+            QCoreApplication::sendEvent(&astEditor, &expand3);
+            QCOMPARE(astEditor.textCursor().selectedText(), QStringLiteral("email LIKE '%测试%' AND id = 1"));
+
+            QKeyEvent shrink1(QEvent::KeyPress, Qt::Key_Down, Qt::AltModifier);
+            QCoreApplication::sendEvent(&astEditor, &shrink1);
+            QCOMPARE(astEditor.textCursor().selectedText(), QStringLiteral("email LIKE '%测试%'"));
         }
     }
 

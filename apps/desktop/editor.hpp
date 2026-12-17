@@ -218,9 +218,13 @@ public:
                                             bool acceptOnEnter = true);
     void setSmartFullwidthPunctuationEnabled(bool enabled) { smartFullwidthPunctuation_ = enabled; }
     bool smartFullwidthPunctuationEnabled() const { return smartFullwidthPunctuation_; }
+    void setAutoCloseBracketsAndQuotesEnabled(bool enabled) { autoCloseBracketsAndQuotes_ = enabled; }
+    bool autoCloseBracketsAndQuotesEnabled() const { return autoCloseBracketsAndQuotes_; }
     std::optional<QChar> convertTypedFullwidthPunctuation(const QString &prefixText,
                                                           QChar fullwidthChar) const;
     bool shouldConvertTypedFullwidthSemicolon(const QString &prefixText) const;
+    bool expandAstSelection();
+    bool shrinkAstSelection();
     bool insertSnippetWithPlaceholders(const QString &rawSnippet);
     bool advanceSnippetTabStop();
 signals:
@@ -285,6 +289,11 @@ private:
     bool completionAcceptOnEnter_ = true;
     bool uppercaseKeywordsOnSpace_ = false;
     bool smartFullwidthPunctuation_ = true;
+    bool autoCloseBracketsAndQuotes_ = true;
+    bool applyingAstSelection_ = false;
+    QVector<QPair<int, int>> astSelectionStack_;
+    std::pair<quesail::sql::compiler::Dialect, quesail::sql::compiler::LanguageOptions> editorCompilerContext() const;
+    bool handleAutoCloseKey(QKeyEvent *event);
     bool completionPrefixOnly_ = false;
     int completionPrefix_=1;
     double lineSpacingFactor_ = 1.0;

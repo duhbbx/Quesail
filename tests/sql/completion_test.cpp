@@ -11364,6 +11364,70 @@ int main() {
                 find(rJson, "@>", CompletionKind::Keyword) != nullptr &&
                 find(rJson, "?", CompletionKind::Keyword) != nullptr,
             "PostgreSQL JSONB column must prioritize ->>, ->, @>, ?");
+
+      // 5. UPDATE SET right-hand value type hint (boolean column)
+      const std::string qUpd = "UPDATE events SET is_active = ";
+      const auto rUpd = completeSql(Dialect::PostgreSQL, qUpd, qUpd.size(), &typedCat, {"app", "public", Dialect::PostgreSQL});
+      check(find(rUpd, "TRUE", CompletionKind::Keyword) != nullptr &&
+                find(rUpd, "FALSE", CompletionKind::Keyword) != nullptr,
+            "UPDATE SET boolean_col = | must suggest TRUE/FALSE");
+
+      // 6. INSERT VALUES signature help (explicit columns, multi-row, and implicit table columns)
+      const std::string sIns1 = "INSERT INTO events (email, is_active) VALUES ('a', ";
+      const auto sh1 = sqlSignatureHelp(Dialect::PostgreSQL, sIns1, sIns1.size(), &typedCat, {"app", "public", Dialect::PostgreSQL});
+      check(!sh1.signatures.empty() && sh1.activeParameter == 1 &&
+                sh1.signatures.front().parameters.size() == 2 &&
+                sh1.signatures.front().parameters[1].label == "is_active",
+            "INSERT INTO ... (email, is_active) VALUES ('a', |) must highlight parameter 1 (is_active)");
+
+      const std::string sInsMulti = "INSERT INTO events (id, email) VALUES (1, 'a'), (2, ";
+      const auto shMulti = sqlSignatureHelp(Dialect::PostgreSQL, sInsMulti, sInsMulti.size(), &typedCat, {"app", "public", Dialect::PostgreSQL});
+      check(!shMulti.signatures.empty() && shMulti.activeParameter == 1 &&
+                shMulti.signatures.front().parameters[1].label == "email",
+            "Multi-row INSERT VALUES (...), (2, |) must track active parameter");
+
+      const std::string sInsAll = "INSERT INTO events VALUES (";
+      const auto shAll = sqlSignatureHelp(Dialect::PostgreSQL, sInsAll, sInsAll.size(), &typedCat, {"app", "public", Dialect::PostgreSQL});
+      check(!shAll.signatures.empty() && shAll.activeParameter == 0 &&
+                shAll.signatures.front().parameters.size() == 6 &&
+                shAll.signatures.front().parameters.front().label == "id",
+            "Column-list-less INSERT VALUES (|) must list all catalog table columns");
+    }
+    // Phase 19A/19C: Curved quotes, opaque token guard, and AST structural selection
+    {
+      check(convertFullwidthSqlPunctuation(Dialect::PostgreSQL, "SELECT * FROM t WHERE name = ", "‘") == '\'',
+            "opening curved single quote after = must convert to '");
+      check(convertFullwidthSqlPunctuation(Dialect::PostgreSQL, "SELECT * FROM t WHERE name = '你好", "’") == '\'',
+            "closing curved single quote for open string must convert to '");
+      check(!convertFullwidthSqlPunctuation(Dialect::PostgreSQL, "SELECT * FROM t WHERE name = '他说：“你好", "”").has_value(),
+            "curved double quote inside single-quoted string must remain fullwidth");
+      check(!convertFullwidthSqlPunctuation(Dialect::PostgreSQL, "SELECT 1 -- 注释", "‘").has_value(),
+            "curved quote inside SQL comment must remain fullwidth");
+
+      check(isInsideSqlOpaqueToken(Dialect::PostgreSQL, "SELECT '你好"),
+            "open single-quoted string must report opaque token");
+      check(isInsideSqlOpaqueToken(Dialect::PostgreSQL, "SELECT 1 -- 注释"),
+            "line comment must report opaque token");
+      check(isInsideSqlOpaqueToken(Dialect::PostgreSQL, "SELECT /* comment"),
+            "block comment must report opaque token");
+      check(!isInsideSqlOpaqueToken(Dialect::PostgreSQL, "SELECT '你好' AND "),
+            "SQL code after closed string must not report opaque token");
+
+      const std::string astSql = "SELECT id, email FROM events WHERE email LIKE '%测试%' AND id = 1;";
+      const std::size_t emailPos = astSql.find("LIKE") - 2; // inside trailing part of WHERE email
+      const auto chain = computeAstSelectionChain(Dialect::PostgreSQL, astSql, {emailPos, emailPos});
+      check(!chain.empty(), "AST selection chain must not be empty");
+      auto sliceStr = [&](SourceRange sr) { return astSql.substr(sr.begin, sr.end - sr.begin); };
+      bool sawEmail = false, sawLike = false, sawAnd = false, sawStmt = false;
+      for (const auto &sr : chain) {
+        const auto s = sliceStr(sr);
+        if (s == "email") sawEmail = true;
+        if (s == "email LIKE '%测试%'") sawLike = true;
+        if (s == "email LIKE '%测试%' AND id = 1") sawAnd = true;
+        if (s == astSql) sawStmt = true;
+      }
+      check(sawEmail && sawLike && sawAnd && sawStmt,
+            "AST selection chain must expand email -> LIKE expr -> AND expr -> full statement");
     }
     CompletionOptions o;
     o.language.shouldStop = [] { return true; };
