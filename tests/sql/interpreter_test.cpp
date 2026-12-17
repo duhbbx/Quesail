@@ -1348,6 +1348,45 @@ int main() {
     const auto stopped = run(pg, "SELECT 1;", cancelled);
     check(!stopped.ok() && stopped.rows.empty() && stopped.diagnostics.front().code == DiagnosticCode::Stopped,
           "cancellation returned a partial result");
+
+    // 18D: Unified RexArena filter compilation tests (AND/OR/NOT, IN, IS NULL/IS NOT NULL, 3-valued NULLs).
+    {
+      const auto integer = std::make_shared<const SqlType>(*catalogTypeFromText(pg, "integer"));
+      const NameResolutionContext names{"owned", "public", pg};
+      MemoryCatalog cat;
+      cat.tables.push_back({"owned", "public", "items",
+          {{"a", ValueType::Integer, integer},
+           {"b", ValueType::Integer, integer},
+           {"c", ValueType::Integer, integer}}});
+      FixtureProvider prov;
+      prov.sources["owned"] = {
+          {number(1), number(10), number(5)},
+          {number(2), number(20), null},
+          {number(3), null, number(10)},
+          {number(4), number(15), number(3)},
+          {number(5), number(30), number(0)},
+      };
+      const auto evalItems = [&](const std::string &sql, const std::vector<LocalRow> &expected) {
+        const auto compiled = compile(pg, sql, {}, &cat, names);
+        check(compiled->ok(), "18D fixture compile failed: " + sql);
+        const auto res = interpretWithRelations(compiled->model, prov);
+        check(res.ok() && res.rows == expected,
+              "18D Rex filter mismatch in " + sql + ": " + dumpInterpretation(res));
+      };
+      evalItems("SELECT a FROM items WHERE (b + 5 > 18 AND c IS NOT NULL) OR a IN (1, 99) ORDER BY a;",
+                {{number(1)}, {number(4)}, {number(5)}});
+      evalItems("SELECT a FROM items WHERE NOT (b = 10 OR b IS NULL) AND c <> 0 ORDER BY a;",
+                {{number(4)}});
+      evalItems("SELECT a FROM items WHERE (b IS NOT DISTINCT FROM NULL) OR (c IS NULL) ORDER BY a;",
+                {{number(2)}, {number(3)}});
+
+      equal(pg, "WITH v(x,y) AS (VALUES (1,10),(2,NULL),(NULL,10),(4,0)) "
+                "SELECT x FROM v WHERE (x > 1 AND y = 10) OR NOT (y IS NOT NULL) ORDER BY x;",
+            {{number(2)}});
+      equal(sqlite, "WITH v(x,y) AS (VALUES (1,10),(2,NULL),(NULL,10),(4,0)) "
+                    "SELECT x FROM v WHERE x IN (1,4) AND (y + 1 > 5 OR y = 0) ORDER BY x;",
+            {{number(1)}, {number(4)}});
+    }
   } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';
     return 1;

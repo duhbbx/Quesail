@@ -826,6 +826,349 @@ std::pair<double, bool> Memo::selectivity(ExpressionRef ref) {
   return {std::clamp(value.yes, 0., 1.), value.assumed};
 }
 
+Truth Memo::rexTruth(RexId id, const std::vector<ColumnRef> &inputOutputs, std::size_t depth) {
+  c.stop();
+  if (id == 0 || id >= logical.rex.nodes.size() || depth >= c.options.maxDepth)
+    return {};
+  const auto &rn = logical.rex.get(id);
+  const auto resolveRexCol = [&](const RexNode &node) -> std::optional<ColumnRef> {
+    if (node.kind == RexKind::InputRef && node.inputOrdinal < inputOutputs.size())
+      return inputOutputs[node.inputOrdinal];
+    if (node.kind == RexKind::ModelRef && node.modelRef.query && node.modelRef.expression)
+      return resolveColumn(logical, node.modelRef);
+    return std::nullopt;
+  };
+  switch (rn.kind) {
+  case RexKind::Boolean:
+    return rn.boolValue ? Truth{1.0, 0.0, false} : Truth{0.0, 1.0, false};
+  case RexKind::Null:
+    return {0.0, 0.0, false};
+  case RexKind::Not: {
+    if (rn.args.size() != 1) return {};
+    auto v = rexTruth(rn.args.front(), inputOutputs, depth + 1);
+    std::swap(v.yes, v.no);
+    return v;
+  }
+  case RexKind::And: {
+    std::vector<RexId> flatTerms;
+    logical.rex.collectConjuncts(id, flatTerms);
+    return rexAndTruth(flatTerms, inputOutputs, depth);
+  }
+  case RexKind::Or: {
+    double notYes = 1.0, no = 1.0;
+    bool assumed = false;
+    for (const RexId arg : rn.args) {
+      const auto sub = rexTruth(arg, inputOutputs, depth + 1);
+      notYes *= (1.0 - sub.yes);
+      no *= sub.no;
+      assumed |= sub.assumed;
+    }
+    return {1.0 - notYes, no, assumed};
+  }
+  case RexKind::IsNull:
+  case RexKind::IsNotNull: {
+    if (rn.args.size() != 1) return {};
+    const auto &arg = logical.rex.get(rn.args.front());
+    double frac = 0.1;
+    bool assumed = true;
+    if (arg.kind == RexKind::InputRef && arg.inputOrdinal < inputOutputs.size()) {
+      const auto &col = inputOutputs[arg.inputOrdinal];
+      frac = nullFraction(col);
+      assumed = !knownNullFraction(col);
+    } else if (arg.kind == RexKind::Null) {
+      frac = 1.0;
+      assumed = false;
+    } else if (arg.kind == RexKind::Int64 || arg.kind == RexKind::Double ||
+               arg.kind == RexKind::String || arg.kind == RexKind::Boolean) {
+      frac = 0.0;
+      assumed = false;
+    } else if (arg.kind == RexKind::ModelRef && arg.modelRef.query && arg.modelRef.expression) {
+      const auto &operand = modelExpression(logical, arg.modelRef);
+      if (nullConstant(operand)) {
+        frac = 1.0;
+        assumed = false;
+      } else if (const auto col = resolveColumn(logical, arg.modelRef)) {
+        frac = nullFraction(*col);
+        assumed = !knownNullFraction(*col);
+      } else if (operand.kind == ExprKind::Number || operand.kind == ExprKind::String ||
+                 (operand.kind == ExprKind::Boolean && !operand.extraOrEmpty().unresolvedBooleanName)) {
+        frac = 0.0;
+        assumed = false;
+      }
+    }
+    return rn.kind == RexKind::IsNull ? Truth{frac, 1.0 - frac, assumed}
+                                      : Truth{1.0 - frac, frac, assumed};
+  }
+  case RexKind::InList: {
+    if (rn.args.size() < 2) return {};
+    const auto &lhs = logical.rex.get(rn.args.front());
+    const auto colOpt = resolveRexCol(lhs);
+    if (!colOpt) return {};
+    const auto &col = *colOpt;
+    const double nonNull = 1.0 - nullFraction(col);
+    bool hasNull = false;
+    std::size_t nonNullCount = 0;
+    for (std::size_t i = 1; i < rn.args.size(); ++i) {
+      const auto &cand = logical.rex.get(rn.args[i]);
+      if (cand.kind == RexKind::Null ||
+          (cand.kind == RexKind::ModelRef && cand.modelRef.query && cand.modelRef.expression &&
+           nullConstant(modelExpression(logical, cand.modelRef)))) {
+        hasNull = true;
+      } else {
+        ++nonNullCount;
+      }
+    }
+    const auto *cs = findColumnStats(col);
+    if (cs && !cs->mcv.empty() && !hasNull) {
+      double totalProb = 0.0;
+      bool mcvAssumed = false;
+      bool allKeys = true;
+      for (std::size_t i = 1; i < rn.args.size(); ++i) {
+        const auto &cand = logical.rex.get(rn.args[i]);
+        std::optional<std::string> k;
+        if (cand.kind == RexKind::String) k = cand.text;
+        else if (cand.kind == RexKind::Boolean) k = cand.boolValue ? "true" : "false";
+        else if (cand.kind == RexKind::Int64) k = std::to_string(cand.intValue);
+        else if (cand.kind == RexKind::Double) k = cand.text;
+        if (!k) { allKeys = false; break; }
+        bool itemAssumed = false;
+        if (const auto p = mcvEqualitySelectivity(col, *k, nonNull, itemAssumed)) {
+          totalProb += *p;
+          mcvAssumed |= itemAssumed;
+        } else {
+          allKeys = false;
+          break;
+        }
+      }
+      if (allKeys) {
+        const double yes = std::clamp(totalProb, 0.0, nonNull);
+        return {yes, std::max(0.0, nonNull - yes), mcvAssumed};
+      }
+    }
+    const auto d = ndv(col);
+    const double yes = nonNullCount == 0
+        ? 0.0
+        : std::clamp(nonNull * double(nonNullCount) / d.first, 0.0, nonNull);
+    return {yes, hasNull ? 0.0 : std::max(0.0, nonNull - yes),
+            d.second || !knownNullFraction(col)};
+  }
+  case RexKind::Binary: {
+    if (rn.args.size() != 2) return {};
+    const auto &ln = logical.rex.get(rn.args[0]);
+    const auto &rn2 = logical.rex.get(rn.args[1]);
+    const auto isRexNull = [&](const RexNode &node) {
+      return node.kind == RexKind::Null ||
+             (node.kind == RexKind::ModelRef && node.modelRef.query && node.modelRef.expression &&
+              nullConstant(modelExpression(logical, node.modelRef)));
+    };
+    const auto &op = rn.text;
+    const bool isEq = (op == "=");
+    const bool isNeq = (op == "<>" || op == "!=");
+    const bool isCmp = (op == "<" || op == "<=" || op == ">" || op == ">=");
+    if ((isEq || isNeq || isCmp) && (isRexNull(ln) || isRexNull(rn2)))
+      return {0.0, 0.0, false};
+    if ((isEq || isNeq || isCmp) &&
+        ln.kind == RexKind::Int64 && rn2.kind == RexKind::Int64) {
+      bool res = false;
+      if (op == "=") res = ln.intValue == rn2.intValue;
+      else if (op == "<>" || op == "!=") res = ln.intValue != rn2.intValue;
+      else if (op == "<") res = ln.intValue < rn2.intValue;
+      else if (op == "<=") res = ln.intValue <= rn2.intValue;
+      else if (op == ">") res = ln.intValue > rn2.intValue;
+      else if (op == ">=") res = ln.intValue >= rn2.intValue;
+      return res ? Truth{1.0, 0.0, false} : Truth{0.0, 1.0, false};
+    }
+    if (isEq || isNeq) {
+      const auto ca = resolveRexCol(ln);
+      const auto cb = resolveRexCol(rn2);
+      if (ca && cb) {
+        const double nonNull = (1.0 - nullFraction(*ca)) * (1.0 - nullFraction(*cb));
+        const double yes = sameColumn(*ca, *cb)
+            ? (1.0 - nullFraction(*ca))
+            : nonNull / std::max(ndv(*ca).first, ndv(*cb).first);
+        Truth out{yes, std::max(0.0, nonNull - yes), !sameColumn(*ca, *cb) || !knownNullFraction(*ca)};
+        if (isNeq) std::swap(out.yes, out.no);
+        return out;
+      }
+      const auto isLit = [](const RexNode &n) {
+        return n.kind == RexKind::Int64 || n.kind == RexKind::Double ||
+               n.kind == RexKind::String || n.kind == RexKind::Boolean;
+      };
+      std::optional<ColumnRef> colOpt;
+      const RexNode *valNode = nullptr;
+      if (ca && isLit(rn2)) {
+        colOpt = ca;
+        valNode = &rn2;
+      } else if (cb && isLit(ln)) {
+        colOpt = cb;
+        valNode = &ln;
+      }
+      if (colOpt && valNode) {
+        const auto &col = *colOpt;
+        const double nonNull = 1.0 - nullFraction(col);
+        std::optional<std::string> k;
+        if (valNode->kind == RexKind::String) k = valNode->text;
+        else if (valNode->kind == RexKind::Boolean) k = valNode->boolValue ? "true" : "false";
+        else if (valNode->kind == RexKind::Int64) k = std::to_string(valNode->intValue);
+        else if (valNode->kind == RexKind::Double) k = valNode->text;
+        Truth out;
+        bool foundMcv = false;
+        if (k) {
+          bool mcvAssumed = false;
+          if (const auto mp = mcvEqualitySelectivity(col, *k, nonNull, mcvAssumed)) {
+            out = {*mp, std::max(0.0, nonNull - *mp), mcvAssumed};
+            foundMcv = true;
+          }
+        }
+        if (!foundMcv) {
+          const auto d = ndv(col);
+          out = {nonNull / d.first, nonNull - nonNull / d.first,
+                 d.second || !knownNullFraction(col)};
+        }
+        if (isNeq) std::swap(out.yes, out.no);
+        return out;
+      }
+      return {};
+    }
+    if (isCmp) {
+      const auto ca = resolveRexCol(ln);
+      const auto cb = resolveRexCol(rn2);
+      const auto isNumLit = [](const RexNode &n) {
+        return n.kind == RexKind::Int64 || n.kind == RexKind::Double;
+      };
+      std::optional<ColumnRef> colOpt;
+      const RexNode *valNode = nullptr;
+      std::string effOp = op;
+      if (ca && isNumLit(rn2)) {
+        colOpt = ca;
+        valNode = &rn2;
+      } else if (cb && isNumLit(ln)) {
+        colOpt = cb;
+        valNode = &ln;
+        effOp = (op == "<") ? ">" : (op == "<=") ? ">=" : (op == ">") ? "<" : "<=";
+      }
+      if (colOpt && valNode) {
+        const auto &col = *colOpt;
+        const double nonNull = 1.0 - nullFraction(col);
+        const double num = valNode->kind == RexKind::Int64 ? double(valNode->intValue) : valNode->doubleValue;
+        bool histAssumed = false;
+        if (const auto hp = histogramRangeSelectivity(col, effOp, num, nonNull, histAssumed))
+          return {*hp, std::max(0.0, nonNull - *hp), histAssumed};
+        return {nonNull / 3.0, nonNull * 2.0 / 3.0, true};
+      }
+      return {};
+    }
+    return {};
+  }
+  case RexKind::ModelRef:
+    return truth(rn.modelRef, depth + 1);
+  default:
+    return {};
+  }
+}
+
+Truth Memo::rexAndTruth(const std::vector<RexId> &flatTerms,
+                       const std::vector<ColumnRef> &inputOutputs,
+                       std::size_t depth) {
+  c.stop();
+  if (depth >= c.options.maxDepth) return {};
+  const auto resolveRexCol = [&](const RexNode &node) -> std::optional<ColumnRef> {
+    if (node.kind == RexKind::InputRef && node.inputOrdinal < inputOutputs.size())
+      return inputOutputs[node.inputOrdinal];
+    if (node.kind == RexKind::ModelRef && node.modelRef.query && node.modelRef.expression)
+      return resolveColumn(logical, node.modelRef);
+    return std::nullopt;
+  };
+  struct BoundPair {
+    ColumnRef col;
+    std::optional<std::pair<double, bool>> low;
+    std::optional<std::pair<double, bool>> high;
+    std::vector<std::size_t> termIndices;
+  };
+  std::vector<BoundPair> ranges;
+  auto findOrAddRange = [&](const ColumnRef &col) -> BoundPair & {
+    for (auto &bp : ranges) {
+      if (sameColumn(bp.col, col)) return bp;
+    }
+    ranges.push_back({col, {}, {}, {}});
+    return ranges.back();
+  };
+  for (std::size_t ti = 0; ti < flatTerms.size(); ++ti) {
+    const auto &tn = logical.rex.get(flatTerms[ti]);
+    if (tn.kind != RexKind::Binary || tn.args.size() != 2) continue;
+    const auto &op = tn.text;
+    if (op != ">" && op != ">=" && op != "<" && op != "<=") continue;
+    const auto &lhs = logical.rex.get(tn.args[0]);
+    const auto &rhs = logical.rex.get(tn.args[1]);
+    const auto ca = resolveRexCol(lhs), cb = resolveRexCol(rhs);
+    auto numVal = [](const RexNode &n) -> std::optional<double> {
+      if (n.kind == RexKind::Int64) return double(n.intValue);
+      if (n.kind == RexKind::Double) return n.doubleValue;
+      return std::nullopt;
+    };
+    std::optional<ColumnRef> col;
+    std::optional<double> val;
+    std::string effOp = op;
+    if (ca && (val = numVal(rhs))) {
+      col = ca;
+    } else if (cb && (val = numVal(lhs))) {
+      col = cb;
+      effOp = (op == "<") ? ">" : (op == "<=") ? ">=" : (op == ">") ? "<" : "<=";
+    }
+    if (!col || !val) continue;
+    auto &bp = findOrAddRange(*col);
+    bp.termIndices.push_back(ti);
+    if (effOp == ">" || effOp == ">=") {
+      const bool inc = (effOp == ">=");
+      if (!bp.low || *val > bp.low->first || (*val == bp.low->first && !inc))
+        bp.low = std::pair{*val, inc};
+    } else {
+      const bool inc = (effOp == "<=");
+      if (!bp.high || *val < bp.high->first || (*val == bp.high->first && !inc))
+        bp.high = std::pair{*val, inc};
+    }
+  }
+  std::vector<bool> consumed(flatTerms.size(), false);
+  double yes = 1.0, notNo = 1.0;
+  bool assumed = false;
+  for (const auto &bp : ranges) {
+    if (!bp.low || !bp.high) continue;
+    const double nonNull = 1.0 - nullFraction(bp.col);
+    if (bp.low->first > bp.high->first ||
+        (bp.low->first == bp.high->first && (!bp.low->second || !bp.high->second))) {
+      for (const auto ti : bp.termIndices) consumed[ti] = true;
+      yes = 0.0;
+      notNo *= (1.0 - nonNull);
+      assumed |= !knownNullFraction(bp.col);
+      continue;
+    }
+    const auto *cs = findColumnStats(bp.col);
+    if (cs && !cs->histogram.empty()) {
+      for (const auto ti : bp.termIndices) consumed[ti] = true;
+      const double hi = histogramCdf(*cs, bp.high->first, bp.high->second);
+      const double lo = histogramCdf(*cs, bp.low->first, !bp.low->second);
+      const double inRange = std::clamp(hi - lo, 0.0, nonNull);
+      const auto &t = table(bp.col.query, bp.col.table);
+      yes *= inRange;
+      notNo *= (1.0 - std::max(0.0, nonNull - inRange));
+      assumed |= (t.source == StatisticsSource::Assumed);
+    }
+  }
+  for (std::size_t ti = 0; ti < flatTerms.size(); ++ti) {
+    if (consumed[ti]) continue;
+    const auto sub = rexTruth(flatTerms[ti], inputOutputs, depth + 1);
+    yes *= sub.yes;
+    notNo *= (1.0 - sub.no);
+    assumed |= sub.assumed;
+  }
+  return {yes, 1.0 - notNo, assumed};
+}
+
+std::pair<double, bool> Memo::rexSelectivity(RexId id, const std::vector<ColumnRef> &inputOutputs) {
+  auto value = rexTruth(id, inputOutputs);
+  return {std::clamp(value.yes, 0.0, 1.0), value.assumed};
+}
+
 double Memo::unpivotFactor(const RelNode &n,bool &assumed) {
   const auto &shape=*query(n.query).tables.at(*n.table).unpivot;
   if (shape.includeNulls.value_or(false)) return double(shape.inputOrdinals.size());
@@ -952,13 +1295,34 @@ Estimate Memo::estimate(const RelNode &n) {
     if (!n.keys.empty()) out.bytes=std::max(8.,16.*n.outputs.size());
     [[fallthrough]];
   case RelKind::Filter:
-    for (auto p : n.predicates) {
-      const auto &query=modelQuery(logical,p.query);
-      const auto s = !query.groupingSets.empty() && query.having &&
-                     !n.inputs.empty() && node(n.inputs.front()).kind==RelKind::Aggregate
-                       ? std::make_pair(.33,true) : selectivity(p);
-      out.rows = bounded(out.rows * s.first);
-      out.assumed |= s.second;
+    if (!n.rexPredicates.empty() && !n.inputs.empty()) {
+      const auto &inputOutputs = node(n.inputs.front()).outputs;
+      const bool groupingHavingSpecial = [&] {
+        if (n.predicates.empty()) return false;
+        const auto &query = modelQuery(logical, n.predicates.front().query);
+        return !query.groupingSets.empty() && query.having &&
+               node(n.inputs.front()).kind == RelKind::Aggregate;
+      }();
+      if (groupingHavingSpecial) {
+        out.rows = bounded(out.rows * 0.33);
+        out.assumed = true;
+      } else {
+        std::vector<RexId> allTerms;
+        for (const RexId rid : n.rexPredicates)
+          logical.rex.collectConjuncts(rid, allTerms);
+        const auto t = rexAndTruth(allTerms, inputOutputs, 0);
+        out.rows = bounded(out.rows * std::clamp(t.yes, 0.0, 1.0));
+        out.assumed |= t.assumed;
+      }
+    } else {
+      for (auto p : n.predicates) {
+        const auto &query=modelQuery(logical,p.query);
+        const auto s = !query.groupingSets.empty() && query.having &&
+                       !n.inputs.empty() && node(n.inputs.front()).kind==RelKind::Aggregate
+                         ? std::make_pair(.33,true) : selectivity(p);
+        out.rows = bounded(out.rows * s.first);
+        out.assumed |= s.second;
+      }
     }
     break;
   case RelKind::SemiJoin:

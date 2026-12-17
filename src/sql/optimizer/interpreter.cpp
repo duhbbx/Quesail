@@ -1343,9 +1343,127 @@ class Interpreter {
     }
     return rows;
   }
+  bool tryCompileRex(RexId id, const RelNode *input, const ComputedBindings *aggregate,
+                     SourceRange fallbackOrigin, Scalar &out, std::size_t depth = 0) {
+    if (aggregate != nullptr || id == 0 || id >= plan.rex.nodes.size() || depth >= limits.maxDepth)
+      return false;
+    const auto &rn = plan.rex.get(id);
+    const SourceRange origin = rn.origin.begin < rn.origin.end ? rn.origin : fallbackOrigin;
+    step(origin);
+    switch (rn.kind) {
+    case RexKind::Null:
+      instruction(out, {Op::Literal, origin, std::monostate{}});
+      return true;
+    case RexKind::Boolean:
+      instruction(out, {Op::Literal, origin, boolean(rn.boolValue)});
+      return true;
+    case RexKind::Int64: {
+      const auto &t = plan.program.types.get(rn.sqlType);
+      if (!sqlite && numericType(t)) {
+        charge(origin, LocalNumeric::storageBytes);
+        instruction(out, {Op::Literal, origin, LocalNumeric(rn.intValue)});
+      } else {
+        instruction(out, {Op::Literal, origin, rn.intValue});
+      }
+      return true;
+    }
+    case RexKind::String:
+      if (!limits.binaryTextComparison)
+        fail(origin, "text comparison requires an explicit local collation");
+      charge(origin, sizeof(std::string) + rn.text.size());
+      instruction(out, {Op::Literal, origin, LocalText(rn.text)});
+      return true;
+    case RexKind::InputRef:
+      if (!input || rn.inputOrdinal >= input->outputs.size())
+        return false;
+      instruction(out, {Op::Load, origin, std::monostate{}, rn.inputOrdinal});
+      return true;
+    case RexKind::Not:
+      if (rn.args.size() != 1) return false;
+      if (!tryCompileRex(rn.args[0], input, aggregate, origin, out, depth + 1)) return false;
+      instruction(out, {Op::Not, origin});
+      return true;
+    case RexKind::IsNull:
+    case RexKind::IsNotNull:
+      if (rn.args.size() != 1) return false;
+      if (!tryCompileRex(rn.args[0], input, aggregate, origin, out, depth + 1)) return false;
+      instruction(out, {rn.kind == RexKind::IsNull ? Op::IsNull : Op::IsNotNull, origin});
+      return true;
+    case RexKind::And:
+    case RexKind::Or: {
+      if (rn.args.empty()) return false;
+      if (!tryCompileRex(rn.args[0], input, aggregate, origin, out, depth + 1)) return false;
+      const Op combineOp = rn.kind == RexKind::And ? Op::And : Op::Or;
+      for (std::size_t i = 1; i < rn.args.size(); ++i) {
+        if (!tryCompileRex(rn.args[i], input, aggregate, origin, out, depth + 1)) return false;
+        instruction(out, {combineOp, origin});
+      }
+      return true;
+    }
+    case RexKind::InList:
+      if (rn.args.size() < 2) return false;
+      for (const RexId arg : rn.args) {
+        if (!tryCompileRex(arg, input, aggregate, origin, out, depth + 1)) return false;
+      }
+      instruction(out, {Op::In, origin, std::monostate{}, rn.args.size() - 1});
+      return true;
+    case RexKind::Unary: {
+      if (rn.args.size() != 1 || (rn.text != "-" && rn.text != "+"))
+        return false;
+      if (!tryCompileRex(rn.args[0], input, aggregate, origin, out, depth + 1)) return false;
+      const auto &type = plan.program.types.get(rn.sqlType);
+      if (!sqlite && numericType(type)) {
+        instruction(out, {rn.text == "-" ? Op::NumericNegative : Op::ExactNumeric, origin});
+        return true;
+      }
+      const std::size_t width = sqlite ? 64 : signedIntegerBits(type).value_or(0);
+      if (!width) return false;
+      instruction(out, {rn.text == "-" ? Op::Negative : Op::Positive, origin, std::monostate{}, width});
+      return true;
+    }
+    case RexKind::Binary: {
+      if (rn.args.size() != 2) return false;
+      std::optional<Op> cmp = comparisonOperation(rn.text);
+      if (!cmp && (rn.text == "IS DISTINCT FROM" || rn.text == "IS NOT DISTINCT FROM")) {
+        if (sqlite) return false;
+        cmp = rn.text == "IS DISTINCT FROM" ? Op::Distinct : Op::NotDistinct;
+      }
+      if (cmp) {
+        if (!tryCompileRex(rn.args[0], input, aggregate, origin, out, depth + 1)) return false;
+        if (!tryCompileRex(rn.args[1], input, aggregate, origin, out, depth + 1)) return false;
+        instruction(out, {*cmp, origin});
+        return true;
+      }
+      if (rn.text == "+" || rn.text == "-" || rn.text == "*") {
+        const auto &type = plan.program.types.get(rn.sqlType);
+        const Op arithOp = rn.text == "+" ? Op::Add : (rn.text == "-" ? Op::Subtract : Op::Multiply);
+        if (!sqlite && numericType(type)) {
+          if (!tryCompileRex(rn.args[0], input, aggregate, origin, out, depth + 1)) return false;
+          if (!tryCompileRex(rn.args[1], input, aggregate, origin, out, depth + 1)) return false;
+          const Op numOp = arithOp == Op::Add ? Op::NumericAdd :
+                           arithOp == Op::Subtract ? Op::NumericSubtract : Op::NumericMultiply;
+          instruction(out, {numOp, origin});
+          return true;
+        }
+        const std::size_t width = sqlite ? 64 : signedIntegerBits(type).value_or(0);
+        if (!width) return false;
+        if (!tryCompileRex(rn.args[0], input, aggregate, origin, out, depth + 1)) return false;
+        if (!tryCompileRex(rn.args[1], input, aggregate, origin, out, depth + 1)) return false;
+        instruction(out, {arithOp, origin, std::monostate{}, width});
+        return true;
+      }
+      return false;
+    }
+    case RexKind::ModelRef:
+      if (!rn.modelRef.query || !rn.modelRef.expression) return false;
+      compileScalar(out, rn.modelRef, input, false, depth + 1, aggregate);
+      return true;
+    default:
+      return false;
+    }
+  }
   std::vector<Scalar> compilePredicates(const RelNode &n, const RelNode &input,
                                         const ComputedBindings *aggregate = nullptr) {
-    auto expressions = compileAll(n.predicates, &input, false, n.origin, aggregate);
     if (!sqlite) {
       for (auto ref : n.predicates) {
         const auto &e = modelExpression(plan, ref);
@@ -1353,6 +1471,21 @@ class Interpreter {
           fail(e.origin, "local predicate requires a Boolean value", DiagnosticCode::InvalidQueryShape);
       }
     }
+    if (!n.rexPredicates.empty() && !aggregate) {
+      std::vector<Scalar> rexCompiled;
+      rexCompiled.reserve(n.rexPredicates.size());
+      bool ok = true;
+      for (const RexId rid : n.rexPredicates) {
+        Scalar script;
+        if (!tryCompileRex(rid, &input, aggregate, n.origin, script)) {
+          ok = false;
+          break;
+        }
+        rexCompiled.push_back(std::move(script));
+      }
+      if (ok) return rexCompiled;
+    }
+    auto expressions = compileAll(n.predicates, &input, false, n.origin, aggregate);
     return expressions;
   }
   bool matches(const std::vector<Scalar> &expressions, const LocalRow &row) {
@@ -4124,6 +4257,7 @@ Interpretation runInterpretation(const ModelProgram &model, InterpreterLimits li
     PlannerContext context{lowering,nullptr,options,deadline};
     lowerLogical(context,model);
     if (relations) rewriteLocalInputs(context);
+    lowerFilterPredicatesToRex(lowering.logical, 4096, false);
     limits.maxBytes-=lowering.accountedBytes;
     return Interpreter(lowering.logical,limits,deadline,relations).run(exchange);
   });
@@ -4182,6 +4316,7 @@ LocalPreparation prepareLocalQuery(const ModelProgram &model, InterpreterLimits 
     }
     auto parameters=collectLocalParameters(context);
     rewriteLocalInputs(context);
+    lowerFilterPredicatesToRex(lowering.logical, 4096, false);
     context.charge(sizeof(PreparedLocalQuery)+2*sizeof(void *));
     return LocalPreparation{std::make_shared<const PreparedLocalQuery>(
         std::move(lowering.logical),std::move(parameters),lowering.accountedBytes),{}};

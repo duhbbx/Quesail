@@ -338,10 +338,16 @@ struct OrderTrait {
 struct TraitKey {
   GroupId group = 0;
   OrderTrait order;
+  DistributionTrait distribution;
   bool operator<(const TraitKey &other) const {
     if (group != other.group)
       return group < other.group;
-    return order < other.order;
+    if (!(order == other.order))
+      return order < other.order;
+    return distribution < other.distribution;
+  }
+  std::size_t approxBytes() const {
+    return sizeof(TraitKey) + order.approxBytes() + distribution.approxBytes();
   }
 };
 
@@ -456,6 +462,10 @@ class Memo {
   std::optional<int> constantPredicate(ExpressionRef ref);
   Truth truth(ExpressionRef ref, std::size_t depth = 0);
   std::pair<double, bool> selectivity(ExpressionRef ref);
+  Truth rexTruth(RexId id, const std::vector<ColumnRef> &inputOutputs, std::size_t depth = 0);
+  Truth rexAndTruth(const std::vector<RexId> &flatTerms, const std::vector<ColumnRef> &inputOutputs,
+                    std::size_t depth = 0);
+  std::pair<double, bool> rexSelectivity(RexId id, const std::vector<ColumnRef> &inputOutputs);
   double unpivotFactor(const RelNode &n,bool &assumed);
   double pivotRows(const RelNode &n,double inputRows,bool &assumed);
   Estimate estimate(const RelNode &n);
@@ -544,6 +554,7 @@ class Memo {
       const TableStatistics &t, QueryId scanQuery, std::size_t scanTable,
       const RelNode &filterNode);
   PlanId enforce(PlanId input, const std::vector<OrderKey> &required);
+  PlanId enforceDistribution(PlanId input, const DistributionTrait &required);
   std::optional<std::vector<std::vector<OrderKey>>>
   mergeUnionOrder(const RelNode &set, const std::vector<OrderKey> &requiredKeys);
   std::optional<PhysicalNode> nonNullIndexFirst(const RelNode &limit, const RelNode &sort,
@@ -551,8 +562,10 @@ class Memo {
   std::optional<PhysicalNode> projectedScan(const RelNode &project,const PhysicalNode &child,
                                              const PhysicalNode &output);
   PlanId implementation(GroupId group, RelId id,
-                        const std::vector<OrderKey> &required);
-  PlanId solve(GroupId group, const std::vector<OrderKey> &required = {});
+                        const std::vector<OrderKey> &required,
+                        const DistributionTrait &requiredDist);
+  PlanId solve(GroupId group, const std::vector<OrderKey> &required = {},
+               const DistributionTrait &requiredDist = {});
   void build(PhysicalPlan &target, GroupId root, bool original);
 public:
   explicit Memo(PlannerContext &context)
