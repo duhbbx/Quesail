@@ -597,9 +597,9 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       return {};
     }
   }
-  if (q.netezzaMaintenance) {
+  if (const auto *maintenance = q.ext<BasicNetezzaMaintenance<std::vector<std::string>, std::string>>()) {
     if (d->transactionStart)
-      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.netezzaMaintenance->origin,
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, maintenance->origin,
                         "Netezza maintenance must run outside a transaction"};
     return {};
   }
@@ -838,14 +838,14 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     return {};
   }
   if (q.db2SetPath) return observeDb2Path(d->names, *q.db2SetPath);
-  if (q.synapseCompatibility) {
-    d->synapseMultiColumnDistribution = q.synapseCompatibility->level >= 50;
+  if (const auto *compat = q.ext<SynapseCompatibility>()) {
+    d->synapseMultiColumnDistribution = compat->level >= 50;
     return {};
   }
   if (d->dialect == Dialect::Pinot) {
     if (q.kind == StatementKind::PinotSetOption) {
       auto pending = d->names.pinotRequestOptions ? *d->names.pinotRequestOptions : PinotQueryOptions{};
-      const auto &option = q.pinotOptions->front();
+      const auto &option = q.ext<PinotQueryOptions>()->front();
       const auto key = asciiUpper(option.name);
       const auto match = std::find_if(pending.begin(), pending.end(), [&](const auto &previous) {
         return asciiUpper(previous.name) == key;

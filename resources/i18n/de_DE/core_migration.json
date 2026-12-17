@@ -980,6 +980,7 @@
     "覆盖索引可降级": "Abdeckender Index herabstufbar",
     "覆盖索引映射受限": "Zuordnung abdeckender Indizes eingeschränkt",
     "规划快照": "Plan-Snapshot",
+    "规范函数矩阵已转换部分语法，请复核保真度提示（近似 %1 · 需人工复核 %2）": "Die kanonische Funktionsmatrix hat einen Teil der Syntax konvertiert; prüfen Sie die Treuehinweise (näherungsweise %1 · manuelle Prüfung %2)",
     "视图 %1 的查询表达式在目标方言 %2 中可能需要调整函数或引号": "Der Abfrageausdruck von Ansicht (View) %1 erfordert im Zieldialekt %2 möglicherweise Anpassungen bei Funktionen oder Anführungszeichen",
     "视图 %1：%2": "Ansicht (View) %1: %2",
     "视图失效：%1": "Ansicht (View) ungültig: %1",

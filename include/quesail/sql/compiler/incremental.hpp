@@ -7,15 +7,28 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 namespace quesail::sql::compiler {
+
+struct StatementDependencySet {
+  std::unordered_set<std::string> tables;   // normalized lowercase bare "t" and qualified "s.t" / "db.s.t"
+  std::unordered_set<std::string> routines; // normalized lowercase bare "fn" and qualified "s.fn"
+  std::unordered_set<std::string> schemas;  // normalized lowercase schema/database qualifiers
+  bool hasWildcard = false;                 // true if dynamic/unresolved/DDL or wildcard catalog dependency
+};
+
+StatementDependencySet extractStatementDependencies(const Compilation &compilation);
 
 struct IncrementalCompileStats {
   std::size_t hits = 0;
   std::size_t misses = 0;
   std::size_t entries = 0;
   std::size_t approxBytes = 0;
+  std::size_t targetedInvalidations = 0;
 };
 
 /**
@@ -38,6 +51,8 @@ public:
       const std::string &file = "<input>");
 
   void invalidateCatalog(std::uint64_t newCatalogTag);
+  std::size_t invalidateObjects(const std::vector<std::string> &objectNames);
+  std::size_t invalidateSchema(std::string_view schemaName);
   void clear();
   IncrementalCompileStats stats() const;
 
@@ -70,6 +85,7 @@ private:
   struct Entry {
     Key key;
     std::shared_ptr<const Compilation> compilation;
+    StatementDependencySet dependencies;
     std::size_t bytes = 0;
   };
 
@@ -83,6 +99,7 @@ private:
   std::size_t totalBytes_ = 0;
   std::size_t hits_ = 0;
   std::size_t misses_ = 0;
+  std::size_t targetedInvalidations_ = 0;
 };
 
 } // namespace quesail::sql::compiler

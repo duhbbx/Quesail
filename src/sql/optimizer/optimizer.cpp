@@ -1096,6 +1096,63 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
   context.result.logical.program = model;
   buildLogical(context);
 }
+void lowerFilterPredicatesToRex(LogicalPlan &plan, std::size_t maxNodes,
+                                bool simplify) {
+  for (std::size_t i = 1; i < plan.nodes.size(); ++i) {
+    auto &node = plan.nodes[i];
+    if (node.kind == RelKind::Filter && node.rexPredicates.empty() &&
+        !node.predicates.empty() && node.inputs.size() == 1 &&
+        plan.rex.size() < maxNodes &&
+        (plan.program.sourceDialect != compiler::Dialect::PostgreSQL ||
+         postgresOperatorsUnshadowed(plan, node.query))) {
+      const RelId childId = node.inputs.front();
+      const auto &childNode = plan.nodes[childId];
+      const auto &inputOutputs = childNode.outputs;
+      RexSimplifyContext rexCtx;
+      rexCtx.unknownAsFalse = true;
+      rexCtx.dialect = {plan.program.sourceDialect, plan.program.sourceExtension};
+      rexCtx.inputTypes.resize(inputOutputs.size(), compiler::TypeFamily::Unknown);
+      if (childNode.kind == RelKind::Scan && childNode.table &&
+          childNode.query > 0 && childNode.query <= plan.program.queries.size()) {
+        const auto &q = modelQuery(plan, childNode.query);
+        if (*childNode.table < q.tables.size() && q.tables[*childNode.table].definition) {
+          const auto &cols = q.tables[*childNode.table].definition->columns;
+          rexCtx.nonNullInputs.resize(inputOutputs.size(), false);
+          for (std::size_t cIdx = 0; cIdx < inputOutputs.size(); ++cIdx) {
+            for (const auto &col : cols) {
+              if (col.name == inputOutputs[cIdx].name) {
+                rexCtx.nonNullInputs[cIdx] = col.nonNullKnown;
+                if (col.sqlType && col.sqlType->family != compiler::TypeFamily::Unknown)
+                  rexCtx.inputTypes[cIdx] = col.sqlType->family;
+                else if (col.type == compiler::ValueType::Integer)
+                  rexCtx.inputTypes[cIdx] = compiler::TypeFamily::Integer;
+                break;
+              }
+            }
+          }
+        }
+      }
+      std::vector<RexId> terms;
+      terms.reserve(node.predicates.size());
+      for (const auto &pred : node.predicates) {
+        const RexId lowered = plan.rex.lowerModelExpression(plan, pred, inputOutputs);
+        if (lowered) terms.push_back(lowered);
+      }
+      if (!simplify) {
+        node.rexPredicates = std::move(terms);
+      } else if (terms.size() == 1) {
+        node.rexPredicates.push_back(plan.rex.simplify(terms.front(), rexCtx));
+      } else if (terms.size() > 1) {
+        RexNode combined;
+        combined.kind = RexKind::And;
+        combined.args = std::move(terms);
+        node.rexPredicates.push_back(
+            plan.rex.simplify(plan.rex.add(std::move(combined)), rexCtx));
+      }
+    }
+  }
+}
+
 LogicalPlan buildLogicalPlan(const compiler::ModelProgram &model,
                              PlannerOptions options) {
   OptimizationResult tmp;
@@ -1110,56 +1167,7 @@ LogicalPlan buildLogicalPlan(const compiler::ModelProgram &model,
   PlannerContext context{tmp, nullptr, options, deadline};
   try {
     buildLogical(context);
-    for (std::size_t i = 1; i < tmp.logical.nodes.size(); ++i) {
-      auto &node = tmp.logical.nodes[i];
-      if (node.kind == RelKind::Filter && !node.predicates.empty() && node.inputs.size() == 1 &&
-          (tmp.logical.program.sourceDialect != compiler::Dialect::PostgreSQL ||
-           postgresOperatorsUnshadowed(tmp.logical, node.query))) {
-        const RelId childId = node.inputs.front();
-        const auto &childNode = tmp.logical.nodes[childId];
-        const auto &inputOutputs = childNode.outputs;
-        RexSimplifyContext rexCtx;
-        rexCtx.unknownAsFalse = true;
-        rexCtx.dialect = {tmp.logical.program.sourceDialect, tmp.logical.program.sourceExtension};
-        rexCtx.inputTypes.resize(inputOutputs.size(), compiler::TypeFamily::Unknown);
-        if (childNode.kind == RelKind::Scan && childNode.table &&
-            childNode.query > 0 && childNode.query <= tmp.logical.program.queries.size()) {
-          const auto &q = modelQuery(tmp.logical, childNode.query);
-          if (*childNode.table < q.tables.size() && q.tables[*childNode.table].definition) {
-            const auto &cols = q.tables[*childNode.table].definition->columns;
-            rexCtx.nonNullInputs.resize(inputOutputs.size(), false);
-            for (std::size_t cIdx = 0; cIdx < inputOutputs.size(); ++cIdx) {
-              for (const auto &col : cols) {
-                if (col.name == inputOutputs[cIdx].name) {
-                  rexCtx.nonNullInputs[cIdx] = col.nonNullKnown;
-                  if (col.sqlType && col.sqlType->family != compiler::TypeFamily::Unknown)
-                    rexCtx.inputTypes[cIdx] = col.sqlType->family;
-                  else if (col.type == compiler::ValueType::Integer)
-                    rexCtx.inputTypes[cIdx] = compiler::TypeFamily::Integer;
-                  break;
-                }
-              }
-            }
-          }
-        }
-        std::vector<RexId> terms;
-        terms.reserve(node.predicates.size());
-        for (const auto &pred : node.predicates) {
-          const RexId lowered = tmp.logical.rex.lowerModelExpression(tmp.logical, pred, inputOutputs);
-          if (lowered)
-            terms.push_back(lowered);
-        }
-        if (terms.size() == 1) {
-          node.rexPredicates.push_back(tmp.logical.rex.simplify(terms.front(), rexCtx));
-        } else if (terms.size() > 1) {
-          RexNode combined;
-          combined.kind = RexKind::And;
-          combined.args = std::move(terms);
-          node.rexPredicates.push_back(
-              tmp.logical.rex.simplify(tmp.logical.rex.add(std::move(combined)), rexCtx));
-        }
-      }
-    }
+    lowerFilterPredicatesToRex(tmp.logical, 32768);
   } catch (...) {
     return LogicalPlan{};
   }
@@ -1210,6 +1218,7 @@ OptimizationResult optimize(const compiler::ModelProgram &model,
                            began +
                                std::chrono::milliseconds(options.maxTimeMs)};
     lowerLogical(context, model);
+    lowerFilterPredicatesToRex(result.logical, options.maxExpressions, false);
     searchMemo(context);
     inspectAdvice(context);
   } catch (const PlannerStopped &) {
@@ -1318,6 +1327,8 @@ const char *physicalKindName(PhysicalKind kind) {
     return "Unpivot";
   case PhysicalKind::Pivot:
     return "Pivot Aggregate";
+  case PhysicalKind::Exchange:
+    return "Exchange";
   case PhysicalKind::Values:
     return "Values";
   case PhysicalKind::TableScan:
@@ -1378,6 +1389,48 @@ const char *physicalKindName(PhysicalKind kind) {
     return "Table Function Scan";
   }
   return "Unknown";
+}
+const char *distributionKindName(DistributionKind kind) {
+  switch (kind) {
+  case DistributionKind::Any:
+    return "any";
+  case DistributionKind::Singleton:
+    return "singleton";
+  case DistributionKind::Hash:
+    return "hash";
+  case DistributionKind::Broadcast:
+    return "broadcast";
+  }
+  return "any";
+}
+bool DistributionTrait::operator==(const DistributionTrait &other) const {
+  if (kind != other.kind || keys.size() != other.keys.size()) return false;
+  for (std::size_t i = 0; i < keys.size(); ++i) {
+    if (keys[i].query != other.keys[i].query || keys[i].table != other.keys[i].table ||
+        keys[i].name != other.keys[i].name)
+      return false;
+  }
+  return true;
+}
+bool DistributionTrait::operator<(const DistributionTrait &other) const {
+  if (kind != other.kind) return static_cast<int>(kind) < static_cast<int>(other.kind);
+  return std::lexicographical_compare(
+      keys.begin(), keys.end(), other.keys.begin(), other.keys.end(),
+      [](const ColumnRef &a, const ColumnRef &b) {
+        return std::tie(a.query, a.table, a.name) < std::tie(b.query, b.table, b.name);
+      });
+}
+bool DistributionTrait::satisfies(const DistributionTrait &required) const {
+  if (required.kind == DistributionKind::Any) return true;
+  if (required.kind == DistributionKind::Singleton) return kind == DistributionKind::Singleton;
+  if (required.kind == DistributionKind::Broadcast) return kind == DistributionKind::Broadcast;
+  if (required.kind == DistributionKind::Hash) return *this == required;
+  return false;
+}
+std::size_t DistributionTrait::approxBytes() const {
+  std::size_t bytes = sizeof(DistributionTrait);
+  for (const auto &k : keys) bytes += sizeof(ColumnRef) + k.name.size();
+  return bytes;
 }
 const char *statisticsSourceName(StatisticsSource source) {
   switch (source) {

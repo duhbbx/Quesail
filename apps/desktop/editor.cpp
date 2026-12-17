@@ -1078,6 +1078,7 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
         return textSnapshot();
       },
       this);
+  diagnosticController_->setDocumentSnapshotProvider([this] { return documentSnapshot(); });
   connect(diagnosticController_, &SqlDiagnosticController::updated, this,
           [this](const SqlCheckResult &result) {
             unreferencedOutputs_ = result.unreferencedOutputs;
@@ -1099,6 +1100,7 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
                                        textCursor().position()};
       },
       this);
+  completionController_->setDocumentSnapshotProvider([this] { return documentSnapshot(); });
   connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] {
     if (!largeDocument_)
       completionController_->invalidate();
@@ -2891,18 +2893,30 @@ QVector<SqlQuickFix> SqlEditor::quickFixesAtCursor() const {
     if (hit) pushUnique(f);
   }
   if (out.isEmpty() && document()->characterCount() <= 65536) {
-    const QString text = textSnapshot();
+    const auto docSnap = documentSnapshot();
+    const QString text = docSnap ? docSnap->text() : textSnapshot();
     const auto known = quesail::compilerProfileFor(diagnosticKind_, serverVersions_);
     const auto profile = known.value_or(quesail::sql::compiler::DialectProfile{quesail::sql::compiler::Dialect::PostgreSQL});
     quesail::sql::compiler::LanguageOptions lang;
     lang.extension = profile.extension;
     lang.setServerVersions(serverVersions_);
-    const auto bytes = text.toUtf8();
+    const bool useDocSnap = !compilerMetadata_ && docSnap &&
+                            docSnap->dialect() == profile.dialect &&
+                            docSnap->extension() == profile.extension &&
+                            docSnap->versions() == serverVersions_ &&
+                            docSnap->text() == text;
+    const QByteArray bytes = useDocSnap ? docSnap->utf8() : text.toUtf8();
     const auto bytePos = std::size_t(text.left(pos).toUtf8().size());
     quesail::MetadataCatalog cat(compilerMetadata_);
     quesail::sql::compiler::NameResolutionContext ctx{diagnosticDatabase_.toStdString(), diagnosticSchema_.toStdString(), profile.dialect};
-    if (const auto comp = quesail::sql::compiler::compile(
-            profile.dialect, bytes.toStdString(), lang, compilerMetadata_ ? &cat : nullptr, ctx)) {
+    const std::shared_ptr<const quesail::sql::compiler::Compilation> comp =
+        useDocSnap
+            ? docSnap->syntaxCompilation(lang, ctx)
+            : std::shared_ptr<const quesail::sql::compiler::Compilation>(
+                  quesail::sql::compiler::compile(
+                      profile.dialect, bytes.toStdString(), lang,
+                      compilerMetadata_ ? &cat : nullptr, ctx));
+    if (comp) {
       const auto computed = quesail::sql::compiler::computeSqlQuickFixes(
           profile.dialect, bytes.toStdString(), *comp, compilerMetadata_ ? &cat : nullptr, ctx, bytePos);
       auto appendFixes = [&](const std::vector<quesail::sql::compiler::QuickFix> &fixes, bool checkCursorRange) {
@@ -2916,8 +2930,12 @@ QVector<SqlQuickFix> SqlEditor::quickFixesAtCursor() const {
             if (e.range.end > std::size_t(bytes.size()) || e.range.begin > e.range.end) continue;
             if (e.range.begin <= bytePos && bytePos <= e.range.end)
               overlapsPos = true;
-            const int b = QString::fromUtf8(bytes.constData(), int(e.range.begin)).size();
-            const int en = QString::fromUtf8(bytes.constData(), int(e.range.end)).size();
+            const int b = useDocSnap
+                              ? docSnap->utf16OffsetForByte(e.range.begin)
+                              : QString::fromUtf8(bytes.constData(), int(e.range.begin)).size();
+            const int en = useDocSnap
+                               ? docSnap->utf16OffsetForByte(e.range.end)
+                               : QString::fromUtf8(bytes.constData(), int(e.range.end)).size();
             mapped.edits.push_back({b, en, QString::fromStdString(e.replacement)});
           }
           if (overlapsPos)
@@ -3658,8 +3676,29 @@ QString SqlEditor::textSnapshot() const {
     snapshotDocument_ = source;
     snapshotRevision_ = source->revision();
     snapshotText_ = toPlainText();
+    documentSnapshot_.reset();
   }
   return snapshotText_;
+}
+
+SqlDocumentSnapshotPtr SqlEditor::documentSnapshot() const {
+  const QString currentText = textSnapshot();
+  if (!documentSnapshot_ ||
+      documentSnapshot_->revision() != quint64(snapshotRevision_) ||
+      documentSnapshot_->kind() != diagnosticKind_ ||
+      documentSnapshot_->dialect() != highlightDialect_ ||
+      documentSnapshot_->extension() != extension_ ||
+      !(documentSnapshot_->versions() == serverVersions_) ||
+      documentSnapshot_->text() != currentText) {
+    documentSnapshot_ = std::make_shared<SqlDocumentSnapshot>(
+        quint64(snapshotRevision_),
+        diagnosticKind_,
+        highlightDialect_,
+        extension_,
+        serverVersions_,
+        currentText);
+  }
+  return documentSnapshot_;
 }
 
 void SqlEditor::setPlainText(const QString &text) {

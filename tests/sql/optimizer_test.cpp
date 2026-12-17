@@ -1899,6 +1899,222 @@ void phase10OptimizerUpgradesTests() {
   }
 }
 
+void phase18UnificationDistributionAndUnnestingTests() {
+  sc::MemoryCatalog catalog;
+  catalog.tables.push_back({"", "public", "orders",
+      {{"id", sc::ValueType::Integer}, {"customer_id", sc::ValueType::Integer}, {"amount", sc::ValueType::Integer}}});
+  catalog.tables.push_back({"", "public", "items",
+      {{"id", sc::ValueType::Integer}, {"order_id", sc::ValueType::Integer}, {"amount", sc::ValueType::Integer}}});
+
+  const auto compilePg = [&](const std::string &sql) {
+    const auto compiled = sc::compile(sc::Dialect::PostgreSQL, sql, {}, &catalog);
+    check(compiled->ok(), "phase18 fixture failed compile: " + sql);
+    return compiled->model;
+  };
+
+  // 18A: Memo::estimate unified on rexPredicates (MCV, constant folding to 0 rows, pushed filter)
+  {
+    opt::MemoryStatistics stats;
+    opt::TableStatistics orders;
+    orders.schema = "public";
+    orders.name = "orders";
+    orders.rows = 10000;
+    orders.columns = {
+        {"id", 10000.0, 0.0, {}},
+        {"customer_id", 100.0, 0.0, {}, {opt::McvEntry{"42", 0.35}}, {}},
+        {"amount", 500.0, 0.0, {}}
+    };
+    stats.tables.push_back(orders);
+
+    const auto mcvOpt = opt::optimize(
+        compilePg("SELECT id FROM public.orders WHERE customer_id = 42 AND amount > 0;"), &stats);
+    check(mcvOpt.ok(), "18A MCV estimation failed");
+    const double estRows = mcvOpt.best.nodes.at(mcvOpt.best.root).rows;
+    check(estRows > 0.0 && estRows < 4000.0,
+          "18A Rex MCV cardinality estimate out of expected range");
+    bool hasRexFilter = false;
+    for (const auto &rel : mcvOpt.logical.nodes) {
+      if ((rel.kind == opt::RelKind::Filter || rel.kind == opt::RelKind::Calc) &&
+          !rel.rexPredicates.empty())
+        hasRexFilter = true;
+    }
+    check(hasRexFilter, "18A logical Filter/Calc did not populate rexPredicates");
+
+    const auto falseOpt = opt::optimize(
+        compilePg("SELECT id FROM public.orders WHERE 1 = 0;"), &stats);
+    check(falseOpt.ok() && falseOpt.best.nodes.at(falseOpt.best.root).rows == 0.0,
+          "18A constant false Rex predicate did not estimate 0 rows");
+  }
+
+  // 18B: DistributionTrait & PhysicalKind::Exchange
+  {
+    opt::MemoryStatistics largeStats;
+    largeStats.tables.push_back({"", "public", "orders", 100000.0, 64.0,
+        opt::StatisticsSource::Manual, false, {{"id", 100000.0, 0.0, {}}, {"customer_id", 5000.0, 0.0, {}}}, {}});
+    largeStats.tables.push_back({"", "public", "items", 100000.0, 64.0,
+        opt::StatisticsSource::Manual, false, {{"id", 100000.0, 0.0, {}}, {"order_id", 50000.0, 0.0, {}}}, {}});
+
+    const auto joinModel = compilePg(
+        "SELECT o.id, i.amount FROM public.orders o JOIN public.items i ON o.id = i.order_id;");
+
+    const auto reachableNodes = [](const opt::PhysicalPlan &p) {
+      std::vector<opt::PhysicalNode> out;
+      std::vector<opt::PlanId> work;
+      if (p.root) work.push_back(p.root);
+      std::vector<bool> seen(p.nodes.size(), false);
+      while (!work.empty()) {
+        const auto pid = work.back();
+        work.pop_back();
+        if (!pid || pid >= p.nodes.size() || seen[pid]) continue;
+        seen[pid] = true;
+        out.push_back(p.nodes[pid]);
+        for (const auto child : p.nodes[pid].inputs) work.push_back(child);
+      }
+      return out;
+    };
+
+    // Default enableDistributionPlanning=false produces zero Exchange nodes.
+    {
+      const auto singleNode = opt::optimize(joinModel, &largeStats);
+      check(singleNode.ok(), "18B single-node plan failed");
+      const auto nodes = reachableNodes(singleNode.best);
+      const bool anyExchange = std::any_of(nodes.begin(), nodes.end(),
+          [](const opt::PhysicalNode &n) { return n.kind == opt::PhysicalKind::Exchange; });
+      check(!anyExchange, "18B default plan unexpectedly inserted Exchange nodes");
+    }
+
+    // Enabled on two large unpartitioned tables -> Hash Exchange on join inputs + Singleton at root.
+    {
+      opt::PlannerOptions distOpts;
+      distOpts.enableDistributionPlanning = true;
+      const auto distOpt = opt::optimize(joinModel, &largeStats, distOpts);
+      check(distOpt.ok(), "18B distributed large-large plan failed");
+      std::size_t hashExchanges = 0;
+      std::size_t singletonExchanges = 0;
+      for (const auto &pn : reachableNodes(distOpt.best)) {
+        if (pn.kind == opt::PhysicalKind::Exchange) {
+          if (pn.distribution.kind == opt::DistributionKind::Hash) ++hashExchanges;
+          if (pn.distribution.kind == opt::DistributionKind::Singleton) ++singletonExchanges;
+        }
+      }
+      check(hashExchanges == 2 && singletonExchanges == 1,
+            "18B large-large HashJoin did not insert expected Hash + Singleton exchanges");
+      const std::string dumped = opt::dumpOptimization(distOpt);
+      check(dumped.find("\"distribution\"") != std::string::npos,
+            "18B JSON dump missing distribution metadata");
+    }
+
+    // Large + tiny table -> Broadcast Exchange on tiny side (cheaper than shuffling both).
+    {
+      opt::MemoryStatistics skewStats = largeStats;
+      skewStats.tables[1].rows = 20.0;
+      skewStats.tables[1].columns[0].distinct = 20.0;
+      skewStats.tables[1].columns[1].distinct = 20.0;
+      opt::PlannerOptions distOpts;
+      distOpts.enableDistributionPlanning = true;
+      const auto bcastOpt = opt::optimize(joinModel, &skewStats, distOpts);
+      check(bcastOpt.ok(), "18B distributed broadcast plan failed");
+      const auto nodes = reachableNodes(bcastOpt.best);
+      const bool hasBroadcast = std::any_of(nodes.begin(), nodes.end(),
+          [](const opt::PhysicalNode &pn) {
+            return pn.kind == opt::PhysicalKind::Exchange &&
+                   pn.distribution.kind == opt::DistributionKind::Broadcast;
+          });
+      const bool hasHashShuffle = std::any_of(nodes.begin(), nodes.end(),
+          [](const opt::PhysicalNode &pn) {
+            return pn.kind == opt::PhysicalKind::Exchange &&
+                   pn.distribution.kind == opt::DistributionKind::Hash;
+          });
+      check(hasBroadcast && !hasHashShuffle,
+            "18B large-tiny join did not choose Broadcast over two-sided Hash shuffle");
+    }
+
+    // Co-located pre-partitioned tables -> zero Hash exchanges below join (only root Singleton).
+    {
+      opt::MemoryStatistics partStats = largeStats;
+      partStats.tables[0].partitioning = opt::PartitionStatistics{"id", 8, {}};
+      partStats.tables[1].partitioning = opt::PartitionStatistics{"order_id", 8, {}};
+      opt::PlannerOptions distOpts;
+      distOpts.enableDistributionPlanning = true;
+      const auto colocatedOpt = opt::optimize(joinModel, &partStats, distOpts);
+      check(colocatedOpt.ok(), "18B co-located partitioned join failed");
+      std::size_t hashExchanges = 0;
+      std::size_t singletonExchanges = 0;
+      for (const auto &pn : reachableNodes(colocatedOpt.best)) {
+        if (pn.kind == opt::PhysicalKind::Exchange) {
+          if (pn.distribution.kind == opt::DistributionKind::Hash) ++hashExchanges;
+          if (pn.distribution.kind == opt::DistributionKind::Singleton) ++singletonExchanges;
+        }
+      }
+      check(hashExchanges == 0 && singletonExchanges == 1,
+            "18B co-located HashJoin inserted unnecessary Hash exchanges");
+    }
+  }
+
+  // 18C: HepRule::UnnestDependentJoin (scalar aggregate subquery, LATERAL, COUNT-bug guard)
+  {
+    opt::MemoryStatistics joinStats;
+    joinStats.tables.push_back({"", "public", "orders", 5000.0, 64.0,
+        opt::StatisticsSource::Manual, false, {{"id", 5000.0, 0.0, {}}, {"amount", 500.0, 0.0, {}}}, {}});
+    joinStats.tables.push_back({"", "public", "items", 20000.0, 64.0,
+        opt::StatisticsSource::Manual, false, {{"order_id", 5000.0, 0.0, {}}, {"amount", 500.0, 0.0, {}}}, {}});
+
+    const auto hasUnnestRule = [](const opt::OptimizationResult &res) {
+      return std::any_of(res.rules.begin(), res.rules.end(), [](const opt::RuleEvent &ev) {
+        return ev.rule == "HepUnnestDependentJoin";
+      });
+    };
+    const auto hasHashJoin = [](const opt::OptimizationResult &res) {
+      std::vector<opt::PlanId> work;
+      if (res.best.root) work.push_back(res.best.root);
+      std::vector<bool> seen(res.best.nodes.size(), false);
+      while (!work.empty()) {
+        const auto pid = work.back();
+        work.pop_back();
+        if (!pid || pid >= res.best.nodes.size() || seen[pid]) continue;
+        seen[pid] = true;
+        const auto &pn = res.best.nodes[pid];
+        if (pn.kind == opt::PhysicalKind::HashJoin) return true;
+        for (const auto child : pn.inputs) work.push_back(child);
+      }
+      return false;
+    };
+
+    // Scalar aggregate AVG subquery -> unnested to HashJoin.
+    {
+      const auto avgModel = compilePg(
+          "SELECT o.id FROM public.orders o "
+          "WHERE o.amount > (SELECT AVG(i.amount) FROM public.items i WHERE i.order_id = o.id);");
+      const auto optRes = opt::optimize(avgModel, &joinStats);
+      check(optRes.ok(), "18C correlated AVG subquery optimization failed");
+      check(hasUnnestRule(optRes), "18C HepUnnestDependentJoin did not fire for AVG subquery");
+      check(hasHashJoin(optRes), "18C unnested AVG subquery did not plan a HashJoin");
+    }
+
+    // LATERAL join -> RelKind::Correlate unnested to RelKind::Join / HashJoin.
+    {
+      const auto latModel = compilePg(
+          "SELECT o.id, l.amount FROM public.orders o "
+          "JOIN LATERAL (SELECT i.amount FROM public.items i WHERE i.order_id = o.id) l ON true;");
+      const auto optRes = opt::optimize(latModel, &joinStats);
+      check(optRes.ok(), "18C LATERAL join optimization failed");
+      check(hasUnnestRule(optRes), "18C HepUnnestDependentJoin did not fire for LATERAL join");
+      check(hasHashJoin(optRes), "18C unnested LATERAL join did not plan a HashJoin");
+    }
+
+    // Strict COUNT-bug guard: COUNT(*) scalar subquery MUST NOT be unnested!
+    {
+      const auto countModel = compilePg(
+          "SELECT o.id FROM public.orders o "
+          "WHERE o.amount > (SELECT COUNT(*) FROM public.items i WHERE i.order_id = o.id);");
+      const auto optRes = opt::optimize(countModel, &joinStats);
+      check(optRes.ok(), "18C correlated COUNT(*) subquery optimization failed");
+      check(!hasUnnestRule(optRes),
+            "18C HepUnnestDependentJoin violated COUNT-bug safety guard on COUNT(*)");
+    }
+  }
+}
+
 int main() {
   try {
     sqlGlotPredicateSimplification();
@@ -3027,6 +3243,7 @@ int main() {
     phase6aRexSimplificationTests();
     phase6bPhysicalAndAdviceTests();
     phase10OptimizerUpgradesTests();
+    phase18UnificationDistributionAndUnnestingTests();
     std::cout << "PASS optimizer: relational lowering, memo, rules, costs, "
                  "indexes, barriers, resource limits\n";
     return 0;

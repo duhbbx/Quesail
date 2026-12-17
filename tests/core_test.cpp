@@ -2482,6 +2482,67 @@ private slots:
         QCOMPARE(QString::fromStdString(legacy.indexes.front().name), QString("ordered_key"));
         QCOMPARE(db->execute("SELECT count(*) FROM orders",{},token).rows[0][0].toInt(),before);
     }
+    void plannerCatalogHistogramsMcvIncludeAndPartitionsRoundTrip() {
+        using namespace quesail;
+        sql::optimizer::TableStatistics tbl;
+        tbl.database = "app";
+        tbl.schema = "public";
+        tbl.name = "events";
+        tbl.rows = 10000;
+        tbl.averageRowBytes = 128;
+        tbl.source = sql::optimizer::StatisticsSource::ServerCatalog;
+        sql::optimizer::ColumnStatistics col;
+        col.name = "status";
+        col.distinct = 4.0;
+        col.nullFraction = 0.01;
+        col.averageBytes = 12.0;
+        col.mcv = {{"ok", 0.75}, {"err", 0.24}};
+        col.histogram = {{0.0, 100.0, 0.5, 2.0}, {100.0, 500.0, 0.5, 2.0}};
+        tbl.columns.push_back(col);
+        sql::optimizer::IndexStatistics idx;
+        idx.name = "idx_events_status_inc";
+        idx.columns = {"status"};
+        idx.includeColumns = {"payload", "created_at"};
+        idx.ordered = true;
+        tbl.indexes.push_back(idx);
+        sql::optimizer::PartitionStatistics part;
+        part.column = "created_at";
+        part.totalPartitions = 2;
+        part.partitions = {
+            {"events_2025", 2025.0, 2026.0, {}},
+            {"events_2026", 2026.0, 2027.0, {"2026"}}
+        };
+        tbl.partitioning = part;
+
+        const QJsonObject saved = plannerTableJson(tbl);
+        const auto roundTrip = plannerTableFromJson(saved);
+        QCOMPARE(roundTrip.columns.size(), std::size_t(1));
+        QCOMPARE(roundTrip.columns[0].mcv.size(), std::size_t(2));
+        QCOMPARE(QString::fromStdString(roundTrip.columns[0].mcv[0].value), QString("ok"));
+        QCOMPARE(roundTrip.columns[0].histogram.size(), std::size_t(2));
+        QCOMPARE(roundTrip.columns[0].histogram[1].upper, 500.0);
+        QCOMPARE(roundTrip.indexes.size(), std::size_t(1));
+        QCOMPARE(roundTrip.indexes[0].includeColumns.size(), std::size_t(2));
+        QCOMPARE(QString::fromStdString(roundTrip.indexes[0].includeColumns[1]), QString("created_at"));
+        QVERIFY(roundTrip.partitioning.has_value());
+        QCOMPARE(roundTrip.partitioning->totalPartitions, std::size_t(2));
+        QCOMPARE(roundTrip.partitioning->partitions[0].lowerInclusive, std::optional<double>(2025.0));
+
+        // Reject invalid out-of-range MCV frequency
+        QJsonObject invalidMcv = saved;
+        auto cols = invalidMcv["columns"].toArray();
+        auto col0 = cols[0].toObject();
+        col0.insert("mcv", QJsonArray{QJsonObject{{"value", "bad"}, {"frequency", 1.5}}});
+        cols[0] = col0;
+        invalidMcv["columns"] = cols;
+        bool threw = false;
+        try {
+            (void)plannerTableFromJson(invalidMcv);
+        } catch (const std::exception &) {
+            threw = true;
+        }
+        QVERIFY(threw);
+    }
     void tiDbPartialIndexCatalogAndDesigner() {
         using namespace quesail;
         bool configured = false;

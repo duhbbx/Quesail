@@ -462,6 +462,7 @@ PlanId Memo::enforce(PlanId input, const std::vector<OrderKey> &required) {
   sort.inputs = {input};
   sort.rows = original.rows;
   sort.rowBytes = original.rowBytes;
+  sort.distribution = original.distribution;
   sort.assumedStatistics = original.assumedStatistics;
   assignNodeOrdering(sort, required);
   sort.self.cpu = sort.rows * std::log2(std::max(2.0, sort.rows));
@@ -471,6 +472,40 @@ PlanId Memo::enforce(PlanId input, const std::vector<OrderKey> &required) {
                      : 0;
   sort.description = "ordering trait enforcer";
   return append(std::move(sort));
+}
+
+PlanId Memo::enforceDistribution(PlanId input, const DistributionTrait &required) {
+  if (!c.options.enableDistributionPlanning ||
+      required.kind == DistributionKind::Any ||
+      physical->nodes[input].distribution.satisfies(required))
+    return input;
+  const auto original = physical->nodes[input];
+  PhysicalNode ex;
+  ex.kind = PhysicalKind::Exchange;
+  ex.group = original.group;
+  ex.logical = original.logical;
+  ex.inputs = {input};
+  ex.rows = original.rows;
+  ex.rowBytes = original.rowBytes;
+  ex.assumedStatistics = original.assumedStatistics;
+  ex.distribution = required;
+  const double bytes = bounded(original.rows * original.rowBytes);
+  const double partitions = static_cast<double>(std::max<std::size_t>(1, c.options.parallelPartitions));
+  const double netScale = std::max(0.0, c.options.networkByteCost);
+  if (required.kind == DistributionKind::Broadcast) {
+    ex.self.cpu = bounded(original.rows * partitions * 0.5);
+    ex.self.io = bounded((bytes / std::max(1.0, c.options.pageBytes)) * netScale * partitions);
+    ex.description = "broadcast exchange";
+  } else if (required.kind == DistributionKind::Hash) {
+    ex.self.cpu = bounded(original.rows * 1.2);
+    ex.self.io = bounded((bytes / std::max(1.0, c.options.pageBytes)) * netScale);
+    ex.description = "hash exchange";
+  } else {
+    ex.self.cpu = bounded(original.rows * 0.8);
+    ex.self.io = bounded((bytes / std::max(1.0, c.options.pageBytes)) * netScale);
+    ex.description = "gather to singleton";
+  }
+  return append(std::move(ex));
 }
 
 std::optional<std::vector<std::vector<OrderKey>>>
@@ -616,7 +651,8 @@ std::optional<PhysicalNode> Memo::projectedScan(const RelNode &project,const Phy
 }
 
 PlanId Memo::implementation(GroupId group, RelId id,
-                        const std::vector<OrderKey> &required) {
+                        const std::vector<OrderKey> &required,
+                        const DistributionTrait &requiredDist) {
   const auto n = node(id);
   std::vector<PlanId> children;
   for (std::size_t i = 0; i < n.inputs.size(); ++i) {
@@ -657,10 +693,13 @@ PlanId Memo::implementation(GroupId group, RelId id,
                (n.kind == RelKind::Filter || n.kind == RelKind::Limit ||
                 n.kind == RelKind::Coerce || n.kind==RelKind::Calc))
       childOrder = required;
-    children.push_back(solve(intern(n.inputs[i]), childOrder));
+    children.push_back(solve(intern(n.inputs[i]), childOrder, {}));
   }
   auto addPlan = [&](PhysicalNode node) {
-    return enforce(append(std::move(node)), required);
+    PlanId p = append(std::move(node));
+    if (c.options.enableDistributionPlanning && requiredDist.kind != DistributionKind::Any)
+      p = enforceDistribution(p, requiredDist);
+    return enforce(p, required);
   };
   const auto estimate = groups[group].estimate;
   PhysicalNode base;
@@ -671,6 +710,7 @@ PlanId Memo::implementation(GroupId group, RelId id,
   base.rowBytes = estimate.bytes;
   base.assumedStatistics = estimate.assumed;
   base.predicates = n.predicates;
+  base.rexPredicates = n.rexPredicates;
   const auto inputRows =
       children.empty() ? 0 : physical->nodes[children[0]].rows;
   auto choose = [&](PlanId a, PlanId b) {
@@ -719,6 +759,14 @@ PlanId Memo::implementation(GroupId group, RelId id,
     if (t.partitioning && t.partitioning->totalPartitions > 0) {
       base.totalPartitions = t.partitioning->totalPartitions;
       base.scannedPartitions = t.partitioning->totalPartitions;
+      if (c.options.enableDistributionPlanning && !t.partitioning->column.empty()) {
+        for (const auto &outCol : n.outputs) {
+          if (outCol.name == t.partitioning->column) {
+            base.distribution = {DistributionKind::Hash, {outCol}};
+            break;
+          }
+        }
+      }
     }
     auto best = addPlan(base);
     if (dialectPolicy.supportsBitmapOrIndexScan)
@@ -819,6 +867,8 @@ PlanId Memo::implementation(GroupId group, RelId id,
         !n.rexPredicates.empty() ? n.rexPredicates.size() : n.predicates.size());
     base.self.cpu = bounded(base.self.cpu + inputRows * filterTermsCount);
     copyNodeOrdering(base, physical->nodes[children[0]]);
+    if (c.options.enableDistributionPlanning)
+      base.distribution = physical->nodes[children[0]].distribution;
     auto best = addPlan(base);
     const auto &input=node(n.inputs[0]);
     const auto &physicalInput=physical->nodes[children[0]];
@@ -1183,35 +1233,92 @@ PlanId Memo::implementation(GroupId group, RelId id,
     copyNodeOrdering(base, left);
     auto best = addPlan(base);
     if (!n.fixedOrder && (membership || equijoin(n))) {
-      for (bool buildLeft : {false, true}) {
-        if (membership && buildLeft) break;
+      std::vector<ColumnRef> eqLeftCols, eqRightCols;
+      if (c.options.enableDistributionPlanning) {
+        if (membership) {
+          if (const auto keys = membershipColumns(logical, n)) {
+            eqLeftCols.push_back(keys->first);
+            eqRightCols.push_back(keys->second);
+          }
+        } else if (n.inputs.size() == 2) {
+          const auto leftTbls = tables(n.inputs[0]);
+          const auto rightTbls = tables(n.inputs[1]);
+          for (const auto &p : n.predicates) {
+            const auto &e = modelExpression(logical, p);
+            if (e.kind == ExprKind::Binary && e.value == "=" && e.operands.size() == 2) {
+              auto a = resolveColumn(logical, {p.query, e.operands[0]});
+              auto b = resolveColumn(logical, {p.query, e.operands[1]});
+              if (a && b) {
+                if (leftTbls.count({a->query, a->table}) && rightTbls.count({b->query, b->table})) {
+                  eqLeftCols.push_back(*a);
+                  eqRightCols.push_back(*b);
+                } else if (rightTbls.count({a->query, a->table}) && leftTbls.count({b->query, b->table})) {
+                  eqLeftCols.push_back(*b);
+                  eqRightCols.push_back(*a);
+                }
+              }
+            }
+          }
+        }
+      }
+      auto buildHashNode = [&](bool buildLeft, const PhysicalNode &leftNode,
+                               const PhysicalNode &rightNode, PlanId lPlan, PlanId rPlan,
+                               DistributionTrait outDist) {
         auto hash = base;
         hash.kind = n.kind == RelKind::SemiJoin ? PhysicalKind::HashSemiJoin :
                     n.kind == RelKind::AntiJoin ? PhysicalKind::HashAntiJoin : PhysicalKind::HashJoin;
         hash.buildLeft = buildLeft;
+        hash.inputs = {lPlan, rPlan};
+        hash.distribution = std::move(outDist);
         clearNodeOrdering(hash);
-        const auto build = buildLeft ? left : right,
-                   probe = buildLeft ? right : left;
+        const auto &build = buildLeft ? leftNode : rightNode;
+        const auto &probe = buildLeft ? rightNode : leftNode;
         const auto bytes = bounded(build.rows * build.rowBytes * 1.3);
         hash.self.memory = bytes;
         hash.self.cpu = bounded(
-            ((left.rows + right.rows) * 3 +
+            ((leftNode.rows + rightNode.rows) * 3 +
              base.rows * std::max<std::size_t>(1, n.predicates.size())) *
             dialectPolicy.hashJoinMultiplier);
         hash.self.io = 0;
         if (bytes > c.options.memoryBytes) {
-          const auto passes =
-              1 + std::ceil(std::log2(bytes / c.options.memoryBytes));
-          hash.self.io =
-              bounded(2 * passes * (bytes + probe.rows * probe.rowBytes) /
-                      c.options.pageBytes);
-          hash.description = "estimated partition spill; build side exceeds "
-                             "the configured memory budget";
-        } else
-          hash.description =
-              buildLeft ? "hash build left" : "hash build right";
+          const auto passes = 1 + std::ceil(std::log2(bytes / c.options.memoryBytes));
+          hash.self.io = bounded(2 * passes * (bytes + probe.rows * probe.rowBytes) /
+                                 c.options.pageBytes);
+          hash.description = "estimated partition spill; build side exceeds the configured memory budget";
+        } else {
+          hash.description = buildLeft ? "hash build left" : "hash build right";
+        }
         if (nullAware) hash.description += "; track right-side NULLs and empty input";
-        best = choose(best, addPlan(hash));
+        return addPlan(std::move(hash));
+      };
+      for (bool buildLeft : {false, true}) {
+        if (membership && buildLeft) break;
+        if (c.options.enableDistributionPlanning && !eqLeftCols.empty()) {
+          const DistributionTrait reqL{DistributionKind::Hash, eqLeftCols};
+          const DistributionTrait reqR{DistributionKind::Hash, eqRightCols};
+          const PlanId lHash = solve(intern(n.inputs[0]), {}, reqL);
+          const PlanId rHash = solve(intern(n.inputs[1]), {}, reqR);
+          const DistributionTrait outDist =
+              (!membership && n.join == JoinKind::Right) ? reqR : reqL;
+          best = choose(best, buildHashNode(buildLeft, physical->nodes[lHash],
+                                            physical->nodes[rHash], lHash, rHash, outDist));
+          if (!buildLeft &&
+              (membership || n.join == JoinKind::Inner || n.join == JoinKind::Left)) {
+            const PlanId rBcast = solve(intern(n.inputs[1]), {}, {DistributionKind::Broadcast, {}});
+            const auto &lNode = physical->nodes[children[0]];
+            best = choose(best, buildHashNode(false, lNode, physical->nodes[rBcast],
+                                              children[0], rBcast, lNode.distribution));
+          }
+          if (buildLeft && !membership &&
+              (n.join == JoinKind::Inner || n.join == JoinKind::Right)) {
+            const PlanId lBcast = solve(intern(n.inputs[0]), {}, {DistributionKind::Broadcast, {}});
+            const auto &rNode = physical->nodes[children[1]];
+            best = choose(best, buildHashNode(true, physical->nodes[lBcast], rNode,
+                                              lBcast, children[1], rNode.distribution));
+          }
+        } else {
+          best = choose(best, buildHashNode(buildLeft, left, right, children[0], children[1], {}));
+        }
       }
     }
     if (const auto keys=mergeJoinOrder(n,required))
@@ -1356,6 +1463,21 @@ PlanId Memo::implementation(GroupId group, RelId id,
       clearNodeOrdering(base);
       return addPlan(base); // An ordinary sorted aggregate cannot implement arbitrary sets.
     }
+    if (c.options.enableDistributionPlanning) {
+      std::vector<ColumnRef> groupCols;
+      bool allCols = true;
+      for (const auto &k : n.keys) {
+        if (const auto col = resolveColumn(logical, k)) groupCols.push_back(*col);
+        else { allCols = false; break; }
+      }
+      if (allCols) {
+        const DistributionTrait req = groupCols.empty()
+            ? DistributionTrait{DistributionKind::Singleton, {}}
+            : DistributionTrait{DistributionKind::Hash, groupCols};
+        base.inputs[0] = solve(intern(n.inputs.front()), {}, req);
+        base.distribution = req;
+      }
+    }
     auto best = addPlan(base);
     auto sorted = base;
     sorted.kind = PhysicalKind::SortAggregate;
@@ -1398,7 +1520,22 @@ PlanId Memo::implementation(GroupId group, RelId id,
       base.description="scalar predicates and projection in one pass";
       if (n.keys.empty()) {
         copyNodeOrdering(base, physical->nodes[children[0]]);
+        if (c.options.enableDistributionPlanning)
+          base.distribution = physical->nodes[children[0]].distribution;
         return addPlan(base);
+      }
+    }
+    if (c.options.enableDistributionPlanning) {
+      const auto &childDist = physical->nodes[children[0]].distribution;
+      if (childDist.kind == DistributionKind::Hash) {
+        const bool allKept = std::all_of(childDist.keys.begin(), childDist.keys.end(),
+            [&](const ColumnRef &k) {
+              return std::any_of(n.outputs.begin(), n.outputs.end(),
+                                 [&](const ColumnRef &o) { return sameColumn(o, k); });
+            });
+        base.distribution = allKept ? childDist : DistributionTrait{};
+      } else {
+        base.distribution = childDist;
       }
     }
     base.self.cpu =
@@ -1570,19 +1707,22 @@ PlanId Memo::implementation(GroupId group, RelId id,
   c.fail(n.origin, "unknown logical operator");
 }
 
-PlanId Memo::solve(GroupId group, const std::vector<OrderKey> &required) {
+PlanId Memo::solve(GroupId group, const std::vector<OrderKey> &required,
+                 const DistributionTrait &requiredDist) {
   c.stop();
-  TraitKey trait{group, {required}};
+  const DistributionTrait effDist =
+      c.options.enableDistributionPlanning ? requiredDist : DistributionTrait{};
+  TraitKey trait{group, {required}, effDist};
   if (auto it = winners.find(trait); it != winners.end())
     return it->second;
-  c.charge(sizeof(TraitKey) + trait.order.approxBytes() + 128);
+  c.charge(trait.approxBytes() + 128);
   if (!solving.insert(trait).second)
     c.fail(node(groups[group].original).origin, "cyclic memo dependency");
   PlanId best = 0;
   auto alternatives = baseline ? std::vector<RelId>{groups[group].original}
                                : groups[group].alternatives;
   for (auto rel : alternatives) {
-    auto candidate = implementation(group, rel, required);
+    auto candidate = implementation(group, rel, required, effDist);
     if (!best ||
         physical->nodes[candidate].total.score(c.options.weights) + 1e-9 <
             physical->nodes[best].total.score(c.options.weights))
@@ -1600,7 +1740,11 @@ void Memo::build(PhysicalPlan &target, GroupId root, bool original) {
   winners.clear();
   solving.clear();
   baseline = original;
-  target.root = solve(root);
+  const DistributionTrait rootDist =
+      (c.options.enableDistributionPlanning && !original)
+          ? DistributionTrait{DistributionKind::Singleton, {}}
+          : DistributionTrait{};
+  target.root = solve(root, {}, rootDist);
 }
 
 } // namespace quesail::sql::optimizer::detail

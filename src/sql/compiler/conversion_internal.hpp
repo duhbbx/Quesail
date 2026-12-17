@@ -343,6 +343,11 @@ void stripUnsupportedDdlMetadataForMatrix(ModelStatement &q,
                                          Dialect target,
                                          std::size_t statementNumber,
                                          std::vector<FidelityEntry> &fidelityEntries);
+bool applyCanonicalUpsertMatrix(ModelStatement &q,
+                                Dialect source,
+                                Dialect target,
+                                std::size_t statementNumber,
+                                std::vector<FidelityEntry> &fidelityEntries);
 void finalizeConversionFidelity(ConversionResult &result,
                                 std::vector<FidelityEntry> matrixEntries);
 } // namespace detail

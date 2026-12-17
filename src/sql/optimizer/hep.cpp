@@ -900,6 +900,8 @@ RelId HepPlanner::rule(RelId id,HepRule rule) {
   const auto n=plan.nodes.at(id);
   if (rule == HepRule::DecorrelateExists)
     return decorrelateExists(id, n);
+  if (rule == HepRule::UnnestDependentJoin)
+    return unnestDependentJoin(id, n);
   if (rule == HepRule::RewriteInSubquery)
     return rewriteInSubquery(id, n);
   if (rule == HepRule::MarkToSemiOrAntiJoin)
@@ -1016,7 +1018,7 @@ RelId HepPlanner::rule(RelId id,HepRule rule) {
   const auto input=n.inputs[0];const auto child=plan.nodes.at(input);
   if(!columns(n.outputs,child.outputs))return id;
   switch(rule) {
-  case HepRule::PruneEmpty:case HepRule::DecorrelateExists:case HepRule::RemoveUnusedOuterJoin:
+  case HepRule::PruneEmpty:case HepRule::DecorrelateExists:case HepRule::UnnestDependentJoin:case HepRule::RemoveUnusedOuterJoin:
   case HepRule::RewriteInSubquery:case HepRule::MarkToSemiOrAntiJoin:
   case HepRule::AggregateRemove:case HepRule::AggregateJoinRemove:
   case HepRule::JoinDeriveNotNull:case HepRule::JoinPushTransitivePredicates:
@@ -1252,6 +1254,7 @@ RelId HepPlanner::apply(RelId id,const std::vector<HepRule> &rules) {
       if(selected==HepRule::JoinPushTransitivePredicates)reason="整数等值键匹配时值相同。在对应输入提前应用已验证的范围条件，同时保留原条件、重复行和外连接补 NULL 语义";
       if(selected==HepRule::SimplifyOuterJoin)reason="按 SQL 三值逻辑验证，某侧补 NULL 后 WHERE 不可能为 TRUE，可收紧连接类型并保留原过滤条件";
       if(selected==HepRule::DecorrelateExists)reason="EXISTS / NOT EXISTS 只依赖是否有同类型整数等值匹配；保留左侧重复行，右侧重复不放大结果，NULL 不构成匹配";
+      if(selected==HepRule::UnnestDependentJoin)reason="将相关标量聚合子查询或 LATERAL 依赖连接去相关化为普通等值连接与分组聚合";
       if(selected==HepRule::RewriteInSubquery)reason="WHERE IN 保留找到等值匹配的行；NOT IN 保留空集与 NULL 的三值逻辑";
       if(selected==HepRule::MarkToSemiOrAntiJoin)reason="IS TRUE 仅接受存在等值匹配的行。IS NOT TRUE 同时接受 FALSE 与 UNKNOWN，因此可用普通反连接";
       if(selected==HepRule::RemoveUnusedOuterJoin)reason="投影只引用保留侧，另一侧的完整唯一键证明每行至多匹配一次；外连接仍保留未匹配行，基线保持原连接";
@@ -1369,6 +1372,7 @@ const char* hepRuleName(HepRule rule) {
   case HepRule::PruneEmpty:return "HepPruneEmpty";
   case HepRule::SimplifyOuterJoin:return "HepSimplifyOuterJoin";
   case HepRule::DecorrelateExists:return "HepDecorrelateExists";
+  case HepRule::UnnestDependentJoin:return "HepUnnestDependentJoin";
   case HepRule::RewriteInSubquery:return "HepRewriteInSubquery";
   case HepRule::MarkToSemiOrAntiJoin:return "HepMarkToSemiOrAntiJoin";
   case HepRule::RemoveUnusedOuterJoin:return "HepRemoveUnusedOuterJoin";

@@ -1999,11 +1999,13 @@ void Completer::scopes() {
       fragment.replace(localBegin, localEnd - localBegin, replacementToken);
       fragment += documentSuffix;
       NameCompletionProbe probe{localProbe};
-      parsed = compileWithNameCompletion(dialect, std::move(fragment), options.language, catalog, names, probe);
+      LanguageOptions probeLanguage = options.language;
+      probeLanguage.expectedTokensCursor = localBegin;
+      parsed = compileWithNameCompletion(dialect, std::move(fragment), probeLanguage, catalog, names, probe);
       if (auto retry = detail::recoverQueryTail(*parsed, probe)) {
         stop();
         NameCompletionProbe retryProbe{localProbe};
-        auto recovered = compileWithNameCompletion(dialect, std::move(*retry), options.language,
+        auto recovered = compileWithNameCompletion(dialect, std::move(*retry), probeLanguage,
                                                    catalog, names, retryProbe);
         if (recovered->syntaxValid && !recovered->model.empty()) {
           parsed = std::move(recovered);
@@ -2956,6 +2958,18 @@ auto Completer::run() -> CompletionResult {
       // No expression lookup here: the probe itself is a declared name,
       // so catalog/fuzzy matches can include the text just typed.
       const bool aliasKeywordsOnly = typingAlias && expect == Expect::Expression;
+      aliasExpectedTokens.reset();
+      if (aliasKeywordsOnly && result.replacement.begin >= base &&
+          result.replacement.end >= result.replacement.begin) {
+        const std::size_t localBegin = result.replacement.begin - base;
+        const std::size_t localEnd = result.replacement.end - base;
+        if (localEnd <= code.size()) {
+          std::string stripped = code;
+          stripped.erase(localBegin, localEnd - localBegin);
+          aliasExpectedTokens = expectedTokensAtCursor(
+              dialect, std::move(stripped), localBegin, options.language);
+        }
+      }
       if (sessionVariable) {
         mySqlSessionVariables();
       } else if (jsonOperatorSite.active) {

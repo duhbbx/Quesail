@@ -2288,7 +2288,7 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
     const auto dstDialect = compilerDialectFor(targetKind);
     if (srcDialect && dstDialect && kind != MigrationObjectKind::Package && kind != MigrationObjectKind::DbLink) {
         auto tryCompiler = [&](const QString &input, sql::compiler::SqlExtension targetExtension,
-                               bool viewQuery = false) -> bool {
+                               bool viewQuery = false, bool enableCanonicalMatrix = false) -> bool {
             try {
                 sql::compiler::ConversionOptions opts;
                 if (const auto sp = compilerProfileFor(sourceKind))
@@ -2297,6 +2297,7 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
                 tl.extension = targetExtension;
                 opts.targetLanguage = tl;
                 opts.allowDamengReadOnlyQuery = viewQuery;
+                opts.enableCanonicalFunctionMatrix = enableCanonicalMatrix;
                 opts.maxModelBytes = 0;
                 const auto conv = sql::compiler::convertSql(*srcDialect, *dstDialect, input.toStdString(), opts);
                 if (conv.ok() && !conv.sql.empty()) {
@@ -2307,6 +2308,28 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
                     }
                     if (!conv.notes.empty())
                         escalateStatus(status, DdlConversionStatus::Warning);
+                    if (enableCanonicalMatrix) {
+                        const auto &fid = conv.fidelity;
+                        if (fid.approximateCount > 0 || fid.manualReviewCount > 0 || fid.unsupportedCount > 0) {
+                            escalateStatus(status, DdlConversionStatus::Warning);
+                            addUniqueNote(notes, quesail::trText(
+                                QStringLiteral("规范函数矩阵已转换部分语法，请复核保真度提示（近似 %1 · 需人工复核 %2）"))
+                                .arg(fid.approximateCount)
+                                .arg(fid.manualReviewCount));
+                        }
+                        for (const auto &entry : fid.entries) {
+                            if (notes.size() >= 20)
+                                break;
+                            if (entry.level == sql::compiler::FidelityLevel::Approximate ||
+                                entry.level == sql::compiler::FidelityLevel::ManualReviewRequired ||
+                                entry.level == sql::compiler::FidelityLevel::Unsupported) {
+                                addUniqueNote(notes, quesail::trText(QStringLiteral("%1 -> %2：%3"))
+                                    .arg(QString::fromStdString(entry.sourceConstruct),
+                                         QString::fromStdString(entry.targetConstruct),
+                                         QString::fromStdString(entry.detail)));
+                            }
+                        }
+                    }
                     if (!conv.changes.empty() && notes.isEmpty()) {
                         addUniqueNote(notes, quesail::trText(QStringLiteral("统一 SQL 编译器 IR 已完成 %1 处跨方言语法转换")).arg(conv.changes.size()));
                     }
@@ -2323,22 +2346,26 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
         };
 
         const auto dstExt = compilerExtensionFor(targetKind);
-        auto convertThroughCompilerIr = [&](const QString &input, bool viewQuery = false) {
-            return tryCompiler(input, dstExt, viewQuery) ||
+        auto convertThroughCompilerIr = [&](const QString &input, bool viewQuery = false,
+                                            bool enableCanonicalMatrix = false) {
+            return tryCompiler(input, dstExt, viewQuery, enableCanonicalMatrix) ||
                    (dstExt != sql::compiler::SqlExtension::None &&
                     !(viewQuery && dstExt == sql::compiler::SqlExtension::Dameng) &&
-                    tryCompiler(input, sql::compiler::SqlExtension::None, viewQuery));
+                    tryCompiler(input, sql::compiler::SqlExtension::None, viewQuery, enableCanonicalMatrix));
         };
         compilerSucceeded = convertThroughCompilerIr(trimmed);
+        if (!compilerSucceeded)
+            compilerSucceeded = convertThroughCompilerIr(trimmed, false, true);
         if (!compilerSucceeded && kind == MigrationObjectKind::View) {
             const auto view = parseViewDdlToIr(trimmed, sourceKind);
             if (!view.name.isEmpty()) {
-                bool queryOk = convertThroughCompilerIr(view.query, true);
+                bool queryOk = convertThroughCompilerIr(view.query, true) ||
+                               convertThroughCompilerIr(view.query, true, true);
                 if (!queryOk) {
                     const QString normalizedQuery = lowerPortableQueryFunctionsForCompilerIr(
                         view.query, sourceKind, targetKind, notes, status);
                     if (!normalizedQuery.isEmpty() && normalizedQuery != view.query.trimmed())
-                        queryOk = convertThroughCompilerIr(normalizedQuery, true);
+                        queryOk = convertThroughCompilerIr(normalizedQuery, true, true);
                 }
                 if (queryOk) {
                     candidate = renderViewFromIr(view, candidate, targetKind);
@@ -2359,6 +2386,7 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
                 beTl.extension = dstExt;
                 beOpts.targetLanguage = beTl;
                 beOpts.allowDamengReadOnlyQuery = (kind == MigrationObjectKind::View);
+                beOpts.enableCanonicalFunctionMatrix = true;
                 beOpts.maxModelBytes = 0;
                 beOpts.mode = sql::compiler::ConversionMode::BestEffortAnnotated;
                 const auto be = sql::compiler::convertSql(*srcDialect, *dstDialect, trimmed.toStdString(), beOpts);

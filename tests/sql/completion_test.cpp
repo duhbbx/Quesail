@@ -10968,6 +10968,32 @@ int main() {
       auto cCancelled = cache.compileStatement(Dialect::PostgreSQL, q1, cancelOpts, &c, {"app", "public"}, 2);
       check(cCancelled && cache.stats().entries == 0, "Cancelled compilation must not be cached");
 
+      // Statement-level targeted dependency invalidation (invalidateObjects / invalidateSchema)
+      cache.clear();
+      const std::string qUsers = "SELECT id, name FROM users";
+      const std::string qOrders = "SELECT id FROM orders";
+      const std::string qSales = "SELECT id FROM sales.invoices";
+      auto u1 = cache.compileStatement(Dialect::PostgreSQL, qUsers, {}, &c, {"app", "public"}, 10);
+      auto o1 = cache.compileStatement(Dialect::PostgreSQL, qOrders, {}, &c, {"app", "public"}, 10);
+      auto s1 = cache.compileStatement(Dialect::PostgreSQL, qSales, {}, &c, {"app", "public"}, 10);
+      check(u1 && o1 && s1, "Targeted invalidation statements must compile");
+      const auto depsUsers = extractStatementDependencies(*u1);
+      check(depsUsers.tables.count("users") == 1 && depsUsers.tables.count("orders") == 0,
+            "extractStatementDependencies must record referenced table without unrelated tables");
+      const std::size_t evictedOrders = cache.invalidateObjects({"orders"});
+      check(evictedOrders == 1 && cache.stats().targetedInvalidations == 1 && cache.stats().entries == 2,
+            "invalidateObjects must evict only matching statements");
+      auto u1Hit = cache.compileStatement(Dialect::PostgreSQL, qUsers, {}, &c, {"app", "public"}, 10);
+      check(u1Hit == u1, "Unaffected cached statement must remain valid after invalidateObjects");
+      const auto missesBeforeOrders = cache.stats().misses;
+      auto o2 = cache.compileStatement(Dialect::PostgreSQL, qOrders, {}, &c, {"app", "public"}, 10);
+      check(o2 && cache.stats().misses == missesBeforeOrders + 1,
+            "Evicted orders statement must recompile after invalidateObjects");
+      const std::size_t evictedSales = cache.invalidateSchema("sales");
+      check(evictedSales == 1, "invalidateSchema must evict schema-qualified statement");
+      auto u1AfterSchema = cache.compileStatement(Dialect::PostgreSQL, qUsers, {}, &c, {"app", "public"}, 10);
+      check(u1AfterSchema == u1, "Public schema statement must survive sales schema invalidation");
+
       MemoryCatalog richCat;
       SqlType addrStruct{TypeFamily::Unknown, Nullability::Nullable};
       addrStruct.structured = std::make_shared<StructuredSqlType>(StructuredSqlType{
@@ -11024,6 +11050,38 @@ int main() {
       auto rr1 = completeSql(Dialect::PostgreSQL, r1, r1.find("address.") + 8, &richCat, pgCtx);
       check(hasLabel(rr1, "city") && hasLabel(rr1, "postal_code"),
             "Generic StructuredSqlType::Row dotted path must complete nested fields on PostgreSQL");
+
+      // Phase 16A: Expected-token-driven keyword ranking in completion
+      auto itemIndex = [](const CompletionResult &cr, const std::string &lbl) -> int {
+        for (std::size_t i = 0; i < cr.items.size(); ++i) {
+          if (cr.items[i].label == lbl)
+            return static_cast<int>(i);
+        }
+        return -1;
+      };
+      const std::string ek1 = "SELECT id FROM events W";
+      auto ekr1 = completeSql(Dialect::PostgreSQL, ek1, ek1.size(), &richCat, pgCtx);
+      const int whereIdx = itemIndex(ekr1, "WHERE");
+      const int whileIdx = itemIndex(ekr1, "WHILE");
+      check(whereIdx >= 0 && (whileIdx < 0 || whereIdx < whileIdx),
+            "Expected WHERE must rank ahead of static WHILE after FROM table");
+
+      const std::string ek2 = "SELECT id FROM events ";
+      CompletionOptions manualOpts;
+      manualOpts.automatic = false;
+      auto ekr2 = completeSql(Dialect::PostgreSQL, ek2, ek2.size(), &richCat, pgCtx, manualOpts);
+      const int whereIdx2 = itemIndex(ekr2, "WHERE");
+      const int createIdx2 = itemIndex(ekr2, "CREATE");
+      check(whereIdx2 >= 0 && itemIndex(ekr2, "ORDER BY") >= 0 &&
+                itemIndex(ekr2, "GROUP BY") >= 0 && itemIndex(ekr2, "LIMIT") >= 0,
+            "Clause keywords must appear after FROM table");
+      check(createIdx2 < 0 || whereIdx2 < createIdx2,
+            "Expected clause keyword WHERE must outrank CREATE");
+
+      const std::string ek3 = "SELECT id FROM events GROUP BY id H";
+      auto ekr3 = completeSql(Dialect::PostgreSQL, ek3, ek3.size(), &richCat, pgCtx);
+      check(itemIndex(ekr3, "HAVING") >= 0,
+            "Expected HAVING must appear after GROUP BY key");
     }
     CompletionOptions o;
     o.language.shouldStop = [] { return true; };

@@ -764,9 +764,25 @@ RelId HepPlanner::trimUnaryInput(RelId id,const RelNode &project,RelKind operati
   narrow.query=q.id;
   narrow.origin=middle.origin;
   narrow.inputs={source};
+  std::vector<RexId> remap;
+  if (!middle.rexPredicates.empty())
+    remap.assign(scan.outputs.size(), 0);
   for (const auto &[column,ref]:needed) {
+    if (!middle.rexPredicates.empty() && column < remap.size()) {
+      RexNode mapped;
+      mapped.kind = RexKind::InputRef;
+      mapped.inputOrdinal = narrow.outputs.size();
+      mapped.column = scan.outputs[column];
+      mapped.sqlType = modelExpression(plan, ref).sqlType;
+      mapped.origin = middle.origin;
+      remap[column] = plan.rex.add(std::move(mapped));
+    }
     narrow.outputs.push_back(scan.outputs[column]);
     narrow.keys.push_back(ref);
+  }
+  if (!middle.rexPredicates.empty()) {
+    for (RexId &rid : middle.rexPredicates)
+      rid = plan.rex.substituteInputs(rid, remap, false);
   }
   middle.outputs=narrow.outputs;
   middle.inputs={append(std::move(narrow))};
@@ -1412,6 +1428,552 @@ RelId HepPlanner::pushTransitiveJoinPredicates(RelId id, const RelNode &owner) {
   auto result = owner;
   result.inputs = {pushed};
   return append(std::move(result));
+}
+
+namespace {
+
+struct UnnestCorrelatedEq {
+  ExpressionRef outerExpr;
+  ExpressionRef innerExpr;
+  ColumnRef outerCol;
+  ColumnRef innerCol;
+};
+
+std::string uppercaseAscii(std::string s) {
+  for (char &ch : s)
+    ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+  return s;
+}
+
+bool containsSingleOutput(const RelNode &node, const ColumnRef &col) {
+  return std::count_if(node.outputs.begin(), node.outputs.end(), [&](const ColumnRef &out) {
+           return same(out, col);
+         }) == 1;
+}
+
+bool isPureInnerExpr(const LogicalPlan &plan, ExpressionRef ref, compiler::QueryId innerQueryId,
+                     const RelNode &innerSource, std::size_t depth = 0) {
+  using compiler::ExprKind;
+  if (depth > 32) return false;
+  const auto &e = modelExpression(plan, ref);
+  if (e.localSymbol || e.kind == ExprKind::Subquery || e.kind == ExprKind::Exists) return false;
+  if ((e.kind == ExprKind::In || e.kind == ExprKind::Quantified) && e.query != 0) return false;
+  if (e.binding && e.binding->scope != innerQueryId) return false;
+  if (e.kind == ExprKind::Name) {
+    const auto col = boundScalarColumn(plan, ref);
+    return col && containsSingleOutput(innerSource, *col);
+  }
+  if (e.kind == ExprKind::Call) {
+    if (e.extraOrEmpty().window || e.extraOrEmpty().withinGroup) return false;
+    const auto builtin = compiler::builtinOperator(
+        plan.program.sourceDialect, e.name, e.nameQuoted, e.operands.size());
+    if (!builtin || builtin->mayThrow ||
+        compiler::callVolatility(e, plan.program.sourceDialect) !=
+            compiler::FunctionVolatility::Immutable)
+      return false;
+  }
+  for (const auto op : e.operands) {
+    if (!isPureInnerExpr(plan, {ref.query, op}, innerQueryId, innerSource, depth + 1))
+      return false;
+  }
+  return true;
+}
+
+bool isExprUsingOnlyColumns(const LogicalPlan &plan, ExpressionRef ref,
+                            compiler::QueryId queryId, const RelNode &allowedNode,
+                            std::size_t depth = 0) {
+  using compiler::ExprKind;
+  if (depth > 32) return false;
+  const auto &e = modelExpression(plan, ref);
+  if (e.localSymbol || e.kind == ExprKind::Subquery || e.kind == ExprKind::Exists) return false;
+  if ((e.kind == ExprKind::In || e.kind == ExprKind::Quantified) && e.query != 0) return false;
+  if (e.binding && e.binding->scope != queryId) return false;
+  if (e.kind == ExprKind::Name) {
+    const auto col = resolveColumn(plan, ref);
+    return col && containsSingleOutput(allowedNode, *col);
+  }
+  if (e.kind == ExprKind::Call) {
+    if (e.extraOrEmpty().window || e.extraOrEmpty().withinGroup) return false;
+    const auto builtin = compiler::builtinOperator(
+        plan.program.sourceDialect, e.name, e.nameQuoted, e.operands.size());
+    if (!builtin || builtin->mayThrow ||
+        compiler::callVolatility(e, plan.program.sourceDialect) !=
+            compiler::FunctionVolatility::Immutable)
+      return false;
+  }
+  for (const auto op : e.operands) {
+    if (!isExprUsingOnlyColumns(plan, {ref.query, op}, queryId, allowedNode, depth + 1))
+      return false;
+  }
+  return true;
+}
+
+std::optional<UnnestCorrelatedEq> extractCorrelatedEquality(
+    const LogicalPlan &plan, ExpressionRef predRef, compiler::QueryId outerQueryId,
+    const RelNode &leftNode, const RelNode &innerSource) {
+  using compiler::ExprKind;
+  using compiler::TypeFamily;
+  const auto &e = modelExpression(plan, predRef);
+  if (e.kind != ExprKind::Binary || e.value != "=" || e.operands.size() != 2) return {};
+  const ExpressionRef lhs{predRef.query, e.operands[0]};
+  const ExpressionRef rhs{predRef.query, e.operands[1]};
+  auto tryPair = [&](ExpressionRef oRef, ExpressionRef iRef) -> std::optional<UnnestCorrelatedEq> {
+    const auto oCol = scopedScalarColumn(plan, oRef, outerQueryId);
+    const auto iCol = boundScalarColumn(plan, iRef);
+    if (!oCol || !iCol) return {};
+    if (!containsSingleOutput(leftNode, *oCol) || !containsSingleOutput(innerSource, *iCol))
+      return {};
+    const auto &oType = plan.program.types.get(modelExpression(plan, oRef).sqlType);
+    const auto &iType = plan.program.types.get(modelExpression(plan, iRef).sqlType);
+    if (oType.family == TypeFamily::Unknown || oType.family == TypeFamily::Null ||
+        oType.family != iType.family)
+      return {};
+    return UnnestCorrelatedEq{oRef, iRef, *oCol, *iCol};
+  };
+  if (auto eq = tryPair(lhs, rhs)) return eq;
+  return tryPair(rhs, lhs);
+}
+
+// Strict COUNT-bug guard: only NULL-on-empty scalar aggregates are safe when
+// turning a correlated aggregate subquery into an inner/left group-by join.
+bool isSafeNullOnEmptyAggregate(const LogicalPlan &plan, ExpressionRef ref) {
+  using compiler::ExprKind;
+  const auto &expr = modelExpression(plan, ref);
+  if (expr.kind != ExprKind::Call || expr.operands.size() != 1 ||
+      expr.extraOrEmpty().window || expr.extraOrEmpty().withinGroup)
+    return false;
+  std::string fn;
+  if (const auto builtin = compiler::builtinOperator(
+          plan.program.sourceDialect, expr.name, expr.nameQuoted, 1)) {
+    if (builtin->kind != compiler::RoutineKind::Aggregate) return false;
+    fn = uppercaseAscii(builtin->name);
+  } else if (!expr.name.empty()) {
+    fn = uppercaseAscii(expr.name.back());
+  }
+  return fn == "AVG" || fn == "MIN" || fn == "MAX" || fn == "SUM";
+}
+
+std::optional<std::pair<ColumnRef, compiler::ExprId>> appendSyntheticColumn(
+    LogicalPlan &plan, PlannerContext &c, compiler::QueryId outerQueryId,
+    const compiler::ModelExpression &sampleExpr, std::string_view prefix) {
+  using namespace compiler;
+  if (!outerQueryId || outerQueryId > plan.program.queries.size()) return {};
+  auto &owner = plan.program.queries[outerQueryId - 1];
+  if (owner.tables.size() >= 256 || owner.expressions.size() >= c.options.maxNodes) return {};
+  const std::size_t ordinal = owner.tables.size();
+  const std::string name = std::string(prefix) + std::to_string(ordinal);
+  auto definition = std::make_shared<TableDefinition>();
+  definition->name = name;
+  ColumnDefinition colDef;
+  colDef.name = name;
+  colDef.type = sampleExpr.type;
+  colDef.sqlType = std::make_shared<const SqlType>(plan.program.types.get(sampleExpr.sqlType));
+  definition->columns.push_back(std::move(colDef));
+  ModelTable binding;
+  binding.pseudo = true;
+  binding.definition = std::move(definition);
+  ModelExpression key;
+  key.kind = ExprKind::Name;
+  key.origin = sampleExpr.origin;
+  key.name = {name};
+  key.nameQuoted = {true};
+  key.type = sampleExpr.type;
+  key.sqlType = sampleExpr.sqlType;
+  key.binding = ColumnBinding{ordinal, 0, outerQueryId};
+  c.charge(sizeof(ModelTable) + sizeof(TableDefinition) + sizeof(ColumnDefinition) +
+           sizeof(ModelExpression) + 4 * name.size() + 64);
+  owner.tables.push_back(std::move(binding));
+  const ExprId exprId = static_cast<ExprId>(owner.expressions.size());
+  owner.expressions.push_back(std::move(key));
+  return std::pair<ColumnRef, ExprId>{ColumnRef{outerQueryId, ordinal, name}, exprId};
+}
+
+std::optional<RelNode> buildOutputRestoreProject(
+    LogicalPlan &plan, PlannerContext &c, compiler::QueryId outerQueryId,
+    compiler::SourceRange origin, RelId inputId, const std::vector<ColumnRef> &targetOutputs) {
+  using namespace compiler;
+  if (!outerQueryId || outerQueryId > plan.program.queries.size()) return {};
+  auto &owner = plan.program.queries[outerQueryId - 1];
+  RelNode proj;
+  proj.kind = RelKind::Project;
+  proj.query = outerQueryId;
+  proj.origin = origin;
+  proj.inputs = {inputId};
+  proj.outputs = targetOutputs;
+  for (const auto &col : targetOutputs) {
+    if (col.query != outerQueryId || col.table >= owner.tables.size()) return {};
+    ExprId matched = 0;
+    for (ExprId i = 1; i < owner.expressions.size(); ++i) {
+      const auto &e = owner.expressions[i];
+      if (e.kind == ExprKind::Name && !e.localSymbol && !e.outputColumn && e.binding &&
+          e.binding->scope == col.query && e.binding->table == col.table) {
+        const auto resolved = resolveColumn(plan, {outerQueryId, i});
+        if (resolved && same(*resolved, col)) {
+          matched = i;
+          break;
+        }
+      }
+    }
+    if (!matched) {
+      const auto &tbl = owner.tables[col.table];
+      if (!tbl.definition) return {};
+      std::optional<std::size_t> colIdx;
+      for (std::size_t k = 0; k < tbl.definition->columns.size(); ++k) {
+        if (tbl.definition->columns[k].name == col.name) {
+          colIdx = k;
+          break;
+        }
+      }
+      if (!colIdx || owner.expressions.size() >= c.options.maxNodes) return {};
+      const auto &cdef = tbl.definition->columns[*colIdx];
+      ModelExpression refExpr;
+      refExpr.kind = ExprKind::Name;
+      refExpr.origin = origin;
+      refExpr.name = {cdef.name};
+      refExpr.type = cdef.type;
+      if (cdef.sqlType)
+        refExpr.sqlType = plan.program.types.intern(*cdef.sqlType);
+      refExpr.binding = ColumnBinding{col.table, *colIdx, outerQueryId};
+      c.charge(sizeof(ModelExpression) + cdef.name.size());
+      matched = static_cast<ExprId>(owner.expressions.size());
+      owner.expressions.push_back(std::move(refExpr));
+    }
+    proj.keys.push_back({outerQueryId, matched});
+  }
+  return proj;
+}
+
+} // namespace
+
+RelId HepPlanner::unnestDependentJoin(RelId id, const RelNode &node) {
+  using namespace compiler;
+  if (node.inputs.size() != 2 || node.query == 0 || node.query > plan.program.queries.size())
+    return id;
+
+  const auto &outer = modelQuery(plan, node.query);
+  if (outer.kind != StatementKind::Select) return id;
+
+  // Pattern A: Correlated scalar aggregate subquery in WHERE Filter.
+  if (node.kind == RelKind::Filter && !node.predicates.empty() && node.predicates.size() <= 64) {
+    const auto &left = plan.nodes.at(node.inputs[0]);
+    const auto &dependency = plan.nodes.at(node.inputs[1]);
+    if (left.query == outer.id && columns(node.outputs, left.outputs) &&
+        dependency.kind == RelKind::Subquery && dependency.scalar &&
+        dependency.correlated && dependency.inputs.size() == 1 &&
+        !properties(node.inputs[0]).mayHaveEffects) {
+      auto isSupportedCmpOp = [](const std::string &op) {
+        return op == "=" || op == "<>" || op == "!=" ||
+               op == "<" || op == "<=" || op == ">" || op == ">=";
+      };
+      for (const auto selectedRef : node.predicates) {
+        c.stop();
+        if (selectedRef.query != outer.id) continue;
+        const auto &cmpExpr = modelExpression(plan, selectedRef);
+        if (cmpExpr.kind != ExprKind::Binary || cmpExpr.operands.size() != 2 ||
+            !isSupportedCmpOp(cmpExpr.value))
+          continue;
+        std::optional<std::size_t> subqSlot;
+        for (std::size_t s = 0; s < 2; ++s) {
+          const auto &op = modelExpression(plan, {outer.id, cmpExpr.operands[s]});
+          if (op.kind == ExprKind::Subquery && op.query != 0) {
+            if (subqSlot) { subqSlot.reset(); break; }
+            subqSlot = s;
+          }
+        }
+        if (!subqSlot) continue;
+        const ExprId subqOperandId = cmpExpr.operands[*subqSlot];
+        const ExprId otherOperandId = cmpExpr.operands[1 - *subqSlot];
+        if (!isExprUsingOnlyColumns(plan, {outer.id, otherOperandId}, outer.id, left))
+          continue;
+        const auto &subqExpr = modelExpression(plan, {outer.id, subqOperandId});
+        const auto &inner = modelQuery(plan, subqExpr.query);
+        if (inner.kind != StatementKind::Select || inner.scope.parent != outer.id ||
+            inner.distinct || inner.limit || inner.offset || inner.having ||
+            inner.setOperation || !inner.groupBy.empty() || !inner.groupingSets.empty() ||
+            !inner.orderBy.empty() || !inner.ctes.empty() ||
+            inner.tables.size() != 1 || inner.projections.size() != 1)
+          continue;
+
+        const auto &innerProject = plan.nodes.at(dependency.inputs.front());
+        if (innerProject.kind != RelKind::Project || innerProject.query != inner.id ||
+            innerProject.inputs.size() != 1 || innerProject.keys.size() != 1)
+          continue;
+        const auto aggRef = innerProject.keys.front();
+        if (!isSafeNullOnEmptyAggregate(plan, aggRef)) continue;
+
+        const auto &innerAgg = plan.nodes.at(innerProject.inputs.front());
+        if (innerAgg.kind != RelKind::Aggregate || innerAgg.query != inner.id ||
+            innerAgg.distinct || !innerAgg.keys.empty() || !innerAgg.groupingSets.empty() ||
+            innerAgg.inputs.size() != 1)
+          continue;
+        const auto &innerFilter = plan.nodes.at(innerAgg.inputs.front());
+        if (innerFilter.kind != RelKind::Filter || innerFilter.query != inner.id ||
+            innerFilter.inputs.size() != 1 || innerFilter.predicates.empty())
+          continue;
+        const RelId innerSourceId = innerFilter.inputs.front();
+        const auto &innerSource = plan.nodes.at(innerSourceId);
+        if (innerSource.query != inner.id || properties(innerSourceId).mayHaveEffects)
+          continue;
+
+        const auto &aggCallExpr = modelExpression(plan, aggRef);
+        if (!isPureInnerExpr(plan, {inner.id, aggCallExpr.operands.front()}, inner.id, innerSource))
+          continue;
+
+        std::vector<ExpressionRef> corrPreds;
+        std::vector<UnnestCorrelatedEq> corrEqs;
+        std::vector<ExpressionRef> localInnerPreds;
+        bool validInnerPreds = true;
+        for (const auto pRef : innerFilter.predicates) {
+          c.stop();
+          if (pRef.query != inner.id) { validInnerPreds = false; break; }
+          if (const auto eq = extractCorrelatedEquality(plan, pRef, outer.id, left, innerSource)) {
+            corrPreds.push_back(pRef);
+            corrEqs.push_back(*eq);
+          } else if (isPureInnerExpr(plan, pRef, inner.id, innerSource)) {
+            localInnerPreds.push_back(pRef);
+          } else {
+            validInnerPreds = false;
+            break;
+          }
+        }
+        if (!validInnerPreds || corrPreds.empty()) continue;
+
+        auto pre = membershipPreFilter(node, selectedRef);
+        if (!pre) continue;
+
+        const QueryId outerId = outer.id;
+        const QueryId innerId = inner.id;
+        const ModelExpression cmpExprCopy = cmpExpr;
+        const ModelExpression aggCallExprCopy = aggCallExpr;
+        const auto innerSourceOutputs = innerSource.outputs;
+        const SourceRange innerFilterOrigin = innerFilter.origin;
+        const SourceRange innerAggOrigin = innerAgg.origin;
+        const SourceRange innerProjOrigin = innerProject.origin;
+
+        RelId innerInputId = innerSourceId;
+        if (!localInnerPreds.empty()) {
+          RelNode localFilter;
+          localFilter.kind = RelKind::Filter;
+          localFilter.query = innerId;
+          localFilter.origin = innerFilterOrigin;
+          localFilter.inputs = {innerSourceId};
+          localFilter.outputs = innerSourceOutputs;
+          localFilter.predicates = std::move(localInnerPreds);
+          innerInputId = append(std::move(localFilter));
+        }
+
+        std::vector<ExpressionRef> groupKeys;
+        std::vector<ColumnRef> groupCols;
+        for (const auto &eq : corrEqs) {
+          const bool seen = std::any_of(groupCols.begin(), groupCols.end(),
+                                        [&](const ColumnRef &col) { return same(col, eq.innerCol); });
+          if (!seen) {
+            groupKeys.push_back(eq.innerExpr);
+            groupCols.push_back(eq.innerCol);
+          }
+        }
+
+        RelNode newAgg;
+        newAgg.kind = RelKind::Aggregate;
+        newAgg.query = innerId;
+        newAgg.origin = innerAggOrigin;
+        newAgg.inputs = {innerInputId};
+        newAgg.outputs = innerSourceOutputs;
+        newAgg.keys = groupKeys;
+        const RelId newAggId = append(std::move(newAgg));
+
+        const auto aggFieldAndExpr =
+            appendSyntheticColumn(plan, c, outerId, aggCallExprCopy, "quesail_unnest_agg_");
+        if (!aggFieldAndExpr) continue;
+        const auto [aggField, aggRefExprId] = *aggFieldAndExpr;
+
+        RelNode newInnerProj;
+        newInnerProj.kind = RelKind::Project;
+        newInnerProj.query = innerId;
+        newInnerProj.origin = innerProjOrigin;
+        newInnerProj.inputs = {newAggId};
+        newInnerProj.keys = groupKeys;
+        newInnerProj.keys.push_back(aggRef);
+        newInnerProj.outputs = groupCols;
+        newInnerProj.outputs.push_back(aggField);
+        const RelId newInnerProjId = append(std::move(newInnerProj));
+
+        RelId leftInputId = node.inputs[0];
+        if (!pre->predicates.empty()) leftInputId = append(std::move(*pre));
+
+        RelNode joinNode;
+        joinNode.kind = RelKind::Join;
+        joinNode.join = JoinKind::Inner;
+        joinNode.correlated = false;
+        joinNode.query = outerId;
+        joinNode.origin = node.origin;
+        joinNode.inputs = {leftInputId, newInnerProjId};
+        joinNode.predicates = std::move(corrPreds);
+        joinNode.outputs = plan.nodes.at(leftInputId).outputs;
+        const auto &rOut = plan.nodes.at(newInnerProjId).outputs;
+        joinNode.outputs.insert(joinNode.outputs.end(), rOut.begin(), rOut.end());
+        const RelId joinId = append(std::move(joinNode));
+
+        auto &outerQueryMut = plan.program.queries[outerId - 1];
+        if (outerQueryMut.expressions.size() >= c.options.maxNodes) continue;
+        ModelExpression rewrittenCmp = cmpExprCopy;
+        rewrittenCmp.operands[*subqSlot] = aggRefExprId;
+        c.charge(sizeof(ModelExpression) + rewrittenCmp.operands.size() * sizeof(ExprId));
+        const ExprId rewrittenCmpId = static_cast<ExprId>(outerQueryMut.expressions.size());
+        outerQueryMut.expressions.push_back(std::move(rewrittenCmp));
+
+        RelNode postFilter;
+        postFilter.kind = RelKind::Filter;
+        postFilter.query = outerId;
+        postFilter.origin = node.origin;
+        postFilter.inputs = {joinId};
+        postFilter.outputs = plan.nodes.at(joinId).outputs;
+        postFilter.predicates = {{outerId, rewrittenCmpId}};
+        const RelId postFilterId = append(std::move(postFilter));
+
+        auto restore = buildOutputRestoreProject(
+            plan, c, outerId, node.origin, postFilterId, node.outputs);
+        if (!restore) continue;
+        return append(std::move(*restore));
+      }
+    }
+    return id;
+  }
+
+  // Pattern B: LATERAL RelKind::Correlate -> regular RelKind::Join.
+  if (node.kind == RelKind::Correlate && node.correlated && !node.distinct && !node.fixedOrder &&
+      (node.join == JoinKind::Inner || node.join == JoinKind::Cross || node.join == JoinKind::Left)) {
+    const auto &left = plan.nodes.at(node.inputs[0]);
+    const auto &right = plan.nodes.at(node.inputs[1]);
+    if (left.query != outer.id || right.kind != RelKind::Subquery || right.scalar ||
+        !right.table || right.inputs.size() != 1 ||
+        properties(node.inputs[0]).mayHaveEffects)
+      return id;
+
+    const auto &innerProject = plan.nodes.at(right.inputs[0]);
+    if (innerProject.kind != RelKind::Project || innerProject.inputs.size() != 1 ||
+        innerProject.query == 0 || innerProject.query == outer.id ||
+        innerProject.keys.size() != innerProject.outputs.size())
+      return id;
+
+    const auto &inner = modelQuery(plan, innerProject.query);
+    if (inner.kind != StatementKind::Select || inner.scope.parent != outer.id ||
+        inner.distinct || inner.limit || inner.offset || inner.having ||
+        inner.setOperation || !inner.orderBy.empty() || !inner.ctes.empty() ||
+        inner.tables.size() != 1)
+      return id;
+
+    const RelNode *innerAggPtr = nullptr;
+    const RelNode *innerFilterPtr = nullptr;
+    const auto &projInput = plan.nodes.at(innerProject.inputs[0]);
+    if (projInput.kind == RelKind::Aggregate) {
+      if (projInput.query != inner.id || projInput.distinct || !projInput.groupingSets.empty() ||
+          projInput.inputs.size() != 1)
+        return id;
+      innerAggPtr = &projInput;
+      const auto &aggInput = plan.nodes.at(projInput.inputs[0]);
+      if (aggInput.kind != RelKind::Filter || aggInput.query != inner.id || aggInput.inputs.size() != 1)
+        return id;
+      innerFilterPtr = &aggInput;
+    } else if (projInput.kind == RelKind::Filter && inner.groupBy.empty() && inner.groupingSets.empty()) {
+      if (projInput.query != inner.id || projInput.inputs.size() != 1)
+        return id;
+      innerFilterPtr = &projInput;
+    } else {
+      return id;
+    }
+
+    if (innerFilterPtr->predicates.empty()) return id;
+    const RelId innerSourceId = innerFilterPtr->inputs[0];
+    const auto &innerSource = plan.nodes.at(innerSourceId);
+    if (innerSource.query != inner.id || properties(innerSourceId).mayHaveEffects)
+      return id;
+
+    // For LEFT LATERAL with global aggregate (empty GROUP BY before unnest),
+    // guard non-key projections against COUNT-bug if we convert into a grouped join.
+    if (innerAggPtr && node.join == JoinKind::Left && innerAggPtr->keys.empty()) {
+      for (const auto projKey : innerProject.keys) {
+        if (!isSafeNullOnEmptyAggregate(plan, projKey)) return id;
+      }
+    }
+
+    for (const auto projKey : innerProject.keys) {
+      const auto &e = modelExpression(plan, projKey);
+      if (innerAggPtr && isSafeNullOnEmptyAggregate(plan, projKey)) {
+        if (!isPureInnerExpr(plan, {inner.id, e.operands.front()}, inner.id, innerSource))
+          return id;
+      } else if (!isPureInnerExpr(plan, projKey, inner.id, innerSource)) {
+        return id;
+      }
+    }
+
+    std::vector<ExpressionRef> corrPreds;
+    std::vector<UnnestCorrelatedEq> corrEqs;
+    std::vector<ExpressionRef> localInnerPreds;
+    for (const auto pRef : innerFilterPtr->predicates) {
+      c.stop();
+      if (pRef.query != inner.id) return id;
+      if (const auto eq = extractCorrelatedEquality(plan, pRef, outer.id, left, innerSource)) {
+        corrPreds.push_back(pRef);
+        corrEqs.push_back(*eq);
+      } else if (isPureInnerExpr(plan, pRef, inner.id, innerSource)) {
+        localInnerPreds.push_back(pRef);
+      } else {
+        return id;
+      }
+    }
+    if (corrPreds.empty()) return id;
+
+    const QueryId innerId = inner.id;
+    const auto innerSourceOutputs = innerSource.outputs;
+    const SourceRange innerFilterOrigin = innerFilterPtr->origin;
+    std::optional<RelNode> innerAggCopy;
+    if (innerAggPtr) innerAggCopy = *innerAggPtr;
+    RelNode newInnerProj = innerProject;
+    RelNode newSubquery = right;
+
+    RelId rebuiltInnerId = innerSourceId;
+    if (!localInnerPreds.empty()) {
+      RelNode localFilter;
+      localFilter.kind = RelKind::Filter;
+      localFilter.query = innerId;
+      localFilter.origin = innerFilterOrigin;
+      localFilter.inputs = {innerSourceId};
+      localFilter.outputs = innerSourceOutputs;
+      localFilter.predicates = std::move(localInnerPreds);
+      rebuiltInnerId = append(std::move(localFilter));
+    }
+
+    if (innerAggCopy) {
+      RelNode newAgg = std::move(*innerAggCopy);
+      newAgg.inputs = {rebuiltInnerId};
+      newAgg.outputs = innerSourceOutputs;
+      for (const auto &eq : corrEqs) {
+        const bool alreadyKey = std::any_of(newAgg.keys.begin(), newAgg.keys.end(), [&](ExpressionRef k) {
+          const auto col = boundScalarColumn(plan, k);
+          return col && same(*col, eq.innerCol);
+        });
+        if (!alreadyKey) newAgg.keys.push_back(eq.innerExpr);
+      }
+      rebuiltInnerId = append(std::move(newAgg));
+    }
+
+    newInnerProj.inputs = {rebuiltInnerId};
+    newSubquery.correlated = false;
+    newSubquery.inputs = {append(std::move(newInnerProj))};
+    const RelId newSubqId = append(std::move(newSubquery));
+
+    RelNode joinNode = node;
+    joinNode.kind = RelKind::Join;
+    joinNode.join = (node.join == JoinKind::Cross ? JoinKind::Inner : node.join);
+    joinNode.correlated = false;
+    joinNode.inputs = {node.inputs[0], newSubqId};
+    joinNode.predicates.insert(joinNode.predicates.end(), corrPreds.begin(), corrPreds.end());
+    joinNode.outputs = node.outputs;
+    return append(std::move(joinNode));
+  }
+
+  return id;
 }
 
 } // namespace quesail::sql::optimizer::detail

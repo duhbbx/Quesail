@@ -367,6 +367,8 @@ struct LanguageOptions : ServerVersionOptions {
   // Optional editor analysis. Execution, conversion and completion do not
   // need to collect projection reads and leave this at zero.
   std::size_t unreferencedOutputLimit = 0;
+  // Optional byte offset for expected-token probe collection in the parser.
+  std::optional<std::size_t> expectedTokensCursor = std::nullopt;
 };
 constexpr bool jsonMembershipDialect(Dialect dialect) {
   return dialect == Dialect::MySQL || dialect == Dialect::TiDB;

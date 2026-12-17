@@ -1,4 +1,5 @@
 #include "sql_outline.hpp"
+#include "sql_document_snapshot.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "editor.hpp"
@@ -29,6 +30,8 @@ enum ItemRole { BeginRole = Qt::UserRole, EndRole, KeyRole };
 struct OutlineResult {
     sc::SqlOutline outline;
     QVector<int> offsets;
+    std::shared_ptr<const sc::SqlOutline> sharedOutline;
+    std::shared_ptr<const QVector<int>> sharedOffsets;
 };
 
 class OutlineTask final : public QObject, public QRunnable {
@@ -36,12 +39,16 @@ class OutlineTask final : public QObject, public QRunnable {
 public:
     QString source;
     sc::Dialect dialect;
+    SqlDocumentSnapshotPtr docSnapshot;
     std::shared_ptr<std::atomic_bool> cancel;
     std::shared_ptr<OutlineResult> result = std::make_shared<OutlineResult>();
 
     void run() override {
         try {
-            const auto bytes = source.toUtf8();
+            const bool useDocSnap = docSnapshot &&
+                                    docSnapshot->dialect() == dialect &&
+                                    docSnapshot->text() == source;
+            const QByteArray bytes = useDocSnap ? docSnapshot->utf8() : source.toUtf8();
             if (bytes.size() > outlineBytes) {
                 result->outline.truncated = true;
             } else if (!cancel->load()) {
@@ -54,22 +61,33 @@ public:
                 options.shouldStop = [flag = cancel, deadline] {
                     return flag->load() || std::chrono::steady_clock::now() >= deadline;
                 };
-                result->outline = sc::outlineSql(dialect, bytes.toStdString(), options);
-                if (!cancel->load() && !result->outline.roots.empty()) {
-                    result->offsets.resize(bytes.size() + 1);
-                    int utf16 = 0;
-                    for (int i = 0; i < bytes.size(); ++i) {
-                        const auto lead = static_cast<unsigned char>(bytes[i]);
-                        result->offsets[i] = utf16;
-                        if ((lead & 0xc0) != 0x80) utf16 += lead >= 0xf0 ? 2 : 1;
+                if (useDocSnap) {
+                    result->sharedOutline = docSnapshot->outline(options);
+                    if (!cancel->load() && result->sharedOutline && !result->sharedOutline->roots.empty()) {
+                        result->sharedOffsets = docSnapshot->utf16Offsets();
                     }
-                    result->offsets[bytes.size()] = utf16;
+                } else {
+                    result->outline = sc::outlineSql(dialect, bytes.toStdString(), options);
+                    if (!cancel->load() && !result->outline.roots.empty()) {
+                        result->offsets.resize(bytes.size() + 1);
+                        int utf16 = 0;
+                        for (int i = 0; i < bytes.size(); ++i) {
+                            const auto lead = static_cast<unsigned char>(bytes[i]);
+                            result->offsets[i] = utf16;
+                            if ((lead & 0xc0) != 0x80) utf16 += lead >= 0xf0 ? 2 : 1;
+                        }
+                        result->offsets[bytes.size()] = utf16;
+                    }
                 }
             }
         } catch (const std::exception &) {
+            result->sharedOutline.reset();
+            result->sharedOffsets.reset();
             result->outline = {};
             result->outline.partial = true;
         } catch (...) {
+            result->sharedOutline.reset();
+            result->sharedOffsets.reset();
             result->outline = {};
             result->outline.partial = true;
         }
@@ -229,14 +247,19 @@ void SqlEditorArea::launch() {
     auto *task = new OutlineTask;
     task->dialect = editor_->highlightDialect();
     task->cancel = std::make_shared<std::atomic_bool>(false);
-    task->source = editor_->textSnapshot();
+    task->docSnapshot = editor_->documentSnapshot();
+    task->source = task->docSnapshot ? task->docSnapshot->text() : editor_->textSnapshot();
     const auto stamp = generation_;
     auto cancel = task->cancel;
     connect(task, &OutlineTask::finished, this, [this, result = task->result, stamp] {
         running_ = false;
         cancel_.reset();
-        if (stamp == generation_ && outlineOpen() && isVisible())
-            showOutline(result->outline, result->offsets);
+        if (stamp == generation_ && outlineOpen() && isVisible()) {
+            static const QVector<int> emptyOffsets;
+            const auto &outlineRef = result->sharedOutline ? *result->sharedOutline : result->outline;
+            const auto &offsetsRef = result->sharedOffsets ? *result->sharedOffsets : emptyOffsets;
+            showOutline(outlineRef, result->sharedOutline ? offsetsRef : result->offsets);
+        }
         else if (!debounce_.isActive() && outlineOpen() && isVisible() && unavailableReason().isEmpty())
             debounce_.start(0);
     }, Qt::QueuedConnection);

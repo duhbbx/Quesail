@@ -3363,12 +3363,29 @@ void Completer::keywords() {
       return;
     }
     if(expect==Expect::Type && castTypeSlot && dialect==Dialect::MySQL)words=mysqlCastTypeNames();
+    const ExpectedTokenSet *activeExpected =
+        aliasExpectedTokens ? &*aliasExpectedTokens
+                            : (parsed ? &parsed->expectedTokens : nullptr);
+    const bool useExpectedKeywords =
+        expect != Expect::Type && expect != Expect::Statement &&
+        expect != Expect::QueryStart && activeExpected &&
+        !activeExpected->keywords.empty();
+    auto leadingKeywordToken = [](std::string_view phrase) {
+      const auto space = phrase.find(' ');
+      return asciiUpper(space == std::string_view::npos ? phrase : phrase.substr(0, space));
+    };
     for (const auto &w : words) {
       if (expect == Expect::Type)
         add(w, w, "data type", CompletionKind::Type, 130);
-      else
-        grammarKeyword(w, "keyword", expect == Expect::Statement || expect == Expect::QueryStart
-            ? (w=="SELECT"?180:w=="CREATE" || w=="RETURN"?140:120) : 40);
+      else {
+        int prio = 40;
+        if (expect == Expect::Statement || expect == Expect::QueryStart)
+          prio = (w == "SELECT" ? 180 : (w == "CREATE" || w == "RETURN" ? 140 : 120));
+        else if (useExpectedKeywords &&
+                 activeExpected->containsKeyword(leadingKeywordToken(w)))
+          prio = 95;
+        grammarKeyword(w, "keyword", prio);
+      }
     }
   }
 

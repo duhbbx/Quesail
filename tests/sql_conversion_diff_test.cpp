@@ -227,6 +227,86 @@ int main() {
               "Cross-dialect converted tables join query mismatch");
     }
 
+    // 8. Phase 16B: Date/time, string, math/null, JSON path, pagination, and UPSERT differential tests
+    {
+      const std::string dtSql = convertChecked(
+          Dialect::MySQL,
+          "SELECT YEAR('2026-05-12'), MONTH('2026-05-12'), DAY('2026-05-12'), "
+          "DATEDIFF('2026-05-20', '2026-05-12'), DATE_FORMAT('2026-05-12', '%Y/%m/%d');",
+          opts);
+      const auto dtRows = queryRows(sqlite.db, dtSql);
+      require(dtRows.size() == 1 &&
+                  dtRows[0] == Row({"2026", "5", "12", "8", "2026/05/12"}),
+              "Date/time differential conversion mismatch");
+
+      const std::string strSql = convertChecked(
+          Dialect::MySQL,
+          "SELECT LEFT(u.name, 3), RIGHT(u.name, 2), CONCAT(u.name, '-', i.sku), "
+          "GREATEST(10, 25, 5), LEAST(10, 25, 5), NULLIF(i.qty, 5) "
+          "FROM pg_users u INNER JOIN my_items i ON i.id = u.id ORDER BY u.id;",
+          opts);
+      const auto strRows = queryRows(sqlite.db, strSql);
+      require(strRows.size() == 1 &&
+                  strRows[0] == Row({"Ali", "ce", "Alice-SKU-10", "25", "5", "<NULL>"}),
+              "String/comparison differential conversion mismatch");
+
+      const std::string jsonSqlMy = convertChecked(
+          Dialect::MySQL,
+          "SELECT JSON_EXTRACT(meta, '$.tier') FROM pg_users ORDER BY id;",
+          opts);
+      const auto jsonRowsMy = queryRows(sqlite.db, jsonSqlMy);
+      require(jsonRowsMy.size() == 2 &&
+                  jsonRowsMy[0][0] == "1" && jsonRowsMy[1][0] == "2",
+              "MySQL JSON_EXTRACT differential execution mismatch");
+
+      const std::string jsonSqlMs = convertChecked(
+          Dialect::SQLServer,
+          "SELECT JSON_VALUE(meta, '$.tier') FROM pg_users ORDER BY id;",
+          opts);
+      const auto jsonRowsMs = queryRows(sqlite.db, jsonSqlMs);
+      require(jsonRowsMs.size() == 2 &&
+                  jsonRowsMs[0][0] == "1" && jsonRowsMs[1][0] == "2",
+              "SQL Server JSON_VALUE differential execution mismatch");
+
+      const std::string pageMs = convertChecked(
+          Dialect::SQLServer,
+          "SELECT TOP 1 name FROM pg_users ORDER BY id;",
+          opts);
+      const std::string pageMy = convertChecked(
+          Dialect::MySQL,
+          "SELECT name FROM pg_users ORDER BY id LIMIT 1, 1;",
+          opts);
+      const std::string pagePg = convertChecked(
+          Dialect::PostgreSQL,
+          "SELECT name FROM pg_users ORDER BY id OFFSET 1 ROWS FETCH NEXT 1 ROWS ONLY;",
+          opts);
+      require(queryRows(sqlite.db, pageMs) == std::vector<Row>{{"Alice"}} &&
+                  queryRows(sqlite.db, pageMy) == std::vector<Row>{{"Bob"}} &&
+                  queryRows(sqlite.db, pagePg) == std::vector<Row>{{"Bob"}},
+              "Cross-dialect pagination differential execution mismatch");
+
+      const std::string upsertPg = convertChecked(
+          Dialect::PostgreSQL,
+          "INSERT INTO pg_users (id, name, score, active, meta, bio) "
+          "VALUES (1, 'Alice2', 99.0, 1, '{}', 'updated') "
+          "ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name;",
+          opts);
+      execSql(sqlite.db, upsertPg);
+      require(queryRows(sqlite.db, "SELECT name FROM pg_users WHERE id = 1;") ==
+                  std::vector<Row>{{"Alice2"}},
+              "PG -> SQLite ON CONFLICT DO UPDATE execution mismatch");
+
+      const std::string insertIgnoreMy = convertChecked(
+          Dialect::MySQL,
+          "INSERT IGNORE INTO pg_users (id, name, score, active, meta, bio) "
+          "VALUES (1, 'Ignored', 0, 0, '{}', NULL);",
+          opts);
+      execSql(sqlite.db, insertIgnoreMy);
+      require(queryRows(sqlite.db, "SELECT name FROM pg_users WHERE id = 1;") ==
+                  std::vector<Row>{{"Alice2"}},
+              "MySQL INSERT IGNORE -> SQLite ON CONFLICT DO NOTHING execution mismatch");
+    }
+
     std::cout << "PASS conversion_diff: executed PG/MySQL/SQLServer DDL and 10+ cross-dialect queries in SQLite\n";
     return 0;
   } catch (const std::exception &e) {

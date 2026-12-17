@@ -393,6 +393,15 @@ void plan(std::ostream &out, const PhysicalPlan &p) {
       out << ",\"topNPerGroupLimit\":" << *n.topNPerGroupLimit;
     const bool emitOrderKeys = std::any_of(n.orderKeys.begin(), n.orderKeys.end(),
         [](const OrderKey &k) { return k.descending || !k.nullOrdering.empty(); });
+    if (n.distribution.kind != DistributionKind::Any) {
+      out << ",\"distribution\":{\"kind\":" << json(distributionKindName(n.distribution.kind))
+          << ",\"keys\":[";
+      for (std::size_t i = 0; i < n.distribution.keys.size(); ++i) {
+        if (i) out << ',';
+        column(out, n.distribution.keys[i]);
+      }
+      out << "]}";
+    }
     if (emitOrderKeys) {
       out << ",\"orderKeys\":[";
       for (std::size_t i = 0; i < n.orderKeys.size(); ++i) {

@@ -1671,7 +1671,7 @@ void sqlServerBulkInsertJson(std::ostream &out, const std::shared_ptr<const Basi
   out << "]}";
 }
 template <class Name, class WriteName>
-void fabricCopyJson(std::ostream &out, const std::shared_ptr<const BasicFabricCopy<Name>> &copy, WriteName writeName) {
+void fabricCopyJson(std::ostream &out, const BasicFabricCopy<Name> *copy, WriteName writeName) {
   if (!copy) return;
   constexpr const char *formats[] = {"csv", "jsonl", "parquet"};
   constexpr const char *locations[] = {"azureBlob", "azureDataLake", "oneLake"};
@@ -3408,7 +3408,7 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
       << ",\"replaceExisting\":" << (s.replaceExisting ? "true" : "false")
       << ",\"source\":" << s.source;
   nativeUpsertJson(out, s.nativeUpsert);
-  synapseCompatibilityJson(out, s.synapseCompatibility);
+  synapseCompatibilityJson(out, s.ext<SynapseCompatibility>());
   drillCommandJson(out, s.drillCommand, [&](const auto &parts) { names(out, c, parts); });
   ydbDeclarationJson(out, c, s.ydbDeclaration);
   if (s.cockroachUpsert) {
@@ -3576,7 +3576,7 @@ void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) 
       << ",\"replaceExisting\":" << (m.replaceExisting ? "true" : "false")
       << ",\"source\":" << m.source;
   nativeUpsertJson(out, m.nativeUpsert);
-  synapseCompatibilityJson(out, m.synapseCompatibility);
+  synapseCompatibilityJson(out, m.ext<SynapseCompatibility>());
   drillCommandJson(out, m.drillCommand, [&](const auto &parts) { strings(out, parts); });
   ydbDeclarationJson(out, c, m.ydbDeclaration);
   if (m.cockroachUpsert) {
@@ -4052,10 +4052,10 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   tiDbRecoveryJson(out, s.tiDbRecovery, [&](const auto &n) { names(out, c, n); },
                   [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); });
   currentOfJson(out, s.currentOf, [&](const auto &n) { names(out, c, {n}); });
-  pinotOptionsJson(out, "pinotOptions", s.pinotOptions);
+  pinotOptionsJson(out, "pinotOptions", s.ext<PinotQueryOptions>());
   clickHouseSettingsJson(out, s.clickHouseSettings);
   clickHouseOutputJson(out, s.clickHouseOutput);
-  netezzaMaintenanceJson(out, s.netezzaMaintenance, [&](const auto &n) { names(out, c, n); },
+  netezzaMaintenanceJson(out, s.ext<BasicNetezzaMaintenance<QualifiedName, NamePart>>(), [&](const auto &n) { names(out, c, n); },
                          [&](const auto &n) { names(out, c, n); });
   ksqlQueryJson(out, s.ksqlQuery);
   sqlAnywhereJson(out, c, s, [&](const auto &name) { names(out, c, name); },
@@ -4106,8 +4106,8 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     db2iLabelJson(out, *s.db2iLabel, [&](const auto &q) { names(out, c, q); },
                  [&](const auto &name) { namePartJson(out, c, name); });
   trinoSessionJson(out, s.trinoSession, [&](const auto &q) { names(out, c, q); });
-  if (s.athenaUnload)
-    athenaUnloadJson(out, *s.athenaUnload, [&](const NamePart &name) { out << json(c.ast.identifier(name.identifier)); });
+  if (const auto *unload = s.ext<BasicAthenaUnload<NamePart>>())
+    athenaUnloadJson(out, *unload, [&](const NamePart &name) { out << json(c.ast.identifier(name.identifier)); });
   damengIdentityInsertJson(out, s.damengIdentityInsert, [&](const auto &q) { names(out, c, q); });
   postgresSearchPathJson(out, s.postgresSearchPath.get());
   informixDatabaseSessionJson(out, s.informixDatabaseSession);
@@ -4186,7 +4186,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   triggerJson(out, s.trigger, [&](const auto &n) { names(out, c, n); });
   packageJson(out,c,s.package,[&](const auto &n){names(out,c,n);});
   copyJson(out, s.copy, [&](const auto &n) { names(out, c, n); });
-  fabricCopyJson(out, s.fabricCopy, [&](const NamePart &name) { out << json(c.ast.identifier(name.identifier)); });
+  fabricCopyJson(out, s.ext<BasicFabricCopy<NamePart>>(), [&](const NamePart &name) { out << json(c.ast.identifier(name.identifier)); });
   sqlServerBulkInsertJson(out, s.sqlServerBulkInsert,
                          [&](const NamePart &name) { out << json(c.ast.identifier(name.identifier)); });
   out << ",\"ddl\":";
@@ -4525,12 +4525,12 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     tiDbRecoveryJson(out, m.tiDbRecovery, [&](const auto &n) { strings(out, n); },
                     [&](const auto &n) { out << json(n); });
     currentOfJson(out, m.currentOf, [&](const auto &n) { out << json(n); });
-    pinotOptionsJson(out, "pinotOptions", m.pinotOptions);
+    pinotOptionsJson(out, "pinotOptions", m.ext<PinotQueryOptions>());
     clickHouseSettingsJson(out, m.clickHouseSettings);
     clickHouseOutputJson(out, m.clickHouseOutput);
-    pinotOptionsJson(out, "pinotEffectiveOptions", m.pinotEffectiveOptions);
+    pinotOptionsJson(out, "pinotEffectiveOptions", m.pinotEffectiveOptions.get());
     if (m.pinotMultiStage) out << ",\"pinotMultiStage\":" << (*m.pinotMultiStage ? "true" : "false");
-    netezzaMaintenanceJson(out, m.netezzaMaintenance, [&](const auto &n) { strings(out, n); },
+    netezzaMaintenanceJson(out, m.ext<BasicNetezzaMaintenance<std::vector<std::string>, std::string>>(), [&](const auto &n) { strings(out, n); },
                            [&](const auto &n) { strings(out, n); });
     ksqlQueryJson(out, m.ksqlQuery);
     sqlAnywhereJson(out, c, m, [&](const auto &name) { strings(out, name); },
@@ -4582,8 +4582,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       db2iLabelJson(out, *m.db2iLabel, [&](const auto &q) { strings(out, q); },
                    [&](const auto &name) { out << json(name); });
     trinoSessionJson(out, m.trinoSession, [&](const auto &q) { strings(out, q); });
-    if (m.athenaUnload)
-      athenaUnloadJson(out, *m.athenaUnload, [&](const std::string &name) { out << json(name); });
+    if (const auto *unload = m.ext<BasicAthenaUnload<std::string>>())
+      athenaUnloadJson(out, *unload, [&](const std::string &name) { out << json(name); });
     damengIdentityInsertJson(out, m.damengIdentityInsert, [&](const auto &q) { strings(out, q); });
     postgresSearchPathJson(out, m.postgresSearchPath.get());
     informixDatabaseSessionJson(out, m.informixDatabaseSession);
@@ -4662,7 +4662,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     triggerJson(out, m.trigger, [&](const auto &n) { strings(out, n); });
     packageJson(out,c,m.package,[&](const auto &n){strings(out,n);});
     copyJson(out, m.copy, [&](const auto &n) { strings(out, n); });
-    fabricCopyJson(out, m.fabricCopy, [&](const std::string &name) { out << json(name); });
+    fabricCopyJson(out, m.ext<BasicFabricCopy<std::string>>(), [&](const std::string &name) { out << json(name); });
     sqlServerBulkInsertJson(out, m.sqlServerBulkInsert, [&](const std::string &name) { out << json(name); });
     if (m.prepared && m.prepared->parameterCount)
       out << ",\"preparedParameterCount\":" << *m.prepared->parameterCount;

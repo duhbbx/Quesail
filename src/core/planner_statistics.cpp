@@ -1,13 +1,17 @@
 #include "quesail/planner_statistics.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/json_integer.hpp"
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMap>
 #include <QRegularExpression>
 #include <QSet>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 namespace quesail {
 namespace {
@@ -34,6 +38,87 @@ QString literal(QString value, const ConnectionProfile &p) {
 }
 std::string text(const QJsonObject &o, const QString &k) {
   return o[k].toString().toStdString();
+}
+std::vector<std::string> parsePgArrayText(const QString &raw) {
+  std::vector<std::string> items;
+  const QString s = raw.trimmed();
+  if (s.size() < 2 || !s.startsWith('{') || !s.endsWith('}'))
+    return items;
+  const QString inner = s.mid(1, s.size() - 2);
+  if (inner.isEmpty())
+    return items;
+  QString current;
+  bool inQuotes = false;
+  bool quoted = false;
+  for (int i = 0; i < inner.size(); ++i) {
+    const QChar ch = inner.at(i);
+    if (inQuotes) {
+      if (ch == '\\' && i + 1 < inner.size()) {
+        current.append(inner.at(++i));
+      } else if (ch == '"') {
+        inQuotes = false;
+      } else {
+        current.append(ch);
+      }
+    } else if (ch == '"') {
+      inQuotes = true;
+      quoted = true;
+    } else if (ch == ',') {
+      if (quoted || current.compare(QStringLiteral("NULL"), Qt::CaseInsensitive) != 0)
+        items.push_back(current.trimmed().toStdString());
+      current.clear();
+      quoted = false;
+    } else {
+      current.append(ch);
+    }
+  }
+  if (quoted || !current.trimmed().isEmpty()) {
+    if (quoted || current.compare(QStringLiteral("NULL"), Qt::CaseInsensitive) != 0)
+      items.push_back(current.trimmed().toStdString());
+  }
+  return items;
+}
+std::vector<double> parseDoubleList(const QString &raw) {
+  std::vector<double> out;
+  for (const auto &token : parsePgArrayText(raw)) {
+    bool ok = false;
+    const double val = QString::fromStdString(token).toDouble(&ok);
+    if (ok && std::isfinite(val))
+      out.push_back(val);
+  }
+  return out;
+}
+void parsePartitionExpression(const QString &expr, opt::PartitionRangeBound &bound) {
+  static const QRegularExpression rangeRe(
+      QStringLiteral("FOR\\s+VALUES\\s+FROM\\s*\\(([^\\)]*)\\)\\s*TO\\s*\\(([^\\)]*)\\)"),
+      QRegularExpression::CaseInsensitiveOption);
+  const auto m = rangeRe.match(expr);
+  if (m.hasMatch()) {
+    auto parseBound = [](QString s) -> std::optional<double> {
+      s = s.trimmed();
+      if (s.startsWith('\'') && s.endsWith('\'') && s.size() >= 2)
+        s = s.mid(1, s.size() - 2);
+      bool ok = false;
+      const double v = s.toDouble(&ok);
+      return ok && std::isfinite(v) ? std::optional<double>{v} : std::nullopt;
+    };
+    bound.lowerInclusive = parseBound(m.captured(1));
+    bound.upperExclusive = parseBound(m.captured(2));
+    return;
+  }
+  static const QRegularExpression listRe(
+      QStringLiteral("FOR\\s+VALUES\\s+IN\\s*\\(([^\\)]*)\\)"),
+      QRegularExpression::CaseInsensitiveOption);
+  const auto lm = listRe.match(expr);
+  if (lm.hasMatch()) {
+    for (QString part : lm.captured(1).split(',', Qt::SkipEmptyParts)) {
+      part = part.trimmed();
+      if (part.startsWith('\'') && part.endsWith('\'') && part.size() >= 2)
+        part = part.mid(1, part.size() - 2);
+      if (!part.isEmpty() && bound.listValues.size() < 128)
+        bound.listValues.push_back(part.toStdString());
+    }
+  }
 }
 } // namespace
 PlannerStatisticsSnapshot collectPlannerStatistics(Database &db,
@@ -78,21 +163,25 @@ PlannerStatisticsSnapshot collectPlannerStatistics(Database &db,
     columns =
         "SELECT s.schemaname,s.tablename,s.attname,CASE WHEN s.n_distinct<0 "
         "THEN -s.n_distinct*c.reltuples ELSE s.n_distinct "
-        "END,s.null_frac,s.avg_width FROM pg_stats s JOIN pg_namespace n ON "
+        "END,s.null_frac,s.avg_width,s.most_common_vals::text,"
+        "s.most_common_freqs::text,s.histogram_bounds::text "
+        "FROM pg_stats s JOIN pg_namespace n ON "
         "n.nspname=s.schemaname JOIN pg_class c ON c.relnamespace=n.oid AND "
         "c.relname=s.tablename WHERE c.reltuples>=0 AND " +
         filter + " ORDER BY s.schemaname,s.tablename,s.attname";
     indexes =
         "SELECT "
         "n.nspname,c.relname,ic.relname,a.attname,k.ordinality,i.indisunique,"
-        "CASE WHEN am.amname='btree' AND i.indoption[(k.ordinality-1)::int]=0 "
-        "THEN 1 ELSE 0 END,ic.relpages FROM pg_index i JOIN pg_class c ON "
+        "CASE WHEN k.ordinality<=i.indnkeyatts AND am.amname='btree' AND "
+        "i.indoption[(k.ordinality-1)::int]=0 THEN 1 ELSE 0 END,ic.relpages,"
+        "CASE WHEN k.ordinality<=i.indnkeyatts THEN 1 ELSE 0 END "
+        "FROM pg_index i JOIN pg_class c ON "
         "c.oid=i.indrelid JOIN pg_namespace n ON n.oid=c.relnamespace JOIN "
         "pg_class ic ON ic.oid=i.indexrelid JOIN pg_am am ON am.oid=ic.relam "
         "CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY "
         "k(attnum,ordinality) JOIN pg_attribute a ON a.attrelid=c.oid AND "
         "a.attnum=k.attnum WHERE i.indisvalid AND i.indisready AND i.indpred "
-        "IS NULL AND i.indexprs IS NULL AND am.amname IN('btree','hash') AND k.ordinality<=i.indnkeyatts AND " +
+        "IS NULL AND i.indexprs IS NULL AND am.amname IN('btree','hash') AND " +
         filter + " ORDER BY n.nspname,c.relname,ic.relname,k.ordinality";
   } else if (isMySqlFamily(p.driver)) {
     tables = "SELECT table_schema,table_name,table_rows,CASE WHEN "
@@ -285,6 +374,30 @@ PlannerStatisticsSnapshot collectPlannerStatistics(Database &db,
         if (nulls && *nulls <= 1)
           col.nullFraction = *nulls;
         col.averageBytes = numeric(row.value(5));
+        if (p.driver == DatabaseKind::PostgreSQL && row.size() >= 9) {
+          const auto mcvVals = parsePgArrayText(row.value(6).toString());
+          const auto mcvFreqs = parseDoubleList(row.value(7).toString());
+          const std::size_t mcvCount =
+              std::min({mcvVals.size(), mcvFreqs.size(), std::size_t(64)});
+          for (std::size_t k = 0; k < mcvCount; ++k) {
+            if (std::isfinite(mcvFreqs[k]) && mcvFreqs[k] >= 0.0 && mcvFreqs[k] <= 1.0)
+              col.mcv.push_back({mcvVals[k], mcvFreqs[k]});
+          }
+          const auto bounds = parseDoubleList(row.value(8).toString());
+          if (bounds.size() >= 2) {
+            const std::size_t bucketCount = std::min(bounds.size() - 1, std::size_t(128));
+            const double avgDistinct =
+                col.distinct && *col.distinct > 0.0
+                    ? std::max(1.0, *col.distinct / double(bucketCount))
+                    : 1.0;
+            for (std::size_t k = 0; k < bucketCount; ++k) {
+              if (bounds[k] <= bounds[k + 1]) {
+                col.histogram.push_back({bounds[k], bounds[k + 1],
+                                         1.0 / double(bucketCount), avgDistinct});
+              }
+            }
+          }
+        }
         if (t.columns.size() < 4096 &&
             std::none_of(t.columns.begin(), t.columns.end(),
                          [&](const auto &c) { return c.name == col.name; }))
@@ -316,9 +429,200 @@ PlannerStatisticsSnapshot collectPlannerStatistics(Database &db,
                                numeric(row.value(7))});
           index = std::prev(t.indexes.end());
         }
-        index->ordered &= row.value(6).toBool();
-        index->columns.push_back(row.value(3).toString().toStdString());
+        const bool isKey = row.size() <= 8 || row.value(8).isNull()
+                               ? true
+                               : row.value(8).toBool();
+        if (isKey) {
+          index->ordered &= row.value(6).toBool();
+          index->columns.push_back(row.value(3).toString().toStdString());
+        } else if (index->includeColumns.size() < 4096) {
+          index->includeColumns.push_back(row.value(3).toString().toStdString());
+        }
       }
+  }
+  if (p.driver == DatabaseKind::PostgreSQL) {
+    try {
+      const QString filter =
+          "n.nspname NOT IN('pg_catalog','information_schema') AND n.nspname NOT "
+          "LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%' AND "
+          "has_table_privilege(c.oid,'SELECT,INSERT,UPDATE,DELETE,REFERENCES')";
+      const auto partRows = query(
+          "SELECT n.nspname,c.relname,a.attname,cp.relname,"
+          "pg_get_expr(cp.relpartbound,cp.oid) "
+          "FROM pg_partitioned_table pt "
+          "JOIN pg_class c ON c.oid=pt.partrelid "
+          "JOIN pg_namespace n ON n.oid=c.relnamespace "
+          "JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=pt.partattrs[0] "
+          "JOIN pg_inherits inh ON inh.inhparent=c.oid "
+          "JOIN pg_class cp ON cp.oid=inh.inhrelid "
+          "WHERE pt.partnatts>=1 AND " + filter +
+              " ORDER BY n.nspname,c.relname,cp.relname",
+          4096);
+      if (!partRows.truncated && !partRows.cellTruncated) {
+        for (const auto &row : partRows.rows) {
+          auto it = positions.constFind(
+              {row.value(0).toString(), row.value(1).toString()});
+          if (it == positions.cend())
+            continue;
+          auto &t = out.tables[*it];
+          if (!t.partitioning) {
+            opt::PartitionStatistics ps;
+            ps.column = row.value(2).toString().toStdString();
+            t.partitioning = std::move(ps);
+          }
+          if (t.partitioning->partitions.size() < 256) {
+            opt::PartitionRangeBound bound;
+            bound.name = row.value(3).toString().toStdString();
+            parsePartitionExpression(row.value(4).toString(), bound);
+            t.partitioning->partitions.push_back(std::move(bound));
+          }
+          t.partitioning->totalPartitions = t.partitioning->partitions.size();
+        }
+      }
+    } catch (const std::exception &) {
+      if (cancel->load() || timer.elapsed() > 6000)
+        throw;
+    }
+  } else if (isMySqlFamily(p.driver)) {
+    try {
+      const auto colStats = query(
+          "SELECT schema_name,table_name,column_name,histogram "
+          "FROM information_schema.column_statistics WHERE schema_name=" +
+              database + " ORDER BY table_name,column_name",
+          4096);
+      if (!colStats.truncated && !colStats.cellTruncated) {
+        for (const auto &row : colStats.rows) {
+          auto it = positions.constFind(
+              {row.value(0).toString(), row.value(1).toString()});
+          if (it == positions.cend())
+            continue;
+          auto &t = out.tables[*it];
+          const std::string colName = row.value(2).toString().toStdString();
+          auto colIt = std::find_if(t.columns.begin(), t.columns.end(),
+                                    [&](const auto &c) { return c.name == colName; });
+          if (colIt == t.columns.end()) {
+            if (t.columns.size() >= 4096)
+              continue;
+            t.columns.push_back({colName, {}, {}, {}});
+            colIt = std::prev(t.columns.end());
+          }
+          const auto doc = QJsonDocument::fromJson(row.value(3).toString().toUtf8());
+          if (!doc.isObject())
+            continue;
+          const auto obj = doc.object();
+          const auto histType = obj.value("histogram-type").toString();
+          const auto buckets = obj.value("buckets").toArray();
+          double prevCum = 0.0;
+          for (const auto &bVal : buckets) {
+            const auto b = bVal.toArray();
+            if (histType == QStringLiteral("equi-height") && b.size() >= 3) {
+              bool okLo = false, okHi = false;
+              const double lo = b.at(0).toDouble();
+              const double hi = b.at(1).toDouble();
+              okLo = std::isfinite(lo) && b.at(0).isDouble();
+              okHi = std::isfinite(hi) && b.at(1).isDouble();
+              const double cum = std::clamp(b.at(2).toDouble(), 0.0, 1.0);
+              const double freq = std::max(0.0, cum - prevCum);
+              prevCum = cum;
+              const double dist = b.size() >= 4 ? std::max(1.0, b.at(3).toDouble(1.0)) : 1.0;
+              if (okLo && okHi && lo <= hi && colIt->histogram.size() < 128)
+                colIt->histogram.push_back({lo, hi, freq, dist});
+            } else if (b.size() >= 2) {
+              const double cum = std::clamp(b.at(1).toDouble(), 0.0, 1.0);
+              const double freq = std::max(0.0, cum - prevCum);
+              prevCum = cum;
+              const std::string val = b.at(0).toVariant().toString().toStdString();
+              if (!val.empty() && colIt->mcv.size() < 64)
+                colIt->mcv.push_back({val, freq});
+            }
+          }
+        }
+      }
+    } catch (const std::exception &) {
+      if (cancel->load() || timer.elapsed() > 6000)
+        throw;
+    }
+    try {
+      const auto parts = query(
+          "SELECT table_schema,table_name,partition_expression,partition_name,"
+          "partition_description FROM information_schema.partitions WHERE table_schema=" +
+              database + " AND partition_name IS NOT NULL ORDER BY table_name,partition_ordinal_position",
+          4096);
+      if (!parts.truncated && !parts.cellTruncated) {
+        for (const auto &row : parts.rows) {
+          auto it = positions.constFind(
+              {row.value(0).toString(), row.value(1).toString()});
+          if (it == positions.cend())
+            continue;
+          auto &t = out.tables[*it];
+          if (!t.partitioning) {
+            opt::PartitionStatistics ps;
+            ps.column = row.value(2).toString().toStdString();
+            t.partitioning = std::move(ps);
+          }
+          if (t.partitioning->partitions.size() < 256) {
+            opt::PartitionRangeBound bound;
+            bound.name = row.value(3).toString().toStdString();
+            bool okUpper = false;
+            const double upper = row.value(4).toString().toDouble(&okUpper);
+            if (okUpper && std::isfinite(upper))
+              bound.upperExclusive = upper;
+            else if (!row.value(4).toString().trimmed().isEmpty()) {
+              for (auto part : row.value(4).toString().split(',', Qt::SkipEmptyParts)) {
+                part = part.trimmed();
+                if (!part.isEmpty() && bound.listValues.size() < 128)
+                  bound.listValues.push_back(part.toStdString());
+              }
+            }
+            t.partitioning->partitions.push_back(std::move(bound));
+          }
+          t.partitioning->totalPartitions = t.partitioning->partitions.size();
+        }
+      }
+    } catch (const std::exception &) {
+      if (cancel->load() || timer.elapsed() > 6000)
+        throw;
+    }
+  } else if (p.driver == DatabaseKind::Oracle) {
+    try {
+      const QString owner =
+          schema.isEmpty() ? "SYS_CONTEXT('USERENV','CURRENT_SCHEMA')" : sch;
+      const auto parts = query(
+          "SELECT p.owner,p.table_name,k.column_name,tp.partition_name,tp.high_value "
+          "FROM all_part_tables p "
+          "JOIN all_part_key_columns k ON k.owner=p.owner AND k.name=p.table_name "
+          "AND k.object_type='TABLE' AND k.column_position=1 "
+          "JOIN all_tab_partitions tp ON tp.table_owner=p.owner AND tp.table_name=p.table_name "
+          "WHERE p.owner=" + owner + " ORDER BY p.table_name,tp.partition_position",
+          4096);
+      if (!parts.truncated && !parts.cellTruncated) {
+        for (const auto &row : parts.rows) {
+          auto it = positions.constFind(
+              {row.value(0).toString(), row.value(1).toString()});
+          if (it == positions.cend())
+            continue;
+          auto &t = out.tables[*it];
+          if (!t.partitioning) {
+            opt::PartitionStatistics ps;
+            ps.column = row.value(2).toString().toStdString();
+            t.partitioning = std::move(ps);
+          }
+          if (t.partitioning->partitions.size() < 256) {
+            opt::PartitionRangeBound bound;
+            bound.name = row.value(3).toString().toStdString();
+            bool okUpper = false;
+            const double upper = row.value(4).toString().trimmed().toDouble(&okUpper);
+            if (okUpper && std::isfinite(upper))
+              bound.upperExclusive = upper;
+            t.partitioning->partitions.push_back(std::move(bound));
+          }
+          t.partitioning->totalPartitions = t.partitioning->partitions.size();
+        }
+      }
+    } catch (const std::exception &) {
+      if (cancel->load() || timer.elapsed() > 6000)
+        throw;
+    }
   }
   if (!out.complete) {
     if (!out.warning.isEmpty()) out.warning += '\n';
@@ -344,6 +648,26 @@ QJsonObject plannerTableJson(const opt::TableStatistics &t) {
       v.insert("nullFraction", *c.nullFraction);
     if (c.averageBytes)
       v.insert("averageBytes", *c.averageBytes);
+    if (!c.mcv.empty()) {
+      QJsonArray mcvArr;
+      for (const auto &m : c.mcv) {
+        mcvArr.append(QJsonObject{
+            {"value", QString::fromStdString(m.value)},
+            {"frequency", m.frequency}});
+      }
+      v.insert("mcv", mcvArr);
+    }
+    if (!c.histogram.empty()) {
+      QJsonArray histArr;
+      for (const auto &h : c.histogram) {
+        histArr.append(QJsonObject{
+            {"lower", h.lower},
+            {"upper", h.upper},
+            {"frequency", h.frequency},
+            {"distinct", h.distinct}});
+      }
+      v.insert("histogram", histArr);
+    }
     columns.append(v);
   }
   for (const auto &i : t.indexes) {
@@ -356,7 +680,34 @@ QJsonObject plannerTableJson(const opt::TableStatistics &t) {
                   {"ordered", i.ordered}};
     if (i.pages)
       v.insert("pages", *i.pages);
+    if (!i.includeColumns.empty()) {
+      QJsonArray inc;
+      for (const auto &ic : i.includeColumns)
+        inc.append(QString::fromStdString(ic));
+      v.insert("includeColumns", inc);
+    }
     indexes.append(v);
+  }
+  if (t.partitioning) {
+    QJsonArray parts;
+    for (const auto &p : t.partitioning->partitions) {
+      QJsonObject po{{"name", QString::fromStdString(p.name)}};
+      if (p.lowerInclusive)
+        po.insert("lowerInclusive", *p.lowerInclusive);
+      if (p.upperExclusive)
+        po.insert("upperExclusive", *p.upperExclusive);
+      if (!p.listValues.empty()) {
+        QJsonArray lv;
+        for (const auto &s : p.listValues)
+          lv.append(QString::fromStdString(s));
+        po.insert("listValues", lv);
+      }
+      parts.append(po);
+    }
+    o.insert("partitioning", QJsonObject{
+        {"column", QString::fromStdString(t.partitioning->column)},
+        {"totalPartitions", qint64(t.partitioning->totalPartitions)},
+        {"partitions", parts}});
   }
   o.insert("columns", columns);
   o.insert("scalarIndexAccess", true);
@@ -400,6 +751,35 @@ opt::TableStatistics plannerTableFromJson(const QJsonObject &o) {
     if ((c.distinct && *c.distinct > t.rows + 1) ||
         (c.nullFraction && *c.nullFraction > 1))
       throw std::runtime_error("本地目录 NDV / NULL 统计无效");
+    if (v.contains("mcv")) {
+      const auto mcvArr = v["mcv"].toArray();
+      if (mcvArr.size() > 256)
+        throw std::runtime_error("本地目录 MCV 统计超过限额");
+      for (const auto &mv : mcvArr) {
+        const auto mo = mv.toObject();
+        const double freq = mo["frequency"].toDouble(-1);
+        if (!std::isfinite(freq) || freq < 0.0 || freq > 1.0)
+          throw std::runtime_error("本地目录 MCV 频率无效");
+        c.mcv.push_back({text(mo, "value"), freq});
+      }
+    }
+    if (v.contains("histogram")) {
+      const auto histArr = v["histogram"].toArray();
+      if (histArr.size() > 256)
+        throw std::runtime_error("本地目录直方图桶数超过限额");
+      for (const auto &hv : histArr) {
+        const auto ho = hv.toObject();
+        const double lo = ho["lower"].toDouble(std::numeric_limits<double>::quiet_NaN());
+        const double hi = ho["upper"].toDouble(std::numeric_limits<double>::quiet_NaN());
+        const double freq = ho["frequency"].toDouble(-1);
+        const double dist = ho["distinct"].toDouble(-1);
+        if (!std::isfinite(lo) || !std::isfinite(hi) || lo > hi ||
+            !std::isfinite(freq) || freq < 0.0 || freq > 1.0 ||
+            !std::isfinite(dist) || dist < 0.0)
+          throw std::runtime_error("本地目录直方图统计数值无效");
+        c.histogram.push_back({lo, hi, freq, dist});
+      }
+    }
     t.columns.push_back(c);
   }
   for (auto value : indexes) {
@@ -416,7 +796,52 @@ opt::TableStatistics plannerTableFromJson(const QJsonObject &o) {
       throw std::runtime_error("本地索引列超过限额");
     for (auto n : names)
       i.columns.push_back(n.toString().toStdString());
+    if (v.contains("includeColumns")) {
+      const auto inc = v["includeColumns"].toArray();
+      if (inc.size() > 4096)
+        throw std::runtime_error("本地索引包含列超过限额");
+      for (const auto &ic : inc)
+        i.includeColumns.push_back(ic.toString().toStdString());
+    }
     t.indexes.push_back(i);
+  }
+  if (o.contains("partitioning") && o["partitioning"].isObject()) {
+    const auto po = o["partitioning"].toObject();
+    opt::PartitionStatistics ps;
+    ps.column = text(po, "column");
+    const qint64 total = quesail::jsonInteger(po["totalPartitions"], -1);
+    if (total < 0 || total > 100000)
+      throw std::runtime_error("本地目录分区数量无效");
+    ps.totalPartitions = std::size_t(total);
+    const auto parts = po["partitions"].toArray();
+    if (parts.size() > 256)
+      throw std::runtime_error("本地目录分区边界超过限额");
+    for (const auto &pv : parts) {
+      const auto pObj = pv.toObject();
+      opt::PartitionRangeBound bound;
+      bound.name = text(pObj, "name");
+      if (pObj.contains("lowerInclusive")) {
+        const double lv = pObj["lowerInclusive"].toDouble(std::numeric_limits<double>::quiet_NaN());
+        if (!std::isfinite(lv))
+          throw std::runtime_error("本地目录分区下界无效");
+        bound.lowerInclusive = lv;
+      }
+      if (pObj.contains("upperExclusive")) {
+        const double uv = pObj["upperExclusive"].toDouble(std::numeric_limits<double>::quiet_NaN());
+        if (!std::isfinite(uv))
+          throw std::runtime_error("本地目录分区上界无效");
+        bound.upperExclusive = uv;
+      }
+      if (pObj.contains("listValues")) {
+        const auto lvs = pObj["listValues"].toArray();
+        if (lvs.size() > 256)
+          throw std::runtime_error("本地目录列表分区值超过限额");
+        for (const auto &s : lvs)
+          bound.listValues.push_back(s.toString().toStdString());
+      }
+      ps.partitions.push_back(std::move(bound));
+    }
+    t.partitioning = std::move(ps);
   }
   return t;
 }

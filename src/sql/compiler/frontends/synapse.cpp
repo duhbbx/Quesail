@@ -77,7 +77,7 @@ std::optional<Statement> SynapseParser::dialectStatement() {
     fail("invalid Synapse DW_COMPATIBILITY_LEVEL", DiagnosticCode::InvalidQueryShape);
   Statement result;
   result.kind = StatementKind::Alter;
-  result.synapseCompatibility = SynapseCompatibility{static_cast<std::uint16_t>(value), {begin, previous().range.end}};
+  result.setExt<SynapseCompatibility>({static_cast<std::uint16_t>(value), {begin, previous().range.end}});
   return result;
 }
 

@@ -689,4 +689,24 @@ void checkStop(Compilation &c) {
     throw CompilationAborted{};
   }
 }
+
+bool ExpectedTokenSet::containsKeyword(std::string_view keyword) const {
+  const std::string target = asciiUpper(keyword);
+  return std::any_of(keywords.begin(), keywords.end(),
+                     [&](const std::string &k) { return asciiUpper(k) == target; });
+}
+
+bool ExpectedTokenSet::containsSymbol(std::string_view symbol) const {
+  return std::any_of(symbols.begin(), symbols.end(),
+                     [&](const std::string &s) { return s == symbol; });
+}
+
+ExpectedTokenSet expectedTokensAtCursor(Dialect dialect,
+                                        std::string sql,
+                                        std::size_t byteOffset,
+                                        LanguageOptions options) {
+  options.expectedTokensCursor = byteOffset;
+  auto comp = compile(dialect, std::move(sql), std::move(options), nullptr, {});
+  return comp ? comp->expectedTokens : ExpectedTokenSet{byteOffset};
+}
 } // namespace quesail::sql::compiler

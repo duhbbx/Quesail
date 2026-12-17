@@ -1950,6 +1950,7 @@
     "将已验证的 INTERSECT 小输入放在哈希构建侧，保留原输出列名和重复语义": "Coloca la entrada pequeña verificada de INTERSECT en el lado de construcción hash, conservando los nombres de columna de salida originales y la semántica de duplicados",
     "将已验证的内连接或外连接保留侧分配到 UNION ALL 各分支，保持重数和补 NULL": "Distribuye la unión interna o el lado conservado de la unión externa verificados en cada rama de UNION ALL, manteniendo la multiplicidad y el relleno con NULL",
     "将无副作用的单侧 ON 条件移入内连接输入或外连接的非保留侧，仍保留外连接行": "Mueve las condiciones ON unilaterales sin efectos secundarios a la entrada de la unión interna o al lado no conservado de la unión externa, manteniendo las filas de la unión externa",
+    "将相关标量聚合子查询或 LATERAL 依赖连接去相关化为普通等值连接与分组聚合": "Descorrelacionar una subconsulta escalar agregada correlacionada o una unión dependiente LATERAL en una equiunión estándar con agregación agrupada",
     "尚未修改序列参数": "Aún no se han modificado los parámetros de la secuencia",
     "展开全部字段": "Expandir todas las columnas",
     "展开后的 SQL 脚本体积超出安全上限": "El tamaño del script SQL expandido supera el límite de seguridad",

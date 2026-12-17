@@ -747,8 +747,8 @@ auto Lowering::expressionInputs(const SelectStatement &s) -> std::vector<ExprId>
       work.push_back(s.vitessShow->filter);
     }
     if (s.trinoSession) work.push_back(s.trinoSession->value);
-    if (s.athenaUnload)
-      for (const auto &property : s.athenaUnload->properties) work.push_back(property.value);
+    if (const auto *unload = s.ext<BasicAthenaUnload<NamePart>>())
+      for (const auto &property : unload->properties) work.push_back(property.value);
     if (s.pragma) work.push_back(s.pragma->argument);
     if (s.sqliteMaintenance) work.push_back(s.sqliteMaintenance->filename);
     if (s.trigger) work.push_back(s.trigger->when);
@@ -834,8 +834,8 @@ auto Lowering::expressionInputs(const SelectStatement &s) -> std::vector<ExprId>
       }
     };
     assignmentWork(s.assignments);
-    if (s.fabricCopy)
-      for (const auto &column : s.fabricCopy->columns) work.push_back(column.defaultValue);
+    if (const auto *copy = s.ext<BasicFabricCopy<NamePart>>())
+      for (const auto &column : copy->columns) work.push_back(column.defaultValue);
     for (const auto &arm : s.conflicts) {
       assignmentWork(arm.assignments);
       for (const auto &target : arm.targets) work.push_back(target.expression);

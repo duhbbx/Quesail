@@ -1,10 +1,13 @@
 #include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_registry.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 
 #include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql/compiler/outline.hpp"
+#include "quesail/sql/compiler/trivia.hpp"
+#include "quesail/sql/compiler/incremental.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/lexical_rules.hpp"
@@ -13,7 +16,16 @@
 #include <future>
 #include <iostream>
 #include <random>
+#include <sstream>
 #include <stdexcept>
+
+struct Phase17CustomPayload {
+  std::string label;
+  int weight = 0;
+};
+namespace quesail::sql::compiler {
+QUESAIL_DECLARE_DIALECT_EXT(Phase17CustomPayload, "test.phase17.custom", Dialect::PostgreSQL);
+} // namespace quesail::sql::compiler
 
 using namespace quesail::sql::compiler;
 namespace {
@@ -1857,8 +1869,8 @@ void athenaUnload() {
       "WITH (format='PARQUET', partitioned_by=ARRAY['region']);", options);
   success(*compiled);
   const auto &command = compiled->model.at(compiled->model.roots.at(1) - 1);
-  CHECK(command.kind == StatementKind::AthenaUnload && command.athenaUnload && command.source);
-  const auto &unload = *command.athenaUnload;
+  CHECK(command.kind == StatementKind::AthenaUnload && command.hasExt<BasicAthenaUnload<std::string>>() && command.source);
+  const auto &unload = *command.ext<BasicAthenaUnload<std::string>>();
   CHECK(unload.destination == "s3://example-export/events/");
   CHECK(compiled->source.slice(unload.destinationOrigin) == "'s3://example-export/events/'");
   CHECK(unload.properties.size() == 2 && unload.properties.at(1).name == "partitioned_by");
@@ -3393,7 +3405,7 @@ void synapseDedicatedTableModel() {
       "SELECT 1 AS a, 2 AS b OPTION (MAXDOP 3); RENAME OBJECT dist_source TO moved; "
       "SELECT b FROM moved;", options);
   success(*batch);
-  CHECK(batch->model.front().synapseCompatibility->level == 50);
+  CHECK(batch->model.front().ext<SynapseCompatibility>()->level == 50);
   const auto &ctas = batch->model.at(batch->model.roots.at(1) - 1);
   CHECK(ctas.context.synapseMultiColumnDistribution == true);
   CHECK(ctas.ddl->synapseTable->maxDop == 3 && ctas.ddl->synapseTable->maxDopOrigin);
@@ -4445,11 +4457,11 @@ void pinotRequestOptionsModel() {
   const auto &explain = result->model.at(result->model.roots.at(2) - 1);
   const auto &next = result->model.at(result->model.roots.back() - 1);
   CHECK(setting.kind == StatementKind::PinotSetOption);
-  CHECK(setting.pinotOptions->front().kind == PinotOptionValue::Boolean);
+  CHECK(setting.ext<PinotQueryOptions>()->front().kind == PinotOptionValue::Boolean);
   CHECK(explain.pinotMultiStage == true);
   CHECK(explain.pinotEffectiveOptions->size() == 3);
   CHECK(explain.pinotEffectiveOptions->at(1).value == "1000");
-  CHECK(result->model.at(explain.source - 1).pinotOptions->front().value == "false");
+  CHECK(result->model.at(explain.source - 1).ext<PinotQueryOptions>()->front().value == "false");
   CHECK(!next.pinotMultiStage && !next.pinotEffectiveOptions);
   CHECK(dumpAST(*result).find("\"pinotOptions\":[") != std::string::npos);
   CHECK(dumpModel(*result).find("\"pinotMultiStage\":true") != std::string::npos);
@@ -11782,6 +11794,269 @@ void phase3ParserRecoveryAndMultiDiagnostics() {
     CHECK(!c->syntaxValid);
     CHECK(c->diagnostics.size() <= 2);
   }
+  // Phase 15A: Fine-grained JOIN / FROM / ORDER BY / GROUP BY / UPDATE SET / empty projection recovery
+  {
+    const auto c = compile(
+        Dialect::PostgreSQL,
+        "SELECT u.id FROM users u JOIN orders o ON o.user_id = JOIN items i ON i.order_id = o.id WHERE u.active = true");
+    CHECK(!c->syntaxValid && c->recoveredStatements.size() == 1);
+    const auto &rec = c->recoveredStatements.front();
+    CHECK(rec.tables.size() == 3);
+    CHECK(rec.where != 0);
+  }
+  {
+    const auto c = compile(
+        Dialect::PostgreSQL,
+        "SELECT u.id FROM users u LEFT JOIN orders o WHERE u.id = 1");
+    CHECK(!c->syntaxValid && c->recoveredStatements.size() == 1);
+    const auto &rec = c->recoveredStatements.front();
+    CHECK(rec.tables.size() == 2);
+    CHECK(rec.where != 0);
+  }
+  {
+    const auto c = compile(
+        Dialect::PostgreSQL,
+        "SELECT a, b FROM users ORDER BY a +, b DESC");
+    CHECK(!c->syntaxValid && c->recoveredStatements.size() == 1);
+    const auto &rec = c->recoveredStatements.front();
+    CHECK(rec.orderBy.size() == 2);
+    CHECK(c->ast.expression(rec.orderBy[0].expression).kind == ExprKind::Error);
+    CHECK(c->ast.expression(rec.orderBy[1].expression).kind == ExprKind::Name);
+  }
+  {
+    const auto c = compile(
+        Dialect::PostgreSQL,
+        "SELECT a, b FROM users GROUP BY a +, b");
+    CHECK(!c->syntaxValid && c->recoveredStatements.size() == 1);
+    const auto &rec = c->recoveredStatements.front();
+    CHECK(rec.groupBy.size() == 2);
+    CHECK(c->ast.expression(rec.groupBy[0]).kind == ExprKind::Error);
+    CHECK(c->ast.expression(rec.groupBy[1]).kind == ExprKind::Name);
+  }
+  {
+    const auto c = compile(
+        Dialect::PostgreSQL,
+        "UPDATE users SET a = , b = 2 WHERE id = 1");
+    CHECK(!c->syntaxValid && c->recoveredStatements.size() == 1);
+    const auto &rec = c->recoveredStatements.front();
+    CHECK(rec.assignments.size() == 2);
+    CHECK(rec.where != 0);
+  }
+  {
+    const auto c = compile(
+        Dialect::PostgreSQL,
+        "SELECT a, , b FROM users");
+    CHECK(!c->syntaxValid && c->recoveredStatements.size() == 1);
+    const auto &rec = c->recoveredStatements.front();
+    CHECK(rec.projections.size() == 3);
+    CHECK(c->ast.expression(rec.projections[1].expression).kind == ExprKind::Error);
+    CHECK(rec.tables.size() == 1);
+  }
+  // Phase 15B: expectedTokensAtCursor & IncrementalCompileCache probe bypass
+  {
+    const std::string qClause = "SELECT a FROM users ";
+    const auto expClause = expectedTokensAtCursor(Dialect::PostgreSQL, qClause, qClause.size());
+    CHECK(expClause.containsKeyword("WHERE"));
+    CHECK(expClause.containsKeyword("JOIN"));
+    CHECK(expClause.containsKeyword("ORDER"));
+    CHECK(expClause.containsKeyword("GROUP"));
+    CHECK(expClause.containsKeyword("LIMIT"));
+
+    const std::string qWhere = "SELECT a FROM users WHERE ";
+    const auto expWhere = expectedTokensAtCursor(Dialect::PostgreSQL, qWhere, qWhere.size());
+    CHECK(expWhere.expectsExpression && expWhere.expectsIdentifier);
+
+    const std::string qSelect = "SELECT ";
+    const auto expSelect = expectedTokensAtCursor(Dialect::PostgreSQL, qSelect, qSelect.size());
+    CHECK(expSelect.expectsExpression && expSelect.expectsIdentifier);
+    CHECK(expSelect.containsKeyword("DISTINCT"));
+
+    IncrementalCompileCache cache(16, 1024 * 1024);
+    LanguageOptions probeOpts;
+    probeOpts.expectedTokensCursor = qClause.size();
+    auto probed = cache.compileStatement(Dialect::PostgreSQL, qClause, probeOpts);
+    CHECK(probed && cache.stats().entries == 0);
+  }
+  // Phase 15C: TriviaIndex lightweight comment anchors
+  {
+    const std::string sql =
+        "/* header comment */\n\n"
+        "SELECT a /* inner */ FROM users; -- trailing select comment\n"
+        "-- trailing eof comment\n";
+    const auto c = compile(Dialect::PostgreSQL, sql);
+    CHECK(c->ok() && c->statements.size() == 1);
+    const auto trivia = buildTriviaIndex(*c);
+    CHECK(!trivia.empty() && trivia.commentCount() == 4);
+    const auto &stmt = c->statements.front();
+    const auto attached = trivia.triviaFor(stmt.range);
+    CHECK(attached.leading.size() == 1 && attached.leading.front().blockComment);
+    CHECK(attached.leading.front().blankLinesBefore == 0);
+    CHECK(attached.trailing.size() == 1 && attached.trailing.front().trailingOnSameLine);
+    CHECK(trivia.innerComments(stmt.range).size() == 1);
+    CHECK(trivia.eofComments().size() == 1);
+  }
+}
+void phase17DialectExtRegistryAndMixins() {
+  static_assert(sizeof(ModelExpression) <= 320);
+  static_assert(sizeof(ModelStatement) <= 4096);
+  static_assert(sizeof(Statement) <= 4096);
+
+  // 1. DialectExtSlot & DialectExtBag Copy-on-Write + API
+  {
+    DialectExtBag bag;
+    CHECK(bag.empty() && bag.size() == 0);
+    auto &placed = bag.emplace<Phase17CustomPayload>(Phase17CustomPayload{"initial", 7});
+    CHECK(placed.label == "initial" && placed.weight == 7);
+    CHECK(bag.has<Phase17CustomPayload>() && bag.size() == 1);
+    CHECK(!bag.hasOwnerOutside(Dialect::PostgreSQL));
+    CHECK(bag.hasOwnerOutside(Dialect::MySQL));
+    CHECK(bag.keys() == std::vector<std::string_view>{"test.phase17.custom"});
+
+    DialectExtBag copied = bag;
+    CHECK(copied.get<Phase17CustomPayload>()->label == "initial");
+    // CoW isolation: mutating copied bag must not affect original bag
+    copied.ensure<Phase17CustomPayload>().label = "mutated";
+    CHECK(bag.get<Phase17CustomPayload>()->label == "initial");
+    CHECK(copied.get<Phase17CustomPayload>()->label == "mutated");
+
+    CHECK(copied.erase<Phase17CustomPayload>());
+    CHECK(copied.empty() && !copied.erase<Phase17CustomPayload>());
+
+    ModelExpression expr;
+    CHECK(!expr.hasExt<Phase17CustomPayload>());
+    expr.setExt(Phase17CustomPayload{"expr-tag", 42});
+    CHECK(expr.hasExt<Phase17CustomPayload>());
+    CHECK(expr.getExt<Phase17CustomPayload>()->weight == 42);
+    CHECK(expr.eraseExt<Phase17CustomPayload>() && !expr.hasExt<Phase17CustomPayload>());
+
+    Statement stmt;
+    stmt.setExt(Phase17CustomPayload{"stmt-tag", 9});
+    CHECK(stmt.hasExt<Phase17CustomPayload>() && stmt.ext<Phase17CustomPayload>()->weight == 9);
+    ModelStatement modelStmt;
+    modelStmt.ensureExt<Phase17CustomPayload>().label = "model-tag";
+    CHECK(modelStmt.ext<Phase17CustomPayload>()->label == "model-tag");
+  }
+
+  // 2. End-to-end AST/Model/JSON verification of the 5 migrated cold statement payloads
+  {
+    LanguageOptions synapseOpts;
+    synapseOpts.extension = SqlExtension::SynapseDedicated;
+    const auto syn = compile(
+        Dialect::SQLServer,
+        "ALTER DATABASE SCOPED CONFIGURATION SET DW_COMPATIBILITY_LEVEL = 50;",
+        synapseOpts);
+    success(*syn);
+    CHECK(syn->statements.front().ext<SynapseCompatibility>() &&
+          syn->statements.front().ext<SynapseCompatibility>()->level == 50);
+    CHECK(syn->model.front().ext<SynapseCompatibility>() &&
+          syn->model.front().ext<SynapseCompatibility>()->level == 50);
+    CHECK(dumpAST(*syn).find("\"synapseCompatibility\":{\"level\":50") != std::string::npos);
+    CHECK(dumpModel(*syn).find("\"synapseCompatibility\":{\"level\":50") != std::string::npos);
+
+    const auto ntz = compile(Dialect::Netezza, "GROOM TABLE t;");
+    success(*ntz);
+    CHECK((ntz->statements.front().hasExt<BasicNetezzaMaintenance<QualifiedName, NamePart>>()));
+    CHECK((ntz->model.front().hasExt<BasicNetezzaMaintenance<std::vector<std::string>, std::string>>()));
+    CHECK(dumpAST(*ntz).find("\"netezzaMaintenance\":{") != std::string::npos);
+    CHECK(dumpModel(*ntz).find("\"netezzaMaintenance\":{") != std::string::npos);
+
+    LanguageOptions athenaOpts;
+    athenaOpts.extension = SqlExtension::Athena;
+    const auto ath = compile(
+        Dialect::Trino,
+        "UNLOAD (SELECT 1 AS a) TO 's3://bucket/out/' WITH (format = 'PARQUET');",
+        athenaOpts);
+    success(*ath);
+    CHECK(ath->statements.front().ext<BasicAthenaUnload<NamePart>>() &&
+          ath->statements.front().ext<BasicAthenaUnload<NamePart>>()->destination == "s3://bucket/out/");
+    CHECK(ath->model.front().ext<BasicAthenaUnload<std::string>>() &&
+          ath->model.front().ext<BasicAthenaUnload<std::string>>()->destination == "s3://bucket/out/");
+    CHECK(dumpAST(*ath).find("\"athenaUnload\":{") != std::string::npos);
+    CHECK(dumpModel(*ath).find("\"athenaUnload\":{") != std::string::npos);
+
+    LanguageOptions fabricOpts;
+    fabricOpts.extension = SqlExtension::FabricWarehouse;
+    const auto fab = compile(
+        Dialect::SQLServer,
+        "COPY INTO dbo.t FROM 'https://acct.blob.core.windows.net/c/f.csv' WITH (FILE_TYPE = 'CSV');",
+        fabricOpts);
+    success(*fab);
+    CHECK((fab->statements.front().hasExt<BasicFabricCopy<NamePart>>()));
+    CHECK((fab->model.front().hasExt<BasicFabricCopy<std::string>>()));
+    CHECK(dumpAST(*fab).find("\"fabricCopy\":{\"format\":\"csv\"") != std::string::npos);
+    CHECK(dumpModel(*fab).find("\"fabricCopy\":{\"format\":\"csv\"") != std::string::npos);
+
+    const auto pinot = compile(Dialect::Pinot, "SELECT 1 FROM t OPTION(timeoutMs = 100);");
+    success(*pinot);
+    CHECK(pinot->statements.front().ext<PinotQueryOptions>() &&
+          !pinot->statements.front().ext<PinotQueryOptions>()->empty());
+    CHECK(pinot->model.front().ext<PinotQueryOptions>() &&
+          !pinot->model.front().ext<PinotQueryOptions>()->empty());
+    CHECK(dumpAST(*pinot).find("\"pinotOptions\":[") != std::string::npos);
+    CHECK(dumpModel(*pinot).find("\"pinotOptions\":[") != std::string::npos);
+  }
+
+  // 3. DialectRegistry descriptors, families, and runtime extension hooks
+  {
+    CHECK(dialectFamily(Dialect::PostgreSQL) == DialectFamily::Postgres);
+    CHECK(dialectFamily(Dialect::MySQL) == DialectFamily::MySql);
+    CHECK(dialectFamily(Dialect::MariaDB) == DialectFamily::MySql);
+    CHECK(dialectFamily(Dialect::TiDB) == DialectFamily::MySql);
+    CHECK(dialectFamily(Dialect::OceanBase) == DialectFamily::MySql);
+    CHECK(dialectFamily(Dialect::Oracle) == DialectFamily::Oracle);
+    CHECK(dialectFamily(Dialect::SQLServer) == DialectFamily::SqlServer);
+    CHECK(dialectFamily(Dialect::SQLite) == DialectFamily::Sqlite);
+
+    const auto pgDesc = dialectDescriptor(Dialect::PostgreSQL);
+    CHECK(pgDesc.canonicalName == "postgresql" && pgDesc.quoteStyle == IdentifierQuoteStyle::DoubleQuote &&
+          pgDesc.defaultSchema == "public" && pgDesc.supportsReturning && pgDesc.supportsOnConflict);
+
+    const auto myDesc = dialectDescriptor(Dialect::MySQL);
+    CHECK(myDesc.canonicalName == "mysql" && myDesc.quoteStyle == IdentifierQuoteStyle::Backtick &&
+          myDesc.supportsOnDuplicateKey && !myDesc.supportsOnConflict);
+
+    const auto msDesc = dialectDescriptor(Dialect::SQLServer);
+    CHECK(msDesc.quoteStyle == IdentifierQuoteStyle::Bracket && msDesc.defaultSchema == "dbo");
+
+    const auto crDesc = dialectDescriptor({Dialect::PostgreSQL, SqlExtension::CockroachDb});
+    CHECK(crDesc.family == DialectFamily::Postgres && crDesc.supportsOnConflict);
+
+    auto &reg = DialectRegistry::instance();
+    reg.registerExtensionDescriptor("Phase17Demo", pgDesc);
+    const auto foundDesc = reg.findExtensionDescriptor("phase17demo");
+    CHECK(foundDesc && foundDesc->family == DialectFamily::Postgres);
+
+    reg.registerExtPayloadDumper("test.phase17.custom", [](const DialectExtSlot &slot, std::ostream &out) {
+      if (const auto *p = slot.as<Phase17CustomPayload>())
+        out << "{\"label\":\"" << p->label << "\",\"weight\":" << p->weight << "}";
+    });
+    const auto customSlot = DialectExtSlot::make<Phase17CustomPayload>(Phase17CustomPayload{"ok", 11});
+    std::ostringstream dumped;
+    CHECK(reg.dumpRegisteredExtSlot(customSlot, dumped));
+    CHECK(dumped.str() == "{\"label\":\"ok\",\"weight\":11}");
+  }
+
+  // 4. PG/MySQL family mixins across all 12 refactored parser classes
+  {
+    auto compileProfile = [&](Dialect d, SqlExtension ext, const char *sql) {
+      LanguageOptions opts;
+      opts.extension = ext;
+      success(*compile(d, sql, opts));
+    };
+    compileProfile(Dialect::PostgreSQL, SqlExtension::Hologres, "SELECT 1;");
+    compileProfile(Dialect::PostgreSQL, SqlExtension::OpenTenBase, "SELECT 1;");
+    compileProfile(Dialect::PostgreSQL, SqlExtension::IvorySql, "SELECT 1;");
+    compileProfile(Dialect::PostgreSQL, SqlExtension::Doltgres, "SELECT 1 FROM t AS OF 'main';");
+    compileProfile(Dialect::PostgreSQL, SqlExtension::AlloyDb, "SELECT 1;");
+    compileProfile(Dialect::PostgreSQL, SqlExtension::RisingWave, "CREATE MATERIALIZED VIEW mv AS SELECT 1;");
+
+    compileProfile(Dialect::MySQL, SqlExtension::HighGoMySql, "USE app;");
+    compileProfile(Dialect::MySQL, SqlExtension::TdSql, "CREATE TABLE t (id INT);");
+    compileProfile(Dialect::MySQL, SqlExtension::GoldenDb, "SELECT 1;");
+    compileProfile(Dialect::MySQL, SqlExtension::MySqlNdb, "SELECT 1;");
+    compileProfile(Dialect::MySQL, SqlExtension::SingleStore, "CREATE ROWSTORE TABLE t (id INT);");
+    compileProfile(Dialect::MySQL, SqlExtension::PolarDbX, "CREATE TABLE t (id INT) DBPARTITION BY HASH(id);");
+  }
 }
 void malformedInputs() {
   // Deterministic malformed editor input: recovery, progress and bounded
@@ -16190,6 +16465,7 @@ int main() {
       {"unified lexical rules parity across client and compiler lexers", unifiedLexerRulesParity},
       {"Phase 2 IR slimming and grouped dialect payload hooks", phase2IrSlimmingAndPayloads},
       {"Phase 3 three-layer parser recovery and multi-diagnostics", phase3ParserRecoveryAndMultiDiagnostics},
+      {"Phase 17 type-erased DialectExtSlot, registry and mixins", phase17DialectExtRegistryAndMixins},
       {"malformed inputs", malformedInputs}};
   int failed = 0;
   for (const auto &test : tests) {

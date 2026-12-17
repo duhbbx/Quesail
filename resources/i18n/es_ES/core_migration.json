@@ -980,6 +980,7 @@
     "覆盖索引可降级": "Índice de cobertura degradable",
     "覆盖索引映射受限": "Asignación de índice de cobertura restringida",
     "规划快照": "Instantánea de plan",
+    "规范函数矩阵已转换部分语法，请复核保真度提示（近似 %1 · 需人工复核 %2）": "La matriz de funciones canónicas convirtió parte de la sintaxis; revise el aviso de fidelidad (aproximado %1 · revisión manual %2)",
     "视图 %1 的查询表达式在目标方言 %2 中可能需要调整函数或引号": "La expresión de consulta de la vista %1 puede requerir ajustes de funciones o comillas en el dialecto de destino %2",
     "视图 %1：%2": "Vista %1: %2",
     "视图失效：%1": "Vista no válida: %1",

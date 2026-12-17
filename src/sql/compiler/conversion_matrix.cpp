@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/conversion_matrix.hpp"
+#include "quesail/sql/compiler/dialect_registry.hpp"
 #include "conversion_internal.hpp"
 #include <algorithm>
 #include <cctype>
@@ -34,24 +35,23 @@ std::vector<std::size_t> identityOrder(std::size_t n) {
 }
 
 bool isMySqlFamilyTarget(Dialect d) {
-  return d == Dialect::MySQL || d == Dialect::MariaDB ||
-         d == Dialect::OceanBase || d == Dialect::TiDB;
+  return isDialectFamily(d, DialectFamily::MySql);
 }
 
 bool isOracleFamilyTarget(Dialect d) {
-  return d == Dialect::Oracle;
+  return isDialectFamily(d, DialectFamily::Oracle);
 }
 
 bool isPostgresFamilyTarget(Dialect d) {
-  return d == Dialect::PostgreSQL;
+  return isDialectFamily(d, DialectFamily::Postgres);
 }
 
 bool isSqliteTarget(Dialect d) {
-  return d == Dialect::SQLite;
+  return isDialectFamily(d, DialectFamily::Sqlite);
 }
 
 bool isSqlServerTarget(Dialect d) {
-  return d == Dialect::SQLServer;
+  return isDialectFamily(d, DialectFamily::SqlServer);
 }
 
 bool isClickHouseProfile(DialectProfile p) {
@@ -69,6 +69,105 @@ ExprId addIntExpr(ModelStatement &q, std::string digits) {
   expr.type = ValueType::Integer;
   q.expressions.push_back(std::move(expr));
   return static_cast<ExprId>(q.expressions.size() - 1);
+}
+
+ExprId addStringExpr(ModelStatement &q, std::string val, SourceRange origin) {
+  ModelExpression expr;
+  expr.kind = ExprKind::String;
+  expr.value = std::move(val);
+  expr.type = ValueType::String;
+  expr.origin = origin;
+  q.expressions.push_back(std::move(expr));
+  return static_cast<ExprId>(q.expressions.size() - 1);
+}
+
+ModelExpression makeCastExpr(ExprId operand, std::string typeName, SourceRange origin) {
+  ModelExpression castExpr;
+  castExpr.kind = ExprKind::Cast;
+  castExpr.origin = origin;
+  castExpr.operands = {operand};
+  BasicTypeSpec<std::vector<std::string>> spec;
+  spec.name = {std::move(typeName)};
+  spec.nameQuoted = {false};
+  spec.origin = origin;
+  castExpr.castType =
+      std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(spec));
+  return castExpr;
+}
+
+std::optional<std::vector<std::string>> parseSimpleJsonPath(std::string_view path) {
+  if (path.size() < 3 || path[0] != '$' || path[1] != '.')
+    return std::nullopt;
+  std::vector<std::string> keys;
+  std::size_t pos = 2;
+  while (pos < path.size()) {
+    const std::size_t dot = path.find('.', pos);
+    const std::string_view seg =
+        dot == std::string_view::npos ? path.substr(pos) : path.substr(pos, dot - pos);
+    if (seg.empty() || seg.find('*') != std::string_view::npos ||
+        seg.find('[') != std::string_view::npos || seg.find(']') != std::string_view::npos ||
+        seg.find(' ') != std::string_view::npos)
+      return std::nullopt;
+    keys.emplace_back(seg);
+    if (dot == std::string_view::npos)
+      break;
+    pos = dot + 1;
+    if (pos == path.size())
+      return std::nullopt;
+  }
+  return keys.empty() ? std::nullopt : std::optional<std::vector<std::string>>{std::move(keys)};
+}
+
+std::optional<std::string> translateMysqlDateFormatToPg(std::string_view fmt) {
+  std::string out;
+  out.reserve(fmt.size() * 2);
+  for (std::size_t i = 0; i < fmt.size(); ++i) {
+    if (fmt[i] != '%') {
+      out.push_back(fmt[i]);
+      continue;
+    }
+    if (i + 1 >= fmt.size())
+      return std::nullopt;
+    const char spec = fmt[++i];
+    switch (spec) {
+    case 'Y': out += "YYYY"; break;
+    case 'y': out += "YY"; break;
+    case 'm': out += "MM"; break;
+    case 'd': out += "DD"; break;
+    case 'H': out += "HH24"; break;
+    case 'I': out += "HH12"; break;
+    case 'i': out += "MI"; break;
+    case 's':
+    case 'S': out += "SS"; break;
+    case '%': out.push_back('%'); break;
+    default: return std::nullopt;
+    }
+  }
+  return out;
+}
+
+std::string_view sqliteExtractFormat(std::string_view part) {
+  if (part == "YEAR") return "%Y";
+  if (part == "MONTH") return "%m";
+  if (part == "DAY") return "%d";
+  if (part == "HOUR") return "%H";
+  if (part == "MINUTE") return "%M";
+  if (part == "SECOND") return "%S";
+  return {};
+}
+
+bool exprUsesExcluded(const ModelStatement &q, ExprId id, std::size_t depth = 0) {
+  if (!id || id >= q.expressions.size() || depth > 64)
+    return false;
+  const auto &e = q.expressions[id];
+  if (e.kind == ExprKind::Name && e.name.size() >= 2 &&
+      toUpperAscii(e.name.front()) == "EXCLUDED")
+    return true;
+  for (const ExprId child : e.operands) {
+    if (exprUsesExcluded(q, child, depth + 1))
+      return true;
+  }
+  return false;
 }
 
 } // namespace
@@ -117,6 +216,22 @@ std::vector<CanonicalFunctionDescriptor> listCanonicalFunctionMatrix() {
       {CanonicalFunction::Round, "ROUND", 1, 2},
       {CanonicalFunction::Random, "RANDOM", 0, 0},
       {CanonicalFunction::DateTrunc, "DATE_TRUNC", 2, 2},
+      {CanonicalFunction::DateAdd, "DATE_ADD", 2, 3},
+      {CanonicalFunction::DateDiff, "DATEDIFF", 2, 3},
+      {CanonicalFunction::DateFormat, "DATE_FORMAT", 2, 2},
+      {CanonicalFunction::ExtractPart, "EXTRACT", 1, 1},
+      {CanonicalFunction::ConcatWs, "CONCAT_WS", 2, 16},
+      {CanonicalFunction::Ltrim, "LTRIM", 1, 2},
+      {CanonicalFunction::Rtrim, "RTRIM", 1, 2},
+      {CanonicalFunction::Lpad, "LPAD", 2, 3},
+      {CanonicalFunction::Rpad, "RPAD", 2, 3},
+      {CanonicalFunction::Reverse, "REVERSE", 1, 1},
+      {CanonicalFunction::Repeat, "REPEAT", 2, 2},
+      {CanonicalFunction::RegexpLike, "REGEXP_LIKE", 2, 2},
+      {CanonicalFunction::RegexpReplace, "REGEXP_REPLACE", 3, 4},
+      {CanonicalFunction::NullIf, "NULLIF", 2, 2},
+      {CanonicalFunction::Greatest, "GREATEST", 2, 16},
+      {CanonicalFunction::Least, "LEAST", 2, 16},
       {CanonicalFunction::ConditionalIf, "IF", 3, 3},
       {CanonicalFunction::JsonExtract, "JSON_EXTRACT", 2, 2},
   };
@@ -321,11 +436,88 @@ std::optional<CanonicalFunctionMapping> lookupCanonicalFunctionMapping(
         identityOrder(arity), false, false, FidelityLevel::Approximate,
         "NULL propagation inside CONCAT differs across MySQL/Oracle vs PostgreSQL/SQL Server"};
   }
+  if (upper == "CONCAT" && arity >= 2 && (isSqliteTarget(td) || isOracleFamilyTarget(td))) {
+    return CanonicalFunctionMapping{
+        CanonicalFunction::Concat, "||", identityOrder(arity), false, false,
+        FidelityLevel::Approximate, "Lowered multi-arg CONCAT to concatenation operator ||"};
+  }
+  if ((upper == "CONCAT_WS") && arity >= 2 &&
+      (isPostgresFamilyTarget(td) || isMySqlFamilyTarget(td) || isSqlServerTarget(td) ||
+       isDuckDbProfile(target))) {
+    return CanonicalFunctionMapping{
+        CanonicalFunction::ConcatWs, "CONCAT_WS", identityOrder(arity), false, false,
+        FidelityLevel::Approximate, "Mapped CONCAT_WS separator join"};
+  }
   if ((upper == "LEFT" || upper == "RIGHT") && arity == 2 && !isOracleFamilyTarget(td) && !isSqliteTarget(td)) {
     return CanonicalFunctionMapping{
         upper == "LEFT" ? CanonicalFunction::LeftStr : CanonicalFunction::RightStr,
         upper, {0, 1}, false, false, FidelityLevel::SemanticallyEquivalent,
         "Mapped LEFT/RIGHT prefix/suffix helper"};
+  }
+  if ((upper == "LEFT" || upper == "RIGHT") && arity == 2 &&
+      (isSqliteTarget(td) || isOracleFamilyTarget(td))) {
+    return CanonicalFunctionMapping{
+        upper == "LEFT" ? CanonicalFunction::LeftStr : CanonicalFunction::RightStr,
+        "SUBSTR", {0, 1}, false, false,
+        upper == "LEFT" ? FidelityLevel::SemanticallyEquivalent : FidelityLevel::Approximate,
+        upper == "LEFT" ? "Lowered LEFT(s, n) to SUBSTR(s, 1, n)"
+                        : "Lowered RIGHT(s, n) to SUBSTR(s, -n) for positive lengths"};
+  }
+  if ((upper == "LTRIM" || upper == "RTRIM") && (arity == 1 || arity == 2)) {
+    if (arity == 1 || isSqliteTarget(td) || isPostgresFamilyTarget(td) || isOracleFamilyTarget(td)) {
+      return CanonicalFunctionMapping{
+          upper == "LTRIM" ? CanonicalFunction::Ltrim : CanonicalFunction::Rtrim,
+          upper, identityOrder(arity), false, false,
+          FidelityLevel::SemanticallyEquivalent, "Mapped directional trim helper"};
+    }
+  }
+  if ((upper == "LPAD" || upper == "RPAD") && (arity == 2 || arity == 3) &&
+      (isPostgresFamilyTarget(td) || isMySqlFamilyTarget(td) || isOracleFamilyTarget(td) ||
+       isDuckDbProfile(target))) {
+    return CanonicalFunctionMapping{
+        upper == "LPAD" ? CanonicalFunction::Lpad : CanonicalFunction::Rpad,
+        upper, identityOrder(arity), false, false,
+        FidelityLevel::SemanticallyEquivalent, "Mapped LPAD/RPAD padding helper"};
+  }
+  if (upper == "REVERSE" && arity == 1 && !isSqliteTarget(td)) {
+    return CanonicalFunctionMapping{
+        CanonicalFunction::Reverse, isClickHouseProfile(target) ? "reverseUTF8" : "REVERSE",
+        {0}, false, false, FidelityLevel::SemanticallyEquivalent, "Mapped string reversal"};
+  }
+  if ((upper == "REPEAT" || upper == "REPLICATE") && arity == 2 && !isSqliteTarget(td)) {
+    return CanonicalFunctionMapping{
+        CanonicalFunction::Repeat, isSqlServerTarget(td) ? "REPLICATE" : "REPEAT",
+        {0, 1}, false, false, FidelityLevel::SemanticallyEquivalent, "Mapped REPEAT/REPLICATE"};
+  }
+  if (upper == "REGEXP_REPLACE" && (arity == 3 || arity == 4) &&
+      (isPostgresFamilyTarget(td) || isMySqlFamilyTarget(td) || isOracleFamilyTarget(td) ||
+       isClickHouseProfile(target))) {
+    return CanonicalFunctionMapping{
+        CanonicalFunction::RegexpReplace,
+        isClickHouseProfile(target) ? "replaceRegexpAll" : "REGEXP_REPLACE",
+        identityOrder(arity), false, false, FidelityLevel::Approximate,
+        "Regex engine syntax and flag defaults differ across dialects"};
+  }
+  if (upper == "REGEXP_LIKE" && arity == 2 &&
+      (isPostgresFamilyTarget(td) || isMySqlFamilyTarget(td) || isOracleFamilyTarget(td) ||
+       isClickHouseProfile(target))) {
+    return CanonicalFunctionMapping{
+        CanonicalFunction::RegexpLike,
+        isClickHouseProfile(target) ? "match" : "REGEXP_LIKE",
+        {0, 1}, false, false, FidelityLevel::Approximate,
+        "Regex matching flags and dialect syntax vary across engines"};
+  }
+  if (upper == "NULLIF" && arity == 2) {
+    return CanonicalFunctionMapping{
+        CanonicalFunction::NullIf, "NULLIF", {0, 1}, false, false,
+        FidelityLevel::Exact, "Exact ANSI NULLIF mapping"};
+  }
+  if ((upper == "GREATEST" || upper == "LEAST") && arity >= 2 && isSqliteTarget(td)) {
+    return CanonicalFunctionMapping{
+        upper == "GREATEST" ? CanonicalFunction::Greatest : CanonicalFunction::Least,
+        upper == "GREATEST" ? "MAX" : "MIN", identityOrder(arity), false, false,
+        FidelityLevel::Approximate,
+        "SQLite scalar MAX/MIN propagate NULL if any argument is NULL"};
   }
   if ((upper == "BTRIM" || upper == "TRIM") && (arity == 1 || arity == 2)) {
     if (arity == 1 || isSqliteTarget(td) || isPostgresFamilyTarget(td) || isSqlServerTarget(td)) {
@@ -334,22 +526,68 @@ std::optional<CanonicalFunctionMapping> lookupCanonicalFunctionMapping(
           FidelityLevel::SemanticallyEquivalent, "Mapped TRIM whitespace helper"};
     }
   }
+  if ((upper == "YEAR" || upper == "MONTH" || upper == "DAY" ||
+       upper == "HOUR" || upper == "MINUTE" || upper == "SECOND") && arity == 1) {
+    if (isSqliteTarget(td) || isPostgresFamilyTarget(td) || isOracleFamilyTarget(td) ||
+        isMySqlFamilyTarget(td) || isDuckDbProfile(target)) {
+      return CanonicalFunctionMapping{
+          CanonicalFunction::ExtractPart, "EXTRACT", {0}, false, false,
+          isSqliteTarget(td) ? FidelityLevel::Approximate : FidelityLevel::SemanticallyEquivalent,
+          isSqliteTarget(td) ? "Lowered datetime part function to CAST(STRFTIME(...) AS INTEGER)"
+                             : "Rewrote datetime part function to ANSI EXTRACT"};
+    }
+  }
+  if (upper == "DATEDIFF" && arity == 2 && (isSqliteTarget(td) || isPostgresFamilyTarget(td))) {
+    return CanonicalFunctionMapping{
+        CanonicalFunction::DateDiff, isSqliteTarget(td) ? "JULIANDAY" : "DATE",
+        {0, 1}, false, false, FidelityLevel::Approximate,
+        "Day-precision date difference (timezone and time-of-day rounding may differ)"};
+  }
+  if (upper == "DATE_FORMAT" && arity == 2) {
+    if (isSqliteTarget(td)) {
+      return CanonicalFunctionMapping{
+          CanonicalFunction::DateFormat, "STRFTIME", {1, 0}, false, false,
+          FidelityLevel::Approximate, "Mapped MySQL DATE_FORMAT to SQLite STRFTIME(format, expr)"};
+    }
+    if (isPostgresFamilyTarget(td) || isOracleFamilyTarget(td)) {
+      return CanonicalFunctionMapping{
+          CanonicalFunction::DateFormat, "TO_CHAR", {0, 1}, false, false,
+          FidelityLevel::Approximate, "Translated MySQL format string to TO_CHAR format pattern"};
+    }
+  }
+  if (upper == "STRFTIME" && arity == 2 && isMySqlFamilyTarget(td)) {
+    return CanonicalFunctionMapping{
+        CanonicalFunction::DateFormat, "DATE_FORMAT", {1, 0}, false, false,
+        FidelityLevel::Approximate, "Mapped SQLite STRFTIME to MySQL DATE_FORMAT(expr, format)"};
+  }
   if (upper == "DATE_TRUNC" && arity == 2 &&
       (isPostgresFamilyTarget(td) || isDuckDbProfile(target) || td == Dialect::TiDB)) {
     return CanonicalFunctionMapping{
         CanonicalFunction::DateTrunc, "DATE_TRUNC", {0, 1}, false, false,
         FidelityLevel::Approximate, "Date truncation boundary respects target session timezone"};
   }
-  if (upper == "JSON_EXTRACT" && arity == 2) {
-    if (isMySqlFamilyTarget(td) || isSqliteTarget(td)) {
+  if ((upper == "JSON_EXTRACT" || upper == "JSON_VALUE") && arity == 2) {
+    if (isSqliteTarget(td)) {
       return CanonicalFunctionMapping{
           CanonicalFunction::JsonExtract, "JSON_EXTRACT", {0, 1}, false, false,
-          FidelityLevel::SemanticallyEquivalent, "Mapped JSON_EXTRACT(doc, path)"};
+          FidelityLevel::Approximate, "Mapped JSON path extraction to SQLite JSON_EXTRACT(doc, path)"};
     }
-    if (isSqlServerTarget(td)) {
+    if (isMySqlFamilyTarget(td)) {
+      return CanonicalFunctionMapping{
+          CanonicalFunction::JsonExtract,
+          upper == "JSON_VALUE" ? "JSON_UNQUOTE" : "JSON_EXTRACT",
+          {0, 1}, false, false, FidelityLevel::Approximate,
+          "Mapped JSON path lookup to MySQL JSON_EXTRACT"};
+    }
+    if (isSqlServerTarget(td) || isOracleFamilyTarget(td)) {
       return CanonicalFunctionMapping{
           CanonicalFunction::JsonExtract, "JSON_VALUE", {0, 1}, false, false,
-          FidelityLevel::Approximate, "Mapped JSON_EXTRACT to SQL Server scalar JSON_VALUE"};
+          FidelityLevel::Approximate, "Mapped JSON path extraction to scalar JSON_VALUE"};
+    }
+    if (isPostgresFamilyTarget(td)) {
+      return CanonicalFunctionMapping{
+          CanonicalFunction::JsonExtract, "JSON_EXTRACT_PATH_TEXT", {0, 1}, false, false,
+          FidelityLevel::Approximate, "Lowered literal $.a.b JSON path to PostgreSQL JSON_EXTRACT_PATH_TEXT"};
     }
   }
   return {};
@@ -500,6 +738,243 @@ void applyCanonicalFunctionMatrix(const ModelProgram &model,
     }
     if (!validOrder)
       continue;
+
+    if (mapping->canonical == CanonicalFunction::ExtractPart && origOperands.size() == 1) {
+      if (isSqliteTarget(target)) {
+        const auto fmt = sqliteExtractFormat(srcUpper);
+        if (fmt.empty() || q.expressions.size() + 3 > nodeLimit)
+          continue;
+        const ExprId fmtId = addStringExpr(q, std::string(fmt), origOrigin);
+        ModelExpression strf;
+        strf.kind = ExprKind::Call;
+        strf.origin = origOrigin;
+        strf.name = {"STRFTIME"};
+        strf.nameQuoted = {false};
+        strf.operands = {fmtId, origOperands[0]};
+        const ExprId strfId = static_cast<ExprId>(q.expressions.size());
+        q.expressions.push_back(std::move(strf));
+        rewrittenIds.insert(strfId);
+        q.expressions[id] = makeCastExpr(strfId, "INTEGER", origOrigin);
+        rewrittenIds.insert(id);
+        fidelityEntries.push_back({mapping->fidelity, statementNumber, "datetime", srcUpper,
+                                   "CAST(STRFTIME(...) AS INTEGER)", mapping->note, origOrigin});
+      } else {
+        ModelExpression ext;
+        ext.kind = ExprKind::Extract;
+        ext.origin = origOrigin;
+        ext.value = srcUpper;
+        ext.type = ValueType::Integer;
+        ext.operands = {origOperands[0]};
+        q.expressions[id] = std::move(ext);
+        rewrittenIds.insert(id);
+        fidelityEntries.push_back({mapping->fidelity, statementNumber, "datetime", srcUpper,
+                                   "EXTRACT(" + srcUpper + " FROM ...)", mapping->note, origOrigin});
+      }
+      continue;
+    }
+
+    if (mapping->canonical == CanonicalFunction::DateDiff && origOperands.size() == 2) {
+      if (isSqliteTarget(target)) {
+        if (q.expressions.size() + 4 > nodeLimit)
+          continue;
+        auto makeJulian = [&](ExprId arg) {
+          ModelExpression j;
+          j.kind = ExprKind::Call;
+          j.origin = origOrigin;
+          j.name = {"JULIANDAY"};
+          j.nameQuoted = {false};
+          j.operands = {arg};
+          q.expressions.push_back(std::move(j));
+          const ExprId jId = static_cast<ExprId>(q.expressions.size() - 1);
+          rewrittenIds.insert(jId);
+          return jId;
+        };
+        const ExprId j1 = makeJulian(origOperands[0]);
+        const ExprId j2 = makeJulian(origOperands[1]);
+        ModelExpression diff;
+        diff.kind = ExprKind::Binary;
+        diff.value = "-";
+        diff.origin = origOrigin;
+        diff.operands = {j1, j2};
+        const ExprId diffId = static_cast<ExprId>(q.expressions.size());
+        q.expressions.push_back(std::move(diff));
+        rewrittenIds.insert(diffId);
+        q.expressions[id] = makeCastExpr(diffId, "INTEGER", origOrigin);
+        rewrittenIds.insert(id);
+        fidelityEntries.push_back({mapping->fidelity, statementNumber, "datetime", srcUpper,
+                                   "CAST(JULIANDAY(...) - JULIANDAY(...) AS INTEGER)",
+                                   mapping->note, origOrigin});
+      } else if (isPostgresFamilyTarget(target)) {
+        if (q.expressions.size() + 3 > nodeLimit)
+          continue;
+        const ExprId d1 = static_cast<ExprId>(q.expressions.size());
+        q.expressions.push_back(makeCastExpr(origOperands[0], "DATE", origOrigin));
+        rewrittenIds.insert(d1);
+        const ExprId d2 = static_cast<ExprId>(q.expressions.size());
+        q.expressions.push_back(makeCastExpr(origOperands[1], "DATE", origOrigin));
+        rewrittenIds.insert(d2);
+        ModelExpression diff;
+        diff.kind = ExprKind::Binary;
+        diff.value = "-";
+        diff.type = ValueType::Integer;
+        diff.origin = origOrigin;
+        diff.operands = {d1, d2};
+        q.expressions[id] = std::move(diff);
+        rewrittenIds.insert(id);
+        fidelityEntries.push_back({mapping->fidelity, statementNumber, "datetime", srcUpper,
+                                   "CAST(... AS DATE) - CAST(... AS DATE)",
+                                   mapping->note, origOrigin});
+      }
+      continue;
+    }
+
+    if (mapping->canonical == CanonicalFunction::DateFormat && origOperands.size() == 2 &&
+        (isPostgresFamilyTarget(target) || isOracleFamilyTarget(target))) {
+      const auto &fmtExpr = q.expressions[origOperands[1]];
+      if (fmtExpr.kind != ExprKind::String)
+        continue;
+      const auto translated = translateMysqlDateFormatToPg(fmtExpr.value);
+      if (!translated || q.expressions.size() + 2 > nodeLimit)
+        continue;
+      const ExprId fmtId = addStringExpr(q, *translated, fmtExpr.origin);
+      auto &targetExpr = q.expressions[id];
+      targetExpr.kind = ExprKind::Call;
+      targetExpr.value.clear();
+      targetExpr.name = {"TO_CHAR"};
+      targetExpr.nameQuoted = {false};
+      targetExpr.operands = {origOperands[0], fmtId};
+      rewrittenIds.insert(id);
+      fidelityEntries.push_back({mapping->fidelity, statementNumber, "datetime", srcUpper,
+                                 "TO_CHAR", mapping->note, origOrigin});
+      continue;
+    }
+
+    if ((mapping->canonical == CanonicalFunction::LeftStr ||
+         mapping->canonical == CanonicalFunction::RightStr) &&
+        (isSqliteTarget(target) || isOracleFamilyTarget(target)) && origOperands.size() == 2) {
+      if (q.expressions.size() + 2 > nodeLimit)
+        continue;
+      std::vector<ExprId> nextOps;
+      if (mapping->canonical == CanonicalFunction::LeftStr) {
+        const ExprId oneId = addIntExpr(q, "1");
+        nextOps = {origOperands[0], oneId, origOperands[1]};
+      } else {
+        ModelExpression neg;
+        neg.kind = ExprKind::Unary;
+        neg.value = "-";
+        neg.origin = origOrigin;
+        neg.operands = {origOperands[1]};
+        const ExprId negId = static_cast<ExprId>(q.expressions.size());
+        q.expressions.push_back(std::move(neg));
+        rewrittenIds.insert(negId);
+        nextOps = {origOperands[0], negId};
+      }
+      auto &targetExpr = q.expressions[id];
+      targetExpr.kind = ExprKind::Call;
+      targetExpr.value.clear();
+      targetExpr.name = {"SUBSTR"};
+      targetExpr.nameQuoted = {false};
+      targetExpr.operands = std::move(nextOps);
+      rewrittenIds.insert(id);
+      fidelityEntries.push_back({mapping->fidelity, statementNumber, "string", srcUpper,
+                                 "SUBSTR", mapping->note, origOrigin});
+      continue;
+    }
+
+    if (mapping->canonical == CanonicalFunction::Concat &&
+        (isSqliteTarget(target) || isOracleFamilyTarget(target)) && origOperands.size() >= 2) {
+      if (q.expressions.size() + origOperands.size() * 3 > nodeLimit)
+        continue;
+      std::vector<ExprId> parts;
+      parts.reserve(origOperands.size());
+      for (const ExprId op : origOperands) {
+        if (srcProfile.dialect == Dialect::PostgreSQL && isSqliteTarget(target)) {
+          const ExprId emptyId = addStringExpr(q, "", origOrigin);
+          ModelExpression coal;
+          coal.kind = ExprKind::Call;
+          coal.name = {"COALESCE"};
+          coal.nameQuoted = {false};
+          coal.origin = origOrigin;
+          coal.operands = {op, emptyId};
+          q.expressions.push_back(std::move(coal));
+          const ExprId coalId = static_cast<ExprId>(q.expressions.size() - 1);
+          rewrittenIds.insert(coalId);
+          parts.push_back(coalId);
+        } else {
+          parts.push_back(op);
+        }
+      }
+      ExprId acc = parts.front();
+      for (std::size_t k = 1; k + 1 < parts.size(); ++k) {
+        ModelExpression bin;
+        bin.kind = ExprKind::Binary;
+        bin.value = "CONCAT";
+        bin.type = ValueType::String;
+        bin.origin = origOrigin;
+        bin.operands = {acc, parts[k]};
+        q.expressions.push_back(std::move(bin));
+        acc = static_cast<ExprId>(q.expressions.size() - 1);
+        rewrittenIds.insert(acc);
+      }
+      ModelExpression rootCat;
+      rootCat.kind = ExprKind::Binary;
+      rootCat.value = "CONCAT";
+      rootCat.type = ValueType::String;
+      rootCat.origin = origOrigin;
+      rootCat.operands = {acc, parts.back()};
+      q.expressions[id] = std::move(rootCat);
+      rewrittenIds.insert(id);
+      fidelityEntries.push_back({mapping->fidelity, statementNumber, "string", srcUpper,
+                                 "||", mapping->note, origOrigin});
+      continue;
+    }
+
+    if (mapping->canonical == CanonicalFunction::JsonExtract && origOperands.size() == 2) {
+      if (isPostgresFamilyTarget(target)) {
+        const auto &pathExpr = q.expressions[origOperands[1]];
+        if (pathExpr.kind != ExprKind::String)
+          continue;
+        const auto keys = parseSimpleJsonPath(pathExpr.value);
+        if (!keys || q.expressions.size() + keys->size() + 1 > nodeLimit)
+          continue;
+        std::vector<ExprId> argsOut{origOperands[0]};
+        for (const auto &k : *keys)
+          argsOut.push_back(addStringExpr(q, k, pathExpr.origin));
+        auto &targetExpr = q.expressions[id];
+        targetExpr.kind = ExprKind::Call;
+        targetExpr.value.clear();
+        targetExpr.name = {"JSON_EXTRACT_PATH_TEXT"};
+        targetExpr.nameQuoted = {false};
+        targetExpr.operands = std::move(argsOut);
+        rewrittenIds.insert(id);
+        fidelityEntries.push_back({mapping->fidelity, statementNumber, "json", srcUpper,
+                                   "JSON_EXTRACT_PATH_TEXT", mapping->note, origOrigin});
+        continue;
+      }
+      if (isMySqlFamilyTarget(target) && srcUpper == "JSON_VALUE") {
+        if (q.expressions.size() + 2 > nodeLimit)
+          continue;
+        ModelExpression ext;
+        ext.kind = ExprKind::Call;
+        ext.origin = origOrigin;
+        ext.name = {"JSON_EXTRACT"};
+        ext.nameQuoted = {false};
+        ext.operands = origOperands;
+        const ExprId extId = static_cast<ExprId>(q.expressions.size());
+        q.expressions.push_back(std::move(ext));
+        rewrittenIds.insert(extId);
+        auto &targetExpr = q.expressions[id];
+        targetExpr.kind = ExprKind::Call;
+        targetExpr.value.clear();
+        targetExpr.name = {"JSON_UNQUOTE"};
+        targetExpr.nameQuoted = {false};
+        targetExpr.operands = {extId};
+        rewrittenIds.insert(id);
+        fidelityEntries.push_back({mapping->fidelity, statementNumber, "json", srcUpper,
+                                   "JSON_UNQUOTE(JSON_EXTRACT(...))", mapping->note, origOrigin});
+        continue;
+      }
+    }
 
     if (mapping->canonical == CanonicalFunction::Substring &&
         reordered.size() == 2 && isSqlServerTarget(target)) {
@@ -730,6 +1205,95 @@ void stripUnsupportedDdlMetadataForMatrix(ModelStatement &q,
                                "Stripped source-specific table storage options (ENGINE/CHARSET/COMMENT) for target DDL",
                                q.origin});
   }
+}
+
+bool applyCanonicalUpsertMatrix(ModelStatement &q,
+                                Dialect source,
+                                Dialect target,
+                                std::size_t statementNumber,
+                                std::vector<FidelityEntry> &fidelityEntries) {
+  if (q.kind != StatementKind::Insert || source == target)
+    return false;
+  const bool pgOrSqliteSrc = (source == Dialect::PostgreSQL || source == Dialect::SQLite);
+  const bool pgOrSqliteDst = (target == Dialect::PostgreSQL || target == Dialect::SQLite);
+
+  // Case 1: PostgreSQL <-> SQLite ON CONFLICT
+  if (pgOrSqliteSrc && pgOrSqliteDst && !q.conflicts.empty() && q.insertSource != InsertSource::DefaultValues) {
+    bool supported = q.conflicts.size() == 1 || target == Dialect::SQLite;
+    for (const auto &arm : q.conflicts) {
+      if (arm.action == ConflictClause::Action::Select || !arm.constraint.empty()) {
+        supported = false;
+        break;
+      }
+      for (const auto &t : arm.targets) {
+        if (!t.operatorClass.empty()) {
+          supported = false;
+          break;
+        }
+      }
+    }
+    if (supported) {
+      fidelityEntries.push_back({FidelityLevel::Approximate, statementNumber, "upsert",
+                                 "ON CONFLICT", "ON CONFLICT",
+                                 "Mapped ON CONFLICT clause between PostgreSQL and SQLite; verify unique index and trigger semantics",
+                                 q.origin});
+      return true;
+    }
+  }
+
+  // Case 2: PostgreSQL / SQLite ON CONFLICT DO NOTHING -> MySQL INSERT IGNORE
+  if (pgOrSqliteSrc && isMySqlFamilyTarget(target) && q.conflicts.size() == 1 &&
+      q.conflicts.front().action == ConflictClause::Action::Nothing &&
+      !q.conflicts.front().where && q.conflicts.front().constraint.empty() &&
+      q.modifiers.empty()) {
+    q.conflicts.clear();
+    q.modifiers.emplace_back("IGNORE");
+    fidelityEntries.push_back({FidelityLevel::Approximate, statementNumber, "upsert",
+                               "ON CONFLICT DO NOTHING", "INSERT IGNORE",
+                               "Mapped ON CONFLICT DO NOTHING to MySQL INSERT IGNORE (also suppresses non-key row warnings)",
+                               q.origin});
+    return true;
+  }
+
+  // Case 3: MySQL INSERT IGNORE -> PostgreSQL / SQLite ON CONFLICT DO NOTHING
+  if (isMySqlFamilyTarget(source) && pgOrSqliteDst && q.conflicts.empty() &&
+      q.insertSource != InsertSource::DefaultValues) {
+    const auto ignoreIt = std::find(q.modifiers.begin(), q.modifiers.end(), "IGNORE");
+    if (ignoreIt != q.modifiers.end()) {
+      q.modifiers.erase(ignoreIt);
+      ModelConflict conflict;
+      conflict.action = ConflictClause::Action::Nothing;
+      conflict.origin = q.origin;
+      q.conflicts.push_back(std::move(conflict));
+      fidelityEntries.push_back({FidelityLevel::Approximate, statementNumber, "upsert",
+                                 "INSERT IGNORE", "ON CONFLICT DO NOTHING",
+                                 "Mapped MySQL INSERT IGNORE to ON CONFLICT DO NOTHING",
+                                 q.origin});
+      return true;
+    }
+  }
+
+  // Case 4: PostgreSQL / SQLite ON CONFLICT (...) DO UPDATE SET ... -> MySQL ON DUPLICATE KEY UPDATE ...
+  if (pgOrSqliteSrc && isMySqlFamilyTarget(target) && q.conflicts.size() == 1 &&
+      q.conflicts.front().action == ConflictClause::Action::Update &&
+      !q.conflicts.front().where && !q.conflicts.front().targetWhere &&
+      q.conflicts.front().constraint.empty()) {
+    auto &arm = q.conflicts.front();
+    const bool usesExcluded = std::any_of(arm.assignments.begin(), arm.assignments.end(),
+        [&](const Assignment &a) { return exprUsesExcluded(q, a.value); });
+    if (!usesExcluded && !arm.assignments.empty()) {
+      arm.action = ConflictClause::Action::DuplicateKey;
+      arm.targets.clear();
+      arm.incomingTable.reset();
+      fidelityEntries.push_back({FidelityLevel::Approximate, statementNumber, "upsert",
+                                 "ON CONFLICT DO UPDATE", "ON DUPLICATE KEY UPDATE",
+                                 "Mapped ON CONFLICT DO UPDATE without EXCLUDED references to MySQL ON DUPLICATE KEY UPDATE",
+                                 arm.origin});
+      return true;
+    }
+  }
+
+  return false;
 }
 
 void finalizeConversionFidelity(ConversionResult &result,

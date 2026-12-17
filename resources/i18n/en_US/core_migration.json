@@ -980,6 +980,7 @@
     "覆盖索引可降级": "Covering Index Downgradeable",
     "覆盖索引映射受限": "Covering Index Mapping Restricted",
     "规划快照": "Plan Snapshot",
+    "规范函数矩阵已转换部分语法，请复核保真度提示（近似 %1 · 需人工复核 %2）": "The canonical function matrix converted some syntax; review the fidelity summary (approximate %1 · manual review %2)",
     "视图 %1 的查询表达式在目标方言 %2 中可能需要调整函数或引号": "The query expression of view %1 may require function or quote adjustments in target dialect %2",
     "视图 %1：%2": "View %1: %2",
     "视图失效：%1": "View invalid: %1",

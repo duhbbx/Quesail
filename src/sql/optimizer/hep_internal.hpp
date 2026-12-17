@@ -107,6 +107,7 @@ class HepPlanner {
   RelId simplifyOuterJoin(RelId id, const RelNode &filter, RelNode join);
   std::optional<RelNode> membershipPreFilter(const RelNode &where,ExpressionRef selected);
   RelId decorrelateExists(RelId id, const RelNode &where);
+  RelId unnestDependentJoin(RelId id, const RelNode &node);
   RelId rewriteInSubquery(RelId id, const RelNode &where,bool marked=false);
   bool directProjection(const RelNode &project, const RelNode &input);
   bool safeMembershipInputFilter(const RelNode &filter);

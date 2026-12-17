@@ -23,6 +23,7 @@
 #include "index_hints.hpp"
 #include "query_name_rules.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/expected_tokens.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "cockroach_index.hpp"
 #include "postgres_vector.hpp"
@@ -107,6 +108,7 @@ class Completer {
   std::vector<std::string> ctes;
   std::vector<std::string> clickHouseAliases;
   std::unique_ptr<Compilation> parsed;
+  std::optional<ExpectedTokenSet> aliasExpectedTokens;
   std::unique_ptr<ScriptContext> declarations;
   struct HistoricalObject {
     std::vector<std::string> name;

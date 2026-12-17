@@ -980,6 +980,7 @@
     "覆盖索引可降级": "Index couvrant dégradable",
     "覆盖索引映射受限": "Mappage d'index couvrant restreint",
     "规划快照": "Instantané de plan",
+    "规范函数矩阵已转换部分语法，请复核保真度提示（近似 %1 · 需人工复核 %2）": "La matrice de fonctions canoniques a converti une partie de la syntaxe ; vérifiez le rapport de fidélité (approximatif %1 · révision manuelle %2)",
     "视图 %1 的查询表达式在目标方言 %2 中可能需要调整函数或引号": "L'expression de requête de la vue %1 peut nécessiter des ajustements de fonctions ou de guillemets dans le dialecte cible %2",
     "视图 %1：%2": "Vue %1 : %2",
     "视图失效：%1": "Vue invalide : %1",

@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include "sql_conversion.hpp"
+#include "quesail/sql/compiler/conversion_matrix.hpp"
 #include "editor_offsets.hpp"
 #include "components.hpp"
 #include "editor.hpp"
@@ -62,6 +63,9 @@ QString changeReason(sc::ConversionChangeKind kind) {
   case Kind::WindowDeclaration: return "将命名窗口展开成等价的窗口定义";
   case Kind::CopyOption: return "沿用与源设置等价的目标导出默认值";
   case Kind::NullSafeComparison: return "保留两侧为 NULL、单侧为 NULL 与整数比较的结果";
+  case Kind::ArrayUnnest: return "展开数组或集合表达式以兼容目标方言";
+  case Kind::WideCount: return "按目标方言保留大计数返回类型";
+  case Kind::ConditionalExpression: return "改写条件表达式以兼容目标方言";
   }
   return {};
 }
@@ -86,6 +90,7 @@ public:
   std::optional<bool> sourceAnsiNulls, targetAnsiNulls;
   QString text, fromQualifier, toQualifier;
   bool allowDdl = false;
+  bool enableCanonicalMatrix = false;
   sc::NameResolutionContext names;
   quesail::MetadataSnapshotPtr snapshot;
   std::shared_ptr<std::atomic_bool> cancel =
@@ -119,6 +124,7 @@ public:
       };
       options.targetLanguage->limits.sourceBytes = options.generation.maxBytes;
       options.allowDdlTransactionChange = allowDdl;
+      options.enableCanonicalFunctionMatrix = enableCanonicalMatrix;
       if (!fromQualifier.isEmpty())
         options.qualifiers.push_back(
             {{fromQualifier.toStdString()},
@@ -165,10 +171,10 @@ class ConversionDialog final : public quesail::ui::Dialog {
   SqlReadOnlyView *output;
   QPlainTextEdit *model;
   QListWidget *diagnostics, *changes;
-  QLabel *status;
+  QLabel *status, *fidelitySummary;
   quesail::ui::Button *convert, *cancel, *copy, *save;
   quesail::ui::TextInput *from, *to;
-  QCheckBox *ddl;
+  QCheckBox *ddl, *canonicalMatrix;
   std::shared_ptr<std::atomic_bool> active;
   std::uint64_t revision = 0;
   sc::ServerVersionOptions currentSourceVersions() const {
@@ -251,6 +257,7 @@ class ConversionDialog final : public quesail::ui::Dialog {
     cancel->setEnabled(false);
     convert->setEnabled(true);
     status->setText("更改后请重新转换；原查询不会被修改。");
+    fidelitySummary->clear();
   }
   void start() {
     invalidate();
@@ -283,6 +290,7 @@ class ConversionDialog final : public quesail::ui::Dialog {
     task->names = names;
     task->snapshot = snapshot;
     task->allowDdl = ddl->isChecked();
+    task->enableCanonicalMatrix = canonicalMatrix->isChecked();
     task->fromQualifier = from->text().trimmed();
     task->toQualifier = to->text().trimmed();
     active = task->cancel;
@@ -300,8 +308,25 @@ class ConversionDialog final : public quesail::ui::Dialog {
           active.reset();
           convert->setEnabled(true);
           cancel->setEnabled(false);
+          const auto showFidelity = [this](const sc::ConversionFidelityReport &fid) {
+            if (!fid.entries.empty() || fid.approximateCount > 0 ||
+                fid.manualReviewCount > 0 || fid.unsupportedCount > 0 ||
+                fid.equivalentCount > 0 || fid.exactCount > 0) {
+              fidelitySummary->setText(
+                  quesail::trText(QStringLiteral("保真度评估（%1）：完全一致 %2 · 等价 %3 · 近似 %4 · 需人工复核 %5 · 不支持 %6"))
+                      .arg(QString::fromStdString(sc::fidelityLevelName(fid.overall)))
+                      .arg(qulonglong(fid.exactCount))
+                      .arg(qulonglong(fid.equivalentCount))
+                      .arg(qulonglong(fid.approximateCount))
+                      .arg(qulonglong(fid.manualReviewCount))
+                      .arg(qulonglong(fid.unsupportedCount)));
+            } else {
+              fidelitySummary->clear();
+            }
+          };
           if (!result.ok()) {
             status->setText("转换失败：未生成部分结果。点击下方诊断定位原文。");
+            showFidelity(result.fidelity);
             const auto bytes = source->toPlainText().toUtf8();
             sc::SourceBuffer buffer(bytes.toStdString());
             for (const auto &d : result.diagnostics) {
@@ -318,6 +343,12 @@ class ConversionDialog final : public quesail::ui::Dialog {
                             int(qMin<std::size_t>(d.range.end, bytes.size())));
             }
             return;
+          }
+          showFidelity(result.fidelity);
+          if (fidelitySummary->text().isEmpty()) {
+            fidelitySummary->setText(
+                quesail::trText(QStringLiteral("保真度评估：%1"))
+                    .arg(QString::fromStdString(sc::fidelityLevelName(result.fidelity.overall))));
           }
           output->setSourceSql(QString::fromStdString(result.sql));
           if (result.modelReportTruncated) {
@@ -343,7 +374,22 @@ class ConversionDialog final : public quesail::ui::Dialog {
             item->setData(Qt::UserRole,int(qMin<std::size_t>(change.origin.begin,bytes.size())));
             item->setData(Qt::UserRole+1,int(qMin<std::size_t>(change.origin.end,bytes.size())));
           }
-          if(result.changes.empty())
+          for (const auto &entry : result.fidelity.entries) {
+            const auto line = buffer.position(entry.range.begin).line;
+            auto *item = new QListWidgetItem(
+                quesail::trText(QStringLiteral("[%1 · %2] 语句 %3 · 第 %4 行\n%5 → %6\n%7"))
+                    .arg(QString::fromStdString(sc::fidelityLevelName(entry.level)),
+                         QString::fromStdString(entry.category))
+                    .arg(qulonglong(entry.statement))
+                    .arg(qulonglong(line))
+                    .arg(QString::fromStdString(entry.sourceConstruct),
+                         QString::fromStdString(entry.targetConstruct),
+                         QString::fromStdString(entry.detail)),
+                changes);
+            item->setData(Qt::UserRole, int(qMin<std::size_t>(entry.range.begin, bytes.size())));
+            item->setData(Qt::UserRole + 1, int(qMin<std::size_t>(entry.range.end, bytes.size())));
+          }
+          if(result.changes.empty() && result.fidelity.entries.empty())
             new QListWidgetItem("此脚本使用通用语法，仅按目标方言生成和排版。",changes);
           if(result.changesTruncated)
             new QListWidgetItem("变更较多，列表只显示前 2048 项。",changes);
@@ -449,10 +495,18 @@ public:
     mappings->addWidget(new QLabel("→"));
     mappings->addWidget(to);
     layout->addLayout(mappings);
+    auto *optionsRow = new QHBoxLayout;
     ddl = new QCheckBox(
         "允许 DDL 事务行为变化（隐式提交 / 可回滚不同，须人工审核）");
     ddl->setObjectName("conversionAllowDdlTransactionChange");
-    layout->addWidget(ddl);
+    canonicalMatrix = new QCheckBox("启用规范函数与跨方言映射矩阵");
+    canonicalMatrix->setObjectName("conversionCanonicalFunctionMatrix");
+    canonicalMatrix->setToolTip(
+        "启用后尝试通过规范函数矩阵映射跨方言内建函数并输出保真度评估。");
+    optionsRow->addWidget(ddl);
+    optionsRow->addWidget(canonicalMatrix);
+    optionsRow->addStretch();
+    layout->addLayout(optionsRow);
     auto *splitter = new QSplitter;
     auto *left = new QWidget;
     auto *leftLayout = new QVBoxLayout(left);
@@ -488,6 +542,10 @@ public:
     status->setWordWrap(true);
     status->setObjectName("conversionStatus");
     layout->addWidget(status);
+    fidelitySummary = new QLabel;
+    fidelitySummary->setWordWrap(true);
+    fidelitySummary->setObjectName("conversionFidelitySummary");
+    layout->addWidget(fidelitySummary);
     diagnostics = new QListWidget;
     diagnostics->setObjectName("conversionDiagnostics");
     diagnostics->setMaximumHeight(120);
@@ -544,6 +602,7 @@ public:
     connect(sourceAnsiNulls, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { invalidate(); });
     connect(targetAnsiNulls, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { invalidate(); });
     connect(ddl, &QCheckBox::toggled, this, [this] { invalidate(); });
+    connect(canonicalMatrix, &QCheckBox::toggled, this, [this] { invalidate(); });
     const auto locate = [this](QListWidgetItem *item) {
           if (!item->data(Qt::UserRole).isValid())
             return;
