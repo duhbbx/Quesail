@@ -185,14 +185,44 @@ void inspectAdvice(PlannerContext &c) {
       std::vector<std::string> columns = keys.equality;
       if (columns.size() > 3)
         columns.resize(3);
-      if (columns.size() < 3)
-        for (const auto &col : keys.range)
-          if (std::find(columns.begin(), columns.end(), col) == columns.end()) {
-            columns.push_back(col);
-            break;
+      if (columns.size() < 3) {
+        if (!keys.range.empty()) {
+          for (const auto &col : keys.range)
+            if (std::find(columns.begin(), columns.end(), col) == columns.end()) {
+              columns.push_back(col);
+              break;
+            }
+        } else {
+          for (const auto &item : q.orderBy) {
+            if (columns.size() >= 3)
+              break;
+            if (auto col = resolveColumn(r.logical, {q.id, item.expression})) {
+              if (col->query == q.id && col->table == entry.first &&
+                  std::find(columns.begin(), columns.end(), col->name) == columns.end())
+                columns.push_back(col->name);
+            }
           }
+        }
+      }
       if (columns.empty())
         continue;
+      std::vector<std::string> includeCols;
+      const bool hasStarProj = std::any_of(q.projections.begin(), q.projections.end(), [&](const auto &proj) {
+        return proj.expression > 0 && proj.expression < q.expressions.size() &&
+               q.expressions[proj.expression].kind == ExprKind::Star;
+      });
+      if (!hasStarProj) {
+        for (const auto &proj : q.projections) {
+          if (includeCols.size() >= 4)
+            break;
+          if (auto col = resolveColumn(r.logical, {q.id, proj.expression})) {
+            if (col->query == q.id && col->table == entry.first &&
+                std::find(columns.begin(), columns.end(), col->name) == columns.end() &&
+                std::find(includeCols.begin(), includeCols.end(), col->name) == includeCols.end())
+              includeCols.push_back(col->name);
+          }
+        }
+      }
       bool covered = false;
       if (c.statistics)
         if (auto stats = c.statistics->table(q.context, table.name))
@@ -226,13 +256,24 @@ void inspectAdvice(PlannerContext &c) {
           fields += ", ";
         fields += col;
       }
-      add(AdviceKind::IndexCandidate, keys.origin,
-          "可核对的索引候选：" + object + " (" + fields + ")",
+      std::string detail =
           "来自同一查询作用域中必须满足的等值 / "
           "连接条件，随后至多一个范围键。当前统计未证明已有索引完整覆盖这些前导"
           "键；目录可能不完整。请先核对现有索引、选择率、写入开销、NULL / "
           "排序规则并用原生计划评估。没有创建索引，也没有把候选收益计入最佳计划"
-          "成本。");
+          "成本。";
+      if (!includeCols.empty()) {
+        std::string incFields;
+        for (const auto &col : includeCols) {
+          if (!incFields.empty())
+            incFields += ", ";
+          incFields += col;
+        }
+        detail += " [INCLUDE (" + incFields + ")]";
+      }
+      add(AdviceKind::IndexCandidate, keys.origin,
+          "可核对的索引候选：" + object + " (" + fields + ")",
+          detail);
     }
   }
 }

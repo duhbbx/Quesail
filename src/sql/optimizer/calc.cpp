@@ -1,4 +1,5 @@
 #include "optimizer_internal.hpp"
+#include "quesail/sql/optimizer/dialect_policy.hpp"
 #include "quesail/sql/optimizer/interpreter.hpp"
 
 #include <algorithm>
@@ -26,12 +27,46 @@ std::optional<std::size_t> projectedField(const RelNode &calc,const ColumnRef &f
   if (position==calc.outputs.end() || !contains(calc,field)) return {};
   return static_cast<std::size_t>(position-calc.outputs.begin());
 }
+std::optional<std::vector<ColumnRef>> calcPredicateColumns(const LogicalPlan &plan,
+                                                           ExpressionRef condition) {
+  if (auto cols = totalPredicateColumns(plan, condition))
+    return cols;
+  if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL)
+    return {};
+  using compiler::ExprKind;
+  const auto &e = modelExpression(plan, condition);
+  if (e.kind == ExprKind::Boolean && !e.extraOrEmpty().unresolvedBooleanName)
+    return std::vector<ColumnRef>{};
+  if (e.kind == ExprKind::IsNull && e.operands.size() == 1 &&
+      (e.value == "IS NULL" || e.value == "IS NOT NULL")) {
+    if (auto col = boundScalarColumn(plan, {condition.query, e.operands.front()}))
+      return std::vector<ColumnRef>{std::move(*col)};
+    return {};
+  }
+  if (e.kind == ExprKind::Binary && e.operands.size() == 2 &&
+      (e.value == "=" || e.value == "<>" || e.value == "!=" ||
+       e.value == "<" || e.value == ">" || e.value == "<=" || e.value == ">=")) {
+    const ExpressionRef lref{condition.query, e.operands[0]};
+    const ExpressionRef rref{condition.query, e.operands[1]};
+    auto a = boundScalarColumn(plan, lref);
+    auto b = boundScalarColumn(plan, rref);
+    if (a && b)
+      return std::vector<ColumnRef>{std::move(*a), std::move(*b)};
+    if (bool(a) != bool(b)) {
+      const auto &other = modelExpression(plan, a ? rref : lref);
+      if (other.kind == ExprKind::Number || other.kind == ExprKind::String ||
+          other.kind == ExprKind::Boolean || other.kind == ExprKind::Parameter)
+        return std::vector<ColumnRef>{a ? std::move(*a) : std::move(*b)};
+    }
+  }
+  return {};
+}
 } // namespace
 
 std::optional<RelNode> asScalarCalc(PlannerContext &context,const RelNode &relation) {
   using namespace compiler;
   const auto &plan=context.result.logical;
-  if (plan.program.sourceDialect!=Dialect::PostgreSQL || relation.inputs.size()!=1 ||
+  if (!supportsPlanSqlGeneration(plan.program.sourceProfile()) || relation.inputs.size()!=1 ||
       relation.outputs.empty() || relation.outputs.size()>128 || relation.predicates.size()>64 ||
       (relation.kind!=RelKind::Filter && relation.kind!=RelKind::Project && relation.kind!=RelKind::Calc))
     return {};
@@ -58,12 +93,13 @@ std::optional<RelNode> asScalarCalc(PlannerContext &context,const RelNode &relat
   for (auto condition:relation.predicates) {
     context.stop();
     if (condition.query!=input.query) return {};
-    const auto fields=totalPredicateColumns(plan,condition);
+    const auto fields=calcPredicateColumns(plan,condition);
     if (!fields || std::any_of(fields->begin(),fields->end(),[&](const auto &col) {
           return !contains(input,col);
         }))
       return {};
   }
+  if (relation.predicates.empty() && !relation.rexPredicates.empty()) return {};
   auto calc=relation;
   calc.kind=RelKind::Calc;
   return calc;
@@ -73,7 +109,9 @@ std::optional<RelNode> mergeScalarCalcs(PlannerContext &context,const RelNode &u
                                       const RelNode &lower) {
   const auto &plan=context.result.logical;
   if (upper.kind!=RelKind::Calc || lower.kind!=RelKind::Calc || lower.inputs.size()!=1 ||
-      upper.query!=lower.query || upper.predicates.size()+lower.predicates.size()>64)
+      upper.query!=lower.query || upper.predicates.size()+lower.predicates.size()>64 ||
+      (upper.predicates.empty() && !upper.rexPredicates.empty()) ||
+      (lower.predicates.empty() && !lower.rexPredicates.empty()))
     return {};
   auto calc=upper;
   const auto preservesField=[&](const ColumnRef &field) {
@@ -87,9 +125,10 @@ std::optional<RelNode> mergeScalarCalcs(PlannerContext &context,const RelNode &u
   // that the lower projection leaves unchanged may cross that projection.
   for (auto condition:upper.predicates) {
     context.stop();
-    const auto fields=totalPredicateColumns(plan,condition);
+    const auto fields=calcPredicateColumns(plan,condition);
     if (!fields || !std::all_of(fields->begin(),fields->end(),preservesField)) return {};
   }
+  calc.rexPredicates.clear();
   if (calc.keys.empty()) {
     calc.keys=lower.keys;
   } else if (!lower.keys.empty()) {

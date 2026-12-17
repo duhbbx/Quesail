@@ -87,6 +87,7 @@ struct IndexStatistics {
   std::vector<std::string> columns;
   bool unique = false, ordered = true;
   std::optional<double> pages;
+  std::vector<std::string> includeColumns;
 };
 struct TableStatistics {
   std::string database, schema, name;
@@ -173,6 +174,11 @@ struct Cost {
   double cpu = 0, io = 0, memory = 0;
   double score(const CostWeights &weights = {}) const;
 };
+struct OrderKey {
+  ColumnRef column;
+  bool descending = false;
+  std::string nullOrdering;
+};
 struct PhysicalNode {
   PhysicalKind kind = PhysicalKind::Values;
   GroupId group = 0;
@@ -187,6 +193,11 @@ struct PhysicalNode {
   // When a scan carries a fused projection, native source columns in output order.
   std::vector<std::size_t> scanOrdinals;
   std::optional<std::size_t> assumedIterations;
+  std::vector<OrderKey> orderKeys;
+  bool indexOnly = false;
+  bool backwardIndexScan = false;
+  std::vector<std::string> indexSeekColumns;
+  std::size_t indexResidualPredicates = 0;
 };
 struct PhysicalPlan {
   std::vector<PhysicalNode> nodes;

@@ -345,6 +345,33 @@ void plan(std::ostream &out, const PhysicalPlan &p) {
     }
     if (n.assumedIterations)
       out << ",\"assumedIterations\":" << *n.assumedIterations;
+    if (n.indexOnly)
+      out << ",\"indexOnly\":true";
+    if (n.backwardIndexScan)
+      out << ",\"backwardIndexScan\":true";
+    if (!n.indexSeekColumns.empty()) {
+      out << ",\"indexSeekColumns\":[";
+      for (std::size_t i = 0; i < n.indexSeekColumns.size(); ++i) {
+        if (i) out << ',';
+        out << json(n.indexSeekColumns[i]);
+      }
+      out << ']';
+    }
+    if (n.indexResidualPredicates > 0)
+      out << ",\"indexResidualPredicates\":" << n.indexResidualPredicates;
+    const bool emitOrderKeys = std::any_of(n.orderKeys.begin(), n.orderKeys.end(),
+        [](const OrderKey &k) { return k.descending || !k.nullOrdering.empty(); });
+    if (emitOrderKeys) {
+      out << ",\"orderKeys\":[";
+      for (std::size_t i = 0; i < n.orderKeys.size(); ++i) {
+        if (i) out << ',';
+        out << "{\"column\":";
+        column(out, n.orderKeys[i].column);
+        out << ",\"descending\":" << (n.orderKeys[i].descending ? "true" : "false")
+            << ",\"nullOrdering\":" << json(n.orderKeys[i].nullOrdering) << '}';
+      }
+      out << ']';
+    }
     out << '}';
     for (auto it = n.inputs.rbegin(); it != n.inputs.rend(); ++it)
       work.push_back(*it);

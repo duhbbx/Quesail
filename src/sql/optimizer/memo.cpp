@@ -258,23 +258,77 @@ struct RelDigestHash {
   std::size_t operator()(const RelDigest &d) const noexcept { return d.hashValue; }
 };
 
+bool sameOrderKey(const OrderKey &a, const OrderKey &b) {
+  return sameColumn(a.column, b.column) && a.descending == b.descending &&
+         a.nullOrdering == b.nullOrdering;
+}
+
+std::vector<OrderKey> columnsToOrderKeys(const std::vector<ColumnRef> &cols,
+                                         bool descending = false) {
+  std::vector<OrderKey> out;
+  out.reserve(cols.size());
+  for (const auto &c : cols)
+    out.push_back(OrderKey{c, descending, {}});
+  return out;
+}
+
+std::vector<ColumnRef> orderKeysToColumns(const std::vector<OrderKey> &keys) {
+  std::vector<ColumnRef> out;
+  out.reserve(keys.size());
+  for (const auto &k : keys)
+    out.push_back(k.column);
+  return out;
+}
+
+bool isIndexCovering(const IndexStatistics &index, const std::vector<ColumnRef> &needed) {
+  if (needed.empty())
+    return false;
+  for (const auto &col : needed) {
+    const bool inKeys = std::find(index.columns.begin(), index.columns.end(), col.name) !=
+                        index.columns.end();
+    const bool inInc = std::find(index.includeColumns.begin(), index.includeColumns.end(),
+                                 col.name) != index.includeColumns.end();
+    if (!inKeys && !inInc)
+      return false;
+  }
+  return true;
+}
+
+void assignNodeOrdering(PhysicalNode &node, std::vector<OrderKey> keys) {
+  node.ordering = orderKeysToColumns(keys);
+  node.orderKeys = std::move(keys);
+}
+
+void copyNodeOrdering(PhysicalNode &dst, const PhysicalNode &src) {
+  dst.ordering = src.ordering;
+  dst.orderKeys = src.orderKeys;
+}
+
+void clearNodeOrdering(PhysicalNode &node) {
+  node.ordering.clear();
+  node.orderKeys.clear();
+}
+
 struct OrderTrait {
-  std::vector<ColumnRef> columns;
+  std::vector<OrderKey> keys;
   bool operator<(const OrderTrait &other) const {
     return std::lexicographical_compare(
-        columns.begin(), columns.end(), other.columns.begin(), other.columns.end(),
-        [](const ColumnRef &a, const ColumnRef &b) {
-          return std::tie(a.query, a.table, a.name) < std::tie(b.query, b.table, b.name);
+        keys.begin(), keys.end(), other.keys.begin(), other.keys.end(),
+        [](const OrderKey &a, const OrderKey &b) {
+          return std::tie(a.column.query, a.column.table, a.column.name,
+                          a.descending, a.nullOrdering) <
+                 std::tie(b.column.query, b.column.table, b.column.name,
+                          b.descending, b.nullOrdering);
         });
   }
   bool operator==(const OrderTrait &other) const {
-    return columns.size() == other.columns.size() &&
-           std::equal(columns.begin(), columns.end(), other.columns.begin(), sameColumn);
+    return keys.size() == other.keys.size() &&
+           std::equal(keys.begin(), keys.end(), other.keys.begin(), sameOrderKey);
   }
   std::size_t approxBytes() const {
     std::size_t bytes = 0;
-    for (const auto &c : columns)
-      bytes += sizeof(ColumnRef) + c.name.size();
+    for (const auto &k : keys)
+      bytes += sizeof(OrderKey) + k.column.name.size() + k.nullOrdering.size();
     return bytes;
   }
 };
@@ -3704,29 +3758,36 @@ class Memo {
              n.index.size() + n.description.size() +
              n.predicates.size() * sizeof(ExpressionRef) +
              n.ordering.size() * sizeof(ColumnRef) +
+             n.orderKeys.size() * sizeof(OrderKey) +
              n.scanOrdinals.size() * sizeof(std::size_t));
     physical->nodes.push_back(std::move(n));
     ++physicalCount;
     return PlanId(physical->nodes.size() - 1);
   }
-  std::vector<ColumnRef> ordering(const RelNode &n) {
-    std::vector<ColumnRef> out;
+  std::vector<OrderKey> orderingKeys(const RelNode &n) {
+    std::vector<OrderKey> out;
     for (std::size_t i = 0; i < n.keys.size(); ++i) {
-      if ((i < n.descending.size() && n.descending[i]) ||
-          (i < n.nullOrdering.size() && !n.nullOrdering[i].empty()))
-        return {};
       auto col = resolveColumn(logical, n.keys[i]);
       if (!col)
         return {};
-      out.push_back(*col);
+      const bool desc = i < n.descending.size() && n.descending[i];
+      const std::string nulls = i < n.nullOrdering.size() ? n.nullOrdering[i] : std::string{};
+      out.push_back(OrderKey{std::move(*col), desc, nulls});
     }
     return out;
   }
-  bool ordered(const std::vector<ColumnRef> &offered,
-               const std::vector<ColumnRef> &required) {
+  std::vector<OrderKey> ascendingOrderingKeys(const RelNode &n) {
+    auto keys = orderingKeys(n);
+    for (const auto &k : keys)
+      if (k.descending || !k.nullOrdering.empty())
+        return {};
+    return keys;
+  }
+  bool ordered(const std::vector<OrderKey> &offered,
+               const std::vector<OrderKey> &required) {
     return !required.empty() && offered.size() >= required.size() &&
            std::equal(required.begin(), required.end(), offered.begin(),
-                      sameColumn);
+                      sameOrderKey);
   }
   bool equijoin(const RelNode &n) {
     if (n.inputs.size() != 2)
@@ -3753,7 +3814,11 @@ class Memo {
     std::size_t outputSide = 0;
   };
   std::optional<MergeJoinOrder> mergeJoinOrder(
-      const RelNode &join,const std::vector<ColumnRef> &requested) {
+      const RelNode &join,const std::vector<OrderKey> &requestedKeys) {
+    for (const auto &k : requestedKeys)
+      if (k.descending || !k.nullOrdering.empty())
+        return {};
+    const auto requested = orderKeysToColumns(requestedKeys);
     using compiler::Dialect;
     if (logical.program.sourceDialect!=Dialect::PostgreSQL || join.kind!=RelKind::Join ||
         join.inputs.size()!=2 || join.fixedOrder || join.distinct || join.correlated ||
@@ -3813,9 +3878,9 @@ class Memo {
   }
   PhysicalNode mergeJoin(const RelNode &join,PhysicalNode base,const MergeJoinOrder &order) {
     for (std::size_t side=0;side<order.keys.size();++side)
-      base.inputs[side]=solve(intern(join.inputs[side]),order.keys[side]);
+      base.inputs[side]=solve(intern(join.inputs[side]),columnsToOrderKeys(order.keys[side]));
     base.kind=PhysicalKind::MergeJoin;
-    base.ordering=order.keys[order.outputSide];
+    assignNodeOrdering(base, columnsToOrderKeys(order.keys[order.outputSide]));
     const auto &left=physical->nodes.at(base.inputs[0]), &right=physical->nodes.at(base.inputs[1]);
     const auto outer=order.outputSide;
     const auto inner=1-outer;
@@ -3846,8 +3911,8 @@ class Memo {
         :"merge ordered integer keys; retain only the current duplicate run";
     return base;
   }
-  PlanId enforce(PlanId input, const std::vector<ColumnRef> &required) {
-    if (required.empty() || ordered(physical->nodes[input].ordering, required))
+  PlanId enforce(PlanId input, const std::vector<OrderKey> &required) {
+    if (required.empty() || ordered(physical->nodes[input].orderKeys, required))
       return input;
     const auto original = physical->nodes[input];
     PhysicalNode sort;
@@ -3858,7 +3923,7 @@ class Memo {
     sort.rows = original.rows;
     sort.rowBytes = original.rowBytes;
     sort.assumedStatistics = original.assumedStatistics;
-    sort.ordering = required;
+    assignNodeOrdering(sort, required);
     sort.self.cpu = sort.rows * std::log2(std::max(2.0, sort.rows));
     sort.self.memory = bounded(sort.rows * sort.rowBytes);
     sort.self.io = sort.self.memory > c.options.memoryBytes
@@ -3867,9 +3932,13 @@ class Memo {
     sort.description = "ordering trait enforcer";
     return append(std::move(sort));
   }
-  std::optional<std::vector<std::vector<ColumnRef>>>
-  mergeUnionOrder(const RelNode &set, const std::vector<ColumnRef> &required) {
-    if (logical.program.sourceDialect != Dialect::PostgreSQL || required.empty()) return std::nullopt;
+  std::optional<std::vector<std::vector<OrderKey>>>
+  mergeUnionOrder(const RelNode &set, const std::vector<OrderKey> &requiredKeys) {
+    if (logical.program.sourceDialect != Dialect::PostgreSQL || requiredKeys.empty()) return std::nullopt;
+    for (const auto &k : requiredKeys)
+      if (k.descending || !k.nullOrdering.empty())
+        return std::nullopt;
+    const auto required = orderKeysToColumns(requiredKeys);
     const auto &owner = query(set.query);
     if (!owner.setOperation || owner.setOperation->recursive || set.inputs.size() < 2)
       return std::nullopt;
@@ -3887,7 +3956,7 @@ class Memo {
       return std::count_if(outputs.begin(), outputs.end(),
                            [&](const auto &column) { return sameColumn(column, key); }) == 1;
     };
-    std::vector<std::vector<ColumnRef>> result(set.inputs.size());
+    std::vector<std::vector<OrderKey>> result(set.inputs.size());
     for (const auto &key : required) {
       c.stop();
       if (!unique(set.outputs, key)) return std::nullopt;
@@ -3905,7 +3974,7 @@ class Memo {
             logical.program.types.get(*expected).bits != logical.program.types.get(*observed).bits ||
             !unique(branch.outputs, branch.outputs[position]))
           return std::nullopt;
-        result[i].push_back(branch.outputs[position]);
+        result[i].push_back(OrderKey{branch.outputs[position], false, {}});
       }
     }
     return result;
@@ -3948,7 +4017,8 @@ class Memo {
     base.predicates = filter.predicates;
     base.object = (stats.schema.empty() ? "" : stats.schema + ".") + stats.name;
     base.index = best->name;
-    base.ordering = ordering(sort);
+    assignNodeOrdering(base, orderingKeys(sort));
+    base.backwardIndexScan = sort.descending.front();
     base.self.cpu = 1 + std::log2(std::max(2., stats.rows));
     base.self.io = 1 + std::ceil(std::log2(std::max(2., best->pages.value_or(stats.rows))) / 6.);
     base.self.memory = base.rowBytes;
@@ -3976,7 +4046,7 @@ class Memo {
     auto result=child;
     result.logical=output.logical;
     result.group=output.group;
-    result.ordering=output.ordering;
+    copyNodeOrdering(result, output);
     result.rowBytes=0;
     const auto &statistics=table(q.id,*scan.table);
     c.charge(project.keys.size()*sizeof(std::size_t));
@@ -4002,27 +4072,27 @@ class Memo {
     return result;
   }
   PlanId implementation(GroupId group, RelId id,
-                        const std::vector<ColumnRef> &required) {
+                        const std::vector<OrderKey> &required) {
     const auto n = node(id);
     std::vector<PlanId> children;
     for (std::size_t i = 0; i < n.inputs.size(); ++i) {
-      std::vector<ColumnRef> childOrder;
+      std::vector<OrderKey> childOrder;
       if (i == 0 && n.kind == RelKind::Sort)
-        childOrder = ordering(n);
+        childOrder = orderingKeys(n);
       else if (i == 0 && (n.kind == RelKind::Project ||
                          (n.kind==RelKind::Calc && !n.keys.empty()))) {
         for (const auto &key : required) {
           auto match = std::find_if(
               n.outputs.begin(), n.outputs.end(),
-              [&](const auto &out) { return sameColumn(out, key); });
+              [&](const auto &out) { return sameColumn(out, key.column); });
           if (match == n.outputs.end()) {
             childOrder.clear();
             break;
           }
           const auto index = std::size_t(match - n.outputs.begin());
           const bool star =
-              std::any_of(n.keys.begin(), n.keys.end(), [&](auto key) {
-                return modelExpression(logical, key).kind == ExprKind::Star;
+              std::any_of(n.keys.begin(), n.keys.end(), [&](auto keyRef) {
+                return modelExpression(logical, keyRef).kind == ExprKind::Star;
               });
           std::optional<ColumnRef> input;
           if (index < n.keys.size()) {
@@ -4030,14 +4100,14 @@ class Memo {
             if (value.kind == ExprKind::Name)
               input = resolveColumn(logical, n.keys[index]);
             else if (value.kind == ExprKind::Star)
-              input = key;
+              input = key.column;
           } else if (star)
-            input = key;
+            input = key.column;
           if (!input) {
             childOrder.clear();
             break;
           }
-          childOrder.push_back(*input);
+          childOrder.push_back(OrderKey{*input, key.descending, key.nullOrdering});
         }
       } else if (i == 0 &&
                  (n.kind == RelKind::Filter || n.kind == RelKind::Limit ||
@@ -4104,18 +4174,33 @@ class Memo {
       auto best = addPlan(base);
       for (const auto &index : t.indexes)
         if (index.ordered && !index.columns.empty()) {
-          auto candidate = base;
-          candidate.kind = PhysicalKind::IndexScan;
-          candidate.index = index.name;
-          candidate.ordering.clear();
-          for (const auto &col : index.columns)
-            candidate.ordering.push_back({n.query, *n.table, col});
-          candidate.self.cpu = base.rows * .2;
-          candidate.self.io =
-              index.pages.value_or(std::max(
-                  1.0, std::ceil(base.rows * 24 / c.options.pageBytes))) +
-              base.self.io;
-          best = choose(best, addPlan(candidate));
+          const double indexPages = index.pages.value_or(
+              std::max(1.0, std::ceil(base.rows * 24 / c.options.pageBytes)));
+          const bool covering = isIndexCovering(index, n.outputs);
+          for (bool backward : {false, true}) {
+            auto candidate = base;
+            candidate.kind = PhysicalKind::IndexScan;
+            candidate.index = index.name;
+            candidate.indexOnly = covering;
+            candidate.backwardIndexScan = backward;
+            std::vector<OrderKey> keys;
+            keys.reserve(index.columns.size());
+            for (const auto &col : index.columns)
+              keys.push_back(OrderKey{{n.query, *n.table, col}, backward, {}});
+            assignNodeOrdering(candidate, std::move(keys));
+            if (covering) {
+              candidate.self.cpu = base.rows * .12;
+              candidate.self.io = indexPages;
+              candidate.description += backward ? "; backward ordered index-only covering scan"
+                                                : "; index-only covering scan";
+            } else {
+              candidate.self.cpu = base.rows * .2;
+              candidate.self.io = indexPages + base.self.io;
+              if (backward)
+                candidate.description += "; backward ordered index scan";
+            }
+            best = choose(best, addPlan(candidate));
+          }
         }
       return best;
     }
@@ -4180,10 +4265,10 @@ class Memo {
     case RelKind::Filter: {
       base.rows=std::min(base.rows,inputRows);
       base.kind = PhysicalKind::Filter;
-      base.self.cpu =
-          bounded(base.self.cpu +
-                  inputRows * std::max<std::size_t>(1, n.predicates.size()));
-      base.ordering = physical->nodes[children[0]].ordering;
+      const std::size_t filterTermsCount = std::max<std::size_t>(1,
+          !n.rexPredicates.empty() ? n.rexPredicates.size() : n.predicates.size());
+      base.self.cpu = bounded(base.self.cpu + inputRows * filterTermsCount);
+      copyNodeOrdering(base, physical->nodes[children[0]]);
       auto best = addPlan(base);
       const auto &input=node(n.inputs[0]);
       const auto &physicalInput=physical->nodes[children[0]];
@@ -4193,59 +4278,207 @@ class Memo {
       const auto ordinals=projected?physicalInput.scanOrdinals:std::vector<std::size_t>{};
       if (n.inputs.size() == 1 && scan.kind == RelKind::Scan && scan.table) {
         const auto &t = table(scan.query, *scan.table);
+        struct AtomicPred {
+          std::string col;
+          bool isEquality = false;
+          double selectivityEst = 1.0;
+        };
+        std::vector<AtomicPred> atomicPreds;
+        std::vector<ColumnRef> neededCols = n.outputs;
+        std::size_t totalConjuncts = 0;
+
+        auto collectNeededCol = [&](const ColumnRef &cr) {
+          if (std::none_of(neededCols.begin(), neededCols.end(),
+                           [&](const auto &ex) { return sameColumn(ex, cr); }))
+            neededCols.push_back(cr);
+        };
+
+        if (!n.rexPredicates.empty()) {
+          std::vector<RexId> conjuncts;
+          for (const RexId rid : n.rexPredicates)
+            logical.rex.collectConjuncts(rid, conjuncts);
+          totalConjuncts = conjuncts.size();
+          const auto &inOutputs = input.outputs;
+          auto collectRefs = [&](auto &self, RexId rx, std::size_t d) -> void {
+            if (rx == 0 || rx >= logical.rex.nodes.size() || d > 24)
+              return;
+            const auto &rn = logical.rex.get(rx);
+            if (rn.kind == RexKind::InputRef && rn.inputOrdinal < inOutputs.size()) {
+              collectNeededCol(inOutputs[rn.inputOrdinal]);
+              return;
+            }
+            for (const RexId a : rn.args)
+              self(self, a, d + 1);
+          };
+          auto isLiteralOrParam = [&](const RexNode &rn) {
+            if (rn.kind == RexKind::Int64 || rn.kind == RexKind::Double ||
+                rn.kind == RexKind::String || rn.kind == RexKind::Boolean)
+              return true;
+            if (rn.kind == RexKind::ModelRef)
+              return modelExpression(logical, rn.modelRef).kind == ExprKind::Parameter;
+            return false;
+          };
+          for (const RexId cid : conjuncts) {
+            collectRefs(collectRefs, cid, 0);
+            const auto &cn = logical.rex.get(cid);
+            if (cn.kind == RexKind::Binary && cn.args.size() == 2 &&
+                (cn.text == "=" || cn.text == "<" || cn.text == "<=" ||
+                 cn.text == ">" || cn.text == ">=")) {
+              const auto &ln = logical.rex.get(cn.args[0]);
+              const auto &rn = logical.rex.get(cn.args[1]);
+              const RexNode *refNode = nullptr;
+              const RexNode *valNode = nullptr;
+              if (ln.kind == RexKind::InputRef && isLiteralOrParam(rn)) {
+                refNode = &ln;
+                valNode = &rn;
+              } else if (rn.kind == RexKind::InputRef && isLiteralOrParam(ln)) {
+                refNode = &rn;
+                valNode = &ln;
+              }
+              if (refNode && valNode && refNode->inputOrdinal < inOutputs.size()) {
+                const auto &col = inOutputs[refNode->inputOrdinal];
+                if (col.query == scan.query && col.table == *scan.table) {
+                  const bool isEq = (cn.text == "=");
+                  const double dNdV = std::max(1.0, ndv(col).first);
+                  const double nonNull = 1.0 - nullFraction(col);
+                  const double est = isEq ? nonNull / dNdV : std::min(0.35, nonNull * 0.35);
+                  atomicPreds.push_back({col.name, isEq, std::clamp(est, 1.0 / std::max(1.0, t.rows), 1.0)});
+                }
+              }
+            } else if (cn.kind == RexKind::InList && cn.args.size() >= 2) {
+              const auto &ln = logical.rex.get(cn.args[0]);
+              if (ln.kind == RexKind::InputRef && ln.inputOrdinal < inOutputs.size()) {
+                bool allLit = true;
+                for (std::size_t j = 1; j < cn.args.size(); ++j)
+                  if (!isLiteralOrParam(logical.rex.get(cn.args[j]))) { allLit = false; break; }
+                const auto &col = inOutputs[ln.inputOrdinal];
+                if (allLit && col.query == scan.query && col.table == *scan.table) {
+                  const double dNdV = std::max(1.0, ndv(col).first);
+                  const double nonNull = 1.0 - nullFraction(col);
+                  const double est = std::min(1.0, nonNull * double(cn.args.size() - 1) / dNdV);
+                  atomicPreds.push_back({col.name, true, std::clamp(est, 1.0 / std::max(1.0, t.rows), 1.0)});
+                }
+              }
+            }
+          }
+        }
+        if (atomicPreds.empty() && !n.predicates.empty()) {
+          totalConjuncts = n.predicates.size();
+          for (auto p : n.predicates) {
+            const auto &e = modelExpression(logical, p);
+            if (e.kind == ExprKind::Binary && e.operands.size() == 2 &&
+                (e.value == "=" || e.value == "<" || e.value == ">" ||
+                 e.value == "<=" || e.value == ">=")) {
+              auto a = resolveColumn(logical, {p.query, e.operands[0]}),
+                   b = resolveColumn(logical, {p.query, e.operands[1]});
+              const auto &other = modelExpression(
+                  logical, {p.query, a ? e.operands[1] : e.operands[0]});
+              auto col = a ? a : b;
+              if (col && col->query == scan.query && col->table == *scan.table &&
+                  (other.kind == ExprKind::Number ||
+                   other.kind == ExprKind::String ||
+                   other.kind == ExprKind::Parameter)) {
+                collectNeededCol(*col);
+                atomicPreds.push_back({col->name, e.value == "=", selectivity(p).first});
+              }
+            } else if (e.kind == ExprKind::In && !e.query && e.value == "IN" && e.operands.size() >= 2) {
+              auto col = resolveColumn(logical, {p.query, e.operands[0]});
+              if (col && col->query == scan.query && col->table == *scan.table) {
+                collectNeededCol(*col);
+                atomicPreds.push_back({col->name, true, selectivity(p).first});
+              }
+            }
+          }
+        }
+
         for (const auto &index : t.indexes) {
           if (index.columns.empty())
             continue;
-          bool usable = false;
-          double accessFraction = 1;
-          for (auto p : n.predicates) {
-            const auto &e = modelExpression(logical, p);
-            if (e.kind != ExprKind::Binary || e.operands.size() != 2 ||
-                (e.value != "=" && e.value != "<" && e.value != ">" &&
-                 e.value != "<=" && e.value != ">="))
-              continue;
-            auto a = resolveColumn(logical, {p.query, e.operands[0]}),
-                 b = resolveColumn(logical, {p.query, e.operands[1]});
-            const auto &other = modelExpression(
-                logical, {p.query, a ? e.operands[1] : e.operands[0]});
-            auto col = a ? a : b;
-            if (col && col->query == scan.query && col->table == *scan.table &&
-                col->name == index.columns[0] &&
-                (other.kind == ExprKind::Number ||
-                 other.kind == ExprKind::String ||
-                 other.kind == ExprKind::Parameter)) {
-              usable = true;
-              accessFraction = std::min(accessFraction, selectivity(p).first);
+          std::vector<std::string> seekCols;
+          double accessFraction = 1.0;
+          std::size_t matchedCount = 0;
+          for (const auto &idxCol : index.columns) {
+            const AtomicPred *bestPred = nullptr;
+            std::size_t eqCountOnCol = 0;
+            for (const auto &ap : atomicPreds) {
+              if (ap.col != idxCol)
+                continue;
+              if (!bestPred || (ap.isEquality && !bestPred->isEquality) ||
+                  (ap.isEquality == bestPred->isEquality && ap.selectivityEst < bestPred->selectivityEst))
+                bestPred = &ap;
+              if (ap.isEquality)
+                ++eqCountOnCol;
+            }
+            if (!bestPred)
+              break;
+            seekCols.push_back(idxCol);
+            if (bestPred->isEquality) {
+              accessFraction = std::clamp(accessFraction * bestPred->selectivityEst,
+                                          1.0 / std::max(1.0, t.rows), 1.0);
+              matchedCount += eqCountOnCol;
+            } else {
+              accessFraction = std::clamp(accessFraction * bestPred->selectivityEst,
+                                          1.0 / std::max(1.0, t.rows), 1.0);
+              ++matchedCount;
+              break; // Trailing range ends B-tree seek prefix.
             }
           }
-          if (!usable)
+          if (seekCols.empty())
             continue;
-          auto candidate = base;
-          candidate.kind = PhysicalKind::IndexScan;
-          candidate.inputs.clear();
-          candidate.scanOrdinals=ordinals;
-          candidate.index = index.name;
-          candidate.object = (t.schema.empty() ? "" : t.schema + ".") + t.name;
-          candidate.description =
-              "index access + residual filter; selectivity estimate";
+
+          const bool covering = isIndexCovering(index, neededCols);
+          const std::size_t residualCount =
+              totalConjuncts > matchedCount ? totalConjuncts - matchedCount : 0;
           const double accessRows = t.rows * accessFraction;
-          candidate.self.cpu = std::max(1.0, std::log2(t.rows + 1)) +
-                               accessRows * (1.2 + n.predicates.size());
-          candidate.self.io =
-              std::max(1.0, std::log2(std::max(2.0, t.rows)) / 4.0) +
-              accessRows * 2;
-          candidate.ordering.clear();
-          if (index.ordered) {
-            for (const auto &col : index.columns) {
-              ColumnRef key{scan.query,*scan.table,col};
-              if (projected && std::none_of(n.outputs.begin(),n.outputs.end(),[&](const auto &field) {
-                    return sameColumn(field,key);
-                  }))
-                break;
-              candidate.ordering.push_back(std::move(key));
+
+          for (bool backward : {false, true}) {
+            if (backward && !index.ordered)
+              break;
+            auto candidate = base;
+            candidate.kind = PhysicalKind::IndexScan;
+            candidate.inputs.clear();
+            candidate.scanOrdinals = ordinals;
+            candidate.index = index.name;
+            candidate.object = (t.schema.empty() ? "" : t.schema + ".") + t.name;
+            candidate.indexOnly = covering;
+            candidate.backwardIndexScan = backward;
+            candidate.indexSeekColumns = seekCols;
+            candidate.indexResidualPredicates = residualCount;
+            if (covering) {
+              candidate.description = backward
+                  ? "backward ordered index-only covering scan"
+                  : "index-only covering scan";
+              candidate.self.cpu = std::max(1.0, std::log2(t.rows + 1)) +
+                                   accessRows * (0.6 + residualCount);
+              const double indexLeafPages = std::max(
+                  1.0, std::ceil(accessRows * 24.0 / c.options.pageBytes));
+              candidate.self.io =
+                  std::max(1.0, std::log2(std::max(2.0, t.rows)) / 4.0) +
+                  indexLeafPages;
+            } else {
+              candidate.description = backward
+                  ? "backward ordered index access + residual filter; selectivity estimate"
+                  : "index access + residual filter; selectivity estimate";
+              candidate.self.cpu = std::max(1.0, std::log2(t.rows + 1)) +
+                                   accessRows * (1.2 + filterTermsCount);
+              candidate.self.io =
+                  std::max(1.0, std::log2(std::max(2.0, t.rows)) / 4.0) +
+                  accessRows * 2;
             }
+            clearNodeOrdering(candidate);
+            if (index.ordered) {
+              std::vector<OrderKey> keys;
+              for (const auto &col : index.columns) {
+                ColumnRef key{scan.query, *scan.table, col};
+                if (projected && std::none_of(n.outputs.begin(), n.outputs.end(),
+                                              [&](const auto &field) { return sameColumn(field, key); }))
+                  break;
+                keys.push_back(OrderKey{std::move(key), backward, {}});
+              }
+              assignNodeOrdering(candidate, std::move(keys));
+            }
+            best = choose(best, addPlan(candidate));
           }
-          best = choose(best, addPlan(candidate));
         }
       }
       return best;
@@ -4263,7 +4496,7 @@ class Memo {
       const auto repeated = std::max(0.0, left.rows - 1.0);
       base.self.cpu = bounded(base.self.cpu + repeated * right.total.cpu + base.rows * .1);
       base.self.io = bounded(base.self.io + repeated * right.total.io);
-      base.ordering = left.ordering;
+      copyNodeOrdering(base, left);
       base.description = n.join == JoinKind::Left ? "outer lateral join; restart the right input for each left row and null-extend empty results"
                                                 : "lateral join; restart the right input for each left row";
       if (n.correlationKeys) {
@@ -4312,7 +4545,7 @@ class Memo {
         base.self.io =
             bounded(left.rows * std::ceil(right.rows * right.rowBytes /
                                           c.options.pageBytes));
-      base.ordering = left.ordering;
+      copyNodeOrdering(base, left);
       auto best = addPlan(base);
       if (!n.fixedOrder && (membership || equijoin(n))) {
         for (bool buildLeft : {false, true}) {
@@ -4321,7 +4554,7 @@ class Memo {
           hash.kind = n.kind == RelKind::SemiJoin ? PhysicalKind::HashSemiJoin :
                       n.kind == RelKind::AntiJoin ? PhysicalKind::HashAntiJoin : PhysicalKind::HashJoin;
           hash.buildLeft = buildLeft;
-          hash.ordering.clear();
+          clearNodeOrdering(hash);
           const auto build = buildLeft ? left : right,
                      probe = buildLeft ? right : left;
           const auto bytes = bounded(build.rows * build.rowBytes * 1.3);
@@ -4408,7 +4641,7 @@ class Memo {
         auto merge = base;
         merge.kind = PhysicalKind::MergeUnion;
         merge.description = "ordered UNION ALL merge using identical integer key types";
-        merge.ordering = required;
+        assignNodeOrdering(merge, required);
         for (std::size_t i = 0; i < n.inputs.size(); ++i)
           merge.inputs[i] = solve(intern(n.inputs[i]), (*orders)[i]);
         merge.self.cpu = input * std::max<std::size_t>(1, required.size()) *
@@ -4484,19 +4717,19 @@ class Memo {
         base.self.io = 2 * base.self.memory / c.options.pageBytes;
       if (!n.groupingSets.empty()) {
         base.description="hash states for "+std::to_string(n.groupingSets.size())+" ordered grouping sets (estimate)";
-        base.ordering.clear();
+        clearNodeOrdering(base);
         return addPlan(base); // An ordinary sorted aggregate cannot implement arbitrary sets.
       }
       auto best = addPlan(base);
       auto sorted = base;
       sorted.kind = PhysicalKind::SortAggregate;
-      const auto keys = ordering(n);
-      bool ready = ordered(physical->nodes[children[0]].ordering, keys);
+      const auto keys = ascendingOrderingKeys(n);
+      bool ready = ordered(physical->nodes[children[0]].orderKeys, keys);
       const auto &columns = node(n.inputs.front()).outputs;
       if (!ready && !keys.empty() &&
           std::all_of(keys.begin(), keys.end(), [&](const auto &key) {
             return std::count_if(columns.begin(), columns.end(),
-                                 [&](const auto &col) { return sameColumn(key, col); }) == 1;
+                                 [&](const auto &col) { return sameColumn(key.column, col); }) == 1;
           })) {
         const auto input = solve(intern(n.inputs.front()), keys);
         const auto &orderedInput = physical->nodes[input];
@@ -4516,7 +4749,7 @@ class Memo {
       sorted.self.io = sorted.self.memory > c.options.memoryBytes
                            ? 2 * sorted.self.memory / c.options.pageBytes
                            : 0;
-      sorted.ordering = keys;
+      assignNodeOrdering(sorted, keys);
       return choose(best, addPlan(sorted));
     }
     case RelKind::Project:
@@ -4528,24 +4761,25 @@ class Memo {
         base.self.cpu=bounded(inputRows*(.05+n.predicates.size()*.75));
         base.description="scalar predicates and projection in one pass";
         if (n.keys.empty()) {
-          base.ordering=physical->nodes[children[0]].ordering;
+          copyNodeOrdering(base, physical->nodes[children[0]]);
           return addPlan(base);
         }
       }
       base.self.cpu =
           bounded(base.self.cpu +
                   base.rows * std::max<std::size_t>(1, n.keys.size()) * .1);
-      base.ordering.clear();
-      for (const auto &input : physical->nodes[children[0]].ordering) {
+      clearNodeOrdering(base);
+      for (const auto &inKey : physical->nodes[children[0]].orderKeys) {
         bool mapped = false;
         if (std::any_of(n.keys.begin(), n.keys.end(), [&](auto key) {
               return modelExpression(logical, key).kind == ExprKind::Star;
             })) {
           const auto found = std::find_if(
               n.outputs.begin(), n.outputs.end(),
-              [&](const auto &column) { return sameColumn(column, input); });
+              [&](const auto &column) { return sameColumn(column, inKey.column); });
           if (found != n.outputs.end()) {
             base.ordering.push_back(*found);
+            base.orderKeys.push_back(OrderKey{*found, inKey.descending, inKey.nullOrdering});
             mapped = true;
           }
         }
@@ -4554,8 +4788,9 @@ class Memo {
           const auto &value = modelExpression(logical, n.keys[i]);
           if (value.kind == ExprKind::Name)
             if (auto column = resolveColumn(logical, n.keys[i]);
-                column && sameColumn(*column, input)) {
+                column && sameColumn(*column, inKey.column)) {
               base.ordering.push_back(n.outputs[i]);
+              base.orderKeys.push_back(OrderKey{n.outputs[i], inKey.descending, inKey.nullOrdering});
               mapped = true;
               break;
             }
@@ -4570,9 +4805,9 @@ class Memo {
     case RelKind::Sort: {
       base.rows=inputRows;
       base.kind = PhysicalKind::Sort;
-      base.ordering = ordering(n);
+      assignNodeOrdering(base, orderingKeys(n));
       const bool ready =
-          ordered(physical->nodes[children[0]].ordering, base.ordering);
+          ordered(physical->nodes[children[0]].orderKeys, base.orderKeys);
       base.self.cpu =
           ready ? 0 : inputRows * std::log2(std::max(2.0, inputRows));
       base.self.memory = ready ? 0 : bounded(inputRows * base.rowBytes);
@@ -4591,7 +4826,7 @@ class Memo {
       else base.rows=std::min(base.rows,inputRows);
       base.kind = PhysicalKind::Limit;
       base.self.cpu = base.rows * .01;
-      base.ordering = physical->nodes[children[0]].ordering;
+      copyNodeOrdering(base, physical->nodes[children[0]]);
       auto best = addPlan(base);
       const auto sort = node(n.inputs[0]);
       if (!n.withTies && n.rowLimit && n.rowOffset && sort.kind == RelKind::Sort &&
@@ -4609,7 +4844,7 @@ class Memo {
             top.self.memory > c.options.memoryBytes
                 ? 2 * input.rows * input.rowBytes / c.options.pageBytes
                 : 0;
-        top.ordering = ordering(sort);
+        assignNodeOrdering(top, orderingKeys(sort));
         top.description = "bounded top-N heap; input still fully inspected";
         best = choose(best, addPlan(top));
         if (auto orderedIndex = nonNullIndexFirst(n, sort, base))
@@ -4667,7 +4902,7 @@ class Memo {
     case RelKind::Coerce:
       base.kind = PhysicalKind::Project;
       base.rows = inputRows;
-      base.ordering = physical->nodes[children.front()].ordering;
+      copyNodeOrdering(base, physical->nodes[children.front()]);
       base.self.cpu = bounded(inputRows * .02 * n.integerWidenings.size());
       base.description = "exact signed integer widening with preserved input order";
       return addPlan(base);
@@ -4692,7 +4927,7 @@ class Memo {
     }
     c.fail(n.origin, "unknown logical operator");
   }
-  PlanId solve(GroupId group, const std::vector<ColumnRef> &required = {}) {
+  PlanId solve(GroupId group, const std::vector<OrderKey> &required = {}) {
     c.stop();
     TraitKey trait{group, {required}};
     if (auto it = winners.find(trait); it != winners.end())

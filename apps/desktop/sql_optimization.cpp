@@ -315,8 +315,13 @@ class Dialog final : public quesail::ui::Dialog {
       if (!w.id || w.id >= plan.nodes.size() || w.depth > 128)
         continue;
       const auto &n = plan.nodes[w.id];
+      QString opLabel = name(opt::physicalKindName(n.kind));
+      if (n.kind == opt::PhysicalKind::IndexScan && n.indexOnly)
+        opLabel = QStringLiteral("Index Only Scan");
+      if (n.backwardIndexScan)
+        opLabel += QStringLiteral(" (Backward)");
       auto *item = new QTreeWidgetItem(QStringList{
-          name(opt::physicalKindName(n.kind)),
+          opLabel,
           name(n.object) + (n.index.empty() ? "" : " / " + name(n.index)),
           QString::number(n.rows, 'g', 7),
           QString::number(n.total.score(weights), 'g', 7),

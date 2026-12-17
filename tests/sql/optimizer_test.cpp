@@ -1328,6 +1328,216 @@ void phase6aRexSimplificationTests() {
   }
 }
 
+void phase6bPhysicalAndAdviceTests() {
+  auto reachableNodes = [](const opt::PhysicalPlan &plan) {
+    std::vector<const opt::PhysicalNode *> out;
+    std::vector<opt::PlanId> work;
+    std::set<opt::PlanId> seen;
+    if (plan.root)
+      work.push_back(plan.root);
+    while (!work.empty()) {
+      const auto pid = work.back();
+      work.pop_back();
+      if (!pid || pid >= plan.nodes.size() || !seen.insert(pid).second)
+        continue;
+      const auto &pn = plan.nodes[pid];
+      out.push_back(&pn);
+      for (const auto child : pn.inputs)
+        work.push_back(child);
+    }
+    return out;
+  };
+  sc::MemoryCatalog catalog;
+  catalog.tables.push_back(
+      {"", "app", "orders",
+       {{"id", sc::ValueType::Integer},
+        {"tenant_id", sc::ValueType::Integer},
+        {"created_at", sc::ValueType::Integer},
+        {"status", sc::ValueType::String},
+        {"payload", sc::ValueType::String}}});
+
+  // 1. Backward IndexScan eliminates Sort on ORDER BY id DESC
+  {
+    opt::MemoryStatistics stats;
+    opt::TableStatistics orders;
+    orders.schema = "app";
+    orders.name = "orders";
+    orders.rows = 50000;
+    orders.columns = {{"id", 50000, 0.0, 8}, {"payload", 5000, 0.0, 128}};
+    opt::IndexStatistics pkIdx;
+    pkIdx.name = "idx_orders_id";
+    pkIdx.columns = {"id"};
+    pkIdx.unique = true;
+    pkIdx.ordered = true;
+    orders.indexes.push_back(pkIdx);
+    stats.tables.push_back(orders);
+
+    const auto compiled = sc::compile(
+        sc::Dialect::PostgreSQL,
+        "SELECT id, payload FROM app.orders ORDER BY id DESC;",
+        {}, &catalog);
+    check(compiled->ok(), "phase6b backward scan fixture failed compile");
+    const auto result = opt::optimize(compiled->model, &stats);
+    check(result.ok(), "phase6b backward scan optimize failed");
+    bool hasBackwardIndex = false;
+    bool hasEliminatedSort = false;
+    for (const auto *pn : reachableNodes(result.best)) {
+      if (pn->kind == opt::PhysicalKind::IndexScan && pn->backwardIndexScan &&
+          !pn->orderKeys.empty() && pn->orderKeys.front().descending)
+        hasBackwardIndex = true;
+      if (pn->kind == opt::PhysicalKind::Sort) {
+        if (pn->self.cpu == 0.0)
+          hasEliminatedSort = true;
+        else
+          check(false, "expected Sort cost to be 0 via backward IndexScan");
+      }
+    }
+    check(hasBackwardIndex, "expected backward IndexScan for ORDER BY id DESC");
+    check(hasEliminatedSort, "expected zero-cost Sort node satisfied by backward IndexScan");
+    const std::string dump = opt::dumpOptimization(result);
+    check(dump.find("\"backwardIndexScan\":true") != std::string::npos,
+          "dumpOptimization missing backwardIndexScan");
+  }
+
+  // 2. Multi-column composite index seek (tenant_id, created_at)
+  {
+    opt::MemoryStatistics stats;
+    opt::TableStatistics orders;
+    orders.schema = "app";
+    orders.name = "orders";
+    orders.rows = 100000;
+    orders.columns = {{"id", 100000, 0.0, 8}, {"tenant_id", 200, 0.0, 8},
+                      {"created_at", 10000, 0.0, 8}, {"payload", 5000, 0.0, 128}};
+    opt::IndexStatistics compIdx;
+    compIdx.name = "idx_orders_tenant_created";
+    compIdx.columns = {"tenant_id", "created_at"};
+    compIdx.ordered = true;
+    orders.indexes.push_back(compIdx);
+    stats.tables.push_back(orders);
+
+    const auto compiled = sc::compile(
+        sc::Dialect::PostgreSQL,
+        "SELECT id, payload FROM app.orders WHERE tenant_id = 7 AND created_at > 100;",
+        {}, &catalog);
+    check(compiled->ok(), "phase6b multi-col seek fixture failed compile");
+    const auto result = opt::optimize(compiled->model, &stats);
+    check(result.ok(), "phase6b multi-col seek optimize failed");
+    bool matchedBoth = false;
+    for (const auto *pn : reachableNodes(result.best)) {
+      if (pn->kind == opt::PhysicalKind::IndexScan &&
+          pn->index == "idx_orders_tenant_created" &&
+          pn->indexSeekColumns == std::vector<std::string>{"tenant_id", "created_at"})
+        matchedBoth = true;
+    }
+    check(matchedBoth, "expected multi-column indexSeekColumns = {tenant_id, created_at}");
+  }
+
+  // 3. Covering IndexOnlyScan with includeColumns beats heap fetch I/O
+  {
+    opt::MemoryStatistics heapStats, coverStats;
+    opt::TableStatistics baseTable;
+    baseTable.schema = "app";
+    baseTable.name = "orders";
+    baseTable.rows = 100000;
+    baseTable.columns = {{"id", 100000, 0.0, 8}, {"status", 5, 0.0, 16}, {"payload", 5000, 0.0, 128}};
+    opt::IndexStatistics plainIdx;
+    plainIdx.name = "idx_orders_status";
+    plainIdx.columns = {"status"};
+    plainIdx.ordered = true;
+    baseTable.indexes.push_back(plainIdx);
+    heapStats.tables.push_back(baseTable);
+
+    baseTable.indexes[0].includeColumns = {"id"};
+    coverStats.tables.push_back(baseTable);
+
+    const auto compiled = sc::compile(
+        sc::Dialect::PostgreSQL,
+        "SELECT id, status FROM app.orders WHERE status = 'paid';",
+        {}, &catalog);
+    check(compiled->ok(), "phase6b covering index fixture failed compile");
+    const auto heapRes = opt::optimize(compiled->model, &heapStats);
+    const auto coverRes = opt::optimize(compiled->model, &coverStats);
+    check(heapRes.ok() && coverRes.ok(), "phase6b covering optimize failed");
+    bool sawCovering = false;
+    for (const auto *pn : reachableNodes(coverRes.best)) {
+      if (pn->kind == opt::PhysicalKind::IndexScan && pn->indexOnly)
+        sawCovering = true;
+    }
+    check(sawCovering, "expected IndexOnlyScan (indexOnly=true) with includeColumns");
+    check(coverRes.best.nodes[coverRes.best.root].total.io <
+              heapRes.best.nodes[heapRes.best.root].total.io,
+          "covering IndexOnlyScan did not achieve strictly lower I/O cost");
+    check(opt::dumpOptimization(coverRes).find("\"indexOnly\":true") != std::string::npos,
+          "dumpOptimization missing indexOnly");
+  }
+
+  // 4. End-to-end Sargable RexSimplify unlock: id + 10 > 50 -> IndexScan on id
+  {
+    opt::MemoryStatistics stats;
+    opt::TableStatistics orders;
+    orders.schema = "app";
+    orders.name = "orders";
+    orders.rows = 100000;
+    orders.columns = {{"id", 100000, 0.0, 8}, {"payload", 5000, 0.0, 128}};
+    opt::IndexStatistics pkIdx;
+    pkIdx.name = "idx_orders_id";
+    pkIdx.columns = {"id"};
+    pkIdx.unique = true;
+    pkIdx.ordered = true;
+    orders.indexes.push_back(pkIdx);
+    stats.tables.push_back(orders);
+
+    const auto compiled = sc::compile(
+        sc::Dialect::PostgreSQL,
+        "SELECT id FROM app.orders WHERE id + 10 > 50;",
+        {}, &catalog);
+    check(compiled->ok(), "phase6b sargable unlock fixture failed compile");
+    const auto result = opt::optimize(compiled->model, &stats);
+    check(result.ok(), "phase6b sargable unlock optimize failed");
+    bool pickedIndex = false;
+    for (const auto *pn : reachableNodes(result.best)) {
+      if (pn->kind == opt::PhysicalKind::IndexScan && pn->index == "idx_orders_id")
+        pickedIndex = true;
+    }
+    check(pickedIndex, "expected Sargable transposition (id + 10 > 50 -> id > 40) to unlock IndexScan");
+  }
+
+  // 5. Multi-dialect Calc fusion (MySQL) & ORDER BY + INCLUDE IndexCandidate advice
+  {
+    sc::MemoryCatalog mysqlCat;
+    mysqlCat.tables.push_back(
+        {"app", "", "orders",
+         {{"id", sc::ValueType::Integer}, {"tenant_id", sc::ValueType::Integer}}});
+    const auto myCompiled = sc::compile(
+        sc::Dialect::MySQL,
+        "SELECT id FROM app.orders WHERE tenant_id = 1;",
+        {}, &mysqlCat);
+    check(myCompiled->ok(), "phase6b MySQL Calc fixture failed compile");
+    const auto myRes = opt::optimize(myCompiled->model);
+    check(myRes.ok(), "phase6b MySQL Calc optimize failed");
+    const auto myDump = opt::dumpOptimization(myRes);
+    check(myDump.find("ProjectToCalc") != std::string::npos ||
+              myDump.find("\"Calc\"") != std::string::npos,
+          "expected MySQL Calc fusion rule in multi-dialect optimizer");
+
+    const auto advCompiled = sc::compile(
+        sc::Dialect::PostgreSQL,
+        "SELECT id, payload FROM app.orders WHERE tenant_id = 1 ORDER BY created_at;",
+        {}, &catalog);
+    check(advCompiled->ok(), "phase6b ORDER BY advice fixture failed compile");
+    const auto advRes = opt::optimize(advCompiled->model);
+    check(advRes.ok(), "phase6b ORDER BY advice optimize failed");
+    bool sawOrderIncludeAdvice = false;
+    for (const auto &a : advRes.advice) {
+      if (a.kind == opt::AdviceKind::IndexCandidate &&
+          a.title.find("tenant_id, created_at") != std::string::npos &&
+          a.detail.find("INCLUDE (id, payload)") != std::string::npos)
+        sawOrderIncludeAdvice = true;
+    }
+    check(sawOrderIncludeAdvice, "expected ORDER BY composite key + INCLUDE covering advice");
+  }
+}
+
 int main() {
   try {
     sqlGlotPredicateSimplification();
@@ -2454,6 +2664,7 @@ int main() {
           "MariaDB sequence advancement was accepted for local replanning");
     phase5RexAndMultiDialectTests();
     phase6aRexSimplificationTests();
+    phase6bPhysicalAndAdviceTests();
     std::cout << "PASS optimizer: relational lowering, memo, rules, costs, "
                  "indexes, barriers, resource limits\n";
     return 0;
