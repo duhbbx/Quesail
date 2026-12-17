@@ -21,7 +21,6 @@ import {
   BookOutlined,
   BranchesOutlined,
   CloudSyncOutlined,
-  ClusterOutlined,
   CodeOutlined,
   ConsoleSqlOutlined,
   DashboardOutlined,
@@ -36,20 +35,18 @@ import {
   LinkOutlined,
   LogoutOutlined,
   PlusOutlined,
-  RadarChartOutlined,
   RobotOutlined,
   SafetyCertificateOutlined,
   SearchOutlined,
   SettingOutlined,
   SwapOutlined,
-  ThunderboltOutlined,
   ShareAltOutlined,
   UserOutlined
 } from '@ant-design/icons';
 import { useApp } from '../contexts/AppContext';
 import { useI18n, type AppLanguage } from '../i18n';
 import { QUESAIL_THEMES, type QuesailThemeId } from '../themes/tokens';
-import { resolveEngineProfile } from '../utils/engineProfiles';
+import { resolveEngineFamily } from '../utils/engineProfiles';
 import { EnvBadge } from '../components/EnvBadge';
 import { ChangePasswordModal } from '../components/ChangePasswordModal';
 import { RequestAccessModal } from '../components/RequestAccessModal';
@@ -83,7 +80,13 @@ export const MainLayout: React.FC = () => {
   } = useApp();
   const { lang, setLang, t } = useI18n();
   const canManageAssets = hasCapability('assets:manage');
-  const activeEngineProfile = useMemo(() => resolveEngineProfile(activeAsset), [activeAsset]);
+  const hasSqlAsset = useMemo(
+    () =>
+      assets.some(
+        (a) => a.assetKind === 'database' && resolveEngineFamily(a.driverKey, a.assetKind) === 'sql'
+      ),
+    [assets]
+  );
 
   const navItems = useMemo(() => {
     const all = [
@@ -147,11 +150,8 @@ export const MainLayout: React.FC = () => {
       | 'data_generator'
       | 'data_compare'
       | 'object_search'
-      | 'redis_browser'
-      | 'infra_browser'
       | 'migration'
       | 'data_tasks'
-      | 'nosql_mq'
   ) => {
     if (isWorkbenchRoute) {
       window.dispatchEvent(new CustomEvent('quesail:open-tool', { detail: { tool } }));
@@ -208,25 +208,6 @@ export const MainLayout: React.FC = () => {
       icon: <ExperimentOutlined />,
       label: '数据生成器',
       onClick: () => handleOpenWorkbenchTool('data_generator')
-    },
-    { type: 'divider' },
-    {
-      key: 'redis_browser',
-      icon: <ThunderboltOutlined />,
-      label: 'Redis 浏览器',
-      onClick: () => handleOpenWorkbenchTool('redis_browser')
-    },
-    {
-      key: 'nosql_mq',
-      icon: <ClusterOutlined />,
-      label: 'NoSQL / MQ 浏览器',
-      onClick: () => handleOpenWorkbenchTool('nosql_mq')
-    },
-    {
-      key: 'infra_browser',
-      icon: <RadarChartOutlined />,
-      label: '基础设施面板 (ES/Nacos/Consul)',
-      onClick: () => handleOpenWorkbenchTool('infra_browser')
     },
     { type: 'divider' },
     {
@@ -334,12 +315,14 @@ export const MainLayout: React.FC = () => {
             </button>
           </Dropdown>
 
-          <Tooltip title={activeEngineProfile.newTabLabel}>
-            <button type="button" className="qs-quick-btn" onClick={handleNewQueryClick}>
-              <ConsoleSqlOutlined style={{ fontSize: 15, color: themeSpec.colors.accent }} />
-              <span>{activeEngineProfile.shortActionLabel}</span>
-            </button>
-          </Tooltip>
+          {hasSqlAsset && (
+            <Tooltip title="新建 SQL 查询">
+              <button type="button" className="qs-quick-btn" onClick={handleNewQueryClick}>
+                <ConsoleSqlOutlined style={{ fontSize: 15, color: themeSpec.colors.accent }} />
+                <span>新建查询</span>
+              </button>
+            </Tooltip>
+          )}
 
           <Dropdown menu={{ items: workbenchToolsMenuItems }} trigger={['click']}>
             <button type="button" className="qs-quick-btn">

@@ -749,8 +749,19 @@ export const WorkbenchPage: React.FC = () => {
 
   const handleNewQuery = useCallback(
     (initialSql?: string, title?: string, targetAssetId?: string, targetDatabase?: string) => {
-      const resolvedAsset =
+      let resolvedAsset =
         (targetAssetId ? assets.find((a) => a.id === targetAssetId) : null) || selectedAsset;
+      if (initialSql === undefined && !targetAssetId && resolvedAsset) {
+        const fam = resolveEngineFamily(resolvedAsset.driverKey, resolvedAsset.assetKind);
+        if (fam !== 'sql') {
+          const firstSqlAsset = dbAssets.find(
+            (a) => resolveEngineFamily(a.driverKey, a.assetKind) === 'sql'
+          );
+          if (firstSqlAsset) {
+            resolvedAsset = firstSqlAsset;
+          }
+        }
+      }
       if (initialSql === undefined && resolvedAsset) {
         const fam = resolveEngineFamily(resolvedAsset.driverKey, resolvedAsset.assetKind);
         if (fam !== 'sql') {
@@ -778,7 +789,7 @@ export const WorkbenchPage: React.FC = () => {
       });
       setActiveTabKey(nextKey);
     },
-    [assets, selectedAsset, selectedDb, handleOpenEngineWorkbench]
+    [assets, dbAssets, selectedAsset, selectedDb, handleOpenEngineWorkbench]
   );
 
   const handleOpenTool = useCallback(
@@ -1264,60 +1275,6 @@ export const WorkbenchPage: React.FC = () => {
                               onClick: () => handleOpenTool('data_generator')
                             },
                             { type: 'divider' },
-                            {
-                              key: 'mongo_workbench',
-                              icon: <DatabaseOutlined />,
-                              label: 'MongoDB 文档工作台',
-                              onClick: () => handleOpenTool('mongo_workbench')
-                            },
-                            {
-                              key: 'redis_browser',
-                              icon: <ThunderboltOutlined />,
-                              label: 'Redis 浏览器',
-                              onClick: () => handleOpenTool('redis_browser')
-                            },
-                            {
-                              key: 'es_workbench',
-                              icon: <FileSearchOutlined />,
-                              label: 'Elasticsearch 检索台',
-                              onClick: () => handleOpenTool('es_workbench')
-                            },
-                            {
-                              key: 'mq_workbench',
-                              icon: <ClusterOutlined />,
-                              label: '消息队列 (MQ) 控制台',
-                              onClick: () => handleOpenTool('mq_workbench')
-                            },
-                            {
-                              key: 'config_workbench',
-                              icon: <RadarChartOutlined />,
-                              label: '配置与注册中心',
-                              onClick: () => handleOpenTool('config_workbench')
-                            },
-                            {
-                              key: 'graph_workbench',
-                              icon: <DeploymentUnitOutlined />,
-                              label: '图数据库工作台',
-                              onClick: () => handleOpenTool('graph_workbench')
-                            },
-                            {
-                              key: 'timeseries_workbench',
-                              icon: <LineChartOutlined />,
-                              label: '时序监控台',
-                              onClick: () => handleOpenTool('timeseries_workbench')
-                            },
-                            {
-                              key: 'nosql_mq',
-                              icon: <ClusterOutlined />,
-                              label: '通用 NoSQL / MQ 浏览',
-                              onClick: () => handleOpenTool('nosql_mq')
-                            },
-                            {
-                              key: 'infra_browser',
-                              icon: <RadarChartOutlined />,
-                              label: '基础设施面板',
-                              onClick: () => handleOpenTool('infra_browser')
-                            },
                             {
                               key: 'ssh_ops',
                               icon: <CloudServerOutlined />,
