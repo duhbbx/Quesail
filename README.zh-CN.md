@@ -143,41 +143,44 @@ Quesail 在 11 大分类下支持 130+ 种连接类型：
 
 ### 用户下载矩阵（安装包 + 免安装绿色版）
 
-> **快速选包建议**：
-> - **Win 10 / 11 用户**优先选 `Win10-x64` 或 `Win11-x64`（日常安装选 `Setup.exe`，免安装解压即用选 `Portable.zip`）；**Win 7 / Win 8 用户**请下载对应的 `Win7-x64` / `Win8-x64` 兼容包（无需 UCRT）。
+> 下方所有链接均固定指向 **GitHub Releases 最新正式版**（`/releases/latest/download/...`），发版后自动指向最新版本：
+> - **Win 10 / 11 用户**优先选 `Win10-x64` 或 `Win11-x64`（日常安装选 `Setup.exe`，免安装解压即用选 `Portable.zip`）；**Win 7 / Win 8 用户**请下载 `Win7-x64` / `Win8-x64` 兼容包（Qt 5.15，免 UCRT，内置 SQLite、SSH、MySQL 与 SQL Server ODBC，并支持按需下载 PostgreSQL JDBC）。
 > - **Mac 用户**在 Apple Silicon（M1–M4）上优先选 `macOS-Arm`；Intel Mac 选 `macOS-Intel`；不确定或需双架构通用选 `macOS-Universal`（`.zip` 解压 `Quesail.app` 免安装即用，`.pkg` 为系统安装器）。
-> - **Linux 用户**如果不确定发行版或用于跨发行版绿色免安装部署，直接下载通用的 **`Quesail-<version>-Linux-x86_64-Portable.tar.gz`**（基于 Rocky 9 低 glibc 基线打包，兼容 Ubuntu 22.04+/24.04、Debian 12/13、RHEL/Rocky/Alma 9+、Fedora、Arch 等），解压后运行 `./Quesail`。
+> - **Linux 用户**如果不确定发行版或用于跨发行版绿色免安装部署，直接下载通用的 **`Linux-x86_64-Portable.tar.gz`** 或 **`Linux-aarch64-Portable.tar.gz`**（基于 Rocky 9 低 glibc 基线打包，兼容 Ubuntu 22.04+/24.04、Debian 12/13、RHEL/Rocky/Alma 9+、Fedora、Arch 等），解压后运行 `./Quesail`。
 
 #### Windows（64 位）
 
 | 系统版本 | 安装包（推荐日常安装） | 免安装绿色版（解压运行 `quesail.exe`） | 说明 |
 |---|---|---|---|
-| **Windows 11 (x64)** | `Quesail-<version>-Win11-x64-Setup.exe` | `Quesail-<version>-Win11-x64-Portable.zip` | Qt 6.8 MSVC 现代版，含完整驱动与自动更新 |
-| **Windows 10 (x64)** | `Quesail-<version>-Win10-x64-Setup.exe` | `Quesail-<version>-Win10-x64-Portable.zip` | Qt 6.8 MSVC 现代版，含完整驱动与自动更新 |
-| **Windows 8 / 8.1 (x64)** | `Quesail-<version>-Win8-x64-Setup.exe` | `Quesail-<version>-Win8-x64-Portable.zip` | Qt 5.15 MinGW 兼容版（免 UCRT，内置 SQLite） |
-| **Windows 7 SP1 (x64)** | `Quesail-<version>-Win7-x64-Setup.exe` | `Quesail-<version>-Win7-x64-Portable.zip` | Qt 5.15 MinGW 兼容版（免 UCRT，内置 SQLite） |
+| **Windows 11 (x64)** | [`Quesail-Win11-x64-Setup.exe`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-Win11-x64-Setup.exe) | [`Quesail-Win11-x64-Portable.zip`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-Win11-x64-Portable.zip) | Qt 6.8 MSVC 现代版 · [开源全驱动离线包](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-Win11-x64-Full-OSS-Portable.zip) |
+| **Windows 10 (x64)** | [`Quesail-Win10-x64-Setup.exe`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-Win10-x64-Setup.exe) | [`Quesail-Win10-x64-Portable.zip`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-Win10-x64-Portable.zip) | Qt 6.8 MSVC 现代版，含完整驱动与自动更新 |
+| **Windows 8 / 8.1 (x64)** | [`Quesail-Win8-x64-Setup.exe`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-Win8-x64-Setup.exe) | [`Quesail-Win8-x64-Portable.zip`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-Win8-x64-Portable.zip) | Qt 5.15 MinGW（免 UCRT；内置 SQLite/SSH/MySQL/ODBC） |
+| **Windows 7 SP1 (x64)** | [`Quesail-Win7-x64-Setup.exe`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-Win7-x64-Setup.exe) | [`Quesail-Win7-x64-Portable.zip`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-Win7-x64-Portable.zip) | Qt 5.15 MinGW（免 UCRT）· [开源全驱动离线包](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-Win7-x64-Full-OSS-Portable.zip) |
 
 #### macOS
 
 | 芯片架构 | 安装包（`.pkg`） | 免安装绿色版（`.zip` 解压即用） | 说明 |
 |---|---|---|---|
-| **Apple Silicon (M1–M4 / arm64)** *(推荐)* | `Quesail-<version>-macOS-Arm-Setup.pkg` | `Quesail-<version>-macOS-Arm-Portable.zip` | 原生 arm64 构建 |
-| **Intel Mac (x86_64)** | `Quesail-<version>-macOS-Intel-Setup.pkg` | `Quesail-<version>-macOS-Intel-Portable.zip` | 原生 x86_64 构建 |
-| **Universal (Apple Silicon + Intel)** | `Quesail-<version>-macOS-Universal-Setup.pkg` | `Quesail-<version>-macOS-Universal-Portable.zip` | 单包通吃所有 Mac |
+| **Apple Silicon (M1–M4 / arm64)** *(推荐)* | [`Quesail-macOS-Arm-Setup.pkg`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-macOS-Arm-Setup.pkg) | [`Quesail-macOS-Arm-Portable.zip`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-macOS-Arm-Portable.zip) | 原生 arm64 构建 |
+| **Intel Mac (x86_64)** | [`Quesail-macOS-Intel-Setup.pkg`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-macOS-Intel-Setup.pkg) | [`Quesail-macOS-Intel-Portable.zip`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-macOS-Intel-Portable.zip) | 原生 x86_64 构建 |
+| **Universal (Apple Silicon + Intel)** | [`Quesail-macOS-Universal-Setup.pkg`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-macOS-Universal-Setup.pkg) | [`Quesail-macOS-Universal-Portable.zip`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-macOS-Universal-Portable.zip) | 单包通吃所有 Mac |
 
-#### Linux（x86_64）
+#### Linux
 
 | 适用范围 / 发行版 | 系统原生包（安装到系统） | 免安装绿色版（解压运行 `./Quesail`） | 安装命令 / 兼容性说明 |
 |---|---|---|---|
-| **通用 Linux（推荐，低 glibc >= 2.34）** | — | `Quesail-<version>-Linux-x86_64-Portable.tar.gz` | 基于 Rocky Linux 9（`glibc 2.34`）打包，兼容绝大多数主流高版本发行版（Ubuntu 22.04+/24.04、Debian 12/13、RHEL/Rocky/Alma 9+、Fedora、Arch、openSUSE、Mint 等） |
-| **Ubuntu 24.04 LTS** | `Quesail-<version>-Ubuntu-24.04-amd64.deb` | `Quesail-<version>-ubuntu-24.04-x86_64-Portable.tar.gz` | `sudo apt install ./Quesail-*.deb` |
-| **Debian 12 (Bookworm)** | `Quesail-<version>-Debian-12-amd64.deb` | `Quesail-<version>-debian-12-x86_64-Portable.tar.gz` | `sudo apt install ./Quesail-*.deb` |
-| **Debian 13 (Trixie)** | `Quesail-<version>-Debian-13-amd64.deb` | `Quesail-<version>-debian-13-x86_64-Portable.tar.gz` | `sudo apt install ./Quesail-*.deb` |
-| **RHEL / Rocky / AlmaLinux 9** | `Quesail-<version>-RockyLinux-9*-x86_64.rpm` | `Quesail-<version>-rocky9-*-x86_64-Portable.tar.gz` | `sudo dnf install ./Quesail-*.rpm`（低基线 EL9） |
-| **Fedora** | `Quesail-<version>-Fedora-*-x86_64.rpm` | `Quesail-<version>-fedora-*-x86_64-Portable.tar.gz` | `sudo dnf install ./Quesail-*.rpm` |
-| **Arch Linux / Manjaro** | `quesail-<version>-1-x86_64.pkg.tar.zst` | `Quesail-<version>-archlinux-rolling-x86_64-Portable.tar.gz` | `sudo pacman -U ./quesail-*.pkg.tar.zst` |
+| **通用 Linux x86_64（推荐）** | — | [`Quesail-Linux-x86_64-Portable.tar.gz`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-Linux-x86_64-Portable.tar.gz) | Rocky 9（`glibc >= 2.34`）基线 · [开源全驱动离线包](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-Linux-x86_64-Full-OSS-Portable.tar.gz) |
+| **通用 Linux ARM64（`aarch64`）** | — | [`Quesail-Linux-aarch64-Portable.tar.gz`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-Linux-aarch64-Portable.tar.gz) | Rocky 9（`glibc >= 2.34`）基线 · [开源全驱动离线包](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-Linux-aarch64-Full-OSS-Portable.tar.gz) |
+| **Ubuntu 24.04 LTS (`amd64`)** | [`Quesail-Ubuntu-24.04-amd64.deb`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-Ubuntu-24.04-amd64.deb) | [`Quesail-ubuntu-24.04-x86_64-Portable.tar.gz`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-ubuntu-24.04-x86_64-Portable.tar.gz) | `sudo apt install ./Quesail-*.deb` |
+| **Ubuntu 24.04 LTS (`arm64`)** | [`Quesail-Ubuntu-24.04-arm64.deb`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-Ubuntu-24.04-arm64.deb) | [`Quesail-ubuntu-24.04-aarch64-Portable.tar.gz`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-ubuntu-24.04-aarch64-Portable.tar.gz) | `sudo apt install ./Quesail-*.deb` |
+| **Debian 12 (Bookworm, `amd64`)** | [`Quesail-Debian-12-amd64.deb`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-Debian-12-amd64.deb) | [`Quesail-debian-12-x86_64-Portable.tar.gz`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-debian-12-x86_64-Portable.tar.gz) | `sudo apt install ./Quesail-*.deb` |
+| **Debian 13 (Trixie, `amd64`)** | [`Quesail-Debian-13-amd64.deb`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-Debian-13-amd64.deb) | [`Quesail-debian-13-x86_64-Portable.tar.gz`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-debian-13-x86_64-Portable.tar.gz) | `sudo apt install ./Quesail-*.deb` |
+| **RHEL / Rocky / AlmaLinux 9 (`x86_64`)** | [`Quesail-RockyLinux-9-x86_64.rpm`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-RockyLinux-9-x86_64.rpm) | [`Quesail-rocky9-x86_64-Portable.tar.gz`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-rocky9-x86_64-Portable.tar.gz) | `sudo dnf install ./Quesail-*.rpm` |
+| **Fedora (`x86_64`)** | [`Quesail-Fedora-x86_64.rpm`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-Fedora-x86_64.rpm) | [`Quesail-fedora-x86_64-Portable.tar.gz`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-fedora-x86_64-Portable.tar.gz) | `sudo dnf install ./Quesail-*.rpm` |
+| **Arch Linux / Manjaro (`x86_64`)** | [`Quesail-Arch-x86_64.pkg.tar.zst`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-Arch-x86_64.pkg.tar.zst) | [`Quesail-archlinux-x86_64-Portable.tar.gz`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-archlinux-x86_64-Portable.tar.gz) | `sudo pacman -U ./Quesail-*.pkg.tar.zst` |
+| **离线开源 JDBC 驱动合集** | [`Quesail-Drivers-Offline-OSS.tar.gz`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-Drivers-Offline-OSS.tar.gz) | — | 独立 25 个开源 JDBC JAR，适合离线环境一次性导入 |
 
-> 发布页同时提供 `SHA256SUMS.txt` 与逐文件 `.sha256` 校验文件，可通过 `sha256sum -c SHA256SUMS.txt`（macOS 下用 `shasum -a 256 -c`）校验下载完整性。
+> 发布页同时提供 `SHA256SUMS.txt` 与逐文件 `.sha256` 校验文件，可通过 `sha256sum -c SHA256SUMS.txt`（macOS 下用 `shasum -a 256 -c`）校验下载完整性；带版本号的历史归档与独立组件可前往 [GitHub Releases](https://github.com/duhbbx/Quesail/releases/latest) 查看。
 
 ### 源码构建
 

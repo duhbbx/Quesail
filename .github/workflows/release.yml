@@ -243,16 +243,23 @@ jobs:
             --notes "$NOTES_PATH" \
             --write-release-notes "$stage/release-notes.md"
 
+          mkdir -p "$stage/aliases"
+          python3 scripts/create-release-aliases.py --src-dir "$stage/upload" --out-dir "$stage/aliases"
+
+          shopt -s nullglob
+          upload_files=("$stage/upload/"* "$stage/aliases/"*)
+          shopt -u nullglob
+
           prerelease_flag=()
           if [[ "$IS_PRERELEASE" == "true" ]]; then
             prerelease_flag=(--prerelease)
           fi
 
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$stage/upload/"* --clobber --repo "$GITHUB_REPOSITORY"
+            gh release upload "$TAG" "${upload_files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
             gh release edit "$TAG" --notes-file "$stage/release-notes.md" "${prerelease_flag[@]}" --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" "$stage/upload/"* \
+            gh release create "$TAG" "${upload_files[@]}" \
               --title "Quesail $VERSION" \
               --notes-file "$stage/release-notes.md" \
               "${prerelease_flag[@]}" \

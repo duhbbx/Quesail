@@ -1,0 +1,33 @@
+name: Sync Release Aliases
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to backfill unversioned download aliases onto
+        required: true
+        default: v0.61.0
+        type: string
+      force:
+        description: Overwrite aliases that already exist on the release
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Backfill stable aliases on release ${{ inputs.tag }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          args=(--backfill-release "${{ inputs.tag }}" --repo "$GITHUB_REPOSITORY")
+          if [[ "${{ inputs.force }}" == "true" ]]; then
+            args+=(--force)
+          fi
+          python3 scripts/create-release-aliases.py "${args[@]}"
