@@ -76,6 +76,7 @@ type driverDef struct {
 	displayNameEn string
 	tier          string
 	iface         string
+	workerBinary  string
 	mavenRelPath  string
 	directURL     string
 	sha256Hex     string
@@ -96,18 +97,19 @@ var driverDefs = []driverDef{
 	{key: "sqlserver", displayName: "SQL Server", displayNameEn: "SQL Server", tier: "builtin_protocol", iface: "Protocol", mavenRelPath: "com/microsoft/sqlserver/mssql-jdbc/13.6.3.jre11/mssql-jdbc-13.6.3.jre11.jar", sha256Hex: "68d62bf746aebd53379d85d98dcf52f71c1ea959341f3e649bd15eedd43964a6", mavenArtifact: "com.microsoft.sqlserver:mssql-jdbc:13.6.3.jre11", notes: "内置 TDS 协议 / ODBC；也可下载或上传 mssql-jdbc 作为备选桥接", optionalJdbc: true},
 	{key: "clickhouse", displayName: "ClickHouse", displayNameEn: "ClickHouse", tier: "builtin_protocol", iface: "Protocol", notes: "内置 HTTP / Native 协议驱动"},
 	{key: "redis", displayName: "Redis", displayNameEn: "Redis", tier: "builtin_protocol", iface: "Protocol", notes: "内置 RESP 协议支持"},
-	{key: "mongodb", displayName: "MongoDB", displayNameEn: "MongoDB", tier: "builtin_protocol", iface: "Protocol", notes: "内置 MongoDB Worker / 协议驱动"},
+	{key: "mongodb", displayName: "MongoDB", displayNameEn: "MongoDB", tier: "worker_component", iface: "Worker", workerBinary: "quesail-mongo-worker", notes: "MongoDB / DocumentDB 独立驱动组件 (quesail-mongo-worker)"},
 	{key: "elasticsearch", displayName: "Elasticsearch", displayNameEn: "Elasticsearch", tier: "builtin_protocol", iface: "Protocol", notes: "内置 HTTP JSON REST 协议"},
-	{key: "duckdb", displayName: "DuckDB", displayNameEn: "DuckDB", tier: "builtin_native", iface: "Native", notes: "内置分析型本地/文件引擎"},
+	{key: "duckdb", displayName: "DuckDB", displayNameEn: "DuckDB", tier: "worker_component", iface: "Worker", workerBinary: "quesail-duckdb-worker", notes: "DuckDB 独立驱动组件 (quesail-duckdb-worker)"},
 	{key: "tidb", displayName: "TiDB", displayNameEn: "TiDB", tier: "builtin_protocol", iface: "Protocol", notes: "内置 MySQL 兼容协议"},
 	{key: "doris", displayName: "Apache Doris", displayNameEn: "Apache Doris", tier: "builtin_protocol", iface: "Protocol", notes: "内置 MySQL 兼容协议"},
 	{key: "starrocks", displayName: "StarRocks", displayNameEn: "StarRocks", tier: "builtin_protocol", iface: "Protocol", notes: "内置 MySQL 兼容协议"},
 	{key: "oceanbase", displayName: "OceanBase (MySQL)", displayNameEn: "OceanBase (MySQL)", tier: "builtin_protocol", iface: "Protocol", notes: "内置 MySQL 租户协议"},
 	{key: "tdengine", displayName: "TDengine", displayNameEn: "TDengine", tier: "builtin_protocol", iface: "Protocol", notes: "内置 HTTP REST 协议"},
 	{key: "influxdb", displayName: "InfluxDB", displayNameEn: "InfluxDB", tier: "builtin_protocol", iface: "Protocol", notes: "内置 InfluxDB HTTP API"},
-	{key: "cassandra", displayName: "Apache Cassandra", displayNameEn: "Apache Cassandra", tier: "builtin_protocol", iface: "Protocol", notes: "内置 Cassandra Worker"},
-	{key: "kafka", displayName: "Apache Kafka", displayNameEn: "Apache Kafka", tier: "builtin_protocol", iface: "Protocol", notes: "内置 Kafka 客户端"},
-	{key: "zookeeper", displayName: "ZooKeeper", displayNameEn: "ZooKeeper", tier: "builtin_protocol", iface: "Protocol", notes: "内置 ZooKeeper 客户端"},
+	{key: "cassandra", displayName: "Apache Cassandra", displayNameEn: "Apache Cassandra", tier: "worker_component", iface: "Worker", workerBinary: "quesail-cassandra-worker", notes: "Cassandra / ScyllaDB 独立驱动组件 (quesail-cassandra-worker)"},
+	{key: "kafka", displayName: "Apache Kafka", displayNameEn: "Apache Kafka", tier: "worker_component", iface: "Worker", workerBinary: "quesail-kafka-worker", notes: "Apache Kafka 独立驱动组件 (quesail-kafka-worker)"},
+	{key: "zookeeper", displayName: "ZooKeeper", displayNameEn: "ZooKeeper", tier: "worker_component", iface: "Worker", workerBinary: "quesail-zookeeper-worker", notes: "Apache ZooKeeper 独立驱动组件 (quesail-zookeeper-worker)"},
+	{key: "nebula", displayName: "NebulaGraph", displayNameEn: "NebulaGraph", tier: "worker_component", iface: "Worker", workerBinary: "quesail-nebula-worker", notes: "NebulaGraph 独立驱动组件 (quesail-nebula-worker)"},
 	{key: "rabbitmq", displayName: "RabbitMQ", displayNameEn: "RabbitMQ", tier: "builtin_protocol", iface: "Protocol", notes: "内置 Management HTTP / STOMP"},
 	{key: "nats", displayName: "NATS", displayNameEn: "NATS", tier: "builtin_protocol", iface: "Protocol", notes: "内置 NATS JetStream 客户端"},
 	{key: "etcd", displayName: "etcd", displayNameEn: "etcd", tier: "builtin_protocol", iface: "Protocol", notes: "内置 etcd HTTP/gRPC gateway"},
@@ -234,6 +236,8 @@ func NormalizeDriverKey(key string) string {
 		return "databricks-sql"
 	case "sqlite3":
 		return "sqlite"
+	case "nebulagraph", "nebula-graph":
+		return "nebula"
 	default:
 		return k
 	}
@@ -412,6 +416,40 @@ func ResolveInstalledJar(driversDir, driverKey string) (jarPath, jarName string,
 	return "", "", 0, 0
 }
 
+func findWorkerBinary(binaryName, driversDir string) (absPath string, size int64, modMs int64) {
+	if binaryName == "" {
+		return "", 0, 0
+	}
+	var candidates []string
+	if exePath, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exePath), binaryName))
+	}
+	candidates = append(candidates,
+		filepath.Join("/usr/local/bin", binaryName),
+		filepath.Join(driversDir, "workers", binaryName),
+	)
+	if lp, err := exec.LookPath(binaryName); err == nil && lp != "" {
+		candidates = append(candidates, lp)
+	}
+	seen := make(map[string]bool, len(candidates))
+	for _, cand := range candidates {
+		if cand == "" || seen[cand] {
+			continue
+		}
+		seen[cand] = true
+		st, err := os.Stat(cand)
+		if err != nil || st.IsDir() || (st.Mode()&0o111) == 0 || st.Size() <= 0 {
+			continue
+		}
+		abs, err := filepath.Abs(cand)
+		if err != nil {
+			abs = cand
+		}
+		return abs, st.Size(), st.ModTime().UnixMilli()
+	}
+	return "", 0, 0
+}
+
 func buildDriverItem(def driverDef, dir string, rt RuntimeInfo) DriverCatalogItem {
 	item := DriverCatalogItem{
 		DriverKey:     def.key,
@@ -427,6 +465,24 @@ func buildDriverItem(def driverDef, dir string, rt RuntimeInfo) DriverCatalogIte
 		item.MavenURL = def.directURL
 	} else if def.mavenRelPath != "" {
 		item.MavenURL = defaultMavenBase + def.mavenRelPath
+	}
+
+	if def.workerBinary != "" {
+		if binPath, binSize, updatedMs := findWorkerBinary(def.workerBinary, dir); binPath != "" {
+			item.Installed = true
+			item.Status = "ready"
+			item.JarName = def.workerBinary
+			item.JarPath = binPath
+			item.JarSizeBytes = binSize
+			item.UpdatedMs = updatedMs
+			item.DriverVersion = "独立 Worker"
+		} else {
+			item.Installed = false
+			item.Status = "missing_worker"
+			item.DriverVersion = ""
+			item.Notes = fmt.Sprintf("未检测到独立驱动组件 %s（需内置于 /usr/local/bin 或与 quesail-worker 同目录）", def.workerBinary)
+		}
+		return item
 	}
 
 	jarPath, jarName, jarSize, updatedMs := ResolveInstalledJar(dir, def.key)
@@ -510,11 +566,16 @@ func BuildAssetDriverMap(driversDir string) func(assetKind, driverKey string) As
 			ver := item.DriverVersion
 			switch item.Status {
 			case "ready":
-				if item.JarName != "" {
+				if item.Interface == "Worker" && item.JarName != "" {
+					msg = fmt.Sprintf("独立驱动组件已就绪 (%s)", item.JarName)
+				} else if item.JarName != "" {
 					msg = fmt.Sprintf("驱动已就绪 (%s)", item.JarName)
 				} else {
 					msg = "内置驱动已就绪"
 				}
+			case "missing_worker":
+				msg = item.Notes
+				ver = "未安装"
 			case "missing_runtime":
 				if !rt.JavaAvailable {
 					msg = "缺少 Java 17+ 运行时环境"

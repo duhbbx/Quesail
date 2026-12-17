@@ -44,6 +44,7 @@ function formatBytes(bytes?: number): string {
 const TIER_LABELS: Record<string, string> = {
   builtin_native: '内置原生',
   builtin_protocol: '内置协议',
+  worker_component: '独立组件',
   managed_jdbc: '托管 JDBC',
   vendor_jdbc: '厂商 JDBC'
 };
@@ -292,6 +293,7 @@ export const DriverManagerPanel: React.FC<DriverManagerPanelProps> = ({ initialD
                 { value: 'all', label: '全部分类' },
                 { value: 'builtin_native', label: '内置原生' },
                 { value: 'builtin_protocol', label: '内置协议' },
+                { value: 'worker_component', label: '独立组件' },
                 { value: 'managed_jdbc', label: '托管 JDBC' },
                 { value: 'vendor_jdbc', label: '厂商 JDBC' }
               ]}
@@ -375,6 +377,9 @@ export const DriverManagerPanel: React.FC<DriverManagerPanelProps> = ({ initialD
                 if (st === 'missing_runtime') {
                   return <Tag color="error">缺少运行时</Tag>;
                 }
+                if (st === 'missing_worker') {
+                  return <Tag color="error">缺少组件</Tag>;
+                }
                 return <Tag color="warning">缺少 JAR</Tag>;
               }
             },
@@ -418,8 +423,8 @@ export const DriverManagerPanel: React.FC<DriverManagerPanelProps> = ({ initialD
                 const supportsJar = row.interface === 'JDBC' || row.downloadable;
                 if (!supportsJar) {
                   return (
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      开箱即用
+                    <Typography.Text type={row.status === 'ready' ? 'secondary' : 'danger'} style={{ fontSize: 12 }}>
+                      {row.status === 'ready' ? '开箱即用' : '缺少独立组件'}
                     </Typography.Text>
                   );
                 }

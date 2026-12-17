@@ -21,6 +21,24 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 COPY services/web-api/ ./
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/quesail-web ./cmd/quesail-web
 
+COPY apps/tools/mongo_worker /src/apps/tools/mongo_worker
+COPY apps/tools/cassandra_worker /src/apps/tools/cassandra_worker
+COPY apps/tools/kafka_worker /src/apps/tools/kafka_worker
+COPY apps/tools/zookeeper_worker /src/apps/tools/zookeeper_worker
+COPY apps/tools/nebula_worker /src/apps/tools/nebula_worker
+COPY apps/tools/servicebus_worker /src/apps/tools/servicebus_worker
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    for w in \
+      "mongo_worker:quesail-mongo-worker" \
+      "cassandra_worker:quesail-cassandra-worker" \
+      "kafka_worker:quesail-kafka-worker" \
+      "zookeeper_worker:quesail-zookeeper-worker" \
+      "nebula_worker:quesail-nebula-worker" \
+      "servicebus_worker:quesail-servicebus-worker"; do \
+      dir="${w%%:*}"; bin="${w##*:}"; \
+      cd "/src/apps/tools/${dir}" && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o "/out/${bin}" .; \
+    done
+
 ################################################################################
 # Stage 3: Build C++20 quesail-worker + quesail-jdbc-bridge.jar (OpenJDK 17)
 ################################################################################
@@ -76,6 +94,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=web-builder /src/apps/web/dist /opt/quesail/web
 COPY --from=go-builder /out/quesail-web /usr/local/bin/quesail-web
+COPY --from=go-builder /out/quesail-mongo-worker /usr/local/bin/quesail-mongo-worker
+COPY --from=go-builder /out/quesail-cassandra-worker /usr/local/bin/quesail-cassandra-worker
+COPY --from=go-builder /out/quesail-kafka-worker /usr/local/bin/quesail-kafka-worker
+COPY --from=go-builder /out/quesail-zookeeper-worker /usr/local/bin/quesail-zookeeper-worker
+COPY --from=go-builder /out/quesail-nebula-worker /usr/local/bin/quesail-nebula-worker
+COPY --from=go-builder /out/quesail-servicebus-worker /usr/local/bin/quesail-servicebus-worker
 COPY --from=worker-builder /out/quesail-worker /usr/local/bin/quesail-worker
 COPY --from=worker-builder /out/quesail-jdbc-bridge.jar /usr/local/lib/quesail/jdbc/quesail-jdbc-bridge.jar
 COPY deploy/docker/entrypoint.sh /usr/local/bin/quesail-entrypoint.sh

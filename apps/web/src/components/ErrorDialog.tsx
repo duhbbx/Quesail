@@ -198,6 +198,7 @@ export function diagnoseError(rawMsg: string, asset?: AssetItem | null): ErrorDi
 
   if (
     msg.includes('未检测到可用数据库驱动') ||
+    msg.includes('独立驱动组件') ||
     msg.includes('ClassNotFoundException') ||
     msg.includes('No suitable driver') ||
     msg.includes('ODBC Driver') ||
@@ -206,10 +207,10 @@ export function diagnoseError(rawMsg: string, asset?: AssetItem | null): ErrorDi
   ) {
     return {
       category: 'driver',
-      summary: '缺少对应数据库驱动（JDBC JAR / ODBC）或 Java 运行时异常。',
+      summary: '缺少对应数据库驱动（独立驱动组件 / JDBC JAR / ODBC）或运行时异常。',
       hints: [
         '请打开「驱动与运行时」确认对应数据库的驱动状态是否已就绪。',
-        '如显示缺少 JAR，可上传官方 JDBC 驱动包后重新测试连接。',
+        '如显示缺少 JAR，可上传官方 JDBC 驱动包；如缺少独立驱动组件，请确认运行镜像/工作目录已包含对应 Worker 可执行文件。',
       ],
       driverKey,
     };
