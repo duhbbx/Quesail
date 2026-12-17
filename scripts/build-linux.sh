@@ -38,9 +38,9 @@ QT_QPA_PLATFORM=offscreen ctest --test-dir "$build_dir" --parallel "${QUESAIL_JO
 cp "$build_dir/test-results.xml" "$package_dir/test-results-$target-$arch.xml" || true
 version="$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' "$build_dir/CMakeCache.txt")"
 if [[ "$target" == ubuntu && "$arch" == x86_64 ]]; then
-  python3 "$root/scripts/package-driver-components.py" "$build_dir" "$package_dir" linux-x86_64
+  python3 "$root/scripts/package-driver-components.py" "$build_dir" "$package_dir/components" linux-x86_64
 elif [[ "$target" == ubuntu && "$arch" == aarch64 ]]; then
-  python3 "$root/scripts/package-driver-components.py" "$build_dir" "$package_dir" linux-arm64
+  python3 "$root/scripts/package-driver-components.py" "$build_dir" "$package_dir/components" linux-arm64
 fi
 label="$version-${target%12}-$version_tag-$arch"
 if [[ "${QUESAIL_RELEASE_BUILD:-false}" == true ]]; then

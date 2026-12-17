@@ -315,8 +315,8 @@ case "$(lipo -archs "$stage_dir/Contents/MacOS/quesail")" in
   *) edition=Universal ;;
 esac
 case "$edition" in
-  Arm) python3 scripts/package-driver-components.py "$build_dir" "$package_dir" macos-arm64 ;;
-  Intel) python3 scripts/package-driver-components.py "$build_dir" "$package_dir" macos-x86_64 ;;
+  Arm) python3 scripts/package-driver-components.py "$build_dir" "$package_dir/components" macos-arm64 ;;
+  Intel) python3 scripts/package-driver-components.py "$build_dir" "$package_dir/components" macos-x86_64 ;;
 esac
 artifact="$package_dir/Quesail-$version-macOS-$edition"
 ditto -c -k --keepParent "$stage_dir" "$artifact-Portable.zip"

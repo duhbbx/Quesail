@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 
 def checked_output(*args):
-    return subprocess.check_output(args, text=True)
+    return subprocess.check_output(args, text=True).strip()
 
 
 def expected_verify_drivers(build_dir):
@@ -27,7 +27,7 @@ def expected_verify_drivers(build_dir):
             tokens.append("postgresql:native")
         if cache_on("QUESAIL_WITH_ORACLE"):
             tokens.append("oracle:native")
-    return ",".join(tokens).strip()
+    return ",".join(tokens)
 
 
 def strip_binary(path: Path) -> None:

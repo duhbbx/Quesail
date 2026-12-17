@@ -353,9 +353,12 @@ jobs:
             dist/*.zip.sha256
             dist/*.pkg
             dist/*.pkg.sha256
-            dist/*.tar.gz
-            dist/*.tar.gz.sha256
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Quesail-Components-macOS-${{ matrix.edition }}
+          path: dist/components/*
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -505,7 +508,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Write-Host "Win$($env:EDITION) CLI shim version: $cliOut"
           if ($env:EDITION -eq '7') {
-            & "$env:pythonLocation/python.exe" scripts/package-driver-components.py build dist windows7-x86_64
+            & "$env:pythonLocation/python.exe" scripts/package-driver-components.py build dist/components windows7-x86_64
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
       - name: Build and deploy modern edition
@@ -622,7 +625,7 @@ jobs:
             & "$env:pythonLocation/python.exe" -c "import pathlib, sys, zipfile; src, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]); z = zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=9); [z.write(p, p.relative_to(src).as_posix()) for p in sorted(src.rglob('*')) if p.is_file()]; z.close()" "$package" "$portableZip"
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             if ($ed -eq '10') {
-              & "$env:pythonLocation/python.exe" scripts/package-driver-components.py build dist windows-x86_64
+              & "$env:pythonLocation/python.exe" scripts/package-driver-components.py build dist/components windows-x86_64
               if ($LASTEXITCODE) { exit $LASTEXITCODE }
             }
           }
@@ -668,9 +671,12 @@ jobs:
             dist/*.zip.sha256
             dist/*.exe
             dist/*.exe.sha256
-            dist/*.tar.gz
-            dist/*.tar.gz.sha256
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Quesail-Components-Win${{ matrix.edition }}-x64
+          path: dist/components/*
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -790,6 +796,11 @@ jobs:
             dist/${{ matrix.edition }}/*.tar.gz
             dist/${{ matrix.edition }}/*.tar.gz.sha256
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Quesail-Components-${{ matrix.edition }}-${{ matrix.arch }}
+          path: dist/${{ matrix.edition }}/components/*
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
