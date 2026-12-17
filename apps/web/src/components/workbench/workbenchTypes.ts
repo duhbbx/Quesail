@@ -16,7 +16,9 @@ export type WorkspaceTabKind =
   | 'object_search'
   | 'redis_browser'
   | 'infra_browser'
-  | 'migration';
+  | 'migration'
+  | 'data_tasks'
+  | 'nosql_mq';
 
 export interface WorkspaceTab {
   key: string;
@@ -26,6 +28,7 @@ export interface WorkspaceTab {
   database?: string;
   schema?: string;
   table?: string;
+  initialWhereClause?: string;
   objectName?: string;
   objectKind?: CatalogNodeKind;
   folderKind?: string;

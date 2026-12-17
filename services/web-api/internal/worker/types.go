@@ -571,6 +571,105 @@ type InvalidateMetadataResult struct {
 	Invalidated int `json:"invalidated"`
 }
 
+// SymbolInfoParams configures worker.symbol_info.
+type SymbolInfoParams struct {
+	Driver           string   `json:"driver"`
+	Database         string   `json:"database"`
+	Schema           string   `json:"schema"`
+	SQL              string   `json:"sql"`
+	Cursor           int      `json:"cursor"`
+	Symbol           string   `json:"symbol,omitempty"`
+	TenantUserID     string   `json:"tenantUserId,omitempty"`
+	ConnectionID     string   `json:"connectionId,omitempty"`
+	Profile          *Profile `json:"profile,omitempty"`
+	CollectIfMissing bool     `json:"collectIfMissing,omitempty"`
+}
+
+// SymbolColumn describes a column returned in SymbolInfoResult.
+type SymbolColumn struct {
+	Name       string `json:"name"`
+	Type       string `json:"type"`
+	PrimaryKey bool   `json:"primaryKey"`
+	Comment    string `json:"comment,omitempty"`
+}
+
+// SymbolInfoResult is returned by worker.symbol_info.
+type SymbolInfoResult struct {
+	Found      bool           `json:"found"`
+	Kind       string         `json:"kind"`
+	Schema     string         `json:"schema,omitempty"`
+	Name       string         `json:"name"`
+	TableName  string         `json:"tableName,omitempty"`
+	Detail     string         `json:"detail,omitempty"`
+	Comment    string         `json:"comment,omitempty"`
+	Columns    []SymbolColumn `json:"columns,omitempty"`
+	Signature  string         `json:"signature,omitempty"`
+	TargetKind string         `json:"targetKind,omitempty"`
+	From       int            `json:"from"`
+	To         int            `json:"to"`
+}
+
+// OptimizeSQLParams configures worker.optimize_sql.
+type OptimizeSQLParams struct {
+	Driver       string   `json:"driver"`
+	Database     string   `json:"database"`
+	Schema       string   `json:"schema"`
+	SQL          string   `json:"sql"`
+	TenantUserID string   `json:"tenantUserId,omitempty"`
+	ConnectionID string   `json:"connectionId,omitempty"`
+	Profile      *Profile `json:"profile,omitempty"`
+}
+
+// OptimizeAdvice describes one optimization recommendation.
+type OptimizeAdvice struct {
+	Title  string `json:"title"`
+	Detail string `json:"detail"`
+	Line   int    `json:"line"`
+}
+
+// OptimizeSQLResult is returned by worker.optimize_sql.
+type OptimizeSQLResult struct {
+	OK           bool             `json:"ok"`
+	ElapsedMs    int64            `json:"elapsedMs"`
+	BaselineCost float64          `json:"baselineCost"`
+	BestCost     float64          `json:"bestCost"`
+	RulesApplied []string         `json:"rulesApplied"`
+	Advice       []OptimizeAdvice `json:"advice"`
+	PlanReport   string           `json:"planReport"`
+	Diagnostics  []SQLDiagnostic  `json:"diagnostics"`
+}
+
+// ConvertSQLParams configures worker.convert_sql.
+type ConvertSQLParams struct {
+	SourceDriver string   `json:"sourceDriver"`
+	TargetDriver string   `json:"targetDriver"`
+	Database     string   `json:"database"`
+	Schema       string   `json:"schema"`
+	SQL          string   `json:"sql"`
+	TenantUserID string   `json:"tenantUserId,omitempty"`
+	ConnectionID string   `json:"connectionId,omitempty"`
+	Profile      *Profile `json:"profile,omitempty"`
+}
+
+// ConversionChange captures one converted statement diff.
+type ConversionChange struct {
+	Statement int    `json:"statement"`
+	Before    string `json:"before"`
+	After     string `json:"after"`
+}
+
+// ConvertSQLResult is returned by worker.convert_sql.
+type ConvertSQLResult struct {
+	OK              bool               `json:"ok"`
+	TargetValidated bool               `json:"targetValidated"`
+	SourceDialect   string             `json:"sourceDialect"`
+	TargetDialect   string             `json:"targetDialect"`
+	ConvertedSQL    string             `json:"convertedSql"`
+	Notes           []string           `json:"notes"`
+	Changes         []ConversionChange `json:"changes"`
+	Diagnostics     []SQLDiagnostic    `json:"diagnostics"`
+}
+
 // Client defines the RPC interface to C++ quesail-worker (implemented by UDSClient and test mocks).
 type Client interface {
 	Ping(ctx context.Context) (PingResult, error)
@@ -587,6 +686,9 @@ type Client interface {
 	CompleteSQL(ctx context.Context, p CompleteSQLParams) (CompleteSQLResult, error)
 	WarmMetadata(ctx context.Context, p WarmMetadataParams) (WarmMetadataResult, error)
 	InvalidateMetadata(ctx context.Context, p InvalidateMetadataParams) (InvalidateMetadataResult, error)
+	SymbolInfo(ctx context.Context, p SymbolInfoParams) (SymbolInfoResult, error)
+	OptimizeSQL(ctx context.Context, p OptimizeSQLParams) (OptimizeSQLResult, error)
+	ConvertSQL(ctx context.Context, p ConvertSQLParams) (ConvertSQLResult, error)
 	PolicyCheck(ctx context.Context, p PolicyCheckParams) (PolicyCheckResult, error)
 	RollbackPlan(ctx context.Context, p RollbackPlanParams) (RollbackPlanResult, error)
 	FormatSQL(ctx context.Context, p FormatSQLParams) (FormatSQLResult, error)

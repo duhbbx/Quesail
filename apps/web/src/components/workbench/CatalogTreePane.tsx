@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ApartmentOutlined,
   ApiOutlined,
-  CloudServerOutlined,
   CodeOutlined,
   CopyOutlined,
   DatabaseOutlined,
@@ -35,6 +34,7 @@ import type { DataNode, EventDataNode } from 'antd/es/tree';
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, CatalogNode, CatalogNodeKind, ProjectItem } from '../../types/api';
+import { DbDriverIcon } from '../DbDriverIcon';
 import { EnvBadge } from '../EnvBadge';
 
 export interface CatalogTreeActions {
@@ -44,7 +44,7 @@ export interface CatalogTreeActions {
   onOpenObjectsList: (node: CatalogNode, objects: CatalogNode[], asset?: AssetItem) => void;
   onNewQuery: (sql?: string, title?: string, assetId?: string) => void;
   onGenerateSelect: (node: CatalogNode, asset?: AssetItem) => void;
-  onSubmitTicket: (sql: string, title?: string, assetId?: string) => void;
+  onSubmitTicket: (sql: string, title?: string, assetId?: string, database?: string, schema?: string) => void;
   onOpenSshOps?: (asset: AssetItem) => void;
   onOpenRedis?: (asset: AssetItem) => void;
   onOpenInfra?: (asset: AssetItem) => void;
@@ -149,7 +149,8 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
   onSchemaMapChange,
   onCatalogObjectsChange
 }) => {
-  const { themeSpec, refreshAssets, refreshProjects, setImportModalOpen } = useApp();
+  const { themeSpec, refreshAssets, refreshProjects, setImportModalOpen, hasCapability } = useApp();
+  const canManageAssets = hasCapability('assets:manage');
 
   const [catalogByAsset, setCatalogByAsset] = useState<Record<string, CatalogNode[]>>({});
   const [loadingAssetIds, setLoadingAssetIds] = useState<Record<string, boolean>>({});
@@ -472,12 +473,14 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         });
       }
 
-      items.push({
-        key: 'conn_edit',
-        icon: <EditOutlined />,
-        label: '编辑连接 / 填写密码',
-        onClick: () => actions.onEditAsset?.(asset)
-      });
+      if (canManageAssets) {
+        items.push({
+          key: 'conn_edit',
+          icon: <EditOutlined />,
+          label: '编辑连接 / 填写密码',
+          onClick: () => actions.onEditAsset?.(asset)
+        });
+      }
 
       items.push({
         key: 'conn_test',
@@ -499,7 +502,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
 
       return items;
     },
-    [actions, loadConnectionCatalog, onSelectAsset]
+    [actions, canManageAssets, loadConnectionCatalog, onSelectAsset]
   );
 
   const buildObjectContextMenu = useCallback(
@@ -604,7 +607,9 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           actions.onSubmitTicket(
             isDataObj ? `-- 针对 ${fullName} 的变更 SQL\nALTER TABLE ${fullName} ...;` : `-- 变更 ${fullName}`,
             `变更对象 ${fullName}`,
-            asset.id
+            asset.id,
+            node.database || asset.dbName,
+            node.schema
           )
       });
 
@@ -729,16 +734,17 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
       const connNodes: CatalogTreeDataNode[] = [];
 
       for (const asset of grp.items) {
-        const endpoint = asset.host
-          ? asset.port > 0
+        const endpoint =
+          asset.endpointHidden || !asset.host
+            ? '地址已隐藏'
+            : asset.port > 0
             ? `${asset.host}:${asset.port}`
-            : asset.host
-          : asset.dbName || 'local';
+            : asset.host;
         const connSelfMatch =
           groupMatch ||
           asset.assetName.toLowerCase().includes(q) ||
           asset.driverKey.toLowerCase().includes(q) ||
-          endpoint.toLowerCase().includes(q);
+          (!asset.endpointHidden && endpoint.toLowerCase().includes(q));
 
         const loadedCatalog = catalogByAsset[asset.id];
         const childTree = loadedCatalog ? convertCatalog(asset, loadedCatalog, connSelfMatch) : undefined;
@@ -759,10 +765,8 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           isLeaf: isSsh,
           icon: isLoading ? (
             <Spin size="small" />
-          ) : isSsh ? (
-            <CloudServerOutlined style={{ color: themeSpec.colors.warning }} />
           ) : (
-            <DatabaseOutlined style={{ color: isSelected ? themeSpec.colors.accent : themeSpec.colors.textSecondary }} />
+            <DbDriverIcon driverKey={asset.driverKey} assetKind={asset.assetKind} size={15} />
           ),
           children: isSsh ? undefined : childTree,
           title: (
@@ -899,9 +903,11 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         {assets.length === 0 ? (
           <div style={{ padding: 24, textAlign: 'center' }}>
             <Empty description="暂无连接资产" image={Empty.PRESENTED_IMAGE_SIMPLE}>
-              <Button size="small" icon={<ImportOutlined />} onClick={() => setImportModalOpen(true)}>
-                导入本地 Quesail 连接
-              </Button>
+              {canManageAssets && (
+                <Button size="small" icon={<ImportOutlined />} onClick={() => setImportModalOpen(true)}>
+                  导入本地 Quesail 连接
+                </Button>
+              )}
             </Empty>
           </div>
         ) : (
@@ -1023,14 +1029,16 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
             onClick={() => setExpandedKeys([])}
           />
         </Tooltip>
-        <Tooltip title="导入本地 Quesail 连接">
-          <Button
-            size="small"
-            type="text"
-            icon={<ImportOutlined />}
-            onClick={() => setImportModalOpen(true)}
-          />
-        </Tooltip>
+        {canManageAssets && (
+          <Tooltip title="导入本地 Quesail 连接">
+            <Button
+              size="small"
+              type="text"
+              icon={<ImportOutlined />}
+              onClick={() => setImportModalOpen(true)}
+            />
+          </Tooltip>
+        )}
       </div>
     </div>
   );

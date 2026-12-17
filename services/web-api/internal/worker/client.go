@@ -227,6 +227,24 @@ func (c *UDSClient) InvalidateMetadata(ctx context.Context, p InvalidateMetadata
 	return res, err
 }
 
+func (c *UDSClient) SymbolInfo(ctx context.Context, p SymbolInfoParams) (SymbolInfoResult, error) {
+	var res SymbolInfoResult
+	err := c.call(ctx, "worker.symbol_info", p, &res, "")
+	return res, err
+}
+
+func (c *UDSClient) OptimizeSQL(ctx context.Context, p OptimizeSQLParams) (OptimizeSQLResult, error) {
+	var res OptimizeSQLResult
+	err := c.call(ctx, "worker.optimize_sql", p, &res, "")
+	return res, err
+}
+
+func (c *UDSClient) ConvertSQL(ctx context.Context, p ConvertSQLParams) (ConvertSQLResult, error) {
+	var res ConvertSQLResult
+	err := c.call(ctx, "worker.convert_sql", p, &res, "")
+	return res, err
+}
+
 func (c *UDSClient) PolicyCheck(ctx context.Context, p PolicyCheckParams) (PolicyCheckResult, error) {
 	var res PolicyCheckResult
 	err := c.call(ctx, "worker.policy_check", p, &res, "")

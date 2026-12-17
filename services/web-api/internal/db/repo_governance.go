@@ -53,16 +53,84 @@ func (s *Store) CreateAsset(ctx context.Context, a Asset) (Asset, error) {
 	return a, err
 }
 
-// GetAssetByID fetches an asset by ID.
+// SetAssetHideEndpoint upserts the endpoint visibility setting for an asset in asset_privacy.
+func (s *Store) SetAssetHideEndpoint(ctx context.Context, assetID string, hide bool) error {
+	now := time.Now().UnixMilli()
+	hideInt := boolToSmallInt(hide)
+	return s.withWriteTx(ctx, func(tx *sql.Tx) error {
+		var existing string
+		err := tx.QueryRowContext(ctx, s.dialect.Rebind("SELECT asset_id FROM asset_privacy WHERE asset_id = ?"), assetID).Scan(&existing)
+		if err == nil {
+			_, err = tx.ExecContext(ctx, s.dialect.Rebind("UPDATE asset_privacy SET hide_endpoint = ?, updated_ms = ? WHERE asset_id = ?"), hideInt, now, assetID)
+			return err
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, s.dialect.Rebind("INSERT INTO asset_privacy (asset_id, hide_endpoint, updated_ms) VALUES (?, ?, ?)"), assetID, hideInt, now)
+		return err
+	})
+}
+
+// GetAssetPrivacyMap returns a map of assetID -> hideEndpoint for the provided asset IDs.
+func (s *Store) GetAssetPrivacyMap(ctx context.Context, assetIDs []string) (map[string]bool, error) {
+	out := make(map[string]bool, len(assetIDs))
+	if len(assetIDs) == 0 {
+		return out, nil
+	}
+	const batchSize = 500
+	for start := 0; start < len(assetIDs); start += batchSize {
+		end := start + batchSize
+		if end > len(assetIDs) {
+			end = len(assetIDs)
+		}
+		batch := assetIDs[start:end]
+		ph := make([]string, len(batch))
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			ph[i] = "?"
+			args[i] = id
+		}
+		rows, err := s.queryRows(ctx, "SELECT asset_id, hide_endpoint FROM asset_privacy WHERE asset_id IN ("+strings.Join(ph, ",")+")", args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id string
+			var hide int
+			if err := rows.Scan(&id, &hide); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			out[id] = hide == 1
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
+// GetAssetByID fetches an asset by ID and hydrates its HideEndpoint setting.
 func (s *Store) GetAssetByID(ctx context.Context, id string) (Asset, error) {
 	a, err := scanAsset(s.queryRow(ctx, "SELECT "+assetSelectCols+" FROM data_asset WHERE id = ?", id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Asset{}, ErrNotFound
 	}
-	return a, err
+	if err != nil {
+		return Asset{}, err
+	}
+	priv, err := s.GetAssetPrivacyMap(ctx, []string{a.ID})
+	if err != nil {
+		return Asset{}, err
+	}
+	a.HideEndpoint = priv[a.ID]
+	return a, nil
 }
 
-// ListAssets returns assets optionally filtered by project IDs.
+// ListAssets returns assets optionally filtered by project IDs and hydrates HideEndpoint settings.
 func (s *Store) ListAssets(ctx context.Context, projectIDs []string, envTier string) ([]Asset, error) {
 	var conds []string
 	var args []any
@@ -89,14 +157,26 @@ func (s *Store) ListAssets(ctx context.Context, projectIDs []string, envTier str
 	}
 	defer rows.Close()
 	out := make([]Asset, 0)
+	ids := make([]string, 0)
 	for rows.Next() {
 		a, err := scanAsset(rows)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, a)
+		ids = append(ids, a.ID)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	priv, err := s.GetAssetPrivacyMap(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].HideEndpoint = priv[out[i].ID]
+	}
+	return out, nil
 }
 
 // UpdateAsset updates an asset's metadata and secret_blob.
@@ -119,16 +199,19 @@ func (s *Store) UpdateAsset(ctx context.Context, a Asset) error {
 	return nil
 }
 
-// DeleteAsset removes an asset by ID.
+// DeleteAsset removes an asset and its privacy record by ID.
 func (s *Store) DeleteAsset(ctx context.Context, id string) error {
-	res, err := s.execWrite(ctx, "DELETE FROM data_asset WHERE id = ?", id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return s.withWriteTx(ctx, func(tx *sql.Tx) error {
+		_, _ = tx.ExecContext(ctx, s.dialect.Rebind("DELETE FROM asset_privacy WHERE asset_id = ?"), id)
+		res, err := tx.ExecContext(ctx, s.dialect.Rebind("DELETE FROM data_asset WHERE id = ?"), id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
 }
 
 // ListEnvPolicies returns all environment tier policies.
@@ -578,6 +661,22 @@ func (s *Store) UpdateTicketState(ctx context.Context, ticketID, curNodeID, stat
 	res, err := s.execWrite(ctx,
 		`UPDATE sql_ticket SET cur_node_id = ?, ticket_state = ?, exec_log_json = ?, updated_ms = ? WHERE id = ?`,
 		nullStr(curNodeID), state, nullStr(string(execLog)), now, ticketID,
+	)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// UpdateTicketPayload updates the serialized payload_json for an existing ticket.
+func (s *Store) UpdateTicketPayload(ctx context.Context, ticketID string, payloadJSON json.RawMessage) error {
+	now := time.Now().UnixMilli()
+	res, err := s.execWrite(ctx,
+		`UPDATE sql_ticket SET payload_json = ?, updated_ms = ? WHERE id = ?`,
+		rawJSONOr(payloadJSON, "{}"), now, ticketID,
 	)
 	if err != nil {
 		return err

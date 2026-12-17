@@ -9,10 +9,13 @@ import {
   Alert,
   Breadcrumb,
   Button,
+  Card,
   Drawer,
   Empty,
   Input,
+  InputNumber,
   Modal,
+  Popconfirm,
   Segmented,
   Select,
   Space,
@@ -27,23 +30,30 @@ import {
 import {
   CloudDownloadOutlined,
   CloudUploadOutlined,
+  EyeOutlined,
   FileTextOutlined,
   FolderOutlined,
+  PlayCircleOutlined,
   PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
+  SendOutlined,
   SettingOutlined,
+  StopOutlined,
   WarningOutlined
 } from '@ant-design/icons';
 import { api, buildSshWsUrl, getOfflineMode } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import { useI18n } from '../../i18n';
 import type {
+  ActiveSshSession,
   SemanticHighlightPreset,
   ServerOpsKind,
   ServerOpsResponse,
   SftpEntry,
+  SshBatchExecResultItem,
   SshCmdRule,
+  SshSessionWatchResponse,
   TerminalColorPreset
 } from '../../types/api';
 import { ProdWatermarkGuard } from '../ProdWatermarkGuard';
@@ -337,6 +347,23 @@ export const SshOpsTabView: React.FC<SshOpsTabViewProps> = ({ initialAssetId }) 
   const [opsKind, setOpsKind] = useState<ServerOpsKind>('processes');
   const [opsData, setOpsData] = useState<ServerOpsResponse | null>(null);
 
+  // Batch Execution Drawer state
+  const [batchDrawerOpen, setBatchDrawerOpen] = useState(false);
+  const [batchAssetIds, setBatchAssetIds] = useState<string[]>([]);
+  const [batchCmd, setBatchCmd] = useState('uptime && df -h');
+  const [batchTimeout, setBatchTimeout] = useState(30);
+  const [batchRunning, setBatchRunning] = useState(false);
+  const [batchResults, setBatchResults] = useState<SshBatchExecResultItem[]>([]);
+
+  // Active Session Supervision Drawer state
+  const [sessionsDrawerOpen, setSessionsDrawerOpen] = useState(false);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [activeSessions, setActiveSessions] = useState<ActiveSshSession[]>([]);
+  const [watchModal, setWatchModal] = useState<{ open: boolean; session?: ActiveSshSession; data?: SshSessionWatchResponse | null; loading: boolean }>({
+    open: false,
+    loading: false
+  });
+
   useEffect(() => {
     api.getSshPresets().then((res) => {
       setThemes(res.themes);
@@ -369,6 +396,49 @@ export const SshOpsTabView: React.FC<SshOpsTabViewProps> = ({ initialAssetId }) 
     if (!selectedAsset) return;
     const res = await api.serverOpsInspect(selectedAsset.id, kind);
     setOpsData(res);
+  };
+
+  const loadActiveSessions = async () => {
+    setSessionsLoading(true);
+    try {
+      const res = await api.listActiveSshSessions();
+      setActiveSessions(res.items);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '加载在线 SSH 会话失败');
+    } finally {
+      setSessionsLoading(false);
+    }
+  };
+
+  const handleBatchExec = async () => {
+    if (batchAssetIds.length === 0 || !batchCmd.trim()) {
+      message.warning('请选择至少一台主机并输入命令');
+      return;
+    }
+    setBatchRunning(true);
+    try {
+      const res = await api.batchExecSsh({
+        assetIds: batchAssetIds,
+        command: batchCmd.trim(),
+        timeoutSec: batchTimeout
+      });
+      setBatchResults(res.results || []);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '批量分发执行失败');
+    } finally {
+      setBatchRunning(false);
+    }
+  };
+
+  const handleWatchSession = async (sess: ActiveSshSession) => {
+    setWatchModal({ open: true, session: sess, data: null, loading: true });
+    try {
+      const snap = await api.watchSshSession(sess.id);
+      setWatchModal({ open: true, session: sess, data: snap, loading: false });
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '获取会话旁观快照失败');
+      setWatchModal({ open: true, session: sess, data: null, loading: false });
+    }
   };
 
   useEffect(() => {
@@ -554,6 +624,28 @@ export const SshOpsTabView: React.FC<SshOpsTabViewProps> = ({ initialAssetId }) 
               }}
             >
               新建终端会话
+            </Button>
+            <Button
+              size="small"
+              icon={<SendOutlined />}
+              onClick={() => {
+                if (batchAssetIds.length === 0 && selectedAsset) {
+                  setBatchAssetIds([selectedAsset.id]);
+                }
+                setBatchDrawerOpen(true);
+              }}
+            >
+              多机批量分发
+            </Button>
+            <Button
+              size="small"
+              icon={<EyeOutlined />}
+              onClick={() => {
+                setSessionsDrawerOpen(true);
+                void loadActiveSessions();
+              }}
+            >
+              在线会话监管
             </Button>
           </Space>
         </div>
@@ -874,6 +966,235 @@ export const SshOpsTabView: React.FC<SshOpsTabViewProps> = ({ initialAssetId }) 
           </div>
         )}
       </Drawer>
+
+      {/* Multi-Host Batch Exec Drawer */}
+      <Drawer
+        title="多机 SSH 批量命令分发"
+        width={720}
+        open={batchDrawerOpen}
+        onClose={() => setBatchDrawerOpen(false)}
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={12}>
+          <Select
+            mode="multiple"
+            style={{ width: '100%' }}
+            placeholder="选择目标 SSH 主机资产（支持多选）"
+            value={batchAssetIds}
+            onChange={setBatchAssetIds}
+            options={sshAssets.map((a) => ({
+              value: a.id,
+              label: `[${a.envTier.toUpperCase()}] ${a.assetName} (${a.host})`
+            }))}
+          />
+          <Input.TextArea
+            rows={3}
+            className="qs-mono"
+            placeholder="输入要并发下发的 Shell 命令（均会经过 SSH 高危命令守卫拦截校验）"
+            value={batchCmd}
+            onChange={(e) => setBatchCmd(e.target.value)}
+          />
+          <Space style={{ justifyContent: 'space-between', width: '100%' }}>
+            <Space size={8}>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                超时 (秒):
+              </Typography.Text>
+              <InputNumber
+                size="small"
+                min={5}
+                max={300}
+                value={batchTimeout}
+                onChange={(v) => setBatchTimeout(Number(v) || 30)}
+              />
+            </Space>
+            <Button
+              type="primary"
+              icon={<PlayCircleOutlined />}
+              loading={batchRunning}
+              onClick={() => void handleBatchExec()}
+            >
+              下发并执行 ({batchAssetIds.length} 台主机)
+            </Button>
+          </Space>
+
+          {batchResults.length > 0 && (
+            <Space direction="vertical" style={{ width: '100%' }} size={10}>
+              {batchResults.map((res) => (
+                <Card
+                  key={res.assetId}
+                  size="small"
+                  title={
+                    <Space size={8}>
+                      <span className="qs-mono">{res.assetName || res.assetId}</span>
+                      {res.host && (
+                        <Typography.Text type="secondary" className="qs-mono" style={{ fontSize: 12 }}>
+                          {res.host}
+                        </Typography.Text>
+                      )}
+                      <Tag
+                        color={
+                          res.status === 'ok'
+                            ? 'success'
+                            : res.status === 'blocked'
+                            ? 'error'
+                            : 'warning'
+                        }
+                      >
+                        {res.status.toUpperCase()}
+                      </Tag>
+                    </Space>
+                  }
+                  extra={
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      exit={res.exitCode ?? '-'} · {res.elapsedMs ?? 0}ms
+                    </Typography.Text>
+                  }
+                >
+                  {res.reason && <Alert type="error" showIcon message={res.reason} style={{ marginBottom: 8 }} />}
+                  {res.stdout && (
+                    <pre
+                      className="qs-mono"
+                      style={{
+                        margin: 0,
+                        padding: 8,
+                        borderRadius: 6,
+                        background: themeSpec.colors.bgSubtle,
+                        border: `1px solid ${themeSpec.colors.borderSubtle}`,
+                        fontSize: 12,
+                        whiteSpace: 'pre-wrap'
+                      }}
+                    >
+                      {res.stdout}
+                    </pre>
+                  )}
+                  {res.stderr && (
+                    <pre
+                      className="qs-mono"
+                      style={{
+                        margin: res.stdout ? '6px 0 0' : 0,
+                        padding: 8,
+                        borderRadius: 6,
+                        background: themeSpec.editor.errorBg,
+                        color: themeSpec.colors.danger,
+                        fontSize: 12,
+                        whiteSpace: 'pre-wrap'
+                      }}
+                    >
+                      {res.stderr}
+                    </pre>
+                  )}
+                </Card>
+              ))}
+            </Space>
+          )}
+        </Space>
+      </Drawer>
+
+      {/* Active SSH Session Supervision Drawer */}
+      <Drawer
+        title="在线 SSH 会话监管与强断"
+        width={760}
+        open={sessionsDrawerOpen}
+        onClose={() => setSessionsDrawerOpen(false)}
+        extra={
+          <Button size="small" icon={<ReloadOutlined spin={sessionsLoading} />} onClick={() => void loadActiveSessions()}>
+            刷新会话
+          </Button>
+        }
+      >
+        <Table
+          rowKey="id"
+          size="small"
+          loading={sessionsLoading}
+          dataSource={activeSessions}
+          pagination={false}
+          locale={{ emptyText: '当前暂无活跃 SSH 会话' }}
+          columns={[
+            { title: '会话 ID', dataIndex: 'id', width: 130, render: (v: string) => <span className="qs-mono">{v}</span> },
+            {
+              title: '主机资产',
+              render: (_, s) => (
+                <Space direction="vertical" size={0}>
+                  <span>{s.assetName || s.assetId}</span>
+                  <Typography.Text type="secondary" className="qs-mono" style={{ fontSize: 11.5 }}>
+                    {s.host}
+                  </Typography.Text>
+                </Space>
+              )
+            },
+            { title: '操作员', dataIndex: 'username', width: 110 },
+            { title: '来源 IP', dataIndex: 'clientIp', width: 120, render: (ip?: string) => <span className="qs-mono">{ip || '-'}</span> },
+            {
+              title: '状态',
+              dataIndex: 'status',
+              width: 85,
+              render: (st: string) => <Tag color="processing">{st.toUpperCase()}</Tag>
+            },
+            {
+              title: '操作',
+              width: 175,
+              render: (_, s) => (
+                <Space size={4}>
+                  <Button size="small" icon={<EyeOutlined />} onClick={() => void handleWatchSession(s)}>
+                    旁观快照
+                  </Button>
+                  <Popconfirm
+                    title={`确认强制中断会话 ${s.id}？`}
+                    onConfirm={async () => {
+                      const res = await api.terminateSshSession(s.id);
+                      message.success(res.message || '会话已强制断开');
+                      await loadActiveSessions();
+                    }}
+                  >
+                    <Button size="small" danger icon={<StopOutlined />}>
+                      强制中断
+                    </Button>
+                  </Popconfirm>
+                </Space>
+              )
+            }
+          ]}
+        />
+      </Drawer>
+
+      {/* Session Watch Snapshot Modal */}
+      <Modal
+        title={watchModal.session ? `会话实时旁观 · ${watchModal.session.assetName || watchModal.session.id}` : '会话旁观'}
+        open={watchModal.open}
+        width={680}
+        onCancel={() => setWatchModal({ open: false, loading: false })}
+        footer={[
+          <Button
+            key="refresh"
+            icon={<ReloadOutlined spin={watchModal.loading} />}
+            onClick={() => watchModal.session && void handleWatchSession(watchModal.session)}
+          >
+            刷新快照
+          </Button>,
+          <Button key="close" type="primary" onClick={() => setWatchModal({ open: false, loading: false })}>
+            {t('common.close')}
+          </Button>
+        ]}
+      >
+        <pre
+          className="qs-mono"
+          style={{
+            padding: 12,
+            borderRadius: 6,
+            minHeight: 220,
+            maxHeight: 400,
+            overflow: 'auto',
+            background: themeSpec.editor.background,
+            color: themeSpec.editor.foreground,
+            border: `1px solid ${themeSpec.colors.borderSubtle}`,
+            fontSize: 12,
+            whiteSpace: 'pre-wrap'
+          }}
+        >
+          {watchModal.loading
+            ? '正在拉取终端输出快照'
+            : watchModal.data?.snapshot || '暂无输出快照'}
+        </pre>
+      </Modal>
     </ProdWatermarkGuard>
   );
 };

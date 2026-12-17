@@ -5,8 +5,10 @@ import type { MenuProps } from 'antd';
 import {
   AppstoreOutlined,
   BookOutlined,
+  BranchesOutlined,
   CloudServerOutlined,
   CloudSyncOutlined,
+  ClusterOutlined,
   CodeOutlined,
   DeploymentUnitOutlined,
   DiffOutlined,
@@ -24,7 +26,7 @@ import {
 } from '@ant-design/icons';
 import { api } from '../api/client';
 import { useApp } from '../contexts/AppContext';
-import type { AssetItem, CatalogNode } from '../types/api';
+import type { AssetItem, CatalogNode, CatalogNodeKind, SymbolInfoResponse } from '../types/api';
 import { ProdWatermarkGuard } from '../components/ProdWatermarkGuard';
 import { SplitPane } from '../components/workbench/SplitPane';
 import { CatalogTreePane, type CatalogTreeActions } from '../components/workbench/CatalogTreePane';
@@ -43,6 +45,8 @@ import { ObjectSearchTabView } from '../components/workbench/ObjectSearchTabView
 import { RedisBrowserTabView } from '../components/workbench/RedisBrowserTabView';
 import { InfraBrowserTabView } from '../components/workbench/InfraBrowserTabView';
 import { MigrationTabView } from '../components/workbench/MigrationTabView';
+import { DataTasksTabView } from '../components/workbench/DataTasksTabView';
+import { NoSqlMqBrowserTabView } from '../components/workbench/NoSqlMqBrowserTabView';
 import { AiAssistantDrawer } from '../components/workbench/AiAssistantDrawer';
 import { SqlHistoryDrawer } from '../components/workbench/SqlHistoryDrawer';
 import { CommandPaletteModal } from '../components/workbench/CommandPaletteModal';
@@ -57,7 +61,9 @@ export type WorkbenchToolId =
   | 'object_search'
   | 'redis_browser'
   | 'infra_browser'
-  | 'migration';
+  | 'migration'
+  | 'data_tasks'
+  | 'nosql_mq';
 
 const DRAFT_STORAGE_KEY = 'quesail_workbench_tabs_v1';
 const META_CACHE_STORAGE_KEY = 'quesail_meta_cache_v1';
@@ -188,6 +194,10 @@ function tabIcon(kind: WorkspaceTabKind): React.ReactNode {
       return <RadarChartOutlined />;
     case 'migration':
       return <CloudSyncOutlined />;
+    case 'data_tasks':
+      return <BranchesOutlined />;
+    case 'nosql_mq':
+      return <ClusterOutlined />;
     default:
       return <CodeOutlined />;
   }
@@ -342,7 +352,14 @@ export const WorkbenchPage: React.FC = () => {
   const openOrFocusTab = useCallback((nextTab: WorkspaceTab) => {
     setTabs((prev) => {
       const existing = prev.find((tb) => tb.key === nextTab.key);
-      if (existing) return prev;
+      if (existing) {
+        if (nextTab.initialWhereClause !== undefined) {
+          return prev.map((tb) =>
+            tb.key === nextTab.key ? { ...tb, initialWhereClause: nextTab.initialWhereClause } : tb
+          );
+        }
+        return prev;
+      }
       return [...prev, nextTab];
     });
     setActiveTabKey(nextTab.key);
@@ -464,6 +481,45 @@ export const WorkbenchPage: React.FC = () => {
     [assets, activeAssetId, openOrFocusTab, setActiveAssetId]
   );
 
+  const handleOpenNoSqlMq = useCallback(
+    (nosqlAsset?: AssetItem, nosqlAssetId?: string) => {
+      const isNoSql = (a: AssetItem) => {
+        const k = (a.driverKey || '').toLowerCase();
+        return (
+          k.includes('mongo') ||
+          k.includes('kafka') ||
+          k.includes('zookeeper') ||
+          k === 'zk' ||
+          k.includes('clickhouse') ||
+          k === 'ch'
+        );
+      };
+      const candidates = assets.filter(isNoSql);
+      const target =
+        nosqlAsset ||
+        (nosqlAssetId ? candidates.find((a) => a.id === nosqlAssetId) : null) ||
+        candidates.find((a) => a.id === activeAssetId) ||
+        candidates[0];
+      if (target) {
+        setActiveAssetId(target.id);
+        openOrFocusTab({
+          key: `nosql:${target.id}`,
+          kind: 'nosql_mq',
+          title: `${target.assetName} [NoSQL/MQ]`,
+          assetId: target.id
+        });
+      } else {
+        openOrFocusTab({
+          key: 'nosql:default',
+          kind: 'nosql_mq',
+          title: 'NoSQL / MQ 浏览器',
+          assetId: ''
+        });
+      }
+    },
+    [assets, activeAssetId, openOrFocusTab, setActiveAssetId]
+  );
+
   const handleOpenTool = useCallback(
     (tool: WorkbenchToolId) => {
       if (tool === 'redis_browser') {
@@ -474,14 +530,19 @@ export const WorkbenchPage: React.FC = () => {
         handleOpenInfra();
         return;
       }
-      const meta: Record<Exclude<WorkbenchToolId, 'redis_browser' | 'infra_browser'>, { key: string; title: string }> = {
+      if (tool === 'nosql_mq') {
+        handleOpenNoSqlMq();
+        return;
+      }
+      const meta: Record<Exclude<WorkbenchToolId, 'redis_browser' | 'infra_browser' | 'nosql_mq'>, { key: string; title: string }> = {
         query_library: { key: 'tool:query_library', title: '查询库' },
         er_diagram: { key: `tool:er_diagram:${selectedAsset?.id || 'default'}`, title: `${selectedAsset?.assetName || ''} ER 模型` },
         schema_compare: { key: 'tool:schema_compare', title: '结构对比' },
         data_generator: { key: 'tool:data_generator', title: '数据生成' },
         data_compare: { key: 'tool:data_compare', title: '数据对比' },
         object_search: { key: 'tool:object_search', title: '对象搜索' },
-        migration: { key: 'tool:migration', title: '跨库迁移' }
+        migration: { key: 'tool:migration', title: '跨库迁移' },
+        data_tasks: { key: 'tool:data_tasks', title: '数据任务与血缘' }
       };
       openOrFocusTab({
         key: meta[tool].key,
@@ -491,7 +552,7 @@ export const WorkbenchPage: React.FC = () => {
         database: selectedDb
       });
     },
-    [selectedAsset, selectedDb, openOrFocusTab, handleOpenRedis, handleOpenInfra]
+    [selectedAsset, selectedDb, openOrFocusTab, handleOpenRedis, handleOpenInfra, handleOpenNoSqlMq]
   );
 
   // Listen for Top QuickEntryBar & Bottom StatusBar events
@@ -652,11 +713,13 @@ export const WorkbenchPage: React.FC = () => {
           handleNewQuery(stmt, `SELECT ${node.name}`, assetOverride?.id);
         }
       },
-      onSubmitTicket: (sql, title, assetId) => {
+      onSubmitTicket: (sql, title, assetId, database, schema) => {
         navigate('/tickets', {
           state: {
             prefillSql: sql,
             assetId: assetId || selectedAsset?.id,
+            prefillDatabase: database || selectedDb || selectedAsset?.dbName,
+            prefillSchema: schema,
             kind: 'sql_change',
             title
           }
@@ -692,6 +755,41 @@ export const WorkbenchPage: React.FC = () => {
       navigate,
       setActiveAssetId
     ]
+  );
+
+  const handleGotoSymbol = useCallback(
+    (info: SymbolInfoResponse, targetAsset?: AssetItem | null, targetDb?: string) => {
+      if (!targetAsset || !info.found) return;
+      const k = (info.targetKind || info.kind || '').toLowerCase();
+      const sc = info.schema || 'public';
+      const objName = info.tableName || info.name;
+      if (k === 'table') {
+        treeActions.onOpenTableDesign(
+          { id: `goto:${sc}.${objName}`, name: objName, kind: 'table', schema: sc, table: objName, database: targetDb },
+          targetAsset
+        );
+        return;
+      }
+      const nodeKind = (
+        k === 'materializedview'
+          ? 'materialized_view'
+          : ['view', 'materialized_view', 'function', 'procedure', 'package', 'trigger', 'sequence', 'event'].includes(k)
+          ? k
+          : 'function'
+      ) as CatalogNodeKind;
+      treeActions.onOpenObjectSource(
+        {
+          id: `goto:${nodeKind}:${sc}.${objName}`,
+          name: objName,
+          kind: nodeKind,
+          schema: sc,
+          table: info.tableName,
+          database: targetDb
+        },
+        targetAsset
+      );
+    },
+    [treeActions]
   );
 
   const insertHistorySql = (sqlText: string) => {
@@ -790,6 +888,12 @@ export const WorkbenchPage: React.FC = () => {
                               onClick: () => handleOpenTool('migration')
                             },
                             {
+                              key: 'data_tasks',
+                              icon: <BranchesOutlined />,
+                              label: '数据任务与血缘',
+                              onClick: () => handleOpenTool('data_tasks')
+                            },
+                            {
                               key: 'data_generator',
                               icon: <ExperimentOutlined />,
                               label: '数据生成器',
@@ -801,6 +905,12 @@ export const WorkbenchPage: React.FC = () => {
                               icon: <ThunderboltOutlined />,
                               label: 'Redis 浏览器',
                               onClick: () => handleOpenTool('redis_browser')
+                            },
+                            {
+                              key: 'nosql_mq',
+                              icon: <ClusterOutlined />,
+                              label: 'NoSQL / MQ 浏览器',
+                              onClick: () => handleOpenTool('nosql_mq')
                             },
                             {
                               key: 'infra_browser',
@@ -857,6 +967,7 @@ export const WorkbenchPage: React.FC = () => {
                         asset={tabAsset}
                         dbAssets={dbAssets}
                         database={tabDb}
+                        schema={tb.schema}
                         sql={tb.sql || ''}
                         onChangeSql={(nextSql) =>
                           setTabs((prev) =>
@@ -892,6 +1003,9 @@ export const WorkbenchPage: React.FC = () => {
                           tabAsset ? warmScopeMetadata(tabAsset.id, tabDb, Boolean(force)) : undefined
                         }
                         onOpenHistory={() => setHistoryOpen(true)}
+                        onOpenInNewTab={(sqlText, title) => handleNewQuery(sqlText, title, tabAsset?.id)}
+                        onGotoSymbol={(info) => handleGotoSymbol(info, tabAsset, tabDb)}
+                        onOpenDataTasks={() => handleOpenTool('data_tasks')}
                       />
                     );
                   } else if (tb.kind === 'table_data') {
@@ -901,7 +1015,21 @@ export const WorkbenchPage: React.FC = () => {
                         database={tabDb}
                         schema={tb.schema || 'public'}
                         table={tb.table || tb.title}
+                        initialWhereClause={tb.initialWhereClause}
                         onOpenInQuery={(sqlText, title) => handleNewQuery(sqlText, title, tabAsset?.id)}
+                        onOpenRelatedTable={({ schema: relSchema, table: relTable, whereClause }) => {
+                          if (!tabAsset) return;
+                          openOrFocusTab({
+                            key: `data:${tabAsset.id}:${tabDb || ''}:${relSchema}.${relTable}`,
+                            kind: 'table_data',
+                            title: `${relSchema}.${relTable} [数据]`,
+                            assetId: tabAsset.id,
+                            database: tabDb,
+                            schema: relSchema,
+                            table: relTable,
+                            initialWhereClause: whereClause
+                          });
+                        }}
                       />
                     );
                   } else if (tb.kind === 'table_design') {
@@ -914,7 +1042,13 @@ export const WorkbenchPage: React.FC = () => {
                       />
                     );
                   } else if (tb.kind === 'object_source' && tb.node) {
-                    content = <ObjectSourceTabView asset={tabAsset} node={tb.node} />;
+                    content = (
+                      <ObjectSourceTabView
+                        asset={tabAsset}
+                        node={tb.node}
+                        onGotoSymbol={(info) => handleGotoSymbol(info, tabAsset, tabDb)}
+                      />
+                    );
                   } else if (tb.kind === 'ssh_ops') {
                     content = <SshOpsTabView initialAssetId={tb.assetId} />;
                   } else if (tb.kind === 'query_library') {
@@ -981,6 +1115,17 @@ export const WorkbenchPage: React.FC = () => {
                         onOpenInQuery={(sqlText, title, assetId) => handleNewQuery(sqlText, title, assetId)}
                       />
                     );
+                  } else if (tb.kind === 'data_tasks') {
+                    content = (
+                      <DataTasksTabView
+                        dbAssets={dbAssets}
+                        defaultAssetId={tabAsset?.id}
+                        defaultDatabase={tabDb}
+                        onOpenInQuery={(sqlText, title, assetId) => handleNewQuery(sqlText, title, assetId)}
+                      />
+                    );
+                  } else if (tb.kind === 'nosql_mq') {
+                    content = <NoSqlMqBrowserTabView initialAssetId={tb.assetId} assets={assets} />;
                   } else if (tb.kind === 'objects_list') {
                     content = (
                       <ObjectsListTabView

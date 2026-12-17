@@ -310,6 +310,83 @@ func CoreTables() []TableSpec {
 				{Name: "updated_ms", Type: "BIGINT", NotNull: true},
 			},
 		},
+		{
+			Name: "export_job",
+			Columns: []ColumnSpec{
+				{Name: "id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "asset_id", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "database_name", Type: "VARCHAR(128)"},
+				{Name: "format", Type: "VARCHAR(16)", NotNull: true},
+				{Name: "sql_text", Type: "CLOB_TEXT", NotNull: true},
+				{Name: "file_path", Type: "VARCHAR(512)"},
+				{Name: "row_count", Type: "BIGINT", NotNull: true},
+				{Name: "mask_count", Type: "INTEGER", NotNull: true},
+				{Name: "job_state", Type: "VARCHAR(24)", NotNull: true},
+				{Name: "error_msg", Type: "CLOB_TEXT"},
+				{Name: "created_by", Type: "VARCHAR(64)", NotNull: true},
+				{Name: "created_ms", Type: "BIGINT", NotNull: true},
+				{Name: "updated_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
+		{
+			Name: "scheduled_sql_job",
+			Columns: []ColumnSpec{
+				{Name: "id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "job_name", Type: "VARCHAR(160)", NotNull: true},
+				{Name: "asset_id", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "database_name", Type: "VARCHAR(128)"},
+				{Name: "cron_expr", Type: "VARCHAR(64)", NotNull: true},
+				{Name: "sql_text", Type: "CLOB_TEXT", NotNull: true},
+				{Name: "channel_id", Type: "VARCHAR(36)"},
+				{Name: "enabled", Type: "SMALLINT", NotNull: true},
+				{Name: "last_run_ms", Type: "BIGINT", NotNull: true},
+				{Name: "last_status", Type: "VARCHAR(24)"},
+				{Name: "last_summary", Type: "CLOB_TEXT"},
+				{Name: "created_by", Type: "VARCHAR(64)", NotNull: true},
+				{Name: "created_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
+		{
+			Name: "notification_channel",
+			Columns: []ColumnSpec{
+				{Name: "id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "channel_name", Type: "VARCHAR(128)", NotNull: true},
+				{Name: "channel_type", Type: "VARCHAR(24)", NotNull: true},
+				{Name: "webhook_url", Type: "VARCHAR(512)", NotNull: true},
+				{Name: "secret_token", Type: "VARCHAR(255)"},
+				{Name: "enabled", Type: "SMALLINT", NotNull: true},
+				{Name: "created_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
+		{
+			Name: "user_mfa",
+			Columns: []ColumnSpec{
+				{Name: "user_id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "secret_blob", Type: "CLOB_TEXT", NotNull: true},
+				{Name: "enabled", Type: "SMALLINT", NotNull: true},
+				{Name: "updated_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
+		{
+			Name: "ticket_schedule",
+			Columns: []ColumnSpec{
+				{Name: "ticket_id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "scheduled_ms", Type: "BIGINT", NotNull: true},
+				{Name: "window_label", Type: "VARCHAR(128)"},
+				{Name: "sched_state", Type: "VARCHAR(24)", NotNull: true},
+				{Name: "error_msg", Type: "CLOB_TEXT"},
+				{Name: "scheduled_by", Type: "VARCHAR(64)", NotNull: true},
+				{Name: "updated_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
+		{
+			Name: "asset_privacy",
+			Columns: []ColumnSpec{
+				{Name: "asset_id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "hide_endpoint", Type: "SMALLINT", NotNull: true},
+				{Name: "updated_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
 	}
 }
 
@@ -333,6 +410,10 @@ func CoreIndexes() []IndexSpec {
 		{Name: "idx_rec_asset", Table: "ssh_recording", Columns: []string{"asset_id"}},
 		{Name: "idx_sq_owner", Table: "saved_query", Columns: []string{"created_by"}},
 		{Name: "idx_mig_time", Table: "migration_job", Columns: []string{"created_ms"}},
+		{Name: "idx_exp_time", Table: "export_job", Columns: []string{"created_ms"}},
+		{Name: "idx_exp_user", Table: "export_job", Columns: []string{"created_by"}},
+		{Name: "idx_ssql_asset", Table: "scheduled_sql_job", Columns: []string{"asset_id"}},
+		{Name: "idx_tsch_state", Table: "ticket_schedule", Columns: []string{"sched_state", "scheduled_ms"}},
 	}
 }
 

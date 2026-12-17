@@ -44,12 +44,13 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   onInsertSql,
   onOpenInNewTab
 }) => {
-  const { themeSpec } = useApp();
+  const { themeSpec, hasCapability } = useApp();
   const c = themeSpec.colors;
 
   const [prompt, setPrompt] = useState('');
   const [loading, setLoading] = useState(false);
   const [showConfig, setShowConfig] = useState(false);
+  const [canConfigureFromApi, setCanConfigureFromApi] = useState<boolean | undefined>(undefined);
   const [providerName, setProviderName] = useState('quesail-builtin-copilot');
   const [cfgBaseUrl, setCfgBaseUrl] = useState('');
   const [cfgModel, setCfgModel] = useState('gpt-4o-mini');
@@ -71,6 +72,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
       api
         .getAiConfig()
         .then((cfg) => {
+          setCanConfigureFromApi(cfg.canConfigure);
           setCfgBaseUrl(cfg.baseUrl || '');
           setCfgModel(cfg.model || 'gpt-4o-mini');
           setCfgTemp(cfg.temperature ?? 0.2);
@@ -142,6 +144,9 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
     }
   };
 
+  const canConfigure =
+    canConfigureFromApi ?? (hasCapability('settings:manage') || hasCapability('ai:configure'));
+
   return (
     <Drawer
       title={
@@ -155,13 +160,17 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
       open={open}
       onClose={onClose}
       extra={
-        <Button size="small" icon={<SettingOutlined />} onClick={() => setShowConfig((s) => !s)}>
-          模型设置
-        </Button>
+        canConfigure ? (
+          <Button size="small" icon={<SettingOutlined />} onClick={() => setShowConfig((s) => !s)}>
+            模型配置
+          </Button>
+        ) : (
+          <Tag style={{ margin: 0 }}>仅管理员可配置</Tag>
+        )
       }
     >
       <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: 10 }}>
-        {showConfig && (
+        {canConfigure && showConfig && (
           <div
             style={{
               padding: 10,

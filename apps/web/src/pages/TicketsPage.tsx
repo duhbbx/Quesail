@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
   Alert,
@@ -20,18 +20,29 @@ import {
   message
 } from 'antd';
 import {
+  CalendarOutlined,
   CheckOutlined,
   CloseOutlined,
   EyeOutlined,
   PlayCircleOutlined,
   PlusOutlined,
+  ReloadOutlined,
   RollbackOutlined,
-  SafetyCertificateOutlined
+  SafetyCertificateOutlined,
+  WarningOutlined
 } from '@ant-design/icons';
 import { api, getOfflineMode } from '../api/client';
 import { useApp } from '../contexts/AppContext';
 import { useI18n } from '../i18n';
-import type { PolicyCheckResponse, TicketItem, TicketKind, TicketState } from '../types/api';
+import type {
+  PolicyCheckResponse,
+  RelatedTableImpact,
+  TicketImpactReport,
+  TicketItem,
+  TicketKind,
+  TicketState
+} from '../types/api';
+import { DbDriverIcon } from '../components/DbDriverIcon';
 import { EnvBadge } from '../components/EnvBadge';
 import { CodeMirrorEditor } from '../components/CodeMirrorEditor';
 import { WorkflowGraphCanvas, type RuntimeNodeStatus } from '../components/WorkflowGraphCanvas';
@@ -45,6 +56,214 @@ const STATE_COLOR: Record<TicketState, string> = {
   failed: 'error',
   rolled_back: 'purple',
   cancelled: 'default'
+};
+
+function relationLabel(relation: string): string {
+  switch (relation) {
+    case 'foreign_key':
+      return '外键引用';
+    case 'cascade_delete':
+      return '级联删除';
+    case 'cascade_update':
+      return '级联更新';
+    case 'trigger':
+      return '触发器';
+    case 'view':
+      return '依赖视图';
+    default:
+      return relation;
+  }
+}
+
+interface TicketImpactCardProps {
+  impact?: TicketImpactReport | null;
+  onRefresh?: () => void;
+  refreshing?: boolean;
+  title?: string;
+}
+
+const TicketImpactCard: React.FC<TicketImpactCardProps> = ({
+  impact,
+  onRefresh,
+  refreshing = false,
+  title = '影响行数与关联数据影响'
+}) => {
+  const { themeSpec } = useApp();
+
+  return (
+    <Card
+      size="small"
+      title={
+        <Space size={8}>
+          <span>{title}</span>
+          {impact && !impact.error && (
+            <Tag color={impact.hasMissingWhere ? 'red' : impact.totalAffectedRows > 1000 ? 'orange' : 'blue'}>
+              {impact.exactCount ? `${impact.totalAffectedRows} 行 (精确)` : `~${impact.totalAffectedRows} 行 (估算)`}
+            </Tag>
+          )}
+          {impact?.hasMissingWhere && (
+            <Tag color="red" icon={<WarningOutlined />}>
+              存在无 WHERE 全表操作
+            </Tag>
+          )}
+        </Space>
+      }
+      extra={
+        onRefresh ? (
+          <Button size="small" icon={<ReloadOutlined spin={refreshing} />} loading={refreshing} onClick={onRefresh}>
+            实时重算影响面
+          </Button>
+        ) : null
+      }
+    >
+      {!impact ? (
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          尚未生成影响面评估报告，可点击「实时重算影响面」基于当前目标库统计影响行数与外键/触发器/视图关联。
+        </Typography.Text>
+      ) : (
+        <Space direction="vertical" style={{ width: '100%' }} size={10}>
+          {impact.error && <Alert type="warning" showIcon message={`影响面分析提示：${impact.error}`} />}
+
+          {impact.hasMissingWhere && (
+            <Alert
+              type="error"
+              showIcon
+              message="高危预警：检测到缺少 WHERE 条件的 UPDATE / DELETE 语句"
+              description="无条件 DML 将影响目标表全部数据行，请确认业务必要性并准备回滚方案。"
+            />
+          )}
+
+          {Array.isArray(impact.warnings) && impact.warnings.length > 0 && (
+            <Alert
+              type="warning"
+              showIcon
+              message="影响面注意事项"
+              description={
+                <ul style={{ margin: 0, paddingLeft: 18 }}>
+                  {impact.warnings.map((w, idx) => (
+                    <li key={idx}>{w}</li>
+                  ))}
+                </ul>
+              }
+            />
+          )}
+
+          {Array.isArray(impact.statements) && impact.statements.length > 0 && (
+            <div>
+              <Typography.Text strong style={{ fontSize: 12 }}>
+                逐语句预计影响行数
+              </Typography.Text>
+              <Table
+                size="small"
+                pagination={false}
+                rowKey={(r) => `${r.statementIndex}-${r.targetTable}`}
+                style={{ marginTop: 6 }}
+                dataSource={impact.statements}
+                columns={[
+                  {
+                    title: '#',
+                    dataIndex: 'statementIndex',
+                    width: 48,
+                    render: (idx: number) => `#${idx + 1}`
+                  },
+                  {
+                    title: '操作',
+                    dataIndex: 'operation',
+                    width: 90,
+                    render: (op: string) => <Tag>{op}</Tag>
+                  },
+                  {
+                    title: '目标表',
+                    dataIndex: 'targetTable',
+                    render: (tb: string) => <span className="qs-mono">{tb || '-'}</span>
+                  },
+                  {
+                    title: '预计影响行数',
+                    width: 130,
+                    render: (_, s) => (
+                      <Tag color={!s.hasWhere ? 'red' : s.affectedRows > 1000 ? 'orange' : 'blue'}>
+                        {s.estimated ? `~${s.affectedRows} 行` : `${s.affectedRows} 行`}
+                      </Tag>
+                    )
+                  },
+                  {
+                    title: 'WHERE 条件',
+                    dataIndex: 'hasWhere',
+                    width: 100,
+                    render: (hasWhere: boolean) =>
+                      hasWhere ? <Tag color="green">已包含</Tag> : <Tag color="red">缺失</Tag>
+                  },
+                  {
+                    title: '提示',
+                    dataIndex: 'warning',
+                    render: (w?: string) =>
+                      w ? <Typography.Text type="danger">{w}</Typography.Text> : <Typography.Text type="secondary">-</Typography.Text>
+                  }
+                ]}
+              />
+            </div>
+          )}
+
+          {Array.isArray(impact.relatedImpacts) && impact.relatedImpacts.length > 0 && (
+            <div>
+              <Typography.Text strong style={{ fontSize: 12 }}>
+                关联表 / 级联外键 / 触发器 / 视图影响
+              </Typography.Text>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+                {impact.relatedImpacts.map((ri: RelatedTableImpact, idx: number) => (
+                  <div
+                    key={`${ri.table}-${ri.relation}-${idx}`}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      padding: '6px 8px',
+                      borderRadius: 6,
+                      background: themeSpec.colors.bgSubtle,
+                      border: `1px solid ${themeSpec.colors.borderSubtle}`
+                    }}
+                  >
+                    <Space size={8} wrap>
+                      <Tag
+                        color={
+                          ri.relation === 'cascade_delete'
+                            ? 'red'
+                            : ri.relation === 'cascade_update' || ri.relation === 'trigger'
+                            ? 'orange'
+                            : 'blue'
+                        }
+                        style={{ margin: 0 }}
+                      >
+                        {relationLabel(ri.relation)}
+                      </Tag>
+                      <span className="qs-mono" style={{ fontSize: 12, fontWeight: 500 }}>
+                        {ri.table}
+                      </span>
+                      {ri.detail && (
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                          {ri.detail}
+                        </Typography.Text>
+                      )}
+                    </Space>
+                    {typeof ri.estimatedRows === 'number' && (
+                      <Tag style={{ margin: 0 }}>约 {ri.estimatedRows} 行</Tag>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {impact.analyzedAtMs > 0 && (
+            <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+              分析时间：{new Date(impact.analyzedAtMs).toLocaleString()}
+            </Typography.Text>
+          )}
+        </Space>
+      )}
+    </Card>
+  );
 };
 
 export const TicketsPage: React.FC = () => {
@@ -61,16 +280,54 @@ export const TicketsPage: React.FC = () => {
   const [detailTicket, setDetailTicket] = useState<TicketItem | null>(null);
   const [approveRemark, setApproveRemark] = useState('');
   const [sseLogs, setSseLogs] = useState<string[]>([]);
+  const [refreshingImpact, setRefreshingImpact] = useState(false);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [createKind, setCreateKind] = useState<TicketKind>('sql_change');
   const [createAssetId, setCreateAssetId] = useState<string>('');
+  const [createDatabase, setCreateDatabase] = useState<string>('');
+  const [createSchema, setCreateSchema] = useState<string>('');
+  const [createDbOptions, setCreateDbOptions] = useState<string[]>([]);
+  const [createSchemaOptions, setCreateSchemaOptions] = useState<string[]>([]);
+  const [schemaLoading, setSchemaLoading] = useState(false);
+  const [dbSearch, setDbSearch] = useState('');
+  const [schemaSearch, setSchemaSearch] = useState('');
   const [createTitle, setCreateTitle] = useState('');
   const [createSql, setCreateSql] = useState('');
   const [createReason, setCreateReason] = useState('');
   const [createExportCap, setCreateExportCap] = useState(5000);
   const [createExpireHours, setCreateExpireHours] = useState(24);
   const [policyPreview, setPolicyPreview] = useState<PolicyCheckResponse | null>(null);
+  const [impactPreview, setImpactPreview] = useState<TicketImpactReport | null>(null);
+  const [prechecking, setPrechecking] = useState(false);
+  const prefillRef = useRef<{ database?: string; schema?: string }>({});
+
+  // Schedule Execution Window Modal
+  const [schedModalOpen, setSchedModalOpen] = useState(false);
+  const [schedTargetTicket, setSchedTargetTicket] = useState<TicketItem | null>(null);
+  const [schedDateTime, setSchedDateTime] = useState('');
+  const [schedWindowLabel, setSchedWindowLabel] = useState('凌晨维护窗口 02:00-04:00');
+  const [savingSched, setSavingSched] = useState(false);
+
+  const assetMap = useMemo(() => {
+    const map = new Map<string, (typeof assets)[number]>();
+    assets.forEach((a) => map.set(a.id, a));
+    return map;
+  }, [assets]);
+
+  const formatLocalDateTimeInput = (ms: number) => {
+    const d = new Date(ms);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  const openScheduleModal = (ticket: TicketItem) => {
+    setSchedTargetTicket(ticket);
+    const defaultMs = ticket.schedExecMs || Date.now() + 3600_000 * 4;
+    setSchedDateTime(formatLocalDateTimeInput(defaultMs));
+    setSchedWindowLabel(ticket.schedWindowLabel || '凌晨维护窗口 02:00-04:00');
+    setSchedModalOpen(true);
+  };
 
   const loadTickets = async () => {
     setLoading(true);
@@ -93,27 +350,137 @@ export const TicketsPage: React.FC = () => {
 
   useEffect(() => {
     const st = location.state as
-      | { prefillSql?: string; rollbackSql?: string; assetId?: string; kind?: TicketKind; title?: string }
+      | {
+          prefillSql?: string;
+          rollbackSql?: string;
+          assetId?: string;
+          prefillDatabase?: string;
+          prefillSchema?: string;
+          kind?: TicketKind;
+          title?: string;
+        }
       | null;
     if (st?.prefillSql || st?.kind) {
+      const targetAssetId = st.assetId || assets[0]?.id || '';
+      const targetAsset = assets.find((a) => a.id === targetAssetId);
+      const nextDb = st.prefillDatabase || targetAsset?.dbName || '';
+      const nextSchema = st.prefillSchema || '';
+      prefillRef.current = { database: nextDb || undefined, schema: nextSchema || undefined };
       setCreateKind(st.kind || 'sql_change');
-      setCreateAssetId(st.assetId || assets[0]?.id || '');
+      setCreateAssetId(targetAssetId);
+      setCreateDatabase(nextDb);
+      setCreateSchema(nextSchema);
       setCreateSql(st.prefillSql || '');
       setCreateTitle(st.title || (st.kind === 'data_export' ? '数据导出审批申请' : 'SQL 变更工单'));
+      setPolicyPreview(null);
+      setImpactPreview(null);
       setCreateOpen(true);
     } else if (!createAssetId && assets.length > 0) {
       setCreateAssetId(assets[0].id);
+      setCreateDatabase(assets[0].dbName || '');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.state, assets]);
+
+  // Cascading Database & Schema options from Workbench Schema API
+  useEffect(() => {
+    if (!createOpen || !createAssetId) return;
+    let active = true;
+    const selectedAsset = assets.find((a) => a.id === createAssetId);
+    setSchemaLoading(true);
+    api
+      .getWorkbenchSchema(createAssetId, createDatabase || selectedAsset?.dbName || undefined)
+      .then((res) => {
+        if (!active) return;
+        const dbSet = new Set<string>(Array.isArray(res.databases) ? res.databases.filter(Boolean) : []);
+        if (selectedAsset?.dbName) dbSet.add(selectedAsset.dbName);
+        if (prefillRef.current.database) dbSet.add(prefillRef.current.database);
+        const dbList = Array.from(dbSet);
+        setCreateDbOptions(dbList);
+
+        const schemaSet = new Set<string>(Array.isArray(res.schemas) ? res.schemas.filter(Boolean) : []);
+        (res.tables || []).forEach((tb) => {
+          if (tb.schema) schemaSet.add(tb.schema);
+        });
+        if (prefillRef.current.schema) schemaSet.add(prefillRef.current.schema);
+        const schemaList = Array.from(schemaSet);
+        setCreateSchemaOptions(schemaList);
+
+        if (!createDatabase && dbList.length > 0) {
+          setCreateDatabase(prefillRef.current.database || selectedAsset?.dbName || dbList[0]);
+        }
+        setCreateSchema((prevSchema) => {
+          if (prevSchema) return prevSchema;
+          if (prefillRef.current.schema) return prefillRef.current.schema;
+          return schemaList[0] || '';
+        });
+        prefillRef.current = {};
+      })
+      .catch(() => {
+        if (!active) return;
+        setCreateDbOptions(selectedAsset?.dbName ? [selectedAsset.dbName] : []);
+        setCreateSchemaOptions([]);
+      })
+      .finally(() => {
+        if (active) setSchemaLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [createOpen, createAssetId, createDatabase, assets]);
+
+  const dbSelectOptions = useMemo(() => {
+    const set = new Set(createDbOptions);
+    if (createDatabase) set.add(createDatabase);
+    if (dbSearch.trim() && !set.has(dbSearch.trim())) set.add(dbSearch.trim());
+    return Array.from(set).map((d) => ({ value: d, label: d }));
+  }, [createDbOptions, createDatabase, dbSearch]);
+
+  const schemaSelectOptions = useMemo(() => {
+    const set = new Set(createSchemaOptions);
+    if (createSchema) set.add(createSchema);
+    if (schemaSearch.trim() && !set.has(schemaSearch.trim())) set.add(schemaSearch.trim());
+    return Array.from(set).map((s) => ({ value: s, label: s }));
+  }, [createSchemaOptions, createSchema, schemaSearch]);
 
   const runPreSubmitPolicy = async () => {
     if (!createAssetId || !createSql.trim()) {
       message.warning('请先选择资产并输入 SQL');
       return;
     }
-    const res = await api.policyCheck(createAssetId, { sql: createSql });
-    setPolicyPreview(res);
+    setPrechecking(true);
+    try {
+      const [policyRes, impactRes] = await Promise.all([
+        api.checkSqlPolicy(createAssetId, {
+          database: createDatabase || undefined,
+          schema: createSchema || undefined,
+          sql: createSql
+        }),
+        api
+          .previewTicketImpact({
+            assetId: createAssetId,
+            database: createDatabase || undefined,
+            schema: createSchema || undefined,
+            sql: createSql
+          })
+          .catch((err) => ({
+            totalAffectedRows: 0,
+            exactCount: false,
+            hasMissingWhere: false,
+            warnings: [],
+            statements: [],
+            relatedImpacts: [],
+            analyzedAtMs: Date.now(),
+            error: err instanceof Error ? err.message : '影响面预估失败'
+          }))
+      ]);
+      setPolicyPreview(policyRes);
+      setImpactPreview(impactRes);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '策略预检失败');
+    } finally {
+      setPrechecking(false);
+    }
   };
 
   const handleCreateSubmit = async () => {
@@ -121,33 +488,89 @@ export const TicketsPage: React.FC = () => {
       message.warning('请填写工单标题与目标资产');
       return;
     }
-    if (createKind !== 'perm_grant' && !policyPreview) {
-      const autoCheck = await api.policyCheck(createAssetId, { sql: createSql });
-      setPolicyPreview(autoCheck);
-      if (!autoCheck.allowed) {
-        message.error('SQL 策略预检阻断，请先修正高危语句');
-        return;
+    let finalPolicy = policyPreview;
+    let finalImpact = impactPreview;
+    if (createKind !== 'perm_grant' && !finalPolicy) {
+      setPrechecking(true);
+      try {
+        const [autoPolicy, autoImpact] = await Promise.all([
+          api.checkSqlPolicy(createAssetId, {
+            database: createDatabase || undefined,
+            schema: createSchema || undefined,
+            sql: createSql
+          }),
+          api
+            .previewTicketImpact({
+              assetId: createAssetId,
+              database: createDatabase || undefined,
+              schema: createSchema || undefined,
+              sql: createSql
+            })
+            .catch(() => null)
+        ]);
+        finalPolicy = autoPolicy;
+        finalImpact = autoImpact;
+        setPolicyPreview(autoPolicy);
+        if (autoImpact) setImpactPreview(autoImpact);
+        if (!autoPolicy.allowed) {
+          message.error('SQL 策略预检阻断，请先修正高危语句');
+          return;
+        }
+      } finally {
+        setPrechecking(false);
       }
     }
+    const payload = {
+      database: createDatabase || undefined,
+      schema: createSchema || undefined,
+      sql: createSql,
+      exportFormat: createKind === 'data_export' ? ('csv' as const) : undefined,
+      exportRowCap: createKind === 'data_export' ? createExportCap : undefined,
+      expireHours: createKind === 'perm_grant' ? createExpireHours : undefined,
+      requestedCapabilities: createKind === 'perm_grant' ? ['canQuery', 'canExport'] : undefined,
+      reason: createReason,
+      impact: finalImpact || undefined
+    };
     const created = await api.createTicket({
       ticketKind: createKind,
       assetId: createAssetId,
       title: createTitle.trim(),
-      payloadJson: {
-        sql: createSql,
-        exportFormat: createKind === 'data_export' ? 'csv' : undefined,
-        exportRowCap: createKind === 'data_export' ? createExportCap : undefined,
-        expireHours: createKind === 'perm_grant' ? createExpireHours : undefined,
-        requestedCapabilities: createKind === 'perm_grant' ? ['canQuery', 'canExport'] : undefined,
-        reason: createReason
-      },
-      rollbackSql: policyPreview?.rollbackPlan?.rollbackSql
+      schema: createSchema || undefined,
+      payload,
+      payloadJson: payload,
+      rollbackSql: finalPolicy?.rollbackPlan?.rollbackSql
     });
     message.success(`工单 ${created.ticketNo} 已提交并锁定当前审批流快照`);
     setCreateOpen(false);
     setPolicyPreview(null);
+    setImpactPreview(null);
     await loadTickets();
     setDetailTicket(created);
+  };
+
+  const handleRefreshImpact = async () => {
+    if (!detailTicket) return;
+    setRefreshingImpact(true);
+    try {
+      const res = await api.refreshTicketImpact(detailTicket.id);
+      const updatedTicket: TicketItem = res.ticket
+        ? res.ticket
+        : (() => {
+            const nextPayload = { ...(detailTicket.payload ?? detailTicket.payloadJson), impact: res.impact };
+            return {
+              ...detailTicket,
+              payload: nextPayload,
+              payloadJson: nextPayload
+            };
+          })();
+      setDetailTicket(updatedTicket);
+      setTickets((prev) => prev.map((x) => (x.id === updatedTicket.id ? { ...x, ...updatedTicket } : x)));
+      message.success('已实时重算影响面与关联表依赖');
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '实时重算影响面失败');
+    } finally {
+      setRefreshingImpact(false);
+    }
   };
 
   const handleApprove = async (decision: 'approve' | 'reject') => {
@@ -161,7 +584,7 @@ export const TicketsPage: React.FC = () => {
 
   const handleExecute = async () => {
     if (!detailTicket) return;
-    setSseLogs([`[${new Date().toLocaleTimeString()}] 开始通过 C++ Worker 独立短连接执行工单 ${detailTicket.ticketNo}...`]);
+    setSseLogs([`[${new Date().toLocaleTimeString()}] 开始通过 C++ Worker 独立短连接执行工单 ${detailTicket.ticketNo}`]);
 
     if (!getOfflineMode()) {
       try {
@@ -219,6 +642,9 @@ export const TicketsPage: React.FC = () => {
     return map;
   }, [detailTicket]);
 
+  const detailPayload = detailTicket ? detailTicket.payload ?? detailTicket.payloadJson : undefined;
+  const detailAsset = detailTicket ? assetMap.get(detailTicket.assetId) : undefined;
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <Card size="small">
@@ -275,23 +701,58 @@ export const TicketsPage: React.FC = () => {
             {
               title: '类型',
               dataIndex: 'ticketKind',
-              width: 120,
+              width: 115,
               render: (k: TicketKind) => <Tag>{t(`tickets.kind.${k}` as never)}</Tag>
             },
             {
               title: '环境 / 资产',
-              width: 210,
-              render: (_, r) => (
-                <Space size={6}>
-                  <EnvBadge env={r.envTier} />
-                  <span>{r.assetName || r.assetId}</span>
-                </Space>
-              )
+              width: 220,
+              render: (_, r) => {
+                const assetObj = assetMap.get(r.assetId);
+                return (
+                  <Space size={6}>
+                    <EnvBadge env={r.envTier} />
+                    <DbDriverIcon driverKey={assetObj?.driverKey} assetKind={assetObj?.assetKind} size={14} />
+                    <span>{r.assetName || r.assetId}</span>
+                  </Space>
+                );
+              }
+            },
+            {
+              title: '数据库 / Schema',
+              width: 165,
+              render: (_, r) => {
+                const p = r.payload ?? r.payloadJson;
+                if (!p?.database && !p?.schema) {
+                  return <Typography.Text type="secondary">-</Typography.Text>;
+                }
+                return (
+                  <span className="qs-mono" style={{ fontSize: 12 }}>
+                    {p.database || '-'}
+                    {p.schema ? `.${p.schema}` : ''}
+                  </span>
+                );
+              }
+            },
+            {
+              title: '预计影响行数',
+              width: 130,
+              render: (_, r) => {
+                const impact = (r.payload ?? r.payloadJson)?.impact;
+                if (!impact) {
+                  return <Typography.Text type="secondary">-</Typography.Text>;
+                }
+                return (
+                  <Tag color={impact.hasMissingWhere ? 'red' : impact.totalAffectedRows > 1000 ? 'orange' : 'blue'}>
+                    {impact.exactCount ? `${impact.totalAffectedRows} 行` : `~${impact.totalAffectedRows} 行`}
+                  </Tag>
+                );
+              }
             },
             {
               title: '风险',
               dataIndex: 'riskLevel',
-              width: 90,
+              width: 85,
               render: (lv: string) => (
                 <Tag color={lv === 'high' ? 'red' : lv === 'medium' ? 'orange' : 'green'}>
                   {lv.toUpperCase()}
@@ -301,25 +762,54 @@ export const TicketsPage: React.FC = () => {
             {
               title: '状态',
               dataIndex: 'ticketState',
-              width: 110,
-              render: (st: TicketState) => <Tag color={STATE_COLOR[st]}>{t(`tickets.state.${st}` as never)}</Tag>
+              width: 165,
+              render: (st: TicketState, r) => (
+                <Space direction="vertical" size={2}>
+                  <Tag color={STATE_COLOR[st]}>{t(`tickets.state.${st}` as never)}</Tag>
+                  {r.schedExecMs && (
+                    <Tag color="purple" style={{ margin: 0, fontSize: 11 }}>
+                      预约 {new Date(r.schedExecMs).toLocaleString()}
+                    </Tag>
+                  )}
+                </Space>
+              )
             },
-            { title: '申请人', dataIndex: 'applicantName', width: 140 },
+            { title: '申请人', dataIndex: 'applicantName', width: 135 },
             {
               title: t('common.actions'),
-              width: 110,
+              width: 190,
               render: (_, record) => (
-                <Button
-                  size="small"
-                  icon={<EyeOutlined />}
-                  onClick={async () => {
-                    const detail = await api.getTicket(record.id);
-                    setSseLogs([]);
-                    setDetailTicket(detail);
-                  }}
-                >
-                  详情
-                </Button>
+                <Space size={4}>
+                  <Button
+                    size="small"
+                    icon={<EyeOutlined />}
+                    onClick={async () => {
+                      const detail = await api.getTicket(record.id);
+                      try {
+                        const sched = await api.getTicketSchedule(record.id);
+                        if (sched?.scheduledMs) {
+                          detail.schedExecMs = sched.scheduledMs;
+                          detail.schedWindowLabel = sched.windowLabel;
+                        }
+                      } catch {
+                        // ignore if no schedule exists
+                      }
+                      setSseLogs([]);
+                      setDetailTicket(detail);
+                    }}
+                  >
+                    详情
+                  </Button>
+                  {record.ticketState === 'approved' && (
+                    <Button
+                      size="small"
+                      icon={<CalendarOutlined />}
+                      onClick={() => openScheduleModal(record)}
+                    >
+                      预约执行窗口
+                    </Button>
+                  )}
+                </Space>
               )
             }
           ]}
@@ -345,12 +835,45 @@ export const TicketsPage: React.FC = () => {
                   {t(`tickets.state.${detailTicket.ticketState}` as never)}
                 </Tag>
               </Descriptions.Item>
-              <Descriptions.Item label="目标资产">{detailTicket.assetName || detailTicket.assetId}</Descriptions.Item>
+              <Descriptions.Item label="目标资产">
+                <Space size={6}>
+                  <DbDriverIcon driverKey={detailAsset?.driverKey} assetKind={detailAsset?.assetKind} size={14} />
+                  <span>{detailTicket.assetName || detailTicket.assetId}</span>
+                </Space>
+              </Descriptions.Item>
+              <Descriptions.Item label="目标数据库">
+                <span className="qs-mono">{detailPayload?.database || '-'}</span>
+              </Descriptions.Item>
+              <Descriptions.Item label="目标 Schema">
+                <span className="qs-mono">{detailPayload?.schema || '-'}</span>
+              </Descriptions.Item>
               <Descriptions.Item label="绑定快照版本">
                 <span className="qs-mono">{detailTicket.workflowVerId}</span>
               </Descriptions.Item>
-              <Descriptions.Item label="申请人">{detailTicket.applicantName || detailTicket.applicantId}</Descriptions.Item>
+              <Descriptions.Item label="申请人" span={2}>
+                {detailTicket.applicantName || detailTicket.applicantId}
+              </Descriptions.Item>
+              {detailTicket.schedExecMs && (
+                <Descriptions.Item label="预约执行窗口" span={3}>
+                  <Space size={8}>
+                    <Tag color="purple" icon={<CalendarOutlined />} style={{ margin: 0 }}>
+                      {new Date(detailTicket.schedExecMs).toLocaleString()}
+                    </Tag>
+                    {detailTicket.schedWindowLabel && (
+                      <Typography.Text type="secondary">{detailTicket.schedWindowLabel}</Typography.Text>
+                    )}
+                  </Space>
+                </Descriptions.Item>
+              )}
             </Descriptions>
+
+            {detailTicket.ticketKind !== 'perm_grant' && (
+              <TicketImpactCard
+                impact={detailPayload?.impact}
+                refreshing={refreshingImpact}
+                onRefresh={() => void handleRefreshImpact()}
+              />
+            )}
 
             {/* Read-Only Runtime Flow Graph */}
             {detailTicket.workflowGraph && (
@@ -367,11 +890,16 @@ export const TicketsPage: React.FC = () => {
               </div>
             )}
 
-            {detailTicket.payloadJson.sql && (
+            {detailPayload?.sql && (
               <div>
                 <Typography.Text strong>工单 SQL 内容</Typography.Text>
                 <div style={{ height: 150, marginTop: 6 }}>
-                  <CodeMirrorEditor value={detailTicket.payloadJson.sql} language="sql" readOnly />
+                  <CodeMirrorEditor
+                    value={detailPayload.sql}
+                    language="sql"
+                    dialect={detailAsset?.driverKey}
+                    readOnly
+                  />
                 </div>
               </div>
             )}
@@ -380,7 +908,12 @@ export const TicketsPage: React.FC = () => {
               <div>
                 <Typography.Text strong>{t('tickets.rollbackPreview')}</Typography.Text>
                 <div style={{ height: 120, marginTop: 6 }}>
-                  <CodeMirrorEditor value={detailTicket.rollbackSql} language="sql" readOnly />
+                  <CodeMirrorEditor
+                    value={detailTicket.rollbackSql}
+                    language="sql"
+                    dialect={detailAsset?.driverKey}
+                    readOnly
+                  />
                 </div>
               </div>
             )}
@@ -410,9 +943,14 @@ export const TicketsPage: React.FC = () => {
             {/* Execute & Rollback Actions */}
             <Space>
               {detailTicket.ticketState === 'approved' && (
-                <Button type="primary" icon={<PlayCircleOutlined />} onClick={handleExecute}>
-                  {t('tickets.execute')}
-                </Button>
+                <>
+                  <Button type="primary" icon={<PlayCircleOutlined />} onClick={handleExecute}>
+                    {t('tickets.execute')}
+                  </Button>
+                  <Button icon={<CalendarOutlined />} onClick={() => openScheduleModal(detailTicket)}>
+                    预约执行窗口
+                  </Button>
+                </>
               )}
               {(detailTicket.ticketState === 'succeeded' || detailTicket.ticketState === 'failed') &&
                 detailTicket.rollbackSql && (
@@ -458,13 +996,14 @@ export const TicketsPage: React.FC = () => {
         title={t('tickets.create')}
         open={createOpen}
         onCancel={() => setCreateOpen(false)}
-        width={780}
+        width={820}
         onOk={handleCreateSubmit}
+        confirmLoading={prechecking}
         okText={t('common.submit')}
       >
         <Form layout="vertical">
-          <Space style={{ width: '100%' }} size={12}>
-            <Form.Item label="工单类型" style={{ width: 200 }}>
+          <Space style={{ width: '100%' }} size={12} wrap>
+            <Form.Item label="工单类型" style={{ width: 180 }}>
               <Select
                 value={createKind}
                 onChange={(v) => setCreateKind(v)}
@@ -478,14 +1017,68 @@ export const TicketsPage: React.FC = () => {
             <Form.Item label="目标资产" style={{ width: 320 }}>
               <Select
                 value={createAssetId}
-                onChange={setCreateAssetId}
+                onChange={(nextId) => {
+                  const nextAsset = assets.find((a) => a.id === nextId);
+                  setCreateAssetId(nextId);
+                  setCreateDatabase(nextAsset?.dbName || '');
+                  setCreateSchema('');
+                  setPolicyPreview(null);
+                  setImpactPreview(null);
+                }}
                 options={assets.map((a) => ({
                   value: a.id,
-                  label: `[${a.envTier.toUpperCase()}] ${a.assetName} (${a.driverKey})`
+                  label: (
+                    <Space size={6}>
+                      <DbDriverIcon driverKey={a.driverKey} assetKind={a.assetKind} size={14} />
+                      <span>
+                        [{a.envTier.toUpperCase()}] {a.assetName} ({a.driverKey})
+                      </span>
+                    </Space>
+                  )
                 }))}
               />
             </Form.Item>
           </Space>
+
+          {createKind !== 'perm_grant' && (
+            <Space style={{ width: '100%' }} size={12} wrap>
+              <Form.Item label="目标数据库 (Database)" style={{ width: 250 }}>
+                <Select
+                  showSearch
+                  allowClear
+                  loading={schemaLoading}
+                  placeholder="选择或输入数据库"
+                  value={createDatabase || undefined}
+                  onSearch={setDbSearch}
+                  onChange={(val) => {
+                    setCreateDatabase(val || '');
+                    setCreateSchema('');
+                    setDbSearch('');
+                    setPolicyPreview(null);
+                    setImpactPreview(null);
+                  }}
+                  options={dbSelectOptions}
+                />
+              </Form.Item>
+              <Form.Item label="目标 Schema" style={{ width: 250 }}>
+                <Select
+                  showSearch
+                  allowClear
+                  loading={schemaLoading}
+                  placeholder="选择或输入 Schema"
+                  value={createSchema || undefined}
+                  onSearch={setSchemaSearch}
+                  onChange={(val) => {
+                    setCreateSchema(val || '');
+                    setSchemaSearch('');
+                    setPolicyPreview(null);
+                    setImpactPreview(null);
+                  }}
+                  options={schemaSelectOptions}
+                />
+              </Form.Item>
+            </Space>
+          )}
 
           <Form.Item label="工单标题" required>
             <Input value={createTitle} onChange={(e) => setCreateTitle(e.target.value)} placeholder="简述变更目的" />
@@ -497,14 +1090,26 @@ export const TicketsPage: React.FC = () => {
                 label={
                   <Space>
                     <span>SQL 脚本</span>
-                    <Button size="small" icon={<SafetyCertificateOutlined />} onClick={runPreSubmitPolicy}>
-                      提交前策略预检与回滚预览
+                    <Button
+                      size="small"
+                      icon={<SafetyCertificateOutlined />}
+                      loading={prechecking}
+                      onClick={() => void runPreSubmitPolicy()}
+                    >
+                      策略预检与影响面分析
                     </Button>
                   </Space>
                 }
               >
                 <div style={{ height: 170 }}>
-                  <CodeMirrorEditor value={createSql} onChange={setCreateSql} language="sql" />
+                  <CodeMirrorEditor
+                    value={createSql}
+                    onChange={(nextSql) => {
+                      setCreateSql(nextSql);
+                    }}
+                    language="sql"
+                    dialect={assetMap.get(createAssetId)?.driverKey}
+                  />
                 </div>
               </Form.Item>
               {createKind === 'data_export' && (
@@ -527,6 +1132,7 @@ export const TicketsPage: React.FC = () => {
             <Alert
               type={policyPreview.allowed ? (policyPreview.violations.length > 0 ? 'warning' : 'success') : 'error'}
               showIcon
+              style={{ marginBottom: 12 }}
               message={`策略预检：${policyPreview.summary}`}
               description={
                 policyPreview.rollbackPlan && (
@@ -537,6 +1143,72 @@ export const TicketsPage: React.FC = () => {
               }
             />
           )}
+
+          {impactPreview && <TicketImpactCard impact={impactPreview} />}
+        </Form>
+      </Modal>
+
+      {/* Schedule Execution Window Modal */}
+      <Modal
+        title={
+          schedTargetTicket
+            ? `预约执行窗口 · ${schedTargetTicket.ticketNo}`
+            : '预约执行窗口'
+        }
+        open={schedModalOpen}
+        onCancel={() => setSchedModalOpen(false)}
+        confirmLoading={savingSched}
+        okText="确认预约窗口"
+        onOk={async () => {
+          if (!schedTargetTicket) return;
+          const ts = new Date(schedDateTime).getTime();
+          if (!Number.isFinite(ts) || ts <= 0) {
+            message.warning('请选择有效的预约执行时间');
+            return;
+          }
+          setSavingSched(true);
+          try {
+            const res = await api.scheduleTicket(schedTargetTicket.id, {
+              scheduledMs: ts,
+              windowLabel: schedWindowLabel.trim() || undefined
+            });
+            message.success(`已预约工单 ${schedTargetTicket.ticketNo} 在 ${new Date(res.scheduledMs || ts).toLocaleString()} 执行`);
+            setSchedModalOpen(false);
+            if (detailTicket?.id === schedTargetTicket.id) {
+              setDetailTicket({
+                ...detailTicket,
+                schedExecMs: res.scheduledMs || ts,
+                schedWindowLabel: res.windowLabel || schedWindowLabel
+              });
+            }
+            await loadTickets();
+          } catch (err) {
+            message.error(err instanceof Error ? err.message : '预约执行窗口失败');
+          } finally {
+            setSavingSched(false);
+          }
+        }}
+      >
+        <Form layout="vertical">
+          <Form.Item label="计划执行时间" required>
+            <Input
+              type="datetime-local"
+              value={schedDateTime}
+              onChange={(e) => setSchedDateTime(e.target.value)}
+            />
+          </Form.Item>
+          <Form.Item label="变更窗口标签">
+            <Select
+              value={schedWindowLabel}
+              onChange={setSchedWindowLabel}
+              options={[
+                { value: '凌晨维护窗口 02:00-04:00', label: '凌晨维护窗口 02:00-04:00' },
+                { value: '业务低峰窗口 12:30-13:30', label: '业务低峰窗口 12:30-13:30' },
+                { value: '周末停机窗口 周日 00:00-06:00', label: '周末停机窗口 周日 00:00-06:00' },
+                { value: '紧急变更立即排期', label: '紧急变更立即排期' }
+              ]}
+            />
+          </Form.Item>
         </Form>
       </Modal>
     </div>

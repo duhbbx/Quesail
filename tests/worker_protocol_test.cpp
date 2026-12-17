@@ -1083,6 +1083,144 @@ private slots:
         QCOMPARE(warmAfterDdlRes.value(QStringLiteral("fromCache")).toBool(), false);
         QVERIFY(warmAfterDdlRes.value(QStringLiteral("tables")).toObject().contains(QStringLiteral("orders_new")));
 
+        // 14. worker.symbol_info (table, alias.column, orders_new, and not-found)
+        const QString symSql = QStringLiteral("SELECT u.email, o.total FROM users u JOIN orders_new o ON u.id = o.oid;");
+        const int usersCursor = symSql.indexOf(QStringLiteral("users")) + 2;
+        const QJsonObject symTableResp = callRpc(
+            QStringLiteral("sym1"),
+            QStringLiteral("worker.symbol_info"),
+            QJsonObject{
+                {QStringLiteral("driver"), QStringLiteral("sqlite")},
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("connectionId"), QStringLiteral("conn-sqlite-1")},
+                {QStringLiteral("database"), dbPath},
+                {QStringLiteral("sql"), symSql},
+                {QStringLiteral("cursor"), usersCursor},
+            });
+        QVERIFY2(!symTableResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(symTableResp).toJson(QJsonDocument::Compact))));
+        const QJsonObject symTableRes = symTableResp.value(QStringLiteral("result")).toObject();
+        QCOMPARE(symTableRes.value(QStringLiteral("found")).toBool(), true);
+        QCOMPARE(symTableRes.value(QStringLiteral("kind")).toString(), QStringLiteral("table"));
+        QCOMPARE(symTableRes.value(QStringLiteral("name")).toString(), QStringLiteral("users"));
+        QCOMPARE(symTableRes.value(QStringLiteral("targetKind")).toString(), QStringLiteral("table"));
+        QVERIFY(!symTableRes.value(QStringLiteral("columns")).toArray().isEmpty());
+        QVERIFY(symTableRes.value(QStringLiteral("from")).toInt() < symTableRes.value(QStringLiteral("to")).toInt());
+
+        const int emailCursor = symSql.indexOf(QStringLiteral("u.email")) + 3;
+        const QJsonObject symColResp = callRpc(
+            QStringLiteral("sym2"),
+            QStringLiteral("worker.symbol_info"),
+            QJsonObject{
+                {QStringLiteral("driver"), QStringLiteral("sqlite")},
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("connectionId"), QStringLiteral("conn-sqlite-1")},
+                {QStringLiteral("database"), dbPath},
+                {QStringLiteral("sql"), symSql},
+                {QStringLiteral("cursor"), emailCursor},
+            });
+        QVERIFY2(!symColResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(symColResp).toJson(QJsonDocument::Compact))));
+        const QJsonObject symColRes = symColResp.value(QStringLiteral("result")).toObject();
+        QCOMPARE(symColRes.value(QStringLiteral("found")).toBool(), true);
+        QCOMPARE(symColRes.value(QStringLiteral("kind")).toString(), QStringLiteral("column"));
+        QCOMPARE(symColRes.value(QStringLiteral("name")).toString(), QStringLiteral("email"));
+        QCOMPARE(symColRes.value(QStringLiteral("tableName")).toString(), QStringLiteral("users"));
+        QCOMPARE(symColRes.value(QStringLiteral("targetKind")).toString(), QStringLiteral("table"));
+
+        const int ordersCursor = symSql.indexOf(QStringLiteral("orders_new")) + 3;
+        const QJsonObject symOrdersResp = callRpc(
+            QStringLiteral("sym3"),
+            QStringLiteral("worker.symbol_info"),
+            QJsonObject{
+                {QStringLiteral("driver"), QStringLiteral("sqlite")},
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("connectionId"), QStringLiteral("conn-sqlite-1")},
+                {QStringLiteral("database"), dbPath},
+                {QStringLiteral("sql"), symSql},
+                {QStringLiteral("cursor"), ordersCursor},
+            });
+        QCOMPARE(symOrdersResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("found")).toBool(), true);
+        QCOMPARE(symOrdersResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("name")).toString(), QStringLiteral("orders_new"));
+
+        const QJsonObject symMissingResp = callRpc(
+            QStringLiteral("sym4"),
+            QStringLiteral("worker.symbol_info"),
+            QJsonObject{
+                {QStringLiteral("driver"), QStringLiteral("sqlite")},
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("connectionId"), QStringLiteral("conn-sqlite-1")},
+                {QStringLiteral("database"), dbPath},
+                {QStringLiteral("sql"), QStringLiteral("SELECT nonexistent_symbol FROM users;")},
+                {QStringLiteral("cursor"), 10},
+            });
+        QCOMPARE(symMissingResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("found")).toBool(), false);
+
+        // 15. worker.optimize_sql (valid + syntax error)
+        const QJsonObject optResp = callRpc(
+            QStringLiteral("opt1"),
+            QStringLiteral("worker.optimize_sql"),
+            QJsonObject{
+                {QStringLiteral("driver"), QStringLiteral("sqlite")},
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("connectionId"), QStringLiteral("conn-sqlite-1")},
+                {QStringLiteral("database"), dbPath},
+                {QStringLiteral("sql"), QStringLiteral("SELECT id, email FROM users WHERE id = 1;")},
+            });
+        QVERIFY2(!optResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(optResp).toJson(QJsonDocument::Compact))));
+        const QJsonObject optRes = optResp.value(QStringLiteral("result")).toObject();
+        QCOMPARE(optRes.value(QStringLiteral("ok")).toBool(), true);
+        QVERIFY(optRes.value(QStringLiteral("baselineCost")).isDouble());
+        QVERIFY(optRes.value(QStringLiteral("bestCost")).isDouble());
+        QVERIFY(optRes.value(QStringLiteral("baselineCost")).toDouble() > 0.0);
+        QVERIFY(optRes.value(QStringLiteral("bestCost")).toDouble() > 0.0);
+        QVERIFY(!optRes.value(QStringLiteral("planReport")).toString().isEmpty());
+        QVERIFY(optRes.value(QStringLiteral("rulesApplied")).isArray());
+        QVERIFY(optRes.value(QStringLiteral("advice")).isArray());
+
+        const QJsonObject optErrResp = callRpc(
+            QStringLiteral("opt2"),
+            QStringLiteral("worker.optimize_sql"),
+            QJsonObject{
+                {QStringLiteral("driver"), QStringLiteral("sqlite")},
+                {QStringLiteral("sql"), QStringLiteral("SELECT * FROM WHERE")},
+            });
+        const QJsonObject optErrRes = optErrResp.value(QStringLiteral("result")).toObject();
+        QCOMPARE(optErrRes.value(QStringLiteral("ok")).toBool(), false);
+        QVERIFY(!optErrRes.value(QStringLiteral("diagnostics")).toArray().isEmpty());
+
+        // 16. worker.convert_sql (MySQL -> PostgreSQL)
+        const QJsonObject convResp = callRpc(
+            QStringLiteral("conv1"),
+            QStringLiteral("worker.convert_sql"),
+            QJsonObject{
+                {QStringLiteral("sourceDriver"), QStringLiteral("mysql")},
+                {QStringLiteral("targetDriver"), QStringLiteral("postgresql")},
+                {QStringLiteral("sql"), QStringLiteral("SELECT IFNULL(NULL, 0), `email` FROM `users` LIMIT 5;")},
+            });
+        QVERIFY2(!convResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(convResp).toJson(QJsonDocument::Compact))));
+        const QJsonObject convRes = convResp.value(QStringLiteral("result")).toObject();
+        QVERIFY2(convRes.value(QStringLiteral("ok")).toBool(),
+                 qPrintable(QString::fromUtf8(QJsonDocument(convRes).toJson(QJsonDocument::Compact))));
+        QCOMPARE(convRes.value(QStringLiteral("targetValidated")).toBool(), true);
+        QVERIFY(!convRes.value(QStringLiteral("convertedSql")).toString().isEmpty());
+        QVERIFY(convRes.value(QStringLiteral("convertedSql")).toString().contains(QStringLiteral("COALESCE"), Qt::CaseInsensitive));
+        QVERIFY(!convRes.value(QStringLiteral("changes")).toArray().isEmpty());
+
+        const QJsonObject convFailResp = callRpc(
+            QStringLiteral("conv2"),
+            QStringLiteral("worker.convert_sql"),
+            QJsonObject{
+                {QStringLiteral("sourceDriver"), QStringLiteral("mysql")},
+                {QStringLiteral("targetDriver"), QStringLiteral("postgresql")},
+                {QStringLiteral("sql"), QStringLiteral("SELECT IFNULL(email, 'none') FROM users LIMIT 5;")},
+            });
+        const QJsonObject convFailRes = convFailResp.value(QStringLiteral("result")).toObject();
+        QCOMPARE(convFailRes.value(QStringLiteral("ok")).toBool(), false);
+        QVERIFY(!convFailRes.value(QStringLiteral("diagnostics")).toArray().isEmpty());
+
         const QJsonObject invResp = callRpc(
             QStringLiteral("inv1"),
             QStringLiteral("worker.invalidate_metadata"),

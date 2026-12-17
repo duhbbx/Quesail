@@ -26,12 +26,14 @@ import {
   BarChartOutlined,
   BookOutlined,
   BugOutlined,
+  BulbOutlined,
   CaretRightOutlined,
   CloseOutlined,
   CodeOutlined,
   ColumnHeightOutlined,
   ColumnWidthOutlined,
   CompassOutlined,
+  CopyOutlined,
   DatabaseOutlined,
   DownloadOutlined,
   ExpandOutlined,
@@ -42,6 +44,7 @@ import {
   HistoryOutlined,
   LeftOutlined,
   PushpinOutlined,
+  RetweetOutlined,
   RightOutlined,
   SafetyCertificateOutlined,
   SaveOutlined,
@@ -51,19 +54,25 @@ import {
   SwapOutlined,
   SyncOutlined
 } from '@ant-design/icons';
+import { Statistic } from 'antd';
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import { useI18n } from '../../i18n';
 import type {
   AssetItem,
+  ConvertSqlResponse,
   ExplainPlanNode,
   ExplainResponse,
+  ExportJobItem,
+  OptimizeSqlResponse,
   PolicyCheckResponse,
   QueryResultResponse,
   QueryResultSet,
-  SqlDiagnosticItem
+  SqlDiagnosticItem,
+  SymbolInfoResponse
 } from '../../types/api';
 import { CodeMirrorEditor, formatSqlQuick } from '../CodeMirrorEditor';
+import { DbDriverIcon } from '../DbDriverIcon';
 import { VirtualResultGrid } from '../VirtualResultGrid';
 import { CellInspectorDrawer } from './CellInspectorDrawer';
 import { ResultChartView } from './ResultChartView';
@@ -76,6 +85,7 @@ interface QueryTabViewProps {
   asset: AssetItem | null;
   dbAssets: AssetItem[];
   database?: string;
+  schema?: string;
   sql: string;
   onChangeSql: (sql: string) => void;
   onChangeAsset: (assetId: string) => void;
@@ -84,6 +94,153 @@ interface QueryTabViewProps {
   metadataStatus?: { ready: boolean; objectCount: number; loading: boolean };
   onRefreshMetadata?: (force?: boolean) => Promise<void> | void;
   onOpenHistory: () => void;
+  onOpenInNewTab?: (sql: string, title?: string) => void;
+  onGotoSymbol?: (info: SymbolInfoResponse) => void;
+  onOpenDataTasks?: () => void;
+}
+
+const PARAM_BIND_STORAGE_KEY = 'quesail_sql_param_bindings_v1';
+
+function scanSqlParameters(sqlText: string): {
+  params: string[];
+  spans: Array<{ start: number; end: number; key: string }>;
+} {
+  const spans: Array<{ start: number; end: number; key: string }> = [];
+  const seen = new Set<string>();
+  const params: string[] = [];
+
+  let inSingle = false;
+  let inDouble = false;
+  let inBacktick = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  for (let i = 0; i < sqlText.length; i++) {
+    const ch = sqlText[i];
+    const nxt = sqlText[i + 1] || '';
+
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && nxt === '/') {
+        inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
+    if (inSingle) {
+      if (ch === "'" && nxt === "'") i++;
+      else if (ch === '\\' && nxt) i++;
+      else if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '"' && nxt === '"') i++;
+      else if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (inBacktick) {
+      if (ch === '`') inBacktick = false;
+      continue;
+    }
+
+    if (ch === '-' && nxt === '-') {
+      inLineComment = true;
+      i++;
+      continue;
+    }
+    if (ch === '/' && nxt === '*') {
+      inBlockComment = true;
+      i++;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      continue;
+    }
+    if (ch === '`') {
+      inBacktick = true;
+      continue;
+    }
+
+    // ${var}
+    if (ch === '$' && nxt === '{') {
+      const m = /^\$\{([a-zA-Z_][a-zA-Z0-9_]*)\}/.exec(sqlText.slice(i));
+      if (m) {
+        const key = m[0];
+        spans.push({ start: i, end: i + key.length, key });
+        if (!seen.has(key)) {
+          seen.add(key);
+          params.push(key);
+        }
+        i += key.length - 1;
+        continue;
+      }
+    }
+
+    // :param (exclude ::cast) or @param (exclude @@global)
+    if (ch === ':' || ch === '@') {
+      const prev = i > 0 ? sqlText[i - 1] : '';
+      if (prev !== ch && !/[a-zA-Z0-9_]/.test(prev) && /[a-zA-Z_]/.test(nxt)) {
+        const m = /^[:@]([a-zA-Z_][a-zA-Z0-9_]*)/.exec(sqlText.slice(i));
+        if (m) {
+          const key = m[0];
+          spans.push({ start: i, end: i + key.length, key });
+          if (!seen.has(key)) {
+            seen.add(key);
+            params.push(key);
+          }
+          i += key.length - 1;
+        }
+      }
+    }
+  }
+
+  return { params, spans };
+}
+
+function formatSqlParamLiteral(rawVal: string, autoQuote: boolean): string {
+  const trimmed = rawVal.trim();
+  if (trimmed === '') return "''";
+  if (!autoQuote) return rawVal;
+  if (/^-?\d+(\.\d+)?$/.test(trimmed)) return trimmed;
+  if (/^(NULL|TRUE|FALSE)$/i.test(trimmed)) return trimmed.toUpperCase();
+  if (/^'.*'$/.test(trimmed)) return trimmed;
+  return `'${rawVal.replace(/'/g, "''")}'`;
+}
+
+function substituteSqlParameters(
+  sqlText: string,
+  values: Record<string, string>,
+  autoQuote: boolean
+): string {
+  const { spans } = scanSqlParameters(sqlText);
+  if (spans.length === 0) return sqlText;
+  let out = '';
+  let cursor = 0;
+  for (const sp of spans) {
+    out += sqlText.slice(cursor, sp.start);
+    const val = values[sp.key] ?? '';
+    out += formatSqlParamLiteral(val, autoQuote);
+    cursor = sp.end;
+  }
+  out += sqlText.slice(cursor);
+  return out;
+}
+
+function loadSavedParamBindings(): Record<string, string> {
+  try {
+    const raw = sessionStorage.getItem(PARAM_BIND_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
 }
 
 const SQL_SNIPPETS: Array<{ key: string; label: string; sql: string }> = [
@@ -131,6 +288,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   asset,
   dbAssets,
   database,
+  schema,
   sql,
   onChangeSql,
   onChangeAsset,
@@ -138,7 +296,10 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   schemaCompletionMap,
   metadataStatus,
   onRefreshMetadata,
-  onOpenHistory
+  onOpenHistory,
+  onOpenInNewTab,
+  onGotoSymbol,
+  onOpenDataTasks
 }) => {
   const navigate = useNavigate();
   const { envPolicies, themeSpec } = useApp();
@@ -165,6 +326,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   const [resultLayout, setResultLayout] = useState<'vertical' | 'horizontal' | 'editor_only'>('vertical');
   const [maxRows, setMaxRows] = useState<number>(1000);
   const [databases, setDatabases] = useState<string[]>([]);
+  const [schemas, setSchemas] = useState<string[]>([]);
   const [activeBottomTab, setActiveBottomTab] = useState<string>('result-0');
   const [inspectedCell, setInspectedCell] = useState<InspectedCellPayload | null>(null);
 
@@ -180,16 +342,43 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   const [rowInspectOpen, setRowInspectOpen] = useState(false);
   const [rowInspectIdx, setRowInspectIdx] = useState(0);
 
-  // Load database list for the selected connection in Row 2
+  // SQL Parameter Binding Modal state
+  const [paramModal, setParamModal] = useState<{
+    open: boolean;
+    rawSql: string;
+    params: string[];
+    values: Record<string, string>;
+    autoQuote: boolean;
+  }>({ open: false, rawSql: '', params: [], values: {}, autoQuote: true });
+
+  // C++ SQL Optimizer Drawer state
+  const [optimizerOpen, setOptimizerOpen] = useState(false);
+  const [optimizing, setOptimizing] = useState(false);
+  const [optimizeResult, setOptimizeResult] = useState<OptimizeSqlResponse | null>(null);
+
+  // Dialect Converter Modal state
+  const [convertOpen, setConvertOpen] = useState(false);
+  const [converting, setConverting] = useState(false);
+  const [targetDialect, setTargetDialect] = useState<string>('mysql');
+  const [convertResult, setConvertResult] = useState<ConvertSqlResponse | null>(null);
+
+  // Server-side Async Masked Export Modal state
+  const [maskedExportOpen, setMaskedExportOpen] = useState(false);
+  const [maskedFormat, setMaskedFormat] = useState<'csv' | 'jsonl' | 'sql'>('csv');
+  const [creatingExport, setCreatingExport] = useState(false);
+  const [maskedExportResult, setMaskedExportResult] = useState<ExportJobItem | null>(null);
+
+  // Load database & schema list for the selected connection in Row 2
   useEffect(() => {
     if (!asset) {
       setDatabases([]);
+      setSchemas([]);
       return;
     }
     let active = true;
     (async () => {
       try {
-        const res = await api.getWorkbenchSchema(asset.id, asset.dbName);
+        const res = await api.getWorkbenchSchema(asset.id, database || asset.dbName);
         if (!active) return;
         const list =
           res.databases && res.databases.length > 0
@@ -198,16 +387,18 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
             ? [asset.dbName]
             : [];
         setDatabases(list);
+        setSchemas(Array.isArray(res.schemas) ? res.schemas : []);
       } catch {
         if (active) {
           setDatabases(asset.dbName ? [asset.dbName] : []);
+          setSchemas([]);
         }
       }
     })();
     return () => {
       active = false;
     };
-  }, [asset]);
+  }, [asset, database]);
 
   // Ensure metadata cache is warmed when a query tab opens or changes asset/database
   useEffect(() => {
@@ -397,19 +588,22 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
     return text.trim();
   };
 
-  const handleRun = useCallback(
-    async (mode: 'all' | 'selection' | 'current') => {
+  const handleLookupSymbol = useCallback(
+    async ({ sql: docSql, cursor }: { sql: string; cursor: number }) => {
+      if (!asset) return null;
+      return api.lookupSymbol(asset.id, {
+        driver: asset.driverKey,
+        database,
+        sql: docSql,
+        cursor
+      });
+    },
+    [asset, database]
+  );
+
+  const executeSqlDirectly = useCallback(
+    async (sqlToRun: string) => {
       if (!asset) return;
-      let sqlToRun = sql.trim();
-      if (mode === 'selection' && selectedSql.trim()) {
-        sqlToRun = selectedSql.trim();
-      } else if (mode === 'current') {
-        sqlToRun = extractStatementAtOffset(sql, cursorOffset) || sql.trim();
-      }
-      if (!sqlToRun) {
-        message.warning('请输入 SQL 语句');
-        return;
-      }
       const reqId = `req-${Date.now()}`;
       setActiveRequestId(reqId);
       cancelledRef.current = false;
@@ -454,7 +648,41 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         setActiveRequestId(null);
       }
     },
-    [asset, cursorOffset, database, maxRows, onRefreshMetadata, selectedSql, sql]
+    [asset, database, maxRows, onRefreshMetadata]
+  );
+
+  const handleRun = useCallback(
+    async (mode: 'all' | 'selection' | 'current') => {
+      if (!asset) return;
+      let sqlToRun = sql.trim();
+      if (mode === 'selection' && selectedSql.trim()) {
+        sqlToRun = selectedSql.trim();
+      } else if (mode === 'current') {
+        sqlToRun = extractStatementAtOffset(sql, cursorOffset) || sql.trim();
+      }
+      if (!sqlToRun) {
+        message.warning('请输入 SQL 语句');
+        return;
+      }
+      const { params } = scanSqlParameters(sqlToRun);
+      if (params.length > 0) {
+        const saved = loadSavedParamBindings();
+        const values: Record<string, string> = {};
+        params.forEach((p) => {
+          values[p] = saved[p] ?? '';
+        });
+        setParamModal({
+          open: true,
+          rawSql: sqlToRun,
+          params,
+          values,
+          autoQuote: true
+        });
+        return;
+      }
+      await executeSqlDirectly(sqlToRun);
+    },
+    [asset, cursorOffset, executeSqlDirectly, selectedSql, sql]
   );
 
   const handleStop = async () => {
@@ -516,6 +744,61 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
     }
   };
 
+  const handleOptimizeSql = async () => {
+    if (!asset) return;
+    const targetSql = (selectedSql.trim() || sql).trim();
+    if (!targetSql) {
+      message.warning('请输入要分析优化的 SQL');
+      return;
+    }
+    setOptimizerOpen(true);
+    setOptimizing(true);
+    try {
+      const res = await api.optimizeSql(asset.id, {
+        driver: asset.driverKey,
+        database,
+        sql: targetSql
+      });
+      setOptimizeResult(res);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : 'C++ 优化建议生成失败');
+    } finally {
+      setOptimizing(false);
+    }
+  };
+
+  const handleOpenConvertModal = () => {
+    const targetSql = (selectedSql.trim() || sql).trim();
+    if (!targetSql) {
+      message.warning('请输入要进行方言转换的 SQL');
+      return;
+    }
+    const curDriver = (asset?.driverKey || '').toLowerCase();
+    setTargetDialect(curDriver.includes('mysql') ? 'postgresql' : 'mysql');
+    setConvertResult(null);
+    setConvertOpen(true);
+  };
+
+  const handleRunConvert = async () => {
+    if (!asset) return;
+    const targetSql = (selectedSql.trim() || sql).trim();
+    if (!targetSql) return;
+    setConverting(true);
+    try {
+      const res = await api.convertSql(asset.id, {
+        sourceDriver: asset.driverKey,
+        targetDriver: targetDialect,
+        database,
+        sql: targetSql
+      });
+      setConvertResult(res);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : 'SQL 方言转换失败');
+    } finally {
+      setConverting(false);
+    }
+  };
+
   const handleExport = (fmt: 'csv' | 'json' | 'sql_insert' | 'markdown') => {
     const target = activeResultSet;
     if (!target || target.rows.length === 0) {
@@ -528,7 +811,16 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         title: '超出免审导出行数阈值',
         content: `当前环境 (${asset?.envTier}) 直接导出上限为 ${policy.exportRowCap} 行，建议转为「数据导出工单」审批下载。`,
         okText: '转导出工单',
-        onOk: () => navigate('/tickets', { state: { prefillSql: sql, assetId: asset?.id, kind: 'data_export' } })
+        onOk: () =>
+          navigate('/tickets', {
+            state: {
+              prefillSql: sql,
+              assetId: asset?.id,
+              prefillDatabase: database || asset?.dbName,
+              prefillSchema: schema || schemas[0],
+              kind: 'data_export'
+            }
+          })
       });
       return;
     }
@@ -629,7 +921,16 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
     { key: 'csv', label: '导出 CSV', onClick: () => handleExport('csv') },
     { key: 'json', label: '导出 JSON', onClick: () => handleExport('json') },
     { key: 'sql_insert', label: '导出 SQL INSERT', onClick: () => handleExport('sql_insert') },
-    { key: 'markdown', label: '复制 Markdown 表格', onClick: () => handleExport('markdown') }
+    { key: 'markdown', label: '复制 Markdown 表格', onClick: () => handleExport('markdown') },
+    { type: 'divider' },
+    {
+      key: 'server_masked',
+      label: '服务端脱敏导出',
+      onClick: () => {
+        setMaskedExportResult(null);
+        setMaskedExportOpen(true);
+      }
+    }
   ];
 
   const errorCount = diagnostics.filter((d) => d.severity === 'error').length;
@@ -1081,6 +1382,12 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           <Button size="small" icon={<ApartmentOutlined />} onClick={() => void handleExplain()}>
             EXPLAIN
           </Button>
+          <Button size="small" icon={<BulbOutlined />} disabled={!asset} onClick={() => void handleOptimizeSql()}>
+            优化建议
+          </Button>
+          <Button size="small" icon={<RetweetOutlined />} disabled={!asset} onClick={handleOpenConvertModal}>
+            方言转换
+          </Button>
           <Button size="small" icon={<HistoryOutlined />} onClick={onOpenHistory}>
             {t('workbench.history')}
           </Button>
@@ -1089,7 +1396,13 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
             icon={<SendOutlined />}
             onClick={() =>
               navigate('/tickets', {
-                state: { prefillSql: sql, assetId: asset?.id, kind: 'sql_change' }
+                state: {
+                  prefillSql: sql,
+                  assetId: asset?.id,
+                  prefillDatabase: database || asset?.dbName,
+                  prefillSchema: schema || schemas[0],
+                  kind: 'sql_change'
+                }
               })
             }
           >
@@ -1132,7 +1445,14 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
             placeholder="选择数据库连接"
             options={dbAssets.map((a) => ({
               value: a.id,
-              label: `${a.assetName} (${a.driverKey})`
+              label: (
+                <Space size={6} style={{ alignItems: 'center' }}>
+                  <DbDriverIcon driverKey={a.driverKey} assetKind={a.assetKind} size={14} />
+                  <span>
+                    {a.assetName} ({a.driverKey})
+                  </span>
+                </Space>
+              )
             }))}
           />
           {dbOptions.length > 0 && (
@@ -1224,6 +1544,8 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           onCursorChange={(pos) => setCursorOffset(pos.offset)}
           onRunShortcut={() => void handleRun(selectedSql.trim() ? 'selection' : 'all')}
           onRequestCompletions={handleRequestCompletions}
+          onLookupSymbol={handleLookupSymbol}
+          onGotoSymbol={onGotoSymbol}
           diagnostics={diagnostics}
           jumpToLine={jumpToLine}
           language="sql"
@@ -1490,6 +1812,8 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
                   prefillSql: sql,
                   rollbackSql: policyReport?.rollbackPlan?.rollbackSql,
                   assetId: asset?.id,
+                  prefillDatabase: database || asset?.dbName,
+                  prefillSchema: schema || schemas[0],
                   kind: 'sql_change'
                 }
               });
@@ -1537,6 +1861,403 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
             )}
           </Space>
         )}
+      </Modal>
+
+      {/* SQL Parameter Binding Modal */}
+      <Modal
+        title="SQL 参数绑定与变量替换"
+        open={paramModal.open}
+        onCancel={() => setParamModal((prev) => ({ ...prev, open: false }))}
+        okText="应用参数并运行"
+        onOk={() => {
+          try {
+            const existing = loadSavedParamBindings();
+            sessionStorage.setItem(
+              PARAM_BIND_STORAGE_KEY,
+              JSON.stringify({ ...existing, ...paramModal.values })
+            );
+          } catch {
+            // ignore sessionStorage errors
+          }
+          const finalSql = substituteSqlParameters(
+            paramModal.rawSql,
+            paramModal.values,
+            paramModal.autoQuote
+          );
+          setParamModal((prev) => ({ ...prev, open: false }));
+          void executeSqlDirectly(finalSql);
+        }}
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={10}>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            检测到 {paramModal.params.length} 个绑定参数，参数值将暂存于当前浏览器会话（sessionStorage）：
+          </Typography.Text>
+          {paramModal.params.map((p) => (
+            <Input
+              key={p}
+              className="qs-mono"
+              addonBefore={<span className="qs-mono">{p}</span>}
+              placeholder={`输入 ${p} 的值 (数值/NULL 自动保留字面量)`}
+              value={paramModal.values[p] ?? ''}
+              onChange={(e) =>
+                setParamModal((prev) => ({
+                  ...prev,
+                  values: { ...prev.values, [p]: e.target.value }
+                }))
+              }
+            />
+          ))}
+          <Checkbox
+            checked={paramModal.autoQuote}
+            onChange={(e) => setParamModal((prev) => ({ ...prev, autoQuote: e.target.checked }))}
+          >
+            非数值字符串自动包裹单引号并转义
+          </Checkbox>
+        </Space>
+      </Modal>
+
+      {/* C++ SQL Optimizer Drawer */}
+      <Drawer
+        title="C++ 代价优化器与执行计划建议"
+        width={680}
+        open={optimizerOpen}
+        onClose={() => setOptimizerOpen(false)}
+      >
+        {optimizing ? (
+          <Typography.Text type="secondary">正在调用 C++ 查询优化器分析逻辑与物理代价</Typography.Text>
+        ) : optimizeResult ? (
+          <Space direction="vertical" style={{ width: '100%' }} size={14}>
+            <Space wrap size={16}>
+              <Statistic title="基线代价 (Baseline)" value={optimizeResult.baselineCost} precision={2} />
+              <Statistic
+                title="优化后代价 (Best)"
+                value={optimizeResult.bestCost}
+                precision={2}
+                valueStyle={{ color: themeSpec.colors.success }}
+              />
+              <Statistic
+                title="优化耗时"
+                value={optimizeResult.elapsedMs}
+                suffix="ms"
+              />
+              {optimizeResult.baselineCost > 0 && (
+                <Statistic
+                  title="代价降幅"
+                  value={Math.max(
+                    0,
+                    ((optimizeResult.baselineCost - optimizeResult.bestCost) / optimizeResult.baselineCost) * 100
+                  )}
+                  precision={1}
+                  suffix="%"
+                  valueStyle={{ color: themeSpec.colors.accent }}
+                />
+              )}
+            </Space>
+
+            {optimizeResult.rulesApplied.length > 0 && (
+              <div>
+                <Typography.Text strong>命中优化规则：</Typography.Text>
+                <div style={{ marginTop: 6, display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {optimizeResult.rulesApplied.map((r) => (
+                    <Tag key={r} color="blue" style={{ margin: 0 }}>
+                      {r}
+                    </Tag>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div>
+              <Typography.Text strong>优化建议明细 ({optimizeResult.advice.length})</Typography.Text>
+              <Space direction="vertical" style={{ width: '100%', marginTop: 6 }} size={8}>
+                {optimizeResult.advice.length === 0 ? (
+                  <Alert type="success" showIcon message="当前 SQL 逻辑计划已较优，暂无额外改写建议" />
+                ) : (
+                  optimizeResult.advice.map((adv, idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        padding: 10,
+                        borderRadius: 6,
+                        border: `1px solid ${themeSpec.colors.borderSubtle}`,
+                        background: themeSpec.colors.bgSubtle
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                        <Typography.Text strong>{adv.title}</Typography.Text>
+                        {typeof adv.line === 'number' && adv.line > 0 && (
+                          <Button
+                            size="small"
+                            type="link"
+                            style={{ padding: 0, height: 'auto' }}
+                            onClick={() => {
+                              jumpEditorTo(adv.line!);
+                              setOptimizerOpen(false);
+                            }}
+                          >
+                            定位 L{adv.line}
+                          </Button>
+                        )}
+                      </div>
+                      <Typography.Text type="secondary" style={{ fontSize: 12.5, display: 'block', marginTop: 4 }}>
+                        {adv.detail}
+                      </Typography.Text>
+                    </div>
+                  ))
+                )}
+              </Space>
+            </div>
+
+            {optimizeResult.planReport && (
+              <div>
+                <Typography.Text strong>物理执行计划报告：</Typography.Text>
+                <div style={{ height: 210, marginTop: 6, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+                  <CodeMirrorEditor value={optimizeResult.planReport} language="text" readOnly />
+                </div>
+              </div>
+            )}
+
+            {optimizeResult.diagnostics && optimizeResult.diagnostics.length > 0 && (
+              <div>
+                <Typography.Text strong>伴随诊断：</Typography.Text>
+                <Space direction="vertical" style={{ width: '100%', marginTop: 6 }} size={4}>
+                  {optimizeResult.diagnostics.map((d, i) => (
+                    <Alert
+                      key={i}
+                      type={d.severity === 'error' ? 'error' : d.severity === 'warning' ? 'warning' : 'info'}
+                      showIcon
+                      message={`L${d.line}: ${d.message}`}
+                    />
+                  ))}
+                </Space>
+              </div>
+            )}
+          </Space>
+        ) : null}
+      </Drawer>
+
+      {/* Dialect Converter Modal */}
+      <Modal
+        title="跨数据库 SQL 方言转换"
+        open={convertOpen}
+        width={780}
+        onCancel={() => setConvertOpen(false)}
+        footer={[
+          <Button key="close" onClick={() => setConvertOpen(false)}>
+            {t('common.close')}
+          </Button>,
+          convertResult?.convertedSql && (
+            <Button
+              key="copy"
+              icon={<CopyOutlined />}
+              onClick={() => {
+                navigator.clipboard?.writeText(convertResult.convertedSql);
+                message.success('已复制转换后的 SQL');
+              }}
+            >
+              复制结果
+            </Button>
+          ),
+          convertResult?.convertedSql && (
+            <Button
+              key="new-tab"
+              type="primary"
+              onClick={() => {
+                const title = `转换(${convertResult.targetDialect.toUpperCase()})`;
+                if (onOpenInNewTab) {
+                  onOpenInNewTab(convertResult.convertedSql, title);
+                } else {
+                  onChangeSql(convertResult.convertedSql);
+                }
+                setConvertOpen(false);
+              }}
+            >
+              新标签打开
+            </Button>
+          )
+        ].filter(Boolean)}
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={12}>
+          <Space wrap>
+            <Typography.Text>源方言：</Typography.Text>
+            <Tag className="qs-mono">{(asset?.driverKey || 'sql').toUpperCase()}</Tag>
+            <Typography.Text>目标方言：</Typography.Text>
+            <Select
+              size="small"
+              style={{ width: 170 }}
+              value={targetDialect}
+              onChange={setTargetDialect}
+              options={[
+                { value: 'mysql', label: 'MySQL' },
+                { value: 'postgresql', label: 'PostgreSQL' },
+                { value: 'oracle', label: 'Oracle' },
+                { value: 'mssql', label: 'SQL Server' },
+                { value: 'dameng', label: 'Dameng (达梦)' },
+                { value: 'sqlite', label: 'SQLite' }
+              ]}
+            />
+            <Button size="small" type="primary" loading={converting} onClick={() => void handleRunConvert()}>
+              开始转换
+            </Button>
+          </Space>
+
+          {convertResult && (
+            <>
+              <Space wrap>
+                <Tag color={convertResult.ok ? 'success' : 'error'}>
+                  {convertResult.ok ? '转换成功' : '转换存在问题'}
+                </Tag>
+                <Tag color={convertResult.targetValidated ? 'blue' : 'warning'}>
+                  {convertResult.targetValidated ? '已通过目标方言校验' : '未通过目标方言校验'}
+                </Tag>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {convertResult.sourceDialect} -&gt; {convertResult.targetDialect}
+                </Typography.Text>
+              </Space>
+
+              {convertResult.notes && convertResult.notes.length > 0 && (
+                <Alert type="info" showIcon message={convertResult.notes.join('；')} />
+              )}
+
+              <div style={{ height: 220, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+                <CodeMirrorEditor
+                  value={convertResult.convertedSql}
+                  language="sql"
+                  dialect={targetDialect}
+                  readOnly
+                />
+              </div>
+
+              {convertResult.changes && convertResult.changes.length > 0 && (
+                <div>
+                  <Typography.Text strong>语法改写对比 ({convertResult.changes.length})</Typography.Text>
+                  <Space direction="vertical" style={{ width: '100%', marginTop: 6 }} size={6}>
+                    {convertResult.changes.map((chg, idx) => (
+                      <div
+                        key={idx}
+                        style={{
+                          padding: 8,
+                          borderRadius: 6,
+                          border: `1px solid ${themeSpec.colors.borderSubtle}`,
+                          background: themeSpec.colors.bgSubtle
+                        }}
+                      >
+                        <div className="qs-mono" style={{ fontSize: 11.5, color: themeSpec.colors.danger }}>
+                          - {chg.before}
+                        </div>
+                        <div className="qs-mono" style={{ fontSize: 11.5, color: themeSpec.colors.success, marginTop: 4 }}>
+                          + {chg.after}
+                        </div>
+                      </div>
+                    ))}
+                  </Space>
+                </div>
+              )}
+            </>
+          )}
+        </Space>
+      </Modal>
+
+      {/* Server-Side Async Masked Export Modal */}
+      <Modal
+        title="服务端异步脱敏导出"
+        open={maskedExportOpen}
+        onCancel={() => setMaskedExportOpen(false)}
+        footer={[
+          <Button key="close" onClick={() => setMaskedExportOpen(false)}>
+            {t('common.close')}
+          </Button>,
+          maskedExportResult && (
+            <Button
+              key="download"
+              icon={<DownloadOutlined />}
+              onClick={async () => {
+                try {
+                  await api.downloadExportFile(
+                    maskedExportResult.id,
+                    maskedExportResult.fileName || `export-${maskedExportResult.id}.${maskedExportResult.format}`
+                  );
+                  message.success('已触发脱敏文件下载');
+                } catch (err) {
+                  message.error(err instanceof Error ? err.message : '下载失败');
+                }
+              }}
+            >
+              下载文件
+            </Button>
+          ),
+          maskedExportResult && onOpenDataTasks && (
+            <Button
+              key="open-center"
+              onClick={() => {
+                setMaskedExportOpen(false);
+                onOpenDataTasks();
+              }}
+            >
+              打开导出中心
+            </Button>
+          ),
+          !maskedExportResult && (
+            <Button
+              key="submit"
+              type="primary"
+              loading={creatingExport}
+              disabled={!asset || !(selectedSql.trim() || sql).trim()}
+              onClick={async () => {
+                if (!asset) return;
+                const targetSql = (selectedSql.trim() || sql).trim();
+                setCreatingExport(true);
+                try {
+                  const job = await api.createExport({
+                    assetId: asset.id,
+                    database,
+                    sql: targetSql,
+                    format: maskedFormat
+                  });
+                  setMaskedExportResult(job);
+                  message.success(`脱敏导出任务 ${job.id} 已创建 (${job.status})`);
+                } catch (err) {
+                  message.error(err instanceof Error ? err.message : '创建异步导出任务失败');
+                } finally {
+                  setCreatingExport(false);
+                }
+              }}
+            >
+              提交脱敏导出任务
+            </Button>
+          )
+        ].filter(Boolean)}
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={12}>
+          <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+            由服务端 Worker 执行 SQL 并按角色 RBAC 脱敏策略实时掩码后生成文件。
+          </Typography.Text>
+          <Space>
+            <Typography.Text>导出格式：</Typography.Text>
+            <Select
+              size="small"
+              style={{ width: 160 }}
+              value={maskedFormat}
+              onChange={(v) => setMaskedFormat(v)}
+              options={[
+                { value: 'csv', label: 'CSV (.csv)' },
+                { value: 'jsonl', label: 'JSON Lines (.jsonl)' },
+                { value: 'sql', label: 'SQL INSERT (.sql)' }
+              ]}
+            />
+          </Space>
+          <div style={{ height: 140, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+            <CodeMirrorEditor value={(selectedSql.trim() || sql).trim()} language="sql" dialect={asset?.driverKey} readOnly />
+          </div>
+          {maskedExportResult && (
+            <Alert
+              type="success"
+              showIcon
+              message={`任务 ${maskedExportResult.id} · 状态: ${maskedExportResult.status.toUpperCase()}`}
+              description={`输出格式: ${maskedExportResult.format.toUpperCase()} · 行数: ${maskedExportResult.rowCount ?? '-'}`}
+            />
+          )}
+        </Space>
       </Modal>
     </div>
   );

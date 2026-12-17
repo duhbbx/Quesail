@@ -43,7 +43,7 @@ func (s *Store) seedRoles(ctx context.Context, now int64) error {
 				Capabilities: []string{
 					"users:manage", "roles:manage", "projects:manage", "assets:manage", "policies:manage",
 					"workflows:manage", "audit:read", "inspections:manage", "ssh_rules:manage", "settings:manage",
-					"query:read", "query:write_direct", "export:direct", "ticket:submit_sql", "ticket:submit_export",
+					"ai:configure", "query:read", "query:write_direct", "export:direct", "ticket:submit_sql", "ticket:submit_export",
 					"ticket:submit_perm", "ticket:approve", "ticket:execute", "ssh:connect", "sftp:read",
 					"sftp:write", "sftp:delete", "server_ops:read", "server_ops:control", "diagnostics:read", "diagnostics:kill_session",
 				},

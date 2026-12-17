@@ -322,6 +322,17 @@ func (s *Server) handleSaveSSHRule(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"rule": saved})
 }
 
+func sanitizeAssetForPrincipal(a db.Asset, p *rbac.Principal) db.Asset {
+	if a.HideEndpoint && (p == nil || (!p.IsSuperAdmin && !p.HasCapability("assets:manage"))) {
+		a.Host = ""
+		a.Port = 0
+		a.Username = ""
+		a.JumpProfileID = ""
+		a.EndpointHidden = true
+	}
+	return a
+}
+
 func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request) {
 	p, _ := rbac.FromContext(r.Context())
 	projIDs, err := s.rbac.AccessibleProjectIDs(r.Context(), p)
@@ -337,6 +348,9 @@ func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
 		return
+	}
+	for i := range items {
+		items[i] = sanitizeAssetForPrincipal(items[i], p)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -360,6 +374,7 @@ type assetUpsertRequest struct {
 	RecEnabled    *int              `json:"recEnabled"`
 	NetworkZoneID string            `json:"networkZoneId"`
 	JumpProfileID string            `json:"jumpProfileId"`
+	HideEndpoint  *bool             `json:"hideEndpoint"`
 }
 
 func (s *Server) handleCreateAsset(w http.ResponseWriter, r *http.Request) {
@@ -415,6 +430,15 @@ func (s *Server) handleCreateAsset(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "create_failed", err.Error())
 		return
 	}
+	hide := asset.EnvTier == "prod"
+	if req.HideEndpoint != nil {
+		hide = *req.HideEndpoint
+	}
+	if err := s.store.SetAssetHideEndpoint(r.Context(), asset.ID, hide); err != nil {
+		writeError(w, http.StatusInternalServerError, "privacy_save_failed", err.Error())
+		return
+	}
+	asset.HideEndpoint = hide
 	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, asset.ID, asset.EnvTier, "rbac", "create_asset", "medium", clientIP(r), map[string]any{"assetName": asset.AssetName})
 	writeJSON(w, http.StatusCreated, map[string]any{"asset": asset})
 }
@@ -500,6 +524,13 @@ func (s *Server) handleUpdateAsset(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.UpdateAsset(r.Context(), existing); err != nil {
 		writeError(w, http.StatusInternalServerError, "update_failed", err.Error())
 		return
+	}
+	if req.HideEndpoint != nil {
+		if err := s.store.SetAssetHideEndpoint(r.Context(), existing.ID, *req.HideEndpoint); err != nil {
+			writeError(w, http.StatusInternalServerError, "privacy_save_failed", err.Error())
+			return
+		}
+		existing.HideEndpoint = *req.HideEndpoint
 	}
 	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, existing.ID, existing.EnvTier, "rbac", "update_asset", "medium", clientIP(r), nil)
 	writeJSON(w, http.StatusOK, map[string]any{"asset": existing})

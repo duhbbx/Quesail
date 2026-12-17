@@ -66,6 +66,9 @@ func TestTicketLifecycleAllOfApprovalIsolatedExecAndRollback(t *testing.T) {
 			return worker.RollbackPlanResult{Supported: true, Reversible: true, RollbackSQL: "UPDATE users SET status = 1 WHERE id = 1;"}, nil
 		},
 		QueryFn: func(_ context.Context, p worker.QueryParams) (worker.QueryResult, error) {
+			if p.Profile.ReadOnly {
+				return worker.QueryResult{Columns: []string{"cnt"}, Rows: [][]any{{1}}, ElapsedMs: 2}, nil
+			}
 			if !p.TicketExec {
 				t.Fatalf("ticket execution MUST set ticketExec=true")
 			}

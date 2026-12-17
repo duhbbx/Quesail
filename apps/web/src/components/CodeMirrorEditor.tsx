@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { basicSetup } from 'codemirror';
 import { EditorState, Compartment, Prec, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state';
-import { Decoration, type DecorationSet, EditorView, keymap } from '@codemirror/view';
+import { Decoration, type DecorationSet, EditorView, hoverTooltip, keymap } from '@codemirror/view';
 import { defaultKeymap, indentWithTab } from '@codemirror/commands';
 import {
   sql,
@@ -19,7 +19,7 @@ import { xml } from '@codemirror/lang-xml';
 import { yaml } from '@codemirror/lang-yaml';
 import { foldGutter, bracketMatching } from '@codemirror/language';
 import { useApp } from '../contexts/AppContext';
-import type { CompleteSqlResponse, SqlDiagnosticItem } from '../types/api';
+import type { CompleteSqlResponse, SqlDiagnosticItem, SymbolInfoResponse } from '../types/api';
 
 export type CodeLanguage = 'sql' | 'json' | 'xml' | 'yaml' | 'text';
 
@@ -45,6 +45,8 @@ interface CodeMirrorEditorProps {
   onCursorChange?: (pos: { line: number; offset: number }) => void;
   onRunShortcut?: () => void;
   onRequestCompletions?: (req: CompletionRequest) => Promise<CompleteSqlResponse | null>;
+  onLookupSymbol?: (req: { sql: string; cursor: number }) => Promise<SymbolInfoResponse | null>;
+  onGotoSymbol?: (info: SymbolInfoResponse) => void;
   diagnostics?: SqlDiagnosticItem[];
   jumpToLine?: { line: number; nonce: number } | null;
   language?: CodeLanguage;
@@ -118,6 +120,65 @@ function buildDiagnosticsDecorations(doc: EditorState['doc'], items: SqlDiagnost
     builder.add(entry.from, entry.to, entry.deco);
   }
   return builder.finish();
+}
+
+interface MatchedDiagnostic {
+  diag: SqlDiagnosticItem;
+  from: number;
+  to: number;
+}
+
+function findDiagnosticsAtPos(
+  doc: EditorState['doc'],
+  pos: number,
+  items: SqlDiagnosticItem[]
+): { matches: SqlDiagnosticItem[]; from: number; to: number } {
+  if (!items || items.length === 0 || doc.lines === 0) {
+    return { matches: [], from: pos, to: pos };
+  }
+  const clampedPos = Math.max(0, Math.min(pos, doc.length));
+  const cursorLine = doc.lineAt(clampedPos);
+  const onLine: MatchedDiagnostic[] = [];
+  const colMatched: MatchedDiagnostic[] = [];
+
+  for (const item of items) {
+    const startLineNum = Math.max(1, Math.min(item.line || 1, doc.lines));
+    const endLineNum = Math.max(startLineNum, Math.min(item.endLine || startLineNum, doc.lines));
+    if (cursorLine.number < startLineNum || cursorLine.number > endLineNum) {
+      continue;
+    }
+    const startLine = doc.line(startLineNum);
+    const endLine = doc.line(endLineNum);
+
+    if (item.column && item.column >= 1) {
+      const startPos = Math.min(startLine.from + item.column - 1, startLine.to);
+      const rawEndCol = item.endColumn && item.endColumn >= 1 ? item.endColumn : item.column + 1;
+      let endPos = Math.min(endLine.from + Math.max(0, rawEndCol - 1), endLine.to);
+      if (endPos <= startPos && startPos < startLine.to) {
+        endPos = Math.min(startLine.to, startPos + 1);
+      }
+      onLine.push({ diag: item, from: startPos, to: endPos });
+      if (clampedPos >= startPos && clampedPos <= endPos) {
+        colMatched.push({ diag: item, from: startPos, to: endPos });
+      }
+    } else {
+      onLine.push({ diag: item, from: startLine.from, to: endLine.to });
+    }
+  }
+
+  if (onLine.length === 0) {
+    return { matches: [], from: pos, to: pos };
+  }
+
+  const lineWideNoCol = onLine.filter((m) => !m.diag.column || m.diag.column < 1);
+  const chosen = colMatched.length > 0 ? [...colMatched, ...lineWideNoCol] : onLine;
+  const from = Math.min(...chosen.map((m) => m.from));
+  const to = Math.max(...chosen.map((m) => m.to));
+  return {
+    matches: chosen.map((m) => m.diag),
+    from,
+    to
+  };
 }
 
 const diagnosticsField = StateField.define<DecorationSet>({
@@ -241,6 +302,8 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
   onCursorChange,
   onRunShortcut,
   onRequestCompletions,
+  onLookupSymbol,
+  onGotoSymbol,
   diagnostics,
   jumpToLine,
   language = 'sql',
@@ -261,11 +324,17 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
   const onCursorChangeRef = useRef(onCursorChange);
   const onRunShortcutRef = useRef(onRunShortcut);
   const onRequestCompletionsRef = useRef(onRequestCompletions);
+  const onLookupSymbolRef = useRef(onLookupSymbol);
+  const onGotoSymbolRef = useRef(onGotoSymbol);
+  const diagnosticsRef = useRef<SqlDiagnosticItem[]>(diagnostics || []);
   onChangeRef.current = onChange;
   onSelectionRef.current = onSelectionChange;
   onCursorChangeRef.current = onCursorChange;
   onRunShortcutRef.current = onRunShortcut;
   onRequestCompletionsRef.current = onRequestCompletions;
+  onLookupSymbolRef.current = onLookupSymbol;
+  onGotoSymbolRef.current = onGotoSymbol;
+  diagnosticsRef.current = diagnostics || [];
 
   const { themeSpec } = useApp();
 
@@ -386,7 +455,181 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
         }
       }
     ]);
-    return [sql({ dialect: sqlDialect, schema: schemaTables }), backendCompletionExt];
+    const symbolHoverExt = hoverTooltip(
+      async (view, pos) => {
+        const diagHit = findDiagnosticsAtPos(view.state.doc, pos, diagnosticsRef.current);
+        const lookup = onLookupSymbolRef.current;
+        const docStr = view.state.doc.toString();
+        const ch = docStr[pos] || docStr[pos - 1] || '';
+
+        let info: SymbolInfoResponse | null = null;
+        if (lookup && /[\w$]/.test(ch)) {
+          try {
+            info = await lookup({ sql: docStr, cursor: pos });
+          } catch {
+            info = null;
+          }
+        }
+        const symbolFound = Boolean(info && info.found);
+
+        if (diagHit.matches.length === 0 && !symbolFound) {
+          return null;
+        }
+
+        const start =
+          symbolFound && typeof info?.from === 'number' && info.from >= 0
+            ? info.from
+            : diagHit.matches.length > 0
+            ? diagHit.from
+            : pos;
+        const end =
+          symbolFound && typeof info?.to === 'number' && info.to >= start
+            ? info.to
+            : diagHit.matches.length > 0
+            ? diagHit.to
+            : pos;
+
+        return {
+          pos: start,
+          end,
+          above: true,
+          create: () => {
+            const card = document.createElement('div');
+            card.className = 'qs-cm-hover-card';
+
+            if (diagHit.matches.length > 0) {
+              diagHit.matches.forEach((diag) => {
+                const diagEl = document.createElement('div');
+                const sev = diag.severity === 'error' || diag.severity === 'warning' ? diag.severity : 'info';
+                diagEl.className = `qs-cm-hover-diag qs-cm-hover-diag--${sev}`;
+
+                const head = document.createElement('div');
+                head.className = 'qs-cm-hover-diag-head';
+
+                const sevPill = document.createElement('span');
+                sevPill.className = 'qs-cm-hover-diag-sev';
+                sevPill.textContent = sev === 'error' ? '错误' : sev === 'warning' ? '警告' : '信息';
+                head.appendChild(sevPill);
+
+                if (diag.code) {
+                  const codeEl = document.createElement('span');
+                  codeEl.className = 'qs-cm-hover-diag-code qs-mono';
+                  codeEl.textContent = `[${diag.code}]`;
+                  head.appendChild(codeEl);
+                }
+
+                const locEl = document.createElement('span');
+                locEl.className = 'qs-cm-hover-diag-loc qs-mono';
+                locEl.textContent = `L${diag.line || 1}:C${diag.column || 1}`;
+                head.appendChild(locEl);
+
+                diagEl.appendChild(head);
+
+                const msgEl = document.createElement('div');
+                msgEl.className = 'qs-cm-hover-diag-msg';
+                msgEl.textContent = diag.message;
+                diagEl.appendChild(msgEl);
+
+                card.appendChild(diagEl);
+              });
+            }
+
+            if (symbolFound && info) {
+              if (diagHit.matches.length > 0) {
+                const divider = document.createElement('div');
+                divider.className = 'qs-cm-hover-divider';
+                card.appendChild(divider);
+              }
+
+              const header = document.createElement('div');
+              header.className = 'qs-cm-hover-header';
+              const badge = document.createElement('span');
+              badge.className = 'qs-cm-hover-kind';
+              badge.textContent = (info.kind || 'OBJECT').toUpperCase();
+              const title = document.createElement('strong');
+              title.className = 'qs-cm-hover-name qs-mono';
+              title.textContent = info.schema ? `${info.schema}.${info.name}` : info.name;
+              header.appendChild(badge);
+              header.appendChild(title);
+              card.appendChild(header);
+
+              const detailText = info.signature || info.detail;
+              if (detailText) {
+                const det = document.createElement('div');
+                det.className = 'qs-cm-hover-detail qs-mono';
+                det.textContent = detailText;
+                card.appendChild(det);
+              }
+
+              if (info.comment) {
+                const cmt = document.createElement('div');
+                cmt.className = 'qs-cm-hover-comment';
+                cmt.textContent = info.comment;
+                card.appendChild(cmt);
+              }
+
+              if (Array.isArray(info.columns) && info.columns.length > 0) {
+                const colsWrap = document.createElement('div');
+                colsWrap.className = 'qs-cm-hover-cols';
+                info.columns.slice(0, 8).forEach((col) => {
+                  const row = document.createElement('div');
+                  row.className = 'qs-cm-hover-col-row qs-mono';
+                  const colLeft = document.createElement('span');
+                  colLeft.textContent = col.primaryKey ? `PK ${col.name}` : col.name;
+                  const colRight = document.createElement('span');
+                  colRight.className = 'qs-cm-hover-col-type';
+                  colRight.textContent = col.type;
+                  row.appendChild(colLeft);
+                  row.appendChild(colRight);
+                  colsWrap.appendChild(row);
+                });
+                if (info.columns.length > 8) {
+                  const more = document.createElement('div');
+                  more.className = 'qs-cm-hover-col-more';
+                  more.textContent = `+${info.columns.length - 8} 个字段`;
+                  colsWrap.appendChild(more);
+                }
+                card.appendChild(colsWrap);
+              }
+
+              if (onGotoSymbolRef.current) {
+                const hint = document.createElement('div');
+                hint.className = 'qs-cm-hover-hint';
+                hint.textContent = '⌘/Ctrl+单击跳转';
+                card.appendChild(hint);
+              }
+            }
+
+            return { dom: card };
+          }
+        };
+      },
+      { hoverTime: 320 }
+    );
+
+    const symbolGotoExt = EditorView.domEventHandlers({
+      mousedown: (event, view) => {
+        if (!(event.metaKey || event.ctrlKey) || event.button !== 0) return false;
+        const lookup = onLookupSymbolRef.current;
+        const gotoFn = onGotoSymbolRef.current;
+        if (!lookup || !gotoFn) return false;
+        const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+        if (pos === null) return false;
+        const docStr = view.state.doc.toString();
+        const ch = docStr[pos] || docStr[pos - 1] || '';
+        if (!/[\w$]/.test(ch)) return false;
+
+        event.preventDefault();
+        void lookup({ sql: docStr, cursor: pos }).then((info) => {
+          if (info && info.found) {
+            gotoFn(info);
+          }
+        });
+        return true;
+      }
+    });
+
+    return [sql({ dialect: sqlDialect, schema: schemaTables }), backendCompletionExt, symbolHoverExt, symbolGotoExt];
   };
 
   useEffect(() => {

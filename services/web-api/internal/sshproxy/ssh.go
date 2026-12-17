@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"path"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +29,70 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+const maxSessionTailBytes = 32 * 1024
+
+// ActiveSessionInfo summarizes a live SSH PTY session.
+type ActiveSessionInfo struct {
+	SessionID string `json:"sessionId"`
+	UserID    string `json:"userId"`
+	Username  string `json:"username"`
+	AssetID   string `json:"assetId"`
+	AssetName string `json:"assetName"`
+	EnvTier   string `json:"envTier"`
+	StartedMs int64  `json:"startedMs"`
+	BytesSent int64  `json:"bytesSent"`
+}
+
+// ActiveSessionView includes the live session metadata and recent 32KB output tail.
+type ActiveSessionView struct {
+	ActiveSessionInfo
+	RecentOutput string `json:"recentOutput"`
+}
+
+// BatchExecResult reports the per-host outcome of ExecBatchCommand.
+type BatchExecResult struct {
+	AssetID   string `json:"assetId"`
+	AssetName string `json:"assetName"`
+	EnvTier   string `json:"envTier"`
+	Status    string `json:"status"` // ok | blocked | error
+	ExitCode  int    `json:"exitCode"`
+	Stdout    string `json:"stdout"`
+	Stderr    string `json:"stderr"`
+	Reason    string `json:"reason,omitempty"`
+	ElapsedMs int64  `json:"elapsedMs"`
+}
+
+type activeSession struct {
+	info    ActiveSessionInfo
+	cancel  func()
+	outMu   sync.Mutex
+	tailBuf []byte
+}
+
+func (a *activeSession) appendOutput(chunk []byte) {
+	if len(chunk) == 0 {
+		return
+	}
+	a.outMu.Lock()
+	a.info.BytesSent += int64(len(chunk))
+	a.tailBuf = append(a.tailBuf, chunk...)
+	if len(a.tailBuf) > maxSessionTailBytes {
+		a.tailBuf = append([]byte(nil), a.tailBuf[len(a.tailBuf)-maxSessionTailBytes:]...)
+	}
+	a.outMu.Unlock()
+}
+
+func (a *activeSession) snapshot(withTail bool) (ActiveSessionInfo, string) {
+	a.outMu.Lock()
+	info := a.info
+	var tail string
+	if withTail && len(a.tailBuf) > 0 {
+		tail = string(a.tailBuf)
+	}
+	a.outMu.Unlock()
+	return info, tail
+}
+
 // Service provides SSH PTY WebSocket bridging, SFTP streaming, and ServerOps inspection.
 type Service struct {
 	store       *db.Store
@@ -39,7 +104,7 @@ type Service struct {
 	upgrader    websocket.Upgrader
 
 	mu             sync.Mutex
-	activeSessions map[string]func()
+	activeSessions map[string]*activeSession
 }
 
 // NewService constructs an sshproxy Service.
@@ -59,39 +124,55 @@ func NewService(store *db.Store, vault *crypto.Vault, workerClient worker.Client
 			WriteBufferSize: 8192,
 			CheckOrigin:     func(_ *http.Request) bool { return true },
 		},
-		activeSessions: make(map[string]func()),
+		activeSessions: make(map[string]*activeSession),
 	}
 }
 
-// DialSSH connects and authenticates an SSH client using decrypted asset credentials.
-func (s *Service) DialSSH(asset db.Asset) (*ssh.Client, error) {
-	var sec crypto.SecretBlob
-	if asset.SecretBlob != "" {
-		if err := s.vault.DecryptJSON(asset.SecretBlob, &sec); err != nil {
-			return nil, fmt.Errorf("decrypt ssh credentials: %w", err)
-		}
-	}
+type jumpProfileSpec struct {
+	JumpAssetID string `json:"jumpAssetId"`
+	Host        string `json:"host"`
+	Port        int    `json:"port"`
+	Username    string `json:"username"`
+	Password    string `json:"password"`
+	PrivateKey  string `json:"privateKey"`
+	Passphrase  string `json:"passphrase"`
+}
+
+func buildSSHAuthMethods(password, privateKey, passphrase string) ([]ssh.AuthMethod, error) {
 	var authMethods []ssh.AuthMethod
-	if sec.PrivateKey != "" {
+	if privateKey != "" {
 		var signer ssh.Signer
 		var err error
-		if sec.Passphrase != "" {
-			signer, err = ssh.ParsePrivateKeyWithPassphrase([]byte(sec.PrivateKey), []byte(sec.Passphrase))
+		if passphrase != "" {
+			signer, err = ssh.ParsePrivateKeyWithPassphrase([]byte(privateKey), []byte(passphrase))
 		} else {
-			signer, err = ssh.ParsePrivateKey([]byte(sec.PrivateKey))
+			signer, err = ssh.ParsePrivateKey([]byte(privateKey))
 		}
 		if err != nil {
 			return nil, fmt.Errorf("parse ssh private key: %w", err)
 		}
 		authMethods = append(authMethods, ssh.PublicKeys(signer))
 	}
-	if sec.Password != "" {
-		authMethods = append(authMethods, ssh.Password(sec.Password))
+	if password != "" {
+		authMethods = append(authMethods, ssh.Password(password))
 	}
 	if len(authMethods) == 0 {
 		return nil, errors.New("no SSH password or private key configured")
 	}
+	return authMethods, nil
+}
 
+func (s *Service) buildSSHClientConfig(asset db.Asset) (*ssh.ClientConfig, string, crypto.SecretBlob, error) {
+	var sec crypto.SecretBlob
+	if asset.SecretBlob != "" {
+		if err := s.vault.DecryptJSON(asset.SecretBlob, &sec); err != nil {
+			return nil, "", sec, fmt.Errorf("decrypt ssh credentials: %w", err)
+		}
+	}
+	authMethods, err := buildSSHAuthMethods(sec.Password, sec.PrivateKey, sec.Passphrase)
+	if err != nil {
+		return nil, "", sec, err
+	}
 	port := asset.Port
 	if port <= 0 {
 		port = 22
@@ -106,7 +187,303 @@ func (s *Service) DialSSH(asset db.Asset) (*ssh.Client, error) {
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // self-hosted intranet assets; TOFU/pinned keys can be layered in options
 		Timeout:         8 * time.Second,
 	}
-	return ssh.Dial("tcp", net.JoinHostPort(asset.Host, strconv.Itoa(port)), cfg)
+	return cfg, net.JoinHostPort(asset.Host, strconv.Itoa(port)), sec, nil
+}
+
+// DialSSH connects and authenticates an SSH client using decrypted asset credentials,
+// dialing through any configured jump host / bastion first.
+func (s *Service) DialSSH(asset db.Asset) (*ssh.Client, error) {
+	return s.dialSSHWithVisited(asset, map[string]bool{})
+}
+
+func (s *Service) dialSSHWithVisited(asset db.Asset, visited map[string]bool) (*ssh.Client, error) {
+	if asset.ID != "" {
+		if visited[asset.ID] {
+			return nil, fmt.Errorf("circular jump host reference for asset %s", asset.ID)
+		}
+		visited[asset.ID] = true
+	}
+	if len(visited) > 4 {
+		return nil, errors.New("jump host chain exceeds maximum depth of 4")
+	}
+
+	targetCfg, targetAddr, sec, err := s.buildSSHClientConfig(asset)
+	if err != nil {
+		return nil, err
+	}
+
+	jumpRaw := strings.TrimSpace(asset.JumpProfileID)
+	if jumpRaw == "" && sec.Options != nil {
+		jumpRaw = strings.TrimSpace(sec.Options["jumpProfile"])
+	}
+	if jumpRaw == "" {
+		return ssh.Dial("tcp", targetAddr, targetCfg)
+	}
+
+	var bastionClient *ssh.Client
+	if strings.HasPrefix(jumpRaw, "{") {
+		var jp jumpProfileSpec
+		if err := json.Unmarshal([]byte(jumpRaw), &jp); err != nil {
+			return nil, fmt.Errorf("parse jump profile JSON: %w", err)
+		}
+		if jp.JumpAssetID != "" {
+			if s.store == nil {
+				return nil, errors.New("store not configured for jumpAssetId lookup")
+			}
+			bastionAsset, err := s.store.GetAssetByID(context.Background(), jp.JumpAssetID)
+			if err != nil {
+				return nil, fmt.Errorf("lookup jump asset %s: %w", jp.JumpAssetID, err)
+			}
+			bastionClient, err = s.dialSSHWithVisited(bastionAsset, visited)
+			if err != nil {
+				return nil, fmt.Errorf("dial jump asset %s: %w", jp.JumpAssetID, err)
+			}
+		} else if jp.Host != "" {
+			authMethods, err := buildSSHAuthMethods(jp.Password, jp.PrivateKey, jp.Passphrase)
+			if err != nil {
+				return nil, fmt.Errorf("inline jump auth: %w", err)
+			}
+			bPort := jp.Port
+			if bPort <= 0 {
+				bPort = 22
+			}
+			bUser := jp.Username
+			if bUser == "" {
+				bUser = "root"
+			}
+			bCfg := &ssh.ClientConfig{
+				User:            bUser,
+				Auth:            authMethods,
+				HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+				Timeout:         8 * time.Second,
+			}
+			bastionClient, err = ssh.Dial("tcp", net.JoinHostPort(jp.Host, strconv.Itoa(bPort)), bCfg)
+			if err != nil {
+				return nil, fmt.Errorf("dial inline jump host: %w", err)
+			}
+		}
+	} else {
+		if s.store == nil {
+			return nil, errors.New("store not configured for jumpProfileId lookup")
+		}
+		bastionAsset, err := s.store.GetAssetByID(context.Background(), jumpRaw)
+		if err != nil {
+			return nil, fmt.Errorf("lookup jump asset %s: %w", jumpRaw, err)
+		}
+		bastionClient, err = s.dialSSHWithVisited(bastionAsset, visited)
+		if err != nil {
+			return nil, fmt.Errorf("dial jump asset %s: %w", jumpRaw, err)
+		}
+	}
+
+	if bastionClient == nil {
+		return ssh.Dial("tcp", targetAddr, targetCfg)
+	}
+
+	proxiedConn, err := bastionClient.Dial("tcp", targetAddr)
+	if err != nil {
+		_ = bastionClient.Close()
+		return nil, fmt.Errorf("bastion dial %s: %w", targetAddr, err)
+	}
+	ncc, chans, reqs, err := ssh.NewClientConn(proxiedConn, targetAddr, targetCfg)
+	if err != nil {
+		_ = proxiedConn.Close()
+		_ = bastionClient.Close()
+		return nil, fmt.Errorf("proxied ssh handshake %s: %w", targetAddr, err)
+	}
+	targetClient := ssh.NewClient(ncc, chans, reqs)
+	go func() {
+		_ = targetClient.Wait()
+		_ = bastionClient.Close()
+	}()
+	return targetClient, nil
+}
+
+// ListActiveSessions returns metadata for all currently connected SSH PTY sessions.
+func (s *Service) ListActiveSessions() []ActiveSessionInfo {
+	s.mu.Lock()
+	items := make([]*activeSession, 0, len(s.activeSessions))
+	for _, as := range s.activeSessions {
+		items = append(items, as)
+	}
+	s.mu.Unlock()
+
+	out := make([]ActiveSessionInfo, 0, len(items))
+	for _, as := range items {
+		info, _ := as.snapshot(false)
+		out = append(out, info)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].StartedMs > out[j].StartedMs
+	})
+	return out
+}
+
+// WatchSession returns metadata and the recent 32KB output tail for an active session.
+func (s *Service) WatchSession(sessionID string) (ActiveSessionView, bool) {
+	s.mu.Lock()
+	as, ok := s.activeSessions[sessionID]
+	s.mu.Unlock()
+	if !ok {
+		return ActiveSessionView{}, false
+	}
+	info, tail := as.snapshot(true)
+	return ActiveSessionView{
+		ActiveSessionInfo: info,
+		RecentOutput:      tail,
+	}, true
+}
+
+// TerminateSession forcefully closes an active SSH PTY session and records an audit event.
+func (s *Service) TerminateSession(sessionID, actor string) bool {
+	s.mu.Lock()
+	as, ok := s.activeSessions[sessionID]
+	if ok {
+		delete(s.activeSessions, sessionID)
+	}
+	s.mu.Unlock()
+	if !ok {
+		return false
+	}
+	info, _ := as.snapshot(false)
+	if as.cancel != nil {
+		as.cancel()
+	}
+	if s.audit != nil {
+		_ = s.audit.Record(context.Background(), "", actor, info.AssetID, info.EnvTier, "ssh_cmd", "terminate_session", "high", "", map[string]any{
+			"sessionId":  sessionID,
+			"targetUser": info.Username,
+			"assetName":  info.AssetName,
+		})
+	}
+	return true
+}
+
+// ExecBatchCommand runs a command concurrently (max 8 hosts) across assets, enforcing sshguard per host.
+func (s *Service) ExecBatchCommand(ctx context.Context, userID, username string, assets []db.Asset, command string) []BatchExecResult {
+	results := make([]BatchExecResult, len(assets))
+	if len(assets) == 0 {
+		return results
+	}
+	var rules []db.SSHCmdRule
+	if s.store != nil {
+		rules, _ = s.store.ListSSHCmdRules(ctx)
+	}
+
+	sem := make(chan struct{}, 8)
+	var wg sync.WaitGroup
+
+	for i, asset := range assets {
+		i, asset := i, asset
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			started := time.Now()
+			res := BatchExecResult{
+				AssetID:   asset.ID,
+				AssetName: asset.AssetName,
+				EnvTier:   asset.EnvTier,
+			}
+
+			guardRes := sshguard.Evaluate(asset.EnvTier, command, rules)
+			if guardRes.Decision == sshguard.DecisionBlock || guardRes.Decision == sshguard.DecisionConfirm {
+				reason := "命令被高危安全规则拦截 (" + guardRes.Decision + ")"
+				if guardRes.MatchedRule != nil && guardRes.MatchedRule.RuleName != "" {
+					reason = guardRes.MatchedRule.RuleName + " (" + guardRes.Decision + ")"
+				}
+				res.Status = "blocked"
+				res.ExitCode = -1
+				res.Reason = reason
+				res.ElapsedMs = time.Since(started).Milliseconds()
+				if s.audit != nil {
+					_ = s.audit.Record(context.Background(), userID, username, asset.ID, asset.EnvTier, "ssh_cmd", "batch_exec_blocked", "high", "", map[string]any{
+						"command": command,
+						"rule":    guardRes.MatchedRule,
+					})
+				}
+				results[i] = res
+				return
+			}
+
+			hostCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			defer cancel()
+
+			client, err := s.DialSSH(asset)
+			if err != nil {
+				res.Status = "error"
+				res.ExitCode = -1
+				res.Reason = err.Error()
+				res.ElapsedMs = time.Since(started).Milliseconds()
+				results[i] = res
+				return
+			}
+			defer client.Close()
+
+			sess, err := client.NewSession()
+			if err != nil {
+				res.Status = "error"
+				res.ExitCode = -1
+				res.Reason = err.Error()
+				res.ElapsedMs = time.Since(started).Milliseconds()
+				results[i] = res
+				return
+			}
+			defer sess.Close()
+
+			done := make(chan struct{})
+			go func() {
+				select {
+				case <-hostCtx.Done():
+					_ = sess.Close()
+					_ = client.Close()
+				case <-done:
+				}
+			}()
+
+			out, runErr := sess.CombinedOutput(command)
+			close(done)
+
+			const maxOut = 256 * 1024
+			if len(out) > maxOut {
+				out = out[:maxOut]
+			}
+			res.Stdout = string(out)
+			res.ElapsedMs = time.Since(started).Milliseconds()
+
+			if runErr != nil {
+				res.Status = "error"
+				res.ExitCode = -1
+				var exitErr *ssh.ExitError
+				if errors.As(runErr, &exitErr) {
+					res.ExitCode = exitErr.ExitStatus()
+				}
+				res.Stderr = runErr.Error()
+				res.Reason = runErr.Error()
+			} else {
+				res.Status = "ok"
+				res.ExitCode = 0
+			}
+
+			if s.audit != nil {
+				risk := "medium"
+				if strings.EqualFold(asset.EnvTier, "prod") {
+					risk = "high"
+				}
+				_ = s.audit.Record(context.Background(), userID, username, asset.ID, asset.EnvTier, "ssh_cmd", "batch_exec", risk, "", map[string]any{
+					"command":  command,
+					"status":   res.Status,
+					"exitCode": res.ExitCode,
+				})
+			}
+			results[i] = res
+		}()
+	}
+
+	wg.Wait()
+	return results
 }
 
 type wsClientMsg struct {
@@ -230,11 +607,26 @@ func (s *Service) ServeTerminalWS(w http.ResponseWriter, r *http.Request, asset 
 	}
 
 	sessionRegID := db.NewUUIDv7()
-	s.mu.Lock()
-	s.activeSessions[sessionRegID] = func() {
-		_ = session.Close()
-		_ = sshClient.Close()
+	var closeOnce sync.Once
+	sessEntry := &activeSession{
+		info: ActiveSessionInfo{
+			SessionID: sessionRegID,
+			UserID:    user.ID,
+			Username:  user.Username,
+			AssetID:   asset.ID,
+			AssetName: asset.AssetName,
+			EnvTier:   asset.EnvTier,
+			StartedMs: time.Now().UnixMilli(),
+		},
+		cancel: func() {
+			closeOnce.Do(func() {
+				_ = session.Close()
+				_ = sshClient.Close()
+			})
+		},
 	}
+	s.mu.Lock()
+	s.activeSessions[sessionRegID] = sessEntry
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
@@ -263,6 +655,7 @@ func (s *Service) ServeTerminalWS(w http.ResponseWriter, r *http.Request, asset 
 			n, err := rd.Read(buf)
 			if n > 0 {
 				chunk := buf[:n]
+				sessEntry.appendOutput(chunk)
 				if bytes.Contains(chunk, []byte("\x1b[?1049h")) || bytes.Contains(chunk, []byte("\x1b[?47h")) {
 					altScreen.set(true)
 				}

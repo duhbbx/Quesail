@@ -20,6 +20,8 @@ import (
 const (
 	migrationV1ID = "0001_initial_v1"
 	migrationV2ID = "0002_workbench_ext_v2"
+	migrationV3ID = "0003_platform_suite_v3"
+	migrationV4ID = "0004_asset_privacy_v4"
 )
 
 // Store encapsulates the metadata database connection pool, dialect, and SQLite write lock.
@@ -200,23 +202,25 @@ func (s *Store) Migrate(ctx context.Context) error {
 		}
 	}
 
-	var countV2 int
-	if err := s.queryRow(ctx, "SELECT COUNT(*) FROM schema_migrations WHERE version_id = ?", migrationV2ID).Scan(&countV2); err != nil {
-		return fmt.Errorf("check migration %s: %w", migrationV2ID, err)
-	}
-	if countV2 == 0 {
-		for _, tbl := range tables[1:] {
-			if err := s.ensureTable(ctx, tbl); err != nil {
-				return fmt.Errorf("ensure table %s: %w", tbl.Name, err)
-			}
+	for _, verID := range []string{migrationV2ID, migrationV3ID, migrationV4ID} {
+		var countV int
+		if err := s.queryRow(ctx, "SELECT COUNT(*) FROM schema_migrations WHERE version_id = ?", verID).Scan(&countV); err != nil {
+			return fmt.Errorf("check migration %s: %w", verID, err)
 		}
-		for _, idx := range CoreIndexes() {
-			if err := s.ensureIndex(ctx, idx); err != nil {
-				return fmt.Errorf("ensure index %s: %w", idx.Name, err)
+		if countV == 0 {
+			for _, tbl := range tables[1:] {
+				if err := s.ensureTable(ctx, tbl); err != nil {
+					return fmt.Errorf("ensure table %s: %w", tbl.Name, err)
+				}
 			}
-		}
-		if _, err = s.execWrite(ctx, "INSERT INTO schema_migrations (version_id, applied_ms) VALUES (?, ?)", migrationV2ID, time.Now().UnixMilli()); err != nil {
-			return err
+			for _, idx := range CoreIndexes() {
+				if err := s.ensureIndex(ctx, idx); err != nil {
+					return fmt.Errorf("ensure index %s: %w", idx.Name, err)
+				}
+			}
+			if _, err = s.execWrite(ctx, "INSERT INTO schema_migrations (version_id, applied_ms) VALUES (?, ?)", verID, time.Now().UnixMilli()); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

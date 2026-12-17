@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/quesail/quesail/services/web-api/internal/db"
 	"github.com/quesail/quesail/services/web-api/internal/rbac"
@@ -294,4 +295,61 @@ func (s *Server) handleRollbackTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"ticket": rbTkt})
+}
+
+func (s *Server) handlePreviewTicketImpact(w http.ResponseWriter, r *http.Request) {
+	p, _ := rbac.FromContext(r.Context())
+	var req struct {
+		AssetID  string `json:"assetId"`
+		Database string `json:"database"`
+		Schema   string `json:"schema"`
+		SQL      string `json:"sql"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if strings.TrimSpace(req.AssetID) == "" || strings.TrimSpace(req.SQL) == "" {
+		writeError(w, http.StatusBadRequest, "missing_fields", "数据源与 SQL 不能为空")
+		return
+	}
+	asset, ok := s.loadAuthorizedAsset(w, r, req.AssetID, req.Database, "")
+	if !ok {
+		return
+	}
+	report, err := s.ticket.AnalyzeImpact(r.Context(), p.User.ID, asset, req.Database, req.Schema, req.SQL)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "impact_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"impact": report})
+}
+
+func (s *Server) handleRefreshTicketImpact(w http.ResponseWriter, r *http.Request) {
+	p, _ := rbac.FromContext(r.Context())
+	ticketID := r.PathValue("ticketId")
+	tkt, err := s.store.GetTicketByID(r.Context(), ticketID)
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "工单不存在")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		return
+	}
+	var payload ticket.Payload
+	_ = json.Unmarshal(tkt.PayloadJSON, &payload)
+	if _, ok := s.loadAuthorizedAsset(w, r, tkt.AssetID, payload.Database, ""); !ok {
+		return
+	}
+	updated, report, err := s.ticket.RefreshImpact(r.Context(), ticketID, p.User.ID)
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "工单不存在")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "impact_refresh_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ticket": updated, "impact": report})
 }

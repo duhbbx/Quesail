@@ -734,6 +734,12 @@ func (s *Server) handleWorkbenchPostAction(w http.ResponseWriter, r *http.Reques
 		s.handleWorkbenchWarmMetadata(w, r)
 	case "invalidate-metadata":
 		s.handleWorkbenchInvalidateMetadata(w, r)
+	case "symbol-info":
+		s.handleWorkbenchSymbolInfo(w, r)
+	case "optimize-sql":
+		s.handleWorkbenchOptimizeSQL(w, r)
+	case "convert-sql":
+		s.handleWorkbenchConvertSQL(w, r)
 	case "query":
 		s.handleWorkbenchQuery(w, r)
 	case "policy-check":

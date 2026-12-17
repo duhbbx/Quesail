@@ -18,7 +18,9 @@ import {
   AuditOutlined,
   BgColorsOutlined,
   BookOutlined,
+  BranchesOutlined,
   CloudSyncOutlined,
+  ClusterOutlined,
   CodeOutlined,
   ConsoleSqlOutlined,
   DashboardOutlined,
@@ -63,9 +65,11 @@ export const MainLayout: React.FC = () => {
     activeAsset,
     setImportModalOpen,
     triggerNewQuery,
+    hasCapability,
     logout
   } = useApp();
   const { lang, setLang, t } = useI18n();
+  const canManageAssets = hasCapability('assets:manage');
 
   const allowedMenus = user?.permissions?.menus || [
     'workbench',
@@ -141,6 +145,8 @@ export const MainLayout: React.FC = () => {
       | 'redis_browser'
       | 'infra_browser'
       | 'migration'
+      | 'data_tasks'
+      | 'nosql_mq'
   ) => {
     if (isWorkbenchRoute) {
       window.dispatchEvent(new CustomEvent('quesail:open-tool', { detail: { tool } }));
@@ -187,6 +193,12 @@ export const MainLayout: React.FC = () => {
       onClick: () => handleOpenWorkbenchTool('migration')
     },
     {
+      key: 'data_tasks',
+      icon: <BranchesOutlined />,
+      label: '数据任务与血缘',
+      onClick: () => handleOpenWorkbenchTool('data_tasks')
+    },
+    {
       key: 'data_generator',
       icon: <ExperimentOutlined />,
       label: '数据生成器',
@@ -198,6 +210,12 @@ export const MainLayout: React.FC = () => {
       icon: <ThunderboltOutlined />,
       label: 'Redis 浏览器',
       onClick: () => handleOpenWorkbenchTool('redis_browser')
+    },
+    {
+      key: 'nosql_mq',
+      icon: <ClusterOutlined />,
+      label: 'NoSQL / MQ 浏览器',
+      onClick: () => handleOpenWorkbenchTool('nosql_mq')
     },
     {
       key: 'infra_browser',
@@ -221,19 +239,23 @@ export const MainLayout: React.FC = () => {
   ];
 
   const connectionMenuItems: MenuProps['items'] = [
-    {
-      key: 'new-conn',
-      icon: <PlusOutlined />,
-      label: '新建连接',
-      onClick: () => navigate('/admin', { state: { tab: 'assets', openCreateAsset: true } })
-    },
-    {
-      key: 'import-quesail',
-      icon: <ImportOutlined />,
-      label: '导入本地 Quesail 连接',
-      onClick: () => setImportModalOpen(true)
-    },
-    { type: 'divider' },
+    ...(canManageAssets
+      ? [
+          {
+            key: 'new-conn',
+            icon: <PlusOutlined />,
+            label: '新建连接',
+            onClick: () => navigate('/admin', { state: { tab: 'assets', openCreateAsset: true } })
+          },
+          {
+            key: 'import-quesail',
+            icon: <ImportOutlined />,
+            label: '导入本地 Quesail 连接',
+            onClick: () => setImportModalOpen(true)
+          },
+          { type: 'divider' as const }
+        ]
+      : []),
     {
       key: 'manage-conn',
       icon: <SettingOutlined />,
@@ -429,7 +451,11 @@ export const MainLayout: React.FC = () => {
             <Typography.Text style={{ fontSize: 11.5 }} ellipsis>
               {activeAsset
                 ? `${activeAsset.assetName} · ${activeAsset.driverKey} · ${
-                    activeAsset.host ? `${activeAsset.host}:${activeAsset.port}` : activeAsset.dbName || 'local'
+                    activeAsset.endpointHidden || !activeAsset.host
+                      ? '地址已隐藏'
+                      : activeAsset.port > 0
+                      ? `${activeAsset.host}:${activeAsset.port}`
+                      : activeAsset.host
                   }`
                 : '未选择连接'}
             </Typography.Text>
@@ -493,7 +519,7 @@ export const MainLayout: React.FC = () => {
         </Space>
       </footer>
 
-      <ImportQuesailModal />
+      {canManageAssets && <ImportQuesailModal />}
     </Layout>
   );
 };

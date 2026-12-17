@@ -29,6 +29,7 @@ import {
   FileSearchOutlined,
   FilterOutlined,
   LeftOutlined,
+  LinkOutlined,
   PlusOutlined,
   ReloadOutlined,
   RightOutlined,
@@ -44,7 +45,9 @@ import { useApp } from '../../contexts/AppContext';
 import type {
   AssetItem,
   TableDataChangeOp,
-  TableDataResponse
+  TableDataResponse,
+  TableDetailResponse,
+  TableForeignKeyDef
 } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { CellInspectorDrawer } from './CellInspectorDrawer';
@@ -55,7 +58,9 @@ interface TableDataTabViewProps {
   database?: string;
   schema: string;
   table: string;
+  initialWhereClause?: string;
   onOpenInQuery?: (sql: string, title?: string) => void;
+  onOpenRelatedTable?: (target: { schema: string; table: string; whereClause: string }) => void;
 }
 
 type CellVal = string | number | boolean | null;
@@ -73,20 +78,24 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
   database,
   schema,
   table,
-  onOpenInQuery
+  initialWhereClause,
+  onOpenInQuery,
+  onOpenRelatedTable
 }) => {
   const navigate = useNavigate();
   const { envPolicies, themeSpec } = useApp();
 
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<TableDataResponse | null>(null);
+  const [tableDetail, setTableDetail] = useState<TableDetailResponse | null>(null);
   const [rows, setRows] = useState<DraftRow[]>([]);
   const [selectedRowKeys, setSelectedRowKeys] = useState<Set<string>>(new Set());
+  const [selectedCell, setSelectedCell] = useState<{ rowKey: string; colIdx: number } | null>(null);
 
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<50 | 100 | 200 | 500>(50);
-  const [whereInput, setWhereInput] = useState('');
-  const [appliedWhere, setAppliedWhere] = useState('');
+  const [whereInput, setWhereInput] = useState(initialWhereClause || '');
+  const [appliedWhere, setAppliedWhere] = useState(initialWhereClause || '');
   const [orderBy, setOrderBy] = useState<string | undefined>(undefined);
   const [orderDir, setOrderDir] = useState<'ASC' | 'DESC'>('ASC');
   const [hiddenCols, setHiddenCols] = useState<Set<string>>(new Set());
@@ -142,6 +151,80 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (initialWhereClause !== undefined) {
+      setWhereInput(initialWhereClause);
+      setAppliedWhere(initialWhereClause);
+      setPage(1);
+    }
+  }, [initialWhereClause]);
+
+  useEffect(() => {
+    if (!asset) {
+      setTableDetail(null);
+      return;
+    }
+    let active = true;
+    void api
+      .getTableDetail(asset.id, { database, schema, table })
+      .then((det) => {
+        if (active) setTableDetail(det);
+      })
+      .catch(() => {
+        if (active) setTableDetail(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [asset, database, schema, table]);
+
+  const fkByColumn = useMemo(() => {
+    const map = new Map<string, { fk: TableForeignKeyDef; refCol: string }>();
+    for (const fk of tableDetail?.foreignKeys || []) {
+      fk.columns.forEach((col, idx) => {
+        const refCol = fk.refColumns[idx] || fk.refColumns[0] || 'id';
+        map.set(col.toLowerCase(), { fk, refCol });
+      });
+    }
+    return map;
+  }, [tableDetail]);
+
+  const handleNavigateForeignKey = useCallback(
+    (fkInfo: { fk: TableForeignKeyDef; refCol: string }, val: CellVal) => {
+      if (val === null || val === undefined) return;
+      const targetSchema = fkInfo.fk.refSchema || schema;
+      const targetTable = fkInfo.fk.refTable;
+      const literal =
+        typeof val === 'number' || typeof val === 'boolean'
+          ? String(val)
+          : `'${String(val).replace(/'/g, "''")}'`;
+      const whereClause = `${fkInfo.refCol} = ${literal}`;
+      if (onOpenRelatedTable) {
+        onOpenRelatedTable({ schema: targetSchema, table: targetTable, whereClause });
+      } else if (onOpenInQuery) {
+        const qualified = targetSchema ? `${targetSchema}.${targetTable}` : targetTable;
+        onOpenInQuery(
+          `SELECT *\nFROM ${qualified}\nWHERE ${whereClause}\nLIMIT 100;`,
+          `FK: ${targetTable}`
+        );
+      }
+    },
+    [onOpenInQuery, onOpenRelatedTable, schema]
+  );
+
+  const selectedFkJump = useMemo(() => {
+    if (!selectedCell || !data) return null;
+    const colName = data.columns[selectedCell.colIdx];
+    if (!colName) return null;
+    const fkInfo = fkByColumn.get(colName.toLowerCase());
+    if (!fkInfo) return null;
+    const row = rows.find((r) => r.rowKey === selectedCell.rowKey);
+    if (!row) return null;
+    const val = row.values[selectedCell.colIdx];
+    if (val === null || val === undefined) return null;
+    return { fkInfo, val };
+  }, [selectedCell, data, fkByColumn, rows]);
 
   const activeEnvPolicy = useMemo(
     () => envPolicies.find((p) => p.envTier === (asset?.envTier === 'staging' ? 'prod' : asset?.envTier)),
@@ -640,6 +723,15 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
           >
             {isWriteRestricted ? '提交修改 (转工单)' : `提交修改 (${changes.length})`}
           </Button>
+          {selectedFkJump && (
+            <Button
+              size="small"
+              icon={<LinkOutlined />}
+              onClick={() => handleNavigateForeignKey(selectedFkJump.fkInfo, selectedFkJump.val)}
+            >
+              跳转父表 {selectedFkJump.fkInfo.fk.refTable}
+            </Button>
+          )}
         </Space>
 
         <Space size={6}>
@@ -720,6 +812,7 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
                   const colName = data.columns[ci];
                   const colType = data.columnTypes[ci] || 'TEXT';
                   const isPk = data.primaryKeyColumns.includes(colName);
+                  const fkInfo = fkByColumn.get(colName.toLowerCase());
                   const isSorted = orderBy === colName;
                   return (
                     <th
@@ -752,6 +845,13 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
                           >
                             PK
                           </Tag>
+                        )}
+                        {fkInfo && (
+                          <Tooltip title={`外键关联 ${fkInfo.fk.refTable}.${fkInfo.refCol}`}>
+                            <Tag color="cyan" style={{ margin: 0, fontSize: 10, lineHeight: '14px', padding: '0 4px' }}>
+                              FK-&gt;{fkInfo.fk.refTable}
+                            </Tag>
+                          </Tooltip>
                         )}
                         <span style={{ fontSize: 10, color: themeSpec.colors.textMuted, fontWeight: 400 }}>
                           {colType}
@@ -794,12 +894,18 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
                       const isEditing = editingCell?.rowKey === row.rowKey && editingCell?.colIdx === ci;
                       const colName = data.columns[ci];
                       const colType = data.columnTypes[ci] || 'TEXT';
+                      const fkInfo = fkByColumn.get(colName.toLowerCase());
+                      const isCellSelected = selectedCell?.rowKey === row.rowKey && selectedCell?.colIdx === ci;
 
                       return (
                         <td
                           key={`${row.rowKey}-${colName}`}
                           className={`qs-vgrid-td ${isDirty ? 'qs-cell-dirty' : ''}`}
-                          style={{ maxWidth: 280 }}
+                          style={{
+                            maxWidth: 280,
+                            outline: isCellSelected ? `1.5px solid ${themeSpec.colors.accent}` : undefined
+                          }}
+                          onClick={() => setSelectedCell({ rowKey: row.rowKey, colIdx: ci })}
                           onDoubleClick={() => {
                             setEditingCell({ rowKey: row.rowKey, colIdx: ci });
                             setEditingText(val === null || val === undefined ? '' : String(val));
@@ -856,7 +962,17 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
                                           return { ...r, values: nextVals };
                                         })
                                       )
-                                  }
+                                  },
+                                  ...(fkInfo && val !== null && val !== undefined
+                                    ? [
+                                        {
+                                          key: 'fk_jump',
+                                          icon: <LinkOutlined />,
+                                          label: `跳转关联父表 ${fkInfo.fk.refTable}`,
+                                          onClick: () => handleNavigateForeignKey(fkInfo, val)
+                                        }
+                                      ]
+                                    : [])
                                 ]
                               }}
                             >
@@ -884,20 +1000,33 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
                                     <span className="qs-mono">{String(val)}</span>
                                   )}
                                 </span>
-                                <Tooltip title="结构化检视 (JSON/XML/YAML/Hex)">
-                                  <FileSearchOutlined
-                                    style={{ color: themeSpec.colors.textMuted, fontSize: 12, flexShrink: 0 }}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setInspectedCell({
-                                        column: colName,
-                                        columnType: colType,
-                                        value: val === null || val === undefined ? '' : String(val),
-                                        rowIndex: rowIdx
-                                      });
-                                    }}
-                                  />
-                                </Tooltip>
+                                <Space size={4} style={{ flexShrink: 0 }}>
+                                  {fkInfo && val !== null && val !== undefined && (
+                                    <Tooltip title={`外键跳转 ${fkInfo.fk.refTable} (${fkInfo.refCol} = ${String(val)})`}>
+                                      <LinkOutlined
+                                        style={{ color: themeSpec.colors.accent, fontSize: 12, cursor: 'pointer' }}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleNavigateForeignKey(fkInfo, val);
+                                        }}
+                                      />
+                                    </Tooltip>
+                                  )}
+                                  <Tooltip title="结构化检视 (JSON/XML/YAML/Hex)">
+                                    <FileSearchOutlined
+                                      style={{ color: themeSpec.colors.textMuted, fontSize: 12, flexShrink: 0 }}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setInspectedCell({
+                                          column: colName,
+                                          columnType: colType,
+                                          value: val === null || val === undefined ? '' : String(val),
+                                          rowIndex: rowIdx
+                                        });
+                                      }}
+                                    />
+                                  </Tooltip>
+                                </Space>
                               </div>
                             </Dropdown>
                           )}

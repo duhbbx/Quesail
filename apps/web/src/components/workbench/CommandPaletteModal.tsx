@@ -3,10 +3,11 @@ import { Input, Modal, Space, Tag, Typography } from 'antd';
 import {
   BgColorsOutlined,
   BookOutlined,
+  BranchesOutlined,
   CloudServerOutlined,
   CloudSyncOutlined,
+  ClusterOutlined,
   CodeOutlined,
-  DatabaseOutlined,
   DeploymentUnitOutlined,
   DiffOutlined,
   ExperimentOutlined,
@@ -23,6 +24,7 @@ import { useApp } from '../../contexts/AppContext';
 import { useI18n } from '../../i18n';
 import { QUESAIL_THEMES, type QuesailThemeId } from '../../themes/tokens';
 import type { AssetItem, CatalogNode } from '../../types/api';
+import { DbDriverIcon } from '../DbDriverIcon';
 
 interface PaletteAction {
   id: string;
@@ -53,6 +55,8 @@ interface CommandPaletteModalProps {
       | 'redis_browser'
       | 'infra_browser'
       | 'migration'
+      | 'data_tasks'
+      | 'nosql_mq'
   ) => void;
   onOpenSshOps?: () => void;
   onOpenAi?: () => void;
@@ -162,12 +166,28 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           run: () => onOpenTool('migration')
         },
         {
+          id: 'tool-data-tasks',
+          category: '工作台工具',
+          title: '数据任务与血缘 (脱敏导出 / 定时 SQL / 依赖图)',
+          subtitle: '管理异步脱敏导出、定时 SQL 推送及数据库对象依赖血缘',
+          icon: <BranchesOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('data_tasks')
+        },
+        {
           id: 'tool-redis-browser',
           category: '多模数据源',
           title: '打开 Redis 浏览器',
           subtitle: 'SCAN 键空间浏览、TTL 查看与带生产保护的 CLI 执行',
           icon: <ThunderboltOutlined style={{ color: themeSpec.colors.accent }} />,
           run: () => onOpenTool('redis_browser')
+        },
+        {
+          id: 'tool-nosql-mq',
+          category: '多模数据源',
+          title: '打开 NoSQL / MQ 浏览器 (MongoDB / Kafka / ZK / ClickHouse)',
+          subtitle: '多模数据源集合、Topic、ZNode 与数据采样检视',
+          icon: <ClusterOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('nosql_mq')
         },
         {
           id: 'tool-infra-browser',
@@ -203,12 +223,18 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     }
 
     dbAssets.forEach((asset) => {
+      const endpoint =
+        asset.endpointHidden || !asset.host
+          ? '地址已隐藏'
+          : asset.port > 0
+          ? `${asset.host}:${asset.port}`
+          : asset.host;
       list.push({
         id: `asset-${asset.id}`,
         category: '切换数据源',
         title: asset.assetName,
-        subtitle: `${asset.driverKey} · ${asset.host}:${asset.port} · ${asset.envTier.toUpperCase()}`,
-        icon: <DatabaseOutlined style={{ color: themeSpec.colors.success }} />,
+        subtitle: `${asset.driverKey} · ${endpoint} · ${asset.envTier.toUpperCase()}`,
+        icon: <DbDriverIcon driverKey={asset.driverKey} assetKind={asset.assetKind} size={16} />,
         run: () => onSelectAsset(asset.id)
       });
     });

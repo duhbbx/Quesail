@@ -505,3 +505,174 @@ body,
   overflow: auto;
   padding: 10px 12px;
 }
+
+/* CodeMirror Symbol Hover Card */
+.cm-tooltip.cm-tooltip-hover {
+  border: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.qs-cm-hover-card {
+  min-width: 240px;
+  max-width: 420px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--qs-bgSurface);
+  color: var(--qs-textPrimary);
+  border: 1px solid var(--qs-border);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--qs-textPrimary) 14%, transparent);
+  font-size: 12px;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.qs-cm-hover-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.qs-cm-hover-kind {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--qs-accentSoft);
+  color: var(--qs-accentText);
+  border: 1px solid var(--qs-accentBorder);
+}
+
+.qs-cm-hover-name {
+  font-size: 12.5px;
+  color: var(--qs-textPrimary);
+}
+
+.qs-cm-hover-detail {
+  font-size: 11.5px;
+  color: var(--qs-textSecondary);
+  word-break: break-word;
+}
+
+.qs-cm-hover-comment {
+  font-size: 11.5px;
+  color: var(--qs-textMuted);
+}
+
+.qs-cm-hover-cols {
+  border-top: 1px solid var(--qs-borderSubtle);
+  padding-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.qs-cm-hover-col-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11px;
+}
+
+.qs-cm-hover-col-type {
+  color: var(--qs-textMuted);
+}
+
+.qs-cm-hover-col-more {
+  font-size: 11px;
+  color: var(--qs-textMuted);
+}
+
+.qs-cm-hover-hint {
+  border-top: 1px solid var(--qs-borderSubtle);
+  padding-top: 4px;
+  font-size: 11px;
+  color: var(--qs-accent);
+}
+
+.qs-cm-hover-divider {
+  border-top: 1px solid var(--qs-borderSubtle);
+  margin: 2px 0;
+}
+
+.qs-cm-hover-diag {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--qs-borderSubtle);
+  border-left: 3px solid var(--qs-accent);
+  background: var(--qs-bgSubtle);
+}
+
+.qs-cm-hover-diag--error {
+  border-left-color: var(--qs-danger);
+  border-color: color-mix(in srgb, var(--qs-danger) 35%, var(--qs-borderSubtle));
+  background: color-mix(in srgb, var(--qs-ed-errorBg) 72%, var(--qs-bgSurface));
+}
+
+.qs-cm-hover-diag--warning {
+  border-left-color: var(--qs-warning);
+  border-color: color-mix(in srgb, var(--qs-warning) 35%, var(--qs-borderSubtle));
+  background: color-mix(in srgb, var(--qs-ed-warningBg) 72%, var(--qs-bgSurface));
+}
+
+.qs-cm-hover-diag--info {
+  border-left-color: var(--qs-accent);
+  border-color: var(--qs-accentBorder);
+  background: color-mix(in srgb, var(--qs-accentSoft) 72%, var(--qs-bgSurface));
+}
+
+.qs-cm-hover-diag-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.qs-cm-hover-diag-sev {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--qs-bgSurface);
+  color: var(--qs-textPrimary);
+  border: 1px solid var(--qs-borderSubtle);
+}
+
+.qs-cm-hover-diag--error .qs-cm-hover-diag-sev {
+  color: var(--qs-danger);
+  border-color: color-mix(in srgb, var(--qs-danger) 40%, transparent);
+}
+
+.qs-cm-hover-diag--warning .qs-cm-hover-diag-sev {
+  color: var(--qs-warning);
+  border-color: color-mix(in srgb, var(--qs-warning) 40%, transparent);
+}
+
+.qs-cm-hover-diag--info .qs-cm-hover-diag-sev {
+  color: var(--qs-accentText);
+  border-color: var(--qs-accentBorder);
+}
+
+.qs-cm-hover-diag-code {
+  font-size: 11px;
+  color: var(--qs-textSecondary);
+}
+
+.qs-cm-hover-diag-loc {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--qs-textMuted);
+}
+
+.qs-cm-hover-diag-msg {
+  font-size: 12px;
+  color: var(--qs-textPrimary);
+  word-break: break-word;
+  line-height: 1.45;
+}

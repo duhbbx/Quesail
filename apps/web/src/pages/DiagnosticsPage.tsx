@@ -23,6 +23,7 @@ import {
   message
 } from 'antd';
 import {
+  BulbOutlined,
   DownloadOutlined,
   PlusOutlined,
   RocketOutlined,
@@ -68,6 +69,7 @@ export const DiagnosticsPage: React.FC = () => {
   const [monitor, setMonitor] = useState<DbMonitorSnapshot | null>(null);
   const [runningInspect, setRunningInspect] = useState(false);
   const [selectedSlow, setSelectedSlow] = useState<SlowSqlEntry | null>(null);
+  const [aiDiagSlow, setAiDiagSlow] = useState<SlowSqlEntry | null>(null);
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
   const [cronExpr, setCronExpr] = useState('0 3 * * *');
   const [webhookUrl, setWebhookUrl] = useState('');
@@ -161,6 +163,76 @@ export const DiagnosticsPage: React.FC = () => {
       })
       .join(' ');
   }, [reports]);
+
+  // Build Lock Wait Blocking Tree hierarchy (blockerPid / blockingSessionId -> waiting sessions)
+  const lockTreeRows = useMemo(() => {
+    if (!monitor) return [];
+    const byId = new Map(monitor.sessions.map((s) => [s.sessionId, s]));
+    const blockerOf = new Map<string, string>();
+    const lockModeOf = new Map<string, string>();
+
+    monitor.sessions.forEach((s) => {
+      if (s.blockingSessionId) blockerOf.set(s.sessionId, s.blockingSessionId);
+    });
+    monitor.lockEdges.forEach((e) => {
+      blockerOf.set(e.waitingSessionId, e.blockingSessionId);
+      lockModeOf.set(e.waitingSessionId, e.lockMode);
+    });
+
+    if (blockerOf.size === 0) return [];
+
+    const involvedIds = new Set<string>();
+    const childrenMap = new Map<string, string[]>();
+    for (const [waiter, blocker] of blockerOf.entries()) {
+      involvedIds.add(waiter);
+      involvedIds.add(blocker);
+      const list = childrenMap.get(blocker) || [];
+      if (!list.includes(waiter)) list.push(waiter);
+      childrenMap.set(blocker, list);
+    }
+
+    const roots = Array.from(involvedIds).filter((id) => !blockerOf.has(id));
+    const flat: Array<{
+      key: string;
+      sessionId: string;
+      blockerPid?: string;
+      depth: number;
+      isRootBlocker: boolean;
+      lockMode?: string;
+      user: string;
+      state: string;
+      durationMs: number;
+      sqlText: string;
+    }> = [];
+    const visited = new Set<string>();
+
+    const walk = (sid: string, depth: number) => {
+      if (visited.has(sid)) return;
+      visited.add(sid);
+      const sess = byId.get(sid);
+      const children = childrenMap.get(sid) || [];
+      flat.push({
+        key: `${depth}-${sid}`,
+        sessionId: sid,
+        blockerPid: blockerOf.get(sid),
+        depth,
+        isRootBlocker: depth === 0 && children.length > 0,
+        lockMode: lockModeOf.get(sid) || sess?.waitEvent,
+        user: sess?.user || '-',
+        state: sess?.state || (depth === 0 ? 'blocking' : 'waiting'),
+        durationMs: sess?.durationMs ?? 0,
+        sqlText: sess?.sqlText || ''
+      });
+      children.forEach((childId) => walk(childId, depth + 1));
+    };
+
+    roots.forEach((r) => walk(r, 0));
+    // Include any cycle nodes if a deadlock loop existed
+    Array.from(involvedIds).forEach((id) => {
+      if (!visited.has(id)) walk(id, 0);
+    });
+    return flat;
+  }, [monitor]);
 
   return (
     <ProdWatermarkGuard asset={selectedAsset}>
@@ -321,11 +393,14 @@ export const DiagnosticsPage: React.FC = () => {
                       { title: '扫描行数', dataIndex: 'rowsExamined', width: 120 },
                       {
                         title: t('common.actions'),
-                        width: 210,
+                        width: 280,
                         render: (_, row) => (
-                          <Space>
+                          <Space wrap size={4}>
                             <Button size="small" onClick={() => setSelectedSlow(row)}>
-                              执行计划 & AI 建议
+                              执行计划
+                            </Button>
+                            <Button size="small" icon={<BulbOutlined />} onClick={() => setAiDiagSlow(row)}>
+                              AI 索引诊断
                             </Button>
                             {row.suggestedIndexSql && (
                               <Button
@@ -342,7 +417,7 @@ export const DiagnosticsPage: React.FC = () => {
                                   })
                                 }
                               >
-                                转优化工单
+                                转建索引工单
                               </Button>
                             )}
                           </Space>
@@ -403,7 +478,84 @@ export const DiagnosticsPage: React.FC = () => {
                     />
                   )}
 
-                  <Card size="small" title="实时活动会话与阻塞树">
+                  <Card size="small" title="Lock Wait 阻塞树视图 (blockerPid 层级)">
+                    {lockTreeRows.length === 0 ? (
+                      <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+                        当前无活跃锁等待阻塞链
+                      </Typography.Text>
+                    ) : (
+                      <Table
+                        rowKey="key"
+                        size="small"
+                        pagination={false}
+                        dataSource={lockTreeRows}
+                        columns={[
+                          {
+                            title: '阻塞树层级 (PID / SID)',
+                            width: 220,
+                            render: (_, row) => (
+                              <Space size={6} style={{ paddingLeft: row.depth * 20 }}>
+                                {row.depth > 0 && (
+                                  <span className="qs-mono" style={{ color: themeSpec.colors.textMuted }}>
+                                    ↳
+                                  </span>
+                                )}
+                                <Tag color={row.isRootBlocker ? 'red' : 'orange'} style={{ margin: 0 }}>
+                                  #{row.sessionId}
+                                </Tag>
+                                {row.isRootBlocker && (
+                                  <Tag color="error" style={{ margin: 0 }}>
+                                    根阻塞源
+                                  </Tag>
+                                )}
+                              </Space>
+                            )
+                          },
+                          {
+                            title: 'blockerPid',
+                            dataIndex: 'blockerPid',
+                            width: 110,
+                            render: (b?: string) => (b ? <span className="qs-mono">#{b}</span> : '-')
+                          },
+                          { title: '用户', dataIndex: 'user', width: 100 },
+                          {
+                            title: '锁模式 / 状态',
+                            width: 150,
+                            render: (_, row) => (
+                              <Space size={4}>
+                                <Tag color={row.isRootBlocker ? 'warning' : 'error'}>{row.state}</Tag>
+                                {row.lockMode && <Tag>{row.lockMode}</Tag>}
+                              </Space>
+                            )
+                          },
+                          { title: '耗时 (ms)', dataIndex: 'durationMs', width: 95 },
+                          {
+                            title: 'SQL',
+                            dataIndex: 'sqlText',
+                            ellipsis: true,
+                            render: (s: string) => <span className="qs-mono">{s || '-'}</span>
+                          },
+                          {
+                            title: t('common.actions'),
+                            width: 130,
+                            render: (_, row) => (
+                              <Button
+                                size="small"
+                                danger
+                                type={row.isRootBlocker ? 'primary' : 'default'}
+                                icon={<StopOutlined />}
+                                onClick={() => handleKillSession(row.sessionId)}
+                              >
+                                {row.isRootBlocker ? 'Kill 阻塞源' : t('diagnostics.killSession')}
+                              </Button>
+                            )
+                          }
+                        ]}
+                      />
+                    )}
+                  </Card>
+
+                  <Card size="small" title="实时活动会话明细">
                     <Table
                       rowKey="sessionId"
                       size="small"
@@ -590,6 +742,81 @@ export const DiagnosticsPage: React.FC = () => {
             <Input value={webhookUrl} onChange={(e) => setWebhookUrl(e.target.value)} placeholder="https://open.feishu.cn/..." />
           </Form.Item>
         </Form>
+      </Modal>
+
+      {/* AI Index Diagnosis Modal */}
+      <Modal
+        title="AI 索引诊断与建索引建议"
+        open={Boolean(aiDiagSlow)}
+        width={680}
+        onCancel={() => setAiDiagSlow(null)}
+        footer={[
+          <Button key="close" onClick={() => setAiDiagSlow(null)}>
+            {t('common.close')}
+          </Button>,
+          aiDiagSlow?.suggestedIndexSql && (
+            <Button
+              key="ticket"
+              type="primary"
+              icon={<RocketOutlined />}
+              onClick={() => {
+                const idxSql = aiDiagSlow.suggestedIndexSql!;
+                setAiDiagSlow(null);
+                navigate('/tickets', {
+                  state: {
+                    kind: 'sql_change',
+                    assetId: selectedAsset?.id,
+                    title: 'AI 索引诊断建索引工单',
+                    prefillSql: idxSql
+                  }
+                });
+              }}
+            >
+              转建索引工单
+            </Button>
+          )
+        ].filter(Boolean)}
+      >
+        {aiDiagSlow && (
+          <Space direction="vertical" style={{ width: '100%' }} size={12}>
+            <Descriptions bordered size="small" column={3}>
+              <Descriptions.Item label="执行次数">{aiDiagSlow.execCount}</Descriptions.Item>
+              <Descriptions.Item label="平均耗时">{aiDiagSlow.avgTimeMs} ms</Descriptions.Item>
+              <Descriptions.Item label="扫描行数">{aiDiagSlow.rowsExamined}</Descriptions.Item>
+            </Descriptions>
+
+            <div>
+              <Typography.Text strong>慢 SQL 样本</Typography.Text>
+              <div style={{ height: 100, marginTop: 6 }}>
+                <CodeMirrorEditor value={aiDiagSlow.sampleSql} language="sql" readOnly />
+              </div>
+            </div>
+
+            <Alert
+              type="info"
+              showIcon
+              message="AI 索引诊断结论"
+              description={
+                aiDiagSlow.aiSuggestion ||
+                '建议为 WHERE 过滤列与 ORDER BY 排序列建立联合索引，避免大表全表扫描与 Filesort。'
+              }
+            />
+
+            <div>
+              <Typography.Text strong>推荐建索引 DDL</Typography.Text>
+              <div style={{ height: 95, marginTop: 6 }}>
+                <CodeMirrorEditor
+                  value={
+                    aiDiagSlow.suggestedIndexSql ||
+                    '-- 暂未生成推荐索引 DDL，请结合执行计划确认过滤列选择性'
+                  }
+                  language="sql"
+                  readOnly
+                />
+              </div>
+            </div>
+          </Space>
+        )}
       </Modal>
     </ProdWatermarkGuard>
   );

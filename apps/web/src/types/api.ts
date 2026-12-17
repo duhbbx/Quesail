@@ -124,6 +124,8 @@ export interface AssetItem {
   username?: string;
   readOnly: boolean;
   recEnabled: -1 | 0 | 1;
+  hideEndpoint?: boolean;
+  endpointHidden?: boolean;
   createdMs: number;
   updatedMs: number;
 }
@@ -635,6 +637,60 @@ export interface TicketApprovalRecord {
   decidedMs: number;
 }
 
+export interface RelatedTableImpact {
+  table: string;
+  relation: string;
+  estimatedRows?: number;
+  detail?: string;
+}
+
+export interface StatementImpact {
+  statementIndex: number;
+  operation: string;
+  targetTable: string;
+  affectedRows: number;
+  estimated: boolean;
+  hasWhere: boolean;
+  warning?: string;
+}
+
+export interface TicketImpactReport {
+  totalAffectedRows: number;
+  exactCount: boolean;
+  hasMissingWhere: boolean;
+  warnings: string[];
+  statements: StatementImpact[];
+  relatedImpacts: RelatedTableImpact[];
+  analyzedAtMs: number;
+  error?: string;
+}
+
+export interface TicketPayload {
+  database?: string;
+  schema?: string;
+  sql?: string;
+  exportFormat?: 'csv' | 'json' | 'xlsx';
+  exportRowCap?: number;
+  exportMaxRows?: number;
+  requestedCapabilities?: string[];
+  expireHours?: number;
+  reason?: string;
+  impact?: TicketImpactReport;
+}
+
+export interface SubmitTicketPayload {
+  ticketKind: TicketKind;
+  projectId?: string;
+  assetId: string;
+  title: string;
+  workflowTplId?: string;
+  schema?: string;
+  payload?: TicketPayload;
+  payloadJson?: TicketPayload;
+  rollbackSql?: string;
+  schedExecMs?: number;
+}
+
 export interface TicketItem {
   id: string;
   ticketNo: string;
@@ -650,15 +706,8 @@ export interface TicketItem {
   ticketState: TicketState;
   riskLevel: RiskLevel;
   title: string;
-  payloadJson: {
-    database?: string;
-    sql?: string;
-    exportFormat?: 'csv' | 'json' | 'xlsx';
-    exportRowCap?: number;
-    requestedCapabilities?: string[];
-    expireHours?: number;
-    reason?: string;
-  };
+  payload?: TicketPayload;
+  payloadJson: TicketPayload;
   policyJson?: PolicyCheckResponse;
   rollbackSql?: string;
   execLogJson?: Array<{
@@ -675,6 +724,7 @@ export interface TicketItem {
   };
   approvals?: TicketApprovalRecord[];
   schedExecMs?: number;
+  schedWindowLabel?: string;
   createdMs: number;
   updatedMs: number;
 }
@@ -910,6 +960,7 @@ export interface AiConfigResponse {
   model: string;
   temperature: number;
   hasApiKey: boolean;
+  canConfigure?: boolean;
 }
 
 export interface AiChatRequest {
@@ -967,4 +1018,217 @@ export interface CreateMigrationPayload {
   targetDb?: string;
   tables: string[];
   options: MigrationOptions;
+}
+
+// Group 1-5 Platform V2 Extensions
+
+export interface SymbolInfoColumn {
+  name: string;
+  type: string;
+  primaryKey?: boolean;
+  comment?: string;
+}
+
+export interface SymbolInfoResponse {
+  found: boolean;
+  kind: string;
+  schema?: string;
+  name: string;
+  tableName?: string;
+  detail?: string;
+  comment?: string;
+  columns?: SymbolInfoColumn[];
+  signature?: string;
+  targetKind?: string;
+  from?: number;
+  to?: number;
+}
+
+export interface OptimizeSqlAdviceItem {
+  title: string;
+  detail: string;
+  line?: number;
+}
+
+export interface OptimizeSqlResponse {
+  ok: boolean;
+  elapsedMs: number;
+  baselineCost: number;
+  bestCost: number;
+  rulesApplied: string[];
+  advice: OptimizeSqlAdviceItem[];
+  planReport?: string;
+  diagnostics?: SqlDiagnosticItem[];
+}
+
+export interface ConvertSqlChangeItem {
+  statement?: number | string;
+  before: string;
+  after: string;
+}
+
+export interface ConvertSqlResponse {
+  ok: boolean;
+  targetValidated: boolean;
+  sourceDialect: string;
+  targetDialect: string;
+  convertedSql: string;
+  notes?: string[];
+  changes?: ConvertSqlChangeItem[];
+  diagnostics?: SqlDiagnosticItem[];
+}
+
+export interface ObjectDependencyNode {
+  id: string;
+  name: string;
+  kind: string;
+  schema?: string;
+}
+
+export interface ObjectDependencyEdge {
+  from: string;
+  to: string;
+  relation: string;
+}
+
+export interface DependenciesResponse {
+  nodes: ObjectDependencyNode[];
+  edges: ObjectDependencyEdge[];
+}
+
+export interface ExportJobItem {
+  id: string;
+  assetId: string;
+  assetName?: string;
+  database?: string;
+  sql: string;
+  format: 'csv' | 'jsonl' | 'sql' | string;
+  status: 'queued' | 'running' | 'completed' | 'failed' | string;
+  rowCount?: number;
+  fileBytes?: number;
+  fileName?: string;
+  errorMsg?: string;
+  createdBy?: string;
+  createdMs: number;
+  completedMs?: number;
+}
+
+export interface ScheduledSqlTask {
+  id: string;
+  name: string;
+  assetId: string;
+  assetName?: string;
+  database?: string;
+  sql: string;
+  cronExpr: string;
+  channelId?: string;
+  channelName?: string;
+  isEnabled: boolean;
+  lastStatus?: string;
+  lastRunMs?: number;
+  lastMessage?: string;
+  createdMs: number;
+  updatedMs?: number;
+}
+
+export interface ScheduledSqlRunResult {
+  ok?: boolean;
+  runId?: string;
+  rowCount?: number;
+  elapsedMs?: number;
+  status?: string;
+  message?: string;
+}
+
+export interface NoSqlInspectResponse {
+  kind: string;
+  summary?: Record<string, unknown>;
+  items?: Array<Record<string, unknown>>;
+  documents?: unknown[];
+  raw?: string;
+  message?: string;
+}
+
+export interface SshBatchExecResultItem {
+  assetId: string;
+  assetName?: string;
+  host?: string;
+  status: 'ok' | 'blocked' | 'error' | string;
+  exitCode?: number;
+  stdout?: string;
+  stderr?: string;
+  reason?: string;
+  elapsedMs?: number;
+}
+
+export interface SshBatchExecResponse {
+  results: SshBatchExecResultItem[];
+}
+
+export interface ActiveSshSession {
+  id: string;
+  assetId: string;
+  assetName?: string;
+  host?: string;
+  username?: string;
+  clientIp?: string;
+  startedMs: number;
+  lastActiveMs?: number;
+  status: string;
+}
+
+export interface SshSessionWatchResponse {
+  sessionId: string;
+  snapshot: string;
+  updatedMs?: number;
+  status?: string;
+}
+
+export interface MfaStatusResponse {
+  enabled: boolean;
+  issuer?: string;
+  account?: string;
+  recoveryCodesRemaining?: number;
+  updatedMs?: number;
+}
+
+export interface MfaSetupResponse {
+  secret: string;
+  otpauthUrl: string;
+  qrSvg?: string;
+}
+
+export interface MfaVerifyResponse {
+  enabled: boolean;
+  verified: boolean;
+  recoveryCodes?: string[];
+}
+
+export type NotificationChannelKind = 'feishu' | 'dingtalk' | 'wecom' | 'webhook';
+
+export interface NotificationChannel {
+  id: string;
+  name: string;
+  kind: NotificationChannelKind | string;
+  webhookUrl: string;
+  secret?: string;
+  isEnabled: boolean;
+  createdMs: number;
+  updatedMs?: number;
+}
+
+export interface TicketScheduleInfo {
+  ticketId: string;
+  scheduledMs?: number;
+  windowLabel?: string;
+  status?: string;
+}
+
+export interface DesktopSyncBundle {
+  version?: string;
+  exportedAtMs?: number;
+  groups?: Array<{ id: string; name: string }>;
+  connections?: Array<Record<string, unknown>>;
+  settings?: Record<string, unknown>;
+  [key: string]: unknown;
 }

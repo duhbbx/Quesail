@@ -1,4 +1,5 @@
 import type {
+  ActiveSshSession,
   AiChatRequest,
   AiChatResponse,
   AiConfigResponse,
@@ -7,19 +8,29 @@ import type {
   AuthUser,
   CatalogNode,
   CatalogResponse,
+  ConvertSqlResponse,
   CreateMigrationPayload,
   DbMonitorSnapshot,
   CompleteSqlResponse,
+  DependenciesResponse,
+  DesktopSyncBundle,
   DiagnoseSqlResponse,
   EnvPolicyItem,
   ExplainResponse,
+  ExportJobItem,
   FormatSqlResponse,
   HealthResponse,
   InfraInspectResponse,
   InspectionReport,
   InspectionSchedule,
+  MfaSetupResponse,
+  MfaStatusResponse,
+  MfaVerifyResponse,
   MigrationJobItem,
+  NoSqlInspectResponse,
+  NotificationChannel,
   ObjectSourceResponse,
+  OptimizeSqlResponse,
   PolicyCheckResponse,
   ProjectItem,
   QuesailImportPayload,
@@ -32,16 +43,22 @@ import type {
   RoleItem,
   RolePermissionMatrix,
   SavedQueryRecord,
+  ScheduledSqlRunResult,
+  ScheduledSqlTask,
   SchemaResponse,
   SemanticHighlightPreset,
   ServerOpsKind,
   ServerOpsResponse,
   SftpEntry,
   SlowSqlEntry,
+  SshBatchExecResponse,
   SshCmdRule,
   SshCommandCheckResponse,
   SshPresetsResponse,
   SshRecordingItem,
+  SshSessionWatchResponse,
+  SubmitTicketPayload,
+  SymbolInfoResponse,
   TerminalColorPreset,
   TableDataCommitPayload,
   TableDataCommitResponse,
@@ -50,8 +67,10 @@ import type {
   TableDdlPreviewPayload,
   TableDdlPreviewResponse,
   TableDetailResponse,
+  TicketImpactReport,
   TicketItem,
-  TicketKind,
+  TicketPayload,
+  TicketScheduleInfo,
   UserItem,
   WarmMetadataResponse,
   WorkflowTemplate,
@@ -250,7 +269,80 @@ const previewStore = {
   auditLogs: clone(DEMO_AUDIT_LOGS),
   recordings: clone(DEMO_RECORDINGS),
   monitor: clone(DEMO_MONITOR),
-  queryHistory: clone(DEMO_QUERY_HISTORY)
+  queryHistory: clone(DEMO_QUERY_HISTORY),
+  exports: [
+    {
+      id: 'exp-demo-1',
+      assetId: 'asset-pg-prod',
+      assetName: 'prod-orders-pg16',
+      database: 'orders_prod',
+      sql: 'SELECT id, order_no, customer_phone, email, status, amount_cents FROM public.orders ORDER BY id DESC LIMIT 200;',
+      format: 'csv',
+      status: 'completed',
+      rowCount: 200,
+      fileBytes: 18432,
+      fileName: 'orders_masked_demo.csv',
+      createdBy: 'admin',
+      createdMs: Date.now() - 3600_000,
+      completedMs: Date.now() - 3598_000
+    }
+  ] as ExportJobItem[],
+  scheduledSql: [
+    {
+      id: 'sched-sql-1',
+      name: '每日异常订单巡检汇总',
+      assetId: 'asset-pg-prod',
+      assetName: 'prod-orders-pg16',
+      database: 'orders_prod',
+      sql: "SELECT status, COUNT(*) AS cnt FROM public.orders WHERE created_at >= now() - interval '1 day' GROUP BY status;",
+      cronExpr: '0 8 * * *',
+      channelId: 'ch-feishu-1',
+      channelName: '核心运维飞书群',
+      isEnabled: true,
+      lastStatus: 'succeeded',
+      lastRunMs: Date.now() - 7200_000,
+      lastMessage: '返回 4 行结果并已推送到飞书机器人',
+      createdMs: Date.now() - 86400_000
+    }
+  ] as ScheduledSqlTask[],
+  notificationChannels: [
+    {
+      id: 'ch-feishu-1',
+      name: '核心运维飞书群',
+      kind: 'feishu',
+      webhookUrl: 'https://open.feishu.cn/open-apis/bot/v2/hook/demo-token',
+      isEnabled: true,
+      createdMs: Date.now() - 86400_000 * 3
+    },
+    {
+      id: 'ch-dingtalk-1',
+      name: 'DBA 值班钉钉告警',
+      kind: 'dingtalk',
+      webhookUrl: 'https://oapi.dingtalk.com/robot/send?access_token=demo-token',
+      isEnabled: true,
+      createdMs: Date.now() - 86400_000 * 2
+    }
+  ] as NotificationChannel[],
+  mfaStatus: {
+    enabled: false,
+    issuer: 'Quesail Platform',
+    account: 'admin@quesail.local',
+    recoveryCodesRemaining: 0,
+    updatedMs: Date.now()
+  } as MfaStatusResponse,
+  activeSshSessions: [
+    {
+      id: 'ssh-sess-101',
+      assetId: 'asset-ssh-prod',
+      assetName: 'prod-app-node-01',
+      host: '10.20.1.18',
+      username: 'opsadmin',
+      clientIp: '192.168.10.25',
+      startedMs: Date.now() - 420_000,
+      lastActiveMs: Date.now() - 3_000,
+      status: 'active'
+    }
+  ] as ActiveSshSession[]
 };
 
 type RawRecord = Record<string, any>;
@@ -429,6 +521,89 @@ export function normalizeAuthUser(rawInput: unknown): AuthUser {
     roles: roleCodes,
     rawCapabilities: rawCapList,
     permissions
+  };
+}
+
+function normalizeTicket(rawInput: unknown): TicketItem {
+  const raw = (rawInput || {}) as RawRecord;
+  const t = (raw.ticket && typeof raw.ticket === 'object' ? raw.ticket : raw) as RawRecord;
+  const payloadObj = ((t.payload && typeof t.payload === 'object' ? t.payload : t.payloadJson) || {}) as TicketPayload;
+  const wfVer = raw.workflowVersion as RawRecord | undefined;
+  const wfGraph = t.workflowGraph ?? wfVer?.graph ?? wfVer?.graphJson;
+  const approvals = Array.isArray(t.approvals)
+    ? t.approvals
+    : Array.isArray(raw.approvals)
+    ? raw.approvals
+    : [];
+  const baseAsset = !t.assetName && t.assetId ? previewStore.assets.find((a) => a.id === t.assetId) : undefined;
+  return {
+    ...(t as unknown as TicketItem),
+    assetName: t.assetName || baseAsset?.assetName,
+    payload: payloadObj,
+    payloadJson: payloadObj,
+    policyJson: t.policyJson ?? t.policy,
+    execLogJson: t.execLogJson ?? t.execLog,
+    workflowGraph: wfGraph,
+    approvals
+  };
+}
+
+function buildDemoTicketImpact(sqlText: string): TicketImpactReport {
+  const stmts = sqlText
+    .split(';')
+    .map((s) => s.trim())
+    .filter((s) => s && !s.startsWith('--'));
+  const statements = (stmts.length > 0 ? stmts : [sqlText.trim()]).filter(Boolean).map((stmt, idx) => {
+    const upper = stmt.toUpperCase();
+    const isDelete = /\bDELETE\b/.test(upper);
+    const isUpdate = /\bUPDATE\b/.test(upper);
+    const isDdl = /\b(ALTER|DROP|TRUNCATE|CREATE)\b/.test(upper);
+    const hasWhere = isDdl ? true : /\bWHERE\b/.test(upper);
+    const tableMatch =
+      /\b(?:FROM|UPDATE|INTO|TABLE|ON)\s+([a-zA-Z0-9_."`]+)/i.exec(stmt)?.[1]?.replace(/["`]/g, '') || 'public.orders';
+    const affectedRows = isDdl ? 0 : hasWhere ? 1 : 12840;
+    const warning =
+      (isDelete || isUpdate) && !hasWhere
+        ? '未检测到 WHERE 过滤条件，将影响全表数据'
+        : isDdl
+        ? 'DDL 结构变更可能触发表锁或索引重建'
+        : undefined;
+    return {
+      statementIndex: idx,
+      operation: isDelete ? 'DELETE' : isUpdate ? 'UPDATE' : isDdl ? 'DDL' : 'SELECT',
+      targetTable: tableMatch,
+      affectedRows,
+      estimated: !hasWhere || isDdl,
+      hasWhere,
+      warning
+    };
+  });
+  const hasMissingWhere = statements.some((s) => !s.hasWhere);
+  const totalAffectedRows = statements.reduce((sum, s) => sum + s.affectedRows, 0);
+  const warnings: string[] = [];
+  if (hasMissingWhere) {
+    warnings.push('存在缺少 WHERE 条件的更新或删除语句，可能导致全表行受影响');
+  }
+  return {
+    totalAffectedRows,
+    exactCount: !hasMissingWhere,
+    hasMissingWhere,
+    warnings,
+    statements,
+    relatedImpacts: [
+      {
+        table: 'public.order_items',
+        relation: 'foreign_key',
+        estimatedRows: totalAffectedRows > 0 ? totalAffectedRows * 3 : 0,
+        detail: '外键 fk_order_items_order_id 引用目标主表'
+      },
+      {
+        table: 'public.v_daily_order_summary',
+        relation: 'view',
+        detail: '汇总视图依赖目标表字段'
+      }
+    ],
+    analyzedAtMs: Date.now()
   };
 }
 
@@ -692,6 +867,7 @@ export const api = {
         username: payload.username,
         readOnly: payload.readOnly ?? false,
         recEnabled: payload.recEnabled ?? -1,
+        hideEndpoint: Boolean(payload.hideEndpoint),
         createdMs: Date.now(),
         updatedMs: Date.now()
       };
@@ -923,7 +1099,10 @@ export const api = {
     return raw as QueryResultResponse;
   },
 
-  policyCheck: async (assetId: string, payload: { database?: string; sql: string }): Promise<PolicyCheckResponse> => {
+  policyCheck: async (
+    assetId: string,
+    payload: { database?: string; schema?: string; sql: string }
+  ): Promise<PolicyCheckResponse> => {
     const raw = await request<RawRecord>(
       `/workbench/${assetId}/policy-check`,
       { method: 'POST', body: JSON.stringify(payload) },
@@ -999,6 +1178,11 @@ export const api = {
     }
     return raw as PolicyCheckResponse;
   },
+
+  checkSqlPolicy: (
+    assetId: string,
+    payload: { database?: string; schema?: string; sql: string }
+  ): Promise<PolicyCheckResponse> => api.policyCheck(assetId, payload),
 
   getWorkbenchCatalog: async (
     assetId: string,
@@ -1608,9 +1792,9 @@ export const api = {
   },
 
   // Tickets
-  listTickets: async (filters?: { state?: string; kind?: string; env?: string; pendingMe?: boolean }): Promise<{ items: TicketItem[] }> =>
-    ensureItems(
-      await request<{ items?: TicketItem[] | null }>(
+  listTickets: async (filters?: { state?: string; kind?: string; env?: string; pendingMe?: boolean }): Promise<{ items: TicketItem[] }> => {
+    const res = ensureItems(
+      await request<{ items?: RawRecord[] | null }>(
         `/tickets?${new URLSearchParams(
           Object.entries(filters || {})
             .filter(([, v]) => v !== undefined && v !== '')
@@ -1624,25 +1808,37 @@ export const api = {
             if (filters?.env && t.envTier !== filters.env) return false;
             if (filters?.pendingMe && t.ticketState !== 'pending') return false;
             return true;
-          })
+          }) as unknown as RawRecord[]
         })
       )
-    ),
+    );
+    return { items: res.items.map((item) => normalizeTicket(item)) };
+  },
 
-  getTicket: (ticketId: string) =>
-    request<TicketItem>(`/tickets/${ticketId}`, { method: 'GET' }, () => {
-      return previewStore.tickets.find((t) => t.id === ticketId) || previewStore.tickets[0];
-    }),
+  getTicket: async (ticketId: string): Promise<TicketItem> => {
+    const raw = await request<RawRecord>(`/tickets/${ticketId}`, { method: 'GET' }, () => {
+      return (previewStore.tickets.find((t) => t.id === ticketId) || previewStore.tickets[0]) as unknown as RawRecord;
+    });
+    return normalizeTicket(raw);
+  },
 
-  createTicket: (payload: {
-    ticketKind: TicketKind;
-    assetId: string;
-    title: string;
-    payloadJson: TicketItem['payloadJson'];
-    rollbackSql?: string;
-    schedExecMs?: number;
-  }) =>
-    request<TicketItem>('/tickets', { method: 'POST', body: JSON.stringify(payload) }, () => {
+  createTicket: async (payload: SubmitTicketPayload): Promise<TicketItem> => {
+    const resolvedPayload: TicketPayload = {
+      ...(payload.payload ?? payload.payloadJson ?? {}),
+      ...(payload.schema ? { schema: payload.schema } : {})
+    };
+    const bodyPayload = {
+      ticketKind: payload.ticketKind,
+      projectId: payload.projectId,
+      assetId: payload.assetId,
+      title: payload.title,
+      workflowTplId: payload.workflowTplId,
+      schema: payload.schema ?? resolvedPayload.schema,
+      payload: resolvedPayload,
+      rollbackSql: payload.rollbackSql,
+      schedExecMs: payload.schedExecMs
+    };
+    const raw = await request<RawRecord>('/tickets', { method: 'POST', body: JSON.stringify(bodyPayload) }, () => {
       const asset = previewStore.assets.find((a) => a.id === payload.assetId) || previewStore.assets[0];
       const tkt: TicketItem = {
         id: `tkt-${Date.now()}`,
@@ -1659,7 +1855,8 @@ export const api = {
         ticketState: 'pending',
         riskLevel: asset.envTier === 'prod' ? 'high' : 'medium',
         title: payload.title,
-        payloadJson: payload.payloadJson,
+        payload: resolvedPayload,
+        payloadJson: resolvedPayload,
         rollbackSql: payload.rollbackSql,
         workflowGraph: clone(previewStore.workflows[0].draftGraph),
         approvals: [],
@@ -1668,14 +1865,60 @@ export const api = {
         updatedMs: Date.now()
       };
       previewStore.tickets.unshift(tkt);
-      return tkt;
-    }),
+      return tkt as unknown as RawRecord;
+    });
+    return normalizeTicket(raw);
+  },
 
-  approveTicket: (
+  previewTicketImpact: async (payload: {
+    assetId: string;
+    database?: string;
+    schema?: string;
+    sql: string;
+  }): Promise<TicketImpactReport> => {
+    const raw = await request<RawRecord>(
+      '/tickets/preview-impact',
+      { method: 'POST', body: JSON.stringify(payload) },
+      () => buildDemoTicketImpact(payload.sql)
+    );
+    return (raw.impact ?? raw) as TicketImpactReport;
+  },
+
+  refreshTicketImpact: async (ticketId: string): Promise<{ impact: TicketImpactReport; ticket?: TicketItem }> => {
+    const raw = await request<RawRecord>(
+      `/tickets/${ticketId}/refresh-impact`,
+      { method: 'POST' },
+      () => {
+        const found = previewStore.tickets.find((x) => x.id === ticketId);
+        const sqlText = found?.payload?.sql ?? found?.payloadJson?.sql ?? '';
+        const impact = buildDemoTicketImpact(sqlText);
+        if (found) {
+          const nextPayload: TicketPayload = { ...(found.payload ?? found.payloadJson), impact };
+          found.payload = nextPayload;
+          found.payloadJson = nextPayload;
+          found.updatedMs = Date.now();
+        }
+        return {
+          impact,
+          ticket: found ? normalizeTicket(found) : undefined
+        };
+      }
+    );
+    if (raw.ticket || raw.impact) {
+      const normalized = raw.ticket ? normalizeTicket(raw.ticket) : undefined;
+      return {
+        impact: (raw.impact ?? normalized?.payload?.impact ?? raw) as TicketImpactReport,
+        ticket: normalized
+      };
+    }
+    return { impact: raw as unknown as TicketImpactReport };
+  },
+
+  approveTicket: async (
     ticketId: string,
     payload: { decision: 'approve' | 'reject' | 'transfer' | 'comment'; remark?: string }
-  ) =>
-    request<TicketItem>(`/tickets/${ticketId}/approve`, { method: 'POST', body: JSON.stringify(payload) }, () => {
+  ): Promise<TicketItem> => {
+    const raw = await request<RawRecord>(`/tickets/${ticketId}/approve`, { method: 'POST', body: JSON.stringify(payload) }, () => {
       const t = previewStore.tickets.find((x) => x.id === ticketId)!;
       t.approvals = [
         ...(t.approvals || []),
@@ -1697,18 +1940,21 @@ export const api = {
         t.ticketState = 'rejected';
       }
       t.updatedMs = Date.now();
-      return clone(t);
-    }),
+      return clone(t) as unknown as RawRecord;
+    });
+    return normalizeTicket(raw);
+  },
 
-  executeTicket: (ticketId: string) =>
-    request<TicketItem>(`/tickets/${ticketId}/execute`, { method: 'POST' }, () => {
+  executeTicket: async (ticketId: string): Promise<TicketItem> => {
+    const raw = await request<RawRecord>(`/tickets/${ticketId}/execute`, { method: 'POST' }, () => {
       const t = previewStore.tickets.find((x) => x.id === ticketId)!;
       t.ticketState = 'succeeded';
       t.curNodeId = 'n-end';
+      const sqlText = t.payload?.sql ?? t.payloadJson?.sql ?? '';
       t.execLogJson = [
         {
           statementIndex: 0,
-          sqlPreview: (t.payloadJson.sql || '').slice(0, 100),
+          sqlPreview: sqlText.slice(0, 100),
           affectedRows: 1,
           elapsedMs: 42,
           status: 'succeeded',
@@ -1716,12 +1962,21 @@ export const api = {
         }
       ];
       t.updatedMs = Date.now();
-      return clone(t);
-    }),
+      return clone(t) as unknown as RawRecord;
+    });
+    return normalizeTicket(raw);
+  },
 
-  createRollbackTicket: (ticketId: string) =>
-    request<TicketItem>(`/tickets/${ticketId}/rollback`, { method: 'POST' }, () => {
+  createRollbackTicket: async (ticketId: string): Promise<TicketItem> => {
+    const raw = await request<RawRecord>(`/tickets/${ticketId}/rollback`, { method: 'POST' }, () => {
       const orig = previewStore.tickets.find((x) => x.id === ticketId)!;
+      const origPayload = orig.payload ?? orig.payloadJson;
+      const rbPayload: TicketPayload = {
+        database: origPayload.database,
+        schema: origPayload.schema,
+        sql: orig.rollbackSql || '-- rollback',
+        reason: `基于工单 ${orig.ticketNo} 发起逆向回滚`
+      };
       const rb: TicketItem = {
         ...clone(orig),
         id: `tkt-rb-${Date.now()}`,
@@ -1729,18 +1984,17 @@ export const api = {
         title: `[回滚] ${orig.title}`,
         ticketState: 'pending',
         curNodeId: 'n-app-high',
-        payloadJson: {
-          database: orig.payloadJson.database,
-          sql: orig.rollbackSql || '-- rollback',
-          reason: `基于工单 ${orig.ticketNo} 发起逆向回滚`
-        },
+        payload: rbPayload,
+        payloadJson: rbPayload,
         execLogJson: undefined,
         createdMs: Date.now(),
         updatedMs: Date.now()
       };
       previewStore.tickets.unshift(rb);
-      return rb;
-    }),
+      return rb as unknown as RawRecord;
+    });
+    return normalizeTicket(raw);
+  },
 
   // Inspections & Diagnostics
   listInspectionSchedules: async (): Promise<{ items: InspectionSchedule[] }> =>
@@ -2070,7 +2324,8 @@ export const api = {
       baseUrl: '',
       model: 'gpt-4o-mini',
       temperature: 0.2,
-      hasApiKey: false
+      hasApiKey: false,
+      canConfigure: true
     })),
 
   saveAiConfig: (payload: { provider: string; baseUrl: string; model: string; apiKey?: string; temperature: number }) =>
@@ -2082,7 +2337,8 @@ export const api = {
         baseUrl: payload.baseUrl,
         model: payload.model,
         temperature: payload.temperature,
-        hasApiKey: Boolean(payload.apiKey)
+        hasApiKey: Boolean(payload.apiKey),
+        canConfigure: true
       })
     ),
 
@@ -2134,6 +2390,617 @@ export const api = {
       })
     );
     return res.job;
+  },
+
+  // Group 1: Symbol Lookup, C++ SQL Optimizer, Dialect Converter, Dependencies
+  lookupSymbol: async (
+    assetId: string,
+    payload: { driver?: string; database?: string; schema?: string; sql: string; cursor: number; symbol?: string }
+  ): Promise<SymbolInfoResponse | null> => {
+    try {
+      return await request<SymbolInfoResponse>(
+        `/workbench/${encodeURIComponent(assetId)}/symbol-info`,
+        { method: 'POST', body: JSON.stringify(payload) },
+        () => {
+          const text = payload.sql || '';
+          const cur = Math.max(0, Math.min(payload.cursor, text.length));
+          let start = cur;
+          while (start > 0 && /[\w.$]/.test(text[start - 1])) start--;
+          let end = cur;
+          while (end < text.length && /[\w.$]/.test(text[end])) end++;
+          const rawToken = (payload.symbol || text.slice(start, end)).trim();
+          const token = rawToken.includes('.') ? rawToken.split('.').pop() || rawToken : rawToken;
+          if (!token) {
+            return { found: false, kind: 'unknown', name: '' };
+          }
+          const matchedTable = DEMO_SCHEMA.tables.find(
+            (tb) => tb.name.toLowerCase() === token.toLowerCase()
+          );
+          if (matchedTable) {
+            return {
+              found: true,
+              kind: matchedTable.kind,
+              schema: matchedTable.schema,
+              name: matchedTable.name,
+              tableName: matchedTable.name,
+              detail: `${matchedTable.schema}.${matchedTable.name} (${matchedTable.columns.length} columns)`,
+              comment: matchedTable.comment || '示例数据表',
+              columns: matchedTable.columns.map((c) => ({
+                name: c.name,
+                type: c.type,
+                primaryKey: c.primaryKey
+              })),
+              targetKind: matchedTable.kind,
+              from: start,
+              to: end
+            };
+          }
+          return { found: false, kind: 'unknown', name: token, from: start, to: end };
+        }
+      );
+    } catch {
+      return null;
+    }
+  },
+
+  optimizeSql: (
+    assetId: string,
+    payload: { driver?: string; database?: string; schema?: string; sql: string }
+  ) =>
+    request<OptimizeSqlResponse>(
+      `/workbench/${encodeURIComponent(assetId)}/optimize-sql`,
+      { method: 'POST', body: JSON.stringify(payload) },
+      () => ({
+        ok: true,
+        elapsedMs: 14,
+        baselineCost: 1420.5,
+        bestCost: 186.2,
+        rulesApplied: ['PredicatePushdown', 'ProjectionPruning', 'LimitPushdown', 'IndexSeekRewrite'],
+        advice: [
+          {
+            title: '避免 SELECT * 减少回表开销',
+            detail: '建议显式投影业务所需列，可配合覆盖索引消除回表 IO。',
+            line: 1
+          },
+          {
+            title: 'WHERE 条件列建议建立联合索引',
+            detail: '对高频过滤字段与排序字段建立组合索引 (status, id DESC)，预估扫描成本下降 86%。',
+            line: 3
+          }
+        ],
+        planReport:
+          'Limit (cost=0.43..186.20 rows=100)\n  -> Index Scan Backward using idx_orders_status_id on orders (cost=0.43..186.20 rows=100)\n       Filter: (status = \'PAID\')',
+        diagnostics: []
+      })
+    ),
+
+  convertSql: (
+    assetId: string,
+    payload: { sourceDriver?: string; targetDriver: string; database?: string; schema?: string; sql: string }
+  ) =>
+    request<ConvertSqlResponse>(
+      `/workbench/${encodeURIComponent(assetId)}/convert-sql`,
+      { method: 'POST', body: JSON.stringify(payload) },
+      () => {
+        const src = payload.sourceDriver || 'postgresql';
+        const tgt = payload.targetDriver;
+        let converted = payload.sql;
+        const changes: ConvertSqlResponse['changes'] = [];
+        if (tgt === 'mysql' && /LIMIT\s+(\d+)\s+OFFSET\s+(\d+)/i.test(converted)) {
+          const prev = converted;
+          converted = converted.replace(/LIMIT\s+(\d+)\s+OFFSET\s+(\d+)/gi, 'LIMIT $2, $1');
+          changes.push({ statement: 1, before: prev, after: converted });
+        } else if (tgt === 'oracle' && /\bLIMIT\s+(\d+)/i.test(converted)) {
+          const prev = converted;
+          converted = converted.replace(/\bLIMIT\s+(\d+)/gi, 'FETCH FIRST $1 ROWS ONLY');
+          changes.push({ statement: 1, before: prev, after: converted });
+        } else if (tgt === 'mssql' && /\bSELECT\s+/i.test(converted) && /\bLIMIT\s+(\d+)/i.test(converted)) {
+          const m = /\bLIMIT\s+(\d+)/i.exec(converted);
+          const prev = converted;
+          if (m) {
+            converted = converted.replace(/\bSELECT\s+/i, `SELECT TOP ${m[1]} `).replace(/\bLIMIT\s+\d+/gi, '');
+            changes.push({ statement: 1, before: prev, after: converted });
+          }
+        }
+        return {
+          ok: true,
+          targetValidated: true,
+          sourceDialect: src,
+          targetDialect: tgt,
+          convertedSql: converted,
+          notes: [`已从 ${src.toUpperCase()} 转换为 ${tgt.toUpperCase()} 语法规范并通过目标词法校验。`],
+          changes,
+          diagnostics: []
+        };
+      }
+    ),
+
+  getObjectDependencies: (assetId: string, database?: string) =>
+    request<DependenciesResponse>(
+      `/workbench/${encodeURIComponent(assetId)}/dependencies${database ? `?database=${encodeURIComponent(database)}` : ''}`,
+      { method: 'GET' },
+      () => ({
+        nodes: [
+          { id: 'public.customers', name: 'customers', kind: 'table', schema: 'public' },
+          { id: 'public.orders', name: 'orders', kind: 'table', schema: 'public' },
+          { id: 'public.order_items', name: 'order_items', kind: 'table', schema: 'public' },
+          { id: 'public.v_paid_orders', name: 'v_paid_orders', kind: 'view', schema: 'public' },
+          { id: 'public.fn_calc_gmv', name: 'fn_calc_gmv', kind: 'function', schema: 'public' }
+        ],
+        edges: [
+          { from: 'public.orders', to: 'public.customers', relation: 'FOREIGN_KEY' },
+          { from: 'public.order_items', to: 'public.orders', relation: 'FOREIGN_KEY' },
+          { from: 'public.v_paid_orders', to: 'public.orders', relation: 'VIEW_DEPENDS_ON' },
+          { from: 'public.fn_calc_gmv', to: 'public.v_paid_orders', relation: 'ROUTINE_READS' }
+        ]
+      })
+    ),
+
+  // Group 2: Async Masked Exports & Scheduled SQL
+  listExports: async (): Promise<{ items: ExportJobItem[] }> =>
+    ensureItems(
+      await request<{ items?: ExportJobItem[] | null }>('/exports', { method: 'GET' }, () => ({
+        items: previewStore.exports
+      }))
+    ),
+
+  createExport: async (payload: {
+    assetId: string;
+    database?: string;
+    sql: string;
+    format: 'csv' | 'jsonl' | 'sql';
+  }): Promise<ExportJobItem> => {
+    const raw = await request<RawRecord>(
+      '/exports',
+      { method: 'POST', body: JSON.stringify(payload) },
+      () => {
+        const asset = previewStore.assets.find((a) => a.id === payload.assetId);
+        const created: ExportJobItem = {
+          id: `exp-${Date.now()}`,
+          assetId: payload.assetId,
+          assetName: asset?.assetName || payload.assetId,
+          database: payload.database,
+          sql: payload.sql,
+          format: payload.format,
+          status: 'completed',
+          rowCount: DEMO_QUERY_RESULT.rows.length,
+          fileBytes: 2048,
+          fileName: `export_${Date.now()}.${payload.format}`,
+          createdBy: DEMO_USER.username,
+          createdMs: Date.now(),
+          completedMs: Date.now()
+        };
+        previewStore.exports.unshift(created);
+        return created;
+      }
+    );
+    return (raw.job ?? raw.item ?? raw) as ExportJobItem;
+  },
+
+  downloadExportFile: async (jobId: string, filename: string): Promise<void> => {
+    const triggerDownload = (blob: Blob) => {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename || `quesail-export-${jobId}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    };
+
+    if (isOfflineMode) {
+      const sample = [
+        DEMO_QUERY_RESULT.columns.join(','),
+        ...DEMO_QUERY_RESULT.rows.map((r) => r.map((c) => `"${String(c ?? '')}"`).join(','))
+      ].join('\n');
+      triggerDownload(new Blob([sample], { type: 'text/csv;charset=utf-8' }));
+      return;
+    }
+
+    const doFetch = async (token: string | null) => {
+      const headers = new Headers();
+      if (token) headers.set('Authorization', `Bearer ${token}`);
+      return fetch(`/api/v1/exports/${encodeURIComponent(jobId)}/download`, {
+        method: 'GET',
+        headers,
+        credentials: 'include'
+      });
+    };
+
+    let res = await doFetch(getAccessToken());
+    if (res.status === 401) {
+      const refreshed = await rotateRefreshToken();
+      if (refreshed) {
+        res = await doFetch(refreshed);
+      }
+    }
+    if (!res.ok) {
+      const text = await res.text().catch(() => res.statusText);
+      throw new ApiError(res.status, text || `下载导出文件失败 (HTTP ${res.status})`);
+    }
+    const blob = await res.blob();
+    triggerDownload(blob);
+  },
+
+  listScheduledSql: async (): Promise<{ items: ScheduledSqlTask[] }> =>
+    ensureItems(
+      await request<{ items?: ScheduledSqlTask[] | null }>('/scheduled-sql', { method: 'GET' }, () => ({
+        items: previewStore.scheduledSql
+      }))
+    ),
+
+  saveScheduledSql: async (
+    payload: Partial<ScheduledSqlTask> & { name: string; assetId: string; sql: string; cronExpr: string }
+  ): Promise<ScheduledSqlTask> => {
+    const raw = await request<RawRecord>(
+      '/scheduled-sql',
+      { method: 'POST', body: JSON.stringify(payload) },
+      () => {
+        const asset = previewStore.assets.find((a) => a.id === payload.assetId);
+        const channel = previewStore.notificationChannels.find((c) => c.id === payload.channelId);
+        if (payload.id) {
+          const idx = previewStore.scheduledSql.findIndex((t) => t.id === payload.id);
+          if (idx >= 0) {
+            previewStore.scheduledSql[idx] = {
+              ...previewStore.scheduledSql[idx],
+              ...payload,
+              assetName: asset?.assetName || previewStore.scheduledSql[idx].assetName,
+              channelName: channel?.name,
+              updatedMs: Date.now()
+            };
+            return previewStore.scheduledSql[idx];
+          }
+        }
+        const created: ScheduledSqlTask = {
+          id: `sched-sql-${Date.now()}`,
+          name: payload.name,
+          assetId: payload.assetId,
+          assetName: asset?.assetName || payload.assetId,
+          database: payload.database,
+          sql: payload.sql,
+          cronExpr: payload.cronExpr,
+          channelId: payload.channelId,
+          channelName: channel?.name,
+          isEnabled: payload.isEnabled ?? true,
+          lastStatus: 'pending',
+          createdMs: Date.now(),
+          updatedMs: Date.now()
+        };
+        previewStore.scheduledSql.unshift(created);
+        return created;
+      }
+    );
+    return (raw.task ?? raw.item ?? raw) as ScheduledSqlTask;
+  },
+
+  deleteScheduledSql: (id: string) =>
+    request<{ deleted?: boolean }>(
+      `/scheduled-sql/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+      () => {
+        previewStore.scheduledSql = previewStore.scheduledSql.filter((t) => t.id !== id);
+        return { deleted: true };
+      }
+    ),
+
+  runScheduledSql: (id: string) =>
+    request<ScheduledSqlRunResult>(
+      `/scheduled-sql/${encodeURIComponent(id)}/run`,
+      { method: 'POST' },
+      () => {
+        const idx = previewStore.scheduledSql.findIndex((t) => t.id === id);
+        if (idx >= 0) {
+          previewStore.scheduledSql[idx].lastStatus = 'succeeded';
+          previewStore.scheduledSql[idx].lastRunMs = Date.now();
+          previewStore.scheduledSql[idx].lastMessage = '预览执行完成 (12 ms, 返回 4 行)';
+        }
+        return { ok: true, rowCount: 4, elapsedMs: 12, status: 'succeeded', message: '定时任务触发执行成功' };
+      }
+    ),
+
+  // Group 3: NoSQL / MQ Inspector (MongoDB / Kafka / ZooKeeper / ClickHouse)
+  nosqlInspect: (
+    assetId: string,
+    payload: { action: string; target?: string; filter?: string; limit?: number }
+  ) =>
+    request<NoSqlInspectResponse>(
+      `/multimodal/${encodeURIComponent(assetId)}/nosql/inspect`,
+      { method: 'POST', body: JSON.stringify(payload) },
+      () => {
+        const asset = previewStore.assets.find((a) => a.id === assetId);
+        const drv = (asset?.driverKey || 'mongodb').toLowerCase();
+        if (drv.includes('kafka')) {
+          return {
+            kind: 'kafka',
+            summary: { brokers: 3, topics: 6, consumerGroups: 4, status: 'healthy' },
+            items: [
+              { name: 'orders.paid.events', partitions: 12, replicationFactor: 3, lag: 0 },
+              { name: 'audit.trail.stream', partitions: 6, replicationFactor: 3, lag: 2 },
+              { name: 'dlq.payment.retry', partitions: 3, replicationFactor: 3, lag: 14 }
+            ],
+            documents: payload.target
+              ? [
+                  { partition: 0, offset: 48120, key: 'ORD-2026-0091', value: { event: 'ORDER_PAID', amountCents: 19900 } },
+                  { partition: 1, offset: 48121, key: 'ORD-2026-0092', value: { event: 'ORDER_PAID', amountCents: 8900 } }
+                ]
+              : undefined
+          };
+        }
+        if (drv.includes('zookeeper') || drv === 'zk') {
+          return {
+            kind: 'zookeeper',
+            summary: { mode: 'leader', znodes: 128, latencyMs: 2 },
+            items: [
+              { path: '/quesail/cluster/leader', ephemeral: true, dataLength: 42 },
+              { path: '/quesail/config/routing', ephemeral: false, dataLength: 512 },
+              { path: '/brokers/ids/0', ephemeral: true, dataLength: 188 }
+            ],
+            raw: JSON.stringify({ leader: 'node-01', epoch: 14, updatedAt: new Date().toISOString() }, null, 2)
+          };
+        }
+        if (drv.includes('clickhouse')) {
+          return {
+            kind: 'clickhouse',
+            summary: { version: '24.8', tables: 8, totalRows: '18.4M', diskUsed: '1.8 GB' },
+            items: [
+              { name: 'events_log', engine: 'MergeTree', total_rows: 15420100, total_bytes: '1.4 GB' },
+              { name: 'sql_metrics_1m', engine: 'SummingMergeTree', total_rows: 3012000, total_bytes: '410 MB' }
+            ],
+            documents: payload.target
+              ? [{ ts: '2026-12-17 08:00:00', service: 'web-api', p99_ms: 18.4, qps: 612 }]
+              : undefined
+          };
+        }
+        return {
+          kind: 'mongodb',
+          summary: { database: asset?.dbName || 'app_nosql', collections: 4, storageSize: '256 MB' },
+          items: [
+            { name: 'order_snapshots', count: 48210, avgObjSize: 1240 },
+            { name: 'session_traces', count: 125400, avgObjSize: 640 },
+            { name: 'webhook_deliveries', count: 9412, avgObjSize: 880 }
+          ],
+          documents: payload.target
+            ? [
+                { _id: '6760c1a8e4b01a', orderNo: 'ORD-2026-1001', status: 'PAID', tags: ['vip', 'flash'] },
+                { _id: '6760c1a8e4b01b', orderNo: 'ORD-2026-1002', status: 'SHIPPED', tags: ['standard'] }
+              ]
+            : undefined
+        };
+      }
+    ),
+
+  // Group 4: SSH Batch Execution & Session Supervision
+  batchExecSsh: (payload: { assetIds: string[]; command: string; timeoutSec?: number }) =>
+    request<SshBatchExecResponse>(
+      '/ssh/batch-exec',
+      { method: 'POST', body: JSON.stringify(payload) },
+      () => ({
+        results: payload.assetIds.map((id) => {
+          const asset = previewStore.assets.find((a) => a.id === id);
+          const blocked = /\brm\s+-rf\b|\bmkfs\b|\bshutdown\b/i.test(payload.command);
+          return {
+            assetId: id,
+            assetName: asset?.assetName || id,
+            host: asset?.host || '127.0.0.1',
+            status: blocked ? 'blocked' : 'ok',
+            exitCode: blocked ? 126 : 0,
+            stdout: blocked ? '' : `[preview ${asset?.host || id}] $ ${payload.command}\nup 42 days, load average: 0.18, 0.22, 0.19\n`,
+            stderr: blocked ? 'Blocked by SSH command guard policy' : '',
+            reason: blocked ? '命中高危命令阻断策略' : undefined,
+            elapsedMs: 38
+          };
+        })
+      })
+    ),
+
+  listActiveSshSessions: async (): Promise<{ items: ActiveSshSession[] }> =>
+    ensureItems(
+      await request<{ items?: ActiveSshSession[] | null }>('/ssh/sessions/active', { method: 'GET' }, () => ({
+        items: previewStore.activeSshSessions
+      }))
+    ),
+
+  watchSshSession: (sessionId: string) =>
+    request<SshSessionWatchResponse>(
+      `/ssh/sessions/${encodeURIComponent(sessionId)}/watch`,
+      { method: 'GET' },
+      () => ({
+        sessionId,
+        snapshot: `opsadmin@prod-app-node-01:~$ systemctl status quesail-worker\n● quesail-worker.service - Quesail C++ Worker\n   Active: active (running) since Wed 2026-12-16 04:00:00 UTC\n   Memory: 48.2M\nopsadmin@prod-app-node-01:~$ tail -n 3 /var/log/quesail/worker.log\n[INFO] pool=prod-orders-pg16 latency=4ms`,
+        updatedMs: Date.now(),
+        status: 'active'
+      })
+    ),
+
+  terminateSshSession: (sessionId: string) =>
+    request<{ terminated: boolean; message?: string }>(
+      `/ssh/sessions/${encodeURIComponent(sessionId)}/terminate`,
+      { method: 'POST' },
+      () => {
+        previewStore.activeSshSessions = previewStore.activeSshSessions.filter((s) => s.id !== sessionId);
+        return { terminated: true, message: `SSH 会话 ${sessionId} 已强制断开` };
+      }
+    ),
+
+  // Group 5: MFA, Notification Channels, Ticket Schedule, Desktop Sync Bundle, Prometheus Metrics
+  getMfaStatus: () =>
+    request<MfaStatusResponse>('/auth/mfa/status', { method: 'GET' }, () => clone(previewStore.mfaStatus)),
+
+  setupMfa: () =>
+    request<MfaSetupResponse>('/auth/mfa/setup', { method: 'POST' }, () => ({
+      secret: 'JBSWY3DPEHPK3PXP',
+      otpauthUrl: 'otpauth://totp/Quesail:admin@quesail.local?secret=JBSWY3DPEHPK3PXP&issuer=Quesail'
+    })),
+
+  verifyMfa: (code: string) =>
+    request<MfaVerifyResponse>(
+      '/auth/mfa/verify',
+      { method: 'POST', body: JSON.stringify({ code }) },
+      () => {
+        previewStore.mfaStatus = {
+          ...previewStore.mfaStatus,
+          enabled: true,
+          recoveryCodesRemaining: 6,
+          updatedMs: Date.now()
+        };
+        return {
+          enabled: true,
+          verified: true,
+          recoveryCodes: ['QS-8192-AB', 'QS-4410-CD', 'QS-9921-EF', 'QS-3104-GH', 'QS-7712-IJ', 'QS-5508-KL']
+        };
+      }
+    ),
+
+  disableMfa: (code?: string) =>
+    request<{ enabled: boolean }>(
+      '/auth/mfa/disable',
+      { method: 'POST', body: JSON.stringify({ code: code || '' }) },
+      () => {
+        previewStore.mfaStatus = { ...previewStore.mfaStatus, enabled: false, updatedMs: Date.now() };
+        return { enabled: false };
+      }
+    ),
+
+  listNotificationChannels: async (): Promise<{ items: NotificationChannel[] }> =>
+    ensureItems(
+      await request<{ items?: NotificationChannel[] | null }>('/notifications/channels', { method: 'GET' }, () => ({
+        items: previewStore.notificationChannels
+      }))
+    ),
+
+  saveNotificationChannel: async (
+    payload: Partial<NotificationChannel> & { name: string; kind: string; webhookUrl: string }
+  ): Promise<NotificationChannel> => {
+    const raw = await request<RawRecord>(
+      '/notifications/channels',
+      { method: 'POST', body: JSON.stringify(payload) },
+      () => {
+        if (payload.id) {
+          const idx = previewStore.notificationChannels.findIndex((c) => c.id === payload.id);
+          if (idx >= 0) {
+            previewStore.notificationChannels[idx] = {
+              ...previewStore.notificationChannels[idx],
+              ...payload,
+              updatedMs: Date.now()
+            };
+            return previewStore.notificationChannels[idx];
+          }
+        }
+        const created: NotificationChannel = {
+          id: `ch-${Date.now()}`,
+          name: payload.name,
+          kind: payload.kind,
+          webhookUrl: payload.webhookUrl,
+          secret: payload.secret,
+          isEnabled: payload.isEnabled ?? true,
+          createdMs: Date.now()
+        };
+        previewStore.notificationChannels.unshift(created);
+        return created;
+      }
+    );
+    return (raw.channel ?? raw.item ?? raw) as NotificationChannel;
+  },
+
+  deleteNotificationChannel: (id: string) =>
+    request<{ deleted?: boolean }>(
+      `/notifications/channels/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+      () => {
+        previewStore.notificationChannels = previewStore.notificationChannels.filter((c) => c.id !== id);
+        return { deleted: true };
+      }
+    ),
+
+  testNotificationChannel: (id: string) =>
+    request<{ ok: boolean; message: string; statusCode?: number }>(
+      `/notifications/channels/${encodeURIComponent(id)}/test`,
+      { method: 'POST' },
+      () => ({ ok: true, message: '测试通知已发送成功 (preview)', statusCode: 200 })
+    ),
+
+  getTicketSchedule: (ticketId: string) =>
+    request<TicketScheduleInfo>(
+      `/tickets/${encodeURIComponent(ticketId)}/schedule`,
+      { method: 'GET' },
+      () => {
+        const t = previewStore.tickets.find((x) => x.id === ticketId);
+        return {
+          ticketId,
+          scheduledMs: t?.schedExecMs,
+          windowLabel: t?.schedWindowLabel
+        };
+      }
+    ),
+
+  scheduleTicket: (ticketId: string, payload: { scheduledMs: number; windowLabel?: string }) =>
+    request<TicketScheduleInfo>(
+      `/tickets/${encodeURIComponent(ticketId)}/schedule`,
+      { method: 'POST', body: JSON.stringify(payload) },
+      () => {
+        const t = previewStore.tickets.find((x) => x.id === ticketId);
+        if (t) {
+          t.schedExecMs = payload.scheduledMs;
+          t.schedWindowLabel = payload.windowLabel;
+          t.updatedMs = Date.now();
+        }
+        return {
+          ticketId,
+          scheduledMs: payload.scheduledMs,
+          windowLabel: payload.windowLabel,
+          status: 'scheduled'
+        };
+      }
+    ),
+
+  getDesktopSyncBundle: () =>
+    request<DesktopSyncBundle>('/sync/desktop-bundle', { method: 'GET' }, () => ({
+      version: '2.0',
+      exportedAtMs: Date.now(),
+      groups: previewStore.projects.map((p) => ({ id: p.id, name: p.projName })),
+      connections: previewStore.assets.map((a) => ({
+        id: a.id,
+        groupId: a.projectId,
+        name: a.assetName,
+        driver: a.driverKey,
+        host: a.host,
+        port: a.port,
+        database: a.dbName,
+        user: a.username,
+        environment: a.envTier,
+        readOnly: a.readOnly
+      }))
+    })),
+
+  getPrometheusMetrics: async (): Promise<string> => {
+    const demoMetrics = [
+      '# HELP quesail_http_requests_total Total HTTP requests handled by Quesail web-api',
+      '# TYPE quesail_http_requests_total counter',
+      'quesail_http_requests_total{status="2xx"} 14820',
+      'quesail_http_requests_total{status="4xx"} 42',
+      '# HELP quesail_sql_queries_total Total SQL executions dispatched to worker',
+      '# TYPE quesail_sql_queries_total counter',
+      'quesail_sql_queries_total{result="ok"} 3912',
+      '# HELP quesail_active_ssh_sessions Current active Web SSH sessions',
+      '# TYPE quesail_active_ssh_sessions gauge',
+      `quesail_active_ssh_sessions ${previewStore.activeSshSessions.length}`,
+      '# HELP quesail_scheduled_sql_tasks_total Configured scheduled SQL tasks',
+      '# TYPE quesail_scheduled_sql_tasks_total gauge',
+      `quesail_scheduled_sql_tasks_total ${previewStore.scheduledSql.length}`
+    ].join('\n');
+
+    if (isOfflineMode) return demoMetrics;
+    try {
+      const headers = new Headers();
+      const token = getAccessToken();
+      if (token) headers.set('Authorization', `Bearer ${token}`);
+      const res = await fetch('/metrics', { method: 'GET', headers, credentials: 'include' });
+      if (!res.ok) return demoMetrics;
+      return await res.text();
+    } catch {
+      return demoMetrics;
+    }
   }
 };
 

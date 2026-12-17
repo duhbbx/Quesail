@@ -16,6 +16,7 @@
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
+#include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql_policy_guard.hpp"
 #include "quesail/table_design.hpp"
 #include "quesail/version.hpp"
@@ -235,6 +236,9 @@ bool isFastLaneMethod(const QString &method) {
            method == QLatin1String("worker.object_source") ||
            method == QLatin1String("worker.diagnose_sql") ||
            method == QLatin1String("worker.complete_sql") ||
+           method == QLatin1String("worker.symbol_info") ||
+           method == QLatin1String("worker.optimize_sql") ||
+           method == QLatin1String("worker.convert_sql") ||
            method == QLatin1String("worker.warm_metadata") ||
            method == QLatin1String("worker.invalidate_metadata") ||
            method == QLatin1String("worker.policy_check") ||
@@ -540,6 +544,283 @@ QString compilerDiagnosticSeverityKey(sql::compiler::DiagnosticCode code) {
     default:
         return QStringLiteral("error");
     }
+}
+
+QJsonArray mapCompilerDiagnosticsJson(const Utf8LineIndex &lineIndex,
+                                      const std::vector<sql::compiler::Diagnostic> &diags,
+                                      std::size_t baseOffset = 0) {
+    QJsonArray arr;
+    for (const auto &diag : diags) {
+        const std::size_t startOff = baseOffset + diag.range.begin;
+        const std::size_t endOff = baseOffset + std::max(diag.range.begin, diag.range.end);
+        const auto [startLine, startCol] = lineIndex.lineAndColumn(startOff);
+        const auto [endLine, endCol] = lineIndex.lineAndColumn(endOff);
+        arr.append(QJsonObject{
+            {QStringLiteral("severity"), compilerDiagnosticSeverityKey(diag.code)},
+            {QStringLiteral("line"), startLine},
+            {QStringLiteral("column"), startCol},
+            {QStringLiteral("endLine"), endLine},
+            {QStringLiteral("endColumn"), endCol},
+            {QStringLiteral("message"), QString::fromStdString(diag.message)},
+            {QStringLiteral("code"), compilerDiagnosticCodeKey(diag.code)},
+        });
+    }
+    return arr;
+}
+
+struct SymbolLexToken {
+    sql::TokenKind kind = sql::TokenKind::Word;
+    std::size_t begin = 0;
+    std::size_t end = 0;
+    QString raw;
+    QString text;
+};
+
+QString unquoteSqlIdentifierToken(const QString &raw) {
+    if (raw.size() >= 2) {
+        if (raw.startsWith(QLatin1Char('"')) && raw.endsWith(QLatin1Char('"'))) {
+            QString inner = raw.mid(1, raw.size() - 2);
+            inner.replace(QStringLiteral("\"\""), QStringLiteral("\""));
+            return inner;
+        }
+        if (raw.startsWith(QLatin1Char('`')) && raw.endsWith(QLatin1Char('`'))) {
+            QString inner = raw.mid(1, raw.size() - 2);
+            inner.replace(QStringLiteral("``"), QStringLiteral("`"));
+            return inner;
+        }
+        if (raw.startsWith(QLatin1Char('[')) && raw.endsWith(QLatin1Char(']'))) {
+            QString inner = raw.mid(1, raw.size() - 2);
+            inner.replace(QStringLiteral("]]"), QStringLiteral("]"));
+            return inner;
+        }
+    }
+    return raw;
+}
+
+bool isSymbolIdentToken(const SymbolLexToken &tok) {
+    return tok.kind == sql::TokenKind::Word || tok.kind == sql::TokenKind::Identifier;
+}
+
+bool isSymbolDotToken(const SymbolLexToken &tok) {
+    return tok.kind == sql::TokenKind::Symbol && tok.raw == QLatin1String(".");
+}
+
+std::vector<SymbolLexToken> tokenizeSqlForSymbols(const QByteArray &sqlBytes, sql::Dialect dialect) {
+    std::vector<SymbolLexToken> out;
+    const std::string_view src(sqlBytes.constData(), static_cast<std::size_t>(sqlBytes.size()));
+    const sql::LexResult lexed = sql::lex(src, dialect);
+    out.reserve(lexed.tokens.size());
+    for (const auto &tok : lexed.tokens) {
+        if (tok.kind == sql::TokenKind::Comment)
+            continue;
+        if (tok.begin > tok.end || tok.end > src.size())
+            continue;
+        const QString raw = QString::fromUtf8(
+            sqlBytes.constData() + tok.begin,
+            static_cast<int>(tok.end - tok.begin));
+        QString text = (tok.kind == sql::TokenKind::Identifier)
+            ? unquoteSqlIdentifierToken(raw)
+            : raw;
+        out.push_back(SymbolLexToken{tok.kind, tok.begin, tok.end, raw, std::move(text)});
+    }
+    return out;
+}
+
+QStringList extractSymbolChainAtCursor(const std::vector<SymbolLexToken> &tokens,
+                                       std::size_t utf8Cursor,
+                                       const QByteArray &sqlBytes,
+                                       int &fromUtf16Out,
+                                       int &toUtf16Out) {
+    std::size_t hit = tokens.size();
+    for (std::size_t i = 0; i < tokens.size(); ++i) {
+        if (!isSymbolIdentToken(tokens[i]))
+            continue;
+        if (tokens[i].begin <= utf8Cursor && utf8Cursor <= tokens[i].end) {
+            hit = i;
+            if (utf8Cursor > tokens[i].begin && utf8Cursor < tokens[i].end)
+                break;
+        }
+    }
+    if (hit >= tokens.size())
+        return {};
+
+    std::size_t first = hit;
+    std::size_t last = hit;
+    while (first >= 2 && isSymbolDotToken(tokens[first - 1]) && isSymbolIdentToken(tokens[first - 2]))
+        first -= 2;
+    while (last + 2 < tokens.size() && isSymbolDotToken(tokens[last + 1]) && isSymbolIdentToken(tokens[last + 2]))
+        last += 2;
+
+    QStringList parts;
+    for (std::size_t k = first; k <= last; k += 2) {
+        if (!tokens[k].text.isEmpty())
+            parts.append(tokens[k].text);
+    }
+    if (parts.isEmpty())
+        return {};
+
+    fromUtf16Out = utf8OffsetToUtf16(sqlBytes, tokens[first].begin);
+    toUtf16Out = utf8OffsetToUtf16(sqlBytes, tokens[last].end);
+    return parts;
+}
+
+bool isSqlAliasStopKeyword(const QString &upperWord) {
+    static const QSet<QString> kStopKeywords{
+        QStringLiteral("AS"), QStringLiteral("ON"), QStringLiteral("USING"),
+        QStringLiteral("WHERE"), QStringLiteral("GROUP"), QStringLiteral("ORDER"),
+        QStringLiteral("HAVING"), QStringLiteral("LIMIT"), QStringLiteral("OFFSET"),
+        QStringLiteral("FETCH"), QStringLiteral("FOR"), QStringLiteral("LOCK"),
+        QStringLiteral("UNION"), QStringLiteral("INTERSECT"), QStringLiteral("EXCEPT"),
+        QStringLiteral("MINUS"), QStringLiteral("JOIN"), QStringLiteral("INNER"),
+        QStringLiteral("LEFT"), QStringLiteral("RIGHT"), QStringLiteral("FULL"),
+        QStringLiteral("CROSS"), QStringLiteral("NATURAL"), QStringLiteral("OUTER"),
+        QStringLiteral("APPLY"), QStringLiteral("SET"), QStringLiteral("VALUES"),
+        QStringLiteral("SELECT"), QStringLiteral("FROM"), QStringLiteral("INTO"),
+        QStringLiteral("RETURNING"), QStringLiteral("WINDOW"), QStringLiteral("QUALIFY"),
+        QStringLiteral("PREWHERE"), QStringLiteral("CONNECT"), QStringLiteral("START"),
+        QStringLiteral("WITH"), QStringLiteral("PIVOT"), QStringLiteral("UNPIVOT"),
+        QStringLiteral("TABLESAMPLE"), QStringLiteral("WHEN"), QStringLiteral("THEN"),
+        QStringLiteral("ELSE"), QStringLiteral("END"), QStringLiteral("AND"),
+        QStringLiteral("OR"), QStringLiteral("NOT"), QStringLiteral("IS"),
+        QStringLiteral("NULL"), QStringLiteral("IN"), QStringLiteral("EXISTS"),
+        QStringLiteral("BETWEEN"), QStringLiteral("LIKE"), QStringLiteral("ILIKE"),
+    };
+    return kStopKeywords.contains(upperWord);
+}
+
+void extractSqlTableBindings(const std::vector<SymbolLexToken> &allTokens,
+                             const std::vector<sql::StatementSpan> &spans,
+                             std::size_t utf8Cursor,
+                             QVector<QPair<QString, QString>> &referencedTablesOut,
+                             QHash<QString, QPair<QString, QString>> &explicitAliasesOut,
+                             QHash<QString, QPair<QString, QString>> &tableNamesOut) {
+    std::size_t stmtBegin = 0;
+    std::size_t stmtEnd = std::numeric_limits<std::size_t>::max();
+    for (const auto &span : spans) {
+        if (utf8Cursor >= span.begin && utf8Cursor <= span.end) {
+            stmtBegin = span.begin;
+            stmtEnd = span.end;
+            break;
+        }
+    }
+
+    std::vector<const SymbolLexToken *> tokens;
+    tokens.reserve(allTokens.size());
+    for (const auto &tok : allTokens) {
+        if (tok.begin >= stmtBegin && tok.end <= stmtEnd)
+            tokens.push_back(&tok);
+    }
+
+    const auto parseTableAndAlias = [&](std::size_t &idx) {
+        if (idx >= tokens.size() || !isSymbolIdentToken(*tokens[idx]))
+            return;
+
+        QStringList nameParts;
+        nameParts.append(tokens[idx]->text);
+        ++idx;
+        while (idx + 1 < tokens.size() &&
+               isSymbolDotToken(*tokens[idx]) &&
+               isSymbolIdentToken(*tokens[idx + 1]) &&
+               nameParts.size() < 3) {
+            nameParts.append(tokens[idx + 1]->text);
+            idx += 2;
+        }
+
+        QString sch;
+        QString tbl;
+        if (nameParts.size() == 1) {
+            tbl = nameParts[0];
+        } else if (nameParts.size() == 2) {
+            sch = nameParts[0];
+            tbl = nameParts[1];
+        } else {
+            sch = nameParts[1];
+            tbl = nameParts[2];
+        }
+
+        const QPair<QString, QString> ref{sch, tbl};
+        referencedTablesOut.append(ref);
+        const QString tblKey = tbl.toLower();
+        if (!tableNamesOut.contains(tblKey))
+            tableNamesOut.insert(tblKey, ref);
+
+        if (idx < tokens.size() &&
+            tokens[idx]->kind == sql::TokenKind::Word &&
+            tokens[idx]->text.compare(QLatin1String("AS"), Qt::CaseInsensitive) == 0) {
+            if (idx + 1 < tokens.size() && isSymbolIdentToken(*tokens[idx + 1])) {
+                explicitAliasesOut.insert(tokens[idx + 1]->text.toLower(), ref);
+                idx += 2;
+            }
+        } else if (idx < tokens.size() && isSymbolIdentToken(*tokens[idx])) {
+            const bool isKw = (tokens[idx]->kind == sql::TokenKind::Word) &&
+                isSqlAliasStopKeyword(tokens[idx]->text.toUpper());
+            if (!isKw) {
+                explicitAliasesOut.insert(tokens[idx]->text.toLower(), ref);
+                ++idx;
+            }
+        }
+    };
+
+    for (std::size_t i = 0; i < tokens.size(); ++i) {
+        if (tokens[i]->kind != sql::TokenKind::Word)
+            continue;
+        const QString kw = tokens[i]->text.toUpper();
+        const bool isFrom = (kw == QLatin1String("FROM"));
+        const bool isTableIntro = isFrom ||
+            kw == QLatin1String("JOIN") ||
+            kw == QLatin1String("UPDATE") ||
+            kw == QLatin1String("INTO");
+        if (!isTableIntro)
+            continue;
+
+        std::size_t j = i + 1;
+        parseTableAndAlias(j);
+        while (isFrom && j < tokens.size() &&
+               tokens[j]->kind == sql::TokenKind::Symbol &&
+               tokens[j]->raw == QLatin1String(",")) {
+            ++j;
+            parseTableAndAlias(j);
+        }
+        if (j > i + 1)
+            i = j - 1;
+    }
+}
+
+QString normalizeSymbolRelationKind(const QString &kind) {
+    const QString k = kind.trimmed().toLower();
+    if (k == QLatin1String("table"))
+        return QStringLiteral("table");
+    if (k == QLatin1String("view"))
+        return QStringLiteral("view");
+    if (k == QLatin1String("materializedview") || k == QLatin1String("materialized_view"))
+        return QStringLiteral("materializedView");
+    return {};
+}
+
+bool isSymbolRoutineKind(const QString &kind) {
+    const QString k = kind.trimmed().toLower();
+    return k == QLatin1String("function") ||
+           k == QLatin1String("procedure") ||
+           k == QLatin1String("package") ||
+           k == QLatin1String("package_function") ||
+           k == QLatin1String("package_procedure");
+}
+
+QJsonObject makeNotFoundSymbolInfoJson(int cursorUtf16) {
+    return QJsonObject{
+        {QStringLiteral("found"), false},
+        {QStringLiteral("kind"), QString()},
+        {QStringLiteral("schema"), QString()},
+        {QStringLiteral("name"), QString()},
+        {QStringLiteral("tableName"), QString()},
+        {QStringLiteral("detail"), QString()},
+        {QStringLiteral("comment"), QString()},
+        {QStringLiteral("columns"), QJsonArray{}},
+        {QStringLiteral("signature"), QString()},
+        {QStringLiteral("targetKind"), QString()},
+        {QStringLiteral("from"), cursorUtf16},
+        {QStringLiteral("to"), cursorUtf16},
+    };
 }
 
 bool parseDataFilterOp(const QString &raw, DataFilter &out) {
@@ -1490,6 +1771,9 @@ struct WorkerRpcServer::Impl {
     QJsonObject handleObjectSource(const QJsonValue &id, const QJsonObject &params, const Cancellation &cancel);
     QJsonObject handleDiagnoseSql(const QJsonValue &id, const QJsonObject &params, const Cancellation &cancel);
     QJsonObject handleCompleteSql(const QJsonValue &id, const QJsonObject &params, const Cancellation &cancel);
+    QJsonObject handleSymbolInfo(const QJsonValue &id, const QJsonObject &params, const Cancellation &cancel);
+    QJsonObject handleOptimizeSql(const QJsonValue &id, const QJsonObject &params, const Cancellation &cancel);
+    QJsonObject handleConvertSql(const QJsonValue &id, const QJsonObject &params, const Cancellation &cancel);
     QJsonObject handleWarmMetadata(const QJsonValue &id, const QJsonObject &params, const Cancellation &cancel);
     QJsonObject handleInvalidateMetadata(const QJsonValue &id, const QJsonObject &params);
     QJsonObject handleTableData(const QJsonValue &id, const QJsonObject &params, const Cancellation &cancel);
@@ -1933,6 +2217,12 @@ QJsonObject WorkerRpcServer::Impl::executeMethod(const QString &method,
         return handleDiagnoseSql(id, params, cancel);
     if (method == QLatin1String("worker.complete_sql"))
         return handleCompleteSql(id, params, cancel);
+    if (method == QLatin1String("worker.symbol_info"))
+        return handleSymbolInfo(id, params, cancel);
+    if (method == QLatin1String("worker.optimize_sql"))
+        return handleOptimizeSql(id, params, cancel);
+    if (method == QLatin1String("worker.convert_sql"))
+        return handleConvertSql(id, params, cancel);
     if (method == QLatin1String("worker.warm_metadata"))
         return handleWarmMetadata(id, params, cancel);
     if (method == QLatin1String("worker.invalidate_metadata"))
@@ -4161,6 +4451,705 @@ QJsonObject WorkerRpcServer::Impl::handleCompleteSql(const QJsonValue &id,
             {QStringLiteral("suppressed"), completed.suppressed},
             {QStringLiteral("items"), itemsJson},
         });
+}
+
+QJsonObject WorkerRpcServer::Impl::handleSymbolInfo(const QJsonValue &id,
+                                                    const QJsonObject &params,
+                                                    const Cancellation &cancel) {
+    if (!params.value(QStringLiteral("sql")).isString()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("sql must be a string"));
+    }
+
+    ConnectionProfile profile;
+    bool hasParsedProfile = false;
+    if (params.value(QStringLiteral("profile")).isObject()) {
+        QString profileErr;
+        if (parseWorkerConnectionProfile(params.value(QStringLiteral("profile")).toObject(),
+                                         params.value(QStringLiteral("database")).toString(),
+                                         profile,
+                                         &profileErr)) {
+            hasParsedProfile = true;
+        }
+    }
+
+    const QString driverStr = params.value(QStringLiteral("driver")).toString().trimmed();
+    DatabaseKind kind = parseWorkerDriverKind(driverStr);
+    if (kind == DatabaseKind::Unknown && hasParsedProfile)
+        kind = profile.driver;
+    if (!driverStr.isEmpty() && kind == DatabaseKind::Unknown) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("unsupported driver"));
+    }
+
+    const QString sqlText = params.value(QStringLiteral("sql")).toString();
+    const int cursorUtf16 = std::clamp(
+        params.value(QStringLiteral("cursor")).toInt(0),
+        0,
+        static_cast<int>(sqlText.size()));
+    const QString explicitSymbol = params.value(QStringLiteral("symbol")).toString().trimmed();
+    const QString schema = params.value(QStringLiteral("schema")).toString().trimmed();
+    const QString tenantUserId = params.value(QStringLiteral("tenantUserId")).toString().trimmed();
+    QString connectionId = params.value(QStringLiteral("connectionId")).toString().trimmed();
+    if (connectionId.isEmpty() && hasParsedProfile)
+        connectionId = profile.id.trimmed();
+    if (!hasParsedProfile) {
+        profile.id = connectionId;
+        profile.driver = kind;
+        profile.database = params.value(QStringLiteral("database")).toString();
+    } else if (profile.id.isEmpty()) {
+        profile.id = connectionId;
+    }
+
+    const QString lookupDb = metadataDatabase(profile, params.value(QStringLiteral("database")).toString());
+    const bool collectIfMissing = params.value(QStringLiteral("collectIfMissing")).toBool(false);
+    MetadataSnapshotPtr snapshot = lookupCachedMetadata(tenantUserId, connectionId, lookupDb, schema);
+    if (!snapshot && collectIfMissing && hasParsedProfile) {
+        snapshot = ensureMetadataSnapshot(
+            tenantUserId, profile, schema, cancel, false, nullptr, nullptr, nullptr);
+    }
+    if (!snapshot || !snapshot->usable()) {
+        return makeRpcSuccessObject(id, makeNotFoundSymbolInfoJson(cursorUtf16));
+    }
+    if (kind == DatabaseKind::Unknown)
+        kind = snapshot->driver;
+
+    const QByteArray sqlBytes = sqlText.toUtf8();
+    constexpr std::size_t kMaxSymbolInfoSqlBytes = 512 * 1024;
+    if (static_cast<std::size_t>(sqlBytes.size()) > kMaxSymbolInfoSqlBytes) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("sql exceeds 512 KiB symbol_info limit"));
+    }
+
+    const sql::Dialect splitDialect = (kind != DatabaseKind::Unknown)
+        ? scriptDialect(kind)
+        : sql::Dialect::PostgreSQL;
+    const std::vector<SymbolLexToken> tokens = tokenizeSqlForSymbols(sqlBytes, splitDialect);
+    const std::size_t utf8Cursor = static_cast<std::size_t>(sqlText.left(cursorUtf16).toUtf8().size());
+
+    int fromUtf16 = cursorUtf16;
+    int toUtf16 = cursorUtf16;
+    QStringList parts = extractSymbolChainAtCursor(tokens, utf8Cursor, sqlBytes, fromUtf16, toUtf16);
+    if (!explicitSymbol.isEmpty()) {
+        const std::vector<SymbolLexToken> symTokens = tokenizeSqlForSymbols(explicitSymbol.toUtf8(), splitDialect);
+        QStringList explicitParts;
+        for (const auto &tok : symTokens) {
+            if (isSymbolIdentToken(tok) && !tok.text.isEmpty())
+                explicitParts.append(tok.text);
+        }
+        if (explicitParts.isEmpty()) {
+            const QStringList splitParts = explicitSymbol.split(QLatin1Char('.'), Qt::SkipEmptyParts);
+            for (const QString &p : splitParts)
+                explicitParts.append(unquoteSqlIdentifierToken(p.trimmed()));
+        }
+        if (!explicitParts.isEmpty()) {
+            if (parts.join(QLatin1Char('.')).compare(explicitParts.join(QLatin1Char('.')), Qt::CaseInsensitive) != 0) {
+                fromUtf16 = cursorUtf16;
+                toUtf16 = cursorUtf16;
+            }
+            parts = explicitParts;
+        }
+    }
+
+    if (parts.isEmpty()) {
+        return makeRpcSuccessObject(id, makeNotFoundSymbolInfoJson(cursorUtf16));
+    }
+
+    const std::string_view source(sqlBytes.constData(), static_cast<std::size_t>(sqlBytes.size()));
+    const auto spans = sql::splitStatements(source, splitDialect, {kMaxSymbolInfoSqlBytes, 64});
+    QVector<QPair<QString, QString>> referencedTables;
+    QHash<QString, QPair<QString, QString>> explicitAliases;
+    QHash<QString, QPair<QString, QString>> tableNames;
+    extractSqlTableBindings(tokens, spans, utf8Cursor, referencedTables, explicitAliases, tableNames);
+
+    const QString preferredSchema = !schema.isEmpty() ? schema : snapshot->schema;
+    const auto findRoutine = [&](const QString &sch, const QString &name) -> const MetadataObject * {
+        const MetadataObject *fallback = nullptr;
+        for (const auto &obj : snapshot->objects) {
+            if (!isSymbolRoutineKind(obj.kind))
+                continue;
+            if (obj.name.compare(name, Qt::CaseInsensitive) != 0)
+                continue;
+            if (!sch.isEmpty()) {
+                if (obj.schema.compare(sch, Qt::CaseInsensitive) == 0)
+                    return &obj;
+                continue;
+            }
+            if (!preferredSchema.isEmpty() && obj.schema.compare(preferredSchema, Qt::CaseInsensitive) == 0)
+                return &obj;
+            if (!fallback)
+                fallback = &obj;
+        }
+        return fallback;
+    };
+
+    const auto findRelation = [&](const QString &sch, const QString &name) -> const MetadataObject * {
+        const MetadataObject *fallback = nullptr;
+        for (const auto &obj : snapshot->objects) {
+            if (normalizeSymbolRelationKind(obj.kind).isEmpty())
+                continue;
+            if (obj.name.compare(name, Qt::CaseInsensitive) != 0)
+                continue;
+            if (!sch.isEmpty()) {
+                if (obj.schema.compare(sch, Qt::CaseInsensitive) == 0)
+                    return &obj;
+                continue;
+            }
+            if (!preferredSchema.isEmpty() && obj.schema.compare(preferredSchema, Qt::CaseInsensitive) == 0)
+                return &obj;
+            if (!fallback)
+                fallback = &obj;
+        }
+        return fallback;
+    };
+
+    const auto findColumn = [&](const MetadataObject &rel, const QString &colName) -> const MetadataColumn * {
+        for (const auto &col : rel.columns) {
+            if (col.name.compare(colName, Qt::CaseInsensitive) == 0)
+                return &col;
+        }
+        return nullptr;
+    };
+
+    const MetadataObject *matchedRoutine = nullptr;
+    const MetadataObject *matchedRelation = nullptr;
+    const MetadataObject *matchedColumnRelation = nullptr;
+    const MetadataColumn *matchedColumn = nullptr;
+
+    if (parts.size() == 1) {
+        const QString &target = parts[0];
+        matchedRoutine = findRoutine(QString(), target);
+        if (!matchedRoutine)
+            matchedRelation = findRelation(QString(), target);
+        if (!matchedRelation) {
+            for (const auto &ref : referencedTables) {
+                if (const MetadataObject *rel = findRelation(ref.first, ref.second)) {
+                    if (const MetadataColumn *col = findColumn(*rel, target)) {
+                        matchedColumnRelation = rel;
+                        matchedColumn = col;
+                        break;
+                    }
+                }
+            }
+        }
+    } else if (parts.size() == 2) {
+        const QString &qual = parts[0];
+        const QString &target = parts[1];
+        const QString qualKey = qual.toLower();
+        if (explicitAliases.contains(qualKey)) {
+            const auto ref = explicitAliases.value(qualKey);
+            if (const MetadataObject *rel = findRelation(ref.first, ref.second)) {
+                if (const MetadataColumn *col = findColumn(*rel, target)) {
+                    matchedColumnRelation = rel;
+                    matchedColumn = col;
+                }
+            }
+        }
+        if (!matchedColumn)
+            matchedRoutine = findRoutine(qual, target);
+        if (!matchedColumn && !matchedRoutine)
+            matchedRelation = findRelation(qual, target);
+        if (!matchedColumn && !matchedRoutine && !matchedRelation) {
+            if (tableNames.contains(qualKey)) {
+                const auto ref = tableNames.value(qualKey);
+                if (const MetadataObject *rel = findRelation(ref.first, ref.second)) {
+                    if (const MetadataColumn *col = findColumn(*rel, target)) {
+                        matchedColumnRelation = rel;
+                        matchedColumn = col;
+                    }
+                }
+            }
+            if (!matchedColumn) {
+                if (const MetadataObject *rel = findRelation(QString(), qual)) {
+                    if (const MetadataColumn *col = findColumn(*rel, target)) {
+                        matchedColumnRelation = rel;
+                        matchedColumn = col;
+                    }
+                }
+            }
+        }
+    } else {
+        const QString &p0 = parts[parts.size() - 3];
+        const QString &p1 = parts[parts.size() - 2];
+        const QString &p2 = parts[parts.size() - 1];
+        if (const MetadataObject *rel = findRelation(p0, p1)) {
+            if (const MetadataColumn *col = findColumn(*rel, p2)) {
+                matchedColumnRelation = rel;
+                matchedColumn = col;
+            }
+        }
+        if (!matchedColumn)
+            matchedRoutine = findRoutine(p1, p2);
+        if (!matchedColumn && !matchedRoutine)
+            matchedRelation = findRelation(p1, p2);
+    }
+
+    if (matchedRoutine) {
+        QStringList paramParts;
+        for (const auto &col : matchedRoutine->columns) {
+            QString param = col.name;
+            if (!col.type.isEmpty())
+                param += (param.isEmpty() ? col.type : QLatin1Char(' ') + col.type);
+            if (!param.isEmpty())
+                paramParts.append(param);
+        }
+        const QString rKind = matchedRoutine->kind.trimmed().toLower();
+        QString sig = matchedRoutine->name + QLatin1Char('(') + paramParts.join(QStringLiteral(", ")) + QLatin1Char(')');
+        if (!matchedRoutine->type.isEmpty())
+            sig += QStringLiteral(" -> ") + matchedRoutine->type;
+        return makeRpcSuccessObject(
+            id,
+            QJsonObject{
+                {QStringLiteral("found"), true},
+                {QStringLiteral("kind"), rKind},
+                {QStringLiteral("schema"), matchedRoutine->schema},
+                {QStringLiteral("name"), matchedRoutine->name},
+                {QStringLiteral("tableName"), QString()},
+                {QStringLiteral("detail"), matchedRoutine->type.isEmpty() ? rKind : matchedRoutine->type},
+                {QStringLiteral("comment"), matchedRoutine->comments},
+                {QStringLiteral("columns"), QJsonArray{}},
+                {QStringLiteral("signature"), sig},
+                {QStringLiteral("targetKind"), rKind},
+                {QStringLiteral("from"), fromUtf16},
+                {QStringLiteral("to"), toUtf16},
+            });
+    }
+
+    if (matchedRelation) {
+        const QString relKind = normalizeSymbolRelationKind(matchedRelation->kind);
+        QJsonArray colsJson;
+        for (const auto &col : matchedRelation->columns) {
+            colsJson.append(QJsonObject{
+                {QStringLiteral("name"), col.name},
+                {QStringLiteral("type"), col.type},
+                {QStringLiteral("primaryKey"), matchedRelation->primaryKey.contains(col.name, Qt::CaseInsensitive)},
+                {QStringLiteral("comment"), col.comments},
+            });
+        }
+        const QString sig = matchedRelation->schema.isEmpty()
+            ? matchedRelation->name
+            : (matchedRelation->schema + QLatin1Char('.') + matchedRelation->name);
+        return makeRpcSuccessObject(
+            id,
+            QJsonObject{
+                {QStringLiteral("found"), true},
+                {QStringLiteral("kind"), relKind},
+                {QStringLiteral("schema"), matchedRelation->schema},
+                {QStringLiteral("name"), matchedRelation->name},
+                {QStringLiteral("tableName"), matchedRelation->name},
+                {QStringLiteral("detail"), matchedRelation->type.isEmpty() ? relKind : matchedRelation->type},
+                {QStringLiteral("comment"), matchedRelation->comments},
+                {QStringLiteral("columns"), colsJson},
+                {QStringLiteral("signature"), sig},
+                {QStringLiteral("targetKind"), relKind},
+                {QStringLiteral("from"), fromUtf16},
+                {QStringLiteral("to"), toUtf16},
+            });
+    }
+
+    if (matchedColumn && matchedColumnRelation) {
+        const QString relKind = normalizeSymbolRelationKind(matchedColumnRelation->kind);
+        const QString sig = matchedColumn->type.isEmpty()
+            ? (matchedColumnRelation->name + QLatin1Char('.') + matchedColumn->name)
+            : (matchedColumnRelation->name + QLatin1Char('.') + matchedColumn->name + QLatin1Char(' ') + matchedColumn->type);
+        return makeRpcSuccessObject(
+            id,
+            QJsonObject{
+                {QStringLiteral("found"), true},
+                {QStringLiteral("kind"), QStringLiteral("column")},
+                {QStringLiteral("schema"), matchedColumnRelation->schema},
+                {QStringLiteral("name"), matchedColumn->name},
+                {QStringLiteral("tableName"), matchedColumnRelation->name},
+                {QStringLiteral("detail"), matchedColumn->type},
+                {QStringLiteral("comment"), matchedColumn->comments},
+                {QStringLiteral("columns"), QJsonArray{}},
+                {QStringLiteral("signature"), sig},
+                {QStringLiteral("targetKind"), relKind},
+                {QStringLiteral("from"), fromUtf16},
+                {QStringLiteral("to"), toUtf16},
+            });
+    }
+
+    return makeRpcSuccessObject(id, makeNotFoundSymbolInfoJson(cursorUtf16));
+}
+
+QJsonObject WorkerRpcServer::Impl::handleOptimizeSql(const QJsonValue &id,
+                                                     const QJsonObject &params,
+                                                     const Cancellation &cancel) {
+    ConnectionProfile profile;
+    bool hasParsedProfile = false;
+    if (params.value(QStringLiteral("profile")).isObject()) {
+        QString profileErr;
+        if (parseWorkerConnectionProfile(params.value(QStringLiteral("profile")).toObject(),
+                                         params.value(QStringLiteral("database")).toString(),
+                                         profile,
+                                         &profileErr)) {
+            hasParsedProfile = true;
+        }
+    }
+
+    DatabaseKind kind = parseWorkerDriverKind(params.value(QStringLiteral("driver")).toString());
+    if (kind == DatabaseKind::Unknown && hasParsedProfile)
+        kind = profile.driver;
+    if (!params.value(QStringLiteral("sql")).isString()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("sql must be a string"));
+    }
+
+    const QString sqlText = params.value(QStringLiteral("sql")).toString();
+    const QString schema = params.value(QStringLiteral("schema")).toString().trimmed();
+    const QString tenantUserId = params.value(QStringLiteral("tenantUserId")).toString().trimmed();
+    QString connectionId = params.value(QStringLiteral("connectionId")).toString().trimmed();
+    if (connectionId.isEmpty() && hasParsedProfile)
+        connectionId = profile.id.trimmed();
+    if (!hasParsedProfile) {
+        profile.id = connectionId;
+        profile.driver = kind;
+        profile.database = params.value(QStringLiteral("database")).toString();
+    } else if (profile.id.isEmpty()) {
+        profile.id = connectionId;
+    }
+
+    const QString lookupDb = metadataDatabase(profile, params.value(QStringLiteral("database")).toString());
+    const bool collectIfMissing = params.value(QStringLiteral("collectIfMissing")).toBool(false);
+    MetadataSnapshotPtr snapshot = lookupCachedMetadata(tenantUserId, connectionId, lookupDb, schema);
+    if (!snapshot && collectIfMissing && hasParsedProfile) {
+        snapshot = ensureMetadataSnapshot(
+            tenantUserId, profile, schema, cancel, false, nullptr, nullptr, nullptr);
+    }
+    const bool hasCatalog = snapshot && snapshot->usable();
+    if (kind == DatabaseKind::Unknown && hasCatalog)
+        kind = snapshot->driver;
+    if (kind == DatabaseKind::Unknown) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("unsupported or missing driver"));
+    }
+
+    const QByteArray sqlBytes = sqlText.toUtf8();
+    constexpr std::size_t kMaxOptimizeSqlBytes = 1024 * 1024;
+    if (static_cast<std::size_t>(sqlBytes.size()) > kMaxOptimizeSqlBytes) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("sql exceeds 1 MiB optimization limit"));
+    }
+
+    auto versions = compilerServerVersions(profile);
+    if (hasCatalog)
+        versions = compilerVersionsWithMetadata(versions, kind, lookupDb, snapshot);
+    const auto frontend = compilerProfileFor(kind, versions);
+    if (!frontend) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("unsupported compiler dialect"));
+    }
+
+    const Utf8LineIndex lineIndex(sqlBytes);
+    const auto makeFailedOptResult = [&](const QJsonArray &diags) {
+        return makeRpcSuccessObject(
+            id,
+            QJsonObject{
+                {QStringLiteral("ok"), false},
+                {QStringLiteral("elapsedMs"), 0.0},
+                {QStringLiteral("baselineCost"), 0.0},
+                {QStringLiteral("bestCost"), 0.0},
+                {QStringLiteral("rulesApplied"), QJsonArray{}},
+                {QStringLiteral("advice"), QJsonArray{}},
+                {QStringLiteral("planReport"), QString()},
+                {QStringLiteral("diagnostics"), diags},
+            });
+    };
+
+    try {
+        std::unique_ptr<MetadataCatalog> catalog;
+        if (hasCatalog)
+            catalog = std::make_unique<MetadataCatalog>(snapshot);
+
+        sql::compiler::LanguageOptions langOpts;
+        langOpts.extension = frontend->extension;
+        if (kind == DatabaseKind::SQLite)
+            configureSqliteCompiler(langOpts);
+        langOpts.setServerVersions(versions);
+        langOpts.limits.sourceBytes = kMaxOptimizeSqlBytes;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
+        langOpts.shouldStop = [deadline, &cancel] {
+            return (cancel && cancel->load()) || std::chrono::steady_clock::now() >= deadline;
+        };
+
+        sql::compiler::NameResolutionContext names;
+        names.database = (hasCatalog && !snapshot->database.isEmpty())
+            ? snapshot->database.toStdString()
+            : lookupDb.toStdString();
+        names.schema = (!schema.isEmpty() ? schema : (hasCatalog ? snapshot->schema : QString())).toStdString();
+        names.dialect = frontend->dialect;
+        names.sqlServerScalarsComplete = (frontend->dialect == sql::compiler::Dialect::SQLServer);
+
+        auto compiled = sql::compiler::compile(
+            frontend->dialect,
+            sqlBytes.toStdString(),
+            langOpts,
+            catalog.get(),
+            std::move(names));
+        if (!compiled || !compiled->ok()) {
+            return makeFailedOptResult(compiled
+                ? mapCompilerDiagnosticsJson(lineIndex, compiled->diagnostics)
+                : QJsonArray{});
+        }
+
+        sql::optimizer::PlannerOptions plannerOpts;
+        plannerOpts.maxTimeMs = 1000;
+        plannerOpts.shouldStop = langOpts.shouldStop;
+
+        const sql::optimizer::OptimizationResult opt =
+            sql::optimizer::optimize(compiled->model, nullptr, plannerOpts);
+
+        const double baselineCost =
+            opt.baseline.root < opt.baseline.nodes.size()
+                ? opt.baseline.nodes[opt.baseline.root].total.score(opt.weights)
+                : 0.0;
+        const double bestCost =
+            opt.best.root < opt.best.nodes.size()
+                ? opt.best.nodes[opt.best.root].total.score(opt.weights)
+                : 0.0;
+
+        QJsonArray rulesAppliedJson;
+        QSet<QString> seenRules;
+        for (const auto &ruleEvent : opt.rules) {
+            const QString label = QString::fromStdString(ruleEvent.rule).trimmed();
+            if (!label.isEmpty() && !seenRules.contains(label)) {
+                seenRules.insert(label);
+                rulesAppliedJson.append(label);
+            }
+        }
+
+        QJsonArray adviceJson;
+        for (const auto &adv : opt.advice) {
+            const auto [advLine, advCol] = lineIndex.lineAndColumn(adv.origin.begin);
+            Q_UNUSED(advCol);
+            adviceJson.append(QJsonObject{
+                {QStringLiteral("title"), QString::fromStdString(adv.title)},
+                {QStringLiteral("detail"), QString::fromStdString(adv.detail)},
+                {QStringLiteral("line"), advLine},
+            });
+        }
+
+        QString planReport;
+        if (opt.ok()) {
+            try {
+                planReport = QString::fromStdString(sql::optimizer::dumpOptimization(opt, 65536));
+            } catch (const std::exception &) {
+                planReport = QString();
+            }
+        }
+
+        return makeRpcSuccessObject(
+            id,
+            QJsonObject{
+                {QStringLiteral("ok"), opt.ok()},
+                {QStringLiteral("elapsedMs"), opt.elapsedMs},
+                {QStringLiteral("baselineCost"), baselineCost},
+                {QStringLiteral("bestCost"), bestCost},
+                {QStringLiteral("rulesApplied"), rulesAppliedJson},
+                {QStringLiteral("advice"), adviceJson},
+                {QStringLiteral("planReport"), planReport},
+                {QStringLiteral("diagnostics"), mapCompilerDiagnosticsJson(lineIndex, opt.diagnostics)},
+            });
+    } catch (const std::exception &ex) {
+        return makeFailedOptResult(QJsonArray{QJsonObject{
+            {QStringLiteral("severity"), QStringLiteral("error")},
+            {QStringLiteral("line"), 1},
+            {QStringLiteral("column"), 1},
+            {QStringLiteral("endLine"), 1},
+            {QStringLiteral("endColumn"), 1},
+            {QStringLiteral("message"), QString::fromUtf8(ex.what())},
+            {QStringLiteral("code"), QStringLiteral("internal_error")},
+        }});
+    }
+}
+
+QJsonObject WorkerRpcServer::Impl::handleConvertSql(const QJsonValue &id,
+                                                    const QJsonObject &params,
+                                                    const Cancellation &cancel) {
+    ConnectionProfile profile;
+    bool hasParsedProfile = false;
+    if (params.value(QStringLiteral("profile")).isObject()) {
+        QString profileErr;
+        if (parseWorkerConnectionProfile(params.value(QStringLiteral("profile")).toObject(),
+                                         params.value(QStringLiteral("database")).toString(),
+                                         profile,
+                                         &profileErr)) {
+            hasParsedProfile = true;
+        }
+    }
+
+    QString sourceDriverStr = params.value(QStringLiteral("sourceDriver")).toString().trimmed();
+    if (sourceDriverStr.isEmpty())
+        sourceDriverStr = params.value(QStringLiteral("driver")).toString().trimmed();
+    DatabaseKind srcKind = parseWorkerDriverKind(sourceDriverStr);
+    if (srcKind == DatabaseKind::Unknown && hasParsedProfile) {
+        srcKind = profile.driver;
+        if (sourceDriverStr.isEmpty())
+            sourceDriverStr = databaseKindKey(srcKind);
+    }
+
+    const QString targetDriverStr = params.value(QStringLiteral("targetDriver")).toString().trimmed();
+    const DatabaseKind tgtKind = parseWorkerDriverKind(targetDriverStr);
+
+    if (srcKind == DatabaseKind::Unknown) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("unsupported or missing sourceDriver"));
+    }
+    if (tgtKind == DatabaseKind::Unknown) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("unsupported or missing targetDriver"));
+    }
+    if (!params.value(QStringLiteral("sql")).isString()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("sql must be a string"));
+    }
+    if (sourceDriverStr.isEmpty())
+        sourceDriverStr = databaseKindKey(srcKind);
+
+    const QString sqlText = params.value(QStringLiteral("sql")).toString();
+    const QString schema = params.value(QStringLiteral("schema")).toString().trimmed();
+    const QString tenantUserId = params.value(QStringLiteral("tenantUserId")).toString().trimmed();
+    QString connectionId = params.value(QStringLiteral("connectionId")).toString().trimmed();
+    if (connectionId.isEmpty() && hasParsedProfile)
+        connectionId = profile.id.trimmed();
+    if (!hasParsedProfile) {
+        profile.id = connectionId;
+        profile.driver = srcKind;
+        profile.database = params.value(QStringLiteral("database")).toString();
+    } else if (profile.id.isEmpty()) {
+        profile.id = connectionId;
+    }
+
+    const QByteArray sqlBytes = sqlText.toUtf8();
+    constexpr std::size_t kMaxConvertSqlBytes = 1024 * 1024;
+    if (static_cast<std::size_t>(sqlBytes.size()) > kMaxConvertSqlBytes) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("sql exceeds 1 MiB conversion limit"));
+    }
+
+    const QString lookupDb = metadataDatabase(profile, params.value(QStringLiteral("database")).toString());
+    const bool collectIfMissing = params.value(QStringLiteral("collectIfMissing")).toBool(false);
+    MetadataSnapshotPtr snapshot = lookupCachedMetadata(tenantUserId, connectionId, lookupDb, schema);
+    if (!snapshot && collectIfMissing && hasParsedProfile) {
+        snapshot = ensureMetadataSnapshot(
+            tenantUserId, profile, schema, cancel, false, nullptr, nullptr, nullptr);
+    }
+    const bool hasCatalog = snapshot && snapshot->usable();
+
+    auto versions = compilerServerVersions(profile);
+    if (hasCatalog && snapshot->driver == srcKind)
+        versions = compilerVersionsWithMetadata(versions, srcKind, lookupDb, snapshot);
+
+    const auto srcProfile = compilerProfileFor(srcKind, versions);
+    const auto tgtProfile = compilerProfileFor(tgtKind);
+    if (!srcProfile || !tgtProfile) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("unsupported compiler dialect for conversion"));
+    }
+
+    const Utf8LineIndex lineIndex(sqlBytes);
+    try {
+        sql::compiler::ConversionOptions opts;
+        opts.language.extension = srcProfile->extension;
+        if (srcKind == DatabaseKind::SQLite)
+            configureSqliteCompiler(opts.language);
+        opts.language.setServerVersions(versions);
+        opts.language.limits.sourceBytes = kMaxConvertSqlBytes;
+
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
+        opts.language.shouldStop = [deadline, &cancel] {
+            return (cancel && cancel->load()) || std::chrono::steady_clock::now() >= deadline;
+        };
+
+        opts.targetLanguage.emplace();
+        opts.targetLanguage->extension = tgtProfile->extension;
+        if (tgtKind == DatabaseKind::SQLite)
+            configureSqliteCompiler(*opts.targetLanguage);
+        opts.targetLanguage->limits.sourceBytes = opts.generation.maxBytes;
+        opts.generation.shouldStop = opts.language.shouldStop;
+
+        std::unique_ptr<MetadataCatalog> catalog;
+        if (hasCatalog &&
+            compilerDialectFor(snapshot->driver) == srcProfile->dialect &&
+            compilerExtensionFor(snapshot->driver) == srcProfile->extension) {
+            catalog = std::make_unique<MetadataCatalog>(snapshot);
+            opts.catalog = catalog.get();
+        }
+
+        opts.names.dialect = srcProfile->dialect;
+        opts.names.database = (hasCatalog && !snapshot->database.isEmpty())
+            ? snapshot->database.toStdString()
+            : lookupDb.toStdString();
+        opts.names.schema = (!schema.isEmpty() ? schema : (hasCatalog ? snapshot->schema : QString())).toStdString();
+        opts.names.sqlServerScalarsComplete = (srcProfile->dialect == sql::compiler::Dialect::SQLServer);
+        opts.maxModelBytes = 0;
+
+        const sql::compiler::ConversionResult conv = sql::compiler::convertSql(
+            srcProfile->dialect,
+            tgtProfile->dialect,
+            sqlBytes.toStdString(),
+            opts);
+
+        QJsonArray notesJson;
+        for (const auto &n : conv.notes)
+            notesJson.append(QString::fromStdString(n));
+
+        QJsonArray changesJson;
+        for (const auto &c : conv.changes) {
+            changesJson.append(QJsonObject{
+                {QStringLiteral("statement"), static_cast<int>(c.statement)},
+                {QStringLiteral("before"), QString::fromStdString(c.before)},
+                {QStringLiteral("after"), QString::fromStdString(c.after)},
+            });
+        }
+
+        return makeRpcSuccessObject(
+            id,
+            QJsonObject{
+                {QStringLiteral("ok"), conv.ok()},
+                {QStringLiteral("targetValidated"), conv.targetValidated},
+                {QStringLiteral("sourceDialect"), sourceDriverStr},
+                {QStringLiteral("targetDialect"), targetDriverStr},
+                {QStringLiteral("convertedSql"), QString::fromStdString(conv.sql)},
+                {QStringLiteral("notes"), notesJson},
+                {QStringLiteral("changes"), changesJson},
+                {QStringLiteral("diagnostics"), mapCompilerDiagnosticsJson(lineIndex, conv.diagnostics)},
+            });
+    } catch (const std::exception &ex) {
+        return makeRpcSuccessObject(
+            id,
+            QJsonObject{
+                {QStringLiteral("ok"), false},
+                {QStringLiteral("targetValidated"), false},
+                {QStringLiteral("sourceDialect"), sourceDriverStr},
+                {QStringLiteral("targetDialect"), targetDriverStr},
+                {QStringLiteral("convertedSql"), QString()},
+                {QStringLiteral("notes"), QJsonArray{}},
+                {QStringLiteral("changes"), QJsonArray{}},
+                {QStringLiteral("diagnostics"), QJsonArray{QJsonObject{
+                    {QStringLiteral("severity"), QStringLiteral("error")},
+                    {QStringLiteral("line"), 1},
+                    {QStringLiteral("column"), 1},
+                    {QStringLiteral("endLine"), 1},
+                    {QStringLiteral("endColumn"), 1},
+                    {QStringLiteral("message"), QString::fromUtf8(ex.what())},
+                    {QStringLiteral("code"), QStringLiteral("internal_error")},
+                }}},
+            });
+    }
 }
 
 QJsonObject WorkerRpcServer::Impl::handleTableData(const QJsonValue &id,

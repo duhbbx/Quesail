@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/quesail/quesail/services/web-api/internal/rbac"
 )
 
 const aiConfigSettingKey = "ai_assistant_config"
@@ -36,18 +38,34 @@ func (s *Server) loadAIConfig(ctx context.Context) storedAIConfig {
 	return cfg
 }
 
+func canConfigureAI(p *rbac.Principal) bool {
+	return p != nil && (p.IsSuperAdmin || p.HasCapability("settings:manage") || p.HasCapability("ai:configure"))
+}
+
 func (s *Server) handleGetAIConfig(w http.ResponseWriter, r *http.Request) {
+	p, _ := rbac.FromContext(r.Context())
+	canConfigure := canConfigureAI(p)
 	cfg := s.loadAIConfig(r.Context())
+	baseURL := cfg.BaseURL
+	if !canConfigure {
+		baseURL = ""
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"provider":    cfg.Provider,
-		"baseUrl":     cfg.BaseURL,
-		"model":       cfg.Model,
-		"temperature": cfg.Temperature,
-		"hasApiKey":   cfg.APIKeyEnc != "",
+		"provider":     cfg.Provider,
+		"baseUrl":      baseURL,
+		"model":        cfg.Model,
+		"temperature":  cfg.Temperature,
+		"hasApiKey":    cfg.APIKeyEnc != "",
+		"canConfigure": canConfigure,
 	})
 }
 
 func (s *Server) handlePutAIConfig(w http.ResponseWriter, r *http.Request) {
+	p, _ := rbac.FromContext(r.Context())
+	if !canConfigureAI(p) {
+		writeError(w, http.StatusForbidden, "forbidden", "仅管理员或已授权用户可修改 AI 助手配置")
+		return
+	}
 	var req struct {
 		Provider    string  `json:"provider"`
 		BaseURL     string  `json:"baseUrl"`
@@ -84,11 +102,12 @@ func (s *Server) handlePutAIConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"provider":    cur.Provider,
-		"baseUrl":     cur.BaseURL,
-		"model":       cur.Model,
-		"temperature": cur.Temperature,
-		"hasApiKey":   cur.APIKeyEnc != "",
+		"provider":     cur.Provider,
+		"baseUrl":      cur.BaseURL,
+		"model":        cur.Model,
+		"temperature":  cur.Temperature,
+		"hasApiKey":    cur.APIKeyEnc != "",
+		"canConfigure": true,
 	})
 }
 

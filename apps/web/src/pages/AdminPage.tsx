@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
+  Alert,
   Button,
   Card,
   Checkbox,
+  Descriptions,
   Form,
   Input,
   InputNumber,
@@ -11,6 +13,7 @@ import {
   Popconfirm,
   Select,
   Space,
+  Statistic,
   Switch,
   Table,
   Tabs,
@@ -18,19 +21,39 @@ import {
   Typography,
   message
 } from 'antd';
-import { ApiOutlined, EditOutlined, ImportOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
+import {
+  ApiOutlined,
+  BellOutlined,
+  CloudDownloadOutlined,
+  CopyOutlined,
+  DashboardOutlined,
+  DeleteOutlined,
+  EditOutlined,
+  ImportOutlined,
+  PlusOutlined,
+  ReloadOutlined,
+  SafetyCertificateOutlined,
+  SaveOutlined,
+  SendOutlined
+} from '@ant-design/icons';
 import { api } from '../api/client';
 import { useApp } from '../contexts/AppContext';
 import { useI18n } from '../i18n';
 import type {
   AssetItem,
+  DesktopSyncBundle,
   EnvPolicyItem,
+  MfaSetupResponse,
+  MfaStatusResponse,
+  NotificationChannel,
   ProjectItem,
   RoleItem,
   RolePermissionMatrix,
   SshCmdRule,
   UserItem
 } from '../types/api';
+import { CodeMirrorEditor } from '../components/CodeMirrorEditor';
+import { DbDriverIcon } from '../components/DbDriverIcon';
 import { EnvBadge } from '../components/EnvBadge';
 
 const ALL_MENUS = [
@@ -52,9 +75,11 @@ export const AdminPage: React.FC = () => {
     refreshAssets,
     refreshProjects,
     refreshEnvPolicies,
-    setImportModalOpen
+    setImportModalOpen,
+    hasCapability
   } = useApp();
   const { t } = useI18n();
+  const canManageAssets = hasCapability('assets:manage');
 
   const [activeTab, setActiveTab] = useState<string>('users');
   const [users, setUsers] = useState<UserItem[]>([]);
@@ -76,14 +101,34 @@ export const AdminPage: React.FC = () => {
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [ruleForm] = Form.useForm();
 
+  // Group 5 sub-tabs state
+  const [channels, setChannels] = useState<NotificationChannel[]>([]);
+  const [channelModalOpen, setChannelModalOpen] = useState(false);
+  const [editingChannel, setEditingChannel] = useState<NotificationChannel | null>(null);
+  const [channelForm] = Form.useForm();
+
+  const [mfaStatus, setMfaStatus] = useState<MfaStatusResponse | null>(null);
+  const [mfaSetupData, setMfaSetupData] = useState<MfaSetupResponse | null>(null);
+  const [mfaVerifyCode, setMfaVerifyCode] = useState('');
+  const [mfaRecoveryCodes, setMfaRecoveryCodes] = useState<string[]>([]);
+  const [mfaLoading, setMfaLoading] = useState(false);
+
+  const [syncBundle, setSyncBundle] = useState<DesktopSyncBundle | null>(null);
+  const [syncLoading, setSyncLoading] = useState(false);
+
+  const [metricsText, setMetricsText] = useState('');
+  const [metricsLoading, setMetricsLoading] = useState(false);
+
   const loadAll = async () => {
-    const [u, r, p, a, ep, sr] = await Promise.all([
-      api.listUsers(),
-      api.listRoles(),
-      api.listProjects(),
-      api.listAssets(),
-      api.listEnvPolicies(),
-      api.listSshCmdRules()
+    const [u, r, p, a, ep, sr, chRes, mfaRes] = await Promise.all([
+      api.listUsers().catch(() => ({ items: [] as UserItem[] })),
+      api.listRoles().catch(() => ({ items: [] as RoleItem[] })),
+      api.listProjects().catch(() => ({ items: [] as ProjectItem[] })),
+      api.listAssets().catch(() => ({ items: [] as AssetItem[] })),
+      api.listEnvPolicies().catch(() => ({ items: [] as EnvPolicyItem[] })),
+      api.listSshCmdRules().catch(() => ({ items: [] as SshCmdRule[] })),
+      api.listNotificationChannels().catch(() => ({ items: [] as NotificationChannel[] })),
+      api.getMfaStatus().catch(() => null)
     ]);
     setUsers(u.items);
     setRoles(r.items);
@@ -91,7 +136,47 @@ export const AdminPage: React.FC = () => {
     setAssets(a.items);
     setEnvPolicies(ep.items);
     setSshRules(sr.items);
+    setChannels(chRes.items);
+    setMfaStatus(mfaRes);
   };
+
+  const loadDesktopSyncBundle = async () => {
+    setSyncLoading(true);
+    try {
+      const bundle = await api.getDesktopSyncBundle();
+      setSyncBundle(bundle);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '拉取桌面端同步包失败');
+    } finally {
+      setSyncLoading(false);
+    }
+  };
+
+  const loadPrometheusMetrics = async () => {
+    setMetricsLoading(true);
+    try {
+      const txt = await api.getPrometheusMetrics();
+      setMetricsText(txt);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '获取运行指标失败');
+    } finally {
+      setMetricsLoading(false);
+    }
+  };
+
+  const parsedMetricsSummary = React.useMemo(() => {
+    if (!metricsText) return [];
+    const lines = metricsText
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('#'));
+    return lines.slice(0, 8).map((l) => {
+      const lastSpace = l.lastIndexOf(' ');
+      const name = lastSpace > 0 ? l.slice(0, lastSpace) : l;
+      const val = lastSpace > 0 ? l.slice(lastSpace + 1) : '';
+      return { name, val };
+    });
+  }, [metricsText]);
 
   useEffect(() => {
     void loadAll();
@@ -107,6 +192,10 @@ export const AdminPage: React.FC = () => {
   }, [appProjects]);
 
   const openCreateAssetModal = () => {
+    if (!canManageAssets) {
+      message.warning('当前账号缺少资产管理权限 (assets:manage)');
+      return;
+    }
     setEditingAsset(null);
     assetForm.resetFields();
     assetForm.setFieldsValue({
@@ -115,12 +204,17 @@ export const AdminPage: React.FC = () => {
       driverKey: 'postgresql',
       envTier: 'test',
       port: 5432,
-      recEnabled: -1
+      recEnabled: -1,
+      hideEndpoint: false
     });
     setAssetModalOpen(true);
   };
 
   const openEditAssetModal = (asset: AssetItem) => {
+    if (!canManageAssets) {
+      message.warning('当前账号缺少资产管理权限 (assets:manage)');
+      return;
+    }
     setEditingAsset(asset);
     assetForm.resetFields();
     assetForm.setFieldsValue({
@@ -134,7 +228,8 @@ export const AdminPage: React.FC = () => {
       dbName: asset.dbName,
       username: asset.username,
       readOnly: asset.readOnly,
-      recEnabled: asset.recEnabled
+      recEnabled: asset.recEnabled,
+      hideEndpoint: Boolean(asset.hideEndpoint ?? asset.endpointHidden)
     });
     setAssetModalOpen(true);
   };
@@ -148,18 +243,26 @@ export const AdminPage: React.FC = () => {
     }
     if (state.openCreateAsset) {
       setActiveTab('assets');
-      openCreateAssetModal();
+      if (canManageAssets) {
+        openCreateAssetModal();
+      } else {
+        message.warning('当前账号缺少资产管理权限 (assets:manage)');
+      }
       navigate('.', { replace: true, state: null });
     } else if (state.editAssetId) {
       const target = assets.find((a) => a.id === state.editAssetId) || appAssets.find((a) => a.id === state.editAssetId);
       if (target) {
         setActiveTab('assets');
-        openEditAssetModal(target);
+        if (canManageAssets) {
+          openEditAssetModal(target);
+        } else {
+          message.warning('当前账号缺少资产管理权限 (assets:manage)');
+        }
         navigate('.', { replace: true, state: null });
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [location.state, assets, appAssets]);
+  }, [location.state, assets, appAssets, canManageAssets]);
 
   const saveRoleMatrix = async () => {
     if (!editingRole) return;
@@ -179,7 +282,14 @@ export const AdminPage: React.FC = () => {
 
       <Tabs
         activeKey={activeTab}
-        onChange={setActiveTab}
+        onChange={(key) => {
+          setActiveTab(key);
+          if (key === 'desktop-sync' && !syncBundle) {
+            void loadDesktopSyncBundle();
+          } else if (key === 'metrics' && !metricsText) {
+            void loadPrometheusMetrics();
+          }
+        }}
         items={[
           {
             key: 'users',
@@ -311,25 +421,58 @@ export const AdminPage: React.FC = () => {
               <Card
                 size="small"
                 extra={
-                  <Space size={8}>
-                    <Button size="small" icon={<ImportOutlined />} onClick={() => setImportModalOpen(true)}>
-                      导入 Quesail 连接
-                    </Button>
-                    <Button type="primary" size="small" icon={<PlusOutlined />} onClick={openCreateAssetModal}>
-                      新增资产
-                    </Button>
-                  </Space>
+                  canManageAssets ? (
+                    <Space size={8}>
+                      <Button size="small" icon={<ImportOutlined />} onClick={() => setImportModalOpen(true)}>
+                        导入 Quesail 连接
+                      </Button>
+                      <Button type="primary" size="small" icon={<PlusOutlined />} onClick={openCreateAssetModal}>
+                        新增资产
+                      </Button>
+                    </Space>
+                  ) : null
                 }
               >
+                {!canManageAssets && (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    style={{ marginBottom: 12 }}
+                    message="当前账号缺少 assets:manage 权限"
+                    description="仅可只读查看已授权的连接摘要；新建、导入、编辑或删除连接资产均已禁用。"
+                  />
+                )}
                 <Table
                   rowKey="id"
                   size="small"
                   dataSource={assets}
                   columns={[
-                    { title: '资产名称', dataIndex: 'assetName' },
+                    {
+                      title: '资产名称',
+                      dataIndex: 'assetName',
+                      render: (name: string, a) => (
+                        <Space size={6}>
+                          <DbDriverIcon driverKey={a.driverKey} assetKind={a.assetKind} size={16} />
+                          <span>{name}</span>
+                          {(a.hideEndpoint || a.endpointHidden) && (
+                            <Tag color="gold" style={{ margin: 0 }}>
+                              地址保密
+                            </Tag>
+                          )}
+                        </Space>
+                      )
+                    },
                     { title: '类别 / 驱动', render: (_, a) => `${a.assetKind} / ${a.driverKey}` },
                     { title: '环境分级', dataIndex: 'envTier', render: (e) => <EnvBadge env={e} /> },
-                    { title: '地址', render: (_, a) => <span className="qs-mono">{a.host}:{a.port}</span> },
+                    {
+                      title: '地址',
+                      render: (_, a) =>
+                        a.endpointHidden || !a.host ? (
+                          <Typography.Text type="secondary">地址已隐藏</Typography.Text>
+                        ) : (
+                          <span className="qs-mono">{a.port > 0 ? `${a.host}:${a.port}` : a.host}</span>
+                        )
+                    },
                     {
                       title: 'SSH 录屏开关',
                       dataIndex: 'recEnabled',
@@ -338,6 +481,7 @@ export const AdminPage: React.FC = () => {
                           <Select
                             size="small"
                             style={{ width: 120 }}
+                            disabled={!canManageAssets}
                             value={rec}
                             onChange={async (val) => {
                               await api.updateAsset(a.id, { recEnabled: val });
@@ -358,13 +502,15 @@ export const AdminPage: React.FC = () => {
                       title: t('common.actions'),
                       render: (_, a) => (
                         <Space>
-                          <Button
-                            size="small"
-                            icon={<EditOutlined />}
-                            onClick={() => openEditAssetModal(a)}
-                          >
-                            {t('common.edit')}
-                          </Button>
+                          {canManageAssets && (
+                            <Button
+                              size="small"
+                              icon={<EditOutlined />}
+                              onClick={() => openEditAssetModal(a)}
+                            >
+                              {t('common.edit')}
+                            </Button>
+                          )}
                           <Button
                             size="small"
                             icon={<ApiOutlined />}
@@ -379,17 +525,19 @@ export const AdminPage: React.FC = () => {
                           >
                             {t('common.test')}
                           </Button>
-                          <Popconfirm
-                            title="确认删除该资产？"
-                            onConfirm={async () => {
-                              await api.deleteAsset(a.id);
-                              await Promise.all([loadAll(), refreshAssets()]);
-                            }}
-                          >
-                            <Button size="small" danger>
-                              {t('common.delete')}
-                            </Button>
-                          </Popconfirm>
+                          {canManageAssets && (
+                            <Popconfirm
+                              title="确认删除该资产？"
+                              onConfirm={async () => {
+                                await api.deleteAsset(a.id);
+                                await Promise.all([loadAll(), refreshAssets()]);
+                              }}
+                            >
+                              <Button size="small" danger>
+                                {t('common.delete')}
+                              </Button>
+                            </Popconfirm>
+                          )}
                         </Space>
                       )
                     }
@@ -548,6 +696,410 @@ export const AdminPage: React.FC = () => {
                     }
                   ]}
                 />
+              </Card>
+            )
+          },
+          {
+            key: 'notifications',
+            label: (
+              <Space size={5}>
+                <BellOutlined />
+                <span>通知渠道 (飞书/钉钉/企微)</span>
+              </Space>
+            ),
+            children: (
+              <Card
+                size="small"
+                extra={
+                  <Button
+                    type="primary"
+                    size="small"
+                    icon={<PlusOutlined />}
+                    onClick={() => {
+                      setEditingChannel(null);
+                      channelForm.resetFields();
+                      channelForm.setFieldsValue({ kind: 'feishu', isEnabled: true });
+                      setChannelModalOpen(true);
+                    }}
+                  >
+                    新增通知渠道
+                  </Button>
+                }
+              >
+                <Table
+                  rowKey="id"
+                  size="small"
+                  dataSource={channels}
+                  columns={[
+                    { title: '渠道名称', dataIndex: 'name', width: 180 },
+                    {
+                      title: '平台类型',
+                      dataIndex: 'kind',
+                      width: 120,
+                      render: (k: string) => <Tag color="blue">{k.toUpperCase()}</Tag>
+                    },
+                    {
+                      title: 'Webhook 地址',
+                      dataIndex: 'webhookUrl',
+                      ellipsis: true,
+                      render: (u: string) => <span className="qs-mono">{u}</span>
+                    },
+                    {
+                      title: '启用',
+                      dataIndex: 'isEnabled',
+                      width: 80,
+                      render: (v: boolean, ch) => (
+                        <Switch
+                          size="small"
+                          checked={v}
+                          onChange={async (checked) => {
+                            await api.saveNotificationChannel({ ...ch, isEnabled: checked });
+                            await loadAll();
+                          }}
+                        />
+                      )
+                    },
+                    {
+                      title: t('common.actions'),
+                      width: 230,
+                      render: (_, ch) => (
+                        <Space size={4}>
+                          <Button
+                            size="small"
+                            icon={<SendOutlined />}
+                            onClick={async () => {
+                              try {
+                                const res = await api.testNotificationChannel(ch.id);
+                                if (res.ok) message.success(res.message);
+                                else message.warning(res.message);
+                              } catch (err) {
+                                message.error(err instanceof Error ? err.message : '测试发送失败');
+                              }
+                            }}
+                          >
+                            测试发送
+                          </Button>
+                          <Button
+                            size="small"
+                            icon={<EditOutlined />}
+                            onClick={() => {
+                              setEditingChannel(ch);
+                              channelForm.resetFields();
+                              channelForm.setFieldsValue({
+                                name: ch.name,
+                                kind: ch.kind,
+                                webhookUrl: ch.webhookUrl,
+                                secret: ch.secret,
+                                isEnabled: ch.isEnabled
+                              });
+                              setChannelModalOpen(true);
+                            }}
+                          >
+                            编辑
+                          </Button>
+                          <Popconfirm
+                            title={`确认删除渠道 "${ch.name}"？`}
+                            onConfirm={async () => {
+                              await api.deleteNotificationChannel(ch.id);
+                              message.success('已删除通知渠道');
+                              await loadAll();
+                            }}
+                          >
+                            <Button size="small" danger icon={<DeleteOutlined />} />
+                          </Popconfirm>
+                        </Space>
+                      )
+                    }
+                  ]}
+                />
+              </Card>
+            )
+          },
+          {
+            key: 'mfa',
+            label: (
+              <Space size={5}>
+                <SafetyCertificateOutlined />
+                <span>MFA 二次验证 (TOTP)</span>
+              </Space>
+            ),
+            children: (
+              <Card size="small" title="账号 TOTP 多因素认证管理">
+                <Space direction="vertical" style={{ width: '100%' }} size={14}>
+                  <Descriptions bordered size="small" column={3}>
+                    <Descriptions.Item label="MFA 状态">
+                      <Tag color={mfaStatus?.enabled ? 'success' : 'default'}>
+                        {mfaStatus?.enabled ? '已启用 TOTP 保护' : '未启用'}
+                      </Tag>
+                    </Descriptions.Item>
+                    <Descriptions.Item label="签发机构">{mfaStatus?.issuer || 'Quesail Platform'}</Descriptions.Item>
+                    <Descriptions.Item label="绑定账号">{mfaStatus?.account || '-'}</Descriptions.Item>
+                  </Descriptions>
+
+                  {!mfaStatus?.enabled ? (
+                    <Space direction="vertical" style={{ width: '100%' }} size={12}>
+                      <Space>
+                        <Button
+                          type="primary"
+                          loading={mfaLoading}
+                          onClick={async () => {
+                            setMfaLoading(true);
+                            try {
+                              const setup = await api.setupMfa();
+                              setMfaSetupData(setup);
+                              setMfaRecoveryCodes([]);
+                              message.success('已生成新的 TOTP 密钥，请在验证器 App 中绑定并输入验证码');
+                            } catch (err) {
+                              message.error(err instanceof Error ? err.message : '初始化 MFA 失败');
+                            } finally {
+                              setMfaLoading(false);
+                            }
+                          }}
+                        >
+                          生成 TOTP 绑定密钥
+                        </Button>
+                      </Space>
+
+                      {mfaSetupData && (
+                        <Card size="small" title="第二步：绑定身份验证器并验证">
+                          <Space direction="vertical" style={{ width: '100%' }} size={10}>
+                            <div>
+                              <Typography.Text strong>Base32 密钥：</Typography.Text>
+                              <Tag className="qs-mono" color="blue">
+                                {mfaSetupData.secret}
+                              </Tag>
+                            </div>
+                            <div>
+                              <Typography.Text strong>Otpauth URI：</Typography.Text>
+                              <Input className="qs-mono" readOnly value={mfaSetupData.otpauthUrl} size="small" />
+                            </div>
+                            <Space>
+                              <Input
+                                size="small"
+                                className="qs-mono"
+                                style={{ width: 180 }}
+                                maxLength={6}
+                                placeholder="输入 6 位动态验证码"
+                                value={mfaVerifyCode}
+                                onChange={(e) => setMfaVerifyCode(e.target.value)}
+                              />
+                              <Button
+                                size="small"
+                                type="primary"
+                                loading={mfaLoading}
+                                onClick={async () => {
+                                  if (!mfaVerifyCode.trim()) {
+                                    message.warning('请输入 6 位动态验证码');
+                                    return;
+                                  }
+                                  setMfaLoading(true);
+                                  try {
+                                    const res = await api.verifyMfa(mfaVerifyCode.trim());
+                                    if (res.verified || res.enabled) {
+                                      message.success('MFA 二次验证已成功启用');
+                                      setMfaRecoveryCodes(res.recoveryCodes || []);
+                                      setMfaSetupData(null);
+                                      setMfaVerifyCode('');
+                                      const st = await api.getMfaStatus();
+                                      setMfaStatus(st);
+                                    } else {
+                                      message.error('验证码校验未通过');
+                                    }
+                                  } catch (err) {
+                                    message.error(err instanceof Error ? err.message : 'MFA 校验失败');
+                                  } finally {
+                                    setMfaLoading(false);
+                                  }
+                                }}
+                              >
+                                验证并启用 MFA
+                              </Button>
+                            </Space>
+                          </Space>
+                        </Card>
+                      )}
+                    </Space>
+                  ) : (
+                    <Space>
+                      <Input
+                        size="small"
+                        className="qs-mono"
+                        style={{ width: 180 }}
+                        maxLength={6}
+                        placeholder="输入当前验证码确认"
+                        value={mfaVerifyCode}
+                        onChange={(e) => setMfaVerifyCode(e.target.value)}
+                      />
+                      <Popconfirm
+                        title="确认停用当前账号的 MFA 二次验证？"
+                        onConfirm={async () => {
+                          setMfaLoading(true);
+                          try {
+                            await api.disableMfa(mfaVerifyCode.trim());
+                            setMfaVerifyCode('');
+                            const st = await api.getMfaStatus();
+                            setMfaStatus(st);
+                            message.success('已停用 MFA 二次验证');
+                          } catch (err) {
+                            message.error(err instanceof Error ? err.message : '停用 MFA 失败');
+                          } finally {
+                            setMfaLoading(false);
+                          }
+                        }}
+                      >
+                        <Button danger size="small" loading={mfaLoading}>
+                          停用 MFA
+                        </Button>
+                      </Popconfirm>
+                    </Space>
+                  )}
+
+                  {mfaRecoveryCodes.length > 0 && (
+                    <Alert
+                      type="warning"
+                      showIcon
+                      message="请妥善保存以下一次性恢复码（仅展示一次）"
+                      description={
+                        <Space wrap style={{ marginTop: 6 }}>
+                          {mfaRecoveryCodes.map((code) => (
+                            <Tag key={code} className="qs-mono">
+                              {code}
+                            </Tag>
+                          ))}
+                        </Space>
+                      }
+                    />
+                  )}
+                </Space>
+              </Card>
+            )
+          },
+          {
+            key: 'desktop-sync',
+            label: (
+              <Space size={5}>
+                <CloudDownloadOutlined />
+                <span>桌面端配置同步包</span>
+              </Space>
+            ),
+            children: (
+              <Card
+                size="small"
+                title="Quesail Desktop 配置同步包 (AES 元数据脱敏导出)"
+                extra={
+                  <Space size={6}>
+                    <Button
+                      size="small"
+                      icon={<ReloadOutlined spin={syncLoading} />}
+                      onClick={() => void loadDesktopSyncBundle()}
+                    >
+                      拉取同步包
+                    </Button>
+                    <Button
+                      size="small"
+                      icon={<CopyOutlined />}
+                      disabled={!syncBundle}
+                      onClick={() => {
+                        if (!syncBundle) return;
+                        navigator.clipboard?.writeText(JSON.stringify(syncBundle, null, 2));
+                        message.success('已复制同步包 JSON');
+                      }}
+                    >
+                      复制 JSON
+                    </Button>
+                    <Button
+                      size="small"
+                      type="primary"
+                      icon={<CloudDownloadOutlined />}
+                      disabled={!syncBundle}
+                      onClick={() => {
+                        if (!syncBundle) return;
+                        const blob = new Blob([JSON.stringify(syncBundle, null, 2)], {
+                          type: 'application/json;charset=utf-8'
+                        });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `quesail-desktop-bundle-${Date.now()}.json`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                      }}
+                    >
+                      下载同步包
+                    </Button>
+                  </Space>
+                }
+              >
+                <Space direction="vertical" style={{ width: '100%' }} size={10}>
+                  {syncBundle && (
+                    <Space wrap size={14}>
+                      <Statistic title="协议版本" value={String(syncBundle.version || '2.0')} />
+                      <Statistic
+                        title="连接分组数"
+                        value={Array.isArray(syncBundle.groups) ? syncBundle.groups.length : 0}
+                      />
+                      <Statistic
+                        title="同步资产数"
+                        value={Array.isArray(syncBundle.connections) ? syncBundle.connections.length : 0}
+                      />
+                    </Space>
+                  )}
+                  <div style={{ height: 340, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+                    <CodeMirrorEditor
+                      value={syncBundle ? JSON.stringify(syncBundle, null, 2) : '// 点击「拉取同步包」获取最新桌面端同步配置'}
+                      language="json"
+                      readOnly
+                    />
+                  </div>
+                </Space>
+              </Card>
+            )
+          },
+          {
+            key: 'metrics',
+            label: (
+              <Space size={5}>
+                <DashboardOutlined />
+                <span>Prometheus 运行指标</span>
+              </Space>
+            ),
+            children: (
+              <Card
+                size="small"
+                title="Prometheus /metrics 实时运行时观测快照"
+                extra={
+                  <Button
+                    size="small"
+                    type="primary"
+                    icon={<ReloadOutlined spin={metricsLoading} />}
+                    onClick={() => void loadPrometheusMetrics()}
+                  >
+                    刷新指标
+                  </Button>
+                }
+              >
+                <Space direction="vertical" style={{ width: '100%' }} size={12}>
+                  {parsedMetricsSummary.length > 0 && (
+                    <Space wrap size={10}>
+                      {parsedMetricsSummary.map((m) => (
+                        <Card key={m.name} size="small">
+                          <Statistic
+                            title={<span className="qs-mono" style={{ fontSize: 11 }}>{m.name}</span>}
+                            value={m.val}
+                            valueStyle={{ fontSize: 15 }}
+                          />
+                        </Card>
+                      ))}
+                    </Space>
+                  )}
+                  <div style={{ height: 340, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+                    <CodeMirrorEditor
+                      value={metricsText || '# 点击「刷新指标」读取 /metrics 文本'}
+                      language="text"
+                      readOnly
+                    />
+                  </div>
+                </Space>
               </Card>
             )
           }
@@ -863,6 +1415,13 @@ export const AdminPage: React.FC = () => {
               ]}
             />
           </Form.Item>
+          <Form.Item
+            name="hideEndpoint"
+            label="对普通用户隐藏连接地址 Host/Port/用户名"
+            valuePropName="checked"
+          >
+            <Switch />
+          </Form.Item>
         </Form>
       </Modal>
 
@@ -909,6 +1468,52 @@ export const AdminPage: React.FC = () => {
           </Space>
           <Form.Item name="remark" label="提示说明">
             <Input />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      {/* Notification Channel Modal */}
+      <Modal
+        title={editingChannel ? `编辑通知渠道 · ${editingChannel.name}` : '新增 IM 通知渠道'}
+        open={channelModalOpen}
+        onCancel={() => setChannelModalOpen(false)}
+        onOk={async () => {
+          const vals = await channelForm.validateFields();
+          await api.saveNotificationChannel({
+            id: editingChannel?.id,
+            name: vals.name,
+            kind: vals.kind,
+            webhookUrl: vals.webhookUrl,
+            secret: vals.secret || undefined,
+            isEnabled: vals.isEnabled ?? true
+          });
+          setChannelModalOpen(false);
+          message.success('通知渠道已保存');
+          await loadAll();
+        }}
+      >
+        <Form form={channelForm} layout="vertical">
+          <Form.Item name="name" label="渠道名称" rules={[{ required: true }]}>
+            <Input placeholder="例如：核心交易告警飞书群" />
+          </Form.Item>
+          <Form.Item name="kind" label="平台类型" rules={[{ required: true }]}>
+            <Select
+              options={[
+                { value: 'feishu', label: '飞书 (Feishu / Lark)' },
+                { value: 'dingtalk', label: '钉钉 (DingTalk)' },
+                { value: 'wecom', label: '企业微信 (WeCom)' },
+                { value: 'webhook', label: '通用 Webhook' }
+              ]}
+            />
+          </Form.Item>
+          <Form.Item name="webhookUrl" label="Webhook URL" rules={[{ required: true }]}>
+            <Input className="qs-mono" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." />
+          </Form.Item>
+          <Form.Item name="secret" label="加签密钥 (可选)">
+            <Input.Password placeholder="钉钉/飞书签名密钥（可选）" />
+          </Form.Item>
+          <Form.Item name="isEnabled" label="启用状态" valuePropName="checked">
+            <Switch />
           </Form.Item>
         </Form>
       </Modal>

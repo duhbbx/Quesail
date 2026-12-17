@@ -21,6 +21,8 @@ import (
 type Payload struct {
 	SQL            string         `json:"sql,omitempty"`
 	Database       string         `json:"database,omitempty"`
+	Schema         string         `json:"schema,omitempty"`
+	Impact         *ImpactReport  `json:"impact,omitempty"`
 	ExportFormat   string         `json:"exportFormat,omitempty"`
 	ExportMaxRows  int            `json:"exportMaxRows,omitempty"`
 	PermScope      db.MemberScope `json:"permScope,omitempty"`
@@ -110,6 +112,9 @@ func (s *Service) Submit(ctx context.Context, applicant db.User, req SubmitReque
 		return db.Ticket{}, fmt.Errorf("parse bound workflow graph: %w", err)
 	}
 
+	req.Payload.Database = firstNonEmpty(strings.TrimSpace(req.Payload.Database), asset.DBName)
+	req.Payload.Schema = strings.TrimSpace(req.Payload.Schema)
+
 	var policyRaw json.RawMessage
 	var rollbackSQL string
 	riskLevel := "low"
@@ -153,10 +158,29 @@ func (s *Service) Submit(ctx context.Context, applicant db.User, req SubmitReque
 			riskLevel = "high"
 		}
 
+		if impact, impErr := s.AnalyzeImpact(ctx, applicant.ID, asset, req.Payload.Database, req.Payload.Schema, req.Payload.SQL); impErr == nil && impact != nil {
+			req.Payload.Impact = impact
+			if impact.TotalAffectedRows >= 1000 {
+				riskLevel = "high"
+			}
+			for _, st := range impact.Statements {
+				if (st.Kind == "delete" || st.Kind == "update" || st.Kind == "truncate") && !st.HasWhereClause {
+					riskLevel = "high"
+				}
+				if asset.EnvTier == "prod" {
+					for _, rel := range st.RelatedImpacts {
+						if rel.RelationKind == "fk_child_cascade" {
+							riskLevel = "high"
+						}
+					}
+				}
+			}
+		}
+
 		if kind == "sql_change" {
 			rbPlan, err := s.worker.RollbackPlan(ctx, worker.RollbackPlanParams{
 				Driver: asset.DriverKey,
-				Schema: req.Payload.Database,
+				Schema: firstNonEmpty(req.Payload.Schema, req.Payload.Database),
 				SQL:    req.Payload.SQL,
 			})
 			if err == nil && rbPlan.Supported {
@@ -248,6 +272,42 @@ func (s *Service) resolvePublishedWorkflow(ctx context.Context, tplID, projectID
 		return db.WorkflowVersion{}, err
 	}
 	return s.store.PublishWorkflowVersion(ctx, tpl.ID, rawGraph, userID)
+}
+
+// RefreshImpact re-runs read-only impact analysis for a ticket and persists the updated payload.
+func (s *Service) RefreshImpact(ctx context.Context, ticketID, actorUserID string) (db.Ticket, *ImpactReport, error) {
+	tkt, err := s.store.GetTicketByID(ctx, ticketID)
+	if err != nil {
+		return db.Ticket{}, nil, err
+	}
+	var payload Payload
+	_ = json.Unmarshal(tkt.PayloadJSON, &payload)
+	if strings.TrimSpace(payload.SQL) == "" {
+		return tkt, nil, errors.New("该工单未包含可分析的 SQL 语句")
+	}
+	asset, err := s.store.GetAssetByID(ctx, tkt.AssetID)
+	if err != nil {
+		return db.Ticket{}, nil, err
+	}
+	payload.Database = firstNonEmpty(strings.TrimSpace(payload.Database), asset.DBName)
+	payload.Schema = strings.TrimSpace(payload.Schema)
+	impact, err := s.AnalyzeImpact(ctx, actorUserID, asset, payload.Database, payload.Schema, payload.SQL)
+	if err != nil {
+		return db.Ticket{}, nil, err
+	}
+	payload.Impact = impact
+	payloadRaw, err := json.Marshal(payload)
+	if err != nil {
+		return db.Ticket{}, nil, err
+	}
+	if err := s.store.UpdateTicketPayload(ctx, tkt.ID, payloadRaw); err != nil {
+		return db.Ticket{}, nil, err
+	}
+	updated, err := s.store.GetTicketByID(ctx, tkt.ID)
+	if err != nil {
+		return db.Ticket{}, nil, err
+	}
+	return updated, impact, nil
 }
 
 // GetDetail returns ticket metadata, its pinned workflow version, and approval timeline.
@@ -467,6 +527,11 @@ func (s *Service) Execute(ctx context.Context, ticketID string, executor db.User
 			Options:      sec.Options,
 		}
 
+		searchPathPrefix := ""
+		if !prof.ReadOnly && strings.TrimSpace(payload.Schema) != "" && isPostgresFamily(asset.DriverKey) {
+			searchPathPrefix = "SET search_path TO " + quotePgIdent(payload.Schema) + ", public;\n"
+		}
+
 		stmts := splitSQLStatements(payload.SQL)
 		if len(stmts) == 0 {
 			stmts = []string{payload.SQL}
@@ -490,12 +555,13 @@ func (s *Service) Execute(ctx context.Context, ticketID string, executor db.User
 					maxRows = 10000
 				}
 			}
+			execSQL := searchPathPrefix + stmt
 			res, qErr := s.worker.Query(ctx, worker.QueryParams{
 				RequestID:    db.NewUUIDv7(),
 				TenantUserID: executor.ID,
 				Profile:      prof,
 				Database:     prof.Database,
-				SQL:          stmt,
+				SQL:          execSQL,
 				TicketExec:   true, // Mandatory isolated non-pooled short connection
 				Limits:       worker.QueryLimits{MaxRows: maxRows, MaxBytes: 16 * 1024 * 1024, MaxCellBytes: 65536},
 			})
@@ -560,6 +626,7 @@ func (s *Service) CreateRollbackTicket(ctx context.Context, ticketID string, app
 		Payload: Payload{
 			SQL:            orig.RollbackSQL,
 			Database:       origPayload.Database,
+			Schema:         origPayload.Schema,
 			ParentTicketID: orig.ID,
 		},
 	}, clientIP)

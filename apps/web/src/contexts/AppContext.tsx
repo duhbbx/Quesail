@@ -38,6 +38,7 @@ interface AppContextValue {
   importModalOpen: boolean;
   setImportModalOpen: (open: boolean) => void;
   triggerNewQuery: () => void;
+  hasCapability: (cap: string) => boolean;
   logout: () => void;
 }
 
@@ -144,6 +145,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [user, refreshAssets, refreshProjects, refreshEnvPolicies]);
 
+  const hasCapability = useCallback(
+    (cap: string) => Boolean(user?.isSuperAdmin || user?.roles?.includes('super_admin') || user?.rawCapabilities?.includes(cap)),
+    [user]
+  );
+
   const logout = useCallback(() => {
     setAccessToken(null);
     setOfflineMode(false);
@@ -177,6 +183,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       importModalOpen,
       setImportModalOpen,
       triggerNewQuery,
+      hasCapability,
       logout
     }),
     [
@@ -197,6 +204,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       refreshEnvPolicies,
       importModalOpen,
       triggerNewQuery,
+      hasCapability,
       logout
     ]
   );

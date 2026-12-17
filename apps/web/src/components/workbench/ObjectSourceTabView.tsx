@@ -5,9 +5,11 @@ import {
   BugOutlined,
   CheckOutlined,
   CopyOutlined,
+  DiffOutlined,
   FormatPainterOutlined,
   ReloadOutlined,
-  SendOutlined
+  SendOutlined,
+  SplitCellsOutlined
 } from '@ant-design/icons';
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
@@ -15,33 +17,136 @@ import type {
   AssetItem,
   CatalogNode,
   ObjectSourceResponse,
-  SqlDiagnosticItem
+  SqlDiagnosticItem,
+  SymbolInfoResponse
 } from '../../types/api';
-import { CodeMirrorEditor, formatSqlQuick } from '../CodeMirrorEditor';
+import { CodeMirrorEditor, formatSqlQuick, type CompletionRequest } from '../CodeMirrorEditor';
+import { SplitPane } from './SplitPane';
 
 interface ObjectSourceTabViewProps {
   asset: AssetItem | null;
   node: CatalogNode;
+  onGotoSymbol?: (info: SymbolInfoResponse) => void;
 }
 
-export const ObjectSourceTabView: React.FC<ObjectSourceTabViewProps> = ({ asset, node }) => {
+interface DiffLine {
+  kind: 'same' | 'removed' | 'added';
+  oldNum?: number;
+  newNum?: number;
+  text: string;
+}
+
+function computeLineDiff(beforeText: string, afterText: string): DiffLine[] {
+  const a = beforeText.split('\n');
+  const b = afterText.split('\n');
+  const m = a.length;
+  const n = b.length;
+
+  // Fallback for huge files to avoid O(m*n) memory blowup
+  if (m * n > 250000) {
+    const out: DiffLine[] = [];
+    const maxLen = Math.max(m, n);
+    for (let i = 0; i < maxLen; i++) {
+      if (i < m && i < n && a[i] === b[i]) {
+        out.push({ kind: 'same', oldNum: i + 1, newNum: i + 1, text: a[i] });
+      } else {
+        if (i < m) out.push({ kind: 'removed', oldNum: i + 1, text: a[i] });
+        if (i < n) out.push({ kind: 'added', newNum: i + 1, text: b[i] });
+      }
+    }
+    return out;
+  }
+
+  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      dp[i][j] = a[i] === b[j] ? 1 + dp[i + 1][j + 1] : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+
+  const result: DiffLine[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < m && j < n) {
+    if (a[i] === b[j]) {
+      result.push({ kind: 'same', oldNum: i + 1, newNum: j + 1, text: a[i] });
+      i++;
+      j++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      result.push({ kind: 'removed', oldNum: i + 1, text: a[i] });
+      i++;
+    } else {
+      result.push({ kind: 'added', newNum: j + 1, text: b[j] });
+      j++;
+    }
+  }
+  while (i < m) {
+    result.push({ kind: 'removed', oldNum: i + 1, text: a[i] });
+    i++;
+  }
+  while (j < n) {
+    result.push({ kind: 'added', newNum: j + 1, text: b[j] });
+    j++;
+  }
+  return result;
+}
+
+function splitPackageSource(sqlText: string): { spec: string; body: string } {
+  const re = /(?:^|\n)\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:EDITIONABLE\s+|NONEDITIONABLE\s+)?PACKAGE\s+BODY\b/im;
+  const match = re.exec(sqlText);
+  if (!match) {
+    return { spec: sqlText, body: '' };
+  }
+  const idx = match.index + (sqlText[match.index] === '\n' ? 1 : 0);
+  return {
+    spec: sqlText.slice(0, idx).trimEnd(),
+    body: sqlText.slice(idx).trimStart()
+  };
+}
+
+function combinePackageSource(spec: string, body: string): string {
+  const s = spec.trimEnd();
+  const b = body.trimStart();
+  if (!b) return s;
+  if (!s) return b;
+  return `${s}\n\n${b}`;
+}
+
+export const ObjectSourceTabView: React.FC<ObjectSourceTabViewProps> = ({ asset, node, onGotoSymbol }) => {
   const navigate = useNavigate();
   const { envPolicies, themeSpec } = useApp();
 
   const [loading, setLoading] = useState(false);
   const [sourceInfo, setSourceInfo] = useState<ObjectSourceResponse | null>(null);
+  const [originalSql, setOriginalSql] = useState('');
   const [sql, setSql] = useState('');
+  const [showDiff, setShowDiff] = useState(false);
+  const [packageSplitMode, setPackageSplitMode] = useState(true);
   const [diagnostics, setDiagnostics] = useState<SqlDiagnosticItem[]>([]);
   const [jumpToLine, setJumpToLine] = useState<{ line: number; nonce: number } | null>(null);
   const [applying, setApplying] = useState(false);
+
+  const isPackageObject = useMemo(() => {
+    const k = (sourceInfo?.kind || node.kind || '').toLowerCase();
+    const d = (asset?.driverKey || '').toLowerCase();
+    const isPkgDriver =
+      d.includes('oracle') || d.includes('dameng') || d === 'dm' || d.includes('opengauss') || d.includes('mogdb') || d === '';
+    return k === 'package' && isPkgDriver;
+  }, [sourceInfo?.kind, node.kind, asset?.driverKey]);
+
+  const isDirty = sql !== originalSql;
+  const diffLines = useMemo(() => (showDiff ? computeLineDiff(originalSql, sql) : []), [showDiff, originalSql, sql]);
+  const pkgParts = useMemo(() => splitPackageSource(sql), [sql]);
 
   const loadSource = useCallback(async () => {
     if (!asset) return;
     setLoading(true);
     try {
       const res = await api.getObjectSource(asset.id, node);
+      const loadedSql = res.sourceSql || res.ddl || '';
       setSourceInfo(res);
-      setSql(res.sourceSql || res.ddl || '');
+      setOriginalSql(loadedSql);
+      setSql(loadedSql);
     } catch (err) {
       message.error(err instanceof Error ? err.message : '加载对象源码失败');
     } finally {
@@ -85,6 +190,40 @@ export const ObjectSourceTabView: React.FC<ObjectSourceTabViewProps> = ({ asset,
       asset.envTier !== 'prod' &&
       !activePolicy?.requireTicket &&
       (activePolicy ? activePolicy.allowDirectDdl : true)
+  );
+
+  const handleRequestCompletions = useCallback(
+    async ({ sql: docSql, cursor, explicit, signal }: CompletionRequest) => {
+      if (!asset) return null;
+      return api.completeSql(
+        asset.id,
+        {
+          driver: asset.driverKey,
+          database: node.database || asset.dbName,
+          schema: node.schema,
+          sql: docSql,
+          cursor,
+          maxItems: 64,
+          automatic: !explicit
+        },
+        signal
+      );
+    },
+    [asset, node.database, node.schema]
+  );
+
+  const handleLookupSymbol = useCallback(
+    async ({ sql: docSql, cursor }: { sql: string; cursor: number }) => {
+      if (!asset) return null;
+      return api.lookupSymbol(asset.id, {
+        driver: asset.driverKey,
+        database: node.database || asset.dbName,
+        schema: node.schema,
+        sql: docSql,
+        cursor
+      });
+    },
+    [asset, node.database, node.schema]
   );
 
   const handleFormat = async () => {
@@ -133,12 +272,34 @@ export const ObjectSourceTabView: React.FC<ObjectSourceTabViewProps> = ({ asset,
           {sourceInfo?.health === 'invalid' && <Tag color="error">失效对象</Tag>}
           {sourceInfo?.health === 'warning' && <Tag color="warning">存在告警</Tag>}
           {sourceInfo?.health === 'healthy' && <Tag color="success">正常</Tag>}
+          {isDirty && <Tag color="warning">未保存修改</Tag>}
         </Space>
 
         <Space wrap size={6}>
           <Button size="small" icon={<ReloadOutlined spin={loading} />} onClick={() => void loadSource()}>
             刷新源码
           </Button>
+          <Button
+            size="small"
+            type={showDiff ? 'primary' : 'default'}
+            icon={<DiffOutlined />}
+            onClick={() => setShowDiff((v) => !v)}
+          >
+            变更对比
+          </Button>
+          {isPackageObject && (
+            <Button
+              size="small"
+              type={packageSplitMode ? 'primary' : 'default'}
+              icon={<SplitCellsOutlined />}
+              onClick={() => {
+                setShowDiff(false);
+                setPackageSplitMode((v) => !v);
+              }}
+            >
+              Spec / Body 分栏
+            </Button>
+          )}
           <Button size="small" icon={<FormatPainterOutlined />} onClick={() => void handleFormat()}>
             格式化 (C++)
           </Button>
@@ -202,16 +363,150 @@ export const ObjectSourceTabView: React.FC<ObjectSourceTabViewProps> = ({ asset,
           overflow: 'hidden'
         }}
       >
-        <CodeMirrorEditor
-          value={sql}
-          onChange={setSql}
-          diagnostics={diagnostics}
-          jumpToLine={jumpToLine}
-          language="sql"
-          dialect={asset?.driverKey}
-          readOnly={sourceInfo?.editable === false}
-          flat
-        />
+        {showDiff ? (
+          <div
+            className="qs-mono"
+            style={{
+              flex: 1,
+              overflow: 'auto',
+              fontSize: 12,
+              lineHeight: 1.6,
+              background: themeSpec.editor.background,
+              color: themeSpec.editor.foreground
+            }}
+          >
+            <div
+              style={{
+                padding: '6px 12px',
+                borderBottom: `1px solid ${themeSpec.colors.borderSubtle}`,
+                background: themeSpec.colors.bgSubtle,
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center'
+              }}
+            >
+              <Typography.Text strong style={{ fontSize: 12 }}>
+                源码变更对比（原始版本 vs 当前编辑）
+              </Typography.Text>
+              <Space size={8}>
+                <Tag color="error" style={{ margin: 0 }}>
+                  - 删除 {diffLines.filter((d) => d.kind === 'removed').length} 行
+                </Tag>
+                <Tag color="success" style={{ margin: 0 }}>
+                  + 新增 {diffLines.filter((d) => d.kind === 'added').length} 行
+                </Tag>
+              </Space>
+            </div>
+            {diffLines.map((ln, idx) => (
+              <div
+                key={idx}
+                style={{
+                  display: 'flex',
+                  padding: '0 10px',
+                  background:
+                    ln.kind === 'removed'
+                      ? themeSpec.editor.errorBg
+                      : ln.kind === 'added'
+                      ? themeSpec.colors.accentSoft
+                      : 'transparent',
+                  color:
+                    ln.kind === 'removed'
+                      ? themeSpec.colors.danger
+                      : ln.kind === 'added'
+                      ? themeSpec.colors.success
+                      : themeSpec.editor.foreground,
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-all'
+                }}
+              >
+                <span style={{ width: 42, color: themeSpec.colors.textMuted, userSelect: 'none', flexShrink: 0 }}>
+                  {ln.oldNum ?? ''}
+                </span>
+                <span style={{ width: 42, color: themeSpec.colors.textMuted, userSelect: 'none', flexShrink: 0 }}>
+                  {ln.newNum ?? ''}
+                </span>
+                <span style={{ width: 18, userSelect: 'none', flexShrink: 0 }}>
+                  {ln.kind === 'removed' ? '-' : ln.kind === 'added' ? '+' : ' '}
+                </span>
+                <span style={{ flex: 1 }}>{ln.text}</span>
+              </div>
+            ))}
+          </div>
+        ) : isPackageObject && packageSplitMode ? (
+          <SplitPane
+            direction="horizontal"
+            storageKey={`quesail_pkg_split_${node.id}`}
+            defaultRatio={0.5}
+            minFirstPx={220}
+            minSecondPx={220}
+            first={
+              <div className="qs-flat-pane">
+                <div
+                  style={{
+                    padding: '4px 10px',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    background: themeSpec.colors.bgSubtle,
+                    borderBottom: `1px solid ${themeSpec.colors.borderSubtle}`
+                  }}
+                >
+                  Package Specification (包头定义)
+                </div>
+                <CodeMirrorEditor
+                  value={pkgParts.spec}
+                  onChange={(nextSpec) => setSql(combinePackageSource(nextSpec, pkgParts.body))}
+                  onRequestCompletions={handleRequestCompletions}
+                  onLookupSymbol={handleLookupSymbol}
+                  onGotoSymbol={onGotoSymbol}
+                  language="sql"
+                  dialect={asset?.driverKey}
+                  readOnly={sourceInfo?.editable === false}
+                  flat
+                />
+              </div>
+            }
+            second={
+              <div className="qs-flat-pane">
+                <div
+                  style={{
+                    padding: '4px 10px',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    background: themeSpec.colors.bgSubtle,
+                    borderBottom: `1px solid ${themeSpec.colors.borderSubtle}`
+                  }}
+                >
+                  Package Body (包体实现)
+                </div>
+                <CodeMirrorEditor
+                  value={pkgParts.body}
+                  onChange={(nextBody) => setSql(combinePackageSource(pkgParts.spec, nextBody))}
+                  onRequestCompletions={handleRequestCompletions}
+                  onLookupSymbol={handleLookupSymbol}
+                  onGotoSymbol={onGotoSymbol}
+                  language="sql"
+                  dialect={asset?.driverKey}
+                  readOnly={sourceInfo?.editable === false}
+                  flat
+                />
+              </div>
+            }
+          />
+        ) : (
+          <CodeMirrorEditor
+            value={sql}
+            onChange={setSql}
+            onRequestCompletions={handleRequestCompletions}
+            onLookupSymbol={handleLookupSymbol}
+            onGotoSymbol={onGotoSymbol}
+            diagnostics={diagnostics}
+            jumpToLine={jumpToLine}
+            language="sql"
+            dialect={asset?.driverKey}
+            readOnly={sourceInfo?.editable === false}
+            flat
+          />
+        )}
       </div>
 
       <div

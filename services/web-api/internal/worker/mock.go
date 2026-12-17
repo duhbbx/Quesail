@@ -21,6 +21,9 @@ type MockClient struct {
 	CompleteSQLFn        func(context.Context, CompleteSQLParams) (CompleteSQLResult, error)
 	WarmMetadataFn       func(context.Context, WarmMetadataParams) (WarmMetadataResult, error)
 	InvalidateMetadataFn func(context.Context, InvalidateMetadataParams) (InvalidateMetadataResult, error)
+	SymbolInfoFn         func(context.Context, SymbolInfoParams) (SymbolInfoResult, error)
+	OptimizeSQLFn        func(context.Context, OptimizeSQLParams) (OptimizeSQLResult, error)
+	ConvertSQLFn         func(context.Context, ConvertSQLParams) (ConvertSQLResult, error)
 	PolicyCheckFn        func(context.Context, PolicyCheckParams) (PolicyCheckResult, error)
 	RollbackPlanFn    func(context.Context, RollbackPlanParams) (RollbackPlanResult, error)
 	FormatSQLFn       func(context.Context, FormatSQLParams) (FormatSQLResult, error)
@@ -163,6 +166,45 @@ func (m *MockClient) InvalidateMetadata(ctx context.Context, p InvalidateMetadat
 		return m.InvalidateMetadataFn(ctx, p)
 	}
 	return InvalidateMetadataResult{Invalidated: 0}, nil
+}
+
+func (m *MockClient) SymbolInfo(ctx context.Context, p SymbolInfoParams) (SymbolInfoResult, error) {
+	if m.SymbolInfoFn != nil {
+		return m.SymbolInfoFn(ctx, p)
+	}
+	return SymbolInfoResult{
+		Found: false,
+		Name:  p.Symbol,
+		From:  p.Cursor,
+		To:    p.Cursor,
+	}, nil
+}
+
+func (m *MockClient) OptimizeSQL(ctx context.Context, p OptimizeSQLParams) (OptimizeSQLResult, error) {
+	if m.OptimizeSQLFn != nil {
+		return m.OptimizeSQLFn(ctx, p)
+	}
+	return OptimizeSQLResult{
+		OK:           true,
+		RulesApplied: []string{},
+		Advice:       []OptimizeAdvice{},
+		Diagnostics:  []SQLDiagnostic{},
+	}, nil
+}
+
+func (m *MockClient) ConvertSQL(ctx context.Context, p ConvertSQLParams) (ConvertSQLResult, error) {
+	if m.ConvertSQLFn != nil {
+		return m.ConvertSQLFn(ctx, p)
+	}
+	return ConvertSQLResult{
+		OK:            true,
+		SourceDialect: p.SourceDriver,
+		TargetDialect: p.TargetDriver,
+		ConvertedSQL:  p.SQL,
+		Notes:         []string{},
+		Changes:       []ConversionChange{},
+		Diagnostics:   []SQLDiagnostic{},
+	}, nil
 }
 
 func (m *MockClient) PolicyCheck(ctx context.Context, p PolicyCheckParams) (PolicyCheckResult, error) {

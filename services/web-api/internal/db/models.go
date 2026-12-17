@@ -103,9 +103,11 @@ type Asset struct {
 	ReadOnly      bool   `json:"readOnly"`
 	RecEnabled    int    `json:"recEnabled"` // -1 inherit env, 0 off, 1 on
 	NetworkZoneID string `json:"networkZoneId,omitempty"`
-	JumpProfileID string `json:"jumpProfileId,omitempty"`
-	CreatedMs     int64  `json:"createdMs"`
-	UpdatedMs     int64  `json:"updatedMs"`
+	JumpProfileID  string `json:"jumpProfileId,omitempty"`
+	HideEndpoint   bool   `json:"hideEndpoint"`
+	EndpointHidden bool   `json:"endpointHidden,omitempty"`
+	CreatedMs      int64  `json:"createdMs"`
+	UpdatedMs      int64  `json:"updatedMs"`
 }
 
 // EnvPolicy represents env_policy.
@@ -286,6 +288,70 @@ type MigrationJob struct {
 	CreatedBy     string           `json:"createdBy"`
 	CreatedMs     int64            `json:"createdMs"`
 	UpdatedMs     int64            `json:"updatedMs"`
+}
+
+// ExportJob represents export_job (server-side async masked query export task).
+type ExportJob struct {
+	ID           string `json:"id"`
+	AssetID      string `json:"assetId"`
+	DatabaseName string `json:"database,omitempty"`
+	Format       string `json:"format"` // csv | jsonl | sql
+	SQLText      string `json:"sql"`
+	FilePath     string `json:"filePath,omitempty"`
+	RowCount     int64  `json:"rowCount"`
+	MaskCount    int    `json:"maskCount"`
+	Status       string `json:"status"` // pending | running | completed | failed
+	ErrorMsg     string `json:"errorMsg,omitempty"`
+	CreatedBy    string `json:"createdBy"`
+	CreatedMs    int64  `json:"createdMs"`
+	UpdatedMs    int64  `json:"updatedMs"`
+}
+
+// ScheduledSQLJob represents scheduled_sql_job (cron-based scheduled SQL task).
+type ScheduledSQLJob struct {
+	ID           string `json:"id"`
+	JobName      string `json:"jobName"`
+	AssetID      string `json:"assetId"`
+	DatabaseName string `json:"database,omitempty"`
+	CronExpr     string `json:"cronExpr"`
+	SQLText      string `json:"sql"`
+	ChannelID    string `json:"channelId,omitempty"`
+	Enabled      bool   `json:"enabled"`
+	LastRunMs    int64  `json:"lastRunMs"`
+	LastStatus   string `json:"lastStatus,omitempty"`
+	LastSummary  string `json:"lastSummary,omitempty"`
+	CreatedBy    string `json:"createdBy"`
+	CreatedMs    int64  `json:"createdMs"`
+}
+
+// NotificationChannel represents notification_channel (webhook delivery target).
+type NotificationChannel struct {
+	ID          string `json:"id"`
+	ChannelName string `json:"channelName"`
+	ChannelType string `json:"channelType"` // feishu | dingtalk | wecom | webhook
+	WebhookURL  string `json:"webhookUrl"`
+	SecretToken string `json:"secretToken,omitempty"`
+	Enabled     bool   `json:"enabled"`
+	CreatedMs   int64  `json:"createdMs"`
+}
+
+// UserMFA represents user_mfa (encrypted TOTP MFA configuration per user).
+type UserMFA struct {
+	UserID     string `json:"userId"`
+	SecretBlob string `json:"-"`
+	Enabled    bool   `json:"enabled"`
+	UpdatedMs  int64  `json:"updatedMs"`
+}
+
+// TicketSchedule represents ticket_schedule (maintenance-window scheduled ticket execution).
+type TicketSchedule struct {
+	TicketID    string `json:"ticketId"`
+	ScheduledMs int64  `json:"scheduledMs"`
+	WindowLabel string `json:"windowLabel,omitempty"`
+	Status      string `json:"status"` // scheduled | executing | succeeded | failed | cancelled
+	ErrorMsg    string `json:"errorMsg,omitempty"`
+	ScheduledBy string `json:"scheduledBy"`
+	UpdatedMs   int64  `json:"updatedMs"`
 }
 
 func nullStr(s string) sql.NullString {
