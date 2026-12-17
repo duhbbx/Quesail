@@ -41,6 +41,7 @@ import { api } from '../api/client';
 import { realtimeEvents } from '../api/realtime';
 import { useApp } from '../contexts/AppContext';
 import { useI18n } from '../i18n';
+import { getGrantedDatabases, resolvePreferredDatabase } from '../utils/assetScope';
 import type {
   CatalogNodeKind,
   DBAccessRequest,
@@ -480,7 +481,7 @@ export const TicketsPage: React.FC = () => {
     if (st?.prefillSql || st?.kind) {
       const targetAssetId = st.assetId || assets[0]?.id || '';
       const targetAsset = assets.find((a) => a.id === targetAssetId);
-      const nextDb = st.prefillDatabase || targetAsset?.dbName || '';
+      const nextDb = st.prefillDatabase || resolvePreferredDatabase(targetAsset) || '';
       const nextSchema = st.prefillSchema || '';
       prefillRef.current = { database: nextDb || undefined, schema: nextSchema || undefined };
       setCreateKind(st.kind || 'sql_change');
@@ -494,7 +495,7 @@ export const TicketsPage: React.FC = () => {
       setCreateOpen(true);
     } else if (!createAssetId && assets.length > 0) {
       setCreateAssetId(assets[0].id);
-      setCreateDatabase(assets[0].dbName || '');
+      setCreateDatabase(resolvePreferredDatabase(assets[0]) || '');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.state, assets]);
@@ -504,13 +505,19 @@ export const TicketsPage: React.FC = () => {
     if (!createOpen || !createAssetId) return;
     let active = true;
     const selectedAsset = assets.find((a) => a.id === createAssetId);
+    const { restricted, databases: grantedDbs } = getGrantedDatabases(selectedAsset);
+    const targetDb = resolvePreferredDatabase(selectedAsset, createDatabase);
     setSchemaLoading(true);
     api
-      .getWorkbenchSchema(createAssetId, createDatabase || selectedAsset?.dbName || undefined)
+      .getWorkbenchSchema(createAssetId, targetDb)
       .then((res) => {
         if (!active) return;
         const dbSet = new Set<string>(Array.isArray(res.databases) ? res.databases.filter(Boolean) : []);
-        if (selectedAsset?.dbName) dbSet.add(selectedAsset.dbName);
+        if (restricted) {
+          grantedDbs.forEach((d) => dbSet.add(d));
+        } else if (selectedAsset?.dbName) {
+          dbSet.add(selectedAsset.dbName);
+        }
         if (prefillRef.current.database) dbSet.add(prefillRef.current.database);
         const dbList = Array.from(dbSet);
         setCreateDbOptions(dbList);
@@ -524,7 +531,7 @@ export const TicketsPage: React.FC = () => {
         setCreateSchemaOptions(schemaList);
 
         if (!createDatabase && dbList.length > 0) {
-          setCreateDatabase(prefillRef.current.database || selectedAsset?.dbName || dbList[0]);
+          setCreateDatabase(prefillRef.current.database || targetDb || dbList[0]);
         }
         setCreateSchema((prevSchema) => {
           if (prevSchema) return prevSchema;
@@ -535,7 +542,13 @@ export const TicketsPage: React.FC = () => {
       })
       .catch(() => {
         if (!active) return;
-        setCreateDbOptions(selectedAsset?.dbName ? [selectedAsset.dbName] : []);
+        setCreateDbOptions(
+          restricted && grantedDbs.length > 0
+            ? grantedDbs
+            : selectedAsset?.dbName
+            ? [selectedAsset.dbName]
+            : []
+        );
         setCreateSchemaOptions([]);
       })
       .finally(() => {

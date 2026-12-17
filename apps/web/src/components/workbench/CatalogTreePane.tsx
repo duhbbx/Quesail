@@ -36,6 +36,7 @@ import { useNavigate } from 'react-router-dom';
 import { api, isAuthExpiredError } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, CatalogNode, CatalogNodeKind, ProjectItem } from '../../types/api';
+import { getGrantedDatabases, resolvePreferredDatabase } from '../../utils/assetScope';
 import { DbDriverIcon } from '../DbDriverIcon';
 import { EnvBadge } from '../EnvBadge';
 import { showErrorModal } from '../ErrorDialog';
@@ -358,7 +359,10 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         setCatalogByAsset((prev) => ({ ...prev, [asset.id]: nodes }));
         setLoadedKeys((prev) => (prev.includes(connKey) ? prev : [...prev, connKey]));
 
-        const activeDb = res.currentDatabase || asset.dbName;
+        const firstReturnedDb = nodes.find((n) => n.kind === 'database')?.name;
+        const activeDb = getGrantedDatabases(asset).restricted
+          ? resolvePreferredDatabase(asset, res.currentDatabase || firstReturnedDb) || firstReturnedDb
+          : res.currentDatabase || asset.dbName;
         if (activeDb && selectedAsset?.id === asset.id && activeDb !== selectedDb) {
           onSelectDb(activeDb);
         }

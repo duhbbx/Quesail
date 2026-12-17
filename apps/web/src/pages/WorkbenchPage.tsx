@@ -27,6 +27,7 @@ import {
 import { api } from '../api/client';
 import { useApp } from '../contexts/AppContext';
 import type { AssetItem, CatalogNode, CatalogNodeKind, SymbolInfoResponse } from '../types/api';
+import { resolvePreferredDatabase } from '../utils/assetScope';
 import { ProdWatermarkGuard } from '../components/ProdWatermarkGuard';
 import { SplitPane } from '../components/workbench/SplitPane';
 import { CatalogTreePane, type CatalogTreeActions } from '../components/workbench/CatalogTreePane';
@@ -324,9 +325,10 @@ export const WorkbenchPage: React.FC = () => {
   // Sync default database & auto-warm metadata when active asset changes
   useEffect(() => {
     if (selectedAsset) {
-      setSelectedDb(selectedAsset.dbName);
+      const preferredDb = resolvePreferredDatabase(selectedAsset);
+      setSelectedDb(preferredDb);
       if (isSqlMetadataAsset(selectedAsset)) {
-        void warmScopeMetadata(selectedAsset.id, selectedAsset.dbName, false);
+        void warmScopeMetadata(selectedAsset.id, preferredDb, false);
       }
     }
   }, [selectedAsset, warmScopeMetadata]);
@@ -382,7 +384,11 @@ export const WorkbenchPage: React.FC = () => {
           title: title || `查询 ${queryCount}`,
           assetId: resolvedAsset?.id || '',
           database:
-            targetDatabase || (resolvedAsset?.id === selectedAsset?.id ? selectedDb : resolvedAsset?.dbName),
+            targetDatabase ||
+            resolvePreferredDatabase(
+              resolvedAsset,
+              resolvedAsset?.id === selectedAsset?.id ? selectedDb : undefined
+            ),
           sql: initialSql ?? '-- Quesail Web SQL 查询工作台\nSELECT 1;\n\n'
         };
         return [...prev, newTab];
@@ -1010,16 +1016,17 @@ export const WorkbenchPage: React.FC = () => {
                         }
                         onChangeAsset={(nextAssetId) => {
                           const nextAsset = dbAssets.find((a) => a.id === nextAssetId);
+                          const nextDb = resolvePreferredDatabase(nextAsset);
                           setActiveAssetId(nextAssetId);
                           setTabs((prev) =>
                             prev.map((item) =>
                               item.key === tb.key
-                                ? { ...item, assetId: nextAssetId, database: nextAsset?.dbName }
+                                ? { ...item, assetId: nextAssetId, database: nextDb }
                                 : item
                             )
                           );
                           if (nextAsset) {
-                            void warmScopeMetadata(nextAsset.id, nextAsset.dbName, false);
+                            void warmScopeMetadata(nextAsset.id, nextDb, false);
                           }
                         }}
                         onChangeDatabase={(nextDb) => {

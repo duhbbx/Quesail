@@ -75,6 +75,7 @@ import type {
 } from '../../types/api';
 import { CodeMirrorEditor, formatSqlQuick } from '../CodeMirrorEditor';
 import { expandStatementStars, findAllStarExpansionsInStatement, findProjectionStarOffsets } from '../../utils/sqlStarExpand';
+import { getGrantedDatabases, resolvePreferredDatabase } from '../../utils/assetScope';
 import { DbDriverIcon } from '../DbDriverIcon';
 import { VirtualResultGrid } from '../VirtualResultGrid';
 import { CellInspectorDrawer } from './CellInspectorDrawer';
@@ -382,14 +383,23 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       setSchemas([]);
       return;
     }
+    const { restricted, databases: grantedDbs } = getGrantedDatabases(asset);
+    const effectiveDb = resolvePreferredDatabase(asset, database);
+    if (effectiveDb && effectiveDb !== database) {
+      onChangeDatabase(effectiveDb);
+    }
     let active = true;
     (async () => {
       try {
-        const res = await api.getWorkbenchSchema(asset.id, database || asset.dbName);
+        const res = await api.getWorkbenchSchema(asset.id, effectiveDb);
         if (!active) return;
         const list =
           res.databases && res.databases.length > 0
             ? res.databases
+            : restricted && grantedDbs.length > 0
+            ? grantedDbs
+            : effectiveDb
+            ? [effectiveDb]
             : asset.dbName
             ? [asset.dbName]
             : [];
@@ -397,7 +407,15 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         setSchemas(Array.isArray(res.schemas) ? res.schemas : []);
       } catch {
         if (active) {
-          setDatabases(asset.dbName ? [asset.dbName] : []);
+          setDatabases(
+            restricted && grantedDbs.length > 0
+              ? grantedDbs
+              : effectiveDb
+              ? [effectiveDb]
+              : asset.dbName
+              ? [asset.dbName]
+              : []
+          );
           setSchemas([]);
         }
       }
@@ -405,7 +423,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
     return () => {
       active = false;
     };
-  }, [asset, database]);
+  }, [asset, database, onChangeDatabase]);
 
   // Ensure metadata cache is warmed when a query tab opens or changes asset/database
   useEffect(() => {
