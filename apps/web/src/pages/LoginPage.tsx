@@ -14,8 +14,7 @@ import {
   message
 } from 'antd';
 import { LockOutlined, UserOutlined } from '@ant-design/icons';
-import { api, setAccessToken, setOfflineMode } from '../api/client';
-import { DEMO_USER } from '../api/demoData';
+import { api, setAccessToken } from '../api/client';
 import { useApp } from '../contexts/AppContext';
 import { useI18n, type AppLanguage } from '../i18n';
 import { QUESAIL_THEMES, type QuesailThemeId } from '../themes/tokens';
@@ -29,7 +28,6 @@ export const LoginPage: React.FC = () => {
 
   const onFinish = async (values: { username: string; password: string }) => {
     setLoading(true);
-    setOfflineMode(false);
     try {
       const res = await api.login({
         username: values.username,
@@ -44,13 +42,6 @@ export const LoginPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  };
-
-  const enterPreview = () => {
-    setOfflineMode(true);
-    setAccessToken('preview-token');
-    setUser(DEMO_USER);
-    navigate('/');
   };
 
   return (
@@ -161,14 +152,11 @@ export const LoginPage: React.FC = () => {
 
           <Divider style={{ margin: '4px 0' }} />
 
-          <Space style={{ width: '100%', justifyContent: 'space-between' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <Button type="link" size="small" style={{ padding: 0 }} onClick={() => navigate('/bootstrap')}>
               {t('auth.goBootstrap')}
             </Button>
-            <Button size="small" onClick={enterPreview}>
-              {t('auth.demoEnter')}
-            </Button>
-          </Space>
+          </div>
         </Space>
       </Card>
     </div>

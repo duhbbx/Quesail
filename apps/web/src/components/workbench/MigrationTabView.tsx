@@ -23,7 +23,7 @@ import {
   SendOutlined,
   SwapRightOutlined
 } from '@ant-design/icons';
-import { api, buildMigrationEventsUrl, getOfflineMode } from '../../api/client';
+import { api, buildMigrationEventsUrl } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, MigrationJobItem } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
@@ -109,7 +109,7 @@ export const MigrationTabView: React.FC<MigrationTabViewProps> = ({
 
   // Subscribe to SSE updates while active job is running
   useEffect(() => {
-    if (!activeJob || activeJob.jobState === 'completed' || activeJob.jobState === 'failed' || getOfflineMode()) {
+    if (!activeJob || activeJob.jobState === 'completed' || activeJob.jobState === 'failed') {
       return;
     }
     const es = new EventSource(buildMigrationEventsUrl(activeJob.id));

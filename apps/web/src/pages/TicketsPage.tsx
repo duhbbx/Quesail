@@ -35,7 +35,7 @@ import {
   SafetyCertificateOutlined,
   WarningOutlined
 } from '@ant-design/icons';
-import { api, getOfflineMode } from '../api/client';
+import { api } from '../api/client';
 import { useApp } from '../contexts/AppContext';
 import { useI18n } from '../i18n';
 import type {
@@ -677,16 +677,14 @@ export const TicketsPage: React.FC = () => {
     if (!detailTicket) return;
     setSseLogs([`[${new Date().toLocaleTimeString()}] 开始通过 C++ Worker 独立短连接执行工单 ${detailTicket.ticketNo}`]);
 
-    if (!getOfflineMode()) {
-      try {
-        const es = new EventSource(`/api/v1/tickets/${detailTicket.id}/events`);
-        es.onmessage = (ev) => {
-          setSseLogs((prev) => [...prev, ev.data]);
-        };
-        es.onerror = () => es.close();
-      } catch {
-        // fallback below
-      }
+    try {
+      const es = new EventSource(`/api/v1/tickets/${detailTicket.id}/events`);
+      es.onmessage = (ev) => {
+        setSseLogs((prev) => [...prev, ev.data]);
+      };
+      es.onerror = () => es.close();
+    } catch {
+      // EventSource unsupported or failed
     }
 
     const updated = await api.executeTicket(detailTicket.id);
@@ -1494,11 +1492,15 @@ export const TicketsPage: React.FC = () => {
               style={{ marginBottom: 12 }}
               message={`策略预检：${policyPreview.summary}`}
               description={
-                policyPreview.rollbackPlan && (
+                policyPreview.rollbackPlan?.rollbackSql?.trim() ? (
                   <pre className="qs-mono" style={{ margin: '6px 0 0', fontSize: 12, whiteSpace: 'pre-wrap' }}>
                     {policyPreview.rollbackPlan.rollbackSql}
                   </pre>
-                )
+                ) : policyPreview.rollbackPlan?.warnings && policyPreview.rollbackPlan.warnings.length > 0 ? (
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    {policyPreview.rollbackPlan.warnings.join('；')}
+                  </Typography.Text>
+                ) : undefined
               }
             />
           )}

@@ -304,7 +304,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   onOpenDataTasks
 }) => {
   const navigate = useNavigate();
-  const { envPolicies, themeSpec, offlineMode } = useApp();
+  const { envPolicies, themeSpec } = useApp();
   const { t } = useI18n();
 
   const [selectedSql, setSelectedSql] = useState('');
@@ -734,7 +734,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
     let expandedCount = 0;
     let totalCols = 0;
 
-    if (asset && !offlineMode) {
+    if (asset) {
       const offsets = findProjectionStarOffsets(nextSql, cursorOffset);
       for (let i = offsets.length - 1; i >= 0; i--) {
         const starEnd = offsets[i];

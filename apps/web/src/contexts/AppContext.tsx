@@ -2,10 +2,7 @@ import React, { createContext, useContext, useEffect, useState, useCallback, use
 import {
   api,
   getAccessToken,
-  getOfflineMode,
-  setAccessToken,
-  setOfflineMode,
-  subscribeOfflineMode
+  setAccessToken
 } from '../api/client';
 import type { AssetItem, AuthUser, EnvPolicyItem, HealthResponse, ProjectItem } from '../types/api';
 import {
@@ -22,7 +19,6 @@ interface AppContextValue {
   setUser: (u: AuthUser | null) => void;
   authChecked: boolean;
   health: HealthResponse | null;
-  offlineMode: boolean;
   themeId: QuesailThemeId;
   themeSpec: QuesailThemeSpec;
   setThemeId: (id: QuesailThemeId) => void;
@@ -48,7 +44,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [health, setHealth] = useState<HealthResponse | null>(null);
-  const [offlineMode, setOfflineState] = useState<boolean>(getOfflineMode());
   const [assets, setAssets] = useState<AssetItem[]>([]);
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [activeAssetId, setActiveAssetId] = useState<string | null>(null);
@@ -70,8 +65,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     localStorage.setItem(THEME_STORAGE_KEY, next);
     setThemeIdState(next);
   }, []);
-
-  useEffect(() => subscribeOfflineMode(setOfflineState), []);
 
   const refreshAssets = useCallback(async () => {
     try {
@@ -119,7 +112,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // ignore
       }
       const token = getAccessToken();
-      if (token || getOfflineMode()) {
+      if (token) {
         try {
           const me = await api.me();
           if (active) {
@@ -152,7 +145,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const logout = useCallback(() => {
     setAccessToken(null);
-    setOfflineMode(false);
     setUser(null);
   }, []);
 
@@ -167,7 +159,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setUser,
       authChecked,
       health,
-      offlineMode,
       themeId,
       themeSpec,
       setThemeId,
@@ -190,7 +181,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       user,
       authChecked,
       health,
-      offlineMode,
       themeId,
       themeSpec,
       setThemeId,

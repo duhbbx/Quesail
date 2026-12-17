@@ -42,7 +42,7 @@ import {
   StopOutlined,
   WarningOutlined
 } from '@ant-design/icons';
-import { api, buildSshWsUrl, getOfflineMode } from '../../api/client';
+import { api, buildSshWsUrl } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import { useI18n } from '../../i18n';
 import type {
@@ -59,7 +59,7 @@ import type {
 import { ProdWatermarkGuard } from '../ProdWatermarkGuard';
 import { EnvBadge } from '../EnvBadge';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
-import { formatPrompt, highlightCommandInput, highlightSshChunk } from './sshHighlighter';
+import { highlightSshChunk } from './sshHighlighter';
 
 interface SshSubTabState {
   key: string;
@@ -132,87 +132,33 @@ const SshTerminalPane: React.FC<SshTerminalPaneProps> = ({
       term.write(highlightSshChunk(text, highlightRef.current, customRegexRef.current));
     };
 
-    const previewPrompt = 'opsadmin@quesail:~$ ';
-    const renderPreviewInputLine = () => {
-      term.write(`\r\x1b[2K${formatPrompt(previewPrompt)}${highlightCommandInput(lineBufferRef.current)}`);
-    };
-
     const sendRaw = (data: string) => {
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         wsRef.current.send(JSON.stringify({ type: 'input', data }));
-      } else {
-        if (data === '\r') {
-          const cmd = lineBufferRef.current.trim();
-          term.write('\r\n');
-          if (cmd === 'help') {
-            writeHighlighted(
-              'INFO  Available demo commands: ls -alh, uname -a, tail-log, db-err, clear, rm -rf /\r\n'
-            );
-          } else if (cmd === 'ls' || cmd === 'ls -alh' || cmd === 'll') {
-            writeHighlighted(
-              'drwxr-xr-x 4 opsadmin opsadmin 4.0K 2026-12-16 14:30:00 /etc/quesail\r\n' +
-                '-rw-r--r-- 1 opsadmin opsadmin  18K 2026-12-16 14:28:12 /var/log/quesail/worker.log\r\n' +
-                'ERROR: /var/log/quesail/deadlock.err (permission denied on archive-01 10.20.1.18:5432)\r\n'
-            );
-          } else if (cmd === 'uname -a') {
-            writeHighlighted(
-              'Linux quesail-ops 6.8.0-generic x86_64 GNU/Linux (OK · READY)\r\n'
-            );
-          } else if (cmd === 'tail-log') {
-            writeHighlighted(
-              '2026-12-16T10:15:01Z INFO  worker healthy 10.20.0.10\r\n' +
-                '2026-12-16T10:15:02Z WARN  slow query elapsed 412ms\r\n' +
-                '2026-12-16T10:15:03Z ERROR connection timeout 10.20.1.18\r\n'
-            );
-          } else if (cmd === 'db-err') {
-            writeHighlighted(
-              'ORA-00060: deadlock detected while waiting for resource; SQLSTATE[40P01] duration: 920.5 ms\r\n'
-            );
-          } else if (cmd === 'clear') {
-            term.clear();
-          } else if (cmd) {
-            writeHighlighted(`[preview-pty] executed: ${cmd}\r\n`);
-          }
-          lineBufferRef.current = '';
-          term.write(formatPrompt(previewPrompt));
-        } else if (data === '\u007f') {
-          if (lineBufferRef.current.length > 0) {
-            lineBufferRef.current = lineBufferRef.current.slice(0, -1);
-            renderPreviewInputLine();
-          }
-        } else if (data === '\u0003') {
-          term.write('^C\r\n');
-          lineBufferRef.current = '';
-          term.write(formatPrompt(previewPrompt));
-        } else if (!data.startsWith('\x1b') && data >= ' ') {
-          lineBufferRef.current += data;
-          renderPreviewInputLine();
-        }
       }
     };
 
     let ws: WebSocket | null = null;
-    if (!getOfflineMode()) {
-      try {
-        ws = new WebSocket(buildSshWsUrl(assetId));
-        wsRef.current = ws;
-        ws.onopen = () => {
-          ws?.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
-        };
-        ws.onmessage = (ev) => {
-          writeHighlighted(typeof ev.data === 'string' ? ev.data : '');
-        };
-        ws.onerror = () => {
-          writeHighlighted(
-            `\r\nWARN  WebSocket SSH 控制面未连接，已进入本地交互仿真终端（输入 ls -alh / tail-log / db-err / rm -rf / 体验高亮与拦截）。\r\n${previewPrompt}`
-          );
-        };
-      } catch {
-        writeHighlighted(`WARN  WebSocket 初始化失败，进入本地仿真终端。\r\n${previewPrompt}`);
-      }
-    } else {
+    try {
+      ws = new WebSocket(buildSshWsUrl(assetId));
+      wsRef.current = ws;
+      ws.onopen = () => {
+        ws?.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+      };
+      ws.onmessage = (ev) => {
+        writeHighlighted(typeof ev.data === 'string' ? ev.data : '');
+      };
+      ws.onerror = () => {
+        writeHighlighted('\r\nERROR WebSocket SSH 控制面连接失败，请确认当前资产配置、网络连通性与后端服务状态。\r\n');
+      };
+      ws.onclose = (ev) => {
+        if (ev.code !== 1000 && ev.code !== 1005) {
+          writeHighlighted(`\r\nWARN  SSH 会话连接已关闭 (code=${ev.code}${ev.reason ? `, reason=${ev.reason}` : ''})。\r\n`);
+        }
+      };
+    } catch (err) {
       writeHighlighted(
-        `INFO  Quesail Web SSH 预览终端就绪（支持多主题、语义高亮与高危命令拦截，输入 help 查看示例指令）。\r\n${previewPrompt}`
+        `\r\nERROR WebSocket 初始化失败: ${err instanceof Error ? err.message : '未知错误'}\r\n`
       );
     }
 
