@@ -11050,6 +11050,38 @@ int main() {
       auto rr1 = completeSql(Dialect::PostgreSQL, r1, r1.find("address.") + 8, &richCat, pgCtx);
       check(hasLabel(rr1, "city") && hasLabel(rr1, "postal_code"),
             "Generic StructuredSqlType::Row dotted path must complete nested fields on PostgreSQL");
+
+      // Phase 16A: Expected-token-driven keyword ranking in completion
+      auto itemIndex = [](const CompletionResult &cr, const std::string &lbl) -> int {
+        for (std::size_t i = 0; i < cr.items.size(); ++i) {
+          if (cr.items[i].label == lbl)
+            return static_cast<int>(i);
+        }
+        return -1;
+      };
+      const std::string ek1 = "SELECT id FROM events W";
+      auto ekr1 = completeSql(Dialect::PostgreSQL, ek1, ek1.size(), &richCat, pgCtx);
+      const int whereIdx = itemIndex(ekr1, "WHERE");
+      const int whileIdx = itemIndex(ekr1, "WHILE");
+      check(whereIdx >= 0 && (whileIdx < 0 || whereIdx < whileIdx),
+            "Expected WHERE must rank ahead of static WHILE after FROM table");
+
+      const std::string ek2 = "SELECT id FROM events ";
+      CompletionOptions manualOpts;
+      manualOpts.automatic = false;
+      auto ekr2 = completeSql(Dialect::PostgreSQL, ek2, ek2.size(), &richCat, pgCtx, manualOpts);
+      const int whereIdx2 = itemIndex(ekr2, "WHERE");
+      const int createIdx2 = itemIndex(ekr2, "CREATE");
+      check(whereIdx2 >= 0 && itemIndex(ekr2, "ORDER BY") >= 0 &&
+                itemIndex(ekr2, "GROUP BY") >= 0 && itemIndex(ekr2, "LIMIT") >= 0,
+            "Clause keywords must appear after FROM table");
+      check(createIdx2 < 0 || whereIdx2 < createIdx2,
+            "Expected clause keyword WHERE must outrank CREATE");
+
+      const std::string ek3 = "SELECT id FROM events GROUP BY id H";
+      auto ekr3 = completeSql(Dialect::PostgreSQL, ek3, ek3.size(), &richCat, pgCtx);
+      check(itemIndex(ekr3, "HAVING") >= 0,
+            "Expected HAVING must appear after GROUP BY key");
     }
     CompletionOptions o;
     o.language.shouldStop = [] { return true; };

@@ -1847,7 +1847,7 @@ ExprId Parser::primary() {
     call.sqlServerTriggerTest = std::move(syntax);
     return node(std::move(call));
   }
-  const bool mysqlKeywordCall=dmlGrammar().mysql && (at("TIME") || at("INSERT")) && at("(",1);
+  const bool mysqlKeywordCall=dmlGrammar().mysql && (at("TIME") || at("INSERT") || at("LEFT") || at("RIGHT")) && at("(",1);
   const auto redshiftFunction = redshift && current().kind == TokenKind::Word && at("(", 1)
       ? builtinOperator(context_.model.sourceProfile(), {asciiUpper(current().value)}, {}, 0) : std::nullopt;
   const bool redshiftNativeCall = redshiftFunction && redshiftFunction->nativeProfile == SqlExtension::Redshift;

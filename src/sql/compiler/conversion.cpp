@@ -1600,7 +1600,13 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.origin,
             "CALL/EXEC procedure calling conventions need signature/context "
             "mapping");
-    if (!family && std::any_of(q.conflicts.begin(), q.conflicts.end(), [](const ModelConflict &arm) {
+    bool upsertHandledByMatrix = false;
+    if (useCanonicalMatrix && q.kind == StatementKind::Insert) {
+      upsertHandledByMatrix = detail::applyCanonicalUpsertMatrix(
+          q, source, target, change.statement, activeFidelity);
+    }
+    if (!family && !upsertHandledByMatrix &&
+        std::any_of(q.conflicts.begin(), q.conflicts.end(), [](const ModelConflict &arm) {
           return arm.action != ConflictClause::Action::None && arm.action != ConflictClause::Action::Select;
         }))
       issue(errors, q.origin,

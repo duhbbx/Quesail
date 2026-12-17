@@ -7096,6 +7096,51 @@ END;
                   myDdlToPg.sql.find("CHARSET") == std::string::npos &&
                   myDdlToPg.fidelity.approximateCount >= 1,
               "MySQL -> PostgreSQL DDL matrix failed");
+
+      // Phase 16B: Canonical Conversion Matrix v2 (date/time, regex, JSON path, UPSERT)
+      const auto myV2ToPg = good(
+          my, pg,
+          "SELECT DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s'), "
+          "DATEDIFF(d1, d2), YEAR(created_at), MONTH(created_at), DAY(created_at), "
+          "JSON_EXTRACT(doc, '$.user.name'), "
+          "REGEXP_REPLACE(name, '[0-9]+', '') FROM items;",
+          matrixOpts);
+      require(myV2ToPg.sql.find("TO_CHAR") != std::string::npos &&
+                  myV2ToPg.sql.find("EXTRACT(YEAR FROM") != std::string::npos &&
+                  myV2ToPg.sql.find("JSON_EXTRACT_PATH_TEXT") != std::string::npos &&
+                  myV2ToPg.sql.find("REGEXP_REPLACE") != std::string::npos &&
+                  myV2ToPg.fidelity.approximateCount >= 1,
+              ("MySQL -> PostgreSQL matrix v2 failed: " + myV2ToPg.sql).c_str());
+
+      const auto myIgnoreToPg = good(
+          my, pg,
+          "INSERT IGNORE INTO items (id, note) VALUES (1, 'ok');",
+          matrixOpts);
+      require(myIgnoreToPg.sql.find("ON CONFLICT") != std::string::npos &&
+                  myIgnoreToPg.sql.find("DO NOTHING") != std::string::npos &&
+                  myIgnoreToPg.fidelity.approximateCount >= 1,
+              ("MySQL INSERT IGNORE -> PG ON CONFLICT failed: " + myIgnoreToPg.sql).c_str());
+
+      const auto pgNothingToMy = good(
+          pg, my,
+          "INSERT INTO items (id, note) VALUES (1, 'ok') ON CONFLICT (id) DO NOTHING;",
+          matrixOpts);
+      require(pgNothingToMy.sql.find("INSERT IGNORE") != std::string::npos &&
+                  pgNothingToMy.fidelity.approximateCount >= 1,
+              ("PG ON CONFLICT DO NOTHING -> MySQL INSERT IGNORE failed: " + pgNothingToMy.sql).c_str());
+
+      const auto pgUpsertToMy = good(
+          pg, my,
+          "INSERT INTO items (id, note) VALUES (1, 'ok') ON CONFLICT (id) DO UPDATE SET note = 'x';",
+          matrixOpts);
+      require(pgUpsertToMy.sql.find("ON DUPLICATE KEY UPDATE") != std::string::npos &&
+                  pgUpsertToMy.fidelity.approximateCount >= 1,
+              ("PG ON CONFLICT DO UPDATE -> MySQL failed: " + pgUpsertToMy.sql).c_str());
+
+      // Strict mode must continue rejecting unsafe cross-dialect UPSERT without matrix
+      ConversionOptions strictOpts;
+      strictOpts.enableCanonicalFunctionMatrix = false;
+      bad(pg, my, "INSERT INTO items (id, note) VALUES (1, 'ok') ON CONFLICT (id) DO NOTHING;", strictOpts);
     }
     auto async =
         std::async(std::launch::async, [&] { return good(my, pg, fn).sql; });
