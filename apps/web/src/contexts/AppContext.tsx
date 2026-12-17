@@ -1,4 +1,5 @@
-import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { message } from 'antd';
 import {
   api,
   getAccessToken,
@@ -44,6 +45,8 @@ const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<AuthUser | null>(null);
+  const userRef = useRef<AuthUser | null>(null);
+  userRef.current = user;
   const [authChecked, setAuthChecked] = useState(false);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [assets, setAssets] = useState<AssetItem[]>([]);
@@ -169,6 +172,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       window.clearInterval(timer);
     };
   }, [user, refreshPendingApprovalCount]);
+
+  useEffect(() => {
+    const onAuthExpired = () => {
+      const wasSignedIn = Boolean(userRef.current);
+      setAccessToken(null);
+      setUser(null);
+      setPendingApprovalCount(0);
+      if (wasSignedIn) {
+        message.warning({
+          key: 'quesail-auth-expired',
+          content: '登录状态已过期，请重新登录',
+          duration: 3
+        });
+      }
+    };
+    window.addEventListener('quesail:auth-expired', onAuthExpired);
+    return () => window.removeEventListener('quesail:auth-expired', onAuthExpired);
+  }, []);
 
   const hasCapability = useCallback(
     (cap: string) => Boolean(user?.isSuperAdmin || user?.roles?.includes('super_admin') || user?.rawCapabilities?.includes(cap)),

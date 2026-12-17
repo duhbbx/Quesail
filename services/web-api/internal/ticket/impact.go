@@ -12,6 +12,7 @@ import (
 
 	"github.com/quesail/quesail/services/web-api/internal/crypto"
 	"github.com/quesail/quesail/services/web-api/internal/db"
+	"github.com/quesail/quesail/services/web-api/internal/drivers"
 	"github.com/quesail/quesail/services/web-api/internal/worker"
 )
 
@@ -89,7 +90,7 @@ func (s *Service) AnalyzeImpact(ctx context.Context, userID string, asset db.Ass
 		Password:     sec.Password,
 		Environment:  asset.EnvTier,
 		ReadOnly:     true, // Mandatory strictly read-only mode
-		Options:      sec.Options,
+		Options:      drivers.ApplyInstalledJarOption(s.driversDir, asset.DriverKey, sec.Options),
 	}
 
 	stmts := splitSQLStatements(sqlText)

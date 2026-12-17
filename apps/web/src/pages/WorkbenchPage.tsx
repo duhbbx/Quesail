@@ -71,7 +71,7 @@ const META_CACHE_TTL_MS = 5 * 60 * 1000;
 const EMPTY_SCHEMA_MAP: Record<string, string[]> = {};
 
 type ScopedSchemaMap = Record<string, Record<string, string[]>>;
-type ScopedMetaStatus = Record<string, { ready: boolean; objectCount: number; loading: boolean }>;
+type ScopedMetaStatus = Record<string, { ready: boolean; objectCount: number; loading: boolean; failed?: boolean }>;
 
 function makeScopeKey(assetId?: string, database?: string): string {
   return `${assetId || ''}::${database || ''}`;
@@ -259,6 +259,7 @@ export const WorkbenchPage: React.FC = () => {
       if (!forceRefresh) {
         const lastAttempt = warmAttemptRef.current[scopeKey] || 0;
         if (metadataStatusByScope[scopeKey]?.ready && schemaMapByScope[scopeKey]) return;
+        if (metadataStatusByScope[scopeKey]?.failed) return;
         if (Date.now() - lastAttempt < 30000) return;
       }
       warmAttemptRef.current[scopeKey] = Date.now();
@@ -267,7 +268,8 @@ export const WorkbenchPage: React.FC = () => {
         [scopeKey]: {
           ready: prev[scopeKey]?.ready ?? false,
           objectCount: prev[scopeKey]?.objectCount ?? 0,
-          loading: true
+          loading: true,
+          failed: false
         }
       }));
       try {
@@ -280,7 +282,7 @@ export const WorkbenchPage: React.FC = () => {
         }));
         setMetadataStatusByScope((prev) => ({
           ...prev,
-          [scopeKey]: { ready: Boolean(res.ready), objectCount: count, loading: false }
+          [scopeKey]: { ready: Boolean(res.ready), objectCount: count, loading: false, failed: false }
         }));
         persistMetaCacheEntry(scopeKey, tables, count);
       } catch {
@@ -289,7 +291,8 @@ export const WorkbenchPage: React.FC = () => {
           [scopeKey]: {
             ready: prev[scopeKey]?.ready ?? false,
             objectCount: prev[scopeKey]?.objectCount ?? 0,
-            loading: false
+            loading: false,
+            failed: true
           }
         }));
       }

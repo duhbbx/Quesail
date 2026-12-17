@@ -178,6 +178,9 @@ QString packagePlatform() {
 }
 
 QString driverPackagesDirectory() {
+    const auto envDir = qEnvironmentVariable("QUESAIL_DRIVERS_DIR").trimmed();
+    if (!envDir.isEmpty())
+        return envDir;
     const auto data = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     return data.isEmpty() ? QString{} : QDir(data).filePath("components");
 }

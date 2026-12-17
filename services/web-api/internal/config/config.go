@@ -29,6 +29,7 @@ type Config struct {
 	RecordingsDir    string
 	RecordingMaxByte int64
 	RecordingTTLDays int
+	DriversDir       string
 	WebDir           string
 	EmbedUI          bool
 	CookieSecure     bool
@@ -48,6 +49,7 @@ func Default() Config {
 		RecordingsDir:    envOr("QUESAIL_RECORDINGS_DIR", "./data/recordings"),
 		RecordingMaxByte: envInt64("QUESAIL_RECORDING_MAX_BYTES", 50*1024*1024),
 		RecordingTTLDays: envInt("QUESAIL_RECORDING_TTL_DAYS", 90),
+		DriversDir:       envOr("QUESAIL_DRIVERS_DIR", "./data/drivers"),
 		WebDir:           os.Getenv("QUESAIL_WEB_DIR"),
 		EmbedUI:          envBool("QUESAIL_EMBED_UI", false),
 		CookieSecure:     envBool("QUESAIL_COOKIE_SECURE", false),
@@ -79,6 +81,7 @@ func ParseFlags(args []string) (Config, error) {
 	fs.StringVar(&cfg.RecordingsDir, "recordings-dir", cfg.RecordingsDir, "Directory for SSH asciinema .cast.gz recordings")
 	fs.Int64Var(&cfg.RecordingMaxByte, "recording-max-bytes", cfg.RecordingMaxByte, "Per-session SSH recording max bytes")
 	fs.IntVar(&cfg.RecordingTTLDays, "recording-ttl-days", cfg.RecordingTTLDays, "SSH recording retention days")
+	fs.StringVar(&cfg.DriversDir, "drivers-dir", cfg.DriversDir, "Directory for managed and vendor JDBC driver JARs")
 	fs.StringVar(&cfg.WebDir, "web-dir", cfg.WebDir, "Directory containing built SPA static files")
 	fs.BoolVar(&cfg.EmbedUI, "embed-ui", cfg.EmbedUI, "Serve embedded SPA static files (requires embed_ui build tag)")
 	fs.BoolVar(&cfg.CookieSecure, "cookie-secure", cfg.CookieSecure, "Set Secure flag on refresh cookies")

@@ -68,7 +68,9 @@ func main() {
 	authSvc := auth.NewService(store, cfg.JWTSecret, cfg.AccessTokenTTL, cfg.RefreshTokenTTL, cfg.MaxFailedLogins, cfg.LockoutDuration)
 	enforcer := rbac.NewEnforcer(store, authSvc)
 	ticketSvc := ticket.NewService(store, vault, workerClient, auditSvc)
+	ticketSvc.SetDriversDir(cfg.DriversDir)
 	inspectSvc := inspection.NewService(store, vault, workerClient, auditSvc)
+	inspectSvc.SetDriversDir(cfg.DriversDir)
 	inspectSvc.StartScheduler(rootCtx)
 	defer inspectSvc.Stop()
 

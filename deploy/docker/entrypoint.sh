@@ -1,6 +1,22 @@
 #!/usr/bin/env sh
 set -eu
 
+DATA_DIR="${QUESAIL_DATA_DIR:-/var/lib/quesail/data}"
+DRIVERS_DIR="${QUESAIL_DRIVERS_DIR:-/var/lib/quesail/drivers}"
+mkdir -p "$DATA_DIR" "$DRIVERS_DIR"
+
+if [ -z "${QUESAIL_JWT_SECRET:-}" ]; then
+  JWT_SECRET_FILE="${DATA_DIR}/.jwt_secret"
+  if [ -s "$JWT_SECRET_FILE" ]; then
+    QUESAIL_JWT_SECRET="$(cat "$JWT_SECRET_FILE")"
+  else
+    QUESAIL_JWT_SECRET="$(od -An -tx1 -N 32 /dev/urandom | tr -d ' \n')"
+    printf '%s' "$QUESAIL_JWT_SECRET" > "$JWT_SECRET_FILE"
+    chmod 0600 "$JWT_SECRET_FILE"
+  fi
+  export QUESAIL_JWT_SECRET
+fi
+
 SOCKET_PATH="${QUESAIL_WORKER_SOCKET:-/run/quesail/worker.sock}"
 SOCKET_DIR="$(dirname "$SOCKET_PATH")"
 mkdir -p "$SOCKET_DIR"
@@ -26,4 +42,5 @@ chmod 0600 "$SOCKET_PATH" 2>/dev/null || true
 exec /usr/local/bin/quesail-web \
   -listen "${QUESAIL_LISTEN_ADDR:-:8080}" \
   -web-dir "${QUESAIL_WEB_DIR:-/opt/quesail/web}" \
-  -worker-socket "$SOCKET_PATH"
+  -worker-socket "$SOCKET_PATH" \
+  -drivers-dir "$DRIVERS_DIR"

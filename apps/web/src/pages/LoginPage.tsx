@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Alert,
   Button,
@@ -21,6 +21,7 @@ import { QUESAIL_THEMES, type QuesailThemeId } from '../themes/tokens';
 
 export const LoginPage: React.FC = () => {
   const navigate = useNavigate();
+  const location = useLocation();
   const { setUser, health, themeId, setThemeId, themeSpec } = useApp();
   const { lang, setLang, t } = useI18n();
   const [authSource, setAuthSource] = useState<'local' | 'ldap' | 'oidc'>('local');
@@ -36,7 +37,9 @@ export const LoginPage: React.FC = () => {
       });
       setAccessToken(res.accessToken);
       setUser(res.user);
-      navigate('/');
+      const from = (location.state as { from?: string } | null)?.from;
+      const target = from && !from.startsWith('/login') && !from.startsWith('/bootstrap') ? from : '/';
+      navigate(target, { replace: true });
     } catch (err) {
       message.error(err instanceof Error ? err.message : '登录失败');
     } finally {

@@ -31,7 +31,8 @@ import {
 import { Badge, Button, Dropdown, Empty, Input, Space, Spin, Tag, Tooltip, Tree, Typography, message } from 'antd';
 import type { MenuProps } from 'antd';
 import type { DataNode, EventDataNode } from 'antd/es/tree';
-import { api } from '../../api/client';
+import { useNavigate } from 'react-router-dom';
+import { api, isAuthExpiredError } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, CatalogNode, CatalogNodeKind, ProjectItem } from '../../types/api';
 import { DbDriverIcon } from '../DbDriverIcon';
@@ -182,6 +183,8 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
 
   const schemaMapByScopeRef = useRef<Record<string, Record<string, string[]>>>({});
   const groupsInitializedRef = useRef(false);
+  const inFlightLoadRef = useRef<Set<string>>(new Set());
+  const navigate = useNavigate();
 
   // Build project groups + fallback "默认分组"
   const groupedSections = useMemo(() => {
@@ -277,11 +280,14 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
     async (asset: AssetItem, force = false) => {
       if (asset.assetKind !== 'database') return;
       if (!force && catalogByAsset[asset.id]) return;
+      const connKey = `conn:${asset.id}`;
+      if (inFlightLoadRef.current.has(connKey)) return;
+      inFlightLoadRef.current.add(connKey);
 
       setLoadingAssetIds((prev) => ({ ...prev, [asset.id]: true }));
       try {
         const connNode: CatalogNode = {
-          id: `conn:${asset.id}`,
+          id: connKey,
           name: asset.assetName,
           kind: 'connection',
           database: asset.dbName
@@ -289,7 +295,6 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         const res = await api.getWorkbenchCatalog(asset.id, connNode, force);
         const nodes = res.nodes || [];
         setCatalogByAsset((prev) => ({ ...prev, [asset.id]: nodes }));
-        const connKey = `conn:${asset.id}`;
         setLoadedKeys((prev) => (prev.includes(connKey) ? prev : [...prev, connKey]));
 
         const activeDb = res.currentDatabase || asset.dbName;
@@ -314,12 +319,40 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           // ignore optional completion error
         }
       } catch (err) {
-        message.error(err instanceof Error ? err.message : `加载 ${asset.assetName} 目录失败`);
+        setExpandedKeys((prev) => prev.filter((k) => k !== connKey));
+        if (isAuthExpiredError(err)) return;
+        const msg = err instanceof Error ? err.message : `加载 ${asset.assetName} 目录失败`;
+        const toastKey = `catalog-err:${asset.id}`;
+        const needsDriverSetup =
+          msg.includes('JDBC JAR') || msg.includes('JDBC 连接组件') || msg.includes('Java 运行时');
+        message.error({
+          key: toastKey,
+          duration: needsDriverSetup ? 6 : 4,
+          content: needsDriverSetup ? (
+            <Space size={8}>
+              <span>{msg}</span>
+              <Button
+                type="link"
+                size="small"
+                style={{ padding: 0, height: 'auto' }}
+                onClick={() => {
+                  message.destroy(toastKey);
+                  navigate('/admin', { state: { tab: 'drivers', driverKey: asset.driverKey } });
+                }}
+              >
+                打开驱动与运行时
+              </Button>
+            </Space>
+          ) : (
+            msg
+          )
+        });
       } finally {
+        inFlightLoadRef.current.delete(connKey);
         setLoadingAssetIds((prev) => ({ ...prev, [asset.id]: false }));
       }
     },
-    [catalogByAsset, onSchemaMapChange, onSelectDb, selectedAsset?.id, selectedDb]
+    [catalogByAsset, navigate, onSchemaMapChange, onSelectDb, selectedAsset?.id, selectedDb]
   );
 
   const handleLoadData = async (treeNode: EventDataNode<CatalogTreeDataNode>) => {
@@ -333,6 +366,9 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
     if (treeNode.nodeType === 'catalog' && treeNode.asset && treeNode.rawNode) {
       const { asset, rawNode } = treeNode;
       if (rawNode.children && rawNode.children.length > 0) return;
+      const k = catNodeKey(asset.id, rawNode.id);
+      if (inFlightLoadRef.current.has(k)) return;
+      inFlightLoadRef.current.add(k);
       try {
         const res = await api.getWorkbenchCatalog(asset.id, rawNode);
         const children = res.nodes || [];
@@ -340,7 +376,6 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           ...prev,
           [asset.id]: updateNodeChildren(prev[asset.id] || [], rawNode.id, children)
         }));
-        const k = catNodeKey(asset.id, rawNode.id);
         setLoadedKeys((prev) => (prev.includes(k) ? prev : [...prev, k]));
 
         if (rawNode.kind === 'folder' && rawNode.folderKind === 'columns' && rawNode.table) {
@@ -356,7 +391,15 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           onSchemaMapChange?.(asset.id, scopeDb, nextMap);
         }
       } catch (err) {
-        message.error(err instanceof Error ? err.message : '加载子节点失败');
+        setExpandedKeys((prev) => prev.filter((itemKey) => itemKey !== k));
+        if (!isAuthExpiredError(err)) {
+          message.error({
+            key: `catalog-node-err:${asset.id}`,
+            content: err instanceof Error ? err.message : '加载子节点失败'
+          });
+        }
+      } finally {
+        inFlightLoadRef.current.delete(k);
       }
     }
   };

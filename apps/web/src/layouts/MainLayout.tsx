@@ -237,6 +237,13 @@ export const MainLayout: React.FC = () => {
       icon: <SearchOutlined />,
       label: '命令面板 (⌘K)',
       onClick: handleCommandPaletteClick
+    },
+    { type: 'divider' },
+    {
+      key: 'drivers',
+      icon: <ApiOutlined />,
+      label: '驱动与运行时',
+      onClick: () => navigate('/admin', { state: { tab: 'drivers' } })
     }
   ];
 
@@ -263,6 +270,12 @@ export const MainLayout: React.FC = () => {
       icon: <SettingOutlined />,
       label: '管理连接',
       onClick: () => navigate('/admin', { state: { tab: 'assets' } })
+    },
+    {
+      key: 'drivers-runtime',
+      icon: <ApiOutlined />,
+      label: '驱动与运行时',
+      onClick: () => navigate('/admin', { state: { tab: 'drivers' } })
     }
   ];
 

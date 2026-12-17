@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -60,11 +63,14 @@ func setupTestServerWithMock(t *testing.T, mockW *worker.MockClient) (*httptest.
 	}
 
 	cfg := config.Default()
+	cfg.DriversDir = filepath.Join(tmp, "drivers")
 	auditSvc := audit.NewService(st)
 	authSvc := auth.NewService(st, []byte("test-jwt-secret-key-0123456789ab"), 15*time.Minute, 24*time.Hour, 5, time.Minute)
 	enforcer := rbac.NewEnforcer(st, authSvc)
 	ticketSvc := ticket.NewService(st, vault, mockW, auditSvc)
+	ticketSvc.SetDriversDir(cfg.DriversDir)
 	inspectSvc := inspection.NewService(st, vault, mockW, auditSvc)
+	inspectSvc.SetDriversDir(cfg.DriversDir)
 	sshSvc := sshproxy.NewService(st, vault, mockW, auditSvc, recStore, recording.DefaultMaxRecordingBytes)
 
 	srv := NewServer(Deps{
@@ -1521,5 +1527,132 @@ func TestPendingTicketCountAndFilter(t *testing.T) {
 	}
 	if c := pendingCount(dbaToken); c != 0 {
 		t.Fatalf("expected dba pending count to drop to 0, got %d", c)
+	}
+}
+
+func TestDriverManagementUploadListDelete(t *testing.T) {
+	var seenJdbcJar string
+	mockW := &worker.MockClient{
+		SchemaFn: func(_ context.Context, p worker.SchemaParams) (worker.SchemaResult, error) {
+			seenJdbcJar = p.Profile.Options["jdbcDriverJar"]
+			return worker.SchemaResult{Databases: []string{p.Database}}, nil
+		},
+	}
+	ts, _, _ := setupTestServerWithMock(t, mockW)
+	client := ts.Client()
+
+	resp, raw := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/bootstrap", "", map[string]any{
+		"username": "admin", "displayName": "Super Admin", "password": "AdminPass123!",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("bootstrap failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var boot struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &boot)
+
+	// 1. List drivers initially -> dameng present and not installed.
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/drivers", boot.AccessToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("GET /drivers failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	if !strings.Contains(string(raw), `"driverKey":"dameng"`) || !strings.Contains(string(raw), `"runtime"`) {
+		t.Fatalf("unexpected drivers payload: %s", string(raw))
+	}
+
+	uploadJar := func(driverKey, filename string, content []byte) (*http.Response, []byte) {
+		var body bytes.Buffer
+		mw := multipart.NewWriter(&body)
+		fw, err := mw.CreateFormFile("file", filename)
+		if err != nil {
+			t.Fatalf("CreateFormFile: %v", err)
+		}
+		_, _ = fw.Write(content)
+		_ = mw.Close()
+		req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/drivers/"+driverKey+"/jar", &body)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("Authorization", "Bearer "+boot.AccessToken)
+		r, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("upload failed: %v", err)
+		}
+		defer r.Body.Close()
+		b, _ := io.ReadAll(r.Body)
+		return r, b
+	}
+
+	// 2. Reject invalid non-ZIP file upload.
+	resp, _ = uploadJar("dameng", "DmJdbcDriver18.jar", []byte("not-a-valid-zip-header"))
+	if resp.StatusCode != 400 {
+		t.Fatalf("expected 400 for non-ZIP payload, got %d", resp.StatusCode)
+	}
+
+	// 3. Accept valid PK\x03\x04 JAR upload and verify persistence + asset BuildWorkerProfile resolution.
+	resp, raw = uploadJar("dameng", "DmJdbcDriver18.jar", []byte{'P', 'K', 0x03, 0x04, 0x14, 0x00, 0x00, 0x00})
+	if resp.StatusCode != 200 {
+		t.Fatalf("valid jar upload failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var uploaded struct {
+		Driver struct {
+			DriverKey string `json:"driverKey"`
+			Installed bool   `json:"installed"`
+			JarName   string `json:"jarName"`
+			JarPath   string `json:"jarPath"`
+		} `json:"driver"`
+	}
+	_ = json.Unmarshal(raw, &uploaded)
+	if !uploaded.Driver.Installed || uploaded.Driver.JarName != "DmJdbcDriver18.jar" || uploaded.Driver.JarPath == "" {
+		t.Fatalf("unexpected uploaded driver item: %+v", uploaded.Driver)
+	}
+	if _, err := os.Stat(uploaded.Driver.JarPath); err != nil {
+		t.Fatalf("expected uploaded jar on disk at %s: %v", uploaded.Driver.JarPath, err)
+	}
+
+	// Create project & Dameng asset without jdbcDriverJar option, verify worker receives resolved path via BuildWorkerProfile.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/projects", boot.AccessToken, map[string]any{
+		"projCode": "dm", "projName": "Dameng",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create project failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var dmProj struct {
+		Project db.Project `json:"project"`
+	}
+	_ = json.Unmarshal(raw, &dmProj)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets", boot.AccessToken, map[string]any{
+		"projectId": dmProj.Project.ID, "assetName": "dm-test", "assetKind": "database",
+		"driverKey": "dameng", "envTier": "test", "host": "10.0.1.9", "port": 5236,
+		"dbName": "DAMENG", "username": "SYSDBA", "password": "Secret123!",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create dameng asset failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var dmAsset struct {
+		Asset db.Asset `json:"asset"`
+	}
+	_ = json.Unmarshal(raw, &dmAsset)
+
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/workbench/"+dmAsset.Asset.ID+"/schema", boot.AccessToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("schema call failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	if seenJdbcJar != uploaded.Driver.JarPath {
+		t.Fatalf("expected BuildWorkerProfile to inject jdbcDriverJar=%q, got %q", uploaded.Driver.JarPath, seenJdbcJar)
+	}
+
+	resp, raw = doJSON(t, client, http.MethodDelete, ts.URL+"/api/v1/drivers/dameng/jar", boot.AccessToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("delete jar failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	if !strings.Contains(string(raw), `"installed":false`) {
+		t.Fatalf("expected installed:false after delete, got %s", string(raw))
+	}
+	if _, err := os.Stat(uploaded.Driver.JarPath); !os.IsNotExist(err) {
+		t.Fatalf("expected jar to be removed from disk, got err=%v", err)
 	}
 }

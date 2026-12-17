@@ -93,7 +93,7 @@ interface QueryTabViewProps {
   onChangeAsset: (assetId: string) => void;
   onChangeDatabase: (db: string) => void;
   schemaCompletionMap: Record<string, string[]>;
-  metadataStatus?: { ready: boolean; objectCount: number; loading: boolean };
+  metadataStatus?: { ready: boolean; objectCount: number; loading: boolean; failed?: boolean };
   onRefreshMetadata?: (force?: boolean) => Promise<void> | void;
   onOpenHistory: () => void;
   onOpenInNewTab?: (sql: string, title?: string) => void;
@@ -404,10 +404,10 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
 
   // Ensure metadata cache is warmed when a query tab opens or changes asset/database
   useEffect(() => {
-    if (asset && !metadataStatus?.ready && !metadataStatus?.loading) {
+    if (asset && !metadataStatus?.ready && !metadataStatus?.loading && !metadataStatus?.failed) {
       void onRefreshMetadata?.(false);
     }
-  }, [asset, database, metadataStatus?.ready, metadataStatus?.loading, onRefreshMetadata]);
+  }, [asset, database, metadataStatus?.ready, metadataStatus?.loading, metadataStatus?.failed, onRefreshMetadata]);
 
   // Debounced live C++ SQL diagnostics (with catalog metadata awareness)
   useEffect(() => {

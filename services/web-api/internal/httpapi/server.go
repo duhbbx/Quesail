@@ -93,6 +93,14 @@ func NewServer(d Deps) *Server {
 		bgCtx:        bgCtx,
 		bgCancel:     bgCancel,
 	}
+	if d.Config.DriversDir != "" {
+		if srv.inspection != nil {
+			srv.inspection.SetDriversDir(d.Config.DriversDir)
+		}
+		if srv.ticket != nil {
+			srv.ticket.SetDriversDir(d.Config.DriversDir)
+		}
+	}
 	srv.startTicketScheduler()
 	return srv
 }
@@ -222,7 +230,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/recordings/{recordingId}/cast", s.rbac.Middleware("audit:read", s.handleGetRecordingCast))
 	mux.HandleFunc("GET /api/v1/audit/logs", s.rbac.Middleware("audit:read", s.handleListAuditLogs))
 
-	// Notification Channels, Desktop Sync & Prometheus Metrics
+	// Notification Channels, Desktop Sync, Drivers & Prometheus Metrics
+	mux.HandleFunc("GET /api/v1/drivers", s.rbac.Middleware("", s.handleListDrivers))
+	mux.HandleFunc("POST /api/v1/drivers/{driverKey}/jar", s.rbac.Middleware("assets:manage", s.handleUploadDriverJar))
+	mux.HandleFunc("POST /api/v1/drivers/{driverKey}/download", s.rbac.Middleware("assets:manage", s.handleDownloadDriverJar))
+	mux.HandleFunc("DELETE /api/v1/drivers/{driverKey}/jar", s.rbac.Middleware("assets:manage", s.handleDeleteDriverJar))
 	mux.HandleFunc("GET /api/v1/notifications/channels", s.rbac.Middleware("", s.handleListNotificationChannels))
 	mux.HandleFunc("POST /api/v1/notifications/channels", s.rbac.Middleware("settings:manage", s.handleUpsertNotificationChannel))
 	mux.HandleFunc("DELETE /api/v1/notifications/channels/{channelId}", s.rbac.Middleware("settings:manage", s.handleDeleteNotificationChannel))

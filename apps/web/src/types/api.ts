@@ -1239,3 +1239,36 @@ export interface DesktopSyncBundle {
   settings?: Record<string, unknown>;
   [key: string]: unknown;
 }
+
+export interface DriverRuntimeInfo {
+  javaAvailable: boolean;
+  javaPath?: string;
+  javaVersion?: string;
+  jdbcBridgeAvailable: boolean;
+  jdbcBridgePath?: string;
+  driversDir: string;
+  totalBytes: number;
+}
+
+export interface DriverCatalogItem {
+  driverKey: string;
+  displayName: string;
+  displayNameEn: string;
+  tier: 'builtin_native' | 'builtin_protocol' | 'managed_jdbc' | 'vendor_jdbc' | string;
+  interface: 'Native' | 'Protocol' | 'JDBC' | string;
+  status: 'ready' | 'missing_jar' | 'missing_runtime' | string;
+  installed: boolean;
+  jarName?: string;
+  jarPath?: string;
+  jarSizeBytes?: number;
+  updatedMs?: number;
+  downloadable: boolean;
+  mavenArtifact?: string;
+  mavenUrl?: string;
+  notes?: string;
+}
+
+export interface DriverListResponse {
+  runtime: DriverRuntimeInfo;
+  drivers: DriverCatalogItem[];
+}

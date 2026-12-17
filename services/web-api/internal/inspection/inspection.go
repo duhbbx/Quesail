@@ -17,6 +17,7 @@ import (
 	"github.com/quesail/quesail/services/web-api/internal/audit"
 	"github.com/quesail/quesail/services/web-api/internal/crypto"
 	"github.com/quesail/quesail/services/web-api/internal/db"
+	"github.com/quesail/quesail/services/web-api/internal/drivers"
 	"github.com/quesail/quesail/services/web-api/internal/worker"
 )
 
@@ -115,6 +116,7 @@ type Service struct {
 	worker     worker.Client
 	audit      *audit.Service
 	httpClient *http.Client
+	driversDir string
 
 	mu     sync.Mutex
 	cancel context.CancelFunc
@@ -130,6 +132,13 @@ func NewService(store *db.Store, vault *crypto.Vault, workerClient worker.Client
 		audit:      auditSvc,
 		httpClient: &http.Client{Timeout: 5 * time.Second},
 	}
+}
+
+// SetDriversDir configures the directory searched for uploaded/managed JDBC JARs.
+func (s *Service) SetDriversDir(dir string) {
+	s.mu.Lock()
+	s.driversDir = dir
+	s.mu.Unlock()
 }
 
 // StartScheduler starts the cron ticker loop in a background goroutine.
@@ -199,6 +208,10 @@ func (s *Service) BuildWorkerProfile(asset db.Asset) (worker.Profile, error) {
 			return worker.Profile{}, fmt.Errorf("decrypt asset credentials: %w", err)
 		}
 	}
+	s.mu.Lock()
+	driversDir := s.driversDir
+	s.mu.Unlock()
+	opts := drivers.ApplyInstalledJarOption(driversDir, asset.DriverKey, sec.Options)
 	return worker.Profile{
 		ConnectionID: asset.ID,
 		Driver:       asset.DriverKey,
@@ -209,7 +222,7 @@ func (s *Service) BuildWorkerProfile(asset db.Asset) (worker.Profile, error) {
 		Password:     sec.Password,
 		Environment:  asset.EnvTier,
 		ReadOnly:     asset.ReadOnly,
-		Options:      sec.Options,
+		Options:      opts,
 	}, nil
 }
 

@@ -15,6 +15,9 @@ import type {
   DependenciesResponse,
   DesktopSyncBundle,
   DiagnoseSqlResponse,
+  DriverCatalogItem,
+  DriverListResponse,
+  DriverRuntimeInfo,
   EnvPolicyItem,
   ExplainResponse,
   ExportJobItem,
@@ -95,10 +98,26 @@ try {
 
 export class ApiError extends Error {
   status: number;
+  isAuthExpired: boolean;
   constructor(status: number, message: string) {
     super(message);
     this.status = status;
+    this.isAuthExpired = status === 401;
   }
+}
+
+export function isAuthExpiredError(err: unknown): boolean {
+  return err instanceof ApiError && (err.isAuthExpired || err.status === 401);
+}
+
+let lastAuthExpiredEventMs = 0;
+
+function notifyAuthExpired(reason?: string): void {
+  setAccessToken(null);
+  const now = Date.now();
+  if (now - lastAuthExpiredEventMs < 2000) return;
+  lastAuthExpiredEventMs = now;
+  window.dispatchEvent(new CustomEvent('quesail:auth-expired', { detail: { message: reason } }));
 }
 
 let refreshInFlight: Promise<string | null> | null = null;
@@ -188,7 +207,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   if (!res.ok) {
     const errText = await res.text().catch(() => res.statusText);
-    throw new ApiError(res.status, parseErrorBody(errText, res.status));
+    const errMsg = parseErrorBody(errText, res.status);
+    if (res.status === 401 && path !== '/auth/login' && path !== '/auth/bootstrap' && path !== '/auth/refresh') {
+      notifyAuthExpired(errMsg);
+    }
+    throw new ApiError(res.status, errMsg);
   }
 
   if (res.status === 204) {
@@ -1679,7 +1702,11 @@ export const api = {
     }
     if (!res.ok) {
       const text = await res.text().catch(() => res.statusText);
-      throw new ApiError(res.status, parseErrorBody(text, res.status) || `下载导出文件失败 (HTTP ${res.status})`);
+      const errMsg = parseErrorBody(text, res.status) || `下载导出文件失败 (HTTP ${res.status})`;
+      if (res.status === 401) {
+        notifyAuthExpired(errMsg);
+      }
+      throw new ApiError(res.status, errMsg);
     }
     const blob = await res.blob();
     triggerDownload(blob);
@@ -1783,6 +1810,32 @@ export const api = {
 
   getDesktopSyncBundle: () => request<DesktopSyncBundle>('/sync/desktop-bundle', { method: 'GET' }),
 
+  listDrivers: () => request<DriverListResponse>('/drivers', { method: 'GET' }),
+
+  uploadDriverJar: async (driverKey: string, file: File): Promise<{ runtime: DriverRuntimeInfo; driver: DriverCatalogItem }> => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return request(`/drivers/${encodeURIComponent(driverKey)}/jar`, {
+      method: 'POST',
+      body: fd
+    });
+  },
+
+  downloadDriverJar: (driverKey: string, mirrorUrl?: string) =>
+    request<{ runtime: DriverRuntimeInfo; driver: DriverCatalogItem }>(
+      `/drivers/${encodeURIComponent(driverKey)}/download`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ mirrorUrl: mirrorUrl || undefined })
+      }
+    ),
+
+  deleteDriverJar: (driverKey: string) =>
+    request<{ runtime: DriverRuntimeInfo; driver: DriverCatalogItem }>(
+      `/drivers/${encodeURIComponent(driverKey)}/jar`,
+      { method: 'DELETE' }
+    ),
+
   getPrometheusMetrics: async (): Promise<string> => {
     const headers = new Headers();
     const token = getAccessToken();
@@ -1790,7 +1843,11 @@ export const api = {
     const res = await fetch('/metrics', { method: 'GET', headers, credentials: 'include' });
     if (!res.ok) {
       const text = await res.text().catch(() => res.statusText);
-      throw new ApiError(res.status, parseErrorBody(text, res.status));
+      const errMsg = parseErrorBody(text, res.status);
+      if (res.status === 401) {
+        notifyAuthExpired(errMsg);
+      }
+      throw new ApiError(res.status, errMsg);
     }
     return await res.text();
   }

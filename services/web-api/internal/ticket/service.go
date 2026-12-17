@@ -13,6 +13,7 @@ import (
 	"github.com/quesail/quesail/services/web-api/internal/audit"
 	"github.com/quesail/quesail/services/web-api/internal/crypto"
 	"github.com/quesail/quesail/services/web-api/internal/db"
+	"github.com/quesail/quesail/services/web-api/internal/drivers"
 	"github.com/quesail/quesail/services/web-api/internal/worker"
 	"github.com/quesail/quesail/services/web-api/internal/workflow"
 )
@@ -67,11 +68,17 @@ type ExecStatementLog struct {
 
 // Service orchestrates ticket submission, approval routing, isolated execution, and rollback.
 type Service struct {
-	store  *db.Store
-	vault  *crypto.Vault
-	worker worker.Client
-	audit  *audit.Service
-	Broker *SSEBroker
+	store      *db.Store
+	vault      *crypto.Vault
+	worker     worker.Client
+	audit      *audit.Service
+	driversDir string
+	Broker     *SSEBroker
+}
+
+// SetDriversDir configures the directory searched for uploaded/managed JDBC JARs.
+func (s *Service) SetDriversDir(dir string) {
+	s.driversDir = dir
 }
 
 // NewService constructs a ticket Service.
@@ -588,7 +595,7 @@ func (s *Service) Execute(ctx context.Context, ticketID string, executor db.User
 			Password:     sec.Password,
 			Environment:  asset.EnvTier,
 			ReadOnly:     tkt.TicketKind == "data_export",
-			Options:      sec.Options,
+			Options:      drivers.ApplyInstalledJarOption(s.driversDir, asset.DriverKey, sec.Options),
 		}
 
 		searchPathPrefix := ""

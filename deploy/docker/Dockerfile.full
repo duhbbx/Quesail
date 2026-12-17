@@ -7,7 +7,7 @@ FROM node:22-alpine AS web-builder
 RUN corepack enable && corepack prepare pnpm@10.26.2 --activate
 WORKDIR /src/apps/web
 COPY apps/web/package.json apps/web/pnpm-lock.yaml* ./
-RUN pnpm install --frozen-lockfile || pnpm install
+RUN --mount=type=cache,target=/root/.local/share/pnpm/store pnpm install --frozen-lockfile || pnpm install
 COPY apps/web/ ./
 RUN pnpm typecheck && pnpm build
 
@@ -17,19 +17,19 @@ RUN pnpm typecheck && pnpm build
 FROM golang:1.24-alpine AS go-builder
 WORKDIR /src/services/web-api
 COPY services/web-api/go.mod services/web-api/go.sum* ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build go mod download
 COPY services/web-api/ ./
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/quesail-web ./cmd/quesail-web
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/quesail-web ./cmd/quesail-web
 
 ################################################################################
-# Stage 3: Build C++20 quesail-worker Resident Execution Engine
+# Stage 3: Build C++20 quesail-worker + quesail-jdbc-bridge.jar (OpenJDK 17)
 ################################################################################
 FROM debian:bookworm-slim AS worker-builder
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential cmake ninja-build pkg-config git python3 \
+    build-essential cmake ninja-build ccache pkg-config git python3 \
     qt6-base-dev libqt6core5compat6-dev libgl1-mesa-dev zlib1g-dev \
     libsqlite3-dev libpq-dev default-libmysqlclient-dev \
-    libssh2-1-dev libssl-dev ca-certificates \
+    libssh2-1-dev libssl-dev openjdk-17-jdk-headless ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY CMakeLists.txt LICENSE NOTICE ./
@@ -43,41 +43,41 @@ COPY packaging/ packaging/
 COPY apps/desktop/ apps/desktop/
 COPY apps/tools/ apps/tools/
 COPY apps/sql/ apps/sql/
-RUN cmake -S . -B /tmp/build-worker -G Ninja \
+RUN --mount=type=cache,target=/root/.ccache \
+    cmake -S . -B /tmp/build-worker -G Ninja \
       -DCMAKE_BUILD_TYPE=Release \
       -DQUESAIL_BUILD_TESTS=OFF \
-      -DQUESAIL_WITH_JDBC=OFF \
+      -DQUESAIL_WITH_JDBC=ON \
+      -DQUESAIL_JDBC_SKIP_JLINK=ON \
       -DQUESAIL_ENABLE_PCH=OFF \
- && cmake --build /tmp/build-worker --target quesail-worker \
- && install -Dm755 /tmp/build-worker/quesail-worker /out/quesail-worker
+      -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+      -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+ && CCACHE_DIR=/root/.ccache CCACHE_MAXSIZE=2G cmake --build /tmp/build-worker --target quesail-worker quesail-jdbc \
+ && install -Dm755 /tmp/build-worker/quesail-worker /out/quesail-worker \
+ && install -Dm644 /tmp/build-worker/jdbc/quesail-jdbc-bridge.jar /out/quesail-jdbc-bridge.jar
 
 ################################################################################
-# Stage 4: Full Runtime Image (Includes Eclipse Temurin JRE 21 + JDBC Bridge)
+# Stage 4: Full Runtime Image (Includes Debian Bookworm OpenJDK 17 JRE + JDBC Bridge)
 ################################################################################
-FROM eclipse-temurin:21-jre-jammy AS jre-source
-
 FROM debian:bookworm-slim AS runtime
 LABEL org.opencontainers.image.title="Quesail Platform (Full + JRE/JDBC)" \
-      org.opencontainers.image.description="Self-hosted Quesail Web Platform with Eclipse Temurin JRE 21 for JDBC bridge drivers"
-
-ENV JAVA_HOME="/opt/java/openjdk"
-ENV PATH="/opt/java/openjdk/bin:${PATH}"
-COPY --from=jre-source /opt/java/openjdk /opt/java/openjdk
+      org.opencontainers.image.description="Self-hosted Quesail Web Platform with OpenJDK 17 JRE for JDBC bridge drivers"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libqt6core6 libqt6core5compat6 libqt6network6 libqt6sql6 zlib1g \
     libsqlite3-0 libpq5 libmariadb3 libssh2-1 libssl3 \
-    ca-certificates tzdata curl \
+    openjdk-17-jre-headless ca-certificates tzdata curl \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system quesail \
  && useradd --system --gid quesail --home-dir /var/lib/quesail --shell /usr/sbin/nologin quesail \
- && mkdir -p /opt/quesail/web /var/lib/quesail/data /var/lib/quesail/recordings /var/lib/quesail/drivers/jdbc /run/quesail \
+ && mkdir -p /opt/quesail/web /var/lib/quesail/data /var/lib/quesail/recordings /var/lib/quesail/drivers/vendor-jdbc /usr/local/lib/quesail/jdbc /run/quesail \
  && chown -R quesail:quesail /opt/quesail /var/lib/quesail /run/quesail \
  && chmod 0700 /run/quesail
 
 COPY --from=web-builder /src/apps/web/dist /opt/quesail/web
 COPY --from=go-builder /out/quesail-web /usr/local/bin/quesail-web
 COPY --from=worker-builder /out/quesail-worker /usr/local/bin/quesail-worker
+COPY --from=worker-builder /out/quesail-jdbc-bridge.jar /usr/local/lib/quesail/jdbc/quesail-jdbc-bridge.jar
 COPY deploy/docker/entrypoint.sh /usr/local/bin/quesail-entrypoint.sh
 RUN chmod 755 /usr/local/bin/quesail-entrypoint.sh
 
@@ -89,8 +89,9 @@ ENV QUESAIL_LISTEN_ADDR=":8080" \
     QUESAIL_WORKER_SOCKET="/run/quesail/worker.sock" \
     QUESAIL_DATA_DIR="/var/lib/quesail/data" \
     QUESAIL_RECORDINGS_DIR="/var/lib/quesail/recordings" \
-    QUESAIL_JDBC_DRIVER_DIR="/var/lib/quesail/drivers/jdbc" \
-    QUESAIL_ENABLE_JDBC_BRIDGE="1" \
+    QUESAIL_DRIVERS_DIR="/var/lib/quesail/drivers" \
+    QUESAIL_JAVA="/usr/bin/java" \
+    QUESAIL_JDBC_BRIDGE_JAR="/usr/local/lib/quesail/jdbc/quesail-jdbc-bridge.jar" \
     QUESAIL_DB_DRIVER="sqlite" \
     QUESAIL_DB_DSN="/var/lib/quesail/data/quesail.db"
 

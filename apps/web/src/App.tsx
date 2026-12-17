@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { ConfigProvider, Spin } from 'antd';
 import { I18nProvider, useI18n } from './i18n';
 import { AppProvider, useApp } from './contexts/AppContext';
@@ -17,6 +17,7 @@ import { AdminPage } from './pages/AdminPage';
 
 const RequireAuth: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, authChecked, health } = useApp();
+  const location = useLocation();
   if (!authChecked) {
     return (
       <div style={{ height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -25,7 +26,14 @@ const RequireAuth: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     );
   }
   if (!user) {
-    return <Navigate to={health?.bootstrapRequired ? '/bootstrap' : '/login'} replace />;
+    const from = `${location.pathname}${location.search}`;
+    return (
+      <Navigate
+        to={health?.bootstrapRequired ? '/bootstrap' : '/login'}
+        replace
+        state={{ from }}
+      />
+    );
   }
   return <>{children}</>;
 };

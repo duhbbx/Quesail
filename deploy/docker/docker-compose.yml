@@ -8,8 +8,8 @@ services:
   quesail-web:
     build:
       context: ../..
-      dockerfile: deploy/docker/Dockerfile.slim
-    image: quesail/web:${QUESAIL_TAG:-v1.0.0-slim}
+      dockerfile: deploy/docker/${QUESAIL_DOCKERFILE:-Dockerfile.full}
+    image: quesail/web:${QUESAIL_TAG:-v1.0.0-full}
     container_name: quesail-web
     restart: unless-stopped
     ports:
@@ -23,6 +23,7 @@ services:
       QUESAIL_WORKER_SOCKET: "/run/quesail/worker.sock"
       QUESAIL_RECORDINGS_DIR: "/var/lib/quesail/recordings"
       QUESAIL_RECORDING_MAX_BYTES: "${QUESAIL_RECORDING_MAX_BYTES:-52428800}"
+      QUESAIL_DRIVERS_DIR: "/var/lib/quesail/drivers"
     volumes:
       - quesail_data:/var/lib/quesail/data
       - quesail_recordings:/var/lib/quesail/recordings

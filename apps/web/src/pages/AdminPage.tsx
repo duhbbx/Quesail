@@ -61,6 +61,7 @@ import type {
   UserItem
 } from '../types/api';
 import { CodeMirrorEditor } from '../components/CodeMirrorEditor';
+import { DriverManagerPanel } from '../components/admin/DriverManagerPanel';
 import { DbDriverIcon } from '../components/DbDriverIcon';
 import { EnvBadge } from '../components/EnvBadge';
 
@@ -91,6 +92,7 @@ export const AdminPage: React.FC = () => {
   const canManageAssets = hasCapability('assets:manage');
 
   const [activeTab, setActiveTab] = useState<string>('users');
+  const [driverFilterKey, setDriverFilterKey] = useState<string | undefined>(undefined);
   const [users, setUsers] = useState<UserItem[]>([]);
   const [roles, setRoles] = useState<RoleItem[]>([]);
   const [projects, setProjects] = useState<ProjectItem[]>([]);
@@ -299,8 +301,16 @@ export const AdminPage: React.FC = () => {
 
   // Support navigation state from QuickEntryBar or CatalogTreePane
   useEffect(() => {
-    const state = location.state as { tab?: string; openCreateAsset?: boolean; editAssetId?: string } | null;
+    const state = location.state as {
+      tab?: string;
+      driverKey?: string;
+      openCreateAsset?: boolean;
+      editAssetId?: string;
+    } | null;
     if (!state) return;
+    if (state.driverKey) {
+      setDriverFilterKey(state.driverKey);
+    }
     if (state.tab) {
       handleSelectSection(state.tab);
     }
@@ -323,6 +333,8 @@ export const AdminPage: React.FC = () => {
         }
         navigate('.', { replace: true, state: null });
       }
+    } else if (state.tab) {
+      navigate('.', { replace: true, state: null });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.state, assets, appAssets, canManageAssets]);
@@ -353,6 +365,7 @@ export const AdminPage: React.FC = () => {
         label: '资产与安全策略',
         children: [
           { key: 'assets', icon: <DatabaseOutlined />, label: t('admin.tabAssets') },
+          { key: 'drivers', icon: <ApiOutlined />, label: '驱动与运行时' },
           { key: 'env-policies', icon: <SafetyOutlined />, label: t('admin.tabEnvPolicies') },
           { key: 'ssh-rules', icon: <CodeOutlined />, label: t('admin.tabSshRules') }
         ]
@@ -1187,6 +1200,8 @@ export const AdminPage: React.FC = () => {
             </Space>
           </Card>
         );
+      case 'drivers':
+        return <DriverManagerPanel initialDriverKey={driverFilterKey} />;
       default:
         return null;
     }
