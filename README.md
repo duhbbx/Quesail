@@ -181,6 +181,8 @@ Prebuilt installers and portable archives for Windows, macOS, and supported Linu
 | **Offline OSS JDBC Bundle** | [`Quesail-Drivers-Offline-OSS.tar.gz`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-Drivers-Offline-OSS.tar.gz) | — | Standalone 25 open-source JDBC JARs for air-gapped setup |
 
 > Releases include `SHA256SUMS.txt` and per-file `.sha256` files; verify integrity via `sha256sum -c SHA256SUMS.txt` (`shasum -a 256 -c` on macOS). See [GitHub Releases](https://github.com/duhbbx/Quesail/releases/latest) for versioned archives and standalone runtime components.
+>
+> **Missing a build for your OS, Linux distro, or CPU architecture?** [Open a Platform Build Request Issue →](https://github.com/duhbbx/Quesail/issues/new?template=platform-build-request.yml) so we can add your target artifact to CI.
 
 ### Building from Source
 

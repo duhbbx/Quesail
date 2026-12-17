@@ -181,6 +181,8 @@ Quesail 在 11 大分类下支持 130+ 种连接类型：
 | **离线开源 JDBC 驱动合集** | [`Quesail-Drivers-Offline-OSS.tar.gz`](https://github.com/duhbbx/Quesail/releases/latest/download/Quesail-Drivers-Offline-OSS.tar.gz) | — | 独立 25 个开源 JDBC JAR，适合离线环境一次性导入 |
 
 > 发布页同时提供 `SHA256SUMS.txt` 与逐文件 `.sha256` 校验文件，可通过 `sha256sum -c SHA256SUMS.txt`（macOS 下用 `shasum -a 256 -c`）校验下载完整性；带版本号的历史归档与独立组件可前往 [GitHub Releases](https://github.com/duhbbx/Quesail/releases/latest) 查看。
+>
+> **没有找到适合你操作系统、发行版或 CPU 架构的构建包？** [点此快速提交平台构建需求 Issue →](https://github.com/duhbbx/Quesail/issues/new?template=platform-build-request.yml)，告诉我们需要补充的平台与架构产物。
 
 ### 源码构建
 
