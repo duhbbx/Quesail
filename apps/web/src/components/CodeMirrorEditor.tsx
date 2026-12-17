@@ -1156,10 +1156,20 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
               }
 
               if (onGotoSymbolRef.current) {
-                const hint = document.createElement('div');
-                hint.className = 'qs-cm-hover-hint';
-                hint.textContent = '⌘/Ctrl+单击跳转';
-                card.appendChild(hint);
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'qs-cm-hover-hint qs-cm-hover-goto-btn';
+                btn.textContent = '查看对象定义（⌘/Ctrl+单击）';
+                btn.addEventListener('mousedown', (ev) => {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                });
+                btn.addEventListener('click', (ev) => {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  onGotoSymbolRef.current?.(info);
+                });
+                card.appendChild(btn);
               }
             }
 
@@ -1252,8 +1262,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
         themeComp.current.of(buildThemeExt()),
         langComp.current.of(buildLangExt()),
         readOnlyComp.current.of([
-          EditorState.readOnly.of(readOnly),
-          EditorView.editable.of(!readOnly)
+          EditorState.readOnly.of(readOnly)
         ]),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
@@ -1344,8 +1353,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
   useEffect(() => {
     viewRef.current?.dispatch({
       effects: readOnlyComp.current.reconfigure([
-        EditorState.readOnly.of(readOnly),
-        EditorView.editable.of(!readOnly)
+        EditorState.readOnly.of(readOnly)
       ])
     });
   }, [readOnly]);

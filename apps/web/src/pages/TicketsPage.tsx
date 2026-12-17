@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Alert,
   Button,
@@ -13,6 +13,7 @@ import {
   Modal,
   Select,
   Space,
+  Spin,
   Table,
   Tag,
   Timeline,
@@ -23,7 +24,10 @@ import {
   CalendarOutlined,
   CheckOutlined,
   CloseOutlined,
+  CopyOutlined,
+  ExportOutlined,
   EyeOutlined,
+  FormatPainterOutlined,
   PlayCircleOutlined,
   PlusOutlined,
   ReloadOutlined,
@@ -35,8 +39,12 @@ import { api, getOfflineMode } from '../api/client';
 import { useApp } from '../contexts/AppContext';
 import { useI18n } from '../i18n';
 import type {
+  CatalogNodeKind,
+  ObjectSourceResponse,
   PolicyCheckResponse,
   RelatedTableImpact,
+  SymbolInfoResponse,
+  TableDetailResponse,
   TicketImpactReport,
   TicketItem,
   TicketKind,
@@ -44,8 +52,53 @@ import type {
 } from '../types/api';
 import { DbDriverIcon } from '../components/DbDriverIcon';
 import { EnvBadge } from '../components/EnvBadge';
-import { CodeMirrorEditor } from '../components/CodeMirrorEditor';
+import { CodeMirrorEditor, formatSqlQuick } from '../components/CodeMirrorEditor';
 import { WorkflowGraphCanvas, type RuntimeNodeStatus } from '../components/WorkflowGraphCanvas';
+
+async function copySqlText(text: string, label = 'SQL'): Promise<void> {
+  if (!text) {
+    message.warning(`当前无${label}内容可复制`);
+    return;
+  }
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      throw new Error('clipboard unavailable');
+    }
+    message.success(`已复制${label}到剪贴板`);
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand('copy');
+      message.success(`已复制${label}到剪贴板`);
+    } catch {
+      message.error('复制失败，请手动选中文本按 Cmd/Ctrl+C');
+    } finally {
+      document.body.removeChild(ta);
+    }
+  }
+}
+
+async function formatTicketSql(
+  assetId: string | undefined,
+  driverKey: string | undefined,
+  sqlText: string
+): Promise<string> {
+  if (!sqlText.trim()) return sqlText;
+  if (!assetId) return formatSqlQuick(sqlText);
+  try {
+    const res = await api.formatSql(assetId, { driver: driverKey, sql: sqlText });
+    return res.formattedSql || formatSqlQuick(sqlText);
+  } catch {
+    return formatSqlQuick(sqlText);
+  }
+}
 
 const STATE_COLOR: Record<TicketState, string> = {
   pending: 'processing',
@@ -283,6 +336,7 @@ const TicketImpactCard: React.FC<TicketImpactCardProps> = ({
 
 export const TicketsPage: React.FC = () => {
   const location = useLocation();
+  const navigate = useNavigate();
   const { assets } = useApp();
   const { t } = useI18n();
 
@@ -293,9 +347,31 @@ export const TicketsPage: React.FC = () => {
   const [pendingMe, setPendingMe] = useState(false);
 
   const [detailTicket, setDetailTicket] = useState<TicketItem | null>(null);
+  const [detailFormattedSql, setDetailFormattedSql] = useState<string | null>(null);
+  const [detailFormattedRollbackSql, setDetailFormattedRollbackSql] = useState<string | null>(null);
+  const [detailFormatting, setDetailFormatting] = useState(false);
   const [approveRemark, setApproveRemark] = useState('');
   const [sseLogs, setSseLogs] = useState<string[]>([]);
   const [refreshingImpact, setRefreshingImpact] = useState(false);
+
+  const [objDefState, setObjDefState] = useState<{
+    open: boolean;
+    loading: boolean;
+    assetId: string;
+    database?: string;
+    driverKey?: string;
+    info: SymbolInfoResponse | null;
+    tableDetail: TableDetailResponse | null;
+    objectSource: ObjectSourceResponse | null;
+    error?: string;
+  }>({
+    open: false,
+    loading: false,
+    assetId: '',
+    info: null,
+    tableDetail: null,
+    objectSource: null
+  });
 
   const [createOpen, setCreateOpen] = useState(false);
   const [createKind, setCreateKind] = useState<TicketKind>('sql_change');
@@ -660,6 +736,169 @@ export const TicketsPage: React.FC = () => {
   const detailPayload = detailTicket ? detailTicket.payload ?? detailTicket.payloadJson : undefined;
   const detailAsset = detailTicket ? assetMap.get(detailTicket.assetId) : undefined;
 
+  useEffect(() => {
+    setDetailFormattedSql(null);
+    setDetailFormattedRollbackSql(null);
+  }, [detailTicket?.id]);
+
+  const openObjectDefinitionDrawer = useCallback(
+    async (
+      info: SymbolInfoResponse,
+      targetAssetId: string,
+      targetDb?: string,
+      fallbackSchema?: string,
+      driverKey?: string
+    ) => {
+      if (!targetAssetId || !info.found) return;
+      const k = (info.targetKind || info.kind || '').toLowerCase();
+      const sc = info.schema || fallbackSchema || 'public';
+      const objName = info.tableName || info.name;
+      setObjDefState({
+        open: true,
+        loading: true,
+        assetId: targetAssetId,
+        database: targetDb,
+        driverKey,
+        info,
+        tableDetail: null,
+        objectSource: null
+      });
+      try {
+        const isTableTarget = k === 'table';
+        const nodeKind = (
+          k === 'materializedview'
+            ? 'materialized_view'
+            : ['table', 'view', 'materialized_view', 'function', 'procedure', 'package', 'trigger', 'sequence', 'event'].includes(k)
+            ? k
+            : 'table'
+        ) as CatalogNodeKind;
+
+        const [td, src] = await Promise.all([
+          isTableTarget
+            ? api
+                .getTableDetail(targetAssetId, {
+                  database: targetDb,
+                  schema: sc,
+                  table: objName
+                })
+                .catch(() => null)
+            : Promise.resolve(null),
+          api
+            .getObjectSource(targetAssetId, {
+              id: `ticket-goto:${nodeKind}:${sc}.${objName}`,
+              name: objName,
+              kind: nodeKind,
+              schema: sc,
+              table: objName,
+              database: targetDb
+            })
+            .catch(() => null)
+        ]);
+        setObjDefState((prev) => ({
+          ...prev,
+          loading: false,
+          tableDetail: td,
+          objectSource: src
+        }));
+      } catch (err) {
+        setObjDefState((prev) => ({
+          ...prev,
+          loading: false,
+          error: err instanceof Error ? err.message : '加载对象定义失败'
+        }));
+      }
+    },
+    []
+  );
+
+  const handleDetailLookupSymbol = useCallback(
+    async ({ sql, cursor }: { sql: string; cursor: number }) => {
+      if (!detailTicket) return null;
+      return api.lookupSymbol(detailTicket.assetId, {
+        driver: detailAsset?.driverKey,
+        database: detailPayload?.database || detailAsset?.dbName,
+        schema: detailPayload?.schema,
+        sql,
+        cursor
+      });
+    },
+    [detailTicket, detailAsset, detailPayload?.database, detailPayload?.schema]
+  );
+
+  const handleDetailGotoSymbol = useCallback(
+    (info: SymbolInfoResponse) => {
+      if (!detailTicket) return;
+      void openObjectDefinitionDrawer(
+        info,
+        detailTicket.assetId,
+        detailPayload?.database || detailAsset?.dbName,
+        detailPayload?.schema,
+        detailAsset?.driverKey
+      );
+    },
+    [detailTicket, detailAsset, detailPayload?.database, detailPayload?.schema, openObjectDefinitionDrawer]
+  );
+
+  const createAssetObj = createAssetId ? assetMap.get(createAssetId) : undefined;
+
+  const handleCreateCompletions = useCallback(
+    async ({
+      sql,
+      cursor,
+      explicit,
+      signal
+    }: {
+      sql: string;
+      cursor: number;
+      explicit: boolean;
+      signal?: AbortSignal;
+    }) => {
+      if (!createAssetId) return null;
+      return api.completeSql(
+        createAssetId,
+        {
+          driver: createAssetObj?.driverKey,
+          database: createDatabase || createAssetObj?.dbName,
+          schema: createSchema || undefined,
+          sql,
+          cursor,
+          maxItems: 128,
+          automatic: !explicit
+        },
+        signal
+      );
+    },
+    [createAssetId, createAssetObj?.driverKey, createAssetObj?.dbName, createDatabase, createSchema]
+  );
+
+  const handleCreateLookupSymbol = useCallback(
+    async ({ sql, cursor }: { sql: string; cursor: number }) => {
+      if (!createAssetId) return null;
+      return api.lookupSymbol(createAssetId, {
+        driver: createAssetObj?.driverKey,
+        database: createDatabase || createAssetObj?.dbName,
+        schema: createSchema || undefined,
+        sql,
+        cursor
+      });
+    },
+    [createAssetId, createAssetObj?.driverKey, createAssetObj?.dbName, createDatabase, createSchema]
+  );
+
+  const handleCreateGotoSymbol = useCallback(
+    (info: SymbolInfoResponse) => {
+      if (!createAssetId) return;
+      void openObjectDefinitionDrawer(
+        info,
+        createAssetId,
+        createDatabase || createAssetObj?.dbName,
+        createSchema || undefined,
+        createAssetObj?.driverKey
+      );
+    },
+    [createAssetId, createAssetObj?.dbName, createAssetObj?.driverKey, createDatabase, createSchema, openObjectDefinitionDrawer]
+  );
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <Card size="small">
@@ -907,12 +1146,54 @@ export const TicketsPage: React.FC = () => {
 
             {detailPayload?.sql && (
               <div>
-                <Typography.Text strong>工单 SQL 内容</Typography.Text>
-                <div style={{ height: 150, marginTop: 6 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <Space size={8}>
+                    <Typography.Text strong>工单 SQL 内容</Typography.Text>
+                    <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
+                      悬停查看对象 · ⌘/Ctrl+单击查看定义
+                    </Typography.Text>
+                  </Space>
+                  <Space size={6}>
+                    <Button
+                      size="small"
+                      icon={<CopyOutlined />}
+                      onClick={() => void copySqlText(detailFormattedSql ?? detailPayload.sql ?? '', '工单 SQL')}
+                    >
+                      复制 SQL
+                    </Button>
+                    <Button
+                      size="small"
+                      icon={<FormatPainterOutlined />}
+                      loading={detailFormatting}
+                      onClick={async () => {
+                        if (detailFormattedSql !== null) {
+                          setDetailFormattedSql(null);
+                          return;
+                        }
+                        setDetailFormatting(true);
+                        try {
+                          const formatted = await formatTicketSql(
+                            detailTicket.assetId,
+                            detailAsset?.driverKey,
+                            detailPayload.sql || ''
+                          );
+                          setDetailFormattedSql(formatted);
+                        } finally {
+                          setDetailFormatting(false);
+                        }
+                      }}
+                    >
+                      {detailFormattedSql !== null ? '查看原始' : '格式化查看'}
+                    </Button>
+                  </Space>
+                </div>
+                <div style={{ height: 180, marginTop: 6 }}>
                   <CodeMirrorEditor
-                    value={detailPayload.sql}
+                    value={detailFormattedSql ?? detailPayload.sql}
                     language="sql"
                     dialect={detailAsset?.driverKey}
+                    onLookupSymbol={handleDetailLookupSymbol}
+                    onGotoSymbol={handleDetailGotoSymbol}
                     readOnly
                   />
                 </div>
@@ -921,12 +1202,49 @@ export const TicketsPage: React.FC = () => {
 
             {detailTicket.rollbackSql && (
               <div>
-                <Typography.Text strong>{t('tickets.rollbackPreview')}</Typography.Text>
-                <div style={{ height: 120, marginTop: 6 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <Typography.Text strong>{t('tickets.rollbackPreview')}</Typography.Text>
+                  <Space size={6}>
+                    <Button
+                      size="small"
+                      icon={<CopyOutlined />}
+                      onClick={() => void copySqlText(detailFormattedRollbackSql ?? detailTicket.rollbackSql ?? '', '回滚 SQL')}
+                    >
+                      复制回滚 SQL
+                    </Button>
+                    <Button
+                      size="small"
+                      icon={<FormatPainterOutlined />}
+                      loading={detailFormatting}
+                      onClick={async () => {
+                        if (detailFormattedRollbackSql !== null) {
+                          setDetailFormattedRollbackSql(null);
+                          return;
+                        }
+                        setDetailFormatting(true);
+                        try {
+                          const formatted = await formatTicketSql(
+                            detailTicket.assetId,
+                            detailAsset?.driverKey,
+                            detailTicket.rollbackSql || ''
+                          );
+                          setDetailFormattedRollbackSql(formatted);
+                        } finally {
+                          setDetailFormatting(false);
+                        }
+                      }}
+                    >
+                      {detailFormattedRollbackSql !== null ? '查看原始' : '格式化查看'}
+                    </Button>
+                  </Space>
+                </div>
+                <div style={{ height: 140, marginTop: 6 }}>
                   <CodeMirrorEditor
-                    value={detailTicket.rollbackSql}
+                    value={detailFormattedRollbackSql ?? detailTicket.rollbackSql}
                     language="sql"
                     dialect={detailAsset?.driverKey}
+                    onLookupSymbol={handleDetailLookupSymbol}
+                    onGotoSymbol={handleDetailGotoSymbol}
                     readOnly
                   />
                 </div>
@@ -1103,8 +1421,31 @@ export const TicketsPage: React.FC = () => {
             <>
               <Form.Item
                 label={
-                  <Space>
+                  <Space wrap>
                     <span>SQL 脚本</span>
+                    <Button
+                      size="small"
+                      icon={<CopyOutlined />}
+                      onClick={() => void copySqlText(createSql, 'SQL')}
+                    >
+                      复制 SQL
+                    </Button>
+                    <Button
+                      size="small"
+                      icon={<FormatPainterOutlined />}
+                      onClick={async () => {
+                        if (!createSql.trim()) return;
+                        const formatted = await formatTicketSql(
+                          createAssetId || undefined,
+                          createAssetObj?.driverKey,
+                          createSql
+                        );
+                        setCreateSql(formatted);
+                        message.success('已完成 SQL 格式化');
+                      }}
+                    >
+                      格式化 SQL
+                    </Button>
                     <Button
                       size="small"
                       icon={<SafetyCertificateOutlined />}
@@ -1116,14 +1457,17 @@ export const TicketsPage: React.FC = () => {
                   </Space>
                 }
               >
-                <div style={{ height: 170 }}>
+                <div style={{ height: 180 }}>
                   <CodeMirrorEditor
                     value={createSql}
                     onChange={(nextSql) => {
                       setCreateSql(nextSql);
                     }}
+                    onRequestCompletions={handleCreateCompletions}
+                    onLookupSymbol={handleCreateLookupSymbol}
+                    onGotoSymbol={handleCreateGotoSymbol}
                     language="sql"
-                    dialect={assetMap.get(createAssetId)?.driverKey}
+                    dialect={createAssetObj?.driverKey}
                   />
                 </div>
               </Form.Item>
@@ -1226,6 +1570,133 @@ export const TicketsPage: React.FC = () => {
           </Form.Item>
         </Form>
       </Modal>
+
+      {/* Inline Object Definition Inspection Drawer */}
+      <Drawer
+        title={
+          objDefState.info ? (
+            <Space size={8}>
+              <Tag color="blue">{(objDefState.info.targetKind || objDefState.info.kind || 'OBJECT').toUpperCase()}</Tag>
+              <span className="qs-mono">
+                {objDefState.info.schema
+                  ? `${objDefState.info.schema}.${objDefState.info.tableName || objDefState.info.name}`
+                  : objDefState.info.tableName || objDefState.info.name}
+              </span>
+            </Space>
+          ) : (
+            '对象定义'
+          )
+        }
+        width={760}
+        open={objDefState.open}
+        onClose={() => setObjDefState((prev) => ({ ...prev, open: false }))}
+        extra={
+          objDefState.info && (
+            <Space size={8}>
+              <Button
+                size="small"
+                icon={<CopyOutlined />}
+                onClick={() =>
+                  void copySqlText(
+                    objDefState.objectSource?.sourceSql ||
+                      objDefState.objectSource?.ddl ||
+                      objDefState.tableDetail?.ddl ||
+                      '',
+                    '对象 DDL'
+                  )
+                }
+              >
+                复制定义
+              </Button>
+              <Button
+                size="small"
+                type="primary"
+                icon={<ExportOutlined />}
+                onClick={() => {
+                  const info = objDefState.info;
+                  if (!info) return;
+                  setObjDefState((prev) => ({ ...prev, open: false }));
+                  setDetailTicket(null);
+                  setCreateOpen(false);
+                  navigate('/', {
+                    state: {
+                      gotoSymbol: {
+                        assetId: objDefState.assetId,
+                        database: objDefState.database,
+                        info
+                      }
+                    }
+                  });
+                }}
+              >
+                在工作台打开
+              </Button>
+            </Space>
+          )
+        }
+      >
+        {objDefState.loading ? (
+          <div style={{ padding: 36, textAlign: 'center' }}>
+            <Spin />
+          </div>
+        ) : objDefState.error ? (
+          <Alert type="error" showIcon message={objDefState.error} />
+        ) : (
+          <Space direction="vertical" style={{ width: '100%' }} size={14}>
+            {objDefState.info?.comment && (
+              <Alert type="info" showIcon message={objDefState.info.comment} />
+            )}
+
+            {objDefState.tableDetail?.columns && objDefState.tableDetail.columns.length > 0 && (
+              <div>
+                <Typography.Text strong>字段结构 ({objDefState.tableDetail.columns.length})</Typography.Text>
+                <Table
+                  size="small"
+                  pagination={false}
+                  style={{ marginTop: 6 }}
+                  rowKey="name"
+                  dataSource={objDefState.tableDetail.columns}
+                  columns={[
+                    { title: '字段名', dataIndex: 'name', render: (v: string) => <span className="qs-mono">{v}</span> },
+                    { title: '类型', dataIndex: 'type', render: (v: string) => <span className="qs-mono">{v}</span> },
+                    {
+                      title: '键 / 空值',
+                      render: (_, col) => (
+                        <Space size={4}>
+                          {col.primaryKey && <Tag color="gold">PK</Tag>}
+                          <Tag color={col.nullable ? 'default' : 'blue'}>{col.nullable ? 'NULL' : 'NOT NULL'}</Tag>
+                        </Space>
+                      )
+                    },
+                    { title: '注释', dataIndex: 'comment', render: (v?: string) => v || '-' }
+                  ]}
+                />
+              </div>
+            )}
+
+            {(objDefState.objectSource?.sourceSql ||
+              objDefState.objectSource?.ddl ||
+              objDefState.tableDetail?.ddl) && (
+              <div>
+                <Typography.Text strong>DDL / 定义源码</Typography.Text>
+                <div style={{ height: 240, marginTop: 6 }}>
+                  <CodeMirrorEditor
+                    value={
+                      objDefState.objectSource?.sourceSql ||
+                      objDefState.objectSource?.ddl ||
+                      objDefState.tableDetail?.ddl ||
+                      ''
+                    }
+                    language="sql"
+                    dialect={objDefState.driverKey}
+                    readOnly
+                  />
+                </div>
+              </div>
+            )}
+          </Space>
+        )}
+      </Drawer>
     </div>
   );
 };

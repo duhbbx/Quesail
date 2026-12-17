@@ -793,6 +793,20 @@ export const WorkbenchPage: React.FC = () => {
     [treeActions]
   );
 
+  // Support cross-route "Open in Workbench" object definition jumps (e.g. from TicketsPage)
+  useEffect(() => {
+    const state = location.state as {
+      gotoSymbol?: { assetId: string; database?: string; info: SymbolInfoResponse };
+    } | null;
+    const gs = state?.gotoSymbol;
+    if (!gs?.assetId || !gs.info?.found) return;
+    const targetAsset = dbAssets.find((a) => a.id === gs.assetId);
+    if (!targetAsset) return;
+    setActiveAssetId(targetAsset.id);
+    handleGotoSymbol(gs.info, targetAsset, gs.database || targetAsset.dbName);
+    navigate('.', { replace: true, state: null });
+  }, [location.state, dbAssets, handleGotoSymbol, navigate, setActiveAssetId]);
+
   const insertHistorySql = (sqlText: string) => {
     if (activeTab && activeTab.kind === 'query') {
       setTabs((prev) =>

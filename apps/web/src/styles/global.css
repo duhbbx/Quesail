@@ -508,11 +508,11 @@ body,
 
 /* CodeMirror Symbol Hover Card */
 .cm-tooltip {
-  z-index: 1100 !important;
+  z-index: 2200 !important;
 }
 
 .cm-tooltip.cm-tooltip-hover {
-  z-index: 1100 !important;
+  z-index: 2200 !important;
   border: none !important;
   background: transparent !important;
   box-shadow: none !important;
@@ -595,6 +595,22 @@ body,
   padding-top: 4px;
   font-size: 11px;
   color: var(--qs-accent);
+}
+
+.qs-cm-hover-goto-btn {
+  width: 100%;
+  background: transparent;
+  border: none;
+  border-top: 1px solid var(--qs-borderSubtle);
+  padding: 5px 0 0;
+  cursor: pointer;
+  color: var(--qs-accentText);
+  text-align: left;
+  font-family: inherit;
+}
+
+.qs-cm-hover-goto-btn:hover {
+  text-decoration: underline;
 }
 
 .qs-cm-hover-divider {
@@ -684,7 +700,7 @@ body,
 
 /* Desktop-grade SQL completion popup & typed badges */
 .cm-tooltip.cm-tooltip-autocomplete {
-  z-index: 1100 !important;
+  z-index: 2200 !important;
   background: var(--qs-bgSurface) !important;
   border: 1px solid var(--qs-borderStrong) !important;
   border-radius: 6px !important;

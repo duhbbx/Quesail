@@ -2830,6 +2830,28 @@ export const api = {
               to: end
             };
           }
+          for (const tb of DEMO_SCHEMA.tables) {
+            const matchedCol = tb.columns.find((c) => c.name.toLowerCase() === token.toLowerCase());
+            if (matchedCol) {
+              return {
+                found: true,
+                kind: 'column',
+                schema: tb.schema,
+                name: matchedCol.name,
+                tableName: tb.name,
+                detail: `${tb.schema}.${tb.name}.${matchedCol.name} : ${matchedCol.type}`,
+                comment: `${tb.schema}.${tb.name} 字段`,
+                columns: tb.columns.map((c) => ({
+                  name: c.name,
+                  type: c.type,
+                  primaryKey: c.primaryKey
+                })),
+                targetKind: tb.kind,
+                from: start,
+                to: end
+              };
+            }
+          }
           return { found: false, kind: 'unknown', name: token, from: start, to: end };
         }
       );
