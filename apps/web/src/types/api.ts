@@ -804,6 +804,7 @@ export interface TicketItem {
   projectId: string;
   assetId: string;
   assetName?: string;
+  driverKey?: string;
   envTier: EnvTier;
   applicantId: string;
   applicantName?: string;

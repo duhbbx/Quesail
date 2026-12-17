@@ -274,10 +274,10 @@ func (s *Service) resolvePublishedWorkflow(ctx context.Context, tplID, projectID
 	// Auto-create a default enterprise approval workflow if none is published yet.
 	defaultGraph := workflow.Graph{
 		Nodes: []workflow.Node{
-			{ID: "start-1", Type: workflow.NodeStart, Data: workflow.NodeData{Label: "工单发起"}},
-			{ID: "appr-1", Type: workflow.NodeApproval, Data: workflow.NodeData{Label: "DBA 审批", Mode: workflow.ApprovalSingle, AssigneeRoles: []string{"dba", "reviewer"}}},
-			{ID: "exec-1", Type: workflow.NodeExecute, Data: workflow.NodeData{Label: "执行节点", ExecMode: "manual"}},
-			{ID: "end-1", Type: workflow.NodeEnd, Data: workflow.NodeData{Label: "结束"}},
+			{ID: "start-1", Type: workflow.NodeStart, Position: json.RawMessage(`{"x":40,"y":80}`), Data: workflow.NodeData{Kind: workflow.NodeStart, Label: "工单发起"}},
+			{ID: "appr-1", Type: workflow.NodeApproval, Position: json.RawMessage(`{"x":280,"y":80}`), Data: workflow.NodeData{Kind: workflow.NodeApproval, Label: "DBA 审批", Mode: workflow.ApprovalSingle, AssigneeRoles: []string{"dba", "reviewer"}}},
+			{ID: "exec-1", Type: workflow.NodeExecute, Position: json.RawMessage(`{"x":520,"y":80}`), Data: workflow.NodeData{Kind: workflow.NodeExecute, Label: "执行节点", ExecMode: "manual"}},
+			{ID: "end-1", Type: workflow.NodeEnd, Position: json.RawMessage(`{"x":760,"y":80}`), Data: workflow.NodeData{Kind: workflow.NodeEnd, Label: "结束"}},
 		},
 		Edges: []workflow.Edge{
 			{ID: "e1", Source: "start-1", Target: "appr-1"},

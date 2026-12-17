@@ -420,13 +420,9 @@ func (s *Server) handleWorkbenchTableDataCommit(w http.ResponseWriter, r *http.R
 			writeError(w, http.StatusForbidden, "ticket_required", "当前环境或数据源配置要求写操作通过审批工单执行")
 			return
 		}
-		canWriteScope, _ := s.rbac.CanWriteAssetScope(r.Context(), p, asset, firstString(req.Database, asset.DBName), req.Schema)
+		canWriteScope, errCode, errMsg := s.rbac.CanDirectWriteAssetScope(r.Context(), p, asset, firstString(req.Database, asset.DBName), req.Schema)
 		if !canWriteScope {
-			writeError(w, http.StatusForbidden, "grant_read_only", "当前数据库或 Schema 仅授予只读权限，禁止直接修改数据")
-			return
-		}
-		if !p.HasCapability("query:write_direct") {
-			writeError(w, http.StatusForbidden, "write_forbidden", "当前角色无权直接提交数据变更，请提交变更工单")
+			writeError(w, http.StatusForbidden, errCode, errMsg)
 			return
 		}
 	}
@@ -993,13 +989,9 @@ func (s *Server) handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, "ticket_required", "当前生产环境或只读数据源禁止直接写入，请提交变更工单审批执行")
 			return
 		}
-		canWriteScope, _ := s.rbac.CanWriteAssetScope(r.Context(), p, asset, targetDB, req.Schema)
+		canWriteScope, errCode, errMsg := s.rbac.CanDirectWriteAssetScope(r.Context(), p, asset, targetDB, req.Schema)
 		if !canWriteScope {
-			writeError(w, http.StatusForbidden, "grant_read_only", "当前数据库或 Schema 仅授予只读权限，禁止直接写入")
-			return
-		}
-		if !p.HasCapability("query:write_direct") {
-			writeError(w, http.StatusForbidden, "write_forbidden", "当前角色无权直接执行写语句，请提交变更工单")
+			writeError(w, http.StatusForbidden, errCode, errMsg)
 			return
 		}
 		if (family == "sql" || family == "graph" || family == "timeseries") && !envPol.AllowDirectDDL && isDDL {

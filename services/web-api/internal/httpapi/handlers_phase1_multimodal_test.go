@@ -319,3 +319,174 @@ func TestMongoAndRedisGovernanceProdVsDevAudit(t *testing.T) {
 		t.Fatalf("expected 403 on dev redis write for read-only grant, got %d: %s", resp.StatusCode, string(raw))
 	}
 }
+
+func TestDevExplicitWriteGrantAndApplicantTicketVisibility(t *testing.T) {
+	mockW := &worker.MockClient{
+		QueryFn: func(_ context.Context, _ worker.QueryParams) (worker.QueryResult, error) {
+			return worker.QueryResult{
+				Columns:     []string{"document"},
+				ColumnTypes: []string{"json"},
+				Rows:        [][]any{{`{"ok":1}`}},
+				ElapsedMs:   3,
+			}, nil
+		},
+	}
+
+	ts, _, _ := setupTestServerWithMock(t, mockW)
+	client := ts.Client()
+
+	resp, raw := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/bootstrap", "", map[string]any{
+		"username": "admin", "displayName": "Super Admin", "email": "admin@quesail.io", "password": "AdminPass123!",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("bootstrap failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var boot struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &boot)
+
+	// Role WITHOUT query:write_direct capability (simulating built-in developer role).
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/roles", boot.AccessToken, map[string]any{
+		"roleCode": "dev_scoped",
+		"roleName": "Scoped Dev",
+		"perms": map[string]any{
+			"menus":        []string{"workbench", "tickets"},
+			"capabilities": []string{"query:read", "ticket:submit_sql"},
+		},
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create role failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var roleOut struct {
+		Role db.Role `json:"role"`
+	}
+	_ = json.Unmarshal(raw, &roleOut)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users", boot.AccessToken, map[string]any{
+		"username": "dev2", "displayName": "张三开发", "email": "dev2@quesail.io",
+		"password": "DevStrong!2026", "mustResetPw": false, "roleIds": []string{roleOut.Role.ID},
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create user failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var userOut struct {
+		User db.User `json:"user"`
+	}
+	_ = json.Unmarshal(raw, &userOut)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/login", "", map[string]any{
+		"mode": "local", "username": "dev2", "password": "DevStrong!2026",
+	})
+	var devTok struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &devTok)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/projects", boot.AccessToken, map[string]any{
+		"projCode": "p-scoped", "projName": "Scoped Proj",
+	})
+	var projOut struct {
+		Project db.Project `json:"project"`
+	}
+	_ = json.Unmarshal(raw, &projOut)
+
+	createAsset := func(name, env string) db.Asset {
+		r, b := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets", boot.AccessToken, map[string]any{
+			"projectId": projOut.Project.ID, "assetName": name, "assetKind": "database",
+			"driverKey": "mongodb", "envTier": env, "host": "127.0.0.1", "port": 27017, "dbName": "admin",
+		})
+		if r.StatusCode != 201 {
+			t.Fatalf("create asset failed (%d): %s", r.StatusCode, string(b))
+		}
+		var out struct {
+			Asset db.Asset `json:"asset"`
+		}
+		_ = json.Unmarshal(b, &out)
+		return out.Asset
+	}
+
+	mongoDev := createAsset("OrbStack MongoDB 8 (Local)", "dev")
+	mongoProd := createAsset("Prod Mongo", "prod")
+
+	// Grant ONLY user_asset_grant (NO project_member):
+	// - write on dev DB "test"
+	// - read on dev DB "readonly_db"
+	// - write on prod DB "appdb" (prod policy must still block direct writes!)
+	for _, g := range []map[string]any{
+		{"assetId": mongoDev.ID, "databaseName": "test", "schemaName": "*", "accessMode": "write"},
+		{"assetId": mongoDev.ID, "databaseName": "readonly_db", "schemaName": "*", "accessMode": "read"},
+		{"assetId": mongoProd.ID, "databaseName": "appdb", "schemaName": "*", "accessMode": "write"},
+	} {
+		r, b := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users/"+userOut.User.ID+"/grants", boot.AccessToken, g)
+		if r.StatusCode != 201 {
+			t.Fatalf("grant failed (%d): %s", r.StatusCode, string(b))
+		}
+	}
+
+	// 1. Explicit dev write grant enables direct insert even without query:write_direct capability!
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+mongoDev.ID+"/query", devTok.AccessToken, map[string]any{
+		"database": "test",
+		"sql":      `{"insert": "aaaa", "documents": [{"name": "ok"}]}`,
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected dev explicit write grant to allow direct insert, got %d: %s", resp.StatusCode, string(raw))
+	}
+
+	// 2. Explicit dev read-only grant still blocks insert (403).
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+mongoDev.ID+"/query", devTok.AccessToken, map[string]any{
+		"database": "readonly_db",
+		"sql":      `{"insert": "aaaa", "documents": [{"name": "no"}]}`,
+	})
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 on read-only DB grant, got %d: %s", resp.StatusCode, string(raw))
+	}
+
+	// 3. Prod asset still blocks direct insert (403) even with write grant.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+mongoProd.ID+"/query", devTok.AccessToken, map[string]any{
+		"database": "appdb",
+		"sql":      `{"insert": "aaaa", "documents": [{"name": "prod"}]}`,
+	})
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 on prod direct insert, got %d: %s", resp.StatusCode, string(raw))
+	}
+
+	// 4. Scoped user submits ticket and must see it in /tickets & /tickets?mine=true with applicantName, assetName, and valid default graph positions!
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/tickets", devTok.AccessToken, map[string]any{
+		"ticketKind": "sql_change",
+		"assetId":    mongoDev.ID,
+		"title":      "MongoDB 插入文档 test.aaaa",
+		"payload": map[string]any{
+			"database": "test",
+			"sql":      `{"insert": "aaaa", "documents": [{"k": 1}]}`,
+		},
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("submit ticket failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var createdOut struct {
+		Ticket db.Ticket `json:"ticket"`
+	}
+	_ = json.Unmarshal(raw, &createdOut)
+	if createdOut.Ticket.ApplicantName != "张三开发" || createdOut.Ticket.AssetName != "OrbStack MongoDB 8 (Local)" {
+		t.Fatalf("expected enriched applicantName & assetName on created ticket, got %+v", createdOut.Ticket)
+	}
+
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/tickets", devTok.AccessToken, nil)
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), createdOut.Ticket.ID) || !strings.Contains(string(raw), "张三开发") || !strings.Contains(string(raw), "OrbStack MongoDB 8 (Local)") {
+		t.Fatalf("expected applicant to see enriched own ticket in list (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/tickets?mine=true", devTok.AccessToken, nil)
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), createdOut.Ticket.ID) {
+		t.Fatalf("expected ?mine=true to include own ticket (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/tickets/"+createdOut.Ticket.ID, devTok.AccessToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected applicant GET ticket detail 200, got %d: %s", resp.StatusCode, string(raw))
+	}
+	if !strings.Contains(string(raw), `"x":`) || !strings.Contains(string(raw), `"y":`) {
+		t.Fatalf("expected default workflow graph nodes to include coordinates, got %s", string(raw))
+	}
+}

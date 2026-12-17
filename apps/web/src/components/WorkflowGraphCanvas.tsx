@@ -156,43 +156,66 @@ export const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
   >({});
   const [edgeMeta, setEdgeMeta] = useState<Record<string, { selected?: boolean }>>({});
 
+  const safeNodes = useMemo(
+    () => (Array.isArray(nodes) ? nodes : []),
+    [nodes]
+  );
+  const safeEdges = useMemo(
+    () => (Array.isArray(edges) ? edges : []),
+    [edges]
+  );
+
   useEffect(() => {
     if (
-      nodes.length > 0 &&
+      safeNodes.length > 0 &&
       !initialFittedRef.current &&
       rfInstanceRef.current &&
-      nodes.every((n) => Boolean(nodeMeta[n.id]?.measured?.width))
+      safeNodes.every((n) => Boolean(nodeMeta[n.id]?.measured?.width))
     ) {
       initialFittedRef.current = true;
       requestAnimationFrame(() => {
         rfInstanceRef.current?.fitView({ padding: 0.16, maxZoom: 1 });
       });
     }
-  }, [nodes, nodeMeta]);
+  }, [safeNodes, nodeMeta]);
 
   const rfNodes = useMemo<Node<QuesailNodeData>[]>(
     () =>
-      nodes.map((n) => ({
-        id: n.id,
-        type: 'quesailNode',
-        position: n.position,
-        measured: nodeMeta[n.id]?.measured,
-        selected: nodeMeta[n.id]?.selected,
-        dragging: nodeMeta[n.id]?.dragging,
-        data: {
-          ...n.data,
-          runtimeStatus: runtimeStatusMap?.[n.id]
-        }
-      })),
-    [nodes, runtimeStatusMap, nodeMeta]
+      safeNodes.map((n, idx) => {
+        const rawData = (n.data || {}) as unknown as Record<string, unknown>;
+        const posX = typeof n.position?.x === 'number' && Number.isFinite(n.position.x) ? n.position.x : 40 + idx * 240;
+        const posY = typeof n.position?.y === 'number' && Number.isFinite(n.position.y) ? n.position.y : 80;
+        const nodeKind = ((rawData.kind as WorkflowNodeKind) || (n.type as WorkflowNodeKind) || 'approval');
+        return {
+          id: String(n.id || `node-${idx}`),
+          type: 'quesailNode',
+          position: { x: posX, y: posY },
+          measured: nodeMeta[n.id]?.measured,
+          selected: nodeMeta[n.id]?.selected,
+          dragging: nodeMeta[n.id]?.dragging,
+          data: {
+            ...(n.data || {}),
+            kind: nodeKind,
+            label: String(rawData.label || n.id || nodeKind),
+            approvalMode: (rawData.approvalMode ?? rawData.mode) as QuesailNodeData['approvalMode'],
+            approverRoles: Array.isArray(rawData.approverRoles)
+              ? rawData.approverRoles.map(String)
+              : Array.isArray(rawData.assigneeRoles)
+              ? rawData.assigneeRoles.map(String)
+              : undefined,
+            runtimeStatus: runtimeStatusMap?.[n.id]
+          }
+        };
+      }),
+    [safeNodes, runtimeStatusMap, nodeMeta]
   );
 
   const rfEdges = useMemo<Edge[]>(
     () =>
-      edges.map((e) => ({
-        id: e.id,
-        source: e.source,
-        target: e.target,
+      safeEdges.map((e, idx) => ({
+        id: String(e.id || `edge-${idx}`),
+        source: String(e.source || ''),
+        target: String(e.target || ''),
         selected: edgeMeta[e.id]?.selected,
         label: e.label || e.data?.conditionLabel,
         data: e.data,
@@ -203,7 +226,7 @@ export const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
           strokeWidth: 1.8
         }
       })),
-    [edges, edgeMeta, themeSpec.colors.accent, themeSpec.colors.warning]
+    [safeEdges, edgeMeta, themeSpec.colors.accent, themeSpec.colors.warning]
   );
 
   const handleNodesChange: OnNodesChange<Node<QuesailNodeData>> = useCallback(
@@ -222,10 +245,15 @@ export const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
       setNodeMeta(nextMeta);
       if (readOnly || !onChange) return;
       const structureOrPosChanged =
-        applied.length !== nodes.length ||
+        applied.length !== safeNodes.length ||
         applied.some((n, idx) => {
-          const orig = nodes[idx];
-          return !orig || orig.id !== n.id || orig.position.x !== n.position.x || orig.position.y !== n.position.y;
+          const orig = safeNodes[idx];
+          return (
+            !orig ||
+            orig.id !== n.id ||
+            (orig.position?.x ?? 0) !== n.position.x ||
+            (orig.position?.y ?? 0) !== n.position.y
+          );
         });
       if (!structureOrPosChanged) return;
       const updated = applied.map((n) => ({
@@ -247,9 +275,9 @@ export const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
           notes: n.data.notes
         }
       }));
-      onChange(updated, edges);
+      onChange(updated, safeEdges);
     },
-    [readOnly, onChange, rfNodes, nodes, edges]
+    [readOnly, onChange, rfNodes, safeNodes, safeEdges]
   );
 
   const handleEdgesChange: OnEdgesChange = useCallback(
@@ -264,9 +292,9 @@ export const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
       setEdgeMeta(nextMeta);
       if (readOnly || !onChange) return;
       const structureChanged =
-        applied.length !== edges.length ||
+        applied.length !== safeEdges.length ||
         applied.some((e, idx) => {
-          const orig = edges[idx];
+          const orig = safeEdges[idx];
           return !orig || orig.id !== e.id || orig.source !== e.source || orig.target !== e.target;
         });
       if (!structureChanged) return;
@@ -277,9 +305,9 @@ export const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
         label: typeof e.label === 'string' ? e.label : undefined,
         data: e.data as WorkflowGraphEdge['data']
       }));
-      onChange(nodes, updated);
+      onChange(safeNodes, updated);
     },
-    [readOnly, onChange, rfEdges, nodes, edges]
+    [readOnly, onChange, rfEdges, safeNodes, safeEdges]
   );
 
   const handleConnect = useCallback(
@@ -299,9 +327,9 @@ export const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
         label: typeof e.label === 'string' ? e.label : undefined,
         data: e.data as WorkflowGraphEdge['data']
       }));
-      onChange(nodes, next);
+      onChange(safeNodes, next);
     },
-    [readOnly, onChange, rfEdges, nodes]
+    [readOnly, onChange, rfEdges, safeNodes]
   );
 
   return (

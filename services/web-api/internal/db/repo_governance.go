@@ -665,20 +665,32 @@ func (s *Store) GetTicketByID(ctx context.Context, id string) (Ticket, error) {
 
 // TicketFilter filters ticket listing without touching CLOB columns.
 type TicketFilter struct {
-	ProjectIDs  []string
-	State       string
-	Kind        string
-	EnvTier     string
-	ApplicantID string
-	Limit       int
-	Offset      int
+	ProjectIDs      []string
+	VisibleToUserID string
+	State           string
+	Kind            string
+	EnvTier         string
+	ApplicantID     string
+	Limit           int
+	Offset          int
 }
 
 // ListTickets lists tickets matching the filter.
 func (s *Store) ListTickets(ctx context.Context, f TicketFilter) ([]Ticket, error) {
 	var conds []string
 	var args []any
-	if len(f.ProjectIDs) > 0 {
+	if len(f.ProjectIDs) > 0 && f.VisibleToUserID != "" {
+		ph := make([]string, len(f.ProjectIDs))
+		for i, id := range f.ProjectIDs {
+			ph[i] = "?"
+			args = append(args, id)
+		}
+		conds = append(conds, "(project_id IN ("+strings.Join(ph, ",")+") OR applicant_id = ?)")
+		args = append(args, f.VisibleToUserID)
+	} else if f.VisibleToUserID != "" {
+		conds = append(conds, "applicant_id = ?")
+		args = append(args, f.VisibleToUserID)
+	} else if len(f.ProjectIDs) > 0 {
 		ph := make([]string, len(f.ProjectIDs))
 		for i, id := range f.ProjectIDs {
 			ph[i] = "?"

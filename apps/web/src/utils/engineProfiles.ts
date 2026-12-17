@@ -166,7 +166,7 @@ export function canWriteAssetDirectly(
   database?: string
 ): boolean {
   if (!asset) return false;
-  if (asset.envTier === 'prod' || asset.readOnly || !hasWriteDirectCap) {
+  if (asset.envTier === 'prod' || asset.readOnly) {
     return false;
   }
   const now = Date.now();
@@ -174,7 +174,7 @@ export function canWriteAssetDirectly(
     (sc) => !sc.expireMs || sc.expireMs > now
   );
   if (activeScopes.length === 0) {
-    return true;
+    return hasWriteDirectCap;
   }
   return activeScopes.some(
     (sc) => matchesScopeDb(database, sc.databaseName || '*') && sc.accessMode === 'write'

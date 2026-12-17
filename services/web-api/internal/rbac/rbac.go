@@ -191,6 +191,42 @@ func (e *Enforcer) CanAccessAsset(ctx context.Context, p *Principal, asset db.As
 	return e.CanAccessAssetScope(ctx, p, asset, database, "", table)
 }
 
+// CanDirectWriteAssetScope determines whether a user may execute direct writes on
+// a non-prod/non-readOnly asset in the given database/schema scope.
+// Explicit write grants on an asset allow direct writes even when the role lacks blanket
+// query:write_direct; read-only grants always block direct writes; assets without explicit
+// grants fall back to the role's query:write_direct capability.
+func (e *Enforcer) CanDirectWriteAssetScope(ctx context.Context, p *Principal, asset db.Asset, database, schema string) (bool, string, string) {
+	if p == nil {
+		return false, "unauthorized", "未登录或会话已过期"
+	}
+	if CanManageAllAssets(p) {
+		return true, "", ""
+	}
+	grants, err := e.store.ListUserAssetGrants(ctx, p.User.ID, asset.ID, true, time.Now().UnixMilli())
+	if err != nil {
+		return false, "grant_check_failed", err.Error()
+	}
+	if len(grants) > 0 {
+		for _, g := range grants {
+			if database != "" && g.DatabaseName != "*" && !matchWildcardList(database, []string{g.DatabaseName}) {
+				continue
+			}
+			if schema != "" && g.SchemaName != "*" && !matchWildcardList(schema, []string{g.SchemaName}) {
+				continue
+			}
+			if strings.EqualFold(g.AccessMode, "write") {
+				return true, "", ""
+			}
+		}
+		return false, "grant_read_only", "当前数据库或 Schema 仅授予只读权限，禁止直接写入"
+	}
+	if p.HasCapability("query:write_direct") {
+		return true, "", ""
+	}
+	return false, "write_forbidden", "当前角色无权直接执行写操作，请提交变更工单"
+}
+
 // CanWriteAssetScope checks whether explicit grants allow writing in the target database/schema.
 func (e *Enforcer) CanWriteAssetScope(ctx context.Context, p *Principal, asset db.Asset, database, schema string) (bool, error) {
 	if p == nil {

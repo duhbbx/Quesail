@@ -4,7 +4,6 @@ import {
   Alert,
   Button,
   Card,
-  Checkbox,
   Descriptions,
   Drawer,
   Form,
@@ -13,6 +12,7 @@ import {
   Modal,
   Popconfirm,
   Radio,
+  Segmented,
   Select,
   Space,
   Spin,
@@ -42,6 +42,7 @@ import { realtimeEvents } from '../api/realtime';
 import { useApp } from '../contexts/AppContext';
 import { useI18n } from '../i18n';
 import { getGrantedDatabases, resolvePreferredDatabase } from '../utils/assetScope';
+import { resolveEngineFamily, resolveEngineProfile } from '../utils/engineProfiles';
 import type {
   CatalogNodeKind,
   DBAccessRequest,
@@ -343,15 +344,17 @@ const TicketImpactCard: React.FC<TicketImpactCardProps> = ({
 export const TicketsPage: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { assets, refreshPendingApprovalCount, setAccessRequestModalOpen } = useApp();
+  const { assets, hasCapability, refreshPendingApprovalCount, setAccessRequestModalOpen } = useApp();
   const { t } = useI18n();
+  const canApprove = hasCapability('ticket:approve');
+  const canExecute = hasCapability('ticket:execute');
 
   const [tickets, setTickets] = useState<TicketItem[]>([]);
   const [myAccessRequests, setMyAccessRequests] = useState<DBAccessRequest[]>([]);
   const [loading, setLoading] = useState(false);
   const [filterState, setFilterState] = useState<string>('');
   const [filterKind, setFilterKind] = useState<string>('');
-  const [pendingMe, setPendingMe] = useState(false);
+  const [ticketScope, setTicketScope] = useState<'all' | 'mine' | 'pending_me'>('all');
 
   const [detailTicket, setDetailTicket] = useState<TicketItem | null>(null);
   const [detailFormattedSql, setDetailFormattedSql] = useState<string | null>(null);
@@ -444,11 +447,14 @@ export const TicketsPage: React.FC = () => {
       const res = await api.listTickets({
         state: filterState || undefined,
         kind: filterKind || undefined,
-        pendingMe: pendingMe || undefined
+        mine: ticketScope === 'mine' || undefined,
+        pendingMe: ticketScope === 'pending_me' || undefined
       });
       setTickets(res.items);
       void refreshPendingApprovalCount();
       void loadMyAccessRequests();
+    } catch (err) {
+      showErrorModal({ key: 'tickets-load', title: '加载工单列表失败', error: err });
     } finally {
       setLoading(false);
     }
@@ -457,7 +463,7 @@ export const TicketsPage: React.FC = () => {
   useEffect(() => {
     void loadTickets();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterState, filterKind, pendingMe]);
+  }, [filterState, filterKind, ticketScope]);
 
   useEffect(() => {
     const unsub = realtimeEvents.on('access_request.updated', () => {
@@ -660,7 +666,9 @@ export const TicketsPage: React.FC = () => {
     }
     let finalPolicy = policyPreview;
     let finalImpact = impactPreview;
-    if (!finalPolicy) {
+    const targetAssetObj = assetMap.get(createAssetId);
+    const isSqlCreateAsset = resolveEngineProfile(targetAssetObj).supportsSqlTools;
+    if (!finalPolicy && isSqlCreateAsset) {
       setPrechecking(true);
       try {
         const [autoPolicy, autoImpact] = await Promise.all([
@@ -749,14 +757,28 @@ export const TicketsPage: React.FC = () => {
     }
   };
 
-  const handleApprove = async (decision: 'approve' | 'reject') => {
-    if (!detailTicket) return;
-    const updated = await api.approveTicket(detailTicket.id, { decision, remark: approveRemark });
-    setDetailTicket(updated);
-    setApproveRemark('');
-    message.success(decision === 'approve' ? '已审批通过' : '已驳回工单');
-    await loadTickets();
-    void refreshPendingApprovalCount();
+  const handleApprove = async (decision: 'approve' | 'reject', targetTicketId?: string) => {
+    const id = targetTicketId || detailTicket?.id;
+    if (!id) return;
+    try {
+      const updated = await api.approveTicket(id, {
+        decision,
+        remark: targetTicketId ? (decision === 'approve' ? '同意执行' : '已驳回') : approveRemark
+      });
+      if (detailTicket && detailTicket.id === id) {
+        setDetailTicket(updated);
+      }
+      setApproveRemark('');
+      message.success(decision === 'approve' ? '已审批通过' : '已驳回工单');
+      await loadTickets();
+      void refreshPendingApprovalCount();
+    } catch (err) {
+      showErrorModal({
+        key: `ticket-approve:${id}`,
+        title: decision === 'approve' ? '审批通过失败' : '驳回工单失败',
+        error: err
+      });
+    }
   };
 
   const detailTicketIdRef = useRef<string | undefined>(undefined);
@@ -783,36 +805,48 @@ export const TicketsPage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleExecute = async () => {
-    if (!detailTicket) return;
-    setSseLogs([`[${new Date().toLocaleTimeString()}] 开始通过 C++ Worker 独立短连接执行工单 ${detailTicket.ticketNo}`]);
-
-    const updated = await api.executeTicket(detailTicket.id);
-    setSseLogs((prev) => [
-      ...prev,
-      ...(updated.execLogJson || []).map(
-        (l) => `[#${l.statementIndex + 1}] ${l.status.toUpperCase()} (${l.elapsedMs}ms, rows=${l.affectedRows}): ${l.message || l.sqlPreview}`
-      )
-    ]);
-    setDetailTicket(updated);
-    message.success('工单执行完成');
-    await loadTickets();
-    void refreshPendingApprovalCount();
+  const handleExecute = async (targetTicket?: TicketItem) => {
+    const target = targetTicket || detailTicket;
+    if (!target) return;
+    try {
+      setSseLogs([`[${new Date().toLocaleTimeString()}] 开始通过 C++ Worker 独立短连接执行工单 ${target.ticketNo}`]);
+      const updated = await api.executeTicket(target.id);
+      setSseLogs((prev) => [
+        ...prev,
+        ...(updated.execLogJson || []).map(
+          (l) => `[#${(l.statementIndex ?? 0) + 1}] ${(l.status || 'DONE').toUpperCase()} (${l.elapsedMs}ms, rows=${l.affectedRows}): ${l.message || l.sqlPreview}`
+        )
+      ]);
+      setDetailTicket(updated);
+      message.success('工单执行完成');
+      await loadTickets();
+      void refreshPendingApprovalCount();
+    } catch (err) {
+      showErrorModal({
+        key: `ticket-exec:${target.id}`,
+        title: `执行工单 ${target.ticketNo} 失败`,
+        error: err
+      });
+    }
   };
 
   const handleCreateRollback = async () => {
     if (!detailTicket) return;
-    const rb = await api.createRollbackTicket(detailTicket.id);
-    message.success(`已生成回滚工单 ${rb.ticketNo}`);
-    setDetailTicket(rb);
-    await loadTickets();
-    void refreshPendingApprovalCount();
+    try {
+      const rb = await api.createRollbackTicket(detailTicket.id);
+      message.success(`已生成回滚工单 ${rb.ticketNo}`);
+      setDetailTicket(rb);
+      await loadTickets();
+      void refreshPendingApprovalCount();
+    } catch (err) {
+      showErrorModal({ key: `ticket-rb:${detailTicket.id}`, title: '生成回滚工单失败', error: err });
+    }
   };
 
   const runtimeStatusMap = useMemo<Record<string, RuntimeNodeStatus>>(() => {
-    if (!detailTicket?.workflowGraph) return {};
+    const nodes = Array.isArray(detailTicket?.workflowGraph?.nodes) ? detailTicket.workflowGraph.nodes : [];
+    if (nodes.length === 0 || !detailTicket) return {};
     const map: Record<string, RuntimeNodeStatus> = {};
-    const nodes = detailTicket.workflowGraph.nodes;
     let reachedCurrent = false;
     for (const n of nodes) {
       if (n.id === detailTicket.curNodeId) {
@@ -835,6 +869,10 @@ export const TicketsPage: React.FC = () => {
 
   const detailPayload = detailTicket ? detailTicket.payload ?? detailTicket.payloadJson : undefined;
   const detailAsset = detailTicket ? assetMap.get(detailTicket.assetId) : undefined;
+  const detailFamily = resolveEngineFamily(detailAsset?.driverKey || detailTicket?.driverKey, detailAsset?.assetKind);
+  const detailIsSql = detailFamily === 'sql';
+  const detailIsJsonPayload =
+    detailFamily === 'mongo' || detailFamily === 'search' || detailFamily === 'mq' || detailFamily === 'config';
 
   useEffect(() => {
     setDetailFormattedSql(null);
@@ -1032,9 +1070,16 @@ export const TicketsPage: React.FC = () => {
                 { value: 'perm_grant', label: t('tickets.kind.perm_grant') }
               ]}
             />
-            <Checkbox checked={pendingMe} onChange={(e) => setPendingMe(e.target.checked)}>
-              仅看我的待审批
-            </Checkbox>
+            <Segmented
+              size="small"
+              value={ticketScope}
+              onChange={(v) => setTicketScope(v as 'all' | 'mine' | 'pending_me')}
+              options={[
+                { value: 'all', label: '全部可见工单' },
+                { value: 'mine', label: '我发起的' },
+                { value: 'pending_me', label: '待我审批' }
+              ]}
+            />
           </Space>
 
           <Space size={8}>
@@ -1150,8 +1195,8 @@ export const TicketsPage: React.FC = () => {
                 return (
                   <Space size={6}>
                     <EnvBadge env={r.envTier} />
-                    <DbDriverIcon driverKey={assetObj?.driverKey} assetKind={assetObj?.assetKind} size={14} />
-                    <span>{r.assetName || r.assetId}</span>
+                    <DbDriverIcon driverKey={assetObj?.driverKey || r.driverKey} assetKind={assetObj?.assetKind} size={14} />
+                    <span>{r.assetName || assetObj?.assetName || r.assetId}</span>
                   </Space>
                 );
               }
@@ -1200,52 +1245,105 @@ export const TicketsPage: React.FC = () => {
             {
               title: '状态',
               dataIndex: 'ticketState',
-              width: 165,
+              width: 155,
               render: (st: TicketState, r) => (
                 <Space direction="vertical" size={2}>
-                  <Tag color={STATE_COLOR[st]}>{t(`tickets.state.${st}` as never)}</Tag>
-                  {r.schedExecMs && (
+                  <Tag color={STATE_COLOR[st] || 'default'}>{t(`tickets.state.${st}` as never)}</Tag>
+                  {(r.schedExecMs ?? 0) > 0 ? (
                     <Tag color="purple" style={{ margin: 0, fontSize: 11 }}>
-                      预约 {new Date(r.schedExecMs).toLocaleString()}
+                      预约 {new Date(r.schedExecMs || 0).toLocaleString()}
                     </Tag>
-                  )}
+                  ) : null}
                 </Space>
               )
             },
-            { title: '申请人', dataIndex: 'applicantName', width: 135 },
+            {
+              title: '申请人',
+              dataIndex: 'applicantName',
+              width: 120,
+              render: (v: string, r) => <span>{v || r.applicantId || '-'}</span>
+            },
+            {
+              title: '申请时间',
+              dataIndex: 'createdMs',
+              width: 165,
+              render: (ms: number) => (
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {ms && ms > 0 ? new Date(ms).toLocaleString() : '-'}
+                </Typography.Text>
+              )
+            },
             {
               title: t('common.actions'),
-              width: 190,
+              width: 250,
               render: (_, record) => (
-                <Space size={4}>
+                <Space size={4} wrap>
                   <Button
                     size="small"
                     icon={<EyeOutlined />}
                     onClick={async () => {
-                      const detail = await api.getTicket(record.id);
                       try {
-                        const sched = await api.getTicketSchedule(record.id);
-                        if (sched?.scheduledMs) {
-                          detail.schedExecMs = sched.scheduledMs;
-                          detail.schedWindowLabel = sched.windowLabel;
+                        const detail = await api.getTicket(record.id);
+                        try {
+                          const sched = await api.getTicketSchedule(record.id);
+                          if (sched?.scheduledMs) {
+                            detail.schedExecMs = sched.scheduledMs;
+                            detail.schedWindowLabel = sched.windowLabel;
+                          }
+                        } catch {
+                          // ignore if no schedule exists
                         }
-                      } catch {
-                        // ignore if no schedule exists
+                        setSseLogs([]);
+                        setDetailTicket(detail);
+                      } catch (err) {
+                        showErrorModal({
+                          key: `ticket-detail:${record.id}`,
+                          title: '加载工单详情失败',
+                          error: err
+                        });
                       }
-                      setSseLogs([]);
-                      setDetailTicket(detail);
                     }}
                   >
                     详情
                   </Button>
-                  {record.ticketState === 'approved' && (
-                    <Button
-                      size="small"
-                      icon={<CalendarOutlined />}
-                      onClick={() => openScheduleModal(record)}
-                    >
-                      预约执行窗口
-                    </Button>
+                  {record.ticketState === 'pending' && canApprove && (
+                    <>
+                      <Popconfirm
+                        title={`确认审批通过工单 ${record.ticketNo}？`}
+                        onConfirm={() => void handleApprove('approve', record.id)}
+                      >
+                        <Button size="small" type="primary" icon={<CheckOutlined />}>
+                          批准
+                        </Button>
+                      </Popconfirm>
+                      <Popconfirm
+                        title={`确认驳回工单 ${record.ticketNo}？`}
+                        onConfirm={() => void handleApprove('reject', record.id)}
+                      >
+                        <Button size="small" danger icon={<CloseOutlined />}>
+                          驳回
+                        </Button>
+                      </Popconfirm>
+                    </>
+                  )}
+                  {record.ticketState === 'approved' && canExecute && (
+                    <>
+                      <Button
+                        size="small"
+                        type="primary"
+                        icon={<PlayCircleOutlined />}
+                        onClick={() => void handleExecute(record)}
+                      >
+                        执行
+                      </Button>
+                      <Button
+                        size="small"
+                        icon={<CalendarOutlined />}
+                        onClick={() => openScheduleModal(record)}
+                      >
+                        预约窗口
+                      </Button>
+                    </>
                   )}
                 </Space>
               )
@@ -1275,8 +1373,8 @@ export const TicketsPage: React.FC = () => {
               </Descriptions.Item>
               <Descriptions.Item label="目标资产">
                 <Space size={6}>
-                  <DbDriverIcon driverKey={detailAsset?.driverKey} assetKind={detailAsset?.assetKind} size={14} />
-                  <span>{detailTicket.assetName || detailTicket.assetId}</span>
+                  <DbDriverIcon driverKey={detailAsset?.driverKey || detailTicket.driverKey} assetKind={detailAsset?.assetKind} size={14} />
+                  <span>{detailTicket.assetName || detailAsset?.assetName || detailTicket.assetId}</span>
                 </Space>
               </Descriptions.Item>
               <Descriptions.Item label="目标数据库">
@@ -1285,27 +1383,32 @@ export const TicketsPage: React.FC = () => {
               <Descriptions.Item label="目标 Schema">
                 <span className="qs-mono">{detailPayload?.schema || '-'}</span>
               </Descriptions.Item>
+              <Descriptions.Item label="申请人">
+                {detailTicket.applicantName || detailTicket.applicantId || '-'}
+              </Descriptions.Item>
+              <Descriptions.Item label="申请时间">
+                {detailTicket.createdMs && detailTicket.createdMs > 0
+                  ? new Date(detailTicket.createdMs).toLocaleString()
+                  : '-'}
+              </Descriptions.Item>
               <Descriptions.Item label="绑定快照版本">
                 <span className="qs-mono">{detailTicket.workflowVerId}</span>
               </Descriptions.Item>
-              <Descriptions.Item label="申请人" span={2}>
-                {detailTicket.applicantName || detailTicket.applicantId}
-              </Descriptions.Item>
-              {detailTicket.schedExecMs && (
+              {(detailTicket.schedExecMs ?? 0) > 0 ? (
                 <Descriptions.Item label="预约执行窗口" span={3}>
                   <Space size={8}>
                     <Tag color="purple" icon={<CalendarOutlined />} style={{ margin: 0 }}>
-                      {new Date(detailTicket.schedExecMs).toLocaleString()}
+                      {new Date(detailTicket.schedExecMs || 0).toLocaleString()}
                     </Tag>
                     {detailTicket.schedWindowLabel && (
                       <Typography.Text type="secondary">{detailTicket.schedWindowLabel}</Typography.Text>
                     )}
                   </Space>
                 </Descriptions.Item>
-              )}
+              ) : null}
             </Descriptions>
 
-            {detailTicket.ticketKind !== 'perm_grant' && (
+            {detailTicket.ticketKind !== 'perm_grant' && detailIsSql && (
               <TicketImpactCard
                 impact={detailPayload?.impact}
                 refreshing={refreshingImpact}
@@ -1332,52 +1435,64 @@ export const TicketsPage: React.FC = () => {
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <Space size={8}>
-                    <Typography.Text strong>工单 SQL 内容</Typography.Text>
-                    <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
-                      悬停查看对象 · ⌘/Ctrl+单击查看定义
-                    </Typography.Text>
+                    <Typography.Text strong>{detailIsSql ? '工单 SQL 内容' : '工单变更指令 / 载荷'}</Typography.Text>
+                    {detailIsSql && (
+                      <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
+                        悬停查看对象 · ⌘/Ctrl+单击查看定义
+                      </Typography.Text>
+                    )}
                   </Space>
                   <Space size={6}>
                     <Button
                       size="small"
                       icon={<CopyOutlined />}
-                      onClick={() => void copySqlText(detailFormattedSql ?? detailPayload.sql ?? '', '工单 SQL')}
+                      onClick={() => void copySqlText(detailFormattedSql ?? detailPayload.sql ?? '', detailIsSql ? '工单 SQL' : '工单内容')}
                     >
-                      复制 SQL
+                      复制内容
                     </Button>
-                    <Button
-                      size="small"
-                      icon={<FormatPainterOutlined />}
-                      loading={detailFormatting}
-                      onClick={async () => {
-                        if (detailFormattedSql !== null) {
-                          setDetailFormattedSql(null);
-                          return;
-                        }
-                        setDetailFormatting(true);
-                        try {
-                          const formatted = await formatTicketSql(
-                            detailTicket.assetId,
-                            detailAsset?.driverKey,
-                            detailPayload.sql || ''
-                          );
-                          setDetailFormattedSql(formatted);
-                        } finally {
-                          setDetailFormatting(false);
-                        }
-                      }}
-                    >
-                      {detailFormattedSql !== null ? '查看原始' : '格式化查看'}
-                    </Button>
+                    {(detailIsSql || detailIsJsonPayload) && (
+                      <Button
+                        size="small"
+                        icon={<FormatPainterOutlined />}
+                        loading={detailFormatting}
+                        onClick={async () => {
+                          if (detailFormattedSql !== null) {
+                            setDetailFormattedSql(null);
+                            return;
+                          }
+                          if (detailIsJsonPayload) {
+                            try {
+                              setDetailFormattedSql(JSON.stringify(JSON.parse(detailPayload.sql || ''), null, 2));
+                            } catch {
+                              message.info('当前载荷非标准 JSON 格式');
+                            }
+                            return;
+                          }
+                          setDetailFormatting(true);
+                          try {
+                            const formatted = await formatTicketSql(
+                              detailTicket.assetId,
+                              detailAsset?.driverKey,
+                              detailPayload.sql || ''
+                            );
+                            setDetailFormattedSql(formatted);
+                          } finally {
+                            setDetailFormatting(false);
+                          }
+                        }}
+                      >
+                        {detailFormattedSql !== null ? '查看原始' : '格式化查看'}
+                      </Button>
+                    )}
                   </Space>
                 </div>
                 <div style={{ height: 180, marginTop: 6 }}>
                   <CodeMirrorEditor
                     value={detailFormattedSql ?? detailPayload.sql}
-                    language="sql"
+                    language={detailIsJsonPayload ? 'json' : detailIsSql ? 'sql' : 'text'}
                     dialect={detailAsset?.driverKey}
-                    onLookupSymbol={handleDetailLookupSymbol}
-                    onGotoSymbol={handleDetailGotoSymbol}
+                    onLookupSymbol={detailIsSql ? handleDetailLookupSymbol : undefined}
+                    onGotoSymbol={detailIsSql ? handleDetailGotoSymbol : undefined}
                     readOnly
                   />
                 </div>
@@ -1436,7 +1551,7 @@ export const TicketsPage: React.FC = () => {
             )}
 
             {/* Approval Actions */}
-            {detailTicket.ticketState === 'pending' && (
+            {detailTicket.ticketState === 'pending' && canApprove && (
               <Card size="small" title="审批操作">
                 <Space direction="vertical" style={{ width: '100%' }}>
                   <Input.TextArea
@@ -1446,10 +1561,10 @@ export const TicketsPage: React.FC = () => {
                     onChange={(e) => setApproveRemark(e.target.value)}
                   />
                   <Space>
-                    <Button type="primary" icon={<CheckOutlined />} onClick={() => handleApprove('approve')}>
+                    <Button type="primary" icon={<CheckOutlined />} onClick={() => void handleApprove('approve')}>
                       {t('tickets.approve')}
                     </Button>
-                    <Button danger icon={<CloseOutlined />} onClick={() => handleApprove('reject')}>
+                    <Button danger icon={<CloseOutlined />} onClick={() => void handleApprove('reject')}>
                       {t('tickets.reject')}
                     </Button>
                   </Space>
@@ -1459,9 +1574,9 @@ export const TicketsPage: React.FC = () => {
 
             {/* Execute & Rollback Actions */}
             <Space>
-              {detailTicket.ticketState === 'approved' && (
+              {detailTicket.ticketState === 'approved' && canExecute && (
                 <>
-                  <Button type="primary" icon={<PlayCircleOutlined />} onClick={handleExecute}>
+                  <Button type="primary" icon={<PlayCircleOutlined />} onClick={() => void handleExecute()}>
                     {t('tickets.execute')}
                   </Button>
                   <Button icon={<CalendarOutlined />} onClick={() => openScheduleModal(detailTicket)}>

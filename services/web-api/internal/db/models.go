@@ -219,6 +219,9 @@ type Ticket struct {
 	AssetID       string          `json:"assetId"`
 	EnvTier       string          `json:"envTier"`
 	ApplicantID   string          `json:"applicantId"`
+	ApplicantName string          `json:"applicantName,omitempty"`
+	AssetName     string          `json:"assetName,omitempty"`
+	DriverKey     string          `json:"driverKey,omitempty"`
 	WorkflowVerID string          `json:"workflowVerId"`
 	CurNodeID     string          `json:"curNodeId,omitempty"`
 	TicketState   string          `json:"ticketState"` // pending | approved | rejected | executing | succeeded | failed | rolled_back | cancelled
@@ -238,8 +241,9 @@ type TicketApproval struct {
 	ID         string `json:"id"`
 	TicketID   string `json:"ticketId"`
 	NodeID     string `json:"nodeId"`
-	ApproverID string `json:"approverId"`
-	Decision   string `json:"decision"` // approve | reject | transfer | comment
+	ApproverID   string `json:"approverId"`
+	ApproverName string `json:"approverName,omitempty"`
+	Decision     string `json:"decision"` // approve | reject | transfer | comment
 	Remark     string `json:"remark,omitempty"`
 	DecidedMs  int64  `json:"decidedMs"`
 }

@@ -525,6 +525,46 @@ function normalizeTicketImpact(rawInput: unknown): TicketImpactReport {
   };
 }
 
+function normalizeTicketGraph(rawGraph: unknown): TicketItem['workflowGraph'] {
+  if (!rawGraph || typeof rawGraph !== 'object') return undefined;
+  const g = rawGraph as RawRecord;
+  const rawNodes = Array.isArray(g.nodes) ? (g.nodes as RawRecord[]) : [];
+  const rawEdges = Array.isArray(g.edges) ? (g.edges as RawRecord[]) : [];
+  return {
+    nodes: rawNodes.map((n, idx) => {
+      const pos = (n.position && typeof n.position === 'object' ? n.position : {}) as RawRecord;
+      const data = (n.data && typeof n.data === 'object' ? n.data : {}) as RawRecord;
+      const kind = String(data.kind || n.type || 'approval');
+      return {
+        ...n,
+        id: String(n.id || `node-${idx}`),
+        type: String(n.type || kind),
+        position: {
+          x: typeof pos.x === 'number' && Number.isFinite(pos.x) ? pos.x : 40 + idx * 240,
+          y: typeof pos.y === 'number' && Number.isFinite(pos.y) ? pos.y : 80
+        },
+        data: {
+          ...data,
+          kind: kind as never,
+          label: String(data.label || n.id || kind),
+          approvalMode: (data.approvalMode ?? data.mode) as never,
+          approverRoles: Array.isArray(data.approverRoles)
+            ? data.approverRoles.map(String)
+            : Array.isArray(data.assigneeRoles)
+            ? data.assigneeRoles.map(String)
+            : undefined
+        }
+      };
+    }),
+    edges: rawEdges.map((e, idx) => ({
+      ...e,
+      id: String(e.id || `edge-${idx}`),
+      source: String(e.source || ''),
+      target: String(e.target || '')
+    }))
+  } as TicketItem['workflowGraph'];
+}
+
 function normalizeTicket(rawInput: unknown): TicketItem {
   const raw = (rawInput || {}) as RawRecord;
   const t = (raw.ticket && typeof raw.ticket === 'object' ? raw.ticket : raw) as RawRecord;
@@ -534,7 +574,7 @@ function normalizeTicket(rawInput: unknown): TicketItem {
     impact: rawPayload.impact ? normalizeTicketImpact(rawPayload.impact) : undefined
   };
   const wfVer = raw.workflowVersion as RawRecord | undefined;
-  const wfGraph = t.workflowGraph ?? wfVer?.graph ?? wfVer?.graphJson;
+  const wfGraph = normalizeTicketGraph(t.workflowGraph ?? wfVer?.graph ?? wfVer?.graphJson);
   const approvals = Array.isArray(t.approvals)
     ? t.approvals
     : Array.isArray(raw.approvals)
@@ -542,7 +582,8 @@ function normalizeTicket(rawInput: unknown): TicketItem {
     : [];
   return {
     ...(t as unknown as TicketItem),
-    assetName: t.assetName,
+    applicantName: t.applicantName ? String(t.applicantName) : undefined,
+    assetName: t.assetName ? String(t.assetName) : undefined,
     payload: payloadObj,
     payloadJson: payloadObj,
     policyJson: t.policyJson ?? t.policy,
@@ -1481,7 +1522,7 @@ export const api = {
   },
 
   // Tickets
-  listTickets: async (filters?: { state?: string; kind?: string; env?: string; pendingMe?: boolean }): Promise<{ items: TicketItem[] }> => {
+  listTickets: async (filters?: { state?: string; kind?: string; env?: string; pendingMe?: boolean; mine?: boolean }): Promise<{ items: TicketItem[] }> => {
     const qs = new URLSearchParams(
       Object.entries(filters || {})
         .filter(([, v]) => v !== undefined && v !== '')

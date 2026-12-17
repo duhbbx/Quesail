@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -144,24 +145,94 @@ func (s *Server) handlePublishWorkflow(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"version": ver, "validation": validation})
 }
 
+func (s *Server) enrichTickets(ctx context.Context, items []db.Ticket) {
+	if len(items) == 0 {
+		return
+	}
+	userNames := map[string]string{}
+	assetInfo := map[string]db.Asset{}
+	resolveUserName := func(uid string) string {
+		if uid == "" {
+			return ""
+		}
+		if v, ok := userNames[uid]; ok {
+			return v
+		}
+		name := uid
+		if u, err := s.store.GetUserByID(ctx, uid); err == nil {
+			if strings.TrimSpace(u.DisplayName) != "" {
+				name = u.DisplayName
+			} else if strings.TrimSpace(u.Username) != "" {
+				name = u.Username
+			}
+		}
+		userNames[uid] = name
+		return name
+	}
+	for i := range items {
+		items[i].ApplicantName = resolveUserName(items[i].ApplicantID)
+		if items[i].AssetID != "" {
+			a, ok := assetInfo[items[i].AssetID]
+			if !ok {
+				if fetched, err := s.store.GetAssetByID(ctx, items[i].AssetID); err == nil {
+					a = fetched
+					assetInfo[items[i].AssetID] = fetched
+					ok = true
+				}
+			}
+			if ok {
+				items[i].AssetName = a.AssetName
+				items[i].DriverKey = a.DriverKey
+			}
+		}
+	}
+}
+
+func (s *Server) enrichTicketDetail(ctx context.Context, detail *ticket.TicketDetail) {
+	if detail == nil {
+		return
+	}
+	single := []db.Ticket{detail.Ticket}
+	s.enrichTickets(ctx, single)
+	detail.Ticket = single[0]
+	for i := range detail.Approvals {
+		if u, err := s.store.GetUserByID(ctx, detail.Approvals[i].ApproverID); err == nil {
+			if strings.TrimSpace(u.DisplayName) != "" {
+				detail.Approvals[i].ApproverName = u.DisplayName
+			} else if strings.TrimSpace(u.Username) != "" {
+				detail.Approvals[i].ApproverName = u.Username
+			}
+		}
+	}
+}
+
 func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 	p, _ := rbac.FromContext(r.Context())
 	limit, offset := parseLimitOffset(r, 50)
 	pendingMe := strings.EqualFold(r.URL.Query().Get("pendingMe"), "true") || r.URL.Query().Get("pendingMe") == "1"
+	mine := strings.EqualFold(r.URL.Query().Get("mine"), "true") || r.URL.Query().Get("mine") == "1"
 	projIDs, err := s.rbac.AccessibleProjectIDs(r.Context(), p)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
 		return
 	}
-	if !p.IsSuperAdmin && len(projIDs) == 0 {
-		writeJSON(w, http.StatusOK, map[string]any{"items": []db.Ticket{}})
-		return
-	}
 	stateFilter := r.URL.Query().Get("state")
+	applicantFilter := r.URL.Query().Get("applicantId")
+	if mine {
+		applicantFilter = p.User.ID
+	}
+	visibleToUserID := ""
+	if !p.IsSuperAdmin {
+		visibleToUserID = p.User.ID
+	}
 	queryLimit := limit
 	queryOffset := offset
 	if pendingMe {
 		if stateFilter != "" && stateFilter != "pending" {
+			writeJSON(w, http.StatusOK, map[string]any{"items": []db.Ticket{}})
+			return
+		}
+		if !p.IsSuperAdmin && len(projIDs) == 0 {
 			writeJSON(w, http.StatusOK, map[string]any{"items": []db.Ticket{}})
 			return
 		}
@@ -170,13 +241,14 @@ func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 		queryOffset = 0
 	}
 	items, err := s.store.ListTickets(r.Context(), db.TicketFilter{
-		ProjectIDs:  projIDs,
-		State:       stateFilter,
-		Kind:        r.URL.Query().Get("kind"),
-		EnvTier:     r.URL.Query().Get("envTier"),
-		ApplicantID: r.URL.Query().Get("applicantId"),
-		Limit:       queryLimit,
-		Offset:      queryOffset,
+		ProjectIDs:      projIDs,
+		VisibleToUserID: visibleToUserID,
+		State:           stateFilter,
+		Kind:            r.URL.Query().Get("kind"),
+		EnvTier:         r.URL.Query().Get("envTier"),
+		ApplicantID:     applicantFilter,
+		Limit:           queryLimit,
+		Offset:          queryOffset,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
@@ -198,6 +270,7 @@ func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 			items = filtered[offset:end]
 		}
 	}
+	s.enrichTickets(r.Context(), items)
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
@@ -255,11 +328,15 @@ func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "submit_failed", err.Error())
 		return
 	}
+	single := []db.Ticket{tkt}
+	s.enrichTickets(r.Context(), single)
+	tkt = single[0]
 	s.pushTicketEvents(tkt, "created")
 	writeJSON(w, http.StatusCreated, map[string]any{"ticket": tkt})
 }
 
 func (s *Server) handleGetTicket(w http.ResponseWriter, r *http.Request) {
+	p, _ := rbac.FromContext(r.Context())
 	detail, err := s.ticket.GetDetail(r.Context(), r.PathValue("ticketId"))
 	if errors.Is(err, db.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "工单不存在")
@@ -269,6 +346,23 @@ func (s *Server) handleGetTicket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
 		return
 	}
+	allowed := p.IsSuperAdmin || detail.Ticket.ApplicantID == p.User.ID ||
+		p.HasCapability("ticket:approve") || p.HasCapability("ticket:execute")
+	if !allowed {
+		if projIDs, pErr := s.rbac.AccessibleProjectIDs(r.Context(), p); pErr == nil {
+			for _, pid := range projIDs {
+				if pid == detail.Ticket.ProjectID {
+					allowed = true
+					break
+				}
+			}
+		}
+	}
+	if !allowed {
+		writeError(w, http.StatusForbidden, "forbidden", "无权查看该工单详情")
+		return
+	}
+	s.enrichTicketDetail(r.Context(), &detail)
 	writeJSON(w, http.StatusOK, detail)
 }
 
@@ -288,6 +382,9 @@ func (s *Server) handleApproveTicket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "approve_failed", err.Error())
 		return
 	}
+	single := []db.Ticket{updated}
+	s.enrichTickets(r.Context(), single)
+	updated = single[0]
 	s.pushTicketEvents(updated, "approved")
 	writeJSON(w, http.StatusOK, map[string]any{"ticket": updated})
 }
@@ -303,6 +400,9 @@ func (s *Server) handleExecuteTicket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "execute_failed", err.Error())
 		return
 	}
+	single := []db.Ticket{executed}
+	s.enrichTickets(r.Context(), single)
+	executed = single[0]
 	s.pushTicketEvents(executed, "executed")
 	writeJSON(w, http.StatusOK, map[string]any{"ticket": executed})
 }
@@ -360,6 +460,9 @@ func (s *Server) handleRollbackTicket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "rollback_failed", err.Error())
 		return
 	}
+	single := []db.Ticket{rbTkt}
+	s.enrichTickets(r.Context(), single)
+	rbTkt = single[0]
 	s.pushTicketEvents(rbTkt, "rollback_created")
 	writeJSON(w, http.StatusCreated, map[string]any{"ticket": rbTkt})
 }

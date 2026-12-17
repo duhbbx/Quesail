@@ -466,13 +466,9 @@ func (s *Server) handleRedisCommand(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, "redis_ticket_required", "生产环境或只读 Redis 禁止直接写入/删除命令 ("+verb+")，请提交变更工单审批执行")
 			return
 		}
-		canWriteScope, _ := s.rbac.CanWriteAssetScope(r.Context(), actor, asset, fmt.Sprintf("db%d", req.DB), "")
+		canWriteScope, errCode, errMsg := s.rbac.CanDirectWriteAssetScope(r.Context(), actor, asset, fmt.Sprintf("db%d", req.DB), "")
 		if !canWriteScope {
-			writeError(w, http.StatusForbidden, "grant_read_only", "当前授权范围仅允许只读访问，禁止直接执行写入命令")
-			return
-		}
-		if !actor.HasCapability("query:write_direct") {
-			writeError(w, http.StatusForbidden, "write_forbidden", "当前角色无权直接执行写入命令，请提交变更工单")
+			writeError(w, http.StatusForbidden, errCode, errMsg)
 			return
 		}
 	}
@@ -565,13 +561,9 @@ func (s *Server) checkMultimodalWriteGuard(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusUnauthorized, "unauthorized", "未登录或会话已过期")
 		return false
 	}
-	canWriteScope, _ := s.rbac.CanWriteAssetScope(r.Context(), actor, asset, scopeDB, "")
+	canWriteScope, errCode, errMsg := s.rbac.CanDirectWriteAssetScope(r.Context(), actor, asset, scopeDB, "")
 	if !canWriteScope {
-		writeError(w, http.StatusForbidden, "grant_read_only", "当前授权范围仅允许只读访问，禁止直接执行写入操作")
-		return false
-	}
-	if !actor.HasCapability("query:write_direct") {
-		writeError(w, http.StatusForbidden, "write_forbidden", "当前角色无权直接执行写入操作，请提交变更工单")
+		writeError(w, http.StatusForbidden, errCode, errMsg)
 		return false
 	}
 	return true
