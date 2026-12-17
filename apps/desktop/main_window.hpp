@@ -91,6 +91,7 @@ class MainWindow final : public QMainWindow {
                         bool primaryInstance = true);
     ~MainWindow() override;
     void runCurrent();
+    void prepareDocumentationScreenshot();
     bool openAgentTarget(const QJsonObject &request);
     QJsonObject runAgentConnectionAction(const QString &name, const QJsonObject &arguments);
     void analyzeCurrent();

@@ -304,6 +304,59 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
     return connectJdbc(spec);
 }
 
+std::unique_ptr<Database> connectPostgresJdbc(const ConnectionProfile& p, bool isolatedProcess) {
+    const auto jarPath = jdbcJarPath(DatabaseKind::PostgreSQL, p.jdbcDriverJar);
+    if (jarPath.isEmpty() || !QFileInfo(jarPath).isFile())
+        throw std::runtime_error("请先在驱动管理中下载或导入 PostgreSQL JDBC 驱动。");
+
+    JdbcConnectionSpec spec;
+    spec.isolatedProcess = isolatedProcess;
+    spec.driverJar = QFileInfo(jarPath).absoluteFilePath();
+    spec.driverClass = QStringLiteral("org.postgresql.Driver");
+    const auto db = p.database.trimmed().isEmpty() ? QStringLiteral("postgres") : p.database.trimmed();
+    spec.url = QStringLiteral("jdbc:postgresql://%1/%2")
+                   .arg(serverEndpoint(p), db);
+    spec.scriptDialect = scriptDialect(p.driver);
+    spec.connectTimeout = p.advanced.connectTimeout;
+    spec.readTimeout = p.advanced.readTimeout;
+    spec.supportsTransactions = true;
+    spec.properties.insert(QStringLiteral("user"), p.user);
+    spec.properties.insert(QStringLiteral("password"), p.password);
+    if (p.readOnly)
+        spec.properties.insert(QStringLiteral("readOnly"), QStringLiteral("true"));
+    if (p.advanced.connectTimeout > 0)
+        spec.properties.insert(QStringLiteral("connectTimeout"), QString::number(p.advanced.connectTimeout));
+    if (p.advanced.readTimeout > 0)
+        spec.properties.insert(QStringLiteral("socketTimeout"), QString::number(p.advanced.readTimeout));
+    if (!p.advanced.applicationName.trimmed().isEmpty())
+        spec.properties.insert(QStringLiteral("ApplicationName"), p.advanced.applicationName.trimmed());
+    if (p.tls) {
+        spec.properties.insert(QStringLiteral("ssl"), QStringLiteral("true"));
+        const QString sslMode = [&] {
+            switch (p.ssl.verification) {
+            case SslVerification::Encryption: return QStringLiteral("require");
+            case SslVerification::CertificateAuthority: return QStringLiteral("verify-ca");
+            case SslVerification::Identity: return QStringLiteral("verify-full");
+            }
+            return QStringLiteral("require");
+        }();
+        spec.properties.insert(QStringLiteral("sslmode"), sslMode);
+        if (!p.ssl.caFile.trimmed().isEmpty())
+            spec.properties.insert(QStringLiteral("sslrootcert"), QFileInfo(p.ssl.caFile.trimmed()).absoluteFilePath());
+        if (!p.ssl.certificateFile.trimmed().isEmpty())
+            spec.properties.insert(QStringLiteral("sslcert"), QFileInfo(p.ssl.certificateFile.trimmed()).absoluteFilePath());
+        if (!p.ssl.keyFile.trimmed().isEmpty())
+            spec.properties.insert(QStringLiteral("sslkey"), QFileInfo(p.ssl.keyFile.trimmed()).absoluteFilePath());
+    }
+    if (!p.advanced.extraOptions.trimmed().isEmpty()) {
+        for (const auto& entry : parseConnectionExtraOptions(p.advanced.extraOptions))
+            spec.properties.insert(entry.first, entry.second);
+    }
+    applyJdbcProxyOptions(spec, p);
+    applyCloudKerberosProperties(spec, p);
+    return connectJdbc(spec);
+}
+
 std::unique_ptr<Database> connectOracleJdbc(const ConnectionProfile& p, bool isolatedProcess) {
     if (p.readOnly)
         throw std::runtime_error("Oracle 只读事务不会自动覆盖后续事务，请使用服务器只读账号并取消只读会话选项。");

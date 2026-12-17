@@ -1,3 +1,4 @@
+#include "agent_cli.hpp"
 #include "agent_mcp.hpp"
 #include "quesail/agent_management.hpp"
 #include "quesail/agent_desktop.hpp"
@@ -158,7 +159,7 @@ int fail(const QString &code, const QString &message) {
 }
 }
 
-int main(int argc, char **argv) {
+int runAgentCliMain(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     app.setApplicationName("Quesail");
     app.setOrganizationName("Quesail");
@@ -200,7 +201,10 @@ int main(int argc, char **argv) {
     parser.addOption({"bind", "Bind address for web workbench server.", "addr", "127.0.0.1"});
     parser.addOption({"token", "Bearer authentication token for web workbench.", "token"});
     parser.addPositionalArgument("command", "connections, server-info, catalog, schemas, objects, describe, ddl, dependencies, search, explain, sample, select, query, execute, command-read, command-execute, ask, doctor, capabilities, context, open, open-sql, pipeline, web, mcp, serve, config, agent setup, agent status, or agent http-token.");
-    parser.process(app);
+    QStringList args = app.arguments();
+    if (args.size() > 1 && args.at(1) == QLatin1String("--quesail-cli"))
+        args.removeAt(1);
+    parser.process(args);
 
     const auto words = parser.positionalArguments();
     if (words.isEmpty())
@@ -411,3 +415,9 @@ int main(int argc, char **argv) {
         return fail("LOCAL_ERROR", QString::fromUtf8(error.what()).left(600));
     }
 }
+
+#ifndef QUESAIL_EMBEDDED_AGENT_CLI
+int main(int argc, char **argv) {
+    return runAgentCliMain(argc, argv);
+}
+#endif

@@ -56,25 +56,50 @@ fi
 if [[ -d "$mongoc_config" ]]; then
   deploy_args+=("-libpath=$(cd "$mongoc_config/../.." && pwd)")
 fi
-# Homebrew distributes QtSvg separately from QtBase.
-if [[ -d /opt/homebrew/opt/qtsvg/lib ]]; then
-  deploy_args+=("-libpath=/opt/homebrew/opt/qtsvg/lib")
-fi
+# Add Homebrew prefixes for native drivers (libssh2, libpq, mysql-client, openssl, zstd) and QtSvg.
+for brew_prefix in /opt/homebrew/opt /usr/local/opt; do
+  for pkg in qtsvg mysql-client mariadb-connector-c libpq libssh2 openssl@3 zstd brotli; do
+    if [[ -d "$brew_prefix/$pkg/lib" ]]; then
+      deploy_args+=("-libpath=$brew_prefix/$pkg/lib")
+    fi
+  done
+done
 quesail_cli="$stage_dir/Contents/MacOS/quesail-cli"
 other_binaries=("-executable=$quesail_cli")
 quesail_binary="$stage_dir/Contents/MacOS/quesail"
+frameworks_dir="$stage_dir/Contents/Frameworks"
+mkdir -p "$frameworks_dir"
+shared_core_libs=()
+for core_lib_name in libquesail_core.dylib libquesail_sql_frontend.dylib libquesail_sql_optimizer.dylib; do
+  if [[ -f "$build_dir/$core_lib_name" ]]; then
+    ditto "$build_dir/$core_lib_name" "$frameworks_dir/$core_lib_name"
+    install_name_tool -id "@rpath/$core_lib_name" "$frameworks_dir/$core_lib_name"
+    other_binaries+=("-executable=$frameworks_dir/$core_lib_name")
+    shared_core_libs+=("$frameworks_dir/$core_lib_name")
+  fi
+done
 if [[ -f "$build_dir/firebird/lib/libfbclient.dylib" ]] &&
-   otool -L "$quesail_binary" | grep -Fq '@rpath/firebird/lib/libfbclient.dylib'; then
-  ditto "$build_dir/firebird" "$stage_dir/Contents/Frameworks/firebird"
-  build_rpath="$(cd "$build_dir" && pwd -P)"
-  for rpath in "$build_rpath" "$build_rpath/firebird/lib"; do
-    for binary in "$quesail_binary" "$quesail_cli"; do
-      if otool -l "$binary" | grep -F "path $rpath " >/dev/null; then
-        install_name_tool -delete_rpath "$rpath" "$binary"
-      fi
+   otool -L "$quesail_binary" "$frameworks_dir"/libquesail_*.dylib 2>/dev/null | grep -Fq '@rpath/firebird/lib/libfbclient.dylib'; then
+  ditto "$build_dir/firebird" "$frameworks_dir/firebird"
+fi
+build_rpath="$(cd "$build_dir" && pwd -P)"
+for rpath in "$build_rpath" "$build_dir" "$build_rpath/firebird/lib"; do
+  for binary in "$quesail_binary" "$quesail_cli" ${shared_core_libs[@]+"${shared_core_libs[@]}"}; do
+    while otool -l "$binary" | grep -F "path $rpath " >/dev/null; do
+      install_name_tool -delete_rpath "$rpath" "$binary"
     done
   done
-fi
+done
+for binary in "$quesail_binary" "$quesail_cli"; do
+  if ! otool -l "$binary" | grep -F "path @executable_path/../Frameworks " >/dev/null; then
+    install_name_tool -add_rpath "@executable_path/../Frameworks" "$binary"
+  fi
+done
+for shared_lib in ${shared_core_libs[@]+"${shared_core_libs[@]}"}; do
+  if ! otool -l "$shared_lib" | grep -F "path @loader_path " >/dev/null; then
+    install_name_tool -add_rpath "@loader_path" "$shared_lib"
+  fi
+done
 obclient="$stage_dir/Contents/Frameworks/libquesail-obclient.dylib"
 if [[ -f "$obclient" ]]; then
   install_name_tool -id "@loader_path/libquesail-obclient.dylib" "$obclient"
@@ -86,6 +111,26 @@ macdeployqt "$stage_dir" -no-plugins -verbose=1 ${other_binaries[@]+"${other_bin
   "-executable=$stage_dir/Contents/PlugIns/iconengines/libqsvgicon.dylib" \
   "-executable=$stage_dir/Contents/PlugIns/tls/libqsecuretransportbackend.dylib" \
   "${deploy_args[@]}"
+for fw_dylib in "$frameworks_dir"/*.dylib; do
+  [[ -f "$fw_dylib" ]] || continue
+  fw_id="$(otool -D "$fw_dylib" | tail -n 1)"
+  if [[ "$fw_id" == /opt/homebrew/* || "$fw_id" == /usr/local/* ]]; then
+    install_name_tool -id "@rpath/$(basename "$fw_dylib")" "$fw_dylib"
+  fi
+done
+for binary in "$quesail_binary" "$quesail_cli" ${shared_core_libs[@]+"${shared_core_libs[@]}"} "$frameworks_dir"/*.dylib; do
+  [[ -f "$binary" ]] || continue
+  if otool -L "$binary" | grep -F "$build_rpath" >/dev/null; then
+    echo "ERROR: $binary still references build path $build_rpath" >&2
+    otool -L "$binary" >&2
+    exit 1
+  fi
+  if otool -L "$binary" | grep -E '^[[:space:]]+(/opt/homebrew/|/usr/local/)' >/dev/null; then
+    echo "ERROR: $binary still references an unbundled Homebrew library:" >&2
+    otool -L "$binary" | grep -E '^[[:space:]]+(/opt/homebrew/|/usr/local/)' >&2
+    exit 1
+  fi
+done
 if grep -q '^QUESAIL_WITH_JDBC:BOOL=ON$' "$build_dir/CMakeCache.txt"; then
   mkdir -p "$jdbc_bundle"
   ditto "$build_dir/jdbc/quesail-jdbc-bridge.jar" "$jdbc_bundle/quesail-jdbc-bridge.jar"
@@ -226,11 +271,38 @@ if [[ "$(sed -n 's/^QUESAIL_BUNDLE_HIREDIS:BOOL=//p' "$build_dir/CMakeCache.txt"
   ditto "$redis_source/COPYING" "$stage_dir/Contents/Resources/licenses/hiredis-COPYING"
   codesign --force --sign - "$redis_bundle/libquesail-hiredis.dylib"
 fi
+target_arch="$(lipo -archs "$stage_dir/Contents/MacOS/quesail")"
+if [[ "$target_arch" == "arm64" || "$target_arch" == "x86_64" ]]; then
+  while IFS= read -r -d '' bin_file; do
+    file_archs="$(lipo -archs "$bin_file" 2>/dev/null || true)"
+    if [[ "$file_archs" == *" "* && " $file_archs " == *" $target_arch "* ]]; then
+      file_mode="$(stat -f '%Lp' "$bin_file")"
+      lipo -thin "$target_arch" "$bin_file" -output "${bin_file}.thin"
+      chmod "$file_mode" "${bin_file}.thin"
+      mv -f "${bin_file}.thin" "$bin_file"
+    fi
+  done < <(find "$stage_dir/Contents/Frameworks" "$stage_dir/Contents/PlugIns" -type f -print0)
+fi
+for strip_target in "$stage_dir/Contents/MacOS/quesail" "$stage_dir/Contents/MacOS/quesail-cli" \
+                    "$stage_dir/Contents/Frameworks"/libquesail_*.dylib; do
+  if [[ -f "$strip_target" ]]; then
+    strip -x "$strip_target"
+  fi
+done
 codesign --force --deep --sign - "$stage_dir"
 codesign --verify --deep --strict "$stage_dir"
 if [[ "${QUESAIL_PACKAGE_SMOKE_TEST:-1}" == 1 ]]; then
   "$stage_dir/Contents/MacOS/quesail" --version
   "$stage_dir/Contents/MacOS/quesail" --verify-app-icon
+  verify_drivers="sqlite:native,jdbc"
+  cache_flag() {
+    grep -E "^$1:(BOOL|INTERNAL)=(ON|TRUE|1)$" "$build_dir/CMakeCache.txt" >/dev/null 2>&1
+  }
+  if cache_flag QUESAIL_SSH_ENABLED; then verify_drivers="$verify_drivers,ssh"; fi
+  if cache_flag QUESAIL_MYSQL_ENABLED; then verify_drivers="$verify_drivers,mysql:native"; fi
+  if cache_flag QUESAIL_POSTGRES_ENABLED; then verify_drivers="$verify_drivers,postgresql:native"; fi
+  if cache_flag QUESAIL_WITH_ORACLE; then verify_drivers="$verify_drivers,oracle:native"; fi
+  "$stage_dir/Contents/MacOS/quesail" --verify-drivers "$verify_drivers"
   "$quesail_cli" --version
   if [[ -x "$build_dir/jdbc/runtime/bin/java" ]]; then
     "$build_dir/jdbc/runtime/bin/java" -version
@@ -243,8 +315,8 @@ case "$(lipo -archs "$stage_dir/Contents/MacOS/quesail")" in
   *) edition=Universal ;;
 esac
 case "$edition" in
-  Arm) python3 scripts/package-driver-components.py "$build_dir" "$package_dir" macos-arm64 ;;
-  Intel) python3 scripts/package-driver-components.py "$build_dir" "$package_dir" macos-x86_64 ;;
+  Arm) python3 scripts/package-driver-components.py "$build_dir" "$package_dir/components" macos-arm64 ;;
+  Intel) python3 scripts/package-driver-components.py "$build_dir" "$package_dir/components" macos-x86_64 ;;
 esac
 artifact="$package_dir/Quesail-$version-macOS-$edition"
 ditto -c -k --keepParent "$stage_dir" "$artifact-Portable.zip"

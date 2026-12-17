@@ -12,12 +12,12 @@ Quesail 默认安装包与 Portable 版已内置 SQLite、PostgreSQL、MySQL/Mar
 
 1. **`Quesail-<version>-Drivers-Offline-OSS.tar.gz`**（跨平台通用）
    包含 10 个开源协议 JDBC 驱动：`h2`、`opengauss`、`trino`、`prestosql`、`access`、`ignite2`、`hive`、`neo4j`、`spanner`、`sqlserver`。
-2. **`Quesail-<version>-Win11-x64-Full-OSS-Portable.zip`**（Windows 10/11 全开源驱动免安装版）
-   在标准 Windows Portable 基础上内置托管 Redis 原生库与上述 10 个开源 JDBC 驱动；**不内置 JRE**，首次使用 JDBC 时可在「工具 → 驱动与运行时」一键按需下载独立 JRE 压缩包，或直接使用系统 Java 17+。
-3. **`Quesail-<version>-Linux-x86_64-Full-OSS-Portable.tar.gz`**（通用 Linux 全开源驱动免安装版）
-   基于 Rocky 9（`glibc >= 2.34`）Portable 组装，内置托管 Redis（若当次构建产出）与上述 10 个开源 JDBC 驱动；同样**不内置 JRE**，按需下载或使用系统 Java 17+。
-4. **`Quesail-<version>-JRE-<platform>.tar.gz`**（独立 JRE 运行时按需下载组件）
-   按平台拆分的 JRE 运行时压缩包，供客户端「工具 → 驱动与运行时」自动/手动下载使用。
+2. **`Quesail-<version>-Win11-x64-Full-OSS-Portable.zip`** / **`Quesail-<version>-Win7-x64-Full-OSS-Portable.zip`**（Windows 全开源驱动开箱离线版）
+   在标准 Windows Portable 基础上内置对应平台 JRE（Win11 内置 JRE，Win7/8 内置 JRE 17）、托管 Redis 原生库与上述 10 个开源 JDBC 驱动，解压即可离线运行 JDBC 驱动（无需再联网下载 JRE）。
+3. **`Quesail-<version>-Linux-x86_64-Full-OSS-Portable.tar.gz`** / **`Quesail-<version>-Linux-aarch64-Full-OSS-Portable.tar.gz`**（通用 Linux 全开源驱动开箱离线版）
+   基于 Rocky 9（`glibc >= 2.34`）Portable 组装，内置对应架构 JRE、托管 Redis 与上述 10 个开源 JDBC 驱动，解压即可离线使用。
+4. **`Quesail-<version>-JRE-<platform>.tar.gz` / `.zip`**（独立 JRE 运行时按需下载组件）
+   供标准安装包或标准 Portable 版客户端在「工具 → 驱动与运行时」自动/手动按需下载使用，或直接使用系统 Java 17+。
 
 > 为遵循各数据库厂商的许可条款，Oracle（`ojdbc11`）、IBM DB2（`jcc`）、达梦（Dameng）、人大金仓（Kingbase）、华为高斯（GaussDB）、InterSystems IRIS 共 6 个专有协议驱动**不直接附带**在公开 GitHub Release 压缩包中；需要内网全量离线包请按第三节脚本自行拉取组装。
 

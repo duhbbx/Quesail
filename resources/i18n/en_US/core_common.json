@@ -5393,6 +5393,7 @@
     "请先单独保存索引的表空间变更": "Please save the index tablespace changes separately first",
     "请先在 SQL 草稿中选择新的表同义词。": "Please select a new table synonym in the SQL draft first.",
     "请先在隔离测试实例重放验证并核对误操作精确位点/时间，再将修复数据回灌生产库。": "Replay and verify on an isolated staging instance to confirm the exact offset/timestamp before applying recovered data to production.",
+    "请先在驱动管理中下载或导入 PostgreSQL JDBC 驱动。": "Please download or import the PostgreSQL JDBC driver in Driver Manager first.",
     "请先处理禁用的 Derby 触发器，再导出可重放脚本。": "Please handle disabled Derby triggers before exporting a replayable script.",
     "请先完成并通过环境检查": "Please complete and pass the environment check first",
     "请先打开连接，再搜索当前目录。": "Please open the connection before searching the current catalog.",
