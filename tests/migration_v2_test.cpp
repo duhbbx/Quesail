@@ -2681,6 +2681,21 @@ private slots:
         QVERIFY(notes.join(QString()).contains(QStringLiteral("FOR JSON")));
     }
 
+    void canonicalFunctionMatrixViewFallbackAndFidelity() {
+        using K = quesail::DatabaseKind;
+        using O = quesail::MigrationObjectKind;
+        using Status = quesail::DdlConversionStatus;
+        QStringList notes;
+        Status status = Status::AutoSuccess;
+        const QString view = quesail::convertObjectDdl(QStringLiteral(
+            "CREATE VIEW sales.v_recent_orders AS "
+            "SELECT order_id, IFNULL(total_amount, 0) AS safe_total "
+            "FROM sales.orders;"),
+            O::View, K::MySQL, K::PostgreSQL, notes, status);
+        QVERIFY2(status != Status::ManualRequired, qPrintable(notes.join(QLatin1Char('\n'))));
+        QVERIFY2(view.contains(QStringLiteral("COALESCE"), Qt::CaseInsensitive), qPrintable(view));
+    }
+
     void sequenceNextvalSchemaCaseAndWarnings() {
         // 1. Lowercase target schema ("testaaa") stays consistent across table, sequence, NEXTVAL default, and FK refs.
         quesail::ConnectionProfile source;

@@ -305,7 +305,9 @@ private slots:
     void sqlConversionDialogIsAtomicAndInvalidatesEditedResults();
     void sqlConversionUsesSelectedSqlServerNullMode();
     void sqlConversionVersionsAreIndependent();
+    void sqlConversionShowsFidelityReportAndCanonicalMatrix();
     void localOptimizationUsesTheQueryServerVersion();
+    void localOptimizationComparesLiveExplainPlan();
     void queryToolbarHitTargetsFollowTheVisibleTab();
     void mysqlAndMariaDbTriggerNavigationMenusCreateDrafts();
     void crossDatabaseTriggerEditorsRestoreTheirOwnDrafts();

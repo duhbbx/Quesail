@@ -2761,6 +2761,59 @@ void UiTest::sqlConversionVersionsAreIndependent() {
     QCOMPARE(stage, 3);
 }
 
+void UiTest::sqlConversionShowsFidelityReportAndCanonicalMatrix() {
+    using namespace quesail::sql::compiler;
+    const QString source = QStringLiteral("SELECT IFNULL(NULL, 1);");
+    int stage = 0;
+    QString failure;
+    QTimer poll;
+    poll.setInterval(15);
+    connect(&poll, &QTimer::timeout, this, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog || dialog->objectName() != "sqlConversionDialog") return;
+        auto *dialect = dialog->findChild<QComboBox *>("conversionTargetDialect");
+        auto *matrix = dialog->findChild<QCheckBox *>("conversionCanonicalFunctionMatrix");
+        auto *fidelity = dialog->findChild<QLabel *>("conversionFidelitySummary");
+        auto *start = dialog->findChild<QToolButton *>("convertSqlNow");
+        auto *output = dialog->findChild<QPlainTextEdit *>("conversionOutput");
+        auto *changes = dialog->findChild<QListWidget *>("conversionChanges");
+        if (!dialect || !matrix || !fidelity || !start || !output || !changes) {
+            failure = "missing canonical matrix or fidelity controls";
+            dialog->reject();
+            return;
+        }
+        if (!start->isEnabled()) return;
+        if (stage == 0) {
+            dialect->setCurrentIndex(dialect->findData(int(Dialect::PostgreSQL)));
+            matrix->setChecked(true);
+            stage = 1;
+            start->click();
+        } else {
+            if (!output->toPlainText().contains("COALESCE", Qt::CaseInsensitive)) {
+                failure = "canonical matrix did not rewrite IFNULL to COALESCE";
+            } else if (fidelity->text().isEmpty() || changes->count() == 0) {
+                failure = "missing fidelity summary or entry in changes list";
+            } else {
+                stage = 2;
+            }
+            dialog->accept();
+        }
+    });
+    QTimer deadline;
+    deadline.setSingleShot(true);
+    connect(&deadline, &QTimer::timeout, this, [&] {
+        failure = "canonical conversion fidelity test timed out";
+        if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) dialog->reject();
+    });
+    poll.start();
+    deadline.start(8000);
+    showSqlConversion(nullptr, Dialect::MySQL, source);
+    poll.stop();
+    deadline.stop();
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QCOMPARE(stage, 2);
+}
+
 void UiTest::localOptimizationUsesTheQueryServerVersion() {
     using namespace quesail::sql::compiler;
     ServerVersionOptions versions;
@@ -2803,6 +2856,66 @@ void UiTest::localOptimizationUsesTheQueryServerVersion() {
     showSqlOptimization(nullptr, Dialect::PostgreSQL,
         "SELECT FIRST_VALUE(v) IGNORE NULLS OVER (ORDER BY v) FROM (VALUES (1)) t(v);",
         context, {}, {}, {}, {}, {}, quesail::DatabaseKind::PostgreSQL, versions);
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QCOMPARE(stage, 2);
+}
+
+void UiTest::localOptimizationComparesLiveExplainPlan() {
+    using namespace quesail::sql::compiler;
+    NameResolutionContext context;
+    context.dialect = Dialect::PostgreSQL;
+    int stage = 0;
+    QString failure;
+    QTimer poll;
+    poll.setInterval(15);
+    connect(&poll, &QTimer::timeout, this, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog || dialog->objectName() != "sqlOptimizationDialog") return;
+        auto *start = dialog->findChild<QToolButton *>("optimizeSqlNow");
+        auto *explainInput = dialog->findChild<QPlainTextEdit *>("optimizationLiveExplainInput");
+        auto *compareBtn = dialog->findChild<QToolButton *>("compareLiveExplainNow");
+        auto *compareStatus = dialog->findChild<QLabel *>("optimizationLiveCompareStatus");
+        auto *compareFindings = dialog->findChild<QListWidget *>("optimizationLiveCompareFindings");
+        if (!start || !explainInput || !compareBtn || !compareStatus || !compareFindings) {
+            failure = "missing live explain comparison controls";
+            dialog->reject();
+            return;
+        }
+        if (!start->isEnabled()) return;
+        if (stage == 0) {
+            stage = 1;
+            start->click();
+        } else {
+            if (!compareBtn->isEnabled()) {
+                failure = "compareLiveExplainNow remained disabled after analysis";
+                dialog->reject();
+                return;
+            }
+            explainInput->setPlainText(QStringLiteral(
+                "[{\"Plan\":{\"Node Type\":\"Seq Scan\",\"Relation Name\":\"users\","
+                "\"Plan Rows\":1000,\"Actual Rows\":50000,\"Total Cost\":125.0}}]"));
+            compareBtn->click();
+            if (compareStatus->text().isEmpty() || compareFindings->count() == 0) {
+                failure = "live EXPLAIN compare did not populate status or findings";
+            } else {
+                stage = 2;
+            }
+            dialog->accept();
+        }
+    });
+    QTimer deadline;
+    deadline.setSingleShot(true);
+    connect(&deadline, &QTimer::timeout, this, [&] {
+        failure = "live EXPLAIN comparison test timed out";
+        if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) dialog->reject();
+    });
+    poll.start();
+    deadline.start(8000);
+    showSqlOptimization(nullptr, Dialect::PostgreSQL,
+        "SELECT u.id FROM (VALUES (1)) u(id);",
+        context, {}, {}, {}, {}, {}, quesail::DatabaseKind::PostgreSQL, {});
+    poll.stop();
+    deadline.stop();
     QVERIFY2(failure.isEmpty(), qPrintable(failure));
     QCOMPARE(stage, 2);
 }
