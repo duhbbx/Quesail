@@ -1042,6 +1042,7 @@ export interface RedisValueResponse {
   type: string;
   ttl: number;
   value: unknown;
+  memoryBytes?: number;
 }
 
 export interface RedisCommandResponse {

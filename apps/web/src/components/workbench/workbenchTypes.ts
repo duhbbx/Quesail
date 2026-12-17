@@ -18,7 +18,8 @@ export type WorkspaceTabKind =
   | 'infra_browser'
   | 'migration'
   | 'data_tasks'
-  | 'nosql_mq';
+  | 'nosql_mq'
+  | 'mongo_workbench';
 
 export interface WorkspaceTab {
   key: string;
@@ -28,6 +29,8 @@ export interface WorkspaceTab {
   database?: string;
   schema?: string;
   table?: string;
+  collection?: string;
+  initialSection?: 'documents' | 'aggregation' | 'indexes' | 'command';
   initialWhereClause?: string;
   objectName?: string;
   objectKind?: CatalogNodeKind;

@@ -349,6 +349,8 @@ func (s *Server) handleRedisGetKey(w http.ResponseWriter, r *http.Request) {
 			}
 			val = items
 		}
+	case "stream":
+		val, err = exec("XRANGE", req.Key, "-", "+", "COUNT", "100")
 	default:
 		val = nil
 	}
@@ -356,12 +358,80 @@ func (s *Server) handleRedisGetKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "redis_read_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	var memoryBytes int64
+	if memRaw, memErr := exec("MEMORY", "USAGE", req.Key); memErr == nil {
+		if memInt, ok := memRaw.(int64); ok && memInt > 0 {
+			memoryBytes = memInt
+		}
+	}
+	resp := map[string]any{
 		"key":   req.Key,
 		"type":  keyType,
 		"ttl":   ttlInt,
 		"value": val,
-	})
+	}
+	if memoryBytes > 0 {
+		resp["memoryBytes"] = memoryBytes
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func isRedisAlwaysBlockedCommand(tokens []string) bool {
+	if len(tokens) == 0 {
+		return false
+	}
+	verb := strings.ToUpper(strings.TrimSpace(tokens[0]))
+	switch verb {
+	case "FLUSHALL", "FLUSHDB", "SHUTDOWN", "DEBUG", "SLAVEOF", "REPLICAOF", "SAVE", "BGSAVE", "BGREWRITEAOF", "MODULE", "ACL":
+		return true
+	case "CONFIG":
+		if len(tokens) >= 2 && strings.ToUpper(strings.TrimSpace(tokens[1])) == "GET" {
+			return false
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func isRedisReadOnlyCommand(tokens []string) bool {
+	if len(tokens) == 0 {
+		return false
+	}
+	verb := strings.ToUpper(strings.TrimSpace(tokens[0]))
+	switch verb {
+	case "PING", "ECHO", "INFO", "DBSIZE", "TIME", "TYPE", "TTL", "PTTL", "EXISTS",
+		"GET", "MGET", "STRLEN", "GETRANGE", "SUBSTR",
+		"HGET", "HMGET", "HGETALL", "HKEYS", "HVALS", "HLEN", "HEXISTS", "HSCAN",
+		"LLEN", "LRANGE", "LINDEX",
+		"SMEMBERS", "SCARD", "SISMEMBER", "SMISMEMBER", "SSCAN",
+		"ZRANGE", "ZREVRANGE", "ZRANGEBYSCORE", "ZREVRANGEBYSCORE", "ZCARD", "ZSCORE", "ZRANK", "ZREVRANK", "ZCOUNT", "ZSCAN",
+		"SCAN", "XRANGE", "XREVRANGE", "XLEN", "XINFO", "XPENDING",
+		"MEMORY", "OBJECT", "ROLE", "LASTSAVE":
+		return true
+	case "CONFIG":
+		return len(tokens) >= 2 && strings.ToUpper(strings.TrimSpace(tokens[1])) == "GET"
+	case "CLIENT":
+		if len(tokens) < 2 {
+			return false
+		}
+		sub := strings.ToUpper(strings.TrimSpace(tokens[1]))
+		return sub == "LIST" || sub == "GETNAME" || sub == "ID"
+	case "CLUSTER":
+		if len(tokens) < 2 {
+			return false
+		}
+		sub := strings.ToUpper(strings.TrimSpace(tokens[1]))
+		return sub == "INFO" || sub == "NODES" || sub == "SLOTS"
+	case "SLOWLOG":
+		if len(tokens) < 2 {
+			return false
+		}
+		sub := strings.ToUpper(strings.TrimSpace(tokens[1]))
+		return sub == "GET" || sub == "LEN"
+	default:
+		return false
+	}
 }
 
 func (s *Server) handleRedisCommand(w http.ResponseWriter, r *http.Request) {
@@ -384,10 +454,24 @@ func (s *Server) handleRedisCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	verb := strings.ToUpper(tokens[0])
-	if (asset.EnvTier == "prod" || asset.ReadOnly) &&
-		(verb == "FLUSHALL" || verb == "FLUSHDB" || verb == "SHUTDOWN" || verb == "DEBUG" || verb == "CONFIG" || verb == "DEL" || verb == "SET" || verb == "HSET") {
-		if verb == "FLUSHALL" || verb == "FLUSHDB" || verb == "SHUTDOWN" || verb == "DEBUG" || verb == "CONFIG" || asset.ReadOnly {
-			writeError(w, http.StatusForbidden, "redis_cmd_blocked", "生产/只读连接禁止直接执行高危或写入类 Redis 命令 ("+verb+")")
+	if isRedisAlwaysBlockedCommand(tokens) {
+		writeError(w, http.StatusForbidden, "redis_cmd_blocked", "安全护栏已拦截高危系统级 Redis 命令 ("+verb+")")
+		return
+	}
+	isWrite := !isRedisReadOnlyCommand(tokens)
+	if isWrite {
+		envPol, _ := s.store.GetEnvPolicy(r.Context(), asset.EnvTier)
+		if asset.EnvTier == "prod" || asset.ReadOnly || envPol.RequireTicket {
+			writeError(w, http.StatusForbidden, "redis_ticket_required", "生产环境或只读 Redis 禁止直接写入/删除命令 ("+verb+")，请提交变更工单审批执行")
+			return
+		}
+		canWriteScope, _ := s.rbac.CanWriteAssetScope(r.Context(), actor, asset, fmt.Sprintf("db%d", req.DB), "")
+		if !canWriteScope {
+			writeError(w, http.StatusForbidden, "grant_read_only", "当前授权范围仅允许只读访问，禁止直接执行写入命令")
+			return
+		}
+		if !actor.HasCapability("query:write_direct") {
+			writeError(w, http.StatusForbidden, "write_forbidden", "当前角色无权直接执行写入命令，请提交变更工单")
 			return
 		}
 	}
@@ -404,7 +488,17 @@ func (s *Server) handleRedisCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	elapsedMs := time.Since(start).Milliseconds()
-	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, asset.ID, asset.EnvTier, "redis", verb, "low", clientIP(r), map[string]any{"command": truncateStr(req.Command, 160)})
+	risk := "low"
+	if isWrite {
+		risk = "high"
+	}
+	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, asset.ID, asset.EnvTier, "redis", "redis_"+strings.ToLower(verb), risk, clientIP(r), map[string]any{
+		"db":        req.DB,
+		"verb":      verb,
+		"isWrite":   isWrite,
+		"command":   truncateStr(req.Command, 500),
+		"elapsedMs": elapsedMs,
+	})
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"command":   req.Command,

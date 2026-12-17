@@ -40,6 +40,7 @@ import { getGrantedDatabases, resolvePreferredDatabase } from '../../utils/asset
 import { DbDriverIcon } from '../DbDriverIcon';
 import { EnvBadge } from '../EnvBadge';
 import { showErrorModal } from '../ErrorDialog';
+import { resolveEngineFamily } from '../../utils/engineProfiles';
 
 export interface CatalogTreeActions {
   onOpenTableData: (node: CatalogNode, asset?: AssetItem) => void;
@@ -51,6 +52,12 @@ export interface CatalogTreeActions {
   onSubmitTicket: (sql: string, title?: string, assetId?: string, database?: string, schema?: string) => void;
   onOpenSshOps?: (asset: AssetItem) => void;
   onOpenRedis?: (asset: AssetItem) => void;
+  onOpenMongo?: (
+    asset: AssetItem,
+    database?: string,
+    collection?: string,
+    section?: 'documents' | 'aggregation' | 'indexes' | 'command'
+  ) => void;
   onOpenNoSql?: (asset: AssetItem) => void;
   onOpenInfra?: (asset: AssetItem) => void;
   onEditAsset?: (asset: AssetItem) => void;
@@ -560,28 +567,52 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
   const buildConnectionContextMenu = useCallback(
     (asset: AssetItem): MenuProps['items'] => {
       const items: MenuProps['items'] = [];
+      const family = resolveEngineFamily(asset.driverKey, asset.assetKind);
 
       if (asset.assetKind === 'database') {
-        items.push({
-          key: 'conn_new_query',
-          icon: <PlusOutlined />,
-          label: '新建查询',
-          onClick: () => {
-            onSelectAsset(asset.id);
-            actions.onNewQuery(undefined, undefined, asset.id);
-          }
-        });
-        items.push({
-          key: 'conn_refresh',
-          icon: <ReloadOutlined />,
-          label: '刷新目录',
-          onClick: () => {
-            onSelectAsset(asset.id);
-            const connKey = `conn:${asset.id}`;
-            setExpandedKeys((prev) => (prev.includes(connKey) ? prev : [...prev, connKey]));
-            void loadConnectionCatalog(asset, true);
-          }
-        });
+        if (family === 'mongo') {
+          items.push({
+            key: 'conn_open_mongo',
+            icon: <DatabaseOutlined />,
+            label: '打开 MongoDB 工作台',
+            onClick: () => {
+              onSelectAsset(asset.id);
+              actions.onOpenMongo?.(asset, asset.dbName, undefined, 'documents');
+            }
+          });
+          items.push({
+            key: 'conn_open_mongo_cmd',
+            icon: <CodeOutlined />,
+            label: '打开 Mongo 命令控制台',
+            onClick: () => {
+              onSelectAsset(asset.id);
+              actions.onOpenMongo?.(asset, asset.dbName, undefined, 'command');
+            }
+          });
+        } else if (family === 'sql' || family === 'graph') {
+          items.push({
+            key: 'conn_new_query',
+            icon: <PlusOutlined />,
+            label: '新建查询',
+            onClick: () => {
+              onSelectAsset(asset.id);
+              actions.onNewQuery(undefined, undefined, asset.id);
+            }
+          });
+        }
+        if (family !== 'redis') {
+          items.push({
+            key: 'conn_refresh',
+            icon: <ReloadOutlined />,
+            label: '刷新目录',
+            onClick: () => {
+              onSelectAsset(asset.id);
+              const connKey = `conn:${asset.id}`;
+              setExpandedKeys((prev) => (prev.includes(connKey) ? prev : [...prev, connKey]));
+              void loadConnectionCatalog(asset, true);
+            }
+          });
+        }
       }
 
       if (isRedisDriver(asset.driverKey)) {
@@ -596,11 +627,11 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         });
       }
 
-      if (isNoSqlDriver(asset.driverKey)) {
+      if (family === 'mq' || (isNoSqlDriver(asset.driverKey) && family !== 'mongo')) {
         items.push({
           key: 'conn_open_nosql',
           icon: <DatabaseOutlined />,
-          label: '打开 NoSQL / 文档浏览器',
+          label: '打开 NoSQL / MQ 控制台',
           onClick: () => {
             onSelectAsset(asset.id);
             actions.onOpenNoSql?.(asset);
@@ -722,59 +753,59 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         items.push({
           key: 'mongo_find_docs',
           icon: <TableOutlined />,
-          label: '查看集合文档',
+          label: '打开文档浏览器',
           onClick: () => {
             onSelectAsset(asset.id);
-            actions.onNewQuery(
-              JSON.stringify({ find: colName, limit: 100 }, null, 2),
-              `${node.name} [文档]`,
-              asset.id,
-              dbName
-            );
+            actions.onOpenMongo?.(asset, dbName, colName, 'documents');
+          }
+        });
+        items.push({
+          key: 'mongo_agg',
+          icon: <CodeOutlined />,
+          label: '打开聚合管道',
+          onClick: () => {
+            onSelectAsset(asset.id);
+            actions.onOpenMongo?.(asset, dbName, colName, 'aggregation');
           }
         });
         items.push({
           key: 'mongo_list_indexes',
           icon: <NumberOutlined />,
-          label: '查看集合索引',
+          label: '查看索引与 Explain',
           onClick: () => {
             onSelectAsset(asset.id);
-            actions.onNewQuery(
-              JSON.stringify({ listIndexes: colName }, null, 2),
-              `${node.name} [索引]`,
-              asset.id,
-              dbName
-            );
+            actions.onOpenMongo?.(asset, dbName, colName, 'indexes');
           }
         });
         items.push({
-          key: 'mongo_gen_query',
+          key: 'mongo_console',
           icon: <CodeOutlined />,
-          label: '生成 MongoDB 查询',
+          label: '打开命令控制台',
           onClick: () => {
             onSelectAsset(asset.id);
-            actions.onGenerateSelect(node, asset);
-          }
-        });
-        items.push({
-          key: 'mongo_open_nosql',
-          icon: <DatabaseOutlined />,
-          label: '打开 NoSQL / 文档浏览器',
-          onClick: () => {
-            onSelectAsset(asset.id);
-            actions.onOpenNoSql?.(asset);
+            actions.onOpenMongo?.(asset, dbName, colName, 'command');
           }
         });
       }
 
       if (isMongoAsset && node.kind === 'database') {
+        const dbName = node.database || node.name;
         items.push({
-          key: 'mongo_db_open_nosql',
+          key: 'mongo_db_open_wb',
           icon: <DatabaseOutlined />,
-          label: '打开 NoSQL / 文档浏览器',
+          label: '打开 MongoDB 工作台',
           onClick: () => {
             onSelectAsset(asset.id);
-            actions.onOpenNoSql?.(asset);
+            actions.onOpenMongo?.(asset, dbName, undefined, 'documents');
+          }
+        });
+        items.push({
+          key: 'mongo_db_open_cmd',
+          icon: <CodeOutlined />,
+          label: '打开 Mongo 命令控制台',
+          onClick: () => {
+            onSelectAsset(asset.id);
+            actions.onOpenMongo?.(asset, dbName, undefined, 'command');
           }
         });
       }
@@ -834,15 +865,17 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         items.push({ type: 'divider' });
       }
 
-      items.push({
-        key: 'new_query',
-        icon: <PlusOutlined />,
-        label: '新建查询',
-        onClick: () => {
-          onSelectAsset(asset.id);
-          actions.onNewQuery(undefined, undefined, asset.id, node.database || asset.dbName);
-        }
-      });
+      if (!isMongoAsset && !isRedisDriver(asset.driverKey)) {
+        items.push({
+          key: 'new_query',
+          icon: <PlusOutlined />,
+          label: '新建查询',
+          onClick: () => {
+            onSelectAsset(asset.id);
+            actions.onNewQuery(undefined, undefined, asset.id, node.database || asset.dbName);
+          }
+        });
+      }
 
       if (isDataObj) {
         items.push({
@@ -1341,11 +1374,11 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
                 const asset = treeNode.asset;
                 onSelectAsset(asset.id);
                 if (raw.kind === 'mongoCollection') {
-                  actions.onNewQuery(
-                    JSON.stringify({ find: raw.table || raw.name, limit: 100 }, null, 2),
-                    `${raw.name} [文档]`,
-                    asset.id,
-                    raw.database || asset.dbName
+                  actions.onOpenMongo?.(
+                    asset,
+                    raw.database || asset.dbName,
+                    raw.table || raw.name,
+                    'documents'
                   );
                 } else if (raw.kind === 'table' || raw.kind === 'view' || raw.kind === 'materialized_view') {
                   actions.onOpenTableData(raw, asset);

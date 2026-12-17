@@ -10,6 +10,7 @@ import {
   CloudSyncOutlined,
   ClusterOutlined,
   CodeOutlined,
+  DatabaseOutlined,
   DeploymentUnitOutlined,
   DiffOutlined,
   ExperimentOutlined,
@@ -28,6 +29,7 @@ import { api } from '../api/client';
 import { useApp } from '../contexts/AppContext';
 import type { AssetItem, CatalogNode, CatalogNodeKind, SymbolInfoResponse } from '../types/api';
 import { resolvePreferredDatabase } from '../utils/assetScope';
+import { resolveEngineFamily } from '../utils/engineProfiles';
 import { ProdWatermarkGuard } from '../components/ProdWatermarkGuard';
 import { SplitPane } from '../components/workbench/SplitPane';
 import { CatalogTreePane, type CatalogTreeActions } from '../components/workbench/CatalogTreePane';
@@ -48,6 +50,7 @@ import { InfraBrowserTabView } from '../components/workbench/InfraBrowserTabView
 import { MigrationTabView } from '../components/workbench/MigrationTabView';
 import { DataTasksTabView } from '../components/workbench/DataTasksTabView';
 import { NoSqlMqBrowserTabView } from '../components/workbench/NoSqlMqBrowserTabView';
+import { MongoWorkbenchTabView } from '../components/workbench/MongoWorkbenchTabView';
 import { AiAssistantDrawer } from '../components/workbench/AiAssistantDrawer';
 import { SqlHistoryDrawer } from '../components/workbench/SqlHistoryDrawer';
 import { CommandPaletteModal } from '../components/workbench/CommandPaletteModal';
@@ -64,7 +67,8 @@ export type WorkbenchToolId =
   | 'infra_browser'
   | 'migration'
   | 'data_tasks'
-  | 'nosql_mq';
+  | 'nosql_mq'
+  | 'mongo_workbench';
 
 const DRAFT_STORAGE_KEY = 'quesail_workbench_tabs_v1';
 const META_CACHE_STORAGE_KEY = 'quesail_meta_cache_v1';
@@ -200,6 +204,8 @@ function tabIcon(kind: WorkspaceTabKind): React.ReactNode {
       return <BranchesOutlined />;
     case 'nosql_mq':
       return <ClusterOutlined />;
+    case 'mongo_workbench':
+      return <DatabaseOutlined />;
     default:
       return <CodeOutlined />;
   }
@@ -359,43 +365,60 @@ export const WorkbenchPage: React.FC = () => {
     setTabs((prev) => {
       const existing = prev.find((tb) => tb.key === nextTab.key);
       if (existing) {
-        if (nextTab.initialWhereClause !== undefined) {
-          return prev.map((tb) =>
-            tb.key === nextTab.key ? { ...tb, initialWhereClause: nextTab.initialWhereClause } : tb
-          );
-        }
-        return prev;
+        return prev.map((tb) =>
+          tb.key === nextTab.key
+            ? {
+                ...tb,
+                ...(nextTab.initialWhereClause !== undefined ? { initialWhereClause: nextTab.initialWhereClause } : {}),
+                ...(nextTab.database !== undefined ? { database: nextTab.database } : {}),
+                ...(nextTab.collection !== undefined ? { collection: nextTab.collection } : {}),
+                ...(nextTab.initialSection !== undefined ? { initialSection: nextTab.initialSection } : {})
+              }
+            : tb
+        );
       }
       return [...prev, nextTab];
     });
     setActiveTabKey(nextTab.key);
   }, []);
 
-  const handleNewQuery = useCallback(
-    (initialSql?: string, title?: string, targetAssetId?: string, targetDatabase?: string) => {
-      const resolvedAsset =
-        (targetAssetId ? dbAssets.find((a) => a.id === targetAssetId) : null) || selectedAsset;
-      const nextKey = `query-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
-      setTabs((prev) => {
-        const queryCount = prev.filter((tb) => tb.kind === 'query').length + 1;
-        const newTab: WorkspaceTab = {
-          key: nextKey,
-          kind: 'query',
-          title: title || `查询 ${queryCount}`,
-          assetId: resolvedAsset?.id || '',
-          database:
-            targetDatabase ||
-            resolvePreferredDatabase(
-              resolvedAsset,
-              resolvedAsset?.id === selectedAsset?.id ? selectedDb : undefined
-            ),
-          sql: initialSql ?? '-- Quesail Web SQL 查询工作台\nSELECT 1;\n\n'
-        };
-        return [...prev, newTab];
-      });
-      setActiveTabKey(nextKey);
+  const handleOpenMongoWorkbench = useCallback(
+    (
+      mongoAsset?: AssetItem,
+      database?: string,
+      collection?: string,
+      section?: 'documents' | 'aggregation' | 'indexes' | 'command'
+    ) => {
+      const mongoCandidates = assets.filter((a) => resolveEngineFamily(a.driverKey, a.assetKind) === 'mongo');
+      const target =
+        mongoAsset ||
+        mongoCandidates.find((a) => a.id === activeAssetId) ||
+        mongoCandidates[0];
+      if (target) {
+        const resolvedDb = resolvePreferredDatabase(target, database);
+        setActiveAssetId(target.id);
+        openOrFocusTab({
+          key: `mongo:${target.id}`,
+          kind: 'mongo_workbench',
+          title: `${target.assetName} [MongoDB]`,
+          assetId: target.id,
+          database: resolvedDb,
+          collection,
+          initialSection: section || 'documents'
+        });
+      } else {
+        openOrFocusTab({
+          key: 'mongo:default',
+          kind: 'mongo_workbench',
+          title: 'MongoDB 工作台',
+          assetId: '',
+          database,
+          collection,
+          initialSection: section || 'documents'
+        });
+      }
     },
-    [dbAssets, selectedAsset, selectedDb]
+    [assets, activeAssetId, openOrFocusTab, setActiveAssetId]
   );
 
   const handleOpenSshOps = useCallback(
@@ -531,8 +554,81 @@ export const WorkbenchPage: React.FC = () => {
     [assets, activeAssetId, openOrFocusTab, setActiveAssetId]
   );
 
+  const handleOpenEngineWorkbench = useCallback(
+    (targetAsset?: AssetItem | null, database?: string) => {
+      const resolved = targetAsset || selectedAsset;
+      if (!resolved) return;
+      const fam = resolveEngineFamily(resolved.driverKey, resolved.assetKind);
+      if (fam === 'mongo') {
+        handleOpenMongoWorkbench(resolved, database);
+        return;
+      }
+      if (fam === 'redis') {
+        handleOpenRedis(resolved);
+        return;
+      }
+      if (fam === 'search' || fam === 'config' || fam === 'timeseries') {
+        handleOpenInfra(resolved);
+        return;
+      }
+      if (fam === 'mq') {
+        handleOpenNoSqlMq(resolved);
+        return;
+      }
+      if (fam === 'ssh') {
+        handleOpenSshOps(resolved);
+      }
+    },
+    [
+      selectedAsset,
+      handleOpenMongoWorkbench,
+      handleOpenRedis,
+      handleOpenInfra,
+      handleOpenNoSqlMq,
+      handleOpenSshOps
+    ]
+  );
+
+  const handleNewQuery = useCallback(
+    (initialSql?: string, title?: string, targetAssetId?: string, targetDatabase?: string) => {
+      const resolvedAsset =
+        (targetAssetId ? assets.find((a) => a.id === targetAssetId) : null) || selectedAsset;
+      if (initialSql === undefined && resolvedAsset) {
+        const fam = resolveEngineFamily(resolvedAsset.driverKey, resolvedAsset.assetKind);
+        if (fam !== 'sql' && fam !== 'graph') {
+          handleOpenEngineWorkbench(resolvedAsset, targetDatabase);
+          return;
+        }
+      }
+      const nextKey = `query-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      setTabs((prev) => {
+        const queryCount = prev.filter((tb) => tb.kind === 'query').length + 1;
+        const newTab: WorkspaceTab = {
+          key: nextKey,
+          kind: 'query',
+          title: title || `查询 ${queryCount}`,
+          assetId: resolvedAsset?.id || '',
+          database:
+            targetDatabase ||
+            resolvePreferredDatabase(
+              resolvedAsset,
+              resolvedAsset?.id === selectedAsset?.id ? selectedDb : undefined
+            ),
+          sql: initialSql ?? '-- Quesail Web SQL 查询工作台\nSELECT 1;\n\n'
+        };
+        return [...prev, newTab];
+      });
+      setActiveTabKey(nextKey);
+    },
+    [assets, selectedAsset, selectedDb, handleOpenEngineWorkbench]
+  );
+
   const handleOpenTool = useCallback(
     (tool: WorkbenchToolId) => {
+      if (tool === 'mongo_workbench') {
+        handleOpenMongoWorkbench();
+        return;
+      }
       if (tool === 'redis_browser') {
         handleOpenRedis();
         return;
@@ -545,7 +641,10 @@ export const WorkbenchPage: React.FC = () => {
         handleOpenNoSqlMq();
         return;
       }
-      const meta: Record<Exclude<WorkbenchToolId, 'redis_browser' | 'infra_browser' | 'nosql_mq'>, { key: string; title: string }> = {
+      const meta: Record<
+        Exclude<WorkbenchToolId, 'mongo_workbench' | 'redis_browser' | 'infra_browser' | 'nosql_mq'>,
+        { key: string; title: string }
+      > = {
         query_library: { key: 'tool:query_library', title: '查询库' },
         er_diagram: { key: `tool:er_diagram:${selectedAsset?.id || 'default'}`, title: `${selectedAsset?.assetName || ''} ER 模型` },
         schema_compare: { key: 'tool:schema_compare', title: '结构对比' },
@@ -563,7 +662,7 @@ export const WorkbenchPage: React.FC = () => {
         database: selectedDb
       });
     },
-    [selectedAsset, selectedDb, openOrFocusTab, handleOpenRedis, handleOpenInfra, handleOpenNoSqlMq]
+    [selectedAsset, selectedDb, openOrFocusTab, handleOpenMongoWorkbench, handleOpenRedis, handleOpenInfra, handleOpenNoSqlMq]
   );
 
   // Listen for Top QuickEntryBar & Bottom StatusBar events
@@ -753,6 +852,9 @@ export const WorkbenchPage: React.FC = () => {
       onOpenRedis: (redisAsset: AssetItem) => {
         handleOpenRedis(redisAsset);
       },
+      onOpenMongo: (mongoAsset, database, collection, section) => {
+        handleOpenMongoWorkbench(mongoAsset, database, collection, section);
+      },
       onOpenNoSql: (nosqlAsset: AssetItem) => {
         handleOpenNoSqlMq(nosqlAsset);
       },
@@ -775,6 +877,7 @@ export const WorkbenchPage: React.FC = () => {
       handleNewQuery,
       handleOpenSshOps,
       handleOpenRedis,
+      handleOpenMongoWorkbench,
       handleOpenNoSqlMq,
       handleOpenInfra,
       activeTab,
@@ -941,6 +1044,12 @@ export const WorkbenchPage: React.FC = () => {
                             },
                             { type: 'divider' },
                             {
+                              key: 'mongo_workbench',
+                              icon: <DatabaseOutlined />,
+                              label: 'MongoDB 文档工作台',
+                              onClick: () => handleOpenTool('mongo_workbench')
+                            },
+                            {
                               key: 'redis_browser',
                               icon: <ThunderboltOutlined />,
                               label: 'Redis 浏览器',
@@ -1047,6 +1156,9 @@ export const WorkbenchPage: React.FC = () => {
                         onOpenInNewTab={(sqlText, title) => handleNewQuery(sqlText, title, tabAsset?.id)}
                         onGotoSymbol={(info) => handleGotoSymbol(info, tabAsset, tabDb)}
                         onOpenDataTasks={() => handleOpenTool('data_tasks')}
+                        onOpenDedicatedWorkbench={(targetAsset, targetDb) =>
+                          handleOpenEngineWorkbench(targetAsset, targetDb)
+                        }
                       />
                     );
                   } else if (tb.kind === 'table_data') {
@@ -1144,8 +1256,29 @@ export const WorkbenchPage: React.FC = () => {
                         onOpenObjectSource={treeActions.onOpenObjectSource}
                       />
                     );
+                  } else if (tb.kind === 'mongo_workbench') {
+                    content = (
+                      <MongoWorkbenchTabView
+                        initialAssetId={tb.assetId}
+                        initialDatabase={tb.database}
+                        initialCollection={tb.collection}
+                        initialSection={tb.initialSection}
+                        assets={assets}
+                        onSubmitTicket={(payload, title, assetId, database) =>
+                          treeActions.onSubmitTicket(payload, title, assetId, database)
+                        }
+                      />
+                    );
                   } else if (tb.kind === 'redis_browser') {
-                    content = <RedisBrowserTabView initialAssetId={tb.assetId} assets={assets} />;
+                    content = (
+                      <RedisBrowserTabView
+                        initialAssetId={tb.assetId}
+                        assets={assets}
+                        onSubmitTicket={(payload, title, assetId, database) =>
+                          treeActions.onSubmitTicket(payload, title, assetId, database)
+                        }
+                      />
+                    );
                   } else if (tb.kind === 'infra_browser') {
                     content = <InfraBrowserTabView initialAssetId={tb.assetId} assets={assets} />;
                   } else if (tb.kind === 'migration') {

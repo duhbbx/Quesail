@@ -76,6 +76,7 @@ import type {
 import { CodeMirrorEditor, formatSqlQuick } from '../CodeMirrorEditor';
 import { expandStatementStars, findAllStarExpansionsInStatement, findProjectionStarOffsets } from '../../utils/sqlStarExpand';
 import { getGrantedDatabases, isDatabaseAllowedByGrants, resolvePreferredDatabase } from '../../utils/assetScope';
+import { resolveEngineProfile } from '../../utils/engineProfiles';
 import { DbDriverIcon } from '../DbDriverIcon';
 import { VirtualResultGrid } from '../VirtualResultGrid';
 import { CellInspectorDrawer } from './CellInspectorDrawer';
@@ -102,6 +103,7 @@ interface QueryTabViewProps {
   onOpenInNewTab?: (sql: string, title?: string) => void;
   onGotoSymbol?: (info: SymbolInfoResponse) => void;
   onOpenDataTasks?: () => void;
+  onOpenDedicatedWorkbench?: (asset: AssetItem, database?: string) => void;
 }
 
 const PARAM_BIND_STORAGE_KEY = 'quesail_sql_param_bindings_v1';
@@ -304,12 +306,14 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   onOpenHistory,
   onOpenInNewTab,
   onGotoSymbol,
-  onOpenDataTasks
+  onOpenDataTasks,
+  onOpenDedicatedWorkbench
 }) => {
   const navigate = useNavigate();
   const { envPolicies, themeSpec, preferences, hasCapability } = useApp();
   const canManageAssets = hasCapability('assets:manage');
   const { t } = useI18n();
+  const engineProfile = useMemo(() => resolveEngineProfile(asset), [asset]);
 
   const [selectedSql, setSelectedSql] = useState('');
   const [cursorOffset, setCursorOffset] = useState(0);
@@ -1519,14 +1523,18 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
               {t('workbench.snippets')}
             </Button>
           </Dropdown>
-          <Button size="small" icon={<FormatPainterOutlined />} onClick={() => void handleFormatCpp()}>
-            {t('workbench.formatSql')}
-          </Button>
-          <Tooltip title="将当前语句中的 SELECT * 展开为显式列名（也可在 * 后触发补全或悬停 * 展开）">
-            <Button size="small" icon={<UnorderedListOutlined />} onClick={() => void handleExpandSelectStar()}>
-              展开 *
-            </Button>
-          </Tooltip>
+          {engineProfile.supportsSqlTools && (
+            <>
+              <Button size="small" icon={<FormatPainterOutlined />} onClick={() => void handleFormatCpp()}>
+                {t('workbench.formatSql')}
+              </Button>
+              <Tooltip title="将当前语句中的 SELECT * 展开为显式列名（也可在 * 后触发补全或悬停 * 展开）">
+                <Button size="small" icon={<UnorderedListOutlined />} onClick={() => void handleExpandSelectStar()}>
+                  展开 *
+                </Button>
+              </Tooltip>
+            </>
+          )}
           <Popover
             trigger="click"
             placement="bottomLeft"
@@ -1571,15 +1579,19 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           <Button size="small" icon={<SafetyCertificateOutlined />} onClick={() => void handlePolicyCheck()}>
             {t('workbench.policyCheck')}
           </Button>
-          <Button size="small" icon={<ApartmentOutlined />} onClick={() => void handleExplain()}>
-            EXPLAIN
-          </Button>
-          <Button size="small" icon={<BulbOutlined />} disabled={!asset} onClick={() => void handleOptimizeSql()}>
-            优化建议
-          </Button>
-          <Button size="small" icon={<RetweetOutlined />} disabled={!asset} onClick={handleOpenConvertModal}>
-            方言转换
-          </Button>
+          {engineProfile.supportsSqlTools && (
+            <>
+              <Button size="small" icon={<ApartmentOutlined />} onClick={() => void handleExplain()}>
+                EXPLAIN
+              </Button>
+              <Button size="small" icon={<BulbOutlined />} disabled={!asset} onClick={() => void handleOptimizeSql()}>
+                优化建议
+              </Button>
+              <Button size="small" icon={<RetweetOutlined />} disabled={!asset} onClick={handleOpenConvertModal}>
+                方言转换
+              </Button>
+            </>
+          )}
           <Button size="small" icon={<HistoryOutlined />} onClick={onOpenHistory}>
             {t('workbench.history')}
           </Button>
@@ -1718,6 +1730,29 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           </Dropdown>
         </Space>
       </div>
+
+      {/* Dedicated Workbench Banner when non-SQL engine is selected inside a SQL Query tab */}
+      {asset && !engineProfile.supportsSqlTools && engineProfile.family !== 'sql' && onOpenDedicatedWorkbench && (
+        <Alert
+          type="info"
+          showIcon
+          banner
+          message={
+            <Space size={8}>
+              <span>
+                当前连接属于「{engineProfile.displayGroup}」，建议使用对应引擎的专属操作台与原生语法。
+              </span>
+              <Button
+                size="small"
+                type="primary"
+                onClick={() => onOpenDedicatedWorkbench(asset, database || asset.dbName)}
+              >
+                {engineProfile.newTabLabel}
+              </Button>
+            </Space>
+          }
+        />
+      )}
 
       {/* Editor */}
       <div

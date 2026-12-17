@@ -960,16 +960,29 @@ func (s *Server) handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	targetDB := firstString(req.Database, asset.DBName)
-	if errMsg := s.checkSQLGrantBoundaries(r.Context(), p, asset, targetDB, req.SQL); errMsg != "" {
-		writeError(w, http.StatusForbidden, "asset_forbidden", errMsg)
-		return
+	isMongo := isMongoDriver(asset.DriverKey)
+	if !isMongo {
+		if errMsg := s.checkSQLGrantBoundaries(r.Context(), p, asset, targetDB, req.SQL); errMsg != "" {
+			writeError(w, http.StatusForbidden, "asset_forbidden", errMsg)
+			return
+		}
 	}
 	envPol, _ := s.store.GetEnvPolicy(r.Context(), asset.EnvTier)
 
-	isWrite := isWriteStatement(req.SQL)
+	var (
+		mongoCmd string
+		isWrite  bool
+		isDDL    bool
+	)
+	if isMongo {
+		mongoCmd, isWrite, isDDL = classifyMongoCommand(req.SQL)
+	} else {
+		isWrite = isWriteStatement(req.SQL)
+		isDDL = isDDLStatement(req.SQL)
+	}
 	if isWrite {
 		if asset.ReadOnly || envPol.RequireTicket {
-			writeError(w, http.StatusForbidden, "ticket_required", "当前环境或数据源配置要求写操作通过审批工单执行")
+			writeError(w, http.StatusForbidden, "ticket_required", "当前生产环境或只读数据源禁止直接写入，请提交变更工单审批执行")
 			return
 		}
 		canWriteScope, _ := s.rbac.CanWriteAssetScope(r.Context(), p, asset, targetDB, req.Schema)
@@ -981,7 +994,7 @@ func (s *Server) handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, "write_forbidden", "当前角色无权直接执行写语句，请提交变更工单")
 			return
 		}
-		if !envPol.AllowDirectDDL && isDDLStatement(req.SQL) {
+		if !isMongo && !envPol.AllowDirectDDL && isDDL {
 			writeError(w, http.StatusForbidden, "ddl_forbidden", "当前环境禁止直接执行 DDL，请提交变更工单")
 			return
 		}
@@ -1016,7 +1029,7 @@ func (s *Server) handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "worker_query_failed", enrichWorkerError(asset, err))
 		return
 	}
-	if isWrite && isDDLStatement(req.SQL) {
+	if isWrite && isDDL {
 		s.clearWarmThrottle(asset.ID)
 	}
 
@@ -1029,12 +1042,24 @@ func (s *Server) handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
 		maskCount += rsCount
 	}
 
-	_ = s.audit.Record(r.Context(), p.User.ID, p.User.Username, asset.ID, asset.EnvTier, "query", "workbench_query", riskForSQL(isWrite, asset.EnvTier), clientIP(r), map[string]any{
-		"database":  firstString(req.Database, asset.DBName),
-		"sql":       truncateStr(req.SQL, 2000),
-		"elapsedMs": qRes.ElapsedMs,
-		"maskCount": maskCount,
-	})
+	if isMongo {
+		_ = s.audit.Record(r.Context(), p.User.ID, p.User.Username, asset.ID, asset.EnvTier, "mongodb", "mongo_"+firstString(mongoCmd, "command"), riskForSQL(isWrite || isDDL, asset.EnvTier), clientIP(r), map[string]any{
+			"database":    targetDB,
+			"commandName": mongoCmd,
+			"isWrite":     isWrite,
+			"isDDL":       isDDL,
+			"payload":     truncateStr(req.SQL, 2000),
+			"elapsedMs":   qRes.ElapsedMs,
+			"maskCount":   maskCount,
+		})
+	} else {
+		_ = s.audit.Record(r.Context(), p.User.ID, p.User.Username, asset.ID, asset.EnvTier, "query", "workbench_query", riskForSQL(isWrite, asset.EnvTier), clientIP(r), map[string]any{
+			"database":  targetDB,
+			"sql":       truncateStr(req.SQL, 2000),
+			"elapsedMs": qRes.ElapsedMs,
+			"maskCount": maskCount,
+		})
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"requestId": reqID,
@@ -1088,8 +1113,88 @@ func (s *Server) handleWorkbenchPolicyCheck(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+func isMongoDriver(driverKey string) bool {
+	d := strings.ToLower(strings.TrimSpace(driverKey))
+	return strings.Contains(d, "mongo") || strings.Contains(d, "documentdb")
+}
+
+func classifyMongoCommand(raw string) (cmdName string, isWrite bool, isDDL bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false, false
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	tok, err := dec.Token()
+	if err != nil {
+		return "", true, false
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return "", true, false
+	}
+	keyTok, err := dec.Token()
+	if err != nil {
+		return "", true, false
+	}
+	keyStr, ok := keyTok.(string)
+	if !ok {
+		return "", true, false
+	}
+	cmdName = strings.ToLower(strings.TrimSpace(keyStr))
+	switch cmdName {
+	case "find", "count", "distinct", "listcollections", "listdatabases", "listindexes",
+		"collstats", "dbstats", "ping", "hello", "ismaster", "buildinfo", "serverstatus",
+		"explain", "validate", "datasize", "connectionstatus", "usersinfo", "rolesinfo":
+		return cmdName, false, false
+	case "aggregate":
+		var payload struct {
+			Pipeline []map[string]any `json:"pipeline"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
+			return cmdName, true, false
+		}
+		for _, stage := range payload.Pipeline {
+			if _, ok := stage["$out"]; ok {
+				return cmdName, true, false
+			}
+			if _, ok := stage["$merge"]; ok {
+				return cmdName, true, false
+			}
+		}
+		return cmdName, false, false
+	case "create", "drop", "dropdatabase", "renamecollection", "createindexes", "dropindexes", "collmod":
+		return cmdName, true, true
+	default:
+		return cmdName, true, false
+	}
+}
+
+func stripLeadingSQLComments(sqlText string) string {
+	s := strings.TrimSpace(sqlText)
+	for len(s) > 0 {
+		if strings.HasPrefix(s, "--") {
+			if nl := strings.IndexByte(s, '\n'); nl >= 0 {
+				s = strings.TrimSpace(s[nl+1:])
+				continue
+			}
+			return ""
+		}
+		if strings.HasPrefix(s, "/*") {
+			if end := strings.Index(s[2:], "*/"); end >= 0 {
+				s = strings.TrimSpace(s[2+end+2:])
+				continue
+			}
+			return ""
+		}
+		break
+	}
+	return s
+}
+
 func isWriteStatement(sqlText string) bool {
-	trimmed := strings.TrimSpace(sqlText)
+	trimmed := stripLeadingSQLComments(sqlText)
+	if trimmed == "" {
+		return false
+	}
 	up := strings.ToUpper(trimmed)
 	for _, prefix := range []string{"SELECT ", "WITH ", "SHOW ", "DESCRIBE ", "DESC ", "EXPLAIN "} {
 		if strings.HasPrefix(up, prefix) {

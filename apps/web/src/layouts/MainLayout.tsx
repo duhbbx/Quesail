@@ -49,6 +49,7 @@ import {
 import { useApp } from '../contexts/AppContext';
 import { useI18n, type AppLanguage } from '../i18n';
 import { QUESAIL_THEMES, type QuesailThemeId } from '../themes/tokens';
+import { resolveEngineProfile } from '../utils/engineProfiles';
 import { EnvBadge } from '../components/EnvBadge';
 import { ChangePasswordModal } from '../components/ChangePasswordModal';
 import { RequestAccessModal } from '../components/RequestAccessModal';
@@ -79,6 +80,7 @@ export const MainLayout: React.FC = () => {
   } = useApp();
   const { lang, setLang, t } = useI18n();
   const canManageAssets = hasCapability('assets:manage');
+  const activeEngineProfile = useMemo(() => resolveEngineProfile(activeAsset), [activeAsset]);
 
   const allowedMenus = user?.permissions?.menus || [
     'workbench',
@@ -335,10 +337,12 @@ export const MainLayout: React.FC = () => {
             </button>
           </Dropdown>
 
-          <button type="button" className="qs-quick-btn" onClick={handleNewQueryClick}>
-            <ConsoleSqlOutlined style={{ fontSize: 15, color: themeSpec.colors.accent }} />
-            <span>新建查询</span>
-          </button>
+          <Tooltip title={activeEngineProfile.newTabLabel}>
+            <button type="button" className="qs-quick-btn" onClick={handleNewQueryClick}>
+              <ConsoleSqlOutlined style={{ fontSize: 15, color: themeSpec.colors.accent }} />
+              <span>{activeEngineProfile.shortActionLabel}</span>
+            </button>
+          </Tooltip>
 
           <Dropdown menu={{ items: workbenchToolsMenuItems }} trigger={['click']}>
             <button type="button" className="qs-quick-btn">

@@ -1,0 +1,255 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"testing"
+
+	"github.com/quesail/quesail/services/web-api/internal/db"
+	"github.com/quesail/quesail/services/web-api/internal/worker"
+)
+
+func TestClassifyMongoCommand(t *testing.T) {
+	cases := []struct {
+		name      string
+		payload   string
+		wantCmd   string
+		wantWrite bool
+		wantDDL   bool
+	}{
+		{"find", `{"find": "orders", "filter": {"status": "PAID"}, "limit": 20}`, "find", false, false},
+		{"count", `{"count": "orders", "query": {}}`, "count", false, false},
+		{"aggregate_read", `{"aggregate": "orders", "pipeline": [{"$match": {"ok": true}}, {"$limit": 10}], "cursor": {}}`, "aggregate", false, false},
+		{"aggregate_out", `{"aggregate": "orders", "pipeline": [{"$match": {"ok": true}}, {"$out": "orders_copy"}], "cursor": {}}`, "aggregate", true, false},
+		{"aggregate_merge", `{"aggregate": "orders", "pipeline": [{"$merge": {"into": "summary"}}], "cursor": {}}`, "aggregate", true, false},
+		{"insert", `{"insert": "orders", "documents": [{"a": 1}]}`, "insert", true, false},
+		{"update", `{"update": "orders", "updates": [{"q": {"_id": 1}, "u": {"$set": {"a": 2}}}]}`, "update", true, false},
+		{"delete", `{"delete": "orders", "deletes": [{"q": {"_id": 1}, "limit": 1}]}`, "delete", true, false},
+		{"createIndexes", `{"createIndexes": "orders", "indexes": [{"key": {"a": 1}, "name": "idx_a"}]}`, "createindexes", true, true},
+		{"drop", `{"drop": "orders"}`, "drop", true, true},
+		{"invalid_json", `not-json`, "", true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd, isW, isD := classifyMongoCommand(tc.payload)
+			if cmd != tc.wantCmd || isW != tc.wantWrite || isD != tc.wantDDL {
+				t.Fatalf("classifyMongoCommand(%s) = (%q, %v, %v), want (%q, %v, %v)",
+					tc.name, cmd, isW, isD, tc.wantCmd, tc.wantWrite, tc.wantDDL)
+			}
+		})
+	}
+}
+
+func TestRedisCommandClassification(t *testing.T) {
+	readCases := [][]string{
+		{"PING"},
+		{"GET", "k1"},
+		{"HGETALL", "user:1"},
+		{"ZRANGE", "rank", "0", "10", "WITHSCORES"},
+		{"SCAN", "0", "MATCH", "*"},
+		{"XRANGE", "stream1", "-", "+", "COUNT", "20"},
+		{"CONFIG", "GET", "maxmemory"},
+		{"INFO", "memory"},
+		{"SLOWLOG", "GET", "10"},
+	}
+	for _, toks := range readCases {
+		if isRedisAlwaysBlockedCommand(toks) {
+			t.Fatalf("read command %v must not be blocked", toks)
+		}
+		if !isRedisReadOnlyCommand(toks) {
+			t.Fatalf("expected %v to be classified read-only", toks)
+		}
+	}
+
+	writeCases := [][]string{
+		{"SET", "k1", "v1"},
+		{"DEL", "k1"},
+		{"EXPIRE", "k1", "60"},
+		{"HSET", "h1", "f1", "v1"},
+		{"LPUSH", "l1", "v1"},
+		{"SADD", "s1", "m1"},
+		{"ZADD", "z1", "1", "m1"},
+		{"XADD", "st1", "*", "a", "1"},
+	}
+	for _, toks := range writeCases {
+		if isRedisAlwaysBlockedCommand(toks) {
+			t.Fatalf("normal write %v must not be always-blocked", toks)
+		}
+		if isRedisReadOnlyCommand(toks) {
+			t.Fatalf("expected %v to be classified as write", toks)
+		}
+	}
+
+	blockedCases := [][]string{
+		{"FLUSHALL"},
+		{"FLUSHDB"},
+		{"SHUTDOWN"},
+		{"CONFIG", "SET", "maxmemory", "0"},
+		{"DEBUG", "SEGFAULT"},
+	}
+	for _, toks := range blockedCases {
+		if !isRedisAlwaysBlockedCommand(toks) {
+			t.Fatalf("expected %v to be always-blocked", toks)
+		}
+	}
+}
+
+func TestMongoAndRedisGovernanceProdVsDevAudit(t *testing.T) {
+	mockW := &worker.MockClient{
+		QueryFn: func(_ context.Context, p worker.QueryParams) (worker.QueryResult, error) {
+			return worker.QueryResult{
+				Columns:     []string{"document"},
+				ColumnTypes: []string{"json"},
+				Rows:        [][]any{{`{"ok":1}`}},
+				ElapsedMs:   5,
+			}, nil
+		},
+	}
+
+	ts, st, _ := setupTestServerWithMock(t, mockW)
+	client := ts.Client()
+
+	resp, raw := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/bootstrap", "", map[string]any{
+		"username": "admin", "displayName": "Admin", "email": "admin@quesail.io", "password": "AdminPass123!",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("bootstrap failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var boot struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &boot)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/roles", boot.AccessToken, map[string]any{
+		"roleCode": "dev_writer",
+		"roleName": "Dev Writer",
+		"perms": map[string]any{
+			"menus":        []string{"workbench", "tickets"},
+			"capabilities": []string{"query:read", "query:write_direct", "ticket:submit_sql"},
+		},
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create role failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var roleOut struct {
+		Role db.Role `json:"role"`
+	}
+	_ = json.Unmarshal(raw, &roleOut)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users", boot.AccessToken, map[string]any{
+		"username": "dev1", "displayName": "Dev One", "email": "dev1@quesail.io",
+		"password": "DevStrong!2026", "mustResetPw": false, "roleIds": []string{roleOut.Role.ID},
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create user failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var userOut struct {
+		User db.User `json:"user"`
+	}
+	_ = json.Unmarshal(raw, &userOut)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/login", "", map[string]any{
+		"mode": "local", "username": "dev1", "password": "DevStrong!2026",
+	})
+	var devTok struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &devTok)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/projects", boot.AccessToken, map[string]any{
+		"projCode": "p1", "projName": "Proj 1",
+	})
+	var projOut struct {
+		Project db.Project `json:"project"`
+	}
+	_ = json.Unmarshal(raw, &projOut)
+
+	createAsset := func(name, driver, env, dbName string, port int) db.Asset {
+		r, b := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets", boot.AccessToken, map[string]any{
+			"projectId": projOut.Project.ID, "assetName": name, "assetKind": "database",
+			"driverKey": driver, "envTier": env, "host": "127.0.0.1", "port": port, "dbName": dbName,
+		})
+		if r.StatusCode != 201 {
+			t.Fatalf("create asset %s failed (%d): %s", name, r.StatusCode, string(b))
+		}
+		var out struct {
+			Asset db.Asset `json:"asset"`
+		}
+		_ = json.Unmarshal(b, &out)
+		return out.Asset
+	}
+
+	mongoProd := createAsset("mongo-prod", "mongodb", "prod", "appdb", 27017)
+	mongoDev := createAsset("mongo-dev", "mongodb", "dev", "admin", 27017)
+	redisProd := createAsset("redis-prod", "redis", "prod", "0", 6379)
+	redisDev := createAsset("redis-dev", "redis", "dev", "0", 6379)
+
+	// Grant dev1 write on prod (prod policy still blocks direct write), write on mongo-dev.test, read on redis-dev.
+	for _, g := range []map[string]any{
+		{"assetId": mongoProd.ID, "databaseName": "appdb", "schemaName": "*", "accessMode": "write"},
+		{"assetId": mongoDev.ID, "databaseName": "test", "schemaName": "*", "accessMode": "write"},
+		{"assetId": redisProd.ID, "databaseName": "*", "schemaName": "*", "accessMode": "write"},
+		{"assetId": redisDev.ID, "databaseName": "*", "schemaName": "*", "accessMode": "read"},
+	} {
+		r, b := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users/"+userOut.User.ID+"/grants", boot.AccessToken, g)
+		if r.StatusCode != 201 {
+			t.Fatalf("grant failed (%d): %s", r.StatusCode, string(b))
+		}
+	}
+
+	// 1) Prod MongoDB allows find, blocks insert with 403 ticket_required.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+mongoProd.ID+"/query", devTok.AccessToken, map[string]any{
+		"database": "appdb",
+		"sql":      `{"find": "orders", "limit": 10}`,
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected 200 on prod mongo find, got %d: %s", resp.StatusCode, string(raw))
+	}
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+mongoProd.ID+"/query", devTok.AccessToken, map[string]any{
+		"database": "appdb",
+		"sql":      `{"insert": "orders", "documents": [{"a": 1}]}`,
+	})
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 blocking direct insert on prod mongo, got %d: %s", resp.StatusCode, string(raw))
+	}
+
+	// 2) Dev MongoDB allows write on granted "test" and records audit log with module=mongodb, action=mongo_insert.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+mongoDev.ID+"/query", devTok.AccessToken, map[string]any{
+		"database": "test",
+		"sql":      `{"insert": "orders", "documents": [{"a": 1}]}`,
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected 200 on dev mongo insert, got %d: %s", resp.StatusCode, string(raw))
+	}
+	logs, err := st.ListAuditLogs(context.Background(), db.AuditFilter{AssetID: mongoDev.ID, Limit: 10})
+	if err != nil {
+		t.Fatalf("ListAuditLogs: %v", err)
+	}
+	if len(logs) == 0 || logs[0].OpKind != "mongodb" || logs[0].OpAction != "mongo_insert" {
+		t.Fatalf("expected mongodb mongo_insert audit log, got %+v", logs)
+	}
+
+	// 3) Prod Redis blocks SET/DEL/EXPIRE; Dev blocks FLUSHALL always; Dev read-only grant blocks SET.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/multimodal/"+redisProd.ID+"/redis/command", devTok.AccessToken, map[string]any{
+		"db":      0,
+		"command": "EXPIRE user:1 60",
+	})
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 on prod redis EXPIRE, got %d: %s", resp.StatusCode, string(raw))
+	}
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/multimodal/"+redisDev.ID+"/redis/command", boot.AccessToken, map[string]any{
+		"db":      0,
+		"command": "FLUSHALL",
+	})
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 always blocking FLUSHALL, got %d: %s", resp.StatusCode, string(raw))
+	}
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/multimodal/"+redisDev.ID+"/redis/command", devTok.AccessToken, map[string]any{
+		"db":      0,
+		"command": "SET k1 v1",
+	})
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 on dev redis write for read-only grant, got %d: %s", resp.StatusCode, string(raw))
+	}
+}
