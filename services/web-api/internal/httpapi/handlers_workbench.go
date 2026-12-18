@@ -242,6 +242,303 @@ func (s *Server) handleWorkbenchTableDetail(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) handleWorkbenchStatementTemplate(w http.ResponseWriter, r *http.Request) {
+	p, _ := rbac.FromContext(r.Context())
+	var req struct {
+		RequestID string `json:"requestId"`
+		Database  string `json:"database"`
+		Schema    string `json:"schema"`
+		Table     string `json:"table"`
+		Kind      string `json:"kind"`
+		Key       string `json:"key"`
+		Template  string `json:"template"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	req.Table = strings.TrimSpace(req.Table)
+	if req.Table == "" {
+		writeError(w, http.StatusBadRequest, "missing_table", "表名不能为空")
+		return
+	}
+	tpl := strings.ToLower(strings.TrimSpace(req.Template))
+	switch tpl {
+	case "select", "count", "insert", "update", "delete":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_template", "不支持的 SQL 模板类型")
+		return
+	}
+	asset, ok := s.loadAuthorizedAssetScope(w, r, r.PathValue("assetId"), req.Database, req.Schema, req.Table)
+	if !ok {
+		return
+	}
+	prof, err := s.inspection.BuildWorkerProfile(asset)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "decrypt_failed", err.Error())
+		return
+	}
+	res, err := s.worker.StatementTemplate(r.Context(), worker.StatementTemplateParams{
+		RequestID:    firstString(strings.TrimSpace(req.RequestID), db.NewUUIDv7()),
+		TenantUserID: p.User.ID,
+		Profile:      prof,
+		Database:     firstString(req.Database, asset.DBName),
+		Schema:       req.Schema,
+		Table:        req.Table,
+		Kind:         req.Kind,
+		Key:          req.Key,
+		Template:     tpl,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "worker_statement_template_failed", enrichWorkerError(asset, err))
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleWorkbenchTableActionSQL(w http.ResponseWriter, r *http.Request) {
+	p, _ := rbac.FromContext(r.Context())
+	var req struct {
+		RequestID  string `json:"requestId"`
+		Database   string `json:"database"`
+		Schema     string `json:"schema"`
+		Table      string `json:"table"`
+		Kind       string `json:"kind"`
+		Key        string `json:"key"`
+		Action     string `json:"action"`
+		TargetName string `json:"targetName"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	req.Table = strings.TrimSpace(req.Table)
+	if req.Table == "" {
+		writeError(w, http.StatusBadRequest, "missing_table", "对象名不能为空")
+		return
+	}
+	act := strings.ToLower(strings.TrimSpace(req.Action))
+	switch act {
+	case "rename", "copy_structure", "copy_data", "truncate", "drop", "drop_cascade", "refresh_mv", "call":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_action", "不支持的对象 SQL 操作类型")
+		return
+	}
+	asset, ok := s.loadAuthorizedAssetScope(w, r, r.PathValue("assetId"), req.Database, req.Schema, req.Table)
+	if !ok {
+		return
+	}
+	prof, err := s.inspection.BuildWorkerProfile(asset)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "decrypt_failed", err.Error())
+		return
+	}
+	res, err := s.worker.TableActionSQL(r.Context(), worker.TableActionSQLParams{
+		RequestID:    firstString(strings.TrimSpace(req.RequestID), db.NewUUIDv7()),
+		TenantUserID: p.User.ID,
+		Profile:      prof,
+		Database:     firstString(req.Database, asset.DBName),
+		Schema:       req.Schema,
+		Table:        req.Table,
+		Kind:         req.Kind,
+		Key:          req.Key,
+		Action:       act,
+		TargetName:   strings.TrimSpace(req.TargetName),
+	})
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "worker_table_action_sql_failed", enrichWorkerError(asset, err))
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleWorkbenchExportResult(w http.ResponseWriter, r *http.Request) {
+	p, _ := rbac.FromContext(r.Context())
+	var req struct {
+		RequestID   string                     `json:"requestId"`
+		Database    string                     `json:"database"`
+		Schema      string                     `json:"schema"`
+		TableName   string                     `json:"tableName"`
+		Format      string                     `json:"format"`
+		Columns     []string                   `json:"columns"`
+		ColumnTypes []string                   `json:"columnTypes"`
+		Rows        [][]any                    `json:"rows"`
+		Options     worker.ExportResultOptions `json:"options"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if len(req.Columns) == 0 {
+		writeError(w, http.StatusBadRequest, "missing_columns", "导出列不能为空")
+		return
+	}
+	fmtKey := strings.ToLower(strings.TrimSpace(req.Format))
+	switch fmtKey {
+	case "sql", "csv", "json", "markdown", "html", "ndjson", "xlsx":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_format", "不支持的导出格式")
+		return
+	}
+	asset, ok := s.loadAuthorizedAsset(w, r, r.PathValue("assetId"), req.Database, "")
+	if !ok {
+		return
+	}
+	prof, err := s.inspection.BuildWorkerProfile(asset)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "decrypt_failed", err.Error())
+		return
+	}
+	res, err := s.worker.ExportResult(r.Context(), worker.ExportResultParams{
+		RequestID:    firstString(strings.TrimSpace(req.RequestID), db.NewUUIDv7()),
+		TenantUserID: p.User.ID,
+		Profile:      prof,
+		Database:     firstString(req.Database, asset.DBName),
+		Schema:       strings.TrimSpace(req.Schema),
+		TableName:    strings.TrimSpace(req.TableName),
+		Format:       fmtKey,
+		Columns:      req.Columns,
+		ColumnTypes:  req.ColumnTypes,
+		Rows:         req.Rows,
+		Options:      req.Options,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "worker_export_result_failed", enrichWorkerError(asset, err))
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleWorkbenchSchemaCompare(w http.ResponseWriter, r *http.Request) {
+	p, _ := rbac.FromContext(r.Context())
+	var req struct {
+		RequestID      string                      `json:"requestId"`
+		SourceAssetID  string                      `json:"sourceAssetId"`
+		TargetAssetID  string                      `json:"targetAssetId"`
+		SourceDatabase string                      `json:"sourceDatabase"`
+		TargetDatabase string                      `json:"targetDatabase"`
+		SourceSchema   string                      `json:"sourceSchema"`
+		TargetSchema   string                      `json:"targetSchema"`
+		Options        worker.SchemaCompareOptions `json:"options"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	srcAsset, ok := s.loadAuthorizedAssetScope(w, r, req.SourceAssetID, req.SourceDatabase, req.SourceSchema, "")
+	if !ok {
+		return
+	}
+	tgtAsset, ok := s.loadAuthorizedAssetScope(w, r, req.TargetAssetID, req.TargetDatabase, req.TargetSchema, "")
+	if !ok {
+		return
+	}
+	srcProf, err := s.inspection.BuildWorkerProfile(srcAsset)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "decrypt_failed", err.Error())
+		return
+	}
+	tgtProf, err := s.inspection.BuildWorkerProfile(tgtAsset)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "decrypt_failed", err.Error())
+		return
+	}
+	srcProf.ReadOnly = true
+	tgtProf.ReadOnly = true
+
+	opts := req.Options
+	if !opts.IncludeTables && !opts.IncludeViews {
+		opts.IncludeTables = true
+		opts.IncludeViews = true
+		opts.IgnoreTableOptions = true
+		opts.IgnoreAutoIncrement = true
+		opts.CaseInsensitiveNames = true
+		opts.DetectRenames = true
+	}
+
+	res, err := s.worker.SchemaCompare(r.Context(), worker.SchemaCompareParams{
+		RequestID:      firstString(strings.TrimSpace(req.RequestID), db.NewUUIDv7()),
+		TenantUserID:   p.User.ID,
+		SourceProfile:  srcProf,
+		TargetProfile:  tgtProf,
+		SourceDatabase: firstString(req.SourceDatabase, srcAsset.DBName),
+		TargetDatabase: firstString(req.TargetDatabase, tgtAsset.DBName),
+		SourceSchema:   strings.TrimSpace(req.SourceSchema),
+		TargetSchema:   strings.TrimSpace(req.TargetSchema),
+		Options:        opts,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "worker_schema_compare_failed", enrichWorkerError(tgtAsset, err))
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleWorkbenchDataCompare(w http.ResponseWriter, r *http.Request) {
+	p, _ := rbac.FromContext(r.Context())
+	var req struct {
+		RequestID      string                    `json:"requestId"`
+		SourceAssetID  string                    `json:"sourceAssetId"`
+		TargetAssetID  string                    `json:"targetAssetId"`
+		SourceDatabase string                    `json:"sourceDatabase"`
+		TargetDatabase string                    `json:"targetDatabase"`
+		SourceSchema   string                    `json:"sourceSchema"`
+		TargetSchema   string                    `json:"targetSchema"`
+		SourceTable    string                    `json:"sourceTable"`
+		TargetTable    string                    `json:"targetTable"`
+		Options        worker.DataCompareOptions `json:"options"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	req.SourceTable = strings.TrimSpace(req.SourceTable)
+	req.TargetTable = strings.TrimSpace(req.TargetTable)
+	if req.SourceTable == "" || req.TargetTable == "" {
+		writeError(w, http.StatusBadRequest, "missing_table", "源表和目标表均不能为空")
+		return
+	}
+	srcAsset, ok := s.loadAuthorizedAssetScope(w, r, req.SourceAssetID, req.SourceDatabase, req.SourceSchema, req.SourceTable)
+	if !ok {
+		return
+	}
+	tgtAsset, ok := s.loadAuthorizedAssetScope(w, r, req.TargetAssetID, req.TargetDatabase, req.TargetSchema, req.TargetTable)
+	if !ok {
+		return
+	}
+	srcProf, err := s.inspection.BuildWorkerProfile(srcAsset)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "decrypt_failed", err.Error())
+		return
+	}
+	tgtProf, err := s.inspection.BuildWorkerProfile(tgtAsset)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "decrypt_failed", err.Error())
+		return
+	}
+	srcProf.ReadOnly = true
+	tgtProf.ReadOnly = true
+
+	res, err := s.worker.DataCompare(r.Context(), worker.DataCompareParams{
+		RequestID:      firstString(strings.TrimSpace(req.RequestID), db.NewUUIDv7()),
+		TenantUserID:   p.User.ID,
+		SourceProfile:  srcProf,
+		TargetProfile:  tgtProf,
+		SourceDatabase: firstString(req.SourceDatabase, srcAsset.DBName),
+		TargetDatabase: firstString(req.TargetDatabase, tgtAsset.DBName),
+		SourceSchema:   strings.TrimSpace(req.SourceSchema),
+		TargetSchema:   strings.TrimSpace(req.TargetSchema),
+		SourceTable:    req.SourceTable,
+		TargetTable:    req.TargetTable,
+		Options:        req.Options,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "worker_data_compare_failed", enrichWorkerError(tgtAsset, err))
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleWorkbenchTableDDLPreview(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Database string          `json:"database"`
@@ -896,6 +1193,12 @@ func (s *Server) handleWorkbenchPostAction(w http.ResponseWriter, r *http.Reques
 		s.handleWorkbenchCatalog(w, r)
 	case "table-detail":
 		s.handleWorkbenchTableDetail(w, r)
+	case "statement-template":
+		s.handleWorkbenchStatementTemplate(w, r)
+	case "table-action-sql":
+		s.handleWorkbenchTableActionSQL(w, r)
+	case "export-result":
+		s.handleWorkbenchExportResult(w, r)
 	case "table-ddl-preview":
 		s.handleWorkbenchTableDDLPreview(w, r)
 	case "object-source":

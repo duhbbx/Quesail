@@ -298,6 +298,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/sql-lint/test", s.rbac.Middleware("", s.handleTestSQLLintRules))
 	mux.HandleFunc("POST /api/v1/workbench/{assetId}/exports", s.rbac.Middleware("export:direct", s.handleCreateExport))
 	mux.HandleFunc("POST /api/v1/workbench/{assetId}/table-data/commit", s.rbac.Middleware("query:read", s.handleWorkbenchTableDataCommit))
+	mux.HandleFunc("POST /api/v1/workbench/schema-compare", s.rbac.Middleware("query:read", s.handleWorkbenchSchemaCompare))
+	mux.HandleFunc("POST /api/v1/workbench/data-compare", s.rbac.Middleware("query:read", s.handleWorkbenchDataCompare))
 	mux.HandleFunc("GET /api/v1/workbench/lsp", s.rbac.Middleware("query:read", s.handleWorkbenchLSP))
 	mux.HandleFunc("POST /api/v1/workbench/{assetId}/{action}", s.rbac.Middleware("query:read", s.handleWorkbenchPostAction))
 

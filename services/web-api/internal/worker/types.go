@@ -389,6 +389,230 @@ type TableDetailResult struct {
 	Exists         bool            `json:"exists"`
 }
 
+// StatementTemplateParams configures worker.statement_template.
+type StatementTemplateParams struct {
+	RequestID    string  `json:"requestId"`
+	TenantUserID string  `json:"tenantUserId"`
+	Profile      Profile `json:"profile"`
+	Database     string  `json:"database,omitempty"`
+	Schema       string  `json:"schema,omitempty"`
+	Table        string  `json:"table"`
+	Kind         string  `json:"kind,omitempty"`
+	Key          string  `json:"key,omitempty"`
+	Template     string  `json:"template"`
+}
+
+// StatementTemplateResult is returned by worker.statement_template.
+type StatementTemplateResult struct {
+	SQL      string `json:"sql"`
+	Template string `json:"template"`
+	Table    string `json:"table,omitempty"`
+	Schema   string `json:"schema,omitempty"`
+	Database string `json:"database,omitempty"`
+}
+
+// TableActionSQLParams configures worker.table_action_sql.
+type TableActionSQLParams struct {
+	RequestID    string  `json:"requestId"`
+	TenantUserID string  `json:"tenantUserId"`
+	Profile      Profile `json:"profile"`
+	Database     string  `json:"database,omitempty"`
+	Schema       string  `json:"schema,omitempty"`
+	Table        string  `json:"table"`
+	Kind         string  `json:"kind,omitempty"`
+	Key          string  `json:"key,omitempty"`
+	Action       string  `json:"action"`
+	TargetName   string  `json:"targetName,omitempty"`
+}
+
+// TableActionSQLResult is returned by worker.table_action_sql.
+type TableActionSQLResult struct {
+	SQL      string `json:"sql"`
+	Action   string `json:"action"`
+	Table    string `json:"table,omitempty"`
+	Schema   string `json:"schema,omitempty"`
+	Database string `json:"database,omitempty"`
+}
+
+// SchemaCompareOptions configures worker.schema_compare.
+type SchemaCompareOptions struct {
+	IgnoreComments       bool   `json:"ignoreComments"`
+	IgnoreTableOptions   bool   `json:"ignoreTableOptions"`
+	IgnoreAutoIncrement  bool   `json:"ignoreAutoIncrement"`
+	CaseInsensitiveNames bool   `json:"caseInsensitiveNames"`
+	DetectRenames        bool   `json:"detectRenames"`
+	IncludeTables        bool   `json:"includeTables"`
+	IncludeViews         bool   `json:"includeViews"`
+	NameFilter           string `json:"nameFilter,omitempty"`
+}
+
+// SchemaCompareParams configures worker.schema_compare.
+type SchemaCompareParams struct {
+	RequestID      string               `json:"requestId"`
+	TenantUserID   string               `json:"tenantUserId"`
+	SourceProfile  Profile              `json:"sourceProfile"`
+	TargetProfile  Profile              `json:"targetProfile"`
+	SourceDatabase string               `json:"sourceDatabase,omitempty"`
+	TargetDatabase string               `json:"targetDatabase,omitempty"`
+	SourceSchema   string               `json:"sourceSchema,omitempty"`
+	TargetSchema   string               `json:"targetSchema,omitempty"`
+	Options        SchemaCompareOptions `json:"options"`
+}
+
+type SchemaComparePropertyDiff struct {
+	Property    string `json:"property"`
+	SourceValue string `json:"sourceValue"`
+	TargetValue string `json:"targetValue"`
+}
+
+type SchemaCompareColumn struct {
+	Name            string `json:"name"`
+	Type            string `json:"type"`
+	Nullable        bool   `json:"nullable"`
+	PrimaryKey      bool   `json:"primaryKey"`
+	PrimaryKeyOrder int    `json:"primaryKeyOrder,omitempty"`
+	AutoIncrement   bool   `json:"autoIncrement,omitempty"`
+	DefaultValue    string `json:"defaultValue,omitempty"`
+	Comment         string `json:"comment,omitempty"`
+}
+
+type SchemaCompareObjectDiff struct {
+	ObjectKind        string                      `json:"objectKind"`
+	ObjectName        string                      `json:"objectName"`
+	SourceSchema      string                      `json:"sourceSchema"`
+	TargetSchema      string                      `json:"targetSchema"`
+	SourceMatchedName string                      `json:"sourceMatchedName,omitempty"`
+	Kind              string                      `json:"kind"`
+	Properties        []SchemaComparePropertyDiff `json:"properties"`
+	SourceColumns     []SchemaCompareColumn       `json:"sourceColumns"`
+	TargetColumns     []SchemaCompareColumn       `json:"targetColumns"`
+	SyncSQL           string                      `json:"syncSql"`
+}
+
+// SchemaCompareResult is returned by worker.schema_compare.
+type SchemaCompareResult struct {
+	SourceSchema      string                    `json:"sourceSchema"`
+	TargetSchema      string                    `json:"targetSchema"`
+	IdenticalCount    int                       `json:"identicalCount"`
+	OnlyInSourceCount int                       `json:"onlyInSourceCount"`
+	OnlyInTargetCount int                       `json:"onlyInTargetCount"`
+	ModifiedCount     int                       `json:"modifiedCount"`
+	Warnings          []string                  `json:"warnings"`
+	Diffs             []SchemaCompareObjectDiff `json:"diffs"`
+	AllSyncSQL        string                    `json:"allSyncSql"`
+}
+
+// DataCompareOptions configures worker.data_compare.
+type DataCompareOptions struct {
+	KeyColumns             []string `json:"keyColumns,omitempty"`
+	MaxRows                int      `json:"maxRows,omitempty"`
+	FloatEpsilon           float64  `json:"floatEpsilon,omitempty"`
+	TrimStrings            bool     `json:"trimStrings,omitempty"`
+	NullEqualsEmpty        bool     `json:"nullEqualsEmpty,omitempty"`
+	CaseInsensitiveStrings bool     `json:"caseInsensitiveStrings,omitempty"`
+}
+
+// DataCompareParams configures worker.data_compare.
+type DataCompareParams struct {
+	RequestID      string             `json:"requestId"`
+	TenantUserID   string             `json:"tenantUserId"`
+	SourceProfile  Profile            `json:"sourceProfile"`
+	TargetProfile  Profile            `json:"targetProfile"`
+	SourceDatabase string             `json:"sourceDatabase,omitempty"`
+	TargetDatabase string             `json:"targetDatabase,omitempty"`
+	SourceSchema   string             `json:"sourceSchema,omitempty"`
+	TargetSchema   string             `json:"targetSchema,omitempty"`
+	SourceTable    string             `json:"sourceTable"`
+	TargetTable    string             `json:"targetTable"`
+	Options        DataCompareOptions `json:"options"`
+}
+
+type DataCompareRowDiff struct {
+	Kind           string `json:"kind"`
+	KeyValues      []any  `json:"keyValues"`
+	SourceValues   []any  `json:"sourceValues"`
+	TargetValues   []any  `json:"targetValues"`
+	ChangedColumns []int  `json:"changedColumns"`
+	SyncSQL        string `json:"syncSql"`
+}
+
+// DataCompareResult is returned by worker.data_compare.
+type DataCompareResult struct {
+	Columns           []string             `json:"columns"`
+	KeyColumns        []string             `json:"keyColumns"`
+	IdenticalCount    int                  `json:"identicalCount"`
+	OnlyInSourceCount int                  `json:"onlyInSourceCount"`
+	OnlyInTargetCount int                  `json:"onlyInTargetCount"`
+	DifferentCount    int                  `json:"differentCount"`
+	Truncated         bool                 `json:"truncated"`
+	Warnings          []string             `json:"warnings"`
+	Diffs             []DataCompareRowDiff `json:"diffs"`
+	AllSyncSQL        string               `json:"allSyncSql"`
+}
+
+// ObjectDependenciesParams configures worker.object_dependencies.
+type ObjectDependenciesParams struct {
+	RequestID     string       `json:"requestId"`
+	TenantUserID  string       `json:"tenantUserId"`
+	Profile       Profile      `json:"profile"`
+	Database      string       `json:"database,omitempty"`
+	Node          *CatalogNode `json:"node,omitempty"`
+	CompleteGraph bool         `json:"completeGraph"`
+}
+
+type CatalogDependencyObject struct {
+	Kind      string `json:"kind"`
+	Database  string `json:"database"`
+	Schema    string `json:"schema"`
+	Object    string `json:"object"`
+	Container string `json:"container"`
+	Detail    string `json:"detail"`
+}
+
+type CatalogDependencyEdge struct {
+	Dependent  CatalogDependencyObject `json:"dependent"`
+	Referenced CatalogDependencyObject `json:"referenced"`
+}
+
+// ObjectDependenciesResult is returned by worker.object_dependencies.
+type ObjectDependenciesResult struct {
+	Edges     []CatalogDependencyEdge `json:"edges"`
+	Metadata  bool                    `json:"metadata"`
+	Truncated bool                    `json:"truncated"`
+	Warning   string                  `json:"warning"`
+	Error     string                  `json:"error"`
+}
+
+// ExportResultOptions configures worker.export_result.
+type ExportResultOptions struct {
+	MinimalIdentifierQuoting bool   `json:"minimalIdentifierQuoting,omitempty"`
+	EscapeSpreadsheetFormula bool   `json:"escapeSpreadsheetFormulas,omitempty"`
+	CsvNullText              string `json:"csvNullText,omitempty"`
+}
+
+// ExportResultParams configures worker.export_result.
+type ExportResultParams struct {
+	RequestID    string              `json:"requestId"`
+	TenantUserID string              `json:"tenantUserId"`
+	Profile      Profile             `json:"profile"`
+	Database     string              `json:"database,omitempty"`
+	Schema       string              `json:"schema,omitempty"`
+	TableName    string              `json:"tableName,omitempty"`
+	Format       string              `json:"format"`
+	Columns      []string            `json:"columns"`
+	ColumnTypes  []string            `json:"columnTypes,omitempty"`
+	Rows         [][]any             `json:"rows"`
+	Options      ExportResultOptions `json:"options,omitempty"`
+}
+
+// ExportResultResult is returned by worker.export_result.
+type ExportResultResult struct {
+	Content  string `json:"content"`
+	Encoding string `json:"encoding"`
+	MimeType string `json:"mimeType"`
+	RowCount int64  `json:"rowCount"`
+}
+
 // TableDDLPreviewParams configures worker.table_ddl_preview.
 type TableDDLPreviewParams struct {
 	Profile Profile         `json:"profile"`
@@ -440,20 +664,20 @@ type TableDataParams struct {
 
 // TableDataResult is returned by worker.table_data.
 type TableDataResult struct {
-	Columns           []string `json:"columns"`
-	ColumnTypes       []string `json:"columnTypes"`
-	Rows              [][]any  `json:"rows"`
-	HasMore           bool     `json:"hasMore"`
-	Editable          bool     `json:"editable"`
-	ReadOnlyReason    string   `json:"readOnlyReason"`
+	Columns              []string          `json:"columns"`
+	ColumnTypes          []string          `json:"columnTypes"`
+	Rows                 [][]any           `json:"rows"`
+	HasMore              bool              `json:"hasMore"`
+	Editable             bool              `json:"editable"`
+	ReadOnlyReason       string            `json:"readOnlyReason"`
 	PrimaryKeyColumns    []string          `json:"primaryKeyColumns"`
 	ProtectedColumns     map[string]string `json:"protectedColumns,omitempty"`
 	AutoIncrementColumns []string          `json:"autoIncrementColumns,omitempty"`
 	Versions             []string          `json:"versions,omitempty"`
-	ElapsedMs         int64    `json:"elapsedMs"`
-	Truncated         bool     `json:"truncated"`
-	CellTruncated     bool     `json:"cellTruncated"`
-	Error             string   `json:"error,omitempty"`
+	ElapsedMs            int64             `json:"elapsedMs"`
+	Truncated            bool              `json:"truncated"`
+	CellTruncated        bool              `json:"cellTruncated"`
+	Error                string            `json:"error,omitempty"`
 }
 
 // DataCommitParams configures worker.data_commit.
@@ -722,7 +946,13 @@ type Client interface {
 	Schema(ctx context.Context, p SchemaParams) (SchemaResult, error)
 	Catalog(ctx context.Context, p CatalogParams) (CatalogResult, error)
 	TableDetail(ctx context.Context, p TableDetailParams) (TableDetailResult, error)
+	StatementTemplate(ctx context.Context, p StatementTemplateParams) (StatementTemplateResult, error)
+	TableActionSQL(ctx context.Context, p TableActionSQLParams) (TableActionSQLResult, error)
 	TableDDLPreview(ctx context.Context, p TableDDLPreviewParams) (TableDDLPreviewResult, error)
+	SchemaCompare(ctx context.Context, p SchemaCompareParams) (SchemaCompareResult, error)
+	DataCompare(ctx context.Context, p DataCompareParams) (DataCompareResult, error)
+	ObjectDependencies(ctx context.Context, p ObjectDependenciesParams) (ObjectDependenciesResult, error)
+	ExportResult(ctx context.Context, p ExportResultParams) (ExportResultResult, error)
 	ObjectSource(ctx context.Context, p ObjectSourceParams) (ObjectSourceResult, error)
 	TableData(ctx context.Context, p TableDataParams) (TableDataResult, error)
 	DataCommit(ctx context.Context, p DataCommitParams) (DataCommitResult, error)

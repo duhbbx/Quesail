@@ -55,6 +55,7 @@ import { TableImportWizardModal } from './TableImportWizardModal';
 import type { InspectedCellPayload } from './workbenchTypes';
 import { showErrorModal } from '../ErrorDialog';
 import { formatQualifiedSqlName, quoteSqlIdentifier } from '../../utils/sqlIdentifiers';
+import { buildSelectRowLimitSql } from '../../utils/sqlDmlTemplates';
 
 interface TableDataTabViewProps {
   asset: AssetItem | null;
@@ -221,9 +222,9 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
       if (onOpenRelatedTable) {
         onOpenRelatedTable({ schema: targetSchema, table: targetTable, whereClause });
       } else if (onOpenInQuery) {
-        const qualified = formatQualifiedSqlName([targetSchema, targetTable], asset?.driverKey);
+        const qualified = formatQualifiedSqlName([targetSchema, targetTable], asset?.driverKey, 'always');
         onOpenInQuery(
-          `SELECT *\nFROM ${qualified}\nWHERE ${whereClause}\nLIMIT 100;`,
+          buildSelectRowLimitSql('*', qualified, asset?.driverKey, { whereClause, limit: 100 }),
           `FK: ${targetTable}`
         );
       }
@@ -487,71 +488,62 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
     message.success(`已复制 ${clones.length} 行为新草稿行`);
   };
 
-  const handleExportTable = (fmt: 'csv' | 'json' | 'sql_insert' | 'markdown') => {
+  const handleExportTable = async (fmt: 'csv' | 'json' | 'sql_insert' | 'markdown') => {
     if (!data || rows.length === 0) {
       message.warning('当前页无数据可导出');
       return;
     }
-    const exportRows = rows.filter((r) => !r.isDeleted);
-    const fullName = formatQualifiedSqlName([schema, table], asset?.driverKey);
-    if (fmt === 'markdown') {
-      const cols = visibleColIndices.map((ci) => data.columns[ci]);
-      const head = `| ${cols.join(' | ')} |`;
-      const sep = `| ${cols.map(() => '---').join(' | ')} |`;
-      const body = exportRows.map(
-        (r) => `| ${visibleColIndices.map((ci) => String(r.values[ci] ?? 'NULL').replace(/\|/g, '\\|')).join(' | ')} |`
-      );
-      navigator.clipboard?.writeText([head, sep, ...body].join('\n'));
-      message.success('已复制 Markdown 表格到剪贴板');
+    if (!asset) {
+      message.warning('请先选择数据源');
       return;
     }
-    let content = '';
-    const ext = fmt === 'sql_insert' ? 'sql' : fmt;
-    let mime = 'text/plain;charset=utf-8';
-    if (fmt === 'json') {
-      const objs = exportRows.map((r) => {
-        const obj: Record<string, unknown> = {};
-        data.columns.forEach((col, i) => {
-          obj[col] = r.values[i];
-        });
-        return obj;
+    const exportRows = rows.filter((r) => !r.isDeleted);
+    const colIndices = fmt === 'markdown' ? visibleColIndices : data.columns.map((_, idx) => idx);
+    const selectedCols = colIndices.map((ci) => data.columns[ci]);
+    const selectedTypes = colIndices.map((ci) => data.columnTypes?.[ci] || '');
+    const selectedValues = exportRows.map((r) => colIndices.map((ci) => r.values[ci] ?? null));
+
+    try {
+      const res = await api.exportResult(asset.id, {
+        database: database || asset.dbName,
+        schema,
+        tableName: table,
+        format: fmt === 'sql_insert' ? 'sql' : fmt,
+        columns: selectedCols,
+        columnTypes: selectedTypes,
+        rows: selectedValues
       });
-      content = JSON.stringify(objs, null, 2);
-      mime = 'application/json';
-    } else if (fmt === 'sql_insert') {
-      const cols = data.columns.map((col) => quoteSqlIdentifier(col, asset?.driverKey)).join(', ');
-      content = exportRows
-        .map((r) => {
-          const vals = r.values
-            .map((v) => {
-              if (v === null || v === undefined) return 'NULL';
-              if (typeof v === 'number' || typeof v === 'boolean') return String(v);
-              return `'${String(v).replace(/'/g, "''")}'`;
-            })
-            .join(', ');
-          return `INSERT INTO ${fullName} (${cols}) VALUES (${vals});`;
-        })
-        .join('\n');
-    } else {
-      const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-      content = [data.columns.map(esc).join(','), ...exportRows.map((r) => r.values.map(esc).join(','))].join('\n');
-      mime = 'text/csv;charset=utf-8';
+
+      if (fmt === 'markdown') {
+        await navigator.clipboard?.writeText(res.content);
+        message.success('已复制 Markdown 表格到剪贴板');
+        return;
+      }
+
+      const ext = fmt === 'sql_insert' ? 'sql' : fmt;
+      const blob = new Blob([res.content], { type: res.mimeType || 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${table}-${Date.now()}.${ext}`;
+      a.click();
+      URL.revokeObjectURL(url);
+      message.success(`已导出 ${exportRows.length} 行`);
+    } catch (err) {
+      showErrorModal({
+        key: `table-export:${asset.id}:${table}`,
+        title: '导出表数据失败',
+        error: err,
+        asset
+      });
     }
-    const blob = new Blob([content], { type: mime });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${table}-${Date.now()}.${ext}`;
-    a.click();
-    URL.revokeObjectURL(url);
-    message.success(`已导出 ${exportRows.length} 行`);
   };
 
   const exportMenuItems: MenuProps['items'] = [
-    { key: 'csv', label: '导出当前页 CSV', onClick: () => handleExportTable('csv') },
-    { key: 'json', label: '导出当前页 JSON', onClick: () => handleExportTable('json') },
-    { key: 'sql_insert', label: '导出 INSERT SQL', onClick: () => handleExportTable('sql_insert') },
-    { key: 'markdown', label: '复制 Markdown 表格', onClick: () => handleExportTable('markdown') }
+    { key: 'csv', label: '导出当前页 CSV', onClick: () => void handleExportTable('csv') },
+    { key: 'json', label: '导出当前页 JSON', onClick: () => void handleExportTable('json') },
+    { key: 'sql_insert', label: '导出 INSERT SQL', onClick: () => void handleExportTable('sql_insert') },
+    { key: 'markdown', label: '复制 Markdown 表格', onClick: () => void handleExportTable('markdown') }
   ];
 
   const handleDeleteSelected = () => {

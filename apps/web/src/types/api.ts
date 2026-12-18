@@ -1294,8 +1294,12 @@ export interface TableColumnDef {
   scale?: number;
   nullable: boolean;
   primaryKey: boolean;
+  primaryKeyOrder?: number;
   autoIncrement?: boolean;
   defaultValue?: string;
+  default?: string;
+  generated?: string;
+  generation?: string;
   comment?: string;
 }
 
@@ -1368,6 +1372,127 @@ export interface TableDdlPreviewResponse {
   statements?: string[];
   warnings?: string[];
   isDestructive?: boolean;
+}
+
+export type StatementTemplateKind = 'select' | 'count' | 'insert' | 'update' | 'delete';
+
+export interface StatementTemplateResponse {
+  sql: string;
+  template: StatementTemplateKind;
+  table?: string;
+  schema?: string;
+  database?: string;
+}
+
+export type TableActionSqlKind =
+  | 'rename'
+  | 'copy_structure'
+  | 'copy_data'
+  | 'truncate'
+  | 'drop'
+  | 'drop_cascade'
+  | 'refresh_mv'
+  | 'call';
+
+export interface TableActionSqlResponse {
+  sql: string;
+  action: TableActionSqlKind | string;
+  table?: string;
+  schema?: string;
+  database?: string;
+}
+
+export interface SchemaCompareOptionsPayload {
+  ignoreComments?: boolean;
+  ignoreTableOptions?: boolean;
+  ignoreAutoIncrement?: boolean;
+  caseInsensitiveNames?: boolean;
+  detectRenames?: boolean;
+  includeTables?: boolean;
+  includeViews?: boolean;
+  nameFilter?: string;
+}
+
+export interface SchemaComparePropertyDiff {
+  property: string;
+  sourceValue: string;
+  targetValue: string;
+}
+
+export interface SchemaCompareColumn {
+  name: string;
+  type: string;
+  nullable: boolean;
+  primaryKey: boolean;
+  primaryKeyOrder?: number;
+  autoIncrement?: boolean;
+  defaultValue?: string;
+  comment?: string;
+}
+
+export interface SchemaCompareObjectDiff {
+  objectKind: string;
+  objectName: string;
+  sourceSchema: string;
+  targetSchema: string;
+  sourceMatchedName?: string;
+  kind: 'identical' | 'only_source' | 'only_target' | 'modified';
+  properties: SchemaComparePropertyDiff[];
+  sourceColumns: SchemaCompareColumn[];
+  targetColumns: SchemaCompareColumn[];
+  syncSql: string;
+}
+
+export interface SchemaCompareResponse {
+  sourceSchema: string;
+  targetSchema: string;
+  identicalCount: number;
+  onlyInSourceCount: number;
+  onlyInTargetCount: number;
+  modifiedCount: number;
+  warnings: string[];
+  diffs: SchemaCompareObjectDiff[];
+  allSyncSql: string;
+}
+
+export interface DataCompareOptionsPayload {
+  keyColumns?: string[];
+  maxRows?: number;
+  floatEpsilon?: number;
+  trimStrings?: boolean;
+  nullEqualsEmpty?: boolean;
+  caseInsensitiveStrings?: boolean;
+}
+
+export interface DataCompareRowDiff {
+  kind: 'identical' | 'only_source' | 'only_target' | 'modified';
+  keyValues: Array<string | number | boolean | null>;
+  sourceValues: Array<string | number | boolean | null>;
+  targetValues: Array<string | number | boolean | null>;
+  changedColumns: number[];
+  syncSql: string;
+}
+
+export interface DataCompareResponse {
+  columns: string[];
+  keyColumns: string[];
+  identicalCount: number;
+  onlyInSourceCount: number;
+  onlyInTargetCount: number;
+  differentCount: number;
+  truncated: boolean;
+  warnings: string[];
+  diffs: DataCompareRowDiff[];
+  allSyncSql: string;
+}
+
+export type WorkerExportFormat = 'sql' | 'csv' | 'json' | 'markdown' | 'html' | 'ndjson' | 'xlsx';
+
+export interface WorkerExportResultResponse {
+  content: string;
+  encoding: 'utf8' | 'base64' | string;
+  mimeType: string;
+  rowCount: number;
 }
 
 export interface ObjectSourceResponse {

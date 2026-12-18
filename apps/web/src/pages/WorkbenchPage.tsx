@@ -35,14 +35,14 @@ import {
   ToolOutlined,
   UnorderedListOutlined
 } from '@ant-design/icons';
-import { api } from '../api/client';
+import { api, isAuthExpiredError } from '../api/client';
 import { useApp } from '../contexts/AppContext';
 import type { AssetItem, BreakGlassSession, CatalogNode, CatalogNodeKind, SymbolInfoResponse } from '../types/api';
 import { resolvePreferredDatabase } from '../utils/assetScope';
 import { resolveEngineFamily, resolveEngineProfile } from '../utils/engineProfiles';
-import { formatQualifiedSqlName } from '../utils/sqlIdentifiers';
 import { DbDriverIcon } from '../components/DbDriverIcon';
 import { EnvBadge } from '../components/EnvBadge';
+import { showErrorModal } from '../components/ErrorDialog';
 import { inferChangeTicketKind } from '../utils/ticketKinds';
 import { ProdWatermarkGuard } from '../components/ProdWatermarkGuard';
 import { SplitPane } from '../components/workbench/SplitPane';
@@ -263,9 +263,11 @@ export const WorkbenchPage: React.FC = () => {
     user,
     pendingApprovalCount,
     setAccessRequestModalOpen,
+    hasCapability,
     canAccessMenu,
     canAccessAdmin
   } = useApp();
+  const canManageAssets = hasCapability('assets:manage');
 
   const dbAssets = useMemo(() => assets.filter((a) => a.assetKind === 'database'), [assets]);
   const sshAssets = useMemo(() => assets.filter((a) => a.assetKind === 'ssh'), [assets]);
@@ -1152,19 +1154,50 @@ export const WorkbenchPage: React.FC = () => {
       },
       onNewQuery: (sql, title, assetId, database, schema) =>
         handleNewQuery(sql, title, assetId, database, schema),
-      onGenerateSelect: (node, assetOverride) => {
+      onGenerateSelect: async (node, assetOverride) => {
         const targetAsset = assetOverride || selectedAsset;
+        if (!targetAsset) return;
+        const objName = node.table || node.name;
+        const targetDb = node.database || targetAsset.dbName;
         const isMongo =
-          node.kind === 'mongoCollection' || (targetAsset?.driverKey || '').toLowerCase().includes('mongo');
-        const fullName = formatQualifiedSqlName([node.schema, node.table || node.name], targetAsset?.driverKey);
-        const stmt = isMongo
-          ? JSON.stringify({ find: node.table || node.name, limit: 100 }, null, 2)
-          : `SELECT *\nFROM ${fullName}\nLIMIT 100;`;
-        const targetDb = node.database || assetOverride?.dbName;
-        if (activeTab && activeTab.kind === 'query') {
+          node.kind === 'mongoCollection' || (targetAsset.driverKey || '').toLowerCase().includes('mongo');
+        let stmt: string;
+        if (isMongo) {
+          stmt = JSON.stringify({ find: objName, limit: 100 }, null, 2);
+        } else {
+          try {
+            const res = await api.generateStatementTemplate(targetAsset.id, {
+              database: targetDb,
+              schema: node.schema,
+              table: objName,
+              kind: node.kind === 'materialized_view' ? 'materializedView' : node.kind,
+              key: node.rawKey,
+              template: 'select'
+            });
+            stmt = res.sql.trim();
+          } catch (err) {
+            if (isAuthExpiredError(err)) return;
+            showErrorModal({
+              key: `stmt-tpl-select:${targetAsset.id}:${objName}`,
+              title: `生成 ${objName} SELECT 语句失败`,
+              error: err,
+              asset: targetAsset,
+              canManageAssets,
+              onEditAsset: canManageAssets
+                ? (assetItem) => navigate('/admin', { state: { tab: 'assets', editAssetId: assetItem.id } })
+                : undefined,
+              onOpenDrivers: canAccessAdmin
+                ? (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || targetAsset.driverKey } })
+                : undefined
+            });
+            return;
+          }
+        }
+        const activeQueryTabKey = activeTab?.kind === 'query' ? activeTab.key : null;
+        if (activeQueryTabKey) {
           setTabs((prev) =>
             prev.map((tb) =>
-              tb.key === activeTab.key
+              tb.key === activeQueryTabKey
                 ? {
                     ...tb,
                     assetId: assetOverride?.id || tb.assetId,
@@ -1175,7 +1208,7 @@ export const WorkbenchPage: React.FC = () => {
                 : tb
             )
           );
-          setActiveTabKey(activeTab.key);
+          setActiveTabKey(activeQueryTabKey);
         } else {
           handleNewQuery(
             stmt,

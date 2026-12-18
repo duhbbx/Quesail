@@ -105,6 +105,10 @@ import type {
   SavedQueryRecord,
   ScheduledSqlRunResult,
   ScheduledSqlTask,
+  DataCompareOptionsPayload,
+  DataCompareResponse,
+  SchemaCompareOptionsPayload,
+  SchemaCompareResponse,
   SchemaResponse,
   SemanticHighlightPreset,
   ServerOpsKind,
@@ -121,9 +125,13 @@ import type {
   SshRecordingItem,
   SshSessionWatchResponse,
   StatementImpact,
+  StatementTemplateKind,
+  StatementTemplateResponse,
   StegoWatermarkDecodeResult,
   SubmitTicketPayload,
   SymbolInfoResponse,
+  TableActionSqlKind,
+  TableActionSqlResponse,
   TableDataCommitPayload,
   TableDataCommitResponse,
   TableDataQueryPayload,
@@ -148,6 +156,8 @@ import type {
   UserWorkbenchPreferences,
   UserWorkbenchPreferencesResponse,
   WarmMetadataResponse,
+  WorkerExportFormat,
+  WorkerExportResultResponse,
   WorkflowPresetItem,
   WorkflowTemplate,
   WorkflowValidationResponse,
@@ -1263,7 +1273,7 @@ export const api = {
 
   getTableDetail: async (
     assetId: string,
-    payload: { database?: string; schema: string; table: string }
+    payload: { database?: string; schema: string; table: string; kind?: string }
   ): Promise<TableDetailResponse> => {
     const raw = await request<RawRecord>(`/workbench/${assetId}/table-detail`, {
       method: 'POST',
@@ -1271,11 +1281,19 @@ export const api = {
     });
     const def = (raw.definition && typeof raw.definition === 'object' ? raw.definition : {}) as RawRecord;
     const objects = (raw.objects && typeof raw.objects === 'object' ? raw.objects : {}) as RawRecord;
-    const columns = Array.isArray(raw.columns)
+    const rawColumns = Array.isArray(raw.columns)
       ? raw.columns
       : Array.isArray(def.columns)
       ? def.columns
       : [];
+    const columns = rawColumns.map((col) => {
+      if (!col || typeof col !== 'object') return col;
+      const rec = col as RawRecord;
+      if (typeof rec.primaryKey === 'number' && rec.primaryKey > 0 && rec.primaryKeyOrder === undefined) {
+        return { ...rec, primaryKeyOrder: rec.primaryKey };
+      }
+      return rec;
+    });
     const indexes = Array.isArray(raw.indexes)
       ? raw.indexes
       : Array.isArray(objects.indexes)
@@ -1334,6 +1352,96 @@ export const api = {
       warnings: Array.isArray(raw.warnings) ? raw.warnings.map(String) : undefined,
       isDestructive: Boolean(raw.isDestructive)
     };
+  },
+
+  generateStatementTemplate: async (
+    assetId: string,
+    payload: {
+      database?: string;
+      schema?: string;
+      table: string;
+      kind?: string;
+      key?: string;
+      template: StatementTemplateKind;
+    }
+  ): Promise<StatementTemplateResponse> => {
+    return request<StatementTemplateResponse>(`/workbench/${assetId}/statement-template`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  generateTableActionSql: async (
+    assetId: string,
+    payload: {
+      database?: string;
+      schema?: string;
+      table: string;
+      kind?: string;
+      key?: string;
+      action: TableActionSqlKind;
+      targetName?: string;
+    }
+  ): Promise<TableActionSqlResponse> => {
+    return request<TableActionSqlResponse>(`/workbench/${assetId}/table-action-sql`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  compareSchemas: async (payload: {
+    sourceAssetId: string;
+    targetAssetId: string;
+    sourceDatabase?: string;
+    targetDatabase?: string;
+    sourceSchema?: string;
+    targetSchema?: string;
+    options?: SchemaCompareOptionsPayload;
+  }): Promise<SchemaCompareResponse> => {
+    return request<SchemaCompareResponse>('/workbench/schema-compare', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  compareTableData: async (payload: {
+    sourceAssetId: string;
+    targetAssetId: string;
+    sourceDatabase?: string;
+    targetDatabase?: string;
+    sourceSchema?: string;
+    targetSchema?: string;
+    sourceTable: string;
+    targetTable: string;
+    options?: DataCompareOptionsPayload;
+  }): Promise<DataCompareResponse> => {
+    return request<DataCompareResponse>('/workbench/data-compare', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  exportResult: async (
+    assetId: string,
+    payload: {
+      database?: string;
+      schema?: string;
+      tableName?: string;
+      format: WorkerExportFormat;
+      columns: string[];
+      columnTypes?: string[];
+      rows: Array<Array<string | number | boolean | null>>;
+      options?: {
+        minimalIdentifierQuoting?: boolean;
+        escapeSpreadsheetFormulas?: boolean;
+        csvNullText?: string;
+      };
+    }
+  ): Promise<WorkerExportResultResponse> => {
+    return request<WorkerExportResultResponse>(`/workbench/${assetId}/export-result`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
   },
 
   getObjectSource: async (assetId: string, node: CatalogNode): Promise<ObjectSourceResponse> => {

@@ -8,7 +8,6 @@ import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { SplitPane } from './SplitPane';
 import { discoverAssetTableDetails } from './tableMetadataHelper';
 import { showErrorModal } from '../ErrorDialog';
-import { formatQualifiedSqlName, quoteSqlIdentifier } from '../../utils/sqlIdentifiers';
 
 type RowDiffStatus = 'only_source' | 'only_target' | 'modified' | 'identical';
 
@@ -28,10 +27,16 @@ interface DataCompareTabViewProps {
   onOpenInQuery: (sql: string, title: string, assetId?: string) => void;
 }
 
-function sqlLiteral(v: unknown): string {
-  if (v === null || v === undefined) return 'NULL';
-  if (typeof v === 'number' || typeof v === 'boolean') return String(v);
-  return `'${String(v).replace(/'/g, "''")}'`;
+function rowValuesToRecord(
+  cols: string[],
+  vals: Array<string | number | boolean | null>
+): Record<string, unknown> | null {
+  if (!vals || vals.length === 0) return null;
+  const rec: Record<string, unknown> = {};
+  cols.forEach((cn, i) => {
+    rec[cn] = vals[i];
+  });
+  return rec;
 }
 
 export const DataCompareTabView: React.FC<DataCompareTabViewProps> = ({
@@ -111,106 +116,52 @@ export const DataCompareTabView: React.FC<DataCompareTabViewProps> = ({
     try {
       const srcDetail = srcTables.find((t) => t.table === srcTableName);
       const tgtDetail = tgtTables.find((t) => t.table === tgtTableName);
-      const srcSchema = srcDetail?.schema || 'public';
-      const tgtSchema = tgtDetail?.schema || 'public';
-      const targetDialect = tgtAsset?.driverKey;
-      const fullTarget = formatQualifiedSqlName([tgtSchema, tgtTableName], targetDialect);
+      const res = await api.compareTableData({
+        sourceAssetId: srcAsset.id,
+        targetAssetId: tgtAsset.id,
+        sourceDatabase: srcAsset.dbName,
+        targetDatabase: tgtAsset.dbName,
+        sourceSchema: srcDetail?.schema || '',
+        targetSchema: tgtDetail?.schema || '',
+        sourceTable: srcTableName,
+        targetTable: tgtTableName,
+        options: {
+          keyColumns: keyColumn ? [keyColumn] : [],
+          maxRows: 5000
+        }
+      });
 
-      const [sData, tData] = await Promise.all([
-        api.getTableData(srcAsset.id, { database: srcAsset.dbName, schema: srcSchema, table: srcTableName, page: 1, pageSize: 500 }),
-        api.getTableData(tgtAsset.id, { database: tgtAsset.dbName, schema: tgtSchema, table: tgtTableName, page: 1, pageSize: 500 })
-      ]);
-
-      const matchKey = keyColumn || sData.primaryKeyColumns[0] || sData.columns[0];
-      const quotedMatchKey = quoteSqlIdentifier(matchKey, targetDialect);
-      const sKeyIdx = sData.columns.indexOf(matchKey);
-      const tKeyIdx = tData.columns.indexOf(matchKey);
-      if (sKeyIdx < 0 || tKeyIdx < 0) {
-        message.warning(`双方表均需包含对比主键列 "${matchKey}"`);
-        setComparing(false);
-        return;
+      const cols = res.columns || [];
+      if (res.keyColumns && res.keyColumns[0]) {
+        setKeyColumn(res.keyColumns[0]);
       }
 
-      const toRecord = (cols: string[], row: unknown[]) => {
-        const rec: Record<string, unknown> = {};
-        cols.forEach((cn, i) => {
-          rec[cn] = row[i];
-        });
-        return rec;
-      };
-
-      const sMap = new Map<string, Record<string, unknown>>();
-      sData.rows.forEach((r) => {
-        const kv = String(r[sKeyIdx] ?? '');
-        sMap.set(kv, toRecord(sData.columns, r));
-      });
-      const tMap = new Map<string, Record<string, unknown>>();
-      tData.rows.forEach((r) => {
-        const kv = String(r[tKeyIdx] ?? '');
-        tMap.set(kv, toRecord(tData.columns, r));
-      });
-
-      const allKeys = Array.from(new Set([...sMap.keys(), ...tMap.keys()]));
-      const sharedCols = sData.columns.filter((cn) => tData.columns.includes(cn));
-
-      const diffs: DataDiffRow[] = allKeys.map((kVal, idx) => {
-        const sv = sMap.get(kVal) || null;
-        const tv = tMap.get(kVal) || null;
-        if (sv && !tv) {
-          const cols = Object.keys(sv);
-          const quotedCols = cols.map((cn) => quoteSqlIdentifier(cn, targetDialect));
-          const vals = cols.map((cn) => sqlLiteral(sv[cn]));
-          return {
-            rowId: `r-${idx}`,
-            keyDisplay: kVal,
-            status: 'only_source',
-            sourceVals: sv,
-            targetVals: null,
-            changedCols: cols,
-            syncSql: `INSERT INTO ${fullTarget} (${quotedCols.join(', ')}) VALUES (${vals.join(', ')});`
-          };
-        }
-        if (!sv && tv) {
-          return {
-            rowId: `r-${idx}`,
-            keyDisplay: kVal,
-            status: 'only_target',
-            sourceVals: null,
-            targetVals: tv,
-            changedCols: Object.keys(tv),
-            syncSql: `DELETE FROM ${fullTarget} WHERE ${quotedMatchKey} = ${sqlLiteral(tv[matchKey])};`
-          };
-        }
-        const changed = sharedCols.filter((cn) => String(sv?.[cn] ?? 'NULL') !== String(tv?.[cn] ?? 'NULL'));
-        if (changed.length > 0 && sv) {
-          const setClause = changed
-            .map((cn) => `${quoteSqlIdentifier(cn, targetDialect)} = ${sqlLiteral(sv[cn])}`)
-            .join(', ');
-          return {
-            rowId: `r-${idx}`,
-            keyDisplay: kVal,
-            status: 'modified',
-            sourceVals: sv,
-            targetVals: tv,
-            changedCols: changed,
-            syncSql: `UPDATE ${fullTarget} SET ${setClause} WHERE ${quotedMatchKey} = ${sqlLiteral(sv[matchKey])};`
-          };
-        }
+      const diffs: DataDiffRow[] = (res.diffs || []).map((d, idx) => {
+        const keyDisplay =
+          (d.keyValues || []).map((v) => (v === null || v === undefined ? 'NULL' : String(v))).join(' | ') ||
+          `#${idx + 1}`;
+        const changedCols = (d.changedColumns || []).map((ci) => cols[ci]).filter(Boolean);
         return {
           rowId: `r-${idx}`,
-          keyDisplay: kVal,
-          status: 'identical',
-          sourceVals: sv,
-          targetVals: tv,
-          changedCols: [],
-          syncSql: ''
+          keyDisplay,
+          status: d.kind,
+          sourceVals: rowValuesToRecord(cols, d.sourceValues),
+          targetVals: rowValuesToRecord(cols, d.targetValues),
+          changedCols,
+          syncSql: d.syncSql || ''
         };
       });
 
       setDiffRows(diffs);
       const firstDiff = diffs.find((d) => d.status !== 'identical') || diffs[0];
       setSelectedRowId(firstDiff?.rowId || '');
-      message.success(`数据行级对比完成：共扫描 ${diffs.length} 个主键记录`);
+      if (res.warnings && res.warnings.length > 0) {
+        message.warning(res.warnings.join('；'));
+      } else if (res.truncated) {
+        message.warning(`数据行级对比完成：已展示前 ${diffs.length} 条记录（存在截断）`);
+      } else {
+        message.success(`数据行级对比完成：共扫描 ${diffs.length} 个主键记录`);
+      }
     } catch (err) {
       showErrorModal({ key: 'data-compare', title: '数据行级对比失败', error: err });
     } finally {
@@ -339,7 +290,7 @@ export const DataCompareTabView: React.FC<DataCompareTabViewProps> = ({
 
       {diffRows.length === 0 ? (
         <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <Empty description="选择源表与目标表及关联主键列后，点击「开始对比」进行行级差异核对（每侧最多拉取 500 行）" />
+          <Empty description="选择源表与目标表及关联主键列后，点击「开始对比」进行行级差异核对（每侧最多扫描 5000 行）" />
         </div>
       ) : (
         <SplitPane

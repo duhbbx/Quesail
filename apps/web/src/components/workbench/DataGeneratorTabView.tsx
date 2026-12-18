@@ -755,12 +755,43 @@ export const DataGeneratorTabView: React.FC<DataGeneratorTabViewProps> = ({
     };
   };
 
-  const handleGenerate = () => {
+  const handleGenerate = async () => {
     const batch = buildGeneratedBatch();
     if (!batch) return;
     setPreviewRows(batch.rows);
     setGeneratedItems(batch.items);
-    setGeneratedSql(batch.sql);
+    let finalSql = batch.sql;
+    if (targetAsset && activeTable && configs.length > 0 && batch.items.length > 0) {
+      const effectiveSchema =
+        activeTable.schema ||
+        (contextMode === 'schema_only' || contextMode === 'database_and_schema' ? selectedSchema : '');
+      const effectiveDb =
+        contextMode === 'database_only' || contextMode === 'database_and_schema'
+          ? selectedDatabase || activeDb
+          : targetAsset.dbName || activeDb;
+      try {
+        const res = await api.exportResult(targetAsset.id, {
+          database: effectiveDb,
+          schema: effectiveSchema,
+          tableName: activeTable.table,
+          format: 'sql',
+          columns: configs.map((c) => c.column),
+          columnTypes: configs.map((c) => c.dataType),
+          rows: batch.items.map((it) =>
+            configs.map((c) => {
+              const val = it.change.values?.[c.column];
+              return val === undefined ? null : (val as string | number | boolean | null);
+            })
+          )
+        });
+        if (res.content && res.content.trim()) {
+          finalSql = res.content.trim();
+        }
+      } catch {
+        // fallback to client batch.sql if worker export fails
+      }
+    }
+    setGeneratedSql(finalSql);
     setInsertSummary(null);
     message.success(`已为 ${batch.fullName} 生成 ${batch.rows.length} 行测试数据与 INSERT 脚本`);
   };
@@ -1079,7 +1110,7 @@ export const DataGeneratorTabView: React.FC<DataGeneratorTabViewProps> = ({
             size="small"
             icon={<ExperimentOutlined />}
             disabled={!activeTable || loadingDetail || inserting}
-            onClick={handleGenerate}
+            onClick={() => void handleGenerate()}
           >
             生成预览与 SQL
           </Button>

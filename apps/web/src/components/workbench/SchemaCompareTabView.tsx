@@ -8,12 +8,10 @@ import {
 } from '@ant-design/icons';
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
-import type { AssetItem, TableColumnDef, TableDetailResponse } from '../../types/api';
+import type { AssetItem, SchemaCompareObjectDiff } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { SplitPane } from './SplitPane';
-import { discoverAssetTableDetails } from './tableMetadataHelper';
 import { showErrorModal } from '../ErrorDialog';
-import { formatQualifiedSqlName, quoteSqlIdentifier } from '../../utils/sqlIdentifiers';
 
 type DiffKind = 'only_source' | 'only_target' | 'modified' | 'identical';
 
@@ -28,9 +26,8 @@ interface TableDiffItem {
   key: string;
   schema: string;
   table: string;
+  objectKind: string;
   status: DiffKind;
-  source?: TableDetailResponse;
-  target?: TableDetailResponse;
   columnDiffs: ColumnDiffRow[];
   syncSql: string;
 }
@@ -41,154 +38,52 @@ interface SchemaCompareTabViewProps {
   onOpenInQuery: (sql: string, title: string, assetId?: string) => void;
 }
 
-function buildCreateTableSql(d: TableDetailResponse, dialect?: string): string {
-  const fullName = formatQualifiedSqlName([d.schema, d.table], dialect);
-  const colLines = d.columns.map((col) => {
-    const nullPart = col.nullable ? '' : ' NOT NULL';
-    const defPart = col.defaultValue ? ` DEFAULT ${col.defaultValue}` : '';
-    return `  ${quoteSqlIdentifier(col.name, dialect)} ${col.type}${nullPart}${defPart}`;
-  });
-  const pks = d.columns.filter((c) => c.primaryKey).map((c) => quoteSqlIdentifier(c.name, dialect));
-  if (pks.length > 0) {
-    colLines.push(`  PRIMARY KEY (${pks.join(', ')})`);
-  }
-  const idxLines = (d.indexes || []).map((idx) => {
-    const uq = idx.unique ? 'UNIQUE ' : '';
-    const idxName = quoteSqlIdentifier(idx.name, dialect);
-    const idxCols = idx.columns.map((c) => quoteSqlIdentifier(c, dialect)).join(', ');
-    return `CREATE ${uq}INDEX ${idxName} ON ${fullName} (${idxCols});`;
-  });
-  return [`CREATE TABLE ${fullName} (\n${colLines.join(',\n')}\n);`, ...idxLines].join('\n');
-}
+function buildColumnDiffRows(diff: SchemaCompareObjectDiff): ColumnDiffRow[] {
+  const rows: ColumnDiffRow[] = [];
+  const srcCols = new Map(diff.sourceColumns.map((c) => [c.name.toLowerCase(), c]));
+  const tgtCols = new Map(diff.targetColumns.map((c) => [c.name.toLowerCase(), c]));
+  const allNames = Array.from(new Set([...srcCols.keys(), ...tgtCols.keys()]));
 
-function buildSyncSqlForTable(
-  source: TableDetailResponse | undefined,
-  target: TableDetailResponse | undefined,
-  dialect?: string
-): { status: DiffKind; columnDiffs: ColumnDiffRow[]; syncSql: string } {
-  if (source && !target) {
-    return {
-      status: 'only_source',
-      columnDiffs: source.columns.map((c) => ({
-        column: c.name,
-        sourceType: c.type,
-        targetType: '(缺失)',
-        status: 'only_source'
-      })),
-      syncSql: buildCreateTableSql(source, dialect)
-    };
-  }
-  if (!source && target) {
-    const fullName = formatQualifiedSqlName([target.schema, target.table], dialect);
-    return {
-      status: 'only_target',
-      columnDiffs: target.columns.map((c) => ({
-        column: c.name,
-        sourceType: '(缺失)',
-        targetType: c.type,
-        status: 'only_target'
-      })),
-      syncSql: `-- 仅目标库存在表 ${fullName}，按安全策略默认不自动生成 DROP TABLE\n-- DROP TABLE ${fullName};`
-    };
-  }
-  if (!source || !target) {
-    return { status: 'identical', columnDiffs: [], syncSql: '' };
-  }
-
-  const srcCols = new Map<string, TableColumnDef>();
-  source.columns.forEach((c) => srcCols.set(c.name.toLowerCase(), c));
-  const tgtCols = new Map<string, TableColumnDef>();
-  target.columns.forEach((c) => tgtCols.set(c.name.toLowerCase(), c));
-
-  const allColNames = Array.from(new Set([...srcCols.keys(), ...tgtCols.keys()]));
-  const columnDiffs: ColumnDiffRow[] = [];
-  const alterStmts: string[] = [];
-  const fullName = formatQualifiedSqlName([target.schema, target.table], dialect);
-  let hasDiff = false;
-
-  for (const key of allColNames) {
+  for (const key of allNames) {
     const sc = srcCols.get(key);
     const tc = tgtCols.get(key);
     if (sc && !tc) {
-      hasDiff = true;
-      columnDiffs.push({
+      rows.push({
         column: sc.name,
         sourceType: `${sc.type}${sc.nullable ? '' : ' NOT NULL'}`,
         targetType: '(缺失)',
         status: 'only_source'
       });
-      alterStmts.push(
-        `ALTER TABLE ${fullName} ADD COLUMN ${quoteSqlIdentifier(sc.name, dialect)} ${sc.type}${sc.nullable ? '' : ' NOT NULL'}${sc.defaultValue ? ` DEFAULT ${sc.defaultValue}` : ''};`
-      );
     } else if (!sc && tc) {
-      hasDiff = true;
-      columnDiffs.push({
+      rows.push({
         column: tc.name,
         sourceType: '(缺失)',
         targetType: `${tc.type}${tc.nullable ? '' : ' NOT NULL'}`,
         status: 'only_target'
       });
-      alterStmts.push(`-- 目标库多出列: ALTER TABLE ${fullName} DROP COLUMN ${quoteSqlIdentifier(tc.name, dialect)};`);
     } else if (sc && tc) {
-      const sigS = `${sc.type.toUpperCase()} ${sc.nullable ? 'NULL' : 'NOT NULL'}`;
-      const sigT = `${tc.type.toUpperCase()} ${tc.nullable ? 'NULL' : 'NOT NULL'}`;
-      if (sigS !== sigT) {
-        hasDiff = true;
-        columnDiffs.push({ column: sc.name, sourceType: sigS, targetType: sigT, status: 'modified' });
-        alterStmts.push(`ALTER TABLE ${fullName} MODIFY COLUMN ${quoteSqlIdentifier(sc.name, dialect)} ${sc.type}${sc.nullable ? '' : ' NOT NULL'};`);
-      } else {
-        columnDiffs.push({ column: sc.name, sourceType: sigS, targetType: sigT, status: 'identical' });
-      }
+      const sigS = `${sc.type.toUpperCase()} ${sc.nullable ? 'NULL' : 'NOT NULL'}${sc.defaultValue ? ` DEFAULT ${sc.defaultValue}` : ''}`;
+      const sigT = `${tc.type.toUpperCase()} ${tc.nullable ? 'NULL' : 'NOT NULL'}${tc.defaultValue ? ` DEFAULT ${tc.defaultValue}` : ''}`;
+      rows.push({
+        column: sc.name,
+        sourceType: sigS,
+        targetType: sigT,
+        status: sigS === sigT ? 'identical' : 'modified'
+      });
     }
   }
 
-  // Index diff comparison
-  const srcIndexes = new Map<string, { name: string; unique?: boolean; columns: string[] }>();
-  (source.indexes || []).forEach((ix) => srcIndexes.set(ix.name.toLowerCase(), ix));
-  const tgtIndexes = new Map<string, { name: string; unique?: boolean; columns: string[] }>();
-  (target.indexes || []).forEach((ix) => tgtIndexes.set(ix.name.toLowerCase(), ix));
-  const allIdxKeys = Array.from(new Set([...srcIndexes.keys(), ...tgtIndexes.keys()]));
-  for (const ixKey of allIdxKeys) {
-    const si = srcIndexes.get(ixKey);
-    const ti = tgtIndexes.get(ixKey);
-    if (si && !ti) {
-      hasDiff = true;
-      columnDiffs.push({
-        column: `[INDEX] ${si.name}`,
-        sourceType: `${si.unique ? 'UNIQUE ' : ''}(${si.columns.join(', ')})`,
-        targetType: '(缺失)',
-        status: 'only_source'
+  for (const prop of diff.properties || []) {
+    if (!rows.some((r) => r.column.toLowerCase() === prop.property.toLowerCase())) {
+      rows.push({
+        column: `[差异] ${prop.property}`,
+        sourceType: prop.sourceValue || '(空)',
+        targetType: prop.targetValue || '(空)',
+        status: 'modified'
       });
-      alterStmts.push(
-        `CREATE ${si.unique ? 'UNIQUE ' : ''}INDEX ${quoteSqlIdentifier(si.name, dialect)} ON ${fullName} (${si.columns.map((cn) => quoteSqlIdentifier(cn, dialect)).join(', ')});`
-      );
-    } else if (!si && ti) {
-      hasDiff = true;
-      columnDiffs.push({
-        column: `[INDEX] ${ti.name}`,
-        sourceType: '(缺失)',
-        targetType: `${ti.unique ? 'UNIQUE ' : ''}(${ti.columns.join(', ')})`,
-        status: 'only_target'
-      });
-      alterStmts.push(`-- 目标库多出索引: DROP INDEX ${quoteSqlIdentifier(ti.name, dialect)};`);
-    } else if (si && ti) {
-      const sigS = `${si.unique ? 'UNIQUE' : ''} (${si.columns.join(',')})`.toLowerCase();
-      const sigT = `${ti.unique ? 'UNIQUE' : ''} (${ti.columns.join(',')})`.toLowerCase();
-      if (sigS !== sigT) {
-        hasDiff = true;
-        columnDiffs.push({ column: `[INDEX] ${si.name}`, sourceType: sigS, targetType: sigT, status: 'modified' });
-        alterStmts.push(
-          `-- 重建索引 ${si.name}\nDROP INDEX ${quoteSqlIdentifier(ti.name, dialect)};\nCREATE ${si.unique ? 'UNIQUE ' : ''}INDEX ${quoteSqlIdentifier(si.name, dialect)} ON ${fullName} (${si.columns.map((cn) => quoteSqlIdentifier(cn, dialect)).join(', ')});`
-        );
-      }
     }
   }
-
-  return {
-    status: hasDiff ? 'modified' : 'identical',
-    columnDiffs,
-    syncSql: alterStmts.join('\n') || `-- ${fullName} 结构完全一致`
-  };
+  return rows;
 }
 
 export const SchemaCompareTabView: React.FC<SchemaCompareTabViewProps> = ({
@@ -205,10 +100,13 @@ export const SchemaCompareTabView: React.FC<SchemaCompareTabViewProps> = ({
   const [targetDb, setTargetDb] = useState<string>('');
   const [sourceDbList, setSourceDbList] = useState<string[]>([]);
   const [targetDbList, setTargetDbList] = useState<string[]>([]);
+  const [sourceSchemaList, setSourceSchemaList] = useState<string[]>([]);
+  const [targetSchemaList, setTargetSchemaList] = useState<string[]>([]);
   const [sourceSchema, setSourceSchema] = useState<string>('');
   const [targetSchema, setTargetSchema] = useState<string>('');
   const [comparing, setComparing] = useState(false);
   const [diffs, setDiffs] = useState<TableDiffItem[]>([]);
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [selectedKey, setSelectedKey] = useState<string>('');
   const [checkedKeys, setCheckedKeys] = useState<string[]>([]);
   const [statusFilter, setStatusFilter] = useState<'all' | DiffKind>('all');
@@ -219,61 +117,65 @@ export const SchemaCompareTabView: React.FC<SchemaCompareTabViewProps> = ({
   React.useEffect(() => {
     if (!sourceAsset) return;
     setSourceDb(sourceAsset.dbName || '');
-    api.getWorkbenchSchema(sourceAsset.id, sourceAsset.dbName || undefined).then((res) => {
-      if (Array.isArray(res.databases)) setSourceDbList(res.databases);
-    }).catch(() => setSourceDbList([]));
+    api
+      .getWorkbenchSchema(sourceAsset.id, sourceAsset.dbName || undefined)
+      .then((res) => {
+        setSourceDbList(Array.isArray(res.databases) ? res.databases : []);
+        setSourceSchemaList(Array.isArray(res.schemas) ? res.schemas : []);
+      })
+      .catch(() => {
+        setSourceDbList([]);
+        setSourceSchemaList([]);
+      });
   }, [sourceAsset]);
 
   React.useEffect(() => {
     if (!targetAsset) return;
     setTargetDb(targetAsset.dbName || '');
-    api.getWorkbenchSchema(targetAsset.id, targetAsset.dbName || undefined).then((res) => {
-      if (Array.isArray(res.databases)) setTargetDbList(res.databases);
-    }).catch(() => setTargetDbList([]));
+    api
+      .getWorkbenchSchema(targetAsset.id, targetAsset.dbName || undefined)
+      .then((res) => {
+        setTargetDbList(Array.isArray(res.databases) ? res.databases : []);
+        setTargetSchemaList(Array.isArray(res.schemas) ? res.schemas : []);
+      })
+      .catch(() => {
+        setTargetDbList([]);
+        setTargetSchemaList([]);
+      });
   }, [targetAsset]);
 
   const handleCompare = async () => {
     if (!sourceAsset || !targetAsset) return;
     setComparing(true);
     try {
-      const [srcRes, tgtRes] = await Promise.all([
-        discoverAssetTableDetails(sourceAsset, sourceDb || sourceAsset.dbName, 40),
-        discoverAssetTableDetails(targetAsset, targetDb || targetAsset.dbName, 40)
-      ]);
-      const srcFiltered = sourceSchema.trim()
-        ? srcRes.details.filter((d) => (d.schema || '').toLowerCase() === sourceSchema.trim().toLowerCase())
-        : srcRes.details;
-      const tgtFiltered = targetSchema.trim()
-        ? tgtRes.details.filter((d) => (d.schema || '').toLowerCase() === targetSchema.trim().toLowerCase())
-        : tgtRes.details;
-
-      const srcMap = new Map<string, TableDetailResponse>();
-      srcFiltered.forEach((d) => srcMap.set(d.table.toLowerCase(), d));
-      const tgtMap = new Map<string, TableDetailResponse>();
-      tgtFiltered.forEach((d) => tgtMap.set(d.table.toLowerCase(), d));
-
-      const allNames = Array.from(new Set([...srcMap.keys(), ...tgtMap.keys()])).sort();
-      const computed: TableDiffItem[] = allNames.map((nameKey) => {
-        const s = srcMap.get(nameKey);
-        const t = tgtMap.get(nameKey);
-        const ref = s || t!;
-        const { status, columnDiffs, syncSql } = buildSyncSqlForTable(s, t, targetAsset?.driverKey);
+      const res = await api.compareSchemas({
+        sourceAssetId: sourceAsset.id,
+        targetAssetId: targetAsset.id,
+        sourceDatabase: sourceDb || sourceAsset.dbName,
+        targetDatabase: targetDb || targetAsset.dbName,
+        sourceSchema: sourceSchema.trim() || undefined,
+        targetSchema: targetSchema.trim() || undefined
+      });
+      const computed: TableDiffItem[] = (res.diffs || []).map((d) => {
+        const sc = d.targetSchema || d.sourceSchema || '';
         return {
-          key: `${ref.schema}.${ref.table}`,
-          schema: ref.schema,
-          table: ref.table,
-          status,
-          source: s,
-          target: t,
-          columnDiffs,
-          syncSql
+          key: `${sc || 'default'}.${d.objectKind}:${d.objectName}`,
+          schema: sc,
+          table: d.objectName,
+          objectKind: d.objectKind || 'table',
+          status: d.kind,
+          columnDiffs: buildColumnDiffRows(d),
+          syncSql: d.syncSql || `-- ${d.objectName} 结构完全一致`
         };
       });
       setDiffs(computed);
-      setCheckedKeys(computed.filter((d) => d.status === 'only_source' || d.status === 'modified').map((d) => d.key));
+      setWarnings(res.warnings || []);
+      setCheckedKeys(
+        computed.filter((d) => d.status === 'only_source' || d.status === 'modified').map((d) => d.key)
+      );
       const firstNonIdentical = computed.find((d) => d.status !== 'identical') || computed[0];
       setSelectedKey(firstNonIdentical?.key || '');
-      message.success(`对比完成：共 ${computed.length} 张表`);
+      message.success(`对比完成：共 ${computed.length} 个对象`);
     } catch (err) {
       showErrorModal({ key: 'schema-compare', title: '数据库结构对比失败', error: err });
     } finally {
@@ -354,14 +256,27 @@ export const SchemaCompareTabView: React.FC<SchemaCompareTabViewProps> = ({
                 options={sourceDbList.map((d) => ({ value: d, label: d }))}
               />
             )}
-            <Input
-              size="small"
-              style={{ width: 100 }}
-              value={sourceSchema}
-              onChange={(e) => setSourceSchema(e.target.value)}
-              placeholder="源 Schema"
-              allowClear
-            />
+            {sourceSchemaList.length > 0 ? (
+              <Select
+                size="small"
+                style={{ width: 120 }}
+                showSearch
+                allowClear
+                value={sourceSchema || undefined}
+                onChange={(v) => setSourceSchema(v || '')}
+                placeholder="源 Schema"
+                options={sourceSchemaList.map((s) => ({ value: s, label: s }))}
+              />
+            ) : (
+              <Input
+                size="small"
+                style={{ width: 100 }}
+                value={sourceSchema}
+                onChange={(e) => setSourceSchema(e.target.value)}
+                placeholder="源 Schema"
+                allowClear
+              />
+            )}
           </Space>
           <DiffOutlined style={{ color: c.accent }} />
           <Space size={4}>
@@ -385,14 +300,27 @@ export const SchemaCompareTabView: React.FC<SchemaCompareTabViewProps> = ({
                 options={targetDbList.map((d) => ({ value: d, label: d }))}
               />
             )}
-            <Input
-              size="small"
-              style={{ width: 100 }}
-              value={targetSchema}
-              onChange={(e) => setTargetSchema(e.target.value)}
-              placeholder="目标 Schema"
-              allowClear
-            />
+            {targetSchemaList.length > 0 ? (
+              <Select
+                size="small"
+                style={{ width: 120 }}
+                showSearch
+                allowClear
+                value={targetSchema || undefined}
+                onChange={(v) => setTargetSchema(v || '')}
+                placeholder="目标 Schema"
+                options={targetSchemaList.map((s) => ({ value: s, label: s }))}
+              />
+            ) : (
+              <Input
+                size="small"
+                style={{ width: 100 }}
+                value={targetSchema}
+                onChange={(e) => setTargetSchema(e.target.value)}
+                placeholder="目标 Schema"
+                allowClear
+              />
+            )}
           </Space>
           <Button
             size="small"
@@ -422,7 +350,8 @@ export const SchemaCompareTabView: React.FC<SchemaCompareTabViewProps> = ({
               openTicketModal({
                 sql: fullSyncScript,
                 assetId: targetAsset?.id,
-                database: targetAsset?.dbName,
+                database: targetDb || targetAsset?.dbName,
+                schema: targetSchema.trim() || undefined,
                 kind: 'ddl_change',
                 title: `结构同步: ${sourceAsset?.assetName || ''} -> ${targetAsset?.assetName || ''}`
               })
@@ -432,6 +361,17 @@ export const SchemaCompareTabView: React.FC<SchemaCompareTabViewProps> = ({
           </Button>
         </Space>
       </div>
+
+      {warnings.length > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          closable
+          onClose={() => setWarnings([])}
+          message={warnings.join('；')}
+          style={{ margin: '6px 10px 0' }}
+        />
+      )}
 
       {diffs.length === 0 ? (
         <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>

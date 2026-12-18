@@ -474,6 +474,42 @@ func (c *UDSClient) TableDetail(ctx context.Context, p TableDetailParams) (Table
 	return res, err
 }
 
+func (c *UDSClient) StatementTemplate(ctx context.Context, p StatementTemplateParams) (StatementTemplateResult, error) {
+	var res StatementTemplateResult
+	err := c.call(ctx, "worker.statement_template", p, &res, p.RequestID)
+	return res, err
+}
+
+func (c *UDSClient) TableActionSQL(ctx context.Context, p TableActionSQLParams) (TableActionSQLResult, error) {
+	var res TableActionSQLResult
+	err := c.call(ctx, "worker.table_action_sql", p, &res, p.RequestID)
+	return res, err
+}
+
+func (c *UDSClient) SchemaCompare(ctx context.Context, p SchemaCompareParams) (SchemaCompareResult, error) {
+	var res SchemaCompareResult
+	err := c.call(ctx, "worker.schema_compare", p, &res, p.RequestID)
+	return res, err
+}
+
+func (c *UDSClient) DataCompare(ctx context.Context, p DataCompareParams) (DataCompareResult, error) {
+	var res DataCompareResult
+	err := c.call(ctx, "worker.data_compare", p, &res, p.RequestID)
+	return res, err
+}
+
+func (c *UDSClient) ObjectDependencies(ctx context.Context, p ObjectDependenciesParams) (ObjectDependenciesResult, error) {
+	var res ObjectDependenciesResult
+	err := c.call(ctx, "worker.object_dependencies", p, &res, p.RequestID)
+	return res, err
+}
+
+func (c *UDSClient) ExportResult(ctx context.Context, p ExportResultParams) (ExportResultResult, error) {
+	var res ExportResultResult
+	err := c.call(ctx, "worker.export_result", p, &res, p.RequestID)
+	return res, err
+}
+
 func (c *UDSClient) TableDDLPreview(ctx context.Context, p TableDDLPreviewParams) (TableDDLPreviewResult, error) {
 	var res TableDDLPreviewResult
 	err := c.call(ctx, "worker.table_ddl_preview", p, &res, "")

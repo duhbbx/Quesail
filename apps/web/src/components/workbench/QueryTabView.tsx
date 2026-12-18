@@ -74,7 +74,6 @@ import type {
 } from '../../types/api';
 import { CodeMirrorEditor, formatSqlQuick } from '../CodeMirrorEditor';
 import { expandStatementStars, findAllStarExpansionsInStatement, findProjectionStarOffsets } from '../../utils/sqlStarExpand';
-import { quoteSqlIdentifier, quoteSqlTableRef } from '../../utils/sqlIdentifiers';
 import { getGrantedDatabases, getGrantedSchemas, isDatabaseAllowedByGrants, isSchemaAllowedByGrants, resolvePreferredDatabase } from '../../utils/assetScope';
 import { pickPreferredSchema, resolveContextSelectorMode, resolveEngineProfile, canWriteAssetDirectly } from '../../utils/engineProfiles';
 import {
@@ -1109,10 +1108,14 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
     }
   };
 
-  const handleExport = (fmt: 'csv' | 'json' | 'sql_insert' | 'markdown') => {
+  const handleExport = async (fmt: 'csv' | 'json' | 'sql_insert' | 'markdown') => {
     const target = activeResultSet;
     if (!target || target.rows.length === 0) {
       message.warning('暂无可导出的查询结果');
+      return;
+    }
+    if (!asset) {
+      message.warning('请先选择数据源');
       return;
     }
     const policy = envPolicies.find((p) => p.envTier === (asset?.envTier === 'staging' ? 'prod' : asset?.envTier));
@@ -1133,60 +1136,46 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       return;
     }
 
-    if (fmt === 'markdown') {
-      const head = `| ${target.columns.join(' | ')} |`;
-      const sep = `| ${target.columns.map(() => '---').join(' | ')} |`;
-      const body = target.rows.map((r) => `| ${r.map((cell) => String(cell ?? 'NULL').replace(/\|/g, '\\|')).join(' | ')} |`);
-      const md = [head, sep, ...body].join('\n');
-      navigator.clipboard?.writeText(md);
-      message.success(`已复制 ${target.rows.length} 行 Markdown 表格到剪贴板`);
-      return;
-    }
+    const tableMatch = /\bFROM\s+([^\s,;()]+)/i.exec(sql);
+    const stripIdentQuotes = (raw: string) => raw.replace(/^["`\[]+|["`\]]+$/g, '').trim();
+    const tableParts = tableMatch ? tableMatch[1].split('.').map(stripIdentQuotes).filter(Boolean) : [];
+    const targetSchema = tableParts.length >= 2 ? tableParts[tableParts.length - 2] : effectiveSchema || '';
+    const targetTable = tableParts.length >= 1 ? tableParts[tableParts.length - 1] : 'exported_table';
 
-    let content = '';
-    const ext = fmt === 'sql_insert' ? 'sql' : fmt;
-    let mime = 'text/plain;charset=utf-8;';
-
-    if (fmt === 'json') {
-      const objects = target.rows.map((r) => {
-        const o: Record<string, unknown> = {};
-        target.columns.forEach((c, idx) => {
-          o[c] = r[idx];
-        });
-        return o;
+    try {
+      const res = await api.exportResult(asset.id, {
+        database: database || asset.dbName,
+        schema: targetSchema,
+        tableName: targetTable,
+        format: fmt === 'sql_insert' ? 'sql' : fmt,
+        columns: target.columns,
+        columnTypes: target.columnTypes,
+        rows: target.rows
       });
-      content = JSON.stringify(objects, null, 2);
-      mime = 'application/json';
-    } else if (fmt === 'sql_insert') {
-      const tableMatch = /\bFROM\s+([^\s,;()]+)/i.exec(sql);
-      const tblName = tableMatch ? quoteSqlTableRef(tableMatch[1], asset?.driverKey) : 'exported_table';
-      const cols = target.columns.map((c) => quoteSqlIdentifier(c, asset?.driverKey)).join(', ');
-      content = target.rows
-        .map((r) => {
-          const vals = r
-            .map((cell) => {
-              if (cell === null || cell === undefined) return 'NULL';
-              if (typeof cell === 'number' || typeof cell === 'boolean') return String(cell);
-              return `'${String(cell).replace(/'/g, "''")}'`;
-            })
-            .join(', ');
-          return `INSERT INTO ${tblName} (${cols}) VALUES (${vals});`;
-        })
-        .join('\n');
-    } else {
-      const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-      content = [target.columns.map(esc).join(','), ...target.rows.map((r) => r.map(esc).join(','))].join('\n');
-      mime = 'text/csv;charset=utf-8;';
-    }
 
-    const blob = new Blob([content], { type: mime });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `quesail-export-${Date.now()}.${ext}`;
-    a.click();
-    URL.revokeObjectURL(url);
-    message.success(`已导出 ${target.rows.length} 行 (${ext.toUpperCase()})`);
+      if (fmt === 'markdown') {
+        await navigator.clipboard?.writeText(res.content);
+        message.success(`已复制 ${target.rows.length} 行 Markdown 表格到剪贴板`);
+        return;
+      }
+
+      const ext = fmt === 'sql_insert' ? 'sql' : fmt;
+      const blob = new Blob([res.content], { type: res.mimeType || 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `quesail-export-${Date.now()}.${ext}`;
+      a.click();
+      URL.revokeObjectURL(url);
+      message.success(`已导出 ${target.rows.length} 行 (${ext.toUpperCase()})`);
+    } catch (err) {
+      showErrorModal({
+        key: `query-export:${asset.id}`,
+        title: '导出查询结果失败',
+        error: err,
+        asset
+      });
+    }
   };
 
   const handleDownloadSqlFile = () => {
@@ -1226,10 +1215,10 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   }));
 
   const exportMenuItems: MenuProps['items'] = [
-    { key: 'csv', label: '导出 CSV', onClick: () => handleExport('csv') },
-    { key: 'json', label: '导出 JSON', onClick: () => handleExport('json') },
-    { key: 'sql_insert', label: '导出 SQL INSERT', onClick: () => handleExport('sql_insert') },
-    { key: 'markdown', label: '复制 Markdown 表格', onClick: () => handleExport('markdown') },
+    { key: 'csv', label: '导出 CSV', onClick: () => void handleExport('csv') },
+    { key: 'json', label: '导出 JSON', onClick: () => void handleExport('json') },
+    { key: 'sql_insert', label: '导出 SQL INSERT', onClick: () => void handleExport('sql_insert') },
+    { key: 'markdown', label: '复制 Markdown 表格', onClick: () => void handleExport('markdown') },
     { type: 'divider' },
     {
       key: 'server_masked',

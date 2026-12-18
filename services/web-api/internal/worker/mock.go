@@ -9,15 +9,21 @@ import (
 
 // MockClient is a clean test double implementing Client for Go unit and integration tests.
 type MockClient struct {
-	PingFn            func(context.Context) (PingResult, error)
-	QueryFn           func(context.Context, QueryParams) (QueryResult, error)
-	SchemaFn          func(context.Context, SchemaParams) (SchemaResult, error)
-	CatalogFn         func(context.Context, CatalogParams) (CatalogResult, error)
-	TableDetailFn     func(context.Context, TableDetailParams) (TableDetailResult, error)
-	TableDDLPreviewFn func(context.Context, TableDDLPreviewParams) (TableDDLPreviewResult, error)
-	ObjectSourceFn    func(context.Context, ObjectSourceParams) (ObjectSourceResult, error)
-	TableDataFn       func(context.Context, TableDataParams) (TableDataResult, error)
-	DataCommitFn      func(context.Context, DataCommitParams) (DataCommitResult, error)
+	PingFn               func(context.Context) (PingResult, error)
+	QueryFn              func(context.Context, QueryParams) (QueryResult, error)
+	SchemaFn             func(context.Context, SchemaParams) (SchemaResult, error)
+	CatalogFn            func(context.Context, CatalogParams) (CatalogResult, error)
+	TableDetailFn        func(context.Context, TableDetailParams) (TableDetailResult, error)
+	StatementTemplateFn  func(context.Context, StatementTemplateParams) (StatementTemplateResult, error)
+	TableActionSQLFn     func(context.Context, TableActionSQLParams) (TableActionSQLResult, error)
+	TableDDLPreviewFn    func(context.Context, TableDDLPreviewParams) (TableDDLPreviewResult, error)
+	SchemaCompareFn      func(context.Context, SchemaCompareParams) (SchemaCompareResult, error)
+	DataCompareFn        func(context.Context, DataCompareParams) (DataCompareResult, error)
+	ObjectDependenciesFn func(context.Context, ObjectDependenciesParams) (ObjectDependenciesResult, error)
+	ExportResultFn       func(context.Context, ExportResultParams) (ExportResultResult, error)
+	ObjectSourceFn       func(context.Context, ObjectSourceParams) (ObjectSourceResult, error)
+	TableDataFn          func(context.Context, TableDataParams) (TableDataResult, error)
+	DataCommitFn         func(context.Context, DataCommitParams) (DataCommitResult, error)
 	ExplainFn            func(context.Context, ExplainParams) (ExplainResult, error)
 	DiagnoseSQLFn        func(context.Context, DiagnoseSQLParams) (DiagnoseSQLResult, error)
 	CompleteSQLFn        func(context.Context, CompleteSQLParams) (CompleteSQLResult, error)
@@ -27,14 +33,14 @@ type MockClient struct {
 	OptimizeSQLFn        func(context.Context, OptimizeSQLParams) (OptimizeSQLResult, error)
 	ConvertSQLFn         func(context.Context, ConvertSQLParams) (ConvertSQLResult, error)
 	PolicyCheckFn        func(context.Context, PolicyCheckParams) (PolicyCheckResult, error)
-	RollbackPlanFn    func(context.Context, RollbackPlanParams) (RollbackPlanResult, error)
-	FormatSQLFn       func(context.Context, FormatSQLParams) (FormatSQLResult, error)
-	HealthInspectFn   func(context.Context, HealthInspectParams) (HealthInspectResult, error)
-	DBMonitorFn       func(context.Context, DBMonitorParams) (DBMonitorResult, error)
-	SlowSQLFn         func(context.Context, SlowSQLParams) (SlowSQLResult, error)
-	KillSessionFn     func(context.Context, KillSessionParams) (KillSessionResult, error)
-	ServerOpsParseFn  func(context.Context, ServerOpsParseParams) (ServerOpsParseResult, error)
-	CancelFn          func(context.Context, string) (bool, error)
+	RollbackPlanFn       func(context.Context, RollbackPlanParams) (RollbackPlanResult, error)
+	FormatSQLFn          func(context.Context, FormatSQLParams) (FormatSQLResult, error)
+	HealthInspectFn      func(context.Context, HealthInspectParams) (HealthInspectResult, error)
+	DBMonitorFn          func(context.Context, DBMonitorParams) (DBMonitorResult, error)
+	SlowSQLFn            func(context.Context, SlowSQLParams) (SlowSQLResult, error)
+	KillSessionFn        func(context.Context, KillSessionParams) (KillSessionResult, error)
+	ServerOpsParseFn     func(context.Context, ServerOpsParseParams) (ServerOpsParseResult, error)
+	CancelFn             func(context.Context, string) (bool, error)
 }
 
 func (m *MockClient) Ping(ctx context.Context) (PingResult, error) {
@@ -80,6 +86,109 @@ func (m *MockClient) TableDetail(ctx context.Context, p TableDetailParams) (Tabl
 		Objects:    json.RawMessage("[]"),
 		Partitions: json.RawMessage("[]"),
 		Exists:     true,
+	}, nil
+}
+
+func (m *MockClient) StatementTemplate(ctx context.Context, p StatementTemplateParams) (StatementTemplateResult, error) {
+	if m.StatementTemplateFn != nil {
+		return m.StatementTemplateFn(ctx, p)
+	}
+	tbl := strings.TrimSpace(p.Table)
+	if tbl == "" {
+		tbl = "mock_table"
+	}
+	target := tbl
+	if strings.TrimSpace(p.Schema) != "" {
+		target = strings.TrimSpace(p.Schema) + "." + tbl
+	}
+	tpl := strings.ToLower(strings.TrimSpace(p.Template))
+	var sqlText string
+	switch tpl {
+	case "count":
+		sqlText = fmt.Sprintf("SELECT COUNT(*) AS total_rows\nFROM %s;\n", target)
+	case "insert":
+		sqlText = fmt.Sprintf("INSERT INTO %s (id)\nVALUES (NULL);\n", target)
+	case "update":
+		sqlText = fmt.Sprintf("UPDATE %s\nSET id = NULL\nWHERE id = NULL;\n", target)
+	case "delete":
+		sqlText = fmt.Sprintf("DELETE FROM %s\nWHERE id = NULL;\n", target)
+	default:
+		tpl = "select"
+		sqlText = fmt.Sprintf("SELECT id\nFROM %s;\n", target)
+	}
+	return StatementTemplateResult{
+		SQL:      sqlText,
+		Template: tpl,
+		Table:    tbl,
+		Schema:   p.Schema,
+		Database: p.Database,
+	}, nil
+}
+
+func (m *MockClient) TableActionSQL(ctx context.Context, p TableActionSQLParams) (TableActionSQLResult, error) {
+	if m.TableActionSQLFn != nil {
+		return m.TableActionSQLFn(ctx, p)
+	}
+	tbl := strings.TrimSpace(p.Table)
+	act := strings.ToLower(strings.TrimSpace(p.Action))
+	var sqlText string
+	switch act {
+	case "truncate":
+		sqlText = fmt.Sprintf("TRUNCATE TABLE %s;", tbl)
+	case "drop", "drop_cascade":
+		sqlText = fmt.Sprintf("DROP TABLE %s;", tbl)
+	case "rename":
+		sqlText = fmt.Sprintf("ALTER TABLE %s RENAME TO %s;", tbl, strings.TrimSpace(p.TargetName))
+	case "copy_structure", "copy_data":
+		sqlText = fmt.Sprintf("CREATE TABLE %s AS SELECT * FROM %s;", strings.TrimSpace(p.TargetName), tbl)
+	case "call":
+		sqlText = fmt.Sprintf("CALL %s();", tbl)
+	default:
+		sqlText = fmt.Sprintf("-- %s %s;", act, tbl)
+	}
+	return TableActionSQLResult{SQL: sqlText, Action: act, Table: tbl, Schema: p.Schema, Database: p.Database}, nil
+}
+
+func (m *MockClient) SchemaCompare(ctx context.Context, p SchemaCompareParams) (SchemaCompareResult, error) {
+	if m.SchemaCompareFn != nil {
+		return m.SchemaCompareFn(ctx, p)
+	}
+	return SchemaCompareResult{
+		SourceSchema: p.SourceSchema,
+		TargetSchema: p.TargetSchema,
+		Warnings:     []string{},
+		Diffs:        []SchemaCompareObjectDiff{},
+	}, nil
+}
+
+func (m *MockClient) DataCompare(ctx context.Context, p DataCompareParams) (DataCompareResult, error) {
+	if m.DataCompareFn != nil {
+		return m.DataCompareFn(ctx, p)
+	}
+	return DataCompareResult{
+		Columns:    []string{},
+		KeyColumns: p.Options.KeyColumns,
+		Warnings:   []string{},
+		Diffs:      []DataCompareRowDiff{},
+	}, nil
+}
+
+func (m *MockClient) ObjectDependencies(ctx context.Context, p ObjectDependenciesParams) (ObjectDependenciesResult, error) {
+	if m.ObjectDependenciesFn != nil {
+		return m.ObjectDependenciesFn(ctx, p)
+	}
+	return ObjectDependenciesResult{Edges: []CatalogDependencyEdge{}, Metadata: false}, nil
+}
+
+func (m *MockClient) ExportResult(ctx context.Context, p ExportResultParams) (ExportResultResult, error) {
+	if m.ExportResultFn != nil {
+		return m.ExportResultFn(ctx, p)
+	}
+	return ExportResultResult{
+		Content:  strings.Join(p.Columns, ","),
+		Encoding: "utf8",
+		MimeType: "text/plain;charset=utf-8",
+		RowCount: int64(len(p.Rows)),
 	}, nil
 }
 

@@ -39,7 +39,6 @@ import type {
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { showErrorModal } from '../ErrorDialog';
 import { canDdlAssetDirectly } from '../../utils/engineProfiles';
-import { buildCreateTableDdl } from '../../utils/tableDdlBuilder';
 
 interface TableDesignTabViewProps {
   asset: AssetItem | null;
@@ -150,29 +149,24 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
 
   const refreshDdlPreview = useCallback(async () => {
     if (!asset || !draft) return;
-    if (mode === 'create') {
-      const ddl = buildCreateTableDdl(draft, asset.driverKey);
-      setDdlPreview({
-        ddl,
-        statements: ddl.split(';').map((s) => s.trim()).filter(Boolean),
-        isDestructive: false
-      });
+    if (mode === 'create' && !draft.table.trim()) {
+      setDdlPreview({ ddl: '', statements: [], isDestructive: false });
       return;
     }
     setPreviewLoading(true);
     try {
       const res = await api.previewTableDdl(asset.id, {
         database,
-        schema,
-        table,
+        schema: draft.schema || schema,
+        table: draft.table || table,
         comment: draft.comment,
-        original: original || undefined,
+        original: mode === 'create' ? undefined : (original || undefined),
         draft
       });
       setDdlPreview(res);
     } catch (err) {
       showErrorModal({
-        key: `table-design-preview:${asset.id}:${table}`,
+        key: `table-design-preview:${asset.id}:${draft.table || table}`,
         title: '生成 DDL 预览失败',
         error: err,
         asset
@@ -225,23 +219,32 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
 
   const handleApplyDirect = async () => {
     if (!asset || !draft) return;
+    if (mode === 'create' && !draft.table.trim()) {
+      message.warning('请输入新表名');
+      return;
+    }
     let ddlSql = ddlPreview?.ddl;
-    if (mode === 'create') {
-      if (!draft.table.trim()) {
-        message.warning('请输入新表名');
+    if (!ddlSql) {
+      try {
+        const res = await api.previewTableDdl(asset.id, {
+          database,
+          schema: draft.schema || schema,
+          table: draft.table || table,
+          comment: draft.comment,
+          original: mode === 'create' ? undefined : (original || undefined),
+          draft
+        });
+        ddlSql = res.ddl;
+        setDdlPreview(res);
+      } catch (err) {
+        showErrorModal({
+          key: `table-design-preview-apply:${asset.id}:${draft.table || table}`,
+          title: '生成 DDL 预览失败',
+          error: err,
+          asset
+        });
         return;
       }
-      ddlSql = buildCreateTableDdl(draft, asset.driverKey);
-    } else if (!ddlSql) {
-      const res = await api.previewTableDdl(asset.id, {
-        database,
-        schema,
-        table,
-        comment: draft.comment,
-        original: original || undefined,
-        draft
-      });
-      ddlSql = res.ddl;
     }
     if (!ddlSql) return;
     setApplying(true);
@@ -277,15 +280,15 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
       message.warning('请输入新表名');
       return;
     }
-    let sql = mode === 'create' ? buildCreateTableDdl(draft, asset?.driverKey) : ddlPreview?.ddl;
+    let sql = ddlPreview?.ddl;
     if (!sql && asset) {
       try {
         const res = await api.previewTableDdl(asset.id, {
           database,
-          schema,
-          table,
+          schema: draft.schema || schema,
+          table: draft.table || table,
           comment: draft.comment,
-          original: original || undefined,
+          original: mode === 'create' ? undefined : (original || undefined),
           draft
         });
         sql = res.ddl;
@@ -295,11 +298,8 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
     }
     const effectiveSchema = draft.schema || schema;
     const effectiveTable = draft.table || table;
-    const beforeDdl =
-      mode === 'edit' && original
-        ? original.ddl || buildCreateTableDdl(original, asset?.driverKey)
-        : '';
-    const afterDdl = buildCreateTableDdl(draft, asset?.driverKey);
+    const beforeDdl = mode === 'edit' && original ? original.ddl || '' : '';
+    const afterDdl = mode === 'create' ? (sql || '') : (draft.ddl || sql || '');
     const changeSql = sql || `-- 表结构变更: ${effectiveSchema}.${effectiveTable}`;
     openTicketModal({
       sql: changeSql,

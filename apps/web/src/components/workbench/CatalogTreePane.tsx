@@ -102,7 +102,6 @@ import { EnvBadge } from '../EnvBadge';
 import { showErrorModal } from '../ErrorDialog';
 import { canDdlAssetDirectly, canWriteAssetDirectly, resolveEngineFamily } from '../../utils/engineProfiles';
 import { formatQualifiedSqlName } from '../../utils/sqlIdentifiers';
-import { buildCopyTableDdl, buildRenameTableDdl } from '../../utils/tableDdlBuilder';
 
 export interface CatalogTreeActions {
   onOpenTableData: (node: CatalogNode, asset?: AssetItem) => void;
@@ -117,7 +116,7 @@ export interface CatalogTreeActions {
     database?: string,
     schema?: string
   ) => void;
-  onGenerateSelect: (node: CatalogNode, asset?: AssetItem) => void;
+  onGenerateSelect: (node: CatalogNode, asset?: AssetItem) => void | Promise<void>;
   onSubmitTicket: (sql: string, title?: string, assetId?: string, database?: string, schema?: string) => void;
   onOpenDataGenerator?: (asset: AssetItem, database?: string, schema?: string, table?: string) => void;
   onOpenOnlineDdl?: (asset: AssetItem, database?: string, schema?: string, table?: string, initialSql?: string) => void;
@@ -418,6 +417,70 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
     includeData: boolean;
     submitting: boolean;
   } | null>(null);
+  const [tableOpPreviewSql, setTableOpPreviewSql] = useState<string>('');
+  const [tableOpPreviewLoading, setTableOpPreviewLoading] = useState<boolean>(false);
+  const [tableOpPreviewError, setTableOpPreviewError] = useState<string>('');
+
+  useEffect(() => {
+    if (!tableOpModal) {
+      setTableOpPreviewSql('');
+      setTableOpPreviewError('');
+      setTableOpPreviewLoading(false);
+      return;
+    }
+    const nextName = tableOpModal.newName.trim();
+    const oldName = tableOpModal.node.table || tableOpModal.node.name;
+    if (!nextName || nextName === oldName) {
+      setTableOpPreviewSql('');
+      setTableOpPreviewError('');
+      setTableOpPreviewLoading(false);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      setTableOpPreviewLoading(true);
+      setTableOpPreviewError('');
+      const targetDb = tableOpModal.node.database || tableOpModal.asset.dbName;
+      void api
+        .generateTableActionSql(tableOpModal.asset.id, {
+          database: targetDb,
+          schema: tableOpModal.node.schema,
+          table: oldName,
+          kind: tableOpModal.node.kind,
+          key: tableOpModal.node.rawKey,
+          action:
+            tableOpModal.mode === 'copy'
+              ? tableOpModal.includeData
+                ? 'copy_data'
+                : 'copy_structure'
+              : 'rename',
+          targetName: nextName
+        })
+        .then((res) => {
+          if (!cancelled) {
+            setTableOpPreviewSql(res.sql.trim());
+            setTableOpPreviewLoading(false);
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setTableOpPreviewSql('');
+            setTableOpPreviewError(err instanceof Error ? err.message : String(err));
+            setTableOpPreviewLoading(false);
+          }
+        });
+    }, 200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    tableOpModal?.asset.id,
+    tableOpModal?.node.id,
+    tableOpModal?.mode,
+    tableOpModal?.includeData,
+    tableOpModal?.newName
+  ]);
 
   const layoutStorageKey = user?.id ? `quesail_conn_layout_v1:${user.id}` : 'quesail_conn_layout_v1:anon';
   const [connLayout, setConnLayout] = useState<UserConnectionLayout>(() => {
@@ -1008,40 +1071,116 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
     []
   );
 
+  const handleGenerateDmlTemplate = useCallback(
+    async (kind: 'count' | 'insert' | 'update' | 'delete', asset: AssetItem, node: CatalogNode) => {
+      onSelectAsset(asset.id);
+      const objName = node.table || node.name;
+      const targetDb = node.database || asset.dbName;
+      try {
+        const res = await api.generateStatementTemplate(asset.id, {
+          database: targetDb,
+          schema: node.schema,
+          table: objName,
+          kind: node.kind === 'materialized_view' ? 'materializedView' : node.kind,
+          key: node.rawKey,
+          template: kind
+        });
+        actions.onNewQuery(res.sql.trim(), `${kind.toUpperCase()} ${objName}`, asset.id, targetDb, node.schema);
+      } catch (err) {
+        if (isAuthExpiredError(err)) return;
+        showErrorModal({
+          key: `stmt-tpl-${kind}:${asset.id}:${objName}`,
+          title: `生成 ${objName} ${kind.toUpperCase()} 模板失败`,
+          error: err,
+          asset,
+          canManageAssets,
+          onEditAsset: canManageAssets
+            ? (targetAsset) => navigate('/admin', { state: { tab: 'assets', editAssetId: targetAsset.id } })
+            : undefined,
+          onOpenDrivers: canAccessAdmin
+            ? (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+            : undefined
+        });
+      }
+    },
+    [actions, canAccessAdmin, canManageAssets, navigate, onSelectAsset]
+  );
+
+  const handleGenerateCallSql = useCallback(
+    async (asset: AssetItem, node: CatalogNode) => {
+      onSelectAsset(asset.id);
+      const objName = node.table || node.name;
+      const targetDb = node.database || asset.dbName;
+      try {
+        const res = await api.generateTableActionSql(asset.id, {
+          database: targetDb,
+          schema: node.schema,
+          table: objName,
+          kind: node.kind === 'materialized_view' ? 'materializedView' : node.kind,
+          key: node.rawKey,
+          action: 'call'
+        });
+        actions.onNewQuery(res.sql.trim(), `CALL ${objName}`, asset.id, targetDb, node.schema);
+      } catch (err) {
+        if (isAuthExpiredError(err)) return;
+        showErrorModal({
+          key: `stmt-tpl-call:${asset.id}:${objName}`,
+          title: `生成 ${objName} 调用语句失败`,
+          error: err,
+          asset,
+          canManageAssets,
+          onEditAsset: canManageAssets
+            ? (targetAsset) => navigate('/admin', { state: { tab: 'assets', editAssetId: targetAsset.id } })
+            : undefined,
+          onOpenDrivers: canAccessAdmin
+            ? (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+            : undefined
+        });
+      }
+    },
+    [actions, canAccessAdmin, canManageAssets, navigate, onSelectAsset]
+  );
+
   const handleDangerousObjectAction = useCallback(
-    (action: 'truncate' | 'drop' | 'refresh_mv', asset: AssetItem, node: CatalogNode) => {
+    async (action: 'truncate' | 'drop' | 'refresh_mv', asset: AssetItem, node: CatalogNode) => {
       const objName = node.table || node.name;
       const fullName = node.schema ? `${node.schema}.${objName}` : objName;
-      const qualified = formatQualifiedSqlName([node.schema, objName], asset.driverKey);
       const targetDb = node.database || asset.dbName;
+      const actionLabel =
+        action === 'truncate'
+          ? `清空表 ${fullName}`
+          : action === 'refresh_mv'
+          ? `刷新物化视图 ${fullName}`
+          : `删除对象 ${fullName}`;
 
       let sql = '';
-      let actionLabel = '';
-      if (action === 'truncate') {
-        sql = `TRUNCATE TABLE ${qualified};`;
-        actionLabel = `清空表 ${fullName}`;
-      } else if (action === 'refresh_mv') {
-        sql = `REFRESH MATERIALIZED VIEW ${qualified};`;
-        actionLabel = `刷新物化视图 ${fullName}`;
-      } else {
-        const kindKw =
-          node.kind === 'view'
-            ? 'VIEW'
-            : node.kind === 'materialized_view'
-            ? 'MATERIALIZED VIEW'
-            : node.kind === 'function'
-            ? 'FUNCTION'
-            : node.kind === 'procedure'
-            ? 'PROCEDURE'
-            : node.kind === 'trigger'
-            ? 'TRIGGER'
-            : node.kind === 'sequence'
-            ? 'SEQUENCE'
-            : node.kind === 'event'
-            ? 'EVENT'
-            : 'TABLE';
-        sql = `DROP ${kindKw} ${qualified};`;
-        actionLabel = `删除对象 ${fullName}`;
+      try {
+        const res = await api.generateTableActionSql(asset.id, {
+          database: targetDb,
+          schema: node.schema,
+          table: objName,
+          kind: node.kind === 'materialized_view' ? 'materializedView' : node.kind,
+          key: node.rawKey,
+          action
+        });
+        sql = res.sql.trim();
+      } catch (err) {
+        if (!isAuthExpiredError(err)) {
+          showErrorModal({
+            key: `obj-op-sql-err:${asset.id}:${fullName}`,
+            title: `生成${actionLabel} SQL 失败`,
+            error: err,
+            asset,
+            canManageAssets,
+            onEditAsset: canManageAssets
+              ? (targetAsset) => navigate('/admin', { state: { tab: 'assets', editAssetId: targetAsset.id } })
+              : undefined,
+            onOpenDrivers: canAccessAdmin
+              ? (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+              : undefined
+          });
+        }
+        return;
       }
 
       const directAllowed =
@@ -1104,7 +1243,16 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         }
       });
     },
-    [actions, canManageAssets, canWriteDirect, loadConnectionCatalog, themeSpec.colors.bgSubtle, themeSpec.colors.borderSubtle]
+    [
+      actions,
+      canAccessAdmin,
+      canManageAssets,
+      canWriteDirect,
+      loadConnectionCatalog,
+      navigate,
+      themeSpec.colors.bgSubtle,
+      themeSpec.colors.borderSubtle
+    ]
   );
 
   const pinnedSet = useMemo(() => new Set(connLayout.pinnedAssetIds), [connLayout.pinnedAssetIds]);
@@ -1697,21 +1845,14 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
               label: 'SELECT 查询',
               onClick: () => {
                 onSelectAsset(asset.id);
-                actions.onGenerateSelect(node, asset);
+                void actions.onGenerateSelect(node, asset);
               }
             },
             {
               key: 'gen_count',
               label: 'COUNT 行数统计',
               onClick: () => {
-                onSelectAsset(asset.id);
-                actions.onNewQuery(
-                  `SELECT COUNT(*) AS total_rows\nFROM ${quotedFullName};`,
-                  `COUNT ${objName}`,
-                  asset.id,
-                  targetDb,
-                  node.schema
-                );
+                void handleGenerateDmlTemplate('count', asset, node);
               }
             },
             ...(isTable
@@ -1720,42 +1861,21 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
                     key: 'gen_insert',
                     label: 'INSERT 模板',
                     onClick: () => {
-                      onSelectAsset(asset.id);
-                      actions.onNewQuery(
-                        `INSERT INTO ${quotedFullName} (col1, col2)\nVALUES ('val1', 'val2');`,
-                        `INSERT ${objName}`,
-                        asset.id,
-                        targetDb,
-                        node.schema
-                      );
+                      void handleGenerateDmlTemplate('insert', asset, node);
                     }
                   },
                   {
                     key: 'gen_update',
                     label: 'UPDATE 模板',
                     onClick: () => {
-                      onSelectAsset(asset.id);
-                      actions.onNewQuery(
-                        `UPDATE ${quotedFullName}\nSET col1 = 'new_val'\nWHERE id = 1;`,
-                        `UPDATE ${objName}`,
-                        asset.id,
-                        targetDb,
-                        node.schema
-                      );
+                      void handleGenerateDmlTemplate('update', asset, node);
                     }
                   },
                   {
                     key: 'gen_delete',
                     label: 'DELETE 模板',
                     onClick: () => {
-                      onSelectAsset(asset.id);
-                      actions.onNewQuery(
-                        `DELETE FROM ${quotedFullName}\nWHERE id = 1;`,
-                        `DELETE ${objName}`,
-                        asset.id,
-                        targetDb,
-                        node.schema
-                      );
+                      void handleGenerateDmlTemplate('delete', asset, node);
                     }
                   }
                 ]
@@ -1768,12 +1888,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           icon: <PlayCircleOutlined />,
           label: '生成调用语句',
           onClick: () => {
-            onSelectAsset(asset.id);
-            const callSql =
-              node.kind === 'function'
-                ? `SELECT ${quotedFullName}(/* args */);`
-                : `CALL ${quotedFullName}(/* args */);`;
-            actions.onNewQuery(callSql, `CALL ${objName}`, asset.id, targetDb, node.schema);
+            void handleGenerateCallSql(asset, node);
           }
         });
       }
@@ -1936,6 +2051,8 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
       actions,
       handleCopyDdl,
       handleDangerousObjectAction,
+      handleGenerateCallSql,
+      handleGenerateDmlTemplate,
       handleOpenObjectsList,
       handleRefreshCatalogNode,
       handleViewDependencies,
@@ -2998,16 +3115,38 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
             return;
           }
           const targetDb = tableOpModal.node.database || tableOpModal.asset.dbName;
-          const ddl =
-            tableOpModal.mode === 'copy'
-              ? buildCopyTableDdl(
-                  tableOpModal.node.schema,
-                  oldName,
-                  nextName,
-                  tableOpModal.includeData,
-                  tableOpModal.asset.driverKey
-                )
-              : buildRenameTableDdl(tableOpModal.node.schema, oldName, nextName, tableOpModal.asset.driverKey);
+          setTableOpModal((prev) => (prev ? { ...prev, submitting: true } : null));
+          let ddl = tableOpPreviewSql;
+          if (!ddl) {
+            try {
+              const res = await api.generateTableActionSql(tableOpModal.asset.id, {
+                database: targetDb,
+                schema: tableOpModal.node.schema,
+                table: oldName,
+                kind: tableOpModal.node.kind,
+                key: tableOpModal.node.rawKey,
+                action:
+                  tableOpModal.mode === 'copy'
+                    ? tableOpModal.includeData
+                      ? 'copy_data'
+                      : 'copy_structure'
+                    : 'rename',
+                targetName: nextName
+              });
+              ddl = res.sql.trim();
+            } catch (err) {
+              setTableOpModal((prev) => (prev ? { ...prev, submitting: false } : null));
+              if (!isAuthExpiredError(err)) {
+                showErrorModal({
+                  key: `tbl-op-sql-err:${tableOpModal.asset.id}:${oldName}`,
+                  title: tableOpModal.mode === 'copy' ? '生成复制表 SQL 失败' : '生成重命名表 SQL 失败',
+                  error: err,
+                  asset: tableOpModal.asset
+                });
+              }
+              return;
+            }
+          }
 
           const directAllowed = canDdlAssetDirectly(
             tableOpModal.asset,
@@ -3023,7 +3162,6 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
             return;
           }
 
-          setTableOpModal((prev) => (prev ? { ...prev, submitting: true } : null));
           try {
             await api.runWorkbenchQuery(tableOpModal.asset.id, {
               database: targetDb,
@@ -3086,20 +3224,11 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
                 whiteSpace: 'pre-wrap'
               }}
             >
-              {tableOpModal.mode === 'copy'
-                ? buildCopyTableDdl(
-                    tableOpModal.node.schema,
-                    tableOpModal.node.table || tableOpModal.node.name,
-                    tableOpModal.newName.trim() || 'new_table',
-                    tableOpModal.includeData,
-                    tableOpModal.asset.driverKey
-                  )
-                : buildRenameTableDdl(
-                    tableOpModal.node.schema,
-                    tableOpModal.node.table || tableOpModal.node.name,
-                    tableOpModal.newName.trim() || 'new_table',
-                    tableOpModal.asset.driverKey
-                  )}
+              {tableOpPreviewLoading
+                ? '-- 正在通过 Quesail 内核生成方言 DDL 预览'
+                : tableOpPreviewError
+                ? `-- 生成失败: ${tableOpPreviewError}`
+                : tableOpPreviewSql || '-- 请输入有效的新表名'}
             </pre>
           </div>
         )}

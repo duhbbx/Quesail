@@ -204,22 +204,6 @@ func (s *Server) handleWorkbenchDependencies(w http.ResponseWriter, r *http.Requ
 		prof.Database = targetDB
 	}
 
-	schemaRes, err := s.worker.Schema(r.Context(), worker.SchemaParams{
-		RequestID:    db.NewUUIDv7(),
-		TenantUserID: p.User.ID,
-		Profile:      prof,
-		Database:     targetDB,
-	})
-	if err != nil {
-		writeError(w, http.StatusBadGateway, "worker_schema_failed", err.Error())
-		return
-	}
-	catRes, _ := s.worker.Catalog(r.Context(), worker.CatalogParams{
-		RequestID:    db.NewUUIDv7(),
-		TenantUserID: p.User.ID,
-		Profile:      prof,
-	})
-
 	nodesMap := make(map[string]depGraphNode)
 	catalogNodes := make(map[string]worker.CatalogNode)
 	addNode := func(kind, schema, name string) string {
@@ -240,6 +224,82 @@ func (s *Server) handleWorkbenchDependencies(w http.ResponseWriter, r *http.Requ
 		}
 		return id
 	}
+
+	if depRes, depErr := s.worker.ObjectDependencies(r.Context(), worker.ObjectDependenciesParams{
+		RequestID:     db.NewUUIDv7(),
+		TenantUserID:  p.User.ID,
+		Profile:       prof,
+		Database:      targetDB,
+		CompleteGraph: true,
+	}); depErr == nil && depRes.Error == "" && (depRes.Metadata || len(depRes.Edges) > 0) {
+		nativeEdges := make([]depGraphEdge, 0, len(depRes.Edges))
+		edgeSeen := make(map[string]bool)
+		objAllowed := func(o worker.CatalogDependencyObject) bool {
+			if strings.TrimSpace(o.Object) == "" {
+				return false
+			}
+			if p.IsSuperAdmin {
+				return true
+			}
+			k := strings.ToLower(o.Kind)
+			if k == "table" || k == "view" || k == "materializedview" {
+				allowed, _ := s.rbac.CanAccessAsset(r.Context(), p, asset, firstString(o.Database, targetDB), o.Object)
+				return allowed
+			}
+			return true
+		}
+		for _, edge := range depRes.Edges {
+			if !objAllowed(edge.Dependent) || !objAllowed(edge.Referenced) {
+				continue
+			}
+			fromID := addNode(firstString(edge.Dependent.Kind, "object"), edge.Dependent.Schema, edge.Dependent.Object)
+			toID := addNode(firstString(edge.Referenced.Kind, "object"), edge.Referenced.Schema, edge.Referenced.Object)
+			if fromID == "" || toID == "" || fromID == toID {
+				continue
+			}
+			ek := fromID + "->" + toID
+			if !edgeSeen[ek] {
+				edgeSeen[ek] = true
+				rel := "references"
+				if edge.Dependent.Detail != "" {
+					rel = edge.Dependent.Detail
+				}
+				nativeEdges = append(nativeEdges, depGraphEdge{
+					From:     fromID,
+					To:       toID,
+					Relation: rel,
+				})
+			}
+		}
+		nativeNodes := make([]depGraphNode, 0, len(nodesMap))
+		for _, n := range nodesMap {
+			nativeNodes = append(nativeNodes, n)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"nodes":     nativeNodes,
+			"edges":     nativeEdges,
+			"source":    "worker_native",
+			"truncated": depRes.Truncated,
+			"warning":   depRes.Warning,
+		})
+		return
+	}
+
+	schemaRes, err := s.worker.Schema(r.Context(), worker.SchemaParams{
+		RequestID:    db.NewUUIDv7(),
+		TenantUserID: p.User.ID,
+		Profile:      prof,
+		Database:     targetDB,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "worker_schema_failed", err.Error())
+		return
+	}
+	catRes, _ := s.worker.Catalog(r.Context(), worker.CatalogParams{
+		RequestID:    db.NewUUIDv7(),
+		TenantUserID: p.User.ID,
+		Profile:      prof,
+	})
 
 	for _, tbl := range schemaRes.Tables {
 		if !p.IsSuperAdmin {
