@@ -5553,7 +5553,12 @@ void UiTest::querySnippetsSaveGroupOpenArchiveAndRestoreWithoutConnecting() {
         auto nullCur = draftEditor->textCursor();
         nullCur.setPosition(nullSql.indexOf("= NULL") + 2);
         draftEditor->setTextCursor(nullCur);
-        QVERIFY(draftEditor->triggerQuickFix());
+        const auto nullFixes = draftEditor->quickFixesAtCursor();
+        const auto nullFixIt = std::find_if(nullFixes.cbegin(), nullFixes.cend(), [](const SqlQuickFix &f) {
+            return f.id == QLatin1String("fix.null_comparison");
+        });
+        QVERIFY(nullFixIt != nullFixes.cend());
+        QVERIFY(draftEditor->applyQuickFix(*nullFixIt));
         QCOMPARE(draftEditor->toPlainText(), QString("SELECT id FROM available_accounts WHERE id IS NULL"));
         draftEditor->undo();
         QCOMPARE(draftEditor->toPlainText(), nullSql);
