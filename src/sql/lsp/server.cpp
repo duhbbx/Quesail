@@ -729,7 +729,16 @@ SqlLspServer::lastCstStats(std::string_view uri) const {
   return it->second.lastCstStats;
 }
 
+std::optional<optimizer::ScriptCacheAnalysis>
+SqlLspServer::lastAnalysisStats(std::string_view uri) const {
+  const auto it = documents_.find(std::string(uri));
+  if (it == documents_.end())
+    return std::nullopt;
+  return it->second.lastAnalysisStats;
+}
+
 void SqlLspServer::rebuildEffectiveCatalog() {
+  ++catalogVersion_;
   effectiveCatalog_ = options_.catalog;
   compiler::ScriptContext ddlCtx(options_.defaultDialect, &options_.catalog,
                                  options_.names);
@@ -786,12 +795,17 @@ void SqlLspServer::rebuildEffectiveCatalog() {
   }
 }
 
-void SqlLspServer::reanalyzeDocument(OpenDocument &doc, bool cstAlreadyUpdated) {
-  std::shared_ptr<compiler::Compilation> comp(compiler::compile(
-      doc.dialect, doc.text, options_.language, &effectiveCatalog_,
-      options_.names, doc.uri));
-  doc.compilation = comp;
+const std::shared_ptr<compiler::Compilation> &
+SqlLspServer::ensureCompilation(const OpenDocument &doc) const {
+  if (!doc.compilation) {
+    doc.compilation = std::shared_ptr<compiler::Compilation>(
+        compiler::compile(doc.dialect, doc.text, options_.language,
+                          &effectiveCatalog_, options_.names, doc.uri));
+  }
+  return doc.compilation;
+}
 
+void SqlLspServer::reanalyzeDocument(OpenDocument &doc, bool cstAlreadyUpdated) {
   if (!doc.cstSession) {
     doc.cstSession = std::make_unique<cst::IncrementalCstSession>(
         doc.dialect, doc.text, options_.language);
@@ -801,15 +815,15 @@ void SqlLspServer::reanalyzeDocument(OpenDocument &doc, bool cstAlreadyUpdated) 
     doc.lastCstStats = doc.cstSession->lastStats();
   }
 
-  doc.diagnostics = comp->diagnostics;
-  if (options_.lintOptions.enabled) {
-    auto lintDiags = optimizer::lintSql(doc.dialect, doc.text, *comp,
-                                        &effectiveCatalog_, options_.names,
-                                        options_.lintOptions);
-    doc.diagnostics.insert(doc.diagnostics.end(),
-                           std::make_move_iterator(lintDiags.begin()),
-                           std::make_move_iterator(lintDiags.end()));
-  }
+  doc.compilation.reset();
+
+  auto analysis = compilationCache_.analyzeScript(
+      doc.cstSession->greenRoot(), doc.text, doc.dialect, options_.language,
+      &effectiveCatalog_, catalogVersion_, options_.names, options_.lintOptions,
+      doc.uri);
+  doc.diagnostics = std::move(analysis.diagnostics);
+  doc.inlayHints = std::move(analysis.inlayHints);
+  doc.lastAnalysisStats = analysis;
 
   workspaceIndex_.upsertDocument(
       doc.uri, compiler::WorkspaceDocKind::QueryTab, doc.dialect, doc.text,
@@ -1196,7 +1210,7 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
 
   if (method == "textDocument/hover") {
     const auto offset = extractPositionOffset(params, idx);
-    if (!offset || !doc.compilation) {
+    if (!offset || !ensureCompilation(doc)) {
       resp.outgoingJsonMessages.push_back(makeJsonRpcReply(idVal, JsonValue(nullptr)));
       return resp;
     }
@@ -1266,7 +1280,7 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
   if (method == "textDocument/definition") {
     const auto offset = extractPositionOffset(params, idx);
     auto locations = JsonValue::array();
-    if (offset && doc.compilation) {
+    if (offset && ensureCompilation(doc)) {
       const auto info = compiler::inspectSqlSymbol(
           doc.dialect, doc.text, *doc.compilation, &effectiveCatalog_,
           options_.names, *offset);
@@ -1300,7 +1314,7 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
   if (method == "textDocument/references") {
     const auto offset = extractPositionOffset(params, idx);
     auto locations = JsonValue::array();
-    if (offset && doc.compilation) {
+    if (offset && ensureCompilation(doc)) {
       const auto occs = compiler::collectSymbolOccurrences(
           doc.dialect, doc.text, *doc.compilation, *offset);
       for (const auto &r : occs) {
@@ -1334,7 +1348,7 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
   if (method == "textDocument/rename") {
     const auto offset = extractPositionOffset(params, idx);
     const std::string newName = params ? params->getString("newName") : std::string{};
-    if (!offset || newName.empty() || !doc.compilation) {
+    if (!offset || newName.empty() || !ensureCompilation(doc)) {
       resp.outgoingJsonMessages.push_back(makeJsonRpcReply(idVal, JsonValue(nullptr)));
       return resp;
     }
@@ -1398,7 +1412,7 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
       actions.push(std::move(act));
     };
 
-    if (doc.compilation) {
+    if (ensureCompilation(doc)) {
       for (const auto &qf : compiler::computeSqlQuickFixes(
                doc.dialect, doc.text, *doc.compilation, &effectiveCatalog_,
                options_.names, reqRange.begin)) {
@@ -1506,18 +1520,15 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
 
   if (method == "textDocument/inlayHint") {
     auto hints = JsonValue::array();
-    if (doc.compilation) {
-      for (const auto &h : compiler::computeSqlInlayHints(
-               doc.dialect, doc.text, *doc.compilation, &effectiveCatalog_)) {
-        auto obj = JsonValue::object();
-        obj.set("position", makeLspPosition(idx, h.offset));
-        obj.set("label", h.label);
-        obj.set("kind",
-                h.kind == compiler::SqlInlayHintKind::ParameterName ? 2 : 1);
-        obj.set("paddingLeft", true);
-        obj.set("paddingRight", false);
-        hints.push(std::move(obj));
-      }
+    for (const auto &h : doc.inlayHints) {
+      auto obj = JsonValue::object();
+      obj.set("position", makeLspPosition(idx, h.offset));
+      obj.set("label", h.label);
+      obj.set("kind",
+              h.kind == compiler::SqlInlayHintKind::ParameterName ? 2 : 1);
+      obj.set("paddingLeft", true);
+      obj.set("paddingRight", false);
+      hints.push(std::move(obj));
     }
     resp.outgoingJsonMessages.push_back(makeJsonRpcReply(idVal, std::move(hints)));
     return resp;
@@ -1525,7 +1536,7 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
 
   if (method == "textDocument/semanticTokens/full") {
     auto dataArr = JsonValue::array();
-    if (doc.compilation) {
+    if (ensureCompilation(doc)) {
       const auto graph = compiler::SqlSymbolGraph::build(
           doc.dialect, doc.text, *doc.compilation);
       auto symbolTypeForRange =

@@ -292,12 +292,153 @@ void testIncrementalCstAutoDdlAndSemanticTokens() {
   }
 }
 
+void testPhase38StatementCompilationCacheEarlyCutoff() {
+  CatalogSetup cat;
+  optimizer::StatementCompilationCache cache;
+  optimizer::LintOptions lintOpts;
+  compiler::LanguageOptions langOpts;
+  compiler::NameResolutionContext names;
+
+  std::string script;
+  for (int i = 0; i < 50; ++i) {
+    if (i % 2 == 0) {
+      script += "SELECT id, email FROM users WHERE id = " + std::to_string(i + 1) + ";\n";
+    } else {
+      script += "INSERT INTO users (id, email) VALUES (" + std::to_string(i + 1) + ", 'u@x.com');\n";
+    }
+  }
+
+  cst::IncrementalCstSession session(compiler::Dialect::PostgreSQL, script, langOpts);
+
+  // 1. Cold analyze -> 50 misses
+  const auto a1 = cache.analyzeScript(session.greenRoot(), session.text(),
+                                      compiler::Dialect::PostgreSQL, langOpts,
+                                      &cat.snapshot, 1, names, lintOpts);
+  LSP_REQUIRE(a1.usedEarlyCutoff);
+  LSP_REQUIRE(a1.totalStatements == 50);
+  LSP_REQUIRE(a1.cacheHits == 0);
+  LSP_REQUIRE(a1.cacheMisses == 50);
+  LSP_REQUIRE(!a1.inlayHints.empty());
+
+  // 2. Warm analyze -> 50 hits
+  const auto a2 = cache.analyzeScript(session.greenRoot(), session.text(),
+                                      compiler::Dialect::PostgreSQL, langOpts,
+                                      &cat.snapshot, 1, names, lintOpts);
+  LSP_REQUIRE(a2.usedEarlyCutoff);
+  LSP_REQUIRE(a2.cacheHits == 50);
+  LSP_REQUIRE(a2.cacheMisses == 0);
+  LSP_REQUIRE(a2.inlayHints.size() == a1.inlayHints.size());
+
+  // 3. Edit 1 statement -> 49 hits + 1 miss via Early Cutoff
+  const std::size_t pos = session.text().find("WHERE id = 1;");
+  LSP_REQUIRE(pos != std::string::npos);
+  session.applyEdit({{pos + 11, pos + 12}, "999"});
+  const auto a3 = cache.analyzeScript(session.greenRoot(), session.text(),
+                                      compiler::Dialect::PostgreSQL, langOpts,
+                                      &cat.snapshot, 1, names, lintOpts);
+  LSP_REQUIRE(a3.usedEarlyCutoff);
+  LSP_REQUIRE(a3.totalStatements == 50);
+  LSP_REQUIRE(a3.cacheHits == 49);
+  LSP_REQUIRE(a3.cacheMisses == 1);
+  // All shifted inlay hints remain inside edited buffer bounds
+  for (const auto &h : a3.inlayHints) {
+    LSP_REQUIRE(h.offset <= session.text().size());
+  }
+
+  // 4. Bump catalogVersion -> invalidates previous catalog entries (50 misses)
+  const auto a4 = cache.analyzeScript(session.greenRoot(), session.text(),
+                                      compiler::Dialect::PostgreSQL, langOpts,
+                                      &cat.snapshot, 2, names, lintOpts);
+  LSP_REQUIRE(a4.cacheHits == 0);
+  LSP_REQUIRE(a4.cacheMisses == 50);
+
+  // 5. Stateful DDL script falls back cleanly so downstream SELECT sees CREATE TABLE
+  const std::string ddlScript = "CREATE TABLE t_tmp (k INT); SELECT k FROM t_tmp;";
+  const auto ddlCst = cst::parseSqlCst(compiler::Dialect::PostgreSQL, ddlScript, langOpts);
+  const auto a5 = cache.analyzeScript(ddlCst.green, ddlScript, compiler::Dialect::PostgreSQL,
+                                      langOpts, &cat.snapshot, 2, names, lintOpts);
+  LSP_REQUIRE(!a5.usedEarlyCutoff);
+  for (const auto &d : a5.diagnostics) {
+    LSP_REQUIRE(d.code != compiler::DiagnosticCode::UnknownTable);
+  }
+}
+
+void testPhase38LspEarlyCutoffOnIncrementalDidChange() {
+  CatalogSetup cat;
+  lsp::LspServerOptions opts;
+  opts.catalog = cat.snapshot;
+  opts.defaultDialect = compiler::Dialect::PostgreSQL;
+  lsp::SqlLspServer server(opts);
+
+  server.handleMessage(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})");
+  server.handleMessage(R"({"jsonrpc":"2.0","method":"initialized","params":{}})");
+
+  std::string body;
+  for (int i = 0; i < 40; ++i) {
+    body += "INSERT INTO users (id, email) VALUES (" + std::to_string(i + 1) + ", 'a@b.c');\n";
+  }
+  auto jsonEscape = [](std::string_view s) {
+    std::string out;
+    out.reserve(s.size() + 16);
+    for (char ch : s) {
+      if (ch == '\n') out += "\\n";
+      else if (ch == '"') out += "\\\"";
+      else if (ch == '\\') out += "\\\\";
+      else out.push_back(ch);
+    }
+    return out;
+  };
+
+  const std::string uri = "file:///workspace/large40.sql";
+  const auto rOpen = server.handleMessage(
+      R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":")" +
+      uri + R"(","languageId":"postgresql","version":1,"text":")" + jsonEscape(body) + R"("}}})");
+  LSP_REQUIRE(rOpen.outgoingJsonMessages.size() == 1);
+
+  const auto stOpen = server.lastAnalysisStats(uri);
+  LSP_REQUIRE(stOpen.has_value());
+  LSP_REQUIRE(stOpen->totalStatements == 40);
+  LSP_REQUIRE(stOpen->usedEarlyCutoff);
+  LSP_REQUIRE(stOpen->cacheMisses == 40);
+
+  // Modify line 10 (statement #10: "VALUES (11, 'a@b.c');") incrementally
+  const std::size_t valPos = body.find("11,");
+  LSP_REQUIRE(valPos != std::string::npos);
+  const auto rEdit = server.handleMessage(
+      R"({"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":")" +
+      uri +
+      R"(","version":2},"contentChanges":[{"range":{"start":{"line":10,"character":39},"end":{"line":10,"character":41}},"text":"777"}]}})");
+  LSP_REQUIRE(rEdit.outgoingJsonMessages.size() == 1);
+
+  const auto stEdit = server.lastAnalysisStats(uri);
+  LSP_REQUIRE(stEdit.has_value());
+  LSP_REQUIRE(stEdit->totalStatements == 40);
+  LSP_REQUIRE(stEdit->usedEarlyCutoff);
+  LSP_REQUIRE(stEdit->cacheHits == 39);
+  LSP_REQUIRE(stEdit->cacheMisses == 1);
+
+  // Both cached inlayHint and lazy compilation hover work after incremental edit
+  const auto rHints = server.handleMessage(
+      R"({"jsonrpc":"2.0","id":2,"method":"textDocument/inlayHint","params":{"textDocument":{"uri":")" +
+      uri + R"("},"range":{"start":{"line":0,"character":0},"end":{"line":5,"character":0}}}})");
+  LSP_REQUIRE(rHints.outgoingJsonMessages.size() == 1);
+  LSP_REQUIRE(rHints.outgoingJsonMessages[0].find("\"id: \"") != std::string::npos);
+
+  const auto rHover = server.handleMessage(
+      R"({"jsonrpc":"2.0","id":3,"method":"textDocument/hover","params":{"textDocument":{"uri":")" +
+      uri + R"("},"position":{"line":0,"character":13}}})");
+  LSP_REQUIRE(rHover.outgoingJsonMessages.size() == 1);
+  LSP_REQUIRE(rHover.outgoingJsonMessages[0].find("users") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
   testLspLifecycleAndEndpoints();
   testStdioLoopAndSarif();
   testIncrementalCstAutoDdlAndSemanticTokens();
-  std::cout << "quesail-sql-lsp-tests passed\n";
+  testPhase38StatementCompilationCacheEarlyCutoff();
+  testPhase38LspEarlyCutoffOnIncrementalDidChange();
+  std::cout << "quesail-sql-lsp-tests (Phases 34-38) passed\n";
   return 0;
 }
