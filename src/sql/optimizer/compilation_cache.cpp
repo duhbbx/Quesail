@@ -38,8 +38,10 @@ std::uint64_t fnv1aHashU64(std::uint64_t seed, std::uint64_t val) {
 std::uint64_t computeOptionsHash(Dialect dialect,
                                  const LanguageOptions &lang,
                                  const NameResolutionContext &names,
-                                 const LintOptions &lint) {
+                                 const LintOptions &lint,
+                                 std::uint64_t featureFlags) {
   std::uint64_t h = 14695981039346656037ULL;
+  h = fnv1aHashU64(h, featureFlags);
   h = fnv1aHashU64(h, static_cast<std::uint64_t>(dialect));
   h = fnv1aHashU64(h, static_cast<std::uint64_t>(lang.extension));
   h = fnv1aHashU64(h, lang.mysqlNoBackslashEscapes ? 1ULL : 0ULL);
@@ -111,16 +113,24 @@ bool containsStatefulClause(const GreenNode &node) {
   return false;
 }
 
-bool isStatefulScriptStatement(const GreenNode &stmt) {
+bool isSchemaMutatingScriptStatement(const GreenNode &stmt) {
   if (containsStatefulClause(stmt)) return true;
   const GreenToken *lead = firstWordToken(stmt);
   if (!lead || lead->tokenKind != TokenKind::Word) return false;
   const std::string w = upperAscii(lead->value.empty() ? std::string_view(lead->text)
                                                        : std::string_view(lead->value));
-  return w == "CREATE" || w == "ALTER" || w == "DROP" || w == "SET" || w == "USE" ||
-         w == "DECLARE" || w == "DELIMITER" || w == "BEGIN" || w == "ATTACH" ||
-         w == "DETACH" || w == "PRAGMA" || w == "SEARCH_PATH" || w == "SAVEPOINT" ||
-         w == "COMMIT" || w == "ROLLBACK" || w == "GO";
+  return w == "CREATE" || w == "ALTER" || w == "DROP" || w == "DECLARE" ||
+         w == "DELIMITER" || w == "BEGIN" || w == "ATTACH" || w == "DETACH" ||
+         w == "PRAGMA" || w == "SAVEPOINT" || w == "COMMIT" || w == "ROLLBACK" ||
+         w == "GO" || w == "PREPARE" || w == "DEALLOCATE";
+}
+
+bool isSessionDirectiveStatement(const GreenNode &stmt) {
+  const GreenToken *lead = firstWordToken(stmt);
+  if (!lead || lead->tokenKind != TokenKind::Word) return false;
+  const std::string w = upperAscii(lead->value.empty() ? std::string_view(lead->text)
+                                                       : std::string_view(lead->value));
+  return w == "SET" || w == "USE" || w == "SEARCH_PATH";
 }
 
 Diagnostic offsetDiagnostic(Diagnostic d, std::size_t baseOffset) {
@@ -149,9 +159,15 @@ std::shared_ptr<const CachedStatementAnalysis> StatementCompilationCache::analyz
     std::uint64_t catalogVersion,
     const NameResolutionContext &names,
     const LintOptions &lintOptions,
-    std::string_view file) {
-  const std::uint64_t optHash = computeOptionsHash(dialect, langOptions, names, lintOptions);
-  const CacheKey key{statementHash, optHash, catalogVersion};
+    std::string_view file,
+    std::uint64_t prefixStateHash,
+    bool computeInlayHints,
+    bool computeQuickFixes) {
+  const std::uint64_t featureFlags =
+      (computeInlayHints ? 1ULL : 0ULL) | (computeQuickFixes ? 2ULL : 0ULL);
+  const std::uint64_t optHash =
+      computeOptionsHash(dialect, langOptions, names, lintOptions, featureFlags);
+  const CacheKey key{statementHash, optHash, catalogVersion, prefixStateHash};
 
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -173,11 +189,15 @@ std::shared_ptr<const CachedStatementAnalysis> StatementCompilationCache::analyz
   if (comp) {
     entry->syntaxValid = comp->syntaxValid;
     entry->compileDiagnostics = comp->diagnostics;
-    if (lintOptions.enabled) {
+    if (lintOptions.enabled && comp->syntaxValid) {
       entry->lintDiagnostics =
           lintSql(dialect, stmtCopy, *comp, catalog, names, lintOptions);
     }
-    if (comp->syntaxValid) {
+    if (comp->syntaxValid && computeQuickFixes) {
+      entry->quickFixes = compiler::computeSqlQuickFixes(
+          dialect, stmtCopy, *comp, catalog, names, std::string::npos);
+    }
+    if (comp->syntaxValid && computeInlayHints) {
       entry->inlayHints = compiler::computeSqlInlayHints(dialect, stmtCopy, *comp, catalog);
     }
   }
@@ -203,6 +223,24 @@ std::shared_ptr<const CachedStatementAnalysis> StatementCompilationCache::analyz
     stats_.entries = entries_.size();
   }
   return entry;
+}
+
+std::shared_ptr<const CachedStatementAnalysis> StatementCompilationCache::analyzeSingleStatement(
+    std::string_view statementText,
+    Dialect dialect,
+    const LanguageOptions &langOptions,
+    const CatalogSnapshot *catalog,
+    std::uint64_t catalogVersion,
+    const NameResolutionContext &names,
+    const LintOptions &lintOptions,
+    std::uint64_t prefixStateHash,
+    bool computeInlayHints,
+    bool computeQuickFixes,
+    std::string_view file) {
+  const std::uint64_t stmtHash = fnv1aHashBytes(14695981039346656037ULL, statementText);
+  return analyzeStatement(stmtHash, statementText, dialect, langOptions, catalog,
+                          catalogVersion, names, lintOptions, file, prefixStateHash,
+                          computeInlayHints, computeQuickFixes);
 }
 
 ScriptCacheAnalysis StatementCompilationCache::analyzeScript(
@@ -235,7 +273,7 @@ ScriptCacheAnalysis StatementCompilationCache::analyzeScript(
         canUseStatementEarlyCutoff = false;
         break;
       }
-      if (isStatefulScriptStatement(*s)) {
+      if (isSchemaMutatingScriptStatement(*s)) {
         canUseStatementEarlyCutoff = false;
         break;
       }
@@ -248,6 +286,7 @@ ScriptCacheAnalysis StatementCompilationCache::analyzeScript(
 
     const std::uint64_t beforeHits = stats().hits;
     std::size_t byteOffset = 0;
+    std::uint64_t prefixStateHash = 0;
     for (const GreenNode *s : stmts) {
       const std::size_t stmtWidth = s->widthBytes;
       const std::string_view stmtSlice =
@@ -255,7 +294,14 @@ ScriptCacheAnalysis StatementCompilationCache::analyzeScript(
                                                   : std::string_view{};
       const std::uint64_t beforeStmtHits = stats().hits;
       const auto cached = analyzeStatement(s->contentHash, stmtSlice, dialect, langOptions,
-                                           catalog, catalogVersion, names, lintOptions, file);
+                                           catalog, catalogVersion, names, lintOptions, file,
+                                           prefixStateHash, /*computeInlayHints=*/true,
+                                           /*computeQuickFixes=*/false);
+      if (isSessionDirectiveStatement(*s)) {
+        const std::uint64_t seed =
+            prefixStateHash == 0 ? 14695981039346656037ULL : prefixStateHash;
+        prefixStateHash = fnv1aHashU64(seed, s->contentHash);
+      }
       if (stats().hits > beforeStmtHits) ++out.cacheHits;
       else ++out.cacheMisses;
 

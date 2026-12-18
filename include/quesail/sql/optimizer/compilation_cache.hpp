@@ -1,6 +1,7 @@
 #pragma once
 
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/quick_fix.hpp"
 #include "quesail/sql/compiler/symbol_graph.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
@@ -26,6 +27,7 @@ struct CachedStatementAnalysis {
   std::shared_ptr<const compiler::Compilation> compilation;
   std::vector<compiler::Diagnostic> compileDiagnostics;
   std::vector<compiler::Diagnostic> lintDiagnostics;
+  std::vector<compiler::QuickFix> quickFixes;
   std::vector<compiler::SqlInlayHint> inlayHints;
   bool syntaxValid = false;
 };
@@ -68,7 +70,23 @@ public:
       std::uint64_t catalogVersion,
       const compiler::NameResolutionContext &names,
       const LintOptions &lintOptions,
-      std::string_view file = "<cached>");
+      std::string_view file = "<cached>",
+      std::uint64_t prefixStateHash = 0,
+      bool computeInlayHints = true,
+      bool computeQuickFixes = false);
+
+  std::shared_ptr<const CachedStatementAnalysis> analyzeSingleStatement(
+      std::string_view statementText,
+      compiler::Dialect dialect,
+      const compiler::LanguageOptions &langOptions,
+      const compiler::CatalogSnapshot *catalog,
+      std::uint64_t catalogVersion,
+      const compiler::NameResolutionContext &names,
+      const LintOptions &lintOptions,
+      std::uint64_t prefixStateHash = 0,
+      bool computeInlayHints = false,
+      bool computeQuickFixes = false,
+      std::string_view file = "<stmt>");
 
   ScriptCacheAnalysis analyzeScript(
       const std::shared_ptr<const cst::GreenNode> &cstRoot,
@@ -89,11 +107,13 @@ private:
     std::uint64_t contentHash = 0;
     std::uint64_t optionsHash = 0;
     std::uint64_t catalogVersion = 0;
+    std::uint64_t prefixStateHash = 0;
 
     bool operator==(const CacheKey &other) const noexcept {
       return contentHash == other.contentHash &&
              optionsHash == other.optionsHash &&
-             catalogVersion == other.catalogVersion;
+             catalogVersion == other.catalogVersion &&
+             prefixStateHash == other.prefixStateHash;
     }
   };
 
@@ -102,6 +122,7 @@ private:
       std::uint64_t h = k.contentHash;
       h ^= k.optionsHash + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
       h ^= k.catalogVersion + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+      h ^= k.prefixStateHash + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
       return static_cast<std::size_t>(h);
     }
   };

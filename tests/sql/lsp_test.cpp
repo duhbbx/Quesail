@@ -431,6 +431,56 @@ void testPhase38LspEarlyCutoffOnIncrementalDidChange() {
   LSP_REQUIRE(rHover.outgoingJsonMessages[0].find("users") != std::string::npos);
 }
 
+void testPhase40PrefixStateEarlyCutoff() {
+  CatalogSetup cat;
+  optimizer::StatementCompilationCache cache;
+  optimizer::LintOptions lintOpts;
+  compiler::LanguageOptions langOpts;
+  compiler::NameResolutionContext names;
+
+  std::string script =
+      "SELECT id FROM users WHERE id = 1;\n"
+      "SET TIME ZONE 'UTC';\n";
+  for (int i = 0; i < 20; ++i) {
+    script += "SELECT id, email FROM users WHERE id = " + std::to_string(i + 2) + ";\n";
+  }
+
+  cst::IncrementalCstSession session(compiler::Dialect::PostgreSQL, script, langOpts);
+
+  // 1. Cold analyze -> Early Cutoff active even with SET directive (22 misses)
+  const auto a1 = cache.analyzeScript(session.greenRoot(), session.text(),
+                                      compiler::Dialect::PostgreSQL, langOpts,
+                                      &cat.snapshot, 1, names, lintOpts);
+  LSP_REQUIRE(a1.usedEarlyCutoff);
+  LSP_REQUIRE(a1.totalStatements == 22);
+  LSP_REQUIRE(a1.cacheHits == 0);
+  LSP_REQUIRE(a1.cacheMisses == 22);
+
+  // 2. Edit the last SELECT -> 21 hits, 1 miss
+  const std::size_t lastPos = session.text().rfind("WHERE id = 21;");
+  LSP_REQUIRE(lastPos != std::string::npos);
+  session.applyEdit({{lastPos + 11, lastPos + 13}, "999"});
+  const auto a2 = cache.analyzeScript(session.greenRoot(), session.text(),
+                                      compiler::Dialect::PostgreSQL, langOpts,
+                                      &cat.snapshot, 1, names, lintOpts);
+  LSP_REQUIRE(a2.usedEarlyCutoff);
+  LSP_REQUIRE(a2.totalStatements == 22);
+  LSP_REQUIRE(a2.cacheHits == 21);
+  LSP_REQUIRE(a2.cacheMisses == 1);
+
+  // 3. Edit the SET directive -> upstream SELECT (stmt #0) stays cached (1 hit), SET + 20 downstream misses (21 misses)
+  const std::size_t setPos = session.text().find("'UTC'");
+  LSP_REQUIRE(setPos != std::string::npos);
+  session.applyEdit({{setPos, setPos + 5}, "'Asia/Shanghai'"});
+  const auto a3 = cache.analyzeScript(session.greenRoot(), session.text(),
+                                      compiler::Dialect::PostgreSQL, langOpts,
+                                      &cat.snapshot, 1, names, lintOpts);
+  LSP_REQUIRE(a3.usedEarlyCutoff);
+  LSP_REQUIRE(a3.totalStatements == 22);
+  LSP_REQUIRE(a3.cacheHits == 1);
+  LSP_REQUIRE(a3.cacheMisses == 21);
+}
+
 } // namespace
 
 int main() {
@@ -439,6 +489,7 @@ int main() {
   testIncrementalCstAutoDdlAndSemanticTokens();
   testPhase38StatementCompilationCacheEarlyCutoff();
   testPhase38LspEarlyCutoffOnIncrementalDidChange();
-  std::cout << "quesail-sql-lsp-tests (Phases 34-38) passed\n";
+  testPhase40PrefixStateEarlyCutoff();
+  std::cout << "quesail-sql-lsp-tests (Phases 34-40) passed\n";
   return 0;
 }

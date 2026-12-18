@@ -7,6 +7,7 @@
 #include "editor_diagnostics.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
 #include "quesail/sql/compiler/incremental.hpp"
+#include "quesail/sql/optimizer/compilation_cache.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
@@ -717,13 +718,12 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
     }
     std::vector<bool> catalogMarks(diagnostics.size(), false);
     std::vector<bool> recoveredMarks(diagnostics.size(), false);
-    auto collectLint = [&](const quesail::sql::compiler::Compilation &comp,
-                           const std::string &compSql,
-                           std::size_t spanBegin,
-                           const quesail::MetadataCatalog *cat) {
-      if (!staticLint || options.shouldStop() || !comp.syntaxValid)
-        return;
+    auto buildLintOptions = [&]() {
       quesail::sql::optimizer::LintOptions lintOpts;
+      if (!staticLint) {
+        lintOpts.enabled = false;
+        return lintOpts;
+      }
       if (!lintRuleConfigJson.trimmed().isEmpty()) {
         if (const auto parsed =
                 quesail::sql::optimizer::LintOptions::parseJsonConfig(lintRuleConfigJson.toStdString())) {
@@ -735,9 +735,11 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         if (!trimmed.isEmpty())
           lintOpts.disabledRules.insert(trimmed.toStdString());
       }
-      for (auto &ld : quesail::sql::optimizer::lintSql(
-               comp.dialect, compSql, comp, cat,
-               {database.toStdString(), schema.toStdString()}, lintOpts)) {
+      return lintOpts;
+    };
+    auto appendLintDiagnostics = [&](std::vector<quesail::sql::compiler::Diagnostic> lintDiags,
+                                     std::size_t spanBegin) {
+      for (auto &ld : lintDiags) {
         if (options.shouldStop() || diagnostics.size() >= options.limits.diagnostics)
           break;
         for (const auto &f : ld.quickFixes)
@@ -764,6 +766,19 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
           recoveredMarks.push_back(false);
         }
       }
+    };
+    auto collectLint = [&](const quesail::sql::compiler::Compilation &comp,
+                           const std::string &compSql,
+                           std::size_t spanBegin,
+                           const quesail::MetadataCatalog *cat) {
+      if (!staticLint || options.shouldStop() || !comp.syntaxValid)
+        return;
+      const auto lintOpts = buildLintOptions();
+      appendLintDiagnostics(
+          quesail::sql::optimizer::lintSql(
+              comp.dialect, compSql, comp, cat,
+              {database.toStdString(), schema.toStdString()}, lintOpts),
+          spanBegin);
     };
     if (usesScriptContext() && usableCatalog)
       for (std::size_t i = 0; i < diagnostics.size(); ++i) {
@@ -846,7 +861,6 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         if (c && c->syntaxValid)
           collectFixes(*c, source, 0, nullptr);
         quesail::MetadataCatalog catalog(snapshot, related);
-        static IncrementalCompileCache statementCache(128, 4 * 1024 * 1024);
         std::uint64_t catalogTag = 14695981039346656037ULL;
         const auto mix = [&](std::uint64_t v) {
           catalogTag ^= v;
@@ -863,7 +877,15 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
           }
         }
         if (catalogTag == 0) catalogTag = 1;
+        static quesail::sql::optimizer::StatementCompilationCache desktopStatementCache({256});
+        const auto lintOpts = buildLintOptions();
+        LanguageOptions cacheLangOpts = options;
+        cacheLangOpts.shouldStop = {};
+        cacheLangOpts.unreferencedOutputLimit = maxUnused;
+        const NameResolutionContext scope{database.toStdString(), schema.toStdString()};
         for (std::size_t i = 0; i < spans.size(); ++i) {
+          if (options.shouldStop())
+            break;
           if (!checkable[i])
             continue;
           const auto &span = spans[i];
@@ -872,30 +894,47 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
               [&](const auto &range) {
                 return range.begin >= span.begin && range.begin < span.end;
               });
-          options.unreferencedOutputLimit = maxUnused - unused.size();
           bool recovered = false;
           const auto spanSql = std::string(quesail::sql::statementSource(source, span, lexicalKind));
-          auto checked = statementCache.compileStatement(
-              compilerKind,
-              spanSql,
-              options, &catalog,
-              {database.toStdString(), schema.toStdString()},
-              catalogTag);
-          if (!checked->syntaxValid && mayRecover) {
-            checked = compile(compilerKind,
-                              std::string(quesail::sql::statementSource(
-                                  catalogSource, span, lexicalKind)),
-                              options, &catalog,
-                              {database.toStdString(), schema.toStdString()});
+          std::shared_ptr<const quesail::sql::optimizer::CachedStatementAnalysis> cached;
+          std::shared_ptr<const Compilation> checked;
+          if (spanSql.size() <= 32768) {
+            cached = desktopStatementCache.analyzeSingleStatement(
+                spanSql, compilerKind, cacheLangOpts, &catalog, catalogTag,
+                scope, lintOpts, /*prefixStateHash=*/0,
+                /*computeInlayHints=*/false, /*computeQuickFixes=*/true,
+                "<desktop-editor>");
+            checked = cached ? cached->compilation : nullptr;
+          } else {
+            options.unreferencedOutputLimit = maxUnused - unused.size();
+            checked = std::shared_ptr<const Compilation>(compile(
+                compilerKind, spanSql, options, &catalog, scope));
+          }
+          if ((!checked || !checked->syntaxValid) && mayRecover) {
+            options.unreferencedOutputLimit = maxUnused - unused.size();
+            checked = std::shared_ptr<const Compilation>(compile(
+                compilerKind,
+                std::string(quesail::sql::statementSource(
+                    catalogSource, span, lexicalKind)),
+                options, &catalog, scope));
             recovered = true;
           }
-          if (!checked->syntaxValid)
+          if (!checked || !checked->syntaxValid)
             continue;
           if (!recovered) {
             collectUnused(*checked, span.begin);
-            collectFixes(*checked, spanSql, span.begin, &catalog);
-            collectLint(*checked, spanSql, span.begin, &catalog);
-            lintRan = true;
+            if (cached) {
+              for (const auto &f : cached->quickFixes)
+                rawFixes.emplace_back(span.begin, f);
+              if (lintOpts.enabled) {
+                appendLintDiagnostics(cached->lintDiagnostics, span.begin);
+                lintRan = true;
+              }
+            } else {
+              collectFixes(*checked, spanSql, span.begin, &catalog);
+              collectLint(*checked, spanSql, span.begin, &catalog);
+              lintRan = true;
+            }
             if (checked->ok()) {
               collectLinks(checked->model, span.begin, catalog);
               collectAliases(checked->model, span.begin);
