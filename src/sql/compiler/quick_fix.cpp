@@ -725,6 +725,287 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
                false,
                std::move(edits)});
     }
+
+    // 4e. Phase 32: Expand SELECT * / SELECT alias.* from catalog metadata
+    for (const auto &stmt : compilation.model.queries) {
+      if (stmt.kind != StatementKind::Select || stmt.tables.empty() ||
+          !hasRangeOverlap(stmt.origin, cursor)) {
+        continue;
+      }
+      for (const auto &proj : stmt.projections) {
+        if (!proj.expression || proj.expression >= stmt.expressions.size()) continue;
+        const auto &pe = stmt.expressions[proj.expression];
+        if (pe.kind != ExprKind::Star || pe.origin.end <= pe.origin.begin ||
+            pe.origin.end > source.size()) {
+          continue;
+        }
+        std::vector<std::string> expanded;
+        const bool wantQualifier = stmt.tables.size() > 1 || !pe.name.empty();
+        for (std::size_t ti = 0; ti < stmt.tables.size(); ++ti) {
+          const auto &tbl = stmt.tables[ti];
+          if (tbl.pseudo) continue;
+          const std::string qName =
+              !tbl.alias.empty() ? tbl.alias : (!tbl.name.empty() ? tbl.name.back() : std::string{});
+          if (!pe.name.empty() && !asciiSame(pe.name.back(), qName)) continue;
+
+          std::shared_ptr<const TableDefinition> def = tbl.definition;
+          if (!def && catalog && !tbl.name.empty()) {
+            if (auto found = catalog->findTable(stmt.context, tbl.name)) {
+              def = std::make_shared<const TableDefinition>(std::move(*found));
+            }
+          }
+          if (!def) continue;
+          for (const auto &col : def->columns) {
+            if (col.hidden) continue;
+            expanded.push_back(wantQualifier && !qName.empty()
+                                   ? (formatIdent(dialect, qName) + "." + formatIdent(dialect, col.name))
+                                   : formatIdent(dialect, col.name));
+          }
+        }
+        if (!expanded.empty()) {
+          std::string joined;
+          for (std::size_t i = 0; i < expanded.size(); ++i) {
+            if (i > 0) joined += ", ";
+            joined += expanded[i];
+          }
+          pushFix({"fix.expand_star_from_catalog",
+                   "Expand '*' using table columns",
+                   false,
+                   {{pe.origin, joined}}});
+        }
+      }
+    }
+
+    // 4f. Phase 32: Rewrite YEAR(col) = YYYY to index-friendly range predicate
+    for (const auto &stmt : compilation.model.queries) {
+      if (!hasRangeOverlap(stmt.origin, cursor)) continue;
+      for (const auto &e : stmt.expressions) {
+        if (e.kind != ExprKind::Binary || e.value != "=" || e.operands.size() != 2 ||
+            e.origin.end <= e.origin.begin || e.origin.end > source.size() ||
+            !hasRangeOverlap(e.origin, cursor)) {
+          continue;
+        }
+        auto extractYearPair = [&](ExprId lhsId, ExprId rhsId)
+            -> std::optional<std::pair<std::string, int>> {
+          if (!lhsId || !rhsId || lhsId >= stmt.expressions.size() ||
+              rhsId >= stmt.expressions.size()) {
+            return std::nullopt;
+          }
+          const auto &call = stmt.expressions[lhsId];
+          const auto &num = stmt.expressions[rhsId];
+          if (call.kind != ExprKind::Call || call.name.empty() ||
+              !asciiSame(call.name.back(), "YEAR") || call.operands.size() != 1 ||
+              num.kind != ExprKind::Number) {
+            return std::nullopt;
+          }
+          const ExprId colId = call.operands[0];
+          if (!colId || colId >= stmt.expressions.size() ||
+              stmt.expressions[colId].kind != ExprKind::Name) {
+            return std::nullopt;
+          }
+          const std::string colSql = sliceRange(source, stmt.expressions[colId].origin);
+          if (colSql.empty() || num.value.size() != 4) return std::nullopt;
+          for (unsigned char ch : num.value) {
+            if (!std::isdigit(ch)) return std::nullopt;
+          }
+          const int yr = std::stoi(num.value);
+          if (yr < 1900 || yr > 9998) return std::nullopt;
+          return std::make_pair(colSql, yr);
+        };
+        auto parsed = extractYearPair(e.operands[0], e.operands[1]);
+        if (!parsed) parsed = extractYearPair(e.operands[1], e.operands[0]);
+        if (!parsed) continue;
+        const std::string repl = parsed->first + " >= '" + std::to_string(parsed->second) +
+                                 "-01-01' AND " + parsed->first + " < '" +
+                                 std::to_string(parsed->second + 1) + "-01-01'";
+        pushFix({"fix.sargable_year_predicate",
+                 "Rewrite YEAR(...) comparison as SARGable date range",
+                 false,
+                 {{e.origin, repl}}});
+      }
+    }
+
+    // 4g. Phase 32: Rewrite `expr NOT IN (SELECT col FROM tbl [WHERE cond])` to NOT EXISTS
+    for (const auto &stmt : compilation.model.queries) {
+      if (!hasRangeOverlap(stmt.origin, cursor)) continue;
+      for (const auto &e : stmt.expressions) {
+        if (e.kind != ExprKind::In || e.query == 0 || e.operands.empty() ||
+            upperFold(e.value).find("NOT") == std::string::npos ||
+            e.origin.end <= e.origin.begin || e.origin.end > source.size() ||
+            !hasRangeOverlap(e.origin, cursor)) {
+          continue;
+        }
+        if (e.query > compilation.model.queries.size()) continue;
+        const auto &subQ = compilation.model.queries[e.query - 1];
+        if (subQ.distinct || !subQ.groupBy.empty() || subQ.projections.size() != 1 ||
+            subQ.tables.size() != 1 || subQ.tables.front().query != 0) {
+          continue;
+        }
+        const std::string lhsSql = sliceRange(source, stmt.expressions[e.operands[0]].origin);
+        const auto &subProj = subQ.projections.front();
+        if (!subProj.expression || subProj.expression >= subQ.expressions.size()) continue;
+        const std::string subColSql = sliceRange(source, subQ.expressions[subProj.expression].origin);
+        const auto &subTbl = subQ.tables.front();
+        const std::string tblRaw = sliceRange(source, subTbl.sourceNameOrigin);
+        const std::string tblAlias = !subTbl.alias.empty()
+                                         ? sliceRange(source, subTbl.aliasOrigin)
+                                         : std::string{};
+        const std::string qual = !tblAlias.empty() ? tblAlias : tblRaw;
+        if (lhsSql.empty() || subColSql.empty() || tblRaw.empty()) continue;
+
+        std::string corrCol = subColSql;
+        if (subQ.expressions[subProj.expression].name.size() == 1 && !qual.empty()) {
+          corrCol = qual + "." + subColSql;
+        }
+        std::string fromClause = tblRaw;
+        if (!tblAlias.empty()) fromClause += " " + tblAlias;
+        std::string cond = corrCol + " = " + lhsSql;
+        if (subQ.where != 0 && subQ.where < subQ.expressions.size()) {
+          const std::string extraWhere = sliceRange(source, subQ.expressions[subQ.where].origin);
+          if (!extraWhere.empty()) cond += " AND (" + extraWhere + ")";
+        }
+        pushFix({"fix.not_in_to_not_exists",
+                 "Rewrite NOT IN subquery to NULL-safe NOT EXISTS",
+                 false,
+                 {{e.origin, "NOT EXISTS (SELECT 1 FROM " + fromClause + " WHERE " + cond + ")"}}});
+      }
+    }
+
+    // 4h. Phase 32: Inline single-use non-recursive CTE into consumer FROM reference
+    for (const auto &stmt : compilation.model.queries) {
+      if (stmt.ctes.empty() || stmt.recursiveWith) continue;
+      for (std::size_t ci = 0; ci < stmt.ctes.size(); ++ci) {
+        const auto &cte = stmt.ctes[ci];
+        if (!cte.columns.empty() || !cte.query || cte.query > compilation.model.queries.size()) continue;
+        const auto &cteQuery = compilation.model.queries[cte.query - 1];
+        const std::string subSql = sliceRange(source, cteQuery.origin);
+        if (subSql.empty()) continue;
+
+        std::vector<const ModelTable *> consumers;
+        for (const auto &q : compilation.model.queries) {
+          for (const auto &t : q.tables) {
+            if (t.query == cte.query) consumers.push_back(&t);
+          }
+        }
+        if (consumers.size() != 1) continue;
+        const ModelTable *consumer = consumers.front();
+        if (consumer->sourceNameOrigin.end <= consumer->sourceNameOrigin.begin) continue;
+
+        // Locate CTE name token strictly before CTE body origin
+        std::size_t limitEnd = source.size();
+        if (cteQuery.origin.end > cteQuery.origin.begin) limitEnd = std::min(limitEnd, cteQuery.origin.begin);
+        std::size_t nameTokIdx = compilation.tokens.size();
+        for (std::size_t ti = 0; ti < compilation.tokens.size(); ++ti) {
+          const auto &tk = compilation.tokens[ti];
+          if (tk.range.end > limitEnd) break;
+          if (tk.range.begin < stmt.origin.begin ||
+              (tk.kind != TokenKind::Word && tk.kind != TokenKind::Identifier)) {
+            continue;
+          }
+          if (asciiSame(stripQuotes(tk.value), cte.name)) {
+            nameTokIdx = ti;
+            break;
+          }
+        }
+        if (nameTokIdx >= compilation.tokens.size()) continue;
+        const SourceRange cteNameRange = compilation.tokens[nameTokIdx].range;
+        const bool cursorInDecl = hasRangeOverlap(cteNameRange, cursor) ||
+                                  hasRangeOverlap(cteQuery.origin, cursor);
+        const bool cursorInUse = hasRangeOverlap(consumer->sourceNameOrigin, cursor);
+        if (!cursorInDecl && !cursorInUse) continue;
+
+        std::size_t i = nameTokIdx + 1;
+        while (i < compilation.tokens.size() && compilation.tokens[i].kind == TokenKind::Comment) ++i;
+        if (i < compilation.tokens.size() && compilation.tokens[i].kind == TokenKind::Symbol &&
+            compilation.tokens[i].value == "(") {
+          int depth = 1;
+          ++i;
+          while (i < compilation.tokens.size() && depth > 0) {
+            if (compilation.tokens[i].kind == TokenKind::Symbol) {
+              if (compilation.tokens[i].value == "(") ++depth;
+              else if (compilation.tokens[i].value == ")") --depth;
+            }
+            ++i;
+          }
+        }
+        while (i < compilation.tokens.size() &&
+               !(compilation.tokens[i].kind == TokenKind::Symbol && compilation.tokens[i].value == "(")) {
+          ++i;
+        }
+        if (i >= compilation.tokens.size()) continue;
+        int bodyDepth = 1;
+        ++i;
+        std::size_t closeTokIdx = compilation.tokens.size();
+        while (i < compilation.tokens.size() && bodyDepth > 0) {
+          if (compilation.tokens[i].kind == TokenKind::Symbol) {
+            if (compilation.tokens[i].value == "(") ++bodyDepth;
+            else if (compilation.tokens[i].value == ")") {
+              --bodyDepth;
+              if (bodyDepth == 0) {
+                closeTokIdx = i;
+                break;
+              }
+            }
+          }
+          ++i;
+        }
+        if (closeTokIdx >= compilation.tokens.size()) continue;
+
+        std::optional<SourceRange> delRange;
+        if (stmt.ctes.size() == 1) {
+          std::size_t withPos = cteNameRange.begin;
+          for (std::size_t j = nameTokIdx; j > 0;) {
+            --j;
+            const auto &tk = compilation.tokens[j];
+            if (tk.kind == TokenKind::Symbol && tk.value == ";") break;
+            if (tk.kind == TokenKind::Word && asciiSame(tk.value, "WITH")) {
+              withPos = tk.range.begin;
+              break;
+            }
+          }
+          std::size_t endPos = compilation.tokens[closeTokIdx].range.end;
+          while (endPos < source.size() &&
+                 (source[endPos] == ' ' || source[endPos] == '\t' ||
+                  source[endPos] == '\r' || source[endPos] == '\n')) {
+            ++endPos;
+          }
+          delRange = SourceRange{withPos, endPos};
+        } else if (ci + 1 < stmt.ctes.size()) {
+          std::size_t j = closeTokIdx + 1;
+          while (j < compilation.tokens.size() && compilation.tokens[j].kind == TokenKind::Comment) ++j;
+          if (j < compilation.tokens.size() && compilation.tokens[j].kind == TokenKind::Symbol &&
+              compilation.tokens[j].value == ",") {
+            std::size_t endPos = compilation.tokens[j].range.end;
+            while (endPos < source.size() &&
+                   (source[endPos] == ' ' || source[endPos] == '\t' ||
+                    source[endPos] == '\r' || source[endPos] == '\n')) {
+              ++endPos;
+            }
+            delRange = SourceRange{cteNameRange.begin, endPos};
+          }
+        } else {
+          for (std::size_t j = nameTokIdx; j > 0;) {
+            --j;
+            const auto &tk = compilation.tokens[j];
+            if (tk.kind == TokenKind::Comment) continue;
+            if (tk.kind == TokenKind::Symbol && tk.value == ",") {
+              delRange = SourceRange{tk.range.begin, compilation.tokens[closeTokIdx].range.end};
+            }
+            break;
+          }
+        }
+        if (!delRange || delRange->end > consumer->sourceNameOrigin.begin) continue;
+
+        const std::string repRef =
+            consumer->alias.empty()
+                ? ("(" + subSql + ") AS " + formatIdent(dialect, cte.name))
+                : ("(" + subSql + ")");
+        pushFix({"fix.inline_cte",
+                 "Inline single-use CTE '" + cte.name + "'",
+                 false,
+                 {{*delRange, ""}, {consumer->sourceNameOrigin, repRef}}});
+      }
+    }
   }
 
   return fixes;

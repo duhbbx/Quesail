@@ -1592,6 +1592,353 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
         }
       }
     }
+
+    // 16. Phase 32 rules (QSQL020 - QSQL040)
+    // QSQL020: lint.not_in_subquery
+    if (allow("lint.not_in_subquery")) {
+      for (std::size_t ei = 1; ei < stmt.expressions.size(); ++ei) {
+        const auto &e = stmt.expressions[ei];
+        const bool isSubq = e.kind == ExprKind::In &&
+                            (e.query != 0 ||
+                             (e.operands.size() >= 2 &&
+                              stmt.expressions[e.operands[1]].kind == ExprKind::Subquery));
+        if (isSubq && upperFold(e.value).find("NOT") != std::string::npos &&
+            validRange(source, e.origin)) {
+          emit({DiagnosticCode::InvalidQueryShape, e.origin,
+                "NOT IN (SELECT ...) returns no rows if the subquery yields NULL; prefer NOT EXISTS",
+                {}, {}, DiagnosticSeverity::Warning, "lint.not_in_subquery"});
+        }
+      }
+    }
+
+    // QSQL021: lint.implicit_comma_join
+    if (allow("lint.implicit_comma_join") && stmt.tables.size() >= 2 &&
+        std::any_of(stmt.relations.begin(), stmt.relations.end(),
+                    [](const ModelRelation &r) { return r.comma; })) {
+      SourceRange r = validRange(source, stmt.tables[1].sourceNameOrigin)
+                          ? stmt.tables[1].sourceNameOrigin : stmt.origin;
+      emit({DiagnosticCode::InvalidQueryShape, r,
+            "Prefer explicit JOIN ... ON syntax over comma-separated FROM tables",
+            {}, {}, DiagnosticSeverity::Info, "lint.implicit_comma_join"});
+    }
+
+    // QSQL022: lint.self_comparison
+    if (allow("lint.self_comparison")) {
+      for (std::size_t ei = 1; ei < stmt.expressions.size(); ++ei) {
+        const auto &e = stmt.expressions[ei];
+        if (e.kind == ExprKind::Binary &&
+            (e.value == "=" || e.value == "<>" || e.value == "!=" || e.value == "<" || e.value == ">") &&
+            e.operands.size() == 2) {
+          const auto &l = stmt.expressions[e.operands[0]];
+          const auto &r = stmt.expressions[e.operands[1]];
+          if (l.kind == ExprKind::Name && r.kind == ExprKind::Name && !l.name.empty() &&
+              l.name.size() == r.name.size()) {
+            bool same = true;
+            for (std::size_t k = 0; k < l.name.size(); ++k) {
+              if (!asciiSame(l.name[k], r.name[k])) { same = false; break; }
+            }
+            if (same && validRange(source, e.origin)) {
+              emit({DiagnosticCode::InvalidQueryShape, e.origin,
+                    "Column compared against itself is always trivially true/false or a typo",
+                    {}, {}, DiagnosticSeverity::Warning, "lint.self_comparison"});
+            }
+          }
+        }
+      }
+    }
+
+    // QSQL023: lint.group_by_ordinal
+    if (allow("lint.group_by_ordinal")) {
+      for (const ExprId gid : stmt.groupBy) {
+        if (gid && gid < stmt.expressions.size() &&
+            stmt.expressions[gid].kind == ExprKind::Number &&
+            validRange(source, stmt.expressions[gid].origin)) {
+          emit({DiagnosticCode::InvalidQueryShape, stmt.expressions[gid].origin,
+                "Prefer explicit column names over ordinal positions in GROUP BY",
+                {}, {}, DiagnosticSeverity::Info, "lint.group_by_ordinal"});
+        }
+      }
+    }
+
+    // QSQL024: lint.large_in_list (>= 10 items)
+    if (allow("lint.large_in_list")) {
+      for (std::size_t ei = 1; ei < stmt.expressions.size(); ++ei) {
+        const auto &e = stmt.expressions[ei];
+        if (e.kind == ExprKind::In && e.query == 0 && e.operands.size() >= 11 &&
+            validRange(source, e.origin)) {
+          emit({DiagnosticCode::InvalidQueryShape, e.origin,
+                "Large IN (...) list with " + std::to_string(e.operands.size() - 1) +
+                    " items; consider a JOIN or temporary table",
+                {}, {}, DiagnosticSeverity::Info, "lint.large_in_list"});
+        }
+      }
+    }
+
+    // QSQL025: lint.union_without_all
+    if (stmt.setOperation && allow("lint.union_without_all")) {
+      SourceRange opRange = stmt.setOperation->origin;
+      if (validRange(source, opRange)) {
+        const std::string up = upperFold(sliceSource(source, opRange));
+        if (up.find("UNION") != std::string::npos &&
+            up.find("ALL") == std::string::npos &&
+            up.find("DISTINCT") == std::string::npos) {
+          emit({DiagnosticCode::InvalidQueryShape, opRange,
+                "UNION deduplicates rows implicitly; prefer UNION ALL if duplicates are impossible or acceptable",
+                {}, {}, DiagnosticSeverity::Hint, "lint.union_without_all"});
+        }
+      }
+    }
+
+    // QSQL026: lint.count_const_literal
+    if (allow("lint.count_const_literal")) {
+      for (std::size_t ei = 1; ei < stmt.expressions.size(); ++ei) {
+        const auto &e = stmt.expressions[ei];
+        if (e.kind == ExprKind::Call && !e.distinct && !e.name.empty() &&
+            asciiSame(e.name.back(), "COUNT") && e.operands.size() == 1 &&
+            e.operands[0] && e.operands[0] < stmt.expressions.size()) {
+          const auto &arg = stmt.expressions[e.operands[0]];
+          if ((arg.kind == ExprKind::Number || arg.kind == ExprKind::String) &&
+              validRange(source, e.origin)) {
+            emit({DiagnosticCode::InvalidQueryShape, e.origin,
+                  "COUNT(<constant>) behaves identically to COUNT(*); prefer COUNT(*)",
+                  {}, {}, DiagnosticSeverity::Hint, "lint.count_const_literal"});
+          }
+        }
+      }
+    }
+
+    // QSQL027: lint.unbounded_order_by (subquery/CTE ORDER BY without LIMIT/FETCH)
+    if (allow("lint.unbounded_order_by") && !stmt.orderBy.empty() &&
+        stmt.limit == 0 && !stmt.offset && stmt.origin.end > stmt.origin.begin) {
+      const bool isRoot = std::find(compilation.model.roots.begin(),
+                                    compilation.model.roots.end(),
+                                    stmt.id) != compilation.model.roots.end();
+      if (!isRoot && validRange(source, stmt.orderBy.front().expression
+                                            ? stmt.expressions[stmt.orderBy.front().expression].origin
+                                            : stmt.origin)) {
+        emit({DiagnosticCode::InvalidQueryShape,
+              validRange(source, stmt.expressions[stmt.orderBy.front().expression].origin)
+                  ? stmt.expressions[stmt.orderBy.front().expression].origin
+                  : stmt.origin,
+              "ORDER BY in a derived table or CTE without LIMIT/FETCH may be ignored by the optimizer",
+              {}, {}, DiagnosticSeverity::Hint, "lint.unbounded_order_by"});
+      }
+    }
+
+    // QSQL028: lint.missing_table_alias_multi_join
+    if (allow("lint.missing_table_alias_multi_join") && stmt.tables.size() >= 2) {
+      for (const auto &tbl : stmt.tables) {
+        if (!tbl.pseudo && !tbl.query && tbl.alias.empty() &&
+            validRange(source, tbl.sourceNameOrigin)) {
+          emit({DiagnosticCode::InvalidQueryShape, tbl.sourceNameOrigin,
+                "Multi-table query has an unaliased table; add a short alias for clarity",
+                {}, {}, DiagnosticSeverity::Hint, "lint.missing_table_alias_multi_join"});
+          break;
+        }
+      }
+    }
+
+    // QSQL030: lint.case_without_else
+    if (allow("lint.case_without_else")) {
+      for (std::size_t ei = 1; ei < stmt.expressions.size(); ++ei) {
+        const auto &e = stmt.expressions[ei];
+        if (e.kind == ExprKind::Case && validRange(source, e.origin)) {
+          bool hasElse = false;
+          for (const auto &tk : compilation.tokens) {
+            if (tk.range.begin >= e.origin.begin && tk.range.end <= e.origin.end &&
+                tk.kind == TokenKind::Word && asciiSame(tk.value, "ELSE")) {
+              hasElse = true;
+              break;
+            }
+          }
+          if (!hasElse) {
+            emit({DiagnosticCode::InvalidQueryShape, e.origin,
+                  "CASE expression omits ELSE and implicitly returns NULL on unmatched branches",
+                  {}, {}, DiagnosticSeverity::Hint, "lint.case_without_else"});
+          }
+        }
+      }
+    }
+
+    // QSQL031: lint.having_without_group_by
+    if (allow("lint.having_without_group_by") && stmt.having != 0 &&
+        stmt.groupBy.empty() && !stmt.groupByAll &&
+        validRange(source, stmt.expressions[stmt.having].origin)) {
+      emit({DiagnosticCode::InvalidQueryShape, stmt.expressions[stmt.having].origin,
+            "HAVING clause used without GROUP BY; consider moving row filters to WHERE",
+            {}, {}, DiagnosticSeverity::Warning, "lint.having_without_group_by"});
+    }
+
+    // QSQL032: lint.redundant_distinct_with_group_by
+    if (allow("lint.redundant_distinct_with_group_by") && stmt.distinct &&
+        (!stmt.groupBy.empty() || stmt.groupByAll)) {
+      emit({DiagnosticCode::InvalidQueryShape, stmt.origin,
+            "SELECT DISTINCT is usually redundant when GROUP BY already deduplicates groups",
+            {}, {}, DiagnosticSeverity::Info, "lint.redundant_distinct_with_group_by"});
+    }
+
+    // QSQL033: lint.mixed_order_by_direction
+    if (allow("lint.mixed_order_by_direction") && stmt.orderBy.size() >= 2) {
+      bool hasDesc = false;
+      bool hasOmitted = false;
+      for (const auto &ord : stmt.orderBy) {
+        if (ord.descending) hasDesc = true;
+        else if (!ord.explicitAscending) hasOmitted = true;
+      }
+      if (hasDesc && hasOmitted && stmt.orderBy.back().expression &&
+          validRange(source, stmt.expressions[stmt.orderBy.back().expression].origin)) {
+        emit({DiagnosticCode::InvalidQueryShape,
+              stmt.expressions[stmt.orderBy.back().expression].origin,
+              "ORDER BY mixes explicit DESC with implicit ascending; specify ASC explicitly for clarity",
+              {}, {}, DiagnosticSeverity::Hint, "lint.mixed_order_by_direction"});
+      }
+    }
+
+    // QSQL034: lint.negated_like_pattern
+    if (allow("lint.negated_like_pattern")) {
+      for (std::size_t ei = 1; ei < stmt.expressions.size(); ++ei) {
+        const auto &e = stmt.expressions[ei];
+        if ((e.kind == ExprKind::Binary || e.kind == ExprKind::LikeEscape) &&
+            upperFold(e.value).find("NOT") != std::string::npos &&
+            upperFold(e.value).find("LIKE") != std::string::npos &&
+            validRange(source, e.origin)) {
+          emit({DiagnosticCode::InvalidQueryShape, e.origin,
+                "Negated LIKE prevents index range scans",
+                {}, {}, DiagnosticSeverity::Hint, "lint.negated_like_pattern"});
+        }
+      }
+    }
+
+    // QSQL035: lint.empty_string_comparison
+    if (allow("lint.empty_string_comparison")) {
+      for (std::size_t ei = 1; ei < stmt.expressions.size(); ++ei) {
+        const auto &e = stmt.expressions[ei];
+        if (e.kind == ExprKind::Binary && (e.value == "=" || e.value == "<>" || e.value == "!=") &&
+            e.operands.size() == 2) {
+          const auto &l = stmt.expressions[e.operands[0]];
+          const auto &r = stmt.expressions[e.operands[1]];
+          if (((l.kind == ExprKind::String && l.value.empty()) ||
+               (r.kind == ExprKind::String && r.value.empty())) &&
+              validRange(source, e.origin)) {
+            emit({DiagnosticCode::InvalidQueryShape, e.origin,
+                  "Comparing against empty string '' has dialect portability differences (Oracle treats '' as NULL)",
+                  {}, {}, DiagnosticSeverity::Info, "lint.empty_string_comparison"});
+          }
+        }
+      }
+    }
+
+    // QSQL036: lint.select_for_update_without_where
+    if (allow("lint.select_for_update_without_where") && stmt.kind == StatementKind::Select &&
+        !stmt.rowLocks.empty() && stmt.where == 0) {
+      emit({DiagnosticCode::InvalidQueryShape, stmt.origin,
+            "SELECT ... FOR UPDATE/SHARE without WHERE locks all rows in the table",
+            {}, {}, DiagnosticSeverity::Warning, "lint.select_for_update_without_where"});
+    }
+
+    // QSQL038: lint.delete_all_via_where_true
+    if (allow("lint.delete_all_via_where_true") &&
+        (stmt.kind == StatementKind::Delete || stmt.kind == StatementKind::Update) &&
+        stmt.where != 0) {
+      StatementRexEnv env(compilation.model.sourceProfile(stmt), compilation.model, stmt, source);
+      if (const RexId whereRex = env.lowerWithFallback(stmt, stmt.where, source)) {
+        const RexId simp = env.arena.simplify(whereRex, env.ctx);
+        const auto &sn = env.arena.get(simp);
+        if (sn.kind == RexKind::Boolean && sn.boolValue) {
+          const auto &we = stmt.expressions[stmt.where];
+          emit({DiagnosticCode::InvalidQueryShape,
+                validRange(source, we.origin) ? we.origin : stmt.origin,
+                "UPDATE/DELETE WHERE condition is trivially true and modifies every row",
+                {}, {}, DiagnosticSeverity::Warning, "lint.delete_all_via_where_true"});
+        }
+      }
+    }
+
+    // QSQL040: lint.offset_without_order_by
+    if (allow("lint.offset_without_order_by") &&
+        (stmt.limit != 0 || stmt.offset != 0) && stmt.orderBy.empty() &&
+        stmt.kind == StatementKind::Select && !stmt.tables.empty()) {
+      const SourceRange r = (stmt.limit && validRange(source, stmt.expressions[stmt.limit].origin))
+                                ? stmt.expressions[stmt.limit].origin
+                                : stmt.origin;
+      emit({DiagnosticCode::InvalidQueryShape, r,
+            "LIMIT/OFFSET without ORDER BY yields nondeterministic pagination order",
+            {}, {}, DiagnosticSeverity::Info, "lint.offset_without_order_by"});
+    }
+  }
+
+  // Script-level Phase 32 rules: QSQL029 (deep nesting), QSQL037 (TRUNCATE TABLE), QSQL039 (double parens)
+  if (allow("lint.deep_subquery_nesting")) {
+    std::unordered_map<QueryId, int> depthCache;
+    std::function<int(QueryId, int)> computeDepth = [&](QueryId qid, int seen) -> int {
+      if (qid == 0 || qid > compilation.model.queries.size() || seen > 16) return 0;
+      if (const auto it = depthCache.find(qid); it != depthCache.end()) return it->second;
+      int maxChild = 0;
+      const auto &q = compilation.model.queries[qid - 1];
+      for (const auto &t : q.tables) {
+        if (t.query) maxChild = std::max(maxChild, 1 + computeDepth(t.query, seen + 1));
+      }
+      for (const auto &e : q.expressions) {
+        if (e.query) maxChild = std::max(maxChild, 1 + computeDepth(e.query, seen + 1));
+      }
+      depthCache[qid] = maxChild;
+      return maxChild;
+    };
+    for (const auto rId : compilation.model.roots) {
+      if (rId >= 1 && rId <= compilation.model.queries.size() && computeDepth(rId, 0) >= 3) {
+        emit({DiagnosticCode::InvalidQueryShape, compilation.model.queries[rId - 1].origin,
+              "Query nests subqueries >= 3 levels deep; consider extracting intermediate CTEs",
+              {}, {}, DiagnosticSeverity::Info, "lint.deep_subquery_nesting"});
+      }
+    }
+  }
+
+  if (allow("lint.truncate_table_statement")) {
+    for (std::size_t ti = 0; ti + 1 < compilation.tokens.size(); ++ti) {
+      const auto &tk = compilation.tokens[ti];
+      if (tk.kind == TokenKind::Word && asciiSame(tk.value, "TRUNCATE") &&
+          validRange(source, tk.range)) {
+        const bool isStmtStart = (ti == 0 || (compilation.tokens[ti - 1].kind == TokenKind::Symbol &&
+                                              compilation.tokens[ti - 1].value == ";"));
+        if (isStmtStart) {
+          emit({DiagnosticCode::InvalidQueryShape, tk.range,
+                "TRUNCATE TABLE irreversibly removes all table rows and resets storage",
+                {}, {}, DiagnosticSeverity::Info, "lint.truncate_table_statement"});
+        }
+      }
+    }
+  }
+
+  if (allow("lint.redundant_parentheses_predicate")) {
+    for (std::size_t ti = 0; ti + 3 < compilation.tokens.size(); ++ti) {
+      if (compilation.tokens[ti].kind == TokenKind::Symbol && compilation.tokens[ti].value == "(" &&
+          compilation.tokens[ti + 1].kind == TokenKind::Symbol && compilation.tokens[ti + 1].value == "(") {
+        // Match outer paren and inner paren to check if exact double-wrap `((...))`
+        int outerDepth = 1;
+        int innerCloseIdx = -1;
+        int innerDepth = 1;
+        for (std::size_t j = ti + 2; j < compilation.tokens.size() && outerDepth > 0; ++j) {
+          const auto &tk = compilation.tokens[j];
+          if (tk.kind == TokenKind::Symbol && tk.value == "(") {
+            ++outerDepth;
+            if (innerCloseIdx < 0) ++innerDepth;
+          } else if (tk.kind == TokenKind::Symbol && tk.value == ")") {
+            --outerDepth;
+            if (innerCloseIdx < 0) {
+              --innerDepth;
+              if (innerDepth == 0) innerCloseIdx = static_cast<int>(j);
+            } else if (outerDepth == 0 && static_cast<int>(j) == innerCloseIdx + 1) {
+              const SourceRange r{compilation.tokens[ti].range.begin, tk.range.end};
+              if (validRange(source, r)) {
+                emit({DiagnosticCode::InvalidQueryShape, r,
+                      "Redundant double parentheses '((...))' can be simplified",
+                      {}, {}, DiagnosticSeverity::Hint, "lint.redundant_parentheses_predicate"});
+              }
+            }
+          }
+        }
+      }
+    }
   }
 
   return out;
@@ -1688,6 +2035,69 @@ LintRuleRegistry::LintRuleRegistry() {
       {"lint.union_branch_arity_mismatch", "QSQL019", "Set operation arity mismatch",
        "Detect UNION / INTERSECT / EXCEPT branches returning different column counts.",
        LintCategory::Correctness, LintSeverity::Warning, false},
+      {"lint.not_in_subquery", "QSQL020", "NOT IN nullable subquery hazard",
+       "Warn when NOT IN (SELECT ...) can silently evaluate empty on NULL values.",
+       LintCategory::Correctness, LintSeverity::Warning, true},
+      {"lint.implicit_comma_join", "QSQL021", "Implicit comma join",
+       "Prefer explicit JOIN ... ON over comma-separated FROM tables.",
+       LintCategory::Style, LintSeverity::Info, true},
+      {"lint.self_comparison", "QSQL022", "Self comparison predicate",
+       "Detect comparisons comparing a column against itself.",
+       LintCategory::Correctness, LintSeverity::Warning, false},
+      {"lint.group_by_ordinal", "QSQL023", "GROUP BY ordinal position",
+       "Prefer explicit column names over ordinal integers in GROUP BY.",
+       LintCategory::Maintainability, LintSeverity::Info, false},
+      {"lint.large_in_list", "QSQL024", "Large IN literal list",
+       "Suggest replacing very long IN (...) literal lists with a JOIN or temp table.",
+       LintCategory::Performance, LintSeverity::Info, false},
+      {"lint.union_without_all", "QSQL025", "UNION without ALL",
+       "Suggest UNION ALL when duplicate elimination is unnecessary.",
+       LintCategory::Performance, LintSeverity::Hint, false},
+      {"lint.count_const_literal", "QSQL026", "COUNT with constant literal",
+       "Prefer COUNT(*) over COUNT(1) or constant literals.",
+       LintCategory::Style, LintSeverity::Hint, false},
+      {"lint.unbounded_order_by", "QSQL027", "Unbounded subquery ORDER BY",
+       "Detect ORDER BY inside subqueries/CTEs without LIMIT/FETCH.",
+       LintCategory::Performance, LintSeverity::Hint, false},
+      {"lint.missing_table_alias_multi_join", "QSQL028", "Unaliased table in multi-table join",
+       "Encourage explicit short aliases when joining multiple relations.",
+       LintCategory::Style, LintSeverity::Hint, false},
+      {"lint.deep_subquery_nesting", "QSQL029", "Deep subquery nesting",
+       "Suggest extracting CTEs when subqueries nest >= 3 levels.",
+       LintCategory::Maintainability, LintSeverity::Info, false},
+      {"lint.case_without_else", "QSQL030", "CASE expression without ELSE",
+       "Highlight CASE expressions lacking an explicit ELSE fallback.",
+       LintCategory::Maintainability, LintSeverity::Hint, false},
+      {"lint.having_without_group_by", "QSQL031", "HAVING without GROUP BY",
+       "Warn when HAVING filters are used without GROUP BY.",
+       LintCategory::Correctness, LintSeverity::Warning, false},
+      {"lint.redundant_distinct_with_group_by", "QSQL032", "DISTINCT with GROUP BY",
+       "Detect redundant SELECT DISTINCT combined with GROUP BY.",
+       LintCategory::Performance, LintSeverity::Info, false},
+      {"lint.mixed_order_by_direction", "QSQL033", "Mixed ORDER BY directions",
+       "Recommend explicit ASC/DESC when mixing sorted directions.",
+       LintCategory::Style, LintSeverity::Hint, false},
+      {"lint.negated_like_pattern", "QSQL034", "Negated LIKE pattern",
+       "Highlight NOT LIKE predicates that bypass index scans.",
+       LintCategory::Performance, LintSeverity::Hint, false},
+      {"lint.empty_string_comparison", "QSQL035", "Empty string comparison portability",
+       "Flag '' comparisons that behave differently on Oracle vs ANSI SQL.",
+       LintCategory::Correctness, LintSeverity::Info, false},
+      {"lint.select_for_update_without_where", "QSQL036", "SELECT FOR UPDATE without WHERE",
+       "Warn on locking scans lacking a WHERE filter.",
+       LintCategory::Safety, LintSeverity::Warning, false},
+      {"lint.truncate_table_statement", "QSQL037", "Destructive TRUNCATE TABLE",
+       "Highlight non-transactional or irreversible TRUNCATE TABLE statements.",
+       LintCategory::Safety, LintSeverity::Info, false},
+      {"lint.delete_all_via_where_true", "QSQL038", "Trivially true DELETE/UPDATE WHERE",
+       "Warn when UPDATE/DELETE uses a constant true WHERE condition such as 1 = 1.",
+       LintCategory::Safety, LintSeverity::Warning, false},
+      {"lint.redundant_parentheses_predicate", "QSQL039", "Redundant double parentheses",
+       "Highlight redundant '((...))' grouping.",
+       LintCategory::Style, LintSeverity::Hint, false},
+      {"lint.offset_without_order_by", "QSQL040", "LIMIT/OFFSET without ORDER BY",
+       "Flag non-deterministic LIMIT/OFFSET pagination lacking ORDER BY.",
+       LintCategory::Correctness, LintSeverity::Info, false},
   };
 }
 
@@ -1781,6 +2191,12 @@ std::optional<LintOptions> LintOptions::parseJsonConfig(std::string_view jsonTex
           if (!reader.consume(',')) return fail("expected ',' or '}' in 'rules'");
         }
       }
+    } else if (LintRuleRegistry::instance().findRule(key)) {
+      std::string sevStr;
+      if (!reader.readString(sevStr)) return fail("severity override for '" + key + "' must be a string");
+      const auto sev = parseSeverityString(sevStr);
+      if (!sev) return fail("unknown lint severity '" + sevStr + "' for rule '" + key + "'");
+      opts.ruleSeverities[key] = *sev;
     } else {
       if (!reader.skipValue()) return fail("invalid value for property '" + key + "'");
     }

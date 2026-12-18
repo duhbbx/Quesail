@@ -82,4 +82,17 @@ RenamePlan computeSqlRenameEdits(Dialect dialect,
                                  const std::string &newName,
                                  SqlExtension extension = SqlExtension::None);
 
+enum class SqlInlayHintKind { InsertColumn, OrderByAlias, ParameterName };
+
+struct SqlInlayHint {
+  std::size_t offset = 0; // UTF-8 byte offset
+  SqlInlayHintKind kind = SqlInlayHintKind::InsertColumn;
+  std::string label;
+};
+
+std::vector<SqlInlayHint> computeSqlInlayHints(Dialect dialect,
+                                               std::string_view source,
+                                               const Compilation &compilation,
+                                               const CatalogSnapshot *catalog = nullptr);
+
 } // namespace quesail::sql::compiler

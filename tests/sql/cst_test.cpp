@@ -2,6 +2,7 @@
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
+#include "quesail/sql/compiler/symbol_graph.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -478,6 +479,89 @@ void testDeterministicEditingFuzzSuite1000Cases() {
             << totalCases << " cases across " << dialects.size() << " dialects)\n";
 }
 
+void testPhase32OptimizerQuickFixesAndInlayHints() {
+  compiler::MemoryCatalog catalog;
+  compiler::TableDefinition usersDef;
+  usersDef.name = "users";
+  usersDef.columns.push_back({"id", compiler::ValueType::Integer});
+  usersDef.columns.push_back({"email", compiler::ValueType::String});
+  usersDef.columns.push_back({"org_id", compiler::ValueType::Integer});
+  catalog.tables.push_back(usersDef);
+
+  compiler::TableDefinition orgsDef;
+  orgsDef.name = "orgs";
+  orgsDef.columns.push_back({"id", compiler::ValueType::Integer});
+  orgsDef.columns.push_back({"title", compiler::ValueType::String});
+  catalog.tables.push_back(orgsDef);
+
+  auto runFix = [&](const std::string &sql, std::size_t cursor, const std::string &fixId) {
+    const auto comp = compiler::compile(Dialect::PostgreSQL, sql, {}, &catalog);
+    CST_REQUIRE(comp != nullptr && comp->syntaxValid);
+    const auto fixes =
+        compiler::computeSqlQuickFixes(Dialect::PostgreSQL, sql, *comp, &catalog, {}, cursor);
+    for (const auto &f : fixes) {
+      if (f.id == fixId) return applyEditsDescending(sql, f.edits);
+    }
+    std::cerr << "Missing quick fix " << fixId << " for SQL: " << sql << "\n";
+    CST_REQUIRE(false);
+    return std::string{};
+  };
+
+  // 1. fix.expand_star_from_catalog
+  {
+    const std::string fixed = runFix("SELECT * FROM users", 8, "fix.expand_star_from_catalog");
+    CST_REQUIRE(fixed == "SELECT id, email, org_id FROM users");
+    const auto rc = compiler::compile(Dialect::PostgreSQL, fixed, {}, &catalog);
+    CST_REQUIRE(rc && rc->ok());
+  }
+
+  // 2. fix.sargable_year_predicate
+  {
+    const std::string sql = "SELECT id FROM users WHERE YEAR(email) = 2026";
+    const std::string fixed = runFix(sql, sql.find("YEAR"), "fix.sargable_year_predicate");
+    CST_REQUIRE(fixed ==
+                "SELECT id FROM users WHERE email >= '2026-01-01' AND email < '2027-01-01'");
+    const auto rc = compiler::compile(Dialect::PostgreSQL, fixed, {}, &catalog);
+    CST_REQUIRE(rc && rc->ok());
+  }
+
+  // 3. fix.not_in_to_not_exists
+  {
+    const std::string sql = "SELECT id FROM users WHERE org_id NOT IN (SELECT id FROM orgs)";
+    const std::string fixed = runFix(sql, sql.find("NOT IN"), "fix.not_in_to_not_exists");
+    CST_REQUIRE(fixed ==
+                "SELECT id FROM users WHERE NOT EXISTS (SELECT 1 FROM orgs WHERE orgs.id = org_id)");
+    const auto rc = compiler::compile(Dialect::PostgreSQL, fixed, {}, &catalog);
+    CST_REQUIRE(rc && rc->ok());
+  }
+
+  // 4. fix.inline_cte
+  {
+    const std::string sql = "WITH active AS (SELECT id FROM users WHERE org_id > 0) SELECT a.id FROM active a";
+    const std::string fixed = runFix(sql, sql.find("active"), "fix.inline_cte");
+    CST_REQUIRE(fixed.find("WITH") == std::string::npos);
+    CST_REQUIRE(fixed.find("(SELECT id FROM users WHERE org_id > 0) a") != std::string::npos);
+    const auto rc = compiler::compile(Dialect::PostgreSQL, fixed, {}, &catalog);
+    CST_REQUIRE(rc && rc->ok());
+  }
+
+  // 5. computeSqlInlayHints (INSERT VALUES + ORDER BY ordinal)
+  {
+    const std::string insSql = "INSERT INTO users (id, email) VALUES (42, 'a@b.c')";
+    const auto insComp = compiler::compile(Dialect::PostgreSQL, insSql, {}, &catalog);
+    const auto insHints = compiler::computeSqlInlayHints(Dialect::PostgreSQL, insSql, *insComp, &catalog);
+    CST_REQUIRE(insHints.size() == 2);
+    CST_REQUIRE(insHints[0].label == "id: ");
+    CST_REQUIRE(insHints[1].label == "email: ");
+
+    const std::string ordSql = "SELECT email AS mail FROM users ORDER BY 1";
+    const auto ordComp = compiler::compile(Dialect::PostgreSQL, ordSql, {}, &catalog);
+    const auto ordHints = compiler::computeSqlInlayHints(Dialect::PostgreSQL, ordSql, *ordComp, &catalog);
+    CST_REQUIRE(ordHints.size() == 1);
+    CST_REQUIRE(ordHints[0].label == "/* mail */");
+  }
+}
+
 } // namespace
 
 int main() {
@@ -489,6 +573,7 @@ int main() {
   testMultiStepSemanticRefactorings();
   testIncrementalCstReuseAndLatencyBudget();
   testDeterministicEditingFuzzSuite1000Cases();
-  std::cout << "quesail-sql-cst-tests (Phases 28-30) passed\n";
+  testPhase32OptimizerQuickFixesAndInlayHints();
+  std::cout << "quesail-sql-cst-tests (Phases 28-32) passed\n";
   return 0;
 }

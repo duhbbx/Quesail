@@ -489,7 +489,55 @@ int main() {
             "respectInlineSuppressions = false must bypass inline suppression");
     }
 
-    std::cout << "PASS SQL static lint engine (all rules, RexSimplify Quick-Fixes, lineage, suppression)\n";
+    // 21. Phase 32: 40-rule LintRuleRegistry (QSQL001-QSQL040) & flat rule JSON config
+    {
+      const auto &reg = o::LintRuleRegistry::instance();
+      const auto allRules = reg.allRules();
+      check(allRules.size() == 40,
+            "LintRuleRegistry must register 40 rules (QSQL001-QSQL040), got: " +
+                std::to_string(allRules.size()));
+      check(reg.findRule("QSQL020") && reg.findRule("QSQL040"),
+            "Registry must expose QSQL020 through QSQL040");
+
+      std::string flatErr;
+      const auto flatOpts = o::LintOptions::parseJsonConfig(
+          R"({"QSQL002":"error","QSQL020":"off"})", &flatErr);
+      check(flatOpts.has_value() && flatErr.empty() &&
+                flatOpts->ruleSeverities.at("QSQL002") == o::LintSeverity::Error &&
+                flatOpts->ruleSeverities.at("QSQL020") == o::LintSeverity::Off,
+            "Flat JSON rule severity overrides must parse cleanly");
+
+      check(findRule(runLint(c::Dialect::PostgreSQL,
+                             "SELECT id FROM users WHERE id NOT IN (SELECT user_id FROM orders)"),
+                     "lint.not_in_subquery") != nullptr,
+            "QSQL020 not_in_subquery must fire");
+      check(findRule(runLint(c::Dialect::PostgreSQL,
+                             "SELECT u.id FROM users u, orders o WHERE u.id = o.user_id"),
+                     "lint.implicit_comma_join") != nullptr,
+            "QSQL021 implicit_comma_join must fire");
+      check(findRule(runLint(c::Dialect::PostgreSQL,
+                             "SELECT id FROM users WHERE age = age"),
+                     "lint.self_comparison") != nullptr,
+            "QSQL022 self_comparison must fire");
+      check(findRule(runLint(c::Dialect::PostgreSQL,
+                             "SELECT COUNT(1) FROM users"),
+                     "lint.count_const_literal") != nullptr,
+            "QSQL026 count_const_literal must fire");
+      check(findRule(runLint(c::Dialect::PostgreSQL,
+                             "SELECT id FROM users WHERE username = ''"),
+                     "lint.empty_string_comparison") != nullptr,
+            "QSQL035 empty_string_comparison must fire");
+      check(findRule(runLint(c::Dialect::PostgreSQL,
+                             "DELETE FROM users WHERE 1 = 1"),
+                     "lint.delete_all_via_where_true") != nullptr,
+            "QSQL038 delete_all_via_where_true must fire");
+      check(findRule(runLint(c::Dialect::PostgreSQL,
+                             "SELECT id FROM users LIMIT 10"),
+                     "lint.offset_without_order_by") != nullptr,
+            "QSQL040 offset_without_order_by must fire");
+    }
+
+    std::cout << "PASS SQL static lint engine (40 rules, RexSimplify Quick-Fixes, lineage, suppression)\n";
     return 0;
   } catch (const std::exception &e) {
     std::cerr << "FAIL lint test: " << e.what() << '\n';

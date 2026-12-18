@@ -20,7 +20,7 @@ bool isIdentToken(const Token &t) {
   return t.kind == TokenKind::Word || t.kind == TokenKind::Identifier;
 }
 
-bool isValidRange(const std::string &source, SourceRange r) {
+bool isValidRange(std::string_view source, SourceRange r) {
   return r.end > r.begin && r.end <= source.size();
 }
 
@@ -501,6 +501,72 @@ RenamePlan computeSqlRenameEdits(Dialect dialect,
 
   plan.ok = true;
   return plan;
+}
+
+std::vector<SqlInlayHint> computeSqlInlayHints(Dialect /*dialect*/,
+                                               std::string_view source,
+                                               const Compilation &compilation,
+                                               const CatalogSnapshot *catalog) {
+  std::vector<SqlInlayHint> hints;
+  if (!compilation.syntaxValid || source.empty()) return hints;
+
+  for (const auto &stmt : compilation.model.queries) {
+    // 1. Positional ORDER BY ordinal -> output alias/column name hint
+    for (const auto &ord : stmt.orderBy) {
+      if (!ord.expression || ord.expression >= stmt.expressions.size()) continue;
+      const auto &oe = stmt.expressions[ord.expression];
+      if (oe.kind != ExprKind::Number || !isValidRange(source, oe.origin)) continue;
+      if (oe.outputColumn && *oe.outputColumn < stmt.projections.size()) {
+        const auto &proj = stmt.projections[*oe.outputColumn];
+        std::string label = proj.alias;
+        if (label.empty() && proj.expression && proj.expression < stmt.expressions.size()) {
+          const auto &pe = stmt.expressions[proj.expression];
+          if (pe.kind == ExprKind::Name && !pe.name.empty()) label = pe.name.back();
+        }
+        if (!label.empty()) {
+          hints.push_back({oe.origin.end, SqlInlayHintKind::OrderByAlias, "/* " + label + " */"});
+        }
+      }
+    }
+
+    // 2. Positional INSERT INTO t (c1, c2) VALUES (v1, v2) column name hints
+    if (stmt.kind == StatementKind::Insert && !stmt.rows.empty()) {
+      std::vector<std::string> targetCols = stmt.columns;
+      if (targetCols.empty() && stmt.target) {
+        std::shared_ptr<const TableDefinition> targetDef = stmt.target->definition;
+        if (!targetDef && catalog && !stmt.target->name.empty()) {
+          if (auto found = catalog->findTable(stmt.context, stmt.target->name)) {
+            targetDef = std::make_shared<const TableDefinition>(std::move(*found));
+          }
+        }
+        if (targetDef) {
+          for (const auto &c : targetDef->columns) {
+            if (!c.hidden) targetCols.push_back(c.name);
+          }
+        }
+      }
+      if (!targetCols.empty()) {
+        for (const auto &row : stmt.rows) {
+          const std::size_t n = std::min(targetCols.size(), row.size());
+          for (std::size_t ci = 0; ci < n; ++ci) {
+            const ExprId eid = row[ci];
+            if (eid && eid < stmt.expressions.size()) {
+              const auto &ve = stmt.expressions[eid];
+              if (isValidRange(source, ve.origin)) {
+                hints.push_back({ve.origin.begin, SqlInlayHintKind::InsertColumn,
+                                 targetCols[ci] + ": "});
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  std::sort(hints.begin(), hints.end(), [](const SqlInlayHint &a, const SqlInlayHint &b) {
+    return a.offset < b.offset;
+  });
+  return hints;
 }
 
 } // namespace quesail::sql::compiler
