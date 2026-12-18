@@ -95,6 +95,7 @@ import { NotificationChannelsPanel } from '../components/admin/NotificationChann
 import { WireProxyEdgePanel } from '../components/admin/WireProxyEdgePanel';
 import { SsoSecurityPanel } from '../components/admin/SsoSecurityPanel';
 import { DataAccessPolicyPanel } from '../components/admin/DataAccessPolicyPanel';
+import { OpenApiExplorerPanel } from '../components/admin/OpenApiExplorerPanel';
 import { showErrorModal } from '../components/ErrorDialog';
 import { validateStrongPassword } from '../components/ChangePasswordModal';
 import { DbDriverIcon } from '../components/DbDriverIcon';
@@ -488,7 +489,8 @@ export const AdminPage: React.FC = () => {
         label: '系统与可观测',
         children: [
           { key: 'desktop-sync', icon: <CloudDownloadOutlined />, label: '桌面端同步包' },
-          { key: 'metrics', icon: <DashboardOutlined />, label: 'Prometheus 指标' }
+          { key: 'metrics', icon: <DashboardOutlined />, label: 'Prometheus 指标' },
+          { key: 'openapi', icon: <ApiOutlined />, label: 'OpenAPI 接口文档' }
         ]
       }
     ],
@@ -2141,6 +2143,8 @@ export const AdminPage: React.FC = () => {
         return <WireProxyEdgePanel />;
       case 'sso-security':
         return <SsoSecurityPanel channels={channels} />;
+      case 'openapi':
+        return <OpenApiExplorerPanel />;
       case 'notifications':
         return (
           <>

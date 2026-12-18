@@ -42,7 +42,7 @@ import {
   StopOutlined,
   WarningOutlined
 } from '@ant-design/icons';
-import { api, buildSshWsUrl } from '../../api/client';
+import { api, buildSshWsUrl, buildSshWatchWsUrl } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import { useI18n } from '../../i18n';
 import type {
@@ -53,7 +53,6 @@ import type {
   SftpEntry,
   SshBatchExecResultItem,
   SshCmdRule,
-  SshSessionWatchResponse,
   TerminalColorPreset
 } from '../../types/api';
 import { ProdWatermarkGuard } from '../ProdWatermarkGuard';
@@ -254,6 +253,138 @@ const SshTerminalPane: React.FC<SshTerminalPaneProps> = ({
   );
 };
 
+interface SshWatchTerminalProps {
+  sessionId: string;
+  mode: 'watch' | 'collab';
+  themePreset?: TerminalColorPreset;
+  fallbackBg: string;
+  fallbackFg: string;
+  onStatusChange?: (status: 'connecting' | 'connected' | 'closed' | 'error', msg?: string) => void;
+}
+
+const SshWatchTerminal: React.FC<SshWatchTerminalProps> = ({
+  sessionId,
+  mode,
+  themePreset,
+  fallbackBg,
+  fallbackFg,
+  onStatusChange
+}) => {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const statusCbRef = useRef(onStatusChange);
+  statusCbRef.current = onStatusChange;
+
+  useEffect(() => {
+    const el = hostRef.current;
+    if (!el || !sessionId) return;
+
+    const term = new Terminal({
+      cursorBlink: mode === 'collab',
+      disableStdin: mode !== 'collab',
+      fontSize: 13,
+      scrollback: 5000,
+      fontFamily: "'JetBrains Mono', 'Fira Code', Menlo, monospace",
+      theme: themePreset || { background: fallbackBg, foreground: fallbackFg }
+    });
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+    term.open(el);
+    setTimeout(() => fit.fit(), 40);
+
+    let disposed = false;
+    let ws: WebSocket | null = null;
+    statusCbRef.current?.('connecting');
+
+    const handleResize = () => fit.fit();
+    window.addEventListener('resize', handleResize);
+
+    api
+      .issueWsTicket()
+      .then(({ ticket }) => {
+        if (disposed) return;
+        ws = new WebSocket(buildSshWatchWsUrl(sessionId, ticket, mode));
+        ws.onopen = () => {
+          if (!disposed) {
+            statusCbRef.current?.('connected');
+          }
+        };
+        ws.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(String(ev.data)) as {
+              type: string;
+              data?: string;
+              recentOutput?: string;
+              message?: string;
+            };
+            if (msg.type === 'init') {
+              if (msg.recentOutput) {
+                term.write(msg.recentOutput);
+              }
+            } else if (msg.type === 'output' && msg.data) {
+              term.write(msg.data);
+            } else if (msg.type === 'blocked' && msg.message) {
+              term.writeln(`\r\n\x1b[31m[SSH Guard] ${msg.message}\x1b[0m`);
+              message.warning(msg.message);
+            } else if (msg.type === 'closed') {
+              term.writeln(`\r\n\x1b[33m[${msg.message || '目标会话已关闭'}]\x1b[0m`);
+              statusCbRef.current?.('closed', msg.message);
+            } else if (msg.type === 'error' && msg.message) {
+              term.writeln(`\r\n\x1b[31m[${msg.message}]\x1b[0m`);
+              statusCbRef.current?.('error', msg.message);
+            }
+          } catch {
+            // ignore non-json
+          }
+        };
+        ws.onclose = () => {
+          if (!disposed) {
+            statusCbRef.current?.('closed');
+          }
+        };
+        ws.onerror = () => {
+          if (!disposed) {
+            statusCbRef.current?.('error', 'WebSocket 旁观连接失败');
+          }
+        };
+
+        if (mode === 'collab') {
+          term.onData((data) => {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: 'input', data }));
+            }
+          });
+        }
+      })
+      .catch((err) => {
+        if (!disposed) {
+          statusCbRef.current?.('error', err instanceof Error ? err.message : '申请旁观票据失败');
+        }
+      });
+
+    return () => {
+      disposed = true;
+      window.removeEventListener('resize', handleResize);
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.close();
+      }
+      term.dispose();
+    };
+  }, [sessionId, mode, themePreset, fallbackBg, fallbackFg]);
+
+  return (
+    <div
+      ref={hostRef}
+      style={{
+        height: 400,
+        width: '100%',
+        borderRadius: 6,
+        overflow: 'hidden',
+        background: themePreset?.background || fallbackBg
+      }}
+    />
+  );
+};
+
 interface SshOpsTabViewProps {
   initialAssetId?: string;
 }
@@ -262,6 +393,7 @@ export const SshOpsTabView: React.FC<SshOpsTabViewProps> = ({ initialAssetId }) 
   const navigate = useNavigate();
   const { assets, activeAssetId, envPolicies, themeSpec, hasCapability } = useApp();
   const canManageAssets = hasCapability('assets:manage');
+  const canControlSessions = hasCapability('server_ops:control');
   const { t } = useI18n();
 
   const sshAssets = useMemo(() => assets.filter((a) => a.assetKind === 'ssh'), [assets]);
@@ -315,9 +447,16 @@ export const SshOpsTabView: React.FC<SshOpsTabViewProps> = ({ initialAssetId }) 
   const [sessionsDrawerOpen, setSessionsDrawerOpen] = useState(false);
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [activeSessions, setActiveSessions] = useState<ActiveSshSession[]>([]);
-  const [watchModal, setWatchModal] = useState<{ open: boolean; session?: ActiveSshSession; data?: SshSessionWatchResponse | null; loading: boolean }>({
+  const [watchModal, setWatchModal] = useState<{
+    open: boolean;
+    session?: ActiveSshSession;
+    mode: 'watch' | 'collab';
+    wsStatus: 'connecting' | 'connected' | 'closed' | 'error';
+    statusMsg?: string;
+  }>({
     open: false,
-    loading: false
+    mode: 'watch',
+    wsStatus: 'connecting'
   });
 
   useEffect(() => {
@@ -386,15 +525,13 @@ export const SshOpsTabView: React.FC<SshOpsTabViewProps> = ({ initialAssetId }) 
     }
   };
 
-  const handleWatchSession = async (sess: ActiveSshSession) => {
-    setWatchModal({ open: true, session: sess, data: null, loading: true });
-    try {
-      const snap = await api.watchSshSession(sess.id);
-      setWatchModal({ open: true, session: sess, data: snap, loading: false });
-    } catch (err) {
-      showErrorModal({ key: `ssh-watch:${sess.id}`, title: '获取 SSH 会话旁观快照失败', error: err });
-      setWatchModal({ open: true, session: sess, data: null, loading: false });
-    }
+  const handleWatchSession = (sess: ActiveSshSession) => {
+    setWatchModal({
+      open: true,
+      session: sess,
+      mode: 'watch',
+      wsStatus: 'connecting'
+    });
   };
 
   useEffect(() => {
@@ -1092,12 +1229,18 @@ export const SshOpsTabView: React.FC<SshOpsTabViewProps> = ({ initialAssetId }) 
               render: (st: string) => <Tag color="processing">{st.toUpperCase()}</Tag>
             },
             {
+              title: '旁观',
+              dataIndex: 'watcherCount',
+              width: 80,
+              render: (cnt?: number) => <Tag color={cnt && cnt > 0 ? 'orange' : 'default'}>{cnt || 0} 人</Tag>
+            },
+            {
               title: '操作',
-              width: 175,
+              width: 195,
               render: (_, s) => (
                 <Space size={4}>
-                  <Button size="small" icon={<EyeOutlined />} onClick={() => void handleWatchSession(s)}>
-                    旁观快照
+                  <Button size="small" icon={<EyeOutlined />} onClick={() => handleWatchSession(s)}>
+                    实时旁观
                   </Button>
                   <Popconfirm
                     title={`确认强制中断会话 ${s.id}？`}
@@ -1118,44 +1261,105 @@ export const SshOpsTabView: React.FC<SshOpsTabViewProps> = ({ initialAssetId }) 
         />
       </Drawer>
 
-      {/* Session Watch Snapshot Modal */}
+      {/* Live WebSocket Watch & Collaboration Modal */}
       <Modal
-        title={watchModal.session ? `会话实时旁观 · ${watchModal.session.assetName || watchModal.session.id}` : '会话旁观'}
+        title={
+          watchModal.session ? (
+            <Space size={8} wrap>
+              <span>
+                堡垒机实时旁观与协同 · {watchModal.session.assetName || watchModal.session.id}
+              </span>
+              <Tag color={watchModal.wsStatus === 'connected' ? 'green' : watchModal.wsStatus === 'error' ? 'red' : 'default'}>
+                {watchModal.wsStatus === 'connected'
+                  ? '实时流在线'
+                  : watchModal.wsStatus === 'connecting'
+                  ? '连接中'
+                  : watchModal.wsStatus === 'error'
+                  ? '连接异常'
+                  : '已断开'}
+              </Tag>
+            </Space>
+          ) : (
+            '会话旁观'
+          )
+        }
         open={watchModal.open}
-        width={680}
-        onCancel={() => setWatchModal({ open: false, loading: false })}
-        footer={[
-          <Button
-            key="refresh"
-            icon={<ReloadOutlined spin={watchModal.loading} />}
-            onClick={() => watchModal.session && void handleWatchSession(watchModal.session)}
-          >
-            刷新快照
-          </Button>,
-          <Button key="close" type="primary" onClick={() => setWatchModal({ open: false, loading: false })}>
-            {t('common.close')}
-          </Button>
-        ]}
+        width={820}
+        onCancel={() => setWatchModal((prev) => ({ ...prev, open: false }))}
+        footer={
+          <Space>
+            {watchModal.session && canControlSessions && (
+              <Popconfirm
+                title={`确认立即强断用户 ${watchModal.session.username || ''} 的 SSH 会话？`}
+                onConfirm={async () => {
+                  if (!watchModal.session) return;
+                  const res = await api.terminateSshSession(watchModal.session.id);
+                  message.success(res.message || '会话已强制断开');
+                  setWatchModal((prev) => ({ ...prev, open: false }));
+                  await loadActiveSessions();
+                }}
+              >
+                <Button danger icon={<StopOutlined />}>
+                  紧急强断会话
+                </Button>
+              </Popconfirm>
+            )}
+            <Button type="primary" onClick={() => setWatchModal((prev) => ({ ...prev, open: false }))}>
+              {t('common.close')}
+            </Button>
+          </Space>
+        }
+        destroyOnClose
       >
-        <pre
-          className="qs-mono"
-          style={{
-            padding: 12,
-            borderRadius: 6,
-            minHeight: 220,
-            maxHeight: 400,
-            overflow: 'auto',
-            background: themeSpec.editor.background,
-            color: themeSpec.editor.foreground,
-            border: `1px solid ${themeSpec.colors.borderSubtle}`,
-            fontSize: 12,
-            whiteSpace: 'pre-wrap'
-          }}
-        >
-          {watchModal.loading
-            ? '正在拉取终端输出快照'
-            : watchModal.data?.snapshot || '暂无输出快照'}
-        </pre>
+        {watchModal.session && (
+          <Space direction="vertical" size={10} style={{ width: '100%' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <Space size={8}>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  操作员：{watchModal.session.username || '-'}
+                </Typography.Text>
+                <Typography.Text type="secondary" className="qs-mono" style={{ fontSize: 12 }}>
+                  会话：{watchModal.session.id}
+                </Typography.Text>
+              </Space>
+              <Segmented
+                size="small"
+                value={watchModal.mode}
+                onChange={(val) =>
+                  setWatchModal((prev) => ({
+                    ...prev,
+                    mode: val as 'watch' | 'collab',
+                    wsStatus: 'connecting'
+                  }))
+                }
+                options={[
+                  { value: 'watch', label: '只读实时旁观' },
+                  { value: 'collab', label: '协同控制', disabled: !canControlSessions }
+                ]}
+              />
+            </div>
+            {watchModal.mode === 'collab' && (
+              <Alert
+                type="warning"
+                showIcon
+                message="当前处于协同接管模式：键盘输入将直接发送到目标终端并受高危命令拦截保护与全程审计"
+              />
+            )}
+            {watchModal.statusMsg && watchModal.wsStatus === 'error' && (
+              <Alert type="error" showIcon message={watchModal.statusMsg} />
+            )}
+            <SshWatchTerminal
+              sessionId={watchModal.session.id}
+              mode={watchModal.mode}
+              themePreset={themes.find((th) => th.id === themeId)}
+              fallbackBg={themeSpec.editor.background}
+              fallbackFg={themeSpec.editor.foreground}
+              onStatusChange={(wsStatus, statusMsg) =>
+                setWatchModal((prev) => ({ ...prev, wsStatus, statusMsg }))
+              }
+            />
+          </Space>
+        )}
       </Modal>
     </ProdWatermarkGuard>
   );

@@ -82,6 +82,7 @@ import { WorkflowGraphCanvas, type RuntimeNodeStatus } from '../components/Workf
 import { showErrorModal } from '../components/ErrorDialog';
 import { ReleasePipelinePanel } from '../components/tickets/ReleasePipelinePanel';
 import { TicketObjectDiffCard } from '../components/tickets/TicketObjectDiffCard';
+import { MfaStepUpModal } from '../components/MfaStepUpModal';
 
 async function copySqlText(text: string, label = 'SQL'): Promise<void> {
   if (!text) {
@@ -476,6 +477,13 @@ export const TicketsPage: React.FC = () => {
   const [driftTargetTicket, setDriftTargetTicket] = useState<TicketItem | null>(null);
   const [driftReport, setDriftReport] = useState<PreExecuteDriftReport | null>(null);
   const [forcingDriftExec, setForcingDriftExec] = useState(false);
+
+  // Step-Up MFA Verification Modal
+  const [mfaModalState, setMfaModalState] = useState<{
+    open: boolean;
+    opLabel: string;
+    retryAction: (() => Promise<void>) | null;
+  }>({ open: false, opLabel: '', retryAction: null });
 
   // Schedule Execution Window Modal
   const [schedModalOpen, setSchedModalOpen] = useState(false);
@@ -982,6 +990,24 @@ export const TicketsPage: React.FC = () => {
       void refreshPendingApprovalCount();
       void refreshNotifications();
     } catch (err) {
+      if (err instanceof ApiError && err.status === 403 && err.code === 'mfa_required') {
+        setMfaModalState({
+          open: true,
+          opLabel: decision === 'approve' ? '生产变更工单审批通过' : '敏感工单审批',
+          retryAction: () => handleApprove(decision, targetTicketId, customRemark)
+        });
+        return;
+      }
+      if (err instanceof ApiError && err.status === 403 && err.code === 'mfa_enrollment_required') {
+        Modal.confirm({
+          title: '需先绑定 TOTP MFA 二次验证',
+          content: err.message,
+          okText: '前往首选项绑定 MFA',
+          cancelText: '取消',
+          onOk: () => navigate('/preferences')
+        });
+        return;
+      }
       showErrorModal({
         key: `ticket-approve:${id}`,
         title: decision === 'approve' ? '审批通过失败' : '驳回工单失败',
@@ -1145,6 +1171,24 @@ export const TicketsPage: React.FC = () => {
       void refreshPendingApprovalCount();
       void refreshNotifications();
     } catch (err) {
+      if (err instanceof ApiError && err.status === 403 && err.code === 'mfa_required') {
+        setMfaModalState({
+          open: true,
+          opLabel: `执行生产工单 ${target.ticketNo}`,
+          retryAction: () => handleExecute(targetTicket, forceOnDrift)
+        });
+        return;
+      }
+      if (err instanceof ApiError && err.status === 403 && err.code === 'mfa_enrollment_required') {
+        Modal.confirm({
+          title: '需先绑定 TOTP MFA 二次验证',
+          content: err.message,
+          okText: '前往首选项绑定 MFA',
+          cancelText: '取消',
+          onOk: () => navigate('/preferences')
+        });
+        return;
+      }
       if (!forceOnDrift && err instanceof ApiError && err.status === 409 && err.code === 'object_drift_detected') {
         const fallbackDrift = (err.data?.drift as PreExecuteDriftReport | undefined) || null;
         const resolvedDrift = fallbackDrift || (await api.checkPreExecuteDrift(target.id).catch(() => null));
@@ -3112,6 +3156,19 @@ export const TicketsPage: React.FC = () => {
           )}
         </Space>
       </Modal>
+
+      <MfaStepUpModal
+        open={mfaModalState.open}
+        opLabel={mfaModalState.opLabel}
+        onCancel={() => setMfaModalState({ open: false, opLabel: '', retryAction: null })}
+        onSuccess={() => {
+          const retry = mfaModalState.retryAction;
+          setMfaModalState({ open: false, opLabel: '', retryAction: null });
+          if (retry) {
+            void retry();
+          }
+        }}
+      />
     </div>
   );
 };

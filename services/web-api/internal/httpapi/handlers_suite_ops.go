@@ -236,8 +236,24 @@ func (s *Server) handleWatchSSHSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"session": view})
 }
 
+func (s *Server) handleWatchSSHSessionWS(w http.ResponseWriter, r *http.Request) {
+	p, _ := rbac.FromContext(r.Context())
+	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+	if mode != "collab" {
+		mode = "watch"
+	}
+	if mode == "collab" && !p.IsSuperAdmin && !p.HasCapability("server_ops:control") {
+		writeError(w, http.StatusForbidden, "forbidden", "协同接管 SSH 会话需要 server_ops:control 权限")
+		return
+	}
+	s.ssh.ServeWatchWS(w, r, r.PathValue("sessionId"), p.User, mode, clientIP(r))
+}
+
 func (s *Server) handleTerminateSSHSession(w http.ResponseWriter, r *http.Request) {
 	p, _ := rbac.FromContext(r.Context())
+	if !s.requireSensitiveOpMFA(w, r, p, "强断 SSH 会话") {
+		return
+	}
 	if !s.ssh.TerminateSession(r.PathValue("sessionId"), p.User.Username) {
 		writeError(w, http.StatusNotFound, "not_found", "活跃 SSH 会话不存在或已结束")
 		return
@@ -731,17 +747,35 @@ func (s *Server) handleDesktopSyncBundle(w http.ResponseWriter, r *http.Request)
 // ---------------- Prometheus Metrics ----------------
 
 func (s *Server) handlePrometheusMetrics(w http.ResponseWriter, r *http.Request) {
-	var activeSSH int
+	var activeSSH, sshWatchers int
 	if s.ssh != nil {
 		activeSSH = len(s.ssh.ListActiveSessions())
+		sshWatchers = s.ssh.TotalWatcherCount()
 	}
 	var exportCount int64
 	var migrationCount int64
+	ticketStateCounts := map[string]int{
+		"pending": 0, "approved": 0, "rejected": 0, "succeeded": 0, "failed": 0, "cancelled": 0,
+	}
+	var sensitiveTagCount int
 	if s.store != nil {
 		exportCount, _ = s.store.CountExportJobs(r.Context())
 		migrationCount, _ = s.store.CountMigrationJobs(r.Context())
+		if tkts, tErr := s.store.ListTickets(r.Context(), db.TicketFilter{Limit: 2000}); tErr == nil {
+			for _, tk := range tkts {
+				ticketStateCounts[tk.TicketState]++
+			}
+		}
+		if tags, sErr := s.store.ListSensitiveColumnTags(r.Context(), db.SensitiveColumnFilter{Limit: 2000}); sErr == nil {
+			sensitiveTagCount = len(tags)
+		}
 	}
 	httpReqs := s.httpRequests.Load()
+	http2xx := s.httpStatus2xx.Load()
+	http3xx := s.httpStatus3xx.Load()
+	http4xx := s.httpStatus4xx.Load()
+	http5xx := s.httpStatus5xx.Load()
+	httpDurSumSec := float64(s.httpDurationMsSum.Load()) / 1000.0
 	goroutines := runtime.NumGoroutine()
 	uptimeSec := time.Since(s.startedAt).Seconds()
 
@@ -751,9 +785,22 @@ func (s *Server) handlePrometheusMetrics(w http.ResponseWriter, r *http.Request)
 	fmt.Fprintf(&b, "# HELP quesail_http_requests_total Total HTTP requests handled by quesail-web.\n")
 	fmt.Fprintf(&b, "# TYPE quesail_http_requests_total counter\n")
 	fmt.Fprintf(&b, "quesail_http_requests_total %d\n", httpReqs)
+	fmt.Fprintf(&b, "# HELP quesail_http_responses_total HTTP responses grouped by status class.\n")
+	fmt.Fprintf(&b, "# TYPE quesail_http_responses_total counter\n")
+	fmt.Fprintf(&b, "quesail_http_responses_total{class=\"2xx\"} %d\n", http2xx)
+	fmt.Fprintf(&b, "quesail_http_responses_total{class=\"3xx\"} %d\n", http3xx)
+	fmt.Fprintf(&b, "quesail_http_responses_total{class=\"4xx\"} %d\n", http4xx)
+	fmt.Fprintf(&b, "quesail_http_responses_total{class=\"5xx\"} %d\n", http5xx)
+	fmt.Fprintf(&b, "# HELP quesail_http_request_duration_seconds_sum Cumulative HTTP request handling duration in seconds.\n")
+	fmt.Fprintf(&b, "# TYPE quesail_http_request_duration_seconds_sum counter\n")
+	fmt.Fprintf(&b, "quesail_http_request_duration_seconds_sum %.3f\n", httpDurSumSec)
+
 	fmt.Fprintf(&b, "# HELP quesail_active_ssh_sessions Number of currently active SSH PTY sessions.\n")
 	fmt.Fprintf(&b, "# TYPE quesail_active_ssh_sessions gauge\n")
 	fmt.Fprintf(&b, "quesail_active_ssh_sessions %d\n", activeSSH)
+	fmt.Fprintf(&b, "# HELP quesail_active_ssh_watchers Number of active bastion SSH live-watch/collab WebSocket sessions.\n")
+	fmt.Fprintf(&b, "# TYPE quesail_active_ssh_watchers gauge\n")
+	fmt.Fprintf(&b, "quesail_active_ssh_watchers %d\n", sshWatchers)
 	fmt.Fprintf(&b, "# HELP quesail_go_goroutines Number of goroutines that currently exist.\n")
 	fmt.Fprintf(&b, "# TYPE quesail_go_goroutines gauge\n")
 	fmt.Fprintf(&b, "quesail_go_goroutines %d\n", goroutines)
@@ -766,6 +813,36 @@ func (s *Server) handlePrometheusMetrics(w http.ResponseWriter, r *http.Request)
 	fmt.Fprintf(&b, "# HELP quesail_migration_jobs_total Total persisted migration jobs.\n")
 	fmt.Fprintf(&b, "# TYPE quesail_migration_jobs_total gauge\n")
 	fmt.Fprintf(&b, "quesail_migration_jobs_total %d\n", migrationCount)
+	fmt.Fprintf(&b, "# HELP quesail_sensitive_column_tags_total Total discovered or configured PII column tags.\n")
+	fmt.Fprintf(&b, "# TYPE quesail_sensitive_column_tags_total gauge\n")
+	fmt.Fprintf(&b, "quesail_sensitive_column_tags_total %d\n", sensitiveTagCount)
+
+	fmt.Fprintf(&b, "# HELP quesail_tickets_by_state Persisted change tickets grouped by current state.\n")
+	fmt.Fprintf(&b, "# TYPE quesail_tickets_by_state gauge\n")
+	for st, cnt := range ticketStateCounts {
+		fmt.Fprintf(&b, "quesail_tickets_by_state{state=%q} %d\n", st, cnt)
+	}
+
+	if s.audit != nil {
+		lowCnt, medCnt, highCnt := s.audit.RiskCounts()
+		fmt.Fprintf(&b, "# HELP quesail_audit_events_total Audit events recorded since process start by risk level.\n")
+		fmt.Fprintf(&b, "# TYPE quesail_audit_events_total counter\n")
+		fmt.Fprintf(&b, "quesail_audit_events_total{risk=\"low\"} %d\n", lowCnt)
+		fmt.Fprintf(&b, "quesail_audit_events_total{risk=\"medium\"} %d\n", medCnt)
+		fmt.Fprintf(&b, "quesail_audit_events_total{risk=\"high\"} %d\n", highCnt)
+		if fwd := s.audit.SIEMForwarder(); fwd != nil {
+			ss := fwd.Stats()
+			fmt.Fprintf(&b, "# HELP quesail_siem_events_sent_total Total audit events successfully pushed to external SIEM sinks.\n")
+			fmt.Fprintf(&b, "# TYPE quesail_siem_events_sent_total counter\n")
+			fmt.Fprintf(&b, "quesail_siem_events_sent_total %d\n", ss.SentTotal)
+			fmt.Fprintf(&b, "# HELP quesail_siem_events_failed_total Total failed SIEM delivery attempts.\n")
+			fmt.Fprintf(&b, "# TYPE quesail_siem_events_failed_total counter\n")
+			fmt.Fprintf(&b, "quesail_siem_events_failed_total %d\n", ss.FailedTotal)
+			fmt.Fprintf(&b, "# HELP quesail_siem_events_dropped_total Total audit events dropped due to full SIEM queue.\n")
+			fmt.Fprintf(&b, "# TYPE quesail_siem_events_dropped_total counter\n")
+			fmt.Fprintf(&b, "quesail_siem_events_dropped_total %d\n", ss.DroppedTotal)
+		}
+	}
 
 	var sseSubs int
 	if s.events != nil {

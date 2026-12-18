@@ -594,7 +594,15 @@ func (s *Server) handleApproveTicket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	updated, err := s.ticket.Approve(r.Context(), r.PathValue("ticketId"), actor.User, req, clientIP(r))
+	ticketID := r.PathValue("ticketId")
+	if strings.EqualFold(strings.TrimSpace(req.Decision), "approve") {
+		if tkt, gErr := s.store.GetTicketByID(r.Context(), ticketID); gErr == nil && strings.EqualFold(tkt.EnvTier, "prod") {
+			if !s.requireSensitiveOpMFA(w, r, actor, "生产工单审批通过") {
+				return
+			}
+		}
+	}
+	updated, err := s.ticket.Approve(r.Context(), ticketID, actor.User, req, clientIP(r))
 	if errors.Is(err, db.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "工单不存在")
 		return
@@ -771,7 +779,13 @@ func (s *Server) handleExecuteTicket(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	executed, err := s.ticket.ExecuteWithOptions(r.Context(), r.PathValue("ticketId"), actor.User, clientIP(r), opts)
+	ticketID := r.PathValue("ticketId")
+	if tkt, gErr := s.store.GetTicketByID(r.Context(), ticketID); gErr == nil && strings.EqualFold(tkt.EnvTier, "prod") {
+		if !s.requireSensitiveOpMFA(w, r, actor, "生产工单执行") {
+			return
+		}
+	}
+	executed, err := s.ticket.ExecuteWithOptions(r.Context(), ticketID, actor.User, clientIP(r), opts)
 	if errors.Is(err, db.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "工单不存在")
 		return

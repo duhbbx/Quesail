@@ -2,11 +2,13 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/quesail/quesail/services/web-api/internal/datamask"
 	"github.com/quesail/quesail/services/web-api/internal/db"
@@ -99,6 +101,128 @@ func quoteIdentByDriver(driverKey, ident string) string {
 	}
 }
 
+func (s *Server) scanAssetSensitiveColumns(
+	ctx context.Context,
+	tenantUserID string,
+	updatedBy string,
+	asset db.Asset,
+	database string,
+	sampleRows int,
+	maxSampleTables int,
+	forceOverwrite bool,
+	autoEnable bool,
+) (scannedTables int, scannedCols int, createdCnt int, updatedCnt int, discovered []db.SensitiveColumnTag, err error) {
+	prof, err := s.inspection.BuildWorkerProfile(asset)
+	if err != nil {
+		return 0, 0, 0, 0, nil, err
+	}
+	targetDB := firstString(database, asset.DBName)
+	schemaRes, err := s.worker.Schema(ctx, worker.SchemaParams{
+		RequestID:    db.NewUUIDv7(),
+		TenantUserID: tenantUserID,
+		Profile:      prof,
+		Database:     targetDB,
+		ForceRefresh: true,
+	})
+	if err != nil {
+		return 0, 0, 0, 0, nil, err
+	}
+	if sampleRows < 0 {
+		sampleRows = 0
+	}
+	if sampleRows > 20 {
+		sampleRows = 20
+	}
+	if maxSampleTables <= 0 || maxSampleTables > 30 {
+		maxSampleTables = 15
+	}
+	profRO := prof
+	profRO.ReadOnly = true
+	discovered = make([]db.SensitiveColumnTag, 0)
+
+	for _, tbl := range schemaRes.Tables {
+		if len(tbl.Columns) == 0 {
+			continue
+		}
+		scannedTables++
+
+		samplesByCol := map[string][]string{}
+		if sampleRows > 0 && scannedTables <= maxSampleTables && safeIdentRe.MatchString(tbl.Name) {
+			var qCols []string
+			var rawCols []string
+			for _, c := range tbl.Columns {
+				if len(rawCols) >= 24 {
+					break
+				}
+				if safeIdentRe.MatchString(c.Name) {
+					rawCols = append(rawCols, c.Name)
+					qCols = append(qCols, quoteIdentByDriver(asset.DriverKey, c.Name))
+				}
+			}
+			if len(qCols) > 0 {
+				tblRef := quoteIdentByDriver(asset.DriverKey, tbl.Name)
+				if tbl.Schema != "" && safeIdentRe.MatchString(tbl.Schema) {
+					tblRef = quoteIdentByDriver(asset.DriverKey, tbl.Schema) + "." + tblRef
+				} else if targetDB != "" && safeIdentRe.MatchString(targetDB) && (strings.Contains(strings.ToLower(asset.DriverKey), "mysql") || strings.Contains(strings.ToLower(asset.DriverKey), "tidb")) {
+					tblRef = quoteIdentByDriver(asset.DriverKey, targetDB) + "." + tblRef
+				}
+				sampleSQL := fmt.Sprintf("SELECT %s FROM %s LIMIT %d", strings.Join(qCols, ", "), tblRef, sampleRows)
+				if qRes, qErr := s.worker.Query(ctx, worker.QueryParams{
+					RequestID:    db.NewUUIDv7(),
+					TenantUserID: tenantUserID,
+					Profile:      profRO,
+					Database:     targetDB,
+					SQL:          sampleSQL,
+					Limits:       worker.QueryLimits{MaxRows: sampleRows, MaxBytes: 512 * 1024, MaxCellBytes: 4096},
+				}); qErr == nil && qRes.Error == "" {
+					for cIdx, cName := range qRes.Columns {
+						for _, row := range qRes.Rows {
+							if cIdx < len(row) && row[cIdx] != nil {
+								samplesByCol[strings.ToLower(cName)] = append(samplesByCol[strings.ToLower(cName)], fmt.Sprintf("%v", row[cIdx]))
+							}
+						}
+					}
+				}
+			}
+		}
+
+		for _, col := range tbl.Columns {
+			scannedCols++
+			finding, ok := datamask.ClassifyColumn(col.Name, col.Type, samplesByCol[strings.ToLower(col.Name)])
+			if !ok {
+				continue
+			}
+			saved, isNew, uErr := s.store.UpsertSensitiveColumnTag(ctx, db.SensitiveColumnTag{
+				AssetID:        asset.ID,
+				DatabaseName:   targetDB,
+				SchemaName:     tbl.Schema,
+				TableName:      tbl.Name,
+				ColumnName:     col.Name,
+				Category:       finding.Category,
+				SensitivityLvl: finding.SensitivityLvl,
+				MaskAlgo:       finding.MaskAlgo,
+				KeepPrefix:     finding.KeepPrefix,
+				KeepSuffix:     finding.KeepSuffix,
+				ExemptRoles:    []string{"super_admin"},
+				DetectSource:   finding.DetectSource,
+				Confidence:     finding.Confidence,
+				Enabled:        autoEnable,
+				Remark:         finding.Remark,
+				UpdatedBy:      updatedBy,
+			}, forceOverwrite)
+			if uErr == nil {
+				if isNew {
+					createdCnt++
+				} else {
+					updatedCnt++
+				}
+				discovered = append(discovered, saved)
+			}
+		}
+	}
+	return scannedTables, scannedCols, createdCnt, updatedCnt, discovered, nil
+}
+
 func (s *Server) handleScanSensitiveColumns(w http.ResponseWriter, r *http.Request) {
 	actor, _ := rbac.FromContext(r.Context())
 	var req struct {
@@ -125,127 +249,15 @@ func (s *Server) handleScanSensitiveColumns(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
 		return
 	}
-	prof, err := s.inspection.BuildWorkerProfile(asset)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "decrypt_failed", err.Error())
-		return
-	}
-	targetDB := firstString(req.Database, asset.DBName)
-	schemaRes, err := s.worker.Schema(r.Context(), worker.SchemaParams{
-		RequestID:    db.NewUUIDv7(),
-		TenantUserID: actor.User.ID,
-		Profile:      prof,
-		Database:     targetDB,
-		ForceRefresh: true,
-	})
+	scannedTables, scannedCols, createdCnt, updatedCnt, discovered, err := s.scanAssetSensitiveColumns(
+		r.Context(), actor.User.ID, actor.User.Username, asset, req.Database, req.SampleRows, req.MaxSampleTbls, req.ForceOverwrite, true,
+	)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "worker_schema_failed", enrichWorkerError(asset, err))
 		return
 	}
 
-	sampleRows := req.SampleRows
-	if sampleRows < 0 {
-		sampleRows = 0
-	}
-	if sampleRows > 20 {
-		sampleRows = 20
-	}
-	maxSampleTables := req.MaxSampleTbls
-	if maxSampleTables <= 0 || maxSampleTables > 30 {
-		maxSampleTables = 15
-	}
-
-	profRO := prof
-	profRO.ReadOnly = true
-
-	scannedTables := 0
-	scannedCols := 0
-	createdCnt := 0
-	updatedCnt := 0
-	discovered := make([]db.SensitiveColumnTag, 0)
-
-	for _, tbl := range schemaRes.Tables {
-		if len(tbl.Columns) == 0 {
-			continue
-		}
-		scannedTables++
-
-		// Optionally sample bounded non-null values per column for value-checksum verification.
-		samplesByCol := map[string][]string{}
-		if sampleRows > 0 && scannedTables <= maxSampleTables && safeIdentRe.MatchString(tbl.Name) {
-			var qCols []string
-			var rawCols []string
-			for _, c := range tbl.Columns {
-				if len(rawCols) >= 24 {
-					break
-				}
-				if safeIdentRe.MatchString(c.Name) {
-					rawCols = append(rawCols, c.Name)
-					qCols = append(qCols, quoteIdentByDriver(asset.DriverKey, c.Name))
-				}
-			}
-			if len(qCols) > 0 {
-				tblRef := quoteIdentByDriver(asset.DriverKey, tbl.Name)
-				if tbl.Schema != "" && safeIdentRe.MatchString(tbl.Schema) {
-					tblRef = quoteIdentByDriver(asset.DriverKey, tbl.Schema) + "." + tblRef
-				} else if targetDB != "" && safeIdentRe.MatchString(targetDB) && (strings.Contains(strings.ToLower(asset.DriverKey), "mysql") || strings.Contains(strings.ToLower(asset.DriverKey), "tidb")) {
-					tblRef = quoteIdentByDriver(asset.DriverKey, targetDB) + "." + tblRef
-				}
-				sampleSQL := fmt.Sprintf("SELECT %s FROM %s LIMIT %d", strings.Join(qCols, ", "), tblRef, sampleRows)
-				if qRes, qErr := s.worker.Query(r.Context(), worker.QueryParams{
-					RequestID:    db.NewUUIDv7(),
-					TenantUserID: actor.User.ID,
-					Profile:      profRO,
-					Database:     targetDB,
-					SQL:          sampleSQL,
-					Limits:       worker.QueryLimits{MaxRows: sampleRows, MaxBytes: 512 * 1024, MaxCellBytes: 4096},
-				}); qErr == nil && qRes.Error == "" {
-					for cIdx, cName := range qRes.Columns {
-						for _, row := range qRes.Rows {
-							if cIdx < len(row) && row[cIdx] != nil {
-								samplesByCol[strings.ToLower(cName)] = append(samplesByCol[strings.ToLower(cName)], fmt.Sprintf("%v", row[cIdx]))
-							}
-						}
-					}
-				}
-			}
-		}
-
-		for _, col := range tbl.Columns {
-			scannedCols++
-			finding, ok := datamask.ClassifyColumn(col.Name, col.Type, samplesByCol[strings.ToLower(col.Name)])
-			if !ok {
-				continue
-			}
-			saved, isNew, uErr := s.store.UpsertSensitiveColumnTag(r.Context(), db.SensitiveColumnTag{
-				AssetID:        asset.ID,
-				DatabaseName:   targetDB,
-				SchemaName:     tbl.Schema,
-				TableName:      tbl.Name,
-				ColumnName:     col.Name,
-				Category:       finding.Category,
-				SensitivityLvl: finding.SensitivityLvl,
-				MaskAlgo:       finding.MaskAlgo,
-				KeepPrefix:     finding.KeepPrefix,
-				KeepSuffix:     finding.KeepSuffix,
-				ExemptRoles:    []string{"super_admin"},
-				DetectSource:   finding.DetectSource,
-				Confidence:     finding.Confidence,
-				Enabled:        true,
-				Remark:         finding.Remark,
-				UpdatedBy:      actor.User.Username,
-			}, req.ForceOverwrite)
-			if uErr == nil {
-				if isNew {
-					createdCnt++
-				} else {
-					updatedCnt++
-				}
-				discovered = append(discovered, saved)
-			}
-		}
-	}
-
+	targetDB := firstString(req.Database, asset.DBName)
 	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, asset.ID, asset.EnvTier, "governance", "sensitive_scan", "medium", clientIP(r), map[string]any{
 		"database":      targetDB,
 		"scannedTables": scannedTables,
@@ -265,6 +277,242 @@ func (s *Server) handleScanSensitiveColumns(w http.ResponseWriter, r *http.Reque
 		"updated":       updatedCnt,
 		"items":         discovered,
 	})
+}
+
+const piiAutoScanConfigKey = "pii_auto_scan_config"
+
+// PIIAutoScanConfig controls periodic automated PII discovery across SQL assets.
+type PIIAutoScanConfig struct {
+	Enabled         bool     `json:"enabled"`
+	IntervalHours   int      `json:"intervalHours"`
+	AssetIDs        []string `json:"assetIds"`
+	SampleRows      int      `json:"sampleRows"`
+	MaxSampleTables int      `json:"maxSampleTables"`
+	AutoEnableMask  bool     `json:"autoEnableMask"`
+	LastRunMs       int64    `json:"lastRunMs"`
+	LastRunSummary  string   `json:"lastRunSummary,omitempty"`
+	LastNewCount    int      `json:"lastNewCount"`
+}
+
+func defaultPIIAutoScanConfig() PIIAutoScanConfig {
+	return PIIAutoScanConfig{
+		Enabled:         false,
+		IntervalHours:   24,
+		AssetIDs:        []string{},
+		SampleRows:      5,
+		MaxSampleTables: 15,
+		AutoEnableMask:  false,
+	}
+}
+
+func (s *Server) loadPIIAutoScanConfig(ctx context.Context) PIIAutoScanConfig {
+	cfg := defaultPIIAutoScanConfig()
+	raw, err := s.store.GetSetting(ctx, piiAutoScanConfigKey)
+	if err == nil && strings.TrimSpace(raw) != "" {
+		_ = json.Unmarshal([]byte(raw), &cfg)
+	}
+	if cfg.IntervalHours <= 0 {
+		cfg.IntervalHours = 24
+	}
+	if cfg.SampleRows < 0 {
+		cfg.SampleRows = 0
+	}
+	if cfg.SampleRows > 20 {
+		cfg.SampleRows = 20
+	}
+	if cfg.MaxSampleTables <= 0 || cfg.MaxSampleTables > 30 {
+		cfg.MaxSampleTables = 15
+	}
+	if cfg.AssetIDs == nil {
+		cfg.AssetIDs = []string{}
+	}
+	return cfg
+}
+
+func (s *Server) savePIIAutoScanConfig(ctx context.Context, cfg PIIAutoScanConfig) error {
+	b, _ := json.Marshal(cfg)
+	return s.store.SetSetting(ctx, piiAutoScanConfigKey, string(b))
+}
+
+func (s *Server) handleGetSensitiveSchedule(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"config": s.loadPIIAutoScanConfig(r.Context())})
+}
+
+func (s *Server) handleSaveSensitiveSchedule(w http.ResponseWriter, r *http.Request) {
+	actor, _ := rbac.FromContext(r.Context())
+	prev := s.loadPIIAutoScanConfig(r.Context())
+	var req PIIAutoScanConfig
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if req.IntervalHours <= 0 {
+		req.IntervalHours = 24
+	}
+	if req.SampleRows < 0 {
+		req.SampleRows = 0
+	}
+	if req.SampleRows > 20 {
+		req.SampleRows = 20
+	}
+	if req.MaxSampleTables <= 0 || req.MaxSampleTables > 30 {
+		req.MaxSampleTables = 15
+	}
+	if req.AssetIDs == nil {
+		req.AssetIDs = []string{}
+	}
+	req.LastRunMs = prev.LastRunMs
+	req.LastRunSummary = prev.LastRunSummary
+	req.LastNewCount = prev.LastNewCount
+	if err := s.savePIIAutoScanConfig(r.Context(), req); err != nil {
+		writeError(w, http.StatusInternalServerError, "save_failed", err.Error())
+		return
+	}
+	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, "", "", "governance", "update_sensitive_schedule", "medium", clientIP(r), req)
+	writeJSON(w, http.StatusOK, map[string]any{"config": req})
+}
+
+func isSQLLikeDriver(driverKey string) bool {
+	d := strings.ToLower(strings.TrimSpace(driverKey))
+	for _, nonSQL := range []string{"redis", "mongo", "elastic", "kafka", "rocketmq", "rabbitmq", "nacos", "consul", "etcd"} {
+		if strings.Contains(d, nonSQL) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) executeScheduledPIIScan(ctx context.Context, actorID, actorName string) (PIIAutoScanConfig, int, int, int) {
+	cfg := s.loadPIIAutoScanConfig(ctx)
+	assets, err := s.store.ListAssets(ctx, nil, "")
+	if err != nil {
+		return cfg, 0, 0, 0
+	}
+	filterSet := map[string]bool{}
+	for _, id := range cfg.AssetIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			filterSet[trimmed] = true
+		}
+	}
+	scannedAssets := 0
+	totalFound := 0
+	totalNew := 0
+	failedAssets := 0
+	for _, a := range assets {
+		if a.AssetKind != "database" || !isSQLLikeDriver(a.DriverKey) {
+			continue
+		}
+		if len(filterSet) > 0 && !filterSet[a.ID] {
+			continue
+		}
+		scannedAssets++
+		_, _, createdCnt, _, discovered, sErr := s.scanAssetSensitiveColumns(
+			ctx, actorID, actorName, a, a.DBName, cfg.SampleRows, cfg.MaxSampleTables, false, cfg.AutoEnableMask,
+		)
+		if sErr != nil {
+			failedAssets++
+			continue
+		}
+		totalFound += len(discovered)
+		totalNew += createdCnt
+	}
+	now := time.Now().UnixMilli()
+	cfg.LastRunMs = now
+	cfg.LastNewCount = totalNew
+	cfg.LastRunSummary = fmt.Sprintf("扫描 %d 个 SQL 资产，识别 %d 个敏感字段，新增 %d 项（失败 %d 个）", scannedAssets, totalFound, totalNew, failedAssets)
+	_ = s.savePIIAutoScanConfig(ctx, cfg)
+	if s.audit != nil {
+		_ = s.audit.Record(ctx, actorID, actorName, "", "", "governance", "sensitive_scheduled_scan", "medium", "scheduler", map[string]any{
+			"scannedAssets": scannedAssets,
+			"totalFound":    totalFound,
+			"totalNew":      totalNew,
+			"failedAssets":  failedAssets,
+		})
+	}
+	if totalNew > 0 && s.events != nil {
+		s.events.Broadcast("sensitive.updated", map[string]any{"scheduled": true, "newCount": totalNew})
+	}
+	if totalNew > 0 && s.store != nil {
+		activeOnly := true
+		if users, uErr := s.store.ListUsers(ctx, "", &activeOnly, 200, 0); uErr == nil {
+			for _, u := range users {
+				princ, pErr := s.rbac.LoadPrincipal(ctx, u.ID)
+				if pErr == nil && (princ.IsSuperAdmin || princ.HasCapability("policies:manage")) {
+					s.createAndPushNotification(ctx, db.UserNotification{
+						UserID:   u.ID,
+						Category: "sensitive_scan",
+						Severity: "info",
+						Title:    "发现新增敏感 PII 字段",
+						Body:     fmt.Sprintf("定时 PII 巡检新增识别 %d 个疑似敏感字段，请及时核对并确认脱敏策略。", totalNew),
+						RefKind:  "sensitive_scan",
+					})
+				}
+			}
+		}
+	}
+	return cfg, scannedAssets, totalFound, totalNew
+}
+
+func (s *Server) runScheduledPIIScanIfDue(ctx context.Context) {
+	if s == nil || s.store == nil || s.worker == nil {
+		return
+	}
+	cfg := s.loadPIIAutoScanConfig(ctx)
+	if !cfg.Enabled {
+		return
+	}
+	intervalMs := int64(cfg.IntervalHours) * 3600 * 1000
+	if time.Now().UnixMilli()-cfg.LastRunMs < intervalMs {
+		return
+	}
+	s.executeScheduledPIIScan(ctx, "system-pii-scanner", "system-scheduler")
+}
+
+func (s *Server) handleRunSensitiveScheduleNow(w http.ResponseWriter, r *http.Request) {
+	actor, _ := rbac.FromContext(r.Context())
+	cfg, scannedAssets, totalFound, totalNew := s.executeScheduledPIIScan(r.Context(), actor.User.ID, actor.User.Username)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"config":        cfg,
+		"scannedAssets": scannedAssets,
+		"found":         totalFound,
+		"created":       totalNew,
+	})
+}
+
+func (s *Server) handleBatchEnableSensitiveColumns(w http.ResponseWriter, r *http.Request) {
+	actor, _ := rbac.FromContext(r.Context())
+	var req struct {
+		IDs     []string `json:"ids"`
+		Enabled bool     `json:"enabled"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if len(req.IDs) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"updated": 0})
+		return
+	}
+	updated := 0
+	for _, id := range req.IDs {
+		tag, err := s.store.GetSensitiveColumnTagByID(r.Context(), id)
+		if err != nil {
+			continue
+		}
+		tag.Enabled = req.Enabled
+		tag.UpdatedBy = actor.User.Username
+		if _, err := s.store.UpdateSensitiveColumnTag(r.Context(), tag); err == nil {
+			updated++
+		}
+	}
+	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, "", "", "governance", "batch_toggle_sensitive_tags", "medium", clientIP(r), map[string]any{
+		"count":   updated,
+		"enabled": req.Enabled,
+	})
+	if updated > 0 && s.events != nil {
+		s.events.Broadcast("sensitive.updated", map[string]any{"updated": updated})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"updated": updated})
 }
 
 func (s *Server) handleUpsertSensitiveColumn(w http.ResponseWriter, r *http.Request) {

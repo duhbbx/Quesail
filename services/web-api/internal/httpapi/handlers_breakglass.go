@@ -280,17 +280,29 @@ func (s *Server) handleActivateBreakGlass(w http.ResponseWriter, r *http.Request
 
 	mfaVerified := false
 	if mfa, mErr := s.store.GetUserMFA(r.Context(), p.User.ID); mErr == nil && mfa.Enabled {
-		mfaVerified = true
-		if pol.RequireMFAIfEnabled {
+		if pol.RequireMFAIfEnabled || strings.TrimSpace(req.MFACode) != "" {
 			if strings.TrimSpace(req.MFACode) == "" {
-				writeError(w, http.StatusBadRequest, "mfa_required", "当前账号已开启 MFA，激活紧急通道必须输入 6 位动态验证码")
+				if !s.requireSensitiveOpMFA(w, r, p, "激活临时提权通道") {
+					return
+				}
+				mfaVerified = true
+			} else {
+				secBytes, dErr := s.vault.Decrypt(mfa.SecretBlob)
+				if dErr != nil || !verifyTOTPCode(string(secBytes), req.MFACode, time.Now()) {
+					writeError(w, http.StatusBadRequest, "invalid_totp", "MFA 动态验证码无效或已过期")
+					return
+				}
+				mfaVerified = true
+			}
+		} else {
+			if !s.requireSensitiveOpMFA(w, r, p, "激活临时提权通道") {
 				return
 			}
-			secBytes, dErr := s.vault.Decrypt(mfa.SecretBlob)
-			if dErr != nil || !verifyTOTPCode(string(secBytes), req.MFACode, time.Now()) {
-				writeError(w, http.StatusBadRequest, "invalid_totp", "MFA 动态验证码无效或已过期")
-				return
-			}
+			mfaVerified = true
+		}
+	} else {
+		if !s.requireSensitiveOpMFA(w, r, p, "激活临时提权通道") {
+			return
 		}
 	}
 
@@ -535,4 +547,5 @@ func (s *Server) sweepExpiredPrivileges(ctx context.Context) {
 	if expiredCnt, tErr := s.store.ExpireWireProxyTokens(ctx, now); tErr == nil && expiredCnt > 0 && s.events != nil {
 		s.events.Broadcast("wire_proxy.updated", map[string]any{"expired": expiredCnt})
 	}
+	s.runScheduledPIIScanIfDue(ctx)
 }

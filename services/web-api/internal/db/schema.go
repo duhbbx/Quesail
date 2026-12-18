@@ -270,6 +270,9 @@ func CoreTables() []TableSpec {
 				{Name: "client_ip", Type: "VARCHAR(64)"},
 				{Name: "detail_json", Type: "CLOB_TEXT", NotNull: true},
 				{Name: "created_ms", Type: "BIGINT", NotNull: true},
+				{Name: "chain_seq", Type: "BIGINT"},
+				{Name: "prev_hash", Type: "VARCHAR(64)"},
+				{Name: "row_hash", Type: "VARCHAR(64)"},
 			},
 		},
 		{
@@ -715,6 +718,7 @@ func CoreIndexes() []IndexSpec {
 		{Name: "idx_ir_time", Table: "inspect_report", Columns: []string{"captured_ms"}},
 		{Name: "idx_aud_user", Table: "audit_log", Columns: []string{"user_id"}},
 		{Name: "idx_aud_time", Table: "audit_log", Columns: []string{"created_ms"}},
+		{Name: "idx_aud_chain", Table: "audit_log", Columns: []string{"chain_seq"}},
 		{Name: "idx_rec_asset", Table: "ssh_recording", Columns: []string{"asset_id"}},
 		{Name: "idx_sq_owner", Table: "saved_query", Columns: []string{"created_by"}},
 		{Name: "idx_mig_time", Table: "migration_job", Columns: []string{"created_ms"}},

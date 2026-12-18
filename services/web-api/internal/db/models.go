@@ -300,6 +300,30 @@ type AuditLog struct {
 	ClientIP   string          `json:"clientIp,omitempty"`
 	DetailJSON json.RawMessage `json:"detail"`
 	CreatedMs  int64           `json:"createdMs"`
+	ChainSeq   int64           `json:"chainSeq,omitempty"`
+	PrevHash   string          `json:"prevHash,omitempty"`
+	RowHash    string          `json:"rowHash,omitempty"`
+}
+
+// AuditChainBrokenEntry describes a broken link or hash mismatch in audit_log.
+type AuditChainBrokenEntry struct {
+	ID           string `json:"id"`
+	ChainSeq     int64  `json:"chainSeq"`
+	Reason       string `json:"reason"`
+	ExpectedHash string `json:"expectedHash,omitempty"`
+	ActualHash   string `json:"actualHash,omitempty"`
+}
+
+// AuditChainVerifyReport summarizes the integrity check of the audit hash chain.
+type AuditChainVerifyReport struct {
+	Valid         bool                    `json:"valid"`
+	CheckedRows   int                     `json:"checkedRows"`
+	LegacyRows    int                     `json:"legacyRows"`
+	FirstSeq      int64                   `json:"firstSeq"`
+	LastSeq       int64                   `json:"lastSeq"`
+	LastRowHash   string                  `json:"lastRowHash,omitempty"`
+	BrokenEntries []AuditChainBrokenEntry `json:"brokenEntries"`
+	VerifiedAtMs  int64                   `json:"verifiedAtMs"`
 }
 
 // SSHRecording represents ssh_recording.

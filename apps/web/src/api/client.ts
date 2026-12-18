@@ -5,6 +5,7 @@ import type {
   AiConfigResponse,
   AssetDiagnosticResult,
   AssetItem,
+  AuditChainVerifyReport,
   AuditLogItem,
   AuthProviderConfig,
   AuthUser,
@@ -30,6 +31,9 @@ import type {
   SchemaDriftCheck,
   SecurityPolicy,
   SensitiveColumnTag,
+  SiemConfig,
+  SiemConfigResponse,
+  SiemStats,
   WatermarkTraceResponse,
   SensitiveScanResponse,
   SlowSQLFingerprintsResponse,
@@ -59,13 +63,16 @@ import type {
   InspectionSchedule,
   MfaSetupResponse,
   MfaStatusResponse,
+  MfaStepUpStatus,
   ParsedImportFileResponse,
   MfaVerifyResponse,
   MigrationJobItem,
   NoSqlInspectResponse,
   NotificationChannel,
   ObjectSourceResponse,
+  OpenApiDocument,
   OptimizeSqlResponse,
+  PiiAutoScanConfig,
   PlatformPreferences,
   PolicyCheckResponse,
   PreExecuteDriftReport,
@@ -2354,11 +2361,37 @@ export const api = {
       body: JSON.stringify(payload)
     }),
 
-  listActiveSshSessions: async (): Promise<{ items: ActiveSshSession[] }> =>
-    ensureItems(await request<{ items?: ActiveSshSession[] | null }>('/ssh/sessions/active', { method: 'GET' })),
+  listActiveSshSessions: async (): Promise<{ items: ActiveSshSession[] }> => {
+    const res = ensureItems(await request<{ items?: RawRecord[] | null }>('/ssh/sessions', { method: 'GET' }));
+    return {
+      items: res.items.map((raw) => ({
+        id: String(raw.sessionId ?? raw.id ?? ''),
+        sessionId: raw.sessionId ? String(raw.sessionId) : undefined,
+        assetId: String(raw.assetId ?? ''),
+        assetName: raw.assetName ? String(raw.assetName) : undefined,
+        envTier: raw.envTier as ActiveSshSession['envTier'],
+        host: raw.host ? String(raw.host) : undefined,
+        username: raw.username ? String(raw.username) : undefined,
+        clientIp: raw.clientIp ? String(raw.clientIp) : undefined,
+        startedMs: Number(raw.startedMs ?? 0),
+        lastActiveMs: raw.lastActiveMs ? Number(raw.lastActiveMs) : undefined,
+        bytesSent: typeof raw.bytesSent === 'number' ? raw.bytesSent : undefined,
+        watcherCount: Number(raw.watcherCount ?? 0),
+        status: String(raw.status ?? 'active')
+      }))
+    };
+  },
 
-  watchSshSession: (sessionId: string) =>
-    request<SshSessionWatchResponse>(`/ssh/sessions/${encodeURIComponent(sessionId)}/watch`, { method: 'GET' }),
+  watchSshSession: async (sessionId: string): Promise<SshSessionWatchResponse> => {
+    const raw = await request<RawRecord>(`/ssh/sessions/${encodeURIComponent(sessionId)}/watch`, { method: 'GET' });
+    const sess = raw.session || raw;
+    return {
+      sessionId: String(sess.sessionId ?? raw.sessionId ?? sessionId),
+      snapshot: String(sess.recentOutput ?? raw.snapshot ?? ''),
+      updatedMs: Date.now(),
+      status: String(sess.status ?? 'active')
+    };
+  },
 
   terminateSshSession: (sessionId: string) =>
     request<{ terminated: boolean; message?: string }>(
@@ -2368,6 +2401,14 @@ export const api = {
 
   // MFA, Notification Channels, Ticket Schedule, Desktop Sync Bundle, Prometheus Metrics
   getMfaStatus: () => request<MfaStatusResponse>('/auth/mfa/status', { method: 'GET' }),
+
+  getMfaStepUpStatus: () => request<MfaStepUpStatus>('/auth/mfa/step-up/status', { method: 'GET' }),
+
+  verifyMfaStepUp: (code: string) =>
+    request<{ verified: boolean; verifiedUntilMs: number; ttlMinutes: number }>('/auth/mfa/step-up', {
+      method: 'POST',
+      body: JSON.stringify({ code })
+    }),
 
   setupMfa: () => request<MfaSetupResponse>('/auth/mfa/setup', { method: 'POST' }),
 
@@ -2935,10 +2976,61 @@ export const api = {
       { method: 'GET' }
     ),
 
+  verifyAuditChain: (limit = 50000) =>
+    request<AuditChainVerifyReport>(`/audit/chain/verify?limit=${encodeURIComponent(String(limit))}`, {
+      method: 'GET'
+    }),
+
+  getSiemConfig: () => request<SiemConfigResponse>('/security/siem', { method: 'GET' }),
+
+  updateSiemConfig: (cfg: SiemConfig) =>
+    request<SiemConfigResponse>('/security/siem', {
+      method: 'PUT',
+      body: JSON.stringify(cfg)
+    }),
+
+  testSiemForwarder: () =>
+    request<{ outcomes: Record<string, string>; stats: SiemStats }>('/security/siem/test', {
+      method: 'POST',
+      body: JSON.stringify({})
+    }),
+
+  getSensitiveSchedule: () =>
+    request<{ config: PiiAutoScanConfig }>('/sensitive/schedule', { method: 'GET' }),
+
+  saveSensitiveSchedule: (cfg: PiiAutoScanConfig) =>
+    request<{ config: PiiAutoScanConfig }>('/sensitive/schedule', {
+      method: 'PUT',
+      body: JSON.stringify(cfg)
+    }),
+
+  runSensitiveScheduleNow: () =>
+    request<{ config: PiiAutoScanConfig; scannedAssets: number; found: number; created: number }>(
+      '/sensitive/schedule/run-now',
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
+
+  batchEnableSensitiveColumns: (ids: string[], enabled: boolean) =>
+    request<{ updated: number }>('/sensitive/columns/batch-enable', {
+      method: 'POST',
+      body: JSON.stringify({ ids, enabled })
+    }),
+
+  getOpenApiSpec: () => request<OpenApiDocument>('/openapi.json', { method: 'GET' }),
+
   getHaStatus: () => request<HaClusterStatus>('/system/ha-status', { method: 'GET' })
 };
 
 export function buildSshWsUrl(assetId: string, ticket: string): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${proto}//${window.location.host}/api/v1/ssh/${encodeURIComponent(assetId)}/terminal?ticket=${encodeURIComponent(ticket)}`;
+}
+
+export function buildSshWatchWsUrl(
+  sessionId: string,
+  ticket: string,
+  mode: 'watch' | 'collab' = 'watch'
+): string {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/api/v1/ssh/sessions/${encodeURIComponent(sessionId)}/watch-ws?ticket=${encodeURIComponent(ticket)}&mode=${encodeURIComponent(mode)}`;
 }

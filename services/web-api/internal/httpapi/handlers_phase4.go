@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -20,25 +21,29 @@ import (
 
 const securityRiskPolicyKey = "security_risk_policy"
 
-// SecurityPolicy controls IP allowlisting, MFA mandate, and exfiltration alerting thresholds.
+// SecurityPolicy controls IP allowlisting, MFA mandate, step-up MFA, and exfiltration alerting thresholds.
 type SecurityPolicy struct {
-	IPAllowlistEnabled     bool     `json:"ipAllowlistEnabled"`
-	IPAllowlistCIDRs       []string `json:"ipAllowlistCidrs"`
-	EnforceMfaForAdmins    bool     `json:"enforceMfaForAdmins"`
-	EnforceMfaAllUsers     bool     `json:"enforceMfaAllUsers"`
-	ExportRateLimitPerHour int      `json:"exportRateLimitPerHour"`
-	MaxQueryRowsAlert      int      `json:"maxQueryRowsAlert"`
-	NotifyChannelID        string   `json:"notifyChannelId,omitempty"`
+	IPAllowlistEnabled       bool     `json:"ipAllowlistEnabled"`
+	IPAllowlistCIDRs         []string `json:"ipAllowlistCidrs"`
+	EnforceMfaForAdmins      bool     `json:"enforceMfaForAdmins"`
+	EnforceMfaAllUsers       bool     `json:"enforceMfaAllUsers"`
+	RequireMfaForSensitiveOps bool    `json:"requireMfaForSensitiveOps"`
+	MfaStepUpTTLMinutes      int      `json:"mfaStepUpTtlMinutes"`
+	ExportRateLimitPerHour   int      `json:"exportRateLimitPerHour"`
+	MaxQueryRowsAlert        int      `json:"maxQueryRowsAlert"`
+	NotifyChannelID          string   `json:"notifyChannelId,omitempty"`
 }
 
 func defaultSecurityPolicy() SecurityPolicy {
 	return SecurityPolicy{
-		IPAllowlistEnabled:     false,
-		IPAllowlistCIDRs:       []string{},
-		EnforceMfaForAdmins:    false,
-		EnforceMfaAllUsers:     false,
-		ExportRateLimitPerHour: 20,
-		MaxQueryRowsAlert:      50000,
+		IPAllowlistEnabled:        false,
+		IPAllowlistCIDRs:          []string{},
+		EnforceMfaForAdmins:       false,
+		EnforceMfaAllUsers:        false,
+		RequireMfaForSensitiveOps: false,
+		MfaStepUpTTLMinutes:       15,
+		ExportRateLimitPerHour:    20,
+		MaxQueryRowsAlert:         50000,
 	}
 }
 
@@ -51,6 +56,9 @@ func (s *Server) loadSecurityPolicy(ctx context.Context) SecurityPolicy {
 	if pol.IPAllowlistCIDRs == nil {
 		pol.IPAllowlistCIDRs = []string{}
 	}
+	if pol.MfaStepUpTTLMinutes <= 0 {
+		pol.MfaStepUpTTLMinutes = 15
+	}
 	if pol.ExportRateLimitPerHour <= 0 {
 		pol.ExportRateLimitPerHour = 20
 	}
@@ -58,6 +66,126 @@ func (s *Server) loadSecurityPolicy(ctx context.Context) SecurityPolicy {
 		pol.MaxQueryRowsAlert = 50000
 	}
 	return pol
+}
+
+func (s *Server) getUserStepUpValidUntil(userID string) time.Time {
+	if s == nil || userID == "" {
+		return time.Time{}
+	}
+	s.mfaStepUpMu.Lock()
+	defer s.mfaStepUpMu.Unlock()
+	if s.mfaStepUpUntil == nil {
+		return time.Time{}
+	}
+	until := s.mfaStepUpUntil[userID]
+	if until.IsZero() || time.Now().After(until) {
+		delete(s.mfaStepUpUntil, userID)
+		return time.Time{}
+	}
+	return until
+}
+
+func (s *Server) setUserStepUpValid(userID string, ttl time.Duration) time.Time {
+	until := time.Now().Add(ttl)
+	s.mfaStepUpMu.Lock()
+	if s.mfaStepUpUntil == nil {
+		s.mfaStepUpUntil = make(map[string]time.Time)
+	}
+	s.mfaStepUpUntil[userID] = until
+	s.mfaStepUpMu.Unlock()
+	return until
+}
+
+func (s *Server) handleGetMfaStepUpStatus(w http.ResponseWriter, r *http.Request) {
+	p, _ := rbac.FromContext(r.Context())
+	pol := s.loadSecurityPolicy(r.Context())
+	mfa, err := s.store.GetUserMFA(r.Context(), p.User.ID)
+	enrolled := err == nil && mfa.Enabled
+	until := s.getUserStepUpValidUntil(p.User.ID)
+	var untilMs int64
+	if !until.IsZero() {
+		untilMs = until.UnixMilli()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"required":        pol.RequireMfaForSensitiveOps,
+		"enrolled":        enrolled,
+		"verified":        !until.IsZero(),
+		"verifiedUntilMs": untilMs,
+		"ttlMinutes":      pol.MfaStepUpTTLMinutes,
+	})
+}
+
+func (s *Server) handleVerifyMfaStepUp(w http.ResponseWriter, r *http.Request) {
+	p, _ := rbac.FromContext(r.Context())
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	mfa, err := s.store.GetUserMFA(r.Context(), p.User.ID)
+	if errors.Is(err, db.ErrNotFound) || !mfa.Enabled {
+		writeError(w, http.StatusForbidden, "mfa_enrollment_required", "当前账号尚未启用 MFA 绑定，请先前往「首选项 -> MFA 二次验证」完成绑定")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		return
+	}
+	secBytes, dErr := s.vault.Decrypt(mfa.SecretBlob)
+	if dErr != nil || !verifyTOTPCode(string(secBytes), req.Code, time.Now()) {
+		_ = s.audit.Record(r.Context(), p.User.ID, p.User.Username, "", "", "auth", "mfa_step_up_failed", "high", clientIP(r), nil)
+		writeError(w, http.StatusBadRequest, "invalid_totp", "动态验证码无效或已过期")
+		return
+	}
+	pol := s.loadSecurityPolicy(r.Context())
+	ttl := time.Duration(pol.MfaStepUpTTLMinutes) * time.Minute
+	until := s.setUserStepUpValid(p.User.ID, ttl)
+	_ = s.audit.Record(r.Context(), p.User.ID, p.User.Username, "", "", "auth", "mfa_step_up", "medium", clientIP(r), map[string]any{
+		"ttlMinutes": pol.MfaStepUpTTLMinutes,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"verified":        true,
+		"verifiedUntilMs": until.UnixMilli(),
+		"ttlMinutes":      pol.MfaStepUpTTLMinutes,
+	})
+}
+
+// requireSensitiveOpMFA enforces step-up TOTP verification on critical operations when enabled by SecurityPolicy.
+func (s *Server) requireSensitiveOpMFA(w http.ResponseWriter, r *http.Request, p *rbac.Principal, opLabel string) bool {
+	if s == nil || p == nil {
+		return true
+	}
+	pol := s.loadSecurityPolicy(r.Context())
+	if !pol.RequireMfaForSensitiveOps {
+		return true
+	}
+	mfa, err := s.store.GetUserMFA(r.Context(), p.User.ID)
+	if errors.Is(err, db.ErrNotFound) || !mfa.Enabled {
+		writeError(w, http.StatusForbidden, "mfa_enrollment_required",
+			fmt.Sprintf("系统已开启敏感操作强 MFA 校验，执行「%s」前请先在个人首选项绑定并启用 TOTP MFA", opLabel))
+		return false
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		return false
+	}
+	if !s.getUserStepUpValidUntil(p.User.ID).IsZero() {
+		return true
+	}
+	if hdrCode := strings.TrimSpace(r.Header.Get("X-MFA-Code")); hdrCode != "" {
+		secBytes, dErr := s.vault.Decrypt(mfa.SecretBlob)
+		if dErr == nil && verifyTOTPCode(string(secBytes), hdrCode, time.Now()) {
+			s.setUserStepUpValid(p.User.ID, time.Duration(pol.MfaStepUpTTLMinutes)*time.Minute)
+			return true
+		}
+		writeError(w, http.StatusForbidden, "mfa_required", "MFA 动态验证码无效，请重新输入")
+		return false
+	}
+	writeError(w, http.StatusForbidden, "mfa_required",
+		fmt.Sprintf("执行「%s」属于高风险敏感操作，请先完成 MFA 动态口令二次验证", opLabel))
+	return false
 }
 
 func (s *Server) handleGetPublicProviders(w http.ResponseWriter, r *http.Request) {
@@ -185,6 +313,9 @@ func (s *Server) handlePutSecurityPolicy(w http.ResponseWriter, r *http.Request)
 			fmt.Sprintf("为防止锁死自身访问，启用白名单时请先包含当前 IP (%s)", reqIP))
 		return
 	}
+	if req.MfaStepUpTTLMinutes <= 0 {
+		req.MfaStepUpTTLMinutes = 15
+	}
 	if req.ExportRateLimitPerHour <= 0 {
 		req.ExportRateLimitPerHour = 20
 	}
@@ -198,11 +329,13 @@ func (s *Server) handlePutSecurityPolicy(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	_ = s.audit.Record(r.Context(), p.User.ID, p.User.Username, "", "", "rbac", "update_security_policy", "high", reqIP, map[string]any{
-		"ipAllowlistEnabled":     req.IPAllowlistEnabled,
-		"enforceMfaForAdmins":    req.EnforceMfaForAdmins,
-		"enforceMfaAllUsers":     req.EnforceMfaAllUsers,
-		"exportRateLimitPerHour": req.ExportRateLimitPerHour,
-		"maxQueryRowsAlert":      req.MaxQueryRowsAlert,
+		"ipAllowlistEnabled":        req.IPAllowlistEnabled,
+		"enforceMfaForAdmins":       req.EnforceMfaForAdmins,
+		"enforceMfaAllUsers":        req.EnforceMfaAllUsers,
+		"requireMfaForSensitiveOps": req.RequireMfaForSensitiveOps,
+		"mfaStepUpTtlMinutes":       req.MfaStepUpTTLMinutes,
+		"exportRateLimitPerHour":    req.ExportRateLimitPerHour,
+		"maxQueryRowsAlert":         req.MaxQueryRowsAlert,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"policy":    req.SecurityPolicy,

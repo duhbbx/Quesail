@@ -206,6 +206,20 @@ func TestSQLiteStoreEndToEndAndConcurrency(t *testing.T) {
 	if err != nil || len(logs) != 80 {
 		t.Fatalf("expected 80 audit logs, got %d (err=%v)", len(logs), err)
 	}
+	chainRep, err := st.VerifyAuditChain(ctx, 1000)
+	if err != nil || !chainRep.Valid || chainRep.CheckedRows != 80 || chainRep.FirstSeq != 1 || chainRep.LastSeq != 80 {
+		t.Fatalf("expected valid 80-row audit chain, got %+v (err=%v)", chainRep, err)
+	}
+	if _, err := st.execWrite(ctx, `UPDATE audit_log SET detail_json = '{"tampered":true}' WHERE chain_seq = 10`); err != nil {
+		t.Fatalf("tamper audit_log: %v", err)
+	}
+	tamperedRep, err := st.VerifyAuditChain(ctx, 1000)
+	if err != nil {
+		t.Fatalf("VerifyAuditChain after tamper: %v", err)
+	}
+	if tamperedRep.Valid || len(tamperedRep.BrokenEntries) != 1 || tamperedRep.BrokenEntries[0].ChainSeq != 10 || tamperedRep.BrokenEntries[0].Reason != "row_hash_tampered" {
+		t.Fatalf("expected row_hash_tampered at chainSeq=10, got %+v", tamperedRep)
+	}
 }
 
 func TestMigrateUpgradesExistingV6Database(t *testing.T) {

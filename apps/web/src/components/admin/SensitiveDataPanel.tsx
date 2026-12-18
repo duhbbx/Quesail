@@ -31,7 +31,7 @@ import {
 } from '@ant-design/icons';
 import { api } from '../../api/client';
 import { showErrorModal } from '../ErrorDialog';
-import type { AssetItem, RoleItem, SensitiveColumnTag } from '../../types/api';
+import type { AssetItem, PiiAutoScanConfig, RoleItem, SensitiveColumnTag } from '../../types/api';
 
 const CATEGORY_OPTIONS = [
   { value: 'phone', label: '手机号 (phone)' },
@@ -94,6 +94,17 @@ export const SensitiveDataPanel: React.FC<Props> = ({ assets, roles }) => {
   const [forceOverwrite, setForceOverwrite] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [lastScanStats, setLastScanStats] = useState<string>('');
+  const [scheduleCfg, setScheduleCfg] = useState<PiiAutoScanConfig>({
+    enabled: false,
+    intervalHours: 24,
+    assetIds: [],
+    sampleRows: 5,
+    maxSampleTables: 15,
+    autoEnableMask: false
+  });
+  const [savingSchedule, setSavingSchedule] = useState(false);
+  const [runningScheduleNow, setRunningScheduleNow] = useState(false);
+  const [batchToggling, setBatchToggling] = useState(false);
 
   // Edit / Create modal
   const [modalOpen, setModalOpen] = useState(false);
@@ -135,6 +146,61 @@ export const SensitiveDataPanel: React.FC<Props> = ({ assets, roles }) => {
   useEffect(() => {
     void loadTags();
   }, [loadTags]);
+
+  useEffect(() => {
+    api
+      .getSensitiveSchedule()
+      .then((res) => {
+        if (res?.config) {
+          setScheduleCfg(res.config);
+        }
+      })
+      .catch(() => {
+        // ignore if unsupported
+      });
+  }, []);
+
+  const handleSaveSchedule = async () => {
+    setSavingSchedule(true);
+    try {
+      const res = await api.saveSensitiveSchedule(scheduleCfg);
+      setScheduleCfg(res.config);
+      message.success('PII 定时自动发现巡检策略已保存');
+    } catch (err) {
+      showErrorModal({ key: 'pii-sched-save', title: '保存定时巡检策略失败', error: err });
+    } finally {
+      setSavingSchedule(false);
+    }
+  };
+
+  const handleRunScheduleNow = async () => {
+    setRunningScheduleNow(true);
+    try {
+      const res = await api.runSensitiveScheduleNow();
+      setScheduleCfg(res.config);
+      message.success(`全量定时巡检完成：扫描 ${res.scannedAssets} 个数据源，发现 ${res.found} 个敏感列（新增 ${res.created} 项）`);
+      await loadTags();
+    } catch (err) {
+      showErrorModal({ key: 'pii-sched-run', title: '立即执行定时巡检失败', error: err });
+    } finally {
+      setRunningScheduleNow(false);
+    }
+  };
+
+  const handleBatchEnableDisabled = async () => {
+    const disabledIds = items.filter((it) => !it.enabled).map((it) => it.id);
+    if (disabledIds.length === 0) return;
+    setBatchToggling(true);
+    try {
+      const res = await api.batchEnableSensitiveColumns(disabledIds, true);
+      message.success(`已批量确认并启用 ${res.updated} 项敏感字段脱敏策略`);
+      await loadTags();
+    } catch (err) {
+      showErrorModal({ key: 'pii-batch-enable', title: '批量启用敏感字段失败', error: err });
+    } finally {
+      setBatchToggling(false);
+    }
+  };
 
   const handleRunScan = async () => {
     if (!scanAssetId) {
@@ -362,6 +428,81 @@ export const SensitiveDataPanel: React.FC<Props> = ({ assets, roles }) => {
 
       <Card
         size="small"
+        title="定时自动发现巡检"
+        extra={
+          <Space size={8}>
+            <Switch
+              size="small"
+              checked={scheduleCfg.enabled}
+              onChange={(v) => setScheduleCfg((c) => ({ ...c, enabled: v }))}
+            />
+            <Typography.Text style={{ fontSize: 12 }}>
+              {scheduleCfg.enabled ? '定时巡检已开启' : '未开启定时巡检'}
+            </Typography.Text>
+          </Space>
+        }
+      >
+        <Space direction="vertical" size={10} style={{ width: '100%' }}>
+          <Space wrap size={10}>
+            <Space size={6}>
+              <Typography.Text style={{ fontSize: 12 }}>巡检周期</Typography.Text>
+              <Select
+                style={{ width: 130 }}
+                value={scheduleCfg.intervalHours}
+                onChange={(v) => setScheduleCfg((c) => ({ ...c, intervalHours: v }))}
+                options={[
+                  { value: 6, label: '每 6 小时' },
+                  { value: 12, label: '每 12 小时' },
+                  { value: 24, label: '每 24 小时' },
+                  { value: 72, label: '每 3 天' },
+                  { value: 168, label: '每 7 天' }
+                ]}
+              />
+            </Space>
+            <Select
+              mode="multiple"
+              allowClear
+              style={{ minWidth: 240, maxWidth: 420 }}
+              placeholder="目标 SQL 数据源（留空为全部）"
+              value={scheduleCfg.assetIds}
+              onChange={(vals) => setScheduleCfg((c) => ({ ...c, assetIds: vals }))}
+              options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.envTier})` }))}
+            />
+            <Space size={6}>
+              <Typography.Text style={{ fontSize: 12 }}>每表采样</Typography.Text>
+              <InputNumber
+                min={0}
+                max={20}
+                style={{ width: 72 }}
+                value={scheduleCfg.sampleRows}
+                onChange={(v) => setScheduleCfg((c) => ({ ...c, sampleRows: Number(v ?? 5) }))}
+              />
+            </Space>
+            <Space size={6}>
+              <Switch
+                size="small"
+                checked={scheduleCfg.autoEnableMask}
+                onChange={(v) => setScheduleCfg((c) => ({ ...c, autoEnableMask: v }))}
+              />
+              <Typography.Text style={{ fontSize: 12 }}>发现后自动开启脱敏</Typography.Text>
+            </Space>
+            <Button type="primary" loading={savingSchedule} onClick={() => void handleSaveSchedule()}>
+              保存定时策略
+            </Button>
+            <Button icon={<ScanOutlined />} loading={runningScheduleNow} onClick={() => void handleRunScheduleNow()}>
+              立即巡检全部
+            </Button>
+          </Space>
+          {scheduleCfg.lastRunSummary && (
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              最近巡检{scheduleCfg.lastRunMs ? `（${new Date(scheduleCfg.lastRunMs).toLocaleString()}）` : ''}：{scheduleCfg.lastRunSummary}
+            </Typography.Text>
+          )}
+        </Space>
+      </Card>
+
+      <Card
+        size="small"
         title="敏感字段策略台账"
         extra={
           <Space wrap size={8}>
@@ -403,6 +544,15 @@ export const SensitiveDataPanel: React.FC<Props> = ({ assets, roles }) => {
             <Button icon={<ReloadOutlined />} onClick={() => void loadTags()} loading={loading}>
               刷新
             </Button>
+            {items.some((it) => !it.enabled) && (
+              <Button
+                type="primary"
+                loading={batchToggling}
+                onClick={() => void handleBatchEnableDisabled()}
+              >
+                批量启用待确认项 ({items.filter((it) => !it.enabled).length})
+              </Button>
+            )}
           </Space>
         }
       >

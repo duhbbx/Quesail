@@ -425,6 +425,75 @@ export interface HaClusterStatus {
   distLocks: DistLockItem[];
 }
 
+export interface SecurityPolicy {
+  requireMfaForSensitiveOps?: boolean;
+  mfaStepUpTtlMinutes?: number;
+}
+
+export interface SiemConfig {
+  enabled: boolean;
+  syslogEnabled: boolean;
+  syslogProtocol: 'udp' | 'tcp';
+  syslogAddr: string;
+  syslogFormat: 'rfc5424' | 'cef';
+  webhookEnabled: boolean;
+  webhookUrl: string;
+  webhookToken?: string;
+  webhookTokenSet?: boolean;
+  minRiskLevel: 'low' | 'medium' | 'high';
+  opKinds: string[];
+}
+
+export interface SiemStats {
+  sentTotal: number;
+  failedTotal: number;
+  droppedTotal: number;
+  lastSentMs: number;
+  lastError?: string;
+}
+
+export interface SiemConfigResponse {
+  config: SiemConfig;
+  stats: SiemStats;
+}
+
+export interface PiiAutoScanConfig {
+  enabled: boolean;
+  intervalHours: number;
+  assetIds: string[];
+  sampleRows: number;
+  maxSampleTables: number;
+  autoEnableMask: boolean;
+  lastRunMs?: number;
+  lastRunSummary?: string;
+  lastNewCount?: number;
+}
+
+export interface OpenApiDocument {
+  openapi: string;
+  info: {
+    title: string;
+    version: string;
+    description?: string;
+  };
+  servers?: Array<{ url: string; description?: string }>;
+  tags?: Array<{ name: string }>;
+  paths: Record<
+    string,
+    Record<
+      string,
+      {
+        tags?: string[];
+        summary?: string;
+        description?: string;
+        operationId?: string;
+        parameters?: Array<{ name: string; in: string; required?: boolean; schema?: { type?: string } }>;
+        responses?: Record<string, { description?: string }>;
+      }
+    >
+  >;
+}
+
 export interface SchemaDriftDiff {
   kind:
     | 'missing_table'
@@ -638,6 +707,75 @@ export interface HaClusterStatus {
   distLocks: DistLockItem[];
 }
 
+export interface SecurityPolicy {
+  requireMfaForSensitiveOps?: boolean;
+  mfaStepUpTtlMinutes?: number;
+}
+
+export interface SiemConfig {
+  enabled: boolean;
+  syslogEnabled: boolean;
+  syslogProtocol: 'udp' | 'tcp';
+  syslogAddr: string;
+  syslogFormat: 'rfc5424' | 'cef';
+  webhookEnabled: boolean;
+  webhookUrl: string;
+  webhookToken?: string;
+  webhookTokenSet?: boolean;
+  minRiskLevel: 'low' | 'medium' | 'high';
+  opKinds: string[];
+}
+
+export interface SiemStats {
+  sentTotal: number;
+  failedTotal: number;
+  droppedTotal: number;
+  lastSentMs: number;
+  lastError?: string;
+}
+
+export interface SiemConfigResponse {
+  config: SiemConfig;
+  stats: SiemStats;
+}
+
+export interface PiiAutoScanConfig {
+  enabled: boolean;
+  intervalHours: number;
+  assetIds: string[];
+  sampleRows: number;
+  maxSampleTables: number;
+  autoEnableMask: boolean;
+  lastRunMs?: number;
+  lastRunSummary?: string;
+  lastNewCount?: number;
+}
+
+export interface OpenApiDocument {
+  openapi: string;
+  info: {
+    title: string;
+    version: string;
+    description?: string;
+  };
+  servers?: Array<{ url: string; description?: string }>;
+  tags?: Array<{ name: string }>;
+  paths: Record<
+    string,
+    Record<
+      string,
+      {
+        tags?: string[];
+        summary?: string;
+        description?: string;
+        operationId?: string;
+        parameters?: Array<{ name: string; in: string; required?: boolean; schema?: { type?: string } }>;
+        responses?: Record<string, { description?: string }>;
+      }
+    >
+  >;
+}
+
 export interface DataArchiveJob {
   id: string;
   name: string;
@@ -838,6 +976,75 @@ export interface HaClusterStatus {
     lanes?: WorkerLaneStats[];
   };
   distLocks: DistLockItem[];
+}
+
+export interface SecurityPolicy {
+  requireMfaForSensitiveOps?: boolean;
+  mfaStepUpTtlMinutes?: number;
+}
+
+export interface SiemConfig {
+  enabled: boolean;
+  syslogEnabled: boolean;
+  syslogProtocol: 'udp' | 'tcp';
+  syslogAddr: string;
+  syslogFormat: 'rfc5424' | 'cef';
+  webhookEnabled: boolean;
+  webhookUrl: string;
+  webhookToken?: string;
+  webhookTokenSet?: boolean;
+  minRiskLevel: 'low' | 'medium' | 'high';
+  opKinds: string[];
+}
+
+export interface SiemStats {
+  sentTotal: number;
+  failedTotal: number;
+  droppedTotal: number;
+  lastSentMs: number;
+  lastError?: string;
+}
+
+export interface SiemConfigResponse {
+  config: SiemConfig;
+  stats: SiemStats;
+}
+
+export interface PiiAutoScanConfig {
+  enabled: boolean;
+  intervalHours: number;
+  assetIds: string[];
+  sampleRows: number;
+  maxSampleTables: number;
+  autoEnableMask: boolean;
+  lastRunMs?: number;
+  lastRunSummary?: string;
+  lastNewCount?: number;
+}
+
+export interface OpenApiDocument {
+  openapi: string;
+  info: {
+    title: string;
+    version: string;
+    description?: string;
+  };
+  servers?: Array<{ url: string; description?: string }>;
+  tags?: Array<{ name: string }>;
+  paths: Record<
+    string,
+    Record<
+      string,
+      {
+        tags?: string[];
+        summary?: string;
+        description?: string;
+        operationId?: string;
+        parameters?: Array<{ name: string; in: string; required?: boolean; schema?: { type?: string } }>;
+        responses?: Record<string, { description?: string }>;
+      }
+    >
+  >;
 }
 
 export interface DBAccessRequest {
@@ -1827,12 +2034,34 @@ export interface AuditLogItem {
   assetId?: string;
   assetName?: string;
   envTier?: EnvTier;
-  opKind: 'login' | 'query' | 'ticket' | 'ssh_cmd' | 'sftp' | 'rbac' | 'inspect' | 'server_ops';
+  opKind: 'login' | 'query' | 'ticket' | 'ssh_cmd' | 'sftp' | 'rbac' | 'inspect' | 'server_ops' | string;
   opAction: string;
   riskLevel: RiskLevel;
   clientIp: string;
   detailJson: Record<string, unknown>;
   createdMs: number;
+  chainSeq?: number;
+  prevHash?: string;
+  rowHash?: string;
+}
+
+export interface AuditChainBrokenEntry {
+  id: string;
+  chainSeq: number;
+  reason: string;
+  expectedHash?: string;
+  actualHash?: string;
+}
+
+export interface AuditChainVerifyReport {
+  valid: boolean;
+  checkedRows: number;
+  legacyRows: number;
+  firstSeq: number;
+  lastSeq: number;
+  lastRowHash?: string;
+  brokenEntries: AuditChainBrokenEntry[];
+  verifiedAtMs: number;
 }
 
 export interface SshRecordingItem {
@@ -2147,6 +2376,75 @@ export interface HaClusterStatus {
   distLocks: DistLockItem[];
 }
 
+export interface SecurityPolicy {
+  requireMfaForSensitiveOps?: boolean;
+  mfaStepUpTtlMinutes?: number;
+}
+
+export interface SiemConfig {
+  enabled: boolean;
+  syslogEnabled: boolean;
+  syslogProtocol: 'udp' | 'tcp';
+  syslogAddr: string;
+  syslogFormat: 'rfc5424' | 'cef';
+  webhookEnabled: boolean;
+  webhookUrl: string;
+  webhookToken?: string;
+  webhookTokenSet?: boolean;
+  minRiskLevel: 'low' | 'medium' | 'high';
+  opKinds: string[];
+}
+
+export interface SiemStats {
+  sentTotal: number;
+  failedTotal: number;
+  droppedTotal: number;
+  lastSentMs: number;
+  lastError?: string;
+}
+
+export interface SiemConfigResponse {
+  config: SiemConfig;
+  stats: SiemStats;
+}
+
+export interface PiiAutoScanConfig {
+  enabled: boolean;
+  intervalHours: number;
+  assetIds: string[];
+  sampleRows: number;
+  maxSampleTables: number;
+  autoEnableMask: boolean;
+  lastRunMs?: number;
+  lastRunSummary?: string;
+  lastNewCount?: number;
+}
+
+export interface OpenApiDocument {
+  openapi: string;
+  info: {
+    title: string;
+    version: string;
+    description?: string;
+  };
+  servers?: Array<{ url: string; description?: string }>;
+  tags?: Array<{ name: string }>;
+  paths: Record<
+    string,
+    Record<
+      string,
+      {
+        tags?: string[];
+        summary?: string;
+        description?: string;
+        operationId?: string;
+        parameters?: Array<{ name: string; in: string; required?: boolean; schema?: { type?: string } }>;
+        responses?: Record<string, { description?: string }>;
+      }
+    >
+  >;
+}
+
 export interface CreateMigrationPayload {
   jobName: string;
   sourceAssetId: string;
@@ -2304,14 +2602,26 @@ export interface SshBatchExecResponse {
 
 export interface ActiveSshSession {
   id: string;
+  sessionId?: string;
   assetId: string;
   assetName?: string;
+  envTier?: EnvTier;
   host?: string;
   username?: string;
   clientIp?: string;
   startedMs: number;
   lastActiveMs?: number;
+  bytesSent?: number;
+  watcherCount?: number;
   status: string;
+}
+
+export interface MfaStepUpStatus {
+  required: boolean;
+  enrolled: boolean;
+  verified: boolean;
+  verifiedUntilMs?: number;
+  ttlMinutes: number;
 }
 
 export interface SshSessionWatchResponse {
@@ -2936,6 +3246,75 @@ export interface HaClusterStatus {
   distLocks: DistLockItem[];
 }
 
+export interface SecurityPolicy {
+  requireMfaForSensitiveOps?: boolean;
+  mfaStepUpTtlMinutes?: number;
+}
+
+export interface SiemConfig {
+  enabled: boolean;
+  syslogEnabled: boolean;
+  syslogProtocol: 'udp' | 'tcp';
+  syslogAddr: string;
+  syslogFormat: 'rfc5424' | 'cef';
+  webhookEnabled: boolean;
+  webhookUrl: string;
+  webhookToken?: string;
+  webhookTokenSet?: boolean;
+  minRiskLevel: 'low' | 'medium' | 'high';
+  opKinds: string[];
+}
+
+export interface SiemStats {
+  sentTotal: number;
+  failedTotal: number;
+  droppedTotal: number;
+  lastSentMs: number;
+  lastError?: string;
+}
+
+export interface SiemConfigResponse {
+  config: SiemConfig;
+  stats: SiemStats;
+}
+
+export interface PiiAutoScanConfig {
+  enabled: boolean;
+  intervalHours: number;
+  assetIds: string[];
+  sampleRows: number;
+  maxSampleTables: number;
+  autoEnableMask: boolean;
+  lastRunMs?: number;
+  lastRunSummary?: string;
+  lastNewCount?: number;
+}
+
+export interface OpenApiDocument {
+  openapi: string;
+  info: {
+    title: string;
+    version: string;
+    description?: string;
+  };
+  servers?: Array<{ url: string; description?: string }>;
+  tags?: Array<{ name: string }>;
+  paths: Record<
+    string,
+    Record<
+      string,
+      {
+        tags?: string[];
+        summary?: string;
+        description?: string;
+        operationId?: string;
+        parameters?: Array<{ name: string; in: string; required?: boolean; schema?: { type?: string } }>;
+        responses?: Record<string, { description?: string }>;
+      }
+    >
+  >;
+}
+
 export interface WireProxyListenerStatus {
   protocol: string;
   listenAddr: string;
@@ -3245,6 +3624,75 @@ export interface HaClusterStatus {
   distLocks: DistLockItem[];
 }
 
+export interface SecurityPolicy {
+  requireMfaForSensitiveOps?: boolean;
+  mfaStepUpTtlMinutes?: number;
+}
+
+export interface SiemConfig {
+  enabled: boolean;
+  syslogEnabled: boolean;
+  syslogProtocol: 'udp' | 'tcp';
+  syslogAddr: string;
+  syslogFormat: 'rfc5424' | 'cef';
+  webhookEnabled: boolean;
+  webhookUrl: string;
+  webhookToken?: string;
+  webhookTokenSet?: boolean;
+  minRiskLevel: 'low' | 'medium' | 'high';
+  opKinds: string[];
+}
+
+export interface SiemStats {
+  sentTotal: number;
+  failedTotal: number;
+  droppedTotal: number;
+  lastSentMs: number;
+  lastError?: string;
+}
+
+export interface SiemConfigResponse {
+  config: SiemConfig;
+  stats: SiemStats;
+}
+
+export interface PiiAutoScanConfig {
+  enabled: boolean;
+  intervalHours: number;
+  assetIds: string[];
+  sampleRows: number;
+  maxSampleTables: number;
+  autoEnableMask: boolean;
+  lastRunMs?: number;
+  lastRunSummary?: string;
+  lastNewCount?: number;
+}
+
+export interface OpenApiDocument {
+  openapi: string;
+  info: {
+    title: string;
+    version: string;
+    description?: string;
+  };
+  servers?: Array<{ url: string; description?: string }>;
+  tags?: Array<{ name: string }>;
+  paths: Record<
+    string,
+    Record<
+      string,
+      {
+        tags?: string[];
+        summary?: string;
+        description?: string;
+        operationId?: string;
+        parameters?: Array<{ name: string; in: string; required?: boolean; schema?: { type?: string } }>;
+        responses?: Record<string, { description?: string }>;
+      }
+    >
+  >;
+}
+
 export interface SchemaDriftDiff {
   kind:
     | 'missing_table'
@@ -3458,6 +3906,75 @@ export interface HaClusterStatus {
   distLocks: DistLockItem[];
 }
 
+export interface SecurityPolicy {
+  requireMfaForSensitiveOps?: boolean;
+  mfaStepUpTtlMinutes?: number;
+}
+
+export interface SiemConfig {
+  enabled: boolean;
+  syslogEnabled: boolean;
+  syslogProtocol: 'udp' | 'tcp';
+  syslogAddr: string;
+  syslogFormat: 'rfc5424' | 'cef';
+  webhookEnabled: boolean;
+  webhookUrl: string;
+  webhookToken?: string;
+  webhookTokenSet?: boolean;
+  minRiskLevel: 'low' | 'medium' | 'high';
+  opKinds: string[];
+}
+
+export interface SiemStats {
+  sentTotal: number;
+  failedTotal: number;
+  droppedTotal: number;
+  lastSentMs: number;
+  lastError?: string;
+}
+
+export interface SiemConfigResponse {
+  config: SiemConfig;
+  stats: SiemStats;
+}
+
+export interface PiiAutoScanConfig {
+  enabled: boolean;
+  intervalHours: number;
+  assetIds: string[];
+  sampleRows: number;
+  maxSampleTables: number;
+  autoEnableMask: boolean;
+  lastRunMs?: number;
+  lastRunSummary?: string;
+  lastNewCount?: number;
+}
+
+export interface OpenApiDocument {
+  openapi: string;
+  info: {
+    title: string;
+    version: string;
+    description?: string;
+  };
+  servers?: Array<{ url: string; description?: string }>;
+  tags?: Array<{ name: string }>;
+  paths: Record<
+    string,
+    Record<
+      string,
+      {
+        tags?: string[];
+        summary?: string;
+        description?: string;
+        operationId?: string;
+        parameters?: Array<{ name: string; in: string; required?: boolean; schema?: { type?: string } }>;
+        responses?: Record<string, { description?: string }>;
+      }
+    >
+  >;
+}
+
 export interface DataArchiveJob {
   id: string;
   name: string;
@@ -3658,4 +4175,73 @@ export interface HaClusterStatus {
     lanes?: WorkerLaneStats[];
   };
   distLocks: DistLockItem[];
+}
+
+export interface SecurityPolicy {
+  requireMfaForSensitiveOps?: boolean;
+  mfaStepUpTtlMinutes?: number;
+}
+
+export interface SiemConfig {
+  enabled: boolean;
+  syslogEnabled: boolean;
+  syslogProtocol: 'udp' | 'tcp';
+  syslogAddr: string;
+  syslogFormat: 'rfc5424' | 'cef';
+  webhookEnabled: boolean;
+  webhookUrl: string;
+  webhookToken?: string;
+  webhookTokenSet?: boolean;
+  minRiskLevel: 'low' | 'medium' | 'high';
+  opKinds: string[];
+}
+
+export interface SiemStats {
+  sentTotal: number;
+  failedTotal: number;
+  droppedTotal: number;
+  lastSentMs: number;
+  lastError?: string;
+}
+
+export interface SiemConfigResponse {
+  config: SiemConfig;
+  stats: SiemStats;
+}
+
+export interface PiiAutoScanConfig {
+  enabled: boolean;
+  intervalHours: number;
+  assetIds: string[];
+  sampleRows: number;
+  maxSampleTables: number;
+  autoEnableMask: boolean;
+  lastRunMs?: number;
+  lastRunSummary?: string;
+  lastNewCount?: number;
+}
+
+export interface OpenApiDocument {
+  openapi: string;
+  info: {
+    title: string;
+    version: string;
+    description?: string;
+  };
+  servers?: Array<{ url: string; description?: string }>;
+  tags?: Array<{ name: string }>;
+  paths: Record<
+    string,
+    Record<
+      string,
+      {
+        tags?: string[];
+        summary?: string;
+        description?: string;
+        operationId?: string;
+        parameters?: Array<{ name: string; in: string; required?: boolean; schema?: { type?: string } }>;
+        responses?: Record<string, { description?: string }>;
+      }
+    >
+  >;
 }

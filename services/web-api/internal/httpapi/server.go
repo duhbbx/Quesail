@@ -2,6 +2,7 @@
 package httpapi
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -55,15 +56,23 @@ type Server struct {
 	onlineDDL    *onlineddl.Manager
 	edgeHub      *edgeagent.Hub
 	wireProxy    *wireproxy.Service
+	siem         *audit.SIEMForwarder
 	warmMu       sync.Mutex
 	warmInFlight map[string]time.Time
 	exfilMu      sync.Mutex
 	exfilBuckets map[string][]int64
+	mfaStepUpMu    sync.Mutex
+	mfaStepUpUntil map[string]time.Time
 	assetDiagCache sync.Map
 	dataDir        string
 	nodeID         string
 	startedAt      time.Time
-	httpRequests atomic.Uint64
+	httpRequests      atomic.Uint64
+	httpStatus2xx     atomic.Uint64
+	httpStatus3xx     atomic.Uint64
+	httpStatus4xx     atomic.Uint64
+	httpStatus5xx     atomic.Uint64
+	httpDurationMsSum atomic.Uint64
 	bgCtx        context.Context
 	bgCancel     context.CancelFunc
 }
@@ -125,9 +134,10 @@ func NewServer(d Deps) *Server {
 		wsTickets:    auth.NewWSTicketStore(),
 		onlineDDL:    onlineddl.NewManager(d.Store, d.Worker, evHub),
 		edgeHub:      edgeHub,
-		wireProxy:    wireproxy.NewService(d.Store, d.Vault, d.Audit, dialViaZoneOrTCP),
-		warmInFlight: make(map[string]time.Time),
-		dataDir:      d.DataDir,
+		wireProxy:      wireproxy.NewService(d.Store, d.Vault, d.Audit, dialViaZoneOrTCP),
+		warmInFlight:   make(map[string]time.Time),
+		mfaStepUpUntil: make(map[string]time.Time),
+		dataDir:        d.DataDir,
 		nodeID:       nodeID,
 		startedAt:    time.Now(),
 		bgCtx:        bgCtx,
@@ -155,6 +165,7 @@ func NewServer(d Deps) *Server {
 			}
 		})
 	}
+	srv.initSIEMForwarder(bgCtx)
 	srv.startTicketScheduler()
 	srv.startEnterpriseSweeper()
 	if srv.wireProxy != nil && (d.Config.ProxyPGAddr != "" || d.Config.ProxyMySQLAddr != "" || d.Config.ProxyRedisAddr != "") {
@@ -169,6 +180,9 @@ func NewServer(d Deps) *Server {
 
 // Close stops background workers owned by the Server.
 func (s *Server) Close() {
+	if s.siem != nil {
+		s.siem.Close()
+	}
 	if s.wireProxy != nil {
 		s.wireProxy.Close()
 	}
@@ -203,6 +217,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/mfa/setup", s.rbac.Middleware("", s.handleMFASetup))
 	mux.HandleFunc("POST /api/v1/auth/mfa/verify", s.rbac.Middleware("", s.handleMFAVerify))
 	mux.HandleFunc("POST /api/v1/auth/mfa/disable", s.rbac.Middleware("", s.handleMFADisable))
+	mux.HandleFunc("GET /api/v1/auth/mfa/step-up/status", s.rbac.Middleware("", s.handleGetMfaStepUpStatus))
+	mux.HandleFunc("POST /api/v1/auth/mfa/step-up", s.rbac.Middleware("", s.handleVerifyMfaStepUp))
 
 	// IAM: Users, Roles, Projects, Grants & Access Requests
 	mux.HandleFunc("GET /api/v1/users", s.rbac.Middleware("users:manage", s.handleListUsers))
@@ -337,6 +353,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/ssh/batch-exec", s.rbac.Middleware("ssh:connect", s.handleBatchSSHExec))
 	mux.HandleFunc("GET /api/v1/ssh/sessions", s.rbac.Middleware("ssh:connect", s.handleListActiveSSHSessions))
 	mux.HandleFunc("GET /api/v1/ssh/sessions/{sessionId}/watch", s.rbac.Middleware("ssh:connect", s.handleWatchSSHSession))
+	mux.HandleFunc("GET /api/v1/ssh/sessions/{sessionId}/watch-ws", s.rbac.Middleware("ssh:connect", s.handleWatchSSHSessionWS))
 	mux.HandleFunc("POST /api/v1/ssh/sessions/{sessionId}/terminate", s.rbac.Middleware("server_ops:control", s.handleTerminateSSHSession))
 	mux.HandleFunc("GET /api/v1/ssh/{assetId}/terminal", s.rbac.Middleware("ssh:connect", s.handleSSHTerminal))
 	mux.HandleFunc("POST /api/v1/ssh/{assetId}/command-check", s.rbac.Middleware("ssh:connect", s.handleSSHCommandCheck))
@@ -348,8 +365,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/recordings/{recordingId}/cast", s.rbac.Middleware("audit:read", s.handleGetRecordingCast))
 	mux.HandleFunc("GET /api/v1/audit/logs", s.rbac.Middleware("audit:read", s.handleListAuditLogs))
 	mux.HandleFunc("GET /api/v1/audit/logs/export", s.rbac.Middleware("audit:read", s.handleExportAuditLogs))
+	mux.HandleFunc("GET /api/v1/audit/chain/verify", s.rbac.Middleware("audit:read", s.handleVerifyAuditChain))
 	mux.HandleFunc("GET /api/v1/audit/compliance-report", s.rbac.Middleware("audit:read", s.handleComplianceReport))
 	mux.HandleFunc("GET /api/v1/audit/watermark-trace", s.rbac.Middleware("audit:read", s.handleWatermarkTrace))
+	mux.HandleFunc("GET /api/v1/security/siem", s.rbac.Middleware("settings:manage", s.handleGetSIEMConfig))
+	mux.HandleFunc("PUT /api/v1/security/siem", s.rbac.Middleware("settings:manage", s.handleUpdateSIEMConfig))
+	mux.HandleFunc("POST /api/v1/security/siem/test", s.rbac.Middleware("settings:manage", s.handleTestSIEMForwarder))
 
 	// Notification Channels, Desktop Sync, Drivers & Prometheus Metrics
 	mux.HandleFunc("GET /api/v1/drivers", s.rbac.Middleware("", s.handleListDrivers))
@@ -376,6 +397,10 @@ func (s *Server) Handler() http.Handler {
 	// Pillar 1: Sensitive Data Auto-Discovery & Masking
 	mux.HandleFunc("GET /api/v1/sensitive/columns", s.rbac.Middleware("query:read", s.handleListSensitiveColumns))
 	mux.HandleFunc("POST /api/v1/sensitive/scan", s.rbac.Middleware("policies:manage", s.handleScanSensitiveColumns))
+	mux.HandleFunc("GET /api/v1/sensitive/schedule", s.rbac.Middleware("policies:manage", s.handleGetSensitiveSchedule))
+	mux.HandleFunc("PUT /api/v1/sensitive/schedule", s.rbac.Middleware("policies:manage", s.handleSaveSensitiveSchedule))
+	mux.HandleFunc("POST /api/v1/sensitive/schedule/run-now", s.rbac.Middleware("policies:manage", s.handleRunSensitiveScheduleNow))
+	mux.HandleFunc("POST /api/v1/sensitive/columns/batch-enable", s.rbac.Middleware("policies:manage", s.handleBatchEnableSensitiveColumns))
 	mux.HandleFunc("POST /api/v1/sensitive/columns", s.rbac.Middleware("policies:manage", s.handleUpsertSensitiveColumn))
 	mux.HandleFunc("PATCH /api/v1/sensitive/columns/{tagId}", s.rbac.Middleware("policies:manage", s.handleUpdateSensitiveColumn))
 	mux.HandleFunc("DELETE /api/v1/sensitive/columns/{tagId}", s.rbac.Middleware("policies:manage", s.handleDeleteSensitiveColumn))
@@ -427,6 +452,9 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/v1/system/ha-status", s.rbac.Middleware("settings:manage", s.handleGetHaStatus))
 	mux.HandleFunc("POST /api/v1/system/dist-lock/acquire", s.rbac.Middleware("settings:manage", s.handleAcquireDistLock))
+	mux.HandleFunc("GET /api/v1/openapi.json", s.handleOpenAPIJSON)
+	mux.HandleFunc("GET /api/v1/openapi.yaml", s.handleOpenAPIYAML)
+	mux.HandleFunc("GET /api/v1/docs", s.handleOpenAPIDocsPage)
 	mux.HandleFunc("GET /metrics", s.handlePrometheusMetrics)
 
 	// SPA Static fallback
@@ -435,10 +463,53 @@ func (s *Server) Handler() http.Handler {
 	return s.recoverMiddleware(s.metricsMiddleware(s.ipAllowlistMiddleware(mux)))
 }
 
+type metricsResponseRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (m *metricsResponseRecorder) WriteHeader(code int) {
+	m.status = code
+	m.ResponseWriter.WriteHeader(code)
+}
+
+func (m *metricsResponseRecorder) Flush() {
+	if fl, ok := m.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func (m *metricsResponseRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if hj, ok := m.ResponseWriter.(http.Hijacker); ok {
+		return hj.Hijack()
+	}
+	return nil, nil, errors.New("hijacker not supported")
+}
+
+func (m *metricsResponseRecorder) Unwrap() http.ResponseWriter {
+	return m.ResponseWriter
+}
+
 func (s *Server) metricsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
 		s.httpRequests.Add(1)
-		next.ServeHTTP(w, r)
+		rec := &metricsResponseRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		durMs := time.Since(start).Milliseconds()
+		if durMs > 0 {
+			s.httpDurationMsSum.Add(uint64(durMs))
+		}
+		switch {
+		case rec.status >= 500:
+			s.httpStatus5xx.Add(1)
+		case rec.status >= 400:
+			s.httpStatus4xx.Add(1)
+		case rec.status >= 300:
+			s.httpStatus3xx.Add(1)
+		default:
+			s.httpStatus2xx.Add(1)
+		}
 	})
 }
 

@@ -33,14 +33,15 @@ const maxSessionTailBytes = 32 * 1024
 
 // ActiveSessionInfo summarizes a live SSH PTY session.
 type ActiveSessionInfo struct {
-	SessionID string `json:"sessionId"`
-	UserID    string `json:"userId"`
-	Username  string `json:"username"`
-	AssetID   string `json:"assetId"`
-	AssetName string `json:"assetName"`
-	EnvTier   string `json:"envTier"`
-	StartedMs int64  `json:"startedMs"`
-	BytesSent int64  `json:"bytesSent"`
+	SessionID    string `json:"sessionId"`
+	UserID       string `json:"userId"`
+	Username     string `json:"username"`
+	AssetID      string `json:"assetId"`
+	AssetName    string `json:"assetName"`
+	EnvTier      string `json:"envTier"`
+	StartedMs    int64  `json:"startedMs"`
+	BytesSent    int64  `json:"bytesSent"`
+	WatcherCount int    `json:"watcherCount"`
 }
 
 // ActiveSessionView includes the live session metadata and recent 32KB output tail.
@@ -62,11 +63,45 @@ type BatchExecResult struct {
 	ElapsedMs int64  `json:"elapsedMs"`
 }
 
+type sshSessionWatcher struct {
+	id        string
+	username  string
+	mode      string // watch | collab
+	ch        chan []byte
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+func (w *sshSessionWatcher) close() {
+	if w == nil {
+		return
+	}
+	w.closeOnce.Do(func() {
+		close(w.done)
+	})
+}
+
 type activeSession struct {
-	info    ActiveSessionInfo
-	cancel  func()
-	outMu   sync.Mutex
-	tailBuf []byte
+	info      ActiveSessionInfo
+	cancel    func()
+	stdinMu   sync.Mutex
+	stdin     io.WriteCloser
+	rules     []db.SSHCmdRule
+	ownerSend func(wsServerMsg) error
+	outMu     sync.Mutex
+	tailBuf   []byte
+	closed    bool
+	watchers  map[string]*sshSessionWatcher
+}
+
+func (a *activeSession) writeStdin(data []byte) error {
+	a.stdinMu.Lock()
+	defer a.stdinMu.Unlock()
+	if a.stdin == nil || len(data) == 0 {
+		return fmt.Errorf("session stdin unavailable")
+	}
+	_, err := a.stdin.Write(data)
+	return err
 }
 
 func (a *activeSession) appendOutput(chunk []byte) {
@@ -79,6 +114,59 @@ func (a *activeSession) appendOutput(chunk []byte) {
 	if len(a.tailBuf) > maxSessionTailBytes {
 		a.tailBuf = append([]byte(nil), a.tailBuf[len(a.tailBuf)-maxSessionTailBytes:]...)
 	}
+	for _, w := range a.watchers {
+		cp := append([]byte(nil), chunk...)
+		select {
+		case w.ch <- cp:
+		default:
+		}
+	}
+	a.outMu.Unlock()
+}
+
+func (a *activeSession) addWatcher(id, username, mode string) (*sshSessionWatcher, ActiveSessionInfo, string) {
+	a.outMu.Lock()
+	defer a.outMu.Unlock()
+	if a.closed {
+		return nil, a.info, ""
+	}
+	if a.watchers == nil {
+		a.watchers = make(map[string]*sshSessionWatcher)
+	}
+	w := &sshSessionWatcher{
+		id:       id,
+		username: username,
+		mode:     mode,
+		ch:       make(chan []byte, 128),
+		done:     make(chan struct{}),
+	}
+	a.watchers[id] = w
+	a.info.WatcherCount = len(a.watchers)
+	tail := ""
+	if len(a.tailBuf) > 0 {
+		tail = string(a.tailBuf)
+	}
+	return w, a.info, tail
+}
+
+func (a *activeSession) removeWatcher(id string) {
+	a.outMu.Lock()
+	if w, ok := a.watchers[id]; ok {
+		delete(a.watchers, id)
+		w.close()
+	}
+	a.info.WatcherCount = len(a.watchers)
+	a.outMu.Unlock()
+}
+
+func (a *activeSession) closeAllWatchers() {
+	a.outMu.Lock()
+	a.closed = true
+	for id, w := range a.watchers {
+		w.close()
+		delete(a.watchers, id)
+	}
+	a.info.WatcherCount = 0
 	a.outMu.Unlock()
 }
 
@@ -365,6 +453,166 @@ func (s *Service) WatchSession(sessionID string) (ActiveSessionView, bool) {
 	}, true
 }
 
+// TotalWatcherCount returns the total number of active bastion watch/collaboration WebSocket clients.
+func (s *Service) TotalWatcherCount() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	total := 0
+	for _, as := range s.activeSessions {
+		info, _ := as.snapshot(false)
+		total += info.WatcherCount
+	}
+	return total
+}
+
+// ServeWatchWS streams real-time PTY output (and optional sshguard-protected collaborative input) for a live session.
+func (s *Service) ServeWatchWS(w http.ResponseWriter, r *http.Request, sessionID string, observer db.User, mode string, clientIP string) {
+	if mode != "collab" {
+		mode = "watch"
+	}
+	s.mu.Lock()
+	as, ok := s.activeSessions[sessionID]
+	s.mu.Unlock()
+	if !ok {
+		http.Error(w, "活跃 SSH 会话不存在或已结束", http.StatusNotFound)
+		return
+	}
+
+	wsConn, err := s.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer wsConn.Close()
+
+	watcherID := db.NewUUIDv7()
+	watcher, info, recentTail := as.addWatcher(watcherID, observer.Username, mode)
+	if watcher == nil {
+		_ = wsConn.WriteJSON(map[string]any{"type": "closed", "message": "目标 SSH 会话已结束"})
+		return
+	}
+	defer as.removeWatcher(watcherID)
+
+	if s.audit != nil {
+		action := "watch_open"
+		risk := "medium"
+		if mode == "collab" {
+			action = "collab_open"
+			risk = "high"
+		}
+		_ = s.audit.Record(context.Background(), observer.ID, observer.Username, info.AssetID, info.EnvTier, "ssh_cmd", action, risk, clientIP, map[string]any{
+			"sessionId":  sessionID,
+			"targetUser": info.Username,
+			"assetName":  info.AssetName,
+			"mode":       mode,
+		})
+	}
+
+	if as.ownerSend != nil {
+		msgText := fmt.Sprintf("管理员 %s 已进入实时旁观", observer.Username)
+		if mode == "collab" {
+			msgText = fmt.Sprintf("管理员 %s 已加入协同控制", observer.Username)
+		}
+		_ = as.ownerSend(wsServerMsg{Type: "notice", Message: msgText})
+	}
+
+	var wsWriteMu sync.Mutex
+	sendJSON := func(v any) error {
+		wsWriteMu.Lock()
+		defer wsWriteMu.Unlock()
+		return wsConn.WriteJSON(v)
+	}
+
+	if err := sendJSON(map[string]any{
+		"type":         "init",
+		"session":      info,
+		"recentOutput": recentTail,
+		"mode":         mode,
+	}); err != nil {
+		return
+	}
+
+	clientDone := make(chan struct{})
+	go func() {
+		defer close(clientDone)
+		var lineBuf strings.Builder
+		for {
+			_, raw, err := wsConn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var msg wsClientMsg
+			if err := json.Unmarshal(raw, &msg); err != nil {
+				continue
+			}
+			switch msg.Type {
+			case "ping":
+				_ = sendJSON(map[string]any{"type": "pong"})
+			case "input":
+				if mode != "collab" || msg.Data == "" {
+					continue
+				}
+				// Guard collaborative pasted multi-line or Enter-terminated commands.
+				if strings.Contains(msg.Data, "\n") || (strings.Contains(msg.Data, "\r") && len(msg.Data) > 2) {
+					res := sshguard.Evaluate(info.EnvTier, msg.Data, as.rules)
+					if res.Decision == sshguard.DecisionBlock || res.Decision == sshguard.DecisionConfirm {
+						_ = sendJSON(map[string]any{
+							"type":    "blocked",
+							"message": fmt.Sprintf("协同输入被高危命令策略拦截: %s", res.MatchedLine),
+						})
+						lineBuf.Reset()
+						continue
+					}
+				}
+				if strings.ContainsAny(msg.Data, "\r\n") && lineBuf.Len() > 0 {
+					candidate := lineBuf.String()
+					res := sshguard.Evaluate(info.EnvTier, candidate, as.rules)
+					if res.Decision == sshguard.DecisionBlock || res.Decision == sshguard.DecisionConfirm {
+						_ = sendJSON(map[string]any{
+							"type":    "blocked",
+							"message": fmt.Sprintf("协同命令被高危策略拦截: %s", candidate),
+						})
+						_ = as.writeStdin([]byte{0x15})
+						lineBuf.Reset()
+						continue
+					}
+					if s.audit != nil {
+						_ = s.audit.Record(context.Background(), observer.ID, observer.Username, info.AssetID, info.EnvTier, "ssh_cmd", "collab_input", "high", clientIP, map[string]any{
+							"sessionId":  sessionID,
+							"targetUser": info.Username,
+							"command":    candidate,
+						})
+					}
+					lineBuf.Reset()
+				} else {
+					updateLineBuf(&lineBuf, msg.Data)
+				}
+				if wErr := as.writeStdin([]byte(msg.Data)); wErr != nil {
+					_ = sendJSON(map[string]any{"type": "error", "message": wErr.Error()})
+				}
+			}
+		}
+	}()
+
+	for {
+		select {
+		case <-clientDone:
+			return
+		case <-watcher.done:
+			_ = sendJSON(map[string]any{"type": "closed", "message": "目标 SSH 会话已结束"})
+			return
+		case chunk := <-watcher.ch:
+			if len(chunk) > 0 {
+				if err := sendJSON(map[string]any{"type": "output", "data": string(chunk)}); err != nil {
+					return
+				}
+			}
+		}
+	}
+}
+
 // TerminateSession forcefully closes an active SSH PTY session and records an audit event.
 func (s *Service) TerminateSession(sessionID, actor string) bool {
 	s.mu.Lock()
@@ -376,6 +624,7 @@ func (s *Service) TerminateSession(sessionID, actor string) bool {
 	if !ok {
 		return false
 	}
+	as.closeAllWatchers()
 	info, _ := as.snapshot(false)
 	if as.cancel != nil {
 		as.cancel()
@@ -637,6 +886,15 @@ func (s *Service) ServeTerminalWS(w http.ResponseWriter, r *http.Request, asset 
 		}
 	}
 
+	rules, _ := s.store.ListSSHCmdRules(context.Background())
+
+	var wsWriteMu sync.Mutex
+	sendWS := func(msg wsServerMsg) error {
+		wsWriteMu.Lock()
+		defer wsWriteMu.Unlock()
+		return wsConn.WriteJSON(msg)
+	}
+
 	sessionRegID := db.NewUUIDv7()
 	var closeOnce sync.Once
 	sessEntry := &activeSession{
@@ -649,6 +907,10 @@ func (s *Service) ServeTerminalWS(w http.ResponseWriter, r *http.Request, asset 
 			EnvTier:   asset.EnvTier,
 			StartedMs: time.Now().UnixMilli(),
 		},
+		stdin:     stdinPipe,
+		rules:     rules,
+		ownerSend: sendWS,
+		watchers:  make(map[string]*sshSessionWatcher),
 		cancel: func() {
 			closeOnce.Do(func() {
 				_ = session.Close()
@@ -660,6 +922,7 @@ func (s *Service) ServeTerminalWS(w http.ResponseWriter, r *http.Request, asset 
 	s.activeSessions[sessionRegID] = sessEntry
 	s.mu.Unlock()
 	defer func() {
+		sessEntry.closeAllWatchers()
 		s.mu.Lock()
 		delete(s.activeSessions, sessionRegID)
 		s.mu.Unlock()
@@ -669,13 +932,6 @@ func (s *Service) ServeTerminalWS(w http.ResponseWriter, r *http.Request, asset 
 		"recordingOn": castWriter != nil,
 		"sessionId":   sessionRegID,
 	})
-
-	var wsWriteMu sync.Mutex
-	sendWS := func(msg wsServerMsg) error {
-		wsWriteMu.Lock()
-		defer wsWriteMu.Unlock()
-		return wsConn.WriteJSON(msg)
-	}
 
 	_ = sendWS(wsServerMsg{Type: "ready", RecordingOn: castWriter != nil})
 
@@ -709,7 +965,6 @@ func (s *Service) ServeTerminalWS(w http.ResponseWriter, r *http.Request, asset 
 	go pumpOutput(stdoutPipe)
 	go pumpOutput(stderrPipe)
 
-	rules, _ := s.store.ListSSHCmdRules(context.Background())
 	var lineBuf strings.Builder
 
 	for {
@@ -734,7 +989,7 @@ func (s *Service) ServeTerminalWS(w http.ResponseWriter, r *http.Request, asset 
 					"command": msg.Command,
 					"reason":  msg.Reason,
 				})
-				_, _ = stdinPipe.Write([]byte(msg.Command + "\r"))
+				_ = sessEntry.writeStdin([]byte(msg.Command + "\r"))
 			}
 		case "input":
 			if msg.Data == "" {
@@ -742,7 +997,7 @@ func (s *Service) ServeTerminalWS(w http.ResponseWriter, r *http.Request, asset 
 			}
 			// Skip guard line buffering while remote TUI (vim/top/less) is in alternate screen mode.
 			if altScreen.get() {
-				_, _ = stdinPipe.Write([]byte(msg.Data))
+				_ = sessEntry.writeStdin([]byte(msg.Data))
 				continue
 			}
 
@@ -783,7 +1038,7 @@ func (s *Service) ServeTerminalWS(w http.ResponseWriter, r *http.Request, asset 
 						Rule:        res.MatchedRule,
 					})
 					// Clear remote line buffer with Ctrl+U so user doesn't accidentally run blocked prefix.
-					_, _ = stdinPipe.Write([]byte{0x15})
+					_ = sessEntry.writeStdin([]byte{0x15})
 					lineBuf.Reset()
 					continue
 				}
@@ -794,7 +1049,7 @@ func (s *Service) ServeTerminalWS(w http.ResponseWriter, r *http.Request, asset 
 			} else {
 				updateLineBuf(&lineBuf, msg.Data)
 			}
-			_, _ = stdinPipe.Write([]byte(msg.Data))
+			_ = sessEntry.writeStdin([]byte(msg.Data))
 		}
 	}
 }
