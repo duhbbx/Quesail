@@ -112,6 +112,7 @@ jobs:
             export QUESAIL_DIFF_BASE="HEAD~1"
           fi
           python3 -m py_compile scripts/bundle-offline-drivers.py scripts/check-staged-secrets.py scripts/generate-release-manifest.py scripts/prepare-release.py scripts/check-thread-safety.py scripts/archive-debug-symbols.py scripts/check-file-line-limits.py scripts/check-arch-boundaries.py scripts/check-cpp-static.py scripts/check-coverage.py
+          python3 -m unittest tests/check_coverage_test.py
           python3 scripts/bundle-offline-drivers.py list --verify-catalog
           python3 scripts/check-staged-secrets.py --all
           bash scripts/check-ui-standards.sh
@@ -314,6 +315,7 @@ jobs:
           python3 scripts/check-coverage.py --go \
             --baseline scripts/coverage-baseline.json \
             --enforce-baseline \
+            --top-uncovered 10 \
             --markdown-out go-coverage.md \
             --json-out go-coverage.json
           if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
@@ -463,6 +465,7 @@ jobs:
             --run-tests \
             --compiler clang \
             --baseline scripts/coverage-baseline.json \
+            --top-uncovered 15 \
             --markdown-out coverage-summary.md \
             --json-out coverage-report.json \
             "${EXTRA_ARGS[@]}"
@@ -477,3 +480,26 @@ jobs:
             coverage-summary.md
             coverage-report.json
             build-cov/coverage.lcov
+
+  sql-fuzzer-smoke:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    name: SQL Frontend libFuzzer Smoke Run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Clang & build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld cmake ninja-build
+      - name: Build and run quesail-sql-fuzzer (30s bounded smoke)
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DQUESAIL_COMPILER_ONLY=ON -DQUESAIL_ENABLE_FUZZERS=ON \
+            -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld"
+          cmake --build build-fuzz --target quesail-sql-fuzzer --parallel "$(nproc)"
+          mkdir -p fuzz-corpus
+          ./build-fuzz/src/sql/compiler/quesail-sql-fuzzer fuzz-corpus -max_total_time=30 -max_len=4096

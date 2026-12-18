@@ -43,9 +43,9 @@
       "line_pct": 50.19
     },
     "go_workers": {
-      "covered_lines": 75,
-      "total_lines": 1400,
-      "line_pct": 5.36
+      "covered_lines": 518,
+      "total_lines": 1879,
+      "line_pct": 27.57
     },
     "go_terraform": {
       "covered_lines": 44,

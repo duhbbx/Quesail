@@ -452,6 +452,9 @@ def render_markdown(
     diff_stats: dict[str, LayerStats] | None,
     file_gaps: list[tuple[str, int, int]],
     baseline_data: dict | None,
+    *,
+    files_cov: dict[str, FileCoverage] | None = None,
+    top_uncovered: int = 0,
 ) -> str:
     lines: list[str] = ["## Test Coverage Summary", ""]
     lines.append("| Layer | Covered | Total | Line Coverage | Baseline |")
@@ -486,6 +489,22 @@ def render_markdown(
         lines.extend(["", "Top changed files with uncovered lines:", ""])
         for rel, cov, tot in file_gaps[:10]:
             lines.append(f"- `{rel}`: {cov}/{tot} ({100.0 * cov / tot:.1f}%)")
+    if top_uncovered > 0 and files_cov:
+        ranked: list[tuple[int, str, str, int, int]] = []
+        for rel, fc in files_cov.items():
+            tot = len(fc.instrumented)
+            cov = len(fc.covered)
+            uncov = tot - cov
+            layer = classify_layer(rel) or "other"
+            if uncov > 0:
+                ranked.append((uncov, rel, layer, cov, tot))
+        ranked.sort(key=lambda item: (-item[0], item[1]))
+        if ranked:
+            lines.extend(["", f"### Top {min(top_uncovered, len(ranked))} Uncovered Files", ""])
+            lines.append("| File | Layer | Covered | Total | Uncovered | Line Coverage |")
+            lines.append("|---|---|---:|---:|---:|---:|")
+            for uncov, rel, layer, cov, tot in ranked[:top_uncovered]:
+                lines.append(f"| `{rel}` | `{layer}` | {cov} | {tot} | {uncov} | {100.0 * cov / tot:.2f}% |")
     lines.append("")
     return "\n".join(lines)
 
@@ -505,6 +524,7 @@ def main() -> int:
     parser.add_argument("--write-baseline", action="store_true", help="Write measured layer percentages to baseline JSON")
     parser.add_argument("--ratchet", action="store_true", help="Raise baseline entries when measured coverage improved")
     parser.add_argument("--enforce-baseline", action="store_true", help="Fail if any layer regresses below baseline - tolerance")
+    parser.add_argument("--top-uncovered", type=int, default=0, help="Include top N uncovered files in Markdown output")
     parser.add_argument("--json-out", type=pathlib.Path, help="Write JSON coverage report")
     parser.add_argument("--markdown-out", type=pathlib.Path, help="Write Markdown summary (e.g. for GitHub Step Summary)")
     args = parser.parse_args()
@@ -546,7 +566,14 @@ def main() -> int:
         changed = parse_git_diff_lines(args.diff_base)
         diff_stats, file_gaps = compute_diff_stats(files_cov, changed)
 
-    markdown = render_markdown(layer_stats, diff_stats, file_gaps, baseline_data)
+    markdown = render_markdown(
+        layer_stats,
+        diff_stats,
+        file_gaps,
+        baseline_data,
+        files_cov=files_cov,
+        top_uncovered=max(0, args.top_uncovered),
+    )
     print("\n" + markdown)
 
     if args.markdown_out:
