@@ -10,6 +10,7 @@
 | [企业级自托管 Web 平台 PRD（v2）](platform-and-workbench-prd.md) | 现有 Web 工作台、RBAC、工单审批、审计、巡检、SSH 运维需求基线 |
 | [远期平台与企业级堡垒机演进规划](future-platform-roadmap.md) | Phase 2+ 协议代理、Edge Agent 内网穿透、PAM、GitOps 与高可用架构 |
 | [工程架构与质量改进路线图](engineering-improvement-roadmap.md) | 仓库收敛、模块解耦、构建加速、桌面响应性与巨石文件治理 |
+| [Phase B–D 后续演进清单](future-phases-backlog.md) | Phase B～D 中长期演进需求拆解、技术边界与验收标准清单 |
 | **本文（全项目演进路线图）** | 从整个项目视角汇总“下一步还可以做什么”与分期执行建议 |
 
 ---
@@ -137,9 +138,9 @@ flowchart LR
   PC --> PD["Phase D · 堡垒机与云原生规模化<br/>Edge Agent 内网穿透 / PAM 改密<br/>GitOps+IM 卡片 / Helm HA (Redis+S3)"]
 ```
 
-| 阶段 | 核心目标 | 建议优先落地的模块 |
-| --- | --- | --- |
-| **Phase A（近期 2～4 周）** | 把“提交 -> 审批 -> 驳回/修改 -> 安全执行 -> 复盘”彻底闭环，并提升常用 SQL 调优效率 | 驳回一键修改重提、撤回工单、统一消息中心、执行前漂移校验、禁止自审 & 转交/评论、Visual EXPLAIN、审批审计导出 |
-| **Phase B（1～2 个月）** | 打通个人桌面与团队平台、夯实身份安全与高并发稳定性 | SSO（OIDC/LDAP）+ MFA、桌面端零密码连 Web 平台、Go ↔ Worker UDS 多路复用与流量配额、基于 `BeforeDDL` 的一键精确还原 |
-| **Phase C（2～3 个月）** | 拉开产品技术护城河 | SQL Platform v7–v8 增量 CST & 跨方言评估、私有化 AI 助手（元数据感知 Text-to-SQL / AIOps 归因）、国产/云数仓/图/时序/MQ 驱动深化、NoSQL/Redis Diff |
-| **Phase D（中长期）** | 面向中大型团队的堡垒机与多副本高可用底座 | Edge Agent 跨 VPC 穿透、PAM 自动改密 & JIT、外部 IM 互动审批卡片、GitOps + Terraform、备份自动恢复演练、K8s Helm HA（Redis + S3/MinIO） |
+| 阶段 | 状态 | 核心目标 | 建议优先落地的模块 |
+| --- | --- | --- | --- |
+| **Phase A（近期 2～4 周）** | **当前优先落地** | 把“提交 -> 审批 -> 驳回/修改 -> 安全执行 -> 复盘”彻底闭环，并提升常用 SQL 调优效率 | 驳回一键修改重提、撤回工单、统一消息中心、执行前漂移校验、禁止自审 & 转交/评论、Visual EXPLAIN、审计导出 |
+| **Phase B（1～2 个月）** | 已拆分至 [Phase B–D 清单](future-phases-backlog.md#phase-b--协同打通身份安全与高并发内核12-个月) | 打通个人桌面与团队平台、夯实身份安全与高并发稳定性 | SSO（OIDC/LDAP）+ MFA、桌面端零密码连 Web 平台、Go ↔ Worker UDS 多路复用与流量配额、基于 `BeforeDDL` 的一键精确还原 |
+| **Phase C（2～3 个月）** | 已拆分至 [Phase B–D 清单](future-phases-backlog.md#phase-c--aisql-编译器与多模态驱动护城河23-个月) | 拉开产品技术护城河 | SQL Platform v7–v8 增量 CST & 跨方言评估、私有化 AI 助手（元数据感知 Text-to-SQL / AIOps 归因）、国产/云数仓/图/时序/MQ 驱动深化、NoSQL/Redis Diff |
+| **Phase D（中长期）** | 已拆分至 [Phase B–D 清单](future-phases-backlog.md#phase-d--堡垒机全面深化与云原生高可用底座中长期) | 面向中大型团队的堡垒机与多副本高可用底座 | Edge Agent 跨 VPC 穿透、PAM 自动改密 & JIT、外部 IM 互动审批卡片、GitOps + Terraform、备份自动恢复演练、K8s Helm HA（Redis + S3/MinIO） |
