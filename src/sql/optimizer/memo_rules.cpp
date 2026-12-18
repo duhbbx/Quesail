@@ -769,10 +769,10 @@ void Memo::expandNullSafeConditions(GroupId group,RelId id,const RelNode &relati
     ref.expression=make(ExprKind::Binary,"OR",{nonNullEqual,bothNull});
     changed=true;
   }
-  if (changed)
+  if (changed) { expanded.rexPredicates.clear();
     equivalent(group,std::move(expanded),relation.kind==RelKind::Filter?"FilterRemoveIsNotDistinctFrom":
                "JoinConditionExpandIsNotDistinctFrom",id,
-               "以相等为 TRUE 或两列均为 NULL 展开同类型整数的 NULL 安全相等，保持布尔结果");
+               "以相等为 TRUE 或两列均为 NULL 展开同类型整数的 NULL 安全相等，保持布尔结果"); }
 }
 
 void Memo::splitDisjunctiveJoin(GroupId group,RelId id,const RelNode &join) {
@@ -2278,7 +2278,7 @@ void Memo::rules(GroupId group, RelId id) {
       n.inputs.size() == 1 && !n.predicates.empty()) {
     bool allKnown = true;
     auto remaining = n;
-    remaining.predicates.clear();
+    remaining.predicates.clear(); remaining.rexPredicates.clear();
     for (auto predicate : n.predicates) {
       const auto value = constantPredicate(predicate);
       allKnown &= value.has_value();
@@ -2349,7 +2349,7 @@ void Memo::rules(GroupId group, RelId id) {
         auto next = make(std::move(pushed));
         auto f = n;
         f.inputs = {next};
-        f.predicates = residual;
+        f.predicates = residual; f.rexPredicates.clear();
         equivalent(
             group, std::move(f), "FilterJoinPushDown", id,
             "independent predicates pushed down; cross-input/unsupported "

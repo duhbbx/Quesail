@@ -241,7 +241,7 @@ bool docFits(const DocArena &arena, int widthRemaining, std::vector<Cmd> work) {
       break;
     }
     case DocArena::Kind::HardLine:
-      return false;
+      return c.mode == FitMode::Break;
     case DocArena::Kind::SoftLine:
       if (c.mode == FitMode::Flat) {
         rem -= 1;
@@ -507,6 +507,16 @@ bool shouldBreakBeforeToken(const std::vector<FlatToken> &tokens,
   }
   if (up == "ON" && parenDepth > 0) {
     return false;
+  }
+  if (style.ddlColumns == compiler::ListLayout::Vertical &&
+      style.commaPosition != compiler::CommaPosition::Leading &&
+      parenDepth == 0 && tokens[idx - 1].token->text == "," &&
+      tokens.size() >= 2 &&
+      tokens[0].token->tokenKind == TokenKind::Word &&
+      tokens[1].token->tokenKind == TokenKind::Word &&
+      upperAscii(tokens[0].token->text) == "ALTER" &&
+      upperAscii(tokens[1].token->text) == "TABLE") {
+    return true;
   }
   return false;
 }
@@ -816,8 +826,34 @@ int formatHealthyStatement(const GreenNode &stmtNode,
     }
   }
 
-  // Wrap non-comment comma lists in Groups where helpful (keep outer concatenation simple)
-  return arena.group(arena.concat(std::move(docs)));
+  // Wrap each HardLine-delimited segment in its own Group so SoftLine inside
+  // a clause (e.g. short SELECT a, b) stays flat when it fits within columnLimit,
+  // instead of breaking unconditionally whenever the statement has multiple clauses.
+  std::vector<int> segments;
+  std::vector<int> currentSeg;
+  auto flushSeg = [&] {
+    if (currentSeg.empty()) return;
+    if (currentSeg.size() == 1)
+      segments.push_back(currentSeg.front());
+    else
+      segments.push_back(arena.group(arena.concat(std::move(currentSeg))));
+    currentSeg.clear();
+  };
+  for (int docId : docs) {
+    const auto &nd = arena.nodes[docId];
+    const bool isHardBreak =
+        nd.kind == DocArena::Kind::HardLine ||
+        (nd.kind == DocArena::Kind::Indent && nd.children.size() == 1 &&
+         arena.nodes[nd.children.front()].kind == DocArena::Kind::HardLine);
+    if (isHardBreak) {
+      flushSeg();
+      segments.push_back(docId);
+    } else {
+      currentSeg.push_back(docId);
+    }
+  }
+  flushSeg();
+  return arena.concat(std::move(segments));
 }
 
 bool verifyLosslessOutput(Dialect dialect,

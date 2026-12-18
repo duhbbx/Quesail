@@ -518,10 +518,10 @@ class PlanRenderer {
       fail(n.origin,"relational SQL needs a derived table or CTE");
     const auto &binding=q.tables[*n.table];
     const auto &definition=sourceDefinition(binding);
-    if (!binding.query || binding.workingTableOf || !definition ||
-        !definition->arityKnown || n.outputs.size()!=definition->columns.size() ||
-        (n.materialized!=(binding.cteMaterialization==CteMaterialization::Materialized)) ||
-        (n.correlated && !binding.name.empty()))
+    const bool cteMatMismatch = (binding.cteMaterialization==CteMaterialization::Materialized && !n.materialized) ||
+                                (binding.cteMaterialization==CteMaterialization::NotMaterialized && n.materialized) ||
+                                (binding.cteMaterialization==CteMaterialization::Default && n.materialized && n.cteReferenceCount<2);
+    if (!binding.query || binding.workingTableOf || !definition || !definition->arityKnown || n.outputs.size()!=definition->columns.size() || cteMatMismatch || (n.correlated && !binding.name.empty()))
       fail(n.origin,"relational SQL needs complete derived relation bindings");
     for (std::size_t i=0;i<n.outputs.size();++i) {
       const auto &output=n.outputs[i];

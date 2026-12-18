@@ -539,6 +539,7 @@ RelId HepPlanner::removeDuplicatePredicates(RelId id, const RelNode &filter) {
   std::set<PredicateKey> seen;
   auto reduced = filter;
   reduced.predicates.clear();
+  reduced.rexPredicates.clear();
   for (const auto ref : filter.predicates) {
     c.stop();
     std::optional<PredicateKey> key;
@@ -604,6 +605,7 @@ RelId HepPlanner::removeWeakerIntegerBounds(RelId id, const RelNode &filter) {
   }
   auto reduced = filter;
   reduced.predicates.clear();
+  reduced.rexPredicates.clear();
   for (std::size_t i = 0; i < filter.predicates.size(); ++i) {
     c.stop();
     if (const auto &bound = recognized[i]) {
@@ -672,6 +674,7 @@ RelId HepPlanner::narrowIntegerPointSets(RelId id, const RelNode &filter) {
     query.expressions.push_back(std::move(narrowed));
     changed = true;
   }
+  if (changed) result.rexPredicates.clear();
   return changed ? append(std::move(result)) : id;
 }
 
@@ -1067,6 +1070,7 @@ RelId HepPlanner::rule(RelId id,HepRule rule) {
     std::map<Binding, bool> tests;
     auto reduced = n;
     reduced.predicates.clear();
+    reduced.rexPredicates.clear();
     for(auto ref:n.predicates) {
       c.stop();
       const auto test = scalarNullTest(plan, ref);
