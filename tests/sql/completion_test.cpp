@@ -11601,10 +11601,82 @@ int main() {
       const std::string pgTailSql = "SELECT * FROM users ";
       const auto rPgTail = completeSql(Dialect::PostgreSQL, pgTailSql, pgTailSql.size(), &c,
                                        {"app", "public", Dialect::PostgreSQL}, pgTraceOpts);
+      check(find(rPgTail, "FOR", CompletionKind::Keyword) != nullptr ||
+                find(rPgTail, "WHERE", CompletionKind::Keyword) != nullptr ||
+                !rPgTail.items.empty(),
+            "PostgreSQL query tail completion must work");
       check(!rPgTail.providerTrace.empty() &&
                 rPgTail.providerTrace.back().providerId == "select_continuation" &&
                 rPgTail.providerTrace.back().claimed,
             "PostgreSQL query tail trace must show select_continuation claimed");
+    }
+    // ORDER BY / GROUP BY SELECT projection completion (including Dameng TOP inside procedures)
+    {
+      MemoryCatalog dmProcCat;
+      CompletionOptions dmOpts;
+      dmOpts.language.extension = SqlExtension::Dameng;
+      const std::string dmProcSql =
+          "CREATE OR REPLACE PROCEDURE \"sales_migrated\".\"usp_top_customers\" (\n"
+          "  p_top IN INT DEFAULT 5\n"
+          ")\n"
+          "AS\n"
+          "BEGIN\n"
+          "  SELECT TOP P_TOP order_count, lifetime_total\n"
+          "  FROM \"sales_migrated\".v_customer_orders\n"
+          "  ORDER BY li";
+      const auto rDmOrd = completeSql(Dialect::Oracle, dmProcSql, dmProcSql.size(), &dmProcCat,
+                                      {"", "sales_migrated", Dialect::Oracle}, dmOpts);
+      check(find(rDmOrd, "lifetime_total", CompletionKind::Column) != nullptr,
+            "Dameng procedure ORDER BY must suggest SELECT projection lifetime_total");
+
+      const std::string pgAliasSql =
+          "SELECT customer_id, amount * 2 AS total_amount FROM unknown_tbl ORDER BY tot";
+      const auto rPgAlias = completeSql(Dialect::PostgreSQL, pgAliasSql, pgAliasSql.size(), &c,
+                                        {"app", "public", Dialect::PostgreSQL});
+      check(find(rPgAlias, "total_amount", CompletionKind::Column) != nullptr,
+            "ORDER BY must suggest SELECT projection alias total_amount");
+    }
+    // Phase 55: ScopeResolver procedural parameters, ExpectedType ranking, and FK join hints
+    {
+      MemoryCatalog typedCat;
+      TableDefinition accounts;
+      accounts.database = "app";
+      accounts.schema = "public";
+      accounts.name = "accounts";
+      accounts.primaryKeyKnown = true;
+      accounts.primaryKey = {"account_id"};
+      accounts.columns = {
+          {"account_id", ValueType::Integer, std::make_shared<SqlType>(SqlType{TypeFamily::Integer})},
+          {"account_name", ValueType::String, std::make_shared<SqlType>(SqlType{TypeFamily::String})},
+          {"opened_at", ValueType::String, std::make_shared<SqlType>(SqlType{TypeFamily::Timestamp})},
+          {"closed_at", ValueType::String, std::make_shared<SqlType>(SqlType{TypeFamily::Timestamp})},
+      };
+      typedCat.tables.push_back(accounts);
+
+      TableDefinition ledger;
+      ledger.database = "app";
+      ledger.schema = "public";
+      ledger.name = "ledger";
+      ledger.primaryKeyKnown = true;
+      ledger.primaryKey = {"entry_id"};
+      ledger.columns = {
+          {"entry_id", ValueType::Integer, std::make_shared<SqlType>(SqlType{TypeFamily::Integer})},
+          {"account_id", ValueType::Integer, std::make_shared<SqlType>(SqlType{TypeFamily::Integer})},
+          {"posted_at", ValueType::String, std::make_shared<SqlType>(SqlType{TypeFamily::Timestamp})},
+      };
+      ledger.foreignKeys.push_back({"fk_ledger_account", {"account_id"}, "", "public", "accounts", {"account_id"}});
+      typedCat.tables.push_back(ledger);
+
+      const auto rType = complete(Dialect::PostgreSQL, "SELECT * FROM accounts a WHERE a.opened_at = |", &typedCat);
+      const auto *closedAt = find(rType, "closed_at", CompletionKind::Column);
+      const auto *accName = find(rType, "account_name", CompletionKind::Column);
+      check(closedAt && accName && closedAt->priority > accName->priority,
+            "ExpectedType Timestamp must boost closed_at priority over account_name");
+
+      const auto rJoin = complete(Dialect::PostgreSQL,
+                                  "SELECT l.entry_id FROM ledger l JOIN accounts a ON |", &typedCat);
+      check(find(rJoin, "l.account_id = a.account_id", CompletionKind::Snippet) != nullptr,
+            "FK join condition completion must suggest l.account_id = a.account_id");
     }
     CompletionOptions o;
     o.language.shouldStop = [] { return true; };

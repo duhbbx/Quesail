@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/sql/compiler/completion_match.hpp"
 #include "popup_surface.hpp"
+#include "sql_i18n_adapter.hpp"
 
 #include <QAbstractItemModel>
 #include <QApplication>
@@ -226,7 +227,8 @@ public:
             }
         }
 
-        const QString detailRaw = index.data(CompletionDetailRole).toString().simplified();
+        const QString detailRaw = quesail::desktop::localizeCompletionDetail(
+            index.data(CompletionDetailRole).toString().simplified());
         const QString commentRaw = index.data(CompletionCommentRole).toString().simplified();
         const QString secondary = !commentRaw.isEmpty() && !detailRaw.isEmpty()
             ? commentRaw + QStringLiteral(" · ") + detailRaw
@@ -437,7 +439,8 @@ int SqlCompletionPopup::preferredWidth(int maxWidth) const {
         const auto idx = m->index(row, 0);
         const QString label = idx.data(Qt::DisplayRole).toString();
         const QString kindLabel = idx.data(CompletionKindLabelRole).toString();
-        const QString detail = idx.data(CompletionDetailRole).toString().simplified();
+        const QString detail = quesail::desktop::localizeCompletionDetail(
+            idx.data(CompletionDetailRole).toString().simplified());
         const QString comment = idx.data(CompletionCommentRole).toString().simplified();
         const QString secondary = !comment.isEmpty() && !detail.isEmpty()
             ? comment + QStringLiteral(" · ") + detail
@@ -538,7 +541,8 @@ void SqlCompletionPopup::paintCard() {
         if (info.isEmpty() && current.isValid()) {
             info = current.data(CompletionCommentRole).toString().simplified();
             if (info.isEmpty())
-                info = current.data(CompletionDetailRole).toString().simplified();
+                info = quesail::desktop::localizeCompletionDetail(
+                    current.data(CompletionDetailRole).toString().simplified());
         }
         if (info.isEmpty())
             info = status_;

@@ -2115,6 +2115,24 @@ struct IndexElement {
 };
 enum class TableIndexMethod { Default, Btree, Hash };
 enum class DamengIndexKind { Spatial, Bitmap };
+template <class Name> struct BasicDamengStorage {
+  std::optional<std::uint64_t> initial;
+  std::optional<std::uint64_t> next;
+  std::optional<std::uint64_t> minExtents;
+  std::optional<Name> tablespace;
+  std::optional<std::uint64_t> fillFactor;
+  std::optional<std::pair<std::uint64_t, std::uint64_t>> branch;
+  bool noBranch = false;
+  bool clusterBtr = false;
+  std::optional<bool> withCounter;
+  std::optional<bool> usingLongRow;
+  std::optional<std::uint64_t> section;
+  std::optional<std::uint64_t> fileSize;
+  std::optional<std::uint64_t> hashPartMap;
+  std::optional<std::uint64_t> cache;
+  bool statNone = false;
+  SourceRange origin;
+};
 enum class MySqlIndexKind { FullText, Spatial };
 struct MySqlIndexVisibility {
   bool visible;
@@ -4317,6 +4335,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const BasicMySqlInnoDbTablespace<Name>> mySqlTablespace;
   std::optional<std::uint64_t> damengAutoIncrementStart = {};
   std::optional<DamengIndexKind> damengIndexKind;
+  std::shared_ptr<const BasicDamengStorage<Name>> damengStorage;
   std::shared_ptr<const BasicTrinoDdl<Name, Qualified>> trino;
   std::shared_ptr<const BasicAthenaTable<Name>> athenaTable;
   std::shared_ptr<const BasicAthenaPartitionChange<Name>> athenaPartitionChange;

@@ -317,7 +317,8 @@ RoutineCompilation compileRoutineForCompletion(Dialect, std::string, LanguageOpt
 bool lowerTarget(ModelProgram &, Dialect, const ConversionOptions &,
                  std::vector<Diagnostic> &);
 bool lowerTypeTarget(BasicTypeSpec<std::vector<std::string>> &, Dialect,
-                     Dialect, std::vector<Diagnostic> &);
+                     Dialect, std::vector<Diagnostic> &,
+                     bool portable = false);
 GeneratedSql emitRoutine(const RoutineModel &, Dialect,
                          const ConversionOptions &);
 namespace detail {

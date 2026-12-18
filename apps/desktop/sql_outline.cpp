@@ -174,6 +174,7 @@ SqlEditorArea::SqlEditorArea(SqlEditor *editor, QToolButton *outlineToggle, bool
     auto *editorBox = new QVBoxLayout(editorContainer_);
     editorBox->setContentsMargins(0, 0, 0, 0);
     editorBox->setSpacing(0);
+    editorBox->addWidget(editor_, 1);
     breadcrumbsBar_ = new QWidget(editorContainer_);
     breadcrumbsBar_->setObjectName("sqlBreadcrumbsBar");
     breadcrumbsBar_->setFixedHeight(24);
@@ -181,9 +182,9 @@ SqlEditorArea::SqlEditorArea(SqlEditor *editor, QToolButton *outlineToggle, bool
     crumbLayout->setContentsMargins(8, 1, 8, 1);
     crumbLayout->setSpacing(2);
     crumbLayout->addStretch(1);
-    breadcrumbsBar_->hide();
+    breadcrumbsEnabled_ = editor_->showSqlBreadcrumbs();
+    breadcrumbsBar_->setVisible(breadcrumbsEnabled_ && !editor_->largeDocument() && !editor_->isJsonContext());
     editorBox->addWidget(breadcrumbsBar_);
-    editorBox->addWidget(editor_, 1);
     addWidget(editorContainer_);
     setStretchFactor(0, 0);
     setStretchFactor(1, 1);
@@ -194,6 +195,7 @@ SqlEditorArea::SqlEditorArea(SqlEditor *editor, QToolButton *outlineToggle, bool
     connect(editor_, &QPlainTextEdit::cursorPositionChanged, this, &SqlEditorArea::scheduleBreadcrumbs);
     connect(editor_, &SqlEditor::highlightDialectChanged, this, &SqlEditorArea::scheduleBreadcrumbs);
     connect(editor_, &SqlEditor::largeDocumentChanged, this, &SqlEditorArea::scheduleBreadcrumbs);
+    connect(editor_, &SqlEditor::breadcrumbsEnabledChanged, this, &SqlEditorArea::setBreadcrumbsEnabled);
 
     toggle_->setCheckable(true);
     toggle_->setToolTip("显示或隐藏当前编辑器的 SQL 结构导航");
@@ -252,6 +254,12 @@ QStringList SqlEditorArea::breadcrumbLabels() const {
     return breadcrumbLabels_;
 }
 
+void SqlEditorArea::setBreadcrumbsEnabled(bool enabled) {
+    if (breadcrumbsEnabled_ == enabled) return;
+    breadcrumbsEnabled_ = enabled;
+    refreshBreadcrumbsNow();
+}
+
 void SqlEditorArea::scheduleBreadcrumbs() {
     breadcrumbDebounce_.start(75);
 }
@@ -267,32 +275,7 @@ void SqlEditorArea::refreshBreadcrumbsNow() {
         delete item;
     }
 
-    if (editor_->largeDocument() || editor_->isJsonContext() || editor_->document()->isEmpty()) {
-        lay->addStretch(1);
-        breadcrumbsBar_->hide();
-        return;
-    }
-
-    const QString text = editor_->toPlainText();
-    const QByteArray utf8 = text.toUtf8();
-    if (utf8.isEmpty() || utf8.size() > 256 * 1024) {
-        lay->addStretch(1);
-        breadcrumbsBar_->hide();
-        return;
-    }
-
-    const int cursorUtf16 = editor_->textCursor().position();
-    const std::size_t byteOff = std::size_t(text.left(qBound(0, cursorUtf16, text.size())).toUtf8().size());
-    const std::string_view sqlView(utf8.constData(), std::size_t(utf8.size()));
-    const auto red = editor_->currentCstRoot();
-    if (!red) {
-        lay->addStretch(1);
-        breadcrumbsBar_->hide();
-        return;
-    }
-
-    const auto crumbs = quesail::sql::cst::computeCstBreadcrumbs(*red, byteOff, sqlView);
-    if (crumbs.empty()) {
+    if (!breadcrumbsEnabled_ || editor_->largeDocument() || editor_->isJsonContext()) {
         lay->addStretch(1);
         breadcrumbsBar_->hide();
         return;
@@ -303,6 +286,43 @@ void SqlEditorArea::refreshBreadcrumbsNow() {
     barPal.setColor(QPalette::Window, QColor(colors.bgSurface));
     breadcrumbsBar_->setAutoFillBackground(true);
     breadcrumbsBar_->setPalette(barPal);
+    breadcrumbsBar_->show();
+
+    auto showEmptyHint = [&] {
+        auto *placeholder = new QLabel(quesail::trText(QStringLiteral("SQL 结构路径")), breadcrumbsBar_);
+        QPalette pal = placeholder->palette();
+        pal.setColor(QPalette::WindowText, QColor(colors.textMuted));
+        placeholder->setPalette(pal);
+        lay->addWidget(placeholder);
+        lay->addStretch(1);
+    };
+
+    if (editor_->document()->isEmpty()) {
+        showEmptyHint();
+        return;
+    }
+
+    const QString text = editor_->toPlainText();
+    const QByteArray utf8 = text.toUtf8();
+    if (utf8.isEmpty() || utf8.size() > 256 * 1024) {
+        showEmptyHint();
+        return;
+    }
+
+    const int cursorUtf16 = editor_->textCursor().position();
+    const std::size_t byteOff = std::size_t(text.left(qBound(0, cursorUtf16, text.size())).toUtf8().size());
+    const std::string_view sqlView(utf8.constData(), std::size_t(utf8.size()));
+    const auto red = editor_->currentCstRoot();
+    if (!red) {
+        showEmptyHint();
+        return;
+    }
+
+    const auto crumbs = quesail::sql::cst::computeCstBreadcrumbs(*red, byteOff, sqlView);
+    if (crumbs.empty()) {
+        showEmptyHint();
+        return;
+    }
 
     const std::size_t maxShown = std::min<std::size_t>(crumbs.size(), 6);
     for (std::size_t i = 0; i < maxShown; ++i) {

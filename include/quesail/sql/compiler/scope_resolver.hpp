@@ -1,0 +1,84 @@
+#pragma once
+
+#include "catalog.hpp"
+#include <cstddef>
+#include <string>
+#include <vector>
+
+namespace quesail::sql::compiler {
+
+enum class ScopeSymbolKind {
+  TableAlias,
+  Cte,
+  Column,
+  ProjectionAlias,
+  Parameter,
+  LocalVariable,
+  Cursor,
+  TriggerRecord
+};
+
+struct ScopeEntry {
+  std::string name;
+  std::string qualifier;
+  ScopeSymbolKind kind = ScopeSymbolKind::Column;
+  ValueType valueType = ValueType::Unknown;
+  TypeFamily typeFamily = TypeFamily::Unknown;
+  std::string sqlTypeName;
+  std::size_t depth = 0;
+  SourceRange declaration{};
+};
+
+struct ForeignKeyJoinHint {
+  std::string leftAlias;
+  std::string leftColumn;
+  std::string rightAlias;
+  std::string rightColumn;
+  std::string constraintName;
+  bool inferred = false;
+};
+
+enum class CstClauseKind {
+  Unknown,
+  SelectList,
+  FromClause,
+  JoinCondition,
+  WhereClause,
+  GroupByClause,
+  HavingClause,
+  OrderByClause,
+  InsertColumns,
+  UpdateSet,
+  CallArgument,
+  ProceduralBody
+};
+
+struct CompletionCstContext {
+  CstClauseKind clause = CstClauseKind::Unknown;
+  std::string qualifier;
+  std::string callName;
+  std::size_t callArgIndex = 0;
+  ValueType expectedType = ValueType::Unknown;
+  TypeFamily expectedTypeFamily = TypeFamily::Unknown;
+  std::string comparisonColumn;
+  std::string comparisonQualifier;
+  bool insideRoutine = false;
+  std::vector<ScopeEntry> visibleSymbols;
+  std::vector<ForeignKeyJoinHint> joinHints;
+};
+
+std::vector<ScopeEntry> resolveLexicalScopeAt(Dialect dialect,
+                                              const std::string &sql,
+                                              std::size_t cursor,
+                                              const CatalogSnapshot *catalog = nullptr,
+                                              const NameResolutionContext &names = {},
+                                              LanguageOptions options = {});
+
+CompletionCstContext analyzeCompletionContext(Dialect dialect,
+                                              const std::string &sql,
+                                              std::size_t cursor,
+                                              const CatalogSnapshot *catalog = nullptr,
+                                              const NameResolutionContext &names = {},
+                                              LanguageOptions options = {});
+
+} // namespace quesail::sql::compiler

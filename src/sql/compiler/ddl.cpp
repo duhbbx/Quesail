@@ -2562,8 +2562,10 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
         nameCompletionProbe_->keywords.push_back("TABLEGROUP");
       if (at("PARTITION")) oraclePartitionSpec(d);
       if (context_.options.extension == SqlExtension::Dameng) {
+        if (at("STORAGE")) customTableOption(d);
         if (completionNameAhead()) nameCompletionProbe_->keywords.push_back("AUTO_INCREMENT");
         damengAutoIncrementOption(d);
+        if (at("STORAGE")) customTableOption(d);
         if (d.damengAutoIncrementStart && at("PARTITION"))
           fail("Dameng AUTO_INCREMENT follows the partition layout");
       }

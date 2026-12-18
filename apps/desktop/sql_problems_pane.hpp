@@ -45,6 +45,7 @@ private:
 
   quesail::ui::Select *severityFilter_ = nullptr;
   QLabel *summaryLabel_ = nullptr;
+  quesail::ui::PushButton *fixSelectedButton_ = nullptr;
   quesail::ui::PushButton *fixAllButton_ = nullptr;
   QTreeWidget *tree_ = nullptr;
 

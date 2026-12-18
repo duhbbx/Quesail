@@ -5,6 +5,7 @@
 #include "quesail/trigger_design.hpp"
 #include "source_pane.hpp"
 #include "debug_pane.hpp"
+#include "sql_problems_pane.hpp"
 #include "export_paths.hpp"
 #include "quesail/object_management.hpp"
 #include "quesail/database.hpp"
@@ -162,6 +163,42 @@ SourcePane::SourcePane(const quesail::ConnectionProfile& p,const quesail::Catalo
     syntaxDriver_ = syntaxProfile.driver;
     editor->setObjectName("sourceEditor");editorArea_ = new SqlEditorArea(editor, outlineToggle, true);
     tabs->addTab(editorArea_, "定义");
+    problemsPane_ = new SqlProblemsPane(tabs);
+    const int problemsTabIdx = tabs->addTab(problemsPane_, quesail::trText(QStringLiteral("问题")));
+    connect(editor, &SqlEditor::diagnosticsChanged, this, [this, tabs, problemsTabIdx] {
+        if (!problemsPane_ || !editor) return;
+        const auto &diags = editor->diagnostics();
+        problemsPane_->setDiagnostics(diags, editor->document(), editor->isReadOnly());
+        if (problemsTabIdx >= 0 && problemsTabIdx < tabs->count()) {
+            tabs->setTabText(problemsTabIdx, diags.isEmpty()
+                ? quesail::trText(QStringLiteral("问题"))
+                : quesail::trText(QStringLiteral("问题 (%1)")).arg(diags.size()));
+        }
+    });
+    connect(problemsPane_, &SqlProblemsPane::navigateRequested, this, [this, tabs](int begin, int end) {
+        if (!editor || !editorArea_) return;
+        tabs->setCurrentWidget(editorArea_);
+        QTextCursor tc(editor->document());
+        const int maxPos = qMax(0, editor->document()->characterCount() - 1);
+        tc.setPosition(qBound(0, begin, maxPos));
+        if (end > begin)
+            tc.setPosition(qBound(0, end, maxPos), QTextCursor::KeepAnchor);
+        editor->setTextCursor(tc);
+        editor->setFocus();
+        editor->ensureCursorVisible();
+    });
+    connect(problemsPane_, &SqlProblemsPane::applyQuickFixRequested, this, [this, tabs](const SqlQuickFix &fix) {
+        if (!editor || !editorArea_) return;
+        tabs->setCurrentWidget(editorArea_);
+        editor->applyQuickFix(fix);
+        editor->setFocus();
+    });
+    connect(problemsPane_, &SqlProblemsPane::fixAllRequested, this, [this, tabs] {
+        if (!editor || !editorArea_) return;
+        tabs->setCurrentWidget(editorArea_);
+        editor->applyAllQuickFixes();
+        editor->setFocus();
+    });
     connect(outlineToggle, &QToolButton::toggled, tabs, [tabs, area = editorArea_](bool open) {
         if (open) tabs->setCurrentWidget(area);
     });auto* parameterPage=new QWidget(tabs);auto* parameterLayout=new QVBoxLayout(parameterPage);parameterLayout->setContentsMargins(0,0,0,0);auto* table=new QTableView;parameters=new QStandardItemModel(table);parameters->setHorizontalHeaderLabels({"参数","类型 / 模式"});table->setModel(parameters);table->setSelectionBehavior(QAbstractItemView::SelectItems);table->setEditTriggers(QAbstractItemView::NoEditTriggers);table->setAlternatingRowColors(true);table->horizontalHeader()->setStretchLastSection(true);table->horizontalHeader()->setDefaultSectionSize(220);parameterLayout->addWidget(table);auto* help=new QLabel(quesail::isInterSystems(p.driver) && existing ? "参数和成员属性由所属类维护；此页显示当前签名，定义页编辑成员源码体。" : "在完整定义中修改参数，保存后重新读取。例程内部变量可在定义中查看和编辑。");help->setContentsMargins(12,8,12,8);parameterLayout->addWidget(help);if(quesail::isRoutineObject(n.kind))tabs->addTab(parameterPage,"参数");else parameterPage->hide();

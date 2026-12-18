@@ -37,6 +37,11 @@ SqlProblemsPane::SqlProblemsPane(QWidget *parent) : QWidget(parent) {
   summaryLabel_->setObjectName("problemsSummaryLabel");
   barLayout->addWidget(summaryLabel_, 1);
 
+  fixSelectedButton_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("修复选中项")), toolbar);
+  fixSelectedButton_->setObjectName("problemsFixSelectedBtn");
+  fixSelectedButton_->setEnabled(false);
+  barLayout->addWidget(fixSelectedButton_);
+
   fixAllButton_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("全部修复")), toolbar);
   fixAllButton_->setObjectName("problemsFixAllBtn");
   fixAllButton_->setEnabled(false);
@@ -57,17 +62,60 @@ SqlProblemsPane::SqlProblemsPane(QWidget *parent) : QWidget(parent) {
       quesail::trText(QStringLiteral("位置")),
       quesail::trText(QStringLiteral("规则")),
       quesail::trText(QStringLiteral("说明")),
+      quesail::trText(QStringLiteral("快速修复")),
   });
   if (auto *header = tree_->header()) {
-    header->setStretchLastSection(true);
-    header->resizeSection(0, 76);
-    header->resizeSection(1, 72);
-    header->resizeSection(2, 180);
+    header->setStretchLastSection(false);
+    header->setSectionResizeMode(3, QHeaderView::Stretch);
+    header->resizeSection(0, 72);
+    header->resizeSection(1, 68);
+    header->resizeSection(2, 165);
+    header->resizeSection(4, 175);
   }
   layout->addWidget(tree_, 1);
 
+  auto updateSelectedFixState = [this] {
+    if (!fixSelectedButton_)
+      return;
+    QTreeWidgetItem *item = tree_ ? tree_->currentItem() : nullptr;
+    const int idx = item ? item->data(0, Qt::UserRole).toInt() : -1;
+    const bool canFix = !readOnly_ && idx >= 0 && idx < diagnostics_.size() &&
+                        !diagnostics_.at(idx).quickFixes.isEmpty();
+    fixSelectedButton_->setEnabled(canFix);
+  };
+
   connect(severityFilter_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-          [this](int) { rebuildTree(); });
+          [this, updateSelectedFixState](int) {
+            rebuildTree();
+            updateSelectedFixState();
+          });
+  connect(tree_, &QTreeWidget::currentItemChanged, this,
+          [updateSelectedFixState](QTreeWidgetItem *, QTreeWidgetItem *) { updateSelectedFixState(); });
+  connect(fixSelectedButton_, &QPushButton::clicked, this, [this] {
+    if (readOnly_ || !tree_)
+      return;
+    QTreeWidgetItem *item = tree_->currentItem();
+    if (!item)
+      return;
+    const int idx = item->data(0, Qt::UserRole).toInt();
+    if (idx < 0 || idx >= diagnostics_.size())
+      return;
+    const auto &fixes = diagnostics_.at(idx).quickFixes;
+    if (fixes.isEmpty())
+      return;
+    if (fixes.size() == 1) {
+      emit applyQuickFixRequested(fixes.first());
+      return;
+    }
+    quesail::ui::ContextMenu menu(this);
+    for (const auto &fix : fixes) {
+      auto *act = quesail::ui::addIconAction(
+          menu, quesail::ui::QuickActionIcon::Edit, fix.title, this,
+          [this, fix] { emit applyQuickFixRequested(fix); });
+      act->setProperty("i18nSkip", true);
+    }
+    menu.exec(fixSelectedButton_->mapToGlobal(QPoint(0, fixSelectedButton_->height())));
+  });
   connect(fixAllButton_, &QPushButton::clicked, this, &SqlProblemsPane::fixAllRequested);
   connect(tree_, &QTreeWidget::itemClicked, this,
           [this](QTreeWidgetItem *item, int) { navigateToItem(item); });
@@ -188,12 +236,15 @@ void SqlProblemsPane::setDiagnostics(const QVector<SqlEditorDiagnostic> &diagnos
             .arg(infoCount_));
   }
   fixAllButton_->setEnabled(!readOnly_ && fixableCount_ > 0);
+  if (fixSelectedButton_)
+    fixSelectedButton_->setEnabled(false);
   rebuildTree();
 }
 
 void SqlProblemsPane::rebuildTree() {
   tree_->clear();
   const QString filterKey = severityFilter_->currentData().toString();
+  const auto &colors = quesail::activeThemeSpec().colors;
   for (int i = 0; i < diagnostics_.size(); ++i) {
     const auto &d = diagnostics_.at(i);
     const QString key = severityKey(d);
@@ -214,15 +265,25 @@ void SqlProblemsPane::rebuildTree() {
     summary.replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" "));
     summary = summary.trimmed();
 
+    QString fixLabel = QStringLiteral("—");
+    if (!d.quickFixes.isEmpty()) {
+      fixLabel = d.quickFixes.size() == 1
+                     ? d.quickFixes.first().title
+                     : quesail::trText(QStringLiteral("%1 项可修复")).arg(d.quickFixes.size());
+    }
+
     auto *item = new QTreeWidgetItem(tree_);
     item->setText(0, severityLabel(d));
     item->setText(1, locations_.value(i, QStringLiteral("1:1")));
     item->setText(2, rule);
     item->setText(3, summary);
     item->setToolTip(3, d.message);
+    item->setText(4, fixLabel);
+    item->setToolTip(4, d.quickFixes.isEmpty() ? QString{} : d.quickFixes.first().title);
     item->setData(0, Qt::UserRole, i);
     item->setData(0, Qt::UserRole + 1, key);
     item->setForeground(0, severityColor(key));
+    item->setForeground(4, QColor(!d.quickFixes.isEmpty() ? colors.accentText : colors.textMuted));
   }
 }
 

@@ -5,6 +5,7 @@
 #include "quesail/search_index.hpp"
 #include "quesail/vector_service.hpp"
 #include "editor_diagnostics.hpp"
+#include "sql_i18n_adapter.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
 #include "quesail/sql/compiler/incremental.hpp"
 #include "quesail/sql/optimizer/compilation_cache.hpp"
@@ -799,18 +800,32 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
               {database.toStdString(), schema.toStdString()}, lintOpts),
           spanBegin);
     };
-    if (usesScriptContext() && usableCatalog)
-      for (std::size_t i = 0; i < diagnostics.size(); ++i) {
-        const auto &d = diagnostics[i];
-        catalogMarks[i] =
-            d.code == DiagnosticCode::UnknownTable ||
-            d.code == DiagnosticCode::UnknownRoutine ||
-            d.code == DiagnosticCode::AmbiguousColumn ||
-            d.code == DiagnosticCode::RoutineArgumentCount ||
-            d.code == DiagnosticCode::RoutineArgumentName ||
-            (d.code == DiagnosticCode::UnknownColumn &&
-             d.message.find("procedural variable") == std::string::npos);
+    if (usesScriptContext()) {
+      std::optional<quesail::MetadataCatalog> scriptCatalog;
+      if (usableCatalog) {
+        scriptCatalog.emplace(snapshot, related);
+        for (std::size_t i = 0; i < diagnostics.size(); ++i) {
+          const auto &d = diagnostics[i];
+          catalogMarks[i] =
+              d.code == DiagnosticCode::UnknownTable ||
+              d.code == DiagnosticCode::UnknownRoutine ||
+              d.code == DiagnosticCode::AmbiguousColumn ||
+              d.code == DiagnosticCode::RoutineArgumentCount ||
+              d.code == DiagnosticCode::RoutineArgumentName ||
+              (d.code == DiagnosticCode::UnknownColumn &&
+               d.message.find("procedural variable") == std::string::npos);
+        }
       }
+      if (c) {
+        const quesail::MetadataCatalog *catPtr = scriptCatalog ? &*scriptCatalog : nullptr;
+        collectUnused(*c, 0);
+        if (c->ok())
+          collectAliases(c->model, 0);
+        collectFixes(*c, source, 0, catPtr);
+        if (c->syntaxValid)
+          collectLint(*c, source, 0, catPtr);
+      }
+    }
     if (!usesScriptContext() && !usableCatalog) {
       collectUnused(*c, 0);
       if (c->ok()) collectAliases(c->model, 0);
@@ -1013,8 +1028,11 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
           }
         }
       }
-      if (!lintRan && c && c->syntaxValid)
-        collectLint(*c, source, 0, nullptr);
+      if (!lintRan && c) {
+        collectFixes(*c, source, 0, nullptr);
+        if (c->syntaxValid)
+          collectLint(*c, source, 0, nullptr);
+      }
     }
     // One linear UTF-8 -> UTF-16 boundary map, never a prefix scan for every
     // mark.
@@ -1042,7 +1060,8 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
       for (const auto &[spanBegin, raw] : rawFixes) {
         SqlQuickFix mapped;
         mapped.id = QString::fromStdString(raw.id);
-        mapped.title = QString::fromStdString(raw.title);
+        mapped.title = quesail::desktop::localizeSqlQuickFixTitle(
+            mapped.id, QString::fromStdString(raw.title));
         mapped.isPreferred = raw.isPreferred;
         bool valid = !raw.edits.empty();
         for (const auto &e : raw.edits) {
@@ -1099,7 +1118,8 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
       for (const auto &f : d.quickFixes) {
         SqlQuickFix mapped;
         mapped.id = QString::fromStdString(f.id);
-        mapped.title = QString::fromStdString(f.title);
+        mapped.title = quesail::desktop::localizeSqlQuickFixTitle(
+            mapped.id, QString::fromStdString(f.title));
         mapped.isPreferred = f.isPreferred;
         for (const auto &e : f.edits) {
           const auto eb = std::min<std::size_t>(e.range.begin, bytes.size());
@@ -1111,7 +1131,10 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         if (!mapped.edits.isEmpty()) mark.quickFixes.push_back(std::move(mapped));
       }
 
-      mark.message = quesail::trText(message(d));
+      mark.message = isLint
+          ? quesail::desktop::localizeSqlLintMessage(
+                mark.ruleId, QString::fromStdString(d.message))
+          : quesail::trText(message(d));
       if (!d.expected.empty() && !d.found.empty()) {
         const auto expected = d.expected == "expression" ? quesail::trText(QStringLiteral("表达式"))
                             : d.expected == "identifier" ? quesail::trText(QStringLiteral("标识符"))

@@ -24,6 +24,8 @@ public:
     ~SqlEditorArea() override;
     bool outlineOpen() const;
     void setOutlineOpen(bool open);
+    void setBreadcrumbsEnabled(bool enabled);
+    bool breadcrumbsEnabled() const { return breadcrumbsEnabled_; }
     QStringList breadcrumbLabels() const;
     void refreshBreadcrumbsNow();
 
@@ -58,4 +60,5 @@ private:
     std::shared_ptr<std::atomic_bool> cancel_;
     quint64 generation_ = 0, shownGeneration_ = 0;
     bool running_ = false;
+    bool breadcrumbsEnabled_ = true;
 };

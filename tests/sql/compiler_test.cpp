@@ -5456,6 +5456,62 @@ void damengSpecialIndexModel() {
     CHECK(!generateSql(parsed->model, DialectProfile{Dialect::Oracle}).ok());
   }
 }
+void damengStorageClauseModel() {
+  LanguageOptions language;
+  language.extension = SqlExtension::Dameng;
+  const std::string ddlSql = R"SQL(
+CREATE TABLE "testaaa"."AAA"
+(
+"ID" NUMBER(10,0) NOT NULL,
+"NAME" VARCHAR2(30) NOT NULL,
+"AGE" NUMBER(4,0),
+NOT CLUSTER PRIMARY KEY("ID")) STORAGE(ON "MAIN", CLUSTERBTR) ;
+)SQL";
+  const auto parsed = compile(Dialect::Oracle, ddlSql, language);
+  success(*parsed);
+  CHECK(parsed->model.size() == 1);
+  const auto &ddl = *parsed->model.front().ddl;
+  CHECK(ddl.constraints.size() == 1);
+  CHECK(ddl.constraints.front().clustering == PrimaryKeyClustering::Nonclustered);
+  CHECK(ddl.damengStorage && ddl.damengStorage->tablespace == std::optional<std::string>("MAIN"));
+  CHECK(ddl.damengStorage->clusterBtr);
+  const auto generated = generateSql(parsed->model, DialectProfile{Dialect::Oracle, SqlExtension::Dameng});
+  CHECK(generated.ok());
+  CHECK(generated.sql.find("NOT CLUSTER PRIMARY KEY") != std::string::npos);
+  CHECK(generated.sql.find("STORAGE(ON \"MAIN\", CLUSTERBTR)") != std::string::npos);
+  success(*compile(Dialect::Oracle, generated.sql, language));
+  CHECK(!generateSql(parsed->model, DialectProfile{Dialect::Oracle}).ok());
+  CHECK(!compile(Dialect::Oracle, ddlSql)->ok());
+
+  const std::string fullSql =
+      "CREATE TABLE t_full (id INT PRIMARY KEY) STORAGE(INITIAL 2, NEXT 4, MINEXTENTS 1, ON MAIN, "
+      "FILLFACTOR 85, BRANCH(32, 32), CLUSTERBTR, WITHOUT COUNTER, USING LONG ROW, SECTION(8), "
+      "FILESIZE(64), HASHPARTMAP(4), CACHE 10, STAT NONE);";
+  const auto fullParsed = compile(Dialect::Oracle, fullSql, language);
+  success(*fullParsed);
+  const auto &fullStorage = *fullParsed->model.front().ddl->damengStorage;
+  CHECK(fullStorage.initial == 2 && fullStorage.next == 4 && fullStorage.minExtents == 1);
+  CHECK(fullStorage.tablespace == std::optional<std::string>("MAIN"));
+  CHECK(fullStorage.fillFactor == 85);
+  CHECK(fullStorage.branch == (std::optional<std::pair<std::uint64_t, std::uint64_t>>{{32, 32}}));
+  CHECK(fullStorage.clusterBtr && fullStorage.withCounter == false && fullStorage.usingLongRow == true);
+  CHECK(fullStorage.section == 8 && fullStorage.fileSize == 64 && fullStorage.hashPartMap == 4);
+  CHECK(fullStorage.cache == 10 && fullStorage.statNone);
+  const auto fullGenerated = generateSql(fullParsed->model, DialectProfile{Dialect::Oracle, SqlExtension::Dameng});
+  CHECK(fullGenerated.ok());
+  success(*compile(Dialect::Oracle, fullGenerated.sql, language));
+
+  const auto indexParsed = compile(Dialect::Oracle,
+                                   "CREATE INDEX ix_aaa ON \"testaaa\".\"AAA\" (\"NAME\") STORAGE(ON \"MAIN\", CLUSTERBTR);",
+                                   language);
+  success(*indexParsed);
+  CHECK(indexParsed->model.front().ddl->damengStorage &&
+        indexParsed->model.front().ddl->damengStorage->clusterBtr &&
+        indexParsed->model.front().ddl->damengStorage->tablespace == std::optional<std::string>("MAIN"));
+  const auto indexGenerated = generateSql(indexParsed->model, DialectProfile{Dialect::Oracle, SqlExtension::Dameng});
+  CHECK(indexGenerated.ok() && indexGenerated.sql.find("STORAGE(ON \"MAIN\", CLUSTERBTR)") != std::string::npos);
+  success(*compile(Dialect::Oracle, indexGenerated.sql, language));
+}
 void alterTableMaintenanceModel() {
   struct Example {
     DialectProfile profile;
@@ -16727,6 +16783,7 @@ int main() {
       {"MySQL typed inspection statements",mysqlInspectionStatements},
       {"PostgreSQL and Oracle table lock model",tableLockStatements},
       {"Dameng spatial and bitmap indexes preserve their kind", damengSpecialIndexModel},
+      {"Dameng STORAGE clause in CREATE TABLE and CREATE INDEX", damengStorageClauseModel},
       {"DDL maintenance actions round-trip through the IR", alterTableMaintenanceModel},
       {"PostgreSQL inheritance lists lower with source ranges and typed inherited columns", postgresTableInheritance},
       {"PostgreSQL bulk tablespace move retains its owner filters and lock mode", postgresBulkTablespaceMove},

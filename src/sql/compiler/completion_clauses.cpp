@@ -107,7 +107,7 @@ void Completer::partialScope() {
     // predicate to its join chain. SQLite joins comma operands in
     // left-to-right order, while other frontends bind JOIN first.
     std::optional<std::size_t> chain;
-    bool inFrom = false, inOn = false;
+    bool inFrom = false, inOn = false, inOrderOrGroup = false;
     for (auto i = start; i < at; ++i) {
       if ((i & 63u) == 0) stop();
       if (levels[i] != queryLevel) continue;
@@ -117,14 +117,25 @@ void Completer::partialScope() {
       if (partialSelect) {
         // A completed scalar subquery must not leave its FROM active at
         // the outer cursor. Only keywords at this SELECT's depth count.
-        if (word == "ORDER" || word == "GROUP") {
-          inExpression = wordAt(tokens, significant(i + 1), "BY");
-          if (word == "ORDER" && inExpression && setBranch) setOrder = true;
-        } else if (word == "ON" || word == "WHERE" || word == "HAVING" || word == "QUALIFY") {
+        if (word == "ORDER" && wordAt(tokens, significant(i + 1), "BY")) {
           inExpression = true;
+          inOrderOrGroup = true;
+          if (setBranch) setOrder = true;
+        } else if (word == "GROUP") {
+          inExpression = wordAt(tokens, significant(i + 1), "BY");
+          inOrderOrGroup = false;
+        } else if (word == "HAVING") {
+          inExpression = true;
+          inOrderOrGroup = false;
+        } else if (word == "ON" || word == "WHERE" || word == "QUALIFY") {
+          inExpression = true;
+          inOrderOrGroup = false;
         } else if (word == "FROM" || word == "JOIN" || word == "APPLY" || word == "USING" ||
-                   word == "INTO" || (word != "END" && isClauseEnd(word))) {
+                   word == "INTO" || word == "LIMIT" || word == "OFFSET" || word == "FETCH" ||
+                   (word != "END" && isClauseEnd(word))) {
           inExpression = false;
+          if (word == "LIMIT" || word == "OFFSET" || word == "FETCH")
+            inOrderOrGroup = false;
         }
       }
       if (word == "FROM") {
@@ -139,6 +150,7 @@ void Completer::partialScope() {
       } else if (inFrom && word == "JOIN") inOn = false;
       else if (inFrom && word == "ON") inOn = true;
     }
+    partialOrderOrGroupClause = inOrderOrGroup;
     // The final ORDER BY belongs to the whole set, not its last source.
     if (setOrder) return;
     partialSelectExpression = inExpression;
