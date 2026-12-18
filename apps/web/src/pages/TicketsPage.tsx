@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
+  Button,
   Alert,
   Badge,
-  Button,
   Card,
   Descriptions,
   Drawer,
@@ -18,6 +18,7 @@ import {
   Select,
   Space,
   Spin,
+  Switch,
   Table,
   Tabs,
   Tag,
@@ -59,6 +60,7 @@ import {
   normalizeCreateTicketKind
 } from '../utils/ticketKinds';
 import type {
+  ApproverDelegation,
   CatalogNodeKind,
   DBAccessRequest,
   ObjectDiffItem,
@@ -70,6 +72,7 @@ import type {
   TableDetailResponse,
   TicketApproverOption,
   TicketDMLSnapshot,
+  TicketGovernancePolicy,
   TicketImpactReport,
   TicketItem,
   TicketKind,
@@ -385,8 +388,33 @@ export const TicketsPage: React.FC = () => {
   const { t } = useI18n();
   const canApprove = hasCapability('ticket:approve');
   const canExecute = hasCapability('ticket:execute');
+  const canManageWorkflows = hasCapability('workflows:manage');
 
   const [tickets, setTickets] = useState<TicketItem[]>([]);
+  const [selectedTicketIds, setSelectedTicketIds] = useState<string[]>([]);
+  const [batchRemark, setBatchRemark] = useState('');
+  const [batchSubmitting, setBatchSubmitting] = useState(false);
+
+  const [govPolicy, setGovPolicy] = useState<TicketGovernancePolicy>({
+    pendingSlaHours: 24,
+    approvedValidHours: 72,
+    autoExpireApproved: true,
+    escalationRoleCode: 'super_admin',
+    quickRejectReasons: [
+      '缺少回滚脚本或变更前快照',
+      '缺少高危 WHERE 条件或影响行数过大',
+      '请在业务低峰期或维护窗口重新提交'
+    ]
+  });
+  const [delegations, setDelegations] = useState<ApproverDelegation[]>([]);
+  const [delegationApprovers, setDelegationApprovers] = useState<TicketApproverOption[]>([]);
+  const [govModalOpen, setGovModalOpen] = useState(false);
+  const [savingGovPolicy, setSavingGovPolicy] = useState(false);
+  const [savingDelegation, setSavingDelegation] = useState(false);
+  const [newDelegateId, setNewDelegateId] = useState<string>('');
+  const [newDelegateDays, setNewDelegateDays] = useState<number>(3);
+  const [newDelegateReason, setNewDelegateReason] = useState<string>('');
+  const [runningPostCheck, setRunningPostCheck] = useState(false);
   const [myAccessRequests, setMyAccessRequests] = useState<DBAccessRequest[]>([]);
   const [loading, setLoading] = useState(false);
   const [filterState, setFilterState] = useState<string>('');
@@ -564,6 +592,31 @@ export const TicketsPage: React.FC = () => {
     void loadTickets();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterState, filterKind, ticketScope]);
+
+  const loadGovernanceExtras = useCallback(async () => {
+    try {
+      const [polRes, delRes] = await Promise.all([
+        api.getTicketGovernancePolicy(),
+        api.listTicketDelegations()
+      ]);
+      if (polRes?.policy) setGovPolicy(polRes.policy);
+      setDelegations(delRes.items || []);
+    } catch {
+      // ignore initial governance metadata error
+    }
+    if (canApprove) {
+      try {
+        const apRes = await api.listTicketApprovers();
+        setDelegationApprovers(apRes.items || []);
+      } catch {
+        // ignore
+      }
+    }
+  }, [canApprove]);
+
+  useEffect(() => {
+    void loadGovernanceExtras();
+  }, [loadGovernanceExtras]);
 
   useEffect(() => {
     const unsub = realtimeEvents.on('access_request.updated', () => {
@@ -1207,10 +1260,67 @@ export const TicketsPage: React.FC = () => {
     }
   };
 
-  const handleCreateRollback = async () => {
+  const handleBatchApprove = async (decision: 'approve' | 'reject') => {
+    if (selectedTicketIds.length === 0) return;
+    setBatchSubmitting(true);
+    try {
+      const res = await api.batchApproveTickets({
+        ticketIds: selectedTicketIds,
+        decision,
+        remark: batchRemark.trim() || (decision === 'approve' ? '批量审批通过' : '批量驳回')
+      });
+      if (res.succeededCount > 0 && res.failedCount === 0) {
+        message.success(`已批量${decision === 'approve' ? '通过' : '驳回'} ${res.succeededCount} 条工单`);
+      } else {
+        message.warning(
+          `批量处理完成：成功 ${res.succeededCount} 条，跳过/失败 ${res.failedCount} 条${
+            res.failed[0]?.error ? `（${res.failed[0].error}）` : ''
+          }`
+        );
+      }
+      setSelectedTicketIds([]);
+      setBatchRemark('');
+      await loadTickets();
+      void refreshPendingApprovalCount();
+      void refreshNotifications();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 403 && err.code === 'mfa_required') {
+        setMfaModalState({
+          open: true,
+          opLabel: decision === 'approve' ? '批量审批通过变更工单' : '批量驳回变更工单',
+          retryAction: () => handleBatchApprove(decision)
+        });
+        return;
+      }
+      showErrorModal({ key: 'ticket-batch-approve', title: '批量审批失败', error: err });
+    } finally {
+      setBatchSubmitting(false);
+    }
+  };
+
+  const handleRunPostCheck = async (ticketId: string) => {
+    setRunningPostCheck(true);
+    try {
+      const res = await api.runTicketPostCheck(ticketId);
+      if (res.ticket) {
+        setDetailTicket(res.ticket);
+        setTickets((prev) => prev.map((x) => (x.id === res.ticket!.id ? { ...x, ...res.ticket! } : x)));
+      } else if (detailTicket && detailTicket.id === ticketId) {
+        const nextPayload = { ...(detailTicket.payload ?? detailTicket.payloadJson), postCheck: res.postCheck };
+        setDetailTicket({ ...detailTicket, payload: nextPayload, payloadJson: nextPayload });
+      }
+      message.success(`变更验收完成：${res.postCheck.summary}`);
+    } catch (err) {
+      showErrorModal({ key: `ticket-post-check:${ticketId}`, title: '变更后健康验收失败', error: err });
+    } finally {
+      setRunningPostCheck(false);
+    }
+  };
+
+  const handleCreateRollback = async (mode: 'auto' | 'exact_object' = 'auto') => {
     if (!detailTicket) return;
     try {
-      const rb = await api.createRollbackTicket(detailTicket.id);
+      const rb = await api.createRollbackTicket(detailTicket.id, mode);
       message.success(`已生成回滚工单 ${rb.ticketNo}`);
       setDetailTicket(rb);
       await loadTickets();
@@ -1554,6 +1664,11 @@ export const TicketsPage: React.FC = () => {
                 </Button>
               </Dropdown>
             )}
+            {activeView === 'tickets' && (
+              <Button icon={<SwapOutlined />} onClick={() => setGovModalOpen(true)}>
+                代理与 SLA
+              </Button>
+            )}
             <Button icon={<SafetyCertificateOutlined />} onClick={() => setAccessRequestModalOpen(true)}>
               申请库权限
             </Button>
@@ -1712,11 +1827,71 @@ export const TicketsPage: React.FC = () => {
       )}
 
       <Card size="small">
+        {canApprove && selectedTicketIds.length > 0 && (
+          <Alert
+            type="info"
+            showIcon
+            style={{ marginBottom: 10 }}
+            message={`已勾选 ${selectedTicketIds.length} 条工单，可执行批量审批`}
+            description={
+              <Space wrap style={{ marginTop: 6 }}>
+                <Input
+                  size="small"
+                  style={{ width: 280 }}
+                  placeholder="可选：统一审批/驳回处理意见"
+                  value={batchRemark}
+                  onChange={(e) => setBatchRemark(e.target.value)}
+                />
+                {govPolicy.quickRejectReasons.slice(0, 3).map((tag) => (
+                  <Tag
+                    key={tag}
+                    style={{ cursor: 'pointer', margin: 0 }}
+                    onClick={() => setBatchRemark(tag)}
+                  >
+                    {tag}
+                  </Tag>
+                ))}
+                <Button
+                  size="small"
+                  type="primary"
+                  icon={<CheckOutlined />}
+                  loading={batchSubmitting}
+                  onClick={() => void handleBatchApprove('approve')}
+                >
+                  批量通过
+                </Button>
+                <Button
+                  size="small"
+                  danger
+                  icon={<CloseOutlined />}
+                  loading={batchSubmitting}
+                  onClick={() => void handleBatchApprove('reject')}
+                >
+                  批量驳回
+                </Button>
+                <Button size="small" onClick={() => setSelectedTicketIds([])}>
+                  清空勾选
+                </Button>
+              </Space>
+            }
+          />
+        )}
         <Table
           rowKey="id"
           loading={loading}
           dataSource={tickets}
           size="middle"
+          rowSelection={
+            canApprove
+              ? {
+                  selectedRowKeys: selectedTicketIds,
+                  onChange: (keys) => setSelectedTicketIds(keys.map(String)),
+                  getCheckboxProps: (rec: TicketItem) => ({
+                    disabled: rec.ticketState !== 'pending' || isSelfApprovalForbidden(rec)
+                  })
+                }
+              : undefined
+          }
           columns={[
             { title: '工单编号', dataIndex: 'ticketNo', width: 165, render: (v: string) => <span className="qs-mono">{v}</span> },
             { title: '标题', dataIndex: 'title', ellipsis: true },
@@ -2071,6 +2246,78 @@ export const TicketsPage: React.FC = () => {
               <TicketObjectDiffCard objectDiffs={detailPayload.objectDiffs} />
             )}
 
+            {(detailPayload?.postCheck || ((detailTicket.ticketState === 'succeeded' || detailTicket.ticketState === 'failed') && canExecute)) && (
+              <Card
+                size="small"
+                title="变更后自动验收"
+                extra={
+                  canExecute && (detailTicket.ticketState === 'succeeded' || detailTicket.ticketState === 'failed') ? (
+                    <Button
+                      size="small"
+                      icon={<ReloadOutlined spin={runningPostCheck} />}
+                      loading={runningPostCheck}
+                      onClick={() => void handleRunPostCheck(detailTicket.id)}
+                    >
+                      重新验收
+                    </Button>
+                  ) : null
+                }
+              >
+                {detailPayload?.postCheck ? (
+                  <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                    <Space size={8} wrap>
+                      <Tag
+                        color={
+                          detailPayload.postCheck.status === 'passed'
+                            ? 'green'
+                            : detailPayload.postCheck.status === 'warning'
+                            ? 'orange'
+                            : 'red'
+                        }
+                      >
+                        {detailPayload.postCheck.status === 'passed'
+                          ? '验收通过'
+                          : detailPayload.postCheck.status === 'warning'
+                          ? '存在告警'
+                          : '验收失败'}
+                      </Tag>
+                      <Typography.Text>{detailPayload.postCheck.summary}</Typography.Text>
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        {new Date(detailPayload.postCheck.checkedAtMs).toLocaleString()}
+                      </Typography.Text>
+                    </Space>
+                    {detailPayload.postCheck.items?.map((item, idx) => (
+                      <div
+                        key={`${item.target}-${idx}`}
+                        style={{
+                          padding: '6px 8px',
+                          borderRadius: 6,
+                          background: themeSpec.colors.bgSubtle,
+                          border: `1px solid ${themeSpec.colors.borderSubtle}`,
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          flexWrap: 'wrap'
+                        }}
+                      >
+                        <Space size={6}>
+                          <Tag color={item.status === 'passed' ? 'green' : item.status === 'warning' ? 'orange' : 'red'}>
+                            {item.checkType}
+                          </Tag>
+                          <span className="qs-mono">{item.target}</span>
+                        </Space>
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                          {item.summary}
+                        </Typography.Text>
+                      </div>
+                    ))}
+                  </Space>
+                ) : (
+                  <Typography.Text type="secondary">尚无验收记录，点击右上角立即执行对象与行数健康巡检。</Typography.Text>
+                )}
+              </Card>
+            )}
+
             {/* Read-Only Runtime Flow Graph */}
             {detailTicket.workflowGraph && (
               <div>
@@ -2265,6 +2512,22 @@ export const TicketsPage: React.FC = () => {
                       value={approveRemark}
                       onChange={(e) => setApproveRemark(e.target.value)}
                     />
+                    {govPolicy.quickRejectReasons.length > 0 && (
+                      <Space size={6} wrap>
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                          快捷驳回标签：
+                        </Typography.Text>
+                        {govPolicy.quickRejectReasons.map((tag) => (
+                          <Tag
+                            key={tag}
+                            style={{ cursor: 'pointer', margin: 0 }}
+                            onClick={() => setApproveRemark(tag)}
+                          >
+                            {tag}
+                          </Tag>
+                        ))}
+                      </Space>
+                    )}
                     <Space wrap>
                       <Tooltip title={sodBlocked ? '禁止自审 (SoD) 已限制本人通过' : undefined}>
                         <Button
@@ -2344,10 +2607,21 @@ export const TicketsPage: React.FC = () => {
                 </Button>
               )}
               {(detailTicket.ticketState === 'succeeded' || detailTicket.ticketState === 'failed') &&
-                (detailTicket.rollbackSql || detailSnapshots.length > 0) && (
-                  <Button icon={<RollbackOutlined />} onClick={handleCreateRollback}>
-                    {t('tickets.createRollback')}
-                  </Button>
+                (detailTicket.rollbackSql ||
+                  detailSnapshots.length > 0 ||
+                  (detailPayload?.objectDiffs || []).some((d) => Boolean(d.beforeDdl) || d.changeType === 'create')) && (
+                  <Space size={8}>
+                    {(detailTicket.rollbackSql || detailSnapshots.length > 0) && (
+                      <Button icon={<RollbackOutlined />} onClick={() => void handleCreateRollback('auto')}>
+                        {t('tickets.createRollback')}
+                      </Button>
+                    )}
+                    {(detailPayload?.objectDiffs || []).some((d) => Boolean(d.beforeDdl) || d.changeType === 'create') && (
+                      <Button icon={<RollbackOutlined />} onClick={() => void handleCreateRollback('exact_object')}>
+                        精准对象回滚
+                      </Button>
+                    )}
+                  </Space>
                 )}
             </Space>
 
@@ -2764,6 +3038,22 @@ export const TicketsPage: React.FC = () => {
               onChange={(e) => setRejectRemark(e.target.value)}
             />
           </Form.Item>
+          {govPolicy.quickRejectReasons.length > 0 && (
+            <Space size={6} wrap>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                常用理由：
+              </Typography.Text>
+              {govPolicy.quickRejectReasons.map((tag) => (
+                <Tag
+                  key={tag}
+                  style={{ cursor: 'pointer', margin: 0 }}
+                  onClick={() => setRejectRemark(tag)}
+                >
+                  {tag}
+                </Tag>
+              ))}
+            </Space>
+          )}
         </Form>
       </Modal>
 
@@ -3169,6 +3459,196 @@ export const TicketsPage: React.FC = () => {
           }
         }}
       />
+
+      {/* Approver Delegation & SLA Policy Modal */}
+      <Modal
+        title="审批代理人与工单 SLA 治理策略"
+        open={govModalOpen}
+        onCancel={() => setGovModalOpen(false)}
+        footer={null}
+        width={680}
+      >
+        <Tabs
+          items={[
+            {
+              key: 'delegation',
+              label: '审批代理（休假/值班）',
+              children: (
+                <Space direction="vertical" style={{ width: '100%' }} size={12}>
+                  {canApprove ? (
+                    <Card size="small" title="新增我的审批代理">
+                      <Space wrap>
+                        <Select
+                          style={{ width: 200 }}
+                          placeholder="选择代理人"
+                          value={newDelegateId || undefined}
+                          onChange={setNewDelegateId}
+                          options={delegationApprovers
+                            .filter((u) => u.id !== user?.id)
+                            .map((u) => ({
+                              value: u.id,
+                              label: `${u.displayName || u.username} (${u.username})`
+                            }))}
+                        />
+                        <InputNumber
+                          min={1}
+                          max={30}
+                          value={newDelegateDays}
+                          onChange={(v) => setNewDelegateDays(Number(v) || 3)}
+                          addonAfter="天"
+                        />
+                        <Input
+                          style={{ width: 180 }}
+                          placeholder="原因说明（可选）"
+                          value={newDelegateReason}
+                          onChange={(e) => setNewDelegateReason(e.target.value)}
+                        />
+                        <Button
+                          type="primary"
+                          loading={savingDelegation}
+                          disabled={!newDelegateId}
+                          onClick={async () => {
+                            setSavingDelegation(true);
+                            try {
+                              const now = Date.now();
+                              await api.saveTicketDelegation({
+                                delegateId: newDelegateId,
+                                startMs: now,
+                                endMs: now + newDelegateDays * 24 * 3600 * 1000,
+                                reason: newDelegateReason.trim(),
+                                enabled: true
+                              });
+                              message.success('已配置审批代理规则');
+                              setNewDelegateId('');
+                              setNewDelegateReason('');
+                              await loadGovernanceExtras();
+                            } catch (err) {
+                              showErrorModal({ key: 'save-delegation', title: '保存代理规则失败', error: err });
+                            } finally {
+                              setSavingDelegation(false);
+                            }
+                          }}
+                        >
+                          添加代理
+                        </Button>
+                      </Space>
+                    </Card>
+                  ) : (
+                    <Alert type="info" showIcon message="仅具备审批权限的用户可配置休假审批代理。" />
+                  )}
+                  <Table<ApproverDelegation>
+                    rowKey="id"
+                    size="small"
+                    pagination={false}
+                    dataSource={delegations}
+                    columns={[
+                      { title: '委托人', render: (_, d) => d.delegatorName || d.delegatorId },
+                      { title: '代理人', render: (_, d) => d.delegateName || d.delegateId },
+                      {
+                        title: '生效窗口',
+                        render: (_, d) =>
+                          `${new Date(d.startMs).toLocaleDateString()} 至 ${new Date(d.endMs).toLocaleDateString()}`
+                      },
+                      { title: '原因', dataIndex: 'reason', render: (v?: string) => v || '-' },
+                      {
+                        title: '操作',
+                        render: (_, d) => (
+                          <Button
+                            size="small"
+                            danger
+                            onClick={async () => {
+                              try {
+                                await api.deleteTicketDelegation(d.id);
+                                message.success('已移除代理规则');
+                                await loadGovernanceExtras();
+                              } catch (err) {
+                                showErrorModal({ key: 'del-del', title: '删除代理规则失败', error: err });
+                              }
+                            }}
+                          >
+                            取消代理
+                          </Button>
+                        )
+                      }
+                    ]}
+                  />
+                </Space>
+              )
+            },
+            {
+              key: 'sla',
+              label: 'SLA 时效与快捷驳回标签',
+              children: (
+                <Form layout="vertical">
+                  <Space size={12} style={{ width: '100%' }}>
+                    <Form.Item label="待审批超时提醒（小时）">
+                      <InputNumber
+                        min={1}
+                        max={720}
+                        disabled={!canManageWorkflows}
+                        value={govPolicy.pendingSlaHours}
+                        onChange={(v) => setGovPolicy((prev) => ({ ...prev, pendingSlaHours: Number(v) || 24 }))}
+                      />
+                    </Form.Item>
+                    <Form.Item label="已批未执行有效期（小时）">
+                      <InputNumber
+                        min={1}
+                        max={720}
+                        disabled={!canManageWorkflows}
+                        value={govPolicy.approvedValidHours}
+                        onChange={(v) => setGovPolicy((prev) => ({ ...prev, approvedValidHours: Number(v) || 72 }))}
+                      />
+                    </Form.Item>
+                    <Form.Item label="过期自动关闭已批工单">
+                      <Switch
+                        disabled={!canManageWorkflows}
+                        checked={govPolicy.autoExpireApproved}
+                        onChange={(v) => setGovPolicy((prev) => ({ ...prev, autoExpireApproved: v }))}
+                      />
+                    </Form.Item>
+                  </Space>
+                  <Form.Item label="快捷驳回理由标签（逗号分隔）">
+                    <Input.TextArea
+                      rows={3}
+                      disabled={!canManageWorkflows}
+                      value={govPolicy.quickRejectReasons.join('，')}
+                      onChange={(e) =>
+                        setGovPolicy((prev) => ({
+                          ...prev,
+                          quickRejectReasons: e.target.value
+                            .split(/[,，\n]/)
+                            .map((s) => s.trim())
+                            .filter(Boolean)
+                        }))
+                      }
+                    />
+                  </Form.Item>
+                  {canManageWorkflows && (
+                    <Button
+                      type="primary"
+                      loading={savingGovPolicy}
+                      onClick={async () => {
+                        setSavingGovPolicy(true);
+                        try {
+                          const res = await api.saveTicketGovernancePolicy(govPolicy);
+                          setGovPolicy(res.policy);
+                          message.success('已保存工单 SLA 与驳回模板配置');
+                        } catch (err) {
+                          showErrorModal({ key: 'save-gov-pol', title: '保存 SLA 策略失败', error: err });
+                        } finally {
+                          setSavingGovPolicy(false);
+                        }
+                      }}
+                    >
+                      保存 SLA 策略
+                    </Button>
+                  )}
+                </Form>
+              )
+            }
+          ]}
+        />
+      </Modal>
     </div>
   );
 };

@@ -39,6 +39,8 @@ type Payload struct {
 	ParentTicketNo       string            `json:"parentTicketNo,omitempty"`
 	RevisionNo           int               `json:"revisionNo,omitempty"`
 	TransferredApprovers map[string]string `json:"transferredApprovers,omitempty"`
+	PostCheck            *PostCheckReport  `json:"postCheck,omitempty"`
+	SlaNotifiedAtMs      int64             `json:"slaNotifiedAtMs,omitempty"`
 }
 
 // SubmitRequest defines the payload for POST /api/v1/tickets.
@@ -78,12 +80,18 @@ type ExecStatementLog struct {
 
 // Service orchestrates ticket submission, approval routing, isolated execution, and rollback.
 type Service struct {
-	store      *db.Store
-	vault      *crypto.Vault
-	worker     worker.Client
-	audit      *audit.Service
-	driversDir string
-	Broker     *SSEBroker
+	store              *db.Store
+	vault              *crypto.Vault
+	worker             worker.Client
+	audit              *audit.Service
+	driversDir         string
+	delegationResolver func(ctx context.Context, userIDs []string) []string
+	Broker             *SSEBroker
+}
+
+// SetDelegationResolver registers a callback returning active out-of-office delegate user IDs for the given approvers.
+func (s *Service) SetDelegationResolver(fn func(ctx context.Context, userIDs []string) []string) {
+	s.delegationResolver = fn
 }
 
 // SetDriversDir configures the directory searched for uploaded/managed JDBC JARs.
@@ -160,6 +168,17 @@ func (s *Service) Submit(ctx context.Context, applicant db.User, req SubmitReque
 				riskLevel = "high"
 			} else {
 				riskLevel = "medium"
+			}
+			var sec crypto.SecretBlob
+			_ = s.vault.DecryptJSON(asset.SecretBlob, &sec)
+			if noSqlDiffs := AnalyzeNoSQLObjectDiffs(ctx, asset, sec, req.Payload.Database, req.Payload.SQL); len(noSqlDiffs) > 0 {
+				req.Payload.ObjectDiffs = noSqlDiffs
+				for _, d := range noSqlDiffs {
+					if d.HasBreakingChange && asset.EnvTier == "prod" {
+						riskLevel = "high"
+						break
+					}
+				}
 			}
 			policyRaw = json.RawMessage(`{"effectiveAction":"allow","violations":[],"summary":"非 SQL 多模变更工单，按审批流执行"}`)
 		} else {
@@ -669,15 +688,43 @@ func (s *Service) Approve(ctx context.Context, ticketID string, actor db.User, r
 }
 
 func (s *Service) resolveEffectiveNodeApprovers(ctx context.Context, tkt db.Ticket, node workflow.Node) ([]string, error) {
+	var base []string
+	var err error
 	if len(tkt.PayloadJSON) > 0 {
 		var payload Payload
 		if json.Unmarshal(tkt.PayloadJSON, &payload) == nil && len(payload.TransferredApprovers) > 0 {
 			if targetID := strings.TrimSpace(payload.TransferredApprovers[node.ID]); targetID != "" {
-				return []string{targetID}, nil
+				base = []string{targetID}
 			}
 		}
 	}
-	return s.resolveNodeApprovers(ctx, node, tkt.ProjectID)
+	if len(base) == 0 {
+		base, err = s.resolveNodeApprovers(ctx, node, tkt.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if s.delegationResolver != nil && len(base) > 0 {
+		extra := s.delegationResolver(ctx, base)
+		if len(extra) > 0 {
+			seen := map[string]bool{}
+			merged := make([]string, 0, len(base)+len(extra))
+			for _, id := range base {
+				if id != "" && !seen[id] {
+					seen[id] = true
+					merged = append(merged, id)
+				}
+			}
+			for _, id := range extra {
+				if id != "" && !seen[id] {
+					seen[id] = true
+					merged = append(merged, id)
+				}
+			}
+			return merged, nil
+		}
+	}
+	return base, nil
 }
 
 // ResolveCurrentApprovers exposes current node approver user IDs for notification routing.
@@ -972,6 +1019,9 @@ func (s *Service) ExecuteWithOptions(ctx context.Context, ticketID string, execu
 		}
 		logRaw, _ := json.Marshal(logs)
 		_ = s.store.UpdateTicketState(ctx, tkt.ID, tkt.CurNodeID, finalState, logRaw)
+		if finalState == "succeeded" && isChangeTicketKind(tkt.TicketKind) {
+			_, _ = s.RunPostCheck(ctx, tkt.ID, executor.ID)
+		}
 	}
 
 	_ = s.audit.Record(ctx, executor.ID, executor.Username, tkt.AssetID, tkt.EnvTier, "ticket", "execute", tkt.RiskLevel, clientIP, map[string]any{
@@ -982,21 +1032,72 @@ func (s *Service) ExecuteWithOptions(ctx context.Context, ticketID string, execu
 	return s.store.GetTicketByID(ctx, tkt.ID)
 }
 
-// CreateRollbackTicket creates a linked change ticket pre-filled with the original ticket's rollback_sql.
+// CreateRollbackTicket creates a linked change ticket using precomputed rollback_sql, BeforeDDL exact snapshots, or DML snapshots.
 func (s *Service) CreateRollbackTicket(ctx context.Context, ticketID string, applicant db.User, clientIP string) (db.Ticket, error) {
+	return s.CreateRollbackTicketWithMode(ctx, ticketID, applicant, clientIP, "auto")
+}
+
+// CreateRollbackTicketWithMode creates a rollback ticket selecting exact_object, dml_snapshot, or auto resolution.
+func (s *Service) CreateRollbackTicketWithMode(ctx context.Context, ticketID string, applicant db.User, clientIP, mode string) (db.Ticket, error) {
 	orig, err := s.store.GetTicketByID(ctx, ticketID)
 	if err != nil {
 		return db.Ticket{}, err
 	}
-	if strings.TrimSpace(orig.RollbackSQL) == "" {
-		return db.Ticket{}, errors.New("原工单未生成可用的回滚 SQL")
-	}
 	var origPayload Payload
 	_ = json.Unmarshal(orig.PayloadJSON, &origPayload)
 
+	asset, err := s.store.GetAssetByID(ctx, orig.AssetID)
+	if err != nil {
+		return db.Ticket{}, err
+	}
+
+	rbSQL := ""
+	rbSource := "系统自动逆向 SQL"
+	mode = strings.ToLower(strings.TrimSpace(mode))
+
+	if mode == "exact_object" {
+		rbSQL, rbSource = BuildExactObjectRollbackSQL(origPayload, asset.DriverKey)
+	} else if mode == "dml_snapshot" {
+		if snaps, sErr := s.store.ListTicketDMLSnapshots(ctx, orig.ID); sErr == nil && len(snaps) > 0 {
+			var parts []string
+			for _, sn := range snaps {
+				if strings.TrimSpace(sn.RollbackSQL) != "" {
+					parts = append(parts, strings.TrimSpace(sn.RollbackSQL))
+				}
+			}
+			rbSQL = strings.Join(parts, "\n")
+			rbSource = "执行前 DML 快照还原"
+		}
+	}
+
+	if strings.TrimSpace(rbSQL) == "" {
+		rbSQL = strings.TrimSpace(orig.RollbackSQL)
+	}
+	if strings.TrimSpace(rbSQL) == "" {
+		if exactSQL, exactSrc := BuildExactObjectRollbackSQL(origPayload, asset.DriverKey); exactSQL != "" {
+			rbSQL = exactSQL
+			rbSource = exactSrc
+		}
+	}
+	if strings.TrimSpace(rbSQL) == "" {
+		if snaps, sErr := s.store.ListTicketDMLSnapshots(ctx, orig.ID); sErr == nil && len(snaps) > 0 {
+			var parts []string
+			for _, sn := range snaps {
+				if strings.TrimSpace(sn.RollbackSQL) != "" {
+					parts = append(parts, strings.TrimSpace(sn.RollbackSQL))
+				}
+			}
+			rbSQL = strings.Join(parts, "\n")
+			rbSource = "执行前 DML 快照还原"
+		}
+	}
+	if strings.TrimSpace(rbSQL) == "" {
+		return db.Ticket{}, errors.New("原工单未包含可用的回滚 SQL、BeforeDDL 原定义或 DML 快照")
+	}
+
 	rbKind := "sql_change"
 	if orig.TicketKind == "ddl_change" || orig.TicketKind == "dml_change" {
-		if containsDDL(orig.RollbackSQL) {
+		if containsDDL(rbSQL) {
 			rbKind = "ddl_change"
 		} else {
 			rbKind = "dml_change"
@@ -1009,10 +1110,12 @@ func (s *Service) CreateRollbackTicket(ctx context.Context, ticketID string, app
 		AssetID:    orig.AssetID,
 		Title:      "回滚工单: " + orig.TicketNo + " - " + orig.Title,
 		Payload: Payload{
-			SQL:            orig.RollbackSQL,
+			SQL:            rbSQL,
 			Database:       origPayload.Database,
 			Schema:         origPayload.Schema,
+			Reason:         fmt.Sprintf("回滚来源：%s（关联原工单 %s）", rbSource, orig.TicketNo),
 			ParentTicketID: orig.ID,
+			ParentTicketNo: orig.TicketNo,
 		},
 	}, clientIP)
 }

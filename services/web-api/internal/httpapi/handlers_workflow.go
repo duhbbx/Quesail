@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/quesail/quesail/services/web-api/internal/crypto"
 	"github.com/quesail/quesail/services/web-api/internal/db"
 	"github.com/quesail/quesail/services/web-api/internal/rbac"
 	"github.com/quesail/quesail/services/web-api/internal/ticket"
@@ -994,7 +995,14 @@ func (s *Server) handleTicketEventsSSE(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRollbackTicket(w http.ResponseWriter, r *http.Request) {
 	actor, _ := rbac.FromContext(r.Context())
-	rbTkt, err := s.ticket.CreateRollbackTicket(r.Context(), r.PathValue("ticketId"), actor.User, clientIP(r))
+	var req struct {
+		Mode string `json:"mode"`
+	}
+	if r.ContentLength != 0 {
+		_ = decodeJSON(r, &req)
+	}
+	mode := firstString(req.Mode, r.URL.Query().Get("mode"))
+	rbTkt, err := s.ticket.CreateRollbackTicketWithMode(r.Context(), r.PathValue("ticketId"), actor.User, clientIP(r), mode)
 	if errors.Is(err, db.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "原工单不存在")
 		return
@@ -1037,7 +1045,14 @@ func (s *Server) handlePreviewTicketImpact(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var objectDiffs []ticket.ObjectDiffItem
-	if strings.TrimSpace(asset.AssetKind) == "" || asset.AssetKind == "database" {
+	dLower := strings.ToLower(asset.DriverKey)
+	if (strings.TrimSpace(asset.AssetKind) == "" || asset.AssetKind == "database") &&
+		(strings.Contains(dLower, "redis") || strings.Contains(dLower, "valkey") || strings.Contains(dLower, "mongo") || strings.Contains(dLower, "elastic") || strings.Contains(dLower, "opensearch")) {
+		var sec crypto.SecretBlob
+		_ = s.vault.DecryptJSON(asset.SecretBlob, &sec)
+		objectDiffs = ticket.AnalyzeNoSQLObjectDiffs(r.Context(), asset, sec, req.Database, req.SQL)
+	}
+	if len(objectDiffs) == 0 && (strings.TrimSpace(asset.AssetKind) == "" || asset.AssetKind == "database") {
 		var diffErr error
 		objectDiffs, diffErr = s.ticket.AnalyzeObjectDiffs(r.Context(), p.User.ID, asset, req.Database, req.Schema, req.SQL, req.ObjectDiffs)
 		if diffErr != nil {
