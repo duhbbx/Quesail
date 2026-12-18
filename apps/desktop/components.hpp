@@ -1284,10 +1284,12 @@ protected:
                     Qt::DownArrow, 3.5, 1.75);
     }
 
+protected:
+    bool isPopupCurrentlyOpen() const;
+
 private:
     bool usesSearchablePopup() const;
     bool hasPopupCandidates() const;
-    bool isPopupCurrentlyOpen() const;
     void maybeOpenPopupOnFocus(bool requireFocus = true);
     void ensureSearchPopup();
     void layoutSearchPopup(bool fitWidth = true);

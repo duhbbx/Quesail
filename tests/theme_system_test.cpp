@@ -1434,22 +1434,61 @@ void ThemeSystemTest::dictionaryWizardFollowsAllThemesAndEnUs() {
     pgProf.name = QStringLiteral("PG Demo");
     pgProf.driver = DatabaseKind::PostgreSQL;
     pgProf.database = QStringLiteral("shop");
+    ConnectionProfile dmProf;
+    dmProf.id = QStringLiteral("dict-dm");
+    dmProf.name = QStringLiteral("DM Demo");
+    dmProf.driver = DatabaseKind::Dameng;
+    QVector<ConnectionProfile> allProfiles{pgProf, dmProf};
+    const std::initializer_list<std::pair<const char *, DatabaseKind>> excluded{
+        {"Redis Demo", DatabaseKind::Redis},
+        {"Valkey Demo", DatabaseKind::Valkey},
+        {"SSH Demo", DatabaseKind::Ssh},
+        {"RabbitMQ Demo", DatabaseKind::RabbitMq},
+        {"Kafka Demo", DatabaseKind::Kafka},
+        {"RocketMQ Demo", DatabaseKind::RocketMq},
+        {"Pulsar Demo", DatabaseKind::Pulsar},
+        {"NATS Demo", DatabaseKind::Nats},
+        {"MQTT Demo", DatabaseKind::Mqtt},
+        {"Artemis Demo", DatabaseKind::Artemis},
+        {"SQS Demo", DatabaseKind::Sqs},
+        {"ServiceBus Demo", DatabaseKind::ServiceBus},
+        {"PubSub Demo", DatabaseKind::PubSub},
+    };
+    int excludedIdx = 0;
+    for (const auto &[label, kind] : excluded) {
+        ConnectionProfile p;
+        p.id = QStringLiteral("dict-ex-%1").arg(++excludedIdx);
+        p.name = QString::fromUtf8(label);
+        p.driver = kind;
+        allProfiles.push_back(std::move(p));
+    }
     CatalogNode schemaNode;
     schemaNode.kind = QStringLiteral("schema");
     schemaNode.database = QStringLiteral("shop");
     schemaNode.schema = QStringLiteral("sales");
 
     ui::showDictionaryWizard(
-        &host, {pgProf}, pgProf.id, schemaNode, localStorePath(dir.path()),
+        &host, allProfiles, pgProf.id, schemaNode, localStorePath(dir.path()),
         [&](const QString &id, const CatalogNode &) -> std::optional<ConnectionProfile> {
-            if (id == pgProf.id)
-                return pgProf;
+            for (const auto &p : allProfiles)
+                if (p.id == id) return p;
             return {};
         },
         [](const QString &) -> QVector<CatalogNode> { return {}; });
 
     auto *wizard = host.findChild<QDialog *>(QStringLiteral("databaseDictionary"));
     QVERIFY(wizard);
+    auto *scopeTree = wizard->findChild<QTreeWidget *>(QStringLiteral("dictionaryScopeTree"));
+    QVERIFY(scopeTree && scopeTree->topLevelItemCount() == 1);
+    auto *connRoot = scopeTree->topLevelItem(0);
+    QStringList visibleConnections;
+    for (int i = 0; i < connRoot->childCount(); ++i)
+        visibleConnections << connRoot->child(i)->text(0);
+    QCOMPARE(visibleConnections, QStringList({QStringLiteral("PG Demo"), QStringLiteral("DM Demo")}));
+    auto *status = wizard->findChild<QLabel *>(QStringLiteral("dictionaryStatus"));
+    QVERIFY(status);
+    QVERIFY(status->textInteractionFlags().testFlag(Qt::TextSelectableByMouse));
+    QVERIFY(status->textInteractionFlags().testFlag(Qt::TextSelectableByKeyboard));
     ui::applyTheme(wizard, darkSpec);
     QVERIFY(QTest::qWaitForWindowExposed(wizard));
     QCoreApplication::processEvents();

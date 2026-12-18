@@ -1453,7 +1453,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
 DatabaseDictionary loadDatabaseDictionary(const ConnectionProfile& profile, const QString& schema,
                                           const Cancellation& cancel) {
     auto target = profile;
-    target.readOnly = profile.readOnly || (profile.driver != K::Dolt && profile.driver != K::TdSql && profile.driver != K::GoldenDb);
+    target.readOnly = profile.readOnly || (profile.driver != K::Dolt && profile.driver != K::TdSql && profile.driver != K::GoldenDb && profile.driver != K::Dameng);
     target.advanced.initialSql.clear();
     auto db = connectDatabase(target);
     auto tables = inventory(*db, target, schema, true, cancel);

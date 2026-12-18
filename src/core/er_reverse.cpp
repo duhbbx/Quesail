@@ -456,11 +456,16 @@ void addObjects(Project& project,const Rows& rows,const QHash<QString,int>& ids,
 QString resolveSchema(Database& db,const ConnectionProfile& profile,const ImportOptions& options,
                       const Cancellation& cancel) {
     const auto kind = profile.driver;
-    if (kind == K::SQLite) return "main";
+    if (kind == K::SQLite || usesRemoteSqliteDialect(kind)) return "main";
+    if (kind == K::Firebird || kind == K::Tdengine || kind == K::CnosDb) return {};
     if (isMySqlFamily(kind) || kind==K::Impala || isCqlFamily(kind)) return options.schema.isEmpty() ? profile.database : options.schema;
     if (!options.schema.isEmpty()) return options.schema;
-    const auto sql = usesOracleSql(kind) ? "SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual"
+    const auto sql = (usesOracleSql(kind) || kind == K::YashanDb) ? "SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual"
+                  : kind == K::Dameng ? "SELECT SF_GET_SCHEMA_NAME_BY_ID(CURRENT_SCHID()) FROM SYS.SYSDUAL"
                   : kind == K::SQLServer ? "SELECT SCHEMA_NAME()"
+                  : (kind == K::Db2 || kind == K::Derby) ? "VALUES CURRENT SCHEMA"
+                  : kind == K::HsqlDb ? "VALUES CURRENT_SCHEMA"
+                  : isH2Family(kind) ? "SELECT CURRENT_SCHEMA"
                   : kind == K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) ? "SELECT current_database()"
                   : "SELECT current_schema()";
     const auto rows = read(db,sql,cancel,2);
@@ -587,9 +592,11 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
     }
     const auto schema = kind==K::BigQuery && options.schema.isEmpty() ? profile.database.section('.',1,1) :
         resolveSchema(db,profile,options,cancel);
-    if (schema.isEmpty()) design::fail("请选择具体的数据库或 Schema");
+    if (schema.isEmpty() && kind != K::Firebird && kind != K::Tdengine && kind != K::CnosDb)
+        design::fail("请选择具体的数据库或 Schema");
     project.schema = schema;
-    project.title = quesail::trText(QStringLiteral("%1 · ER 图")).arg(schema);
+    project.title = quesail::trText(QStringLiteral("%1 · ER 图")).arg(
+        !schema.isEmpty() ? schema : (!project.database.isEmpty() ? project.database : profile.name));
     if (isMySqlFamily(kind) || kind==K::Impala) project.database = schema;
     if (kind==K::BigQuery || kind==K::Kylin || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || isCqlFamily(kind)) {
         if (kind==K::Kylin) project.database=kylinEndpoint(profile).project;
@@ -630,6 +637,37 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
                         if (result.notices.isEmpty()) result.notices<<"当前 Snowflake 角色只返回部分视图定义。";
                     }
                 }
+                project.add(std::move(table));
+                if (progress) progress(project.entities.size());
+            }
+        }
+        return result;
+    }
+    const bool usesBatchSql = isMySqlFamily(kind) || postgresReverseCatalog(kind) ||
+                              usesOracleSql(kind) || kind == K::SQLServer ||
+                              kind == K::SQLite || usesRemoteSqliteDialect(kind);
+    if (!usesBatchSql) {
+        const QSet<QString> filter(options.exactNames.cbegin(), options.exactNames.cend());
+        for (const auto& folderKind : options.includeViews ? QStringList{"tables", "views"} : QStringList{"tables"}) {
+            CatalogNode scope;
+            scope.kind = folderKind;
+            scope.database = project.database;
+            scope.schema = schema;
+            const auto entries = loadCatalog(db, profile, scope, cancel);
+            if (cancel->load() || entries.cancelled) design::fail("逆向导入已停止");
+            if (!entries.error.isEmpty()) design::fail(entries.error);
+            if (entries.truncated) throw BatchLimit{};
+            for (auto node : entries.nodes) {
+                if (cancel->load()) design::fail("逆向导入已停止");
+                if (node.object.isEmpty()) node.object = node.name;
+                if (node.schema.isEmpty()) node.schema = schema;
+                if (node.database.isEmpty()) node.database = project.database;
+                if ((!filter.isEmpty() && !filter.contains(node.object)) ||
+                    !node.object.contains(options.nameContains, Qt::CaseInsensitive))
+                    continue;
+                auto table = readTableDefinition(db, profile, node, cancel, true);
+                if (table.comment.isEmpty() && !node.comment.isEmpty())
+                    table.comment = node.comment;
                 project.add(std::move(table));
                 if (progress) progress(project.entities.size());
             }

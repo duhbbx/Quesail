@@ -20,6 +20,7 @@
 #include "quesail/database.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/database_tools.hpp"
+#include "quesail/er_model.hpp"
 #include "quesail/profile_store.hpp"
 #include "quesail/connection_archive.hpp"
 #include "quesail/brand_compatibility.hpp"
@@ -1754,6 +1755,94 @@ private slots:
         QVERIFY(databaseDictionaryHtml(dictionary, cancel).contains("BLOB"));
         QVERIFY(supportsDatabaseSqlDump(DatabaseKind::SQLite, false));
         QVERIFY(supportsDatabaseSqlDump(DatabaseKind::PostgreSQL, true));
+    }
+
+    void damengErReverseUsesCatalogInsteadOfSqliteGlob() {
+        using namespace quesail;
+        class DamengErDatabase final : public Database {
+        public:
+            QStringList executedSql;
+            QueryResult execute(const QString &sql, QueryLimits limits, const Cancellation &cancel) override {
+                return executeBound(sql, {}, limits, cancel);
+            }
+            QueryResult executeBound(const QString &sql, const QVector<QVariant> &, QueryLimits,
+                                     const Cancellation &) override {
+                executedSql << sql;
+                QueryResult res;
+                if (sql.contains("SF_GET_SCHEMA_NAME_BY_ID", Qt::CaseInsensitive)) {
+                    res.rows = {{"test"}};
+                } else if (sql.contains("all_objects", Qt::CaseInsensitive) && sql.contains("'TABLE'")) {
+                    res.rows = {{"orders", "TABLE", QVariant{}, "订单表"}};
+                } else if (sql.contains("all_objects", Qt::CaseInsensitive) && sql.contains("'VIEW'")) {
+                    res.rows = {{"orders_v", "VIEW", QVariant{}, "订单视图"}};
+                } else if (sql.contains("DBMS_METADATA.GET_DDL", Qt::CaseInsensitive)) {
+                    res.rows = {{"CREATE TABLE \"test\".\"orders\" (\"id\" INT);"}};
+                } else if (sql.contains("SYS.ALL_TABLES", Qt::CaseInsensitive)) {
+                    res.rows = {{"MAIN", "NO"}};
+                } else if (sql.contains("SYS.ALL_TAB_COMMENTS", Qt::CaseInsensitive)) {
+                    res.rows = {{"订单表"}};
+                } else if (sql.contains("SYS.VSYSCOLUMNCOMMENTS", Qt::CaseInsensitive)) {
+                    res.rows = {{"id", "主键"}, {"title", "标题"}};
+                } else if (sql.contains("SYS.ALL_TAB_COLUMNS", Qt::CaseInsensitive)) {
+                    res.rows = {{"title", "VARCHAR", "B", 64, 64, "标题"}};
+                }
+                return res;
+            }
+            QueryResult jdbcMetadata(JdbcMetadata kind, const QString &, const QString &table,
+                                     QueryLimits, const Cancellation &) override {
+                QueryResult res;
+                if (kind == JdbcMetadata::Columns) {
+                    res.columns = {"COLUMN_NAME", "TYPE_NAME", "DATA_TYPE", "NULLABLE"};
+                    res.rows = table == "orders_v"
+                        ? QVector<QVector<QVariant>>{{"id", "INTEGER", 4, 0}}
+                        : QVector<QVector<QVariant>>{{"id", "INTEGER", 4, 0}, {"title", "VARCHAR", 12, 1}};
+                } else if (kind == JdbcMetadata::PrimaryKeys) {
+                    res.columns = {"COLUMN_NAME", "KEY_SEQ", "PK_NAME"};
+                    if (table == "orders")
+                        res.rows = {{"id", 1, "PK_ORDERS"}};
+                }
+                return res;
+            }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return "8.1.3.162"; }
+        };
+
+        DamengErDatabase db;
+        ConnectionProfile profile;
+        profile.id = "dm-er-test";
+        profile.name = "skylerx-dm8";
+        profile.driver = DatabaseKind::Dameng;
+        const auto cancel = cancellation();
+
+        er::ImportOptions scoped;
+        scoped.schema = "test";
+        scoped.includeViews = true;
+        const auto imported = er::reverse(db, profile, scoped, cancel).project;
+        QCOMPARE(imported.schema, QString("test"));
+        QCOMPARE(imported.entities.size(), 2);
+        QCOMPARE(imported.entities[0].table.node.object, QString("orders"));
+        QCOMPARE(imported.entities[0].table.comment, QString("订单表"));
+        QCOMPARE(imported.entities[0].table.columns.size(), 2);
+        QCOMPARE(imported.entities[1].table.node.object, QString("orders_v"));
+
+        for (const QString &sql : std::as_const(db.executedSql)) {
+            QVERIFY2(!sql.contains("GLOB", Qt::CaseInsensitive), qPrintable(sql));
+            QVERIFY2(!sql.contains("sqlite_schema", Qt::CaseInsensitive), qPrintable(sql));
+        }
+
+        db.executedSql.clear();
+        er::ImportOptions implicit;
+        implicit.includeViews = false;
+        const auto implicitImported = er::reverse(db, profile, implicit, cancel).project;
+        QCOMPARE(implicitImported.schema, QString("test"));
+        QCOMPARE(implicitImported.entities.size(), 1);
+        QVERIFY(std::any_of(db.executedSql.cbegin(), db.executedSql.cend(), [](const QString &s) {
+            return s.contains("SF_GET_SCHEMA_NAME_BY_ID", Qt::CaseInsensitive);
+        }));
+        for (const QString &sql : std::as_const(db.executedSql)) {
+            QVERIFY2(!sql.contains("GLOB", Qt::CaseInsensitive), qPrintable(sql));
+            QVERIFY2(!sql.contains("sqlite_schema", Qt::CaseInsensitive), qPrintable(sql));
+        }
     }
 
     void mongoSearchCoversDatabasesNestedFieldsAndLiteralValues() {

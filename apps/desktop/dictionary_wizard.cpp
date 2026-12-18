@@ -177,6 +177,20 @@ struct LoadedScope {
     DatabaseDictionary dictionary;
 };
 
+bool supportsDictionaryConnection(K kind) {
+    if (kind == K::Unknown)
+        return false;
+    if (isNonDatabaseConnection(kind))
+        return false;
+    if (isRedisFamily(kind))
+        return false;
+    if (isHttpMessageBrowser(kind) ||
+        kind == K::RabbitMq || kind == K::Kafka || kind == K::RocketMq ||
+        kind == K::Pulsar || kind == K::Nats || kind == K::Mqtt)
+        return false;
+    return true;
+}
+
 class DictionaryWizard final : public Dialog {
 public:
     DictionaryWizard(QWidget* parent, const QVector<ConnectionProfile>& profiles, const QString& profile,
@@ -188,10 +202,12 @@ public:
         setMinimumSize(775,555);
         resize(1050,720);
         for (const auto& p : profiles) {
+            if (!supportsDictionaryConnection(p.driver))
+                continue;
             profiles_[p.id] = {p.name,p.driver,p.database};
             profileOrder_ << p.id;
         }
-        if (!profile.isEmpty() && (initial.kind == "schema" || initial.kind == "database")) {
+        if (profiles_.contains(profile) && (initial.kind == "schema" || initial.kind == "database")) {
             const auto info = profiles_.value(profile);
             const auto database = info.driver == K::SQLite ? QString("main")
                 : usesOracleSql(info.driver) ? info.defaultDatabase : initial.database;
@@ -242,6 +258,7 @@ public:
         status_->setObjectName("dictionaryStatus");
         status_->setWordWrap(true);
         status_->setTextFormat(Qt::PlainText);
+        status_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
         controls->addWidget(status_,1);
         previous_ = new Button("上一步","dictionaryPrevious");
         next_ = new Button("下一步","dictionaryNext");
@@ -389,10 +406,11 @@ private:
         auto* name = new QLabel;
         name->setTextFormat(Qt::PlainText);
         name->setWordWrap(true);
+        name->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
         auto* info = new QLabel(reorder ? "选择对象以查看字段数量和注释。" : "展开连接可读取可访问的数据库或 Schema。");
         info->setWordWrap(true);
         info->setTextFormat(Qt::PlainText);
-        info->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        info->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
         details->addWidget(title);
         details->addSpacing(10);
         details->addWidget(name);
@@ -525,7 +543,7 @@ private:
         },[this,id,key](std::optional<CatalogResult> result,const QString& error) {
             endWork();
             if (!result || !result->error.isEmpty()) {
-                status_->setText(quesail::trText(result ? result->error : error));
+                setStatusText(quesail::trText(result ? result->error : error));
                 return;
             }
             if (result->cancelled) return;
@@ -538,7 +556,7 @@ private:
             }
             for (const auto& child : result->nodes)
                 if (child.kind == "database" || child.kind == "schema") addScope(id,child);
-            status_->setText(result->truncated ? quesail::trText(QStringLiteral("目录达到读取上限，已显示可用结果")) : QString{});
+            setStatusText(result->truncated ? quesail::trText(QStringLiteral("目录达到读取上限，已显示可用结果")) : QString{});
         });
     }
 
@@ -599,13 +617,19 @@ private:
                     if (count > 20000) throw std::runtime_error("对象超过 20000 个，请缩小范围");
                     data.push_back({entry.first,std::move(dictionary)});
                 } catch (const std::exception& e) {
-                    throw std::runtime_error((entry.second.name+" / "+entry.first.database+" · "+QString::fromUtf8(e.what())).toStdString());
+                    const QString scopeLabel = !entry.first.database.isEmpty() && !entry.first.schema.isEmpty()
+                        ? entry.first.database + QStringLiteral(" / ") + entry.first.schema
+                        : (!entry.first.database.isEmpty() ? entry.first.database : entry.first.schema);
+                    const QString prefix = scopeLabel.isEmpty()
+                        ? entry.second.name
+                        : entry.second.name + QStringLiteral(" / ") + scopeLabel;
+                    throw std::runtime_error((prefix + QStringLiteral(" · ") + QString::fromUtf8(e.what())).toStdString());
                 }
             }
             return data;
         },[this](std::optional<QVector<LoadedScope>> scopes,const QString& error) {
             endWork();
-            if (!scopes) { status_->setText(quesail::trText(error)); return; }
+            if (!scopes) { setStatusText(quesail::trText(error)); return; }
             loaded_ = std::move(*scopes);
             populateObjects();
             showStep(Objects);
@@ -992,6 +1016,7 @@ private:
         auto* hint = new QLabel("可用占位符  [SCOPE] 范围  [DATE] 日期  [TIME] 时间");
         hint->setWordWrap(true);
         hint->setObjectName("muted");
+        hint->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
         cover->addRow(QString{},hint);
         addSelect<DictionaryBackground>(cover,"封面背景",{"模板图案","自定义图片","无"},
             {DictionaryBackground::Theme,DictionaryBackground::Image,DictionaryBackground::None},&DictionaryLayout::background);
@@ -1140,10 +1165,10 @@ private:
                     done.artifacts << output;
                     return done;
                 }, &rejection);
-            if (exportJob_.isEmpty()) { status_->setText(quesail::trText(rejection)); return; }
+            if (exportJob_.isEmpty()) { setStatusText(quesail::trText(rejection)); return; }
             setAttribute(Qt::WA_DeleteOnClose, false);
             rememberTaskDialog(exportJob_, *this);
-            status_->setText(quesail::trText(QStringLiteral("已提交导出任务。关闭窗口后可从任务列表恢复。")));
+            setStatusText(quesail::trText(QStringLiteral("已提交导出任务。关闭窗口后可从任务列表恢复。")));
             updateNavigation();
             auto connection = std::make_shared<QMetaObject::Connection>();
             *connection = connect(tasks, &BackgroundTasks::finished, this,
@@ -1153,7 +1178,7 @@ private:
                 exportJob_.clear();
                 if (!isVisible()) { deleteLater(); return; }
                 setAttribute(Qt::WA_DeleteOnClose);
-                status_->setText(quesail::trText(result.error.isEmpty() ? result.detail : result.error));
+                setStatusText(quesail::trText(result.error.isEmpty() ? result.detail : result.error));
                 updateNavigation();
             });
             return;
@@ -1165,7 +1190,7 @@ private:
             return true;
         },[this](std::optional<bool> result,const QString& error) {
             endWork();
-            status_->setText(result ? quesail::trText(QStringLiteral("数据字典已导出")) : quesail::trText(error));
+            setStatusText(result ? quesail::trText(QStringLiteral("数据字典已导出")) : quesail::trText(error));
         });
     }
 
@@ -1177,18 +1202,24 @@ private:
             return dictionaryHtml(report,layout,DictionaryPreviewSection::Full,cancel);
         },[this](std::optional<QString> result,const QString& error) {
             endWork();
-            if (result) { exportPreview_->setHtml(*result); status_->clear(); }
+            if (result) { exportPreview_->setHtml(*result); setStatusText({}); }
             else {
                 const QString msg = quesail::trText(error);
                 exportPreview_->setPlainText(msg);
-                status_->setText(msg);
+                setStatusText(msg);
             }
         });
     }
 
+    void setStatusText(const QString& text) {
+        if (!status_) return;
+        status_->setText(text);
+        status_->setToolTip(text);
+    }
+
     void beginWork(const QString& message) {
         cancel_ = cancellation();
-        status_->setText(quesail::trText(message));
+        setStatusText(quesail::trText(message));
         updateNavigation();
     }
     void endWork() { cancel_.reset(); updateNavigation(); }
@@ -1214,7 +1245,7 @@ private:
             .arg(quesail::trText(labels[int(step)])));
         heading_->setText(quesail::trText(descriptions[int(step)]));
         next_->setText(quesail::trText(step == Export ? QStringLiteral("完成") : QStringLiteral("下一步")));
-        status_->setText(step == Scope && !missingScopes_.isEmpty() ? missingScopes_ : QString{});
+        setStatusText(step == Scope && !missingScopes_.isEmpty() ? missingScopes_ : QString{});
         updateNavigation();
         schedulePreview();
     }
@@ -1224,7 +1255,7 @@ private:
         if (step_ == Objects) {
             captureObjects();
             if (report_.tables.isEmpty() && report_.sections.isEmpty()) {
-                status_->setText(quesail::trText(QStringLiteral("请选择至少一个对象或信息项。")));
+                setStatusText(quesail::trText(QStringLiteral("请选择至少一个对象或信息项。")));
                 return;
             }
         }
@@ -1234,7 +1265,7 @@ private:
     }
 
     void action(const std::function<void()>& perform) {
-        try { perform(); } catch (const std::exception& error) { status_->setText(quesail::trText(QString::fromUtf8(error.what()))); }
+        try { perform(); } catch (const std::exception& error) { setStatusText(quesail::trText(QString::fromUtf8(error.what()))); }
     }
 
     void captureBeforeSave() {
