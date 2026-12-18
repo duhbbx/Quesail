@@ -2455,11 +2455,16 @@ void QueryPane::setShowColumnComments(bool show) {
     for (auto *page : resultPages()) {
         if (page->model)
             page->model->setShowColumnComments(show);
+        if (page && page->initialized && page->grid && page->model && page->model->columnCount() > 0)
+            quesail::ui::autoFitGridColumns(page->grid, maxGridColumnWidth_);
     }
     for (auto *tv : findChildren<QTableView *>()) {
         if (auto *grid = dynamic_cast<quesail::ui::ObjectGrid *>(tv)) {
-            if (auto *rm = dynamic_cast<ResultModel *>(grid->model()))
+            if (auto *rm = dynamic_cast<ResultModel *>(grid->model())) {
                 rm->setShowColumnComments(show);
+                if (rm->columnCount() > 0)
+                    quesail::ui::autoFitGridColumns(grid, maxGridColumnWidth_);
+            }
         }
     }
 }

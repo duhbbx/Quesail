@@ -47,6 +47,7 @@
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStackedWidget>
+#include <QStyle>
 #include <QStyledItemDelegate>
 #include <QTableWidget>
 #include <QThread>
@@ -124,30 +125,40 @@ public:
         }
         QStyleOptionViewItem opt(option);
         initStyleOption(&opt, index);
+        const QWidget *widget = opt.widget;
+        QStyle *style = widget ? widget->style() : QApplication::style();
         const QString text = opt.text;
+        const QRect styleTextRect = style->subElementRect(QStyle::SE_ItemViewItemText, &opt, widget);
         opt.text.clear();
-        QStyledItemDelegate::paint(painter, opt, index);
+        opt.features &= ~QStyleOptionViewItem::HasDisplay;
+        style->drawControl(QStyle::CE_ItemViewItem, &opt, painter, widget);
 
         const auto spec = quesail::activeThemeSpec();
         const bool enabled = opt.state & QStyle::State_Enabled;
         const bool selected = opt.state & QStyle::State_Selected;
+        const bool active = opt.state & QStyle::State_Active;
         const QRect chevronRect(opt.rect.right() - 18, opt.rect.top(), 14, opt.rect.height());
-        const QRect textRect = opt.rect.adjusted(6, 0, -20, 0);
+        QRect textRect = styleTextRect.isValid() ? styleTextRect : opt.rect.adjusted(6, 0, -6, 0);
+        if (textRect.left() < opt.rect.left() + 4)
+            textRect.setLeft(opt.rect.left() + 6);
+        textRect.setRight(std::min(textRect.right(), chevronRect.left() - 4));
         if (!text.isEmpty() && textRect.width() > 4) {
             painter->save();
             painter->setFont(opt.font);
-            painter->setPen(QColor(!enabled ? spec.colors.textDisabled
-                                            : selected ? spec.colors.textSelected
-                                                       : spec.colors.textPrimary));
+            const QColor textColor = !enabled ? QColor(spec.colors.textDisabled)
+                                              : selected ? QColor(active ? spec.editor.selectionFg
+                                                                         : spec.colors.textSelected)
+                                                         : QColor(spec.colors.textPrimary);
+            painter->setPen(textColor);
             const QString elided = QFontMetrics(opt.font).elidedText(text, Qt::ElideRight, textRect.width());
             painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, elided);
             painter->restore();
         }
-        quesail::ui::drawChevron(
-            *painter, chevronRect,
-            enabled ? QColor(spec.isDark ? spec.colors.textMuted : spec.colors.textSecondary)
-                    : QColor(spec.colors.textDisabled),
-            Qt::DownArrow, 3.2, 1.6);
+        const QColor chevronColor = !enabled ? QColor(spec.colors.textDisabled)
+                                             : (selected && active) ? QColor(spec.editor.selectionFg)
+                                                                    : QColor(spec.isDark ? spec.colors.textMuted
+                                                                                         : spec.colors.textSecondary);
+        quesail::ui::drawChevron(*painter, chevronRect, chevronColor, Qt::DownArrow, 3.2, 1.6);
     }
 
     QWidget *createEditor(QWidget *parent, const QStyleOptionViewItem &,
@@ -595,7 +606,9 @@ void DataGeneratorPane::buildUi() {
     relMultiOrderHint_ = new QLabel(trText(QStringLiteral("提示：可点击“按外键排序”自动解析父子表拓扑顺序并校验外键依赖。")), relMultiTablePanel_);
     relMultiOrderHint_->setObjectName(QStringLiteral("dgRelMultiOrderHint"));
     relMultiOrderHint_->setProperty("i18nSkip", true);
+    relMultiOrderHint_->setTextFormat(Qt::PlainText);
     relMultiOrderHint_->setWordWrap(true);
+    relMultiOrderHint_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     multiLayout->addWidget(relMultiOrderHint_);
 
     relMultiTablePanel_->setVisible(false);
@@ -788,6 +801,9 @@ void DataGeneratorPane::buildUi() {
     statusLabel_ = new QLabel(trText(QStringLiteral("就绪：可先生成预览，或选择目标后直接写入。")), this);
     statusLabel_->setObjectName(QStringLiteral("dgStatusLabel"));
     statusLabel_->setProperty("i18nSkip", true);
+    statusLabel_->setTextFormat(Qt::PlainText);
+    statusLabel_->setWordWrap(true);
+    statusLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     previewBtn_ = new Button(QStringLiteral("生成预览"), QStringLiteral("dgPreviewBtn"), QuickActionIcon::Search, this);
     runBtn_ = new Button(QStringLiteral("开始生成"), QStringLiteral("dgRunBtn"), QuickActionIcon::Run, this);
     runBtn_->setProperty("primary", true);
@@ -898,6 +914,8 @@ void DataGeneratorPane::buildUi() {
             if (auto *item = relMultiTableList_->item(r, 0))
                 item->setCheckState(Qt::Checked);
         }
+        if (!relCachedTableDefs_.isEmpty())
+            refreshMultiTableDependencyHint();
         updateActionStates();
     });
     connect(multiSelectNoneBtn_, &QToolButton::clicked, this, [this] {
@@ -906,6 +924,8 @@ void DataGeneratorPane::buildUi() {
             if (auto *item = relMultiTableList_->item(r, 0))
                 item->setCheckState(Qt::Unchecked);
         }
+        if (!relCachedTableDefs_.isEmpty())
+            refreshMultiTableDependencyHint();
         updateActionStates();
     });
     connect(multiApplyRowsBtn_, &QToolButton::clicked, this, [this] {
@@ -914,7 +934,9 @@ void DataGeneratorPane::buildUi() {
     connect(sortByFkBtn_, &QToolButton::clicked, this, [this] { sortMultiTablesByForeignKeysAsync(true); });
     connect(relMultiTableList_, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *item) {
         if (!item) return;
-        if (item->column() == 1) {
+        if (item->column() == 0 && !relCachedTableDefs_.isEmpty()) {
+            refreshMultiTableDependencyHint();
+        } else if (item->column() == 1) {
             bool ok = false;
             const qint64 n = item->text().trimmed().toLongLong(&ok);
             const qint64 clamped = ok && n > 0 ? qBound<qint64>(1, n, quesail::maximumGenerationRows) : defaultMultiTableRowCount();
@@ -1087,6 +1109,8 @@ void DataGeneratorPane::onConnectionChanged() {
     relTableDef_.reset();
     relAvailableTables_.clear();
     relCachedTableDefs_.clear();
+    lastMultiTableHasCycles_ = false;
+    lastMultiTableCycleTables_.clear();
     fullGeneratedScript_.clear();
     if (!applyingPreset_) {
         pendingMultiTablePreset_ = QJsonArray{};
@@ -1159,6 +1183,8 @@ void DataGeneratorPane::onScopeChanged() {
     activeSchemaRequestKey_.clear();
     relAvailableTables_.clear();
     relCachedTableDefs_.clear();
+    lastMultiTableHasCycles_ = false;
+    lastMultiTableCycleTables_.clear();
     syncMultiTableListFromAvailable();
     const QString desiredObject = std::exchange(pendingDesiredObject_, {});
     if (currentTargetKind() == quesail::DataGenerationTargetKind::Elasticsearch)
@@ -2678,6 +2704,13 @@ void DataGeneratorPane::syncMultiTableListFromAvailable() {
         pendingMultiTablePreset_ = QJsonArray{};
     }
 
+    const bool driverCaseSensitive = quesail::isCaseSensitiveTableIdentifierDriver(currentDriver());
+    QHash<QString, int> foldedAvailCounts;
+    for (const auto &node : relAvailableTables_) {
+        const QString folded = node.object.trimmed().toCaseFolded();
+        foldedAvailCounts[folded] = foldedAvailCounts.value(folded, 0) + 1;
+    }
+
     const QSignalBlocker blocker(relMultiTableList_);
     relMultiTableList_->setRowCount(relAvailableTables_.size());
     const qint64 defCount = defaultMultiTableRowCount();
@@ -2688,6 +2721,7 @@ void DataGeneratorPane::syncMultiTableListFromAvailable() {
         const QString objExact = node.object.trimmed();
         const QString foldedKey = key.toCaseFolded();
         const QString foldedObj = objExact.toCaseFolded();
+        const bool allowFoldedFallback = !driverCaseSensitive && foldedAvailCounts.value(foldedObj, 0) <= 1;
         Qt::CheckState state = Qt::Checked;
         qint64 rows = defCount;
         bool isCustom = false;
@@ -2701,12 +2735,12 @@ void DataGeneratorPane::syncMultiTableListFromAvailable() {
             state = ov.first ? Qt::Checked : Qt::Unchecked;
             rows = ov.second;
             isCustom = true;
-        } else if (foldedPresetOverrides.contains(foldedKey)) {
+        } else if (allowFoldedFallback && foldedPresetOverrides.contains(foldedKey)) {
             const auto ov = foldedPresetOverrides.value(foldedKey);
             state = ov.first ? Qt::Checked : Qt::Unchecked;
             rows = ov.second;
             isCustom = true;
-        } else if (foldedPresetOverrides.contains(foldedObj)) {
+        } else if (allowFoldedFallback && foldedPresetOverrides.contains(foldedObj)) {
             const auto ov = foldedPresetOverrides.value(foldedObj);
             state = ov.first ? Qt::Checked : Qt::Unchecked;
             rows = ov.second;
@@ -2860,9 +2894,10 @@ void DataGeneratorPane::applyMultiTableSortResult(const QVector<quesail::TableDe
     for (const auto &d : defs)
         relCachedTableDefs_.insert(multiTableNodeKey(d.node), d);
 
-    const QStringList orderedNames = quesail::orderTablesForDataGeneration(defs);
-    const quesail::TableExportOrder exportOrder = quesail::orderTablesForSqlExport(defs);
-    Q_UNUSED(orderedNames);
+    const bool caseSensitive = quesail::isCaseSensitiveTableIdentifierDriver(currentDriver());
+    const quesail::TableExportOrder exportOrder = quesail::orderTablesForSqlExport(defs, caseSensitive);
+    lastMultiTableHasCycles_ = exportOrder.hasCycles;
+    lastMultiTableCycleTables_ = exportOrder.cycleTables;
 
     // Snapshot existing row check states and row counts
     struct RowSnapshot {
@@ -2872,18 +2907,6 @@ void DataGeneratorPane::applyMultiTableSortResult(const QVector<quesail::TableDe
         QString displayLabel;
     };
     QHash<QString, RowSnapshot> snapshots;
-    QSet<QString> loadedExactKeys;
-    QSet<QString> loadedExactObjects;
-    QSet<QString> loadedFoldedObjects;
-    QSet<QString> checkedExactKeys;
-    QSet<QString> checkedExactObjects;
-    QSet<QString> checkedFoldedObjects;
-    for (const auto &d : defs) {
-        loadedExactKeys.insert(multiTableNodeKey(d.node));
-        loadedExactObjects.insert(d.node.object.trimmed());
-        loadedFoldedObjects.insert(d.node.object.trimmed().toCaseFolded());
-    }
-
     for (int r = 0; r < relMultiTableList_->rowCount(); ++r) {
         const auto *item0 = relMultiTableList_->item(r, 0);
         const auto *item1 = relMultiTableList_->item(r, 1);
@@ -2896,28 +2919,113 @@ void DataGeneratorPane::applyMultiTableSortResult(const QVector<quesail::TableDe
         snap.rowCountText = item1 ? item1->text() : QString::number(defaultMultiTableRowCount());
         snap.customCount = item1 && item1->data(Qt::UserRole + 1).toBool();
         snapshots.insert(key, snap);
-        if (snap.checkState == Qt::Checked) {
-            checkedExactKeys.insert(key);
-            checkedExactObjects.insert(node.object.trimmed());
-            checkedFoldedObjects.insert(node.object.trimmed().toCaseFolded());
+    }
+
+    const quesail::CatalogNode scopeNode = scopeSelect_ ? scopeSelect_->currentData().value<quesail::CatalogNode>() : quesail::CatalogNode{};
+    {
+        const QSignalBlocker blocker(relMultiTableList_);
+        relMultiTableList_->setRowCount(exportOrder.orderedIndices.size());
+
+        for (int pos = 0; pos < exportOrder.orderedIndices.size(); ++pos) {
+            const auto &def = defs.at(exportOrder.orderedIndices.at(pos));
+            const QString key = multiTableNodeKey(def.node);
+            const RowSnapshot snap = snapshots.value(key);
+
+            QStringList fkDeps;
+            for (const auto &obj : def.objects) {
+                if (obj.kind != quesail::TableObjectKind::ForeignKey || !obj.enabled || obj.referenceTable.trimmed().isEmpty())
+                    continue;
+                const QString refName = obj.referenceTable.trimmed();
+                if (!fkDeps.contains(refName, Qt::CaseSensitive))
+                    fkDeps << refName;
+            }
+
+            const QString label = snap.displayLabel.isEmpty() ? relationalObjectLabel(def.node, scopeNode) : snap.displayLabel;
+            auto *nameItem = new QTableWidgetItem(label);
+            nameItem->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+            nameItem->setCheckState(snap.checkState);
+            nameItem->setData(Qt::UserRole, QVariant::fromValue(def.node));
+            relMultiTableList_->setItem(pos, 0, nameItem);
+
+            auto *countItem = new QTableWidgetItem(snap.rowCountText.isEmpty() ? QString::number(defaultMultiTableRowCount()) : snap.rowCountText);
+            countItem->setFlags(Qt::ItemIsEditable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+            countItem->setData(Qt::UserRole + 1, snap.customCount);
+            relMultiTableList_->setItem(pos, 1, countItem);
+
+            auto *orderItem = new QTableWidgetItem(QString::number(pos + 1));
+            orderItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+            relMultiTableList_->setItem(pos, 2, orderItem);
+
+            const QString fkDisplay = fkDeps.isEmpty()
+                ? trText(QStringLiteral("无外键依赖"))
+                : quesail::trText(QStringLiteral("引用：%1")).arg(fkDeps.join(QStringLiteral(", ")));
+            auto *fkItem = new QTableWidgetItem(fkDisplay);
+            fkItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+            relMultiTableList_->setItem(pos, 3, fkItem);
         }
     }
 
-    QStringList missingOrUncheckedParents;
-    QStringList sortedChain;
-    const quesail::CatalogNode scopeNode = scopeSelect_ ? scopeSelect_->currentData().value<quesail::CatalogNode>() : quesail::CatalogNode{};
-    const QSignalBlocker blocker(relMultiTableList_);
-    relMultiTableList_->setRowCount(exportOrder.orderedIndices.size());
+    const QString statusSummary = refreshMultiTableDependencyHint();
+    if (!statusSummary.isEmpty())
+        statusLabel_->setText(statusSummary);
+}
 
-    for (int pos = 0; pos < exportOrder.orderedIndices.size(); ++pos) {
-        const auto &def = defs.at(exportOrder.orderedIndices.at(pos));
-        const QString key = multiTableNodeKey(def.node);
-        const RowSnapshot snap = snapshots.value(key);
+QString DataGeneratorPane::refreshMultiTableDependencyHint() {
+    if (!relMultiTableList_)
+        return {};
+
+    const bool caseSensitive = quesail::isCaseSensitiveTableIdentifierDriver(currentDriver());
+    QSet<QString> loadedExactKeys;
+    QSet<QString> loadedExactObjects;
+    QSet<QString> loadedFoldedKeys;
+    QSet<QString> loadedFoldedObjects;
+    QHash<QString, int> foldedObjectCounts;
+    QSet<QString> checkedExactKeys;
+    QSet<QString> checkedExactObjects;
+    QSet<QString> checkedFoldedKeys;
+    QSet<QString> checkedFoldedObjects;
+
+    for (auto it = relCachedTableDefs_.cbegin(); it != relCachedTableDefs_.cend(); ++it) {
+        const quesail::CatalogNode &n = it.value().node;
+        const QString exactKey = multiTableNodeKey(n);
+        const QString exactObj = n.object.trimmed();
+        const QString foldedObj = exactObj.toCaseFolded();
+        loadedExactKeys.insert(exactKey);
+        loadedExactObjects.insert(exactObj);
+        loadedFoldedKeys.insert(exactKey.toCaseFolded());
+        loadedFoldedObjects.insert(foldedObj);
+        foldedObjectCounts[foldedObj] = foldedObjectCounts.value(foldedObj, 0) + 1;
+    }
+
+    QStringList sortedChain;
+    for (int r = 0; r < relMultiTableList_->rowCount(); ++r) {
+        const auto *item = relMultiTableList_->item(r, 0);
+        if (!item || item->checkState() != Qt::Checked)
+            continue;
+        const auto node = item->data(Qt::UserRole).value<quesail::CatalogNode>();
+        const QString exactKey = multiTableNodeKey(node);
+        const QString exactObj = node.object.trimmed();
+        checkedExactKeys.insert(exactKey);
+        checkedExactObjects.insert(exactObj);
+        checkedFoldedKeys.insert(exactKey.toCaseFolded());
+        checkedFoldedObjects.insert(exactObj.toCaseFolded());
+        sortedChain << node.object;
+    }
+
+    QStringList missingOrUncheckedParents;
+    for (int r = 0; r < relMultiTableList_->rowCount(); ++r) {
+        const auto *item = relMultiTableList_->item(r, 0);
+        if (!item || item->checkState() != Qt::Checked)
+            continue;
+        const auto node = item->data(Qt::UserRole).value<quesail::CatalogNode>();
+        const QString exactKey = multiTableNodeKey(node);
+        if (!relCachedTableDefs_.contains(exactKey))
+            continue;
+        const auto &def = relCachedTableDefs_.value(exactKey);
         const QString objSchema = def.node.schema.trimmed();
         const QString objExact = def.node.object.trimmed();
         const QString objLower = objExact.toCaseFolded();
 
-        QStringList fkDeps;
         for (const auto &obj : def.objects) {
             if (obj.kind != quesail::TableObjectKind::ForeignKey || !obj.enabled || obj.referenceTable.trimmed().isEmpty())
                 continue;
@@ -2926,58 +3034,41 @@ void DataGeneratorPane::applyMultiTableSortResult(const QVector<quesail::TableDe
             const QString effectiveRefSchema = refSchemaExplicit.isEmpty() ? objSchema : refSchemaExplicit;
             const QString refKey = effectiveRefSchema + QLatin1Char('.') + refName;
             const QString refLower = refName.toCaseFolded();
-            if (!fkDeps.contains(refName, Qt::CaseSensitive))
-                fkDeps << refName;
-            if (snap.checkState == Qt::Checked) {
-                const bool exactSelf = (refSchemaExplicit.isEmpty() || refSchemaExplicit == objSchema) &&
-                                       refName == objExact;
-                const bool exactLoaded = loadedExactKeys.contains(refKey) ||
-                                         (refSchemaExplicit.isEmpty() && loadedExactObjects.contains(refName));
-                const bool exactChecked = checkedExactKeys.contains(refKey) ||
-                                          (refSchemaExplicit.isEmpty() && checkedExactObjects.contains(refName));
-                if (exactLoaded) {
-                    if (!exactSelf && !exactChecked) {
-                        missingOrUncheckedParents << quesail::trText(QStringLiteral("%1（未勾选，被 %2 引用）")).arg(refName, def.node.object);
-                    }
-                } else if (!loadedExactObjects.contains(refName)) {
-                    if (refLower != objLower) {
-                        if (!loadedFoldedObjects.contains(refLower)) {
-                            missingOrUncheckedParents << quesail::trText(QStringLiteral("%1（缺失，被 %2 引用）")).arg(refName, def.node.object);
-                        } else if (!checkedFoldedObjects.contains(refLower)) {
-                            missingOrUncheckedParents << quesail::trText(QStringLiteral("%1（未勾选，被 %2 引用）")).arg(refName, def.node.object);
-                        }
-                    }
-                } else {
-                    missingOrUncheckedParents << quesail::trText(QStringLiteral("%1（缺失，被 %2 引用）")).arg(refName, def.node.object);
+            const bool strictCase = caseSensitive || foldedObjectCounts.value(refLower, 0) > 1;
+            const bool isSelf = strictCase
+                ? ((refSchemaExplicit.isEmpty() || refSchemaExplicit == objSchema) && refName == objExact)
+                : ((refSchemaExplicit.isEmpty() || refSchemaExplicit.compare(objSchema, Qt::CaseInsensitive) == 0) &&
+                   refLower == objLower);
+
+            const bool exactLoaded = loadedExactKeys.contains(refKey) ||
+                                     (refSchemaExplicit.isEmpty() && loadedExactObjects.contains(refName));
+            const bool exactChecked = checkedExactKeys.contains(refKey) ||
+                                      (refSchemaExplicit.isEmpty() && checkedExactObjects.contains(refName));
+            if (exactLoaded) {
+                if (!isSelf && !exactChecked) {
+                    missingOrUncheckedParents << quesail::trText(QStringLiteral("%1（未勾选，被 %2 引用）"))
+                                                     .arg(refName, def.node.object);
+                }
+            } else if (strictCase) {
+                if (!isSelf) {
+                    missingOrUncheckedParents << quesail::trText(QStringLiteral("%1（缺失，被 %2 引用）"))
+                                                     .arg(refName, def.node.object);
+                }
+            } else if (!isSelf) {
+                const QString foldedRefKey = effectiveRefSchema.toCaseFolded() + QLatin1Char('.') + refLower;
+                const bool foldedLoaded = loadedFoldedKeys.contains(foldedRefKey) ||
+                                          (refSchemaExplicit.isEmpty() && loadedFoldedObjects.contains(refLower));
+                const bool foldedChecked = checkedFoldedKeys.contains(foldedRefKey) ||
+                                           (refSchemaExplicit.isEmpty() && checkedFoldedObjects.contains(refLower));
+                if (!foldedLoaded) {
+                    missingOrUncheckedParents << quesail::trText(QStringLiteral("%1（缺失，被 %2 引用）"))
+                                                     .arg(refName, def.node.object);
+                } else if (!foldedChecked) {
+                    missingOrUncheckedParents << quesail::trText(QStringLiteral("%1（未勾选，被 %2 引用）"))
+                                                     .arg(refName, def.node.object);
                 }
             }
         }
-
-        const QString label = snap.displayLabel.isEmpty() ? relationalObjectLabel(def.node, scopeNode) : snap.displayLabel;
-        auto *nameItem = new QTableWidgetItem(label);
-        nameItem->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-        nameItem->setCheckState(snap.checkState);
-        nameItem->setData(Qt::UserRole, QVariant::fromValue(def.node));
-        relMultiTableList_->setItem(pos, 0, nameItem);
-
-        auto *countItem = new QTableWidgetItem(snap.rowCountText.isEmpty() ? QString::number(defaultMultiTableRowCount()) : snap.rowCountText);
-        countItem->setFlags(Qt::ItemIsEditable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-        countItem->setData(Qt::UserRole + 1, snap.customCount);
-        relMultiTableList_->setItem(pos, 1, countItem);
-
-        auto *orderItem = new QTableWidgetItem(QString::number(pos + 1));
-        orderItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-        relMultiTableList_->setItem(pos, 2, orderItem);
-
-        const QString fkDisplay = fkDeps.isEmpty()
-            ? trText(QStringLiteral("无外键依赖"))
-            : quesail::trText(QStringLiteral("引用：%1")).arg(fkDeps.join(QStringLiteral(", ")));
-        auto *fkItem = new QTableWidgetItem(fkDisplay);
-        fkItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-        relMultiTableList_->setItem(pos, 3, fkItem);
-
-        if (snap.checkState == Qt::Checked)
-            sortedChain << def.node.object;
     }
 
     QStringList hints;
@@ -2986,8 +3077,8 @@ void DataGeneratorPane::applyMultiTableSortResult(const QVector<quesail::TableDe
     } else {
         hints << trText(QStringLiteral("已完成外键拓扑排序（当前未勾选任何表）。"));
     }
-    if (exportOrder.hasCycles) {
-        hints << quesail::trText(QStringLiteral("警告：检测到外键循环依赖（%1）。")).arg(exportOrder.cycleTables.join(QStringLiteral(", ")));
+    if (lastMultiTableHasCycles_) {
+        hints << quesail::trText(QStringLiteral("警告：检测到外键循环依赖（%1）。")).arg(lastMultiTableCycleTables_.join(QStringLiteral(", ")));
     }
     missingOrUncheckedParents.removeDuplicates();
     if (!missingOrUncheckedParents.isEmpty()) {
@@ -2997,11 +3088,9 @@ void DataGeneratorPane::applyMultiTableSortResult(const QVector<quesail::TableDe
     if (relMultiOrderHint_)
         relMultiOrderHint_->setText(hints.join(QStringLiteral("\n")));
 
-    if (exportOrder.hasCycles || !missingOrUncheckedParents.isEmpty()) {
-        statusLabel_->setText(hints.join(QStringLiteral(" · ")));
-    } else {
-        statusLabel_->setText(quesail::trText(QStringLiteral("外键拓扑排序完成：%1")).arg(sortedChain.join(QStringLiteral(" -> "))));
-    }
+    if (lastMultiTableHasCycles_ || !missingOrUncheckedParents.isEmpty())
+        return hints.join(QStringLiteral(" · "));
+    return quesail::trText(QStringLiteral("外键拓扑排序完成：%1")).arg(sortedChain.join(QStringLiteral(" -> ")));
 }
 
 void DataGeneratorPane::startMultiTableGeneration(bool preview) {
@@ -3096,8 +3185,9 @@ void DataGeneratorPane::startMultiTableGeneration(bool preview) {
             metaDb.reset();
 
             if (!cancelled) {
-                orderedNames = quesail::orderTablesForDataGeneration(defs);
-                const quesail::TableExportOrder exportOrder = quesail::orderTablesForSqlExport(defs);
+                const bool caseSensitive = quesail::isCaseSensitiveTableIdentifierDriver(profile.driver);
+                orderedNames = quesail::orderTablesForDataGeneration(defs, caseSensitive);
+                const quesail::TableExportOrder exportOrder = quesail::orderTablesForSqlExport(defs, caseSensitive);
                 hasCycles = exportOrder.hasCycles;
                 cycleTables = exportOrder.cycleTables;
                 const int totalTables = exportOrder.orderedIndices.size();

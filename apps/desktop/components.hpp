@@ -1946,6 +1946,8 @@ inline QString themeCacheKey(const quesail::ThemeSpec &spec) {
     return key;
 }
 
+void installSelectableTipLabelsFilter(QApplication *app);
+
 inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
     struct CachedThemeAssets {
         QString css;
@@ -2141,6 +2143,7 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         it = cache.insert(cacheKey, std::move(assets));
     }
     if (auto *app = qobject_cast<QApplication *>(QCoreApplication::instance())) {
+        installSelectableTipLabelsFilter(app);
         if (app->property("_quesailAppliedThemeKey").toString() != cacheKey) {
             app->setProperty("_quesailAppliedThemeKey", cacheKey);
             QFont appFont = app->font();

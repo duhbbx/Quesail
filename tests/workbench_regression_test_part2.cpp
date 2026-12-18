@@ -5167,6 +5167,70 @@ void WorkbenchRegressionTest::testSprintXFeatures() {
         QCOMPARE(subLower.orderedIndices.size(), 2);
         QCOMPARE(subLower.orderedIndices.at(0), 2); // customers
         QCOMPARE(subLower.orderedIndices.at(1), 1); // orders
+
+        // Wave-layered CaseSensitive topological order with 12 coexisting uppercase/lowercase tables
+        const auto makeTbl = [](const QString &name, const QStringList &refs = {}) {
+            quesail::TableDefinition t;
+            t.node.schema = QStringLiteral("TESTAAA");
+            t.node.object = name;
+            for (const QString &r : refs) {
+                quesail::TableObject fk;
+                fk.kind = quesail::TableObjectKind::ForeignKey;
+                fk.name = QStringLiteral("FK_") + name + QStringLiteral("_") + r;
+                fk.referenceSchema = QStringLiteral("TESTAAA");
+                fk.referenceTable = r;
+                fk.enabled = true;
+                t.objects << fk;
+            }
+            return t;
+        };
+        const QVector<quesail::TableDefinition> twelveTables{
+            makeTbl(QStringLiteral("shipments"), {QStringLiteral("orders")}),
+            makeTbl(QStringLiteral("SHIPMENTS"), {QStringLiteral("ORDERS")}),
+            makeTbl(QStringLiteral("order_items"), {QStringLiteral("orders"), QStringLiteral("products")}),
+            makeTbl(QStringLiteral("ORDER_ITEMS"), {QStringLiteral("ORDERS"), QStringLiteral("PRODUCTS")}),
+            makeTbl(QStringLiteral("products")),
+            makeTbl(QStringLiteral("PRODUCTS")),
+            makeTbl(QStringLiteral("orders"), {QStringLiteral("customers")}),
+            makeTbl(QStringLiteral("ORDERS"), {QStringLiteral("CUSTOMERS")}),
+            makeTbl(QStringLiteral("order_archive")),
+            makeTbl(QStringLiteral("ORDER_ARCHIVE")),
+            makeTbl(QStringLiteral("customers")),
+            makeTbl(QStringLiteral("CUSTOMERS")),
+        };
+        QCOMPARE(quesail::orderTablesForDataGeneration(twelveTables, true),
+                 (QStringList{
+                     QStringLiteral("CUSTOMERS"), QStringLiteral("ORDER_ARCHIVE"), QStringLiteral("PRODUCTS"),
+                     QStringLiteral("customers"), QStringLiteral("order_archive"), QStringLiteral("products"),
+                     QStringLiteral("ORDERS"), QStringLiteral("orders"),
+                     QStringLiteral("ORDER_ITEMS"), QStringLiteral("SHIPMENTS"),
+                     QStringLiteral("order_items"), QStringLiteral("shipments"),
+                 }));
+
+        // Strict case-sensitive subset must NOT bind ORDER_ITEMS -> lowercase orders when ORDERS is absent
+        const QVector<quesail::TableDefinition> omittedUpperParent{
+            makeTbl(QStringLiteral("orders")),
+            makeTbl(QStringLiteral("ORDER_ITEMS"), {QStringLiteral("ORDERS")}),
+        };
+        const auto subsetUpperOnly = quesail::selectTablesForExport(
+            omittedUpperParent, {QStringLiteral("TESTAAA.ORDER_ITEMS")}, true, false, true);
+        QCOMPARE(subsetUpperOnly.orderedIndices, (QVector<int>{1}));
+
+        // Cross-case reference (lowercase orders -> uppercase ORDERS) must not be treated as self-reference
+        const QVector<quesail::TableDefinition> crossCasePair{
+            makeTbl(QStringLiteral("orders"), {QStringLiteral("ORDERS")}),
+            makeTbl(QStringLiteral("ORDERS")),
+        };
+        QCOMPARE(quesail::orderTablesForDataGeneration(crossCasePair, true),
+                 (QStringList{QStringLiteral("ORDERS"), QStringLiteral("orders")}));
+
+        QVERIFY(quesail::isCaseSensitiveTableIdentifierDriver(quesail::DatabaseKind::Dameng));
+        QVERIFY(quesail::isCaseSensitiveTableIdentifierDriver(quesail::DatabaseKind::Oracle));
+        QVERIFY(quesail::isCaseSensitiveTableIdentifierDriver(quesail::DatabaseKind::PostgreSQL));
+        QVERIFY(!quesail::isCaseSensitiveTableIdentifierDriver(quesail::DatabaseKind::SQLite));
+        QVERIFY(!quesail::isCaseSensitiveTableIdentifierDriver(quesail::DatabaseKind::MySQL));
+        QVERIFY(!quesail::isCaseSensitiveTableIdentifierDriver(quesail::DatabaseKind::SQLServer));
+        QVERIFY(!quesail::isCaseSensitiveTableIdentifierDriver(quesail::DatabaseKind::Unknown));
     }
 
     // Duplicate column extraction and validation in indexes, foreign keys, and INCLUDE columns

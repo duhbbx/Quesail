@@ -25,6 +25,7 @@
 #include <QDialogButtonBox>
 #include <QFontDatabase>
 #include <QFontMetrics>
+#include <QFontMetricsF>
 #include <QHeaderView>
 #include <QItemSelectionModel>
 #include <QJsonArray>
@@ -3186,16 +3187,21 @@ public:
         const QStringList lines = raw.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
         const QFontMetrics pfm(primaryFont());
         const QFontMetrics sfm(secondaryFont());
+        const QFontMetricsF pfmF(primaryFont());
+        const QFontMetricsF sfmF(secondaryFont());
         const int line0H = qMax(13, pfm.height() - 1);
         const int subH = qMax(11, sfm.height() - 2);
         const int h = lines.size() <= 1
             ? qMax(24, line0H + 6)
             : 2 + line0H + int(lines.size() - 1) * subH + 3;
-        int textW = lines.isEmpty() ? 0 : pfm.horizontalAdvance(lines[0]);
+        auto lineWidth = [](const QFontMetricsF& fm, const QString& s) {
+            return int(std::ceil(qMax(fm.horizontalAdvance(s), fm.boundingRect(s).width())));
+        };
+        int textW = lines.isEmpty() ? 0 : lineWidth(pfmF, lines[0]);
         for (qsizetype i = 1; i < lines.size(); ++i)
-            textW = qMax(textW, sfm.horizontalAdvance(lines[i]));
+            textW = qMax(textW, lineWidth(sfmF, lines[i]));
         const bool hasSort = isSortIndicatorShown() && sortIndicatorSection() == logicalIndex;
-        const int widthPad = 16 + (hasSort ? 14 : 0);
+        const int widthPad = 22 + (hasSort ? 14 : 0);
         return QSize(qMax(48, textW + widthPad), h);
     }
 
@@ -3314,8 +3320,10 @@ protected:
         if (!event)
             return;
         const auto type = event->type();
-        if (type == QEvent::StyleChange || type == QEvent::PaletteChange ||
-            type == QEvent::FontChange || type == QEvent::LanguageChange) {
+        if (type == QEvent::StyleChange || type == QEvent::FontChange || type == QEvent::Polish) {
+            refreshLayout();
+            ensureHeaderWidthsAfterFontChange();
+        } else if (type == QEvent::PaletteChange || type == QEvent::LanguageChange) {
             refreshLayout();
         }
     }
@@ -3329,7 +3337,33 @@ public:
     }
 
 private:
+    void ensureHeaderWidthsAfterFontChange() {
+        if (adjustingWidths_)
+            return;
+        auto* table = qobject_cast<QTableView*>(parentWidget());
+        const auto* m = model();
+        if (!table || !m)
+            return;
+        const QVariant prop = table->property("quesailMaxGridColumnWidth");
+        if (!prop.isValid())
+            return;
+        const int maxWidth = prop.toInt();
+        if (maxWidth <= 0)
+            return;
+        adjustingWidths_ = true;
+        const int cols = qMin(m->columnCount(), count());
+        for (int col = 0; col < cols; ++col) {
+            if (isSectionHidden(col))
+                continue;
+            const int target = qMin(maxWidth, sectionSizeFromContents(col).width());
+            if (target > sectionSize(col))
+                resizeSection(col, target);
+        }
+        adjustingWidths_ = false;
+    }
+
     QVector<QMetaObject::Connection> modelConnections_;
+    bool adjustingWidths_ = false;
 };
 } // namespace
 
@@ -3361,16 +3395,33 @@ void autoFitGridColumns(QTableView* grid, int maxColumnWidth, int minColumnWidth
     auto* header = grid->horizontalHeader();
     if (!model || !header)
         return;
+    grid->ensurePolished();
+    header->ensurePolished();
     const int colCount = model->columnCount();
     const int rowCount = model->rowCount();
     if (colCount <= 0)
         return;
+    if (header->count() < colCount)
+        header->doItemsLayout();
     const int sampleRows = qMin(rowCount, qMax(1, maxSampleRows));
-    const QFontMetrics cellFm(grid->font());
+    const QFontMetricsF cellFm(grid->font());
+    const QFontMetricsF headerFm(header->font());
+    auto* rh = dynamic_cast<ResultHeaderView*>(header);
     for (int col = 0; col < colCount; ++col) {
         if (header->isSectionHidden(col))
             continue;
         int width = header->sectionSizeHint(col);
+        if (rh) {
+            width = qMax(width, rh->sectionSizeFromContents(col).width());
+        } else {
+            const QString rawHeader = model->headerData(col, Qt::Horizontal, Qt::DisplayRole).toString();
+            const QStringList headerLines = rawHeader.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+            int headerTextW = 0;
+            for (const QString& line : headerLines)
+                headerTextW = qMax(headerTextW, int(std::ceil(qMax(headerFm.horizontalAdvance(line), headerFm.boundingRect(line).width()))));
+            const bool hasSort = header->isSortIndicatorShown() && header->sortIndicatorSection() == col;
+            width = qMax(width, headerTextW + 22 + (hasSort ? 14 : 0));
+        }
         if (width >= maxWidth) {
             header->resizeSection(col, maxWidth);
             continue;
@@ -3383,7 +3434,7 @@ void autoFitGridColumns(QTableView* grid, int maxColumnWidth, int minColumnWidth
             if (text.size() > 200)
                 text.truncate(200);
             if (!text.isEmpty())
-                width = qMax(width, cellFm.horizontalAdvance(text) + 20);
+                width = qMax(width, int(std::ceil(cellFm.horizontalAdvance(text))) + 22);
             if (width >= maxWidth) {
                 width = maxWidth;
                 break;
@@ -3391,7 +3442,7 @@ void autoFitGridColumns(QTableView* grid, int maxColumnWidth, int minColumnWidth
         }
         header->resizeSection(col, qBound(minWidth, width, maxWidth));
     }
-    if (auto* rh = dynamic_cast<ResultHeaderView*>(header))
+    if (rh)
         rh->refreshLayout();
 }
 }
