@@ -257,6 +257,9 @@ const CompletionCstContext &Completer::ensureCstContext() {
     if (!cstContext_) {
       if (source.size() <= 32768) {
         cstContext_ = analyzeCompletionContext(dialect, source, cursor, catalog, names, options.language);
+      } else if (code.size() <= 32768) {
+        const std::size_t relCursor = cursor >= base ? cursor - base : cursor;
+        cstContext_ = analyzeCompletionContext(dialect, code, relCursor, catalog, names, options.language);
       } else {
         cstContext_.emplace();
       }
@@ -266,12 +269,10 @@ const CompletionCstContext &Completer::ensureCstContext() {
 
 auto Completer::expectedComparisonType() -> std::optional<ExpectedComparisonType> {
     if (expect != Expect::Expression || before.empty()) return std::nullopt;
-    auto cstFallback = [&]() -> std::optional<ExpectedComparisonType> {
-      const auto &cstCtx = ensureCstContext();
-      if (cstCtx.expectedType != ValueType::Unknown || cstCtx.expectedTypeFamily != TypeFamily::Unknown)
-        return ExpectedComparisonType{cstCtx.expectedType, cstCtx.expectedTypeFamily, false};
-      return std::nullopt;
-    };
+    const auto &cstCtx = ensureCstContext();
+    if (cstCtx.expectedType != ValueType::Unknown || cstCtx.expectedTypeFamily != TypeFamily::Unknown) {
+      return ExpectedComparisonType{cstCtx.expectedType, cstCtx.expectedTypeFamily, false};
+    }
     auto prevNonComment = [&](std::size_t end) -> std::optional<std::size_t> {
       while (end > 0) {
         --end;
@@ -280,7 +281,7 @@ auto Completer::expectedComparisonType() -> std::optional<ExpectedComparisonType
       return std::nullopt;
     };
     const auto opIdxOpt = prevNonComment(before.size());
-    if (!opIdxOpt) return cstFallback();
+    if (!opIdxOpt) return std::nullopt;
     std::size_t opIdx = *opIdxOpt;
     std::size_t lhsEnd = opIdx;
     const auto &opTok = before[opIdx];
@@ -297,9 +298,8 @@ auto Completer::expectedComparisonType() -> std::optional<ExpectedComparisonType
         }
       }
     }
-    if (!matchedOp) return cstFallback();
-    if (auto resolved = resolvePrecedingColumnType(lhsEnd)) return resolved;
-    return cstFallback();
+    if (!matchedOp) return std::nullopt;
+    return resolvePrecedingColumnType(lhsEnd);
   }
 
 void Completer::suggestJoinOnConditions() {
@@ -317,54 +317,14 @@ void Completer::suggestJoinOnConditions() {
     const bool atConjunction = wordAt(before, *lastOpt, "AND") || wordAt(before, *lastOpt, "OR");
     if (!atOn && !atConjunction) return;
 
-    bool inJoinOn = false;
-    bool sawJoin = false;
-    bool sawOn = atOn;
-    std::size_t parenDepth = 0;
-    for (std::size_t i = *lastOpt; i > 0;) {
-      --i;
-      const auto &tok = before[i];
-      if (tok.kind == TokenKind::Comment) continue;
-      if (isSymbol(tok, ")")) { ++parenDepth; continue; }
-      if (isSymbol(tok, "(")) {
-        if (parenDepth == 0) break;
-        --parenDepth;
-        continue;
-      }
-      if (parenDepth > 0) continue;
-      if (isSymbol(tok, ";")) break;
-      if (tok.kind != TokenKind::Word) continue;
-      if (wordAt(before, i, "WHERE") || wordAt(before, i, "GROUP") || wordAt(before, i, "HAVING") ||
-          wordAt(before, i, "ORDER") || wordAt(before, i, "QUALIFY") || wordAt(before, i, "WINDOW") ||
-          wordAt(before, i, "LIMIT") || wordAt(before, i, "OFFSET") || wordAt(before, i, "FETCH") ||
-          wordAt(before, i, "SET") || wordAt(before, i, "SELECT") || wordAt(before, i, "USING"))
-        break;
-      if (wordAt(before, i, "ON") && atConjunction && !sawOn) {
-        sawOn = true;
-        continue;
-      }
-      if (wordAt(before, i, "JOIN")) {
-        sawJoin = true;
-        if (sawOn) {
-          inJoinOn = true;
-          break;
-        }
-      }
-    }
-    if (!inJoinOn || !sawJoin) {
-      if (source.size() <= 32768 && visible.size() >= 2) {
-        const auto &cstCtx = ensureCstContext();
-        if (cstCtx.clause == CstClauseKind::JoinCondition) {
-          for (const auto &hint : cstCtx.joinHints) {
-            const std::string expr = spelling(hint.leftAlias, false) + "." + spelling(hint.leftColumn, false) +
-                                     " = " + spelling(hint.rightAlias, false) + "." + spelling(hint.rightColumn, false);
-            const std::string detail = hint.constraintName.empty() ? "suggested join condition"
-                                                                   : ("FK: " + hint.constraintName);
-            add(expr, expr, detail, CompletionKind::Snippet, hint.inferred ? 168 : 205);
-          }
-        }
-      }
-      return;
+    const auto &cstCtx = ensureCstContext();
+    if (cstCtx.clause != CstClauseKind::JoinCondition) return;
+    for (const auto &hint : cstCtx.joinHints) {
+      const std::string expr = spelling(hint.leftAlias, false) + "." + spelling(hint.leftColumn, false) +
+                               " = " + spelling(hint.rightAlias, false) + "." + spelling(hint.rightColumn, false);
+      const std::string detail = hint.constraintName.empty() ? "suggested join condition"
+                                                             : ("FK: " + hint.constraintName);
+      add(expr, expr, detail, CompletionKind::Snippet, hint.inferred ? 168 : 205);
     }
 
     struct RelEntry {
@@ -537,18 +497,6 @@ void Completer::suggestJoinOnConditions() {
             const std::string expr = colRef(relLhs, colA.name) + " = " + colRef(relRhs, colB->name);
             add(expr, expr, "suggested join condition", CompletionKind::Snippet, 170);
           }
-        }
-      }
-    }
-    if (fkMatchedPairs.empty() && source.size() <= 32768) {
-      const auto &cstCtx = ensureCstContext();
-      if (cstCtx.clause == CstClauseKind::JoinCondition) {
-        for (const auto &hint : cstCtx.joinHints) {
-          const std::string expr = spelling(hint.leftAlias, false) + "." + spelling(hint.leftColumn, false) +
-                                   " = " + spelling(hint.rightAlias, false) + "." + spelling(hint.rightColumn, false);
-          const std::string detail = hint.constraintName.empty() ? "suggested join condition"
-                                                                 : ("FK: " + hint.constraintName);
-          add(expr, expr, detail, CompletionKind::Snippet, hint.inferred ? 168 : 205);
         }
       }
     }

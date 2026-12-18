@@ -3,279 +3,45 @@
 
 namespace quesail::sql::compiler::completion_detail {
 
-void Completer::partialScope() {
-    std::vector<std::size_t> levels(tokens.size());
-    std::vector<std::size_t> open;
-    std::size_t at = 0;
-    for (; at < tokens.size() && tokens[at].range.begin < result.replacement.begin; ++at) {
-      if ((at & 63u) == 0) stop();
-      const auto &token = tokens[at];
-      levels[at] = open.size();
-      if (isSymbol(token, "(")) open.push_back(at);
-      else if (isSymbol(token, ")") && !open.empty()) open.pop_back();
-    }
-    auto level = open.size();
-    for (std::size_t i = at; i < tokens.size(); ++i) {
-      if ((i & 63u) == 0) stop();
-      levels[i] = level;
-      if (isSymbol(tokens[i], "(")) ++level;
-      else if (isSymbol(tokens[i], ")") && level) --level;
-    }
-    // Scalar parentheses do not introduce a relation namespace. Walk back to
-    // the nearest SELECT whose opening scope still encloses the cursor.
-    std::size_t start = 0;
-    std::size_t queryLevel = 0;
-    for (std::size_t i = at; i > 0;) {
-      --i;
-      if ((i & 63u) == 0) stop();
-      const auto depth = levels[i];
-      if (depth > open.size() || (depth && i <= open[depth - 1])) continue;
-      if (wordAt(tokens, i, "SELECT") || isSymbol(tokens[i], ";")) {
-        start = i;
-        queryLevel = depth;
-        break;
+void Completer::cstScopeFallback() {
+    stop();
+    const auto &cstCtx = ensureCstContext();
+    partialOrderOrGroupClause = cstCtx.partialOrderOrGroupClause;
+    if (cstCtx.setFinalOrderBy) return;
+    partialSelectExpression = cstCtx.partialSelectExpression;
+
+    for (const auto &cteName : cstCtx.visibleCtes) {
+      if (!cteName.empty() && std::find(ctes.begin(), ctes.end(), cteName) == ctes.end()) {
+        ctes.push_back(cteName);
       }
     }
-    const auto isClauseEnd = [](std::string_view w) {
-      return isUniversalClauseBoundary(w) && w != "SELECT" && w != "FROM" && w != "JOIN" &&
-             w != "APPLY" && w != "ON" && w != "USING" && w != "INTO" && w != "UPDATE" &&
-             w != "DELETE" && w != "MERGE" && w != "WHEN" && w != "THEN" && w != "ELSE";
-    };
-    static const std::set<std::string> joinWords = {
-        "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "CROSS", "FULL", "ON", "USING", "APPLY"};
-    const auto canName = [&](std::size_t i) {
-      if (i >= tokens.size() || !ident(tokens[i])) return false;
-      if (tokens[i].kind == TokenKind::Identifier) return true;
-      const auto word = fold(tokens[i].value);
-      return !isUniversalClauseBoundary(word) && !joinWords.count(word) &&
-          word != "AS" && word != "PARTITION" && word != "SUBPARTITION";
-    };
-    // Keep token offsets for edits and scope boundaries, but ignore
-    // comments when reading a source, its qualifiers and its alias.
-    const auto significant = [&](std::size_t pos) {
-      while (pos < tokens.size() && tokens[pos].kind == TokenKind::Comment) {
-        if ((pos & 63u) == 0) stop();
-        ++pos;
-      }
-      return pos;
-    };
-    // A predicate such as a.id IS NOT DISTINCT FROM b.id neither starts
-    // a new join chain nor introduces a source called b.id.
-    const auto predicateFrom = [&](std::size_t pos) {
-      const auto back = [&](std::string_view keyword) {
-        while (pos > start && tokens[pos - 1].kind == TokenKind::Comment) {
-          if ((pos & 63u) == 0) stop();
-          --pos;
-        }
-        if (pos == start || !wordAt(tokens, pos - 1, keyword)) return false;
-        --pos;
-        return true;
-      };
-      if (!back("DISTINCT")) return false;
-      back("NOT");
-      return back("IS");
-    };
-    const auto sourceModifier = [&](std::size_t pos) {
-      if (dialect == Dialect::SQLServer && wordAt(tokens, pos, "WITH")) return true;
-      if ((dialect == Dialect::PostgreSQL || dialect == Dialect::SQLServer) &&
-          wordAt(tokens, pos, "TABLESAMPLE")) return true;
-      if (dialect == Dialect::SQLite)
-        return wordAt(tokens, pos, "INDEXED") ||
-               (wordAt(tokens, pos, "NOT") && wordAt(tokens, significant(pos + 1), "INDEXED"));
-      return supportsMySqlIndexHints(dialect, options.language.extension) &&
-             (wordAt(tokens, pos, "USE") || wordAt(tokens, pos, "IGNORE") || wordAt(tokens, pos, "FORCE")) &&
-             (wordAt(tokens, significant(pos + 1), "INDEX") || wordAt(tokens, significant(pos + 1), "KEY"));
-    };
-    const bool partialSelect = !cursorQuery && wordAt(tokens, start, "SELECT");
-    bool inExpression = partialSelect;
-    bool setOrder = false;
-    const auto setOperand = [&] {
-      auto prev = start;
-      while (prev > 0) {
-        --prev;
-        if ((prev & 63u) == 0) stop();
-        if (tokens[prev].kind == TokenKind::Comment) continue;
-        if (levels[prev] != queryLevel) break;
-        if (wordAt(tokens, prev, "ALL") || wordAt(tokens, prev, "DISTINCT")) continue;
-        return wordAt(tokens, prev, "UNION") || wordAt(tokens, prev, "INTERSECT") ||
-               wordAt(tokens, prev, "EXCEPT") || wordAt(tokens, prev, "MINUS");
-      }
-      return false;
-    };
-    const bool setBranch = partialSelect && setOperand();
-    // If several errors prevented the parser retry, limit an ON
-    // predicate to its join chain. SQLite joins comma operands in
-    // left-to-right order, while other frontends bind JOIN first.
-    std::optional<std::size_t> chain;
-    bool inFrom = false, inOn = false, inOrderOrGroup = false;
-    for (auto i = start; i < at; ++i) {
-      if ((i & 63u) == 0) stop();
-      if (levels[i] != queryLevel) continue;
-      const auto &t = tokens[i];
-      const auto word = t.kind == TokenKind::Word ? fold(t.value) : std::string{};
-      if (word == "FROM" && predicateFrom(i)) continue;
-      if (partialSelect) {
-        // A completed scalar subquery must not leave its FROM active at
-        // the outer cursor. Only keywords at this SELECT's depth count.
-        if (word == "ORDER" && wordAt(tokens, significant(i + 1), "BY")) {
-          inExpression = true;
-          inOrderOrGroup = true;
-          if (setBranch) setOrder = true;
-        } else if (word == "GROUP") {
-          inExpression = wordAt(tokens, significant(i + 1), "BY");
-          inOrderOrGroup = false;
-        } else if (word == "HAVING") {
-          inExpression = true;
-          inOrderOrGroup = false;
-        } else if (word == "ON" || word == "WHERE" || word == "QUALIFY") {
-          inExpression = true;
-          inOrderOrGroup = false;
-        } else if (word == "FROM" || word == "JOIN" || word == "APPLY" || word == "USING" ||
-                   word == "INTO" || word == "LIMIT" || word == "OFFSET" || word == "FETCH" ||
-                   (word != "END" && isClauseEnd(word))) {
-          inExpression = false;
-          if (word == "LIMIT" || word == "OFFSET" || word == "FETCH")
-            inOrderOrGroup = false;
-        }
-      }
-      if (word == "FROM") {
-        inFrom = true;
-        inOn = false;
-        chain.reset();
-      } else if (inFrom && isClauseEnd(word)) {
-        inFrom = inOn = false;
-      } else if (inFrom && isSymbol(t, ",")) {
-        chain = i;
-        inOn = false;
-      } else if (inFrom && word == "JOIN") inOn = false;
-      else if (inFrom && word == "ON") inOn = true;
-    }
-    partialOrderOrGroupClause = inOrderOrGroup;
-    // The final ORDER BY belongs to the whole set, not its last source.
-    if (setOrder) return;
-    partialSelectExpression = inExpression;
-    const bool afterComma = inOn && chain && dialect != Dialect::SQLite;
-    bool fromList = afterComma;
-    for (std::size_t i = afterComma ? *chain : start; i < tokens.size(); ++i) {
+    for (const auto &rel : cstCtx.visibleRelations) {
       stop();
-      const auto &token = tokens[i];
-      if (levels[i] < queryLevel || (levels[i] == queryLevel &&
-          (isSymbol(token, ")") || (i != start && isSymbol(token, ";"))))) break;
-      if (levels[i] != queryLevel) continue;
-      const auto word = token.kind == TokenKind::Word ? fold(token.value) : std::string{};
-      // An unfinished set operand cannot see aliases from a later
-      // sibling SELECT. Check the query start at this depth rather than
-      // treating every EXCEPT (including wildcard exclusions) as a boundary.
-      if (word == "SELECT" && i != start && wordAt(tokens, start, "SELECT")) break;
-      if (word == "FROM" && predicateFrom(i)) continue;
-      // SELECT INTO destinations and FOR UPDATE locks are not row sources.
-      if ((word == "INTO" || word == "UPDATE") && wordAt(tokens, start, "SELECT")) continue;
-      if (inOn && i >= at && (word == "JOIN" || word == "APPLY" || isSymbol(token, ","))) break;
-      if (isClauseEnd(word)) fromList = false;
-      if (word == "FROM" || word == "JOIN" || word == "APPLY") fromList = true;
-      if (word != "FROM" && word != "JOIN" && word != "APPLY" &&
-          word != "UPDATE" && word != "INTO" && !(fromList && isSymbol(token, ","))) continue;
-      std::size_t j = significant(i + 1);
-      while (wordAt(tokens, j, "LATERAL") || wordAt(tokens, j, "IGNORE") ||
-             wordAt(tokens, j, "LOW_PRIORITY"))
-        j = significant(j + 1);
-      const bool only = wordAt(tokens, j, "ONLY");
-      if (only) j = significant(j + 1);
-      const bool wrapped = only && dialect == Dialect::PostgreSQL &&
-                           j < tokens.size() && isSymbol(tokens[j], "(");
-      if (wrapped) j = significant(j + 1);
-      if (!canName(j)) continue;
       ModelTable table;
-      table.name.push_back(canonical(tokens[j]));
-      j = significant(j + 1);
-      while (j < tokens.size() && isSymbol(tokens[j], ".")) {
-        auto part = significant(j + 1);
-        // Keep the empty slot so lookupDefinition applies the same current
-        // database / tempdb rules as the T-SQL parser and binder.
-        if (dialect == Dialect::SQLServer && table.name.size() == 1 &&
-            part < tokens.size() && isSymbol(tokens[part], ".")) {
-          table.name.emplace_back();
-          part = significant(part + 1);
-        }
-        if (part >= tokens.size() || !ident(tokens[part])) break;
-        table.name.push_back(canonical(tokens[part]));
-        j = significant(part + 1);
+      table.name = rel.tableName;
+      table.definition = rel.definition;
+      if (!rel.oracleDatabaseLink.empty()) {
+        table.oracleDatabaseLink =
+            OracleDatabaseLinkReference{rel.oracleDatabaseLink, rel.oracleDatabaseLinkRange};
       }
-      if (j < tokens.size() && isSymbol(tokens[j], ".")) continue;
-      if (wrapped) {
-        if (j >= tokens.size() || !isSymbol(tokens[j], ")")) continue;
-        j = significant(j + 1);
-      } else if (!only && dialect == Dialect::PostgreSQL && j < tokens.size() && isSymbol(tokens[j], "*")) {
-        j = significant(j + 1);
+      if (!rel.alias.empty() &&
+          (table.name.empty() || relationKey(rel.alias) != relationKey(table.name.back()))) {
+        table.alias = rel.alias;
       }
-      if (j < tokens.size() && isSymbol(tokens[j], "(") && fromList) {
-        // A legacy lock hint may precede an alias. Never infer a row
-        // function's result from a physical table with the same name.
-        if (dialect != Dialect::SQLServer) continue;
-        const auto hint = significant(j + 1);
-        if (hint >= tokens.size() || tokens[hint].kind != TokenKind::Word) continue;
-        const auto kind = sqlServerTableHintKind(fold(tokens[hint].value));
-        const auto close = significant(hint + 1);
-        if (!kind || !sqlServerLegacyTableHint(*kind) ||
-            close >= tokens.size() || !isSymbol(tokens[close], ")")) continue;
-        j = significant(close + 1);
-      }
-      if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None &&
-          j < tokens.size() && isSymbol(tokens[j], "@")) {
-        // An incomplete expression can defeat the normal parser retry.
-        // Keep the remote source in scope for alias and ambiguity handling,
-        // but never infer its columns from a local table of the same name.
-        const auto begin = tokens[j].range.begin;
-        j = significant(j + 1);
-        if (j >= tokens.size() || !ident(tokens[j])) continue;
-        auto link = fold(tokens[j].value);
-        auto end = tokens[j].range.end;
-        j = significant(j + 1);
-        bool incomplete = false;
-        while (j < tokens.size() && (isSymbol(tokens[j], ".") ||
-               (isSymbol(tokens[j], "@") && tokens[j].range.begin == end))) {
-          stop();
-          const bool connection = isSymbol(tokens[j], "@");
-          const auto component = significant(j + 1);
-          if (component >= tokens.size() || !ident(tokens[component])) {
-            incomplete = true;
-            break;
-          }
-          link += tokens[j].value + fold(tokens[component].value);
-          end = tokens[component].range.end;
-          j = significant(component + 1);
-          if (connection || link.size() > 128) break;
-        }
-        // Link labels can be keywords, including FROM or JOIN. Don't visit
-        // those tokens a second time as the start of a local row source.
-        i = j - 1;
-        if (incomplete || link.empty() || link.size() > 128) continue;
-        table.oracleDatabaseLink = OracleDatabaseLinkReference{std::move(link), {begin, end}};
-      }
-      while (wordAt(tokens, j, "PARTITION") || wordAt(tokens, j, "SUBPARTITION")) {
-        j = significant(j + 1);
-        if (wordAt(tokens, j, "FOR")) j = significant(j + 1);
-        if (j >= tokens.size() || !isSymbol(tokens[j], "(")) break;
-        int pDepth = 1;
-        ++j;
-        while (j < tokens.size() && pDepth > 0) {
-          if (isSymbol(tokens[j], "(")) ++pDepth;
-          else if (isSymbol(tokens[j], ")")) --pDepth;
-          ++j;
-        }
-        j = significant(j);
-      }
-      const bool explicitAlias = wordAt(tokens, j, "AS");
-      if (explicitAlias) j = significant(j + 1);
-      if (canName(j) && (explicitAlias || !sourceModifier(j))) table.alias = canonical(tokens[j]);
-      auto alias = table.alias.empty() ? table.name.back() : table.alias;
-      if (alias == marker) continue;
+      std::string alias = !rel.alias.empty()
+          ? rel.alias
+          : (!table.name.empty() ? table.name.back() : std::string{});
+      if (alias.empty() || alias == marker) continue;
       const auto previous = std::find_if(visible.begin(), visible.end(), [&](const auto &relation) {
         return relationKey(relation.alias) == relationKey(alias);
       });
-      VisibleRelation next{std::move(alias), std::move(table)};
-      if (previous == visible.end() || distinguishSources(*previous, next))
+      VisibleRelation next{std::move(alias), std::move(table), false, rel.depth};
+      if (previous == visible.end() || distinguishSources(*previous, next)) {
         visible.push_back(std::move(next));
+      }
+    }
+    if (cstCtx.resolvedFromAstOrCst && (!visible.empty() || !ctes.empty())) {
+      result.parsedScope = true;
     }
   }
 

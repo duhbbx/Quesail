@@ -38,6 +38,16 @@ struct ForeignKeyJoinHint {
   bool inferred = false;
 };
 
+struct CstTableScopeEntry {
+  std::string alias;
+  std::vector<std::string> tableName;
+  std::shared_ptr<const TableDefinition> definition;
+  std::string oracleDatabaseLink;
+  SourceRange oracleDatabaseLinkRange{};
+  std::size_t depth = 0;
+  bool isCte = false;
+};
+
 enum class CstClauseKind {
   Unknown,
   SelectList,
@@ -63,8 +73,14 @@ struct CompletionCstContext {
   std::string comparisonColumn;
   std::string comparisonQualifier;
   bool insideRoutine = false;
+  bool partialSelectExpression = false;
+  bool partialOrderOrGroupClause = false;
+  bool setFinalOrderBy = false;
+  bool resolvedFromAstOrCst = false;
   std::vector<ScopeEntry> visibleSymbols;
   std::vector<ForeignKeyJoinHint> joinHints;
+  std::vector<CstTableScopeEntry> visibleRelations;
+  std::vector<std::string> visibleCtes;
 };
 
 std::vector<ScopeEntry> resolveLexicalScopeAt(Dialect dialect,

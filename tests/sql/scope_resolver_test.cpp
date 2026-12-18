@@ -140,12 +140,46 @@ void testQualifiedDotSentinelInCst() {
   assert(ctx.clause == CstClauseKind::SelectList);
 }
 
+void testUnifiedCstFallbackRelationsCtesAndInExpectedType() {
+  const auto cat = makeSalesCatalog();
+  NameResolutionContext names;
+  names.database = "sales";
+  names.schema = "sales";
+
+  // 1. Incomplete CTE query preserves CTE + column scope and boosts IN() expectedType
+  const std::string cteSql =
+      "WITH recent_orders AS (SELECT customer_id AS cid, ordered_at AS odate FROM orders) "
+      "SELECT r. FROM recent_orders r WHERE r.odate IN (";
+  const std::size_t cteCaret = cteSql.find("r.") + 2;
+  const auto cteCtx = analyzeCompletionContext(Dialect::PostgreSQL, cteSql, cteCaret, &cat, names);
+  assert(!cteCtx.visibleCtes.empty());
+  assert(!cteCtx.visibleRelations.empty());
+  const auto cteComp = completeSql(Dialect::PostgreSQL, cteSql, cteCaret, &cat, names);
+  bool sawCid = false;
+  for (const auto &item : cteComp.items) {
+    if (item.label == "cid") sawCid = true;
+  }
+  assert(sawCid);
+
+  const auto inCtx = analyzeCompletionContext(Dialect::PostgreSQL, cteSql, cteSql.size(), &cat, names);
+  assert(inCtx.comparisonColumn == "odate");
+
+  // 2. JOIN ... ON ... AND retains JoinCondition clause + FK hints via CST
+  const std::string joinAndSql =
+      "SELECT o.order_id FROM orders o JOIN customers c ON o.customer_id = c.customer_id AND ";
+  const auto joinCtx =
+      analyzeCompletionContext(Dialect::PostgreSQL, joinAndSql, joinAndSql.size(), &cat, names);
+  assert(joinCtx.clause == CstClauseKind::JoinCondition);
+  assert(!joinCtx.joinHints.empty());
+}
+
 } // namespace
 
 int main() {
   testWhereExpectedTypeAndFkJoinHints();
   testDamengProcedureScopeResolution();
   testQualifiedDotSentinelInCst();
+  testUnifiedCstFallbackRelationsCtesAndInExpectedType();
   std::cout << "PASS scope_resolver_test\n";
   return 0;
 }

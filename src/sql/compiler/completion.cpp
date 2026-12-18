@@ -2601,15 +2601,15 @@ void Completer::scopes() {
     }
     if (chosen && chosen->inspection) return;
     // When syntax recovery produced a partial AST with FROM/CTE scope, prefer
-    // it over token-level heuristic scanning; fall back to partialScope only if
+    // it over CST-scoped fallback; fall back to cstScopeFallback only if
     // AST recovery yielded no visible relations or CTEs.
     if (visible.empty() && parsed && !parsed->syntaxValid && !parsed->recoveredStatements.empty() &&
         !rowSourceArgument && !joinScope && !pageScope && !nameSite.postgresPaginationValue)
       recoveredAstScope(*parsed, at);
-    // A token-based partial scope is a fallback for syntactically unfinished
-    // queries. It never escapes the nearest SELECT parenthesis scope.
+    // Unified single-source CST + ScopeResolver fallback for syntactically
+    // unfinished queries, keeping enclosing query/subquery boundaries intact.
     if (visible.empty() && !rowSourceArgument && !joinScope && !pageScope && !nameSite.postgresPaginationValue)
-      partialScope();
+      cstScopeFallback();
     detectJsonOperatorSite();
     resolveGenericRowCompletion();
   }

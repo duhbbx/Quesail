@@ -1,10 +1,12 @@
 #include "quesail/sql/compiler/scope_resolver.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/dialect_registry.hpp"
 #include "quesail/sql/compiler/signature_help.hpp"
 #include "quesail/sql/cst/parser_events.hpp"
 #include "quesail/sql/cst/typed_nodes.hpp"
 #include "conversion_internal.hpp"
+#include "index_hints.hpp"
 #include <algorithm>
 #include <cctype>
 #include <map>
@@ -210,7 +212,10 @@ void collectFromQueryModel(const ModelProgram &program,
                            std::size_t depth,
                            std::vector<ScopeEntry> &out,
                            std::set<std::string> &seen,
-                           std::vector<std::pair<std::string, std::shared_ptr<const TableDefinition>>> &depth0Rels) {
+                           std::vector<std::pair<std::string, std::shared_ptr<const TableDefinition>>> &depth0Rels,
+                           std::vector<CstTableScopeEntry> &outRels,
+                           std::vector<std::string> &outCtes,
+                           std::size_t cursorPos) {
   auto pushUnique = [&](ScopeEntry e) {
     const std::string key = foldKey(e.qualifier) + "." + foldKey(e.name) + "#" +
                             std::to_string(static_cast<int>(e.kind)) + "#" + std::to_string(e.depth);
@@ -220,6 +225,11 @@ void collectFromQueryModel(const ModelProgram &program,
 
   for (const auto &cte : stmt.ctes) {
     if (cte.name.empty() || cte.name == kSentinel) continue;
+    if (cte.query && cte.query <= program.queries.size() &&
+        program.queries[cte.query - 1].origin.end < cursorPos) {
+      if (std::find(outCtes.begin(), outCtes.end(), cte.name) == outCtes.end())
+        outCtes.push_back(cte.name);
+    }
     ScopeEntry e;
     e.name = cte.name;
     e.kind = ScopeSymbolKind::Cte;
@@ -283,13 +293,29 @@ void collectFromQueryModel(const ModelProgram &program,
       if (auto found = catalog->findTable(names, tbl.name))
         def = std::make_shared<const TableDefinition>(std::move(*found));
     }
-    if (!alias.empty()) {
+    if (alias.empty() && tbl.query && def) {
+      CstTableScopeEntry relEntry;
+      relEntry.tableName = tbl.name;
+      relEntry.definition = def;
+      relEntry.depth = depth;
+      outRels.push_back(std::move(relEntry));
+    } else if (!alias.empty()) {
       ScopeEntry te;
       te.name = alias;
       te.kind = ScopeSymbolKind::TableAlias;
       te.depth = depth;
       te.declaration = tbl.sourceNameOrigin;
       pushUnique(std::move(te));
+      CstTableScopeEntry relEntry;
+      relEntry.alias = alias;
+      relEntry.tableName = tbl.name;
+      relEntry.definition = def;
+      if (tbl.oracleDatabaseLink) {
+        relEntry.oracleDatabaseLink = tbl.oracleDatabaseLink->name;
+        relEntry.oracleDatabaseLinkRange = tbl.oracleDatabaseLink->origin;
+      }
+      relEntry.depth = depth;
+      outRels.push_back(std::move(relEntry));
       if (depth == 0 && def)
         depth0Rels.emplace_back(alias, def);
     }
@@ -317,7 +343,10 @@ void collectFromRecoveredSelect(Dialect dialect,
                                 const NameResolutionContext &names,
                                 std::vector<ScopeEntry> &out,
                                 std::set<std::string> &seen,
-                                std::vector<std::pair<std::string, std::shared_ptr<const TableDefinition>>> &depth0Rels) {
+                                std::vector<std::pair<std::string, std::shared_ptr<const TableDefinition>>> &depth0Rels,
+                                std::vector<CstTableScopeEntry> &outRels,
+                                std::vector<std::string> &outCtes,
+                                std::size_t cursorPos) {
   auto pushUnique = [&](ScopeEntry e) {
     const std::string key = foldKey(e.qualifier) + "." + foldKey(e.name) + "#" +
                             std::to_string(static_cast<int>(e.kind)) + "#" + std::to_string(e.depth);
@@ -330,6 +359,10 @@ void collectFromRecoveredSelect(Dialect dialect,
   for (const auto &cte : sel.ctes) {
     const std::string cteName = canonical(cte.name);
     if (cteName.empty() || cteName == kSentinel) continue;
+    if (cte.range.end < cursorPos &&
+        std::find(outCtes.begin(), outCtes.end(), cteName) == outCtes.end()) {
+      outCtes.push_back(cteName);
+    }
     ScopeEntry e;
     e.name = cteName;
     e.kind = ScopeSymbolKind::Cte;
@@ -380,6 +413,12 @@ void collectFromRecoveredSelect(Dialect dialect,
       te.depth = 0;
       te.declaration = tbl.range;
       pushUnique(std::move(te));
+      CstTableScopeEntry relEntry;
+      relEntry.alias = alias;
+      relEntry.tableName = parts;
+      relEntry.definition = def;
+      relEntry.depth = 0;
+      outRels.push_back(std::move(relEntry));
       if (def) depth0Rels.emplace_back(alias, def);
     }
     if (def) {
@@ -515,6 +554,425 @@ std::pair<std::string, std::string> extractColAndQualifier(const std::shared_ptr
   return {unquoteIdentifier(raw.substr(0, dotPos)), unquoteIdentifier(raw.substr(dotPos + 1))};
 }
 
+bool tokIsSymbol(const Token &tok, std::string_view sym) {
+  return tok.kind == TokenKind::Symbol && tok.value == sym;
+}
+
+bool tokIsWord(const std::vector<Token> &toks, std::size_t idx, std::string_view upperWord) {
+  if (idx >= toks.size() || toks[idx].kind != TokenKind::Word) return false;
+  return foldKey(toks[idx].value) == upperWord;
+}
+
+bool tokIsIdent(const Token &tok) {
+  return tok.kind == TokenKind::Word || tok.kind == TokenKind::Identifier;
+}
+
+std::shared_ptr<const cst::RedNode> findEnclosingQueryScopeNode(
+    const std::shared_ptr<const cst::RedNode> &sentinelNode) {
+  std::shared_ptr<const cst::RedNode> bestStmt;
+  for (auto p = sentinelNode ? sentinelNode->parentNode() : nullptr; p; p = p->parentNode()) {
+    const auto k = p->kind();
+    if (k == cst::SyntaxKind::SubqueryExpression || k == cst::SyntaxKind::BeginEndBlock) {
+      return p;
+    }
+    if (k == cst::SyntaxKind::Statement && !bestStmt) {
+      bestStmt = p;
+    }
+  }
+  return bestStmt;
+}
+
+void collectCteDefsFromCst(
+    Dialect dialect,
+    LanguageOptions options,
+    const std::shared_ptr<const cst::RedNode> &sentinelNode,
+    std::size_t sentinelBegin,
+    std::vector<std::string> &outCtes,
+    std::unordered_map<std::string, std::shared_ptr<TableDefinition>> &cteDefs,
+    std::vector<ScopeEntry> &outSymbols,
+    std::set<std::string> &seenSymbols) {
+  for (auto p = sentinelNode ? sentinelNode->parentNode() : nullptr; p; p = p->parentNode()) {
+    for (const auto &ch : p->children()) {
+      if (ch->kind() != cst::SyntaxKind::WithClause) continue;
+      for (const auto &sub : ch->children()) {
+        if (sub->kind() != cst::SyntaxKind::CteDefinition) continue;
+        if (sub->textRange().end > sentinelBegin) continue;
+        cst::CteDefinitionView cv(sub);
+        const auto nameTok = cv.nameToken();
+        if (!nameTok) continue;
+        const std::string cteName = unquoteIdentifier(nameTok->toText());
+        if (cteName.empty() || cteName == kSentinel) continue;
+        if (std::find(outCtes.begin(), outCtes.end(), cteName) == outCtes.end())
+          outCtes.push_back(cteName);
+        const std::string cteKey = foldKey(cteName) + "#1#0";
+        if (seenSymbols.insert(cteKey).second) {
+          ScopeEntry e;
+          e.name = cteName;
+          e.kind = ScopeSymbolKind::Cte;
+          e.declaration = nameTok->textRange();
+          outSymbols.push_back(std::move(e));
+        }
+        if (cteDefs.find(foldKey(cteName)) == cteDefs.end()) {
+          auto def = std::make_shared<TableDefinition>();
+          def->name = cteName;
+          if (const auto subq = cv.subquery()) {
+            std::string body = trimCopy(subq->toText());
+            if (body.size() >= 2 && body.front() == '(' && body.back() == ')') {
+              body = body.substr(1, body.size() - 2);
+              if (auto compiled = compile(dialect, body, options)) {
+                if (!compiled->model.queries.empty()) {
+                  const auto &q = compiled->model.queries.front();
+                  for (const auto &proj : q.projections) {
+                    if (proj.alias.empty()) continue;
+                    ColumnDefinition cd;
+                    cd.name = proj.alias;
+                    def->columns.push_back(std::move(cd));
+                  }
+                }
+              }
+            }
+          }
+          cteDefs.emplace(foldKey(cteName), std::move(def));
+        }
+      }
+    }
+  }
+}
+
+void collectEnclosingCstScopeFallback(
+    Dialect dialect,
+    const Compilation &comp,
+    const std::shared_ptr<const cst::RedNode> &sentinelNode,
+    std::size_t sentinelBegin,
+    const CatalogSnapshot *catalog,
+    const NameResolutionContext &names,
+    LanguageOptions options,
+    const std::unordered_map<std::string, std::shared_ptr<TableDefinition>> &cteDefs,
+    CompletionCstContext &result,
+    std::set<std::string> &seenSymbols,
+    std::vector<std::pair<std::string, std::shared_ptr<const TableDefinition>>> &depth0Rels) {
+  const auto scopeNode = findEnclosingQueryScopeNode(sentinelNode);
+  const auto scopeRange = scopeNode ? scopeNode->textRange() : SourceRange{0, 0};
+
+  std::vector<Token> scopeToks;
+  scopeToks.reserve(comp.tokens.size());
+  for (const auto &tok : comp.tokens) {
+    if (tok.kind == TokenKind::End) break;
+    if (scopeRange.end > scopeRange.begin) {
+      if (tok.range.end <= scopeRange.begin || tok.range.begin >= scopeRange.end) continue;
+    }
+    scopeToks.push_back(tok);
+  }
+  if (scopeToks.empty()) return;
+
+  std::vector<std::size_t> levels(scopeToks.size(), 0);
+  std::vector<std::size_t> open;
+  std::size_t at = 0;
+  for (; at < scopeToks.size() && scopeToks[at].range.begin < sentinelBegin; ++at) {
+    const auto &tok = scopeToks[at];
+    levels[at] = open.size();
+    if (tokIsSymbol(tok, "(")) open.push_back(at);
+    else if (tokIsSymbol(tok, ")") && !open.empty()) open.pop_back();
+  }
+  auto level = open.size();
+  for (std::size_t i = at; i < scopeToks.size(); ++i) {
+    levels[i] = level;
+    if (tokIsSymbol(scopeToks[i], "(")) ++level;
+    else if (tokIsSymbol(scopeToks[i], ")") && level) --level;
+  }
+
+  std::size_t start = 0;
+  std::size_t queryLevel = open.empty() ? 0 : levels[open.back()] + 1;
+  if (open.empty()) queryLevel = 0;
+  for (std::size_t i = at; i > 0;) {
+    --i;
+    const auto depth = levels[i];
+    if (depth > open.size() || (depth && i <= open[depth - 1])) continue;
+    if (tokIsWord(scopeToks, i, "SELECT") || tokIsSymbol(scopeToks[i], ";")) {
+      start = i;
+      queryLevel = depth;
+      break;
+    }
+  }
+  if (start == 0 && !open.empty() && open.back() + 1 < scopeToks.size()) {
+    // Inside a parenthesized subquery before/without matching a prior SELECT
+    if (levels[open.back()] < queryLevel) start = open.back() + 1;
+  }
+
+  const auto isClauseEnd = [](const std::string &w) {
+    return isUniversalClauseBoundary(w) && w != "SELECT" && w != "FROM" && w != "JOIN" &&
+           w != "APPLY" && w != "ON" && w != "USING" && w != "INTO" && w != "UPDATE" &&
+           w != "DELETE" && w != "MERGE" && w != "WHEN" && w != "THEN" && w != "ELSE";
+  };
+  static const std::set<std::string> joinWords = {
+      "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "CROSS", "FULL", "ON", "USING", "APPLY"};
+  const auto canonicalTok = [&](const Token &tok) {
+    return canonicalIdentifier(dialect, tok.value, tok.kind == TokenKind::Identifier);
+  };
+  const auto canName = [&](std::size_t i) {
+    if (i >= scopeToks.size() || !tokIsIdent(scopeToks[i])) return false;
+    if (scopeToks[i].kind == TokenKind::Identifier) return true;
+    const auto word = foldKey(scopeToks[i].value);
+    return !isUniversalClauseBoundary(word) && !joinWords.count(word) &&
+           word != "AS" && word != "PARTITION" && word != "SUBPARTITION";
+  };
+  const auto significant = [&](std::size_t pos) {
+    while (pos < scopeToks.size() && scopeToks[pos].kind == TokenKind::Comment) ++pos;
+    return pos;
+  };
+  const auto predicateFrom = [&](std::size_t pos) {
+    const auto back = [&](std::string_view keyword) {
+      while (pos > start && scopeToks[pos - 1].kind == TokenKind::Comment) --pos;
+      if (pos == start || !tokIsWord(scopeToks, pos - 1, keyword)) return false;
+      --pos;
+      return true;
+    };
+    if (!back("DISTINCT")) return false;
+    back("NOT");
+    return back("IS");
+  };
+  const auto sourceModifier = [&](std::size_t pos) {
+    if (dialect == Dialect::SQLServer && tokIsWord(scopeToks, pos, "WITH")) return true;
+    if ((dialect == Dialect::PostgreSQL || dialect == Dialect::SQLServer) &&
+        tokIsWord(scopeToks, pos, "TABLESAMPLE")) return true;
+    if (dialect == Dialect::SQLite)
+      return tokIsWord(scopeToks, pos, "INDEXED") ||
+             (tokIsWord(scopeToks, pos, "NOT") && tokIsWord(scopeToks, significant(pos + 1), "INDEXED"));
+    return supportsMySqlIndexHints(dialect, options.extension) &&
+           (tokIsWord(scopeToks, pos, "USE") || tokIsWord(scopeToks, pos, "IGNORE") ||
+            tokIsWord(scopeToks, pos, "FORCE")) &&
+           (tokIsWord(scopeToks, significant(pos + 1), "INDEX") ||
+            tokIsWord(scopeToks, significant(pos + 1), "KEY"));
+  };
+
+  const bool partialSelect = tokIsWord(scopeToks, start, "SELECT");
+  bool inExpression = partialSelect;
+  bool setOrder = false;
+  const auto setOperand = [&] {
+    auto prev = start;
+    while (prev > 0) {
+      --prev;
+      if (scopeToks[prev].kind == TokenKind::Comment) continue;
+      if (levels[prev] != queryLevel) break;
+      if (tokIsWord(scopeToks, prev, "ALL") || tokIsWord(scopeToks, prev, "DISTINCT")) continue;
+      return tokIsWord(scopeToks, prev, "UNION") || tokIsWord(scopeToks, prev, "INTERSECT") ||
+             tokIsWord(scopeToks, prev, "EXCEPT") || tokIsWord(scopeToks, prev, "MINUS");
+    }
+    return false;
+  };
+  const bool setBranch = partialSelect && setOperand();
+
+  std::optional<std::size_t> chain;
+  bool inFrom = false, inOn = false, inOrderOrGroup = false;
+  for (std::size_t i = start; i < at; ++i) {
+    if (levels[i] != queryLevel) continue;
+    const auto &t = scopeToks[i];
+    const std::string word = t.kind == TokenKind::Word ? foldKey(t.value) : std::string{};
+    if (word == "FROM" && predicateFrom(i)) continue;
+    if (partialSelect) {
+      if (word == "ORDER" && tokIsWord(scopeToks, significant(i + 1), "BY")) {
+        inExpression = true;
+        inOrderOrGroup = true;
+        if (setBranch) setOrder = true;
+      } else if (word == "GROUP") {
+        inExpression = tokIsWord(scopeToks, significant(i + 1), "BY");
+        inOrderOrGroup = false;
+      } else if (word == "HAVING") {
+        inExpression = true;
+        inOrderOrGroup = false;
+      } else if (word == "ON" || word == "WHERE" || word == "QUALIFY") {
+        inExpression = true;
+        inOrderOrGroup = false;
+      } else if (word == "FROM" || word == "JOIN" || word == "APPLY" || word == "USING" ||
+                 word == "INTO" || word == "LIMIT" || word == "OFFSET" || word == "FETCH" ||
+                 (word != "END" && isClauseEnd(word))) {
+        inExpression = false;
+        if (word == "LIMIT" || word == "OFFSET" || word == "FETCH")
+          inOrderOrGroup = false;
+      }
+    }
+    if (word == "FROM") {
+      inFrom = true;
+      inOn = false;
+      chain.reset();
+    } else if (inFrom && isClauseEnd(word)) {
+      inFrom = inOn = false;
+    } else if (inFrom && tokIsSymbol(t, ",")) {
+      chain = i;
+      inOn = false;
+    } else if (inFrom && word == "JOIN") {
+      inOn = false;
+    } else if (inFrom && word == "ON") {
+      inOn = true;
+    }
+  }
+  result.partialOrderOrGroupClause = inOrderOrGroup;
+  result.setFinalOrderBy = setOrder;
+  if (setOrder) return;
+  result.partialSelectExpression = inExpression;
+
+  const bool afterComma = inOn && chain && dialect != Dialect::SQLite;
+  bool fromList = afterComma;
+  std::set<std::string> seenRels;
+
+  for (std::size_t i = afterComma ? *chain : start; i < scopeToks.size(); ++i) {
+    const auto &token = scopeToks[i];
+    if (levels[i] < queryLevel ||
+        (levels[i] == queryLevel &&
+         (tokIsSymbol(token, ")") || (i != start && tokIsSymbol(token, ";"))))) {
+      break;
+    }
+    if (levels[i] != queryLevel) continue;
+    const std::string word = token.kind == TokenKind::Word ? foldKey(token.value) : std::string{};
+    if (word == "SELECT" && i != start && tokIsWord(scopeToks, start, "SELECT")) break;
+    if (word == "FROM" && predicateFrom(i)) continue;
+    if ((word == "INTO" || word == "UPDATE") && tokIsWord(scopeToks, start, "SELECT")) continue;
+    if (inOn && i >= at && (word == "JOIN" || word == "APPLY" || tokIsSymbol(token, ","))) break;
+    if (isClauseEnd(word)) fromList = false;
+    if (word == "FROM" || word == "JOIN" || word == "APPLY") fromList = true;
+    if (word != "FROM" && word != "JOIN" && word != "APPLY" &&
+        word != "UPDATE" && word != "INTO" && !(fromList && tokIsSymbol(token, ","))) {
+      continue;
+    }
+    std::size_t j = significant(i + 1);
+    while (tokIsWord(scopeToks, j, "LATERAL") || tokIsWord(scopeToks, j, "IGNORE") ||
+           tokIsWord(scopeToks, j, "LOW_PRIORITY")) {
+      j = significant(j + 1);
+    }
+    const bool only = tokIsWord(scopeToks, j, "ONLY");
+    if (only) j = significant(j + 1);
+    const bool wrapped = only && dialect == Dialect::PostgreSQL &&
+                         j < scopeToks.size() && tokIsSymbol(scopeToks[j], "(");
+    if (wrapped) j = significant(j + 1);
+    if (!canName(j)) continue;
+
+    CstTableScopeEntry relEntry;
+    relEntry.tableName.push_back(canonicalTok(scopeToks[j]));
+    j = significant(j + 1);
+    while (j < scopeToks.size() && tokIsSymbol(scopeToks[j], ".")) {
+      auto part = significant(j + 1);
+      if (dialect == Dialect::SQLServer && relEntry.tableName.size() == 1 &&
+          part < scopeToks.size() && tokIsSymbol(scopeToks[part], ".")) {
+        relEntry.tableName.emplace_back();
+        part = significant(part + 1);
+      }
+      if (part >= scopeToks.size() || !tokIsIdent(scopeToks[part])) break;
+      relEntry.tableName.push_back(canonicalTok(scopeToks[part]));
+      j = significant(part + 1);
+    }
+    if (j < scopeToks.size() && tokIsSymbol(scopeToks[j], ".")) continue;
+    if (relEntry.tableName.empty() || relEntry.tableName.back() == kSentinel) continue;
+    if (wrapped) {
+      if (j >= scopeToks.size() || !tokIsSymbol(scopeToks[j], ")")) continue;
+      j = significant(j + 1);
+    } else if (!only && dialect == Dialect::PostgreSQL &&
+               j < scopeToks.size() && tokIsSymbol(scopeToks[j], "*")) {
+      j = significant(j + 1);
+    }
+    if (j < scopeToks.size() && tokIsSymbol(scopeToks[j], "(") && fromList) {
+      if (dialect != Dialect::SQLServer) continue;
+      const auto hint = significant(j + 1);
+      if (hint >= scopeToks.size() || scopeToks[hint].kind != TokenKind::Word) continue;
+      const auto hkind = sqlServerTableHintKind(foldKey(scopeToks[hint].value));
+      const auto close = significant(hint + 1);
+      if (!hkind || !sqlServerLegacyTableHint(*hkind) ||
+          close >= scopeToks.size() || !tokIsSymbol(scopeToks[close], ")")) continue;
+      j = significant(close + 1);
+    }
+    if (dialect == Dialect::Oracle && options.extension == SqlExtension::None &&
+        j < scopeToks.size() && tokIsSymbol(scopeToks[j], "@")) {
+      const auto begin = scopeToks[j].range.begin;
+      j = significant(j + 1);
+      if (j >= scopeToks.size() || !tokIsIdent(scopeToks[j])) continue;
+      std::string link = foldKey(scopeToks[j].value);
+      auto end = scopeToks[j].range.end;
+      j = significant(j + 1);
+      bool incomplete = false;
+      while (j < scopeToks.size() && (tokIsSymbol(scopeToks[j], ".") ||
+             (tokIsSymbol(scopeToks[j], "@") && scopeToks[j].range.begin == end))) {
+        const bool connection = tokIsSymbol(scopeToks[j], "@");
+        const auto component = significant(j + 1);
+        if (component >= scopeToks.size() || !tokIsIdent(scopeToks[component])) {
+          incomplete = true;
+          break;
+        }
+        link += scopeToks[j].value + foldKey(scopeToks[component].value);
+        end = scopeToks[component].range.end;
+        j = significant(component + 1);
+        if (connection || link.size() > 128) break;
+      }
+      i = j - 1;
+      if (incomplete || link.empty() || link.size() > 128) continue;
+      relEntry.oracleDatabaseLink = std::move(link);
+      relEntry.oracleDatabaseLinkRange = {begin, end};
+    }
+    while (tokIsWord(scopeToks, j, "PARTITION") || tokIsWord(scopeToks, j, "SUBPARTITION")) {
+      j = significant(j + 1);
+      if (tokIsWord(scopeToks, j, "FOR")) j = significant(j + 1);
+      if (j >= scopeToks.size() || !tokIsSymbol(scopeToks[j], "(")) break;
+      int pDepth = 1;
+      ++j;
+      while (j < scopeToks.size() && pDepth > 0) {
+        if (tokIsSymbol(scopeToks[j], "(")) ++pDepth;
+        else if (tokIsSymbol(scopeToks[j], ")")) --pDepth;
+        ++j;
+      }
+      j = significant(j);
+    }
+    const bool explicitAlias = tokIsWord(scopeToks, j, "AS");
+    if (explicitAlias) j = significant(j + 1);
+    std::string alias;
+    if (canName(j) && (explicitAlias || !sourceModifier(j))) alias = canonicalTok(scopeToks[j]);
+    if (alias.empty()) alias = relEntry.tableName.back();
+    if (alias.empty() || alias == kSentinel) continue;
+    relEntry.alias = alias;
+
+    if (relEntry.tableName.size() == 1 && relEntry.oracleDatabaseLink.empty()) {
+      const auto cteIt = cteDefs.find(foldKey(relEntry.tableName.front()));
+      if (cteIt != cteDefs.end()) {
+        relEntry.definition = cteIt->second;
+        relEntry.isCte = true;
+      }
+    }
+    if (!relEntry.definition && catalog && relEntry.oracleDatabaseLink.empty()) {
+      if (auto found = catalog->findTable(names, relEntry.tableName))
+        relEntry.definition = std::make_shared<const TableDefinition>(std::move(*found));
+    }
+
+    const std::string relDedupKey = foldKey(alias) + "|" + std::to_string(relEntry.tableName.size());
+    if (seenRels.insert(relDedupKey).second) {
+      const std::string symKey = "." + foldKey(alias) + "#" +
+                                 std::to_string(static_cast<int>(ScopeSymbolKind::TableAlias)) + "#0";
+      if (seenSymbols.insert(symKey).second) {
+        ScopeEntry te;
+        te.name = alias;
+        te.kind = ScopeSymbolKind::TableAlias;
+        result.visibleSymbols.push_back(std::move(te));
+      }
+      if (relEntry.definition) {
+        depth0Rels.emplace_back(alias, relEntry.definition);
+        for (const auto &col : relEntry.definition->columns) {
+          if (col.name.empty()) continue;
+          const std::string colKey = foldKey(alias) + "." + foldKey(col.name) + "#" +
+                                     std::to_string(static_cast<int>(ScopeSymbolKind::Column)) + "#0";
+          if (seenSymbols.insert(colKey).second) {
+            ScopeEntry ce;
+            ce.name = col.name;
+            ce.qualifier = alias;
+            ce.kind = ScopeSymbolKind::Column;
+            ce.valueType = col.type;
+            ce.typeFamily = col.sqlType ? col.sqlType->family
+                                        : inferTypeFamilyFromName(formatSqlTypeName(col.sqlType, col.type));
+            ce.sqlTypeName = formatSqlTypeName(col.sqlType, col.type);
+            result.visibleSymbols.push_back(std::move(ce));
+          }
+        }
+      }
+      result.visibleRelations.push_back(std::move(relEntry));
+    }
+  }
+}
+
 } // namespace
 
 std::vector<ScopeEntry> resolveLexicalScopeAt(Dialect dialect,
@@ -570,7 +1028,8 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
     std::size_t depth = 0;
     const ModelStatement *cur = enclosing;
     while (cur) {
-      collectFromQueryModel(comp->model, *cur, catalog, names, depth++, result.visibleSymbols, seen, depth0Rels);
+      collectFromQueryModel(comp->model, *cur, catalog, names, depth++, result.visibleSymbols, seen,
+                            depth0Rels, result.visibleRelations, result.visibleCtes, sentinelBegin);
       if (!cur->scope.parent || *cur->scope.parent == 0 || *cur->scope.parent > comp->model.queries.size())
         break;
       cur = &comp->model.queries[*cur->scope.parent - 1];
@@ -588,7 +1047,9 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
       }
     }
     if (!best) best = &comp->recoveredStatements.back();
-    if (best) collectFromRecoveredSelect(dialect, *comp, *best, catalog, names, result.visibleSymbols, seen, depth0Rels);
+    if (best)
+      collectFromRecoveredSelect(dialect, *comp, *best, catalog, names, result.visibleSymbols, seen,
+                                 depth0Rels, result.visibleRelations, result.visibleCtes, sentinelBegin);
   }
 
   // If the cursor is inside a procedural query whose SQL body failed top-level parse because
@@ -606,21 +1067,33 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
     if (queryStart != std::string::npos) {
       const std::string querySlice = patched.substr(queryStart);
       if (auto inner = compile(dialect, querySlice, options, catalog, names)) {
+        const std::size_t relSentinel = sentinelBegin >= queryStart ? sentinelBegin - queryStart : 0;
         if (!inner->model.empty()) {
           for (const auto &q : inner->model.queries)
-            collectFromQueryModel(inner->model, q, catalog, names, 0, result.visibleSymbols, seen, depth0Rels);
+            collectFromQueryModel(inner->model, q, catalog, names, 0, result.visibleSymbols, seen,
+                                  depth0Rels, result.visibleRelations, result.visibleCtes, relSentinel);
         } else if (!inner->recoveredStatements.empty()) {
           collectFromRecoveredSelect(dialect, *inner, inner->recoveredStatements.back(), catalog, names,
-                                     result.visibleSymbols, seen, depth0Rels);
+                                     result.visibleSymbols, seen, depth0Rels,
+                                     result.visibleRelations, result.visibleCtes, relSentinel);
         }
       }
     }
   }
 
-  result.joinHints = computeJoinHints(depth0Rels);
-
   const auto root = cstParsed.redRoot();
   const auto sentinelNode = findSentinelNode(root, sentinelBegin);
+
+  if (result.visibleRelations.empty() && comp) {
+    std::unordered_map<std::string, std::shared_ptr<TableDefinition>> cstCteDefs;
+    collectCteDefsFromCst(dialect, options, sentinelNode, sentinelBegin, result.visibleCtes, cstCteDefs,
+                          result.visibleSymbols, seen);
+    collectEnclosingCstScopeFallback(dialect, *comp, sentinelNode, sentinelBegin, catalog, names,
+                                     options, cstCteDefs, result, seen, depth0Rels);
+  }
+  result.resolvedFromAstOrCst = !result.visibleRelations.empty() || !result.visibleCtes.empty();
+  result.joinHints = computeJoinHints(depth0Rels);
+
   for (auto p = sentinelNode ? sentinelNode->parentNode() : nullptr; p; p = p->parentNode()) {
     switch (p->kind()) {
     case cst::SyntaxKind::QualifiedName: {
@@ -733,22 +1206,36 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
   }
 
   // Fallback token-based clause detection if error-recovery kept the sentinel outside a typed clause node.
-  if (result.clause == CstClauseKind::Unknown && comp) {
+  if (comp && (result.clause == CstClauseKind::Unknown || result.clause == CstClauseKind::FromClause ||
+               result.clause == CstClauseKind::CallArgument)) {
+    std::size_t pDepth = 0;
     for (auto it = comp->tokens.rbegin(); it != comp->tokens.rend(); ++it) {
-      if (it->range.end > sentinelBegin || it->kind != TokenKind::Word) continue;
+      if (it->range.end > sentinelBegin || it->kind == TokenKind::Comment) continue;
+      if (it->kind == TokenKind::Symbol) {
+        if (it->value == ")") { ++pDepth; continue; }
+        if (it->value == "(") {
+          if (pDepth == 0) break;
+          --pDepth;
+          continue;
+        }
+        if (pDepth == 0 && it->value == ";") break;
+        continue;
+      }
+      if (pDepth > 0 || it->kind != TokenKind::Word) continue;
       const std::string w = upperCopy(it->value);
-      if (w == "WHERE") { result.clause = CstClauseKind::WhereClause; break; }
+      if (w == "WHERE") { if (result.clause == CstClauseKind::Unknown) result.clause = CstClauseKind::WhereClause; break; }
       if (w == "ON") { result.clause = CstClauseKind::JoinCondition; break; }
-      if (w == "FROM" || w == "JOIN") { result.clause = CstClauseKind::FromClause; break; }
-      if (w == "SELECT") { result.clause = CstClauseKind::SelectList; break; }
-      if (w == "SET") { result.clause = CstClauseKind::UpdateSet; break; }
-      if (w == "HAVING") { result.clause = CstClauseKind::HavingClause; break; }
+      if (w == "FROM" || w == "JOIN" || w == "USING") { if (result.clause == CstClauseKind::Unknown) result.clause = CstClauseKind::FromClause; break; }
+      if (w == "SELECT") { if (result.clause == CstClauseKind::Unknown) result.clause = CstClauseKind::SelectList; break; }
+      if (w == "SET") { if (result.clause == CstClauseKind::Unknown) result.clause = CstClauseKind::UpdateSet; break; }
+      if (w == "HAVING") { if (result.clause == CstClauseKind::Unknown) result.clause = CstClauseKind::HavingClause; break; }
+      if (w == "QUALIFY" || w == "WINDOW" || w == "LIMIT" || w == "OFFSET" || w == "FETCH") break;
       if (w == "BY") {
         auto prev = std::next(it);
         if (prev != comp->tokens.rend() && prev->kind == TokenKind::Word) {
           const std::string pw = upperCopy(prev->value);
-          if (pw == "ORDER") { result.clause = CstClauseKind::OrderByClause; break; }
-          if (pw == "GROUP") { result.clause = CstClauseKind::GroupByClause; break; }
+          if (pw == "ORDER") { if (result.clause == CstClauseKind::Unknown) result.clause = CstClauseKind::OrderByClause; break; }
+          if (pw == "GROUP") { if (result.clause == CstClauseKind::Unknown) result.clause = CstClauseKind::GroupByClause; break; }
         }
       }
     }
@@ -760,20 +1247,27 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
       if (tok.range.begin >= sentinelBegin) break;
       if (tok.kind != TokenKind::Comment) pre.push_back(tok);
     }
+    auto assignColBefore = [&](std::size_t colIdx) {
+      const auto &colTok = pre[colIdx];
+      if (colTok.kind == TokenKind::Word || colTok.kind == TokenKind::Identifier) {
+        result.comparisonColumn = unquoteIdentifier(colTok.value);
+        if (colIdx >= 2 && pre[colIdx - 1].kind == TokenKind::Symbol &&
+            pre[colIdx - 1].value == "." &&
+            (pre[colIdx - 2].kind == TokenKind::Word ||
+             pre[colIdx - 2].kind == TokenKind::Identifier)) {
+          result.comparisonQualifier = unquoteIdentifier(pre[colIdx - 2].value);
+        }
+      }
+    };
     if (pre.size() >= 2 && pre.back().kind == TokenKind::Symbol &&
         (pre.back().value == "=" || pre.back().value == "<>" || pre.back().value == "!=" ||
          pre.back().value == "<" || pre.back().value == "<=" ||
          pre.back().value == ">" || pre.back().value == ">=")) {
-      const auto &colTok = pre[pre.size() - 2];
-      if (colTok.kind == TokenKind::Word || colTok.kind == TokenKind::Identifier) {
-        result.comparisonColumn = unquoteIdentifier(colTok.value);
-        if (pre.size() >= 4 && pre[pre.size() - 3].kind == TokenKind::Symbol &&
-            pre[pre.size() - 3].value == "." &&
-            (pre[pre.size() - 4].kind == TokenKind::Word ||
-             pre[pre.size() - 4].kind == TokenKind::Identifier)) {
-          result.comparisonQualifier = unquoteIdentifier(pre[pre.size() - 4].value);
-        }
-      }
+      assignColBefore(pre.size() - 2);
+    } else if (pre.size() >= 3 && pre.back().kind == TokenKind::Symbol && pre.back().value == "(" &&
+               pre[pre.size() - 2].kind == TokenKind::Word &&
+               upperCopy(pre[pre.size() - 2].value) == "IN") {
+      assignColBefore(pre.size() - 3);
     }
   }
 

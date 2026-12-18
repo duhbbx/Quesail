@@ -614,7 +614,7 @@ class Completer {
   void findOracleMacroOperand(const ModelStatement &query, std::size_t at);
   bool oracleMacroOperandGrammar();
   void recoveredAstScope(const Compilation &compiled, std::size_t at);
-  void partialScope();
+  void cstScopeFallback();
   bool windowReferenceGrammar();
   bool windowGrammar();
   bool fetchGrammar();
