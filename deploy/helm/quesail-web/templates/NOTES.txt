@@ -1,0 +1,8 @@
+Quesail Web HA deployment complete!
+
+1. Check pod status:
+   kubectl get pods -l "app.kubernetes.io/instance={{ .Release.Name }}"
+
+2. Verify health & cross-replica Redis/S3 status (after logging into Admin -> 系统运维 / HA):
+   kubectl port-forward svc/{{ include "quesail-web.fullname" . }} 8080:{{ .Values.service.port }}
+   curl http://127.0.0.1:8080/api/v1/health

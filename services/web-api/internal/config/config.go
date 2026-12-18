@@ -39,6 +39,17 @@ type Config struct {
 	ProxyPGAddr      string
 	ProxyMySQLAddr   string
 	ProxyRedisAddr   string
+	RedisAddr        string
+	RedisPassword    string
+	RedisChannel     string
+	StorageBackend   string // local | s3
+	S3Endpoint       string
+	S3Region         string
+	S3Bucket         string
+	S3AccessKey      string
+	S3SecretKey      string
+	S3Prefix         string
+	S3PathStyle      bool
 }
 
 // Default returns a Config populated from environment variables and sensible defaults.
@@ -63,6 +74,17 @@ func Default() Config {
 		ProxyPGAddr:      envOr("QUESAIL_PROXY_PG_ADDR", ":15432"),
 		ProxyMySQLAddr:   envOr("QUESAIL_PROXY_MYSQL_ADDR", ":13306"),
 		ProxyRedisAddr:   envOr("QUESAIL_PROXY_REDIS_ADDR", ":16379"),
+		RedisAddr:        strings.TrimSpace(os.Getenv("QUESAIL_REDIS_ADDR")),
+		RedisPassword:    os.Getenv("QUESAIL_REDIS_PASSWORD"),
+		RedisChannel:     envOr("QUESAIL_REDIS_CHANNEL", "quesail:events"),
+		StorageBackend:   strings.ToLower(envOr("QUESAIL_STORAGE_BACKEND", "local")),
+		S3Endpoint:       strings.TrimSpace(os.Getenv("QUESAIL_S3_ENDPOINT")),
+		S3Region:         envOr("QUESAIL_S3_REGION", "us-east-1"),
+		S3Bucket:         strings.TrimSpace(os.Getenv("QUESAIL_S3_BUCKET")),
+		S3AccessKey:      strings.TrimSpace(os.Getenv("QUESAIL_S3_ACCESS_KEY")),
+		S3SecretKey:      strings.TrimSpace(os.Getenv("QUESAIL_S3_SECRET_KEY")),
+		S3Prefix:         strings.Trim(strings.TrimSpace(os.Getenv("QUESAIL_S3_PREFIX")), "/"),
+		S3PathStyle:      envBool("QUESAIL_S3_PATH_STYLE", true),
 	}
 }
 
@@ -95,6 +117,12 @@ func ParseFlags(args []string) (Config, error) {
 	fs.StringVar(&cfg.ProxyPGAddr, "proxy-pg-addr", cfg.ProxyPGAddr, "Wire Proxy PostgreSQL listen address (empty to disable)")
 	fs.StringVar(&cfg.ProxyMySQLAddr, "proxy-mysql-addr", cfg.ProxyMySQLAddr, "Wire Proxy MySQL listen address (empty to disable)")
 	fs.StringVar(&cfg.ProxyRedisAddr, "proxy-redis-addr", cfg.ProxyRedisAddr, "Wire Proxy Redis listen address (empty to disable)")
+	fs.StringVar(&cfg.RedisAddr, "redis-addr", cfg.RedisAddr, "Optional Redis address for cross-replica SSE/event PubSub")
+	fs.StringVar(&cfg.RedisChannel, "redis-channel", cfg.RedisChannel, "Redis PubSub channel for cross-replica events")
+	fs.StringVar(&cfg.StorageBackend, "storage-backend", cfg.StorageBackend, "Artifact/recording storage backend (local|s3)")
+	fs.StringVar(&cfg.S3Endpoint, "s3-endpoint", cfg.S3Endpoint, "S3/MinIO/OSS endpoint URL")
+	fs.StringVar(&cfg.S3Region, "s3-region", cfg.S3Region, "S3 signing region")
+	fs.StringVar(&cfg.S3Bucket, "s3-bucket", cfg.S3Bucket, "S3 bucket name")
 
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err

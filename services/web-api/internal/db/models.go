@@ -716,6 +716,82 @@ type DistLock struct {
 	UpdatedMs    int64  `json:"updatedMs"`
 }
 
+// GitOpsRepo represents a configured GitHub/GitLab SQL repository binding.
+type GitOpsRepo struct {
+	ID               string `json:"id"`
+	RepoName         string `json:"repoName"`
+	Provider         string `json:"provider"` // github | gitlab
+	RepoURL          string `json:"repoUrl,omitempty"`
+	TargetBranch     string `json:"targetBranch"`
+	SQLPathGlob      string `json:"sqlPathGlob"`
+	AssetID          string `json:"assetId"`
+	AssetName        string `json:"assetName,omitempty"`
+	DatabaseName     string `json:"databaseName,omitempty"`
+	SchemaName       string `json:"schemaName,omitempty"`
+	WebhookSecret    string `json:"webhookSecret,omitempty"`
+	WebhookSecretSet bool   `json:"webhookSecretSet,omitempty"`
+	CommentAPIToken  string `json:"commentApiToken,omitempty"`
+	CommentTokenSet  bool   `json:"commentTokenSet,omitempty"`
+	AutoCreateTicket bool   `json:"autoCreateTicket"`
+	Enabled          bool   `json:"enabled"`
+	CreatedMs        int64  `json:"createdMs"`
+	UpdatedMs        int64  `json:"updatedMs"`
+}
+
+// GitOpsRun records one GitOps PR check or merge auto-ticket execution.
+type GitOpsRun struct {
+	ID           string          `json:"id"`
+	RepoID       string          `json:"repoId"`
+	RepoName     string          `json:"repoName"`
+	EventType    string          `json:"eventType"` // pull_request | merge | simulate
+	Branch       string          `json:"branch,omitempty"`
+	CommitSHA    string          `json:"commitSha,omitempty"`
+	PRNumber     string          `json:"prNumber,omitempty"`
+	ActorName    string          `json:"actorName,omitempty"`
+	FilesCount   int             `json:"filesCount"`
+	PolicyStatus string          `json:"policyStatus"` // passed | warning | blocked
+	Summary      string          `json:"summary"`
+	ReportJSON   json.RawMessage `json:"report,omitempty"`
+	TicketID     string          `json:"ticketId,omitempty"`
+	TicketNo     string          `json:"ticketNo,omitempty"`
+	CreatedMs    int64           `json:"createdMs"`
+}
+
+// PamRotationPolicy controls periodic automated password rotation for a database or SSH account.
+type PamRotationPolicy struct {
+	ID             string `json:"id"`
+	AssetID        string `json:"assetId"`
+	AssetName      string `json:"assetName,omitempty"`
+	DriverKey      string `json:"driverKey,omitempty"`
+	EnvTier        string `json:"envTier,omitempty"`
+	AccountName    string `json:"accountName"`
+	RotationDays   int    `json:"rotationDays"`
+	PasswordLength int    `json:"passwordLength"`
+	KickSessions   bool   `json:"kickSessions"`
+	Enabled        bool   `json:"enabled"`
+	LastRotatedMs  int64  `json:"lastRotatedMs"`
+	LastStatus     string `json:"lastStatus,omitempty"`
+	LastError      string `json:"lastError,omitempty"`
+	NextDueMs      int64  `json:"nextDueMs"`
+	CreatedMs      int64  `json:"createdMs"`
+	UpdatedMs      int64  `json:"updatedMs"`
+}
+
+// PamRotationLog records an immutable password rotation attempt without ever storing secrets.
+type PamRotationLog struct {
+	ID             string `json:"id"`
+	PolicyID       string `json:"policyId"`
+	AssetID        string `json:"assetId"`
+	AssetName      string `json:"assetName,omitempty"`
+	AccountName    string `json:"accountName"`
+	Status         string `json:"status"` // succeeded | failed
+	Verified       bool   `json:"verified"`
+	KickedSessions int    `json:"kickedSessions"`
+	TriggeredBy    string `json:"triggeredBy"`
+	Message        string `json:"message,omitempty"`
+	RotatedMs      int64  `json:"rotatedMs"`
+}
+
 func nullStr(s string) sql.NullString {
 	if s == "" {
 		return sql.NullString{}

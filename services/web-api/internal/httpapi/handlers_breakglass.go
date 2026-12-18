@@ -548,4 +548,5 @@ func (s *Server) sweepExpiredPrivileges(ctx context.Context) {
 		s.events.Broadcast("wire_proxy.updated", map[string]any{"expired": expiredCnt})
 	}
 	s.runScheduledPIIScanIfDue(ctx)
+	s.sweepDuePamRotations(ctx)
 }

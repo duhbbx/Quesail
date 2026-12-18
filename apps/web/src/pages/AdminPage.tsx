@@ -33,6 +33,7 @@ import {
   ApiOutlined,
   BellOutlined,
   BgColorsOutlined,
+  BranchesOutlined,
   CheckCircleOutlined,
   CloseCircleOutlined,
   CloudDownloadOutlined,
@@ -93,6 +94,8 @@ import { SensitiveDataPanel } from '../components/admin/SensitiveDataPanel';
 import { BreakGlassPanel } from '../components/admin/BreakGlassPanel';
 import { NotificationChannelsPanel } from '../components/admin/NotificationChannelsPanel';
 import { WireProxyEdgePanel } from '../components/admin/WireProxyEdgePanel';
+import { GitOpsPanel } from '../components/admin/GitOpsPanel';
+import { PamVaultPanel } from '../components/admin/PamVaultPanel';
 import { SsoSecurityPanel } from '../components/admin/SsoSecurityPanel';
 import { DataAccessPolicyPanel } from '../components/admin/DataAccessPolicyPanel';
 import { OpenApiExplorerPanel } from '../components/admin/OpenApiExplorerPanel';
@@ -455,7 +458,8 @@ export const AdminPage: React.FC = () => {
           },
           { key: 'roles', icon: <TeamOutlined />, label: t('admin.tabRoles') },
           { key: 'projects', icon: <FolderOutlined />, label: t('admin.tabProjects') },
-          { key: 'break-glass', icon: <FireOutlined />, label: '临时提权与紧急通道' }
+          { key: 'break-glass', icon: <FireOutlined />, label: '临时提权与紧急通道' },
+          { key: 'pam', icon: <KeyOutlined />, label: 'PAM 改密托管' }
         ]
       },
       {
@@ -470,6 +474,7 @@ export const AdminPage: React.FC = () => {
           { key: 'sensitive-data', icon: <LockOutlined />, label: '敏感数据与脱敏' },
           { key: 'data-access-policies', icon: <LockOutlined />, label: '行列级访问控制' },
           { key: 'sql-lint', icon: <CodeOutlined />, label: 'SQL 规范规则' },
+          { key: 'gitops', icon: <BranchesOutlined />, label: 'GitOps 流水线' },
           { key: 'ssh-rules', icon: <CodeOutlined />, label: t('admin.tabSshRules') }
         ]
       },
@@ -2517,6 +2522,34 @@ export const AdminPage: React.FC = () => {
                     <Statistic title="Goroutines" value={haStatus.goroutines} />
                     <Statistic title="运行时长 (s)" value={Math.round(haStatus.uptimeSec)} />
                     <Statistic title="分布式租约锁数" value={haStatus.distLocks.length} />
+                    <Statistic
+                      title="录制存储后端"
+                      value={(haStatus.storageBackend || 'local').toUpperCase()}
+                      suffix={
+                        haStatus.s3Bucket ? (
+                          <Tag color="blue" style={{ marginLeft: 6 }}>
+                            {haStatus.s3Bucket}
+                          </Tag>
+                        ) : undefined
+                      }
+                    />
+                    <Statistic
+                      title="跨副本 Redis 总线"
+                      value={
+                        haStatus.redisBus?.enabled
+                          ? haStatus.redisBus.connected
+                            ? '已连接'
+                            : '重连中'
+                          : '未启用'
+                      }
+                      suffix={
+                        haStatus.redisBus?.enabled ? (
+                          <Tag color={haStatus.redisBus.connected ? 'green' : 'orange'} style={{ marginLeft: 6 }}>
+                            发 {haStatus.redisBus.publishedTotal} / 收 {haStatus.redisBus.receivedTotal}
+                          </Tag>
+                        ) : undefined
+                      }
+                    />
                   </Space>
 
                   <div>
@@ -2608,6 +2641,15 @@ export const AdminPage: React.FC = () => {
           </Space>
         );
       }
+      case 'gitops':
+        return (
+          <GitOpsPanel
+            assets={assets}
+            onOpenTicket={(ticketId) => navigate('/tickets', { state: { openTicketId: ticketId } })}
+          />
+        );
+      case 'pam':
+        return <PamVaultPanel assets={assets} />;
       case 'drivers':
         return <DriverManagerPanel initialDriverKey={driverFilterKey} />;
       default:

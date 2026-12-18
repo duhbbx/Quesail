@@ -64,6 +64,27 @@ var documentedEndpoints = []apiEndpointDef{
 	{Method: "POST", Path: "/tickets/{ticketId}/execute", Tag: "Governance & Tickets", Summary: "执行已审批工单（支持 forceOnDrift）", Perm: "ticket:execute"},
 	{Method: "GET", Path: "/tickets/approvers", Tag: "Governance & Tickets", Summary: "列出可转交审批成员", Perm: "ticket:approve"},
 	{Method: "GET", Path: "/tickets/export", Tag: "Governance & Tickets", Summary: "导出工单审批台账 (CSV/JSON)"},
+	{Method: "POST", Path: "/tickets/{ticketId}/rollback", Tag: "Governance & Tickets", Summary: "发起精准对象回滚或行级快照回滚工单", Perm: "ticket:submit_sql"},
+	{Method: "POST", Path: "/tickets/{ticketId}/post-check", Tag: "Governance & Tickets", Summary: "触发变更执行后自动健康验收巡检", Perm: "ticket:execute"},
+	{Method: "POST", Path: "/tickets/batch-approve", Tag: "Governance & Tickets", Summary: "批量审批通过或驳回工单（含 SoD 与 prod MFA 校验）", Perm: "ticket:approve"},
+	{Method: "GET", Path: "/tickets/governance-policy", Tag: "Governance & Tickets", Summary: "获取 SLA 时效与快捷驳回标签配置"},
+	{Method: "PUT", Path: "/tickets/governance-policy", Tag: "Governance & Tickets", Summary: "更新 SLA 时效与快捷驳回标签配置", Perm: "workflows:manage"},
+	{Method: "GET", Path: "/tickets/delegations", Tag: "Governance & Tickets", Summary: "查询审批代理人列表"},
+	{Method: "POST", Path: "/tickets/delegations", Tag: "Governance & Tickets", Summary: "新增或更新审批代理规则"},
+	{Method: "DELETE", Path: "/tickets/delegations/{delegationId}", Tag: "Governance & Tickets", Summary: "删除审批代理规则"},
+
+	// GitOps & PAM
+	{Method: "GET", Path: "/gitops/repos", Tag: "GitOps & PAM", Summary: "列出 GitOps 仓库绑定配置", Perm: "workflows:manage"},
+	{Method: "POST", Path: "/gitops/repos", Tag: "GitOps & PAM", Summary: "保存 GitOps 仓库与目标数据源绑定", Perm: "workflows:manage"},
+	{Method: "DELETE", Path: "/gitops/repos/{repoId}", Tag: "GitOps & PAM", Summary: "删除 GitOps 仓库绑定", Perm: "workflows:manage"},
+	{Method: "GET", Path: "/gitops/runs", Tag: "GitOps & PAM", Summary: "查询 GitOps PR 检查与自动发单历史", Perm: "workflows:manage"},
+	{Method: "POST", Path: "/gitops/repos/{repoId}/simulate", Tag: "GitOps & PAM", Summary: "本地模拟触发 GitOps PR/Merge 审核流水线", Perm: "workflows:manage"},
+	{Method: "POST", Path: "/callbacks/gitops/{repoId}", Tag: "GitOps & PAM", Summary: "GitHub/GitLab Webhook 签名回调入口", Public: true},
+	{Method: "GET", Path: "/pam/policies", Tag: "GitOps & PAM", Summary: "列出 PAM 特权账号自动改密轮换策略", Perm: "assets:manage"},
+	{Method: "POST", Path: "/pam/policies", Tag: "GitOps & PAM", Summary: "创建或更新 PAM 密码轮换策略", Perm: "assets:manage"},
+	{Method: "DELETE", Path: "/pam/policies/{policyId}", Tag: "GitOps & PAM", Summary: "删除 PAM 轮换策略", Perm: "assets:manage"},
+	{Method: "POST", Path: "/pam/policies/{policyId}/rotate-now", Tag: "GitOps & PAM", Summary: "立即执行 PAM 改密轮换与连通性验证（Step-Up MFA）", Perm: "assets:manage"},
+	{Method: "GET", Path: "/pam/logs", Tag: "GitOps & PAM", Summary: "查询 PAM 密码轮换不可变审计历史", Perm: "assets:manage"},
 
 	// Notifications
 	{Method: "GET", Path: "/notifications", Tag: "Notifications", Summary: "查询个人统一站内消息列表"},

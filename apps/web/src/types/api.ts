@@ -4245,3 +4245,149 @@ export interface OpenApiDocument {
     >
   >;
 }
+
+// Track 1 (Governance Last-Mile) & Track 2 (D-Phase 2) extensions
+export interface RedisBusStats {
+  enabled: boolean;
+  connected: boolean;
+  addr?: string;
+  channel?: string;
+  publishedTotal: number;
+  receivedTotal: number;
+  errorsTotal: number;
+  lastError?: string;
+}
+
+export interface HaClusterStatus {
+  storageBackend?: string;
+  s3Bucket?: string;
+  redisBus?: RedisBusStats;
+}
+
+export interface TicketPostCheckItem {
+  target: string;
+  objectKind?: string;
+  checkType: string;
+  status: 'passed' | 'warning' | 'failed';
+  summary: string;
+}
+
+export interface TicketPostCheckReport {
+  status: 'passed' | 'warning' | 'failed';
+  checkedAtMs: number;
+  checkedBy?: string;
+  summary: string;
+  items: TicketPostCheckItem[];
+}
+
+export interface TicketPayload {
+  postCheck?: TicketPostCheckReport;
+  slaNotifiedAtMs?: number;
+}
+
+export interface TicketGovernancePolicy {
+  pendingSlaHours: number;
+  approvedValidHours: number;
+  autoExpireApproved: boolean;
+  escalationRoleCode: string;
+  quickRejectReasons: string[];
+}
+
+export interface ApproverDelegation {
+  id: string;
+  delegatorId: string;
+  delegatorName?: string;
+  delegateId: string;
+  delegateName?: string;
+  startMs: number;
+  endMs: number;
+  reason?: string;
+  enabled: boolean;
+  createdMs: number;
+}
+
+export interface BatchApproveResult {
+  succeeded: TicketItem[];
+  failed: Array<{ ticketId: string; error: string }>;
+  succeededCount: number;
+  failedCount: number;
+}
+
+export interface GitOpsRepo {
+  id: string;
+  repoName: string;
+  provider: 'github' | 'gitlab' | string;
+  repoUrl?: string;
+  targetBranch: string;
+  sqlPathGlob: string;
+  assetId: string;
+  assetName?: string;
+  databaseName?: string;
+  schemaName?: string;
+  webhookSecret?: string;
+  webhookSecretSet?: boolean;
+  commentApiToken?: string;
+  commentTokenSet?: boolean;
+  autoCreateTicket: boolean;
+  enabled: boolean;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface GitOpsRun {
+  id: string;
+  repoId: string;
+  repoName: string;
+  eventType: string;
+  branch?: string;
+  commitSha?: string;
+  prNumber?: string;
+  actorName?: string;
+  filesCount: number;
+  policyStatus: 'passed' | 'warning' | 'blocked' | string;
+  summary: string;
+  report?: {
+    assetName?: string;
+    envTier?: string;
+    files?: Array<{ path: string; sql?: string }>;
+    violations?: Array<{ ruleId: string; reason: string; action: string }>;
+    objectDiffs?: ObjectDiffItem[];
+    commentPosted?: boolean;
+  };
+  ticketId?: string;
+  ticketNo?: string;
+  createdMs: number;
+}
+
+export interface PamRotationPolicy {
+  id: string;
+  assetId: string;
+  assetName?: string;
+  driverKey?: string;
+  envTier?: string;
+  accountName: string;
+  rotationDays: number;
+  passwordLength: number;
+  kickSessions: boolean;
+  enabled: boolean;
+  lastRotatedMs: number;
+  lastStatus?: string;
+  lastError?: string;
+  nextDueMs: number;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface PamRotationLog {
+  id: string;
+  policyId: string;
+  assetId: string;
+  assetName?: string;
+  accountName: string;
+  status: 'succeeded' | 'failed' | string;
+  verified: boolean;
+  kickedSessions: number;
+  triggeredBy: string;
+  message?: string;
+  rotatedMs: number;
+}

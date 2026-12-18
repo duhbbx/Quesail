@@ -52,6 +52,7 @@ type Server struct {
 	spa          http.Handler
 	migHub       *migrationHub
 	events       *events.Hub
+	redisBus     *events.RedisBus
 	wsTickets    *auth.WSTicketStore
 	onlineDDL    *onlineddl.Manager
 	edgeHub      *edgeagent.Hub
@@ -143,6 +144,14 @@ func NewServer(d Deps) *Server {
 		bgCtx:        bgCtx,
 		bgCancel:     bgCancel,
 	}
+	if d.Config.RedisAddr != "" {
+		srv.redisBus = events.NewRedisBus(d.Config.RedisAddr, d.Config.RedisPassword, d.Config.RedisChannel, nodeID, evHub)
+	}
+	if srv.ticket != nil {
+		srv.ticket.SetDelegationResolver(func(ctx context.Context, userIDs []string) []string {
+			return srv.resolveActiveDelegatesForUsers(ctx, userIDs)
+		})
+	}
 	if d.Config.DriversDir != "" {
 		if srv.inspection != nil {
 			srv.inspection.SetDriversDir(d.Config.DriversDir)
@@ -180,6 +189,9 @@ func NewServer(d Deps) *Server {
 
 // Close stops background workers owned by the Server.
 func (s *Server) Close() {
+	if s.redisBus != nil {
+		s.redisBus.Close()
+	}
 	if s.siem != nil {
 		s.siem.Close()
 	}
@@ -321,6 +333,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/tickets/{ticketId}/events", s.rbac.Middleware("", s.handleTicketEventsSSE))
 	mux.HandleFunc("GET /api/v1/tickets/{ticketId}/snapshots", s.rbac.Middleware("", s.handleListTicketSnapshots))
 	mux.HandleFunc("POST /api/v1/tickets/{ticketId}/rollback", s.rbac.Middleware("ticket:submit_sql", s.handleRollbackTicket))
+	mux.HandleFunc("POST /api/v1/tickets/{ticketId}/post-check", s.rbac.Middleware("ticket:execute", s.handleRunTicketPostCheck))
+	mux.HandleFunc("POST /api/v1/tickets/batch-approve", s.rbac.Middleware("ticket:approve", s.handleBatchApproveTickets))
+	mux.HandleFunc("GET /api/v1/tickets/governance-policy", s.rbac.Middleware("", s.handleGetTicketGovernancePolicy))
+	mux.HandleFunc("PUT /api/v1/tickets/governance-policy", s.rbac.Middleware("workflows:manage", s.handlePutTicketGovernancePolicy))
+	mux.HandleFunc("GET /api/v1/tickets/delegations", s.rbac.Middleware("", s.handleListTicketDelegations))
+	mux.HandleFunc("POST /api/v1/tickets/delegations", s.rbac.Middleware("", s.handleUpsertTicketDelegation))
+	mux.HandleFunc("DELETE /api/v1/tickets/delegations/{delegationId}", s.rbac.Middleware("", s.handleDeleteTicketDelegation))
 	mux.HandleFunc("GET /api/v1/releases", s.rbac.Middleware("", s.handleListReleases))
 	mux.HandleFunc("POST /api/v1/releases", s.rbac.Middleware("", s.handleCreateRelease))
 	mux.HandleFunc("GET /api/v1/releases/{releaseId}", s.rbac.Middleware("", s.handleGetRelease))
@@ -452,6 +471,20 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/v1/system/ha-status", s.rbac.Middleware("settings:manage", s.handleGetHaStatus))
 	mux.HandleFunc("POST /api/v1/system/dist-lock/acquire", s.rbac.Middleware("settings:manage", s.handleAcquireDistLock))
+
+	// D-Phase 2: GitOps PR Pipeline & PAM Password Rotation
+	mux.HandleFunc("GET /api/v1/gitops/repos", s.rbac.Middleware("workflows:manage", s.handleListGitOpsRepos))
+	mux.HandleFunc("POST /api/v1/gitops/repos", s.rbac.Middleware("workflows:manage", s.handleSaveGitOpsRepo))
+	mux.HandleFunc("DELETE /api/v1/gitops/repos/{repoId}", s.rbac.Middleware("workflows:manage", s.handleDeleteGitOpsRepo))
+	mux.HandleFunc("GET /api/v1/gitops/runs", s.rbac.Middleware("workflows:manage", s.handleListGitOpsRuns))
+	mux.HandleFunc("POST /api/v1/gitops/repos/{repoId}/simulate", s.rbac.Middleware("workflows:manage", s.handleSimulateGitOpsRepo))
+	mux.HandleFunc("POST /api/v1/callbacks/gitops/{repoId}", s.handleGitOpsWebhook)
+	mux.HandleFunc("GET /api/v1/pam/policies", s.rbac.Middleware("assets:manage", s.handleListPamPolicies))
+	mux.HandleFunc("POST /api/v1/pam/policies", s.rbac.Middleware("assets:manage", s.handleSavePamPolicy))
+	mux.HandleFunc("DELETE /api/v1/pam/policies/{policyId}", s.rbac.Middleware("assets:manage", s.handleDeletePamPolicy))
+	mux.HandleFunc("POST /api/v1/pam/policies/{policyId}/rotate-now", s.rbac.Middleware("assets:manage", s.handleRotatePamPolicyNow))
+	mux.HandleFunc("GET /api/v1/pam/logs", s.rbac.Middleware("assets:manage", s.handleListPamLogs))
+
 	mux.HandleFunc("GET /api/v1/openapi.json", s.handleOpenAPIJSON)
 	mux.HandleFunc("GET /api/v1/openapi.yaml", s.handleOpenAPIYAML)
 	mux.HandleFunc("GET /api/v1/docs", s.handleOpenAPIDocsPage)

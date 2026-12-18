@@ -674,6 +674,7 @@ func (s *Server) processDueTicketSchedules(ctx context.Context) {
 	if ok, err := s.store.TryAcquireDistLock(ctx, "scheduler:ticket_exec", firstString(s.nodeID, "node-local"), 4000); err != nil || !ok {
 		return
 	}
+	defer s.sweepTicketGovernanceSLA(ctx)
 	due, err := s.store.ListDueTicketSchedules(ctx, time.Now().UnixMilli())
 	if err != nil || len(due) == 0 {
 		return
@@ -851,6 +852,26 @@ func (s *Server) handlePrometheusMetrics(w http.ResponseWriter, r *http.Request)
 	fmt.Fprintf(&b, "# HELP quesail_events_subscribers Active SSE event stream subscribers on this node.\n")
 	fmt.Fprintf(&b, "# TYPE quesail_events_subscribers gauge\n")
 	fmt.Fprintf(&b, "quesail_events_subscribers %d\n", sseSubs)
+
+	if s.redisBus != nil {
+		rs := s.redisBus.Stats()
+		connVal := 0
+		if rs.Connected {
+			connVal = 1
+		}
+		fmt.Fprintf(&b, "# HELP quesail_redis_bus_connected Whether the Redis cross-replica event bus is connected (1/0).\n")
+		fmt.Fprintf(&b, "# TYPE quesail_redis_bus_connected gauge\n")
+		fmt.Fprintf(&b, "quesail_redis_bus_connected %d\n", connVal)
+		fmt.Fprintf(&b, "# HELP quesail_redis_bus_published_total Total SSE events published to Redis Pub/Sub.\n")
+		fmt.Fprintf(&b, "# TYPE quesail_redis_bus_published_total counter\n")
+		fmt.Fprintf(&b, "quesail_redis_bus_published_total %d\n", rs.PublishedTotal)
+		fmt.Fprintf(&b, "# HELP quesail_redis_bus_received_total Total remote-node SSE events received from Redis Pub/Sub.\n")
+		fmt.Fprintf(&b, "# TYPE quesail_redis_bus_received_total counter\n")
+		fmt.Fprintf(&b, "quesail_redis_bus_received_total %d\n", rs.ReceivedTotal)
+		fmt.Fprintf(&b, "# HELP quesail_redis_bus_errors_total Total Redis Pub/Sub transport or codec errors.\n")
+		fmt.Fprintf(&b, "# TYPE quesail_redis_bus_errors_total counter\n")
+		fmt.Fprintf(&b, "quesail_redis_bus_errors_total %d\n", rs.ErrorsTotal)
+	}
 
 	var activeLocks int
 	if s.store != nil {

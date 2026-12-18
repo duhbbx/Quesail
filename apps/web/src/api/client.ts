@@ -3,12 +3,14 @@ import type {
   AiChatRequest,
   AiChatResponse,
   AiConfigResponse,
+  ApproverDelegation,
   AssetDiagnosticResult,
   AssetItem,
   AuditChainVerifyReport,
   AuditLogItem,
   AuthProviderConfig,
   AuthUser,
+  BatchApproveResult,
   CatalogNode,
   CatalogResponse,
   ComplianceReport,
@@ -55,6 +57,8 @@ import type {
   ExplainResponse,
   ExportJobItem,
   FormatSqlResponse,
+  GitOpsRepo,
+  GitOpsRun,
   GlobalSearchResponse,
   HaClusterStatus,
   HealthResponse,
@@ -72,6 +76,8 @@ import type {
   ObjectSourceResponse,
   OpenApiDocument,
   OptimizeSqlResponse,
+  PamRotationLog,
+  PamRotationPolicy,
   PiiAutoScanConfig,
   PlatformPreferences,
   PolicyCheckResponse,
@@ -118,9 +124,11 @@ import type {
   TableDetailResponse,
   TerminalColorPreset,
   TicketApproverOption,
+  TicketGovernancePolicy,
   TicketImpactReport,
   TicketItem,
   TicketPayload,
+  TicketPostCheckReport,
   TicketScheduleInfo,
   UserAssetGrant,
   UserConnectionLayout,
@@ -1939,10 +1947,72 @@ export const api = {
       body: JSON.stringify(payload ?? { all: true })
     }),
 
-  createRollbackTicket: async (ticketId: string): Promise<TicketItem> => {
-    const raw = await request<RawRecord>(`/tickets/${ticketId}/rollback`, { method: 'POST' });
+  createRollbackTicket: async (
+    ticketId: string,
+    mode: 'auto' | 'exact_object' | 'dml_snapshot' = 'auto'
+  ): Promise<TicketItem> => {
+    const raw = await request<RawRecord>(`/tickets/${ticketId}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ mode })
+    });
     return normalizeTicket(raw);
   },
+
+  runTicketPostCheck: async (ticketId: string): Promise<{ postCheck: TicketPostCheckReport; ticket?: TicketItem }> => {
+    const raw = await request<{ postCheck: TicketPostCheckReport; ticket?: RawRecord }>(`/tickets/${ticketId}/post-check`, {
+      method: 'POST',
+      body: JSON.stringify({})
+    });
+    return {
+      postCheck: raw.postCheck,
+      ticket: raw.ticket ? normalizeTicket(raw.ticket) : undefined
+    };
+  },
+
+  batchApproveTickets: async (payload: {
+    ticketIds: string[];
+    decision: 'approve' | 'reject';
+    remark?: string;
+  }): Promise<BatchApproveResult> => {
+    const raw = await request<{
+      succeeded?: RawRecord[] | null;
+      failed?: Array<{ ticketId: string; error: string }> | null;
+      succeededCount?: number;
+      failedCount?: number;
+    }>('/tickets/batch-approve', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    const succeeded = Array.isArray(raw.succeeded) ? raw.succeeded.map((item) => normalizeTicket(item)) : [];
+    const failed = Array.isArray(raw.failed) ? raw.failed : [];
+    return {
+      succeeded,
+      failed,
+      succeededCount: raw.succeededCount ?? succeeded.length,
+      failedCount: raw.failedCount ?? failed.length
+    };
+  },
+
+  getTicketGovernancePolicy: () =>
+    request<{ policy: TicketGovernancePolicy }>('/tickets/governance-policy', { method: 'GET' }),
+
+  saveTicketGovernancePolicy: (policy: TicketGovernancePolicy) =>
+    request<{ policy: TicketGovernancePolicy }>('/tickets/governance-policy', {
+      method: 'PUT',
+      body: JSON.stringify(policy)
+    }),
+
+  listTicketDelegations: async (): Promise<{ items: ApproverDelegation[] }> =>
+    ensureItems(await request<{ items?: ApproverDelegation[] | null }>('/tickets/delegations', { method: 'GET' })),
+
+  saveTicketDelegation: (payload: Partial<ApproverDelegation>) =>
+    request<{ item: ApproverDelegation }>('/tickets/delegations', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  deleteTicketDelegation: (delegationId: string) =>
+    request<{ deleted: boolean }>(`/tickets/delegations/${delegationId}`, { method: 'DELETE' }),
 
   // Inspections & Diagnostics
   listInspectionSchedules: async (): Promise<{ items: InspectionSchedule[] }> =>
@@ -3018,7 +3088,64 @@ export const api = {
 
   getOpenApiSpec: () => request<OpenApiDocument>('/openapi.json', { method: 'GET' }),
 
-  getHaStatus: () => request<HaClusterStatus>('/system/ha-status', { method: 'GET' })
+  getHaStatus: () => request<HaClusterStatus>('/system/ha-status', { method: 'GET' }),
+
+  listGitOpsRepos: async (): Promise<{ items: GitOpsRepo[] }> =>
+    ensureItems(await request<{ items?: GitOpsRepo[] | null }>('/gitops/repos', { method: 'GET' })),
+
+  saveGitOpsRepo: (payload: Partial<GitOpsRepo>) =>
+    request<{ item: GitOpsRepo }>('/gitops/repos', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  deleteGitOpsRepo: (repoId: string) =>
+    request<{ deleted: boolean }>(`/gitops/repos/${repoId}`, { method: 'DELETE' }),
+
+  listGitOpsRuns: async (repoId?: string, limit = 50): Promise<{ items: GitOpsRun[] }> => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (repoId) qs.set('repoId', repoId);
+    return ensureItems(await request<{ items?: GitOpsRun[] | null }>(`/gitops/runs?${qs.toString()}`, { method: 'GET' }));
+  },
+
+  simulateGitOpsRepo: (
+    repoId: string,
+    payload: {
+      eventType: 'pull_request' | 'merge' | 'push';
+      branch?: string;
+      prNumber?: string;
+      files: Array<{ path: string; sql: string }>;
+      autoCreateTicket?: boolean;
+    }
+  ) =>
+    request<{ item: GitOpsRun }>(`/gitops/repos/${repoId}/simulate`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  listPamPolicies: async (): Promise<{ items: PamRotationPolicy[] }> =>
+    ensureItems(await request<{ items?: PamRotationPolicy[] | null }>('/pam/policies', { method: 'GET' })),
+
+  savePamPolicy: (payload: Partial<PamRotationPolicy>) =>
+    request<{ item: PamRotationPolicy }>('/pam/policies', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  deletePamPolicy: (policyId: string) =>
+    request<{ deleted: boolean }>(`/pam/policies/${policyId}`, { method: 'DELETE' }),
+
+  rotatePamPolicyNow: (policyId: string) =>
+    request<{ policy: PamRotationPolicy; log: PamRotationLog }>(`/pam/policies/${policyId}/rotate-now`, {
+      method: 'POST',
+      body: JSON.stringify({})
+    }),
+
+  listPamLogs: async (policyId?: string, limit = 50): Promise<{ items: PamRotationLog[] }> => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (policyId) qs.set('policyId', policyId);
+    return ensureItems(await request<{ items?: PamRotationLog[] | null }>(`/pam/logs?${qs.toString()}`, { method: 'GET' }));
+  }
 };
 
 export function buildSshWsUrl(assetId: string, ticket: string): string {

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -59,7 +60,20 @@ func main() {
 		log.Fatalf("crypto vault init failed: %v", err)
 	}
 
-	recStorage, err := recording.NewLocalFSStorage(cfg.RecordingsDir)
+	var recStorage recording.RecordingStorage
+	if strings.EqualFold(cfg.StorageBackend, "s3") {
+		recStorage, err = recording.NewS3Storage(recording.S3Config{
+			Endpoint:  cfg.S3Endpoint,
+			Region:    cfg.S3Region,
+			Bucket:    cfg.S3Bucket,
+			AccessKey: cfg.S3AccessKey,
+			SecretKey: cfg.S3SecretKey,
+			Prefix:    cfg.S3Prefix,
+			PathStyle: cfg.S3PathStyle,
+		})
+	} else {
+		recStorage, err = recording.NewLocalFSStorage(cfg.RecordingsDir)
+	}
 	if err != nil {
 		log.Fatalf("recording storage init failed: %v", err)
 	}
