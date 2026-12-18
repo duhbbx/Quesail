@@ -16,6 +16,7 @@
 #include "date_function.hpp"
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/completion_match.hpp"
+#include "quesail/sql/compiler/scope_resolver.hpp"
 #include "sqlserver_type_methods.hpp"
 #include "sqlserver_local_scalar.hpp"
 #include "sqlserver_dynamic.hpp"
@@ -1139,6 +1140,8 @@ class Completer {
   };
   std::optional<ExpectedComparisonType> resolvePrecedingColumnType(std::size_t endIdx);
   std::optional<ExpectedComparisonType> expectedComparisonType();
+  std::optional<CompletionCstContext> cstContext_;
+  const CompletionCstContext &ensureCstContext();
   void grammarKeyword(const std::string &word, const char *detail, int priority);
   void keywords();
 

@@ -253,8 +253,25 @@ auto Completer::resolvePrecedingColumnType(std::size_t endIdx) -> std::optional<
     return foundType;
   }
 
+const CompletionCstContext &Completer::ensureCstContext() {
+    if (!cstContext_) {
+      if (source.size() <= 32768) {
+        cstContext_ = analyzeCompletionContext(dialect, source, cursor, catalog, names, options.language);
+      } else {
+        cstContext_.emplace();
+      }
+    }
+    return *cstContext_;
+  }
+
 auto Completer::expectedComparisonType() -> std::optional<ExpectedComparisonType> {
     if (expect != Expect::Expression || before.empty()) return std::nullopt;
+    auto cstFallback = [&]() -> std::optional<ExpectedComparisonType> {
+      const auto &cstCtx = ensureCstContext();
+      if (cstCtx.expectedType != ValueType::Unknown || cstCtx.expectedTypeFamily != TypeFamily::Unknown)
+        return ExpectedComparisonType{cstCtx.expectedType, cstCtx.expectedTypeFamily, false};
+      return std::nullopt;
+    };
     auto prevNonComment = [&](std::size_t end) -> std::optional<std::size_t> {
       while (end > 0) {
         --end;
@@ -263,7 +280,7 @@ auto Completer::expectedComparisonType() -> std::optional<ExpectedComparisonType
       return std::nullopt;
     };
     const auto opIdxOpt = prevNonComment(before.size());
-    if (!opIdxOpt) return std::nullopt;
+    if (!opIdxOpt) return cstFallback();
     std::size_t opIdx = *opIdxOpt;
     std::size_t lhsEnd = opIdx;
     const auto &opTok = before[opIdx];
@@ -280,8 +297,9 @@ auto Completer::expectedComparisonType() -> std::optional<ExpectedComparisonType
         }
       }
     }
-    if (!matchedOp) return std::nullopt;
-    return resolvePrecedingColumnType(lhsEnd);
+    if (!matchedOp) return cstFallback();
+    if (auto resolved = resolvePrecedingColumnType(lhsEnd)) return resolved;
+    return cstFallback();
   }
 
 void Completer::suggestJoinOnConditions() {
@@ -333,7 +351,21 @@ void Completer::suggestJoinOnConditions() {
         }
       }
     }
-    if (!inJoinOn || !sawJoin) return;
+    if (!inJoinOn || !sawJoin) {
+      if (source.size() <= 32768 && visible.size() >= 2) {
+        const auto &cstCtx = ensureCstContext();
+        if (cstCtx.clause == CstClauseKind::JoinCondition) {
+          for (const auto &hint : cstCtx.joinHints) {
+            const std::string expr = spelling(hint.leftAlias, false) + "." + spelling(hint.leftColumn, false) +
+                                     " = " + spelling(hint.rightAlias, false) + "." + spelling(hint.rightColumn, false);
+            const std::string detail = hint.constraintName.empty() ? "suggested join condition"
+                                                                   : ("FK: " + hint.constraintName);
+            add(expr, expr, detail, CompletionKind::Snippet, hint.inferred ? 168 : 205);
+          }
+        }
+      }
+      return;
+    }
 
     struct RelEntry {
       const VisibleRelation *rel;
@@ -505,6 +537,18 @@ void Completer::suggestJoinOnConditions() {
             const std::string expr = colRef(relLhs, colA.name) + " = " + colRef(relRhs, colB->name);
             add(expr, expr, "suggested join condition", CompletionKind::Snippet, 170);
           }
+        }
+      }
+    }
+    if (fkMatchedPairs.empty() && source.size() <= 32768) {
+      const auto &cstCtx = ensureCstContext();
+      if (cstCtx.clause == CstClauseKind::JoinCondition) {
+        for (const auto &hint : cstCtx.joinHints) {
+          const std::string expr = spelling(hint.leftAlias, false) + "." + spelling(hint.leftColumn, false) +
+                                   " = " + spelling(hint.rightAlias, false) + "." + spelling(hint.rightColumn, false);
+          const std::string detail = hint.constraintName.empty() ? "suggested join condition"
+                                                                 : ("FK: " + hint.constraintName);
+          add(expr, expr, detail, CompletionKind::Snippet, hint.inferred ? 168 : 205);
         }
       }
     }
@@ -1849,6 +1893,27 @@ void Completer::variables(bool cursorOnly) {
         add(std::move(label), text, std::move(detail), CompletionKind::Variable, 140,
             std::string::npos, 0, result.replacement,
             dialect == Dialect::SQLServer && parameterPrefix ? std::string_view(text) : std::string_view{});
+      }
+    }
+    if (!scope && !cursorOnly && !parameterPrefix && !quotedPrefix && qualifier.empty() &&
+        expect == Expect::Expression && source.size() <= 32768) {
+      const auto &cstCtx = ensureCstContext();
+      for (const auto &sym : cstCtx.visibleSymbols) {
+        if (sym.kind != ScopeSymbolKind::Parameter && sym.kind != ScopeSymbolKind::LocalVariable &&
+            sym.kind != ScopeSymbolKind::Cursor)
+          continue;
+        if (sym.name.empty() || !shadowed.insert(key(sym.name)).second) continue;
+        std::string detail = sym.kind == ScopeSymbolKind::Parameter
+            ? "routine parameter"
+            : (sym.kind == ScopeSymbolKind::Cursor ? "cursor" : "local variable");
+        if (!sym.sqlTypeName.empty()) detail += " · " + sym.sqlTypeName;
+        const auto ckind = sym.kind == ScopeSymbolKind::Parameter
+            ? CompletionKind::RoutineParameter
+            : (sym.kind == ScopeSymbolKind::Cursor ? CompletionKind::Cursor : CompletionKind::Variable);
+        int prio = 140;
+        if (cstCtx.expectedType != ValueType::Unknown && sym.valueType == cstCtx.expectedType)
+          prio += 8;
+        add(sym.name, spelling(sym.name, quotedPrefix), std::move(detail), ckind, prio);
       }
     }
     if (scope && !cursorOnly && routine.ast.mySqlTrigger && expect == Expect::Expression &&
