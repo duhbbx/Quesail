@@ -141,7 +141,9 @@ flowchart LR
 | 阶段 | 状态 | 核心目标 | 建议优先落地的模块 |
 | --- | --- | --- | --- |
 | **Phase A（近期闭环）** | **已交付** | 把“提交 -> 审批 -> 驳回/修改 -> 安全执行 -> 复盘”彻底闭环，并提升常用 SQL 调优效率 | 驳回一键修改重提、撤回工单、统一消息中心、执行前漂移校验、禁止自审 & 转交/评论、Visual EXPLAIN、审计导出 |
+| **变更治理最后一公里（B-4/B-5/B-6/C-4）** | **已交付** | 覆盖执行后自动验收、精确对象还原、企业协同效率与多模态 Diff | 基于 `BeforeDDL` 一键精准对象回滚、变更后自动 Post-Check、审批休假代理、超时 SLA 与自动失效、列表多选批量审批、快捷驳回标签、Redis/MongoDB/ES NoSQL Diff |
 | **D-Phase 1（安全与可观测闭环）** | **已交付** | 企业级审计完整性保障、实时旁观协同堡垒机与统一观测接口 | 审计 SHA-256 防篡改哈希链与验签、SIEM (Syslog/Webhook) 推送、PII 定时自动发现巡检、SSH WS 实时旁观/协同、敏感操作 Step-Up MFA、OpenAPI 3.0.3 与增强 `/metrics` |
-| **Phase B（1～2 个月）** | 已拆分至 [Phase B–D 清单](future-phases-backlog.md#phase-b--协同打通身份安全与高并发内核12-个月) | 打通个人桌面与团队平台、夯实身份安全与高并发稳定性 | SAML 2.0/IM 扫码 SSO、桌面端零密码连 Web 平台、Go ↔ Worker UDS 多路复用与流量配额、基于 `BeforeDDL` 的一键精确还原 |
-| **Phase C（2～3 个月）** | 已拆分至 [Phase B–D 清单](future-phases-backlog.md#phase-c--aisql-编译器与多模态驱动护城河23-个月) | 拉开产品技术护城河 | SQL Platform v7–v8 增量 CST & 跨方言评估、私有化 AI 助手（元数据感知 Text-to-SQL / AIOps 归因）、国产/云数仓/图/时序/MQ 驱动深化、NoSQL/Redis Diff |
-| **Phase D（D-Phase 2/3 中长期）** | 已拆分至 [Phase B–D 清单](future-phases-backlog.md#phase-d--堡垒机全面深化与云原生高可用底座中长期) | 面向中大型团队的图形堡垒机与云原生多副本高可用底座 | PAM 自动改密、guacd 浏览器 RDP/VNC、GitOps PR 流水线、备份自动恢复演练、Redis/S3、K8s Helm HA、Terraform Provider |
+| **D-Phase 2（云原生 HA 与 GitOps/PAM）** | **已交付** | 多副本无状态水平扩展、Git 代码库变更流水线与特权账号自动化托管 | 纯 Go RESP2 Redis 跨副本 SSE 事件总线、纯 Go SigV4 S3/MinIO 录制与归档存储、生产级 K8s Helm HA Chart (`deploy/helm/quesail-web`) + Compose HA、GitOps PR 检查与合并自动建单、PAM 自动改密轮换与新密验活 |
+| **Phase B（剩余规划）** | 已拆分至 [Phase B–D 清单](future-phases-backlog.md#phase-b--协同打通身份安全与高并发内核12-个月) | 打通个人桌面与团队平台、夯实身份安全与高并发稳定性 | SAML 2.0/IM 扫码 SSO、桌面端零密码连 Web 平台（UDS 长连接多路复用已提前交付，B-4~B-6 已交付） |
+| **Phase C（AI 与驱动护城河）** | 已拆分至 [Phase B–D 清单](future-phases-backlog.md#phase-c--aisql-编译器与多模态驱动护城河23-个月) | 拉开产品技术护城河 | SQL Platform v7–v8 增量 CST & 跨方言评估、私有化 AI 助手（AIOps 归因）、国产/云数仓/图/时序/MQ 驱动深化（C-4 NoSQL Diff 已提前交付） |
+| **Phase D（D-Phase 3 中长期）** | 已拆分至 [Phase B–D 清单](future-phases-backlog.md#phase-d--堡垒机全面深化与云原生高可用底座中长期) | 面向中大型团队的图形堡垒机与全自动化容灾/IaC | `guacd` 浏览器 RDP/VNC 图形堡垒机、沙箱定期备份自动恢复演练、OpenTelemetry Tracing 与 Terraform Provider |
