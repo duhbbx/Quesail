@@ -8,6 +8,7 @@ import {
   InputNumber,
   Menu,
   Popconfirm,
+  Segmented,
   Select,
   Space,
   Spin,
@@ -36,8 +37,72 @@ import { api } from '../../api/client';
 import { DEFAULT_PLATFORM_PREFERENCES, useApp } from '../../contexts/AppContext';
 import { useI18n, type AppLanguage } from '../../i18n';
 import type { QuesailThemeId } from '../../themes/tokens';
-import type { PlatformPreferences } from '../../types/api';
+import type { PlatformPreferences, UserWorkbenchPreferences } from '../../types/api';
 import { showErrorModal } from '../ErrorDialog';
+
+type PrefScope = 'personal' | 'platform';
+
+const GOVERNANCE_GENERAL_KEYS = new Set<string>([
+  'prodDefaultReadOnly',
+  'piiMaskingEnabled',
+  'recordQueryHistory',
+  'queryHistoryRetentionDays'
+]);
+
+function mergePlatformWithPersonal(
+  base: PlatformPreferences,
+  personal: UserWorkbenchPreferences
+): PlatformPreferences {
+  return {
+    general: {
+      ...base.general,
+      ...(personal.general || {}),
+      prodDefaultReadOnly: base.general.prodDefaultReadOnly,
+      piiMaskingEnabled: base.general.piiMaskingEnabled,
+      recordQueryHistory: base.general.recordQueryHistory,
+      queryHistoryRetentionDays: base.general.queryHistoryRetentionDays
+    },
+    editor: { ...base.editor, ...(personal.editor || {}) },
+    queryResult: { ...base.queryResult, ...(personal.queryResult || {}) },
+    formatting: { ...base.formatting, ...(personal.formatting || {}) },
+    objectNavigation: { ...base.objectNavigation, ...(personal.objectNavigation || {}) },
+    querySafety: { ...base.querySafety },
+    optimizer: { ...base.optimizer, ...(personal.optimizer || {}) },
+    ssh: { ...base.ssh, ...(personal.ssh || {}) }
+  };
+}
+
+function diffSectionOverrides<T extends Record<string, unknown>>(
+  draftSec: T,
+  baseSec: T,
+  excludeKeys?: Set<string>
+): Partial<T> | undefined {
+  const out: Record<string, unknown> = {};
+  let hasAny = false;
+  for (const key of Object.keys(draftSec)) {
+    if (excludeKeys?.has(key)) continue;
+    if (draftSec[key] !== baseSec[key]) {
+      out[key] = draftSec[key];
+      hasAny = true;
+    }
+  }
+  return hasAny ? (out as Partial<T>) : undefined;
+}
+
+function buildUserOverridesFromDraft(
+  draft: PlatformPreferences,
+  base: PlatformPreferences
+): UserWorkbenchPreferences {
+  return {
+    general: diffSectionOverrides(draft.general, base.general, GOVERNANCE_GENERAL_KEYS),
+    editor: diffSectionOverrides(draft.editor, base.editor),
+    queryResult: diffSectionOverrides(draft.queryResult, base.queryResult),
+    formatting: diffSectionOverrides(draft.formatting, base.formatting),
+    objectNavigation: diffSectionOverrides(draft.objectNavigation, base.objectNavigation),
+    optimizer: diffSectionOverrides(draft.optimizer, base.optimizer),
+    ssh: diffSectionOverrides(draft.ssh, base.ssh)
+  };
+}
 
 type PrefCategoryKey =
   | 'general'
@@ -86,10 +151,22 @@ const RowItem: React.FC<{
 );
 
 export const PreferencesPanel: React.FC = () => {
-  const { setPreferences, setThemeId, themeSpec, hasCapability } = useApp();
+  const {
+    preferences,
+    platformPreferences,
+    setPreferences,
+    refreshPreferences,
+    hasUserPreferencesOverride,
+    saveUserPreferences,
+    resetUserPreferences,
+    setThemeId,
+    themeSpec,
+    hasCapability
+  } = useApp();
   const { setLang } = useI18n();
-  const canEdit = hasCapability('settings:manage');
+  const canManagePlatform = hasCapability('settings:manage');
 
+  const [scope, setScope] = useState<PrefScope>('personal');
   const [activeCat, setActiveCat] = useState<PrefCategoryKey>('general');
   const [searchText, setSearchText] = useState('');
   const [draft, setDraft] = useState<PlatformPreferences>(DEFAULT_PLATFORM_PREFERENCES);
@@ -97,29 +174,67 @@ export const PreferencesPanel: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
+  const isPersonalScope = scope === 'personal';
+  const lockGovernanceFields = isPersonalScope;
+  const canEditCurrentCategory = isPersonalScope
+    ? activeCat !== 'querySafety'
+    : canManagePlatform;
+
+  const syncDraftForScope = useCallback(
+    (targetScope: PrefScope, plat: PlatformPreferences, personalOverride?: UserWorkbenchPreferences) => {
+      if (targetScope === 'platform') {
+        setDraft(plat);
+      } else if (personalOverride) {
+        setDraft(mergePlatformWithPersonal(plat, personalOverride));
+      } else {
+        setDraft(preferences);
+      }
+    },
+    [preferences]
+  );
+
   const loadPreferences = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await api.getPreferences();
-      if (res?.preferences) {
-        setDraft(res.preferences);
-        setPreferences(res.preferences);
-      }
+      const [platRes, userRes] = await Promise.all([api.getPreferences(), api.getMyPreferences()]);
+      const plat = platRes?.preferences
+        ? {
+            general: { ...DEFAULT_PLATFORM_PREFERENCES.general, ...(platRes.preferences.general || {}) },
+            editor: { ...DEFAULT_PLATFORM_PREFERENCES.editor, ...(platRes.preferences.editor || {}) },
+            queryResult: { ...DEFAULT_PLATFORM_PREFERENCES.queryResult, ...(platRes.preferences.queryResult || {}) },
+            formatting: { ...DEFAULT_PLATFORM_PREFERENCES.formatting, ...(platRes.preferences.formatting || {}) },
+            objectNavigation: {
+              ...DEFAULT_PLATFORM_PREFERENCES.objectNavigation,
+              ...(platRes.preferences.objectNavigation || {})
+            },
+            querySafety: { ...DEFAULT_PLATFORM_PREFERENCES.querySafety, ...(platRes.preferences.querySafety || {}) },
+            optimizer: { ...DEFAULT_PLATFORM_PREFERENCES.optimizer, ...(platRes.preferences.optimizer || {}) },
+            ssh: { ...DEFAULT_PLATFORM_PREFERENCES.ssh, ...(platRes.preferences.ssh || {}) }
+          }
+        : DEFAULT_PLATFORM_PREFERENCES;
+      setPreferences(plat);
+      await refreshPreferences();
+      syncDraftForScope(scope, plat, userRes?.preferences);
     } catch (err) {
-      showErrorModal({ key: 'prefs-load', title: '加载系统首选项失败', error: err });
+      showErrorModal({ key: 'prefs-load', title: '加载首选项失败', error: err });
     } finally {
       setLoading(false);
     }
-  }, [setPreferences]);
+  }, [refreshPreferences, scope, setPreferences, syncDraftForScope]);
 
   useEffect(() => {
     void loadPreferences();
-  }, [loadPreferences]);
+    // Reload only when scope toggles (or on initial mount).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scope]);
 
   const patchSection = <K extends PrefCategoryKey>(
     section: K,
     patch: Partial<PlatformPreferences[K]>
   ) => {
+    if (isPersonalScope && section === 'querySafety') {
+      return;
+    }
     setDraft((prev) => ({
       ...prev,
       [section]: {
@@ -152,13 +267,26 @@ export const PreferencesPanel: React.FC = () => {
   const handleSave = async () => {
     setSaving(true);
     try {
-      const res = await api.savePreferences(draft);
-      setDraft(res.preferences);
-      setPreferences(res.preferences);
-      applyThemeAndLang(res.preferences);
-      message.success('系统首选项已保存并广播同步到所有在线工作台');
+      if (isPersonalScope) {
+        const overrides = buildUserOverridesFromDraft(draft, platformPreferences);
+        const saved = await saveUserPreferences(overrides);
+        const effective = mergePlatformWithPersonal(platformPreferences, saved);
+        setDraft(effective);
+        applyThemeAndLang(effective);
+        message.success('个人首选项已保存到当前账号');
+      } else {
+        const res = await api.savePreferences(draft);
+        setDraft(res.preferences);
+        setPreferences(res.preferences);
+        applyThemeAndLang(res.preferences);
+        message.success('平台默认首选项已保存并广播同步到所有在线工作台');
+      }
     } catch (err) {
-      showErrorModal({ key: 'prefs-save', title: '保存系统首选项失败', error: err });
+      showErrorModal({
+        key: 'prefs-save',
+        title: isPersonalScope ? '保存个人首选项失败' : '保存平台首选项失败',
+        error: err
+      });
     } finally {
       setSaving(false);
     }
@@ -167,13 +295,23 @@ export const PreferencesPanel: React.FC = () => {
   const handleReset = async () => {
     setSaving(true);
     try {
-      const res = await api.resetPreferences();
-      setDraft(res.preferences);
-      setPreferences(res.preferences);
-      applyThemeAndLang(res.preferences);
-      message.success('已恢复为 Quesail 默认首选项');
+      if (isPersonalScope) {
+        await resetUserPreferences();
+        setDraft(platformPreferences);
+        applyThemeAndLang(platformPreferences);
+      } else {
+        const res = await api.resetPreferences();
+        setDraft(res.preferences);
+        setPreferences(res.preferences);
+        applyThemeAndLang(res.preferences);
+        message.success('已恢复为 Quesail 平台默认首选项');
+      }
     } catch (err) {
-      showErrorModal({ key: 'prefs-reset', title: '恢复默认首选项失败', error: err });
+      showErrorModal({
+        key: 'prefs-reset',
+        title: isPersonalScope ? '恢复平台默认失败' : '恢复默认首选项失败',
+        error: err
+      });
     } finally {
       setSaving(false);
     }
@@ -184,10 +322,10 @@ export const PreferencesPanel: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `quesail-preferences-${Date.now()}.json`;
+    a.download = `quesail-${isPersonalScope ? 'personal-' : ''}preferences-${Date.now()}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    message.success('已导出系统首选项 JSON 文件');
+    message.success('已导出首选项 JSON 文件');
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -197,15 +335,27 @@ export const PreferencesPanel: React.FC = () => {
     try {
       const text = await file.text();
       const parsed = JSON.parse(text) as Partial<PlatformPreferences>;
+      const base = isPersonalScope ? platformPreferences : DEFAULT_PLATFORM_PREFERENCES;
       const merged: PlatformPreferences = {
-        general: { ...DEFAULT_PLATFORM_PREFERENCES.general, ...(parsed.general || {}) },
-        editor: { ...DEFAULT_PLATFORM_PREFERENCES.editor, ...(parsed.editor || {}) },
-        queryResult: { ...DEFAULT_PLATFORM_PREFERENCES.queryResult, ...(parsed.queryResult || {}) },
-        formatting: { ...DEFAULT_PLATFORM_PREFERENCES.formatting, ...(parsed.formatting || {}) },
-        objectNavigation: { ...DEFAULT_PLATFORM_PREFERENCES.objectNavigation, ...(parsed.objectNavigation || {}) },
-        querySafety: { ...DEFAULT_PLATFORM_PREFERENCES.querySafety, ...(parsed.querySafety || {}) },
-        optimizer: { ...DEFAULT_PLATFORM_PREFERENCES.optimizer, ...(parsed.optimizer || {}) },
-        ssh: { ...DEFAULT_PLATFORM_PREFERENCES.ssh, ...(parsed.ssh || {}) }
+        general: {
+          ...base.general,
+          ...(parsed.general || {}),
+          ...(isPersonalScope
+            ? {
+                prodDefaultReadOnly: base.general.prodDefaultReadOnly,
+                piiMaskingEnabled: base.general.piiMaskingEnabled,
+                recordQueryHistory: base.general.recordQueryHistory,
+                queryHistoryRetentionDays: base.general.queryHistoryRetentionDays
+              }
+            : {})
+        },
+        editor: { ...base.editor, ...(parsed.editor || {}) },
+        queryResult: { ...base.queryResult, ...(parsed.queryResult || {}) },
+        formatting: { ...base.formatting, ...(parsed.formatting || {}) },
+        objectNavigation: { ...base.objectNavigation, ...(parsed.objectNavigation || {}) },
+        querySafety: isPersonalScope ? { ...base.querySafety } : { ...base.querySafety, ...(parsed.querySafety || {}) },
+        optimizer: { ...base.optimizer, ...(parsed.optimizer || {}) },
+        ssh: { ...base.ssh, ...(parsed.ssh || {}) }
       };
       setDraft(merged);
       message.success('已载入首选项 JSON，请确认后点击「保存首选项」生效');
@@ -290,40 +440,44 @@ export const PreferencesPanel: React.FC = () => {
               }
             />
             <RowItem
-              label="生产环境默认只读"
+              label="生产环境默认只读（平台管控策略）"
               desc="新建或导入 Prod 环境资产时默认开启只读保护，写入需走工单审批"
               control={
                 <Switch
+                  disabled={lockGovernanceFields}
                   checked={draft.general.prodDefaultReadOnly}
                   onChange={(v) => patchSection('general', { prodDefaultReadOnly: v })}
                 />
               }
             />
             <RowItem
-              label="启用结果集动态脱敏"
+              label="启用结果集动态脱敏（平台管控策略）"
               desc="对非特权角色按角色脱敏规则对手机号、身份证、邮箱等字段动态脱敏"
               control={
                 <Switch
+                  disabled={lockGovernanceFields}
                   checked={draft.general.piiMaskingEnabled}
                   onChange={(v) => patchSection('general', { piiMaskingEnabled: v })}
                 />
               }
             />
             <RowItem
-              label="记录 SQL 执行历史"
+              label="记录 SQL 执行历史（平台审计策略）"
               desc="保存工作台执行记录以便审计与快速回溯"
               control={
                 <Switch
+                  disabled={lockGovernanceFields}
                   checked={draft.general.recordQueryHistory}
                   onChange={(v) => patchSection('general', { recordQueryHistory: v })}
                 />
               }
             />
             <RowItem
-              label="SQL 历史保留天数"
+              label="SQL 历史保留天数（平台审计策略）"
               desc="超过保留周期的查询历史将在清理任务中归档"
               control={
                 <InputNumber
+                  disabled={lockGovernanceFields}
                   min={1}
                   max={3650}
                   value={draft.general.queryHistoryRetentionDays}
@@ -759,10 +913,19 @@ export const PreferencesPanel: React.FC = () => {
       case 'querySafety':
         return (
           <>
+            {lockGovernanceFields && (
+              <Alert
+                type="info"
+                showIcon
+                style={{ marginBottom: 10 }}
+                message="以下 SQL 执行安全围栏属于平台统一安全管控策略，仅可查看（如需全局调整请由管理员在「平台默认与安全策略」视图修改）"
+              />
+            )}
             <RowItem
               label="生产环境执行 DML 时强提醒"
               control={
                 <Switch
+                  disabled={lockGovernanceFields}
                   checked={draft.querySafety.promptOnProductionDml}
                   onChange={(v) => patchSection('querySafety', { promptOnProductionDml: v })}
                 />
@@ -772,6 +935,7 @@ export const PreferencesPanel: React.FC = () => {
               label="DDL 语句默认安全防护"
               control={
                 <Select
+                  disabled={lockGovernanceFields}
                   style={{ width: 160 }}
                   value={draft.querySafety.ddlGuard}
                   onChange={(v) => patchSection('querySafety', { ddlGuard: v })}
@@ -787,6 +951,7 @@ export const PreferencesPanel: React.FC = () => {
               label="强制 UPDATE / DELETE 包含 WHERE 条件"
               control={
                 <Switch
+                  disabled={lockGovernanceFields}
                   checked={draft.querySafety.requireWhereOnUpdateDelete}
                   onChange={(v) => patchSection('querySafety', { requireWhereOnUpdateDelete: v })}
                 />
@@ -796,6 +961,7 @@ export const PreferencesPanel: React.FC = () => {
               label="直接修改允许最大影响行数"
               control={
                 <InputNumber
+                  disabled={lockGovernanceFields}
                   min={1}
                   max={100000}
                   value={draft.querySafety.maxDirectAffectRows}
@@ -807,6 +973,7 @@ export const PreferencesPanel: React.FC = () => {
               label="单次查询窗口最大语句数"
               control={
                 <InputNumber
+                  disabled={lockGovernanceFields}
                   min={1}
                   max={500}
                   value={draft.querySafety.queryStatementLimit}
@@ -818,6 +985,7 @@ export const PreferencesPanel: React.FC = () => {
               label="禁用查询结果数据导出"
               control={
                 <Switch
+                  disabled={lockGovernanceFields}
                   checked={draft.querySafety.disableResultDataExport}
                   onChange={(v) => patchSection('querySafety', { disableResultDataExport: v })}
                 />
@@ -976,46 +1144,64 @@ export const PreferencesPanel: React.FC = () => {
     <Card
       size="small"
       title={
-        <Space size={8}>
+        <Space wrap size={8}>
           <SettingOutlined style={{ color: themeSpec.colors.accentText }} />
-          <span>Quesail 系统首选项 (桌面端同源配置)</span>
-          <Tag color={canEdit ? 'blue' : 'default'}>{canEdit ? '可编辑保存' : '只读查看'}</Tag>
+          <span>Quesail 首选项 (桌面端同源配置)</span>
+          {isPersonalScope ? (
+            <Tag color={hasUserPreferencesOverride ? 'blue' : 'default'}>
+              {hasUserPreferencesOverride ? '个人配置（含自定义覆盖）' : '个人配置（跟随平台默认）'}
+            </Tag>
+          ) : (
+            <Tag color="orange">平台默认与安全策略（全局生效）</Tag>
+          )}
         </Space>
       }
       extra={
         <Space wrap size={6}>
+          {canManagePlatform && (
+            <Segmented
+              size="small"
+              value={scope}
+              onChange={(v) => setScope(v as PrefScope)}
+              options={[
+                { label: '个人首选项', value: 'personal' },
+                { label: '平台默认与安全策略', value: 'platform' }
+              ]}
+            />
+          )}
           <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void loadPreferences()}>
             刷新
           </Button>
           <Button size="small" onClick={handleExport}>
             导出 JSON
           </Button>
-          {canEdit && (
-            <>
-              <Button size="small" icon={<UploadOutlined />} onClick={() => importInputRef.current?.click()}>
-                导入配置 JSON
-              </Button>
-              <Popconfirm
-                title="确认将所有系统首选项恢复为 Quesail 默认值？"
-                okText="恢复默认"
-                cancelText="取消"
-                onConfirm={() => void handleReset()}
-              >
-                <Button size="small" icon={<UndoOutlined />} loading={saving}>
-                  恢复默认
-                </Button>
-              </Popconfirm>
-              <Button
-                size="small"
-                type="primary"
-                icon={<SaveOutlined />}
-                loading={saving}
-                onClick={() => void handleSave()}
-              >
-                保存首选项
-              </Button>
-            </>
-          )}
+          <Button size="small" icon={<UploadOutlined />} onClick={() => importInputRef.current?.click()}>
+            导入配置 JSON
+          </Button>
+          <Popconfirm
+            title={
+              isPersonalScope
+                ? '确认清除个人覆盖配置并恢复跟随平台默认？'
+                : '确认将所有平台默认首选项恢复为 Quesail 出厂默认值？'
+            }
+            okText="确认恢复"
+            cancelText="取消"
+            onConfirm={() => void handleReset()}
+          >
+            <Button size="small" icon={<UndoOutlined />} loading={saving}>
+              {isPersonalScope ? '恢复平台默认' : '恢复出厂默认'}
+            </Button>
+          </Popconfirm>
+          <Button
+            size="small"
+            type="primary"
+            icon={<SaveOutlined />}
+            loading={saving}
+            disabled={!canEditCurrentCategory}
+            onClick={() => void handleSave()}
+          >
+            {isPersonalScope ? '保存个人首选项' : '保存平台默认'}
+          </Button>
         </Space>
       }
     >
@@ -1027,12 +1213,12 @@ export const PreferencesPanel: React.FC = () => {
         onChange={(e) => void handleImportFile(e)}
       />
 
-      {!canEdit && (
+      {!isPersonalScope && (
         <Alert
-          type="info"
+          type="warning"
           showIcon
           style={{ marginBottom: 12 }}
-          message="当前账号缺少 settings:manage 权限，仅可查看并导出系统首选项"
+          message="当前处于管理员全局模式：保存将更新全平台默认首选项、审计及 SQL 安全管控策略，并同步到所有未单独覆盖该项的在线工作台。"
         />
       )}
 

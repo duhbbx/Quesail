@@ -53,6 +53,7 @@ import {
 import type {
   CatalogNodeKind,
   DBAccessRequest,
+  ObjectDiffItem,
   ObjectSourceResponse,
   PolicyCheckResponse,
   RelatedTableImpact,
@@ -70,6 +71,7 @@ import { CodeMirrorEditor, formatSqlQuick } from '../components/CodeMirrorEditor
 import { WorkflowGraphCanvas, type RuntimeNodeStatus } from '../components/WorkflowGraphCanvas';
 import { showErrorModal } from '../components/ErrorDialog';
 import { ReleasePipelinePanel } from '../components/tickets/ReleasePipelinePanel';
+import { TicketObjectDiffCard } from '../components/tickets/TicketObjectDiffCard';
 
 async function copySqlText(text: string, label = 'SQL'): Promise<void> {
   if (!text) {
@@ -415,6 +417,7 @@ export const TicketsPage: React.FC = () => {
   const [createExpireHours, setCreateExpireHours] = useState(168);
   const [policyPreview, setPolicyPreview] = useState<PolicyCheckResponse | null>(null);
   const [impactPreview, setImpactPreview] = useState<TicketImpactReport | null>(null);
+  const [objectDiffsPreview, setObjectDiffsPreview] = useState<ObjectDiffItem[] | null>(null);
   const [prechecking, setPrechecking] = useState(false);
   const prefillRef = useRef<{ database?: string; schema?: string }>({});
 
@@ -653,36 +656,50 @@ export const TicketsPage: React.FC = () => {
       message.warning('请先选择资产并输入 SQL');
       return;
     }
+    const targetAssetObj = assetMap.get(createAssetId);
     setPrechecking(true);
     try {
-      const [policyRes, impactRes] = await Promise.all([
+      const [polResult, impResult] = await Promise.allSettled([
         api.checkSqlPolicy(createAssetId, {
           database: createDatabase || undefined,
           schema: createSchema || undefined,
           sql: createSql
         }),
-        api
-          .previewTicketImpact({
-            assetId: createAssetId,
-            database: createDatabase || undefined,
-            schema: createSchema || undefined,
-            sql: createSql
-          })
-          .catch((err) => ({
-            totalAffectedRows: 0,
-            exactCount: false,
-            hasMissingWhere: false,
-            warnings: [],
-            statements: [],
-            relatedImpacts: [],
-            analyzedAtMs: Date.now(),
-            error: err instanceof Error ? err.message : '影响面预估失败'
-          }))
+        api.previewTicketImpact({
+          assetId: createAssetId,
+          database: createDatabase || undefined,
+          schema: createSchema || undefined,
+          sql: createSql
+        })
       ]);
-      setPolicyPreview(policyRes);
+      if (polResult.status === 'rejected') {
+        setPolicyPreview(null);
+        setImpactPreview(null);
+        setObjectDiffsPreview(null);
+        showErrorModal({
+          key: 'ticket-policy-precheck',
+          title: '工单 SQL 策略预检失败',
+          error: polResult.reason,
+          asset: targetAssetObj
+        });
+        return;
+      }
+      setPolicyPreview(polResult.value);
+
+      if (impResult.status === 'rejected') {
+        setImpactPreview(null);
+        setObjectDiffsPreview(null);
+        showErrorModal({
+          key: 'ticket-impact-precheck',
+          title: '拉取目标库对象原定义或影响面预估失败',
+          error: impResult.reason,
+          asset: targetAssetObj
+        });
+        return;
+      }
+      const impactRes = impResult.value;
       setImpactPreview(impactRes);
-    } catch (err) {
-      showErrorModal({ key: 'ticket-policy-precheck', title: '工单 SQL 策略预检失败', error: err });
+      setObjectDiffsPreview('objectDiffs' in impactRes && Array.isArray(impactRes.objectDiffs) ? impactRes.objectDiffs : null);
     } finally {
       setPrechecking(false);
     }
@@ -723,28 +740,53 @@ export const TicketsPage: React.FC = () => {
     let finalImpact = impactPreview;
     const targetAssetObj = assetMap.get(createAssetId);
     const isSqlCreateAsset = resolveEngineProfile(targetAssetObj).supportsSqlTools;
-    if (!finalPolicy && isSqlCreateAsset) {
+    if (isSqlCreateAsset && (!finalPolicy || !finalImpact)) {
       setPrechecking(true);
       try {
-        const [autoPolicy, autoImpact] = await Promise.all([
+        const [polResult, impResult] = await Promise.allSettled([
           api.checkSqlPolicy(createAssetId, {
             database: createDatabase || undefined,
             schema: createSchema || undefined,
             sql: createSql
           }),
-          api
-            .previewTicketImpact({
-              assetId: createAssetId,
-              database: createDatabase || undefined,
-              schema: createSchema || undefined,
-              sql: createSql
-            })
-            .catch(() => null)
+          api.previewTicketImpact({
+            assetId: createAssetId,
+            database: createDatabase || undefined,
+            schema: createSchema || undefined,
+            sql: createSql
+          })
         ]);
+        if (polResult.status === 'rejected') {
+          setPolicyPreview(null);
+          setImpactPreview(null);
+          setObjectDiffsPreview(null);
+          showErrorModal({
+            key: 'ticket-policy-precheck',
+            title: '工单 SQL 策略预检失败',
+            error: polResult.reason,
+            asset: targetAssetObj
+          });
+          return;
+        }
+        const autoPolicy = polResult.value;
         finalPolicy = autoPolicy;
-        finalImpact = autoImpact;
         setPolicyPreview(autoPolicy);
-        if (autoImpact) setImpactPreview(autoImpact);
+
+        if (impResult.status === 'rejected') {
+          setImpactPreview(null);
+          setObjectDiffsPreview(null);
+          showErrorModal({
+            key: 'ticket-impact-precheck',
+            title: '拉取目标库对象原定义或影响面预估失败',
+            error: impResult.reason,
+            asset: targetAssetObj
+          });
+          return;
+        }
+        const autoImpact = impResult.value;
+        finalImpact = autoImpact;
+        setImpactPreview(autoImpact);
+        setObjectDiffsPreview(autoImpact.objectDiffs ?? null);
         if (!autoPolicy.allowed) {
           showErrorModal({
             key: 'ticket-policy-block',
@@ -752,7 +794,8 @@ export const TicketsPage: React.FC = () => {
             error:
               [autoPolicy.summary || '', ...(autoPolicy.violations || []).map((v) => v.reason)]
                 .filter(Boolean)
-                .join('\n') || 'SQL 策略预检阻断，请先修正高危语句后再提交'
+                .join('\n') || 'SQL 策略预检阻断，请先修正高危语句后再提交',
+            asset: targetAssetObj
           });
           return;
         }
@@ -769,22 +812,35 @@ export const TicketsPage: React.FC = () => {
       reason: createReason,
       impact: finalImpact || undefined
     };
-    const created = await api.createTicket({
-      ticketKind: createKind,
-      assetId: createAssetId,
-      title: createTitle.trim(),
-      schema: createSchema || undefined,
-      payload,
-      payloadJson: payload,
-      rollbackSql: finalPolicy?.rollbackPlan?.rollbackSql
-    });
-    message.success(`工单 ${created.ticketNo} 已提交并锁定当前审批流快照`);
-    setCreateOpen(false);
-    setPolicyPreview(null);
-    setImpactPreview(null);
-    await loadTickets();
-    void refreshPendingApprovalCount();
-    setDetailTicket(created);
+    setPrechecking(true);
+    try {
+      const created = await api.createTicket({
+        ticketKind: createKind,
+        assetId: createAssetId,
+        title: createTitle.trim(),
+        schema: createSchema || undefined,
+        payload,
+        payloadJson: payload,
+        rollbackSql: finalPolicy?.rollbackPlan?.rollbackSql
+      });
+      message.success(`工单 ${created.ticketNo} 已提交并锁定当前审批流快照`);
+      setCreateOpen(false);
+      setPolicyPreview(null);
+      setImpactPreview(null);
+      setObjectDiffsPreview(null);
+      await loadTickets();
+      void refreshPendingApprovalCount();
+      setDetailTicket(created);
+    } catch (err) {
+      showErrorModal({
+        key: 'ticket-create-err',
+        title: '提交变更工单失败',
+        error: err,
+        asset: targetAssetObj
+      });
+    } finally {
+      setPrechecking(false);
+    }
   };
 
   const handleRefreshImpact = async () => {
@@ -793,7 +849,18 @@ export const TicketsPage: React.FC = () => {
     try {
       const res = await api.refreshTicketImpact(detailTicket.id);
       const updatedTicket: TicketItem = res.ticket
-        ? res.ticket
+        ? {
+            ...detailTicket,
+            ...res.ticket,
+            workflowGraph: res.ticket.workflowGraph ?? detailTicket.workflowGraph,
+            approvals:
+              res.ticket.approvals && res.ticket.approvals.length > 0
+                ? res.ticket.approvals
+                : detailTicket.approvals,
+            applicantName: res.ticket.applicantName || detailTicket.applicantName,
+            assetName: res.ticket.assetName || detailTicket.assetName,
+            driverKey: res.ticket.driverKey || detailTicket.driverKey
+          }
         : (() => {
             const nextPayload = { ...(detailTicket.payload ?? detailTicket.payloadJson), impact: res.impact };
             return {
@@ -1588,6 +1655,10 @@ export const TicketsPage: React.FC = () => {
               />
             )}
 
+            {detailTicket.ticketKind !== 'perm_grant' && detailPayload?.objectDiffs && detailPayload.objectDiffs.length > 0 && (
+              <TicketObjectDiffCard objectDiffs={detailPayload.objectDiffs} />
+            )}
+
             {/* Read-Only Runtime Flow Graph */}
             {detailTicket.workflowGraph && (
               <div>
@@ -1920,6 +1991,7 @@ export const TicketsPage: React.FC = () => {
                     setCreateSchema('');
                     setPolicyPreview(null);
                     setImpactPreview(null);
+                    setObjectDiffsPreview(null);
                   }}
                   options={assets.map((a) => ({
                     value: a.id,
@@ -1954,6 +2026,7 @@ export const TicketsPage: React.FC = () => {
                       setDbSearch('');
                       setPolicyPreview(null);
                       setImpactPreview(null);
+                      setObjectDiffsPreview(null);
                     }}
                     options={dbSelectOptions}
                   />
@@ -1971,6 +2044,7 @@ export const TicketsPage: React.FC = () => {
                       setSchemaSearch('');
                       setPolicyPreview(null);
                       setImpactPreview(null);
+                      setObjectDiffsPreview(null);
                     }}
                     options={schemaSelectOptions}
                   />
@@ -2027,6 +2101,9 @@ export const TicketsPage: React.FC = () => {
                     value={createSql}
                     onChange={(nextSql) => {
                       setCreateSql(nextSql);
+                      setPolicyPreview(null);
+                      setImpactPreview(null);
+                      setObjectDiffsPreview(null);
                       if (
                         !createKindManualRef.current &&
                         (createKind === 'ddl_change' || createKind === 'dml_change')
@@ -2154,6 +2231,9 @@ export const TicketsPage: React.FC = () => {
           )}
 
           {impactPreview && <TicketImpactCard impact={impactPreview} />}
+          {objectDiffsPreview && objectDiffsPreview.length > 0 && (
+            <TicketObjectDiffCard objectDiffs={objectDiffsPreview} compact />
+          )}
         </Form>
       </Modal>
 

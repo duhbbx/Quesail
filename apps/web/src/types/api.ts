@@ -1501,6 +1501,55 @@ export interface TicketImpactReport {
   error?: string;
 }
 
+export interface ObjectSemanticChange {
+  category:
+    | 'column'
+    | 'index'
+    | 'constraint'
+    | 'foreign_key'
+    | 'parameter'
+    | 'return_type'
+    | 'projection'
+    | 'dependency'
+    | 'transaction'
+    | 'attribute'
+    | 'statement'
+    | 'object'
+    | string;
+  action: 'added' | 'removed' | 'modified' | 'renamed' | 'reordered' | string;
+  target: string;
+  summary: string;
+  before?: string;
+  after?: string;
+  severity: 'info' | 'warning' | 'breaking' | string;
+}
+
+export interface ObjectSyntaxDiagnostic {
+  severity: 'error' | 'warning' | 'info' | string;
+  line?: number;
+  column?: number;
+  message: string;
+}
+
+export interface ObjectDiffItem {
+  objectKind: 'table' | 'view' | 'materialized_view' | 'function' | 'procedure' | 'trigger' | 'package' | string;
+  schema?: string;
+  objectName: string;
+  nodeKey?: string;
+  changeType: 'create' | 'alter' | 'replace' | 'drop' | string;
+  existedBefore: boolean;
+  beforeDdl?: string;
+  afterDdl?: string;
+  changeSql?: string;
+  addedLines: number;
+  removedLines: number;
+  summary: string;
+  hasBreakingChange: boolean;
+  semanticChanges?: ObjectSemanticChange[];
+  syntaxDiagnostics?: ObjectSyntaxDiagnostic[];
+  sourceNote?: string;
+}
+
 export interface TicketPayload {
   database?: string;
   schema?: string;
@@ -1512,6 +1561,7 @@ export interface TicketPayload {
   expireHours?: number;
   reason?: string;
   impact?: TicketImpactReport;
+  objectDiffs?: ObjectDiffItem[];
 }
 
 export interface SubmitTicketPayload {
@@ -2359,22 +2409,18 @@ export interface PreferencesResponse {
 }
 
 export interface UserWorkbenchPreferences {
-  objectNavigation?: {
-    showCounts?: boolean;
-    prefetchCounts?: boolean;
-    showTableRowCounts?: boolean;
-    showComments?: boolean;
-    showColumns?: boolean;
-    showSystemObjects?: boolean;
-    sortObjectsAlphabetically?: boolean;
-    sortCaseInsensitive?: boolean;
-    autoRefreshOnExpand?: boolean;
-    hiddenTablePrefixes?: string;
-  };
-  queryResult?: {
-    showGridColumnComments?: boolean;
-    showColumnTypeInGridHeader?: boolean;
-  };
+  general?: Partial<
+    Omit<
+      PlatformPreferences['general'],
+      'prodDefaultReadOnly' | 'piiMaskingEnabled' | 'recordQueryHistory' | 'queryHistoryRetentionDays'
+    >
+  >;
+  editor?: Partial<PlatformPreferences['editor']>;
+  queryResult?: Partial<PlatformPreferences['queryResult']>;
+  formatting?: Partial<PlatformPreferences['formatting']>;
+  objectNavigation?: Partial<PlatformPreferences['objectNavigation']>;
+  optimizer?: Partial<PlatformPreferences['optimizer']>;
+  ssh?: Partial<PlatformPreferences['ssh']>;
 }
 
 export interface UserWorkbenchPreferencesResponse {

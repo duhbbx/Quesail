@@ -446,7 +446,7 @@ func (s *Store) ListUserIDsByRoleCode(ctx context.Context, roleCode, projectID s
 	q := `SELECT ur.user_id FROM sys_user_role ur INNER JOIN sys_role r ON ur.role_id = r.id WHERE r.role_code = ?`
 	args := []any{roleCode}
 	if projectID != "" {
-		q += ` AND (ur.project_id IS NULL OR ur.project_id = ?)`
+		q += ` AND (ur.project_id IS NULL OR ur.project_id = '' OR ur.project_id = ?)`
 		args = append(args, projectID)
 	}
 	rows, err := s.queryRows(ctx, q, args...)

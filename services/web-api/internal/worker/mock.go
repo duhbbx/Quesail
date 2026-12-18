@@ -3,6 +3,8 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 )
 
 // MockClient is a clean test double implementing Client for Go unit and integration tests.
@@ -67,9 +69,14 @@ func (m *MockClient) TableDetail(ctx context.Context, p TableDetailParams) (Tabl
 	if m.TableDetailFn != nil {
 		return m.TableDetailFn(ctx, p)
 	}
+	tbl := strings.TrimSpace(p.Table)
+	if tbl == "" {
+		tbl = "mock_table"
+	}
 	return TableDetailResult{
+		DDL:        fmt.Sprintf("CREATE TABLE %s (id BIGINT PRIMARY KEY);", tbl),
 		Definition: json.RawMessage("{}"),
-		Columns:    json.RawMessage("[]"),
+		Columns:    json.RawMessage(`[{"name":"id","type":"BIGINT","primaryKey":1}]`),
 		Objects:    json.RawMessage("[]"),
 		Partitions: json.RawMessage("[]"),
 		Exists:     true,
@@ -87,12 +94,17 @@ func (m *MockClient) ObjectSource(ctx context.Context, p ObjectSourceParams) (Ob
 	if m.ObjectSourceFn != nil {
 		return m.ObjectSourceFn(ctx, p)
 	}
+	name := strings.TrimSpace(p.Node.Name)
+	if name == "" {
+		name = "mock_object"
+	}
 	return ObjectSourceResult{
 		Exists:   true,
 		Kind:     p.Node.Kind,
 		Name:     p.Node.Name,
 		Schema:   p.Node.Schema,
 		Database: p.Node.Database,
+		SQL:      fmt.Sprintf("CREATE VIEW %s AS SELECT 1;", name),
 	}, nil
 }
 

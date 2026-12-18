@@ -25,15 +25,17 @@ import (
 
 // Payload captures structured request details for ddl_change, dml_change, sql_change, data_export, and perm_grant tickets.
 type Payload struct {
-	SQL            string         `json:"sql,omitempty"`
-	Database       string         `json:"database,omitempty"`
-	Schema         string         `json:"schema,omitempty"`
-	Impact         *ImpactReport  `json:"impact,omitempty"`
-	ExportFormat   string         `json:"exportFormat,omitempty"`
-	ExportMaxRows  int            `json:"exportMaxRows,omitempty"`
-	PermScope      db.MemberScope `json:"permScope,omitempty"`
-	ExpireHours    int            `json:"expireHours,omitempty"`
-	ParentTicketID string         `json:"parentTicketId,omitempty"`
+	SQL            string           `json:"sql,omitempty"`
+	Database       string           `json:"database,omitempty"`
+	Schema         string           `json:"schema,omitempty"`
+	Reason         string           `json:"reason,omitempty"`
+	Impact         *ImpactReport    `json:"impact,omitempty"`
+	ObjectDiffs    []ObjectDiffItem `json:"objectDiffs,omitempty"`
+	ExportFormat   string           `json:"exportFormat,omitempty"`
+	ExportMaxRows  int              `json:"exportMaxRows,omitempty"`
+	PermScope      db.MemberScope   `json:"permScope,omitempty"`
+	ExpireHours    int              `json:"expireHours,omitempty"`
+	ParentTicketID string           `json:"parentTicketId,omitempty"`
 }
 
 // SubmitRequest defines the payload for POST /api/v1/tickets.
@@ -199,6 +201,21 @@ func (s *Service) Submit(ctx context.Context, applicant db.User, req SubmitReque
 			}
 
 			if isChangeTicketKind(kind) {
+				diffs, diffErr := s.AnalyzeObjectDiffs(ctx, applicant.ID, asset, req.Payload.Database, req.Payload.Schema, req.Payload.SQL, req.Payload.ObjectDiffs)
+				if diffErr != nil {
+					return db.Ticket{}, diffErr
+				}
+				if len(diffs) > 0 {
+					req.Payload.ObjectDiffs = diffs
+					if asset.EnvTier == "prod" {
+						for _, d := range diffs {
+							if d.HasBreakingChange {
+								riskLevel = "high"
+								break
+							}
+						}
+					}
+				}
 				rbPlan, err := s.worker.RollbackPlan(ctx, worker.RollbackPlanParams{
 					Driver: asset.DriverKey,
 					Schema: firstNonEmpty(req.Payload.Schema, req.Payload.Database),
@@ -372,6 +389,15 @@ func (s *Service) RefreshImpact(ctx context.Context, ticketID, actorUserID strin
 		return db.Ticket{}, nil, err
 	}
 	payload.Impact = impact
+	if isChangeTicketKind(tkt.TicketKind) && (tkt.TicketState == "pending" || tkt.TicketState == "approved") && !isNonSQLDriver(asset.DriverKey) {
+		diffs, diffErr := s.AnalyzeObjectDiffs(ctx, actorUserID, asset, payload.Database, payload.Schema, payload.SQL, payload.ObjectDiffs)
+		if diffErr != nil {
+			return db.Ticket{}, nil, diffErr
+		}
+		if len(diffs) > 0 {
+			payload.ObjectDiffs = diffs
+		}
+	}
 	payloadRaw, err := json.Marshal(payload)
 	if err != nil {
 		return db.Ticket{}, nil, err
@@ -562,7 +588,7 @@ func (s *Service) FilterPendingForUser(ctx context.Context, tickets []db.Ticket,
 			graphCache[tkt.WorkflowVerID] = graph
 		}
 		node, ok := workflow.FindNode(graph, tkt.CurNodeID)
-		if !ok || node.Type != workflow.NodeApproval {
+		if !ok || node.EffectiveKind() != workflow.NodeApproval {
 			continue
 		}
 		approvals, err := s.store.ListTicketApprovals(ctx, tkt.ID)

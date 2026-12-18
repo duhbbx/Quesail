@@ -505,6 +505,23 @@ body,
   margin-bottom: -1px !important;
 }
 
+.qs-tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.qs-workbench-tabs.ant-tabs-card > .ant-tabs-nav .ant-tabs-tab:has(.qs-tab-label--prod) {
+  border-top-color: var(--qs-danger) !important;
+  background: var(--qs-badgeProdBg) !important;
+}
+
+.qs-workbench-tabs.ant-tabs-card > .ant-tabs-nav .ant-tabs-tab-active:has(.qs-tab-label--prod) {
+  border-top-color: var(--qs-danger) !important;
+  background: var(--qs-badgeProdBg) !important;
+  border-bottom-color: var(--qs-bgSurface) !important;
+}
+
 .qs-workbench-tabs.ant-tabs-card > .ant-tabs-nav .ant-tabs-nav-add {
   border: none !important;
   border-radius: 0 !important;

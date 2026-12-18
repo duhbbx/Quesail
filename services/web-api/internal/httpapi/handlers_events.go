@@ -20,12 +20,16 @@ func (s *Server) computeUserPendingCount(ctx context.Context, userID string, isS
 	if err != nil {
 		return 0, err
 	}
-	projIDs, err := s.rbac.AccessibleProjectIDs(ctx, p)
-	if err != nil {
-		return 0, err
-	}
-	if !p.IsSuperAdmin && len(projIDs) == 0 {
-		return 0, nil
+	canApproveAll := isSuperAdmin || p.IsSuperAdmin || p.HasCapability("ticket:approve")
+	var projIDs []string
+	if !canApproveAll {
+		projIDs, err = s.rbac.AccessibleProjectIDs(ctx, p)
+		if err != nil {
+			return 0, err
+		}
+		if len(projIDs) == 0 {
+			return 0, nil
+		}
 	}
 	items, err := s.store.ListTickets(ctx, db.TicketFilter{
 		ProjectIDs: projIDs,

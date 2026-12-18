@@ -295,13 +295,35 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
     }
     const effectiveSchema = draft.schema || schema;
     const effectiveTable = draft.table || table;
+    const beforeDdl =
+      mode === 'edit' && original
+        ? original.ddl || buildCreateTableDdl(original, asset?.driverKey)
+        : '';
+    const afterDdl = buildCreateTableDdl(draft, asset?.driverKey);
+    const changeSql = sql || `-- 表结构变更: ${effectiveSchema}.${effectiveTable}`;
     openTicketModal({
-      sql: sql || `-- 表结构变更: ${effectiveSchema}.${effectiveTable}`,
+      sql: changeSql,
       assetId: asset?.id,
       database: database || asset?.dbName,
       schema: effectiveSchema,
       kind: 'ddl_change',
-      title: mode === 'create' ? `新建表工单: ${effectiveSchema}.${effectiveTable}` : `表结构设计变更: ${effectiveSchema}.${effectiveTable}`
+      title: mode === 'create' ? `新建表工单: ${effectiveSchema}.${effectiveTable}` : `表结构设计变更: ${effectiveSchema}.${effectiveTable}`,
+      objectHints: [
+        {
+          objectKind: 'table',
+          schema: effectiveSchema,
+          objectName: effectiveTable,
+          changeType: mode === 'create' ? 'create' : 'alter',
+          existedBefore: mode === 'edit',
+          beforeDdl,
+          afterDdl,
+          changeSql,
+          addedLines: 0,
+          removedLines: 0,
+          summary: '',
+          hasBreakingChange: false
+        }
+      ]
     });
   };
 

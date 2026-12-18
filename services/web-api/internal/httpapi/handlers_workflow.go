@@ -344,6 +344,7 @@ func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 	limit, offset := parseLimitOffset(r, 50)
 	pendingMe := strings.EqualFold(r.URL.Query().Get("pendingMe"), "true") || r.URL.Query().Get("pendingMe") == "1"
 	mine := strings.EqualFold(r.URL.Query().Get("mine"), "true") || r.URL.Query().Get("mine") == "1"
+	canApproveAll := p.IsSuperAdmin || p.HasCapability("ticket:approve")
 	projIDs, err := s.rbac.AccessibleProjectIDs(r.Context(), p)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
@@ -355,8 +356,12 @@ func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 		applicantFilter = p.User.ID
 	}
 	visibleToUserID := ""
-	if !p.IsSuperAdmin {
+	if !canApproveAll {
 		visibleToUserID = p.User.ID
+	}
+	queryProjIDs := projIDs
+	if canApproveAll {
+		queryProjIDs = nil
 	}
 	queryLimit := limit
 	queryOffset := offset
@@ -365,7 +370,7 @@ func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"items": []db.Ticket{}})
 			return
 		}
-		if !p.IsSuperAdmin && len(projIDs) == 0 {
+		if !canApproveAll && len(projIDs) == 0 {
 			writeJSON(w, http.StatusOK, map[string]any{"items": []db.Ticket{}})
 			return
 		}
@@ -374,7 +379,7 @@ func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 		queryOffset = 0
 	}
 	items, err := s.store.ListTickets(r.Context(), db.TicketFilter{
-		ProjectIDs:      projIDs,
+		ProjectIDs:      queryProjIDs,
 		VisibleToUserID: visibleToUserID,
 		State:           stateFilter,
 		Kind:            r.URL.Query().Get("kind"),
@@ -409,14 +414,19 @@ func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePendingTicketCount(w http.ResponseWriter, r *http.Request) {
 	p, _ := rbac.FromContext(r.Context())
-	projIDs, err := s.rbac.AccessibleProjectIDs(r.Context(), p)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
-		return
-	}
-	if !p.IsSuperAdmin && len(projIDs) == 0 {
-		writeJSON(w, http.StatusOK, map[string]any{"count": 0})
-		return
+	canApproveAll := p.IsSuperAdmin || p.HasCapability("ticket:approve")
+	var projIDs []string
+	var err error
+	if !canApproveAll {
+		projIDs, err = s.rbac.AccessibleProjectIDs(r.Context(), p)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+			return
+		}
+		if len(projIDs) == 0 {
+			writeJSON(w, http.StatusOK, map[string]any{"count": 0})
+			return
+		}
 	}
 	items, err := s.store.ListTickets(r.Context(), db.TicketFilter{
 		ProjectIDs: projIDs,
@@ -615,10 +625,11 @@ func (s *Server) handleRollbackTicket(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePreviewTicketImpact(w http.ResponseWriter, r *http.Request) {
 	p, _ := rbac.FromContext(r.Context())
 	var req struct {
-		AssetID  string `json:"assetId"`
-		Database string `json:"database"`
-		Schema   string `json:"schema"`
-		SQL      string `json:"sql"`
+		AssetID     string                  `json:"assetId"`
+		Database    string                  `json:"database"`
+		Schema      string                  `json:"schema"`
+		SQL         string                  `json:"sql"`
+		ObjectDiffs []ticket.ObjectDiffItem `json:"objectDiffs,omitempty"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -637,7 +648,19 @@ func (s *Server) handlePreviewTicketImpact(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "impact_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"impact": report})
+	var objectDiffs []ticket.ObjectDiffItem
+	if strings.TrimSpace(asset.AssetKind) == "" || asset.AssetKind == "database" {
+		var diffErr error
+		objectDiffs, diffErr = s.ticket.AnalyzeObjectDiffs(r.Context(), p.User.ID, asset, req.Database, req.Schema, req.SQL, req.ObjectDiffs)
+		if diffErr != nil {
+			writeError(w, http.StatusBadRequest, "object_diff_failed", diffErr.Error())
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"impact":      report,
+		"objectDiffs": objectDiffs,
+	})
 }
 
 func (s *Server) handleRefreshTicketImpact(w http.ResponseWriter, r *http.Request) {

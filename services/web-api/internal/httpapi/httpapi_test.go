@@ -1782,12 +1782,12 @@ func TestRealtimeEventsStreamWSTicketAndSQLLSP(t *testing.T) {
 	waitEvent("connected")
 	waitEvent("ticket.pending_count")
 
-	// Create workflow + ticket -> should push ticket.updated on SSE stream without polling.
+	// Create workflow (using React Flow quesailNode shape like presets) + ticket -> should push ticket.updated on SSE stream without polling.
 	g := workflow.Graph{
 		Nodes: []workflow.Node{
-			{ID: "s", Type: workflow.NodeStart},
-			{ID: "a", Type: workflow.NodeApproval, Data: workflow.NodeData{Mode: workflow.ApprovalSingle, AssigneeRoles: []string{"dba"}}},
-			{ID: "e", Type: workflow.NodeEnd},
+			{ID: "s", Type: "quesailNode", Data: workflow.NodeData{Kind: workflow.NodeStart}},
+			{ID: "a", Type: "quesailNode", Data: workflow.NodeData{Kind: workflow.NodeApproval, Mode: workflow.ApprovalSingle, AssigneeRoles: []string{"dba"}}},
+			{ID: "e", Type: "quesailNode", Data: workflow.NodeData{Kind: workflow.NodeEnd}},
 		},
 		Edges: []workflow.Edge{
 			{ID: "e1", Source: "s", Target: "a"},
@@ -1812,6 +1812,17 @@ func TestRealtimeEventsStreamWSTicketAndSQLLSP(t *testing.T) {
 	}
 	waitEvent("ticket.updated")
 	waitEvent("ticket.pending_count")
+	pResp, pRaw := doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/tickets/pending-count", boot.AccessToken, nil)
+	if pResp.StatusCode != 200 {
+		t.Fatalf("pending-count failed (%d): %s", pResp.StatusCode, string(pRaw))
+	}
+	var pCount struct {
+		Count int `json:"count"`
+	}
+	_ = json.Unmarshal(pRaw, &pCount)
+	if pCount.Count < 1 {
+		t.Fatalf("expected pending-count >= 1 for quesailNode workflow, got %d", pCount.Count)
+	}
 
 	// 3. Connect SQL LSP WebSocket using one-time ?ticket=...
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/v1/workbench/lsp?ticket=" + tktOut.Ticket

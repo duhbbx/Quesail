@@ -41,6 +41,7 @@ import type {
   OnlineDDLTools,
   OnlineDDLAnalysis,
   OnlineDDLJob,
+  ObjectDiffItem,
   TicketDMLSnapshot,
   WireProxyListenerStatus,
   WireProxyToken,
@@ -608,7 +609,10 @@ function normalizeTicket(rawInput: unknown): TicketItem {
   const rawPayload = ((t.payload && typeof t.payload === 'object' ? t.payload : t.payloadJson) || {}) as RawRecord;
   const payloadObj: TicketPayload = {
     ...(rawPayload as TicketPayload),
-    impact: rawPayload.impact ? normalizeTicketImpact(rawPayload.impact) : undefined
+    impact: rawPayload.impact ? normalizeTicketImpact(rawPayload.impact) : undefined,
+    objectDiffs: Array.isArray(rawPayload.objectDiffs)
+      ? (rawPayload.objectDiffs as ObjectDiffItem[])
+      : undefined
   };
   const wfVer = raw.workflowVersion as RawRecord | undefined;
   const wfGraph = normalizeTicketGraph(t.workflowGraph ?? wfVer?.graph ?? wfVer?.graphJson);
@@ -1697,12 +1701,18 @@ export const api = {
     database?: string;
     schema?: string;
     sql: string;
-  }): Promise<TicketImpactReport> => {
+    objectDiffs?: ObjectDiffItem[];
+  }): Promise<TicketImpactReport & { objectDiffs?: ObjectDiffItem[] }> => {
     const raw = await request<RawRecord>('/tickets/impact-preview', {
       method: 'POST',
       body: JSON.stringify(payload)
     });
-    return normalizeTicketImpact(raw.impact ?? raw);
+    const report = normalizeTicketImpact(raw.impact ?? raw);
+    const objectDiffs = Array.isArray(raw.objectDiffs) ? (raw.objectDiffs as ObjectDiffItem[]) : undefined;
+    return {
+      ...report,
+      objectDiffs
+    };
   },
 
   refreshTicketImpact: async (ticketId: string): Promise<{ impact: TicketImpactReport; ticket?: TicketItem }> => {

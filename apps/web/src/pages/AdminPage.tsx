@@ -88,7 +88,6 @@ import { DriverManagerPanel } from '../components/admin/DriverManagerPanel';
 import { AssetConnectionModal } from '../components/admin/AssetConnectionModal';
 import { UserGrantsDrawer } from '../components/admin/UserGrantsDrawer';
 import { AccessRequestsPanel } from '../components/admin/AccessRequestsPanel';
-import { PreferencesPanel } from '../components/admin/PreferencesPanel';
 import { SqlLintRulesPanel } from '../components/admin/SqlLintRulesPanel';
 import { SensitiveDataPanel } from '../components/admin/SensitiveDataPanel';
 import { BreakGlassPanel } from '../components/admin/BreakGlassPanel';
@@ -488,7 +487,6 @@ export const AdminPage: React.FC = () => {
         key: 'platform-ops',
         label: '系统与可观测',
         children: [
-          { key: 'preferences', icon: <SettingOutlined />, label: '系统首选项' },
           { key: 'desktop-sync', icon: <CloudDownloadOutlined />, label: '桌面端同步包' },
           { key: 'metrics', icon: <DashboardOutlined />, label: 'Prometheus 指标' }
         ]
@@ -2384,8 +2382,6 @@ export const AdminPage: React.FC = () => {
             </Space>
           </Card>
         );
-      case 'preferences':
-        return <PreferencesPanel />;
       case 'desktop-sync':
         return (
           <Card

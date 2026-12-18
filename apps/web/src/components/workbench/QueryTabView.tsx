@@ -86,6 +86,7 @@ import {
 } from '../../utils/sqlParameters';
 import { inferChangeTicketKind } from '../../utils/ticketKinds';
 import { DbDriverIcon } from '../DbDriverIcon';
+import { EnvBadge } from '../EnvBadge';
 import { VirtualResultGrid } from '../VirtualResultGrid';
 import { CellInspectorDrawer } from './CellInspectorDrawer';
 import { ResultChartView } from './ResultChartView';
@@ -1794,6 +1795,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
               )
             }))}
           />
+          {asset && <EnvBadge env={asset.envTier} style={{ fontSize: 11, lineHeight: '16px', padding: '0 6px' }} />}
           {showDatabaseSelector && (
             <Select
               size="small"

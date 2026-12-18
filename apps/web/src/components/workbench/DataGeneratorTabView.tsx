@@ -45,6 +45,7 @@ import {
 import { formatQualifiedSqlName, quoteSqlIdentifier } from '../../utils/sqlIdentifiers';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { showErrorModal } from '../ErrorDialog';
+import { ProdWatermarkGuard } from '../ProdWatermarkGuard';
 
 type GenRuleKind =
   | 'auto_inc'
@@ -966,7 +967,8 @@ export const DataGeneratorTabView: React.FC<DataGeneratorTabViewProps> = ({
   const showSchemaSelect = contextMode === 'schema_only' || contextMode === 'database_and_schema';
 
   return (
-    <div className="qs-flat-pane">
+    <ProdWatermarkGuard asset={targetAsset}>
+      <div className="qs-flat-pane">
       <div
         style={{
           padding: '6px 10px',
@@ -1339,6 +1341,7 @@ export const DataGeneratorTabView: React.FC<DataGeneratorTabViewProps> = ({
           ]}
         />
       )}
-    </div>
+      </div>
+    </ProdWatermarkGuard>
   );
 };

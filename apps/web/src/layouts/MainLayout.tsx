@@ -222,9 +222,15 @@ export const MainLayout: React.FC = () => {
       label: '命令面板 (⌘K)',
       onClick: handleCommandPaletteClick
     },
+    { type: 'divider' },
+    {
+      key: 'preferences',
+      icon: <SettingOutlined />,
+      label: '首选项',
+      onClick: () => navigate('/preferences')
+    },
     ...(canAccessAdmin
       ? [
-          { type: 'divider' as const },
           {
             key: 'drivers',
             icon: <ApiOutlined />,
@@ -430,9 +436,26 @@ export const MainLayout: React.FC = () => {
             />
           </Space>
 
+          <Tooltip title="首选项">
+            <Button
+              size="small"
+              type={location.pathname.startsWith('/preferences') ? 'primary' : 'text'}
+              ghost={location.pathname.startsWith('/preferences')}
+              icon={<SettingOutlined />}
+              aria-label="首选项"
+              onClick={() => navigate('/preferences')}
+            />
+          </Tooltip>
+
           <Dropdown
             menu={{
               items: [
+                {
+                  key: 'preferences',
+                  icon: <SettingOutlined />,
+                  label: '首选项',
+                  onClick: () => navigate('/preferences')
+                },
                 {
                   key: 'change-password',
                   icon: <KeyOutlined />,

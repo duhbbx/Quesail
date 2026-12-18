@@ -27,16 +27,34 @@ class RealtimeEventBus {
   private leaseTimer: number | null = null;
   private running = false;
   private isLeader = false;
+  private activeUserId: string | null = null;
   private reconnectAttempt = 0;
   private status: RealtimeStatus = 'idle';
 
-  start(): void {
-    if (this.running) return;
+  private leaderKey(): string {
+    return this.activeUserId ? `${LEADER_KEY}:${this.activeUserId}` : LEADER_KEY;
+  }
+
+  private channelName(): string {
+    return this.activeUserId ? `${CHANNEL_NAME}:${this.activeUserId}` : CHANNEL_NAME;
+  }
+
+  getStatus(): RealtimeStatus {
+    return this.status;
+  }
+
+  start(userId?: string): void {
+    const normalizedUid = userId?.trim() || null;
+    if (this.running) {
+      if (this.activeUserId === normalizedUid) return;
+      this.stop();
+    }
     this.running = true;
+    this.activeUserId = normalizedUid;
 
     if (typeof BroadcastChannel !== 'undefined') {
       try {
-        this.channel = new BroadcastChannel(CHANNEL_NAME);
+        this.channel = new BroadcastChannel(this.channelName());
         this.channel.onmessage = (ev) => {
           const msg = ev.data as { kind?: string; env?: RealtimeEnvelope; status?: RealtimeStatus } | null;
           if (!msg) return;
@@ -84,6 +102,7 @@ class RealtimeEventBus {
       }
     }
     this.isLeader = false;
+    this.activeUserId = null;
     if (this.channel) {
       this.channel.close();
       this.channel = null;
@@ -133,7 +152,7 @@ class RealtimeEventBus {
 
   private readLease(): { tabId: string; expiresAt: number } | null {
     try {
-      const raw = localStorage.getItem(LEADER_KEY);
+      const raw = localStorage.getItem(this.leaderKey());
       if (!raw) return null;
       return JSON.parse(raw) as { tabId: string; expiresAt: number };
     } catch {
@@ -144,7 +163,7 @@ class RealtimeEventBus {
   private writeLease(): void {
     try {
       localStorage.setItem(
-        LEADER_KEY,
+        this.leaderKey(),
         JSON.stringify({ tabId: this.tabId, expiresAt: Date.now() + LEADER_TTL_MS })
       );
     } catch {
@@ -156,7 +175,7 @@ class RealtimeEventBus {
     try {
       const cur = this.readLease();
       if (cur?.tabId === this.tabId) {
-        localStorage.removeItem(LEADER_KEY);
+        localStorage.removeItem(this.leaderKey());
       }
     } catch {
       // ignore

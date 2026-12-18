@@ -15,6 +15,7 @@ import { DiagnosticsPage } from './pages/DiagnosticsPage';
 import { OpsPage } from './pages/OpsPage';
 import { AuditPage } from './pages/AuditPage';
 import { AdminPage } from './pages/AdminPage';
+import { PreferencesPage } from './pages/PreferencesPage';
 
 const RequireAuth: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, authChecked, health } = useApp();
@@ -109,6 +110,7 @@ const ThemedRouter: React.FC = () => {
           >
             <Route index element={<WorkbenchPage />} />
             <Route path="tickets" element={<TicketsPage />} />
+            <Route path="preferences" element={<PreferencesPage />} />
             <Route
               path="workflows"
               element={

@@ -235,7 +235,7 @@ export const DiagnosticsPage: React.FC = () => {
   }, [reports]);
 
   return (
-    <ProdWatermarkGuard asset={selectedAsset}>
+    <ProdWatermarkGuard asset={selectedAsset} fillHeight={false}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <Card size="small">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>

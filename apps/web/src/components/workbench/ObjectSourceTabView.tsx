@@ -400,16 +400,35 @@ export const ObjectSourceTabView: React.FC<ObjectSourceTabViewProps> = ({ asset,
             size="small"
             type={canDirectApply ? 'default' : 'primary'}
             icon={<SendOutlined />}
-            onClick={() =>
+            onClick={() => {
+              const rawKind = (sourceInfo?.kind || node.kind || 'view').toLowerCase();
+              const objectKind = rawKind === 'materializedview' ? 'materialized_view' : rawKind;
               openTicketModal({
                 sql,
                 assetId: asset?.id,
                 database: node.database || asset?.dbName,
                 schema: node.schema,
                 kind: 'ddl_change',
-                title: `对象源码变更: ${node.schema ? `${node.schema}.${node.name}` : node.name}`
-              })
-            }
+                title: `对象源码变更: ${node.schema ? `${node.schema}.${node.name}` : node.name}`,
+                objectHints: [
+                  {
+                    objectKind,
+                    schema: node.schema,
+                    objectName: node.name,
+                    nodeKey: node.rawKey,
+                    changeType: originalSql.trim() ? 'replace' : 'create',
+                    existedBefore: Boolean(originalSql.trim()),
+                    beforeDdl: originalSql,
+                    afterDdl: sql,
+                    changeSql: sql,
+                    addedLines: 0,
+                    removedLines: 0,
+                    summary: '',
+                    hasBreakingChange: false
+                  }
+                ]
+              });
+            }}
           >
             提交变更工单
           </Button>
