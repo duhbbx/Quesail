@@ -1,0 +1,304 @@
+# Core, desktop, driver, and tool regression tests.
+
+function(quesail_add_core_test target_name test_name)
+    cmake_parse_arguments(ARG "" "TIMEOUT" "SOURCES;LIBS;INCLUDES;DEFS;DEPS" ${ARGN})
+    add_executable(${target_name} ${ARG_SOURCES})
+    target_link_libraries(${target_name} PRIVATE quesail_core ${ARG_LIBS} ${QUESAIL_QT}::Test)
+    if(ARG_INCLUDES)
+        target_include_directories(${target_name} PRIVATE ${ARG_INCLUDES})
+    endif()
+    if(ARG_DEFS)
+        target_compile_definitions(${target_name} PRIVATE ${ARG_DEFS})
+    endif()
+    if(ARG_DEPS)
+        add_dependencies(${target_name} ${ARG_DEPS})
+    endif()
+    quesail_apply_host_qt_tools(${target_name})
+    add_test(NAME ${test_name} COMMAND ${target_name})
+    if(ARG_TIMEOUT)
+        set_tests_properties(${test_name} PROPERTIES TIMEOUT ${ARG_TIMEOUT})
+    endif()
+endfunction()
+
+function(quesail_add_desktop_test target_name test_name)
+    cmake_parse_arguments(ARG "PCH" "TIMEOUT;ENVIRONMENT" "SOURCES;QRC;LIBS;DEPS" ${ARGN})
+    if(NOT ARG_QRC)
+        set(ARG_QRC resources/branding/quesail.qrc ${quesail_icon_resources})
+    endif()
+    add_executable(${target_name} ${ARG_SOURCES} ${ARG_QRC})
+    target_link_libraries(${target_name} PRIVATE quesail_desktop ${ARG_LIBS} ${QUESAIL_QT}::Test)
+    set_property(TARGET ${target_name} PROPERTY AUTORCC ON)
+    quesail_apply_host_qt_tools(${target_name})
+    if(ARG_PCH AND QUESAIL_ENABLE_PCH)
+        target_precompile_headers(${target_name} PRIVATE
+            <QtTest> <QApplication> <QDialog> <QTableView> <QTabWidget> <QWidget> <QString> <QVariant> <QVector>)
+    endif()
+    if(ARG_DEPS)
+        add_dependencies(${target_name} ${ARG_DEPS})
+    endif()
+    add_test(NAME ${test_name} COMMAND ${target_name})
+    if(ARG_ENVIRONMENT)
+        set_tests_properties(${test_name} PROPERTIES ENVIRONMENT "${ARG_ENVIRONMENT}")
+    else()
+        set_tests_properties(${test_name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
+    if(ARG_TIMEOUT)
+        set_tests_properties(${test_name} PROPERTIES TIMEOUT ${ARG_TIMEOUT})
+    endif()
+endfunction()
+
+# Core & service unit tests
+quesail_add_core_test(quesail-server-account-tests quesail-server-accounts SOURCES tests/server_accounts_test.cpp)
+quesail_add_core_test(quesail-debugger-tests quesail-debugger SOURCES tests/debugger_test.cpp)
+quesail_add_core_test(quesail-plan-tests quesail-estimated-plan SOURCES tests/plan_test.cpp)
+quesail_add_core_test(quesail-result-export-tests quesail-result-exports SOURCES tests/result_export_test.cpp)
+quesail_add_core_test(quesail-schema-compare-tests quesail-schema-compare SOURCES tests/schema_compare_test.cpp)
+quesail_add_core_test(quesail-data-compare-tests quesail-data-compare SOURCES tests/data_compare_test.cpp)
+quesail_add_core_test(quesail-query-history-tests quesail-query-history SOURCES tests/query_history_test.cpp)
+quesail_add_core_test(quesail-xlsx-codec-tests quesail-xlsx-codec SOURCES tests/xlsx_codec_test.cpp)
+quesail_add_core_test(quesail-third-party-import-tests quesail-third-party-import SOURCES tests/third_party_import_test.cpp)
+quesail_add_core_test(quesail-data-transfer-tests quesail-data-transfer SOURCES tests/data_transfer_test.cpp)
+quesail_add_core_test(quesail-db-monitor-tests quesail-db-monitor SOURCES tests/db_monitor_test.cpp)
+quesail_add_core_test(quesail-local-file-analytics-tests quesail-local-file-analytics SOURCES tests/local_file_analytics_test.cpp)
+quesail_add_core_test(quesail-column-lineage-tests quesail-column-lineage SOURCES tests/column_lineage_test.cpp)
+quesail_add_core_test(quesail-chart-federated-tests quesail-chart-federated
+    SOURCES tests/chart_federated_test.cpp
+    LIBS quesail_sql_frontend quesail_sql_optimizer)
+quesail_add_core_test(quesail-pii-masking-tests quesail-pii-masking SOURCES tests/pii_masking_test.cpp)
+quesail_add_core_test(quesail-grid-analytics-tests quesail-grid-analytics SOURCES tests/grid_analytics_test.cpp)
+quesail_add_core_test(quesail-visual-query-builder-tests quesail-visual-query-builder SOURCES tests/visual_query_builder_test.cpp)
+quesail_add_core_test(quesail-sql-folding-dashboard-tests quesail-sql-folding-dashboard SOURCES tests/sql_folding_dashboard_test.cpp)
+quesail_add_core_test(quesail-automation-team-sync-tests quesail-automation-team-sync SOURCES tests/automation_team_sync_test.cpp)
+quesail_add_core_test(quesail-i18n-fk-tests quesail-i18n-fk SOURCES tests/i18n_fk_test.cpp)
+quesail_add_core_test(quesail-security-logging-tests quesail-security-logging SOURCES tests/security_logging_test.cpp TIMEOUT 60)
+quesail_add_core_test(quesail-git-keymap-tests quesail-git-keymap SOURCES tests/git_keymap_test.cpp)
+quesail_add_core_test(quesail-packaging-manifest-tests quesail-packaging-manifest
+    SOURCES tests/packaging_manifest_test.cpp
+    DEFS QUESAIL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+quesail_add_core_test(quesail-cloud-auth-tests quesail-cloud-auth SOURCES tests/cloud_auth_test.cpp)
+quesail_add_core_test(quesail-auto-updater-tests quesail-auto-updater SOURCES tests/auto_updater_test.cpp)
+quesail_add_core_test(quesail-olap-designer-tests quesail-olap-designer SOURCES tests/olap_designer_test.cpp)
+quesail_add_core_test(quesail-web-workbench-tests quesail-web-workbench
+    SOURCES tests/web_workbench_test.cpp
+    LIBS ${QUESAIL_QT}::Network)
+quesail_add_core_test(quesail-k8s-ldap-tests quesail-k8s-ldap SOURCES tests/k8s_ldap_test.cpp)
+quesail_add_core_test(quesail-plugin-sdk-tests quesail-plugin-sdk SOURCES tests/plugin_sdk_test.cpp)
+quesail_add_core_test(quesail-plugin-examples-tests quesail-plugin-examples
+    SOURCES tests/plugin_examples_test.cpp
+    DEFS QUESAIL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+quesail_add_core_test(quesail-worker-protocol-tests quesail-worker-protocol
+    SOURCES tests/worker_protocol_test.cpp
+    LIBS ${QUESAIL_QT}::Network SQLite::SQLite3)
+quesail_add_core_test(quesail-ai-rag-mq-ssh-tests quesail-ai-rag-mq-ssh SOURCES tests/ai_rag_mq_ssh_test.cpp)
+quesail_add_core_test(quesail-enterprise-guard-tests quesail-enterprise-guard SOURCES tests/enterprise_guard_inspection_test.cpp)
+quesail_add_core_test(quesail-modern-db-features-tests quesail-modern-db-features SOURCES tests/modern_db_features_test.cpp)
+quesail_add_core_test(quesail-ssh-network-profiles-tests quesail-ssh-network-profiles SOURCES tests/ssh_network_profiles_test.cpp)
+quesail_add_core_test(quesail-custom-jdbc-tests quesail-custom-jdbc SOURCES tests/custom_jdbc_and_regression_test.cpp)
+quesail_add_core_test(quesail-snippet-tests quesail-query-snippets SOURCES tests/query_snippets_test.cpp)
+quesail_add_core_test(quesail-table-design-impact-tests quesail-table-design-impact
+    SOURCES tests/table_design_impact_test.cpp
+    TIMEOUT 30)
+
+# Core tests with optional driver / JDBC / DuckDB dependencies
+quesail_add_core_test(quesail-routine-tests quesail-routines
+    SOURCES tests/routine_test.cpp
+    INCLUDES src/drivers)
+if(QUESAIL_WITH_JDBC)
+    target_compile_definitions(quesail-routine-tests PRIVATE QUESAIL_ROUTINE_JDBC=1)
+    add_dependencies(quesail-routine-tests quesail-jdbc)
+endif()
+if(QUESAIL_DUCKDB_INCLUDE AND QUESAIL_DUCKDB_LIBRARY)
+    target_include_directories(quesail-routine-tests PRIVATE "${QUESAIL_DUCKDB_INCLUDE}")
+    target_link_libraries(quesail-routine-tests PRIVATE "${QUESAIL_DUCKDB_LIBRARY}")
+    target_compile_definitions(quesail-routine-tests PRIVATE QUESAIL_ROUTINE_DUCKDB=1)
+endif()
+
+quesail_add_core_test(quesail-sequence-tests quesail-sequences SOURCES tests/sequence_test.cpp)
+if(QUESAIL_DUCKDB_INCLUDE AND QUESAIL_DUCKDB_LIBRARY)
+    target_include_directories(quesail-sequence-tests PRIVATE "${QUESAIL_DUCKDB_INCLUDE}")
+    target_compile_definitions(quesail-sequence-tests PRIVATE QUESAIL_SEQUENCE_DUCKDB=1)
+endif()
+if(QUESAIL_WITH_JDBC)
+    add_dependencies(quesail-sequence-tests quesail-jdbc)
+endif()
+
+quesail_add_core_test(quesail-package-tests quesail-packages
+    SOURCES tests/package_test.cpp
+    INCLUDES src/core)
+if(QUESAIL_WITH_JDBC)
+    add_dependencies(quesail-package-tests quesail-jdbc)
+endif()
+
+quesail_add_core_test(quesail-view-tests quesail-views SOURCES tests/view_test.cpp)
+if(QUESAIL_DUCKDB_INCLUDE AND QUESAIL_DUCKDB_LIBRARY)
+    target_include_directories(quesail-view-tests PRIVATE "${QUESAIL_DUCKDB_INCLUDE}")
+    target_compile_definitions(quesail-view-tests PRIVATE QUESAIL_VIEW_DUCKDB=1)
+endif()
+
+quesail_add_core_test(quesail-tests quesail-core
+    SOURCES tests/core_test.cpp
+    DEPS quesail-federate
+    TIMEOUT 90)
+if(TARGET quesail-jdbc)
+    add_dependencies(quesail-tests quesail-jdbc)
+endif()
+
+add_executable(quesail-sql-conversion-diff tests/sql_conversion_diff_test.cpp)
+target_link_libraries(quesail-sql-conversion-diff PRIVATE quesail_sql_frontend SQLite::SQLite3)
+set_target_properties(quesail-sql-conversion-diff PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF)
+add_test(NAME quesail-sql-conversion-diff COMMAND quesail-sql-conversion-diff)
+set_tests_properties(quesail-sql-conversion-diff PROPERTIES TIMEOUT 30)
+
+quesail_add_core_test(quesail-native-driver-tests quesail-native-drivers
+    SOURCES tests/native_driver_test.cpp
+    TIMEOUT 60)
+if(TARGET quesail-jdbc)
+    add_dependencies(quesail-native-driver-tests quesail-jdbc)
+endif()
+if(quesail_firebird_link_library)
+    target_compile_definitions(quesail-native-driver-tests PRIVATE QUESAIL_TEST_HAS_FIREBIRD=1)
+    target_include_directories(quesail-native-driver-tests PRIVATE "${QUESAIL_FIREBIRD_INCLUDE}")
+endif()
+if(QUESAIL_DUCKDB_ROOT AND NOT QUESAIL_WIN7 AND NOT QUESAIL_HARMONYOS)
+    target_compile_definitions(quesail-native-driver-tests PRIVATE QUESAIL_TEST_HAS_DUCKDB=1)
+    target_include_directories(quesail-native-driver-tests PRIVATE "${QUESAIL_DUCKDB_INCLUDE}")
+    target_link_libraries(quesail-native-driver-tests PRIVATE "${QUESAIL_DUCKDB_LIBRARY}")
+endif()
+
+quesail_add_core_test(quesail-priority-datasources-tests quesail-priority-datasources
+    SOURCES tests/priority_datasources_regression_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 90)
+if(QUESAIL_DUCKDB_ROOT AND NOT QUESAIL_WIN7 AND NOT QUESAIL_HARMONYOS)
+    target_compile_definitions(quesail-priority-datasources-tests PRIVATE QUESAIL_TEST_HAS_DUCKDB=1)
+    target_include_directories(quesail-priority-datasources-tests PRIVATE "${QUESAIL_DUCKDB_INCLUDE}")
+    target_link_libraries(quesail-priority-datasources-tests PRIVATE "${QUESAIL_DUCKDB_LIBRARY}")
+endif()
+
+# Desktop UI tests
+quesail_add_desktop_test(quesail-migration-v2-tests quesail-migration-v2
+    SOURCES tests/migration_v2_test.cpp)
+if(TARGET quesail-jdbc)
+    add_dependencies(quesail-migration-v2-tests quesail-jdbc)
+endif()
+
+quesail_add_desktop_test(quesail-migration-agent-tests quesail-migration-agent
+    SOURCES tests/migration_agent_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-workbench-regression-tests quesail-workbench-regression
+    SOURCES
+        tests/workbench_regression_test.hpp
+        tests/workbench_regression_test.cpp
+        tests/workbench_regression_test_part2.cpp
+        tests/workbench_regression_test_part3.cpp
+        tests/workbench_regression_test_part4.cpp
+    LIBS quesail_sql_frontend
+    PCH
+    TIMEOUT 60)
+if(TARGET quesail-jdbc)
+    add_dependencies(quesail-workbench-regression-tests quesail-jdbc)
+endif()
+
+quesail_add_desktop_test(quesail-migration-compare-rollback-tests quesail-migration-compare-rollback
+    SOURCES tests/migration_compare_rollback_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-desktop-track1-security-tests quesail-desktop-track1-security
+    SOURCES tests/desktop_track1_security_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-multi-query-tests quesail-multi-query
+    SOURCES tests/multi_query_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-ui-tests quesail-ui
+    SOURCES
+        tests/ui_test.hpp
+        tests/ui_test.cpp
+        tests/ui_test_part2.cpp
+        tests/ui_test_part3.cpp
+        tests/ui_test_part4.cpp
+    PCH
+    TIMEOUT 420)
+if(QUESAIL_WITH_JDBC)
+    add_dependencies(quesail-ui-tests quesail-jdbc)
+endif()
+
+quesail_add_desktop_test(quesail-menu-indicator-tests quesail-menu-indicator
+    SOURCES tests/menu_indicator_test.cpp
+    TIMEOUT 30)
+
+quesail_add_desktop_test(quesail-theme-system-tests quesail-theme-system
+    SOURCES tests/theme_system_test.cpp
+    TIMEOUT 90)
+
+quesail_add_desktop_test(quesail-script-p0-p1-tests quesail-script-p0-p1
+    SOURCES tests/script_editor_p0_p1_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-er-tests quesail-er-model
+    SOURCES tests/er_model_test.cpp
+    QRC resources/action-icons/action_icons.qrc)
+
+quesail_add_desktop_test(quesail-infra-connections-tests quesail-infra-connections
+    SOURCES tests/infra_connections_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-mq-workbench-tests quesail-mq-workbench
+    SOURCES tests/mq_workbench_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-graph-workbench-tests quesail-graph-workbench
+    SOURCES tests/graph_workbench_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-olap-ts-workbench-tests quesail-olap-ts-workbench
+    SOURCES tests/olap_ts_workbench_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-redis-ops-tools-tests quesail-redis-ops-tools
+    SOURCES tests/redis_ops_tools_test.cpp
+    TIMEOUT 60)
+
+# Driver integration tests
+quesail_add_core_test(quesail-postgres-tests quesail-postgres
+    SOURCES tests/postgres_test.cpp
+    DEPS quesail-federate
+    TIMEOUT 120)
+
+if(MYSQL_FOUND)
+    find_package(${QUESAIL_QT} REQUIRED COMPONENTS Network)
+    quesail_add_core_test(quesail-mysql-schema-tests quesail-mysql-schema
+        SOURCES tests/mysql_schema_test.cpp
+        LIBS ${QUESAIL_QT}::Network
+        DEFS QUESAIL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+        DEPS quesail-federate
+        TIMEOUT 60)
+    quesail_add_core_test(quesail-mariadb-tests quesail-mariadb
+        SOURCES tests/mysql_schema_test.cpp
+        LIBS ${QUESAIL_QT}::Network
+        DEFS QUESAIL_MARIADB_TEST=1 QUESAIL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+        TIMEOUT 180)
+    quesail_add_core_test(quesail-mysql-auth-tests quesail-mysql-auth
+        SOURCES tests/mysql_native_auth_test.cpp
+        LIBS ${QUESAIL_QT}::Network OpenSSL::Crypto
+        INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src/core"
+        TIMEOUT 30)
+endif()
+
+if(QUESAIL_WITH_ORACLE AND NOT CMAKE_CROSSCOMPILING)
+    quesail_add_core_test(quesail-oracle-tests quesail-oracle
+        SOURCES tests/oracle_test.cpp
+        LIBS ${QUESAIL_QT}::Network
+        TIMEOUT 360)
+endif()
+
+if(NOT QUESAIL_HARMONYOS)
+    quesail_add_core_test(quesail-agent-tests quesail-agent
+        SOURCES tests/agent_access_test.cpp
+        DEFS QUESAIL_TEST_AGENT_CLI="$<TARGET_FILE:quesail-cli>"
+        DEPS quesail-cli)
+endif()

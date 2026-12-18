@@ -1,0 +1,353 @@
+# Desktop UI static modules, quesail_desktop interface target, and main GUI application.
+
+set(quesail_desktop_ui_sources
+    apps/desktop/application_help.cpp
+    apps/desktop/application_settings.cpp
+    apps/desktop/chrome_buttons.cpp
+    apps/desktop/context_select.cpp
+    apps/desktop/env_watermark_overlay.cpp
+    apps/desktop/export_paths.cpp
+    apps/desktop/hex_viewer.cpp
+    apps/desktop/hover_details.cpp
+    apps/desktop/json_code_view.cpp
+    apps/desktop/keymap_dialog.cpp
+    apps/desktop/memory_monitor_dialog.cpp
+    apps/desktop/message_dialog.cpp
+    apps/desktop/object_tree.cpp
+    apps/desktop/operation_monitor.cpp
+    apps/desktop/plugin_manager_dialog.cpp
+    apps/desktop/quick_action_icons.cpp
+    apps/desktop/select.cpp
+    apps/desktop/structured_code_view.cpp
+    apps/desktop/task_center.cpp
+    apps/desktop/theme_style.cpp
+    apps/desktop/toolbar_menu.cpp
+    apps/desktop/ui_i18n_filter.cpp
+    apps/desktop/update_dialog.cpp
+    apps/desktop/window_appearance.cpp
+    resources/fonts/fonts.qrc
+)
+add_library(quesail_desktop_ui STATIC ${quesail_desktop_ui_sources})
+set_property(TARGET quesail_desktop_ui PROPERTY AUTORCC ON)
+quesail_apply_host_qt_tools(quesail_desktop_ui)
+target_include_directories(quesail_desktop_ui PUBLIC apps/desktop)
+target_link_libraries(quesail_desktop_ui PUBLIC quesail_core ${QUESAIL_QT}::Widgets)
+if(APPLE)
+    target_sources(quesail_desktop_ui PRIVATE apps/desktop/context_menu_mac.mm)
+    set_source_files_properties(apps/desktop/context_menu_mac.mm PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+    target_link_libraries(quesail_desktop_ui PUBLIC "-framework AppKit")
+endif()
+if(QUESAIL_ENABLE_PCH)
+    target_precompile_headers(quesail_desktop_ui PRIVATE
+        <QAction> <QByteArray> <QColor> <QDateTime> <QDialog> <QFont> <QHBoxLayout>
+        <QHash> <QIcon> <QJsonArray> <QJsonDocument> <QJsonObject> <QLabel> <QLineEdit>
+        <QList> <QMap> <QMenu> <QObject> <QPainter> <QPlainTextEdit> <QPushButton>
+        <QRegularExpression> <QSet> <QSplitter> <QString> <QStringList> <QTabWidget>
+        <QTableView> <QTimer> <QToolButton> <QVBoxLayout> <QVariant> <QVector> <QWidget>
+        <algorithm> <atomic> <functional> <memory> <optional> <string> <vector>)
+endif()
+
+set(quesail_desktop_editor_sources
+    apps/desktop/bi_dashboard_pane.cpp
+    apps/desktop/cell_inspector_drawer.cpp
+    apps/desktop/chart_view_widget.cpp
+    apps/desktop/editor.cpp
+    apps/desktop/editor_commands.cpp
+    apps/desktop/editor_completion.cpp
+    apps/desktop/editor_completion_popup.cpp
+    apps/desktop/editor_diagnostics.cpp
+    apps/desktop/editor_search.cpp
+    apps/desktop/federated_query_pane.cpp
+    apps/desktop/lineage_plan_pane.cpp
+    apps/desktop/neo4j_graph_view.cpp
+    apps/desktop/query_history_pane.cpp
+    apps/desktop/query_messages.cpp
+    apps/desktop/query_parameter_dialog.cpp
+    apps/desktop/result_model.cpp
+    apps/desktop/sql_ast_view.cpp
+    apps/desktop/sql_conversion.cpp
+    apps/desktop/sql_document_snapshot.cpp
+    apps/desktop/sql_i18n_adapter.cpp
+    apps/desktop/sql_optimization.cpp
+    apps/desktop/sql_outline.cpp
+    apps/desktop/sql_problems_pane.cpp
+    apps/desktop/sql_refactoring_preview_dialog.cpp
+    apps/desktop/sql_text_view.cpp
+    apps/desktop/sql_workspace_usages_dialog.cpp
+    apps/desktop/visual_query_builder_pane.cpp
+)
+add_library(quesail_desktop_editor STATIC ${quesail_desktop_editor_sources})
+quesail_apply_host_qt_tools(quesail_desktop_editor)
+target_link_libraries(quesail_desktop_editor PUBLIC quesail_desktop_ui)
+if(QUESAIL_ENABLE_PCH)
+    target_precompile_headers(quesail_desktop_editor REUSE_FROM quesail_desktop_ui)
+endif()
+
+set(quesail_desktop_infra_sources
+    apps/desktop/cloud_secret_dialog.cpp
+    apps/desktop/comm_pane.cpp
+    apps/desktop/custom_jdbc_dialog.cpp
+    apps/desktop/infra_browser_pane.cpp
+    apps/desktop/mq_ssh_tools_dialog.cpp
+    apps/desktop/object_storage_pane.cpp
+    apps/desktop/redis_tools_dialog.cpp
+    apps/desktop/redis_value_formats.cpp
+    apps/desktop/server_ops_pane.cpp
+    apps/desktop/ssh_command_guard.cpp
+    apps/desktop/ssh_forward_pane.cpp
+    apps/desktop/ssh_key_dialog.cpp
+    apps/desktop/ssh_network_profiles_dialog.cpp
+    apps/desktop/ssh_pane.cpp
+    apps/desktop/ssh_terminal.cpp
+    apps/desktop/ssh_terminal_themes.cpp
+)
+add_library(quesail_desktop_infra STATIC ${quesail_desktop_infra_sources})
+quesail_apply_host_qt_tools(quesail_desktop_infra)
+target_link_libraries(quesail_desktop_infra PUBLIC quesail_desktop_editor quesail_desktop_ui quesail_vterm)
+if(TARGET quesail_hiredis)
+    add_dependencies(quesail_desktop_infra quesail_hiredis)
+endif()
+if(TARGET ZLIB::ZLIB)
+    set_property(SOURCE apps/desktop/redis_value_formats.cpp APPEND PROPERTY COMPILE_DEFINITIONS QUESAIL_REDIS_ZLIB)
+    target_link_libraries(quesail_desktop_infra PRIVATE ZLIB::ZLIB)
+endif()
+if(QUESAIL_ENABLE_PCH)
+    set_source_files_properties(apps/desktop/redis_value_formats.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+    target_precompile_headers(quesail_desktop_infra PRIVATE
+        <QAction> <QByteArray> <QColor> <QDateTime> <QDialog> <QFont> <QHBoxLayout>
+        <QHash> <QIcon> <QJsonArray> <QJsonDocument> <QJsonObject> <QLabel> <QLineEdit>
+        <QList> <QMap> <QMenu> <QObject> <QPainter> <QPlainTextEdit> <QPushButton>
+        <QRegularExpression> <QSet> <QSplitter> <QString> <QStringList> <QTabWidget>
+        <QTableView> <QTimer> <QToolButton> <QVBoxLayout> <QVariant> <QVector> <QWidget>
+        <algorithm> <atomic> <functional> <memory> <optional> <string> <vector>)
+endif()
+
+set(quesail_desktop_transfer_sources
+    apps/desktop/data_transfer_assess.cpp
+    apps/desktop/data_transfer_models.cpp
+    apps/desktop/data_transfer_pages.cpp
+    apps/desktop/data_transfer_pane.cpp
+    apps/desktop/data_transfer_preview.cpp
+    apps/desktop/file_analytics_pane.cpp
+    apps/desktop/migration_copilot_panel.cpp
+    apps/desktop/migration_report_dashboard.cpp
+    apps/desktop/migration_report_pdf.cpp
+    apps/desktop/pii_masking_dialog.cpp
+    apps/desktop/schema_compare_pane.cpp
+    apps/desktop/third_party_import_dialog.cpp
+)
+add_library(quesail_desktop_transfer STATIC ${quesail_desktop_transfer_sources})
+quesail_apply_host_qt_tools(quesail_desktop_transfer)
+target_link_libraries(quesail_desktop_transfer PUBLIC quesail_desktop_editor quesail_desktop_ui)
+if(QUESAIL_ENABLE_PCH)
+    target_precompile_headers(quesail_desktop_transfer REUSE_FROM quesail_desktop_ui)
+endif()
+
+set(quesail_desktop_design_sources
+    apps/desktop/batch_compile_pane.cpp
+    apps/desktop/cql_view_dialog.cpp
+    apps/desktop/db_monitor_pane.cpp
+    apps/desktop/dependency_graph_view.cpp
+    apps/desktop/er_canvas.cpp
+    apps/desktop/health_recovery_pane.cpp
+    apps/desktop/modern_db_workbench_pane.cpp
+    apps/desktop/mysql_accounts_pane.cpp
+    apps/desktop/mysql_event_dialog.cpp
+    apps/desktop/namespace_dialog.cpp
+    apps/desktop/object_dialogs.cpp
+    apps/desktop/olap_designer_dialog.cpp
+    apps/desktop/scheduled_jobs_dialog.cpp
+    apps/desktop/sequence_dialog.cpp
+    apps/desktop/server_accounts_pane.cpp
+    apps/desktop/sqlserver_indexed_view_dialog.cpp
+    apps/desktop/table_object_model.cpp
+    apps/desktop/table_pane.cpp
+    apps/desktop/table_report_dialog.cpp
+)
+add_library(quesail_desktop_design STATIC ${quesail_desktop_design_sources})
+quesail_apply_host_qt_tools(quesail_desktop_design)
+target_link_libraries(quesail_desktop_design PUBLIC quesail_desktop_editor quesail_desktop_ui)
+if(QUESAIL_ENABLE_PCH)
+    target_precompile_headers(quesail_desktop_design REUSE_FROM quesail_desktop_ui)
+endif()
+
+set(quesail_er_sources
+    apps/desktop/dictionary_document.cpp
+    apps/desktop/dictionary_wizard.cpp
+    apps/desktop/er_controller.cpp
+    apps/desktop/er_pane.cpp
+    apps/desktop/report_export.cpp
+)
+set(quesail_quick_entry_sources
+    apps/desktop/automation_pane.cpp
+    apps/desktop/data_compare_pane.cpp
+    apps/desktop/git_workspace_pane.cpp
+    apps/desktop/import_wizard_dialog.cpp
+    apps/desktop/quick_backup.cpp
+    apps/desktop/quick_entries.cpp
+    apps/desktop/quick_entry_bar.cpp
+    apps/desktop/quick_jump_dialog.cpp
+    apps/desktop/team_sync_dialog.cpp
+)
+set(quesail_desktop_library_sources
+    apps/desktop/agent_mcp_settings.cpp
+    apps/desktop/ai_assistant.cpp
+    apps/desktop/ai_model_dialog.cpp
+    apps/desktop/batch_object_controller.cpp
+    apps/desktop/bulk_table_dialog.cpp
+    apps/desktop/connection_controller.cpp
+    apps/desktop/connection_dialog.cpp
+    apps/desktop/connection_options_editor.cpp
+    apps/desktop/connection_transfer.cpp
+    apps/desktop/consul_acl_editor.cpp
+    apps/desktop/cql_index_dialog.cpp
+    apps/desktop/cql_table_dialog.cpp
+    apps/desktop/data_generator_pane.cpp
+    apps/desktop/data_pane.cpp
+    apps/desktop/database_tools.cpp
+    apps/desktop/db2_mqt_dialog.cpp
+    apps/desktop/debug_controller.cpp
+    apps/desktop/debug_pane.cpp
+    apps/desktop/document_editor.cpp
+    apps/desktop/driver_manager_pane.cpp
+    apps/desktop/dynamodb_dialog.cpp
+    apps/desktop/editor_sql_tools.cpp
+    apps/desktop/estimated_plan_view.cpp
+    apps/desktop/etcd_key_editor.cpp
+    apps/desktop/graph_workbench_pane.cpp
+    apps/desktop/java_launch_dialog.cpp
+    apps/desktop/kylin_actions.cpp
+    apps/desktop/main_window.cpp
+    apps/desktop/main_window_agent.cpp
+    apps/desktop/main_window_menus.cpp
+    apps/desktop/main_window_session.cpp
+    apps/desktop/metadata_controller.cpp
+    apps/desktop/mongo_workbench_pane.cpp
+    apps/desktop/mq_workbench_pane.cpp
+    apps/desktop/multi_query_pane.cpp
+    apps/desktop/multi_query_views.cpp
+    apps/desktop/nacos_editor.cpp
+    apps/desktop/navigation_actions.cpp
+    apps/desktop/navigation_pane.cpp
+    apps/desktop/objects_controller.cpp
+    apps/desktop/objects_pane.cpp
+    apps/desktop/olap_ts_workbench_pane.cpp
+    apps/desktop/query_context_controller.cpp
+    apps/desktop/query_pane.cpp
+    apps/desktop/query_safety_controller.cpp
+    apps/desktop/query_session_controller.cpp
+    apps/desktop/query_snippet_controller.cpp
+    apps/desktop/redis_browser_pane.cpp
+    apps/desktop/redis_workspace_tools.cpp
+    apps/desktop/result_diff_dialog.cpp
+    apps/desktop/result_grid.cpp
+    apps/desktop/search_dialogs.cpp
+    apps/desktop/search_workbench_pane.cpp
+    apps/desktop/source_controller.cpp
+    apps/desktop/source_pane.cpp
+    apps/desktop/sql_file_dialog.cpp
+    apps/desktop/sql_formatting.cpp
+    apps/desktop/statement_controller.cpp
+    apps/desktop/table_design_controller.cpp
+    apps/desktop/table_task_dialog.cpp
+    apps/desktop/tablespace_dialog.cpp
+    apps/desktop/workspace_lifecycle.cpp
+    apps/desktop/workspace_session_store.cpp
+    apps/desktop/workspace_tabs.cpp
+    apps/desktop/zookeeper_editor.cpp
+    ${quesail_er_sources}
+    ${quesail_quick_entry_sources}
+)
+add_library(quesail_desktop_core STATIC ${quesail_desktop_library_sources})
+quesail_apply_host_qt_tools(quesail_desktop_core)
+target_link_libraries(quesail_desktop_core PRIVATE
+    quesail_desktop_design quesail_desktop_transfer quesail_desktop_infra quesail_desktop_editor quesail_desktop_ui)
+if(QUESAIL_ENABLE_PCH)
+    target_precompile_headers(quesail_desktop_core REUSE_FROM quesail_desktop_infra)
+endif()
+
+add_library(quesail_desktop INTERFACE)
+if(APPLE OR MSVC)
+    target_link_libraries(quesail_desktop INTERFACE
+        quesail_desktop_core quesail_desktop_design quesail_desktop_transfer quesail_desktop_infra quesail_desktop_editor quesail_desktop_ui)
+else()
+    target_link_libraries(quesail_desktop INTERFACE
+        "$<LINK_GROUP:RESCAN,quesail_desktop_core,quesail_desktop_design,quesail_desktop_transfer,quesail_desktop_infra,quesail_desktop_editor,quesail_desktop_ui>")
+endif()
+
+set(quesail_icon_resources
+    resources/connection/connection_icons.qrc
+    resources/database-icons/database_icons.qrc
+    resources/navigation-icons/navigation_icons.qrc
+    resources/action-icons/action_icons.qrc)
+set(quesail_desktop_sources apps/desktop/main.cpp)
+if(QUESAIL_HARMONYOS)
+    qt_add_executable(quesail MANUAL_FINALIZATION ${quesail_desktop_sources})
+else()
+    add_executable(quesail MACOSX_BUNDLE ${quesail_desktop_sources})
+endif()
+target_link_libraries(quesail PRIVATE quesail_desktop)
+
+if(APPLE)
+    set(quesail_mac_icon resources/branding/quesail.icns)
+    set_source_files_properties(${quesail_mac_icon} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+    target_sources(quesail PRIVATE ${quesail_mac_icon})
+    set_property(TARGET quesail PROPERTY MACOSX_BUNDLE_ICON_FILE quesail.icns)
+endif()
+
+# The runtime icon must exist on macOS too; an empty QIcon replaces the native
+# application icon with the generic process icon in system UI.
+target_sources(quesail PRIVATE resources/branding/quesail.qrc ${quesail_icon_resources})
+set_property(TARGET quesail PROPERTY AUTORCC ON)
+quesail_apply_host_qt_tools(quesail)
+
+if(WIN32)
+    enable_language(RC)
+    set(quesail_win_icon "${CMAKE_CURRENT_SOURCE_DIR}/resources/branding/quesail.ico")
+    configure_file(resources/branding/quesail.rc.in quesail.rc @ONLY)
+    set(quesail_win_resource "${CMAKE_CURRENT_BINARY_DIR}/quesail.rc")
+    set_source_files_properties("${quesail_win_resource}" PROPERTIES OBJECT_DEPENDS "${quesail_win_icon}")
+    target_sources(quesail PRIVATE "${quesail_win_resource}")
+endif()
+
+if(QUESAIL_WIN7 AND MINGW)
+    target_link_options(quesail PRIVATE "-Wl,--major-subsystem-version,6,--minor-subsystem-version,${quesail_win_minor}")
+elseif(QUESAIL_WIN7 AND MSVC)
+    target_link_options(quesail PRIVATE "/SUBSYSTEM:WINDOWS,6.0${quesail_win_minor}")
+endif()
+
+if(QUESAIL_HARMONYOS)
+    math(EXPR quesail_hap_version_code
+        "${PROJECT_VERSION_MAJOR} * 1000000 + ${PROJECT_VERSION_MINOR} * 1000 + ${PROJECT_VERSION_PATCH}")
+    set_target_properties(quesail PROPERTIES
+        QT_HARMONYOS_APP_BUNDLE_NAME "app.quesail.database"
+        QT_HARMONYOS_APP_LABEL "Quesail"
+        QT_HARMONYOS_APP_VERSION_NAME "${PROJECT_VERSION}"
+        QT_HARMONYOS_APP_VERSION_CODE "${quesail_hap_version_code}")
+    qt_add_harmonyos_permission(quesail NAME ohos.permission.INTERNET)
+    qt_finalize_target(quesail)
+endif()
+
+if(APPLE AND QUESAIL_OCEANBASE_CLIENT_ROOT)
+    add_custom_command(TARGET quesail POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_DIR:quesail>/Contents/Frameworks"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${quesail_obclient_runtime}"
+            "$<TARGET_BUNDLE_DIR:quesail>/Contents/Frameworks/${quesail_obclient_name}")
+endif()
+
+set_target_properties(quesail PROPERTIES
+    MACOSX_BUNDLE_BUNDLE_NAME "Quesail"
+    MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "app.quesail.database"
+    WIN32_EXECUTABLE TRUE)
+
+if(QUESAIL_SHARED_CORE)
+    if(APPLE)
+        set_target_properties(quesail PROPERTIES
+            BUILD_RPATH "${CMAKE_BINARY_DIR}"
+            INSTALL_RPATH "@executable_path/../Frameworks")
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set_target_properties(quesail PROPERTIES INSTALL_RPATH "$ORIGIN/../lib/quesail")
+    endif()
+endif()
