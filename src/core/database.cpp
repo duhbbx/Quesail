@@ -1662,7 +1662,15 @@ QVector<DriverInfo> driverRegistry() {
                     driver.status = "可在驱动与运行时一键下载托管 JDBC";
                 } else if (jdbcBridgeSupported()) {
                     driver.status = "请在驱动与运行时配置 Java 并下载托管 JDBC";
+                } else {
+                    driver.status = "此构建未包含 JDBC 连接组件";
                 }
+            }
+#else
+            if (!driver.ready) {
+                driver.tier = DriverTier::ManagedJdbc;
+                driver.componentKind = DriverComponentKind::JdbcJar;
+                driver.status = "此构建未包含 JDBC 连接组件";
             }
 #endif
         }

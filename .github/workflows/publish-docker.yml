@@ -107,6 +107,7 @@ jobs:
       fail-fast: false
       matrix:
         variant: ${{ fromJson(needs.prepare.outputs.variants_json) }}
+        arch: [amd64, arm64]
         include:
           - arch: amd64
             runner: ubuntu-24.04
@@ -127,12 +128,14 @@ jobs:
           printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
 
       - name: Log in to Docker Hub (optional)
-        if: ${{ inputs.push_dockerhub == true && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+        if: ${{ inputs.push_dockerhub == true }}
         env:
           DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_PASS: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
-          printf '%s\n' "$DOCKERHUB_PASS" | docker login --username "$DOCKERHUB_USER" --password-stdin
+          if [[ -n "$DOCKERHUB_USER" && -n "$DOCKERHUB_PASS" ]]; then
+            printf '%s\n' "$DOCKERHUB_PASS" | docker login --username "$DOCKERHUB_USER" --password-stdin
+          fi
 
       - name: Build, smoke check, and push architecture image
         env:
@@ -162,6 +165,8 @@ jobs:
             set -e
             test -x /usr/local/bin/quesail-web
             test -x /usr/local/bin/quesail-worker
+            test -x /usr/local/bin/quesail-duckdb-worker
+            test -f /usr/local/lib/quesail/duckdb/libduckdb.so
             test -x /usr/local/bin/quesail-mongo-worker
             test -x /usr/local/bin/quesail-kafka-worker
             test -f /opt/quesail/web/index.html
@@ -196,12 +201,14 @@ jobs:
           printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
 
       - name: Log in to Docker Hub (optional)
-        if: ${{ inputs.push_dockerhub == true && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+        if: ${{ inputs.push_dockerhub == true }}
         env:
           DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_PASS: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
-          printf '%s\n' "$DOCKERHUB_PASS" | docker login --username "$DOCKERHUB_USER" --password-stdin
+          if [[ -n "$DOCKERHUB_USER" && -n "$DOCKERHUB_PASS" ]]; then
+            printf '%s\n' "$DOCKERHUB_PASS" | docker login --username "$DOCKERHUB_USER" --password-stdin
+          fi
 
       - name: Create and inspect multi-arch manifest lists
         env:

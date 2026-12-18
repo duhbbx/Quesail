@@ -43,6 +43,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <condition_variable>
 #include <deque>
 #include <limits>
@@ -5502,6 +5503,11 @@ QJsonObject WorkerRpcServer::Impl::handleTableData(const QJsonValue &id,
         }
     }
 
+    QJsonArray versionsJson;
+    for (const auto &v : res.versions) {
+        versionsJson.append(v);
+    }
+
     return makeRpcSuccessObject(
         id,
         QJsonObject{
@@ -5514,7 +5520,7 @@ QJsonObject WorkerRpcServer::Impl::handleTableData(const QJsonValue &id,
             {QStringLiteral("primaryKeyColumns"), QJsonArray::fromStringList(pkNames)},
             {QStringLiteral("protectedColumns"), protectedCols},
             {QStringLiteral("autoIncrementColumns"), autoIncCols},
-            {QStringLiteral("versions"), QJsonArray::fromStringList(res.versions)},
+            {QStringLiteral("versions"), versionsJson},
             {QStringLiteral("elapsedMs"), static_cast<qint64>(timer.elapsed())},
             {QStringLiteral("truncated"), res.result.truncated},
             {QStringLiteral("cellTruncated"), res.result.cellTruncated},

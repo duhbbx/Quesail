@@ -118,7 +118,7 @@ public:
     auto stats = request.manual;
     QString planSql, planSqlError;
     try {
-      if (request.load)
+      if (request.load && !request.save)
         stats = readManual(request.storePath, request.cacheKey);
       if (request.save) {
         QJsonArray tables;
@@ -564,7 +564,7 @@ class Dialog final : public quesail::ui::Dialog {
       return;
     }
     request.sql = source->toPlainText();
-    request.load = !loaded;
+    request.load = !loaded && !persist;
     request.save = persist;
     request.options.assumedRows = rows->value();
     request.options.memoryBytes = memory->value() * 1048576.;

@@ -2752,6 +2752,10 @@ void UiTest::batchResultEditTargetsFollowTheSelectedGrid() {
             return nullptr;
         if (auto *direct = qobject_cast<QTableView *>(w))
             return direct;
+        if (auto *result = w->findChild<QTableView *>(QStringLiteral("resultTable")))
+            return result;
+        if (auto *pinned = w->findChild<QTableView *>(QStringLiteral("pinnedResultTable")))
+            return pinned;
         return w->findChild<QTableView *>();
     };
     run("SELECT * FROM main.a; SELECT COUNT(*) FROM main.b; SELECT * FROM main.b;");

@@ -2240,6 +2240,19 @@ bool SqlEditor::handleAutoCloseKey(QKeyEvent *event) {
     const QChar nextCh = document()->characterAt(pos);
     if (nextCh.isLetterOrNumber() || nextCh == QLatin1Char('_'))
       return false;
+    if ((typed == QLatin1Char('(') || typed == QLatin1Char('[')) && nextCh == closer) {
+      const QString blockText = tc.block().text();
+      int openers = 0;
+      int closers = 0;
+      for (const QChar ch : blockText) {
+        if (ch == typed)
+          ++openers;
+        else if (ch == closer)
+          ++closers;
+      }
+      if (closers > openers)
+        return false;
+    }
   }
 
   if (typed == QLatin1Char('\'') || typed == QLatin1Char('"') || typed == QLatin1Char('`')) {
