@@ -826,7 +826,7 @@ SqlLspServer::ensureCompilation(const OpenDocument &doc) const {
 void SqlLspServer::reanalyzeDocument(OpenDocument &doc, bool cstAlreadyUpdated) {
   if (!doc.cstSession) {
     doc.cstSession = std::make_unique<cst::IncrementalCstSession>(
-        doc.dialect, doc.text, options_.language);
+        doc.dialect, doc.text, options_.language, /*preferMainParserEvents=*/true);
     doc.lastCstStats = doc.cstSession->lastStats();
   } else if (!cstAlreadyUpdated) {
     doc.cstSession->reset(doc.text);
@@ -1120,7 +1120,7 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
     doc.version = static_cast<int>(td->getInt("version").value_or(0));
     doc.text = td->getString("text");
     doc.cstSession = std::make_unique<cst::IncrementalCstSession>(
-        doc.dialect, doc.text, options_.language);
+        doc.dialect, doc.text, options_.language, /*preferMainParserEvents=*/true);
     doc.lastCstStats = doc.cstSession->lastStats();
     const bool hasDdl = containsCreateKeyword(doc.text);
     const std::string savedUri = doc.uri;
@@ -1149,7 +1149,7 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
         static_cast<int>(td->getInt("version").value_or(doc.version + 1));
     if (!doc.cstSession) {
       doc.cstSession = std::make_unique<cst::IncrementalCstSession>(
-          doc.dialect, doc.text, options_.language);
+          doc.dialect, doc.text, options_.language, /*preferMainParserEvents=*/true);
     }
     const auto &arr = *changes->asArray();
     for (const auto &ch : arr) {

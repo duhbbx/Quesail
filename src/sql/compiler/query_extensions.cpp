@@ -1133,6 +1133,10 @@ void Parser::setTail(Statement &left, int minimum, bool mysqlOuterResult, std::s
     parent.setOperation = set;
     syntaxNode();
     left = std::move(parent);
+    if (cstRecorder_ && previous().range.end > token.range.begin) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::SetOperationClause,
+                               {token.range.begin, previous().range.end});
+    }
   }
 }
 

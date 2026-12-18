@@ -105,6 +105,7 @@ Statement Parser::merge() {
       offer({keyword});
     }
   };
+  const auto mergeBegin = current().range.begin;
   expect("MERGE");
   offer({"INTO"});
   if (grammar.sqlserver) {
@@ -438,6 +439,10 @@ Statement Parser::merge() {
   if (grammar.sqlserver) sqlServerQueryHints(s);
   if (grammar.sqlserver && !at(";"))
     fail("SQL Server MERGE requires a terminating semicolon");
+  if (cstRecorder_ && previous().range.end > mergeBegin) {
+    cstRecorder_->recordSpan(cst::SyntaxKind::MergeClause,
+                             {mergeBegin, previous().range.end});
+  }
   return s;
 }
 } // namespace quesail::sql::compiler

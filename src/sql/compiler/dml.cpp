@@ -839,8 +839,13 @@ void Parser::returning(Statement &s) {
   }
   const bool nativeOracle = context_.dialect == Dialect::Oracle && context_.options.extension == SqlExtension::None;
   if (eat(g.output ? "OUTPUT" : "RETURNING") || (nativeOracle && eat("RETURN"))) {
+    const auto retBegin = previous().range.begin;
     if (g.returningNothing && at("NOTHING")) {
       s.cockroachReturningNothing = SourceRange{previous().range.begin, take().range.end};
+      if (cstRecorder_ && previous().range.end > retBegin) {
+        cstRecorder_->recordSpan(cst::SyntaxKind::ReturningClause,
+                                 {retBegin, previous().range.end});
+      }
       return;
     }
     struct RestoreOutputScope {
@@ -954,6 +959,10 @@ void Parser::returning(Statement &s) {
         if (s.returningInto.size() != s.returning.size())
           fail("RETURNING/INTO counts differ");
       }
+    }
+    if (cstRecorder_ && previous().range.end > start) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::ReturningClause,
+                               {start, previous().range.end});
     }
   }
 }

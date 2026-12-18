@@ -1420,6 +1420,77 @@ void testPhase41AllQuickFixesViaCstEditorAndLosslessFormat() {
   }
 }
 
+void testPhase45MergeUnionReturningAndDefaultMainParserSession() {
+  compiler::MemoryCatalog catalog;
+  compiler::TableDefinition usersDef;
+  usersDef.name = "users";
+  usersDef.columns.push_back({"id", compiler::ValueType::Integer});
+  usersDef.columns.push_back({"email", compiler::ValueType::String});
+  catalog.tables.push_back(usersDef);
+
+  compiler::TableDefinition stageDef;
+  stageDef.name = "stage_users";
+  stageDef.columns.push_back({"id", compiler::ValueType::Integer});
+  stageDef.columns.push_back({"email", compiler::ValueType::String});
+  catalog.tables.push_back(stageDef);
+
+  // 1. MERGE + RETURNING + UNION/INTERSECT/EXCEPT via main parser events
+  {
+    const std::string mergeSql =
+        "MERGE INTO users t USING stage_users s ON t.id = s.id "
+        "WHEN MATCHED THEN UPDATE SET email = s.email "
+        "WHEN NOT MATCHED THEN INSERT (id, email) VALUES (s.id, s.email);";
+    const auto outM = parseSqlCstWithMainParser(Dialect::PostgreSQL, mergeSql, {}, &catalog);
+    CST_REQUIRE(outM.compilation && outM.compilation->ok());
+    CST_REQUIRE(outM.cst.green && outM.cst.green->toText() == mergeSql);
+    CST_REQUIRE(findKindRecursive(*outM.cst.redRoot(), SyntaxKind::MergeClause));
+
+    const std::string retSql =
+        "UPDATE users SET email = 'z@x.com' WHERE id = 1 RETURNING id, email;";
+    const auto outR = parseSqlCstWithMainParser(Dialect::PostgreSQL, retSql, {}, &catalog);
+    CST_REQUIRE(outR.compilation && outR.compilation->ok());
+    CST_REQUIRE(outR.cst.green && outR.cst.green->toText() == retSql);
+    CST_REQUIRE(findKindRecursive(*outR.cst.redRoot(), SyntaxKind::ReturningClause));
+
+    const std::string setSql =
+        "SELECT id FROM users UNION ALL SELECT id FROM stage_users ORDER BY id;";
+    const auto outS = parseSqlCstWithMainParser(Dialect::PostgreSQL, setSql, {}, &catalog);
+    CST_REQUIRE(outS.compilation && outS.compilation->ok());
+    CST_REQUIRE(outS.cst.green && outS.cst.green->toText() == setSql);
+    CST_REQUIRE(findKindRecursive(*outS.cst.redRoot(), SyntaxKind::SetOperationClause));
+  }
+
+  // 2. 40-statement script edit latency + 200-case fuzz with preferMainParserEvents = true
+  {
+    std::string script;
+    for (int i = 0; i < 40; ++i) {
+      script += "SELECT id, email FROM users WHERE id = " + std::to_string(i) + ";\n";
+    }
+    IncrementalCstSession sess(Dialect::PostgreSQL, script, {}, /*preferMainParserEvents=*/true);
+    CST_REQUIRE(sess.greenRoot()->toText() == script);
+    const std::size_t pos = script.find("= 20;");
+    CST_REQUIRE(pos != std::string::npos);
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto st = sess.applyEdit({{pos + 2, pos + 4}, "999"});
+    const auto t1 = std::chrono::steady_clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    CST_REQUIRE(st.reusedSubtrees == 39 && st.reparsedSubtrees == 1);
+    CST_REQUIRE(ms < 15.0);
+
+    std::mt19937 rng(4245u);
+    const std::vector<std::string> patches = {" id ", " + 1 ", " /* c */ ", " UNION SELECT 1 FROM users ", " (( ", "';"};
+    for (int k = 0; k < 200; ++k) {
+      const std::string &cur = sess.text();
+      if (cur.size() < 20) break;
+      const std::size_t b = rng() % (cur.size() - 5);
+      const std::size_t len = rng() % std::min<std::size_t>(6, cur.size() - b);
+      const std::string &rep = patches[rng() % patches.size()];
+      sess.applyEdit({{b, b + len}, rep});
+      CST_REQUIRE(sess.greenRoot() && sess.greenRoot()->toText() == sess.text());
+    }
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1445,6 +1516,7 @@ int main() {
   testPhase37MainParserCstEventStreamPilot();
   testPhase39MainParserFullDmlCteExprDdlEvents();
   testPhase41AllQuickFixesViaCstEditorAndLosslessFormat();
-  std::cout << "quesail-sql-cst-tests (Phases 28-41) passed\n";
+  testPhase45MergeUnionReturningAndDefaultMainParserSession();
+  std::cout << "quesail-sql-cst-tests (Phases 28-45) passed\n";
   return 0;
 }
