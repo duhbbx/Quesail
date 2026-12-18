@@ -725,8 +725,21 @@ QStringList tableObjectDrops(const ConnectionProfile& p,const TableDefinition& b
 }
 QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& after){QStringList out;auto k=p.driver;auto table=tableDdlName(p,after.node);QSet<QString> names;
     auto objects = after.objects;
-    if (usesPostgresTableDesignJdbc(k) || k==K::Db2 || k==K::Firebird || k==K::OceanBaseOracle)
-        std::stable_partition(objects.begin(), objects.end(), [](const auto& o){return o.constraint;});
+    std::stable_sort(objects.begin(), objects.end(), [k](const auto &a, const auto &b) {
+        auto createPriority = [k](const auto &o) {
+            if (o.kind == TableObjectKind::Index) {
+                const bool constraintFirst =
+                    (usesPostgresTableDesignJdbc(k) || k == K::Db2 || k == K::Firebird ||
+                     k == K::OceanBaseOracle) &&
+                    o.constraint;
+                return constraintFirst ? 0 : 1;
+            }
+            if (o.kind == TableObjectKind::Check) return 2;
+            if (o.kind == TableObjectKind::ForeignKey) return 3;
+            return 4; // Trigger
+        };
+        return createPriority(a) < createPriority(b);
+    });
     for(const auto& o:objects){name(o.name);auto key=tableObjectKindKey(o.kind)+":"+
         (usesPostgresTableDesignJdbc(k) || k==K::Db2 || k==K::Firebird || k==K::OceanBaseOracle ? o.name : o.name.toCaseFolded());if(names.contains(key))fail(quesail::trText(QStringLiteral("对象名称重复：%1")).arg(o.name));names.insert(key);auto old=std::find_if(before.objects.begin(),before.objects.end(),[&](const auto& a){return a.kind==o.kind && a.name==o.originalName;});if(old!=before.objects.end() && *old==o)continue;
         if (old != before.objects.end() && changingIndexTablespace(*old, o, k)) {

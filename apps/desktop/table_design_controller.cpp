@@ -1,13 +1,140 @@
 #include "table_design_controller.hpp"
 #include "table_pane.hpp"
+#include "components.hpp"
+#include "editor.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/query_service.hpp"
 #include "quesail/database_tools.hpp"
+#include "quesail/table_design_impact.hpp"
 #include "database_job.hpp"
 
 #include "message_dialog.hpp"
+#include <QDialog>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QLabel>
 #include <QPointer>
+#include <QPushButton>
+#include <QTableWidget>
 #include <QUuid>
+#include <QVBoxLayout>
 #include <utility>
+
+namespace {
+
+QString impactKindLabel(quesail::ColumnChangeImpactKind kind) {
+    using K = quesail::ColumnChangeImpactKind;
+    switch (kind) {
+    case K::Index: return quesail::trText(QStringLiteral("索引"));
+    case K::ForeignKey: return quesail::trText(QStringLiteral("外键"));
+    case K::Check: return quesail::trText(QStringLiteral("检查约束"));
+    case K::Trigger: return quesail::trText(QStringLiteral("触发器"));
+    case K::GeneratedColumn: return quesail::trText(QStringLiteral("生成列"));
+    case K::ExternalForeignKey: return quesail::trText(QStringLiteral("跨表外键"));
+    case K::ExternalView: return quesail::trText(QStringLiteral("依赖视图"));
+    }
+    return {};
+}
+
+QString impactActionLabel(quesail::ColumnChangeImpactAction action) {
+    using A = quesail::ColumnChangeImpactAction;
+    switch (action) {
+    case A::AutoUpdateColumn: return quesail::trText(QStringLiteral("自动同步列"));
+    case A::AutoUpdateExpression: return quesail::trText(QStringLiteral("自动更新表达式"));
+    case A::AutoDropObject: return quesail::trText(QStringLiteral("保存时先删除"));
+    case A::ManualReviewRequired: return quesail::trText(QStringLiteral("需人工检查"));
+    }
+    return {};
+}
+
+enum class ImpactChoice { Cancel, AutoSyncAndSave, SaveAsDraft };
+
+ImpactChoice promptColumnImpactDialog(QWidget *parent, const quesail::TableColumnImpactReport &report) {
+    QDialog dlg(parent);
+    dlg.setWindowTitle(quesail::trText(QStringLiteral("字段变更依赖影响检查")));
+    dlg.resize(760, 420);
+
+    auto *layout = new QVBoxLayout(&dlg);
+    auto *header = new QLabel(
+        quesail::trText(QStringLiteral("检测到删除或重命名字段会影响以下 %1 个对象或外部依赖，请选择处理方式："))
+            .arg(report.impacts.size()),
+        &dlg);
+    header->setWordWrap(true);
+    layout->addWidget(header);
+
+    auto *table = new QTableWidget(report.impacts.size(), 5, &dlg);
+    table->setHorizontalHeaderLabels({
+        quesail::trText(QStringLiteral("类型")),
+        quesail::trText(QStringLiteral("对象名称")),
+        quesail::trText(QStringLiteral("涉及字段")),
+        quesail::trText(QStringLiteral("处理方式")),
+        quesail::trText(QStringLiteral("影响说明"))});
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->verticalHeader()->setVisible(false);
+    table->horizontalHeader()->setStretchLastSection(true);
+    table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+
+    for (int row = 0; row < report.impacts.size(); ++row) {
+        const auto &imp = report.impacts[row];
+        const QString fieldDesc = imp.newColumn.isEmpty()
+            ? imp.oldColumn
+            : (imp.oldColumn + QStringLiteral(" -> ") + imp.newColumn);
+        table->setItem(row, 0, new QTableWidgetItem(impactKindLabel(imp.kind)));
+        table->setItem(row, 1, new QTableWidgetItem(imp.objectName));
+        table->setItem(row, 2, new QTableWidgetItem(fieldDesc));
+        table->setItem(row, 3, new QTableWidgetItem(impactActionLabel(imp.action)));
+        table->setItem(row, 4, new QTableWidgetItem(imp.summary));
+    }
+    layout->addWidget(table, 1);
+
+    if (report.hasManualReviewItems()) {
+        auto *warn = new QLabel(
+            quesail::trText(QStringLiteral("注意：包含跨表外键、视图、触发器或已引用该列的生成列，保存后请按需调整相关外部对象。")),
+            &dlg);
+        warn->setWordWrap(true);
+        layout->addWidget(warn);
+    }
+
+    auto *buttons = new QHBoxLayout;
+    buttons->addStretch(1);
+    ImpactChoice choice = ImpactChoice::Cancel;
+
+    QPushButton *syncBtn = nullptr;
+    if (report.hasAutoSyncItems()) {
+        syncBtn = new QPushButton(quesail::trText(QStringLiteral("自动同步并保存")), &dlg);
+        syncBtn->setProperty("primary", true);
+        QObject::connect(syncBtn, &QPushButton::clicked, &dlg, [&] {
+            choice = ImpactChoice::AutoSyncAndSave;
+            dlg.accept();
+        });
+        buttons->addWidget(syncBtn);
+    }
+
+    auto *draftBtn = new QPushButton(quesail::trText(QStringLiteral("按当前草稿保存")), &dlg);
+    if (!syncBtn) draftBtn->setProperty("primary", true);
+    QObject::connect(draftBtn, &QPushButton::clicked, &dlg, [&] {
+        choice = ImpactChoice::SaveAsDraft;
+        dlg.accept();
+    });
+    buttons->addWidget(draftBtn);
+
+    auto *cancelBtn = new QPushButton(quesail::trText(QStringLiteral("取消")), &dlg);
+    QObject::connect(cancelBtn, &QPushButton::clicked, &dlg, [&] {
+        choice = ImpactChoice::Cancel;
+        dlg.reject();
+    });
+    buttons->addWidget(cancelBtn);
+
+    layout->addLayout(buttons);
+    dlg.exec();
+    return choice;
+}
+
+} // namespace
 
 TableDesignController::TableDesignController(TablePane &pane, quesail::QueryService &service,
                                              ResolveProfile resolveProfile,
@@ -20,7 +147,7 @@ TableDesignController::TableDesignController(TablePane &pane, quesail::QueryServ
         const auto profile = resolveProfile_();
         if (!editor) return;
         if (!profile) {
-            finish({}, "连接不可用");
+            finish({}, quesail::trText(QStringLiteral("连接不可用")));
             return;
         }
         auto target = quesail::scopeDatabase(*profile, request);
@@ -75,6 +202,19 @@ TableDesignController::TableDesignController(TablePane &pane, quesail::QueryServ
             else finish({}, error);
         });
     });
+    connect(&pane_, &TablePane::draftChanged, this, [this] {
+        if (operation_ != Operation::Idle || !pane_.isLoaded() || !pane_.originalDefinition().exists)
+            return;
+        const auto profile = resolveProfile_();
+        if (!profile) return;
+        const auto report = quesail::analyzeTableColumnChangeImpacts(
+            profile->driver, pane_.originalDefinition(), pane_.definition());
+        if (!report.isEmpty()) {
+            emit statusChanged(
+                quesail::trText(QStringLiteral("字段删除或重命名会影响 %1 个关联对象，保存时可自动同步"))
+                    .arg(report.impacts.size()));
+        }
+    });
     connect(&pane_, &TablePane::reloadRequested, this, &TableDesignController::reload);
     connect(&pane_, &TablePane::saveRequested, this, &TableDesignController::save);
     connect(&pane_, &TablePane::stopRequested, this, [this] {
@@ -91,12 +231,12 @@ void TableDesignController::reload() {
     if (pane_.property("closingWorkspace").toBool() || operation_ != Operation::Idle)
         return;
     if (service_.operationBusy()) {
-        emit statusChanged("请等待当前操作完成后重新读取");
+        emit statusChanged(quesail::trText(QStringLiteral("请等待当前操作完成后重新读取")));
         return;
     }
     if (pane_.isLoaded() && pane_.dirty() &&
-        quesail::ui::MessageDialog::question(pane_.window(), "重新读取表结构",
-                              "丢弃尚未保存的修改并重新读取？",
+        quesail::ui::MessageDialog::question(pane_.window(), quesail::trText(QStringLiteral("重新读取表结构")),
+                              quesail::trText(QStringLiteral("丢弃尚未保存的修改并重新读取？")),
                               QMessageBox::Discard | QMessageBox::Cancel,
                               QMessageBox::Cancel) != QMessageBox::Discard)
         return;
@@ -106,7 +246,49 @@ void TableDesignController::reload() {
     if (!profile || !service_.tableDefinition(*profile, pane_.tableNode(), id))
         return;
     pane_.setConnectionProfile(*profile);
-    start(Operation::Read, id, "正在读取表结构…");
+    start(Operation::Read, id, quesail::trText(QStringLiteral("正在读取表结构…")));
+}
+
+bool TableDesignController::applySyncedColumnImpacts(const quesail::TableDefinition &synced) {
+    bool modified = false;
+    for (auto kind : {quesail::TableObjectKind::Index,
+                      quesail::TableObjectKind::ForeignKey,
+                      quesail::TableObjectKind::Check,
+                      quesail::TableObjectKind::Trigger}) {
+        if (auto *objModel = pane_.objectModels.value(int(kind), nullptr)) {
+            objModel->resetObjects(synced.objects);
+            modified = true;
+        }
+    }
+    if (pane_.model) {
+        for (int row = 0; row < pane_.model->columns.size() && row < synced.columns.size(); ++row) {
+            if (pane_.model->columns[row].generatedExpression != synced.columns[row].generatedExpression) {
+                pane_.model->setData(pane_.model->index(row, 8),
+                                     synced.columns[row].generatedExpression,
+                                     Qt::EditRole);
+                modified = true;
+            }
+        }
+    }
+    if (auto *trigModel = pane_.objectModels.value(int(quesail::TableObjectKind::Trigger), nullptr)) {
+        auto *trigView = pane_.objectViews.value(int(quesail::TableObjectKind::Trigger), nullptr);
+        if (pane_.triggerSql && trigView) {
+            const int r = trigView->currentIndex().row();
+            if (r >= 0 && r < trigModel->objects.size()) {
+                pane_.triggerSql->setPlainText(trigModel->objects[r].sql);
+            }
+        }
+    }
+    return modified;
+}
+
+void TableDesignController::proceedSave(const quesail::ConnectionProfile &profile,
+                                        const quesail::TableDefinition &targetDef) {
+    const auto id = QUuid::createUuid().toString(QUuid::Id128);
+    if (!service_.saveTable(profile, pane_.originalDefinition(), targetDef, id))
+        return;
+    pane_.setConnectionProfile(profile);
+    start(Operation::Save, id, quesail::trText(QStringLiteral("正在保存表结构…")));
 }
 
 void TableDesignController::save() {
@@ -115,16 +297,75 @@ void TableDesignController::save() {
         return;
     pane_.commitEditor();
     if (hasDataDraft_(pane_.profileId, pane_.tableNode())) {
-        quesail::ui::MessageDialog::information(pane_.window(), "未提交的数据",
-                                 "请先提交或放弃此表数据页中的修改，再保存表结构。");
+        quesail::ui::MessageDialog::information(pane_.window(), quesail::trText(QStringLiteral("未提交的数据")),
+                                 quesail::trText(QStringLiteral("请先提交或放弃此表数据页中的修改，再保存表结构。")));
         return;
     }
     const auto profile = resolveProfile_();
-    const auto id = QUuid::createUuid().toString(QUuid::Id128);
-    if (!profile || !service_.saveTable(*profile, pane_.originalDefinition(), pane_.definition(), id))
+    if (!profile) return;
+
+    const auto before = pane_.originalDefinition();
+    const auto draft = pane_.definition();
+    const auto colChanges = quesail::detectTableColumnChanges(profile->driver, before, draft);
+    auto localReport = quesail::analyzeTableColumnChangeImpacts(profile->driver, before, draft);
+
+    if (colChanges.isEmpty()) {
+        proceedSave(*profile, draft);
         return;
-    pane_.setConnectionProfile(*profile);
-    start(Operation::Save, id, "正在保存表结构…");
+    }
+
+    QVector<QPair<QString, QString>> changedPairs;
+    changedPairs.reserve(colChanges.size());
+    for (const auto &c : colChanges) {
+        changedPairs.push_back({c.oldName, c.dropped ? QString{} : c.newName});
+    }
+
+    auto target = quesail::scopeDatabase(*profile, before.node);
+    target.advanced.initialSql.clear();
+    target.readOnly = target.readOnly || quesail::isFileDatabase(target.driver) ||
+        quesail::isMySqlFamily(target.driver) || quesail::usesNativePostgres(target.driver);
+    const auto token = quesail::cancellation();
+    const auto impactId = QUuid::createUuid().toString(QUuid::Id128);
+    start(Operation::InspectImpact, impactId, quesail::trText(QStringLiteral("正在检查字段变更依赖影响")));
+
+    connect(&pane_, &QObject::destroyed, this, [token] { token->store(true); });
+    const QPointer<TableDesignController> guard(this);
+    const auto profileCopy = *profile;
+    runDatabaseJob(&pane_, [target, node = before.node, changedPairs, token] {
+        const auto db = quesail::connectDatabase(target);
+        return quesail::queryExternalColumnDependents(*db, target, node, changedPairs, token);
+    }, [guard, impactId, profileCopy, before, draft, localReport](
+           std::optional<QVector<quesail::ColumnChangeImpact>> extResult, const QString &) mutable {
+        if (!guard || guard->operation_ != Operation::InspectImpact || guard->requestId_ != impactId)
+            return;
+        guard->operation_ = Operation::Idle;
+        guard->requestId_.clear();
+        guard->pane_.setDesignInProgress(false);
+        emit guard->activityChanged();
+
+        if (extResult) {
+            for (auto &ext : *extResult) {
+                localReport.impacts.push_back(std::move(ext));
+            }
+        }
+        if (localReport.isEmpty()) {
+            guard->proceedSave(profileCopy, draft);
+            return;
+        }
+        const auto choice = promptColumnImpactDialog(guard->pane_.window(), localReport);
+        if (choice == ImpactChoice::Cancel) {
+            emit guard->statusChanged(quesail::trText(QStringLiteral("已取消保存表结构")));
+            return;
+        }
+        if (choice == ImpactChoice::AutoSyncAndSave) {
+            const auto synced = quesail::applyTableColumnImpactSync(
+                profileCopy.driver, before, draft, true, true);
+            guard->applySyncedColumnImpacts(synced);
+            guard->proceedSave(profileCopy, synced);
+            return;
+        }
+        guard->proceedSave(profileCopy, draft);
+    });
 }
 
 void TableDesignController::start(Operation operation, const QString &id, const QString &message) {
@@ -145,9 +386,11 @@ void TableDesignController::complete(const QString &id, const quesail::TableDesi
     emit activityChanged();
     const auto detail = pane_.applyDesignResult(result, saved);
     if (result.cancelled || !result.error.isEmpty()) {
-        emit statusChanged(result.cancelled ? "表操作已停止" : "表操作失败");
+        emit statusChanged(result.cancelled
+                               ? quesail::trText(QStringLiteral("表操作已停止"))
+                               : quesail::trText(QStringLiteral("表操作失败")));
         if (!result.cancelled)
-            emit errorOccurred("表操作失败", detail);
+            emit errorOccurred(quesail::trText(QStringLiteral("表操作失败")), detail);
     } else {
         emit statusChanged(detail);
     }

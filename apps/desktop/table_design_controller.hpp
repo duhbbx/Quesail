@@ -24,11 +24,13 @@ signals:
     void structureSaved(const QString &profileId, const quesail::CatalogNode &);
 
 private:
-    enum class Operation { Idle, Read, Save };
+    enum class Operation { Idle, InspectImpact, Read, Save };
     void reload();
     void save();
+    void proceedSave(const quesail::ConnectionProfile &profile, const quesail::TableDefinition &targetDef);
     void start(Operation, const QString &id, const QString &message);
     void complete(const QString &id, const quesail::TableDesignResult &);
+    bool applySyncedColumnImpacts(const quesail::TableDefinition &synced);
 
     TablePane &pane_;
     quesail::QueryService &service_;
