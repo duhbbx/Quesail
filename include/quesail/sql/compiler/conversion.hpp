@@ -690,6 +690,7 @@ struct QualifierMapping {
 enum class ConversionMode {
   Strict,
   BestEffortAnnotated,
+  Portable,
 };
 enum class ConversionDisposition {
   Equivalent,

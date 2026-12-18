@@ -371,9 +371,11 @@ class RoutineEmitter {
     }
     if (ast().name.empty() && !ast().anonymousBlock)
       fail(ast().origin, "routine name is missing");
-    if (ast().damengEncryption && targetProfile().extension != SqlExtension::Dameng)
+    if (ast().damengEncryption && targetProfile().extension != SqlExtension::Dameng &&
+        options.mode != ConversionMode::Portable)
       fail(*ast().damengEncryption, "WITH ENCRYPTION requires a Dameng routine target");
-    if (ast().damengCalculate && targetProfile().extension != SqlExtension::Dameng)
+    if (ast().damengCalculate && targetProfile().extension != SqlExtension::Dameng &&
+        options.mode != ConversionMode::Portable)
       fail(*ast().damengCalculate, "FOR CALCULATE requires a Dameng routine target");
     const auto guardOrigin = ast().ifNotExistsOrigin.value_or(ast().origin);
     if (ast().ifNotExists && oracle() && ast().dialect == target &&
@@ -456,7 +458,8 @@ class RoutineEmitter {
         if (target != ast().dialect || !options.qualifiers.empty())
           fail(syntax.origin, "anchored type declarations require an explicit target type and reference mapping");
       } else {
-        lowerTypeTarget(syntax, ast().dialect, target, errors);
+        lowerTypeTarget(syntax, ast().dialect, target, errors,
+                        options.mode == ConversionMode::Portable);
       }
     };
     if (ast().function) lowerRoutineType(model.syntax.result);
@@ -2411,8 +2414,13 @@ public:
       case RoutineDefinitionAction::Recreate:
         fail(ast().origin, "RECREATE needs Firebird's native dependency policy");
       case RoutineDefinitionAction::CreateOrReplace:
-        if (mssql() || mysql())
+        if (mssql() || mysql()) {
+          if (options.mode == ConversionMode::Portable) {
+            if (mssql()) header = "CREATE OR ALTER ";
+            break;
+          }
           fail(ast().origin, "target OR REPLACE routine behavior requires an explicit dependency policy");
+        }
         header += "OR REPLACE ";
         break;
       case RoutineDefinitionAction::CreateOrAlter:

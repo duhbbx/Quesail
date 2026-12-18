@@ -1203,7 +1203,34 @@ void stripUnsupportedDdlMetadataForMatrix(ModelStatement &q,
     d.damengStorage.reset();
     fidelityEntries.push_back({FidelityLevel::Approximate, statementNumber, "ddl",
                                "table storage/charset/comment options", "(omitted)",
-                               "Stripped source-specific table storage options (ENGINE/CHARSET/COMMENT) for target DDL",
+                               "Stripped source-specific table storage options (STORAGE/TABLESPACE/ENGINE/CHARSET/COMMENT) for target DDL",
+                               q.origin});
+  }
+  bool strippedClustering = false;
+  for (auto &k : d.constraints) {
+    if (k.clustering != PrimaryKeyClustering::Unspecified) {
+      k.clustering = PrimaryKeyClustering::Unspecified;
+      strippedClustering = true;
+    }
+  }
+  for (auto &col : d.definitions) {
+    for (auto &k : col.constraints) {
+      if (k.clustering != PrimaryKeyClustering::Unspecified) {
+        k.clustering = PrimaryKeyClustering::Unspecified;
+        strippedClustering = true;
+      }
+    }
+  }
+  for (auto &act : d.actions) {
+    if (act.constraint && act.constraint->clustering != PrimaryKeyClustering::Unspecified) {
+      act.constraint->clustering = PrimaryKeyClustering::Unspecified;
+      strippedClustering = true;
+    }
+  }
+  if (strippedClustering) {
+    fidelityEntries.push_back({FidelityLevel::Approximate, statementNumber, "ddl",
+                               "CLUSTER / NOT CLUSTER PRIMARY KEY", "PRIMARY KEY",
+                               "Stripped source primary-key clustering hint in Portable DDL conversion",
                                q.origin});
   }
 }
