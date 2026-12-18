@@ -36,7 +36,7 @@
 | --- | --- | --- | --- |
 | D-1 | **Edge Agent 跨 VPC 穿透与多级跳板机网域** | 纯 Go 静态单二进制 `quesail-edge` 反向 mTLS 隧道接入无公网 IP 机房；平台级网域与多级链式跳板拓扑（支持故障切换） | 防火墙无需开入站端口；按网域路由 SQL、SSH 与巡检 |
 | D-2 | **PAM 特权账号自动改密与 JIT 限时提权** | 纳管数据库/主机特权账号并支持 Cron 自动轮换改密、对接 HashiCorp Vault / 云 KMS；生产默认零常驻权限，审批后定时下发/毫秒级回收 | 改密双写校验确保业务无感知，到期自动踢出活跃连接 |
-| D-3 | **SSH 实时协同/强断与 RDP/VNC 图形堡垒** | Web SSH 支持管理员实时旁观、协同排障与紧急强断；集成 `guacd` 在浏览器访问 RDP/VNC，带画面水印与录像 | 全部桌面图形与终端操作纳入统一审计与录屏回放 |
-| D-4 | **PII 自动发现、防篡改哈希审计与 SIEM 对接** | 定时抽样自动发现新库表敏感列并绑定脱敏策略；审计日志哈希链防篡改并推送 Syslog / ELK / Prometheus / OpenTelemetry | 敏感列未授权直接被拦截或动态脱敏 |
+| D-3 | **SSH 实时协同/强断与 RDP/VNC 图形堡垒** | SSH WS 实时旁观/协同（含 `sshguard` 策略保护与一键强断）**已交付（D-Phase 1）**；集成 `guacd` 在浏览器访问 RDP/VNC 与图形录像待后续（D-Phase 3） | 全部桌面图形与终端操作纳入统一审计与录屏回放 |
+| D-4 | **PII 自动发现、防篡改哈希审计与 SIEM 对接** | PII 定时自动发现巡检、SHA-256 防篡改哈希链验签、Syslog (RFC5424/CEF)/Webhook SIEM 与增强 Prometheus `/metrics` **已交付（D-Phase 1）**；OpenTelemetry trace 待后续 | 敏感列未授权直接被拦截或动态脱敏；审计链篡改可检出 |
 | D-5 | **外部 IM 审批卡片与 GitOps 变更流水线** | 飞书/钉钉/企业微信互动消息卡片直接同意/驳回；Git PR 自动触发 Quesail 预检、对象 Diff 评论与合并自动建单 | 卡片回调具备幂等签名防重放验签 |
-| D-6 | **定期备份自动恢复演练与 K8s Helm HA** | 沙箱自动还原最近备份并执行校验 SQL；控制面无状态水平扩容 + Redis 外置会话 + S3/OSS/MinIO 归档存储 + OpenAPI + Terraform Provider | 多副本部署无本地盘状态分裂；备份恢复演练产出可执行性证明 |
+| D-6 | **定期备份自动恢复演练与 K8s Helm HA** | OpenAPI 3.0.3 (`openapi.json`/`yaml`/`/docs`) **已交付（D-Phase 1）**；沙箱备份演练、Redis 外置总线、S3/OSS/MinIO、K8s Helm HA 与 Terraform Provider 待后续 | 多副本部署无本地盘状态分裂；备份恢复演练产出可执行性证明 |
