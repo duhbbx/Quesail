@@ -7,6 +7,7 @@ import {
   Card,
   Descriptions,
   Drawer,
+  Dropdown,
   Form,
   Input,
   InputNumber,
@@ -21,6 +22,7 @@ import {
   Tabs,
   Tag,
   Timeline,
+  Tooltip,
   Typography,
   message
 } from 'antd';
@@ -29,17 +31,22 @@ import {
   CheckOutlined,
   CloseOutlined,
   CopyOutlined,
+  DownloadOutlined,
   ExportOutlined,
   EyeOutlined,
   FormatPainterOutlined,
+  MessageOutlined,
   PlayCircleOutlined,
   PlusOutlined,
   ReloadOutlined,
   RollbackOutlined,
   SafetyCertificateOutlined,
+  SearchOutlined,
+  StopOutlined,
+  SwapOutlined,
   WarningOutlined
 } from '@ant-design/icons';
-import { api } from '../api/client';
+import { ApiError, api } from '../api/client';
 import { realtimeEvents } from '../api/realtime';
 import { useApp } from '../contexts/AppContext';
 import { useI18n } from '../i18n';
@@ -57,9 +64,11 @@ import type {
   ObjectDiffItem,
   ObjectSourceResponse,
   PolicyCheckResponse,
+  PreExecuteDriftReport,
   RelatedTableImpact,
   SymbolInfoResponse,
   TableDetailResponse,
+  TicketApproverOption,
   TicketDMLSnapshot,
   TicketImpactReport,
   TicketItem,
@@ -357,12 +366,16 @@ export const TicketsPage: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const {
+    user,
     assets,
+    envPolicies,
     hasCapability,
     pendingApprovalCount,
     unreadRejectedTicketCount,
     unreadRejectedTicketIds,
     refreshPendingApprovalCount,
+    refreshNotifications,
+    openTicketModal,
     ackRejectedTickets,
     setAccessRequestModalOpen,
     themeSpec
@@ -377,6 +390,8 @@ export const TicketsPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [filterState, setFilterState] = useState<string>('');
   const [filterKind, setFilterKind] = useState<string>('');
+  const [filterQuery, setFilterQuery] = useState<string>('');
+  const [exportingLedger, setExportingLedger] = useState(false);
   const [ticketScope, setTicketScope] = useState<'all' | 'mine' | 'pending_me'>('all');
   const [activeView, setActiveView] = useState<'tickets' | 'releases'>('tickets');
 
@@ -387,6 +402,8 @@ export const TicketsPage: React.FC = () => {
   const [detailFormattedRollbackSql, setDetailFormattedRollbackSql] = useState<string | null>(null);
   const [detailFormatting, setDetailFormatting] = useState(false);
   const [approveRemark, setApproveRemark] = useState('');
+  const [commentText, setCommentText] = useState('');
+  const [commentSubmitting, setCommentSubmitting] = useState(false);
   const [sseLogs, setSseLogs] = useState<string[]>([]);
   const [refreshingImpact, setRefreshingImpact] = useState(false);
 
@@ -439,6 +456,27 @@ export const TicketsPage: React.FC = () => {
   const [rejectRemark, setRejectRemark] = useState('');
   const [rejectSubmitting, setRejectSubmitting] = useState(false);
 
+  // Cancel / Withdraw Modal
+  const [cancelModalOpen, setCancelModalOpen] = useState(false);
+  const [cancelTargetTicket, setCancelTargetTicket] = useState<TicketItem | null>(null);
+  const [cancelRemark, setCancelRemark] = useState('');
+  const [cancelSubmitting, setCancelSubmitting] = useState(false);
+
+  // Transfer Approval Modal
+  const [transferModalOpen, setTransferModalOpen] = useState(false);
+  const [transferTargetTicket, setTransferTargetTicket] = useState<TicketItem | null>(null);
+  const [transferApprovers, setTransferApprovers] = useState<TicketApproverOption[]>([]);
+  const [loadingApprovers, setLoadingApprovers] = useState(false);
+  const [transferTargetUserId, setTransferTargetUserId] = useState<string>('');
+  const [transferRemark, setTransferRemark] = useState('');
+  const [transferSubmitting, setTransferSubmitting] = useState(false);
+
+  // Pre-Execute Object Drift Modal
+  const [driftModalOpen, setDriftModalOpen] = useState(false);
+  const [driftTargetTicket, setDriftTargetTicket] = useState<TicketItem | null>(null);
+  const [driftReport, setDriftReport] = useState<PreExecuteDriftReport | null>(null);
+  const [forcingDriftExec, setForcingDriftExec] = useState(false);
+
   // Schedule Execution Window Modal
   const [schedModalOpen, setSchedModalOpen] = useState(false);
   const [schedTargetTicket, setSchedTargetTicket] = useState<TicketItem | null>(null);
@@ -475,12 +513,32 @@ export const TicketsPage: React.FC = () => {
     }
   }, []);
 
+  const isSelfApprovalForbidden = useCallback(
+    (ticket?: TicketItem | null): boolean => {
+      if (!ticket || !user?.id || ticket.applicantId !== user.id) return false;
+      const pol = envPolicies.find((p) => p.envTier === ticket.envTier);
+      return Boolean(pol?.forbidSelfApproval ?? pol?.policy?.forbidSelfApproval);
+    },
+    [envPolicies, user?.id]
+  );
+
+  const canCancelTicket = useCallback(
+    (ticket?: TicketItem | null): boolean => {
+      if (!ticket) return false;
+      if (ticket.ticketState !== 'pending' && ticket.ticketState !== 'approved') return false;
+      if (!user?.id) return false;
+      return ticket.applicantId === user.id || canApprove || hasCapability('users:manage');
+    },
+    [user?.id, canApprove, hasCapability]
+  );
+
   const loadTickets = async () => {
     setLoading(true);
     try {
       const res = await api.listTickets({
         state: filterState || undefined,
         kind: filterKind || undefined,
+        q: filterQuery.trim() || undefined,
         mine: ticketScope === 'mine' || undefined,
         pendingMe: ticketScope === 'pending_me' || undefined
       });
@@ -858,28 +916,29 @@ export const TicketsPage: React.FC = () => {
     }
   };
 
-  const handleRefreshImpact = async () => {
-    if (!detailTicket) return;
+  const handleRefreshImpact = async (targetTicket?: TicketItem) => {
+    const target = targetTicket || detailTicket;
+    if (!target) return;
     setRefreshingImpact(true);
     try {
-      const res = await api.refreshTicketImpact(detailTicket.id);
+      const res = await api.refreshTicketImpact(target.id);
       const updatedTicket: TicketItem = res.ticket
         ? {
-            ...detailTicket,
+            ...target,
             ...res.ticket,
-            workflowGraph: res.ticket.workflowGraph ?? detailTicket.workflowGraph,
+            workflowGraph: res.ticket.workflowGraph ?? target.workflowGraph,
             approvals:
               res.ticket.approvals && res.ticket.approvals.length > 0
                 ? res.ticket.approvals
-                : detailTicket.approvals,
-            applicantName: res.ticket.applicantName || detailTicket.applicantName,
-            assetName: res.ticket.assetName || detailTicket.assetName,
-            driverKey: res.ticket.driverKey || detailTicket.driverKey
+                : target.approvals,
+            applicantName: res.ticket.applicantName || target.applicantName,
+            assetName: res.ticket.assetName || target.assetName,
+            driverKey: res.ticket.driverKey || target.driverKey
           }
         : (() => {
-            const nextPayload = { ...(detailTicket.payload ?? detailTicket.payloadJson), impact: res.impact };
+            const nextPayload = { ...(target.payload ?? target.payloadJson), impact: res.impact };
             return {
-              ...detailTicket,
+              ...target,
               payload: nextPayload,
               payloadJson: nextPayload
             };
@@ -921,12 +980,123 @@ export const TicketsPage: React.FC = () => {
       message.success(decision === 'approve' ? '已审批通过' : '已驳回工单');
       await loadTickets();
       void refreshPendingApprovalCount();
+      void refreshNotifications();
     } catch (err) {
       showErrorModal({
         key: `ticket-approve:${id}`,
         title: decision === 'approve' ? '审批通过失败' : '驳回工单失败',
         error: err
       });
+    }
+  };
+
+  const openTicketDetailById = async (ticketId: string) => {
+    try {
+      const detail = await api.getTicket(ticketId);
+      try {
+        const sched = await api.getTicketSchedule(ticketId);
+        if (sched?.scheduledMs) {
+          detail.schedExecMs = sched.scheduledMs;
+          detail.schedWindowLabel = sched.windowLabel;
+        }
+      } catch {
+        // ignore if no schedule exists
+      }
+      setSseLogs([]);
+      setDetailTicket(detail);
+      void refreshPendingApprovalCount();
+      void refreshNotifications();
+    } catch (err) {
+      showErrorModal({
+        key: `ticket-detail:${ticketId}`,
+        title: '加载工单详情失败',
+        error: err
+      });
+    }
+  };
+
+  const handleResubmitRejected = (ticket: TicketItem) => {
+    const p = ticket.payload ?? ticket.payloadJson;
+    const latestReject = [...(ticket.approvals || [])]
+      .filter((ap) => ap.decision === 'reject')
+      .sort((a, b) => (b.decidedMs || 0) - (a.decidedMs || 0))[0];
+    setDetailTicket(null);
+    openTicketModal({
+      kind: ticket.ticketKind,
+      assetId: ticket.assetId,
+      database: p?.database,
+      schema: p?.schema,
+      sql: p?.sql || '',
+      title: ticket.title,
+      reason: p?.reason || '',
+      rollbackSql: ticket.rollbackSql,
+      objectHints: p?.objectDiffs,
+      parentTicketId: ticket.id,
+      parentTicketNo: ticket.ticketNo,
+      previousRejectionRemark: latestReject?.remark || ''
+    });
+  };
+
+  const openTransferModal = async (ticket: TicketItem) => {
+    setTransferTargetTicket(ticket);
+    setTransferTargetUserId('');
+    setTransferRemark('');
+    setTransferModalOpen(true);
+    setLoadingApprovers(true);
+    try {
+      const res = await api.listTicketApprovers(ticket.id);
+      setTransferApprovers(res.items || []);
+    } catch (err) {
+      setTransferApprovers([]);
+      showErrorModal({
+        key: `ticket-approvers:${ticket.id}`,
+        title: '加载可转交审批人列表失败',
+        error: err
+      });
+    } finally {
+      setLoadingApprovers(false);
+    }
+  };
+
+  const handleCommentSubmit = async () => {
+    if (!detailTicket || !commentText.trim()) return;
+    setCommentSubmitting(true);
+    try {
+      const updated = await api.commentTicket(detailTicket.id, commentText.trim());
+      setDetailTicket(updated);
+      setCommentText('');
+      message.success('评论已发布');
+      await loadTickets();
+      void refreshNotifications();
+    } catch (err) {
+      showErrorModal({
+        key: `ticket-comment:${detailTicket.id}`,
+        title: '发表工单评论失败',
+        error: err
+      });
+    } finally {
+      setCommentSubmitting(false);
+    }
+  };
+
+  const handleDownloadLedger = async (format: 'csv' | 'json') => {
+    setExportingLedger(true);
+    try {
+      await api.downloadTicketsLedger(format, {
+        state: filterState || undefined,
+        kind: filterKind || undefined,
+        scope: ticketScope,
+        q: filterQuery.trim() || undefined
+      });
+      message.success(`已导出 ${format.toUpperCase()} 工单台账`);
+    } catch (err) {
+      showErrorModal({
+        key: 'tickets-ledger-export',
+        title: '导出工单台账失败',
+        error: err
+      });
+    } finally {
+      setExportingLedger(false);
     }
   };
 
@@ -954,12 +1124,12 @@ export const TicketsPage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleExecute = async (targetTicket?: TicketItem) => {
+  const handleExecute = async (targetTicket?: TicketItem, forceOnDrift = false) => {
     const target = targetTicket || detailTicket;
     if (!target) return;
     try {
       setSseLogs([`[${new Date().toLocaleTimeString()}] 开始通过 C++ Worker 独立短连接执行工单 ${target.ticketNo}`]);
-      const updated = await api.executeTicket(target.id);
+      const updated = await api.executeTicket(target.id, { forceOnDrift });
       setSseLogs((prev) => [
         ...prev,
         ...(updated.execLogJson || []).map(
@@ -967,10 +1137,24 @@ export const TicketsPage: React.FC = () => {
         )
       ]);
       setDetailTicket(updated);
+      setDriftModalOpen(false);
+      setDriftTargetTicket(null);
+      setDriftReport(null);
       message.success('工单执行完成');
       await loadTickets();
       void refreshPendingApprovalCount();
+      void refreshNotifications();
     } catch (err) {
+      if (!forceOnDrift && err instanceof ApiError && err.status === 409 && err.code === 'object_drift_detected') {
+        const fallbackDrift = (err.data?.drift as PreExecuteDriftReport | undefined) || null;
+        const resolvedDrift = fallbackDrift || (await api.checkPreExecuteDrift(target.id).catch(() => null));
+        if (resolvedDrift) {
+          setDriftTargetTicket(target);
+          setDriftReport(resolvedDrift);
+          setDriftModalOpen(true);
+          return;
+        }
+      }
       showErrorModal({
         key: `ticket-exec:${target.id}`,
         title: `执行工单 ${target.ticketNo} 失败`,
@@ -1226,7 +1410,8 @@ export const TicketsPage: React.FC = () => {
                     { value: 'pending', label: t('tickets.state.pending') },
                     { value: 'approved', label: t('tickets.state.approved') },
                     { value: 'succeeded', label: t('tickets.state.succeeded') },
-                    { value: 'rejected', label: t('tickets.state.rejected') }
+                    { value: 'rejected', label: t('tickets.state.rejected') },
+                    { value: 'cancelled', label: t('tickets.state.cancelled') }
                   ]}
                 />
                 <Select
@@ -1242,6 +1427,18 @@ export const TicketsPage: React.FC = () => {
                     { value: 'perm_grant', label: t('tickets.kind.perm_grant') }
                   ]}
                 />
+                <Input
+                  allowClear
+                  prefix={<SearchOutlined />}
+                  placeholder="搜索工单编号、标题或申请人"
+                  value={filterQuery}
+                  onChange={(e) => setFilterQuery(e.target.value)}
+                  onPressEnter={() => void loadTickets()}
+                  style={{ width: 220 }}
+                />
+                <Button onClick={() => void loadTickets()}>
+                  {t('common.search')}
+                </Button>
                 <Segmented
                   size="small"
                   value={ticketScope}
@@ -1289,6 +1486,30 @@ export const TicketsPage: React.FC = () => {
           </Space>
 
           <Space size={8}>
+            {activeView === 'tickets' && (
+              <Dropdown
+                menu={{
+                  items: [
+                    {
+                      key: 'csv',
+                      icon: <DownloadOutlined />,
+                      label: '导出 CSV 台账',
+                      onClick: () => void handleDownloadLedger('csv')
+                    },
+                    {
+                      key: 'json',
+                      icon: <DownloadOutlined />,
+                      label: '导出 JSON 台账',
+                      onClick: () => void handleDownloadLedger('json')
+                    }
+                  ]
+                }}
+              >
+                <Button icon={<DownloadOutlined />} loading={exportingLedger}>
+                  导出台账
+                </Button>
+              </Dropdown>
+            )}
             <Button icon={<SafetyCertificateOutlined />} onClick={() => setAccessRequestModalOpen(true)}>
               申请库权限
             </Button>
@@ -1597,29 +1818,67 @@ export const TicketsPage: React.FC = () => {
                   >
                     详情
                   </Button>
-                  {record.ticketState === 'pending' && canApprove && (
-                    <>
-                      <Popconfirm
-                        title={`确认审批通过工单 ${record.ticketNo}？`}
-                        onConfirm={() => void handleApprove('approve', record.id)}
-                      >
-                        <Button size="small" type="primary" icon={<CheckOutlined />}>
-                          批准
-                        </Button>
-                      </Popconfirm>
+                  {record.ticketState === 'pending' && canApprove && (() => {
+                    const sodBlocked = isSelfApprovalForbidden(record);
+                    return (
+                      <>
+                        {sodBlocked ? (
+                          <Tooltip title="当前环境启用禁止自审 (SoD)，申请人不能审批自己发起的工单">
+                            <Button size="small" type="primary" icon={<CheckOutlined />} disabled>
+                              批准
+                            </Button>
+                          </Tooltip>
+                        ) : (
+                          <Popconfirm
+                            title={`确认审批通过工单 ${record.ticketNo}？`}
+                            onConfirm={() => void handleApprove('approve', record.id)}
+                          >
+                            <Button size="small" type="primary" icon={<CheckOutlined />}>
+                              批准
+                            </Button>
+                          </Popconfirm>
+                        )}
+                        <Tooltip title={sodBlocked ? '当前环境启用禁止自审 (SoD)' : undefined}>
+                          <Button
+                            size="small"
+                            danger
+                            icon={<CloseOutlined />}
+                            disabled={sodBlocked}
+                            onClick={() => {
+                              setRejectTargetTicket(record);
+                              setRejectRemark('');
+                              setRejectModalOpen(true);
+                            }}
+                          >
+                            驳回
+                          </Button>
+                        </Tooltip>
+                      </>
+                    );
+                  })()}
+                  {record.ticketState === 'rejected' &&
+                    (record.applicantId === user?.id || canApprove) &&
+                    record.ticketKind !== 'perm_grant' && (
                       <Button
                         size="small"
-                        danger
-                        icon={<CloseOutlined />}
-                        onClick={() => {
-                          setRejectTargetTicket(record);
-                          setRejectRemark('');
-                          setRejectModalOpen(true);
-                        }}
+                        icon={<ReloadOutlined />}
+                        onClick={() => handleResubmitRejected(record)}
                       >
-                        驳回
+                        修改重提
                       </Button>
-                    </>
+                    )}
+                  {canCancelTicket(record) && (
+                    <Button
+                      size="small"
+                      icon={<StopOutlined />}
+                      onClick={() => {
+                        setCancelTargetTicket(record);
+                        setCancelRemark('');
+                        setCancelModalOpen(true);
+                      }}
+                    >
+                      撤回
+                    </Button>
                   )}
                   {record.ticketState === 'approved' && canExecute && (
                     <>
@@ -1714,6 +1973,25 @@ export const TicketsPage: React.FC = () => {
               <Descriptions.Item label="绑定快照版本">
                 <span className="qs-mono">{detailTicket.workflowVerId}</span>
               </Descriptions.Item>
+              {detailPayload?.parentTicketId && (
+                <Descriptions.Item label="修订来源" span={3}>
+                  <Space size={8}>
+                    <Button
+                      type="link"
+                      size="small"
+                      style={{ padding: 0, height: 'auto' }}
+                      onClick={() => void openTicketDetailById(detailPayload.parentTicketId!)}
+                    >
+                      修订自 #{detailPayload.parentTicketNo || detailPayload.parentTicketId}
+                    </Button>
+                    {(detailPayload.revisionNo ?? 0) > 1 && (
+                      <Tag color="blue" style={{ margin: 0 }}>
+                        第 {detailPayload.revisionNo} 版
+                      </Tag>
+                    )}
+                  </Space>
+                </Descriptions.Item>
+              )}
               {(detailTicket.schedExecMs ?? 0) > 0 ? (
                 <Descriptions.Item label="预约执行窗口" span={3}>
                   <Space size={8}>
@@ -1925,29 +2203,56 @@ export const TicketsPage: React.FC = () => {
             )}
 
             {/* Approval Actions */}
-            {detailTicket.ticketState === 'pending' && canApprove && (
-              <Card size="small" title="审批操作">
-                <Space direction="vertical" style={{ width: '100%' }}>
-                  <Input.TextArea
-                    rows={2}
-                    placeholder="填写审批或驳回处理意见（非必填）"
-                    value={approveRemark}
-                    onChange={(e) => setApproveRemark(e.target.value)}
-                  />
-                  <Space>
-                    <Button type="primary" icon={<CheckOutlined />} onClick={() => void handleApprove('approve')}>
-                      {t('tickets.approve')}
-                    </Button>
-                    <Button danger icon={<CloseOutlined />} onClick={() => void handleApprove('reject')}>
-                      {t('tickets.reject')}
-                    </Button>
+            {detailTicket.ticketState === 'pending' && canApprove && (() => {
+              const sodBlocked = isSelfApprovalForbidden(detailTicket);
+              return (
+                <Card size="small" title="审批操作">
+                  <Space direction="vertical" style={{ width: '100%' }}>
+                    {sodBlocked && (
+                      <Alert
+                        type="warning"
+                        showIcon
+                        message="当前环境已开启禁止自审 (SoD)：申请人无法直接审批或驳回自己的工单，可转交给其他审批人。"
+                      />
+                    )}
+                    <Input.TextArea
+                      rows={2}
+                      placeholder="填写审批、驳回或转交说明（非必填）"
+                      value={approveRemark}
+                      onChange={(e) => setApproveRemark(e.target.value)}
+                    />
+                    <Space wrap>
+                      <Tooltip title={sodBlocked ? '禁止自审 (SoD) 已限制本人通过' : undefined}>
+                        <Button
+                          type="primary"
+                          icon={<CheckOutlined />}
+                          disabled={sodBlocked}
+                          onClick={() => void handleApprove('approve')}
+                        >
+                          {t('tickets.approve')}
+                        </Button>
+                      </Tooltip>
+                      <Tooltip title={sodBlocked ? '禁止自审 (SoD) 已限制本人驳回' : undefined}>
+                        <Button
+                          danger
+                          icon={<CloseOutlined />}
+                          disabled={sodBlocked}
+                          onClick={() => void handleApprove('reject')}
+                        >
+                          {t('tickets.reject')}
+                        </Button>
+                      </Tooltip>
+                      <Button icon={<SwapOutlined />} onClick={() => void openTransferModal(detailTicket)}>
+                        转交审批
+                      </Button>
+                    </Space>
                   </Space>
-                </Space>
-              </Card>
-            )}
+                </Card>
+              );
+            })()}
 
-            {/* Execute & Rollback Actions */}
-            <Space>
+            {/* Execute, Resubmit, Cancel & Rollback Actions */}
+            <Space wrap>
               {detailTicket.ticketState === 'approved' && canExecute && (
                 <>
                   <Button type="primary" icon={<PlayCircleOutlined />} onClick={() => void handleExecute()}>
@@ -1975,6 +2280,25 @@ export const TicketsPage: React.FC = () => {
                   </Button>
                 </>
               )}
+              {detailTicket.ticketState === 'rejected' &&
+                (detailTicket.applicantId === user?.id || canApprove) &&
+                detailTicket.ticketKind !== 'perm_grant' && (
+                  <Button type="primary" icon={<ReloadOutlined />} onClick={() => handleResubmitRejected(detailTicket)}>
+                    修改并重提工单
+                  </Button>
+                )}
+              {canCancelTicket(detailTicket) && (
+                <Button
+                  icon={<StopOutlined />}
+                  onClick={() => {
+                    setCancelTargetTicket(detailTicket);
+                    setCancelRemark('');
+                    setCancelModalOpen(true);
+                  }}
+                >
+                  撤回工单
+                </Button>
+              )}
               {(detailTicket.ticketState === 'succeeded' || detailTicket.ticketState === 'failed') &&
                 (detailTicket.rollbackSql || detailSnapshots.length > 0) && (
                   <Button icon={<RollbackOutlined />} onClick={handleCreateRollback}>
@@ -1982,6 +2306,28 @@ export const TicketsPage: React.FC = () => {
                   </Button>
                 )}
             </Space>
+
+            {/* Ticket Discussion / Comment Box */}
+            <Card size="small" title="协同评论">
+              <Space direction="vertical" style={{ width: '100%' }}>
+                <Input.TextArea
+                  rows={2}
+                  placeholder="输入补充说明、执行注意事项或评审沟通意见"
+                  value={commentText}
+                  onChange={(e) => setCommentText(e.target.value)}
+                />
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  <Button
+                    icon={<MessageOutlined />}
+                    loading={commentSubmitting}
+                    disabled={!commentText.trim()}
+                    onClick={() => void handleCommentSubmit()}
+                  >
+                    发表评论
+                  </Button>
+                </div>
+              </Space>
+            </Card>
 
             {sseLogs.length > 0 && (
               <Card size="small" title={t('tickets.liveExecLog')}>
@@ -2008,7 +2354,9 @@ export const TicketsPage: React.FC = () => {
                         ? '已驳回'
                         : ap.decision === 'transfer'
                         ? '已转交'
-                        : '处理意见';
+                        : ap.decision === 'cancel'
+                        ? '已撤回'
+                        : '评论';
                     const decisionColor =
                       ap.decision === 'approve'
                         ? 'success'
@@ -2018,7 +2366,14 @@ export const TicketsPage: React.FC = () => {
                         ? 'processing'
                         : 'default';
                     return {
-                      color: ap.decision === 'reject' ? 'red' : ap.decision === 'approve' ? 'green' : 'blue',
+                      color:
+                        ap.decision === 'reject'
+                          ? 'red'
+                          : ap.decision === 'approve'
+                          ? 'green'
+                          : ap.decision === 'cancel'
+                          ? 'gray'
+                          : 'blue',
                       children: (
                         <div>
                           <Typography.Text strong>{ap.approverName || ap.approverId}</Typography.Text>{' '}
@@ -2558,6 +2913,205 @@ export const TicketsPage: React.FC = () => {
           </Space>
         )}
       </Drawer>
+      {/* Cancel Ticket Modal */}
+      <Modal
+        title={cancelTargetTicket ? `撤回工单 · ${cancelTargetTicket.ticketNo}` : '撤回工单'}
+        open={cancelModalOpen}
+        onCancel={() => setCancelModalOpen(false)}
+        okText="确认撤回"
+        okButtonProps={{ danger: true }}
+        confirmLoading={cancelSubmitting}
+        onOk={async () => {
+          if (!cancelTargetTicket) return;
+          setCancelSubmitting(true);
+          try {
+            const updated = await api.cancelTicket(cancelTargetTicket.id, cancelRemark.trim());
+            if (detailTicket && detailTicket.id === updated.id) {
+              setDetailTicket(updated);
+            }
+            setCancelModalOpen(false);
+            setCancelTargetTicket(null);
+            setCancelRemark('');
+            message.success(`工单 ${updated.ticketNo} 已撤回`);
+            await loadTickets();
+            void refreshPendingApprovalCount();
+            void refreshNotifications();
+          } catch (err) {
+            showErrorModal({
+              key: `ticket-cancel:${cancelTargetTicket.id}`,
+              title: '撤回工单失败',
+              error: err
+            });
+          } finally {
+            setCancelSubmitting(false);
+          }
+        }}
+      >
+        <Form layout="vertical">
+          {cancelTargetTicket && (
+            <Alert type="info" showIcon style={{ marginBottom: 12 }} message={cancelTargetTicket.title} />
+          )}
+          <Form.Item label="撤回原因（非必填）">
+            <Input.TextArea
+              rows={3}
+              placeholder="例如：变更方案调整，稍后重新提交"
+              value={cancelRemark}
+              onChange={(e) => setCancelRemark(e.target.value)}
+            />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      {/* Transfer Approval Modal */}
+      <Modal
+        title={transferTargetTicket ? `转交审批 · ${transferTargetTicket.ticketNo}` : '转交审批'}
+        open={transferModalOpen}
+        onCancel={() => setTransferModalOpen(false)}
+        okText="确认转交"
+        okButtonProps={{ disabled: !transferTargetUserId }}
+        confirmLoading={transferSubmitting}
+        onOk={async () => {
+          if (!transferTargetTicket || !transferTargetUserId) return;
+          setTransferSubmitting(true);
+          try {
+            const updated = await api.approveTicket(transferTargetTicket.id, {
+              decision: 'transfer',
+              targetUserId: transferTargetUserId,
+              remark: transferRemark.trim()
+            });
+            if (detailTicket && detailTicket.id === updated.id) {
+              setDetailTicket(updated);
+            }
+            setTransferModalOpen(false);
+            setTransferTargetTicket(null);
+            setTransferTargetUserId('');
+            setTransferRemark('');
+            message.success('工单已转交新审批人');
+            await loadTickets();
+            void refreshPendingApprovalCount();
+            void refreshNotifications();
+          } catch (err) {
+            showErrorModal({
+              key: `ticket-transfer:${transferTargetTicket.id}`,
+              title: '转交审批失败',
+              error: err
+            });
+          } finally {
+            setTransferSubmitting(false);
+          }
+        }}
+      >
+        <Form layout="vertical">
+          <Form.Item label="选择接手审批人" required>
+            <Select
+              showSearch
+              loading={loadingApprovers}
+              placeholder="请选择具有审批权限的成员"
+              optionFilterProp="label"
+              value={transferTargetUserId || undefined}
+              onChange={(v) => setTransferTargetUserId(v)}
+              options={transferApprovers.map((ap) => {
+                const blockedSelf =
+                  Boolean(transferTargetTicket && isSelfApprovalForbidden(transferTargetTicket) && ap.id === transferTargetTicket.applicantId);
+                return {
+                  value: ap.id,
+                  disabled: blockedSelf,
+                  label: `${ap.displayName || ap.username} (${ap.username})${blockedSelf ? ' [不可选：禁止自审]' : ''}`
+                };
+              })}
+            />
+          </Form.Item>
+          <Form.Item label="转交说明（非必填）">
+            <Input.TextArea
+              rows={2}
+              placeholder="填写转交原因或需重点关注的风险项"
+              value={transferRemark}
+              onChange={(e) => setTransferRemark(e.target.value)}
+            />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      {/* Pre-Execute Object Drift Warning Modal */}
+      <Modal
+        title={driftTargetTicket ? `执行前对象结构漂移告警 · ${driftTargetTicket.ticketNo}` : '执行前对象结构漂移告警'}
+        width={880}
+        open={driftModalOpen}
+        onCancel={() => {
+          if (!forcingDriftExec) {
+            setDriftModalOpen(false);
+          }
+        }}
+        footer={
+          <Space>
+            <Button
+              onClick={() => {
+                setDriftModalOpen(false);
+                setDriftTargetTicket(null);
+              }}
+            >
+              取消执行
+            </Button>
+            <Button
+              icon={<ReloadOutlined />}
+              onClick={async () => {
+                if (!driftTargetTicket) return;
+                const target = driftTargetTicket;
+                setDetailTicket(target);
+                setDriftModalOpen(false);
+                await handleRefreshImpact(target);
+              }}
+            >
+              重算影响面
+            </Button>
+            <Button
+              danger
+              type="primary"
+              loading={forcingDriftExec}
+              onClick={async () => {
+                if (!driftTargetTicket) return;
+                setForcingDriftExec(true);
+                try {
+                  await handleExecute(driftTargetTicket, true);
+                } finally {
+                  setForcingDriftExec(false);
+                }
+              }}
+            >
+              确认风险并强制执行
+            </Button>
+          </Space>
+        }
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={12}>
+          <Alert
+            type="warning"
+            showIcon
+            message={driftReport?.summary || '检测到目标库中部分对象在工单提交后已发生结构变化'}
+            description="工单提交时采集的对象定义快照与当前目标库实时定义存在差异，直接执行可能导致变更冲突或覆盖其他变更。请核对下方差异或重算影响面。"
+          />
+          {driftReport && (
+            <TicketObjectDiffCard
+              compact
+              objectDiffs={driftReport.items
+                .filter((it) => it.drifted)
+                .map((it) => ({
+                  objectKind: it.objectKind,
+                  schema: it.schema,
+                  objectName: it.objectName,
+                  changeType: it.liveExisted ? (it.snapshotExisted ? 'alter' : 'create') : 'drop',
+                  existedBefore: it.snapshotExisted,
+                  beforeDdl: it.snapshotDdl,
+                  afterDdl: it.liveDdl,
+                  addedLines: 0,
+                  removedLines: 0,
+                  summary: it.reason || '对象定义已漂移',
+                  hasBreakingChange: true
+                }))}
+            />
+          )}
+        </Space>
+      </Modal>
     </div>
   );
 };

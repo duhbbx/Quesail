@@ -323,7 +323,39 @@ func (s *Server) handleListEnvPolicies(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
 		return
 	}
+	for i := range items {
+		items[i].ForbidSelfApproval = extractForbidSelfApproval(items[i].PolicyJSON)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func extractForbidSelfApproval(raw json.RawMessage) bool {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return false
+	}
+	var p struct {
+		ForbidSelfApproval bool `json:"forbidSelfApproval"`
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		return false
+	}
+	return p.ForbidSelfApproval
+}
+
+func setEnvPolicyForbidSelfApproval(raw json.RawMessage, forbid bool) json.RawMessage {
+	var root map[string]any
+	if len(bytes.TrimSpace(raw)) > 0 {
+		_ = json.Unmarshal(raw, &root)
+	}
+	if root == nil {
+		root = map[string]any{}
+	}
+	root["forbidSelfApproval"] = forbid
+	encoded, err := json.Marshal(root)
+	if err != nil {
+		return raw
+	}
+	return encoded
 }
 
 func clampWatermarkInt(v any, def, minVal, maxVal int) int {
@@ -412,7 +444,10 @@ func sanitizeEnvPolicyWatermarkJSON(raw json.RawMessage) json.RawMessage {
 
 func (s *Server) handleUpsertEnvPolicy(w http.ResponseWriter, r *http.Request) {
 	actor, _ := rbac.FromContext(r.Context())
-	var req db.EnvPolicy
+	var req struct {
+		db.EnvPolicy
+		ForbidSelfApproval *bool `json:"forbidSelfApproval"`
+	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
@@ -432,12 +467,18 @@ func (s *Server) handleUpsertEnvPolicy(w http.ResponseWriter, r *http.Request) {
 	} else {
 		req.PolicyJSON = sanitizeEnvPolicyWatermarkJSON(trimmedPolicy)
 	}
-	saved, err := s.store.UpsertEnvPolicy(r.Context(), req)
+	if req.ForbidSelfApproval != nil {
+		req.PolicyJSON = setEnvPolicyForbidSelfApproval(req.PolicyJSON, *req.ForbidSelfApproval)
+	}
+	saved, err := s.store.UpsertEnvPolicy(r.Context(), req.EnvPolicy)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "save_failed", err.Error())
 		return
 	}
-	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, "", saved.EnvTier, "rbac", "update_env_policy", "high", clientIP(r), nil)
+	saved.ForbidSelfApproval = extractForbidSelfApproval(saved.PolicyJSON)
+	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, "", saved.EnvTier, "rbac", "update_env_policy", "high", clientIP(r), map[string]any{
+		"forbidSelfApproval": saved.ForbidSelfApproval,
+	})
 	if s.events != nil {
 		s.events.Broadcast("env_policies.updated", map[string]any{
 			"envTier": saved.EnvTier,

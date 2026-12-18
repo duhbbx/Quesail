@@ -44,6 +44,8 @@ export const AuditPage: React.FC = () => {
   const [opKind, setOpKind] = useState<string>('');
   const [riskLevel, setRiskLevel] = useState<string>('');
   const [queryText, setQueryText] = useState<string>('');
+  const [timeRange, setTimeRange] = useState<'all' | '24h' | '7d' | '30d'>('all');
+  const [exportingLogs, setExportingLogs] = useState(false);
   const [detailLog, setDetailLog] = useState<AuditLogItem | null>(null);
   const [replayItem, setReplayItem] = useState<{ rec: SshRecordingItem; cast: string } | null>(null);
 
@@ -104,6 +106,27 @@ export const AuditPage: React.FC = () => {
       q: queryText || undefined
     });
     setLogs(res.items);
+  };
+
+  const handleDownloadLogs = async (format: 'csv' | 'json') => {
+    setExportingLogs(true);
+    try {
+      const now = Date.now();
+      const rangeHours =
+        timeRange === '24h' ? 24 : timeRange === '7d' ? 24 * 7 : timeRange === '30d' ? 24 * 30 : 0;
+      await api.downloadAuditLogs(format, {
+        opKind: opKind || undefined,
+        riskLevel: riskLevel || undefined,
+        q: queryText || undefined,
+        fromMs: rangeHours > 0 ? now - rangeHours * 3600 * 1000 : undefined,
+        toMs: rangeHours > 0 ? now : undefined
+      });
+      message.success(`已导出 ${format.toUpperCase()} 审计日志`);
+    } catch (err) {
+      showErrorModal({ key: 'audit-logs-export', title: '导出审计日志失败', error: err });
+    } finally {
+      setExportingLogs(false);
+    }
   };
 
   const loadRecordings = async () => {
@@ -178,10 +201,35 @@ export const AuditPage: React.FC = () => {
                     value={queryText}
                     onChange={(e) => setQueryText(e.target.value)}
                     onPressEnter={() => void loadLogs()}
-                    style={{ width: 280 }}
+                    style={{ width: 260 }}
+                  />
+                  <Select
+                    style={{ width: 120 }}
+                    value={timeRange}
+                    onChange={(v) => setTimeRange(v)}
+                    options={[
+                      { value: 'all', label: '全部时间' },
+                      { value: '24h', label: '近 24 小时' },
+                      { value: '7d', label: '近 7 天' },
+                      { value: '30d', label: '近 30 天' }
+                    ]}
                   />
                   <Button type="primary" onClick={() => void loadLogs()}>
                     {t('common.search')}
+                  </Button>
+                  <Button
+                    icon={<DownloadOutlined />}
+                    loading={exportingLogs}
+                    onClick={() => void handleDownloadLogs('csv')}
+                  >
+                    导出 CSV
+                  </Button>
+                  <Button
+                    icon={<DownloadOutlined />}
+                    loading={exportingLogs}
+                    onClick={() => void handleDownloadLogs('json')}
+                  >
+                    导出 JSON
                   </Button>
                 </Space>
 

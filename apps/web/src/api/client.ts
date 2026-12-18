@@ -68,6 +68,7 @@ import type {
   OptimizeSqlResponse,
   PlatformPreferences,
   PolicyCheckResponse,
+  PreExecuteDriftReport,
   PreferencesResponse,
   ProjectItem,
   QuesailImportPayload,
@@ -109,6 +110,7 @@ import type {
   TableDdlPreviewResponse,
   TableDetailResponse,
   TerminalColorPreset,
+  TicketApproverOption,
   TicketImpactReport,
   TicketItem,
   TicketPayload,
@@ -117,6 +119,7 @@ import type {
   UserConnectionLayout,
   UserConnectionLayoutResponse,
   UserItem,
+  UserNotificationItem,
   UserWorkbenchPreferences,
   UserWorkbenchPreferencesResponse,
   WarmMetadataResponse,
@@ -142,10 +145,14 @@ try {
 export class ApiError extends Error {
   status: number;
   isAuthExpired: boolean;
-  constructor(status: number, message: string) {
+  code?: string;
+  data?: Record<string, any>;
+  constructor(status: number, message: string, code?: string, data?: Record<string, any>) {
     super(message);
     this.status = status;
     this.isAuthExpired = status === 401;
+    this.code = code;
+    this.data = data;
   }
 }
 
@@ -210,22 +217,68 @@ async function rotateRefreshToken(): Promise<string | null> {
   return refreshInFlight;
 }
 
-function parseErrorBody(errText: string, status: number): string {
+function parseErrorDetail(errText: string, status: number): { message: string; code?: string; data?: Record<string, any> } {
   try {
-    const errObj = JSON.parse(errText) as { error?: { message?: string } | string; message?: string };
-    if (errObj?.error && typeof errObj.error === 'object' && typeof errObj.error.message === 'string') {
-      return errObj.error.message;
-    }
-    if (typeof errObj?.message === 'string') {
-      return errObj.message;
-    }
-    if (typeof errObj?.error === 'string') {
-      return errObj.error;
-    }
+    const errObj = JSON.parse(errText) as {
+      error?: { code?: string; message?: string; details?: Record<string, any> } | string;
+      code?: string;
+      message?: string;
+      drift?: unknown;
+      [key: string]: any;
+    };
+    const errNested = errObj?.error && typeof errObj.error === 'object' ? errObj.error : undefined;
+    const message =
+      (typeof errNested?.message === 'string' && errNested.message) ||
+      (typeof errObj?.message === 'string' && errObj.message) ||
+      (typeof errObj?.error === 'string' && errObj.error) ||
+      errText ||
+      `HTTP ${status}`;
+    const code =
+      (typeof errNested?.code === 'string' && errNested.code) ||
+      (typeof errObj?.code === 'string' && errObj.code) ||
+      undefined;
+    const data =
+      errNested?.details && typeof errNested.details === 'object'
+        ? { ...errObj, ...errNested.details }
+        : errObj;
+    return { message, code, data };
   } catch {
     // Non-JSON body
   }
-  return errText || `HTTP ${status}`;
+  return { message: errText || `HTTP ${status}` };
+}
+
+function parseErrorBody(errText: string, status: number): string {
+  return parseErrorDetail(errText, status).message;
+}
+
+async function downloadAuthFile(path: string, filename: string, failLabel: string): Promise<void> {
+  const doFetch = (token: string | null) =>
+    fetch(`/api/v1${path}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      credentials: 'include'
+    });
+  let res = await doFetch(getAccessToken());
+  if (res.status === 401) {
+    const refreshed = await rotateRefreshToken();
+    if (refreshed) {
+      res = await doFetch(refreshed);
+    }
+  }
+  if (!res.ok) {
+    const errText = await res.text().catch(() => res.statusText);
+    const parsed = parseErrorDetail(errText, res.status);
+    throw new ApiError(res.status, parsed.message || `${failLabel} (${res.status})`, parsed.code, parsed.data);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -254,11 +307,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   if (!res.ok) {
     const errText = await res.text().catch(() => res.statusText);
-    const errMsg = parseErrorBody(errText, res.status);
+    const parsed = parseErrorDetail(errText, res.status);
     if (res.status === 401 && path !== '/auth/login' && path !== '/auth/bootstrap' && path !== '/auth/refresh') {
-      notifyAuthExpired(errMsg);
+      notifyAuthExpired(parsed.message);
     }
-    throw new ApiError(res.status, errMsg);
+    throw new ApiError(res.status, parsed.message, parsed.code, parsed.data);
   }
 
   if (res.status === 204) {
@@ -842,15 +895,47 @@ export const api = {
   },
 
   // Env policies & SSH high-risk rules
-  listEnvPolicies: async (): Promise<{ items: EnvPolicyItem[] }> =>
-    ensureItems(await request<{ items?: EnvPolicyItem[] | null }>('/env-policies', { method: 'GET' })),
+  listEnvPolicies: async (): Promise<{ items: EnvPolicyItem[] }> => {
+    const res = ensureItems(await request<{ items?: EnvPolicyItem[] | null }>('/env-policies', { method: 'GET' }));
+    return {
+      items: res.items.map((p) => {
+        const forbidSelfApproval = Boolean(p.forbidSelfApproval ?? p.policy?.forbidSelfApproval);
+        return {
+          ...p,
+          forbidSelfApproval,
+          policy: {
+            ...(p.policy || {}),
+            forbidSelfApproval
+          }
+        };
+      })
+    };
+  },
 
   updateEnvPolicy: async (payload: EnvPolicyItem): Promise<EnvPolicyItem> => {
+    const forbidSelfApproval = Boolean(payload.forbidSelfApproval ?? payload.policy?.forbidSelfApproval);
+    const normalizedPayload: EnvPolicyItem = {
+      ...payload,
+      forbidSelfApproval,
+      policy: {
+        ...(payload.policy || {}),
+        forbidSelfApproval
+      }
+    };
     const raw = await request<RawRecord>('/env-policies', {
       method: 'PUT',
-      body: JSON.stringify(payload)
+      body: JSON.stringify(normalizedPayload)
     });
-    return (raw.policy ?? raw) as EnvPolicyItem;
+    const out = (raw.policy ?? raw) as EnvPolicyItem;
+    const outForbid = Boolean(out.forbidSelfApproval ?? out.policy?.forbidSelfApproval ?? forbidSelfApproval);
+    return {
+      ...out,
+      forbidSelfApproval: outForbid,
+      policy: {
+        ...(out.policy || {}),
+        forbidSelfApproval: outForbid
+      }
+    };
   },
 
   listSshCmdRules: async (): Promise<{ items: SshCmdRule[] }> =>
@@ -1371,7 +1456,7 @@ export const api = {
 
   explainSql: async (
     assetId: string,
-    payload: { database?: string; schema?: string; sql: string }
+    payload: { database?: string; schema?: string; sql: string; analyze?: boolean }
   ): Promise<ExplainResponse> => {
     const raw = await request<RawRecord>(`/workbench/${assetId}/explain`, {
       method: 'POST',
@@ -1379,11 +1464,16 @@ export const api = {
     });
     return {
       sql: String(raw.sql ?? payload.sql),
+      dialect: typeof raw.dialect === 'string' ? raw.dialect : undefined,
+      analyzed: typeof raw.analyzed === 'boolean' ? raw.analyzed : Boolean(payload.analyze),
       summary: raw.summary,
       rawPlan: String(raw.rawPlan ?? raw.planText ?? ''),
-      planTree: raw.planTree,
-      warnings: raw.warnings,
-      elapsedMs: raw.elapsedMs
+      planTree: Array.isArray(raw.planTree) ? raw.planTree : undefined,
+      warnings: Array.isArray(raw.warnings) ? raw.warnings : undefined,
+      rootWarnings: Array.isArray(raw.rootWarnings) ? raw.rootWarnings : undefined,
+      totalCost: typeof raw.totalCost === 'number' ? raw.totalCost : undefined,
+      totalActualTimeMs: typeof raw.totalActualTimeMs === 'number' ? raw.totalActualTimeMs : undefined,
+      elapsedMs: typeof raw.elapsedMs === 'number' ? raw.elapsedMs : undefined
     };
   },
 
@@ -1656,7 +1746,7 @@ export const api = {
   },
 
   // Tickets
-  listTickets: async (filters?: { state?: string; kind?: string; env?: string; pendingMe?: boolean; mine?: boolean }): Promise<{ items: TicketItem[] }> => {
+  listTickets: async (filters?: { state?: string; kind?: string; env?: string; pendingMe?: boolean; mine?: boolean; q?: string }): Promise<{ items: TicketItem[] }> => {
     const qs = new URLSearchParams(
       Object.entries(filters || {})
         .filter(([, v]) => v !== undefined && v !== '')
@@ -1729,7 +1819,7 @@ export const api = {
 
   approveTicket: async (
     ticketId: string,
-    payload: { decision: 'approve' | 'reject' | 'transfer' | 'comment'; remark?: string }
+    payload: { decision: 'approve' | 'reject' | 'transfer' | 'comment'; remark?: string; targetUserId?: string }
   ): Promise<TicketItem> => {
     const raw = await request<RawRecord>(`/tickets/${ticketId}/approve`, {
       method: 'POST',
@@ -1738,10 +1828,88 @@ export const api = {
     return normalizeTicket(raw);
   },
 
-  executeTicket: async (ticketId: string): Promise<TicketItem> => {
-    const raw = await request<RawRecord>(`/tickets/${ticketId}/execute`, { method: 'POST' });
+  cancelTicket: async (ticketId: string, remark?: string): Promise<TicketItem> => {
+    const raw = await request<RawRecord>(`/tickets/${ticketId}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ remark: remark || '' })
+    });
     return normalizeTicket(raw);
   },
+
+  commentTicket: async (ticketId: string, remark: string): Promise<TicketItem> => {
+    const raw = await request<RawRecord>(`/tickets/${ticketId}/comments`, {
+      method: 'POST',
+      body: JSON.stringify({ remark })
+    });
+    return normalizeTicket(raw);
+  },
+
+  listTicketApprovers: async (ticketId?: string): Promise<{ items: TicketApproverOption[] }> => {
+    const qs = ticketId ? `?ticketId=${encodeURIComponent(ticketId)}` : '';
+    return ensureItems(await request<{ items?: TicketApproverOption[] | null }>(`/tickets/approvers${qs}`, { method: 'GET' }));
+  },
+
+  checkPreExecuteDrift: async (ticketId: string): Promise<PreExecuteDriftReport> =>
+    request<PreExecuteDriftReport>(`/tickets/${ticketId}/pre-execute-check`, { method: 'GET' }),
+
+  executeTicket: async (ticketId: string, options?: { forceOnDrift?: boolean }): Promise<TicketItem> => {
+    const raw = await request<RawRecord>(`/tickets/${ticketId}/execute`, {
+      method: 'POST',
+      body: JSON.stringify({ forceOnDrift: Boolean(options?.forceOnDrift) })
+    });
+    return normalizeTicket(raw);
+  },
+
+  downloadTicketsLedger: async (
+    format: 'csv' | 'json',
+    params?: { state?: string; kind?: string; envTier?: string; scope?: string; q?: string }
+  ): Promise<void> => {
+    const qs = new URLSearchParams({ format });
+    if (params?.state) qs.set('state', params.state);
+    if (params?.kind) qs.set('kind', params.kind);
+    if (params?.envTier) qs.set('envTier', params.envTier);
+    if (params?.scope) qs.set('scope', params.scope);
+    if (params?.q) qs.set('q', params.q);
+    await downloadAuthFile(
+      `/tickets/export?${qs.toString()}`,
+      `quesail-tickets.${format}`,
+      '导出工单台账失败'
+    );
+  },
+
+  listNotifications: async (params?: {
+    unreadOnly?: boolean;
+    category?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<{ items: UserNotificationItem[]; unreadCount: number }> => {
+    const qs = new URLSearchParams();
+    if (params?.unreadOnly) qs.set('unreadOnly', 'true');
+    if (params?.category) qs.set('category', params.category);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.offset) qs.set('offset', String(params.offset));
+    const res = await request<{ items?: UserNotificationItem[] | null; unreadCount?: number }>(
+      `/notifications${qs.toString() ? `?${qs.toString()}` : ''}`,
+      { method: 'GET' }
+    );
+    return {
+      items: Array.isArray(res?.items) ? res.items : [],
+      unreadCount: typeof res?.unreadCount === 'number' ? res.unreadCount : 0
+    };
+  },
+
+  markNotificationsRead: async (payload?: {
+    ids?: string[];
+    all?: boolean;
+    markAll?: boolean;
+  }): Promise<{ unreadCount: number }> =>
+    request<{ unreadCount: number }>('/notifications/read', {
+      method: 'POST',
+      body: JSON.stringify({
+        ids: payload?.ids,
+        all: Boolean(payload?.all ?? payload?.markAll ?? !payload?.ids?.length)
+      })
+    }),
 
   getPendingApprovalCount: async (): Promise<{
     count: number;
@@ -2733,26 +2901,32 @@ export const api = {
     return request<ComplianceReport>(`/audit/compliance-report?${qs.toString()}`, { method: 'GET' });
   },
 
+  downloadAuditLogs: async (
+    format: 'csv' | 'json',
+    params?: { q?: string; opKind?: string; riskLevel?: string; fromMs?: number; toMs?: number }
+  ): Promise<void> => {
+    const qs = new URLSearchParams({ format });
+    if (params?.q) qs.set('q', params.q);
+    if (params?.opKind) qs.set('opKind', params.opKind);
+    if (params?.riskLevel) qs.set('riskLevel', params.riskLevel);
+    if (params?.fromMs) qs.set('fromMs', String(params.fromMs));
+    if (params?.toMs) qs.set('toMs', String(params.toMs));
+    await downloadAuthFile(
+      `/audit/logs/export?${qs.toString()}`,
+      `quesail-audit-logs.${format}`,
+      '导出审计日志失败'
+    );
+  },
+
   downloadComplianceReport: async (format: 'csv' | 'markdown', params?: { startMs?: number; endMs?: number }): Promise<void> => {
     const qs = new URLSearchParams({ format });
     if (params?.startMs) qs.set('startMs', String(params.startMs));
     if (params?.endMs) qs.set('endMs', String(params.endMs));
-    const token = getAccessToken();
-    const res = await fetch(`/api/v1/audit/compliance-report?${qs.toString()}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {}
-    });
-    if (!res.ok) {
-      throw new Error(`导出合规报告失败 (${res.status})`);
-    }
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = format === 'csv' ? 'quesail-compliance-report.csv' : 'quesail-compliance-report.md';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    await downloadAuthFile(
+      `/audit/compliance-report?${qs.toString()}`,
+      format === 'csv' ? 'quesail-compliance-report.csv' : 'quesail-compliance-report.md',
+      '导出合规报告失败'
+    );
   },
 
   traceWatermark: async (q: string, windowMinutes = 60): Promise<WatermarkTraceResponse> =>

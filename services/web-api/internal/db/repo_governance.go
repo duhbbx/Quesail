@@ -918,3 +918,138 @@ func (s *Store) AckAllRejectedTickets(ctx context.Context, userID string) (int, 
 	}
 	return len(ids), nil
 }
+
+// CreateUserNotification inserts one user_notification entry.
+func (s *Store) CreateUserNotification(ctx context.Context, n UserNotification) (UserNotification, error) {
+	if n.ID == "" {
+		n.ID = NewUUIDv7()
+	}
+	if n.CreatedMs == 0 {
+		n.CreatedMs = time.Now().UnixMilli()
+	}
+	if strings.TrimSpace(n.Severity) == "" {
+		n.Severity = "info"
+	}
+	if strings.TrimSpace(n.Category) == "" {
+		n.Category = "system"
+	}
+	if len([]rune(n.Title)) > 180 {
+		n.Title = string([]rune(n.Title)[:180])
+	}
+	if len([]rune(n.Body)) > 950 {
+		n.Body = string([]rune(n.Body)[:950])
+	}
+	_, err := s.execWrite(ctx,
+		`INSERT INTO user_notification (id, user_id, category, severity, title, body, ref_kind, ref_id, is_read, created_ms, read_ms)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		n.ID, n.UserID, n.Category, n.Severity, n.Title, nullStr(n.Body), nullStr(n.RefKind), nullStr(n.RefID),
+		boolToSmallInt(n.IsRead), n.CreatedMs, n.ReadMs,
+	)
+	return n, err
+}
+
+// ListUserNotifications lists recent notifications for userID, optionally filtered by unreadOnly and category.
+func (s *Store) ListUserNotifications(ctx context.Context, userID string, unreadOnly bool, category string, limit int) ([]UserNotification, error) {
+	if strings.TrimSpace(userID) == "" {
+		return []UserNotification{}, nil
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	conds := []string{"user_id = ?"}
+	args := []any{userID}
+	if unreadOnly {
+		conds = append(conds, "is_read = 0")
+	}
+	if cat := strings.TrimSpace(category); cat != "" {
+		if cat == "ticket" {
+			conds = append(conds, "category LIKE 'ticket_%'")
+		} else {
+			conds = append(conds, "category = ?")
+			args = append(args, cat)
+		}
+	}
+	q := `SELECT id, user_id, category, severity, title, body, ref_kind, ref_id, is_read, created_ms, read_ms
+		  FROM user_notification WHERE ` + strings.Join(conds, " AND ") + ` ORDER BY created_ms DESC` + s.dialect.paginateSQL(limit, 0)
+	rows, err := s.queryRows(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]UserNotification, 0)
+	for rows.Next() {
+		var n UserNotification
+		var body, refKind, refID sql.NullString
+		var isReadInt int
+		if err := rows.Scan(&n.ID, &n.UserID, &n.Category, &n.Severity, &n.Title, &body, &refKind, &refID, &isReadInt, &n.CreatedMs, &n.ReadMs); err != nil {
+			return nil, err
+		}
+		n.Body = body.String
+		n.RefKind = refKind.String
+		n.RefID = refID.String
+		n.IsRead = isReadInt != 0
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// CountUnreadUserNotifications returns the unread notification count for userID.
+func (s *Store) CountUnreadUserNotifications(ctx context.Context, userID string) (int, error) {
+	if strings.TrimSpace(userID) == "" {
+		return 0, nil
+	}
+	var cnt int
+	err := s.queryRow(ctx, "SELECT COUNT(*) FROM user_notification WHERE user_id = ? AND is_read = 0", userID).Scan(&cnt)
+	return cnt, err
+}
+
+// MarkUserNotificationsRead marks specified IDs (or all unread notifications when all is true) as read for userID.
+func (s *Store) MarkUserNotificationsRead(ctx context.Context, userID string, ids []string, all bool) (int, error) {
+	if strings.TrimSpace(userID) == "" {
+		return 0, nil
+	}
+	now := time.Now().UnixMilli()
+	if all || len(ids) == 0 {
+		res, err := s.execWrite(ctx,
+			`UPDATE user_notification SET is_read = 1, read_ms = ? WHERE user_id = ? AND is_read = 0`,
+			now, userID,
+		)
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		return int(n), nil
+	}
+	ph := make([]string, len(ids))
+	args := []any{now, userID}
+	for i, id := range ids {
+		ph[i] = "?"
+		args = append(args, id)
+	}
+	res, err := s.execWrite(ctx,
+		`UPDATE user_notification SET is_read = 1, read_ms = ? WHERE user_id = ? AND is_read = 0 AND id IN (`+strings.Join(ph, ",")+`)`,
+		args...,
+	)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+// MarkUserNotificationsReadByRef marks unread notifications matching (userID, refKind, refID) as read.
+func (s *Store) MarkUserNotificationsReadByRef(ctx context.Context, userID, refKind, refID string) (int, error) {
+	if strings.TrimSpace(userID) == "" || strings.TrimSpace(refKind) == "" || strings.TrimSpace(refID) == "" {
+		return 0, nil
+	}
+	now := time.Now().UnixMilli()
+	res, err := s.execWrite(ctx,
+		`UPDATE user_notification SET is_read = 1, read_ms = ? WHERE user_id = ? AND ref_kind = ? AND ref_id = ? AND is_read = 0`,
+		now, userID, refKind, refID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}

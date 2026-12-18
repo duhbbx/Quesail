@@ -934,6 +934,7 @@ export interface WatermarkStyleConfig {
 
 export interface EnvPolicyExtraConfig {
   watermark?: Partial<WatermarkStyleConfig>;
+  forbidSelfApproval?: boolean;
   [key: string]: unknown;
 }
 
@@ -946,6 +947,7 @@ export interface EnvPolicyItem {
   allowDirectDdl: boolean;
   sshRecDefault: boolean;
   exportRowCap: number;
+  forbidSelfApproval?: boolean;
   policy?: EnvPolicyExtraConfig;
   policyJson?: Record<string, unknown>;
   updatedMs: number;
@@ -1237,20 +1239,31 @@ export interface ExplainPlanNode {
   operation: string;
   object?: string;
   cost?: string;
+  totalCost?: number;
+  costPercent?: number;
   rows?: number;
   width?: number;
   actualTimeMs?: number;
+  riskLevel?: 'high' | 'medium' | 'low' | string;
+  riskTags?: string[];
   detail?: string;
   children?: ExplainPlanNode[];
 }
 
 export interface ExplainResponse {
   sql: string;
+  dialect?: string;
+  analyzed?: boolean;
   summary?: string;
   rawPlan: string;
   planTree?: ExplainPlanNode[];
   warnings?: string[];
+  rootWarnings?: string[];
+  totalCost?: number;
+  totalActualTimeMs?: number;
   elapsedMs?: number;
+  columns?: string[];
+  rows?: Array<Array<string | number | boolean | null>>;
 }
 
 export interface FormatSqlResponse {
@@ -1467,7 +1480,7 @@ export interface TicketApprovalRecord {
   nodeId: string;
   approverId: string;
   approverName?: string;
-  decision: 'approve' | 'reject' | 'transfer' | 'comment';
+  decision: 'approve' | 'reject' | 'transfer' | 'comment' | 'cancel';
   remark?: string;
   decidedMs: number;
 }
@@ -1562,6 +1575,49 @@ export interface TicketPayload {
   reason?: string;
   impact?: TicketImpactReport;
   objectDiffs?: ObjectDiffItem[];
+  parentTicketId?: string;
+  parentTicketNo?: string;
+  revisionNo?: number;
+  transferredApprovers?: Record<string, string>;
+}
+
+export interface ObjectDriftEntry {
+  objectKind: string;
+  schema?: string;
+  objectName: string;
+  snapshotExisted: boolean;
+  liveExisted: boolean;
+  snapshotDdl?: string;
+  liveDdl?: string;
+  drifted: boolean;
+  reason?: string;
+}
+
+export interface PreExecuteDriftReport {
+  checkedAtMs: number;
+  hasDrift: boolean;
+  summary: string;
+  items: ObjectDriftEntry[];
+}
+
+export interface TicketApproverOption {
+  id: string;
+  username: string;
+  displayName: string;
+}
+
+export interface UserNotificationItem {
+  id: string;
+  userId: string;
+  category: string;
+  severity: 'info' | 'success' | 'warning' | 'error' | string;
+  title: string;
+  body?: string;
+  refKind?: string;
+  refId?: string;
+  isRead: boolean;
+  createdMs: number;
+  readMs?: number;
 }
 
 export interface SubmitTicketPayload {

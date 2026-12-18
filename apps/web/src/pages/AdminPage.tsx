@@ -1647,6 +1647,29 @@ export const AdminPage: React.FC = () => {
                     )
                   },
                   {
+                    title: '禁止自审 (SoD)',
+                    dataIndex: 'forbidSelfApproval',
+                    render: (_: unknown, p) => (
+                      <Switch
+                        size="small"
+                        checked={Boolean(p.forbidSelfApproval ?? p.policy?.forbidSelfApproval)}
+                        onChange={(checked) =>
+                          setEnvPolicies((prev) =>
+                            prev.map((x) =>
+                              x.envTier === p.envTier
+                                ? {
+                                    ...x,
+                                    forbidSelfApproval: checked,
+                                    policy: { ...(x.policy || {}), forbidSelfApproval: checked }
+                                  }
+                                : x
+                            )
+                          )
+                        }
+                      />
+                    )
+                  },
+                  {
                     title: '直接导出上限',
                     dataIndex: 'exportRowCap',
                     render: (v: number, p) => (

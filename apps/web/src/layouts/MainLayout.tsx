@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   Avatar,
@@ -17,6 +17,7 @@ import {
   ApiOutlined,
   AppstoreOutlined,
   AuditOutlined,
+  BellOutlined,
   BgColorsOutlined,
   BookOutlined,
   BranchesOutlined,
@@ -51,6 +52,7 @@ import { EnvBadge } from '../components/EnvBadge';
 import { ChangePasswordModal } from '../components/ChangePasswordModal';
 import { RequestAccessModal } from '../components/RequestAccessModal';
 import { SubmitTicketModal } from '../components/SubmitTicketModal';
+import { NotificationCenterDrawer } from '../components/NotificationCenterDrawer';
 import { ImportQuesailModal } from '../components/workbench/ImportQuesailModal';
 
 const { Content } = Layout;
@@ -74,12 +76,14 @@ export const MainLayout: React.FC = () => {
     pendingApprovalCount,
     unreadRejectedTicketCount,
     pendingAccessRequestCount,
+    unreadNotificationCount,
     hasCapability,
     canAccessAdmin,
     canAccessMenu,
     logout
   } = useApp();
   const { lang, setLang, t } = useI18n();
+  const [notificationDrawerOpen, setNotificationDrawerOpen] = useState(false);
   const canManageAssets = hasCapability('assets:manage');
   const hasSqlAsset = useMemo(
     () =>
@@ -455,6 +459,25 @@ export const MainLayout: React.FC = () => {
             />
           </Space>
 
+          <Tooltip title={unreadNotificationCount > 0 ? `消息中心（${unreadNotificationCount} 条未读）` : '消息中心'}>
+            <Badge
+              count={unreadNotificationCount}
+              size="small"
+              overflowCount={99}
+              color={themeSpec.colors.danger}
+              style={{ backgroundColor: themeSpec.colors.danger }}
+              offset={[-2, 4]}
+            >
+              <Button
+                size="small"
+                type="text"
+                icon={<BellOutlined />}
+                aria-label="消息中心"
+                onClick={() => setNotificationDrawerOpen(true)}
+              />
+            </Badge>
+          </Tooltip>
+
           <Tooltip title="首选项">
             <Button
               size="small"
@@ -602,6 +625,10 @@ export const MainLayout: React.FC = () => {
       <ChangePasswordModal
         open={changePasswordModalOpen}
         onClose={() => setChangePasswordModalOpen(false)}
+      />
+      <NotificationCenterDrawer
+        open={notificationDrawerOpen}
+        onClose={() => setNotificationDrawerOpen(false)}
       />
     </Layout>
   );

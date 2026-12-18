@@ -165,16 +165,17 @@ type DBAccessRequest struct {
 
 // EnvPolicy represents env_policy.
 type EnvPolicy struct {
-	ID             string          `json:"id"`
-	EnvTier        string          `json:"envTier"` // dev | test | prod
-	WatermarkOn    bool            `json:"watermarkOn"`
-	WatermarkText  string          `json:"watermarkText,omitempty"`
-	RequireTicket  bool            `json:"requireTicket"`
-	AllowDirectDDL bool            `json:"allowDirectDdl"`
-	SSHRecDefault  bool            `json:"sshRecDefault"`
-	ExportRowCap   int             `json:"exportRowCap"`
-	PolicyJSON     json.RawMessage `json:"policy"`
-	UpdatedMs      int64           `json:"updatedMs"`
+	ID                 string          `json:"id"`
+	EnvTier            string          `json:"envTier"` // dev | test | prod
+	WatermarkOn        bool            `json:"watermarkOn"`
+	WatermarkText      string          `json:"watermarkText,omitempty"`
+	RequireTicket      bool            `json:"requireTicket"`
+	AllowDirectDDL     bool            `json:"allowDirectDdl"`
+	SSHRecDefault      bool            `json:"sshRecDefault"`
+	ExportRowCap       int             `json:"exportRowCap"`
+	ForbidSelfApproval bool            `json:"forbidSelfApproval"`
+	PolicyJSON         json.RawMessage `json:"policy"`
+	UpdatedMs          int64           `json:"updatedMs"`
 }
 
 // SSHCmdRule represents ssh_cmd_rule.
@@ -243,9 +244,24 @@ type TicketApproval struct {
 	NodeID     string `json:"nodeId"`
 	ApproverID   string `json:"approverId"`
 	ApproverName string `json:"approverName,omitempty"`
-	Decision     string `json:"decision"` // approve | reject | transfer | comment
+	Decision     string `json:"decision"` // approve | reject | transfer | comment | cancel
 	Remark     string `json:"remark,omitempty"`
 	DecidedMs  int64  `json:"decidedMs"`
+}
+
+// UserNotification represents user_notification in the unified in-app message center.
+type UserNotification struct {
+	ID        string `json:"id"`
+	UserID    string `json:"userId"`
+	Category  string `json:"category"` // ticket_pending | ticket_approved | ticket_rejected | ticket_executed | ticket_failed | ticket_transfer | ticket_comment | ticket_cancelled | access_request
+	Severity  string `json:"severity"` // info | success | warning | error
+	Title     string `json:"title"`
+	Body      string `json:"body,omitempty"`
+	RefKind   string `json:"refKind,omitempty"` // ticket | access_request
+	RefID     string `json:"refId,omitempty"`
+	IsRead    bool   `json:"isRead"`
+	CreatedMs int64  `json:"createdMs"`
+	ReadMs    int64  `json:"readMs,omitempty"`
 }
 
 // InspectSchedule represents inspect_schedule.

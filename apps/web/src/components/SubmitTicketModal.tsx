@@ -376,7 +376,9 @@ export const SubmitTicketModal: React.FC = () => {
         exportRowCap: kind === 'data_export' ? exportCap : undefined,
         reason,
         impact: finalImpact || undefined,
-        objectDiffs: mergedObjectDiffs
+        objectDiffs: mergedObjectDiffs,
+        parentTicketId: ticketModalPrefill?.parentTicketId || undefined,
+        parentTicketNo: ticketModalPrefill?.parentTicketNo || undefined
       };
       const created = await api.createTicket({
         ticketKind: kind,
@@ -448,6 +450,19 @@ export const SubmitTicketModal: React.FC = () => {
         />
       ) : (
         <Form layout="vertical">
+          {ticketModalPrefill?.parentTicketId && (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message={`修订重提来源工单：#${ticketModalPrefill.parentTicketNo || ticketModalPrefill.parentTicketId}`}
+              description={
+                ticketModalPrefill.previousRejectionRemark
+                  ? `上次驳回意见：${ticketModalPrefill.previousRejectionRemark}`
+                  : '提交后将生成新版本工单并保留关联修订记录'
+              }
+            />
+          )}
           <Space style={{ width: '100%' }} size={12} wrap>
             <Form.Item label="工单类型" style={{ width: 190 }}>
               <Select

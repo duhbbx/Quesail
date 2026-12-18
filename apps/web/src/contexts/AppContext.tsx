@@ -16,6 +16,7 @@ import type {
   PlatformPreferences,
   ProjectItem,
   TicketKind,
+  UserNotificationItem,
   UserWorkbenchPreferences
 } from '../types/api';
 import {
@@ -48,6 +49,9 @@ export interface TicketModalPrefill {
   rollbackSql?: string;
   reason?: string;
   objectHints?: ObjectDiffItem[];
+  parentTicketId?: string;
+  parentTicketNo?: string;
+  previousRejectionRemark?: string;
 }
 
 export const DEFAULT_PLATFORM_PREFERENCES: PlatformPreferences = {
@@ -178,6 +182,11 @@ interface AppContextValue {
   unreadRejectedTicketCount: number;
   unreadRejectedTicketIds: string[];
   ackRejectedTickets: (payload?: { ticketId?: string; ticketIds?: string[]; all?: boolean }) => Promise<void>;
+  unreadNotificationCount: number;
+  notifications: UserNotificationItem[];
+  notificationsLoading: boolean;
+  refreshNotifications: () => Promise<void>;
+  markNotificationsRead: (payload?: { ids?: string[]; all?: boolean }) => Promise<void>;
   pendingAccessRequestCount: number;
   refreshPendingAccessRequestCount: () => Promise<void>;
   realtimeStatus: RealtimeStatus;
@@ -215,6 +224,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const prevPendingApprovalRef = useRef<number | null>(null);
   const [unreadRejectedTicketCount, setUnreadRejectedTicketCount] = useState(0);
   const [unreadRejectedTicketIds, setUnreadRejectedTicketIds] = useState<string[]>([]);
+  const [unreadNotificationCount, setUnreadNotificationCount] = useState(0);
+  const [notifications, setNotifications] = useState<UserNotificationItem[]>([]);
+  const [notificationsLoading, setNotificationsLoading] = useState(false);
   const [pendingAccessRequestCount, setPendingAccessRequestCount] = useState(0);
   const [realtimeStatus, setRealtimeStatus] = useState<RealtimeStatus>('idle');
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -501,6 +513,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     []
   );
 
+  const refreshNotifications = useCallback(async () => {
+    if (!getAccessToken() || userRef.current?.mustResetPw) {
+      setNotifications([]);
+      setUnreadNotificationCount(0);
+      return;
+    }
+    setNotificationsLoading(true);
+    try {
+      const res = await api.listNotifications({ limit: 80 });
+      setNotifications(res.items);
+      setUnreadNotificationCount(res.unreadCount);
+    } catch {
+      // ignore
+    } finally {
+      setNotificationsLoading(false);
+    }
+  }, []);
+
+  const markNotificationsRead = useCallback(
+    async (payload?: { ids?: string[]; all?: boolean }) => {
+      if (!getAccessToken() || userRef.current?.mustResetPw) {
+        return;
+      }
+      try {
+        const res = await api.markNotificationsRead(payload);
+        setUnreadNotificationCount(res.unreadCount);
+        if (payload?.all || !payload?.ids?.length) {
+          setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+        } else {
+          const idSet = new Set(payload.ids);
+          setNotifications((prev) =>
+            prev.map((n) => (idSet.has(n.id) ? { ...n, isRead: true } : n))
+          );
+        }
+      } catch {
+        // ignore
+      }
+    },
+    []
+  );
+
   const refreshPendingAccessRequestCount = useCallback(async () => {
     if (!getAccessToken() || userRef.current?.mustResetPw) {
       setPendingAccessRequestCount(0);
@@ -540,7 +593,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 refreshEnvPolicies(),
                 refreshPreferences(),
                 refreshPendingApprovalCount(),
-                refreshPendingAccessRequestCount()
+                refreshPendingAccessRequestCount(),
+                refreshNotifications()
               ]);
             }
           }
@@ -553,7 +607,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
       active = false;
     };
-  }, [refreshAssets, refreshProjects, refreshEnvPolicies, refreshPreferences, refreshPendingApprovalCount, refreshPendingAccessRequestCount]);
+  }, [refreshAssets, refreshProjects, refreshEnvPolicies, refreshPreferences, refreshPendingApprovalCount, refreshPendingAccessRequestCount, refreshNotifications]);
 
   useEffect(() => {
     if (user && !user.mustResetPw) {
@@ -563,14 +617,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       void refreshPreferences();
       void refreshPendingApprovalCount();
       void refreshPendingAccessRequestCount();
+      void refreshNotifications();
     }
-  }, [user, refreshAssets, refreshProjects, refreshEnvPolicies, refreshPreferences, refreshPendingApprovalCount, refreshPendingAccessRequestCount]);
+  }, [user, refreshAssets, refreshProjects, refreshEnvPolicies, refreshPreferences, refreshPendingApprovalCount, refreshPendingAccessRequestCount, refreshNotifications]);
 
   useEffect(() => {
     if (!user || user.mustResetPw) {
       prevPendingApprovalRef.current = null;
       setUnreadRejectedTicketCount(0);
       setUnreadRejectedTicketIds([]);
+      setUnreadNotificationCount(0);
+      setNotifications([]);
       realtimeEvents.stop();
       sqlLspClient.disconnect();
       return;
@@ -639,6 +696,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         )
       });
     });
+    const unsubNotifCount = realtimeEvents.on<{ count?: number }>(
+      'notification.unread_count',
+      (payload) => {
+        if (payload && typeof payload.count === 'number') {
+          setUnreadNotificationCount(payload.count);
+        }
+      }
+    );
+    const unsubNotifNew = realtimeEvents.on<{ notification?: UserNotificationItem }>(
+      'notification.new',
+      (payload) => {
+        if (payload?.notification?.id) {
+          setNotifications((prev) => {
+            if (prev.some((x) => x.id === payload.notification!.id)) return prev;
+            return [payload.notification!, ...prev].slice(0, 80);
+          });
+        }
+      }
+    );
     const unsubAccessPending = realtimeEvents.on<{ count?: number }>('access_request.pending_count', (payload) => {
       if (payload && typeof payload.count === 'number') {
         setPendingAccessRequestCount(payload.count);
@@ -669,6 +745,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setPendingApprovalCount(0);
       setUnreadRejectedTicketCount(0);
       setUnreadRejectedTicketIds([]);
+      setUnreadNotificationCount(0);
+      setNotifications([]);
       setPendingAccessRequestCount(0);
       realtimeEvents.stop();
       sqlLspClient.disconnect();
@@ -695,6 +773,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubPending();
       unsubRejectedCount();
       unsubRejected();
+      unsubNotifCount();
+      unsubNotifNew();
       unsubAccessPending();
       unsubGrantsUpdated();
       unsubPrefsUpdated();
@@ -712,6 +792,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setPendingApprovalCount(0);
       setUnreadRejectedTicketCount(0);
       setUnreadRejectedTicketIds([]);
+      setUnreadNotificationCount(0);
+      setNotifications([]);
       setPendingAccessRequestCount(0);
       realtimeEvents.stop();
       sqlLspClient.disconnect();
@@ -769,6 +851,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPendingApprovalCount(0);
     setUnreadRejectedTicketCount(0);
     setUnreadRejectedTicketIds([]);
+    setUnreadNotificationCount(0);
+    setNotifications([]);
     setPendingAccessRequestCount(0);
     setAccessRequestModalOpen(false);
     setChangePasswordModalOpen(false);
@@ -814,6 +898,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unreadRejectedTicketCount,
       unreadRejectedTicketIds,
       ackRejectedTickets,
+      unreadNotificationCount,
+      notifications,
+      notificationsLoading,
+      refreshNotifications,
+      markNotificationsRead,
       pendingAccessRequestCount,
       refreshPendingAccessRequestCount,
       realtimeStatus,
@@ -861,6 +950,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unreadRejectedTicketCount,
       unreadRejectedTicketIds,
       ackRejectedTickets,
+      unreadNotificationCount,
+      notifications,
+      notificationsLoading,
+      refreshNotifications,
+      markNotificationsRead,
       pendingAccessRequestCount,
       refreshPendingAccessRequestCount,
       realtimeStatus,

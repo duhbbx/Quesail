@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/quesail/quesail/services/web-api/internal/db"
@@ -76,6 +77,14 @@ func (s *Server) pushUserRejectedCount(ctx context.Context, userID string) {
 
 func (s *Server) pushTicketEvents(tkt db.Ticket, reason string) {
 	s.notifyTicketAsync(tkt, reason)
+	baseCtx := s.bgCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	syncCtx, syncCancel := context.WithTimeout(baseCtx, 3*time.Second)
+	s.emitTicketUserNotifications(syncCtx, tkt, reason)
+	syncCancel()
+
 	if s.events == nil {
 		return
 	}
@@ -89,10 +98,6 @@ func (s *Server) pushTicketEvents(tkt db.Ticket, reason string) {
 	isRejected := reason == "rejected" || tkt.TicketState == "rejected"
 	if len(users) == 0 && !isRejected {
 		return
-	}
-	baseCtx := s.bgCtx
-	if baseCtx == nil {
-		baseCtx = context.Background()
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(baseCtx, 5*time.Second)
@@ -109,6 +114,7 @@ func (s *Server) pushTicketEvents(tkt db.Ticket, reason string) {
 				"count": cnt,
 			})
 		}
+
 		if isRejected && tkt.ApplicantID != "" && ctx.Err() == nil {
 			s.pushUserRejectedCount(ctx, tkt.ApplicantID)
 			var approverName, remark string
@@ -137,6 +143,183 @@ func (s *Server) pushTicketEvents(tkt db.Ticket, reason string) {
 			})
 		}
 	}()
+}
+
+func (s *Server) emitTicketUserNotifications(ctx context.Context, tkt db.Ticket, reason string) {
+	if s.store == nil || s.ticket == nil || ctx.Err() != nil {
+		return
+	}
+	resolveUserLabel := func(uid string) string {
+		if uid == "" {
+			return ""
+		}
+		if u, err := s.store.GetUserByID(ctx, uid); err == nil {
+			return firstString(u.DisplayName, u.Username)
+		}
+		return ""
+	}
+	switch reason {
+	case "created", "rollback_created":
+		if approvers, err := s.ticket.ResolveCurrentApprovers(ctx, tkt); err == nil {
+			applicantLabel := firstString(tkt.ApplicantName, resolveUserLabel(tkt.ApplicantID))
+			for _, uid := range approvers {
+				if uid == "" || uid == tkt.ApplicantID {
+					continue
+				}
+				s.createAndPushNotification(ctx, db.UserNotification{
+					UserID:   uid,
+					Category: "ticket_pending",
+					Severity: "info",
+					Title:    fmt.Sprintf("待审批工单：%s", tkt.TicketNo),
+					Body:     fmt.Sprintf("%s 提交了「%s」（%s）", applicantLabel, tkt.Title, strings.ToUpper(tkt.EnvTier)),
+					RefKind:  "ticket",
+					RefID:    tkt.ID,
+				})
+			}
+		}
+	case "approved":
+		if tkt.TicketState == "approved" && tkt.ApplicantID != "" {
+			s.createAndPushNotification(ctx, db.UserNotification{
+				UserID:   tkt.ApplicantID,
+				Category: "ticket_approved",
+				Severity: "success",
+				Title:    fmt.Sprintf("工单已审批通过：%s", tkt.TicketNo),
+				Body:     fmt.Sprintf("您发起的「%s」已通过审批，可执行上线。", tkt.Title),
+				RefKind:  "ticket",
+				RefID:    tkt.ID,
+			})
+		} else if tkt.TicketState == "pending" {
+			if approvers, err := s.ticket.ResolveCurrentApprovers(ctx, tkt); err == nil {
+				for _, uid := range approvers {
+					if uid == "" || uid == tkt.ApplicantID {
+						continue
+					}
+					s.createAndPushNotification(ctx, db.UserNotification{
+						UserID:   uid,
+						Category: "ticket_pending",
+						Severity: "info",
+						Title:    fmt.Sprintf("流转至您的待审批工单：%s", tkt.TicketNo),
+						Body:     fmt.Sprintf("「%s」已进入下一审批节点，请处理。", tkt.Title),
+						RefKind:  "ticket",
+						RefID:    tkt.ID,
+					})
+				}
+			}
+		}
+	case "rejected":
+		if tkt.ApplicantID != "" {
+			var approverName, remark string
+			if approvals, aErr := s.store.ListTicketApprovals(ctx, tkt.ID); aErr == nil {
+				for i := len(approvals) - 1; i >= 0; i-- {
+					if approvals[i].Decision == "reject" {
+						remark = approvals[i].Remark
+						approverName = resolveUserLabel(approvals[i].ApproverID)
+						break
+					}
+				}
+			}
+			body := fmt.Sprintf("「%s」已被 %s 驳回", tkt.Title, firstString(approverName, "审批人"))
+			if remark != "" {
+				body += "：" + remark
+			}
+			s.createAndPushNotification(ctx, db.UserNotification{
+				UserID:   tkt.ApplicantID,
+				Category: "ticket_rejected",
+				Severity: "error",
+				Title:    fmt.Sprintf("工单被驳回：%s", tkt.TicketNo),
+				Body:     body,
+				RefKind:  "ticket",
+				RefID:    tkt.ID,
+			})
+		}
+	case "executed":
+		if tkt.ApplicantID != "" {
+			isFailed := tkt.TicketState == "failed"
+			cat := "ticket_executed"
+			sev := "success"
+			title := fmt.Sprintf("工单执行成功：%s", tkt.TicketNo)
+			if isFailed {
+				cat = "ticket_failed"
+				sev = "error"
+				title = fmt.Sprintf("工单执行失败：%s", tkt.TicketNo)
+			}
+			s.createAndPushNotification(ctx, db.UserNotification{
+				UserID:   tkt.ApplicantID,
+				Category: cat,
+				Severity: sev,
+				Title:    title,
+				Body:     fmt.Sprintf("工单「%s」当前状态：%s", tkt.Title, tkt.TicketState),
+				RefKind:  "ticket",
+				RefID:    tkt.ID,
+			})
+		}
+	case "transferred":
+		if approvers, err := s.ticket.ResolveCurrentApprovers(ctx, tkt); err == nil {
+			for _, uid := range approvers {
+				if uid == "" {
+					continue
+				}
+				s.createAndPushNotification(ctx, db.UserNotification{
+					UserID:   uid,
+					Category: "ticket_transfer",
+					Severity: "warning",
+					Title:    fmt.Sprintf("收到转交审批工单：%s", tkt.TicketNo),
+					Body:     fmt.Sprintf("工单「%s」已转交由您审批处理。", tkt.Title),
+					RefKind:  "ticket",
+					RefID:    tkt.ID,
+				})
+			}
+		}
+	case "commented":
+		approvals, _ := s.store.ListTicketApprovals(ctx, tkt.ID)
+		var lastComment db.TicketApproval
+		for i := len(approvals) - 1; i >= 0; i-- {
+			if approvals[i].Decision == "comment" {
+				lastComment = approvals[i]
+				break
+			}
+		}
+		commenterLabel := firstString(resolveUserLabel(lastComment.ApproverID), "成员")
+		recipients := map[string]bool{}
+		if tkt.ApplicantID != "" && tkt.ApplicantID != lastComment.ApproverID {
+			recipients[tkt.ApplicantID] = true
+		}
+		if approvers, err := s.ticket.ResolveCurrentApprovers(ctx, tkt); err == nil {
+			for _, uid := range approvers {
+				if uid != "" && uid != lastComment.ApproverID {
+					recipients[uid] = true
+				}
+			}
+		}
+		for uid := range recipients {
+			s.createAndPushNotification(ctx, db.UserNotification{
+				UserID:   uid,
+				Category: "ticket_comment",
+				Severity: "info",
+				Title:    fmt.Sprintf("工单新评论：%s", tkt.TicketNo),
+				Body:     fmt.Sprintf("%s 在「%s」中评论：%s", commenterLabel, tkt.Title, lastComment.Remark),
+				RefKind:  "ticket",
+				RefID:    tkt.ID,
+			})
+		}
+	case "cancelled":
+		if approvers, err := s.ticket.ResolveCurrentApprovers(ctx, tkt); err == nil {
+			for _, uid := range approvers {
+				if uid == "" || uid == tkt.ApplicantID {
+					continue
+				}
+				s.createAndPushNotification(ctx, db.UserNotification{
+					UserID:   uid,
+					Category: "ticket_cancelled",
+					Severity: "info",
+					Title:    fmt.Sprintf("工单已撤回：%s", tkt.TicketNo),
+					Body:     fmt.Sprintf("发起人已主动撤回工单「%s」。", tkt.Title),
+					RefKind:  "ticket",
+					RefID:    tkt.ID,
+				})
+			}
+		}
+	}
 }
 
 func (s *Server) handleIssueWSTicket(w http.ResponseWriter, r *http.Request) {
@@ -202,6 +385,16 @@ func (s *Server) handleEventStreamSSE(w http.ResponseWriter, r *http.Request) {
 			TimestampMs: time.Now().UnixMilli(),
 			Payload:     map[string]any{"count": rejCnt, "ticketIds": rejIDs},
 		})
+	}
+	if s.store != nil {
+		if nCnt, err := s.store.CountUnreadUserNotifications(r.Context(), p.User.ID); err == nil {
+			writeSSEPayload(w, flusher, events.Event{
+				ID:          fmt.Sprintf("%d-notif", time.Now().UnixMilli()),
+				Type:        "notification.unread_count",
+				TimestampMs: time.Now().UnixMilli(),
+				Payload:     map[string]any{"count": nCnt},
+			})
+		}
 	}
 
 	if canReviewAccessRequests(p) && s.store != nil {
