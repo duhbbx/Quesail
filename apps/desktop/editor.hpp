@@ -14,6 +14,7 @@
 #include <functional>
 #include <optional>
 namespace quesail { struct ObjectIdentifierAtCursor; }
+namespace quesail::sql::compiler { enum class RefactoringKind; }
 namespace quesail::sql::optimizer { class StatementCompilationCache; }
 struct ApplicationSettings;
 // Appearance follows the nearest settings scope, including windows and dialogs.
@@ -177,6 +178,7 @@ public:
     bool convertSelectionToInList(bool quoteAllStrings = true);
     bool renameSqlAliasAtCursor(const QString &newAlias = {});
     bool renameSymbolAtCursor(const QString &newName = {});
+    bool runRefactoring(quesail::sql::compiler::RefactoringKind kind);
     void goToLine();
     void copyCodeScreenshot();
     void saveCodeScreenshot();

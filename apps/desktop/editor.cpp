@@ -1,6 +1,7 @@
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
+#include "quesail/sql/compiler/refactoring_engine.hpp"
 #include "quesail/sql/compiler/symbol_info.hpp"
 #include "quesail/sql/compiler/symbol_graph.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
@@ -13,6 +14,7 @@
 #include "editor_offsets.hpp"
 #include "json_code_view.hpp"
 #include "sql_i18n_adapter.hpp"
+#include "sql_refactoring_preview_dialog.hpp"
 #include "components.hpp"
 #include <QApplication>
 #include <QGuiApplication>
@@ -36,6 +38,7 @@
 #include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -2857,6 +2860,25 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
         act->setProperty("i18nSkip", true);
       }
     }
+    if (!quesail::isCommandDatabase(diagnosticKind_) &&
+        !quesail::supportsSearchIndexManagement(diagnosticKind_) &&
+        !quesail::isMongoFamily(diagnosticKind_)) {
+      auto *refactorMenu = quesail::ui::addIconMenu(menu, quesail::ui::QuickActionIcon::Edit, "重构");
+      refactorMenu->setObjectName("editorRefactorMenu");
+      using RK = quesail::sql::compiler::RefactoringKind;
+      quesail::ui::addIconAction(*refactorMenu, quesail::ui::QuickActionIcon::Edit, "提取为 CTE", this,
+                                 [this] { runRefactoring(RK::ExtractCte); });
+      quesail::ui::addIconAction(*refactorMenu, quesail::ui::QuickActionIcon::Edit, "内联 CTE", this,
+                                 [this] { runRefactoring(RK::InlineCte); });
+      quesail::ui::addIconAction(*refactorMenu, quesail::ui::QuickActionIcon::Edit, "补全所有列限定符", this,
+                                 [this] { runRefactoring(RK::QualifyColumns); });
+      quesail::ui::addIconAction(*refactorMenu, quesail::ui::QuickActionIcon::Edit, "隐式连接转显式 JOIN", this,
+                                 [this] { runRefactoring(RK::ImplicitJoinToExplicitJoin); });
+      quesail::ui::addIconAction(*refactorMenu, quesail::ui::QuickActionIcon::Edit, "IN 子查询转 EXISTS", this,
+                                 [this] { runRefactoring(RK::InToExists); });
+      quesail::ui::addIconAction(*refactorMenu, quesail::ui::QuickActionIcon::Edit, "安全重命名符号", this,
+                                 [this] { runRefactoring(RK::SafeRenameSymbol); });
+    }
   }
   const bool hasCode = !document()->isEmpty() && !selectedSqlOrAll().trimmed().isEmpty();
   menu.addSeparator();
@@ -3751,6 +3773,87 @@ int SqlEditor::applyAllQuickFixes() {
   setTextCursor(tc);
   diagnosticCard_->hide();
   return appliedCount;
+}
+
+bool SqlEditor::runRefactoring(quesail::sql::compiler::RefactoringKind kind) {
+  if (isReadOnly() || largeDocument_)
+    return false;
+  const QString snap = textSnapshot();
+  const QByteArray bytes = snap.toUtf8();
+  const QTextCursor tc = textCursor();
+  const int selStart16 = qBound(0, tc.selectionStart(), snap.size());
+  const int selEnd16 = qBound(selStart16, tc.selectionEnd(), snap.size());
+  const std::size_t byteBegin = std::size_t(snap.left(selStart16).toUtf8().size());
+  const std::size_t byteEnd = std::size_t(snap.left(selEnd16).toUtf8().size());
+
+  const auto [dialect, lang] = editorCompilerContext();
+  quesail::sql::compiler::RefactoringRequest req;
+  req.dialect = dialect;
+  req.extension = lang.extension;
+  req.kind = kind;
+  req.uri = "file:///current.sql";
+  req.source.assign(bytes.constData(), std::size_t(bytes.size()));
+  req.selection = {byteBegin, byteEnd};
+
+  if (kind == quesail::sql::compiler::RefactoringKind::ExtractCte) {
+    bool ok = false;
+    const QString cteName = QInputDialog::getText(
+        this,
+        quesail::trText(QStringLiteral("提取为 CTE")),
+        quesail::trText(QStringLiteral("CTE 名称：")),
+        QLineEdit::Normal,
+        QStringLiteral("cte_extracted"),
+        &ok).trimmed();
+    if (!ok || cteName.isEmpty())
+      return false;
+    req.newName = cteName.toStdString();
+  } else if (kind == quesail::sql::compiler::RefactoringKind::SafeRenameSymbol) {
+    const QString selected = tc.selectedText().trimmed();
+    bool ok = false;
+    const QString newName = QInputDialog::getText(
+        this,
+        quesail::trText(QStringLiteral("安全重命名符号")),
+        quesail::trText(QStringLiteral("新名称：")),
+        QLineEdit::Normal,
+        selected,
+        &ok).trimmed();
+    if (!ok || newName.isEmpty())
+      return false;
+    req.newName = newName.toStdString();
+  }
+
+  quesail::MetadataCatalog cat(compilerMetadata_);
+  const quesail::sql::compiler::NameResolutionContext ctx{
+      diagnosticDatabase_.toStdString(), diagnosticSchema_.toStdString(), dialect};
+  const auto plan = quesail::sql::compiler::planRefactoring(
+      req, compilerMetadata_ ? &cat : nullptr, nullptr, ctx);
+  if (!plan.applicable && plan.conflicts.empty()) {
+    QMessageBox::information(
+        this,
+        quesail::trText(QStringLiteral("代码重构")),
+        quesail::trText(QStringLiteral("当前位置或选区不满足该重构条件。")));
+    return false;
+  }
+
+  SqlRefactoringPreviewDialog dlg(plan, this);
+  if (dlg.exec() != QDialog::Accepted)
+    return false;
+
+  SqlQuickFix qf;
+  qf.id = QString::fromStdString(plan.id);
+  qf.title = quesail::desktop::localizeSqlQuickFixTitle(qf.id, QString::fromStdString(plan.title));
+  for (const auto &fe : plan.fileEdits) {
+    if (fe.uri != req.uri)
+      continue;
+    for (const auto &e : fe.edits) {
+      if (e.range.end > std::size_t(bytes.size()) || e.range.begin > e.range.end)
+        continue;
+      const int b = QString::fromUtf8(bytes.constData(), int(e.range.begin)).size();
+      const int en = QString::fromUtf8(bytes.constData(), int(e.range.end)).size();
+      qf.edits.push_back({b, en, QString::fromStdString(e.replacement)});
+    }
+  }
+  return applyQuickFix(qf);
 }
 
 bool SqlEditor::renameSymbolAtCursor(const QString &newName) {

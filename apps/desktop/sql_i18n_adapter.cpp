@@ -266,6 +266,18 @@ QString localizeSqlQuickFixTitle(const QString &fixId, const QString &rawTitle) 
     return quesail::trText(QStringLiteral("将 YEAR() 改写为可走索引的范围条件"));
   if (id == QLatin1String("fix.not_in_to_not_exists"))
     return quesail::trText(QStringLiteral("将 NOT IN 子查询改写为 NOT EXISTS"));
+  if (id == QLatin1String("refactor.extract_cte"))
+    return quesail::trText(QStringLiteral("提取选中子查询为 CTE"));
+  if (id == QLatin1String("refactor.inline_cte"))
+    return quesail::trText(QStringLiteral("内联 CTE"));
+  if (id == QLatin1String("refactor.qualify_columns"))
+    return quesail::trText(QStringLiteral("补全列限定符"));
+  if (id == QLatin1String("refactor.implicit_join_to_explicit"))
+    return quesail::trText(QStringLiteral("将隐式连接转换为显式 JOIN"));
+  if (id == QLatin1String("refactor.in_to_exists"))
+    return quesail::trText(QStringLiteral("将 IN 子查询转换为 EXISTS"));
+  if (id == QLatin1String("refactor.safe_rename"))
+    return quesail::trText(QStringLiteral("安全重命名符号"));
   return rawTitle;
 }
 
