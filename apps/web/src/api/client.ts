@@ -10,6 +10,10 @@ import type {
   AuditLogItem,
   AuthProviderConfig,
   AuthUser,
+  BIReport,
+  BIReportRunResult,
+  BackupDrillPlan,
+  BackupDrillRun,
   BatchApproveResult,
   CatalogNode,
   CatalogResponse,
@@ -56,10 +60,14 @@ import type {
   EnvPolicyItem,
   ExplainResponse,
   ExportJobItem,
+  ExternalKmsConfig,
   FormatSqlResponse,
   GitOpsRepo,
   GitOpsRun,
   GlobalSearchResponse,
+  GuacActiveSession,
+  GuacSessionItem,
+  GuacStatus,
   HaClusterStatus,
   HealthResponse,
   InfraInspectResponse,
@@ -113,6 +121,7 @@ import type {
   SshRecordingItem,
   SshSessionWatchResponse,
   StatementImpact,
+  StegoWatermarkDecodeResult,
   SubmitTicketPayload,
   SymbolInfoResponse,
   TableDataCommitPayload,
@@ -123,6 +132,7 @@ import type {
   TableDdlPreviewResponse,
   TableDetailResponse,
   TerminalColorPreset,
+  TerraformExportResult,
   TicketApproverOption,
   TicketGovernancePolicy,
   TicketImpactReport,
@@ -3145,8 +3155,103 @@ export const api = {
     const qs = new URLSearchParams({ limit: String(limit) });
     if (policyId) qs.set('policyId', policyId);
     return ensureItems(await request<{ items?: PamRotationLog[] | null }>(`/pam/logs?${qs.toString()}`, { method: 'GET' }));
-  }
+  },
+
+  // Track A: Steganographic Export Forensics & Mini BI Reports
+  decodeExportWatermark: (text: string) =>
+    request<StegoWatermarkDecodeResult>('/exports/decode-watermark', {
+      method: 'POST',
+      body: JSON.stringify({ text })
+    }),
+
+  listBIReports: async (): Promise<{ items: BIReport[] }> =>
+    ensureItems(await request<{ items?: BIReport[] | null }>('/reports', { method: 'GET' })),
+
+  saveBIReport: (payload: Partial<BIReport>) =>
+    request<{ item: BIReport }>('/reports', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  deleteBIReport: (reportId: string) =>
+    request<{ deleted: boolean }>(`/reports/${reportId}`, { method: 'DELETE' }),
+
+  runBIReport: (reportId: string, params?: Record<string, unknown>) =>
+    request<BIReportRunResult>(`/reports/${reportId}/run`, {
+      method: 'POST',
+      body: JSON.stringify({ params: params || {} })
+    }),
+
+  getSharedBIReport: (shareToken: string) =>
+    request<{ report: BIReport; result: BIReportRunResult }>(`/reports/shared/${encodeURIComponent(shareToken)}`, {
+      method: 'GET'
+    }),
+
+  // Track B (D-Phase 3): Guacamole RDP/VNC, Backup Drills, External Vault KMS & Terraform IaC
+  getGuacStatus: () => request<GuacStatus>('/guac/status', { method: 'GET' }),
+
+  listGuacSessions: (limit = 50) =>
+    request<{ active?: GuacActiveSession[] | null; items?: GuacSessionItem[] | null }>(`/guac/sessions?limit=${limit}`, {
+      method: 'GET'
+    }),
+
+  terminateGuacSession: (sessionId: string) =>
+    request<{ terminated: boolean }>(`/guac/sessions/${sessionId}/terminate`, {
+      method: 'POST',
+      body: JSON.stringify({})
+    }),
+
+  listBackupDrillPlans: async (): Promise<{ items: BackupDrillPlan[] }> =>
+    ensureItems(await request<{ items?: BackupDrillPlan[] | null }>('/backup-drills/plans', { method: 'GET' })),
+
+  saveBackupDrillPlan: (payload: Partial<BackupDrillPlan>) =>
+    request<{ item: BackupDrillPlan }>('/backup-drills/plans', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  deleteBackupDrillPlan: (planId: string) =>
+    request<{ deleted: boolean }>(`/backup-drills/plans/${planId}`, { method: 'DELETE' }),
+
+  runBackupDrillNow: (planId: string) =>
+    request<{ run: BackupDrillRun; plan: BackupDrillPlan }>(`/backup-drills/plans/${planId}/run-now`, {
+      method: 'POST',
+      body: JSON.stringify({})
+    }),
+
+  listBackupDrillRuns: async (planId?: string, limit = 50): Promise<{ items: BackupDrillRun[] }> => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (planId) qs.set('planId', planId);
+    return ensureItems(await request<{ items?: BackupDrillRun[] | null }>(`/backup-drills/runs?${qs.toString()}`, { method: 'GET' }));
+  },
+
+  getExternalKmsConfig: () => request<{ config: ExternalKmsConfig }>('/security/kms', { method: 'GET' }),
+
+  saveExternalKmsConfig: (cfg: Partial<ExternalKmsConfig>) =>
+    request<{ config: ExternalKmsConfig }>('/security/kms', {
+      method: 'PUT',
+      body: JSON.stringify(cfg)
+    }),
+
+  testExternalKms: () =>
+    request<{ ok: boolean; message: string }>('/security/kms/test', {
+      method: 'POST',
+      body: JSON.stringify({})
+    }),
+
+  syncAssetKms: (assetId: string, direction: 'push' | 'pull') =>
+    request<{ synced: boolean; direction: string; assetId: string }>(`/security/kms/sync-asset/${assetId}`, {
+      method: 'POST',
+      body: JSON.stringify({ direction })
+    }),
+
+  exportTerraformHCL: () => request<TerraformExportResult>('/iac/terraform/export', { method: 'GET' })
 };
+
+export function buildGuacWsUrl(assetId: string, ticket: string, width = 1280, height = 760): string {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/api/v1/guac/${encodeURIComponent(assetId)}/ws?ticket=${encodeURIComponent(ticket)}&width=${width}&height=${height}`;
+}
 
 export function buildSshWsUrl(assetId: string, ticket: string): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';

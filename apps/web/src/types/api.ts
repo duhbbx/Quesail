@@ -1,5 +1,5 @@
 export type EnvTier = 'dev' | 'test' | 'staging' | 'prod';
-export type AssetKind = 'database' | 'ssh' | 'k8s' | 'object_storage';
+export type AssetKind = 'database' | 'ssh' | 'k8s' | 'object_storage' | 'rdp' | 'vnc';
 export type TicketKind = 'ddl_change' | 'dml_change' | 'sql_change' | 'data_export' | 'perm_grant';
 export type TicketState =
   | 'pending'
@@ -4390,4 +4390,162 @@ export interface PamRotationLog {
   triggeredBy: string;
   message?: string;
   rotatedMs: number;
+}
+
+// Track A (Dev Productivity Suite) & Track B (D-Phase 3) extensions
+export interface StegoWatermarkDecodeResult {
+  decoded: {
+    payload: {
+      e: string;
+      u?: string;
+      n: string;
+      a?: string;
+      v?: string;
+      i?: string;
+      t: number;
+    };
+    signature: string;
+    verified: boolean;
+    method: 'zero_width' | 'sql_tag' | 'json_field' | string;
+  };
+  job?: ExportJobItem | null;
+}
+
+export interface BIReportParamDef {
+  name: string;
+  label?: string;
+  kind: 'text' | 'number' | 'date' | 'select';
+  defaultValue?: string;
+  options?: string[];
+  required?: boolean;
+}
+
+export interface BIReport {
+  id: string;
+  reportName: string;
+  description?: string;
+  assetId: string;
+  assetName?: string;
+  databaseName?: string;
+  schemaName?: string;
+  sqlText: string;
+  params: BIReportParamDef[];
+  chartKind: 'bar' | 'line' | 'area' | 'pie' | 'kpi' | 'table' | string;
+  chartConfig?: Record<string, unknown>;
+  refreshSec: number;
+  isShared: boolean;
+  shareToken?: string;
+  createdBy: string;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface BIReportRunResult {
+  reportId: string;
+  renderedSql: string;
+  columns: string[];
+  columnTypes: string[];
+  rows: unknown[][];
+  elapsedMs: number;
+  truncated: boolean;
+  maskedColumns?: string[];
+  maskCount: number;
+}
+
+export interface GuacStatus {
+  guacdAddr: string;
+  reachable: boolean;
+  activeSessions: number;
+  error?: string;
+}
+
+export interface GuacActiveSession {
+  sessionId: string;
+  assetId: string;
+  assetName: string;
+  protocol: 'rdp' | 'vnc' | string;
+  userId: string;
+  username: string;
+  startedMs: number;
+  bytesIn: number;
+  bytesOut: number;
+}
+
+export interface GuacSessionItem {
+  id: string;
+  assetId: string;
+  assetName: string;
+  protocol: 'rdp' | 'vnc' | string;
+  userId: string;
+  username: string;
+  clientIp?: string;
+  status: string;
+  startedMs: number;
+  endedMs: number;
+  bytesIn: number;
+  bytesOut: number;
+  closeReason?: string;
+}
+
+export interface BackupDrillPlan {
+  id: string;
+  planName: string;
+  sourceAssetId: string;
+  sourceAssetName?: string;
+  targetAssetId?: string;
+  targetAssetName?: string;
+  sourceDb?: string;
+  sourceSchema?: string;
+  drillKind: 'sandbox_sqlite' | 'target_asset' | string;
+  verifySql?: string;
+  minExpectedRows: number;
+  intervalHours: number;
+  enabled: boolean;
+  lastRunMs: number;
+  lastState?: string;
+  lastRtoMs: number;
+  nextDueMs: number;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface BackupDrillRun {
+  id: string;
+  planId: string;
+  planName: string;
+  sourceAssetId: string;
+  targetAssetId?: string;
+  runState: 'passed' | 'failed' | string;
+  restoreMs: number;
+  verifyMs: number;
+  rtoMs: number;
+  tablesRestored: number;
+  rowsVerified: number;
+  triggeredBy: string;
+  summary?: string;
+  report?: Record<string, unknown>;
+  startedMs: number;
+  finishedMs: number;
+}
+
+export interface ExternalKmsConfig {
+  enabled: boolean;
+  addr: string;
+  namespace?: string;
+  mountPath: string;
+  pathPrefix: string;
+  token?: string;
+  tokenSet?: boolean;
+  syncPamRotations: boolean;
+}
+
+export interface TerraformExportResult {
+  mainTf: string;
+  variablesTf: string;
+  counts?: {
+    projects: number;
+    envPolicies: number;
+    assets: number;
+    pamPolicies: number;
+  };
 }

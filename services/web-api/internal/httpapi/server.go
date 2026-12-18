@@ -25,6 +25,7 @@ import (
 	"github.com/quesail/quesail/services/web-api/internal/db"
 	"github.com/quesail/quesail/services/web-api/internal/edgeagent"
 	"github.com/quesail/quesail/services/web-api/internal/events"
+	"github.com/quesail/quesail/services/web-api/internal/guac"
 	"github.com/quesail/quesail/services/web-api/internal/inspection"
 	"github.com/quesail/quesail/services/web-api/internal/onlineddl"
 	"github.com/quesail/quesail/services/web-api/internal/rbac"
@@ -57,6 +58,7 @@ type Server struct {
 	onlineDDL    *onlineddl.Manager
 	edgeHub      *edgeagent.Hub
 	wireProxy    *wireproxy.Service
+	guacReg      *guac.Registry
 	siem         *audit.SIEMForwarder
 	warmMu       sync.Mutex
 	warmInFlight map[string]time.Time
@@ -136,6 +138,7 @@ func NewServer(d Deps) *Server {
 		onlineDDL:    onlineddl.NewManager(d.Store, d.Worker, evHub),
 		edgeHub:      edgeHub,
 		wireProxy:      wireproxy.NewService(d.Store, d.Vault, d.Audit, dialViaZoneOrTCP),
+		guacReg:        guac.NewRegistry(),
 		warmInFlight:   make(map[string]time.Time),
 		mfaStepUpUntil: make(map[string]time.Time),
 		dataDir:        d.DataDir,
@@ -273,6 +276,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/workbench/saved-queries/{queryId}", s.rbac.Middleware("query:read", s.handleDeleteSavedQuery))
 	mux.HandleFunc("GET /api/v1/workbench/exports", s.rbac.Middleware("query:read", s.handleListExports))
 	mux.HandleFunc("GET /api/v1/workbench/exports/{exportId}/download", s.rbac.Middleware("query:read", s.handleDownloadExport))
+	mux.HandleFunc("POST /api/v1/exports/decode-watermark", s.rbac.Middleware("audit:read", s.handleDecodeExportWatermark))
+	mux.HandleFunc("GET /api/v1/reports", s.rbac.Middleware("query:read", s.handleListBIReports))
+	mux.HandleFunc("POST /api/v1/reports", s.rbac.Middleware("query:read", s.handleSaveBIReport))
+	mux.HandleFunc("DELETE /api/v1/reports/{reportId}", s.rbac.Middleware("query:read", s.handleDeleteBIReport))
+	mux.HandleFunc("POST /api/v1/reports/{reportId}/run", s.rbac.Middleware("query:read", s.handleRunBIReport))
+	mux.HandleFunc("GET /api/v1/reports/shared/{shareToken}", s.rbac.Middleware("query:read", s.handleGetSharedBIReport))
 	mux.HandleFunc("GET /api/v1/workbench/scheduled-sql", s.rbac.Middleware("query:read", s.handleListScheduledSQL))
 	mux.HandleFunc("POST /api/v1/workbench/scheduled-sql", s.rbac.Middleware("query:read", s.handleUpsertScheduledSQL))
 	mux.HandleFunc("DELETE /api/v1/workbench/scheduled-sql/{jobId}", s.rbac.Middleware("query:read", s.handleDeleteScheduledSQL))
@@ -484,6 +493,22 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/pam/policies/{policyId}", s.rbac.Middleware("assets:manage", s.handleDeletePamPolicy))
 	mux.HandleFunc("POST /api/v1/pam/policies/{policyId}/rotate-now", s.rbac.Middleware("assets:manage", s.handleRotatePamPolicyNow))
 	mux.HandleFunc("GET /api/v1/pam/logs", s.rbac.Middleware("assets:manage", s.handleListPamLogs))
+
+	// D-Phase 3: Guacamole RDP/VNC Bastion, Backup Drills, External Vault KMS & Terraform IaC
+	mux.HandleFunc("GET /api/v1/guac/status", s.rbac.Middleware("ssh:connect", s.handleGuacStatus))
+	mux.HandleFunc("GET /api/v1/guac/sessions", s.rbac.Middleware("ssh:connect", s.handleListGuacSessions))
+	mux.HandleFunc("POST /api/v1/guac/sessions/{sessionId}/terminate", s.rbac.Middleware("server_ops:control", s.handleTerminateGuacSession))
+	mux.HandleFunc("GET /api/v1/guac/{assetId}/ws", s.rbac.Middleware("ssh:connect", s.handleGuacWS))
+	mux.HandleFunc("GET /api/v1/backup-drills/plans", s.rbac.Middleware("assets:manage", s.handleListBackupDrillPlans))
+	mux.HandleFunc("POST /api/v1/backup-drills/plans", s.rbac.Middleware("assets:manage", s.handleSaveBackupDrillPlan))
+	mux.HandleFunc("DELETE /api/v1/backup-drills/plans/{planId}", s.rbac.Middleware("assets:manage", s.handleDeleteBackupDrillPlan))
+	mux.HandleFunc("POST /api/v1/backup-drills/plans/{planId}/run-now", s.rbac.Middleware("assets:manage", s.handleRunBackupDrillNow))
+	mux.HandleFunc("GET /api/v1/backup-drills/runs", s.rbac.Middleware("assets:manage", s.handleListBackupDrillRuns))
+	mux.HandleFunc("GET /api/v1/security/kms", s.rbac.Middleware("settings:manage", s.handleGetExternalKmsConfig))
+	mux.HandleFunc("PUT /api/v1/security/kms", s.rbac.Middleware("settings:manage", s.handlePutExternalKmsConfig))
+	mux.HandleFunc("POST /api/v1/security/kms/test", s.rbac.Middleware("settings:manage", s.handleTestExternalKms))
+	mux.HandleFunc("POST /api/v1/security/kms/sync-asset/{assetId}", s.rbac.Middleware("assets:manage", s.handleSyncAssetKms))
+	mux.HandleFunc("GET /api/v1/iac/terraform/export", s.rbac.Middleware("settings:manage", s.handleExportTerraformHCL))
 
 	mux.HandleFunc("GET /api/v1/openapi.json", s.handleOpenAPIJSON)
 	mux.HandleFunc("GET /api/v1/openapi.yaml", s.handleOpenAPIYAML)

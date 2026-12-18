@@ -269,6 +269,7 @@ func (s *Server) executePamRotation(ctx context.Context, pol db.PamRotationPolic
 
 	kicked := 0
 	if rotErr == nil && verified {
+		s.syncPamPasswordToKmsIfEnabled(ctx, asset.ID, asset.AssetName, asset.DriverKey, acct, newPwd)
 		sec.Password = newPwd
 		newBlob, encErr := s.vault.EncryptJSON(sec)
 		if encErr != nil {

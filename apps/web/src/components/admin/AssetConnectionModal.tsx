@@ -87,7 +87,13 @@ export const AssetConnectionModal: React.FC<AssetConnectionModalProps> = ({
     () =>
       getConnectionDriverSpec(
         selectedDriverKey,
-        editingAsset?.assetKind === 'ssh' || selectedDriverKey === 'ssh' ? 'ssh' : 'database'
+        editingAsset?.assetKind === 'rdp' || selectedDriverKey === 'rdp'
+          ? 'rdp'
+          : editingAsset?.assetKind === 'vnc' || selectedDriverKey === 'vnc'
+          ? 'vnc'
+          : editingAsset?.assetKind === 'ssh' || selectedDriverKey === 'ssh'
+          ? 'ssh'
+          : 'database'
       ),
     [selectedDriverKey, editingAsset?.assetKind]
   );

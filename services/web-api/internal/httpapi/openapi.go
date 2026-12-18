@@ -105,6 +105,30 @@ var documentedEndpoints = []apiEndpointDef{
 	{Method: "POST", Path: "/ssh/sessions/{sessionId}/terminate", Tag: "Bastion & Break-Glass", Summary: "管理员紧急强断活跃 SSH 会话", Perm: "server_ops:control"},
 	{Method: "POST", Path: "/break-glass/sessions", Tag: "Bastion & Break-Glass", Summary: "申请/激活临时紧急提权窗口"},
 
+	// Track A: Mini BI Reports & Stego Watermark Forensics
+	{Method: "POST", Path: "/exports/decode-watermark", Tag: "Workbench", Summary: "解码泄露导出文件中的零宽 Unicode 隐写溯源水印", Perm: "audit:read"},
+	{Method: "GET", Path: "/reports", Tag: "Workbench", Summary: "列出个人与团队分享的参数化轻报表看板", Perm: "query:read"},
+	{Method: "POST", Path: "/reports", Tag: "Workbench", Summary: "保存参数化轻报表看板", Perm: "query:read"},
+	{Method: "DELETE", Path: "/reports/{reportId}", Tag: "Workbench", Summary: "删除轻报表看板", Perm: "query:read"},
+	{Method: "POST", Path: "/reports/{reportId}/run", Tag: "Workbench", Summary: "传入 {{param}} 运行轻报表并返回脱敏图表数据", Perm: "query:read"},
+	{Method: "GET", Path: "/reports/shared/{shareToken}", Tag: "Workbench", Summary: "按分享令牌执行受权只读轻报表", Perm: "query:read"},
+
+	// Track B (D-Phase 3): Guacamole RDP/VNC, Backup Drills, External Vault KMS & Terraform IaC
+	{Method: "GET", Path: "/guac/status", Tag: "Bastion & Break-Glass", Summary: "探测 guacd 网关连通性与活跃图形会话数", Perm: "ssh:connect"},
+	{Method: "GET", Path: "/guac/sessions", Tag: "Bastion & Break-Glass", Summary: "查询 RDP/VNC 图形堡垒机在线及历史会话", Perm: "ssh:connect"},
+	{Method: "POST", Path: "/guac/sessions/{sessionId}/terminate", Tag: "Bastion & Break-Glass", Summary: "强断活跃 RDP/VNC 图形会话", Perm: "server_ops:control"},
+	{Method: "GET", Path: "/guac/{assetId}/ws", Tag: "Bastion & Break-Glass", Summary: "WebSocket 隧道接入浏览器 RDP/VNC 图形桌面", Perm: "ssh:connect"},
+	{Method: "GET", Path: "/backup-drills/plans", Tag: "Disaster Recovery & IaC", Summary: "列出备份自动恢复演练计划", Perm: "assets:manage"},
+	{Method: "POST", Path: "/backup-drills/plans", Tag: "Disaster Recovery & IaC", Summary: "创建或更新备份恢复演练计划", Perm: "assets:manage"},
+	{Method: "DELETE", Path: "/backup-drills/plans/{planId}", Tag: "Disaster Recovery & IaC", Summary: "删除备份恢复演练计划", Perm: "assets:manage"},
+	{Method: "POST", Path: "/backup-drills/plans/{planId}/run-now", Tag: "Disaster Recovery & IaC", Summary: "立即在隔离沙箱执行备份恢复与 RTO 验收演练", Perm: "assets:manage"},
+	{Method: "GET", Path: "/backup-drills/runs", Tag: "Disaster Recovery & IaC", Summary: "查询备份恢复演练执行证明与 RTO 指标历史", Perm: "assets:manage"},
+	{Method: "GET", Path: "/security/kms", Tag: "Disaster Recovery & IaC", Summary: "查询外部 HashiCorp Vault KMS 集成配置", Perm: "settings:manage"},
+	{Method: "PUT", Path: "/security/kms", Tag: "Disaster Recovery & IaC", Summary: "保存外部 HashiCorp Vault KV v2 配置", Perm: "settings:manage"},
+	{Method: "POST", Path: "/security/kms/test", Tag: "Disaster Recovery & IaC", Summary: "测试外部 Vault 服务健康状态与连通性", Perm: "settings:manage"},
+	{Method: "POST", Path: "/security/kms/sync-asset/{assetId}", Tag: "Disaster Recovery & IaC", Summary: "与外部 Vault KMS 双向推拉同步资产密钥 (Step-Up MFA)", Perm: "assets:manage"},
+	{Method: "GET", Path: "/iac/terraform/export", Tag: "Disaster Recovery & IaC", Summary: "一键导出无明文密钥的 Terraform main.tf / variables.tf", Perm: "settings:manage"},
+
 	// Audit & Observability
 	{Method: "GET", Path: "/audit/logs", Tag: "Observability & SIEM", Summary: "查询审计日志（含 hash chain 序列与哈希）", Perm: "audit:read"},
 	{Method: "GET", Path: "/audit/logs/export", Tag: "Observability & SIEM", Summary: "导出审计日志 (CSV/JSON)", Perm: "audit:read"},

@@ -792,6 +792,87 @@ type PamRotationLog struct {
 	RotatedMs      int64  `json:"rotatedMs"`
 }
 
+// BIReport represents a saved parameterized Mini BI report dashboard card.
+type BIReport struct {
+	ID              string          `json:"id"`
+	ReportName      string          `json:"reportName"`
+	Description     string          `json:"description,omitempty"`
+	AssetID         string          `json:"assetId"`
+	AssetName       string          `json:"assetName,omitempty"`
+	DatabaseName    string          `json:"databaseName,omitempty"`
+	SchemaName      string          `json:"schemaName,omitempty"`
+	SQLText         string          `json:"sqlText"`
+	ParamsJSON      json.RawMessage `json:"params"`
+	ChartKind       string          `json:"chartKind"` // bar | line | area | pie | kpi | table
+	ChartConfigJSON json.RawMessage `json:"chartConfig"`
+	RefreshSec      int             `json:"refreshSec"`
+	IsShared        bool            `json:"isShared"`
+	ShareToken      string          `json:"shareToken,omitempty"`
+	CreatedBy       string          `json:"createdBy"`
+	CreatedMs       int64           `json:"createdMs"`
+	UpdatedMs       int64           `json:"updatedMs"`
+}
+
+// GuacSession records one browser graphical bastion session (RDP/VNC via guacd).
+type GuacSession struct {
+	ID          string `json:"id"`
+	AssetID     string `json:"assetId"`
+	AssetName   string `json:"assetName"`
+	Protocol    string `json:"protocol"` // rdp | vnc
+	UserID      string `json:"userId"`
+	Username    string `json:"username"`
+	ClientIP    string `json:"clientIp,omitempty"`
+	Status      string `json:"status"` // active | closed | terminated | error
+	StartedMs   int64  `json:"startedMs"`
+	EndedMs     int64  `json:"endedMs"`
+	BytesIn     int64  `json:"bytesIn"`
+	BytesOut    int64  `json:"bytesOut"`
+	CloseReason string `json:"closeReason,omitempty"`
+}
+
+// BackupDrillPlan configures automated periodic backup restore & verification drills.
+type BackupDrillPlan struct {
+	ID              string `json:"id"`
+	PlanName        string `json:"planName"`
+	SourceAssetID   string `json:"sourceAssetId"`
+	SourceAssetName string `json:"sourceAssetName,omitempty"`
+	TargetAssetID   string `json:"targetAssetId,omitempty"`
+	TargetAssetName string `json:"targetAssetName,omitempty"`
+	SourceDB        string `json:"sourceDb,omitempty"`
+	SourceSchema    string `json:"sourceSchema,omitempty"`
+	DrillKind       string `json:"drillKind"` // sandbox_sqlite | target_asset
+	VerifySQL       string `json:"verifySql,omitempty"`
+	MinExpectedRows int    `json:"minExpectedRows"`
+	IntervalHours   int    `json:"intervalHours"`
+	Enabled         bool   `json:"enabled"`
+	LastRunMs       int64  `json:"lastRunMs"`
+	LastState       string `json:"lastState,omitempty"`
+	LastRtoMs       int64  `json:"lastRtoMs"`
+	NextDueMs       int64  `json:"nextDueMs"`
+	CreatedMs       int64  `json:"createdMs"`
+	UpdatedMs       int64  `json:"updatedMs"`
+}
+
+// BackupDrillRun stores an immutable backup recovery drill execution proof and RTO metrics.
+type BackupDrillRun struct {
+	ID             string          `json:"id"`
+	PlanID         string          `json:"planId"`
+	PlanName       string          `json:"planName"`
+	SourceAssetID  string          `json:"sourceAssetId"`
+	TargetAssetID  string          `json:"targetAssetId,omitempty"`
+	RunState       string          `json:"runState"` // passed | failed
+	RestoreMs      int64           `json:"restoreMs"`
+	VerifyMs       int64           `json:"verifyMs"`
+	RtoMs          int64           `json:"rtoMs"`
+	TablesRestored int             `json:"tablesRestored"`
+	RowsVerified   int64           `json:"rowsVerified"`
+	TriggeredBy    string          `json:"triggeredBy"`
+	Summary        string          `json:"summary,omitempty"`
+	ReportJSON     json.RawMessage `json:"report,omitempty"`
+	StartedMs      int64           `json:"startedMs"`
+	FinishedMs     int64           `json:"finishedMs"`
+}
+
 func nullStr(s string) sql.NullString {
 	if s == "" {
 		return sql.NullString{}

@@ -26,7 +26,8 @@ const (
 	migrationV6ID = "0006_enterprise_gov_v6"
 	migrationV7ID = "0007_platform_phases2_to_5_v7"
 	migrationV8ID = "0008_d_phase1_security_observability_v8"
-	migrationV9ID = "0009_gov_and_d_phase2_v9"
+	migrationV9ID  = "0009_gov_and_d_phase2_v9"
+	migrationV10ID = "0010_suite_and_d_phase3_v10"
 )
 
 // Store encapsulates the metadata database connection pool, dialect, and SQLite write lock.
@@ -222,7 +223,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 		}
 	}
 
-	for _, verID := range []string{migrationV2ID, migrationV3ID, migrationV4ID, migrationV5ID, migrationV6ID, migrationV7ID, migrationV8ID, migrationV9ID} {
+	for _, verID := range []string{migrationV2ID, migrationV3ID, migrationV4ID, migrationV5ID, migrationV6ID, migrationV7ID, migrationV8ID, migrationV9ID, migrationV10ID} {
 		var countV int
 		if err := s.queryRow(ctx, "SELECT COUNT(*) FROM schema_migrations WHERE version_id = ?", verID).Scan(&countV); err != nil {
 			return fmt.Errorf("check migration %s: %w", verID, err)

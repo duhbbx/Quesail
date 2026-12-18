@@ -142,6 +142,23 @@ services:
   #    Example: QUESAIL_DB_DRIVER=oracle QUESAIL_DB_DSN="oracle://quesail:password@oracle-host:1521/ORCLPDB1"
   # ---------------------------------------------------------------------------
 
+  # ---------------------------------------------------------------------------
+  # 6. Optional Apache Guacamole Daemon (Profile: guac) for Browser RDP/VNC Bastion
+  #    Usage: QUESAIL_GUACD_ADDR="guacd:4822" docker compose --profile guac up -d
+  # ---------------------------------------------------------------------------
+  guacd:
+    image: guacamole/guacd:1.5.5
+    container_name: quesail-guacd
+    profiles: ["guac"]
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - quesail-net
+
 volumes:
   quesail_data:
   quesail_recordings:

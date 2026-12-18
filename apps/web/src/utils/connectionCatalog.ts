@@ -35,7 +35,7 @@ export interface ConnectionDriverSpec {
   label: string;
   badge: string;
   category: Exclude<ConnectionCategoryKey, 'all'>;
-  assetKind: 'database' | 'ssh';
+  assetKind: 'database' | 'ssh' | 'rdp' | 'vnc';
   defaultPort: number;
   mode: 'network' | 'file' | 'http' | 'ssh';
   dbLabel?: string;
@@ -1296,6 +1296,34 @@ export const CONNECTION_DRIVERS: ConnectionDriverSpec[] = [
     showPassword: true,
     hint: '用于 Web 终端、SFTP 文件传输、操作审计录屏及堡垒机命令拦截规则校验。',
     keywords: ['ssh', 'linux', 'bastion', 'terminal', 'sftp']
+  },
+  {
+    key: 'rdp',
+    label: 'Windows RDP 图形桌面',
+    badge: 'Guacamole',
+    category: 'remote',
+    assetKind: 'rdp',
+    defaultPort: 3389,
+    mode: 'ssh',
+    showUsername: true,
+    usernamePlaceholder: 'Administrator',
+    showPassword: true,
+    hint: '通过 Apache Guacamole (guacd) 在浏览器内免客户端访问 Windows RDP 远程桌面并叠加防泄密水印。',
+    keywords: ['rdp', 'windows', 'desktop', 'guacamole', 'bastion']
+  },
+  {
+    key: 'vnc',
+    label: 'Linux / VNC 图形桌面',
+    badge: 'Guacamole',
+    category: 'remote',
+    assetKind: 'vnc',
+    defaultPort: 5900,
+    mode: 'ssh',
+    showUsername: true,
+    usernamePlaceholder: 'root',
+    showPassword: true,
+    hint: '通过 Apache Guacamole (guacd) 在浏览器内访问 VNC 图形桌面会话。',
+    keywords: ['vnc', 'linux', 'gui', 'guacamole', 'bastion']
   }
 ];
 
@@ -1303,8 +1331,14 @@ export function getConnectionDriverSpec(driverKey?: string, assetKind?: string):
   const key = (driverKey || '').trim().toLowerCase();
   const exact = CONNECTION_DRIVERS.find((d) => d.key === key);
   if (exact) return exact;
+  if (assetKind === 'rdp' || key === 'rdp') {
+    return CONNECTION_DRIVERS.find((d) => d.key === 'rdp') || CONNECTION_DRIVERS[CONNECTION_DRIVERS.length - 1];
+  }
+  if (assetKind === 'vnc' || key === 'vnc') {
+    return CONNECTION_DRIVERS.find((d) => d.key === 'vnc') || CONNECTION_DRIVERS[CONNECTION_DRIVERS.length - 1];
+  }
   if (assetKind === 'ssh' || key === 'ssh') {
-    return CONNECTION_DRIVERS[CONNECTION_DRIVERS.length - 1];
+    return CONNECTION_DRIVERS.find((d) => d.key === 'ssh') || CONNECTION_DRIVERS[CONNECTION_DRIVERS.length - 1];
   }
   return {
     key: key || 'postgresql',

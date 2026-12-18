@@ -50,6 +50,7 @@ type Config struct {
 	S3SecretKey      string
 	S3Prefix         string
 	S3PathStyle      bool
+	GuacdAddr        string
 }
 
 // Default returns a Config populated from environment variables and sensible defaults.
@@ -85,6 +86,7 @@ func Default() Config {
 		S3SecretKey:      strings.TrimSpace(os.Getenv("QUESAIL_S3_SECRET_KEY")),
 		S3Prefix:         strings.Trim(strings.TrimSpace(os.Getenv("QUESAIL_S3_PREFIX")), "/"),
 		S3PathStyle:      envBool("QUESAIL_S3_PATH_STYLE", true),
+		GuacdAddr:        envOr("QUESAIL_GUACD_ADDR", "127.0.0.1:4822"),
 	}
 }
 
@@ -123,6 +125,7 @@ func ParseFlags(args []string) (Config, error) {
 	fs.StringVar(&cfg.S3Endpoint, "s3-endpoint", cfg.S3Endpoint, "S3/MinIO/OSS endpoint URL")
 	fs.StringVar(&cfg.S3Region, "s3-region", cfg.S3Region, "S3 signing region")
 	fs.StringVar(&cfg.S3Bucket, "s3-bucket", cfg.S3Bucket, "S3 bucket name")
+	fs.StringVar(&cfg.GuacdAddr, "guacd-addr", cfg.GuacdAddr, "Apache guacd daemon address for RDP/VNC bastion proxy")
 
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err

@@ -549,4 +549,5 @@ func (s *Server) sweepExpiredPrivileges(ctx context.Context) {
 	}
 	s.runScheduledPIIScanIfDue(ctx)
 	s.sweepDuePamRotations(ctx)
+	s.sweepDueBackupDrills(ctx)
 }

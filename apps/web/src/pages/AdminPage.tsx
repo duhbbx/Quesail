@@ -96,6 +96,8 @@ import { NotificationChannelsPanel } from '../components/admin/NotificationChann
 import { WireProxyEdgePanel } from '../components/admin/WireProxyEdgePanel';
 import { GitOpsPanel } from '../components/admin/GitOpsPanel';
 import { PamVaultPanel } from '../components/admin/PamVaultPanel';
+import { BackupDrillPanel } from '../components/admin/BackupDrillPanel';
+import { KmsVaultPanel } from '../components/admin/KmsVaultPanel';
 import { SsoSecurityPanel } from '../components/admin/SsoSecurityPanel';
 import { DataAccessPolicyPanel } from '../components/admin/DataAccessPolicyPanel';
 import { OpenApiExplorerPanel } from '../components/admin/OpenApiExplorerPanel';
@@ -459,7 +461,8 @@ export const AdminPage: React.FC = () => {
           { key: 'roles', icon: <TeamOutlined />, label: t('admin.tabRoles') },
           { key: 'projects', icon: <FolderOutlined />, label: t('admin.tabProjects') },
           { key: 'break-glass', icon: <FireOutlined />, label: '临时提权与紧急通道' },
-          { key: 'pam', icon: <KeyOutlined />, label: 'PAM 改密托管' }
+          { key: 'pam', icon: <KeyOutlined />, label: 'PAM 改密托管' },
+          { key: 'kms-iac', icon: <SafetyCertificateOutlined />, label: 'Vault 密钥托管与 IaC' }
         ]
       },
       {
@@ -475,6 +478,7 @@ export const AdminPage: React.FC = () => {
           { key: 'data-access-policies', icon: <LockOutlined />, label: '行列级访问控制' },
           { key: 'sql-lint', icon: <CodeOutlined />, label: 'SQL 规范规则' },
           { key: 'gitops', icon: <BranchesOutlined />, label: 'GitOps 流水线' },
+          { key: 'backup-drills', icon: <RadarChartOutlined />, label: '备份恢复演练' },
           { key: 'ssh-rules', icon: <CodeOutlined />, label: t('admin.tabSshRules') }
         ]
       },
@@ -2650,6 +2654,10 @@ export const AdminPage: React.FC = () => {
         );
       case 'pam':
         return <PamVaultPanel assets={assets} />;
+      case 'backup-drills':
+        return <BackupDrillPanel assets={assets} />;
+      case 'kms-iac':
+        return <KmsVaultPanel assets={assets} />;
       case 'drivers':
         return <DriverManagerPanel initialDriverKey={driverFilterKey} />;
       default:
