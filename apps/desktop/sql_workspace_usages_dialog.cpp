@@ -114,6 +114,22 @@ SqlWorkspaceUsagesDialog::SqlWorkspaceUsagesDialog(
     migrationDdlButton_->setObjectName(
         QStringLiteral("workspaceMigrationDdlButton"));
     renameRow->addWidget(migrationDdlButton_);
+
+    if (!columnName_.isEmpty()) {
+      dropColumnDdlButton_ = new quesail::ui::PushButton(
+          quesail::trText(QStringLiteral("生成删列 DDL")), this);
+      dropColumnDdlButton_->setObjectName(
+          QStringLiteral("workspaceDropColumnDdlButton"));
+      renameRow->addWidget(dropColumnDdlButton_);
+    }
+
+    openDdlTabButton_ = new quesail::ui::PushButton(
+        quesail::trText(QStringLiteral("在新查询页打开")), this);
+    openDdlTabButton_->setObjectName(
+        QStringLiteral("workspaceOpenDdlTabButton"));
+    openDdlTabButton_->setEnabled(false);
+    openDdlTabButton_->hide();
+    renameRow->addWidget(openDdlTabButton_);
     root->addLayout(renameRow);
 
     migrationPreview_ = new QPlainTextEdit(this);
@@ -132,13 +148,33 @@ SqlWorkspaceUsagesDialog::SqlWorkspaceUsagesDialog(
     migrationPreview_->hide();
     root->addWidget(migrationPreview_);
 
-    connect(migrationDdlButton_, &QPushButton::clicked, this, [this] {
-      const QString nextName = renameInput_ ? renameInput_->text().trimmed() : QString{};
-      const QString ddl = generateMigrationDdl(nextName);
+    auto updatePreview = [this](const QString &ddl) {
       if (migrationPreview_) {
         migrationPreview_->setPlainText(ddl);
         migrationPreview_->setVisible(!ddl.isEmpty());
       }
+      if (openDdlTabButton_) {
+        const bool hasDdl = !ddl.trimmed().isEmpty();
+        openDdlTabButton_->setVisible(hasDdl);
+        openDdlTabButton_->setEnabled(hasDdl);
+      }
+    };
+
+    connect(migrationDdlButton_, &QPushButton::clicked, this, [this, updatePreview] {
+      const QString nextName = renameInput_ ? renameInput_->text().trimmed() : QString{};
+      updatePreview(generateMigrationDdl(nextName, false));
+    });
+    if (dropColumnDdlButton_) {
+      connect(dropColumnDdlButton_, &QPushButton::clicked, this, [this, updatePreview] {
+        updatePreview(generateMigrationDdl({}, true));
+      });
+    }
+    connect(openDdlTabButton_, &QPushButton::clicked, this, [this] {
+      if (!migrationPreview_)
+        return;
+      const QString ddl = migrationPreview_->toPlainText().trimmed();
+      if (!ddl.isEmpty())
+        emit openMigrationDdlRequested(ddl);
     });
   }
 
@@ -188,6 +224,14 @@ void SqlWorkspaceUsagesDialog::setWorkspaceDirectory(const QString &dirPath,
   }
   if (!documents_.isEmpty()) workspaceDialect_ = documents_.front().dialect;
   rebuildIndexAndPopulate();
+}
+
+void SqlWorkspaceUsagesDialog::setCatalogMetadata(const quesail::MetadataSnapshotPtr &metadata,
+                                                  const QString &database,
+                                                  const QString &schema) {
+  catalogMetadata_ = metadata;
+  catalogDatabase_ = database.trimmed();
+  catalogSchema_ = schema.trimmed();
 }
 
 bool SqlWorkspaceUsagesDialog::hasRenameConflicts(const QString &newName) const {
@@ -353,17 +397,28 @@ int SqlWorkspaceUsagesDialog::applyWorkspaceRename(const QString &newName) {
   return appliedTotal;
 }
 
-QString SqlWorkspaceUsagesDialog::generateMigrationDdl(const QString &newName) const {
+QString SqlWorkspaceUsagesDialog::generateMigrationDdl(const QString &newName,
+                                                       bool dropColumn) const {
   quesail::sql::compiler::SchemaMigrationRequest req;
   req.dialect = documents_.isEmpty() ? workspaceDialect_ : documents_.first().dialect;
-  req.kind = columnName_.isEmpty()
-                 ? quesail::sql::compiler::SchemaMigrationKind::RenameTable
-                 : quesail::sql::compiler::SchemaMigrationKind::RenameColumn;
+  req.schemaName = catalogSchema_.trimmed().toStdString();
+  req.kind = (dropColumn && !columnName_.isEmpty())
+                 ? quesail::sql::compiler::SchemaMigrationKind::DropColumn
+                 : (columnName_.isEmpty()
+                        ? quesail::sql::compiler::SchemaMigrationKind::RenameTable
+                        : quesail::sql::compiler::SchemaMigrationKind::RenameColumn);
   req.tableName = objectName_.trimmed().toStdString();
   req.columnName = columnName_.trimmed().toStdString();
   req.newName = newName.trimmed().toStdString();
 
-  const auto plan = quesail::sql::compiler::planSchemaMigration(req, nullptr, &index_);
+  const bool usableCat = catalogMetadata_ && catalogMetadata_->usable();
+  std::optional<quesail::MetadataCatalog> catalog;
+  if (usableCat)
+    catalog.emplace(catalogMetadata_);
+  const quesail::sql::compiler::NameResolutionContext nameCtx{
+      catalogDatabase_.toStdString(), catalogSchema_.toStdString(), req.dialect};
+  const auto plan = quesail::sql::compiler::planSchemaMigration(
+      req, catalog ? &*catalog : nullptr, &index_, nameCtx);
   if (statusLabel_) {
     if (!plan.blockingErrors.empty()) {
       statusLabel_->setText(
