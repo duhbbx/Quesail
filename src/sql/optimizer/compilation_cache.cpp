@@ -1,6 +1,8 @@
 #include "quesail/sql/optimizer/compilation_cache.hpp"
+#include "quesail/sql/compiler/script_context.hpp"
 #include <algorithm>
 #include <cctype>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -99,30 +101,51 @@ const GreenToken *firstWordToken(const GreenNode &node) {
   return nullptr;
 }
 
-bool containsStatefulClause(const GreenNode &node) {
-  if (node.kind == SyntaxKind::CreateClause || node.kind == SyntaxKind::AlterClause ||
-      node.kind == SyntaxKind::DropClause || node.kind == SyntaxKind::BeginEndBlock) {
+bool containsBeginEndBlock(const GreenNode &node) {
+  if (node.kind == SyntaxKind::BeginEndBlock) {
     return true;
   }
   for (const auto &child : node.children) {
     if (std::holds_alternative<std::shared_ptr<const GreenNode>>(child)) {
       const auto &sub = std::get<std::shared_ptr<const GreenNode>>(child);
-      if (sub && containsStatefulClause(*sub)) return true;
+      if (sub && containsBeginEndBlock(*sub)) return true;
     }
   }
   return false;
 }
 
-bool isSchemaMutatingScriptStatement(const GreenNode &stmt) {
-  if (containsStatefulClause(stmt)) return true;
+bool containsSchemaDdlClause(const GreenNode &node) {
+  if (node.kind == SyntaxKind::CreateClause || node.kind == SyntaxKind::AlterClause ||
+      node.kind == SyntaxKind::DropClause) {
+    return true;
+  }
+  for (const auto &child : node.children) {
+    if (std::holds_alternative<std::shared_ptr<const GreenNode>>(child)) {
+      const auto &sub = std::get<std::shared_ptr<const GreenNode>>(child);
+      if (sub && containsSchemaDdlClause(*sub)) return true;
+    }
+  }
+  return false;
+}
+
+bool isNonSplittableScriptStatement(const GreenNode &stmt) {
+  if (containsBeginEndBlock(stmt)) return true;
   const GreenToken *lead = firstWordToken(stmt);
   if (!lead || lead->tokenKind != TokenKind::Word) return false;
   const std::string w = upperAscii(lead->value.empty() ? std::string_view(lead->text)
                                                        : std::string_view(lead->value));
-  return w == "CREATE" || w == "ALTER" || w == "DROP" || w == "DECLARE" ||
-         w == "DELIMITER" || w == "BEGIN" || w == "ATTACH" || w == "DETACH" ||
-         w == "PRAGMA" || w == "SAVEPOINT" || w == "COMMIT" || w == "ROLLBACK" ||
-         w == "GO" || w == "PREPARE" || w == "DEALLOCATE";
+  return w == "DECLARE" || w == "DELIMITER" || w == "BEGIN" || w == "ATTACH" ||
+         w == "DETACH" || w == "PRAGMA" || w == "SAVEPOINT" || w == "COMMIT" ||
+         w == "ROLLBACK" || w == "GO" || w == "PREPARE" || w == "DEALLOCATE";
+}
+
+bool isSchemaDdlStatement(const GreenNode &stmt) {
+  if (containsSchemaDdlClause(stmt)) return true;
+  const GreenToken *lead = firstWordToken(stmt);
+  if (!lead || lead->tokenKind != TokenKind::Word) return false;
+  const std::string w = upperAscii(lead->value.empty() ? std::string_view(lead->text)
+                                                       : std::string_view(lead->value));
+  return w == "CREATE" || w == "ALTER" || w == "DROP";
 }
 
 bool isSessionDirectiveStatement(const GreenNode &stmt) {
@@ -266,6 +289,7 @@ ScriptCacheAnalysis StatementCompilationCache::analyzeScript(
   }
 
   bool canUseStatementEarlyCutoff = !stmts.empty();
+  bool hasSchemaDdl = false;
   if (canUseStatementEarlyCutoff) {
     for (std::size_t i = 0; i < stmts.size(); ++i) {
       const GreenNode *s = stmts[i];
@@ -273,9 +297,12 @@ ScriptCacheAnalysis StatementCompilationCache::analyzeScript(
         canUseStatementEarlyCutoff = false;
         break;
       }
-      if (isSchemaMutatingScriptStatement(*s)) {
+      if (isNonSplittableScriptStatement(*s)) {
         canUseStatementEarlyCutoff = false;
         break;
+      }
+      if (isSchemaDdlStatement(*s)) {
+        hasSchemaDdl = true;
       }
     }
   }
@@ -283,6 +310,12 @@ ScriptCacheAnalysis StatementCompilationCache::analyzeScript(
   if (canUseStatementEarlyCutoff) {
     out.totalStatements = stmts.size();
     out.usedEarlyCutoff = true;
+
+    std::unique_ptr<compiler::ScriptContext> scriptOverlay;
+    bool hasActiveOverlay = false;
+    if (hasSchemaDdl) {
+      scriptOverlay = std::make_unique<compiler::ScriptContext>(dialect, catalog, names);
+    }
 
     const std::uint64_t beforeHits = stats().hits;
     std::size_t byteOffset = 0;
@@ -293,11 +326,25 @@ ScriptCacheAnalysis StatementCompilationCache::analyzeScript(
           byteOffset + stmtWidth <= source.size() ? source.substr(byteOffset, stmtWidth)
                                                   : std::string_view{};
       const std::uint64_t beforeStmtHits = stats().hits;
+      const CatalogSnapshot *stmtCatalog =
+          (scriptOverlay && hasActiveOverlay)
+              ? static_cast<const CatalogSnapshot *>(scriptOverlay.get())
+              : catalog;
       const auto cached = analyzeStatement(s->contentHash, stmtSlice, dialect, langOptions,
-                                           catalog, catalogVersion, names, lintOptions, file,
+                                           stmtCatalog, catalogVersion, names, lintOptions, file,
                                            prefixStateHash, /*computeInlayHints=*/true,
                                            /*computeQuickFixes=*/false);
-      if (isSessionDirectiveStatement(*s)) {
+      if (isSchemaDdlStatement(*s)) {
+        if (scriptOverlay && cached && cached->compilation) {
+          for (const auto &q : cached->compilation->model) {
+            (void)scriptOverlay->observe(cached->compilation->model, q.id);
+          }
+          hasActiveOverlay = true;
+        }
+        const std::uint64_t seed =
+            prefixStateHash == 0 ? 14695981039346656037ULL : prefixStateHash;
+        prefixStateHash = fnv1aHashU64(seed, s->contentHash);
+      } else if (isSessionDirectiveStatement(*s)) {
         const std::uint64_t seed =
             prefixStateHash == 0 ? 14695981039346656037ULL : prefixStateHash;
         prefixStateHash = fnv1aHashU64(seed, s->contentHash);

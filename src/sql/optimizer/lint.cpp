@@ -2251,6 +2251,15 @@ LintRuleRegistry::LintRuleRegistry() {
       {"lint.proc_unclosed_cursor", "QSQL044", "Unclosed procedural cursor",
        "Warn when an opened procedural cursor has no matching CLOSE statement.",
        LintCategory::Safety, LintSeverity::Warning, false},
+      {"lint.proc_variable_column_shadowing", "QSQL045", "Procedural variable shadows table column",
+       "Warn when an unqualified name inside procedural SQL matches both a local variable/parameter and a referenced table column.",
+       LintCategory::Correctness, LintSeverity::Warning, false},
+      {"lint.proc_select_into_no_handler", "QSQL046", "SELECT INTO without EXCEPTION handler",
+       "Highlight Oracle/PLpgSQL SELECT INTO statements that lack an enclosing EXCEPTION handler.",
+       LintCategory::Correctness, LintSeverity::Info, false},
+      {"lint.proc_commit_in_loop", "QSQL047", "COMMIT inside procedural loop",
+       "Warn when COMMIT is executed repeatedly inside a procedural loop.",
+       LintCategory::Performance, LintSeverity::Warning, false},
   };
 }
 

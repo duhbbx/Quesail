@@ -529,16 +529,18 @@ int main() {
             "respectInlineSuppressions = false must bypass inline suppression");
     }
 
-    // 21. Phase 32 + 43: 44-rule LintRuleRegistry (QSQL001-QSQL044) & flat rule JSON config
+    // 21. Phase 32 + 43 + 46: 47-rule LintRuleRegistry (QSQL001-QSQL047) & flat rule JSON config
     {
       const auto &reg = o::LintRuleRegistry::instance();
       const auto allRules = reg.allRules();
-      check(allRules.size() == 44,
-            "LintRuleRegistry must register 44 rules (QSQL001-QSQL044), got: " +
+      check(allRules.size() == 47,
+            "LintRuleRegistry must register 47 rules (QSQL001-QSQL047), got: " +
                 std::to_string(allRules.size()));
       check(reg.findRule("QSQL020") && reg.findRule("QSQL040") &&
-                reg.findRule("QSQL041") && reg.findRule("QSQL044"),
-            "Registry must expose QSQL020 through QSQL044");
+                reg.findRule("QSQL041") && reg.findRule("QSQL044") &&
+                reg.findRule("QSQL045") && reg.findRule("QSQL046") &&
+                reg.findRule("QSQL047"),
+            "Registry must expose QSQL020 through QSQL047");
 
       std::string flatErr;
       const auto flatOpts = o::LintOptions::parseJsonConfig(
@@ -676,7 +678,92 @@ int main() {
             "Oracle PL/SQL unclosed cursor must fire");
     }
 
-    std::cout << "PASS SQL static lint engine (44 rules + procedural CFG, RexSimplify Quick-Fixes, lineage, suppression)\n";
+    // 23. Phase 46: Procedural rules QSQL045-QSQL047
+    {
+      const c::NameResolutionContext oraCtx{"app", "public", c::Dialect::Oracle};
+
+      // QSQL045: Variable/column shadowing when unqualified name matches both local var/param and column
+      const std::string pgShadow =
+          "CREATE FUNCTION shadow_fn(p_id INT) RETURNS INT LANGUAGE plpgsql AS $$\n"
+          "DECLARE\n"
+          "  id INT := 1;\n"
+          "  v_res INT := 0;\n"
+          "BEGIN\n"
+          "  SELECT count(*) INTO v_res FROM users WHERE id = p_id;\n"
+          "  RETURN COALESCE(v_res, id);\n"
+          "END;\n"
+          "$$;";
+      const auto shadowDiags = o::analyzeProceduralSql(c::Dialect::PostgreSQL, pgShadow, {}, &cat, ctx);
+      check(findRule(shadowDiags, "lint.proc_variable_column_shadowing") != nullptr,
+            "QSQL045 must warn on unqualified identifier matching both variable and table column");
+
+      const std::string pgQualified =
+          "CREATE FUNCTION qual_fn(p_id INT) RETURNS INT LANGUAGE plpgsql AS $$\n"
+          "DECLARE\n"
+          "  id INT := 1;\n"
+          "  v_res INT := 0;\n"
+          "BEGIN\n"
+          "  SELECT u.id INTO v_res FROM users u WHERE u.id = p_id;\n"
+          "  RETURN COALESCE(v_res, id);\n"
+          "END;\n"
+          "$$;";
+      const auto qualDiags = o::analyzeProceduralSql(c::Dialect::PostgreSQL, pgQualified, {}, &cat, ctx);
+      check(findRule(qualDiags, "lint.proc_variable_column_shadowing") == nullptr,
+            "QSQL045 must not fire when table columns are explicitly qualified");
+
+      // QSQL046: Oracle SELECT INTO without enclosing EXCEPTION handler
+      const std::string oraNoHandler =
+          "CREATE PROCEDURE fetch_user(p_id NUMBER) IS\n"
+          "  v_name VARCHAR2(100);\n"
+          "BEGIN\n"
+          "  SELECT username INTO v_name FROM users WHERE id = p_id;\n"
+          "END;";
+      const auto noHandlerDiags = o::analyzeProceduralSql(c::Dialect::Oracle, oraNoHandler, {}, &cat, oraCtx);
+      check(findRule(noHandlerDiags, "lint.proc_select_into_no_handler") != nullptr,
+            "QSQL046 must fire for SELECT INTO without EXCEPTION handler");
+
+      const std::string oraWithHandler =
+          "CREATE PROCEDURE fetch_user_safe(p_id NUMBER) IS\n"
+          "  v_name VARCHAR2(100);\n"
+          "BEGIN\n"
+          "  SELECT username INTO v_name FROM users WHERE id = p_id;\n"
+          "EXCEPTION\n"
+          "  WHEN NO_DATA_FOUND THEN\n"
+          "    v_name := NULL;\n"
+          "END;";
+      const auto withHandlerDiags =
+          o::analyzeProceduralSql(c::Dialect::Oracle, oraWithHandler, {}, &cat, oraCtx);
+      check(findRule(withHandlerDiags, "lint.proc_select_into_no_handler") == nullptr,
+            "QSQL046 must not fire when SELECT INTO is enclosed in an EXCEPTION handler");
+
+      // QSQL047: COMMIT inside procedural loop vs outside loop
+      const std::string oraCommitLoop =
+          "CREATE PROCEDURE batch_loop IS\n"
+          "BEGIN\n"
+          "  FOR i IN 1..10 LOOP\n"
+          "    INSERT INTO users (id) VALUES (i);\n"
+          "    COMMIT;\n"
+          "  END LOOP;\n"
+          "END;";
+      const auto commitLoopDiags = o::analyzeProceduralSql(c::Dialect::Oracle, oraCommitLoop, {}, &cat, oraCtx);
+      check(findRule(commitLoopDiags, "lint.proc_commit_in_loop") != nullptr,
+            "QSQL047 must warn on COMMIT inside a procedural loop");
+
+      const std::string oraCommitOutside =
+          "CREATE PROCEDURE batch_once IS\n"
+          "BEGIN\n"
+          "  FOR i IN 1..10 LOOP\n"
+          "    INSERT INTO users (id) VALUES (i);\n"
+          "  END LOOP;\n"
+          "  COMMIT;\n"
+          "END;";
+      const auto commitOutsideDiags =
+          o::analyzeProceduralSql(c::Dialect::Oracle, oraCommitOutside, {}, &cat, oraCtx);
+      check(findRule(commitOutsideDiags, "lint.proc_commit_in_loop") == nullptr,
+            "QSQL047 must not fire when COMMIT is outside the loop");
+    }
+
+    std::cout << "PASS SQL static lint engine (47 rules + procedural CFG, RexSimplify Quick-Fixes, lineage, suppression)\n";
     return 0;
   } catch (const std::exception &e) {
     std::cerr << "FAIL lint test: " << e.what() << '\n';

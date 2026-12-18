@@ -60,10 +60,43 @@ bool containsSqlServerOutputBind(const ProceduralAstNode &node, ProceduralSymbol
   return false;
 }
 
+bool startsWithCommitKeyword(std::string_view src, SourceRange range) {
+  if (range.begin >= range.end || range.end > src.size()) return false;
+  std::size_t p = range.begin;
+  while (p < range.end) {
+    while (p < range.end && std::isspace(static_cast<unsigned char>(src[p]))) ++p;
+    if (p + 1 < range.end && src[p] == '-' && src[p + 1] == '-') {
+      p += 2;
+      while (p < range.end && src[p] != '\n') ++p;
+      continue;
+    }
+    if (p + 1 < range.end && src[p] == '/' && src[p + 1] == '*') {
+      p += 2;
+      while (p + 1 < range.end && !(src[p] == '*' && src[p + 1] == '/')) ++p;
+      p = (p + 1 < range.end) ? p + 2 : range.end;
+      continue;
+    }
+    break;
+  }
+  constexpr std::string_view kCommit = "COMMIT";
+  if (p + kCommit.size() > range.end) return false;
+  for (std::size_t i = 0; i < kCommit.size(); ++i) {
+    if (std::toupper(static_cast<unsigned char>(src[p + i])) != kCommit[i]) return false;
+  }
+  if (p + kCommit.size() < range.end) {
+    const unsigned char next = static_cast<unsigned char>(src[p + kCommit.size()]);
+    if (std::isalnum(next) || next == '_' || next == '$') return false;
+  }
+  return true;
+}
+
 struct FlowContext {
   const RoutineCompilation &rc;
   std::string_view source;
   std::size_t symCount = 0;
+  int loopDepth = 0;
+  int enclosingHandlerDepth = 0;
+  std::unordered_map<std::string, ProceduralSymbolId> localVarAndParamByLower;
   std::vector<bool> usedSymbols;
   std::vector<bool> uninitReported;
   std::set<std::string> dedup;
@@ -77,7 +110,15 @@ struct FlowContext {
         source(s),
         symCount(r.ast.symbols.size()),
         usedSymbols(symCount, false),
-        uninitReported(symCount, false) {}
+        uninitReported(symCount, false) {
+    for (std::size_t i = 1; i < rc.ast.symbols.size(); ++i) {
+      const auto &sym = rc.ast.symbols[i];
+      if (sym.name.empty()) continue;
+      if (sym.kind == SymbolKind::Variable || sym.kind == SymbolKind::Parameter) {
+        localVarAndParamByLower.emplace(lowerAscii(sym.name), static_cast<ProceduralSymbolId>(i));
+      }
+    }
+  }
 
   void markUsed(ProceduralSymbolId id) {
     if (id > 0 && id < symCount) usedSymbols[id] = true;
@@ -247,6 +288,8 @@ struct FlowContext {
     case ProceduralKind::Block: {
       bool terminated = false;
       bool emittedUnreach = false;
+      const bool hasBlockHandlers = !node.handlers.empty();
+      if (hasBlockHandlers) ++enclosingHandlerDepth;
       for (const auto childId : node.children) {
         if (childId >= rc.ast.nodes.size()) continue;
         const auto &child = rc.ast.nodes[childId];
@@ -260,6 +303,7 @@ struct FlowContext {
         const bool childTerm = walkNode(childId, initState, depth + 1);
         if (childTerm) terminated = true;
       }
+      if (hasBlockHandlers) --enclosingHandlerDepth;
       for (const auto hId : node.handlers) {
         std::vector<bool> hInit = initState;
         walkNode(hId, hInit, depth + 1);
@@ -380,6 +424,7 @@ struct FlowContext {
       }
       bool bodyTerm = false;
       bool emittedUnreach = false;
+      ++loopDepth;
       for (const auto childId : node.children) {
         if (childId >= rc.ast.nodes.size()) continue;
         const auto &child = rc.ast.nodes[childId];
@@ -392,13 +437,17 @@ struct FlowContext {
         }
         if (walkNode(childId, bodyInit, depth + 1)) bodyTerm = true;
       }
+      --loopDepth;
       return false;
     }
 
     case ProceduralKind::ExceptionHandler:
     case ProceduralKind::TsqlTryCatch: {
+      const bool isTryCatch = (node.kind == ProceduralKind::TsqlTryCatch);
+      if (isTryCatch) ++enclosingHandlerDepth;
       std::vector<bool> tryInit = initState;
       for (const auto childId : node.children) walkNode(childId, tryInit, depth + 1);
+      if (isTryCatch) --enclosingHandlerDepth;
       for (const auto childId : node.otherwise) {
         std::vector<bool> cInit = initState;
         walkNode(childId, cInit, depth + 1);
@@ -432,6 +481,100 @@ struct FlowContext {
         }
       }
       return false;
+    }
+
+    case ProceduralKind::Sql: {
+      inspectExprReads(nodeId, initState, /*checkUninitialized=*/true);
+      if (nodeId < rc.model.nodes.size()) {
+        const auto &mNode = rc.model.nodes[nodeId];
+
+        // QSQL045: Unqualified name matches both a local variable/parameter and a table column.
+        if (!localVarAndParamByLower.empty()) {
+          if (!mNode.code.queries.empty()) {
+            for (const auto &stmt : mNode.code.queries) {
+              std::unordered_set<std::string> tableCols;
+              for (const auto &tbl : stmt.tables) {
+                if (!tbl.definition) continue;
+                for (const auto &col : tbl.definition->columns) {
+                  if (!col.name.empty()) tableCols.insert(lowerAscii(col.name));
+                }
+              }
+              if (tableCols.empty()) continue;
+              for (std::size_t eid = 1; eid < stmt.expressions.size(); ++eid) {
+                const auto &ex = stmt.expressions[eid];
+                if (ex.kind != ExprKind::Name || ex.name.size() != 1) continue;
+                if (ex.localSymbol == 0 && !ex.binding.has_value()) continue;
+                const std::string lowName = lowerAscii(ex.name[0]);
+                if (tableCols.count(lowName) != 0 && localVarAndParamByLower.count(lowName) != 0) {
+                  emitDiag(DiagnosticSeverity::Warning,
+                           validSpan(source, ex.origin) ? ex.origin : node.origin,
+                           "Unqualified identifier '" + ex.name[0] +
+                               "' matches both a procedural variable/parameter and a table column; qualify it explicitly",
+                           "lint.proc_variable_column_shadowing");
+                }
+              }
+            }
+          } else if (validSpan(source, node.origin)) {
+            // In dialects like PL/pgSQL with ErrorOnConflict, ambiguity stops IR lowering early
+            // and records an ambiguity diagnostic on the conflicting identifier.
+            for (const auto &d : rc.diagnostics) {
+              if (!validSpan(source, d.range) ||
+                  d.range.begin < node.origin.begin || d.range.end > node.origin.end) {
+                continue;
+              }
+              const std::string lowMsg = lowerAscii(d.message);
+              if (d.code != DiagnosticCode::AmbiguousColumn &&
+                  lowMsg.find("conflicts with") == std::string::npos &&
+                  lowMsg.find("ambiguous") == std::string::npos) {
+                continue;
+              }
+              const std::string ident(source.substr(d.range.begin, d.range.end - d.range.begin));
+              if (localVarAndParamByLower.count(lowerAscii(ident)) != 0) {
+                emitDiag(DiagnosticSeverity::Warning, d.range,
+                         "Unqualified identifier '" + ident +
+                             "' matches both a procedural variable/parameter and a table column; qualify it explicitly",
+                         "lint.proc_variable_column_shadowing");
+              }
+            }
+          }
+        }
+
+        // QSQL046: Oracle / PL/pgSQL SELECT INTO without an enclosing EXCEPTION handler.
+        if ((rc.ast.dialect == Dialect::Oracle || rc.ast.dialect == Dialect::PostgreSQL) &&
+            node.selectInto.has_value() && enclosingHandlerDepth == 0) {
+          emitDiag(DiagnosticSeverity::Info,
+                   validSpan(source, node.origin) ? node.origin : mNode.syntax.origin,
+                   "SELECT INTO without an enclosing EXCEPTION handler may fail on NO_DATA_FOUND or TOO_MANY_ROWS",
+                   "lint.proc_select_into_no_handler");
+        }
+
+        // QSQL047: COMMIT inside a procedural loop.
+        if (loopDepth > 0) {
+          bool hasCommit = false;
+          for (const auto &stmt : mNode.code.queries) {
+            if (stmt.kind == StatementKind::Transaction &&
+                startsWithCommitKeyword(
+                    source, validSpan(source, stmt.origin) ? stmt.origin : node.origin)) {
+              hasCommit = true;
+              break;
+            }
+          }
+          if (!hasCommit && mNode.code.queries.empty() &&
+              startsWithCommitKeyword(source, node.origin)) {
+            hasCommit = true;
+          }
+          if (hasCommit) {
+            emitDiag(DiagnosticSeverity::Warning,
+                     validSpan(source, node.origin) ? node.origin : rc.ast.origin,
+                     "COMMIT inside a procedural loop increases transaction overhead and breaks atomicity; consider batching outside the loop",
+                     "lint.proc_commit_in_loop");
+          }
+        }
+      }
+
+      for (const auto childId : node.children) walkNode(childId, initState, depth + 1);
+      applyWrites(node, initState);
+      return isDirectTerminator(node);
     }
 
     default: {
