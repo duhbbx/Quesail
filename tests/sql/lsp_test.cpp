@@ -299,7 +299,7 @@ void testPhase38StatementCompilationCacheEarlyCutoff() {
   optimizer::StatementCompilationCache cache;
   optimizer::LintOptions lintOpts;
   compiler::LanguageOptions langOpts;
-  compiler::NameResolutionContext names;
+  compiler::NameResolutionContext names{"", "public", compiler::Dialect::PostgreSQL};
 
   std::string script;
   for (int i = 0; i < 50; ++i) {
@@ -354,11 +354,13 @@ void testPhase38StatementCompilationCacheEarlyCutoff() {
   LSP_REQUIRE(a4.cacheHits == 0);
   LSP_REQUIRE(a4.cacheMisses == 50);
 
-  // 5. Stateful DDL script falls back cleanly so downstream SELECT sees CREATE TABLE
-  const std::string ddlScript = "CREATE TABLE t_tmp (k INT); SELECT k FROM t_tmp;";
-  const auto ddlCst = cst::parseSqlCst(compiler::Dialect::PostgreSQL, ddlScript, langOpts);
-  const auto a5 = cache.analyzeScript(ddlCst.green, ddlScript, compiler::Dialect::PostgreSQL,
-                                      langOpts, &cat.snapshot, 2, names, lintOpts);
+  // 5. Non-splittable transaction block script falls back cleanly
+  const std::string nonSplittableScript = "BEGIN; SELECT id FROM users; COMMIT;";
+  const auto txCst =
+      cst::parseSqlCst(compiler::Dialect::PostgreSQL, nonSplittableScript, langOpts);
+  const auto a5 = cache.analyzeScript(txCst.green, nonSplittableScript,
+                                      compiler::Dialect::PostgreSQL, langOpts,
+                                      &cat.snapshot, 2, names, lintOpts);
   LSP_REQUIRE(!a5.usedEarlyCutoff);
   for (const auto &d : a5.diagnostics) {
     LSP_REQUIRE(d.code != compiler::DiagnosticCode::UnknownTable);
@@ -438,7 +440,7 @@ void testPhase40PrefixStateEarlyCutoff() {
   optimizer::StatementCompilationCache cache;
   optimizer::LintOptions lintOpts;
   compiler::LanguageOptions langOpts;
-  compiler::NameResolutionContext names;
+  compiler::NameResolutionContext names{"", "public", compiler::Dialect::PostgreSQL};
 
   std::string script =
       "SELECT id FROM users WHERE id = 1;\n"
@@ -554,6 +556,196 @@ void testPhase44LspLosslessRangeFormatting() {
   (void)sql;
 }
 
+void testPhase46TempTableScriptSchemaDeltaEarlyCutoff() {
+  CatalogSetup cat;
+  compiler::LanguageOptions langOpts;
+  compiler::NameResolutionContext names{"", "public", compiler::Dialect::PostgreSQL};
+  names.dialect = compiler::Dialect::PostgreSQL;
+  optimizer::LintOptions lintOpts;
+  optimizer::StatementCompilationCache cache;
+
+  std::string script = "CREATE TEMP TABLE t_tmp (k INT);\n";
+  for (int i = 1; i <= 20; ++i) {
+    script += "SELECT k FROM t_tmp WHERE k = " + std::to_string(i) + ";\n";
+  }
+  cst::IncrementalCstSession session(compiler::Dialect::PostgreSQL, script, langOpts);
+
+  // 1. Cold analyze -> Early Cutoff active across CREATE TEMP TABLE + 20 SELECTs (21 misses)
+  const auto a1 = cache.analyzeScript(session.greenRoot(), session.text(),
+                                      compiler::Dialect::PostgreSQL, langOpts,
+                                      &cat.snapshot, 1, names, lintOpts);
+  LSP_REQUIRE(a1.usedEarlyCutoff);
+  LSP_REQUIRE(a1.totalStatements == 21);
+  LSP_REQUIRE(a1.cacheHits == 0);
+  LSP_REQUIRE(a1.cacheMisses == 21);
+  for (const auto &d : a1.diagnostics) {
+    LSP_REQUIRE(d.code != compiler::DiagnosticCode::UnknownTable);
+    LSP_REQUIRE(d.code != compiler::DiagnosticCode::UnknownColumn);
+  }
+
+  // 2. Edit statement #20 -> 20 hits + 1 miss, downstream ScriptContext overlay still valid
+  const std::size_t lastPos = session.text().rfind("WHERE k = 20;");
+  LSP_REQUIRE(lastPos != std::string::npos);
+  session.applyEdit({{lastPos + 10, lastPos + 12}, "999"});
+  const auto a2 = cache.analyzeScript(session.greenRoot(), session.text(),
+                                      compiler::Dialect::PostgreSQL, langOpts,
+                                      &cat.snapshot, 1, names, lintOpts);
+  LSP_REQUIRE(a2.usedEarlyCutoff);
+  LSP_REQUIRE(a2.totalStatements == 21);
+  LSP_REQUIRE(a2.cacheHits == 20);
+  LSP_REQUIRE(a2.cacheMisses == 1);
+  for (const auto &d : a2.diagnostics) {
+    LSP_REQUIRE(d.code != compiler::DiagnosticCode::UnknownTable);
+    LSP_REQUIRE(d.code != compiler::DiagnosticCode::UnknownColumn);
+  }
+
+  // 3. Edit CREATE TEMP TABLE schema -> prefixStateHash changes so all 21 statements miss and rebind
+  const std::size_t ddlPos = session.text().find("(k INT)");
+  LSP_REQUIRE(ddlPos != std::string::npos);
+  session.applyEdit({{ddlPos, ddlPos + 7}, "(k INT, m TEXT)"});
+  const auto a3 = cache.analyzeScript(session.greenRoot(), session.text(),
+                                      compiler::Dialect::PostgreSQL, langOpts,
+                                      &cat.snapshot, 1, names, lintOpts);
+  LSP_REQUIRE(a3.usedEarlyCutoff);
+  LSP_REQUIRE(a3.totalStatements == 21);
+  LSP_REQUIRE(a3.cacheHits == 0);
+  LSP_REQUIRE(a3.cacheMisses == 21);
+}
+
+void testPhase47LspWatchedFilesPrepareRenameAndCallHierarchy() {
+  namespace fs = std::filesystem;
+  const fs::path tempRoot =
+      fs::temp_directory_path() / "quesail_phase47_lsp_ecosystem_test";
+  std::error_code ec;
+  fs::remove_all(tempRoot, ec);
+  fs::create_directories(tempRoot, ec);
+
+  CatalogSetup cat;
+  lsp::LspServerOptions opts;
+  opts.defaultDialect = compiler::Dialect::PostgreSQL;
+  opts.names = {"", "public", compiler::Dialect::PostgreSQL};
+  opts.catalog = cat.snapshot;
+  lsp::SqlLspServer server(opts);
+
+  // 1. initialize advertises prepareProvider and callHierarchyProvider
+  {
+    const auto rInit = server.handleMessage(
+        R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})");
+    LSP_REQUIRE(rInit.outgoingJsonMessages.size() == 1);
+    const std::string &caps = rInit.outgoingJsonMessages[0];
+    LSP_REQUIRE(caps.find("\"prepareProvider\":true") != std::string::npos);
+    LSP_REQUIRE(caps.find("\"callHierarchyProvider\":true") != std::string::npos);
+    server.handleMessage(R"({"jsonrpc":"2.0","method":"initialized","params":{}})");
+  }
+
+  // 2. workspace/didChangeWatchedFiles (Created = 1, Changed = 2, Deleted = 3)
+  const fs::path watchedPath = tempRoot / "watched_orders.sql";
+  const std::string watchedUri = "file://" + watchedPath.string();
+  {
+    std::ofstream out(watchedPath);
+    out << "CREATE TABLE watched_orders (oid INT, total INT);";
+  }
+  server.handleMessage(
+      R"({"jsonrpc":"2.0","method":"workspace/didChangeWatchedFiles","params":{"changes":[{"uri":")" +
+      watchedUri + R"(","type":1}]}})");
+  LSP_REQUIRE(!server.workspaceIndex().findUsages("watched_orders").empty());
+
+  const std::string queryUri = "file:///workspace/use_watched.sql";
+  const auto rOpenWatched = server.handleMessage(
+      R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":")" +
+      queryUri + R"(","languageId":"postgresql","version":1,"text":"SELECT oid FROM watched_orders;"}}})");
+  LSP_REQUIRE(rOpenWatched.outgoingJsonMessages.size() == 1);
+  LSP_REQUIRE(rOpenWatched.outgoingJsonMessages[0].find("watched_orders") == std::string::npos);
+
+  // Modify watched file on disk and send Changed (type = 2) -> catalog rebuilds with new column 'note'
+  {
+    std::ofstream out(watchedPath);
+    out << "CREATE TABLE watched_orders (oid INT, total INT, note TEXT);";
+  }
+  const auto rChanged = server.handleMessage(
+      R"({"jsonrpc":"2.0","method":"workspace/didChangeWatchedFiles","params":{"changes":[{"uri":")" +
+      watchedUri + R"(","type":2}]}})");
+  LSP_REQUIRE(!rChanged.outgoingJsonMessages.empty());
+  const std::string noteQueryUri = "file:///workspace/use_watched_note.sql";
+  const auto rOpenNote = server.handleMessage(
+      R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":")" +
+      noteQueryUri + R"(","languageId":"postgresql","version":1,"text":"SELECT note FROM watched_orders;"}}})");
+  LSP_REQUIRE(rOpenNote.outgoingJsonMessages.size() == 1);
+  LSP_REQUIRE(rOpenNote.outgoingJsonMessages[0].find("\"diagnostics\":[]") != std::string::npos);
+
+  const auto rSymBefore = server.handleMessage(
+      R"({"jsonrpc":"2.0","id":38,"method":"workspace/symbol","params":{"query":"watched_orders"}})");
+  LSP_REQUIRE(rSymBefore.outgoingJsonMessages.size() == 1);
+  LSP_REQUIRE(rSymBefore.outgoingJsonMessages[0].find("watched_orders") != std::string::npos);
+
+  // Delete watched file (type = 3) -> removed from index and catalog
+  fs::remove(watchedPath, ec);
+  const auto rDeleted = server.handleMessage(
+      R"({"jsonrpc":"2.0","method":"workspace/didChangeWatchedFiles","params":{"changes":[{"uri":")" +
+      watchedUri + R"(","type":3}]}})");
+  LSP_REQUIRE(!rDeleted.outgoingJsonMessages.empty());
+  for (const auto &h : server.workspaceIndex().findUsages("watched_orders")) {
+    LSP_REQUIRE(h.uri != watchedUri);
+  }
+  const auto rSymAfter = server.handleMessage(
+      R"({"jsonrpc":"2.0","id":39,"method":"workspace/symbol","params":{"query":"watched_orders"}})");
+  LSP_REQUIRE(rSymAfter.outgoingJsonMessages.size() == 1);
+  LSP_REQUIRE(rSymAfter.outgoingJsonMessages[0].find("watched_orders") == std::string::npos);
+
+  // 3. textDocument/prepareRename
+  const std::string renUri = "file:///workspace/prepare_ren.sql";
+  server.handleMessage(
+      R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":")" +
+      renUri + R"(","languageId":"postgresql","version":1,"text":"SELECT u.id FROM users u;"}}})");
+  // Position on alias 'u' (character 7) -> valid range + placeholder
+  const auto rPrepOk = server.handleMessage(
+      R"({"jsonrpc":"2.0","id":40,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":")" +
+      renUri + R"("},"position":{"line":0,"character":7}}})");
+  LSP_REQUIRE(rPrepOk.outgoingJsonMessages.size() == 1);
+  LSP_REQUIRE(rPrepOk.outgoingJsonMessages[0].find("\"placeholder\":\"u\"") != std::string::npos);
+  // Position on keyword 'SELECT' (character 1) -> null
+  const auto rPrepNull = server.handleMessage(
+      R"({"jsonrpc":"2.0","id":41,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":")" +
+      renUri + R"("},"position":{"line":0,"character":1}}})");
+  LSP_REQUIRE(rPrepNull.outgoingJsonMessages.size() == 1);
+  LSP_REQUIRE(rPrepNull.outgoingJsonMessages[0].find("\"result\":null") != std::string::npos);
+
+  // 4. Call hierarchy (prepareCallHierarchy + incomingCalls + outgoingCalls)
+  const std::string viewUri = "file:///workspace/view_def.sql";
+  const std::string repUri = "file:///workspace/view_report.sql";
+  server.handleMessage(
+      R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":")" +
+      viewUri + R"(","languageId":"postgresql","version":1,"text":"CREATE VIEW v_active AS SELECT u.id FROM users u;"}}})");
+  server.handleMessage(
+      R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":")" +
+      repUri + R"(","languageId":"postgresql","version":1,"text":"SELECT id FROM v_active;"}}})");
+
+  // Cursor on 'v_active' in report (line 0, char 16)
+  const auto rPrepCh = server.handleMessage(
+      R"({"jsonrpc":"2.0","id":42,"method":"textDocument/prepareCallHierarchy","params":{"textDocument":{"uri":")" +
+      repUri + R"("},"position":{"line":0,"character":16}}})");
+  LSP_REQUIRE(rPrepCh.outgoingJsonMessages.size() == 1);
+  LSP_REQUIRE(rPrepCh.outgoingJsonMessages[0].find("\"name\":\"v_active\"") != std::string::npos);
+
+  const std::string chItem =
+      R"({"name":"v_active","kind":23,"uri":")" + viewUri +
+      R"(","range":{"start":{"line":0,"character":12},"end":{"line":0,"character":20}},"selectionRange":{"start":{"line":0,"character":12},"end":{"line":0,"character":20}}})";
+
+  const auto rIncoming = server.handleMessage(
+      R"({"jsonrpc":"2.0","id":43,"method":"callHierarchy/incomingCalls","params":{"item":)" +
+      chItem + R"(}})");
+  LSP_REQUIRE(rIncoming.outgoingJsonMessages.size() == 1);
+  LSP_REQUIRE(rIncoming.outgoingJsonMessages[0].find(repUri) != std::string::npos);
+
+  const auto rOutgoing = server.handleMessage(
+      R"({"jsonrpc":"2.0","id":44,"method":"callHierarchy/outgoingCalls","params":{"item":)" +
+      chItem + R"(}})");
+  LSP_REQUIRE(rOutgoing.outgoingJsonMessages.size() == 1);
+  LSP_REQUIRE(rOutgoing.outgoingJsonMessages[0].find("\"name\":\"users\"") != std::string::npos);
+
+  fs::remove_all(tempRoot, ec);
+}
+
 } // namespace
 
 int main() {
@@ -565,6 +757,8 @@ int main() {
   testPhase40PrefixStateEarlyCutoff();
   testPhase42LspWorkspacePersistenceLifecycle();
   testPhase44LspLosslessRangeFormatting();
-  std::cout << "quesail-sql-lsp-tests (Phases 34-44) passed\n";
+  testPhase46TempTableScriptSchemaDeltaEarlyCutoff();
+  testPhase47LspWatchedFilesPrepareRenameAndCallHierarchy();
+  std::cout << "quesail-sql-lsp-tests (Phases 34-47) passed\n";
   return 0;
 }
