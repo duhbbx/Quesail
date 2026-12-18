@@ -59,6 +59,9 @@ void testLspLifecycleAndEndpoints() {
     LSP_REQUIRE(msg.find("\"hoverProvider\":true") != std::string::npos);
     LSP_REQUIRE(msg.find("\"inlayHintProvider\":true") != std::string::npos);
     LSP_REQUIRE(msg.find("\"selectionRangeProvider\":true") != std::string::npos);
+    LSP_REQUIRE(msg.find("\"change\":2") != std::string::npos);
+    LSP_REQUIRE(msg.find("\"semanticTokensProvider\"") != std::string::npos);
+    LSP_REQUIRE(msg.find("\"workspaceSymbolProvider\":true") != std::string::npos);
   }
   {
     const auto r = server.handleMessage(
@@ -203,11 +206,98 @@ void testStdioLoopAndSarif() {
   LSP_REQUIRE(jsonOut.find("\"QSQL002\"") != std::string::npos);
 }
 
+void testIncrementalCstAutoDdlAndSemanticTokens() {
+  lsp::LspServerOptions opts;
+  opts.defaultDialect = compiler::Dialect::PostgreSQL;
+  opts.names = {"", "public", compiler::Dialect::PostgreSQL};
+  lsp::SqlLspServer server(opts);
+
+  // 1. Incremental didChange with range reuses unaffected statement CST subtrees.
+  const std::string incUri = "file:///workspace/multi.sql";
+  {
+    const auto rOpen = server.handleMessage(
+        R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///workspace/multi.sql","languageId":"postgresql","version":1,"text":"SELECT 1;\nSELECT 2;\nSELECT 3;\nSELECT 4;\nSELECT 5;"}}})");
+    LSP_REQUIRE(rOpen.outgoingJsonMessages.size() == 1);
+    const auto rEdit = server.handleMessage(
+        R"({"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///workspace/multi.sql","version":2},"contentChanges":[{"range":{"start":{"line":2,"character":7},"end":{"line":2,"character":8}},"text":"300"}]}})");
+    LSP_REQUIRE(rEdit.outgoingJsonMessages.size() == 1);
+    const auto stats = server.lastCstStats(incUri);
+    LSP_REQUIRE(stats.has_value());
+    LSP_REQUIRE(stats->reusedSubtrees >= 3);
+  }
+
+  // 2. Auto-DDL catalog overlay across open workspace documents.
+  {
+    const auto rSchema = server.handleMessage(
+        R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///workspace/schema.sql","languageId":"postgresql","version":1,"text":"CREATE TABLE orders (order_id INT, customer_email VARCHAR(120));"}}})");
+    LSP_REQUIRE(rSchema.outgoingJsonMessages.size() == 1);
+
+    const auto rReport = server.handleMessage(
+        R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///workspace/report.sql","languageId":"postgresql","version":1,"text":"SELECT * FROM orders o WHERE o."}}})");
+    LSP_REQUIRE(rReport.outgoingJsonMessages.size() == 1);
+
+    const auto rComp = server.handleMessage(
+        R"({"jsonrpc":"2.0","id":20,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///workspace/report.sql"},"position":{"line":0,"character":31}}})");
+    LSP_REQUIRE(rComp.outgoingJsonMessages.size() == 1);
+    LSP_REQUIRE(rComp.outgoingJsonMessages[0].find("\"customer_email\"") !=
+                std::string::npos);
+
+    const auto rCompleteQuery = server.handleMessage(
+        R"({"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///workspace/report.sql","version":2},"contentChanges":[{"text":"SELECT * FROM orders o WHERE o.order_id = 1;"}]}})");
+    LSP_REQUIRE(rCompleteQuery.outgoingJsonMessages.size() == 1);
+
+    const auto rCa = server.handleMessage(
+        R"({"jsonrpc":"2.0","id":21,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"file:///workspace/report.sql"},"range":{"start":{"line":0,"character":7},"end":{"line":0,"character":8}}}})");
+    LSP_REQUIRE(rCa.outgoingJsonMessages.size() == 1);
+    LSP_REQUIRE(rCa.outgoingJsonMessages[0].find("customer_email") !=
+                std::string::npos);
+  }
+
+  // 3. semanticTokens/full produces 5-tuple data array.
+  {
+    const auto rSem = server.handleMessage(
+        R"({"jsonrpc":"2.0","id":22,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"file:///workspace/report.sql"}}})");
+    LSP_REQUIRE(rSem.outgoingJsonMessages.size() == 1);
+    const std::string &msg = rSem.outgoingJsonMessages[0];
+    const std::size_t arrPos = msg.find("\"data\":[");
+    LSP_REQUIRE(arrPos != std::string::npos);
+    const std::size_t endPos = msg.find(']', arrPos);
+    LSP_REQUIRE(endPos != std::string::npos);
+    const std::string body = msg.substr(arrPos + 8, endPos - (arrPos + 8));
+    LSP_REQUIRE(!body.empty());
+    std::size_t commaCount = 0;
+    for (char ch : body) {
+      if (ch == ',')
+        ++commaCount;
+    }
+    LSP_REQUIRE((commaCount + 1) % 5 == 0);
+  }
+
+  // 4. workspace/symbol matches discovered tables/statements across docs.
+  {
+    const auto rWs = server.handleMessage(
+        R"({"jsonrpc":"2.0","id":23,"method":"workspace/symbol","params":{"query":"orders"}})");
+    LSP_REQUIRE(rWs.outgoingJsonMessages.size() == 1);
+    LSP_REQUIRE(rWs.outgoingJsonMessages[0].find("orders") !=
+                std::string::npos);
+    LSP_REQUIRE(rWs.outgoingJsonMessages[0].find("schema.sql") !=
+                std::string::npos);
+  }
+
+  // 5. $/cancelRequest produces zero outgoing errors/messages.
+  {
+    const auto rCancel = server.handleMessage(
+        R"({"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":23}})");
+    LSP_REQUIRE(rCancel.outgoingJsonMessages.empty());
+  }
+}
+
 } // namespace
 
 int main() {
   testLspLifecycleAndEndpoints();
   testStdioLoopAndSarif();
+  testIncrementalCstAutoDdlAndSemanticTokens();
   std::cout << "quesail-sql-lsp-tests passed\n";
   return 0;
 }

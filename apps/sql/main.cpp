@@ -233,6 +233,7 @@ int main(int argc, char **argv) {
   bool ast = false, format = false, dumpStyle = false, optimize = false, evaluate = false;
   bool lsp = false, lint = false;
   std::string lintFormat = "text", lintConfigPath;
+  std::vector<std::string> lspSchemaPaths;
   std::string stylePath, preset = "Readable";
   std::optional<DialectProfile> emitDialect, convertDialect;
   std::string materializationPath;
@@ -269,7 +270,7 @@ int main(int argc, char **argv) {
                  "[--exchange-key column]... [--exchange-partitions 4] [file|-]\n"
                  "       quesail-sql --dialect postgresql --rewrite-materialized-view declarations.sql "
                  "--verified-materialized-snapshot [--allow-partial-materialization] [query.sql|-]\n"
-                 "       quesail-sql --lsp [--dialect postgresql] [--lint-config file]\n"
+                 "       quesail-sql --lsp [--dialect postgresql] [--lint-config file] [--schema file]\n"
                  "       quesail-sql lint --dialect postgresql [--lint-format text|json|sarif] [--lint-config file] [file|-]\n";
   };
   for (int i = 1; i < argc; ++i) {
@@ -383,6 +384,8 @@ int main(int argc, char **argv) {
       lintFormat = argv[++i];
     else if (arg == "--lint-config" && i + 1 < argc)
       lintConfigPath = argv[++i];
+    else if (arg == "--schema" && i + 1 < argc)
+      lspSchemaPaths.push_back(argv[++i]);
     else if (path.empty() && (arg == "-" || arg.empty() || arg[0] != '-'))
       path = arg;
     else {
@@ -528,6 +531,16 @@ int main(int argc, char **argv) {
     lspOpts.formatStyle = style;
     lspOpts.lintOptions = lintOptions;
     quesail::sql::lsp::SqlLspServer server(std::move(lspOpts));
+    for (const auto &schemaPath : lspSchemaPaths) {
+      std::ifstream sf(schemaPath, std::ios::binary);
+      if (!sf) {
+        std::cerr << "Cannot open schema file: " << schemaPath << '\n';
+        return 2;
+      }
+      std::string schemaSql((std::istreambuf_iterator<char>(sf)),
+                            std::istreambuf_iterator<char>());
+      server.loadSchemaSql(schemaPath, schemaSql, *dialect);
+    }
     return server.runStdioLoop(std::cin, std::cout);
   }
   std::string source;

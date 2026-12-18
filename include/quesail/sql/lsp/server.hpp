@@ -47,6 +47,14 @@ public:
     return workspaceIndex_;
   }
 
+  // Register or refresh an external DDL/schema SQL document for LSP resolution.
+  bool loadSchemaSql(std::string_view uri,
+                     std::string_view sql,
+                     std::optional<compiler::Dialect> dialect = std::nullopt);
+
+  std::optional<cst::IncrementalCstStats> lastCstStats(
+      std::string_view uri) const;
+
   // Handle a single unframed JSON-RPC 2.0 request/notification payload.
   LspResponse handleMessage(std::string_view jsonRpcMessage);
 
@@ -64,15 +72,24 @@ private:
     int version = 0;
     std::string text;
     std::shared_ptr<compiler::Compilation> compilation;
-    std::shared_ptr<const cst::GreenNode> greenCst;
+    std::unique_ptr<cst::IncrementalCstSession> cstSession;
+    cst::IncrementalCstStats lastCstStats{};
     std::vector<compiler::Diagnostic> diagnostics;
   };
 
-  void reanalyzeDocument(OpenDocument &doc);
+  struct ExternalSchemaDoc {
+    compiler::Dialect dialect = compiler::Dialect::PostgreSQL;
+    std::string sql;
+  };
+
+  void rebuildEffectiveCatalog();
+  void reanalyzeDocument(OpenDocument &doc, bool cstAlreadyUpdated = false);
   std::string buildPublishDiagnosticsNotification(const OpenDocument &doc) const;
 
   LspServerOptions options_;
+  compiler::MemoryCatalog effectiveCatalog_;
   compiler::SqlWorkspaceStubIndex workspaceIndex_;
+  std::unordered_map<std::string, ExternalSchemaDoc> externalSchemas_;
   std::unordered_map<std::string, OpenDocument> documents_;
   bool shutdownRequested_ = false;
 };

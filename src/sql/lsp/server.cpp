@@ -3,7 +3,9 @@
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/outline.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
+#include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/compiler/signature_help.hpp"
+#include "quesail/sql/compiler/symbol_graph.hpp"
 #include "quesail/sql/compiler/symbol_info.hpp"
 #include <algorithm>
 #include <cctype>
@@ -685,25 +687,124 @@ std::string sarifLevel(compiler::DiagnosticSeverity sev) {
   return "warning";
 }
 
+std::string asciiLower(std::string_view s) {
+  std::string out;
+  out.reserve(s.size());
+  for (unsigned char ch : s)
+    out.push_back(static_cast<char>(std::tolower(ch)));
+  return out;
+}
+
+bool containsCreateKeyword(std::string_view s) {
+  const std::string lower = asciiLower(s);
+  return lower.find("create") != std::string::npos;
+}
+
 } // namespace
 
 SqlLspServer::SqlLspServer(LspServerOptions options)
-    : options_(std::move(options)) {}
+    : options_(std::move(options)), effectiveCatalog_(options_.catalog) {}
 
-void SqlLspServer::reanalyzeDocument(OpenDocument &doc) {
+bool SqlLspServer::loadSchemaSql(std::string_view uri,
+                                 std::string_view sql,
+                                 std::optional<compiler::Dialect> dialect) {
+  if (uri.empty())
+    return false;
+  externalSchemas_[std::string(uri)] =
+      ExternalSchemaDoc{dialect.value_or(options_.defaultDialect), std::string(sql)};
+  workspaceIndex_.upsertDocument(
+      std::string(uri), compiler::WorkspaceDocKind::ScriptFile,
+      dialect.value_or(options_.defaultDialect), sql, options_.language);
+  rebuildEffectiveCatalog();
+  for (auto &[docUri, doc] : documents_)
+    reanalyzeDocument(doc, /*cstAlreadyUpdated=*/true);
+  return true;
+}
+
+std::optional<cst::IncrementalCstStats>
+SqlLspServer::lastCstStats(std::string_view uri) const {
+  const auto it = documents_.find(std::string(uri));
+  if (it == documents_.end())
+    return std::nullopt;
+  return it->second.lastCstStats;
+}
+
+void SqlLspServer::rebuildEffectiveCatalog() {
+  effectiveCatalog_ = options_.catalog;
+  compiler::ScriptContext ddlCtx(options_.defaultDialect, &options_.catalog,
+                                 options_.names);
+  std::vector<compiler::TableDefinition> discovered;
+
+  auto ingestScript = [&](const std::string &uri, compiler::Dialect dialect,
+                          const std::string &sql) {
+    if (!containsCreateKeyword(sql))
+      return;
+    compiler::NameResolutionContext ctx = options_.names;
+    ctx.dialect = dialect;
+    const auto comp =
+        compiler::compile(dialect, sql, options_.language, &ddlCtx, ctx, uri);
+    if (!comp)
+      return;
+    for (const auto &stmt : comp->model) {
+      if (stmt.kind != compiler::StatementKind::Create || !stmt.ddl)
+        continue;
+      if (stmt.ddl->object != compiler::ObjectKind::Table &&
+          stmt.ddl->object != compiler::ObjectKind::View &&
+          stmt.ddl->object != compiler::ObjectKind::MaterializedView) {
+        continue;
+      }
+      (void)ddlCtx.observe(comp->model, stmt.id);
+      if (const auto tbl = ddlCtx.findTable(ctx, stmt.ddl->name))
+        discovered.push_back(*tbl);
+    }
+  };
+
+  for (const auto &[uri, schemaDoc] : externalSchemas_)
+    ingestScript(uri, schemaDoc.dialect, schemaDoc.sql);
+  for (const auto &[uri, doc] : documents_)
+    ingestScript(uri, doc.dialect, doc.text);
+
+  for (const auto &rel : ddlCtx.listRelations(options_.names, 512))
+    discovered.push_back(rel);
+
+  auto tableKey = [](const compiler::TableDefinition &t) {
+    return asciiLower(t.database) + "." + asciiLower(t.schema) + "." +
+           asciiLower(t.name);
+  };
+  std::unordered_map<std::string, std::size_t> byKey;
+  for (std::size_t i = 0; i < effectiveCatalog_.tables.size(); ++i)
+    byKey[tableKey(effectiveCatalog_.tables[i])] = i;
+
+  for (auto &tbl : discovered) {
+    const std::string k = tableKey(tbl);
+    if (const auto it = byKey.find(k); it != byKey.end()) {
+      effectiveCatalog_.tables[it->second] = std::move(tbl);
+    } else {
+      byKey[k] = effectiveCatalog_.tables.size();
+      effectiveCatalog_.tables.push_back(std::move(tbl));
+    }
+  }
+}
+
+void SqlLspServer::reanalyzeDocument(OpenDocument &doc, bool cstAlreadyUpdated) {
   std::shared_ptr<compiler::Compilation> comp(compiler::compile(
-      doc.dialect, doc.text, options_.language, &options_.catalog,
+      doc.dialect, doc.text, options_.language, &effectiveCatalog_,
       options_.names, doc.uri));
   doc.compilation = comp;
 
-  cst::IncrementalCstSession cstSession(doc.dialect, doc.text,
-                                        options_.language);
-  doc.greenCst = cstSession.greenRoot();
+  if (!doc.cstSession) {
+    doc.cstSession = std::make_unique<cst::IncrementalCstSession>(
+        doc.dialect, doc.text, options_.language);
+    doc.lastCstStats = doc.cstSession->lastStats();
+  } else if (!cstAlreadyUpdated) {
+    doc.cstSession->reset(doc.text);
+    doc.lastCstStats = doc.cstSession->lastStats();
+  }
 
   doc.diagnostics = comp->diagnostics;
   if (options_.lintOptions.enabled) {
     auto lintDiags = optimizer::lintSql(doc.dialect, doc.text, *comp,
-                                        &options_.catalog, options_.names,
+                                        &effectiveCatalog_, options_.names,
                                         options_.lintOptions);
     doc.diagnostics.insert(doc.diagnostics.end(),
                            std::make_move_iterator(lintDiags.begin()),
@@ -763,7 +864,7 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
   if (method == "initialize") {
     auto syncOpts = JsonValue::object();
     syncOpts.set("openClose", true);
-    syncOpts.set("change", 1); // TextDocumentSyncKind.Full
+    syncOpts.set("change", 2); // TextDocumentSyncKind.Incremental
     syncOpts.set("save", true);
 
     auto completionOpts = JsonValue::object();
@@ -778,6 +879,22 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
     sigTriggers.push("(");
     sigTriggers.push(",");
     sigOpts.set("triggerCharacters", std::move(sigTriggers));
+
+    auto tokenTypes = JsonValue::array();
+    for (const char *t : {"keyword", "type", "class", "property", "function",
+                          "variable", "string", "number", "comment", "operator",
+                          "parameter"}) {
+      tokenTypes.push(t);
+    }
+    auto tokenMods = JsonValue::array();
+    tokenMods.push("declaration");
+    tokenMods.push("readonly");
+    auto legend = JsonValue::object();
+    legend.set("tokenTypes", std::move(tokenTypes));
+    legend.set("tokenModifiers", std::move(tokenMods));
+    auto semOpts = JsonValue::object();
+    semOpts.set("legend", std::move(legend));
+    semOpts.set("full", true);
 
     auto caps = JsonValue::object();
     caps.set("textDocumentSync", std::move(syncOpts));
@@ -794,6 +911,8 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
     caps.set("selectionRangeProvider", true);
     caps.set("documentSymbolProvider", true);
     caps.set("inlayHintProvider", true);
+    caps.set("workspaceSymbolProvider", true);
+    caps.set("semanticTokensProvider", std::move(semOpts));
 
     auto serverInfo = JsonValue::object();
     serverInfo.set("name", "quesail-sql-lsp");
@@ -806,8 +925,129 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
     return resp;
   }
 
-  if (method == "initialized")
+  if (method == "initialized" || method == "$/cancelRequest" ||
+      method == "$/setTrace")
     return resp;
+
+  if (method == "workspace/didChangeConfiguration") {
+    const JsonValue *settings = params ? params->find("settings") : nullptr;
+    const JsonValue *lintCfg = settings && settings->find("lint")
+                                   ? settings->find("lint")
+                                   : settings;
+    if (lintCfg && lintCfg->isObject()) {
+      std::string err;
+      if (const auto parsedLint =
+              optimizer::LintOptions::parseJsonConfig(dumpJson(*lintCfg), &err)) {
+        options_.lintOptions = *parsedLint;
+        for (auto &[docUri, doc] : documents_) {
+          reanalyzeDocument(doc, /*cstAlreadyUpdated=*/true);
+          resp.outgoingJsonMessages.push_back(
+              buildPublishDiagnosticsNotification(doc));
+        }
+      }
+    }
+    return resp;
+  }
+
+  if (method == "workspace/didChangeWatchedFiles") {
+    const JsonValue *changes = params ? params->find("changes") : nullptr;
+    bool catalogDirty = false;
+    if (changes && changes->isArray()) {
+      for (const auto &ev : *changes->asArray()) {
+        const auto changeType = ev.getInt("type").value_or(0);
+        const std::string changedUri = ev.getString("uri");
+        if (changeType == 3 && !changedUri.empty()) {
+          workspaceIndex_.removeDocument(changedUri);
+          externalSchemas_.erase(changedUri);
+          catalogDirty = true;
+        }
+      }
+    }
+    if (catalogDirty) {
+      rebuildEffectiveCatalog();
+      for (auto &[docUri, doc] : documents_) {
+        reanalyzeDocument(doc, /*cstAlreadyUpdated=*/true);
+        resp.outgoingJsonMessages.push_back(
+            buildPublishDiagnosticsNotification(doc));
+      }
+    }
+    return resp;
+  }
+
+  if (method == "workspace/symbol") {
+    const std::string query =
+        asciiLower(params ? params->getString("query") : std::string{});
+    auto symbols = JsonValue::array();
+    std::size_t count = 0;
+    for (const auto &[docUri, doc] : documents_) {
+      const LineIndex docIdx(doc.text);
+      const auto outline =
+          compiler::outlineSql(doc.dialect, doc.text, options_.language);
+      for (const auto &root : outline.roots) {
+        if (count >= 100)
+          break;
+        if (!query.empty() &&
+            asciiLower(root.label).find(query) == std::string::npos) {
+          continue;
+        }
+        auto loc = JsonValue::object();
+        loc.set("uri", docUri);
+        loc.set("range", makeLspRange(docIdx, root.range));
+        auto sym = JsonValue::object();
+        sym.set("name", root.label);
+        sym.set("kind", 12);
+        sym.set("location", std::move(loc));
+        symbols.push(std::move(sym));
+        ++count;
+      }
+    }
+    for (const auto &tbl : effectiveCatalog_.tables) {
+      if (count >= 100)
+        break;
+      const std::string fullName =
+          tbl.schema.empty() ? tbl.name : (tbl.schema + "." + tbl.name);
+      if (!query.empty() &&
+          asciiLower(fullName).find(query) == std::string::npos) {
+        continue;
+      }
+      const auto hits = workspaceIndex_.findUsages(tbl.name);
+      std::string hitUri;
+      compiler::SourceRange hitRange{};
+      for (const auto &h : hits) {
+        if (h.role == compiler::WorkspaceRefRole::DdlDefinition) {
+          hitUri = h.uri;
+          hitRange = h.range;
+          break;
+        }
+      }
+      if (hitUri.empty() && !hits.empty()) {
+        hitUri = hits.front().uri;
+        hitRange = hits.front().range;
+      }
+      if (hitUri.empty())
+        continue;
+      std::string_view hitSrc;
+      if (const auto docIt = documents_.find(hitUri);
+          docIt != documents_.end()) {
+        hitSrc = docIt->second.text;
+      } else if (const auto schIt = externalSchemas_.find(hitUri);
+                 schIt != externalSchemas_.end()) {
+        hitSrc = schIt->second.sql;
+      }
+      const LineIndex hitIdx(hitSrc);
+      auto loc = JsonValue::object();
+      loc.set("uri", hitUri);
+      loc.set("range", makeLspRange(hitIdx, hitRange));
+      auto sym = JsonValue::object();
+      sym.set("name", fullName);
+      sym.set("kind", tbl.kind == compiler::ObjectKind::View ? 23 : 5);
+      sym.set("location", std::move(loc));
+      symbols.push(std::move(sym));
+      ++count;
+    }
+    resp.outgoingJsonMessages.push_back(makeJsonRpcReply(idVal, std::move(symbols)));
+    return resp;
+  }
 
   if (method == "shutdown") {
     shutdownRequested_ = true;
@@ -831,9 +1071,18 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
                                              options_.defaultDialect);
     doc.version = static_cast<int>(td->getInt("version").value_or(0));
     doc.text = td->getString("text");
-    reanalyzeDocument(doc);
-    resp.outgoingJsonMessages.push_back(buildPublishDiagnosticsNotification(doc));
-    documents_[doc.uri] = std::move(doc);
+    doc.cstSession = std::make_unique<cst::IncrementalCstSession>(
+        doc.dialect, doc.text, options_.language);
+    doc.lastCstStats = doc.cstSession->lastStats();
+    const bool hasDdl = containsCreateKeyword(doc.text);
+    const std::string savedUri = doc.uri;
+    documents_[savedUri] = std::move(doc);
+    if (hasDdl)
+      rebuildEffectiveCatalog();
+    auto &stored = documents_.at(savedUri);
+    reanalyzeDocument(stored, /*cstAlreadyUpdated=*/true);
+    resp.outgoingJsonMessages.push_back(
+        buildPublishDiagnosticsNotification(stored));
     return resp;
   }
 
@@ -846,24 +1095,37 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
     auto it = documents_.find(uri);
     if (it == documents_.end())
       return resp;
-    it->second.version =
-        static_cast<int>(td->getInt("version").value_or(it->second.version + 1));
+    OpenDocument &doc = it->second;
+    const bool hadDdl = containsCreateKeyword(doc.text);
+    doc.version =
+        static_cast<int>(td->getInt("version").value_or(doc.version + 1));
+    if (!doc.cstSession) {
+      doc.cstSession = std::make_unique<cst::IncrementalCstSession>(
+          doc.dialect, doc.text, options_.language);
+    }
     const auto &arr = *changes->asArray();
     for (const auto &ch : arr) {
       if (const auto *rangeVal = ch.find("range")) {
-        const LineIndex idx(it->second.text);
+        const LineIndex idx(doc.text);
         if (const auto range = extractLspRange(rangeVal, idx)) {
           const std::string newText = ch.getString("text");
-          it->second.text.replace(range->begin, range->end - range->begin, newText);
+          doc.text.replace(range->begin, range->end - range->begin, newText);
+          doc.lastCstStats =
+              doc.cstSession->applyEdit(cst::TextChange{*range, newText});
         }
       } else if (const auto *fullText = ch.find("text")) {
-        if (const auto *s = fullText->asString())
-          it->second.text = *s;
+        if (const auto *s = fullText->asString()) {
+          doc.text = *s;
+          doc.cstSession->reset(doc.text);
+          doc.lastCstStats = doc.cstSession->lastStats();
+        }
       }
     }
-    reanalyzeDocument(it->second);
+    if (hadDdl || containsCreateKeyword(doc.text))
+      rebuildEffectiveCatalog();
+    reanalyzeDocument(doc, /*cstAlreadyUpdated=*/true);
     resp.outgoingJsonMessages.push_back(
-        buildPublishDiagnosticsNotification(it->second));
+        buildPublishDiagnosticsNotification(doc));
     return resp;
   }
 
@@ -871,8 +1133,13 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
     const JsonValue *td = params ? params->find("textDocument") : nullptr;
     if (td) {
       const std::string uri = td->getString("uri");
+      bool hadDdl = false;
+      if (const auto it = documents_.find(uri); it != documents_.end())
+        hadDdl = containsCreateKeyword(it->second.text);
       documents_.erase(uri);
       workspaceIndex_.removeDocument(uri);
+      if (hadDdl)
+        rebuildEffectiveCatalog();
       auto clearParams = JsonValue::object();
       clearParams.set("uri", uri);
       clearParams.set("diagnostics", JsonValue::array());
@@ -902,7 +1169,7 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
     compiler::CompletionOptions copts;
     copts.language = options_.language;
     const auto compRes = compiler::completeSql(
-        doc.dialect, doc.text, offset, &options_.catalog, options_.names, copts);
+        doc.dialect, doc.text, offset, &effectiveCatalog_, options_.names, copts);
     auto items = JsonValue::array();
     for (const auto &it : compRes.items) {
       auto obj = JsonValue::object();
@@ -934,7 +1201,7 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
       return resp;
     }
     const auto info = compiler::inspectSqlSymbol(
-        doc.dialect, doc.text, *doc.compilation, &options_.catalog,
+        doc.dialect, doc.text, *doc.compilation, &effectiveCatalog_,
         options_.names, *offset);
     if (info.kind == compiler::SqlSymbolKind::None && info.detail.empty()) {
       resp.outgoingJsonMessages.push_back(makeJsonRpcReply(idVal, JsonValue(nullptr)));
@@ -965,7 +1232,7 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
   if (method == "textDocument/signatureHelp") {
     const auto offset = extractPositionOffset(params, idx).value_or(0);
     const auto sh = compiler::sqlSignatureHelp(doc.dialect, doc.text, offset,
-                                               &options_.catalog, options_.names,
+                                               &effectiveCatalog_, options_.names,
                                                options_.language);
     if (sh.signatures.empty()) {
       resp.outgoingJsonMessages.push_back(makeJsonRpcReply(idVal, JsonValue(nullptr)));
@@ -1001,7 +1268,7 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
     auto locations = JsonValue::array();
     if (offset && doc.compilation) {
       const auto info = compiler::inspectSqlSymbol(
-          doc.dialect, doc.text, *doc.compilation, &options_.catalog,
+          doc.dialect, doc.text, *doc.compilation, &effectiveCatalog_,
           options_.names, *offset);
       if (info.canJumpToDefinition &&
           info.definitionRange.end > info.definitionRange.begin) {
@@ -1043,7 +1310,7 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
         locations.push(std::move(loc));
       }
       const auto info = compiler::inspectSqlSymbol(
-          doc.dialect, doc.text, *doc.compilation, &options_.catalog,
+          doc.dialect, doc.text, *doc.compilation, &effectiveCatalog_,
           options_.names, *offset);
       if (!info.name.empty()) {
         for (const auto &h : workspaceIndex_.findUsages(info.name)) {
@@ -1083,7 +1350,7 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
     }
 
     const auto info = compiler::inspectSqlSymbol(
-        doc.dialect, doc.text, *doc.compilation, &options_.catalog,
+        doc.dialect, doc.text, *doc.compilation, &effectiveCatalog_,
         options_.names, *offset);
     if (!info.name.empty() && documents_.size() > 1) {
       const auto plan =
@@ -1133,7 +1400,7 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
 
     if (doc.compilation) {
       for (const auto &qf : compiler::computeSqlQuickFixes(
-               doc.dialect, doc.text, *doc.compilation, &options_.catalog,
+               doc.dialect, doc.text, *doc.compilation, &effectiveCatalog_,
                options_.names, reqRange.begin)) {
         pushQuickFix(qf);
       }
@@ -1175,8 +1442,8 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
 
   if (method == "textDocument/foldingRange") {
     auto folds = JsonValue::array();
-    if (doc.greenCst) {
-      auto red = cst::RedNode::makeRoot(doc.greenCst);
+    if (doc.cstSession) {
+      auto red = doc.cstSession->redRoot();
       for (const auto &reg : cst::computeCstFoldRegions(*red, doc.text)) {
         const auto [sLine, _sc] = idx.byteToLsp(reg.range.begin);
         const auto [eLine, _ec] = idx.byteToLsp(reg.range.end);
@@ -1196,8 +1463,8 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
   if (method == "textDocument/selectionRange") {
     auto result = JsonValue::array();
     const JsonValue *positions = params ? params->find("positions") : nullptr;
-    if (doc.greenCst && positions && positions->isArray()) {
-      auto red = cst::RedNode::makeRoot(doc.greenCst);
+    if (doc.cstSession && positions && positions->isArray()) {
+      auto red = doc.cstSession->redRoot();
       for (const auto &posVal : *positions->asArray()) {
         const auto l = posVal.getInt("line").value_or(0);
         const auto c = posVal.getInt("character").value_or(0);
@@ -1241,7 +1508,7 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
     auto hints = JsonValue::array();
     if (doc.compilation) {
       for (const auto &h : compiler::computeSqlInlayHints(
-               doc.dialect, doc.text, *doc.compilation, &options_.catalog)) {
+               doc.dialect, doc.text, *doc.compilation, &effectiveCatalog_)) {
         auto obj = JsonValue::object();
         obj.set("position", makeLspPosition(idx, h.offset));
         obj.set("label", h.label);
@@ -1253,6 +1520,131 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
       }
     }
     resp.outgoingJsonMessages.push_back(makeJsonRpcReply(idVal, std::move(hints)));
+    return resp;
+  }
+
+  if (method == "textDocument/semanticTokens/full") {
+    auto dataArr = JsonValue::array();
+    if (doc.compilation) {
+      const auto graph = compiler::SqlSymbolGraph::build(
+          doc.dialect, doc.text, *doc.compilation);
+      auto symbolTypeForRange =
+          [&](compiler::SourceRange r) -> std::pair<int, int> {
+        for (const auto &ref : graph.references()) {
+          if (ref.range.begin <= r.begin && ref.range.end >= r.end) {
+            const auto *sym = graph.findSymbol(ref.symbol);
+            int typeIdx = 5;
+            if (sym) {
+              switch (sym->kind) {
+              case compiler::SqlSymbolKind::Table:
+              case compiler::SqlSymbolKind::View:
+              case compiler::SqlSymbolKind::Cte:
+                typeIdx = 2;
+                break;
+              case compiler::SqlSymbolKind::Column:
+                typeIdx = 3;
+                break;
+              case compiler::SqlSymbolKind::Function:
+                typeIdx = 4;
+                break;
+              case compiler::SqlSymbolKind::Alias:
+                typeIdx = 5;
+                break;
+              case compiler::SqlSymbolKind::Parameter:
+                typeIdx = 10;
+                break;
+              case compiler::SqlSymbolKind::None:
+                typeIdx = 5;
+                break;
+              }
+            }
+            const int modBits =
+                ref.role == compiler::SymbolRole::Declaration ? 1 : 0;
+            return {typeIdx, modBits};
+          }
+        }
+        return {-1, 0};
+      };
+
+      std::size_t prevLine = 0;
+      std::size_t prevChar = 0;
+      auto emitLineSeg = [&](std::size_t line, std::size_t startChar,
+                             std::size_t len, int typeIdx, int modBits) {
+        if (len == 0)
+          return;
+        const std::size_t deltaLine = line - prevLine;
+        const std::size_t deltaChar =
+            deltaLine == 0 ? (startChar >= prevChar ? startChar - prevChar : 0)
+                           : startChar;
+        if (deltaLine == 0 && startChar < prevChar)
+          return;
+        dataArr.push(deltaLine);
+        dataArr.push(deltaChar);
+        dataArr.push(len);
+        dataArr.push(typeIdx);
+        dataArr.push(modBits);
+        prevLine = line;
+        prevChar = startChar;
+      };
+
+      for (const auto &tok : doc.compilation->tokens) {
+        if (tok.kind == compiler::TokenKind::End ||
+            tok.range.end <= tok.range.begin ||
+            tok.range.end > doc.text.size()) {
+          continue;
+        }
+        int typeIdx = -1;
+        int modBits = 0;
+        switch (tok.kind) {
+        case compiler::TokenKind::Comment: typeIdx = 8; break;
+        case compiler::TokenKind::String:
+        case compiler::TokenKind::BinaryLiteral: typeIdx = 6; break;
+        case compiler::TokenKind::Number: typeIdx = 7; break;
+        case compiler::TokenKind::Parameter:
+        case compiler::TokenKind::Variable: typeIdx = 10; break;
+        case compiler::TokenKind::Symbol: typeIdx = 9; break;
+        case compiler::TokenKind::Word:
+        case compiler::TokenKind::Identifier: {
+          const auto mapped = symbolTypeForRange(tok.range);
+          if (mapped.first >= 0) {
+            typeIdx = mapped.first;
+            modBits = mapped.second;
+          } else if (tok.kind == compiler::TokenKind::Word) {
+            typeIdx = 0;
+          }
+          break;
+        }
+        default: break;
+        }
+        if (typeIdx < 0)
+          continue;
+
+        const auto [sLine, sChar] = idx.byteToLsp(tok.range.begin);
+        const auto [eLine, eChar] = idx.byteToLsp(tok.range.end);
+        if (sLine == eLine) {
+          emitLineSeg(sLine, sChar, eChar >= sChar ? eChar - sChar : 0,
+                      typeIdx, modBits);
+        } else {
+          std::size_t pos = tok.range.begin;
+          for (std::size_t ln = sLine; ln <= eLine && pos < tok.range.end; ++ln) {
+            const std::size_t segEnd = [&] {
+              std::size_t p = pos;
+              while (p < tok.range.end && doc.text[p] != '\n')
+                ++p;
+              return p;
+            }();
+            const auto [ls, cs] = idx.byteToLsp(pos);
+            const auto [le, ce] = idx.byteToLsp(segEnd);
+            if (ls == le && ce > cs)
+              emitLineSeg(ls, cs, ce - cs, typeIdx, modBits);
+            pos = segEnd + 1;
+          }
+        }
+      }
+    }
+    auto res = JsonValue::object();
+    res.set("data", std::move(dataArr));
+    resp.outgoingJsonMessages.push_back(makeJsonRpcReply(idVal, std::move(res)));
     return resp;
   }
 
