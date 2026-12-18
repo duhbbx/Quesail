@@ -194,7 +194,7 @@ CstParseResult parseSqlCst(compiler::Dialect dialect,
                            std::string_view source,
                            compiler::LanguageOptions options,
                            GreenNodeCache *cache,
-                           bool preferMainParserEvents = false);
+                           bool preferMainParserEvents = true);
 
 struct CstFoldRegion {
   SyntaxKind kind = SyntaxKind::Statement;
@@ -239,7 +239,7 @@ public:
   explicit IncrementalCstSession(compiler::Dialect dialect,
                                  std::string initialSql = {},
                                  compiler::LanguageOptions options = {},
-                                 bool preferMainParserEvents = false);
+                                 bool preferMainParserEvents = true);
 
   void setPreferMainParserEvents(bool enabled);
   bool preferMainParserEvents() const noexcept { return preferMainParserEvents_; }

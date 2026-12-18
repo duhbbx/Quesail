@@ -1078,14 +1078,14 @@ void testPhase37DeepCstGrammarRefinement() {
     CST_REQUIRE(topBins[0].operatorToken() && topBins[0].operatorToken()->token->text == "OR");
     auto andExpr = SyntaxNodeView::cast<BinaryExpressionView>(topBins[0].lhs());
     CST_REQUIRE(andExpr.has_value() && andExpr->operatorToken()->token->text == "AND");
-    auto eqExpr = SyntaxNodeView::cast<BinaryExpressionView>(andExpr->lhs());
+    auto unaryExpr = SyntaxNodeView::cast<UnaryExpressionView>(andExpr->lhs());
+    CST_REQUIRE(unaryExpr.has_value() && unaryExpr->operatorToken()->token->text == "NOT");
+    auto eqExpr = SyntaxNodeView::cast<BinaryExpressionView>(unaryExpr->operand());
     CST_REQUIRE(eqExpr.has_value() && eqExpr->operatorToken()->token->text == "=");
     auto addExpr = SyntaxNodeView::cast<BinaryExpressionView>(eqExpr->lhs());
     CST_REQUIRE(addExpr.has_value() && addExpr->operatorToken()->token->text == "+");
     auto mulExpr = SyntaxNodeView::cast<BinaryExpressionView>(addExpr->rhs());
     CST_REQUIRE(mulExpr.has_value() && mulExpr->operatorToken()->token->text == "*");
-    auto unaryExpr = SyntaxNodeView::cast<UnaryExpressionView>(addExpr->lhs());
-    CST_REQUIRE(unaryExpr.has_value() && unaryExpr->operatorToken()->token->text == "NOT");
   }
 
   // 2. DDL CREATE TABLE -> CreateClause, ColumnDefList, ColumnDef, ConstraintDef

@@ -544,9 +544,9 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
     seen.insert(foldKey(sym.qualifier) + "." + foldKey(sym.name) + "#" +
                 std::to_string(static_cast<int>(sym.kind)) + "#" + std::to_string(sym.depth));
 
-  const auto compPtr = compile(dialect, patched, options, catalog, names);
-  const auto *comp = compPtr.get();
-  const auto cstParsed = cst::parseSqlCst(dialect, patched, options);
+  const auto mainCst = cst::parseSqlCstWithMainParser(dialect, patched, options, catalog, names);
+  const auto *comp = mainCst.compilation.get();
+  const auto &cstParsed = mainCst.cst;
   if (comp && !comp->model.empty()) {
     const ModelStatement *enclosing = nullptr;
     std::size_t bestSpan = std::size_t(-1);

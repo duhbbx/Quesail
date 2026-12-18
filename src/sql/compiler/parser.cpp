@@ -998,6 +998,9 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
                      std::string(negated ? "NOT BETWEEN" : "BETWEEN") + (symmetric ? " SYMMETRIC" : ""),
                      {},
                      {left, low, high}});
+        if (cstRecorder_ && previous().range.end > begin) {
+          cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
+        }
       } else if (eat("IN")) {
         if (context_.dialect == Dialect::GoogleSql) {
           if (completionNameAhead()) nameCompletionProbe_->keywords = {"UNNEST", "("};
@@ -1005,13 +1008,20 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
             const auto array = googleSqlUnnestArgument();
             left = node({ExprKind::In, {begin, previous().range.end},
                          negated ? "NOT IN UNNEST" : "IN UNNEST", {}, {left, array}});
+            if (cstRecorder_ && previous().range.end > begin) {
+              cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
+            }
             continue;
           }
         }
+        const auto groupBegin = current().range.begin;
         expect("(");
         if (queryAhead()) {
           const auto query = nestedQuery();
           expect(")");
+          if (cstRecorder_ && previous().range.end > groupBegin) {
+            cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression, {groupBegin, previous().range.end});
+          }
           Expr e{ExprKind::In,
                  {begin, previous().range.end},
                  negated ? "NOT IN" : "IN",
@@ -1019,6 +1029,9 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
                  {left}};
           e.query = query;
           left = node(std::move(e));
+          if (cstRecorder_ && previous().range.end > begin) {
+            cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
+          }
           continue;
         }
         std::vector<ExprId> args{left};
@@ -1028,22 +1041,34 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         if (!emptyAllowed || !at(")"))
           do { args.push_back(expression()); } while (eat(","));
         expect(")");
+        if (cstRecorder_ && previous().range.end > groupBegin) {
+          cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup, {groupBegin, previous().range.end});
+        }
         left = node({ExprKind::In,
                      {begin, previous().range.end},
                      negated ? "NOT IN" : "IN",
                      {},
                      std::move(args)});
+        if (cstRecorder_ && previous().range.end > begin) {
+          cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
+        }
       } else {
         if (context_.dialect==Dialect::SQLite && eat("GLOB")) {
           const auto pattern=expression(predicatePower+1);
           if (at("ESCAPE"))
             fail("SQLite GLOB ESCAPE requires a three-argument function model; unsupported here",DiagnosticCode::UnsupportedSyntax);
           left=node({ExprKind::Binary,{begin,previous().range.end},"NOT GLOB",{}, {left,pattern}});
+          if (cstRecorder_ && previous().range.end > begin) {
+            cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
+          }
           continue;
         }
         if (dmlGrammar().mysql && (eat("REGEXP") || eat("RLIKE"))) {
           const auto pattern=expression(context_.dialect==Dialect::TiDB?100:predicatePower+1);
           left=node({ExprKind::Binary,{begin,previous().range.end},"NOT REGEXP",{}, {left,pattern}});
+          if (cstRecorder_ && previous().range.end > begin) {
+            cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
+          }
           continue;
         }
         const bool similar = pgSimilar && eat("SIMILAR");
@@ -1065,6 +1090,9 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
                      similar ? "NOT SIMILAR TO" : insensitive ? "NOT ILIKE" : "NOT LIKE",
                      {},
                      std::move(operands)});
+        if (cstRecorder_ && previous().range.end > begin) {
+          cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
+        }
       }
       continue;
     }
@@ -1110,6 +1138,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         fail("quantified comparison is unavailable in SQLite",
              DiagnosticCode::UnsupportedSyntax);
       auto quantifier = asciiUpper(take().value);
+      const auto groupBegin = current().range.begin;
       expect("(");
       QueryId query=0;
       std::vector<ExprId> operands{left};
@@ -1118,6 +1147,11 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
       else
         query=nestedQuery();
       expect(")");
+      if (cstRecorder_ && previous().range.end > groupBegin) {
+        cstRecorder_->recordSpan(
+            query != 0 ? cst::SyntaxKind::SubqueryExpression : cst::SyntaxKind::ParenthesizedGroup,
+            {groupBegin, previous().range.end});
+      }
       Expr e{ExprKind::Quantified,
              {begin, previous().range.end},
              op + " " + quantifier,
@@ -1125,6 +1159,9 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
              std::move(operands)};
       e.query = query;
       left = node(std::move(e));
+      if (cstRecorder_ && previous().range.end > begin) {
+        cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
+      }
       continue;
     }
     const auto operandMinimum=dmlGrammar().mysql &&
@@ -1613,10 +1650,14 @@ ExprId Parser::primary() {
   if ((trino || context_.dialect == Dialect::Snowflake) && at("[")) return arrayConstructor(false);
   if (nativeArray && at("ARRAY") && at("(",1)) {
     take();
+    const auto groupBegin = current().range.begin;
     expect("(");
     if (!queryAhead()) fail("ARRAY(...) requires a query");
     const auto query=nestedQuery();
     expect(")");
+    if (cstRecorder_ && previous().range.end > groupBegin) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression, {groupBegin, previous().range.end});
+    }
     Expr value{ExprKind::ArrayConstructor,{token.range.begin,previous().range.end},"ARRAY",{}, {}};
     value.query=query;
     return node(std::move(value));
@@ -1624,6 +1665,7 @@ ExprId Parser::primary() {
   const bool mariaDb = context_.dialect == Dialect::MariaDB;
   if ((nativeArray || trino || mariaDb || context_.dialect == Dialect::HsqlDb) && at("ROW") && at("(",1)) {
     take();
+    const auto groupBegin = current().range.begin;
     expect("(");
     std::vector<ExprId> fields;
     if (!eat(")")) {
@@ -1633,6 +1675,9 @@ ExprId Parser::primary() {
         fields.push_back(expression());
       } while (eat(","));
       expect(")");
+    }
+    if (cstRecorder_ && previous().range.end > groupBegin) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup, {groupBegin, previous().range.end});
     }
     if (mariaDb && fields.size() < 2) fail("MariaDB ROW requires at least two fields");
     return node({ExprKind::Row,{token.range.begin,previous().range.end},"ROW",{},std::move(fields)});
@@ -1646,9 +1691,13 @@ ExprId Parser::primary() {
   }
   if (at("EXISTS") && at("(",1)) {
     take();
+    const auto groupBegin = current().range.begin;
     expect("(");
     const auto query = nestedQuery();
     expect(")");
+    if (cstRecorder_ && previous().range.end > groupBegin) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression, {groupBegin, previous().range.end});
+    }
     Expr e{ExprKind::Exists,
            {token.range.begin, previous().range.end},
            "",
@@ -2758,6 +2807,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
   if (context_.dialect == Dialect::H2 && rowSource)
     if (const auto function = h2RowFunctionAhead()) return h2RowFunctionSource(kind, *function);
   if (eat("(")) {
+    const auto groupBegin = previous().range.begin;
     const bool constructor = context_.dialect == Dialect::SQLServer && at("VALUES");
     if (constructor) {
       Statement values;
@@ -2770,6 +2820,11 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       source.query = nestedQuery();
     }
     expect(")");
+    if (cstRecorder_ && previous().range.end > groupBegin) {
+      cstRecorder_->recordSpan(
+          constructor ? cst::SyntaxKind::ParenthesizedGroup : cst::SyntaxKind::SubqueryExpression,
+          {groupBegin, previous().range.end});
+    }
     oracleFlashbackClause(source, rowSource);
     source.alias = relationAlias();
     tableRevisionAfterAlias(source, rowSource);
@@ -2917,6 +2972,7 @@ void Parser::valueRows(Statement &s) {
   s.valuesQuery = true;
   do {
     if (context_.dialect == Dialect::MySQL) expect("ROW");
+    const auto rowBegin = current().range.begin;
     const bool enclosed = eat("(");
     if (!enclosed && context_.dialect != Dialect::Db2 && context_.dialect != Dialect::Trino && context_.dialect != Dialect::Derby)
       fail("expected '('");
@@ -2926,7 +2982,13 @@ void Parser::valueRows(Statement &s) {
       requireScalar(cell);
       row.push_back(cell);
     } while (enclosed && eat(","));
-    if (enclosed) expect(")");
+    if (enclosed) {
+      expect(")");
+      if (cstRecorder_ && previous().range.end > rowBegin) {
+        cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup,
+                                 {rowBegin, previous().range.end});
+      }
+    }
     s.rows.push_back(std::move(row));
   } while (eat(","));
 }
@@ -2999,6 +3061,9 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     const auto open = previous().range.begin;
     s = select(true, false, false, mysqlOuterResult, mySqlCteBase);
     expect(")");
+    if (cstRecorder_ && previous().range.end > open) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression, {open, previous().range.end});
+    }
     const bool innerTailBoundary = s.mySqlQueryGroup && s.mySqlQueryGroup->layeredTail;
     const bool layeredTail = (at("ORDER") && (!s.orderBy.empty() || s.limit.count || s.limit.offset || innerTailBoundary)) ||
         (at("LIMIT") && (s.limit.count || s.limit.offset || !s.rowLocks.empty() || innerTailBoundary));
@@ -3283,7 +3348,6 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
          DiagnosticCode::UnsupportedSyntax);
   const bool writtenOuterPage = at("ORDER") || at("LIMIT");
   const auto recoverTailClause = [&](auto &&body) {
-    const auto stmtByteBegin = current().range.begin;
     try {
       body();
     } catch (const ParseFailure &) {
@@ -3704,8 +3768,14 @@ void Parser::parse() {
       const auto errBegin = current().range.begin;
       while (current().kind != TokenKind::End && !at(";"))
         take();
-      if (cstRecorder_ && previous().range.end > errBegin) {
-        cstRecorder_->recordSpan(cst::SyntaxKind::ErrorNode, {errBegin, previous().range.end});
+      if (cstRecorder_) {
+        if (previous().range.end > errBegin) {
+          cstRecorder_->recordSpan(cst::SyntaxKind::ErrorNode, {errBegin, previous().range.end});
+        } else if (errBegin > stmtByteBegin) {
+          cstRecorder_->recordSpan(cst::SyntaxKind::ErrorNode, {stmtByteBegin, errBegin});
+        } else if (current().kind != TokenKind::End && current().range.end > current().range.begin) {
+          cstRecorder_->recordSpan(cst::SyntaxKind::ErrorNode, current().range);
+        }
       }
       if (context_.diagnostics.size() >=
           std::max<std::size_t>(1, context_.options.limits.diagnostics))

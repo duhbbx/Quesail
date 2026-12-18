@@ -58,10 +58,15 @@ std::vector<CommonTableExpression> Parser::withClause(bool &recursive, std::size
     // AS after the cursor disambiguates the name declaration.
     cte.name = (recursive || !result.empty() || at("(", 1) || at("AS", 1)) ? declaredAlias() : namePart();
     if (eat("(")) {
+      const auto colListBegin = previous().range.begin;
       do {
         cte.columns.push_back(declaredAlias());
       } while (eat(","));
       expect(")");
+      if (cstRecorder_ && previous().range.end > colListBegin) {
+        cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup,
+                                 {colListBegin, previous().range.end});
+      }
     }
     expect("AS");
     if (context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::SQLite) {
@@ -71,11 +76,16 @@ std::vector<CommonTableExpression> Parser::withClause(bool &recursive, std::size
         cte.materialization = CteMaterialization::NotMaterialized;
       }
     }
+    const auto subBegin = current().range.begin;
     expect("(");
     const auto bodyBegin = previous().range.end;
     cte.query = nestedCteBody();
     const auto bodyEnd = current().range.begin;
     expect(")");
+    if (cstRecorder_ && previous().range.end > subBegin) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression,
+                               {subBegin, previous().range.end});
+    }
     postgresCteTraversal(cte);
     cte.range.end = previous().range.end;
     if (cstRecorder_ && cte.range.end > cte.range.begin) {
@@ -1573,6 +1583,7 @@ void Parser::writeValues(Statement &statement, bool allowEmpty, bool multiple, b
     } else if (context_.dialect == Dialect::H2) {
       eat("ROW");
     }
+    const auto rowBegin = current().range.begin;
     expect("(");
     std::vector<ExprId> row;
     if (!eat(")")) {
@@ -1582,6 +1593,10 @@ void Parser::writeValues(Statement &statement, bool allowEmpty, bool multiple, b
         row.push_back(cell);
       } while (eat(","));
       expect(")");
+    }
+    if (cstRecorder_ && previous().range.end > rowBegin) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup,
+                               {rowBegin, previous().range.end});
     }
     if (row.empty() && !allowEmpty)
       fail("empty VALUES row is only available in MySQL mode");

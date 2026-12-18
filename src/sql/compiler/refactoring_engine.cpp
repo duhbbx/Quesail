@@ -927,9 +927,8 @@ RefactoringPlan planRefactoring(const RefactoringRequest &request,
                                 const SqlWorkspaceStubIndex *workspaceIndex,
                                 const NameResolutionContext &names) {
   const auto opts = makeLanguageOptions(request);
-  const cst::MainParserCstOutput cpo{
-      compile(request.dialect, request.source, opts, catalog, names),
-      cst::parseSqlCst(request.dialect, request.source, opts), 0};
+  const cst::MainParserCstOutput cpo =
+      cst::parseSqlCstWithMainParser(request.dialect, request.source, opts, catalog, names);
   switch (request.kind) {
   case RefactoringKind::ExtractCte:
     return planExtractCte(request, cpo);
@@ -952,9 +951,8 @@ std::vector<RefactoringPlan> discoverRefactorings(const RefactoringRequest &requ
                                                   const SqlWorkspaceStubIndex *workspaceIndex,
                                                   const NameResolutionContext &names) {
   const auto opts = makeLanguageOptions(request);
-  const cst::MainParserCstOutput cpo{
-      compile(request.dialect, request.source, opts, catalog, names),
-      cst::parseSqlCst(request.dialect, request.source, opts), 0};
+  const cst::MainParserCstOutput cpo =
+      cst::parseSqlCstWithMainParser(request.dialect, request.source, opts, catalog, names);
   std::vector<RefactoringPlan> plans;
   auto pushIfApplicable = [&](RefactoringPlan p) {
     if (p.applicable) plans.push_back(std::move(p));
