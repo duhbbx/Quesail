@@ -149,12 +149,13 @@ void appendRoutineSymbols(Dialect dialect,
   if (!looksLikeRoutineHeader(sql))
     return;
   const std::string prefix = sql.substr(0, std::min(cursor, sql.size()));
-  RoutineCompilation rc = compileRoutinePrefix(dialect, prefix, options, catalog, names, false);
-  if (rc.ast.scopes.empty()) {
-    // Also try compiling the full routine text in case the cursor is in the middle
-    // of an unfinished embedded statement while surrounding declarations exist.
-    rc = compileRoutine(dialect, sql, options, catalog, names);
-  }
+  RoutineCompletionSite site;
+  site.offset = std::min(cursor, sql.size());
+  RoutineCompilation rc = parseRoutineForCompletion(dialect, sql, options, &site, false, catalog, &names);
+  if (rc.ast.symbols.empty())
+    rc = parseRoutineForCompletion(dialect, prefix + " END;", options, &site, false, catalog, &names);
+  if (rc.ast.symbols.empty())
+    rc = compileRoutinePrefix(dialect, prefix, options, catalog, names, false);
   if (rc.ast.scopes.empty() && rc.ast.symbols.empty())
     return;
 
@@ -543,8 +544,9 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
     seen.insert(foldKey(sym.qualifier) + "." + foldKey(sym.name) + "#" +
                 std::to_string(static_cast<int>(sym.kind)) + "#" + std::to_string(sym.depth));
 
-  const auto cpo = cst::parseSqlCstWithMainParser(dialect, patched, options, catalog, names);
-  const auto *comp = cpo.compilation.get();
+  const auto compPtr = compile(dialect, patched, options, catalog, names);
+  const auto *comp = compPtr.get();
+  const auto cstParsed = cst::parseSqlCst(dialect, patched, options);
   if (comp && !comp->model.empty()) {
     const ModelStatement *enclosing = nullptr;
     std::size_t bestSpan = std::size_t(-1);
@@ -617,7 +619,7 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
 
   result.joinHints = computeJoinHints(depth0Rels);
 
-  const auto root = cpo.cst.redRoot();
+  const auto root = cstParsed.redRoot();
   const auto sentinelNode = findSentinelNode(root, sentinelBegin);
   for (auto p = sentinelNode ? sentinelNode->parentNode() : nullptr; p; p = p->parentNode()) {
     switch (p->kind()) {
@@ -747,6 +749,29 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
           const std::string pw = upperCopy(prev->value);
           if (pw == "ORDER") { result.clause = CstClauseKind::OrderByClause; break; }
           if (pw == "GROUP") { result.clause = CstClauseKind::GroupByClause; break; }
+        }
+      }
+    }
+  }
+
+  if (result.comparisonColumn.empty() && comp) {
+    std::vector<Token> pre;
+    for (const auto &tok : comp->tokens) {
+      if (tok.range.begin >= sentinelBegin) break;
+      if (tok.kind != TokenKind::Comment) pre.push_back(tok);
+    }
+    if (pre.size() >= 2 && pre.back().kind == TokenKind::Symbol &&
+        (pre.back().value == "=" || pre.back().value == "<>" || pre.back().value == "!=" ||
+         pre.back().value == "<" || pre.back().value == "<=" ||
+         pre.back().value == ">" || pre.back().value == ">=")) {
+      const auto &colTok = pre[pre.size() - 2];
+      if (colTok.kind == TokenKind::Word || colTok.kind == TokenKind::Identifier) {
+        result.comparisonColumn = unquoteIdentifier(colTok.value);
+        if (pre.size() >= 4 && pre[pre.size() - 3].kind == TokenKind::Symbol &&
+            pre[pre.size() - 3].value == "." &&
+            (pre[pre.size() - 4].kind == TokenKind::Word ||
+             pre[pre.size() - 4].kind == TokenKind::Identifier)) {
+          result.comparisonQualifier = unquoteIdentifier(pre[pre.size() - 4].value);
         }
       }
     }

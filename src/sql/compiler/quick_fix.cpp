@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/quick_fix.hpp"
+#include "quesail/sql/compiler/refactoring_engine.hpp"
 #include "quesail/sql/cst/editor.hpp"
 #include "quesail/sql/cst/typed_nodes.hpp"
 #include <algorithm>
@@ -1391,6 +1392,20 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
                "Convert SELECT DISTINCT to GROUP BY",
                false,
                commitBatchEdits({{*distinctDelRange, ""}, {{*groupIns, *groupIns}, groupClause}})});
+    }
+  }
+
+  if (cursor != std::string::npos && !source.empty()) {
+    RefactoringRequest req;
+    req.dialect = dialect;
+    req.extension = compilation.options.extension;
+    req.source = source;
+    req.selection = {cursor, cursor};
+    for (const auto &plan : discoverRefactorings(req, catalog, nullptr, names)) {
+      if (!plan.safeToApply || plan.fileEdits.empty() || plan.fileEdits.front().edits.empty())
+        continue;
+      if (plan.kind == RefactoringKind::SafeRenameSymbol) continue;
+      pushFix({plan.id, plan.title, false, plan.fileEdits.front().edits});
     }
   }
 

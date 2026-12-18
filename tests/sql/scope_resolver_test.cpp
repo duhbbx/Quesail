@@ -1,8 +1,11 @@
 #include "quesail/sql/compiler/scope_resolver.hpp"
 #include "quesail/sql/compiler/completion.hpp"
 #include <algorithm>
-#include <cassert>
 #include <iostream>
+#include <stdexcept>
+
+#undef assert
+#define assert(cond) do { if (!(cond)) throw std::runtime_error("Assertion failed at line " + std::to_string(__LINE__) + ": " #cond); } while (0)
 
 using namespace quesail::sql::compiler;
 
@@ -99,11 +102,19 @@ void testDamengProcedureScopeResolution() {
   const std::size_t caret = procSql.find("p_\n") + 2;
   const auto ctx = analyzeCompletionContext(Dialect::Oracle, procSql, caret, &cat, names, dmOpts);
   assert(ctx.insideRoutine);
+  auto ieq = [](std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+      if (std::toupper(static_cast<unsigned char>(a[i])) !=
+          std::toupper(static_cast<unsigned char>(b[i]))) return false;
+    }
+    return true;
+  };
   bool hasParam = false;
   bool hasVar = false;
   for (const auto &sym : ctx.visibleSymbols) {
-    if (sym.name == "p_top" && sym.kind == ScopeSymbolKind::Parameter) hasParam = true;
-    if (sym.name == "v_limit" && sym.kind == ScopeSymbolKind::LocalVariable) hasVar = true;
+    if (ieq(sym.name, "p_top") && sym.kind == ScopeSymbolKind::Parameter) hasParam = true;
+    if (ieq(sym.name, "v_limit") && sym.kind == ScopeSymbolKind::LocalVariable) hasVar = true;
   }
   assert(hasParam && hasVar);
 
@@ -112,7 +123,7 @@ void testDamengProcedureScopeResolution() {
   const auto comp = completeSql(Dialect::Oracle, procSql, caret, &cat, names, compOpts);
   bool suggestedParam = false;
   for (const auto &item : comp.items) {
-    if (item.label == "p_top") suggestedParam = true;
+    if (ieq(item.label, "p_top")) suggestedParam = true;
   }
   assert(suggestedParam);
 }
