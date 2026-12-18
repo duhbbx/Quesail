@@ -48,6 +48,11 @@ public:
     return workspaceIndex_;
   }
 
+  void setWorkspaceRoot(std::string rootDir, std::string cacheFilePath = {});
+  std::optional<compiler::WorkspaceScanStats> lastWorkspaceScanStats() const {
+    return lastWorkspaceScanStats_;
+  }
+
   // Register or refresh an external DDL/schema SQL document for LSP resolution.
   bool loadSchemaSql(std::string_view uri,
                      std::string_view sql,
@@ -100,6 +105,9 @@ private:
   std::uint64_t catalogVersion_ = 1;
   optimizer::StatementCompilationCache compilationCache_;
   compiler::SqlWorkspaceStubIndex workspaceIndex_;
+  std::string workspaceRoot_;
+  std::string workspaceCachePath_;
+  std::optional<compiler::WorkspaceScanStats> lastWorkspaceScanStats_;
   std::unordered_map<std::string, ExternalSchemaDoc> externalSchemas_;
   std::unordered_map<std::string, OpenDocument> documents_;
   bool shutdownRequested_ = false;

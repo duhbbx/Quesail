@@ -700,10 +700,27 @@ bool containsCreateKeyword(std::string_view s) {
   return lower.find("create") != std::string::npos;
 }
 
+std::string fileUriToPath(std::string_view uri) {
+  if (uri.compare(0, 7, "file://") == 0) {
+    std::string p(uri.substr(7));
+    if (p.size() >= 3 && p[0] == '/' &&
+        std::isalpha(static_cast<unsigned char>(p[1])) && p[2] == ':') {
+      p.erase(p.begin());
+    }
+    return p;
+  }
+  return std::string(uri);
+}
+
 } // namespace
 
 SqlLspServer::SqlLspServer(LspServerOptions options)
     : options_(std::move(options)), effectiveCatalog_(options_.catalog) {}
+
+void SqlLspServer::setWorkspaceRoot(std::string rootDir, std::string cacheFilePath) {
+  workspaceRoot_ = std::move(rootDir);
+  workspaceCachePath_ = std::move(cacheFilePath);
+}
 
 bool SqlLspServer::loadSchemaSql(std::string_view uri,
                                  std::string_view sql,
@@ -876,6 +893,19 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
   }
 
   if (method == "initialize") {
+    if (workspaceRoot_.empty() && params) {
+      std::string root = params->getString("rootUri");
+      if (root.empty()) root = params->getString("rootPath");
+      if (!root.empty()) workspaceRoot_ = fileUriToPath(root);
+    }
+    if (!workspaceCachePath_.empty()) {
+      workspaceIndex_.loadFromFile(workspaceCachePath_);
+    }
+    if (!workspaceRoot_.empty()) {
+      lastWorkspaceScanStats_ = workspaceIndex_.scanDirectory(
+          workspaceRoot_, options_.defaultDialect, {}, options_.language);
+    }
+
     auto syncOpts = JsonValue::object();
     syncOpts.set("openClose", true);
     syncOpts.set("change", 2); // TextDocumentSyncKind.Incremental
@@ -1065,6 +1095,9 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
 
   if (method == "shutdown") {
     shutdownRequested_ = true;
+    if (!workspaceCachePath_.empty()) {
+      workspaceIndex_.saveToFile(workspaceCachePath_);
+    }
     resp.outgoingJsonMessages.push_back(makeJsonRpcReply(idVal, JsonValue(nullptr)));
     return resp;
   }

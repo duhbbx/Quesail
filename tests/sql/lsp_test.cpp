@@ -1,6 +1,8 @@
 #include "quesail/sql/lsp/server.hpp"
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -481,6 +483,49 @@ void testPhase40PrefixStateEarlyCutoff() {
   LSP_REQUIRE(a3.cacheMisses == 21);
 }
 
+void testPhase42LspWorkspacePersistenceLifecycle() {
+  namespace fs = std::filesystem;
+  const fs::path tempRoot =
+      fs::temp_directory_path() / "quesail_phase42_lsp_workspace_test";
+  std::error_code ec;
+  fs::remove_all(tempRoot, ec);
+  fs::create_directories(tempRoot, ec);
+
+  {
+    std::ofstream f1(tempRoot / "a.sql");
+    f1 << "CREATE TABLE invoices (id INT PRIMARY KEY, total INT);";
+    std::ofstream f2(tempRoot / "b.sql");
+    f2 << "SELECT i.total FROM invoices i WHERE i.id = 1;";
+  }
+  const std::string cachePath = (tempRoot / ".quesail_stub.qstb").string();
+
+  // First session: cold scan + shutdown persists cache
+  {
+    lsp::SqlLspServer srv;
+    srv.setWorkspaceRoot(tempRoot.string(), cachePath);
+    const auto rInit = srv.handleMessage(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})");
+    LSP_REQUIRE(rInit.outgoingJsonMessages.size() == 1);
+    LSP_REQUIRE(srv.lastWorkspaceScanStats().has_value());
+    LSP_REQUIRE(srv.lastWorkspaceScanStats()->reparsedFiles == 2);
+    LSP_REQUIRE(!srv.workspaceIndex().findUsages("invoices").empty());
+    srv.handleMessage(R"({"jsonrpc":"2.0","id":2,"method":"shutdown"})");
+    LSP_REQUIRE(fs::exists(cachePath, ec));
+  }
+
+  // Second session: warm reload hits cache for both files
+  {
+    lsp::SqlLspServer srv2;
+    srv2.setWorkspaceRoot(tempRoot.string(), cachePath);
+    const auto rInit2 = srv2.handleMessage(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})");
+    LSP_REQUIRE(rInit2.outgoingJsonMessages.size() == 1);
+    LSP_REQUIRE(srv2.lastWorkspaceScanStats().has_value());
+    LSP_REQUIRE(srv2.lastWorkspaceScanStats()->reparsedFiles == 0);
+    LSP_REQUIRE(srv2.lastWorkspaceScanStats()->cacheHitFiles == 2);
+  }
+
+  fs::remove_all(tempRoot, ec);
+}
+
 } // namespace
 
 int main() {
@@ -490,6 +535,7 @@ int main() {
   testPhase38StatementCompilationCacheEarlyCutoff();
   testPhase38LspEarlyCutoffOnIncrementalDidChange();
   testPhase40PrefixStateEarlyCutoff();
-  std::cout << "quesail-sql-lsp-tests (Phases 34-40) passed\n";
+  testPhase42LspWorkspacePersistenceLifecycle();
+  std::cout << "quesail-sql-lsp-tests (Phases 34-42) passed\n";
   return 0;
 }

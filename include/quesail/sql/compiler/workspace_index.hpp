@@ -53,6 +53,20 @@ struct WorkspaceRenamePlan {
   std::size_t totalReplacements = 0;
 };
 
+struct WorkspaceScanOptions {
+  std::size_t maxFiles = 512;
+  std::size_t maxFileBytes = 512 * 1024;
+  std::size_t maxDepth = 8;
+};
+
+struct WorkspaceScanStats {
+  std::size_t scannedFiles = 0;
+  std::size_t reparsedFiles = 0;
+  std::size_t cacheHitFiles = 0;
+  std::size_t removedFiles = 0;
+  std::size_t skippedFiles = 0;
+};
+
 /**
  * Thread-safe, bounded workspace symbol stub index.
  * Aggregates lightweight table/view/routine/column references across open query tabs,
@@ -84,6 +98,14 @@ public:
   WorkspaceRenamePlan computeWorkspaceRename(std::string_view oldObjectName,
                                              std::string_view newObjectName) const;
 
+  bool saveToFile(const std::string &filePath) const;
+  bool loadFromFile(const std::string &filePath);
+
+  WorkspaceScanStats scanDirectory(const std::string &rootDir,
+                                   Dialect defaultDialect,
+                                   WorkspaceScanOptions scanOpts = {},
+                                   LanguageOptions langOpts = {});
+
 private:
   struct StubEntry {
     std::string uri;
@@ -91,6 +113,8 @@ private:
     Dialect dialect = Dialect::PostgreSQL;
     SqlExtension extension = SqlExtension::None;
     std::uint64_t contentHash = 0;
+    std::int64_t mtimeNs = 0;
+    std::uint64_t byteSize = 0;
     std::uint64_t stamp = 0;
     std::vector<WorkspaceReferenceHit> hits;
   };
