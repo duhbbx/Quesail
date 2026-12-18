@@ -1,4 +1,5 @@
 #include "quesail/sql/cst/syntax_tree.hpp"
+#include "quesail/sql/cst/green_cache.hpp"
 #include "parser.hpp"
 #include <algorithm>
 #include <cctype>
@@ -109,7 +110,8 @@ struct TokenizedLeafStream {
 
 TokenizedLeafStream lexIntoGreenTokens(Dialect dialect,
                                          std::string_view source,
-                                         const LanguageOptions &options) {
+                                         const LanguageOptions &options,
+                                         GreenNodeCache *cache) {
   TokenizedLeafStream stream;
   Compilation comp(dialect, std::string(source), options, "<cst>");
   try {
@@ -141,6 +143,17 @@ TokenizedLeafStream lexIntoGreenTokens(Dialect dialect,
     return false;
   };
 
+  auto buildToken = [&](SyntaxKind kind, TokenKind tokenKind, std::string_view text,
+                        std::string_view value, std::vector<GreenTrivia> leading,
+                        std::vector<GreenTrivia> trailing, bool hasError) {
+    if (cache) {
+      return cache->internToken(kind, tokenKind, text, value, std::move(leading),
+                                std::move(trailing), hasError);
+    }
+    return GreenToken::make(kind, tokenKind, std::string(text), std::string(value),
+                            std::move(leading), std::move(trailing), hasError);
+  };
+
   for (const auto &tok : comp.tokens) {
     if (tok.kind == TokenKind::End) continue;
 
@@ -157,16 +170,13 @@ TokenizedLeafStream lexIntoGreenTokens(Dialect dialect,
       continue;
     }
 
-    auto greenTok = std::make_shared<GreenToken>();
-    greenTok->tokenKind = tok.kind;
-    greenTok->text = std::string(source.substr(tokBegin, tokEnd - tokBegin));
-    greenTok->value = tok.value;
-    greenTok->kind =
-        (tok.kind == TokenKind::Symbol && greenTok->text == ";") ? SyntaxKind::Semicolon
-                                                                 : SyntaxKind::Token;
-    greenTok->leadingTrivia = std::move(pendingTrivia);
+    const std::string_view tokRaw = source.substr(tokBegin, tokEnd - tokBegin);
+    const SyntaxKind leafKind =
+        (tok.kind == TokenKind::Symbol && tokRaw == ";") ? SyntaxKind::Semicolon : SyntaxKind::Token;
+    const bool tokErr = pendingOpaque || rangeHasLexError(tokBegin, tokEnd);
+    auto greenTok = buildToken(leafKind, tok.kind, tokRaw, tok.value, std::move(pendingTrivia),
+                               {}, tokErr);
     pendingTrivia.clear();
-    greenTok->hasError = pendingOpaque || rangeHasLexError(tokBegin, tokEnd);
     if (pendingOpaque) {
       stream.lexClean = false;
       pendingOpaque = false;
@@ -180,11 +190,8 @@ TokenizedLeafStream lexIntoGreenTokens(Dialect dialect,
   }
   if (pendingOpaque) stream.lexClean = false;
 
-  auto eofTok = std::make_shared<GreenToken>();
-  eofTok->kind = SyntaxKind::EndOfFile;
-  eofTok->tokenKind = TokenKind::End;
-  eofTok->trailingTrivia = std::move(pendingTrivia);
-  eofTok->hasError = pendingOpaque;
+  auto eofTok = buildToken(SyntaxKind::EndOfFile, TokenKind::End, "", "", {},
+                           std::move(pendingTrivia), pendingOpaque);
   stream.tokens.push_back(std::move(eofTok));
   return stream;
 }
@@ -238,6 +245,22 @@ bool beginsTransactionOnly(const std::vector<std::shared_ptr<const GreenToken>> 
 struct ParsedStatementBuilder {
   std::vector<Diagnostic> diagnostics;
   bool lexClean = true;
+  GreenNodeCache *cache = nullptr;
+
+  std::shared_ptr<const GreenNode> makeNode(
+      SyntaxKind kind,
+      std::vector<GreenNode::Child> children,
+      std::vector<Diagnostic> diags = {},
+      bool hasErrors = false,
+      bool endsWithSemicolon = false,
+      bool cleanBoundary = true) const {
+    if (cache) {
+      return cache->internNode(kind, std::move(children), std::move(diags), hasErrors,
+                               endsWithSemicolon, cleanBoundary);
+    }
+    return GreenNode::make(kind, std::move(children), std::move(diags), hasErrors,
+                           endsWithSemicolon, cleanBoundary);
+  }
 
   // Build structural clauses inside an item vector of tokens/paren-groups/blocks.
   std::vector<GreenNode::Child> structureClauses(std::vector<GreenNode::Child> items,
@@ -298,7 +321,7 @@ struct ParsedStatementBuilder {
                  !isSymbol(fromChildren[i], ",")) {
             joinItems.push_back(std::move(fromChildren[i++]));
           }
-          grouped.push_back(GreenNode::make(SyntaxKind::JoinClause, std::move(joinItems)));
+          grouped.push_back(makeNode(SyntaxKind::JoinClause, std::move(joinItems)));
         } else {
           grouped.push_back(std::move(fromChildren[i++]));
         }
@@ -320,7 +343,7 @@ struct ParsedStatementBuilder {
           cteItems.push_back(std::move(withChildren[i++]));
         }
         if (!cteItems.empty()) {
-          grouped.push_back(GreenNode::make(SyntaxKind::CteDefinition, std::move(cteItems)));
+          grouped.push_back(makeNode(SyntaxKind::CteDefinition, std::move(cteItems)));
         }
         if (i < withChildren.size() && isSymbol(withChildren[i], ",")) {
           grouped.push_back(std::move(withChildren[i++]));
@@ -344,7 +367,7 @@ struct ParsedStatementBuilder {
         if (i < items.size() && (isWord(items[i], "ALL") || isWord(items[i], "DISTINCT"))) {
           setChildren.push_back(std::move(items[i++]));
         }
-        out.push_back(GreenNode::make(SyntaxKind::SetOperationClause, std::move(setChildren)));
+        out.push_back(makeNode(SyntaxKind::SetOperationClause, std::move(setChildren)));
         continue;
       }
 
@@ -397,10 +420,10 @@ struct ParsedStatementBuilder {
                                                                             : std::string_view(fnTok->value))
                                         : std::string{};
               if (w.empty() || !isNonCallKeyword(w)) {
-                auto argList = GreenNode::make(SyntaxKind::ArgumentList, argNode->children, {},
-                                               argNode->hasErrors);
-                foldedCalls.push_back(GreenNode::make(SyntaxKind::FunctionCall,
-                                                      {clauseItems[k], std::move(argList)}));
+                auto argList = makeNode(SyntaxKind::ArgumentList, argNode->children, {},
+                                        argNode->hasErrors);
+                foldedCalls.push_back(makeNode(SyntaxKind::FunctionCall,
+                                               {clauseItems[k], std::move(argList)}));
                 ++k;
                 continue;
               }
@@ -447,7 +470,7 @@ struct ParsedStatementBuilder {
           for (std::size_t k = 0; k < clauseItems.size(); ++k) {
             if (k + 2 < clauseItems.size() && isExprAtom(clauseItems[k]) &&
                 isCompOp(clauseItems[k + 1]) && isExprAtom(clauseItems[k + 2])) {
-              binOut.push_back(GreenNode::make(
+              binOut.push_back(makeNode(
                   SyntaxKind::BinaryExpression,
                   {std::move(clauseItems[k]), std::move(clauseItems[k + 1]),
                    std::move(clauseItems[k + 2])}));
@@ -480,7 +503,7 @@ struct ParsedStatementBuilder {
               }
               if (!singleItem.empty()) {
                 itemListChildren.push_back(
-                    GreenNode::make(SyntaxKind::SelectItem, std::move(singleItem)));
+                    makeNode(SyntaxKind::SelectItem, std::move(singleItem)));
               }
               if (p < clauseItems.size() && isSymbol(clauseItems[p], ",")) {
                 itemListChildren.push_back(std::move(clauseItems[p++]));
@@ -488,14 +511,14 @@ struct ParsedStatementBuilder {
             }
             if (!itemListChildren.empty()) {
               finalSelect.push_back(
-                  GreenNode::make(SyntaxKind::SelectItemList, std::move(itemListChildren)));
+                  makeNode(SyntaxKind::SelectItemList, std::move(itemListChildren)));
             }
             clauseItems = std::move(finalSelect);
           }
         }
       }
 
-      out.push_back(GreenNode::make(*clauseKind, std::move(clauseItems)));
+      out.push_back(makeNode(*clauseKind, std::move(clauseItems)));
     }
     return out;
   }
@@ -528,7 +551,7 @@ struct ParsedStatementBuilder {
                         std::vector<GreenNode::Child> &dest) {
       if (tok->hasError) {
         stmtHasErrors = true;
-        dest.push_back(GreenNode::make(SyntaxKind::ErrorNode, {tok}, {}, true));
+        dest.push_back(makeNode(SyntaxKind::ErrorNode, {tok}, {}, true));
       } else {
         dest.push_back(tok);
       }
@@ -546,7 +569,7 @@ struct ParsedStatementBuilder {
       auto structured = structureClauses(std::move(frame.items), /*insideParen=*/true);
       for (auto &c : structured) parenChildren.push_back(std::move(c));
       if (closer) parenChildren.push_back(closer);
-      auto node = GreenNode::make(
+      auto node = makeNode(
           isSubquery ? SyntaxKind::SubqueryExpression : SyntaxKind::ParenthesizedGroup,
           std::move(parenChildren));
       currentContainer().push_back(std::move(node));
@@ -570,7 +593,7 @@ struct ParsedStatementBuilder {
              frame.kind == FrameKind::Paren ? ")" : "END",
              atSemicolon ? ";" : "<eof>"});
         currentContainer().push_back(
-            GreenNode::make(SyntaxKind::ErrorNode, std::move(errChildren), {}, true));
+            makeNode(SyntaxKind::ErrorNode, std::move(errChildren), {}, true));
       }
     };
 
@@ -599,7 +622,7 @@ struct ParsedStatementBuilder {
           stmtDiagnostics.push_back(
               {DiagnosticCode::ExpectedToken, {errBegin, errEnd}, "Unmatched ')'", "", ")"});
           currentContainer().push_back(
-              GreenNode::make(SyntaxKind::ErrorNode, {tok}, {}, true));
+              makeNode(SyntaxKind::ErrorNode, {tok}, {}, true));
         }
         ++idx;
         continue;
@@ -644,10 +667,10 @@ struct ParsedStatementBuilder {
           blockChildren.push_back(tok);
           if (isBeginEnd) {
             currentContainer().push_back(
-                GreenNode::make(SyntaxKind::BeginEndBlock, std::move(blockChildren)));
+                makeNode(SyntaxKind::BeginEndBlock, std::move(blockChildren)));
           } else {
             currentContainer().push_back(
-                GreenNode::make(SyntaxKind::CaseExpression, std::move(blockChildren)));
+                makeNode(SyntaxKind::CaseExpression, std::move(blockChildren)));
           }
           ++idx;
           continue;
@@ -697,9 +720,9 @@ struct ParsedStatementBuilder {
     }
     if (!lexClean && !endsWithSemicolon) cleanBoundary = false;
 
-    return GreenNode::make(SyntaxKind::Statement, std::move(structuredRoot),
-                           std::move(stmtDiagnostics), stmtHasErrors, endsWithSemicolon,
-                           cleanBoundary);
+    return makeNode(SyntaxKind::Statement, std::move(structuredRoot),
+                    std::move(stmtDiagnostics), stmtHasErrors, endsWithSemicolon,
+                    cleanBoundary);
   }
 };
 
@@ -712,14 +735,16 @@ struct SliceParseOutput {
 
 SliceParseOutput parseSlice(Dialect dialect,
                             std::string_view slice,
-                            const LanguageOptions &options) {
+                            const LanguageOptions &options,
+                            GreenNodeCache *cache) {
   SliceParseOutput out;
-  TokenizedLeafStream lexed = lexIntoGreenTokens(dialect, slice, options);
+  TokenizedLeafStream lexed = lexIntoGreenTokens(dialect, slice, options, cache);
   out.lexClean = lexed.lexClean;
 
   ParsedStatementBuilder builder;
   builder.diagnostics = std::move(lexed.diagnostics);
   builder.lexClean = lexed.lexClean;
+  builder.cache = cache;
 
   std::size_t idx = 0;
   std::size_t stmtOffset = 0;
@@ -733,10 +758,9 @@ SliceParseOutput parseSlice(Dialect dialect,
     out.statements.push_back(std::move(stmt));
   }
   if (!out.eofToken) {
-    auto mutEof = std::make_shared<GreenToken>();
-    mutEof->kind = SyntaxKind::EndOfFile;
-    mutEof->tokenKind = TokenKind::End;
-    out.eofToken = std::move(mutEof);
+    out.eofToken = cache
+        ? cache->internToken(SyntaxKind::EndOfFile, TokenKind::End, "", "", {}, {}, false)
+        : GreenToken::make(SyntaxKind::EndOfFile, TokenKind::End, "", "");
   }
 
   for (const auto &d : builder.diagnostics) {
@@ -901,6 +925,50 @@ const char *syntaxKindName(SyntaxKind kind) {
   return "Unknown";
 }
 
+std::shared_ptr<const GreenToken> GreenToken::make(
+    SyntaxKind kind,
+    compiler::TokenKind tokenKind,
+    std::string text,
+    std::string value,
+    std::vector<GreenTrivia> leadingTrivia,
+    std::vector<GreenTrivia> trailingTrivia,
+    bool hasError,
+    std::uint32_t textSymbol,
+    std::uint32_t valueSymbol) {
+  auto tok = std::make_shared<GreenToken>();
+  tok->kind = kind;
+  tok->tokenKind = tokenKind;
+  tok->text = std::move(text);
+  tok->value = std::move(value);
+  tok->leadingTrivia = std::move(leadingTrivia);
+  tok->trailingTrivia = std::move(trailingTrivia);
+  tok->hasError = hasError;
+  tok->textSymbol = textSymbol;
+  tok->valueSymbol = valueSymbol;
+  std::uint64_t h = 14695981039346656037ULL;
+  h = fnv1aHashU64(h, static_cast<std::uint64_t>(tok->kind));
+  h = fnv1aHashU64(h, static_cast<std::uint64_t>(tok->tokenKind));
+  h = fnv1aHashU64(h, tok->hasError ? 1ULL : 0ULL);
+  h = fnv1aHashU64(h, tok->text.size());
+  h = fnv1aHashBytes(h, tok->text);
+  h = fnv1aHashU64(h, tok->value.size());
+  h = fnv1aHashBytes(h, tok->value);
+  h = fnv1aHashU64(h, tok->leadingTrivia.size());
+  for (const auto &t : tok->leadingTrivia) {
+    h = fnv1aHashU64(h, static_cast<std::uint64_t>(t.kind));
+    h = fnv1aHashU64(h, t.text.size());
+    h = fnv1aHashBytes(h, t.text);
+  }
+  h = fnv1aHashU64(h, tok->trailingTrivia.size());
+  for (const auto &t : tok->trailingTrivia) {
+    h = fnv1aHashU64(h, static_cast<std::uint64_t>(t.kind));
+    h = fnv1aHashU64(h, t.text.size());
+    h = fnv1aHashBytes(h, t.text);
+  }
+  tok->contentHash = h;
+  return tok;
+}
+
 std::size_t GreenToken::leadingWidthBytes() const {
   std::size_t sum = 0;
   for (const auto &t : leadingTrivia) sum += t.widthBytes();
@@ -951,19 +1019,22 @@ std::shared_ptr<const GreenNode> GreenNode::make(SyntaxKind kind,
       const auto &tok = std::get<std::shared_ptr<const GreenToken>>(c);
       totalWidth += tok->widthBytes();
       if (tok->hasError) err = true;
-      h = fnv1aHashU64(h, static_cast<std::uint64_t>(tok->kind));
-      h = fnv1aHashU64(h, tok->widthBytes());
-      h = fnv1aHashBytes(h, tok->text);
+      h = fnv1aHashU64(h, 0ULL);
+      h = fnv1aHashU64(h, tok->contentHash);
     } else {
       const auto &sub = std::get<std::shared_ptr<const GreenNode>>(c);
       totalWidth += sub->widthBytes;
       if (sub->hasErrors) err = true;
+      h = fnv1aHashU64(h, 1ULL);
       h = fnv1aHashU64(h, sub->contentHash);
     }
   }
   node->widthBytes = totalWidth;
   node->hasErrors = err;
-  node->contentHash = fnv1aHashU64(h, static_cast<std::uint64_t>(err ? 1 : 0));
+  const std::uint64_t flags = (err ? 1ULL : 0ULL) |
+                              ((endsWithSemicolon ? 1ULL : 0ULL) << 1) |
+                              ((cleanBoundary ? 1ULL : 0ULL) << 2);
+  node->contentHash = fnv1aHashU64(h, flags);
   return node;
 }
 
@@ -1082,14 +1153,22 @@ std::shared_ptr<const RedNode> RedNode::deepestTokenAt(std::size_t byteOffset) c
 
 CstParseResult parseSqlCst(Dialect dialect,
                            std::string_view source,
-                           LanguageOptions options) {
-  SliceParseOutput sliceOut = parseSlice(dialect, source, options);
+                           LanguageOptions options,
+                           GreenNodeCache *cache) {
+  SliceParseOutput sliceOut = parseSlice(dialect, source, options, cache);
   CstParseResult result;
   result.green = assembleScriptRoot(std::move(sliceOut.statements),
                                     std::move(sliceOut.eofToken),
                                     std::move(sliceOut.unattributedDiagnostics),
                                     result.diagnostics);
   return result;
+}
+
+CstParseResult parseSqlCst(Dialect dialect,
+                           std::string_view source,
+                           LanguageOptions options) {
+  GreenNodeCache localCache;
+  return parseSqlCst(dialect, source, options, &localCache);
 }
 
 namespace {
@@ -1234,13 +1313,19 @@ std::vector<SourceRange> computeCstSelectionChain(const RedNode &root, SourceRan
 IncrementalCstSession::IncrementalCstSession(Dialect dialect,
                                              std::string initialSql,
                                              LanguageOptions options)
-    : dialect_(dialect), options_(options) {
+    : dialect_(dialect),
+      options_(options),
+      cache_(std::make_shared<GreenNodeCache>()) {
   reset(std::move(initialSql));
+}
+
+GreenCacheStats IncrementalCstSession::cacheStats() const {
+  return cache_ ? cache_->stats() : GreenCacheStats{};
 }
 
 void IncrementalCstSession::reset(std::string sql) {
   text_ = std::move(sql);
-  CstParseResult parsed = parseSqlCst(dialect_, text_, options_);
+  CstParseResult parsed = parseSqlCst(dialect_, text_, options_, cache_.get());
   green_ = std::move(parsed.green);
   diagnostics_ = std::move(parsed.diagnostics);
   std::size_t stmts = 0;
@@ -1277,7 +1362,7 @@ IncrementalCstStats IncrementalCstSession::applyEdit(const TextChange &change) {
                             containsCaseInsensitive(text_, "DELIMITER");
   if (oldStmts.size() <= 1 || hasDelimiter ||
       !isValidUtf8Buffer(oldText) || !isValidUtf8Buffer(text_)) {
-    CstParseResult full = parseSqlCst(dialect_, text_, options_);
+    CstParseResult full = parseSqlCst(dialect_, text_, options_, cache_.get());
     green_ = std::move(full.green);
     diagnostics_ = std::move(full.diagnostics);
     std::size_t stmts = 0;
@@ -1318,7 +1403,8 @@ IncrementalCstStats IncrementalCstSession::applyEdit(const TextChange &change) {
   if (prefixCount == oldStmts.size() && clampedBegin >= oldStmtEnd.back()) {
     SliceParseOutput tail = parseSlice(dialect_,
                                        std::string_view(text_).substr(reparseStart),
-                                       options_);
+                                       options_,
+                                       cache_.get());
     std::vector<std::shared_ptr<const GreenNode>> finalStmts = oldStmts;
     const std::size_t reparsedCount = tail.statements.size();
     for (auto &s : tail.statements) finalStmts.push_back(std::move(s));
@@ -1353,7 +1439,7 @@ IncrementalCstStats IncrementalCstSession::applyEdit(const TextChange &change) {
     }
 
     const std::string_view midSlice(text_.data() + reparseStart, newReparseEnd - reparseStart);
-    SliceParseOutput mid = parseSlice(dialect_, midSlice, options_);
+    SliceParseOutput mid = parseSlice(dialect_, midSlice, options_, cache_.get());
 
     const bool atFullEof = (candidateSuffixIdx == oldStmts.size());
     const bool cleanSuffixSplice =

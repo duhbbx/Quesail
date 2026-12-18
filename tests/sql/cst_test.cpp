@@ -1,4 +1,5 @@
 #include "quesail/sql/cst/syntax_tree.hpp"
+#include "quesail/sql/cst/green_cache.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
@@ -626,6 +627,181 @@ void testPhase32OptimizerQuickFixesAndInlayHints() {
   }
 }
 
+void testPhase35StringInterner() {
+  StringInternerConfig cfg;
+  cfg.maxEntries = 3;
+  cfg.maxStringBytes = 8;
+  cfg.maxBytes = 1024;
+  StringInterner interner(cfg);
+
+  const SymbolId s1 = interner.intern("SELECT");
+  const SymbolId s2 = interner.intern("SELECT");
+  const SymbolId s3 = interner.intern("FROM");
+  CST_REQUIRE(s1 != kInvalidSymbol);
+  CST_REQUIRE(s1 == s2);
+  CST_REQUIRE(s3 != kInvalidSymbol && s3 != s1);
+  CST_REQUIRE(interner.lookup("SELECT") == s1);
+  CST_REQUIRE(!interner.lookup("WHERE").has_value());
+  CST_REQUIRE(interner.resolve(s1) == "SELECT");
+  CST_REQUIRE(interner.resolve(s3) == "FROM");
+  CST_REQUIRE(interner.resolve(kInvalidSymbol).empty());
+
+  // Exceeding maxStringBytes should bypass without evicting/failing
+  const SymbolId big = interner.intern("TOO_LONG_IDENTIFIER");
+  CST_REQUIRE(big == kInvalidSymbol);
+
+  // Fill remaining capacity (maxEntries = 3)
+  const SymbolId s4 = interner.intern("WHERE");
+  CST_REQUIRE(s4 != kInvalidSymbol);
+  const SymbolId overCap = interner.intern("GROUP");
+  CST_REQUIRE(overCap == kInvalidSymbol);
+
+  const auto st = interner.stats();
+  CST_REQUIRE(st.entries == 3);
+  CST_REQUIRE(st.hits == 1);
+  CST_REQUIRE(st.misses == 3);
+  CST_REQUIRE(st.bypassed == 2);
+  CST_REQUIRE(st.totalBytes == std::string("SELECT").size() + 4 + 5);
+
+  interner.clear();
+  const auto cleared = interner.stats();
+  CST_REQUIRE(cleared.entries == 0 && cleared.totalBytes == 0 && cleared.hits == 0);
+  CST_REQUIRE(!interner.lookup("SELECT").has_value());
+}
+
+void collectAllTokens(const GreenNode &node, std::vector<const GreenToken *> &out) {
+  for (const auto &c : node.children) {
+    if (std::holds_alternative<std::shared_ptr<const GreenToken>>(c)) {
+      out.push_back(std::get<std::shared_ptr<const GreenToken>>(c).get());
+    } else {
+      collectAllTokens(*std::get<std::shared_ptr<const GreenNode>>(c), out);
+    }
+  }
+}
+
+void testPhase35GreenCacheTokenAndTriviaIsolation() {
+  GreenNodeCache cache;
+  const std::string sql =
+      "SELECT id FROM users;\n"
+      "/*a*/ SELECT id FROM users;\n"
+      "/*b*/ SELECT id FROM users;\n"
+      "/*a*/ SELECT id FROM users;\n";
+
+  const CstParseResult res = parseSqlCst(Dialect::PostgreSQL, sql, {}, &cache);
+  CST_REQUIRE(res.green != nullptr);
+  CST_REQUIRE(res.green->toText() == sql);
+
+  std::vector<const GreenToken *> tokens;
+  collectAllTokens(*res.green, tokens);
+
+  std::vector<const GreenToken *> selectTokens;
+  std::vector<const GreenToken *> idTokens;
+  for (const GreenToken *t : tokens) {
+    if (t->text == "SELECT") selectTokens.push_back(t);
+    if (t->text == "id") idTokens.push_back(t);
+  }
+  CST_REQUIRE(selectTokens.size() == 4);
+  CST_REQUIRE(idTokens.size() == 4);
+
+  // Leading trivia differs between stmt 0 ("\n" none), stmt 1 ("/*a*/ "), stmt 2 ("/*b*/ ")
+  CST_REQUIRE(selectTokens[0] != selectTokens[1]);
+  CST_REQUIRE(selectTokens[1] != selectTokens[2]);
+  // Stmt 1 and stmt 3 have identical leading trivia ("\n" + "/*a*/ ") -> exact pointer reuse
+  CST_REQUIRE(selectTokens[1] == selectTokens[3]);
+
+  // All 4 "id" tokens have identical text and single leading space trivia -> shared pointer!
+  for (std::size_t i = 1; i < idTokens.size(); ++i) {
+    CST_REQUIRE(idTokens[i] == idTokens[0]);
+  }
+}
+
+void collectNodesByKind(const GreenNode &node,
+                        SyntaxKind kind,
+                        std::vector<const GreenNode *> &out) {
+  if (node.kind == kind) out.push_back(&node);
+  for (const auto &c : node.children) {
+    if (std::holds_alternative<std::shared_ptr<const GreenNode>>(c)) {
+      collectNodesByKind(*std::get<std::shared_ptr<const GreenNode>>(c), kind, out);
+    }
+  }
+}
+
+void testPhase35GreenCacheSubtreeDeduplication() {
+  GreenNodeCache cache;
+  const std::string sql =
+      "SELECT COALESCE(a, 0) FROM t1 WHERE id = 1;\n"
+      "SELECT COALESCE(a, 0) FROM t1 WHERE id = 1;\n";
+
+  const CstParseResult res = parseSqlCst(Dialect::PostgreSQL, sql, {}, &cache);
+  CST_REQUIRE(res.green != nullptr);
+  CST_REQUIRE(res.green->toText() == sql);
+
+  std::vector<const GreenNode *> calls;
+  std::vector<const GreenNode *> items;
+  std::vector<const GreenNode *> wheres;
+  collectNodesByKind(*res.green, SyntaxKind::FunctionCall, calls);
+  collectNodesByKind(*res.green, SyntaxKind::SelectItem, items);
+  collectNodesByKind(*res.green, SyntaxKind::WhereClause, wheres);
+
+  CST_REQUIRE(calls.size() == 2 && calls[0] == calls[1]);
+  CST_REQUIRE(items.size() == 2 && items[0] == items[1]);
+  CST_REQUIRE(wheres.size() == 2 && wheres[0] == wheres[1]);
+
+  // Note: stmt 0 has no leading newline on SELECT while stmt 1 starts with '\n', so top Statement
+  // tokens differ by trivia; a third identical line reuses the Statement node pointer itself.
+  const std::string sql3 = sql + "SELECT COALESCE(a, 0) FROM t1 WHERE id = 1;\n";
+  const CstParseResult res3 = parseSqlCst(Dialect::PostgreSQL, sql3, {}, &cache);
+  CST_REQUIRE(res3.green->toText() == sql3);
+  std::vector<const GreenNode *> stmts;
+  collectNodesByKind(*res3.green, SyntaxKind::Statement, stmts);
+  CST_REQUIRE(stmts.size() == 3);
+  CST_REQUIRE(stmts[0] != stmts[1]);
+  CST_REQUIRE(stmts[1] == stmts[2]);
+}
+
+void testPhase35IncrementalCacheAndLargeScriptBenchmark() {
+  std::string script;
+  script.reserve(40000);
+  for (int i = 0; i < 500; ++i) {
+    if (i % 2 == 0) {
+      script += "SELECT COALESCE(id, 0), email FROM users WHERE org_id = 10;\n";
+    } else {
+      script += "INSERT INTO audit_log (user_id, event_name) VALUES (1, 'login');\n";
+    }
+  }
+
+  IncrementalCstSession session(Dialect::PostgreSQL, script);
+  CST_REQUIRE(session.greenRoot()->toText() == session.text());
+  const auto initCache = session.cacheStats();
+  CST_REQUIRE(initCache.tokenHits > 0);
+  CST_REQUIRE(initCache.nodeHits > 0);
+  const std::uint64_t totalTokLookups =
+      initCache.tokenHits + initCache.tokenMisses + initCache.tokenBypassed;
+  CST_REQUIRE(totalTokLookups > 0);
+  CST_REQUIRE(initCache.tokenHits * 100 / totalTokLookups > 80);
+
+  // Bounded capacity test
+  GreenNodeCacheConfig smallCfg;
+  smallCfg.maxTokens = 12;
+  smallCfg.maxNodes = 8;
+  GreenNodeCache boundedCache(smallCfg);
+  const CstParseResult boundedRes = parseSqlCst(Dialect::PostgreSQL, script, {}, &boundedCache);
+  CST_REQUIRE(boundedRes.green->toText() == script);
+  const auto boundedStats = boundedCache.stats();
+  CST_REQUIRE(boundedStats.cachedTokens <= smallCfg.maxTokens);
+  CST_REQUIRE(boundedStats.cachedNodes <= smallCfg.maxNodes);
+
+  // Incremental edit triggers reparsing of edited statement while hitting cache & reusing prefixes
+  const std::size_t pos = session.text().find("org_id = 10");
+  CST_REQUIRE(pos != std::string::npos);
+  const auto incStats = session.applyEdit({{pos + 9, pos + 11}, "20"});
+  CST_REQUIRE(session.greenRoot()->toText() == session.text());
+  CST_REQUIRE(incStats.totalStatements == 500);
+  CST_REQUIRE(incStats.reusedSubtrees == 499);
+  const auto afterStats = session.cacheStats();
+  CST_REQUIRE(afterStats.tokenHits >= initCache.tokenHits);
+}
+
 } // namespace
 
 int main() {
@@ -639,6 +815,10 @@ int main() {
   testDeterministicEditingFuzzSuite1000Cases();
   testPhase32OptimizerQuickFixesAndInlayHints();
   testPhase34ExpressionLevelCstNodes();
-  std::cout << "quesail-sql-cst-tests (Phases 28-34) passed\n";
+  testPhase35StringInterner();
+  testPhase35GreenCacheTokenAndTriviaIsolation();
+  testPhase35GreenCacheSubtreeDeduplication();
+  testPhase35IncrementalCacheAndLargeScriptBenchmark();
+  std::cout << "quesail-sql-cst-tests (Phases 28-35) passed\n";
   return 0;
 }
