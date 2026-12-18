@@ -427,7 +427,7 @@ add_dependencies(quesail_core quesail_i18n_packs)
 set_source_files_properties(src/core/i18n.cpp PROPERTIES
     COMPILE_DEFINITIONS "QUESAIL_BUILD_I18N_DIR=\"${quesail_i18n_out_dir}\";QUESAIL_SOURCE_I18N_DIR=\"${CMAKE_SOURCE_DIR}/resources/i18n\"")
 
-if(APPLE AND CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
+if(NOT QUESAIL_ENABLE_COVERAGE AND APPLE AND CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
     set_property(SOURCE src/core/chart_model.cpp APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2>")
 endif()
 

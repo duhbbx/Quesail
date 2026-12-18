@@ -1,7 +1,10 @@
 # Core, desktop, driver, and tool regression tests.
 
 function(quesail_add_core_test target_name test_name)
-    cmake_parse_arguments(ARG "" "TIMEOUT" "SOURCES;LIBS;INCLUDES;DEFS;DEPS" ${ARGN})
+    cmake_parse_arguments(ARG "" "TIMEOUT" "SOURCES;LIBS;INCLUDES;DEFS;DEPS;LABELS" ${ARGN})
+    if(NOT ARG_LABELS)
+        set(ARG_LABELS unit)
+    endif()
     add_executable(${target_name} ${ARG_SOURCES})
     target_link_libraries(${target_name} PRIVATE quesail_core ${ARG_LIBS} ${QUESAIL_QT}::Test)
     if(ARG_INCLUDES)
@@ -15,15 +18,19 @@ function(quesail_add_core_test target_name test_name)
     endif()
     quesail_apply_host_qt_tools(${target_name})
     add_test(NAME ${test_name} COMMAND ${target_name})
+    set_tests_properties(${test_name} PROPERTIES LABELS "${ARG_LABELS}")
     if(ARG_TIMEOUT)
         set_tests_properties(${test_name} PROPERTIES TIMEOUT ${ARG_TIMEOUT})
     endif()
 endfunction()
 
 function(quesail_add_desktop_test target_name test_name)
-    cmake_parse_arguments(ARG "PCH" "TIMEOUT;ENVIRONMENT" "SOURCES;QRC;LIBS;DEPS" ${ARGN})
+    cmake_parse_arguments(ARG "PCH" "TIMEOUT;ENVIRONMENT" "SOURCES;QRC;LIBS;DEPS;LABELS" ${ARGN})
     if(NOT ARG_QRC)
         set(ARG_QRC resources/branding/quesail.qrc ${quesail_icon_resources})
+    endif()
+    if(NOT ARG_LABELS)
+        set(ARG_LABELS desktop-offscreen)
     endif()
     add_executable(${target_name} ${ARG_SOURCES} ${ARG_QRC})
     target_link_libraries(${target_name} PRIVATE quesail_desktop ${ARG_LIBS} ${QUESAIL_QT}::Test)
@@ -37,6 +44,7 @@ function(quesail_add_desktop_test target_name test_name)
         add_dependencies(${target_name} ${ARG_DEPS})
     endif()
     add_test(NAME ${test_name} COMMAND ${target_name})
+    set_tests_properties(${test_name} PROPERTIES LABELS "${ARG_LABELS}")
     if(ARG_ENVIRONMENT)
         set_tests_properties(${test_name} PROPERTIES ENVIRONMENT "${ARG_ENVIRONMENT}")
     else()
@@ -147,7 +155,7 @@ add_executable(quesail-sql-conversion-diff tests/sql_conversion_diff_test.cpp)
 target_link_libraries(quesail-sql-conversion-diff PRIVATE quesail_sql_frontend SQLite::SQLite3)
 set_target_properties(quesail-sql-conversion-diff PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF)
 add_test(NAME quesail-sql-conversion-diff COMMAND quesail-sql-conversion-diff)
-set_tests_properties(quesail-sql-conversion-diff PROPERTIES TIMEOUT 30)
+set_tests_properties(quesail-sql-conversion-diff PROPERTIES TIMEOUT 30 LABELS "sql;unit")
 
 quesail_add_core_test(quesail-native-driver-tests quesail-native-drivers
     SOURCES tests/native_driver_test.cpp
@@ -267,6 +275,7 @@ quesail_add_desktop_test(quesail-redis-ops-tools-tests quesail-redis-ops-tools
 quesail_add_core_test(quesail-postgres-tests quesail-postgres
     SOURCES tests/postgres_test.cpp
     DEPS quesail-federate
+    LABELS live-db
     TIMEOUT 120)
 
 if(MYSQL_FOUND)
@@ -276,11 +285,13 @@ if(MYSQL_FOUND)
         LIBS ${QUESAIL_QT}::Network
         DEFS QUESAIL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
         DEPS quesail-federate
+        LABELS live-db
         TIMEOUT 60)
     quesail_add_core_test(quesail-mariadb-tests quesail-mariadb
         SOURCES tests/mysql_schema_test.cpp
         LIBS ${QUESAIL_QT}::Network
         DEFS QUESAIL_MARIADB_TEST=1 QUESAIL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+        LABELS live-db
         TIMEOUT 180)
     quesail_add_core_test(quesail-mysql-auth-tests quesail-mysql-auth
         SOURCES tests/mysql_native_auth_test.cpp
@@ -293,6 +304,7 @@ if(QUESAIL_WITH_ORACLE AND NOT CMAKE_CROSSCOMPILING)
     quesail_add_core_test(quesail-oracle-tests quesail-oracle
         SOURCES tests/oracle_test.cpp
         LIBS ${QUESAIL_QT}::Network
+        LABELS live-db
         TIMEOUT 360)
 endif()
 

@@ -21,10 +21,14 @@ endif()
 
 option(QUESAIL_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehavioritizer" OFF)
 option(QUESAIL_ENABLE_TSAN "Enable ThreadSanitizer (mutually exclusive with ASan/UBSan)" OFF)
+option(QUESAIL_ENABLE_COVERAGE "Enable source-based code coverage instrumentation (Clang llvm-cov / GCC gcov)" OFF)
 option(QUESAIL_SEPARATE_DEBUG_SYMBOLS "Emit debug symbols in Release builds for split symbol archiving" OFF)
 
 if(QUESAIL_ENABLE_SANITIZERS AND QUESAIL_ENABLE_TSAN)
     message(FATAL_ERROR "QUESAIL_ENABLE_SANITIZERS and QUESAIL_ENABLE_TSAN cannot be enabled together")
+endif()
+if(QUESAIL_ENABLE_COVERAGE AND (QUESAIL_ENABLE_SANITIZERS OR QUESAIL_ENABLE_TSAN))
+    message(FATAL_ERROR "QUESAIL_ENABLE_COVERAGE cannot be enabled together with sanitizers")
 endif()
 if(QUESAIL_ENABLE_SANITIZERS AND NOT MSVC)
     add_compile_options(-O1 -g1 -fsanitize=address,undefined -fno-omit-frame-pointer)
@@ -33,6 +37,24 @@ endif()
 if(QUESAIL_ENABLE_TSAN AND NOT MSVC)
     add_compile_options(-O1 -g1 -fsanitize=thread -fno-omit-frame-pointer)
     add_link_options(-fsanitize=thread -fno-omit-frame-pointer)
+endif()
+if(QUESAIL_ENABLE_COVERAGE AND NOT MSVC)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        add_compile_options(
+            $<$<COMPILE_LANGUAGE:C,CXX>:-O1>
+            $<$<COMPILE_LANGUAGE:C,CXX>:-g1>
+            $<$<COMPILE_LANGUAGE:C,CXX>:-fprofile-instr-generate>
+            $<$<COMPILE_LANGUAGE:C,CXX>:-fcoverage-mapping>)
+        add_link_options(-fprofile-instr-generate -fcoverage-mapping)
+    elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        add_compile_options(
+            $<$<COMPILE_LANGUAGE:C,CXX>:-Og>
+            $<$<COMPILE_LANGUAGE:C,CXX>:-g1>
+            $<$<COMPILE_LANGUAGE:C,CXX>:--coverage>)
+        add_link_options(--coverage)
+    else()
+        message(WARNING "QUESAIL_ENABLE_COVERAGE is not supported for compiler ${CMAKE_CXX_COMPILER_ID}")
+    endif()
 endif()
 
 if(QUESAIL_SEPARATE_DEBUG_SYMBOLS)
@@ -44,20 +66,22 @@ if(QUESAIL_SEPARATE_DEBUG_SYMBOLS)
     endif()
 endif()
 
-if(MSVC)
-    # /DEBUG disables /OPT:REF and /OPT:ICF by default; re-enable both in Release builds.
-    add_link_options($<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
-elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-    add_compile_options(
-        $<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:C,CXX>>:-ffunction-sections>
-        $<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:C,CXX>>:-fdata-sections>)
-    add_link_options($<$<CONFIG:Release>:-Wl,--gc-sections>)
-elseif(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    add_link_options($<$<CONFIG:Release>:-Wl,-dead_strip>)
+if(NOT QUESAIL_ENABLE_COVERAGE)
+    if(MSVC)
+        # /DEBUG disables /OPT:REF and /OPT:ICF by default; re-enable both in Release builds.
+        add_link_options($<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+        add_compile_options(
+            $<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:C,CXX>>:-ffunction-sections>
+            $<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:C,CXX>>:-fdata-sections>)
+        add_link_options($<$<CONFIG:Release>:-Wl,--gc-sections>)
+    elseif(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        add_link_options($<$<CONFIG:Release>:-Wl,-dead_strip>)
+    endif()
 endif()
 
 option(QUESAIL_OPTIMIZE_SIZE "Optimize Release builds for smaller binary size (-Os / /O1)" ON)
-if(QUESAIL_OPTIMIZE_SIZE)
+if(QUESAIL_OPTIMIZE_SIZE AND NOT QUESAIL_ENABLE_COVERAGE)
     if(MSVC)
         foreach(_lang_var CMAKE_C_FLAGS_RELEASE CMAKE_CXX_FLAGS_RELEASE)
             if(DEFINED ${_lang_var})

@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "tolerance_pct": 0.5,
+  "diff_thresholds_pct": {
+    "sql_compiler": 80.0,
+    "sql_optimizer": 80.0,
+    "core": 70.0,
+    "desktop": 50.0,
+    "drivers": 40.0,
+    "go_services": 60.0,
+    "go_workers": 60.0,
+    "go_terraform": 60.0
+  },
+  "layers": {
+    "sql_compiler": {
+      "covered_lines": 164362,
+      "total_lines": 188312,
+      "line_pct": 87.28
+    },
+    "sql_optimizer": {
+      "covered_lines": 24823,
+      "total_lines": 31890,
+      "line_pct": 77.84
+    },
+    "core": {
+      "covered_lines": 138278,
+      "total_lines": 222069,
+      "line_pct": 62.27
+    },
+    "drivers": {
+      "covered_lines": 3708,
+      "total_lines": 13229,
+      "line_pct": 28.03
+    },
+    "desktop": {
+      "covered_lines": 94817,
+      "total_lines": 165703,
+      "line_pct": 57.22
+    },
+    "go_services": {
+      "covered_lines": 20031,
+      "total_lines": 39911,
+      "line_pct": 50.19
+    },
+    "go_workers": {
+      "covered_lines": 75,
+      "total_lines": 1400,
+      "line_pct": 5.36
+    },
+    "go_terraform": {
+      "covered_lines": 44,
+      "total_lines": 79,
+      "line_pct": 55.7
+    }
+  }
+}

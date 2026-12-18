@@ -111,7 +111,7 @@ jobs:
           elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
             export QUESAIL_DIFF_BASE="HEAD~1"
           fi
-          python3 -m py_compile scripts/bundle-offline-drivers.py scripts/check-staged-secrets.py scripts/generate-release-manifest.py scripts/prepare-release.py scripts/check-thread-safety.py scripts/archive-debug-symbols.py scripts/check-file-line-limits.py scripts/check-arch-boundaries.py scripts/check-cpp-static.py
+          python3 -m py_compile scripts/bundle-offline-drivers.py scripts/check-staged-secrets.py scripts/generate-release-manifest.py scripts/prepare-release.py scripts/check-thread-safety.py scripts/archive-debug-symbols.py scripts/check-file-line-limits.py scripts/check-arch-boundaries.py scripts/check-cpp-static.py scripts/check-coverage.py
           python3 scripts/bundle-offline-drivers.py list --verify-catalog
           python3 scripts/check-staged-secrets.py --all
           bash scripts/check-ui-standards.sh
@@ -185,7 +185,7 @@ jobs:
           cmake --build build-asan --parallel "$(nproc)" \
             --target quesail_core quesail_desktop_ui quesail_desktop_editor quesail_desktop_infra quesail_desktop_transfer quesail_desktop_design quesail_desktop_core
           cmake --build build-asan --parallel 1 \
-            --target quesail-security-logging-tests quesail-tests quesail-i18n-fk-tests quesail-theme-system-tests quesail-result-export-tests quesail-ui-tests quesail-sql-fuzz-regression
+            --target quesail-security-logging-tests quesail-tests quesail-i18n-fk-tests quesail-theme-system-tests quesail-result-export-tests quesail-ui-tests quesail-sql-fuzz-regression quesail-multi-query-tests quesail-worker-protocol-tests quesail-desktop-track1-security-tests
           ccache -s || true
       - name: Run sanitizer tests with JUnit XML
         env:
@@ -195,7 +195,7 @@ jobs:
         run: |
           ctest --test-dir build-asan --output-on-failure \
             --output-junit "$PWD/build-asan/asan-junit.xml" \
-            -R "^(quesail-security-logging|quesail-core|quesail-i18n-fk|quesail-theme-system|quesail-result-export|quesail-sql-fuzz-regression)$"
+            -R "^(quesail-security-logging|quesail-core|quesail-i18n-fk|quesail-theme-system|quesail-result-export|quesail-sql-fuzz-regression|quesail-multi-query|quesail-worker-protocol|quesail-desktop-track1-security)$"
           ./build-asan/quesail-ui-tests dataGeneratorSwitchConnectionsWithoutJdbc allSupportedDialectsDataGeneratorSmoke
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -302,15 +302,30 @@ jobs:
           cache-dependency-path: |
             services/web-api/go.sum
             deploy/terraform/terraform-provider-quesail/go.sum
-      - name: Run go vet and race tests across Go modules
+      - name: Run go vet, race tests and coverage across Go modules
         run: |
-          (cd services/web-api && go vet ./... && go test -race -count=1 ./...)
-          (cd deploy/terraform/terraform-provider-quesail && go vet ./... && go test -race -count=1 ./...)
+          (cd services/web-api && go vet ./...)
+          (cd deploy/terraform/terraform-provider-quesail && go vet ./...)
           for mod in apps/tools/*_worker/go.mod; do
             dir="$(dirname "$mod")"
             echo "Checking $dir..."
             (cd "$dir" && go vet ./...)
           done
+          python3 scripts/check-coverage.py --go \
+            --baseline scripts/coverage-baseline.json \
+            --enforce-baseline \
+            --markdown-out go-coverage.md \
+            --json-out go-coverage.json
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            cat go-coverage.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: go-coverage-report
+          path: |
+            go-coverage.md
+            go-coverage.json
       - name: Advisory Go lint & vulnerability scan
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest || true
@@ -375,7 +390,7 @@ jobs:
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld"
           cmake --build build-tsan --parallel "$(nproc)" \
-            --target quesail-sql-workspace-index-tests quesail-sql-scope-resolver quesail-sql-refactoring quesail-sql-fuzz-regression quesail-security-logging-tests
+            --target quesail-sql-workspace-index-tests quesail-sql-scope-resolver quesail-sql-refactoring quesail-sql-fuzz-regression quesail-security-logging-tests quesail-multi-query-tests
           ccache -s || true
       - name: Run TSan suite with JUnit XML
         env:
@@ -384,9 +399,81 @@ jobs:
         run: |
           ctest --test-dir build-tsan --output-on-failure \
             --output-junit "$PWD/build-tsan/tsan-junit.xml" \
-            -R "^(quesail-sql-workspace-index|quesail-sql-scope-resolver|quesail-sql-refactoring|quesail-sql-fuzz-regression|quesail-security-logging)$"
+            -R "^(quesail-sql-workspace-index|quesail-sql-scope-resolver|quesail-sql-refactoring|quesail-sql-fuzz-regression|quesail-security-logging|quesail-multi-query)$"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: tsan-junit
           path: build-tsan/tsan-junit.xml
+
+  offline-tests-coverage:
+    needs: [changes]
+    if: needs.changes.outputs.code_changed == 'true'
+    name: Full Offline CTest Suite & C++ Coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-cov-ubuntu24-${{ github.sha }}
+          restore-keys: |
+            ccache-cov-ubuntu24-
+      - name: Install Qt6, Clang/LLVM & build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang llvm lld cmake ninja-build python3 pkg-config ccache \
+            qt6-base-dev qt6-qpa-plugins qt6-5compat-dev qt6-websockets-dev \
+            libsqlite3-dev libssl-dev libpq-dev default-libmysqlclient-dev \
+            libhiredis-dev libssh2-1-dev unixodbc-dev
+      - name: Configure and build offline suites with Clang coverage
+        env:
+          CC: clang
+          CXX: clang++
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_MAXSIZE: 2G
+          CCACHE_COMPRESS: '1'
+        run: |
+          cmake -S . -B build-cov -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DQUESAIL_BUNDLE_HIREDIS=ON -DQUESAIL_ENABLE_COVERAGE=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld"
+          cmake --build build-cov --parallel "$(nproc)"
+          ccache -s || true
+      - name: Run full offline CTest suites & report C++ coverage
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          DIFF_BASE=""
+          if [[ "${{ github.event_name }}" == "pull_request" && -n "${{ github.event.pull_request.base.sha }}" ]]; then
+            DIFF_BASE="${{ github.event.pull_request.base.sha }}"
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            DIFF_BASE="HEAD~1"
+          fi
+          EXTRA_ARGS=()
+          if [[ -n "$DIFF_BASE" ]]; then
+            EXTRA_ARGS+=(--diff-base "$DIFF_BASE")
+          fi
+          python3 scripts/check-coverage.py \
+            --cpp-build-dir build-cov \
+            --run-tests \
+            --compiler clang \
+            --baseline scripts/coverage-baseline.json \
+            --markdown-out coverage-summary.md \
+            --json-out coverage-report.json \
+            "${EXTRA_ARGS[@]}"
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            cat coverage-summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: cpp-coverage-report
+          path: |
+            coverage-summary.md
+            coverage-report.json
+            build-cov/coverage.lcov
