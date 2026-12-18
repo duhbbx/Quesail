@@ -302,6 +302,7 @@ void DataTransferPane::buildTopTaskBar(QVBoxLayout *root) {
     taskSelect_->setObjectName(QStringLiteral("transferTaskSelect"));
     taskSelect_->setProperty("elideCurrentText", true);
     taskSelect_->setMinimumWidth(200);
+    taskSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
 
     newTaskButton_ = new quesail::ui::Button(QStringLiteral("新建任务"),
                                              QStringLiteral("transferNewTask"),
@@ -428,6 +429,7 @@ void DataTransferPane::buildPageConnectAssess() {
     sourceConnSelect_->setProperty("elideCurrentText", true);
     sourceConnSelect_->setMinimumWidth(160);
     sourceConnSelect_->enableTextFilter();
+    sourceConnSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
 
     auto *srcSchemaLbl = new QLabel(QStringLiteral("源 Schema"), endpointCard);
     sourceSchemaSelect_ = new quesail::ui::ContextSelect(endpointCard);
@@ -458,6 +460,7 @@ void DataTransferPane::buildPageConnectAssess() {
     targetConnSelect_->setProperty("elideCurrentText", true);
     targetConnSelect_->setMinimumWidth(160);
     targetConnSelect_->enableTextFilter();
+    targetConnSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
 
     auto *dstSchemaLbl = new QLabel(QStringLiteral("目标 Schema"), endpointCard);
     targetSchemaSelect_ = new quesail::ui::ContextSelect(endpointCard);
@@ -1603,6 +1606,7 @@ void DataTransferPane::buildPageExecutionMonitor() {
     remigrateTableSelect_->setObjectName(QStringLiteral("transferRemigrateTableSelect"));
     remigrateTableSelect_->setProperty("elideCurrentText", true);
     remigrateTableSelect_->setMinimumWidth(170);
+    remigrateTableSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
 
     remigrateTableButton_ = new quesail::ui::Button(QStringLiteral("单表重迁"),
                                                     QStringLiteral("transferRemigrateTableBtn"),

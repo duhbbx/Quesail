@@ -158,9 +158,11 @@ void ServerOpsPane::initLayout(QVector<quesail::ConnectionProfile> profiles, boo
     } else {
         serverPromptLabel_ = new QLabel("目标 SSH 主机");
         topRow->addWidget(serverPromptLabel_);
-        serverSelect_ = new Select;
-        serverSelect_->setObjectName("serverOpsHostSelect");
-        serverSelect_->setMinimumWidth(240);
+        auto *serverSel = new Select;
+        serverSel->setObjectName("serverOpsHostSelect");
+        serverSel->setMinimumWidth(240);
+        serverSel->setSearchMode(Select::SearchMode::Always);
+        serverSelect_ = serverSel;
         topRow->addWidget(serverSelect_);
 
         auto *refreshBtn = new Button("刷新进程与服务", "serverOpsRefresh", Icon::Refresh);

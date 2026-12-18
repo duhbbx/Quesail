@@ -165,32 +165,84 @@ void applyContextPickerPopupTheme(QWidget *popup) {
 
 class ContextSelect::OptionFilter final : public QSortFilterProxyModel {
 public:
-    OptionFilter(View view, QObject* parent) : QSortFilterProxyModel(parent), fields_(view == View::FieldList) {}
+    OptionFilter(View view, QObject* parent) : QSortFilterProxyModel(parent), view_(view) {}
 
     void setNeedle(const QString& text) {
-        needle_ = text;
-        setFilterFixedString(text);
+        const QString next = text.trimmed();
+        if (needle_ == next)
+            return;
+        needle_ = next;
+        invalidateFilter();
     }
 
     QModelIndex preferred(const QModelIndex& first) const {
-        if (!fields_ || !first.isValid() || needle_.isEmpty()) return first;
-        // Prefer a literal name over an earlier match with separators removed.
-        const auto exact = match(first, Qt::DisplayRole, needle_, 1, Qt::MatchFixedString);
-        return exact.isEmpty() ? first : exact.front();
+        if (!first.isValid() || needle_.isEmpty())
+            return first;
+        const QModelIndex root = first.parent();
+        QModelIndex bestLeaf;
+        SubsequenceMatch bestLeafMatch;
+        QModelIndex bestAny;
+        SubsequenceMatch bestAnyMatch;
+        int visited = 0;
+        const auto scan = [&](auto&& self, const QModelIndex& parent) -> void {
+            const int rows = rowCount(parent);
+            for (int r = 0; r < rows && visited < 512; ++r) {
+                ++visited;
+                const QModelIndex idx = index(r, first.column(), parent);
+                const bool hasKids = hasChildren(idx);
+                if (idx.flags().testFlag(Qt::ItemIsEnabled) && idx.flags().testFlag(Qt::ItemIsSelectable)) {
+                    const QString displayText = idx.data(Qt::DisplayRole).toString();
+                    const QString pathText = idx.data(TreePathRole).toString();
+                    SubsequenceMatch m = matchSubsequenceQuery(displayText, needle_, view_ == View::FieldList);
+                    if (!pathText.isEmpty() && pathText != displayText) {
+                        const SubsequenceMatch pm = matchSubsequenceQuery(pathText, needle_, view_ == View::FieldList);
+                        if (isBetterSubsequenceMatch(pm, m))
+                            m = pm;
+                    }
+                    if (m.matched) {
+                        if (!bestAny.isValid() || isBetterSubsequenceMatch(m, bestAnyMatch)) {
+                            bestAny = idx;
+                            bestAnyMatch = m;
+                        }
+                        if (!hasKids && (!bestLeaf.isValid() || isBetterSubsequenceMatch(m, bestLeafMatch))) {
+                            bestLeaf = idx;
+                            bestLeafMatch = m;
+                        }
+                    }
+                }
+                if (hasKids)
+                    self(self, idx);
+            }
+        };
+        scan(scan, root);
+        if (view_ == View::Tree && bestLeaf.isValid())
+            return bestLeaf;
+        return bestAny.isValid() ? bestAny : first;
     }
 
 protected:
     bool filterAcceptsRow(int row, const QModelIndex& parent) const override {
-        if (!fields_) return QSortFilterProxyModel::filterAcceptsRow(row, parent);
-        if (needle_.isEmpty()) return true;
-        // Filter only the popup, preserving column names and source identities.
-        auto name = sourceModel()->index(row, filterKeyColumn(), parent).data().toString();
-        if (!needle_.contains(QLatin1Char('_'))) name.remove(QLatin1Char('_'));
-        return name.contains(needle_, Qt::CaseInsensitive);
+        if (needle_.isEmpty())
+            return true;
+        const auto* src = sourceModel();
+        if (!src)
+            return true;
+        const QModelIndex idx = src->index(row, filterKeyColumn(), parent);
+        const QString displayText = idx.data(Qt::DisplayRole).toString();
+        if (matchSubsequenceQuery(displayText, needle_, view_ == View::FieldList).matched)
+            return true;
+        if (view_ == View::Tree) {
+            const QString pathText = idx.data(TreePathRole).toString();
+            if (!pathText.isEmpty() && pathText != displayText &&
+                matchSubsequenceQuery(pathText, needle_, false).matched) {
+                return true;
+            }
+        }
+        return false;
     }
 
 private:
-    const bool fields_;
+    const View view_;
     QString needle_;
 };
 
@@ -253,13 +305,8 @@ ContextSelect::ContextSelect(QWidget* parent, View view)
         layoutPopup(false);
         const auto first = filter_->index(0, modelColumn(), options_->rootIndex());
         auto current = filter_->preferred(first);
-        if (tree_ && !text.trimmed().isEmpty() && first.isValid()) {
-            const auto matches = filter_->match(first, TreePathRole, text.trimmed(), 1,
-                                                Qt::MatchContains | Qt::MatchRecursive);
-            if (!matches.isEmpty()) current = matches.front();
-            if (footer_ && filter_->hasChildren(current))
-                current = filter_->index(0, 0, current);
-        }
+        if (tree_ && footer_ && filter_->hasChildren(current))
+            current = filter_->index(0, 0, current);
         options_->setCurrentIndex(current);
         options_->scrollTo(current);
     });

@@ -1820,6 +1820,72 @@ private slots:
         result=searchDatabase(profile,request,token);
         QCOMPARE(result.hits.size(),1);
         QCOMPARE(result.hits.front().node.name,QString("item_view"));
+
+        // Case-sensitive vs case-insensitive search across match modes and SQL data.
+        request.scope = DatabaseSearchScope::ObjectNames;
+        request.mode = DatabaseSearchMode::Contains;
+        request.text = "ITEMS";
+        request.caseSensitive = false;
+        QCOMPARE(searchDatabase(profile, request, token).hits.size(), 1);
+        request.caseSensitive = true;
+        QCOMPARE(searchDatabase(profile, request, token).hits.size(), 0);
+        for (const auto mode : {DatabaseSearchMode::StartsWith, DatabaseSearchMode::Exact,
+                                DatabaseSearchMode::WholeWord, DatabaseSearchMode::Regex}) {
+            request.mode = mode;
+            request.text = mode == DatabaseSearchMode::Exact ? "ITEM_VIEW"
+                : mode == DatabaseSearchMode::WholeWord ? "ITEM_VIEW"
+                : mode == DatabaseSearchMode::Regex ? "^ITEM_VIEW$"
+                : "ITEM_V";
+            request.caseSensitive = false;
+            QVERIFY(!searchDatabase(profile, request, token).hits.isEmpty());
+            request.caseSensitive = true;
+            QVERIFY(searchDatabase(profile, request, token).hits.isEmpty());
+        }
+        request.scope = DatabaseSearchScope::Data;
+        request.mode = DatabaseSearchMode::Contains;
+        request.text = "NEEDLE";
+        request.caseSensitive = false;
+        QVERIFY(!searchDatabase(profile, request, token).hits.isEmpty());
+        request.caseSensitive = true;
+        QVERIFY(searchDatabase(profile, request, token).hits.isEmpty());
+
+        // Empty search query lists objects in selected scope/kinds without error or scope flags.
+        DatabaseSearchRequest listAllRequest;
+        listAllRequest.scope = {};
+        listAllRequest.text = "";
+        listAllRequest.objectKinds = {"table", "trigger"};
+        const auto listedObjects = searchDatabase(profile, listAllRequest, token);
+        QVERIFY(listedObjects.hits.size() >= 2);
+        QVERIFY(std::any_of(listedObjects.hits.cbegin(), listedObjects.hits.cend(),
+                            [](const auto& h) { return h.node.object == "items" && h.node.kind == "table"; }));
+        QVERIFY(std::any_of(listedObjects.hits.cbegin(), listedObjects.hits.cend(),
+                            [](const auto& h) { return h.node.object == "item_trigger" && h.node.kind == "trigger"; }));
+        listAllRequest.objectKinds = {"column"};
+        listAllRequest.separateFields = true;
+        const auto listedColumns = searchDatabase(profile, listAllRequest, token);
+        QVERIFY(listedColumns.hits.size() >= 3);
+        QVERIFY(std::any_of(listedColumns.hits.cbegin(), listedColumns.hits.cend(),
+                            [](const auto& h) { return h.node.kind == "column" && h.node.name == "special_field"; }));
+
+        QVERIFY2(db->executeDefinition(
+                     "CREATE TRIGGER trg_comment AFTER INSERT ON items BEGIN -- audit inserts\nSELECT NEW.id; END",
+                     {}, token).error.isEmpty(),
+                 "create commented trigger");
+        CatalogNode triggersFolder;
+        triggersFolder.kind = QStringLiteral("triggers");
+        triggersFolder.database = profile.database;
+        triggersFolder.schema = QStringLiteral("main");
+        const auto loadedTriggers = loadCatalog(*db, profile, triggersFolder, token);
+        QVERIFY2(loadedTriggers.error.isEmpty(), qPrintable(loadedTriggers.error));
+        const auto commentTrg = std::find_if(loadedTriggers.nodes.cbegin(), loadedTriggers.nodes.cend(),
+                                             [](const auto& n) { return n.name == QStringLiteral("trg_comment"); });
+        QVERIFY(commentTrg != loadedTriggers.nodes.cend());
+        QCOMPARE(commentTrg->tableProperties.value(QStringLiteral("triggerTable")).toString(), QStringLiteral("items"));
+        QCOMPARE(commentTrg->tableProperties.value(QStringLiteral("triggerAction")).toString(), QStringLiteral("AFTER INSERT"));
+        QCOMPARE(commentTrg->tableProperties.value(QStringLiteral("triggerStatus")).toString(), QStringLiteral("已启用"));
+        QCOMPARE(commentTrg->comment, QStringLiteral("audit inserts"));
+
+        request.mode = DatabaseSearchMode::Regex;
         request.text="[";
         QVERIFY(!databaseSearchRegexError(request.text).isEmpty());
         QVERIFY_EXCEPTION_THROWN(searchDatabase(profile,request,token), std::exception);

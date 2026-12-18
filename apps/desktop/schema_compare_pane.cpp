@@ -467,6 +467,7 @@ SchemaComparePane::SchemaComparePane(
     sourceConnSelect_->setProperty("elideCurrentText", true);
     sourceConnSelect_->setMinimumWidth(170);
     sourceConnSelect_->enableTextFilter();
+    sourceConnSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
 
     sourceSchemaInput_ = new quesail::ui::TextInput(topCard_);
     sourceSchemaInput_->setObjectName(QStringLiteral("schemaSourceInput"));
@@ -484,6 +485,7 @@ SchemaComparePane::SchemaComparePane(
     targetConnSelect_->setProperty("elideCurrentText", true);
     targetConnSelect_->setMinimumWidth(170);
     targetConnSelect_->enableTextFilter();
+    targetConnSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
 
     targetSchemaInput_ = new quesail::ui::TextInput(topCard_);
     targetSchemaInput_->setObjectName(QStringLiteral("schemaTargetInput"));

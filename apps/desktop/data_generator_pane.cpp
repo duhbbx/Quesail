@@ -460,6 +460,7 @@ void DataGeneratorPane::buildUi() {
     connectionSelect_ = new Select(topCard_);
     connectionSelect_->setObjectName(QStringLiteral("dgConnectionSelect"));
     connectionSelect_->setMinimumWidth(180);
+    connectionSelect_->setSearchMode(Select::SearchMode::Always);
 
     engineBadge_ = makeBadgeLabel(trText(QStringLiteral("多引擎数据生成")), QStringLiteral("info"), topCard_);
     engineBadge_->setObjectName(QStringLiteral("dgEngineBadge"));
@@ -469,11 +470,13 @@ void DataGeneratorPane::buildUi() {
     scopeSelect_ = new Select(topCard_);
     scopeSelect_->setObjectName(QStringLiteral("dgScopeSelect"));
     scopeSelect_->setMinimumWidth(150);
+    scopeSelect_->setSearchMode(Select::SearchMode::Always);
 
     objectLabel_ = new QLabel(trText(QStringLiteral("目标对象")), topCard_);
     objectLabel_->setProperty("i18nSkip", true);
     objectSelect_ = new Select(topCard_);
     objectSelect_->setObjectName(QStringLiteral("dgObjectSelect"));
+    objectSelect_->setSearchMode(Select::SearchMode::Always);
     objectSelect_->setEditable(true);
     objectSelect_->setInsertPolicy(QComboBox::NoInsert);
     if (auto *completer = objectSelect_->completer())
@@ -503,6 +506,7 @@ void DataGeneratorPane::buildUi() {
     presetSelect_ = new Select(topCard_);
     presetSelect_->setObjectName(QStringLiteral("dgPresetSelect"));
     presetSelect_->setMinimumWidth(200);
+    presetSelect_->setSearchMode(Select::SearchMode::Always);
     savePresetBtn_ = new Button(QStringLiteral("保存方案"), QStringLiteral("dgSavePresetBtn"), QuickActionIcon::Save, topCard_);
     loadPresetBtn_ = new Button(QStringLiteral("加载方案"), QStringLiteral("dgLoadPresetBtn"), QuickActionIcon::Open, topCard_);
     deletePresetBtn_ = new Button(QStringLiteral("删除方案"), QStringLiteral("dgDeletePresetBtn"), QuickActionIcon::Remove, topCard_);

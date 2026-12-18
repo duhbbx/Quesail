@@ -7,7 +7,7 @@ namespace quesail::ui {
 
 enum class QuickActionIcon {
     Connection, NewQuery, NewTable, EditTable, Tables, Views,
-    Functions, Procedures, Users, Events, Query, Backup, Automation, Model, Bi, Stop,
+    Functions, Procedures, Triggers, Users, Events, Query, Backup, Automation, Model, Bi, Stop,
     Folder, Document, Plug, Search, Open, Save, Run, Format, Compare, Outline,
     Export, Refresh, Add, Remove, Undo, Check, Previous, Next, First, Filter,
     Link, Sequence, Message, Network, Settings, Columns, Copy,

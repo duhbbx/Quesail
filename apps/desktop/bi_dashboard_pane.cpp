@@ -101,6 +101,7 @@ public:
         form->setSpacing(8);
 
         connectionSelect_ = new quesail::ui::Select(this);
+        connectionSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
         for (const auto &profile : connections) {
             const QString label = profile.database.isEmpty()
                                       ? profile.name
@@ -287,6 +288,7 @@ BiDashboardPane::BiDashboardPane(const QString &storagePath, QWidget *parent)
 
     dashboardSelect_ = new quesail::ui::Select(toolbar);
     dashboardSelect_->setMinimumWidth(180);
+    dashboardSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
     toolbarRow->addWidget(dashboardSelect_);
 
     newDashboardButton_ = new quesail::ui::Button(

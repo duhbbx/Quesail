@@ -1,5 +1,7 @@
 #include "hover_details.hpp"
 
+#include "quesail/ui_theme.hpp"
+#include <QEvent>
 #include <QGridLayout>
 #include <QGuiApplication>
 #include <QHelpEvent>
@@ -20,12 +22,7 @@ HoverDetails::HoverDetails(QWidget& surface, Placement placement, Resolve resolv
     setAttribute(Qt::WA_ShowWithoutActivating);
     setAttribute(Qt::WA_TransparentForMouseEvents);
     setFocusPolicy(Qt::NoFocus);
-    setStyleSheet(R"(
-        QWidget#hoverDetailsHeader { background:#eef5fc; border:none; border-radius:5px; }
-        QLabel { background:transparent; border:none; color:#20384f; }
-        QLabel#hoverDetailsTitle { font-weight:600; }
-        QLabel#hoverDetailsKey { color:#536b81; }
-    )");
+    applyThemeStyle();
     setFont(surface.font());
     layout_->setContentsMargins(9, 9, 9, 10);
     layout_->setSpacing(8);
@@ -76,7 +73,40 @@ bool HoverDetails::eventFilter(QObject* watched, QEvent* event) {
     return false;
 }
 
+void HoverDetails::applyThemeStyle() {
+    if (applyingStyle_)
+        return;
+    applyingStyle_ = true;
+    const auto& c = quesail::activeThemeSpec().colors;
+    const QString nextStyle = QStringLiteral(
+                                  "QWidget#hoverDetailsHeader { background:%1; border:1px solid %2; border-radius:5px; }\n"
+                                  "QLabel { background:transparent; border:none; color:%3; }\n"
+                                  "QLabel#hoverDetailsTitle { font-weight:600; color:%3; }\n"
+                                  "QLabel#hoverDetailsKey { color:%4; }\n")
+                                  .arg(c.bgSubtle, c.borderSubtle, c.textPrimary, c.textSecondary);
+    if (styleSheet() != nextStyle)
+        setStyleSheet(nextStyle);
+    applyingStyle_ = false;
+}
+
+void HoverDetails::changeEvent(QEvent* event) {
+    PopupSurface::changeEvent(event);
+    if (!event || applyingStyle_)
+        return;
+    switch (event->type()) {
+    case QEvent::ApplicationPaletteChange:
+    case QEvent::PaletteChange:
+        applyThemeStyle();
+        update();
+        break;
+    default:
+        break;
+    }
+}
+
 bool HoverDetails::present(const Content& content, const QPoint& cursor) {
+    applyThemeStyle();
+    setFont(surface_.font());
     anchor_ = content.anchor.intersected(surface_.rect());
     if (anchor_.isEmpty()) return false;
     const QRect anchor(surface_.mapToGlobal(anchor_.topLeft()), anchor_.size());

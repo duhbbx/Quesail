@@ -973,7 +973,7 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
     search_->setObjectName("connectionSearch");
     search_->setMinimumWidth(60);
     search_->setPlaceholderText("搜索对象");
-    search_->setToolTip("搜索所有连接的本地元数据缓存，支持右侧切换包含、精确、模糊、正则、通配符等匹配规则及仅当前库范围");
+    search_->setToolTip("搜索所有连接的本地元数据缓存，支持右侧切换包含、精确、模糊、正则、通配符等匹配规则、仅当前库范围及对象类型过滤");
     search_->setClearButtonEnabled(true);
     search_->addAction(quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Search, false),
                        QLineEdit::LeadingPosition);
@@ -988,6 +988,13 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
     searchOptionsBtn_->setCursor(Qt::PointingHandCursor);
     auto *optionsMenu = new quesail::ui::ToolbarMenu(searchOptionsBtn_, Qt::AlignRight);
     optionsMenu->setObjectName("navSearchOptionsMenu");
+    optionsMenu->setMinimumWidth(132);
+    const auto syncOptionsMenuFont = [optionsMenu] {
+        QFont compactFont = optionsMenu->font();
+        compactFont.setPixelSize(qMax(10, quesail::ui::currentUiFontSizePx() - 1));
+        optionsMenu->setFont(compactFont);
+    };
+    syncOptionsMenuFont();
 
     optModeExact_ = optionsMenu->addAction("精确匹配");
     optModeExact_->setObjectName("navSearchModeExact");
@@ -1009,13 +1016,6 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
     optModeWildcard_->setCheckable(true);
     optModeWildcard_->setToolTip("支持 * ? 通配符与 !排除，逗号分隔多条件");
 
-    optionsMenu->addSeparator();
-
-    optCurrentScope_ = optionsMenu->addAction("仅当前库");
-    optCurrentScope_->setObjectName("navSearchCurrentScope");
-    optCurrentScope_->setCheckable(true);
-    optCurrentScope_->setToolTip("仅搜索当前导航树选中连接或数据库下的对象");
-
     optCaseSensitive_ = optionsMenu->addAction("区分大小写");
     optCaseSensitive_->setObjectName("navSearchCaseSensitive");
     optCaseSensitive_->setCheckable(true);
@@ -1023,11 +1023,56 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
 
     optionsMenu->addSeparator();
 
+    optCurrentScope_ = optionsMenu->addAction("仅当前库");
+    optCurrentScope_->setObjectName("navSearchCurrentScope");
+    optCurrentScope_->setCheckable(true);
+    optCurrentScope_->setToolTip("仅搜索当前导航树选中连接或数据库下的对象");
+
+    optionsMenu->addSeparator();
+
+    optTypeConnection_ = optionsMenu->addAction("连接");
+    optTypeConnection_->setObjectName("navSearchTypeConnection");
+    optTypeConnection_->setCheckable(true);
+    optTypeConnection_->setToolTip("仅搜索连接");
+
+    optTypeDatabaseSchema_ = optionsMenu->addAction("数据库/模式");
+    optTypeDatabaseSchema_->setObjectName("navSearchTypeDatabaseSchema");
+    optTypeDatabaseSchema_->setCheckable(true);
+    optTypeDatabaseSchema_->setToolTip("仅搜索数据库与 Schema");
+
+    optTypeTable_ = optionsMenu->addAction("表");
+    optTypeTable_->setObjectName("navSearchTypeTable");
+    optTypeTable_->setCheckable(true);
+    optTypeTable_->setToolTip("仅搜索表及集合类对象");
+
+    optTypeView_ = optionsMenu->addAction("视图/物化视图");
+    optTypeView_->setObjectName("navSearchTypeView");
+    optTypeView_->setCheckable(true);
+    optTypeView_->setToolTip("仅搜索视图与物化视图");
+
+    optTypeRoutine_ = optionsMenu->addAction("函数/存储过程");
+    optTypeRoutine_->setObjectName("navSearchTypeRoutine");
+    optTypeRoutine_->setCheckable(true);
+    optTypeRoutine_->setToolTip("仅搜索函数、存储过程与包");
+
+    optTypeTrigger_ = optionsMenu->addAction("触发器");
+    optTypeTrigger_->setObjectName("navSearchTypeTrigger");
+    optTypeTrigger_->setCheckable(true);
+    optTypeTrigger_->setToolTip("仅搜索触发器");
+
+    optTypeQuery_ = optionsMenu->addAction("查询");
+    optTypeQuery_->setObjectName("navSearchTypeQuery");
+    optTypeQuery_->setCheckable(true);
+    optTypeQuery_->setToolTip("仅搜索已保存的查询与查询片段");
+
+    optionsMenu->addSeparator();
+
     optClearAll_ = quesail::ui::addIconAction(*optionsMenu, quesail::ui::QuickActionIcon::Erase, "清除筛选选项");
     optClearAll_->setObjectName("navSearchClearOptions");
     optClearAll_->setEnabled(false);
 
-    connect(searchOptionsBtn_, &QToolButton::clicked, this, [this, optionsMenu] {
+    connect(searchOptionsBtn_, &QToolButton::clicked, this, [this, optionsMenu, syncOptionsMenuFont] {
+        syncOptionsMenuFont();
         optionsMenu->popup(searchOptionsBtn_->mapToGlobal(QPoint(0, searchOptionsBtn_->height())));
     });
     searchBoxLayout->addWidget(searchOptionsBtn_);
@@ -1058,7 +1103,12 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
                 scheduleCachedSearch();
         });
     }
-    for (QAction *independentAction : {optCurrentScope_, optCaseSensitive_}) {
+    const std::array<QAction *, 9> independentActions{
+        optCurrentScope_, optCaseSensitive_,
+        optTypeConnection_, optTypeDatabaseSchema_, optTypeTable_,
+        optTypeView_, optTypeRoutine_, optTypeTrigger_, optTypeQuery_
+    };
+    for (QAction *independentAction : independentActions) {
         connect(independentAction, &QAction::toggled, this, [this] {
             updateSearchOptionsUi();
             if (!search_->text().trimmed().isEmpty())
@@ -1067,7 +1117,9 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
     }
     connect(optClearAll_, &QAction::triggered, this, [this] {
         for (QAction *action : {optModeExact_, optModeFuzzy_, optModeRegex_, optModeWildcard_,
-                                optCurrentScope_, optCaseSensitive_}) {
+                                optCurrentScope_, optCaseSensitive_,
+                                optTypeConnection_, optTypeDatabaseSchema_, optTypeTable_,
+                                optTypeView_, optTypeRoutine_, optTypeTrigger_, optTypeQuery_}) {
             if (action && action->isChecked()) {
                 const QSignalBlocker blocker(action);
                 action->setChecked(false);
@@ -1689,7 +1741,7 @@ QTreeWidgetItem *NavigationPane::currentItem() const {
 }
 
 QString NavigationPane::selectedObjectCategory() const {
-    static const QStringList categories{"tables", "views", "functions", "procedures"};
+    static const QStringList categories{"tables", "views", "functions", "procedures", "triggers"};
     for (auto *item = currentItem(); item; item = item->parent()) {
         const auto kind = item->data(0, CatalogRole).value<quesail::CatalogNode>().kind;
         if (categories.contains(kind))
@@ -2847,18 +2899,115 @@ void NavigationPane::applyCatalogResult(const QString &request,
         emit catalogLoaded(profileId, loadedNode, result);
         if (locating && cachedLocation_)
             advanceCachedLocation();
-        if (!requestedFolder.isEmpty() && item->isExpanded() &&
-            !item->isHidden() && !openNavigationFolder(item, requestedFolder))
-            emit statusChanged(
-                "当前目录下没有对应的对象分类，请检查所选数据库或 Schema");
+        if (!requestedFolder.isEmpty() && item->isExpanded() && !item->isHidden())
+            advanceFolderNavigation(item, requestedFolder);
         break;
     }
 }
+QTreeWidgetItem *NavigationPane::firstConnectionInSubtree(QTreeWidgetItem *item) const {
+    if (!item)
+        return nullptr;
+    if (!isConnectionGroup(item) &&
+        item->data(0, CatalogRole).value<quesail::CatalogNode>().kind == QLatin1String("connection")) {
+        return item;
+    }
+    for (int i = 0; i < item->childCount(); ++i) {
+        if (auto *found = firstConnectionInSubtree(item->child(i)))
+            return found;
+    }
+    return nullptr;
+}
+
+QTreeWidgetItem *NavigationPane::firstPreferredNamespaceChild(QTreeWidgetItem *parent) const {
+    if (!parent)
+        return nullptr;
+    const auto id = parent->data(0, ProfileRole).toString();
+    const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                      [&](const auto &p) { return p.id == id; });
+    const auto driver = profile != profiles_.cend() ? profile->driver : quesail::DatabaseKind::Unknown;
+
+    QTreeWidgetItem *visibleNonSystem = nullptr;
+    QTreeWidgetItem *anyNonSystem = nullptr;
+    QTreeWidgetItem *visibleAny = nullptr;
+    QTreeWidgetItem *firstAny = nullptr;
+    for (int i = 0; i < parent->childCount(); ++i) {
+        auto *child = parent->child(i);
+        const auto node = child->data(0, CatalogRole).value<quesail::CatalogNode>();
+        if (node.kind != QLatin1String("database") && node.kind != QLatin1String("schema"))
+            continue;
+        if (!firstAny)
+            firstAny = child;
+        if (!child->isHidden() && !visibleAny)
+            visibleAny = child;
+        if (!quesail::isSystemCatalogNode(driver, node)) {
+            if (!anyNonSystem)
+                anyNonSystem = child;
+            if (!child->isHidden() && !visibleNonSystem) {
+                visibleNonSystem = child;
+                break;
+            }
+        }
+    }
+    if (visibleNonSystem)
+        return visibleNonSystem;
+    if (anyNonSystem)
+        return anyNonSystem;
+    return visibleAny ? visibleAny : firstAny;
+}
+
+void NavigationPane::advanceFolderNavigation(QTreeWidgetItem *item, const QString &kind) {
+    if (!item)
+        return;
+    if (openNavigationFolder(item, kind))
+        return;
+    if (!item->data(0, LoadedRole).toBool()) {
+        const auto n = item->data(0, CatalogRole).value<quesail::CatalogNode>();
+        if (n.kind == QLatin1String("connection")) {
+            const auto id = item->data(0, ProfileRole).toString();
+            const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                              [&](const auto &p) { return p.id == id; });
+            if (profile == profiles_.cend() ||
+                quesail::isNonDatabaseConnection(profile->driver) ||
+                quesail::isCommandDatabase(profile->driver) ||
+                !n.expandable) {
+                emit statusChanged("当前连接不支持此对象目录");
+                return;
+            }
+            pendingFolder_ = FolderNavigation{tree_->indexFromItem(item), kind};
+            openConnection(item);
+            if (!item->isExpanded()) {
+                pendingFolder_.reset();
+                return;
+            }
+            emit statusChanged("正在等待对象目录加载…");
+            return;
+        }
+        pendingFolder_ = FolderNavigation{tree_->indexFromItem(item), kind};
+        item->setExpanded(true);
+        requestLoad(item);
+        emit statusChanged("正在等待对象目录加载…");
+        return;
+    }
+    if (auto *nextNamespace = firstPreferredNamespaceChild(item)) {
+        item->setExpanded(true);
+        advanceFolderNavigation(nextNamespace, kind);
+        return;
+    }
+    item->setExpanded(true);
+    emit statusChanged("当前目录下没有对应的对象分类，请检查所选数据库或 Schema");
+}
+
 void NavigationPane::navigateFolder(const QString &kind) {
     cachedLocation_.reset();
     pendingFolder_.reset();
     auto *item = tree_->currentItem();
+    if (item && isConnectionGroup(item))
+        item = firstConnectionInSubtree(item);
     while (item) {
+        if (isConnectionGroup(item)) {
+            item = nullptr;
+            break;
+        }
         auto n = item->data(0, CatalogRole).value<quesail::CatalogNode>();
         if (n.kind == kind) {
             tree_->scrollToItem(item);
@@ -2866,26 +3015,15 @@ void NavigationPane::navigateFolder(const QString &kind) {
             emit objectsRequested(item);
             return;
         }
-        if (n.kind == "database" || n.kind == "schema")
+        if (n.kind == "schema" || n.kind == "database" || n.kind == "connection")
             break;
         item = item->parent();
     }
     if (!item) {
-        emit statusChanged("请先选择数据库或 schema");
+        emit statusChanged("请先选择数据库连接");
         return;
     }
-    if (openNavigationFolder(item, kind))
-        return;
-    if (item->data(0, LoadedRole).toBool()) {
-        item->setExpanded(true);
-        emit statusChanged(
-            "当前目录下没有对应的对象分类，请检查所选数据库或 Schema");
-        return;
-    }
-    pendingFolder_ = FolderNavigation{tree_->indexFromItem(item), kind};
-    item->setExpanded(true);
-    requestLoad(item);
-    emit statusChanged("正在等待对象目录加载…");
+    advanceFolderNavigation(item, kind);
 }
 
 bool NavigationPane::openNavigationFolder(QTreeWidgetItem *parent,
@@ -3061,6 +3199,8 @@ namespace {
 QVector<quesail::CatalogNode> cachedObjectPath(const quesail::ConnectionProfile &profile,
                                              const quesail::CachedObjectName &match,
                                              const QJsonObject &tableSettings) {
+    if (match.kind == QLatin1String("connection"))
+        return {};
     using quesail::DatabaseKind;
     const auto driver = profile.driver;
     const bool sparkCatalog = quesail::usesSparkObjectDialect(driver) &&
@@ -3081,7 +3221,7 @@ QVector<quesail::CatalogNode> cachedObjectPath(const quesail::ConnectionProfile 
     } else if (driver == DatabaseKind::DuckDb) {
         scope.database = profile.database;
     } else if (hasDatabase) {
-        scope.database = match.kind == "database" ? match.name : match.database;
+        scope.database = (match.kind == "database" || match.kind == "redisDatabase") ? match.name : match.database;
         if (scope.database.isEmpty())
             scope.database = profile.database;
     }
@@ -3097,12 +3237,21 @@ QVector<quesail::CatalogNode> cachedObjectPath(const quesail::ConnectionProfile 
     };
     if (hasDatabase && !scope.database.isEmpty())
         add(quesail::isRedisFamily(driver) ? "redisDatabase" : "database", scope.database, true);
-    if (match.kind == "database")
+    if (match.kind == "database" || match.kind == "redisDatabase")
         return path;
     if (hasSchema && (!scope.schema.isEmpty() || quesail::isSpanner(driver)))
         add("schema", scope.schema.isEmpty() ? QString("默认 Schema") : scope.schema, true);
     if (match.kind == "schema")
         return path;
+    if (match.kind == QLatin1String("querySnippet") || match.kind == QLatin1String("queryLibraryFile")) {
+        add(quesail::isMySqlFamily(driver) ? QStringLiteral("querySnippets") : QStringLiteral("queryLibrary"),
+            QStringLiteral("查询库"), true);
+        add(match.kind, match.name, false);
+        path.last().database = match.database;
+        path.last().schema = match.schema;
+        path.last().key = match.fingerprint;
+        return path;
+    }
 
     static const QHash<QString, QPair<QString, QString>> folders {
         {"table", {"tables", "表"}}, {"view", {"views", "视图"}},
@@ -3185,6 +3334,15 @@ void NavigationPane::locateCachedItem(QTreeWidgetItem *item) {
     const auto id = item->data(0, ProfileRole).toString();
     if (id.isEmpty() || !connectionItem(id))
         return;
+    const auto leaf = item->data(0, CatalogRole).value<quesail::CatalogNode>();
+    if (leaf.kind == QLatin1String("querySnippet")) {
+        emit snippetRequested(leaf.key);
+        return;
+    }
+    if (leaf.kind == QLatin1String("queryLibraryFile")) {
+        emit queryLibraryFileRequested(id, leaf.database, leaf.schema, leaf.key);
+        return;
+    }
     QVector<quesail::CatalogNode> path;
     for (auto *part = item; part && part->data(0, ProfileRole).toString() == id; part = part->parent()) {
         const auto node = part->data(0, CatalogRole).value<quesail::CatalogNode>();
@@ -3288,7 +3446,76 @@ NavigationPane::SearchOptions NavigationPane::currentSearchOptions() const {
         options.matchMode = SearchMatchMode::Wildcard;
     options.currentScopeOnly = optCurrentScope_ && optCurrentScope_->isChecked();
     options.caseSensitive = optCaseSensitive_ && optCaseSensitive_->isChecked();
+    auto enableType = [&](QAction *action, SearchObjectType type) {
+        if (action && action->isChecked())
+            options.objectTypeMask |= static_cast<unsigned int>(type);
+    };
+    enableType(optTypeConnection_, SearchObjectType::Connection);
+    enableType(optTypeDatabaseSchema_, SearchObjectType::DatabaseSchema);
+    enableType(optTypeTable_, SearchObjectType::Table);
+    enableType(optTypeView_, SearchObjectType::View);
+    enableType(optTypeRoutine_, SearchObjectType::Routine);
+    enableType(optTypeTrigger_, SearchObjectType::Trigger);
+    enableType(optTypeQuery_, SearchObjectType::Query);
     return options;
+}
+
+bool NavigationPane::matchesObjectTypeFilter(const QString &kind, const SearchOptions &options) {
+    if (!options.hasTypeFilter())
+        return true;
+    static const QHash<QString, SearchObjectType> kindToType{
+        {QStringLiteral("connection"), SearchObjectType::Connection},
+        {QStringLiteral("database"), SearchObjectType::DatabaseSchema},
+        {QStringLiteral("schema"), SearchObjectType::DatabaseSchema},
+        {QStringLiteral("redisDatabase"), SearchObjectType::DatabaseSchema},
+        {QStringLiteral("vectorDatabase"), SearchObjectType::DatabaseSchema},
+        {QStringLiteral("nebulaSpace"), SearchObjectType::DatabaseSchema},
+        {QStringLiteral("cosmosDatabase"), SearchObjectType::DatabaseSchema},
+        {QStringLiteral("couchdbDatabase"), SearchObjectType::DatabaseSchema},
+        {QStringLiteral("couchbaseBucket"), SearchObjectType::DatabaseSchema},
+        {QStringLiteral("k8s_namespace"), SearchObjectType::DatabaseSchema},
+        {QStringLiteral("namespace"), SearchObjectType::DatabaseSchema},
+        {QStringLiteral("table"), SearchObjectType::Table},
+        {QStringLiteral("foreignTable"), SearchObjectType::Table},
+        {QStringLiteral("dynamicTable"), SearchObjectType::Table},
+        {QStringLiteral("externalTable"), SearchObjectType::Table},
+        {QStringLiteral("mongoCollection"), SearchObjectType::Table},
+        {QStringLiteral("vectorCollection"), SearchObjectType::Table},
+        {QStringLiteral("searchIndex"), SearchObjectType::Table},
+        {QStringLiteral("tdStable"), SearchObjectType::Table},
+        {QStringLiteral("tdChild"), SearchObjectType::Table},
+        {QStringLiteral("cnosStream"), SearchObjectType::Table},
+        {QStringLiteral("iotdbDevice"), SearchObjectType::Table},
+        {QStringLiteral("streamTable"), SearchObjectType::Table},
+        {QStringLiteral("hbaseTable"), SearchObjectType::Table},
+        {QStringLiteral("dynamoTable"), SearchObjectType::Table},
+        {QStringLiteral("firestoreCollection"), SearchObjectType::Table},
+        {QStringLiteral("ravenCollection"), SearchObjectType::Table},
+        {QStringLiteral("kylinInternalTable"), SearchObjectType::Table},
+        {QStringLiteral("timescaleHypertable"), SearchObjectType::Table},
+        {QStringLiteral("view"), SearchObjectType::View},
+        {QStringLiteral("materializedView"), SearchObjectType::View},
+        {QStringLiteral("indexedView"), SearchObjectType::View},
+        {QStringLiteral("streamView"), SearchObjectType::View},
+        {QStringLiteral("kylinLogicalView"), SearchObjectType::View},
+        {QStringLiteral("function"), SearchObjectType::Routine},
+        {QStringLiteral("procedure"), SearchObjectType::Routine},
+        {QStringLiteral("builtin"), SearchObjectType::Routine},
+        {QStringLiteral("package"), SearchObjectType::Routine},
+        {QStringLiteral("packageSpec"), SearchObjectType::Routine},
+        {QStringLiteral("packageBody"), SearchObjectType::Routine},
+        {QStringLiteral("package_function"), SearchObjectType::Routine},
+        {QStringLiteral("package_procedure"), SearchObjectType::Routine},
+        {QStringLiteral("trigger"), SearchObjectType::Trigger},
+        {QStringLiteral("ddlTrigger"), SearchObjectType::Trigger},
+        {QStringLiteral("query"), SearchObjectType::Query},
+        {QStringLiteral("querySnippet"), SearchObjectType::Query},
+        {QStringLiteral("queryLibraryFile"), SearchObjectType::Query},
+        {QStringLiteral("redisQuery"), SearchObjectType::Query},
+    };
+    const auto it = kindToType.constFind(kind);
+    return it != kindToType.cend() &&
+           (options.objectTypeMask & static_cast<unsigned int>(*it)) != 0;
 }
 
 void NavigationPane::updateSearchOptionsUi() {
@@ -3312,10 +3539,24 @@ void NavigationPane::updateSearchOptionsUi() {
         fullLabels << quesail::trText(QStringLiteral("通配符匹配"));
         break;
     }
-    if (options.currentScopeOnly)
-        fullLabels << quesail::trText(QStringLiteral("仅当前库"));
     if (options.caseSensitive)
         fullLabels << quesail::trText(QStringLiteral("区分大小写"));
+    if (options.currentScopeOnly)
+        fullLabels << quesail::trText(QStringLiteral("仅当前库"));
+    if (options.objectTypeMask & static_cast<unsigned int>(SearchObjectType::Connection))
+        fullLabels << quesail::trText(QStringLiteral("连接"));
+    if (options.objectTypeMask & static_cast<unsigned int>(SearchObjectType::DatabaseSchema))
+        fullLabels << quesail::trText(QStringLiteral("数据库/模式"));
+    if (options.objectTypeMask & static_cast<unsigned int>(SearchObjectType::Table))
+        fullLabels << quesail::trText(QStringLiteral("表"));
+    if (options.objectTypeMask & static_cast<unsigned int>(SearchObjectType::View))
+        fullLabels << quesail::trText(QStringLiteral("视图/物化视图"));
+    if (options.objectTypeMask & static_cast<unsigned int>(SearchObjectType::Routine))
+        fullLabels << quesail::trText(QStringLiteral("函数/存储过程"));
+    if (options.objectTypeMask & static_cast<unsigned int>(SearchObjectType::Trigger))
+        fullLabels << quesail::trText(QStringLiteral("触发器"));
+    if (options.objectTypeMask & static_cast<unsigned int>(SearchObjectType::Query))
+        fullLabels << quesail::trText(QStringLiteral("查询"));
     const bool anyActive = !fullLabels.isEmpty();
     if (!anyActive) {
         searchOptionsBtn_->setToolButtonStyle(Qt::ToolButtonIconOnly);
@@ -3607,15 +3848,59 @@ void NavigationPane::searchCachedObjects() {
         }
     }
     const SearchScope scope = options.currentScopeOnly ? currentSearchScope() : SearchScope{};
+    const QString workspace = QFileInfo(metadataPath_).absolutePath();
+    struct NamespaceEntry {
+        QString kind;
+        QString database;
+        QString schema;
+        QString name;
+    };
     struct Connection {
-        QString id, identity;
+        QString id, name, defaultDatabase, identity;
         quesail::DatabaseKind driver;
+        QVector<NamespaceEntry> liveNamespaces;
+    };
+    auto collectLiveNamespaces = [this](const QString &profileId) {
+        QVector<NamespaceEntry> entries;
+        QTreeWidgetItem *rootItem = connectionItem(profileId);
+        if (!rootItem)
+            return entries;
+        QVector<QTreeWidgetItem *> stack;
+        for (int i = 0; i < rootItem->childCount(); ++i)
+            stack.push_back(rootItem->child(i));
+        while (!stack.isEmpty()) {
+            QTreeWidgetItem *item = stack.takeLast();
+            if (!item || item->isHidden())
+                continue;
+            const auto node = item->data(0, CatalogRole).value<quesail::CatalogNode>();
+            const bool isNs = node.kind == QLatin1String("database") ||
+                              node.kind == QLatin1String("redisDatabase") ||
+                              node.kind == QLatin1String("schema") ||
+                              node.kind == QLatin1String("nebulaSpace") ||
+                              node.kind == QLatin1String("vectorDatabase");
+            if (!isNs)
+                continue;
+            const QString db = (node.kind == QLatin1String("database") || node.kind == QLatin1String("redisDatabase"))
+                ? (node.database.isEmpty() ? node.name : node.database)
+                : node.database;
+            const QString sc = node.kind == QLatin1String("schema")
+                ? (node.schema.isEmpty() ? node.name : node.schema)
+                : node.schema;
+            entries.push_back({node.kind, db, sc, node.name});
+            if (node.kind == QLatin1String("database") || node.kind == QLatin1String("redisDatabase")) {
+                for (int i = 0; i < item->childCount(); ++i)
+                    stack.push_back(item->child(i));
+            }
+        }
+        return entries;
     };
     QVector<Connection> connections;
     for (const auto &profile : profiles_) {
         if (scope.active() && profile.id != scope.profileId)
             continue;
-        connections.push_back({profile.id, quesail::metadataIdentity(profile), profile.driver});
+        connections.push_back({profile.id, profile.name, profile.database,
+                               quesail::metadataIdentity(profile), profile.driver,
+                               collectLiveNamespaces(profile.id)});
     }
 
     constexpr int displayLimit = 200;
@@ -3627,8 +3912,8 @@ void NavigationPane::searchCachedObjects() {
     using Matches = QVector<QPair<QString, QVector<ScoredCachedMatch>>>;
     cachedSearchRunning_ = true;
     const auto revision = cachedSearchRevision_;
-    runDatabaseJob(this, [path = metadataPath_, term, options, scope, settings = objectNavigation_,
-                          connections = std::move(connections)] {
+    runDatabaseJob(this, [path = metadataPath_, workspace, term, options, scope, settings = objectNavigation_,
+                          snippets = snippets_, connections = std::move(connections)] {
         quesail::MetadataStore store(path);
         const bool supportsQualified = options.matchMode != SearchMatchMode::Regex &&
                                        options.matchMode != SearchMatchMode::Wildcard;
@@ -3641,6 +3926,10 @@ void NavigationPane::searchCachedObjects() {
         const auto isVisible = [&](const Connection &connection, const quesail::CachedObjectName &match) {
             if (!settings.showColumns && match.kind == QLatin1String("column"))
                 return false;
+            if (match.kind == QLatin1String("connection") ||
+                match.kind == QLatin1String("querySnippet") ||
+                match.kind == QLatin1String("queryLibraryFile"))
+                return true;
             if (!settings.showSystemObjects &&
                 quesail::isSystemCatalogNode(connection.driver, {match.kind, match.name,
                     match.database, match.schema, match.parent.isEmpty() ? match.name : match.parent}))
@@ -3749,22 +4038,74 @@ void NavigationPane::searchCachedObjects() {
         else if (options.matchMode == SearchMatchMode::Fuzzy)
             likePattern = buildSubsequenceLikePattern(matchTerm);
         const bool runCandidateSql = readDb && !(qualified && afterDot.isEmpty());
-        const bool useStoreLiteral = options.matchMode == SearchMatchMode::Contains ||
-                                     options.matchMode == SearchMatchMode::Exact;
+        const bool useStoreLiteral = !options.hasTypeFilter() &&
+                                     (options.matchMode == SearchMatchMode::Contains ||
+                                      options.matchMode == SearchMatchMode::Exact);
         const bool scopedDatabase = scope.active() && !scope.database.isEmpty();
+
+        QByteArray kindFilterSql;
+        bool needObjectTableSql = true;
+        if (options.hasTypeFilter()) {
+            QStringList kindLiterals;
+            if (options.includesType(SearchObjectType::DatabaseSchema)) {
+                kindLiterals << QStringLiteral("'database'") << QStringLiteral("'schema'")
+                             << QStringLiteral("'redisDatabase'") << QStringLiteral("'vectorDatabase'")
+                             << QStringLiteral("'nebulaSpace'") << QStringLiteral("'cosmosDatabase'")
+                             << QStringLiteral("'couchdbDatabase'") << QStringLiteral("'couchbaseBucket'")
+                             << QStringLiteral("'k8s_namespace'") << QStringLiteral("'namespace'");
+            }
+            if (options.includesType(SearchObjectType::Table)) {
+                kindLiterals << QStringLiteral("'table'") << QStringLiteral("'foreignTable'")
+                             << QStringLiteral("'dynamicTable'") << QStringLiteral("'externalTable'")
+                             << QStringLiteral("'mongoCollection'") << QStringLiteral("'vectorCollection'")
+                             << QStringLiteral("'searchIndex'") << QStringLiteral("'tdStable'")
+                             << QStringLiteral("'tdChild'") << QStringLiteral("'cnosStream'")
+                             << QStringLiteral("'iotdbDevice'") << QStringLiteral("'streamTable'")
+                             << QStringLiteral("'hbaseTable'") << QStringLiteral("'dynamoTable'")
+                             << QStringLiteral("'firestoreCollection'") << QStringLiteral("'ravenCollection'")
+                             << QStringLiteral("'kylinInternalTable'") << QStringLiteral("'timescaleHypertable'");
+            }
+            if (options.includesType(SearchObjectType::View)) {
+                kindLiterals << QStringLiteral("'view'") << QStringLiteral("'materializedView'")
+                             << QStringLiteral("'indexedView'") << QStringLiteral("'streamView'")
+                             << QStringLiteral("'kylinLogicalView'");
+            }
+            if (options.includesType(SearchObjectType::Routine)) {
+                kindLiterals << QStringLiteral("'function'") << QStringLiteral("'procedure'")
+                             << QStringLiteral("'builtin'") << QStringLiteral("'package'")
+                             << QStringLiteral("'packageSpec'") << QStringLiteral("'packageBody'")
+                             << QStringLiteral("'package_function'") << QStringLiteral("'package_procedure'");
+            }
+            if (options.includesType(SearchObjectType::Trigger)) {
+                kindLiterals << QStringLiteral("'trigger'") << QStringLiteral("'ddlTrigger'");
+            }
+            needObjectTableSql = !kindLiterals.isEmpty();
+            if (needObjectTableSql) {
+                kindFilterSql = QByteArray(" AND o.kind IN (") +
+                                kindLiterals.join(QLatin1Char(',')).toUtf8() + QByteArray(")");
+            }
+        }
 
         for (int ci = 0; ci < connections.size(); ++ci) {
             const auto &connection = connections[ci];
             QSet<QString> seen;
 
             auto consider = [&](quesail::CachedObjectName match, bool fromStore) {
-                if (!isVisible(connection, match) || !matchesSearchScope(connection.id, match, scope))
+                if (!NavigationPane::matchesObjectTypeFilter(match.kind, options) ||
+                    !isVisible(connection, match) ||
+                    !matchesSearchScope(connection.id, match, scope))
                     return;
                 const QString key = dedupKey(match);
                 if (seen.contains(key))
                     return;
                 seen.insert(key);
 
+                if (match.kind == QLatin1String("connection")) {
+                    const auto matched = NavigationPane::matchObjectName(match.name, term, options);
+                    if (matched.matched)
+                        ranked.push_back({ci, std::move(match), matched.score, matched.ranges});
+                    return;
+                }
                 if (qualified && afterDot.isEmpty()) {
                     ranked.push_back({ci, std::move(match), 1, {}});
                     return;
@@ -3779,6 +4120,91 @@ void NavigationPane::searchCachedObjects() {
                     return;
                 ranked.push_back({ci, std::move(match), matched.score, matched.ranges});
             };
+
+            if (options.includesType(SearchObjectType::Connection) &&
+                (!scope.active() || (scope.database.isEmpty() && scope.schema.isEmpty()))) {
+                consider({{}, {}, QStringLiteral("connection"), connection.name, {}, {}, {}}, false);
+            }
+
+            if (options.includesType(SearchObjectType::DatabaseSchema)) {
+                for (const auto &ns : connection.liveNamespaces)
+                    consider({ns.database, ns.schema, ns.kind, ns.name, {}, {}, {}}, false);
+            }
+
+            QVector<QPair<QString, QString>> queryScopes;
+            QSet<QString> seenQueryScopes;
+            auto addQueryScope = [&](const QString &db, const QString &sc) {
+                const QString k = db + QChar(0x1f) + sc;
+                if (seenQueryScopes.contains(k))
+                    return;
+                seenQueryScopes.insert(k);
+                queryScopes.push_back({db, sc});
+            };
+            if (options.includesType(SearchObjectType::Query)) {
+                addQueryScope(QString(), QString());
+                if (!connection.defaultDatabase.isEmpty())
+                    addQueryScope(connection.defaultDatabase, QString());
+                for (const auto &ns : connection.liveNamespaces)
+                    addQueryScope(ns.database, ns.schema);
+                for (const auto &file : snippets.files) {
+                    if (file.profileId == connection.id)
+                        addQueryScope(file.database, file.schema);
+                }
+            }
+
+            if (readDb &&
+                (options.includesType(SearchObjectType::DatabaseSchema) ||
+                 options.includesType(SearchObjectType::Query))) {
+                StmtGuard scopeQuery;
+                const QByteArray scopeSql =
+                    "SELECT DISTINCT database_name, schema_name FROM scopes"
+                    " WHERE profile_id=?1 AND identity=?2 AND invalidated=0";
+                if (sqlite3_prepare_v2(readDb.get(), scopeSql.constData(), -1, &scopeQuery.stmt, nullptr) == SQLITE_OK) {
+                    bindText(scopeQuery.stmt, 1, connection.id);
+                    bindText(scopeQuery.stmt, 2, connection.identity);
+                    while (sqlite3_step(scopeQuery.stmt) == SQLITE_ROW) {
+                        const QString db = readText(scopeQuery.stmt, 0);
+                        const QString sc = readText(scopeQuery.stmt, 1);
+                        if (options.includesType(SearchObjectType::DatabaseSchema)) {
+                            if (!db.isEmpty()) {
+                                const QString dbKind = quesail::isRedisFamily(connection.driver)
+                                    ? QStringLiteral("redisDatabase")
+                                    : QStringLiteral("database");
+                                consider({db, QString(), dbKind, db, {}, {}, {}}, false);
+                            }
+                            if (!sc.isEmpty())
+                                consider({db, sc, QStringLiteral("schema"), sc, {}, {}, {}}, false);
+                        }
+                        if (options.includesType(SearchObjectType::Query))
+                            addQueryScope(db, sc);
+                    }
+                }
+            }
+
+            if (options.includesType(SearchObjectType::Query)) {
+                for (const auto &s : snippets.snippets) {
+                    if (!s.archived && s.profileId == connection.id) {
+                        consider({s.database, QString(), QStringLiteral("querySnippet"),
+                                  s.name, QString(), QString(), s.id}, false);
+                    }
+                }
+                for (const auto &qs : queryScopes) {
+                    const QString db = connection.driver == quesail::DatabaseKind::SQLite
+                        ? QString() : qs.first;
+                    const QString sc = connection.driver == quesail::DatabaseKind::SQLite
+                        ? QString() : qs.second;
+                    const QDir folder(quesail::queryLibraryDirectory(workspace, connection.id, db, sc));
+                    if (!folder.exists())
+                        continue;
+                    for (const auto &fileInfo : folder.entryInfoList(
+                             {QStringLiteral("*.sql")},
+                             QDir::Files | QDir::NoSymLinks,
+                             QDir::Name | QDir::IgnoreCase)) {
+                        consider({db, sc, QStringLiteral("queryLibraryFile"),
+                                  fileInfo.completeBaseName(), QString(), QString(), fileInfo.fileName()}, false);
+                    }
+                }
+            }
 
             if (useStoreLiteral) {
                 for (auto &match : store.searchObjectNames(connection.id, connection.identity, term, displayLimit + 1))
@@ -3808,23 +4234,26 @@ void NavigationPane::searchCachedObjects() {
                         consider(std::move(item), false);
                     }
                 };
-                QByteArray objectSql =
-                    "SELECT CASE o.kind WHEN 'database' THEN o.name ELSE o.database_name END,"
-                    " CASE o.kind WHEN 'schema' THEN o.name ELSE o.schema_name END,"
-                    " o.kind, o.name,"
-                    " CASE WHEN o.kind IN ('index','trigger') THEN o.type ELSE '' END,"
-                    " '',"
-                    " CASE WHEN o.kind IN ('function','procedure') THEN o.object_key ELSE '' END"
-                    " FROM scopes s JOIN objects o ON o.scope=s.cache_key"
-                    " WHERE s.profile_id=?1 AND s.identity=?2 AND s.invalidated=0";
-                objectSql += exactSql ? " AND LOWER(o.name) = LOWER(?3)"
-                                      : " AND o.name LIKE ?3 ESCAPE '\\'";
-                if (scopedDatabase)
-                    objectSql += " AND LOWER(CASE o.kind WHEN 'database' THEN o.name ELSE o.database_name END) = LOWER(?4)";
-                objectSql += broadScan ? " LIMIT 10000" : " LIMIT 4000";
-                runQuery(objectSql);
+                if (needObjectTableSql) {
+                    QByteArray objectSql =
+                        "SELECT CASE o.kind WHEN 'database' THEN o.name ELSE o.database_name END,"
+                        " CASE o.kind WHEN 'schema' THEN o.name ELSE o.schema_name END,"
+                        " o.kind, o.name,"
+                        " CASE WHEN o.kind IN ('index','trigger') THEN o.type ELSE '' END,"
+                        " '',"
+                        " CASE WHEN o.kind IN ('function','procedure') THEN o.object_key ELSE '' END"
+                        " FROM scopes s JOIN objects o ON o.scope=s.cache_key"
+                        " WHERE s.profile_id=?1 AND s.identity=?2 AND s.invalidated=0";
+                    objectSql += kindFilterSql;
+                    objectSql += exactSql ? " AND LOWER(o.name) = LOWER(?3)"
+                                          : " AND o.name LIKE ?3 ESCAPE '\\'";
+                    if (scopedDatabase)
+                        objectSql += " AND LOWER(CASE o.kind WHEN 'database' THEN o.name ELSE o.database_name END) = LOWER(?4)";
+                    objectSql += broadScan ? " LIMIT 10000" : " LIMIT 4000";
+                    runQuery(objectSql);
+                }
 
-                if (settings.showColumns) {
+                if (settings.showColumns && !options.hasTypeFilter()) {
                     QByteArray columnSql =
                         "SELECT o.database_name, o.schema_name, 'column', m.name, o.name, o.kind, ''"
                         " FROM scopes s"

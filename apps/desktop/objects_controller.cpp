@@ -168,6 +168,11 @@ void MainWindow::refreshObjectBrowser(ObjectsPane *pane, bool load) {
       changeObjectBrowserContext(pane, pane->profileId, preferred != scopes.end() ? *preferred : scopes.front());
       return;
     }
+    const auto nonSystem = std::find_if(scopes.begin(), scopes.end(), [&](const auto &scope) {
+      return !quesail::isSystemCatalogNode(profile->driver, scope);
+    });
+    changeObjectBrowserContext(pane, pane->profileId, nonSystem != scopes.end() ? *nonSystem : scopes.front());
+    return;
   }
   QVector<quesail::CatalogNode> nodes;
   bool truncated = false;

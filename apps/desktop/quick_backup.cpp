@@ -589,6 +589,7 @@ void MainWindow::showQuickBackup() {
     auto* form = new QFormLayout;
     auto* connection = new quesail::ui::Select;
     connection->setObjectName("backupConnection");
+    connection->setSearchMode(quesail::ui::Select::SearchMode::Always);
     for (const auto& p : profiles_)
         if (p.driver == DatabaseKind::SQLite || quesail::usesStandardMySqlDialect(p.driver) ||
             usesPostgresBackup(p.driver) || p.driver == DatabaseKind::Oracle)
@@ -890,6 +891,7 @@ void MainWindow::showQuickAutomation() {
     auto* form = new QFormLayout;
     auto* connection = new quesail::ui::Select;
     connection->setObjectName("automationConnection");
+    connection->setSearchMode(quesail::ui::Select::SearchMode::Always);
     for (const auto& p : profiles_)
         if (p.driver == DatabaseKind::SQLite || p.driver == DatabaseKind::Oracle) {
             connection->addItem(quesail::ui::connectionListIcon(p.driver), p.name, p.id);

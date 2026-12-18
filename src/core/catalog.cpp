@@ -1891,16 +1891,22 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       folder("checks", "检查");
     }
   } else if (n.kind=="triggers" && supportsSourceDesign(p.driver,"trigger")) {
-    const auto result=db.execute("SELECT TRIGGER_NAME,EVENT_OBJECT_TABLE,ACTION_TIMING,EVENT_MANIPULATION "
+    const auto result=db.execute("SELECT TRIGGER_NAME,EVENT_OBJECT_TABLE,ACTION_TIMING,EVENT_MANIPULATION,"
+        "LEFT(COALESCE(ACTION_STATEMENT,''),512) "
         "FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA="+database+
         (n.object.isEmpty()?QString{}:" AND EVENT_OBJECT_TABLE="+obj)+
         " ORDER BY EVENT_OBJECT_TABLE,ACTION_TIMING,EVENT_MANIPULATION,TRIGGER_NAME",
         {objectLimit,scaledBytes4M,32768},cancel);
     if(!result.error.isEmpty())throw std::runtime_error(result.error.toStdString());
     out.truncated=result.truncated || result.cellTruncated;out.cancelled=result.cancelled;
-    for(const auto& row:result.rows){auto trigger=child(n,"trigger",row[0].toString(),false,
-        row[1].toString()+" · "+row[2].toString()+" "+row[3].toString());
-        trigger.object=trigger.name;trigger.key=row[1].toString();out.nodes<<trigger;}
+    for(const auto& row:result.rows){
+        const QString action = (row[2].toString() + " " + row[3].toString()).trimmed();
+        auto trigger=child(n,"trigger",row[0].toString(),false,row[1].toString()+" · "+action);
+        trigger.object=trigger.name;trigger.key=row[1].toString();
+        populateTriggerNodeMetadata(trigger, row[1].toString(), action, QStringLiteral("已启用"),
+                                    extractLeadingTriggerComment(row.value(4).toString()));
+        out.nodes<<trigger;
+    }
   } else if (QStringList{"indexes", "foreignKeys", "checks", "triggers"}
                  .contains(n.kind)) {
     if (!definition)

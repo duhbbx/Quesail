@@ -843,11 +843,13 @@ void VisualQueryBuilderPane::setupUi() {
     connectionSelect_ = new quesail::ui::Select(toolbar);
     connectionSelect_->setMinimumWidth(160);
     connectionSelect_->enableTextFilter();
+    connectionSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
     toolbarRow->addWidget(connectionSelect_);
 
     schemaSelect_ = new quesail::ui::Select(toolbar);
     schemaSelect_->setMinimumWidth(130);
     schemaSelect_->enableTextFilter();
+    schemaSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
     toolbarRow->addWidget(schemaSelect_);
 
     loadTablesButton_ = new quesail::ui::Button(QStringLiteral("加载表列表"), QStringLiteral("vqLoadTables"),

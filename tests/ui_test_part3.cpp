@@ -556,6 +556,109 @@ void UiTest::filteredSelectUsesOrdinarySelectRows() {
     QTest::mouseClick(filtered->viewport(), Qt::LeftButton, Qt::NoModifier,
                       filtered->visualRect(filtered->model()->index(0, 0)).center());
     QCOMPARE(select.currentText(), QString("utf8mb4_unicode_ci"));
+
+    // 1. Subsequence matcher unit assertions & ranking
+    const QString sqlSrv = QStringLiteral("本机 SQL Server · QuesailDemo (1433)");
+    const QString mysqlDev = QStringLiteral("本机 MySQL · examhub-qbank-dev (13308)");
+    const QString pgDev = QStringLiteral("本机 PostgreSQL · huashu-postgres (5432)");
+    const QString emptyConn = QStringLiteral("测试的空连接");
+    QVERIFY(quesail::ui::matchSubsequenceQuery(sqlSrv, QStringLiteral("sql1433")).matched);
+    QVERIFY(quesail::ui::matchSubsequenceQuery(mysqlDev, QStringLiteral("myqbk")).matched);
+    QVERIFY(quesail::ui::matchSubsequenceQuery(pgDev, QStringLiteral("pg 5432")).matched);
+    QVERIFY(quesail::ui::matchSubsequenceQuery(emptyConn, QStringLiteral("测试空")).matched);
+    QVERIFY(!quesail::ui::matchSubsequenceQuery(sqlSrv, QStringLiteral("xyz999")).matched);
+
+    const auto mExact = quesail::ui::matchSubsequenceQuery(QStringLiteral("orders"), QStringLiteral("orders"));
+    const auto mPrefix = quesail::ui::matchSubsequenceQuery(QStringLiteral("orders_archive"), QStringLiteral("orders"));
+    const auto mSubstr = quesail::ui::matchSubsequenceQuery(QStringLiteral("my_orders_tbl"), QStringLiteral("orders"));
+    const auto mSubseq = quesail::ui::matchSubsequenceQuery(QStringLiteral("o_r_d_e_r_s"), QStringLiteral("orders"));
+    QVERIFY(quesail::ui::isBetterSubsequenceMatch(mExact, mPrefix));
+    QVERIFY(quesail::ui::isBetterSubsequenceMatch(mPrefix, mSubstr));
+    QVERIFY(quesail::ui::isBetterSubsequenceMatch(mSubstr, mSubseq));
+
+    // 2. Select Auto mode (>= 6 items) shows searchable popup with subsequence filtering
+    QWidget autoHost;
+    quesail::ui::applyTheme(&autoHost);
+    quesail::ui::Select connSelect(&autoHost);
+    connSelect.setGeometry(20, 20, 260, 28);
+    connSelect.addItems({
+        QStringLiteral("skylerx-dm8"),
+        sqlSrv,
+        mysqlDev,
+        pgDev,
+        QStringLiteral("本机 OceanBase · skylerx-oceanbase (2881)"),
+        QStringLiteral("mysql 127"),
+        emptyConn,
+    });
+    autoHost.resize(400, 320);
+    autoHost.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&autoHost));
+
+    QSignalSpy autoActivated(&connSelect, QOverload<int>::of(&QComboBox::activated));
+    connSelect.showPopup();
+    auto *searchPopup = connSelect.findChild<QFrame *>(QStringLiteral("selectSearchPopup"));
+    auto *popupSearch = connSelect.findChild<QLineEdit *>(QStringLiteral("selectPopupSearch"));
+    auto *popupList = connSelect.findChild<QListView *>(QStringLiteral("selectPopupList"));
+    auto *popupEmpty = connSelect.findChild<QLabel *>(QStringLiteral("selectPopupEmpty"));
+    QVERIFY(searchPopup && popupSearch && popupList && popupEmpty);
+    QTRY_VERIFY(searchPopup->isVisible());
+    QVERIFY(popupSearch->hasFocus());
+
+    QTest::keyClicks(popupSearch, QStringLiteral("sql1433"));
+    QTRY_COMPARE(popupList->model()->rowCount(), 1);
+    QCOMPARE(popupList->model()->index(0, 0).data().toString(), sqlSrv);
+    QTest::keyClick(popupSearch, Qt::Key_Return);
+    QTRY_VERIFY(!searchPopup->isVisible());
+    QCOMPARE(connSelect.currentText(), sqlSrv);
+    QCOMPARE(autoActivated.count(), 1);
+
+    connSelect.showPopup();
+    QTRY_VERIFY(searchPopup->isVisible());
+    QTest::keyClicks(popupSearch, QStringLiteral("no_such_item"));
+    QTRY_VERIFY(popupEmpty->isVisible());
+    QVERIFY(!popupList->isVisible());
+    QTest::keyClick(popupSearch, Qt::Key_Escape);
+    QTRY_VERIFY(!searchPopup->isVisible());
+    QCOMPARE(connSelect.currentText(), sqlSrv);
+
+    // 3. Select SearchMode::Always opens searchable popup even with 2 items
+    quesail::ui::Select alwaysSelect(&autoHost);
+    alwaysSelect.setGeometry(20, 64, 220, 28);
+    alwaysSelect.setSearchMode(quesail::ui::Select::SearchMode::Always);
+    alwaysSelect.addItems({QStringLiteral("alpha_conn"), QStringLiteral("beta_conn")});
+    alwaysSelect.showPopup();
+    auto *alwaysPopup = alwaysSelect.findChild<QFrame *>(QStringLiteral("selectSearchPopup"));
+    auto *alwaysSearch = alwaysSelect.findChild<QLineEdit *>(QStringLiteral("selectPopupSearch"));
+    QVERIFY(alwaysPopup && alwaysSearch);
+    QTRY_VERIFY(alwaysPopup->isVisible());
+    alwaysSelect.hidePopup();
+
+    // 4. ContextSelect (List and Tree) supports subsequence filtering
+    quesail::ui::ContextSelect ctxList(&autoHost, quesail::ui::ContextSelect::View::List);
+    ctxList.setGeometry(20, 108, 220, 28);
+    ctxList.addItems({sqlSrv, mysqlDev, pgDev});
+    ctxList.showPopup();
+    auto *ctxSearch = ctxList.findChild<QLineEdit *>(QStringLiteral("contextPickerSearch"));
+    auto *ctxListView = ctxList.findChild<QListView *>(QStringLiteral("contextPickerList"));
+    QVERIFY(ctxSearch && ctxListView);
+    QTest::keyClicks(ctxSearch, QStringLiteral("myqbk"));
+    QTRY_COMPARE(ctxListView->model()->rowCount(), 1);
+    QTest::keyClick(ctxSearch, Qt::Key_Return);
+    QCOMPARE(ctxList.currentText(), mysqlDev);
+
+    quesail::ui::ContextSelect ctxTree(&autoHost, quesail::ui::ContextSelect::View::Tree);
+    ctxTree.setGeometry(20, 150, 220, 28);
+    ctxTree.addTreeItem(QIcon(), QStringLiteral("APP"), QStringLiteral("APP"), QStringLiteral("grp_app"), {});
+    ctxTree.addTreeItem(QIcon(), QStringLiteral("order_items"), QStringLiteral("APP.order_items"),
+                        QStringLiteral("tbl_oi"), QStringLiteral("grp_app"));
+    ctxTree.addTreeItem(QIcon(), QStringLiteral("customers"), QStringLiteral("APP.customers"),
+                        QStringLiteral("tbl_cu"), QStringLiteral("grp_app"));
+    ctxTree.showPopup();
+    auto *treeSearch = ctxTree.findChild<QLineEdit *>(QStringLiteral("contextPickerSearch"));
+    QVERIFY(treeSearch);
+    QTest::keyClicks(treeSearch, QStringLiteral("oi"));
+    QTest::keyClick(treeSearch, Qt::Key_Return);
+    QCOMPARE(ctxTree.currentData().toString(), QStringLiteral("tbl_oi"));
 }
 
 void UiTest::queryContextSelectFitsNamesAndResizesAnOpenList() {
@@ -1051,6 +1154,73 @@ void UiTest::quickEntryOpensAnUnloadedFolderUnlessTheUserSwitchesTabs() {
             QCOMPARE(tree->currentItem()->parent(), database);
             QVERIFY(tableButton->property("categorySelected").toBool());
         }
+    }
+
+    // Top bar "触发器" quick entry + relaxed navigation selection + trigger-specific columns.
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto dataDir = withSqliteFixture(dir.path());
+        quesail::ConnectionProfile demo;
+        demo.driver = quesail::DatabaseKind::SQLite;
+        demo.database = quesail::test::sqliteFixture(dir.path());
+        const auto seeded = quesail::connectDatabase(demo)->executeDefinition(
+            QStringLiteral("CREATE TRIGGER trg_audit AFTER INSERT ON orders BEGIN -- audit inserts\nSELECT NEW.customer_id; END"),
+            {}, quesail::cancellation());
+        QVERIFY2(seeded.error.isEmpty(), qPrintable(seeded.error));
+
+        MainWindow window(dataDir);
+        window.show();
+        auto* toolbar = window.findChild<quesail::ui::QuickEntryBar*>("globalToolbar");
+        QVERIFY(toolbar);
+        auto* triggerButton = toolbar->findChild<QToolButton*>("browse_triggers");
+        auto* viewButton = toolbar->findChild<QToolButton*>("browse_views");
+        QVERIFY(triggerButton && viewButton);
+        QVERIFY(!triggerButton->icon().pixmap(24, 24).isNull());
+
+        auto* tree = window.findChild<QTreeWidget*>("connectionTree");
+        auto* tabs = window.findChild<QTabWidget*>("queryTabs");
+        auto* root = tree->topLevelItem(0);
+        QVERIFY(root);
+        QCOMPARE(root->childCount(), 0);
+        // Select unexpanded connection root directly (neither database nor schema selected).
+        tree->setCurrentItem(root);
+        QTest::mouseClick(triggerButton, Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            auto* objects = dynamic_cast<ObjectsPane*>(tabs->currentWidget());
+            auto* list = objects ? objects->findChild<QTableView*>("objectList") : nullptr;
+            return objects && objects->folder.kind == QStringLiteral("triggers") &&
+                   list && list->model() && list->model()->rowCount() >= 1;
+        }(), 5000);
+        auto* objects = dynamic_cast<ObjectsPane*>(tabs->currentWidget());
+        QVERIFY(objects);
+        QVERIFY(triggerButton->property("categorySelected").toBool());
+        auto* list = objects->findChild<QTableView*>("objectList");
+        QVERIFY(list && list->model());
+        QCOMPARE(list->model()->columnCount(), 5);
+        QCOMPARE(list->model()->headerData(0, Qt::Horizontal).toString(), QStringLiteral("名称"));
+        QCOMPARE(list->model()->headerData(1, Qt::Horizontal).toString(), QStringLiteral("所属对象"));
+        QCOMPARE(list->model()->headerData(2, Qt::Horizontal).toString(), QStringLiteral("触发动作"));
+        QCOMPARE(list->model()->headerData(3, Qt::Horizontal).toString(), QStringLiteral("状态"));
+        QCOMPARE(list->model()->headerData(4, Qt::Horizontal).toString(), QStringLiteral("注释"));
+
+        const auto matched = list->model()->match(list->model()->index(0, 0), Qt::DisplayRole,
+                                                  QStringLiteral("trg_audit"), 1, Qt::MatchExactly);
+        QCOMPARE(matched.size(), 1);
+        const int row = matched.front().row();
+        QCOMPARE(list->model()->index(row, 1).data().toString(), QStringLiteral("orders"));
+        QCOMPARE(list->model()->index(row, 2).data().toString(), QStringLiteral("AFTER INSERT"));
+        QCOMPARE(list->model()->index(row, 3).data().toString(), QStringLiteral("已启用"));
+        QCOMPARE(list->model()->index(row, 4).data().toString(), QStringLiteral("audit inserts"));
+
+        // Selecting connection root (or non-database child) also works for 视图 / 表.
+        tree->setCurrentItem(root);
+        QTest::mouseClick(viewButton, Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            auto* cur = dynamic_cast<ObjectsPane*>(tabs->currentWidget());
+            return cur && cur->folder.kind == QStringLiteral("views");
+        }(), 5000);
+        QVERIFY(viewButton->property("categorySelected").toBool());
     }
 }
 
