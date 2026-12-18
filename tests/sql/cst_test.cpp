@@ -1,5 +1,7 @@
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include "quesail/sql/cst/green_cache.hpp"
+#include "quesail/sql/cst/typed_nodes.hpp"
+#include "quesail/sql/cst/editor.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
@@ -802,6 +804,253 @@ void testPhase35IncrementalCacheAndLargeScriptBenchmark() {
   CST_REQUIRE(afterStats.tokenHits >= initCache.tokenHits);
 }
 
+void testPhase36TypedCstWrappers() {
+  const std::string sql =
+      "WITH RECURSIVE active AS (SELECT id FROM users) "
+      "SELECT DISTINCT u.id, COALESCE(u.email, 'none') AS user_email, "
+      "CASE WHEN u.org_id > 0 THEN 1 ELSE 0 END flag "
+      "FROM users u INNER JOIN orgs o ON u.org_id = o.id "
+      "WHERE u.id = 42 GROUP BY u.id, u.email HAVING COUNT(*) > 1 "
+      "ORDER BY u.id DESC LIMIT 10;";
+
+  const CstParseResult parsed = parseSqlCst(Dialect::PostgreSQL, sql);
+  const auto script = SyntaxNodeView::cast<ScriptView>(parsed.redRoot());
+  CST_REQUIRE(script.has_value());
+  const auto stmts = script->statements();
+  CST_REQUIRE(stmts.size() == 1);
+  const auto &stmt = stmts[0];
+  CST_REQUIRE(stmt.isSelectStatement());
+  CST_REQUIRE(stmt.semicolonToken() != nullptr);
+
+  const auto with = stmt.withClause();
+  CST_REQUIRE(with.has_value());
+  CST_REQUIRE(with->withToken() != nullptr);
+  CST_REQUIRE(with->recursiveToken() != nullptr);
+  const auto ctes = with->cteDefinitions();
+  CST_REQUIRE(ctes.size() == 1);
+  CST_REQUIRE(ctes[0].nameToken() && ctes[0].nameToken()->token->text == "active");
+  CST_REQUIRE(ctes[0].asToken() != nullptr);
+  CST_REQUIRE(ctes[0].subquery() != nullptr);
+
+  const auto select = stmt.selectClause();
+  CST_REQUIRE(select.has_value());
+  CST_REQUIRE(select->selectToken() != nullptr);
+  CST_REQUIRE(select->quantifierToken() && select->quantifierToken()->token->text == "DISTINCT");
+  const auto itemList = select->itemList();
+  CST_REQUIRE(itemList.has_value());
+  CST_REQUIRE(itemList->commaTokens().size() == 2);
+  const auto items = itemList->items();
+  CST_REQUIRE(items.size() == 3);
+  CST_REQUIRE(!items[0].isStar());
+  CST_REQUIRE(items[1].aliasToken() && items[1].aliasToken()->token->text == "user_email");
+  CST_REQUIRE(items[2].aliasToken() && items[2].aliasToken()->token->text == "flag");
+
+  const auto callRed = items[1].firstChildOfKind(SyntaxKind::FunctionCall);
+  const auto callView = SyntaxNodeView::cast<FunctionCallView>(callRed);
+  CST_REQUIRE(callView.has_value());
+  CST_REQUIRE(callView->calleeToken() && callView->calleeToken()->token->text == "COALESCE");
+  const auto args = callView->argumentList();
+  CST_REQUIRE(args.has_value() && args->openParen() && args->closeParen());
+  CST_REQUIRE(args->argumentRanges().size() == 2);
+
+  const auto caseRed = items[2].firstChildOfKind(SyntaxKind::CaseExpression);
+  const auto caseView = SyntaxNodeView::cast<CaseExpressionView>(caseRed);
+  CST_REQUIRE(caseView.has_value());
+  CST_REQUIRE(caseView->caseToken() && caseView->endToken());
+  CST_REQUIRE(caseView->whenTokens().size() == 1);
+
+  const auto from = stmt.fromClause();
+  CST_REQUIRE(from.has_value() && from->fromToken());
+  const auto joins = from->joins();
+  CST_REQUIRE(joins.size() == 1);
+  CST_REQUIRE(joins[0].joinKeywordToken() != nullptr);
+  CST_REQUIRE(joins[0].onToken() != nullptr);
+  CST_REQUIRE(!joins[0].conditionNodes().empty());
+
+  const auto where = stmt.whereClause();
+  CST_REQUIRE(where.has_value() && where->whereToken());
+  const auto whereBins = where->binaryExpressions();
+  CST_REQUIRE(whereBins.size() == 1);
+  CST_REQUIRE(whereBins[0].operatorToken() && whereBins[0].operatorToken()->token->text == "=");
+  CST_REQUIRE(whereBins[0].rhs() && whereBins[0].rhs()->token->text == "42");
+
+  const auto groupBy = stmt.groupByClause();
+  CST_REQUIRE(groupBy.has_value() && groupBy->groupToken() && groupBy->byToken() &&
+              groupBy->lastItemToken());
+  const auto having = stmt.havingClause();
+  CST_REQUIRE(having.has_value() && having->havingToken());
+  const auto orderBy = stmt.orderByClause();
+  CST_REQUIRE(orderBy.has_value() && orderBy->orderToken() && orderBy->byToken());
+  const auto limit = stmt.limitClause();
+  CST_REQUIRE(limit.has_value() && limit->leadToken());
+}
+
+void testPhase36CstEditorLosslessMutations() {
+  // 1. replaceNode preserves leading & trailing comments + rebuilds green CST
+  {
+    const std::string sql = "SELECT id FROM users WHERE /* keep before */ id = 1 /* keep after */";
+    const CstParseResult parsed = parseSqlCst(Dialect::PostgreSQL, sql);
+    auto root = parsed.redRoot();
+    auto stmtView = SyntaxNodeView::cast<StatementView>(root->children().front());
+    CST_REQUIRE(stmtView.has_value());
+    auto where = stmtView->whereClause();
+    const auto whereBins = where->binaryExpressions();
+    CST_REQUIRE(whereBins.size() == 1);
+    const auto bin = whereBins.front();
+
+    CstEditor editor(Dialect::PostgreSQL, sql, root);
+    CST_REQUIRE(editor.replaceNode(*bin.syntax(), "id = 2"));
+    const auto res = editor.commit(/*rebuildCst=*/true);
+    CST_REQUIRE(res.ok);
+    CST_REQUIRE(res.newText == "SELECT id FROM users WHERE /* keep before */ id = 2 /* keep after */");
+    CST_REQUIRE(res.newGreen && res.newGreen->toText() == res.newText);
+  }
+
+  // 2. replaceTokenText, insertBefore (preserveLeadingTrivia), insertAfter
+  {
+    const std::string sql = "SELECT /* keep col */ name FROM users";
+    const CstParseResult parsed = parseSqlCst(Dialect::PostgreSQL, sql);
+    auto root = parsed.redRoot();
+    const std::size_t namePos = sql.find("name");
+    CstEditor editor(Dialect::PostgreSQL, sql, root);
+    auto tok = editor.findExactToken({namePos, namePos + 4});
+    CST_REQUIRE(tok != nullptr);
+    CST_REQUIRE(editor.replaceTokenText(*tok, "full_name"));
+    CST_REQUIRE(editor.insertBefore(*tok, "u.", /*preserveLeadingTrivia=*/true));
+    CST_REQUIRE(editor.insertAfter(*tok, " AS nm"));
+    const auto res = editor.commit();
+    CST_REQUIRE(res.ok);
+    CST_REQUIRE(res.newText == "SELECT /* keep col */ u.full_name AS nm FROM users");
+  }
+
+  // 3. removeListItem on first, middle, and last SelectItem preserving comments
+  {
+    const std::string sql = "SELECT a, /* c1 */ b, /* c2 */ c FROM t";
+    const CstParseResult parsed = parseSqlCst(Dialect::PostgreSQL, sql);
+    auto stmt = SyntaxNodeView::cast<StatementView>(parsed.redRoot()->children().front());
+    CST_REQUIRE(stmt.has_value());
+    auto items = stmt->selectClause()->itemList()->items();
+    CST_REQUIRE(items.size() == 3);
+
+    {
+      CstEditor ed(Dialect::PostgreSQL, sql, parsed.redRoot());
+      CST_REQUIRE(ed.removeListItem(*items[0].syntax()));
+      const auto r = ed.commit();
+      CST_REQUIRE(r.ok && r.newText == "SELECT /* c1 */ b, /* c2 */ c FROM t");
+    }
+    {
+      CstEditor ed(Dialect::PostgreSQL, sql, parsed.redRoot());
+      CST_REQUIRE(ed.removeListItem(*items[1].syntax()));
+      const auto r = ed.commit();
+      CST_REQUIRE(r.ok && r.newText == "SELECT a, /* c1 */ /* c2 */ c FROM t");
+    }
+    {
+      CstEditor ed(Dialect::PostgreSQL, sql, parsed.redRoot());
+      CST_REQUIRE(ed.removeListItem(*items[2].syntax()));
+      const auto r = ed.commit();
+      CST_REQUIRE(r.ok && r.newText == "SELECT a, /* c1 */ b /* c2 */  FROM t");
+    }
+  }
+
+  // 4. Overlapping edits rejected cleanly
+  {
+    const std::string sql = "SELECT id FROM users";
+    const CstParseResult parsed = parseSqlCst(Dialect::PostgreSQL, sql);
+    CstEditor editor(Dialect::PostgreSQL, sql, parsed.redRoot());
+    CST_REQUIRE(editor.replaceRange({7, 14}, "x"));
+    CST_REQUIRE(editor.replaceRange({10, 19}, "y"));
+    const auto res = editor.commit();
+    CST_REQUIRE(!res.ok);
+    CST_REQUIRE(!res.error.empty());
+  }
+}
+
+void testPhase36QuickFixAndRenameCommentPreservation() {
+  compiler::MemoryCatalog catalog;
+  compiler::TableDefinition usersTable;
+  usersTable.name = "users";
+  usersTable.columns.push_back({"id", compiler::ValueType::Integer});
+  usersTable.columns.push_back({"email", compiler::ValueType::String});
+  usersTable.columns.push_back({"org_id", compiler::ValueType::Integer});
+  catalog.tables.push_back(usersTable);
+
+  auto applyTextEdits = [](std::string sql, std::vector<compiler::TextEdit> edits) {
+    std::sort(edits.begin(), edits.end(), [](const compiler::TextEdit &a, const compiler::TextEdit &b) {
+      return a.range.begin > b.range.begin;
+    });
+    for (const auto &e : edits) {
+      sql.replace(e.range.begin, e.range.end - e.range.begin, e.replacement);
+    }
+    return sql;
+  };
+
+  auto runFix = [&](const std::string &sql, std::size_t cursor, const std::string &id) {
+    const auto comp = compiler::compile(Dialect::PostgreSQL, sql, {}, &catalog);
+    const auto fixes = compiler::computeSqlQuickFixes(Dialect::PostgreSQL, sql, *comp, &catalog, {}, cursor);
+    for (const auto &f : fixes) {
+      if (f.id == id) return applyTextEdits(sql, f.edits);
+    }
+    CST_REQUIRE(false);
+    return sql;
+  };
+
+  // 1. Single CTE inline preserves leading comment before WITH
+  {
+    const std::string sql =
+        "/* top comment */\nWITH active AS (SELECT id FROM users WHERE org_id > 0) "
+        "SELECT a.id FROM active a";
+    const std::string fixed = runFix(sql, sql.find("active"), "fix.inline_cte");
+    CST_REQUIRE(fixed.find("/* top comment */\n") == 0);
+    CST_REQUIRE(fixed.find("WITH") == std::string::npos);
+    CST_REQUIRE(fixed.find("(SELECT id FROM users WHERE org_id > 0) a") != std::string::npos);
+    const auto rc = compiler::compile(Dialect::PostgreSQL, fixed, {}, &catalog);
+    CST_REQUIRE(rc && rc->ok());
+  }
+
+  // 2. Multi-CTE inline removes only the inlined CTE and preserves sibling CTE + comment
+  {
+    const std::string sql =
+        "WITH c1 AS (SELECT id FROM users), /* keep sibling */ "
+        "c2 AS (SELECT id FROM users WHERE org_id > 0) "
+        "SELECT x.id FROM c1 x JOIN c2 y ON x.id = y.id";
+    const std::string fixed = runFix(sql, sql.find("c2"), "fix.inline_cte");
+    CST_REQUIRE(fixed.find("WITH c1 AS") == 0);
+    CST_REQUIRE(fixed.find("/* keep sibling */") != std::string::npos);
+    CST_REQUIRE(fixed.find("c2 AS") == std::string::npos);
+    const auto rc = compiler::compile(Dialect::PostgreSQL, fixed, {}, &catalog);
+    CST_REQUIRE(rc && rc->ok());
+  }
+
+  // 3. fix.sargable_year_predicate and fix.expand_star_from_catalog preserve comments
+  {
+    const std::string yrSql = "SELECT id FROM users WHERE /* sarg */ YEAR(email) = 2026 /* end */";
+    const std::string fixedYr = runFix(yrSql, yrSql.find("YEAR"), "fix.sargable_year_predicate");
+    CST_REQUIRE(fixedYr.find("/* sarg */ email >= '2026-01-01' AND email < '2027-01-01' /* end */") !=
+                std::string::npos);
+
+    const std::string starSql = "SELECT /* cols */ * /* from */ FROM users";
+    const std::string fixedStar = runFix(starSql, starSql.find('*'), "fix.expand_star_from_catalog");
+    CST_REQUIRE(fixedStar == "SELECT /* cols */ id, email, org_id /* from */ FROM users");
+  }
+
+  // 4. Rename via CstEditor preserves adjacent comments and validates
+  {
+    const std::string sql =
+        "WITH /* cte */ src AS (SELECT id FROM users) "
+        "SELECT /* ref */ src.id FROM /* use */ src";
+    const auto comp = compiler::compile(Dialect::PostgreSQL, sql, {}, &catalog);
+    const auto plan = compiler::computeSqlRenameEdits(Dialect::PostgreSQL, sql, *comp,
+                                                      sql.find("src"), "base_users");
+    CST_REQUIRE(plan.ok);
+    const std::string renamed = applyTextEdits(sql, plan.edits);
+    CST_REQUIRE(renamed ==
+                "WITH /* cte */ base_users AS (SELECT id FROM users) "
+                "SELECT /* ref */ base_users.id FROM /* use */ base_users");
+    const auto rc = compiler::compile(Dialect::PostgreSQL, renamed, {}, &catalog);
+    CST_REQUIRE(rc && rc->ok());
+  }
+}
+
 } // namespace
 
 int main() {
@@ -819,6 +1068,9 @@ int main() {
   testPhase35GreenCacheTokenAndTriviaIsolation();
   testPhase35GreenCacheSubtreeDeduplication();
   testPhase35IncrementalCacheAndLargeScriptBenchmark();
-  std::cout << "quesail-sql-cst-tests (Phases 28-35) passed\n";
+  testPhase36TypedCstWrappers();
+  testPhase36CstEditorLosslessMutations();
+  testPhase36QuickFixAndRenameCommentPreservation();
+  std::cout << "quesail-sql-cst-tests (Phases 28-36) passed\n";
   return 0;
 }

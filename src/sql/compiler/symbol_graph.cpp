@@ -1,5 +1,6 @@
 #include "quesail/sql/compiler/symbol_graph.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
+#include "quesail/sql/cst/editor.hpp"
 #include <algorithm>
 #include <cctype>
 #include <map>
@@ -489,11 +490,25 @@ RenamePlan computeSqlRenameEdits(Dialect dialect,
     return plan;
   }
 
+  const auto parsedCst = cst::parseSqlCst(dialect, source);
+  cst::CstEditor editor(dialect, source, parsedCst.redRoot());
+  std::size_t lastEnd = 0;
   for (const auto &ref : refs) {
     if (!isValidRange(source, ref.range)) continue;
-    if (!plan.edits.empty() && ref.range.begin < plan.edits.back().range.end) continue;
-    plan.edits.push_back(TextEdit{ref.range, formatted});
+    if (!editor.empty() && ref.range.begin < lastEnd) continue;
+    bool queued = false;
+    if (auto tok = editor.findExactToken(ref.range)) {
+      queued = editor.replaceTokenText(*tok, formatted);
+    }
+    if (!queued) queued = editor.replaceRange(ref.range, formatted);
+    if (queued) lastEnd = ref.range.end;
   }
+  auto editResult = editor.commit(/*rebuildCst=*/false);
+  if (!editResult.ok) {
+    plan.error = editResult.error;
+    return plan;
+  }
+  plan.edits = std::move(editResult.edits);
   if (plan.edits.empty()) {
     plan.error = "No editable symbol references found";
     return plan;

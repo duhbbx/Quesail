@@ -298,26 +298,28 @@ struct ParsedStatementBuilder {
     auto wrapJoinClauses = [&](std::vector<GreenNode::Child> &fromChildren) {
       std::vector<GreenNode::Child> grouped;
       std::size_t i = 0;
-      auto isJoinLead = [&](std::size_t pos) {
+      auto joinLeadCount = [&](std::size_t pos) -> std::size_t {
         const std::string w = childUpperWord(fromChildren[pos]);
-        if (w == "JOIN") return true;
+        if (w == "JOIN" || w == "STRAIGHT_JOIN") return 1;
         if ((w == "INNER" || w == "LEFT" || w == "RIGHT" || w == "FULL" || w == "CROSS" ||
-             w == "NATURAL" || w == "STRAIGHT_JOIN") &&
+             w == "NATURAL") &&
             pos + 1 < fromChildren.size()) {
-          if (w == "STRAIGHT_JOIN") return true;
           const std::string w2 = childUpperWord(fromChildren[pos + 1]);
-          if (w2 == "JOIN") return true;
+          if (w2 == "JOIN") return 2;
           if (w2 == "OUTER" && pos + 2 < fromChildren.size() &&
-              isWord(fromChildren[pos + 2], "JOIN"))
-            return true;
+              isWord(fromChildren[pos + 2], "JOIN")) {
+            return 3;
+          }
         }
-        return false;
+        return 0;
       };
       while (i < fromChildren.size()) {
-        if (isJoinLead(i)) {
+        if (const std::size_t lead = joinLeadCount(i); lead > 0) {
           std::vector<GreenNode::Child> joinItems;
-          joinItems.push_back(std::move(fromChildren[i++]));
-          while (i < fromChildren.size() && !isJoinLead(i) &&
+          for (std::size_t k = 0; k < lead; ++k) {
+            joinItems.push_back(std::move(fromChildren[i++]));
+          }
+          while (i < fromChildren.size() && joinLeadCount(i) == 0 &&
                  !isSymbol(fromChildren[i], ",")) {
             joinItems.push_back(std::move(fromChildren[i++]));
           }
