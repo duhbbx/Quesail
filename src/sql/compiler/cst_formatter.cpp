@@ -855,7 +855,7 @@ CstFormatResult formatSqlCstPreservingTrivia(Dialect dialect,
   GreenNodeCache localCache;
   GreenNodeCache *useCache = cache ? cache : &localCache;
   const CstParseResult parsed =
-      parseSqlCst(dialect, source, options.language, useCache);
+      parseSqlCst(dialect, source, options.language, useCache, /*preferMainParserEvents=*/true);
   if (!parsed.green || parsed.green->kind != SyntaxKind::Script) {
     res.error = "Failed to build SQL CST";
     return res;

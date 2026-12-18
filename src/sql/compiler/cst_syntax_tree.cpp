@@ -1038,13 +1038,12 @@ SliceParseOutput parseSlice(Dialect dialect,
     auto stmt = builder.parseSingleStatement(lexed.tokens, idx, stmtOffset);
     const std::size_t stmtLen = stmt->widthBytes;
     if (preferMainParserEvents && lexed.tokens.size() <= 8192 &&
-        !stmt->hasErrors && stmtLen > 0 && stmtLen <= 65536 &&
-        stmtOffset + stmtLen <= slice.size()) {
+        stmtLen > 0 && stmtLen <= 65536 && stmtOffset + stmtLen <= slice.size()) {
       const std::string_view stmtSlice = slice.substr(stmtOffset, stmtLen);
       auto mainOut =
           parseSqlCstWithMainParser(dialect, stmtSlice, options, nullptr, {}, cache);
-      if (mainOut.compilation && mainOut.compilation->syntaxValid && mainOut.cst.green &&
-          !mainOut.cst.green->hasErrors && mainOut.cst.green->widthBytes == stmtLen &&
+      if (mainOut.compilation && mainOut.cst.green &&
+          mainOut.cst.green->widthBytes == stmtLen &&
           mainOut.cst.green->children.size() == 2 &&
           std::holds_alternative<std::shared_ptr<const GreenNode>>(
               mainOut.cst.green->children[0]) &&
@@ -1701,8 +1700,10 @@ std::shared_ptr<const RedNode> RedNode::deepestTokenAt(std::size_t byteOffset) c
 CstParseResult parseSqlCst(Dialect dialect,
                            std::string_view source,
                            LanguageOptions options,
-                           GreenNodeCache *cache) {
-  SliceParseOutput sliceOut = parseSlice(dialect, source, options, cache);
+                           GreenNodeCache *cache,
+                           bool preferMainParserEvents) {
+  SliceParseOutput sliceOut =
+      parseSlice(dialect, source, options, cache, preferMainParserEvents);
   CstParseResult result;
   result.green = assembleScriptRoot(std::move(sliceOut.statements),
                                     std::move(sliceOut.eofToken),

@@ -1669,6 +1669,58 @@ void testPhase51MainParserCreateClauseAndSelectItemEvents() {
   }
 }
 
+bool containsSyntaxKind(const GreenNode &node, SyntaxKind target) {
+  if (node.kind == target)
+    return true;
+  for (const auto &ch : node.children) {
+    if (std::holds_alternative<std::shared_ptr<const GreenNode>>(ch)) {
+      const auto &sub = std::get<std::shared_ptr<const GreenNode>>(ch);
+      if (sub && containsSyntaxKind(*sub, target))
+        return true;
+    }
+  }
+  return false;
+}
+
+void testPhase52MainParserErrorStateCstAndSingleLex() {
+  // 1. Broken projection statement yields main-parser ErrorNode CST directly & preserves lossless bytes
+  {
+    const std::string sql = "SELECT a, + FROM users; SELECT b FROM orders;";
+    const auto mainOut = parseSqlCstWithMainParser(Dialect::PostgreSQL, sql);
+    CST_REQUIRE(mainOut.compilation != nullptr);
+    CST_REQUIRE(mainOut.cst.green && mainOut.cst.green->toText() == sql);
+    CST_REQUIRE(containsSyntaxKind(*mainOut.cst.green, SyntaxKind::ErrorNode));
+
+    IncrementalCstSession sess(Dialect::PostgreSQL, sql, {}, /*preferMainParserEvents=*/true);
+    CST_REQUIRE(sess.greenRoot()->toText() == sql);
+    const auto rootRed = RedNode::makeRoot(sess.greenRoot());
+    const auto script = SyntaxNodeView::cast<ScriptView>(rootRed);
+    CST_REQUIRE(script && script->statements().size() == 2);
+    CST_REQUIRE(script->statements()[0].syntax()->green->hasErrors);
+    CST_REQUIRE(!script->statements()[1].syntax()->green->hasErrors);
+    CST_REQUIRE(script->statements()[1].selectClause().has_value());
+    CST_REQUIRE(script->statements()[1].selectClause()->itemList().has_value());
+  }
+
+  // 2. Missing projection before FROM + lossless formatter keeps broken statement verbatim
+  {
+    const std::string sql = "SELECT a, FROM users;\nselect b from orders;";
+    IncrementalCstSession sess(Dialect::PostgreSQL, sql, {}, /*preferMainParserEvents=*/true);
+    CST_REQUIRE(sess.greenRoot()->toText() == sql);
+    const auto rootRed = RedNode::makeRoot(sess.greenRoot());
+    const auto script = SyntaxNodeView::cast<ScriptView>(rootRed);
+    CST_REQUIRE(script && script->statements().size() == 2);
+    CST_REQUIRE(script->statements()[0].syntax()->green->hasErrors);
+
+    const auto fmt = formatSqlCstPreservingTrivia(Dialect::PostgreSQL, sql);
+    CST_REQUIRE(fmt.ok);
+    CST_REQUIRE(fmt.verbatimErrorStatements >= 1);
+    CST_REQUIRE(fmt.formattedStatements >= 1);
+    CST_REQUIRE(fmt.sql.find("SELECT a, FROM users;") != std::string::npos);
+    CST_REQUIRE(fmt.sql.find("SELECT b") != std::string::npos);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1698,6 +1750,7 @@ int main() {
   testPhase48LosslessCstDocumentFormatter();
   testPhase49SubBlockIncrementalCstReuse();
   testPhase51MainParserCreateClauseAndSelectItemEvents();
-  std::cout << "quesail-sql-cst-tests (Phases 28-51) passed\n";
+  testPhase52MainParserErrorStateCstAndSingleLex();
+  std::cout << "quesail-sql-cst-tests (Phases 28-52) passed\n";
   return 0;
 }
