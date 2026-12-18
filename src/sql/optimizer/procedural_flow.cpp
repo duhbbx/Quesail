@@ -648,6 +648,46 @@ bool isRuleDisabledAtLine(std::string_view source,
   return false;
 }
 
+std::vector<Diagnostic> filterProceduralFlowDiagnostics(
+    std::vector<Diagnostic> rawDiags,
+    std::string_view source,
+    const LintOptions &opts) {
+  const auto &registry = LintRuleRegistry::instance();
+  std::unordered_map<std::string, LintSeverity> normSev;
+  for (const auto &[k, sev] : opts.ruleSeverities) {
+    if (const auto d = registry.findRule(k)) normSev[lowerAscii(d->id)] = sev;
+    else normSev[lowerAscii(k)] = sev;
+  }
+  std::unordered_set<std::string> normDis;
+  for (const auto &k : opts.disabledRules) {
+    if (const auto d = registry.findRule(k)) normDis.insert(lowerAscii(d->id));
+    else normDis.insert(lowerAscii(k));
+  }
+
+  const auto lineStarts = computeLineStarts(source);
+  std::vector<Diagnostic> out;
+  out.reserve(rawDiags.size());
+  for (auto &d : rawDiags) {
+    if (out.size() >= opts.maxDiagnostics) break;
+    const std::string lowId = lowerAscii(d.ruleId);
+    if (normDis.count(lowId) != 0) continue;
+    if (const auto it = normSev.find(lowId); it != normSev.end()) {
+      if (it->second == LintSeverity::Off) continue;
+      if (it->second == LintSeverity::Hint) d.severity = DiagnosticSeverity::Hint;
+      else if (it->second == LintSeverity::Info) d.severity = DiagnosticSeverity::Info;
+      else if (it->second == LintSeverity::Warning) d.severity = DiagnosticSeverity::Warning;
+      else if (it->second == LintSeverity::Error) d.severity = DiagnosticSeverity::Error;
+    }
+    if (opts.respectInlineSuppressions) {
+      std::string qsqlCode;
+      if (const auto desc = registry.findRule(d.ruleId)) qsqlCode = desc->code;
+      if (isRuleDisabledAtLine(source, lineStarts, d, qsqlCode)) continue;
+    }
+    out.push_back(std::move(d));
+  }
+  return out;
+}
+
 } // namespace
 
 std::vector<Diagnostic> analyzeProceduralFlow(const RoutineCompilation &rc,
@@ -697,41 +737,56 @@ std::vector<Diagnostic> analyzeProceduralFlow(const RoutineCompilation &rc,
                  "lint.proc_unclosed_cursor");
   }
 
-  // Filter according to LintOptions (disabledRules, ruleSeverities, inline suppressions, maxDiagnostics)
-  const auto &registry = LintRuleRegistry::instance();
-  std::unordered_map<std::string, LintSeverity> normSev;
-  for (const auto &[k, sev] : opts.ruleSeverities) {
-    if (const auto d = registry.findRule(k)) normSev[lowerAscii(d->id)] = sev;
-    else normSev[lowerAscii(k)] = sev;
+  return filterProceduralFlowDiagnostics(std::move(ctx.diagnostics), source, opts);
+}
+
+std::vector<Diagnostic> analyzeProceduralMemberFlow(const RoutineCompilation &rc,
+                                                    std::size_t declarationIndex,
+                                                    std::string_view source,
+                                                    const LintOptions &opts) {
+  if (!opts.enabled || !rc.ast.oraclePackageBody ||
+      declarationIndex >= rc.ast.oraclePackageBody->declarations.size()) {
+    return {};
   }
-  std::unordered_set<std::string> normDis;
-  for (const auto &k : opts.disabledRules) {
-    if (const auto d = registry.findRule(k)) normDis.insert(lowerAscii(d->id));
-    else normDis.insert(lowerAscii(k));
+  const auto *member = std::get_if<OraclePackageMember>(
+      &rc.ast.oraclePackageBody->declarations[declarationIndex]);
+  if (!member || member->body == 0) return {};
+
+  FlowContext ctx(rc, source);
+  std::vector<bool> mInit(rc.ast.symbols.size(), true);
+  for (std::size_t i = 1; i < rc.ast.symbols.size(); ++i) {
+    mInit[i] = startsInitialized(rc.ast.symbols[i]);
+  }
+  ctx.walkNode(member->body, mInit);
+
+  const auto inMember = [&](SourceRange r) {
+    return member->origin.end <= member->origin.begin ||
+           (r.begin >= member->origin.begin && r.end <= member->origin.end);
+  };
+
+  for (std::size_t i = 1; i < rc.ast.symbols.size(); ++i) {
+    const auto &sym = rc.ast.symbols[i];
+    if (!isTrackedLocalVar(sym) || ctx.usedSymbols[i]) continue;
+    if (inMember(sym.origin)) {
+      ctx.emitDiag(DiagnosticSeverity::Hint, sym.origin,
+                   "Procedural variable '" + sym.name + "' is declared but never read",
+                   "lint.proc_unused_variable");
+    }
   }
 
-  const auto lineStarts = computeLineStarts(source);
-  std::vector<Diagnostic> out;
-  out.reserve(ctx.diagnostics.size());
-  for (auto &d : ctx.diagnostics) {
-    if (out.size() >= opts.maxDiagnostics) break;
-    const std::string lowId = lowerAscii(d.ruleId);
-    if (normDis.count(lowId) != 0) continue;
-    if (const auto it = normSev.find(lowId); it != normSev.end()) {
-      if (it->second == LintSeverity::Off) continue;
-      if (it->second == LintSeverity::Hint) d.severity = DiagnosticSeverity::Hint;
-      else if (it->second == LintSeverity::Info) d.severity = DiagnosticSeverity::Info;
-      else if (it->second == LintSeverity::Warning) d.severity = DiagnosticSeverity::Warning;
-      else if (it->second == LintSeverity::Error) d.severity = DiagnosticSeverity::Error;
+  for (const auto cid : ctx.openedCursors) {
+    if (ctx.closedCursors.count(cid) != 0 || cid >= rc.ast.cursors.size()) continue;
+    const auto &cur = rc.ast.cursors[cid];
+    const auto openIt = ctx.firstOpenOrigin.find(cid);
+    const SourceRange range = openIt != ctx.firstOpenOrigin.end() ? openIt->second : cur.origin;
+    if (inMember(range)) {
+      ctx.emitDiag(DiagnosticSeverity::Warning, range,
+                   "Cursor '" + cur.name + "' is opened but never closed in this routine",
+                   "lint.proc_unclosed_cursor");
     }
-    if (opts.respectInlineSuppressions) {
-      std::string qsqlCode;
-      if (const auto desc = registry.findRule(d.ruleId)) qsqlCode = desc->code;
-      if (isRuleDisabledAtLine(source, lineStarts, d, qsqlCode)) continue;
-    }
-    out.push_back(std::move(d));
   }
-  return out;
+
+  return filterProceduralFlowDiagnostics(std::move(ctx.diagnostics), source, opts);
 }
 
 std::vector<Diagnostic> analyzeProceduralSql(Dialect dialect,

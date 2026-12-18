@@ -764,6 +764,109 @@ void testPhase48LspLosslessFullDocumentFormatting() {
   LSP_REQUIRE(reply.find("SELECT /* keep-inline */") != std::string::npos);
 }
 
+void testPhase49MultiCteAndRoutineMemberEarlyCutoff() {
+  CatalogSetup cat;
+  compiler::LanguageOptions langOpts;
+  compiler::NameResolutionContext names{"", "public", compiler::Dialect::PostgreSQL};
+  optimizer::LintOptions lintOpts;
+  optimizer::StatementCompilationCache cache;
+
+  // 1. 10-CTE query: edit WHERE inside CTE #6 -> 9 hits, 1 miss; change CTE #6 projection -> 5 hits, 5 misses
+  {
+    std::string sql = "WITH\n";
+    for (int i = 1; i <= 10; ++i) {
+      sql += "  c" + std::to_string(i) + " AS (SELECT id FROM " +
+             (i == 1 ? std::string("users") : ("c" + std::to_string(i - 1))) +
+             " WHERE id = " + std::to_string(i) + ")";
+      if (i < 10) sql += ",";
+      sql += "\n";
+    }
+    sql += "SELECT id FROM c10;";
+
+    cst::IncrementalCstSession session(compiler::Dialect::PostgreSQL, sql, langOpts);
+    const auto stmtNode = [&]() -> std::shared_ptr<const cst::GreenNode> {
+      for (const auto &c : session.greenRoot()->children) {
+        if (std::holds_alternative<std::shared_ptr<const cst::GreenNode>>(c)) {
+          return std::get<std::shared_ptr<const cst::GreenNode>>(c);
+        }
+      }
+      return nullptr;
+    }();
+    LSP_REQUIRE(stmtNode != nullptr);
+
+    const auto a1 = cache.analyzeMultiCteStatement(
+        stmtNode, session.text(), compiler::Dialect::PostgreSQL, langOpts,
+        &cat.snapshot, 1, names, lintOpts);
+    LSP_REQUIRE(a1.usedEarlyCutoff);
+    LSP_REQUIRE(a1.cteCacheHits == 0);
+    LSP_REQUIRE(a1.cteCacheMisses == 10);
+
+    // Edit WHERE filter inside CTE #6 -> output signature unchanged -> 9 hits + 1 miss
+    const std::size_t where6 = session.text().find("WHERE id = 6)");
+    LSP_REQUIRE(where6 != std::string::npos);
+    session.applyEdit({{where6 + 11, where6 + 12}, "666"});
+    const auto stmtNode2 =
+        std::get<std::shared_ptr<const cst::GreenNode>>(session.greenRoot()->children.front());
+    const auto a2 = cache.analyzeMultiCteStatement(
+        stmtNode2, session.text(), compiler::Dialect::PostgreSQL, langOpts,
+        &cat.snapshot, 1, names, lintOpts);
+    LSP_REQUIRE(a2.usedEarlyCutoff);
+    LSP_REQUIRE(a2.cteCacheHits == 9);
+    LSP_REQUIRE(a2.cteCacheMisses == 1);
+
+    // Edit CTE #6's SELECT projection list (WHERE unchanged) -> c1..c5 stay cached (5 hits), c6..c10 recompute (5 misses)
+    // Add email to c1..c6? Only c6 selecting email needs email to exist in c5 (or select literal 'tag' as extra)
+    const std::size_t sel6 = session.text().find("SELECT id FROM c5 WHERE id = 666");
+    LSP_REQUIRE(sel6 != std::string::npos);
+    session.applyEdit({{sel6 + 9, sel6 + 9}, ", 'x' AS tag"});
+    const auto stmtNode3 =
+        std::get<std::shared_ptr<const cst::GreenNode>>(session.greenRoot()->children.front());
+    const auto a3 = cache.analyzeMultiCteStatement(
+        stmtNode3, session.text(), compiler::Dialect::PostgreSQL, langOpts,
+        &cat.snapshot, 1, names, lintOpts);
+    LSP_REQUIRE(a3.usedEarlyCutoff);
+    LSP_REQUIRE(a3.cteCacheHits == 5);
+    LSP_REQUIRE(a3.cteCacheMisses == 5);
+  }
+
+  // 2. Oracle Package Body with 5 procedures: edit proc #3 body -> 4 hits, 1 miss
+  {
+    auto makePkg = [](int p3DeadVal) {
+      std::string s = "CREATE OR REPLACE PACKAGE BODY pkg_ops IS\n";
+      for (int i = 1; i <= 5; ++i) {
+        const int val = (i == 3) ? p3DeadVal : i;
+        s += "  PROCEDURE p" + std::to_string(i) + " IS\n"
+             "    v_dead NUMBER := " + std::to_string(val) + ";\n"
+             "  BEGIN\n"
+             "    NULL;\n"
+             "  END p" + std::to_string(i) + ";\n";
+      }
+      s += "END pkg_ops;";
+      return s;
+    };
+
+    const compiler::NameResolutionContext oraNames{"", "public", compiler::Dialect::Oracle};
+    const std::string pkg1 = makePkg(30);
+    const auto r1 = cache.analyzeProceduralRoutineCached(
+        compiler::Dialect::Oracle, pkg1, langOpts, &cat.snapshot, oraNames, lintOpts);
+    LSP_REQUIRE(r1.usedCache);
+    LSP_REQUIRE(r1.blockHits == 0);
+    LSP_REQUIRE(r1.blockMisses == 5);
+    LSP_REQUIRE(r1.diagnostics.size() >= 5);
+
+    const std::string pkg2 = makePkg(333);
+    const auto r2 = cache.analyzeProceduralRoutineCached(
+        compiler::Dialect::Oracle, pkg2, langOpts, &cat.snapshot, oraNames, lintOpts);
+    LSP_REQUIRE(r2.usedCache);
+    LSP_REQUIRE(r2.blockHits == 4);
+    LSP_REQUIRE(r2.blockMisses == 1);
+    LSP_REQUIRE(r2.diagnostics.size() == r1.diagnostics.size());
+    for (const auto &d : r2.diagnostics) {
+      LSP_REQUIRE(d.range.end <= pkg2.size());
+    }
+  }
+}
+
 } // namespace
 
 int main() {
@@ -778,6 +881,7 @@ int main() {
   testPhase46TempTableScriptSchemaDeltaEarlyCutoff();
   testPhase47LspWatchedFilesPrepareRenameAndCallHierarchy();
   testPhase48LspLosslessFullDocumentFormatting();
-  std::cout << "quesail-sql-lsp-tests (Phases 34-48) passed\n";
+  testPhase49MultiCteAndRoutineMemberEarlyCutoff();
+  std::cout << "quesail-sql-lsp-tests (Phases 34-49) passed\n";
   return 0;
 }

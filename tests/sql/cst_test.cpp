@@ -1563,6 +1563,55 @@ void testPhase48LosslessCstDocumentFormatter() {
   }
 }
 
+void testPhase49SubBlockIncrementalCstReuse() {
+  // 1. 10-CTE single query: editing inside CTE #7 reuses all 9 sibling CteDefinitions (< 10ms)
+  {
+    std::string sql = "WITH\n";
+    for (int i = 1; i <= 10; ++i) {
+      sql += "  c" + std::to_string(i) + " AS (SELECT id FROM " +
+             (i == 1 ? std::string("users") : ("c" + std::to_string(i - 1))) +
+             " WHERE id = " + std::to_string(i) + ")";
+      if (i < 10) sql += ",";
+      sql += "\n";
+    }
+    sql += "SELECT id FROM c10;";
+
+    IncrementalCstSession sess(Dialect::PostgreSQL, sql);
+    CST_REQUIRE(sess.greenRoot()->toText() == sql);
+
+    const std::size_t pos = sql.find("WHERE id = 7)");
+    CST_REQUIRE(pos != std::string::npos);
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto st = sess.applyEdit({{pos + 11, pos + 12}, "777"});
+    const auto t1 = std::chrono::steady_clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+    CST_REQUIRE(st.reusedInnerBlocks >= 9);
+    CST_REQUIRE(st.reparsedInnerBlocks == 1);
+    CST_REQUIRE(sess.greenRoot()->toText() == sess.text());
+    CST_REQUIRE(ms < 10.0);
+  }
+
+  // 2. Single procedural routine with 8 sibling BEGIN...END sub-blocks: editing block #5 reuses >= 7 blocks
+  {
+    std::string proc = "CREATE PROCEDURE big_proc() IS\nBEGIN\n";
+    for (int i = 1; i <= 8; ++i) {
+      proc += "  BEGIN v_x := " + std::to_string(i) + "; END;\n";
+    }
+    proc += "END;";
+
+    IncrementalCstSession sess(Dialect::Oracle, proc);
+    CST_REQUIRE(sess.greenRoot()->toText() == proc);
+
+    const std::size_t pos = proc.find("v_x := 5;");
+    CST_REQUIRE(pos != std::string::npos);
+    const auto st = sess.applyEdit({{pos + 7, pos + 8}, "555"});
+    CST_REQUIRE(st.reusedInnerBlocks >= 7);
+    CST_REQUIRE(st.reparsedInnerBlocks == 1);
+    CST_REQUIRE(sess.greenRoot()->toText() == sess.text());
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1590,6 +1639,7 @@ int main() {
   testPhase41AllQuickFixesViaCstEditorAndLosslessFormat();
   testPhase45MergeUnionReturningAndDefaultMainParserSession();
   testPhase48LosslessCstDocumentFormatter();
-  std::cout << "quesail-sql-cst-tests (Phases 28-48) passed\n";
+  testPhase49SubBlockIncrementalCstReuse();
+  std::cout << "quesail-sql-cst-tests (Phases 28-49) passed\n";
   return 0;
 }

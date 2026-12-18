@@ -223,6 +223,8 @@ struct IncrementalCstStats {
   std::size_t totalStatements = 0;
   std::size_t reusedSubtrees = 0;
   std::size_t reparsedSubtrees = 0;
+  std::size_t reusedInnerBlocks = 0;
+  std::size_t reparsedInnerBlocks = 0;
 };
 
 /**
