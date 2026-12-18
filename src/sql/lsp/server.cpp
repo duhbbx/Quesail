@@ -5,6 +5,7 @@
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/outline.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
+#include "quesail/sql/compiler/refactoring_migration.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/compiler/signature_help.hpp"
 #include "quesail/sql/compiler/symbol_graph.hpp"
@@ -1733,6 +1734,59 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
                doc.dialect, doc.text, *doc.compilation, &effectiveCatalog_,
                options_.names, reqRange.begin)) {
         pushQuickFix(qf);
+      }
+
+      const auto symInfo = compiler::inspectSqlSymbol(
+          doc.dialect, doc.text, *doc.compilation, &effectiveCatalog_,
+          options_.names, reqRange.begin);
+      if ((symInfo.kind == compiler::SqlSymbolKind::Table ||
+           symInfo.kind == compiler::SqlSymbolKind::Column) &&
+          !symInfo.name.empty()) {
+        compiler::SchemaMigrationRequest migReq;
+        migReq.dialect = doc.dialect;
+        migReq.extension = options_.language.extension;
+        if (symInfo.kind == compiler::SqlSymbolKind::Table) {
+          migReq.kind = compiler::SchemaMigrationKind::RenameTable;
+          migReq.tableName = symInfo.name;
+          migReq.newName = symInfo.name + "_v2";
+        } else {
+          const auto dotPos = symInfo.qualifiedName.rfind('.');
+          if (dotPos != std::string::npos && dotPos > 0) {
+            std::string qualifier = symInfo.qualifiedName.substr(0, dotPos);
+            const auto prevDot = qualifier.rfind('.');
+            if (prevDot != std::string::npos) {
+              migReq.schemaName = qualifier.substr(0, prevDot);
+              migReq.tableName = qualifier.substr(prevDot + 1);
+            } else {
+              migReq.tableName = qualifier;
+            }
+          }
+          migReq.kind = compiler::SchemaMigrationKind::RenameColumn;
+          migReq.columnName = symInfo.name;
+          migReq.newName = symInfo.name + "_v2";
+        }
+        if (!migReq.tableName.empty()) {
+          const auto migPlan = compiler::planSchemaMigration(
+              migReq, &effectiveCatalog_, &workspaceIndex_, options_.names);
+          if (!migPlan.migrationSql.empty()) {
+            auto act = JsonValue::object();
+            act.set("title",
+                    "Generate Migration DDL Preview (" + symInfo.name + ")");
+            act.set("kind", "refactor.rewrite");
+            auto edits = JsonValue::array();
+            const std::string prefix =
+                doc.text.empty() || doc.text.back() == '\n' ? "\n" : "\n\n";
+            edits.push(makeLspTextEdit(
+                idx, compiler::SourceRange{doc.text.size(), doc.text.size()},
+                prefix + migPlan.migrationSql));
+            auto changes = JsonValue::object();
+            changes.set(doc.uri, std::move(edits));
+            auto wsEdit = JsonValue::object();
+            wsEdit.set("changes", std::move(changes));
+            act.set("edit", std::move(wsEdit));
+            actions.push(std::move(act));
+          }
+        }
       }
     }
     for (const auto &d : doc.diagnostics) {

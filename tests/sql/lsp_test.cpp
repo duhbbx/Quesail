@@ -867,6 +867,28 @@ void testPhase49MultiCteAndRoutineMemberEarlyCutoff() {
   }
 }
 
+void testPhase50LspSchemaMigrationCodeAction() {
+  CatalogSetup cat;
+  lsp::LspServerOptions opts;
+  opts.defaultDialect = compiler::Dialect::PostgreSQL;
+  opts.names = {"", "public", compiler::Dialect::PostgreSQL};
+  opts.catalog = cat.snapshot;
+  lsp::SqlLspServer server(opts);
+
+  server.handleMessage(
+      R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})");
+  server.handleMessage(
+      R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///mig.sql","languageId":"sql","version":1,"text":"SELECT u.id, u.email FROM users u;\n"}}})");
+
+  const auto rAct = server.handleMessage(
+      R"({"jsonrpc":"2.0","id":2,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"file:///mig.sql"},"range":{"start":{"line":0,"character":26},"end":{"line":0,"character":31}},"context":{"diagnostics":[]}}})");
+  LSP_REQUIRE(rAct.outgoingJsonMessages.size() == 1);
+  const std::string &msg = rAct.outgoingJsonMessages[0];
+  LSP_REQUIRE(msg.find("\"kind\":\"refactor.rewrite\"") != std::string::npos);
+  LSP_REQUIRE(msg.find("ALTER TABLE") != std::string::npos);
+  LSP_REQUIRE(msg.find("RENAME TO") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
@@ -882,6 +904,7 @@ int main() {
   testPhase47LspWatchedFilesPrepareRenameAndCallHierarchy();
   testPhase48LspLosslessFullDocumentFormatting();
   testPhase49MultiCteAndRoutineMemberEarlyCutoff();
-  std::cout << "quesail-sql-lsp-tests (Phases 34-49) passed\n";
+  testPhase50LspSchemaMigrationCodeAction();
+  std::cout << "quesail-sql-lsp-tests (Phases 34-50) passed\n";
   return 0;
 }

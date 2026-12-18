@@ -2,12 +2,16 @@
 
 #include "editor.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/sql/compiler/refactoring_migration.hpp"
+#include "quesail/ui_theme.hpp"
 #include <QDir>
+#include <QFontDatabase>
 #include <QStandardPaths>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QPalette>
+#include <QPlainTextEdit>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTreeWidgetItem>
@@ -81,25 +85,60 @@ SqlWorkspaceUsagesDialog::SqlWorkspaceUsagesDialog(
   }
   root->addWidget(tree_, 1);
 
-  if (columnName_.isEmpty() && !objectName_.isEmpty()) {
+  if (!objectName_.isEmpty()) {
     auto *renameRow = new QHBoxLayout;
     renameRow->setSpacing(8);
     renameInput_ = new quesail::ui::TextInput(this);
     renameInput_->setObjectName(QStringLiteral("workspaceRenameInput"));
     renameInput_->setPlaceholderText(
         quesail::trText(QStringLiteral("输入新的对象名称")));
-    renameApplyButton_ = new quesail::ui::PushButton(
-        quesail::trText(QStringLiteral("跨标签重命名")), this);
-    renameApplyButton_->setObjectName(QStringLiteral("workspaceRenameApplyButton"));
     renameRow->addWidget(renameInput_, 1);
-    renameRow->addWidget(renameApplyButton_);
+
+    if (columnName_.isEmpty()) {
+      renameApplyButton_ = new quesail::ui::PushButton(
+          quesail::trText(QStringLiteral("跨标签重命名")), this);
+      renameApplyButton_->setObjectName(
+          QStringLiteral("workspaceRenameApplyButton"));
+      renameRow->addWidget(renameApplyButton_);
+
+      connect(renameApplyButton_, &QPushButton::clicked, this, [this] {
+        const QString nextName = renameInput_->text().trimmed();
+        if (nextName.isEmpty())
+          return;
+        applyWorkspaceRename(nextName);
+      });
+    }
+
+    migrationDdlButton_ = new quesail::ui::PushButton(
+        quesail::trText(QStringLiteral("生成迁移 DDL")), this);
+    migrationDdlButton_->setObjectName(
+        QStringLiteral("workspaceMigrationDdlButton"));
+    renameRow->addWidget(migrationDdlButton_);
     root->addLayout(renameRow);
 
-    connect(renameApplyButton_, &QPushButton::clicked, this, [this] {
-      const QString nextName = renameInput_->text().trimmed();
-      if (nextName.isEmpty())
-        return;
-      applyWorkspaceRename(nextName);
+    migrationPreview_ = new QPlainTextEdit(this);
+    migrationPreview_->setObjectName(
+        QStringLiteral("workspaceMigrationPreview"));
+    migrationPreview_->setReadOnly(true);
+    migrationPreview_->setProperty("i18nSkip", true);
+    migrationPreview_->setFont(
+        QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    const auto edSpec = quesail::activeThemeSpec().editor;
+    QPalette previewPal = migrationPreview_->palette();
+    previewPal.setColor(QPalette::Base, QColor(edSpec.background));
+    previewPal.setColor(QPalette::Text, QColor(edSpec.foreground));
+    migrationPreview_->setPalette(previewPal);
+    migrationPreview_->setMaximumHeight(160);
+    migrationPreview_->hide();
+    root->addWidget(migrationPreview_);
+
+    connect(migrationDdlButton_, &QPushButton::clicked, this, [this] {
+      const QString nextName = renameInput_ ? renameInput_->text().trimmed() : QString{};
+      const QString ddl = generateMigrationDdl(nextName);
+      if (migrationPreview_) {
+        migrationPreview_->setPlainText(ddl);
+        migrationPreview_->setVisible(!ddl.isEmpty());
+      }
     });
   }
 
@@ -312,4 +351,35 @@ int SqlWorkspaceUsagesDialog::applyWorkspaceRename(const QString &newName) {
             .arg(appliedTotal));
   }
   return appliedTotal;
+}
+
+QString SqlWorkspaceUsagesDialog::generateMigrationDdl(const QString &newName) const {
+  quesail::sql::compiler::SchemaMigrationRequest req;
+  req.dialect = documents_.isEmpty() ? workspaceDialect_ : documents_.first().dialect;
+  req.kind = columnName_.isEmpty()
+                 ? quesail::sql::compiler::SchemaMigrationKind::RenameTable
+                 : quesail::sql::compiler::SchemaMigrationKind::RenameColumn;
+  req.tableName = objectName_.trimmed().toStdString();
+  req.columnName = columnName_.trimmed().toStdString();
+  req.newName = newName.trimmed().toStdString();
+
+  const auto plan = quesail::sql::compiler::planSchemaMigration(req, nullptr, &index_);
+  if (statusLabel_) {
+    if (!plan.blockingErrors.empty()) {
+      statusLabel_->setText(
+          quesail::trText(QStringLiteral("迁移 DDL 存在 %1 处阻塞冲突"))
+              .arg(plan.blockingErrors.size()));
+    } else if (!plan.warnings.empty()) {
+      statusLabel_->setText(
+          quesail::trText(QStringLiteral("已生成迁移 DDL（含 %1 条提醒）"))
+              .arg(plan.warnings.size()));
+    } else {
+      statusLabel_->setText(quesail::trText(QStringLiteral("已生成迁移 DDL")));
+    }
+  }
+  if (!plan.migrationSql.empty())
+    return QString::fromStdString(plan.migrationSql);
+  if (!plan.blockingErrors.empty())
+    return QString::fromStdString("-- " + plan.blockingErrors.front());
+  return {};
 }
