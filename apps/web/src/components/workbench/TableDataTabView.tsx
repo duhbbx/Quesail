@@ -9,7 +9,6 @@ import {
   Empty,
   Input,
   Modal,
-  Popover,
   Select,
   Space,
   Table,
@@ -25,7 +24,6 @@ import {
   CopyOutlined,
   DeleteOutlined,
   DownloadOutlined,
-  EyeOutlined,
   FileSearchOutlined,
   FilterOutlined,
   LeftOutlined,
@@ -51,6 +49,7 @@ import type {
 } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { CellInspectorDrawer } from './CellInspectorDrawer';
+import { WideTableColumnBar } from './WideTableColumnBar';
 import { TableImportWizardModal } from './TableImportWizardModal';
 import type { InspectedCellPayload } from './workbenchTypes';
 import { showErrorModal } from '../ErrorDialog';
@@ -104,6 +103,7 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
   const [orderBy, setOrderBy] = useState<string | undefined>(undefined);
   const [orderDir, setOrderDir] = useState<'ASC' | 'DESC'>('ASC');
   const [hiddenCols, setHiddenCols] = useState<Set<string>>(new Set());
+  const [pinnedCols, setPinnedCols] = useState<string[]>([]);
 
   const [editingCell, setEditingCell] = useState<{ rowKey: string; colIdx: number } | null>(null);
   const [editingText, setEditingText] = useState('');
@@ -260,8 +260,11 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
 
   const visibleColIndices = useMemo(() => {
     if (!data) return [];
-    return data.columns.map((_, i) => i).filter((i) => !hiddenCols.has(data.columns[i]));
-  }, [data, hiddenCols]);
+    const vis = data.columns.map((_, i) => i).filter((i) => !hiddenCols.has(data.columns[i]));
+    if (pinnedCols.length === 0) return vis;
+    const pinnedSet = new Set(pinnedCols);
+    return [...vis.filter((i) => pinnedSet.has(data.columns[i])), ...vis.filter((i) => !pinnedSet.has(data.columns[i]))];
+  }, [data, hiddenCols, pinnedCols]);
 
   const protectedColumns = data?.protectedColumns || {};
   const autoIncrementSet = useMemo(
@@ -660,69 +663,6 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
     }
   };
 
-  const columnSettingsContent = (
-    <div style={{ width: 280, maxHeight: 340, overflow: 'auto' }}>
-      <Space direction="vertical" style={{ width: '100%' }} size={8}>
-        <Space style={{ width: '100%', justifyContent: 'space-between' }}>
-          <Typography.Text strong>列显隐与排序</Typography.Text>
-          <Button
-            size="small"
-            type="link"
-            onClick={() => {
-              setHiddenCols(new Set());
-              setOrderBy(undefined);
-            }}
-          >
-            重置
-          </Button>
-        </Space>
-        <Select
-          size="small"
-          style={{ width: '100%' }}
-          allowClear
-          placeholder="排序列"
-          value={orderBy}
-          onChange={(col) => {
-            setOrderBy(col);
-            setPage(1);
-          }}
-          options={(data?.columns || []).map((c) => ({ value: c, label: c }))}
-        />
-        {orderBy && (
-          <Select
-            size="small"
-            style={{ width: '100%' }}
-            value={orderDir}
-            onChange={(d) => setOrderDir(d)}
-            options={[
-              { value: 'ASC', label: '升序 (ASC)' },
-              { value: 'DESC', label: '降序 (DESC)' }
-            ]}
-          />
-        )}
-        <div style={{ borderTop: `1px solid ${themeSpec.colors.borderSubtle}`, paddingTop: 6 }}>
-          {(data?.columns || []).map((col) => (
-            <div key={col} style={{ padding: '2px 0' }}>
-              <Checkbox
-                checked={!hiddenCols.has(col)}
-                onChange={(e) => {
-                  setHiddenCols((prev) => {
-                    const next = new Set(prev);
-                    if (e.target.checked) next.delete(col);
-                    else next.add(col);
-                    return next;
-                  });
-                }}
-              >
-                <span className="qs-mono" style={{ fontSize: 12 }}>{col}</span>
-              </Checkbox>
-            </div>
-          ))}
-        </div>
-      </Space>
-    </div>
-  );
-
   return (
     <div
       className="qs-flat-pane"
@@ -755,11 +695,21 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
             }}
             style={{ width: 270 }}
           />
-          <Popover content={columnSettingsContent} trigger="click" placement="bottomLeft">
-            <Button size="small" icon={<EyeOutlined />}>
-              列设置 / 排序
-            </Button>
-          </Popover>
+          <WideTableColumnBar
+            columns={data?.columns || []}
+            pkColumns={data?.primaryKeyColumns || []}
+            hiddenCols={hiddenCols}
+            pinnedCols={pinnedCols}
+            orderBy={orderBy}
+            orderDir={orderDir}
+            onChangeHiddenCols={setHiddenCols}
+            onChangePinnedCols={setPinnedCols}
+            onChangeOrderBy={(col) => {
+              setOrderBy(col);
+              setPage(1);
+            }}
+            onChangeOrderDir={setOrderDir}
+          />
           <Button size="small" icon={<PlusOutlined />} onClick={handleAddRow}>
             新增行
           </Button>
@@ -1279,7 +1229,26 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
         </div>
       </Modal>
 
-      <CellInspectorDrawer cell={inspectedCell} onClose={() => setInspectedCell(null)} />
+      <CellInspectorDrawer
+        cell={inspectedCell}
+        lobCursor={
+          asset && data && inspectedCell && rows[inspectedCell.rowIndex] && data.primaryKeyColumns.length > 0
+            ? {
+                assetId: asset.id,
+                database: database || asset.dbName,
+                schema,
+                table,
+                pkValues: Object.fromEntries(
+                  data.primaryKeyColumns.map((pk) => {
+                    const idx = data.columns.indexOf(pk);
+                    return [pk, idx >= 0 ? rows[inspectedCell.rowIndex].values[idx] : null];
+                  })
+                )
+              }
+            : null
+        }
+        onClose={() => setInspectedCell(null)}
+      />
 
       {/* Row-to-Column Vertical Drawer */}
       <Drawer

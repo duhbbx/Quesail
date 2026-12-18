@@ -1,0 +1,18 @@
+stages:
+  - db_gate
+
+quesail_sql_and_er_gate:
+  stage: db_gate
+  image: golang:1.23-alpine
+  script:
+    - cd services/web-api && go build -o ../../quesail-cli ./cmd/quesail-cli && cd ../..
+    - ./quesail-cli lint --file migrations/init.sql --env prod --fail-on error --format sarif > quesail-lint.sarif
+    - |
+      if [ -n "$QUESAIL_SERVER" ]; then
+        ./quesail-cli assess --source oracle --target postgresql --file migrations/init.sql --min-score 85
+        ./quesail-cli diff --model models/core.qmodel --baseline models/baseline.qmodel --fail-on-diff
+      fi
+  artifacts:
+    when: always
+    reports:
+      sast: quesail-lint.sarif

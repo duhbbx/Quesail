@@ -263,6 +263,7 @@ func (s *Server) handleEdgeAgentConnectWS(w http.ResponseWriter, r *http.Request
 
 	agent.AgentVer = firstString(strings.TrimSpace(r.Header.Get("X-Quesail-Agent-Version")), agent.AgentVer)
 	agent.HostName = firstString(strings.TrimSpace(r.Header.Get("X-Quesail-Host-Name")), agent.HostName)
+	edgeagent.RecordAgentMetadata(agent.ID, strings.TrimSpace(r.Header.Get("X-Quesail-Parent-Zone")), r.TLS != nil && len(r.TLS.PeerCertificates) > 0)
 
 	ws, err := edgeWSUpgrader.Upgrade(w, r, nil)
 	if err != nil {

@@ -1,0 +1,31 @@
+name: Quesail CLI SQL & Migration Gate
+
+on:
+  pull_request:
+    paths:
+      - 'migrations/**'
+      - 'models/**/*.qmodel'
+
+jobs:
+  quesail-db-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+      - name: Build quesail-cli
+        run: |
+          cd services/web-api
+          go build -o ../../quesail-cli ./cmd/quesail-cli
+      - name: Run Offline SQL Lint (SARIF)
+        run: |
+          ./quesail-cli lint --file migrations/init.sql --env prod --fail-on error --format sarif > quesail-lint.sarif
+      - name: Assess Cross-Dialect Compatibility
+        if: env.QUESAIL_SERVER != ''
+        env:
+          QUESAIL_SERVER: ${{ secrets.QUESAIL_SERVER }}
+          QUESAIL_TOKEN: ${{ secrets.QUESAIL_TOKEN }}
+        run: |
+          ./quesail-cli assess --source oracle --target postgresql --file migrations/init.sql --min-score 85
+          ./quesail-cli diff --model models/core.qmodel --target-asset "${{ vars.TARGET_ASSET_ID }}" --fail-on-diff

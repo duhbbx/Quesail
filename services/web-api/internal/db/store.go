@@ -237,7 +237,10 @@ func (s *Store) Migrate(ctx context.Context) error {
 			}
 		}
 	}
-	return ensureAll()
+	if err := ensureAll(); err != nil {
+		return err
+	}
+	return s.migrateEnterpriseNext(ctx)
 }
 
 func (s *Store) ensureTable(ctx context.Context, tbl TableSpec) error {

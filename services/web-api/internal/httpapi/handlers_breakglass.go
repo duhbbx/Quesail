@@ -539,6 +539,7 @@ func (s *Server) sweepExpiredPrivileges(ctx context.Context) {
 						"sessionNo": ended.SessionNo,
 					})
 				}
+				s.onBreakGlassExpired(ctx, ended, "jit-reaper")
 				s.pushBreakGlassEvent(ended, "expired")
 				s.dispatchBreakGlassIMAlert(ended, "break_glass.expired")
 			}

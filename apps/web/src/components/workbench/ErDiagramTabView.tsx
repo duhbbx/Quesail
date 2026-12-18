@@ -28,6 +28,7 @@ import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, CatalogNode, TableDetailResponse } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
+import { ErModelProjectDrawer } from './ErModelProjectDrawer';
 import { discoverAssetTableDetails } from './tableMetadataHelper';
 import { showErrorModal } from '../ErrorDialog';
 
@@ -153,6 +154,7 @@ interface ErDiagramTabViewProps {
   database?: string;
   onOpenTableData: (node: CatalogNode, assetOverride?: AssetItem) => void;
   onOpenTableDesign: (node: CatalogNode, assetOverride?: AssetItem) => void;
+  onOpenInQuery?: (sql: string, title: string, assetId?: string) => void;
 }
 
 interface ErEdgeSpec {
@@ -168,7 +170,8 @@ export const ErDiagramTabView: React.FC<ErDiagramTabViewProps> = ({
   dbAssets,
   database,
   onOpenTableData,
-  onOpenTableDesign
+  onOpenTableDesign,
+  onOpenInQuery
 }) => {
   const { themeSpec } = useApp();
   const c = themeSpec.colors;
@@ -187,6 +190,7 @@ export const ErDiagramTabView: React.FC<ErDiagramTabViewProps> = ({
   const [showTypes, setShowTypes] = useState(true);
   const [layoutMode, setLayoutMode] = useState<'layered' | 'grid'>('layered');
   const [mermaidModal, setMermaidModal] = useState<string | null>(null);
+  const [qmodelDrawerOpen, setQmodelDrawerOpen] = useState(false);
 
   const rfRef = useRef<ReactFlowInstance<Node<ErEntityData>, Edge> | null>(null);
   const initialFittedRef = useRef(false);
@@ -603,6 +607,9 @@ export const ErDiagramTabView: React.FC<ErDiagramTabViewProps> = ({
           <Button size="small" icon={<DownloadOutlined />} disabled={visibleDetails.length === 0} onClick={() => downloadDictionary('html')}>
             导出 HTML 字典
           </Button>
+          <Button size="small" icon={<ApartmentOutlined />} onClick={() => setQmodelDrawerOpen(true)}>
+            离线模型 (.qmodel)
+          </Button>
           <Button size="small" icon={<ApartmentOutlined />} onClick={exportMermaid}>
             导出 Mermaid ER
           </Button>
@@ -671,6 +678,15 @@ export const ErDiagramTabView: React.FC<ErDiagramTabViewProps> = ({
           <CodeMirrorEditor value={mermaidModal || ''} language="text" readOnly />
         </div>
       </Modal>
+
+      <ErModelProjectDrawer
+        open={qmodelDrawerOpen}
+        onClose={() => setQmodelDrawerOpen(false)}
+        asset={targetAsset}
+        dbAssets={dbAssets}
+        currentTables={visibleDetails}
+        onOpenInQuery={onOpenInQuery}
+      />
     </div>
   );
 };

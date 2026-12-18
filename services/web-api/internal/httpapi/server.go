@@ -31,6 +31,7 @@ import (
 	"github.com/quesail/quesail/services/web-api/internal/rbac"
 	"github.com/quesail/quesail/services/web-api/internal/recording"
 	"github.com/quesail/quesail/services/web-api/internal/sshproxy"
+	"github.com/quesail/quesail/services/web-api/internal/telemetry"
 	"github.com/quesail/quesail/services/web-api/internal/ticket"
 	"github.com/quesail/quesail/services/web-api/internal/ui"
 	"github.com/quesail/quesail/services/web-api/internal/wireproxy"
@@ -60,6 +61,9 @@ type Server struct {
 	wireProxy    *wireproxy.Service
 	guacReg      *guac.Registry
 	siem         *audit.SIEMForwarder
+	tracer        *telemetry.Tracer
+	queryGuard    *QueryConcurrencyGuard
+	ssoHTTPClient *http.Client
 	warmMu       sync.Mutex
 	warmInFlight map[string]time.Time
 	exfilMu      sync.Mutex
@@ -139,6 +143,8 @@ func NewServer(d Deps) *Server {
 		edgeHub:      edgeHub,
 		wireProxy:      wireproxy.NewService(d.Store, d.Vault, d.Audit, dialViaZoneOrTCP),
 		guacReg:        guac.NewRegistry(),
+		tracer:         telemetry.NewTracerFromEnv(),
+		queryGuard:     NewQueryConcurrencyGuard(),
 		warmInFlight:   make(map[string]time.Time),
 		mfaStepUpUntil: make(map[string]time.Time),
 		dataDir:        d.DataDir,
@@ -301,7 +307,23 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/workbench/schema-compare", s.rbac.Middleware("query:read", s.handleWorkbenchSchemaCompare))
 	mux.HandleFunc("POST /api/v1/workbench/data-compare", s.rbac.Middleware("query:read", s.handleWorkbenchDataCompare))
 	mux.HandleFunc("GET /api/v1/workbench/lsp", s.rbac.Middleware("query:read", s.handleWorkbenchLSP))
+	mux.HandleFunc("POST /api/v1/workbench/{assetId}/query", s.rbac.Middleware("query:read", s.withQueryGuard(s.handleWorkbenchQuery)))
+	mux.HandleFunc("POST /api/v1/workbench/{assetId}/lob-chunk", s.rbac.Middleware("query:read", s.handleWorkbenchLOBChunk))
 	mux.HandleFunc("POST /api/v1/workbench/{assetId}/{action}", s.rbac.Middleware("query:read", s.handleWorkbenchPostAction))
+	s.registerERModelRoutes(mux)
+	s.registerEnterpriseSSORoutes(mux)
+	s.registerEdgeTopologyRoutes(mux)
+	s.registerAIOpsRoutes(mux)
+
+	// Telemetry, Stability Concurrency Guard & JIT Auto-Revocation
+	mux.HandleFunc("GET /api/v1/telemetry/traces", s.rbac.Middleware("", s.handleListTelemetryTraces))
+	mux.HandleFunc("GET /api/v1/telemetry/config", s.rbac.Middleware("settings:manage", s.handleGetTelemetryConfig))
+	mux.HandleFunc("PUT /api/v1/telemetry/config", s.rbac.Middleware("settings:manage", s.handlePutTelemetryConfig))
+	mux.HandleFunc("GET /api/v1/stability/guard", s.rbac.Middleware("", s.handleGetStabilityGuard))
+	mux.HandleFunc("PUT /api/v1/stability/guard/config", s.rbac.Middleware("settings:manage", s.handlePutStabilityGuardConfig))
+	mux.HandleFunc("POST /api/v1/stability/guard/reset/{assetId}", s.rbac.Middleware("settings:manage", s.handleResetStabilityGuardAsset))
+	mux.HandleFunc("POST /api/v1/break-glass/reap-expired", s.rbac.Middleware("policies:manage", s.handleReapExpiredJIT))
+	mux.HandleFunc("GET /api/v1/break-glass/revocations", s.rbac.Middleware("", s.handleListJITRevocations))
 
 	// Multi-Modal (Redis / ES / Nacos / Consul / NoSQL & MQ) & AI Copilot & Background Migrations
 	mux.HandleFunc("POST /api/v1/multimodal/{assetId}/redis/keys", s.rbac.Middleware("query:read", s.handleRedisListKeys))
@@ -521,7 +543,7 @@ func (s *Server) Handler() http.Handler {
 	// SPA Static fallback
 	mux.Handle("/", s.spa)
 
-	return s.recoverMiddleware(s.metricsMiddleware(s.ipAllowlistMiddleware(mux)))
+	return s.recoverMiddleware(s.telemetryMiddleware(s.metricsMiddleware(s.ipAllowlistMiddleware(mux))))
 }
 
 type metricsResponseRecorder struct {

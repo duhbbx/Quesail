@@ -2,6 +2,7 @@ package edgeagent
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"log"
@@ -20,10 +21,13 @@ import (
 // Client connects from an intranet subnet to Quesail Hub over WebSocket and forwards
 // requested TCP streams to local database/SSH endpoints.
 type Client struct {
-	ServerWSURL string
-	Token       string
-	ZoneID      string
-	AgentVer    string
+	ServerWSURL  string
+	Token        string
+	ZoneID       string
+	ParentZone   string
+	AgentVer     string
+	HeartbeatSec int
+	TLSConfig    *tls.Config
 }
 
 // Run maintains a persistent WebSocket tunnel with exponential-backoff reconnection until ctx cancels.
@@ -69,8 +73,15 @@ func (c *Client) ConnectOnce(ctx context.Context) error {
 	headers.Set("Authorization", "Bearer "+c.Token)
 	headers.Set("X-Quesail-Agent-Version", c.AgentVer)
 	headers.Set("X-Quesail-Host-Name", hostName)
+	if c.ParentZone != "" {
+		headers.Set("X-Quesail-Parent-Zone", c.ParentZone)
+	}
 
-	ws, _, err := websocket.DefaultDialer.DialContext(ctx, u.String(), headers)
+	dialer := *websocket.DefaultDialer
+	if c.TLSConfig != nil {
+		dialer.TLSClientConfig = c.TLSConfig
+	}
+	ws, _, err := dialer.DialContext(ctx, u.String(), headers)
 	if err != nil {
 		return err
 	}
@@ -106,8 +117,12 @@ func (c *Client) ConnectOnce(ctx context.Context) error {
 
 	hbCtx, hbCancel := context.WithCancel(ctx)
 	defer hbCancel()
+	hbInterval := 15 * time.Second
+	if c.HeartbeatSec > 0 && c.HeartbeatSec <= 120 {
+		hbInterval = time.Duration(c.HeartbeatSec) * time.Second
+	}
 	go func() {
-		ticker := time.NewTicker(15 * time.Second)
+		ticker := time.NewTicker(hbInterval)
 		defer ticker.Stop()
 		sendHB := func() {
 			mu.Lock()

@@ -2003,13 +2003,7 @@ export const WorkbenchPage: React.FC = () => {
                   } else if (tb.kind === 'er_diagram') {
                     content = (
                       <ProdWatermarkGuard asset={tabAsset}>
-                        <ErDiagramTabView
-                          asset={tabAsset}
-                          dbAssets={dbAssets}
-                          database={tabDb}
-                          onOpenTableData={treeActions.onOpenTableData}
-                          onOpenTableDesign={treeActions.onOpenTableDesign}
-                        />
+                        <ErDiagramTabView asset={tabAsset} dbAssets={dbAssets} database={tabDb} onOpenTableData={treeActions.onOpenTableData} onOpenTableDesign={treeActions.onOpenTableDesign} onOpenInQuery={(sqlText, title, assetId) => handleNewQuery(sqlText, title, assetId)} />
                       </ProdWatermarkGuard>
                     );
                   } else if (tb.kind === 'schema_compare') {

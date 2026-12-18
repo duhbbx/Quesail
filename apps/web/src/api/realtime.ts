@@ -30,6 +30,7 @@ class RealtimeEventBus {
   private activeUserId: string | null = null;
   private reconnectAttempt = 0;
   private status: RealtimeStatus = 'idle';
+  private readonly peers = new Map<string, number>();
 
   private leaderKey(): string {
     return this.activeUserId ? `${LEADER_KEY}:${this.activeUserId}` : LEADER_KEY;
@@ -56,9 +57,14 @@ class RealtimeEventBus {
       try {
         this.channel = new BroadcastChannel(this.channelName());
         this.channel.onmessage = (ev) => {
-          const msg = ev.data as { kind?: string; env?: RealtimeEnvelope; status?: RealtimeStatus } | null;
+          const msg = ev.data as { kind?: string; tabId?: string; env?: RealtimeEnvelope; status?: RealtimeStatus } | null;
           if (!msg) return;
-          if (msg.kind === 'event' && msg.env) {
+          if (msg.tabId && msg.tabId !== this.tabId) {
+            this.peers.set(msg.tabId, Date.now());
+          }
+          if (msg.kind === 'peer-ping') {
+            this.channel?.postMessage({ kind: 'peer-pong', tabId: this.tabId });
+          } else if (msg.kind === 'event' && msg.env) {
             this.dispatchLocal(msg.env);
           } else if (msg.kind === 'status' && msg.status && !this.isLeader) {
             this.setStatus(msg.status, false);
@@ -361,6 +367,30 @@ class RealtimeEventBus {
     } catch {
       this.emitEnvelope({ id: '', type: evType, ts: Date.now(), payload: rawData });
     }
+  }
+  getTransportStats(): {
+    tabId: string;
+    isLeader: boolean;
+    peerTabCount: number;
+    status: RealtimeStatus;
+    sharedTransport: string;
+  } {
+    const now = Date.now();
+    try {
+      this.channel?.postMessage({ kind: 'peer-ping', tabId: this.tabId });
+    } catch {
+      // ignore
+    }
+    for (const [id, ts] of this.peers.entries()) {
+      if (now - ts > 15000) this.peers.delete(id);
+    }
+    return {
+      tabId: this.tabId,
+      isLeader: this.isLeader,
+      peerTabCount: this.peers.size + 1,
+      status: this.status,
+      sharedTransport: typeof BroadcastChannel !== 'undefined' ? 'BroadcastChannel+SSE' : 'Direct-SSE'
+    };
   }
 }
 
