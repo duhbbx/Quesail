@@ -2195,8 +2195,8 @@ void QueryPane::replacePageResultModel(QueryResultPage *page, QAbstractItemModel
     page->grid->setModel(replacement);
     if (oldSelection && oldSelection->parent() == page->grid) oldSelection->deleteLater();
     page->grid->horizontalHeader()->restoreState(header);
-    if (row >= 0 && column >= 0)
-        page->grid->setCurrentIndex(replacement->index(row, column));
+    quesail::ui::ensureGridHeaderColumnWidths(page->grid, maxGridColumnWidth_);
+    if (row >= 0 && column >= 0) page->grid->setCurrentIndex(replacement->index(row, column));
     hookGridSelection(page->grid);
     syncTransposedGrid(page);
     vertical->setValue(top);
