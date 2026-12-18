@@ -295,6 +295,45 @@ int main() {
                                "SELECT id, username, COUNT(*) FROM users GROUP BY id");
       check(findRule(dPk, "lint.group_by_non_aggregated") == nullptr,
             "Primary-key grouped query must not flag functionally determined columns");
+
+      // SELECT * + GROUP BY on non-PK column flags ungrouped columns
+      const std::string starGb = "SELECT * FROM users GROUP BY age";
+      const auto dStar = runLint(c::Dialect::PostgreSQL, starGb);
+      const auto *rsg = findRule(dStar, "lint.group_by_non_aggregated");
+      check(rsg && rsg->severity == c::DiagnosticSeverity::Warning &&
+                !rsg->quickFixes.empty() &&
+                rsg->quickFixes.front().id == "fix.replace_star_with_group_by",
+            "SELECT * with GROUP BY age must emit lint.group_by_non_aggregated + Quick-Fix");
+      check(applyEdits(starGb, rsg->quickFixes.front().edits) ==
+                "SELECT age FROM users GROUP BY age",
+            "replace_star_with_group_by must replace '*' with GROUP BY columns");
+
+      // SELECT * + GROUP BY id (PK covered) must not false-positive
+      const auto dStarPk = runLint(c::Dialect::PostgreSQL,
+                                   "SELECT * FROM users GROUP BY id");
+      check(findRule(dStarPk, "lint.group_by_non_aggregated") == nullptr,
+            "Single-table SELECT * with PK GROUP BY id must not warn");
+
+      // Self-join alias collision: GROUP BY a.id must NOT exempt b.* or b.id
+      const std::string selfJoinSql =
+          "SELECT * FROM users a LEFT JOIN users b ON a.id = b.id "
+          "WHERE a.id > 10 GROUP BY a.id HAVING a.id > 10";
+      const auto dSelf = runLint(c::Dialect::PostgreSQL, selfJoinSql);
+      const auto *rSelf = findRule(dSelf, "lint.group_by_non_aggregated");
+      check(rSelf && rSelf->message.find("b.") != std::string::npos,
+            "Self-join SELECT * with GROUP BY a.id must flag ungrouped b.* columns");
+
+      const std::string selfJoinExplicit =
+          "SELECT b.id FROM users a LEFT JOIN users b ON a.id = b.id GROUP BY a.id";
+      const auto dSelfExp = runLint(c::Dialect::PostgreSQL, selfJoinExplicit);
+      check(findRule(dSelfExp, "lint.group_by_non_aggregated") != nullptr,
+            "Self-join explicit b.id with GROUP BY a.id must not be exempted by column name match");
+
+      // Unknown table SELECT * + GROUP BY must still warn
+      const auto dUnknown = runLint(c::Dialect::PostgreSQL,
+                                    "SELECT * FROM unknown_tbl GROUP BY id");
+      check(findRule(dUnknown, "lint.group_by_non_aggregated") != nullptr,
+            "SELECT * on unknown schema with GROUP BY must warn");
     }
 
     // 17. lint.unused_cte -> fix.remove_unused_cte (single and multi CTE)

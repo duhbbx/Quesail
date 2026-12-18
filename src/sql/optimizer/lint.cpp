@@ -1249,7 +1249,7 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
       }
     }
 
-    // 14. lint.group_by_non_aggregated (SELECT projection column omitted from GROUP BY)
+    // 14. lint.group_by_non_aggregated (SELECT projection column / wildcard omitted from GROUP BY)
     if (stmt.kind == StatementKind::Select && !stmt.groupBy.empty() &&
         !stmt.groupByAll && stmt.groupingSets.empty() &&
         allow("lint.group_by_non_aggregated")) {
@@ -1259,18 +1259,60 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
         bool operator==(const BindingKey &o) const { return table == o.table && col == o.col; }
       };
       std::vector<BindingKey> groupedBindings;
-      std::unordered_set<std::string> groupedNames;
+      std::unordered_set<std::string> groupedQualifiedNames;
+      std::unordered_set<std::string> groupedUnqualifiedNames;
+      std::unordered_set<std::string> groupedRawTexts;
+      bool hasPositionalGroupBy = false;
       for (const ExprId gid : stmt.groupBy) {
         if (!gid || gid >= stmt.expressions.size()) continue;
         const auto &ge = stmt.expressions[gid];
+        if (ge.kind == ExprKind::Number && !ge.outputColumn) {
+          hasPositionalGroupBy = true;
+        }
+        if (validRange(source, ge.origin)) {
+          const std::string foldedRaw = upperFold(sliceSource(source, ge.origin));
+          groupedRawTexts.insert(foldedRaw);
+          if (foldedRaw.find('.') != std::string::npos)
+            groupedQualifiedNames.insert(foldedRaw);
+        }
         if (ge.kind == ExprKind::Name) {
           if (ge.binding && ge.binding->scope == stmt.id)
             groupedBindings.push_back({ge.binding->table, ge.binding->column});
-          if (!ge.name.empty()) groupedNames.insert(upperFold(ge.name.back()));
-          if (validRange(source, ge.origin))
-            groupedNames.insert(upperFold(sliceSource(source, ge.origin)));
+          if (ge.name.size() >= 2) {
+            groupedQualifiedNames.insert(upperFold(ge.name[ge.name.size() - 2]) + "." +
+                                         upperFold(ge.name.back()));
+          } else if (ge.name.size() == 1) {
+            groupedUnqualifiedNames.insert(upperFold(ge.name.back()));
+          }
         }
       }
+
+      const auto tableQualifierUpper = [&](const ModelTable &tbl) -> std::string {
+        if (!tbl.alias.empty()) return upperFold(tbl.alias);
+        if (!tbl.name.empty()) return upperFold(tbl.name.back());
+        return {};
+      };
+      const auto tableDisplayQualifier = [&](const ModelTable &tbl) -> std::string {
+        if (!tbl.alias.empty()) return tbl.alias;
+        if (!tbl.name.empty()) return tbl.name.back();
+        return {};
+      };
+      const auto isTableColGrouped = [&](std::size_t tIdx, std::size_t colIdx,
+                                         const std::string &colName) -> bool {
+        for (const auto &gb : groupedBindings) {
+          if (gb.table == tIdx && gb.col == colIdx)
+            return true;
+        }
+        const auto &tbl = stmt.tables[tIdx];
+        const std::string colUp = upperFold(colName);
+        const std::string qualUp = tableQualifierUpper(tbl);
+        if (!qualUp.empty() && groupedQualifiedNames.count(qualUp + "." + colUp) > 0)
+          return true;
+        if (stmt.tables.size() == 1 && groupedUnqualifiedNames.count(colUp) > 0)
+          return true;
+        return false;
+      };
+
       // Tables whose complete primary key is grouped functionally determine all their columns.
       std::unordered_set<std::size_t> pkCoveredTables;
       for (std::size_t tIdx = 0; tIdx < stmt.tables.size(); ++tIdx) {
@@ -1278,14 +1320,12 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
         if (!tbl.definition || !tbl.definition->primaryKeyKnown || tbl.definition->primaryKey.empty()) continue;
         bool allPk = true;
         for (const auto &pkCol : tbl.definition->primaryKey) {
-          bool matched = groupedNames.count(upperFold(pkCol)) > 0;
-          if (!matched) {
-            for (const auto &gb : groupedBindings) {
-              if (gb.table == tIdx && gb.col < tbl.definition->columns.size() &&
-                  asciiSame(tbl.definition->columns[gb.col].name, pkCol)) {
-                matched = true;
-                break;
-              }
+          bool matched = false;
+          for (std::size_t cIdx = 0; cIdx < tbl.definition->columns.size(); ++cIdx) {
+            if (asciiSame(tbl.definition->columns[cIdx].name, pkCol) &&
+                isTableColGrouped(tIdx, cIdx, pkCol)) {
+              matched = true;
+              break;
             }
           }
           if (!matched) { allPk = false; break; }
@@ -1298,27 +1338,110 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
                                     validRange(source, stmt.expressions[lastGroupId].origin);
       const std::size_t insertPos = canAppendGroupBy ? stmt.expressions[lastGroupId].origin.end : 0;
 
+      std::vector<std::string> groupByTexts;
+      for (const ExprId gid : stmt.groupBy) {
+        if (gid && gid < stmt.expressions.size() && validRange(source, stmt.expressions[gid].origin))
+          groupByTexts.push_back(sliceSource(source, stmt.expressions[gid].origin));
+      }
+
       for (const auto &proj : stmt.projections) {
         if (!proj.expression || proj.expression >= stmt.expressions.size()) continue;
-        if (!proj.alias.empty() && groupedNames.count(upperFold(proj.alias))) continue;
+        const auto &pe = stmt.expressions[proj.expression];
+        if (pe.kind == ExprKind::Star && !hasPositionalGroupBy &&
+            proj.excludedColumns.empty() && proj.replacements.empty() &&
+            !stmt.tables.empty() && validRange(source, pe.origin)) {
+          std::vector<std::size_t> targets;
+          if (pe.name.empty()) {
+            for (std::size_t tIdx = 0; tIdx < stmt.tables.size(); ++tIdx)
+              targets.push_back(tIdx);
+          } else {
+            const std::string qualUp = upperFold(pe.name.back());
+            for (std::size_t tIdx = 0; tIdx < stmt.tables.size(); ++tIdx) {
+              if (tableQualifierUpper(stmt.tables[tIdx]) == qualUp)
+                targets.push_back(tIdx);
+            }
+          }
+          std::vector<std::string> missingCols;
+          bool unknownSchemaRisk = false;
+          for (const std::size_t tIdx : targets) {
+            if (pkCoveredTables.count(tIdx)) continue;
+            const auto &tbl = stmt.tables[tIdx];
+            if (tbl.definition && !tbl.definition->columns.empty()) {
+              const std::string qPrefix =
+                  stmt.tables.size() > 1 ? tableDisplayQualifier(tbl) : std::string{};
+              for (std::size_t cIdx = 0; cIdx < tbl.definition->columns.size(); ++cIdx) {
+                const auto &col = tbl.definition->columns[cIdx];
+                if (col.hidden) continue;
+                if (!isTableColGrouped(tIdx, cIdx, col.name)) {
+                  missingCols.push_back(qPrefix.empty() ? col.name : (qPrefix + "." + col.name));
+                }
+              }
+            } else {
+              unknownSchemaRisk = true;
+            }
+          }
+          if (!missingCols.empty() || unknownSchemaRisk) {
+            std::string msg;
+            if (!missingCols.empty()) {
+              msg = "SELECT * with GROUP BY includes ungrouped column(s): ";
+              const std::size_t previewCount = std::min<std::size_t>(missingCols.size(), 4);
+              for (std::size_t i = 0; i < previewCount; ++i) {
+                if (i > 0) msg += ", ";
+                msg += missingCols[i];
+              }
+              if (missingCols.size() > previewCount)
+                msg += " (+" + std::to_string(missingCols.size() - previewCount) + " more)";
+            } else {
+              msg = "SELECT * with GROUP BY may project ungrouped or non-aggregated columns";
+            }
+            Diagnostic d{DiagnosticCode::InvalidQueryShape, pe.origin, std::move(msg),
+                         {}, {}, DiagnosticSeverity::Warning, "lint.group_by_non_aggregated"};
+            if (!groupByTexts.empty()) {
+              std::string joined;
+              for (std::size_t i = 0; i < groupByTexts.size(); ++i) {
+                if (i > 0) joined += ", ";
+                joined += groupByTexts[i];
+              }
+              d.quickFixes.push_back({"fix.replace_star_with_group_by",
+                                      "Replace '*' with GROUP BY columns",
+                                      true, {{pe.origin, std::move(joined)}}});
+            }
+            emit(std::move(d));
+          }
+          continue;
+        }
+
+        const std::string aliasUp = !proj.alias.empty() ? upperFold(proj.alias) : std::string{};
+        if (!aliasUp.empty() &&
+            (groupedUnqualifiedNames.count(aliasUp) || groupedRawTexts.count(aliasUp))) {
+          continue;
+        }
         std::vector<ExprId> ungrouped;
         collectUngroupedColumns(stmt, proj.expression, ungrouped);
         for (const ExprId uid : ungrouped) {
           const auto &ue = stmt.expressions[uid];
           if (!validRange(source, ue.origin) || ue.localSymbol) continue;
+          const std::string rawText = sliceSource(source, ue.origin);
+          const std::string rawUp = upperFold(rawText);
           if (ue.binding && ue.binding->scope == stmt.id) {
             if (pkCoveredTables.count(ue.binding->table)) continue;
             const bool bound = std::any_of(groupedBindings.begin(), groupedBindings.end(), [&](const BindingKey &k) {
               return k.table == ue.binding->table && k.col == ue.binding->column;
             });
             if (bound) continue;
+            if (groupedRawTexts.count(rawUp)) continue;
+          } else {
+            if (!ue.binding && stmt.tables.empty()) continue;
+            if (groupedRawTexts.count(rawUp)) continue;
+            if (ue.name.size() >= 2) {
+              const std::string qualCol = upperFold(ue.name[ue.name.size() - 2]) + "." +
+                                          upperFold(ue.name.back());
+              if (groupedQualifiedNames.count(qualCol)) continue;
+            } else if (ue.name.size() == 1 && stmt.tables.size() <= 1 &&
+                       groupedUnqualifiedNames.count(upperFold(ue.name.back()))) {
+              continue;
+            }
           }
-          const std::string rawText = sliceSource(source, ue.origin);
-          if (groupedNames.count(upperFold(rawText)) ||
-              (!ue.name.empty() && groupedNames.count(upperFold(ue.name.back()))))
-            continue;
-          // Without a binding, only flag if Name matches a non-alias expression (avoid pseudo/constants).
-          if (!ue.binding && stmt.tables.empty()) continue;
           Diagnostic d{DiagnosticCode::InvalidQueryShape, ue.origin,
                        "Column '" + rawText + "' is neither aggregated nor listed in GROUP BY",
                        {}, {}, DiagnosticSeverity::Warning, "lint.group_by_non_aggregated"};

@@ -567,11 +567,65 @@ public:
           continue;
       if (e.kind == ExprKind::Star) {
         // Do not expand unknown table shapes into invented columns.
-        if (!unresolvedOracleGrouping && !inferKeys && q.groupBy.empty() && !q.tables.empty() &&
-            std::any_of(
-                q.projections.begin(), q.projections.end(),
-                [&](const auto &p) { return p.expression == current.id; }))
-          report(e, current.id);
+        const auto projIt = std::find_if(
+            q.projections.begin(), q.projections.end(),
+            [&](const auto &p) { return p.expression == current.id; });
+        if (!unresolvedOracleGrouping && !inferKeys && !q.tables.empty() &&
+            projIt != q.projections.end()) {
+          if (q.groupBy.empty()) {
+            report(e, current.id);
+          } else if (!incompleteGroups && q.groupingSets.empty() &&
+                     projIt->excludedColumns.empty() &&
+                     projIt->replacements.empty()) {
+            std::vector<std::size_t> targets;
+            if (e.name.empty()) {
+              for (std::size_t ti = 0; ti < q.tables.size(); ++ti)
+                targets.push_back(ti);
+            } else {
+              const std::string &qual = e.name.back();
+              for (std::size_t ti = 0; ti < q.tables.size(); ++ti) {
+                const auto &t = q.tables[ti];
+                if ((!t.alias.empty() && t.alias == qual) ||
+                    (t.alias.empty() && !t.name.empty() &&
+                     t.name.back() == qual)) {
+                  targets.push_back(ti);
+                }
+              }
+            }
+            for (const std::size_t ti : targets) {
+              const auto &table = q.tables[ti];
+              if (!table.definition || !table.definition->complete ||
+                  table.definition->columns.empty()) {
+                continue;
+              }
+              const auto &groupedCols = groupedColumns[ti];
+              if (c.dialect == Dialect::PostgreSQL && !table.query &&
+                  table.definition->kind == ObjectKind::Table) {
+                if (!table.definition->primaryKeyKnown) {
+                  if (!groupedCols.empty())
+                    continue;
+                } else if (!table.definition->primaryKey.empty() &&
+                           std::all_of(table.definition->primaryKey.begin(),
+                                       table.definition->primaryKey.end(),
+                                       [&](const std::string &pk) {
+                                         return groupedCols.count(pk) > 0;
+                                       })) {
+                  continue;
+                }
+              }
+              const bool missingCol = std::any_of(
+                  table.definition->columns.begin(),
+                  table.definition->columns.end(),
+                  [&](const ColumnDefinition &col) {
+                    return !col.hidden && groupedCols.count(col.name) == 0;
+                  });
+              if (missingCol) {
+                report(e, current.id);
+                break;
+              }
+            }
+          }
+        }
       } else if (e.kind == ExprKind::Name && !e.localSymbol &&
                  !e.outputColumn && (!e.binding || e.binding->scope == q.id)) {
         if (groupingKeys.empty() && !incompleteGroups)
