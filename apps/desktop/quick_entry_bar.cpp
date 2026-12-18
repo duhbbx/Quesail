@@ -37,7 +37,8 @@ QuickEntryBar::QuickEntryBar(QWidget *parent) : OverflowStrip(parent) {
     const Category categories[]{{"表", "tables", Icon::Tables},
                                 {"视图", "views", Icon::Views},
                                 {"函数", "functions", Icon::Functions},
-                                {"存储过程", "procedures", Icon::Procedures}};
+                                {"存储过程", "procedures", Icon::Procedures},
+                                {"触发器", "triggers", Icon::Triggers}};
     for (const auto &category : categories) {
         const QString kind(category.kind);
         auto *control = addAction(category.title, "browse_" + kind, category.icon);

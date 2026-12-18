@@ -27,8 +27,10 @@ public:
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
+    void changeEvent(QEvent* event) override;
 
 private:
+    void applyThemeStyle();
     bool present(const Content& content, const QPoint& cursor);
     void positionCard(const QPoint& cursor);
 
@@ -39,6 +41,7 @@ private:
     QRect anchor_;
     QVBoxLayout* layout_;
     QTimer expiry_;
+    bool applyingStyle_ = false;
 };
 
 } // namespace quesail::ui

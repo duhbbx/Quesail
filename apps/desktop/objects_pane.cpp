@@ -75,6 +75,49 @@ QStandardItem *textItem(const QString &value) {
   return item;
 }
 
+QString triggerTargetName(const quesail::CatalogNode &node) {
+  QString target = node.tableProperties.value(QStringLiteral("triggerTable")).toString().trimmed();
+  if (target.isEmpty())
+    target = node.tableProperties.value(QStringLiteral("gbaseTriggerTable")).toString().trimmed();
+  if (target.isEmpty())
+    target = node.key.trimmed();
+  return target;
+}
+
+QString triggerActionText(const quesail::CatalogNode &node) {
+  return node.tableProperties.value(QStringLiteral("triggerAction")).toString().trimmed();
+}
+
+QString triggerStatusText(const quesail::CatalogNode &node) {
+  const QString objStatus = node.tableProperties.value(QStringLiteral("objectStatus")).toString().trimmed();
+  QString status = node.tableProperties.value(QStringLiteral("triggerStatus")).toString().trimmed();
+  if (status.isEmpty()) {
+    const QString detail = node.detail;
+    if (detail.contains(QStringLiteral("已禁用")))
+      status = QStringLiteral("已禁用");
+    else if (detail.contains(QStringLiteral("无效")))
+      status = QStringLiteral("无效");
+    else if (detail.contains(QStringLiteral("REPLICA")))
+      status = QStringLiteral("REPLICA");
+    else if (detail.contains(QStringLiteral("ALWAYS")))
+      status = QStringLiteral("ALWAYS");
+    else if (detail.contains(QStringLiteral("已启用")))
+      status = QStringLiteral("已启用");
+    else if (!objStatus.isEmpty())
+      status = objStatus.compare(QLatin1String("VALID"), Qt::CaseInsensitive) == 0
+                   ? QStringLiteral("已启用")
+                   : QStringLiteral("无效");
+  }
+  if (!objStatus.isEmpty() && objStatus.compare(QLatin1String("VALID"), Qt::CaseInsensitive) != 0) {
+    if (status == QStringLiteral("已启用") || status.isEmpty())
+      status = QStringLiteral("无效");
+  }
+  if (status == QStringLiteral("已启用") || status == QStringLiteral("已禁用") ||
+      status == QStringLiteral("无效"))
+    return quesail::trText(status);
+  return status;
+}
+
 class ObjectPatternFilterProxy final : public QSortFilterProxyModel {
 public:
   using QSortFilterProxyModel::QSortFilterProxyModel;
@@ -273,7 +316,7 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   split->setStretchFactor(1, 0);
   split->setSizes({850, 285});
   layout->addWidget(split, 1);
-  count_ = new QLabel("请选择导航树中的表、视图、函数或存储过程目录");
+  count_ = new QLabel("请选择导航树中的表、视图、函数、存储过程或触发器目录");
   count_->setObjectName("objectBrowserCount");
   count_->setContentsMargins(12, 6, 12, 6);
   layout->addWidget(count_);
@@ -366,8 +409,10 @@ void ObjectsPane::setContext(const quesail::ConnectionProfile &p,
   }
   const bool statistics = quesail::isMySqlFamily(driver_) &&
                           (node.kind == "tables" || node.kind == "tableGroup");
-  if (showTableStatistics_ != statistics) {
+  const bool triggers = node.kind == "triggers";
+  if (showTableStatistics_ != statistics || showTriggerDetails_ != triggers) {
     showTableStatistics_ = statistics;
+    showTriggerDetails_ = triggers;
     configureColumns();
   }
   const bool tables = node.kind == "tables" || node.kind == "tableGroup";
@@ -472,6 +517,15 @@ void ObjectsPane::setNodes(const QVector<quesail::CatalogNode> &nodes,
         } else cell->setData(raw, sortRole);
         row.append(cell);
       }
+    } else if (showTriggerDetails_) {
+      const QString target = triggerTargetName(node);
+      const QString action = triggerActionText(node);
+      const QString status = triggerStatusText(node);
+      const QString comment = node.comment.simplified();
+      row << textItem(target.isEmpty() ? QStringLiteral("—") : target)
+          << textItem(action.isEmpty() ? QStringLiteral("—") : action)
+          << textItem(status.isEmpty() ? QStringLiteral("—") : status)
+          << textItem(comment.isEmpty() ? QStringLiteral("—") : comment);
     } else {
       row << textItem(kindTitle(node.kind))
           << textItem(node.schema.isEmpty() ? node.database : node.schema)
@@ -494,6 +548,11 @@ void ObjectsPane::retranslateHeaders() {
       if (!field.listWidth) continue;
       labels << quesail::trText(QString::fromUtf8(field.label));
     }
+  } else if (showTriggerDetails_) {
+    labels << quesail::trText(QStringLiteral("所属对象"))
+           << quesail::trText(QStringLiteral("触发动作"))
+           << quesail::trText(QStringLiteral("状态"))
+           << quesail::trText(QStringLiteral("注释"));
   } else {
     labels << quesail::trText(QStringLiteral("类型"))
            << quesail::trText(QStringLiteral("Schema / 数据库"))
@@ -507,12 +566,14 @@ void ObjectsPane::retranslateHeaders() {
 
 void ObjectsPane::configureColumns() {
   retranslateHeaders();
-  QVector<int> widths{showTableStatistics_ ? 220 : 245};
+  QVector<int> widths{showTableStatistics_ ? 220 : showTriggerDetails_ ? 210 : 245};
   if (showTableStatistics_) {
     for (const auto &field : quesail::catalogTableFields()) {
       if (!field.listWidth) continue;
       widths << field.listWidth;
     }
+  } else if (showTriggerDetails_) {
+    widths << 160 << 190 << 96 << 220;
   } else {
     widths << 84 << 140 << 165;
   }
@@ -591,6 +652,11 @@ void ObjectsPane::updateProperties() {
   add("连接", connectionName_);
   add("数据库", node.database);
   if (node.schema.isEmpty() || node.schema != node.database) add("Schema", node.schema);
+  if (node.kind == "trigger") {
+    add("所属对象", triggerTargetName(node));
+    add("触发动作", triggerActionText(node));
+    add("状态", triggerStatusText(node));
+  }
   if (node.kind != "table") add("注释", node.comment);
   if (node.kind == "table") {
     auto *heading = inspectionLabel("objectPropertySection");
@@ -598,13 +664,14 @@ void ObjectsPane::updateProperties() {
     properties_->addRow(heading);
     for (const auto &field : quesail::catalogTableFields())
       add(QString::fromUtf8(field.label), quesail::catalogTableValue(field, node.tableProperties.value(field.key), true));
-  } else if (node.kind != "table") {
+  } else if (node.kind != "trigger") {
     add("说明 / 参数", node.detail);
   }
   for (const auto &property : inspectedDetails_.properties) {
     const auto &key = property.first;
     if (key != "名称" && key != "对象类型" && key != "连接" && key != "数据库" && key != "Schema" &&
-        !(node.kind == "table" && key == "所属表"))
+        !(node.kind == "table" && key == "所属表") &&
+        !(node.kind == "trigger" && key == "所属表"))
       add(key, property.second);
   }
 }

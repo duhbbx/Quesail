@@ -493,6 +493,9 @@ DataComparePane::DataComparePane(
     sourceConnection_->setMinimumWidth(180);
     sourceScope_->setMinimumWidth(150);
     sourceTable_->setMinimumWidth(200);
+    sourceConnection_->setSearchMode(quesail::ui::Select::SearchMode::Always);
+    sourceScope_->setSearchMode(quesail::ui::Select::SearchMode::Always);
+    sourceTable_->setSearchMode(quesail::ui::Select::SearchMode::Always);
 
     auto *targetBadge = quesail::ui::makeBadgeLabel(QStringLiteral("目标"), QStringLiteral("prod"), topCard);
     targetConnection_ = new quesail::ui::Select(topCard);
@@ -501,6 +504,9 @@ DataComparePane::DataComparePane(
     targetConnection_->setMinimumWidth(180);
     targetScope_->setMinimumWidth(150);
     targetTable_->setMinimumWidth(200);
+    targetConnection_->setSearchMode(quesail::ui::Select::SearchMode::Always);
+    targetScope_->setSearchMode(quesail::ui::Select::SearchMode::Always);
+    targetTable_->setSearchMode(quesail::ui::Select::SearchMode::Always);
 
     endpointGrid->addWidget(sourceBadge, 0, 0);
     endpointGrid->addWidget(sourceConnection_, 0, 1);

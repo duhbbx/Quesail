@@ -409,6 +409,7 @@ void HealthRecoveryPane::buildPolicyTab(QWidget *page) {
     policyConnSelect_->setObjectName(QStringLiteral("policyConnSelect"));
     policyConnSelect_->setProperty("elideCurrentText", true);
     policyConnSelect_->setMinimumWidth(180);
+    policyConnSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
 
     policyEnvSelect_ = new quesail::ui::Select(policyTopCard_);
     policyEnvSelect_->setObjectName(QStringLiteral("policyEnvSelect"));
@@ -558,6 +559,7 @@ void HealthRecoveryPane::buildInspectionTab(QWidget *page) {
     inspectConnSelect_->setObjectName(QStringLiteral("inspectConnSelect"));
     inspectConnSelect_->setProperty("elideCurrentText", true);
     inspectConnSelect_->setMinimumWidth(220);
+    inspectConnSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
 
     inspectStartBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("开始巡检")), inspectTopCard_);
     inspectStartBtn_->setObjectName(QStringLiteral("inspectStartBtn"));
@@ -646,6 +648,7 @@ void HealthRecoveryPane::buildRecoveryTab(QWidget *page) {
     recoveryConnSelect_ = new quesail::ui::Select(recoveryTopCard_);
     recoveryConnSelect_->setObjectName(QStringLiteral("recoveryConnSelect"));
     recoveryConnSelect_->setProperty("elideCurrentText", true);
+    recoveryConnSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
 
     recoveryModeSelect_ = new quesail::ui::Select(recoveryTopCard_);
     recoveryModeSelect_->setObjectName(QStringLiteral("recoveryModeSelect"));

@@ -759,6 +759,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   auto *uiFontCombo = new quesail::ui::Select;
   uiFontCombo->setObjectName("settingsUiFontFamily");
   uiFontCombo->setAccessibleName("界面字体");
+  uiFontCombo->setSearchMode(quesail::ui::Select::SearchMode::Always);
   const auto populateUiFontCombo = [uiFontCombo](const QString &selectedFamily) {
     const QSignalBlocker blocker(uiFontCombo);
     uiFontCombo->clear();
@@ -863,6 +864,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   auto *family = new quesail::ui::Select;
   family->setObjectName("settingsEditorFontFamily");
   family->setAccessibleName("SQL 字体");
+  family->setSearchMode(quesail::ui::Select::SearchMode::Always);
   family->addItem("使用默认等宽字体", QString{});
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
   const auto fontFamilies = QFontDatabase::families();

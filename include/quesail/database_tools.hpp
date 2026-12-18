@@ -19,6 +19,7 @@ struct DatabaseSearchRequest {
     bool excludeSystemObjects = true;
     bool separateFields = false;
     bool refreshVectorCatalog = false;
+    bool caseSensitive = false;
 };
 using SearchHighlightRanges = QVector<QPair<int, int>>;
 struct DatabaseSearchSnippet {
@@ -75,7 +76,7 @@ ConnectionProfile scopeDatabase(ConnectionProfile, const CatalogNode&);
 DatabaseProperties loadDatabaseProperties(const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 QString alterDatabaseSql(const ConnectionProfile&, const CatalogNode&, const DatabaseProperties&);
 void applyDatabaseProperties(const ConnectionProfile&, const CatalogNode&, const DatabaseProperties&, const Cancellation&);
-QString databaseSearchRegexError(const QString& pattern);
+QString databaseSearchRegexError(const QString& pattern, bool caseSensitive = false);
 bool databaseSearchKindHasCode(const QString& kind);
 DatabaseSearchResult searchDatabase(const ConnectionProfile&, const DatabaseSearchRequest&,
                                     const Cancellation&, const DatabaseProgress& = {});

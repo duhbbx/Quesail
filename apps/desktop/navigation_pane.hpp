@@ -67,11 +67,27 @@ class NavigationPane final : public QWidget {
         Regex,
         Wildcard
     };
+    enum class SearchObjectType : unsigned int {
+        None = 0,
+        Connection = 1u << 0,
+        DatabaseSchema = 1u << 1,
+        Table = 1u << 2,
+        View = 1u << 3,
+        Routine = 1u << 4,
+        Trigger = 1u << 5,
+        Query = 1u << 6
+    };
     struct SearchOptions {
         SearchMatchMode matchMode = SearchMatchMode::Contains;
         bool currentScopeOnly = false;
         bool caseSensitive = false;
+        unsigned int objectTypeMask = 0;
+        bool hasTypeFilter() const { return objectTypeMask != 0; }
+        bool includesType(SearchObjectType type) const {
+            return objectTypeMask == 0 || (objectTypeMask & static_cast<unsigned int>(type)) != 0;
+        }
     };
+    static bool matchesObjectTypeFilter(const QString &kind, const SearchOptions &options);
     struct SearchMatchResult {
         bool matched = false;
         int score = 0;
@@ -191,6 +207,13 @@ class NavigationPane final : public QWidget {
     QAction *optModeFuzzy_ = nullptr;
     QAction *optModeRegex_ = nullptr;
     QAction *optModeWildcard_ = nullptr;
+    QAction *optTypeConnection_ = nullptr;
+    QAction *optTypeDatabaseSchema_ = nullptr;
+    QAction *optTypeTable_ = nullptr;
+    QAction *optTypeView_ = nullptr;
+    QAction *optTypeRoutine_ = nullptr;
+    QAction *optTypeTrigger_ = nullptr;
+    QAction *optTypeQuery_ = nullptr;
     QAction *optClearAll_ = nullptr;
     SearchScope currentSearchScope() const;
     SearchOptions currentSearchOptions() const;
@@ -272,6 +295,9 @@ class NavigationPane final : public QWidget {
     void invalidatePrefetchedCounts(const QString &profileId = {});
     void applyCatalogResult(const QString &request, const quesail::CatalogResult &);
     bool openNavigationFolder(QTreeWidgetItem *parent, const QString &kind);
+    QTreeWidgetItem *firstConnectionInSubtree(QTreeWidgetItem *item) const;
+    QTreeWidgetItem *firstPreferredNamespaceChild(QTreeWidgetItem *parent) const;
+    void advanceFolderNavigation(QTreeWidgetItem *item, const QString &kind);
     QTreeWidgetItem *addCatalogItem(QTreeWidgetItem *, const QString &,
                                     const quesail::CatalogNode &);
     void reconcileCatalogChildren(QTreeWidgetItem *,

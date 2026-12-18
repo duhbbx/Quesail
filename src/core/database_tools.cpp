@@ -51,10 +51,12 @@ namespace {
 using K = DatabaseKind;
 constexpr int maxRelations = 20000;
 
-QRegularExpression searchRegex(const QString& pattern) {
+QRegularExpression searchRegex(const QString& pattern, bool caseSensitive = false) {
     // Bound the work per value during a scan, including on engines with JIT support.
-    return QRegularExpression("(*NO_JIT)(*LIMIT_MATCH=10000)(*LIMIT_DEPTH=1000)" + pattern,
-        QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    QRegularExpression::PatternOptions options = QRegularExpression::UseUnicodePropertiesOption;
+    if (!caseSensitive)
+        options |= QRegularExpression::CaseInsensitiveOption;
+    return QRegularExpression("(*NO_JIT)(*LIMIT_MATCH=10000)(*LIMIT_DEPTH=1000)" + pattern, options);
 }
 
 void require(bool condition, const QString& message) {
@@ -170,9 +172,26 @@ QString dataPredicate(const TableColumn& column, K driver, const DatabaseSearchR
     const bool lob = usesOracleSql(driver) &&
         (column.type.compare("CLOB", Qt::CaseInsensitive) == 0 ||
          column.type.compare("NCLOB", Qt::CaseInsensitive) == 0);
-    const auto value = lob ? "LOWER(" + name + ")" : "LOWER(CAST(" + name + " AS " + type + "))";
-    const auto needle = "LOWER(" + ((driver==K::Hive || usesSparkObjectDialect(driver) || driver==K::Impala) ? hiveSqlLiteral(request.text) : driver==K::DatabricksSql ? databricksLiteral(request.text) : driver==K::Snowflake ? snowflakeLiteral(request.text) :
-        search_detail::literal(request.text, driver)) + ")";
+    const QString rawValue = lob ? name : "CAST(" + name + " AS " + type + ")";
+    const QString rawLiteral = (driver==K::Hive || usesSparkObjectDialect(driver) || driver==K::Impala) ? hiveSqlLiteral(request.text)
+        : driver==K::DatabricksSql ? databricksLiteral(request.text)
+        : driver==K::Snowflake ? snowflakeLiteral(request.text)
+        : search_detail::literal(request.text, driver);
+    QString value;
+    QString needle;
+    if (!request.caseSensitive) {
+        value = "LOWER(" + rawValue + ")";
+        needle = "LOWER(" + rawLiteral + ")";
+    } else if (isMySqlFamily(driver)) {
+        value = rawValue + " COLLATE utf8mb4_bin";
+        needle = "CAST(" + rawLiteral + " AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_bin";
+    } else if (driver == K::SQLServer) {
+        value = rawValue + " COLLATE Latin1_General_BIN2";
+        needle = "CAST(" + rawLiteral + " AS NVARCHAR(MAX)) COLLATE Latin1_General_BIN2";
+    } else {
+        value = rawValue;
+        needle = rawLiteral;
+    }
     QString predicate;
     if (request.mode == DatabaseSearchMode::Exact) {
         predicate = lob ? "DBMS_LOB.COMPARE(" + value + ", TO_CLOB(" + needle + ")) = 0"
@@ -406,23 +425,27 @@ bool isSystemDatabase(K driver, const QString& database) {
 TextMatcher::TextMatcher(const DatabaseSearchRequest& request) : request_(request) {
     if (request_.mode == DatabaseSearchMode::WholeWord) {
         const auto word = QStringLiteral(R"([\p{L}\p{M}\p{N}_])");
+        QRegularExpression::PatternOptions options = QRegularExpression::UseUnicodePropertiesOption;
+        if (!request_.caseSensitive)
+            options |= QRegularExpression::CaseInsensitiveOption;
         expression_ = QRegularExpression("(?<!" + word + ")" + QRegularExpression::escape(request_.text) +
-                                        "(?!" + word + ")", QRegularExpression::CaseInsensitiveOption);
+                                        "(?!" + word + ")", options);
     } else if (request_.mode == DatabaseSearchMode::Regex) {
-        expression_ = searchRegex(request_.text);
+        expression_ = searchRegex(request_.text, request_.caseSensitive);
     }
 }
 
 QPair<int, int> TextMatcher::next(const QString& value, int from) const {
     if (request_.text.isEmpty()) return {-1, 0};
     const auto length = int(request_.text.size());
+    const Qt::CaseSensitivity cs = request_.caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
     switch (request_.mode) {
     case DatabaseSearchMode::Exact:
-        return {from == 0 && value.compare(request_.text, Qt::CaseInsensitive) == 0 ? 0 : -1, length};
+        return {from == 0 && value.compare(request_.text, cs) == 0 ? 0 : -1, length};
     case DatabaseSearchMode::StartsWith:
-        return {from == 0 && value.startsWith(request_.text, Qt::CaseInsensitive) ? 0 : -1, length};
+        return {from == 0 && value.startsWith(request_.text, cs) ? 0 : -1, length};
     case DatabaseSearchMode::Contains:
-        return {int(value.indexOf(request_.text, from, Qt::CaseInsensitive)), length};
+        return {int(value.indexOf(request_.text, from, cs)), length};
     case DatabaseSearchMode::WholeWord:
     case DatabaseSearchMode::Regex: {
         const auto match = expression_.match(value, from);
@@ -766,8 +789,8 @@ DatabaseSearchResult searchDatabase(const ConnectionProfile& profile, const Data
     return result;
 }
 
-QString databaseSearchRegexError(const QString& pattern) {
-    const auto expression = searchRegex(pattern);
+QString databaseSearchRegexError(const QString& pattern, bool caseSensitive) {
+    const auto expression = searchRegex(pattern, caseSensitive);
     return expression.isValid() ? QString{} : expression.errorString();
 }
 
@@ -781,11 +804,12 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                                            bool canRefresh, const Cancellation& cancel,
                                            const DatabaseSearchHitSink& onHit) {
     const OperationTimer timing(TimedOperation::LoadCatalog);
-    require(!request.text.isEmpty() && request.text.size() <= 512 &&
-            !request.text.contains(QChar::Null), "请输入长度不超过 512 的对象查找内容");
-    if (cancel->load() || !request.scope) return {};
-    if (request.mode == DatabaseSearchMode::Regex) {
-        const auto error = databaseSearchRegexError(request.text);
+    const bool listAll = request.text.isEmpty();
+    require(request.text.size() <= 512 && !request.text.contains(QChar::Null),
+            "请输入长度不超过 512 的对象查找内容");
+    if (cancel->load() || (!listAll && !request.scope)) return {};
+    if (!listAll && request.mode == DatabaseSearchMode::Regex) {
+        const auto error = databaseSearchRegexError(request.text, request.caseSensitive);
         require(error.isEmpty(), quesail::trText(QStringLiteral("正则表达式无效：%1")).arg(error));
     }
     if (isEtcd(profile.driver) || profile.driver==DatabaseKind::ZooKeeper || profile.driver==DatabaseKind::Consul || profile.driver==DatabaseKind::Nacos) {
@@ -829,11 +853,11 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         unavailable.warnings << "此数据库的搜索需要先打开连接";
         return unavailable;
     }
-    const bool dataSearch = request.scope.testFlag(DatabaseSearchScope::Data);
-    const bool namesSearch = request.scope.testFlag(DatabaseSearchScope::ObjectNames);
-    const bool codeSearch = request.scope.testFlag(DatabaseSearchScope::ObjectDefinitions);
-    const bool commentsSearch = request.scope.testFlag(DatabaseSearchScope::Comments);
-    const bool codeOnly = codeSearch && !namesSearch && !commentsSearch && !dataSearch;
+    const bool dataSearch = !listAll && request.scope.testFlag(DatabaseSearchScope::Data);
+    const bool namesSearch = !listAll && request.scope.testFlag(DatabaseSearchScope::ObjectNames);
+    const bool codeSearch = !listAll && request.scope.testFlag(DatabaseSearchScope::ObjectDefinitions);
+    const bool commentsSearch = !listAll && request.scope.testFlag(DatabaseSearchScope::Comments);
+    const bool codeOnly = !listAll && codeSearch && !namesSearch && !commentsSearch && !dataSearch;
     const bool manticore=profile.driver==K::ManticoreSearch;
     const bool quest=profile.driver==K::QuestDb;
     const bool tdengine=profile.driver==K::Tdengine;
@@ -859,8 +883,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         std::none_of(request.objectKinds.cbegin(), request.objectKinds.cend(), kindHasCode))
         return {};
     const bool fieldsSearch = request.separateFields && request.objectKinds.contains("column") &&
-        (namesSearch || commentsSearch);
-    const bool needsSeparateComments = request.separateFields && commentsSearch;
+        (listAll || namesSearch || commentsSearch);
+    const bool needsSeparateComments = request.separateFields && (listAll || commentsSearch);
     const search_detail::TextMatcher matcher(request);
     DatabaseSearchResult out;
     const auto warn = [&](const QString& message) {
@@ -1156,7 +1180,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             const bool relation = object.kind == "table" || object.kind == "view" || object.kind == "materializedView" ||
                 (iotdb && object.kind=="iotdbDevice") || (cnos && object.kind=="cnosStream");
             const bool routine = object.kind == "function" || object.kind == "procedure";
-            if (request.scope == DatabaseSearchScopes{DatabaseSearchScope::Data} && !relation) continue;
+            if (!listAll && request.scope == DatabaseSearchScopes{DatabaseSearchScope::Data} && !relation) continue;
             const bool matchObject = request.objectKinds.isEmpty() || request.objectKinds.contains(object.kind);
             if (!matchObject && !(fieldsSearch && relation)) continue;
             if (!spark && object.kind == "database" && object.name != scope.first) continue;
@@ -1247,6 +1271,18 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 for (const auto& field : object.columns) {
                     if (cancel->load()) break;
                     ++out.scanned;
+                    if (listAll) {
+                        auto column = node;
+                        column.kind = "column";
+                        column.name = field.name;
+                        column.detail = field.type;
+                        column.expandable = false;
+                        column.tableProperties.insert("parentKind", object.kind);
+                        const QString summary = field.comments.isEmpty() ? field.type : field.comments.left(160).simplified();
+                        if (!publish({column, 1, {}, {}, "对象", field.comments.left(4096), {}, {},
+                                      DatabaseSearchSnippet{summary, {}}})) return out;
+                        continue;
+                    }
                     auto nameRanges = namesSearch ? matcher.ranges(field.name) : SearchHighlightRanges{};
                     auto comment = commentsSearch && !namesOnly ? matchComment(field.comments) : DatabaseSearchSnippet{};
                     const bool nameMatched = !nameRanges.isEmpty();
@@ -1268,6 +1304,12 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             }
             if (!matchObject || cancel->load()) continue;
             ++out.scanned;
+            if (listAll) {
+                const QString summary = !object.comments.isEmpty() ? object.comments.left(160).simplified() : object.type;
+                if (!publish({node, 1, {}, object.definition, "对象", object.comments.left(4096), object.key,
+                              {}, DatabaseSearchSnippet{summary, {}}})) return out;
+                continue;
+            }
             QStringList matched;
             qint64 matches = 0;
             SearchHighlightRanges nameHighlights;

@@ -1,11 +1,179 @@
 #include "components.hpp"
+#include "quesail/ui_theme.hpp"
 #include <QCompleter>
+#include <QFocusEvent>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListView>
+#include <QMouseEvent>
+#include <QSignalBlocker>
+#include <QSortFilterProxyModel>
+#include <QTimer>
+#include <QVBoxLayout>
 
 namespace quesail::ui {
 namespace {
 constexpr int rowPadding = 12;
 constexpr int trailingSpace = 27;
 constexpr int popupGap = 4;
+constexpr int searchRowHeight = 30;
+constexpr int maxSearchRows = 10;
+
+bool isBoundaryChar(const QString &text, int idx) {
+    if (idx <= 0)
+        return true;
+    const QChar prev = text.at(idx - 1);
+    const QChar cur = text.at(idx);
+    if (!prev.isLetterOrNumber())
+        return true;
+    return prev.isLower() && cur.isUpper();
+}
+
+bool charEqInsensitive(QChar a, QChar b) {
+    return a == b || a.toLower() == b.toLower();
+}
+
+SubsequenceMatch matchSingleToken(const QString &hay, const QString &tok) {
+    if (tok.isEmpty())
+        return {true, 4, true, 0, 0, 0};
+    const int hLen = hay.size();
+    const int tLen = tok.size();
+    if (tLen > hLen)
+        return {};
+
+    if (hay.compare(tok, Qt::CaseInsensitive) == 0)
+        return {true, 4, true, 1, hLen, 0};
+
+    if (hay.startsWith(tok, Qt::CaseInsensitive))
+        return {true, 3, true, 1, tLen, 0};
+
+    int bestSubIdx = -1;
+    int bestSubBoundary = -1;
+    int searchFrom = 0;
+    while (searchFrom <= hLen - tLen) {
+        const int idx = hay.indexOf(tok, searchFrom, Qt::CaseInsensitive);
+        if (idx < 0)
+            break;
+        const int b = isBoundaryChar(hay, idx) ? 1 : 0;
+        if (bestSubIdx < 0 || b > bestSubBoundary) {
+            bestSubIdx = idx;
+            bestSubBoundary = b;
+            if (b > 0)
+                break;
+        }
+        searchFrom = idx + 1;
+    }
+    if (bestSubIdx >= 0)
+        return {true, 2, true, bestSubBoundary, tLen, bestSubIdx};
+
+    SubsequenceMatch bestSubseq;
+    int attempts = 0;
+    for (int start = 0; start <= hLen - tLen && attempts < 64; ++start) {
+        if (!charEqInsensitive(hay.at(start), tok.at(0)))
+            continue;
+        ++attempts;
+        int boundaryHits = isBoundaryChar(hay, start) ? 1 : 0;
+        int hi = start + 1;
+        int ti = 1;
+        int lastPos = start;
+        while (hi < hLen && ti < tLen) {
+            if (charEqInsensitive(hay.at(hi), tok.at(ti))) {
+                if (isBoundaryChar(hay, hi))
+                    ++boundaryHits;
+                lastPos = hi;
+                ++ti;
+            }
+            ++hi;
+        }
+        if (ti == tLen) {
+            const SubsequenceMatch candidate{true, 1, true, boundaryHits, lastPos - start + 1, start};
+            if (isBetterSubsequenceMatch(candidate, bestSubseq))
+                bestSubseq = candidate;
+        }
+    }
+    return bestSubseq;
+}
+
+void applySelectSearchPopupTheme(QWidget *popup) {
+    if (!popup)
+        return;
+    const auto &c = quesail::activeThemeSpec().colors;
+    popup->setStyleSheet(
+        QStringLiteral(
+            "QLineEdit#selectPopupSearch { background:%1; color:%2; border:1px solid %3; border-radius:6px; padding:4px 7px; }"
+            "QLineEdit#selectPopupSearch:focus { border-color:%4; }"
+            "QListView#selectPopupList { border:0; outline:0; background:%5; color:%2; }"
+            "QLabel#selectPopupEmpty { color:%6; }")
+            .arg(c.bgSubtle, c.textPrimary, c.border, c.borderFocus, c.bgSurface, c.textSecondary));
+}
+
+bool isSeparatorIndex(const QModelIndex &index) {
+    return index.data(Qt::AccessibleDescriptionRole) == QStringLiteral("separator");
+}
+
+bool isRowSelectableAndEnabled(const QModelIndex &index) {
+    return index.isValid() && !isSeparatorIndex(index) &&
+           index.flags().testFlag(Qt::ItemIsEnabled) &&
+           index.flags().testFlag(Qt::ItemIsSelectable);
+}
+
+class SelectSearchFilter final : public QSortFilterProxyModel {
+public:
+    explicit SelectSearchFilter(QObject *parent = nullptr) : QSortFilterProxyModel(parent) {}
+
+    void setNeedle(const QString &text) {
+        if (needle_ == text)
+            return;
+        needle_ = text;
+        invalidateFilter();
+    }
+
+    const QString &needle() const { return needle_; }
+
+    QModelIndex preferred(const QModelIndex &root, int column) const {
+        const int rows = rowCount(root);
+        if (rows <= 0)
+            return {};
+        if (needle_.isEmpty()) {
+            for (int r = 0; r < rows; ++r) {
+                const auto idx = index(r, column, root);
+                if (isRowSelectableAndEnabled(idx))
+                    return idx;
+            }
+            return index(0, column, root);
+        }
+        QModelIndex bestIdx;
+        SubsequenceMatch bestMatch;
+        const int limit = qMin(rows, 512);
+        for (int r = 0; r < limit; ++r) {
+            const auto idx = index(r, column, root);
+            if (!isRowSelectableAndEnabled(idx))
+                continue;
+            const auto match = matchSubsequenceQuery(idx.data(Qt::DisplayRole).toString(), needle_);
+            if (match.matched && (!bestIdx.isValid() || isBetterSubsequenceMatch(match, bestMatch))) {
+                bestMatch = match;
+                bestIdx = idx;
+            }
+        }
+        return bestIdx.isValid() ? bestIdx : index(0, column, root);
+    }
+
+protected:
+    bool filterAcceptsRow(int row, const QModelIndex &parent) const override {
+        if (needle_.isEmpty())
+            return true;
+        const auto *src = sourceModel();
+        if (!src)
+            return true;
+        const auto idx = src->index(row, filterKeyColumn(), parent);
+        if (isSeparatorIndex(idx))
+            return false;
+        return matchSubsequenceQuery(idx.data(Qt::DisplayRole).toString(), needle_).matched;
+    }
+
+private:
+    QString needle_;
+};
 
 class SelectRowDelegate final : public QStyledItemDelegate {
 public:
@@ -37,8 +205,13 @@ public:
 
         const auto selected = combo_->model()->index(combo_->currentIndex(), combo_->modelColumn(),
                                                       combo_->rootModelIndex());
-        const bool sameItem = index == selected ||
-            (index.model() != selected.model() && selected.isValid() && selected.data().toString() == item.text);
+        bool sameItem = (index == selected);
+        if (!sameItem && index.model() != selected.model()) {
+            if (const auto *proxy = qobject_cast<const QSortFilterProxyModel *>(index.model()))
+                sameItem = (proxy->mapToSource(index) == selected);
+            else
+                sameItem = selected.isValid() && selected.data().toString() == item.text;
+        }
         const bool current = sameItem && (!combo_->isEditable() || combo_->currentText() == item.text);
         const bool enabled = item.state.testFlag(QStyle::State_Enabled);
         const bool highlighted = enabled && (item.state & (QStyle::State_MouseOver | QStyle::State_Selected));
@@ -55,11 +228,20 @@ public:
                             enabled ? QIcon::Normal : QIcon::Disabled);
             left += 23;
         }
+        QString displayText = item.text;
+        bool usingPlaceholder = false;
+        if (displayText.isEmpty() && combo_->isEditable() && combo_->lineEdit() &&
+            !combo_->lineEdit()->placeholderText().isEmpty()) {
+            displayText = combo_->lineEdit()->placeholderText();
+            usingPlaceholder = true;
+        }
         if (current) item.font.setWeight(QFont::DemiBold);
         painter->setFont(item.font);
-        painter->setPen(QColor(!enabled ? c.textDisabled : current ? c.accentText : c.textPrimary));
+        painter->setPen(QColor(!enabled ? c.textDisabled
+                                        : current ? c.accentText
+                                                  : usingPlaceholder ? c.textSecondary : c.textPrimary));
         const QRect label(left, row.top(), qMax(0, row.right() - trailingSpace - left + 1), row.height());
-        const auto text = QFontMetrics(item.font).elidedText(item.text, Qt::ElideRight, label.width());
+        const auto text = QFontMetrics(item.font).elidedText(displayText, Qt::ElideRight, label.width());
         painter->drawText(QStyle::visualRect(item.direction, row, label),
                           QStyle::visualAlignment(item.direction, Qt::AlignLeft | Qt::AlignVCenter), text);
         if (current) {
@@ -87,6 +269,76 @@ void styleSelectRows(Select* combo, QAbstractItemView* view) {
     view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     view->setItemDelegate(new SelectRowDelegate(combo, view));
 }
+} // namespace
+
+SubsequenceMatch matchSubsequenceQuery(const QString &haystack, const QString &query, bool ignoreUnderscore) {
+    const QString trimmed = query.trimmed();
+    if (trimmed.isEmpty())
+        return {true, 4, true, 0, 0, 0};
+
+    QStringList tokens;
+    int tokStart = -1;
+    for (int i = 0; i < trimmed.size(); ++i) {
+        if (trimmed.at(i).isSpace()) {
+            if (tokStart >= 0) {
+                tokens.push_back(trimmed.mid(tokStart, i - tokStart));
+                tokStart = -1;
+            }
+        } else if (tokStart < 0) {
+            tokStart = i;
+        }
+    }
+    if (tokStart >= 0)
+        tokens.push_back(trimmed.mid(tokStart));
+    if (tokens.isEmpty())
+        return {true, 4, true, 0, 0, 0};
+
+    SubsequenceMatch combined;
+    combined.matched = true;
+    combined.tier = 4;
+    combined.literal = true;
+    combined.firstPos = haystack.size();
+    QString strippedHay;
+    bool strippedBuilt = false;
+
+    for (const QString &tok : tokens) {
+        SubsequenceMatch best = matchSingleToken(haystack, tok);
+        if (ignoreUnderscore && !tok.contains(QLatin1Char('_'))) {
+            if (!strippedBuilt) {
+                strippedHay = haystack;
+                strippedHay.remove(QLatin1Char('_'));
+                strippedBuilt = true;
+            }
+            SubsequenceMatch stripped = matchSingleToken(strippedHay, tok);
+            stripped.literal = false;
+            if (isBetterSubsequenceMatch(stripped, best))
+                best = stripped;
+        }
+        if (!best.matched)
+            return {};
+        combined.tier = qMin(combined.tier, best.tier);
+        combined.literal = combined.literal && best.literal;
+        combined.boundaryHits += best.boundaryHits;
+        combined.span += best.span;
+        combined.firstPos = qMin(combined.firstPos, best.firstPos);
+    }
+    return combined;
+}
+
+bool isBetterSubsequenceMatch(const SubsequenceMatch &a, const SubsequenceMatch &b) {
+    if (a.matched != b.matched)
+        return a.matched;
+    if (!a.matched)
+        return false;
+    if (a.tier != b.tier)
+        return a.tier > b.tier;
+    if (a.literal != b.literal)
+        return a.literal;
+    if (a.boundaryHits != b.boundaryHits)
+        return a.boundaryHits > b.boundaryHits;
+    if (a.span != b.span)
+        return a.span < b.span;
+    return a.firstPos < b.firstPos;
 }
 
 Select::Select(QWidget* parent) : QComboBox(parent) {
@@ -94,6 +346,175 @@ Select::Select(QWidget* parent) : QComboBox(parent) {
     setStyleSheet("QComboBox { combobox-popup:0; border-radius:6px; }"
                   "QComboBox QLineEdit, QComboBox QLineEdit:focus { border:0; border-radius:0; padding:0; min-height:0; background:transparent; }"
                   "QComboBox QLineEdit QToolButton, QComboBox QLineEdit QToolButton:hover, QComboBox QLineEdit QToolButton:pressed { border:0; padding:0; background:transparent; }");
+}
+
+void Select::setSearchMode(SearchMode mode) {
+    searchMode_ = mode;
+}
+
+void Select::setPopupOnFocus(bool enabled) {
+    popupOnFocus_ = enabled;
+    if (enabled) {
+        installEventFilter(this);
+        if (auto *editor = lineEdit(); editor && editor != focusPopupEditor_) {
+            if (focusPopupEditor_)
+                focusPopupEditor_->removeEventFilter(this);
+            focusPopupEditor_ = editor;
+            editor->installEventFilter(this);
+        }
+    } else if (focusPopupEditor_) {
+        focusPopupEditor_->removeEventFilter(this);
+        focusPopupEditor_.clear();
+    }
+}
+
+bool Select::hasPopupCandidates() const {
+    const int n = count();
+    if (n > 1)
+        return true;
+    return n == 1 && !itemText(0).isEmpty();
+}
+
+bool Select::isPopupCurrentlyOpen() const {
+    if (searchPopup_ && searchPopup_->isVisible())
+        return true;
+    const auto *v = view();
+    return v && v->window() != window() && v->window()->isVisible();
+}
+
+void Select::maybeOpenPopupOnFocus(bool requireFocus) {
+    if (!popupOnFocus_ || !isEnabled() || !isVisible() || isPopupCurrentlyOpen() || !hasPopupCandidates())
+        return;
+    if (popupClosedTimer_.isValid() && popupClosedTimer_.elapsed() < 200)
+        return;
+    const auto *editor = lineEdit();
+    if (requireFocus && !hasFocus() && !(editor && editor->hasFocus()))
+        return;
+    showPopup();
+}
+
+void Select::setSearchPlaceholder(const QString &text) {
+    searchPlaceholder_ = text;
+    if (searchInput_) {
+        const QString ph = text.isEmpty() ? quesail::trText(QStringLiteral("搜索选项…")) : text;
+        searchInput_->setPlaceholderText(ph);
+        searchInput_->setAccessibleName(ph);
+    }
+}
+
+bool Select::usesSearchablePopup() const {
+    if (searchMode_ == SearchMode::Always)
+        return true;
+    if (searchMode_ == SearchMode::Never)
+        return false;
+    return count() >= 6;
+}
+
+void Select::ensureSearchPopup() {
+    if (searchPopup_)
+        return;
+    searchPopup_ = new PopupSurface(this);
+    searchPopup_->setObjectName(QStringLiteral("selectSearchPopup"));
+    searchPopup_->installEventFilter(this);
+    applySelectSearchPopupTheme(searchPopup_);
+    auto *layout = new QVBoxLayout(searchPopup_);
+    layout->setContentsMargins(8, 8, 8, 8);
+    layout->setSpacing(5);
+
+    searchInput_ = new TextInput(searchPopup_);
+    searchInput_->setObjectName(QStringLiteral("selectPopupSearch"));
+    const QString ph = searchPlaceholder_.isEmpty() ? quesail::trText(QStringLiteral("搜索选项…")) : searchPlaceholder_;
+    searchInput_->setPlaceholderText(ph);
+    searchInput_->setAccessibleName(ph);
+    searchInput_->addAction(quickActionIcon(QuickActionIcon::Search, false), QLineEdit::LeadingPosition);
+    searchInput_->installEventFilter(this);
+    layout->addWidget(searchInput_);
+
+    searchFilter_ = new SelectSearchFilter(searchPopup_);
+    searchFilter_->setFilterCaseSensitivity(Qt::CaseInsensitive);
+
+    searchList_ = new QListView(searchPopup_);
+    searchList_->setObjectName(QStringLiteral("selectPopupList"));
+    searchList_->setUniformItemSizes(true);
+    searchList_->setFrameShape(QFrame::NoFrame);
+    searchList_->setModel(searchFilter_);
+    searchList_->setItemDelegate(new SelectRowDelegate(this, searchList_));
+    searchList_->setMouseTracking(true);
+    searchList_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    searchList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    searchList_->setVerticalScrollMode(QAbstractItemView::ScrollPerItem);
+    searchList_->installEventFilter(this);
+    searchList_->viewport()->installEventFilter(this);
+    layout->addWidget(searchList_);
+
+    searchEmpty_ = new QLabel(quesail::trText(QStringLiteral("没有匹配的选项")), searchPopup_);
+    searchEmpty_->setObjectName(QStringLiteral("selectPopupEmpty"));
+    searchEmpty_->setAlignment(Qt::AlignCenter);
+    searchEmpty_->setMinimumHeight(searchRowHeight);
+    layout->addWidget(searchEmpty_);
+
+    connect(searchInput_, &QLineEdit::textChanged, this, [this](const QString &text) {
+        auto *filter = static_cast<SelectSearchFilter *>(searchFilter_);
+        filter->setNeedle(text.trimmed());
+        layoutSearchPopup(false);
+        const auto next = filter->preferred(searchList_->rootIndex(), modelColumn());
+        searchList_->setCurrentIndex(next);
+        if (next.isValid())
+            searchList_->scrollTo(next);
+    });
+    connect(searchList_, &QAbstractItemView::clicked, this, &Select::selectSearchRow);
+}
+
+void Select::layoutSearchPopup(bool fitWidth) {
+    if (!searchPopup_ || !searchList_ || !searchInput_ || !searchEmpty_ || !searchFilter_)
+        return;
+    const auto *display = QGuiApplication::screenAt(mapToGlobal(rect().center()));
+    if (!display)
+        display = screen();
+    if (!display)
+        return;
+    const auto available = display->availableGeometry().adjusted(5, 5, -5, -5);
+    const auto below = mapToGlobal(QPoint(0, height() + popupGap));
+    const int aboveY = mapToGlobal(QPoint(0, -popupGap)).y();
+    const int belowSpace = available.bottom() - below.y() + 1;
+    const int aboveSpace = aboveY - available.top();
+    const int rows = searchFilter_->rowCount(searchList_->rootIndex());
+    const bool hasRows = rows > 0;
+    const int itemHeight = qMax(searchRowHeight, searchList_->fontMetrics().height() + 10);
+    const int contentHeight = itemHeight * qBound(1, rows, maxSearchRows);
+    const int chromeHeight = searchInput_->sizeHint().height() + 23;
+    const bool placeAbove = belowSpace < contentHeight + chromeHeight && aboveSpace > belowSpace;
+    const int listHeight = qBound(0, (placeAbove ? aboveSpace : belowSpace) - chromeHeight, contentHeight);
+    searchList_->setVisible(hasRows);
+    searchEmpty_->setVisible(!hasRows);
+    searchList_->setFixedHeight(listHeight);
+    int popupWidth = searchPopup_->width();
+    if (fitWidth) {
+        popupWidth = qMax(width(), 240);
+        QFont labelFont = searchList_->font();
+        labelFont.setWeight(QFont::DemiBold);
+        const QFontMetrics metrics(labelFont);
+        const int chromeWidth = rowPadding + trailingSpace + 36;
+        const int sampleLimit = qMin(count(), 256);
+        for (int row = 0; row < sampleLimit && popupWidth < available.width(); ++row)
+            popupWidth = qMax(popupWidth, metrics.horizontalAdvance(itemText(row)) + chromeWidth);
+    }
+    popupWidth = qMin(popupWidth, available.width());
+    const int alignment = layoutDirection() == Qt::RightToLeft ? below.x() + width() - popupWidth : below.x();
+    const int x = qBound(available.left(), alignment, qMax(available.left(), available.right() + 1 - popupWidth));
+    searchPopup_->resize(popupWidth, chromeHeight + (hasRows ? listHeight : searchRowHeight));
+    searchPopup_->move(x, placeAbove ? aboveY - searchPopup_->height() : below.y());
+}
+
+void Select::selectSearchRow(const QModelIndex &index) {
+    if (!isRowSelectableAndEnabled(index) || !searchFilter_)
+        return;
+    const int row = searchFilter_->mapToSource(index).row();
+    hidePopup();
+    if (row == currentIndex() && isEditable())
+        setEditText(itemText(row));
+    setCurrentIndex(row);
+    emit activated(row);
 }
 
 void Select::enableTextFilter() {
@@ -111,7 +532,34 @@ void Select::enableTextFilter() {
 }
 
 void Select::showPopup() {
-    if (!count()) return;
+    if (!count() || !isEnabled())
+        return;
+    if (usesSearchablePopup()) {
+        if (searchPopup_ && searchPopup_->isVisible())
+            return;
+        ensureSearchPopup();
+        applySelectSearchPopupTheme(searchPopup_);
+        searchFilter_->setSourceModel(model());
+        searchFilter_->setFilterKeyColumn(modelColumn());
+        searchList_->setModelColumn(modelColumn());
+        searchList_->setRootIndex(searchFilter_->mapFromSource(rootModelIndex()));
+        {
+            const QSignalBlocker blocker(searchInput_);
+            searchInput_->clear();
+        }
+        static_cast<SelectSearchFilter *>(searchFilter_)->setNeedle({});
+        layoutSearchPopup(true);
+        const auto curSrc = model()->index(currentIndex(), modelColumn(), rootModelIndex());
+        auto mapped = searchFilter_->mapFromSource(curSrc);
+        if (!isRowSelectableAndEnabled(mapped))
+            mapped = static_cast<SelectSearchFilter *>(searchFilter_)->preferred(searchList_->rootIndex(), modelColumn());
+        searchList_->setCurrentIndex(mapped);
+        searchPopup_->show();
+        searchInput_->setFocus(Qt::PopupFocusReason);
+        if (mapped.isValid())
+            searchList_->scrollTo(mapped, QAbstractItemView::EnsureVisible);
+        return;
+    }
     auto* choices = view();
     auto* popup = choices->window();
     if (popup != window() && choices->objectName() != "selectPopupList") {
@@ -167,6 +615,65 @@ void Select::showPopup() {
 }
 
 bool Select::eventFilter(QObject* watched, QEvent* event) {
+    if (searchPopup_ && event->type() == QEvent::KeyPress && (watched == searchInput_ || watched == searchList_)) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        switch (key->key()) {
+        case Qt::Key_Escape:
+            hidePopup();
+            return true;
+        case Qt::Key_Return:
+        case Qt::Key_Enter:
+            selectSearchRow(searchList_->currentIndex());
+            return true;
+        case Qt::Key_Up:
+        case Qt::Key_Down:
+            if (watched == searchInput_) {
+                const int rows = searchFilter_->rowCount(searchList_->rootIndex());
+                if (rows > 0) {
+                    const int step = key->key() == Qt::Key_Down ? 1 : -1;
+                    int row = searchList_->currentIndex().isValid() ? searchList_->currentIndex().row() : -1;
+                    for (int tries = 0; tries < rows; ++tries) {
+                        row = row < 0 ? (step > 0 ? 0 : rows - 1) : qBound(0, row + step, rows - 1);
+                        const auto next = searchFilter_->index(row, modelColumn(), searchList_->rootIndex());
+                        if (isRowSelectableAndEnabled(next)) {
+                            searchList_->setCurrentIndex(next);
+                            searchList_->scrollTo(next);
+                            break;
+                        }
+                        if ((step < 0 && row == 0) || (step > 0 && row == rows - 1))
+                            break;
+                    }
+                    return true;
+                }
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    if (event->type() == QEvent::Hide &&
+        ((searchPopup_ && watched == searchPopup_) || watched->objectName() == QLatin1String("selectPopup"))) {
+        popupClosedTimer_.restart();
+    }
+    if (popupOnFocus_ && (watched == this || watched == focusPopupEditor_)) {
+        if (event->type() == QEvent::FocusIn && watched == this) {
+            const auto reason = static_cast<QFocusEvent *>(event)->reason();
+            if (reason != Qt::PopupFocusReason && reason != Qt::ActiveWindowFocusReason &&
+                reason != Qt::MouseFocusReason) {
+                const QPointer<Select> self(this);
+                QTimer::singleShot(0, this, [self] {
+                    if (self)
+                        self->maybeOpenPopupOnFocus();
+                });
+            }
+        } else if (event->type() == QEvent::MouseButtonRelease && watched == focusPopupEditor_ && isEditable()) {
+            const auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() == Qt::LeftButton && focusPopupEditor_->rect().contains(mouse->pos()) &&
+                !focusPopupEditor_->hasSelectedText()) {
+                maybeOpenPopupOnFocus(false);
+            }
+        }
+    }
     if (event->type() == QEvent::Show && watched->objectName() == "selectFilterPopup")
         static_cast<QWidget*>(watched)->setFont(font());
     if (event->type() == QEvent::Show && watched->objectName() == "selectPopup") {
@@ -178,5 +685,23 @@ bool Select::eventFilter(QObject* watched, QEvent* event) {
         return true;
     }
     return QComboBox::eventFilter(watched, event);
+}
+
+void Select::hidePopup() {
+    const bool hadSearchFocus =
+        searchPopup_ && searchPopup_->isAncestorOf(QApplication::focusWidget());
+    if (searchPopup_ && searchPopup_->isVisible()) {
+        popupClosedTimer_.restart();
+        searchPopup_->hide();
+    } else if (isPopupCurrentlyOpen()) {
+        popupClosedTimer_.restart();
+    }
+    QComboBox::hidePopup();
+    if (hadSearchFocus && isVisible() && isEnabled()) {
+        if (isEditable() && lineEdit())
+            lineEdit()->setFocus(Qt::PopupFocusReason);
+        else
+            setFocus(Qt::PopupFocusReason);
+    }
 }
 } // namespace quesail::ui

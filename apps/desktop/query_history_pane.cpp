@@ -291,6 +291,7 @@ QueryHistoryPane::QueryHistoryPane(const QString &dataDirectory,
     connectionSelect_->setProperty("elideCurrentText", true);
     connectionSelect_->setMinimumWidth(140);
     connectionSelect_->setMaximumWidth(220);
+    connectionSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
     toolbarLayout->addWidget(connectionSelect_);
 
     statusSelect_ = new quesail::ui::Select(toolbar);

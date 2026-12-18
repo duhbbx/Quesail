@@ -437,12 +437,17 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
         result.truncated=triggers.truncated || triggers.cellTruncated;
         for (const auto& row:triggers.rows) {
             const auto before=result.nodes.size();
-            add("trigger",row.value(0).toString(),row.value(2).toString()+" "+row.value(3).toString(),false);
+            const QString action = (row.value(2).toString()+" "+row.value(3).toString()).trimmed();
+            add("trigger",row.value(0).toString(),action,false);
             if (result.nodes.size()==before) continue;
             auto& trigger=result.nodes.last();
             trigger.object=trigger.name;
+            trigger.key=row.value(1).toString();
             trigger.tableProperties["gbaseTriggerCluster"]=cluster;
             trigger.tableProperties["gbaseTriggerTable"]=row.value(1).toString();
+            trigger.tableProperties["triggerTable"]=row.value(1).toString();
+            trigger.tableProperties["triggerAction"]=action;
+            trigger.tableProperties["triggerStatus"]=QStringLiteral("已启用");
         }
     } else if (node=="functions" && usesOlapRoutines(kind)) {
         return loadOlapRoutines(db,profile,parent,cancel);

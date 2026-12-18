@@ -60,7 +60,15 @@ CatalogResult loadIrisSources(Database& db,const ConnectionProfile&,const Catalo
     if(folder.kind=="triggers") {
         const auto r=run(db,"SELECT TABLE_SCHEMA,TABLE_NAME,TRIGGER_NAME,ACTION_TIMING,EVENT_MANIPULATION FROM INFORMATION_SCHEMA.TRIGGERS WHERE TABLE_SCHEMA="+
             lit(folder.schema)+(folder.object.isEmpty()?QString{}:" AND TABLE_NAME="+lit(folder.object))+" ORDER BY TABLE_NAME,TRIGGER_NAME",c);
-        for(const auto& row:r.rows){auto n=folder;n.kind="trigger";n.schema=row[0].toString();n.key=row[1].toString();n.name=n.object=row[2].toString();n.detail=row[3].toString()+" "+row[4].toString()+" · "+n.key;n.expandable=false;out.nodes<<n;}return out;
+        for(const auto& row:r.rows){
+            auto n=folder;n.kind="trigger";n.schema=row[0].toString();n.key=row[1].toString();n.name=n.object=row[2].toString();
+            const QString action = (row[3].toString()+" "+row[4].toString()).trimmed();
+            n.detail=action+" · "+n.key;
+            n.tableProperties[QStringLiteral("triggerTable")]=n.key;
+            n.tableProperties[QStringLiteral("triggerAction")]=action;
+            n.tableProperties[QStringLiteral("triggerStatus")]=QStringLiteral("已启用");
+            n.expandable=false;out.nodes<<n;
+        }return out;
     }
     const auto r=run(db,"SELECT ROUTINE_NAME,ROUTINE_TYPE,CLASSNAME,METHOD_OR_QUERY_NAME,DATA_TYPE FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_SCHEMA="+
         lit(folder.schema)+" ORDER BY ROUTINE_NAME",c,10000);

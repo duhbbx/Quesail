@@ -304,6 +304,8 @@ AutomationPane::AutomationPane(QWidget *parent) : WorkspacePane(parent) {
 
     sourceConnSelect_ = new quesail::ui::Select(editorCard_);
     targetConnSelect_ = new quesail::ui::Select(editorCard_);
+    sourceConnSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
+    targetConnSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
     sourceSchemaInput_ = new quesail::ui::TextInput(editorCard_);
     sourceSchemaInput_->setPlaceholderText(QStringLiteral("可选 Schema / 数据库"));
     targetSchemaInput_ = new quesail::ui::TextInput(editorCard_);

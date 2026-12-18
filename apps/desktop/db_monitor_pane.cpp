@@ -475,6 +475,7 @@ DbMonitorPane::DbMonitorPane(const QVector<quesail::ConnectionProfile> *profiles
     connSelect_->setObjectName(QStringLiteral("dbMonitorConnSelect"));
     connSelect_->setMinimumWidth(240);
     connSelect_->setProperty("elideCurrentText", true);
+    connSelect_->setSearchMode(Select::SearchMode::Always);
     topRow->addWidget(connSelect_);
 
     topRow->addWidget(new QLabel(QStringLiteral("刷新频率")));

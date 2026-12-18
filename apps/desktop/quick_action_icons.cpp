@@ -23,6 +23,7 @@ const std::unordered_map<Icon, Glyph> glyphs{
     {Icon::Views, {":/navigation-icons/view.png", Tone::Violet}},
     {Icon::Functions, {":/navigation-icons/function.png", Tone::Violet}},
     {Icon::Procedures, {":/navigation-icons/procedure.png", Tone::Amber}},
+    {Icon::Triggers, {":/navigation-icons/trigger.png", Tone::Teal}},
     {Icon::Users, {":/navigation-icons/users.png", Tone::Violet}},
     {Icon::Events, {":/navigation-icons/event.png", Tone::Amber}},
     {Icon::Query, {":/navigation-icons/query.png", Tone::Teal}},

@@ -53,8 +53,9 @@ DatabaseSearchResult etcdV2Objects(Database& service, const ConnectionProfile& p
                                   const DatabaseSearchHitSink& onHit) {
     DatabaseSearchResult out;
     ++out.refreshedScopes;
-    const bool names=request.scope.testFlag(DatabaseSearchScope::ObjectNames);
-    const bool data=request.scope.testFlag(DatabaseSearchScope::Data);
+    const bool listAll=request.text.isEmpty();
+    const bool names=!listAll && request.scope.testFlag(DatabaseSearchScope::ObjectNames);
+    const bool data=!listAll && request.scope.testFlag(DatabaseSearchScope::Data);
     const auto includes=[&](const QString& kind) { return request.objectKinds.isEmpty() || request.objectKinds.contains(kind); };
     const auto requestedRoot=request.schema.isEmpty() ? profile.database : request.schema;
     auto root=requestedRoot.isEmpty() ? QString("/") : requestedRoot;
@@ -98,8 +99,9 @@ DatabaseSearchResult etcdV2Objects(Database& service, const ConnectionProfile& p
             const auto value=row.value(1).toString();
             const bool matchName=names && matcher.matches(key);
             const bool matchValue=data && !directory && matcher.matches(value);
-            if (!matchName && !matchValue) continue;
+            if (!listAll && !matchName && !matchValue) continue;
             QStringList matched;
+            if (listAll) matched << "对象";
             if (matchName) matched << "名称";
             if (matchValue) matched << "键值";
             const auto excerpt=matchValue ? matcher.snippet(value,"键值") : DatabaseSearchSnippet{};
@@ -108,7 +110,7 @@ DatabaseSearchResult etcdV2Objects(Database& service, const ConnectionProfile& p
                 warn("搜索结果达到显示上限，请缩小范围。");
                 return out;
             }
-            DatabaseSearchHit hit{node,matched.size(),previewSql(profile,node),{},matched.join("、"),excerpt.text};
+            DatabaseSearchHit hit{node,listAll ? 1 : matched.size(),previewSql(profile,node),{},matched.join("、"),excerpt.text};
             if (matchName) hit.nameHighlights=matcher.ranges(key);
             hit.matchPreview=excerpt;
             out.hits << hit;
@@ -124,9 +126,10 @@ DatabaseSearchResult etcdObjects(Database& service, const ConnectionProfile& pro
                                  const DatabaseSearchRequest& request, const Cancellation& cancel,
                                  const DatabaseSearchHitSink& onHit) {
     DatabaseSearchResult out;
-    const bool names=request.scope.testFlag(DatabaseSearchScope::ObjectNames);
-    const bool data=request.scope.testFlag(DatabaseSearchScope::Data);
-    if (!names && !data) return out;
+    const bool listAll=request.text.isEmpty();
+    const bool names=!listAll && request.scope.testFlag(DatabaseSearchScope::ObjectNames);
+    const bool data=!listAll && request.scope.testFlag(DatabaseSearchScope::Data);
+    if (!listAll && !names && !data) return out;
     if (profile.driver==DatabaseKind::EtcdV2) return etcdV2Objects(service,profile,request,cancel,onHit);
     if (!request.objectKinds.isEmpty() && !request.objectKinds.contains("etcdKey"))
         return out;
@@ -177,8 +180,9 @@ DatabaseSearchResult etcdObjects(Database& service, const ConnectionProfile& pro
             const auto text=value.userType()==QMetaType::QByteArray ? etcdKeyLabel(value.toByteArray()) : value.toString();
             const bool matchName=names && matcher.matches(node.name);
             const bool matchValue=data && matcher.matches(text);
-            if (!matchName && !matchValue) continue;
+            if (!listAll && !matchName && !matchValue) continue;
             QStringList matched;
+            if (listAll) matched << "对象";
             if (matchName) matched << "键名称";
             if (matchValue) matched << "键值";
             const auto excerpt=matchValue ? matcher.snippet(text,"键值") : DatabaseSearchSnippet{};
@@ -188,7 +192,7 @@ DatabaseSearchResult etcdObjects(Database& service, const ConnectionProfile& pro
                 out.warnings << "搜索结果达到显示上限，请缩小范围。";
                 return out;
             }
-            DatabaseSearchHit hit{node,matched.size(),previewSql(profile,node),{},matched.join("、"),excerpt.text};
+            DatabaseSearchHit hit{node,listAll ? 1 : matched.size(),previewSql(profile,node),{},matched.join("、"),excerpt.text};
             hit.nameHighlights=ranges;
             hit.matchPreview=excerpt;
             out.hits << hit;
@@ -218,9 +222,10 @@ DatabaseSearchResult zooKeeperObjects(Database& service,const ConnectionProfile&
                                       const DatabaseSearchRequest& request,const Cancellation& cancel,
                                       const DatabaseSearchHitSink& onHit) {
     DatabaseSearchResult out;
-    const bool names=request.scope.testFlag(DatabaseSearchScope::ObjectNames);
-    const bool data=request.scope.testFlag(DatabaseSearchScope::Data);
-    if ((!names && !data) || (!request.objectKinds.isEmpty() && !request.objectKinds.contains("zooNode"))) return out;
+    const bool listAll=request.text.isEmpty();
+    const bool names=!listAll && request.scope.testFlag(DatabaseSearchScope::ObjectNames);
+    const bool data=!listAll && request.scope.testFlag(DatabaseSearchScope::Data);
+    if ((!listAll && !names && !data) || (!request.objectKinds.isEmpty() && !request.objectKinds.contains("zooNode"))) return out;
     const auto root=request.schema.isEmpty() ? (profile.database.isEmpty() ? QString("/") : profile.database) : request.schema;
     if (!validZooKeeperPath(root)) {
         ++out.skipped;
@@ -246,6 +251,7 @@ DatabaseSearchResult zooKeeperObjects(Database& service,const ConnectionProfile&
         node.name=node.object=path;
         const auto preview=previewSql(profile,node);
         QStringList matched;
+        if (listAll) matched << "对象";
         if (names && matcher.matches(path)) matched << "名称";
         DatabaseSearchSnippet sample;
         bool readChildren=true;
@@ -268,8 +274,8 @@ DatabaseSearchResult zooKeeperObjects(Database& service,const ConnectionProfile&
         if (!matched.isEmpty()) {
             bytes+=2LL*(path.size()+sample.text.size()+preview.size());
             if (out.hits.size()>=5000 || bytes>8*1024*1024) { warn("搜索结果达到显示上限。"); break; }
-            DatabaseSearchHit hit{node,matched.size(),preview,{},matched.join("、"),sample.text};
-            if (matched.contains("名称")) hit.nameHighlights=matcher.ranges(path);
+            DatabaseSearchHit hit{node,listAll ? 1 : matched.size(),preview,{},matched.join("、"),sample.text};
+            if (!listAll && matched.contains("名称")) hit.nameHighlights=matcher.ranges(path);
             hit.matchPreview=sample;
             out.hits << hit;
             if (onHit) onHit(hit);
@@ -299,9 +305,10 @@ DatabaseSearchResult consulObjects(Database& service,const ConnectionProfile& pr
                                    const DatabaseSearchRequest& request,const Cancellation& cancel,
                                    const DatabaseSearchHitSink& onHit) {
     DatabaseSearchResult out;
-    const bool names=request.scope.testFlag(DatabaseSearchScope::ObjectNames);
-    const bool values=request.scope.testFlag(DatabaseSearchScope::Data);
-    if ((!names && !values) || (!request.objectKinds.isEmpty() && !request.objectKinds.contains("consulKey"))) return out;
+    const bool listAll=request.text.isEmpty();
+    const bool names=!listAll && request.scope.testFlag(DatabaseSearchScope::ObjectNames);
+    const bool values=!listAll && request.scope.testFlag(DatabaseSearchScope::Data);
+    if ((!listAll && !names && !values) || (!request.objectKinds.isEmpty() && !request.objectKinds.contains("consulKey"))) return out;
     const auto scope=request.schema.isEmpty() ? profile.database : request.schema;
     const auto warn=[&](const QString& message) {
         ++out.skipped;
@@ -326,6 +333,7 @@ DatabaseSearchResult consulObjects(Database& service,const ConnectionProfile& pr
         node.expandable=false;
         const auto preview=previewSql(profile,node);
         QStringList matched;
+        if (listAll) matched << "对象";
         if (names && match.matches(key)) matched << "名称";
         DatabaseSearchSnippet sample;
         if (values) {
@@ -345,8 +353,8 @@ DatabaseSearchResult consulObjects(Database& service,const ConnectionProfile& pr
         if (matched.isEmpty()) continue;
         bytes+=2LL*(preview.size()+sample.text.size()+key.size());
         if (out.hits.size()>=5000 || bytes>8*1024*1024) { warn("搜索结果达到显示上限。"); break; }
-        DatabaseSearchHit hit{node,matched.size(),preview,{},matched.join("、"),sample.text};
-        if (matched.contains("名称")) hit.nameHighlights=match.ranges(key);
+        DatabaseSearchHit hit{node,listAll ? 1 : matched.size(),preview,{},matched.join("、"),sample.text};
+        if (!listAll && matched.contains("名称")) hit.nameHighlights=match.ranges(key);
         hit.matchPreview=sample;
         out.hits << hit;
         if (onHit) onHit(hit);
@@ -358,12 +366,13 @@ DatabaseSearchResult nacosObjects(Database& service,const ConnectionProfile& pro
                                    const DatabaseSearchRequest& request,const Cancellation& cancel,
                                    const DatabaseSearchHitSink& onHit) {
     DatabaseSearchResult out;
-    const bool names=request.scope.testFlag(DatabaseSearchScope::ObjectNames);
-    const bool comments=request.scope.testFlag(DatabaseSearchScope::Comments);
-    const bool data=request.scope.testFlag(DatabaseSearchScope::Data);
+    const bool listAll=request.text.isEmpty();
+    const bool names=!listAll && request.scope.testFlag(DatabaseSearchScope::ObjectNames);
+    const bool comments=!listAll && request.scope.testFlag(DatabaseSearchScope::Comments);
+    const bool data=!listAll && request.scope.testFlag(DatabaseSearchScope::Data);
     const bool configs=request.objectKinds.isEmpty() || request.objectKinds.contains("nacosConfig");
     const bool namespaceHits=request.objectKinds.isEmpty() || request.objectKinds.contains("nacosNamespace");
-    if ((!names && !comments && !data) || (!configs && !namespaceHits)) return out;
+    if ((!listAll && !names && !comments && !data) || (!configs && !namespaceHits)) return out;
     const TextMatcher match(request);
     const auto warn=[&](const QString& error) {
         ++out.skipped;
@@ -405,7 +414,7 @@ DatabaseSearchResult nacosObjects(Database& service,const ConnectionProfile& pro
         if (cancel->load()) break;
         const auto namespaceId=row.value(0).toString();
         if (namespaceId.isEmpty()) continue;
-        if (namespaceHits && (names || comments)) {
+        if (namespaceHits && (listAll || names || comments)) {
             CatalogNode node;
             node.kind="nacosNamespace";
             node.name=row.value(1).toString();
@@ -413,6 +422,7 @@ DatabaseSearchResult nacosObjects(Database& service,const ConnectionProfile& pro
             ++out.scanned;
             QStringList matched;
             DatabaseSearchSnippet sample;
+            if (listAll) matched << "对象";
             if (names && (match.matches(node.name) || match.matches(namespaceId))) matched << "名称";
             if (comments && match.matches(row.value(2).toString())) {
                 matched << "注释";
@@ -444,6 +454,7 @@ DatabaseSearchResult nacosObjects(Database& service,const ConnectionProfile& pro
                 ++out.scanned;
                 QStringList matched;
                 DatabaseSearchSnippet sample;
+                if (listAll) matched << "对象";
                 if (names && match.matches(node.name)) matched << "名称";
                 if (comments || data) {
                     ++opened;
@@ -481,9 +492,10 @@ DatabaseSearchResult vectorObjects(const ConnectionProfile& profile, const QStri
                                    const DatabaseSearchRequest& request, const QString& cachePath,
                                    bool canRefresh, const Cancellation& cancel, const DatabaseSearchHitSink& onHit) {
     DatabaseSearchResult out;
-    const bool names = request.scope.testFlag(DatabaseSearchScope::ObjectNames);
-    const bool comments = request.scope.testFlag(DatabaseSearchScope::Comments);
-    if (!names && !comments) return out;
+    const bool listAll = request.text.isEmpty();
+    const bool names = !listAll && request.scope.testFlag(DatabaseSearchScope::ObjectNames);
+    const bool comments = !listAll && request.scope.testFlag(DatabaseSearchScope::Comments);
+    if (!listAll && !names && !comments) return out;
     const auto includes = [&](const QString& kind) {
         return request.objectKinds.isEmpty() || request.objectKinds.contains(kind);
     };
@@ -521,12 +533,14 @@ DatabaseSearchResult vectorObjects(const ConnectionProfile& profile, const QStri
         ++out.scanned;
         const auto nameRanges = names ? matcher.ranges(node.name) : SearchHighlightRanges{};
         const bool hitComment = comments && matcher.matches(node.comment);
-        if (nameRanges.isEmpty() && !hitComment && (!names || !matcher.matches(node.name))) return;
+        if (!listAll && nameRanges.isEmpty() && !hitComment && (!names || !matcher.matches(node.name))) return;
         QStringList matched;
+        if (listAll) matched << "对象";
         if (!nameRanges.isEmpty() || (names && matcher.matches(node.name))) matched << "名称";
         if (hitComment) matched << "注释";
-        const auto sample = hitComment ? matcher.snippet(node.comment, "注释") : DatabaseSearchSnippet{};
-        DatabaseSearchHit hit{node, matched.size(), previewSql(profile,node), {}, matched.join("、"), sample.text};
+        const auto sample = hitComment ? matcher.snippet(node.comment, "注释")
+            : (listAll && !node.comment.isEmpty() ? DatabaseSearchSnippet{node.comment.left(160).simplified(), {}} : DatabaseSearchSnippet{});
+        DatabaseSearchHit hit{node, listAll ? 1 : matched.size(), previewSql(profile,node), {}, matched.join("、"), sample.text};
         hit.nameHighlights = nameRanges;
         hit.matchPreview = sample;
         bytes += 2LL * (node.name.size() + node.comment.size() + node.database.size() + node.object.size());
@@ -701,16 +715,17 @@ DatabaseSearchResult vectorObjects(const ConnectionProfile& profile, const QStri
 DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& selected,const DatabaseSearchRequest& request,
                              const Cancellation& cancel, const DatabaseSearchHitSink& onHit) {
     DatabaseSearchResult out;
-    const bool names = request.scope.testFlag(DatabaseSearchScope::ObjectNames);
-    const bool data = request.scope.testFlag(DatabaseSearchScope::Data);
-    const bool comments = request.scope.testFlag(DatabaseSearchScope::Comments);
+    const bool listAll = request.text.isEmpty();
+    const bool names = !listAll && request.scope.testFlag(DatabaseSearchScope::ObjectNames);
+    const bool data = !listAll && request.scope.testFlag(DatabaseSearchScope::Data);
+    const bool comments = !listAll && request.scope.testFlag(DatabaseSearchScope::Comments);
     const bool inferFields = names && request.inferDocumentFields;
     const bool redis = isRedisFamily(profile.driver);
     const bool collections=!redis && (request.objectKinds.isEmpty() || request.objectKinds.contains("mongoCollection"));
-    const bool indexes=isMongoFamily(profile.driver) && request.objectKinds.contains("index") && names;
+    const bool indexes=isMongoFamily(profile.driver) && request.objectKinds.contains("index") && (listAll || names);
     if (!(redis ? request.objectKinds.isEmpty() || request.objectKinds.contains("redisKey") : collections || indexes))
         return out;
-    if (!names && !data && (redis || !comments)) {
+    if (!listAll && !names && !data && (redis || !comments)) {
         if (redis) out.warnings << "Redis 没有 SQL 对象定义或注释，可搜索键名称和数据";
         return out;
     }
@@ -775,6 +790,7 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
                         ? decoded : quoteRedisArgument(key);
                     const auto nameHighlights = names ? matcher.ranges(keyName) : SearchHighlightRanges{};
                     DatabaseSearchSnippet matchPreview;
+                    if (listAll) { ++count; matched << "对象"; }
                     if (!nameHighlights.isEmpty()) { ++count; matched << "键名称"; }
                     if(data) {
                         const auto values=db->redisPreview(key,{100,1024*1024,65536},cancel);
@@ -856,14 +872,14 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
                                 if (index.name.isEmpty()) continue;
                                 ++out.scanned;
                                 const auto highlights=matcher.ranges(index.name);
-                                if (highlights.isEmpty()) continue;
+                                if (!listAll && highlights.isEmpty()) continue;
                                 const auto command=mongoCatalogCommand("listIndexes",name);
                                 bytes+=2LL*(index.name.size()+name.size()+command.size());
                                 if (out.hits.size()>=2000 || bytes>8*1024*1024) {
                                     warn("搜索结果达到显示上限");
                                     return out;
                                 }
-                                out.hits.push_back({index,1,command,{},"索引名称",{},{},highlights,{}});
+                                out.hits.push_back({index,1,command,{},listAll ? "对象" : "索引名称",{},{},highlights,{}});
                                 if (onHit) onHit(out.hits.back());
                             }
                         } catch (const std::exception& error) {
@@ -875,6 +891,7 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
                     qint64 count=0;QStringList matched;
                     const auto nameHighlights = names ? matcher.ranges(name) : SearchHighlightRanges{};
                     DatabaseSearchSnippet matchPreview;
+                    if (listAll) { ++count; matched << "对象"; }
                     if (!nameHighlights.isEmpty()) { ++count; matched << "集合名称"; }
                     const auto source = json(info);
                     if (comments) {

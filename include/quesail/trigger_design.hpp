@@ -13,6 +13,10 @@ QString triggerDropSql(const ConnectionProfile &, const CatalogNode &);
 QString triggerStateSql(const ConnectionProfile &, const SourceDefinition &, bool enabled);
 QString triggerToggleSql(DatabaseKind, const CatalogNode &, bool enable);
 QString rewriteTriggerTarget(const QString &, const ConnectionProfile &, const CatalogNode &);
+QString extractLeadingTriggerComment(const QString &sql);
+void populateTriggerNodeMetadata(CatalogNode &node, const QString &tableName,
+                                 const QString &actionText, const QString &statusText,
+                                 const QString &commentText);
 CatalogResult loadTriggerCatalog(Database &, const ConnectionProfile &, const CatalogNode &,
                                  const Cancellation &);
 SourceDefinition readTriggerDefinition(Database &, const ConnectionProfile &, const CatalogNode &,

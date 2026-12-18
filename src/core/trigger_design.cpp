@@ -61,6 +61,142 @@ QueryResult run(Database &db, const QString &sql, const Cancellation &c, int row
         fail("触发器定义或目录超过完整读取上限");
     return r;
 }
+
+QString extractLeadingCommentText(const QString &source) {
+    int pos = 0;
+    const int n = int(source.size());
+    while (pos < n && source.at(pos).isSpace())
+        ++pos;
+    if (pos + 1 >= n)
+        return {};
+    QStringList lines;
+    while (pos + 1 < n) {
+        if (source.at(pos) == QLatin1Char('-') && source.at(pos + 1) == QLatin1Char('-')) {
+            int end = source.indexOf(QLatin1Char('\n'), pos + 2);
+            if (end < 0)
+                end = n;
+            const QString line = source.mid(pos + 2, end - pos - 2).trimmed();
+            if (!line.isEmpty())
+                lines << line;
+            pos = end;
+            while (pos < n && source.at(pos).isSpace())
+                ++pos;
+            continue;
+        }
+        if (source.at(pos) == QLatin1Char('/') && source.at(pos + 1) == QLatin1Char('*')) {
+            const int close = source.indexOf(QStringLiteral("*/"), pos + 2);
+            if (close < 0)
+                break;
+            for (QString rawLine : source.mid(pos + 2, close - pos - 2).split(QLatin1Char('\n'))) {
+                rawLine = rawLine.trimmed();
+                while (rawLine.startsWith(QLatin1Char('*')))
+                    rawLine.remove(0, 1);
+                rawLine = rawLine.trimmed();
+                if (!rawLine.isEmpty())
+                    lines << rawLine;
+            }
+            break;
+        }
+        break;
+    }
+    QString result = lines.join(QLatin1Char(' ')).simplified();
+    if (result.size() > 240)
+        result = result.left(240).trimmed();
+    return result;
+}
+
+QString extractTriggerActionFromDdl(const QString &sql, bool defaultAfter) {
+    QString header = sql.left(512);
+    header.replace(QRegularExpression(QStringLiteral("--[^\\n]*")), QStringLiteral(" "));
+    header.replace(QRegularExpression(QStringLiteral("/\\*[\\s\\S]*?\\*/")), QStringLiteral(" "));
+    header = header.simplified();
+    static const QRegularExpression kBodyCut(QStringLiteral("\\b(?:BEGIN|AS|DECLARE)\\b"),
+                                             QRegularExpression::CaseInsensitiveOption);
+    const auto bodyMatch = kBodyCut.match(header);
+    if (bodyMatch.hasMatch())
+        header = header.left(bodyMatch.capturedStart());
+    static const QRegularExpression kOnCut(QStringLiteral("\\bON\\b"),
+                                           QRegularExpression::CaseInsensitiveOption);
+    const auto onMatch = kOnCut.match(header);
+    if (onMatch.hasMatch())
+        header = header.left(onMatch.capturedStart());
+
+    QString timing;
+    if (header.contains(QRegularExpression(QStringLiteral("\\bINSTEAD\\s+OF\\b"),
+                                           QRegularExpression::CaseInsensitiveOption)))
+        timing = QStringLiteral("INSTEAD OF");
+    else if (header.contains(QRegularExpression(QStringLiteral("\\bBEFORE\\b"),
+                                                QRegularExpression::CaseInsensitiveOption)))
+        timing = QStringLiteral("BEFORE");
+    else if (header.contains(QRegularExpression(QStringLiteral("\\bAFTER\\b"),
+                                                QRegularExpression::CaseInsensitiveOption)))
+        timing = QStringLiteral("AFTER");
+
+    QStringList events;
+    for (const QString &ev : {QStringLiteral("INSERT"), QStringLiteral("UPDATE"),
+                              QStringLiteral("DELETE"), QStringLiteral("TRUNCATE")}) {
+        if (header.contains(QRegularExpression(QStringLiteral("\\b") + ev + QStringLiteral("\\b"),
+                                               QRegularExpression::CaseInsensitiveOption)))
+            events << ev;
+    }
+    if (events.isEmpty())
+        return timing;
+    if (timing.isEmpty() && defaultAfter)
+        timing = QStringLiteral("AFTER");
+    return timing.isEmpty() ? events.join(QStringLiteral(" OR "))
+                            : (timing + QLatin1Char(' ') + events.join(QStringLiteral(" OR ")));
+}
+
+QString decodePostgresTriggerAction(int tgtype) {
+    const QString timing = (tgtype & 64) ? QStringLiteral("INSTEAD OF")
+                         : (tgtype & 2)  ? QStringLiteral("BEFORE")
+                                         : QStringLiteral("AFTER");
+    QStringList events;
+    if (tgtype & 4)
+        events << QStringLiteral("INSERT");
+    if (tgtype & 16)
+        events << QStringLiteral("UPDATE");
+    if (tgtype & 8)
+        events << QStringLiteral("DELETE");
+    if (tgtype & 32)
+        events << QStringLiteral("TRUNCATE");
+    const QString level = (tgtype & 1) ? QStringLiteral("(ROW)") : QStringLiteral("(STATEMENT)");
+    if (events.isEmpty())
+        return timing + QLatin1Char(' ') + level;
+    return timing + QLatin1Char(' ') + events.join(QStringLiteral(" OR ")) + QLatin1Char(' ') + level;
+}
+
+QString decodeFirebirdTriggerAction(int type) {
+    if (type <= 0)
+        return {};
+    const int t = type + 1;
+    const QString timing = (t & 1) ? QStringLiteral("AFTER") : QStringLiteral("BEFORE");
+    QStringList events;
+    const auto addSlot = [&](int slot) {
+        if (slot == 1 && !events.contains(QStringLiteral("INSERT")))
+            events << QStringLiteral("INSERT");
+        else if (slot == 2 && !events.contains(QStringLiteral("UPDATE")))
+            events << QStringLiteral("UPDATE");
+        else if (slot == 3 && !events.contains(QStringLiteral("DELETE")))
+            events << QStringLiteral("DELETE");
+    };
+    addSlot((t >> 1) & 3);
+    addSlot((t >> 3) & 3);
+    addSlot((t >> 5) & 3);
+    return events.isEmpty() ? timing : (timing + QLatin1Char(' ') + events.join(QStringLiteral(" OR ")));
+}
+
+QString formatTriggerActionText(const QString &partA, const QString &partB) {
+    const QString a = partA.simplified();
+    const QString b = partB.simplified();
+    if (a.isEmpty())
+        return b;
+    if (b.isEmpty())
+        return a;
+    if (a.contains(QStringLiteral("EACH"), Qt::CaseInsensitive) || a.contains(QLatin1Char(' '), Qt::CaseInsensitive))
+        return a + QStringLiteral(" · ") + b;
+    return a + QLatin1Char(' ') + b;
+}
 void transaction(Database &db, TransactionAction action, const Cancellation &c) {
     const auto r = db.transaction(action, c);
     if (r.cancelled)
@@ -609,6 +745,32 @@ QString triggerDefinitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     return "SELECT text FROM all_source WHERE owner=" + lit(scope, k) +
            " AND name=" + lit(n.object, k) + " AND type='TRIGGER' ORDER BY line";
 }
+QString extractLeadingTriggerComment(const QString &sql) {
+    if (sql.isEmpty())
+        return {};
+    if (const QString top = extractLeadingCommentText(sql); !top.isEmpty())
+        return top;
+    static const QRegularExpression kBegin(QStringLiteral("\\bBEGIN\\b"),
+                                           QRegularExpression::CaseInsensitiveOption);
+    const auto match = kBegin.match(sql.left(1024));
+    if (!match.hasMatch())
+        return {};
+    return extractLeadingCommentText(sql.mid(match.capturedEnd()));
+}
+
+void populateTriggerNodeMetadata(CatalogNode &node, const QString &tableName,
+                                 const QString &actionText, const QString &statusText,
+                                 const QString &commentText) {
+    if (!tableName.trimmed().isEmpty())
+        node.tableProperties[QStringLiteral("triggerTable")] = tableName.trimmed();
+    if (!actionText.simplified().isEmpty())
+        node.tableProperties[QStringLiteral("triggerAction")] = actionText.simplified();
+    if (!statusText.trimmed().isEmpty())
+        node.tableProperties[QStringLiteral("triggerStatus")] = statusText.trimmed();
+    if (!commentText.trimmed().isEmpty() && node.comment.isEmpty())
+        node.comment = commentText.trimmed();
+}
+
 CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
                                  const CatalogNode &folder, const Cancellation &c) {
     if(isInterSystems(p.driver))return loadIrisSources(db,p,folder,c);
@@ -617,7 +779,7 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
     const auto table = folder.object;
     QString sql;
     if (k==K::Derby) {
-        const auto catalog=run(db,"SELECT tr.TRIGGERNAME,t.TABLENAME,s.SCHEMANAME,tr.STATE,tr.TRIGGERID,ts.SCHEMANAME"+
+        const auto catalog=run(db,"SELECT tr.TRIGGERNAME,t.TABLENAME,s.SCHEMANAME,tr.STATE,tr.TRIGGERID,ts.SCHEMANAME,tr.FIRINGTIME,tr.EVENT"+
             derbyTriggerScope(scope,table)+" ORDER BY t.TABLENAME,tr.CREATIONTIMESTAMP,tr.TRIGGERNAME",c,10000);
         CatalogResult out;
         for (const auto& row:catalog.rows) {
@@ -629,7 +791,14 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
             node.expandable=false;
             node.tableProperties["derbyTriggerId"]=row.value(4).toString().trimmed();
             node.tableProperties["derbyTriggerTableSchema"]=row.value(5).toString();
-            node.detail=node.key+(row.value(3)=="E"?" · 已启用":" · 已禁用");
+            const QString statusText = row.value(3)=="E" ? QStringLiteral("已启用") : QStringLiteral("已禁用");
+            const QString timing = row.value(6).toString() == "B" ? QStringLiteral("BEFORE") : QStringLiteral("AFTER");
+            const QString evCode = row.value(7).toString();
+            const QString ev = evCode == "I" ? QStringLiteral("INSERT")
+                             : evCode == "U" ? QStringLiteral("UPDATE")
+                             : evCode == "D" ? QStringLiteral("DELETE") : evCode;
+            node.detail=node.key+" · "+statusText;
+            populateTriggerNodeMetadata(node, node.key, formatTriggerActionText(timing, ev), statusText, {});
             if (!node.object.isEmpty() && !isSystemCatalogNode(k,node)) out.nodes<<node;
         }
         return out;
@@ -646,12 +815,14 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
             node.name=node.object=row.value(0).toString();
             node.key=row.value(1).toString();
             node.schema=row.value(2).toString();
-            node.detail=node.key+(row.value(3).toBool() ?
-                (row.value(4).toBool()?" · 已启用":" · 无效"):" · 已禁用");
+            const QString statusText = row.value(3).toBool() ?
+                (row.value(4).toBool()?QStringLiteral("已启用"):QStringLiteral("无效")):QStringLiteral("已禁用");
+            node.detail=node.key+" · "+statusText;
             node.tableProperties[QStringLiteral("objectStatus")] =
                 row.value(4).toBool() ? QStringLiteral("VALID") : QStringLiteral("INVALID");
             node.tableProperties["xuguTriggerId"]=row.value(5).toString();
             node.tableProperties["xuguTriggerTableSchema"]=row.value(6).toString();
+            populateTriggerNodeMetadata(node, node.key, {}, statusText, {});
             node.expandable=false;
             out.nodes<<std::move(node);
         }
@@ -673,50 +844,74 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
             for(const auto& row:r.rows) {
                 if(out.nodes.size()>=1000){out.truncated=true;return out;}
                 auto n=folder;n.kind="trigger";n.object=n.name=row[0].toString();n.key=name;n.schema=scope;n.expandable=false;
-                n.detail=name+" · "+(row[1].toBool()?QString("已启用"):QString("已禁用"));out.nodes<<n;
+                const QString statusText = row[1].toBool()?QString("已启用"):QString("已禁用");
+                n.detail=name+" · "+statusText;
+                populateTriggerNodeMetadata(n, name, {}, statusText, {});
+                out.nodes<<n;
             }
         }
         return out;
     }
     if(k==K::SapHana)
-        sql="SELECT TRIGGER_NAME,SUBJECT_TABLE_NAME,SCHEMA_NAME,CASE WHEN IS_ENABLED='FALSE' THEN 'D' ELSE 'O' END FROM SYS.TRIGGERS WHERE SCHEMA_NAME="+lit(scope,k)+(table.isEmpty()?QString{}:" AND SUBJECT_TABLE_NAME="+lit(table,k))+" ORDER BY SUBJECT_TABLE_NAME,TRIGGER_NAME";
+        sql="SELECT TRIGGER_NAME,SUBJECT_TABLE_NAME,SCHEMA_NAME,CASE WHEN IS_ENABLED='FALSE' THEN 'D' ELSE 'O' END,'',TRIGGER_ACTION_TIME,TRIGGER_EVENT,'' FROM SYS.TRIGGERS WHERE SCHEMA_NAME="+lit(scope,k)+(table.isEmpty()?QString{}:" AND SUBJECT_TABLE_NAME="+lit(table,k))+" ORDER BY SUBJECT_TABLE_NAME,TRIGGER_NAME";
     else if (usesPostgresTriggers(k))
         sql = PostgresCatalogNames(k).qualifyCatalogSql(
-              "SELECT t.tgname,c.relname,s.nspname,t.tgenabled FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c "
+              "SELECT t.tgname,c.relname,s.nspname,t.tgenabled,'',t.tgtype::text,'',COALESCE(pg_catalog.obj_description(t.oid,'pg_trigger'),'') "
+              "FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c "
               "ON c.oid=t.tgrelid JOIN pg_catalog.pg_namespace s ON s.oid=c.relnamespace WHERE NOT "
               "t.tgisinternal AND s.nspname=") +
               lit(scope, k) + (table.isEmpty() ? QString{} : " AND c.relname=" + lit(table, k)) +
               " ORDER BY c.relname,t.tgname";
     else if(k==K::Firebird)
-        sql="SELECT TRIM(RDB$TRIGGER_NAME),TRIM(RDB$RELATION_NAME),CAST('' AS VARCHAR(1)),CASE WHEN RDB$TRIGGER_INACTIVE=1 THEN 'D' ELSE 'O' END FROM RDB$TRIGGERS WHERE RDB$RELATION_NAME IS NOT NULL AND COALESCE(RDB$SYSTEM_FLAG,0)=0"+
+        sql="SELECT TRIM(RDB$TRIGGER_NAME),TRIM(RDB$RELATION_NAME),CAST('' AS VARCHAR(1)),CASE WHEN RDB$TRIGGER_INACTIVE=1 THEN 'D' ELSE 'O' END,'',CAST(RDB$TRIGGER_TYPE AS VARCHAR(16)),'',COALESCE(CAST(RDB$DESCRIPTION AS VARCHAR(4000)),'') FROM RDB$TRIGGERS WHERE RDB$RELATION_NAME IS NOT NULL AND COALESCE(RDB$SYSTEM_FLAG,0)=0"+
             (table.isEmpty()?QString{}:" AND RDB$RELATION_NAME="+lit(table,k))+" ORDER BY 2,1";
     else if (k == K::SQLite)
-        sql = "SELECT name,tbl_name," + lit(scope, k) + ",'O' FROM " + q(scope, k) +
+        sql = "SELECT name,tbl_name," + lit(scope, k) + ",'O','','','',COALESCE(sql,'') FROM " + q(scope, k) +
               ".sqlite_schema WHERE type='trigger'" +
               (table.isEmpty() ? QString{} : " AND tbl_name=" + lit(table, k)) +
               " ORDER BY tbl_name,name";
     else if (k == K::SQLServer)
-        sql = "SELECT t.name,o.name,ts.name,CASE WHEN t.is_disabled=1 THEN 'D' ELSE 'O' END FROM "
+        sql = "SELECT t.name,o.name,ts.name,CASE WHEN t.is_disabled=1 THEN 'D' ELSE 'O' END,'',"
+              "CASE WHEN t.is_instead_of_trigger=1 THEN 'INSTEAD OF' ELSE 'AFTER' END,"
+              "COALESCE(STUFF((SELECT ' OR ' + te.type_desc FROM sys.trigger_events te WHERE te.object_id=t.object_id ORDER BY te.type_desc FOR XML PATH('')),1,4,''),''),"
+              "COALESCE(CONVERT(nvarchar(4000),ep.value),'') FROM "
               "sys.triggers t JOIN sys.objects tr ON tr.object_id=t.object_id JOIN sys.schemas ts "
               "ON ts.schema_id=tr.schema_id JOIN sys.objects o ON o.object_id=t.parent_id JOIN "
-              "sys.schemas s ON s.schema_id=o.schema_id WHERE t.parent_class=1 AND "
-              "t.is_ms_shipped=0 AND " +
+              "sys.schemas s ON s.schema_id=o.schema_id LEFT JOIN sys.extended_properties ep "
+              "ON ep.class=1 AND ep.major_id=t.object_id AND ep.minor_id=0 AND ep.name=N'MS_Description' "
+              "WHERE t.parent_class=1 AND t.is_ms_shipped=0 AND " +
               (table.isEmpty() ? "ts.name=" + lit(scope, k)
                                : "s.name=" + lit(scope, k) + " AND o.name=" + lit(table, k)) +
               " ORDER BY o.name,t.name";
     else if (k == K::Db2)
-        sql = "SELECT TRIGNAME,TABNAME,TRIGSCHEMA,VALID FROM SYSCAT.TRIGGERS WHERE TRIGSCHEMA=" +
+        sql = "SELECT TRIGNAME,TABNAME,TRIGSCHEMA,VALID,'',"
+              "CASE TRIGTIME WHEN 'B' THEN 'BEFORE' WHEN 'A' THEN 'AFTER' WHEN 'I' THEN 'INSTEAD OF' ELSE TRIGTIME END,"
+              "CASE TRIGEVENT WHEN 'I' THEN 'INSERT' WHEN 'U' THEN 'UPDATE' WHEN 'D' THEN 'DELETE' ELSE TRIGEVENT END,"
+              "COALESCE(REMARKS,'') FROM SYSCAT.TRIGGERS WHERE TRIGSCHEMA=" +
               lit(scope, k) + (table.isEmpty() ? QString{} : " AND TABNAME=" + lit(table, k)) +
               " ORDER BY TABNAME,TRIGNAME";
-    else if (isH2Family(k) || k==K::HsqlDb)
+    else if (k == K::HsqlDb)
+        sql = "SELECT DISTINCT TRIGGER_NAME,EVENT_OBJECT_TABLE,TRIGGER_SCHEMA,'O','',ACTION_TIMING,EVENT_MANIPULATION,'' FROM "
+              "INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_SCHEMA=" +
+              lit(scope, k) +
+              (table.isEmpty() ? QString{} : " AND EVENT_OBJECT_TABLE=" + lit(table, k)) +
+              " ORDER BY EVENT_OBJECT_TABLE,TRIGGER_NAME";
+    else if (isH2Family(k))
         sql = "SELECT DISTINCT TRIGGER_NAME,EVENT_OBJECT_TABLE,TRIGGER_SCHEMA,'O' FROM "
               "INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_SCHEMA=" +
               lit(scope, k) +
               (table.isEmpty() ? QString{} : " AND EVENT_OBJECT_TABLE=" + lit(table, k)) +
               " ORDER BY EVENT_OBJECT_TABLE,TRIGGER_NAME";
-    else if (usesOracleSql(k) || k == K::Dameng || k == K::YashanDb)
+    else if (k == K::Dameng)
         sql = "SELECT t.trigger_name,t.table_name,t.owner,CASE WHEN t.status='ENABLED' THEN 'O' ELSE 'D' "
               "END,o.status FROM all_triggers t LEFT JOIN all_objects o ON o.owner=t.owner "
+              "AND o.object_name=t.trigger_name AND o.object_type='TRIGGER' WHERE t.owner=" +
+              lit(scope, k) + " AND t.table_name IS NOT NULL" +
+              (table.isEmpty() ? QString{} : " AND t.table_name=" + lit(table, k)) +
+              " ORDER BY t.table_name,t.trigger_name";
+    else if (usesOracleSql(k) || k == K::YashanDb)
+        sql = "SELECT t.trigger_name,t.table_name,t.owner,CASE WHEN t.status='ENABLED' THEN 'O' ELSE 'D' "
+              "END,o.status,t.trigger_type,t.triggering_event,'' FROM all_triggers t LEFT JOIN all_objects o ON o.owner=t.owner "
               "AND o.object_name=t.trigger_name AND o.object_type='TRIGGER' WHERE t.owner=" +
               lit(scope, k) + " AND t.table_name IS NOT NULL" +
               (table.isEmpty() ? QString{} : " AND t.table_name=" + lit(table, k)) +
@@ -728,6 +923,43 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
               (table.isEmpty() ? QString{} : " AND table_name=" + lit(table, k)) +
               " ORDER BY table_name,trigger_name";
     const auto result = run(db, sql, c);
+    QHash<QString, QString> damengActions, damengComments;
+    if (k == K::Dameng && !result.rows.isEmpty() && !c->load()) {
+        const auto meta = db.execute(
+            "SELECT trigger_name,trigger_type,triggering_event FROM all_triggers WHERE owner=" +
+                lit(scope, k) + " AND table_name IS NOT NULL" +
+                (table.isEmpty() ? QString{} : " AND table_name=" + lit(table, k)),
+            {4096, 1024 * 1024, 4096}, c);
+        if (meta.error.isEmpty() && !meta.cancelled) {
+            for (const auto &r : meta.rows) {
+                const QString act = formatTriggerActionText(r.value(1).toString(), r.value(2).toString());
+                if (!act.isEmpty())
+                    damengActions.insert(r.value(0).toString(), act);
+            }
+        }
+        const auto src = db.execute(
+            "SELECT name,line,text FROM SYS.ALL_SOURCE WHERE owner=" + lit(scope, k) +
+                " AND type='TRIGGER' AND line <= 12 ORDER BY name,line",
+            {8192, 2 * 1024 * 1024, 8192}, c);
+        if (src.error.isEmpty() && !src.cancelled) {
+            QHash<QString, QString> headerByName;
+            for (const auto &r : src.rows) {
+                auto &buf = headerByName[r.value(0).toString()];
+                if (buf.size() < 1024)
+                    buf += r.value(2).toString() + QLatin1Char('\n');
+            }
+            for (auto it = headerByName.cbegin(); it != headerByName.cend(); ++it) {
+                if (!damengActions.contains(it.key())) {
+                    const QString act = extractTriggerActionFromDdl(it.value(), false);
+                    if (!act.isEmpty())
+                        damengActions.insert(it.key(), act);
+                }
+                const QString cmt = extractLeadingTriggerComment(it.value());
+                if (!cmt.isEmpty())
+                    damengComments.insert(it.key(), cmt);
+            }
+        }
+    }
     CatalogResult out;
     for (const auto &row : result.rows) {
         CatalogNode n = folder;
@@ -736,12 +968,37 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
         n.key = row[1].toString();
         n.schema = row[2].toString();
         n.expandable = false;
-        n.detail = n.key + " · " +
-                   (row[3].toString() == "D"                               ? "已禁用"
-                    : row[3].toString() == "R"                             ? "REPLICA"
-                    : row[3].toString() == "A"                             ? "ALWAYS"
-                    : row[3].toString() == "X" || row[3].toString() == "N" ? "无效"
-                                                                           : "已启用");
+        QString statusText = row[3].toString() == "D"                               ? "已禁用"
+                           : row[3].toString() == "R"                             ? "REPLICA"
+                           : row[3].toString() == "A"                             ? "ALWAYS"
+                           : row[3].toString() == "X" || row[3].toString() == "N" ? "无效"
+                                                                                  : "已启用";
+        n.detail = n.key + " · " + statusText;
+        QString actionText;
+        QString commentText;
+        if (k == K::SQLite) {
+            const QString ddl = row.value(7).toString();
+            actionText = extractTriggerActionFromDdl(ddl, true);
+            commentText = extractLeadingTriggerComment(ddl);
+        } else if (usesPostgresTriggers(k)) {
+            bool ok = false;
+            const int tgtype = row.value(5).toString().toInt(&ok);
+            if (ok)
+                actionText = decodePostgresTriggerAction(tgtype);
+            commentText = row.value(7).toString().trimmed();
+        } else if (k == K::Firebird) {
+            bool ok = false;
+            const int fbType = row.value(5).toString().toInt(&ok);
+            if (ok)
+                actionText = decodeFirebirdTriggerAction(fbType);
+            commentText = row.value(7).toString().trimmed();
+        } else if (k == K::Dameng) {
+            actionText = damengActions.value(n.name);
+            commentText = damengComments.value(n.name);
+        } else if (row.size() > 6) {
+            actionText = formatTriggerActionText(row.value(5).toString(), row.value(6).toString());
+            commentText = row.value(7).toString().trimmed();
+        }
         if (k == K::Db2) {
             const QString v = row[3].toString().trimmed().toUpper();
             n.tableProperties[QStringLiteral("objectStatus")] =
@@ -751,10 +1008,14 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
             const QString status = row[4].toString().trimmed();
             if (!status.isEmpty()) {
                 n.tableProperties[QStringLiteral("objectStatus")] = status;
-                if (status.compare(QLatin1String("VALID"), Qt::CaseInsensitive) != 0)
+                if (status.compare(QLatin1String("VALID"), Qt::CaseInsensitive) != 0) {
                     n.detail += QStringLiteral(" · ") + status.toUpper();
+                    if (statusText == QLatin1String("已启用"))
+                        statusText = QStringLiteral("无效");
+                }
             }
         }
+        populateTriggerNodeMetadata(n, n.key, actionText, statusText, commentText);
         out.nodes << n;
     }
     return out;

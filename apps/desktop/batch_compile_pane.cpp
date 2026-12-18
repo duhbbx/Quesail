@@ -456,6 +456,7 @@ BatchCompilePane::BatchCompilePane(
     connectionSelect_->setProperty("elideCurrentText", true);
     connectionSelect_->setMinimumWidth(160);
     connectionSelect_->enableTextFilter();
+    connectionSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
 
     dbLabel_ = new QLabel(QStringLiteral("数据库"), topCard_);
     dbLabel_->setStyleSheet(QStringLiteral("font-weight:600;"));
@@ -464,6 +465,7 @@ BatchCompilePane::BatchCompilePane(
     databaseSelect_->setProperty("elideCurrentText", true);
     databaseSelect_->setMinimumWidth(140);
     databaseSelect_->enableTextFilter();
+    databaseSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
 
     schemaLabel_ = new QLabel(QStringLiteral("Schema"), topCard_);
     schemaLabel_->setStyleSheet(QStringLiteral("font-weight:600;"));
@@ -472,6 +474,7 @@ BatchCompilePane::BatchCompilePane(
     schemaSelect_->setProperty("elideCurrentText", true);
     schemaSelect_->setMinimumWidth(140);
     schemaSelect_->enableTextFilter();
+    schemaSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
 
     includeSystemCheck_ = new quesail::ui::CheckBox(QStringLiteral("包含系统对象"), topCard_);
     includeSystemCheck_->setObjectName(QStringLiteral("batchCompileIncludeSystem"));

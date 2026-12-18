@@ -15,6 +15,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFrame>
 #include <QGuiApplication>
@@ -543,8 +544,8 @@ inline QIcon objectIcon(const QString &kind, bool expandable = false) {
                                              {"foreignKeys", Icon::Link},
                                              {"check", Icon::Check},
                                              {"checks", Icon::Check},
-                                             {"trigger", Icon::Automation},
-                                             {"triggers", Icon::Automation},
+                                             {"trigger", Icon::Triggers},
+                                             {"triggers", Icon::Triggers},
                                              {"columns", Icon::Columns},
                                              {"parameter", Icon::Settings},
                                              {"parameters", Icon::Settings},
@@ -1228,11 +1229,31 @@ public:
     }
 };
 
+struct SubsequenceMatch {
+    bool matched = false;
+    int tier = 0;         // 4=exact, 3=prefix, 2=substring, 1=subsequence
+    bool literal = true;  // true if matched without stripping '_' separators
+    int boundaryHits = 0; // hits at index 0, after separator, or camelCase boundary
+    int span = 0;         // matched character span length (smaller is tighter)
+    int firstPos = 0;     // earliest matched index (smaller is better)
+};
+
+SubsequenceMatch matchSubsequenceQuery(const QString &haystack, const QString &query,
+                                       bool ignoreUnderscore = false);
+bool isBetterSubsequenceMatch(const SubsequenceMatch &a, const SubsequenceMatch &b);
+
 class Select : public QComboBox {
 public:
+    enum class SearchMode { Auto, Always, Never };
     explicit Select(QWidget *parent = nullptr);
     void enableTextFilter();
+    void setSearchMode(SearchMode mode);
+    SearchMode searchMode() const { return searchMode_; }
+    void setPopupOnFocus(bool enabled);
+    bool popupOnFocus() const { return popupOnFocus_; }
+    virtual void setSearchPlaceholder(const QString &text);
     void showPopup() override;
+    void hidePopup() override;
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -1262,6 +1283,26 @@ protected:
                         : QColor(spec.colors.textDisabled),
                     Qt::DownArrow, 3.5, 1.75);
     }
+
+private:
+    bool usesSearchablePopup() const;
+    bool hasPopupCandidates() const;
+    bool isPopupCurrentlyOpen() const;
+    void maybeOpenPopupOnFocus(bool requireFocus = true);
+    void ensureSearchPopup();
+    void layoutSearchPopup(bool fitWidth = true);
+    void selectSearchRow(const QModelIndex &index);
+
+    SearchMode searchMode_ = SearchMode::Auto;
+    bool popupOnFocus_ = false;
+    QString searchPlaceholder_;
+    QPointer<QLineEdit> focusPopupEditor_;
+    QElapsedTimer popupClosedTimer_;
+    QFrame *searchPopup_ = nullptr;
+    QLineEdit *searchInput_ = nullptr;
+    QListView *searchList_ = nullptr;
+    QLabel *searchEmpty_ = nullptr;
+    QSortFilterProxyModel *searchFilter_ = nullptr;
 };
 class ContextSelect : public Select {
 public:
@@ -1269,7 +1310,7 @@ public:
     explicit ContextSelect(QWidget *parent = nullptr, View view = View::List);
 
     std::function<void()> opening;
-    void setSearchPlaceholder(const QString &text);
+    void setSearchPlaceholder(const QString &text) override;
     void setNamesCopyable(bool copyable);
     void addTreeItem(const QIcon &, const QString &label, const QString &path, const QString &id,
                      const QString &parentId, const QString &detail = {}, bool showIcon = true);
@@ -1781,13 +1822,21 @@ inline QString menuStyleSheet(const quesail::ThemeSpec &spec) {
                "QMenu#toolbarPopup::item { color:%4; border-radius:5px; padding:6px 24px 6px 10px; margin:1px 0px; }\n"
                "QMenu#toolbarPopup::item:selected { background:%9; color:%10; }\n"
                "QMenu#toolbarPopup::item:disabled { color:%7; }\n"
-               "QMenu#toolbarPopup::item:disabled:selected { background:transparent; color:%7; }")
+               "QMenu#toolbarPopup::item:disabled:selected { background:transparent; color:%7; }\n"
+               "QMenu#navSearchOptionsMenu { background:transparent; border:1px solid transparent; padding:4px; font-size:%13px; color:%4; }\n"
+               "QMenu#navSearchOptionsMenu::item { color:%4; border-radius:4px; padding:3px 16px 3px 8px; margin:0px; }\n"
+               "QMenu#navSearchOptionsMenu::item:selected { background:%9; color:%10; }\n"
+               "QMenu#navSearchOptionsMenu::item:disabled { color:%7; }\n"
+               "QMenu#navSearchOptionsMenu::item:disabled:selected { background:transparent; color:%7; }\n"
+               "QMenu#navSearchOptionsMenu::indicator { width:12px; height:12px; }\n"
+               "QMenu#navSearchOptionsMenu::separator { height:1px; background:%8; margin:3px 6px; }")
         .arg(c.menuPopupBg, c.border)
         .arg(popupCornerRadius)
         .arg(c.textPrimary, c.menuPopupSelectedBg, c.menuPopupSelectedFg, c.textDisabled,
              c.borderSubtle, c.toolbarPopupSelectedBg, c.toolbarPopupSelectedFg)
         .arg(basePx + 1)
-        .arg(basePx);
+        .arg(basePx)
+        .arg(qMax(10, basePx - 1));
 }
 
 inline QString menuStyleSheet(ThemeMode mode) {

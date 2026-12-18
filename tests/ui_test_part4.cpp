@@ -407,6 +407,36 @@ void UiTest::databaseSearchControlsFollowConnectionKind() {
     QTRY_VERIFY(criteria->isVisible() && handle->isVisible());
     QTRY_COMPARE(split->sizes().front(), adjustedWidth);
     QVERIFY(table->isChecked() && !trigger->isChecked());
+
+    // Focus auto-popup on database selector (MySQL profile has {"", "owned"}).
+    window.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&window));
+    selectConnection(quesail::databaseKindKey(quesail::DatabaseKind::MySQL));
+    QTRY_VERIFY(databaseControl->isVisible() && databaseControl->count() >= 2);
+    databaseControl->lineEdit()->setFocus(Qt::TabFocusReason);
+    QTRY_VERIFY_WITH_TIMEOUT([&] {
+        auto* popup = databaseControl->findChild<QFrame*>("selectSearchPopup");
+        return popup && popup->isVisible();
+    }(), 1500);
+    auto* dbPopup = databaseControl->findChild<QFrame*>("selectSearchPopup");
+    auto* dbSearchInput = dbPopup->findChild<QLineEdit*>("selectPopupSearch");
+    QVERIFY(dbSearchInput);
+    QTest::keyClick(dbSearchInput, Qt::Key_Escape);
+    QTRY_VERIFY(!dbPopup->isVisible());
+    // Must stay closed (no reopen loop) even after event processing.
+    QTest::qWait(80);
+    QVERIFY(!dbPopup->isVisible());
+    // Clicking inside the lineEdit when closed reopens the popup and selecting updates currentText.
+    QTest::qWait(220);
+    QTest::mouseClick(databaseControl->lineEdit(), Qt::LeftButton);
+    QTRY_VERIFY(dbPopup->isVisible());
+    QTest::keyClicks(dbSearchInput, QStringLiteral("owned"));
+    QTest::keyClick(dbSearchInput, Qt::Key_Return);
+    QTRY_VERIFY(!dbPopup->isVisible());
+    QCOMPARE(databaseControl->currentText(), QStringLiteral("owned"));
+    QTest::qWait(80);
+    QVERIFY(!dbPopup->isVisible());
+    selectConnection(demo.id);
 }
 
 void UiTest::restoredDatabaseSearchReloadsNamespacesAndLayout() {
@@ -918,6 +948,45 @@ void UiTest::databaseMenuRunsSearchAndDictionary() {
     QCOMPARE(searchConnection->width(), term->width());
     QVERIFY(scope->isVisible() && kindChooser->isVisible());
     field->setChecked(false);
+
+    // Checkbox alignment across columns under 搜索内容 and 对象类型.
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+    QCOMPARE(names->mapTo(scope, QPoint(0, 0)).x(), definitions->mapTo(scope, QPoint(0, 0)).x());
+    QCOMPARE(comments->mapTo(scope, QPoint(0, 0)).x(), data->mapTo(scope, QPoint(0, 0)).x());
+    auto* tableBox = kindChooser->findChild<QCheckBox*>("databaseSearchKinds_table");
+    QVERIFY(tableBox);
+    QCOMPARE(tableBox->mapTo(kindChooser, QPoint(0, 0)).x(), field->mapTo(kindChooser, QPoint(0, 0)).x());
+    if (auto* indexBox = kindChooser->findChild<QCheckBox*>("databaseSearchKinds_index")) {
+        QCOMPARE(tableBox->mapTo(kindChooser, QPoint(0, 0)).x(), indexBox->mapTo(kindChooser, QPoint(0, 0)).x());
+    }
+
+    // 忽略大小写 checkbox under 匹配方式.
+    auto* ignoreCase = window.findChild<QCheckBox*>("databaseSearchIgnoreCase");
+    QVERIFY(ignoreCase && ignoreCase->isVisible() && ignoreCase->isChecked());
+    term->setText("ORDERS");
+    runSearch->click();
+    QTRY_VERIFY(runSearch->isEnabled());
+    QVERIFY(!grid->model()->match(grid->model()->index(0, 0), Qt::DisplayRole, QString("orders"), 1, Qt::MatchExactly).isEmpty());
+    ignoreCase->click();
+    QVERIFY(!ignoreCase->isChecked());
+    runSearch->click();
+    QTRY_VERIFY(runSearch->isEnabled());
+    QVERIFY(grid->model()->match(grid->model()->index(0, 0), Qt::DisplayRole, QString("orders"), 1, Qt::MatchExactly).isEmpty());
+    ignoreCase->click();
+    QVERIFY(ignoreCase->isChecked());
+
+    // Empty search text stays enabled (even with all scope boxes unchecked) and lists objects.
+    term->clear();
+    names->setChecked(false);
+    comments->setChecked(false);
+    definitions->setChecked(false);
+    data->setChecked(false);
+    QVERIFY(runSearch->isEnabled());
+    runSearch->click();
+    QTRY_VERIFY(runSearch->isEnabled());
+    QVERIFY(grid->model()->rowCount() > 0);
+    names->setChecked(true);
+    comments->setChecked(true);
     term->setText("orders");
     runSearch->click();
     QTRY_VERIFY(runSearch->isEnabled());
@@ -5014,7 +5083,7 @@ void UiTest::unifiedNavigationSearchBarAndThinSplitters() {
         snapA.driver = connA.driver;
         snapA.key = metadataKey(connA, snapA.database, snapA.schema);
         snapA.refreshedMs = QDateTime::currentMSecsSinceEpoch();
-        for (const QString &tbl : {"tesat", "tesat_bak"}) {
+        for (const QString &tbl : {"tesat", "tesat_bak", "demo_tbl"}) {
             MetadataObject obj;
             obj.key = obj.name = tbl;
             obj.kind = "table";
@@ -5022,7 +5091,25 @@ void UiTest::unifiedNavigationSearchBarAndThinSplitters() {
             obj.schema = snapA.schema;
             snapA.objects.push_back(obj);
         }
+        for (const auto &extra : {QPair<QString, QString>{"view", "demo_view"},
+                                  QPair<QString, QString>{"function", "demo_fn"},
+                                  QPair<QString, QString>{"trigger", "demo_trg"}}) {
+            MetadataObject obj;
+            obj.kind = extra.first;
+            obj.key = obj.name = extra.second;
+            obj.database = snapA.database;
+            obj.schema = snapA.schema;
+            snapA.objects.push_back(obj);
+        }
         cache.replace(snapA);
+
+        const QString qDirPath = quesail::queryLibraryDirectory(
+            directory.path(), connA.id, connA.database, "public");
+        QVERIFY(QDir().mkpath(qDirPath));
+        QFile qFile(QDir(qDirPath).filePath("demo_query.sql"));
+        QVERIFY(qFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        qFile.write("SELECT 1;\n");
+        qFile.close();
 
         MetadataSnapshot snapB;
         snapB.profileId = connB.id;
@@ -5081,10 +5168,68 @@ void UiTest::unifiedNavigationSearchBarAndThinSplitters() {
     auto *actWildcard = optionsBtn->findChild<QAction *>("navSearchModeWildcard");
     auto *actScope = optionsBtn->findChild<QAction *>("navSearchCurrentScope");
     auto *actCase = optionsBtn->findChild<QAction *>("navSearchCaseSensitive");
+    auto *actTypeConn = optionsBtn->findChild<QAction *>("navSearchTypeConnection");
+    auto *actTypeDbSchema = optionsBtn->findChild<QAction *>("navSearchTypeDatabaseSchema");
+    auto *actTypeTable = optionsBtn->findChild<QAction *>("navSearchTypeTable");
+    auto *actTypeView = optionsBtn->findChild<QAction *>("navSearchTypeView");
+    auto *actTypeRoutine = optionsBtn->findChild<QAction *>("navSearchTypeRoutine");
+    auto *actTypeTrigger = optionsBtn->findChild<QAction *>("navSearchTypeTrigger");
+    auto *actTypeQuery = optionsBtn->findChild<QAction *>("navSearchTypeQuery");
     auto *actClear = optionsBtn->findChild<QAction *>("navSearchClearOptions");
-    QVERIFY(actExact && actFuzzy && actRegex && actWildcard && actScope && actCase && actClear);
+    QVERIFY(actExact && actFuzzy && actRegex && actWildcard && actScope && actCase &&
+            actTypeConn && actTypeDbSchema && actTypeTable && actTypeView &&
+            actTypeRoutine && actTypeTrigger && actTypeQuery && actClear);
     QVERIFY(!actClear->isEnabled());
     QCOMPARE(optionsBtn->toolButtonStyle(), Qt::ToolButtonIconOnly);
+
+    // Dark theme HoverDetails card uses theme colors instead of light hardcoded colors
+    {
+        auto *connAItem = nav->connectionItem(connA.id);
+        QVERIFY(connAItem);
+        const QPoint pt = tree->visualItemRect(connAItem).center();
+        QHelpEvent tipEvent(QEvent::ToolTip, pt, tree->viewport()->mapToGlobal(pt));
+        QApplication::sendEvent(tree->viewport(), &tipEvent);
+        auto *hoverCard = tree->findChild<QFrame *>("hoverDetailsCard");
+        QVERIFY(hoverCard && hoverCard->isVisible());
+        const auto &darkColors = quesail::activeThemeSpec().colors;
+        QVERIFY(!hoverCard->styleSheet().contains(QStringLiteral("#eef5fc"), Qt::CaseInsensitive));
+        QVERIFY(!hoverCard->styleSheet().contains(QStringLiteral("#20384f"), Qt::CaseInsensitive));
+        QVERIFY(hoverCard->styleSheet().contains(darkColors.bgSubtle));
+        QVERIFY(hoverCard->styleSheet().contains(darkColors.textPrimary));
+        auto *header = hoverCard->findChild<QWidget *>("hoverDetailsHeader");
+        QVERIFY(header);
+        const QImage headerImg = header->grab().toImage();
+        QCOMPARE(headerImg.pixelColor(headerImg.width() / 2, headerImg.height() / 2),
+                 QColor(darkColors.bgSubtle));
+        QEvent leave(QEvent::Leave);
+        QApplication::sendEvent(tree->viewport(), &leave);
+        QVERIFY(!hoverCard->isVisible());
+    }
+
+    // Menu structure: CaseSensitive in match-rule group; Scope separate; 7 type filters before Clear; compact width & font
+    {
+        auto *optMenu = optionsBtn->findChild<QMenu *>("navSearchOptionsMenu");
+        QVERIFY(optMenu);
+        QVERIFY(optMenu->minimumWidth() <= 140);
+        QVERIFY(optMenu->font().pixelSize() <= qMax(10, quesail::ui::currentUiFontSizePx() - 1));
+        const QList<QAction *> actions = optMenu->actions();
+        QList<int> seps;
+        for (int i = 0; i < actions.size(); ++i) {
+            if (actions[i]->isSeparator())
+                seps << i;
+        }
+        QCOMPARE(seps.size(), 3);
+        const int idxCase = actions.indexOf(actCase);
+        const int idxScope = actions.indexOf(actScope);
+        QVERIFY(idxCase >= 0 && idxCase < seps[0]);
+        QVERIFY(idxScope > seps[0] && idxScope < seps[1]);
+        for (QAction *typeAct : {actTypeConn, actTypeDbSchema, actTypeTable, actTypeView,
+                                 actTypeRoutine, actTypeTrigger, actTypeQuery}) {
+            const int idxType = actions.indexOf(typeAct);
+            QVERIFY(idxType > seps[1] && idxType < seps[2]);
+        }
+        QVERIFY(actions.indexOf(actClear) > seps[2]);
+    }
 
     // Mutually exclusive mode switching and clearing
     actExact->trigger();
@@ -5169,6 +5314,105 @@ void UiTest::unifiedNavigationSearchBarAndThinSplitters() {
     QVERIFY(!actRegex->isChecked() && actWildcard->isChecked());
     search->setText("tes*, !*_bak");
     QTRY_COMPARE(results->topLevelItemCount(), 2);
+
+    // Object type filtering in navigation search
+    auto collectResultLeaves = [&](const QString &kind) {
+        QStringList names;
+        std::function<void(QTreeWidgetItem *)> walk = [&](QTreeWidgetItem *item) {
+            if (!item) return;
+            const auto node = item->data(0, Qt::UserRole + 2).value<CatalogNode>();
+            if (item->childCount() == 0 && node.kind == kind)
+                names << item->text(0);
+            for (int i = 0; i < item->childCount(); ++i)
+                walk(item->child(i));
+        };
+        for (int i = 0; i < results->topLevelItemCount(); ++i)
+            walk(results->topLevelItem(i));
+        return names;
+    };
+
+    actClear->trigger();
+    search->setText("demo");
+    QTRY_VERIFY(!collectResultLeaves("table").isEmpty() &&
+                !collectResultLeaves("view").isEmpty() &&
+                !collectResultLeaves("function").isEmpty() &&
+                !collectResultLeaves("trigger").isEmpty() &&
+                !collectResultLeaves("queryLibraryFile").isEmpty());
+
+    actTypeTable->trigger();
+    QTRY_COMPARE(collectResultLeaves("table"), QStringList({"demo_tbl"}));
+    QVERIFY(collectResultLeaves("view").isEmpty());
+    QVERIFY(collectResultLeaves("function").isEmpty());
+    QVERIFY(collectResultLeaves("trigger").isEmpty());
+    QVERIFY(collectResultLeaves("queryLibraryFile").isEmpty());
+
+    actTypeTable->trigger();
+    actTypeView->trigger();
+    QTRY_COMPARE(collectResultLeaves("view"), QStringList({"demo_view"}));
+    QVERIFY(collectResultLeaves("table").isEmpty());
+
+    actTypeView->trigger();
+    actTypeRoutine->trigger();
+    QTRY_COMPARE(collectResultLeaves("function"), QStringList({"demo_fn"}));
+    QVERIFY(collectResultLeaves("view").isEmpty());
+
+    actTypeRoutine->trigger();
+    actTypeTrigger->trigger();
+    QTRY_COMPARE(collectResultLeaves("trigger"), QStringList({"demo_trg"}));
+    QVERIFY(collectResultLeaves("function").isEmpty());
+
+    actTypeTrigger->trigger();
+    actTypeQuery->trigger();
+    QTRY_COMPARE(collectResultLeaves("queryLibraryFile"), QStringList({"demo_query"}));
+    {
+        QSignalSpy queryOpenSpy(nav, &NavigationPane::queryLibraryFileRequested);
+        QTreeWidgetItem *queryLeaf = nullptr;
+        std::function<void(QTreeWidgetItem *)> findQuery = [&](QTreeWidgetItem *it) {
+            if (!it || queryLeaf) return;
+            const auto node = it->data(0, Qt::UserRole + 2).value<CatalogNode>();
+            if (node.kind == "queryLibraryFile") { queryLeaf = it; return; }
+            for (int i = 0; i < it->childCount(); ++i) findQuery(it->child(i));
+        };
+        for (int i = 0; i < results->topLevelItemCount(); ++i) findQuery(results->topLevelItem(i));
+        QVERIFY(queryLeaf);
+        results->scrollToItem(queryLeaf);
+        const QPoint pt = results->visualItemRect(queryLeaf).center();
+        QTest::mouseClick(results->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+        QTest::mouseDClick(results->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+        QTest::mouseRelease(results->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+        QTRY_COMPARE(queryOpenSpy.count(), 1);
+    }
+
+    // Multi-select type filter: Table + Trigger
+    actTypeQuery->trigger();
+    actTypeTable->trigger();
+    actTypeTrigger->trigger();
+    QTRY_VERIFY(collectResultLeaves("table") == QStringList({"demo_tbl"}) &&
+                collectResultLeaves("trigger") == QStringList({"demo_trg"}) &&
+                collectResultLeaves("view").isEmpty());
+
+    // Connection type filter
+    actClear->trigger();
+    actTypeConn->trigger();
+    search->setText("AppDB");
+    QTRY_COMPARE(results->topLevelItemCount(), 1);
+    QCOMPARE(results->topLevelItem(0)->text(0), QString("AppDB"));
+    QCOMPARE(results->topLevelItem(0)->childCount(), 0);
+
+    // Database/Schema type filter (matches schema "public" across both AppDB and OtherDB)
+    actTypeConn->trigger();
+    actTypeDbSchema->trigger();
+    search->setText("public");
+    QTRY_COMPARE(collectResultLeaves("schema"), QStringList({"public", "public"}));
+
+    // Clear resets all type filters too
+    actClear->trigger();
+    QVERIFY(!actTypeConn->isChecked() && !actTypeDbSchema->isChecked() &&
+            !actTypeTable->isChecked() && !actTypeView->isChecked() &&
+            !actTypeRoutine->isChecked() && !actTypeTrigger->isChecked() &&
+            !actTypeQuery->isChecked());
+    QVERIFY(!actClear->isEnabled());
+    QCOMPARE(optionsBtn->toolButtonStyle(), Qt::ToolButtonIconOnly);
 }
 
 void UiTest::submenuHoverSwitchingIsResponsiveAndPreservesDiagonalEntry() {

@@ -32,7 +32,7 @@ class ObjectsPane final : public WorkspacePane {
   quesail::CatalogObjectDetails inspectedDetails_;
   QString detailsRequest_;
   QTimer detailsTimer_;
-  bool showTableStatistics_ = false, detailsLoaded_ = false;
+  bool showTableStatistics_ = false, showTriggerDetails_ = false, detailsLoaded_ = false;
   bool definitionOnly_ = false, contextAvailable_ = false;
   bool busy_ = false, writable_ = true, loaded_ = false, truncated_ = false;
   int total_ = 0;

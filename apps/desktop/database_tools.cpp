@@ -577,6 +577,7 @@ public:
             delete heading;
             header->addStretch();
             all_ = new ui::CheckBox("全选", this);
+            all_->setAttribute(Qt::WA_LayoutUsesWidgetRect);
             all_->setObjectName(key + "_all");
             header->addWidget(all_);
             layout->addLayout(header);
@@ -593,30 +594,28 @@ public:
         grid_->setVerticalSpacing(8);
         layout->addLayout(grid_);
         for (int column = 0; column < columns_; ++column) grid_->setColumnStretch(column, 1);
+        ui::bindThemeRefresh(this, [this] { refreshWarningIcons(); });
     }
 
     void setChoices(const QList<QPair<QString, QString>>& items, const QStringList& checked) {
         checks_.clear();
-        while (auto* item = grid_->takeAt(0)) {
-            delete item->widget();
-            delete item;
-        }
+        warningIcons_.clear();
+        clearLayout(grid_);
         for (const auto& [key, title] : items) {
             auto* box = new ui::CheckBox(title, this);
+            box->setAttribute(Qt::WA_LayoutUsesWidgetRect);
             box->setObjectName(objectName() + "_" + key);
             box->setChecked(checked.contains(key));
-            QWidget* choice = box;
+            auto* cell = new QHBoxLayout;
+            cell->setContentsMargins(0, 0, 0, 0);
+            cell->setSpacing(12);
             const auto warning = warnings_.value(key);
             if (!warning.isEmpty()) {
-                choice = new QWidget(this);
-                auto* line = new QHBoxLayout(choice);
-                line->setContentsMargins(0, 0, 0, 0);
-                line->setSpacing(12);
                 box->setSizePolicy(QSizePolicy::Fixed, box->sizePolicy().verticalPolicy());
-                auto* icon = new QLabel(choice);
+                auto* icon = new QLabel(this);
                 icon->setObjectName(box->objectName() + "_warning");
-                icon->setPixmap(ui::quickActionIcon(ui::QuickActionIcon::Help, false, QColor("#9b6800"))
-                                .pixmap(QSize(15, 15)));
+                icon->setFixedSize(15, 15);
+                icon->setPixmap(warningPixmap());
                 icon->setToolTip(warning);
                 icon->setAccessibleName(warning);
                 auto policy = icon->sizePolicy();
@@ -625,12 +624,15 @@ public:
                 icon->setVisible(box->isChecked());
                 connect(box, &QCheckBox::toggled, icon, &QLabel::setVisible);
                 if (all_) connect(all_, &QCheckBox::toggled, icon, &QLabel::setVisible);
-                line->addWidget(box, 0, Qt::AlignVCenter);
-                line->addWidget(icon, 0, Qt::AlignVCenter);
-                line->addStretch();
+                warningIcons_.append(icon);
+                cell->addWidget(box, 0, Qt::AlignVCenter);
+                cell->addWidget(icon, 0, Qt::AlignVCenter);
+            } else {
+                cell->addWidget(box, 0, Qt::AlignVCenter);
             }
+            cell->addStretch();
             const int position = int(checks_.size());
-            grid_->addWidget(choice, position / columns_, position % columns_);
+            grid_->addLayout(cell, position / columns_, position % columns_);
             checks_.append({key, box});
             connect(box, &QCheckBox::toggled, this, [this] {
                 updateAllCheck();
@@ -656,6 +658,28 @@ public:
     std::function<void()> changed;
 
 private:
+    static void clearLayout(QLayout* layout) {
+        if (!layout) return;
+        while (auto* item = layout->takeAt(0)) {
+            if (auto* childLayout = item->layout()) clearLayout(childLayout);
+            delete item->widget();
+            delete item;
+        }
+    }
+
+    static QPixmap warningPixmap() {
+        return ui::quickActionIcon(ui::QuickActionIcon::Help, false,
+                                   QColor(quesail::activeThemeSpec().colors.warning))
+            .pixmap(QSize(15, 15));
+    }
+
+    void refreshWarningIcons() {
+        const auto pixmap = warningPixmap();
+        for (const auto& icon : warningIcons_) {
+            if (icon) icon->setPixmap(pixmap);
+        }
+    }
+
     void updateAllCheck() {
         if (!all_) return;
         const QSignalBlocker blocked(all_);
@@ -666,6 +690,7 @@ private:
     int columns_;
     QHash<QString, QString> warnings_;
     QList<QPair<QString, ui::CheckBox*>> checks_;
+    QList<QPointer<QLabel>> warningIcons_;
     ui::CheckBox* all_ = nullptr;
 };
 
@@ -922,6 +947,7 @@ public:
         criteriaColumn->addStretch();
         connection_ = new ui::Select;
         connection_->setObjectName("databaseSearchConnection");
+        connection_->setSearchMode(ui::Select::SearchMode::Always);
         for (const auto& profile : profiles) {
             if (isNonDatabaseConnection(profile.driver)) continue;
             connection_->addItem(ui::connectionListIcon(profile.driver), profile.name, profile.id);
@@ -936,16 +962,20 @@ public:
         database_->setObjectName("databaseSearchDatabase");
         database_->setInsertPolicy(QComboBox::NoInsert);
         database_->lineEdit()->setPlaceholderText("留空查找连接下所有数据库");
+        database_->setSearchMode(ui::Select::SearchMode::Always);
+        database_->setPopupOnFocus(true);
         schema_ = new ui::Select;
         schema_->setEditable(true);
         schema_->setModel(new QStringListModel(schema_));
         schema_->setObjectName("databaseSearchSchema");
         schema_->setInsertPolicy(QComboBox::NoInsert);
         schema_->lineEdit()->setPlaceholderText("留空查找所有 Schema");
+        schema_->setSearchMode(ui::Select::SearchMode::Always);
+        schema_->setPopupOnFocus(true);
         term_ = new ui::TextInput;
         term_->setObjectName("databaseSearchTerm");
         term_->setMaxLength(512);
-        term_->setPlaceholderText("输入要查找的内容");
+        term_->setPlaceholderText("输入要查找的内容（留空列出全部对象）");
         scope_ = new SearchChoices("databaseSearchScope", "搜索内容", 2, false,
                                    {{"data", "会扫描符合条件的表、视图或键值，搜索可能较慢。"}});
         kinds_ = new SearchChoices("databaseSearchKinds", "对象类型", 2, true,
@@ -963,6 +993,7 @@ public:
         int modePosition = 0;
         const auto addMode = [&](DatabaseSearchMode mode, const QString& key, const QString& label) {
             auto* button = new ui::RadioButton(label, matchGroup_);
+            button->setAttribute(Qt::WA_LayoutUsesWidgetRect);
             button->setObjectName("databaseSearchMatch_" + key);
             modes_->addButton(button, int(mode));
             matchGrid->addWidget(button, modePosition / 2, modePosition % 2);
@@ -980,6 +1011,15 @@ public:
         addMode(DatabaseSearchMode::Exact, "exact", "完全匹配");
         addMode(DatabaseSearchMode::WholeWord, "wholeWord", "全词匹配");
         addMode(DatabaseSearchMode::Regex, "regex", "正则匹配");
+        ignoreCase_ = new ui::CheckBox("忽略大小写", matchGroup_);
+        ignoreCase_->setAttribute(Qt::WA_LayoutUsesWidgetRect);
+        ignoreCase_->setObjectName("databaseSearchIgnoreCase");
+        ignoreCase_->setChecked(state.value("ignoreCase").toBool(true));
+        matchGrid->addWidget(ignoreCase_, modePosition / 2, modePosition % 2);
+        connect(ignoreCase_, &QCheckBox::toggled, this, [this] {
+            resetResults();
+            updateControls();
+        });
         form->addRow("连接", connection_);
         form->addRow("数据库", database_);
         form->addRow("Schema", schema_);
@@ -990,6 +1030,7 @@ public:
         form->addRow(kinds_);
         form->addRow(matchGroup_);
         excludeSystem_ = new ui::CheckBox("排除系统对象");
+        excludeSystem_->setAttribute(Qt::WA_LayoutUsesWidgetRect);
         excludeSystem_->setObjectName("databaseSearchExcludeSystemObjects");
         excludeSystem_->setToolTip("跳过当前数据库类型的系统库、系统 Schema 和内置对象");
         excludeSystem_->setChecked(state.value("excludeSystemObjects").toBool(true));
@@ -1031,7 +1072,7 @@ public:
         auto *results = new QVBoxLayout(resultsCard);
         results->setContentsMargins(10, 9, 10, 8);
         results->setSpacing(7);
-        status_ = new QLabel("输入查找内容开始搜索");
+        status_ = new QLabel("输入查找内容，或直接点击查找列出范围内对象");
         status_->setObjectName("databaseSearchStatus");
         status_->setTextFormat(Qt::PlainText);
         status_->setWordWrap(true);
@@ -1148,7 +1189,8 @@ public:
         return {{"kind","databaseSearch"},{"profileId",profileId},{"database",database},
                 {"schema",selectedScope},{"criteriaWidth",criteriaWidth_},
                 {"criteriaCollapsed",criteriaScroll_->isHidden()},
-                {"excludeSystemObjects",excludeSystem_->isChecked()}};
+                {"excludeSystemObjects",excludeSystem_->isChecked()},
+                {"ignoreCase",ignoreCase_->isChecked()}};
     }
 
     void refreshNamespaceChoices(bool authenticate = false) {
@@ -1373,7 +1415,8 @@ private:
         schema_->setEnabled(!active && hasSchema);
         const auto term = term_->text();
         const bool regex = modes_->checkedId() == int(DatabaseSearchMode::Regex);
-        const auto regexError = regex && !term.isEmpty() ? databaseSearchRegexError(term) : QString{};
+        const bool caseSensitive = !ignoreCase_->isChecked();
+        const auto regexError = regex && !term.isEmpty() ? databaseSearchRegexError(term, caseSensitive) : QString{};
         const bool slowSearch = scope_->isChecked("data") || kinds_->isChecked("column") || kinds_->isChecked("vectorField");
         QString hint;
         if (!regexError.isEmpty()) hint = "正则表达式无效";
@@ -1402,9 +1445,10 @@ private:
         const auto &c = quesail::activeThemeSpec().colors;
         palette.setColor(QPalette::WindowText, QColor(regexError.isEmpty() ? c.warning : c.danger));
         if (criteriaHint_->palette() != palette) criteriaHint_->setPalette(palette);
-        term_->setPlaceholderText(regex ? "输入正则表达式" : "输入要查找的内容");
-        search_->setEnabled(!active && !profileId.isEmpty() && !term.isEmpty() && regexError.isEmpty() &&
-                            !scope_->selected().isEmpty() && !kinds_->selected().isEmpty());
+        term_->setPlaceholderText(regex ? "输入正则表达式" : "输入要查找的内容（留空列出全部对象）");
+        const bool scopeSatisfied = term.isEmpty() || !scope_->selected().isEmpty();
+        search_->setEnabled(!active && !profileId.isEmpty() && regexError.isEmpty() &&
+                            scopeSatisfied && !kinds_->selected().isEmpty());
         stop_->setEnabled(active);
     }
 
@@ -1441,7 +1485,7 @@ private:
         auto profile = lookup_(profileId, {}, commandDatabase);
         if (!profile || !pane) return;
         const bool fileDatabase = isFileDatabase(kind) || (kind == K::H2 && profile->h2File);
-        if (scopes.testFlag(DatabaseSearchScope::Data) && !fileDatabase && !commandDatabase) {
+        if (!term_->text().isEmpty() && scopes.testFlag(DatabaseSearchScope::Data) && !fileDatabase && !commandDatabase) {
             profile = lookup_(profileId, {}, true);
             if (!profile || !pane) return;
         }
@@ -1449,7 +1493,8 @@ private:
         const DatabaseSearchRequest request{kind==K::EtcdV2 || kind==K::ZooKeeper || kind==K::Consul ? pathSearchRoot_ :
             namespaces.schema ? schema_->currentText().trimmed() : QString{},
             term_->text(), scopes, DatabaseSearchMode(modes_->checkedId()),
-            kinds_->selected(), false, excludeSystem_->isChecked(), true, std::exchange(refreshVectorCatalog_, false)};
+            kinds_->selected(), false, excludeSystem_->isChecked(), true, std::exchange(refreshVectorCatalog_, false),
+            !ignoreCase_->isChecked()};
         const auto cancel = cancel_ = cancellation();
         const bool canRefresh = fileDatabase ||
             !profile->password.isEmpty() || profile->savePassword || profile->credentialSource == CredentialSource::Passwordless ||
@@ -1514,7 +1559,7 @@ private:
     QVector<DatabaseSearchHit> hits_;
     ui::Select *connection_, *database_, *schema_;
     SearchChoices *scope_, *kinds_;
-    ui::CheckBox* excludeSystem_;
+    ui::CheckBox *excludeSystem_, *ignoreCase_;
     QWidget* matchGroup_;
     QButtonGroup* modes_;
     ui::TextInput *term_;
