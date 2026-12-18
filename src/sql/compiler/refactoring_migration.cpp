@@ -102,6 +102,30 @@ bool containsColumn(const std::vector<std::string> &cols, std::string_view targe
   return false;
 }
 
+struct FkCascadeEntry {
+  std::string childSchema;
+  std::string childTable;
+  ForeignKeyDefinition fk;
+  bool isOutgoingFromTarget = false;
+};
+
+std::string joinQuotedColumns(const std::vector<std::string> &cols,
+                              std::string_view renameFrom,
+                              std::string_view renameTo,
+                              MigrationQuoteStyle style) {
+  std::string out;
+  for (std::size_t i = 0; i < cols.size(); ++i) {
+    if (i > 0)
+      out += ", ";
+    const std::string_view name =
+        (!renameFrom.empty() && !renameTo.empty() && iequals(cols[i], renameFrom))
+            ? renameTo
+            : std::string_view(cols[i]);
+    out += quoteIdentifier(name, style);
+  }
+  return out;
+}
+
 } // namespace
 
 SchemaMigrationPlan planSchemaMigration(const SchemaMigrationRequest &request,
@@ -128,6 +152,20 @@ SchemaMigrationPlan planSchemaMigration(const SchemaMigrationRequest &request,
       }
     }
   }
+
+  std::vector<FkCascadeEntry> fkCascades;
+  auto pushCascade = [&](const FkCascadeEntry &entry) {
+    if (entry.fk.name.empty())
+      return;
+    for (const auto &existing : fkCascades) {
+      if (iequals(existing.childSchema, entry.childSchema) &&
+          iequals(existing.childTable, entry.childTable) &&
+          iequals(existing.fk.name, entry.fk.name)) {
+        return;
+      }
+    }
+    fkCascades.push_back(entry);
+  };
 
   // 1. Catalog collision, primary-key, and foreign-key dependency inspection
   if (catalog != nullptr && !request.tableName.empty()) {
@@ -187,6 +225,10 @@ SchemaMigrationPlan planSchemaMigration(const SchemaMigrationRequest &request,
           pushUnique(plan.dependentForeignKeys, fkLabel);
           plan.warnings.push_back("Local foreign key constraint '" + fkLabel +
                                   "' uses column '" + request.columnName + "'.");
+          pushCascade({targetTable->schema.empty() ? request.schemaName : targetTable->schema,
+                       targetTable->name,
+                       fk,
+                       true});
         }
       }
     }
@@ -209,6 +251,7 @@ SchemaMigrationPlan planSchemaMigration(const SchemaMigrationRequest &request,
           pushUnique(plan.dependentForeignKeys, fkLabel);
           plan.warnings.push_back("Foreign key constraint '" + fkLabel + "' references '" +
                                   request.tableName + "'.");
+          pushCascade({rel.schema, rel.name, fk, false});
         }
       }
     }
@@ -276,6 +319,59 @@ SchemaMigrationPlan planSchemaMigration(const SchemaMigrationRequest &request,
       sql << (request.dialect == Dialect::SQLServer ? "BEGIN TRANSACTION;\n" : "BEGIN;\n");
     }
 
+    if (request.emitExecutableCascadeDdl && !fkCascades.empty() &&
+        request.dialect != Dialect::SQLite) {
+      const bool mysqlDropFk =
+          (request.dialect == Dialect::MySQL || request.dialect == Dialect::MariaDB);
+      for (const auto &entry : fkCascades) {
+        const std::string effSchema =
+            entry.isOutgoingFromTarget
+                ? (entry.childSchema.empty() ? request.schemaName : entry.childSchema)
+                : entry.childSchema;
+        const std::string effTable =
+            (entry.isOutgoingFromTarget && request.kind == SchemaMigrationKind::RenameTable)
+                ? request.newName
+                : entry.childTable;
+        const std::string dropChildQual = qualifyTable(effSchema, entry.childTable, style);
+        const std::string addChildQual = qualifyTable(effSchema, effTable, style);
+        const std::string fkIdent = quoteIdentifier(entry.fk.name, style);
+        const std::string dropStmt =
+            "ALTER TABLE " + dropChildQual +
+            (mysqlDropFk ? " DROP FOREIGN KEY " : " DROP CONSTRAINT ") + fkIdent + ";";
+        plan.cascadeDropStatements.push_back(dropStmt);
+        sql << dropStmt << "\n";
+
+        if (request.kind != SchemaMigrationKind::DropColumn && !entry.fk.columns.empty() &&
+            !entry.fk.refColumns.empty()) {
+          const std::string childCols = joinQuotedColumns(
+              entry.fk.columns,
+              (entry.isOutgoingFromTarget && request.kind == SchemaMigrationKind::RenameColumn)
+                  ? std::string_view(request.columnName)
+                  : std::string_view{},
+              request.newName,
+              style);
+          const std::string refSchemaEff =
+              entry.fk.refSchema.empty() ? request.schemaName : entry.fk.refSchema;
+          const std::string refTableEff =
+              (!entry.isOutgoingFromTarget && request.kind == SchemaMigrationKind::RenameTable)
+                  ? request.newName
+                  : entry.fk.refTable;
+          const std::string refCols = joinQuotedColumns(
+              entry.fk.refColumns,
+              (!entry.isOutgoingFromTarget && request.kind == SchemaMigrationKind::RenameColumn)
+                  ? std::string_view(request.columnName)
+                  : std::string_view{},
+              request.newName,
+              style);
+          const std::string addStmt =
+              "ALTER TABLE " + addChildQual + " ADD CONSTRAINT " + fkIdent +
+              " FOREIGN KEY (" + childCols + ") REFERENCES " +
+              qualifyTable(refSchemaEff, refTableEff, style) + " (" + refCols + ");";
+          plan.cascadeRecreateStatements.push_back(addStmt);
+        }
+      }
+    }
+
     switch (request.kind) {
     case SchemaMigrationKind::RenameTable:
       if (request.dialect == Dialect::MySQL || request.dialect == Dialect::MariaDB) {
@@ -308,6 +404,10 @@ SchemaMigrationPlan planSchemaMigration(const SchemaMigrationRequest &request,
     case SchemaMigrationKind::DropColumn:
       sql << "ALTER TABLE " << qualifiedTable << " DROP COLUMN " << quotedColumn << ";\n";
       break;
+    }
+
+    for (const auto &recreateStmt : plan.cascadeRecreateStatements) {
+      sql << recreateStmt << "\n";
     }
 
     if (request.includeDependentViewDrafts &&

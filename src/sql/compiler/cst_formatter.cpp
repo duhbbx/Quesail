@@ -611,6 +611,7 @@ int formatHealthyStatement(const GreenNode &stmtNode,
   bool firstTokenPending = true;
   int parenDepth = 0;
   bool betweenPending = false;
+  int caseDepth = 0;
 
   auto emitCommentTrivia = [&](const GreenTrivia &tr,
                                bool isLeading,
@@ -682,6 +683,21 @@ int formatHealthyStatement(const GreenNode &stmtNode,
     const GreenToken *tok = tokens[i].token;
     const std::string up =
         tok->tokenKind == TokenKind::Word ? upperAscii(tok->text) : std::string{};
+    const bool isLeadingCommaTarget =
+        style.commaPosition == compiler::CommaPosition::Leading &&
+        tok->text == "," &&
+        (tokens[i].parentKind == SyntaxKind::SelectItemList ||
+         tokens[i].parentKind == SyntaxKind::ColumnDefList ||
+         tokens[i].parentKind == SyntaxKind::SetClause);
+    const bool breakVerticalDdl =
+        style.ddlColumns == compiler::ListLayout::Vertical && i > 0 &&
+        ((tokens[i - 1].token->text == "(" && tokens[i].parentKind == SyntaxKind::ColumnDefList &&
+          !isCloseParen(tok->text)) ||
+         (isCloseParen(tok->text) && tokens[i - 1].parentKind == SyntaxKind::ColumnDefList &&
+          tokens[i - 1].token->text != "("));
+    const bool breakCaseBranch =
+        style.indentCaseBranches && caseDepth > 0 &&
+        (up == "WHEN" || up == "ELSE" || up == "END");
 
     // Leading comments on subsequent tokens
     bool hadLeadingComment = false;
@@ -699,10 +715,23 @@ int formatHealthyStatement(const GreenNode &stmtNode,
     if (isCloseParen(tok->text) && parenDepth > 0) {
       --parenDepth;
     }
+    if (up == "END" && caseDepth > 0) {
+      --caseDepth;
+    }
 
     if (i > 0) {
-      if (!atLineStart && shouldBreakBeforeToken(tokens, i, parenDepth, betweenPending, style)) {
+      if (!atLineStart &&
+          (breakVerticalDdl || breakCaseBranch ||
+           shouldBreakBeforeToken(tokens, i, parenDepth, betweenPending, style))) {
         docs.push_back(arena.hardLine());
+        atLineStart = true;
+      } else if (!atLineStart && isLeadingCommaTarget) {
+        const bool forceHard =
+            (tokens[i].parentKind == SyntaxKind::ColumnDefList &&
+             style.ddlColumns == compiler::ListLayout::Vertical) ||
+            (tokens[i].parentKind == SyntaxKind::SelectItemList &&
+             style.selectList == compiler::ListLayout::Vertical);
+        docs.push_back(forceHard ? arena.hardLine() : arena.softLine());
         atLineStart = true;
       } else if (atLineStart) {
         // Already at new line (from trailing LineCommentTrivia or clause break)
@@ -713,10 +742,16 @@ int formatHealthyStatement(const GreenNode &stmtNode,
         }
       } else if (needsSpaceBetween(tokens, i - 1, i, style)) {
         if (tokens[i - 1].token->text == "," &&
+            style.commaPosition != compiler::CommaPosition::Leading &&
             (tokens[i].parentKind == SyntaxKind::SelectItemList ||
              tokens[i].parentKind == SyntaxKind::ColumnDefList ||
              tokens[i].parentKind == SyntaxKind::SetClause)) {
-          docs.push_back(arena.softLine());
+          const bool forceHard =
+              (tokens[i].parentKind == SyntaxKind::ColumnDefList &&
+               style.ddlColumns == compiler::ListLayout::Vertical) ||
+              (tokens[i].parentKind == SyntaxKind::SelectItemList &&
+               style.selectList == compiler::ListLayout::Vertical);
+          docs.push_back(forceHard ? arena.hardLine() : arena.softLine());
         } else {
           docs.push_back(arena.text(" "));
         }
@@ -736,7 +771,11 @@ int formatHealthyStatement(const GreenNode &stmtNode,
     // Determine indentation adjustments for clauses / CASE / continuations
     int lineIndent = 0;
     if (atLineStart && !firstTokenPending) {
-      if (style.indentSubqueries && parenDepth > 0) {
+      if (breakCaseBranch) {
+        lineIndent = parenDepth + caseDepth + (up == "END" ? 0 : 1);
+      } else if (isLeadingCommaTarget) {
+        lineIndent = parenDepth + (parenDepth == 0 ? 1 : 0);
+      } else if (style.indentSubqueries && parenDepth > 0) {
         lineIndent = parenDepth;
       } else if (up == "AND" || up == "OR") {
         lineIndent = 1;
@@ -760,6 +799,9 @@ int formatHealthyStatement(const GreenNode &stmtNode,
     atLineStart = false;
     firstTokenPending = false;
 
+    if (up == "CASE") {
+      ++caseDepth;
+    }
     if (isOpenParen(tok->text)) {
       ++parenDepth;
     }

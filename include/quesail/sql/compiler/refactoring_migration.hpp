@@ -24,6 +24,7 @@ struct SchemaMigrationRequest {
   std::string newName;
   bool wrapInTransaction = true;
   bool includeDependentViewDrafts = true;
+  bool emitExecutableCascadeDdl = true;
 };
 
 struct SchemaMigrationPlan {
@@ -34,6 +35,8 @@ struct SchemaMigrationPlan {
   std::vector<std::string> dependentViews;
   std::vector<std::string> dependentForeignKeys;
   std::vector<std::string> affectedUris;
+  std::vector<std::string> cascadeDropStatements;
+  std::vector<std::string> cascadeRecreateStatements;
 };
 
 SchemaMigrationPlan planSchemaMigration(const SchemaMigrationRequest &request,

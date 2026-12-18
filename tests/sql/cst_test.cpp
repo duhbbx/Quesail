@@ -1721,6 +1721,93 @@ void testPhase52MainParserErrorStateCstAndSingleLex() {
   }
 }
 
+void testPhase53RefactoringsAndConfigurableCstFormat() {
+  auto applyFixById = [](Dialect dialect, const std::string &sql, std::size_t cursor,
+                         const std::string &id) -> std::string {
+    const auto comp = compile(dialect, sql);
+    CST_REQUIRE(comp != nullptr);
+    const auto fixes = computeSqlQuickFixes(dialect, sql, *comp, nullptr, {}, cursor);
+    for (const auto &qf : fixes) {
+      if (qf.id == id && !qf.edits.empty()) {
+        std::string out = sql;
+        auto edits = qf.edits;
+        std::sort(edits.begin(), edits.end(),
+                  [](const compiler::TextEdit &a, const compiler::TextEdit &b) {
+          return a.range.begin != b.range.begin ? a.range.begin > b.range.begin
+                                                : a.range.end > b.range.end;
+        });
+        for (const auto &ed : edits) {
+          out.replace(ed.range.begin, ed.range.end - ed.range.begin, ed.replacement);
+        }
+        return out;
+      }
+    }
+    return {};
+  };
+
+  // 1. fix.or_chain_to_in_list
+  {
+    const std::string sql =
+        "SELECT id FROM users WHERE /* keep */ status = 'a' OR status = 'b' OR status = 'c';";
+    const std::size_t pos = sql.find("status = 'b'");
+    CST_REQUIRE(pos != std::string::npos);
+    const std::string rewritten = applyFixById(Dialect::PostgreSQL, sql, pos, "fix.or_chain_to_in_list");
+    CST_REQUIRE(rewritten.find("status IN ('a', 'b', 'c')") != std::string::npos);
+    CST_REQUIRE(rewritten.find("/* keep */") != std::string::npos);
+  }
+
+  // 2. fix.case_is_null_to_coalesce (IS NULL and IS NOT NULL)
+  {
+    const std::string sql1 = "SELECT CASE WHEN email IS NULL THEN 'n/a' ELSE email END FROM users;";
+    const std::string out1 =
+        applyFixById(Dialect::PostgreSQL, sql1, sql1.find("CASE"), "fix.case_is_null_to_coalesce");
+    CST_REQUIRE(out1.find("COALESCE(email, 'n/a')") != std::string::npos);
+
+    const std::string sql2 =
+        "SELECT CASE WHEN email IS NOT NULL THEN email ELSE 'none' END FROM users;";
+    const std::string out2 =
+        applyFixById(Dialect::PostgreSQL, sql2, sql2.find("CASE"), "fix.case_is_null_to_coalesce");
+    CST_REQUIRE(out2.find("COALESCE(email, 'none')") != std::string::npos);
+  }
+
+  // 3. fix.distinct_to_group_by
+  {
+    const std::string sql = "SELECT DISTINCT /* cmt */ id, email FROM users ORDER BY id;";
+    const std::string out =
+        applyFixById(Dialect::PostgreSQL, sql, sql.find("DISTINCT"), "fix.distinct_to_group_by");
+    CST_REQUIRE(out.find("DISTINCT") == std::string::npos);
+    CST_REQUIRE(out.find("GROUP BY id, email") != std::string::npos);
+    CST_REQUIRE(out.find("/* cmt */") != std::string::npos);
+  }
+
+  // 4. Configurable CST formatter: Leading commas + Vertical DDL columns + CASE branches
+  {
+    compiler::FormatStyle st;
+    st.commaPosition = compiler::CommaPosition::Leading;
+    st.selectList = compiler::ListLayout::Vertical;
+    st.ddlColumns = compiler::ListLayout::Vertical;
+    st.indentCaseBranches = true;
+
+    const std::string ddlSql =
+        "CREATE TABLE items (/* pk */ id INT PRIMARY KEY, name TEXT, qty INT);";
+    const auto ddlFmt = formatSqlCstPreservingTrivia(Dialect::PostgreSQL, ddlSql, st);
+    CST_REQUIRE(ddlFmt.ok);
+    CST_REQUIRE(ddlFmt.sql.find("/* pk */") != std::string::npos);
+    CST_REQUIRE(ddlFmt.sql.find("\n  , name") != std::string::npos);
+
+    const std::string qSql =
+        "SELECT id, CASE WHEN qty > 0 THEN 1 ELSE 0 END AS flag, name FROM items;";
+    const auto qFmt = formatSqlCstPreservingTrivia(Dialect::PostgreSQL, qSql, st);
+    CST_REQUIRE(qFmt.ok);
+    CST_REQUIRE(qFmt.sql.find("\n  WHEN") != std::string::npos ||
+                qFmt.sql.find("\n    WHEN") != std::string::npos);
+    CST_REQUIRE(qFmt.sql.find("\n    ELSE") != std::string::npos ||
+                qFmt.sql.find("\n  ELSE") != std::string::npos);
+    CST_REQUIRE(qFmt.sql.find("\n  , name") != std::string::npos ||
+                qFmt.sql.find(", name") != std::string::npos);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1751,6 +1838,7 @@ int main() {
   testPhase49SubBlockIncrementalCstReuse();
   testPhase51MainParserCreateClauseAndSelectItemEvents();
   testPhase52MainParserErrorStateCstAndSingleLex();
-  std::cout << "quesail-sql-cst-tests (Phases 28-52) passed\n";
+  testPhase53RefactoringsAndConfigurableCstFormat();
+  std::cout << "quesail-sql-cst-tests (Phases 28-53) passed\n";
   return 0;
 }
