@@ -316,7 +316,7 @@ async function downloadAuthFile(path: string, filename: string, failLabel: strin
   URL.revokeObjectURL(url);
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const doFetch = async (token: string | null) => {
     const headers = new Headers(init.headers);
     if (!headers.has('Content-Type') && !(init.body instanceof FormData)) {

@@ -351,6 +351,7 @@ func isFastLaneMethod(method string) bool {
 		"worker.rollback_plan",
 		"worker.format_sql",
 		"worker.server_ops_parse",
+		"worker.sql_batch_assess",
 		"worker.cancel":
 		return true
 	default:

@@ -41,6 +41,7 @@ type MockClient struct {
 	KillSessionFn        func(context.Context, KillSessionParams) (KillSessionResult, error)
 	ServerOpsParseFn     func(context.Context, ServerOpsParseParams) (ServerOpsParseResult, error)
 	CancelFn             func(context.Context, string) (bool, error)
+	MigrationHooks       MockMigrationHooks
 }
 
 func (m *MockClient) Ping(ctx context.Context) (PingResult, error) {

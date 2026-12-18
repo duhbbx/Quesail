@@ -318,6 +318,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/migrations", s.rbac.Middleware("query:read", s.handleCreateMigration))
 	mux.HandleFunc("GET /api/v1/migrations/{jobId}", s.rbac.Middleware("query:read", s.handleGetMigration))
 	mux.HandleFunc("GET /api/v1/migrations/{jobId}/events", s.rbac.Middleware("query:read", s.handleMigrationEventsSSE))
+	s.registerMigrationStudioRoutes(mux)
 
 	// Workflows & Tickets
 	mux.HandleFunc("GET /api/v1/workflows", s.rbac.Middleware("", s.handleListWorkflows))
