@@ -4,6 +4,7 @@
 #include "quesail/sql/compiler/symbol_info.hpp"
 #include "quesail/sql/compiler/symbol_graph.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
+#include "quesail/sql/optimizer/compilation_cache.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include "editor.hpp"
@@ -3813,14 +3814,28 @@ void SqlEditor::refreshInlayHints() {
       quesail::MetadataCatalog cat(compilerMetadata_);
       const quesail::sql::compiler::NameResolutionContext ctx{
           diagnosticDatabase_.toStdString(), diagnosticSchema_.toStdString(), dialect};
-      if (const auto comp = quesail::sql::compiler::compile(
-              dialect, utf8, lang, usableCat ? &cat : nullptr, ctx)) {
-        for (const auto &h : quesail::sql::compiler::computeSqlInlayHints(
-                 dialect, utf8, *comp, usableCat ? &cat : nullptr)) {
+      const auto emitInlay = [&](const std::vector<quesail::sql::compiler::SqlInlayHint> &hints) {
+        for (const auto &h : hints) {
           const int docPos = utf16UnitsInUtf8(bytes.constData(),
                                                std::min(h.offset, std::size_t(bytes.size())));
           appendHint(docPos, QString::fromStdString(h.label));
         }
+      };
+      if (!compilationCache_) {
+        compilationCache_ = std::make_unique<quesail::sql::optimizer::StatementCompilationCache>();
+      }
+      const auto cstRoot = currentCstRoot();
+      if (cstRoot && cstSession_ && cstSession_->text() == utf8) {
+        quesail::sql::optimizer::LintOptions noLintOpts;
+        noLintOpts.enabled = false;
+        const auto analysis = compilationCache_->analyzeScript(
+            cstSession_->greenRoot(), utf8, dialect, lang, usableCat ? &cat : nullptr,
+            catalogVersion_, ctx, noLintOpts);
+        emitInlay(analysis.inlayHints);
+      } else if (const auto comp = quesail::sql::compiler::compile(
+                     dialect, utf8, lang, usableCat ? &cat : nullptr, ctx)) {
+        emitInlay(quesail::sql::compiler::computeSqlInlayHints(
+            dialect, utf8, *comp, usableCat ? &cat : nullptr));
       }
     }
     for (const auto &qf : localQuickFixes_) {
@@ -4259,6 +4274,7 @@ void SqlEditor::setMetadataSnapshot(quesail::MetadataSnapshotPtr snapshot,
   if (compilerMetadata_ != snapshot) {
     navigation_.clear();
     aliasReferences_.clear();
+    ++catalogVersion_;
   }
   compilerMetadata_ = snapshot;
   diagnosticController_->setMetadataSnapshot(snapshot, related);
@@ -4444,7 +4460,8 @@ std::shared_ptr<const quesail::sql::cst::RedNode> SqlEditor::currentCstRoot() co
     cstTrackedText_ = textSnapshot();
     const QByteArray utf8 = cstTrackedText_.toUtf8();
     cstSession_ = std::make_unique<quesail::sql::cst::IncrementalCstSession>(
-        dialect, std::string(utf8.constData(), std::size_t(utf8.size())), lang);
+        dialect, std::string(utf8.constData(), std::size_t(utf8.size())), lang,
+        /*preferMainParserEvents=*/true);
     cstDialect_ = dialect;
     cstExtension_ = lang.extension;
     lastCstStats_ = cstSession_->lastStats();

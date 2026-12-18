@@ -2,6 +2,10 @@
 #include "quesail/sql/compiler/dialect_registry.hpp"
 #include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <unordered_set>
 
 namespace quesail::sql::compiler {
@@ -113,6 +117,91 @@ bool tokenMatchesObjectLastSegment(const std::vector<Token> &tokens,
     return !expectedName.empty();
   }
   return false;
+}
+
+std::string pathToFileUri(const std::filesystem::path &path) {
+  std::error_code ec;
+  std::filesystem::path norm = std::filesystem::weakly_canonical(path, ec);
+  if (ec) norm = path.lexically_normal();
+  std::string generic = norm.generic_string();
+  if (generic.empty()) return {};
+  if (generic.front() == '/') return "file://" + generic;
+  return "file:///" + generic;
+}
+
+bool isSqlFileExtension(const std::filesystem::path &p) {
+  const std::string ext = lowerAscii(p.extension().string());
+  return ext == ".sql";
+}
+
+bool isSkippedDirectoryName(const std::string &name) {
+  if (name.empty() || name == "." || name == "..") return false;
+  if (name.front() == '.') return true;
+  const std::string low = lowerAscii(name);
+  return low == "node_modules" || low == "build" || low == "target" || low == "dist" ||
+         low == "__pycache__";
+}
+
+std::int64_t fileMtimeNs(const std::filesystem::path &p, std::error_code &ec) {
+  const auto ftime = std::filesystem::last_write_time(p, ec);
+  if (ec) return 0;
+  const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(ftime.time_since_epoch());
+  return static_cast<std::int64_t>(ns.count());
+}
+
+void appendU32(std::string &buf, std::uint32_t v) {
+  for (int i = 0; i < 4; ++i) buf.push_back(static_cast<char>((v >> (i * 8)) & 0xffU));
+}
+
+void appendU64(std::string &buf, std::uint64_t v) {
+  for (int i = 0; i < 8; ++i) buf.push_back(static_cast<char>((v >> (i * 8)) & 0xffU));
+}
+
+void appendString(std::string &buf, std::string_view s) {
+  const std::uint32_t len = static_cast<std::uint32_t>(
+      std::min<std::size_t>(s.size(), 16 * 1024 * 1024));
+  appendU32(buf, len);
+  buf.append(s.data(), len);
+}
+
+bool readU32(const std::string &buf, std::size_t &pos, std::uint32_t &out) {
+  if (pos + 4 > buf.size()) return false;
+  std::uint32_t v = 0;
+  for (int i = 0; i < 4; ++i) {
+    v |= static_cast<std::uint32_t>(static_cast<unsigned char>(buf[pos + i])) << (i * 8);
+  }
+  pos += 4;
+  out = v;
+  return true;
+}
+
+bool readU64(const std::string &buf, std::size_t &pos, std::uint64_t &out) {
+  if (pos + 8 > buf.size()) return false;
+  std::uint64_t v = 0;
+  for (int i = 0; i < 8; ++i) {
+    v |= static_cast<std::uint64_t>(static_cast<unsigned char>(buf[pos + i])) << (i * 8);
+  }
+  pos += 8;
+  out = v;
+  return true;
+}
+
+bool readString(const std::string &buf, std::size_t &pos, std::string &out,
+                std::size_t maxLen = 1024 * 1024) {
+  std::uint32_t len = 0;
+  if (!readU32(buf, pos, len) || len > maxLen || pos + len > buf.size()) return false;
+  out.assign(buf, pos, len);
+  pos += len;
+  return true;
+}
+
+std::uint64_t fnv1aPayloadHash(std::string_view data) {
+  std::uint64_t h = 14695981039346656037ULL;
+  for (unsigned char b : data) {
+    h ^= b;
+    h *= 1099511628211ULL;
+  }
+  return h;
 }
 
 std::vector<WorkspaceReferenceHit> indexCompiledDocument(const std::string &uri,
@@ -438,8 +527,302 @@ WorkspaceRenamePlan SqlWorkspaceStubIndex::computeWorkspaceRename(
     plan.error = "No workspace references found for '" + plan.oldName + "'";
     return plan;
   }
+  if (!sameObjectName(plan.oldName, plan.newName)) {
+    for (const auto &uri : uris) {
+      const auto &entry = docs_.at(uri);
+      for (const auto &hit : entry.hits) {
+        if (hit.columnName.empty() && sameObjectName(hit.objectName, plan.newName)) {
+          plan.conflicts.push_back(uri);
+          break;
+        }
+      }
+    }
+  }
   plan.ok = true;
   return plan;
+}
+
+bool SqlWorkspaceStubIndex::saveToFile(const std::string &filePath) const {
+  if (filePath.empty()) return false;
+  std::string payload;
+  payload.reserve(4096);
+  payload.append("QSTB", 4);
+  appendU32(payload, 1u); // format version
+
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<std::string> uris;
+    uris.reserve(docs_.size());
+    for (const auto &kv : docs_) uris.push_back(kv.first);
+    std::sort(uris.begin(), uris.end());
+
+    appendU32(payload, static_cast<std::uint32_t>(uris.size()));
+    for (const auto &uri : uris) {
+      const StubEntry &e = docs_.at(uri);
+      appendString(payload, e.uri);
+      appendU32(payload, static_cast<std::uint32_t>(e.docKind));
+      appendU32(payload, static_cast<std::uint32_t>(e.dialect));
+      appendU32(payload, static_cast<std::uint32_t>(e.extension));
+      appendU64(payload, e.contentHash);
+      appendU64(payload, static_cast<std::uint64_t>(e.mtimeNs));
+      appendU64(payload, e.byteSize);
+      appendU32(payload, static_cast<std::uint32_t>(e.hits.size()));
+      for (const auto &h : e.hits) {
+        appendU32(payload, static_cast<std::uint32_t>(h.role));
+        appendU64(payload, static_cast<std::uint64_t>(h.range.begin));
+        appendU64(payload, static_cast<std::uint64_t>(h.range.end));
+        appendString(payload, h.objectName);
+        appendString(payload, h.columnName);
+        appendString(payload, h.previewLine);
+        payload.push_back(h.quoted ? 1 : 0);
+      }
+    }
+  }
+
+  const std::uint64_t checksum = fnv1aPayloadHash(payload);
+  appendU64(payload, checksum);
+
+  std::error_code ec;
+  const std::filesystem::path target(filePath);
+  if (target.has_parent_path()) {
+    std::filesystem::create_directories(target.parent_path(), ec);
+    if (ec) return false;
+  }
+  const std::filesystem::path tmp(filePath + ".tmp");
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+    out.flush();
+    if (!out.good()) {
+      out.close();
+      std::filesystem::remove(tmp, ec);
+      return false;
+    }
+  }
+  std::filesystem::rename(tmp, target, ec);
+  if (ec) {
+    std::filesystem::remove(target, ec);
+    ec.clear();
+    std::filesystem::rename(tmp, target, ec);
+    if (ec) {
+      std::filesystem::remove(tmp, ec);
+      return false;
+    }
+  }
+  return true;
+}
+
+bool SqlWorkspaceStubIndex::loadFromFile(const std::string &filePath) {
+  if (filePath.empty()) return false;
+  std::ifstream in(filePath, std::ios::binary | std::ios::ate);
+  if (!in) return false;
+  const std::ifstream::pos_type endPos = in.tellg();
+  if (endPos < 20 || endPos > static_cast<std::ifstream::pos_type>(64 * 1024 * 1024)) {
+    return false;
+  }
+  std::string raw(static_cast<std::size_t>(endPos), '\0');
+  in.seekg(0);
+  if (!in.read(&raw[0], static_cast<std::streamsize>(raw.size()))) return false;
+
+  if (raw.size() < 20 || raw.compare(0, 4, "QSTB") != 0) return false;
+  const std::size_t payloadLen = raw.size() - 8;
+  std::size_t chkPos = payloadLen;
+  std::uint64_t expectedChk = 0;
+  if (!readU64(raw, chkPos, expectedChk)) return false;
+  if (fnv1aPayloadHash(std::string_view(raw.data(), payloadLen)) != expectedChk) {
+    return false;
+  }
+
+  std::size_t pos = 4;
+  std::uint32_t version = 0;
+  std::uint32_t docCount = 0;
+  if (!readU32(raw, pos, version) || version != 1u) return false;
+  if (!readU32(raw, pos, docCount) || docCount > maxDocuments_ * 4) return false;
+
+  std::unordered_map<std::string, StubEntry> loaded;
+  loaded.reserve(std::min<std::size_t>(docCount, maxDocuments_));
+  std::uint64_t stampCounter = 1;
+
+  for (std::uint32_t di = 0; di < docCount; ++di) {
+    StubEntry entry;
+    std::uint32_t docKindU = 0, dialectU = 0, extU = 0, hitCount = 0;
+    std::uint64_t mtimeU = 0;
+    if (!readString(raw, pos, entry.uri, 4096) || entry.uri.empty()) return false;
+    if (!readU32(raw, pos, docKindU) || docKindU > 3u) return false;
+    if (!readU32(raw, pos, dialectU) || dialectU > 256u) return false;
+    if (!readU32(raw, pos, extU) || extU > 256u) return false;
+    if (!readU64(raw, pos, entry.contentHash) ||
+        !readU64(raw, pos, mtimeU) ||
+        !readU64(raw, pos, entry.byteSize) ||
+        !readU32(raw, pos, hitCount) || hitCount > 100000u) {
+      return false;
+    }
+    entry.docKind = static_cast<WorkspaceDocKind>(docKindU);
+    entry.dialect = static_cast<Dialect>(dialectU);
+    entry.extension = static_cast<SqlExtension>(extU);
+    entry.mtimeNs = static_cast<std::int64_t>(mtimeU);
+    entry.stamp = stampCounter++;
+    entry.hits.reserve(hitCount);
+
+    for (std::uint32_t hi = 0; hi < hitCount; ++hi) {
+      std::uint32_t roleU = 0;
+      std::uint64_t rb = 0, re = 0;
+      WorkspaceReferenceHit hit;
+      if (!readU32(raw, pos, roleU) || roleU > 3u ||
+          !readU64(raw, pos, rb) || !readU64(raw, pos, re) || re < rb ||
+          !readString(raw, pos, hit.objectName, 1024) ||
+          !readString(raw, pos, hit.columnName, 1024) ||
+          !readString(raw, pos, hit.previewLine, 1024) ||
+          pos >= payloadLen) {
+        return false;
+      }
+      const unsigned char qFlag = static_cast<unsigned char>(raw[pos++]);
+      if (qFlag > 1u) return false;
+      hit.uri = entry.uri;
+      hit.docKind = entry.docKind;
+      hit.role = static_cast<WorkspaceRefRole>(roleU);
+      hit.range = {static_cast<std::size_t>(rb), static_cast<std::size_t>(re)};
+      hit.quoted = (qFlag != 0);
+      entry.hits.push_back(std::move(hit));
+    }
+
+    if (loaded.size() < maxDocuments_) {
+      loaded[entry.uri] = std::move(entry);
+    }
+  }
+  if (pos != payloadLen) return false;
+
+  std::lock_guard<std::mutex> lock(mutex_);
+  docs_ = std::move(loaded);
+  nextStamp_ = std::max<std::uint64_t>(nextStamp_, stampCounter);
+  return true;
+}
+
+WorkspaceScanStats SqlWorkspaceStubIndex::scanDirectory(const std::string &rootDir,
+                                                        Dialect defaultDialect,
+                                                        WorkspaceScanOptions scanOpts,
+                                                        LanguageOptions langOpts) {
+  WorkspaceScanStats stats;
+  if (rootDir.empty()) return stats;
+
+  std::error_code ec;
+  const std::filesystem::path rootPath(rootDir);
+  if (!std::filesystem::exists(rootPath, ec) || !std::filesystem::is_directory(rootPath, ec)) {
+    return stats;
+  }
+
+  std::string rootUriPrefix = pathToFileUri(rootPath);
+  if (!rootUriPrefix.empty() && rootUriPrefix.back() != '/') rootUriPrefix.push_back('/');
+
+  std::unordered_set<std::string> seenUris;
+  std::filesystem::recursive_directory_iterator it(
+      rootPath, std::filesystem::directory_options::skip_permission_denied, ec);
+  std::filesystem::recursive_directory_iterator end;
+
+  while (it != end && !ec) {
+    const std::filesystem::directory_entry &de = *it;
+    const std::string fname = de.path().filename().string();
+    if (de.is_directory(ec)) {
+      if (static_cast<std::size_t>(it.depth()) >= scanOpts.maxDepth ||
+          isSkippedDirectoryName(fname)) {
+        it.disable_recursion_pending();
+      }
+      it.increment(ec);
+      continue;
+    }
+
+    if (!de.is_regular_file(ec) || !isSqlFileExtension(de.path())) {
+      it.increment(ec);
+      continue;
+    }
+
+    if (stats.scannedFiles >= scanOpts.maxFiles) {
+      ++stats.skippedFiles;
+      it.increment(ec);
+      continue;
+    }
+    ++stats.scannedFiles;
+
+    const std::uint64_t fsize = static_cast<std::uint64_t>(de.file_size(ec));
+    if (ec || fsize > scanOpts.maxFileBytes) {
+      ec.clear();
+      ++stats.skippedFiles;
+      it.increment(ec);
+      continue;
+    }
+
+    const std::int64_t mtime = fileMtimeNs(de.path(), ec);
+    ec.clear();
+    const std::string uri = pathToFileUri(de.path());
+    seenUris.insert(uri);
+
+    bool fastHit = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      const auto found = docs_.find(uri);
+      if (found != docs_.end() &&
+          found->second.docKind == WorkspaceDocKind::ScriptFile &&
+          found->second.dialect == defaultDialect &&
+          found->second.extension == langOpts.extension &&
+          found->second.mtimeNs != 0 &&
+          found->second.mtimeNs == mtime &&
+          found->second.byteSize == fsize) {
+        found->second.stamp = nextStamp_++;
+        fastHit = true;
+      }
+    }
+    if (fastHit) {
+      ++stats.cacheHitFiles;
+      it.increment(ec);
+      continue;
+    }
+
+    std::ifstream fileIn(de.path(), std::ios::binary);
+    if (!fileIn) {
+      ++stats.skippedFiles;
+      it.increment(ec);
+      continue;
+    }
+    std::string content(static_cast<std::size_t>(fsize), '\0');
+    if (fsize > 0 && !fileIn.read(&content[0], static_cast<std::streamsize>(fsize))) {
+      ++stats.skippedFiles;
+      it.increment(ec);
+      continue;
+    }
+
+    const bool updated = upsertDocument(uri, WorkspaceDocKind::ScriptFile, defaultDialect,
+                                        content, langOpts);
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (const auto found = docs_.find(uri); found != docs_.end()) {
+        found->second.mtimeNs = mtime;
+        found->second.byteSize = fsize;
+      }
+    }
+    if (updated) ++stats.reparsedFiles;
+    else ++stats.cacheHitFiles;
+
+    it.increment(ec);
+  }
+
+  // Prune deleted ScriptFile entries rooted under rootDir
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto mapIt = docs_.begin(); mapIt != docs_.end();) {
+      if (mapIt->second.docKind == WorkspaceDocKind::ScriptFile &&
+          !rootUriPrefix.empty() &&
+          mapIt->first.compare(0, rootUriPrefix.size(), rootUriPrefix) == 0 &&
+          seenUris.count(mapIt->first) == 0) {
+        mapIt = docs_.erase(mapIt);
+        ++stats.removedFiles;
+      } else {
+        ++mapIt;
+      }
+    }
+  }
+
+  return stats;
 }
 
 } // namespace quesail::sql::compiler

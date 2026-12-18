@@ -4,6 +4,7 @@
 #include "quesail/local_store.hpp"
 #include "sql_formatting.hpp"
 #include "application_settings.hpp"
+#include "quesail/sql/cst/editor.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
 #include "components.hpp"
@@ -105,11 +106,21 @@ public:
       };
       options.language.limits.sourceBytes = 1024 * 1024;
       const auto bytes = source.toUtf8();
+      const std::string utf8Source = bytes.toStdString();
       const auto styleToUse = style ? *style : styleFor(global, script);
-      result = selectionByteRange
-                   ? sc::formatSqlRange(dialect, bytes.toStdString(), *selectionByteRange,
-                                        styleToUse, options)
-                   : sc::formatSql(dialect, bytes.toStdString(), styleToUse, options);
+      if (selectionByteRange) {
+        const auto cstRes = quesail::sql::cst::formatStatementRangePreservingTrivia(
+            dialect, utf8Source, *selectionByteRange, styleToUse, options);
+        if (cstRes.ok) {
+          result.sql = cstRes.newText;
+          result.syntaxSupported = true;
+        } else {
+          result = sc::formatSqlRange(dialect, utf8Source, *selectionByteRange,
+                                      styleToUse, options);
+        }
+      } else {
+        result = sc::formatSql(dialect, utf8Source, styleToUse, options);
+      }
     } catch (const std::exception &error) {
       result.diagnostics.push_back(
           {sc::DiagnosticCode::InvalidQueryShape, {}, error.what()});

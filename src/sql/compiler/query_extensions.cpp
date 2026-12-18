@@ -808,6 +808,7 @@ ExprId Parser::window(ExprId base) {
     if (sqlServerExact) fail("SQL Server PERCENTILE_CONT/DISC requires OVER after WITHIN GROUP");
     return base;
   }
+  const auto overBegin = previous().range.begin;
   if (withinGroup && !sqlServerExact)
     fail("OVER is unavailable for this ordered-set aggregate");
   if (withinDistinct)
@@ -828,6 +829,9 @@ ExprId Parser::window(ExprId base) {
     pending.parent = namePart();
     if(context_.dialect==Dialect::PostgreSQL)
       pending.source=WindowSource{windowName(*pending.parent),true,{},0};
+  }
+  if (cstRecorder_ && previous().range.end > overBegin) {
+    cstRecorder_->recordSpan(cst::SyntaxKind::OverClause, {overBegin, previous().range.end});
   }
   std::vector<ExprId> operands{base};
   operands.insert(operands.end(), pending.keys.begin(), pending.keys.end());
@@ -854,6 +858,7 @@ ExprId Parser::window(ExprId base) {
 void Parser::windowClause(Statement &) {
   if (!at("WINDOW")) return;
   requireNamedWindows();
+  const auto winBegin = current().range.begin;
   take();
   auto *scope = windowScopes_.back().get();
   do {
@@ -877,6 +882,9 @@ void Parser::windowClause(Statement &) {
     }
     scope->names.push_back(name);
   } while (eat(","));
+  if (cstRecorder_ && previous().range.end > winBegin) {
+    cstRecorder_->recordSpan(cst::SyntaxKind::WindowClause, {winBegin, previous().range.end});
+  }
 }
 void Parser::resolveWindows(Statement &statement) {
   auto *scope = windowScopes_.back().get();
@@ -1125,6 +1133,10 @@ void Parser::setTail(Statement &left, int minimum, bool mysqlOuterResult, std::s
     parent.setOperation = set;
     syntaxNode();
     left = std::move(parent);
+    if (cstRecorder_ && previous().range.end > token.range.begin) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::SetOperationClause,
+                               {token.range.begin, previous().range.end});
+    }
   }
 }
 
@@ -1168,6 +1180,9 @@ ExprId Parser::caseExpression(std::size_t begin) {
          {},
          std::move(operands)};
   e.explicitElse = hasElse;
+  if (cstRecorder_ && previous().range.end > begin) {
+    cstRecorder_->recordSpan(cst::SyntaxKind::CaseExpression, {begin, previous().range.end});
+  }
   return node(std::move(e));
 }
 } // namespace quesail::sql::compiler

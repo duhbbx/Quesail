@@ -1,4 +1,6 @@
 #include "quesail/sql/compiler/quick_fix.hpp"
+#include "quesail/sql/cst/editor.hpp"
+#include "quesail/sql/cst/typed_nodes.hpp"
 #include <algorithm>
 #include <cctype>
 #include <set>
@@ -189,6 +191,38 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
     if (dedup.insert(sig).second) fixes.push_back(std::move(fix));
   };
 
+  std::shared_ptr<const cst::RedNode> cstRoot;
+  auto getCstRoot = [&]() -> const std::shared_ptr<const cst::RedNode> & {
+    if (!cstRoot) {
+      cstRoot = cst::parseSqlCst(dialect, source).redRoot();
+    }
+    return cstRoot;
+  };
+  auto commitSingleEdit = [&](SourceRange range, const std::string &repl,
+                              std::optional<cst::SyntaxKind> kind = std::nullopt) {
+    cst::CstEditor editor(dialect, source, getCstRoot());
+    bool queued = false;
+    if (kind.has_value()) {
+      if (auto node = editor.findNodeCovering(range, *kind);
+          node && node->textRange().begin == range.begin && node->textRange().end == range.end) {
+        queued = editor.replaceNode(*node, repl);
+      }
+    } else if (auto tok = editor.findExactToken(range)) {
+      queued = editor.replaceTokenText(*tok, repl);
+    }
+    if (!queued) editor.replaceRange(range, repl);
+    auto res = editor.commit(false);
+    return res.ok ? std::move(res.edits) : std::vector<TextEdit>{};
+  };
+  auto commitBatchEdits = [&](const std::vector<TextEdit> &batch) {
+    cst::CstEditor editor(dialect, source, getCstRoot());
+    for (const auto &e : batch) {
+      if (!editor.replaceRange(e.range, e.replacement)) return std::vector<TextEdit>{};
+    }
+    auto res = editor.commit(false);
+    return res.ok ? std::move(res.edits) : std::vector<TextEdit>{};
+  };
+
   // Fullwidth punctuation cleanup outside string/comment/quoted-identifier tokens.
   {
     std::vector<SourceRange> opaqueRanges;
@@ -257,7 +291,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
         pushFix({"fix.replace_fullwidth_punctuation",
                  "Replace fullwidth punctuation with ASCII equivalents",
                  true,
-                 std::move(fullwidthEdits)});
+                 commitBatchEdits(fullwidthEdits)});
       }
     }
   }
@@ -292,7 +326,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
         pushFix({"fix.did_you_mean",
                  "Replace with '" + cand + "'",
                  i == 0,
-                 {{diag.range, formatIdent(dialect, cand)}}});
+                 commitSingleEdit(diag.range, formatIdent(dialect, cand))});
       }
     }
 
@@ -326,7 +360,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
         pushFix({"fix.did_you_mean",
                  "Replace with '" + cand + "'",
                  i == 0,
-                 {{diag.range, formatIdent(dialect, cand)}}});
+                 commitSingleEdit(diag.range, formatIdent(dialect, cand))});
       }
     }
 
@@ -347,7 +381,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
         pushFix({"fix.qualify_column",
                  "Qualify as '" + qualified + "'",
                  first,
-                 {{diag.range, qualified}}});
+                 commitSingleEdit(diag.range, qualified)});
         first = false;
       }
     }
@@ -360,22 +394,72 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
         stmt && diag.range.end > diag.range.begin && diag.range.end <= source.size()) {
       const std::string colExpr = sliceRange(source, diag.range);
       if (!colExpr.empty() && colExpr.find('\n') == std::string::npos) {
+        cst::CstEditor editor(dialect, source, getCstRoot());
+        const auto stmtRed = editor.findNodeCovering(stmt->origin, cst::SyntaxKind::Statement);
+        const auto stmtView = cst::SyntaxNodeView::cast<cst::StatementView>(stmtRed);
         if (!stmt->groupBy.empty()) {
-          const auto lastGroupId = stmt->groupBy.back();
-          if (lastGroupId < stmt->expressions.size()) {
-            const auto endPos = stmt->expressions[lastGroupId].origin.end;
-            if (endPos <= source.size()) {
-              pushFix({"fix.add_group_by",
-                       "Add '" + colExpr + "' to GROUP BY",
-                       true,
-                       {{{endPos, endPos}, ", " + colExpr}}});
+          bool handledByCst = false;
+          if (stmtView) {
+            if (auto gb = stmtView->groupByClause(); gb && gb->syntax()) {
+              if (editor.insertAfter(*gb->syntax(), ", " + colExpr)) {
+                if (auto res = editor.commit(false); res.ok && !res.edits.empty()) {
+                  pushFix({"fix.add_group_by",
+                           "Add '" + colExpr + "' to GROUP BY",
+                           true,
+                           std::move(res.edits)});
+                  handledByCst = true;
+                }
+              }
             }
           }
-        } else if (const auto ins = findGroupByInsertPoint(compilation, *stmt)) {
-          pushFix({"fix.add_group_by",
-                   "Add GROUP BY " + colExpr,
-                   true,
-                   {{{*ins, *ins}, " GROUP BY " + colExpr}}});
+          if (!handledByCst) {
+            const auto lastGroupId = stmt->groupBy.back();
+            if (lastGroupId < stmt->expressions.size()) {
+              const auto endPos = stmt->expressions[lastGroupId].origin.end;
+              if (endPos <= source.size()) {
+                pushFix({"fix.add_group_by",
+                         "Add '" + colExpr + "' to GROUP BY",
+                         true,
+                         commitSingleEdit({endPos, endPos}, ", " + colExpr)});
+              }
+            }
+          }
+        } else {
+          std::shared_ptr<const cst::RedNode> anchorNode;
+          if (stmtView && stmt->origin.begin == stmtView->textRange().begin &&
+              stmt->origin.end <= stmtView->textRange().end) {
+            if (auto w = stmtView->whereClause()) anchorNode = w->syntax();
+            else if (auto f = stmtView->fromClause()) anchorNode = f->syntax();
+            else if (auto s = stmtView->selectClause()) anchorNode = s->syntax();
+            if (anchorNode) {
+              std::size_t earliestFollower = source.size() + 1;
+              auto checkFollower = [&](const std::shared_ptr<const cst::RedNode> &n) {
+                if (n) earliestFollower = std::min(earliestFollower, n->textRange().begin);
+              };
+              if (auto h = stmtView->havingClause()) checkFollower(h->syntax());
+              if (auto win = stmtView->windowClause()) checkFollower(win->syntax());
+              if (auto o = stmtView->orderByClause()) checkFollower(o->syntax());
+              if (auto l = stmtView->limitClause()) checkFollower(l->syntax());
+              if (auto ret = stmtView->returningClause()) checkFollower(ret->syntax());
+              checkFollower(stmtView->semicolonToken());
+              if (anchorNode->textRange().end > earliestFollower) anchorNode.reset();
+            }
+          }
+          const auto ins = findGroupByInsertPoint(compilation, *stmt);
+          if (anchorNode && ins && anchorNode->textRange().end == *ins &&
+              editor.insertAfter(*anchorNode, " GROUP BY " + colExpr)) {
+            if (auto res = editor.commit(false); res.ok && !res.edits.empty()) {
+              pushFix({"fix.add_group_by",
+                       "Add GROUP BY " + colExpr,
+                       true,
+                       std::move(res.edits)});
+            }
+          } else if (ins) {
+            pushFix({"fix.add_group_by",
+                     "Add GROUP BY " + colExpr,
+                     true,
+                     commitSingleEdit({*ins, *ins}, " GROUP BY " + colExpr)});
+          }
         }
       }
     }
@@ -401,7 +485,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
         pushFix({"fix.rename_duplicate_alias",
                  "Rename duplicate alias to '" + candidate + "'",
                  true,
-                 {{diag.range, formatIdent(dialect, candidate)}}});
+                 commitSingleEdit(diag.range, formatIdent(dialect, candidate))});
       }
     }
   }
@@ -456,7 +540,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
       pushFix({"fix.expand_star",
                "Expand * to explicit columns",
                false,
-               {{expr.origin, replacement}}});
+               commitSingleEdit(expr.origin, replacement)});
     }
   }
 
@@ -549,7 +633,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
         pushFix({"fix.extract_subquery_to_cte",
                  "Extract subquery as CTE '" + tbl.alias + "'",
                  false,
-                 {*cteInsert, TextEdit{{derivedBegin, derivedEnd}, cteIdent}}});
+                 commitBatchEdits({*cteInsert, TextEdit{{derivedBegin, derivedEnd}, cteIdent}})});
       }
     }
 
@@ -587,7 +671,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
         pushFix({"fix.in_list_to_or_chain",
                  neg ? "Convert NOT IN list to AND chain" : "Convert IN list to OR chain",
                  false,
-                 {{e.origin, replacement}}});
+                 commitSingleEdit(e.origin, replacement)});
       }
     }
 
@@ -646,7 +730,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
         pushFix({"fix.qualify_columns",
                  "Qualify unqualified column references",
                  false,
-                 std::move(edits)});
+                 commitBatchEdits(edits)});
       }
     }
 
@@ -766,7 +850,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
       pushFix({"fix.comma_join_to_inner_join",
                "Convert comma join to explicit INNER JOIN",
                false,
-               std::move(edits)});
+               commitBatchEdits(edits)});
     }
 
     // 4e. Phase 32: Expand SELECT * / SELECT alias.* from catalog metadata
@@ -814,7 +898,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
           pushFix({"fix.expand_star_from_catalog",
                    "Expand '*' using table columns",
                    false,
-                   {{pe.origin, joined}}});
+                   commitSingleEdit(pe.origin, joined)});
         }
       }
     }
@@ -864,7 +948,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
         pushFix({"fix.sargable_year_predicate",
                  "Rewrite YEAR(...) comparison as SARGable date range",
                  false,
-                 {{e.origin, repl}}});
+                 commitSingleEdit(e.origin, repl, cst::SyntaxKind::BinaryExpression)});
       }
     }
 
@@ -910,7 +994,8 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
         pushFix({"fix.not_in_to_not_exists",
                  "Rewrite NOT IN subquery to NULL-safe NOT EXISTS",
                  false,
-                 {{e.origin, "NOT EXISTS (SELECT 1 FROM " + fromClause + " WHERE " + cond + ")"}}});
+                 commitSingleEdit(e.origin,
+                                  "NOT EXISTS (SELECT 1 FROM " + fromClause + " WHERE " + cond + ")")});
       }
     }
 
@@ -1043,10 +1128,46 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
             consumer->alias.empty()
                 ? ("(" + subSql + ") AS " + formatIdent(dialect, cte.name))
                 : ("(" + subSql + ")");
-        pushFix({"fix.inline_cte",
-                 "Inline single-use CTE '" + cte.name + "'",
-                 false,
-                 {{*delRange, ""}, {consumer->sourceNameOrigin, repRef}}});
+        bool queuedViaCst = false;
+        cst::CstEditor cteEditor(dialect, source, getCstRoot());
+        const auto stmtRed =
+            cteEditor.findNodeCovering(stmt.origin, cst::SyntaxKind::Statement);
+        if (auto stmtView = cst::SyntaxNodeView::cast<cst::StatementView>(stmtRed)) {
+          if (auto withView = stmtView->withClause()) {
+            const auto cteDefs = withView->cteDefinitions();
+            for (const auto &defView : cteDefs) {
+              const auto nameTok = defView.nameToken();
+              if (!nameTok) continue;
+              const std::string cand =
+                  stripQuotes(sliceRange(source, nameTok->textRange()));
+              if (!asciiSame(cand, cte.name)) continue;
+              bool delQueued = false;
+              if (cteDefs.size() == 1 && withView->syntax()) {
+                delQueued =
+                    cteEditor.removeNode(*withView->syntax(), /*trimTrailingWhitespace=*/true);
+              } else if (defView.syntax()) {
+                delQueued = cteEditor.removeListItem(*defView.syntax());
+              }
+              if (delQueued && cteEditor.replaceRange(consumer->sourceNameOrigin, repRef)) {
+                auto editRes = cteEditor.commit(false);
+                if (editRes.ok && !editRes.edits.empty()) {
+                  pushFix({"fix.inline_cte",
+                           "Inline single-use CTE '" + cte.name + "'",
+                           false,
+                           std::move(editRes.edits)});
+                  queuedViaCst = true;
+                }
+              }
+              break;
+            }
+          }
+        }
+        if (!queuedViaCst) {
+          pushFix({"fix.inline_cte",
+                   "Inline single-use CTE '" + cte.name + "'",
+                   false,
+                   commitBatchEdits({{*delRange, ""}, {consumer->sourceNameOrigin, repRef}})});
+        }
       }
     }
   }

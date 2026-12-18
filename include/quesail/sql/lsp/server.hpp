@@ -6,6 +6,7 @@
 #include "quesail/sql/compiler/symbol_graph.hpp"
 #include "quesail/sql/compiler/workspace_index.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
+#include "quesail/sql/optimizer/compilation_cache.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
 #include <istream>
 #include <memory>
@@ -47,6 +48,11 @@ public:
     return workspaceIndex_;
   }
 
+  void setWorkspaceRoot(std::string rootDir, std::string cacheFilePath = {});
+  std::optional<compiler::WorkspaceScanStats> lastWorkspaceScanStats() const {
+    return lastWorkspaceScanStats_;
+  }
+
   // Register or refresh an external DDL/schema SQL document for LSP resolution.
   bool loadSchemaSql(std::string_view uri,
                      std::string_view sql,
@@ -54,6 +60,11 @@ public:
 
   std::optional<cst::IncrementalCstStats> lastCstStats(
       std::string_view uri) const;
+  std::optional<optimizer::ScriptCacheAnalysis> lastAnalysisStats(
+      std::string_view uri) const;
+  const optimizer::StatementCompilationCache &compilationCache() const {
+    return compilationCache_;
+  }
 
   // Handle a single unframed JSON-RPC 2.0 request/notification payload.
   LspResponse handleMessage(std::string_view jsonRpcMessage);
@@ -71,10 +82,12 @@ private:
     compiler::Dialect dialect = compiler::Dialect::PostgreSQL;
     int version = 0;
     std::string text;
-    std::shared_ptr<compiler::Compilation> compilation;
+    mutable std::shared_ptr<compiler::Compilation> compilation;
     std::unique_ptr<cst::IncrementalCstSession> cstSession;
     cst::IncrementalCstStats lastCstStats{};
     std::vector<compiler::Diagnostic> diagnostics;
+    std::vector<compiler::SqlInlayHint> inlayHints;
+    optimizer::ScriptCacheAnalysis lastAnalysisStats{};
   };
 
   struct ExternalSchemaDoc {
@@ -83,12 +96,18 @@ private:
   };
 
   void rebuildEffectiveCatalog();
+  const std::shared_ptr<compiler::Compilation> &ensureCompilation(const OpenDocument &doc) const;
   void reanalyzeDocument(OpenDocument &doc, bool cstAlreadyUpdated = false);
   std::string buildPublishDiagnosticsNotification(const OpenDocument &doc) const;
 
   LspServerOptions options_;
   compiler::MemoryCatalog effectiveCatalog_;
+  std::uint64_t catalogVersion_ = 1;
+  optimizer::StatementCompilationCache compilationCache_;
   compiler::SqlWorkspaceStubIndex workspaceIndex_;
+  std::string workspaceRoot_;
+  std::string workspaceCachePath_;
+  std::optional<compiler::WorkspaceScanStats> lastWorkspaceScanStats_;
   std::unordered_map<std::string, ExternalSchemaDoc> externalSchemas_;
   std::unordered_map<std::string, OpenDocument> documents_;
   bool shutdownRequested_ = false;

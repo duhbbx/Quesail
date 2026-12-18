@@ -571,7 +571,8 @@ static std::unique_ptr<Compilation> compileSource(Dialect d, std::string sql,
                                      LanguageOptions options,
                                      const CatalogSnapshot *catalog,
                                      NameResolutionContext names,
-                                     std::string file, NameCompletionProbe *probe) {
+                                     std::string file, NameCompletionProbe *probe,
+                                     cst::ParserCstEventRecorder *cstRecorder = nullptr) {
   // SourceBuffer indexing must also be bounded before its allocation.
   if (sql.size() > options.limits.sourceBytes) {
     auto out = std::make_unique<Compilation>(d, "", options, std::move(file));
@@ -599,6 +600,7 @@ static std::unique_ptr<Compilation> compileSource(Dialect d, std::string sql,
     if (out->diagnostics.empty()) {
       parser=createParser(*out);
       parser->setNameCompletionProbe(probe);
+      parser->setCstEventRecorder(cstRecorder);
       parser->parse();
     }
     out->syntaxValid = out->diagnostics.empty();
@@ -662,6 +664,12 @@ std::unique_ptr<Compilation> compile(Dialect dialect, std::string sql,
                                      NameResolutionContext names, std::string file) {
   return compileSource(dialect, std::move(sql), std::move(options), catalog, std::move(names),
                        std::move(file), nullptr);
+}
+std::unique_ptr<Compilation> compileWithCstEvents(
+    Dialect dialect, std::string sql, LanguageOptions options, const CatalogSnapshot *catalog,
+    NameResolutionContext names, cst::ParserCstEventRecorder *cstRecorder) {
+  return compileSource(dialect, std::move(sql), std::move(options), catalog, std::move(names),
+                       "<cst-events>", nullptr, cstRecorder);
 }
 std::unique_ptr<Compilation> compileWithNameCompletion(
     Dialect dialect, std::string sql, LanguageOptions options, const CatalogSnapshot *catalog,

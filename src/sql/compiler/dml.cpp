@@ -78,6 +78,9 @@ std::vector<CommonTableExpression> Parser::withClause(bool &recursive, std::size
     expect(")");
     postgresCteTraversal(cte);
     cte.range.end = previous().range.end;
+    if (cstRecorder_ && cte.range.end > cte.range.begin) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::CteDefinition, cte.range);
+    }
     // Keep all complete siblings, including PostgreSQL recursive forward
     // references. A nested WITH must never cut off its enclosing query.
     if (statementWith && (nameCompletionProbe_->completedCteEnd ||
@@ -88,6 +91,11 @@ std::vector<CommonTableExpression> Parser::withClause(bool &recursive, std::size
           context_.ast.identifier(cte.name.identifier), cte.name.quoted));
     result.push_back(std::move(cte));
   } while (eat(","));
+  if (cstRecorder_ && !result.empty() && start < tokens_.size() &&
+      previous().range.end > tokens_[start].range.begin) {
+    cstRecorder_->recordSpan(cst::SyntaxKind::WithClause,
+                             {tokens_[start].range.begin, previous().range.end});
+  }
   return result;
 }
 Statement Parser::defaultDialectExplain() {
@@ -683,6 +691,10 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
         assignment.value = expression();
         requireScalar(assignment.value);
         out.push_back(std::move(assignment));
+        if (cstRecorder_ && previous().range.end > assignBegin) {
+          cstRecorder_->recordSpan(cst::SyntaxKind::Assignment,
+                                   {assignBegin, previous().range.end});
+        }
         continue;
       }
       if (!updateSet || !dmlGrammar().output || output->operation != SqlServerScalarOperator::Assign)
@@ -697,6 +709,10 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
       assignment.sqlServerOperation = SqlServerScalarOperator::XmlModify;
       assignment.value = sqlServerXmlModifyArgument(column.range);
       out.push_back(std::move(assignment));
+      if (cstRecorder_ && previous().range.end > assignBegin) {
+        cstRecorder_->recordSpan(cst::SyntaxKind::Assignment,
+                                 {assignBegin, previous().range.end});
+      }
       continue;
     }
     const bool tuple = eat("(");
@@ -760,6 +776,10 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
       fail("row assignment is not supported by this dialect",
            DiagnosticCode::UnsupportedSyntax);
     out.push_back(std::move(assignment));
+    if (cstRecorder_ && previous().range.end > assignBegin) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::Assignment,
+                               {assignBegin, previous().range.end});
+    }
     } catch (const ParseFailure &) {
       if (!updateSet || !recoveryEnabled_ || !recoveryBudgetRemaining()) throw;
       assignment.value = makeErrorExpr({assignBegin, current().range.begin});
@@ -819,8 +839,13 @@ void Parser::returning(Statement &s) {
   }
   const bool nativeOracle = context_.dialect == Dialect::Oracle && context_.options.extension == SqlExtension::None;
   if (eat(g.output ? "OUTPUT" : "RETURNING") || (nativeOracle && eat("RETURN"))) {
+    const auto retBegin = previous().range.begin;
     if (g.returningNothing && at("NOTHING")) {
       s.cockroachReturningNothing = SourceRange{previous().range.begin, take().range.end};
+      if (cstRecorder_ && previous().range.end > retBegin) {
+        cstRecorder_->recordSpan(cst::SyntaxKind::ReturningClause,
+                                 {retBegin, previous().range.end});
+      }
       return;
     }
     struct RestoreOutputScope {
@@ -935,6 +960,10 @@ void Parser::returning(Statement &s) {
           fail("RETURNING/INTO counts differ");
       }
     }
+    if (cstRecorder_ && previous().range.end > start) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::ReturningClause,
+                               {start, previous().range.end});
+    }
   }
 }
 OrderItem Parser::orderItem() {
@@ -1015,10 +1044,14 @@ void Parser::orderBy(Statement &s) {
       if (!s.hierarchy) s.hierarchy.emplace();
       s.hierarchy->orderSiblingsRange = {begin, previous().range.end};
     }
+    if (cstRecorder_ && previous().range.end > begin) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::OrderByClause, {begin, previous().range.end});
+    }
   }
 }
 void Parser::dmlTail(Statement &s, bool allowLimit) {
   if (eat("WHERE")) {
+    const auto whereBegin = previous().range.begin;
     const auto dialect = context_.dialect;
     const bool positioned = dialect == Dialect::Oracle || dialect == Dialect::SQLServer || dialect == Dialect::Firebird ||
         dialect == Dialect::Derby || (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension));
@@ -1057,13 +1090,21 @@ void Parser::dmlTail(Statement &s, bool allowLimit) {
       s.where = expression();
       requireScalar(s.where);
     }
+    if (cstRecorder_ && previous().range.end > whereBegin) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::WhereClause, {whereBegin, previous().range.end});
+    }
   }
   rowPreferenceClause(s);
   if (dmlGrammar().mysql && allowLimit) {
     orderBy(s);
     if (eat("LIMIT")) {
+      const auto limitBegin = previous().range.begin;
       s.limit.count = limitValue();
       s.limit.syntax = LimitSyntax::LimitOffset;
+      if (cstRecorder_ && previous().range.end > limitBegin) {
+        cstRecorder_->recordSpan(cst::SyntaxKind::LimitClause,
+                                 {limitBegin, previous().range.end});
+      }
     }
   }
   beforeWriteReturning(s);
@@ -1330,6 +1371,7 @@ bool Parser::mysqlInsertRowQueryAhead() const {
 Statement Parser::insert(InsertVerb verb) {
   Statement s;
   s.kind = StatementKind::Insert;
+  const auto insertBegin = current().range.begin;
   const bool sqlite = context_.dialect == Dialect::SQLite;
   const bool replaceExisting = verb == InsertVerb::Replace;
   const bool cockroachUpsert = verb == InsertVerb::CockroachUpsert;
@@ -1399,6 +1441,7 @@ Statement Parser::insert(InsertVerb verb) {
   bool explicitColumns = false;
   if (at("(") && !((g.mysql || context_.dialect == Dialect::H2) && queryAhead(1))) {
     explicitColumns = true;
+    const auto colListBegin = current().range.begin;
     take();
     if (!g.mysql || !eat(")")) {
       do {
@@ -1406,6 +1449,10 @@ Statement Parser::insert(InsertVerb verb) {
         s.columns.push_back(namePart());
       } while (eat(","));
       expect(")");
+    }
+    if (cstRecorder_ && previous().range.end > colListBegin) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::InsertColumnList,
+                               {colListBegin, previous().range.end});
     }
   }
   if (g.output)
@@ -1430,28 +1477,42 @@ Statement Parser::insert(InsertVerb verb) {
     s.source = storeQuery(select(false, true));
   } else if (at("VALUES") || (g.mysql && at("VALUE"))) {
     const bool offerRow = explicitRowAvailable && at("VALUES");
+    const auto valuesBegin = current().range.begin;
     take();
     if (offerRow && completionNameAhead()) {
       nameCompletionProbe_->keywords = {"ROW", "("};
       nameCompletionProbe_->keywordPunctuation = true;
     }
     if (!dialectInsertValues(s)) writeValues(s, g.mysql, g.multiValues, explicitRow);
+    if (cstRecorder_ && previous().range.end > valuesBegin) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::ValuesClause,
+                               {valuesBegin, previous().range.end});
+    }
   } else if ((g.mysql || context_.dialect == Dialect::H2) && eat("SET")) {
+    const auto setBegin = previous().range.begin;
     if (explicitColumns) fail("INSERT SET cannot be combined with an explicit column list");
     s.insertSource = InsertSource::Assignments;
     if (context_.dialect == Dialect::H2) {
       do {
         syntaxNode();
         noteTableColumn(*s.target);
+        const auto assignBegin = current().range.begin;
         const auto column = namePart();
         Assignment assignment;
         assignment.targets.push_back(node({ExprKind::Name, column.range, {}, {column}, {}}));
         expect("=");
         assignment.value = assignmentValue();
         s.assignments.push_back(std::move(assignment));
+        if (cstRecorder_ && previous().range.end > assignBegin) {
+          cstRecorder_->recordSpan(cst::SyntaxKind::Assignment,
+                                   {assignBegin, previous().range.end});
+        }
       } while (eat(","));
     } else {
       assignments(s.assignments, false);
+    }
+    if (cstRecorder_ && previous().range.end > setBegin) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::SetClause, {setBegin, previous().range.end});
     }
   } else if (queryAhead()) {
     s.insertSource = InsertSource::Query;
@@ -1492,6 +1553,9 @@ Statement Parser::insert(InsertVerb verb) {
     conflict(s);
   if (!g.output)
     returning(s);
+  if (cstRecorder_ && previous().range.end > insertBegin) {
+    cstRecorder_->recordSpan(cst::SyntaxKind::InsertClause, {insertBegin, previous().range.end});
+  }
   return s;
 }
 void Parser::writeValues(Statement &statement, bool allowEmpty, bool multiple, bool explicitRow) {
@@ -1528,6 +1592,7 @@ void Parser::writeValues(Statement &statement, bool allowEmpty, bool multiple, b
 Statement Parser::defaultUpdate() {
   Statement s;
   s.kind = StatementKind::Update;
+  const auto updateBegin = current().range.begin;
   expect("UPDATE");
   const auto g = dmlGrammar();
   if (g.mysql) {
@@ -1554,24 +1619,36 @@ Statement Parser::defaultUpdate() {
     fail("PostgreSQL does not support FOR PORTION OF in released versions", DiagnosticCode::UnsupportedSyntax);
   s.db2BusinessPortion = db2WritePortion();
   expect("SET");
+  const auto setBegin = previous().range.begin;
   const bool oracle = context_.dialect == Dialect::Oracle;
   assignments(s.assignments, g.qualifiedAssignment, oracle ? &*s.target : nullptr, /*updateSet=*/true);
+  if (cstRecorder_ && previous().range.end > setBegin) {
+    cstRecorder_->recordSpan(cst::SyntaxKind::SetClause, {setBegin, previous().range.end});
+  }
   if (g.output)
     returning(s);
   if (g.updateFrom && at("FROM")) {
     if (oracle && !context_.options.oracleAtLeast(23))
       fail("UPDATE FROM requires Oracle Database 23ai or later", DiagnosticCode::UnsupportedVersion);
+    const auto fromBegin = current().range.begin;
     take();
     fromClause(s);
+    if (cstRecorder_ && previous().range.end > fromBegin) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::FromClause, {fromBegin, previous().range.end});
+    }
     if (context_.options.extension == SqlExtension::H2Postgres && s.tables.size() != 1)
       fail("H2 PostgreSQL mode UPDATE FROM supports only one source", DiagnosticCode::UnsupportedSyntax);
   }
   dmlTail(s, s.tables.size() <= 1);
+  if (cstRecorder_ && previous().range.end > updateBegin) {
+    cstRecorder_->recordSpan(cst::SyntaxKind::UpdateClause, {updateBegin, previous().range.end});
+  }
   return s;
 }
 Statement Parser::deleteStatement() {
   Statement s;
   s.kind = StatementKind::Delete;
+  const auto deleteBegin = current().range.begin;
   expect("DELETE");
   const auto g = dmlGrammar();
   const bool oracle = context_.dialect == Dialect::Oracle;
@@ -1616,12 +1693,16 @@ Statement Parser::deleteStatement() {
     target.range={target.name.front().range.begin,target.name.back().range.end};
     s.target = target;
   } else {
+    const auto fromBegin = current().range.begin;
     if (!g.output && !oracle && !g.deleteFromOptional)
       expect("FROM");
     else
       eat("FROM");
     if (g.mysql && at("(")) fail("DELETE requires a named target table");
     s.target = table(JoinKind::First,false,g.mysql,SqlServerHintSite::Delete);
+    if (cstRecorder_ && previous().range.end > fromBegin) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::FromClause, {fromBegin, previous().range.end});
+    }
     if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
         at("FOR") && at("PORTION", 1))
       fail("PostgreSQL does not support FOR PORTION OF in released versions", DiagnosticCode::UnsupportedSyntax);
@@ -1682,6 +1763,9 @@ Statement Parser::deleteStatement() {
     }
   }
   dmlTail(s, s.deleteTargets.empty());
+  if (cstRecorder_ && previous().range.end > deleteBegin) {
+    cstRecorder_->recordSpan(cst::SyntaxKind::DeleteClause, {deleteBegin, previous().range.end});
+  }
   return s;
 }
 } // namespace quesail::sql::compiler

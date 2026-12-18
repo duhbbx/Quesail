@@ -13,6 +13,9 @@
 
 namespace quesail::sql::cst {
 
+class GreenNodeCache;
+struct GreenCacheStats;
+
 /**
  * Lossless Concrete Syntax Tree (CST) node and trivia kinds.
  * Every byte of the original SQL buffer (whitespace, newlines, comments,
@@ -67,6 +70,18 @@ enum class SyntaxKind {
   ArgumentList,
   CaseExpression,
   BinaryExpression,
+  UnaryExpression,
+  QualifiedName,
+  OverClause,
+
+  // DDL / DML structural CST nodes
+  ColumnDefList,
+  ColumnDef,
+  ConstraintDef,
+  InsertColumnList,
+  ValuesClause,
+  SetClause,
+  Assignment,
 
   // Local error recovery node preserving unexpected/unclosed spans
   ErrorNode
@@ -89,6 +104,20 @@ struct GreenToken {
   std::vector<GreenTrivia> leadingTrivia;
   std::vector<GreenTrivia> trailingTrivia;
   bool hasError = false;
+  std::uint64_t contentHash = 0;
+  std::uint32_t textSymbol = 0;
+  std::uint32_t valueSymbol = 0;
+
+  static std::shared_ptr<const GreenToken> make(
+      SyntaxKind kind,
+      compiler::TokenKind tokenKind,
+      std::string text,
+      std::string value,
+      std::vector<GreenTrivia> leadingTrivia = {},
+      std::vector<GreenTrivia> trailingTrivia = {},
+      bool hasError = false,
+      std::uint32_t textSymbol = 0,
+      std::uint32_t valueSymbol = 0);
 
   std::size_t leadingWidthBytes() const;
   std::size_t trailingWidthBytes() const;
@@ -161,6 +190,11 @@ CstParseResult parseSqlCst(compiler::Dialect dialect,
                            std::string_view source,
                            compiler::LanguageOptions options = {});
 
+CstParseResult parseSqlCst(compiler::Dialect dialect,
+                           std::string_view source,
+                           compiler::LanguageOptions options,
+                           GreenNodeCache *cache);
+
 struct CstFoldRegion {
   SyntaxKind kind = SyntaxKind::Statement;
   compiler::SourceRange range;
@@ -201,7 +235,11 @@ class IncrementalCstSession {
 public:
   explicit IncrementalCstSession(compiler::Dialect dialect,
                                  std::string initialSql = {},
-                                 compiler::LanguageOptions options = {});
+                                 compiler::LanguageOptions options = {},
+                                 bool preferMainParserEvents = false);
+
+  void setPreferMainParserEvents(bool enabled);
+  bool preferMainParserEvents() const noexcept { return preferMainParserEvents_; }
 
   void reset(std::string sql);
   IncrementalCstStats applyEdit(const TextChange &change);
@@ -211,10 +249,13 @@ public:
   std::shared_ptr<const RedNode> redRoot() const { return RedNode::makeRoot(green_); }
   const std::vector<compiler::Diagnostic> &diagnostics() const { return diagnostics_; }
   const IncrementalCstStats &lastStats() const { return stats_; }
+  GreenCacheStats cacheStats() const;
 
 private:
   compiler::Dialect dialect_;
   compiler::LanguageOptions options_;
+  bool preferMainParserEvents_ = false;
+  std::shared_ptr<GreenNodeCache> cache_;
   std::string text_;
   std::shared_ptr<const GreenNode> green_;
   std::vector<compiler::Diagnostic> diagnostics_;

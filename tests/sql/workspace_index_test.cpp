@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -123,11 +125,107 @@ void test100DocWorkspaceIncrementalPerformance() {
   std::cout << "100-doc workspace incremental upsert latency=" << ms << " ms\n";
 }
 
+void testPhase42PersistentWorkspaceStubIndex() {
+  namespace fs = std::filesystem;
+  const fs::path tempRoot =
+      fs::temp_directory_path() / "quesail_phase42_stub_index_test";
+  std::error_code ec;
+  fs::remove_all(tempRoot, ec);
+  fs::create_directories(tempRoot / "ddl", ec);
+  fs::create_directories(tempRoot / "queries", ec);
+  fs::create_directories(tempRoot / ".git", ec);
+
+  auto writeSql = [](const fs::path &p, const std::string &content) {
+    std::ofstream out(p, std::ios::binary | std::ios::trunc);
+    WS_REQUIRE(static_cast<bool>(out));
+    out << content;
+  };
+
+  writeSql(tempRoot / "ddl" / "orders.sql",
+           "CREATE TABLE orders (id INT PRIMARY KEY, customer_id INT);");
+  writeSql(tempRoot / "ddl" / "v_orders.sql",
+           "CREATE VIEW v_orders AS SELECT o.id, o.customer_id FROM orders o;");
+  writeSql(tempRoot / "queries" / "q1.sql",
+           "SELECT o.customer_id FROM orders o WHERE o.id = 1;");
+  writeSql(tempRoot / "queries" / "q2.sql",
+           "INSERT INTO orders (id, customer_id) VALUES (1, 42);");
+  writeSql(tempRoot / "queries" / "q3.sql",
+           "UPDATE orders SET customer_id = 99 WHERE id = 1;");
+  // Hidden dir must be skipped
+  writeSql(tempRoot / ".git" / "ignored.sql", "SELECT customer_id FROM orders;");
+
+  const std::string snapshotPath = (tempRoot / "stub_cache.qstb").string();
+
+  // 1. Cold directory scan
+  {
+    SqlWorkspaceStubIndex idx;
+    const auto st1 = idx.scanDirectory(tempRoot.string(), Dialect::PostgreSQL);
+    WS_REQUIRE(st1.scannedFiles == 5);
+    WS_REQUIRE(st1.reparsedFiles == 5);
+    WS_REQUIRE(st1.cacheHitFiles == 0);
+    WS_REQUIRE(st1.removedFiles == 0);
+    WS_REQUIRE(idx.documentCount() == 5);
+
+    const auto impact = idx.analyzeImpact("orders", "customer_id");
+    WS_REQUIRE(impact.hits.size() >= 3);
+    const auto rename = idx.computeWorkspaceRename("orders", "sales_orders");
+    WS_REQUIRE(rename.ok && rename.totalReplacements == 5);
+    WS_REQUIRE(!rename.hasConflicts());
+
+    // Conflict check: renaming to an already-referenced object (`v_orders`) must flag conflict
+    const auto conflictPlan = idx.computeWorkspaceRename("orders", "v_orders");
+    WS_REQUIRE(conflictPlan.ok && conflictPlan.hasConflicts());
+
+    WS_REQUIRE(idx.saveToFile(snapshotPath));
+  }
+
+  // 2. Cold load from disk -> warm directory scan hits cache on all 5 files
+  {
+    SqlWorkspaceStubIndex restored;
+    WS_REQUIRE(restored.loadFromFile(snapshotPath));
+    WS_REQUIRE(restored.documentCount() == 5);
+
+    const auto stWarm = restored.scanDirectory(tempRoot.string(), Dialect::PostgreSQL);
+    WS_REQUIRE(stWarm.scannedFiles == 5);
+    WS_REQUIRE(stWarm.reparsedFiles == 0);
+    WS_REQUIRE(stWarm.cacheHitFiles == 5);
+    WS_REQUIRE(stWarm.removedFiles == 0);
+
+    // 3. Modify 1 file and delete 1 file -> incremental scan reparses 1, hits 3, removes 1
+    writeSql(tempRoot / "queries" / "q1.sql",
+             "SELECT o.id, o.customer_id FROM orders o WHERE o.id > 10 AND o.customer_id > 0;");
+    fs::remove(tempRoot / "queries" / "q3.sql", ec);
+
+    const auto stInc = restored.scanDirectory(tempRoot.string(), Dialect::PostgreSQL);
+    WS_REQUIRE(stInc.scannedFiles == 4);
+    WS_REQUIRE(stInc.reparsedFiles == 1);
+    WS_REQUIRE(stInc.cacheHitFiles == 3);
+    WS_REQUIRE(stInc.removedFiles == 1);
+    WS_REQUIRE(restored.documentCount() == 4);
+
+    // 4. Corrupt 1 byte in snapshot -> loadFromFile rejects cleanly without clearing live state
+    {
+      std::fstream f(snapshotPath, std::ios::binary | std::ios::in | std::ios::out);
+      WS_REQUIRE(static_cast<bool>(f));
+      f.seekg(8);
+      char b = 0;
+      f.get(b);
+      f.seekp(8);
+      f.put(static_cast<char>(b ^ 0x5A));
+    }
+    WS_REQUIRE(!restored.loadFromFile(snapshotPath));
+    WS_REQUIRE(restored.documentCount() == 4);
+  }
+
+  fs::remove_all(tempRoot, ec);
+}
+
 } // namespace
 
 int main() {
   testCrossDocumentFindUsagesAndImpact();
   test100DocWorkspaceIncrementalPerformance();
-  std::cout << "quesail-sql-workspace-index-tests passed\n";
+  testPhase42PersistentWorkspaceStubIndex();
+  std::cout << "quesail-sql-workspace-index-tests (Phases 25-42) passed\n";
   return 0;
 }
