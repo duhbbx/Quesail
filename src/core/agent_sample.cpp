@@ -3,7 +3,7 @@
 #include "quesail/pii_masking.hpp"
 #include "quesail/database.hpp"
 #include "quesail/database_sql.hpp"
-#include "quesail/database_tools.hpp"
+#include "quesail/database_scope.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "quesail/query_context.hpp"
 #include <QJsonArray>

@@ -33,7 +33,7 @@
 #include "quesail/cql_views.hpp"
 #include "quesail/transwarp_catalog.hpp"
 #include "quesail/database_sql.hpp"
-#include "quesail/database_tools.hpp"
+#include "quesail/database_scope.hpp"
 #include "quesail/namespace_design.hpp"
 #include "quesail/query_data_source.hpp"
 #include "quesail/snowflake_catalog.hpp"

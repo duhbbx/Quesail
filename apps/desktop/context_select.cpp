@@ -1,10 +1,24 @@
-#include "components.hpp"
+#include "select.hpp"
+#include "chrome_buttons.hpp"
+#include "popup_surface.hpp"
+#include "theme_style.hpp"
 #include "quesail/ui_theme.hpp"
+#include <QApplication>
+#include <QClipboard>
+#include <QGuiApplication>
 #include <QHash>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QListView>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QScreen>
 #include <QSet>
 #include <QSignalBlocker>
 #include <QSortFilterProxyModel>
 #include <QStandardItemModel>
+#include <QTreeView>
+#include <QVBoxLayout>
 
 namespace quesail::ui {
 namespace {

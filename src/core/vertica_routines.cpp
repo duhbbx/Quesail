@@ -1,5 +1,5 @@
 #include "vertica_routines.hpp"
-#include "quesail/database_tools.hpp"
+#include "quesail/database_scope.hpp"
 #include "table_design_internal.hpp"
 
 namespace quesail {

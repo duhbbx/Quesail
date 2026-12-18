@@ -18,7 +18,7 @@
 #include "ignite2_objects.hpp"
 #include "dolt_catalog.hpp"
 #include "quesail/tdsql_table.hpp"
-#include "quesail/database_tools.hpp"
+#include "quesail/database_scope.hpp"
 #include "quesail/document_commands.hpp"
 #include "quesail/snowflake_catalog.hpp"
 #include "quesail/databricks_catalog.hpp"

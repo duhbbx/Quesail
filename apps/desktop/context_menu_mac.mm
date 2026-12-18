@@ -1,5 +1,5 @@
 #import <AppKit/AppKit.h>
-#include "components.hpp"
+#include "theme_style.hpp"
 #include <QApplication>
 #include <QCoreApplication>
 #include <QEvent>

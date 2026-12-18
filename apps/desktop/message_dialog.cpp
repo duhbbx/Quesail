@@ -5,6 +5,7 @@
 #include "quesail/ui_theme.hpp"
 #include <QDialogButtonBox>
 #include <QGuiApplication>
+#include <QPainterPath>
 #include <QPlainTextEdit>
 #include <QScreen>
 #include <QScrollArea>

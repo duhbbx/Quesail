@@ -8,6 +8,8 @@
 #include "startup_timing.hpp"
 
 #include "message_dialog.hpp"
+#include <QApplication>
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDesktopServices>

@@ -579,7 +579,9 @@ target_sources(quesail_core PRIVATE
     src/drivers/duckdb_worker_client.cpp)
 find_package(ZLIB QUIET)
 set(quesail_desktop_ui_sources
-    apps/desktop/quick_action_icons.cpp apps/desktop/select.cpp apps/desktop/window_appearance.cpp apps/desktop/hover_details.cpp
+    apps/desktop/quick_action_icons.cpp apps/desktop/theme_style.cpp apps/desktop/chrome_buttons.cpp
+    apps/desktop/toolbar_menu.cpp apps/desktop/object_tree.cpp
+    apps/desktop/select.cpp apps/desktop/window_appearance.cpp apps/desktop/hover_details.cpp
     apps/desktop/message_dialog.cpp apps/desktop/ui_i18n_filter.cpp apps/desktop/context_select.cpp
     apps/desktop/json_code_view.cpp
     apps/desktop/structured_code_view.cpp apps/desktop/hex_viewer.cpp apps/desktop/env_watermark_overlay.cpp

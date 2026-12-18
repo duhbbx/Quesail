@@ -1,0 +1,174 @@
+#pragma once
+
+#include "popup_surface.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/database_types.hpp"
+#include "quesail/i18n.hpp"
+#include "quick_action_icons.hpp"
+#include <QCheckBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QIcon>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMenu>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QRadioButton>
+#include <QSpinBox>
+#include <QStyledItemDelegate>
+#include <QTimer>
+#include <QToolButton>
+#include <functional>
+#include <utility>
+
+class QHBoxLayout;
+class QLabel;
+
+namespace quesail::ui {
+
+bool placeEditorHint(QWidget *hint, const QRect &caret, int gap);
+
+class DiagnosticCard final : public PopupSurface {
+    QLabel *title_, *body_, *footer_;
+    QWidget *fixBar_ = nullptr;
+    QHBoxLayout *fixLayout_ = nullptr;
+    QTimer expiry_;
+    QString fullMessage_;
+    QString appliedThemeSig_;
+    QString appliedTitleColor_;
+
+public:
+    explicit DiagnosticCard(QWidget *owner);
+    void applyCardTheme();
+    void present(const QString &title, const QString &body, const QString &footer, bool error, const QRect &caret,
+                 const QVector<QPair<QString, std::function<void()>>> &fixes = {});
+    void leaveEditor();
+
+protected:
+    bool event(QEvent *event) override;
+};
+
+QIcon databaseIcon(quesail::DatabaseKind kind);
+QIcon connectionListIcon(quesail::DatabaseKind kind);
+
+class EnlargedItemIconDelegate : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override;
+
+protected:
+    virtual void paintItemContents(QPainter *painter, const QStyle &style, const QStyleOptionViewItem &option,
+                                   const QModelIndex &) const {
+        style.drawControl(QStyle::CE_ItemViewItem, &option, painter, option.widget);
+    }
+
+    virtual QRect artworkRect(const QRect &decoration) const { return decoration.adjusted(-2, -2, 2, 2); }
+
+    virtual QIcon artworkForPainting(const QStyleOptionViewItem &item, const QModelIndex &) const { return item.icon; }
+};
+
+QIcon decorateIconWithHealthBadge(const QIcon &baseIcon,
+                                  quesail::CatalogObjectHealth health,
+                                  const quesail::ThemeSpec &themeSpec);
+QIcon objectIcon(const QString &kind, bool expandable = false);
+void setActionIcon(QAction *action, QuickActionIcon icon);
+
+template <class... Args> QAction *addIconAction(QMenu &menu, QuickActionIcon icon, Args &&...args) {
+    auto *action = menu.addAction(std::forward<Args>(args)...);
+    if (!action->text().isEmpty()) {
+        action->setProperty("i18nKey", action->text());
+        action->setText(quesail::trText(action->text()));
+    }
+    setActionIcon(action, icon);
+    return action;
+}
+
+QMenu *addIconMenu(QMenu &menu, QuickActionIcon icon, const QString &title);
+QString translateErrorText(const QString &text);
+void setTextMenuIcons(QMenu &menu);
+void setButtonIcon(QToolButton *button, QuickActionIcon icon, const QColor &foreground = {});
+
+class Button : public QToolButton {
+public:
+    Button(const QString &text, const QString &name = {}, QWidget *parent = nullptr);
+    Button(const QString &text, const QString &name, QuickActionIcon icon, QWidget *parent = nullptr);
+
+    QSize sizeHint() const override;
+};
+
+class CategoryList : public QListWidget {
+public:
+    explicit CategoryList(QWidget *parent = nullptr) : QListWidget(parent) {
+        setSelectionMode(QAbstractItemView::SingleSelection);
+        setUniformItemSizes(true);
+        setProperty("categoryList", true);
+    }
+};
+
+class TextInput : public QLineEdit {
+public:
+    using QLineEdit::QLineEdit;
+};
+
+class MultiLineInput : public QPlainTextEdit {
+public:
+    explicit MultiLineInput(QWidget *parent = nullptr) : QPlainTextEdit(parent) {
+        setProperty("multiLineInput", true);
+    }
+};
+
+class DecimalInput : public QDoubleSpinBox {
+public:
+    using QDoubleSpinBox::QDoubleSpinBox;
+};
+
+class NumberInput : public QSpinBox {
+public:
+    using QSpinBox::QSpinBox;
+};
+
+class CheckBox : public QCheckBox {
+public:
+    using QCheckBox::QCheckBox;
+};
+
+class RadioButton : public QRadioButton {
+public:
+    using QRadioButton::QRadioButton;
+};
+
+class PushButton : public QPushButton {
+public:
+    using QPushButton::QPushButton;
+};
+
+class Dialog : public QDialog {
+public:
+    explicit Dialog(QWidget *parent = nullptr) : QDialog(parent) { setMinimumWidth(490); }
+};
+
+class DatabaseErrorDialog final : public Dialog {
+    QPlainTextEdit *details_;
+    QLabel *titleLabel_, *copiedHint_;
+
+    static QPixmap errorIcon();
+
+public:
+    explicit DatabaseErrorDialog(QWidget *parent);
+    void setError(const QString &title, const QString &detail);
+};
+
+class FormButtons : public QDialogButtonBox {
+public:
+    explicit FormButtons(QWidget *parent = nullptr) : QDialogButtonBox(Save | Cancel, parent) {
+        button(Save)->setText("保存");
+        button(Save)->setDefault(true);
+        button(Save)->setProperty("primary", true);
+        button(Cancel)->setText("取消");
+    }
+};
+
+} // namespace quesail::ui

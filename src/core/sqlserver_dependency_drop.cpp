@@ -1,5 +1,5 @@
 #include "quesail/sqlserver_dependency_drop.hpp"
-#include "quesail/database_tools.hpp"
+#include "quesail/database_scope.hpp"
 #include "quesail/i18n.hpp"
 
 #include <algorithm>

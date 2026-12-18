@@ -4,7 +4,7 @@
 #include "generation_rules.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/database.hpp"
-#include "quesail/database_tools.hpp"
+#include "quesail/database_scope.hpp"
 #include "quesail/document_commands.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/result_export.hpp"

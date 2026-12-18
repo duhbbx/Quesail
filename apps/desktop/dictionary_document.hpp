@@ -1,6 +1,6 @@
 #pragma once
 
-#include "quesail/database_tools.hpp"
+#include "quesail/database_dictionary.hpp"
 #include <QColor>
 #include <QImage>
 #include <QJsonObject>

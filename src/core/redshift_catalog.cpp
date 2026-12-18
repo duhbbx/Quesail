@@ -1,6 +1,6 @@
 #include "quesail/redshift_catalog.hpp"
 #include "quesail/catalog.hpp"
-#include "quesail/database_tools.hpp"
+#include "quesail/database_scope.hpp"
 #include "quesail/view_design.hpp"
 #include "jdbc_catalog.hpp"
 #include <QRegularExpression>

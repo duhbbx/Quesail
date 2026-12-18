@@ -1,6 +1,6 @@
 #include "env_watermark_overlay.hpp"
 
-#include "components.hpp"
+#include "theme_style.hpp"
 #include "quesail/ui_theme.hpp"
 
 #include <QEvent>

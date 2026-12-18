@@ -1,6 +1,6 @@
 #include "quesail/cockroach_materialized_view.hpp"
 #include "quesail/i18n.hpp"
-#include "quesail/database_tools.hpp"
+#include "quesail/database_scope.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/view_design.hpp"
 #include <QJsonArray>

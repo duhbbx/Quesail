@@ -9,7 +9,7 @@
 #include "quesail/analytical_jdbc.hpp"
 #include "quesail/bigquery.hpp"
 #include "quesail/cnosdb.hpp"
-#include "quesail/database_tools.hpp"
+#include "quesail/database_scope.hpp"
 #include "quesail/hana.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/informix.hpp"

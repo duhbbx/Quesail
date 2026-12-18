@@ -2,7 +2,7 @@
 #include "quesail/sequence_design.hpp"
 #include "quesail/i18n.hpp"
 #include "dolt_catalog.hpp"
-#include "quesail/database_tools.hpp"
+#include "quesail/database_scope.hpp"
 #include "quesail/sqlserver_dependency_drop.hpp"
 #include <QVersionNumber>
 #include "quesail/database_sql.hpp"

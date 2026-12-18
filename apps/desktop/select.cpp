@@ -1,13 +1,23 @@
-#include "components.hpp"
+#include "select.hpp"
+#include "chrome_buttons.hpp"
+#include "popup_surface.hpp"
+#include "theme_style.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
+#include <QApplication>
 #include <QCompleter>
 #include <QFocusEvent>
+#include <QGuiApplication>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
 #include <QMouseEvent>
+#include <QPainter>
+#include <QScreen>
 #include <QSignalBlocker>
 #include <QSortFilterProxyModel>
+#include <QStyleOptionComboBox>
+#include <QStyledItemDelegate>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -703,5 +713,32 @@ void Select::hidePopup() {
         else
             setFocus(Qt::PopupFocusReason);
     }
+}
+
+void Select::paintEvent(QPaintEvent *event) {
+    QStyleOptionComboBox option;
+    initStyleOption(&option);
+    if (property("elideCurrentText").toBool() && !isEditable()) {
+        QPainter painter(this);
+        style()->drawComplexControl(QStyle::CC_ComboBox, &option, &painter, this);
+        const auto label =
+            style()->subControlRect(QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxEditField, this);
+        const int iconWidth = option.currentIcon.isNull() ? 0 : option.iconSize.width() + 4;
+        option.currentText =
+            fontMetrics().elidedText(option.currentText, Qt::ElideRight, qMax(0, label.width() - iconWidth - 2));
+        style()->drawControl(QStyle::CE_ComboBoxLabel, &option, &painter, this);
+    } else {
+        QComboBox::paintEvent(event);
+    }
+    const auto rect = style()->subControlRect(QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxArrow, this);
+    QStyleOption arrowOpt;
+    arrowOpt.rect = rect;
+    arrowOpt.state = isEnabled() ? QStyle::State_Enabled : QStyle::State_None;
+    QPainter painter(this);
+    const auto spec = activeThemeSpec();
+    drawChevron(painter, rect, isEnabled()
+                    ? QColor(spec.isDark ? spec.colors.textMuted : spec.colors.textSecondary)
+                    : QColor(spec.colors.textDisabled),
+                Qt::DownArrow, 3.5, 1.75);
 }
 } // namespace quesail::ui

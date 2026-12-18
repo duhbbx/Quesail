@@ -1,0 +1,859 @@
+#include "chrome_buttons.hpp"
+
+#include "quesail/ui_theme.hpp"
+#include <QAction>
+#include <QApplication>
+#include <QClipboard>
+#include <QFile>
+#include <QGuiApplication>
+#include <QHBoxLayout>
+#include <QHash>
+#include <QLabel>
+#include <QPainter>
+#include <QPainterPath>
+#include <QScreen>
+#include <QStyleOptionToolButton>
+#include <QVBoxLayout>
+
+namespace quesail::ui {
+
+bool placeEditorHint(QWidget *hint, const QRect &caret, int gap) {
+    auto *screen = QGuiApplication::screenAt(caret.center());
+    if (!screen)
+        screen = QGuiApplication::primaryScreen();
+    if (!screen)
+        return false;
+    const auto available = screen->availableGeometry().adjusted(8, 8, -8, -8);
+    const int below = qMax(0, available.bottom() - caret.bottom() - gap);
+    const int above = qMax(0, caret.top() - gap - available.top());
+    const bool down = below >= hint->height() || below >= above;
+    const int room = down ? below : above;
+    if (room < 28) {
+        hint->hide();
+        return false;
+    }
+    hint->resize(qMin(hint->width(), available.width()), qMin(hint->height(), room));
+    const int x = qBound(available.left(), caret.left(), qMax(available.left(), available.right() - hint->width() + 1));
+    const int y = down ? caret.bottom() + gap + 1 : caret.top() - gap - hint->height();
+    hint->move(x, y);
+    return true;
+}
+
+DiagnosticCard::DiagnosticCard(QWidget *owner) : PopupSurface(owner, Qt::Tool | Qt::WindowDoesNotAcceptFocus) {
+    setObjectName("sqlDiagnosticCard");
+    setFocusPolicy(Qt::NoFocus);
+    setAttribute(Qt::WA_ShowWithoutActivating);
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(15, 12, 15, 11);
+    layout->setSpacing(7);
+    title_ = new QLabel(this);
+    title_->setObjectName("diagnosticCardTitle");
+    body_ = new QLabel(this);
+    body_->setObjectName("diagnosticCardBody");
+    body_->setWordWrap(true);
+    footer_ = new QLabel(this);
+    footer_->setObjectName("diagnosticCardFooter");
+    footer_->setWordWrap(true);
+    for (auto *label : {title_, body_, footer_}) {
+        label->setTextFormat(Qt::PlainText);
+        layout->addWidget(label);
+    }
+    body_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    fixBar_ = new QWidget(this);
+    fixBar_->setObjectName("diagnosticQuickFixBar");
+    fixLayout_ = new QHBoxLayout(fixBar_);
+    fixLayout_->setContentsMargins(0, 0, 0, 0);
+    fixLayout_->setSpacing(6);
+    fixBar_->hide();
+    layout->addWidget(fixBar_);
+    auto *copy = new QPushButton("复制详情", this);
+    copy->setObjectName("copySqlDiagnostic");
+    copy->setFocusPolicy(Qt::NoFocus);
+    layout->addWidget(copy, 0, Qt::AlignRight);
+    connect(copy, &QPushButton::clicked, this, [this] { QApplication::clipboard()->setText(fullMessage_); });
+    applyCardTheme();
+    expiry_.setSingleShot(true);
+    connect(&expiry_, &QTimer::timeout, this, &QWidget::hide);
+}
+
+void DiagnosticCard::applyCardTheme() {
+    const auto &c = activeThemeSpec().colors;
+    const QString sig = c.textPrimary + QLatin1Char('|') + c.textMuted;
+    if (appliedThemeSig_ == sig)
+        return;
+    appliedThemeSig_ = sig;
+    setStyleSheet(QStringLiteral(
+                      "QLabel{background:transparent;border:0;color:%1;font-size:12px;}"
+                      "QLabel#diagnosticCardTitle{font-size:13px;font-weight:600;}"
+                      "QLabel#diagnosticCardFooter{color:%2;font-size:11px;}")
+                      .arg(c.textPrimary, c.textMuted));
+}
+
+void DiagnosticCard::present(const QString &title, const QString &body, const QString &footer, bool error, const QRect &caret,
+                             const QVector<QPair<QString, std::function<void()>>> &fixes) {
+    applyCardTheme();
+    const auto &c = activeThemeSpec().colors;
+    const QString titleColor = error ? c.danger : c.warning;
+    title_->setText((error ? QString::fromUtf8("●  ") : QString::fromUtf8("ℹ  ")) + title);
+    if (appliedTitleColor_ != titleColor) {
+        appliedTitleColor_ = titleColor;
+        title_->setStyleSheet(QStringLiteral("color:%1").arg(titleColor));
+    }
+    fullMessage_ = body.left(32768);
+    body_->setText(body.size() <= 1600 ? body : body.left(1600) + "…");
+    footer_->setText(footer);
+    if (fixBar_ && fixLayout_) {
+        while (QLayoutItem *item = fixLayout_->takeAt(0)) {
+            if (QWidget *w = item->widget()) w->deleteLater();
+            delete item;
+        }
+        const int maxFixes = qMin(fixes.size(), 3);
+        for (int i = 0; i < maxFixes; ++i) {
+            auto *btn = new QPushButton(fixes.at(i).first, fixBar_);
+            btn->setFocusPolicy(Qt::NoFocus);
+            btn->setProperty("i18nSkip", true);
+            const auto cb = fixes.at(i).second;
+            connect(btn, &QPushButton::clicked, this, [this, cb] {
+                hide();
+                if (cb) cb();
+            });
+            fixLayout_->addWidget(btn);
+        }
+        fixLayout_->addStretch(1);
+        fixBar_->setVisible(maxFixes > 0);
+    }
+    auto *screen = QGuiApplication::screenAt(caret.center());
+    const int width = qMax(160, qMin(440, screen ? screen->availableGeometry().width() - 32 : 440));
+    setFixedWidth(width);
+    adjustSize();
+    if (placeEditorHint(this, caret, 10)) {
+        show();
+        expiry_.start(12000);
+    }
+}
+
+void DiagnosticCard::leaveEditor() {
+    if (isVisible() && !underMouse())
+        expiry_.start(450);
+}
+
+bool DiagnosticCard::event(QEvent *event) {
+    if (event->type() == QEvent::Enter)
+        expiry_.stop();
+    if (event->type() == QEvent::Leave)
+        expiry_.start(450);
+    return QFrame::event(event);
+}
+
+QIcon databaseIcon(quesail::DatabaseKind kind) {
+    using K = quesail::DatabaseKind;
+    if (kind == K::Ssh)
+        return quickActionIcon(QuickActionIcon::Terminal);
+    auto artwork = quesail::databaseKindKey(kind);
+    switch (kind) {
+    case K::CustomJdbc:
+        artwork = "jdbcx";
+        break;
+    case K::CustomMySql:
+        artwork = "mysql";
+        break;
+    case K::IvorySql:
+    case K::CustomPostgres:
+        artwork = "postgres";
+        break;
+    case K::Doltgres:
+        artwork = "dolt";
+        break;
+    case K::PolarDbX:
+    case K::PolarDbXStandard:
+        artwork = "polardb";
+        break;
+    case K::HsqlDb:
+    case K::Derby:
+        artwork = "jdbcx";
+        break;
+    case K::H2Legacy:
+        artwork = "h2";
+        break;
+    case K::DatabricksSql:
+        artwork = "databricks";
+        break;
+    case K::SapHana:
+        artwork = "saphana";
+        break;
+    case K::Kylin:
+        artwork = "apache-kylin";
+        break;
+    case K::GBase8a:
+    case K::GBase8s:
+    case K::GBase8c:
+        artwork = "gbase";
+        break;
+    case K::XuguDb:
+        artwork = "xugu";
+        break;
+    case K::Inceptor:
+        artwork = "transwarp-inceptor";
+        break;
+    case K::ArgoDb:
+        artwork = "hive";
+        break;
+    case K::InfluxDb3:
+        artwork = "influxdb";
+        break;
+    case K::Cache:
+        artwork = "iris";
+        break;
+    case K::SparkSql:
+        artwork = "spark-logo";
+        break;
+    case K::Ignite2:
+    case K::Ignite3:
+        artwork = "apache-ignite";
+        break;
+    case K::NebulaGraph:
+        artwork = "nebula";
+        break;
+    case K::SpannerPostgres:
+        artwork = "spanner";
+        break;
+    case K::PrestoSql:
+        artwork = "presto";
+        break;
+    case K::EtcdV2:
+        artwork = "etcd";
+        break;
+    case K::PolarDbMySql:
+    case K::PolarDbPostgres:
+        artwork = "polardb";
+        break;
+    case K::OceanBaseOracle:
+        artwork = "oceanbase";
+        break;
+    case K::Dameng:
+        artwork = "dm";
+        break;
+    default:
+        break;
+    }
+    const auto resource = ":/database-icons/" + artwork + ".png";
+    if (QFile::exists(resource))
+        return QIcon(resource);
+
+    QColor color;
+    QString label;
+    switch (kind) {
+    case K::MySQL:
+        color = QColor("#388db3"); // theme-allow: database brand icon fallback
+        label = "M";
+        break;
+    case K::MariaDB:
+        color = QColor("#86634b"); // theme-allow: database brand icon fallback
+        label = "m";
+        break;
+    case K::PostgreSQL:
+        color = QColor("#426c97"); // theme-allow: database brand icon fallback
+        label = "P";
+        break;
+    case K::Oracle:
+        color = QColor("#cf5553"); // theme-allow: database brand icon fallback
+        label = "O";
+        break;
+    case K::SQLServer:
+        color = QColor("#9c5b63"); // theme-allow: database brand icon fallback
+        label = "T";
+        break;
+    case K::SQLite:
+        color = QColor("#459bb9"); // theme-allow: database brand icon fallback
+        label = "S";
+        break;
+    case K::Dameng:
+        color = QColor("#287e81"); // theme-allow: database brand icon fallback
+        label = "DM";
+        break;
+    case K::TiDB:
+        color = QColor("#986346"); // theme-allow: database brand icon fallback
+        label = "Ti";
+        break;
+    case K::OceanBaseOracle:
+    case K::OceanBase:
+        color = QColor("#7469ad"); // theme-allow: database brand icon fallback
+        label = "B";
+        break;
+    case K::AliyunOss:
+        color = QColor("#e67e22"); // theme-allow: database brand icon fallback
+        label = "OSS";
+        break;
+    case K::TencentCos:
+        color = QColor("#1f80d8"); // theme-allow: database brand icon fallback
+        label = "COS";
+        break;
+    case K::AmazonS3:
+        color = QColor("#c86428"); // theme-allow: database brand icon fallback
+        label = "S3";
+        break;
+    case K::QiniuKodo:
+        color = QColor("#0096c7"); // theme-allow: database brand icon fallback
+        label = "QN";
+        break;
+    case K::Telnet:
+        color = QColor("#5d7085"); // theme-allow: database brand icon fallback
+        label = "TEL";
+        break;
+    case K::SerialPort:
+        color = QColor("#3c8d7a"); // theme-allow: database brand icon fallback
+        label = "COM";
+        break;
+    case K::TcpSocket:
+        color = QColor("#5468b5"); // theme-allow: database brand icon fallback
+        label = "TCP";
+        break;
+    case K::Kubernetes:
+        color = QColor("#326ce5"); // theme-allow: database brand icon fallback
+        label = "K8s";
+        break;
+    case K::Ldap:
+        color = QColor("#7a59a8"); // theme-allow: database brand icon fallback
+        label = "DIR";
+        break;
+    default:
+        color = QColor("#748491"); // theme-allow: database brand icon fallback
+        label = "?";
+        break;
+    }
+    QPixmap pixmap(64, 64);
+    pixmap.fill(Qt::transparent);
+    QPainter p(&pixmap);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.scale(2, 2);
+    p.setPen(QPen(color.darker(120), 1));
+    p.setBrush(color.lighter(155));
+    p.drawRect(QRectF(5, 8, 22, 17));
+    p.drawEllipse(QRectF(5, 20, 22, 9));
+    p.setBrush(color);
+    p.drawEllipse(QRectF(5, 4, 22, 10));
+    p.setPen(color.darker(170));
+    p.setFont(QFont("Arial", 11, QFont::Bold));
+    p.drawText(QRectF(5, 11, 22, 17), Qt::AlignCenter, label);
+    return QIcon(pixmap);
+}
+
+QIcon connectionListIcon(quesail::DatabaseKind kind) {
+    static QHash<int, QIcon> icons;
+    const auto key = static_cast<int>(kind);
+    const auto existing = icons.constFind(key);
+    if (existing != icons.cend())
+        return existing.value();
+    const auto artwork = databaseIcon(kind).pixmap(128, 128);
+    const int margin = qMin(artwork.width(), artwork.height()) / 16;
+    const QIcon icon(artwork.copy(artwork.rect().adjusted(margin, margin, -margin, -margin)));
+    icons.insert(key, icon);
+    return icon;
+}
+
+void EnlargedItemIconDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const {
+    QStyleOptionViewItem item(option);
+    initStyleOption(&item, index);
+    const auto *style = item.widget ? item.widget->style() : QApplication::style();
+    const auto decoration = style->subElementRect(QStyle::SE_ItemViewItemDecoration, &item, item.widget);
+    if (item.icon.isNull() || decoration.isEmpty()) {
+        paintItemContents(painter, *style, item, index);
+        return;
+    }
+    const auto text = style->subElementRect(QStyle::SE_ItemViewItemText, &item, item.widget);
+    const auto artwork = artworkForPainting(item, index);
+    static const QIcon emptyIcon = [] {
+        QPixmap pixmap(64, 64);
+        pixmap.fill(Qt::transparent);
+        return QIcon(pixmap);
+    }();
+    item.icon = emptyIcon;
+    paintItemContents(painter, *style, item, index);
+
+    auto clip = item.rect;
+    if (!item.text.isEmpty() && !text.isEmpty()) {
+        if (decoration.right() < text.left())
+            clip.setRight(text.left() - 1);
+        else if (decoration.left() > text.right())
+            clip.setLeft(text.right() + 1);
+    }
+    const auto mode = !(item.state & QStyle::State_Enabled)   ? QIcon::Disabled
+                      : (item.state & QStyle::State_Selected) ? QIcon::Selected
+                                                              : QIcon::Normal;
+    const auto state = item.state & QStyle::State_Open ? QIcon::On : QIcon::Off;
+    painter->save();
+    painter->setClipRect(clip, Qt::IntersectClip);
+    artwork.paint(painter, artworkRect(decoration), Qt::AlignCenter, mode, state);
+    painter->restore();
+}
+
+QIcon decorateIconWithHealthBadge(const QIcon &baseIcon,
+                                  quesail::CatalogObjectHealth health,
+                                  const quesail::ThemeSpec &themeSpec) {
+    if (baseIcon.isNull() || health == quesail::CatalogObjectHealth::Normal)
+        return baseIcon;
+    constexpr int kLogical = 32;
+    constexpr qreal kDpr = 2.0;
+    QPixmap canvas(int(kLogical * kDpr), int(kLogical * kDpr));
+    canvas.setDevicePixelRatio(kDpr);
+    canvas.fill(Qt::transparent);
+
+    QPainter painter(&canvas);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    baseIcon.paint(&painter, QRect(0, 0, kLogical, kLogical), Qt::AlignCenter, QIcon::Normal, QIcon::Off);
+
+    const QColor badgeFill = health == quesail::CatalogObjectHealth::Invalid
+        ? QColor(themeSpec.colors.danger)
+        : QColor(themeSpec.colors.warning);
+    const QColor haloColor(themeSpec.colors.bgSurface);
+    const QColor optLight(themeSpec.colors.menuPopupSelectedFg);
+    const QColor optDark(themeSpec.colors.textPrimary);
+    const QColor glyphColor =
+        quesail::computeWcagContrastRatio(optLight, badgeFill) >=
+                quesail::computeWcagContrastRatio(optDark, badgeFill)
+            ? optLight
+            : optDark;
+
+    const QPointF center(22.5, 22.5);
+    constexpr qreal radius = 8.4;
+    painter.setPen(QPen(haloColor, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(badgeFill);
+    painter.drawEllipse(center, radius, radius);
+
+    painter.setPen(QPen(glyphColor, 2.6, Qt::SolidLine, Qt::RoundCap));
+    painter.drawLine(QPointF(center.x(), center.y() - 4.7), QPointF(center.x(), center.y() + 0.9));
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(glyphColor);
+    painter.drawEllipse(QPointF(center.x(), center.y() + 4.0), 1.55, 1.55);
+    return QIcon(canvas);
+}
+
+QIcon objectIcon(const QString &kind, bool expandable) {
+    using Icon = QuickActionIcon;
+    static const QHash<QString, Icon> glyphs{{"connection", Icon::Plug},
+                                             {"database", Icon::Database},
+                                             {"schema", Icon::Folder},
+                                             {"table", Icon::Tables},
+                                             {"tables", Icon::Tables},
+                                             {"newTable", Icon::NewTable},
+                                             {"alterTable", Icon::EditTable},
+                                             {"view", Icon::Views},
+                                             {"views", Icon::Views},
+                                             {"materializedView", Icon::Views},
+                                             {"materializedViews", Icon::Views},
+                                             {"function", Icon::Functions},
+                                             {"functions", Icon::Functions},
+                                             {"procedure", Icon::Procedures},
+                                             {"procedures", Icon::Procedures},
+                                             {"query", Icon::Query},
+                                             {"refresh", Icon::Refresh},
+                                             {"column", Icon::Columns},
+                                             {"index", Icon::Key},
+                                             {"indexes", Icon::Key},
+                                             {"primaryKey", Icon::Key},
+                                             {"uniqueKey", Icon::Key},
+                                             {"redisKey", Icon::Key},
+                                             {"redisKeys", Icon::Key},
+                                             {"keys", Icon::Key},
+                                             {"foreignKey", Icon::Link},
+                                             {"foreignKeys", Icon::Link},
+                                             {"check", Icon::Check},
+                                             {"checks", Icon::Check},
+                                             {"trigger", Icon::Triggers},
+                                             {"triggers", Icon::Triggers},
+                                             {"columns", Icon::Columns},
+                                             {"parameter", Icon::Settings},
+                                             {"parameters", Icon::Settings},
+                                             {"package", Icon::Functions},
+                                             {"packages", Icon::Functions},
+                                             {"packageSpec", Icon::Functions},
+                                             {"packageBody", Icon::Procedures},
+                                             {"sequence", Icon::Sequence},
+                                             {"sequences", Icon::Sequence},
+                                             {"querySnippets", Icon::Query},
+                                             {"querySnippet", Icon::Document},
+                                             {"snippetGroup", Icon::Folder},
+                                             {"tableGroup", Icon::Folder},
+                                             {"users", Icon::Users},
+                                             {"events", Icon::Events},
+                                             {"event", Icon::Events},
+                                             {"mongoCollection", Icon::Tables},
+                                             {"mongoCollections", Icon::Tables},
+                                             {"searchIndexes", Icon::Tables},
+                                             {"searchIndex", Icon::Tables},
+                                             {"searchAliases", Icon::Link},
+                                             {"searchAlias", Icon::Link},
+                                             {"searchTemplates", Icon::Document},
+                                             {"searchTemplate", Icon::Document},
+                                             {"constraints", Icon::Check},
+                                             {"vectorDatabase", Icon::Database},
+                                             {"vectorCollection", Icon::Tables},
+                                             {"vectorField", Icon::Columns},
+                                             {"vectorIndex", Icon::Key},
+                                             {"vectorPartition", Icon::Folder},
+                                             {"vectorAlias", Icon::Link},
+                                             {"vectorTenant", Icon::Users},
+                                             {"vectorPropertyIndex", Icon::Key},
+                                             {"hivePartition", Icon::Tables},
+                                             {"hivePartitions", Icon::Tables},
+                                             {"tdChildren", Icon::Tables},
+                                             {"tdStables", Icon::Tables},
+                                             {"iotdbDevice", Icon::Network},
+                                             {"iotdbDevices", Icon::Network},
+                                             {"iotdbMeasurements", Icon::Bi},
+                                             {"neoLabel", Icon::Network},
+                                             {"neoLabels", Icon::Network},
+                                             {"neoType", Icon::Link},
+                                             {"neoTypes", Icon::Link},
+                                             {"nebulaSpace", Icon::Network},
+                                             {"nebulaTag", Icon::Network},
+                                             {"nebulaTags", Icon::Network},
+                                             {"nebulaEdge", Icon::Link},
+                                             {"nebulaEdges", Icon::Link},
+                                             {"etcdDirectory", Icon::Folder},
+                                             {"etcdKey", Icon::Key},
+                                             {"etcdKeys", Icon::Key},
+                                             {"consulKeys", Icon::Key},
+                                             {"consulKey", Icon::Key},
+                                             {"consulPrefix", Icon::Folder},
+                                             {"nacosNamespaces", Icon::Folder},
+                                             {"nacosNamespace", Icon::Folder},
+                                             {"nacosConfig", Icon::Document},
+                                             {"consulAcl", Icon::Protection},
+                                             {"consulToken", Icon::Key},
+                                             {"consulTokens", Icon::Key},
+                                             {"consulRole", Icon::Users},
+                                             {"consulRoles", Icon::Users},
+                                             {"consulPolicy", Icon::Document},
+                                             {"consulPolicies", Icon::Document},
+                                             {"etcdStatus", Icon::Bi},
+                                             {"zooNode", Icon::Network},
+                                             {"zooStatus", Icon::Bi},
+                                             {"nativeWireInfo", Icon::Plug},
+                                             {"httpServiceInfo", Icon::Info},
+                                             {"kafkaBrokers", Icon::Network},
+                                             {"kafkaGroup", Icon::Users},
+                                             {"kafkaGroups", Icon::Users},
+                                             {"kafkaPartition", Icon::Tables},
+                                             {"kafkaTopic", Icon::Message},
+                                             {"kafkaTopics", Icon::Message},
+                                             {"pulsarTenants", Icon::Users},
+                                             {"pulsarTenant", Icon::Users},
+                                             {"pulsarNamespace", Icon::Folder},
+                                             {"pulsarTopic", Icon::Message},
+                                             {"pulsarTopics", Icon::Message},
+                                             {"pulsarPartitions", Icon::Tables},
+                                             {"pulsarPartition", Icon::Tables},
+                                             {"pulsarSubscriptions", Icon::Users},
+                                             {"pulsarSubscription", Icon::Users},
+                                             {"rocketQueue", Icon::Message},
+                                             {"rabbitConsumers", Icon::Users},
+                                             {"rocketBrokers", Icon::Network},
+                                             {"rocketGroup", Icon::Users},
+                                             {"rocketGroups", Icon::Users},
+                                             {"rocketTopic", Icon::Message},
+                                             {"rocketTopics", Icon::Message},
+                                             {"rocketQueues", Icon::Sequence},
+                                             {"rocketOffsets", Icon::Sequence},
+                                             {"salesforceObjects", Icon::Tables},
+                                             {"salesforceObject", Icon::Tables},
+                                             {"salesforceField", Icon::Columns},
+                                             {"mqttTopics", Icon::Message},
+                                             {"mqttTopic", Icon::Message},
+                                             {"pubSubTopic", Icon::Message},
+                                             {"pubSubSubscription", Icon::Message},
+                                             {"serviceBusQueue", Icon::Message},
+                                             {"sqsQueue", Icon::Message},
+                                             {"artemisQueue", Icon::Message},
+                                             {"artemisAddress", Icon::Message},
+                                             {"natsInfo", Icon::Info},
+                                             {"natsStream", Icon::Message},
+                                             {"natsConsumer", Icon::Message},
+                                             {"rabbitQueue", Icon::Message},
+                                             {"rabbitQueues", Icon::Message},
+                                             {"rabbitBindings", Icon::Link},
+                                             {"rabbitExchange", Icon::Compare},
+                                             {"rabbitExchanges", Icon::Compare},
+                                             {"rabbitOverview", Icon::Bi},
+                                             {"rabbitVhost", Icon::Network},
+                                             {"rabbitVhosts", Icon::Network},
+                                             {"ssh_terminal", Icon::Terminal},
+                                             {"ssh_sftp", Icon::Folder},
+                                             {"ssh_forwards", Icon::Network},
+                                             {"ssh_processes", Icon::Bi},
+                                             {"ssh_monitor", Icon::Bi},
+                                             {"ssh_systemd", Icon::Settings},
+                                             {"ssh_nginx", Icon::Document},
+                                             {"ssh_docker", Icon::Tables},
+                                             {"ssh_frp", Icon::Link},
+                                             {"ssh_dns", Icon::Network},
+                                             {"ssh_firewall", Icon::Protection},
+                                             {"ssh_python", Icon::Functions},
+                                             {"ssh_updates", Icon::Refresh},
+                                             {"ssh_file_search", Icon::Search},
+                                             {"storage_bucket", Icon::Folder},
+                                             {"k8s_namespace", Icon::Folder},
+                                             {"k8s_resource_kind", Icon::Tables},
+                                             {"ldap_entry", Icon::Users}};
+    const auto glyph = glyphs.constFind(kind);
+    return quickActionIcon(glyph != glyphs.cend() ? *glyph : expandable ? Icon::Folder : Icon::Document, false);
+}
+
+void setActionIcon(QAction *action, QuickActionIcon icon) {
+    action->setIcon(quickActionIcon(icon, false));
+    action->setIconVisibleInMenu(true);
+}
+
+QMenu *addIconMenu(QMenu &menu, QuickActionIcon icon, const QString &title) {
+    auto *submenu = menu.addMenu(quesail::trText(title));
+    submenu->menuAction()->setProperty("i18nKey", title);
+    setActionIcon(submenu->menuAction(), icon);
+    return submenu;
+}
+
+QString translateErrorText(const QString &text) {
+    if (text.isEmpty())
+        return text;
+    const QString direct = quesail::trText(text);
+    if (direct != text)
+        return direct;
+    const auto translateLine = [](const QString &line) -> QString {
+        if (line.isEmpty())
+            return line;
+        const QString translated = quesail::trText(line);
+        if (translated != line)
+            return translated;
+        // Pack keys for appended status lines (e.g. "\n本次修改已回滚。") start with a leading newline.
+        const QString prefixedKey = QLatin1Char('\n') + line;
+        const QString prefixed = quesail::trText(prefixedKey);
+        if (prefixed != prefixedKey)
+            return prefixed.startsWith(QLatin1Char('\n')) ? prefixed.mid(1) : prefixed;
+        return line;
+    };
+    if (!text.contains(QLatin1Char('\n')))
+        return translateLine(text);
+    QStringList lines = text.split(QLatin1Char('\n'));
+    for (QString &line : lines)
+        line = translateLine(line);
+    return lines.join(QLatin1Char('\n'));
+}
+
+void setTextMenuIcons(QMenu &menu) {
+    using Icon = QuickActionIcon;
+    struct StandardTextAction {
+        Icon icon;
+        const char *i18nKey;
+    };
+    static const QHash<QString, StandardTextAction> actions{
+        {"edit-undo", {Icon::Undo, "撤销"}},
+        {"edit-redo", {Icon::Redo, "重做"}},
+        {"edit-cut", {Icon::Cut, "剪切"}},
+        {"edit-copy", {Icon::Copy, "复制"}},
+        {"edit-paste", {Icon::Paste, "粘贴"}},
+        {"edit-delete", {Icon::Remove, "删除"}},
+        {"select-all", {Icon::SelectAll, "全选"}},
+        {"edit-select-all", {Icon::SelectAll, "全选"}},
+    };
+    for (auto *action : menu.actions()) {
+        const auto it = actions.constFind(action->objectName());
+        if (it == actions.cend())
+            continue;
+        setActionIcon(action, it->icon);
+        const QString key = QString::fromUtf8(it->i18nKey);
+        const QString existingText = action->text();
+        const int tabPos = existingText.indexOf(QLatin1Char('\t'));
+        const QString shortcutSuffix = tabPos >= 0 ? existingText.mid(tabPos) : QString{};
+        action->setProperty("i18nKey", key);
+        action->setText(quesail::trText(key) + shortcutSuffix);
+    }
+}
+
+void setButtonIcon(QToolButton *button, QuickActionIcon icon, const QColor &foreground) {
+    button->setIcon(quickActionIcon(icon, false, foreground));
+    button->setIconSize(QSize(15, 15));
+    // Qt 会在带文字按钮的 sizeHint 里给文字加两个空格的宽度。
+    // 图标和文字从起始边绘制时，这段留白落在文字末端，从左到右排列时在右侧。
+    button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+}
+
+Button::Button(const QString &text, const QString &name, QWidget *parent) : QToolButton(parent) {
+    setText(text);
+    setObjectName(name);
+    setCursor(Qt::PointingHandCursor);
+    setToolButtonStyle(Qt::ToolButtonTextOnly);
+}
+
+Button::Button(const QString &text, const QString &name, QuickActionIcon icon, QWidget *parent)
+    : Button(text, name, parent) {
+    setButtonIcon(this, icon);
+}
+
+QSize Button::sizeHint() const {
+    auto hint = QToolButton::sizeHint();
+    QStyleOptionToolButton option;
+    initStyleOption(&option);
+    const auto reserved =
+        QStyleOptionToolButton::HasMenu | QStyleOptionToolButton::MenuButtonPopup | QStyleOptionToolButton::Arrow;
+    if (option.toolButtonStyle == Qt::ToolButtonTextBesideIcon && !option.icon.isNull() && !option.text.isEmpty() &&
+        !(option.features & reserved)) {
+        // 扣除 Qt 在文字末端多计的两个空格，保留样式表定义的内边距和最小宽度。
+        const int extra = 2 * option.fontMetrics.horizontalAdvance(QLatin1Char(' '));
+        hint.setWidth(qMax(minimumWidth(), hint.width() - extra));
+    }
+    return hint;
+}
+
+QPixmap DatabaseErrorDialog::errorIcon() {
+    const auto c = activeThemeSpec().colors;
+    QPixmap tile(76, 76);
+    tile.setDevicePixelRatio(2);
+    tile.fill(Qt::transparent);
+    QPainter painter(&tile);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(c.badgeProdBg));
+    painter.drawRoundedRect(QRectF(0, 0, 38, 38), 9, 9);
+    painter.setPen(QPen(QColor(c.danger), 1.75, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(Qt::NoBrush);
+    QPainterPath outline;
+    outline.moveTo(17, 10.5);
+    outline.quadTo(19, 7, 21, 10.5);
+    outline.lineTo(29.5, 25);
+    outline.quadTo(31.2, 28, 27.5, 28);
+    outline.lineTo(10.5, 28);
+    outline.quadTo(6.8, 28, 8.5, 25);
+    outline.closeSubpath();
+    painter.drawPath(outline);
+    painter.drawLine(QPointF(19, 15.5), QPointF(19, 20.5));
+    painter.drawPoint(QPointF(19, 24));
+    return tile;
+}
+
+DatabaseErrorDialog::DatabaseErrorDialog(QWidget *parent) : Dialog(parent) {
+    setObjectName("databaseErrorDialog");
+    setWindowModality(Qt::NonModal);
+    setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+    resize(620, 320);
+    setMinimumSize(490, 250);
+    const auto spec = activeThemeSpec();
+    const auto &c = spec.colors;
+    const auto &ed = spec.editor;
+    setStyleSheet(QStringLiteral(R"(
+        QDialog#databaseErrorDialog { color:%1; background:%2; }
+        QWidget#databaseErrorHeader, QWidget#databaseErrorBody { background:%2; }
+        QLabel#databaseErrorTitle { font-size:16px; font-weight:600; color:%1; background:transparent; border:0; }
+        QLabel#databaseErrorSubtitle { font-size:12px; color:%3; background:transparent; border:0; }
+        QLabel#databaseErrorCopied { font-size:12px; color:%4; background:transparent; border:0; }
+        QPlainTextEdit#databaseErrorDetails {
+            background:%5; border:1px solid %6; border-radius:7px;
+            padding:10px 12px; color:%1;
+            selection-background-color:%7; selection-color:%8;
+        }
+        QWidget#databaseErrorFooter { background:%9; border-top:1px solid %6; }
+        QDialog#databaseErrorDialog QPushButton {
+            background:%2; border:1px solid %10; border-radius:6px;
+            min-height:20px; min-width:64px; padding:5px 14px; color:%1;
+        }
+        QDialog#databaseErrorDialog QPushButton:hover { background:%11; border-color:%12; }
+        QDialog#databaseErrorDialog QPushButton:pressed { background:%13; }
+        QDialog#databaseErrorDialog QPushButton:focus { border:2px solid %12; padding:4px 13px; }
+        QDialog#databaseErrorDialog QPushButton[primary="true"] {
+            background:%14; border-color:%14; color:white;
+        }
+        QDialog#databaseErrorDialog QPushButton[primary="true"]:hover {
+            background:%15; border-color:%15;
+        }
+    )")
+                      .arg(c.textPrimary, c.bgSurface, c.textSecondary, c.accentText,
+                           c.bgCanvas, c.borderSubtle, ed.selectionBg, ed.selectionFg,
+                           c.bgPanelHeader, c.border, c.bgHover, c.borderFocus,
+                           c.bgPressed, c.accent, c.accentHover));
+
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+
+    auto *header = new QWidget(this);
+    header->setObjectName("databaseErrorHeader");
+    auto *heading = new QHBoxLayout(header);
+    heading->setContentsMargins(20, 16, 20, 12);
+    heading->setSpacing(12);
+    auto *artwork = new QLabel(header);
+    artwork->setPixmap(errorIcon());
+    heading->addWidget(artwork, 0, Qt::AlignTop);
+
+    auto *titleColumn = new QVBoxLayout;
+    titleColumn->setSpacing(2);
+    titleLabel_ = new QLabel(header);
+    titleLabel_->setObjectName("databaseErrorTitle");
+    titleLabel_->setTextFormat(Qt::PlainText);
+    titleLabel_->setWordWrap(true);
+    auto *subtitle = new QLabel("操作未能完成，可查看下方详细信息或复制完整错误。", header);
+    subtitle->setObjectName("databaseErrorSubtitle");
+    subtitle->setTextFormat(Qt::PlainText);
+    subtitle->setWordWrap(true);
+    titleColumn->addWidget(titleLabel_);
+    titleColumn->addWidget(subtitle);
+    heading->addLayout(titleColumn, 1);
+    layout->addWidget(header);
+
+    auto *body = new QWidget(this);
+    body->setObjectName("databaseErrorBody");
+    auto *bodyLayout = new QVBoxLayout(body);
+    bodyLayout->setContentsMargins(20, 0, 20, 16);
+    details_ = new QPlainTextEdit(body);
+    details_->setObjectName("databaseErrorDetails");
+    details_->setAccessibleName("错误详情");
+    details_->setReadOnly(true);
+    details_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    details_->setMinimumHeight(110);
+    bodyLayout->addWidget(details_, 1);
+    layout->addWidget(body, 1);
+
+    auto *footer = new QWidget(this);
+    footer->setObjectName("databaseErrorFooter");
+    footer->setAttribute(Qt::WA_StyledBackground);
+    auto *actions = new QHBoxLayout(footer);
+    actions->setContentsMargins(16, 11, 16, 11);
+    actions->setSpacing(10);
+    auto *copy = new PushButton("复制完整错误", footer);
+    copy->setObjectName("copyDatabaseError");
+    copy->setAutoDefault(false);
+    copiedHint_ = new QLabel("已复制", footer);
+    copiedHint_->setObjectName("databaseErrorCopied");
+    copiedHint_->setTextFormat(Qt::PlainText);
+    copiedHint_->hide();
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok, footer);
+    if (auto *ok = buttons->button(QDialogButtonBox::Ok)) {
+        ok->setText("确定");
+        ok->setProperty("primary", true);
+        ok->setDefault(true);
+    }
+    actions->addWidget(copy);
+    actions->addWidget(copiedHint_);
+    actions->addStretch();
+    actions->addWidget(buttons);
+    layout->addWidget(footer);
+
+    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    connect(this, &QDialog::finished, this, [this] {
+        details_->clear();
+        copiedHint_->hide();
+    });
+    connect(copy, &QPushButton::clicked, this, [this] {
+        QApplication::clipboard()->setText(details_->toPlainText());
+        copiedHint_->show();
+    });
+}
+
+void DatabaseErrorDialog::setError(const QString &title, const QString &detail) {
+    const QString translatedTitle = quesail::trText(title);
+    setWindowTitle(translatedTitle);
+    titleLabel_->setText(translatedTitle);
+    copiedHint_->hide();
+    details_->setPlainText(translateErrorText(detail));
+    details_->moveCursor(QTextCursor::Start);
+}
+
+} // namespace quesail::ui

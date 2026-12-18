@@ -1,7 +1,7 @@
 #include "quesail/postgres_routine.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/package_design.hpp"
-#include "quesail/database_tools.hpp"
+#include "quesail/database_scope.hpp"
 #include "quesail/source_design.hpp"
 #include "postgres_catalog_names.hpp"
 #include "dolt_catalog.hpp"

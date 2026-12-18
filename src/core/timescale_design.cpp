@@ -1,5 +1,5 @@
 #include "quesail/timescale_design.hpp"
-#include "quesail/database_tools.hpp"
+#include "quesail/database_scope.hpp"
 #include <QDateTime>
 #include <QRegularExpression>
 #include <QSet>

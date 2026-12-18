@@ -1,5 +1,5 @@
 #include "quesail/innodb_tablespace_transport.hpp"
-#include "quesail/database_tools.hpp"
+#include "quesail/database_scope.hpp"
 #include "quesail/table_design.hpp"
 #include "mysql_server_error.hpp"
 #include <QVersionNumber>

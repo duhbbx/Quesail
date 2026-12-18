@@ -1,4 +1,4 @@
-#include "components.hpp"
+#include "theme_style.hpp"
 #include "quesail/i18n.hpp"
 
 #include <QDir>
