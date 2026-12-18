@@ -1339,6 +1339,87 @@ void testPhase39MainParserFullDmlCteExprDdlEvents() {
   }
 }
 
+void testPhase41AllQuickFixesViaCstEditorAndLosslessFormat() {
+  compiler::MemoryCatalog catalog;
+  compiler::TableDefinition usersDef;
+  usersDef.name = "users";
+  usersDef.columns.push_back({"id", compiler::ValueType::Integer});
+  usersDef.columns.push_back({"email", compiler::ValueType::String});
+  catalog.tables.push_back(usersDef);
+
+  compiler::TableDefinition ordersDef;
+  ordersDef.name = "orders";
+  ordersDef.columns.push_back({"id", compiler::ValueType::Integer});
+  ordersDef.columns.push_back({"user_id", compiler::ValueType::Integer});
+  catalog.tables.push_back(ordersDef);
+
+  auto applyFixById = [&](const std::string &sql, const std::string &fixId,
+                          std::size_t cursorPos) -> std::string {
+    const auto comp = compiler::compile(Dialect::PostgreSQL, sql, {}, &catalog);
+    CST_REQUIRE(comp != nullptr);
+    const auto fixes = compiler::computeSqlQuickFixes(Dialect::PostgreSQL, sql, *comp, &catalog,
+                                                      {}, cursorPos);
+    for (const auto &f : fixes) {
+      if (f.id == fixId) return applyEditsDescending(sql, f.edits);
+    }
+    return {};
+  };
+
+  // 1. Migrated QuickFixes preserve surrounding comments verbatim
+  {
+    const std::string sql = "SELECT /* keep-comment */ emial FROM users u;";
+    const auto fixed = applyFixById(sql, "fix.did_you_mean", sql.find("emial") + 1);
+    CST_REQUIRE(fixed == "SELECT /* keep-comment */ email FROM users u;");
+  }
+  {
+    const std::string sql = "SELECT /* ambig */ id FROM users u JOIN orders o ON u.id = o.user_id;";
+    const auto fixed = applyFixById(sql, "fix.qualify_column", sql.find("id FROM") + 1);
+    CST_REQUIRE(!fixed.empty() && fixed.find("/* ambig */") != std::string::npos);
+  }
+  {
+    const std::string sql = "SELECT u.id FROM users u JOIN orders u ON u.id = u.user_id;";
+    const auto fixed = applyFixById(sql, "fix.rename_duplicate_alias", sql.find("orders u") + 7);
+    CST_REQUIRE(!fixed.empty() && fixed.find("u_2") != std::string::npos);
+  }
+  {
+    const std::string sql = "SELECT /* in */ id FROM users WHERE id IN (1, 2, 3);";
+    const auto fixed = applyFixById(sql, "fix.in_list_to_or_chain", sql.find("IN (") + 1);
+    CST_REQUIRE(fixed.find("/* in */") != std::string::npos &&
+                fixed.find("id = 1 OR id = 2 OR id = 3") != std::string::npos);
+  }
+  {
+    const std::string sql = "SELECT /* comma */ u.id, o.user_id FROM users u, orders o WHERE u.id = o.user_id AND u.id > 0;";
+    const auto fixed = applyFixById(sql, "fix.comma_join_to_inner_join", sql.find("users u") + 1);
+    CST_REQUIRE(fixed.find("/* comma */") != std::string::npos &&
+                fixed.find("INNER JOIN") != std::string::npos);
+  }
+  {
+    const std::string sql = "SELECT /* subq */ s.id FROM (SELECT id FROM users) s;";
+    const auto fixed = applyFixById(sql, "fix.extract_subquery_to_cte", sql.find("FROM users"));
+    CST_REQUIRE(fixed.find("WITH s AS") != std::string::npos &&
+                fixed.find("/* subq */") != std::string::npos);
+  }
+
+  // 2. formatStatementRangePreservingTrivia leaves sibling statements and edge comments byte-identical
+  {
+    const std::string stmt1 = "select   1   as   keep_verbatim;\n";
+    const std::string leadComment = "-- header comment must survive\n";
+    const std::string stmt2 = "select id,email from users where id=1;";
+    const std::string trailComment = " /* inline tail */";
+    const std::string stmt3 = "\nselect   2  as  also_verbatim;";
+    const std::string full = stmt1 + leadComment + stmt2 + trailComment + stmt3;
+
+    const std::size_t off = stmt1.size() + leadComment.size() + 3;
+    const auto res = formatStatementRangePreservingTrivia(
+        Dialect::PostgreSQL, full, {off, off + 10});
+    CST_REQUIRE(res.ok);
+    CST_REQUIRE(res.newText.rfind(stmt1 + leadComment, 0) == 0);
+    const std::string tail = trailComment + stmt3;
+    CST_REQUIRE(res.newText.compare(res.newText.size() - tail.size(), tail.size(), tail) == 0);
+    CST_REQUIRE(res.newText.find("FROM users") != std::string::npos);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1363,6 +1444,7 @@ int main() {
   testPhase37SyntaxMapBidirectionalAnchoring();
   testPhase37MainParserCstEventStreamPilot();
   testPhase39MainParserFullDmlCteExprDdlEvents();
-  std::cout << "quesail-sql-cst-tests (Phases 28-39) passed\n";
+  testPhase41AllQuickFixesViaCstEditorAndLosslessFormat();
+  std::cout << "quesail-sql-cst-tests (Phases 28-41) passed\n";
   return 0;
 }

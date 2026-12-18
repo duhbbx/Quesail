@@ -1,4 +1,5 @@
 #include "quesail/sql/cst/editor.hpp"
+#include "quesail/sql/cst/green_cache.hpp"
 #include <algorithm>
 
 namespace quesail::sql::cst {
@@ -98,6 +99,13 @@ bool CstEditor::replaceRange(SourceRange range, std::string replacementSql) {
 
 bool CstEditor::replaceNode(const RedNode &target, std::string replacementSql) {
   return replaceRange(target.textRange(), std::move(replacementSql));
+}
+
+bool CstEditor::replaceInnerContentPreservingEdgeTrivia(const RedNode &target,
+                                                      std::string newInnerSql) {
+  const SourceRange inner = target.textRange();
+  if (inner.end <= inner.begin || inner.end > source_.size()) return false;
+  return replaceRange(inner, std::move(newInnerSql));
 }
 
 bool CstEditor::replaceTokenText(const RedNode &tokenNode, std::string newTokenText) {
@@ -235,6 +243,81 @@ CstEditResult CstEditor::commit(bool rebuildCst) const {
     res.newGreen = parseSqlCst(dialect_, res.newText, options_, cache_).green;
   }
   return res;
+}
+
+CstEditResult formatStatementRangePreservingTrivia(
+    compiler::Dialect dialect,
+    std::string_view source,
+    compiler::SourceRange targetRange,
+    const compiler::FormatStyle &style,
+    const compiler::FormatOptions &formatOptions,
+    GreenNodeCache *cache) {
+  CstEditResult res;
+  if (targetRange.begin > source.size() || targetRange.end > source.size() ||
+      targetRange.end < targetRange.begin) {
+    res.ok = false;
+    res.error = "Format target range out of source bounds";
+    return res;
+  }
+
+  GreenNodeCache localCache;
+  GreenNodeCache *useCache = cache ? cache : &localCache;
+  const CstParseResult cst = parseSqlCst(dialect, source, formatOptions.language, useCache);
+  const auto root = cst.redRoot();
+  if (!root) {
+    res.ok = false;
+    res.error = "Failed to parse CST root";
+    return res;
+  }
+
+  std::shared_ptr<const RedNode> stmtNode;
+  if (targetRange.end > targetRange.begin) {
+    stmtNode = root->deepestNodeAt(targetRange.begin);
+  } else if (!source.empty()) {
+    const std::size_t probe = std::min(targetRange.begin, source.size() - 1);
+    stmtNode = root->deepestNodeAt(probe);
+  }
+  while (stmtNode && stmtNode->kind() != SyntaxKind::Statement) {
+    stmtNode = stmtNode->parentNode();
+  }
+  if (!stmtNode) {
+    CstEditor editor(dialect, source, root, formatOptions.language, useCache);
+    stmtNode = editor.findNodeCovering(targetRange, SyntaxKind::Statement);
+  }
+  if (!stmtNode) {
+    res.ok = false;
+    res.error = "No enclosing statement CST node found for target range";
+    return res;
+  }
+
+  const SourceRange inner = stmtNode->textRange();
+  if (inner.end <= inner.begin || inner.end > source.size()) {
+    res.ok = false;
+    res.error = "Enclosing statement has empty inner text range";
+    return res;
+  }
+
+  const std::string innerSql(source.substr(inner.begin, inner.end - inner.begin));
+  compiler::FormatStyle adjustedStyle = style;
+  adjustedStyle.finalNewline = false;
+  auto formatted = compiler::formatSql(dialect, innerSql, adjustedStyle, formatOptions);
+  if (!formatted.ok()) {
+    res.ok = false;
+    res.error = formatted.diagnostics.front().message;
+    return res;
+  }
+  while (!formatted.sql.empty() &&
+         (formatted.sql.back() == '\n' || formatted.sql.back() == '\r')) {
+    formatted.sql.pop_back();
+  }
+
+  CstEditor editor(dialect, source, root, formatOptions.language, useCache);
+  if (!editor.replaceInnerContentPreservingEdgeTrivia(*stmtNode, std::move(formatted.sql))) {
+    res.ok = false;
+    res.error = "Failed to queue lossless statement replacement";
+    return res;
+  }
+  return editor.commit(/*rebuildCst=*/cache != nullptr);
 }
 
 } // namespace quesail::sql::cst

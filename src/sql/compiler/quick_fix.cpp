@@ -214,6 +214,14 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
     auto res = editor.commit(false);
     return res.ok ? std::move(res.edits) : std::vector<TextEdit>{};
   };
+  auto commitBatchEdits = [&](const std::vector<TextEdit> &batch) {
+    cst::CstEditor editor(dialect, source, getCstRoot());
+    for (const auto &e : batch) {
+      if (!editor.replaceRange(e.range, e.replacement)) return std::vector<TextEdit>{};
+    }
+    auto res = editor.commit(false);
+    return res.ok ? std::move(res.edits) : std::vector<TextEdit>{};
+  };
 
   // Fullwidth punctuation cleanup outside string/comment/quoted-identifier tokens.
   {
@@ -283,7 +291,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
         pushFix({"fix.replace_fullwidth_punctuation",
                  "Replace fullwidth punctuation with ASCII equivalents",
                  true,
-                 std::move(fullwidthEdits)});
+                 commitBatchEdits(fullwidthEdits)});
       }
     }
   }
@@ -318,7 +326,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
         pushFix({"fix.did_you_mean",
                  "Replace with '" + cand + "'",
                  i == 0,
-                 {{diag.range, formatIdent(dialect, cand)}}});
+                 commitSingleEdit(diag.range, formatIdent(dialect, cand))});
       }
     }
 
@@ -352,7 +360,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
         pushFix({"fix.did_you_mean",
                  "Replace with '" + cand + "'",
                  i == 0,
-                 {{diag.range, formatIdent(dialect, cand)}}});
+                 commitSingleEdit(diag.range, formatIdent(dialect, cand))});
       }
     }
 
@@ -373,7 +381,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
         pushFix({"fix.qualify_column",
                  "Qualify as '" + qualified + "'",
                  first,
-                 {{diag.range, qualified}}});
+                 commitSingleEdit(diag.range, qualified)});
         first = false;
       }
     }
@@ -477,7 +485,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
         pushFix({"fix.rename_duplicate_alias",
                  "Rename duplicate alias to '" + candidate + "'",
                  true,
-                 {{diag.range, formatIdent(dialect, candidate)}}});
+                 commitSingleEdit(diag.range, formatIdent(dialect, candidate))});
       }
     }
   }
@@ -625,7 +633,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
         pushFix({"fix.extract_subquery_to_cte",
                  "Extract subquery as CTE '" + tbl.alias + "'",
                  false,
-                 {*cteInsert, TextEdit{{derivedBegin, derivedEnd}, cteIdent}}});
+                 commitBatchEdits({*cteInsert, TextEdit{{derivedBegin, derivedEnd}, cteIdent}})});
       }
     }
 
@@ -663,7 +671,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
         pushFix({"fix.in_list_to_or_chain",
                  neg ? "Convert NOT IN list to AND chain" : "Convert IN list to OR chain",
                  false,
-                 {{e.origin, replacement}}});
+                 commitSingleEdit(e.origin, replacement)});
       }
     }
 
@@ -722,7 +730,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
         pushFix({"fix.qualify_columns",
                  "Qualify unqualified column references",
                  false,
-                 std::move(edits)});
+                 commitBatchEdits(edits)});
       }
     }
 
@@ -842,7 +850,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
       pushFix({"fix.comma_join_to_inner_join",
                "Convert comma join to explicit INNER JOIN",
                false,
-               std::move(edits)});
+               commitBatchEdits(edits)});
     }
 
     // 4e. Phase 32: Expand SELECT * / SELECT alias.* from catalog metadata
@@ -1158,7 +1166,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
           pushFix({"fix.inline_cte",
                    "Inline single-use CTE '" + cte.name + "'",
                    false,
-                   {{*delRange, ""}, {consumer->sourceNameOrigin, repRef}}});
+                   commitBatchEdits({{*delRange, ""}, {consumer->sourceNameOrigin, repRef}})});
         }
       }
     }

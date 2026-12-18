@@ -1,5 +1,6 @@
 #pragma once
 
+#include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include <cstddef>
 #include <memory>
@@ -39,6 +40,7 @@ public:
   std::shared_ptr<const RedNode> findExactToken(compiler::SourceRange range) const;
 
   bool replaceNode(const RedNode &target, std::string replacementSql);
+  bool replaceInnerContentPreservingEdgeTrivia(const RedNode &target, std::string newInnerSql);
   bool replaceTokenText(const RedNode &tokenNode, std::string newTokenText);
   bool replaceRange(compiler::SourceRange range, std::string replacementSql);
   bool insertBefore(const RedNode &anchor,
@@ -67,5 +69,17 @@ private:
   GreenNodeCache *cache_ = nullptr;
   std::vector<PendingEdit> edits_;
 };
+
+/**
+ * Formats the statement covering targetRange while keeping leading/trailing
+ * trivia (including comments) and all sibling statements byte-identical.
+ */
+CstEditResult formatStatementRangePreservingTrivia(
+    compiler::Dialect dialect,
+    std::string_view source,
+    compiler::SourceRange targetRange,
+    const compiler::FormatStyle &style = {},
+    const compiler::FormatOptions &formatOptions = {},
+    GreenNodeCache *cache = nullptr);
 
 } // namespace quesail::sql::cst
