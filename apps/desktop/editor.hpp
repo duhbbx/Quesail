@@ -225,6 +225,9 @@ public:
     bool shouldConvertTypedFullwidthSemicolon(const QString &prefixText) const;
     bool expandAstSelection();
     bool shrinkAstSelection();
+    std::pair<quesail::sql::compiler::Dialect, quesail::sql::compiler::LanguageOptions> sqlCompilerContext() const {
+        return editorCompilerContext();
+    }
     bool insertSnippetWithPlaceholders(const QString &rawSnippet);
     bool advanceSnippetTabStop();
     // Multi-cursor editing (Cmd+D / Esc)

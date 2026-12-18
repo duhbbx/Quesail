@@ -85,6 +85,7 @@ public:
   sc::SqlExtension extension = sc::SqlExtension::None;
   sc::ServerVersionOptions versions;
   QString source, global, script;
+  std::optional<sc::SourceRange> selectionByteRange;
   std::optional<sc::FormatStyle> style;
   bool editorDraft = false;
   std::shared_ptr<std::atomic_bool> cancel =
@@ -104,9 +105,11 @@ public:
       };
       options.language.limits.sourceBytes = 1024 * 1024;
       const auto bytes = source.toUtf8();
-      result =
-          sc::formatSql(dialect, bytes.toStdString(),
-                        style ? *style : styleFor(global, script), options);
+      const auto styleToUse = style ? *style : styleFor(global, script);
+      result = selectionByteRange
+                   ? sc::formatSqlRange(dialect, bytes.toStdString(), *selectionByteRange,
+                                        styleToUse, options)
+                   : sc::formatSql(dialect, bytes.toStdString(), styleToUse, options);
     } catch (const std::exception &error) {
       result.diagnostics.push_back(
           {sc::DiagnosticCode::InvalidQueryShape, {}, error.what()});
@@ -440,15 +443,21 @@ void formatEditorAsync(SqlEditor *editor, sc::Dialect dialect,
   }
   registerResult();
   auto cursor = editor->textCursor();
-  const int begin = cursor.hasSelection() ? cursor.selectionStart() : 0;
+  const bool hasSelection = cursor.hasSelection();
+  const QString fullDocumentText = editor->toPlainText();
+  const bool useCstRange = hasSelection && !editor->largeDocument() &&
+                           fullDocumentText.toUtf8().size() <= 1024 * 1024;
+  const int selStart = hasSelection ? cursor.selectionStart() : 0;
   const int textLength = editor->document()->characterCount() - 1;
-  const int end = cursor.hasSelection() ? cursor.selectionEnd() : textLength;
+  const int selEnd = hasSelection ? cursor.selectionEnd() : textLength;
+  const int begin = useCstRange ? 0 : selStart;
+  const int end = useCstRange ? textLength : selEnd;
   if (end - begin > 1024 * 1024) {
     formatSlots.release();
     finished("格式化上限为 1 MiB，请选中较小的完整语句。");
     return;
   }
-  const auto selected = editor->selectedSqlOrAll();
+  const auto selected = useCstRange ? fullDocumentText : editor->selectedSqlOrAll();
   if (selected.toUtf8().size() > 1024 * 1024) {
     formatSlots.release();
     finished("格式化上限为 1 MiB，请选中较小的完整语句。");
@@ -462,6 +471,13 @@ void formatEditorAsync(SqlEditor *editor, sc::Dialect dialect,
   task->extension = editor->sqlExtension();
   task->versions = editor->serverVersions();
   task->source = selected;
+  if (useCstRange) {
+    const std::size_t byteBegin =
+        std::size_t(fullDocumentText.left(qBound(0, selStart, fullDocumentText.size())).toUtf8().size());
+    const std::size_t byteEnd =
+        std::size_t(fullDocumentText.left(qBound(selStart, selEnd, fullDocumentText.size())).toUtf8().size());
+    task->selectionByteRange = sc::SourceRange{byteBegin, byteEnd};
+  }
   task->global = globalConfig;
   task->script = scriptPath;
   auto flag = task->cancel;
@@ -490,17 +506,39 @@ void formatEditorAsync(SqlEditor *editor, sc::Dialect dialect,
         int newPosition = begin;
         const auto byte =
             selected.left(qMax(0, originalPosition - begin)).toUtf8().size();
-        for (const auto &mapping : result.mapping) {
-          if (mapping.before.end >= std::size_t(byte)) {
-            const auto offset = std::min<std::size_t>(
-                byte > int(mapping.before.begin) ? byte - mapping.before.begin
-                                                 : 0,
-                mapping.after.end - mapping.after.begin);
-            newPosition =
-                begin + QString::fromUtf8(result.sql.data(),
-                                          int(mapping.after.begin + offset))
-                            .size();
-            break;
+        if (useCstRange && !result.mapping.empty()) {
+          if (std::size_t(byte) <= result.mapping.front().before.begin) {
+            newPosition = originalPosition;
+          } else if (std::size_t(byte) >= result.mapping.back().before.end) {
+            newPosition = originalPosition + (int(output.size()) - int(selected.size()));
+          } else {
+            for (const auto &mapping : result.mapping) {
+              if (mapping.before.end >= std::size_t(byte)) {
+                const auto offset = std::min<std::size_t>(
+                    byte > int(mapping.before.begin) ? byte - mapping.before.begin
+                                                     : 0,
+                    mapping.after.end - mapping.after.begin);
+                newPosition =
+                    begin + QString::fromUtf8(result.sql.data(),
+                                              int(mapping.after.begin + offset))
+                                .size();
+                break;
+              }
+            }
+          }
+        } else {
+          for (const auto &mapping : result.mapping) {
+            if (mapping.before.end >= std::size_t(byte)) {
+              const auto offset = std::min<std::size_t>(
+                  byte > int(mapping.before.begin) ? byte - mapping.before.begin
+                                                   : 0,
+                  mapping.after.end - mapping.after.begin);
+              newPosition =
+                  begin + QString::fromUtf8(result.sql.data(),
+                                            int(mapping.after.begin + offset))
+                              .size();
+              break;
+            }
           }
         }
         auto edit = editor->textCursor();
@@ -927,6 +965,11 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   sqlLintDisabledRules->setPlaceholderText("例如 lint.select_star, lint.missing_where");
   sqlLintDisabledRules->setText(settings.sqlLintDisabledRules.join(QStringLiteral(", ")));
   editor->addRow("禁用的 Lint 规则", sqlLintDisabledRules, "使用逗号分隔规则 ID，列出的规则将不再提示。");
+  auto *sqlLintRuleConfigJson = new quesail::ui::TextInput;
+  sqlLintRuleConfigJson->setObjectName("settingsSqlLintRuleConfigJson");
+  sqlLintRuleConfigJson->setPlaceholderText("{\"QSQL001\":\"off\",\"QSQL006\":\"error\"}");
+  sqlLintRuleConfigJson->setText(settings.sqlLintRuleConfigJson);
+  editor->addRow("规则级别 JSON 配置", sqlLintRuleConfigJson, "覆盖内置 SQL 检查规则级别，支持 error / warning / info / hint / off。");
   editor->section("数据库调试");
   auto *debugKeymap = new quesail::ui::Select;
   debugKeymap->setObjectName("settingsDebugKeymap");
@@ -1827,6 +1870,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
         }
         settings.sqlLintDisabledRules = rules;
       }
+      settings.sqlLintRuleConfigJson = sqlLintRuleConfigJson->text().trimmed();
       settings.queryRowLimit = rowLimit->currentData().toInt();
       settings.queryStatementLimit = queryStatements->value();
       settings.sqlFileStatementLimit = fileStatements->value();

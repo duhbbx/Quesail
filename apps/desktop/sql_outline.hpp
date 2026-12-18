@@ -24,6 +24,8 @@ public:
     ~SqlEditorArea() override;
     bool outlineOpen() const;
     void setOutlineOpen(bool open);
+    QStringList breadcrumbLabels() const;
+    void refreshBreadcrumbsNow();
 
 protected:
     void showEvent(QShowEvent *) override;
@@ -32,6 +34,7 @@ protected:
 private:
     void observeDocument();
     void refresh();
+    void scheduleBreadcrumbs();
     void launch();
     void showOutline(const quesail::sql::compiler::SqlOutline &result, const QVector<int> &offsets);
     void nodeMenu(const QPoint &position);
@@ -43,10 +46,15 @@ private:
     SqlEditor *editor_;
     QToolButton *toggle_;
     QWidget *outline_;
+    QWidget *editorContainer_ = nullptr;
+    QWidget *breadcrumbsBar_ = nullptr;
     quesail::ui::ObjectTree *tree_;
     QLabel *status_;
     QTimer debounce_;
+    QTimer breadcrumbDebounce_;
+    QStringList breadcrumbLabels_;
     QMetaObject::Connection documentChanged_;
+    QMetaObject::Connection cursorChanged_;
     std::shared_ptr<std::atomic_bool> cancel_;
     quint64 generation_ = 0, shownGeneration_ = 0;
     bool running_ = false;

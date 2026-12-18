@@ -3,16 +3,20 @@
 #include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "editor.hpp"
+#include "editor_offsets.hpp"
 #include "quesail/sql/compiler/outline.hpp"
+#include "quesail/sql/cst/syntax_tree.hpp"
 
 #include <QApplication>
 #include <QClipboard>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QPersistentModelIndex>
 #include <QRunnable>
 #include <QScopeGuard>
 #include <QSet>
 #include <QSignalBlocker>
+#include <QToolButton>
 #include <QTreeWidgetItemIterator>
 #include <QTextBlock>
 #include "quesail/sql/compiler/worker_stack.hpp"
@@ -165,10 +169,31 @@ SqlEditorArea::SqlEditorArea(SqlEditor *editor, QToolButton *outlineToggle, bool
     status_->setTextFormat(Qt::PlainText);
     layout->addWidget(status_);
     addWidget(outline_);
-    addWidget(editor_);
+    editorContainer_ = new QWidget(this);
+    editorContainer_->setObjectName("sqlEditorContainer");
+    auto *editorBox = new QVBoxLayout(editorContainer_);
+    editorBox->setContentsMargins(0, 0, 0, 0);
+    editorBox->setSpacing(0);
+    breadcrumbsBar_ = new QWidget(editorContainer_);
+    breadcrumbsBar_->setObjectName("sqlBreadcrumbsBar");
+    breadcrumbsBar_->setFixedHeight(24);
+    auto *crumbLayout = new QHBoxLayout(breadcrumbsBar_);
+    crumbLayout->setContentsMargins(8, 1, 8, 1);
+    crumbLayout->setSpacing(2);
+    crumbLayout->addStretch(1);
+    breadcrumbsBar_->hide();
+    editorBox->addWidget(breadcrumbsBar_);
+    editorBox->addWidget(editor_, 1);
+    addWidget(editorContainer_);
     setStretchFactor(0, 0);
     setStretchFactor(1, 1);
     setSizes({226, 650});
+
+    breadcrumbDebounce_.setSingleShot(true);
+    connect(&breadcrumbDebounce_, &QTimer::timeout, this, &SqlEditorArea::refreshBreadcrumbsNow);
+    connect(editor_, &QPlainTextEdit::cursorPositionChanged, this, &SqlEditorArea::scheduleBreadcrumbs);
+    connect(editor_, &SqlEditor::highlightDialectChanged, this, &SqlEditorArea::scheduleBreadcrumbs);
+    connect(editor_, &SqlEditor::largeDocumentChanged, this, &SqlEditorArea::scheduleBreadcrumbs);
 
     toggle_->setCheckable(true);
     toggle_->setToolTip("显示或隐藏当前编辑器的 SQL 结构导航");
@@ -215,8 +240,113 @@ void SqlEditorArea::hideEvent(QHideEvent *event) {
 
 void SqlEditorArea::observeDocument() {
     disconnect(documentChanged_);
-    documentChanged_ = connect(editor_->document(), &QTextDocument::contentsChanged, this, &SqlEditorArea::refresh);
+    documentChanged_ = connect(editor_->document(), &QTextDocument::contentsChanged, this, [this] {
+        refresh();
+        scheduleBreadcrumbs();
+    });
     refresh();
+    scheduleBreadcrumbs();
+}
+
+QStringList SqlEditorArea::breadcrumbLabels() const {
+    return breadcrumbLabels_;
+}
+
+void SqlEditorArea::scheduleBreadcrumbs() {
+    breadcrumbDebounce_.start(75);
+}
+
+void SqlEditorArea::refreshBreadcrumbsNow() {
+    if (!breadcrumbsBar_ || !editor_) return;
+    breadcrumbLabels_.clear();
+    auto *lay = qobject_cast<QHBoxLayout *>(breadcrumbsBar_->layout());
+    if (!lay) return;
+    while (lay->count() > 0) {
+        QLayoutItem *item = lay->takeAt(0);
+        if (item->widget()) item->widget()->deleteLater();
+        delete item;
+    }
+
+    if (editor_->largeDocument() || editor_->isJsonContext() || editor_->document()->isEmpty()) {
+        lay->addStretch(1);
+        breadcrumbsBar_->hide();
+        return;
+    }
+
+    const QString text = editor_->toPlainText();
+    const QByteArray utf8 = text.toUtf8();
+    if (utf8.isEmpty() || utf8.size() > 256 * 1024) {
+        lay->addStretch(1);
+        breadcrumbsBar_->hide();
+        return;
+    }
+
+    const int cursorUtf16 = editor_->textCursor().position();
+    const std::size_t byteOff = std::size_t(text.left(qBound(0, cursorUtf16, text.size())).toUtf8().size());
+    const auto [dialect, lang] = editor_->sqlCompilerContext();
+    const std::string_view sqlView(utf8.constData(), std::size_t(utf8.size()));
+    const auto cst = quesail::sql::cst::parseSqlCst(dialect, sqlView, lang);
+    const auto red = cst.redRoot();
+    if (!red) {
+        lay->addStretch(1);
+        breadcrumbsBar_->hide();
+        return;
+    }
+
+    const auto crumbs = quesail::sql::cst::computeCstBreadcrumbs(*red, byteOff, sqlView);
+    if (crumbs.empty()) {
+        lay->addStretch(1);
+        breadcrumbsBar_->hide();
+        return;
+    }
+
+    const auto &colors = quesail::activeThemeSpec().colors;
+    QPalette barPal = breadcrumbsBar_->palette();
+    barPal.setColor(QPalette::Window, QColor(colors.bgSurface));
+    breadcrumbsBar_->setAutoFillBackground(true);
+    breadcrumbsBar_->setPalette(barPal);
+
+    const std::size_t maxShown = std::min<std::size_t>(crumbs.size(), 6);
+    for (std::size_t i = 0; i < maxShown; ++i) {
+        const auto &c = crumbs[i];
+        if (i > 0) {
+            auto *sep = new QLabel(QStringLiteral(">"), breadcrumbsBar_);
+            sep->setProperty("i18nSkip", true);
+            QPalette sepPal = sep->palette();
+            sepPal.setColor(QPalette::WindowText, QColor(colors.textMuted));
+            sep->setPalette(sepPal);
+            lay->addWidget(sep);
+        }
+        const QString label = QString::fromStdString(c.label).left(28);
+        breadcrumbLabels_.append(label);
+        auto *btn = new QToolButton(breadcrumbsBar_);
+        btn->setProperty("i18nSkip", true);
+        btn->setAutoRaise(true);
+        btn->setText(label);
+        btn->setCursor(Qt::PointingHandCursor);
+        QPalette btnPal = btn->palette();
+        btnPal.setColor(QPalette::ButtonText,
+                        i + 1 == maxShown ? QColor(colors.textPrimary) : QColor(colors.textSecondary));
+        btn->setPalette(btnPal);
+        const int targetBegin =
+            quesail::ui::editorLength(sqlView.substr(0, std::min(c.range.begin, sqlView.size())));
+        const int targetEnd =
+            quesail::ui::editorLength(sqlView.substr(0, std::min(c.range.end, sqlView.size())));
+        connect(btn, &QToolButton::clicked, this, [this, targetBegin, targetEnd] {
+            QTextCursor tc(editor_->document());
+            const int maxDoc = qMax(0, editor_->document()->characterCount() - 1);
+            const int b = qBound(0, targetBegin, maxDoc);
+            const int e = qBound(b, targetEnd, maxDoc);
+            tc.setPosition(b);
+            if (e > b) tc.setPosition(e, QTextCursor::KeepAnchor);
+            editor_->setTextCursor(tc);
+            editor_->ensureCursorVisible();
+            editor_->setFocus();
+        });
+        lay->addWidget(btn);
+    }
+    lay->addStretch(1);
+    breadcrumbsBar_->show();
 }
 
 QString SqlEditorArea::unavailableReason() const {

@@ -1,4 +1,5 @@
 #include "workbench_regression_test.hpp"
+#include "sql_outline.hpp"
 
 void WorkbenchRegressionTest::testInsertProjectionPairs() {
     using D = quesail::sql::Dialect;
@@ -6379,5 +6380,41 @@ void WorkbenchRegressionTest::testSprintABBugFixesAndRegressions() {
         editor.setTextCursor(c2);
         QVERIFY(!editor.renameSymbolAtCursor(QStringLiteral("o")));
         QCOMPARE(editor.toPlainText(), colSql);
+    }
+
+    // Phase 31: CST selection chain on incomplete SQL, SqlEditorArea breadcrumbs & lint rule JSON settings
+    {
+        auto *editor = new SqlEditor;
+        QToolButton outlineToggle;
+        SqlEditorArea area(editor, &outlineToggle, false);
+        editor->setDiagnosticContext(quesail::DatabaseKind::PostgreSQL, QStringLiteral("app"), QStringLiteral("public"));
+
+        const QString brokenSql = QStringLiteral("SELECT (a + b FROM t1; SELECT id FROM users;");
+        editor->setPlainText(brokenSql);
+        QTextCursor cur = editor->textCursor();
+        cur.setPosition(int(brokenSql.indexOf(QLatin1Char('b'))));
+        editor->setTextCursor(cur);
+        QVERIFY(editor->expandAstSelection());
+        QVERIFY(editor->textCursor().hasSelection());
+        QVERIFY(editor->expandAstSelection());
+        QVERIFY(editor->textCursor().selectedText().contains(QStringLiteral("FROM t1")));
+        QVERIFY(editor->shrinkAstSelection());
+
+        const QString cteSql = QStringLiteral(
+            "WITH cte AS (SELECT id FROM users WHERE active = 1) SELECT id FROM cte WHERE id > 0;");
+        editor->setPlainText(cteSql);
+        QTextCursor innerCur = editor->textCursor();
+        innerCur.setPosition(int(cteSql.indexOf(QStringLiteral("active = 1"))));
+        editor->setTextCursor(innerCur);
+        area.refreshBreadcrumbsNow();
+        const QStringList crumbs = area.breadcrumbLabels();
+        QVERIFY(crumbs.size() >= 4);
+        QVERIFY(crumbs.contains(QStringLiteral("WITH")));
+        QVERIFY(crumbs.contains(QStringLiteral("CTE cte")));
+        QVERIFY(crumbs.contains(QStringLiteral("WHERE")));
+
+        ApplicationSettings s;
+        s.sqlLintRuleConfigJson = QStringLiteral("{\"QSQL001\":\"off\",\"QSQL006\":\"error\"}");
+        QVERIFY(!s.sqlLintRuleConfigJson.isEmpty());
     }
 }

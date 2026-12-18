@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/cst/syntax_tree.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
 #include "quesail/sql/compiler/symbol_info.hpp"
 #include "quesail/sql/compiler/symbol_graph.hpp"
@@ -2310,8 +2311,19 @@ bool SqlEditor::expandAstSelection() {
   const std::size_t byteEnd = std::size_t(snapshot.left(selEnd).toUtf8().size());
 
   const auto [dialect, lang] = editorCompilerContext();
-  const auto chain = quesail::sql::compiler::computeAstSelectionChain(
-      dialect, sql, {byteBegin, byteEnd}, lang);
+  std::vector<quesail::sql::compiler::SourceRange> chain =
+      quesail::sql::compiler::computeAstSelectionChain(dialect, sql, {byteBegin, byteEnd}, lang);
+  const auto cst = quesail::sql::cst::parseSqlCst(dialect, sql, lang);
+  if (const auto red = cst.redRoot()) {
+    const auto cstChain = quesail::sql::cst::computeCstSelectionChain(*red, {byteBegin, byteEnd});
+    chain.insert(chain.end(), cstChain.begin(), cstChain.end());
+  }
+  std::sort(chain.begin(), chain.end(), [](const auto &a, const auto &b) {
+    const std::size_t la = a.end > a.begin ? (a.end - a.begin) : 0;
+    const std::size_t lb = b.end > b.begin ? (b.end - b.begin) : 0;
+    if (la != lb) return la < lb;
+    return a.begin > b.begin;
+  });
   for (const auto &r : chain) {
     if (r.end > sql.size() || r.begin >= r.end)
       continue;
