@@ -82,6 +82,7 @@ std::vector<GreenNode::Child> buildSpanRange(
     std::size_t rangeStartTok,
     std::size_t rangeEndTok,
     std::size_t &spanIdx,
+    const std::vector<Diagnostic> &diagnostics,
     GreenNodeCache *cache) {
   std::vector<GreenNode::Child> children;
   std::size_t tokPos = rangeStartTok;
@@ -97,18 +98,47 @@ std::vector<GreenNode::Child> buildSpanRange(
     if (spanIdx < spans.size() && spans[spanIdx].loTok == tokPos &&
         spans[spanIdx].hiTok <= rangeEndTok && spans[spanIdx].loTok < spans[spanIdx].hiTok) {
       const MappedSpan span = spans[spanIdx++];
-      auto sub = buildSpanRange(tokens, spans, span.loTok, span.hiTok, spanIdx, cache);
-      bool hasErr = false;
-      for (std::size_t ti = span.loTok; ti < span.hiTok; ++ti) {
+      auto sub = buildSpanRange(tokens, spans, span.loTok, span.hiTok, spanIdx, diagnostics, cache);
+      bool hasErr = (span.kind == SyntaxKind::ErrorNode);
+      for (std::size_t ti = span.loTok; ti < span.hiTok && !hasErr; ++ti) {
         if (tokens[ti].token->hasError) {
           hasErr = true;
-          break;
+        }
+      }
+      for (const auto &ch : sub) {
+        if (hasErr) break;
+        if (std::holds_alternative<std::shared_ptr<const GreenNode>>(ch)) {
+          const auto &n = std::get<std::shared_ptr<const GreenNode>>(ch);
+          if (n && n->hasErrors) {
+            hasErr = true;
+          }
+        }
+      }
+      std::vector<Diagnostic> nodeDiags;
+      if (span.kind == SyntaxKind::Statement && span.loTok < span.hiTok) {
+        const std::size_t stmtStartByte = tokens[span.loTok].textBegin;
+        const std::size_t stmtEndByte = tokens[span.hiTok - 1].textEnd;
+        for (const auto &d : diagnostics) {
+          const bool overlaps =
+              d.range.end > d.range.begin
+                  ? !(d.range.end <= stmtStartByte || d.range.begin >= stmtEndByte)
+                  : (d.range.begin >= stmtStartByte && d.range.begin <= stmtEndByte);
+          if (!overlaps) continue;
+          Diagnostic rel = d;
+          rel.range.begin = d.range.begin > stmtStartByte ? d.range.begin - stmtStartByte : 0;
+          rel.range.end = d.range.end > stmtStartByte
+                              ? std::min(d.range.end, stmtEndByte) - stmtStartByte
+                              : rel.range.begin;
+          if (rel.severity == DiagnosticSeverity::Error) {
+            hasErr = true;
+          }
+          nodeDiags.push_back(std::move(rel));
         }
       }
       const bool endsSemi = span.kind == SyntaxKind::Statement &&
                             tokens[span.hiTok - 1].token->kind == SyntaxKind::Semicolon;
-      children.push_back(makeNodeWithCache(cache, span.kind, std::move(sub), {}, hasErr,
-                                           endsSemi, true));
+      children.push_back(makeNodeWithCache(cache, span.kind, std::move(sub), std::move(nodeDiags),
+                                           hasErr, endsSemi, true));
       tokPos = span.hiTok;
       continue;
     }
@@ -119,51 +149,12 @@ std::vector<GreenNode::Child> buildSpanRange(
   return children;
 }
 
-} // namespace
-
-std::size_t ParserCstEventRecorder::openSpan(SyntaxKind kind, std::size_t beginByte) {
-  const std::size_t handle = spans_.size();
-  spans_.push_back({kind, {beginByte, beginByte}, handle, false});
-  return handle;
-}
-
-void ParserCstEventRecorder::finishSpan(std::size_t handle, std::size_t endByte) {
-  if (handle >= spans_.size()) return;
-  auto &s = spans_[handle];
-  if (s.completed) return;
-  if (endByte <= s.range.begin) return;
-  s.range.end = endByte;
-  s.completed = true;
-  ++completedCount_;
-}
-
-void ParserCstEventRecorder::abandonSpan(std::size_t handle) {
-  if (handle >= spans_.size()) return;
-  auto &s = spans_[handle];
-  if (s.completed && completedCount_ > 0) --completedCount_;
-  s.completed = false;
-  s.range.end = s.range.begin;
-}
-
-void ParserCstEventRecorder::recordSpan(SyntaxKind kind, compiler::SourceRange range) {
-  if (range.end <= range.begin) return;
-  const std::size_t handle = spans_.size();
-  spans_.push_back({kind, range, handle, true});
-  ++completedCount_;
-}
-
-CstParseResult buildGreenCstFromParserEvents(Dialect dialect,
-                                             std::string_view source,
-                                             const ParserCstEventRecorder &recorder,
-                                             LanguageOptions options,
-                                             GreenNodeCache *cache) {
-  Compilation comp(dialect, std::string(source), options, "<cst-events>");
-  try {
-    lex(comp, /*opaqueComments=*/false, /*recoverSymbols=*/true);
-  } catch (const std::exception &ex) {
-    comp.diagnostics.push_back({DiagnosticCode::LexicalError, {0, source.size()}, ex.what()});
-  }
-
+CstParseResult buildGreenCstFromTokenStream(
+    std::string_view source,
+    const std::vector<compiler::Token> &tokens,
+    std::vector<Diagnostic> diagnostics,
+    const ParserCstEventRecorder &recorder,
+    GreenNodeCache *cache) {
   std::size_t cursor = 0;
   std::vector<GreenTrivia> pendingTrivia;
   bool pendingOpaque = false;
@@ -178,7 +169,7 @@ CstParseResult buildGreenCstFromParserEvents(Dialect dialect,
                             std::move(trail), err);
   };
 
-  for (const auto &tok : comp.tokens) {
+  for (const auto &tok : tokens) {
     if (tok.kind == TokenKind::End) continue;
     const std::size_t tokBegin = std::max(cursor, std::min(tok.range.begin, source.size()));
     const std::size_t tokEnd = std::max(tokBegin, std::min(tok.range.end, source.size()));
@@ -245,21 +236,125 @@ CstParseResult buildGreenCstFromParserEvents(Dialect dialect,
 
   std::size_t spanIdx = 0;
   auto rootChildren =
-      buildSpanRange(entries, mapped, 0, entries.size(), spanIdx, cache);
-  bool anyErr = !comp.diagnostics.empty() || eofTok->hasError;
+      buildSpanRange(entries, mapped, 0, entries.size(), spanIdx, diagnostics, cache);
+  bool anyErr = !diagnostics.empty() || eofTok->hasError;
   for (const auto &e : entries) {
     if (e.token->hasError) {
       anyErr = true;
       break;
     }
   }
+  for (const auto &ch : rootChildren) {
+    if (anyErr) break;
+    if (std::holds_alternative<std::shared_ptr<const GreenNode>>(ch)) {
+      const auto &n = std::get<std::shared_ptr<const GreenNode>>(ch);
+      if (n && n->hasErrors) {
+        anyErr = true;
+      }
+    }
+  }
   rootChildren.push_back(std::move(eofTok));
 
   CstParseResult out;
-  out.diagnostics = std::move(comp.diagnostics);
+  out.diagnostics = std::move(diagnostics);
   out.green = GreenNode::make(SyntaxKind::Script, std::move(rootChildren), out.diagnostics, anyErr,
                               false, true);
   return out;
+}
+
+} // namespace
+
+std::size_t ParserCstEventRecorder::openSpan(SyntaxKind kind, std::size_t beginByte) {
+  const std::size_t handle = spans_.size();
+  spans_.push_back({kind, {beginByte, beginByte}, handle, false});
+  return handle;
+}
+
+void ParserCstEventRecorder::finishSpan(std::size_t handle, std::size_t endByte) {
+  if (handle >= spans_.size()) return;
+  auto &s = spans_[handle];
+  if (s.completed) return;
+  if (endByte <= s.range.begin) return;
+  s.range.end = endByte;
+  s.completed = true;
+  ++completedCount_;
+}
+
+void ParserCstEventRecorder::abandonSpan(std::size_t handle) {
+  if (handle >= spans_.size()) return;
+  auto &s = spans_[handle];
+  if (s.completed && completedCount_ > 0) --completedCount_;
+  s.completed = false;
+  s.range.end = s.range.begin;
+}
+
+void ParserCstEventRecorder::recordSpan(SyntaxKind kind, compiler::SourceRange range) {
+  if (range.end <= range.begin) return;
+  const std::size_t handle = spans_.size();
+  spans_.push_back({kind, range, handle, true});
+  ++completedCount_;
+}
+
+CstParseResult buildGreenCstFromParserEvents(Dialect dialect,
+                                             std::string_view source,
+                                             const ParserCstEventRecorder &recorder,
+                                             LanguageOptions options,
+                                             GreenNodeCache *cache) {
+  Compilation comp(dialect, std::string(source), options, "<cst-events>");
+  try {
+    lex(comp, /*opaqueComments=*/false, /*recoverSymbols=*/true);
+  } catch (const std::exception &ex) {
+    comp.diagnostics.push_back({DiagnosticCode::LexicalError, {0, source.size()}, ex.what()});
+  }
+  return buildGreenCstFromTokenStream(source, comp.tokens, std::move(comp.diagnostics), recorder,
+                                      cache);
+}
+
+namespace {
+
+bool isCstSyntaxDiagnostic(DiagnosticCode code) noexcept {
+  return code == DiagnosticCode::InvalidEncoding ||
+         code == DiagnosticCode::LexicalError ||
+         code == DiagnosticCode::ExpectedToken ||
+         code == DiagnosticCode::UnsupportedSyntax;
+}
+
+} // namespace
+
+CstParseResult buildGreenCstFromParserEvents(Dialect dialect,
+                                             std::string_view source,
+                                             const compiler::Compilation &compiled,
+                                             const ParserCstEventRecorder &recorder,
+                                             GreenNodeCache *cache) {
+  bool hasLexError = false;
+  std::vector<Diagnostic> syntaxDiags;
+  syntaxDiags.reserve(compiled.diagnostics.size());
+  for (const auto &d : compiled.diagnostics) {
+    if (d.code == DiagnosticCode::LexicalError) {
+      hasLexError = true;
+    }
+    if (isCstSyntaxDiagnostic(d.code)) {
+      syntaxDiags.push_back(d);
+    }
+  }
+  if (!hasLexError && !compiled.tokens.empty() && compiled.tokens.back().kind == TokenKind::End &&
+      source.size() == compiled.source.text().size()) {
+    return buildGreenCstFromTokenStream(source, compiled.tokens, std::move(syntaxDiags), recorder,
+                                        cache);
+  }
+  Compilation recComp(dialect, std::string(source), compiled.options, "<cst-events>");
+  try {
+    lex(recComp, /*opaqueComments=*/false, /*recoverSymbols=*/true);
+  } catch (const std::exception &ex) {
+    recComp.diagnostics.push_back({DiagnosticCode::LexicalError, {0, source.size()}, ex.what()});
+  }
+  for (const auto &d : recComp.diagnostics) {
+    if (isCstSyntaxDiagnostic(d.code)) {
+      syntaxDiags.push_back(d);
+    }
+  }
+  return buildGreenCstFromTokenStream(source, recComp.tokens, std::move(syntaxDiags), recorder,
+                                      cache);
 }
 
 MainParserCstOutput parseSqlCstWithMainParser(Dialect dialect,
@@ -273,7 +368,11 @@ MainParserCstOutput parseSqlCstWithMainParser(Dialect dialect,
   out.compilation = compiler::compileWithCstEvents(
       dialect, std::string(source), std::move(options), catalog, std::move(names), &recorder);
   out.parserEventCount = recorder.recordedCount();
-  out.cst = buildGreenCstFromParserEvents(dialect, source, recorder, options, cache);
+  if (out.compilation) {
+    out.cst = buildGreenCstFromParserEvents(dialect, source, *out.compilation, recorder, cache);
+  } else {
+    out.cst = buildGreenCstFromParserEvents(dialect, source, recorder, options, cache);
+  }
   return out;
 }
 

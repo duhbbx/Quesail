@@ -1343,6 +1343,26 @@ void MainWindow::openWorkspaceUsagesDialog(const QString &objectName,
     if (docs.isEmpty())
         return;
     SqlWorkspaceUsagesDialog dialog(objectName, columnName, docs, this);
+    QString activeProfileId;
+    QString activeDb;
+    QString activeSchema;
+    if (tabs_) {
+        if (auto *activeQp = qobject_cast<QueryPane *>(tabs_->currentWidget())) {
+            activeProfileId = activeQp->profileId;
+            activeDb = activeQp->database;
+            activeSchema = activeQp->schema;
+            if (activeQp->editor) {
+                dialog.setCatalogMetadata(activeQp->editor->compilerMetadataSnapshot(),
+                                          activeQp->database, activeQp->schema);
+            }
+        }
+    }
+    connect(&dialog, &SqlWorkspaceUsagesDialog::openMigrationDdlRequested, this,
+            [this, &dialog, activeProfileId, activeDb, activeSchema](const QString &ddl) {
+              newQuery(ddl, activeProfileId, activeDb, quesail::WorkspaceTabKind::Query,
+                       activeSchema, /*forceSqlEditor=*/true);
+              dialog.accept();
+            });
     connect(&dialog, &SqlWorkspaceUsagesDialog::navigateToHit, this,
             [this, docs](const QString &uri, int begin16, int end16) {
               for (const auto &d : docs) {

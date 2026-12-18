@@ -1170,6 +1170,228 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
         }
       }
     }
+
+    auto trimAscii = [](std::string_view sv) {
+      while (!sv.empty() &&
+             (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n'))
+        sv.remove_prefix(1);
+      while (!sv.empty() &&
+             (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n'))
+        sv.remove_suffix(1);
+      return std::string(sv);
+    };
+
+    // 4h. Collapse OR equality chain (`col = v1 OR col = v2 OR col = v3`) into IN list
+    for (const auto &stmt : compilation.model.queries) {
+      std::vector<bool> isOrChild(stmt.expressions.size(), false);
+      for (const auto &e : stmt.expressions) {
+        if (e.kind == ExprKind::Binary && asciiSame(e.value, "OR") && e.operands.size() == 2) {
+          for (const auto opId : e.operands) {
+            if (opId < isOrChild.size())
+              isOrChild[opId] = true;
+          }
+        }
+      }
+      for (std::size_t ei = 0; ei < stmt.expressions.size(); ++ei) {
+        const auto &e = stmt.expressions[ei];
+        if (isOrChild[ei] || e.kind != ExprKind::Binary || !asciiSame(e.value, "OR") ||
+            e.operands.size() != 2)
+          continue;
+        if (e.origin.end <= e.origin.begin || e.origin.end > source.size() ||
+            !hasRangeOverlap(e.origin, cursor))
+          continue;
+
+        std::vector<const ModelExpression *> eqArms;
+        auto collectOrArms = [&](auto &&self, ExprId id) -> bool {
+          if (id >= stmt.expressions.size() || eqArms.size() > 32)
+            return false;
+          const auto &cur = stmt.expressions[id];
+          if (cur.kind == ExprKind::Binary && asciiSame(cur.value, "OR") &&
+              cur.operands.size() == 2) {
+            return self(self, cur.operands[0]) && self(self, cur.operands[1]);
+          }
+          if (cur.kind == ExprKind::Binary && cur.value == "=" && cur.operands.size() == 2) {
+            eqArms.push_back(&cur);
+            return true;
+          }
+          return false;
+        };
+        if (!collectOrArms(collectOrArms, static_cast<ExprId>(ei)) || eqArms.size() < 3)
+          continue;
+
+        std::string commonLhs;
+        std::vector<std::string> rhsItems;
+        bool validChain = true;
+        for (const auto *arm : eqArms) {
+          const auto lhsId = arm->operands[0];
+          const auto rhsId = arm->operands[1];
+          if (lhsId >= stmt.expressions.size() || rhsId >= stmt.expressions.size()) {
+            validChain = false;
+            break;
+          }
+          const auto &lhsExpr = stmt.expressions[lhsId];
+          const auto &rhsExpr = stmt.expressions[rhsId];
+          if (lhsExpr.kind != ExprKind::Name || rhsExpr.kind == ExprKind::Null ||
+              lhsExpr.origin.end <= lhsExpr.origin.begin || lhsExpr.origin.end > source.size() ||
+              rhsExpr.origin.end <= rhsExpr.origin.begin || rhsExpr.origin.end > source.size()) {
+            validChain = false;
+            break;
+          }
+          const std::string lhsText = trimAscii(sliceRange(source, lhsExpr.origin));
+          const std::string rhsText = trimAscii(sliceRange(source, rhsExpr.origin));
+          if (lhsText.empty() || rhsText.empty()) {
+            validChain = false;
+            break;
+          }
+          if (commonLhs.empty())
+            commonLhs = lhsText;
+          else if (!asciiSame(commonLhs, lhsText)) {
+            validChain = false;
+            break;
+          }
+          rhsItems.push_back(rhsText);
+        }
+        if (!validChain || commonLhs.empty() || rhsItems.size() < 3)
+          continue;
+
+        std::string replacement = commonLhs + " IN (";
+        for (std::size_t ri = 0; ri < rhsItems.size(); ++ri) {
+          if (ri > 0)
+            replacement += ", ";
+          replacement += rhsItems[ri];
+        }
+        replacement += ")";
+        pushFix({"fix.or_chain_to_in_list",
+                 "Collapse OR chain to IN list",
+                 false,
+                 commitSingleEdit(e.origin, replacement)});
+      }
+    }
+
+    // 4i. Simplify `CASE WHEN x IS NULL THEN fallback ELSE x END` (or IS NOT NULL) to `COALESCE(x, fallback)`
+    for (const auto &stmt : compilation.model.queries) {
+      for (const auto &e : stmt.expressions) {
+        if (e.kind != ExprKind::Case || e.value != "searched" || e.operands.size() != 3)
+          continue;
+        if (e.origin.end <= e.origin.begin || e.origin.end > source.size() ||
+            !hasRangeOverlap(e.origin, cursor))
+          continue;
+        const std::string caseText = sliceRange(source, e.origin);
+        if (caseText.size() < 4 || !asciiSame(caseText.substr(0, 4), "CASE"))
+          continue;
+
+        const auto condId = e.operands[0];
+        const auto thenId = e.operands[1];
+        const auto elseId = e.operands[2];
+        if (condId >= stmt.expressions.size() || thenId >= stmt.expressions.size() ||
+            elseId >= stmt.expressions.size())
+          continue;
+        const auto &cond = stmt.expressions[condId];
+        if (cond.kind != ExprKind::IsNull || cond.operands.size() != 1 ||
+            cond.operands[0] >= stmt.expressions.size())
+          continue;
+
+        const std::string targetText =
+            trimAscii(sliceRange(source, stmt.expressions[cond.operands[0]].origin));
+        const std::string thenText = trimAscii(sliceRange(source, stmt.expressions[thenId].origin));
+        const std::string elseText = trimAscii(sliceRange(source, stmt.expressions[elseId].origin));
+        if (targetText.empty() || thenText.empty() || elseText.empty())
+          continue;
+
+        const bool isNotNull = asciiSame(cond.value, "IS NOT NULL");
+        std::string fallbackText;
+        if (!isNotNull && asciiSame(targetText, elseText)) {
+          fallbackText = thenText;
+        } else if (isNotNull && asciiSame(targetText, thenText)) {
+          fallbackText = elseText;
+        } else {
+          continue;
+        }
+
+        pushFix({"fix.case_is_null_to_coalesce",
+                 "Convert CASE IS NULL check to COALESCE",
+                 false,
+                 commitSingleEdit(e.origin, "COALESCE(" + targetText + ", " + fallbackText + ")")});
+      }
+    }
+
+    // 4j. Convert `SELECT DISTINCT ...` (no GROUP BY / HAVING / aggregates / *) to `SELECT ... GROUP BY ...`
+    for (const auto &stmt : compilation.model.queries) {
+      if (stmt.kind != StatementKind::Select || !stmt.distinct ||
+          !stmt.distinctOn.empty() || !stmt.groupBy.empty() || !stmt.groupingSets.empty() ||
+          stmt.having != 0 || stmt.projections.empty() ||
+          stmt.origin.end <= stmt.origin.begin || stmt.origin.end > source.size() ||
+          !hasRangeOverlap(stmt.origin, cursor))
+        continue;
+
+      std::function<bool(ExprId)> hasStarOrAggregate = [&](ExprId id) -> bool {
+        if (id >= stmt.expressions.size())
+          return true;
+        const auto &expr = stmt.expressions[id];
+        if (expr.kind == ExprKind::Star || expr.kind == ExprKind::Window)
+          return true;
+        if (expr.kind == ExprKind::Call && !expr.name.empty()) {
+          const std::string up = upperFold(expr.name.back());
+          if (up == "COUNT" || up == "SUM" || up == "AVG" || up == "MIN" || up == "MAX")
+            return true;
+        }
+        for (const auto opId : expr.operands) {
+          if (hasStarOrAggregate(opId))
+            return true;
+        }
+        return false;
+      };
+
+      bool allSimple = true;
+      std::vector<std::string> groupExprs;
+      for (const auto &proj : stmt.projections) {
+        if (proj.expression >= stmt.expressions.size() || hasStarOrAggregate(proj.expression)) {
+          allSimple = false;
+          break;
+        }
+        const auto &pe = stmt.expressions[proj.expression];
+        if (pe.origin.end <= pe.origin.begin || pe.origin.end > source.size()) {
+          allSimple = false;
+          break;
+        }
+        const std::string text = trimAscii(sliceRange(source, pe.origin));
+        if (text.empty()) {
+          allSimple = false;
+          break;
+        }
+        groupExprs.push_back(text);
+      }
+      if (!allSimple || groupExprs.empty())
+        continue;
+
+      std::optional<SourceRange> distinctDelRange;
+      for (std::size_t ti = 0; ti < compilation.tokens.size(); ++ti) {
+        const auto &tk = compilation.tokens[ti];
+        if (tk.range.begin < stmt.origin.begin || tk.range.end > stmt.origin.end)
+          continue;
+        if (tk.kind == TokenKind::Word && asciiSame(tk.value, "DISTINCT")) {
+          std::size_t delEnd = tk.range.end;
+          if (delEnd < source.size() && (source[delEnd] == ' ' || source[delEnd] == '\t'))
+            ++delEnd;
+          distinctDelRange = SourceRange{tk.range.begin, delEnd};
+          break;
+        }
+      }
+      const auto groupIns = findGroupByInsertPoint(compilation, stmt);
+      if (!distinctDelRange || !groupIns || *groupIns < distinctDelRange->end)
+        continue;
+
+      std::string groupClause = " GROUP BY ";
+      for (std::size_t gi = 0; gi < groupExprs.size(); ++gi) {
+        if (gi > 0)
+          groupClause += ", ";
+        groupClause += groupExprs[gi];
+      }
+      pushFix({"fix.distinct_to_group_by",
+               "Convert SELECT DISTINCT to GROUP BY",
+               false,
+               commitBatchEdits({{*distinctDelRange, ""}, {{*groupIns, *groupIns}, groupClause}})});
+    }
   }
 
   return fixes;

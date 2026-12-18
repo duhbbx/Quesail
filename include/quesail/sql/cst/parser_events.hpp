@@ -53,6 +53,16 @@ CstParseResult buildGreenCstFromParserEvents(compiler::Dialect dialect,
                                              GreenNodeCache *cache = nullptr);
 
 /**
+ * Single-pass overload reusing tokens & diagnostics already produced by main
+ * Parser Compilation (eliminating duplicate lexing).
+ */
+CstParseResult buildGreenCstFromParserEvents(compiler::Dialect dialect,
+                                             std::string_view source,
+                                             const compiler::Compilation &compiled,
+                                             const ParserCstEventRecorder &recorder,
+                                             GreenNodeCache *cache = nullptr);
+
+/**
  * Runs the main multi-dialect Parser once to produce BOTH semantic Compilation
  * and a lossless Green/Red CST from parser-recorded structural events.
  */

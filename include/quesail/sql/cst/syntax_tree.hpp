@@ -193,7 +193,8 @@ CstParseResult parseSqlCst(compiler::Dialect dialect,
 CstParseResult parseSqlCst(compiler::Dialect dialect,
                            std::string_view source,
                            compiler::LanguageOptions options,
-                           GreenNodeCache *cache);
+                           GreenNodeCache *cache,
+                           bool preferMainParserEvents = false);
 
 struct CstFoldRegion {
   SyntaxKind kind = SyntaxKind::Statement;

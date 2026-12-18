@@ -348,6 +348,50 @@ void testPhase50SchemaMigrationDdlPlanning() {
     WS_REQUIRE(oraPlan.migrationSql.find("ALTER TABLE \"users\" DROP COLUMN \"email\";") !=
                std::string::npos);
   }
+
+  // 5. Phase 53 executable FK cascade DROP/ADD statements for PG and MySQL
+  {
+    SchemaMigrationRequest pgCascReq;
+    pgCascReq.dialect = Dialect::PostgreSQL;
+    pgCascReq.kind = SchemaMigrationKind::RenameTable;
+    pgCascReq.schemaName = "public";
+    pgCascReq.tableName = "users";
+    pgCascReq.newName = "app_users";
+    pgCascReq.emitExecutableCascadeDdl = true;
+    const auto pgPlan = planSchemaMigration(pgCascReq, &catalog, &ws);
+    WS_REQUIRE(pgPlan.safeToApply);
+    WS_REQUIRE(pgPlan.cascadeDropStatements.size() == 1);
+    WS_REQUIRE(pgPlan.cascadeRecreateStatements.size() == 1);
+    WS_REQUIRE(pgPlan.cascadeDropStatements[0] ==
+               "ALTER TABLE \"public\".\"orders\" DROP CONSTRAINT \"fk_orders_user\";");
+    WS_REQUIRE(pgPlan.cascadeRecreateStatements[0] ==
+               "ALTER TABLE \"public\".\"orders\" ADD CONSTRAINT \"fk_orders_user\" "
+               "FOREIGN KEY (\"user_id\") REFERENCES \"public\".\"app_users\" (\"id\");");
+    const std::size_t dropPos = pgPlan.migrationSql.find("DROP CONSTRAINT");
+    const std::size_t renamePos = pgPlan.migrationSql.find("RENAME TO \"app_users\"");
+    const std::size_t addPos = pgPlan.migrationSql.find("ADD CONSTRAINT \"fk_orders_user\"");
+    WS_REQUIRE(dropPos != std::string::npos && renamePos != std::string::npos &&
+               addPos != std::string::npos);
+    WS_REQUIRE(dropPos < renamePos && renamePos < addPos);
+    const auto comp = compile(Dialect::PostgreSQL, pgPlan.migrationSql);
+    WS_REQUIRE(comp && comp->syntaxValid);
+
+    SchemaMigrationRequest myCascReq;
+    myCascReq.dialect = Dialect::MySQL;
+    myCascReq.kind = SchemaMigrationKind::RenameColumn;
+    myCascReq.tableName = "users";
+    myCascReq.columnName = "id";
+    myCascReq.newName = "user_pk";
+    myCascReq.emitExecutableCascadeDdl = true;
+    const auto myPlan = planSchemaMigration(myCascReq, &catalog, &ws);
+    WS_REQUIRE(myPlan.safeToApply);
+    WS_REQUIRE(myPlan.cascadeDropStatements.size() == 1);
+    WS_REQUIRE(myPlan.cascadeDropStatements[0].find("DROP FOREIGN KEY `fk_orders_user`") !=
+               std::string::npos);
+    WS_REQUIRE(myPlan.cascadeRecreateStatements.size() == 1);
+    WS_REQUIRE(myPlan.cascadeRecreateStatements[0].find(
+                   "REFERENCES `public`.`users` (`user_pk`)") != std::string::npos);
+  }
 }
 
 } // namespace
@@ -357,6 +401,6 @@ int main() {
   test100DocWorkspaceIncrementalPerformance();
   testPhase42PersistentWorkspaceStubIndex();
   testPhase50SchemaMigrationDdlPlanning();
-  std::cout << "quesail-sql-workspace-index-tests (Phases 25-50) passed\n";
+  std::cout << "quesail-sql-workspace-index-tests (Phases 25-53) passed\n";
   return 0;
 }
