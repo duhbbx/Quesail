@@ -2297,6 +2297,31 @@ public:
       key("damengAutoIncrementStart");
       out << *d.damengAutoIncrementStart;
     }
+    if (d.damengStorage) {
+      const auto &storage = *d.damengStorage;
+      key("damengStorage");
+      out << "{\"range\":";
+      range(storage.origin);
+      if (storage.initial) { key("initial"); out << *storage.initial; }
+      if (storage.next) { key("next"); out << *storage.next; }
+      if (storage.minExtents) { key("minExtents"); out << *storage.minExtents; }
+      if (storage.tablespace) { key("tablespace"); value(*storage.tablespace); }
+      if (storage.fillFactor) { key("fillFactor"); out << *storage.fillFactor; }
+      if (storage.branch) {
+        key("branch");
+        out << '[' << storage.branch->first << ',' << storage.branch->second << ']';
+      }
+      if (storage.noBranch) { key("noBranch"); value(true); }
+      if (storage.clusterBtr) { key("clusterBtr"); value(true); }
+      if (storage.withCounter) { key("withCounter"); value(*storage.withCounter); }
+      if (storage.usingLongRow) { key("usingLongRow"); value(*storage.usingLongRow); }
+      if (storage.section) { key("section"); out << *storage.section; }
+      if (storage.fileSize) { key("fileSize"); out << *storage.fileSize; }
+      if (storage.hashPartMap) { key("hashPartMap"); out << *storage.hashPartMap; }
+      if (storage.cache) { key("cache"); out << *storage.cache; }
+      if (storage.statNone) { key("statNone"); value(true); }
+      out << '}';
+    }
     if (d.yellowbrickLayout) {
       const auto &layout = *d.yellowbrickLayout;
       key("yellowbrickLayout");

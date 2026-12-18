@@ -1,0 +1,80 @@
+case dm-table-not-cluster-pk-with-storage valid <<SQL
+CREATE TABLE "testaaa"."AAA"
+(
+"ID" NUMBER(10,0) NOT NULL,
+"NAME" VARCHAR2(30) NOT NULL,
+"AGE" NUMBER(4,0),
+NOT CLUSTER PRIMARY KEY("ID")) STORAGE(ON "MAIN", CLUSTERBTR) ;
+SQL
+
+case dm-table-storage-full-options valid <<SQL
+CREATE TABLE sales_archive (
+  id NUMBER(10,0) PRIMARY KEY,
+  payload VARCHAR2(200)
+) STORAGE(
+  INITIAL 2,
+  NEXT 4,
+  MINEXTENTS 1,
+  ON "USERS",
+  FILLFACTOR 85,
+  BRANCH(32, 32),
+  CLUSTERBTR,
+  WITHOUT COUNTER,
+  USING LONG ROW,
+  SECTION(8),
+  FILESIZE(64),
+  HASHPARTMAP(4),
+  CACHE 10,
+  STAT NONE
+);
+SQL
+
+case dm-table-storage-nobranch-and-with-counter valid <<SQL
+CREATE TABLE events_log (
+  id INT PRIMARY KEY,
+  body VARCHAR2(100)
+) STORAGE(NOBRANCH, WITH COUNTER, WITHOUT LONG ROW);
+SQL
+
+case dm-table-storage-with-partition-and-auto-increment valid <<SQL
+CREATE TABLE orders_part (
+  id INT PRIMARY KEY AUTO_INCREMENT,
+  region VARCHAR2(20)
+) STORAGE(ON "MAIN", CLUSTERBTR)
+PARTITION BY RANGE (id) (
+  PARTITION p1 VALUES LESS THAN (100),
+  PARTITION p2 VALUES LESS THAN (MAXVALUE)
+) AUTO_INCREMENT=20;
+SQL
+
+case dm-index-with-storage valid <<SQL
+CREATE INDEX ix_aaa_name ON "testaaa"."AAA" ("NAME") STORAGE(ON "MAIN", CLUSTERBTR);
+SQL
+
+case dm-reject-empty-storage syntax-error <<SQL
+CREATE TABLE bad_empty (id INT) STORAGE();
+SQL
+
+case dm-reject-unknown-storage-option syntax-error <<SQL
+CREATE TABLE bad_unknown (id INT) STORAGE(UNKNOWN_OPT 1);
+SQL
+
+case dm-reject-duplicate-storage-clause syntax-error <<SQL
+CREATE TABLE bad_dup_clause (id INT) STORAGE(ON "MAIN") STORAGE(CLUSTERBTR);
+SQL
+
+case dm-reject-duplicate-on-in-storage syntax-error <<SQL
+CREATE TABLE bad_dup_on (id INT) STORAGE(ON "MAIN", ON "USERS");
+SQL
+
+case dm-reject-conflicting-branch syntax-error <<SQL
+CREATE TABLE bad_branch (id INT) STORAGE(BRANCH(16, 16), NOBRANCH);
+SQL
+
+case dm-reject-fillfactor-over-100 syntax-error InvalidQueryShape <<SQL
+CREATE TABLE bad_ff (id INT) STORAGE(FILLFACTOR 101);
+SQL
+
+case dm-reject-zero-initial syntax-error InvalidQueryShape <<SQL
+CREATE TABLE bad_initial (id INT) STORAGE(INITIAL 0);
+SQL

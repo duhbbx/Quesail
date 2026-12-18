@@ -3676,7 +3676,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
               q, source, target, change.statement, activeFidelity);
         if (!d.engine.empty() || !d.characterSet.empty() ||
             !d.collation.empty() || !d.tablespace.empty() ||
-            !d.onCommit.empty() || d.tableComment || d.temporary ||
+            !d.onCommit.empty() || d.tableComment || d.damengStorage || d.temporary ||
             d.unlogged || !d.likeTable.empty())
           issue(errors, q.origin,
                 "physical/charset/collation/temporary-table options require "

@@ -833,6 +833,79 @@ void Printer::tableOptions(const ModelStatement &q, const ModelDdl &d) {
       fail("the target cannot preserve the Dameng AUTO_INCREMENT boundary");
     put(" AUTO_INCREMENT=" + std::to_string(*d.damengAutoIncrementStart));
   }
+  if (d.damengStorage) damengStorage(*d.damengStorage);
+}
+void Printer::damengStorage(const BasicDamengStorage<std::string> &storage) {
+  if (!dameng() || program.sourceExtension != SqlExtension::Dameng)
+    fail("the target cannot preserve the Dameng STORAGE clause");
+  put(" STORAGE(");
+  bool first = true;
+  const auto sep = [&] {
+    if (!first) put(", ");
+    first = false;
+  };
+  if (storage.initial) {
+    sep();
+    put("INITIAL " + std::to_string(*storage.initial));
+  }
+  if (storage.next) {
+    sep();
+    put("NEXT " + std::to_string(*storage.next));
+  }
+  if (storage.minExtents) {
+    sep();
+    put("MINEXTENTS " + std::to_string(*storage.minExtents));
+  }
+  if (storage.tablespace) {
+    sep();
+    put("ON ");
+    identifier(*storage.tablespace);
+  }
+  if (storage.fillFactor) {
+    sep();
+    put("FILLFACTOR " + std::to_string(*storage.fillFactor));
+  }
+  if (storage.branch) {
+    sep();
+    put("BRANCH(" + std::to_string(storage.branch->first) + ", " +
+        std::to_string(storage.branch->second) + ")");
+  } else if (storage.noBranch) {
+    sep();
+    put("NOBRANCH");
+  }
+  if (storage.clusterBtr) {
+    sep();
+    put("CLUSTERBTR");
+  }
+  if (storage.withCounter) {
+    sep();
+    put(*storage.withCounter ? "WITH COUNTER" : "WITHOUT COUNTER");
+  }
+  if (storage.usingLongRow) {
+    sep();
+    put(*storage.usingLongRow ? "USING LONG ROW" : "WITHOUT LONG ROW");
+  }
+  if (storage.section) {
+    sep();
+    put("SECTION(" + std::to_string(*storage.section) + ")");
+  }
+  if (storage.fileSize) {
+    sep();
+    put("FILESIZE(" + std::to_string(*storage.fileSize) + ")");
+  }
+  if (storage.hashPartMap) {
+    sep();
+    put("HASHPARTMAP(" + std::to_string(*storage.hashPartMap) + ")");
+  }
+  if (storage.cache) {
+    sep();
+    put("CACHE " + std::to_string(*storage.cache));
+  }
+  if (storage.statNone) {
+    sep();
+    put("STAT NONE");
+  }
+  put(")");
 }
 void Printer::oraclePartitionValues(const ModelStatement &q, const std::vector<std::vector<OraclePartitionBound>> &bounds,
                                     bool grouped) {
@@ -3576,6 +3649,7 @@ void Printer::ddl(const ModelStatement &q) {
         put(" TABLESPACE ");
         identifier(d.tablespace);
       }
+      if (d.damengStorage) damengStorage(*d.damengStorage);
       if (d.predicate && (dialect == Dialect::TiDB || program.sourceDialect == Dialect::TiDB)) {
         tiDbIndexPredicate(q, d.predicate);
       } else if (d.predicate) {

@@ -1194,12 +1194,13 @@ void stripUnsupportedDdlMetadataForMatrix(ModelStatement &q,
     return;
   auto &d = *q.ddl;
   if (!d.engine.empty() || !d.characterSet.empty() || !d.collation.empty() ||
-      !d.tablespace.empty() || d.tableComment) {
+      !d.tablespace.empty() || d.tableComment || d.damengStorage) {
     d.engine.clear();
     d.characterSet.clear();
     d.collation.clear();
     d.tablespace.clear();
     d.tableComment.reset();
+    d.damengStorage.reset();
     fidelityEntries.push_back({FidelityLevel::Approximate, statementNumber, "ddl",
                                "table storage/charset/comment options", "(omitted)",
                                "Stripped source-specific table storage options (ENGINE/CHARSET/COMMENT) for target DDL",

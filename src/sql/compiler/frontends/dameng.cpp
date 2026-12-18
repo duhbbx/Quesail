@@ -79,6 +79,174 @@ Statement DamengParser::sessionStatement() {
   return statement;
 }
 
+bool DamengParser::customTableOption(DdlSyntax &ddl) {
+  return damengStorageOption(ddl);
+}
+
+void DamengParser::customIndexTail(DdlSyntax &ddl) {
+  damengStorageOption(ddl);
+}
+
+bool DamengParser::damengStorageOption(DdlSyntax &ddl) {
+  if (!at("STORAGE")) return false;
+  if (ddl.damengStorage) fail("duplicate Dameng STORAGE clause");
+  const auto begin = current().range.begin;
+  context_.ddlOptionKeywords.push_back(take().range);
+  expect("(");
+  if (at(")")) fail("Dameng STORAGE clause cannot be empty");
+
+  BasicDamengStorage<NamePart> storage;
+  const auto positiveInteger = [&](std::string_view option) {
+    const auto value = ddlUnsignedInteger();
+    if (value == 0)
+      fail("Dameng STORAGE " + std::string(option) + " requires a positive integer",
+           DiagnosticCode::InvalidQueryShape);
+    return value;
+  };
+  const auto offerOptions = [&] {
+    if (!completionNameAhead()) return;
+    auto &choices = nameCompletionProbe_->keywords;
+    if (!storage.tablespace) choices.emplace_back("ON");
+    if (!storage.clusterBtr) choices.emplace_back("CLUSTERBTR");
+    if (!storage.initial) choices.emplace_back("INITIAL");
+    if (!storage.next) choices.emplace_back("NEXT");
+    if (!storage.minExtents) choices.emplace_back("MINEXTENTS");
+    if (!storage.fillFactor) choices.emplace_back("FILLFACTOR");
+    if (!storage.branch && !storage.noBranch) {
+      choices.emplace_back("BRANCH");
+      choices.emplace_back("NOBRANCH");
+    }
+    if (!storage.withCounter) {
+      choices.emplace_back("WITHOUT COUNTER");
+      choices.emplace_back("WITH COUNTER");
+    }
+    if (!storage.usingLongRow) {
+      choices.emplace_back("USING LONG ROW");
+      choices.emplace_back("WITHOUT LONG ROW");
+    }
+    if (!storage.section) choices.emplace_back("SECTION");
+    if (!storage.fileSize) choices.emplace_back("FILESIZE");
+    if (!storage.hashPartMap) choices.emplace_back("HASHPARTMAP");
+    if (!storage.cache) choices.emplace_back("CACHE");
+    if (!storage.statNone) choices.emplace_back("STAT NONE");
+  };
+
+  do {
+    offerOptions();
+    if (eat("ON")) {
+      context_.ddlOptionKeywords.push_back(previous().range);
+      if (storage.tablespace) fail("duplicate ON in Dameng STORAGE clause");
+      storage.tablespace = namePart();
+    } else if (eat("CLUSTERBTR")) {
+      context_.ddlOptionKeywords.push_back(previous().range);
+      if (storage.clusterBtr) fail("duplicate CLUSTERBTR in Dameng STORAGE clause");
+      storage.clusterBtr = true;
+    } else if (eat("INITIAL")) {
+      context_.ddlOptionKeywords.push_back(previous().range);
+      if (storage.initial) fail("duplicate INITIAL in Dameng STORAGE clause");
+      storage.initial = positiveInteger("INITIAL");
+    } else if (eat("NEXT")) {
+      context_.ddlOptionKeywords.push_back(previous().range);
+      if (storage.next) fail("duplicate NEXT in Dameng STORAGE clause");
+      storage.next = positiveInteger("NEXT");
+    } else if (eat("MINEXTENTS")) {
+      context_.ddlOptionKeywords.push_back(previous().range);
+      if (storage.minExtents) fail("duplicate MINEXTENTS in Dameng STORAGE clause");
+      storage.minExtents = positiveInteger("MINEXTENTS");
+    } else if (eat("FILLFACTOR")) {
+      context_.ddlOptionKeywords.push_back(previous().range);
+      if (storage.fillFactor) fail("duplicate FILLFACTOR in Dameng STORAGE clause");
+      const auto value = ddlUnsignedInteger();
+      if (value > 100)
+        fail("Dameng STORAGE FILLFACTOR must be between 0 and 100",
+             DiagnosticCode::InvalidQueryShape);
+      storage.fillFactor = value;
+    } else if (eat("BRANCH")) {
+      context_.ddlOptionKeywords.push_back(previous().range);
+      if (storage.branch || storage.noBranch) fail("conflicting BRANCH option in Dameng STORAGE clause");
+      expect("(");
+      const auto first = positiveInteger("BRANCH");
+      expect(",");
+      const auto second = positiveInteger("BRANCH");
+      expect(")");
+      storage.branch = {first, second};
+    } else if (eat("NOBRANCH")) {
+      context_.ddlOptionKeywords.push_back(previous().range);
+      if (storage.branch || storage.noBranch) fail("conflicting BRANCH option in Dameng STORAGE clause");
+      storage.noBranch = true;
+    } else if (eat("WITHOUT")) {
+      context_.ddlOptionKeywords.push_back(previous().range);
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"COUNTER", "LONG ROW"};
+      if (eat("COUNTER")) {
+        context_.ddlOptionKeywords.push_back(previous().range);
+        if (storage.withCounter) fail("duplicate COUNTER option in Dameng STORAGE clause");
+        storage.withCounter = false;
+      } else if (eat("LONG")) {
+        context_.ddlOptionKeywords.push_back(previous().range);
+        if (completionNameAhead()) nameCompletionProbe_->keywords = {"ROW"};
+        expect("ROW");
+        context_.ddlOptionKeywords.push_back(previous().range);
+        if (storage.usingLongRow) fail("duplicate LONG ROW option in Dameng STORAGE clause");
+        storage.usingLongRow = false;
+      } else {
+        fail("expected COUNTER or LONG ROW after WITHOUT in Dameng STORAGE");
+      }
+    } else if (eat("WITH")) {
+      context_.ddlOptionKeywords.push_back(previous().range);
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"COUNTER"};
+      expect("COUNTER");
+      context_.ddlOptionKeywords.push_back(previous().range);
+      if (storage.withCounter) fail("duplicate COUNTER option in Dameng STORAGE clause");
+      storage.withCounter = true;
+    } else if (eat("USING")) {
+      context_.ddlOptionKeywords.push_back(previous().range);
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"LONG ROW"};
+      expect("LONG");
+      context_.ddlOptionKeywords.push_back(previous().range);
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"ROW"};
+      expect("ROW");
+      context_.ddlOptionKeywords.push_back(previous().range);
+      if (storage.usingLongRow) fail("duplicate LONG ROW option in Dameng STORAGE clause");
+      storage.usingLongRow = true;
+    } else if (eat("SECTION")) {
+      context_.ddlOptionKeywords.push_back(previous().range);
+      if (storage.section) fail("duplicate SECTION in Dameng STORAGE clause");
+      expect("(");
+      storage.section = positiveInteger("SECTION");
+      expect(")");
+    } else if (eat("FILESIZE")) {
+      context_.ddlOptionKeywords.push_back(previous().range);
+      if (storage.fileSize) fail("duplicate FILESIZE in Dameng STORAGE clause");
+      expect("(");
+      storage.fileSize = positiveInteger("FILESIZE");
+      expect(")");
+    } else if (eat("HASHPARTMAP")) {
+      context_.ddlOptionKeywords.push_back(previous().range);
+      if (storage.hashPartMap) fail("duplicate HASHPARTMAP in Dameng STORAGE clause");
+      expect("(");
+      storage.hashPartMap = positiveInteger("HASHPARTMAP");
+      expect(")");
+    } else if (eat("CACHE")) {
+      context_.ddlOptionKeywords.push_back(previous().range);
+      if (storage.cache) fail("duplicate CACHE in Dameng STORAGE clause");
+      storage.cache = ddlUnsignedInteger();
+    } else if (eat("STAT")) {
+      context_.ddlOptionKeywords.push_back(previous().range);
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"NONE"};
+      expect("NONE");
+      context_.ddlOptionKeywords.push_back(previous().range);
+      if (storage.statNone) fail("duplicate STAT NONE in Dameng STORAGE clause");
+      storage.statNone = true;
+    } else {
+      fail("unknown Dameng STORAGE option");
+    }
+  } while (eat(","));
+  expect(")");
+  storage.origin = {begin, previous().range.end};
+  ddl.damengStorage = std::make_shared<const BasicDamengStorage<NamePart>>(std::move(storage));
+  return true;
+}
+
 bool DamengParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (completionNameAhead()) nameCompletionProbe_->keywords.push_back("AUTO_INCREMENT");

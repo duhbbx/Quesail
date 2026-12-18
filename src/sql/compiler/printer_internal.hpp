@@ -561,6 +561,7 @@ public:
   void dorisProperties(const std::vector<std::pair<std::string, std::string>> &properties,
                        bool includeKeyword = true);
   void dorisLayout(const BasicOlapLayout<std::string> &layout);
+  void damengStorage(const BasicDamengStorage<std::string> &);
   void tableOptions(const ModelStatement &, const ModelDdl &);
   void trinoDdl(const ModelStatement &, const ModelDdl &);
   void tiDbTtlOptions(const ModelStatement &, const BasicTiDbTtl<std::string> &);

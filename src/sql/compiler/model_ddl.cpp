@@ -966,6 +966,26 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   out.postgresAccessMethod = in.postgresAccessMethod;
   out.damengAutoIncrementStart = in.damengAutoIncrementStart;
   out.damengIndexKind = in.damengIndexKind;
+  if (const auto &original = in.damengStorage) {
+    auto storage = std::make_shared<BasicDamengStorage<std::string>>();
+    storage->initial = original->initial;
+    storage->next = original->next;
+    storage->minExtents = original->minExtents;
+    if (original->tablespace) storage->tablespace = name(*original->tablespace);
+    storage->fillFactor = original->fillFactor;
+    storage->branch = original->branch;
+    storage->noBranch = original->noBranch;
+    storage->clusterBtr = original->clusterBtr;
+    storage->withCounter = original->withCounter;
+    storage->usingLongRow = original->usingLongRow;
+    storage->section = original->section;
+    storage->fileSize = original->fileSize;
+    storage->hashPartMap = original->hashPartMap;
+    storage->cache = original->cache;
+    storage->statNone = original->statNone;
+    storage->origin = original->origin;
+    out.damengStorage = std::move(storage);
+  }
   out.onCommit = in.onCommit;
   out.viewCheck = in.viewCheck;
   out.spannerViewSecurity = in.spannerViewSecurity;
