@@ -1,11 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { Alert, Button, Empty, Segmented, Select, Space, Table, Tag, Typography, message } from 'antd';
+import { Alert, Button, Empty, Input, Segmented, Select, Space, Table, Tag, Typography, message } from 'antd';
 import {
   CodeOutlined,
   DiffOutlined,
   PlayCircleOutlined,
   SendOutlined
 } from '@ant-design/icons';
+import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, TableColumnDef, TableDetailResponse } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
@@ -141,6 +142,48 @@ function buildSyncSqlForTable(
     }
   }
 
+  // Index diff comparison
+  const srcIndexes = new Map<string, { name: string; unique?: boolean; columns: string[] }>();
+  (source.indexes || []).forEach((ix) => srcIndexes.set(ix.name.toLowerCase(), ix));
+  const tgtIndexes = new Map<string, { name: string; unique?: boolean; columns: string[] }>();
+  (target.indexes || []).forEach((ix) => tgtIndexes.set(ix.name.toLowerCase(), ix));
+  const allIdxKeys = Array.from(new Set([...srcIndexes.keys(), ...tgtIndexes.keys()]));
+  for (const ixKey of allIdxKeys) {
+    const si = srcIndexes.get(ixKey);
+    const ti = tgtIndexes.get(ixKey);
+    if (si && !ti) {
+      hasDiff = true;
+      columnDiffs.push({
+        column: `[INDEX] ${si.name}`,
+        sourceType: `${si.unique ? 'UNIQUE ' : ''}(${si.columns.join(', ')})`,
+        targetType: '(缺失)',
+        status: 'only_source'
+      });
+      alterStmts.push(
+        `CREATE ${si.unique ? 'UNIQUE ' : ''}INDEX ${quoteSqlIdentifier(si.name, dialect)} ON ${fullName} (${si.columns.map((cn) => quoteSqlIdentifier(cn, dialect)).join(', ')});`
+      );
+    } else if (!si && ti) {
+      hasDiff = true;
+      columnDiffs.push({
+        column: `[INDEX] ${ti.name}`,
+        sourceType: '(缺失)',
+        targetType: `${ti.unique ? 'UNIQUE ' : ''}(${ti.columns.join(', ')})`,
+        status: 'only_target'
+      });
+      alterStmts.push(`-- 目标库多出索引: DROP INDEX ${quoteSqlIdentifier(ti.name, dialect)};`);
+    } else if (si && ti) {
+      const sigS = `${si.unique ? 'UNIQUE' : ''} (${si.columns.join(',')})`.toLowerCase();
+      const sigT = `${ti.unique ? 'UNIQUE' : ''} (${ti.columns.join(',')})`.toLowerCase();
+      if (sigS !== sigT) {
+        hasDiff = true;
+        columnDiffs.push({ column: `[INDEX] ${si.name}`, sourceType: sigS, targetType: sigT, status: 'modified' });
+        alterStmts.push(
+          `-- 重建索引 ${si.name}\nDROP INDEX ${quoteSqlIdentifier(ti.name, dialect)};\nCREATE ${si.unique ? 'UNIQUE ' : ''}INDEX ${quoteSqlIdentifier(si.name, dialect)} ON ${fullName} (${si.columns.map((cn) => quoteSqlIdentifier(cn, dialect)).join(', ')});`
+        );
+      }
+    }
+  }
+
   return {
     status: hasDiff ? 'modified' : 'identical',
     columnDiffs,
@@ -158,26 +201,56 @@ export const SchemaCompareTabView: React.FC<SchemaCompareTabViewProps> = ({
 
   const [sourceAssetId, setSourceAssetId] = useState<string>(defaultSourceAssetId || dbAssets[0]?.id || '');
   const [targetAssetId, setTargetAssetId] = useState<string>(dbAssets[1]?.id || dbAssets[0]?.id || '');
+  const [sourceDb, setSourceDb] = useState<string>('');
+  const [targetDb, setTargetDb] = useState<string>('');
+  const [sourceDbList, setSourceDbList] = useState<string[]>([]);
+  const [targetDbList, setTargetDbList] = useState<string[]>([]);
+  const [sourceSchema, setSourceSchema] = useState<string>('');
+  const [targetSchema, setTargetSchema] = useState<string>('');
   const [comparing, setComparing] = useState(false);
   const [diffs, setDiffs] = useState<TableDiffItem[]>([]);
   const [selectedKey, setSelectedKey] = useState<string>('');
+  const [checkedKeys, setCheckedKeys] = useState<string[]>([]);
   const [statusFilter, setStatusFilter] = useState<'all' | DiffKind>('all');
 
   const sourceAsset = useMemo(() => dbAssets.find((a) => a.id === sourceAssetId) || null, [dbAssets, sourceAssetId]);
   const targetAsset = useMemo(() => dbAssets.find((a) => a.id === targetAssetId) || null, [dbAssets, targetAssetId]);
+
+  React.useEffect(() => {
+    if (!sourceAsset) return;
+    setSourceDb(sourceAsset.dbName || '');
+    api.getWorkbenchSchema(sourceAsset.id, sourceAsset.dbName || undefined).then((res) => {
+      if (Array.isArray(res.databases)) setSourceDbList(res.databases);
+    }).catch(() => setSourceDbList([]));
+  }, [sourceAsset]);
+
+  React.useEffect(() => {
+    if (!targetAsset) return;
+    setTargetDb(targetAsset.dbName || '');
+    api.getWorkbenchSchema(targetAsset.id, targetAsset.dbName || undefined).then((res) => {
+      if (Array.isArray(res.databases)) setTargetDbList(res.databases);
+    }).catch(() => setTargetDbList([]));
+  }, [targetAsset]);
 
   const handleCompare = async () => {
     if (!sourceAsset || !targetAsset) return;
     setComparing(true);
     try {
       const [srcRes, tgtRes] = await Promise.all([
-        discoverAssetTableDetails(sourceAsset, sourceAsset.dbName, 30),
-        discoverAssetTableDetails(targetAsset, targetAsset.dbName, 30)
+        discoverAssetTableDetails(sourceAsset, sourceDb || sourceAsset.dbName, 40),
+        discoverAssetTableDetails(targetAsset, targetDb || targetAsset.dbName, 40)
       ]);
+      const srcFiltered = sourceSchema.trim()
+        ? srcRes.details.filter((d) => (d.schema || '').toLowerCase() === sourceSchema.trim().toLowerCase())
+        : srcRes.details;
+      const tgtFiltered = targetSchema.trim()
+        ? tgtRes.details.filter((d) => (d.schema || '').toLowerCase() === targetSchema.trim().toLowerCase())
+        : tgtRes.details;
+
       const srcMap = new Map<string, TableDetailResponse>();
-      srcRes.details.forEach((d) => srcMap.set(d.table.toLowerCase(), d));
+      srcFiltered.forEach((d) => srcMap.set(d.table.toLowerCase(), d));
       const tgtMap = new Map<string, TableDetailResponse>();
-      tgtRes.details.forEach((d) => tgtMap.set(d.table.toLowerCase(), d));
+      tgtFiltered.forEach((d) => tgtMap.set(d.table.toLowerCase(), d));
 
       const allNames = Array.from(new Set([...srcMap.keys(), ...tgtMap.keys()])).sort();
       const computed: TableDiffItem[] = allNames.map((nameKey) => {
@@ -197,6 +270,7 @@ export const SchemaCompareTabView: React.FC<SchemaCompareTabViewProps> = ({
         };
       });
       setDiffs(computed);
+      setCheckedKeys(computed.filter((d) => d.status === 'only_source' || d.status === 'modified').map((d) => d.key));
       const firstNonIdentical = computed.find((d) => d.status !== 'identical') || computed[0];
       setSelectedKey(firstNonIdentical?.key || '');
       message.success(`对比完成：共 ${computed.length} 张表`);
@@ -225,13 +299,15 @@ export const SchemaCompareTabView: React.FC<SchemaCompareTabViewProps> = ({
     [diffs, selectedKey, filteredDiffs]
   );
 
+  const checkedSet = useMemo(() => new Set(checkedKeys), [checkedKeys]);
+
   const fullSyncScript = useMemo(
     () =>
       diffs
-        .filter((d) => d.status === 'only_source' || d.status === 'modified')
+        .filter((d) => checkedSet.has(d.key) && (d.status === 'only_source' || d.status === 'modified' || d.status === 'only_target'))
         .map((d) => `-- [${d.status}] ${d.key}\n${d.syncSql}`)
-        .join('\n\n') || '-- 两侧一致或无可自动生成增量 DDL',
-    [diffs]
+        .join('\n\n') || '-- 未勾选需同步的表或两侧结构一致',
+    [diffs, checkedSet]
   );
 
   const statusTag = (st: DiffKind) => {
@@ -263,10 +339,28 @@ export const SchemaCompareTabView: React.FC<SchemaCompareTabViewProps> = ({
             </Typography.Text>
             <Select
               size="small"
-              style={{ width: 210 }}
+              style={{ width: 190 }}
               value={sourceAssetId}
               onChange={setSourceAssetId}
               options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.envTier})` }))}
+            />
+            {sourceDbList.length > 0 && (
+              <Select
+                size="small"
+                style={{ width: 120 }}
+                value={sourceDb || undefined}
+                onChange={setSourceDb}
+                placeholder="源库名"
+                options={sourceDbList.map((d) => ({ value: d, label: d }))}
+              />
+            )}
+            <Input
+              size="small"
+              style={{ width: 100 }}
+              value={sourceSchema}
+              onChange={(e) => setSourceSchema(e.target.value)}
+              placeholder="源 Schema"
+              allowClear
             />
           </Space>
           <DiffOutlined style={{ color: c.accent }} />
@@ -276,10 +370,28 @@ export const SchemaCompareTabView: React.FC<SchemaCompareTabViewProps> = ({
             </Typography.Text>
             <Select
               size="small"
-              style={{ width: 210 }}
+              style={{ width: 190 }}
               value={targetAssetId}
               onChange={setTargetAssetId}
               options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.envTier})` }))}
+            />
+            {targetDbList.length > 0 && (
+              <Select
+                size="small"
+                style={{ width: 120 }}
+                value={targetDb || undefined}
+                onChange={setTargetDb}
+                placeholder="目标库名"
+                options={targetDbList.map((d) => ({ value: d, label: d }))}
+              />
+            )}
+            <Input
+              size="small"
+              style={{ width: 100 }}
+              value={targetSchema}
+              onChange={(e) => setTargetSchema(e.target.value)}
+              placeholder="目标 Schema"
+              allowClear
             />
           </Space>
           <Button
@@ -355,6 +467,10 @@ export const SchemaCompareTabView: React.FC<SchemaCompareTabViewProps> = ({
                   rowKey="key"
                   pagination={false}
                   dataSource={filteredDiffs}
+                  rowSelection={{
+                    selectedRowKeys: checkedKeys,
+                    onChange: (keys) => setCheckedKeys(keys.map(String))
+                  }}
                   onRow={(row) => ({
                     onClick: () => setSelectedKey(row.key),
                     style: {

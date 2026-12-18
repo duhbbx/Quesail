@@ -33,6 +33,7 @@ import type {
   AuditLogItem,
   ComplianceReport,
   SshRecordingItem,
+  StegoWatermarkDecodeResult,
   WatermarkTraceResponse
 } from '../types/api';
 import { EnvBadge } from '../components/EnvBadge';
@@ -62,6 +63,10 @@ export const AuditPage: React.FC = () => {
   const [watermarkWindowMin, setWatermarkWindowMin] = useState(60);
   const [traceResult, setTraceResult] = useState<WatermarkTraceResponse | null>(null);
   const [tracing, setTracing] = useState(false);
+
+  const [stegoInput, setStegoInput] = useState('');
+  const [decodingStego, setDecodingStego] = useState(false);
+  const [stegoResult, setStegoResult] = useState<StegoWatermarkDecodeResult | null>(null);
 
   const loadComplianceReport = async (hours = reportRangeHours) => {
     setLoadingReport(true);
@@ -553,6 +558,7 @@ export const AuditPage: React.FC = () => {
             key: 'watermark',
             label: '水印溯源追踪',
             children: (
+              <Space direction="vertical" size={12} style={{ width: '100%' }}>
               <Card size="small" title="泄密截图水印逆向追踪">
                 <Space direction="vertical" size={12} style={{ width: '100%' }}>
                   <Alert
@@ -642,6 +648,54 @@ export const AuditPage: React.FC = () => {
                   )}
                 </Space>
               </Card>
+                <Card size="small" title="导出文件零宽 Unicode 隐写水印解码溯源" style={{ marginTop: 12 }}>
+                  <Space direction="vertical" size={10} style={{ width: '100%' }}>
+                    <Alert
+                      type="info"
+                      showIcon
+                      message="粘贴从 CSV / JSONL / SQL 导出文件中复制的文本片段（含不可见零宽 Unicode 序列、_qs_wm 或 qs-wm 标签），系统将验证服务端 HMAC 签名并反查导出人、IP 与导出任务。"
+                    />
+                    <Input.TextArea
+                      rows={4}
+                      value={stegoInput}
+                      onChange={(e) => setStegoInput(e.target.value)}
+                      placeholder="直接粘贴泄露的 CSV 首行、JSONL 首条记录或 SQL 注释片段"
+                    />
+                    <Button
+                      type="primary"
+                      icon={<SearchOutlined />}
+                      loading={decodingStego}
+                      onClick={async () => {
+                        if (!stegoInput.trim()) return;
+                        setDecodingStego(true);
+                        try {
+                          const res = await api.decodeExportWatermark(stegoInput);
+                          setStegoResult(res);
+                          message.success('隐写水印解析成功');
+                        } catch (err) {
+                          showErrorModal({ key: 'audit-stego-decode', title: '隐写水印解码失败', error: err });
+                        } finally {
+                          setDecodingStego(false);
+                        }
+                      }}
+                    >
+                      解码导出隐写水印
+                    </Button>
+                    {stegoResult && (
+                      <Alert
+                        type={stegoResult.decoded.verified ? 'success' : 'warning'}
+                        showIcon
+                        message={
+                          stegoResult.decoded.verified
+                            ? `HMAC 验签通过 (${stegoResult.decoded.method}) · 导出人 ${stegoResult.decoded.payload.n}`
+                            : '已解码载荷，但签名核验未通过'
+                        }
+                        description={`导出任务: ${stegoResult.decoded.payload.e} · 来源 IP: ${stegoResult.decoded.payload.i || '-'} · 环境: ${stegoResult.decoded.payload.v || '-'} · 时间: ${new Date(stegoResult.decoded.payload.t).toLocaleString()}`}
+                      />
+                    )}
+                  </Space>
+                </Card>
+              </Space>
             )
           }
         ]}

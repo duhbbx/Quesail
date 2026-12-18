@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bufio"
 	"context"
 	"encoding/csv"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/quesail/quesail/services/web-api/internal/datamask"
 	"github.com/quesail/quesail/services/web-api/internal/db"
 	"github.com/quesail/quesail/services/web-api/internal/inspection"
 	"github.com/quesail/quesail/services/web-api/internal/rbac"
@@ -420,11 +422,50 @@ func (s *Server) handleCreateExport(w http.ResponseWriter, r *http.Request) {
 	})
 	s.recordExfiltrationCheck(r.Context(), p, asset, "export", int64(maxRows), clientIP(r))
 
-	go s.runExportJob(job, asset, p, maxRows)
+	go s.runExportJob(job, asset, p, maxRows, clientIP(r))
 	writeJSON(w, http.StatusCreated, map[string]any{"job": job})
 }
 
-func (s *Server) runExportJob(job db.ExportJob, asset db.Asset, principal *rbac.Principal, maxRows int) {
+func (s *Server) stegoSecretKey() []byte {
+	if len(s.cfg.JWTSecret) > 0 {
+		return s.cfg.JWTSecret
+	}
+	if len(s.cfg.MasterKey) > 0 {
+		return s.cfg.MasterKey
+	}
+	return []byte("quesail-stego-signing-key")
+}
+
+func (s *Server) handleDecodeExportWatermark(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Text string `json:"text"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Text) == "" {
+		writeError(w, http.StatusBadRequest, "missing_text", "请粘贴待溯源的导出文本片段")
+		return
+	}
+	res, err := datamask.DecodeStegoWatermark(req.Text, s.stegoSecretKey())
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "watermark_not_found", err.Error())
+		return
+	}
+	var job *db.ExportJob
+	if res.Payload.ExportID != "" {
+		if found, jErr := s.store.GetExportJob(r.Context(), res.Payload.ExportID); jErr == nil {
+			job = &found
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"decoded": res,
+		"job":     job,
+	})
+}
+
+func (s *Server) runExportJob(job db.ExportJob, asset db.Asset, principal *rbac.Principal, maxRows int, reqIP string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
@@ -456,7 +497,7 @@ func (s *Server) runExportJob(job db.ExportJob, asset db.Asset, principal *rbac.
 		TicketExec:   false,
 		Limits: worker.QueryLimits{
 			MaxRows:      maxRows,
-			MaxBytes:     32 * 1024 * 1024,
+			MaxBytes:     64 * 1024 * 1024,
 			MaxCellBytes: 65536,
 		},
 	})
@@ -483,12 +524,28 @@ func (s *Server) runExportJob(job db.ExportJob, asset db.Asset, principal *rbac.
 		return
 	}
 
-	writeErr := writeExportPayload(f, job.Format, qRes.Columns, maskedRows)
+	stegoPayload := datamask.StegoPayload{
+		ExportID: job.ID,
+		UserID:   principal.User.ID,
+		Username: principal.User.Username,
+		AssetID:  asset.ID,
+		EnvTier:  asset.EnvTier,
+		ClientIP: reqIP,
+		TsMs:     time.Now().UnixMilli(),
+	}
+	zwWatermark := datamask.EncodeStegoWatermark(stegoPayload, s.stegoSecretKey())
+	tagToken := datamask.EncodeStegoToken(stegoPayload, s.stegoSecretKey())
+
+	bw := bufio.NewWriterSize(f, 256*1024)
+	writeErr := writeExportPayloadWithWatermark(bw, job.Format, qRes.Columns, maskedRows, zwWatermark, tagToken)
+	flushErr := bw.Flush()
 	closeErr := f.Close()
-	if writeErr != nil || closeErr != nil {
+	if writeErr != nil || flushErr != nil || closeErr != nil {
 		_ = os.Remove(outPath)
 		if writeErr != nil {
 			fail(writeErr)
+		} else if flushErr != nil {
+			fail(flushErr)
 		} else {
 			fail(closeErr)
 		}
@@ -503,11 +560,19 @@ func (s *Server) runExportJob(job db.ExportJob, asset db.Asset, principal *rbac.
 }
 
 func writeExportPayload(w io.Writer, format string, columns []string, rows [][]any) error {
+	return writeExportPayloadWithWatermark(w, format, columns, rows, "", "")
+}
+
+func writeExportPayloadWithWatermark(w io.Writer, format string, columns []string, rows [][]any, zwWatermark, tagToken string) error {
 	switch format {
 	case "csv":
 		cw := csv.NewWriter(w)
 		if len(columns) > 0 {
-			if err := cw.Write(columns); err != nil {
+			header := append([]string(nil), columns...)
+			if zwWatermark != "" {
+				header[0] = header[0] + zwWatermark
+			}
+			if err := cw.Write(header); err != nil {
 				return err
 			}
 		}
@@ -526,14 +591,22 @@ func writeExportPayload(w io.Writer, format string, columns []string, rows [][]a
 		return cw.Error()
 
 	case "jsonl":
-		for _, row := range rows {
-			obj := make(map[string]any, len(columns))
+		if len(rows) == 0 && tagToken != "" {
+			line, _ := json.Marshal(map[string]any{"_qs_wm": tagToken})
+			_, err := w.Write(append(line, '\n'))
+			return err
+		}
+		for idx, row := range rows {
+			obj := make(map[string]any, len(columns)+1)
 			for i, col := range columns {
 				var val any
 				if i < len(row) {
 					val = row[i]
 				}
 				obj[col] = val
+			}
+			if idx == 0 && tagToken != "" {
+				obj["_qs_wm"] = tagToken
 			}
 			b, err := json.Marshal(obj)
 			if err != nil {
@@ -546,6 +619,11 @@ func writeExportPayload(w io.Writer, format string, columns []string, rows [][]a
 		return nil
 
 	case "sql":
+		if tagToken != "" {
+			if _, err := io.WriteString(w, fmt.Sprintf("-- Quesail Export Watermark qs-wm:%s%s\n", tagToken, zwWatermark)); err != nil {
+				return err
+			}
+		}
 		colsSQL := strings.Join(columns, ", ")
 		for _, row := range rows {
 			vals := make([]string, len(columns))
@@ -594,6 +672,11 @@ func (s *Server) handleDownloadExport(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 
+	stat, _ := f.Stat()
+	modTime := time.Now()
+	if stat != nil {
+		modTime = stat.ModTime()
+	}
 	ctype := "text/csv; charset=utf-8"
 	switch job.Format {
 	case "jsonl":
@@ -601,10 +684,11 @@ func (s *Server) handleDownloadExport(w http.ResponseWriter, r *http.Request) {
 	case "sql":
 		ctype = "application/sql; charset=utf-8"
 	}
+	filename := fmt.Sprintf("export-%s.%s", job.ID, job.Format)
 	w.Header().Set("Content-Type", ctype)
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="export-%s.%s"`, job.ID, job.Format))
-	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, f)
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("X-Quesail-Stego-Watermark", "enabled")
+	http.ServeContent(w, r, filename, modTime, f)
 }
 
 // ---------------- Scheduled SQL Jobs ----------------

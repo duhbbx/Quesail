@@ -64,6 +64,7 @@ import { InfraBrowserTabView } from '../components/workbench/InfraBrowserTabView
 import { MigrationTabView } from '../components/workbench/MigrationTabView';
 import { DataTasksTabView } from '../components/workbench/DataTasksTabView';
 import { OnlineDdlTabView } from '../components/workbench/OnlineDdlTabView';
+import { BiReportsTabView } from '../components/workbench/BiReportsTabView';
 import { BreakGlassModal } from '../components/workbench/BreakGlassModal';
 import { WireProxyConnectModal } from '../components/workbench/WireProxyConnectModal';
 import { realtimeEvents } from '../api/realtime';
@@ -97,7 +98,8 @@ export type WorkbenchToolId =
   | 'config_workbench'
   | 'graph_workbench'
   | 'timeseries_workbench'
-  | 'online_ddl';
+  | 'online_ddl'
+  | 'bi_reports';
 
 const DRAFT_STORAGE_KEY = 'quesail_workbench_tabs_v1';
 const META_CACHE_STORAGE_KEY = 'quesail_meta_cache_v1';
@@ -225,6 +227,8 @@ function tabIcon(kind: WorkspaceTabKind): React.ReactNode {
       return <CloudSyncOutlined />;
     case 'data_tasks':
       return <BranchesOutlined />;
+    case 'bi_reports':
+      return <RadarChartOutlined />;
     case 'nosql_mq':
       return <ClusterOutlined />;
     case 'mongo_workbench':
@@ -971,7 +975,8 @@ export const WorkbenchPage: React.FC = () => {
         object_search: { key: 'tool:object_search', title: '对象搜索' },
         migration: { key: 'tool:migration', title: '跨库迁移' },
         data_tasks: { key: 'tool:data_tasks', title: '数据任务与血缘' },
-        online_ddl: { key: 'tool:online_ddl', title: '无锁 DDL 变更' }
+        online_ddl: { key: 'tool:online_ddl', title: '无锁 DDL 变更' },
+        bi_reports: { key: 'tool:bi_reports', title: '轻报表看板' }
       };
       openOrFocusTab({
         key: meta[tool].key,
@@ -1757,6 +1762,12 @@ export const WorkbenchPage: React.FC = () => {
                                 onClick: () => handleOpenTool('data_tasks')
                               },
                               {
+                                key: 'bi_reports',
+                                icon: <RadarChartOutlined />,
+                                label: '参数化轻报表 (Mini BI)',
+                                onClick: () => handleOpenTool('bi_reports')
+                              },
+                              {
                                 key: 'online_ddl',
                                 icon: <RocketOutlined />,
                                 label: '无锁 DDL 变更',
@@ -2100,6 +2111,13 @@ export const WorkbenchPage: React.FC = () => {
                         defaultAssetId={tabAsset?.id}
                         defaultDatabase={tabDb}
                         onOpenInQuery={(sqlText, title, assetId) => handleNewQuery(sqlText, title, assetId)}
+                      />
+                    );
+                  } else if (tb.kind === 'bi_reports') {
+                    content = (
+                      <BiReportsTabView
+                        dbAssets={dbAssets}
+                        defaultAssetId={tabAsset?.id}
                       />
                     );
                   } else if (tb.kind === 'online_ddl') {
