@@ -1,4 +1,5 @@
 #include "quesail/sql/optimizer/lint.hpp"
+#include "quesail/sql/optimizer/procedural_flow.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
 #include "quesail/sql/optimizer/dialect_policy.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
@@ -2064,6 +2065,23 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
     }
   }
 
+  // QSQL041-QSQL044: Procedural CFG / dataflow rules for PL/pgSQL, PL/SQL, T-SQL, MySQL, DMPL
+  {
+    std::vector<Token> headTokens;
+    headTokens.reserve(16);
+    for (const auto &tk : compilation.tokens) {
+      if (tk.kind == TokenKind::Comment) continue;
+      headTokens.push_back(tk);
+      if (tk.kind == TokenKind::End || headTokens.size() >= 16) break;
+    }
+    if (!headTokens.empty() &&
+        compiler::isRoutineStart(dialect, headTokens, 0, compilation.options)) {
+      for (auto &pd : analyzeProceduralSql(dialect, source, compilation.options, catalog, names, options)) {
+        emit(std::move(pd));
+      }
+    }
+  }
+
   return out;
 }
 
@@ -2221,6 +2239,18 @@ LintRuleRegistry::LintRuleRegistry() {
       {"lint.offset_without_order_by", "QSQL040", "LIMIT/OFFSET without ORDER BY",
        "Flag non-deterministic LIMIT/OFFSET pagination lacking ORDER BY.",
        LintCategory::Correctness, LintSeverity::Info, false},
+      {"lint.proc_unused_variable", "QSQL041", "Unused procedural local variable",
+       "Detect declared procedural local variables that are never read in the routine body.",
+       LintCategory::Maintainability, LintSeverity::Hint, false},
+      {"lint.proc_uninitialized_variable", "QSQL042", "Read of uninitialized procedural variable",
+       "Warn when a procedural local variable without default initializer is read before definite assignment.",
+       LintCategory::Correctness, LintSeverity::Warning, false},
+      {"lint.proc_unreachable_code", "QSQL043", "Unreachable procedural statement",
+       "Warn on statements appearing after an unconditional RETURN, RAISE, or LEAVE.",
+       LintCategory::Correctness, LintSeverity::Warning, false},
+      {"lint.proc_unclosed_cursor", "QSQL044", "Unclosed procedural cursor",
+       "Warn when an opened procedural cursor has no matching CLOSE statement.",
+       LintCategory::Safety, LintSeverity::Warning, false},
   };
 }
 

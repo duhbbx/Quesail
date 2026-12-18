@@ -2,7 +2,7 @@ set(_quesail_sql_optimizer_type STATIC)
 if(QUESAIL_SHARED_CORE)
     set(_quesail_sql_optimizer_type SHARED)
 endif()
-add_library(quesail_sql_optimizer ${_quesail_sql_optimizer_type} optimizer.cpp dialect_policy.cpp rex.cpp logical.cpp memo.cpp memo_rules.cpp memo_cost.cpp join_order.cpp calc.cpp advice.cpp dump.cpp rel_metadata.cpp hep.cpp hep_aggregate.cpp hep_join.cpp hep_union.cpp interpreter.cpp local_numeric.cpp materialized_view.cpp plan_sql.cpp plan_compare.cpp lint.cpp compilation_cache.cpp ../lsp/server.cpp)
+add_library(quesail_sql_optimizer ${_quesail_sql_optimizer_type} optimizer.cpp dialect_policy.cpp rex.cpp logical.cpp memo.cpp memo_rules.cpp memo_cost.cpp join_order.cpp calc.cpp advice.cpp dump.cpp rel_metadata.cpp hep.cpp hep_aggregate.cpp hep_join.cpp hep_union.cpp interpreter.cpp local_numeric.cpp materialized_view.cpp plan_sql.cpp plan_compare.cpp lint.cpp compilation_cache.cpp procedural_flow.cpp ../lsp/server.cpp)
 target_include_directories(quesail_sql_optimizer PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../include"
 )
