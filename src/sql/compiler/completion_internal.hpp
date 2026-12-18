@@ -170,6 +170,8 @@ class Completer {
   // Narrow fallback for column spelling only. Do not grant parser-only
   // capabilities (for example, assigning to an UPDATE target) from tokens.
   bool partialSelectExpression = false;
+  bool partialOrderOrGroupClause = false;
+  std::vector<std::string> partialProjectionNames;
   bool oracleSequenceProjection = false;
   std::size_t oracleSequenceCursor = 0;
   bool compositeFieldSite = false;

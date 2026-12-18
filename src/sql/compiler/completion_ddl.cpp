@@ -1123,6 +1123,205 @@ void Completer::columns() {
           CompletionKind::Column, priority, std::string::npos, 0, {std::size_t(-1), std::size_t(-1)},
           rawName ? std::string_view(col.name) : std::string_view{}, col.comment);
     }
+
+    const bool hasAnyVisibleCatalogCols = std::any_of(
+        visible.begin(), visible.end(), [](const VisibleRelation &rel) {
+          return rel.table.definition && !rel.table.definition->columns.empty();
+        });
+    if (qualifier.empty() && !fullTextColumn && !result.truncated &&
+        columns.empty() && !hasAnyVisibleCatalogCols) {
+      bool inOrderByTopLevel = partialOrderOrGroupClause;
+      std::optional<std::size_t> nearestSelectIdx;
+      std::vector<std::size_t> beforeDepth(before.size(), 0);
+      {
+        std::size_t d = 0;
+        for (std::size_t bi = 0; bi < before.size(); ++bi) {
+          beforeDepth[bi] = d;
+          if (isSymbol(before[bi], "(")) ++d;
+          else if (isSymbol(before[bi], ")") && d > 0) --d;
+        }
+        const std::size_t caretDepth = d;
+        bool insideWindowOver = false;
+        for (std::size_t oi = before.size(); oi > 0;) {
+          --oi;
+          if (beforeDepth[oi] < caretDepth && isSymbol(before[oi], "(")) {
+            std::size_t prev = oi;
+            while (prev > 0 && before[prev - 1].kind == TokenKind::Comment)
+              --prev;
+            if (prev > 0 && before[prev - 1].kind == TokenKind::Word &&
+                fold(before[prev - 1].value) == "OVER") {
+              insideWindowOver = true;
+            }
+            break;
+          }
+        }
+        if (insideWindowOver) {
+          inOrderByTopLevel = false;
+        } else {
+          bool sawBy = false;
+          for (std::size_t bi = before.size(); bi > 0;) {
+            const auto &t = before[--bi];
+            if (t.kind == TokenKind::Comment || beforeDepth[bi] != caretDepth)
+              continue;
+            if (isSymbol(t, ";"))
+              break;
+            if (t.kind == TokenKind::Word) {
+              const auto kw = fold(t.value);
+              if (kw == "SELECT") {
+                nearestSelectIdx = bi;
+                break;
+              }
+              if (kw == "ORDER" && sawBy) {
+                inOrderByTopLevel = true;
+              } else if (kw == "GROUP" || kw == "HAVING" || kw == "WHERE" || kw == "FROM" ||
+                         kw == "VALUES" || kw == "FETCH" || kw == "LIMIT" || kw == "OFFSET" ||
+                         kw == "ON" || kw == "SET") {
+                sawBy = false;
+              }
+              sawBy = (kw == "BY");
+            } else {
+              sawBy = false;
+            }
+          }
+        }
+      }
+
+      if (inOrderByTopLevel) {
+        std::set<std::string> emittedColKeys;
+        for (const auto &col : columns) {
+          if (!col.name.empty())
+            emittedColKeys.insert(columnKey(col.name));
+        }
+        std::vector<std::string> projNames;
+        if (cursorQuery && cursorQuery->kind == StatementKind::Select) {
+          for (const auto &proj : cursorQuery->projections) {
+            if (!proj.alias.empty()) {
+              projNames.push_back(proj.alias);
+            } else if (proj.expression < cursorQuery->expressions.size()) {
+              const auto &pe = cursorQuery->expressions[proj.expression];
+              if (pe.kind == ExprKind::Name && !pe.name.empty())
+                projNames.push_back(pe.name.back());
+            }
+          }
+        }
+        for (const auto &pn : partialProjectionNames)
+          projNames.push_back(pn);
+
+        if (projNames.empty() && nearestSelectIdx) {
+          const std::size_t selectDepth = beforeDepth[*nearestSelectIdx];
+          auto skipComments = [&](std::size_t idx) {
+            while (idx < before.size() && before[idx].kind == TokenKind::Comment)
+              ++idx;
+            return idx;
+          };
+          std::size_t p = skipComments(*nearestSelectIdx + 1);
+          while (p < before.size() && beforeDepth[p] == selectDepth &&
+                 before[p].kind == TokenKind::Word) {
+            const auto kw = fold(before[p].value);
+            if (kw == "ALL" || kw == "DISTINCT" || kw == "DISTINCTROW" ||
+                kw == "STRAIGHT_JOIN" || kw == "SQL_CALC_FOUND_ROWS" ||
+                kw == "HIGH_PRIORITY") {
+              p = skipComments(p + 1);
+              continue;
+            }
+            if (kw == "TOP") {
+              p = skipComments(p + 1);
+              if (p < before.size() && isSymbol(before[p], "(")) {
+                int pd = 1;
+                ++p;
+                while (p < before.size() && pd > 0) {
+                  if (isSymbol(before[p], "(")) ++pd;
+                  else if (isSymbol(before[p], ")")) --pd;
+                  ++p;
+                }
+              } else if (p < before.size()) {
+                ++p;
+              }
+              p = skipComments(p);
+              if (p < before.size() && wordAt(before, p, "PERCENT"))
+                p = skipComments(p + 1);
+              if (p < before.size() && wordAt(before, p, "WITH")) {
+                p = skipComments(p + 1);
+                if (p < before.size() && wordAt(before, p, "TIES"))
+                  p = skipComments(p + 1);
+              }
+              continue;
+            }
+            if (kw == "FIRST" || kw == "SKIP") {
+              p = skipComments(p + 1);
+              if (p < before.size())
+                p = skipComments(p + 1);
+              continue;
+            }
+            break;
+          }
+
+          static const std::set<std::string> nonProjIdentKeywords = {
+              "NULL", "TRUE", "FALSE", "END", "CASE", "THEN", "ELSE", "WHEN",
+              "FROM", "INTO", "WHERE", "GROUP", "HAVING", "ORDER", "UNION",
+              "INTERSECT", "EXCEPT", "MINUS", "AS", "AND", "OR", "NOT", "IS",
+              "IN", "BETWEEN", "LIKE", "ASC", "DESC", "NULLS", "FIRST", "LAST"};
+          std::optional<Token> itemLastTok;
+          for (; p < before.size(); ++p) {
+            if (before[p].kind == TokenKind::Comment)
+              continue;
+            if (beforeDepth[p] < selectDepth)
+              break;
+            if (beforeDepth[p] == selectDepth) {
+              if (isSymbol(before[p], ";"))
+                break;
+              if (before[p].kind == TokenKind::Word) {
+                const auto kw = fold(before[p].value);
+                if (kw == "FROM" || kw == "INTO" || kw == "WHERE" || kw == "GROUP" ||
+                    kw == "HAVING" || kw == "ORDER" || kw == "UNION" ||
+                    kw == "INTERSECT" || kw == "EXCEPT" || kw == "MINUS") {
+                  break;
+                }
+              }
+              if (isSymbol(before[p], ",")) {
+                if (itemLastTok && ident(*itemLastTok)) {
+                  const auto kw = itemLastTok->kind == TokenKind::Word
+                                      ? fold(itemLastTok->value)
+                                      : std::string{};
+                  if (itemLastTok->kind == TokenKind::Identifier ||
+                      !nonProjIdentKeywords.count(kw)) {
+                    projNames.push_back(itemLastTok->value);
+                  }
+                }
+                itemLastTok.reset();
+                continue;
+              }
+              itemLastTok = before[p];
+            }
+          }
+          if (itemLastTok && ident(*itemLastTok)) {
+            const auto kw = itemLastTok->kind == TokenKind::Word
+                                ? fold(itemLastTok->value)
+                                : std::string{};
+            if (itemLastTok->kind == TokenKind::Identifier ||
+                !nonProjIdentKeywords.count(kw)) {
+              projNames.push_back(itemLastTok->value);
+            }
+          }
+        }
+
+        std::map<std::string, std::size_t> projCounts;
+        for (const auto &rawProj : projNames) {
+          if (!rawProj.empty())
+            ++projCounts[columnKey(rawProj)];
+        }
+        for (const auto &rawProj : projNames) {
+          if (rawProj.empty())
+            continue;
+          const auto ck = columnKey(rawProj);
+          if (projCounts[ck] > 1 || !emittedColKeys.insert(ck).second)
+            continue;
+          add(rawProj, spelling(rawProj, quotedPrefix), "SELECT projection",
+              CompletionKind::Column, 132);
+        }
+      }
+    }
+
     if (qualifier.empty() && !property) relationAliases(preferred, fullTextColumn);
   }
 

@@ -4,6 +4,7 @@
 #include <QList>
 class SqlEditor;
 class SqlEditorArea;
+class SqlProblemsPane;
 class QLineEdit;
 class QToolButton;
 class QTableView;
@@ -78,6 +79,7 @@ protected:
 
 private:
     SqlEditorArea *editorArea_;
+    SqlProblemsPane *problemsPane_ = nullptr;
     QTabWidget* sections_;
     QHBoxLayout *toolbar_, *splitToolbar_;
     QWidget *splitToolRow_;

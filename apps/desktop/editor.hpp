@@ -198,6 +198,7 @@ public:
     void setQuerySafetyPolicy(const quesail::QuerySafetyPolicy&);
     void setStaticLintEnabled(bool enabled);
     bool staticLintEnabled() const;
+    bool showSqlBreadcrumbs() const { return showSqlBreadcrumbs_; }
     void setDisabledLintRules(const QStringList &rules);
     QStringList disabledLintRules() const;
     void setInlayHintsEnabled(bool enabled);
@@ -253,6 +254,8 @@ public:
     bool toggleJsonFoldAtLine(int line);
     int jsonFoldableBlockCount() const { return jsonFolds_.size(); }
     int jsonCollapsedBlockCount() const { return jsonCollapsed_.size(); }
+    using SqlTextView::inputMethodQuery;
+    QVariant inputMethodQuery(Qt::InputMethodQuery) const override;
 signals:
     void largeDocumentChanged(bool);
     void highlightDialectChanged();
@@ -272,6 +275,7 @@ signals:
     void debugWatchRequested();
     void debugAssistRequested(int action);
     void workspaceUsagesRequested(const QString &objectName, const QString &columnName);
+    void breadcrumbsEnabledChanged(bool enabled);
 
 protected:
     bool eventFilter(QObject*,QEvent*) override;
@@ -317,6 +321,7 @@ private:
     bool uppercaseKeywordsOnSpace_ = false;
     bool smartFullwidthPunctuation_ = true;
     bool autoCloseBracketsAndQuotes_ = true;
+    bool showSqlBreadcrumbs_ = true;
     bool applyingAstSelection_ = false;
     QVector<QPair<int, int>> astSelectionStack_;
     std::pair<quesail::sql::compiler::Dialect, quesail::sql::compiler::LanguageOptions> editorCompilerContext() const;

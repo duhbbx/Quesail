@@ -601,7 +601,7 @@ set(quesail_desktop_editor_sources
     apps/desktop/editor.cpp apps/desktop/sql_document_snapshot.cpp apps/desktop/sql_text_view.cpp apps/desktop/editor_completion.cpp
     apps/desktop/editor_completion_popup.cpp apps/desktop/editor_diagnostics.cpp apps/desktop/editor_search.cpp
     apps/desktop/editor_commands.cpp apps/desktop/result_model.cpp apps/desktop/cell_inspector_drawer.cpp
-    apps/desktop/sql_ast_view.cpp apps/desktop/sql_outline.cpp apps/desktop/sql_workspace_usages_dialog.cpp apps/desktop/neo4j_graph_view.cpp
+    apps/desktop/sql_ast_view.cpp apps/desktop/sql_outline.cpp apps/desktop/sql_i18n_adapter.cpp apps/desktop/sql_workspace_usages_dialog.cpp apps/desktop/neo4j_graph_view.cpp
     apps/desktop/query_messages.cpp apps/desktop/sql_problems_pane.cpp apps/desktop/query_history_pane.cpp apps/desktop/query_parameter_dialog.cpp
     apps/desktop/chart_view_widget.cpp apps/desktop/lineage_plan_pane.cpp apps/desktop/visual_query_builder_pane.cpp
     apps/desktop/federated_query_pane.cpp apps/desktop/bi_dashboard_pane.cpp apps/desktop/sql_conversion.cpp

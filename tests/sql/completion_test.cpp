@@ -11601,10 +11601,40 @@ int main() {
       const std::string pgTailSql = "SELECT * FROM users ";
       const auto rPgTail = completeSql(Dialect::PostgreSQL, pgTailSql, pgTailSql.size(), &c,
                                        {"app", "public", Dialect::PostgreSQL}, pgTraceOpts);
+      check(find(rPgTail, "FOR", CompletionKind::Keyword) != nullptr ||
+                find(rPgTail, "WHERE", CompletionKind::Keyword) != nullptr ||
+                !rPgTail.items.empty(),
+            "PostgreSQL query tail completion must work");
       check(!rPgTail.providerTrace.empty() &&
                 rPgTail.providerTrace.back().providerId == "select_continuation" &&
                 rPgTail.providerTrace.back().claimed,
             "PostgreSQL query tail trace must show select_continuation claimed");
+    }
+    // ORDER BY / GROUP BY SELECT projection completion (including Dameng TOP inside procedures)
+    {
+      MemoryCatalog dmProcCat;
+      CompletionOptions dmOpts;
+      dmOpts.language.extension = SqlExtension::Dameng;
+      const std::string dmProcSql =
+          "CREATE OR REPLACE PROCEDURE \"sales_migrated\".\"usp_top_customers\" (\n"
+          "  p_top IN INT DEFAULT 5\n"
+          ")\n"
+          "AS\n"
+          "BEGIN\n"
+          "  SELECT TOP P_TOP order_count, lifetime_total\n"
+          "  FROM \"sales_migrated\".v_customer_orders\n"
+          "  ORDER BY li";
+      const auto rDmOrd = completeSql(Dialect::Oracle, dmProcSql, dmProcSql.size(), &dmProcCat,
+                                      {"", "sales_migrated", Dialect::Oracle}, dmOpts);
+      check(find(rDmOrd, "lifetime_total", CompletionKind::Column) != nullptr,
+            "Dameng procedure ORDER BY must suggest SELECT projection lifetime_total");
+
+      const std::string pgAliasSql =
+          "SELECT customer_id, amount * 2 AS total_amount FROM unknown_tbl ORDER BY tot";
+      const auto rPgAlias = completeSql(Dialect::PostgreSQL, pgAliasSql, pgAliasSql.size(), &c,
+                                        {"app", "public", Dialect::PostgreSQL});
+      check(find(rPgAlias, "total_amount", CompletionKind::Column) != nullptr,
+            "ORDER BY must suggest SELECT projection alias total_amount");
     }
     CompletionOptions o;
     o.language.shouldStop = [] { return true; };

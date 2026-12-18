@@ -12,8 +12,11 @@
 #include "editor_completion_popup.hpp"
 #include "editor_offsets.hpp"
 #include "json_code_view.hpp"
+#include "sql_i18n_adapter.hpp"
 #include "components.hpp"
 #include <QApplication>
+#include <QGuiApplication>
+#include <QInputMethod>
 #include <QClipboard>
 #include <QJsonDocument>
 #include <QJsonParseError>
@@ -1187,6 +1190,10 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
       completionController_->invalidate();
     if (signaturePopup_ && signaturePopup_->isVisible() && !isReadOnly() && !largeDocument_)
       completionController_->requestSignatureHelp(true);
+    if (hasFocus()) {
+      if (auto *im = QGuiApplication::inputMethod())
+        im->update(Qt::ImCursorRectangle);
+    }
   });
   // A selection can change just the anchor, leaving both the document
   // revision and the caret unchanged. Tab now belongs to the selection.
@@ -2398,7 +2405,26 @@ void SqlEditor::inputMethodEvent(QInputMethodEvent *event) {
     }
   }
   QPlainTextEdit::inputMethodEvent(event);
+  if (hasFocus()) {
+    if (auto *im = QGuiApplication::inputMethod())
+      im->update(Qt::ImCursorRectangle);
+  }
   requestCompletionForText(committed);
+}
+
+QVariant SqlEditor::inputMethodQuery(Qt::InputMethodQuery query) const {
+  if (query == Qt::ImCursorRectangle) {
+    QRect r = cursorRect();
+    r.setWidth(qMax(2, r.width()));
+    r.translate(viewport()->mapTo(this, QPoint{}));
+    const QRect bounds = rect();
+    if (bounds.isValid() && !bounds.isEmpty()) {
+      r.moveLeft(qBound(bounds.left(), r.left(), qMax(bounds.left(), bounds.right() - r.width())));
+      r.moveTop(qBound(bounds.top(), r.top(), qMax(bounds.top(), bounds.bottom() - r.height())));
+    }
+    return r;
+  }
+  return SqlTextView::inputMethodQuery(query);
 }
 
 bool SqlEditor::shouldAutoTriggerCompletionOnSpace(const QString &inserted,
@@ -3562,7 +3588,8 @@ QVector<SqlQuickFix> SqlEditor::quickFixesAtCursor() const {
         for (const auto &f : fixes) {
           SqlQuickFix mapped;
           mapped.id = QString::fromStdString(f.id);
-          mapped.title = QString::fromStdString(f.title);
+          mapped.title = quesail::desktop::localizeSqlQuickFixTitle(
+              mapped.id, QString::fromStdString(f.title));
           mapped.isPreferred = f.isPreferred;
           bool overlapsPos = !checkCursorRange;
           for (const auto &e : f.edits) {
@@ -4207,6 +4234,10 @@ void SqlEditor::applyPreferences(const ApplicationSettings &settings, int fontSi
   diagnosticController_->setDisabledLintRules(settings.sqlLintDisabledRules);
   diagnosticController_->setLintRuleConfigJson(settings.sqlLintRuleConfigJson);
   setInlayHintsEnabled(settings.sqlInlayHintsEnabled);
+  if (showSqlBreadcrumbs_ != settings.showSqlBreadcrumbs) {
+    showSqlBreadcrumbs_ = settings.showSqlBreadcrumbs;
+    emit breadcrumbsEnabledChanged(showSqlBreadcrumbs_);
+  }
   applyPreferences(fontSizeOverride > 0 ? fontSizeOverride : settings.editorFontSize,
                    settings.editorIndentWidth, settings.editorWordWrap, settings.editorCompletion,
                    settings.completionMinPrefix, settings.completionTriggerDelayMs, settings.editorLineSpacing);
