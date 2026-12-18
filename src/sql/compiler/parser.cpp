@@ -453,6 +453,10 @@ QualifiedName Parser::qualifiedName(bool allowStar, NameCompletionKind kind, boo
     }
     name.push_back(namePart(true));
   }
+  if (cstRecorder_ && name.size() >= 2 && name.back().range.end > name.front().range.begin) {
+    cstRecorder_->recordSpan(cst::SyntaxKind::QualifiedName,
+                             {name.front().range.begin, name.back().range.end});
+  }
   return name;
 }
 bool Parser::completionNameAhead() const {
@@ -1654,6 +1658,7 @@ ExprId Parser::primary() {
     return node(std::move(e));
   }
   if (eat("(")) {
+    const auto groupBegin = previous().range.begin;
     if (at("SELECT") || at("WITH") || mysqlParenthesizedScalarQueryAhead()) {
       const auto query = nestedQuery();
       expect(")");
@@ -1663,6 +1668,10 @@ ExprId Parser::primary() {
              {},
              {}};
       e.query = query;
+      if (cstRecorder_ && previous().range.end > groupBegin) {
+        cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression,
+                                 {groupBegin, previous().range.end});
+      }
       return node(std::move(e));
     }
     auto inner = expression();
@@ -1672,6 +1681,10 @@ ExprId Parser::primary() {
         row.push_back(expression());
       } while (eat(","));
       expect(")");
+      if (cstRecorder_ && previous().range.end > groupBegin) {
+        cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup,
+                                 {groupBegin, previous().range.end});
+      }
       return node({ExprKind::Row,
                    {token.range.begin, previous().range.end},
                    "",
@@ -1679,6 +1692,10 @@ ExprId Parser::primary() {
                    std::move(row)});
     }
     expect(")");
+    if (cstRecorder_ && previous().range.end > groupBegin) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup,
+                               {groupBegin, previous().range.end});
+    }
     return inner;
   }
   if(intervalAhead())return intervalExpression();
@@ -1957,6 +1974,7 @@ ExprId Parser::primary() {
                    asciiUpper(attribute.value), std::move(name), {}});
     }
     if (eat("(")) {
+      const auto argsBegin = previous().range.begin;
       if (const auto *type = oracleAssociativeType(name))
         return oracleAssociativeExpression(std::move(name), token.range.begin, *type);
       if (postgresSpecial) {
@@ -2213,6 +2231,14 @@ ExprId Parser::primary() {
         }
         if (argRecovered) {
           eat(")");
+          if (cstRecorder_ && previous().range.end > token.range.begin) {
+            if (previous().range.end > argsBegin) {
+              cstRecorder_->recordSpan(cst::SyntaxKind::ArgumentList,
+                                       {argsBegin, previous().range.end});
+            }
+            cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall,
+                                     {token.range.begin, previous().range.end});
+          }
           Expr call{ExprKind::Call, {token.range.begin, previous().range.end}, "", std::move(name), std::move(args)};
           call.distinct = distinct;
           return node(std::move(call));
@@ -2400,6 +2426,14 @@ ExprId Parser::primary() {
           fail("Db2 OLAP functions do not accept ALL or DISTINCT", DiagnosticCode::InvalidQueryShape);
       }
       args.insert(args.end(), orderKeys.begin(), orderKeys.end());
+      if (cstRecorder_ && previous().range.end > token.range.begin) {
+        if (previous().range.end > argsBegin) {
+          cstRecorder_->recordSpan(cst::SyntaxKind::ArgumentList,
+                                   {argsBegin, previous().range.end});
+        }
+        cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall,
+                                 {token.range.begin, previous().range.end});
+      }
       Expr call{ExprKind::Call,
                 {token.range.begin, previous().range.end},
                 "",

@@ -1,5 +1,6 @@
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include "quesail/sql/cst/green_cache.hpp"
+#include "quesail/sql/cst/parser_events.hpp"
 #include "parser.hpp"
 #include <algorithm>
 #include <cctype>
@@ -1016,7 +1017,8 @@ struct SliceParseOutput {
 SliceParseOutput parseSlice(Dialect dialect,
                             std::string_view slice,
                             const LanguageOptions &options,
-                            GreenNodeCache *cache) {
+                            GreenNodeCache *cache,
+                            bool preferMainParserEvents = false) {
   SliceParseOutput out;
   TokenizedLeafStream lexed = lexIntoGreenTokens(dialect, slice, options, cache);
   out.lexClean = lexed.lexClean;
@@ -1034,7 +1036,32 @@ SliceParseOutput parseSlice(Dialect dialect,
       break;
     }
     auto stmt = builder.parseSingleStatement(lexed.tokens, idx, stmtOffset);
-    stmtOffset += stmt->widthBytes;
+    const std::size_t stmtLen = stmt->widthBytes;
+    if (preferMainParserEvents && !stmt->hasErrors && stmtLen > 0 && stmtLen <= 65536 &&
+        stmtOffset + stmtLen <= slice.size()) {
+      const std::string_view stmtSlice = slice.substr(stmtOffset, stmtLen);
+      auto mainOut =
+          parseSqlCstWithMainParser(dialect, stmtSlice, options, nullptr, {}, cache);
+      if (mainOut.compilation && mainOut.compilation->syntaxValid && mainOut.cst.green &&
+          !mainOut.cst.green->hasErrors && mainOut.cst.green->widthBytes == stmtLen &&
+          mainOut.cst.green->children.size() == 2 &&
+          std::holds_alternative<std::shared_ptr<const GreenNode>>(
+              mainOut.cst.green->children[0]) &&
+          std::holds_alternative<std::shared_ptr<const GreenToken>>(
+              mainOut.cst.green->children[1])) {
+        const auto &candStmt =
+            std::get<std::shared_ptr<const GreenNode>>(mainOut.cst.green->children[0]);
+        const auto &candEof =
+            std::get<std::shared_ptr<const GreenToken>>(mainOut.cst.green->children[1]);
+        if (candStmt->kind == SyntaxKind::Statement && candEof->widthBytes() == 0 &&
+            candStmt->widthBytes == stmtLen && candStmt->toText() == stmtSlice &&
+            candStmt->endsWithSemicolon == stmt->endsWithSemicolon &&
+            candStmt->cleanBoundary == stmt->cleanBoundary) {
+          stmt = candStmt;
+        }
+      }
+    }
+    stmtOffset += stmtLen;
     out.statements.push_back(std::move(stmt));
   }
   if (!out.eofToken) {
@@ -1616,11 +1643,19 @@ std::vector<SourceRange> computeCstSelectionChain(const RedNode &root, SourceRan
 
 IncrementalCstSession::IncrementalCstSession(Dialect dialect,
                                              std::string initialSql,
-                                             LanguageOptions options)
+                                             LanguageOptions options,
+                                             bool preferMainParserEvents)
     : dialect_(dialect),
       options_(options),
+      preferMainParserEvents_(preferMainParserEvents),
       cache_(std::make_shared<GreenNodeCache>()) {
   reset(std::move(initialSql));
+}
+
+void IncrementalCstSession::setPreferMainParserEvents(bool enabled) {
+  if (preferMainParserEvents_ == enabled) return;
+  preferMainParserEvents_ = enabled;
+  reset(text_);
 }
 
 GreenCacheStats IncrementalCstSession::cacheStats() const {
@@ -1629,9 +1664,12 @@ GreenCacheStats IncrementalCstSession::cacheStats() const {
 
 void IncrementalCstSession::reset(std::string sql) {
   text_ = std::move(sql);
-  CstParseResult parsed = parseSqlCst(dialect_, text_, options_, cache_.get());
-  green_ = std::move(parsed.green);
-  diagnostics_ = std::move(parsed.diagnostics);
+  SliceParseOutput sliceOut =
+      parseSlice(dialect_, text_, options_, cache_.get(), preferMainParserEvents_);
+  green_ = assembleScriptRoot(std::move(sliceOut.statements),
+                              std::move(sliceOut.eofToken),
+                              std::move(sliceOut.unattributedDiagnostics),
+                              diagnostics_);
   std::size_t stmts = 0;
   for (const auto &c : green_->children) {
     if (std::holds_alternative<std::shared_ptr<const GreenNode>>(c)) ++stmts;
@@ -1666,9 +1704,12 @@ IncrementalCstStats IncrementalCstSession::applyEdit(const TextChange &change) {
                             containsCaseInsensitive(text_, "DELIMITER");
   if (oldStmts.size() <= 1 || hasDelimiter ||
       !isValidUtf8Buffer(oldText) || !isValidUtf8Buffer(text_)) {
-    CstParseResult full = parseSqlCst(dialect_, text_, options_, cache_.get());
-    green_ = std::move(full.green);
-    diagnostics_ = std::move(full.diagnostics);
+    SliceParseOutput full =
+        parseSlice(dialect_, text_, options_, cache_.get(), preferMainParserEvents_);
+    green_ = assembleScriptRoot(std::move(full.statements),
+                                std::move(full.eofToken),
+                                std::move(full.unattributedDiagnostics),
+                                diagnostics_);
     std::size_t stmts = 0;
     for (const auto &c : green_->children) {
       if (std::holds_alternative<std::shared_ptr<const GreenNode>>(c)) ++stmts;
@@ -1708,7 +1749,8 @@ IncrementalCstStats IncrementalCstSession::applyEdit(const TextChange &change) {
     SliceParseOutput tail = parseSlice(dialect_,
                                        std::string_view(text_).substr(reparseStart),
                                        options_,
-                                       cache_.get());
+                                       cache_.get(),
+                                       preferMainParserEvents_);
     std::vector<std::shared_ptr<const GreenNode>> finalStmts = oldStmts;
     const std::size_t reparsedCount = tail.statements.size();
     for (auto &s : tail.statements) finalStmts.push_back(std::move(s));
@@ -1743,7 +1785,8 @@ IncrementalCstStats IncrementalCstSession::applyEdit(const TextChange &change) {
     }
 
     const std::string_view midSlice(text_.data() + reparseStart, newReparseEnd - reparseStart);
-    SliceParseOutput mid = parseSlice(dialect_, midSlice, options_, cache_.get());
+    SliceParseOutput mid = parseSlice(
+        dialect_, midSlice, options_, cache_.get(), preferMainParserEvents_);
 
     const bool atFullEof = (candidateSuffixIdx == oldStmts.size());
     const bool cleanSuffixSplice =

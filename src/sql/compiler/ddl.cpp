@@ -3891,11 +3891,20 @@ Statement Parser::ddl() {
     s.kind = StatementKind::Create;
     createDdl(s, d);
   } else if (eat("ALTER")) {
+    const auto alterBegin = previous().range.begin;
     s.kind = StatementKind::Alter;
     alterDdl(s, d);
+    if (cstRecorder_ && previous().range.end > alterBegin) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::AlterClause,
+                               {alterBegin, previous().range.end});
+    }
   } else if (eat("DROP")) {
+    const auto dropBegin = previous().range.begin;
     s.kind = StatementKind::Drop;
     dropDdl(d);
+    if (cstRecorder_ && previous().range.end > dropBegin) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::DropClause, {dropBegin, previous().range.end});
+    }
   } else if (eat("TRUNCATE")) {
     s.kind = StatementKind::Truncate;
     truncateDdl(d);

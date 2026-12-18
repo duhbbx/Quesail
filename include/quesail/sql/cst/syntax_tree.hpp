@@ -235,7 +235,11 @@ class IncrementalCstSession {
 public:
   explicit IncrementalCstSession(compiler::Dialect dialect,
                                  std::string initialSql = {},
-                                 compiler::LanguageOptions options = {});
+                                 compiler::LanguageOptions options = {},
+                                 bool preferMainParserEvents = false);
+
+  void setPreferMainParserEvents(bool enabled);
+  bool preferMainParserEvents() const noexcept { return preferMainParserEvents_; }
 
   void reset(std::string sql);
   IncrementalCstStats applyEdit(const TextChange &change);
@@ -250,6 +254,7 @@ public:
 private:
   compiler::Dialect dialect_;
   compiler::LanguageOptions options_;
+  bool preferMainParserEvents_ = false;
   std::shared_ptr<GreenNodeCache> cache_;
   std::string text_;
   std::shared_ptr<const GreenNode> green_;

@@ -1237,6 +1237,108 @@ void testPhase37MainParserCstEventStreamPilot() {
   }
 }
 
+void testPhase39MainParserFullDmlCteExprDdlEvents() {
+  compiler::MemoryCatalog catalog;
+  compiler::TableDefinition usersDef;
+  usersDef.name = "users";
+  usersDef.columns.push_back({"id", compiler::ValueType::Integer});
+  usersDef.columns.push_back({"email", compiler::ValueType::String});
+  usersDef.columns.push_back({"org_id", compiler::ValueType::Integer});
+  catalog.tables.push_back(usersDef);
+
+  // 1. WITH + CTE + SubqueryExpression + CaseExpression + FunctionCall + OverClause + QualifiedName + OrderByClause
+  {
+    const std::string sql =
+        "WITH active AS (\n"
+        "  SELECT u.id, u.org_id FROM users u WHERE u.id > 0\n"
+        ")\n"
+        "SELECT CASE WHEN a.org_id IS NULL THEN 0 ELSE 1 END, "
+        "COUNT(a.id) OVER (PARTITION BY a.org_id ORDER BY a.id), "
+        "(SELECT MAX(x.id) FROM users x) "
+        "FROM active a ORDER BY (a.id + 1);";
+    const auto out = parseSqlCstWithMainParser(Dialect::PostgreSQL, sql, {}, &catalog);
+    CST_REQUIRE(out.compilation && out.compilation->ok());
+    CST_REQUIRE(out.cst.green && out.cst.green->toText() == sql);
+    const auto red = out.cst.redRoot();
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::WithClause));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::CteDefinition));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::CaseExpression));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::FunctionCall));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::ArgumentList));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::OverClause));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::QualifiedName));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::SubqueryExpression));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::ParenthesizedGroup));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::OrderByClause));
+  }
+
+  // 2. Full DML: INSERT, UPDATE, DELETE
+  {
+    const std::string sql =
+        "INSERT INTO users (id, email) VALUES (1, 'a@b.c'), (2, 'd@e.f');\n"
+        "UPDATE users SET email = 'x@y.z', org_id = 3 WHERE id = 1;\n"
+        "DELETE FROM users WHERE id = 2;\n";
+    const auto out = parseSqlCstWithMainParser(Dialect::PostgreSQL, sql, {}, &catalog);
+    CST_REQUIRE(out.compilation && out.compilation->ok());
+    CST_REQUIRE(out.cst.green && out.cst.green->toText() == sql);
+    const auto red = out.cst.redRoot();
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::InsertClause));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::InsertColumnList));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::ValuesClause));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::UpdateClause));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::SetClause));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::Assignment));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::DeleteClause));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::FromClause));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::WhereClause));
+  }
+
+  // 3. DDL ALTER / DROP
+  {
+    const std::string sql = "ALTER TABLE users ADD COLUMN bio TEXT; DROP TABLE old_users;";
+    const auto out = parseSqlCstWithMainParser(Dialect::PostgreSQL, sql, {}, &catalog);
+    CST_REQUIRE(out.compilation && out.compilation->ok());
+    CST_REQUIRE(out.cst.green && out.cst.green->toText() == sql);
+    const auto red = out.cst.redRoot();
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::AlterClause));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::DropClause));
+  }
+
+  // 4. IncrementalCstSession with preferMainParserEvents = true + fallback on broken SQL
+  {
+    const std::string script =
+        "SELECT 1;\n"
+        "UPDATE users SET email = 'a' WHERE id = 1;\n"
+        "SELECT CASE WHEN 1 = 1 THEN 2 ELSE 3 END;\n";
+    IncrementalCstSession session(Dialect::PostgreSQL, script, {}, /*preferMainParserEvents=*/true);
+    CST_REQUIRE(session.preferMainParserEvents());
+    CST_REQUIRE(session.greenRoot() && session.greenRoot()->toText() == script);
+    const auto red1 = session.redRoot();
+    CST_REQUIRE(findKindRecursive(*red1, SyntaxKind::UpdateClause));
+    CST_REQUIRE(findKindRecursive(*red1, SyntaxKind::SetClause));
+    CST_REQUIRE(findKindRecursive(*red1, SyntaxKind::CaseExpression));
+
+    // Edit middle statement only -> prefix & suffix should be reused losslessly
+    const std::size_t pos = script.find("'a'");
+    CST_REQUIRE(pos != std::string::npos);
+    const auto st = session.applyEdit({{pos + 1, pos + 2}, "updated"});
+    CST_REQUIRE(session.greenRoot()->toText() ==
+                "SELECT 1;\n"
+                "UPDATE users SET email = 'updated' WHERE id = 1;\n"
+                "SELECT CASE WHEN 1 = 1 THEN 2 ELSE 3 END;\n");
+    CST_REQUIRE(st.reusedSubtrees >= 2);
+    CST_REQUIRE(st.reparsedSubtrees >= 1);
+
+    // Edit with broken SQL -> seamless fallback without losing bytes
+    const std::string cur = session.text();
+    const std::size_t casePos = cur.find("CASE");
+    CST_REQUIRE(casePos != std::string::npos);
+    session.applyEdit({{casePos, casePos + 4}, "CASE ((("});
+    CST_REQUIRE(session.greenRoot() && session.greenRoot()->toText() == session.text());
+    CST_REQUIRE(session.greenRoot()->hasErrors);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1260,6 +1362,7 @@ int main() {
   testPhase37DeepCstGrammarRefinement();
   testPhase37SyntaxMapBidirectionalAnchoring();
   testPhase37MainParserCstEventStreamPilot();
-  std::cout << "quesail-sql-cst-tests (Phases 28-37) passed\n";
+  testPhase39MainParserFullDmlCteExprDdlEvents();
+  std::cout << "quesail-sql-cst-tests (Phases 28-39) passed\n";
   return 0;
 }
