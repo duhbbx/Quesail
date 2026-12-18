@@ -9,6 +9,7 @@
 #include "quesail/sql/compiler/incremental.hpp"
 #include "quesail/sql/optimizer/compilation_cache.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
+#include "quesail/sql/optimizer/procedural_flow.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/alias_references.hpp"
@@ -699,25 +700,6 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
           break;
         }
       }
-    if (usesScriptContext()) {
-      quesail::MetadataCatalog catalog(snapshot, related);
-      NameResolutionContext scope{database.toStdString(), schema.toStdString(), dialect, {}};
-      scope.sqlServerScalarsComplete = dialect == Dialect::SQLServer;
-      auto checked = checkSqlScript(dialect, source, options, usableCatalog ? &catalog : nullptr,
-                                    std::move(scope), [&](const ModelProgram &model, std::size_t base) {
-                                      collectLinks(model, base, catalog);
-                                      collectAliases(model, base);
-                                    });
-      for (const auto &d : diagnostics)
-        if (d.message.rfind("疑似中文", 0) == 0)
-          checked.diagnostics.push_back(d);
-      diagnostics = std::move(checked.diagnostics);
-      diagnostics.insert(diagnostics.end(), checked.runtimeDiagnostics.begin(),
-                         checked.runtimeDiagnostics.end());
-      metadataUsed = checked.metadataUsed;
-    }
-    std::vector<bool> catalogMarks(diagnostics.size(), false);
-    std::vector<bool> recoveredMarks(diagnostics.size(), false);
     auto buildLintOptions = [&]() {
       quesail::sql::optimizer::LintOptions lintOpts;
       if (!staticLint) {
@@ -737,6 +719,43 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
       }
       return lintOpts;
     };
+    if (usesScriptContext()) {
+      quesail::MetadataCatalog catalog(snapshot, related);
+      NameResolutionContext scope{database.toStdString(), schema.toStdString(), dialect, {}};
+      scope.sqlServerScalarsComplete = dialect == Dialect::SQLServer;
+      const auto procScope = scope;
+      auto checked = checkSqlScript(dialect, source, options, usableCatalog ? &catalog : nullptr,
+                                    std::move(scope), [&](const ModelProgram &model, std::size_t base) {
+                                      collectLinks(model, base, catalog);
+                                      collectAliases(model, base);
+                                    });
+      for (const auto &d : diagnostics)
+        if (d.message.rfind("疑似中文", 0) == 0)
+          checked.diagnostics.push_back(d);
+      diagnostics = std::move(checked.diagnostics);
+      diagnostics.insert(diagnostics.end(), checked.runtimeDiagnostics.begin(),
+                         checked.runtimeDiagnostics.end());
+      metadataUsed = checked.metadataUsed;
+      if (staticLint && procedural && !options.shouldStop()) {
+        const auto procLintOpts = buildLintOptions();
+        if (procLintOpts.enabled) {
+          for (auto &pd : quesail::sql::optimizer::analyzeProceduralSql(
+                   dialect, source, options, usableCatalog ? &catalog : nullptr,
+                   procScope, procLintOpts)) {
+            if (options.shouldStop() || diagnostics.size() >= options.limits.diagnostics)
+              break;
+            const bool dup = std::any_of(
+                diagnostics.begin(), diagnostics.end(), [&](const auto &old) {
+                  return old.ruleId == pd.ruleId && old.range.begin == pd.range.begin &&
+                         old.range.end == pd.range.end && old.message == pd.message;
+                });
+            if (!dup) diagnostics.push_back(std::move(pd));
+          }
+        }
+      }
+    }
+    std::vector<bool> catalogMarks(diagnostics.size(), false);
+    std::vector<bool> recoveredMarks(diagnostics.size(), false);
     auto appendLintDiagnostics = [&](std::vector<quesail::sql::compiler::Diagnostic> lintDiags,
                                      std::size_t spanBegin) {
       for (auto &ld : lintDiags) {

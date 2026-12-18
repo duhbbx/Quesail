@@ -1,5 +1,6 @@
 #include "quesail/sql/lsp/server.hpp"
 
+#include "quesail/sql/cst/editor.hpp"
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/outline.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
@@ -1468,21 +1469,37 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
       method == "textDocument/rangeFormatting") {
     compiler::FormatOptions fmtOpts;
     fmtOpts.language = options_.language;
-    compiler::FormatResult formatted;
+    auto edits = JsonValue::array();
+    bool handledLosslessRange = false;
     if (method == "textDocument/rangeFormatting") {
       const auto reqRange =
           extractLspRange(params ? params->find("range") : nullptr, idx)
               .value_or(compiler::SourceRange{0, doc.text.size()});
-      formatted = compiler::formatSqlRange(doc.dialect, doc.text, reqRange,
-                                           options_.formatStyle, fmtOpts);
-    } else {
-      formatted = compiler::formatSql(doc.dialect, doc.text,
-                                      options_.formatStyle, fmtOpts);
+      const auto cstRes = cst::formatStatementRangePreservingTrivia(
+          doc.dialect, doc.text, reqRange, options_.formatStyle, fmtOpts);
+      if (cstRes.ok) {
+        handledLosslessRange = true;
+        for (const auto &ed : cstRes.edits) {
+          if (ed.range.begin < ed.range.end || !ed.replacement.empty()) {
+            edits.push(makeLspTextEdit(idx, ed.range, ed.replacement));
+          }
+        }
+      } else {
+        const auto formatted = compiler::formatSqlRange(
+            doc.dialect, doc.text, reqRange, options_.formatStyle, fmtOpts);
+        if (formatted.ok() && formatted.sql != doc.text) {
+          edits.push(makeLspTextEdit(idx, {0, doc.text.size()}, formatted.sql));
+        }
+      }
     }
-    auto edits = JsonValue::array();
-    if (formatted.ok() && formatted.sql != doc.text) {
-      edits.push(makeLspTextEdit(idx, {0, doc.text.size()}, formatted.sql));
+    if (method == "textDocument/formatting") {
+      const auto formatted = compiler::formatSql(doc.dialect, doc.text,
+                                                 options_.formatStyle, fmtOpts);
+      if (formatted.ok() && formatted.sql != doc.text) {
+        edits.push(makeLspTextEdit(idx, {0, doc.text.size()}, formatted.sql));
+      }
     }
+    (void)handledLosslessRange;
     resp.outgoingJsonMessages.push_back(makeJsonRpcReply(idVal, std::move(edits)));
     return resp;
   }

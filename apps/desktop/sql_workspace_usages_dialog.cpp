@@ -2,6 +2,8 @@
 
 #include "editor.hpp"
 #include "quesail/i18n.hpp"
+#include <QDir>
+#include <QStandardPaths>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -132,8 +134,38 @@ SqlWorkspaceUsagesDialog::SqlWorkspaceUsagesDialog(
   rebuildIndexAndPopulate();
 }
 
+void SqlWorkspaceUsagesDialog::setWorkspaceDirectory(const QString &dirPath,
+                                                     const QString &cachePath) {
+  workspaceDir_ = dirPath.trimmed();
+  if (!cachePath.trimmed().isEmpty()) {
+    workspaceCachePath_ = cachePath.trimmed();
+  } else if (!workspaceDir_.isEmpty()) {
+    const QString cacheDir =
+        QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    if (!cacheDir.isEmpty()) {
+      workspaceCachePath_ =
+          QDir(cacheDir).filePath(QStringLiteral("sql_workspace_stub.qstb"));
+    }
+  }
+  if (!documents_.isEmpty()) workspaceDialect_ = documents_.front().dialect;
+  rebuildIndexAndPopulate();
+}
+
+bool SqlWorkspaceUsagesDialog::hasRenameConflicts(const QString &newName) const {
+  const QString cleanNew = newName.trimmed();
+  if (cleanNew.isEmpty() || !columnName_.isEmpty()) return false;
+  const auto plan =
+      index_.computeWorkspaceRename(objectName_.toStdString(), cleanNew.toStdString());
+  return plan.hasConflicts();
+}
+
 void SqlWorkspaceUsagesDialog::rebuildIndexAndPopulate() {
   index_.clear();
+  if (!workspaceDir_.isEmpty()) {
+    if (!workspaceCachePath_.isEmpty())
+      index_.loadFromFile(workspaceCachePath_.toStdString());
+    index_.scanDirectory(workspaceDir_.toStdString(), workspaceDialect_);
+  }
   for (auto &doc : documents_) {
     if (doc.editor)
       doc.sql = doc.editor->toPlainText();
@@ -142,6 +174,9 @@ void SqlWorkspaceUsagesDialog::rebuildIndexAndPopulate() {
         doc.uri.toStdString(), doc.kind, doc.dialect,
         std::string_view(bytes.constData(), std::size_t(bytes.size())),
         doc.language);
+  }
+  if (!workspaceDir_.isEmpty() && !workspaceCachePath_.isEmpty()) {
+    index_.saveToFile(workspaceCachePath_.toStdString());
   }
 
   report_ = index_.analyzeImpact(objectName_.toStdString(),
@@ -217,6 +252,16 @@ int SqlWorkspaceUsagesDialog::applyWorkspaceRename(const QString &newName) {
           plan.error.empty()
               ? quesail::trText(QStringLiteral("无可重命名的工作区引用"))
               : QString::fromStdString(plan.error));
+    }
+    return 0;
+  }
+  if (plan.hasConflicts()) {
+    if (statusLabel_) {
+      statusLabel_->setText(
+          quesail::trText(
+              QStringLiteral("目标名称 '%1' 在 %2 个工作区文档中已存在"))
+              .arg(cleanNew)
+              .arg(plan.conflicts.size()));
     }
     return 0;
   }

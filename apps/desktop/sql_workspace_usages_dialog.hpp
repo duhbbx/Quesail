@@ -35,6 +35,8 @@ public:
   const quesail::sql::compiler::WorkspaceImpactReport &impactReport() const {
     return report_;
   }
+  void setWorkspaceDirectory(const QString &dirPath, const QString &cachePath = {});
+  bool hasRenameConflicts(const QString &newName) const;
   int applyWorkspaceRename(const QString &newName);
 
 signals:
@@ -46,6 +48,10 @@ private:
 
   QString objectName_;
   QString columnName_;
+  QString workspaceDir_;
+  QString workspaceCachePath_;
+  quesail::sql::compiler::Dialect workspaceDialect_ =
+      quesail::sql::compiler::Dialect::PostgreSQL;
   QVector<WorkspaceSqlDocument> documents_;
   quesail::sql::compiler::SqlWorkspaceStubIndex index_;
   quesail::sql::compiler::WorkspaceImpactReport report_;

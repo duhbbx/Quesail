@@ -526,6 +526,34 @@ void testPhase42LspWorkspacePersistenceLifecycle() {
   fs::remove_all(tempRoot, ec);
 }
 
+void testPhase44LspLosslessRangeFormatting() {
+  lsp::SqlLspServer srv;
+  const std::string uri = "file:///workspace/fmt.sql";
+  const std::string sql =
+      "select   1   as   keep_verbatim;\n"
+      "-- leading comment stays\n"
+      "select id,email from users where id=1;\n"
+      "select   2  as  also_verbatim;";
+  srv.handleMessage(
+      R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":")" +
+      uri + R"(","languageId":"postgresql","version":1,"text":")" +
+      std::string("select   1   as   keep_verbatim;\\n-- leading comment stays\\nselect id,email from users where id=1;\\nselect   2  as  also_verbatim;") +
+      R"("}}})");
+
+  // Format line 2 ("select id,email from users where id=1;")
+  const auto rFmt = srv.handleMessage(
+      R"({"jsonrpc":"2.0","id":9,"method":"textDocument/rangeFormatting","params":{"textDocument":{"uri":")" +
+      uri +
+      R"("},"range":{"start":{"line":2,"character":2},"end":{"line":2,"character":15}}}})");
+  LSP_REQUIRE(rFmt.outgoingJsonMessages.size() == 1);
+  const std::string &reply = rFmt.outgoingJsonMessages[0];
+  // Minimal edit spans ONLY line 2 (not line 0..3), preserving leading comment & siblings
+  LSP_REQUIRE(reply.find("\"start\":{\"line\":2,\"character\":0}") != std::string::npos);
+  LSP_REQUIRE(reply.find("FROM users") != std::string::npos);
+  LSP_REQUIRE(reply.find("keep_verbatim") == std::string::npos);
+  (void)sql;
+}
+
 } // namespace
 
 int main() {
@@ -536,6 +564,7 @@ int main() {
   testPhase38LspEarlyCutoffOnIncrementalDidChange();
   testPhase40PrefixStateEarlyCutoff();
   testPhase42LspWorkspacePersistenceLifecycle();
-  std::cout << "quesail-sql-lsp-tests (Phases 34-42) passed\n";
+  testPhase44LspLosslessRangeFormatting();
+  std::cout << "quesail-sql-lsp-tests (Phases 34-44) passed\n";
   return 0;
 }

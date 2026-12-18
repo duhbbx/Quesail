@@ -50,7 +50,9 @@ struct WorkspaceRenamePlan {
   std::string oldName;
   std::string newName;
   std::vector<WorkspaceFileEdit> fileEdits;
+  std::vector<std::string> conflicts;
   std::size_t totalReplacements = 0;
+  bool hasConflicts() const noexcept { return !conflicts.empty(); }
 };
 
 struct WorkspaceScanOptions {

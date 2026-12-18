@@ -170,6 +170,11 @@ void testPhase42PersistentWorkspaceStubIndex() {
     WS_REQUIRE(impact.hits.size() >= 3);
     const auto rename = idx.computeWorkspaceRename("orders", "sales_orders");
     WS_REQUIRE(rename.ok && rename.totalReplacements == 5);
+    WS_REQUIRE(!rename.hasConflicts());
+
+    // Conflict check: renaming to an already-referenced object (`v_orders`) must flag conflict
+    const auto conflictPlan = idx.computeWorkspaceRename("orders", "v_orders");
+    WS_REQUIRE(conflictPlan.ok && conflictPlan.hasConflicts());
 
     WS_REQUIRE(idx.saveToFile(snapshotPath));
   }

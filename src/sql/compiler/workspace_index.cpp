@@ -527,6 +527,17 @@ WorkspaceRenamePlan SqlWorkspaceStubIndex::computeWorkspaceRename(
     plan.error = "No workspace references found for '" + plan.oldName + "'";
     return plan;
   }
+  if (!sameObjectName(plan.oldName, plan.newName)) {
+    for (const auto &uri : uris) {
+      const auto &entry = docs_.at(uri);
+      for (const auto &hit : entry.hits) {
+        if (hit.columnName.empty() && sameObjectName(hit.objectName, plan.newName)) {
+          plan.conflicts.push_back(uri);
+          break;
+        }
+      }
+    }
+  }
   plan.ok = true;
   return plan;
 }
