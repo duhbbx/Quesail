@@ -33,7 +33,7 @@ public:
     ~FileAnalyticsPane() override;
 
     QJsonObject sessionState() const override { return {}; }
-    void addFiles(const QStringList &paths);
+    void addFiles(const QStringList &paths, bool autoRun = false);
 
 protected:
     void dragEnterEvent(QDragEnterEvent *event) override;

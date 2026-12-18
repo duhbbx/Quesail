@@ -1030,9 +1030,12 @@ bool ErPane::saveFile(bool choosePath) {
     if (busy() || !hasProject_) return false;
     QString path = filePath_;
     if (path.isEmpty() || choosePath) {
-        path = ui::chooseExportFile(this,"保存 ER 模型",modelExportContext(),"ER模型","Quesail ER (*.naver.json)");
+        path = ui::chooseExportFile(this,"保存 ER 模型",modelExportContext(),"ER模型","Quesail ER (*.qmodel *.naver.json)");
         if (path.isEmpty()) return false;
-        if (!path.endsWith(".json",Qt::CaseInsensitive)) path += ".naver.json";
+        if (!path.endsWith(".qmodel",Qt::CaseInsensitive) &&
+            !path.endsWith(".qer",Qt::CaseInsensitive) &&
+            !path.endsWith(".json",Qt::CaseInsensitive))
+            path += ".qmodel";
     }
     try {
         m::save(project_,path);

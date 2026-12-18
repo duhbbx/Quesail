@@ -121,6 +121,7 @@ struct ApplicationSettings {
     QString querySplitLayout = QStringLiteral("vertical");
     struct FileAssociationSettings {
         bool associateSql = true;
+        bool associateModel = true;
         bool associateSqlite = true;
         bool associateDuckDb = true;
         bool associateCsv = false;

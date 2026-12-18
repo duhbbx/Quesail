@@ -139,6 +139,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
         const QJsonObject assoc = root.value("fileAssociations").toObject();
         if (!assoc.isEmpty()) {
             s.fileAssociations.associateSql = assoc.value("sql").toBool(s.fileAssociations.associateSql);
+            s.fileAssociations.associateModel = assoc.value("model").toBool(s.fileAssociations.associateModel);
             s.fileAssociations.associateSqlite = assoc.value("sqlite").toBool(s.fileAssociations.associateSqlite);
             s.fileAssociations.associateDuckDb = assoc.value("duckdb").toBool(s.fileAssociations.associateDuckDb);
             s.fileAssociations.associateCsv = assoc.value("csv").toBool(s.fileAssociations.associateCsv);
@@ -506,6 +507,7 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"querySplitLayout", s.querySplitLayout},
                      {"fileAssociations", QJsonObject{
                          {"sql", s.fileAssociations.associateSql},
+                         {"model", s.fileAssociations.associateModel},
                          {"sqlite", s.fileAssociations.associateSqlite},
                          {"duckdb", s.fileAssociations.associateDuckDb},
                          {"csv", s.fileAssociations.associateCsv},

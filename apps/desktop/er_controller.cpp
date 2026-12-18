@@ -181,7 +181,7 @@ void MainWindow::newErProject() {
 
 void MainWindow::openErProject() {
     const auto path = QFileDialog::getOpenFileName(
-        this, "打开 ER 模型", quesail::ui::defaultOpenDirectory(this), "Quesail ER (*.naver.json *.json)");
+        this, "打开 ER 模型", quesail::ui::defaultOpenDirectory(this), "Quesail ER (*.qmodel *.qer *.naver.json *.json)");
     if (!path.isEmpty()) createErPane()->openFile(path);
 }
 

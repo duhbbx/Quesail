@@ -413,15 +413,7 @@ void MainWindow::openDbMonitor() {
 }
 
 void MainWindow::openFileAnalytics() {
-    for (int i = 0; i < tabs_->count(); ++i) {
-        if (qobject_cast<FileAnalyticsPane *>(tabs_->widget(i))) {
-            tabs_->setCurrentIndex(i);
-            return;
-        }
-    }
-    auto *pane = new FileAnalyticsPane;
-    const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("本地文件分析"));
-    tabs_->setCurrentIndex(index);
+    openFileAnalyticsPane();
 }
 
 void MainWindow::openLineagePlan() {

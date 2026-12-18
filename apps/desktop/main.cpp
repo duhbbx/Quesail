@@ -21,8 +21,11 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDir>
+#include <QFileInfo>
+#include <QFileOpenEvent>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QLibraryInfo>
 #include <QLocalServer>
@@ -36,6 +39,7 @@
 #include <QTranslator>
 #include <cstdio>
 #include <exception>
+#include <functional>
 #include <typeinfo>
 #ifdef QUESAIL_EMBEDDED_AGENT_CLI
 #include "agent_cli.hpp"
@@ -72,6 +76,32 @@ public:
         }
     }
 
+    bool event(QEvent *ev) override {
+        if (ev->type() == QEvent::FileOpen) {
+            const QString path = static_cast<QFileOpenEvent *>(ev)->file();
+            if (!path.isEmpty()) {
+                if (fileOpenHandler_) {
+                    auto handler = fileOpenHandler_;
+                    QTimer::singleShot(0, this, [handler, path] { handler(path); });
+                } else {
+                    pendingOpenFiles_.append(path);
+                }
+            }
+            return true;
+        }
+        return QApplication::event(ev);
+    }
+
+    QStringList takePendingOpenFiles() {
+        QStringList out;
+        out.swap(pendingOpenFiles_);
+        return out;
+    }
+
+    void setFileOpenHandler(std::function<void(const QString &)> handler) {
+        fileOpenHandler_ = std::move(handler);
+    }
+
 private:
     void handleUncaughtException(const QString &detail) {
         quesail::logMessage(quesail::LogLevel::Error, QStringLiteral("app"),
@@ -95,6 +125,8 @@ private:
 
     bool handlingException_ = false;
     bool showingDialog_ = false;
+    QStringList pendingOpenFiles_;
+    std::function<void(const QString &)> fileOpenHandler_;
 };
 } // namespace
 
@@ -207,6 +239,10 @@ int main(int argc, char **argv) {
         {"screenshot", "Save a screenshot of the workspace and exit", "path"});
     parser.addOption(
         {"screenshot-activate", "Expand and run/refresh the active tab before saving --screenshot"});
+    parser.addPositionalArgument(
+        QStringLiteral("files"),
+        QStringLiteral("Files to open (.sql, .qmodel, .sqlite, .duckdb, .csv, etc.)"),
+        QStringLiteral("[files...]"));
     parser.process(app);
     if (parser.isSet("verify-app-icon"))
         return applicationIcon.isNull() ||
@@ -285,6 +321,34 @@ int main(int argc, char **argv) {
     workspaceLock.setStaleLockTime(0);
     const bool primaryInstance = workspaceLock.tryLock();
 
+    QStringList initialOpenFiles;
+    for (const QString &arg : parser.positionalArguments()) {
+        const QFileInfo info(arg);
+        const QString abs = info.absoluteFilePath();
+        if (!abs.isEmpty() && info.exists() && info.isFile())
+            initialOpenFiles.append(abs);
+    }
+    initialOpenFiles.append(app.takePendingOpenFiles());
+
+    if (!primaryInstance && !initialOpenFiles.isEmpty() && !parser.isSet("screenshot")) {
+        QLocalSocket socket;
+        socket.connectToServer(quesail::agentDesktopServerName(quesail::localStorePath(data)));
+        if (socket.waitForConnected(1500)) {
+            QJsonArray pathArray;
+            for (const QString &p : initialOpenFiles)
+                pathArray.append(p);
+            const QJsonObject payload{
+                {QStringLiteral("action"), QStringLiteral("quesail_open_local_files")},
+                {QStringLiteral("paths"), pathArray}};
+            socket.write(QJsonDocument(payload).toJson(QJsonDocument::Compact) + '\n');
+            if (socket.waitForBytesWritten(1500) && socket.waitForReadyRead(3000)) {
+                const QJsonObject resp = QJsonDocument::fromJson(socket.readLine(64 * 1024)).object();
+                if (resp.value(QStringLiteral("opened")).toBool())
+                    return 0;
+            }
+        }
+    }
+
     const QString instancesDir = QDir(data).filePath("instances");
     QDir().mkpath(instancesDir);
     QLockFile instanceLock(QDir(instancesDir).filePath(
@@ -337,13 +401,24 @@ int main(int argc, char **argv) {
                     const auto request =
                         QJsonDocument::fromJson(peer->readLine(96 * 1024)).object();
                     const auto action = request.value("action").toString();
-                    const auto result =
-                        quesail::agentConnectionToolPermission(action) !=
-                                quesail::AgentPermission::Disabled
-                            ? window.runAgentConnectionAction(
-                                  action, request.value("arguments").toObject())
-                            : QJsonObject{
-                                  {"opened", window.openAgentTarget(request)}};
+                    QJsonObject result;
+                    if (action == QLatin1String("quesail_open_local_files")) {
+                        QStringList localPaths;
+                        const QJsonArray arr = request.value(QStringLiteral("paths")).toArray();
+                        for (const QJsonValue &val : arr) {
+                            if (val.isString())
+                                localPaths.append(val.toString());
+                            if (localPaths.size() >= 20)
+                                break;
+                        }
+                        result = QJsonObject{{QStringLiteral("opened"), window.openExternalFiles(localPaths)}};
+                    } else if (quesail::agentConnectionToolPermission(action) !=
+                               quesail::AgentPermission::Disabled) {
+                        result = window.runAgentConnectionAction(
+                            action, request.value("arguments").toObject());
+                    } else {
+                        result = QJsonObject{{"opened", window.openAgentTarget(request)}};
+                    }
                     peer->write(
                         QJsonDocument(result).toJson(QJsonDocument::Compact) +
                         '\n');
@@ -371,7 +446,17 @@ int main(int argc, char **argv) {
   
     if (!applicationIcon.isNull())
         window.setWindowIcon(applicationIcon);
+    window.setAcceptDrops(true);
+    app.setFileOpenHandler([&window](const QString &path) {
+        window.openExternalFiles(QStringList{path});
+    });
     window.show();
+    initialOpenFiles.append(app.takePendingOpenFiles());
+    if (!initialOpenFiles.isEmpty()) {
+        QTimer::singleShot(0, &window, [&window, initialOpenFiles] {
+            window.openExternalFiles(initialOpenFiles);
+        });
+    }
     startup.mark("window_show_returned");
     if (primaryInstance)
         QTimer::singleShot(1500, &window, [&] { startup.write(data); });

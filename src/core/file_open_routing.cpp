@@ -1,0 +1,198 @@
+#include "quesail/file_open_routing.hpp"
+#include "quesail/brand_compatibility.hpp"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
+
+namespace quesail {
+namespace {
+
+constexpr qint64 kMaxErInspectBytes = 64LL * 1024 * 1024;
+
+bool hasDedicatedErExtension(const QString &lowerPath) {
+    return lowerPath.endsWith(QLatin1String(".qmodel")) ||
+           lowerPath.endsWith(QLatin1String(".qer")) ||
+           lowerPath.endsWith(QLatin1String(".naver.json"));
+}
+
+bool isSqlScriptSuffix(const QString &suffix) {
+    return suffix == QLatin1String("sql") ||
+           suffix == QLatin1String("ddl") ||
+           suffix == QLatin1String("dml") ||
+           suffix == QLatin1String("prc") ||
+           suffix == QLatin1String("fnc") ||
+           suffix == QLatin1String("trg") ||
+           suffix == QLatin1String("pks") ||
+           suffix == QLatin1String("pkb");
+}
+
+bool hasAccessMagicHeader(const QString &path) {
+    QFileInfo info(path);
+    if (!info.exists() || !info.isFile())
+        return false;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray head = file.read(32);
+    if (head.size() < 20)
+        return false;
+    const QByteArray marker = head.mid(4, 15);
+    return marker == QByteArrayLiteral("Standard Jet DB") ||
+           marker == QByteArrayLiteral("Standard ACE DB");
+}
+
+QString normalizeOpenPath(const QString &filePath) {
+    const QString trimmed = filePath.trimmed();
+    if (trimmed.isEmpty() || trimmed.contains(QChar::Null))
+        return {};
+    const QFileInfo info(trimmed);
+    const QString abs = info.absoluteFilePath();
+    return abs.isEmpty() ? QDir::cleanPath(trimmed) : QDir::cleanPath(abs);
+}
+
+bool containsNameCaseInsensitive(const QStringList &existingNames, const QString &candidate) {
+    for (const QString &name : existingNames) {
+        if (name.compare(candidate, Qt::CaseInsensitive) == 0)
+            return true;
+    }
+    return false;
+}
+
+} // namespace
+
+bool isQuesailErModelFile(const QString &filePath) {
+    const QString normalized = normalizeOpenPath(filePath);
+    if (normalized.isEmpty())
+        return false;
+    const QString lower = normalized.toLower();
+    if (hasDedicatedErExtension(lower))
+        return true;
+
+    const QFileInfo info(normalized);
+    if (!info.exists() || !info.isFile() || info.size() <= 0 || info.size() > kMaxErInspectBytes)
+        return false;
+
+    QFile file(normalized);
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    QJsonParseError error{};
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &error);
+    if (error.error != QJsonParseError::NoError || !doc.isObject())
+        return false;
+    const QJsonObject obj = doc.object();
+    return acceptsProductFormat(obj.value(QStringLiteral("format")).toString(), QStringLiteral("er")) &&
+           obj.value(QStringLiteral("version")).toInt() == 1 &&
+           obj.value(QStringLiteral("objects")).isArray();
+}
+
+DatabaseKind detectFileDatabaseKindForOpen(const QString &filePath) {
+    const QString normalized = normalizeOpenPath(filePath);
+    if (normalized.isEmpty())
+        return DatabaseKind::Unknown;
+
+    const DatabaseKind detected = detectLocalDatabaseFileKind(normalized);
+    if (detected != DatabaseKind::Unknown)
+        return detected;
+
+    if (hasAccessMagicHeader(normalized))
+        return DatabaseKind::Access;
+
+    const QString ext = QFileInfo(normalized).suffix().toLower();
+    if (ext == QLatin1String("db3") || ext == QLatin1String("s3db") || ext == QLatin1String("sl3"))
+        return DatabaseKind::SQLite;
+    if (ext == QLatin1String("ddb"))
+        return DatabaseKind::DuckDb;
+    if (ext == QLatin1String("mdb") || ext == QLatin1String("accdb"))
+        return DatabaseKind::Access;
+    return DatabaseKind::Unknown;
+}
+
+OpenFileRoute classifyOpenFilePath(const QString &filePath) {
+    OpenFileRoute route;
+    route.normalizedPath = normalizeOpenPath(filePath);
+    if (route.normalizedPath.isEmpty())
+        return route;
+
+    const QString lower = route.normalizedPath.toLower();
+    const QString ext = QFileInfo(route.normalizedPath).suffix().toLower();
+
+    if (isSqlScriptSuffix(ext)) {
+        route.action = OpenFileAction::SqlScript;
+        return route;
+    }
+
+    if (hasDedicatedErExtension(lower)) {
+        route.action = OpenFileAction::ErModel;
+        return route;
+    }
+
+    const DatabaseKind dbKind = detectFileDatabaseKindForOpen(route.normalizedPath);
+    if (dbKind != DatabaseKind::Unknown) {
+        route.action = OpenFileAction::FileDatabase;
+        route.databaseKind = dbKind;
+        return route;
+    }
+
+    if (ext == QLatin1String("json")) {
+        if (isQuesailErModelFile(route.normalizedPath)) {
+            route.action = OpenFileAction::ErModel;
+            return route;
+        }
+        route.action = OpenFileAction::TabularSqlFile;
+        route.tabularFormat = LocalFileFormat::Json;
+        return route;
+    }
+
+    if (ext == QLatin1String("csv") || ext == QLatin1String("tsv") ||
+        ext == QLatin1String("parquet") || ext == QLatin1String("ndjson") ||
+        ext == QLatin1String("jsonl") || ext == QLatin1String("xlsx")) {
+        route.action = OpenFileAction::TabularSqlFile;
+        route.tabularFormat = detectLocalFileFormat(route.normalizedPath);
+        return route;
+    }
+
+    if (ext.isEmpty()) {
+        const LocalFileFormat sniffed = detectLocalFileFormat(route.normalizedPath);
+        if (sniffed != LocalFileFormat::Auto) {
+            route.action = OpenFileAction::TabularSqlFile;
+            route.tabularFormat = sniffed;
+            return route;
+        }
+    }
+
+    return route;
+}
+
+QString suggestFileDatabaseConnectionName(const QString &filePath,
+                                          const QStringList &existingNames) {
+    const QFileInfo info(filePath.trimmed());
+    QString base = info.completeBaseName().trimmed();
+    if (base.isEmpty())
+        base = info.fileName().trimmed();
+    if (base.isEmpty())
+        base = QStringLiteral("Database");
+
+    if (!containsNameCaseInsensitive(existingNames, base))
+        return base;
+
+    const QString parentName = info.dir().dirName().trimmed();
+    if (!parentName.isEmpty()) {
+        const QString withParent = QStringLiteral("%1 (%2)").arg(base, parentName);
+        if (!containsNameCaseInsensitive(existingNames, withParent))
+            return withParent;
+    }
+
+    for (int index = 2; index < 10000; ++index) {
+        const QString numbered = QStringLiteral("%1 (%2)").arg(base).arg(index);
+        if (!containsNameCaseInsensitive(existingNames, numbered))
+            return numbered;
+    }
+    return base;
+}
+
+} // namespace quesail
