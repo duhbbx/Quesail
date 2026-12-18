@@ -69,6 +69,8 @@ public:
     bool showColumnComments() const { return showColumnComments_; }
     void setShowInvisibleChars(bool show);
     bool showInvisibleChars() const { return showInvisibleChars_; }
+    void setTypeColorCodingEnabled(bool enabled);
+    bool typeColorCodingEnabled() const { return typeColorCoding_; }
     void setSearchHighlight(const QString& query, bool caseSensitive = false);
     const QString& searchHighlightQuery() const { return searchHighlightQuery_; }
     const QVector<ResultModel::SearchMatch>& searchMatches() const { return searchMatches_; }
@@ -79,14 +81,17 @@ public:
     QString foreignKeySummaryAtColumn(int column) const;
 signals:
     void pendingChanged();
+    void typeColorCodingChanged(bool enabled);
 private:
     QHash<QString, ResultModel::ColumnDisplayFormat> columnFormats_;
     QVector<ResultModel::ColumnDisplayFormat> indexedColumnFormats_;
+    QVector<bool> columnTypeIsTemporal_;
     QVector<QString> fkColumnLabels_;
     bool highlightMatchingValues_ = false;
     std::optional<QVariant> highlightedMatchValue_;
     bool showColumnComments_ = true;
     bool showInvisibleChars_ = false;
+    bool typeColorCoding_ = false;
     QString searchHighlightQuery_;
     bool searchCaseSensitive_ = false;
     QVector<ResultModel::SearchMatch> searchMatches_;
@@ -186,6 +191,7 @@ public:
     void stopAutomaticRefresh();
     void setDefaultPkSortDescending(bool descending);
     void setShowColumnComments(bool show);
+    void setTypeColorCodingEnabled(bool enabled);
     void setFreezeTransposedFieldColumns(bool freeze);
     bool freezeTransposedFieldColumns() const { return freezeTransposedFieldColumns_; }
     void setMaxGridColumnWidth(int px);

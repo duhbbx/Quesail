@@ -1,5 +1,6 @@
 #include "result_model.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/ui_theme.hpp"
 #include <QApplication>
 #include <QColor>
 #include <QDate>
@@ -190,15 +191,39 @@ bool ResultModel::isDarkPalette() const {
     return cachedDark_;
 }
 
+bool ResultModel::isTemporalColumnType(const QString& columnType) {
+    return columnType.contains(QLatin1String("DATE"), Qt::CaseInsensitive) ||
+           columnType.contains(QLatin1String("TIME"), Qt::CaseInsensitive);
+}
+
+QVariant ResultModel::cellTypeForeground(const QVariant& value, bool columnIsTemporal, ColumnDisplayFormat format) {
+    if (isNull(value))
+        return {};
+    if (format == ColumnDisplayFormat::Uuid && formatUuidValue(value).has_value())
+        return {};
+    const auto spec = quesail::activeThemeSpec();
+    if ((format != ColumnDisplayFormat::Default &&
+         (formatUnixTimestamp(value, format).has_value() || formatDateDmyValue(value, format).has_value())) ||
+        looksLikeTemporalValue(value, columnIsTemporal)) {
+        return QColor(spec.editor.stringLiteral);
+    }
+    const auto type = value.userType();
+    if (type == QMetaType::Bool)
+        return QColor(spec.editor.identifierSchema);
+    if (type == QMetaType::QByteArray)
+        return QColor(spec.editor.number);
+    if (number(value))
+        return QColor(spec.editor.functionName);
+    return {};
+}
+
 void ResultModel::rebuildColumnCache() {
     const int cols = result_.columns.size();
     indexedColumnFormats_.resize(cols);
     columnTypeIsTemporal_.resize(cols);
     for (int c = 0; c < cols; ++c) {
         indexedColumnFormats_[c] = columnFormats_.value(result_.columns.at(c), ColumnDisplayFormat::Default);
-        const QString colType = result_.columnTypes.value(c);
-        columnTypeIsTemporal_[c] = colType.contains(QLatin1String("DATE"), Qt::CaseInsensitive) ||
-                                   colType.contains(QLatin1String("TIME"), Qt::CaseInsensitive);
+        columnTypeIsTemporal_[c] = isTemporalColumnType(result_.columnTypes.value(c));
     }
 }
 
@@ -243,25 +268,11 @@ QVariant ResultModel::data(const QModelIndex& index, int role) const {
         return text.size() > kMaxDisplayChars ? text.left(kMaxDisplayChars) + QStringLiteral("…") : text;
     }
     if (role == Qt::ForegroundRole) {
-        static const QColor lightNull("#8291a1"), darkNull("#8b9bb0");
-        static const QColor lightTemporal("#1f6e43"), darkTemporal("#7ee2a8");
-        static const QColor lightBool("#6d28d9"), darkBool("#c4b5fd");
-        static const QColor lightBlob("#8a5a18"), darkBlob("#f5c26b");
-        static const QColor lightNum("#0f5c7a"), darkNum("#67c6e3");
-        const bool dark = isDarkPalette();
-        if (null) return dark ? darkNull : lightNull;
-        if (!typeColorCoding_) return {};
-        if (uuidText) return {};
-        if (tsText || dmyText || looksLikeTemporalValue(value, columnTypeIsTemporal_.value(index.column(), false)))
-            return dark ? darkTemporal : lightTemporal;
-        const auto type = value.userType();
-        if (type == QMetaType::Bool)
-            return dark ? darkBool : lightBool;
-        if (type == QMetaType::QByteArray)
-            return dark ? darkBlob : lightBlob;
-        if (number(value))
-            return dark ? darkNum : lightNum;
-        return {};
+        if (null)
+            return QColor(quesail::activeThemeSpec().colors.textMuted);
+        if (!typeColorCoding_)
+            return {};
+        return cellTypeForeground(value, columnTypeIsTemporal_.value(index.column(), false), fmt);
     }
     if (role == Qt::BackgroundRole) {
         if (!searchHighlightQuery_.isEmpty() && !searchMatches_.isEmpty()) {

@@ -119,6 +119,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     s.hoverDdlPreview = flag("hoverDdlPreview", true);
     s.minimalSqlIdentifierQuoting = flag("minimalSqlIdentifierQuoting", false);
     s.showGridColumnComments = flag("showGridColumnComments", true);
+    s.gridTypeColorCoding = flag("gridTypeColorCoding", false);
     s.freezeTransposedFieldColumns = flag("freezeTransposedFieldColumns", true);
     s.allowExplicitColumnQueryEditing = flag("allowExplicitColumnQueryEditing", true);
     s.defaultQueryRunCurrent = flag("defaultQueryRunCurrent", false);
@@ -494,6 +495,7 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"hoverDdlPreview", s.hoverDdlPreview},
                      {"minimalSqlIdentifierQuoting", s.minimalSqlIdentifierQuoting},
                      {"showGridColumnComments", s.showGridColumnComments},
+                     {"gridTypeColorCoding", s.gridTypeColorCoding},
                      {"freezeTransposedFieldColumns", s.freezeTransposedFieldColumns},
                      {"allowExplicitColumnQueryEditing", s.allowExplicitColumnQueryEditing},
                      {"defaultQueryRunCurrent", s.defaultQueryRunCurrent},
@@ -741,6 +743,7 @@ QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
     obj.insert(QStringLiteral("damengVarcharUnit"), settings.damengVarcharUnit);
     obj.insert(QStringLiteral("minimalSqlIdentifierQuoting"), settings.minimalSqlIdentifierQuoting);
     obj.insert(QStringLiteral("showGridColumnComments"), settings.showGridColumnComments);
+    obj.insert(QStringLiteral("gridTypeColorCoding"), settings.gridTypeColorCoding);
     obj.insert(QStringLiteral("freezeTransposedFieldColumns"), settings.freezeTransposedFieldColumns);
     obj.insert(QStringLiteral("allowExplicitColumnQueryEditing"), settings.allowExplicitColumnQueryEditing);
     obj.insert(QStringLiteral("formatSqlOnSave"), settings.formatSqlOnSave);
@@ -905,6 +908,8 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
         target.minimalSqlIdentifierQuoting = obj.value(QStringLiteral("minimalSqlIdentifierQuoting")).toBool(target.minimalSqlIdentifierQuoting);
     if (obj.contains(QStringLiteral("showGridColumnComments")))
         target.showGridColumnComments = obj.value(QStringLiteral("showGridColumnComments")).toBool(target.showGridColumnComments);
+    if (obj.contains(QStringLiteral("gridTypeColorCoding")))
+        target.gridTypeColorCoding = obj.value(QStringLiteral("gridTypeColorCoding")).toBool(target.gridTypeColorCoding);
     if (obj.contains(QStringLiteral("freezeTransposedFieldColumns")))
         target.freezeTransposedFieldColumns = obj.value(QStringLiteral("freezeTransposedFieldColumns")).toBool(target.freezeTransposedFieldColumns);
     if (obj.contains(QStringLiteral("allowExplicitColumnQueryEditing")))

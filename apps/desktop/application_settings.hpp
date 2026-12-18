@@ -55,6 +55,7 @@ struct ApplicationSettings {
          piiMaskingEnabled = false, prodDefaultReadOnly = true,
          defaultTablePkSortDescending = false, hoverDdlPreview = true,
          minimalSqlIdentifierQuoting = false, showGridColumnComments = true,
+         gridTypeColorCoding = false,
          freezeTransposedFieldColumns = true,
          allowExplicitColumnQueryEditing = true,
          defaultQueryRunCurrent = false, confirmBeforeExit = false,

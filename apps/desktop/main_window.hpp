@@ -453,6 +453,8 @@ class MainWindow final : public QMainWindow {
     void refreshDynamicLanguageLabels();
     void updateWindowTitle();
     void applyEditorSettings();
+    void applyGridPreferences(QueryPane *pane);
+    void applyGridPreferences(DataPane *pane);
     void exportCurrent();
     QueryPane *currentPane() const;
     void refreshWorkspaceActivity();

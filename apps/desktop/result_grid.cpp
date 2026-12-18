@@ -1331,12 +1331,13 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
                     resultModel->setFilter(std::nullopt);
                 });
                 clearAct->setEnabled(resultModel->hasFilter());
-
+            }
+            const auto appendDisplayFormatActions = [&](auto* targetModel, int col, const QVariant& val) {
                 auto* formatMenu = addIconMenu(menu, Icon::Edit, "列显示格式");
-                const auto currentFmt = resultModel->columnFormat(col);
+                const auto currentFmt = targetModel->columnFormat(col);
                 const auto addFmt = [&](const QString& label, ResultModel::ColumnDisplayFormat fmt) {
-                    auto* act = formatMenu->addAction(label, grid, [resultModel, col, fmt] {
-                        resultModel->setColumnFormat(col, fmt);
+                    auto* act = formatMenu->addAction(label, grid, [targetModel, col, fmt] {
+                        targetModel->setColumnFormat(col, fmt);
                     });
                     act->setCheckable(true);
                     act->setChecked(currentFmt == fmt);
@@ -1350,58 +1351,29 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
                 addFmt("日期时间 (DD/MM/YYYY HH:mm:ss)", ResultModel::ColumnDisplayFormat::DateTimeDmy);
                 addFmt("UUID (RAW(16) / BINARY(16))", ResultModel::ColumnDisplayFormat::Uuid);
                 formatMenu->addSeparator();
-                auto* colorAct = formatMenu->addAction("按数据类型着色", grid, [resultModel](bool checked) {
-                    resultModel->setTypeColorCodingEnabled(checked);
+                auto* colorAct = formatMenu->addAction("按数据类型着色", grid, [targetModel](bool checked) {
+                    targetModel->setTypeColorCodingEnabled(checked);
                 });
                 colorAct->setCheckable(true);
-                colorAct->setChecked(resultModel->typeColorCodingEnabled());
-                auto* highlightAct = formatMenu->addAction("高亮相同值单元格", grid, [resultModel, val](bool checked) {
-                    resultModel->setHighlightMatchingValues(checked);
+                colorAct->setChecked(targetModel->typeColorCodingEnabled());
+                auto* highlightAct = formatMenu->addAction("高亮相同值单元格", grid, [targetModel, val](bool checked) {
+                    targetModel->setHighlightMatchingValues(checked);
                     if (checked)
-                        resultModel->setHighlightedMatchValue(val);
+                        targetModel->setHighlightedMatchValue(val);
                 });
                 highlightAct->setCheckable(true);
-                highlightAct->setChecked(resultModel->highlightMatchingValuesEnabled());
-                auto* invisibleAct = menu.addAction("显示零宽与不可见字符", grid, [resultModel](bool checked) {
-                    resultModel->setShowInvisibleChars(checked);
+                highlightAct->setChecked(targetModel->highlightMatchingValuesEnabled());
+                auto* invisibleAct = menu.addAction("显示零宽与不可见字符", grid, [targetModel](bool checked) {
+                    targetModel->setShowInvisibleChars(checked);
                 });
                 invisibleAct->setObjectName(QStringLiteral("gridToggleInvisibleChars"));
                 invisibleAct->setCheckable(true);
-                invisibleAct->setChecked(resultModel->showInvisibleChars());
+                invisibleAct->setChecked(targetModel->showInvisibleChars());
+            };
+            if (auto* resultModel = dynamic_cast<ResultModel*>(grid->model())) {
+                appendDisplayFormatActions(resultModel, index.column(), resultModel->data(index, Qt::UserRole));
             } else if (auto* dataModel = dynamic_cast<DataGridModel*>(grid->model())) {
-                const int col = index.column();
-                const QVariant val = dataModel->data(index, Qt::UserRole);
-                auto* formatMenu = addIconMenu(menu, Icon::Edit, "列显示格式");
-                const auto currentFmt = dataModel->columnFormat(col);
-                const auto addFmt = [&](const QString& label, ResultModel::ColumnDisplayFormat fmt) {
-                    auto* act = formatMenu->addAction(label, grid, [dataModel, col, fmt] {
-                        dataModel->setColumnFormat(col, fmt);
-                    });
-                    act->setCheckable(true);
-                    act->setChecked(currentFmt == fmt);
-                };
-                addFmt("默认格式", ResultModel::ColumnDisplayFormat::Default);
-                addFmt("Unix 时间戳 (秒 · 本地)", ResultModel::ColumnDisplayFormat::UnixSeconds);
-                addFmt("Unix 时间戳 (毫秒 · 本地)", ResultModel::ColumnDisplayFormat::UnixMilliseconds);
-                addFmt("Unix 时间戳 (秒 · UTC)", ResultModel::ColumnDisplayFormat::UnixSecondsUtc);
-                addFmt("Unix 时间戳 (毫秒 · UTC)", ResultModel::ColumnDisplayFormat::UnixMillisecondsUtc);
-                addFmt("日期 (DD/MM/YYYY)", ResultModel::ColumnDisplayFormat::DateDmy);
-                addFmt("日期时间 (DD/MM/YYYY HH:mm:ss)", ResultModel::ColumnDisplayFormat::DateTimeDmy);
-                addFmt("UUID (RAW(16) / BINARY(16))", ResultModel::ColumnDisplayFormat::Uuid);
-                formatMenu->addSeparator();
-                auto* highlightAct = formatMenu->addAction("高亮相同值单元格", grid, [dataModel, val](bool checked) {
-                    dataModel->setHighlightMatchingValues(checked);
-                    if (checked)
-                        dataModel->setHighlightedMatchValue(val);
-                });
-                highlightAct->setCheckable(true);
-                highlightAct->setChecked(dataModel->highlightMatchingValuesEnabled());
-                auto* invisibleAct = menu.addAction("显示零宽与不可见字符", grid, [dataModel](bool checked) {
-                    dataModel->setShowInvisibleChars(checked);
-                });
-                invisibleAct->setObjectName(QStringLiteral("gridToggleInvisibleChars"));
-                invisibleAct->setCheckable(true);
-                invisibleAct->setChecked(dataModel->showInvisibleChars());
+                appendDisplayFormatActions(dataModel, index.column(), dataModel->data(index, Qt::UserRole));
             }
             menu.addSeparator();
             addIconAction(menu,Icon::SelectAll,"全选",grid,&QTableView::selectAll);

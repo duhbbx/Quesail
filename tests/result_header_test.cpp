@@ -1,3 +1,4 @@
+#include "application_settings.hpp"
 #include "data_pane.hpp"
 #include "object_tree.hpp"
 #include "result_grid.hpp"
@@ -6,6 +7,7 @@
 #include "quesail/cancellation.hpp"
 #include "quesail/database.hpp"
 #include "quesail/query_service.hpp"
+#include "quesail/ui_theme.hpp"
 
 #include <QApplication>
 #include <QFile>
@@ -190,6 +192,92 @@ private slots:
         assertHeaderNotElided(grid, 0, QStringLiteral("ID"), t0);
         assertHeaderNotElided(grid, 1, QStringLiteral("NAME"), t1);
         assertHeaderNotElided(grid, 2, QStringLiteral("AGE"), t2);
+    }
+
+    void unifiedTypeColorCodingAndPreference() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString settingsPath = tempDir.filePath(QStringLiteral("settings.json"));
+        ApplicationSettings loaded = loadApplicationSettings(settingsPath);
+        QVERIFY(!loaded.gridTypeColorCoding);
+        loaded.gridTypeColorCoding = true;
+        saveApplicationSettings(settingsPath, loaded);
+        QVERIFY(loadApplicationSettings(settingsPath).gridTypeColorCoding);
+
+        const QString prevTheme = quesail::currentThemeId();
+        struct RestoreTheme {
+            QString prev;
+            ~RestoreTheme() { quesail::setCurrentThemeId(prev); }
+        } restore{prevTheme};
+
+        quesail::QueryResult res;
+        res.columns = {QStringLiteral("id"), QStringLiteral("ok"), QStringLiteral("raw"),
+                       QStringLiteral("created_at"), QStringLiteral("note")};
+        res.columnTypes = {QStringLiteral("BIGINT"), QStringLiteral("BOOLEAN"), QStringLiteral("BLOB"),
+                           QStringLiteral("TIMESTAMP"), QStringLiteral("VARCHAR")};
+        res.rows = {{QVariant(qint64(42)), QVariant(true), QVariant(QByteArray("\x01\x02", 2)),
+                     QVariant(QStringLiteral("2026-12-11 14:35:58")), QVariant()}};
+
+        ResultModel resultModel;
+        resultModel.setResult(res);
+
+        quesail::DataPageResult page;
+        page.editable = true;
+        page.schema.columns.reserve(res.columns.size());
+        for (int c = 0; c < res.columns.size(); ++c) {
+            quesail::TableColumn col;
+            col.name = res.columns.at(c);
+            col.type = res.columnTypes.at(c);
+            page.schema.columns.append(col);
+        }
+        page.result = res;
+
+        DataGridModel dataModel;
+        dataModel.setPage(page);
+
+        QVERIFY(!resultModel.typeColorCodingEnabled());
+        QVERIFY(!dataModel.typeColorCodingEnabled());
+        for (int c = 0; c < 4; ++c) {
+            QVERIFY(!resultModel.data(resultModel.index(0, c), Qt::ForegroundRole).value<QColor>().isValid());
+            QVERIFY(!dataModel.data(dataModel.index(0, c), Qt::ForegroundRole).value<QColor>().isValid());
+        }
+        QVERIFY(resultModel.data(resultModel.index(0, 4), Qt::ForegroundRole).value<QColor>().isValid());
+        QVERIFY(dataModel.data(dataModel.index(0, 4), Qt::ForegroundRole).value<QColor>().isValid());
+
+        resultModel.setTypeColorCodingEnabled(true);
+        dataModel.setTypeColorCodingEnabled(true);
+
+        for (const QString& themeId : {QStringLiteral("light"), QStringLiteral("dark")}) {
+            quesail::setCurrentThemeId(themeId);
+            const auto spec = quesail::activeThemeSpec();
+            for (int c = 0; c < 5; ++c) {
+                QCOMPARE(resultModel.data(resultModel.index(0, c), Qt::ForegroundRole).value<QColor>(),
+                         dataModel.data(dataModel.index(0, c), Qt::ForegroundRole).value<QColor>());
+            }
+            QCOMPARE(dataModel.data(dataModel.index(0, 0), Qt::ForegroundRole).value<QColor>(), QColor(spec.editor.functionName));
+            QCOMPARE(dataModel.data(dataModel.index(0, 1), Qt::ForegroundRole).value<QColor>(), QColor(spec.editor.identifierSchema));
+            QCOMPARE(dataModel.data(dataModel.index(0, 2), Qt::ForegroundRole).value<QColor>(), QColor(spec.editor.number));
+            QCOMPARE(dataModel.data(dataModel.index(0, 3), Qt::ForegroundRole).value<QColor>(), QColor(spec.editor.stringLiteral));
+            QCOMPARE(dataModel.data(dataModel.index(0, 4), Qt::ForegroundRole).value<QColor>(), QColor(spec.colors.textMuted));
+        }
+
+        // CachedQueryRowsEditor inherits ResultModel::typeColorCodingEnabled() for both false and true
+        quesail::ConnectionProfile profile;
+        profile.id = QStringLiteral("sqlite-color-inherit");
+        profile.driver = quesail::DatabaseKind::SQLite;
+        quesail::QueryService service;
+        quesail::EditableQuerySnapshot snapshot;
+        snapshot.table = page.schema;
+        for (const bool enabled : {false, true}) {
+            ResultModel sourceModel;
+            sourceModel.setResult(res);
+            sourceModel.setTypeColorCodingEnabled(enabled);
+            quesail::ui::ObjectGrid grid;
+            CachedQueryRowsEditor editor(grid, sourceModel, service, profile, snapshot,
+                                         [profile] { return std::optional{profile}; });
+            QVERIFY(editor.model());
+            QCOMPARE(editor.model()->typeColorCodingEnabled(), enabled);
+        }
     }
 };
 

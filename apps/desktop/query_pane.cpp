@@ -25,6 +25,7 @@
 #include <QInputDialog>
 #include <QScrollBar>
 #include <QSettings>
+#include <QScopeGuard>
 #include <QSignalBlocker>
 #include <QScopedValueRollback>
 #include <QRunnable>
@@ -2267,6 +2268,10 @@ void QueryPane::editResultRows(quesail::QueryService& service, const quesail::Co
         updateResultColumnActions();
         emit resultEditActivityChanged();
     });
+    connect(page->editor->model(), &DataGridModel::typeColorCodingChanged, page, [page](bool enabled) {
+        if (page->model)
+            page->model->setTypeColorCodingEnabled(enabled);
+    });
     connect(page->editor->model(), &QAbstractItemModel::dataChanged, page, [this, page] {
         if (page->inspectorDrawer && page->inspectorDrawer->isVisible() && resultTabs->currentWidget() == page)
             updateSelectionInspector(page->grid);
@@ -2450,47 +2455,6 @@ void QueryPane::setMinimalIdentifierQuoting(bool minimal) {
     }
 }
 
-void QueryPane::setShowColumnComments(bool show) {
-    showColumnComments_ = show;
-    for (auto *page : resultPages()) {
-        if (page->model)
-            page->model->setShowColumnComments(show);
-        if (page && page->initialized && page->grid && page->model && page->model->columnCount() > 0)
-            quesail::ui::autoFitGridColumns(page->grid, maxGridColumnWidth_);
-    }
-    for (auto *tv : findChildren<QTableView *>()) {
-        if (auto *grid = dynamic_cast<quesail::ui::ObjectGrid *>(tv)) {
-            if (auto *rm = dynamic_cast<ResultModel *>(grid->model())) {
-                rm->setShowColumnComments(show);
-                if (rm->columnCount() > 0)
-                    quesail::ui::autoFitGridColumns(grid, maxGridColumnWidth_);
-            }
-        }
-    }
-}
-
-void QueryPane::setFreezeTransposedFieldColumns(bool freeze) {
-    freezeTransposedFieldColumns_ = freeze;
-    for (auto *page : resultPages()) {
-        if (page && page->initialized && page->transposedGrid)
-            quesail::ui::setTransposedResultGridFreezeFieldColumns(page->transposedGrid, freeze);
-    }
-}
-
-void QueryPane::setMaxGridColumnWidth(int px) {
-    maxGridColumnWidth_ = qBound(quesail::ui::kMinMaxGridColumnWidth, px, quesail::ui::kMaxMaxGridColumnWidth);
-    for (auto *page : resultPages()) {
-        if (!page || !page->initialized)
-            continue;
-        if (page->grid && page->grid->model() && page->grid->model()->columnCount() > 0)
-            quesail::ui::autoFitGridColumns(page->grid, maxGridColumnWidth_);
-        if (page->transposedGrid && page->transposedGrid->model() && page->transposedGrid->model()->columnCount() > 0) {
-            quesail::ui::autoFitGridColumns(page->transposedGrid, maxGridColumnWidth_);
-            quesail::ui::syncTransposedResultGridFrozenColumns(page->transposedGrid);
-        }
-    }
-}
-
 void QueryPane::prepareResultGrid(QueryResultPage *page) {
     if (!page || !page->grid || !page->model)
         return;
@@ -2498,6 +2462,7 @@ void QueryPane::prepareResultGrid(QueryResultPage *page) {
     auto* source = page->model;
     grid->setProperty("quesailMinimalQuoting", minimalQuoting_);
     source->setShowColumnComments(showColumnComments_);
+    source->setTypeColorCodingEnabled(typeColorCoding_);
     quesail::ui::configureResultGrid(grid, [this, page, source, grid](QMenu& menu, const QModelIndex& index) {
         if (page->editor) {
             using Icon = quesail::ui::QuickActionIcon;
@@ -3148,12 +3113,22 @@ void QueryPane::materializeResultPage() {
         page->grid->setProperty("quesailDialect", int(resultExportDriver));
         page->grid->setProperty("quesailMinimalQuoting", minimalQuoting_);
         page->model->setShowColumnComments(showColumnComments_);
+        page->model->setTypeColorCodingEnabled(typeColorCoding_);
+        const bool willAutoEdit = page->dataSource && page->dataSource->editableSnapshot && !applyMask;
+        QPointer<QWidget> guardedPage = willAutoEdit ? page : nullptr;
+        const bool prevUpdates = guardedPage ? guardedPage->updatesEnabled() : true;
+        if (guardedPage)
+            guardedPage->setUpdatesEnabled(false);
+        const auto restoreUpdates = qScopeGuard([guardedPage, prevUpdates] {
+            if (guardedPage)
+                guardedPage->setUpdatesEnabled(prevUpdates);
+        });
         page->model->setPageSize(kind == quesail::WorkspaceTabKind::Definition ? 0 : 100);
         page->model->setResult(displayResult);
         prepareResultGrid(page);
         quesail::ui::autoFitGridColumns(page->grid, maxGridColumnWidth_);
         retranslatePageControls(page);
-        if (page->dataSource && page->dataSource->editableSnapshot && !applyMask)
+        if (willAutoEdit)
             emit autoEditResultRequested(*page->dataSource, page);
     } else if (auto *page = qobject_cast<QueryResultPage *>(active); page && page->initialized && !page->editor &&
                !page->refreshingAfterCommit && page->dataSource && page->dataSource->editableSnapshot) {
@@ -3506,6 +3481,7 @@ void QueryPane::pinPageResult(QueryResultPage *page) {
     pinnedPage->grid->setProperty("quesailMinimalQuoting", minimalQuoting_);
     pinnedPage->model->setProperty("isPinnedSnapshot", true);
     pinnedPage->model->setShowColumnComments(showColumnComments_);
+    pinnedPage->model->setTypeColorCodingEnabled(typeColorCoding_);
     pinnedPage->model->setPageSize(100);
     pinnedPage->model->setResult(std::move(snapshot));
     quesail::ui::configureResultGrid(pinnedPage->grid, [this, pinnedPage](QMenu &menu, const QModelIndex &) {
@@ -3805,6 +3781,20 @@ void QueryPane::applyOutcome(const quesail::QueryOutcome &outcome,
     }
     if (hasResults)
         summary->setText(query && !outcome.result.cancelled && !outcome.result.error.isEmpty() ? QString{} : summaryText);
+    const bool canTrackSource = hasResults && profile && !profile->readOnly &&
+        kind == quesail::WorkspaceTabKind::Query && !sessionContextChanged && !outcome.sessionClosed;
+    const bool hasEditablePrimary = canTrackSource && outcome.result.error.isEmpty() && !outcome.result.cancelled &&
+        ((outcome.resultDataSources.isEmpty() && outcome.dataSource && outcome.dataSource->editableSnapshot) ||
+         (!outcome.resultDataSources.isEmpty() && outcome.resultDataSources.first() &&
+          outcome.resultDataSources.first()->editableSnapshot));
+    QPointer<QWidget> guardedPrimary = hasEditablePrimary ? primaryPage_ : nullptr;
+    const bool prevPrimaryUpdates = guardedPrimary ? guardedPrimary->updatesEnabled() : true;
+    if (guardedPrimary)
+        guardedPrimary->setUpdatesEnabled(false);
+    const auto restorePrimaryUpdates = qScopeGuard([guardedPrimary, prevPrimaryUpdates] {
+        if (guardedPrimary)
+            guardedPrimary->setUpdatesEnabled(prevPrimaryUpdates);
+    });
     if (hasResults) {
         resultExportContext = profile ? quesail::ui::exportContext(*profile, outcome.database, schema)
                                       : scriptExportContext();
@@ -3816,8 +3806,6 @@ void QueryPane::applyOutcome(const quesail::QueryOutcome &outcome,
     updateCommitMode(outcome.transactionState,
                      profile && quesail::isMySqlFamily(profile->driver) &&
                      outcome.transactionAction == quesail::TransactionAction::None);
-    const bool canTrackSource = hasResults && profile && !profile->readOnly &&
-        kind == quesail::WorkspaceTabKind::Query && !sessionContextChanged && !outcome.sessionClosed;
     if (hasResults && !canTrackSource) {
         for (auto *page : resultPages()) {
             page->dataSource.reset();

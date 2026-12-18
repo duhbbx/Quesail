@@ -173,13 +173,12 @@ void WorkbenchRegressionTest::testResultModelTypeColorsAndUnixTimestamp() {
     };
     model.setResult(res);
 
-    // Type color-coding enabled by default
-    QVERIFY(model.typeColorCodingEnabled());
-    QVERIFY(model.data(model.index(0, 0), Qt::ForegroundRole).value<QColor>().isValid()); // int
-    QVERIFY(model.data(model.index(0, 1), Qt::ForegroundRole).value<QColor>().isValid()); // bool
-    QVERIFY(model.data(model.index(0, 2), Qt::ForegroundRole).value<QColor>().isValid()); // blob
-    QVERIFY(model.data(model.index(0, 4), Qt::ForegroundRole).value<QColor>().isValid()); // null
-    QVERIFY(model.data(model.index(1, 4), Qt::ForegroundRole).value<QColor>().isValid()); // temporal string
+    QVERIFY(!model.typeColorCodingEnabled());
+    QVERIFY(!model.data(model.index(0, 0), Qt::ForegroundRole).value<QColor>().isValid());
+    QVERIFY(model.data(model.index(0, 4), Qt::ForegroundRole).value<QColor>().isValid());
+    model.setTypeColorCodingEnabled(true);
+    for (int col : {0, 1, 2}) QVERIFY(model.data(model.index(0, col), Qt::ForegroundRole).value<QColor>().isValid());
+    QVERIFY(model.data(model.index(1, 4), Qt::ForegroundRole).value<QColor>().isValid());
 
     // UnixSeconds formatting + raw value in tooltip
     model.setColumnFormat(3, ResultModel::ColumnDisplayFormat::UnixSeconds);

@@ -283,17 +283,10 @@ void MainWindow::showSettings(int category, const QString &mcpConnection, const 
         navigation_->setObjectNavigationSettings(preferences_.objectNavigation);
         navigation_->setCatalogObjectLimit(preferences_.objectNavigation.catalogObjectLimit);
         for (int i = 0; i < tabs_->count(); ++i) {
-            if (auto *query = dynamic_cast<QueryPane *>(tabs_->widget(i))) {
-                query->setMinimalIdentifierQuoting(preferences_.minimalSqlIdentifierQuoting);
-                query->setShowColumnComments(preferences_.showGridColumnComments);
-                query->setFreezeTransposedFieldColumns(preferences_.freezeTransposedFieldColumns);
-                query->setMaxGridColumnWidth(preferences_.maxGridColumnWidth);
-                query->setDefaultQueryRunCurrent(preferences_.defaultQueryRunCurrent);
-            } else if (auto *data = dynamic_cast<DataPane *>(tabs_->widget(i))) {
-                data->setShowColumnComments(preferences_.showGridColumnComments);
-                data->setFreezeTransposedFieldColumns(preferences_.freezeTransposedFieldColumns);
-                data->setMaxGridColumnWidth(preferences_.maxGridColumnWidth);
-            }
+            if (auto *query = dynamic_cast<QueryPane *>(tabs_->widget(i)))
+                applyGridPreferences(query);
+            else if (auto *data = dynamic_cast<DataPane *>(tabs_->widget(i)))
+                applyGridPreferences(data);
         }
         if (showedSystemObjects != preferences_.objectNavigation.showSystemObjects) {
             for (int i = 0; i < tabs_->count(); ++i)
@@ -958,4 +951,25 @@ void MainWindow::reloadSharedConnectionsIfChanged() {
         // Keep current in-memory workspace intact if another instance is mid-save.
     }
 }
+
+void MainWindow::applyGridPreferences(QueryPane *pane) {
+    if (!pane)
+        return;
+    pane->setMinimalIdentifierQuoting(preferences_.minimalSqlIdentifierQuoting);
+    pane->setShowColumnComments(preferences_.showGridColumnComments);
+    pane->setTypeColorCodingEnabled(preferences_.gridTypeColorCoding);
+    pane->setFreezeTransposedFieldColumns(preferences_.freezeTransposedFieldColumns);
+    pane->setMaxGridColumnWidth(preferences_.maxGridColumnWidth);
+    pane->setDefaultQueryRunCurrent(preferences_.defaultQueryRunCurrent);
+}
+
+void MainWindow::applyGridPreferences(DataPane *pane) {
+    if (!pane)
+        return;
+    pane->setShowColumnComments(preferences_.showGridColumnComments);
+    pane->setTypeColorCodingEnabled(preferences_.gridTypeColorCoding);
+    pane->setFreezeTransposedFieldColumns(preferences_.freezeTransposedFieldColumns);
+    pane->setMaxGridColumnWidth(preferences_.maxGridColumnWidth);
+}
+
 
