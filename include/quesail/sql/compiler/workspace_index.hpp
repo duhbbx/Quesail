@@ -1,0 +1,105 @@
+#pragma once
+
+#include "compiler.hpp"
+#include "dialect.hpp"
+#include <cstddef>
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace quesail::sql::compiler {
+
+enum class WorkspaceDocKind { QueryTab, ScriptFile, DatabaseView, DatabaseRoutine };
+
+enum class WorkspaceRefRole { Read, Write, DdlDefinition, ViewDependency };
+
+struct WorkspaceReferenceHit {
+  std::string uri;
+  WorkspaceDocKind docKind = WorkspaceDocKind::QueryTab;
+  WorkspaceRefRole role = WorkspaceRefRole::Read;
+  SourceRange range{};
+  std::string objectName;
+  std::string columnName;
+  std::string previewLine;
+  bool quoted = false;
+};
+
+struct WorkspaceImpactReport {
+  std::string targetObject;
+  std::string targetColumn;
+  std::size_t readCount = 0;
+  std::size_t writeCount = 0;
+  std::size_t ddlCount = 0;
+  std::size_t viewDependencyCount = 0;
+  std::vector<std::string> affectedUris;
+  std::vector<WorkspaceReferenceHit> hits;
+};
+
+struct WorkspaceFileEdit {
+  std::string uri;
+  Dialect dialect = Dialect::PostgreSQL;
+  std::vector<TextEdit> edits;
+};
+
+struct WorkspaceRenamePlan {
+  bool ok = false;
+  std::string error;
+  std::string oldName;
+  std::string newName;
+  std::vector<WorkspaceFileEdit> fileEdits;
+  std::size_t totalReplacements = 0;
+};
+
+/**
+ * Thread-safe, bounded workspace symbol stub index.
+ * Aggregates lightweight table/view/routine/column references across open query tabs,
+ * local .sql files, and loaded database object definitions using content-hash
+ * incremental updates.
+ */
+class SqlWorkspaceStubIndex {
+public:
+  explicit SqlWorkspaceStubIndex(std::size_t maxDocuments = 512,
+                                 std::size_t maxDocBytes = 512 * 1024);
+
+  /// Returns true if the document was parsed/updated, false if skipped via unchanged hash or empty URI.
+  bool upsertDocument(std::string uri,
+                      WorkspaceDocKind docKind,
+                      Dialect dialect,
+                      std::string_view sql,
+                      LanguageOptions options = {});
+
+  void removeDocument(std::string_view uri);
+  void clear();
+  std::size_t documentCount() const;
+
+  std::vector<WorkspaceReferenceHit> findUsages(std::string_view objectName,
+                                                std::string_view columnName = {}) const;
+
+  WorkspaceImpactReport analyzeImpact(std::string_view objectName,
+                                      std::string_view columnName = {}) const;
+
+  WorkspaceRenamePlan computeWorkspaceRename(std::string_view oldObjectName,
+                                             std::string_view newObjectName) const;
+
+private:
+  struct StubEntry {
+    std::string uri;
+    WorkspaceDocKind docKind = WorkspaceDocKind::QueryTab;
+    Dialect dialect = Dialect::PostgreSQL;
+    SqlExtension extension = SqlExtension::None;
+    std::uint64_t contentHash = 0;
+    std::uint64_t stamp = 0;
+    std::vector<WorkspaceReferenceHit> hits;
+  };
+
+  std::size_t maxDocuments_;
+  std::size_t maxDocBytes_;
+  mutable std::mutex mutex_;
+  std::unordered_map<std::string, StubEntry> docs_;
+  std::uint64_t nextStamp_ = 1;
+};
+
+} // namespace quesail::sql::compiler
