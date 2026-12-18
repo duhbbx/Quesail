@@ -112,6 +112,7 @@ struct ApplicationSettings {
     int gridFontSize = 12;
     QString lastExportFormat = QStringLiteral("csv");
     int defaultTablePageSize = 100;
+    int maxGridColumnWidth = 360;
     QString displayTimezone = QStringLiteral("System");
     QString damengVarcharUnit = QStringLiteral("auto");
     QString dataEditorInitialFocus = QStringLiteral("grid");

@@ -7228,3 +7228,143 @@ void UiTest::explicitColumnQueryEditingPreferenceAndWorkflow() {
         QVERIFY(window.close());
     }
 }
+
+void UiTest::compactStyledResultHeadersAndAdaptiveColumnWidths() {
+    using namespace quesail;
+
+    // 1. maxGridColumnWidth preference default, persistence, export/import, and UI editor control
+    QTemporaryDir prefDir;
+    QVERIFY(prefDir.isValid());
+    ApplicationSettings settings;
+    QCOMPARE(settings.maxGridColumnWidth, 360);
+    settings.maxGridColumnWidth = 480;
+    const QByteArray bundle = exportSanitizedSettingsBundle(settings);
+    ApplicationSettings imported;
+    QVERIFY(importSanitizedSettingsBundle(bundle, imported));
+    QCOMPARE(imported.maxGridColumnWidth, 480);
+
+    saveApplicationSettings(localStorePath(prefDir.path()), settings);
+    QCOMPARE(loadApplicationSettings(localStorePath(prefDir.path())).maxGridColumnWidth, 480);
+
+    QWidget host;
+    ApplicationSettingsEditor editor(&host, localStorePath(prefDir.path()), ApplicationSettings{});
+    QTimer::singleShot(0, &host, [&] {
+        auto *dialog = host.findChild<QDialog *>(QStringLiteral("applicationSettings"));
+        QVERIFY(dialog && dialog->isVisible());
+        auto *spin = dialog->findChild<QSpinBox *>(QStringLiteral("settingsMaxGridColumnWidth"));
+        QVERIFY(spin);
+        QCOMPARE(spin->value(), 360);
+        spin->setValue(240);
+        auto *box = dialog->findChild<QDialogButtonBox *>();
+        QVERIFY(box);
+        QAbstractButton *acceptBtn = nullptr;
+        for (auto *btn : box->buttons()) {
+            if (box->buttonRole(btn) == QDialogButtonBox::AcceptRole) {
+                acceptBtn = btn;
+                break;
+            }
+        }
+        QVERIFY(acceptBtn);
+        acceptBtn->click();
+    });
+    QVERIFY(editor.open(sql::compiler::Dialect::SQLite, {}, 0, {}));
+    QCOMPARE(editor.settings().maxGridColumnWidth, 240);
+
+    // 2. Compact styled header & bounded adaptive column widths in QueryPane
+    QTemporaryDir directory;
+    const QString dataDir = withSqliteFixture(directory.path());
+    MainWindow window(dataDir);
+    window.resize(1100, 760);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
+    QVERIFY(tabs);
+    auto *qPane = qobject_cast<QueryPane *>(tabs->currentWidget());
+    QVERIFY(qPane);
+    QCOMPARE(qPane->maxGridColumnWidth(), 360);
+
+    QueryOutcome outcome;
+    outcome.result.columns = {QStringLiteral("id"), QStringLiteral("email"), QStringLiteral("payload")};
+    outcome.result.columnTypes = {QStringLiteral("INT"), QStringLiteral("VARCHAR"), QStringLiteral("TEXT")};
+    const QString longPayload = QStringLiteral("payload_") + QString(200, QLatin1Char('X'));
+    outcome.result.rows = {
+        {1, QStringLiteral("alice.wonderland@example.com"), longPayload},
+        {2, QStringLiteral("bob@example.com"), QStringLiteral("short")},
+    };
+    qPane->applyOutcome(outcome, QStringLiteral("2 行"), nullptr);
+    QTest::qWait(20);
+
+    auto *rawGrid = qPane->findChild<QTableView *>(QStringLiteral("resultTable"));
+    QVERIFY(rawGrid && rawGrid->horizontalHeader());
+    auto *header = rawGrid->horizontalHeader();
+    QCOMPARE(header->objectName(), QStringLiteral("resultHorizontalHeader"));
+    QVERIFY2(header->sizeHint().height() <= 40,
+             qPrintable(QString("Expected compact multi-line header height <= 40, got %1")
+                            .arg(header->sizeHint().height())));
+
+    // Verify rendering in both light and dark themes
+    quesail::setCurrentThemeId(QStringLiteral("dark"));
+    quesail::ui::applyTheme(&window, quesail::ui::ThemeMode::Dark);
+    const QImage darkRender = header->grab().toImage();
+    QVERIFY(!darkRender.isNull());
+    quesail::setCurrentThemeId(QStringLiteral("light"));
+    quesail::ui::applyTheme(&window, quesail::ui::ThemeMode::Light);
+    const QImage lightRender = header->grab().toImage();
+    QVERIFY(!lightRender.isNull());
+    QVERIFY(darkRender != lightRender);
+
+    // Content-adaptive widths bounded by maxGridColumnWidth (360)
+    const int idWidth = rawGrid->columnWidth(0);
+    const int emailWidth = rawGrid->columnWidth(1);
+    const int payloadWidth = rawGrid->columnWidth(2);
+    QVERIFY2(idWidth >= 64 && idWidth < 130, qPrintable(QString("idWidth=%1").arg(idWidth)));
+    QVERIFY2(emailWidth > idWidth && emailWidth < 360, qPrintable(QString("emailWidth=%1").arg(emailWidth)));
+    QCOMPARE(payloadWidth, 360);
+
+    // Updating maxGridColumnWidth re-clamps wide columns live
+    qPane->setMaxGridColumnWidth(220);
+    QCOMPARE(rawGrid->columnWidth(2), 220);
+
+    // 3. DataPane uses compact ResultHeaderView and bounded adaptive widths
+    auto *service = window.findChild<QueryService *>();
+    QVERIFY(service);
+    ProfileStore store(localStorePath(dataDir));
+    const auto ws = store.loadWorkspace();
+    QVERIFY(!ws.connections.isEmpty());
+    const ConnectionProfile profile = ws.connections.first();
+    {
+        const auto cancel = cancellation();
+        auto db = connectDatabase(profile);
+        QVERIFY(db);
+        QVERIFY(db->execute(
+            "CREATE TABLE adaptive_tbl (id INTEGER PRIMARY KEY, code VARCHAR(16), detail TEXT)",
+            {}, cancel).error.isEmpty());
+        const QString veryLongDetail = QStringLiteral("detail_") + QString(180, QLatin1Char('Z'));
+        QVERIFY(db->execute(
+            QStringLiteral("INSERT INTO adaptive_tbl (id, code, detail) VALUES (1, 'A1', '%1')").arg(veryLongDetail),
+            {}, cancel).error.isEmpty());
+    }
+
+    CatalogNode node;
+    node.kind = QStringLiteral("table");
+    node.object = node.name = QStringLiteral("adaptive_tbl");
+    DataPane dataPane(profile, node, *service, [profile] { return std::optional{profile}; });
+    dataPane.setMaxGridColumnWidth(260);
+    dataPane.resize(1020, 620);
+    dataPane.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dataPane));
+    dataPane.requestRefresh();
+    QTRY_VERIFY_WITH_TIMEOUT(dataPane.isLoaded(), 5000);
+
+    auto *dataGrid = dataPane.findChild<QTableView *>(QStringLiteral("dataGrid"));
+    QVERIFY(dataGrid && dataGrid->horizontalHeader());
+    QCOMPARE(dataGrid->horizontalHeader()->objectName(), QStringLiteral("resultHorizontalHeader"));
+    QVERIFY(dataGrid->columnWidth(0) < 160);
+    QCOMPARE(dataGrid->columnWidth(2), 260);
+
+    dataPane.setMaxGridColumnWidth(200);
+    QCOMPARE(dataGrid->columnWidth(2), 200);
+    QVERIFY(dataPane.close());
+    QVERIFY(window.close());
+}

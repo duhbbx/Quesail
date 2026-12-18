@@ -287,10 +287,12 @@ void MainWindow::showSettings(int category, const QString &mcpConnection, const 
                 query->setMinimalIdentifierQuoting(preferences_.minimalSqlIdentifierQuoting);
                 query->setShowColumnComments(preferences_.showGridColumnComments);
                 query->setFreezeTransposedFieldColumns(preferences_.freezeTransposedFieldColumns);
+                query->setMaxGridColumnWidth(preferences_.maxGridColumnWidth);
                 query->setDefaultQueryRunCurrent(preferences_.defaultQueryRunCurrent);
             } else if (auto *data = dynamic_cast<DataPane *>(tabs_->widget(i))) {
                 data->setShowColumnComments(preferences_.showGridColumnComments);
                 data->setFreezeTransposedFieldColumns(preferences_.freezeTransposedFieldColumns);
+                data->setMaxGridColumnWidth(preferences_.maxGridColumnWidth);
             }
         }
         if (showedSystemObjects != preferences_.objectNavigation.showSystemObjects) {

@@ -1988,7 +1988,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     bodySplitter_->setObjectName(QStringLiteral("dataBodySplitter"));
     bodySplitter_->setChildrenCollapsible(false);
     bodySplitter_->setHandleWidth(1);
-    grid=new quesail::ui::ObjectGrid;grid->setObjectName("dataGrid");model=new DataGridModel(grid);grid->setModel(model);grid->setItemDelegate(new CellDelegate(grid,grid));grid->setAlternatingRowColors(true);grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setSelectionBehavior(QAbstractItemView::SelectItems);grid->setEditTriggers(QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed);grid->verticalHeader()->setDefaultSectionSize(24);grid->verticalHeader()->setMinimumSectionSize(20);grid->verticalHeader()->setSectionResizeMode(QHeaderView::Interactive);grid->horizontalHeader()->setDefaultSectionSize(170);grid->horizontalHeader()->setStretchLastSection(false);grid->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);grid->horizontalHeader()->setSectionsMovable(true);grid->setWordWrap(false);
+    grid=new quesail::ui::ObjectGrid;grid->setObjectName("dataGrid");quesail::ui::installResultHeader(grid);model=new DataGridModel(grid);grid->setModel(model);grid->setItemDelegate(new CellDelegate(grid,grid));grid->setAlternatingRowColors(true);grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setSelectionBehavior(QAbstractItemView::SelectItems);grid->setEditTriggers(QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed);grid->verticalHeader()->setDefaultSectionSize(24);grid->verticalHeader()->setMinimumSectionSize(20);grid->verticalHeader()->setSectionResizeMode(QHeaderView::Interactive);grid->horizontalHeader()->setDefaultSectionSize(170);grid->horizontalHeader()->setStretchLastSection(false);grid->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);grid->horizontalHeader()->setSectionsMovable(true);grid->setWordWrap(false);
     bodySplitter_->addWidget(grid);
 
     transposedGrid_ = quesail::ui::createTransposedResultGrid(bodySplitter_);
@@ -3294,6 +3294,11 @@ void DataPane::acceptPage(const quesail::DataPageResult& result) {
             if (!colOrderKey.isEmpty())
                 quesail::ui::applySavedGridColumnOrder(*grid, colOrderKey);
         }
+        if (lastAutoFitSignature_ != currentCols || (!lastAutoFitHadRows_ && model->rowCount() > 0)) {
+            lastAutoFitSignature_ = currentCols;
+            lastAutoFitHadRows_ = model->rowCount() > 0;
+            quesail::ui::autoFitGridColumns(grid, maxGridColumnWidth_);
+        }
     }
     updateSortIndicator();
     if (!initialFocusApplied_) {
@@ -3691,6 +3696,16 @@ void DataPane::setFreezeTransposedFieldColumns(bool freeze) {
         quesail::ui::setTransposedResultGridFreezeFieldColumns(transposedGrid_, freeze);
 }
 
+void DataPane::setMaxGridColumnWidth(int px) {
+    maxGridColumnWidth_ = qBound(quesail::ui::kMinMaxGridColumnWidth, px, quesail::ui::kMaxMaxGridColumnWidth);
+    if (loaded && grid && model && model->columnCount() > 0)
+        quesail::ui::autoFitGridColumns(grid, maxGridColumnWidth_);
+    if (transposedGrid_ && transposedGrid_->model() && transposedGrid_->model()->columnCount() > 0) {
+        quesail::ui::autoFitGridColumns(transposedGrid_, maxGridColumnWidth_);
+        quesail::ui::syncTransposedResultGridFrozenColumns(transposedGrid_);
+    }
+}
+
 void DataPane::syncTransposedGrid() {
     if (!transposedGrid_)
         return;
@@ -3729,7 +3744,7 @@ void DataPane::syncTransposedGrid() {
     }
     transposedGrid_->setColumnHidden(1, !hasTypes);
     transposedGrid_->setColumnHidden(2, !hasComments);
-    transposedGrid_->setColumnWidth(0, 180);
+    quesail::ui::autoFitGridColumns(transposedGrid_, maxGridColumnWidth_);
     quesail::ui::setTransposedResultGridFreezeFieldColumns(transposedGrid_, freezeTransposedFieldColumns_);
     quesail::ui::syncTransposedResultGridFrozenColumns(transposedGrid_);
 

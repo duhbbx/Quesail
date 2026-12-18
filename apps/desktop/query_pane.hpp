@@ -483,6 +483,7 @@ class QueryPane : public WorkspacePane {
     bool minimalQuoting_ = false;
     bool showColumnComments_ = true;
     bool freezeTransposedFieldColumns_ = true;
+    int maxGridColumnWidth_ = 360;
     QString customPrimaryResultTitle_;
     void wireResultPage(QueryResultPage *);
     void syncTransposedGrid(QueryResultPage *);
@@ -596,6 +597,8 @@ public:
     void setShowColumnComments(bool show);
     void setFreezeTransposedFieldColumns(bool freeze);
     bool freezeTransposedFieldColumns() const { return freezeTransposedFieldColumns_; }
+    void setMaxGridColumnWidth(int px);
+    int maxGridColumnWidth() const { return maxGridColumnWidth_; }
     void setDefaultQueryRunCurrent(bool enabled) { defaultQueryRunCurrent_ = enabled; }
     bool defaultQueryRunCurrent() const { return defaultQueryRunCurrent_; }
     const std::optional<quesail::QueryDataSource> &dataSource() const { return primaryPage_->dataSource; }

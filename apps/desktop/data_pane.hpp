@@ -188,6 +188,8 @@ public:
     void setShowColumnComments(bool show);
     void setFreezeTransposedFieldColumns(bool freeze);
     bool freezeTransposedFieldColumns() const { return freezeTransposedFieldColumns_; }
+    void setMaxGridColumnWidth(int px);
+    int maxGridColumnWidth() const { return maxGridColumnWidth_; }
     void setInitialFocusMode(const QString &mode);
     QString initialFocusMode() const { return initialFocusMode_; }
     QWidget *preferredInitialFocusWidget() const;
@@ -261,6 +263,9 @@ private:
     quesail::ui::CellInspectorDrawer *inspectorDrawer_ = nullptr;
     QToolButton *inspectorBtn_ = nullptr;
     bool freezeTransposedFieldColumns_ = true;
+    int maxGridColumnWidth_ = 360;
+    QStringList lastAutoFitSignature_;
+    bool lastAutoFitHadRows_ = false;
     QToolButton *refresh, *add, *remove, *commit, *discard, *stop, *first,
         *previous, *next, *apply;
     QComboBox *filterColumn, *filterOp, *sortColumn, *direction, *pageSize;

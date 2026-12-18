@@ -516,4 +516,5 @@ private slots:
     void calmToolbarHighlightsAndFullTableTranspose();
     void dataPaneTransposeFrozenColumnsAndInspectorDetails();
     void explicitColumnQueryEditingPreferenceAndWorkflow();
+    void compactStyledResultHeadersAndAdaptiveColumnWidths();
 };

@@ -1038,6 +1038,14 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   explicitColumnQueryEdit->setObjectName("settingsAllowExplicitColumnQueryEditing");
   explicitColumnQueryEdit->setChecked(settings.allowExplicitColumnQueryEditing);
   query->addRow(explicitColumnQueryEdit, "开启后，单表显式列出纯列名（无别名或表达式）且包含主键列的 SELECT 查询也可直接行内编辑。");
+  auto *maxColWidth = new quesail::ui::NumberInput;
+  maxColWidth->setObjectName("settingsMaxGridColumnWidth");
+  maxColWidth->setRange(120, 1200);
+  maxColWidth->setSingleStep(20);
+  maxColWidth->setSuffix(QStringLiteral(" px"));
+  maxColWidth->setValue(qBound(120, settings.maxGridColumnWidth, 1200));
+  query->addRow("表格自适应最大列宽", maxColWidth,
+                "查询结果与表数据表格根据内容自动调整列宽时的单列上限（像素）。");
   auto *formatting = new QWidget;
   auto *layout = new QVBoxLayout(formatting);
   formatting->setObjectName("settingsPage");
@@ -1880,6 +1888,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.showGridColumnComments = showGridComments->isChecked();
       settings.freezeTransposedFieldColumns = freezeTransposedColumns->isChecked();
       settings.allowExplicitColumnQueryEditing = explicitColumnQueryEdit->isChecked();
+      settings.maxGridColumnWidth = qBound(120, maxColWidth->value(), 1200);
       settings.resultsBeside = resultLayout->currentIndex() == 1;
       settings.autoMetadata = autoMetadata->isChecked();
       settings.sshDefaults = {sshKeepAlive->value(), sshConnect->value(), sshOperation->value(), sshCompression->isChecked()};
