@@ -546,6 +546,37 @@ void testPhase32OptimizerQuickFixesAndInlayHints() {
     CST_REQUIRE(fixed == "SELECT id, email, org_id FROM users");
     const auto rc = compiler::compile(Dialect::PostgreSQL, fixed, {}, &catalog);
     CST_REQUIRE(rc && rc->ok());
+
+    // Dameng / Oracle upper-folding: lowercase columns in quoted "customers" MUST be quoted on expansion.
+    compiler::MemoryCatalog dmCatalog;
+    compiler::TableDefinition customers;
+    customers.database = "app";
+    customers.schema = "PUBLIC";
+    customers.name = "customers";
+    for (const char *col : {"customer_id", "full_name", "email", "city", "created_at"})
+      customers.columns.push_back({col, compiler::ValueType::String});
+    dmCatalog.tables.push_back(customers);
+
+    compiler::LanguageOptions dmOpts;
+    dmOpts.extension = compiler::SqlExtension::Dameng;
+    compiler::NameResolutionContext dmCtx{"app", "PUBLIC", Dialect::Oracle};
+    const std::string dmSql = "SELECT * FROM \"customers\"";
+    const auto dmComp = compiler::compile(Dialect::Oracle, dmSql, dmOpts, &dmCatalog, dmCtx);
+    CST_REQUIRE(dmComp && dmComp->ok());
+    const auto dmFixes =
+        compiler::computeSqlQuickFixes(Dialect::Oracle, dmSql, *dmComp, &dmCatalog, dmCtx, 8);
+    std::string dmFixed;
+    for (const auto &f : dmFixes) {
+      if (f.id == "fix.expand_star" || f.id == "fix.expand_star_from_catalog") {
+        dmFixed = applyEditsDescending(dmSql, f.edits);
+        break;
+      }
+    }
+    CST_REQUIRE(dmFixed ==
+                "SELECT \"customer_id\", \"full_name\", \"email\", \"city\", \"created_at\" FROM \"customers\"");
+    const auto dmRecomp =
+        compiler::compile(Dialect::Oracle, dmFixed, dmOpts, &dmCatalog, dmCtx);
+    CST_REQUIRE(dmRecomp && dmRecomp->ok());
   }
 
   // 2. fix.sargable_year_predicate

@@ -519,7 +519,7 @@ private:
         runDatabaseJob(this,[profile = *profile,node,cancel = cancel_] {
             auto scoped = profile;
             scoped.advanced.initialSql.clear();
-            if (scoped.driver != K::Dolt && scoped.driver != K::TdSql) scoped.readOnly = true;
+            if (scoped.driver != K::Dolt && scoped.driver != K::TdSql && scoped.driver != K::Dameng) scoped.readOnly = true;
             const auto db = connectDatabase(scoped);
             return loadCatalog(*db,scoped,node,cancel);
         },[this,id,key](std::optional<CatalogResult> result,const QString& error) {

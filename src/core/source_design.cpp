@@ -43,6 +43,7 @@
 #include "quesail/sequence_design.hpp"
 #include "quesail/trigger_design.hpp"
 #include "quesail/source_design.hpp"
+#include "dameng_utils.hpp"
 #include "quesail/object_management.hpp"
 #include "quesail/source_preview.hpp"
 #include "quesail/jdbc_routine_call.hpp"
@@ -71,6 +72,15 @@ namespace quesail {
 namespace {
 using K=DatabaseKind;
 [[noreturn]] void fail(QString message){throw std::runtime_error(message.toStdString());}
+QString joinDamengSourceRows(const QueryResult& result){
+    QString out;
+    for(const auto& row:result.rows){
+        const auto part=row.value(0).toString();
+        if(!out.isEmpty() && !out.endsWith('\n') && !part.startsWith('\n')) out+='\n';
+        out+=part;
+    }
+    return out;
+}
 bool mysql(K k){return quesail::isMySqlFamily(k);}
 sql::Dialect dialect(K k){return scriptDialect(k);}
 QString literal(QString text,K k){if(mysql(k))return text.isEmpty()?"''":"CONVERT(X'"+QString::fromLatin1(text.toUtf8().toHex())+"' USING utf8mb4)";if(quesail::usesPostgresCompatibleSql(k))text.replace("\\","\\\\");text.replace("'","''");return (quesail::usesPostgresCompatibleSql(k)?"E'":k==K::SQLServer?"N'":"'")+text+"'";}
@@ -1551,11 +1561,34 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     }
     if(node.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return readTriggerDefinition(db,p,node,cancel);
     if (p.driver == K::Dameng && node.kind == "materializedView") {
-        const auto sql = "SELECT DBMS_METADATA.GET_DDL('MATERIALIZED_VIEW'," +
-            literal(node.object, p.driver) + "," + literal(node.schema, p.driver) + ") FROM SYS.SYSDUAL";
-        const auto result = checked(db, sql, cancel, {2, 4 * 1024 * 1024, 1024 * 1024});
-        const auto definition = result.rows.value(0).value(0).toString().trimmed();
-        if (result.truncated || result.cellTruncated || result.rows.size() != 1 || definition.isEmpty())
+        QString definition;
+        if (!original.readOnly && !p.readOnly) {
+            try {
+                const auto sql = "SELECT DBMS_METADATA.GET_DDL('MATERIALIZED_VIEW'," +
+                    literal(node.object, p.driver) + "," + literal(node.schema, p.driver) + ") FROM SYS.SYSDUAL";
+                const auto result = checked(db, sql, cancel, {2, 4 * 1024 * 1024, 1024 * 1024});
+                if (!result.truncated && !result.cellTruncated && result.rows.size() == 1)
+                    definition = result.rows.value(0).value(0).toString().trimmed();
+            } catch (const std::runtime_error& err) {
+                if (cancel->load() || !isDamengReadOnlyDdlError(QString::fromUtf8(err.what())))
+                    throw;
+            }
+        }
+        if (definition.isEmpty()) {
+            const auto fallback = checked(db,
+                "SELECT query FROM SYS.ALL_MVIEWS WHERE owner=" + literal(node.schema, p.driver) +
+                " AND mview_name=" + literal(node.object, p.driver),
+                cancel, {2, 4 * 1024 * 1024, 1024 * 1024});
+            if (!fallback.truncated && !fallback.cellTruncated && fallback.rows.size() == 1) {
+                const auto query = fallback.rows.value(0).value(0).toString().trimmed();
+                if (!query.isEmpty()) {
+                    definition = query.startsWith("CREATE", Qt::CaseInsensitive)
+                        ? query
+                        : ("CREATE MATERIALIZED VIEW " + qualified(p, node) + " AS\n" + query);
+                }
+            }
+        }
+        if (definition.isEmpty())
             fail("未能完整读取达梦物化视图的定义");
         SourceDefinition source;
         source.node = node;
@@ -1566,9 +1599,34 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     if ((usesOracleSql(p.driver) || p.driver == K::GoldenDb) && node.kind == "materializedView")
         return readOracleMaterializedView(db, p, node, cancel);
     if(usesSchemaOnlyJdbc(original.driver) && isRoutineObject(node.kind)) {
-        const auto r=checked(db,"SELECT DBMS_METADATA.GET_DDL("+literal(node.kind.toUpper(),p.driver)+","+literal(node.object,p.driver)+","+literal(node.schema,p.driver)+") FROM dual",cancel,{2,4*1024*1024,1024*1024});
-        if(r.truncated || r.cellTruncated || r.rows.size()!=1)fail("未能完整读取例程源码");
-        SourceDefinition d;d.node=node;d.exists=true;d.sql=r.rows[0].value(0).toString();
+        SourceDefinition d;d.node=node;d.exists=true;
+        if (original.driver == K::Dameng) {
+            if (!original.readOnly && !p.readOnly) {
+                try {
+                    const auto r=checked(db,"SELECT DBMS_METADATA.GET_DDL("+literal(node.kind.toUpper(),p.driver)+","+literal(node.object,p.driver)+","+literal(node.schema,p.driver)+") FROM dual",cancel,{2,4*1024*1024,1024*1024});
+                    if(!r.truncated && !r.cellTruncated && r.rows.size()==1)
+                        d.sql=r.rows[0].value(0).toString();
+                } catch (const std::runtime_error& err) {
+                    if (cancel->load() || !isDamengReadOnlyDdlError(QString::fromUtf8(err.what())))
+                        throw;
+                }
+            }
+            if (d.sql.trimmed().isEmpty()) {
+                const auto fallback=checked(db,
+                    "SELECT text FROM SYS.ALL_SOURCE WHERE owner="+literal(node.schema,p.driver)+
+                    " AND name="+literal(node.object,p.driver)+
+                    " AND type="+literal(node.kind.toUpper(),p.driver)+" ORDER BY line",
+                    cancel,{50000,4*1024*1024,1024*1024});
+                if (fallback.truncated || fallback.cellTruncated) fail("未能完整读取例程源码");
+                d.sql=joinDamengSourceRows(fallback);
+                if (!d.sql.trimmed().isEmpty() && !d.sql.trimmed().startsWith("CREATE", Qt::CaseInsensitive))
+                    d.sql="CREATE OR REPLACE "+d.sql.trimmed();
+            }
+        } else {
+            const auto r=checked(db,"SELECT DBMS_METADATA.GET_DDL("+literal(node.kind.toUpper(),p.driver)+","+literal(node.object,p.driver)+","+literal(node.schema,p.driver)+") FROM dual",cancel,{2,4*1024*1024,1024*1024});
+            if(r.truncated || r.cellTruncated || r.rows.size()!=1)fail("未能完整读取例程源码");
+            d.sql=r.rows[0].value(0).toString();
+        }
         if(d.sql.trimmed().isEmpty())fail("无权读取完整对象定义");
         d.debugSql=d.sql;
         if (original.driver == K::YashanDb) {
@@ -1681,7 +1739,20 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     }
     const auto teradataView=p.driver==K::Teradata && node.kind=="view";
     if (teradataView) limits.maxRows=512;
-    const auto result = checked(db, query, cancel, limits);
+    QueryResult result;
+    if (p.driver == K::Dameng && node.kind == "view" && !definitionProfile.readOnly) {
+        try {
+            result = checked(db, query, cancel, limits);
+        } catch (const std::runtime_error& err) {
+            if (cancel->load() || !isDamengReadOnlyDdlError(QString::fromUtf8(err.what())))
+                throw;
+            definitionProfile.readOnly = true;
+            query = definitionSql(definitionProfile, node);
+            result = checked(db, query, cancel, limits);
+        }
+    } else {
+        result = checked(db, query, cancel, limits);
+    }
     if(result.truncated || result.cellTruncated)fail("对象定义超过完整读取上限，未载入不完整内容");
     if(result.rows.isEmpty() || (!teradataView && result.rows.size()!=1))fail("对象不存在或无法唯一定位");int column=0;
     if (mysql(p.driver) || (node.kind == "materializedView" && (p.driver == K::Databend || hasOlapWorkbench(p.driver))) ||
@@ -1715,6 +1786,10 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     }
     if(column>=result.rows[0].size())fail("服务器未返回完整 CREATE 定义");
     out.sql=result.rows[0][column].toString();
+    if (p.driver == K::Dameng && node.kind == "view" &&
+        !out.sql.trimmed().isEmpty() && !out.sql.trimmed().startsWith("CREATE", Qt::CaseInsensitive)) {
+        out.sql = "CREATE OR REPLACE VIEW " + qualified(p, node) + " AS\n" + out.sql.trimmed();
+    }
     if (usesGaussRoutines(original.driver) && isRoutineObject(node.kind))
         out.sql = normalizeGaussDbRoutineSlashes(out.sql);
     if (p.driver==K::Teradata && node.kind=="view") {

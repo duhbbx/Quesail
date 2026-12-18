@@ -73,24 +73,67 @@ const ModelStatement *enclosingStatement(const ModelProgram &program, SourceRang
   return best;
 }
 
-bool needsQuotingForFix(std::string_view name) {
+bool foldsUpperIdentifiers(Dialect d) {
+  switch (d) {
+  case Dialect::Oracle:
+  case Dialect::Db2:
+  case Dialect::Firebird:
+  case Dialect::Snowflake:
+  case Dialect::H2:
+  case Dialect::Exasol:
+  case Dialect::SapHana:
+  case Dialect::Derby:
+  case Dialect::HsqlDb:
+    return true;
+  default:
+    return false;
+  }
+}
+
+bool foldsLowerIdentifiers(Dialect d) {
+  return d == Dialect::PostgreSQL;
+}
+
+bool needsQuotingForFix(Dialect d, std::string_view name) {
   if (name.empty()) return false;
   const unsigned char c0 = static_cast<unsigned char>(name.front());
   if (!std::isalpha(c0) && c0 != '_') return true;
-  for (std::size_t i = 1; i < name.size(); ++i) {
+  for (std::size_t i = 0; i < name.size(); ++i) {
     const unsigned char c = static_cast<unsigned char>(name[i]);
     if (!std::isalnum(c) && c != '_') return true;
+    if (foldsUpperIdentifiers(d) && c >= 'a' && c <= 'z') return true;
+    if (foldsLowerIdentifiers(d) && c >= 'A' && c <= 'Z') return true;
   }
   return false;
 }
 
 std::string formatIdent(Dialect d, const std::string &name) {
-  if (!needsQuotingForFix(name)) return name;
+  if (!needsQuotingForFix(d, name)) return name;
+  auto escapeQuote = [&](char q) {
+    std::string out;
+    out.reserve(name.size() + 4);
+    out.push_back(q);
+    for (char ch : name) {
+      if (ch == q) out.push_back(q);
+      out.push_back(ch);
+    }
+    out.push_back(q);
+    return out;
+  };
   if (d == Dialect::MySQL || d == Dialect::MariaDB || d == Dialect::TiDB ||
-      d == Dialect::SparkSql || d == Dialect::GoogleSql)
-    return "`" + name + "`";
-  if (d == Dialect::SQLServer || d == Dialect::Access) return "[" + name + "]";
-  return "\"" + name + "\"";
+      d == Dialect::SparkSql || d == Dialect::GoogleSql) {
+    return escapeQuote('`');
+  }
+  if (d == Dialect::SQLServer || d == Dialect::Access) {
+    std::string out = "[";
+    for (char ch : name) {
+      if (ch == ']') out += "]]";
+      else out.push_back(ch);
+    }
+    out.push_back(']');
+    return out;
+  }
+  return escapeQuote('"');
 }
 
 bool hasRangeOverlap(SourceRange r, std::size_t cursor) {

@@ -19,6 +19,7 @@
 #include "clickhouse_table.hpp"
 #include "databend_table.hpp"
 #include "table_design_internal.hpp"
+#include "dameng_utils.hpp"
 #include "quesail/spanner.hpp"
 #include "quesail/hana.hpp"
 #include "quesail/bigquery.hpp"
@@ -547,22 +548,48 @@ QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode
     }
     if (usesSchemaOnlyJdbc(p.driver) && destination.isEmpty()) {
         const auto base = readTableDefinition(db, p, node, cancel);
-        if (base.rawSql.trimmed().isEmpty()) fail("服务器未提供此表的原生建表定义。");
+        if (base.rawSql.trimmed().isEmpty()) {
+            if (p.driver == K::Dameng) {
+                auto syntax = p;
+                syntax.readOnly = false;
+                QStringList statements{createTableSql(syntax, base)};
+                statements << tableObjectCreates(syntax, {}, base) << tablePropertySql(syntax, {}, base);
+                return statements;
+            }
+            fail("服务器未提供此表的原生建表定义。");
+        }
         QStringList statements{base.rawSql};
         // Native table DDL already includes constrained keys.
         const auto owner = literal(base.node.schema, p.driver);
         const auto name = literal(base.node.object, p.driver);
-        const auto indexes = checked(db,
-            "SELECT SYS.DBMS_METADATA.GET_DDL('INDEX',i.index_name,i.owner) FROM SYS.ALL_INDEXES i "
-            "WHERE i.table_owner=" + owner + " AND i.table_name=" + name +
-            QString(p.driver == K::Dameng ? " AND i.generated='N'" : "") +
-            " AND NOT EXISTS (SELECT 1 FROM SYS.ALL_CONSTRAINTS c "
-            "WHERE c.index_owner=i.owner AND c.index_name=i.index_name) ORDER BY i.index_name",
-            cancel, {5000,16 * 1024 * 1024,1024 * 1024});
-        for (const auto& row : indexes.rows) {
-            const auto ddl = row.value(0).toString().trimmed();
-            if (ddl.isEmpty()) fail("索引定义不可见。");
-            statements << ddl;
+        bool fallbackIndexes = p.driver == K::Dameng && p.readOnly;
+        if (!fallbackIndexes) {
+            try {
+                const auto indexes = checked(db,
+                    "SELECT SYS.DBMS_METADATA.GET_DDL('INDEX',i.index_name,i.owner) FROM SYS.ALL_INDEXES i "
+                    "WHERE i.table_owner=" + owner + " AND i.table_name=" + name +
+                    QString(p.driver == K::Dameng ? " AND i.generated='N'" : "") +
+                    " AND NOT EXISTS (SELECT 1 FROM SYS.ALL_CONSTRAINTS c "
+                    "WHERE c.index_owner=i.owner AND c.index_name=i.index_name) ORDER BY i.index_name",
+                    cancel, {5000,16 * 1024 * 1024,1024 * 1024});
+                for (const auto& row : indexes.rows) {
+                    const auto ddl = row.value(0).toString().trimmed();
+                    if (ddl.isEmpty()) fail("索引定义不可见。");
+                    statements << ddl;
+                }
+            } catch (const std::runtime_error& error) {
+                if (cancel->load()) throw;
+                if (p.driver == K::Dameng && isDamengReadOnlyDdlError(QString::fromUtf8(error.what()))) {
+                    fallbackIndexes = true;
+                } else {
+                    throw;
+                }
+            }
+        }
+        if (fallbackIndexes) {
+            auto syntax = p;
+            syntax.readOnly = false;
+            statements << tableObjectCreates(syntax, {}, base);
         }
         if (!base.comment.isEmpty()) statements << "COMMENT ON TABLE " + tableQualifiedName(p, base.node) +
             " IS " + literal(base.comment, p.driver);

@@ -50,6 +50,7 @@
 #include "quesail/sequence_design.hpp"
 #include "quesail/trigger_design.hpp"
 #include "quesail/object_management.hpp"
+#include "dameng_utils.hpp"
 #include "ignite3_objects.hpp"
 #include "ignite2_objects.hpp"
 #include "jdbc_catalog.hpp"
@@ -824,7 +825,18 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
         return;
             }
             try {
-                details.sql = createTableSql(profile, definition);
+                if (profile.driver == K::Dameng) {
+                    auto syntax = profile;
+                    syntax.readOnly = false;
+                    QStringList parts{createTableSql(syntax, definition)};
+                    for (const auto& stmt : tableObjectCreates(syntax, {}, definition))
+                        if (!stmt.trimmed().isEmpty()) parts << stmt.trimmed();
+                    for (const auto& stmt : tablePropertySql(syntax, {}, definition))
+                        if (!stmt.trimmed().isEmpty()) parts << stmt.trimmed();
+                    details.sql = parts.join(QStringLiteral(";\n\n"));
+                } else {
+                    details.sql = createTableSql(profile, definition);
+                }
                 add(fields, "SQL 来源", quesail::trText(QStringLiteral("根据目录中的表结构生成")));
             } catch (const std::exception& error) {
                 if (profile.driver != K::Firebird || cancel->load()) throw;
@@ -893,10 +905,26 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
         const bool constraint = object->constraint || object->kind == TableObjectKind::ForeignKey ||
                                 object->kind == TableObjectKind::Check;
         if (constraint && profile.driver == K::Dameng) {
-            const auto result = read(db, "SELECT SYS.DBMS_METADATA.GET_DDL('CONSTRAINT'," +
-                literal(object->name, profile.driver) + "," + literal(table.schema, profile.driver) +
-                ") FROM SYS.SYSDUAL", cancel, 1);
-            details.sql = result.rows.value(0).value(0).toString();
+            if (!profile.readOnly) {
+                try {
+                    const auto result = read(db, "SELECT SYS.DBMS_METADATA.GET_DDL('CONSTRAINT'," +
+                        literal(object->name, profile.driver) + "," + literal(table.schema, profile.driver) +
+                        ") FROM SYS.SYSDUAL", cancel, 1);
+                    details.sql = result.rows.value(0).value(0).toString();
+                } catch (const std::runtime_error& err) {
+                    if (cancel->load() || !isDamengReadOnlyDdlError(QString::fromUtf8(err.what())))
+                        throw;
+                }
+            }
+            if (details.sql.trimmed().isEmpty()) {
+                auto syntax = profile;
+                syntax.readOnly = false;
+                TableDefinition existing;
+                existing.exists = true;
+                details.sql = tableObjectCreates(syntax, existing, target).join(";\n");
+                if (details.sql.trimmed().isEmpty())
+                    details.sql = tableConstraints(syntax, target).join(";\n");
+            }
         } else if (constraint && profile.driver == K::SQLite) {
             details.sql = tableConstraints(profile, target).join(";\n");
         } else {

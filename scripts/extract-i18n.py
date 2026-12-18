@@ -92,6 +92,7 @@ MODULES = [
 ]
 
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+ALLOW_MARKER_RE = re.compile(r"(?://|/\*)\s*i18n-(?:allow|ignore)\s*:")
 LOG_OR_PREPROC_RE = re.compile(
     r"(?:^\s*#(?:include|pragma|define|if|ifdef|ifndef|elif|else|endif)\b|\b(?:qDebug|qWarning|qCritical|qInfo|Q_ASSERT|static_assert)\b)"
 )
@@ -270,6 +271,11 @@ def should_include_string(s: str, src: str, pos: int) -> bool:
         return False
     # Ignore pure whitespace + single punctuation, or preprocessor/log lines
     line_start = src.rfind("\n", 0, pos) + 1
+    line_end = src.find("\n", pos)
+    if line_end == -1:
+        line_end = len(src)
+    if ALLOW_MARKER_RE.search(src[line_start:line_end]):
+        return False
     line_prefix = src[line_start:pos]
     if LOG_OR_PREPROC_RE.search(line_prefix):
         return False

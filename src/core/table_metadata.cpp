@@ -9,6 +9,7 @@
 #include "quesail/goldendb.hpp"
 #include "quesail/trigger_design.hpp"
 #include "quesail/database_sql.hpp"
+#include "dameng_utils.hpp"
 #include <QMap>
 #include <QSet>
 #include <QVersionNumber>
@@ -279,7 +280,8 @@ void foreignRule(TableObject& o,const QString& clause,K kind=K::SQLite){auto ts=
         if(t=="ON" && i+2<ts.size()){auto which=ts[i+1].text.toUpper(),rule=ts[i+2].text.toUpper();if((rule=="SET" || rule=="NO") && i+3<ts.size())rule+=" "+ts[i+3].text.toUpper();if(which=="DELETE")o.onDelete=rule;if(which=="UPDATE")o.onUpdate=rule;}
         if(t=="DEFERRABLE" && (i==0 || ts[i-1].text.compare("NOT",Qt::CaseInsensitive)!=0))o.deferrable=true;if(t=="INITIALLY" && i+1<ts.size())o.initiallyDeferred=ts[i+1].text.compare("DEFERRED",Qt::CaseInsensitive)==0;
     }}
-void damengDetails(Database& db, TableDefinition& d, const Cancellation& cancel) {
+
+void damengDetails(Database& db, const ConnectionProfile& p, TableDefinition& d, const Cancellation& cancel) {
     constexpr auto driver = K::Dameng;
     using Kind = TableObjectKind;
     const auto query = [&](const QString& sql) { return read(db, sql, cancel).rows; };
@@ -293,7 +295,22 @@ void damengDetails(Database& db, TableDefinition& d, const Cancellation& cancel)
             fail(quesail::trText(QStringLiteral("无法读取达梦对象定义：%1")).arg(object));
         return result.front().front().toString().trimmed();
     };
-    d.rawSql = ddl("TABLE", d.node.object);
+    bool readOnlyDdlBlocked = p.readOnly;
+    const auto tryDdl = [&](const QString& type, const QString& object) -> QString {
+        if (readOnlyDdlBlocked)
+            return {};
+        try {
+            return ddl(type, object);
+        } catch (const std::runtime_error& error) {
+            if (cancel->load()) throw;
+            if (isDamengReadOnlyDdlError(QString::fromUtf8(error.what()))) {
+                readOnlyDdlBlocked = true;
+                return {};
+            }
+            throw;
+        }
+    };
+    d.rawSql = tryDdl("TABLE", d.node.object);
     const auto storage = query("SELECT TABLESPACE_NAME,PARTITIONED FROM SYS.ALL_TABLES" + filter);
     if (storage.size() == 1) {
         d.tablespace = storage.front().value(0).toString();
@@ -345,8 +362,23 @@ void damengDetails(Database& db, TableDefinition& d, const Cancellation& cancel)
         } else if (type == "R") {
             object.kind = Kind::ForeignKey;
             // ALL_CONSTRAINTS exposes DELETE_RULE, but not ON UPDATE in DM8.
-            const auto clause = ddl("CONSTRAINT", object.name);
-            foreignRule(object, clause);
+            const auto clause = tryDdl("CONSTRAINT", object.name);
+            if (!clause.isEmpty()) {
+                foreignRule(object, clause);
+            } else {
+                const auto rOwner = row[4].toString();
+                const auto rConstraint = row[5].toString();
+                if (!rConstraint.isEmpty()) {
+                    for (const auto& rCol : query(
+                             "SELECT COLUMN_NAME FROM SYS.ALL_CONS_COLUMNS WHERE OWNER=" +
+                             lit(rOwner, driver) + " AND CONSTRAINT_NAME=" +
+                             lit(rConstraint, driver) + " ORDER BY POSITION")) {
+                        object.referenceColumns << rCol[0].toString();
+                    }
+                }
+                const auto delRule = row[7].toString().trimmed();
+                object.onDelete = delRule.isEmpty() ? QStringLiteral("NO ACTION") : delRule;
+            }
             object.referenceSchema = row[4].toString();
             object.referenceTable = row[6].toString();
             if (object.referenceTable.isEmpty() || object.columns.isEmpty() ||
@@ -381,10 +413,27 @@ void damengDetails(Database& db, TableDefinition& d, const Cancellation& cancel)
         object.method = row[2].toString();
         object.enabled = row[5].toString() != "INVISIBLE";
         if (row[3].toString() == d.node.schema) {
-            auto definition = ddl("INDEX", object.name);
-            const auto storage = defaultStorage.match(definition);
-            if (storage.hasMatch()) definition.truncate(storage.capturedStart());
-            parseIndex(object, definition, driver);
+            auto definition = tryDdl("INDEX", object.name);
+            if (!definition.isEmpty()) {
+                const auto storage = defaultStorage.match(definition);
+                if (storage.hasMatch()) definition.truncate(storage.capturedStart());
+                parseIndex(object, definition, driver);
+            } else {
+                QStringList parts;
+                for (const auto& colRow : query(
+                         "SELECT COLUMN_NAME,DESCEND FROM SYS.ALL_IND_COLUMNS WHERE INDEX_OWNER=" +
+                         lit(row[3].toString(), driver) + " AND INDEX_NAME=" +
+                         lit(object.name, driver) + " ORDER BY COLUMN_POSITION")) {
+                    const auto colName = colRow[0].toString();
+                    if (colName.isEmpty()) continue;
+                    object.columns << colName;
+                    auto piece = quoteIdentifier(colName, driver);
+                    if (colRow[1].toString().compare(QLatin1String("DESC"), Qt::CaseInsensitive) == 0)
+                        piece += QStringLiteral(" DESC");
+                    parts << piece;
+                }
+                object.expression = parts.join(QStringLiteral(", "));
+            }
         }
         if (object.expression.isEmpty() || !object.enabled || row[4].toString() == "YES" ||
             (object.method != "NORMAL" && object.method != "FUNCTION-BASED NORMAL" &&
@@ -828,7 +877,7 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
     auto l=[&](QString s){return lit(s,k);};auto table=tableQualifiedName(p,d.node);auto filter=" WHERE table_schema="+l(mysql(k)?d.node.database:d.node.schema)+" AND table_name="+l(d.node.object);
     if(k==K::SQLite){sqliteDetails(db,p,d,cancel);d.detailsLoaded=true;return;}
     if(k==K::Dameng){
-        damengDetails(db,d,cancel);
+        damengDetails(db,p,d,cancel);
     }else if(k==K::Firebird){
         readFirebirdTableDetails(db,d,cancel);
     }else if(k==K::Db2){

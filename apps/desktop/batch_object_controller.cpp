@@ -389,7 +389,10 @@ void MainWindow::submitCatalogDdl(const QString& id, const quesail::CatalogNode&
     if (service_.busy() || workspaceCloseFlow_) return;
     auto profile=databaseToolProfile(id,node);
     if (!profile || !quesail::supportsCatalogDdl(profile->driver,node,action)) return;
-    profile->readOnly=true;
+    // Dameng's DBMS_METADATA.GET_DDL writes to an internal temporary table and
+    // fails with -6506 if a session is forced into read-only mode.
+    if (profile->driver != quesail::DatabaseKind::Dameng)
+        profile->readOnly = true;
     profile->advanced.initialSql.clear();
     const auto title=action==quesail::CatalogDdl::Create ? QString("生成 CREATE 语句") : QString("生成 DROP 语句");
     QString rejection;

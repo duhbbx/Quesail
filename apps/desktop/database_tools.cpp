@@ -1732,7 +1732,8 @@ void MainWindow::openDatabaseSearch(const QString& id, const quesail::CatalogNod
             if (!scoped || !pane) return;
             scoped->advanced.initialSql.clear();
             if (!hasGaussDatabaseNode(scoped->driver) && !usesPostgresDatabaseCatalogJdbc(scoped->driver) &&
-                scoped->driver!=K::Snowflake && scoped->driver!=K::DatabricksSql) scoped->readOnly = true;
+                scoped->driver!=K::Snowflake && scoped->driver!=K::DatabricksSql &&
+                scoped->driver!=K::Dameng) scoped->readOnly = true;
             auto folder = target;
             folder.kind = target.kind == "procedure" ? "procedures" : "functions";
             folder.name.clear();

@@ -5,6 +5,7 @@
 #include "quesail/routine_design.hpp"
 #include "quesail/query_context.hpp"
 #include "quesail/trigger_design.hpp"
+#include "dameng_utils.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/iris_sources.hpp"
 #include "quesail/ivorysql_identifiers.hpp"
@@ -587,7 +588,12 @@ QString triggerDefinitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     if(k==K::HsqlDb)
         return "SELECT ACTION_STATEMENT,EVENT_MANIPULATION,ACTION_TIMING,ACTION_ORIENTATION FROM "
             "INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_SCHEMA="+lit(scope,k)+" AND TRIGGER_NAME="+lit(n.object,k);
-    if(k==K::Dameng)return "SELECT DBMS_METADATA.GET_DDL('TRIGGER',"+lit(n.object,k)+","+lit(scope,k)+") FROM dual";
+    if (k == K::Dameng) {
+        if (p.readOnly)
+            return "SELECT text FROM SYS.ALL_SOURCE WHERE owner=" + lit(scope, k) +
+                   " AND name=" + lit(n.object, k) + " AND type='TRIGGER' ORDER BY line";
+        return "SELECT DBMS_METADATA.GET_DDL('TRIGGER'," + lit(n.object, k) + "," + lit(scope, k) + ") FROM dual";
+    }
     if(k==K::Firebird)return "SELECT RDB$TRIGGER_SOURCE FROM RDB$TRIGGERS WHERE RDB$TRIGGER_NAME="+lit(n.object,k)+" AND RDB$RELATION_NAME IS NOT NULL AND COALESCE(RDB$SYSTEM_FLAG,0)=0";
     if (k == K::SQLite)
         return "SELECT sql FROM " + q(scope, k) +
@@ -873,11 +879,31 @@ SourceDefinition readTriggerDefinition(Database &db, const ConnectionProfile &p,
         if(!d.creationContext.value("readOnlyDefinition").toBool()){const auto found=header(d.sql,k);if(found.name.name!=input.object || (!found.name.scope.isEmpty() && found.name.scope!=scope))fail("触发器源码身份与目录不一致");}
         d.exists=true;return d;
     }
-    const auto rows =
-        run(db, triggerDefinitionSql(p, d.node), c, usesOracleTriggers(k) ? 50000 : 1000);
+    QueryResult rows;
+    if (k == K::Dameng && !p.readOnly) {
+        try {
+            rows = run(db, triggerDefinitionSql(p, d.node), c, 50000);
+        } catch (const std::runtime_error &err) {
+            if (c->load() || !isDamengReadOnlyDdlError(QString::fromUtf8(err.what())))
+                throw;
+            auto ro = p;
+            ro.readOnly = true;
+            rows = run(db, triggerDefinitionSql(ro, d.node), c, 50000);
+        }
+    } else {
+        rows = run(db, triggerDefinitionSql(p, d.node), c, usesOracleTriggers(k) ? 50000 : 1000);
+    }
+    if (k == K::Dameng && rows.rows.isEmpty()) {
+        rows = run(db, "SELECT trigger_body FROM SYS.ALL_TRIGGERS WHERE owner=" + lit(scope, k) +
+                       " AND trigger_name=" + lit(d.node.object, k), c, 2);
+    }
     if (usesOracleTriggers(k)) {
-        for (const auto &row : rows.rows)
-            d.sql += row[0].toString();
+        for (const auto &row : rows.rows) {
+            const auto part = row[0].toString();
+            if (k == K::Dameng && !d.sql.isEmpty() && !d.sql.endsWith('\n') && !part.startsWith('\n'))
+                d.sql += '\n';
+            d.sql += part;
+        }
         if (!d.sql.trimmed().startsWith("CREATE", Qt::CaseInsensitive))
             d.sql = "CREATE OR REPLACE " + d.sql.trimmed();
     } else if ((k == K::H2 || k == K::H2Legacy)) {

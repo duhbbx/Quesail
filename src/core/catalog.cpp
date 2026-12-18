@@ -1375,8 +1375,11 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
         "WHERE s.SCHEMANAME="+schema+" AND t.TABLENAME="+name+" AND t.TABLETYPE='V'";
     if(p.driver==DatabaseKind::Db2)
       return "SELECT TEXT FROM SYSCAT.VIEWS WHERE VIEWSCHEMA="+schema+" AND VIEWNAME="+name;
-    if(p.driver==DatabaseKind::Dameng)
+    if(p.driver==DatabaseKind::Dameng) {
+      if (p.readOnly)
+        return "SELECT text FROM SYS.ALL_VIEWS WHERE owner="+schema+" AND view_name="+name;
       return "SELECT DBMS_METADATA.GET_DDL('VIEW',"+name+","+schema+") FROM dual";
+    }
     if(p.driver==DatabaseKind::CockroachDb)
       return "SHOW CREATE VIEW "+qualified(p,n);
     if (usesRenamedPostgresCatalog(p.driver))
@@ -1486,8 +1489,12 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     const auto owner = literal(n.schema), name = literal(n.object);
     if (n.kind == "view")
       return "SELECT text FROM all_views WHERE owner=" + owner + " AND view_name=" + name;
-    if (n.kind == "function" || n.kind == "procedure")
+    if (n.kind == "function" || n.kind == "procedure") {
+      if (p.readOnly)
+        return "SELECT text FROM SYS.ALL_SOURCE WHERE owner=" + owner + " AND name=" + name +
+               " AND type=" + literal(n.kind.toUpper()) + " ORDER BY line";
       return "SELECT DBMS_METADATA.GET_DDL("+literal(n.kind.toUpper())+","+name+","+owner+") FROM dual";
+    }
     if (n.kind == "sequence")
       return "SELECT sequence_name, min_value, max_value, increment_by, cycle_flag, cache_size, last_number "
              "FROM all_sequences WHERE sequence_owner=" + owner + " AND sequence_name=" + name;
