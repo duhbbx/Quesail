@@ -53,6 +53,125 @@ public:
   std::shared_ptr<const RedNode> rhs() const;
 };
 
+class UnaryExpressionView : public SyntaxNodeView {
+public:
+  using SyntaxNodeView::SyntaxNodeView;
+  static bool canCast(SyntaxKind k) noexcept { return k == SyntaxKind::UnaryExpression; }
+
+  std::shared_ptr<const RedNode> operatorToken() const;
+  std::shared_ptr<const RedNode> operand() const;
+};
+
+class QualifiedNameView : public SyntaxNodeView {
+public:
+  using SyntaxNodeView::SyntaxNodeView;
+  static bool canCast(SyntaxKind k) noexcept { return k == SyntaxKind::QualifiedName; }
+
+  std::vector<std::shared_ptr<const RedNode>> parts() const;
+};
+
+class OverClauseView : public SyntaxNodeView {
+public:
+  using SyntaxNodeView::SyntaxNodeView;
+  static bool canCast(SyntaxKind k) noexcept { return k == SyntaxKind::OverClause; }
+
+  std::shared_ptr<const RedNode> overToken() const;
+  std::shared_ptr<const RedNode> windowSpec() const;
+};
+
+class ColumnDefView : public SyntaxNodeView {
+public:
+  using SyntaxNodeView::SyntaxNodeView;
+  static bool canCast(SyntaxKind k) noexcept { return k == SyntaxKind::ColumnDef; }
+
+  std::shared_ptr<const RedNode> nameToken() const;
+  std::vector<std::shared_ptr<const RedNode>> typeTokens() const;
+};
+
+class ConstraintDefView : public SyntaxNodeView {
+public:
+  using SyntaxNodeView::SyntaxNodeView;
+  static bool canCast(SyntaxKind k) noexcept { return k == SyntaxKind::ConstraintDef; }
+
+  std::shared_ptr<const RedNode> constraintKeyword() const;
+  std::shared_ptr<const RedNode> nameToken() const;
+};
+
+class ColumnDefListView : public SyntaxNodeView {
+public:
+  using SyntaxNodeView::SyntaxNodeView;
+  static bool canCast(SyntaxKind k) noexcept { return k == SyntaxKind::ColumnDefList; }
+
+  std::vector<ColumnDefView> columns() const;
+  std::vector<ConstraintDefView> constraints() const;
+};
+
+class CreateClauseView : public SyntaxNodeView {
+public:
+  using SyntaxNodeView::SyntaxNodeView;
+  static bool canCast(SyntaxKind k) noexcept { return k == SyntaxKind::CreateClause; }
+
+  std::shared_ptr<const RedNode> createToken() const;
+  std::shared_ptr<const RedNode> tableKeyword() const;
+  std::shared_ptr<const RedNode> tableNameNode() const;
+  std::optional<ColumnDefListView> columnDefList() const;
+};
+
+class InsertColumnListView : public SyntaxNodeView {
+public:
+  using SyntaxNodeView::SyntaxNodeView;
+  static bool canCast(SyntaxKind k) noexcept { return k == SyntaxKind::InsertColumnList; }
+
+  std::vector<std::shared_ptr<const RedNode>> columnTokens() const;
+};
+
+class ValuesClauseView : public SyntaxNodeView {
+public:
+  using SyntaxNodeView::SyntaxNodeView;
+  static bool canCast(SyntaxKind k) noexcept { return k == SyntaxKind::ValuesClause; }
+
+  std::shared_ptr<const RedNode> valuesToken() const;
+  std::vector<std::shared_ptr<const RedNode>> rowGroups() const;
+};
+
+class InsertClauseView : public SyntaxNodeView {
+public:
+  using SyntaxNodeView::SyntaxNodeView;
+  static bool canCast(SyntaxKind k) noexcept { return k == SyntaxKind::InsertClause; }
+
+  std::shared_ptr<const RedNode> insertToken() const;
+  std::optional<InsertColumnListView> columnList() const;
+  std::optional<ValuesClauseView> valuesClause() const;
+};
+
+class AssignmentView : public SyntaxNodeView {
+public:
+  using SyntaxNodeView::SyntaxNodeView;
+  static bool canCast(SyntaxKind k) noexcept { return k == SyntaxKind::Assignment; }
+
+  std::shared_ptr<const RedNode> lhs() const;
+  std::shared_ptr<const RedNode> equalsToken() const;
+  std::shared_ptr<const RedNode> rhs() const;
+};
+
+class SetClauseView : public SyntaxNodeView {
+public:
+  using SyntaxNodeView::SyntaxNodeView;
+  static bool canCast(SyntaxKind k) noexcept { return k == SyntaxKind::SetClause; }
+
+  std::shared_ptr<const RedNode> setToken() const;
+  std::vector<AssignmentView> assignments() const;
+};
+
+class UpdateClauseView : public SyntaxNodeView {
+public:
+  using SyntaxNodeView::SyntaxNodeView;
+  static bool canCast(SyntaxKind k) noexcept { return k == SyntaxKind::UpdateClause; }
+
+  std::shared_ptr<const RedNode> updateToken() const;
+  std::optional<SetClauseView> setClause() const;
+};
+
 class ArgumentListView : public SyntaxNodeView {
 public:
   using SyntaxNodeView::SyntaxNodeView;
@@ -227,6 +346,9 @@ public:
   std::optional<OrderByClauseView> orderByClause() const;
   std::optional<LimitClauseView> limitClause() const;
   std::optional<ReturningClauseView> returningClause() const;
+  std::optional<CreateClauseView> createClause() const;
+  std::optional<InsertClauseView> insertClause() const;
+  std::optional<UpdateClauseView> updateClause() const;
   std::shared_ptr<const RedNode> semicolonToken() const;
   bool isSelectStatement() const;
 };

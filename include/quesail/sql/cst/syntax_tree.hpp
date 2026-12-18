@@ -70,6 +70,18 @@ enum class SyntaxKind {
   ArgumentList,
   CaseExpression,
   BinaryExpression,
+  UnaryExpression,
+  QualifiedName,
+  OverClause,
+
+  // DDL / DML structural CST nodes
+  ColumnDefList,
+  ColumnDef,
+  ConstraintDef,
+  InsertColumnList,
+  ValuesClause,
+  SetClause,
+  Assignment,
 
   // Local error recovery node preserving unexpected/unclosed spans
   ErrorNode

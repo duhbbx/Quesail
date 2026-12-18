@@ -476,12 +476,209 @@ std::optional<ReturningClauseView> StatementView::returningClause() const {
   return SyntaxNodeView::cast<ReturningClauseView>(firstChildOfKind(SyntaxKind::ReturningClause));
 }
 
+std::optional<CreateClauseView> StatementView::createClause() const {
+  return SyntaxNodeView::cast<CreateClauseView>(firstChildOfKind(SyntaxKind::CreateClause));
+}
+
+std::optional<InsertClauseView> StatementView::insertClause() const {
+  return SyntaxNodeView::cast<InsertClauseView>(firstChildOfKind(SyntaxKind::InsertClause));
+}
+
+std::optional<UpdateClauseView> StatementView::updateClause() const {
+  return SyntaxNodeView::cast<UpdateClauseView>(firstChildOfKind(SyntaxKind::UpdateClause));
+}
+
 std::shared_ptr<const RedNode> StatementView::semicolonToken() const {
   return firstChildOfKind(SyntaxKind::Semicolon);
 }
 
 bool StatementView::isSelectStatement() const {
   return selectClause().has_value();
+}
+
+// UnaryExpressionView
+std::shared_ptr<const RedNode> UnaryExpressionView::operatorToken() const {
+  if (!node_) return nullptr;
+  const auto kids = node_->children();
+  return kids.size() >= 1 ? kids[0] : nullptr;
+}
+
+std::shared_ptr<const RedNode> UnaryExpressionView::operand() const {
+  if (!node_) return nullptr;
+  const auto kids = node_->children();
+  return kids.size() >= 2 ? kids[1] : nullptr;
+}
+
+// QualifiedNameView
+std::vector<std::shared_ptr<const RedNode>> QualifiedNameView::parts() const {
+  std::vector<std::shared_ptr<const RedNode>> out;
+  if (!node_) return out;
+  for (const auto &c : node_->children()) {
+    if (c && isWordOrIdentToken(*c)) out.push_back(c);
+  }
+  return out;
+}
+
+// OverClauseView
+std::shared_ptr<const RedNode> OverClauseView::overToken() const {
+  return firstWordToken("OVER");
+}
+
+std::shared_ptr<const RedNode> OverClauseView::windowSpec() const {
+  if (!node_) return nullptr;
+  const auto kids = node_->children();
+  return kids.size() >= 2 ? kids[1] : nullptr;
+}
+
+// ColumnDefView
+std::shared_ptr<const RedNode> ColumnDefView::nameToken() const {
+  return firstToken();
+}
+
+std::vector<std::shared_ptr<const RedNode>> ColumnDefView::typeTokens() const {
+  std::vector<std::shared_ptr<const RedNode>> out;
+  if (!node_) return out;
+  bool pastName = false;
+  for (const auto &c : node_->children()) {
+    if (!c) continue;
+    if (!pastName) {
+      pastName = true;
+      continue;
+    }
+    out.push_back(c);
+  }
+  return out;
+}
+
+// ConstraintDefView
+std::shared_ptr<const RedNode> ConstraintDefView::constraintKeyword() const {
+  return firstWordToken("CONSTRAINT");
+}
+
+std::shared_ptr<const RedNode> ConstraintDefView::nameToken() const {
+  if (!node_) return nullptr;
+  const auto kids = node_->children();
+  for (std::size_t i = 0; i + 1 < kids.size(); ++i) {
+    if (kids[i] && isWordRed(*kids[i], "CONSTRAINT") && kids[i + 1] && isWordOrIdentToken(*kids[i + 1])) {
+      return kids[i + 1];
+    }
+  }
+  return nullptr;
+}
+
+// ColumnDefListView
+std::vector<ColumnDefView> ColumnDefListView::columns() const {
+  std::vector<ColumnDefView> out;
+  for (const auto &c : childrenOfKind(SyntaxKind::ColumnDef)) out.emplace_back(c);
+  return out;
+}
+
+std::vector<ConstraintDefView> ColumnDefListView::constraints() const {
+  std::vector<ConstraintDefView> out;
+  for (const auto &c : childrenOfKind(SyntaxKind::ConstraintDef)) out.emplace_back(c);
+  return out;
+}
+
+// CreateClauseView
+std::shared_ptr<const RedNode> CreateClauseView::createToken() const {
+  return firstWordToken("CREATE");
+}
+
+std::shared_ptr<const RedNode> CreateClauseView::tableKeyword() const {
+  return firstWordToken("TABLE");
+}
+
+std::shared_ptr<const RedNode> CreateClauseView::tableNameNode() const {
+  if (!node_) return nullptr;
+  const auto kids = node_->children();
+  bool pastTable = false;
+  for (const auto &c : kids) {
+    if (!c) continue;
+    if (!pastTable) {
+      if (isWordRed(*c, "TABLE")) pastTable = true;
+      continue;
+    }
+    if (isWordRed(*c, "IF") || isWordRed(*c, "NOT") || isWordRed(*c, "EXISTS")) continue;
+    if (c->kind() == SyntaxKind::QualifiedName || isWordOrIdentToken(*c)) return c;
+    break;
+  }
+  return nullptr;
+}
+
+std::optional<ColumnDefListView> CreateClauseView::columnDefList() const {
+  return SyntaxNodeView::cast<ColumnDefListView>(firstChildOfKind(SyntaxKind::ColumnDefList));
+}
+
+// InsertColumnListView
+std::vector<std::shared_ptr<const RedNode>> InsertColumnListView::columnTokens() const {
+  std::vector<std::shared_ptr<const RedNode>> out;
+  if (!node_) return out;
+  for (const auto &c : node_->children()) {
+    if (c && isWordOrIdentToken(*c)) out.push_back(c);
+  }
+  return out;
+}
+
+// ValuesClauseView
+std::shared_ptr<const RedNode> ValuesClauseView::valuesToken() const {
+  return firstWordToken("VALUES");
+}
+
+std::vector<std::shared_ptr<const RedNode>> ValuesClauseView::rowGroups() const {
+  return childrenOfKind(SyntaxKind::ParenthesizedGroup);
+}
+
+// InsertClauseView
+std::shared_ptr<const RedNode> InsertClauseView::insertToken() const {
+  return firstWordToken("INSERT");
+}
+
+std::optional<InsertColumnListView> InsertClauseView::columnList() const {
+  return SyntaxNodeView::cast<InsertColumnListView>(firstChildOfKind(SyntaxKind::InsertColumnList));
+}
+
+std::optional<ValuesClauseView> InsertClauseView::valuesClause() const {
+  return SyntaxNodeView::cast<ValuesClauseView>(firstChildOfKind(SyntaxKind::ValuesClause));
+}
+
+// AssignmentView
+std::shared_ptr<const RedNode> AssignmentView::lhs() const {
+  if (!node_) return nullptr;
+  const auto kids = node_->children();
+  return kids.empty() ? nullptr : kids.front();
+}
+
+std::shared_ptr<const RedNode> AssignmentView::equalsToken() const {
+  return firstSymbolToken("=");
+}
+
+std::shared_ptr<const RedNode> AssignmentView::rhs() const {
+  if (!node_) return nullptr;
+  const auto kids = node_->children();
+  for (std::size_t i = 0; i + 1 < kids.size(); ++i) {
+    if (kids[i] && isSymbolRed(*kids[i], "=")) return kids[i + 1];
+  }
+  return nullptr;
+}
+
+// SetClauseView
+std::shared_ptr<const RedNode> SetClauseView::setToken() const {
+  return firstWordToken("SET");
+}
+
+std::vector<AssignmentView> SetClauseView::assignments() const {
+  std::vector<AssignmentView> out;
+  for (const auto &c : childrenOfKind(SyntaxKind::Assignment)) out.emplace_back(c);
+  return out;
+}
+
+// UpdateClauseView
+std::shared_ptr<const RedNode> UpdateClauseView::updateToken() const {
+  return firstWordToken("UPDATE");
+}
+
+std::optional<SetClauseView> UpdateClauseView::setClause() const {
+  return SyntaxNodeView::cast<SetClauseView>(firstChildOfKind(SyntaxKind::SetClause));
 }
 
 // ScriptView

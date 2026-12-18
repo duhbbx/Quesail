@@ -575,6 +575,7 @@ void Parser::groupingClause(Statement &s) {
       expanded = product(expanded, Sets{{*err}});
       continue;
     }
+    const auto stmtByteBegin = current().range.begin;
     try {
       expanded = product(expanded, element(0));
     } catch (const ParseFailure &) {
@@ -742,6 +743,9 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
     auto operand = expression(precedence("NOT"),postgresqlRestricted);
     left = node(
         {ExprKind::Unary, {begin, previous().range.end}, "NOT", {}, {operand}});
+    if (cstRecorder_) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::UnaryExpression, {begin, previous().range.end});
+    }
   } else if (at("+") || at("-") ||
              ((context_.dialect == Dialect::Oracle || context_.dialect == Dialect::Exasol ||
                context_.options.extension == SqlExtension::EdbAdvancedServer) &&
@@ -764,6 +768,9 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
     } else {
       left = node(
           {ExprKind::Unary, {begin, previous().range.end}, op, {}, {operand}});
+      if (cstRecorder_) {
+        cstRecorder_->recordSpan(cst::SyntaxKind::UnaryExpression, {begin, previous().range.end});
+      }
     }
   } else
     left = postfix(window(primary()));
@@ -1130,6 +1137,9 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
                  std::move(op),
                  {},
                  std::move(operands)});
+    if (cstRecorder_) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
+    }
   }
   return left;
 }
@@ -2126,7 +2136,8 @@ ExprId Parser::primary() {
               return;
             }
           }
-          try {
+          const auto stmtByteBegin = current().range.begin;
+    try {
             if (firstArg && arrayLambda) {
               if (all || distinct) fail("an array lambda does not allow an aggregate quantifier");
               args.push_back(lambdaExpression());
@@ -3038,6 +3049,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       s.projections.push_back({node({ExprKind::Star, fromRange, {}, {}, {}}), {}});
     } else {
       expect("SELECT");
+      const auto selectClauseBegin = previous().range.begin;
       selectBeforeQuantifier(s);
       s.distinct = s.distinct || eat("DISTINCT") || (context_.options.extension == SqlExtension::Dameng && eat("UNIQUE"));
       if (!s.distinct) eat("ALL");
@@ -3063,9 +3075,14 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
         oracleOutputTargets(s.oracleBulkSelectInto, true);
       }
       if (mySqlSelectIntoAhead()) mySqlSelectDestination(s, MySqlIntoPlacement::Projection);
+      if (cstRecorder_ && previous().range.end > selectClauseBegin) {
+        cstRecorder_->recordSpan(cst::SyntaxKind::SelectClause,
+                                 {selectClauseBegin, previous().range.end});
+      }
     }
     const auto recoverClause = [&](auto &&body, ExprId *errorSlot = nullptr, std::size_t clauseBegin = 0) {
-      try {
+      const auto stmtByteBegin = current().range.begin;
+    try {
         body();
       } catch (const ParseFailure &) {
         if (!recoveryEnabled_ || !recoveryBudgetRemaining()) throw;
@@ -3085,8 +3102,13 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
          at(";", 1) || (nested && at(")", 1)));
     if (emptyTailAtFailedFrom) {
       take();
-    } else if (!fromFirst && eat("FROM"))
+    } else if (!fromFirst && eat("FROM")) {
+      const auto fromBegin = previous().range.begin;
       recoverClause([&] { fromClause(s); });
+      if (cstRecorder_ && previous().range.end > fromBegin) {
+        cstRecorder_->recordSpan(cst::SyntaxKind::FromClause, {fromBegin, previous().range.end});
+      }
+    }
     recoverClause([&] {
       historicalReadClause(s);
       afterSelectFrom(s);
@@ -3111,6 +3133,9 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
           requireScalar(s.where);
         }, &s.where, clauseBegin);
       }
+      if (cstRecorder_ && previous().range.end > clauseBegin) {
+        cstRecorder_->recordSpan(cst::SyntaxKind::WhereClause, {clauseBegin, previous().range.end});
+      }
     }
     recoverClause([&] {
       hierarchyClause(s);
@@ -3128,9 +3153,13 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
           requireScalar(s.having);
         }, &s.having, clauseBegin);
       }
+      if (cstRecorder_ && previous().range.end > clauseBegin) {
+        cstRecorder_->recordSpan(cst::SyntaxKind::HavingClause, {clauseBegin, previous().range.end});
+      }
     };
     if (context_.dialect == Dialect::Oracle) havingClause();
     if (eat("GROUP")) {
+      const auto groupBegin = previous().range.begin;
       recoverClause([&] {
         if (!expectRecoverable("BY")) {
           syncToClauseBoundary(/*stopAtComma=*/false, /*stopAtCloseParen=*/nested);
@@ -3157,6 +3186,9 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
           fail("GROUP BY ALL cannot be mixed with explicit grouping keys");
         }
       });
+      if (cstRecorder_ && previous().range.end > groupBegin) {
+        cstRecorder_->recordSpan(cst::SyntaxKind::GroupByClause, {groupBegin, previous().range.end});
+      }
     }
     recoverClause([&] { beforeSelectHaving(s); });
     havingClause();
@@ -3214,6 +3246,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
          DiagnosticCode::UnsupportedSyntax);
   const bool writtenOuterPage = at("ORDER") || at("LIMIT");
   const auto recoverTailClause = [&](auto &&body) {
+    const auto stmtByteBegin = current().range.begin;
     try {
       body();
     } catch (const ParseFailure &) {
@@ -3222,10 +3255,16 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       syncToClauseBoundary(/*stopAtComma=*/false, /*stopAtCloseParen=*/nested);
     }
   };
+  const auto orderCursorStart = cursor_;
+  const auto orderByteStart = current().range.begin;
   recoverTailClause([&] {
     beforeSelectOrder(s);
     orderBy(s);
   });
+  if (cstRecorder_ && cursor_ > orderCursorStart && !s.orderBy.empty() &&
+      previous().range.end > orderByteStart) {
+    cstRecorder_->recordSpan(cst::SyntaxKind::OrderByClause, {orderByteStart, previous().range.end});
+  }
   if (context_.dialect == Dialect::Firebird && s.setOperation)
     for (const auto &order : s.orderBy) {
       const auto &value = context_.ast.expression(order.expression);
@@ -3238,6 +3277,8 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
   if (context_.dialect == Dialect::MySQL && parenthesized && !s.rowLocks.empty() &&
       (at("FOR") || at("LOCK")))
     fail("outer locking on an already locked query requires a separate query block");
+  const auto tailCursorStart = cursor_;
+  const auto tailByteStart = current().range.begin;
   if (nativeMysql) {
     pagination(s);
     // MySQL binds a compound query's trailing lock to its last SELECT,
@@ -3268,6 +3309,11 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     pagination(s); // An INSERT source's isolation suffix belongs to the INSERT.
   } else {
     recoverTailClause([&] { queryTail(s); });
+  }
+  if (cstRecorder_ && cursor_ > tailCursorStart &&
+      (s.limit.count || s.limit.offset || s.limit.rowNumberRange) &&
+      previous().range.end > tailByteStart) {
+    cstRecorder_->recordSpan(cst::SyntaxKind::LimitClause, {tailByteStart, previous().range.end});
   }
   if (s.fabricWarehouseSnapshot && (nested || setOperand || setPrecedence() != 0)) {
     context_.report(DiagnosticCode::UnsupportedSyntax, s.fabricWarehouseSnapshot->origin,
@@ -3564,6 +3610,7 @@ void Parser::parse() {
                       "statement limit exceeded");
       break;
     }
+    const auto stmtByteBegin = current().range.begin;
     try {
       // Double quotes have the same lexical extent in either mode. Scan each
       // interval once and stop before the next SET that can change its mode.
@@ -3621,6 +3668,9 @@ void Parser::parse() {
         break;
     }
     eat(";");
+    if (cstRecorder_ && previous().range.end > stmtByteBegin) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::Statement, {stmtByteBegin, previous().range.end});
+    }
   }
 }
 } // namespace quesail::sql::compiler

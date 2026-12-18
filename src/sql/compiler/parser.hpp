@@ -1,5 +1,6 @@
 #pragma once
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/cst/parser_events.hpp"
 #include "mysql_json_functions.hpp"
 #include <array>
 #include <map>
@@ -522,6 +523,9 @@ struct NameCompletionProbe {
 std::unique_ptr<Compilation> compileWithNameCompletion(
     Dialect, std::string, LanguageOptions, const CatalogSnapshot *,
     NameResolutionContext, NameCompletionProbe &);
+std::unique_ptr<Compilation> compileWithCstEvents(
+    Dialect, std::string, LanguageOptions, const CatalogSnapshot *,
+    NameResolutionContext, cst::ParserCstEventRecorder *);
 NameCompletionKind ddlNameCompletionKind(ObjectKind);
 bool sqlServerImplicitStatementStart(const Token &);
 bool sqlServerTriggerRowsetName(std::string_view);
@@ -550,6 +554,7 @@ public:
   virtual ~Parser() = default;
   void parse();
   void setNameCompletionProbe(NameCompletionProbe *probe) { nameCompletionProbe_ = probe; }
+  void setCstEventRecorder(cst::ParserCstEventRecorder *recorder) { cstRecorder_ = recorder; }
   const std::vector<Diagnostic> &analysisDiagnostics() const { return analysisDiagnostics_; }
   BasicTypeSpec<QualifiedName> parseTypeAt(std::size_t byteOffset);
   std::pair<TriggerSyntax, std::size_t> parseMySqlTriggerHeaderAt(std::size_t byteOffset);
@@ -588,6 +593,24 @@ protected:
   std::vector<Diagnostic> analysisDiagnostics_;
   bool recoveryEnabled_ = false;
   bool statementRecovered_ = false;
+  cst::ParserCstEventRecorder *cstRecorder_ = nullptr;
+  struct CstSpanGuard {
+    const Parser &parser;
+    std::size_t handle = std::size_t(-1);
+    int initialUncaught = 0;
+    CstSpanGuard(const Parser &p, cst::SyntaxKind kind, std::size_t beginByte)
+        : parser(p), initialUncaught(std::uncaught_exceptions()) {
+      if (parser.cstRecorder_) handle = parser.cstRecorder_->openSpan(kind, beginByte);
+    }
+    ~CstSpanGuard() {
+      if (!parser.cstRecorder_ || handle == std::size_t(-1)) return;
+      if (std::uncaught_exceptions() == initialUncaught) {
+        parser.cstRecorder_->finishSpan(handle, parser.previous().range.end);
+      } else {
+        parser.cstRecorder_->abandonSpan(handle);
+      }
+    }
+  };
   bool recoveryBudgetRemaining() const;
   ExprId makeErrorExpr(SourceRange range);
   void reportDiagnostic(DiagnosticCode code, SourceRange range, std::string message,

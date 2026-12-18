@@ -1,0 +1,67 @@
+#pragma once
+
+#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/cst/syntax_tree.hpp"
+#include <cstddef>
+#include <memory>
+#include <string_view>
+#include <vector>
+
+namespace quesail::sql::cst {
+
+struct ParserSyntaxSpan {
+  SyntaxKind kind = SyntaxKind::Statement;
+  compiler::SourceRange range{};
+  std::size_t order = 0;
+  bool completed = false;
+};
+
+/**
+ * Event collector invoked during the main Parser's recursive-descent pass.
+ * Unfinished/backtracked spans can be abandoned so speculative failures never
+ * pollute the resulting CST.
+ */
+class ParserCstEventRecorder {
+public:
+  std::size_t openSpan(SyntaxKind kind, std::size_t beginByte);
+  void finishSpan(std::size_t handle, std::size_t endByte);
+  void abandonSpan(std::size_t handle);
+  void recordSpan(SyntaxKind kind, compiler::SourceRange range);
+
+  const std::vector<ParserSyntaxSpan> &spans() const noexcept { return spans_; }
+  std::size_t recordedCount() const noexcept { return completedCount_; }
+
+private:
+  std::vector<ParserSyntaxSpan> spans_;
+  std::size_t completedCount_ = 0;
+};
+
+struct MainParserCstOutput {
+  std::unique_ptr<compiler::Compilation> compilation;
+  CstParseResult cst;
+  std::size_t parserEventCount = 0;
+};
+
+/**
+ * Constructs a 100% byte-lossless Green CST directly from tokens plus completed
+ * parser spans. Invariant: result.green->toText() == source.
+ */
+CstParseResult buildGreenCstFromParserEvents(compiler::Dialect dialect,
+                                             std::string_view source,
+                                             const ParserCstEventRecorder &recorder,
+                                             compiler::LanguageOptions options = {},
+                                             GreenNodeCache *cache = nullptr);
+
+/**
+ * Runs the main multi-dialect Parser once to produce BOTH semantic Compilation
+ * and a lossless Green/Red CST from parser-recorded structural events.
+ */
+MainParserCstOutput parseSqlCstWithMainParser(
+    compiler::Dialect dialect,
+    std::string_view source,
+    compiler::LanguageOptions options = {},
+    const compiler::CatalogSnapshot *catalog = nullptr,
+    compiler::NameResolutionContext names = {},
+    GreenNodeCache *cache = nullptr);
+
+} // namespace quesail::sql::cst

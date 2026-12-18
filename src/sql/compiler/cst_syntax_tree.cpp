@@ -398,8 +398,60 @@ struct ParsedStatementBuilder {
       if (*clauseKind == SyntaxKind::FromClause) wrapJoinClauses(clauseItems);
       if (*clauseKind == SyntaxKind::WithClause) wrapWithCtes(clauseItems);
 
-      // Phase 34: Expression-level CST refinement (FunctionCall/ArgumentList, SelectItemList/SelectItem, BinaryExpression)
+      // Phase 34/37: Expression-level & DDL/DML CST refinement
       {
+        auto isWordOrIdent = [](const GreenNode::Child &c) {
+          if (!std::holds_alternative<std::shared_ptr<const GreenToken>>(c)) return false;
+          const auto &tk = std::get<std::shared_ptr<const GreenToken>>(c);
+          return tk->tokenKind == TokenKind::Word || tk->tokenKind == TokenKind::Identifier;
+        };
+
+        auto isExprAtom = [](const GreenNode::Child &c) {
+          if (std::holds_alternative<std::shared_ptr<const GreenNode>>(c)) {
+            const auto k = std::get<std::shared_ptr<const GreenNode>>(c)->kind;
+            return k == SyntaxKind::FunctionCall || k == SyntaxKind::CaseExpression ||
+                   k == SyntaxKind::ParenthesizedGroup || k == SyntaxKind::SubqueryExpression ||
+                   k == SyntaxKind::BinaryExpression || k == SyntaxKind::UnaryExpression ||
+                   k == SyntaxKind::QualifiedName;
+          }
+          const auto &tk = std::get<std::shared_ptr<const GreenToken>>(c);
+          if (tk->tokenKind == TokenKind::Number || tk->tokenKind == TokenKind::String ||
+              tk->tokenKind == TokenKind::Identifier || tk->tokenKind == TokenKind::Parameter ||
+              tk->tokenKind == TokenKind::BinaryLiteral) {
+            return true;
+          }
+          if (tk->tokenKind == TokenKind::Word) {
+            const std::string w = toUpperAscii(tk->text);
+            return w != "WHERE" && w != "HAVING" && w != "ON" && w != "USING" && w != "AND" &&
+                   w != "OR" && w != "XOR" && w != "NOT" && w != "IN" && w != "IS" &&
+                   w != "BETWEEN" && w != "LIKE" && w != "ILIKE" && w != "AS" &&
+                   w != "THEN" && w != "ELSE" && w != "WHEN" && w != "CASE" && w != "END" &&
+                   w != "FROM" && w != "GROUP" && w != "ORDER" && w != "SET" && w != "VALUES" &&
+                   w != "INTO" && w != "OVER";
+          }
+          return false;
+        };
+
+        auto foldQualifiedNames = [&](std::vector<GreenNode::Child> &seq) {
+          std::vector<GreenNode::Child> qOut;
+          qOut.reserve(seq.size());
+          for (std::size_t k = 0; k < seq.size();) {
+            if (k + 2 < seq.size() && isWordOrIdent(seq[k]) && isSymbol(seq[k + 1], ".") &&
+                isWordOrIdent(seq[k + 2])) {
+              std::vector<GreenNode::Child> parts;
+              parts.push_back(std::move(seq[k++]));
+              while (k + 1 < seq.size() && isSymbol(seq[k], ".") && isWordOrIdent(seq[k + 1])) {
+                parts.push_back(std::move(seq[k++]));
+                parts.push_back(std::move(seq[k++]));
+              }
+              qOut.push_back(makeNode(SyntaxKind::QualifiedName, std::move(parts)));
+            } else {
+              qOut.push_back(std::move(seq[k++]));
+            }
+          }
+          seq = std::move(qOut);
+        };
+
         auto isNonCallKeyword = [](const std::string &w) {
           return w == "IN" || w == "NOT" || w == "EXISTS" || w == "ANY" || w == "ALL" ||
                  w == "SOME" || w == "AND" || w == "OR" || w == "ON" || w == "USING" ||
@@ -407,81 +459,252 @@ struct ParsedStatementBuilder {
                  w == "SELECT" || w == "FROM" || w == "WHERE" || w == "HAVING" ||
                  w == "WHEN" || w == "THEN" || w == "ELSE" || w == "CASE" || w == "SET";
         };
-        std::vector<GreenNode::Child> foldedCalls;
-        foldedCalls.reserve(clauseItems.size());
-        for (std::size_t k = 0; k < clauseItems.size(); ++k) {
-          if (k + 1 < clauseItems.size() &&
-              std::holds_alternative<std::shared_ptr<const GreenToken>>(clauseItems[k]) &&
-              std::holds_alternative<std::shared_ptr<const GreenNode>>(clauseItems[k + 1])) {
-            const auto &fnTok = std::get<std::shared_ptr<const GreenToken>>(clauseItems[k]);
-            const auto &argNode = std::get<std::shared_ptr<const GreenNode>>(clauseItems[k + 1]);
-            if ((fnTok->tokenKind == TokenKind::Word || fnTok->tokenKind == TokenKind::Identifier) &&
-                argNode->kind == SyntaxKind::ParenthesizedGroup) {
-              const std::string w = fnTok->tokenKind == TokenKind::Word
-                                        ? toUpperAscii(fnTok->value.empty() ? std::string_view(fnTok->text)
-                                                                            : std::string_view(fnTok->value))
-                                        : std::string{};
-              if (w.empty() || !isNonCallKeyword(w)) {
-                auto argList = makeNode(SyntaxKind::ArgumentList, argNode->children, {},
-                                        argNode->hasErrors);
-                foldedCalls.push_back(makeNode(SyntaxKind::FunctionCall,
-                                               {clauseItems[k], std::move(argList)}));
+
+        auto foldCallsAndOver = [&](std::vector<GreenNode::Child> &seq) {
+          std::vector<GreenNode::Child> foldedCalls;
+          foldedCalls.reserve(seq.size());
+          for (std::size_t k = 0; k < seq.size(); ++k) {
+            bool isCallee = false;
+            if (k + 1 < seq.size() &&
+                std::holds_alternative<std::shared_ptr<const GreenNode>>(seq[k + 1])) {
+              const auto &argNode = std::get<std::shared_ptr<const GreenNode>>(seq[k + 1]);
+              if (argNode->kind == SyntaxKind::ParenthesizedGroup) {
+                if (std::holds_alternative<std::shared_ptr<const GreenToken>>(seq[k])) {
+                  const auto &fnTok = std::get<std::shared_ptr<const GreenToken>>(seq[k]);
+                  if (fnTok->tokenKind == TokenKind::Word ||
+                      fnTok->tokenKind == TokenKind::Identifier) {
+                    const std::string w = fnTok->tokenKind == TokenKind::Word
+                                              ? toUpperAscii(fnTok->value.empty()
+                                                                 ? std::string_view(fnTok->text)
+                                                                 : std::string_view(fnTok->value))
+                                              : std::string{};
+                    isCallee = w.empty() || !isNonCallKeyword(w);
+                  }
+                } else if (std::holds_alternative<std::shared_ptr<const GreenNode>>(seq[k])) {
+                  const auto &calleeNode = std::get<std::shared_ptr<const GreenNode>>(seq[k]);
+                  isCallee = calleeNode->kind == SyntaxKind::QualifiedName;
+                }
+                if (isCallee) {
+                  auto argList = makeNode(SyntaxKind::ArgumentList, argNode->children, {},
+                                          argNode->hasErrors);
+                  foldedCalls.push_back(makeNode(SyntaxKind::FunctionCall,
+                                                 {std::move(seq[k]), std::move(argList)}));
+                  ++k;
+                  continue;
+                }
+              }
+            }
+            foldedCalls.push_back(std::move(seq[k]));
+          }
+          seq = std::move(foldedCalls);
+
+          std::vector<GreenNode::Child> overOut;
+          overOut.reserve(seq.size());
+          for (std::size_t k = 0; k < seq.size(); ++k) {
+            if (k + 1 < seq.size() && isWord(seq[k], "OVER") &&
+                (isWordOrIdent(seq[k + 1]) ||
+                 (std::holds_alternative<std::shared_ptr<const GreenNode>>(seq[k + 1]) &&
+                  std::get<std::shared_ptr<const GreenNode>>(seq[k + 1])->kind ==
+                      SyntaxKind::ParenthesizedGroup))) {
+              overOut.push_back(makeNode(SyntaxKind::OverClause,
+                                         {std::move(seq[k]), std::move(seq[k + 1])}));
+              ++k;
+              continue;
+            }
+            overOut.push_back(std::move(seq[k]));
+          }
+          seq = std::move(overOut);
+        };
+
+        auto foldExpressionsByPrecedence = [&](std::vector<GreenNode::Child> &seq,
+                                               std::size_t startIdx,
+                                               std::size_t endIdx) {
+          if (startIdx >= endIdx || endIdx > seq.size()) return;
+          std::vector<GreenNode::Child> mid;
+          mid.reserve(endIdx - startIdx);
+          for (std::size_t k = startIdx; k < endIdx; ++k) mid.push_back(std::move(seq[k]));
+
+          // Pass 1: unary prefix (right-to-left) for NOT / + / - when not preceded by an atom
+          auto isUnaryOp = [](const GreenNode::Child &c) {
+            return isWord(c, "NOT") || isSymbol(c, "-") || isSymbol(c, "+");
+          };
+          for (std::size_t k = mid.size(); k >= 2;) {
+            --k;
+            const std::size_t opIdx = k - 1;
+            const bool unaryContext =
+                opIdx == 0 ||
+                (!isExprAtom(mid[opIdx - 1]) &&
+                 !(std::holds_alternative<std::shared_ptr<const GreenNode>>(mid[opIdx - 1]) &&
+                   std::get<std::shared_ptr<const GreenNode>>(mid[opIdx - 1])->kind ==
+                       SyntaxKind::OverClause));
+            if (unaryContext && isUnaryOp(mid[opIdx]) && isExprAtom(mid[opIdx + 1])) {
+              auto unaryNode = makeNode(
+                  SyntaxKind::UnaryExpression,
+                  {std::move(mid[opIdx]), std::move(mid[opIdx + 1])});
+              mid[opIdx] = std::move(unaryNode);
+              mid.erase(mid.begin() + static_cast<std::ptrdiff_t>(opIdx + 1));
+              if (k > mid.size()) k = mid.size();
+            }
+          }
+
+          auto foldLeftAssoc = [&](auto &&isOpFn) {
+            std::vector<GreenNode::Child> outExpr;
+            outExpr.reserve(mid.size());
+            for (std::size_t k = 0; k < mid.size(); ++k) {
+              if (!outExpr.empty() && isExprAtom(outExpr.back()) &&
+                  k + 1 < mid.size() && isOpFn(mid[k]) && isExprAtom(mid[k + 1])) {
+                auto lhs = std::move(outExpr.back());
+                outExpr.pop_back();
+                outExpr.push_back(makeNode(
+                    SyntaxKind::BinaryExpression,
+                    {std::move(lhs), std::move(mid[k]), std::move(mid[k + 1])}));
                 ++k;
                 continue;
               }
+              outExpr.push_back(std::move(mid[k]));
             }
-          }
-          foldedCalls.push_back(std::move(clauseItems[k]));
-        }
-        clauseItems = std::move(foldedCalls);
-
-        if (*clauseKind == SyntaxKind::WhereClause || *clauseKind == SyntaxKind::HavingClause ||
-            *clauseKind == SyntaxKind::JoinClause) {
-          auto isCompOp = [](const GreenNode::Child &c) {
-            if (!std::holds_alternative<std::shared_ptr<const GreenToken>>(c)) return false;
-            const auto &tk = std::get<std::shared_ptr<const GreenToken>>(c);
-            if (tk->tokenKind == TokenKind::Symbol) {
-              return tk->text == "=" || tk->text == "<>" || tk->text == "!=" ||
-                     tk->text == "<" || tk->text == ">" || tk->text == "<=" || tk->text == ">=";
-            }
-            if (tk->tokenKind == TokenKind::Word) {
-              return asciiEqualUpper(tk->text, "LIKE") || asciiEqualUpper(tk->text, "ILIKE");
-            }
-            return false;
+            mid = std::move(outExpr);
           };
-          auto isExprAtom = [](const GreenNode::Child &c) {
-            if (std::holds_alternative<std::shared_ptr<const GreenNode>>(c)) {
-              const auto k = std::get<std::shared_ptr<const GreenNode>>(c)->kind;
-              return k == SyntaxKind::FunctionCall || k == SyntaxKind::CaseExpression ||
-                     k == SyntaxKind::ParenthesizedGroup || k == SyntaxKind::SubqueryExpression;
-            }
-            const auto &tk = std::get<std::shared_ptr<const GreenToken>>(c);
-            if (tk->tokenKind == TokenKind::Number || tk->tokenKind == TokenKind::String ||
-                tk->tokenKind == TokenKind::Identifier || tk->tokenKind == TokenKind::Parameter) {
+
+          // Pass 2: multiplicative (*, /, %)
+          foldLeftAssoc([](const GreenNode::Child &c) {
+            return isSymbol(c, "*") || isSymbol(c, "/") || isSymbol(c, "%");
+          });
+          // Pass 3: additive (+, -, ||)
+          foldLeftAssoc([](const GreenNode::Child &c) {
+            return isSymbol(c, "+") || isSymbol(c, "-") || isSymbol(c, "||");
+          });
+          // Pass 4: comparison (=, <>, !=, <, >, <=, >=, LIKE, ILIKE)
+          foldLeftAssoc([](const GreenNode::Child &c) {
+            if (isSymbol(c, "=") || isSymbol(c, "<>") || isSymbol(c, "!=") ||
+                isSymbol(c, "<") || isSymbol(c, ">") || isSymbol(c, "<=") ||
+                isSymbol(c, ">=")) {
               return true;
             }
-            if (tk->tokenKind == TokenKind::Word) {
-              const std::string w = toUpperAscii(tk->text);
-              return w != "WHERE" && w != "HAVING" && w != "ON" && w != "AND" && w != "OR" &&
-                     w != "NOT" && w != "IN" && w != "IS";
-            }
-            return false;
-          };
-          std::vector<GreenNode::Child> binOut;
-          binOut.reserve(clauseItems.size());
+            return isWord(c, "LIKE") || isWord(c, "ILIKE");
+          });
+          // Pass 5: logical AND
+          foldLeftAssoc([](const GreenNode::Child &c) { return isWord(c, "AND"); });
+          // Pass 6: logical OR
+          foldLeftAssoc([](const GreenNode::Child &c) { return isWord(c, "OR"); });
+
+          seq.erase(seq.begin() + static_cast<std::ptrdiff_t>(startIdx),
+                    seq.begin() + static_cast<std::ptrdiff_t>(endIdx));
+          seq.insert(seq.begin() + static_cast<std::ptrdiff_t>(startIdx),
+                     std::make_move_iterator(mid.begin()),
+                     std::make_move_iterator(mid.end()));
+        };
+
+        foldQualifiedNames(clauseItems);
+
+        if (*clauseKind == SyntaxKind::CreateClause) {
+          bool sawTable = false;
           for (std::size_t k = 0; k < clauseItems.size(); ++k) {
-            if (k + 2 < clauseItems.size() && isExprAtom(clauseItems[k]) &&
-                isCompOp(clauseItems[k + 1]) && isExprAtom(clauseItems[k + 2])) {
-              binOut.push_back(makeNode(
-                  SyntaxKind::BinaryExpression,
-                  {std::move(clauseItems[k]), std::move(clauseItems[k + 1]),
-                   std::move(clauseItems[k + 2])}));
-              k += 2;
+            if (!sawTable) {
+              if (isWord(clauseItems[k], "TABLE")) sawTable = true;
               continue;
             }
-            binOut.push_back(std::move(clauseItems[k]));
+            if (isWord(clauseItems[k], "AS") || isWord(clauseItems[k], "SELECT") ||
+                isWord(clauseItems[k], "WITH")) {
+              break;
+            }
+            if (std::holds_alternative<std::shared_ptr<const GreenNode>>(clauseItems[k])) {
+              const auto &groupNode = std::get<std::shared_ptr<const GreenNode>>(clauseItems[k]);
+              if (groupNode->kind == SyntaxKind::ParenthesizedGroup &&
+                  groupNode->children.size() >= 2) {
+                std::vector<GreenNode::Child> listChildren;
+                listChildren.push_back(groupNode->children.front()); // '('
+                std::size_t m = 1;
+                const std::size_t innerEnd =
+                    isSymbol(groupNode->children.back(), ")") ? groupNode->children.size() - 1
+                                                              : groupNode->children.size();
+                while (m < innerEnd) {
+                  std::vector<GreenNode::Child> elem;
+                  while (m < innerEnd && !isSymbol(groupNode->children[m], ",")) {
+                    elem.push_back(groupNode->children[m++]);
+                  }
+                  if (!elem.empty()) {
+                    foldQualifiedNames(elem);
+                    foldCallsAndOver(elem);
+                    const std::string leadW = childUpperWord(elem.front());
+                    const bool isConstraint =
+                        leadW == "CONSTRAINT" || leadW == "PRIMARY" || leadW == "FOREIGN" ||
+                        leadW == "UNIQUE" || leadW == "CHECK" || leadW == "INDEX" ||
+                        leadW == "KEY" || leadW == "FULLTEXT" || leadW == "SPATIAL" ||
+                        leadW == "EXCLUDE";
+                    listChildren.push_back(makeNode(
+                        isConstraint ? SyntaxKind::ConstraintDef : SyntaxKind::ColumnDef,
+                        std::move(elem)));
+                  }
+                  if (m < innerEnd && isSymbol(groupNode->children[m], ",")) {
+                    listChildren.push_back(groupNode->children[m++]);
+                  }
+                }
+                if (innerEnd < groupNode->children.size()) {
+                  listChildren.push_back(groupNode->children.back()); // ')'
+                }
+                clauseItems[k] = makeNode(SyntaxKind::ColumnDefList, std::move(listChildren), {},
+                                          groupNode->hasErrors);
+                break;
+              }
+            }
           }
-          clauseItems = std::move(binOut);
+        }
+
+        if (*clauseKind == SyntaxKind::InsertClause) {
+          std::optional<std::size_t> valuesPos;
+          for (std::size_t k = 1; k < clauseItems.size(); ++k) {
+            if (!valuesPos && isWord(clauseItems[k], "VALUES")) {
+              valuesPos = k;
+              continue;
+            }
+            if (!valuesPos &&
+                std::holds_alternative<std::shared_ptr<const GreenNode>>(clauseItems[k])) {
+              const auto &grp = std::get<std::shared_ptr<const GreenNode>>(clauseItems[k]);
+              if (grp->kind == SyntaxKind::ParenthesizedGroup) {
+                clauseItems[k] =
+                    makeNode(SyntaxKind::InsertColumnList, grp->children, {}, grp->hasErrors);
+              }
+            }
+          }
+          if (valuesPos && *valuesPos < clauseItems.size()) {
+            std::vector<GreenNode::Child> valItems;
+            for (std::size_t k = *valuesPos; k < clauseItems.size(); ++k) {
+              valItems.push_back(std::move(clauseItems[k]));
+            }
+            clauseItems.resize(*valuesPos);
+            clauseItems.push_back(makeNode(SyntaxKind::ValuesClause, std::move(valItems)));
+          }
+        }
+
+        foldCallsAndOver(clauseItems);
+
+        if (*clauseKind == SyntaxKind::FromClause) {
+          for (auto &child : clauseItems) {
+            if (std::holds_alternative<std::shared_ptr<const GreenNode>>(child)) {
+              const auto &sub = std::get<std::shared_ptr<const GreenNode>>(child);
+              if (sub->kind == SyntaxKind::JoinClause) {
+                std::vector<GreenNode::Child> jItems = sub->children;
+                foldQualifiedNames(jItems);
+                foldCallsAndOver(jItems);
+                std::size_t onPos = jItems.size();
+                for (std::size_t k = 0; k < jItems.size(); ++k) {
+                  if (isWord(jItems[k], "ON")) {
+                    onPos = k + 1;
+                    break;
+                  }
+                }
+                if (onPos < jItems.size()) {
+                  foldExpressionsByPrecedence(jItems, onPos, jItems.size());
+                }
+                child = makeNode(SyntaxKind::JoinClause, std::move(jItems), {}, sub->hasErrors);
+              }
+            }
+          }
+        }
+
+        if (*clauseKind == SyntaxKind::WhereClause || *clauseKind == SyntaxKind::HavingClause) {
+          foldExpressionsByPrecedence(clauseItems, 1, clauseItems.size());
         }
 
         if (*clauseKind == SyntaxKind::SelectClause && clauseItems.size() >= 2) {
@@ -504,6 +727,21 @@ struct ParsedStatementBuilder {
                 singleItem.push_back(std::move(clauseItems[p++]));
               }
               if (!singleItem.empty()) {
+                std::size_t exprEnd = singleItem.size();
+                if (exprEnd >= 3 && isWord(singleItem[exprEnd - 2], "AS") &&
+                    isWordOrIdent(singleItem[exprEnd - 1])) {
+                  exprEnd -= 2;
+                } else if (exprEnd >= 2 && isWordOrIdent(singleItem[exprEnd - 1]) &&
+                           isExprAtom(singleItem[exprEnd - 2]) &&
+                           !isWord(singleItem[exprEnd - 1], "ASC") &&
+                           !isWord(singleItem[exprEnd - 1], "DESC") &&
+                           !isWord(singleItem[exprEnd - 1], "NULL") &&
+                           !isWord(singleItem[exprEnd - 1], "END")) {
+                  exprEnd -= 1;
+                }
+                if (exprEnd > 1) {
+                  foldExpressionsByPrecedence(singleItem, 0, exprEnd);
+                }
                 itemListChildren.push_back(
                     makeNode(SyntaxKind::SelectItem, std::move(singleItem)));
               }
@@ -516,6 +754,46 @@ struct ParsedStatementBuilder {
                   makeNode(SyntaxKind::SelectItemList, std::move(itemListChildren)));
             }
             clauseItems = std::move(finalSelect);
+          }
+        }
+
+        if (*clauseKind == SyntaxKind::UpdateClause) {
+          std::optional<std::size_t> setPos;
+          for (std::size_t k = 1; k < clauseItems.size(); ++k) {
+            if (isWord(clauseItems[k], "SET")) {
+              setPos = k;
+              break;
+            }
+          }
+          if (setPos) {
+            std::vector<GreenNode::Child> setChildren;
+            setChildren.push_back(std::move(clauseItems[*setPos]));
+            std::size_t m = *setPos + 1;
+            while (m < clauseItems.size()) {
+              std::vector<GreenNode::Child> assign;
+              while (m < clauseItems.size() && !isSymbol(clauseItems[m], ",")) {
+                assign.push_back(std::move(clauseItems[m++]));
+              }
+              if (!assign.empty()) {
+                bool hasEq = false;
+                for (const auto &ac : assign) {
+                  if (isSymbol(ac, "=")) {
+                    hasEq = true;
+                    break;
+                  }
+                }
+                if (hasEq) {
+                  setChildren.push_back(makeNode(SyntaxKind::Assignment, std::move(assign)));
+                } else {
+                  for (auto &ac : assign) setChildren.push_back(std::move(ac));
+                }
+              }
+              if (m < clauseItems.size() && isSymbol(clauseItems[m], ",")) {
+                setChildren.push_back(std::move(clauseItems[m++]));
+              }
+            }
+            clauseItems.resize(*setPos);
+            clauseItems.push_back(makeNode(SyntaxKind::SetClause, std::move(setChildren)));
           }
         }
       }
@@ -922,6 +1200,16 @@ const char *syntaxKindName(SyntaxKind kind) {
   case SyntaxKind::ArgumentList: return "ArgumentList";
   case SyntaxKind::CaseExpression: return "CaseExpression";
   case SyntaxKind::BinaryExpression: return "BinaryExpression";
+  case SyntaxKind::UnaryExpression: return "UnaryExpression";
+  case SyntaxKind::QualifiedName: return "QualifiedName";
+  case SyntaxKind::OverClause: return "OverClause";
+  case SyntaxKind::ColumnDefList: return "ColumnDefList";
+  case SyntaxKind::ColumnDef: return "ColumnDef";
+  case SyntaxKind::ConstraintDef: return "ConstraintDef";
+  case SyntaxKind::InsertColumnList: return "InsertColumnList";
+  case SyntaxKind::ValuesClause: return "ValuesClause";
+  case SyntaxKind::SetClause: return "SetClause";
+  case SyntaxKind::Assignment: return "Assignment";
   case SyntaxKind::ErrorNode: return "ErrorNode";
   }
   return "Unknown";
@@ -1203,7 +1491,8 @@ void collectFoldRegions(const RedNode &node,
   const SyntaxKind k = node.kind();
   const bool foldableKind = k == SyntaxKind::Statement || k == SyntaxKind::WithClause ||
                             k == SyntaxKind::CteDefinition || k == SyntaxKind::SubqueryExpression ||
-                            k == SyntaxKind::BeginEndBlock || k == SyntaxKind::ParenthesizedGroup;
+                            k == SyntaxKind::BeginEndBlock || k == SyntaxKind::ParenthesizedGroup ||
+                            k == SyntaxKind::ColumnDefList;
   if (foldableKind) {
     const SourceRange r = node.textRange();
     if (r.end > r.begin && r.end <= source.size()) {
@@ -1258,6 +1547,19 @@ std::string makeBreadcrumbLabel(const RedNode &node, std::string_view source) {
   case SyntaxKind::ArgumentList: return "(args)";
   case SyntaxKind::CaseExpression: return "CASE ... END";
   case SyntaxKind::BinaryExpression: return preview.empty() ? "BinaryExpr" : preview;
+  case SyntaxKind::UnaryExpression: return preview.empty() ? "UnaryExpr" : preview;
+  case SyntaxKind::QualifiedName: return preview.empty() ? "Name" : preview;
+  case SyntaxKind::OverClause: return "OVER";
+  case SyntaxKind::ColumnDefList: return "(Columns)";
+  case SyntaxKind::ColumnDef: {
+    std::size_t sp = preview.find_first_of(" \t");
+    return sp != std::string::npos ? "Column " + preview.substr(0, sp) : "Column";
+  }
+  case SyntaxKind::ConstraintDef: return "Constraint";
+  case SyntaxKind::InsertColumnList: return "(Columns)";
+  case SyntaxKind::ValuesClause: return "VALUES";
+  case SyntaxKind::SetClause: return "SET";
+  case SyntaxKind::Assignment: return preview.empty() ? "Assignment" : preview;
   case SyntaxKind::ErrorNode: return "Error";
   default: return syntaxKindName(node.kind());
   }

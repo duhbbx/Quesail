@@ -2293,6 +2293,7 @@ void Parser::viewDefinition(Statement &s, DdlSyntax &d) {
 }
 
 void Parser::createDdl(Statement &s, DdlSyntax &d) {
+  CstSpanGuard createGuard(*this, cst::SyntaxKind::CreateClause, previous().range.begin);
   const auto g = ddlGrammar();
   if (eat("VIRTUAL")) {
     createVirtualTable(d);
@@ -2502,20 +2503,37 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       return;
     }
     if (!partitionChild && eat("(")) {
+      const auto colListBegin = previous().range.begin;
       definitionList=true;
       if (at(")") && !g.postgres && context_.dialect != Dialect::IoTDbTable)
         fail("CREATE TABLE requires a column or constraint");
       if (!at(")")) do {
+        const auto elemBegin = current().range.begin;
+        bool elemIsConstraint = false;
         if (customInlineIndexAhead()) d.tableIndexes.push_back(customInlineIndex(d));
         else if (g.mysql && (at("INDEX") || at("KEY") || at("FULLTEXT") || at("SPATIAL") || mysqlUniqueIndexAhead() ||
-                        (at("UNIQUE") && (at("INDEX",1) || at("KEY",1)))))
+                        (at("UNIQUE") && (at("INDEX",1) || at("KEY",1))))) {
+          elemIsConstraint = true;
           d.tableIndexes.push_back(tableIndex(d));
-        else if (!customTableElement(d)) {
-          if (constraintStart()) d.constraints.push_back(constraintSpec());
-          else d.definitions.push_back(columnSpec());
+        } else if (!customTableElement(d)) {
+          if (constraintStart()) {
+            elemIsConstraint = true;
+            d.constraints.push_back(constraintSpec());
+          } else {
+            d.definitions.push_back(columnSpec());
+          }
+        }
+        if (cstRecorder_ && previous().range.end > elemBegin) {
+          cstRecorder_->recordSpan(elemIsConstraint ? cst::SyntaxKind::ConstraintDef
+                                                    : cst::SyntaxKind::ColumnDef,
+                                   {elemBegin, previous().range.end});
         }
       } while (eat(","));
       expect(")");
+      if (cstRecorder_ && previous().range.end > colListBegin) {
+        cstRecorder_->recordSpan(cst::SyntaxKind::ColumnDefList,
+                                 {colListBegin, previous().range.end});
+      }
     }
     if (nativePg) {
       if (completionNameAhead()) {

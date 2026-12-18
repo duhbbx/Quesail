@@ -2,6 +2,8 @@
 #include "quesail/sql/cst/green_cache.hpp"
 #include "quesail/sql/cst/typed_nodes.hpp"
 #include "quesail/sql/cst/editor.hpp"
+#include "quesail/sql/cst/syntax_map.hpp"
+#include "quesail/sql/cst/parser_events.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
@@ -1051,6 +1053,190 @@ void testPhase36QuickFixAndRenameCommentPreservation() {
   }
 }
 
+void testPhase37DeepCstGrammarRefinement() {
+  // 1. Precedence-nested expressions, UnaryExpression, QualifiedName, OverClause
+  {
+    const std::string sql =
+        "SELECT u.id, SUM(u.score) OVER (PARTITION BY u.org_id ORDER BY u.id) AS total "
+        "FROM public.users u "
+        "WHERE NOT a + b * c = 10 AND d > 5 OR e = 1;";
+    const CstParseResult parsed = parseSqlCst(Dialect::PostgreSQL, sql);
+    CST_REQUIRE(parsed.green && parsed.green->toText() == sql);
+    const auto red = parsed.redRoot();
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::QualifiedName));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::OverClause));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::UnaryExpression));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::BinaryExpression));
+
+    auto stmt = SyntaxNodeView::cast<StatementView>(red->children().front());
+    CST_REQUIRE(stmt.has_value());
+    auto where = stmt->whereClause();
+    CST_REQUIRE(where.has_value());
+    const auto topBins = where->binaryExpressions();
+    CST_REQUIRE(topBins.size() == 1);
+    CST_REQUIRE(topBins[0].operatorToken() && topBins[0].operatorToken()->token->text == "OR");
+    auto andExpr = SyntaxNodeView::cast<BinaryExpressionView>(topBins[0].lhs());
+    CST_REQUIRE(andExpr.has_value() && andExpr->operatorToken()->token->text == "AND");
+    auto eqExpr = SyntaxNodeView::cast<BinaryExpressionView>(andExpr->lhs());
+    CST_REQUIRE(eqExpr.has_value() && eqExpr->operatorToken()->token->text == "=");
+    auto addExpr = SyntaxNodeView::cast<BinaryExpressionView>(eqExpr->lhs());
+    CST_REQUIRE(addExpr.has_value() && addExpr->operatorToken()->token->text == "+");
+    auto mulExpr = SyntaxNodeView::cast<BinaryExpressionView>(addExpr->rhs());
+    CST_REQUIRE(mulExpr.has_value() && mulExpr->operatorToken()->token->text == "*");
+    auto unaryExpr = SyntaxNodeView::cast<UnaryExpressionView>(addExpr->lhs());
+    CST_REQUIRE(unaryExpr.has_value() && unaryExpr->operatorToken()->token->text == "NOT");
+  }
+
+  // 2. DDL CREATE TABLE -> CreateClause, ColumnDefList, ColumnDef, ConstraintDef
+  {
+    const std::string ddl =
+        "CREATE TABLE orders (\n"
+        "  id BIGINT PRIMARY KEY,\n"
+        "  user_id INT NOT NULL,\n"
+        "  CONSTRAINT fk_user FOREIGN KEY (user_id) REFERENCES users(id)\n"
+        ");";
+    const CstParseResult parsed = parseSqlCst(Dialect::PostgreSQL, ddl);
+    CST_REQUIRE(parsed.green && parsed.green->toText() == ddl);
+    const auto red = parsed.redRoot();
+    auto stmt = SyntaxNodeView::cast<StatementView>(red->children().front());
+    CST_REQUIRE(stmt.has_value());
+    auto createView = stmt->createClause();
+    CST_REQUIRE(createView.has_value());
+    CST_REQUIRE(createView->createToken() && createView->tableKeyword());
+    CST_REQUIRE(createView->tableNameNode() != nullptr);
+    auto colList = createView->columnDefList();
+    CST_REQUIRE(colList.has_value());
+    CST_REQUIRE(colList->columns().size() == 2);
+    CST_REQUIRE(colList->constraints().size() == 1);
+    CST_REQUIRE(colList->columns()[0].nameToken()->token->text == "id");
+    CST_REQUIRE(colList->columns()[1].nameToken()->token->text == "user_id");
+    CST_REQUIRE(colList->constraints()[0].nameToken()->token->text == "fk_user");
+  }
+
+  // 3. DML INSERT and UPDATE structural nodes
+  {
+    const std::string dml =
+        "INSERT INTO users (id, email) VALUES (1, 'a'), (2, 'b'); "
+        "UPDATE users SET email = 'x', org_id = 2 WHERE id = 1;";
+    const CstParseResult parsed = parseSqlCst(Dialect::PostgreSQL, dml);
+    CST_REQUIRE(parsed.green && parsed.green->toText() == dml);
+    auto script = SyntaxNodeView::cast<ScriptView>(parsed.redRoot());
+    CST_REQUIRE(script.has_value() && script->statements().size() == 2);
+    const auto ins = script->statements()[0].insertClause();
+    CST_REQUIRE(ins.has_value());
+    CST_REQUIRE(ins->columnList().has_value() && ins->columnList()->columnTokens().size() == 2);
+    CST_REQUIRE(ins->valuesClause().has_value() && ins->valuesClause()->rowGroups().size() == 2);
+
+    const auto upd = script->statements()[1].updateClause();
+    CST_REQUIRE(upd.has_value() && upd->setClause().has_value());
+    CST_REQUIRE(upd->setClause()->assignments().size() == 2);
+  }
+}
+
+void testPhase37SyntaxMapBidirectionalAnchoring() {
+  compiler::MemoryCatalog catalog;
+  compiler::TableDefinition usersDef;
+  usersDef.name = "users";
+  usersDef.columns.push_back({"id", compiler::ValueType::Integer});
+  usersDef.columns.push_back({"email", compiler::ValueType::String});
+  usersDef.columns.push_back({"org_id", compiler::ValueType::Integer});
+  catalog.tables.push_back(usersDef);
+
+  const std::string sql = "SELECT u.id + 1 AS next_id, u.email FROM users u WHERE u.org_id = 10;";
+  const auto comp = compiler::compile(Dialect::PostgreSQL, sql, {}, &catalog);
+  CST_REQUIRE(comp && comp->ok());
+  const auto cst = parseSqlCst(Dialect::PostgreSQL, sql);
+  const auto red = cst.redRoot();
+  const SyntaxMap map = SyntaxMap::build(red, *comp);
+  CST_REQUIRE(map.anchorCount() > 0);
+
+  // AST -> CST
+  const auto stmtId = comp->model.roots.front();
+  const auto stmtNode = map.resolveStatement(*red, stmtId);
+  CST_REQUIRE(stmtNode != nullptr && stmtNode->kind() == SyntaxKind::Statement);
+  const auto tblPtr = map.syntaxForTable(stmtId, 0);
+  CST_REQUIRE(tblPtr.has_value() && tblPtr->valid());
+
+  const auto &stmtModel = comp->model.at(stmtId - 1);
+  bool checkedExpr = false;
+  for (compiler::ExprId eid = 0; eid < stmtModel.expressions.size(); ++eid) {
+    const auto &e = stmtModel.expressions[eid];
+    if (e.kind == compiler::ExprKind::Binary && e.value == "+") {
+      const auto resolved = map.resolveExpression(*red, stmtId, eid);
+      CST_REQUIRE(resolved != nullptr);
+      CST_REQUIRE(resolved->kind() == SyntaxKind::BinaryExpression);
+      checkedExpr = true;
+      break;
+    }
+  }
+  CST_REQUIRE(checkedExpr);
+
+  // CST -> AST
+  const std::size_t colOff = sql.find("u.id");
+  CST_REQUIRE(colOff != std::string::npos);
+  const auto sem = map.deepestSemanticAt(colOff + 2);
+  CST_REQUIRE(sem.has_value());
+  CST_REQUIRE(sem->inferredType.has_value());
+  CST_REQUIRE(sem->inferredType->family == compiler::TypeFamily::Integer);
+}
+
+void testPhase37MainParserCstEventStreamPilot() {
+  compiler::MemoryCatalog catalog;
+  compiler::TableDefinition usersDef;
+  usersDef.name = "users";
+  usersDef.columns.push_back({"id", compiler::ValueType::Integer});
+  usersDef.columns.push_back({"org_id", compiler::ValueType::Integer});
+  catalog.tables.push_back(usersDef);
+
+  compiler::TableDefinition orgsDef;
+  orgsDef.name = "orgs";
+  orgsDef.columns.push_back({"id", compiler::ValueType::Integer});
+  catalog.tables.push_back(orgsDef);
+
+  // 1. Multi-clause SELECT with JOIN, precedence arithmetic, comments
+  {
+    const std::string sql =
+        "SELECT /* proj */ u.id + 1 * 2 FROM users u "
+        "INNER JOIN orgs o ON u.org_id = o.id "
+        "WHERE u.id > 0 GROUP BY u.id ORDER BY u.id LIMIT 5; -- tail\n";
+    const auto out = parseSqlCstWithMainParser(Dialect::PostgreSQL, sql, {}, &catalog);
+    CST_REQUIRE(out.compilation && out.compilation->ok());
+    CST_REQUIRE(out.cst.green && out.cst.green->toText() == sql);
+    CST_REQUIRE(out.parserEventCount > 0);
+    const auto red = out.cst.redRoot();
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::Statement));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::SelectClause));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::FromClause));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::JoinClause));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::WhereClause));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::GroupByClause));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::OrderByClause));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::LimitClause));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::BinaryExpression));
+  }
+
+  // 2. DDL CREATE TABLE with comments
+  {
+    const std::string ddl =
+        "CREATE TABLE orders (/* pk */ id BIGINT PRIMARY KEY, total NUMERIC(10, 2));";
+    const auto out = parseSqlCstWithMainParser(Dialect::PostgreSQL, ddl, {}, &catalog);
+    CST_REQUIRE(out.compilation && out.compilation->ok());
+    CST_REQUIRE(out.cst.green && out.cst.green->toText() == ddl);
+    const auto red = out.cst.redRoot();
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::CreateClause));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::ColumnDefList));
+    CST_REQUIRE(findKindRecursive(*red, SyntaxKind::ColumnDef));
+  }
+
+  // 3. Broken SQL still yields 100% lossless Green CST without crashing
+  {
+    const std::string broken = "SELECT a FROM /* err */ WHERE ; SELECT 1;";
+    const auto out = parseSqlCstWithMainParser(Dialect::PostgreSQL, broken, {}, &catalog);
+    CST_REQUIRE(out.cst.green && out.cst.green->toText() == broken);
+    CST_REQUIRE(out.cst.green->hasErrors || (out.compilation && !out.compilation->ok()));
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1071,6 +1257,9 @@ int main() {
   testPhase36TypedCstWrappers();
   testPhase36CstEditorLosslessMutations();
   testPhase36QuickFixAndRenameCommentPreservation();
-  std::cout << "quesail-sql-cst-tests (Phases 28-36) passed\n";
+  testPhase37DeepCstGrammarRefinement();
+  testPhase37SyntaxMapBidirectionalAnchoring();
+  testPhase37MainParserCstEventStreamPilot();
+  std::cout << "quesail-sql-cst-tests (Phases 28-37) passed\n";
   return 0;
 }

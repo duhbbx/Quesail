@@ -317,6 +317,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
   const bool sqlite = context_.dialect == Dialect::SQLite;
   while (true) {
     const auto begin = s.relations[left - 1].range.begin;
+    const auto joinKeywordBegin = current().range.begin;
     if (auto source = dialectLateralJoin()) {
       source->lateralLeft = left;
       source->lateralOuter = preceding;
@@ -508,6 +509,10 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         leaf.lateralLeft = left;
       leaf.join = r.join;
       leaf.condition = r.condition;
+    }
+    if (cstRecorder_ && previous().range.end > joinKeywordBegin) {
+      cstRecorder_->recordSpan(cst::SyntaxKind::JoinClause,
+                               {joinKeywordBegin, previous().range.end});
     }
     left = relation(s, std::move(r));
   }
