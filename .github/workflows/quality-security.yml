@@ -111,7 +111,7 @@ jobs:
           elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
             export QUESAIL_DIFF_BASE="HEAD~1"
           fi
-          python3 -m py_compile scripts/bundle-offline-drivers.py scripts/check-staged-secrets.py scripts/generate-release-manifest.py scripts/prepare-release.py scripts/check-thread-safety.py scripts/archive-debug-symbols.py
+          python3 -m py_compile scripts/bundle-offline-drivers.py scripts/check-staged-secrets.py scripts/generate-release-manifest.py scripts/prepare-release.py scripts/check-thread-safety.py scripts/archive-debug-symbols.py scripts/check-file-line-limits.py scripts/check-arch-boundaries.py scripts/check-cpp-static.py
           python3 scripts/bundle-offline-drivers.py list --verify-catalog
           python3 scripts/check-staged-secrets.py --all
           bash scripts/check-ui-standards.sh
@@ -135,19 +135,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cppcheck
-      - name: Run cppcheck on critical core & desktop files
+      - name: Run cppcheck on critical core and changed C++ files
         run: |
-          cppcheck --enable=warning,performance,portability \
-            --std=c++20 --inline-suppr --suppress=missingIncludeSystem \
-            -I include -I src/core -I apps/desktop \
-            --error-exitcode=0 --xml 2> cppcheck-report.xml \
-            src/core/app_logger.cpp src/core/profile_store.cpp src/core/query_parameters.cpp \
-            src/core/auto_updater.cpp apps/desktop/main.cpp
-          cppcheck --std=c++20 --inline-suppr --suppress=missingIncludeSystem \
-            -I include -I src/core -I apps/desktop \
-            --error-exitcode=1 \
-            src/core/app_logger.cpp src/core/driver_isolation.cpp src/core/profile_store.cpp src/core/query_parameters.cpp \
-            src/core/auto_updater.cpp
+          DIFF_BASE="HEAD~1"
+          if [[ "${{ github.event_name }}" == "pull_request" && -n "${{ github.event.pull_request.base.sha }}" ]]; then
+            DIFF_BASE="${{ github.event.pull_request.base.sha }}"
+          fi
+          python3 scripts/check-cpp-static.py --diff "$DIFF_BASE" --cppcheck --xml-report cppcheck-report.xml
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -191,7 +185,7 @@ jobs:
           cmake --build build-asan --parallel "$(nproc)" \
             --target quesail_core quesail_desktop_ui quesail_desktop_editor quesail_desktop_infra quesail_desktop_transfer quesail_desktop_design quesail_desktop_core
           cmake --build build-asan --parallel 1 \
-            --target quesail-security-logging-tests quesail-tests quesail-i18n-fk-tests quesail-theme-system-tests quesail-result-export-tests quesail-ui-tests
+            --target quesail-security-logging-tests quesail-tests quesail-i18n-fk-tests quesail-theme-system-tests quesail-result-export-tests quesail-ui-tests quesail-sql-fuzz-regression
           ccache -s || true
       - name: Run sanitizer tests with JUnit XML
         env:
@@ -201,7 +195,7 @@ jobs:
         run: |
           ctest --test-dir build-asan --output-on-failure \
             --output-junit "$PWD/build-asan/asan-junit.xml" \
-            -R "^(quesail-security-logging|quesail-core|quesail-i18n-fk|quesail-theme-system|quesail-result-export)$"
+            -R "^(quesail-security-logging|quesail-core|quesail-i18n-fk|quesail-theme-system|quesail-result-export|quesail-sql-fuzz-regression)$"
           ./build-asan/quesail-ui-tests dataGeneratorSwitchConnectionsWithoutJdbc allSupportedDialectsDataGeneratorSmoke
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -293,3 +287,106 @@ jobs:
         with:
           name: integration-junit
           path: build-int/integration-junit.xml
+
+  go-quality:
+    needs: [changes]
+    if: needs.changes.outputs.code_changed == 'true'
+    name: Go Vet, Race Tests & Vulnerability Audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache-dependency-path: |
+            services/web-api/go.sum
+            deploy/terraform/terraform-provider-quesail/go.sum
+      - name: Run go vet and race tests across Go modules
+        run: |
+          (cd services/web-api && go vet ./... && go test -race -count=1 ./...)
+          (cd deploy/terraform/terraform-provider-quesail && go vet ./... && go test -race -count=1 ./...)
+          for mod in apps/tools/*_worker/go.mod; do
+            dir="$(dirname "$mod")"
+            echo "Checking $dir..."
+            (cd "$dir" && go vet ./...)
+          done
+      - name: Advisory Go lint & vulnerability scan
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest || true
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          if command -v govulncheck >/dev/null 2>&1; then
+            (cd services/web-api && govulncheck ./... || true)
+          fi
+
+  web-quality:
+    needs: [changes]
+    if: needs.changes.outputs.code_changed == 'true'
+    name: Web TypeScript Check & Production Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies, typecheck, and build web app
+        working-directory: apps/web
+        run: |
+          if [[ -f package-lock.json ]]; then
+            npm ci
+          else
+            npm install --no-audit
+          fi
+          npm run typecheck
+          npm run build
+          npm audit --audit-level=high || true
+
+  tsan:
+    needs: [changes]
+    if: needs.changes.outputs.code_changed == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.event_name == 'pull_request')
+    name: ThreadSanitizer (TSan) Test Run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-tsan-ubuntu24-${{ github.sha }}
+          restore-keys: |
+            ccache-tsan-ubuntu24-
+      - name: Install Qt6 & build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build python3 pkg-config ccache lld \
+            qt6-base-dev qt6-qpa-plugins qt6-5compat-dev qt6-websockets-dev \
+            libsqlite3-dev libssl-dev libpq-dev default-libmysqlclient-dev \
+            libhiredis-dev libssh2-1-dev unixodbc-dev
+      - name: Configure and build with ThreadSanitizer
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_MAXSIZE: 2G
+          CCACHE_COMPRESS: '1'
+        run: |
+          cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=None \
+            -DQUESAIL_BUNDLE_HIREDIS=ON -DQUESAIL_ENABLE_TSAN=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld"
+          cmake --build build-tsan --parallel "$(nproc)" \
+            --target quesail-sql-workspace-index-tests quesail-sql-scope-resolver quesail-sql-refactoring quesail-sql-fuzz-regression quesail-security-logging-tests
+          ccache -s || true
+      - name: Run TSan suite with JUnit XML
+        env:
+          QT_QPA_PLATFORM: offscreen
+          TSAN_OPTIONS: second_deadlock_stack=1:halt_on_error=1
+        run: |
+          ctest --test-dir build-tsan --output-on-failure \
+            --output-junit "$PWD/build-tsan/tsan-junit.xml" \
+            -R "^(quesail-sql-workspace-index|quesail-sql-scope-resolver|quesail-sql-refactoring|quesail-sql-fuzz-regression|quesail-security-logging)$"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: tsan-junit
+          path: build-tsan/tsan-junit.xml

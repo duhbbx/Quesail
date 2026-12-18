@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""Enforce layer and dependency boundaries across C/C++ source and header files."""
+
+from __future__ import annotations
+
+import argparse
+import pathlib
+import re
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+EXCLUDED_DIRS = {
+    ".git",
+    "build",
+    "_deps",
+    "node_modules",
+    "dist",
+    "third_party",
+    "vendor",
+    "generated",
+}
+
+CPP_EXTS = {".cpp", ".cc", ".cxx", ".c", ".mm", ".m", ".hpp", ".h", ".hh", ".hxx"}
+
+INCLUDE_RE = re.compile(r'^\s*#\s*include\s*([<"])([^>"]+)[>"]')
+ALLOW_RE = re.compile(r"(?://|/\*)\s*arch-boundary-allow:\s*(.+)")
+
+QT_ANY_RE = re.compile(r"^(?:Q[A-Z]|Qt[A-Z0-9]|qt_)")
+QT_WIDGET_EXACT = {
+    "QtWidgets",
+    "QtUiTools",
+    "QtQuickWidgets",
+    "QAbstractButton",
+    "QAbstractItemView",
+    "QAbstractScrollArea",
+    "QAction",
+    "QApplication",
+    "QBoxLayout",
+    "QButtonGroup",
+    "QCheckBox",
+    "QComboBox",
+    "QDialog",
+    "QDialogButtonBox",
+    "QDockWidget",
+    "QDoubleSpinBox",
+    "QFileDialog",
+    "QFormLayout",
+    "QFrame",
+    "QGraphicsScene",
+    "QGraphicsView",
+    "QGridLayout",
+    "QGroupBox",
+    "QHBoxLayout",
+    "QHeaderView",
+    "QInputDialog",
+    "QLabel",
+    "QLayout",
+    "QLineEdit",
+    "QListView",
+    "QListWidget",
+    "QMainWindow",
+    "QMenu",
+    "QMenuBar",
+    "QMessageBox",
+    "QPlainTextEdit",
+    "QProgressBar",
+    "QPushButton",
+    "QRadioButton",
+    "QScrollArea",
+    "QScrollBar",
+    "QSpinBox",
+    "QSplitter",
+    "QStackedWidget",
+    "QStatusBar",
+    "QStyledItemDelegate",
+    "QStyle",
+    "QStyleFactory",
+    "QTabBar",
+    "QTabWidget",
+    "QTableView",
+    "QTableWidget",
+    "QTextBrowser",
+    "QTextEdit",
+    "QToolBar",
+    "QToolButton",
+    "QToolTip",
+    "QTreeView",
+    "QTreeWidget",
+    "QVBoxLayout",
+    "QWidget",
+}
+
+
+def normalize_path(rel_path: str) -> str:
+    return rel_path.replace("\\", "/").lstrip("./")
+
+
+def is_cpp_file(rel_path: str) -> bool:
+    rel_path = normalize_path(rel_path)
+    parts = rel_path.split("/")
+    if any(part in EXCLUDED_DIRS for part in parts[:-1]):
+        return False
+    return pathlib.Path(rel_path).suffix.lower() in CPP_EXTS
+
+
+def layer_for_file(rel_path: str) -> str | None:
+    rel_path = normalize_path(rel_path)
+    if rel_path.startswith("src/sql/") or rel_path.startswith("include/quesail/sql/"):
+        return "sql"
+    if rel_path.startswith("include/quesail/"):
+        return "public_header"
+    if rel_path.startswith("src/core/") or rel_path.startswith("src/drivers/"):
+        return "core_backend"
+    return None
+
+
+def is_qt_widget_include(header: str) -> bool:
+    base = header.rsplit("/", 1)[-1]
+    if header.startswith("QtWidgets/") or base in QT_WIDGET_EXACT:
+        return True
+    return False
+
+
+def strip_line_comments_state(lines: list[str]) -> list[tuple[int, str, bool]]:
+    """Return (lineno, text, inside_block_comment_only) to skip block-commented examples."""
+    result: list[tuple[int, str, bool]] = []
+    in_block = False
+    for idx, line in enumerate(lines, start=1):
+        stripped = line.lstrip()
+        if in_block:
+            end_pos = line.find("*/")
+            if end_pos >= 0:
+                in_block = False
+            result.append((idx, line, True))
+            continue
+        if stripped.startswith("/*"):
+            if "*/" not in stripped[2:]:
+                in_block = True
+            result.append((idx, line, True))
+            continue
+        result.append((idx, line, False))
+    return result
+
+
+def check_file_content(rel_path: str, data: bytes) -> list[str]:
+    layer = layer_for_file(rel_path)
+    if layer is None:
+        return []
+    text = data.decode("utf-8", errors="replace")
+    violations: list[str] = []
+
+    for lineno, raw_line, in_block_comment in strip_line_comments_state(text.splitlines()):
+        if in_block_comment:
+            continue
+        m = INCLUDE_RE.match(raw_line)
+        if not m:
+            continue
+        allow = ALLOW_RE.search(raw_line)
+        if allow and allow.group(1).strip():
+            continue
+
+        header = m.group(2).replace("\\", "/")
+        base = header.rsplit("/", 1)[-1]
+
+        if layer == "sql":
+            if QT_ANY_RE.match(base) or header.startswith("Qt"):
+                violations.append(
+                    f"  {rel_path}:{lineno}: SQL layer must remain Qt-independent (#include <{header}>)"
+                )
+            elif header == "quesail/i18n.hpp" or base == "i18n.hpp":
+                violations.append(
+                    f"  {rel_path}:{lineno}: SQL layer must not include Qt i18n helper ({header})"
+                )
+            elif "apps/desktop/" in header:
+                violations.append(
+                    f"  {rel_path}:{lineno}: SQL layer must not include desktop UI header ({header})"
+                )
+        elif layer == "public_header":
+            if "apps/desktop/" in header or header.startswith("src/") or "/src/" in header:
+                violations.append(
+                    f"  {rel_path}:{lineno}: public header must not include internal or UI path ({header})"
+                )
+            elif is_qt_widget_include(header):
+                violations.append(
+                    f"  {rel_path}:{lineno}: core public header must not include Qt Widgets UI ({header})"
+                )
+        elif layer == "core_backend":
+            if "apps/desktop/" in header:
+                violations.append(
+                    f"  {rel_path}:{lineno}: core/driver backend must not include desktop UI header ({header})"
+                )
+            elif is_qt_widget_include(header):
+                violations.append(
+                    f"  {rel_path}:{lineno}: core/driver backend must not depend on Qt Widgets UI ({header})"
+                )
+
+    return violations
+
+
+def run_git(args: list[str], *, text: bool = True, check: bool = True) -> str | bytes:
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=ROOT,
+        capture_output=True,
+        text=text,
+        check=False,
+    )
+    if check and proc.returncode != 0:
+        err = proc.stderr if isinstance(proc.stderr, str) else proc.stderr.decode("utf-8", errors="replace")
+        raise RuntimeError(f"git {' '.join(args)} failed ({proc.returncode}): {err.strip()}")
+    return proc.stdout
+
+
+def git_ref_exists(ref: str) -> bool:
+    proc = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", ref],
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+    )
+    return proc.returncode == 0
+
+
+def read_git_blob(spec: str) -> bytes | None:
+    proc = subprocess.run(["git", "show", spec], cwd=ROOT, capture_output=True, check=False)
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def collect_files(mode: str, base: str | None) -> list[str]:
+    if mode == "staged":
+        raw = run_git(["diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"], text=False)
+        assert isinstance(raw, bytes)
+        return sorted(
+            normalize_path(p.decode("utf-8", errors="surrogateescape"))
+            for p in raw.split(b"\x00")
+            if p and is_cpp_file(p.decode("utf-8", errors="surrogateescape"))
+        )
+    if mode == "diff":
+        changed: set[str] = set()
+        if base or git_ref_exists("HEAD"):
+            target = base if base else "HEAD"
+            raw = run_git(["diff", "--name-only", "--diff-filter=ACMR", "-z", target], text=False)
+            assert isinstance(raw, bytes)
+            for p in raw.split(b"\x00"):
+                if p:
+                    s = normalize_path(p.decode("utf-8", errors="surrogateescape"))
+                    if is_cpp_file(s):
+                        changed.add(s)
+        untracked = run_git(["ls-files", "--others", "--exclude-standard", "-z"], text=False)
+        assert isinstance(untracked, bytes)
+        for p in untracked.split(b"\x00"):
+            if p:
+                s = normalize_path(p.decode("utf-8", errors="surrogateescape"))
+                if is_cpp_file(s):
+                    changed.add(s)
+        if changed:
+            return sorted(changed)
+    all_raw = run_git(["ls-files", "-z"], text=False)
+    assert isinstance(all_raw, bytes)
+    files = {
+        normalize_path(p.decode("utf-8", errors="surrogateescape"))
+        for p in all_raw.split(b"\x00")
+        if p and is_cpp_file(p.decode("utf-8", errors="surrogateescape"))
+    }
+    if mode == "all":
+        untracked = run_git(["ls-files", "--others", "--exclude-standard", "-z"], text=False)
+        assert isinstance(untracked, bytes)
+        for p in untracked.split(b"\x00"):
+            if p:
+                s = normalize_path(p.decode("utf-8", errors="surrogateescape"))
+                if is_cpp_file(s):
+                    files.add(s)
+    return sorted(files)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Verify Quesail C/C++ layer and dependency boundaries.")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--staged", action="store_true", help="Inspect staged files only.")
+    group.add_argument("--diff", nargs="?", const="", default=None, metavar="BASE",
+                       help="Inspect files changed vs BASE (default HEAD), or all tracked files when clean.")
+    group.add_argument("--all", action="store_true", help="Inspect all tracked and untracked C/C++ files.")
+    args = parser.parse_args()
+
+    mode = "staged" if args.staged else ("all" if args.all else "diff")
+    diff_base = args.diff if args.diff else None
+    files = collect_files(mode, diff_base)
+
+    violations: list[str] = []
+    inspected = 0
+    for path in files:
+        if layer_for_file(path) is None:
+            continue
+        if mode == "staged":
+            data = read_git_blob(f":{path}")
+        else:
+            abs_path = ROOT / path
+            data = abs_path.read_bytes() if abs_path.is_file() else None
+        if data is None:
+            continue
+        inspected += 1
+        violations.extend(check_file_content(path, data))
+
+    if violations:
+        print("Architecture boundary check failed:", file=sys.stderr)
+        for v in violations:
+            print(v, file=sys.stderr)
+        return 1
+
+    print(f"Architecture boundary check passed ({inspected} layered file(s) inspected, 0 violations).")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

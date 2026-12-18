@@ -40,29 +40,35 @@ else
   DIFF_ARGS=(--diff)
 fi
 
-run_check "[1/8] Checking dynamic .arg() i18n wrapping..." \
+run_check "[1/10] Checking dynamic .arg() i18n wrapping..." \
   python3 scripts/wrap-i18n-arg.py --check ${REPORT_ARGS[@]+"${REPORT_ARGS[@]}"}
 
-run_check "[2/8] Checking C++ source strings vs zh_CN i18n packs..." \
+run_check "[2/10] Checking C++ source strings vs zh_CN i18n packs..." \
   python3 scripts/extract-i18n.py --check ${REPORT_ARGS[@]+"${REPORT_ARGS[@]}"}
 
-run_check "[3/8] Validating 8-locale modular i18n completeness & CJK leaks..." \
+run_check "[3/10] Validating 8-locale modular i18n completeness & CJK leaks..." \
   python3 scripts/check-i18n.py --require-complete --check-cjk-leaks ${REPORT_ARGS[@]+"${REPORT_ARGS[@]}"}
 
-run_check "[4/8] Checking repo-wide drawText, HTML, item-widget & concat i18n..." \
+run_check "[4/10] Checking repo-wide drawText, HTML, item-widget & concat i18n..." \
   python3 scripts/check-i18n-code.py "${DIFF_ARGS[@]}" --all-strict ${REPORT_ARGS[@]+"${REPORT_ARGS[@]}"}
 
-run_check "[5/8] Validating JSON theme packs & contrast..." \
+run_check "[5/10] Validating JSON theme packs & contrast..." \
   python3 scripts/check-themes.py
 
-run_check "[6/8] Checking incremental desktop code for hardcoded colors..." \
+run_check "[6/10] Checking incremental desktop code for hardcoded colors..." \
   python3 scripts/check-theme-hardcode.py "${DIFF_ARGS[@]}"
 
-run_check "[7/8] Checking Qt 5.15 / C++17 legacy compatibility..." \
+run_check "[7/10] Checking Qt 5.15 / C++17 legacy compatibility..." \
   python3 scripts/check-qt5-compat.py "${DIFF_ARGS[@]}"
 
-run_check "[8/8] Checking desktop worker thread exception & lifetime guards..." \
+run_check "[8/10] Checking desktop worker thread exception & lifetime guards..." \
   python3 scripts/check-thread-safety.py "${DIFF_ARGS[@]}"
+
+run_check "[9/10] Checking source file line-count limits (ratchet baseline)..." \
+  python3 scripts/check-file-line-limits.py "${DIFF_ARGS[@]}"
+
+run_check "[10/10] Checking architecture layer & include boundaries..." \
+  python3 scripts/check-arch-boundaries.py "${DIFF_ARGS[@]}"
 
 echo ""
 echo "=== UI / i18n / Theme Standards Summary ==="
