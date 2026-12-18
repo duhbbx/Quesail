@@ -239,6 +239,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     aiWorkspaceSplitter_->addWidget(root);
     setCentralWidget(aiWorkspaceSplitter_);
     status_ = new QLabel("就绪");
+    status_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     statusBar()->addWidget(status_, 1);
     auto* connectionsStatus = new QWidget;
     auto* connectionsLayout = new QHBoxLayout(connectionsStatus);

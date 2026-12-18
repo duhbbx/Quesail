@@ -22,11 +22,14 @@
 #include <QMainWindow>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMovie>
 #include <QPlainTextEdit>
 #include <QScopeGuard>
 #include <QSet>
 #include <QSpinBox>
 #include <QStandardItemModel>
+#include <QStatusBar>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTableView>
 #include <QTableWidget>
@@ -555,6 +558,131 @@ private:
     bool reentrancyGuard_ = false;
 };
 
+bool shouldEnableSelectableTipLabel(const QLabel *label) {
+    if (!label)
+        return false;
+    if (label->textInteractionFlags() & Qt::TextSelectableByMouse)
+        return false;
+    if (label->property("nonSelectableTip").toBool() || label->buddy() != nullptr || label->movie() != nullptr)
+        return false;
+    if (label->testAttribute(Qt::WA_TransparentForMouseEvents) ||
+        label->cursor().shape() == Qt::PointingHandCursor) {
+        return false;
+    }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    if (!label->pixmap(Qt::ReturnByValue).isNull())
+        return false;
+#else
+    if (const QPixmap *pm = label->pixmap(); pm && !pm->isNull())
+        return false;
+#endif
+    for (QWidget *p = label->parentWidget(); p; p = p->parentWidget()) {
+        if (qobject_cast<QAbstractButton *>(p) ||
+            qobject_cast<QTabBar *>(p) ||
+            qobject_cast<QMenu *>(p) ||
+            qobject_cast<QHeaderView *>(p) ||
+            qobject_cast<QAbstractItemView *>(p) ||
+            p->objectName() == QLatin1String("hoverDetailsCard")) {
+            return false;
+        }
+    }
+
+    static const QStringList kObjectNameKeywords{
+        QStringLiteral("tip"),
+        QStringLiteral("hint"),
+        QStringLiteral("status"),
+        QStringLiteral("warn"),
+        QStringLiteral("error"),
+        QStringLiteral("banner"),
+        QStringLiteral("muted"),
+        QStringLiteral("notice"),
+        QStringLiteral("note"),
+        QStringLiteral("help"),
+        QStringLiteral("guide"),
+        QStringLiteral("message"),
+        QStringLiteral("msg"),
+        QStringLiteral("info"),
+        QStringLiteral("summary"),
+        QStringLiteral("desc"),
+        QStringLiteral("detail"),
+        QStringLiteral("alert"),
+        QStringLiteral("empty"),
+        QStringLiteral("placeholder"),
+        QStringLiteral("subtitle"),
+        QStringLiteral("explanation"),
+        QStringLiteral("reason"),
+        QStringLiteral("prompt"),
+        QStringLiteral("diagnostic"),
+        QStringLiteral("feedback"),
+        QStringLiteral("result"),
+    };
+    const QString objName = label->objectName();
+    for (const QString &kw : kObjectNameKeywords) {
+        if (objName.contains(kw, Qt::CaseInsensitive))
+            return true;
+    }
+
+    const QString trimmedText = label->text().trimmed();
+    if (trimmedText.isEmpty())
+        return false;
+    if (qobject_cast<QStatusBar *>(label->parentWidget()) != nullptr)
+        return true;
+    if (label->wordWrap())
+        return true;
+    if (trimmedText.contains(QLatin1Char('\n')))
+        return true;
+
+    if (trimmedText.size() >= 3 &&
+        (trimmedText.at(2) == QLatin1Char(':') || trimmedText.at(2) == QChar(0xff1a))) {
+        const char16_t c0 = trimmedText.at(0).unicode();
+        const char16_t c1 = trimmedText.at(1).unicode();
+        static constexpr char16_t kTipStems[][2] = {
+            {0x63d0, 0x793a}, // 提示
+            {0x6ce8, 0x610f}, // 注意
+            {0x8bf4, 0x660e}, // 说明
+            {0x8b66, 0x544a}, // 警告
+            {0x9519, 0x8bef}, // 错误
+            {0x5c31, 0x7eea}, // 就绪
+        };
+        for (const auto &stem : kTipStems) {
+            if (c0 == stem[0] && c1 == stem[1])
+                return true;
+        }
+    }
+
+    static const QStringList kAsciiPrefixes{
+        QStringLiteral("tip:"),
+        QStringLiteral("hint:"),
+        QStringLiteral("note:"),
+        QStringLiteral("warning:"),
+        QStringLiteral("error:"),
+        QStringLiteral("info:"),
+        QStringLiteral("ready:"),
+    };
+    for (const QString &prefix : kAsciiPrefixes) {
+        if (trimmedText.startsWith(prefix, Qt::CaseInsensitive))
+            return true;
+    }
+    return false;
+}
+
+class SelectableTipLabelFilter final : public QObject {
+public:
+    explicit SelectableTipLabelFilter(QObject *parent = nullptr) : QObject(parent) {}
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        const QEvent::Type type = event->type();
+        if (type == QEvent::Polish || type == QEvent::Show) {
+            if (auto *label = qobject_cast<QLabel *>(watched)) {
+                if (shouldEnableSelectableTipLabel(label))
+                    label->setTextInteractionFlags(label->textInteractionFlags() | Qt::TextSelectableByMouse);
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+};
+
 std::atomic<quint64> &i18nGenerationStorage() {
     static std::atomic<quint64> gen{0};
     return gen;
@@ -573,10 +701,20 @@ quint64 bumpI18nGeneration() {
 void installUiAutoTranslator(QApplication *app) {
     if (!app)
         return;
+    installSelectableTipLabelsFilter(app);
     if (app->property("_quesailUiAutoTranslatorInstalled").toBool())
         return;
     app->setProperty("_quesailUiAutoTranslatorInstalled", true);
     app->installEventFilter(new UiAutoTranslator(app));
+}
+
+void installSelectableTipLabelsFilter(QApplication *app) {
+    if (!app)
+        return;
+    if (app->property("_quesailSelectableTipsInstalled").toBool())
+        return;
+    app->setProperty("_quesailSelectableTipsInstalled", true);
+    app->installEventFilter(new SelectableTipLabelFilter(app));
 }
 
 void retranslateWidgetTree(QWidget *root, bool deferInactiveTabs) {

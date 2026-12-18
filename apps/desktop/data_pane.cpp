@@ -3049,6 +3049,8 @@ void DataPane::setDefaultPkSortDescending(bool descending) {
 }
 void DataPane::setShowColumnComments(bool show) {
     model->setShowColumnComments(show);
+    if (loaded && grid && model && model->columnCount() > 0)
+        quesail::ui::autoFitGridColumns(grid, maxGridColumnWidth_);
 }
 
 void DataPane::setInitialFocusMode(const QString &mode) {
@@ -3283,24 +3285,28 @@ void DataPane::acceptPage(const quesail::DataPageResult& result) {
     direction->setCurrentIndex(page.request.descending ? 1 : 0);
     pageSize->setCurrentIndex(pageSize->findData(page.request.pageSize));
     model->setPage(result);
+    updateSortIndicator();
     {
         QStringList currentCols;
+        QStringList autoFitSig;
         currentCols.reserve(result.schema.columns.size());
-        for (const auto& col : result.schema.columns)
+        autoFitSig.reserve(result.schema.columns.size());
+        for (const auto& col : result.schema.columns) {
             currentCols << col.name;
+            autoFitSig << (col.name + QLatin1Char('\n') + col.type);
+        }
         const QString colOrderKey = grid->property("quesailColumnOrderKey").toString().trimmed();
         if (grid->property("quesailColumnOrderSignature").toStringList() != currentCols) {
             grid->setProperty("quesailColumnOrderSignature", currentCols);
             if (!colOrderKey.isEmpty())
                 quesail::ui::applySavedGridColumnOrder(*grid, colOrderKey);
         }
-        if (lastAutoFitSignature_ != currentCols || (!lastAutoFitHadRows_ && model->rowCount() > 0)) {
-            lastAutoFitSignature_ = currentCols;
+        if (lastAutoFitSignature_ != autoFitSig || (!lastAutoFitHadRows_ && model->rowCount() > 0)) {
+            lastAutoFitSignature_ = autoFitSig;
             lastAutoFitHadRows_ = model->rowCount() > 0;
             quesail::ui::autoFitGridColumns(grid, maxGridColumnWidth_);
         }
     }
-    updateSortIndicator();
     if (!initialFocusApplied_) {
         initialFocusApplied_ = true;
         if (auto *targetFocus = preferredInitialFocusWidget()) {

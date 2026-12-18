@@ -1122,8 +1122,8 @@ QString clampGeneratedTextForColumn(const QString& text, const TableColumn& colu
     return text.left(pos);
 }
 
-QStringList orderTablesForDataGeneration(const QVector<TableDefinition>& tables) {
-    const auto order = orderTablesForSqlExport(tables);
+QStringList orderTablesForDataGeneration(const QVector<TableDefinition>& tables, bool caseSensitive) {
+    const auto order = orderTablesForSqlExport(tables, caseSensitive);
     QStringList names;
     names.reserve(order.orderedIndices.size());
     for (int idx : order.orderedIndices)

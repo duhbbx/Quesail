@@ -7365,6 +7365,74 @@ void UiTest::compactStyledResultHeadersAndAdaptiveColumnWidths() {
 
     dataPane.setMaxGridColumnWidth(200);
     QCOMPARE(dataGrid->columnWidth(2), 200);
+
+    // 4. Short-cell columns with wider multi-line headers (e.g. VARCHAR(100 BYTE), VARCHAR(80 BYTE)) must not elide
+    qPane->setMaxGridColumnWidth(360);
+    QueryOutcome hdrWideOutcome;
+    hdrWideOutcome.result.columns = {
+        QStringLiteral("CUSTOMER_ID"), QStringLiteral("FULL_NAME"), QStringLiteral("CITY")};
+    hdrWideOutcome.result.columnTypes = {
+        QStringLiteral("INT"), QStringLiteral("VARCHAR(100 BYTE)"), QStringLiteral("VARCHAR(80 BYTE)")};
+    hdrWideOutcome.result.rows = {
+        {1, QStringLiteral("林晓"), QStringLiteral("上海")},
+    };
+    qPane->applyOutcome(hdrWideOutcome, QStringLiteral("1 行"), nullptr);
+    QTest::qWait(20);
+
+    auto assertNoHeaderElision = [](QTableView *grid, int col, const QString &line0, const QString &line1) {
+        auto *hdr = grid->horizontalHeader();
+        QVERIFY(hdr);
+        QFont pf = hdr->font();
+        pf.setWeight(QFont::Medium);
+        QFont sf = hdr->font();
+        sf.setWeight(QFont::Normal);
+        if (sf.pixelSize() > 0)
+            sf.setPixelSize(qMax(9, sf.pixelSize() - 2));
+        else if (sf.pointSizeF() > 0.0)
+            sf.setPointSizeF(qMax<qreal>(8.0, sf.pointSizeF() - 2.0));
+        else
+            sf.setPixelSize(10);
+        const bool showSort = hdr->isSortIndicatorShown() && hdr->sortIndicatorSection() == col;
+        const int avail = grid->columnWidth(col) - (showSort ? 27 : 14);
+        QCOMPARE(QFontMetrics(pf).elidedText(line0, Qt::ElideRight, avail), line0);
+        QCOMPARE(QFontMetrics(sf).elidedText(line1, Qt::ElideRight, avail), line1);
+    };
+    assertNoHeaderElision(rawGrid, 0, QStringLiteral("CUSTOMER_ID"), QStringLiteral("INT"));
+    assertNoHeaderElision(rawGrid, 1, QStringLiteral("FULL_NAME"), QStringLiteral("VARCHAR(100 BYTE)"));
+    assertNoHeaderElision(rawGrid, 2, QStringLiteral("CITY"), QStringLiteral("VARCHAR(80 BYTE)"));
+    QVERIFY(rawGrid->columnWidth(1) > QFontMetrics(rawGrid->font()).horizontalAdvance(QStringLiteral("林晓")) + 30);
+
+    {
+        const auto cancel = cancellation();
+        auto db = connectDatabase(profile);
+        QVERIFY(db);
+        QVERIFY(db->execute(
+            "CREATE TABLE hdr_wide_tbl (CUSTOMER_ID INT PRIMARY KEY, FULL_NAME VARCHAR(100), CITY VARCHAR(80))",
+            {}, cancel).error.isEmpty());
+        QVERIFY(db->execute(
+            "INSERT INTO hdr_wide_tbl (CUSTOMER_ID, FULL_NAME, CITY) VALUES (1, '林晓', '上海')",
+            {}, cancel).error.isEmpty());
+    }
+    CatalogNode hdrNode;
+    hdrNode.kind = QStringLiteral("table");
+    hdrNode.object = hdrNode.name = QStringLiteral("hdr_wide_tbl");
+    DataPane hdrPane(profile, hdrNode, *service, [profile] { return std::optional{profile}; });
+    hdrPane.setMaxGridColumnWidth(360);
+    hdrPane.resize(1020, 620);
+    hdrPane.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&hdrPane));
+    hdrPane.requestRefresh();
+    QTRY_VERIFY_WITH_TIMEOUT(hdrPane.isLoaded(), 5000);
+    auto *hdrGrid = hdrPane.findChild<QTableView *>(QStringLiteral("dataGrid"));
+    QVERIFY(hdrGrid);
+    assertNoHeaderElision(hdrGrid, 0, QStringLiteral("CUSTOMER_ID"), QStringLiteral("INT"));
+    assertNoHeaderElision(hdrGrid, 1, QStringLiteral("FULL_NAME"),
+                          hdrGrid->model()->headerData(1, Qt::Horizontal, Qt::DisplayRole).toString().section(QLatin1Char('\n'), 1));
+    assertNoHeaderElision(hdrGrid, 2, QStringLiteral("CITY"),
+                          hdrGrid->model()->headerData(2, Qt::Horizontal, Qt::DisplayRole).toString().section(QLatin1Char('\n'), 1));
+    QVERIFY(hdrGrid->columnWidth(1) > QFontMetrics(hdrGrid->font()).horizontalAdvance(QStringLiteral("林晓")) + 30);
+
+    QVERIFY(hdrPane.close());
     QVERIFY(dataPane.close());
     QVERIFY(window.close());
 }
