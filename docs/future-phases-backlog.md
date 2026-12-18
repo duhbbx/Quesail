@@ -25,7 +25,7 @@
 | C-2 | **存量 SQL 批量兼容性评估与改写报告** | 针对异构迁移（Oracle/达梦 -> PG/MySQL/TiDB）批量导入慢 SQL/应用 SQL，按 AST 规则输出「可直接运行 / 自动改写 / 人工改造」报告 | 支持导出可执行的批量改写对照清单与工单草案 |
 | C-3 | **私有化 AI 助手 & AIOps 故障自动归因** | 支持接入内网 Ollama / vLLM / DeepSeek / OpenAI-compatible 私有模型；结合受权 Schema 与 `EXPLAIN` 做 Text-to-SQL、索引优化，以及锁链/慢 SQL 自动归因 | **硬边界**：只向模型发送元数据与脱敏 SQL，绝不外泄业务行数据；AI 生成的变更必须走预检或工单 |
 | C-4 | **NoSQL / Redis / ES 变更前后对比** | **已交付**（`AnalyzeNoSQLObjectDiffs`）：将关系型对象 Diff 扩展至 MongoDB 索引/文档操作、Redis Key 旧值/类型/TTL 探测、ES Mapping 与索引策略分析 | 提交变更前及工单详情中直观查看旧值 vs 新值与风险分析 |
-| C-5 | **多模态工作台与可视化构建器** | 可视化查询构建器（拖拽建 Join/外键下钻）、参数化轻报表看板（`{{param}}`）、流式大文件导入导出与隐写水印、Web 端开发库例程调试与显式事务控制 | 导出包携带可溯源隐写水印；流式导出不阻塞工作台 |
+| C-5 | **多模态工作台与可视化构建器** | **轻报表看板 (`bi_report` / `{{param}}`)、流式导出 + 隐写溯源水印（零宽 Unicode / SQL Tag / JSON）与 ER 数据字典（Markdown/HTML + PII 叠加 + 跨库索引对比）已交付**；可视化查询构建器、Web 例程调试与显式事务控制待后续 | 导出包携带可溯源隐写水印并支持解码反查；流式导出不阻塞工作台 |
 | C-6 | **重点驱动真机验收与离线建模** | 深化国产库（达梦/人大金仓/南大通用/神通/GaussDB/OceanBase）、云数仓（Snowflake/BigQuery/Databricks/Trino/Databend）与 Kafka/RocketMQ/Neo4j/TDengine 能力；桌面端 `.qmodel` 离线 ER 建模与 `quesail-cli` | 驱动与 Worker 内存隔离，核心场景通过真机或容器矩阵回归 |
 
 ---
@@ -35,8 +35,8 @@
 | 编号 | 模块 | 范围与核心交付物 | 技术要点与验收标准 |
 | --- | --- | --- | --- |
 | D-1 | **Edge Agent 跨 VPC 穿透与多级跳板机网域** | 纯 Go 静态单二进制 `quesail-edge` 反向 mTLS 隧道接入无公网 IP 机房；平台级网域与多级链式跳板拓扑（支持故障切换） | 防火墙无需开入站端口；按网域路由 SQL、SSH 与巡检 |
-| D-2 | **PAM 特权账号自动改密与 JIT 限时提权** | **PAM 自动改密轮换已交付（D-Phase 2）**（`pam_rotation_policy`/`pam_rotation_log`、方言 `ALTER USER` + SSH `chpasswd` 双向校验改密、Step-Up MFA 与踢出旧会话）；外部 HashiCorp Vault / KMS 对接与更细粒度 JIT 续期强化待后续 | 改密先验活再写入托管库，失败保留原密文且绝不落盘明文 |
-| D-3 | **SSH 实时协同/强断与 RDP/VNC 图形堡垒** | SSH WS 实时旁观/协同（含 `sshguard` 策略保护与一键强断）**已交付（D-Phase 1）**；集成 `guacd` 在浏览器访问 RDP/VNC 与图形录像待后续（D-Phase 3） | 全部桌面图形与终端操作纳入统一审计与录屏回放 |
+| D-2 | **PAM 特权账号自动改密与 JIT 限时提权** | **PAM 自动改密轮换已交付（D-Phase 2），外部 HashiCorp Vault KV v2 KMS 对接与双向同步已交付（D-Phase 3）**；更细粒度 JIT 续期强化待后续 | 改密先验活再写入托管库并支持自动双写同步至 Vault，失败保留原密文且绝不落盘明文 |
+| D-3 | **SSH 实时协同/强断与 RDP/VNC 图形堡垒** | SSH WS 实时旁观/协同（含 `sshguard` 策略保护与一键强断）**已交付（D-Phase 1）**；**集成 `guacd` 在浏览器访问 RDP/VNC 图形桌面堡垒机（含防泄密水印与强断）已交付（D-Phase 3）** | 全部桌面图形与终端操作纳入统一审计 |
 | D-4 | **PII 自动发现、防篡改哈希审计与 SIEM 对接** | PII 定时自动发现巡检、SHA-256 防篡改哈希链验签、Syslog (RFC5424/CEF)/Webhook SIEM 与增强 Prometheus `/metrics` **已交付（D-Phase 1）**；OpenTelemetry trace 待后续 | 敏感列未授权直接被拦截或动态脱敏；审计链篡改可检出 |
 | D-5 | **外部 IM 审批卡片与 GitOps 变更流水线** | **IM 审批卡片已交付（D-Phase 1），GitOps PR 变更流水线已交付（D-Phase 2）**（GitHub/GitLab 签名 Webhook、PR SQL 预检/Diff 评论与合并自动建单） | 卡片与 Git Webhook 均具备签名校验与幂等执行 |
-| D-6 | **定期备份自动恢复演练与 K8s Helm HA** | OpenAPI 3.0.3 **已交付（D-Phase 1）**；**Redis 跨副本事件总线、S3/OSS/MinIO 录制存储与 K8s Helm 多副本 HA Chart 已交付（D-Phase 2）**；定期备份恢复演练与 Terraform Provider 待后续（D-Phase 3） | 多副本 SSE/文件存储无本地盘分裂；支持 HPA 与 PDB 零中断升级 |
+| D-6 | **定期备份自动恢复演练与 K8s Helm HA** | OpenAPI 3.0.3 **已交付（D-Phase 1）**；Redis/S3/Helm HA **已交付（D-Phase 2）**；**沙箱定期备份自动恢复演练、RTO 验收证明、Terraform HCL 导出与 Provider SDK (`deploy/terraform/terraform-provider-quesail`) 已交付（D-Phase 3）** | 多副本无本地盘分裂；备份恢复演练产出可执行性与 RTO 证明 |
