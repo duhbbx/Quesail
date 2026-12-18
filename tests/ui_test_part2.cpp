@@ -37,7 +37,7 @@ void UiTest::routineDiagnosticsCheckScopesAndCurrentCatalogWithoutExecuting() {
     const QString cursor =
         "DELIMITER //\nCREATE PROCEDURE p() BEGIN DECLARE v INT; "
         "DECLARE row_cursor CURSOR FOR SELECT 1; FETCH row_cursor INTO v; END//";
-    const auto cursorCheck = checkEditorSql(cursor, DatabaseKind::MySQL, "owned", "owned", token);
+    const auto cursorCheck = checkEditorSql(cursor, DatabaseKind::MySQL, "owned", "owned", token, {}, false, {}, {}, false);
     QCOMPARE(cursorCheck.diagnostics.size(), 1);
     QVERIFY(!cursorCheck.diagnostics.front().error);
     QVERIFY(cursorCheck.status.contains("游标运行提示"));

@@ -323,8 +323,8 @@ void UiTest::localSqlChecksDistinguishUnsupportedAndBoundWork(){
     QCOMPARE(anonymousPg.mid(result.diagnostics.front().begin,
                              result.diagnostics.front().end-result.diagnostics.front().begin),
              QString("item.missing"));
-    const QString anonymousOra = "<<outer_block>> DECLARE n NUMBER; BEGIN "
-                                 "FOR item IN (SELECT 1 AS id FROM dual) LOOP n := item.missing; END LOOP; END;";
+    const QString anonymousOra = "<<outer_block>> DECLARE n NUMBER := 0; BEGIN FOR item IN (SELECT 1 AS id FROM dual) "
+                                 "LOOP n := item.missing; END LOOP; IF n > 0 THEN NULL; END IF; END;";
     result=checkEditorSql(anonymousOra,DatabaseKind::Oracle,"owned","OWNED",cancel);
     QCOMPARE(result.diagnostics.size(),1);
     QVERIFY(result.diagnostics.front().error);

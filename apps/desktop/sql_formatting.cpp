@@ -122,7 +122,7 @@ public:
       } else {
         const auto cstFmt = quesail::sql::cst::formatSqlCstPreservingTrivia(
             dialect, utf8Source, styleToUse, options);
-        if (cstFmt.ok) {
+        if (cstFmt.ok && !(cstFmt.formattedStatements == 0 && cstFmt.verbatimErrorStatements > 0)) {
           result.sql = cstFmt.sql;
           result.syntaxSupported = true;
         } else {

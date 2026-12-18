@@ -7460,9 +7460,9 @@ private slots:
             auto sql = tableChangeSql(profile,baseline,draft);
             QCOMPARE(sql.size(),4);
             QVERIFY(sql[0].contains("UNIQUE (\"id\")"));
-            QVERIFY(sql[1].contains(kind==K::Firebird ? "REFERENCES \"Test Table\"" :
+            QVERIFY(sql[3].contains(kind==K::Firebird ? "REFERENCES \"Test Table\"" :
                                  "REFERENCES \"Test Schema\".\"Test Table\""));
-            QCOMPARE(sql[1].contains("ON UPDATE NO ACTION"),kind!=K::OceanBaseOracle);
+            QCOMPARE(sql[3].contains("ON UPDATE NO ACTION"),kind!=K::OceanBaseOracle);
             QVERIFY(std::any_of(sql.cbegin(),sql.cend(),[](const auto& line) { return line.contains("CHECK (\"id\" > 0)"); }));
             QVERIFY(nodeActions("tables",false,kind).contains(A::NewTable));
             QVERIFY(nodeActions("table",false,kind).contains(A::AlterTable));

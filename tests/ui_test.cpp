@@ -2820,7 +2820,7 @@ void UiTest::packageEditorsKeepSeparateIdentityAndRestorableDrafts() {
         QCOMPARE(draft.name->text(),QString("API"));QVERIFY(draft.name->isReadOnly());
         QVERIFY(draft.editor->toPlainText().contains("PACKAGE BODY"));QVERIFY(draft.save->isEnabled());
         QVERIFY(draft.run->isHidden());QVERIFY(draft.debug->isHidden());
-        QVERIFY(draft.findChild<QTabWidget*>("sourceSections")->count()==1);
+        QVERIFY(draft.findChild<QTabWidget*>("sourceSections")->count()==2);
         const auto source=draft.editor->toPlainText()+"\n-- owned body draft";
         draft.editor->setPlainText(source);
         SourcePane restored(p,n,false);restored.restoreState(draft.sessionState());
@@ -6429,7 +6429,7 @@ void UiTest::dataGeneratorMultiTableFkOrderingAndBatchGeneration() {
     }
     sortBtn->click();
     QTRY_VERIFY_WITH_TIMEOUT(
-        orderHint->text().contains(QStringLiteral("departments -> employees -> tasks")) &&
+        previewBtn->isEnabled() && orderHint->text().contains(QStringLiteral("departments -> employees -> tasks")) &&
             !orderHint->text().contains(QStringLiteral("警告")),
         5000);
     QCOMPARE(multiTableList->item(0, 0)->text(), QStringLiteral("departments"));

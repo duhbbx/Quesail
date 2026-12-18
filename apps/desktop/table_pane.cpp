@@ -525,7 +525,7 @@ public:
     enum Mode { Single, Fields, IndexTerms, Expression };
 
     ReferenceSelect(Mode mode, K driver, QWidget* parent) : Select(parent), mode_(mode), driver_(driver) {
-        setObjectName("tableReferenceSelect");
+        setObjectName("tableReferenceSelect"); setSearchMode(SearchMode::Never);
         setEditable(true);
         setInsertPolicy(QComboBox::NoInsert);
         if (mode_ == Single) enableTextFilter();
@@ -649,7 +649,7 @@ public:
 
     void showPopup() override {
         Select::showPopup();
-        popupShown_ = view() && view()->isVisible();
+        popupShown_ = isPopupCurrentlyOpen();
     }
     void hidePopup() override {
         Select::hidePopup();
