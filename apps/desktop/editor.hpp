@@ -11,6 +11,7 @@
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include "editor_diagnostics.hpp"
 #include "editor_completion.hpp"
+#include "sql_workspace_usages_dialog.hpp"
 #include <functional>
 #include <optional>
 namespace quesail { struct ObjectIdentifierAtCursor; }
@@ -179,6 +180,7 @@ public:
     bool renameSqlAliasAtCursor(const QString &newAlias = {});
     bool renameSymbolAtCursor(const QString &newName = {});
     bool runRefactoring(quesail::sql::compiler::RefactoringKind kind);
+    void setWorkspaceDocumentProvider(std::function<QVector<WorkspaceSqlDocument>()> provider);
     void goToLine();
     void copyCodeScreenshot();
     void saveCodeScreenshot();
@@ -422,6 +424,7 @@ private:
     QCheckBox *findCase_=nullptr,*findWord_=nullptr;
     QLabel* findStatus_=nullptr;
     QWidget* replaceRow_=nullptr;
+    std::function<QVector<WorkspaceSqlDocument>()> workspaceDocumentProvider_;
     void transformLines(int operation);
 };
 

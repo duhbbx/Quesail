@@ -1,4 +1,7 @@
 #include "ui_test.hpp"
+#include "sql_workspace_usages_dialog.hpp"
+#include "quesail/sql/compiler/refactoring_engine.hpp"
+#include <QInputDialog>
 
 void UiTest::routineDiagnosticsCheckScopesAndCurrentCatalogWithoutExecuting() {
     using namespace quesail;auto token=std::make_shared<std::atomic_bool>(false);
@@ -13,7 +16,7 @@ void UiTest::routineDiagnosticsCheckScopesAndCurrentCatalogWithoutExecuting() {
     const QString nested =
         "DELIMITER $$\nCREATE FUNCTION f_get_quantity(_id INT) RETURNS INT READS SQL DATA\n"
         "BEGIN IF _id > 0 THEN RETURN (SELECT SUM(id) FROM t_activity WHERE id = _id);\n"
-        "ELSE RETURN (SELECT SUM(id) FROM t_activity); END IF;\n"
+        "ELSEIF _id < 0 THEN RETURN (SELECT SUM(id) FROM t_activity); END IF;\n"
         "IF _id = 0 THEN RETURN 1; END IF; END$$";
     good = checkEditorSql(nested, DatabaseKind::MySQL, "owned", "owned", token);
     QVERIFY2(good.diagnostics.isEmpty(), qPrintable(good.status));
@@ -2812,6 +2815,135 @@ void UiTest::sqlConversionShowsFidelityReportAndCanonicalMatrix() {
     deadline.stop();
     QVERIFY2(failure.isEmpty(), qPrintable(failure));
     QCOMPARE(stage, 2);
+
+    // Phase 57 + 闭环 1: verify Portable mode + topological schema conversion in SqlConversionDialog
+    const QString dmTopoSql = QStringLiteral(
+        "CREATE VIEW v_ord AS SELECT id, cust_id FROM orders;\n"
+        "CREATE TABLE orders (\n"
+        "  id NUMBER(10,0) NOT NULL PRIMARY KEY,\n"
+        "  cust_id NUMBER(10,0) NOT NULL,\n"
+        "  CONSTRAINT fk_ord_cust FOREIGN KEY (cust_id) REFERENCES customers (id)\n"
+        ") STORAGE(ON \"MAIN\", CLUSTERBTR);\n"
+        "CREATE TABLE customers (\n"
+        "  id NUMBER(10,0) NOT NULL PRIMARY KEY,\n"
+        "  last_order_id NUMBER(10,0),\n"
+        "  CONSTRAINT fk_cust_ord FOREIGN KEY (last_order_id) REFERENCES orders (id)\n"
+        ");\n");
+    int topoStage = 0;
+    QString topoFailure;
+    QTimer topoPoll;
+    topoPoll.setInterval(15);
+    connect(&topoPoll, &QTimer::timeout, this, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog || dialog->objectName() != "sqlConversionDialog") return;
+        auto *dialect = dialog->findChild<QComboBox *>("conversionTargetDialect");
+        auto *modeBox = dialog->findChild<QComboBox *>("conversionMode");
+        auto *topoCheck = dialog->findChild<QCheckBox *>("conversionTopologicalSchema");
+        auto *fidelity = dialog->findChild<QLabel *>("conversionFidelitySummary");
+        auto *start = dialog->findChild<QToolButton *>("convertSqlNow");
+        auto *output = dialog->findChild<QPlainTextEdit *>("conversionOutput");
+        if (!dialect || !modeBox || !topoCheck || !fidelity || !start || !output) {
+            topoFailure = "missing Portable/topological conversion controls";
+            dialog->reject();
+            return;
+        }
+        if (!start->isEnabled()) return;
+        if (topoStage == 0) {
+            dialect->setCurrentIndex(dialect->findData(int(Dialect::PostgreSQL)));
+            modeBox->setCurrentIndex(modeBox->findData(int(ConversionMode::Portable)));
+            topoCheck->setChecked(true);
+            topoStage = 1;
+            start->click();
+        } else {
+            const QString outSql = output->toPlainText();
+            if (!outSql.contains("Stage 2") || !outSql.contains("ALTER TABLE") ||
+                !outSql.contains("FOREIGN KEY") || fidelity->text().isEmpty()) {
+                topoFailure = "topological Portable output missing Stage 2 / deferred FK / fidelity";
+            } else {
+                topoStage = 2;
+            }
+            dialog->accept();
+        }
+    });
+    QTimer topoDeadline;
+    topoDeadline.setSingleShot(true);
+    connect(&topoDeadline, &QTimer::timeout, this, [&] {
+        topoFailure = "Portable topological conversion test timed out";
+        if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) dialog->reject();
+    });
+    topoPoll.start();
+    topoDeadline.start(8000);
+    showSqlConversion(nullptr, Dialect::Oracle, dmTopoSql, {}, {}, {}, {},
+                      quesail::DatabaseKind::Dameng, {});
+    topoPoll.stop();
+    topoDeadline.stop();
+    QVERIFY2(topoFailure.isEmpty(), qPrintable(topoFailure));
+    QCOMPARE(topoStage, 2);
+
+    // Phase 56/58 + 闭环 1: verify multi-tab SafeRenameSymbol via SqlWorkspaceStubIndex + SqlRefactoringPreviewDialog
+    SqlEditor tab1;
+    SqlEditor tab2;
+    tab1.setDiagnosticContext(quesail::DatabaseKind::PostgreSQL, "app", "public");
+    tab2.setDiagnosticContext(quesail::DatabaseKind::PostgreSQL, "app", "public");
+    tab1.setPlainText(QStringLiteral("SELECT c.id FROM customers c;"));
+    tab2.setPlainText(QStringLiteral("SELECT count(*) FROM customers;"));
+    {
+        auto c = tab1.textCursor();
+        c.setPosition(tab1.toPlainText().indexOf(QStringLiteral("customers")));
+        tab1.setTextCursor(c);
+    }
+    auto provider = [&]() {
+        QVector<WorkspaceSqlDocument> docs;
+        for (int i = 0; i < 2; ++i) {
+            WorkspaceSqlDocument doc;
+            SqlEditor *ed = (i == 0) ? &tab1 : &tab2;
+            doc.uri = QStringLiteral("query://tab%1").arg(i + 1);
+            doc.title = doc.uri;
+            doc.kind = WorkspaceDocKind::QueryTab;
+            doc.dialect = Dialect::PostgreSQL;
+            doc.sql = ed->toPlainText();
+            doc.editor = ed;
+            docs.push_back(std::move(doc));
+        }
+        return docs;
+    };
+    tab1.setWorkspaceDocumentProvider(provider);
+    tab2.setWorkspaceDocumentProvider(provider);
+
+    bool renameInputHandled = false;
+    bool renamePreviewHandled = false;
+    QTimer renamePoll;
+    renamePoll.setInterval(15);
+    connect(&renamePoll, &QTimer::timeout, this, [&] {
+        auto *w = QApplication::activeModalWidget();
+        if (!w) return;
+        if (!renameInputHandled) {
+            if (auto *input = qobject_cast<QInputDialog *>(w)) {
+                renameInputHandled = true;
+                input->setTextValue(QStringLiteral("clients"));
+                input->accept();
+                return;
+            }
+        }
+        if (auto *preview = qobject_cast<QDialog *>(w);
+            preview && preview->objectName() == QLatin1String("sqlRefactoringPreviewDialog")) {
+            auto *applyBtn = preview->findChild<QPushButton *>(QStringLiteral("refactoringApplyButton"));
+            if (!applyBtn || !applyBtn->isEnabled()) {
+                preview->reject();
+                return;
+            }
+            renamePreviewHandled = true;
+            applyBtn->click();
+        }
+    });
+    renamePoll.start();
+    const bool renamed = tab1.runRefactoring(RefactoringKind::SafeRenameSymbol);
+    renamePoll.stop();
+    QVERIFY(renameInputHandled);
+    QVERIFY(renamePreviewHandled);
+    QVERIFY(renamed);
+    QVERIFY(tab1.toPlainText().contains(QStringLiteral("FROM clients c")));
+    QVERIFY(tab2.toPlainText().contains(QStringLiteral("FROM clients;")));
 }
 
 void UiTest::localOptimizationUsesTheQueryServerVersion() {

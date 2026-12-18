@@ -3,6 +3,7 @@
 #include "quesail/sql/compiler/quick_fix.hpp"
 #include "quesail/sql/compiler/refactoring_engine.hpp"
 #include "quesail/sql/compiler/symbol_info.hpp"
+#include "quesail/sql/compiler/workspace_index.hpp"
 #include "quesail/sql/compiler/symbol_graph.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
 #include "quesail/sql/optimizer/compilation_cache.hpp"
@@ -15,6 +16,7 @@
 #include "json_code_view.hpp"
 #include "sql_i18n_adapter.hpp"
 #include "sql_refactoring_preview_dialog.hpp"
+#include "sql_workspace_usages_dialog.hpp"
 #include "components.hpp"
 #include <QApplication>
 #include <QGuiApplication>
@@ -3775,6 +3777,10 @@ int SqlEditor::applyAllQuickFixes() {
   return appliedCount;
 }
 
+void SqlEditor::setWorkspaceDocumentProvider(std::function<QVector<WorkspaceSqlDocument>()> provider) {
+  workspaceDocumentProvider_ = std::move(provider);
+}
+
 bool SqlEditor::runRefactoring(quesail::sql::compiler::RefactoringKind kind) {
   if (isReadOnly() || largeDocument_)
     return false;
@@ -3794,6 +3800,25 @@ bool SqlEditor::runRefactoring(quesail::sql::compiler::RefactoringKind kind) {
   req.uri = "file:///current.sql";
   req.source.assign(bytes.constData(), std::size_t(bytes.size()));
   req.selection = {byteBegin, byteEnd};
+
+  QVector<WorkspaceSqlDocument> wsDocs;
+  quesail::sql::compiler::SqlWorkspaceStubIndex wsIndex;
+  bool hasWorkspace = false;
+  if (workspaceDocumentProvider_) {
+    wsDocs = workspaceDocumentProvider_();
+    for (const auto &doc : wsDocs) {
+      if (doc.uri.isEmpty())
+        continue;
+      const QByteArray docBytes = doc.sql.toUtf8();
+      wsIndex.upsertDocument(
+          doc.uri.toStdString(), doc.kind, doc.dialect,
+          std::string_view(docBytes.constData(), std::size_t(docBytes.size())),
+          doc.language);
+      if (doc.editor == this)
+        req.uri = doc.uri.toStdString();
+      hasWorkspace = true;
+    }
+  }
 
   if (kind == quesail::sql::compiler::RefactoringKind::ExtractCte) {
     bool ok = false;
@@ -3825,8 +3850,8 @@ bool SqlEditor::runRefactoring(quesail::sql::compiler::RefactoringKind kind) {
   quesail::MetadataCatalog cat(compilerMetadata_);
   const quesail::sql::compiler::NameResolutionContext ctx{
       diagnosticDatabase_.toStdString(), diagnosticSchema_.toStdString(), dialect};
-  const auto plan = quesail::sql::compiler::planRefactoring(
-      req, compilerMetadata_ ? &cat : nullptr, nullptr, ctx);
+  auto plan = quesail::sql::compiler::planRefactoring(
+      req, compilerMetadata_ ? &cat : nullptr, hasWorkspace ? &wsIndex : nullptr, ctx);
   if (!plan.applicable && plan.conflicts.empty()) {
     QMessageBox::information(
         this,
@@ -3835,25 +3860,71 @@ bool SqlEditor::runRefactoring(quesail::sql::compiler::RefactoringKind kind) {
     return false;
   }
 
+  QHash<QString, int> wsDocIndexByUri;
+  for (int i = 0; i < wsDocs.size(); ++i)
+    wsDocIndexByUri.insert(wsDocs[i].uri, i);
+
+  for (auto &fe : plan.fileEdits) {
+    if (fe.uri == req.uri || !fe.previewBefore.empty())
+      continue;
+    const QString feUri = QString::fromStdString(fe.uri);
+    const int idx = wsDocIndexByUri.value(feUri, -1);
+    if (idx < 0)
+      continue;
+    std::string before = wsDocs[idx].sql.toUtf8().toStdString();
+    std::string after = before;
+    auto sortedEdits = fe.edits;
+    std::sort(sortedEdits.begin(), sortedEdits.end(),
+              [](const quesail::sql::compiler::TextEdit &a,
+                 const quesail::sql::compiler::TextEdit &b) {
+                return a.range.begin != b.range.begin
+                    ? a.range.begin > b.range.begin
+                    : a.range.end > b.range.end;
+              });
+    for (const auto &e : sortedEdits) {
+      if (e.range.end <= after.size() && e.range.begin <= e.range.end)
+        after.replace(e.range.begin, e.range.end - e.range.begin, e.replacement);
+    }
+    fe.previewBefore = std::move(before);
+    fe.previewAfter = std::move(after);
+  }
+
   SqlRefactoringPreviewDialog dlg(plan, this);
   if (dlg.exec() != QDialog::Accepted)
     return false;
 
-  SqlQuickFix qf;
-  qf.id = QString::fromStdString(plan.id);
-  qf.title = quesail::desktop::localizeSqlQuickFixTitle(qf.id, QString::fromStdString(plan.title));
-  for (const auto &fe : plan.fileEdits) {
-    if (fe.uri != req.uri)
-      continue;
+  const auto toQuickFix = [&](const quesail::sql::compiler::RefactoringFileEdit &fe,
+                              const QByteArray &utf8Bytes) {
+    SqlQuickFix qf;
+    qf.id = QString::fromStdString(plan.id);
+    qf.title = quesail::desktop::localizeSqlQuickFixTitle(
+        qf.id, QString::fromStdString(plan.title));
     for (const auto &e : fe.edits) {
-      if (e.range.end > std::size_t(bytes.size()) || e.range.begin > e.range.end)
+      if (e.range.end > std::size_t(utf8Bytes.size()) || e.range.begin > e.range.end)
         continue;
-      const int b = QString::fromUtf8(bytes.constData(), int(e.range.begin)).size();
-      const int en = QString::fromUtf8(bytes.constData(), int(e.range.end)).size();
+      const int b = QString::fromUtf8(utf8Bytes.constData(), int(e.range.begin)).size();
+      const int en = QString::fromUtf8(utf8Bytes.constData(), int(e.range.end)).size();
       qf.edits.push_back({b, en, QString::fromStdString(e.replacement)});
     }
+    return qf;
+  };
+
+  bool anyApplied = false;
+  for (const auto &fe : plan.fileEdits) {
+    if (fe.uri == req.uri) {
+      if (applyQuickFix(toQuickFix(fe, bytes)))
+        anyApplied = true;
+      continue;
+    }
+    const QString feUri = QString::fromStdString(fe.uri);
+    const int idx = wsDocIndexByUri.value(feUri, -1);
+    if (idx < 0 || !wsDocs[idx].editor || wsDocs[idx].editor->isReadOnly())
+      continue;
+    const QByteArray targetBytes = wsDocs[idx].sql.toUtf8();
+    if (wsDocs[idx].editor->applyQuickFix(toQuickFix(fe, targetBytes)))
+      anyApplied = true;
   }
-  return applyQuickFix(qf);
+  return anyApplied;
 }
 
 bool SqlEditor::renameSymbolAtCursor(const QString &newName) {

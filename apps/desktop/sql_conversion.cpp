@@ -3,6 +3,7 @@
 #include "quesail/database_sql.hpp"
 #include "sql_conversion.hpp"
 #include "quesail/sql/compiler/conversion_matrix.hpp"
+#include "quesail/sql/compiler/schema_migration_pipeline.hpp"
 #include "editor_offsets.hpp"
 #include "components.hpp"
 #include "editor.hpp"
@@ -69,6 +70,21 @@ QString changeReason(sc::ConversionChangeKind kind) {
   }
   return {};
 }
+QString localizeFidelityLevel(sc::FidelityLevel level) {
+  switch (level) {
+  case sc::FidelityLevel::Exact:
+    return quesail::trText(QStringLiteral("完全一致"));
+  case sc::FidelityLevel::SemanticallyEquivalent:
+    return quesail::trText(QStringLiteral("语义等价"));
+  case sc::FidelityLevel::Approximate:
+    return quesail::trText(QStringLiteral("近似降级"));
+  case sc::FidelityLevel::ManualReviewRequired:
+    return quesail::trText(QStringLiteral("需人工复核"));
+  case sc::FidelityLevel::Unsupported:
+    return quesail::trText(QStringLiteral("不支持"));
+  }
+  return QString::fromStdString(sc::fidelityLevelName(level));
+}
 QThreadPool &conversionPool() {
   static QThreadPool p;
   static bool init = [] {
@@ -91,6 +107,8 @@ public:
   QString text, fromQualifier, toQualifier;
   bool allowDdl = false;
   bool enableCanonicalMatrix = false;
+  sc::ConversionMode mode = sc::ConversionMode::Strict;
+  bool topologicalSchema = false;
   sc::NameResolutionContext names;
   quesail::MetadataSnapshotPtr snapshot;
   std::shared_ptr<std::atomic_bool> cancel =
@@ -125,23 +143,45 @@ public:
       options.targetLanguage->limits.sourceBytes = options.generation.maxBytes;
       options.allowDdlTransactionChange = allowDdl;
       options.enableCanonicalFunctionMatrix = enableCanonicalMatrix;
+      options.mode = mode;
       if (!fromQualifier.isEmpty())
         options.qualifiers.push_back(
             {{fromQualifier.toStdString()},
              toQualifier.isEmpty()
                  ? std::vector<std::string>{}
                  : std::vector<std::string>{toQualifier.toStdString()}});
-      result =
-          sc::convertSql(source, target, text.toUtf8().toStdString(), options);
-      if(result.ok()) {
-        sc::FormatOptions format;
-        format.language=*options.targetLanguage;
-        format.language.limits.sourceBytes=options.generation.maxBytes;
-        format.maxOutputBytes=options.generation.maxBytes;
-        format.shouldStop=options.language.shouldStop;
-        auto formatted=sc::formatSql(target,result.sql,style,format);
-        if(formatted.ok())result.sql=std::move(formatted.sql);
-        else result.notes.emplace_back("目标 SQL 已验证，格式化超出时间或资源限制，保留生成的 SQL。");
+      if (topologicalSchema) {
+        const auto topo = sc::planTopologicalSchemaConversion(
+            source, target, text.toUtf8().toStdString(), options);
+        result.sql = topo.combinedSql;
+        result.targetValidated = topo.targetValidated;
+        result.diagnostics = topo.diagnostics;
+        result.fidelity = topo.fidelity;
+        result.notes.push_back(
+            quesail::trText(QStringLiteral("已按依赖拓扑完成 %1 个对象的分阶段编排与转换"))
+                .arg(qulonglong(topo.items.size()))
+                .toStdString());
+        if (topo.cyclicForeignKeysDeferred > 0) {
+          result.notes.push_back(
+              quesail::trText(QStringLiteral("整库拓扑迁库已自动拆分 %1 处循环外键为延迟 ALTER TABLE 语句"))
+                  .arg(qulonglong(topo.cyclicForeignKeysDeferred))
+                  .toStdString());
+        }
+      } else {
+        result =
+            sc::convertSql(source, target, text.toUtf8().toStdString(), options);
+        if (result.ok()) {
+          sc::FormatOptions format;
+          format.language = *options.targetLanguage;
+          format.language.limits.sourceBytes = options.generation.maxBytes;
+          format.maxOutputBytes = options.generation.maxBytes;
+          format.shouldStop = options.language.shouldStop;
+          auto formatted = sc::formatSql(target, result.sql, style, format);
+          if (formatted.ok())
+            result.sql = std::move(formatted.sql);
+          else
+            result.notes.emplace_back("目标 SQL 已验证，格式化超出时间或资源限制，保留生成的 SQL。");
+        }
       }
     } catch (const std::exception &e) {
       result.diagnostics.push_back(
@@ -164,7 +204,7 @@ class ConversionDialog final : public quesail::ui::Dialog {
   quesail::MetadataSnapshotPtr snapshot;
   sc::FormatStyle formatting;
   quesail::ui::Select *sourceDialect, *targetDialect, *targetVersion, *targetCompatibility;
-  quesail::ui::Select *sourceAnsiNulls, *targetAnsiNulls;
+  quesail::ui::Select *sourceAnsiNulls, *targetAnsiNulls, *conversionMode;
   QLabel *compatibilityLabel;
   QLabel *sourceAnsiNullsLabel, *targetAnsiNullsLabel;
   SqlEditor *source;
@@ -174,7 +214,7 @@ class ConversionDialog final : public quesail::ui::Dialog {
   QLabel *status, *fidelitySummary;
   quesail::ui::Button *convert, *cancel, *copy, *save;
   quesail::ui::TextInput *from, *to;
-  QCheckBox *ddl, *canonicalMatrix;
+  QCheckBox *ddl, *canonicalMatrix, *topologicalPipeline;
   std::shared_ptr<std::atomic_bool> active;
   std::uint64_t revision = 0;
   sc::ServerVersionOptions currentSourceVersions() const {
@@ -291,6 +331,8 @@ class ConversionDialog final : public quesail::ui::Dialog {
     task->snapshot = snapshot;
     task->allowDdl = ddl->isChecked();
     task->enableCanonicalMatrix = canonicalMatrix->isChecked();
+    task->mode = static_cast<sc::ConversionMode>(conversionMode->currentData().toInt());
+    task->topologicalSchema = topologicalPipeline->isChecked();
     task->fromQualifier = from->text().trimmed();
     task->toQualifier = to->text().trimmed();
     active = task->cancel;
@@ -314,7 +356,7 @@ class ConversionDialog final : public quesail::ui::Dialog {
                 fid.equivalentCount > 0 || fid.exactCount > 0) {
               fidelitySummary->setText(
                   quesail::trText(QStringLiteral("保真度评估（%1）：完全一致 %2 · 等价 %3 · 近似 %4 · 需人工复核 %5 · 不支持 %6"))
-                      .arg(QString::fromStdString(sc::fidelityLevelName(fid.overall)))
+                      .arg(localizeFidelityLevel(fid.overall))
                       .arg(qulonglong(fid.exactCount))
                       .arg(qulonglong(fid.equivalentCount))
                       .arg(qulonglong(fid.approximateCount))
@@ -325,7 +367,19 @@ class ConversionDialog final : public quesail::ui::Dialog {
             }
           };
           if (!result.ok()) {
-            status->setText("转换失败：未生成部分结果。点击下方诊断定位原文。");
+            const bool hasPartialOutput = result.partial() && !result.sql.empty();
+            if (hasPartialOutput) {
+              output->setSourceSql(QString::fromStdString(result.sql));
+              copy->setEnabled(true);
+              save->setEnabled(true);
+              status->setText(
+                  quesail::trText(QStringLiteral("部分语句已转换（等价 %1 · 降级 %2 · 需人工 %3），点击下方诊断定位原文。"))
+                      .arg(qulonglong(result.equivalentStatements))
+                      .arg(qulonglong(result.degradedStatements))
+                      .arg(qulonglong(result.manualStatements)));
+            } else {
+              status->setText("转换失败：未生成部分结果。点击下方诊断定位原文。");
+            }
             showFidelity(result.fidelity);
             const auto bytes = source->toPlainText().toUtf8();
             sc::SourceBuffer buffer(bytes.toStdString());
@@ -348,7 +402,7 @@ class ConversionDialog final : public quesail::ui::Dialog {
           if (fidelitySummary->text().isEmpty()) {
             fidelitySummary->setText(
                 quesail::trText(QStringLiteral("保真度评估：%1"))
-                    .arg(QString::fromStdString(sc::fidelityLevelName(result.fidelity.overall))));
+                    .arg(localizeFidelityLevel(result.fidelity.overall)));
           }
           output->setSourceSql(QString::fromStdString(result.sql));
           if (result.modelReportTruncated) {
@@ -378,7 +432,7 @@ class ConversionDialog final : public quesail::ui::Dialog {
             const auto line = buffer.position(entry.range.begin).line;
             auto *item = new QListWidgetItem(
                 quesail::trText(QStringLiteral("[%1 · %2] 语句 %3 · 第 %4 行\n%5 → %6\n%7"))
-                    .arg(QString::fromStdString(sc::fidelityLevelName(entry.level)),
+                    .arg(localizeFidelityLevel(entry.level),
                          QString::fromStdString(entry.category))
                     .arg(qulonglong(entry.statement))
                     .arg(qulonglong(line))
@@ -496,17 +550,29 @@ public:
     mappings->addWidget(to);
     layout->addLayout(mappings);
     auto *optionsRow = new QHBoxLayout;
-    ddl = new QCheckBox(
-        "允许 DDL 事务行为变化（隐式提交 / 可回滚不同，须人工审核）");
-    ddl->setObjectName("conversionAllowDdlTransactionChange");
+    optionsRow->addWidget(new QLabel("转换模式"));
+    conversionMode = new quesail::ui::Select;
+    conversionMode->setObjectName("conversionMode");
+    conversionMode->addItem("严格模式（语义等价）", int(sc::ConversionMode::Strict));
+    conversionMode->addItem("可移植迁移模式（Portable）", int(sc::ConversionMode::Portable));
+    conversionMode->addItem("尽力转换（带人工标注）", int(sc::ConversionMode::BestEffortAnnotated));
+    optionsRow->addWidget(conversionMode);
+    topologicalPipeline = new QCheckBox("按依赖拓扑重排整库脚本");
+    topologicalPipeline->setObjectName("conversionTopologicalSchema");
+    topologicalPipeline->setToolTip(
+        "按序列/类型、表、视图、索引与循环外键、过程/触发器顺序编排整库迁移脚本");
+    optionsRow->addWidget(topologicalPipeline);
     canonicalMatrix = new QCheckBox("启用规范函数与跨方言映射矩阵");
     canonicalMatrix->setObjectName("conversionCanonicalFunctionMatrix");
     canonicalMatrix->setToolTip(
         "启用后尝试通过规范函数矩阵映射跨方言内建函数并输出保真度评估。");
-    optionsRow->addWidget(ddl);
     optionsRow->addWidget(canonicalMatrix);
     optionsRow->addStretch();
     layout->addLayout(optionsRow);
+    ddl = new QCheckBox(
+        "允许 DDL 事务行为变化（隐式提交 / 可回滚不同，须人工审核）");
+    ddl->setObjectName("conversionAllowDdlTransactionChange");
+    layout->addWidget(ddl);
     auto *splitter = new QSplitter;
     auto *left = new QWidget;
     auto *leftLayout = new QVBoxLayout(left);
@@ -603,6 +669,8 @@ public:
     connect(targetAnsiNulls, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { invalidate(); });
     connect(ddl, &QCheckBox::toggled, this, [this] { invalidate(); });
     connect(canonicalMatrix, &QCheckBox::toggled, this, [this] { invalidate(); });
+    connect(conversionMode, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { invalidate(); });
+    connect(topologicalPipeline, &QCheckBox::toggled, this, [this] { invalidate(); });
     const auto locate = [this](QListWidgetItem *item) {
           if (!item->data(Qt::UserRole).isValid())
             return;

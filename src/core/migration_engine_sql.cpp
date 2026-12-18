@@ -2788,6 +2788,51 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
         }
     }
     if (kind == MigrationObjectKind::Procedure || kind == MigrationObjectKind::Function) {
+        if (const auto srcD = compilerDialectFor(sourceKind), dstD = compilerDialectFor(targetKind);
+            srcD && dstD) {
+            try {
+                sql::compiler::ConversionOptions pOpts;
+                if (const auto sp = compilerProfileFor(sourceKind))
+                    pOpts.language.extension = sp->extension;
+                sql::compiler::LanguageOptions pTl;
+                pTl.extension = compilerExtensionFor(targetKind);
+                pOpts.targetLanguage = pTl;
+                pOpts.mode = sql::compiler::ConversionMode::Portable;
+                pOpts.enableCanonicalFunctionMatrix = true;
+                pOpts.allowDdlTransactionChange = true;
+                pOpts.maxModelBytes = 0;
+                const auto pConv = sql::compiler::convertSql(*srcD, *dstD, trimmed.toStdString(), pOpts);
+                if (pConv.ok() && !pConv.sql.empty()) {
+                    const QString converted = QString::fromStdString(pConv.sql).trimmed();
+                    if (hasExecutableSqlTokens(converted, targetKind)) {
+                        for (const auto &n : pConv.notes) {
+                            if (notes.size() < 20 && !n.empty())
+                                addUniqueNote(notes, QString::fromStdString(n));
+                        }
+                        if (!pConv.notes.empty() ||
+                            pConv.fidelity.approximateCount > 0 ||
+                            pConv.fidelity.manualReviewCount > 0 ||
+                            pConv.fidelity.unsupportedCount > 0) {
+                            escalateStatus(status, DdlConversionStatus::Warning);
+                        }
+                        for (const auto &entry : pConv.fidelity.entries) {
+                            if (notes.size() >= 20)
+                                break;
+                            if (entry.level == sql::compiler::FidelityLevel::Approximate ||
+                                entry.level == sql::compiler::FidelityLevel::ManualReviewRequired ||
+                                entry.level == sql::compiler::FidelityLevel::Unsupported) {
+                                addUniqueNote(notes, quesail::trText(QStringLiteral("%1 -> %2：%3"))
+                                    .arg(QString::fromStdString(entry.sourceConstruct),
+                                         QString::fromStdString(entry.targetConstruct),
+                                         QString::fromStdString(entry.detail)));
+                            }
+                        }
+                        return converted;
+                    }
+                }
+            } catch (const std::exception &) {
+            }
+        }
         const auto ir = parseRoutineHeaderToIr(trimmed, sourceKind, kind == MigrationObjectKind::Function);
         if (ir.parsed) {
             const QString rendered = renderRoutineFromIr(ir, targetKind, notes, status);
@@ -2803,7 +2848,8 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
     const auto dstDialect = compilerDialectFor(targetKind);
     if (srcDialect && dstDialect && kind != MigrationObjectKind::Package && kind != MigrationObjectKind::DbLink) {
         auto tryCompiler = [&](const QString &input, sql::compiler::SqlExtension targetExtension,
-                               bool viewQuery = false, bool enableCanonicalMatrix = false) -> bool {
+                               bool viewQuery = false, bool enableCanonicalMatrix = false,
+                               sql::compiler::ConversionMode mode = sql::compiler::ConversionMode::Strict) -> bool {
             try {
                 sql::compiler::ConversionOptions opts;
                 if (const auto sp = compilerProfileFor(sourceKind))
@@ -2814,6 +2860,7 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
                 opts.allowDamengReadOnlyQuery = viewQuery;
                 opts.allowDdlTransactionChange = (kind == MigrationObjectKind::Table);
                 opts.enableCanonicalFunctionMatrix = enableCanonicalMatrix;
+                opts.mode = mode;
                 opts.maxModelBytes = 0;
                 const auto conv = sql::compiler::convertSql(*srcDialect, *dstDialect, input.toStdString(), opts);
                 if (conv.ok() && !conv.sql.empty()) {
@@ -2827,7 +2874,7 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
                     }
                     if (!conv.notes.empty())
                         escalateStatus(status, DdlConversionStatus::Warning);
-                    if (enableCanonicalMatrix) {
+                    if (enableCanonicalMatrix || mode == sql::compiler::ConversionMode::Portable) {
                         const auto &fid = conv.fidelity;
                         if (fid.approximateCount > 0 || fid.manualReviewCount > 0 || fid.unsupportedCount > 0) {
                             escalateStatus(status, DdlConversionStatus::Warning);
@@ -2866,11 +2913,12 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
 
         const auto dstExt = compilerExtensionFor(targetKind);
         auto convertThroughCompilerIr = [&](const QString &input, bool viewQuery = false,
-                                            bool enableCanonicalMatrix = false) {
-            return tryCompiler(input, dstExt, viewQuery, enableCanonicalMatrix) ||
+                                            bool enableCanonicalMatrix = false,
+                                            sql::compiler::ConversionMode mode = sql::compiler::ConversionMode::Strict) {
+            return tryCompiler(input, dstExt, viewQuery, enableCanonicalMatrix, mode) ||
                    (dstExt != sql::compiler::SqlExtension::None &&
                     !(viewQuery && dstExt == sql::compiler::SqlExtension::Dameng) &&
-                    tryCompiler(input, sql::compiler::SqlExtension::None, viewQuery, enableCanonicalMatrix));
+                    tryCompiler(input, sql::compiler::SqlExtension::None, viewQuery, enableCanonicalMatrix, mode));
         };
 
         if (kind == MigrationObjectKind::MaterializedView) {
@@ -2953,6 +3001,8 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
         compilerSucceeded = convertThroughCompilerIr(trimmed);
         if (!compilerSucceeded)
             compilerSucceeded = convertThroughCompilerIr(trimmed, false, true);
+        if (!compilerSucceeded)
+            compilerSucceeded = convertThroughCompilerIr(trimmed, false, true, sql::compiler::ConversionMode::Portable);
         if (kind == MigrationObjectKind::Table) {
             QString baseTableDdl;
             QString detectedPartClause;
@@ -2968,7 +3018,8 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
                     .hasMatch();
             if (hasPartitionTail && (!compilerSucceeded || incompatiblePartitionRemains)) {
                 if (convertThroughCompilerIr(baseTableDdl) ||
-                    convertThroughCompilerIr(baseTableDdl, false, true)) {
+                    convertThroughCompilerIr(baseTableDdl, false, true) ||
+                    convertThroughCompilerIr(baseTableDdl, false, true, sql::compiler::ConversionMode::Portable)) {
                     compilerSucceeded = true;
                     addUniqueNote(notes, quesail::trText(QStringLiteral("源表包含分区子句（%1），跨方言迁移已降级为标准普通表 DDL（不影响列定义、主键及数据完整性）；如需分区请按目标方言语法重建"))
                                              .arg(detectedPartClause));

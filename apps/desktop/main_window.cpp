@@ -1026,6 +1026,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                 node.name = node.object = navObject.trimmed();
                 openImportWizardFor(pane->profileId, node);
             });
+    pane->editor->setWorkspaceDocumentProvider([this] { return collectWorkspaceSqlDocuments(); });
     connect(pane->editor, &SqlEditor::workspaceUsagesRequested, this,
             [this](const QString &objName, const QString &colName) {
               openWorkspaceUsagesDialog(objName, colName);
