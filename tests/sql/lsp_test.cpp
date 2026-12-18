@@ -746,6 +746,24 @@ void testPhase47LspWatchedFilesPrepareRenameAndCallHierarchy() {
   fs::remove_all(tempRoot, ec);
 }
 
+void testPhase48LspLosslessFullDocumentFormatting() {
+  lsp::SqlLspServer srv;
+  const std::string uri = "file:///workspace/full_fmt.sql";
+  srv.handleMessage(
+      R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":")" +
+      uri + R"(","languageId":"postgresql","version":1,"text":"-- top banner\nselect /* keep-inline */ id, email -- tail sel\nfrom users where id=1 -- tail where\n;select 2;"}}})");
+  const auto rFmt = srv.handleMessage(
+      R"({"jsonrpc":"2.0","id":48,"method":"textDocument/formatting","params":{"textDocument":{"uri":")" +
+      uri + R"("}}})");
+  LSP_REQUIRE(rFmt.outgoingJsonMessages.size() == 1);
+  const std::string &reply = rFmt.outgoingJsonMessages[0];
+  LSP_REQUIRE(reply.find("-- top banner") != std::string::npos);
+  LSP_REQUIRE(reply.find("/* keep-inline */") != std::string::npos);
+  LSP_REQUIRE(reply.find("-- tail sel") != std::string::npos);
+  LSP_REQUIRE(reply.find("-- tail where") != std::string::npos);
+  LSP_REQUIRE(reply.find("SELECT /* keep-inline */") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
@@ -759,6 +777,7 @@ int main() {
   testPhase44LspLosslessRangeFormatting();
   testPhase46TempTableScriptSchemaDeltaEarlyCutoff();
   testPhase47LspWatchedFilesPrepareRenameAndCallHierarchy();
-  std::cout << "quesail-sql-lsp-tests (Phases 34-47) passed\n";
+  testPhase48LspLosslessFullDocumentFormatting();
+  std::cout << "quesail-sql-lsp-tests (Phases 34-48) passed\n";
   return 0;
 }

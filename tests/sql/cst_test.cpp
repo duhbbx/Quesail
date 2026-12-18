@@ -2,6 +2,7 @@
 #include "quesail/sql/cst/green_cache.hpp"
 #include "quesail/sql/cst/typed_nodes.hpp"
 #include "quesail/sql/cst/editor.hpp"
+#include "quesail/sql/cst/formatter.hpp"
 #include "quesail/sql/cst/syntax_map.hpp"
 #include "quesail/sql/cst/parser_events.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
@@ -1491,6 +1492,77 @@ void testPhase45MergeUnionReturningAndDefaultMainParserSession() {
   }
 }
 
+void testPhase48LosslessCstDocumentFormatter() {
+  // 1. Multi-statement SQL with header comments, inline /* block */, trailing -- line comments,
+  // CTE, LEFT JOIN, CASE WHEN, quoted identifiers, string literals, and trailing file comment.
+  const std::string src =
+      "-- header comment line 1\n"
+      "-- header comment line 2\n"
+      "with cte as (select id, email from users) "
+      "select /* inline col */ u.\"FirstName\", u.id, -- keep select comment\n"
+      "case when u.id > 0 then 'LowerKept' else 'Zero' end "
+      "from cte u left join users b on u.id=b.id "
+      "where u.id between 1 and 10 and u.email='keep@example.com' -- keep where comment\n"
+      "order by u.id desc;\n"
+      "insert into users(id,email) values(9,'v@x.com');\n"
+      "-- trailing eof comment";
+
+  const auto r1 = formatSqlCstPreservingTrivia(Dialect::PostgreSQL, src);
+  CST_REQUIRE(r1.ok);
+  CST_REQUIRE(r1.formattedStatements == 2);
+  CST_REQUIRE(r1.preservedComments == 6);
+  CST_REQUIRE(r1.sql.find("-- header comment line 1") != std::string::npos);
+  CST_REQUIRE(r1.sql.find("-- header comment line 2") != std::string::npos);
+  CST_REQUIRE(r1.sql.find("/* inline col */") != std::string::npos);
+  CST_REQUIRE(r1.sql.find("-- keep select comment") != std::string::npos);
+  CST_REQUIRE(r1.sql.find("-- keep where comment") != std::string::npos);
+  CST_REQUIRE(r1.sql.find("-- trailing eof comment") != std::string::npos);
+  CST_REQUIRE(r1.sql.find("\"FirstName\"") != std::string::npos);
+  CST_REQUIRE(r1.sql.find("'LowerKept'") != std::string::npos);
+  CST_REQUIRE(r1.sql.find("'keep@example.com'") != std::string::npos);
+  CST_REQUIRE(r1.sql.find("SELECT") != std::string::npos);
+  CST_REQUIRE(r1.sql.find("LEFT JOIN") != std::string::npos);
+  CST_REQUIRE(r1.sql.find("INSERT INTO") != std::string::npos);
+
+  // Idempotency
+  const auto r2 = formatSqlCstPreservingTrivia(Dialect::PostgreSQL, r1.sql);
+  CST_REQUIRE(r2.ok);
+  CST_REQUIRE(r2.sql == r1.sql);
+
+  // 2. KeywordCase::Lower and KeywordCase::Preserve
+  {
+    compiler::FormatStyle lowerStyle;
+    lowerStyle.keywordCase = compiler::KeywordCase::Lower;
+    const auto rl = formatSqlCstPreservingTrivia(
+        Dialect::PostgreSQL, "SELECT /* keep */ id FROM users WHERE id=1;", lowerStyle);
+    CST_REQUIRE(rl.ok);
+    CST_REQUIRE(rl.sql.find("select") != std::string::npos);
+    CST_REQUIRE(rl.sql.find("from") != std::string::npos);
+    CST_REQUIRE(rl.sql.find("/* keep */") != std::string::npos);
+
+    compiler::FormatStyle keepStyle;
+    keepStyle.keywordCase = compiler::KeywordCase::Preserve;
+    const auto rk = formatSqlCstPreservingTrivia(
+        Dialect::PostgreSQL, "SeLeCt id fRoM users;", keepStyle);
+    CST_REQUIRE(rk.ok);
+    CST_REQUIRE(rk.sql.find("SeLeCt") != std::string::npos);
+    CST_REQUIRE(rk.sql.find("fRoM") != std::string::npos);
+  }
+
+  // 3. Partial-error script preserves broken statement verbatim while formatting healthy siblings
+  {
+    const std::string mixed = "select   1+2;\nselect from ((;\nselect   id   from   users;";
+    const auto rm = formatSqlCstPreservingTrivia(Dialect::PostgreSQL, mixed);
+    CST_REQUIRE(rm.ok);
+    CST_REQUIRE(rm.verbatimErrorStatements >= 1);
+    CST_REQUIRE(rm.formattedStatements >= 1);
+    CST_REQUIRE(rm.sql.find("select from ((;") != std::string::npos);
+    CST_REQUIRE(rm.sql.find("1 + 2") != std::string::npos);
+    CST_REQUIRE(rm.sql.find("SELECT id") != std::string::npos);
+    CST_REQUIRE(rm.sql.find("FROM users;") != std::string::npos);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1517,6 +1589,7 @@ int main() {
   testPhase39MainParserFullDmlCteExprDdlEvents();
   testPhase41AllQuickFixesViaCstEditorAndLosslessFormat();
   testPhase45MergeUnionReturningAndDefaultMainParserSession();
-  std::cout << "quesail-sql-cst-tests (Phases 28-45) passed\n";
+  testPhase48LosslessCstDocumentFormatter();
+  std::cout << "quesail-sql-cst-tests (Phases 28-48) passed\n";
   return 0;
 }

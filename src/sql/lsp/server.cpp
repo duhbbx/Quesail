@@ -1,6 +1,7 @@
 #include "quesail/sql/lsp/server.hpp"
 
 #include "quesail/sql/cst/editor.hpp"
+#include "quesail/sql/cst/formatter.hpp"
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/outline.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
@@ -1774,10 +1775,18 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
       }
     }
     if (method == "textDocument/formatting") {
-      const auto formatted = compiler::formatSql(doc.dialect, doc.text,
-                                                 options_.formatStyle, fmtOpts);
-      if (formatted.ok() && formatted.sql != doc.text) {
-        edits.push(makeLspTextEdit(idx, {0, doc.text.size()}, formatted.sql));
+      const auto cstFmt = cst::formatSqlCstPreservingTrivia(
+          doc.dialect, doc.text, options_.formatStyle, fmtOpts);
+      if (cstFmt.ok) {
+        if (cstFmt.sql != doc.text) {
+          edits.push(makeLspTextEdit(idx, {0, doc.text.size()}, cstFmt.sql));
+        }
+      } else {
+        const auto formatted = compiler::formatSql(doc.dialect, doc.text,
+                                                   options_.formatStyle, fmtOpts);
+        if (formatted.ok() && formatted.sql != doc.text) {
+          edits.push(makeLspTextEdit(idx, {0, doc.text.size()}, formatted.sql));
+        }
       }
     }
     (void)handledLosslessRange;
