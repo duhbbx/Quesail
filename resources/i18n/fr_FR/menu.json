@@ -332,6 +332,7 @@
     "复制连接": "Dupliquer la connexion",
     "外键": "Clé étrangère",
     "多条命令": "Commandes multiples",
+    "多连接 SQL 执行": "Exécution SQL multi-connexions",
     "字段筛选": "Filtre de colonnes",
     "完整定义已读取": "Définition complète chargée",
     "定义已保存，操作提示：\n": "Définition enregistrée. Remarques :\n",

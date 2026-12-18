@@ -332,6 +332,7 @@
     "复制连接": "Duplicate Connection",
     "外键": "Foreign Key",
     "多条命令": "Multiple Commands",
+    "多连接 SQL 执行": "Multi-Connection SQL Execution",
     "字段筛选": "Column Filter",
     "完整定义已读取": "Full definition loaded",
     "定义已保存，操作提示：\n": "Definition saved. Notes:\n",

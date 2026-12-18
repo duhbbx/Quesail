@@ -42,6 +42,7 @@
 #include "file_analytics_pane.hpp"
 #include "lineage_plan_pane.hpp"
 #include "federated_query_pane.hpp"
+#include "multi_query_pane.hpp"
 #include "visual_query_builder_pane.hpp"
 #include "bi_dashboard_pane.hpp"
 #include "automation_pane.hpp"

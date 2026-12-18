@@ -48,6 +48,7 @@ class SshPane;
 enum class QueryContextPart;
 class TablePane;
 class BatchCompilePane;
+class MultiQueryPane;
 class DataPane;
 class WorkspacePane;
 class RedisBrowserPane;
@@ -356,6 +357,7 @@ class MainWindow final : public QMainWindow {
     void openFileAnalytics();
     void openLineagePlan();
     void openFederatedQuery();
+    MultiQueryPane *openMultiQuery();
     void openVisualQueryBuilder();
     void openBiDashboard();
     void openAutomationPane();

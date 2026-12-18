@@ -1470,10 +1470,9 @@ void MainWindow::setupMenus() {
         ->setObjectName("menuFileAnalytics");
     addIconAction(*tools, Icon::Outline, "血缘与计划对比", this, [this] { openLineagePlan(); })
         ->setObjectName("menuLineagePlan");
-    addIconAction(*tools, Icon::Query, "跨库联邦查询", this, [this] { openFederatedQuery(); })
-        ->setObjectName("menuFederatedQuery");
-    addIconAction(*tools, Icon::Model, "可视化查询构建", this, [this] { openVisualQueryBuilder(); })
-        ->setObjectName("menuVisualQueryBuilder");
+    addIconAction(*tools, Icon::Query, "跨库联邦查询", this, [this] { openFederatedQuery(); })->setObjectName("menuFederatedQuery");
+    addIconAction(*tools, Icon::Query, "多连接 SQL 执行", this, [this] { openMultiQuery(); })->setObjectName("menuMultiQuery");
+    addIconAction(*tools, Icon::Model, "可视化查询构建", this, [this] { openVisualQueryBuilder(); })->setObjectName("menuVisualQueryBuilder");
     addIconAction(*tools, Icon::Bi, "BI 看板", this, [this] { openBiDashboard(); })
         ->setObjectName("menuBiDashboard");
     addIconAction(*tools, Icon::Automation, "自动化批处理", this, [this] { openAutomationPane(); })

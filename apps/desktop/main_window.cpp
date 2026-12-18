@@ -1592,12 +1592,12 @@ void MainWindow::syncConnections() {
             pane->connection->clear();
             for (const auto &profile : profiles_)
                 if (!quesail::isNonDatabaseConnection(profile.driver))
-                    pane->connection->addItem(quesail::ui::connectionListIcon(profile.driver),
-                                              profile.name, profile.id);
-            pane->connection->setCurrentIndex(
-                pane->connection->findData(pane->profileId));
+                    pane->connection->addItem(quesail::ui::connectionListIcon(profile.driver), profile.name, profile.id);
+            pane->connection->setCurrentIndex(pane->connection->findData(pane->profileId));
         } else if (auto *compilePane = qobject_cast<BatchCompilePane *>(tabs_->widget(i))) {
             compilePane->refreshConnections();
+        } else if (auto *multiPane = qobject_cast<MultiQueryPane *>(tabs_->widget(i))) {
+            multiPane->refreshConnections();
         }
     }
     refreshObjectsPanes();
