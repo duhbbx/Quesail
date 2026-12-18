@@ -214,6 +214,7 @@ public:
     void setDiffLineHighlights(QVector<QPair<int, QColor>> highlights);
     void refreshTheme();
     quesail::sql::compiler::SqlExtension sqlExtension() const { return extension_; }
+    quesail::MetadataSnapshotPtr compilerMetadataSnapshot() const { return compilerMetadata_; }
     quesail::sql::compiler::ServerVersionOptions serverVersions() const;
     bool resolveNavigationTarget(int position, QString &schemaOut, QString &objectOut,
                                  QString *kindOut = nullptr) const;
@@ -236,8 +237,9 @@ public:
     }
     bool insertSnippetWithPlaceholders(const QString &rawSnippet);
     bool advanceSnippetTabStop();
-    // Multi-cursor editing (Cmd+D / Esc)
+    // Multi-cursor editing (Cmd+D / Esc) & local symbol linked editing
     bool selectNextOccurrence();
+    bool startLinkedEditingAtCursor();
     void clearMultiCursors();
     bool hasMultiCursors() const { return !multiCursors_.isEmpty(); }
     int multiCursorCount() const { return multiCursors_.isEmpty() ? 1 : 1 + multiCursors_.size(); }
@@ -347,6 +349,7 @@ private:
     int cachedSymbolHighlightRev_ = -1;
     int cachedSymbolHighlightPos_ = -1;
     QVector<QPair<int, int>> cachedSymbolHighlightRanges_;
+    QVector<bool> cachedSymbolHighlightIsWrite_;
     void refreshInlayHints();
     QVector<QPair<int, QColor>> diffLineHighlights_;
     void refreshDiagnostics();

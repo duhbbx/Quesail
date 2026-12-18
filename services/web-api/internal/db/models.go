@@ -165,16 +165,17 @@ type DBAccessRequest struct {
 
 // EnvPolicy represents env_policy.
 type EnvPolicy struct {
-	ID             string          `json:"id"`
-	EnvTier        string          `json:"envTier"` // dev | test | prod
-	WatermarkOn    bool            `json:"watermarkOn"`
-	WatermarkText  string          `json:"watermarkText,omitempty"`
-	RequireTicket  bool            `json:"requireTicket"`
-	AllowDirectDDL bool            `json:"allowDirectDdl"`
-	SSHRecDefault  bool            `json:"sshRecDefault"`
-	ExportRowCap   int             `json:"exportRowCap"`
-	PolicyJSON     json.RawMessage `json:"policy"`
-	UpdatedMs      int64           `json:"updatedMs"`
+	ID                 string          `json:"id"`
+	EnvTier            string          `json:"envTier"` // dev | test | prod
+	WatermarkOn        bool            `json:"watermarkOn"`
+	WatermarkText      string          `json:"watermarkText,omitempty"`
+	RequireTicket      bool            `json:"requireTicket"`
+	AllowDirectDDL     bool            `json:"allowDirectDdl"`
+	SSHRecDefault      bool            `json:"sshRecDefault"`
+	ExportRowCap       int             `json:"exportRowCap"`
+	ForbidSelfApproval bool            `json:"forbidSelfApproval"`
+	PolicyJSON         json.RawMessage `json:"policy"`
+	UpdatedMs          int64           `json:"updatedMs"`
 }
 
 // SSHCmdRule represents ssh_cmd_rule.
@@ -243,9 +244,24 @@ type TicketApproval struct {
 	NodeID     string `json:"nodeId"`
 	ApproverID   string `json:"approverId"`
 	ApproverName string `json:"approverName,omitempty"`
-	Decision     string `json:"decision"` // approve | reject | transfer | comment
+	Decision     string `json:"decision"` // approve | reject | transfer | comment | cancel
 	Remark     string `json:"remark,omitempty"`
 	DecidedMs  int64  `json:"decidedMs"`
+}
+
+// UserNotification represents user_notification in the unified in-app message center.
+type UserNotification struct {
+	ID        string `json:"id"`
+	UserID    string `json:"userId"`
+	Category  string `json:"category"` // ticket_pending | ticket_approved | ticket_rejected | ticket_executed | ticket_failed | ticket_transfer | ticket_comment | ticket_cancelled | access_request
+	Severity  string `json:"severity"` // info | success | warning | error
+	Title     string `json:"title"`
+	Body      string `json:"body,omitempty"`
+	RefKind   string `json:"refKind,omitempty"` // ticket | access_request
+	RefID     string `json:"refId,omitempty"`
+	IsRead    bool   `json:"isRead"`
+	CreatedMs int64  `json:"createdMs"`
+	ReadMs    int64  `json:"readMs,omitempty"`
 }
 
 // InspectSchedule represents inspect_schedule.
@@ -284,6 +300,30 @@ type AuditLog struct {
 	ClientIP   string          `json:"clientIp,omitempty"`
 	DetailJSON json.RawMessage `json:"detail"`
 	CreatedMs  int64           `json:"createdMs"`
+	ChainSeq   int64           `json:"chainSeq,omitempty"`
+	PrevHash   string          `json:"prevHash,omitempty"`
+	RowHash    string          `json:"rowHash,omitempty"`
+}
+
+// AuditChainBrokenEntry describes a broken link or hash mismatch in audit_log.
+type AuditChainBrokenEntry struct {
+	ID           string `json:"id"`
+	ChainSeq     int64  `json:"chainSeq"`
+	Reason       string `json:"reason"`
+	ExpectedHash string `json:"expectedHash,omitempty"`
+	ActualHash   string `json:"actualHash,omitempty"`
+}
+
+// AuditChainVerifyReport summarizes the integrity check of the audit hash chain.
+type AuditChainVerifyReport struct {
+	Valid         bool                    `json:"valid"`
+	CheckedRows   int                     `json:"checkedRows"`
+	LegacyRows    int                     `json:"legacyRows"`
+	FirstSeq      int64                   `json:"firstSeq"`
+	LastSeq       int64                   `json:"lastSeq"`
+	LastRowHash   string                  `json:"lastRowHash,omitempty"`
+	BrokenEntries []AuditChainBrokenEntry `json:"brokenEntries"`
+	VerifiedAtMs  int64                   `json:"verifiedAtMs"`
 }
 
 // SSHRecording represents ssh_recording.
@@ -674,6 +714,163 @@ type DistLock struct {
 	OwnerID      string `json:"ownerId"`
 	LeaseUntilMs int64  `json:"leaseUntilMs"`
 	UpdatedMs    int64  `json:"updatedMs"`
+}
+
+// GitOpsRepo represents a configured GitHub/GitLab SQL repository binding.
+type GitOpsRepo struct {
+	ID               string `json:"id"`
+	RepoName         string `json:"repoName"`
+	Provider         string `json:"provider"` // github | gitlab
+	RepoURL          string `json:"repoUrl,omitempty"`
+	TargetBranch     string `json:"targetBranch"`
+	SQLPathGlob      string `json:"sqlPathGlob"`
+	AssetID          string `json:"assetId"`
+	AssetName        string `json:"assetName,omitempty"`
+	DatabaseName     string `json:"databaseName,omitempty"`
+	SchemaName       string `json:"schemaName,omitempty"`
+	WebhookSecret    string `json:"webhookSecret,omitempty"`
+	WebhookSecretSet bool   `json:"webhookSecretSet,omitempty"`
+	CommentAPIToken  string `json:"commentApiToken,omitempty"`
+	CommentTokenSet  bool   `json:"commentTokenSet,omitempty"`
+	AutoCreateTicket bool   `json:"autoCreateTicket"`
+	Enabled          bool   `json:"enabled"`
+	CreatedMs        int64  `json:"createdMs"`
+	UpdatedMs        int64  `json:"updatedMs"`
+}
+
+// GitOpsRun records one GitOps PR check or merge auto-ticket execution.
+type GitOpsRun struct {
+	ID           string          `json:"id"`
+	RepoID       string          `json:"repoId"`
+	RepoName     string          `json:"repoName"`
+	EventType    string          `json:"eventType"` // pull_request | merge | simulate
+	Branch       string          `json:"branch,omitempty"`
+	CommitSHA    string          `json:"commitSha,omitempty"`
+	PRNumber     string          `json:"prNumber,omitempty"`
+	ActorName    string          `json:"actorName,omitempty"`
+	FilesCount   int             `json:"filesCount"`
+	PolicyStatus string          `json:"policyStatus"` // passed | warning | blocked
+	Summary      string          `json:"summary"`
+	ReportJSON   json.RawMessage `json:"report,omitempty"`
+	TicketID     string          `json:"ticketId,omitempty"`
+	TicketNo     string          `json:"ticketNo,omitempty"`
+	CreatedMs    int64           `json:"createdMs"`
+}
+
+// PamRotationPolicy controls periodic automated password rotation for a database or SSH account.
+type PamRotationPolicy struct {
+	ID             string `json:"id"`
+	AssetID        string `json:"assetId"`
+	AssetName      string `json:"assetName,omitempty"`
+	DriverKey      string `json:"driverKey,omitempty"`
+	EnvTier        string `json:"envTier,omitempty"`
+	AccountName    string `json:"accountName"`
+	RotationDays   int    `json:"rotationDays"`
+	PasswordLength int    `json:"passwordLength"`
+	KickSessions   bool   `json:"kickSessions"`
+	Enabled        bool   `json:"enabled"`
+	LastRotatedMs  int64  `json:"lastRotatedMs"`
+	LastStatus     string `json:"lastStatus,omitempty"`
+	LastError      string `json:"lastError,omitempty"`
+	NextDueMs      int64  `json:"nextDueMs"`
+	CreatedMs      int64  `json:"createdMs"`
+	UpdatedMs      int64  `json:"updatedMs"`
+}
+
+// PamRotationLog records an immutable password rotation attempt without ever storing secrets.
+type PamRotationLog struct {
+	ID             string `json:"id"`
+	PolicyID       string `json:"policyId"`
+	AssetID        string `json:"assetId"`
+	AssetName      string `json:"assetName,omitempty"`
+	AccountName    string `json:"accountName"`
+	Status         string `json:"status"` // succeeded | failed
+	Verified       bool   `json:"verified"`
+	KickedSessions int    `json:"kickedSessions"`
+	TriggeredBy    string `json:"triggeredBy"`
+	Message        string `json:"message,omitempty"`
+	RotatedMs      int64  `json:"rotatedMs"`
+}
+
+// BIReport represents a saved parameterized Mini BI report dashboard card.
+type BIReport struct {
+	ID              string          `json:"id"`
+	ReportName      string          `json:"reportName"`
+	Description     string          `json:"description,omitempty"`
+	AssetID         string          `json:"assetId"`
+	AssetName       string          `json:"assetName,omitempty"`
+	DatabaseName    string          `json:"databaseName,omitempty"`
+	SchemaName      string          `json:"schemaName,omitempty"`
+	SQLText         string          `json:"sqlText"`
+	ParamsJSON      json.RawMessage `json:"params"`
+	ChartKind       string          `json:"chartKind"` // bar | line | area | pie | kpi | table
+	ChartConfigJSON json.RawMessage `json:"chartConfig"`
+	RefreshSec      int             `json:"refreshSec"`
+	IsShared        bool            `json:"isShared"`
+	ShareToken      string          `json:"shareToken,omitempty"`
+	CreatedBy       string          `json:"createdBy"`
+	CreatedMs       int64           `json:"createdMs"`
+	UpdatedMs       int64           `json:"updatedMs"`
+}
+
+// GuacSession records one browser graphical bastion session (RDP/VNC via guacd).
+type GuacSession struct {
+	ID          string `json:"id"`
+	AssetID     string `json:"assetId"`
+	AssetName   string `json:"assetName"`
+	Protocol    string `json:"protocol"` // rdp | vnc
+	UserID      string `json:"userId"`
+	Username    string `json:"username"`
+	ClientIP    string `json:"clientIp,omitempty"`
+	Status      string `json:"status"` // active | closed | terminated | error
+	StartedMs   int64  `json:"startedMs"`
+	EndedMs     int64  `json:"endedMs"`
+	BytesIn     int64  `json:"bytesIn"`
+	BytesOut    int64  `json:"bytesOut"`
+	CloseReason string `json:"closeReason,omitempty"`
+}
+
+// BackupDrillPlan configures automated periodic backup restore & verification drills.
+type BackupDrillPlan struct {
+	ID              string `json:"id"`
+	PlanName        string `json:"planName"`
+	SourceAssetID   string `json:"sourceAssetId"`
+	SourceAssetName string `json:"sourceAssetName,omitempty"`
+	TargetAssetID   string `json:"targetAssetId,omitempty"`
+	TargetAssetName string `json:"targetAssetName,omitempty"`
+	SourceDB        string `json:"sourceDb,omitempty"`
+	SourceSchema    string `json:"sourceSchema,omitempty"`
+	DrillKind       string `json:"drillKind"` // sandbox_sqlite | target_asset
+	VerifySQL       string `json:"verifySql,omitempty"`
+	MinExpectedRows int    `json:"minExpectedRows"`
+	IntervalHours   int    `json:"intervalHours"`
+	Enabled         bool   `json:"enabled"`
+	LastRunMs       int64  `json:"lastRunMs"`
+	LastState       string `json:"lastState,omitempty"`
+	LastRtoMs       int64  `json:"lastRtoMs"`
+	NextDueMs       int64  `json:"nextDueMs"`
+	CreatedMs       int64  `json:"createdMs"`
+	UpdatedMs       int64  `json:"updatedMs"`
+}
+
+// BackupDrillRun stores an immutable backup recovery drill execution proof and RTO metrics.
+type BackupDrillRun struct {
+	ID             string          `json:"id"`
+	PlanID         string          `json:"planId"`
+	PlanName       string          `json:"planName"`
+	SourceAssetID  string          `json:"sourceAssetId"`
+	TargetAssetID  string          `json:"targetAssetId,omitempty"`
+	RunState       string          `json:"runState"` // passed | failed
+	RestoreMs      int64           `json:"restoreMs"`
+	VerifyMs       int64           `json:"verifyMs"`
+	RtoMs          int64           `json:"rtoMs"`
+	TablesRestored int             `json:"tablesRestored"`
+	RowsVerified   int64           `json:"rowsVerified"`
+	TriggeredBy    string          `json:"triggeredBy"`
+	Summary        string          `json:"summary,omitempty"`
+	ReportJSON     json.RawMessage `json:"report,omitempty"`
+	StartedMs      int64           `json:"startedMs"`
+	FinishedMs     int64           `json:"finishedMs"`
 }
 
 func nullStr(s string) sql.NullString {

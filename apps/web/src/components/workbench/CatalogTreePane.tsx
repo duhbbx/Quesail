@@ -2442,16 +2442,26 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
             title={
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                 <span>个人导航与显示首选项</span>
-                {hasUserPreferencesOverride && (
+                <Space size={8}>
+                  {hasUserPreferencesOverride && (
+                    <Button
+                      size="small"
+                      type="link"
+                      style={{ padding: 0, height: 'auto', fontSize: 12 }}
+                      onClick={() => void resetUserPreferences()}
+                    >
+                      恢复平台默认
+                    </Button>
+                  )}
                   <Button
                     size="small"
                     type="link"
                     style={{ padding: 0, height: 'auto', fontSize: 12 }}
-                    onClick={() => void resetUserPreferences()}
+                    onClick={() => navigate('/preferences')}
                   >
-                    恢复平台默认
+                    完整首选项
                   </Button>
-                )}
+                </Space>
               </div>
             }
             content={

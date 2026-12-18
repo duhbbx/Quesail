@@ -2,6 +2,7 @@
 #include "quesail/sql/cst/green_cache.hpp"
 #include "quesail/sql/cst/typed_nodes.hpp"
 #include "quesail/sql/cst/editor.hpp"
+#include "quesail/sql/cst/formatter.hpp"
 #include "quesail/sql/cst/syntax_map.hpp"
 #include "quesail/sql/cst/parser_events.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
@@ -1491,6 +1492,322 @@ void testPhase45MergeUnionReturningAndDefaultMainParserSession() {
   }
 }
 
+void testPhase48LosslessCstDocumentFormatter() {
+  // 1. Multi-statement SQL with header comments, inline /* block */, trailing -- line comments,
+  // CTE, LEFT JOIN, CASE WHEN, quoted identifiers, string literals, and trailing file comment.
+  const std::string src =
+      "-- header comment line 1\n"
+      "-- header comment line 2\n"
+      "with cte as (select id, email from users) "
+      "select /* inline col */ u.\"FirstName\", u.id, -- keep select comment\n"
+      "case when u.id > 0 then 'LowerKept' else 'Zero' end "
+      "from cte u left join users b on u.id=b.id "
+      "where u.id between 1 and 10 and u.email='keep@example.com' -- keep where comment\n"
+      "order by u.id desc;\n"
+      "insert into users(id,email) values(9,'v@x.com');\n"
+      "-- trailing eof comment";
+
+  const auto r1 = formatSqlCstPreservingTrivia(Dialect::PostgreSQL, src);
+  CST_REQUIRE(r1.ok);
+  CST_REQUIRE(r1.formattedStatements == 2);
+  CST_REQUIRE(r1.preservedComments == 6);
+  CST_REQUIRE(r1.sql.find("-- header comment line 1") != std::string::npos);
+  CST_REQUIRE(r1.sql.find("-- header comment line 2") != std::string::npos);
+  CST_REQUIRE(r1.sql.find("/* inline col */") != std::string::npos);
+  CST_REQUIRE(r1.sql.find("-- keep select comment") != std::string::npos);
+  CST_REQUIRE(r1.sql.find("-- keep where comment") != std::string::npos);
+  CST_REQUIRE(r1.sql.find("-- trailing eof comment") != std::string::npos);
+  CST_REQUIRE(r1.sql.find("\"FirstName\"") != std::string::npos);
+  CST_REQUIRE(r1.sql.find("'LowerKept'") != std::string::npos);
+  CST_REQUIRE(r1.sql.find("'keep@example.com'") != std::string::npos);
+  CST_REQUIRE(r1.sql.find("SELECT") != std::string::npos);
+  CST_REQUIRE(r1.sql.find("LEFT JOIN") != std::string::npos);
+  CST_REQUIRE(r1.sql.find("INSERT INTO") != std::string::npos);
+
+  // Idempotency
+  const auto r2 = formatSqlCstPreservingTrivia(Dialect::PostgreSQL, r1.sql);
+  CST_REQUIRE(r2.ok);
+  CST_REQUIRE(r2.sql == r1.sql);
+
+  // 2. KeywordCase::Lower and KeywordCase::Preserve
+  {
+    compiler::FormatStyle lowerStyle;
+    lowerStyle.keywordCase = compiler::KeywordCase::Lower;
+    const auto rl = formatSqlCstPreservingTrivia(
+        Dialect::PostgreSQL, "SELECT /* keep */ id FROM users WHERE id=1;", lowerStyle);
+    CST_REQUIRE(rl.ok);
+    CST_REQUIRE(rl.sql.find("select") != std::string::npos);
+    CST_REQUIRE(rl.sql.find("from") != std::string::npos);
+    CST_REQUIRE(rl.sql.find("/* keep */") != std::string::npos);
+
+    compiler::FormatStyle keepStyle;
+    keepStyle.keywordCase = compiler::KeywordCase::Preserve;
+    const auto rk = formatSqlCstPreservingTrivia(
+        Dialect::PostgreSQL, "SeLeCt id fRoM users;", keepStyle);
+    CST_REQUIRE(rk.ok);
+    CST_REQUIRE(rk.sql.find("SeLeCt") != std::string::npos);
+    CST_REQUIRE(rk.sql.find("fRoM") != std::string::npos);
+  }
+
+  // 3. Partial-error script preserves broken statement verbatim while formatting healthy siblings
+  {
+    const std::string mixed = "select   1+2;\nselect from ((;\nselect   id   from   users;";
+    const auto rm = formatSqlCstPreservingTrivia(Dialect::PostgreSQL, mixed);
+    CST_REQUIRE(rm.ok);
+    CST_REQUIRE(rm.verbatimErrorStatements >= 1);
+    CST_REQUIRE(rm.formattedStatements >= 1);
+    CST_REQUIRE(rm.sql.find("select from ((;") != std::string::npos);
+    CST_REQUIRE(rm.sql.find("1 + 2") != std::string::npos);
+    CST_REQUIRE(rm.sql.find("SELECT id") != std::string::npos);
+    CST_REQUIRE(rm.sql.find("FROM users;") != std::string::npos);
+  }
+}
+
+void testPhase49SubBlockIncrementalCstReuse() {
+  // 1. 10-CTE single query: editing inside CTE #7 reuses all 9 sibling CteDefinitions (< 10ms)
+  {
+    std::string sql = "WITH\n";
+    for (int i = 1; i <= 10; ++i) {
+      sql += "  c" + std::to_string(i) + " AS (SELECT id FROM " +
+             (i == 1 ? std::string("users") : ("c" + std::to_string(i - 1))) +
+             " WHERE id = " + std::to_string(i) + ")";
+      if (i < 10) sql += ",";
+      sql += "\n";
+    }
+    sql += "SELECT id FROM c10;";
+
+    IncrementalCstSession sess(Dialect::PostgreSQL, sql);
+    CST_REQUIRE(sess.greenRoot()->toText() == sql);
+
+    const std::size_t pos = sql.find("WHERE id = 7)");
+    CST_REQUIRE(pos != std::string::npos);
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto st = sess.applyEdit({{pos + 11, pos + 12}, "777"});
+    const auto t1 = std::chrono::steady_clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+    CST_REQUIRE(st.reusedInnerBlocks >= 9);
+    CST_REQUIRE(st.reparsedInnerBlocks == 1);
+    CST_REQUIRE(sess.greenRoot()->toText() == sess.text());
+    CST_REQUIRE(ms < 10.0);
+  }
+
+  // 2. Single procedural routine with 8 sibling BEGIN...END sub-blocks: editing block #5 reuses >= 7 blocks
+  {
+    std::string proc = "CREATE PROCEDURE big_proc() IS\nBEGIN\n";
+    for (int i = 1; i <= 8; ++i) {
+      proc += "  BEGIN v_x := " + std::to_string(i) + "; END;\n";
+    }
+    proc += "END;";
+
+    IncrementalCstSession sess(Dialect::Oracle, proc);
+    CST_REQUIRE(sess.greenRoot()->toText() == proc);
+
+    const std::size_t pos = proc.find("v_x := 5;");
+    CST_REQUIRE(pos != std::string::npos);
+    const auto st = sess.applyEdit({{pos + 7, pos + 8}, "555"});
+    CST_REQUIRE(st.reusedInnerBlocks >= 7);
+    CST_REQUIRE(st.reparsedInnerBlocks == 1);
+    CST_REQUIRE(sess.greenRoot()->toText() == sess.text());
+  }
+}
+
+void testPhase51MainParserCreateClauseAndSelectItemEvents() {
+  // 1. Multi-item SELECT via parseSqlCstWithMainParser and IncrementalCstSession(preferMainParserEvents=true)
+  {
+    const std::string sql = "SELECT u.id, u.email AS mail FROM users u;";
+    const auto mainOut = parseSqlCstWithMainParser(Dialect::PostgreSQL, sql);
+    CST_REQUIRE(mainOut.cst.green && mainOut.cst.green->toText() == sql);
+    const auto rootRed = RedNode::makeRoot(mainOut.cst.green);
+    const auto script = SyntaxNodeView::cast<ScriptView>(rootRed);
+    CST_REQUIRE(script.has_value());
+    const auto stmts = script->statements();
+    CST_REQUIRE(stmts.size() == 1);
+    const auto sel = stmts[0].selectClause();
+    CST_REQUIRE(sel.has_value());
+    const auto list = sel->itemList();
+    CST_REQUIRE(list.has_value());
+    const auto items = list->items();
+    CST_REQUIRE(items.size() == 2);
+    CST_REQUIRE(items[1].aliasToken() != nullptr);
+
+    IncrementalCstSession sess(Dialect::PostgreSQL, sql, {}, /*preferMainParserEvents=*/true);
+    CST_REQUIRE(sess.greenRoot()->toText() == sql);
+    const auto sessRoot = RedNode::makeRoot(sess.greenRoot());
+    const auto sessScript = SyntaxNodeView::cast<ScriptView>(sessRoot);
+    CST_REQUIRE(sessScript.has_value() && sessScript->statements().size() == 1);
+    const auto sessSel = sessScript->statements()[0].selectClause();
+    CST_REQUIRE(sessSel && sessSel->itemList() && sessSel->itemList()->items().size() == 2);
+  }
+
+  // 2. Single-item SELECT preserves SelectItemList -> SelectItem nesting on identical byte span
+  {
+    const std::string sql = "SELECT * FROM users;";
+    const auto mainOut = parseSqlCstWithMainParser(Dialect::PostgreSQL, sql);
+    CST_REQUIRE(mainOut.cst.green && mainOut.cst.green->toText() == sql);
+    const auto rootRed = RedNode::makeRoot(mainOut.cst.green);
+    const auto script = SyntaxNodeView::cast<ScriptView>(rootRed);
+    CST_REQUIRE(script && script->statements().size() == 1);
+    const auto sel = script->statements()[0].selectClause();
+    CST_REQUIRE(sel && sel->itemList());
+    const auto items = sel->itemList()->items();
+    CST_REQUIRE(items.size() == 1);
+    CST_REQUIRE(items[0].isStar());
+  }
+
+  // 3. CREATE TABLE produces CreateClause and ColumnDefList cleanly
+  {
+    const std::string sql = "CREATE TABLE t1 (id INT PRIMARY KEY, name TEXT);";
+    const auto mainOut = parseSqlCstWithMainParser(Dialect::PostgreSQL, sql);
+    CST_REQUIRE(mainOut.cst.green && mainOut.cst.green->toText() == sql);
+    const auto rootRed = RedNode::makeRoot(mainOut.cst.green);
+    const auto script = SyntaxNodeView::cast<ScriptView>(rootRed);
+    CST_REQUIRE(script && script->statements().size() == 1);
+    const auto cc = script->statements()[0].createClause();
+    CST_REQUIRE(cc.has_value());
+    CST_REQUIRE(cc->columnDefList().has_value());
+  }
+}
+
+bool containsSyntaxKind(const GreenNode &node, SyntaxKind target) {
+  if (node.kind == target)
+    return true;
+  for (const auto &ch : node.children) {
+    if (std::holds_alternative<std::shared_ptr<const GreenNode>>(ch)) {
+      const auto &sub = std::get<std::shared_ptr<const GreenNode>>(ch);
+      if (sub && containsSyntaxKind(*sub, target))
+        return true;
+    }
+  }
+  return false;
+}
+
+void testPhase52MainParserErrorStateCstAndSingleLex() {
+  // 1. Broken projection statement yields main-parser ErrorNode CST directly & preserves lossless bytes
+  {
+    const std::string sql = "SELECT a, + FROM users; SELECT b FROM orders;";
+    const auto mainOut = parseSqlCstWithMainParser(Dialect::PostgreSQL, sql);
+    CST_REQUIRE(mainOut.compilation != nullptr);
+    CST_REQUIRE(mainOut.cst.green && mainOut.cst.green->toText() == sql);
+    CST_REQUIRE(containsSyntaxKind(*mainOut.cst.green, SyntaxKind::ErrorNode));
+
+    IncrementalCstSession sess(Dialect::PostgreSQL, sql, {}, /*preferMainParserEvents=*/true);
+    CST_REQUIRE(sess.greenRoot()->toText() == sql);
+    const auto rootRed = RedNode::makeRoot(sess.greenRoot());
+    const auto script = SyntaxNodeView::cast<ScriptView>(rootRed);
+    CST_REQUIRE(script && script->statements().size() == 2);
+    CST_REQUIRE(script->statements()[0].syntax()->green->hasErrors);
+    CST_REQUIRE(!script->statements()[1].syntax()->green->hasErrors);
+    CST_REQUIRE(script->statements()[1].selectClause().has_value());
+    CST_REQUIRE(script->statements()[1].selectClause()->itemList().has_value());
+  }
+
+  // 2. Missing projection before FROM + lossless formatter keeps broken statement verbatim
+  {
+    const std::string sql = "SELECT a, FROM users;\nselect b from orders;";
+    IncrementalCstSession sess(Dialect::PostgreSQL, sql, {}, /*preferMainParserEvents=*/true);
+    CST_REQUIRE(sess.greenRoot()->toText() == sql);
+    const auto rootRed = RedNode::makeRoot(sess.greenRoot());
+    const auto script = SyntaxNodeView::cast<ScriptView>(rootRed);
+    CST_REQUIRE(script && script->statements().size() == 2);
+    CST_REQUIRE(script->statements()[0].syntax()->green->hasErrors);
+
+    const auto fmt = formatSqlCstPreservingTrivia(Dialect::PostgreSQL, sql);
+    CST_REQUIRE(fmt.ok);
+    CST_REQUIRE(fmt.verbatimErrorStatements >= 1);
+    CST_REQUIRE(fmt.formattedStatements >= 1);
+    CST_REQUIRE(fmt.sql.find("SELECT a, FROM users;") != std::string::npos);
+    CST_REQUIRE(fmt.sql.find("SELECT b") != std::string::npos);
+  }
+}
+
+void testPhase53RefactoringsAndConfigurableCstFormat() {
+  auto applyFixById = [](Dialect dialect, const std::string &sql, std::size_t cursor,
+                         const std::string &id) -> std::string {
+    const auto comp = compile(dialect, sql);
+    CST_REQUIRE(comp != nullptr);
+    const auto fixes = computeSqlQuickFixes(dialect, sql, *comp, nullptr, {}, cursor);
+    for (const auto &qf : fixes) {
+      if (qf.id == id && !qf.edits.empty()) {
+        std::string out = sql;
+        auto edits = qf.edits;
+        std::sort(edits.begin(), edits.end(),
+                  [](const compiler::TextEdit &a, const compiler::TextEdit &b) {
+          return a.range.begin != b.range.begin ? a.range.begin > b.range.begin
+                                                : a.range.end > b.range.end;
+        });
+        for (const auto &ed : edits) {
+          out.replace(ed.range.begin, ed.range.end - ed.range.begin, ed.replacement);
+        }
+        return out;
+      }
+    }
+    return {};
+  };
+
+  // 1. fix.or_chain_to_in_list
+  {
+    const std::string sql =
+        "SELECT id FROM users WHERE /* keep */ status = 'a' OR status = 'b' OR status = 'c';";
+    const std::size_t pos = sql.find("status = 'b'");
+    CST_REQUIRE(pos != std::string::npos);
+    const std::string rewritten = applyFixById(Dialect::PostgreSQL, sql, pos, "fix.or_chain_to_in_list");
+    CST_REQUIRE(rewritten.find("status IN ('a', 'b', 'c')") != std::string::npos);
+    CST_REQUIRE(rewritten.find("/* keep */") != std::string::npos);
+  }
+
+  // 2. fix.case_is_null_to_coalesce (IS NULL and IS NOT NULL)
+  {
+    const std::string sql1 = "SELECT CASE WHEN email IS NULL THEN 'n/a' ELSE email END FROM users;";
+    const std::string out1 =
+        applyFixById(Dialect::PostgreSQL, sql1, sql1.find("CASE"), "fix.case_is_null_to_coalesce");
+    CST_REQUIRE(out1.find("COALESCE(email, 'n/a')") != std::string::npos);
+
+    const std::string sql2 =
+        "SELECT CASE WHEN email IS NOT NULL THEN email ELSE 'none' END FROM users;";
+    const std::string out2 =
+        applyFixById(Dialect::PostgreSQL, sql2, sql2.find("CASE"), "fix.case_is_null_to_coalesce");
+    CST_REQUIRE(out2.find("COALESCE(email, 'none')") != std::string::npos);
+  }
+
+  // 3. fix.distinct_to_group_by
+  {
+    const std::string sql = "SELECT DISTINCT /* cmt */ id, email FROM users ORDER BY id;";
+    const std::string out =
+        applyFixById(Dialect::PostgreSQL, sql, sql.find("DISTINCT"), "fix.distinct_to_group_by");
+    CST_REQUIRE(out.find("DISTINCT") == std::string::npos);
+    CST_REQUIRE(out.find("GROUP BY id, email") != std::string::npos);
+    CST_REQUIRE(out.find("/* cmt */") != std::string::npos);
+  }
+
+  // 4. Configurable CST formatter: Leading commas + Vertical DDL columns + CASE branches
+  {
+    compiler::FormatStyle st;
+    st.commaPosition = compiler::CommaPosition::Leading;
+    st.selectList = compiler::ListLayout::Vertical;
+    st.ddlColumns = compiler::ListLayout::Vertical;
+    st.indentCaseBranches = true;
+
+    const std::string ddlSql =
+        "CREATE TABLE items (/* pk */ id INT PRIMARY KEY, name TEXT, qty INT);";
+    const auto ddlFmt = formatSqlCstPreservingTrivia(Dialect::PostgreSQL, ddlSql, st);
+    CST_REQUIRE(ddlFmt.ok);
+    CST_REQUIRE(ddlFmt.sql.find("/* pk */") != std::string::npos);
+    CST_REQUIRE(ddlFmt.sql.find("\n  , name") != std::string::npos);
+
+    const std::string qSql =
+        "SELECT id, CASE WHEN qty > 0 THEN 1 ELSE 0 END AS flag, name FROM items;";
+    const auto qFmt = formatSqlCstPreservingTrivia(Dialect::PostgreSQL, qSql, st);
+    CST_REQUIRE(qFmt.ok);
+    CST_REQUIRE(qFmt.sql.find("\n  WHEN") != std::string::npos ||
+                qFmt.sql.find("\n    WHEN") != std::string::npos);
+    CST_REQUIRE(qFmt.sql.find("\n    ELSE") != std::string::npos ||
+                qFmt.sql.find("\n  ELSE") != std::string::npos);
+    CST_REQUIRE(qFmt.sql.find("\n  , name") != std::string::npos ||
+                qFmt.sql.find(", name") != std::string::npos);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1517,6 +1834,11 @@ int main() {
   testPhase39MainParserFullDmlCteExprDdlEvents();
   testPhase41AllQuickFixesViaCstEditorAndLosslessFormat();
   testPhase45MergeUnionReturningAndDefaultMainParserSession();
-  std::cout << "quesail-sql-cst-tests (Phases 28-45) passed\n";
+  testPhase48LosslessCstDocumentFormatter();
+  testPhase49SubBlockIncrementalCstReuse();
+  testPhase51MainParserCreateClauseAndSelectItemEvents();
+  testPhase52MainParserErrorStateCstAndSingleLex();
+  testPhase53RefactoringsAndConfigurableCstFormat();
+  std::cout << "quesail-sql-cst-tests (Phases 28-53) passed\n";
   return 0;
 }

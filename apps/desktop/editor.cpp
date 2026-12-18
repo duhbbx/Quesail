@@ -2491,6 +2491,8 @@ struct LocalSymbolHighlightResult {
   quesail::sql::compiler::SqlSymbolKind kind = quesail::sql::compiler::SqlSymbolKind::None;
   QString name;
   QVector<QPair<int, int>> ranges;
+  QVector<bool> isWrite;
+  bool linkedEditable = false;
 };
 
 static LocalSymbolHighlightResult collectLocalSymbolHighlights(
@@ -2544,10 +2546,7 @@ static LocalSymbolHighlightResult collectLocalSymbolHighlights(
       dialect, utf8, *comp, usableCat ? &cat : nullptr, ctx, byteOffset);
   result.kind = sym.kind;
   result.name = QString::fromStdString(sym.name);
-  const auto occs = quesail::sql::compiler::collectSymbolOccurrences(
-      dialect, utf8, *comp, byteOffset);
-  if (occs.empty())
-    return result;
+
   QVector<int> utf16Offsets(bytes.size() + 1);
   int b = 0;
   int p = 0;
@@ -2559,14 +2558,66 @@ static LocalSymbolHighlightResult collectLocalSymbolHighlights(
     p += (n == 4 ? 2 : 1);
     utf16Offsets[b] = p;
   }
+
+  const auto graph = quesail::sql::compiler::SqlSymbolGraph::build(dialect, utf8, *comp);
+  if (const auto *gSym = graph.symbolAtOffset(byteOffset)) {
+    if (result.kind == quesail::sql::compiler::SqlSymbolKind::None)
+      result.kind = gSym->kind;
+    if (result.name.isEmpty())
+      result.name = QString::fromStdString(gSym->name);
+    struct GraphSpan {
+      int start = 0;
+      int end = 0;
+      bool write = false;
+    };
+    QVector<GraphSpan> spans;
+    for (const auto &ref : graph.referencesFor(gSym->id)) {
+      if (ref.range.begin >= ref.range.end || ref.range.end > std::size_t(bytes.size()))
+        continue;
+      const int start = utf16Offsets.at(int(ref.range.begin));
+      const int end = utf16Offsets.at(int(ref.range.end));
+      if (start < end) {
+        const bool isW =
+            ref.role == quesail::sql::compiler::SymbolRole::Declaration ||
+            ref.role == quesail::sql::compiler::SymbolRole::Write;
+        spans.push_back({start, end, isW});
+      }
+    }
+    std::sort(spans.begin(), spans.end(), [](const GraphSpan &x, const GraphSpan &y) {
+      return x.start != y.start ? x.start < y.start : x.end < y.end;
+    });
+    for (const auto &sp : spans) {
+      if (!result.ranges.isEmpty() && result.ranges.back().first == sp.start &&
+          result.ranges.back().second == sp.end) {
+        result.isWrite.back() = result.isWrite.back() || sp.write;
+        continue;
+      }
+      result.ranges.push_back({sp.start, sp.end});
+      result.isWrite.push_back(sp.write);
+    }
+    using SK = quesail::sql::compiler::SqlSymbolKind;
+    result.linkedEditable =
+        (gSym->kind == SK::Alias || gSym->kind == SK::Cte || gSym->kind == SK::Parameter) &&
+        result.ranges.size() >= 2;
+    if (!result.ranges.isEmpty())
+      return result;
+  }
+
+  const auto occs = quesail::sql::compiler::collectSymbolOccurrences(
+      dialect, utf8, *comp, byteOffset);
+  if (occs.empty())
+    return result;
   result.ranges.reserve(int(occs.size()));
+  result.isWrite.reserve(int(occs.size()));
   for (const auto &r : occs) {
     if (r.begin >= r.end || r.end > std::size_t(bytes.size()))
       continue;
     const int start = utf16Offsets.at(int(r.begin));
     const int end = utf16Offsets.at(int(r.end));
-    if (start < end)
+    if (start < end) {
       result.ranges.push_back({start, end});
+      result.isWrite.push_back(false);
+    }
   }
   return result;
 }
@@ -2730,14 +2781,18 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
         toPlainText(), textCursor().position(), QStringLiteral("__quesail_alias_probe"),
         displayDialect(highlightDialect_, extension_));
     bool canRenameSymbol = aliasProbe.valid;
-    if (!canRenameSymbol && !largeDocument_ && document()->characterCount() <= 32768 && !textCursor().hasSelection()) {
+    bool canLinkEdit = false;
+    if (!largeDocument_ && document()->characterCount() <= 32768 && !textCursor().hasSelection()) {
       const auto hl = collectLocalSymbolHighlights(
           textSnapshot(), textCursor().position(), diagnosticKind_, highlightDialect_, extension_,
           serverVersions(), diagnosticDatabase_, diagnosticSchema_, compilerMetadata_);
       using SK = quesail::sql::compiler::SqlSymbolKind;
-      canRenameSymbol = !hl.ranges.isEmpty() &&
-          (hl.kind == SK::Table || hl.kind == SK::View || hl.kind == SK::Cte ||
-           hl.kind == SK::Alias || hl.kind == SK::Column || hl.kind == SK::Parameter);
+      if (!canRenameSymbol) {
+        canRenameSymbol = !hl.ranges.isEmpty() &&
+            (hl.kind == SK::Table || hl.kind == SK::View || hl.kind == SK::Cte ||
+             hl.kind == SK::Alias || hl.kind == SK::Column || hl.kind == SK::Parameter);
+      }
+      canLinkEdit = hl.linkedEditable;
     }
     if (canRenameSymbol) {
       auto *renameSym = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Edit,
@@ -2747,6 +2802,13 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
       renameSym->setObjectName("editorRenameSqlSymbol");
       renameSym->setShortcut(QKeySequence(Qt::Key_F2));
       renameSym->setShortcutVisibleInContextMenu(true);
+    }
+    if (canLinkEdit) {
+      auto *linkEdit = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Edit,
+                                                  "联动编辑本地符号", this, [this] {
+        startLinkedEditingAtCursor();
+      });
+      linkEdit->setObjectName("editorLinkedEditLocalSymbol");
     }
     const auto wsTarget = workspaceSymbolTargetAtCursor();
     if (!wsTarget.first.isEmpty()) {
@@ -3119,20 +3181,26 @@ void SqlEditor::updateEditorSelections() {
           cachedSymbolHighlightRev_ = rev;
           cachedSymbolHighlightPos_ = pos;
           cachedSymbolHighlightRanges_.clear();
+          cachedSymbolHighlightIsWrite_.clear();
           if (hl.ranges.size() >= 2 &&
               hl.kind != quesail::sql::compiler::SqlSymbolKind::None) {
             cachedSymbolHighlightRanges_ = hl.ranges;
+            cachedSymbolHighlightIsWrite_ = hl.isWrite;
           }
         }
-        const QColor symBg(ed.pairBg);
-        for (const auto &r : cachedSymbolHighlightRanges_) {
+        const QColor readBg(ed.pairBg);
+        const QColor writeBg(ed.diffHighlightBg);
+        for (int idx = 0; idx < cachedSymbolHighlightRanges_.size(); ++idx) {
+          const auto &r = cachedSymbolHighlightRanges_[idx];
           if (r.first < 0 || r.second <= r.first || r.second > maxDocPos)
             continue;
           QTextEdit::ExtraSelection sel;
           sel.cursor = QTextCursor(document());
           sel.cursor.setPosition(r.first);
           sel.cursor.setPosition(r.second, QTextCursor::KeepAnchor);
-          sel.format.setBackground(symBg);
+          const bool isWrite =
+              idx < cachedSymbolHighlightIsWrite_.size() && cachedSymbolHighlightIsWrite_[idx];
+          sel.format.setBackground(isWrite ? writeBg : readBg);
           selections << sel;
         }
       }
@@ -4941,6 +5009,44 @@ bool SqlEditor::selectNextOccurrence() {
     return false;
 
   multiCursors_.append(match);
+  updateEditorSelections();
+  viewport()->update();
+  return true;
+}
+
+bool SqlEditor::startLinkedEditingAtCursor() {
+  if (isReadOnly() || largeDocument_ || document()->characterCount() > sqlSelectionLimit + 1)
+    return false;
+  const int caretPos = textCursor().position();
+  const auto hl = collectLocalSymbolHighlights(
+      textSnapshot(), caretPos, diagnosticKind_, highlightDialect_, extension_,
+      serverVersions(), diagnosticDatabase_, diagnosticSchema_, compilerMetadata_);
+  if (!hl.linkedEditable || hl.ranges.size() < 2)
+    return false;
+
+  int primaryIdx = 0;
+  for (int i = 0; i < hl.ranges.size(); ++i) {
+    if (caretPos >= hl.ranges[i].first && caretPos <= hl.ranges[i].second) {
+      primaryIdx = i;
+      break;
+    }
+  }
+  const int maxPos = qMax(0, document()->characterCount() - 1);
+  auto makeSel = [&](const QPair<int, int> &r) {
+    QTextCursor tc(document());
+    tc.setPosition(qBound(0, r.first, maxPos));
+    tc.setPosition(qBound(0, r.second, maxPos), QTextCursor::KeepAnchor);
+    return tc;
+  };
+
+  multiCursors_.clear();
+  setTextCursor(makeSel(hl.ranges[primaryIdx]));
+  for (int i = 0; i < hl.ranges.size(); ++i) {
+    if (i == primaryIdx)
+      continue;
+    multiCursors_.append(makeSel(hl.ranges[i]));
+  }
+  normalizeMultiCursors();
   updateEditorSelections();
   viewport()->update();
   return true;

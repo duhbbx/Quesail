@@ -23,11 +23,27 @@ type subscriber struct {
 	ch           chan Event
 }
 
+// ExternalBus distributes SSE events across multiple quesail-web replicas (e.g., via Redis PubSub).
+type ExternalBus interface {
+	Publish(userID, eventType string, payload any)
+}
+
 // Hub manages active SSE subscribers keyed by authenticated user ID.
 type Hub struct {
 	mu   sync.RWMutex
 	subs map[uint64]*subscriber
 	seq  atomic.Uint64
+	bus  ExternalBus
+}
+
+// AttachBus attaches an optional cross-replica event bus onto this Hub.
+func (h *Hub) AttachBus(bus ExternalBus) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.bus = bus
+	h.mu.Unlock()
 }
 
 // NewHub constructs an empty EventHub.
@@ -98,9 +114,23 @@ func trySend(ch chan Event, ev Event) {
 	}
 }
 
-// PublishToUser delivers an event to every active SSE stream belonging to userID.
+// PublishToUser delivers an event to every active SSE stream belonging to userID (and forwards to external bus if attached).
 func (h *Hub) PublishToUser(userID, eventType string, payload any) {
-	if userID == "" || eventType == "" {
+	h.PublishLocalToUser(userID, eventType, payload)
+	if h == nil || userID == "" || eventType == "" {
+		return
+	}
+	h.mu.RLock()
+	bus := h.bus
+	h.mu.RUnlock()
+	if bus != nil {
+		bus.Publish(userID, eventType, payload)
+	}
+}
+
+// PublishLocalToUser delivers an event only to in-process subscribers for userID.
+func (h *Hub) PublishLocalToUser(userID, eventType string, payload any) {
+	if h == nil || userID == "" || eventType == "" {
 		return
 	}
 	ev := h.nextEvent(eventType, payload)
@@ -113,9 +143,23 @@ func (h *Hub) PublishToUser(userID, eventType string, payload any) {
 	}
 }
 
-// Broadcast delivers an event to all active SSE subscribers.
+// Broadcast delivers an event to all active SSE subscribers (and forwards to external bus if attached).
 func (h *Hub) Broadcast(eventType string, payload any) {
-	if eventType == "" {
+	h.BroadcastLocal(eventType, payload)
+	if h == nil || eventType == "" {
+		return
+	}
+	h.mu.RLock()
+	bus := h.bus
+	h.mu.RUnlock()
+	if bus != nil {
+		bus.Publish("", eventType, payload)
+	}
+}
+
+// BroadcastLocal delivers an event only to local in-process subscribers.
+func (h *Hub) BroadcastLocal(eventType string, payload any) {
+	if h == nil || eventType == "" {
 		return
 	}
 	ev := h.nextEvent(eventType, payload)

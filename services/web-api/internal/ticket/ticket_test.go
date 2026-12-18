@@ -274,3 +274,59 @@ func TestDDLDMLSubdividedTicketWorkflowAndFilter(t *testing.T) {
 		t.Fatalf("expected rollback from dml_change to keep dml_change, got %s", rbTkt.TicketKind)
 	}
 }
+
+func TestFilterPendingForUserPresetWorkflow(t *testing.T) {
+	ctx := context.Background()
+	st, err := db.Open(ctx, "sqlite", filepath.Join(t.TempDir(), "preset_pending.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	vault, _ := crypto.NewVault(make([]byte, 32))
+	sec, _ := vault.EncryptJSON(crypto.SecretBlob{Password: "pw"})
+	dbaRole, _ := st.GetRoleByCode(ctx, "dba")
+	devRole, _ := st.GetRoleByCode(ctx, "developer")
+	admin, _ := st.BootstrapSuperAdmin(ctx, "admin", "Admin", "", "h")
+	dbaUser, _ := st.CreateUser(ctx, db.User{Username: "dba_user", DisplayName: "DBA", IsActive: true}, []string{dbaRole.ID})
+	devUser, _ := st.CreateUser(ctx, db.User{Username: "dev_user", DisplayName: "Dev", IsActive: true}, []string{devRole.ID})
+
+	proj, _ := st.CreateProject(ctx, db.Project{ProjCode: "core", ProjName: "Core"}, nil)
+	asset, _ := st.CreateAsset(ctx, db.Asset{
+		ProjectID: proj.ID, AssetName: "dev-pg", AssetKind: "database", DriverKey: "postgresql",
+		EnvTier: "dev", Host: "10.0.0.1", Port: 5432, DBName: "app", Username: "app", SecretBlob: sec,
+	})
+
+	presets := workflow.BuiltInPresets()
+	rawG, _ := json.Marshal(presets[0].Graph)
+	tpl, _, _ := st.SaveWorkflowDraft(ctx, db.WorkflowTemplate{TplName: presets[0].Name, ProjectID: proj.ID, IsEnabled: true}, rawG, admin.ID)
+	if _, err := st.PublishWorkflowVersion(ctx, tpl.ID, rawG, admin.ID); err != nil {
+		t.Fatalf("PublishWorkflowVersion: %v", err)
+	}
+
+	svc := NewService(st, vault, &worker.MockClient{}, audit.NewService(st))
+	tkt, err := svc.Submit(ctx, devUser, SubmitRequest{
+		TicketKind:    "ddl_change",
+		ProjectID:     proj.ID,
+		AssetID:       asset.ID,
+		Title:         "Add user index",
+		WorkflowTplID: tpl.ID,
+		Payload:       Payload{SQL: "CREATE INDEX idx_u ON users(name);"},
+	}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	pendingAdmin, err := svc.FilterPendingForUser(ctx, []db.Ticket{tkt}, admin.ID, true)
+	if err != nil || len(pendingAdmin) != 1 {
+		t.Fatalf("expected super admin to see 1 pending preset ticket, got %d err=%v", len(pendingAdmin), err)
+	}
+	pendingDBA, err := svc.FilterPendingForUser(ctx, []db.Ticket{tkt}, dbaUser.ID, false)
+	if err != nil || len(pendingDBA) != 1 {
+		t.Fatalf("expected dba role user to see 1 pending preset ticket, got %d err=%v", len(pendingDBA), err)
+	}
+	pendingDev, err := svc.FilterPendingForUser(ctx, []db.Ticket{tkt}, devUser.ID, false)
+	if err != nil || len(pendingDev) != 0 {
+		t.Fatalf("expected developer not to see pending approval task, got %d err=%v", len(pendingDev), err)
+	}
+}

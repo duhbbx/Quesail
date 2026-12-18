@@ -572,7 +572,7 @@ func (s *Server) handleWorkbenchExplain(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "decrypt_failed", err.Error())
 		return
 	}
-	prof.ReadOnly = true
+	prof.ReadOnly = worker.EffectiveReadOnly(asset.DriverKey, true)
 	res, err := s.worker.Explain(r.Context(), worker.ExplainParams{
 		RequestID:    firstString(strings.TrimSpace(req.RequestID), db.NewUUIDv7()),
 		TenantUserID: p.User.ID,
@@ -586,7 +586,7 @@ func (s *Server) handleWorkbenchExplain(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadGateway, "worker_explain_failed", enrichWorkerError(asset, err))
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	writeJSON(w, http.StatusOK, ParseExplainPlan(asset.DriverKey, req.SQL, res))
 }
 
 func (s *Server) handleWorkbenchFormatSQL(w http.ResponseWriter, r *http.Request) {

@@ -78,17 +78,41 @@ func TestUserPreferencesCRUDAndIsolation(t *testing.T) {
 		t.Fatalf("expected empty user overrides, got %+v", out.Preferences)
 	}
 
-	// 2. PUT saves user1 navigation & grid overrides.
+	// 2. PUT saves user1 full personal overrides across all 7 categories with sanitization & clamping.
 	resp, raw = doJSON(t, client, http.MethodPut, ts.URL+"/api/v1/me/preferences", u1Token, map[string]any{
 		"preferences": map[string]any{
+			"general": map[string]any{
+				"themeMode":   "dark",
+				"uiLanguage":  "en_US",
+			},
+			"editor": map[string]any{
+				"editorFontSize":           99,
+				"completionTriggerDelayMs": 0,
+				"editorWordWrap":           true,
+			},
+			"formatting": map[string]any{
+				"preset":                      "Expanded",
+				"keywordCase":                 "Lower",
+				"blankLinesBetweenStatements": 0,
+			},
 			"objectNavigation": map[string]any{
 				"showCounts":          false,
 				"prefetchCounts":      true,
 				"showComments":        true,
 				"hiddenTablePrefixes": "tmp_, bak_",
+				"catalogObjectLimit":  99999,
 			},
 			"queryResult": map[string]any{
 				"showGridColumnComments": false,
+				"queryRowLimit":          2000,
+			},
+			"optimizer": map[string]any{
+				"assumedRows":    50000,
+				"filterPushdown": false,
+			},
+			"ssh": map[string]any{
+				"cursorStyle":          "bar",
+				"keepaliveIntervalSec": 45,
 			},
 		},
 	})
@@ -106,19 +130,47 @@ func TestUserPreferencesCRUDAndIsolation(t *testing.T) {
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatalf("decode saved user prefs: %v", err)
 	}
+	if out.Preferences.General == nil || out.Preferences.General.ThemeMode == nil || *out.Preferences.General.ThemeMode != "dark" ||
+		out.Preferences.General.UILanguage == nil || *out.Preferences.General.UILanguage != "en_US" {
+		t.Fatalf("unexpected saved general prefs: %+v", out.Preferences.General)
+	}
+	if out.Preferences.Editor == nil || out.Preferences.Editor.EditorFontSize == nil || *out.Preferences.Editor.EditorFontSize != 28 ||
+		out.Preferences.Editor.CompletionTriggerDelayMs == nil || *out.Preferences.Editor.CompletionTriggerDelayMs != 0 {
+		t.Fatalf("unexpected saved editor prefs: %+v", out.Preferences.Editor)
+	}
+	if out.Preferences.Formatting == nil || out.Preferences.Formatting.Preset == nil || *out.Preferences.Formatting.Preset != "Expanded" ||
+		out.Preferences.Formatting.BlankLinesBetweenStatements == nil || *out.Preferences.Formatting.BlankLinesBetweenStatements != 0 {
+		t.Fatalf("unexpected saved formatting prefs: %+v", out.Preferences.Formatting)
+	}
 	if out.Preferences.ObjectNavigation == nil ||
 		out.Preferences.ObjectNavigation.ShowCounts == nil ||
 		*out.Preferences.ObjectNavigation.ShowCounts != false ||
 		out.Preferences.ObjectNavigation.ShowComments == nil ||
 		*out.Preferences.ObjectNavigation.ShowComments != true ||
 		out.Preferences.ObjectNavigation.HiddenTablePrefixes == nil ||
-		*out.Preferences.ObjectNavigation.HiddenTablePrefixes != "tmp_, bak_" {
+		*out.Preferences.ObjectNavigation.HiddenTablePrefixes != "tmp_, bak_" ||
+		out.Preferences.ObjectNavigation.CatalogObjectLimit == nil ||
+		*out.Preferences.ObjectNavigation.CatalogObjectLimit != 20000 {
 		t.Fatalf("unexpected saved objectNavigation prefs: %+v", out.Preferences.ObjectNavigation)
 	}
 	if out.Preferences.QueryResult == nil ||
 		out.Preferences.QueryResult.ShowGridColumnComments == nil ||
-		*out.Preferences.QueryResult.ShowGridColumnComments != false {
+		*out.Preferences.QueryResult.ShowGridColumnComments != false ||
+		out.Preferences.QueryResult.QueryRowLimit == nil ||
+		*out.Preferences.QueryResult.QueryRowLimit != 2000 {
 		t.Fatalf("unexpected saved queryResult prefs: %+v", out.Preferences.QueryResult)
+	}
+	if out.Preferences.Optimizer == nil || out.Preferences.Optimizer.AssumedRows == nil || *out.Preferences.Optimizer.AssumedRows != 50000 {
+		t.Fatalf("unexpected saved optimizer prefs: %+v", out.Preferences.Optimizer)
+	}
+	if out.Preferences.SSH == nil || out.Preferences.SSH.CursorStyle == nil || *out.Preferences.SSH.CursorStyle != "bar" {
+		t.Fatalf("unexpected saved ssh prefs: %+v", out.Preferences.SSH)
+	}
+
+	// Non-admin user still receives 403 when updating platform-wide defaults.
+	resp, raw = doJSON(t, client, http.MethodPut, ts.URL+"/api/v1/preferences", u1Token, map[string]any{})
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 for non-admin PUT /preferences, got %d: %s", resp.StatusCode, string(raw))
 	}
 
 	// 3. User2 remains isolated with no overrides.
@@ -130,7 +182,9 @@ func TestUserPreferencesCRUDAndIsolation(t *testing.T) {
 		Preferences UserWorkbenchPreferences `json:"preferences"`
 	}
 	_ = json.Unmarshal(raw, &u2Out)
-	if u2Out.Preferences.ObjectNavigation != nil || u2Out.Preferences.QueryResult != nil {
+	if u2Out.Preferences.General != nil || u2Out.Preferences.Editor != nil || u2Out.Preferences.Formatting != nil ||
+		u2Out.Preferences.ObjectNavigation != nil || u2Out.Preferences.QueryResult != nil ||
+		u2Out.Preferences.Optimizer != nil || u2Out.Preferences.SSH != nil {
 		t.Fatalf("expected isolated empty overrides for u2, got %+v", u2Out.Preferences)
 	}
 
@@ -147,7 +201,9 @@ func TestUserPreferencesCRUDAndIsolation(t *testing.T) {
 		Preferences UserWorkbenchPreferences `json:"preferences"`
 	}
 	_ = json.Unmarshal(raw, &resetOut)
-	if resetOut.Preferences.ObjectNavigation != nil || resetOut.Preferences.QueryResult != nil {
+	if resetOut.Preferences.General != nil || resetOut.Preferences.Editor != nil || resetOut.Preferences.Formatting != nil ||
+		resetOut.Preferences.ObjectNavigation != nil || resetOut.Preferences.QueryResult != nil ||
+		resetOut.Preferences.Optimizer != nil || resetOut.Preferences.SSH != nil {
 		t.Fatalf("expected empty overrides after reset, got %+v", resetOut.Preferences)
 	}
 }

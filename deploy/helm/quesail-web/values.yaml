@@ -1,0 +1,89 @@
+replicaCount: 2
+
+image:
+  repository: quesail/web
+  tag: latest
+  pullPolicy: IfNotPresent
+
+nameOverride: ""
+fullnameOverride: ""
+
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 8080
+
+ingress:
+  enabled: false
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+  hosts:
+    - host: quesail.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: "2"
+    memory: 2Gi
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 75
+
+pdb:
+  enabled: true
+  minAvailable: 1
+
+serviceMonitor:
+  enabled: false
+  interval: 15s
+  scrapeTimeout: 10s
+  labels: {}
+
+config:
+  listenAddr: ":8080"
+  workerPoolSize: 2
+  dbDialect: postgres
+  dbHost: postgres
+  dbPort: 5432
+  dbName: quesail
+  dbUser: quesail
+  dbSSLMode: disable
+
+redis:
+  enabled: true
+  addr: "redis:6379"
+  channel: "quesail:events"
+
+s3:
+  enabled: true
+  endpoint: "http://minio:9000"
+  region: "us-east-1"
+  bucket: "quesail-recordings"
+  prefix: "recordings/"
+  pathStyle: true
+
+secrets:
+  existingSecret: ""
+  dbDSN: ""
+  dbPassword: "change-me-db-password"
+  masterKey: "change-me-master-key-32-chars-minimum"
+  jwtSecret: ""
+  redisPassword: ""
+  s3AccessKey: "minioadmin"
+  s3SecretKey: "minioadmin"
+
+probes:
+  livenessInitialDelaySeconds: 15
+  readinessInitialDelaySeconds: 8

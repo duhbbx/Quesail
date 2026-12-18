@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/quesail/quesail/services/web-api/internal/db"
+	"github.com/quesail/quesail/services/web-api/internal/events"
 	"github.com/quesail/quesail/services/web-api/internal/worker"
 )
 
@@ -32,12 +33,20 @@ func (s *Server) handleGetHaStatus(w http.ResponseWriter, r *http.Request) {
 	if locks == nil {
 		locks = []db.DistLock{}
 	}
+	redisStats := events.RedisBusStats{Enabled: false}
+	if s.redisBus != nil {
+		redisStats = s.redisBus.Stats()
+	}
+	storageBackend := firstString(strings.ToLower(strings.TrimSpace(s.cfg.StorageBackend)), "local")
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"nodeId":            s.nodeID,
 		"hostname":          hostname,
 		"dbDriver":          driverName,
 		"haReady":           haReady,
+		"storageBackend":    storageBackend,
+		"s3Bucket":          s.cfg.S3Bucket,
+		"redisBus":          redisStats,
 		"uptimeSec":         time.Since(s.startedAt).Seconds(),
 		"goroutines":        runtime.NumGoroutine(),
 		"sseSubscribers":    sseSubscribers,

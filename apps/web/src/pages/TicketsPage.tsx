@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
-  Alert,
   Button,
+  Alert,
+  Badge,
   Card,
   Descriptions,
   Drawer,
+  Dropdown,
   Form,
   Input,
   InputNumber,
@@ -16,10 +18,12 @@ import {
   Select,
   Space,
   Spin,
+  Switch,
   Table,
   Tabs,
   Tag,
   Timeline,
+  Tooltip,
   Typography,
   message
 } from 'antd';
@@ -28,17 +32,22 @@ import {
   CheckOutlined,
   CloseOutlined,
   CopyOutlined,
+  DownloadOutlined,
   ExportOutlined,
   EyeOutlined,
   FormatPainterOutlined,
+  MessageOutlined,
   PlayCircleOutlined,
   PlusOutlined,
   ReloadOutlined,
   RollbackOutlined,
   SafetyCertificateOutlined,
+  SearchOutlined,
+  StopOutlined,
+  SwapOutlined,
   WarningOutlined
 } from '@ant-design/icons';
-import { api } from '../api/client';
+import { ApiError, api } from '../api/client';
 import { realtimeEvents } from '../api/realtime';
 import { useApp } from '../contexts/AppContext';
 import { useI18n } from '../i18n';
@@ -51,14 +60,19 @@ import {
   normalizeCreateTicketKind
 } from '../utils/ticketKinds';
 import type {
+  ApproverDelegation,
   CatalogNodeKind,
   DBAccessRequest,
+  ObjectDiffItem,
   ObjectSourceResponse,
   PolicyCheckResponse,
+  PreExecuteDriftReport,
   RelatedTableImpact,
   SymbolInfoResponse,
   TableDetailResponse,
+  TicketApproverOption,
   TicketDMLSnapshot,
+  TicketGovernancePolicy,
   TicketImpactReport,
   TicketItem,
   TicketKind,
@@ -70,6 +84,8 @@ import { CodeMirrorEditor, formatSqlQuick } from '../components/CodeMirrorEditor
 import { WorkflowGraphCanvas, type RuntimeNodeStatus } from '../components/WorkflowGraphCanvas';
 import { showErrorModal } from '../components/ErrorDialog';
 import { ReleasePipelinePanel } from '../components/tickets/ReleasePipelinePanel';
+import { TicketObjectDiffCard } from '../components/tickets/TicketObjectDiffCard';
+import { MfaStepUpModal } from '../components/MfaStepUpModal';
 
 async function copySqlText(text: string, label = 'SQL'): Promise<void> {
   if (!text) {
@@ -353,16 +369,58 @@ const TicketImpactCard: React.FC<TicketImpactCardProps> = ({
 export const TicketsPage: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { assets, hasCapability, refreshPendingApprovalCount, setAccessRequestModalOpen } = useApp();
+  const {
+    user,
+    assets,
+    envPolicies,
+    hasCapability,
+    pendingApprovalCount,
+    unreadRejectedTicketCount,
+    unreadRejectedTicketIds,
+    refreshPendingApprovalCount,
+    refreshNotifications,
+    openTicketModal,
+    ackRejectedTickets,
+    setAccessRequestModalOpen,
+    themeSpec
+  } = useApp();
+  const unreadRejectedSet = useMemo(() => new Set(unreadRejectedTicketIds), [unreadRejectedTicketIds]);
   const { t } = useI18n();
   const canApprove = hasCapability('ticket:approve');
   const canExecute = hasCapability('ticket:execute');
+  const canManageWorkflows = hasCapability('workflows:manage');
 
   const [tickets, setTickets] = useState<TicketItem[]>([]);
+  const [selectedTicketIds, setSelectedTicketIds] = useState<string[]>([]);
+  const [batchRemark, setBatchRemark] = useState('');
+  const [batchSubmitting, setBatchSubmitting] = useState(false);
+
+  const [govPolicy, setGovPolicy] = useState<TicketGovernancePolicy>({
+    pendingSlaHours: 24,
+    approvedValidHours: 72,
+    autoExpireApproved: true,
+    escalationRoleCode: 'super_admin',
+    quickRejectReasons: [
+      '缺少回滚脚本或变更前快照',
+      '缺少高危 WHERE 条件或影响行数过大',
+      '请在业务低峰期或维护窗口重新提交'
+    ]
+  });
+  const [delegations, setDelegations] = useState<ApproverDelegation[]>([]);
+  const [delegationApprovers, setDelegationApprovers] = useState<TicketApproverOption[]>([]);
+  const [govModalOpen, setGovModalOpen] = useState(false);
+  const [savingGovPolicy, setSavingGovPolicy] = useState(false);
+  const [savingDelegation, setSavingDelegation] = useState(false);
+  const [newDelegateId, setNewDelegateId] = useState<string>('');
+  const [newDelegateDays, setNewDelegateDays] = useState<number>(3);
+  const [newDelegateReason, setNewDelegateReason] = useState<string>('');
+  const [runningPostCheck, setRunningPostCheck] = useState(false);
   const [myAccessRequests, setMyAccessRequests] = useState<DBAccessRequest[]>([]);
   const [loading, setLoading] = useState(false);
   const [filterState, setFilterState] = useState<string>('');
   const [filterKind, setFilterKind] = useState<string>('');
+  const [filterQuery, setFilterQuery] = useState<string>('');
+  const [exportingLedger, setExportingLedger] = useState(false);
   const [ticketScope, setTicketScope] = useState<'all' | 'mine' | 'pending_me'>('all');
   const [activeView, setActiveView] = useState<'tickets' | 'releases'>('tickets');
 
@@ -373,6 +431,8 @@ export const TicketsPage: React.FC = () => {
   const [detailFormattedRollbackSql, setDetailFormattedRollbackSql] = useState<string | null>(null);
   const [detailFormatting, setDetailFormatting] = useState(false);
   const [approveRemark, setApproveRemark] = useState('');
+  const [commentText, setCommentText] = useState('');
+  const [commentSubmitting, setCommentSubmitting] = useState(false);
   const [sseLogs, setSseLogs] = useState<string[]>([]);
   const [refreshingImpact, setRefreshingImpact] = useState(false);
 
@@ -415,6 +475,7 @@ export const TicketsPage: React.FC = () => {
   const [createExpireHours, setCreateExpireHours] = useState(168);
   const [policyPreview, setPolicyPreview] = useState<PolicyCheckResponse | null>(null);
   const [impactPreview, setImpactPreview] = useState<TicketImpactReport | null>(null);
+  const [objectDiffsPreview, setObjectDiffsPreview] = useState<ObjectDiffItem[] | null>(null);
   const [prechecking, setPrechecking] = useState(false);
   const prefillRef = useRef<{ database?: string; schema?: string }>({});
 
@@ -423,6 +484,34 @@ export const TicketsPage: React.FC = () => {
   const [rejectTargetTicket, setRejectTargetTicket] = useState<TicketItem | null>(null);
   const [rejectRemark, setRejectRemark] = useState('');
   const [rejectSubmitting, setRejectSubmitting] = useState(false);
+
+  // Cancel / Withdraw Modal
+  const [cancelModalOpen, setCancelModalOpen] = useState(false);
+  const [cancelTargetTicket, setCancelTargetTicket] = useState<TicketItem | null>(null);
+  const [cancelRemark, setCancelRemark] = useState('');
+  const [cancelSubmitting, setCancelSubmitting] = useState(false);
+
+  // Transfer Approval Modal
+  const [transferModalOpen, setTransferModalOpen] = useState(false);
+  const [transferTargetTicket, setTransferTargetTicket] = useState<TicketItem | null>(null);
+  const [transferApprovers, setTransferApprovers] = useState<TicketApproverOption[]>([]);
+  const [loadingApprovers, setLoadingApprovers] = useState(false);
+  const [transferTargetUserId, setTransferTargetUserId] = useState<string>('');
+  const [transferRemark, setTransferRemark] = useState('');
+  const [transferSubmitting, setTransferSubmitting] = useState(false);
+
+  // Pre-Execute Object Drift Modal
+  const [driftModalOpen, setDriftModalOpen] = useState(false);
+  const [driftTargetTicket, setDriftTargetTicket] = useState<TicketItem | null>(null);
+  const [driftReport, setDriftReport] = useState<PreExecuteDriftReport | null>(null);
+  const [forcingDriftExec, setForcingDriftExec] = useState(false);
+
+  // Step-Up MFA Verification Modal
+  const [mfaModalState, setMfaModalState] = useState<{
+    open: boolean;
+    opLabel: string;
+    retryAction: (() => Promise<void>) | null;
+  }>({ open: false, opLabel: '', retryAction: null });
 
   // Schedule Execution Window Modal
   const [schedModalOpen, setSchedModalOpen] = useState(false);
@@ -460,12 +549,32 @@ export const TicketsPage: React.FC = () => {
     }
   }, []);
 
+  const isSelfApprovalForbidden = useCallback(
+    (ticket?: TicketItem | null): boolean => {
+      if (!ticket || !user?.id || ticket.applicantId !== user.id) return false;
+      const pol = envPolicies.find((p) => p.envTier === ticket.envTier);
+      return Boolean(pol?.forbidSelfApproval ?? pol?.policy?.forbidSelfApproval);
+    },
+    [envPolicies, user?.id]
+  );
+
+  const canCancelTicket = useCallback(
+    (ticket?: TicketItem | null): boolean => {
+      if (!ticket) return false;
+      if (ticket.ticketState !== 'pending' && ticket.ticketState !== 'approved') return false;
+      if (!user?.id) return false;
+      return ticket.applicantId === user.id || canApprove || hasCapability('users:manage');
+    },
+    [user?.id, canApprove, hasCapability]
+  );
+
   const loadTickets = async () => {
     setLoading(true);
     try {
       const res = await api.listTickets({
         state: filterState || undefined,
         kind: filterKind || undefined,
+        q: filterQuery.trim() || undefined,
         mine: ticketScope === 'mine' || undefined,
         pendingMe: ticketScope === 'pending_me' || undefined
       });
@@ -483,6 +592,31 @@ export const TicketsPage: React.FC = () => {
     void loadTickets();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterState, filterKind, ticketScope]);
+
+  const loadGovernanceExtras = useCallback(async () => {
+    try {
+      const [polRes, delRes] = await Promise.all([
+        api.getTicketGovernancePolicy(),
+        api.listTicketDelegations()
+      ]);
+      if (polRes?.policy) setGovPolicy(polRes.policy);
+      setDelegations(delRes.items || []);
+    } catch {
+      // ignore initial governance metadata error
+    }
+    if (canApprove) {
+      try {
+        const apRes = await api.listTicketApprovers();
+        setDelegationApprovers(apRes.items || []);
+      } catch {
+        // ignore
+      }
+    }
+  }, [canApprove]);
+
+  useEffect(() => {
+    void loadGovernanceExtras();
+  }, [loadGovernanceExtras]);
 
   useEffect(() => {
     const unsub = realtimeEvents.on('access_request.updated', () => {
@@ -538,6 +672,9 @@ export const TicketsPage: React.FC = () => {
         .getTicket(targetId)
         .then((tk) => {
           setDetailTicket(tk);
+          if (tk.ticketState === 'rejected' || unreadRejectedSet.has(targetId)) {
+            void refreshPendingApprovalCount();
+          }
         })
         .catch(() => {
           // ignore missing ticket detail
@@ -653,36 +790,50 @@ export const TicketsPage: React.FC = () => {
       message.warning('请先选择资产并输入 SQL');
       return;
     }
+    const targetAssetObj = assetMap.get(createAssetId);
     setPrechecking(true);
     try {
-      const [policyRes, impactRes] = await Promise.all([
+      const [polResult, impResult] = await Promise.allSettled([
         api.checkSqlPolicy(createAssetId, {
           database: createDatabase || undefined,
           schema: createSchema || undefined,
           sql: createSql
         }),
-        api
-          .previewTicketImpact({
-            assetId: createAssetId,
-            database: createDatabase || undefined,
-            schema: createSchema || undefined,
-            sql: createSql
-          })
-          .catch((err) => ({
-            totalAffectedRows: 0,
-            exactCount: false,
-            hasMissingWhere: false,
-            warnings: [],
-            statements: [],
-            relatedImpacts: [],
-            analyzedAtMs: Date.now(),
-            error: err instanceof Error ? err.message : '影响面预估失败'
-          }))
+        api.previewTicketImpact({
+          assetId: createAssetId,
+          database: createDatabase || undefined,
+          schema: createSchema || undefined,
+          sql: createSql
+        })
       ]);
-      setPolicyPreview(policyRes);
+      if (polResult.status === 'rejected') {
+        setPolicyPreview(null);
+        setImpactPreview(null);
+        setObjectDiffsPreview(null);
+        showErrorModal({
+          key: 'ticket-policy-precheck',
+          title: '工单 SQL 策略预检失败',
+          error: polResult.reason,
+          asset: targetAssetObj
+        });
+        return;
+      }
+      setPolicyPreview(polResult.value);
+
+      if (impResult.status === 'rejected') {
+        setImpactPreview(null);
+        setObjectDiffsPreview(null);
+        showErrorModal({
+          key: 'ticket-impact-precheck',
+          title: '拉取目标库对象原定义或影响面预估失败',
+          error: impResult.reason,
+          asset: targetAssetObj
+        });
+        return;
+      }
+      const impactRes = impResult.value;
       setImpactPreview(impactRes);
-    } catch (err) {
-      showErrorModal({ key: 'ticket-policy-precheck', title: '工单 SQL 策略预检失败', error: err });
+      setObjectDiffsPreview('objectDiffs' in impactRes && Array.isArray(impactRes.objectDiffs) ? impactRes.objectDiffs : null);
     } finally {
       setPrechecking(false);
     }
@@ -723,28 +874,53 @@ export const TicketsPage: React.FC = () => {
     let finalImpact = impactPreview;
     const targetAssetObj = assetMap.get(createAssetId);
     const isSqlCreateAsset = resolveEngineProfile(targetAssetObj).supportsSqlTools;
-    if (!finalPolicy && isSqlCreateAsset) {
+    if (isSqlCreateAsset && (!finalPolicy || !finalImpact)) {
       setPrechecking(true);
       try {
-        const [autoPolicy, autoImpact] = await Promise.all([
+        const [polResult, impResult] = await Promise.allSettled([
           api.checkSqlPolicy(createAssetId, {
             database: createDatabase || undefined,
             schema: createSchema || undefined,
             sql: createSql
           }),
-          api
-            .previewTicketImpact({
-              assetId: createAssetId,
-              database: createDatabase || undefined,
-              schema: createSchema || undefined,
-              sql: createSql
-            })
-            .catch(() => null)
+          api.previewTicketImpact({
+            assetId: createAssetId,
+            database: createDatabase || undefined,
+            schema: createSchema || undefined,
+            sql: createSql
+          })
         ]);
+        if (polResult.status === 'rejected') {
+          setPolicyPreview(null);
+          setImpactPreview(null);
+          setObjectDiffsPreview(null);
+          showErrorModal({
+            key: 'ticket-policy-precheck',
+            title: '工单 SQL 策略预检失败',
+            error: polResult.reason,
+            asset: targetAssetObj
+          });
+          return;
+        }
+        const autoPolicy = polResult.value;
         finalPolicy = autoPolicy;
-        finalImpact = autoImpact;
         setPolicyPreview(autoPolicy);
-        if (autoImpact) setImpactPreview(autoImpact);
+
+        if (impResult.status === 'rejected') {
+          setImpactPreview(null);
+          setObjectDiffsPreview(null);
+          showErrorModal({
+            key: 'ticket-impact-precheck',
+            title: '拉取目标库对象原定义或影响面预估失败',
+            error: impResult.reason,
+            asset: targetAssetObj
+          });
+          return;
+        }
+        const autoImpact = impResult.value;
+        finalImpact = autoImpact;
+        setImpactPreview(autoImpact);
+        setObjectDiffsPreview(autoImpact.objectDiffs ?? null);
         if (!autoPolicy.allowed) {
           showErrorModal({
             key: 'ticket-policy-block',
@@ -752,7 +928,8 @@ export const TicketsPage: React.FC = () => {
             error:
               [autoPolicy.summary || '', ...(autoPolicy.violations || []).map((v) => v.reason)]
                 .filter(Boolean)
-                .join('\n') || 'SQL 策略预检阻断，请先修正高危语句后再提交'
+                .join('\n') || 'SQL 策略预检阻断，请先修正高危语句后再提交',
+            asset: targetAssetObj
           });
           return;
         }
@@ -769,35 +946,60 @@ export const TicketsPage: React.FC = () => {
       reason: createReason,
       impact: finalImpact || undefined
     };
-    const created = await api.createTicket({
-      ticketKind: createKind,
-      assetId: createAssetId,
-      title: createTitle.trim(),
-      schema: createSchema || undefined,
-      payload,
-      payloadJson: payload,
-      rollbackSql: finalPolicy?.rollbackPlan?.rollbackSql
-    });
-    message.success(`工单 ${created.ticketNo} 已提交并锁定当前审批流快照`);
-    setCreateOpen(false);
-    setPolicyPreview(null);
-    setImpactPreview(null);
-    await loadTickets();
-    void refreshPendingApprovalCount();
-    setDetailTicket(created);
+    setPrechecking(true);
+    try {
+      const created = await api.createTicket({
+        ticketKind: createKind,
+        assetId: createAssetId,
+        title: createTitle.trim(),
+        schema: createSchema || undefined,
+        payload,
+        payloadJson: payload,
+        rollbackSql: finalPolicy?.rollbackPlan?.rollbackSql
+      });
+      message.success(`工单 ${created.ticketNo} 已提交并锁定当前审批流快照`);
+      setCreateOpen(false);
+      setPolicyPreview(null);
+      setImpactPreview(null);
+      setObjectDiffsPreview(null);
+      await loadTickets();
+      void refreshPendingApprovalCount();
+      setDetailTicket(created);
+    } catch (err) {
+      showErrorModal({
+        key: 'ticket-create-err',
+        title: '提交变更工单失败',
+        error: err,
+        asset: targetAssetObj
+      });
+    } finally {
+      setPrechecking(false);
+    }
   };
 
-  const handleRefreshImpact = async () => {
-    if (!detailTicket) return;
+  const handleRefreshImpact = async (targetTicket?: TicketItem) => {
+    const target = targetTicket || detailTicket;
+    if (!target) return;
     setRefreshingImpact(true);
     try {
-      const res = await api.refreshTicketImpact(detailTicket.id);
+      const res = await api.refreshTicketImpact(target.id);
       const updatedTicket: TicketItem = res.ticket
-        ? res.ticket
+        ? {
+            ...target,
+            ...res.ticket,
+            workflowGraph: res.ticket.workflowGraph ?? target.workflowGraph,
+            approvals:
+              res.ticket.approvals && res.ticket.approvals.length > 0
+                ? res.ticket.approvals
+                : target.approvals,
+            applicantName: res.ticket.applicantName || target.applicantName,
+            assetName: res.ticket.assetName || target.assetName,
+            driverKey: res.ticket.driverKey || target.driverKey
+          }
         : (() => {
-            const nextPayload = { ...(detailTicket.payload ?? detailTicket.payloadJson), impact: res.impact };
+            const nextPayload = { ...(target.payload ?? target.payloadJson), impact: res.impact };
             return {
-              ...detailTicket,
+              ...target,
               payload: nextPayload,
               payloadJson: nextPayload
             };
@@ -839,12 +1041,141 @@ export const TicketsPage: React.FC = () => {
       message.success(decision === 'approve' ? '已审批通过' : '已驳回工单');
       await loadTickets();
       void refreshPendingApprovalCount();
+      void refreshNotifications();
     } catch (err) {
+      if (err instanceof ApiError && err.status === 403 && err.code === 'mfa_required') {
+        setMfaModalState({
+          open: true,
+          opLabel: decision === 'approve' ? '生产变更工单审批通过' : '敏感工单审批',
+          retryAction: () => handleApprove(decision, targetTicketId, customRemark)
+        });
+        return;
+      }
+      if (err instanceof ApiError && err.status === 403 && err.code === 'mfa_enrollment_required') {
+        Modal.confirm({
+          title: '需先绑定 TOTP MFA 二次验证',
+          content: err.message,
+          okText: '前往首选项绑定 MFA',
+          cancelText: '取消',
+          onOk: () => navigate('/preferences')
+        });
+        return;
+      }
       showErrorModal({
         key: `ticket-approve:${id}`,
         title: decision === 'approve' ? '审批通过失败' : '驳回工单失败',
         error: err
       });
+    }
+  };
+
+  const openTicketDetailById = async (ticketId: string) => {
+    try {
+      const detail = await api.getTicket(ticketId);
+      try {
+        const sched = await api.getTicketSchedule(ticketId);
+        if (sched?.scheduledMs) {
+          detail.schedExecMs = sched.scheduledMs;
+          detail.schedWindowLabel = sched.windowLabel;
+        }
+      } catch {
+        // ignore if no schedule exists
+      }
+      setSseLogs([]);
+      setDetailTicket(detail);
+      void refreshPendingApprovalCount();
+      void refreshNotifications();
+    } catch (err) {
+      showErrorModal({
+        key: `ticket-detail:${ticketId}`,
+        title: '加载工单详情失败',
+        error: err
+      });
+    }
+  };
+
+  const handleResubmitRejected = (ticket: TicketItem) => {
+    const p = ticket.payload ?? ticket.payloadJson;
+    const latestReject = [...(ticket.approvals || [])]
+      .filter((ap) => ap.decision === 'reject')
+      .sort((a, b) => (b.decidedMs || 0) - (a.decidedMs || 0))[0];
+    setDetailTicket(null);
+    openTicketModal({
+      kind: ticket.ticketKind,
+      assetId: ticket.assetId,
+      database: p?.database,
+      schema: p?.schema,
+      sql: p?.sql || '',
+      title: ticket.title,
+      reason: p?.reason || '',
+      rollbackSql: ticket.rollbackSql,
+      objectHints: p?.objectDiffs,
+      parentTicketId: ticket.id,
+      parentTicketNo: ticket.ticketNo,
+      previousRejectionRemark: latestReject?.remark || ''
+    });
+  };
+
+  const openTransferModal = async (ticket: TicketItem) => {
+    setTransferTargetTicket(ticket);
+    setTransferTargetUserId('');
+    setTransferRemark('');
+    setTransferModalOpen(true);
+    setLoadingApprovers(true);
+    try {
+      const res = await api.listTicketApprovers(ticket.id);
+      setTransferApprovers(res.items || []);
+    } catch (err) {
+      setTransferApprovers([]);
+      showErrorModal({
+        key: `ticket-approvers:${ticket.id}`,
+        title: '加载可转交审批人列表失败',
+        error: err
+      });
+    } finally {
+      setLoadingApprovers(false);
+    }
+  };
+
+  const handleCommentSubmit = async () => {
+    if (!detailTicket || !commentText.trim()) return;
+    setCommentSubmitting(true);
+    try {
+      const updated = await api.commentTicket(detailTicket.id, commentText.trim());
+      setDetailTicket(updated);
+      setCommentText('');
+      message.success('评论已发布');
+      await loadTickets();
+      void refreshNotifications();
+    } catch (err) {
+      showErrorModal({
+        key: `ticket-comment:${detailTicket.id}`,
+        title: '发表工单评论失败',
+        error: err
+      });
+    } finally {
+      setCommentSubmitting(false);
+    }
+  };
+
+  const handleDownloadLedger = async (format: 'csv' | 'json') => {
+    setExportingLedger(true);
+    try {
+      await api.downloadTicketsLedger(format, {
+        state: filterState || undefined,
+        kind: filterKind || undefined,
+        scope: ticketScope,
+        q: filterQuery.trim() || undefined
+      });
+      message.success(`已导出 ${format.toUpperCase()} 工单台账`);
+    } catch (err) {
+      showErrorModal({
+        key: 'tickets-ledger-export',
+        title: '导出工单台账失败',
+        error: err
+      });
+    } finally {
+      setExportingLedger(false);
     }
   };
 
@@ -872,12 +1203,12 @@ export const TicketsPage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleExecute = async (targetTicket?: TicketItem) => {
+  const handleExecute = async (targetTicket?: TicketItem, forceOnDrift = false) => {
     const target = targetTicket || detailTicket;
     if (!target) return;
     try {
       setSseLogs([`[${new Date().toLocaleTimeString()}] 开始通过 C++ Worker 独立短连接执行工单 ${target.ticketNo}`]);
-      const updated = await api.executeTicket(target.id);
+      const updated = await api.executeTicket(target.id, { forceOnDrift });
       setSseLogs((prev) => [
         ...prev,
         ...(updated.execLogJson || []).map(
@@ -885,10 +1216,42 @@ export const TicketsPage: React.FC = () => {
         )
       ]);
       setDetailTicket(updated);
+      setDriftModalOpen(false);
+      setDriftTargetTicket(null);
+      setDriftReport(null);
       message.success('工单执行完成');
       await loadTickets();
       void refreshPendingApprovalCount();
+      void refreshNotifications();
     } catch (err) {
+      if (err instanceof ApiError && err.status === 403 && err.code === 'mfa_required') {
+        setMfaModalState({
+          open: true,
+          opLabel: `执行生产工单 ${target.ticketNo}`,
+          retryAction: () => handleExecute(targetTicket, forceOnDrift)
+        });
+        return;
+      }
+      if (err instanceof ApiError && err.status === 403 && err.code === 'mfa_enrollment_required') {
+        Modal.confirm({
+          title: '需先绑定 TOTP MFA 二次验证',
+          content: err.message,
+          okText: '前往首选项绑定 MFA',
+          cancelText: '取消',
+          onOk: () => navigate('/preferences')
+        });
+        return;
+      }
+      if (!forceOnDrift && err instanceof ApiError && err.status === 409 && err.code === 'object_drift_detected') {
+        const fallbackDrift = (err.data?.drift as PreExecuteDriftReport | undefined) || null;
+        const resolvedDrift = fallbackDrift || (await api.checkPreExecuteDrift(target.id).catch(() => null));
+        if (resolvedDrift) {
+          setDriftTargetTicket(target);
+          setDriftReport(resolvedDrift);
+          setDriftModalOpen(true);
+          return;
+        }
+      }
       showErrorModal({
         key: `ticket-exec:${target.id}`,
         title: `执行工单 ${target.ticketNo} 失败`,
@@ -897,10 +1260,67 @@ export const TicketsPage: React.FC = () => {
     }
   };
 
-  const handleCreateRollback = async () => {
+  const handleBatchApprove = async (decision: 'approve' | 'reject') => {
+    if (selectedTicketIds.length === 0) return;
+    setBatchSubmitting(true);
+    try {
+      const res = await api.batchApproveTickets({
+        ticketIds: selectedTicketIds,
+        decision,
+        remark: batchRemark.trim() || (decision === 'approve' ? '批量审批通过' : '批量驳回')
+      });
+      if (res.succeededCount > 0 && res.failedCount === 0) {
+        message.success(`已批量${decision === 'approve' ? '通过' : '驳回'} ${res.succeededCount} 条工单`);
+      } else {
+        message.warning(
+          `批量处理完成：成功 ${res.succeededCount} 条，跳过/失败 ${res.failedCount} 条${
+            res.failed[0]?.error ? `（${res.failed[0].error}）` : ''
+          }`
+        );
+      }
+      setSelectedTicketIds([]);
+      setBatchRemark('');
+      await loadTickets();
+      void refreshPendingApprovalCount();
+      void refreshNotifications();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 403 && err.code === 'mfa_required') {
+        setMfaModalState({
+          open: true,
+          opLabel: decision === 'approve' ? '批量审批通过变更工单' : '批量驳回变更工单',
+          retryAction: () => handleBatchApprove(decision)
+        });
+        return;
+      }
+      showErrorModal({ key: 'ticket-batch-approve', title: '批量审批失败', error: err });
+    } finally {
+      setBatchSubmitting(false);
+    }
+  };
+
+  const handleRunPostCheck = async (ticketId: string) => {
+    setRunningPostCheck(true);
+    try {
+      const res = await api.runTicketPostCheck(ticketId);
+      if (res.ticket) {
+        setDetailTicket(res.ticket);
+        setTickets((prev) => prev.map((x) => (x.id === res.ticket!.id ? { ...x, ...res.ticket! } : x)));
+      } else if (detailTicket && detailTicket.id === ticketId) {
+        const nextPayload = { ...(detailTicket.payload ?? detailTicket.payloadJson), postCheck: res.postCheck };
+        setDetailTicket({ ...detailTicket, payload: nextPayload, payloadJson: nextPayload });
+      }
+      message.success(`变更验收完成：${res.postCheck.summary}`);
+    } catch (err) {
+      showErrorModal({ key: `ticket-post-check:${ticketId}`, title: '变更后健康验收失败', error: err });
+    } finally {
+      setRunningPostCheck(false);
+    }
+  };
+
+  const handleCreateRollback = async (mode: 'auto' | 'exact_object' = 'auto') => {
     if (!detailTicket) return;
     try {
-      const rb = await api.createRollbackTicket(detailTicket.id);
+      const rb = await api.createRollbackTicket(detailTicket.id, mode);
       message.success(`已生成回滚工单 ${rb.ticketNo}`);
       setDetailTicket(rb);
       await loadTickets();
@@ -1144,7 +1564,8 @@ export const TicketsPage: React.FC = () => {
                     { value: 'pending', label: t('tickets.state.pending') },
                     { value: 'approved', label: t('tickets.state.approved') },
                     { value: 'succeeded', label: t('tickets.state.succeeded') },
-                    { value: 'rejected', label: t('tickets.state.rejected') }
+                    { value: 'rejected', label: t('tickets.state.rejected') },
+                    { value: 'cancelled', label: t('tickets.state.cancelled') }
                   ]}
                 />
                 <Select
@@ -1160,14 +1581,58 @@ export const TicketsPage: React.FC = () => {
                     { value: 'perm_grant', label: t('tickets.kind.perm_grant') }
                   ]}
                 />
+                <Input
+                  allowClear
+                  prefix={<SearchOutlined />}
+                  placeholder="搜索工单编号、标题或申请人"
+                  value={filterQuery}
+                  onChange={(e) => setFilterQuery(e.target.value)}
+                  onPressEnter={() => void loadTickets()}
+                  style={{ width: 220 }}
+                />
+                <Button onClick={() => void loadTickets()}>
+                  {t('common.search')}
+                </Button>
                 <Segmented
                   size="small"
                   value={ticketScope}
                   onChange={(v) => setTicketScope(v as 'all' | 'mine' | 'pending_me')}
                   options={[
                     { value: 'all', label: '全部可见工单' },
-                    { value: 'mine', label: '我发起的' },
-                    { value: 'pending_me', label: '待我审批' }
+                    {
+                      value: 'mine',
+                      label: (
+                        <Space size={4} align="center">
+                          <span>我发起的</span>
+                          {unreadRejectedTicketCount > 0 && (
+                            <Badge
+                              count={unreadRejectedTicketCount}
+                              size="small"
+                              overflowCount={99}
+                              color={themeSpec.colors.danger}
+                              style={{ backgroundColor: themeSpec.colors.danger }}
+                            />
+                          )}
+                        </Space>
+                      )
+                    },
+                    {
+                      value: 'pending_me',
+                      label: (
+                        <Space size={4} align="center">
+                          <span>待我审批</span>
+                          {pendingApprovalCount > 0 && (
+                            <Badge
+                              count={pendingApprovalCount}
+                              size="small"
+                              overflowCount={99}
+                              color={themeSpec.colors.danger}
+                              style={{ backgroundColor: themeSpec.colors.danger }}
+                            />
+                          )}
+                        </Space>
+                      )
+                    }
                   ]}
                 />
               </>
@@ -1175,6 +1640,35 @@ export const TicketsPage: React.FC = () => {
           </Space>
 
           <Space size={8}>
+            {activeView === 'tickets' && (
+              <Dropdown
+                menu={{
+                  items: [
+                    {
+                      key: 'csv',
+                      icon: <DownloadOutlined />,
+                      label: '导出 CSV 台账',
+                      onClick: () => void handleDownloadLedger('csv')
+                    },
+                    {
+                      key: 'json',
+                      icon: <DownloadOutlined />,
+                      label: '导出 JSON 台账',
+                      onClick: () => void handleDownloadLedger('json')
+                    }
+                  ]
+                }}
+              >
+                <Button icon={<DownloadOutlined />} loading={exportingLedger}>
+                  导出台账
+                </Button>
+              </Dropdown>
+            )}
+            {activeView === 'tickets' && (
+              <Button icon={<SwapOutlined />} onClick={() => setGovModalOpen(true)}>
+                代理与 SLA
+              </Button>
+            )}
             <Button icon={<SafetyCertificateOutlined />} onClick={() => setAccessRequestModalOpen(true)}>
               申请库权限
             </Button>
@@ -1210,6 +1704,9 @@ export const TicketsPage: React.FC = () => {
               const tkt = await api.getTicket(ticketId);
               setSseLogs([]);
               setDetailTicket(tkt);
+              if (tkt.ticketState === 'rejected' || unreadRejectedSet.has(ticketId)) {
+                void refreshPendingApprovalCount();
+              }
             } catch (err) {
               showErrorModal({ key: 'open-release-ticket', title: '加载关联工单失败', error: err });
             }
@@ -1217,6 +1714,31 @@ export const TicketsPage: React.FC = () => {
         />
       ) : (
         <>
+      {unreadRejectedTicketCount > 0 && (
+        <Alert
+          type="error"
+          showIcon
+          message={`您有 ${unreadRejectedTicketCount} 条发起的工单审批被驳回`}
+          description="请查看审批意见并调整后重新提交，打开被驳回工单详情或点击右侧按钮即可清除未读提示。"
+          action={
+            <Space size={6}>
+              <Button
+                size="small"
+                danger
+                onClick={() => {
+                  setTicketScope('mine');
+                  setFilterState('rejected');
+                }}
+              >
+                查看被驳回工单
+              </Button>
+              <Button size="small" onClick={() => void ackRejectedTickets({ all: true })}>
+                全部标为已读
+              </Button>
+            </Space>
+          }
+        />
+      )}
 
       {myAccessRequests.length > 0 && (
         <Card
@@ -1305,11 +1827,71 @@ export const TicketsPage: React.FC = () => {
       )}
 
       <Card size="small">
+        {canApprove && selectedTicketIds.length > 0 && (
+          <Alert
+            type="info"
+            showIcon
+            style={{ marginBottom: 10 }}
+            message={`已勾选 ${selectedTicketIds.length} 条工单，可执行批量审批`}
+            description={
+              <Space wrap style={{ marginTop: 6 }}>
+                <Input
+                  size="small"
+                  style={{ width: 280 }}
+                  placeholder="可选：统一审批/驳回处理意见"
+                  value={batchRemark}
+                  onChange={(e) => setBatchRemark(e.target.value)}
+                />
+                {govPolicy.quickRejectReasons.slice(0, 3).map((tag) => (
+                  <Tag
+                    key={tag}
+                    style={{ cursor: 'pointer', margin: 0 }}
+                    onClick={() => setBatchRemark(tag)}
+                  >
+                    {tag}
+                  </Tag>
+                ))}
+                <Button
+                  size="small"
+                  type="primary"
+                  icon={<CheckOutlined />}
+                  loading={batchSubmitting}
+                  onClick={() => void handleBatchApprove('approve')}
+                >
+                  批量通过
+                </Button>
+                <Button
+                  size="small"
+                  danger
+                  icon={<CloseOutlined />}
+                  loading={batchSubmitting}
+                  onClick={() => void handleBatchApprove('reject')}
+                >
+                  批量驳回
+                </Button>
+                <Button size="small" onClick={() => setSelectedTicketIds([])}>
+                  清空勾选
+                </Button>
+              </Space>
+            }
+          />
+        )}
         <Table
           rowKey="id"
           loading={loading}
           dataSource={tickets}
           size="middle"
+          rowSelection={
+            canApprove
+              ? {
+                  selectedRowKeys: selectedTicketIds,
+                  onChange: (keys) => setSelectedTicketIds(keys.map(String)),
+                  getCheckboxProps: (rec: TicketItem) => ({
+                    disabled: rec.ticketState !== 'pending' || isSelfApprovalForbidden(rec)
+                  })
+                }
+              : undefined
+          }
           columns={[
             { title: '工单编号', dataIndex: 'ticketNo', width: 165, render: (v: string) => <span className="qs-mono">{v}</span> },
             { title: '标题', dataIndex: 'title', ellipsis: true },
@@ -1379,10 +1961,22 @@ export const TicketsPage: React.FC = () => {
             {
               title: '状态',
               dataIndex: 'ticketState',
-              width: 155,
+              width: 170,
               render: (st: TicketState, r) => (
                 <Space direction="vertical" size={2}>
-                  <Tag color={STATE_COLOR[st] || 'default'}>{t(`tickets.state.${st}` as never)}</Tag>
+                  <Space size={4} wrap>
+                    <Tag color={STATE_COLOR[st] || 'default'} style={{ margin: 0 }}>
+                      {t(`tickets.state.${st}` as never)}
+                    </Tag>
+                    {st === 'rejected' && unreadRejectedSet.has(r.id) && (
+                      <Badge
+                        count="未读"
+                        size="small"
+                        color={themeSpec.colors.danger}
+                        style={{ backgroundColor: themeSpec.colors.danger }}
+                      />
+                    )}
+                  </Space>
                   {(r.schedExecMs ?? 0) > 0 ? (
                     <Tag color="purple" style={{ margin: 0, fontSize: 11 }}>
                       预约 {new Date(r.schedExecMs || 0).toLocaleString()}
@@ -1429,6 +2023,9 @@ export const TicketsPage: React.FC = () => {
                         }
                         setSseLogs([]);
                         setDetailTicket(detail);
+                        if (detail.ticketState === 'rejected' || unreadRejectedSet.has(record.id)) {
+                          void refreshPendingApprovalCount();
+                        }
                       } catch (err) {
                         showErrorModal({
                           key: `ticket-detail:${record.id}`,
@@ -1440,29 +2037,67 @@ export const TicketsPage: React.FC = () => {
                   >
                     详情
                   </Button>
-                  {record.ticketState === 'pending' && canApprove && (
-                    <>
-                      <Popconfirm
-                        title={`确认审批通过工单 ${record.ticketNo}？`}
-                        onConfirm={() => void handleApprove('approve', record.id)}
-                      >
-                        <Button size="small" type="primary" icon={<CheckOutlined />}>
-                          批准
-                        </Button>
-                      </Popconfirm>
+                  {record.ticketState === 'pending' && canApprove && (() => {
+                    const sodBlocked = isSelfApprovalForbidden(record);
+                    return (
+                      <>
+                        {sodBlocked ? (
+                          <Tooltip title="当前环境启用禁止自审 (SoD)，申请人不能审批自己发起的工单">
+                            <Button size="small" type="primary" icon={<CheckOutlined />} disabled>
+                              批准
+                            </Button>
+                          </Tooltip>
+                        ) : (
+                          <Popconfirm
+                            title={`确认审批通过工单 ${record.ticketNo}？`}
+                            onConfirm={() => void handleApprove('approve', record.id)}
+                          >
+                            <Button size="small" type="primary" icon={<CheckOutlined />}>
+                              批准
+                            </Button>
+                          </Popconfirm>
+                        )}
+                        <Tooltip title={sodBlocked ? '当前环境启用禁止自审 (SoD)' : undefined}>
+                          <Button
+                            size="small"
+                            danger
+                            icon={<CloseOutlined />}
+                            disabled={sodBlocked}
+                            onClick={() => {
+                              setRejectTargetTicket(record);
+                              setRejectRemark('');
+                              setRejectModalOpen(true);
+                            }}
+                          >
+                            驳回
+                          </Button>
+                        </Tooltip>
+                      </>
+                    );
+                  })()}
+                  {record.ticketState === 'rejected' &&
+                    (record.applicantId === user?.id || canApprove) &&
+                    record.ticketKind !== 'perm_grant' && (
                       <Button
                         size="small"
-                        danger
-                        icon={<CloseOutlined />}
-                        onClick={() => {
-                          setRejectTargetTicket(record);
-                          setRejectRemark('');
-                          setRejectModalOpen(true);
-                        }}
+                        icon={<ReloadOutlined />}
+                        onClick={() => handleResubmitRejected(record)}
                       >
-                        驳回
+                        修改重提
                       </Button>
-                    </>
+                    )}
+                  {canCancelTicket(record) && (
+                    <Button
+                      size="small"
+                      icon={<StopOutlined />}
+                      onClick={() => {
+                        setCancelTargetTicket(record);
+                        setCancelRemark('');
+                        setCancelModalOpen(true);
+                      }}
+                    >
+                      撤回
+                    </Button>
                   )}
                   {record.ticketState === 'approved' && canExecute && (
                     <>
@@ -1557,6 +2192,25 @@ export const TicketsPage: React.FC = () => {
               <Descriptions.Item label="绑定快照版本">
                 <span className="qs-mono">{detailTicket.workflowVerId}</span>
               </Descriptions.Item>
+              {detailPayload?.parentTicketId && (
+                <Descriptions.Item label="修订来源" span={3}>
+                  <Space size={8}>
+                    <Button
+                      type="link"
+                      size="small"
+                      style={{ padding: 0, height: 'auto' }}
+                      onClick={() => void openTicketDetailById(detailPayload.parentTicketId!)}
+                    >
+                      修订自 #{detailPayload.parentTicketNo || detailPayload.parentTicketId}
+                    </Button>
+                    {(detailPayload.revisionNo ?? 0) > 1 && (
+                      <Tag color="blue" style={{ margin: 0 }}>
+                        第 {detailPayload.revisionNo} 版
+                      </Tag>
+                    )}
+                  </Space>
+                </Descriptions.Item>
+              )}
               {(detailTicket.schedExecMs ?? 0) > 0 ? (
                 <Descriptions.Item label="预约执行窗口" span={3}>
                   <Space size={8}>
@@ -1586,6 +2240,82 @@ export const TicketsPage: React.FC = () => {
                 refreshing={refreshingImpact}
                 onRefresh={() => void handleRefreshImpact()}
               />
+            )}
+
+            {detailTicket.ticketKind !== 'perm_grant' && detailPayload?.objectDiffs && detailPayload.objectDiffs.length > 0 && (
+              <TicketObjectDiffCard objectDiffs={detailPayload.objectDiffs} />
+            )}
+
+            {(detailPayload?.postCheck || ((detailTicket.ticketState === 'succeeded' || detailTicket.ticketState === 'failed') && canExecute)) && (
+              <Card
+                size="small"
+                title="变更后自动验收"
+                extra={
+                  canExecute && (detailTicket.ticketState === 'succeeded' || detailTicket.ticketState === 'failed') ? (
+                    <Button
+                      size="small"
+                      icon={<ReloadOutlined spin={runningPostCheck} />}
+                      loading={runningPostCheck}
+                      onClick={() => void handleRunPostCheck(detailTicket.id)}
+                    >
+                      重新验收
+                    </Button>
+                  ) : null
+                }
+              >
+                {detailPayload?.postCheck ? (
+                  <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                    <Space size={8} wrap>
+                      <Tag
+                        color={
+                          detailPayload.postCheck.status === 'passed'
+                            ? 'green'
+                            : detailPayload.postCheck.status === 'warning'
+                            ? 'orange'
+                            : 'red'
+                        }
+                      >
+                        {detailPayload.postCheck.status === 'passed'
+                          ? '验收通过'
+                          : detailPayload.postCheck.status === 'warning'
+                          ? '存在告警'
+                          : '验收失败'}
+                      </Tag>
+                      <Typography.Text>{detailPayload.postCheck.summary}</Typography.Text>
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        {new Date(detailPayload.postCheck.checkedAtMs).toLocaleString()}
+                      </Typography.Text>
+                    </Space>
+                    {detailPayload.postCheck.items?.map((item, idx) => (
+                      <div
+                        key={`${item.target}-${idx}`}
+                        style={{
+                          padding: '6px 8px',
+                          borderRadius: 6,
+                          background: themeSpec.colors.bgSubtle,
+                          border: `1px solid ${themeSpec.colors.borderSubtle}`,
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          flexWrap: 'wrap'
+                        }}
+                      >
+                        <Space size={6}>
+                          <Tag color={item.status === 'passed' ? 'green' : item.status === 'warning' ? 'orange' : 'red'}>
+                            {item.checkType}
+                          </Tag>
+                          <span className="qs-mono">{item.target}</span>
+                        </Space>
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                          {item.summary}
+                        </Typography.Text>
+                      </div>
+                    ))}
+                  </Space>
+                ) : (
+                  <Typography.Text type="secondary">尚无验收记录，点击右上角立即执行对象与行数健康巡检。</Typography.Text>
+                )}
+              </Card>
             )}
 
             {/* Read-Only Runtime Flow Graph */}
@@ -1764,29 +2494,72 @@ export const TicketsPage: React.FC = () => {
             )}
 
             {/* Approval Actions */}
-            {detailTicket.ticketState === 'pending' && canApprove && (
-              <Card size="small" title="审批操作">
-                <Space direction="vertical" style={{ width: '100%' }}>
-                  <Input.TextArea
-                    rows={2}
-                    placeholder="填写审批或驳回处理意见（非必填）"
-                    value={approveRemark}
-                    onChange={(e) => setApproveRemark(e.target.value)}
-                  />
-                  <Space>
-                    <Button type="primary" icon={<CheckOutlined />} onClick={() => void handleApprove('approve')}>
-                      {t('tickets.approve')}
-                    </Button>
-                    <Button danger icon={<CloseOutlined />} onClick={() => void handleApprove('reject')}>
-                      {t('tickets.reject')}
-                    </Button>
+            {detailTicket.ticketState === 'pending' && canApprove && (() => {
+              const sodBlocked = isSelfApprovalForbidden(detailTicket);
+              return (
+                <Card size="small" title="审批操作">
+                  <Space direction="vertical" style={{ width: '100%' }}>
+                    {sodBlocked && (
+                      <Alert
+                        type="warning"
+                        showIcon
+                        message="当前环境已开启禁止自审 (SoD)：申请人无法直接审批或驳回自己的工单，可转交给其他审批人。"
+                      />
+                    )}
+                    <Input.TextArea
+                      rows={2}
+                      placeholder="填写审批、驳回或转交说明（非必填）"
+                      value={approveRemark}
+                      onChange={(e) => setApproveRemark(e.target.value)}
+                    />
+                    {govPolicy.quickRejectReasons.length > 0 && (
+                      <Space size={6} wrap>
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                          快捷驳回标签：
+                        </Typography.Text>
+                        {govPolicy.quickRejectReasons.map((tag) => (
+                          <Tag
+                            key={tag}
+                            style={{ cursor: 'pointer', margin: 0 }}
+                            onClick={() => setApproveRemark(tag)}
+                          >
+                            {tag}
+                          </Tag>
+                        ))}
+                      </Space>
+                    )}
+                    <Space wrap>
+                      <Tooltip title={sodBlocked ? '禁止自审 (SoD) 已限制本人通过' : undefined}>
+                        <Button
+                          type="primary"
+                          icon={<CheckOutlined />}
+                          disabled={sodBlocked}
+                          onClick={() => void handleApprove('approve')}
+                        >
+                          {t('tickets.approve')}
+                        </Button>
+                      </Tooltip>
+                      <Tooltip title={sodBlocked ? '禁止自审 (SoD) 已限制本人驳回' : undefined}>
+                        <Button
+                          danger
+                          icon={<CloseOutlined />}
+                          disabled={sodBlocked}
+                          onClick={() => void handleApprove('reject')}
+                        >
+                          {t('tickets.reject')}
+                        </Button>
+                      </Tooltip>
+                      <Button icon={<SwapOutlined />} onClick={() => void openTransferModal(detailTicket)}>
+                        转交审批
+                      </Button>
+                    </Space>
                   </Space>
-                </Space>
-              </Card>
-            )}
+                </Card>
+              );
+            })()}
 
-            {/* Execute & Rollback Actions */}
-            <Space>
+            {/* Execute, Resubmit, Cancel & Rollback Actions */}
+            <Space wrap>
               {detailTicket.ticketState === 'approved' && canExecute && (
                 <>
                   <Button type="primary" icon={<PlayCircleOutlined />} onClick={() => void handleExecute()}>
@@ -1814,13 +2587,65 @@ export const TicketsPage: React.FC = () => {
                   </Button>
                 </>
               )}
-              {(detailTicket.ticketState === 'succeeded' || detailTicket.ticketState === 'failed') &&
-                (detailTicket.rollbackSql || detailSnapshots.length > 0) && (
-                  <Button icon={<RollbackOutlined />} onClick={handleCreateRollback}>
-                    {t('tickets.createRollback')}
+              {detailTicket.ticketState === 'rejected' &&
+                (detailTicket.applicantId === user?.id || canApprove) &&
+                detailTicket.ticketKind !== 'perm_grant' && (
+                  <Button type="primary" icon={<ReloadOutlined />} onClick={() => handleResubmitRejected(detailTicket)}>
+                    修改并重提工单
                   </Button>
                 )}
+              {canCancelTicket(detailTicket) && (
+                <Button
+                  icon={<StopOutlined />}
+                  onClick={() => {
+                    setCancelTargetTicket(detailTicket);
+                    setCancelRemark('');
+                    setCancelModalOpen(true);
+                  }}
+                >
+                  撤回工单
+                </Button>
+              )}
+              {(detailTicket.ticketState === 'succeeded' || detailTicket.ticketState === 'failed') &&
+                (detailTicket.rollbackSql ||
+                  detailSnapshots.length > 0 ||
+                  (detailPayload?.objectDiffs || []).some((d) => Boolean(d.beforeDdl) || d.changeType === 'create')) && (
+                  <Space size={8}>
+                    {(detailTicket.rollbackSql || detailSnapshots.length > 0) && (
+                      <Button icon={<RollbackOutlined />} onClick={() => void handleCreateRollback('auto')}>
+                        {t('tickets.createRollback')}
+                      </Button>
+                    )}
+                    {(detailPayload?.objectDiffs || []).some((d) => Boolean(d.beforeDdl) || d.changeType === 'create') && (
+                      <Button icon={<RollbackOutlined />} onClick={() => void handleCreateRollback('exact_object')}>
+                        精准对象回滚
+                      </Button>
+                    )}
+                  </Space>
+                )}
             </Space>
+
+            {/* Ticket Discussion / Comment Box */}
+            <Card size="small" title="协同评论">
+              <Space direction="vertical" style={{ width: '100%' }}>
+                <Input.TextArea
+                  rows={2}
+                  placeholder="输入补充说明、执行注意事项或评审沟通意见"
+                  value={commentText}
+                  onChange={(e) => setCommentText(e.target.value)}
+                />
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  <Button
+                    icon={<MessageOutlined />}
+                    loading={commentSubmitting}
+                    disabled={!commentText.trim()}
+                    onClick={() => void handleCommentSubmit()}
+                  >
+                    发表评论
+                  </Button>
+                </div>
+              </Space>
+            </Card>
 
             {sseLogs.length > 0 && (
               <Card size="small" title={t('tickets.liveExecLog')}>
@@ -1847,7 +2672,9 @@ export const TicketsPage: React.FC = () => {
                         ? '已驳回'
                         : ap.decision === 'transfer'
                         ? '已转交'
-                        : '处理意见';
+                        : ap.decision === 'cancel'
+                        ? '已撤回'
+                        : '评论';
                     const decisionColor =
                       ap.decision === 'approve'
                         ? 'success'
@@ -1857,7 +2684,14 @@ export const TicketsPage: React.FC = () => {
                         ? 'processing'
                         : 'default';
                     return {
-                      color: ap.decision === 'reject' ? 'red' : ap.decision === 'approve' ? 'green' : 'blue',
+                      color:
+                        ap.decision === 'reject'
+                          ? 'red'
+                          : ap.decision === 'approve'
+                          ? 'green'
+                          : ap.decision === 'cancel'
+                          ? 'gray'
+                          : 'blue',
                       children: (
                         <div>
                           <Typography.Text strong>{ap.approverName || ap.approverId}</Typography.Text>{' '}
@@ -1920,6 +2754,7 @@ export const TicketsPage: React.FC = () => {
                     setCreateSchema('');
                     setPolicyPreview(null);
                     setImpactPreview(null);
+                    setObjectDiffsPreview(null);
                   }}
                   options={assets.map((a) => ({
                     value: a.id,
@@ -1954,6 +2789,7 @@ export const TicketsPage: React.FC = () => {
                       setDbSearch('');
                       setPolicyPreview(null);
                       setImpactPreview(null);
+                      setObjectDiffsPreview(null);
                     }}
                     options={dbSelectOptions}
                   />
@@ -1971,6 +2807,7 @@ export const TicketsPage: React.FC = () => {
                       setSchemaSearch('');
                       setPolicyPreview(null);
                       setImpactPreview(null);
+                      setObjectDiffsPreview(null);
                     }}
                     options={schemaSelectOptions}
                   />
@@ -2027,6 +2864,9 @@ export const TicketsPage: React.FC = () => {
                     value={createSql}
                     onChange={(nextSql) => {
                       setCreateSql(nextSql);
+                      setPolicyPreview(null);
+                      setImpactPreview(null);
+                      setObjectDiffsPreview(null);
                       if (
                         !createKindManualRef.current &&
                         (createKind === 'ddl_change' || createKind === 'dml_change')
@@ -2154,6 +2994,9 @@ export const TicketsPage: React.FC = () => {
           )}
 
           {impactPreview && <TicketImpactCard impact={impactPreview} />}
+          {objectDiffsPreview && objectDiffsPreview.length > 0 && (
+            <TicketObjectDiffCard objectDiffs={objectDiffsPreview} compact />
+          )}
         </Form>
       </Modal>
 
@@ -2195,6 +3038,22 @@ export const TicketsPage: React.FC = () => {
               onChange={(e) => setRejectRemark(e.target.value)}
             />
           </Form.Item>
+          {govPolicy.quickRejectReasons.length > 0 && (
+            <Space size={6} wrap>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                常用理由：
+              </Typography.Text>
+              {govPolicy.quickRejectReasons.map((tag) => (
+                <Tag
+                  key={tag}
+                  style={{ cursor: 'pointer', margin: 0 }}
+                  onClick={() => setRejectRemark(tag)}
+                >
+                  {tag}
+                </Tag>
+              ))}
+            </Space>
+          )}
         </Form>
       </Modal>
 
@@ -2388,6 +3247,408 @@ export const TicketsPage: React.FC = () => {
           </Space>
         )}
       </Drawer>
+      {/* Cancel Ticket Modal */}
+      <Modal
+        title={cancelTargetTicket ? `撤回工单 · ${cancelTargetTicket.ticketNo}` : '撤回工单'}
+        open={cancelModalOpen}
+        onCancel={() => setCancelModalOpen(false)}
+        okText="确认撤回"
+        okButtonProps={{ danger: true }}
+        confirmLoading={cancelSubmitting}
+        onOk={async () => {
+          if (!cancelTargetTicket) return;
+          setCancelSubmitting(true);
+          try {
+            const updated = await api.cancelTicket(cancelTargetTicket.id, cancelRemark.trim());
+            if (detailTicket && detailTicket.id === updated.id) {
+              setDetailTicket(updated);
+            }
+            setCancelModalOpen(false);
+            setCancelTargetTicket(null);
+            setCancelRemark('');
+            message.success(`工单 ${updated.ticketNo} 已撤回`);
+            await loadTickets();
+            void refreshPendingApprovalCount();
+            void refreshNotifications();
+          } catch (err) {
+            showErrorModal({
+              key: `ticket-cancel:${cancelTargetTicket.id}`,
+              title: '撤回工单失败',
+              error: err
+            });
+          } finally {
+            setCancelSubmitting(false);
+          }
+        }}
+      >
+        <Form layout="vertical">
+          {cancelTargetTicket && (
+            <Alert type="info" showIcon style={{ marginBottom: 12 }} message={cancelTargetTicket.title} />
+          )}
+          <Form.Item label="撤回原因（非必填）">
+            <Input.TextArea
+              rows={3}
+              placeholder="例如：变更方案调整，稍后重新提交"
+              value={cancelRemark}
+              onChange={(e) => setCancelRemark(e.target.value)}
+            />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      {/* Transfer Approval Modal */}
+      <Modal
+        title={transferTargetTicket ? `转交审批 · ${transferTargetTicket.ticketNo}` : '转交审批'}
+        open={transferModalOpen}
+        onCancel={() => setTransferModalOpen(false)}
+        okText="确认转交"
+        okButtonProps={{ disabled: !transferTargetUserId }}
+        confirmLoading={transferSubmitting}
+        onOk={async () => {
+          if (!transferTargetTicket || !transferTargetUserId) return;
+          setTransferSubmitting(true);
+          try {
+            const updated = await api.approveTicket(transferTargetTicket.id, {
+              decision: 'transfer',
+              targetUserId: transferTargetUserId,
+              remark: transferRemark.trim()
+            });
+            if (detailTicket && detailTicket.id === updated.id) {
+              setDetailTicket(updated);
+            }
+            setTransferModalOpen(false);
+            setTransferTargetTicket(null);
+            setTransferTargetUserId('');
+            setTransferRemark('');
+            message.success('工单已转交新审批人');
+            await loadTickets();
+            void refreshPendingApprovalCount();
+            void refreshNotifications();
+          } catch (err) {
+            showErrorModal({
+              key: `ticket-transfer:${transferTargetTicket.id}`,
+              title: '转交审批失败',
+              error: err
+            });
+          } finally {
+            setTransferSubmitting(false);
+          }
+        }}
+      >
+        <Form layout="vertical">
+          <Form.Item label="选择接手审批人" required>
+            <Select
+              showSearch
+              loading={loadingApprovers}
+              placeholder="请选择具有审批权限的成员"
+              optionFilterProp="label"
+              value={transferTargetUserId || undefined}
+              onChange={(v) => setTransferTargetUserId(v)}
+              options={transferApprovers.map((ap) => {
+                const blockedSelf =
+                  Boolean(transferTargetTicket && isSelfApprovalForbidden(transferTargetTicket) && ap.id === transferTargetTicket.applicantId);
+                return {
+                  value: ap.id,
+                  disabled: blockedSelf,
+                  label: `${ap.displayName || ap.username} (${ap.username})${blockedSelf ? ' [不可选：禁止自审]' : ''}`
+                };
+              })}
+            />
+          </Form.Item>
+          <Form.Item label="转交说明（非必填）">
+            <Input.TextArea
+              rows={2}
+              placeholder="填写转交原因或需重点关注的风险项"
+              value={transferRemark}
+              onChange={(e) => setTransferRemark(e.target.value)}
+            />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      {/* Pre-Execute Object Drift Warning Modal */}
+      <Modal
+        title={driftTargetTicket ? `执行前对象结构漂移告警 · ${driftTargetTicket.ticketNo}` : '执行前对象结构漂移告警'}
+        width={880}
+        open={driftModalOpen}
+        onCancel={() => {
+          if (!forcingDriftExec) {
+            setDriftModalOpen(false);
+          }
+        }}
+        footer={
+          <Space>
+            <Button
+              onClick={() => {
+                setDriftModalOpen(false);
+                setDriftTargetTicket(null);
+              }}
+            >
+              取消执行
+            </Button>
+            <Button
+              icon={<ReloadOutlined />}
+              onClick={async () => {
+                if (!driftTargetTicket) return;
+                const target = driftTargetTicket;
+                setDetailTicket(target);
+                setDriftModalOpen(false);
+                await handleRefreshImpact(target);
+              }}
+            >
+              重算影响面
+            </Button>
+            <Button
+              danger
+              type="primary"
+              loading={forcingDriftExec}
+              onClick={async () => {
+                if (!driftTargetTicket) return;
+                setForcingDriftExec(true);
+                try {
+                  await handleExecute(driftTargetTicket, true);
+                } finally {
+                  setForcingDriftExec(false);
+                }
+              }}
+            >
+              确认风险并强制执行
+            </Button>
+          </Space>
+        }
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={12}>
+          <Alert
+            type="warning"
+            showIcon
+            message={driftReport?.summary || '检测到目标库中部分对象在工单提交后已发生结构变化'}
+            description="工单提交时采集的对象定义快照与当前目标库实时定义存在差异，直接执行可能导致变更冲突或覆盖其他变更。请核对下方差异或重算影响面。"
+          />
+          {driftReport && (
+            <TicketObjectDiffCard
+              compact
+              objectDiffs={driftReport.items
+                .filter((it) => it.drifted)
+                .map((it) => ({
+                  objectKind: it.objectKind,
+                  schema: it.schema,
+                  objectName: it.objectName,
+                  changeType: it.liveExisted ? (it.snapshotExisted ? 'alter' : 'create') : 'drop',
+                  existedBefore: it.snapshotExisted,
+                  beforeDdl: it.snapshotDdl,
+                  afterDdl: it.liveDdl,
+                  addedLines: 0,
+                  removedLines: 0,
+                  summary: it.reason || '对象定义已漂移',
+                  hasBreakingChange: true
+                }))}
+            />
+          )}
+        </Space>
+      </Modal>
+
+      <MfaStepUpModal
+        open={mfaModalState.open}
+        opLabel={mfaModalState.opLabel}
+        onCancel={() => setMfaModalState({ open: false, opLabel: '', retryAction: null })}
+        onSuccess={() => {
+          const retry = mfaModalState.retryAction;
+          setMfaModalState({ open: false, opLabel: '', retryAction: null });
+          if (retry) {
+            void retry();
+          }
+        }}
+      />
+
+      {/* Approver Delegation & SLA Policy Modal */}
+      <Modal
+        title="审批代理人与工单 SLA 治理策略"
+        open={govModalOpen}
+        onCancel={() => setGovModalOpen(false)}
+        footer={null}
+        width={680}
+      >
+        <Tabs
+          items={[
+            {
+              key: 'delegation',
+              label: '审批代理（休假/值班）',
+              children: (
+                <Space direction="vertical" style={{ width: '100%' }} size={12}>
+                  {canApprove ? (
+                    <Card size="small" title="新增我的审批代理">
+                      <Space wrap>
+                        <Select
+                          style={{ width: 200 }}
+                          placeholder="选择代理人"
+                          value={newDelegateId || undefined}
+                          onChange={setNewDelegateId}
+                          options={delegationApprovers
+                            .filter((u) => u.id !== user?.id)
+                            .map((u) => ({
+                              value: u.id,
+                              label: `${u.displayName || u.username} (${u.username})`
+                            }))}
+                        />
+                        <InputNumber
+                          min={1}
+                          max={30}
+                          value={newDelegateDays}
+                          onChange={(v) => setNewDelegateDays(Number(v) || 3)}
+                          addonAfter="天"
+                        />
+                        <Input
+                          style={{ width: 180 }}
+                          placeholder="原因说明（可选）"
+                          value={newDelegateReason}
+                          onChange={(e) => setNewDelegateReason(e.target.value)}
+                        />
+                        <Button
+                          type="primary"
+                          loading={savingDelegation}
+                          disabled={!newDelegateId}
+                          onClick={async () => {
+                            setSavingDelegation(true);
+                            try {
+                              const now = Date.now();
+                              await api.saveTicketDelegation({
+                                delegateId: newDelegateId,
+                                startMs: now,
+                                endMs: now + newDelegateDays * 24 * 3600 * 1000,
+                                reason: newDelegateReason.trim(),
+                                enabled: true
+                              });
+                              message.success('已配置审批代理规则');
+                              setNewDelegateId('');
+                              setNewDelegateReason('');
+                              await loadGovernanceExtras();
+                            } catch (err) {
+                              showErrorModal({ key: 'save-delegation', title: '保存代理规则失败', error: err });
+                            } finally {
+                              setSavingDelegation(false);
+                            }
+                          }}
+                        >
+                          添加代理
+                        </Button>
+                      </Space>
+                    </Card>
+                  ) : (
+                    <Alert type="info" showIcon message="仅具备审批权限的用户可配置休假审批代理。" />
+                  )}
+                  <Table<ApproverDelegation>
+                    rowKey="id"
+                    size="small"
+                    pagination={false}
+                    dataSource={delegations}
+                    columns={[
+                      { title: '委托人', render: (_, d) => d.delegatorName || d.delegatorId },
+                      { title: '代理人', render: (_, d) => d.delegateName || d.delegateId },
+                      {
+                        title: '生效窗口',
+                        render: (_, d) =>
+                          `${new Date(d.startMs).toLocaleDateString()} 至 ${new Date(d.endMs).toLocaleDateString()}`
+                      },
+                      { title: '原因', dataIndex: 'reason', render: (v?: string) => v || '-' },
+                      {
+                        title: '操作',
+                        render: (_, d) => (
+                          <Button
+                            size="small"
+                            danger
+                            onClick={async () => {
+                              try {
+                                await api.deleteTicketDelegation(d.id);
+                                message.success('已移除代理规则');
+                                await loadGovernanceExtras();
+                              } catch (err) {
+                                showErrorModal({ key: 'del-del', title: '删除代理规则失败', error: err });
+                              }
+                            }}
+                          >
+                            取消代理
+                          </Button>
+                        )
+                      }
+                    ]}
+                  />
+                </Space>
+              )
+            },
+            {
+              key: 'sla',
+              label: 'SLA 时效与快捷驳回标签',
+              children: (
+                <Form layout="vertical">
+                  <Space size={12} style={{ width: '100%' }}>
+                    <Form.Item label="待审批超时提醒（小时）">
+                      <InputNumber
+                        min={1}
+                        max={720}
+                        disabled={!canManageWorkflows}
+                        value={govPolicy.pendingSlaHours}
+                        onChange={(v) => setGovPolicy((prev) => ({ ...prev, pendingSlaHours: Number(v) || 24 }))}
+                      />
+                    </Form.Item>
+                    <Form.Item label="已批未执行有效期（小时）">
+                      <InputNumber
+                        min={1}
+                        max={720}
+                        disabled={!canManageWorkflows}
+                        value={govPolicy.approvedValidHours}
+                        onChange={(v) => setGovPolicy((prev) => ({ ...prev, approvedValidHours: Number(v) || 72 }))}
+                      />
+                    </Form.Item>
+                    <Form.Item label="过期自动关闭已批工单">
+                      <Switch
+                        disabled={!canManageWorkflows}
+                        checked={govPolicy.autoExpireApproved}
+                        onChange={(v) => setGovPolicy((prev) => ({ ...prev, autoExpireApproved: v }))}
+                      />
+                    </Form.Item>
+                  </Space>
+                  <Form.Item label="快捷驳回理由标签（逗号分隔）">
+                    <Input.TextArea
+                      rows={3}
+                      disabled={!canManageWorkflows}
+                      value={govPolicy.quickRejectReasons.join('，')}
+                      onChange={(e) =>
+                        setGovPolicy((prev) => ({
+                          ...prev,
+                          quickRejectReasons: e.target.value
+                            .split(/[,，\n]/)
+                            .map((s) => s.trim())
+                            .filter(Boolean)
+                        }))
+                      }
+                    />
+                  </Form.Item>
+                  {canManageWorkflows && (
+                    <Button
+                      type="primary"
+                      loading={savingGovPolicy}
+                      onClick={async () => {
+                        setSavingGovPolicy(true);
+                        try {
+                          const res = await api.saveTicketGovernancePolicy(govPolicy);
+                          setGovPolicy(res.policy);
+                          message.success('已保存工单 SLA 与驳回模板配置');
+                        } catch (err) {
+                          showErrorModal({ key: 'save-gov-pol', title: '保存 SLA 策略失败', error: err });
+                        } finally {
+                          setSavingGovPolicy(false);
+                        }
+                      }}
+                    >
+                      保存 SLA 策略
+                    </Button>
+                  )}
+                </Form>
+              )
+            }
+          ]}
+        />
+      </Modal>
     </div>
   );
 };

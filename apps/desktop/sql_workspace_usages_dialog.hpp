@@ -1,6 +1,7 @@
 #pragma once
 
 #include "components.hpp"
+#include "quesail/metadata_cache.hpp"
 #include "quesail/sql/compiler/dialect.hpp"
 #include "quesail/sql/compiler/workspace_index.hpp"
 #include <QPointer>
@@ -8,6 +9,7 @@
 #include <QVector>
 
 class QLabel;
+class QPlainTextEdit;
 class QTreeWidgetItem;
 class SqlEditor;
 
@@ -36,11 +38,16 @@ public:
     return report_;
   }
   void setWorkspaceDirectory(const QString &dirPath, const QString &cachePath = {});
+  void setCatalogMetadata(const quesail::MetadataSnapshotPtr &metadata,
+                          const QString &database = {},
+                          const QString &schema = {});
   bool hasRenameConflicts(const QString &newName) const;
   int applyWorkspaceRename(const QString &newName);
+  QString generateMigrationDdl(const QString &newName, bool dropColumn = false) const;
 
 signals:
   void navigateToHit(const QString &uri, int utf16Begin, int utf16End);
+  void openMigrationDdlRequested(const QString &ddl);
 
 private:
   void rebuildIndexAndPopulate();
@@ -50,6 +57,9 @@ private:
   QString columnName_;
   QString workspaceDir_;
   QString workspaceCachePath_;
+  quesail::MetadataSnapshotPtr catalogMetadata_;
+  QString catalogDatabase_;
+  QString catalogSchema_;
   quesail::sql::compiler::Dialect workspaceDialect_ =
       quesail::sql::compiler::Dialect::PostgreSQL;
   QVector<WorkspaceSqlDocument> documents_;
@@ -60,6 +70,10 @@ private:
   quesail::ui::ObjectTree *tree_ = nullptr;
   quesail::ui::TextInput *renameInput_ = nullptr;
   quesail::ui::PushButton *renameApplyButton_ = nullptr;
+  quesail::ui::PushButton *migrationDdlButton_ = nullptr;
+  quesail::ui::PushButton *dropColumnDdlButton_ = nullptr;
+  quesail::ui::PushButton *openDdlTabButton_ = nullptr;
   quesail::ui::PushButton *jumpButton_ = nullptr;
   QLabel *statusLabel_ = nullptr;
+  QPlainTextEdit *migrationPreview_ = nullptr;
 };

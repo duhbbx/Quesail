@@ -63,7 +63,6 @@ import { useI18n } from '../../i18n';
 import type {
   AssetItem,
   ConvertSqlResponse,
-  ExplainPlanNode,
   ExplainResponse,
   ExportJobItem,
   OptimizeSqlResponse,
@@ -86,9 +85,11 @@ import {
 } from '../../utils/sqlParameters';
 import { inferChangeTicketKind } from '../../utils/ticketKinds';
 import { DbDriverIcon } from '../DbDriverIcon';
+import { EnvBadge } from '../EnvBadge';
 import { VirtualResultGrid } from '../VirtualResultGrid';
 import { CellInspectorDrawer } from './CellInspectorDrawer';
 import { ResultChartView } from './ResultChartView';
+import { VisualExplainView } from './VisualExplainView';
 import { saveQueryItem } from './queryLibraryStore';
 import { SplitPane } from './SplitPane';
 import type { InspectedCellPayload } from './workbenchTypes';
@@ -165,18 +166,6 @@ const SQL_SNIPPETS: Array<{ key: string; label: string; sql: string }> = [
     sql: 'EXPLAIN (ANALYZE, BUFFERS)\nSELECT id, order_no, status\nFROM public.orders\nWHERE status = \'PAID\'\nLIMIT 100;'
   }
 ];
-
-function flattenPlanNodes(nodes: ExplainPlanNode[] | undefined, depth = 0): Array<ExplainPlanNode & { depth: number }> {
-  if (!nodes) return [];
-  const out: Array<ExplainPlanNode & { depth: number }> = [];
-  for (const n of nodes) {
-    out.push({ ...n, depth });
-    if (n.children && n.children.length > 0) {
-      out.push(...flattenPlanNodes(n.children, depth + 1));
-    }
-  }
-  return out;
-}
 
 export const QueryTabView: React.FC<QueryTabViewProps> = ({
   tabKey,
@@ -1018,7 +1007,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
     message.info('当前语句未检测到可展开的 SELECT *，或目标表字段尚未加载');
   };
 
-  const handleExplain = async () => {
+  const handleExplain = async (analyze = false) => {
     if (!asset) return;
     const targetSql = (selectedSql.trim() || sql).trim();
     if (!targetSql) {
@@ -1026,7 +1015,12 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       return;
     }
     try {
-      const res = await api.explainSql(asset.id, { database, schema: effectiveSchema, sql: targetSql });
+      const res = await api.explainSql(asset.id, {
+        database,
+        schema: effectiveSchema,
+        sql: targetSql,
+        analyze
+      });
       setExplainResult(res);
       setActiveBottomTab('explain');
     } catch (err) {
@@ -1249,8 +1243,6 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
 
   const errorCount = diagnostics.filter((d) => d.severity === 'error').length;
   const warnCount = diagnostics.filter((d) => d.severity === 'warning').length;
-
-  const flatPlanRows = useMemo(() => flattenPlanNodes(explainResult?.planTree), [explainResult]);
 
   const handlePinResult = (rs: QueryResultSet, idx: number) => {
     const id = `${Date.now()}-${idx}`;
@@ -1504,42 +1496,10 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       label: '执行计划',
       children: !explainResult ? (
         <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <Empty description="点击工具栏「EXPLAIN 执行计划」生成分析" />
+          <Empty description="点击工具栏「EXPLAIN」生成可视化执行计划" />
         </div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, height: '100%', overflow: 'auto' }}>
-          {explainResult.summary && <Alert type="info" showIcon message={explainResult.summary} />}
-          {explainResult.warnings?.map((w, i) => (
-            <Alert key={i} type="warning" showIcon message={w} />
-          ))}
-          {flatPlanRows.length > 0 && (
-            <Table
-              size="small"
-              pagination={false}
-              rowKey="id"
-              dataSource={flatPlanRows}
-              columns={[
-                {
-                  title: '算子 (Operation)',
-                  dataIndex: 'operation',
-                  render: (op: string, row) => (
-                    <span className="qs-mono" style={{ paddingLeft: row.depth * 18 }}>
-                      {row.depth > 0 ? '↳ ' : ''}
-                      {op}
-                    </span>
-                  )
-                },
-                { title: '对象', dataIndex: 'object', render: (v?: string) => <span className="qs-mono">{v || '-'}</span> },
-                { title: 'Cost', dataIndex: 'cost' },
-                { title: '预估行数', dataIndex: 'rows' },
-                { title: '耗时 (ms)', dataIndex: 'actualTimeMs' }
-              ]}
-            />
-          )}
-          <div style={{ height: 180, flexShrink: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-            <CodeMirrorEditor value={explainResult.rawPlan} language="text" readOnly />
-          </div>
-        </div>
+        <VisualExplainView result={explainResult} />
       )
     });
 
@@ -1597,7 +1557,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
     });
 
     return items;
-  }, [resultSets, result, explainResult, flatPlanRows, diagnostics, errorCount, themeSpec, t, jumpEditorTo, pinnedResults, resultFilter, hiddenCols, activeResultSet]);
+  }, [resultSets, result, explainResult, diagnostics, errorCount, themeSpec, t, jumpEditorTo, pinnedResults, resultFilter, hiddenCols, activeResultSet]);
 
   const editorSection = (
     <div className="qs-flat-pane">
@@ -1710,9 +1670,27 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           </Button>
           {engineProfile.supportsSqlTools && (
             <>
-              <Button size="small" icon={<ApartmentOutlined />} onClick={() => void handleExplain()}>
+              <Dropdown.Button
+                size="small"
+                icon={<ApartmentOutlined />}
+                onClick={() => void handleExplain(false)}
+                menu={{
+                  items: [
+                    {
+                      key: 'explain',
+                      label: 'EXPLAIN (预估计划)',
+                      onClick: () => void handleExplain(false)
+                    },
+                    {
+                      key: 'explain-analyze',
+                      label: 'EXPLAIN ANALYZE (实际执行采样)',
+                      onClick: () => void handleExplain(true)
+                    }
+                  ]
+                }}
+              >
                 EXPLAIN
-              </Button>
+              </Dropdown.Button>
               <Button size="small" icon={<BulbOutlined />} disabled={!asset} onClick={() => void handleOptimizeSql()}>
                 优化建议
               </Button>
@@ -1794,6 +1772,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
               )
             }))}
           />
+          {asset && <EnvBadge env={asset.envTier} style={{ fontSize: 11, lineHeight: '16px', padding: '0 6px' }} />}
           {showDatabaseSelector && (
             <Select
               size="small"

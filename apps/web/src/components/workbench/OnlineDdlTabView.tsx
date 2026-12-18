@@ -32,6 +32,7 @@ import {
 import { api } from '../../api/client';
 import { realtimeEvents } from '../../api/realtime';
 import { showErrorModal } from '../ErrorDialog';
+import { ProdWatermarkGuard } from '../ProdWatermarkGuard';
 import type {
   AssetItem,
   OnlineDDLAnalysis,
@@ -79,6 +80,11 @@ export const OnlineDdlTabView: React.FC<Props> = ({
   const [jobs, setJobs] = useState<OnlineDDLJob[]>([]);
   const [selectedJob, setSelectedJob] = useState<OnlineDDLJob | null>(null);
   const [loadingJobs, setLoadingJobs] = useState(false);
+
+  const selectedAsset = useMemo(
+    () => dbAssets.find((a) => a.id === assetId) || null,
+    [dbAssets, assetId]
+  );
 
   useEffect(() => {
     if (!assetId && dbAssets.length > 0) {
@@ -195,7 +201,8 @@ export const OnlineDdlTabView: React.FC<Props> = ({
   };
 
   return (
-    <div style={{ padding: 14, height: '100%', overflow: 'auto' }}>
+    <ProdWatermarkGuard asset={selectedAsset}>
+      <div style={{ padding: 14, flex: 1, minHeight: 0, height: '100%', overflow: 'auto' }}>
       <Space orientation="vertical" size={14} style={{ width: '100%' }}>
         <Alert
           type="info"
@@ -448,6 +455,7 @@ export const OnlineDdlTabView: React.FC<Props> = ({
           </Card>
         )}
       </Space>
-    </div>
+      </div>
+    </ProdWatermarkGuard>
   );
 };

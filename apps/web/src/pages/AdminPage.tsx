@@ -33,6 +33,7 @@ import {
   ApiOutlined,
   BellOutlined,
   BgColorsOutlined,
+  BranchesOutlined,
   CheckCircleOutlined,
   CloseCircleOutlined,
   CloudDownloadOutlined,
@@ -88,14 +89,18 @@ import { DriverManagerPanel } from '../components/admin/DriverManagerPanel';
 import { AssetConnectionModal } from '../components/admin/AssetConnectionModal';
 import { UserGrantsDrawer } from '../components/admin/UserGrantsDrawer';
 import { AccessRequestsPanel } from '../components/admin/AccessRequestsPanel';
-import { PreferencesPanel } from '../components/admin/PreferencesPanel';
 import { SqlLintRulesPanel } from '../components/admin/SqlLintRulesPanel';
 import { SensitiveDataPanel } from '../components/admin/SensitiveDataPanel';
 import { BreakGlassPanel } from '../components/admin/BreakGlassPanel';
 import { NotificationChannelsPanel } from '../components/admin/NotificationChannelsPanel';
 import { WireProxyEdgePanel } from '../components/admin/WireProxyEdgePanel';
+import { GitOpsPanel } from '../components/admin/GitOpsPanel';
+import { PamVaultPanel } from '../components/admin/PamVaultPanel';
+import { BackupDrillPanel } from '../components/admin/BackupDrillPanel';
+import { KmsVaultPanel } from '../components/admin/KmsVaultPanel';
 import { SsoSecurityPanel } from '../components/admin/SsoSecurityPanel';
 import { DataAccessPolicyPanel } from '../components/admin/DataAccessPolicyPanel';
+import { OpenApiExplorerPanel } from '../components/admin/OpenApiExplorerPanel';
 import { showErrorModal } from '../components/ErrorDialog';
 import { validateStrongPassword } from '../components/ChangePasswordModal';
 import { DbDriverIcon } from '../components/DbDriverIcon';
@@ -455,7 +460,9 @@ export const AdminPage: React.FC = () => {
           },
           { key: 'roles', icon: <TeamOutlined />, label: t('admin.tabRoles') },
           { key: 'projects', icon: <FolderOutlined />, label: t('admin.tabProjects') },
-          { key: 'break-glass', icon: <FireOutlined />, label: '临时提权与紧急通道' }
+          { key: 'break-glass', icon: <FireOutlined />, label: '临时提权与紧急通道' },
+          { key: 'pam', icon: <KeyOutlined />, label: 'PAM 改密托管' },
+          { key: 'kms-iac', icon: <SafetyCertificateOutlined />, label: 'Vault 密钥托管与 IaC' }
         ]
       },
       {
@@ -470,6 +477,8 @@ export const AdminPage: React.FC = () => {
           { key: 'sensitive-data', icon: <LockOutlined />, label: '敏感数据与脱敏' },
           { key: 'data-access-policies', icon: <LockOutlined />, label: '行列级访问控制' },
           { key: 'sql-lint', icon: <CodeOutlined />, label: 'SQL 规范规则' },
+          { key: 'gitops', icon: <BranchesOutlined />, label: 'GitOps 流水线' },
+          { key: 'backup-drills', icon: <RadarChartOutlined />, label: '备份恢复演练' },
           { key: 'ssh-rules', icon: <CodeOutlined />, label: t('admin.tabSshRules') }
         ]
       },
@@ -488,9 +497,9 @@ export const AdminPage: React.FC = () => {
         key: 'platform-ops',
         label: '系统与可观测',
         children: [
-          { key: 'preferences', icon: <SettingOutlined />, label: '系统首选项' },
           { key: 'desktop-sync', icon: <CloudDownloadOutlined />, label: '桌面端同步包' },
-          { key: 'metrics', icon: <DashboardOutlined />, label: 'Prometheus 指标' }
+          { key: 'metrics', icon: <DashboardOutlined />, label: 'Prometheus 指标' },
+          { key: 'openapi', icon: <ApiOutlined />, label: 'OpenAPI 接口文档' }
         ]
       }
     ],
@@ -1649,6 +1658,29 @@ export const AdminPage: React.FC = () => {
                     )
                   },
                   {
+                    title: '禁止自审 (SoD)',
+                    dataIndex: 'forbidSelfApproval',
+                    render: (_: unknown, p) => (
+                      <Switch
+                        size="small"
+                        checked={Boolean(p.forbidSelfApproval ?? p.policy?.forbidSelfApproval)}
+                        onChange={(checked) =>
+                          setEnvPolicies((prev) =>
+                            prev.map((x) =>
+                              x.envTier === p.envTier
+                                ? {
+                                    ...x,
+                                    forbidSelfApproval: checked,
+                                    policy: { ...(x.policy || {}), forbidSelfApproval: checked }
+                                  }
+                                : x
+                            )
+                          )
+                        }
+                      />
+                    )
+                  },
+                  {
                     title: '直接导出上限',
                     dataIndex: 'exportRowCap',
                     render: (v: number, p) => (
@@ -2120,6 +2152,8 @@ export const AdminPage: React.FC = () => {
         return <WireProxyEdgePanel />;
       case 'sso-security':
         return <SsoSecurityPanel channels={channels} />;
+      case 'openapi':
+        return <OpenApiExplorerPanel />;
       case 'notifications':
         return (
           <>
@@ -2384,8 +2418,6 @@ export const AdminPage: React.FC = () => {
             </Space>
           </Card>
         );
-      case 'preferences':
-        return <PreferencesPanel />;
       case 'desktop-sync':
         return (
           <Card
@@ -2494,6 +2526,34 @@ export const AdminPage: React.FC = () => {
                     <Statistic title="Goroutines" value={haStatus.goroutines} />
                     <Statistic title="运行时长 (s)" value={Math.round(haStatus.uptimeSec)} />
                     <Statistic title="分布式租约锁数" value={haStatus.distLocks.length} />
+                    <Statistic
+                      title="录制存储后端"
+                      value={(haStatus.storageBackend || 'local').toUpperCase()}
+                      suffix={
+                        haStatus.s3Bucket ? (
+                          <Tag color="blue" style={{ marginLeft: 6 }}>
+                            {haStatus.s3Bucket}
+                          </Tag>
+                        ) : undefined
+                      }
+                    />
+                    <Statistic
+                      title="跨副本 Redis 总线"
+                      value={
+                        haStatus.redisBus?.enabled
+                          ? haStatus.redisBus.connected
+                            ? '已连接'
+                            : '重连中'
+                          : '未启用'
+                      }
+                      suffix={
+                        haStatus.redisBus?.enabled ? (
+                          <Tag color={haStatus.redisBus.connected ? 'green' : 'orange'} style={{ marginLeft: 6 }}>
+                            发 {haStatus.redisBus.publishedTotal} / 收 {haStatus.redisBus.receivedTotal}
+                          </Tag>
+                        ) : undefined
+                      }
+                    />
                   </Space>
 
                   <div>
@@ -2585,6 +2645,19 @@ export const AdminPage: React.FC = () => {
           </Space>
         );
       }
+      case 'gitops':
+        return (
+          <GitOpsPanel
+            assets={assets}
+            onOpenTicket={(ticketId) => navigate('/tickets', { state: { openTicketId: ticketId } })}
+          />
+        );
+      case 'pam':
+        return <PamVaultPanel assets={assets} />;
+      case 'backup-drills':
+        return <BackupDrillPanel assets={assets} />;
+      case 'kms-iac':
+        return <KmsVaultPanel assets={assets} />;
       case 'drivers':
         return <DriverManagerPanel initialDriverKey={driverFilterKey} />;
       default:

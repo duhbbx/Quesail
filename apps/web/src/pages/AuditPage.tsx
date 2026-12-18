@@ -18,18 +18,22 @@ import {
   message
 } from 'antd';
 import {
+  CheckCircleOutlined,
   DownloadOutlined,
   EyeOutlined,
   PlaySquareOutlined,
   SafetyCertificateOutlined,
-  SearchOutlined
+  SearchOutlined,
+  WarningOutlined
 } from '@ant-design/icons';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
 import type {
+  AuditChainVerifyReport,
   AuditLogItem,
   ComplianceReport,
   SshRecordingItem,
+  StegoWatermarkDecodeResult,
   WatermarkTraceResponse
 } from '../types/api';
 import { EnvBadge } from '../components/EnvBadge';
@@ -44,6 +48,10 @@ export const AuditPage: React.FC = () => {
   const [opKind, setOpKind] = useState<string>('');
   const [riskLevel, setRiskLevel] = useState<string>('');
   const [queryText, setQueryText] = useState<string>('');
+  const [timeRange, setTimeRange] = useState<'all' | '24h' | '7d' | '30d'>('all');
+  const [exportingLogs, setExportingLogs] = useState(false);
+  const [verifyingChain, setVerifyingChain] = useState(false);
+  const [chainReport, setChainReport] = useState<AuditChainVerifyReport | null>(null);
   const [detailLog, setDetailLog] = useState<AuditLogItem | null>(null);
   const [replayItem, setReplayItem] = useState<{ rec: SshRecordingItem; cast: string } | null>(null);
 
@@ -55,6 +63,10 @@ export const AuditPage: React.FC = () => {
   const [watermarkWindowMin, setWatermarkWindowMin] = useState(60);
   const [traceResult, setTraceResult] = useState<WatermarkTraceResponse | null>(null);
   const [tracing, setTracing] = useState(false);
+
+  const [stegoInput, setStegoInput] = useState('');
+  const [decodingStego, setDecodingStego] = useState(false);
+  const [stegoResult, setStegoResult] = useState<StegoWatermarkDecodeResult | null>(null);
 
   const loadComplianceReport = async (hours = reportRangeHours) => {
     setLoadingReport(true);
@@ -104,6 +116,44 @@ export const AuditPage: React.FC = () => {
       q: queryText || undefined
     });
     setLogs(res.items);
+  };
+
+  const handleDownloadLogs = async (format: 'csv' | 'json') => {
+    setExportingLogs(true);
+    try {
+      const now = Date.now();
+      const rangeHours =
+        timeRange === '24h' ? 24 : timeRange === '7d' ? 24 * 7 : timeRange === '30d' ? 24 * 30 : 0;
+      await api.downloadAuditLogs(format, {
+        opKind: opKind || undefined,
+        riskLevel: riskLevel || undefined,
+        q: queryText || undefined,
+        fromMs: rangeHours > 0 ? now - rangeHours * 3600 * 1000 : undefined,
+        toMs: rangeHours > 0 ? now : undefined
+      });
+      message.success(`已导出 ${format.toUpperCase()} 审计日志`);
+    } catch (err) {
+      showErrorModal({ key: 'audit-logs-export', title: '导出审计日志失败', error: err });
+    } finally {
+      setExportingLogs(false);
+    }
+  };
+
+  const handleVerifyAuditChain = async () => {
+    setVerifyingChain(true);
+    try {
+      const rep = await api.verifyAuditChain();
+      setChainReport(rep);
+      if (rep.valid) {
+        message.success(`防篡改哈希链校验通过（已验证 ${rep.checkedRows} 条记录）`);
+      } else {
+        message.error(`发现 ${rep.brokenEntries?.length || 0} 处哈希链异常，请核对下方明细`);
+      }
+    } catch (err) {
+      showErrorModal({ key: 'audit-chain-verify', title: '校验审计哈希链失败', error: err });
+    } finally {
+      setVerifyingChain(false);
+    }
   };
 
   const loadRecordings = async () => {
@@ -178,12 +228,82 @@ export const AuditPage: React.FC = () => {
                     value={queryText}
                     onChange={(e) => setQueryText(e.target.value)}
                     onPressEnter={() => void loadLogs()}
-                    style={{ width: 280 }}
+                    style={{ width: 260 }}
+                  />
+                  <Select
+                    style={{ width: 120 }}
+                    value={timeRange}
+                    onChange={(v) => setTimeRange(v)}
+                    options={[
+                      { value: 'all', label: '全部时间' },
+                      { value: '24h', label: '近 24 小时' },
+                      { value: '7d', label: '近 7 天' },
+                      { value: '30d', label: '近 30 天' }
+                    ]}
                   />
                   <Button type="primary" onClick={() => void loadLogs()}>
                     {t('common.search')}
                   </Button>
+                  <Button
+                    icon={<DownloadOutlined />}
+                    loading={exportingLogs}
+                    onClick={() => void handleDownloadLogs('csv')}
+                  >
+                    导出 CSV
+                  </Button>
+                  <Button
+                    icon={<DownloadOutlined />}
+                    loading={exportingLogs}
+                    onClick={() => void handleDownloadLogs('json')}
+                  >
+                    导出 JSON
+                  </Button>
+                  <Button
+                    icon={<SafetyCertificateOutlined />}
+                    loading={verifyingChain}
+                    onClick={() => void handleVerifyAuditChain()}
+                  >
+                    校验防篡改哈希链
+                  </Button>
                 </Space>
+
+                {chainReport && (
+                  <Alert
+                    style={{ marginBottom: 12 }}
+                    type={chainReport.valid ? 'success' : 'error'}
+                    showIcon
+                    icon={chainReport.valid ? <CheckCircleOutlined /> : <WarningOutlined />}
+                    closable
+                    onClose={() => setChainReport(null)}
+                    message={
+                      chainReport.valid
+                        ? `SHA-256 防篡改哈希链完整通过：校验 ${chainReport.checkedRows} 条（历史未上链 ${chainReport.legacyRows} 条），链尾序列 #${chainReport.lastSeq}`
+                        : `警告：检测到 ${chainReport.brokenEntries.length} 处哈希链断裂或记录被篡改`
+                    }
+                    description={
+                      <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                        <Typography.Text type="secondary" className="qs-mono" style={{ fontSize: 12 }}>
+                          校验范围 #{chainReport.firstSeq} ~ #{chainReport.lastSeq} · 链尾摘要：{chainReport.lastRowHash || '-'} · 核验时间：{new Date(chainReport.verifiedAtMs).toLocaleString()}
+                        </Typography.Text>
+                        {!chainReport.valid && chainReport.brokenEntries.length > 0 && (
+                          <Table
+                            size="small"
+                            pagination={false}
+                            rowKey={(r) => `${r.chainSeq}-${r.id}`}
+                            dataSource={chainReport.brokenEntries}
+                            columns={[
+                              { title: '序列 #', dataIndex: 'chainSeq', width: 90 },
+                              { title: '记录 ID', dataIndex: 'id', width: 220, render: (v: string) => <span className="qs-mono">{v}</span> },
+                              { title: '异常原因', dataIndex: 'reason', width: 180, render: (v: string) => <Tag color="error">{v}</Tag> },
+                              { title: '期望摘要', dataIndex: 'expectedHash', ellipsis: true, render: (v?: string) => <span className="qs-mono">{v || '-'}</span> },
+                              { title: '实际摘要', dataIndex: 'actualHash', ellipsis: true, render: (v?: string) => <span className="qs-mono">{v || '-'}</span> }
+                            ]}
+                          />
+                        )}
+                      </Space>
+                    }
+                  />
+                )}
 
                 <Table
                   rowKey="id"
@@ -438,6 +558,7 @@ export const AuditPage: React.FC = () => {
             key: 'watermark',
             label: '水印溯源追踪',
             children: (
+              <Space direction="vertical" size={12} style={{ width: '100%' }}>
               <Card size="small" title="泄密截图水印逆向追踪">
                 <Space direction="vertical" size={12} style={{ width: '100%' }}>
                   <Alert
@@ -527,6 +648,54 @@ export const AuditPage: React.FC = () => {
                   )}
                 </Space>
               </Card>
+                <Card size="small" title="导出文件零宽 Unicode 隐写水印解码溯源" style={{ marginTop: 12 }}>
+                  <Space direction="vertical" size={10} style={{ width: '100%' }}>
+                    <Alert
+                      type="info"
+                      showIcon
+                      message="粘贴从 CSV / JSONL / SQL 导出文件中复制的文本片段（含不可见零宽 Unicode 序列、_qs_wm 或 qs-wm 标签），系统将验证服务端 HMAC 签名并反查导出人、IP 与导出任务。"
+                    />
+                    <Input.TextArea
+                      rows={4}
+                      value={stegoInput}
+                      onChange={(e) => setStegoInput(e.target.value)}
+                      placeholder="直接粘贴泄露的 CSV 首行、JSONL 首条记录或 SQL 注释片段"
+                    />
+                    <Button
+                      type="primary"
+                      icon={<SearchOutlined />}
+                      loading={decodingStego}
+                      onClick={async () => {
+                        if (!stegoInput.trim()) return;
+                        setDecodingStego(true);
+                        try {
+                          const res = await api.decodeExportWatermark(stegoInput);
+                          setStegoResult(res);
+                          message.success('隐写水印解析成功');
+                        } catch (err) {
+                          showErrorModal({ key: 'audit-stego-decode', title: '隐写水印解码失败', error: err });
+                        } finally {
+                          setDecodingStego(false);
+                        }
+                      }}
+                    >
+                      解码导出隐写水印
+                    </Button>
+                    {stegoResult && (
+                      <Alert
+                        type={stegoResult.decoded.verified ? 'success' : 'warning'}
+                        showIcon
+                        message={
+                          stegoResult.decoded.verified
+                            ? `HMAC 验签通过 (${stegoResult.decoded.method}) · 导出人 ${stegoResult.decoded.payload.n}`
+                            : '已解码载荷，但签名核验未通过'
+                        }
+                        description={`导出任务: ${stegoResult.decoded.payload.e} · 来源 IP: ${stegoResult.decoded.payload.i || '-'} · 环境: ${stegoResult.decoded.payload.v || '-'} · 时间: ${new Date(stegoResult.decoded.payload.t).toLocaleString()}`}
+                      />
+                    )}
+                  </Space>
+                </Card>
+              </Space>
             )
           }
         ]}
@@ -539,9 +708,24 @@ export const AuditPage: React.FC = () => {
         onClose={() => setDetailLog(null)}
       >
         {detailLog && (
-          <div style={{ height: 420 }}>
-            <CodeMirrorEditor value={JSON.stringify(detailLog, null, 2)} language="json" readOnly />
-          </div>
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            {(detailLog.chainSeq ?? 0) > 0 && (
+              <Alert
+                type="info"
+                showIcon
+                message={`防篡改哈希链索引 #${detailLog.chainSeq}`}
+                description={
+                  <div className="qs-mono" style={{ fontSize: 11.5, wordBreak: 'break-all' }}>
+                    <div>PrevHash: {detailLog.prevHash || '-'}</div>
+                    <div>RowHash: {detailLog.rowHash || '-'}</div>
+                  </div>
+                }
+              />
+            )}
+            <div style={{ height: 420 }}>
+              <CodeMirrorEditor value={JSON.stringify(detailLog, null, 2)} language="json" readOnly />
+            </div>
+          </Space>
         )}
       </Drawer>
 

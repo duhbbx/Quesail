@@ -3122,6 +3122,9 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
         if (!recoveryEnabled_ || !recoveryBudgetRemaining()) throw;
         statementRecovered_ = true;
         syncToClauseBoundary(/*stopAtComma=*/false, /*stopAtCloseParen=*/nested);
+        if (cstRecorder_ && previous().range.end > stmtByteBegin) {
+          cstRecorder_->recordSpan(cst::SyntaxKind::ErrorNode, {stmtByteBegin, previous().range.end});
+        }
         if (errorSlot && !*errorSlot)
           *errorSlot = makeErrorExpr({clauseBegin, current().range.begin});
       }
@@ -3398,6 +3401,9 @@ bool Parser::recoveryBudgetRemaining() const {
 ExprId Parser::makeErrorExpr(SourceRange range) {
   statementRecovered_ = true;
   if (range.end < range.begin) range.end = range.begin;
+  if (cstRecorder_ && range.end > range.begin) {
+    cstRecorder_->recordSpan(cst::SyntaxKind::ErrorNode, range);
+  }
   return node({ExprKind::Error, range, {}, {}, {}});
 }
 bool Parser::expectRecoverable(std::string_view spelling) {
@@ -3695,8 +3701,12 @@ void Parser::parse() {
     } catch (const ParseFailure &) {
       // Recover at statement boundaries; never treat a partial statement as
       // valid.
+      const auto errBegin = current().range.begin;
       while (current().kind != TokenKind::End && !at(";"))
         take();
+      if (cstRecorder_ && previous().range.end > errBegin) {
+        cstRecorder_->recordSpan(cst::SyntaxKind::ErrorNode, {errBegin, previous().range.end});
+      }
       if (context_.diagnostics.size() >=
           std::max<std::size_t>(1, context_.options.limits.diagnostics))
         break;

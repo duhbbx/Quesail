@@ -2,6 +2,7 @@
 package httpapi
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,7 @@ import (
 	"github.com/quesail/quesail/services/web-api/internal/db"
 	"github.com/quesail/quesail/services/web-api/internal/edgeagent"
 	"github.com/quesail/quesail/services/web-api/internal/events"
+	"github.com/quesail/quesail/services/web-api/internal/guac"
 	"github.com/quesail/quesail/services/web-api/internal/inspection"
 	"github.com/quesail/quesail/services/web-api/internal/onlineddl"
 	"github.com/quesail/quesail/services/web-api/internal/rbac"
@@ -51,19 +53,29 @@ type Server struct {
 	spa          http.Handler
 	migHub       *migrationHub
 	events       *events.Hub
+	redisBus     *events.RedisBus
 	wsTickets    *auth.WSTicketStore
 	onlineDDL    *onlineddl.Manager
 	edgeHub      *edgeagent.Hub
 	wireProxy    *wireproxy.Service
+	guacReg      *guac.Registry
+	siem         *audit.SIEMForwarder
 	warmMu       sync.Mutex
 	warmInFlight map[string]time.Time
 	exfilMu      sync.Mutex
 	exfilBuckets map[string][]int64
+	mfaStepUpMu    sync.Mutex
+	mfaStepUpUntil map[string]time.Time
 	assetDiagCache sync.Map
 	dataDir        string
 	nodeID         string
 	startedAt      time.Time
-	httpRequests atomic.Uint64
+	httpRequests      atomic.Uint64
+	httpStatus2xx     atomic.Uint64
+	httpStatus3xx     atomic.Uint64
+	httpStatus4xx     atomic.Uint64
+	httpStatus5xx     atomic.Uint64
+	httpDurationMsSum atomic.Uint64
 	bgCtx        context.Context
 	bgCancel     context.CancelFunc
 }
@@ -125,13 +137,23 @@ func NewServer(d Deps) *Server {
 		wsTickets:    auth.NewWSTicketStore(),
 		onlineDDL:    onlineddl.NewManager(d.Store, d.Worker, evHub),
 		edgeHub:      edgeHub,
-		wireProxy:    wireproxy.NewService(d.Store, d.Vault, d.Audit, dialViaZoneOrTCP),
-		warmInFlight: make(map[string]time.Time),
-		dataDir:      d.DataDir,
+		wireProxy:      wireproxy.NewService(d.Store, d.Vault, d.Audit, dialViaZoneOrTCP),
+		guacReg:        guac.NewRegistry(),
+		warmInFlight:   make(map[string]time.Time),
+		mfaStepUpUntil: make(map[string]time.Time),
+		dataDir:        d.DataDir,
 		nodeID:       nodeID,
 		startedAt:    time.Now(),
 		bgCtx:        bgCtx,
 		bgCancel:     bgCancel,
+	}
+	if d.Config.RedisAddr != "" {
+		srv.redisBus = events.NewRedisBus(d.Config.RedisAddr, d.Config.RedisPassword, d.Config.RedisChannel, nodeID, evHub)
+	}
+	if srv.ticket != nil {
+		srv.ticket.SetDelegationResolver(func(ctx context.Context, userIDs []string) []string {
+			return srv.resolveActiveDelegatesForUsers(ctx, userIDs)
+		})
 	}
 	if d.Config.DriversDir != "" {
 		if srv.inspection != nil {
@@ -155,6 +177,7 @@ func NewServer(d Deps) *Server {
 			}
 		})
 	}
+	srv.initSIEMForwarder(bgCtx)
 	srv.startTicketScheduler()
 	srv.startEnterpriseSweeper()
 	if srv.wireProxy != nil && (d.Config.ProxyPGAddr != "" || d.Config.ProxyMySQLAddr != "" || d.Config.ProxyRedisAddr != "") {
@@ -169,6 +192,12 @@ func NewServer(d Deps) *Server {
 
 // Close stops background workers owned by the Server.
 func (s *Server) Close() {
+	if s.redisBus != nil {
+		s.redisBus.Close()
+	}
+	if s.siem != nil {
+		s.siem.Close()
+	}
 	if s.wireProxy != nil {
 		s.wireProxy.Close()
 	}
@@ -203,6 +232,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/mfa/setup", s.rbac.Middleware("", s.handleMFASetup))
 	mux.HandleFunc("POST /api/v1/auth/mfa/verify", s.rbac.Middleware("", s.handleMFAVerify))
 	mux.HandleFunc("POST /api/v1/auth/mfa/disable", s.rbac.Middleware("", s.handleMFADisable))
+	mux.HandleFunc("GET /api/v1/auth/mfa/step-up/status", s.rbac.Middleware("", s.handleGetMfaStepUpStatus))
+	mux.HandleFunc("POST /api/v1/auth/mfa/step-up", s.rbac.Middleware("", s.handleVerifyMfaStepUp))
 
 	// IAM: Users, Roles, Projects, Grants & Access Requests
 	mux.HandleFunc("GET /api/v1/users", s.rbac.Middleware("users:manage", s.handleListUsers))
@@ -245,6 +276,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/workbench/saved-queries/{queryId}", s.rbac.Middleware("query:read", s.handleDeleteSavedQuery))
 	mux.HandleFunc("GET /api/v1/workbench/exports", s.rbac.Middleware("query:read", s.handleListExports))
 	mux.HandleFunc("GET /api/v1/workbench/exports/{exportId}/download", s.rbac.Middleware("query:read", s.handleDownloadExport))
+	mux.HandleFunc("POST /api/v1/exports/decode-watermark", s.rbac.Middleware("audit:read", s.handleDecodeExportWatermark))
+	mux.HandleFunc("GET /api/v1/reports", s.rbac.Middleware("query:read", s.handleListBIReports))
+	mux.HandleFunc("POST /api/v1/reports", s.rbac.Middleware("query:read", s.handleSaveBIReport))
+	mux.HandleFunc("DELETE /api/v1/reports/{reportId}", s.rbac.Middleware("query:read", s.handleDeleteBIReport))
+	mux.HandleFunc("POST /api/v1/reports/{reportId}/run", s.rbac.Middleware("query:read", s.handleRunBIReport))
+	mux.HandleFunc("GET /api/v1/reports/shared/{shareToken}", s.rbac.Middleware("query:read", s.handleGetSharedBIReport))
 	mux.HandleFunc("GET /api/v1/workbench/scheduled-sql", s.rbac.Middleware("query:read", s.handleListScheduledSQL))
 	mux.HandleFunc("POST /api/v1/workbench/scheduled-sql", s.rbac.Middleware("query:read", s.handleUpsertScheduledSQL))
 	mux.HandleFunc("DELETE /api/v1/workbench/scheduled-sql/{jobId}", s.rbac.Middleware("query:read", s.handleDeleteScheduledSQL))
@@ -290,15 +327,28 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/v1/tickets", s.rbac.Middleware("", s.handleListTickets))
 	mux.HandleFunc("GET /api/v1/tickets/pending-count", s.rbac.Middleware("", s.handlePendingTicketCount))
+	mux.HandleFunc("GET /api/v1/tickets/approvers", s.rbac.Middleware("ticket:approve", s.handleListTicketApprovers))
+	mux.HandleFunc("GET /api/v1/tickets/export", s.rbac.Middleware("", s.handleExportTickets))
+	mux.HandleFunc("POST /api/v1/tickets/notifications/ack", s.rbac.Middleware("", s.handleAckTicketNotifications))
 	mux.HandleFunc("POST /api/v1/tickets", s.rbac.Middleware("", s.handleCreateTicket))
 	mux.HandleFunc("POST /api/v1/tickets/impact-preview", s.rbac.Middleware("query:read", s.handlePreviewTicketImpact))
 	mux.HandleFunc("GET /api/v1/tickets/{ticketId}", s.rbac.Middleware("", s.handleGetTicket))
 	mux.HandleFunc("POST /api/v1/tickets/{ticketId}/impact-refresh", s.rbac.Middleware("query:read", s.handleRefreshTicketImpact))
 	mux.HandleFunc("POST /api/v1/tickets/{ticketId}/approve", s.rbac.Middleware("ticket:approve", s.handleApproveTicket))
+	mux.HandleFunc("POST /api/v1/tickets/{ticketId}/comments", s.rbac.Middleware("", s.handleCommentTicket))
+	mux.HandleFunc("POST /api/v1/tickets/{ticketId}/cancel", s.rbac.Middleware("", s.handleCancelTicket))
+	mux.HandleFunc("GET /api/v1/tickets/{ticketId}/pre-execute-check", s.rbac.Middleware("ticket:execute", s.handlePreExecuteDriftCheck))
 	mux.HandleFunc("POST /api/v1/tickets/{ticketId}/execute", s.rbac.Middleware("ticket:execute", s.handleExecuteTicket))
 	mux.HandleFunc("GET /api/v1/tickets/{ticketId}/events", s.rbac.Middleware("", s.handleTicketEventsSSE))
 	mux.HandleFunc("GET /api/v1/tickets/{ticketId}/snapshots", s.rbac.Middleware("", s.handleListTicketSnapshots))
 	mux.HandleFunc("POST /api/v1/tickets/{ticketId}/rollback", s.rbac.Middleware("ticket:submit_sql", s.handleRollbackTicket))
+	mux.HandleFunc("POST /api/v1/tickets/{ticketId}/post-check", s.rbac.Middleware("ticket:execute", s.handleRunTicketPostCheck))
+	mux.HandleFunc("POST /api/v1/tickets/batch-approve", s.rbac.Middleware("ticket:approve", s.handleBatchApproveTickets))
+	mux.HandleFunc("GET /api/v1/tickets/governance-policy", s.rbac.Middleware("", s.handleGetTicketGovernancePolicy))
+	mux.HandleFunc("PUT /api/v1/tickets/governance-policy", s.rbac.Middleware("workflows:manage", s.handlePutTicketGovernancePolicy))
+	mux.HandleFunc("GET /api/v1/tickets/delegations", s.rbac.Middleware("", s.handleListTicketDelegations))
+	mux.HandleFunc("POST /api/v1/tickets/delegations", s.rbac.Middleware("", s.handleUpsertTicketDelegation))
+	mux.HandleFunc("DELETE /api/v1/tickets/delegations/{delegationId}", s.rbac.Middleware("", s.handleDeleteTicketDelegation))
 	mux.HandleFunc("GET /api/v1/releases", s.rbac.Middleware("", s.handleListReleases))
 	mux.HandleFunc("POST /api/v1/releases", s.rbac.Middleware("", s.handleCreateRelease))
 	mux.HandleFunc("GET /api/v1/releases/{releaseId}", s.rbac.Middleware("", s.handleGetRelease))
@@ -331,6 +381,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/ssh/batch-exec", s.rbac.Middleware("ssh:connect", s.handleBatchSSHExec))
 	mux.HandleFunc("GET /api/v1/ssh/sessions", s.rbac.Middleware("ssh:connect", s.handleListActiveSSHSessions))
 	mux.HandleFunc("GET /api/v1/ssh/sessions/{sessionId}/watch", s.rbac.Middleware("ssh:connect", s.handleWatchSSHSession))
+	mux.HandleFunc("GET /api/v1/ssh/sessions/{sessionId}/watch-ws", s.rbac.Middleware("ssh:connect", s.handleWatchSSHSessionWS))
 	mux.HandleFunc("POST /api/v1/ssh/sessions/{sessionId}/terminate", s.rbac.Middleware("server_ops:control", s.handleTerminateSSHSession))
 	mux.HandleFunc("GET /api/v1/ssh/{assetId}/terminal", s.rbac.Middleware("ssh:connect", s.handleSSHTerminal))
 	mux.HandleFunc("POST /api/v1/ssh/{assetId}/command-check", s.rbac.Middleware("ssh:connect", s.handleSSHCommandCheck))
@@ -341,14 +392,21 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/recordings", s.rbac.Middleware("audit:read", s.handleListRecordings))
 	mux.HandleFunc("GET /api/v1/recordings/{recordingId}/cast", s.rbac.Middleware("audit:read", s.handleGetRecordingCast))
 	mux.HandleFunc("GET /api/v1/audit/logs", s.rbac.Middleware("audit:read", s.handleListAuditLogs))
+	mux.HandleFunc("GET /api/v1/audit/logs/export", s.rbac.Middleware("audit:read", s.handleExportAuditLogs))
+	mux.HandleFunc("GET /api/v1/audit/chain/verify", s.rbac.Middleware("audit:read", s.handleVerifyAuditChain))
 	mux.HandleFunc("GET /api/v1/audit/compliance-report", s.rbac.Middleware("audit:read", s.handleComplianceReport))
 	mux.HandleFunc("GET /api/v1/audit/watermark-trace", s.rbac.Middleware("audit:read", s.handleWatermarkTrace))
+	mux.HandleFunc("GET /api/v1/security/siem", s.rbac.Middleware("settings:manage", s.handleGetSIEMConfig))
+	mux.HandleFunc("PUT /api/v1/security/siem", s.rbac.Middleware("settings:manage", s.handleUpdateSIEMConfig))
+	mux.HandleFunc("POST /api/v1/security/siem/test", s.rbac.Middleware("settings:manage", s.handleTestSIEMForwarder))
 
 	// Notification Channels, Desktop Sync, Drivers & Prometheus Metrics
 	mux.HandleFunc("GET /api/v1/drivers", s.rbac.Middleware("", s.handleListDrivers))
 	mux.HandleFunc("POST /api/v1/drivers/{driverKey}/jar", s.rbac.Middleware("assets:manage", s.handleUploadDriverJar))
 	mux.HandleFunc("POST /api/v1/drivers/{driverKey}/download", s.rbac.Middleware("assets:manage", s.handleDownloadDriverJar))
 	mux.HandleFunc("DELETE /api/v1/drivers/{driverKey}/jar", s.rbac.Middleware("assets:manage", s.handleDeleteDriverJar))
+	mux.HandleFunc("GET /api/v1/notifications", s.rbac.Middleware("", s.handleListNotifications))
+	mux.HandleFunc("POST /api/v1/notifications/read", s.rbac.Middleware("", s.handleMarkNotificationsRead))
 	mux.HandleFunc("GET /api/v1/notifications/channels", s.rbac.Middleware("", s.handleListNotificationChannels))
 	mux.HandleFunc("POST /api/v1/notifications/channels", s.rbac.Middleware("settings:manage", s.handleUpsertNotificationChannel))
 	mux.HandleFunc("DELETE /api/v1/notifications/channels/{channelId}", s.rbac.Middleware("settings:manage", s.handleDeleteNotificationChannel))
@@ -367,6 +425,10 @@ func (s *Server) Handler() http.Handler {
 	// Pillar 1: Sensitive Data Auto-Discovery & Masking
 	mux.HandleFunc("GET /api/v1/sensitive/columns", s.rbac.Middleware("query:read", s.handleListSensitiveColumns))
 	mux.HandleFunc("POST /api/v1/sensitive/scan", s.rbac.Middleware("policies:manage", s.handleScanSensitiveColumns))
+	mux.HandleFunc("GET /api/v1/sensitive/schedule", s.rbac.Middleware("policies:manage", s.handleGetSensitiveSchedule))
+	mux.HandleFunc("PUT /api/v1/sensitive/schedule", s.rbac.Middleware("policies:manage", s.handleSaveSensitiveSchedule))
+	mux.HandleFunc("POST /api/v1/sensitive/schedule/run-now", s.rbac.Middleware("policies:manage", s.handleRunSensitiveScheduleNow))
+	mux.HandleFunc("POST /api/v1/sensitive/columns/batch-enable", s.rbac.Middleware("policies:manage", s.handleBatchEnableSensitiveColumns))
 	mux.HandleFunc("POST /api/v1/sensitive/columns", s.rbac.Middleware("policies:manage", s.handleUpsertSensitiveColumn))
 	mux.HandleFunc("PATCH /api/v1/sensitive/columns/{tagId}", s.rbac.Middleware("policies:manage", s.handleUpdateSensitiveColumn))
 	mux.HandleFunc("DELETE /api/v1/sensitive/columns/{tagId}", s.rbac.Middleware("policies:manage", s.handleDeleteSensitiveColumn))
@@ -418,6 +480,39 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/v1/system/ha-status", s.rbac.Middleware("settings:manage", s.handleGetHaStatus))
 	mux.HandleFunc("POST /api/v1/system/dist-lock/acquire", s.rbac.Middleware("settings:manage", s.handleAcquireDistLock))
+
+	// D-Phase 2: GitOps PR Pipeline & PAM Password Rotation
+	mux.HandleFunc("GET /api/v1/gitops/repos", s.rbac.Middleware("workflows:manage", s.handleListGitOpsRepos))
+	mux.HandleFunc("POST /api/v1/gitops/repos", s.rbac.Middleware("workflows:manage", s.handleSaveGitOpsRepo))
+	mux.HandleFunc("DELETE /api/v1/gitops/repos/{repoId}", s.rbac.Middleware("workflows:manage", s.handleDeleteGitOpsRepo))
+	mux.HandleFunc("GET /api/v1/gitops/runs", s.rbac.Middleware("workflows:manage", s.handleListGitOpsRuns))
+	mux.HandleFunc("POST /api/v1/gitops/repos/{repoId}/simulate", s.rbac.Middleware("workflows:manage", s.handleSimulateGitOpsRepo))
+	mux.HandleFunc("POST /api/v1/callbacks/gitops/{repoId}", s.handleGitOpsWebhook)
+	mux.HandleFunc("GET /api/v1/pam/policies", s.rbac.Middleware("assets:manage", s.handleListPamPolicies))
+	mux.HandleFunc("POST /api/v1/pam/policies", s.rbac.Middleware("assets:manage", s.handleSavePamPolicy))
+	mux.HandleFunc("DELETE /api/v1/pam/policies/{policyId}", s.rbac.Middleware("assets:manage", s.handleDeletePamPolicy))
+	mux.HandleFunc("POST /api/v1/pam/policies/{policyId}/rotate-now", s.rbac.Middleware("assets:manage", s.handleRotatePamPolicyNow))
+	mux.HandleFunc("GET /api/v1/pam/logs", s.rbac.Middleware("assets:manage", s.handleListPamLogs))
+
+	// D-Phase 3: Guacamole RDP/VNC Bastion, Backup Drills, External Vault KMS & Terraform IaC
+	mux.HandleFunc("GET /api/v1/guac/status", s.rbac.Middleware("ssh:connect", s.handleGuacStatus))
+	mux.HandleFunc("GET /api/v1/guac/sessions", s.rbac.Middleware("ssh:connect", s.handleListGuacSessions))
+	mux.HandleFunc("POST /api/v1/guac/sessions/{sessionId}/terminate", s.rbac.Middleware("server_ops:control", s.handleTerminateGuacSession))
+	mux.HandleFunc("GET /api/v1/guac/{assetId}/ws", s.rbac.Middleware("ssh:connect", s.handleGuacWS))
+	mux.HandleFunc("GET /api/v1/backup-drills/plans", s.rbac.Middleware("assets:manage", s.handleListBackupDrillPlans))
+	mux.HandleFunc("POST /api/v1/backup-drills/plans", s.rbac.Middleware("assets:manage", s.handleSaveBackupDrillPlan))
+	mux.HandleFunc("DELETE /api/v1/backup-drills/plans/{planId}", s.rbac.Middleware("assets:manage", s.handleDeleteBackupDrillPlan))
+	mux.HandleFunc("POST /api/v1/backup-drills/plans/{planId}/run-now", s.rbac.Middleware("assets:manage", s.handleRunBackupDrillNow))
+	mux.HandleFunc("GET /api/v1/backup-drills/runs", s.rbac.Middleware("assets:manage", s.handleListBackupDrillRuns))
+	mux.HandleFunc("GET /api/v1/security/kms", s.rbac.Middleware("settings:manage", s.handleGetExternalKmsConfig))
+	mux.HandleFunc("PUT /api/v1/security/kms", s.rbac.Middleware("settings:manage", s.handlePutExternalKmsConfig))
+	mux.HandleFunc("POST /api/v1/security/kms/test", s.rbac.Middleware("settings:manage", s.handleTestExternalKms))
+	mux.HandleFunc("POST /api/v1/security/kms/sync-asset/{assetId}", s.rbac.Middleware("assets:manage", s.handleSyncAssetKms))
+	mux.HandleFunc("GET /api/v1/iac/terraform/export", s.rbac.Middleware("settings:manage", s.handleExportTerraformHCL))
+
+	mux.HandleFunc("GET /api/v1/openapi.json", s.handleOpenAPIJSON)
+	mux.HandleFunc("GET /api/v1/openapi.yaml", s.handleOpenAPIYAML)
+	mux.HandleFunc("GET /api/v1/docs", s.handleOpenAPIDocsPage)
 	mux.HandleFunc("GET /metrics", s.handlePrometheusMetrics)
 
 	// SPA Static fallback
@@ -426,10 +521,53 @@ func (s *Server) Handler() http.Handler {
 	return s.recoverMiddleware(s.metricsMiddleware(s.ipAllowlistMiddleware(mux)))
 }
 
+type metricsResponseRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (m *metricsResponseRecorder) WriteHeader(code int) {
+	m.status = code
+	m.ResponseWriter.WriteHeader(code)
+}
+
+func (m *metricsResponseRecorder) Flush() {
+	if fl, ok := m.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func (m *metricsResponseRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if hj, ok := m.ResponseWriter.(http.Hijacker); ok {
+		return hj.Hijack()
+	}
+	return nil, nil, errors.New("hijacker not supported")
+}
+
+func (m *metricsResponseRecorder) Unwrap() http.ResponseWriter {
+	return m.ResponseWriter
+}
+
 func (s *Server) metricsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
 		s.httpRequests.Add(1)
-		next.ServeHTTP(w, r)
+		rec := &metricsResponseRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		durMs := time.Since(start).Milliseconds()
+		if durMs > 0 {
+			s.httpDurationMsSum.Add(uint64(durMs))
+		}
+		switch {
+		case rec.status >= 500:
+			s.httpStatus5xx.Add(1)
+		case rec.status >= 400:
+			s.httpStatus4xx.Add(1)
+		case rec.status >= 300:
+			s.httpStatus3xx.Add(1)
+		default:
+			s.httpStatus2xx.Add(1)
+		}
 	})
 }
 

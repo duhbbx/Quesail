@@ -59,6 +59,10 @@ func RejectsClientReadOnlyFlag(driverKey string) bool {
 		"clickhouse", "tdengine", "cnosdb", "databend",
 		"trino", "presto", "nebula", "iotdb",
 		"cassandra", "scylla", "hive", "spark",
+		"dameng", "db2", "h2", "hsqldb", "derby",
+		"snowflake", "bigquery", "iris", "ignite",
+		"spanner", "oceanbase_oracle", "generic_jdbc", "manual_jdbc",
+		"informix", "teradata", "sybase", "sap", "impala",
 	} {
 		if strings.Contains(d, kw) {
 			return true

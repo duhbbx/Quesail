@@ -25,6 +25,9 @@ const (
 	migrationV5ID = "0005_user_db_grants_v5"
 	migrationV6ID = "0006_enterprise_gov_v6"
 	migrationV7ID = "0007_platform_phases2_to_5_v7"
+	migrationV8ID = "0008_d_phase1_security_observability_v8"
+	migrationV9ID  = "0009_gov_and_d_phase2_v9"
+	migrationV10ID = "0010_suite_and_d_phase3_v10"
 )
 
 // Store encapsulates the metadata database connection pool, dialect, and SQLite write lock.
@@ -199,6 +202,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 				return fmt.Errorf("ensure table %s: %w", tbl.Name, err)
 			}
 		}
+		if err := s.ensureAuditHashColumns(ctx); err != nil {
+			return fmt.Errorf("ensure audit hash columns: %w", err)
+		}
 		for _, idx := range CoreIndexes() {
 			if err := s.ensureIndex(ctx, idx); err != nil {
 				return fmt.Errorf("ensure index %s: %w", idx.Name, err)
@@ -217,7 +223,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 		}
 	}
 
-	for _, verID := range []string{migrationV2ID, migrationV3ID, migrationV4ID, migrationV5ID, migrationV6ID, migrationV7ID} {
+	for _, verID := range []string{migrationV2ID, migrationV3ID, migrationV4ID, migrationV5ID, migrationV6ID, migrationV7ID, migrationV8ID, migrationV9ID, migrationV10ID} {
 		var countV int
 		if err := s.queryRow(ctx, "SELECT COUNT(*) FROM schema_migrations WHERE version_id = ?", verID).Scan(&countV); err != nil {
 			return fmt.Errorf("check migration %s: %w", verID, err)
@@ -247,6 +253,81 @@ func (s *Store) ensureTable(ctx context.Context, tbl TableSpec) error {
 	ddl := BuildCreateTableDDL(s.dialect, tbl, true)
 	_, err := s.execWrite(ctx, ddl)
 	return err
+}
+
+func (s *Store) ensureAuditHashColumns(ctx context.Context) error {
+	cols := []ColumnSpec{
+		{Name: "chain_seq", Type: "BIGINT"},
+		{Name: "prev_hash", Type: "VARCHAR(64)"},
+		{Name: "row_hash", Type: "VARCHAR(64)"},
+	}
+	existing := map[string]bool{}
+	switch s.dialect {
+	case DialectSQLite:
+		rows, err := s.queryRows(ctx, "PRAGMA table_info(audit_log)")
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var cid int
+			var name, colType string
+			var notNull, pk int
+			var dflt sql.NullString
+			if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err == nil {
+				existing[strings.ToLower(name)] = true
+			}
+		}
+		_ = rows.Close()
+	case DialectPostgreSQL:
+		rows, err := s.queryRows(ctx, "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'audit_log'")
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err == nil {
+				existing[strings.ToLower(name)] = true
+			}
+		}
+		_ = rows.Close()
+	case DialectMySQL:
+		rows, err := s.queryRows(ctx, "SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'audit_log'")
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err == nil {
+				existing[strings.ToLower(name)] = true
+			}
+		}
+		_ = rows.Close()
+	case DialectOracle:
+		rows, err := s.queryRows(ctx, "SELECT column_name FROM user_tab_columns WHERE table_name = 'AUDIT_LOG'")
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err == nil {
+				existing[strings.ToLower(name)] = true
+			}
+		}
+		_ = rows.Close()
+	}
+	for _, col := range cols {
+		if existing[strings.ToLower(col.Name)] {
+			continue
+		}
+		alterSQL := fmt.Sprintf("ALTER TABLE audit_log ADD COLUMN %s %s", col.Name, s.dialect.MapType(col.Type))
+		if s.dialect == DialectOracle {
+			alterSQL = fmt.Sprintf("ALTER TABLE audit_log ADD (%s %s)", col.Name, s.dialect.MapType(col.Type))
+		}
+		if _, err := s.execWrite(ctx, alterSQL); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) ensureIndex(ctx context.Context, idx IndexSpec) error {

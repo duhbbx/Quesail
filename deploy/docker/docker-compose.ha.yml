@@ -19,12 +19,49 @@ services:
     networks:
       - quesail-ha-net
 
+  redis:
+    image: redis:7-alpine
+    container_name: quesail-ha-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - quesail_redis_data:/data
+    networks:
+      - quesail-ha-net
+
+  minio:
+    image: minio/minio:latest
+    container_name: quesail-ha-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: "${MINIO_ROOT_USER:-minioadmin}"
+      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:-minioadmin}"
+    volumes:
+      - quesail_minio_data:/data
+    ports:
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9000/minio/health/live || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - quesail-ha-net
+
   quesail-web-1:
     image: ${QUESAIL_IMAGE:-quesail/web}:${QUESAIL_TAG:-dev}
     container_name: quesail-web-1
     restart: unless-stopped
     depends_on:
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     environment:
       TZ: "${TZ:-Asia/Shanghai}"
@@ -37,6 +74,15 @@ services:
       QUESAIL_WORKER_SOCKET: "/run/quesail/worker.sock"
       QUESAIL_RECORDINGS_DIR: "/var/lib/quesail/recordings"
       QUESAIL_DRIVERS_DIR: "/var/lib/quesail/drivers"
+      QUESAIL_REDIS_ADDR: "redis:6379"
+      QUESAIL_REDIS_CHANNEL: "quesail:events"
+      QUESAIL_STORAGE_BACKEND: "${QUESAIL_STORAGE_BACKEND:-s3}"
+      QUESAIL_S3_ENDPOINT: "${QUESAIL_S3_ENDPOINT:-http://minio:9000}"
+      QUESAIL_S3_REGION: "${QUESAIL_S3_REGION:-us-east-1}"
+      QUESAIL_S3_BUCKET: "${QUESAIL_S3_BUCKET:-quesail-recordings}"
+      QUESAIL_S3_ACCESS_KEY: "${MINIO_ROOT_USER:-minioadmin}"
+      QUESAIL_S3_SECRET_KEY: "${MINIO_ROOT_PASSWORD:-minioadmin}"
+      QUESAIL_S3_PATH_STYLE: "true"
     volumes:
       - quesail_ha_recordings:/var/lib/quesail/recordings
       - quesail_ha_drivers:/var/lib/quesail/drivers
@@ -55,6 +101,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     environment:
       TZ: "${TZ:-Asia/Shanghai}"
       QUESAIL_NODE_ID: "quesail-web-2"
@@ -66,6 +114,15 @@ services:
       QUESAIL_WORKER_SOCKET: "/run/quesail/worker.sock"
       QUESAIL_RECORDINGS_DIR: "/var/lib/quesail/recordings"
       QUESAIL_DRIVERS_DIR: "/var/lib/quesail/drivers"
+      QUESAIL_REDIS_ADDR: "redis:6379"
+      QUESAIL_REDIS_CHANNEL: "quesail:events"
+      QUESAIL_STORAGE_BACKEND: "${QUESAIL_STORAGE_BACKEND:-s3}"
+      QUESAIL_S3_ENDPOINT: "${QUESAIL_S3_ENDPOINT:-http://minio:9000}"
+      QUESAIL_S3_REGION: "${QUESAIL_S3_REGION:-us-east-1}"
+      QUESAIL_S3_BUCKET: "${QUESAIL_S3_BUCKET:-quesail-recordings}"
+      QUESAIL_S3_ACCESS_KEY: "${MINIO_ROOT_USER:-minioadmin}"
+      QUESAIL_S3_SECRET_KEY: "${MINIO_ROOT_PASSWORD:-minioadmin}"
+      QUESAIL_S3_PATH_STYLE: "true"
     volumes:
       - quesail_ha_recordings:/var/lib/quesail/recordings
       - quesail_ha_drivers:/var/lib/quesail/drivers
@@ -100,6 +157,8 @@ services:
 
 volumes:
   quesail_pg_data:
+  quesail_redis_data:
+  quesail_minio_data:
   quesail_ha_recordings:
   quesail_ha_drivers:
 

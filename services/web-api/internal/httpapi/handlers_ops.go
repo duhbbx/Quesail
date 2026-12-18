@@ -1,9 +1,13 @@
 package httpapi
 
 import (
+	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/quesail/quesail/services/web-api/internal/db"
 	"github.com/quesail/quesail/services/web-api/internal/inspection"
@@ -302,4 +306,106 @@ func (s *Server) handleListAuditLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleExportAuditLogs(w http.ResponseWriter, r *http.Request) {
+	actor, _ := rbac.FromContext(r.Context())
+	q := r.URL.Query()
+	format := strings.ToLower(strings.TrimSpace(q.Get("format")))
+	if format != "json" {
+		format = "csv"
+	}
+	limit := 1000
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			if v > 5000 {
+				v = 5000
+			}
+			limit = v
+		}
+	}
+	var fromMs, toMs int64
+	if v, err := strconv.ParseInt(q.Get("fromMs"), 10, 64); err == nil {
+		fromMs = v
+	}
+	if v, err := strconv.ParseInt(q.Get("toMs"), 10, 64); err == nil {
+		toMs = v
+	}
+	items, err := s.audit.Search(r.Context(), db.AuditFilter{
+		UserID:    q.Get("userId"),
+		Username:  q.Get("username"),
+		AssetID:   q.Get("assetId"),
+		OpKind:    q.Get("opKind"),
+		RiskLevel: q.Get("riskLevel"),
+		ClientIP:  q.Get("clientIp"),
+		FromMs:    fromMs,
+		ToMs:      toMs,
+		Limit:     limit,
+		Offset:    0,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		return
+	}
+
+	kw := strings.ToLower(strings.TrimSpace(q.Get("query")))
+	assetNames := map[string]string{}
+	if assets, aErr := s.store.ListAssets(r.Context(), nil, ""); aErr == nil {
+		for _, a := range assets {
+			assetNames[a.ID] = a.AssetName
+		}
+	}
+	filtered := make([]db.AuditLog, 0, len(items))
+	for _, it := range items {
+		if kw != "" {
+			assetLabel := strings.ToLower(assetNames[it.AssetID])
+			joined := strings.ToLower(it.Username + " " + it.OpKind + " " + it.OpAction + " " + it.ClientIP + " " + assetLabel + " " + string(it.DetailJSON))
+			if !strings.Contains(joined, kw) {
+				continue
+			}
+		}
+		filtered = append(filtered, it)
+	}
+
+	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, "", "", "audit", "export_logs", "medium", clientIP(r), map[string]any{
+		"format": format,
+		"count":  len(filtered),
+		"opKind": q.Get("opKind"),
+	})
+
+	if format == "json" {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="quesail-audit-logs.json"`)
+		raw, _ := json.MarshalIndent(map[string]any{
+			"exportedAtMs": time.Now().UnixMilli(),
+			"total":        len(filtered),
+			"items":        filtered,
+		}, "", "  ")
+		_, _ = w.Write(raw)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="quesail-audit-logs.csv"`)
+	_, _ = w.Write([]byte("\xEF\xBB\xBF"))
+	cw := csv.NewWriter(w)
+	_ = cw.Write([]string{"时间", "用户名", "资产名称", "环境", "操作类别", "动作", "风险级别", "来源 IP", "详情 JSON"})
+	for _, it := range filtered {
+		ts := ""
+		if it.CreatedMs > 0 {
+			ts = time.UnixMilli(it.CreatedMs).Format("2006-01-02 15:04:05")
+		}
+		_ = cw.Write([]string{
+			ts,
+			it.Username,
+			firstString(assetNames[it.AssetID], it.AssetID),
+			strings.ToUpper(it.EnvTier),
+			it.OpKind,
+			it.OpAction,
+			strings.ToUpper(it.RiskLevel),
+			it.ClientIP,
+			string(it.DetailJSON),
+		})
+	}
+	cw.Flush()
 }

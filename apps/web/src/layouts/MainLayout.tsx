@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   Avatar,
@@ -17,6 +17,7 @@ import {
   ApiOutlined,
   AppstoreOutlined,
   AuditOutlined,
+  BellOutlined,
   BgColorsOutlined,
   BookOutlined,
   BranchesOutlined,
@@ -51,6 +52,7 @@ import { EnvBadge } from '../components/EnvBadge';
 import { ChangePasswordModal } from '../components/ChangePasswordModal';
 import { RequestAccessModal } from '../components/RequestAccessModal';
 import { SubmitTicketModal } from '../components/SubmitTicketModal';
+import { NotificationCenterDrawer } from '../components/NotificationCenterDrawer';
 import { ImportQuesailModal } from '../components/workbench/ImportQuesailModal';
 
 const { Content } = Layout;
@@ -72,13 +74,16 @@ export const MainLayout: React.FC = () => {
     setChangePasswordModalOpen,
     triggerNewQuery,
     pendingApprovalCount,
+    unreadRejectedTicketCount,
     pendingAccessRequestCount,
+    unreadNotificationCount,
     hasCapability,
     canAccessAdmin,
     canAccessMenu,
     logout
   } = useApp();
   const { lang, setLang, t } = useI18n();
+  const [notificationDrawerOpen, setNotificationDrawerOpen] = useState(false);
   const canManageAssets = hasCapability('assets:manage');
   const hasSqlAsset = useMemo(
     () =>
@@ -109,6 +114,17 @@ export const MainLayout: React.FC = () => {
 
   const isWorkbenchRoute = location.pathname === '/';
   const isFullBleedRoute = isWorkbenchRoute || location.pathname.startsWith('/admin');
+
+  useEffect(() => {
+    const onOpenTicket = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ ticketId?: string }>).detail;
+      if (detail?.ticketId) {
+        navigate('/tickets', { state: { openTicketId: detail.ticketId, ts: Date.now() } });
+      }
+    };
+    window.addEventListener('quesail:open-ticket', onOpenTicket);
+    return () => window.removeEventListener('quesail:open-ticket', onOpenTicket);
+  }, [navigate]);
 
   const handleNewQueryClick = () => {
     if (isWorkbenchRoute) {
@@ -222,9 +238,15 @@ export const MainLayout: React.FC = () => {
       label: '命令面板 (⌘K)',
       onClick: handleCommandPaletteClick
     },
+    { type: 'divider' },
+    {
+      key: 'preferences',
+      icon: <SettingOutlined />,
+      label: '首选项',
+      onClick: () => navigate('/preferences')
+    },
     ...(canAccessAdmin
       ? [
-          { type: 'divider' as const },
           {
             key: 'drivers',
             icon: <ApiOutlined />,
@@ -350,14 +372,21 @@ export const MainLayout: React.FC = () => {
             const active = selectedKey === item.key;
             const pendingCount =
               item.key === '/tickets'
-                ? pendingApprovalCount
+                ? pendingApprovalCount + unreadRejectedTicketCount
                 : item.key === '/admin'
                 ? pendingAccessRequestCount
                 : 0;
             const tooltipTitle =
               item.key === '/admin'
-                ? `您有 ${pendingCount} 条待处理的库权限申请`
-                : `您有 ${pendingCount} 条待审批工单`;
+                ? `您有 ${pendingAccessRequestCount} 条待处理的库权限申请`
+                : item.key === '/tickets'
+                ? [
+                    pendingApprovalCount > 0 ? `${pendingApprovalCount} 条待审批工单` : '',
+                    unreadRejectedTicketCount > 0 ? `${unreadRejectedTicketCount} 条被驳回工单未读` : ''
+                  ]
+                    .filter(Boolean)
+                    .join('，') || '工单审批'
+                : item.label;
             const btn = (
               <button
                 key={item.key}
@@ -430,9 +459,45 @@ export const MainLayout: React.FC = () => {
             />
           </Space>
 
+          <Tooltip title={unreadNotificationCount > 0 ? `消息中心（${unreadNotificationCount} 条未读）` : '消息中心'}>
+            <Badge
+              count={unreadNotificationCount}
+              size="small"
+              overflowCount={99}
+              color={themeSpec.colors.danger}
+              style={{ backgroundColor: themeSpec.colors.danger }}
+              offset={[-2, 4]}
+            >
+              <Button
+                size="small"
+                type="text"
+                icon={<BellOutlined />}
+                aria-label="消息中心"
+                onClick={() => setNotificationDrawerOpen(true)}
+              />
+            </Badge>
+          </Tooltip>
+
+          <Tooltip title="首选项">
+            <Button
+              size="small"
+              type={location.pathname.startsWith('/preferences') ? 'primary' : 'text'}
+              ghost={location.pathname.startsWith('/preferences')}
+              icon={<SettingOutlined />}
+              aria-label="首选项"
+              onClick={() => navigate('/preferences')}
+            />
+          </Tooltip>
+
           <Dropdown
             menu={{
               items: [
+                {
+                  key: 'preferences',
+                  icon: <SettingOutlined />,
+                  label: '首选项',
+                  onClick: () => navigate('/preferences')
+                },
                 {
                   key: 'change-password',
                   icon: <KeyOutlined />,
@@ -560,6 +625,10 @@ export const MainLayout: React.FC = () => {
       <ChangePasswordModal
         open={changePasswordModalOpen}
         onClose={() => setChangePasswordModalOpen(false)}
+      />
+      <NotificationCenterDrawer
+        open={notificationDrawerOpen}
+        onClose={() => setNotificationDrawerOpen(false)}
       />
     </Layout>
   );

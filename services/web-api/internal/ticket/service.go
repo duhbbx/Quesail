@@ -25,15 +25,22 @@ import (
 
 // Payload captures structured request details for ddl_change, dml_change, sql_change, data_export, and perm_grant tickets.
 type Payload struct {
-	SQL            string         `json:"sql,omitempty"`
-	Database       string         `json:"database,omitempty"`
-	Schema         string         `json:"schema,omitempty"`
-	Impact         *ImpactReport  `json:"impact,omitempty"`
-	ExportFormat   string         `json:"exportFormat,omitempty"`
-	ExportMaxRows  int            `json:"exportMaxRows,omitempty"`
-	PermScope      db.MemberScope `json:"permScope,omitempty"`
-	ExpireHours    int            `json:"expireHours,omitempty"`
-	ParentTicketID string         `json:"parentTicketId,omitempty"`
+	SQL                  string            `json:"sql,omitempty"`
+	Database             string            `json:"database,omitempty"`
+	Schema               string            `json:"schema,omitempty"`
+	Reason               string            `json:"reason,omitempty"`
+	Impact               *ImpactReport     `json:"impact,omitempty"`
+	ObjectDiffs          []ObjectDiffItem  `json:"objectDiffs,omitempty"`
+	ExportFormat         string            `json:"exportFormat,omitempty"`
+	ExportMaxRows        int               `json:"exportMaxRows,omitempty"`
+	PermScope            db.MemberScope    `json:"permScope,omitempty"`
+	ExpireHours          int               `json:"expireHours,omitempty"`
+	ParentTicketID       string            `json:"parentTicketId,omitempty"`
+	ParentTicketNo       string            `json:"parentTicketNo,omitempty"`
+	RevisionNo           int               `json:"revisionNo,omitempty"`
+	TransferredApprovers map[string]string `json:"transferredApprovers,omitempty"`
+	PostCheck            *PostCheckReport  `json:"postCheck,omitempty"`
+	SlaNotifiedAtMs      int64             `json:"slaNotifiedAtMs,omitempty"`
 }
 
 // SubmitRequest defines the payload for POST /api/v1/tickets.
@@ -73,12 +80,18 @@ type ExecStatementLog struct {
 
 // Service orchestrates ticket submission, approval routing, isolated execution, and rollback.
 type Service struct {
-	store      *db.Store
-	vault      *crypto.Vault
-	worker     worker.Client
-	audit      *audit.Service
-	driversDir string
-	Broker     *SSEBroker
+	store              *db.Store
+	vault              *crypto.Vault
+	worker             worker.Client
+	audit              *audit.Service
+	driversDir         string
+	delegationResolver func(ctx context.Context, userIDs []string) []string
+	Broker             *SSEBroker
+}
+
+// SetDelegationResolver registers a callback returning active out-of-office delegate user IDs for the given approvers.
+func (s *Service) SetDelegationResolver(fn func(ctx context.Context, userIDs []string) []string) {
+	s.delegationResolver = fn
 }
 
 // SetDriversDir configures the directory searched for uploaded/managed JDBC JARs.
@@ -126,6 +139,21 @@ func (s *Service) Submit(ctx context.Context, applicant db.User, req SubmitReque
 
 	req.Payload.Database = firstNonEmpty(strings.TrimSpace(req.Payload.Database), asset.DBName)
 	req.Payload.Schema = strings.TrimSpace(req.Payload.Schema)
+	if parentID := strings.TrimSpace(req.Payload.ParentTicketID); parentID != "" {
+		if parent, pErr := s.store.GetTicketByID(ctx, parentID); pErr == nil {
+			req.Payload.ParentTicketNo = parent.TicketNo
+			var parentPayload Payload
+			_ = json.Unmarshal(parent.PayloadJSON, &parentPayload)
+			baseRev := parentPayload.RevisionNo
+			if baseRev < 1 {
+				baseRev = 1
+			}
+			req.Payload.RevisionNo = baseRev + 1
+			if parent.ApplicantID == applicant.ID && parent.TicketState == "rejected" {
+				_ = s.store.AckTicketNotification(ctx, applicant.ID, parent.ID, "rejected")
+			}
+		}
+	}
 
 	var policyRaw json.RawMessage
 	var rollbackSQL string
@@ -140,6 +168,17 @@ func (s *Service) Submit(ctx context.Context, applicant db.User, req SubmitReque
 				riskLevel = "high"
 			} else {
 				riskLevel = "medium"
+			}
+			var sec crypto.SecretBlob
+			_ = s.vault.DecryptJSON(asset.SecretBlob, &sec)
+			if noSqlDiffs := AnalyzeNoSQLObjectDiffs(ctx, asset, sec, req.Payload.Database, req.Payload.SQL); len(noSqlDiffs) > 0 {
+				req.Payload.ObjectDiffs = noSqlDiffs
+				for _, d := range noSqlDiffs {
+					if d.HasBreakingChange && asset.EnvTier == "prod" {
+						riskLevel = "high"
+						break
+					}
+				}
 			}
 			policyRaw = json.RawMessage(`{"effectiveAction":"allow","violations":[],"summary":"非 SQL 多模变更工单，按审批流执行"}`)
 		} else {
@@ -199,6 +238,21 @@ func (s *Service) Submit(ctx context.Context, applicant db.User, req SubmitReque
 			}
 
 			if isChangeTicketKind(kind) {
+				diffs, diffErr := s.AnalyzeObjectDiffs(ctx, applicant.ID, asset, req.Payload.Database, req.Payload.Schema, req.Payload.SQL, req.Payload.ObjectDiffs)
+				if diffErr != nil {
+					return db.Ticket{}, diffErr
+				}
+				if len(diffs) > 0 {
+					req.Payload.ObjectDiffs = diffs
+					if asset.EnvTier == "prod" {
+						for _, d := range diffs {
+							if d.HasBreakingChange {
+								riskLevel = "high"
+								break
+							}
+						}
+					}
+				}
 				rbPlan, err := s.worker.RollbackPlan(ctx, worker.RollbackPlanParams{
 					Driver: asset.DriverKey,
 					Schema: firstNonEmpty(req.Payload.Schema, req.Payload.Database),
@@ -372,6 +426,15 @@ func (s *Service) RefreshImpact(ctx context.Context, ticketID, actorUserID strin
 		return db.Ticket{}, nil, err
 	}
 	payload.Impact = impact
+	if isChangeTicketKind(tkt.TicketKind) && (tkt.TicketState == "pending" || tkt.TicketState == "approved") && !isNonSQLDriver(asset.DriverKey) {
+		diffs, diffErr := s.AnalyzeObjectDiffs(ctx, actorUserID, asset, payload.Database, payload.Schema, payload.SQL, payload.ObjectDiffs)
+		if diffErr != nil {
+			return db.Ticket{}, nil, diffErr
+		}
+		if len(diffs) > 0 {
+			payload.ObjectDiffs = diffs
+		}
+	}
 	payloadRaw, err := json.Marshal(payload)
 	if err != nil {
 		return db.Ticket{}, nil, err
@@ -407,6 +470,83 @@ func (s *Service) GetDetail(ctx context.Context, ticketID string) (TicketDetail,
 	}, nil
 }
 
+// IsSelfApprovalForbidden reports whether the environment policy enforces Separation of Duties (forbidSelfApproval).
+func (s *Service) IsSelfApprovalForbidden(ctx context.Context, envTier string) bool {
+	if s.store == nil || strings.TrimSpace(envTier) == "" {
+		return false
+	}
+	envPol, err := s.store.GetEnvPolicy(ctx, envTier)
+	if err != nil || len(envPol.PolicyJSON) == 0 {
+		return false
+	}
+	var parsed struct {
+		ForbidSelfApproval bool `json:"forbidSelfApproval"`
+	}
+	if err := json.Unmarshal(envPol.PolicyJSON, &parsed); err != nil {
+		return false
+	}
+	return parsed.ForbidSelfApproval
+}
+
+// Cancel withdraws a pending or approved ticket back to 'cancelled' state.
+func (s *Service) Cancel(ctx context.Context, ticketID string, actor db.User, isSuperAdmin bool, remark string, clientIP string) (db.Ticket, error) {
+	tkt, err := s.store.GetTicketByID(ctx, ticketID)
+	if err != nil {
+		return db.Ticket{}, err
+	}
+	if tkt.ApplicantID != actor.ID && !isSuperAdmin {
+		return db.Ticket{}, errors.New("仅工单发起人或超级管理员可以撤回工单")
+	}
+	if tkt.TicketState != "pending" && tkt.TicketState != "approved" {
+		return db.Ticket{}, fmt.Errorf("仅审批中或待执行的工单可撤回（当前状态 %s）", tkt.TicketState)
+	}
+	reasonText := firstNonEmpty(strings.TrimSpace(remark), "发起人撤回工单")
+	_, _ = s.store.AddTicketApproval(ctx, db.TicketApproval{
+		TicketID:   tkt.ID,
+		NodeID:     tkt.CurNodeID,
+		ApproverID: actor.ID,
+		Decision:   "cancel",
+		Remark:     reasonText,
+	})
+	if err := s.store.UpdateTicketState(ctx, tkt.ID, tkt.CurNodeID, "cancelled", tkt.ExecLogJSON); err != nil {
+		return db.Ticket{}, err
+	}
+	_ = s.audit.Record(ctx, actor.ID, actor.Username, tkt.AssetID, tkt.EnvTier, "ticket", "cancel", tkt.RiskLevel, clientIP, map[string]any{
+		"ticketId": tkt.ID,
+		"ticketNo": tkt.TicketNo,
+		"remark":   reasonText,
+	})
+	return s.store.GetTicketByID(ctx, tkt.ID)
+}
+
+// Comment records a discussion comment on a ticket without advancing workflow state.
+func (s *Service) Comment(ctx context.Context, ticketID string, actor db.User, remark string, clientIP string) (db.Ticket, error) {
+	text := strings.TrimSpace(remark)
+	if text == "" {
+		return db.Ticket{}, errors.New("评论内容不能为空")
+	}
+	tkt, err := s.store.GetTicketByID(ctx, ticketID)
+	if err != nil {
+		return db.Ticket{}, err
+	}
+	if _, err := s.store.AddTicketApproval(ctx, db.TicketApproval{
+		TicketID:   tkt.ID,
+		NodeID:     tkt.CurNodeID,
+		ApproverID: actor.ID,
+		Decision:   "comment",
+		Remark:     text,
+	}); err != nil {
+		return db.Ticket{}, err
+	}
+	_ = s.audit.Record(ctx, actor.ID, actor.Username, tkt.AssetID, tkt.EnvTier, "ticket", "approve_comment", tkt.RiskLevel, clientIP, map[string]any{
+		"ticketId": tkt.ID,
+		"ticketNo": tkt.TicketNo,
+		"nodeId":   tkt.CurNodeID,
+		"remark":   text,
+	})
+	return s.store.GetTicketByID(ctx, tkt.ID)
+}
+
 // Approve processes approve/reject/transfer/comment on the current approval node.
 func (s *Service) Approve(ctx context.Context, ticketID string, actor db.User, req ApproveRequest, clientIP string) (db.Ticket, error) {
 	decision := strings.ToLower(strings.TrimSpace(req.Decision))
@@ -420,21 +560,66 @@ func (s *Service) Approve(ctx context.Context, ticketID string, actor db.User, r
 	if decision != "comment" && tkt.TicketState != "pending" {
 		return db.Ticket{}, fmt.Errorf("工单当前状态为 %s，无法执行审批动作", tkt.TicketState)
 	}
+	if decision == "approve" && tkt.ApplicantID == actor.ID && s.IsSelfApprovalForbidden(ctx, tkt.EnvTier) {
+		return db.Ticket{}, errors.New("当前环境已开启职责分离（禁止自审），发起人不可审批自己提交的工单，请由其他审批人处理或转交审批")
+	}
+
+	var payload Payload
+	_ = json.Unmarshal(tkt.PayloadJSON, &payload)
+
+	recordedRemark := strings.TrimSpace(req.Remark)
+	if decision == "transfer" {
+		targetID := strings.TrimSpace(req.TargetID)
+		if targetID == "" {
+			return db.Ticket{}, errors.New("请选择转交的目标审批人")
+		}
+		if targetID == actor.ID {
+			return db.Ticket{}, errors.New("不能将工单转交给自己")
+		}
+		targetUser, uErr := s.store.GetUserByID(ctx, targetID)
+		if uErr != nil {
+			return db.Ticket{}, errors.New("转交目标审批人不存在")
+		}
+		if !targetUser.IsActive {
+			return db.Ticket{}, errors.New("转交目标用户已停用")
+		}
+		if targetUser.ID == tkt.ApplicantID && s.IsSelfApprovalForbidden(ctx, tkt.EnvTier) {
+			return db.Ticket{}, errors.New("当前环境已开启职责分离（禁止自审），不能转交给工单发起人")
+		}
+		if payload.TransferredApprovers == nil {
+			payload.TransferredApprovers = map[string]string{}
+		}
+		payload.TransferredApprovers[tkt.CurNodeID] = targetUser.ID
+		payloadRaw, mErr := json.Marshal(payload)
+		if mErr != nil {
+			return db.Ticket{}, mErr
+		}
+		if err := s.store.UpdateTicketPayload(ctx, tkt.ID, payloadRaw); err != nil {
+			return db.Ticket{}, err
+		}
+		targetLabel := firstNonEmpty(targetUser.DisplayName, targetUser.Username)
+		if recordedRemark != "" {
+			recordedRemark = fmt.Sprintf("转交至 %s：%s", targetLabel, recordedRemark)
+		} else {
+			recordedRemark = fmt.Sprintf("已转交至 %s 审批", targetLabel)
+		}
+	}
 
 	if _, err := s.store.AddTicketApproval(ctx, db.TicketApproval{
 		TicketID:   tkt.ID,
 		NodeID:     tkt.CurNodeID,
 		ApproverID: actor.ID,
 		Decision:   decision,
-		Remark:     req.Remark,
+		Remark:     recordedRemark,
 	}); err != nil {
 		return db.Ticket{}, err
 	}
 
 	_ = s.audit.Record(ctx, actor.ID, actor.Username, tkt.AssetID, tkt.EnvTier, "ticket", "approve_"+decision, tkt.RiskLevel, clientIP, map[string]any{
-		"ticketId": tkt.ID,
-		"nodeId":   tkt.CurNodeID,
-		"remark":   req.Remark,
+		"ticketId":     tkt.ID,
+		"nodeId":       tkt.CurNodeID,
+		"targetUserId": strings.TrimSpace(req.TargetID),
+		"remark":       recordedRemark,
 	})
 
 	if decision == "comment" || decision == "transfer" {
@@ -463,7 +648,7 @@ func (s *Service) Approve(ctx context.Context, ticketID string, actor db.User, r
 
 	mode := node.Data.EffectiveMode()
 	if mode == workflow.ApprovalAll {
-		requiredApprovers, err := s.resolveNodeApprovers(ctx, node, tkt.ProjectID)
+		requiredApprovers, err := s.resolveEffectiveNodeApprovers(ctx, tkt, node)
 		if err != nil {
 			return db.Ticket{}, err
 		}
@@ -489,8 +674,6 @@ func (s *Service) Approve(ctx context.Context, ticketID string, actor db.User, r
 		}
 	}
 
-	var payload Payload
-	_ = json.Unmarshal(tkt.PayloadJSON, &payload)
 	nextStep := workflow.AdvanceAfterNode(graph, tkt.CurNodeID, workflow.EvalContext{
 		EnvTier:        tkt.EnvTier,
 		TicketKind:     tkt.TicketKind,
@@ -502,6 +685,66 @@ func (s *Service) Approve(ctx context.Context, ticketID string, actor db.User, r
 		return db.Ticket{}, err
 	}
 	return s.store.GetTicketByID(ctx, tkt.ID)
+}
+
+func (s *Service) resolveEffectiveNodeApprovers(ctx context.Context, tkt db.Ticket, node workflow.Node) ([]string, error) {
+	var base []string
+	var err error
+	if len(tkt.PayloadJSON) > 0 {
+		var payload Payload
+		if json.Unmarshal(tkt.PayloadJSON, &payload) == nil && len(payload.TransferredApprovers) > 0 {
+			if targetID := strings.TrimSpace(payload.TransferredApprovers[node.ID]); targetID != "" {
+				base = []string{targetID}
+			}
+		}
+	}
+	if len(base) == 0 {
+		base, err = s.resolveNodeApprovers(ctx, node, tkt.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if s.delegationResolver != nil && len(base) > 0 {
+		extra := s.delegationResolver(ctx, base)
+		if len(extra) > 0 {
+			seen := map[string]bool{}
+			merged := make([]string, 0, len(base)+len(extra))
+			for _, id := range base {
+				if id != "" && !seen[id] {
+					seen[id] = true
+					merged = append(merged, id)
+				}
+			}
+			for _, id := range extra {
+				if id != "" && !seen[id] {
+					seen[id] = true
+					merged = append(merged, id)
+				}
+			}
+			return merged, nil
+		}
+	}
+	return base, nil
+}
+
+// ResolveCurrentApprovers exposes current node approver user IDs for notification routing.
+func (s *Service) ResolveCurrentApprovers(ctx context.Context, tkt db.Ticket) ([]string, error) {
+	if tkt.CurNodeID == "" || tkt.WorkflowVerID == "" {
+		return nil, nil
+	}
+	ver, err := s.store.GetWorkflowVersion(ctx, tkt.WorkflowVerID)
+	if err != nil {
+		return nil, err
+	}
+	graph, err := workflow.ParseGraph(ver.GraphJSON)
+	if err != nil {
+		return nil, err
+	}
+	node, ok := workflow.FindNode(graph, tkt.CurNodeID)
+	if !ok || node.EffectiveKind() != workflow.NodeApproval {
+		return nil, nil
+	}
+	return s.resolveEffectiveNodeApprovers(ctx, tkt, node)
 }
 
 func (s *Service) resolveNodeApprovers(ctx context.Context, node workflow.Node, projectID string) ([]string, error) {
@@ -562,7 +805,7 @@ func (s *Service) FilterPendingForUser(ctx context.Context, tickets []db.Ticket,
 			graphCache[tkt.WorkflowVerID] = graph
 		}
 		node, ok := workflow.FindNode(graph, tkt.CurNodeID)
-		if !ok || node.Type != workflow.NodeApproval {
+		if !ok || node.EffectiveKind() != workflow.NodeApproval {
 			continue
 		}
 		approvals, err := s.store.ListTicketApprovals(ctx, tkt.ID)
@@ -579,11 +822,14 @@ func (s *Service) FilterPendingForUser(ctx context.Context, tickets []db.Ticket,
 		if alreadyApproved {
 			continue
 		}
+		if tkt.ApplicantID == userID && s.IsSelfApprovalForbidden(ctx, tkt.EnvTier) {
+			continue
+		}
 		if isSuperAdmin {
 			out = append(out, tkt)
 			continue
 		}
-		approvers, err := s.resolveNodeApprovers(ctx, node, tkt.ProjectID)
+		approvers, err := s.resolveEffectiveNodeApprovers(ctx, tkt, node)
 		if err != nil {
 			return nil, err
 		}
@@ -604,6 +850,11 @@ func (s *Service) FilterPendingForUser(ctx context.Context, tickets []db.Ticket,
 // Execute runs an approved ticket via an isolated non-pooled C++ worker connection (ticketExec: true)
 // and streams live statement progress events to Broker.
 func (s *Service) Execute(ctx context.Context, ticketID string, executor db.User, clientIP string) (db.Ticket, error) {
+	return s.ExecuteWithOptions(ctx, ticketID, executor, clientIP, ExecuteOptions{})
+}
+
+// ExecuteWithOptions runs an approved ticket with optional pre-execute drift bypass.
+func (s *Service) ExecuteWithOptions(ctx context.Context, ticketID string, executor db.User, clientIP string, opts ExecuteOptions) (db.Ticket, error) {
 	tkt, err := s.store.GetTicketByID(ctx, ticketID)
 	if err != nil {
 		return db.Ticket{}, err
@@ -611,12 +862,25 @@ func (s *Service) Execute(ctx context.Context, ticketID string, executor db.User
 	if tkt.TicketState != "approved" {
 		return db.Ticket{}, fmt.Errorf("仅已审批通过的工单可执行（当前状态 %s）", tkt.TicketState)
 	}
-	if err := s.store.UpdateTicketState(ctx, tkt.ID, tkt.CurNodeID, "executing", tkt.ExecLogJSON); err != nil {
-		return db.Ticket{}, err
-	}
 
 	var payload Payload
 	_ = json.Unmarshal(tkt.PayloadJSON, &payload)
+
+	if !opts.ForceOnDrift && isChangeTicketKind(tkt.TicketKind) && len(payload.ObjectDiffs) > 0 {
+		if asset, aErr := s.store.GetAssetByID(ctx, tkt.AssetID); aErr == nil && !isNonSQLDriver(asset.DriverKey) {
+			driftRep, dErr := s.CheckPreExecuteDrift(ctx, ticketID, executor.ID)
+			if dErr != nil {
+				return db.Ticket{}, dErr
+			}
+			if driftRep.HasDrift {
+				return db.Ticket{}, &DriftBlockedError{Report: driftRep}
+			}
+		}
+	}
+
+	if err := s.store.UpdateTicketState(ctx, tkt.ID, tkt.CurNodeID, "executing", tkt.ExecLogJSON); err != nil {
+		return db.Ticket{}, err
+	}
 
 	switch tkt.TicketKind {
 	case "perm_grant":
@@ -755,30 +1019,85 @@ func (s *Service) Execute(ctx context.Context, ticketID string, executor db.User
 		}
 		logRaw, _ := json.Marshal(logs)
 		_ = s.store.UpdateTicketState(ctx, tkt.ID, tkt.CurNodeID, finalState, logRaw)
+		if finalState == "succeeded" && isChangeTicketKind(tkt.TicketKind) {
+			_, _ = s.RunPostCheck(ctx, tkt.ID, executor.ID)
+		}
 	}
 
 	_ = s.audit.Record(ctx, executor.ID, executor.Username, tkt.AssetID, tkt.EnvTier, "ticket", "execute", tkt.RiskLevel, clientIP, map[string]any{
-		"ticketId": tkt.ID,
-		"ticketNo": tkt.TicketNo,
+		"ticketId":     tkt.ID,
+		"ticketNo":     tkt.TicketNo,
+		"forceOnDrift": opts.ForceOnDrift,
 	})
 	return s.store.GetTicketByID(ctx, tkt.ID)
 }
 
-// CreateRollbackTicket creates a linked change ticket pre-filled with the original ticket's rollback_sql.
+// CreateRollbackTicket creates a linked change ticket using precomputed rollback_sql, BeforeDDL exact snapshots, or DML snapshots.
 func (s *Service) CreateRollbackTicket(ctx context.Context, ticketID string, applicant db.User, clientIP string) (db.Ticket, error) {
+	return s.CreateRollbackTicketWithMode(ctx, ticketID, applicant, clientIP, "auto")
+}
+
+// CreateRollbackTicketWithMode creates a rollback ticket selecting exact_object, dml_snapshot, or auto resolution.
+func (s *Service) CreateRollbackTicketWithMode(ctx context.Context, ticketID string, applicant db.User, clientIP, mode string) (db.Ticket, error) {
 	orig, err := s.store.GetTicketByID(ctx, ticketID)
 	if err != nil {
 		return db.Ticket{}, err
 	}
-	if strings.TrimSpace(orig.RollbackSQL) == "" {
-		return db.Ticket{}, errors.New("原工单未生成可用的回滚 SQL")
-	}
 	var origPayload Payload
 	_ = json.Unmarshal(orig.PayloadJSON, &origPayload)
 
+	asset, err := s.store.GetAssetByID(ctx, orig.AssetID)
+	if err != nil {
+		return db.Ticket{}, err
+	}
+
+	rbSQL := ""
+	rbSource := "系统自动逆向 SQL"
+	mode = strings.ToLower(strings.TrimSpace(mode))
+
+	if mode == "exact_object" {
+		rbSQL, rbSource = BuildExactObjectRollbackSQL(origPayload, asset.DriverKey)
+	} else if mode == "dml_snapshot" {
+		if snaps, sErr := s.store.ListTicketDMLSnapshots(ctx, orig.ID); sErr == nil && len(snaps) > 0 {
+			var parts []string
+			for _, sn := range snaps {
+				if strings.TrimSpace(sn.RollbackSQL) != "" {
+					parts = append(parts, strings.TrimSpace(sn.RollbackSQL))
+				}
+			}
+			rbSQL = strings.Join(parts, "\n")
+			rbSource = "执行前 DML 快照还原"
+		}
+	}
+
+	if strings.TrimSpace(rbSQL) == "" {
+		rbSQL = strings.TrimSpace(orig.RollbackSQL)
+	}
+	if strings.TrimSpace(rbSQL) == "" {
+		if exactSQL, exactSrc := BuildExactObjectRollbackSQL(origPayload, asset.DriverKey); exactSQL != "" {
+			rbSQL = exactSQL
+			rbSource = exactSrc
+		}
+	}
+	if strings.TrimSpace(rbSQL) == "" {
+		if snaps, sErr := s.store.ListTicketDMLSnapshots(ctx, orig.ID); sErr == nil && len(snaps) > 0 {
+			var parts []string
+			for _, sn := range snaps {
+				if strings.TrimSpace(sn.RollbackSQL) != "" {
+					parts = append(parts, strings.TrimSpace(sn.RollbackSQL))
+				}
+			}
+			rbSQL = strings.Join(parts, "\n")
+			rbSource = "执行前 DML 快照还原"
+		}
+	}
+	if strings.TrimSpace(rbSQL) == "" {
+		return db.Ticket{}, errors.New("原工单未包含可用的回滚 SQL、BeforeDDL 原定义或 DML 快照")
+	}
+
 	rbKind := "sql_change"
 	if orig.TicketKind == "ddl_change" || orig.TicketKind == "dml_change" {
-		if containsDDL(orig.RollbackSQL) {
+		if containsDDL(rbSQL) {
 			rbKind = "ddl_change"
 		} else {
 			rbKind = "dml_change"
@@ -791,10 +1110,12 @@ func (s *Service) CreateRollbackTicket(ctx context.Context, ticketID string, app
 		AssetID:    orig.AssetID,
 		Title:      "回滚工单: " + orig.TicketNo + " - " + orig.Title,
 		Payload: Payload{
-			SQL:            orig.RollbackSQL,
+			SQL:            rbSQL,
 			Database:       origPayload.Database,
 			Schema:         origPayload.Schema,
+			Reason:         fmt.Sprintf("回滚来源：%s（关联原工单 %s）", rbSource, orig.TicketNo),
 			ParentTicketID: orig.ID,
+			ParentTicketNo: orig.TicketNo,
 		},
 	}, clientIP)
 }

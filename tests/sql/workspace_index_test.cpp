@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/workspace_index.hpp"
+#include "quesail/sql/compiler/refactoring_migration.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include <algorithm>
 #include <chrono>
@@ -220,12 +221,186 @@ void testPhase42PersistentWorkspaceStubIndex() {
   fs::remove_all(tempRoot, ec);
 }
 
+void testPhase50SchemaMigrationDdlPlanning() {
+  MemoryCatalog catalog;
+
+  TableDefinition users;
+  users.schema = "public";
+  users.name = "users";
+  users.columns = {
+      ColumnDefinition{"id", ValueType::Integer},
+      ColumnDefinition{"email", ValueType::String},
+      ColumnDefinition{"active", ValueType::Integer},
+  };
+  users.primaryKeyKnown = true;
+  users.primaryKey = {"id"};
+
+  TableDefinition orders;
+  orders.schema = "public";
+  orders.name = "orders";
+  orders.columns = {
+      ColumnDefinition{"id", ValueType::Integer},
+      ColumnDefinition{"user_id", ValueType::Integer},
+  };
+  ForeignKeyDefinition fk;
+  fk.name = "fk_orders_user";
+  fk.columns = {"user_id"};
+  fk.refSchema = "public";
+  fk.refTable = "users";
+  fk.refColumns = {"id"};
+  orders.foreignKeys.push_back(fk);
+
+  catalog.tables.push_back(users);
+  catalog.tables.push_back(orders);
+
+  SqlWorkspaceStubIndex ws;
+  WS_REQUIRE(ws.upsertDocument(
+      "db://public/v_active_users", WorkspaceDocKind::DatabaseView,
+      Dialect::PostgreSQL,
+      "CREATE VIEW v_active_users AS SELECT id, email FROM users WHERE active = 1;"));
+  WS_REQUIRE(ws.upsertDocument("tab://q1", WorkspaceDocKind::QueryTab,
+                               Dialect::PostgreSQL,
+                               "SELECT u.email FROM users u;"));
+
+  // 1. Table collision blocked cleanly
+  {
+    SchemaMigrationRequest req;
+    req.dialect = Dialect::PostgreSQL;
+    req.kind = SchemaMigrationKind::RenameTable;
+    req.schemaName = "public";
+    req.tableName = "users";
+    req.newName = "orders";
+    const auto plan = planSchemaMigration(req, &catalog, &ws);
+    WS_REQUIRE(!plan.safeToApply);
+    WS_REQUIRE(!plan.blockingErrors.empty());
+  }
+
+  // 2. Column collision blocked cleanly
+  {
+    SchemaMigrationRequest req;
+    req.dialect = Dialect::PostgreSQL;
+    req.kind = SchemaMigrationKind::RenameColumn;
+    req.schemaName = "public";
+    req.tableName = "users";
+    req.columnName = "email";
+    req.newName = "id";
+    const auto plan = planSchemaMigration(req, &catalog, &ws);
+    WS_REQUIRE(!plan.safeToApply);
+    WS_REQUIRE(!plan.blockingErrors.empty());
+  }
+
+  // 3. PG RenameTable captures FK, PK/view dependencies & emits transactional DDL
+  {
+    SchemaMigrationRequest req;
+    req.dialect = Dialect::PostgreSQL;
+    req.kind = SchemaMigrationKind::RenameTable;
+    req.schemaName = "public";
+    req.tableName = "users";
+    req.newName = "app_users";
+    const auto plan = planSchemaMigration(req, &catalog, &ws);
+    WS_REQUIRE(plan.safeToApply);
+    WS_REQUIRE(plan.dependentForeignKeys.size() == 1);
+    WS_REQUIRE(plan.dependentForeignKeys[0] == "orders.fk_orders_user");
+    WS_REQUIRE(plan.dependentViews.size() == 1);
+    WS_REQUIRE(plan.dependentViews[0] == "db://public/v_active_users");
+    WS_REQUIRE(plan.migrationSql.find("BEGIN;") != std::string::npos);
+    WS_REQUIRE(plan.migrationSql.find("ALTER TABLE \"public\".\"users\" RENAME TO \"app_users\";") !=
+               std::string::npos);
+    WS_REQUIRE(plan.migrationSql.find("COMMIT;") != std::string::npos);
+    const auto comp = compile(Dialect::PostgreSQL, plan.migrationSql);
+    WS_REQUIRE(comp && comp->syntaxValid);
+  }
+
+  // 4. MySQL RenameTable, SQLServer sp_rename Column, Oracle RenameColumn + DropColumn
+  {
+    SchemaMigrationRequest mysqlReq;
+    mysqlReq.dialect = Dialect::MySQL;
+    mysqlReq.kind = SchemaMigrationKind::RenameTable;
+    mysqlReq.tableName = "users";
+    mysqlReq.newName = "app_users";
+    const auto mysqlPlan = planSchemaMigration(mysqlReq, &catalog, &ws);
+    WS_REQUIRE(mysqlPlan.safeToApply);
+    WS_REQUIRE(mysqlPlan.migrationSql.find("RENAME TABLE `users` TO `app_users`;") !=
+               std::string::npos);
+
+    SchemaMigrationRequest mssqlReq;
+    mssqlReq.dialect = Dialect::SQLServer;
+    mssqlReq.kind = SchemaMigrationKind::RenameColumn;
+    mssqlReq.schemaName = "dbo";
+    mssqlReq.tableName = "users";
+    mssqlReq.columnName = "id";
+    mssqlReq.newName = "user_id";
+    const auto mssqlPlan = planSchemaMigration(mssqlReq, &catalog, &ws);
+    WS_REQUIRE(mssqlPlan.safeToApply);
+    WS_REQUIRE(!mssqlPlan.warnings.empty());
+    WS_REQUIRE(mssqlPlan.migrationSql.find("BEGIN TRANSACTION;") != std::string::npos);
+    WS_REQUIRE(mssqlPlan.migrationSql.find("EXEC sp_rename N'dbo.users.id', N'user_id', N'COLUMN';") !=
+               std::string::npos);
+
+    SchemaMigrationRequest oraReq;
+    oraReq.dialect = Dialect::Oracle;
+    oraReq.kind = SchemaMigrationKind::DropColumn;
+    oraReq.tableName = "users";
+    oraReq.columnName = "email";
+    const auto oraPlan = planSchemaMigration(oraReq, &catalog, &ws);
+    WS_REQUIRE(oraPlan.safeToApply);
+    WS_REQUIRE(oraPlan.migrationSql.find("BEGIN;") == std::string::npos);
+    WS_REQUIRE(oraPlan.migrationSql.find("ALTER TABLE \"users\" DROP COLUMN \"email\";") !=
+               std::string::npos);
+  }
+
+  // 5. Phase 53 executable FK cascade DROP/ADD statements for PG and MySQL
+  {
+    SchemaMigrationRequest pgCascReq;
+    pgCascReq.dialect = Dialect::PostgreSQL;
+    pgCascReq.kind = SchemaMigrationKind::RenameTable;
+    pgCascReq.schemaName = "public";
+    pgCascReq.tableName = "users";
+    pgCascReq.newName = "app_users";
+    pgCascReq.emitExecutableCascadeDdl = true;
+    const auto pgPlan = planSchemaMigration(pgCascReq, &catalog, &ws);
+    WS_REQUIRE(pgPlan.safeToApply);
+    WS_REQUIRE(pgPlan.cascadeDropStatements.size() == 1);
+    WS_REQUIRE(pgPlan.cascadeRecreateStatements.size() == 1);
+    WS_REQUIRE(pgPlan.cascadeDropStatements[0] ==
+               "ALTER TABLE \"public\".\"orders\" DROP CONSTRAINT \"fk_orders_user\";");
+    WS_REQUIRE(pgPlan.cascadeRecreateStatements[0] ==
+               "ALTER TABLE \"public\".\"orders\" ADD CONSTRAINT \"fk_orders_user\" "
+               "FOREIGN KEY (\"user_id\") REFERENCES \"public\".\"app_users\" (\"id\");");
+    const std::size_t dropPos = pgPlan.migrationSql.find("DROP CONSTRAINT");
+    const std::size_t renamePos = pgPlan.migrationSql.find("RENAME TO \"app_users\"");
+    const std::size_t addPos = pgPlan.migrationSql.find("ADD CONSTRAINT \"fk_orders_user\"");
+    WS_REQUIRE(dropPos != std::string::npos && renamePos != std::string::npos &&
+               addPos != std::string::npos);
+    WS_REQUIRE(dropPos < renamePos && renamePos < addPos);
+    const auto comp = compile(Dialect::PostgreSQL, pgPlan.migrationSql);
+    WS_REQUIRE(comp && comp->syntaxValid);
+
+    SchemaMigrationRequest myCascReq;
+    myCascReq.dialect = Dialect::MySQL;
+    myCascReq.kind = SchemaMigrationKind::RenameColumn;
+    myCascReq.tableName = "users";
+    myCascReq.columnName = "id";
+    myCascReq.newName = "user_pk";
+    myCascReq.emitExecutableCascadeDdl = true;
+    const auto myPlan = planSchemaMigration(myCascReq, &catalog, &ws);
+    WS_REQUIRE(myPlan.safeToApply);
+    WS_REQUIRE(myPlan.cascadeDropStatements.size() == 1);
+    WS_REQUIRE(myPlan.cascadeDropStatements[0].find("DROP FOREIGN KEY `fk_orders_user`") !=
+               std::string::npos);
+    WS_REQUIRE(myPlan.cascadeRecreateStatements.size() == 1);
+    WS_REQUIRE(myPlan.cascadeRecreateStatements[0].find(
+                   "REFERENCES `public`.`users` (`user_pk`)") != std::string::npos);
+  }
+}
+
 } // namespace
 
 int main() {
   testCrossDocumentFindUsagesAndImpact();
   test100DocWorkspaceIncrementalPerformance();
   testPhase42PersistentWorkspaceStubIndex();
-  std::cout << "quesail-sql-workspace-index-tests (Phases 25-42) passed\n";
+  testPhase50SchemaMigrationDdlPlanning();
+  std::cout << "quesail-sql-workspace-index-tests (Phases 25-53) passed\n";
   return 0;
 }

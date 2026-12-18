@@ -45,6 +45,7 @@ import type {
   ExportJobItem,
   NotificationChannel,
   ScheduledSqlTask,
+  StegoWatermarkDecodeResult,
   TableDetailResponse
 } from '../../types/api';
 import { canWriteAssetDirectly } from '../../utils/engineProfiles';
@@ -86,6 +87,10 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
   const [exportFormat, setExportFormat] = useState<'csv' | 'jsonl' | 'sql'>('csv');
   const [exportSql, setExportSql] = useState('SELECT id, order_no, customer_phone, email, status, amount_cents FROM public.orders LIMIT 200;');
   const [creatingExport, setCreatingExport] = useState(false);
+  const [decodeModalOpen, setDecodeModalOpen] = useState(false);
+  const [decodeInput, setDecodeInput] = useState('');
+  const [decodingWm, setDecodingWm] = useState(false);
+  const [decodedWmResult, setDecodedWmResult] = useState<StegoWatermarkDecodeResult | null>(null);
 
   // Sub-tab 2: Scheduled SQL Tasks
   const [schedLoading, setSchedLoading] = useState(false);
@@ -454,6 +459,9 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
                     <Button size="small" icon={<ReloadOutlined spin={exportsLoading} />} onClick={() => void loadExports()}>
                       刷新列表
                     </Button>
+                    <Button size="small" icon={<SearchOutlined />} onClick={() => setDecodeModalOpen(true)}>
+                      隐写水印溯源
+                    </Button>
                     <Button
                       size="small"
                       type="primary"
@@ -484,8 +492,13 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
                     {
                       title: '状态',
                       dataIndex: 'status',
-                      width: 105,
-                      render: (st: string) => <Tag color={EXPORT_STATUS_COLOR[st] || 'default'}>{st.toUpperCase()}</Tag>
+                      width: 140,
+                      render: (st: string) => (
+                        <Space size={4}>
+                          <Tag color={EXPORT_STATUS_COLOR[st] || 'default'}>{st.toUpperCase()}</Tag>
+                          {st === 'completed' && <Tag color="purple">隐写水印</Tag>}
+                        </Space>
+                      )
                     },
                     { title: '导出行数', dataIndex: 'rowCount', width: 95, render: (n?: number) => n ?? '-' },
                     {
@@ -1278,6 +1291,50 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
             </div>
           </Form.Item>
         </Form>
+      </Modal>
+
+      <Modal
+        title="导出文件隐写水印溯源解码"
+        open={decodeModalOpen}
+        onCancel={() => {
+          setDecodeModalOpen(false);
+          setDecodedWmResult(null);
+        }}
+        okText="开始解码"
+        confirmLoading={decodingWm}
+        onOk={async () => {
+          if (!decodeInput.trim()) return;
+          setDecodingWm(true);
+          try {
+            const res = await api.decodeExportWatermark(decodeInput);
+            setDecodedWmResult(res);
+          } catch (err) {
+            showErrorModal({ key: 'stego-decode', title: '隐写水印解码失败', error: err });
+          } finally {
+            setDecodingWm(false);
+          }
+        }}
+      >
+        <Space direction="vertical" size={10} style={{ width: '100%' }}>
+          <Input.TextArea
+            rows={4}
+            value={decodeInput}
+            onChange={(e) => setDecodeInput(e.target.value)}
+            placeholder="粘贴从导出 CSV 首行、JSONL 首条记录或 SQL 文件头部复制的文本片段"
+          />
+          {decodedWmResult && (
+            <Alert
+              type={decodedWmResult.decoded.verified ? 'success' : 'warning'}
+              showIcon
+              message={
+                decodedWmResult.decoded.verified
+                  ? `HMAC 验签通过 (${decodedWmResult.decoded.method}) · 导出人 ${decodedWmResult.decoded.payload.n}`
+                  : '已解出载荷，但服务端签名未通过'
+              }
+              description={`任务 ID: ${decodedWmResult.decoded.payload.e} · 来源 IP: ${decodedWmResult.decoded.payload.i || '-'} · 环境: ${decodedWmResult.decoded.payload.v || '-'} · 导出时间: ${new Date(decodedWmResult.decoded.payload.t).toLocaleString()}`}
+            />
+          )}
+        </Space>
       </Modal>
     </div>
   );

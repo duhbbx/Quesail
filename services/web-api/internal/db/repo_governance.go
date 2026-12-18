@@ -808,3 +808,248 @@ func (s *Store) ListTicketApprovals(ctx context.Context, ticketID string) ([]Tic
 	}
 	return out, rows.Err()
 }
+
+// ListUnreadRejectedTicketIDs returns ticket IDs belonging to userID in 'rejected' state
+// that have not yet been acknowledged in ticket_notification_ack.
+func (s *Store) ListUnreadRejectedTicketIDs(ctx context.Context, userID string) ([]string, error) {
+	if strings.TrimSpace(userID) == "" {
+		return nil, nil
+	}
+	rows, err := s.queryRows(ctx,
+		`SELECT t.id
+		 FROM sql_ticket t
+		 WHERE t.applicant_id = ?
+		   AND t.ticket_state = 'rejected'
+		   AND NOT EXISTS (
+		     SELECT 1 FROM ticket_notification_ack a
+		     WHERE a.user_id = ? AND a.ticket_id = t.id AND a.ack_state = 'rejected'
+		   )
+		 ORDER BY t.updated_ms DESC`,
+		userID, userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// AckTicketNotification records or updates an acknowledgement row for (userID, ticketID, ackState).
+func (s *Store) AckTicketNotification(ctx context.Context, userID, ticketID, ackState string) error {
+	if strings.TrimSpace(userID) == "" || strings.TrimSpace(ticketID) == "" {
+		return nil
+	}
+	if strings.TrimSpace(ackState) == "" {
+		ackState = "rejected"
+	}
+	now := time.Now().UnixMilli()
+	return s.withWriteTx(ctx, func(tx *sql.Tx) error {
+		var existing string
+		err := tx.QueryRowContext(ctx,
+			s.dialect.Rebind("SELECT user_id FROM ticket_notification_ack WHERE user_id = ? AND ticket_id = ? AND ack_state = ?"),
+			userID, ticketID, ackState,
+		).Scan(&existing)
+		if err == nil {
+			_, err = tx.ExecContext(ctx,
+				s.dialect.Rebind("UPDATE ticket_notification_ack SET ack_ms = ? WHERE user_id = ? AND ticket_id = ? AND ack_state = ?"),
+				now, userID, ticketID, ackState,
+			)
+			return err
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		_, err = tx.ExecContext(ctx,
+			s.dialect.Rebind("INSERT INTO ticket_notification_ack (user_id, ticket_id, ack_state, ack_ms) VALUES (?, ?, ?, ?)"),
+			userID, ticketID, ackState, now,
+		)
+		return err
+	})
+}
+
+// AckAllRejectedTickets marks all unread rejected tickets owned by userID as acknowledged.
+func (s *Store) AckAllRejectedTickets(ctx context.Context, userID string) (int, error) {
+	ids, err := s.ListUnreadRejectedTicketIDs(ctx, userID)
+	if err != nil {
+		return 0, err
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	now := time.Now().UnixMilli()
+	err = s.withWriteTx(ctx, func(tx *sql.Tx) error {
+		for _, id := range ids {
+			var existing string
+			qErr := tx.QueryRowContext(ctx,
+				s.dialect.Rebind("SELECT user_id FROM ticket_notification_ack WHERE user_id = ? AND ticket_id = ? AND ack_state = ?"),
+				userID, id, "rejected",
+			).Scan(&existing)
+			if qErr == nil {
+				if _, uErr := tx.ExecContext(ctx,
+					s.dialect.Rebind("UPDATE ticket_notification_ack SET ack_ms = ? WHERE user_id = ? AND ticket_id = ? AND ack_state = ?"),
+					now, userID, id, "rejected",
+				); uErr != nil {
+					return uErr
+				}
+				continue
+			}
+			if !errors.Is(qErr, sql.ErrNoRows) {
+				return qErr
+			}
+			if _, iErr := tx.ExecContext(ctx,
+				s.dialect.Rebind("INSERT INTO ticket_notification_ack (user_id, ticket_id, ack_state, ack_ms) VALUES (?, ?, ?, ?)"),
+				userID, id, "rejected", now,
+			); iErr != nil {
+				return iErr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return len(ids), nil
+}
+
+// CreateUserNotification inserts one user_notification entry.
+func (s *Store) CreateUserNotification(ctx context.Context, n UserNotification) (UserNotification, error) {
+	if n.ID == "" {
+		n.ID = NewUUIDv7()
+	}
+	if n.CreatedMs == 0 {
+		n.CreatedMs = time.Now().UnixMilli()
+	}
+	if strings.TrimSpace(n.Severity) == "" {
+		n.Severity = "info"
+	}
+	if strings.TrimSpace(n.Category) == "" {
+		n.Category = "system"
+	}
+	if len([]rune(n.Title)) > 180 {
+		n.Title = string([]rune(n.Title)[:180])
+	}
+	if len([]rune(n.Body)) > 950 {
+		n.Body = string([]rune(n.Body)[:950])
+	}
+	_, err := s.execWrite(ctx,
+		`INSERT INTO user_notification (id, user_id, category, severity, title, body, ref_kind, ref_id, is_read, created_ms, read_ms)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		n.ID, n.UserID, n.Category, n.Severity, n.Title, nullStr(n.Body), nullStr(n.RefKind), nullStr(n.RefID),
+		boolToSmallInt(n.IsRead), n.CreatedMs, n.ReadMs,
+	)
+	return n, err
+}
+
+// ListUserNotifications lists recent notifications for userID, optionally filtered by unreadOnly and category.
+func (s *Store) ListUserNotifications(ctx context.Context, userID string, unreadOnly bool, category string, limit int) ([]UserNotification, error) {
+	if strings.TrimSpace(userID) == "" {
+		return []UserNotification{}, nil
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	conds := []string{"user_id = ?"}
+	args := []any{userID}
+	if unreadOnly {
+		conds = append(conds, "is_read = 0")
+	}
+	if cat := strings.TrimSpace(category); cat != "" {
+		if cat == "ticket" {
+			conds = append(conds, "category LIKE 'ticket_%'")
+		} else {
+			conds = append(conds, "category = ?")
+			args = append(args, cat)
+		}
+	}
+	q := `SELECT id, user_id, category, severity, title, body, ref_kind, ref_id, is_read, created_ms, read_ms
+		  FROM user_notification WHERE ` + strings.Join(conds, " AND ") + ` ORDER BY created_ms DESC` + s.dialect.paginateSQL(limit, 0)
+	rows, err := s.queryRows(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]UserNotification, 0)
+	for rows.Next() {
+		var n UserNotification
+		var body, refKind, refID sql.NullString
+		var isReadInt int
+		if err := rows.Scan(&n.ID, &n.UserID, &n.Category, &n.Severity, &n.Title, &body, &refKind, &refID, &isReadInt, &n.CreatedMs, &n.ReadMs); err != nil {
+			return nil, err
+		}
+		n.Body = body.String
+		n.RefKind = refKind.String
+		n.RefID = refID.String
+		n.IsRead = isReadInt != 0
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// CountUnreadUserNotifications returns the unread notification count for userID.
+func (s *Store) CountUnreadUserNotifications(ctx context.Context, userID string) (int, error) {
+	if strings.TrimSpace(userID) == "" {
+		return 0, nil
+	}
+	var cnt int
+	err := s.queryRow(ctx, "SELECT COUNT(*) FROM user_notification WHERE user_id = ? AND is_read = 0", userID).Scan(&cnt)
+	return cnt, err
+}
+
+// MarkUserNotificationsRead marks specified IDs (or all unread notifications when all is true) as read for userID.
+func (s *Store) MarkUserNotificationsRead(ctx context.Context, userID string, ids []string, all bool) (int, error) {
+	if strings.TrimSpace(userID) == "" {
+		return 0, nil
+	}
+	now := time.Now().UnixMilli()
+	if all || len(ids) == 0 {
+		res, err := s.execWrite(ctx,
+			`UPDATE user_notification SET is_read = 1, read_ms = ? WHERE user_id = ? AND is_read = 0`,
+			now, userID,
+		)
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		return int(n), nil
+	}
+	ph := make([]string, len(ids))
+	args := []any{now, userID}
+	for i, id := range ids {
+		ph[i] = "?"
+		args = append(args, id)
+	}
+	res, err := s.execWrite(ctx,
+		`UPDATE user_notification SET is_read = 1, read_ms = ? WHERE user_id = ? AND is_read = 0 AND id IN (`+strings.Join(ph, ",")+`)`,
+		args...,
+	)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+// MarkUserNotificationsReadByRef marks unread notifications matching (userID, refKind, refID) as read.
+func (s *Store) MarkUserNotificationsReadByRef(ctx context.Context, userID, refKind, refID string) (int, error) {
+	if strings.TrimSpace(userID) == "" || strings.TrimSpace(refKind) == "" || strings.TrimSpace(refID) == "" {
+		return 0, nil
+	}
+	now := time.Now().UnixMilli()
+	res, err := s.execWrite(ctx,
+		`UPDATE user_notification SET is_read = 1, read_ms = ? WHERE user_id = ? AND ref_kind = ? AND ref_id = ? AND is_read = 0`,
+		now, userID, refKind, refID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}

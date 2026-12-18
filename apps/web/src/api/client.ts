@@ -3,11 +3,18 @@ import type {
   AiChatRequest,
   AiChatResponse,
   AiConfigResponse,
+  ApproverDelegation,
   AssetDiagnosticResult,
   AssetItem,
+  AuditChainVerifyReport,
   AuditLogItem,
   AuthProviderConfig,
   AuthUser,
+  BIReport,
+  BIReportRunResult,
+  BackupDrillPlan,
+  BackupDrillRun,
+  BatchApproveResult,
   CatalogNode,
   CatalogResponse,
   ComplianceReport,
@@ -30,6 +37,9 @@ import type {
   SchemaDriftCheck,
   SecurityPolicy,
   SensitiveColumnTag,
+  SiemConfig,
+  SiemConfigResponse,
+  SiemStats,
   WatermarkTraceResponse,
   SensitiveScanResponse,
   SlowSQLFingerprintsResponse,
@@ -41,6 +51,7 @@ import type {
   OnlineDDLTools,
   OnlineDDLAnalysis,
   OnlineDDLJob,
+  ObjectDiffItem,
   TicketDMLSnapshot,
   WireProxyListenerStatus,
   WireProxyToken,
@@ -49,8 +60,14 @@ import type {
   EnvPolicyItem,
   ExplainResponse,
   ExportJobItem,
+  ExternalKmsConfig,
   FormatSqlResponse,
+  GitOpsRepo,
+  GitOpsRun,
   GlobalSearchResponse,
+  GuacActiveSession,
+  GuacSessionItem,
+  GuacStatus,
   HaClusterStatus,
   HealthResponse,
   InfraInspectResponse,
@@ -58,15 +75,21 @@ import type {
   InspectionSchedule,
   MfaSetupResponse,
   MfaStatusResponse,
+  MfaStepUpStatus,
   ParsedImportFileResponse,
   MfaVerifyResponse,
   MigrationJobItem,
   NoSqlInspectResponse,
   NotificationChannel,
   ObjectSourceResponse,
+  OpenApiDocument,
   OptimizeSqlResponse,
+  PamRotationLog,
+  PamRotationPolicy,
+  PiiAutoScanConfig,
   PlatformPreferences,
   PolicyCheckResponse,
+  PreExecuteDriftReport,
   PreferencesResponse,
   ProjectItem,
   QuesailImportPayload,
@@ -98,6 +121,7 @@ import type {
   SshRecordingItem,
   SshSessionWatchResponse,
   StatementImpact,
+  StegoWatermarkDecodeResult,
   SubmitTicketPayload,
   SymbolInfoResponse,
   TableDataCommitPayload,
@@ -108,14 +132,19 @@ import type {
   TableDdlPreviewResponse,
   TableDetailResponse,
   TerminalColorPreset,
+  TerraformExportResult,
+  TicketApproverOption,
+  TicketGovernancePolicy,
   TicketImpactReport,
   TicketItem,
   TicketPayload,
+  TicketPostCheckReport,
   TicketScheduleInfo,
   UserAssetGrant,
   UserConnectionLayout,
   UserConnectionLayoutResponse,
   UserItem,
+  UserNotificationItem,
   UserWorkbenchPreferences,
   UserWorkbenchPreferencesResponse,
   WarmMetadataResponse,
@@ -141,10 +170,14 @@ try {
 export class ApiError extends Error {
   status: number;
   isAuthExpired: boolean;
-  constructor(status: number, message: string) {
+  code?: string;
+  data?: Record<string, any>;
+  constructor(status: number, message: string, code?: string, data?: Record<string, any>) {
     super(message);
     this.status = status;
     this.isAuthExpired = status === 401;
+    this.code = code;
+    this.data = data;
   }
 }
 
@@ -209,22 +242,68 @@ async function rotateRefreshToken(): Promise<string | null> {
   return refreshInFlight;
 }
 
-function parseErrorBody(errText: string, status: number): string {
+function parseErrorDetail(errText: string, status: number): { message: string; code?: string; data?: Record<string, any> } {
   try {
-    const errObj = JSON.parse(errText) as { error?: { message?: string } | string; message?: string };
-    if (errObj?.error && typeof errObj.error === 'object' && typeof errObj.error.message === 'string') {
-      return errObj.error.message;
-    }
-    if (typeof errObj?.message === 'string') {
-      return errObj.message;
-    }
-    if (typeof errObj?.error === 'string') {
-      return errObj.error;
-    }
+    const errObj = JSON.parse(errText) as {
+      error?: { code?: string; message?: string; details?: Record<string, any> } | string;
+      code?: string;
+      message?: string;
+      drift?: unknown;
+      [key: string]: any;
+    };
+    const errNested = errObj?.error && typeof errObj.error === 'object' ? errObj.error : undefined;
+    const message =
+      (typeof errNested?.message === 'string' && errNested.message) ||
+      (typeof errObj?.message === 'string' && errObj.message) ||
+      (typeof errObj?.error === 'string' && errObj.error) ||
+      errText ||
+      `HTTP ${status}`;
+    const code =
+      (typeof errNested?.code === 'string' && errNested.code) ||
+      (typeof errObj?.code === 'string' && errObj.code) ||
+      undefined;
+    const data =
+      errNested?.details && typeof errNested.details === 'object'
+        ? { ...errObj, ...errNested.details }
+        : errObj;
+    return { message, code, data };
   } catch {
     // Non-JSON body
   }
-  return errText || `HTTP ${status}`;
+  return { message: errText || `HTTP ${status}` };
+}
+
+function parseErrorBody(errText: string, status: number): string {
+  return parseErrorDetail(errText, status).message;
+}
+
+async function downloadAuthFile(path: string, filename: string, failLabel: string): Promise<void> {
+  const doFetch = (token: string | null) =>
+    fetch(`/api/v1${path}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      credentials: 'include'
+    });
+  let res = await doFetch(getAccessToken());
+  if (res.status === 401) {
+    const refreshed = await rotateRefreshToken();
+    if (refreshed) {
+      res = await doFetch(refreshed);
+    }
+  }
+  if (!res.ok) {
+    const errText = await res.text().catch(() => res.statusText);
+    const parsed = parseErrorDetail(errText, res.status);
+    throw new ApiError(res.status, parsed.message || `${failLabel} (${res.status})`, parsed.code, parsed.data);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -253,11 +332,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   if (!res.ok) {
     const errText = await res.text().catch(() => res.statusText);
-    const errMsg = parseErrorBody(errText, res.status);
+    const parsed = parseErrorDetail(errText, res.status);
     if (res.status === 401 && path !== '/auth/login' && path !== '/auth/bootstrap' && path !== '/auth/refresh') {
-      notifyAuthExpired(errMsg);
+      notifyAuthExpired(parsed.message);
     }
-    throw new ApiError(res.status, errMsg);
+    throw new ApiError(res.status, parsed.message, parsed.code, parsed.data);
   }
 
   if (res.status === 204) {
@@ -608,7 +687,10 @@ function normalizeTicket(rawInput: unknown): TicketItem {
   const rawPayload = ((t.payload && typeof t.payload === 'object' ? t.payload : t.payloadJson) || {}) as RawRecord;
   const payloadObj: TicketPayload = {
     ...(rawPayload as TicketPayload),
-    impact: rawPayload.impact ? normalizeTicketImpact(rawPayload.impact) : undefined
+    impact: rawPayload.impact ? normalizeTicketImpact(rawPayload.impact) : undefined,
+    objectDiffs: Array.isArray(rawPayload.objectDiffs)
+      ? (rawPayload.objectDiffs as ObjectDiffItem[])
+      : undefined
   };
   const wfVer = raw.workflowVersion as RawRecord | undefined;
   const wfGraph = normalizeTicketGraph(t.workflowGraph ?? wfVer?.graph ?? wfVer?.graphJson);
@@ -838,15 +920,47 @@ export const api = {
   },
 
   // Env policies & SSH high-risk rules
-  listEnvPolicies: async (): Promise<{ items: EnvPolicyItem[] }> =>
-    ensureItems(await request<{ items?: EnvPolicyItem[] | null }>('/env-policies', { method: 'GET' })),
+  listEnvPolicies: async (): Promise<{ items: EnvPolicyItem[] }> => {
+    const res = ensureItems(await request<{ items?: EnvPolicyItem[] | null }>('/env-policies', { method: 'GET' }));
+    return {
+      items: res.items.map((p) => {
+        const forbidSelfApproval = Boolean(p.forbidSelfApproval ?? p.policy?.forbidSelfApproval);
+        return {
+          ...p,
+          forbidSelfApproval,
+          policy: {
+            ...(p.policy || {}),
+            forbidSelfApproval
+          }
+        };
+      })
+    };
+  },
 
   updateEnvPolicy: async (payload: EnvPolicyItem): Promise<EnvPolicyItem> => {
+    const forbidSelfApproval = Boolean(payload.forbidSelfApproval ?? payload.policy?.forbidSelfApproval);
+    const normalizedPayload: EnvPolicyItem = {
+      ...payload,
+      forbidSelfApproval,
+      policy: {
+        ...(payload.policy || {}),
+        forbidSelfApproval
+      }
+    };
     const raw = await request<RawRecord>('/env-policies', {
       method: 'PUT',
-      body: JSON.stringify(payload)
+      body: JSON.stringify(normalizedPayload)
     });
-    return (raw.policy ?? raw) as EnvPolicyItem;
+    const out = (raw.policy ?? raw) as EnvPolicyItem;
+    const outForbid = Boolean(out.forbidSelfApproval ?? out.policy?.forbidSelfApproval ?? forbidSelfApproval);
+    return {
+      ...out,
+      forbidSelfApproval: outForbid,
+      policy: {
+        ...(out.policy || {}),
+        forbidSelfApproval: outForbid
+      }
+    };
   },
 
   listSshCmdRules: async (): Promise<{ items: SshCmdRule[] }> =>
@@ -1367,7 +1481,7 @@ export const api = {
 
   explainSql: async (
     assetId: string,
-    payload: { database?: string; schema?: string; sql: string }
+    payload: { database?: string; schema?: string; sql: string; analyze?: boolean }
   ): Promise<ExplainResponse> => {
     const raw = await request<RawRecord>(`/workbench/${assetId}/explain`, {
       method: 'POST',
@@ -1375,11 +1489,16 @@ export const api = {
     });
     return {
       sql: String(raw.sql ?? payload.sql),
+      dialect: typeof raw.dialect === 'string' ? raw.dialect : undefined,
+      analyzed: typeof raw.analyzed === 'boolean' ? raw.analyzed : Boolean(payload.analyze),
       summary: raw.summary,
       rawPlan: String(raw.rawPlan ?? raw.planText ?? ''),
-      planTree: raw.planTree,
-      warnings: raw.warnings,
-      elapsedMs: raw.elapsedMs
+      planTree: Array.isArray(raw.planTree) ? raw.planTree : undefined,
+      warnings: Array.isArray(raw.warnings) ? raw.warnings : undefined,
+      rootWarnings: Array.isArray(raw.rootWarnings) ? raw.rootWarnings : undefined,
+      totalCost: typeof raw.totalCost === 'number' ? raw.totalCost : undefined,
+      totalActualTimeMs: typeof raw.totalActualTimeMs === 'number' ? raw.totalActualTimeMs : undefined,
+      elapsedMs: typeof raw.elapsedMs === 'number' ? raw.elapsedMs : undefined
     };
   },
 
@@ -1652,7 +1771,7 @@ export const api = {
   },
 
   // Tickets
-  listTickets: async (filters?: { state?: string; kind?: string; env?: string; pendingMe?: boolean; mine?: boolean }): Promise<{ items: TicketItem[] }> => {
+  listTickets: async (filters?: { state?: string; kind?: string; env?: string; pendingMe?: boolean; mine?: boolean; q?: string }): Promise<{ items: TicketItem[] }> => {
     const qs = new URLSearchParams(
       Object.entries(filters || {})
         .filter(([, v]) => v !== undefined && v !== '')
@@ -1697,12 +1816,18 @@ export const api = {
     database?: string;
     schema?: string;
     sql: string;
-  }): Promise<TicketImpactReport> => {
+    objectDiffs?: ObjectDiffItem[];
+  }): Promise<TicketImpactReport & { objectDiffs?: ObjectDiffItem[] }> => {
     const raw = await request<RawRecord>('/tickets/impact-preview', {
       method: 'POST',
       body: JSON.stringify(payload)
     });
-    return normalizeTicketImpact(raw.impact ?? raw);
+    const report = normalizeTicketImpact(raw.impact ?? raw);
+    const objectDiffs = Array.isArray(raw.objectDiffs) ? (raw.objectDiffs as ObjectDiffItem[]) : undefined;
+    return {
+      ...report,
+      objectDiffs
+    };
   },
 
   refreshTicketImpact: async (ticketId: string): Promise<{ impact: TicketImpactReport; ticket?: TicketItem }> => {
@@ -1719,7 +1844,7 @@ export const api = {
 
   approveTicket: async (
     ticketId: string,
-    payload: { decision: 'approve' | 'reject' | 'transfer' | 'comment'; remark?: string }
+    payload: { decision: 'approve' | 'reject' | 'transfer' | 'comment'; remark?: string; targetUserId?: string }
   ): Promise<TicketItem> => {
     const raw = await request<RawRecord>(`/tickets/${ticketId}/approve`, {
       method: 'POST',
@@ -1728,18 +1853,176 @@ export const api = {
     return normalizeTicket(raw);
   },
 
-  executeTicket: async (ticketId: string): Promise<TicketItem> => {
-    const raw = await request<RawRecord>(`/tickets/${ticketId}/execute`, { method: 'POST' });
+  cancelTicket: async (ticketId: string, remark?: string): Promise<TicketItem> => {
+    const raw = await request<RawRecord>(`/tickets/${ticketId}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ remark: remark || '' })
+    });
     return normalizeTicket(raw);
   },
 
-  getPendingApprovalCount: async (): Promise<{ count: number }> =>
-    request<{ count: number }>('/tickets/pending-count'),
-
-  createRollbackTicket: async (ticketId: string): Promise<TicketItem> => {
-    const raw = await request<RawRecord>(`/tickets/${ticketId}/rollback`, { method: 'POST' });
+  commentTicket: async (ticketId: string, remark: string): Promise<TicketItem> => {
+    const raw = await request<RawRecord>(`/tickets/${ticketId}/comments`, {
+      method: 'POST',
+      body: JSON.stringify({ remark })
+    });
     return normalizeTicket(raw);
   },
+
+  listTicketApprovers: async (ticketId?: string): Promise<{ items: TicketApproverOption[] }> => {
+    const qs = ticketId ? `?ticketId=${encodeURIComponent(ticketId)}` : '';
+    return ensureItems(await request<{ items?: TicketApproverOption[] | null }>(`/tickets/approvers${qs}`, { method: 'GET' }));
+  },
+
+  checkPreExecuteDrift: async (ticketId: string): Promise<PreExecuteDriftReport> =>
+    request<PreExecuteDriftReport>(`/tickets/${ticketId}/pre-execute-check`, { method: 'GET' }),
+
+  executeTicket: async (ticketId: string, options?: { forceOnDrift?: boolean }): Promise<TicketItem> => {
+    const raw = await request<RawRecord>(`/tickets/${ticketId}/execute`, {
+      method: 'POST',
+      body: JSON.stringify({ forceOnDrift: Boolean(options?.forceOnDrift) })
+    });
+    return normalizeTicket(raw);
+  },
+
+  downloadTicketsLedger: async (
+    format: 'csv' | 'json',
+    params?: { state?: string; kind?: string; envTier?: string; scope?: string; q?: string }
+  ): Promise<void> => {
+    const qs = new URLSearchParams({ format });
+    if (params?.state) qs.set('state', params.state);
+    if (params?.kind) qs.set('kind', params.kind);
+    if (params?.envTier) qs.set('envTier', params.envTier);
+    if (params?.scope) qs.set('scope', params.scope);
+    if (params?.q) qs.set('q', params.q);
+    await downloadAuthFile(
+      `/tickets/export?${qs.toString()}`,
+      `quesail-tickets.${format}`,
+      '导出工单台账失败'
+    );
+  },
+
+  listNotifications: async (params?: {
+    unreadOnly?: boolean;
+    category?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<{ items: UserNotificationItem[]; unreadCount: number }> => {
+    const qs = new URLSearchParams();
+    if (params?.unreadOnly) qs.set('unreadOnly', 'true');
+    if (params?.category) qs.set('category', params.category);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.offset) qs.set('offset', String(params.offset));
+    const res = await request<{ items?: UserNotificationItem[] | null; unreadCount?: number }>(
+      `/notifications${qs.toString() ? `?${qs.toString()}` : ''}`,
+      { method: 'GET' }
+    );
+    return {
+      items: Array.isArray(res?.items) ? res.items : [],
+      unreadCount: typeof res?.unreadCount === 'number' ? res.unreadCount : 0
+    };
+  },
+
+  markNotificationsRead: async (payload?: {
+    ids?: string[];
+    all?: boolean;
+    markAll?: boolean;
+  }): Promise<{ unreadCount: number }> =>
+    request<{ unreadCount: number }>('/notifications/read', {
+      method: 'POST',
+      body: JSON.stringify({
+        ids: payload?.ids,
+        all: Boolean(payload?.all ?? payload?.markAll ?? !payload?.ids?.length)
+      })
+    }),
+
+  getPendingApprovalCount: async (): Promise<{
+    count: number;
+    pendingCount?: number;
+    rejectedCount?: number;
+    rejectedTicketIds?: string[];
+  }> => request('/tickets/pending-count'),
+
+  ackTicketNotifications: async (payload?: {
+    ticketId?: string;
+    ticketIds?: string[];
+    all?: boolean;
+  }): Promise<{
+    acknowledged: number;
+    rejectedCount: number;
+    rejectedTicketIds: string[];
+  }> =>
+    request('/tickets/notifications/ack', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? { all: true })
+    }),
+
+  createRollbackTicket: async (
+    ticketId: string,
+    mode: 'auto' | 'exact_object' | 'dml_snapshot' = 'auto'
+  ): Promise<TicketItem> => {
+    const raw = await request<RawRecord>(`/tickets/${ticketId}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ mode })
+    });
+    return normalizeTicket(raw);
+  },
+
+  runTicketPostCheck: async (ticketId: string): Promise<{ postCheck: TicketPostCheckReport; ticket?: TicketItem }> => {
+    const raw = await request<{ postCheck: TicketPostCheckReport; ticket?: RawRecord }>(`/tickets/${ticketId}/post-check`, {
+      method: 'POST',
+      body: JSON.stringify({})
+    });
+    return {
+      postCheck: raw.postCheck,
+      ticket: raw.ticket ? normalizeTicket(raw.ticket) : undefined
+    };
+  },
+
+  batchApproveTickets: async (payload: {
+    ticketIds: string[];
+    decision: 'approve' | 'reject';
+    remark?: string;
+  }): Promise<BatchApproveResult> => {
+    const raw = await request<{
+      succeeded?: RawRecord[] | null;
+      failed?: Array<{ ticketId: string; error: string }> | null;
+      succeededCount?: number;
+      failedCount?: number;
+    }>('/tickets/batch-approve', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    const succeeded = Array.isArray(raw.succeeded) ? raw.succeeded.map((item) => normalizeTicket(item)) : [];
+    const failed = Array.isArray(raw.failed) ? raw.failed : [];
+    return {
+      succeeded,
+      failed,
+      succeededCount: raw.succeededCount ?? succeeded.length,
+      failedCount: raw.failedCount ?? failed.length
+    };
+  },
+
+  getTicketGovernancePolicy: () =>
+    request<{ policy: TicketGovernancePolicy }>('/tickets/governance-policy', { method: 'GET' }),
+
+  saveTicketGovernancePolicy: (policy: TicketGovernancePolicy) =>
+    request<{ policy: TicketGovernancePolicy }>('/tickets/governance-policy', {
+      method: 'PUT',
+      body: JSON.stringify(policy)
+    }),
+
+  listTicketDelegations: async (): Promise<{ items: ApproverDelegation[] }> =>
+    ensureItems(await request<{ items?: ApproverDelegation[] | null }>('/tickets/delegations', { method: 'GET' })),
+
+  saveTicketDelegation: (payload: Partial<ApproverDelegation>) =>
+    request<{ item: ApproverDelegation }>('/tickets/delegations', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  deleteTicketDelegation: (delegationId: string) =>
+    request<{ deleted: boolean }>(`/tickets/delegations/${delegationId}`, { method: 'DELETE' }),
 
   // Inspections & Diagnostics
   listInspectionSchedules: async (): Promise<{ items: InspectionSchedule[] }> =>
@@ -2158,11 +2441,37 @@ export const api = {
       body: JSON.stringify(payload)
     }),
 
-  listActiveSshSessions: async (): Promise<{ items: ActiveSshSession[] }> =>
-    ensureItems(await request<{ items?: ActiveSshSession[] | null }>('/ssh/sessions/active', { method: 'GET' })),
+  listActiveSshSessions: async (): Promise<{ items: ActiveSshSession[] }> => {
+    const res = ensureItems(await request<{ items?: RawRecord[] | null }>('/ssh/sessions', { method: 'GET' }));
+    return {
+      items: res.items.map((raw) => ({
+        id: String(raw.sessionId ?? raw.id ?? ''),
+        sessionId: raw.sessionId ? String(raw.sessionId) : undefined,
+        assetId: String(raw.assetId ?? ''),
+        assetName: raw.assetName ? String(raw.assetName) : undefined,
+        envTier: raw.envTier as ActiveSshSession['envTier'],
+        host: raw.host ? String(raw.host) : undefined,
+        username: raw.username ? String(raw.username) : undefined,
+        clientIp: raw.clientIp ? String(raw.clientIp) : undefined,
+        startedMs: Number(raw.startedMs ?? 0),
+        lastActiveMs: raw.lastActiveMs ? Number(raw.lastActiveMs) : undefined,
+        bytesSent: typeof raw.bytesSent === 'number' ? raw.bytesSent : undefined,
+        watcherCount: Number(raw.watcherCount ?? 0),
+        status: String(raw.status ?? 'active')
+      }))
+    };
+  },
 
-  watchSshSession: (sessionId: string) =>
-    request<SshSessionWatchResponse>(`/ssh/sessions/${encodeURIComponent(sessionId)}/watch`, { method: 'GET' }),
+  watchSshSession: async (sessionId: string): Promise<SshSessionWatchResponse> => {
+    const raw = await request<RawRecord>(`/ssh/sessions/${encodeURIComponent(sessionId)}/watch`, { method: 'GET' });
+    const sess = raw.session || raw;
+    return {
+      sessionId: String(sess.sessionId ?? raw.sessionId ?? sessionId),
+      snapshot: String(sess.recentOutput ?? raw.snapshot ?? ''),
+      updatedMs: Date.now(),
+      status: String(sess.status ?? 'active')
+    };
+  },
 
   terminateSshSession: (sessionId: string) =>
     request<{ terminated: boolean; message?: string }>(
@@ -2172,6 +2481,14 @@ export const api = {
 
   // MFA, Notification Channels, Ticket Schedule, Desktop Sync Bundle, Prometheus Metrics
   getMfaStatus: () => request<MfaStatusResponse>('/auth/mfa/status', { method: 'GET' }),
+
+  getMfaStepUpStatus: () => request<MfaStepUpStatus>('/auth/mfa/step-up/status', { method: 'GET' }),
+
+  verifyMfaStepUp: (code: string) =>
+    request<{ verified: boolean; verifiedUntilMs: number; ttlMinutes: number }>('/auth/mfa/step-up', {
+      method: 'POST',
+      body: JSON.stringify({ code })
+    }),
 
   setupMfa: () => request<MfaSetupResponse>('/auth/mfa/setup', { method: 'POST' }),
 
@@ -2705,26 +3022,32 @@ export const api = {
     return request<ComplianceReport>(`/audit/compliance-report?${qs.toString()}`, { method: 'GET' });
   },
 
+  downloadAuditLogs: async (
+    format: 'csv' | 'json',
+    params?: { q?: string; opKind?: string; riskLevel?: string; fromMs?: number; toMs?: number }
+  ): Promise<void> => {
+    const qs = new URLSearchParams({ format });
+    if (params?.q) qs.set('q', params.q);
+    if (params?.opKind) qs.set('opKind', params.opKind);
+    if (params?.riskLevel) qs.set('riskLevel', params.riskLevel);
+    if (params?.fromMs) qs.set('fromMs', String(params.fromMs));
+    if (params?.toMs) qs.set('toMs', String(params.toMs));
+    await downloadAuthFile(
+      `/audit/logs/export?${qs.toString()}`,
+      `quesail-audit-logs.${format}`,
+      '导出审计日志失败'
+    );
+  },
+
   downloadComplianceReport: async (format: 'csv' | 'markdown', params?: { startMs?: number; endMs?: number }): Promise<void> => {
     const qs = new URLSearchParams({ format });
     if (params?.startMs) qs.set('startMs', String(params.startMs));
     if (params?.endMs) qs.set('endMs', String(params.endMs));
-    const token = getAccessToken();
-    const res = await fetch(`/api/v1/audit/compliance-report?${qs.toString()}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {}
-    });
-    if (!res.ok) {
-      throw new Error(`导出合规报告失败 (${res.status})`);
-    }
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = format === 'csv' ? 'quesail-compliance-report.csv' : 'quesail-compliance-report.md';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    await downloadAuthFile(
+      `/audit/compliance-report?${qs.toString()}`,
+      format === 'csv' ? 'quesail-compliance-report.csv' : 'quesail-compliance-report.md',
+      '导出合规报告失败'
+    );
   },
 
   traceWatermark: async (q: string, windowMinutes = 60): Promise<WatermarkTraceResponse> =>
@@ -2733,10 +3056,213 @@ export const api = {
       { method: 'GET' }
     ),
 
-  getHaStatus: () => request<HaClusterStatus>('/system/ha-status', { method: 'GET' })
+  verifyAuditChain: (limit = 50000) =>
+    request<AuditChainVerifyReport>(`/audit/chain/verify?limit=${encodeURIComponent(String(limit))}`, {
+      method: 'GET'
+    }),
+
+  getSiemConfig: () => request<SiemConfigResponse>('/security/siem', { method: 'GET' }),
+
+  updateSiemConfig: (cfg: SiemConfig) =>
+    request<SiemConfigResponse>('/security/siem', {
+      method: 'PUT',
+      body: JSON.stringify(cfg)
+    }),
+
+  testSiemForwarder: () =>
+    request<{ outcomes: Record<string, string>; stats: SiemStats }>('/security/siem/test', {
+      method: 'POST',
+      body: JSON.stringify({})
+    }),
+
+  getSensitiveSchedule: () =>
+    request<{ config: PiiAutoScanConfig }>('/sensitive/schedule', { method: 'GET' }),
+
+  saveSensitiveSchedule: (cfg: PiiAutoScanConfig) =>
+    request<{ config: PiiAutoScanConfig }>('/sensitive/schedule', {
+      method: 'PUT',
+      body: JSON.stringify(cfg)
+    }),
+
+  runSensitiveScheduleNow: () =>
+    request<{ config: PiiAutoScanConfig; scannedAssets: number; found: number; created: number }>(
+      '/sensitive/schedule/run-now',
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
+
+  batchEnableSensitiveColumns: (ids: string[], enabled: boolean) =>
+    request<{ updated: number }>('/sensitive/columns/batch-enable', {
+      method: 'POST',
+      body: JSON.stringify({ ids, enabled })
+    }),
+
+  getOpenApiSpec: () => request<OpenApiDocument>('/openapi.json', { method: 'GET' }),
+
+  getHaStatus: () => request<HaClusterStatus>('/system/ha-status', { method: 'GET' }),
+
+  listGitOpsRepos: async (): Promise<{ items: GitOpsRepo[] }> =>
+    ensureItems(await request<{ items?: GitOpsRepo[] | null }>('/gitops/repos', { method: 'GET' })),
+
+  saveGitOpsRepo: (payload: Partial<GitOpsRepo>) =>
+    request<{ item: GitOpsRepo }>('/gitops/repos', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  deleteGitOpsRepo: (repoId: string) =>
+    request<{ deleted: boolean }>(`/gitops/repos/${repoId}`, { method: 'DELETE' }),
+
+  listGitOpsRuns: async (repoId?: string, limit = 50): Promise<{ items: GitOpsRun[] }> => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (repoId) qs.set('repoId', repoId);
+    return ensureItems(await request<{ items?: GitOpsRun[] | null }>(`/gitops/runs?${qs.toString()}`, { method: 'GET' }));
+  },
+
+  simulateGitOpsRepo: (
+    repoId: string,
+    payload: {
+      eventType: 'pull_request' | 'merge' | 'push';
+      branch?: string;
+      prNumber?: string;
+      files: Array<{ path: string; sql: string }>;
+      autoCreateTicket?: boolean;
+    }
+  ) =>
+    request<{ item: GitOpsRun }>(`/gitops/repos/${repoId}/simulate`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  listPamPolicies: async (): Promise<{ items: PamRotationPolicy[] }> =>
+    ensureItems(await request<{ items?: PamRotationPolicy[] | null }>('/pam/policies', { method: 'GET' })),
+
+  savePamPolicy: (payload: Partial<PamRotationPolicy>) =>
+    request<{ item: PamRotationPolicy }>('/pam/policies', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  deletePamPolicy: (policyId: string) =>
+    request<{ deleted: boolean }>(`/pam/policies/${policyId}`, { method: 'DELETE' }),
+
+  rotatePamPolicyNow: (policyId: string) =>
+    request<{ policy: PamRotationPolicy; log: PamRotationLog }>(`/pam/policies/${policyId}/rotate-now`, {
+      method: 'POST',
+      body: JSON.stringify({})
+    }),
+
+  listPamLogs: async (policyId?: string, limit = 50): Promise<{ items: PamRotationLog[] }> => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (policyId) qs.set('policyId', policyId);
+    return ensureItems(await request<{ items?: PamRotationLog[] | null }>(`/pam/logs?${qs.toString()}`, { method: 'GET' }));
+  },
+
+  // Track A: Steganographic Export Forensics & Mini BI Reports
+  decodeExportWatermark: (text: string) =>
+    request<StegoWatermarkDecodeResult>('/exports/decode-watermark', {
+      method: 'POST',
+      body: JSON.stringify({ text })
+    }),
+
+  listBIReports: async (): Promise<{ items: BIReport[] }> =>
+    ensureItems(await request<{ items?: BIReport[] | null }>('/reports', { method: 'GET' })),
+
+  saveBIReport: (payload: Partial<BIReport>) =>
+    request<{ item: BIReport }>('/reports', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  deleteBIReport: (reportId: string) =>
+    request<{ deleted: boolean }>(`/reports/${reportId}`, { method: 'DELETE' }),
+
+  runBIReport: (reportId: string, params?: Record<string, unknown>) =>
+    request<BIReportRunResult>(`/reports/${reportId}/run`, {
+      method: 'POST',
+      body: JSON.stringify({ params: params || {} })
+    }),
+
+  getSharedBIReport: (shareToken: string) =>
+    request<{ report: BIReport; result: BIReportRunResult }>(`/reports/shared/${encodeURIComponent(shareToken)}`, {
+      method: 'GET'
+    }),
+
+  // Track B (D-Phase 3): Guacamole RDP/VNC, Backup Drills, External Vault KMS & Terraform IaC
+  getGuacStatus: () => request<GuacStatus>('/guac/status', { method: 'GET' }),
+
+  listGuacSessions: (limit = 50) =>
+    request<{ active?: GuacActiveSession[] | null; items?: GuacSessionItem[] | null }>(`/guac/sessions?limit=${limit}`, {
+      method: 'GET'
+    }),
+
+  terminateGuacSession: (sessionId: string) =>
+    request<{ terminated: boolean }>(`/guac/sessions/${sessionId}/terminate`, {
+      method: 'POST',
+      body: JSON.stringify({})
+    }),
+
+  listBackupDrillPlans: async (): Promise<{ items: BackupDrillPlan[] }> =>
+    ensureItems(await request<{ items?: BackupDrillPlan[] | null }>('/backup-drills/plans', { method: 'GET' })),
+
+  saveBackupDrillPlan: (payload: Partial<BackupDrillPlan>) =>
+    request<{ item: BackupDrillPlan }>('/backup-drills/plans', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  deleteBackupDrillPlan: (planId: string) =>
+    request<{ deleted: boolean }>(`/backup-drills/plans/${planId}`, { method: 'DELETE' }),
+
+  runBackupDrillNow: (planId: string) =>
+    request<{ run: BackupDrillRun; plan: BackupDrillPlan }>(`/backup-drills/plans/${planId}/run-now`, {
+      method: 'POST',
+      body: JSON.stringify({})
+    }),
+
+  listBackupDrillRuns: async (planId?: string, limit = 50): Promise<{ items: BackupDrillRun[] }> => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (planId) qs.set('planId', planId);
+    return ensureItems(await request<{ items?: BackupDrillRun[] | null }>(`/backup-drills/runs?${qs.toString()}`, { method: 'GET' }));
+  },
+
+  getExternalKmsConfig: () => request<{ config: ExternalKmsConfig }>('/security/kms', { method: 'GET' }),
+
+  saveExternalKmsConfig: (cfg: Partial<ExternalKmsConfig>) =>
+    request<{ config: ExternalKmsConfig }>('/security/kms', {
+      method: 'PUT',
+      body: JSON.stringify(cfg)
+    }),
+
+  testExternalKms: () =>
+    request<{ ok: boolean; message: string }>('/security/kms/test', {
+      method: 'POST',
+      body: JSON.stringify({})
+    }),
+
+  syncAssetKms: (assetId: string, direction: 'push' | 'pull') =>
+    request<{ synced: boolean; direction: string; assetId: string }>(`/security/kms/sync-asset/${assetId}`, {
+      method: 'POST',
+      body: JSON.stringify({ direction })
+    }),
+
+  exportTerraformHCL: () => request<TerraformExportResult>('/iac/terraform/export', { method: 'GET' })
 };
+
+export function buildGuacWsUrl(assetId: string, ticket: string, width = 1280, height = 760): string {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/api/v1/guac/${encodeURIComponent(assetId)}/ws?ticket=${encodeURIComponent(ticket)}&width=${width}&height=${height}`;
+}
 
 export function buildSshWsUrl(assetId: string, ticket: string): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${proto}//${window.location.host}/api/v1/ssh/${encodeURIComponent(assetId)}/terminal?ticket=${encodeURIComponent(ticket)}`;
+}
+
+export function buildSshWatchWsUrl(
+  sessionId: string,
+  ticket: string,
+  mode: 'watch' | 'collab' = 'watch'
+): string {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/api/v1/ssh/sessions/${encodeURIComponent(sessionId)}/watch-ws?ticket=${encodeURIComponent(ticket)}&mode=${encodeURIComponent(mode)}`;
 }

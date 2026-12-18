@@ -24,6 +24,7 @@ import { api } from '../api/client';
 import { useApp } from '../contexts/AppContext';
 import { useI18n } from '../i18n';
 import type {
+  ObjectDiffItem,
   PolicyCheckResponse,
   TicketImpactReport,
   TicketItem,
@@ -40,6 +41,36 @@ import { CodeMirrorEditor, formatSqlQuick } from './CodeMirrorEditor';
 import { DbDriverIcon } from './DbDriverIcon';
 import { EnvBadge } from './EnvBadge';
 import { showErrorModal } from './ErrorDialog';
+import { TicketObjectDiffCard } from './tickets/TicketObjectDiffCard';
+
+function mergeObjectDiffHints(
+  serverDiffs?: ObjectDiffItem[] | null,
+  clientHints?: ObjectDiffItem[] | null
+): ObjectDiffItem[] | undefined {
+  const hints = Array.isArray(clientHints) ? clientHints : [];
+  if (!serverDiffs || serverDiffs.length === 0) {
+    return undefined;
+  }
+  if (hints.length === 0) {
+    return serverDiffs;
+  }
+  return serverDiffs.map((item) => {
+    const matched =
+      hints.find(
+        (h) =>
+          h.objectKind === item.objectKind &&
+          h.objectName.toLowerCase() === item.objectName.toLowerCase()
+      ) ||
+      (hints.length === 1 && serverDiffs.length === 1 && hints[0].objectKind === item.objectKind
+        ? hints[0]
+        : undefined);
+    if (!matched || item.nodeKey || !matched.nodeKey) return item;
+    return {
+      ...item,
+      nodeKey: matched.nodeKey
+    };
+  });
+}
 
 export const SubmitTicketModal: React.FC = () => {
   const navigate = useNavigate();
@@ -70,9 +101,11 @@ export const SubmitTicketModal: React.FC = () => {
   const [schemaSearch, setSchemaSearch] = useState('');
 
   const [prechecking, setPrechecking] = useState(false);
+  const [precheckAttempted, setPrecheckAttempted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [policyPreview, setPolicyPreview] = useState<PolicyCheckResponse | null>(null);
   const [impactPreview, setImpactPreview] = useState<TicketImpactReport | null>(null);
+  const [objectDiffsPreview, setObjectDiffsPreview] = useState<ObjectDiffItem[] | null>(null);
   const [submittedTicket, setSubmittedTicket] = useState<TicketItem | null>(null);
 
   const selectableAssets = useMemo(
@@ -123,6 +156,8 @@ export const SubmitTicketModal: React.FC = () => {
     setExportCap(5000);
     setPolicyPreview(null);
     setImpactPreview(null);
+    setObjectDiffsPreview(null);
+    setPrecheckAttempted(false);
     setSubmittedTicket(null);
   }, [ticketModalPrefill, selectableAssets, assets]);
 
@@ -236,30 +271,59 @@ export const SubmitTicketModal: React.FC = () => {
   const runPrecheck = async (): Promise<{
     policy: PolicyCheckResponse | null;
     impact: TicketImpactReport | null;
+    objectDiffs: ObjectDiffItem[] | null;
     blocked: boolean;
   }> => {
     if (!assetId || !sqlText.trim() || !isSqlEngine) {
-      return { policy: null, impact: null, blocked: false };
+      return { policy: null, impact: null, objectDiffs: ticketModalPrefill?.objectHints ?? null, blocked: false };
     }
     setPrechecking(true);
+    setPrecheckAttempted(true);
     try {
-      const [pol, imp] = await Promise.all([
+      const [polResult, impResult] = await Promise.allSettled([
         api.checkSqlPolicy(assetId, {
           database: database || undefined,
           schema: schema || undefined,
           sql: sqlText
         }),
-        api
-          .previewTicketImpact({
-            assetId,
-            database: database || undefined,
-            schema: schema || undefined,
-            sql: sqlText
-          })
-          .catch(() => null)
+        api.previewTicketImpact({
+          assetId,
+          database: database || undefined,
+          schema: schema || undefined,
+          sql: sqlText,
+          objectDiffs: ticketModalPrefill?.objectHints
+        })
       ]);
+      if (polResult.status === 'rejected') {
+        setPolicyPreview(null);
+        setImpactPreview(null);
+        setObjectDiffsPreview(null);
+        showErrorModal({
+          key: 'modal-ticket-precheck-err',
+          title: '策略预检失败',
+          error: polResult.reason,
+          asset: selectedAsset || undefined
+        });
+        return { policy: null, impact: null, objectDiffs: null, blocked: true };
+      }
+      const pol = polResult.value;
       setPolicyPreview(pol);
+
+      if (impResult.status === 'rejected') {
+        setImpactPreview(null);
+        setObjectDiffsPreview(null);
+        showErrorModal({
+          key: 'modal-ticket-impact-err',
+          title: '拉取目标库对象原定义或影响面预估失败',
+          error: impResult.reason,
+          asset: selectedAsset || undefined
+        });
+        return { policy: pol, impact: null, objectDiffs: null, blocked: true };
+      }
+      const imp = impResult.value;
+      const resolvedDiffs = mergeObjectDiffHints(imp?.objectDiffs ?? null, ticketModalPrefill?.objectHints) ?? null;
       setImpactPreview(imp);
+      setObjectDiffsPreview(resolvedDiffs);
       if (!pol.allowed) {
         showErrorModal({
           key: 'modal-ticket-policy-block',
@@ -270,17 +334,9 @@ export const SubmitTicketModal: React.FC = () => {
               .join('\n') || 'SQL 策略预检阻断，请修正高危语句后再提交',
           asset: selectedAsset || undefined
         });
-        return { policy: pol, impact: imp, blocked: true };
+        return { policy: pol, impact: imp, objectDiffs: resolvedDiffs, blocked: true };
       }
-      return { policy: pol, impact: imp, blocked: false };
-    } catch (err) {
-      showErrorModal({
-        key: 'modal-ticket-precheck-err',
-        title: '策略预检失败',
-        error: err,
-        asset: selectedAsset || undefined
-      });
-      return { policy: null, impact: null, blocked: false };
+      return { policy: pol, impact: imp, objectDiffs: resolvedDiffs, blocked: false };
     } finally {
       setPrechecking(false);
     }
@@ -298,12 +354,17 @@ export const SubmitTicketModal: React.FC = () => {
 
     let finalPolicy = policyPreview;
     let finalImpact = impactPreview;
-    if (isSqlEngine && !finalPolicy) {
+    let finalObjectDiffs = objectDiffsPreview;
+    if (isSqlEngine && (!finalPolicy || !finalImpact)) {
       const check = await runPrecheck();
       if (check.blocked) return;
       finalPolicy = check.policy;
       finalImpact = check.impact;
+      finalObjectDiffs = check.objectDiffs;
     }
+    const mergedObjectDiffs = isSqlEngine
+      ? mergeObjectDiffHints(finalObjectDiffs, ticketModalPrefill?.objectHints)
+      : ticketModalPrefill?.objectHints;
 
     setSubmitting(true);
     try {
@@ -314,7 +375,10 @@ export const SubmitTicketModal: React.FC = () => {
         exportFormat: kind === 'data_export' ? ('csv' as const) : undefined,
         exportRowCap: kind === 'data_export' ? exportCap : undefined,
         reason,
-        impact: finalImpact || undefined
+        impact: finalImpact || undefined,
+        objectDiffs: mergedObjectDiffs,
+        parentTicketId: ticketModalPrefill?.parentTicketId || undefined,
+        parentTicketNo: ticketModalPrefill?.parentTicketNo || undefined
       };
       const created = await api.createTicket({
         ticketKind: kind,
@@ -386,6 +450,19 @@ export const SubmitTicketModal: React.FC = () => {
         />
       ) : (
         <Form layout="vertical">
+          {ticketModalPrefill?.parentTicketId && (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message={`修订重提来源工单：#${ticketModalPrefill.parentTicketNo || ticketModalPrefill.parentTicketId}`}
+              description={
+                ticketModalPrefill.previousRejectionRemark
+                  ? `上次驳回意见：${ticketModalPrefill.previousRejectionRemark}`
+                  : '提交后将生成新版本工单并保留关联修订记录'
+              }
+            />
+          )}
           <Space style={{ width: '100%' }} size={12} wrap>
             <Form.Item label="工单类型" style={{ width: 190 }}>
               <Select
@@ -413,6 +490,8 @@ export const SubmitTicketModal: React.FC = () => {
                   setSchema('');
                   setPolicyPreview(null);
                   setImpactPreview(null);
+                  setObjectDiffsPreview(null);
+                  setPrecheckAttempted(false);
                 }}
                 options={selectableAssets.map((a) => ({
                   value: a.id,
@@ -446,6 +525,8 @@ export const SubmitTicketModal: React.FC = () => {
                   setDbSearch('');
                   setPolicyPreview(null);
                   setImpactPreview(null);
+                  setObjectDiffsPreview(null);
+                  setPrecheckAttempted(false);
                 }}
                 options={dbSelectOptions}
               />
@@ -464,6 +545,8 @@ export const SubmitTicketModal: React.FC = () => {
                     setSchemaSearch('');
                     setPolicyPreview(null);
                     setImpactPreview(null);
+                    setObjectDiffsPreview(null);
+                    setPrecheckAttempted(false);
                   }}
                   options={schemaSelectOptions}
                 />
@@ -521,6 +604,9 @@ export const SubmitTicketModal: React.FC = () => {
                 onChange={(nextVal) => {
                   setSqlText(nextVal);
                   setPolicyPreview(null);
+                  setImpactPreview(null);
+                  setObjectDiffsPreview(null);
+                  setPrecheckAttempted(false);
                   if (!kindManuallyPicked.current && (kind === 'ddl_change' || kind === 'dml_change')) {
                     setKind(inferChangeTicketKind(nextVal, selectedAsset?.driverKey));
                   }
@@ -604,6 +690,7 @@ export const SubmitTicketModal: React.FC = () => {
             <Alert
               type={impactPreview.hasMissingWhere ? 'warning' : 'info'}
               showIcon
+              style={{ marginBottom: (objectDiffsPreview ?? ticketModalPrefill?.objectHints)?.length ? 10 : 0 }}
               message={
                 <Space wrap size={8}>
                   <span>
@@ -620,6 +707,14 @@ export const SubmitTicketModal: React.FC = () => {
               }
             />
           )}
+
+          {(() => {
+            const visibleDiffs = precheckAttempted
+              ? objectDiffsPreview
+              : (objectDiffsPreview ?? ticketModalPrefill?.objectHints);
+            if (!visibleDiffs?.length) return null;
+            return <TicketObjectDiffCard objectDiffs={visibleDiffs} compact />;
+          })()}
         </Form>
       )}
     </Modal>

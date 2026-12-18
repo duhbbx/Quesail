@@ -18,11 +18,13 @@ import { Button, Empty, Input, Modal, Select, Space, Switch, Tag, Tooltip, Typog
 import {
   ApartmentOutlined,
   CopyOutlined,
+  DownloadOutlined,
   ReloadOutlined,
   SearchOutlined,
   TableOutlined,
   ToolOutlined
 } from '@ant-design/icons';
+import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, CatalogNode, TableDetailResponse } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
@@ -32,6 +34,7 @@ import { showErrorModal } from '../ErrorDialog';
 interface ErEntityData extends Record<string, unknown> {
   detail: TableDetailResponse;
   fkColumnSet: string[];
+  piiColumnSet: string[];
   showTypes: boolean;
   onOpenData: () => void;
   onOpenDesign: () => void;
@@ -41,6 +44,7 @@ const ErEntityNode: React.FC<NodeProps<Node<ErEntityData>>> = ({ data, selected 
   const { themeSpec } = useApp();
   const c = themeSpec.colors;
   const fkSet = useMemo(() => new Set(data.fkColumnSet), [data.fkColumnSet]);
+  const piiSet = useMemo(() => new Set(data.piiColumnSet || []), [data.piiColumnSet]);
 
   return (
     <div
@@ -95,6 +99,7 @@ const ErEntityNode: React.FC<NodeProps<Node<ErEntityData>>> = ({ data, selected 
       <div style={{ maxHeight: 220, overflow: 'auto', padding: '4px 0' }}>
         {data.detail.columns.map((col) => {
           const isFk = fkSet.has(col.name);
+          const isPii = piiSet.has(col.name.toLowerCase());
           return (
             <div
               key={col.name}
@@ -116,6 +121,11 @@ const ErEntityNode: React.FC<NodeProps<Node<ErEntityData>>> = ({ data, selected 
                 {isFk && (
                   <Tag style={{ margin: 0, fontSize: 9.5, lineHeight: '13px', padding: '0 3px' }} color="gold">
                     FK
+                  </Tag>
+                )}
+                {isPii && (
+                  <Tag style={{ margin: 0, fontSize: 9.5, lineHeight: '13px', padding: '0 3px' }} color="red">
+                    PII
                   </Tag>
                 )}
                 <span className="qs-mono" style={{ fontWeight: col.primaryKey ? 600 : 400 }}>
@@ -171,6 +181,8 @@ export const ErDiagramTabView: React.FC<ErDiagramTabViewProps> = ({
 
   const [loading, setLoading] = useState(false);
   const [details, setDetails] = useState<TableDetailResponse[]>([]);
+  const [piiMap, setPiiMap] = useState<Record<string, string[]>>({});
+  const [selectedSchemaFilter, setSelectedSchemaFilter] = useState<string>('');
   const [filterText, setFilterText] = useState('');
   const [showTypes, setShowTypes] = useState(true);
   const [layoutMode, setLayoutMode] = useState<'layered' | 'grid'>('layered');
@@ -271,11 +283,19 @@ export const ErDiagramTabView: React.FC<ErDiagramTabViewProps> = ({
     setLoading(true);
     initialFittedRef.current = false;
     try {
-      const { details: loaded } = await discoverAssetTableDetails(
-        targetAsset,
-        targetAsset.id === asset?.id ? database : targetAsset.dbName,
-        30
-      );
+      const targetDb = targetAsset.id === asset?.id ? database : targetAsset.dbName;
+      const [{ details: loaded }, piiRes] = await Promise.all([
+        discoverAssetTableDetails(targetAsset, targetDb, 40),
+        api.listSensitiveColumns({ assetId: targetAsset.id }).catch(() => ({ items: [] }))
+      ]);
+      const pMap: Record<string, string[]> = {};
+      (piiRes.items || []).forEach((col) => {
+        if (!col.enabled) return;
+        const tKey = (col.tableName || '').toLowerCase();
+        if (!pMap[tKey]) pMap[tKey] = [];
+        pMap[tKey].push((col.columnName || '').toLowerCase());
+      });
+      setPiiMap(pMap);
       setDetails(loaded);
       setPositions(computeAutoLayout(loaded, [], layoutMode));
     } catch (err) {
@@ -294,16 +314,26 @@ export const ErDiagramTabView: React.FC<ErDiagramTabViewProps> = ({
     void loadEr();
   }, [loadEr]);
 
+  const schemaOptions = useMemo(() => {
+    const set = new Set<string>();
+    details.forEach((d) => {
+      if (d.schema) set.add(d.schema);
+    });
+    return Array.from(set).sort();
+  }, [details]);
+
   const visibleDetails = useMemo(() => {
     const q = filterText.trim().toLowerCase();
-    if (!q) return details;
-    return details.filter(
-      (d) =>
+    return details.filter((d) => {
+      if (selectedSchemaFilter && d.schema !== selectedSchemaFilter) return false;
+      if (!q) return true;
+      return (
         d.table.toLowerCase().includes(q) ||
         (d.comment || '').toLowerCase().includes(q) ||
         d.columns.some((col) => col.name.toLowerCase().includes(q))
-    );
-  }, [details, filterText]);
+      );
+    });
+  }, [details, filterText, selectedSchemaFilter]);
 
   const fkColsByTable = useMemo(() => {
     const map = new Map<string, string[]>();
@@ -343,6 +373,7 @@ export const ErDiagramTabView: React.FC<ErDiagramTabViewProps> = ({
           data: {
             detail: d,
             fkColumnSet: fkColsByTable.get(d.table) || [],
+            piiColumnSet: piiMap[d.table.toLowerCase()] || [],
             showTypes,
             onOpenData: () => onOpenTableData(makeNode(), targetAsset || undefined),
             onOpenDesign: () => onOpenTableDesign(makeNode(), targetAsset || undefined)
@@ -425,6 +456,76 @@ export const ErDiagramTabView: React.FC<ErDiagramTabViewProps> = ({
     setMermaidModal(lines.join('\n'));
   };
 
+  const downloadDictionary = (format: 'md' | 'html') => {
+    if (!targetAsset || visibleDetails.length === 0) return;
+    const escHtml = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    let content = '';
+    let mime = 'text/markdown;charset=utf-8';
+    const filePrefix = `${targetAsset.assetName}-data-dictionary`;
+    if (format === 'md') {
+      const md: string[] = [
+        `# ${targetAsset.assetName} 数据字典`,
+        '',
+        `- 驱动：\`${targetAsset.driverKey}\` · 环境：\`${targetAsset.envTier}\` · 生成时间：${new Date().toLocaleString()}`,
+        ''
+      ];
+      for (const d of visibleDetails) {
+        const piiCols = new Set(piiMap[d.table.toLowerCase()] || []);
+        const fkCols = new Set(fkColsByTable.get(d.table) || []);
+        md.push(`## ${d.schema ? `${d.schema}.` : ''}${d.table}${d.comment ? ` — ${d.comment}` : ''}`, '');
+        md.push('| 列名 | 类型 | 可空 | 键/标记 | 默认值 | 说明 |');
+        md.push('| --- | --- | --- | --- | --- | --- |');
+        for (const col of d.columns) {
+          const badges: string[] = [];
+          if (col.primaryKey) badges.push('PK');
+          if (fkCols.has(col.name)) badges.push('FK');
+          if (piiCols.has(col.name.toLowerCase())) badges.push('PII');
+          md.push(
+            `| \`${col.name}\` | \`${col.type}\` | ${col.nullable ? 'YES' : 'NO'} | ${badges.join(', ') || '-'} | ${col.defaultValue || '-'} | ${col.comment || '-'} |`
+          );
+        }
+        if ((d.indexes || []).length > 0) {
+          md.push('', '**索引**：' + (d.indexes || []).map((ix) => `\`${ix.name}(${ix.columns.join(',')})\``).join('、'));
+        }
+        md.push('');
+      }
+      content = md.join('\n');
+    } else {
+      mime = 'text/html;charset=utf-8';
+      const sections = visibleDetails
+        .map((d) => {
+          const piiCols = new Set(piiMap[d.table.toLowerCase()] || []);
+          const fkCols = new Set(fkColsByTable.get(d.table) || []);
+          const rows = d.columns
+            .map((col) => {
+              const badges = [
+                col.primaryKey ? 'PK' : '',
+                fkCols.has(col.name) ? 'FK' : '',
+                piiCols.has(col.name.toLowerCase()) ? 'PII' : ''
+              ]
+                .filter(Boolean)
+                .join(' ');
+              return `<tr><td><code>${escHtml(col.name)}</code></td><td><code>${escHtml(col.type)}</code></td><td>${col.nullable ? 'YES' : 'NO'}</td><td>${escHtml(badges || '-')}</td><td>${escHtml(col.comment || '-')}</td></tr>`;
+            })
+            .join('');
+          return `<section><h2>${escHtml((d.schema ? `${d.schema}.` : '') + d.table)}</h2>${d.comment ? `<p>${escHtml(d.comment)}</p>` : ''}<table><thead><tr><th>列名</th><th>类型</th><th>可空</th><th>标记</th><th>注释</th></tr></thead><tbody>${rows}</tbody></table></section>`;
+        })
+        .join('\n');
+      content = `<!doctype html><html><head><meta charset="utf-8"><title>${escHtml(targetAsset.assetName)} 数据字典</title><style>body{font-family:system-ui,sans-serif;max-width:1080px;margin:24px auto;padding:0 16px}table{width:100%;border-collapse:collapse;margin-bottom:24px}th,td{border:1px solid #d9d9d9;padding:6px 10px;text-align:left;font-size:13px}th{background:#f5f7fa}</style></head><body><h1>${escHtml(targetAsset.assetName)} 数据字典 (${escHtml(targetAsset.driverKey)})</h1>${sections}</body></html>`;
+    }
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${filePrefix}.${format}`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    message.success(`已导出 ${visibleDetails.length} 张表的数据字典 (.${format})`);
+  };
+
   return (
     <div className="qs-flat-pane">
       <div
@@ -445,9 +546,23 @@ export const ErDiagramTabView: React.FC<ErDiagramTabViewProps> = ({
             size="small"
             style={{ width: 220 }}
             value={targetAsset?.id}
-            onChange={(id) => setSelectedAssetId(id)}
+            onChange={(id) => {
+              setSelectedAssetId(id);
+              setSelectedSchemaFilter('');
+            }}
             options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.driverKey})` }))}
           />
+          {schemaOptions.length > 0 && (
+            <Select
+              size="small"
+              allowClear
+              placeholder="全部 Schema"
+              style={{ width: 140 }}
+              value={selectedSchemaFilter || undefined}
+              onChange={(v) => setSelectedSchemaFilter(v || '')}
+              options={schemaOptions.map((s) => ({ value: s, label: s }))}
+            />
+          )}
           <Input
             size="small"
             prefix={<SearchOutlined style={{ color: c.textMuted }} />}
@@ -482,6 +597,12 @@ export const ErDiagramTabView: React.FC<ErDiagramTabViewProps> = ({
 
         <Space size={6}>
           <Tag style={{ margin: 0 }}>{visibleDetails.length} 张表 · {rfEdges.length} 条关系</Tag>
+          <Button size="small" icon={<DownloadOutlined />} disabled={visibleDetails.length === 0} onClick={() => downloadDictionary('md')}>
+            导出 Markdown 字典
+          </Button>
+          <Button size="small" icon={<DownloadOutlined />} disabled={visibleDetails.length === 0} onClick={() => downloadDictionary('html')}>
+            导出 HTML 字典
+          </Button>
           <Button size="small" icon={<ApartmentOutlined />} onClick={exportMermaid}>
             导出 Mermaid ER
           </Button>

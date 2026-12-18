@@ -1,4 +1,5 @@
 #include "quesail/sql/cst/editor.hpp"
+#include "quesail/sql/cst/formatter.hpp"
 #include "quesail/sql/cst/green_cache.hpp"
 #include <algorithm>
 
@@ -300,19 +301,27 @@ CstEditResult formatStatementRangePreservingTrivia(
   const std::string innerSql(source.substr(inner.begin, inner.end - inner.begin));
   compiler::FormatStyle adjustedStyle = style;
   adjustedStyle.finalNewline = false;
-  auto formatted = compiler::formatSql(dialect, innerSql, adjustedStyle, formatOptions);
-  if (!formatted.ok()) {
-    res.ok = false;
-    res.error = formatted.diagnostics.front().message;
-    return res;
+  std::string formattedSql;
+  if (const auto cstFmt = formatSqlCstPreservingTrivia(dialect, innerSql, adjustedStyle,
+                                                       formatOptions, useCache);
+      cstFmt.ok) {
+    formattedSql = cstFmt.sql;
+  } else {
+    auto formatted = compiler::formatSql(dialect, innerSql, adjustedStyle, formatOptions);
+    if (!formatted.ok()) {
+      res.ok = false;
+      res.error = formatted.diagnostics.front().message;
+      return res;
+    }
+    formattedSql = std::move(formatted.sql);
   }
-  while (!formatted.sql.empty() &&
-         (formatted.sql.back() == '\n' || formatted.sql.back() == '\r')) {
-    formatted.sql.pop_back();
+  while (!formattedSql.empty() &&
+         (formattedSql.back() == '\n' || formattedSql.back() == '\r')) {
+    formattedSql.pop_back();
   }
 
   CstEditor editor(dialect, source, root, formatOptions.language, useCache);
-  if (!editor.replaceInnerContentPreservingEdgeTrivia(*stmtNode, std::move(formatted.sql))) {
+  if (!editor.replaceInnerContentPreservingEdgeTrivia(*stmtNode, std::move(formattedSql))) {
     res.ok = false;
     res.error = "Failed to queue lossless statement replacement";
     return res;

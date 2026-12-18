@@ -193,7 +193,8 @@ CstParseResult parseSqlCst(compiler::Dialect dialect,
 CstParseResult parseSqlCst(compiler::Dialect dialect,
                            std::string_view source,
                            compiler::LanguageOptions options,
-                           GreenNodeCache *cache);
+                           GreenNodeCache *cache,
+                           bool preferMainParserEvents = false);
 
 struct CstFoldRegion {
   SyntaxKind kind = SyntaxKind::Statement;
@@ -223,6 +224,8 @@ struct IncrementalCstStats {
   std::size_t totalStatements = 0;
   std::size_t reusedSubtrees = 0;
   std::size_t reparsedSubtrees = 0;
+  std::size_t reusedInnerBlocks = 0;
+  std::size_t reparsedInnerBlocks = 0;
 };
 
 /**

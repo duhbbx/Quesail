@@ -80,6 +80,7 @@ func (s *Service) AnalyzeImpact(ctx context.Context, userID string, asset db.Ass
 		}
 	}
 
+	sslMode := strings.TrimSpace(sec.Options["sslMode"])
 	prof := worker.Profile{
 		ConnectionID: asset.ID,
 		Driver:       asset.DriverKey,
@@ -89,7 +90,9 @@ func (s *Service) AnalyzeImpact(ctx context.Context, userID string, asset db.Ass
 		User:         asset.Username,
 		Password:     sec.Password,
 		Environment:  asset.EnvTier,
-		ReadOnly:     true, // Mandatory strictly read-only mode
+		ReadOnly:     worker.EffectiveReadOnly(asset.DriverKey, true),
+		TLSEnabled:   sslMode == "require" || sslMode == "verify-ca" || sslMode == "verify-full",
+		SSLMode:      sslMode,
 		Options:      drivers.ApplyInstalledJarOption(s.driversDir, asset.DriverKey, sec.Options),
 	}
 

@@ -1,5 +1,5 @@
 export type EnvTier = 'dev' | 'test' | 'staging' | 'prod';
-export type AssetKind = 'database' | 'ssh' | 'k8s' | 'object_storage';
+export type AssetKind = 'database' | 'ssh' | 'k8s' | 'object_storage' | 'rdp' | 'vnc';
 export type TicketKind = 'ddl_change' | 'dml_change' | 'sql_change' | 'data_export' | 'perm_grant';
 export type TicketState =
   | 'pending'
@@ -425,6 +425,75 @@ export interface HaClusterStatus {
   distLocks: DistLockItem[];
 }
 
+export interface SecurityPolicy {
+  requireMfaForSensitiveOps?: boolean;
+  mfaStepUpTtlMinutes?: number;
+}
+
+export interface SiemConfig {
+  enabled: boolean;
+  syslogEnabled: boolean;
+  syslogProtocol: 'udp' | 'tcp';
+  syslogAddr: string;
+  syslogFormat: 'rfc5424' | 'cef';
+  webhookEnabled: boolean;
+  webhookUrl: string;
+  webhookToken?: string;
+  webhookTokenSet?: boolean;
+  minRiskLevel: 'low' | 'medium' | 'high';
+  opKinds: string[];
+}
+
+export interface SiemStats {
+  sentTotal: number;
+  failedTotal: number;
+  droppedTotal: number;
+  lastSentMs: number;
+  lastError?: string;
+}
+
+export interface SiemConfigResponse {
+  config: SiemConfig;
+  stats: SiemStats;
+}
+
+export interface PiiAutoScanConfig {
+  enabled: boolean;
+  intervalHours: number;
+  assetIds: string[];
+  sampleRows: number;
+  maxSampleTables: number;
+  autoEnableMask: boolean;
+  lastRunMs?: number;
+  lastRunSummary?: string;
+  lastNewCount?: number;
+}
+
+export interface OpenApiDocument {
+  openapi: string;
+  info: {
+    title: string;
+    version: string;
+    description?: string;
+  };
+  servers?: Array<{ url: string; description?: string }>;
+  tags?: Array<{ name: string }>;
+  paths: Record<
+    string,
+    Record<
+      string,
+      {
+        tags?: string[];
+        summary?: string;
+        description?: string;
+        operationId?: string;
+        parameters?: Array<{ name: string; in: string; required?: boolean; schema?: { type?: string } }>;
+        responses?: Record<string, { description?: string }>;
+      }
+    >
+  >;
+}
+
 export interface SchemaDriftDiff {
   kind:
     | 'missing_table'
@@ -638,6 +707,75 @@ export interface HaClusterStatus {
   distLocks: DistLockItem[];
 }
 
+export interface SecurityPolicy {
+  requireMfaForSensitiveOps?: boolean;
+  mfaStepUpTtlMinutes?: number;
+}
+
+export interface SiemConfig {
+  enabled: boolean;
+  syslogEnabled: boolean;
+  syslogProtocol: 'udp' | 'tcp';
+  syslogAddr: string;
+  syslogFormat: 'rfc5424' | 'cef';
+  webhookEnabled: boolean;
+  webhookUrl: string;
+  webhookToken?: string;
+  webhookTokenSet?: boolean;
+  minRiskLevel: 'low' | 'medium' | 'high';
+  opKinds: string[];
+}
+
+export interface SiemStats {
+  sentTotal: number;
+  failedTotal: number;
+  droppedTotal: number;
+  lastSentMs: number;
+  lastError?: string;
+}
+
+export interface SiemConfigResponse {
+  config: SiemConfig;
+  stats: SiemStats;
+}
+
+export interface PiiAutoScanConfig {
+  enabled: boolean;
+  intervalHours: number;
+  assetIds: string[];
+  sampleRows: number;
+  maxSampleTables: number;
+  autoEnableMask: boolean;
+  lastRunMs?: number;
+  lastRunSummary?: string;
+  lastNewCount?: number;
+}
+
+export interface OpenApiDocument {
+  openapi: string;
+  info: {
+    title: string;
+    version: string;
+    description?: string;
+  };
+  servers?: Array<{ url: string; description?: string }>;
+  tags?: Array<{ name: string }>;
+  paths: Record<
+    string,
+    Record<
+      string,
+      {
+        tags?: string[];
+        summary?: string;
+        description?: string;
+        operationId?: string;
+        parameters?: Array<{ name: string; in: string; required?: boolean; schema?: { type?: string } }>;
+        responses?: Record<string, { description?: string }>;
+      }
+    >
+  >;
+}
+
 export interface DataArchiveJob {
   id: string;
   name: string;
@@ -840,6 +978,75 @@ export interface HaClusterStatus {
   distLocks: DistLockItem[];
 }
 
+export interface SecurityPolicy {
+  requireMfaForSensitiveOps?: boolean;
+  mfaStepUpTtlMinutes?: number;
+}
+
+export interface SiemConfig {
+  enabled: boolean;
+  syslogEnabled: boolean;
+  syslogProtocol: 'udp' | 'tcp';
+  syslogAddr: string;
+  syslogFormat: 'rfc5424' | 'cef';
+  webhookEnabled: boolean;
+  webhookUrl: string;
+  webhookToken?: string;
+  webhookTokenSet?: boolean;
+  minRiskLevel: 'low' | 'medium' | 'high';
+  opKinds: string[];
+}
+
+export interface SiemStats {
+  sentTotal: number;
+  failedTotal: number;
+  droppedTotal: number;
+  lastSentMs: number;
+  lastError?: string;
+}
+
+export interface SiemConfigResponse {
+  config: SiemConfig;
+  stats: SiemStats;
+}
+
+export interface PiiAutoScanConfig {
+  enabled: boolean;
+  intervalHours: number;
+  assetIds: string[];
+  sampleRows: number;
+  maxSampleTables: number;
+  autoEnableMask: boolean;
+  lastRunMs?: number;
+  lastRunSummary?: string;
+  lastNewCount?: number;
+}
+
+export interface OpenApiDocument {
+  openapi: string;
+  info: {
+    title: string;
+    version: string;
+    description?: string;
+  };
+  servers?: Array<{ url: string; description?: string }>;
+  tags?: Array<{ name: string }>;
+  paths: Record<
+    string,
+    Record<
+      string,
+      {
+        tags?: string[];
+        summary?: string;
+        description?: string;
+        operationId?: string;
+        parameters?: Array<{ name: string; in: string; required?: boolean; schema?: { type?: string } }>;
+        responses?: Record<string, { description?: string }>;
+      }
+    >
+  >;
+}
+
 export interface DBAccessRequest {
   id: string;
   requestNo: string;
@@ -934,6 +1141,7 @@ export interface WatermarkStyleConfig {
 
 export interface EnvPolicyExtraConfig {
   watermark?: Partial<WatermarkStyleConfig>;
+  forbidSelfApproval?: boolean;
   [key: string]: unknown;
 }
 
@@ -946,6 +1154,7 @@ export interface EnvPolicyItem {
   allowDirectDdl: boolean;
   sshRecDefault: boolean;
   exportRowCap: number;
+  forbidSelfApproval?: boolean;
   policy?: EnvPolicyExtraConfig;
   policyJson?: Record<string, unknown>;
   updatedMs: number;
@@ -1237,20 +1446,31 @@ export interface ExplainPlanNode {
   operation: string;
   object?: string;
   cost?: string;
+  totalCost?: number;
+  costPercent?: number;
   rows?: number;
   width?: number;
   actualTimeMs?: number;
+  riskLevel?: 'high' | 'medium' | 'low' | string;
+  riskTags?: string[];
   detail?: string;
   children?: ExplainPlanNode[];
 }
 
 export interface ExplainResponse {
   sql: string;
+  dialect?: string;
+  analyzed?: boolean;
   summary?: string;
   rawPlan: string;
   planTree?: ExplainPlanNode[];
   warnings?: string[];
+  rootWarnings?: string[];
+  totalCost?: number;
+  totalActualTimeMs?: number;
   elapsedMs?: number;
+  columns?: string[];
+  rows?: Array<Array<string | number | boolean | null>>;
 }
 
 export interface FormatSqlResponse {
@@ -1467,7 +1687,7 @@ export interface TicketApprovalRecord {
   nodeId: string;
   approverId: string;
   approverName?: string;
-  decision: 'approve' | 'reject' | 'transfer' | 'comment';
+  decision: 'approve' | 'reject' | 'transfer' | 'comment' | 'cancel';
   remark?: string;
   decidedMs: number;
 }
@@ -1501,6 +1721,55 @@ export interface TicketImpactReport {
   error?: string;
 }
 
+export interface ObjectSemanticChange {
+  category:
+    | 'column'
+    | 'index'
+    | 'constraint'
+    | 'foreign_key'
+    | 'parameter'
+    | 'return_type'
+    | 'projection'
+    | 'dependency'
+    | 'transaction'
+    | 'attribute'
+    | 'statement'
+    | 'object'
+    | string;
+  action: 'added' | 'removed' | 'modified' | 'renamed' | 'reordered' | string;
+  target: string;
+  summary: string;
+  before?: string;
+  after?: string;
+  severity: 'info' | 'warning' | 'breaking' | string;
+}
+
+export interface ObjectSyntaxDiagnostic {
+  severity: 'error' | 'warning' | 'info' | string;
+  line?: number;
+  column?: number;
+  message: string;
+}
+
+export interface ObjectDiffItem {
+  objectKind: 'table' | 'view' | 'materialized_view' | 'function' | 'procedure' | 'trigger' | 'package' | string;
+  schema?: string;
+  objectName: string;
+  nodeKey?: string;
+  changeType: 'create' | 'alter' | 'replace' | 'drop' | string;
+  existedBefore: boolean;
+  beforeDdl?: string;
+  afterDdl?: string;
+  changeSql?: string;
+  addedLines: number;
+  removedLines: number;
+  summary: string;
+  hasBreakingChange: boolean;
+  semanticChanges?: ObjectSemanticChange[];
+  syntaxDiagnostics?: ObjectSyntaxDiagnostic[];
+  sourceNote?: string;
+}
+
 export interface TicketPayload {
   database?: string;
   schema?: string;
@@ -1512,6 +1781,50 @@ export interface TicketPayload {
   expireHours?: number;
   reason?: string;
   impact?: TicketImpactReport;
+  objectDiffs?: ObjectDiffItem[];
+  parentTicketId?: string;
+  parentTicketNo?: string;
+  revisionNo?: number;
+  transferredApprovers?: Record<string, string>;
+}
+
+export interface ObjectDriftEntry {
+  objectKind: string;
+  schema?: string;
+  objectName: string;
+  snapshotExisted: boolean;
+  liveExisted: boolean;
+  snapshotDdl?: string;
+  liveDdl?: string;
+  drifted: boolean;
+  reason?: string;
+}
+
+export interface PreExecuteDriftReport {
+  checkedAtMs: number;
+  hasDrift: boolean;
+  summary: string;
+  items: ObjectDriftEntry[];
+}
+
+export interface TicketApproverOption {
+  id: string;
+  username: string;
+  displayName: string;
+}
+
+export interface UserNotificationItem {
+  id: string;
+  userId: string;
+  category: string;
+  severity: 'info' | 'success' | 'warning' | 'error' | string;
+  title: string;
+  body?: string;
+  refKind?: string;
+  refId?: string;
+  isRead: boolean;
+  createdMs: number;
+  readMs?: number;
 }
 
 export interface SubmitTicketPayload {
@@ -1721,12 +2034,34 @@ export interface AuditLogItem {
   assetId?: string;
   assetName?: string;
   envTier?: EnvTier;
-  opKind: 'login' | 'query' | 'ticket' | 'ssh_cmd' | 'sftp' | 'rbac' | 'inspect' | 'server_ops';
+  opKind: 'login' | 'query' | 'ticket' | 'ssh_cmd' | 'sftp' | 'rbac' | 'inspect' | 'server_ops' | string;
   opAction: string;
   riskLevel: RiskLevel;
   clientIp: string;
   detailJson: Record<string, unknown>;
   createdMs: number;
+  chainSeq?: number;
+  prevHash?: string;
+  rowHash?: string;
+}
+
+export interface AuditChainBrokenEntry {
+  id: string;
+  chainSeq: number;
+  reason: string;
+  expectedHash?: string;
+  actualHash?: string;
+}
+
+export interface AuditChainVerifyReport {
+  valid: boolean;
+  checkedRows: number;
+  legacyRows: number;
+  firstSeq: number;
+  lastSeq: number;
+  lastRowHash?: string;
+  brokenEntries: AuditChainBrokenEntry[];
+  verifiedAtMs: number;
 }
 
 export interface SshRecordingItem {
@@ -2041,6 +2376,75 @@ export interface HaClusterStatus {
   distLocks: DistLockItem[];
 }
 
+export interface SecurityPolicy {
+  requireMfaForSensitiveOps?: boolean;
+  mfaStepUpTtlMinutes?: number;
+}
+
+export interface SiemConfig {
+  enabled: boolean;
+  syslogEnabled: boolean;
+  syslogProtocol: 'udp' | 'tcp';
+  syslogAddr: string;
+  syslogFormat: 'rfc5424' | 'cef';
+  webhookEnabled: boolean;
+  webhookUrl: string;
+  webhookToken?: string;
+  webhookTokenSet?: boolean;
+  minRiskLevel: 'low' | 'medium' | 'high';
+  opKinds: string[];
+}
+
+export interface SiemStats {
+  sentTotal: number;
+  failedTotal: number;
+  droppedTotal: number;
+  lastSentMs: number;
+  lastError?: string;
+}
+
+export interface SiemConfigResponse {
+  config: SiemConfig;
+  stats: SiemStats;
+}
+
+export interface PiiAutoScanConfig {
+  enabled: boolean;
+  intervalHours: number;
+  assetIds: string[];
+  sampleRows: number;
+  maxSampleTables: number;
+  autoEnableMask: boolean;
+  lastRunMs?: number;
+  lastRunSummary?: string;
+  lastNewCount?: number;
+}
+
+export interface OpenApiDocument {
+  openapi: string;
+  info: {
+    title: string;
+    version: string;
+    description?: string;
+  };
+  servers?: Array<{ url: string; description?: string }>;
+  tags?: Array<{ name: string }>;
+  paths: Record<
+    string,
+    Record<
+      string,
+      {
+        tags?: string[];
+        summary?: string;
+        description?: string;
+        operationId?: string;
+        parameters?: Array<{ name: string; in: string; required?: boolean; schema?: { type?: string } }>;
+        responses?: Record<string, { description?: string }>;
+      }
+    >
+  >;
+}
+
 export interface CreateMigrationPayload {
   jobName: string;
   sourceAssetId: string;
@@ -2198,14 +2602,26 @@ export interface SshBatchExecResponse {
 
 export interface ActiveSshSession {
   id: string;
+  sessionId?: string;
   assetId: string;
   assetName?: string;
+  envTier?: EnvTier;
   host?: string;
   username?: string;
   clientIp?: string;
   startedMs: number;
   lastActiveMs?: number;
+  bytesSent?: number;
+  watcherCount?: number;
   status: string;
+}
+
+export interface MfaStepUpStatus {
+  required: boolean;
+  enrolled: boolean;
+  verified: boolean;
+  verifiedUntilMs?: number;
+  ttlMinutes: number;
 }
 
 export interface SshSessionWatchResponse {
@@ -2359,22 +2775,18 @@ export interface PreferencesResponse {
 }
 
 export interface UserWorkbenchPreferences {
-  objectNavigation?: {
-    showCounts?: boolean;
-    prefetchCounts?: boolean;
-    showTableRowCounts?: boolean;
-    showComments?: boolean;
-    showColumns?: boolean;
-    showSystemObjects?: boolean;
-    sortObjectsAlphabetically?: boolean;
-    sortCaseInsensitive?: boolean;
-    autoRefreshOnExpand?: boolean;
-    hiddenTablePrefixes?: string;
-  };
-  queryResult?: {
-    showGridColumnComments?: boolean;
-    showColumnTypeInGridHeader?: boolean;
-  };
+  general?: Partial<
+    Omit<
+      PlatformPreferences['general'],
+      'prodDefaultReadOnly' | 'piiMaskingEnabled' | 'recordQueryHistory' | 'queryHistoryRetentionDays'
+    >
+  >;
+  editor?: Partial<PlatformPreferences['editor']>;
+  queryResult?: Partial<PlatformPreferences['queryResult']>;
+  formatting?: Partial<PlatformPreferences['formatting']>;
+  objectNavigation?: Partial<PlatformPreferences['objectNavigation']>;
+  optimizer?: Partial<PlatformPreferences['optimizer']>;
+  ssh?: Partial<PlatformPreferences['ssh']>;
 }
 
 export interface UserWorkbenchPreferencesResponse {
@@ -2834,6 +3246,75 @@ export interface HaClusterStatus {
   distLocks: DistLockItem[];
 }
 
+export interface SecurityPolicy {
+  requireMfaForSensitiveOps?: boolean;
+  mfaStepUpTtlMinutes?: number;
+}
+
+export interface SiemConfig {
+  enabled: boolean;
+  syslogEnabled: boolean;
+  syslogProtocol: 'udp' | 'tcp';
+  syslogAddr: string;
+  syslogFormat: 'rfc5424' | 'cef';
+  webhookEnabled: boolean;
+  webhookUrl: string;
+  webhookToken?: string;
+  webhookTokenSet?: boolean;
+  minRiskLevel: 'low' | 'medium' | 'high';
+  opKinds: string[];
+}
+
+export interface SiemStats {
+  sentTotal: number;
+  failedTotal: number;
+  droppedTotal: number;
+  lastSentMs: number;
+  lastError?: string;
+}
+
+export interface SiemConfigResponse {
+  config: SiemConfig;
+  stats: SiemStats;
+}
+
+export interface PiiAutoScanConfig {
+  enabled: boolean;
+  intervalHours: number;
+  assetIds: string[];
+  sampleRows: number;
+  maxSampleTables: number;
+  autoEnableMask: boolean;
+  lastRunMs?: number;
+  lastRunSummary?: string;
+  lastNewCount?: number;
+}
+
+export interface OpenApiDocument {
+  openapi: string;
+  info: {
+    title: string;
+    version: string;
+    description?: string;
+  };
+  servers?: Array<{ url: string; description?: string }>;
+  tags?: Array<{ name: string }>;
+  paths: Record<
+    string,
+    Record<
+      string,
+      {
+        tags?: string[];
+        summary?: string;
+        description?: string;
+        operationId?: string;
+        parameters?: Array<{ name: string; in: string; required?: boolean; schema?: { type?: string } }>;
+        responses?: Record<string, { description?: string }>;
+      }
+    >
+  >;
+}
+
 export interface WireProxyListenerStatus {
   protocol: string;
   listenAddr: string;
@@ -3143,6 +3624,75 @@ export interface HaClusterStatus {
   distLocks: DistLockItem[];
 }
 
+export interface SecurityPolicy {
+  requireMfaForSensitiveOps?: boolean;
+  mfaStepUpTtlMinutes?: number;
+}
+
+export interface SiemConfig {
+  enabled: boolean;
+  syslogEnabled: boolean;
+  syslogProtocol: 'udp' | 'tcp';
+  syslogAddr: string;
+  syslogFormat: 'rfc5424' | 'cef';
+  webhookEnabled: boolean;
+  webhookUrl: string;
+  webhookToken?: string;
+  webhookTokenSet?: boolean;
+  minRiskLevel: 'low' | 'medium' | 'high';
+  opKinds: string[];
+}
+
+export interface SiemStats {
+  sentTotal: number;
+  failedTotal: number;
+  droppedTotal: number;
+  lastSentMs: number;
+  lastError?: string;
+}
+
+export interface SiemConfigResponse {
+  config: SiemConfig;
+  stats: SiemStats;
+}
+
+export interface PiiAutoScanConfig {
+  enabled: boolean;
+  intervalHours: number;
+  assetIds: string[];
+  sampleRows: number;
+  maxSampleTables: number;
+  autoEnableMask: boolean;
+  lastRunMs?: number;
+  lastRunSummary?: string;
+  lastNewCount?: number;
+}
+
+export interface OpenApiDocument {
+  openapi: string;
+  info: {
+    title: string;
+    version: string;
+    description?: string;
+  };
+  servers?: Array<{ url: string; description?: string }>;
+  tags?: Array<{ name: string }>;
+  paths: Record<
+    string,
+    Record<
+      string,
+      {
+        tags?: string[];
+        summary?: string;
+        description?: string;
+        operationId?: string;
+        parameters?: Array<{ name: string; in: string; required?: boolean; schema?: { type?: string } }>;
+        responses?: Record<string, { description?: string }>;
+      }
+    >
+  >;
+}
+
 export interface SchemaDriftDiff {
   kind:
     | 'missing_table'
@@ -3356,6 +3906,75 @@ export interface HaClusterStatus {
   distLocks: DistLockItem[];
 }
 
+export interface SecurityPolicy {
+  requireMfaForSensitiveOps?: boolean;
+  mfaStepUpTtlMinutes?: number;
+}
+
+export interface SiemConfig {
+  enabled: boolean;
+  syslogEnabled: boolean;
+  syslogProtocol: 'udp' | 'tcp';
+  syslogAddr: string;
+  syslogFormat: 'rfc5424' | 'cef';
+  webhookEnabled: boolean;
+  webhookUrl: string;
+  webhookToken?: string;
+  webhookTokenSet?: boolean;
+  minRiskLevel: 'low' | 'medium' | 'high';
+  opKinds: string[];
+}
+
+export interface SiemStats {
+  sentTotal: number;
+  failedTotal: number;
+  droppedTotal: number;
+  lastSentMs: number;
+  lastError?: string;
+}
+
+export interface SiemConfigResponse {
+  config: SiemConfig;
+  stats: SiemStats;
+}
+
+export interface PiiAutoScanConfig {
+  enabled: boolean;
+  intervalHours: number;
+  assetIds: string[];
+  sampleRows: number;
+  maxSampleTables: number;
+  autoEnableMask: boolean;
+  lastRunMs?: number;
+  lastRunSummary?: string;
+  lastNewCount?: number;
+}
+
+export interface OpenApiDocument {
+  openapi: string;
+  info: {
+    title: string;
+    version: string;
+    description?: string;
+  };
+  servers?: Array<{ url: string; description?: string }>;
+  tags?: Array<{ name: string }>;
+  paths: Record<
+    string,
+    Record<
+      string,
+      {
+        tags?: string[];
+        summary?: string;
+        description?: string;
+        operationId?: string;
+        parameters?: Array<{ name: string; in: string; required?: boolean; schema?: { type?: string } }>;
+        responses?: Record<string, { description?: string }>;
+      }
+    >
+  >;
+}
+
 export interface DataArchiveJob {
   id: string;
   name: string;
@@ -3556,4 +4175,377 @@ export interface HaClusterStatus {
     lanes?: WorkerLaneStats[];
   };
   distLocks: DistLockItem[];
+}
+
+export interface SecurityPolicy {
+  requireMfaForSensitiveOps?: boolean;
+  mfaStepUpTtlMinutes?: number;
+}
+
+export interface SiemConfig {
+  enabled: boolean;
+  syslogEnabled: boolean;
+  syslogProtocol: 'udp' | 'tcp';
+  syslogAddr: string;
+  syslogFormat: 'rfc5424' | 'cef';
+  webhookEnabled: boolean;
+  webhookUrl: string;
+  webhookToken?: string;
+  webhookTokenSet?: boolean;
+  minRiskLevel: 'low' | 'medium' | 'high';
+  opKinds: string[];
+}
+
+export interface SiemStats {
+  sentTotal: number;
+  failedTotal: number;
+  droppedTotal: number;
+  lastSentMs: number;
+  lastError?: string;
+}
+
+export interface SiemConfigResponse {
+  config: SiemConfig;
+  stats: SiemStats;
+}
+
+export interface PiiAutoScanConfig {
+  enabled: boolean;
+  intervalHours: number;
+  assetIds: string[];
+  sampleRows: number;
+  maxSampleTables: number;
+  autoEnableMask: boolean;
+  lastRunMs?: number;
+  lastRunSummary?: string;
+  lastNewCount?: number;
+}
+
+export interface OpenApiDocument {
+  openapi: string;
+  info: {
+    title: string;
+    version: string;
+    description?: string;
+  };
+  servers?: Array<{ url: string; description?: string }>;
+  tags?: Array<{ name: string }>;
+  paths: Record<
+    string,
+    Record<
+      string,
+      {
+        tags?: string[];
+        summary?: string;
+        description?: string;
+        operationId?: string;
+        parameters?: Array<{ name: string; in: string; required?: boolean; schema?: { type?: string } }>;
+        responses?: Record<string, { description?: string }>;
+      }
+    >
+  >;
+}
+
+// Track 1 (Governance Last-Mile) & Track 2 (D-Phase 2) extensions
+export interface RedisBusStats {
+  enabled: boolean;
+  connected: boolean;
+  addr?: string;
+  channel?: string;
+  publishedTotal: number;
+  receivedTotal: number;
+  errorsTotal: number;
+  lastError?: string;
+}
+
+export interface HaClusterStatus {
+  storageBackend?: string;
+  s3Bucket?: string;
+  redisBus?: RedisBusStats;
+}
+
+export interface TicketPostCheckItem {
+  target: string;
+  objectKind?: string;
+  checkType: string;
+  status: 'passed' | 'warning' | 'failed';
+  summary: string;
+}
+
+export interface TicketPostCheckReport {
+  status: 'passed' | 'warning' | 'failed';
+  checkedAtMs: number;
+  checkedBy?: string;
+  summary: string;
+  items: TicketPostCheckItem[];
+}
+
+export interface TicketPayload {
+  postCheck?: TicketPostCheckReport;
+  slaNotifiedAtMs?: number;
+}
+
+export interface TicketGovernancePolicy {
+  pendingSlaHours: number;
+  approvedValidHours: number;
+  autoExpireApproved: boolean;
+  escalationRoleCode: string;
+  quickRejectReasons: string[];
+}
+
+export interface ApproverDelegation {
+  id: string;
+  delegatorId: string;
+  delegatorName?: string;
+  delegateId: string;
+  delegateName?: string;
+  startMs: number;
+  endMs: number;
+  reason?: string;
+  enabled: boolean;
+  createdMs: number;
+}
+
+export interface BatchApproveResult {
+  succeeded: TicketItem[];
+  failed: Array<{ ticketId: string; error: string }>;
+  succeededCount: number;
+  failedCount: number;
+}
+
+export interface GitOpsRepo {
+  id: string;
+  repoName: string;
+  provider: 'github' | 'gitlab' | string;
+  repoUrl?: string;
+  targetBranch: string;
+  sqlPathGlob: string;
+  assetId: string;
+  assetName?: string;
+  databaseName?: string;
+  schemaName?: string;
+  webhookSecret?: string;
+  webhookSecretSet?: boolean;
+  commentApiToken?: string;
+  commentTokenSet?: boolean;
+  autoCreateTicket: boolean;
+  enabled: boolean;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface GitOpsRun {
+  id: string;
+  repoId: string;
+  repoName: string;
+  eventType: string;
+  branch?: string;
+  commitSha?: string;
+  prNumber?: string;
+  actorName?: string;
+  filesCount: number;
+  policyStatus: 'passed' | 'warning' | 'blocked' | string;
+  summary: string;
+  report?: {
+    assetName?: string;
+    envTier?: string;
+    files?: Array<{ path: string; sql?: string }>;
+    violations?: Array<{ ruleId: string; reason: string; action: string }>;
+    objectDiffs?: ObjectDiffItem[];
+    commentPosted?: boolean;
+  };
+  ticketId?: string;
+  ticketNo?: string;
+  createdMs: number;
+}
+
+export interface PamRotationPolicy {
+  id: string;
+  assetId: string;
+  assetName?: string;
+  driverKey?: string;
+  envTier?: string;
+  accountName: string;
+  rotationDays: number;
+  passwordLength: number;
+  kickSessions: boolean;
+  enabled: boolean;
+  lastRotatedMs: number;
+  lastStatus?: string;
+  lastError?: string;
+  nextDueMs: number;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface PamRotationLog {
+  id: string;
+  policyId: string;
+  assetId: string;
+  assetName?: string;
+  accountName: string;
+  status: 'succeeded' | 'failed' | string;
+  verified: boolean;
+  kickedSessions: number;
+  triggeredBy: string;
+  message?: string;
+  rotatedMs: number;
+}
+
+// Track A (Dev Productivity Suite) & Track B (D-Phase 3) extensions
+export interface StegoWatermarkDecodeResult {
+  decoded: {
+    payload: {
+      e: string;
+      u?: string;
+      n: string;
+      a?: string;
+      v?: string;
+      i?: string;
+      t: number;
+    };
+    signature: string;
+    verified: boolean;
+    method: 'zero_width' | 'sql_tag' | 'json_field' | string;
+  };
+  job?: ExportJobItem | null;
+}
+
+export interface BIReportParamDef {
+  name: string;
+  label?: string;
+  kind: 'text' | 'number' | 'date' | 'select';
+  defaultValue?: string;
+  options?: string[];
+  required?: boolean;
+}
+
+export interface BIReport {
+  id: string;
+  reportName: string;
+  description?: string;
+  assetId: string;
+  assetName?: string;
+  databaseName?: string;
+  schemaName?: string;
+  sqlText: string;
+  params: BIReportParamDef[];
+  chartKind: 'bar' | 'line' | 'area' | 'pie' | 'kpi' | 'table' | string;
+  chartConfig?: Record<string, unknown>;
+  refreshSec: number;
+  isShared: boolean;
+  shareToken?: string;
+  createdBy: string;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface BIReportRunResult {
+  reportId: string;
+  renderedSql: string;
+  columns: string[];
+  columnTypes: string[];
+  rows: unknown[][];
+  elapsedMs: number;
+  truncated: boolean;
+  maskedColumns?: string[];
+  maskCount: number;
+}
+
+export interface GuacStatus {
+  guacdAddr: string;
+  reachable: boolean;
+  activeSessions: number;
+  error?: string;
+}
+
+export interface GuacActiveSession {
+  sessionId: string;
+  assetId: string;
+  assetName: string;
+  protocol: 'rdp' | 'vnc' | string;
+  userId: string;
+  username: string;
+  startedMs: number;
+  bytesIn: number;
+  bytesOut: number;
+}
+
+export interface GuacSessionItem {
+  id: string;
+  assetId: string;
+  assetName: string;
+  protocol: 'rdp' | 'vnc' | string;
+  userId: string;
+  username: string;
+  clientIp?: string;
+  status: string;
+  startedMs: number;
+  endedMs: number;
+  bytesIn: number;
+  bytesOut: number;
+  closeReason?: string;
+}
+
+export interface BackupDrillPlan {
+  id: string;
+  planName: string;
+  sourceAssetId: string;
+  sourceAssetName?: string;
+  targetAssetId?: string;
+  targetAssetName?: string;
+  sourceDb?: string;
+  sourceSchema?: string;
+  drillKind: 'sandbox_sqlite' | 'target_asset' | string;
+  verifySql?: string;
+  minExpectedRows: number;
+  intervalHours: number;
+  enabled: boolean;
+  lastRunMs: number;
+  lastState?: string;
+  lastRtoMs: number;
+  nextDueMs: number;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface BackupDrillRun {
+  id: string;
+  planId: string;
+  planName: string;
+  sourceAssetId: string;
+  targetAssetId?: string;
+  runState: 'passed' | 'failed' | string;
+  restoreMs: number;
+  verifyMs: number;
+  rtoMs: number;
+  tablesRestored: number;
+  rowsVerified: number;
+  triggeredBy: string;
+  summary?: string;
+  report?: Record<string, unknown>;
+  startedMs: number;
+  finishedMs: number;
+}
+
+export interface ExternalKmsConfig {
+  enabled: boolean;
+  addr: string;
+  namespace?: string;
+  mountPath: string;
+  pathPrefix: string;
+  token?: string;
+  tokenSet?: boolean;
+  syncPamRotations: boolean;
+}
+
+export interface TerraformExportResult {
+  mainTf: string;
+  variablesTf: string;
+  counts?: {
+    projects: number;
+    envPolicies: number;
+    assets: number;
+    pamPolicies: number;
+  };
 }

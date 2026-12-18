@@ -356,6 +356,15 @@ func (s *Server) handleReviewAccessRequest(w http.ResponseWriter, r *http.Reques
 			"requestNo": existing.RequestNo,
 		})
 		s.pushAccessRequestEvents(updated, "rejected")
+		s.createAndPushNotification(r.Context(), db.UserNotification{
+			UserID:   existing.ApplicantID,
+			Category: "access_request",
+			Severity: "error",
+			Title:    fmt.Sprintf("库权限申请被驳回：%s", existing.RequestNo),
+			Body:     firstString(strings.TrimSpace(body.Remark), fmt.Sprintf("您的权限申请（%s）未获批准", existing.RequestedScope)),
+			RefKind:  "access_request",
+			RefID:    existing.ID,
+		})
 		writeJSON(w, http.StatusOK, map[string]any{"request": updated, "grants": []db.UserAssetGrant{}})
 		return
 	}
@@ -447,6 +456,15 @@ func (s *Server) handleReviewAccessRequest(w http.ResponseWriter, r *http.Reques
 		s.events.PublishToUser(existing.ApplicantID, "grants.updated", map[string]any{"requestNo": existing.RequestNo})
 	}
 	s.pushAccessRequestEvents(updated, "approved")
+	s.createAndPushNotification(r.Context(), db.UserNotification{
+		UserID:   existing.ApplicantID,
+		Category: "access_request",
+		Severity: "success",
+		Title:    fmt.Sprintf("库权限申请已通过：%s", existing.RequestNo),
+		Body:     fmt.Sprintf("管理员已为您分配 %d 项数据库/Schema 访问授权，刷新后即可使用。", len(createdGrants)),
+		RefKind:  "access_request",
+		RefID:    existing.ID,
+	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"request": updated,
 		"grants":  createdGrants,

@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { message } from 'antd';
+import { Button, message, notification } from 'antd';
 import {
   api,
   getAccessToken,
@@ -12,9 +12,11 @@ import type {
   AuthUser,
   EnvPolicyItem,
   HealthResponse,
+  ObjectDiffItem,
   PlatformPreferences,
   ProjectItem,
   TicketKind,
+  UserNotificationItem,
   UserWorkbenchPreferences
 } from '../types/api';
 import {
@@ -46,6 +48,10 @@ export interface TicketModalPrefill {
   sql?: string;
   rollbackSql?: string;
   reason?: string;
+  objectHints?: ObjectDiffItem[];
+  parentTicketId?: string;
+  parentTicketNo?: string;
+  previousRejectionRemark?: string;
 }
 
 export const DEFAULT_PLATFORM_PREFERENCES: PlatformPreferences = {
@@ -163,14 +169,24 @@ interface AppContextValue {
   envPolicies: EnvPolicyItem[];
   refreshEnvPolicies: () => Promise<void>;
   preferences: PlatformPreferences;
+  platformPreferences: PlatformPreferences;
   setPreferences: (prefs: PlatformPreferences) => void;
   refreshPreferences: () => Promise<void>;
   userPreferences: UserWorkbenchPreferences;
   hasUserPreferencesOverride: boolean;
   updateUserPreferences: (patch: UserWorkbenchPreferences) => Promise<void>;
+  saveUserPreferences: (prefs: UserWorkbenchPreferences) => Promise<UserWorkbenchPreferences>;
   resetUserPreferences: () => Promise<void>;
   pendingApprovalCount: number;
   refreshPendingApprovalCount: () => Promise<void>;
+  unreadRejectedTicketCount: number;
+  unreadRejectedTicketIds: string[];
+  ackRejectedTickets: (payload?: { ticketId?: string; ticketIds?: string[]; all?: boolean }) => Promise<void>;
+  unreadNotificationCount: number;
+  notifications: UserNotificationItem[];
+  notificationsLoading: boolean;
+  refreshNotifications: () => Promise<void>;
+  markNotificationsRead: (payload?: { ids?: string[]; all?: boolean }) => Promise<void>;
   pendingAccessRequestCount: number;
   refreshPendingAccessRequestCount: () => Promise<void>;
   realtimeStatus: RealtimeStatus;
@@ -205,6 +221,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [platformPreferences, setPlatformPreferences] = useState<PlatformPreferences>(DEFAULT_PLATFORM_PREFERENCES);
   const [userPreferences, setUserPreferences] = useState<UserWorkbenchPreferences>({});
   const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
+  const prevPendingApprovalRef = useRef<number | null>(null);
+  const [unreadRejectedTicketCount, setUnreadRejectedTicketCount] = useState(0);
+  const [unreadRejectedTicketIds, setUnreadRejectedTicketIds] = useState<string[]>([]);
+  const [unreadNotificationCount, setUnreadNotificationCount] = useState(0);
+  const [notifications, setNotifications] = useState<UserNotificationItem[]>([]);
+  const [notificationsLoading, setNotificationsLoading] = useState(false);
   const [pendingAccessRequestCount, setPendingAccessRequestCount] = useState(0);
   const [realtimeStatus, setRealtimeStatus] = useState<RealtimeStatus>('idle');
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -290,17 +312,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const [platRes, userRes] = await Promise.allSettled([api.getPreferences(), api.getMyPreferences()]);
       if (platRes.status === 'fulfilled' && platRes.value?.preferences) {
+        const p = platRes.value.preferences;
         setPlatformPreferences({
-          ...DEFAULT_PLATFORM_PREFERENCES,
-          ...platRes.value.preferences,
-          objectNavigation: {
-            ...DEFAULT_PLATFORM_PREFERENCES.objectNavigation,
-            ...(platRes.value.preferences.objectNavigation || {})
-          },
-          queryResult: {
-            ...DEFAULT_PLATFORM_PREFERENCES.queryResult,
-            ...(platRes.value.preferences.queryResult || {})
-          }
+          general: { ...DEFAULT_PLATFORM_PREFERENCES.general, ...(p.general || {}) },
+          editor: { ...DEFAULT_PLATFORM_PREFERENCES.editor, ...(p.editor || {}) },
+          queryResult: { ...DEFAULT_PLATFORM_PREFERENCES.queryResult, ...(p.queryResult || {}) },
+          formatting: { ...DEFAULT_PLATFORM_PREFERENCES.formatting, ...(p.formatting || {}) },
+          objectNavigation: { ...DEFAULT_PLATFORM_PREFERENCES.objectNavigation, ...(p.objectNavigation || {}) },
+          querySafety: { ...DEFAULT_PLATFORM_PREFERENCES.querySafety, ...(p.querySafety || {}) },
+          optimizer: { ...DEFAULT_PLATFORM_PREFERENCES.optimizer, ...(p.optimizer || {}) },
+          ssh: { ...DEFAULT_PLATFORM_PREFERENCES.ssh, ...(p.ssh || {}) }
         });
       }
       if (userRes.status === 'fulfilled' && userRes.value?.preferences) {
@@ -320,15 +341,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const preferences = useMemo<PlatformPreferences>(() => {
+    const ug = userPreferences.general || {};
     return {
-      ...platformPreferences,
-      objectNavigation: {
-        ...platformPreferences.objectNavigation,
-        ...(userPreferences.objectNavigation || {})
+      general: {
+        ...platformPreferences.general,
+        ...ug,
+        // Platform governance controls stay strictly admin-managed.
+        prodDefaultReadOnly: platformPreferences.general.prodDefaultReadOnly,
+        piiMaskingEnabled: platformPreferences.general.piiMaskingEnabled,
+        recordQueryHistory: platformPreferences.general.recordQueryHistory,
+        queryHistoryRetentionDays: platformPreferences.general.queryHistoryRetentionDays
+      },
+      editor: {
+        ...platformPreferences.editor,
+        ...(userPreferences.editor || {})
       },
       queryResult: {
         ...platformPreferences.queryResult,
         ...(userPreferences.queryResult || {})
+      },
+      formatting: {
+        ...platformPreferences.formatting,
+        ...(userPreferences.formatting || {})
+      },
+      objectNavigation: {
+        ...platformPreferences.objectNavigation,
+        ...(userPreferences.objectNavigation || {})
+      },
+      querySafety: platformPreferences.querySafety,
+      optimizer: {
+        ...platformPreferences.optimizer,
+        ...(userPreferences.optimizer || {})
+      },
+      ssh: {
+        ...platformPreferences.ssh,
+        ...(userPreferences.ssh || {})
       }
     };
   }, [platformPreferences, userPreferences]);
@@ -338,60 +385,68 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const hasUserPreferencesOverride = useMemo(() => {
-    const on = userPreferences.objectNavigation;
-    const qr = userPreferences.queryResult;
-    return Boolean(
-      (on && Object.values(on).some((v) => v !== undefined)) ||
-        (qr && Object.values(qr).some((v) => v !== undefined))
-    );
+    const sections = [
+      userPreferences.general,
+      userPreferences.editor,
+      userPreferences.queryResult,
+      userPreferences.formatting,
+      userPreferences.objectNavigation,
+      userPreferences.optimizer,
+      userPreferences.ssh
+    ];
+    return sections.some((sec) => Boolean(sec && Object.values(sec).some((v) => v !== undefined)));
   }, [userPreferences]);
+
+  const persistLocalUserPreferences = useCallback((prefs: UserWorkbenchPreferences) => {
+    setUserPreferences(prefs);
+    const uid = userRef.current?.id;
+    if (uid) {
+      try {
+        localStorage.setItem(`quesail_user_prefs_v1:${uid}`, JSON.stringify(prefs));
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
+  const saveUserPreferences = useCallback(
+    async (next: UserWorkbenchPreferences): Promise<UserWorkbenchPreferences> => {
+      persistLocalUserPreferences(next);
+      if (!getAccessToken() || userRef.current?.mustResetPw) {
+        return next;
+      }
+      const res = await api.saveMyPreferences(next);
+      const saved = res?.preferences ?? next;
+      persistLocalUserPreferences(saved);
+      return saved;
+    },
+    [persistLocalUserPreferences]
+  );
 
   const updateUserPreferences = useCallback(
     async (patch: UserWorkbenchPreferences) => {
+      const mergeSection = <T extends object>(
+        cur: Partial<T> | undefined,
+        delta: Partial<T> | undefined
+      ): Partial<T> | undefined =>
+        cur || delta ? ({ ...(cur || {}), ...(delta || {}) } as Partial<T>) : undefined;
+
       const next: UserWorkbenchPreferences = {
-        ...userPreferences,
-        objectNavigation:
-          userPreferences.objectNavigation || patch.objectNavigation
-            ? {
-                ...(userPreferences.objectNavigation || {}),
-                ...(patch.objectNavigation || {})
-              }
-            : undefined,
-        queryResult:
-          userPreferences.queryResult || patch.queryResult
-            ? {
-                ...(userPreferences.queryResult || {}),
-                ...(patch.queryResult || {})
-              }
-            : undefined
+        general: mergeSection(userPreferences.general, patch.general),
+        editor: mergeSection(userPreferences.editor, patch.editor),
+        queryResult: mergeSection(userPreferences.queryResult, patch.queryResult),
+        formatting: mergeSection(userPreferences.formatting, patch.formatting),
+        objectNavigation: mergeSection(userPreferences.objectNavigation, patch.objectNavigation),
+        optimizer: mergeSection(userPreferences.optimizer, patch.optimizer),
+        ssh: mergeSection(userPreferences.ssh, patch.ssh)
       };
-      setUserPreferences(next);
-      const uid = userRef.current?.id;
-      if (uid) {
-        try {
-          localStorage.setItem(`quesail_user_prefs_v1:${uid}`, JSON.stringify(next));
-        } catch {
-          // ignore
-        }
-      }
-      if (!getAccessToken() || userRef.current?.mustResetPw) return;
       try {
-        const res = await api.saveMyPreferences(next);
-        if (res?.preferences) {
-          setUserPreferences(res.preferences);
-          if (uid) {
-            try {
-              localStorage.setItem(`quesail_user_prefs_v1:${uid}`, JSON.stringify(res.preferences));
-            } catch {
-              // ignore
-            }
-          }
-        }
+        await saveUserPreferences(next);
       } catch {
         message.warning('同步个人显示首选项到服务端失败');
       }
     },
-    [userPreferences]
+    [saveUserPreferences, userPreferences]
   );
 
   const resetUserPreferences = useCallback(async () => {
@@ -418,16 +473,86 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const refreshPendingApprovalCount = useCallback(async () => {
     if (!getAccessToken() || userRef.current?.mustResetPw) {
+      prevPendingApprovalRef.current = null;
       setPendingApprovalCount(0);
+      setUnreadRejectedTicketCount(0);
+      setUnreadRejectedTicketIds([]);
       return;
     }
     try {
       const res = await api.getPendingApprovalCount();
-      setPendingApprovalCount(Number(res?.count || 0));
+      const nextCount = Number(res?.pendingCount ?? res?.count ?? 0);
+      prevPendingApprovalRef.current = nextCount;
+      setPendingApprovalCount(nextCount);
+      const nextRejIds = Array.isArray(res?.rejectedTicketIds) ? res.rejectedTicketIds : [];
+      setUnreadRejectedTicketIds(nextRejIds);
+      setUnreadRejectedTicketCount(
+        typeof res?.rejectedCount === 'number' ? res.rejectedCount : nextRejIds.length
+      );
     } catch {
       // ignore
     }
   }, []);
+
+  const ackRejectedTickets = useCallback(
+    async (payload?: { ticketId?: string; ticketIds?: string[]; all?: boolean }) => {
+      if (!getAccessToken() || userRef.current?.mustResetPw) {
+        return;
+      }
+      try {
+        const res = await api.ackTicketNotifications(payload);
+        const ids = Array.isArray(res?.rejectedTicketIds) ? res.rejectedTicketIds : [];
+        setUnreadRejectedTicketIds(ids);
+        setUnreadRejectedTicketCount(
+          typeof res?.rejectedCount === 'number' ? res.rejectedCount : ids.length
+        );
+      } catch {
+        // ignore
+      }
+    },
+    []
+  );
+
+  const refreshNotifications = useCallback(async () => {
+    if (!getAccessToken() || userRef.current?.mustResetPw) {
+      setNotifications([]);
+      setUnreadNotificationCount(0);
+      return;
+    }
+    setNotificationsLoading(true);
+    try {
+      const res = await api.listNotifications({ limit: 80 });
+      setNotifications(res.items);
+      setUnreadNotificationCount(res.unreadCount);
+    } catch {
+      // ignore
+    } finally {
+      setNotificationsLoading(false);
+    }
+  }, []);
+
+  const markNotificationsRead = useCallback(
+    async (payload?: { ids?: string[]; all?: boolean }) => {
+      if (!getAccessToken() || userRef.current?.mustResetPw) {
+        return;
+      }
+      try {
+        const res = await api.markNotificationsRead(payload);
+        setUnreadNotificationCount(res.unreadCount);
+        if (payload?.all || !payload?.ids?.length) {
+          setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+        } else {
+          const idSet = new Set(payload.ids);
+          setNotifications((prev) =>
+            prev.map((n) => (idSet.has(n.id) ? { ...n, isRead: true } : n))
+          );
+        }
+      } catch {
+        // ignore
+      }
+    },
+    []
+  );
 
   const refreshPendingAccessRequestCount = useCallback(async () => {
     if (!getAccessToken() || userRef.current?.mustResetPw) {
@@ -468,7 +593,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 refreshEnvPolicies(),
                 refreshPreferences(),
                 refreshPendingApprovalCount(),
-                refreshPendingAccessRequestCount()
+                refreshPendingAccessRequestCount(),
+                refreshNotifications()
               ]);
             }
           }
@@ -481,7 +607,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
       active = false;
     };
-  }, [refreshAssets, refreshProjects, refreshEnvPolicies, refreshPreferences, refreshPendingApprovalCount, refreshPendingAccessRequestCount]);
+  }, [refreshAssets, refreshProjects, refreshEnvPolicies, refreshPreferences, refreshPendingApprovalCount, refreshPendingAccessRequestCount, refreshNotifications]);
 
   useEffect(() => {
     if (user && !user.mustResetPw) {
@@ -491,11 +617,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       void refreshPreferences();
       void refreshPendingApprovalCount();
       void refreshPendingAccessRequestCount();
+      void refreshNotifications();
     }
-  }, [user, refreshAssets, refreshProjects, refreshEnvPolicies, refreshPreferences, refreshPendingApprovalCount, refreshPendingAccessRequestCount]);
+  }, [user, refreshAssets, refreshProjects, refreshEnvPolicies, refreshPreferences, refreshPendingApprovalCount, refreshPendingAccessRequestCount, refreshNotifications]);
 
   useEffect(() => {
     if (!user || user.mustResetPw) {
+      prevPendingApprovalRef.current = null;
+      setUnreadRejectedTicketCount(0);
+      setUnreadRejectedTicketIds([]);
+      setUnreadNotificationCount(0);
+      setNotifications([]);
       realtimeEvents.stop();
       sqlLspClient.disconnect();
       return;
@@ -504,9 +636,85 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const unsubStatus = realtimeEvents.onStatus((st) => setRealtimeStatus(st));
     const unsubPending = realtimeEvents.on<{ count?: number }>('ticket.pending_count', (payload) => {
       if (payload && typeof payload.count === 'number') {
-        setPendingApprovalCount(payload.count);
+        const nextCount = payload.count;
+        if (prevPendingApprovalRef.current !== null && nextCount > prevPendingApprovalRef.current) {
+          notification.info({
+            key: 'quesail-new-ticket-approval',
+            message: '收到新的工单审批任务',
+            description: `您当前有 ${nextCount} 条待审批工单，请前往顶部「工单审批」查看处理。`,
+            placement: 'topRight',
+            duration: 6
+          });
+        }
+        prevPendingApprovalRef.current = nextCount;
+        setPendingApprovalCount(nextCount);
       }
     });
+    const unsubRejectedCount = realtimeEvents.on<{ count?: number; ticketIds?: string[] }>(
+      'ticket.rejected_count',
+      (payload) => {
+        if (!payload) return;
+        const ids = Array.isArray(payload.ticketIds) ? payload.ticketIds : [];
+        setUnreadRejectedTicketIds(ids);
+        setUnreadRejectedTicketCount(typeof payload.count === 'number' ? payload.count : ids.length);
+      }
+    );
+    const unsubRejected = realtimeEvents.on<{
+      ticketId?: string;
+      ticketNo?: string;
+      title?: string;
+      approverName?: string;
+      remark?: string;
+    }>('ticket.rejected', (payload) => {
+      if (!payload?.ticketId) return;
+      const key = `quesail-ticket-rejected-${payload.ticketId}`;
+      const descParts = [
+        payload.title ? `工单「${payload.title}」` : '',
+        payload.approverName ? `由 ${payload.approverName} 驳回` : '已被审批人驳回',
+        payload.remark ? `，原因：${payload.remark}` : ''
+      ].filter(Boolean);
+      notification.error({
+        key,
+        message: `工单 ${payload.ticketNo || ''} 审批被驳回`,
+        description: descParts.join(''),
+        placement: 'topRight',
+        duration: 8,
+        btn: (
+          <Button
+            type="primary"
+            danger
+            size="small"
+            onClick={() => {
+              notification.destroy(key);
+              window.dispatchEvent(
+                new CustomEvent('quesail:open-ticket', { detail: { ticketId: payload.ticketId } })
+              );
+            }}
+          >
+            查看详情
+          </Button>
+        )
+      });
+    });
+    const unsubNotifCount = realtimeEvents.on<{ count?: number }>(
+      'notification.unread_count',
+      (payload) => {
+        if (payload && typeof payload.count === 'number') {
+          setUnreadNotificationCount(payload.count);
+        }
+      }
+    );
+    const unsubNotifNew = realtimeEvents.on<{ notification?: UserNotificationItem }>(
+      'notification.new',
+      (payload) => {
+        if (payload?.notification?.id) {
+          setNotifications((prev) => {
+            if (prev.some((x) => x.id === payload.notification!.id)) return prev;
+            return [payload.notification!, ...prev].slice(0, 80);
+          });
+        }
+      }
+    );
     const unsubAccessPending = realtimeEvents.on<{ count?: number }>('access_request.pending_count', (payload) => {
       if (payload && typeof payload.count === 'number') {
         setPendingAccessRequestCount(payload.count);
@@ -533,7 +741,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const unsubRevoked = realtimeEvents.on('auth.revoked', () => {
       setAccessToken(null);
       setUser(null);
+      prevPendingApprovalRef.current = null;
       setPendingApprovalCount(0);
+      setUnreadRejectedTicketCount(0);
+      setUnreadRejectedTicketIds([]);
+      setUnreadNotificationCount(0);
+      setNotifications([]);
       setPendingAccessRequestCount(0);
       realtimeEvents.stop();
       sqlLspClient.disconnect();
@@ -544,26 +757,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
     });
 
-    realtimeEvents.start();
+    realtimeEvents.start(user.id);
     sqlLspClient.connect();
 
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && realtimeEvents.getStatus() !== 'connected') {
+        void refreshPendingApprovalCount();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       unsubStatus();
       unsubPending();
+      unsubRejectedCount();
+      unsubRejected();
+      unsubNotifCount();
+      unsubNotifNew();
       unsubAccessPending();
       unsubGrantsUpdated();
       unsubPrefsUpdated();
       unsubEnvPolicies();
       unsubRevoked();
     };
-  }, [user, refreshAssets, refreshEnvPolicies, refreshPreferences]);
+  }, [user, refreshAssets, refreshEnvPolicies, refreshPreferences, refreshPendingApprovalCount]);
 
   useEffect(() => {
     const onAuthExpired = () => {
       const wasSignedIn = Boolean(userRef.current);
       setAccessToken(null);
       setUser(null);
+      prevPendingApprovalRef.current = null;
       setPendingApprovalCount(0);
+      setUnreadRejectedTicketCount(0);
+      setUnreadRejectedTicketIds([]);
+      setUnreadNotificationCount(0);
+      setNotifications([]);
       setPendingAccessRequestCount(0);
       realtimeEvents.stop();
       sqlLspClient.disconnect();
@@ -617,7 +847,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setAssets([]);
     setProjects([]);
     setUserPreferences({});
+    prevPendingApprovalRef.current = null;
     setPendingApprovalCount(0);
+    setUnreadRejectedTicketCount(0);
+    setUnreadRejectedTicketIds([]);
+    setUnreadNotificationCount(0);
+    setNotifications([]);
     setPendingAccessRequestCount(0);
     setAccessRequestModalOpen(false);
     setChangePasswordModalOpen(false);
@@ -650,14 +885,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       envPolicies,
       refreshEnvPolicies,
       preferences,
+      platformPreferences,
       setPreferences,
       refreshPreferences,
       userPreferences,
       hasUserPreferencesOverride,
       updateUserPreferences,
+      saveUserPreferences,
       resetUserPreferences,
       pendingApprovalCount,
       refreshPendingApprovalCount,
+      unreadRejectedTicketCount,
+      unreadRejectedTicketIds,
+      ackRejectedTickets,
+      unreadNotificationCount,
+      notifications,
+      notificationsLoading,
+      refreshNotifications,
+      markNotificationsRead,
       pendingAccessRequestCount,
       refreshPendingAccessRequestCount,
       realtimeStatus,
@@ -692,9 +937,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       envPolicies,
       refreshEnvPolicies,
       preferences,
+      platformPreferences,
+      setPreferences,
       refreshPreferences,
+      userPreferences,
+      hasUserPreferencesOverride,
+      updateUserPreferences,
+      saveUserPreferences,
+      resetUserPreferences,
       pendingApprovalCount,
       refreshPendingApprovalCount,
+      unreadRejectedTicketCount,
+      unreadRejectedTicketIds,
+      ackRejectedTickets,
+      unreadNotificationCount,
+      notifications,
+      notificationsLoading,
+      refreshNotifications,
+      markNotificationsRead,
       pendingAccessRequestCount,
       refreshPendingAccessRequestCount,
       realtimeStatus,

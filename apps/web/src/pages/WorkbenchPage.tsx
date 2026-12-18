@@ -64,6 +64,7 @@ import { InfraBrowserTabView } from '../components/workbench/InfraBrowserTabView
 import { MigrationTabView } from '../components/workbench/MigrationTabView';
 import { DataTasksTabView } from '../components/workbench/DataTasksTabView';
 import { OnlineDdlTabView } from '../components/workbench/OnlineDdlTabView';
+import { BiReportsTabView } from '../components/workbench/BiReportsTabView';
 import { BreakGlassModal } from '../components/workbench/BreakGlassModal';
 import { WireProxyConnectModal } from '../components/workbench/WireProxyConnectModal';
 import { realtimeEvents } from '../api/realtime';
@@ -97,7 +98,8 @@ export type WorkbenchToolId =
   | 'config_workbench'
   | 'graph_workbench'
   | 'timeseries_workbench'
-  | 'online_ddl';
+  | 'online_ddl'
+  | 'bi_reports';
 
 const DRAFT_STORAGE_KEY = 'quesail_workbench_tabs_v1';
 const META_CACHE_STORAGE_KEY = 'quesail_meta_cache_v1';
@@ -225,6 +227,8 @@ function tabIcon(kind: WorkspaceTabKind): React.ReactNode {
       return <CloudSyncOutlined />;
     case 'data_tasks':
       return <BranchesOutlined />;
+    case 'bi_reports':
+      return <RadarChartOutlined />;
     case 'nosql_mq':
       return <ClusterOutlined />;
     case 'mongo_workbench':
@@ -971,7 +975,8 @@ export const WorkbenchPage: React.FC = () => {
         object_search: { key: 'tool:object_search', title: '对象搜索' },
         migration: { key: 'tool:migration', title: '跨库迁移' },
         data_tasks: { key: 'tool:data_tasks', title: '数据任务与血缘' },
-        online_ddl: { key: 'tool:online_ddl', title: '无锁 DDL 变更' }
+        online_ddl: { key: 'tool:online_ddl', title: '无锁 DDL 变更' },
+        bi_reports: { key: 'tool:bi_reports', title: '轻报表看板' }
       };
       openOrFocusTab({
         key: meta[tool].key,
@@ -1371,7 +1376,7 @@ export const WorkbenchPage: React.FC = () => {
   };
 
   return (
-    <ProdWatermarkGuard asset={selectedAsset}>
+    <>
       <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0, height: '100%' }}>
         <SplitPane
           direction="horizontal"
@@ -1757,6 +1762,12 @@ export const WorkbenchPage: React.FC = () => {
                                 onClick: () => handleOpenTool('data_tasks')
                               },
                               {
+                                key: 'bi_reports',
+                                icon: <RadarChartOutlined />,
+                                label: '参数化轻报表 (Mini BI)',
+                                onClick: () => handleOpenTool('bi_reports')
+                              },
+                              {
                                 key: 'online_ddl',
                                 icon: <RocketOutlined />,
                                 label: '无锁 DDL 变更',
@@ -1818,6 +1829,7 @@ export const WorkbenchPage: React.FC = () => {
                   }}
                 addIcon={<PlusOutlined />}
                 items={tabs.map((tb) => {
+                  const boundAsset = tb.assetId ? assets.find((a) => a.id === tb.assetId) || null : null;
                   const tabAsset = dbAssets.find((a) => a.id === tb.assetId) || selectedAsset;
                   const tabDb = tb.database || (tabAsset?.id === selectedAsset?.id ? selectedDb : tabAsset?.dbName);
                   const tabScopeKey = makeScopeKey(tabAsset?.id, tabDb || tabAsset?.dbName);
@@ -1825,118 +1837,126 @@ export const WorkbenchPage: React.FC = () => {
 
                   if (tb.kind === 'query') {
                     content = (
-                      <QueryTabView
-                        tabKey={tb.key}
-                        asset={tabAsset}
-                        dbAssets={dbAssets}
-                        database={tabDb}
-                        schema={tb.schema}
-                        sql={tb.sql || ''}
-                        onChangeSql={(nextSql) =>
-                          setTabs((prev) =>
-                            prev.map((item) => (item.key === tb.key ? { ...item, sql: nextSql } : item))
-                          )
-                        }
-                        onChangeAsset={(nextAssetId) => {
-                          const nextAsset = dbAssets.find((a) => a.id === nextAssetId);
-                          const nextDb = resolvePreferredDatabase(nextAsset);
-                          setActiveAssetId(nextAssetId);
-                          setTabs((prev) =>
-                            prev.map((item) =>
-                              item.key === tb.key
-                                ? { ...item, assetId: nextAssetId, database: nextDb, schema: undefined }
-                                : item
+                      <ProdWatermarkGuard asset={tabAsset}>
+                        <QueryTabView
+                          tabKey={tb.key}
+                          asset={tabAsset}
+                          dbAssets={dbAssets}
+                          database={tabDb}
+                          schema={tb.schema}
+                          sql={tb.sql || ''}
+                          onChangeSql={(nextSql) =>
+                            setTabs((prev) =>
+                              prev.map((item) => (item.key === tb.key ? { ...item, sql: nextSql } : item))
                             )
-                          );
-                          if (nextAsset) {
-                            void warmScopeMetadata(nextAsset.id, nextDb, false);
                           }
-                        }}
-                        onChangeDatabase={(nextDb) => {
-                          setSelectedDb(nextDb);
-                          setTabs((prev) =>
-                            prev.map((item) =>
-                              item.key === tb.key ? { ...item, database: nextDb, schema: undefined } : item
-                            )
-                          );
-                          if (tabAsset) {
-                            void warmScopeMetadata(tabAsset.id, nextDb, false);
+                          onChangeAsset={(nextAssetId) => {
+                            const nextAsset = dbAssets.find((a) => a.id === nextAssetId);
+                            const nextDb = resolvePreferredDatabase(nextAsset);
+                            setActiveAssetId(nextAssetId);
+                            setTabs((prev) =>
+                              prev.map((item) =>
+                                item.key === tb.key
+                                  ? { ...item, assetId: nextAssetId, database: nextDb, schema: undefined }
+                                  : item
+                              )
+                            );
+                            if (nextAsset) {
+                              void warmScopeMetadata(nextAsset.id, nextDb, false);
+                            }
+                          }}
+                          onChangeDatabase={(nextDb) => {
+                            setSelectedDb(nextDb);
+                            setTabs((prev) =>
+                              prev.map((item) =>
+                                item.key === tb.key ? { ...item, database: nextDb, schema: undefined } : item
+                              )
+                            );
+                            if (tabAsset) {
+                              void warmScopeMetadata(tabAsset.id, nextDb, false);
+                            }
+                          }}
+                          onChangeSchema={(nextSchema) => {
+                            if (tabAsset?.id === selectedAsset?.id) {
+                              setSelectedSchema(nextSchema || undefined);
+                            }
+                            setTabs((prev) =>
+                              prev.map((item) => (item.key === tb.key ? { ...item, schema: nextSchema } : item))
+                            );
+                          }}
+                          schemaCompletionMap={schemaMapByScope[tabScopeKey] ?? EMPTY_SCHEMA_MAP}
+                          metadataStatus={metadataStatusByScope[tabScopeKey]}
+                          onRefreshMetadata={(force) =>
+                            tabAsset ? warmScopeMetadata(tabAsset.id, tabDb, Boolean(force)) : undefined
                           }
-                        }}
-                        onChangeSchema={(nextSchema) => {
-                          if (tabAsset?.id === selectedAsset?.id) {
-                            setSelectedSchema(nextSchema || undefined);
+                          onOpenHistory={() => setHistoryOpen(true)}
+                          onOpenInNewTab={(sqlText, title) =>
+                            handleNewQuery(sqlText, title, tabAsset?.id, tabDb, tb.schema)
                           }
-                          setTabs((prev) =>
-                            prev.map((item) => (item.key === tb.key ? { ...item, schema: nextSchema } : item))
-                          );
-                        }}
-                        schemaCompletionMap={schemaMapByScope[tabScopeKey] ?? EMPTY_SCHEMA_MAP}
-                        metadataStatus={metadataStatusByScope[tabScopeKey]}
-                        onRefreshMetadata={(force) =>
-                          tabAsset ? warmScopeMetadata(tabAsset.id, tabDb, Boolean(force)) : undefined
-                        }
-                        onOpenHistory={() => setHistoryOpen(true)}
-                        onOpenInNewTab={(sqlText, title) =>
-                          handleNewQuery(sqlText, title, tabAsset?.id, tabDb, tb.schema)
-                        }
-                        onGotoSymbol={(info) => handleGotoSymbol(info, tabAsset, tabDb)}
-                        onOpenDataTasks={() => handleOpenTool('data_tasks')}
-                        onOpenDedicatedWorkbench={(targetAsset, targetDb) =>
-                          handleOpenEngineWorkbench(targetAsset, targetDb)
-                        }
-                        onAskAiFix={(errorText, sqlText) => {
-                          setAiOpen(true);
-                          setAiPendingAction({
-                            id: Date.now(),
-                            mode: 'fix_error',
-                            errorText,
-                            sql: sqlText
-                          });
-                        }}
-                      />
+                          onGotoSymbol={(info) => handleGotoSymbol(info, tabAsset, tabDb)}
+                          onOpenDataTasks={() => handleOpenTool('data_tasks')}
+                          onOpenDedicatedWorkbench={(targetAsset, targetDb) =>
+                            handleOpenEngineWorkbench(targetAsset, targetDb)
+                          }
+                          onAskAiFix={(errorText, sqlText) => {
+                            setAiOpen(true);
+                            setAiPendingAction({
+                              id: Date.now(),
+                              mode: 'fix_error',
+                              errorText,
+                              sql: sqlText
+                            });
+                          }}
+                        />
+                      </ProdWatermarkGuard>
                     );
                   } else if (tb.kind === 'table_data') {
                     content = (
-                      <TableDataTabView
-                        asset={tabAsset}
-                        database={tabDb}
-                        schema={tb.schema || 'public'}
-                        table={tb.table || tb.title}
-                        initialWhereClause={tb.initialWhereClause}
-                        onOpenInQuery={(sqlText, title) => handleNewQuery(sqlText, title, tabAsset?.id)}
-                        onOpenRelatedTable={({ schema: relSchema, table: relTable, whereClause }) => {
-                          if (!tabAsset) return;
-                          openOrFocusTab({
-                            key: `data:${tabAsset.id}:${tabDb || ''}:${relSchema}.${relTable}`,
-                            kind: 'table_data',
-                            title: `${relSchema}.${relTable} [数据]`,
-                            assetId: tabAsset.id,
-                            database: tabDb,
-                            schema: relSchema,
-                            table: relTable,
-                            initialWhereClause: whereClause
-                          });
-                        }}
-                      />
+                      <ProdWatermarkGuard asset={tabAsset}>
+                        <TableDataTabView
+                          asset={tabAsset}
+                          database={tabDb}
+                          schema={tb.schema || 'public'}
+                          table={tb.table || tb.title}
+                          initialWhereClause={tb.initialWhereClause}
+                          onOpenInQuery={(sqlText, title) => handleNewQuery(sqlText, title, tabAsset?.id)}
+                          onOpenRelatedTable={({ schema: relSchema, table: relTable, whereClause }) => {
+                            if (!tabAsset) return;
+                            openOrFocusTab({
+                              key: `data:${tabAsset.id}:${tabDb || ''}:${relSchema}.${relTable}`,
+                              kind: 'table_data',
+                              title: `${relSchema}.${relTable} [数据]`,
+                              assetId: tabAsset.id,
+                              database: tabDb,
+                              schema: relSchema,
+                              table: relTable,
+                              initialWhereClause: whereClause
+                            });
+                          }}
+                        />
+                      </ProdWatermarkGuard>
                     );
                   } else if (tb.kind === 'table_design') {
                     content = (
-                      <TableDesignTabView
-                        asset={tabAsset}
-                        database={tabDb}
-                        schema={tb.schema || 'public'}
-                        table={tb.table || tb.title}
-                        mode={tb.mode || 'edit'}
-                      />
+                      <ProdWatermarkGuard asset={tabAsset}>
+                        <TableDesignTabView
+                          asset={tabAsset}
+                          database={tabDb}
+                          schema={tb.schema || 'public'}
+                          table={tb.table || tb.title}
+                          mode={tb.mode || 'edit'}
+                        />
+                      </ProdWatermarkGuard>
                     );
                   } else if (tb.kind === 'object_source' && tb.node) {
                     content = (
-                      <ObjectSourceTabView
-                        asset={tabAsset}
-                        node={tb.node}
-                        onGotoSymbol={(info) => handleGotoSymbol(info, tabAsset, tabDb)}
-                      />
+                      <ProdWatermarkGuard asset={tabAsset}>
+                        <ObjectSourceTabView
+                          asset={tabAsset}
+                          node={tb.node}
+                          onGotoSymbol={(info) => handleGotoSymbol(info, tabAsset, tabDb)}
+                        />
+                      </ProdWatermarkGuard>
                     );
                   } else if (tb.kind === 'ssh_ops') {
                     content = <SshOpsTabView initialAssetId={tb.assetId} />;
@@ -1949,13 +1969,15 @@ export const WorkbenchPage: React.FC = () => {
                     );
                   } else if (tb.kind === 'er_diagram') {
                     content = (
-                      <ErDiagramTabView
-                        asset={tabAsset}
-                        dbAssets={dbAssets}
-                        database={tabDb}
-                        onOpenTableData={treeActions.onOpenTableData}
-                        onOpenTableDesign={treeActions.onOpenTableDesign}
-                      />
+                      <ProdWatermarkGuard asset={tabAsset}>
+                        <ErDiagramTabView
+                          asset={tabAsset}
+                          dbAssets={dbAssets}
+                          database={tabDb}
+                          onOpenTableData={treeActions.onOpenTableData}
+                          onOpenTableDesign={treeActions.onOpenTableDesign}
+                        />
+                      </ProdWatermarkGuard>
                     );
                   } else if (tb.kind === 'schema_compare') {
                     content = (
@@ -1986,14 +2008,16 @@ export const WorkbenchPage: React.FC = () => {
                     );
                   } else if (tb.kind === 'object_search') {
                     content = (
-                      <ObjectSearchTabView
-                        asset={tabAsset}
-                        dbAssets={dbAssets}
-                        catalogObjects={catalogObjects}
-                        onOpenTableData={treeActions.onOpenTableData}
-                        onOpenTableDesign={treeActions.onOpenTableDesign}
-                        onOpenObjectSource={treeActions.onOpenObjectSource}
-                      />
+                      <ProdWatermarkGuard asset={tabAsset}>
+                        <ObjectSearchTabView
+                          asset={tabAsset}
+                          dbAssets={dbAssets}
+                          catalogObjects={catalogObjects}
+                          onOpenTableData={treeActions.onOpenTableData}
+                          onOpenTableDesign={treeActions.onOpenTableDesign}
+                          onOpenObjectSource={treeActions.onOpenObjectSource}
+                        />
+                      </ProdWatermarkGuard>
                     );
                   } else if (tb.kind === 'mongo_workbench') {
                     content = (
@@ -2089,6 +2113,13 @@ export const WorkbenchPage: React.FC = () => {
                         onOpenInQuery={(sqlText, title, assetId) => handleNewQuery(sqlText, title, assetId)}
                       />
                     );
+                  } else if (tb.kind === 'bi_reports') {
+                    content = (
+                      <BiReportsTabView
+                        dbAssets={dbAssets}
+                        defaultAssetId={tabAsset?.id}
+                      />
+                    );
                   } else if (tb.kind === 'online_ddl') {
                     content = (
                       <OnlineDdlTabView
@@ -2102,24 +2133,45 @@ export const WorkbenchPage: React.FC = () => {
                     content = <NoSqlMqBrowserTabView initialAssetId={tb.assetId} assets={assets} />;
                   } else if (tb.kind === 'objects_list') {
                     content = (
-                      <ObjectsListTabView
-                        title={tb.title}
-                        objects={tb.objects || []}
-                        onOpenTableData={treeActions.onOpenTableData}
-                        onOpenTableDesign={treeActions.onOpenTableDesign}
-                        onOpenObjectSource={treeActions.onOpenObjectSource}
-                        onSubmitTicket={treeActions.onSubmitTicket}
-                      />
+                      <ProdWatermarkGuard asset={tabAsset}>
+                        <ObjectsListTabView
+                          title={tb.title}
+                          objects={tb.objects || []}
+                          onOpenTableData={treeActions.onOpenTableData}
+                          onOpenTableDesign={treeActions.onOpenTableDesign}
+                          onOpenObjectSource={treeActions.onOpenObjectSource}
+                          onSubmitTicket={treeActions.onSubmitTicket}
+                        />
+                      </ProdWatermarkGuard>
                     );
                   }
+
+                  const badgeAsset =
+                    tb.kind === 'query' ||
+                    tb.kind === 'table_data' ||
+                    tb.kind === 'table_design' ||
+                    tb.kind === 'object_source' ||
+                    tb.kind === 'er_diagram' ||
+                    tb.kind === 'objects_list'
+                      ? tabAsset
+                      : boundAsset;
+                  const isProdTab = Boolean(
+                    badgeAsset && (badgeAsset.envTier === 'prod' || badgeAsset.envTier === 'staging')
+                  );
 
                   return {
                     key: tb.key,
                     label: (
-                      <Space size={5}>
+                      <span className={isProdTab ? 'qs-tab-label qs-tab-label--prod' : 'qs-tab-label'}>
                         {tabIcon(tb.kind)}
                         <span>{tb.title}</span>
-                      </Space>
+                        {badgeAsset && (
+                          <EnvBadge
+                            env={badgeAsset.envTier}
+                            style={{ fontSize: 10, lineHeight: '14px', padding: '0 4px' }}
+                          />
+                        )}
+                      </span>
                     ),
                     closable: true,
                     children: content
@@ -2231,6 +2283,6 @@ export const WorkbenchPage: React.FC = () => {
         defaultAssetId={selectedAsset?.id}
         onClose={() => setWireProxyOpen(false)}
       />
-    </ProdWatermarkGuard>
+    </>
   );
 };

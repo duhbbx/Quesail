@@ -1,0 +1,13 @@
+apiVersion: v2
+name: quesail-web
+description: Production high-availability Helm chart for Quesail Web Database & Bastion Control Plane (multi-replica with PostgreSQL, Redis event bus, and S3/MinIO recording storage)
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+keywords:
+  - quesail
+  - database
+  - governance
+  - bastion
+  - sql
+home: https://github.com/quesail/quesail
