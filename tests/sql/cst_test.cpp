@@ -234,9 +234,10 @@ void testCstFoldingBreadcrumbsAndSelection() {
   const std::size_t off = sql.find("active = 1");
   assert(off != std::string::npos);
   const auto crumbs = computeCstBreadcrumbs(*red, off, sql);
-  assert(crumbs.size() >= 4);
+  assert(crumbs.size() >= 5);
   assert(crumbs.front().kind == SyntaxKind::Statement);
-  assert(crumbs.back().kind == SyntaxKind::WhereClause);
+  assert(crumbs[crumbs.size() - 2].kind == SyntaxKind::WhereClause);
+  assert(crumbs.back().kind == SyntaxKind::BinaryExpression);
 
   const auto chain = computeCstSelectionChain(*red, {off, off + 6});
   assert(chain.size() >= 3);
@@ -415,7 +416,7 @@ void testDeterministicEditingFuzzSuite1000Cases() {
         "DELETE FROM tmp WHERE id = 0;\n";
     IncrementalCstSession session(dialect, seedSql);
 
-    for (int step = 0; step < 125; ++step) {
+    for (int step = 0; step < 250; ++step) {
       const std::size_t curLen = session.text().size();
       std::size_t begin = 0;
       std::size_t end = 0;
@@ -474,9 +475,41 @@ void testDeterministicEditingFuzzSuite1000Cases() {
       ++totalCases;
     }
   }
-  assert(totalCases == 1000);
+  CST_REQUIRE(totalCases == 2000);
   std::cout << "Deterministic incremental CST editing fuzz suite passed ("
             << totalCases << " cases across " << dialects.size() << " dialects)\n";
+}
+
+void testPhase34ExpressionLevelCstNodes() {
+  const std::string sql =
+      "SELECT COALESCE(email, 'none') AS primary_email, "
+      "CASE WHEN active = 1 THEN 'yes' ELSE 'no' END AS flag "
+      "FROM users WHERE id = 42;";
+  const auto parsed = parseSqlCst(Dialect::PostgreSQL, sql);
+  CST_REQUIRE(parsed.green && parsed.green->toText() == sql);
+  const auto red = parsed.redRoot();
+  CST_REQUIRE(findKindRecursive(*red, SyntaxKind::SelectItemList));
+  CST_REQUIRE(countKindRecursive(*red, SyntaxKind::SelectItem) == 2);
+  CST_REQUIRE(findKindRecursive(*red, SyntaxKind::FunctionCall));
+  CST_REQUIRE(findKindRecursive(*red, SyntaxKind::ArgumentList));
+  CST_REQUIRE(findKindRecursive(*red, SyntaxKind::CaseExpression));
+  CST_REQUIRE(findKindRecursive(*red, SyntaxKind::BinaryExpression));
+
+  const auto crumbs = computeCstBreadcrumbs(*red, sql.find("'none'"), sql);
+  bool sawSelectItem = false, sawCall = false, sawArgList = false;
+  for (const auto &c : crumbs) {
+    if (c.kind == SyntaxKind::SelectItem) sawSelectItem = true;
+    if (c.kind == SyntaxKind::FunctionCall) sawCall = true;
+    if (c.kind == SyntaxKind::ArgumentList) sawArgList = true;
+  }
+  CST_REQUIRE(sawSelectItem && sawCall && sawArgList);
+
+  const auto caseCrumbs = computeCstBreadcrumbs(*red, sql.find("'yes'"), sql);
+  bool sawCase = false;
+  for (const auto &c : caseCrumbs) {
+    if (c.kind == SyntaxKind::CaseExpression) sawCase = true;
+  }
+  CST_REQUIRE(sawCase);
 }
 
 void testPhase32OptimizerQuickFixesAndInlayHints() {
@@ -574,6 +607,7 @@ int main() {
   testIncrementalCstReuseAndLatencyBudget();
   testDeterministicEditingFuzzSuite1000Cases();
   testPhase32OptimizerQuickFixesAndInlayHints();
-  std::cout << "quesail-sql-cst-tests (Phases 28-32) passed\n";
+  testPhase34ExpressionLevelCstNodes();
+  std::cout << "quesail-sql-cst-tests (Phases 28-34) passed\n";
   return 0;
 }

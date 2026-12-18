@@ -3,6 +3,8 @@
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
+#include "quesail/sql/lsp/server.hpp"
+#include "quesail/sql/optimizer/lint.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/interpreter.hpp"
 #include "quesail/sql/optimizer/materialized_view.hpp"
@@ -229,6 +231,8 @@ int main(int argc, char **argv) {
   std::optional<Dialect> dialect;
   SqlExtension extension = SqlExtension::None;
   bool ast = false, format = false, dumpStyle = false, optimize = false, evaluate = false;
+  bool lsp = false, lint = false;
+  std::string lintFormat = "text", lintConfigPath;
   std::string stylePath, preset = "Readable";
   std::optional<DialectProfile> emitDialect, convertDialect;
   std::string materializationPath;
@@ -264,10 +268,16 @@ int main(int argc, char **argv) {
                  "       quesail-sql --dialect postgresql --evaluate --exchange-key column "
                  "[--exchange-key column]... [--exchange-partitions 4] [file|-]\n"
                  "       quesail-sql --dialect postgresql --rewrite-materialized-view declarations.sql "
-                 "--verified-materialized-snapshot [--allow-partial-materialization] [query.sql|-]\n";
+                 "--verified-materialized-snapshot [--allow-partial-materialization] [query.sql|-]\n"
+                 "       quesail-sql --lsp [--dialect postgresql] [--lint-config file]\n"
+                 "       quesail-sql lint --dialect postgresql [--lint-format text|json|sarif] [--lint-config file] [file|-]\n";
   };
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
+    if (i == 1 && arg == "lint") {
+      lint = true;
+      continue;
+    }
     const auto isTargetVersion = arg.rfind("--target-", 0) == 0;
     const auto setting = arg.rfind("--", 0) == 0 ?
         versionOption(std::string_view(arg).substr(isTargetVersion ? 9 : 2)) : VersionOption::None;
@@ -365,6 +375,14 @@ int main(int argc, char **argv) {
       ast = true;
     else if (arg == "--model")
       ast = false;
+    else if (arg == "--lsp")
+      lsp = true;
+    else if (arg == "--lint")
+      lint = true;
+    else if (arg == "--lint-format" && i + 1 < argc)
+      lintFormat = argv[++i];
+    else if (arg == "--lint-config" && i + 1 < argc)
+      lintConfigPath = argv[++i];
     else if (path.empty() && (arg == "-" || arg.empty() || arg[0] != '-'))
       path = arg;
     else {
@@ -372,8 +390,14 @@ int main(int argc, char **argv) {
       return 2;
     }
   }
+  if (lsp && !dialect)
+    dialect = Dialect::PostgreSQL;
   if (!dialect) {
     usage();
+    return 2;
+  }
+  if (lintFormat != "text" && lintFormat != "json" && lintFormat != "sarif") {
+    std::cerr << "--lint-format must be text, json, or sarif\n";
     return 2;
   }
   if (names.oracleGroupByPositionEnabled &&
@@ -477,6 +501,35 @@ int main(int argc, char **argv) {
   options.extension = extension;
   options.calciteExtensions=calciteExtensions;
   options.mysqlIgnoreSpace=mysqlIgnoreSpace;
+
+  quesail::sql::optimizer::LintOptions lintOptions;
+  if (!lintConfigPath.empty()) {
+    std::ifstream cfg(lintConfigPath, std::ios::binary);
+    if (!cfg) {
+      std::cerr << "Cannot open lint config file\n";
+      return 2;
+    }
+    std::string cfgBytes((std::istreambuf_iterator<char>(cfg)),
+                         std::istreambuf_iterator<char>());
+    std::string errMsg;
+    auto parsed = quesail::sql::optimizer::LintOptions::parseJsonConfig(
+        cfgBytes, &errMsg);
+    if (!parsed) {
+      std::cerr << "Invalid lint config: " << errMsg << '\n';
+      return 2;
+    }
+    lintOptions = std::move(*parsed);
+  }
+  if (lsp) {
+    quesail::sql::lsp::LspServerOptions lspOpts;
+    lspOpts.defaultDialect = *dialect;
+    lspOpts.language = options;
+    lspOpts.names = names;
+    lspOpts.formatStyle = style;
+    lspOpts.lintOptions = lintOptions;
+    quesail::sql::lsp::SqlLspServer server(std::move(lspOpts));
+    return server.runStdioLoop(std::cin, std::cout);
+  }
   std::string source;
   char chunk[8192];
   while (input->read(chunk, sizeof(chunk)) || input->gcount()) {
@@ -549,6 +602,34 @@ int main(int argc, char **argv) {
                 << pos.byteColumn << ": " << diagnostic.message << '\n';
     }
   };
+  if (lint) {
+    std::vector<Diagnostic> allDiags = result->diagnostics;
+    if (lintOptions.enabled) {
+      auto lintDiags = quesail::sql::optimizer::lintSql(
+          *dialect, result->source.text(), *result, nullptr, names, lintOptions);
+      allDiags.insert(allDiags.end(),
+                      std::make_move_iterator(lintDiags.begin()),
+                      std::make_move_iterator(lintDiags.end()));
+    }
+    const std::string uri = path.empty() || path == "-" ? "<stdin>" : path;
+    if (lintFormat == "sarif") {
+      std::cout << quesail::sql::lsp::formatLintDiagnosticsAsSarif(
+                       uri, result->source.text(), allDiags)
+                << '\n';
+    } else if (lintFormat == "json") {
+      std::cout << quesail::sql::lsp::formatLintDiagnosticsAsJson(
+                       uri, result->source.text(), allDiags)
+                << '\n';
+    } else {
+      reportDiagnostics(allDiags);
+    }
+    const bool hasFailure = std::any_of(allDiags.begin(), allDiags.end(),
+                                        [](const Diagnostic &d) {
+      return d.severity == DiagnosticSeverity::Error ||
+             d.severity == DiagnosticSeverity::Warning;
+    });
+    return hasFailure ? 1 : 0;
+  }
   if (evaluate) {
     if (!result->ok()) {
       reportDiagnostics(result->diagnostics);

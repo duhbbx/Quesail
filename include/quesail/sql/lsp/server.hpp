@@ -1,0 +1,93 @@
+#pragma once
+
+#include "quesail/sql/compiler/catalog.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/compiler/symbol_graph.hpp"
+#include "quesail/sql/compiler/workspace_index.hpp"
+#include "quesail/sql/cst/syntax_tree.hpp"
+#include "quesail/sql/optimizer/lint.hpp"
+#include <istream>
+#include <memory>
+#include <optional>
+#include <ostream>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace quesail::sql::lsp {
+
+struct LspServerOptions {
+  compiler::Dialect defaultDialect = compiler::Dialect::PostgreSQL;
+  compiler::LanguageOptions language;
+  compiler::NameResolutionContext names;
+  compiler::FormatStyle formatStyle;
+  optimizer::LintOptions lintOptions;
+  compiler::MemoryCatalog catalog;
+};
+
+struct LspResponse {
+  // Outgoing JSON-RPC messages (replies or server notifications such as
+  // textDocument/publishDiagnostics), unframed JSON strings.
+  std::vector<std::string> outgoingJsonMessages;
+  bool shouldExit = false;
+  int exitCode = 0;
+};
+
+class SqlLspServer {
+public:
+  explicit SqlLspServer(LspServerOptions options = {});
+
+  LspServerOptions &options() { return options_; }
+  const LspServerOptions &options() const { return options_; }
+
+  compiler::SqlWorkspaceStubIndex &workspaceIndex() { return workspaceIndex_; }
+  const compiler::SqlWorkspaceStubIndex &workspaceIndex() const {
+    return workspaceIndex_;
+  }
+
+  // Handle a single unframed JSON-RPC 2.0 request/notification payload.
+  LspResponse handleMessage(std::string_view jsonRpcMessage);
+
+  // Blocking stdio transport loop using standard `Content-Length` framing.
+  int runStdioLoop(std::istream &in, std::ostream &out);
+
+  // Helpers exposed for unit testing and CLI reuse.
+  static bool readFramedMessage(std::istream &in, std::string &payloadOut);
+  static void writeFramedMessage(std::ostream &out, std::string_view payload);
+
+private:
+  struct OpenDocument {
+    std::string uri;
+    compiler::Dialect dialect = compiler::Dialect::PostgreSQL;
+    int version = 0;
+    std::string text;
+    std::shared_ptr<compiler::Compilation> compilation;
+    std::shared_ptr<const cst::GreenNode> greenCst;
+    std::vector<compiler::Diagnostic> diagnostics;
+  };
+
+  void reanalyzeDocument(OpenDocument &doc);
+  std::string buildPublishDiagnosticsNotification(const OpenDocument &doc) const;
+
+  LspServerOptions options_;
+  compiler::SqlWorkspaceStubIndex workspaceIndex_;
+  std::unordered_map<std::string, OpenDocument> documents_;
+  bool shutdownRequested_ = false;
+};
+
+// Format SQL compiler and lint diagnostics as a SARIF 2.1.0 JSON document.
+std::string formatLintDiagnosticsAsSarif(
+    std::string_view artifactUri,
+    std::string_view source,
+    const std::vector<compiler::Diagnostic> &diagnostics,
+    std::string_view toolVersion = "0.62.0");
+
+// Format SQL compiler and lint diagnostics as structured JSON.
+std::string formatLintDiagnosticsAsJson(
+    std::string_view artifactUri,
+    std::string_view source,
+    const std::vector<compiler::Diagnostic> &diagnostics);
+
+} // namespace quesail::sql::lsp

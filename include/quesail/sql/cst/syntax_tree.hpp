@@ -60,6 +60,14 @@ enum class SyntaxKind {
   ParenthesizedGroup,
   SubqueryExpression,
 
+  // Expression-level CST nodes
+  SelectItemList,
+  SelectItem,
+  FunctionCall,
+  ArgumentList,
+  CaseExpression,
+  BinaryExpression,
+
   // Local error recovery node preserving unexpected/unclosed spans
   ErrorNode
 };
