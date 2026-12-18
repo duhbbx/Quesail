@@ -46,6 +46,34 @@ func (s *Server) computeUserPendingCount(ctx context.Context, userID string, isS
 	return len(pending), nil
 }
 
+func (s *Server) computeUserRejectedInfo(ctx context.Context, userID string) (int, []string, error) {
+	if s.store == nil || userID == "" {
+		return 0, []string{}, nil
+	}
+	ids, err := s.store.ListUnreadRejectedTicketIDs(ctx, userID)
+	if err != nil {
+		return 0, nil, err
+	}
+	if ids == nil {
+		ids = []string{}
+	}
+	return len(ids), ids, nil
+}
+
+func (s *Server) pushUserRejectedCount(ctx context.Context, userID string) {
+	if s.events == nil || userID == "" {
+		return
+	}
+	cnt, ids, err := s.computeUserRejectedInfo(ctx, userID)
+	if err != nil {
+		return
+	}
+	s.events.PublishToUser(userID, "ticket.rejected_count", map[string]any{
+		"count":     cnt,
+		"ticketIds": ids,
+	})
+}
+
 func (s *Server) pushTicketEvents(tkt db.Ticket, reason string) {
 	s.notifyTicketAsync(tkt, reason)
 	if s.events == nil {
@@ -58,7 +86,8 @@ func (s *Server) pushTicketEvents(tkt db.Ticket, reason string) {
 		"reason":      reason,
 	})
 	users := s.events.ConnectedUsers()
-	if len(users) == 0 {
+	isRejected := reason == "rejected" || tkt.TicketState == "rejected"
+	if len(users) == 0 && !isRejected {
 		return
 	}
 	baseCtx := s.bgCtx
@@ -78,6 +107,33 @@ func (s *Server) pushTicketEvents(tkt db.Ticket, reason string) {
 			}
 			s.events.PublishToUser(u.UserID, "ticket.pending_count", map[string]any{
 				"count": cnt,
+			})
+		}
+		if isRejected && tkt.ApplicantID != "" && ctx.Err() == nil {
+			s.pushUserRejectedCount(ctx, tkt.ApplicantID)
+			var approverName, remark string
+			if s.store != nil {
+				if approvals, aErr := s.store.ListTicketApprovals(ctx, tkt.ID); aErr == nil {
+					for i := len(approvals) - 1; i >= 0; i-- {
+						if approvals[i].Decision == "reject" {
+							remark = approvals[i].Remark
+							if u, uErr := s.store.GetUserByID(ctx, approvals[i].ApproverID); uErr == nil {
+								approverName = u.DisplayName
+								if approverName == "" {
+									approverName = u.Username
+								}
+							}
+							break
+						}
+					}
+				}
+			}
+			s.events.PublishToUser(tkt.ApplicantID, "ticket.rejected", map[string]any{
+				"ticketId":     tkt.ID,
+				"ticketNo":     tkt.TicketNo,
+				"title":        tkt.Title,
+				"approverName": approverName,
+				"remark":       remark,
 			})
 		}
 	}()
@@ -137,6 +193,14 @@ func (s *Server) handleEventStreamSSE(w http.ResponseWriter, r *http.Request) {
 			Type:        "ticket.pending_count",
 			TimestampMs: time.Now().UnixMilli(),
 			Payload:     map[string]any{"count": cnt},
+		})
+	}
+	if rejCnt, rejIDs, err := s.computeUserRejectedInfo(r.Context(), p.User.ID); err == nil {
+		writeSSEPayload(w, flusher, events.Event{
+			ID:          fmt.Sprintf("%d-rej", time.Now().UnixMilli()),
+			Type:        "ticket.rejected_count",
+			TimestampMs: time.Now().UnixMilli(),
+			Payload:     map[string]any{"count": rejCnt, "ticketIds": rejIDs},
 		})
 	}
 

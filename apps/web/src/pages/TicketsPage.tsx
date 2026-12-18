@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Alert,
+  Badge,
   Button,
   Card,
   Descriptions,
@@ -355,7 +356,18 @@ const TicketImpactCard: React.FC<TicketImpactCardProps> = ({
 export const TicketsPage: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { assets, hasCapability, refreshPendingApprovalCount, setAccessRequestModalOpen } = useApp();
+  const {
+    assets,
+    hasCapability,
+    pendingApprovalCount,
+    unreadRejectedTicketCount,
+    unreadRejectedTicketIds,
+    refreshPendingApprovalCount,
+    ackRejectedTickets,
+    setAccessRequestModalOpen,
+    themeSpec
+  } = useApp();
+  const unreadRejectedSet = useMemo(() => new Set(unreadRejectedTicketIds), [unreadRejectedTicketIds]);
   const { t } = useI18n();
   const canApprove = hasCapability('ticket:approve');
   const canExecute = hasCapability('ticket:execute');
@@ -541,6 +553,9 @@ export const TicketsPage: React.FC = () => {
         .getTicket(targetId)
         .then((tk) => {
           setDetailTicket(tk);
+          if (tk.ticketState === 'rejected' || unreadRejectedSet.has(targetId)) {
+            void refreshPendingApprovalCount();
+          }
         })
         .catch(() => {
           // ignore missing ticket detail
@@ -1233,8 +1248,40 @@ export const TicketsPage: React.FC = () => {
                   onChange={(v) => setTicketScope(v as 'all' | 'mine' | 'pending_me')}
                   options={[
                     { value: 'all', label: '全部可见工单' },
-                    { value: 'mine', label: '我发起的' },
-                    { value: 'pending_me', label: '待我审批' }
+                    {
+                      value: 'mine',
+                      label: (
+                        <Space size={4} align="center">
+                          <span>我发起的</span>
+                          {unreadRejectedTicketCount > 0 && (
+                            <Badge
+                              count={unreadRejectedTicketCount}
+                              size="small"
+                              overflowCount={99}
+                              color={themeSpec.colors.danger}
+                              style={{ backgroundColor: themeSpec.colors.danger }}
+                            />
+                          )}
+                        </Space>
+                      )
+                    },
+                    {
+                      value: 'pending_me',
+                      label: (
+                        <Space size={4} align="center">
+                          <span>待我审批</span>
+                          {pendingApprovalCount > 0 && (
+                            <Badge
+                              count={pendingApprovalCount}
+                              size="small"
+                              overflowCount={99}
+                              color={themeSpec.colors.danger}
+                              style={{ backgroundColor: themeSpec.colors.danger }}
+                            />
+                          )}
+                        </Space>
+                      )
+                    }
                   ]}
                 />
               </>
@@ -1277,6 +1324,9 @@ export const TicketsPage: React.FC = () => {
               const tkt = await api.getTicket(ticketId);
               setSseLogs([]);
               setDetailTicket(tkt);
+              if (tkt.ticketState === 'rejected' || unreadRejectedSet.has(ticketId)) {
+                void refreshPendingApprovalCount();
+              }
             } catch (err) {
               showErrorModal({ key: 'open-release-ticket', title: '加载关联工单失败', error: err });
             }
@@ -1284,6 +1334,31 @@ export const TicketsPage: React.FC = () => {
         />
       ) : (
         <>
+      {unreadRejectedTicketCount > 0 && (
+        <Alert
+          type="error"
+          showIcon
+          message={`您有 ${unreadRejectedTicketCount} 条发起的工单审批被驳回`}
+          description="请查看审批意见并调整后重新提交，打开被驳回工单详情或点击右侧按钮即可清除未读提示。"
+          action={
+            <Space size={6}>
+              <Button
+                size="small"
+                danger
+                onClick={() => {
+                  setTicketScope('mine');
+                  setFilterState('rejected');
+                }}
+              >
+                查看被驳回工单
+              </Button>
+              <Button size="small" onClick={() => void ackRejectedTickets({ all: true })}>
+                全部标为已读
+              </Button>
+            </Space>
+          }
+        />
+      )}
 
       {myAccessRequests.length > 0 && (
         <Card
@@ -1446,10 +1521,22 @@ export const TicketsPage: React.FC = () => {
             {
               title: '状态',
               dataIndex: 'ticketState',
-              width: 155,
+              width: 170,
               render: (st: TicketState, r) => (
                 <Space direction="vertical" size={2}>
-                  <Tag color={STATE_COLOR[st] || 'default'}>{t(`tickets.state.${st}` as never)}</Tag>
+                  <Space size={4} wrap>
+                    <Tag color={STATE_COLOR[st] || 'default'} style={{ margin: 0 }}>
+                      {t(`tickets.state.${st}` as never)}
+                    </Tag>
+                    {st === 'rejected' && unreadRejectedSet.has(r.id) && (
+                      <Badge
+                        count="未读"
+                        size="small"
+                        color={themeSpec.colors.danger}
+                        style={{ backgroundColor: themeSpec.colors.danger }}
+                      />
+                    )}
+                  </Space>
                   {(r.schedExecMs ?? 0) > 0 ? (
                     <Tag color="purple" style={{ margin: 0, fontSize: 11 }}>
                       预约 {new Date(r.schedExecMs || 0).toLocaleString()}
@@ -1496,6 +1583,9 @@ export const TicketsPage: React.FC = () => {
                         }
                         setSseLogs([]);
                         setDetailTicket(detail);
+                        if (detail.ticketState === 'rejected' || unreadRejectedSet.has(record.id)) {
+                          void refreshPendingApprovalCount();
+                        }
                       } catch (err) {
                         showErrorModal({
                           key: `ticket-detail:${record.id}`,

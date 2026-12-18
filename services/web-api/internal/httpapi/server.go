@@ -290,6 +290,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/v1/tickets", s.rbac.Middleware("", s.handleListTickets))
 	mux.HandleFunc("GET /api/v1/tickets/pending-count", s.rbac.Middleware("", s.handlePendingTicketCount))
+	mux.HandleFunc("POST /api/v1/tickets/notifications/ack", s.rbac.Middleware("", s.handleAckTicketNotifications))
 	mux.HandleFunc("POST /api/v1/tickets", s.rbac.Middleware("", s.handleCreateTicket))
 	mux.HandleFunc("POST /api/v1/tickets/impact-preview", s.rbac.Middleware("query:read", s.handlePreviewTicketImpact))
 	mux.HandleFunc("GET /api/v1/tickets/{ticketId}", s.rbac.Middleware("", s.handleGetTicket))

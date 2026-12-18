@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   Avatar,
@@ -72,6 +72,7 @@ export const MainLayout: React.FC = () => {
     setChangePasswordModalOpen,
     triggerNewQuery,
     pendingApprovalCount,
+    unreadRejectedTicketCount,
     pendingAccessRequestCount,
     hasCapability,
     canAccessAdmin,
@@ -109,6 +110,17 @@ export const MainLayout: React.FC = () => {
 
   const isWorkbenchRoute = location.pathname === '/';
   const isFullBleedRoute = isWorkbenchRoute || location.pathname.startsWith('/admin');
+
+  useEffect(() => {
+    const onOpenTicket = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ ticketId?: string }>).detail;
+      if (detail?.ticketId) {
+        navigate('/tickets', { state: { openTicketId: detail.ticketId, ts: Date.now() } });
+      }
+    };
+    window.addEventListener('quesail:open-ticket', onOpenTicket);
+    return () => window.removeEventListener('quesail:open-ticket', onOpenTicket);
+  }, [navigate]);
 
   const handleNewQueryClick = () => {
     if (isWorkbenchRoute) {
@@ -356,14 +368,21 @@ export const MainLayout: React.FC = () => {
             const active = selectedKey === item.key;
             const pendingCount =
               item.key === '/tickets'
-                ? pendingApprovalCount
+                ? pendingApprovalCount + unreadRejectedTicketCount
                 : item.key === '/admin'
                 ? pendingAccessRequestCount
                 : 0;
             const tooltipTitle =
               item.key === '/admin'
-                ? `您有 ${pendingCount} 条待处理的库权限申请`
-                : `您有 ${pendingCount} 条待审批工单`;
+                ? `您有 ${pendingAccessRequestCount} 条待处理的库权限申请`
+                : item.key === '/tickets'
+                ? [
+                    pendingApprovalCount > 0 ? `${pendingApprovalCount} 条待审批工单` : '',
+                    unreadRejectedTicketCount > 0 ? `${unreadRejectedTicketCount} 条被驳回工单未读` : ''
+                  ]
+                    .filter(Boolean)
+                    .join('，') || '工单审批'
+                : item.label;
             const btn = (
               <button
                 key={item.key}

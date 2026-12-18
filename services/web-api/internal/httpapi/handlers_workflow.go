@@ -423,26 +423,90 @@ func (s *Server) handlePendingTicketCount(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
 			return
 		}
-		if len(projIDs) == 0 {
-			writeJSON(w, http.StatusOK, map[string]any{"count": 0})
+	}
+	pendingCount := 0
+	if canApproveAll || len(projIDs) > 0 {
+		items, err := s.store.ListTickets(r.Context(), db.TicketFilter{
+			ProjectIDs: projIDs,
+			State:      "pending",
+			Limit:      500,
+		})
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+			return
+		}
+		pending, err := s.ticket.FilterPendingForUser(r.Context(), items, p.User.ID, p.IsSuperAdmin)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+			return
+		}
+		pendingCount = len(pending)
+	}
+	rejCnt, rejIDs, err := s.computeUserRejectedInfo(r.Context(), p.User.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"count":             pendingCount,
+		"pendingCount":      pendingCount,
+		"rejectedCount":     rejCnt,
+		"rejectedTicketIds": rejIDs,
+	})
+}
+
+func (s *Server) handleAckTicketNotifications(w http.ResponseWriter, r *http.Request) {
+	p, _ := rbac.FromContext(r.Context())
+	var req struct {
+		TicketID  string   `json:"ticketId"`
+		TicketIDs []string `json:"ticketIds"`
+		All       bool     `json:"all"`
+	}
+	if r.ContentLength != 0 {
+		if err := decodeJSON(r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
 	}
-	items, err := s.store.ListTickets(r.Context(), db.TicketFilter{
-		ProjectIDs: projIDs,
-		State:      "pending",
-		Limit:      500,
+	var targetIDs []string
+	if id := strings.TrimSpace(req.TicketID); id != "" {
+		targetIDs = append(targetIDs, id)
+	}
+	for _, id := range req.TicketIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			targetIDs = append(targetIDs, trimmed)
+		}
+	}
+	acked := 0
+	if req.All || len(targetIDs) == 0 {
+		n, err := s.store.AckAllRejectedTickets(r.Context(), p.User.ID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "ack_failed", err.Error())
+			return
+		}
+		acked = n
+	} else {
+		for _, id := range targetIDs {
+			tkt, err := s.store.GetTicketByID(r.Context(), id)
+			if err != nil || tkt.ApplicantID != p.User.ID {
+				continue
+			}
+			if err := s.store.AckTicketNotification(r.Context(), p.User.ID, tkt.ID, "rejected"); err == nil {
+				acked++
+			}
+		}
+	}
+	s.pushUserRejectedCount(r.Context(), p.User.ID)
+	rejCnt, rejIDs, err := s.computeUserRejectedInfo(r.Context(), p.User.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"acknowledged":      acked,
+		"rejectedCount":     rejCnt,
+		"rejectedTicketIds": rejIDs,
 	})
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
-		return
-	}
-	pending, err := s.ticket.FilterPendingForUser(r.Context(), items, p.User.ID, p.IsSuperAdmin)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"count": len(pending)})
 }
 
 func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
@@ -505,6 +569,10 @@ func (s *Server) handleGetTicket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "forbidden", "无权查看该工单详情")
 		return
 	}
+	if detail.Ticket.ApplicantID == p.User.ID && detail.Ticket.TicketState == "rejected" {
+		_ = s.store.AckTicketNotification(r.Context(), p.User.ID, detail.Ticket.ID, "rejected")
+		s.pushUserRejectedCount(r.Context(), p.User.ID)
+	}
 	s.enrichTicketDetail(r.Context(), &detail)
 	writeJSON(w, http.StatusOK, detail)
 }
@@ -525,16 +593,20 @@ func (s *Server) handleApproveTicket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "approve_failed", err.Error())
 		return
 	}
+	eventReason := "approved"
+	if updated.TicketState == "rejected" || req.Decision == "reject" {
+		eventReason = "rejected"
+	}
 	if detail, dErr := s.ticket.GetDetail(r.Context(), updated.ID); dErr == nil {
 		s.enrichTicketDetail(r.Context(), &detail)
-		s.pushTicketEvents(detail.Ticket, "approved")
+		s.pushTicketEvents(detail.Ticket, eventReason)
 		writeJSON(w, http.StatusOK, detail)
 		return
 	}
 	single := []db.Ticket{updated}
 	s.enrichTickets(r.Context(), single)
 	updated = single[0]
-	s.pushTicketEvents(updated, "approved")
+	s.pushTicketEvents(updated, eventReason)
 	writeJSON(w, http.StatusOK, map[string]any{"ticket": updated})
 }
 

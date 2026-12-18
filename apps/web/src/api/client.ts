@@ -1743,8 +1743,26 @@ export const api = {
     return normalizeTicket(raw);
   },
 
-  getPendingApprovalCount: async (): Promise<{ count: number }> =>
-    request<{ count: number }>('/tickets/pending-count'),
+  getPendingApprovalCount: async (): Promise<{
+    count: number;
+    pendingCount?: number;
+    rejectedCount?: number;
+    rejectedTicketIds?: string[];
+  }> => request('/tickets/pending-count'),
+
+  ackTicketNotifications: async (payload?: {
+    ticketId?: string;
+    ticketIds?: string[];
+    all?: boolean;
+  }): Promise<{
+    acknowledged: number;
+    rejectedCount: number;
+    rejectedTicketIds: string[];
+  }> =>
+    request('/tickets/notifications/ack', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? { all: true })
+    }),
 
   createRollbackTicket: async (ticketId: string): Promise<TicketItem> => {
     const raw = await request<RawRecord>(`/tickets/${ticketId}/rollback`, { method: 'POST' });

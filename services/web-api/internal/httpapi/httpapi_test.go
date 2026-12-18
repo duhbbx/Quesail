@@ -2578,3 +2578,235 @@ func TestPlatformPreferencesLifecycleAndRBAC(t *testing.T) {
 		t.Fatalf("expected reset defaults, got %+v", getOut.Preferences)
 	}
 }
+
+func TestTicketRejectedNotificationAndAck(t *testing.T) {
+	ts, st, _ := setupTestServer(t)
+	client := ts.Client()
+
+	resp, raw := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/bootstrap", "", map[string]any{
+		"username": "admin", "displayName": "Super Admin", "email": "admin@quesail.io", "password": "AdminPass123!",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("bootstrap failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var boot struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &boot)
+
+	devRole, _ := st.GetRoleByCode(context.Background(), "developer")
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users", boot.AccessToken, map[string]any{
+		"username": "emp1", "displayName": "Employee One", "email": "emp1@quesail.io",
+		"password": "EmpStrong!2026", "mustResetPw": false, "roleIds": []string{devRole.ID},
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create emp1 failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/login", "", map[string]any{
+		"mode": "local", "username": "emp1", "password": "EmpStrong!2026",
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("login emp1 failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var empTok struct {
+		AccessToken string  `json:"accessToken"`
+		User        db.User `json:"user"`
+	}
+	_ = json.Unmarshal(raw, &empTok)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/projects", boot.AccessToken, map[string]any{
+		"projCode": "rejproj", "projName": "Reject Notify Project",
+	})
+	var projOut struct {
+		Project db.Project `json:"project"`
+	}
+	_ = json.Unmarshal(raw, &projOut)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets", boot.AccessToken, map[string]any{
+		"projectId": projOut.Project.ID, "assetName": "app-pg", "assetKind": "database",
+		"driverKey": "postgresql", "envTier": "prod", "host": "127.0.0.1", "port": 5432, "dbName": "app",
+	})
+	var assetOut struct {
+		Asset db.Asset `json:"asset"`
+	}
+	_ = json.Unmarshal(raw, &assetOut)
+
+	// Grant emp1 access directly via user_asset_grant (with zero project membership, testing the non-project pending-count path too).
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users/"+empTok.User.ID+"/grants", boot.AccessToken, map[string]any{
+		"assetId": assetOut.Asset.ID, "databaseName": "app", "schemaName": "public", "accessMode": "read",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create grant failed (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	g := workflow.Graph{
+		Nodes: []workflow.Node{
+			{ID: "s", Type: "quesailNode", Data: workflow.NodeData{Kind: workflow.NodeStart}},
+			{ID: "a", Type: "quesailNode", Data: workflow.NodeData{Kind: workflow.NodeApproval, Mode: workflow.ApprovalSingle, AssigneeRoles: []string{"dba"}}},
+			{ID: "e", Type: "quesailNode", Data: workflow.NodeData{Kind: workflow.NodeEnd}},
+		},
+		Edges: []workflow.Edge{
+			{ID: "e1", Source: "s", Target: "a"},
+			{ID: "e2", Source: "a", Target: "e"},
+		},
+	}
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workflows", boot.AccessToken, map[string]any{
+		"tplName": "Rej Flow", "isEnabled": true, "graph": g,
+	})
+	var wf struct {
+		Template db.WorkflowTemplate `json:"template"`
+	}
+	_ = json.Unmarshal(raw, &wf)
+	_, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workflows/"+wf.Template.ID+"/publish", boot.AccessToken, map[string]any{})
+
+	// Connect employee SSE stream.
+	sseCtx, sseCancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer sseCancel()
+	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/api/v1/events/stream", nil)
+	sseReq.Header.Set("Authorization", "Bearer "+empTok.AccessToken)
+	sseResp, err := client.Do(sseReq)
+	if err != nil || sseResp.StatusCode != 200 {
+		t.Fatalf("open emp SSE failed: resp=%v err=%v", sseResp, err)
+	}
+	defer sseResp.Body.Close()
+
+	type sseMsg struct {
+		Event string
+		Data  string
+	}
+	evCh := make(chan sseMsg, 32)
+	go func() {
+		scanner := bufio.NewScanner(sseResp.Body)
+		curEv := ""
+		for scanner.Scan() {
+			line := scanner.Text()
+			if strings.HasPrefix(line, "event: ") {
+				curEv = strings.TrimPrefix(line, "event: ")
+			} else if strings.HasPrefix(line, "data: ") && curEv != "" {
+				evCh <- sseMsg{Event: curEv, Data: strings.TrimPrefix(line, "data: ")}
+				curEv = ""
+			}
+		}
+	}()
+	var buffered []sseMsg
+	waitEvent := func(want string, pred func(string) bool) sseMsg {
+		for idx, m := range buffered {
+			if m.Event == want && (pred == nil || pred(m.Data)) {
+				buffered = append(buffered[:idx], buffered[idx+1:]...)
+				return m
+			}
+		}
+		deadline := time.After(3 * time.Second)
+		for {
+			select {
+			case m := <-evCh:
+				if m.Event == want && (pred == nil || pred(m.Data)) {
+					return m
+				}
+				buffered = append(buffered, m)
+			case <-deadline:
+				t.Fatalf("timed out waiting for SSE event %q (buffered=%d)", want, len(buffered))
+			}
+		}
+	}
+	waitEvent("connected", nil)
+	waitEvent("ticket.rejected_count", nil)
+
+	// 1. Employee submits ticket #1, admin rejects with remark.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/tickets", empTok.AccessToken, map[string]any{
+		"ticketKind": "dml_change", "projectId": projOut.Project.ID, "assetId": assetOut.Asset.ID,
+		"title": "工单被驳回通知测试1", "workflowTplId": wf.Template.ID,
+		"payload": map[string]any{"database": "app", "schema": "public", "sql": "UPDATE public.orders SET status = 'X' WHERE id = 1;"},
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create ticket 1 failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var tkt1Out struct {
+		Ticket db.Ticket `json:"ticket"`
+	}
+	_ = json.Unmarshal(raw, &tkt1Out)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/tickets/"+tkt1Out.Ticket.ID+"/approve", boot.AccessToken, map[string]any{
+		"decision": "reject", "remark": "不符合命名规范",
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("reject ticket 1 failed (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	// 2. Employee receives ticket.rejected & ticket.rejected_count (count=1) over SSE, and pending-count returns rejectedCount=1.
+	rejEv := waitEvent("ticket.rejected", func(data string) bool {
+		return strings.Contains(data, tkt1Out.Ticket.ID)
+	})
+	if !strings.Contains(rejEv.Data, "不符合命名规范") {
+		t.Fatalf("expected ticket.rejected payload to include remark, got: %s", rejEv.Data)
+	}
+	waitEvent("ticket.rejected_count", func(data string) bool {
+		return strings.Contains(data, `"count":1`)
+	})
+
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/tickets/pending-count", empTok.AccessToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("pending-count failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var cntOut struct {
+		Count             int      `json:"count"`
+		RejectedCount     int      `json:"rejectedCount"`
+		RejectedTicketIDs []string `json:"rejectedTicketIds"`
+	}
+	_ = json.Unmarshal(raw, &cntOut)
+	if cntOut.RejectedCount != 1 || len(cntOut.RejectedTicketIDs) != 1 || cntOut.RejectedTicketIDs[0] != tkt1Out.Ticket.ID {
+		t.Fatalf("expected rejectedCount=1 for ticket 1, got %+v", cntOut)
+	}
+
+	// 3. Employee opens ticket 1 detail -> auto-acknowledges -> rejectedCount becomes 0.
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/tickets/"+tkt1Out.Ticket.ID, empTok.AccessToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("get ticket 1 failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	waitEvent("ticket.rejected_count", func(data string) bool {
+		return strings.Contains(data, `"count":0`)
+	})
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/tickets/pending-count", empTok.AccessToken, nil)
+	_ = json.Unmarshal(raw, &cntOut)
+	if cntOut.RejectedCount != 0 || len(cntOut.RejectedTicketIDs) != 0 {
+		t.Fatalf("expected rejectedCount=0 after viewing rejected ticket detail, got %+v", cntOut)
+	}
+
+	// 4. Second rejected ticket -> ack via POST /api/v1/tickets/notifications/ack {"all": true}.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/tickets", empTok.AccessToken, map[string]any{
+		"ticketKind": "dml_change", "projectId": projOut.Project.ID, "assetId": assetOut.Asset.ID,
+		"title": "工单被驳回通知测试2", "workflowTplId": wf.Template.ID,
+		"payload": map[string]any{"database": "app", "schema": "public", "sql": "UPDATE public.orders SET status = 'Y' WHERE id = 2;"},
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create ticket 2 failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var tkt2Out struct {
+		Ticket db.Ticket `json:"ticket"`
+	}
+	_ = json.Unmarshal(raw, &tkt2Out)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/tickets/"+tkt2Out.Ticket.ID+"/approve", boot.AccessToken, map[string]any{
+		"decision": "reject", "remark": "缺少回滚说明",
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("reject ticket 2 failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	waitEvent("ticket.rejected_count", func(data string) bool {
+		return strings.Contains(data, `"count":1`)
+	})
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/tickets/notifications/ack", empTok.AccessToken, map[string]any{"all": true})
+	if resp.StatusCode != 200 {
+		t.Fatalf("ack all failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var ackOut struct {
+		Acknowledged      int      `json:"acknowledged"`
+		RejectedCount     int      `json:"rejectedCount"`
+		RejectedTicketIDs []string `json:"rejectedTicketIds"`
+	}
+	_ = json.Unmarshal(raw, &ackOut)
+	if ackOut.Acknowledged != 1 || ackOut.RejectedCount != 0 || len(ackOut.RejectedTicketIDs) != 0 {
+		t.Fatalf("expected acknowledged=1 and rejectedCount=0, got %+v", ackOut)
+	}
+}

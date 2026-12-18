@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { message, notification } from 'antd';
+import { Button, message, notification } from 'antd';
 import {
   api,
   getAccessToken,
@@ -175,6 +175,9 @@ interface AppContextValue {
   resetUserPreferences: () => Promise<void>;
   pendingApprovalCount: number;
   refreshPendingApprovalCount: () => Promise<void>;
+  unreadRejectedTicketCount: number;
+  unreadRejectedTicketIds: string[];
+  ackRejectedTickets: (payload?: { ticketId?: string; ticketIds?: string[]; all?: boolean }) => Promise<void>;
   pendingAccessRequestCount: number;
   refreshPendingAccessRequestCount: () => Promise<void>;
   realtimeStatus: RealtimeStatus;
@@ -210,6 +213,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [userPreferences, setUserPreferences] = useState<UserWorkbenchPreferences>({});
   const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
   const prevPendingApprovalRef = useRef<number | null>(null);
+  const [unreadRejectedTicketCount, setUnreadRejectedTicketCount] = useState(0);
+  const [unreadRejectedTicketIds, setUnreadRejectedTicketIds] = useState<string[]>([]);
   const [pendingAccessRequestCount, setPendingAccessRequestCount] = useState(0);
   const [realtimeStatus, setRealtimeStatus] = useState<RealtimeStatus>('idle');
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -458,17 +463,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!getAccessToken() || userRef.current?.mustResetPw) {
       prevPendingApprovalRef.current = null;
       setPendingApprovalCount(0);
+      setUnreadRejectedTicketCount(0);
+      setUnreadRejectedTicketIds([]);
       return;
     }
     try {
       const res = await api.getPendingApprovalCount();
-      const nextCount = Number(res?.count || 0);
+      const nextCount = Number(res?.pendingCount ?? res?.count ?? 0);
       prevPendingApprovalRef.current = nextCount;
       setPendingApprovalCount(nextCount);
+      const nextRejIds = Array.isArray(res?.rejectedTicketIds) ? res.rejectedTicketIds : [];
+      setUnreadRejectedTicketIds(nextRejIds);
+      setUnreadRejectedTicketCount(
+        typeof res?.rejectedCount === 'number' ? res.rejectedCount : nextRejIds.length
+      );
     } catch {
       // ignore
     }
   }, []);
+
+  const ackRejectedTickets = useCallback(
+    async (payload?: { ticketId?: string; ticketIds?: string[]; all?: boolean }) => {
+      if (!getAccessToken() || userRef.current?.mustResetPw) {
+        return;
+      }
+      try {
+        const res = await api.ackTicketNotifications(payload);
+        const ids = Array.isArray(res?.rejectedTicketIds) ? res.rejectedTicketIds : [];
+        setUnreadRejectedTicketIds(ids);
+        setUnreadRejectedTicketCount(
+          typeof res?.rejectedCount === 'number' ? res.rejectedCount : ids.length
+        );
+      } catch {
+        // ignore
+      }
+    },
+    []
+  );
 
   const refreshPendingAccessRequestCount = useCallback(async () => {
     if (!getAccessToken() || userRef.current?.mustResetPw) {
@@ -538,6 +569,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     if (!user || user.mustResetPw) {
       prevPendingApprovalRef.current = null;
+      setUnreadRejectedTicketCount(0);
+      setUnreadRejectedTicketIds([]);
       realtimeEvents.stop();
       sqlLspClient.disconnect();
       return;
@@ -559,6 +592,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         prevPendingApprovalRef.current = nextCount;
         setPendingApprovalCount(nextCount);
       }
+    });
+    const unsubRejectedCount = realtimeEvents.on<{ count?: number; ticketIds?: string[] }>(
+      'ticket.rejected_count',
+      (payload) => {
+        if (!payload) return;
+        const ids = Array.isArray(payload.ticketIds) ? payload.ticketIds : [];
+        setUnreadRejectedTicketIds(ids);
+        setUnreadRejectedTicketCount(typeof payload.count === 'number' ? payload.count : ids.length);
+      }
+    );
+    const unsubRejected = realtimeEvents.on<{
+      ticketId?: string;
+      ticketNo?: string;
+      title?: string;
+      approverName?: string;
+      remark?: string;
+    }>('ticket.rejected', (payload) => {
+      if (!payload?.ticketId) return;
+      const key = `quesail-ticket-rejected-${payload.ticketId}`;
+      const descParts = [
+        payload.title ? `工单「${payload.title}」` : '',
+        payload.approverName ? `由 ${payload.approverName} 驳回` : '已被审批人驳回',
+        payload.remark ? `，原因：${payload.remark}` : ''
+      ].filter(Boolean);
+      notification.error({
+        key,
+        message: `工单 ${payload.ticketNo || ''} 审批被驳回`,
+        description: descParts.join(''),
+        placement: 'topRight',
+        duration: 8,
+        btn: (
+          <Button
+            type="primary"
+            danger
+            size="small"
+            onClick={() => {
+              notification.destroy(key);
+              window.dispatchEvent(
+                new CustomEvent('quesail:open-ticket', { detail: { ticketId: payload.ticketId } })
+              );
+            }}
+          >
+            查看详情
+          </Button>
+        )
+      });
     });
     const unsubAccessPending = realtimeEvents.on<{ count?: number }>('access_request.pending_count', (payload) => {
       if (payload && typeof payload.count === 'number') {
@@ -588,6 +667,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setUser(null);
       prevPendingApprovalRef.current = null;
       setPendingApprovalCount(0);
+      setUnreadRejectedTicketCount(0);
+      setUnreadRejectedTicketIds([]);
       setPendingAccessRequestCount(0);
       realtimeEvents.stop();
       sqlLspClient.disconnect();
@@ -612,6 +693,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       unsubStatus();
       unsubPending();
+      unsubRejectedCount();
+      unsubRejected();
       unsubAccessPending();
       unsubGrantsUpdated();
       unsubPrefsUpdated();
@@ -627,6 +710,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setUser(null);
       prevPendingApprovalRef.current = null;
       setPendingApprovalCount(0);
+      setUnreadRejectedTicketCount(0);
+      setUnreadRejectedTicketIds([]);
       setPendingAccessRequestCount(0);
       realtimeEvents.stop();
       sqlLspClient.disconnect();
@@ -682,6 +767,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setUserPreferences({});
     prevPendingApprovalRef.current = null;
     setPendingApprovalCount(0);
+    setUnreadRejectedTicketCount(0);
+    setUnreadRejectedTicketIds([]);
     setPendingAccessRequestCount(0);
     setAccessRequestModalOpen(false);
     setChangePasswordModalOpen(false);
@@ -724,6 +811,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       resetUserPreferences,
       pendingApprovalCount,
       refreshPendingApprovalCount,
+      unreadRejectedTicketCount,
+      unreadRejectedTicketIds,
+      ackRejectedTickets,
       pendingAccessRequestCount,
       refreshPendingAccessRequestCount,
       realtimeStatus,
@@ -768,6 +858,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       resetUserPreferences,
       pendingApprovalCount,
       refreshPendingApprovalCount,
+      unreadRejectedTicketCount,
+      unreadRejectedTicketIds,
+      ackRejectedTickets,
       pendingAccessRequestCount,
       refreshPendingAccessRequestCount,
       realtimeStatus,

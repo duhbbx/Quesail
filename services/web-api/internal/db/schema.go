@@ -207,6 +207,15 @@ func CoreTables() []TableSpec {
 			},
 		},
 		{
+			Name: "ticket_notification_ack",
+			Columns: []ColumnSpec{
+				{Name: "user_id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "ticket_id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "ack_state", Type: "VARCHAR(24)", NotNull: true, PrimaryKey: true},
+				{Name: "ack_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
+		{
 			Name: "inspect_schedule",
 			Columns: []ColumnSpec{
 				{Name: "id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
@@ -683,6 +692,7 @@ func CoreIndexes() []IndexSpec {
 		{Name: "idx_tkt_proj", Table: "sql_ticket", Columns: []string{"project_id"}},
 		{Name: "idx_tkt_state", Table: "sql_ticket", Columns: []string{"ticket_state"}},
 		{Name: "idx_ta_tkt", Table: "ticket_approval", Columns: []string{"ticket_id"}},
+		{Name: "idx_tna_user", Table: "ticket_notification_ack", Columns: []string{"user_id", "ack_state"}},
 		{Name: "idx_is_asset", Table: "inspect_schedule", Columns: []string{"asset_id"}},
 		{Name: "idx_ir_asset", Table: "inspect_report", Columns: []string{"asset_id"}},
 		{Name: "idx_ir_time", Table: "inspect_report", Columns: []string{"captured_ms"}},
