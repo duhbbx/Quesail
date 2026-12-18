@@ -746,6 +746,209 @@ void testPhase47LspWatchedFilesPrepareRenameAndCallHierarchy() {
   fs::remove_all(tempRoot, ec);
 }
 
+void testPhase48LspLosslessFullDocumentFormatting() {
+  lsp::SqlLspServer srv;
+  const std::string uri = "file:///workspace/full_fmt.sql";
+  srv.handleMessage(
+      R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":")" +
+      uri + R"(","languageId":"postgresql","version":1,"text":"-- top banner\nselect /* keep-inline */ id, email -- tail sel\nfrom users where id=1 -- tail where\n;select 2;"}}})");
+  const auto rFmt = srv.handleMessage(
+      R"({"jsonrpc":"2.0","id":48,"method":"textDocument/formatting","params":{"textDocument":{"uri":")" +
+      uri + R"("}}})");
+  LSP_REQUIRE(rFmt.outgoingJsonMessages.size() == 1);
+  const std::string &reply = rFmt.outgoingJsonMessages[0];
+  LSP_REQUIRE(reply.find("-- top banner") != std::string::npos);
+  LSP_REQUIRE(reply.find("/* keep-inline */") != std::string::npos);
+  LSP_REQUIRE(reply.find("-- tail sel") != std::string::npos);
+  LSP_REQUIRE(reply.find("-- tail where") != std::string::npos);
+  LSP_REQUIRE(reply.find("SELECT /* keep-inline */") != std::string::npos);
+}
+
+void testPhase49MultiCteAndRoutineMemberEarlyCutoff() {
+  CatalogSetup cat;
+  compiler::LanguageOptions langOpts;
+  compiler::NameResolutionContext names{"", "public", compiler::Dialect::PostgreSQL};
+  optimizer::LintOptions lintOpts;
+  optimizer::StatementCompilationCache cache;
+
+  // 1. 10-CTE query: edit WHERE inside CTE #6 -> 9 hits, 1 miss; change CTE #6 projection -> 5 hits, 5 misses
+  {
+    std::string sql = "WITH\n";
+    for (int i = 1; i <= 10; ++i) {
+      sql += "  c" + std::to_string(i) + " AS (SELECT id FROM " +
+             (i == 1 ? std::string("users") : ("c" + std::to_string(i - 1))) +
+             " WHERE id = " + std::to_string(i) + ")";
+      if (i < 10) sql += ",";
+      sql += "\n";
+    }
+    sql += "SELECT id FROM c10;";
+
+    cst::IncrementalCstSession session(compiler::Dialect::PostgreSQL, sql, langOpts);
+    const auto stmtNode = [&]() -> std::shared_ptr<const cst::GreenNode> {
+      for (const auto &c : session.greenRoot()->children) {
+        if (std::holds_alternative<std::shared_ptr<const cst::GreenNode>>(c)) {
+          return std::get<std::shared_ptr<const cst::GreenNode>>(c);
+        }
+      }
+      return nullptr;
+    }();
+    LSP_REQUIRE(stmtNode != nullptr);
+
+    const auto a1 = cache.analyzeMultiCteStatement(
+        stmtNode, session.text(), compiler::Dialect::PostgreSQL, langOpts,
+        &cat.snapshot, 1, names, lintOpts);
+    LSP_REQUIRE(a1.usedEarlyCutoff);
+    LSP_REQUIRE(a1.cteCacheHits == 0);
+    LSP_REQUIRE(a1.cteCacheMisses == 10);
+
+    // Edit WHERE filter inside CTE #6 -> output signature unchanged -> 9 hits + 1 miss
+    const std::size_t where6 = session.text().find("WHERE id = 6)");
+    LSP_REQUIRE(where6 != std::string::npos);
+    session.applyEdit({{where6 + 11, where6 + 12}, "666"});
+    const auto stmtNode2 =
+        std::get<std::shared_ptr<const cst::GreenNode>>(session.greenRoot()->children.front());
+    const auto a2 = cache.analyzeMultiCteStatement(
+        stmtNode2, session.text(), compiler::Dialect::PostgreSQL, langOpts,
+        &cat.snapshot, 1, names, lintOpts);
+    LSP_REQUIRE(a2.usedEarlyCutoff);
+    LSP_REQUIRE(a2.cteCacheHits == 9);
+    LSP_REQUIRE(a2.cteCacheMisses == 1);
+
+    // Edit CTE #6's SELECT projection list (WHERE unchanged) -> c1..c5 stay cached (5 hits), c6..c10 recompute (5 misses)
+    // Add email to c1..c6? Only c6 selecting email needs email to exist in c5 (or select literal 'tag' as extra)
+    const std::size_t sel6 = session.text().find("SELECT id FROM c5 WHERE id = 666");
+    LSP_REQUIRE(sel6 != std::string::npos);
+    session.applyEdit({{sel6 + 9, sel6 + 9}, ", 'x' AS tag"});
+    const auto stmtNode3 =
+        std::get<std::shared_ptr<const cst::GreenNode>>(session.greenRoot()->children.front());
+    const auto a3 = cache.analyzeMultiCteStatement(
+        stmtNode3, session.text(), compiler::Dialect::PostgreSQL, langOpts,
+        &cat.snapshot, 1, names, lintOpts);
+    LSP_REQUIRE(a3.usedEarlyCutoff);
+    LSP_REQUIRE(a3.cteCacheHits == 5);
+    LSP_REQUIRE(a3.cteCacheMisses == 5);
+  }
+
+  // 2. Oracle Package Body with 5 procedures: edit proc #3 body -> 4 hits, 1 miss
+  {
+    auto makePkg = [](int p3DeadVal) {
+      std::string s = "CREATE OR REPLACE PACKAGE BODY pkg_ops IS\n";
+      for (int i = 1; i <= 5; ++i) {
+        const int val = (i == 3) ? p3DeadVal : i;
+        s += "  PROCEDURE p" + std::to_string(i) + " IS\n"
+             "    v_dead NUMBER := " + std::to_string(val) + ";\n"
+             "  BEGIN\n"
+             "    NULL;\n"
+             "  END p" + std::to_string(i) + ";\n";
+      }
+      s += "END pkg_ops;";
+      return s;
+    };
+
+    const compiler::NameResolutionContext oraNames{"", "public", compiler::Dialect::Oracle};
+    const std::string pkg1 = makePkg(30);
+    const auto r1 = cache.analyzeProceduralRoutineCached(
+        compiler::Dialect::Oracle, pkg1, langOpts, &cat.snapshot, oraNames, lintOpts);
+    LSP_REQUIRE(r1.usedCache);
+    LSP_REQUIRE(r1.blockHits == 0);
+    LSP_REQUIRE(r1.blockMisses == 5);
+    LSP_REQUIRE(r1.diagnostics.size() >= 5);
+
+    const std::string pkg2 = makePkg(333);
+    const auto r2 = cache.analyzeProceduralRoutineCached(
+        compiler::Dialect::Oracle, pkg2, langOpts, &cat.snapshot, oraNames, lintOpts);
+    LSP_REQUIRE(r2.usedCache);
+    LSP_REQUIRE(r2.blockHits == 4);
+    LSP_REQUIRE(r2.blockMisses == 1);
+    LSP_REQUIRE(r2.diagnostics.size() == r1.diagnostics.size());
+    for (const auto &d : r2.diagnostics) {
+      LSP_REQUIRE(d.range.end <= pkg2.size());
+    }
+  }
+}
+
+void testPhase50LspSchemaMigrationCodeAction() {
+  CatalogSetup cat;
+  lsp::LspServerOptions opts;
+  opts.defaultDialect = compiler::Dialect::PostgreSQL;
+  opts.names = {"", "public", compiler::Dialect::PostgreSQL};
+  opts.catalog = cat.snapshot;
+  lsp::SqlLspServer server(opts);
+
+  server.handleMessage(
+      R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})");
+  server.handleMessage(
+      R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///mig.sql","languageId":"sql","version":1,"text":"SELECT u.id, u.email FROM users u;\n"}}})");
+
+  const auto rAct = server.handleMessage(
+      R"({"jsonrpc":"2.0","id":2,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"file:///mig.sql"},"range":{"start":{"line":0,"character":26},"end":{"line":0,"character":31}},"context":{"diagnostics":[]}}})");
+  LSP_REQUIRE(rAct.outgoingJsonMessages.size() == 1);
+  const std::string &msg = rAct.outgoingJsonMessages[0];
+  LSP_REQUIRE(msg.find("\"kind\":\"refactor.rewrite\"") != std::string::npos);
+  LSP_REQUIRE(msg.find("ALTER TABLE") != std::string::npos);
+  LSP_REQUIRE(msg.find("RENAME TO") != std::string::npos);
+}
+
+void testPhase51LspHighlightLinkedEditingAndCodeLens() {
+  CatalogSetup cat;
+  lsp::LspServerOptions opts;
+  opts.defaultDialect = compiler::Dialect::PostgreSQL;
+  opts.names = {"", "public", compiler::Dialect::PostgreSQL};
+  opts.catalog = cat.snapshot;
+  lsp::SqlLspServer server(opts);
+
+  // 1. initialize advertises documentHighlightProvider, linkedEditingRangeProvider, codeLensProvider
+  {
+    const auto rInit = server.handleMessage(
+        R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})");
+    LSP_REQUIRE(rInit.outgoingJsonMessages.size() == 1);
+    const std::string &msg = rInit.outgoingJsonMessages[0];
+    LSP_REQUIRE(msg.find("\"documentHighlightProvider\":true") != std::string::npos);
+    LSP_REQUIRE(msg.find("\"linkedEditingRangeProvider\":true") != std::string::npos);
+    LSP_REQUIRE(msg.find("\"codeLensProvider\"") != std::string::npos);
+  }
+
+  const std::string sqlJson =
+      R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///p51.sql","languageId":"sql","version":1,"text":"WITH active_users AS (\n  SELECT u.id, u.email FROM users u\n)\nSELECT a.id FROM active_users a;\n"}}})";
+  server.handleMessage(sqlJson);
+
+  // 2. documentHighlight on CTE `active_users` (line 0 col 6) returns Declaration (kind 3) + Read (kind 2)
+  {
+    const auto rHl = server.handleMessage(
+        R"({"jsonrpc":"2.0","id":2,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///p51.sql"},"position":{"line":0,"character":6}}})");
+    LSP_REQUIRE(rHl.outgoingJsonMessages.size() == 1);
+    const std::string &msg = rHl.outgoingJsonMessages[0];
+    LSP_REQUIRE(msg.find("\"kind\":3") != std::string::npos);
+    LSP_REQUIRE(msg.find("\"kind\":2") != std::string::npos);
+  }
+
+  // 3. linkedEditingRange on local alias `u` (line 1 col 9 -> `u.id`) returns synchronized ranges; keyword returns null
+  {
+    const auto rLink = server.handleMessage(
+        R"({"jsonrpc":"2.0","id":3,"method":"textDocument/linkedEditingRange","params":{"textDocument":{"uri":"file:///p51.sql"},"position":{"line":1,"character":9}}})");
+    LSP_REQUIRE(rLink.outgoingJsonMessages.size() == 1);
+    const std::string &msg = rLink.outgoingJsonMessages[0];
+    LSP_REQUIRE(msg.find("\"ranges\":[") != std::string::npos);
+    LSP_REQUIRE(msg.find("\"wordPattern\"") != std::string::npos);
+
+    const auto rNull = server.handleMessage(
+        R"({"jsonrpc":"2.0","id":4,"method":"textDocument/linkedEditingRange","params":{"textDocument":{"uri":"file:///p51.sql"},"position":{"line":1,"character":3}}})");
+    LSP_REQUIRE(rNull.outgoingJsonMessages.size() == 1);
+    LSP_REQUIRE(rNull.outgoingJsonMessages[0].find("\"result\":null") != std::string::npos);
+  }
+
+  // 4. codeLens returns reference count lens for CTE `active_users`
+  {
+    const auto rLens = server.handleMessage(
+        R"({"jsonrpc":"2.0","id":5,"method":"textDocument/codeLens","params":{"textDocument":{"uri":"file:///p51.sql"}}})");
+    LSP_REQUIRE(rLens.outgoingJsonMessages.size() == 1);
+    const std::string &msg = rLens.outgoingJsonMessages[0];
+    LSP_REQUIRE(msg.find("\"command\":\"quesail.showReferences\"") != std::string::npos);
+    LSP_REQUIRE(msg.find("1 reference") != std::string::npos);
+    LSP_REQUIRE(msg.find("\"active_users\"") != std::string::npos);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -759,6 +962,10 @@ int main() {
   testPhase44LspLosslessRangeFormatting();
   testPhase46TempTableScriptSchemaDeltaEarlyCutoff();
   testPhase47LspWatchedFilesPrepareRenameAndCallHierarchy();
-  std::cout << "quesail-sql-lsp-tests (Phases 34-47) passed\n";
+  testPhase48LspLosslessFullDocumentFormatting();
+  testPhase49MultiCteAndRoutineMemberEarlyCutoff();
+  testPhase50LspSchemaMigrationCodeAction();
+  testPhase51LspHighlightLinkedEditingAndCodeLens();
+  std::cout << "quesail-sql-lsp-tests (Phases 34-51) passed\n";
   return 0;
 }

@@ -1,7 +1,9 @@
 #include "quesail/sql/optimizer/compilation_cache.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
+#include "quesail/sql/optimizer/procedural_flow.hpp"
 #include <algorithm>
 #include <cctype>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -408,7 +410,402 @@ void StatementCompilationCache::clear() {
   std::lock_guard<std::mutex> lock(mutex_);
   entries_.clear();
   insertionOrder_.clear();
+  routineMemberEntries_.clear();
+  routineMemberOrder_.clear();
   stats_ = {};
+}
+
+namespace {
+
+const GreenNode *findFirstWithClause(const GreenNode &node) {
+  if (node.kind == SyntaxKind::WithClause) return &node;
+  for (const auto &ch : node.children) {
+    if (std::holds_alternative<std::shared_ptr<const GreenNode>>(ch)) {
+      const auto &sub = std::get<std::shared_ptr<const GreenNode>>(ch);
+      if (sub) {
+        if (const auto *w = findFirstWithClause(*sub)) return w;
+      }
+    }
+  }
+  return nullptr;
+}
+
+std::size_t greenChildWidth(const GreenNode::Child &c) {
+  return std::holds_alternative<std::shared_ptr<const GreenToken>>(c)
+             ? std::get<std::shared_ptr<const GreenToken>>(c)->widthBytes()
+             : std::get<std::shared_ptr<const GreenNode>>(c)->widthBytes;
+}
+
+struct CteSpanInfo {
+  const GreenNode *cteNode = nullptr;
+  std::string cteName;
+  std::vector<std::string> explicitCols;
+  std::size_t innerSqlBegin = 0;
+  std::size_t innerSqlEnd = 0;
+  std::uint64_t bodyHash = 0;
+};
+
+void collectTokensInNode(const GreenNode &node, std::vector<const GreenToken *> &out) {
+  for (const auto &ch : node.children) {
+    if (std::holds_alternative<std::shared_ptr<const GreenToken>>(ch)) {
+      if (const auto &tk = std::get<std::shared_ptr<const GreenToken>>(ch)) {
+        out.push_back(tk.get());
+      }
+    } else if (const auto &sub = std::get<std::shared_ptr<const GreenNode>>(ch)) {
+      if (sub) collectTokensInNode(*sub, out);
+    }
+  }
+}
+
+bool extractCteSpanInfo(const GreenNode &cteNode,
+                        std::size_t cteAbsBegin,
+                        CteSpanInfo &out) {
+  out.cteNode = &cteNode;
+  std::vector<const GreenToken *> toks;
+  collectTokensInNode(cteNode, toks);
+  for (const auto *tk : toks) {
+    if (tk->tokenKind == TokenKind::Word || tk->tokenKind == TokenKind::Identifier) {
+      out.cteName = tk->value.empty() ? tk->text : tk->value;
+      break;
+    }
+  }
+  if (out.cteName.empty()) return false;
+
+  // Locate explicit optional column list "(c1, c2)" before "AS" and subquery "(...)" after "AS".
+  std::size_t off = cteAbsBegin;
+  bool seenAs = false;
+  for (const auto &ch : cteNode.children) {
+    const std::size_t w = greenChildWidth(ch);
+    if (std::holds_alternative<std::shared_ptr<const GreenToken>>(ch)) {
+      const auto &tk = std::get<std::shared_ptr<const GreenToken>>(ch);
+      if (tk && tk->tokenKind == TokenKind::Word && upperAscii(tk->text) == "AS") {
+        seenAs = true;
+      }
+    } else if (const auto &sub = std::get<std::shared_ptr<const GreenNode>>(ch)) {
+      if (!seenAs && sub->kind == SyntaxKind::ParenthesizedGroup) {
+        std::vector<const GreenToken *> cToks;
+        collectTokensInNode(*sub, cToks);
+        for (const auto *tk : cToks) {
+          if (tk->tokenKind == TokenKind::Word || tk->tokenKind == TokenKind::Identifier) {
+            out.explicitCols.push_back(tk->value.empty() ? tk->text : tk->value);
+          }
+        }
+      } else if (sub->kind == SyntaxKind::SubqueryExpression ||
+                 sub->kind == SyntaxKind::ParenthesizedGroup) {
+        if (sub->children.size() >= 2 &&
+            std::holds_alternative<std::shared_ptr<const GreenToken>>(sub->children.front()) &&
+            std::holds_alternative<std::shared_ptr<const GreenToken>>(sub->children.back())) {
+          const auto &openTok =
+              std::get<std::shared_ptr<const GreenToken>>(sub->children.front());
+          const auto &closeTok =
+              std::get<std::shared_ptr<const GreenToken>>(sub->children.back());
+          out.innerSqlBegin = off + openTok->widthBytes();
+          out.innerSqlEnd = off + w - closeTok->widthBytes();
+          out.bodyHash = sub->contentHash;
+          return out.innerSqlEnd > out.innerSqlBegin;
+        }
+      }
+    }
+    off += w;
+  }
+  return false;
+}
+
+std::uint64_t hashCteOutputSignature(const std::string &cteName,
+                                     const std::vector<compiler::ColumnDefinition> &cols) {
+  std::uint64_t h = 14695981039346656037ULL;
+  const std::string upName = upperAscii(cteName);
+  h = fnv1aHashU64(h, upName.size());
+  h = fnv1aHashBytes(h, upName);
+  h = fnv1aHashU64(h, cols.size());
+  for (const auto &col : cols) {
+    const std::string upCol = upperAscii(col.name);
+    h = fnv1aHashU64(h, upCol.size());
+    h = fnv1aHashBytes(h, upCol);
+    h = fnv1aHashU64(h, static_cast<std::uint64_t>(col.type));
+  }
+  return h;
+}
+
+} // namespace
+
+ScriptCacheAnalysis StatementCompilationCache::analyzeMultiCteStatement(
+    const std::shared_ptr<const GreenNode> &stmtNode,
+    std::string_view statementText,
+    Dialect dialect,
+    const LanguageOptions &langOptions,
+    const CatalogSnapshot *catalog,
+    std::uint64_t catalogVersion,
+    const NameResolutionContext &names,
+    const LintOptions &lintOptions,
+    std::uint64_t prefixStateHash,
+    std::string_view file) {
+  ScriptCacheAnalysis out;
+  if (!stmtNode || stmtNode->widthBytes > statementText.size()) {
+    return analyzeScript(stmtNode, statementText, dialect, langOptions, catalog,
+                         catalogVersion, names, lintOptions, file);
+  }
+
+  const GreenNode *withNode = findFirstWithClause(*stmtNode);
+  if (!withNode) {
+    return analyzeSingleStatement(statementText, dialect, langOptions, catalog,
+                                  catalogVersion, names, lintOptions, prefixStateHash,
+                                  true, false, file)
+               ? ScriptCacheAnalysis{}
+               : out;
+  }
+
+  // Compute byte offset of withNode inside stmtNode and extract its CteDefinitions.
+  std::size_t withBegin = 0;
+  {
+    bool found = false;
+    std::function<void(const GreenNode &, std::size_t)> locate =
+        [&](const GreenNode &n, std::size_t base) {
+          if (found) return;
+          if (&n == withNode) {
+            withBegin = base;
+            found = true;
+            return;
+          }
+          std::size_t off = base;
+          for (const auto &c : n.children) {
+            const std::size_t w = greenChildWidth(c);
+            if (std::holds_alternative<std::shared_ptr<const GreenNode>>(c)) {
+              if (const auto &sub = std::get<std::shared_ptr<const GreenNode>>(c)) {
+                locate(*sub, off);
+                if (found) return;
+              }
+            }
+            off += w;
+          }
+        };
+    locate(*stmtNode, 0);
+  }
+
+  std::vector<CteSpanInfo> ctes;
+  std::size_t curOff = withBegin;
+  for (const auto &c : withNode->children) {
+    const std::size_t w = greenChildWidth(c);
+    if (std::holds_alternative<std::shared_ptr<const GreenNode>>(c)) {
+      const auto &sub = std::get<std::shared_ptr<const GreenNode>>(c);
+      if (sub && sub->kind == SyntaxKind::CteDefinition) {
+        CteSpanInfo info;
+        if (extractCteSpanInfo(*sub, curOff, info) &&
+            info.innerSqlEnd <= statementText.size()) {
+          ctes.push_back(std::move(info));
+        }
+      }
+    }
+    curOff += w;
+  }
+
+  if (ctes.size() < 2) {
+    const auto whole = analyzeSingleStatement(
+        statementText, dialect, langOptions, catalog, catalogVersion, names, lintOptions,
+        prefixStateHash, true, false, file);
+    out.totalStatements = 1;
+    out.usedEarlyCutoff = false;
+    out.cacheMisses = 1;
+    if (whole) {
+      out.diagnostics = whole->compileDiagnostics;
+      out.diagnostics.insert(out.diagnostics.end(), whole->lintDiagnostics.begin(),
+                             whole->lintDiagnostics.end());
+      out.inlayHints = whole->inlayHints;
+    }
+    return out;
+  }
+
+  out.usedEarlyCutoff = true;
+  out.totalStatements = 1;
+
+  // Virtual catalog accumulating upstream CTE schemas as virtual tables.
+  compiler::MemoryCatalog cteCatalog;
+  if (catalog) {
+    for (const auto &rel : catalog->listRelations(names, 512)) {
+      cteCatalog.tables.push_back(rel);
+    }
+  }
+
+  compiler::LanguageOptions cteLangOpts = langOptions;
+  cteLangOpts.describeQueryOutput = true;
+
+  std::uint64_t sigPrefixHash = prefixStateHash;
+
+  for (const auto &cte : ctes) {
+    const std::string_view innerSlice =
+        statementText.substr(cte.innerSqlBegin, cte.innerSqlEnd - cte.innerSqlBegin);
+    const std::uint64_t beforeHits = stats().hits;
+    const auto cached = analyzeStatement(
+        cte.bodyHash, innerSlice, dialect, cteLangOpts, &cteCatalog, catalogVersion,
+        names, lintOptions, file, sigPrefixHash, /*computeInlayHints=*/true,
+        /*computeQuickFixes=*/false);
+    if (stats().hits > beforeHits) ++out.cteCacheHits;
+    else ++out.cteCacheMisses;
+
+    compiler::TableDefinition virtualTbl;
+    virtualTbl.database = names.database;
+    virtualTbl.schema = names.schema;
+    virtualTbl.name = cte.cteName;
+    virtualTbl.complete = true;
+    if (!cte.explicitCols.empty()) {
+      for (const auto &cn : cte.explicitCols) {
+        virtualTbl.columns.push_back({cn, compiler::ValueType::Unknown});
+      }
+    } else if (cached && cached->compilation && cached->compilation->queryOutput) {
+      virtualTbl.columns = cached->compilation->queryOutput->columns;
+    } else if (cached && cached->compilation && !cached->compilation->model.roots.empty()) {
+      const auto rootId = cached->compilation->model.roots.front();
+      if (rootId >= 1 && rootId <= cached->compilation->model.queries.size()) {
+        const auto &rootStmt = cached->compilation->model.queries[rootId - 1];
+        for (const auto &proj : rootStmt.projections) {
+          std::string colName = proj.alias;
+          compiler::ValueType vt = compiler::ValueType::Unknown;
+          if (proj.expression >= 1 && proj.expression < rootStmt.expressions.size()) {
+            const auto &ex = rootStmt.expressions[proj.expression];
+            vt = ex.type;
+            if (colName.empty() && !ex.name.empty()) colName = ex.name.back();
+          }
+          if (!colName.empty()) virtualTbl.columns.push_back({colName, vt});
+        }
+      }
+    }
+
+    // Fold ONLY CTE's output signature (never its WHERE predicates) into downstream prefix hash.
+    const std::uint64_t cteSigHash = hashCteOutputSignature(cte.cteName, virtualTbl.columns);
+    const std::uint64_t seed =
+        sigPrefixHash == 0 ? 14695981039346656037ULL : sigPrefixHash;
+    sigPrefixHash = fnv1aHashU64(seed, cteSigHash);
+
+    bool replaced = false;
+    for (auto &existing : cteCatalog.tables) {
+      if (upperAscii(existing.name) == upperAscii(virtualTbl.name)) {
+        existing = virtualTbl;
+        replaced = true;
+        break;
+      }
+    }
+    if (!replaced) cteCatalog.tables.push_back(std::move(virtualTbl));
+
+    if (cached) {
+      for (const auto &d : cached->compileDiagnostics) {
+        out.diagnostics.push_back(offsetDiagnostic(d, cte.innerSqlBegin));
+      }
+      for (const auto &d : cached->lintDiagnostics) {
+        out.diagnostics.push_back(offsetDiagnostic(d, cte.innerSqlBegin));
+      }
+      for (const auto &h : cached->inlayHints) {
+        SqlInlayHint shifted = h;
+        shifted.offset += cte.innerSqlBegin;
+        out.inlayHints.push_back(std::move(shifted));
+      }
+    }
+  }
+
+  std::lock_guard<std::mutex> lock(mutex_);
+  ++stats_.scriptEarlyCutoffs;
+  return out;
+}
+
+RoutineFlowCacheResult StatementCompilationCache::analyzeProceduralRoutineCached(
+    Dialect dialect,
+    std::string_view source,
+    const LanguageOptions &langOptions,
+    const CatalogSnapshot *catalog,
+    const NameResolutionContext &names,
+    const LintOptions &lintOptions) {
+  RoutineFlowCacheResult res;
+  if (!lintOptions.enabled || source.empty()) return res;
+
+  const auto rc = compiler::compileRoutine(
+      dialect, std::string(source), langOptions, catalog, names);
+  if (rc.ast.body == 0 || rc.ast.nodes.empty()) return res;
+
+  const std::uint64_t optHash = computeOptionsHash(dialect, langOptions, names, lintOptions, 0);
+  if (!rc.ast.oraclePackageBody || rc.ast.oraclePackageBody->declarations.empty()) {
+    res.usedCache = false;
+    res.blockMisses = 1;
+    res.diagnostics = analyzeProceduralFlow(rc, source, lintOptions);
+    return res;
+  }
+
+  // Package body: cache individual OraclePackageMember flow analysis keyed by member body + header prefix.
+  std::size_t firstMemberBegin = source.size();
+  std::vector<std::pair<std::size_t, const compiler::OraclePackageMember *>> members;
+  const auto &decls = rc.ast.oraclePackageBody->declarations;
+  for (std::size_t i = 0; i < decls.size(); ++i) {
+    if (const auto *m = std::get_if<compiler::OraclePackageMember>(&decls[i])) {
+      if (m->body != 0 && m->origin.end > m->origin.begin && m->origin.end <= source.size()) {
+        firstMemberBegin = std::min(firstMemberBegin, m->origin.begin);
+        members.emplace_back(i, m);
+      }
+    }
+  }
+
+  if (members.size() < 2) {
+    res.usedCache = false;
+    res.blockMisses = 1;
+    res.diagnostics = analyzeProceduralFlow(rc, source, lintOptions);
+    return res;
+  }
+
+  res.usedCache = true;
+  const std::string_view headerPrefix = source.substr(0, firstMemberBegin);
+  const std::uint64_t headerHash = fnv1aHashBytes(14695981039346656037ULL, headerPrefix);
+
+  for (const auto &[declIdx, m] : members) {
+    const std::string_view memberSlice =
+        source.substr(m->origin.begin, m->origin.end - m->origin.begin);
+    const std::uint64_t mHash = fnv1aHashBytes(14695981039346656037ULL, memberSlice);
+    const CacheKey mKey{mHash, optHash, 0, headerHash};
+
+    bool hit = false;
+    CachedMemberFlow cachedEntry;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      const auto it = routineMemberEntries_.find(mKey);
+      if (it != routineMemberEntries_.end() && it->second.memberText == memberSlice) {
+        hit = true;
+        cachedEntry = it->second;
+      }
+    }
+
+    if (hit) {
+      ++res.blockHits;
+      for (const auto &relD : cachedEntry.relativeDiagnostics) {
+        res.diagnostics.push_back(offsetDiagnostic(relD, m->origin.begin));
+      }
+      continue;
+    }
+
+    ++res.blockMisses;
+    auto memberDiags = analyzeProceduralMemberFlow(rc, declIdx, source, lintOptions);
+    CachedMemberFlow store;
+    store.memberText = std::string(memberSlice);
+    for (const auto &d : memberDiags) {
+      Diagnostic rel = d;
+      if (rel.range.begin >= m->origin.begin && rel.range.end <= m->origin.end) {
+        rel.range.begin -= m->origin.begin;
+        rel.range.end -= m->origin.begin;
+      }
+      store.relativeDiagnostics.push_back(std::move(rel));
+      res.diagnostics.push_back(d);
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (config_.maxEntries > 0) {
+      while (routineMemberEntries_.size() >= config_.maxEntries &&
+             !routineMemberOrder_.empty()) {
+        routineMemberEntries_.erase(routineMemberOrder_.front());
+        routineMemberOrder_.pop_front();
+      }
+      if (routineMemberEntries_.find(mKey) == routineMemberEntries_.end()) {
+        routineMemberOrder_.push_back(mKey);
+      }
+      routineMemberEntries_[mKey] = std::move(store);
+    }
+  }
+
+  return res;
 }
 
 } // namespace quesail::sql::optimizer

@@ -8,6 +8,7 @@
 #include <QVector>
 
 class QLabel;
+class QPlainTextEdit;
 class QTreeWidgetItem;
 class SqlEditor;
 
@@ -38,6 +39,7 @@ public:
   void setWorkspaceDirectory(const QString &dirPath, const QString &cachePath = {});
   bool hasRenameConflicts(const QString &newName) const;
   int applyWorkspaceRename(const QString &newName);
+  QString generateMigrationDdl(const QString &newName) const;
 
 signals:
   void navigateToHit(const QString &uri, int utf16Begin, int utf16End);
@@ -60,6 +62,8 @@ private:
   quesail::ui::ObjectTree *tree_ = nullptr;
   quesail::ui::TextInput *renameInput_ = nullptr;
   quesail::ui::PushButton *renameApplyButton_ = nullptr;
+  quesail::ui::PushButton *migrationDdlButton_ = nullptr;
   quesail::ui::PushButton *jumpButton_ = nullptr;
   QLabel *statusLabel_ = nullptr;
+  QPlainTextEdit *migrationPreview_ = nullptr;
 };

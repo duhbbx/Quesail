@@ -21,6 +21,12 @@ std::vector<compiler::Diagnostic> analyzeProceduralFlow(
     std::string_view source,
     const LintOptions &opts = {});
 
+std::vector<compiler::Diagnostic> analyzeProceduralMemberFlow(
+    const compiler::RoutineCompilation &rc,
+    std::size_t declarationIndex,
+    std::string_view source,
+    const LintOptions &opts = {});
+
 std::vector<compiler::Diagnostic> analyzeProceduralSql(
     compiler::Dialect dialect,
     std::string_view source,

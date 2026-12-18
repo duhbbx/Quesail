@@ -5,6 +5,7 @@
 #include "sql_formatting.hpp"
 #include "application_settings.hpp"
 #include "quesail/sql/cst/editor.hpp"
+#include "quesail/sql/cst/formatter.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
 #include "components.hpp"
@@ -119,7 +120,14 @@ public:
                                       styleToUse, options);
         }
       } else {
-        result = sc::formatSql(dialect, utf8Source, styleToUse, options);
+        const auto cstFmt = quesail::sql::cst::formatSqlCstPreservingTrivia(
+            dialect, utf8Source, styleToUse, options);
+        if (cstFmt.ok) {
+          result.sql = cstFmt.sql;
+          result.syntaxSupported = true;
+        } else {
+          result = sc::formatSql(dialect, utf8Source, styleToUse, options);
+        }
       }
     } catch (const std::exception &error) {
       result.diagnostics.push_back(

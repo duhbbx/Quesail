@@ -1037,8 +1037,8 @@ SliceParseOutput parseSlice(Dialect dialect,
     }
     auto stmt = builder.parseSingleStatement(lexed.tokens, idx, stmtOffset);
     const std::size_t stmtLen = stmt->widthBytes;
-    if (preferMainParserEvents && lexed.tokens.size() <= 4096 &&
-        !stmt->hasErrors && stmtLen > 0 && stmtLen <= 32768 &&
+    if (preferMainParserEvents && lexed.tokens.size() <= 8192 &&
+        !stmt->hasErrors && stmtLen > 0 && stmtLen <= 65536 &&
         stmtOffset + stmtLen <= slice.size()) {
       const std::string_view stmtSlice = slice.substr(stmtOffset, stmtLen);
       auto mainOut =
@@ -1183,6 +1183,235 @@ bool isValidUtf8Buffer(std::string_view input) {
     i += len;
   }
   return true;
+}
+
+std::size_t childWidthBytes(const GreenNode::Child &c) {
+  return std::holds_alternative<std::shared_ptr<const GreenToken>>(c)
+             ? std::get<std::shared_ptr<const GreenToken>>(c)->widthBytes()
+             : std::get<std::shared_ptr<const GreenNode>>(c)->widthBytes;
+}
+
+bool hasSubBlockEditHazard(std::string_view s) {
+  if (s.find('\'') != std::string::npos ||
+      s.find('"') != std::string::npos ||
+      s.find('`') != std::string::npos ||
+      s.find('(') != std::string::npos ||
+      s.find(')') != std::string::npos ||
+      s.find(';') != std::string::npos ||
+      s.find("--") != std::string::npos ||
+      s.find("/*") != std::string::npos ||
+      s.find("*/") != std::string::npos) {
+    return true;
+  }
+  return containsCaseInsensitive(s, "BEGIN") ||
+         containsCaseInsensitive(s, "END") ||
+         containsCaseInsensitive(s, "DELIMITER");
+}
+
+struct SubBlockSpliceOutcome {
+  bool matched = false;
+  std::shared_ptr<const GreenNode> newNode;
+  std::size_t reusedInnerBlocks = 0;
+  std::size_t reparsedInnerBlocks = 0;
+};
+
+SubBlockSpliceOutcome trySpliceInnerContainer(
+    const std::shared_ptr<const GreenNode> &node,
+    std::size_t nodeAbsBegin,
+    std::size_t editBegin,
+    std::size_t editEnd,
+    std::ptrdiff_t delta,
+    Dialect dialect,
+    const std::string &newText,
+    const LanguageOptions &options,
+    GreenNodeCache *cache) {
+  if (!node) return {};
+
+  auto makeRebuiltNode = [&](const GreenNode &orig,
+                             std::vector<GreenNode::Child> children) {
+    bool childErr = false;
+    for (const auto &ch : children) {
+      if (std::holds_alternative<std::shared_ptr<const GreenNode>>(ch)) {
+        const auto &sub = std::get<std::shared_ptr<const GreenNode>>(ch);
+        if (sub && sub->hasErrors) {
+          childErr = true;
+          break;
+        }
+      } else if (const auto &tk = std::get<std::shared_ptr<const GreenToken>>(ch)) {
+        if (tk && tk->hasError) {
+          childErr = true;
+          break;
+        }
+      }
+    }
+    return cache
+               ? cache->internNode(orig.kind, std::move(children), {}, childErr,
+                                   orig.endsWithSemicolon, orig.cleanBoundary)
+               : GreenNode::make(orig.kind, std::move(children), {}, childErr,
+                                 orig.endsWithSemicolon, orig.cleanBoundary);
+  };
+
+  // First try deepest child covering [editBegin, editEnd].
+  std::size_t off = nodeAbsBegin;
+  std::size_t enclosingIdx = std::size_t(-1);
+  std::size_t enclosingBegin = 0;
+  std::size_t enclosingEnd = 0;
+  for (std::size_t i = 0; i < node->children.size(); ++i) {
+    const std::size_t w = childWidthBytes(node->children[i]);
+    if (std::holds_alternative<std::shared_ptr<const GreenNode>>(node->children[i])) {
+      if (off <= editBegin && editEnd <= off + w) {
+        enclosingIdx = i;
+        enclosingBegin = off;
+        enclosingEnd = off + w;
+        break;
+      }
+    }
+    off += w;
+  }
+
+  if (enclosingIdx != std::size_t(-1)) {
+    const auto &childNode =
+        std::get<std::shared_ptr<const GreenNode>>(node->children[enclosingIdx]);
+    auto deeper = trySpliceInnerContainer(childNode, enclosingBegin, editBegin, editEnd,
+                                          delta, dialect, newText, options, cache);
+    if (deeper.matched) {
+      std::vector<GreenNode::Child> updated = node->children;
+      updated[enclosingIdx] = std::move(deeper.newNode);
+      deeper.newNode = makeRebuiltNode(*node, std::move(updated));
+      return deeper;
+    }
+
+    // Case 1: WithClause containing >= 2 CteDefinitions -> reparse only inner subquery (...) of edited CTE.
+    if (node->kind == SyntaxKind::WithClause &&
+        childNode->kind == SyntaxKind::CteDefinition &&
+        enclosingBegin < editBegin && editEnd < enclosingEnd) {
+      std::size_t cteCount = 0;
+      for (const auto &c : node->children) {
+        if (std::holds_alternative<std::shared_ptr<const GreenNode>>(c)) {
+          const auto &g = std::get<std::shared_ptr<const GreenNode>>(c);
+          if (g && g->kind == SyntaxKind::CteDefinition) ++cteCount;
+        }
+      }
+      if (cteCount >= 2) {
+        std::size_t pOff = enclosingBegin;
+        for (std::size_t pi = 0; pi < childNode->children.size(); ++pi) {
+          const std::size_t pw = childWidthBytes(childNode->children[pi]);
+          if (std::holds_alternative<std::shared_ptr<const GreenNode>>(
+                  childNode->children[pi])) {
+            const auto &pNode =
+                std::get<std::shared_ptr<const GreenNode>>(childNode->children[pi]);
+            if (pNode &&
+                (pNode->kind == SyntaxKind::SubqueryExpression ||
+                 pNode->kind == SyntaxKind::ParenthesizedGroup) &&
+                pOff < editBegin && editEnd < pOff + pw &&
+                pNode->children.size() >= 2 &&
+                std::holds_alternative<std::shared_ptr<const GreenToken>>(
+                    pNode->children.front()) &&
+                std::holds_alternative<std::shared_ptr<const GreenToken>>(
+                    pNode->children.back())) {
+              const auto &openTok =
+                  std::get<std::shared_ptr<const GreenToken>>(pNode->children.front());
+              const auto &closeTok =
+                  std::get<std::shared_ptr<const GreenToken>>(pNode->children.back());
+              const std::size_t innerSafeStart =
+                  pOff + openTok->leadingWidthBytes() + openTok->text.size();
+              const std::size_t innerSafeEnd =
+                  pOff + pw - closeTok->trailingWidthBytes() - closeTok->text.size();
+              const std::ptrdiff_t newParenLenS =
+                  static_cast<std::ptrdiff_t>(pw) + delta;
+              if (innerSafeStart <= editBegin && editEnd <= innerSafeEnd &&
+                  newParenLenS > 0 && pOff + static_cast<std::size_t>(newParenLenS) <= newText.size()) {
+                const std::size_t newParenLen = static_cast<std::size_t>(newParenLenS);
+                const std::string_view slice(newText.data() + pOff, newParenLen);
+                SliceParseOutput sub =
+                    parseSlice(dialect, slice, options, cache, /*preferMainParserEvents=*/false);
+                if (sub.lexClean && sub.statements.size() == 1 && sub.eofToken &&
+                    sub.eofToken->widthBytes() == 0 &&
+                    sub.unattributedDiagnostics.empty() &&
+                    !sub.statements[0]->hasErrors &&
+                    sub.statements[0]->children.size() == 1 &&
+                    std::holds_alternative<std::shared_ptr<const GreenNode>>(
+                        sub.statements[0]->children[0])) {
+                  const auto &newParen =
+                      std::get<std::shared_ptr<const GreenNode>>(sub.statements[0]->children[0]);
+                  if (newParen &&
+                      (newParen->kind == SyntaxKind::SubqueryExpression ||
+                       newParen->kind == SyntaxKind::ParenthesizedGroup) &&
+                      newParen->widthBytes == newParenLen) {
+                    std::vector<GreenNode::Child> cteUpdated = childNode->children;
+                    cteUpdated[pi] = newParen;
+                    auto rebuiltCte = makeRebuiltNode(*childNode, std::move(cteUpdated));
+                    std::vector<GreenNode::Child> withUpdated = node->children;
+                    withUpdated[enclosingIdx] = std::move(rebuiltCte);
+                    return SubBlockSpliceOutcome{
+                        true, makeRebuiltNode(*node, std::move(withUpdated)),
+                        cteCount - 1, 1};
+                  }
+                }
+              }
+              break;
+            }
+          }
+          pOff += pw;
+        }
+      }
+    }
+
+    // Case 2: Container holding >= 2 BeginEndBlocks -> reparse only the edited BeginEndBlock.
+    if (childNode->kind == SyntaxKind::BeginEndBlock &&
+        enclosingBegin < editBegin && editEnd < enclosingEnd &&
+        childNode->children.size() >= 2 &&
+        std::holds_alternative<std::shared_ptr<const GreenToken>>(
+            childNode->children.front()) &&
+        std::holds_alternative<std::shared_ptr<const GreenToken>>(
+            childNode->children.back())) {
+      std::size_t blockCount = 0;
+      for (const auto &c : node->children) {
+        if (std::holds_alternative<std::shared_ptr<const GreenNode>>(c)) {
+          const auto &g = std::get<std::shared_ptr<const GreenNode>>(c);
+          if (g && g->kind == SyntaxKind::BeginEndBlock) ++blockCount;
+        }
+      }
+      if (blockCount >= 2) {
+        const auto &openTok =
+            std::get<std::shared_ptr<const GreenToken>>(childNode->children.front());
+        const auto &closeTok =
+            std::get<std::shared_ptr<const GreenToken>>(childNode->children.back());
+        const std::size_t bodyStart =
+            enclosingBegin + openTok->leadingWidthBytes() + openTok->text.size();
+        const std::size_t bodyEnd =
+            enclosingEnd - closeTok->trailingWidthBytes() - closeTok->text.size();
+        const std::ptrdiff_t newBlkLenS =
+            static_cast<std::ptrdiff_t>(enclosingEnd - enclosingBegin) + delta;
+        if (bodyStart <= editBegin && editEnd <= bodyEnd && newBlkLenS > 0 &&
+            enclosingBegin + static_cast<std::size_t>(newBlkLenS) <= newText.size()) {
+          const std::size_t newBlkLen = static_cast<std::size_t>(newBlkLenS);
+          const std::string_view slice(newText.data() + enclosingBegin, newBlkLen);
+          SliceParseOutput sub =
+              parseSlice(dialect, slice, options, cache, /*preferMainParserEvents=*/false);
+          if (sub.lexClean && sub.statements.size() == 1 && sub.eofToken &&
+              sub.eofToken->widthBytes() == 0 &&
+              sub.unattributedDiagnostics.empty() &&
+              !sub.statements[0]->hasErrors &&
+              sub.statements[0]->children.size() == 1 &&
+              std::holds_alternative<std::shared_ptr<const GreenNode>>(
+                  sub.statements[0]->children[0])) {
+            const auto &newBlk =
+                std::get<std::shared_ptr<const GreenNode>>(sub.statements[0]->children[0]);
+            if (newBlk && newBlk->kind == SyntaxKind::BeginEndBlock &&
+                newBlk->widthBytes == newBlkLen) {
+              std::vector<GreenNode::Child> updated = node->children;
+              updated[enclosingIdx] = newBlk;
+              return SubBlockSpliceOutcome{
+                  true, makeRebuiltNode(*node, std::move(updated)), blockCount - 1, 1};
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return {};
 }
 
 } // namespace
@@ -1700,9 +1929,37 @@ IncrementalCstStats IncrementalCstSession::applyEdit(const TextChange &change) {
     }
   }
 
-  // Fallback to full reparse when empty, single statement, invalid UTF-8, or DELIMITER directive.
+  // Single-statement sub-block incremental path (multi-CTE / multi-BEGIN..END blocks).
   const bool hasDelimiter = containsCaseInsensitive(oldText, "DELIMITER") ||
                             containsCaseInsensitive(text_, "DELIMITER");
+  if (oldStmts.size() == 1 && !hasDelimiter &&
+      isValidUtf8Buffer(oldText) && isValidUtf8Buffer(text_) &&
+      !hasSubBlockEditHazard(change.replacement) &&
+      !hasSubBlockEditHazard(
+          std::string_view(oldText).substr(clampedBegin, clampedEnd - clampedBegin))) {
+    const std::size_t oldStmtWidth = oldStmts[0]->widthBytes;
+    if (clampedEnd <= oldStmtWidth) {
+      auto spliced = trySpliceInnerContainer(oldStmts[0], 0, clampedBegin, clampedEnd, delta,
+                                             dialect_, text_, options_, cache_.get());
+      const std::size_t oldEofWidth = oldEof ? oldEof->widthBytes() : 0;
+      if (spliced.matched && spliced.newNode &&
+          spliced.newNode->widthBytes + oldEofWidth == text_.size()) {
+        std::vector<Diagnostic> nextDiags;
+        std::vector<Diagnostic> tailDiags =
+            green_ ? green_->diagnostics : std::vector<Diagnostic>{};
+        auto candidateRoot = assembleScriptRoot(
+            {spliced.newNode}, oldEof, std::move(tailDiags), nextDiags);
+        if (candidateRoot && candidateRoot->toText() == text_) {
+          green_ = std::move(candidateRoot);
+          diagnostics_ = std::move(nextDiags);
+          stats_ = {1, 0, 1, spliced.reusedInnerBlocks, spliced.reparsedInnerBlocks};
+          return stats_;
+        }
+      }
+    }
+  }
+
+  // Fallback to full reparse when empty, single statement, invalid UTF-8, or DELIMITER directive.
   if (oldStmts.size() <= 1 || hasDelimiter ||
       !isValidUtf8Buffer(oldText) || !isValidUtf8Buffer(text_)) {
     SliceParseOutput full =

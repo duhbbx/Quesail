@@ -38,7 +38,18 @@ struct ScriptCacheAnalysis {
   std::size_t totalStatements = 0;
   std::size_t cacheHits = 0;
   std::size_t cacheMisses = 0;
+  std::size_t cteCacheHits = 0;
+  std::size_t cteCacheMisses = 0;
+  std::size_t routineBlockHits = 0;
+  std::size_t routineBlockMisses = 0;
   bool usedEarlyCutoff = false;
+};
+
+struct RoutineFlowCacheResult {
+  std::vector<compiler::Diagnostic> diagnostics;
+  std::size_t blockHits = 0;
+  std::size_t blockMisses = 0;
+  bool usedCache = false;
 };
 
 struct CompilationCacheStats {
@@ -99,6 +110,26 @@ public:
       const LintOptions &lintOptions,
       std::string_view file = "<script>");
 
+  ScriptCacheAnalysis analyzeMultiCteStatement(
+      const std::shared_ptr<const cst::GreenNode> &stmtNode,
+      std::string_view statementText,
+      compiler::Dialect dialect,
+      const compiler::LanguageOptions &langOptions,
+      const compiler::CatalogSnapshot *catalog,
+      std::uint64_t catalogVersion,
+      const compiler::NameResolutionContext &names,
+      const LintOptions &lintOptions,
+      std::uint64_t prefixStateHash = 0,
+      std::string_view file = "<cte-script>");
+
+  RoutineFlowCacheResult analyzeProceduralRoutineCached(
+      compiler::Dialect dialect,
+      std::string_view source,
+      const compiler::LanguageOptions &langOptions = {},
+      const compiler::CatalogSnapshot *catalog = nullptr,
+      const compiler::NameResolutionContext &names = {},
+      const LintOptions &lintOptions = {});
+
   CompilationCacheStats stats() const;
   void clear();
 
@@ -127,11 +158,18 @@ private:
     }
   };
 
+  struct CachedMemberFlow {
+    std::string memberText;
+    std::vector<compiler::Diagnostic> relativeDiagnostics; // Relative to member start byte 0
+  };
+
   StatementCompilationCacheConfig config_;
   mutable std::mutex mutex_;
   std::unordered_map<CacheKey, std::shared_ptr<const CachedStatementAnalysis>, CacheKeyHash>
       entries_;
   std::deque<CacheKey> insertionOrder_;
+  std::unordered_map<CacheKey, CachedMemberFlow, CacheKeyHash> routineMemberEntries_;
+  std::deque<CacheKey> routineMemberOrder_;
   CompilationCacheStats stats_;
 };
 
