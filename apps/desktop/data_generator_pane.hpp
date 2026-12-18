@@ -106,6 +106,7 @@ private:
     int checkedMultiTableCount() const;
     void sortMultiTablesByForeignKeysAsync(bool authenticateIfNeeded = true);
     void applyMultiTableSortResult(const QVector<quesail::TableDefinition> &defs, const QString &error);
+    QString refreshMultiTableDependencyHint();
     void startMultiTableGeneration(bool preview);
     void showGenerationErrorDialog(const QString &title,
                                    const QString &errorText,
@@ -207,6 +208,8 @@ private:
     std::optional<quesail::TableDefinition> relTableDef_;
     QVector<quesail::CatalogNode> relAvailableTables_;
     QHash<QString, quesail::TableDefinition> relCachedTableDefs_;
+    bool lastMultiTableHasCycles_ = false;
+    QStringList lastMultiTableCycleTables_;
     QString fullGeneratedScript_;
     QString pendingDesiredScope_;
     QString pendingDesiredObject_;

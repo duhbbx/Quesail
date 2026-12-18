@@ -15,6 +15,13 @@ namespace quesail::ui {
 void installUiAutoTranslator(QApplication *app);
 
 /**
+ * Installs an idempotent event filter so tip, hint, status, warning, error,
+ * and explanatory word-wrapped QLabels across the desktop app are selectable
+ * and copyable via mouse, Ctrl/Cmd+C, and right-click context menu.
+ */
+void installSelectableTipLabelsFilter(QApplication *app);
+
+/**
  * Monotonically increasing counter bumped on each full top-level language switch.
  */
 quint64 currentI18nGeneration();

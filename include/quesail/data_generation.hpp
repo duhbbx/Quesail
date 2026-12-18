@@ -26,7 +26,7 @@ QStringList generationRuleKeys();
 QString generationRuleExample(const QString& kind, const TableColumn& column);
 
 QString clampGeneratedTextForColumn(const QString& text, const TableColumn& column, DatabaseKind kind);
-QStringList orderTablesForDataGeneration(const QVector<TableDefinition>& tables);
+QStringList orderTablesForDataGeneration(const QVector<TableDefinition>& tables, bool caseSensitive = false);
 
 enum class QuickUuidVersion { V4, V7 };
 QString generateQuickUuid(QuickUuidVersion version = QuickUuidVersion::V4,

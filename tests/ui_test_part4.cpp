@@ -7228,3 +7228,211 @@ void UiTest::explicitColumnQueryEditingPreferenceAndWorkflow() {
         QVERIFY(window.close());
     }
 }
+
+void UiTest::compactStyledResultHeadersAndAdaptiveColumnWidths() {
+    using namespace quesail;
+
+    // 1. maxGridColumnWidth preference default, persistence, export/import, and UI editor control
+    QTemporaryDir prefDir;
+    QVERIFY(prefDir.isValid());
+    ApplicationSettings settings;
+    QCOMPARE(settings.maxGridColumnWidth, 360);
+    settings.maxGridColumnWidth = 480;
+    const QByteArray bundle = exportSanitizedSettingsBundle(settings);
+    ApplicationSettings imported;
+    QVERIFY(importSanitizedSettingsBundle(bundle, imported));
+    QCOMPARE(imported.maxGridColumnWidth, 480);
+
+    saveApplicationSettings(localStorePath(prefDir.path()), settings);
+    QCOMPARE(loadApplicationSettings(localStorePath(prefDir.path())).maxGridColumnWidth, 480);
+
+    QWidget host;
+    ApplicationSettingsEditor editor(&host, localStorePath(prefDir.path()), ApplicationSettings{});
+    QTimer::singleShot(0, &host, [&] {
+        auto *dialog = host.findChild<QDialog *>(QStringLiteral("applicationSettings"));
+        QVERIFY(dialog && dialog->isVisible());
+        auto *spin = dialog->findChild<QSpinBox *>(QStringLiteral("settingsMaxGridColumnWidth"));
+        QVERIFY(spin);
+        QCOMPARE(spin->value(), 360);
+        spin->setValue(240);
+        auto *box = dialog->findChild<QDialogButtonBox *>();
+        QVERIFY(box);
+        QAbstractButton *acceptBtn = nullptr;
+        for (auto *btn : box->buttons()) {
+            if (box->buttonRole(btn) == QDialogButtonBox::AcceptRole) {
+                acceptBtn = btn;
+                break;
+            }
+        }
+        QVERIFY(acceptBtn);
+        acceptBtn->click();
+    });
+    QVERIFY(editor.open(sql::compiler::Dialect::SQLite, {}, 0, {}));
+    QCOMPARE(editor.settings().maxGridColumnWidth, 240);
+
+    // 2. Compact styled header & bounded adaptive column widths in QueryPane
+    QTemporaryDir directory;
+    const QString dataDir = withSqliteFixture(directory.path());
+    MainWindow window(dataDir);
+    window.resize(1100, 760);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
+    QVERIFY(tabs);
+    auto *qPane = qobject_cast<QueryPane *>(tabs->currentWidget());
+    QVERIFY(qPane);
+    QCOMPARE(qPane->maxGridColumnWidth(), 360);
+
+    QueryOutcome outcome;
+    outcome.result.columns = {QStringLiteral("id"), QStringLiteral("email"), QStringLiteral("payload")};
+    outcome.result.columnTypes = {QStringLiteral("INT"), QStringLiteral("VARCHAR"), QStringLiteral("TEXT")};
+    const QString longPayload = QStringLiteral("payload_") + QString(200, QLatin1Char('X'));
+    outcome.result.rows = {
+        {1, QStringLiteral("alice.wonderland@example.com"), longPayload},
+        {2, QStringLiteral("bob@example.com"), QStringLiteral("short")},
+    };
+    qPane->applyOutcome(outcome, QStringLiteral("2 行"), nullptr);
+    QTest::qWait(20);
+
+    auto *rawGrid = qPane->findChild<QTableView *>(QStringLiteral("resultTable"));
+    QVERIFY(rawGrid && rawGrid->horizontalHeader());
+    auto *header = rawGrid->horizontalHeader();
+    QCOMPARE(header->objectName(), QStringLiteral("resultHorizontalHeader"));
+    QVERIFY2(header->sizeHint().height() <= 40,
+             qPrintable(QString("Expected compact multi-line header height <= 40, got %1")
+                            .arg(header->sizeHint().height())));
+
+    // Verify rendering in both light and dark themes
+    quesail::setCurrentThemeId(QStringLiteral("dark"));
+    quesail::ui::applyTheme(&window, quesail::ui::ThemeMode::Dark);
+    const QImage darkRender = header->grab().toImage();
+    QVERIFY(!darkRender.isNull());
+    quesail::setCurrentThemeId(QStringLiteral("light"));
+    quesail::ui::applyTheme(&window, quesail::ui::ThemeMode::Light);
+    const QImage lightRender = header->grab().toImage();
+    QVERIFY(!lightRender.isNull());
+    QVERIFY(darkRender != lightRender);
+
+    // Content-adaptive widths bounded by maxGridColumnWidth (360)
+    const int idWidth = rawGrid->columnWidth(0);
+    const int emailWidth = rawGrid->columnWidth(1);
+    const int payloadWidth = rawGrid->columnWidth(2);
+    QVERIFY2(idWidth >= 64 && idWidth < 130, qPrintable(QString("idWidth=%1").arg(idWidth)));
+    QVERIFY2(emailWidth > idWidth && emailWidth < 360, qPrintable(QString("emailWidth=%1").arg(emailWidth)));
+    QCOMPARE(payloadWidth, 360);
+
+    // Updating maxGridColumnWidth re-clamps wide columns live
+    qPane->setMaxGridColumnWidth(220);
+    QCOMPARE(rawGrid->columnWidth(2), 220);
+
+    // 3. DataPane uses compact ResultHeaderView and bounded adaptive widths
+    auto *service = window.findChild<QueryService *>();
+    QVERIFY(service);
+    ProfileStore store(localStorePath(dataDir));
+    const auto ws = store.loadWorkspace();
+    QVERIFY(!ws.connections.isEmpty());
+    const ConnectionProfile profile = ws.connections.first();
+    {
+        const auto cancel = cancellation();
+        auto db = connectDatabase(profile);
+        QVERIFY(db);
+        QVERIFY(db->execute(
+            "CREATE TABLE adaptive_tbl (id INTEGER PRIMARY KEY, code VARCHAR(16), detail TEXT)",
+            {}, cancel).error.isEmpty());
+        const QString veryLongDetail = QStringLiteral("detail_") + QString(180, QLatin1Char('Z'));
+        QVERIFY(db->execute(
+            QStringLiteral("INSERT INTO adaptive_tbl (id, code, detail) VALUES (1, 'A1', '%1')").arg(veryLongDetail),
+            {}, cancel).error.isEmpty());
+    }
+
+    CatalogNode node;
+    node.kind = QStringLiteral("table");
+    node.object = node.name = QStringLiteral("adaptive_tbl");
+    DataPane dataPane(profile, node, *service, [profile] { return std::optional{profile}; });
+    dataPane.setMaxGridColumnWidth(260);
+    dataPane.resize(1020, 620);
+    dataPane.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dataPane));
+    dataPane.requestRefresh();
+    QTRY_VERIFY_WITH_TIMEOUT(dataPane.isLoaded(), 5000);
+
+    auto *dataGrid = dataPane.findChild<QTableView *>(QStringLiteral("dataGrid"));
+    QVERIFY(dataGrid && dataGrid->horizontalHeader());
+    QCOMPARE(dataGrid->horizontalHeader()->objectName(), QStringLiteral("resultHorizontalHeader"));
+    QVERIFY(dataGrid->columnWidth(0) < 160);
+    QCOMPARE(dataGrid->columnWidth(2), 260);
+
+    dataPane.setMaxGridColumnWidth(200);
+    QCOMPARE(dataGrid->columnWidth(2), 200);
+
+    // 4. Short-cell columns with wider multi-line headers (e.g. VARCHAR(100 BYTE), VARCHAR(80 BYTE)) must not elide
+    qPane->setMaxGridColumnWidth(360);
+    QueryOutcome hdrWideOutcome;
+    hdrWideOutcome.result.columns = {
+        QStringLiteral("CUSTOMER_ID"), QStringLiteral("FULL_NAME"), QStringLiteral("CITY")};
+    hdrWideOutcome.result.columnTypes = {
+        QStringLiteral("INT"), QStringLiteral("VARCHAR(100 BYTE)"), QStringLiteral("VARCHAR(80 BYTE)")};
+    hdrWideOutcome.result.rows = {
+        {1, QStringLiteral("林晓"), QStringLiteral("上海")},
+    };
+    qPane->applyOutcome(hdrWideOutcome, QStringLiteral("1 行"), nullptr);
+    QTest::qWait(20);
+
+    auto assertNoHeaderElision = [](QTableView *grid, int col, const QString &line0, const QString &line1) {
+        auto *hdr = grid->horizontalHeader();
+        QVERIFY(hdr);
+        QFont pf = hdr->font();
+        pf.setWeight(QFont::Medium);
+        QFont sf = hdr->font();
+        sf.setWeight(QFont::Normal);
+        if (sf.pixelSize() > 0)
+            sf.setPixelSize(qMax(9, sf.pixelSize() - 2));
+        else if (sf.pointSizeF() > 0.0)
+            sf.setPointSizeF(qMax<qreal>(8.0, sf.pointSizeF() - 2.0));
+        else
+            sf.setPixelSize(10);
+        const bool showSort = hdr->isSortIndicatorShown() && hdr->sortIndicatorSection() == col;
+        const int avail = grid->columnWidth(col) - (showSort ? 27 : 14);
+        QCOMPARE(QFontMetrics(pf).elidedText(line0, Qt::ElideRight, avail), line0);
+        QCOMPARE(QFontMetrics(sf).elidedText(line1, Qt::ElideRight, avail), line1);
+    };
+    assertNoHeaderElision(rawGrid, 0, QStringLiteral("CUSTOMER_ID"), QStringLiteral("INT"));
+    assertNoHeaderElision(rawGrid, 1, QStringLiteral("FULL_NAME"), QStringLiteral("VARCHAR(100 BYTE)"));
+    assertNoHeaderElision(rawGrid, 2, QStringLiteral("CITY"), QStringLiteral("VARCHAR(80 BYTE)"));
+    QVERIFY(rawGrid->columnWidth(1) > QFontMetrics(rawGrid->font()).horizontalAdvance(QStringLiteral("林晓")) + 30);
+
+    {
+        const auto cancel = cancellation();
+        auto db = connectDatabase(profile);
+        QVERIFY(db);
+        QVERIFY(db->execute(
+            "CREATE TABLE hdr_wide_tbl (CUSTOMER_ID INT PRIMARY KEY, FULL_NAME VARCHAR(100), CITY VARCHAR(80))",
+            {}, cancel).error.isEmpty());
+        QVERIFY(db->execute(
+            "INSERT INTO hdr_wide_tbl (CUSTOMER_ID, FULL_NAME, CITY) VALUES (1, '林晓', '上海')",
+            {}, cancel).error.isEmpty());
+    }
+    CatalogNode hdrNode;
+    hdrNode.kind = QStringLiteral("table");
+    hdrNode.object = hdrNode.name = QStringLiteral("hdr_wide_tbl");
+    DataPane hdrPane(profile, hdrNode, *service, [profile] { return std::optional{profile}; });
+    hdrPane.setMaxGridColumnWidth(360);
+    hdrPane.resize(1020, 620);
+    hdrPane.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&hdrPane));
+    hdrPane.requestRefresh();
+    QTRY_VERIFY_WITH_TIMEOUT(hdrPane.isLoaded(), 5000);
+    auto *hdrGrid = hdrPane.findChild<QTableView *>(QStringLiteral("dataGrid"));
+    QVERIFY(hdrGrid);
+    assertNoHeaderElision(hdrGrid, 0, QStringLiteral("CUSTOMER_ID"), QStringLiteral("INT"));
+    assertNoHeaderElision(hdrGrid, 1, QStringLiteral("FULL_NAME"),
+                          hdrGrid->model()->headerData(1, Qt::Horizontal, Qt::DisplayRole).toString().section(QLatin1Char('\n'), 1));
+    assertNoHeaderElision(hdrGrid, 2, QStringLiteral("CITY"),
+                          hdrGrid->model()->headerData(2, Qt::Horizontal, Qt::DisplayRole).toString().section(QLatin1Char('\n'), 1));
+    QVERIFY(hdrGrid->columnWidth(1) > QFontMetrics(hdrGrid->font()).horizontalAdvance(QStringLiteral("林晓")) + 30);
+
+    QVERIFY(hdrPane.close());
+    QVERIFY(dataPane.close());
+    QVERIFY(window.close());
+}

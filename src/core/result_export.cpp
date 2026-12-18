@@ -1449,7 +1449,9 @@ struct TableRefIndex {
     QHash<QString, int> exactQualified;
     QHash<QString, int> exactName;
     QHash<QString, int> foldedQualified;
+    QHash<QString, int> foldedQualifiedCount;
     QHash<QString, int> foldedName;
+    QHash<QString, int> foldedNameCount;
 
     static QString qualifiedKey(const QString& schema, const QString& object) {
         return schema + QLatin1Char('\0') + object;
@@ -1461,7 +1463,9 @@ struct TableRefIndex {
         index.exactQualified.reserve(n);
         index.exactName.reserve(n);
         index.foldedQualified.reserve(n);
+        index.foldedQualifiedCount.reserve(n);
         index.foldedName.reserve(n);
+        index.foldedNameCount.reserve(n);
         for (int i = 0; i < n; ++i) {
             const QString schema = tables.at(i).node.schema.trimmed();
             const QString obj = tables.at(i).node.object.trimmed();
@@ -1470,6 +1474,7 @@ struct TableRefIndex {
             if (!index.exactName.contains(obj))
                 index.exactName.insert(obj, i);
             const QString foldedObj = obj.toCaseFolded();
+            index.foldedNameCount[foldedObj] = index.foldedNameCount.value(foldedObj, 0) + 1;
             if (!index.foldedName.contains(foldedObj))
                 index.foldedName.insert(foldedObj, i);
             if (!schema.isEmpty()) {
@@ -1477,6 +1482,7 @@ struct TableRefIndex {
                 if (!index.exactQualified.contains(qExact))
                     index.exactQualified.insert(qExact, i);
                 const QString qFolded = qualifiedKey(schema.toCaseFolded(), foldedObj);
+                index.foldedQualifiedCount[qFolded] = index.foldedQualifiedCount.value(qFolded, 0) + 1;
                 if (!index.foldedQualified.contains(qFolded))
                     index.foldedQualified.insert(qFolded, i);
             }
@@ -1484,7 +1490,7 @@ struct TableRefIndex {
         return index;
     }
 
-    int resolveForeignKey(const TableDefinition& child, const TableObject& fk) const {
+    int resolveForeignKey(const TableDefinition& child, const TableObject& fk, bool caseSensitive) const {
         const QString refTable = fk.referenceTable.trimmed();
         if (refTable.isEmpty())
             return -1;
@@ -1500,18 +1506,20 @@ struct TableRefIndex {
             if (idx >= 0)
                 return idx;
         }
+        if (caseSensitive)
+            return -1;
         const QString foldedRefTable = refTable.toCaseFolded();
         if (!effectiveSchema.isEmpty()) {
-            const int idx = foldedQualified.value(qualifiedKey(effectiveSchema.toCaseFolded(), foldedRefTable), -1);
-            if (idx >= 0)
-                return idx;
+            const QString qFolded = qualifiedKey(effectiveSchema.toCaseFolded(), foldedRefTable);
+            if (foldedQualifiedCount.value(qFolded, 0) == 1)
+                return foldedQualified.value(qFolded, -1);
         }
-        if (explicitSchema.isEmpty())
+        if (explicitSchema.isEmpty() && foldedNameCount.value(foldedRefTable, 0) == 1)
             return foldedName.value(foldedRefTable, -1);
         return -1;
     }
 
-    int resolveTableName(const QString& rawName) const {
+    int resolveTableName(const QString& rawName, bool caseSensitive) const {
         const QString trimmed = rawName.trimmed();
         if (trimmed.isEmpty())
             return -1;
@@ -1525,17 +1533,31 @@ struct TableRefIndex {
             const int qExact = exactQualified.value(qualifiedKey(schema, table), -1);
             if (qExact >= 0)
                 return qExact;
-            const int qFolded = foldedQualified.value(qualifiedKey(schema.toCaseFolded(), table.toCaseFolded()), -1);
-            if (qFolded >= 0)
-                return qFolded;
+            if (caseSensitive)
+                return -1;
+            const QString qFolded = qualifiedKey(schema.toCaseFolded(), table.toCaseFolded());
+            if (foldedQualifiedCount.value(qFolded, 0) == 1)
+                return foldedQualified.value(qFolded, -1);
         }
-        return foldedName.value(trimmed.toCaseFolded(), -1);
+        if (caseSensitive)
+            return -1;
+        const QString folded = trimmed.toCaseFolded();
+        if (foldedNameCount.value(folded, 0) == 1)
+            return foldedName.value(folded, -1);
+        return -1;
     }
 };
 
 } // namespace
 
-TableExportOrder orderTablesForSqlExport(const QVector<TableDefinition>& tables) {
+bool isCaseSensitiveTableIdentifierDriver(DatabaseKind kind) {
+    return kind != DatabaseKind::Unknown &&
+           kind != DatabaseKind::SQLite &&
+           !isMySqlFamily(kind) &&
+           kind != DatabaseKind::SQLServer;
+}
+
+TableExportOrder orderTablesForSqlExport(const QVector<TableDefinition>& tables, bool caseSensitive) {
     TableExportOrder order;
     const int n = tables.size();
     if (n == 0)
@@ -1550,7 +1572,7 @@ TableExportOrder orderTablesForSqlExport(const QVector<TableDefinition>& tables)
         for (const auto& obj : tables.at(i).objects) {
             if (obj.kind != TableObjectKind::ForeignKey || !obj.enabled || obj.referenceTable.trimmed().isEmpty())
                 continue;
-            const int parentIdx = refIndex.resolveForeignKey(tables.at(i), obj);
+            const int parentIdx = refIndex.resolveForeignKey(tables.at(i), obj, caseSensitive);
             if (parentIdx >= 0 && parentIdx != i && !uniqueParents.contains(parentIdx)) {
                 uniqueParents.insert(parentIdx);
                 dependents[parentIdx].push_back(i);
@@ -1560,36 +1582,36 @@ TableExportOrder orderTablesForSqlExport(const QVector<TableDefinition>& tables)
     }
 
     const auto byName = [&](int a, int b) {
-        const int cmpInsensitive = tables.at(a).node.object.compare(tables.at(b).node.object, Qt::CaseInsensitive);
-        if (cmpInsensitive != 0)
-            return cmpInsensitive < 0;
         const int cmpExact = tables.at(a).node.object.compare(tables.at(b).node.object, Qt::CaseSensitive);
-        return cmpExact != 0 ? cmpExact < 0 : a < b;
+        if (cmpExact != 0)
+            return cmpExact < 0;
+        const int cmpSchema = tables.at(a).node.schema.compare(tables.at(b).node.schema, Qt::CaseSensitive);
+        return cmpSchema != 0 ? cmpSchema < 0 : a < b;
     };
 
-    QVector<int> ready;
-    ready.reserve(n);
+    QVector<int> currentWave;
+    currentWave.reserve(n);
     for (int i = 0; i < n; ++i) {
         if (inDegree[i] == 0)
-            ready.push_back(i);
+            currentWave.push_back(i);
     }
-    std::sort(ready.begin(), ready.end(), byName);
 
     QVector<bool> visited(n, false);
     order.orderedIndices.reserve(n);
-    while (!ready.isEmpty()) {
-        const int u = ready.front();
-        ready.removeFirst();
-        if (visited[u])
-            continue;
-        visited[u] = true;
-        order.orderedIndices.push_back(u);
-        for (int v : dependents[u]) {
-            if (--inDegree[v] == 0) {
-                ready.push_back(v);
-                std::sort(ready.begin(), ready.end(), byName);
+    while (!currentWave.isEmpty()) {
+        std::sort(currentWave.begin(), currentWave.end(), byName);
+        QVector<int> nextWave;
+        for (int u : currentWave) {
+            if (visited[u])
+                continue;
+            visited[u] = true;
+            order.orderedIndices.push_back(u);
+            for (int v : dependents[u]) {
+                if (--inDegree[v] == 0)
+                    nextWave.push_back(v);
             }
         }
+        currentWave = std::move(nextWave);
     }
 
     if (order.orderedIndices.size() < n) {
@@ -1631,7 +1653,8 @@ QString escapeSpreadsheetFormulaCell(const QString& cellText) {
 TableExportOrder selectTablesForExport(const QVector<TableDefinition>& tables,
                                          const QStringList& rootTableNames,
                                          bool includeReferencedParents,
-                                         bool includeDependentChildren) {
+                                         bool includeDependentChildren,
+                                         bool caseSensitive) {
     const int n = tables.size();
     if (n == 0 || rootTableNames.isEmpty())
         return {};
@@ -1644,7 +1667,7 @@ TableExportOrder selectTablesForExport(const QVector<TableDefinition>& tables,
         for (const auto& obj : tables.at(i).objects) {
             if (obj.kind != TableObjectKind::ForeignKey || !obj.enabled || obj.referenceTable.trimmed().isEmpty())
                 continue;
-            const int parentIdx = refIndex.resolveForeignKey(tables.at(i), obj);
+            const int parentIdx = refIndex.resolveForeignKey(tables.at(i), obj, caseSensitive);
             if (parentIdx >= 0 && parentIdx != i) {
                 parents[i].push_back(parentIdx);
                 children[parentIdx].push_back(i);
@@ -1655,7 +1678,7 @@ TableExportOrder selectTablesForExport(const QVector<TableDefinition>& tables,
     QVector<bool> selected(n, false);
     QVector<int> queue;
     for (const QString& rawRoot : rootTableNames) {
-        const int idx = refIndex.resolveTableName(rawRoot);
+        const int idx = refIndex.resolveTableName(rawRoot, caseSensitive);
         if (idx >= 0 && !selected[idx]) {
             selected[idx] = true;
             queue.push_back(idx);
@@ -1691,7 +1714,7 @@ TableExportOrder selectTablesForExport(const QVector<TableDefinition>& tables,
         }
     }
 
-    TableExportOrder subOrder = orderTablesForSqlExport(subset);
+    TableExportOrder subOrder = orderTablesForSqlExport(subset, caseSensitive);
     TableExportOrder result;
     result.hasCycles = subOrder.hasCycles;
     result.cycleTables = subOrder.cycleTables;

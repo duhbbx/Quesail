@@ -261,6 +261,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
         s.displayTimezone = kTzRe.match(tz).hasMatch() ? tz : QStringLiteral("System");
     }
     s.defaultTablePageSize = number("defaultTablePageSize", 100, 10, 10000);
+    s.maxGridColumnWidth = number("maxGridColumnWidth", 360, 120, 1200);
     {
         const auto gf = root.value(QStringLiteral("gridFontFamily"));
         if (!gf.isUndefined() && (!gf.isString() || !validFontFamily(gf.toString())))
@@ -594,6 +595,7 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"lastFileDialogDirectory", s.lastFileDialogDirectory.trimmed()},
                      {"displayTimezone", s.displayTimezone.trimmed().isEmpty() ? QStringLiteral("System") : s.displayTimezone.trimmed()},
                      {"defaultTablePageSize", qBound(10, s.defaultTablePageSize, 10000)},
+                     {"maxGridColumnWidth", qBound(120, s.maxGridColumnWidth, 1200)},
                      {"gridFontFamily", s.gridFontFamily.trimmed()},
                      {"gridFontSize", s.gridFontSize},
                      {"lastExportFormat", s.lastExportFormat},
@@ -814,6 +816,7 @@ QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
     obj.insert(QStringLiteral("lastFileDialogDirectory"), settings.lastFileDialogDirectory.trimmed());
     obj.insert(QStringLiteral("displayTimezone"), settings.displayTimezone.trimmed().isEmpty() ? QStringLiteral("System") : settings.displayTimezone.trimmed());
     obj.insert(QStringLiteral("defaultTablePageSize"), qBound(10, settings.defaultTablePageSize, 10000));
+    obj.insert(QStringLiteral("maxGridColumnWidth"), qBound(120, settings.maxGridColumnWidth, 1200));
     obj.insert(QStringLiteral("uiFontFamily"), settings.uiFontFamily.trimmed());
     obj.insert(QStringLiteral("uiFontSize"), qBound(10, settings.uiFontSize, 20));
     obj.insert(QStringLiteral("gridFontFamily"), settings.gridFontFamily.trimmed());
@@ -1082,6 +1085,8 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
     }
     if (obj.contains(QStringLiteral("defaultTablePageSize")))
         target.defaultTablePageSize = qBound(10, obj.value(QStringLiteral("defaultTablePageSize")).toInt(target.defaultTablePageSize), 10000);
+    if (obj.contains(QStringLiteral("maxGridColumnWidth")))
+        target.maxGridColumnWidth = qBound(120, obj.value(QStringLiteral("maxGridColumnWidth")).toInt(target.maxGridColumnWidth), 1200);
     if (obj.contains(QStringLiteral("gridFontFamily"))) {
         const QString gf = obj.value(QStringLiteral("gridFontFamily")).toString().trimmed();
         if (validFontFamily(gf))

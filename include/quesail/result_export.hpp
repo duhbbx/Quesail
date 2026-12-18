@@ -64,11 +64,13 @@ struct TableExportOrder {
     bool hasCycles = false;
     QStringList cycleTables;
 };
-TableExportOrder orderTablesForSqlExport(const QVector<TableDefinition>& tables);
+bool isCaseSensitiveTableIdentifierDriver(DatabaseKind kind);
+TableExportOrder orderTablesForSqlExport(const QVector<TableDefinition>& tables, bool caseSensitive = false);
 TableExportOrder selectTablesForExport(const QVector<TableDefinition>& tables,
                                          const QStringList& rootTableNames,
                                          bool includeReferencedParents = true,
-                                         bool includeDependentChildren = false);
+                                         bool includeDependentChildren = false,
+                                         bool caseSensitive = false);
 QString escapeSpreadsheetFormulaCell(const QString& cellText);
 QString dialectDumpStartTransactionSql(DatabaseKind kind);
 QString dialectDropTableIfExistsSql(DatabaseKind kind, const QString& qualifiedTableName);

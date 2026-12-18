@@ -851,7 +851,7 @@ void QueryPane::syncTransposedGrid(QueryResultPage *page) {
     }
     page->transposedGrid->setColumnHidden(1, !hasTypes);
     page->transposedGrid->setColumnHidden(2, !hasComments);
-    page->transposedGrid->setColumnWidth(0, 180);
+    quesail::ui::autoFitGridColumns(page->transposedGrid, maxGridColumnWidth_);
     quesail::ui::setTransposedResultGridFreezeFieldColumns(page->transposedGrid, freezeTransposedFieldColumns_);
     quesail::ui::syncTransposedResultGridFrozenColumns(page->transposedGrid);
 
@@ -2455,11 +2455,16 @@ void QueryPane::setShowColumnComments(bool show) {
     for (auto *page : resultPages()) {
         if (page->model)
             page->model->setShowColumnComments(show);
+        if (page && page->initialized && page->grid && page->model && page->model->columnCount() > 0)
+            quesail::ui::autoFitGridColumns(page->grid, maxGridColumnWidth_);
     }
     for (auto *tv : findChildren<QTableView *>()) {
         if (auto *grid = dynamic_cast<quesail::ui::ObjectGrid *>(tv)) {
-            if (auto *rm = dynamic_cast<ResultModel *>(grid->model()))
+            if (auto *rm = dynamic_cast<ResultModel *>(grid->model())) {
                 rm->setShowColumnComments(show);
+                if (rm->columnCount() > 0)
+                    quesail::ui::autoFitGridColumns(grid, maxGridColumnWidth_);
+            }
         }
     }
 }
@@ -2469,6 +2474,20 @@ void QueryPane::setFreezeTransposedFieldColumns(bool freeze) {
     for (auto *page : resultPages()) {
         if (page && page->initialized && page->transposedGrid)
             quesail::ui::setTransposedResultGridFreezeFieldColumns(page->transposedGrid, freeze);
+    }
+}
+
+void QueryPane::setMaxGridColumnWidth(int px) {
+    maxGridColumnWidth_ = qBound(quesail::ui::kMinMaxGridColumnWidth, px, quesail::ui::kMaxMaxGridColumnWidth);
+    for (auto *page : resultPages()) {
+        if (!page || !page->initialized)
+            continue;
+        if (page->grid && page->grid->model() && page->grid->model()->columnCount() > 0)
+            quesail::ui::autoFitGridColumns(page->grid, maxGridColumnWidth_);
+        if (page->transposedGrid && page->transposedGrid->model() && page->transposedGrid->model()->columnCount() > 0) {
+            quesail::ui::autoFitGridColumns(page->transposedGrid, maxGridColumnWidth_);
+            quesail::ui::syncTransposedResultGridFrozenColumns(page->transposedGrid);
+        }
     }
 }
 
@@ -3132,6 +3151,7 @@ void QueryPane::materializeResultPage() {
         page->model->setPageSize(kind == quesail::WorkspaceTabKind::Definition ? 0 : 100);
         page->model->setResult(displayResult);
         prepareResultGrid(page);
+        quesail::ui::autoFitGridColumns(page->grid, maxGridColumnWidth_);
         retranslatePageControls(page);
         if (page->dataSource && page->dataSource->editableSnapshot && !applyMask)
             emit autoEditResultRequested(*page->dataSource, page);
@@ -3219,6 +3239,8 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome) {
                 model->finishPreview(displayResult);
             else
                 model->setResult(displayResult);
+            if (primaryPage_ && primaryPage_->grid)
+                quesail::ui::autoFitGridColumns(primaryPage_->grid, maxGridColumnWidth_);
             primaryPage_->dataSource = resultDs;
             primaryPage_->pendingDataSource.reset();
             if (query) {
@@ -3496,6 +3518,7 @@ void QueryPane::pinPageResult(QueryResultPage *page) {
             QTimer::singleShot(0, this, [this] { updateResultColumnActions(); });
         });
     });
+    quesail::ui::autoFitGridColumns(pinnedPage->grid, maxGridColumnWidth_);
     hookGridSelection(pinnedPage->grid);
     pinnedPage->grid->horizontalHeader()->setSortIndicatorShown(true);
     pinnedPage->grid->horizontalHeader()->setSortIndicator(-1, Qt::AscendingOrder);

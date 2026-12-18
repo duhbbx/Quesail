@@ -1,6 +1,12 @@
 #include "ui_test.hpp"
 #include "quesail/generation_configuration.hpp"
 
+#include <QAbstractItemDelegate>
+#include <QImage>
+#include <QPainter>
+#include <QStyle>
+#include <QStyleOptionViewItem>
+
 void UiTest::checkDialogAfterMouseRelease(QWidget* target,const QPoint& point,const QString& identity) {
     int opened = 0;
     QTimer closeDialog;
@@ -6944,6 +6950,117 @@ void UiTest::allSupportedDialectsDataGeneratorSmoke() {
         QVERIFY2(!previewEditor->toPlainText().trimmed().isEmpty(),
                  qPrintable(connSelect->itemText(i)));
     }
+
+    auto *fieldsTable = pane.findChild<QTableWidget *>(QStringLiteral("dgFieldsTable"));
+    QVERIFY(fieldsTable);
+    QVERIFY(fieldsTable->rowCount() > 0 && fieldsTable->columnCount() >= 3);
+    const QModelIndex comboIdx = fieldsTable->model()->index(0, 2);
+    const QString comboText = comboIdx.data(Qt::DisplayRole).toString();
+    QVERIFY(!comboText.trimmed().isEmpty());
+
+    QStyleOptionViewItem opt;
+    opt.rect = QRect(0, 0, 160, 28);
+    opt.state = QStyle::State_Enabled;
+    opt.widget = fieldsTable;
+    opt.font = fieldsTable->font();
+    opt.palette = fieldsTable->palette();
+
+    QImage actual(160, 28, QImage::Format_ARGB32);
+    actual.fill(Qt::transparent);
+    {
+        QPainter pActual(&actual);
+        fieldsTable->itemDelegate()->paint(&pActual, opt, comboIdx);
+    }
+
+    QStyleOptionViewItem optRef(opt);
+    optRef.index = comboIdx;
+    optRef.text = comboText;
+    optRef.features |= QStyleOptionViewItem::HasDisplay;
+    QStyle *style = fieldsTable->style();
+    const QRect styleTextRect = style->subElementRect(QStyle::SE_ItemViewItemText, &optRef, fieldsTable);
+    optRef.text.clear();
+    optRef.features &= ~QStyleOptionViewItem::HasDisplay;
+
+    QImage bgOnly(160, 28, QImage::Format_ARGB32);
+    bgOnly.fill(Qt::transparent);
+    {
+        QPainter pBg(&bgOnly);
+        style->drawControl(QStyle::CE_ItemViewItem, &optRef, &pBg, fieldsTable);
+    }
+
+    QImage expected(bgOnly);
+    {
+        QPainter pExpected(&expected);
+        const QRect chevronRect(optRef.rect.right() - 18, optRef.rect.top(), 14, optRef.rect.height());
+        QRect textRect = styleTextRect.isValid() ? styleTextRect : optRef.rect.adjusted(6, 0, -6, 0);
+        if (textRect.left() < optRef.rect.left() + 4)
+            textRect.setLeft(optRef.rect.left() + 6);
+        textRect.setRight(std::min(textRect.right(), chevronRect.left() - 4));
+        pExpected.setFont(optRef.font);
+        pExpected.setPen(QColor(quesail::activeThemeSpec().colors.textPrimary));
+        const QString elided = QFontMetrics(optRef.font).elidedText(comboText, Qt::ElideRight, textRect.width());
+        pExpected.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, elided);
+    }
+
+    int textDiffFromExpected = 0;
+    int textDiffFromBg = 0;
+    for (int y = 0; y < 28; ++y) {
+        for (int x = 0; x < 134; ++x) {
+            if (actual.pixel(x, y) != expected.pixel(x, y))
+                ++textDiffFromExpected;
+            if (actual.pixel(x, y) != bgOnly.pixel(x, y))
+                ++textDiffFromBg;
+        }
+    }
+    int chevronDiffFromBg = 0;
+    for (int y = 0; y < 28; ++y) {
+        for (int x = 140; x < 158; ++x) {
+            if (actual.pixel(x, y) != bgOnly.pixel(x, y))
+                ++chevronDiffFromBg;
+        }
+    }
+    QCOMPARE(textDiffFromExpected, 0);
+    QVERIFY2(textDiffFromBg > 0, "Expected dropdown text pixels to be painted");
+    QVERIFY2(chevronDiffFromBg > 0, "Expected dropdown chevron pixels to be painted");
+
+    auto *dgStatus = pane.findChild<QLabel *>(QStringLiteral("dgStatusLabel"));
+    auto *dgOrderHint = pane.findChild<QLabel *>(QStringLiteral("dgRelMultiOrderHint"));
+    QVERIFY(dgStatus && dgOrderHint);
+    QVERIFY(dgStatus->textInteractionFlags().testFlag(Qt::TextSelectableByMouse));
+    QVERIFY(dgOrderHint->textInteractionFlags().testFlag(Qt::TextSelectableByMouse));
+
+    QWidget tipHost;
+    quesail::ui::applyTheme(&tipHost, quesail::activeThemeSpec());
+    auto *tipLayout = new QVBoxLayout(&tipHost);
+    auto *mutedHint = new QLabel(QStringLiteral("提示：演示说明"), &tipHost);
+    mutedHint->setObjectName(QStringLiteral("muted"));
+    auto *wrappedExplain = new QLabel(QStringLiteral("This is a wrapped explanatory description for users."), &tipHost);
+    wrappedExplain->setWordWrap(true);
+    auto *linkTip = new QLabel(QStringLiteral("<a href=\"https://example.com\">帮助说明</a>"), &tipHost);
+    linkTip->setObjectName(QStringLiteral("helpLinkTip"));
+    linkTip->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
+    auto *buddyInput = new quesail::ui::TextInput(&tipHost);
+    auto *buddyLabel = new QLabel(QStringLiteral("用户名"), &tipHost);
+    buddyLabel->setBuddy(buddyInput);
+    auto *optOutLabel = new QLabel(QStringLiteral("提示：禁用选中"), &tipHost);
+    optOutLabel->setObjectName(QStringLiteral("optOutHint"));
+    optOutLabel->setProperty("nonSelectableTip", true);
+    tipLayout->addWidget(mutedHint);
+    tipLayout->addWidget(wrappedExplain);
+    tipLayout->addWidget(linkTip);
+    tipLayout->addWidget(buddyLabel);
+    tipLayout->addWidget(buddyInput);
+    tipLayout->addWidget(optOutLabel);
+    tipHost.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&tipHost));
+    QApplication::processEvents();
+
+    QVERIFY(mutedHint->textInteractionFlags().testFlag(Qt::TextSelectableByMouse));
+    QVERIFY(wrappedExplain->textInteractionFlags().testFlag(Qt::TextSelectableByMouse));
+    QVERIFY(linkTip->textInteractionFlags().testFlag(Qt::LinksAccessibleByMouse));
+    QVERIFY(linkTip->textInteractionFlags().testFlag(Qt::TextSelectableByMouse));
+    QVERIFY(!buddyLabel->textInteractionFlags().testFlag(Qt::TextSelectableByMouse));
+    QVERIFY(!optOutLabel->textInteractionFlags().testFlag(Qt::TextSelectableByMouse));
 }
 
 void UiTest::sqlIdeProblemsRenameAndLintSettings() {

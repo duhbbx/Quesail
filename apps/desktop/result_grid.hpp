@@ -23,8 +23,16 @@ class QTreeWidget;
 namespace quesail::ui {
 class ObjectGrid;
 inline constexpr int kColumnCommentRole = Qt::UserRole + 4;
+inline constexpr int kDefaultMaxGridColumnWidth = 360;
+inline constexpr int kMinMaxGridColumnWidth = 120;
+inline constexpr int kMaxMaxGridColumnWidth = 1200;
 // Read-only query grids share native cell inspection, menus and bounded copy.
 void configureResultGrid(ObjectGrid*, std::function<void(QMenu&, const QModelIndex&)> = {});
+void installResultHeader(QTableView* grid);
+void autoFitGridColumns(QTableView* grid,
+                        int maxColumnWidth = kDefaultMaxGridColumnWidth,
+                        int minColumnWidth = 64,
+                        int maxSampleRows = 120);
 // Both browse and edit grids use the same presentation controls.
 void inspectCell(QTableView* grid, const QModelIndex& index);
 void retainResultColumnVisibility(QTableView&);
