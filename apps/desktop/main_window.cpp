@@ -1,4 +1,5 @@
 #include "main_window_internal.hpp"
+#include "sql_workspace_usages_dialog.hpp"
 #include "mongo_workbench_pane.hpp"
 #include "mq_workbench_pane.hpp"
 #include "graph_workbench_pane.hpp"
@@ -1023,6 +1024,10 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                 node.name = node.object = navObject.trimmed();
                 openImportWizardFor(pane->profileId, node);
             });
+    connect(pane->editor, &SqlEditor::workspaceUsagesRequested, this,
+            [this](const QString &objName, const QString &colName) {
+              openWorkspaceUsagesDialog(objName, colName);
+            });
     connect(pane,&QueryPane::editResultRecordRequested,this,[this,pane](const quesail::CatalogNode& node,const QString& operation) {
         const auto refresh=[guard=QPointer<QueryPane>(pane)] {
             if (guard) guard->invalidateResultEditing();
@@ -1287,6 +1292,78 @@ void MainWindow::closeConnection(QTreeWidgetItem *item) {
     closingConnectionStatusId_ = id;
     status_->setText("正在关闭连接…");
     refreshWorkspaceActivity();
+}
+
+QVector<WorkspaceSqlDocument> MainWindow::collectWorkspaceSqlDocuments() const {
+    QVector<WorkspaceSqlDocument> docs;
+    if (!tabs_)
+        return docs;
+    for (int i = 0; i < tabs_->count(); ++i) {
+        QWidget *w = tabs_->widget(i);
+        if (auto *qp = dynamic_cast<QueryPane *>(w); qp && qp->editor) {
+            const auto [dialect, lang] = qp->editor->sqlCompilerContext();
+            WorkspaceSqlDocument doc;
+            doc.uri = !qp->script.path.isEmpty()
+                ? qp->script.path
+                : QStringLiteral("tab://query/%1").arg(i);
+            doc.title = tabs_->tabText(i);
+            doc.kind = quesail::sql::compiler::WorkspaceDocKind::QueryTab;
+            doc.dialect = dialect;
+            doc.language = lang;
+            doc.sql = qp->editor->textSnapshot();
+            doc.editor = qp->editor;
+            docs.push_back(std::move(doc));
+        } else if (auto *sp = dynamic_cast<SourcePane *>(w); sp && sp->editor) {
+            const auto [dialect, lang] = sp->editor->sqlCompilerContext();
+            WorkspaceSqlDocument doc;
+            doc.uri = QStringLiteral("db://%1/%2/%3")
+                .arg(sp->profileId, sp->node.schema, sp->node.name);
+            doc.title = tabs_->tabText(i);
+            doc.kind = (sp->node.kind == QLatin1String("view") ||
+                        sp->node.kind == QLatin1String("materializedView"))
+                ? quesail::sql::compiler::WorkspaceDocKind::DatabaseView
+                : quesail::sql::compiler::WorkspaceDocKind::DatabaseRoutine;
+            doc.dialect = dialect;
+            doc.language = lang;
+            doc.sql = sp->editor->textSnapshot();
+            doc.editor = sp->editor;
+            docs.push_back(std::move(doc));
+        }
+    }
+    return docs;
+}
+
+void MainWindow::openWorkspaceUsagesDialog(const QString &objectName,
+                                           const QString &columnName) {
+    if (objectName.trimmed().isEmpty())
+        return;
+    const auto docs = collectWorkspaceSqlDocuments();
+    if (docs.isEmpty())
+        return;
+    SqlWorkspaceUsagesDialog dialog(objectName, columnName, docs, this);
+    connect(&dialog, &SqlWorkspaceUsagesDialog::navigateToHit, this,
+            [this, docs](const QString &uri, int begin16, int end16) {
+              for (const auto &d : docs) {
+                  if (d.uri != uri || !d.editor)
+                      continue;
+                  for (int i = 0; i < tabs_->count(); ++i) {
+                      if (tabs_->widget(i)->isAncestorOf(d.editor)) {
+                          tabs_->setCurrentIndex(i);
+                          break;
+                      }
+                  }
+                  QTextCursor tc(d.editor->document());
+                  const int maxPos = qMax(0, d.editor->document()->characterCount() - 1);
+                  tc.setPosition(qBound(0, begin16, maxPos));
+                  if (end16 > begin16)
+                      tc.setPosition(qBound(0, end16, maxPos), QTextCursor::KeepAnchor);
+                  d.editor->setTextCursor(tc);
+                  d.editor->setFocus();
+                  d.editor->ensureCursorVisible();
+                  break;
+              }
+            });
+    dialog.exec();
 }
 void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
     auto node = item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();

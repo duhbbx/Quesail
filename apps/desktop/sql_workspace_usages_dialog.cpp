@@ -1,0 +1,270 @@
+#include "sql_workspace_usages_dialog.hpp"
+
+#include "editor.hpp"
+#include "quesail/i18n.hpp"
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QLabel>
+#include <QPalette>
+#include <QTextBlock>
+#include <QTextCursor>
+#include <QTreeWidgetItem>
+#include <QVBoxLayout>
+#include <algorithm>
+
+namespace {
+
+constexpr int kUriRole = Qt::UserRole + 1;
+constexpr int kBegin16Role = Qt::UserRole + 2;
+constexpr int kEnd16Role = Qt::UserRole + 3;
+
+QString roleLabel(quesail::sql::compiler::WorkspaceRefRole role) {
+  using Role = quesail::sql::compiler::WorkspaceRefRole;
+  switch (role) {
+  case Role::Read: return quesail::trText(QStringLiteral("读取"));
+  case Role::Write: return quesail::trText(QStringLiteral("写入"));
+  case Role::DdlDefinition: return quesail::trText(QStringLiteral("DDL 定义"));
+  case Role::ViewDependency: return quesail::trText(QStringLiteral("视图依赖"));
+  }
+  return quesail::trText(QStringLiteral("读取"));
+}
+
+int utf8ByteToUtf16(const QByteArray &utf8, std::size_t byteOffset) {
+  const std::size_t clamped = std::min(byteOffset, std::size_t(utf8.size()));
+  return QString::fromUtf8(utf8.constData(), int(clamped)).size();
+}
+
+} // namespace
+
+SqlWorkspaceUsagesDialog::SqlWorkspaceUsagesDialog(
+    const QString &objectName,
+    const QString &columnName,
+    QVector<WorkspaceSqlDocument> documents,
+    QWidget *parent)
+    : quesail::ui::Dialog(parent),
+      objectName_(objectName.trimmed()),
+      columnName_(columnName.trimmed()),
+      documents_(std::move(documents)) {
+  setObjectName(QStringLiteral("sqlWorkspaceUsagesDialog"));
+  setMinimumSize(720, 440);
+  const QString targetDisplay = columnName_.isEmpty()
+      ? objectName_
+      : (objectName_ + QLatin1Char('.') + columnName_);
+  setWindowTitle(
+      quesail::trText(QStringLiteral("工作区引用与影响分析 - %1")).arg(targetDisplay));
+
+  auto *root = new QVBoxLayout(this);
+  root->setContentsMargins(16, 14, 16, 14);
+  root->setSpacing(10);
+
+  summaryLabel_ = new QLabel(this);
+  summaryLabel_->setObjectName(QStringLiteral("workspaceImpactSummaryLabel"));
+  summaryLabel_->setWordWrap(true);
+  root->addWidget(summaryLabel_);
+
+  tree_ = new quesail::ui::ObjectTree(this);
+  tree_->setObjectName(QStringLiteral("workspaceUsagesTree"));
+  tree_->setRootIsDecorated(false);
+  tree_->setAlternatingRowColors(true);
+  tree_->setSelectionMode(QAbstractItemView::SingleSelection);
+  tree_->setHeaderLabels({quesail::trText(QStringLiteral("来源")),
+                          quesail::trText(QStringLiteral("类型")),
+                          quesail::trText(QStringLiteral("行号")),
+                          quesail::trText(QStringLiteral("代码片段"))});
+  if (auto *hdr = tree_->header()) {
+    hdr->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    hdr->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    hdr->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    hdr->setSectionResizeMode(3, QHeaderView::Stretch);
+  }
+  root->addWidget(tree_, 1);
+
+  if (columnName_.isEmpty() && !objectName_.isEmpty()) {
+    auto *renameRow = new QHBoxLayout;
+    renameRow->setSpacing(8);
+    renameInput_ = new quesail::ui::TextInput(this);
+    renameInput_->setObjectName(QStringLiteral("workspaceRenameInput"));
+    renameInput_->setPlaceholderText(
+        quesail::trText(QStringLiteral("输入新的对象名称")));
+    renameApplyButton_ = new quesail::ui::PushButton(
+        quesail::trText(QStringLiteral("跨标签重命名")), this);
+    renameApplyButton_->setObjectName(QStringLiteral("workspaceRenameApplyButton"));
+    renameRow->addWidget(renameInput_, 1);
+    renameRow->addWidget(renameApplyButton_);
+    root->addLayout(renameRow);
+
+    connect(renameApplyButton_, &QPushButton::clicked, this, [this] {
+      const QString nextName = renameInput_->text().trimmed();
+      if (nextName.isEmpty())
+        return;
+      applyWorkspaceRename(nextName);
+    });
+  }
+
+  auto *footer = new QHBoxLayout;
+  footer->setSpacing(8);
+  statusLabel_ = new QLabel(this);
+  statusLabel_->setObjectName(QStringLiteral("workspaceUsagesStatusLabel"));
+  const auto &colors = quesail::activeThemeSpec().colors;
+  QPalette stPal = statusLabel_->palette();
+  stPal.setColor(QPalette::WindowText, QColor(colors.textSecondary));
+  statusLabel_->setPalette(stPal);
+  footer->addWidget(statusLabel_, 1);
+
+  jumpButton_ = new quesail::ui::PushButton(
+      quesail::trText(QStringLiteral("跳转到位置")), this);
+  jumpButton_->setObjectName(QStringLiteral("workspaceUsageJumpButton"));
+  jumpButton_->setProperty("primary", true);
+  footer->addWidget(jumpButton_);
+
+  auto *closeBtn = new quesail::ui::PushButton(
+      quesail::trText(QStringLiteral("关闭")), this);
+  closeBtn->setObjectName(QStringLiteral("workspaceUsageCloseButton"));
+  footer->addWidget(closeBtn);
+  root->addLayout(footer);
+
+  connect(jumpButton_, &QPushButton::clicked, this,
+          &SqlWorkspaceUsagesDialog::jumpToSelectedItem);
+  connect(closeBtn, &QPushButton::clicked, this, &QDialog::accept);
+  connect(tree_, &QTreeWidget::itemDoubleClicked, this,
+          [this](QTreeWidgetItem *, int) { jumpToSelectedItem(); });
+
+  rebuildIndexAndPopulate();
+}
+
+void SqlWorkspaceUsagesDialog::rebuildIndexAndPopulate() {
+  index_.clear();
+  for (auto &doc : documents_) {
+    if (doc.editor)
+      doc.sql = doc.editor->toPlainText();
+    const QByteArray bytes = doc.sql.toUtf8();
+    index_.upsertDocument(
+        doc.uri.toStdString(), doc.kind, doc.dialect,
+        std::string_view(bytes.constData(), std::size_t(bytes.size())),
+        doc.language);
+  }
+
+  report_ = index_.analyzeImpact(objectName_.toStdString(),
+                                   columnName_.toStdString());
+
+  summaryLabel_->setText(
+      quesail::trText(
+          QStringLiteral("影响面：%1 处读取 · %2 处写入 · %3 处 DDL · %4 处视图依赖（涉及 %5 个文档）"))
+          .arg(report_.readCount)
+          .arg(report_.writeCount)
+          .arg(report_.ddlCount)
+          .arg(report_.viewDependencyCount)
+          .arg(report_.affectedUris.size()));
+
+  tree_->clear();
+  for (const auto &hit : report_.hits) {
+    const QString uri = QString::fromStdString(hit.uri);
+    const auto docIt = std::find_if(documents_.cbegin(), documents_.cend(),
+                                    [&](const WorkspaceSqlDocument &d) {
+                                      return d.uri == uri;
+                                    });
+    QString title = uri;
+    int begin16 = 0;
+    int end16 = 0;
+    int lineNumber = 1;
+    if (docIt != documents_.cend()) {
+      title = docIt->title.isEmpty() ? uri : docIt->title;
+      const QByteArray utf8 = docIt->sql.toUtf8();
+      begin16 = utf8ByteToUtf16(utf8, hit.range.begin);
+      end16 = utf8ByteToUtf16(utf8, hit.range.end);
+      const QString prefix = docIt->sql.left(begin16);
+      lineNumber = 1 + int(prefix.count(QLatin1Char('\n')));
+    }
+    const QString snippet = QString::fromStdString(hit.previewLine).trimmed();
+    auto *item = new QTreeWidgetItem(
+        tree_, {title, roleLabel(hit.role), QString::number(lineNumber), snippet});
+    item->setData(0, kUriRole, uri);
+    item->setData(0, kBegin16Role, begin16);
+    item->setData(0, kEnd16Role, end16);
+  }
+  if (tree_->topLevelItemCount() > 0)
+    tree_->setCurrentItem(tree_->topLevelItem(0));
+  jumpButton_->setEnabled(tree_->topLevelItemCount() > 0);
+}
+
+int SqlWorkspaceUsagesDialog::hitCount() const {
+  return tree_ ? tree_->topLevelItemCount() : 0;
+}
+
+void SqlWorkspaceUsagesDialog::jumpToSelectedItem() {
+  if (!tree_)
+    return;
+  QTreeWidgetItem *item = tree_->currentItem();
+  if (!item)
+    return;
+  const QString uri = item->data(0, kUriRole).toString();
+  const int begin16 = item->data(0, kBegin16Role).toInt();
+  const int end16 = item->data(0, kEnd16Role).toInt();
+  emit navigateToHit(uri, begin16, end16);
+  accept();
+}
+
+int SqlWorkspaceUsagesDialog::applyWorkspaceRename(const QString &newName) {
+  const QString cleanNew = newName.trimmed();
+  if (cleanNew.isEmpty() || !columnName_.isEmpty())
+    return 0;
+
+  const auto plan = index_.computeWorkspaceRename(objectName_.toStdString(),
+                                                  cleanNew.toStdString());
+  if (!plan.ok || plan.totalReplacements == 0) {
+    if (statusLabel_) {
+      statusLabel_->setText(
+          plan.error.empty()
+              ? quesail::trText(QStringLiteral("无可重命名的工作区引用"))
+              : QString::fromStdString(plan.error));
+    }
+    return 0;
+  }
+
+  int appliedTotal = 0;
+  for (const auto &fe : plan.fileEdits) {
+    const QString uri = QString::fromStdString(fe.uri);
+    const auto docIt = std::find_if(documents_.begin(), documents_.end(),
+                                    [&](const WorkspaceSqlDocument &d) {
+                                      return d.uri == uri;
+                                    });
+    if (docIt == documents_.end() || !docIt->editor)
+      continue;
+
+    const QString currentText = docIt->editor->toPlainText();
+    const QByteArray bytes = currentText.toUtf8();
+    auto edits = fe.edits;
+    std::sort(edits.begin(), edits.end(),
+              [](const quesail::sql::compiler::TextEdit &a,
+                 const quesail::sql::compiler::TextEdit &b) {
+                return a.range.begin != b.range.begin
+                    ? a.range.begin > b.range.begin
+                    : a.range.end > b.range.end;
+              });
+    QTextCursor tc(docIt->editor->document());
+    tc.beginEditBlock();
+    for (const auto &ed : edits) {
+      if (ed.range.begin > ed.range.end ||
+          ed.range.end > std::size_t(bytes.size())) {
+        continue;
+      }
+      const int start16 = utf8ByteToUtf16(bytes, ed.range.begin);
+      const int end16 = utf8ByteToUtf16(bytes, ed.range.end);
+      tc.setPosition(start16);
+      tc.setPosition(end16, QTextCursor::KeepAnchor);
+      tc.insertText(QString::fromStdString(ed.replacement));
+      ++appliedTotal;
+    }
+    tc.endEditBlock();
+    docIt->sql = docIt->editor->toPlainText();
+  }
+
+  objectName_ = cleanNew;
+  rebuildIndexAndPopulate();
+  if (statusLabel_) {
+    statusLabel_->setText(
+        quesail::trText(QStringLiteral("已跨标签页更新 %1 处引用"))
+            .arg(appliedTotal));
+  }
+  return appliedTotal;
+}

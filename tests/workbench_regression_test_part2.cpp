@@ -1,5 +1,6 @@
 #include "workbench_regression_test.hpp"
 #include "sql_outline.hpp"
+#include "sql_workspace_usages_dialog.hpp"
 
 void WorkbenchRegressionTest::testInsertProjectionPairs() {
     using D = quesail::sql::Dialect;
@@ -6416,5 +6417,64 @@ void WorkbenchRegressionTest::testSprintABBugFixesAndRegressions() {
         ApplicationSettings s;
         s.sqlLintRuleConfigJson = QStringLiteral("{\"QSQL001\":\"off\",\"QSQL006\":\"error\"}");
         QVERIFY(!s.sqlLintRuleConfigJson.isEmpty());
+    }
+
+    // Desktop v5.1: persistent IncrementalCstSession, semantic Inlay Hints + paintEvent, and Workspace Find Usages / Rename
+    {
+        auto *editor = new SqlEditor;
+        QToolButton outlineToggle;
+        SqlEditorArea area(editor, &outlineToggle, false);
+        editor->setDiagnosticContext(quesail::DatabaseKind::PostgreSQL, QStringLiteral("app"), QStringLiteral("public"));
+        editor->resize(640, 260);
+
+        const QString multiStmt = QStringLiteral(
+            "SELECT 1;\nSELECT 2;\nSELECT id FROM users WHERE active = 1;\nSELECT 4;\nSELECT 5;\n");
+        editor->setPlainText(multiStmt);
+        QVERIFY(editor->currentCstRoot() != nullptr);
+
+        QTextCursor editCur = editor->textCursor();
+        editCur.setPosition(int(multiStmt.indexOf(QStringLiteral("active = 1"))) + 9);
+        editCur.deletePreviousChar();
+        editCur.insertText(QStringLiteral("2"));
+        editor->setTextCursor(editCur);
+        const auto cstStats = editor->lastCstEditStats();
+        QVERIFY(cstStats.reusedSubtrees >= 3);
+        area.refreshBreadcrumbsNow();
+        QVERIFY(!area.breadcrumbLabels().isEmpty());
+
+        const QString inlaySql = QStringLiteral(
+            "INSERT INTO users (id, email) VALUES (1, 'a@b.c');\n"
+            "SELECT id, email FROM users ORDER BY 2;");
+        editor->setPlainText(inlaySql);
+        editor->refreshInlayHintsNow();
+        const auto hints = editor->inlayHints();
+        QVERIFY(!hints.isEmpty());
+        const QPixmap painted = editor->grab();
+        QVERIFY(!painted.isNull());
+
+        SqlEditor editor2;
+        editor2.setDiagnosticContext(quesail::DatabaseKind::PostgreSQL, QStringLiteral("app"), QStringLiteral("public"));
+        editor->setPlainText(QStringLiteral("SELECT id, email FROM users WHERE active = 1;"));
+        editor2.setPlainText(QStringLiteral("CREATE VIEW v_users AS SELECT id FROM users;"));
+
+        QVector<WorkspaceSqlDocument> docs;
+        {
+            const auto [d1, l1] = editor->sqlCompilerContext();
+            docs.push_back({QStringLiteral("tab://query/0"), QStringLiteral("Query 1"),
+                            quesail::sql::compiler::WorkspaceDocKind::QueryTab,
+                            d1, l1, editor->toPlainText(), editor});
+            const auto [d2, l2] = editor2.sqlCompilerContext();
+            docs.push_back({QStringLiteral("db://p/public/v_users"), QStringLiteral("v_users"),
+                            quesail::sql::compiler::WorkspaceDocKind::DatabaseView,
+                            d2, l2, editor2.toPlainText(), &editor2});
+        }
+        SqlWorkspaceUsagesDialog usages(QStringLiteral("users"), QString{}, docs);
+        QVERIFY(usages.impactReport().readCount >= 1);
+        QVERIFY(usages.impactReport().viewDependencyCount >= 1);
+        QVERIFY(usages.hitCount() >= 2);
+        const int replaced = usages.applyWorkspaceRename(QStringLiteral("customers"));
+        QVERIFY(replaced >= 2);
+        QCOMPARE(editor->toPlainText(), QStringLiteral("SELECT id, email FROM customers WHERE active = 1;"));
+        QCOMPARE(editor2.toPlainText(), QStringLiteral("CREATE VIEW v_users AS SELECT id FROM customers;"));
     }
 }

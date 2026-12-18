@@ -283,10 +283,8 @@ void SqlEditorArea::refreshBreadcrumbsNow() {
 
     const int cursorUtf16 = editor_->textCursor().position();
     const std::size_t byteOff = std::size_t(text.left(qBound(0, cursorUtf16, text.size())).toUtf8().size());
-    const auto [dialect, lang] = editor_->sqlCompilerContext();
     const std::string_view sqlView(utf8.constData(), std::size_t(utf8.size()));
-    const auto cst = quesail::sql::cst::parseSqlCst(dialect, sqlView, lang);
-    const auto red = cst.redRoot();
+    const auto red = editor_->currentCstRoot();
     if (!red) {
         lay->addStretch(1);
         breadcrumbsBar_->hide();

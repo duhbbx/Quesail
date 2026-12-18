@@ -1,0 +1,59 @@
+#pragma once
+
+#include "components.hpp"
+#include "quesail/sql/compiler/dialect.hpp"
+#include "quesail/sql/compiler/workspace_index.hpp"
+#include <QPointer>
+#include <QString>
+#include <QVector>
+
+class QLabel;
+class QTreeWidgetItem;
+class SqlEditor;
+
+struct WorkspaceSqlDocument {
+  QString uri;
+  QString title;
+  quesail::sql::compiler::WorkspaceDocKind kind =
+      quesail::sql::compiler::WorkspaceDocKind::QueryTab;
+  quesail::sql::compiler::Dialect dialect =
+      quesail::sql::compiler::Dialect::PostgreSQL;
+  quesail::sql::compiler::LanguageOptions language;
+  QString sql;
+  QPointer<SqlEditor> editor;
+};
+
+class SqlWorkspaceUsagesDialog final : public quesail::ui::Dialog {
+  Q_OBJECT
+public:
+  SqlWorkspaceUsagesDialog(const QString &objectName,
+                           const QString &columnName,
+                           QVector<WorkspaceSqlDocument> documents,
+                           QWidget *parent = nullptr);
+
+  int hitCount() const;
+  const quesail::sql::compiler::WorkspaceImpactReport &impactReport() const {
+    return report_;
+  }
+  int applyWorkspaceRename(const QString &newName);
+
+signals:
+  void navigateToHit(const QString &uri, int utf16Begin, int utf16End);
+
+private:
+  void rebuildIndexAndPopulate();
+  void jumpToSelectedItem();
+
+  QString objectName_;
+  QString columnName_;
+  QVector<WorkspaceSqlDocument> documents_;
+  quesail::sql::compiler::SqlWorkspaceStubIndex index_;
+  quesail::sql::compiler::WorkspaceImpactReport report_;
+
+  QLabel *summaryLabel_ = nullptr;
+  quesail::ui::ObjectTree *tree_ = nullptr;
+  quesail::ui::TextInput *renameInput_ = nullptr;
+  quesail::ui::PushButton *renameApplyButton_ = nullptr;
+  quesail::ui::PushButton *jumpButton_ = nullptr;
+  QLabel *statusLabel_ = nullptr;
+};

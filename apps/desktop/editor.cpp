@@ -1620,72 +1620,74 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
         caretPainter.drawLine(cr.left(), cr.top() + 1, cr.left(), cr.bottom() - 1);
     }
   }
-  if (diagnostics_.isEmpty())
-    return;
-  QPainter painter(viewport());
-  painter.setClipRect(event->rect());
-  painter.setRenderHint(QPainter::Antialiasing);
-  for (auto block = firstVisibleBlock(); block.isValid();
-       block = nextVisibleBlock(block)) {
-    const auto geometry =
-        blockBoundingGeometry(block).translated(contentOffset());
-    if (geometry.top() > viewport()->height())
-      break;
-    if (!block.isVisible() || geometry.bottom() < 0 || !block.layout())
-      continue;
-    for (const auto &mark : diagnostics_) {
-      if (mark.end <= block.position() ||
-          mark.begin >= block.position() + block.length())
+  if (!diagnostics_.isEmpty()) {
+    QPainter painter(viewport());
+    painter.setClipRect(event->rect());
+    painter.setRenderHint(QPainter::Antialiasing);
+    for (auto block = firstVisibleBlock(); block.isValid();
+         block = nextVisibleBlock(block)) {
+      const auto geometry =
+          blockBoundingGeometry(block).translated(contentOffset());
+      if (geometry.top() > viewport()->height())
+        break;
+      if (!block.isVisible() || geometry.bottom() < 0 || !block.layout())
         continue;
-      using Sev = quesail::sql::compiler::DiagnosticSeverity;
-      const bool severe = mark.error || mark.metadata || mark.severity == Sev::Error;
-      const bool warn = !severe && (mark.warning || mark.safety || mark.severity == Sev::Warning);
-      const bool hintOnly = !severe && !warn && mark.severity == Sev::Hint;
-      const bool infoOnly = !severe && !warn && !hintOnly;
-      const bool thinWave = severe || warn || infoOnly;
-      const QColor uColor(severe ? ed.errorUnderline
-                                 : warn ? ed.warningUnderline
-                                        : infoOnly ? c.accent : c.textMuted);
-      QPen underline(uColor, hintOnly ? 1.1 : (infoOnly ? 1.15 : (thinWave ? 1.3 : 2.6)),
-                     hintOnly ? Qt::DotLine : Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-      if (warn)
-        underline.setDashPattern({2.0, 0.8});
-      else if (infoOnly)
-        underline.setDashPattern({2.0, 1.0});
-      painter.setPen(underline);
-      for (int i = 0; i < block.layout()->lineCount(); ++i) {
-        const auto line = block.layout()->lineAt(i);
-        const int begin = qMax(mark.begin - block.position(), line.textStart());
-        const int end = qMin(mark.end - block.position(),
-                             line.textStart() + line.textLength());
-        if (end <= begin)
+      for (const auto &mark : diagnostics_) {
+        if (mark.end <= block.position() ||
+            mark.begin >= block.position() + block.length())
           continue;
-        const auto a = geometry.left() + line.cursorToX(begin),
-                   b = geometry.left() + line.cursorToX(end);
-        const auto left = qMax<qreal>(-3, qMin(a, b)),
-                   right = qMin<qreal>(viewport()->width() + 3, qMax(a, b));
-        if (right <= left)
-          continue;
-        const auto offset = thinWave ? qMin(line.height() - 1.7, line.ascent() + 3.4)
-                                     : qMin(line.height() - 2.3, line.ascent() + 2.3);
-        const auto y = geometry.top() + line.y() + offset;
-        if (hintOnly) {
-          painter.drawLine(QPointF(left, y), QPointF(right, y));
-        } else {
-          QPainterPath wave;
-          wave.moveTo(left, y);
-          int direction = 1;
-          for (qreal x = left; x < right; x += 4) {
-            const auto next = qMin(x + 4, right);
-            wave.quadTo((x + next) / 2, y + direction * (thinWave ? 2.0 : 3.0), next, y);
-            direction = -direction;
+        using Sev = quesail::sql::compiler::DiagnosticSeverity;
+        const bool severe = mark.error || mark.metadata || mark.severity == Sev::Error;
+        const bool warn = !severe && (mark.warning || mark.safety || mark.severity == Sev::Warning);
+        const bool hintOnly = !severe && !warn && mark.severity == Sev::Hint;
+        const bool infoOnly = !severe && !warn && !hintOnly;
+        const bool thinWave = severe || warn || infoOnly;
+        const QColor uColor(severe ? ed.errorUnderline
+                                   : warn ? ed.warningUnderline
+                                          : infoOnly ? c.accent : c.textMuted);
+        QPen underline(uColor, hintOnly ? 1.1 : (infoOnly ? 1.15 : (thinWave ? 1.3 : 2.6)),
+                       hintOnly ? Qt::DotLine : Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        if (warn)
+          underline.setDashPattern({2.0, 0.8});
+        else if (infoOnly)
+          underline.setDashPattern({2.0, 1.0});
+        painter.setPen(underline);
+        for (int i = 0; i < block.layout()->lineCount(); ++i) {
+          const auto line = block.layout()->lineAt(i);
+          const int begin = qMax(mark.begin - block.position(), line.textStart());
+          const int end = qMin(mark.end - block.position(),
+                               line.textStart() + line.textLength());
+          if (end <= begin)
+            continue;
+          const auto a = geometry.left() + line.cursorToX(begin),
+                     b = geometry.left() + line.cursorToX(end);
+          const auto left = qMax<qreal>(-3, qMin(a, b)),
+                     right = qMin<qreal>(viewport()->width() + 3, qMax(a, b));
+          if (right <= left)
+            continue;
+          const auto offset = thinWave ? qMin(line.height() - 1.7, line.ascent() + 3.4)
+                                       : qMin(line.height() - 2.3, line.ascent() + 2.3);
+          const auto y = geometry.top() + line.y() + offset;
+          if (hintOnly) {
+            painter.drawLine(QPointF(left, y), QPointF(right, y));
+          } else {
+            QPainterPath wave;
+            wave.moveTo(left, y);
+            int direction = 1;
+            for (qreal x = left; x < right; x += 4) {
+              const auto next = qMin(x + 4, right);
+              wave.quadTo((x + next) / 2, y + direction * (thinWave ? 2.0 : 3.0), next, y);
+              direction = -direction;
+            }
+            painter.drawPath(wave);
           }
-          painter.drawPath(wave);
         }
       }
     }
   }
   if (inlayHintsEnabled_ && !inlayHints_.isEmpty() && !largeDocument_) {
+    QPainter painter(viewport());
+    painter.setClipRect(event->rect());
     QHash<int, QString> hintByLine;
     for (const auto &h : inlayHints_) {
       if (!hintByLine.contains(h.lineNumber))
@@ -1858,6 +1860,14 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
   if ((event->key() == Qt::Key_F2 && event->modifiers() == Qt::NoModifier) ||
       (event->key() == Qt::Key_F6 && event->modifiers() == Qt::ShiftModifier)) {
     if (renameSymbolAtCursor()) {
+      event->accept();
+      return;
+    }
+  }
+  if (event->key() == Qt::Key_F7 && event->modifiers() == Qt::AltModifier) {
+    const auto target = workspaceSymbolTargetAtCursor();
+    if (!target.first.isEmpty()) {
+      emit workspaceUsagesRequested(target.first, target.second);
       event->accept();
       return;
     }
@@ -2313,8 +2323,7 @@ bool SqlEditor::expandAstSelection() {
   const auto [dialect, lang] = editorCompilerContext();
   std::vector<quesail::sql::compiler::SourceRange> chain =
       quesail::sql::compiler::computeAstSelectionChain(dialect, sql, {byteBegin, byteEnd}, lang);
-  const auto cst = quesail::sql::cst::parseSqlCst(dialect, sql, lang);
-  if (const auto red = cst.redRoot()) {
+  if (const auto red = currentCstRoot()) {
     const auto cstChain = quesail::sql::cst::computeCstSelectionChain(*red, {byteBegin, byteEnd});
     chain.insert(chain.end(), cstChain.begin(), cstChain.end());
   }
@@ -2738,6 +2747,17 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
       renameSym->setShortcut(QKeySequence(Qt::Key_F2));
       renameSym->setShortcutVisibleInContextMenu(true);
     }
+    const auto wsTarget = workspaceSymbolTargetAtCursor();
+    if (!wsTarget.first.isEmpty()) {
+      auto *findUsages = quesail::ui::addIconAction(
+          menu, quesail::ui::QuickActionIcon::Locate, "查找工作区引用", this,
+          [this, wsTarget] {
+            emit workspaceUsagesRequested(wsTarget.first, wsTarget.second);
+          });
+      findUsages->setObjectName("editorFindWorkspaceUsages");
+      findUsages->setShortcut(QKeySequence(Qt::ALT | Qt::Key_F7));
+      findUsages->setShortcutVisibleInContextMenu(true);
+    }
     const auto fixes = quickFixesAtCursor();
     if (!fixes.isEmpty()) {
       auto *fixMenu = quesail::ui::addIconMenu(menu, quesail::ui::QuickActionIcon::Edit, "快速修复");
@@ -2823,6 +2843,8 @@ void SqlEditor::setHighlightDialect(quesail::sql::compiler::Dialect dialect) {
   if (highlightDialect_ == dialect && highlighter_->scriptDialect() == displayDialect(dialect, extension_))
     return;
   highlightDialect_ = dialect;
+  cstSession_.reset();
+  cstTrackedText_.clear();
   highlighter_->setDialect(dialect, extension_);
   highlightInvalidated_ = true;
   if (largeDocument_)
@@ -3777,12 +3799,35 @@ void SqlEditor::refreshInlayHints() {
       usedLines.insert(lineNum);
       nextHints.push_back({lineNum, compact});
     };
+    const QString snap = textSnapshot();
+    if (!snap.isEmpty() && !isJsonContext() &&
+        !quesail::isCommandDatabase(diagnosticKind_) &&
+        !quesail::supportsSearchIndexManagement(diagnosticKind_) &&
+        !quesail::isMongoFamily(diagnosticKind_)) {
+      const auto [dialect, lang] = editorCompilerContext();
+      const QByteArray bytes = snap.toUtf8();
+      const std::string utf8(bytes.constData(), std::size_t(bytes.size()));
+      const bool usableCat = compilerMetadata_ && compilerMetadata_->usable() &&
+                             compilerMetadata_->database == diagnosticDatabase_ &&
+                             compilerMetadata_->schema == diagnosticSchema_;
+      quesail::MetadataCatalog cat(compilerMetadata_);
+      const quesail::sql::compiler::NameResolutionContext ctx{
+          diagnosticDatabase_.toStdString(), diagnosticSchema_.toStdString(), dialect};
+      if (const auto comp = quesail::sql::compiler::compile(
+              dialect, utf8, lang, usableCat ? &cat : nullptr, ctx)) {
+        for (const auto &h : quesail::sql::compiler::computeSqlInlayHints(
+                 dialect, utf8, *comp, usableCat ? &cat : nullptr)) {
+          const int docPos = utf16UnitsInUtf8(bytes.constData(),
+                                               std::min(h.offset, std::size_t(bytes.size())));
+          appendHint(docPos, QString::fromStdString(h.label));
+        }
+      }
+    }
     for (const auto &qf : localQuickFixes_) {
       if (qf.id.startsWith(QLatin1String("fix.expand_star")) && !qf.edits.isEmpty()) {
         appendHint(qf.edits.front().begin, QStringLiteral("-> ") + qf.edits.front().replacement);
       }
     }
-    const QString snap = textSnapshot();
     if (docHasInsertKeyword_ || snap.contains(QLatin1String("values"), Qt::CaseInsensitive)) {
       const auto lexKind = displayDialect(highlightDialect_, extension_);
       static const QRegularExpression kValuesRe(
@@ -4304,6 +4349,8 @@ SqlDocumentSnapshotPtr SqlEditor::documentSnapshot() const {
 }
 
 void SqlEditor::setPlainText(const QString &text) {
+  cstSession_.reset();
+  cstTrackedText_.clear();
   clearMultiCursors();
   expandAllJsonFolds();
   clearSnippetStops();
@@ -4316,6 +4363,99 @@ void SqlEditor::setPlainText(const QString &text) {
     scheduleJsonFolds(0);
 }
 
+QPair<QString, QString> SqlEditor::workspaceSymbolTargetAtCursor() const {
+  if (largeDocument_ || isJsonContext() ||
+      quesail::isCommandDatabase(diagnosticKind_) ||
+      quesail::supportsSearchIndexManagement(diagnosticKind_) ||
+      quesail::isMongoFamily(diagnosticKind_)) {
+    return {};
+  }
+  const QString snap = textSnapshot();
+  if (snap.isEmpty() || snap.size() > 131072)
+    return {};
+  const int pos = textCursor().position();
+  const auto sym = resolveLocalSymbol(
+      snap, pos, diagnosticKind_, diagnosticDatabase_, diagnosticSchema_,
+      false, serverVersions_, compilerMetadata_);
+  using SK = quesail::sql::compiler::SqlSymbolKind;
+  if (sym.info.kind == SK::Table || sym.info.kind == SK::View ||
+      sym.info.kind == SK::Cte) {
+    return {QString::fromStdString(sym.info.name), {}};
+  }
+  if (sym.info.kind == SK::Column) {
+    const QString qname = QString::fromStdString(sym.info.qualifiedName);
+    const QString col = QString::fromStdString(sym.info.name);
+    const int dotIdx = qname.lastIndexOf(QLatin1Char('.'));
+    if (dotIdx > 0 && !col.isEmpty()) {
+      const QString tablePart = qname.left(dotIdx);
+      const int schemaDot = tablePart.lastIndexOf(QLatin1Char('.'));
+      return {schemaDot >= 0 ? tablePart.mid(schemaDot + 1) : tablePart, col};
+    }
+  }
+  QString navSchema, navObject, navKind;
+  if (resolveNavigationTarget(pos, navSchema, navObject, &navKind) &&
+      !navObject.trimmed().isEmpty()) {
+    return {navObject.trimmed(), {}};
+  }
+  return {};
+}
+
+void SqlEditor::syncCstEdit(int position, int removed, int added) {
+  if (!cstSession_)
+    return;
+  if (largeDocument_ || document()->characterCount() > 262144 || isJsonContext()) {
+    cstSession_.reset();
+    cstTrackedText_.clear();
+    return;
+  }
+  const int prevLen = cstTrackedText_.size();
+  const int clampedPos = qBound(0, position, prevLen);
+  const int clampedRemoved = qBound(0, removed, prevLen - clampedPos);
+  const std::size_t byteBegin =
+      std::size_t(cstTrackedText_.left(clampedPos).toUtf8().size());
+  const std::size_t byteEnd =
+      std::size_t(cstTrackedText_.left(clampedPos + clampedRemoved).toUtf8().size());
+
+  const int docLen = document()->characterCount();
+  QString inserted;
+  if (added > 0 && position >= 0 && position < docLen) {
+    QTextCursor slice(document());
+    slice.setPosition(position);
+    slice.setPosition(qMin(position + added, docLen - 1), QTextCursor::KeepAnchor);
+    inserted = slice.selectedText().replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+  }
+  const QByteArray repBytes = inserted.toUtf8();
+  lastCstStats_ = cstSession_->applyEdit(
+      {{byteBegin, byteEnd}, std::string(repBytes.constData(), std::size_t(repBytes.size()))});
+  cstTrackedText_.replace(clampedPos, clampedRemoved, inserted);
+  if (cstSession_->text().size() != std::size_t(cstTrackedText_.toUtf8().size())) {
+    cstSession_.reset();
+    cstTrackedText_.clear();
+  }
+}
+
+std::shared_ptr<const quesail::sql::cst::RedNode> SqlEditor::currentCstRoot() const {
+  if (largeDocument_ || isJsonContext() || document()->isEmpty() ||
+      document()->characterCount() > 262144) {
+    return nullptr;
+  }
+  const auto [dialect, lang] = editorCompilerContext();
+  if (!cstSession_ || cstDialect_ != dialect || cstExtension_ != lang.extension) {
+    cstTrackedText_ = textSnapshot();
+    const QByteArray utf8 = cstTrackedText_.toUtf8();
+    cstSession_ = std::make_unique<quesail::sql::cst::IncrementalCstSession>(
+        dialect, std::string(utf8.constData(), std::size_t(utf8.size())), lang);
+    cstDialect_ = dialect;
+    cstExtension_ = lang.extension;
+    lastCstStats_ = cstSession_->lastStats();
+  }
+  return cstSession_->redRoot();
+}
+
+quesail::sql::cst::IncrementalCstStats SqlEditor::lastCstEditStats() const {
+  return lastCstStats_;
+}
+
 void SqlEditor::observeDocument() {
   observeSqlDocument();
   insertKeywordScanDirty_ = true;
@@ -4323,6 +4463,7 @@ void SqlEditor::observeDocument() {
           [this](int position, int removed, int added) {
             if (!removed && !added)
               return;
+            syncCstEdit(position, removed, added);
             insertKeywordScanDirty_ = true;
             // Undo or replacing the whole snippet collapses its tracked range.
             // Ordinary edits and accepted completions move the remaining stops.
@@ -4346,6 +4487,8 @@ void SqlEditor::observeDocument() {
 }
 
 void SqlEditor::installLargeDocument(QTextDocument *source) {
+  cstSession_.reset();
+  cstTrackedText_.clear();
   clearMultiCursors();
   expandAllJsonFolds();
   jsonFolds_.clear();

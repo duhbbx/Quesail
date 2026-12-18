@@ -8,6 +8,7 @@
 #include <QTextBlock>
 #include <QVector>
 #include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/cst/syntax_tree.hpp"
 #include "editor_diagnostics.hpp"
 #include "editor_completion.hpp"
 #include <functional>
@@ -200,7 +201,11 @@ public:
     QStringList disabledLintRules() const;
     void setInlayHintsEnabled(bool enabled);
     bool inlayHintsEnabled() const { return inlayHintsEnabled_; }
+    void refreshInlayHintsNow() { refreshInlayHints(); }
     QVector<QPair<int, QString>> inlayHints() const;
+    QPair<QString, QString> workspaceSymbolTargetAtCursor() const;
+    std::shared_ptr<const quesail::sql::cst::RedNode> currentCstRoot() const;
+    quesail::sql::cst::IncrementalCstStats lastCstEditStats() const;
     void setLiveSafetyMarks(QVector<SqlEditorDiagnostic>);
     const QVector<SqlEditorDiagnostic>& diagnostics() const { return diagnostics_; }
     QString diagnosticAtPosition(int position) const;
@@ -263,6 +268,7 @@ signals:
     void debugBreakpointRequested(int line,bool disable);
     void debugWatchRequested();
     void debugAssistRequested(int action);
+    void workspaceUsagesRequested(const QString &objectName, const QString &columnName);
 
 protected:
     bool eventFilter(QObject*,QEvent*) override;
@@ -311,6 +317,12 @@ private:
     bool applyingAstSelection_ = false;
     QVector<QPair<int, int>> astSelectionStack_;
     std::pair<quesail::sql::compiler::Dialect, quesail::sql::compiler::LanguageOptions> editorCompilerContext() const;
+    void syncCstEdit(int position, int removed, int added);
+    mutable std::unique_ptr<quesail::sql::cst::IncrementalCstSession> cstSession_;
+    mutable quesail::sql::compiler::Dialect cstDialect_ = quesail::sql::compiler::Dialect::PostgreSQL;
+    mutable quesail::sql::compiler::SqlExtension cstExtension_ = quesail::sql::compiler::SqlExtension::None;
+    mutable QString cstTrackedText_;
+    mutable quesail::sql::cst::IncrementalCstStats lastCstStats_{};
     bool handleAutoCloseKey(QKeyEvent *event);
     bool completionPrefixOnly_ = false;
     int completionPrefix_=1;

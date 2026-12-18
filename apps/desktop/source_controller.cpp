@@ -48,6 +48,10 @@ SourcePane *MainWindow::createSourcePane(const quesail::ConnectionProfile &profi
                                        const quesail::CatalogNode &node, bool existing, bool asTab) {
     auto *pane = new SourcePane(profile, node, existing);
     pane->setSqlTools(*editorSqlTools_);
+    connect(pane->editor, &SqlEditor::workspaceUsagesRequested, this,
+            [this](const QString &objName, const QString &colName) {
+              openWorkspaceUsagesDialog(objName, colName);
+            });
     connect(pane, &SourcePane::formatRequested, this, [this, pane] { formatWorkspaceEditor(pane); });
     connect(pane, &SourcePane::saveRequested, this, [this, pane] { saveSource(pane); });
     connect(pane, &SourcePane::compileRequested, this, [this, pane] {

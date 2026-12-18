@@ -59,6 +59,7 @@ class GraphWorkbenchPane;
 class OlapTsWorkbenchPane;
 class DataGeneratorPane;
 class SourcePane;
+struct WorkspaceSqlDocument;
 class PackageSplitPane;
 class SqlEditor;
 class ObjectsPane;
@@ -436,6 +437,8 @@ class MainWindow final : public QMainWindow {
     void eraseConnection(const QString &id);
     void formatCurrent();
     void formatWorkspaceEditor(SourcePane *);
+    QVector<WorkspaceSqlDocument> collectWorkspaceSqlDocuments() const;
+    void openWorkspaceUsagesDialog(const QString &objectName, const QString &columnName = {});
     void showSettings(int category = 0, const QString &mcpConnection = {}, const QString &mcpDatabase = {});
     void rebuildThemeMenu();
     quint64 themeGeneration_ = 0;
