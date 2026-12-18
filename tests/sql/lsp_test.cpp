@@ -889,6 +889,66 @@ void testPhase50LspSchemaMigrationCodeAction() {
   LSP_REQUIRE(msg.find("RENAME TO") != std::string::npos);
 }
 
+void testPhase51LspHighlightLinkedEditingAndCodeLens() {
+  CatalogSetup cat;
+  lsp::LspServerOptions opts;
+  opts.defaultDialect = compiler::Dialect::PostgreSQL;
+  opts.names = {"", "public", compiler::Dialect::PostgreSQL};
+  opts.catalog = cat.snapshot;
+  lsp::SqlLspServer server(opts);
+
+  // 1. initialize advertises documentHighlightProvider, linkedEditingRangeProvider, codeLensProvider
+  {
+    const auto rInit = server.handleMessage(
+        R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})");
+    LSP_REQUIRE(rInit.outgoingJsonMessages.size() == 1);
+    const std::string &msg = rInit.outgoingJsonMessages[0];
+    LSP_REQUIRE(msg.find("\"documentHighlightProvider\":true") != std::string::npos);
+    LSP_REQUIRE(msg.find("\"linkedEditingRangeProvider\":true") != std::string::npos);
+    LSP_REQUIRE(msg.find("\"codeLensProvider\"") != std::string::npos);
+  }
+
+  const std::string sqlJson =
+      R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///p51.sql","languageId":"sql","version":1,"text":"WITH active_users AS (\n  SELECT u.id, u.email FROM users u\n)\nSELECT a.id FROM active_users a;\n"}}})";
+  server.handleMessage(sqlJson);
+
+  // 2. documentHighlight on CTE `active_users` (line 0 col 6) returns Declaration (kind 3) + Read (kind 2)
+  {
+    const auto rHl = server.handleMessage(
+        R"({"jsonrpc":"2.0","id":2,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///p51.sql"},"position":{"line":0,"character":6}}})");
+    LSP_REQUIRE(rHl.outgoingJsonMessages.size() == 1);
+    const std::string &msg = rHl.outgoingJsonMessages[0];
+    LSP_REQUIRE(msg.find("\"kind\":3") != std::string::npos);
+    LSP_REQUIRE(msg.find("\"kind\":2") != std::string::npos);
+  }
+
+  // 3. linkedEditingRange on local alias `u` (line 1 col 9 -> `u.id`) returns synchronized ranges; keyword returns null
+  {
+    const auto rLink = server.handleMessage(
+        R"({"jsonrpc":"2.0","id":3,"method":"textDocument/linkedEditingRange","params":{"textDocument":{"uri":"file:///p51.sql"},"position":{"line":1,"character":9}}})");
+    LSP_REQUIRE(rLink.outgoingJsonMessages.size() == 1);
+    const std::string &msg = rLink.outgoingJsonMessages[0];
+    LSP_REQUIRE(msg.find("\"ranges\":[") != std::string::npos);
+    LSP_REQUIRE(msg.find("\"wordPattern\"") != std::string::npos);
+
+    const auto rNull = server.handleMessage(
+        R"({"jsonrpc":"2.0","id":4,"method":"textDocument/linkedEditingRange","params":{"textDocument":{"uri":"file:///p51.sql"},"position":{"line":1,"character":3}}})");
+    LSP_REQUIRE(rNull.outgoingJsonMessages.size() == 1);
+    LSP_REQUIRE(rNull.outgoingJsonMessages[0].find("\"result\":null") != std::string::npos);
+  }
+
+  // 4. codeLens returns reference count lens for CTE `active_users`
+  {
+    const auto rLens = server.handleMessage(
+        R"({"jsonrpc":"2.0","id":5,"method":"textDocument/codeLens","params":{"textDocument":{"uri":"file:///p51.sql"}}})");
+    LSP_REQUIRE(rLens.outgoingJsonMessages.size() == 1);
+    const std::string &msg = rLens.outgoingJsonMessages[0];
+    LSP_REQUIRE(msg.find("\"command\":\"quesail.showReferences\"") != std::string::npos);
+    LSP_REQUIRE(msg.find("1 reference") != std::string::npos);
+    LSP_REQUIRE(msg.find("\"active_users\"") != std::string::npos);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -905,6 +965,7 @@ int main() {
   testPhase48LspLosslessFullDocumentFormatting();
   testPhase49MultiCteAndRoutineMemberEarlyCutoff();
   testPhase50LspSchemaMigrationCodeAction();
-  std::cout << "quesail-sql-lsp-tests (Phases 34-50) passed\n";
+  testPhase51LspHighlightLinkedEditingAndCodeLens();
+  std::cout << "quesail-sql-lsp-tests (Phases 34-51) passed\n";
   return 0;
 }

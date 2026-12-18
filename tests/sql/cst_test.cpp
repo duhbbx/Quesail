@@ -1612,6 +1612,63 @@ void testPhase49SubBlockIncrementalCstReuse() {
   }
 }
 
+void testPhase51MainParserCreateClauseAndSelectItemEvents() {
+  // 1. Multi-item SELECT via parseSqlCstWithMainParser and IncrementalCstSession(preferMainParserEvents=true)
+  {
+    const std::string sql = "SELECT u.id, u.email AS mail FROM users u;";
+    const auto mainOut = parseSqlCstWithMainParser(Dialect::PostgreSQL, sql);
+    CST_REQUIRE(mainOut.cst.green && mainOut.cst.green->toText() == sql);
+    const auto rootRed = RedNode::makeRoot(mainOut.cst.green);
+    const auto script = SyntaxNodeView::cast<ScriptView>(rootRed);
+    CST_REQUIRE(script.has_value());
+    const auto stmts = script->statements();
+    CST_REQUIRE(stmts.size() == 1);
+    const auto sel = stmts[0].selectClause();
+    CST_REQUIRE(sel.has_value());
+    const auto list = sel->itemList();
+    CST_REQUIRE(list.has_value());
+    const auto items = list->items();
+    CST_REQUIRE(items.size() == 2);
+    CST_REQUIRE(items[1].aliasToken() != nullptr);
+
+    IncrementalCstSession sess(Dialect::PostgreSQL, sql, {}, /*preferMainParserEvents=*/true);
+    CST_REQUIRE(sess.greenRoot()->toText() == sql);
+    const auto sessRoot = RedNode::makeRoot(sess.greenRoot());
+    const auto sessScript = SyntaxNodeView::cast<ScriptView>(sessRoot);
+    CST_REQUIRE(sessScript.has_value() && sessScript->statements().size() == 1);
+    const auto sessSel = sessScript->statements()[0].selectClause();
+    CST_REQUIRE(sessSel && sessSel->itemList() && sessSel->itemList()->items().size() == 2);
+  }
+
+  // 2. Single-item SELECT preserves SelectItemList -> SelectItem nesting on identical byte span
+  {
+    const std::string sql = "SELECT * FROM users;";
+    const auto mainOut = parseSqlCstWithMainParser(Dialect::PostgreSQL, sql);
+    CST_REQUIRE(mainOut.cst.green && mainOut.cst.green->toText() == sql);
+    const auto rootRed = RedNode::makeRoot(mainOut.cst.green);
+    const auto script = SyntaxNodeView::cast<ScriptView>(rootRed);
+    CST_REQUIRE(script && script->statements().size() == 1);
+    const auto sel = script->statements()[0].selectClause();
+    CST_REQUIRE(sel && sel->itemList());
+    const auto items = sel->itemList()->items();
+    CST_REQUIRE(items.size() == 1);
+    CST_REQUIRE(items[0].isStar());
+  }
+
+  // 3. CREATE TABLE produces CreateClause and ColumnDefList cleanly
+  {
+    const std::string sql = "CREATE TABLE t1 (id INT PRIMARY KEY, name TEXT);";
+    const auto mainOut = parseSqlCstWithMainParser(Dialect::PostgreSQL, sql);
+    CST_REQUIRE(mainOut.cst.green && mainOut.cst.green->toText() == sql);
+    const auto rootRed = RedNode::makeRoot(mainOut.cst.green);
+    const auto script = SyntaxNodeView::cast<ScriptView>(rootRed);
+    CST_REQUIRE(script && script->statements().size() == 1);
+    const auto cc = script->statements()[0].createClause();
+    CST_REQUIRE(cc.has_value());
+    CST_REQUIRE(cc->columnDefList().has_value());
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1640,6 +1697,7 @@ int main() {
   testPhase45MergeUnionReturningAndDefaultMainParserSession();
   testPhase48LosslessCstDocumentFormatter();
   testPhase49SubBlockIncrementalCstReuse();
-  std::cout << "quesail-sql-cst-tests (Phases 28-49) passed\n";
+  testPhase51MainParserCreateClauseAndSelectItemEvents();
+  std::cout << "quesail-sql-cst-tests (Phases 28-51) passed\n";
   return 0;
 }

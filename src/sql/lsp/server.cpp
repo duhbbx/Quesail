@@ -986,6 +986,11 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
     caps.set("documentSymbolProvider", true);
     caps.set("inlayHintProvider", true);
     caps.set("workspaceSymbolProvider", true);
+    caps.set("documentHighlightProvider", true);
+    caps.set("linkedEditingRangeProvider", true);
+    auto codeLensOpts = JsonValue::object();
+    codeLensOpts.set("resolveProvider", false);
+    caps.set("codeLensProvider", std::move(codeLensOpts));
     caps.set("semanticTokensProvider", std::move(semOpts));
 
     auto serverInfo = JsonValue::object();
@@ -1704,6 +1709,147 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
     auto editObj = JsonValue::object();
     editObj.set("changes", std::move(changes));
     resp.outgoingJsonMessages.push_back(makeJsonRpcReply(idVal, std::move(editObj)));
+    return resp;
+  }
+
+  if (method == "textDocument/documentHighlight") {
+    const auto offset = extractPositionOffset(params, idx);
+    auto arr = JsonValue::array();
+    if (offset && ensureCompilation(doc)) {
+      const auto graph = compiler::SqlSymbolGraph::build(
+          doc.dialect, doc.text, *doc.compilation);
+      if (const auto *sym = graph.symbolAtOffset(*offset)) {
+        for (const auto &ref : graph.referencesFor(sym->id)) {
+          if (ref.range.end <= ref.range.begin || ref.range.end > doc.text.size())
+            continue;
+          auto hl = JsonValue::object();
+          hl.set("range", makeLspRange(idx, ref.range));
+          const int kind =
+              (ref.role == compiler::SymbolRole::Write ||
+               ref.role == compiler::SymbolRole::Declaration)
+                  ? 3
+                  : 2;
+          hl.set("kind", kind);
+          arr.push(std::move(hl));
+        }
+      } else {
+        for (const auto &r : compiler::collectSymbolOccurrences(
+                 doc.dialect, doc.text, *doc.compilation, *offset)) {
+          if (r.end <= r.begin || r.end > doc.text.size())
+            continue;
+          auto hl = JsonValue::object();
+          hl.set("range", makeLspRange(idx, r));
+          hl.set("kind", 1);
+          arr.push(std::move(hl));
+        }
+      }
+    }
+    resp.outgoingJsonMessages.push_back(makeJsonRpcReply(idVal, std::move(arr)));
+    return resp;
+  }
+
+  if (method == "textDocument/linkedEditingRange") {
+    const auto offset = extractPositionOffset(params, idx);
+    if (!offset || !ensureCompilation(doc)) {
+      resp.outgoingJsonMessages.push_back(
+          makeJsonRpcReply(idVal, JsonValue(nullptr)));
+      return resp;
+    }
+    const auto graph = compiler::SqlSymbolGraph::build(
+        doc.dialect, doc.text, *doc.compilation);
+    const auto *sym = graph.symbolAtOffset(*offset);
+    if (!sym ||
+        (sym->kind != compiler::SqlSymbolKind::Alias &&
+         sym->kind != compiler::SqlSymbolKind::Cte &&
+         sym->kind != compiler::SqlSymbolKind::Parameter)) {
+      resp.outgoingJsonMessages.push_back(
+          makeJsonRpcReply(idVal, JsonValue(nullptr)));
+      return resp;
+    }
+    std::vector<compiler::SourceRange> linked;
+    for (const auto &ref : graph.referencesFor(sym->id)) {
+      if (ref.range.end > ref.range.begin && ref.range.end <= doc.text.size()) {
+        linked.push_back(ref.range);
+      }
+    }
+    std::sort(linked.begin(), linked.end(),
+              [](const compiler::SourceRange &a, const compiler::SourceRange &b) {
+                return a.begin != b.begin ? a.begin < b.begin : a.end < b.end;
+              });
+    linked.erase(
+        std::unique(linked.begin(), linked.end(),
+                    [](const compiler::SourceRange &a,
+                       const compiler::SourceRange &b) {
+                      return a.begin == b.begin && a.end == b.end;
+                    }),
+        linked.end());
+    if (linked.size() < 2) {
+      resp.outgoingJsonMessages.push_back(
+          makeJsonRpcReply(idVal, JsonValue(nullptr)));
+      return resp;
+    }
+    auto ranges = JsonValue::array();
+    for (const auto &r : linked)
+      ranges.push(makeLspRange(idx, r));
+    auto res = JsonValue::object();
+    res.set("ranges", std::move(ranges));
+    res.set("wordPattern", "[A-Za-z0-9_$]+");
+    resp.outgoingJsonMessages.push_back(makeJsonRpcReply(idVal, std::move(res)));
+    return resp;
+  }
+
+  if (method == "textDocument/codeLens") {
+    auto lenses = JsonValue::array();
+    if (ensureCompilation(doc)) {
+      const auto graph = compiler::SqlSymbolGraph::build(
+          doc.dialect, doc.text, *doc.compilation);
+      constexpr std::size_t kMaxLenses = 64;
+      std::size_t count = 0;
+      for (const auto &sym : graph.symbols()) {
+        if (count >= kMaxLenses)
+          break;
+        if (sym.isImplicit || sym.name.empty() ||
+            sym.declarationRange.end <= sym.declarationRange.begin ||
+            sym.declarationRange.end > doc.text.size()) {
+          continue;
+        }
+        if (sym.kind != compiler::SqlSymbolKind::Table &&
+            sym.kind != compiler::SqlSymbolKind::View &&
+            sym.kind != compiler::SqlSymbolKind::Cte &&
+            sym.kind != compiler::SqlSymbolKind::Function) {
+          continue;
+        }
+        std::size_t refCount = 0;
+        for (const auto &ref : graph.referencesFor(sym.id)) {
+          if (ref.role != compiler::SymbolRole::Declaration)
+            ++refCount;
+        }
+        if (sym.kind != compiler::SqlSymbolKind::Cte) {
+          for (const auto &hit : workspaceIndex_.findUsages(sym.name)) {
+            if (hit.uri != doc.uri &&
+                hit.role != compiler::WorkspaceRefRole::DdlDefinition) {
+              ++refCount;
+            }
+          }
+        }
+        auto cmd = JsonValue::object();
+        cmd.set("title", std::to_string(refCount) +
+                             (refCount == 1 ? " reference" : " references"));
+        cmd.set("command", "quesail.showReferences");
+        auto args = JsonValue::array();
+        args.push(doc.uri);
+        args.push(sym.name);
+        cmd.set("arguments", std::move(args));
+
+        auto lens = JsonValue::object();
+        lens.set("range", makeLspRange(idx, sym.declarationRange));
+        lens.set("command", std::move(cmd));
+        lenses.push(std::move(lens));
+        ++count;
+      }
+    }
+    resp.outgoingJsonMessages.push_back(
+        makeJsonRpcReply(idVal, std::move(lenses)));
     return resp;
   }
 

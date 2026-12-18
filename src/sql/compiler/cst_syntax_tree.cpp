@@ -1037,8 +1037,8 @@ SliceParseOutput parseSlice(Dialect dialect,
     }
     auto stmt = builder.parseSingleStatement(lexed.tokens, idx, stmtOffset);
     const std::size_t stmtLen = stmt->widthBytes;
-    if (preferMainParserEvents && lexed.tokens.size() <= 4096 &&
-        !stmt->hasErrors && stmtLen > 0 && stmtLen <= 32768 &&
+    if (preferMainParserEvents && lexed.tokens.size() <= 8192 &&
+        !stmt->hasErrors && stmtLen > 0 && stmtLen <= 65536 &&
         stmtOffset + stmtLen <= slice.size()) {
       const std::string_view stmtSlice = slice.substr(stmtOffset, stmtLen);
       auto mainOut =
