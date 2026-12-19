@@ -82,10 +82,7 @@ QFrame *makeSummaryCard(const QString &objectName,
     auto *valueLbl = new QLabel(QStringLiteral("-"));
     valueLbl->setProperty("mqCardValue", true);
     valueLbl->setProperty("i18nSkip", true);
-    auto f = valueLbl->font();
-    f.setPointSize(f.pointSize() + 4);
-    f.setBold(true);
-    valueLbl->setFont(f);
+    quesail::ui::applyRelativeFont(valueLbl, 4, true);
     layout->addWidget(titleLbl);
     layout->addWidget(valueLbl);
     if (valueOut)
@@ -160,10 +157,7 @@ void MqWorkbenchPane::setupUi() {
 
     titleLabel_ = new QLabel(connectionName_);
     titleLabel_->setProperty("i18nSkip", true);
-    auto tf = titleLabel_->font();
-    tf.setBold(true);
-    tf.setPointSize(tf.pointSize() + 1);
-    titleLabel_->setFont(tf);
+    quesail::ui::applyRelativeFont(titleLabel_, 1, true);
     header->addWidget(titleLabel_);
 
     protocolBadge_ = new QLabel(quesail::mqProtocolDisplayName(driverKind_));

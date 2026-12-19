@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check apps/desktop C++/ObjC++ additions for hardcoded hex/RGB/QColor UI colors."""
+"""Check apps/desktop C++/ObjC++ additions for hardcoded hex/RGB/QColor UI colors and unsafe pointSize() arithmetic."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ STRING_RGBA_RE = re.compile(r'"[^"]*\brgba?\s*\(\s*\d{1,3}\s*,')
 QCOLOR_RGB_RE = re.compile(
     r'\bQColor(?:\s*::\s*fromRgb(?:a|F)?|\s+[A-Za-z_]\w*)?\s*[({]\s*(?:\d+\s*,\s*\d+\s*,\s*\d+|"#[0-9a-fA-F]+")'
 )
+UNSAFE_POINT_SIZE_ARITH_RE = re.compile(r"\bsetPointSizeF?\s*\([^;\n]*\bpointSizeF?\s*\(\s*\)")
 
 
 def check_line(line: str) -> str | None:
@@ -64,6 +65,8 @@ def check_line(line: str) -> str | None:
         return "hardcoded rgb()/rgba() CSS color literal (use quesail::activeThemeSpec() tokens)"
     if QCOLOR_RGB_RE.search(code_only):
         return "hardcoded QColor(...) literal (use quesail::activeThemeSpec() tokens)"
+    if UNSAFE_POINT_SIZE_ARITH_RE.search(code_only):
+        return "unsafe pointSize()/pointSizeF() arithmetic on pixel-sized UI QFont (use quesail::ui::adjustedFont or quesail::ui::applyRelativeFont)"
     return None
 
 

@@ -195,12 +195,10 @@ void paintChart(QPainter &painter, const QRectF &bounds,
 
     painter.fillRect(bounds, bgColor);
 
-    QFont titleFont = painter.font();
-    titleFont.setPointSizeF(std::max(10.0, titleFont.pointSizeF() + 1.5));
+    QFont titleFont = quesail::ui::adjustedFont(painter.font(), 1.5, 10.0);
     titleFont.setWeight(QFont::DemiBold);
 
-    QFont axisFont = painter.font();
-    axisFont.setPointSizeF(std::max(9.0, axisFont.pointSizeF() - 0.5));
+    QFont axisFont = quesail::ui::adjustedFont(painter.font(), -1.0, 9.0);
 
     const QString titleText = data.title.isEmpty() ? spec.title : data.title;
     if (!titleText.isEmpty()) {

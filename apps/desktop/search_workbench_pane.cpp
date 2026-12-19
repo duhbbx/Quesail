@@ -78,10 +78,7 @@ QFrame *makeSummaryCard(const QString &objectName, const QString &title, QLabel 
     auto *valueLbl = new QLabel(QStringLiteral("-"));
     valueLbl->setProperty("searchCardValue", true);
     valueLbl->setProperty("i18nSkip", true);
-    auto f = valueLbl->font();
-    f.setPointSize(f.pointSize() + 4);
-    f.setBold(true);
-    valueLbl->setFont(f);
+    quesail::ui::applyRelativeFont(valueLbl, 4, true);
     layout->addWidget(titleLbl);
     layout->addWidget(valueLbl);
     *valueOut = valueLbl;
@@ -164,10 +161,7 @@ void SearchWorkbenchPane::setupUi() {
     compactToolbarRow(header, 0, 0, 0);
     titleLabel_ = new QLabel(connectionName_);
     titleLabel_->setProperty("i18nSkip", true);
-    auto tf = titleLabel_->font();
-    tf.setBold(true);
-    tf.setPointSize(tf.pointSize() + 1);
-    titleLabel_->setFont(tf);
+    quesail::ui::applyRelativeFont(titleLabel_, 1, true);
     header->addWidget(titleLabel_);
 
     clusterBadge_ = new QLabel(quesail::trText(QStringLiteral("集群状态：未知")));

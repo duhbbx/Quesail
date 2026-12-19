@@ -3,6 +3,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/source_design.hpp"
 #include "quesail/ui_theme.hpp"
+#include "theme_style.hpp"
 #include <QEvent>
 #include <QFontMetrics>
 #include <QMap>
@@ -297,9 +298,7 @@ void DependencyGraphView::paintEvent(QPaintEvent *) {
     painter.fillRect(rect(), canvasBg);
     if (nodes_.isEmpty()) {
         painter.setPen(QColor(c.textMuted));
-        auto font = painter.font();
-        font.setPointSizeF(font.pointSizeF() + 1);
-        painter.setFont(font);
+        painter.setFont(quesail::ui::adjustedFont(painter.font(), 1.0));
         painter.drawText(rect().adjusted(24, 24, -24, -24), Qt::AlignCenter | Qt::TextWordWrap,
                          quesail::trText(emptyText_));
         return;

@@ -235,9 +235,7 @@ protected:
 
         if (nodes_.isEmpty()) {
             painter.setPen(QColor(palette.textMuted));
-            auto font = painter.font();
-            font.setPointSizeF(font.pointSizeF() + 1.0);
-            painter.setFont(font);
+            painter.setFont(quesail::ui::adjustedFont(painter.font(), 1.0));
             painter.drawText(rect().adjusted(24, 24, -24, -24), Qt::AlignCenter | Qt::TextWordWrap,
                              QStringLiteral("在上方输入 SQL 后点击“分析血缘”，展示字段级数据流向图。"));
             return;

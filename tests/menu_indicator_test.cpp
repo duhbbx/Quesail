@@ -4,6 +4,7 @@
 #include <QApplication>
 #include <QHash>
 #include <QImage>
+#include <QLabel>
 #include <QMainWindow>
 #include <QMenu>
 #include <QPainter>
@@ -336,6 +337,50 @@ private slots:
         QVERIFY2(question->styleSheet().contains(QStringLiteral("font-size: 17px;")),
                  qPrintable(question->styleSheet()));
         QCOMPARE(question->font().pixelSize(), 17);
+    }
+
+    void relativeFontHelpersHandlePixelAndPointFonts() {
+        const QString origFamily = quesail::ui::currentUiFontFamily();
+        const int origSizePx = quesail::ui::currentUiFontSizePx();
+        const auto restoreFont = qScopeGuard([origFamily, origSizePx] {
+            quesail::ui::setActiveUiFont(origFamily, origSizePx);
+            quesail::ui::applyTheme(nullptr);
+            quesail::ui::notifyThemeRefreshes();
+        });
+
+        QFont pxFont;
+        pxFont.setPixelSize(13);
+        QCOMPARE(pxFont.pointSize(), -1);
+        QCOMPARE(quesail::ui::adjustedFont(pxFont, 4.0).pixelSize(), 17);
+        QCOMPARE(quesail::ui::adjustedFont(pxFont, 1.0).pixelSize(), 14);
+        QCOMPARE(quesail::ui::adjustedFont(pxFont, -1.5, 8.0).pixelSize(), 12);
+        QCOMPARE(quesail::ui::adjustedFont(pxFont, -20.0, 9.0).pixelSize(), 9);
+        QCOMPARE(quesail::ui::adjustedFont(pxFont, 4.0).pointSize(), -1);
+
+        QFont ptFont;
+        ptFont.setPointSizeF(12.0);
+        QCOMPARE(quesail::ui::adjustedFont(ptFont, 1.5).pointSizeF(), 13.5);
+        QCOMPARE(quesail::ui::adjustedFont(ptFont, -1.5, 8.0).pointSizeF(), 10.5);
+        QCOMPARE(quesail::ui::adjustedFont(ptFont, -20.0, 8.0).pointSizeF(), 8.0);
+
+        quesail::ui::setActiveUiFont(origFamily, 12);
+        QWidget window;
+        auto *label = new QLabel(QStringLiteral("Metric"), &window);
+        quesail::ui::applyTheme(&window, quesail::ui::activeThemeSpec());
+        quesail::ui::applyRelativeFont(label, 4, true);
+        QCOMPARE(label->font().pixelSize(), quesail::ui::currentUiFontSizePx() + 4);
+        QVERIFY(label->font().bold());
+        QVERIFY2(label->styleSheet().contains(
+                     QStringLiteral("font-size:%1px;").arg(quesail::ui::currentUiFontSizePx() + 4)),
+                 qPrintable(label->styleSheet()));
+
+        quesail::ui::setActiveUiFont(origFamily, 16);
+        quesail::ui::applyTheme(&window, quesail::ui::activeThemeSpec());
+        quesail::ui::notifyThemeRefreshes();
+        QCOMPARE(label->font().pixelSize(), 20);
+        QVERIFY(label->font().bold());
+        QVERIFY2(label->styleSheet().contains(QStringLiteral("font-size:20px;font-weight:700;")),
+                 qPrintable(label->styleSheet()));
     }
 };
 

@@ -73,10 +73,7 @@ QFrame *makeKpiCard(const QString &objectName, const QString &title, QLabel **va
     auto *valueLbl = new QLabel(QStringLiteral("-"), card);
     valueLbl->setProperty("olapCardValue", true);
     valueLbl->setProperty("i18nSkip", true);
-    QFont f = valueLbl->font();
-    f.setPointSize(f.pointSize() + 4);
-    f.setBold(true);
-    valueLbl->setFont(f);
+    quesail::ui::applyRelativeFont(valueLbl, 4, true);
     layout->addWidget(titleLbl);
     layout->addWidget(valueLbl);
     *valueOut = valueLbl;
@@ -292,9 +289,7 @@ void TimeSeriesChartWidget::paintEvent(QPaintEvent *) {
     const QVector<QColor> palette = chartSeriesPalette(spec);
 
     // Legend strip
-    QFont legendFont = painter.font();
-    legendFont.setPointSize(qMax(9, legendFont.pointSize() - 1));
-    painter.setFont(legendFont);
+    const QFont legendFont = quesail::ui::adjustedFont(painter.font(), -1.0, 9.0); painter.setFont(legendFont);
     qreal lx = plot.left();
     const qreal ly = 12.0;
     for (int sIdx = 0; sIdx < plotData_.series.size(); ++sIdx) {
@@ -534,10 +529,7 @@ void OlapTsWorkbenchPane::setupUi() {
 
     titleLabel_ = new QLabel(connectionName_, this);
     titleLabel_->setProperty("i18nSkip", true);
-    QFont tf = titleLabel_->font();
-    tf.setBold(true);
-    tf.setPointSize(tf.pointSize() + 1);
-    titleLabel_->setFont(tf);
+    quesail::ui::applyRelativeFont(titleLabel_, 1, true);
     header->addWidget(titleLabel_);
 
     const QString driverLabel = quesail::databaseKindName(driver_);

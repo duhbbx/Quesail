@@ -3,6 +3,7 @@
 #include "quesail/ui_theme.hpp"
 #include <QColor>
 #include <QCoreApplication>
+#include <QFont>
 #include <QPalette>
 #include <QProxyStyle>
 #include <QString>
@@ -43,6 +44,8 @@ QString importCustomUiFontFile(const QString &sourcePath, const QString &dataDir
 QString currentUiFontFamily();
 int currentUiFontSizePx();
 void setActiveUiFont(const QString &family, int sizePx);
+QFont adjustedFont(QFont base, qreal delta, qreal minSize = 9.0);
+void applyRelativeFont(QWidget *widget, int deltaPx, bool bold = false, int minPx = 9);
 QString resolvedUiFontFamilyCss(const QString &preferredFamily);
 void installSelectableTipLabelsFilter(QApplication *app);
 

@@ -1890,8 +1890,7 @@ void StructuredCodeEdit::paintEvent(QPaintEvent *event) {
 
     const QColor badgeBg = tokenColor(ed.foldBadgeBg, spec.colors.bgSelected);
     const QColor badgeFg = tokenColor(ed.foldBadgeFg, spec.colors.textSecondary);
-    QFont badgeFont = font();
-    badgeFont.setPointSizeF(std::max(8.0, badgeFont.pointSizeF() - 1.5));
+    const QFont badgeFont = quesail::ui::adjustedFont(font(), -1.5, 8.0);
     painter.setFont(badgeFont);
     const QFontMetrics fm(badgeFont);
 

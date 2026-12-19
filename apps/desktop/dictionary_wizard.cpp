@@ -225,10 +225,7 @@ public:
         steps_ = new QLabel;
         steps_->setObjectName("muted");
         heading_ = new QLabel;
-        auto font = heading_->font();
-        font.setPointSize(font.pointSize()+4);
-        font.setBold(true);
-        heading_->setFont(font);
+        quesail::ui::applyRelativeFont(heading_, 4, true);
         topLayout->addWidget(steps_);
         topLayout->addWidget(heading_);
         root->addWidget(top);

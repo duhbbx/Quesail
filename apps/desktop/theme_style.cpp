@@ -667,4 +667,32 @@ void applyTheme(QWidget *widget) {
     applyTheme(widget, activeThemeSpec());
 }
 
+QFont adjustedFont(QFont base, qreal delta, qreal minSize) {
+    const qreal floorSize = std::max<qreal>(1.0, minSize);
+    if (base.pixelSize() > 0) {
+        base.setPixelSize(std::max(1, qRound(std::max(floorSize, static_cast<qreal>(base.pixelSize()) + delta))));
+    } else if (base.pointSizeF() > 0.0) {
+        base.setPointSizeF(std::max(floorSize, base.pointSizeF() + delta)); // theme-allow: guarded by pointSizeF() > 0
+    } else {
+        base.setPixelSize(std::max(1, qRound(std::max(floorSize, static_cast<qreal>(currentUiFontSizePx()) + delta))));
+    }
+    return base;
+}
+
+void applyRelativeFont(QWidget *widget, int deltaPx, bool bold, int minPx) {
+    if (!widget)
+        return;
+    widget->setProperty("quesailRelativeFont", true);
+    const QPointer<QWidget> target(widget);
+    bindThemeRefresh(widget, [target, deltaPx, bold, minPx]() {
+        if (target.isNull())
+            return;
+        const int px = std::max(std::max(1, minPx), currentUiFontSizePx() + deltaPx);
+        target->setStyleSheet(
+            bold ? QStringLiteral("QWidget[quesailRelativeFont=\"true\"] { font-size:%1px;font-weight:700; }").arg(px)
+                 : QStringLiteral("QWidget[quesailRelativeFont=\"true\"] { font-size:%1px; }").arg(px));
+        target->ensurePolished();
+    });
+}
+
 } // namespace quesail::ui

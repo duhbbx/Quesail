@@ -514,9 +514,7 @@ void GraphCanvasWidget::paintScene(QPainter &painter, const QSize &viewportSize)
 
     if (doc_.nodes.isEmpty()) {
         painter.setPen(textMuted);
-        QFont f = painter.font();
-        f.setPointSizeF(f.pointSizeF() + 1.0);
-        painter.setFont(f);
+        painter.setFont(quesail::ui::adjustedFont(painter.font(), 1.0));
         const QString emptyMsg = quesail::trText(QStringLiteral("运行 Cypher 或 nGQL 查询以可视化图谱"));
         painter.drawText(fullRect.adjusted(24, 24, -24, -24), Qt::AlignCenter | Qt::TextWordWrap, emptyMsg);
         return;
@@ -958,10 +956,7 @@ void GraphWorkbenchPane::setupUi() {
     compactToolbarRow(header, 0, 0, 0);
     titleLabel_ = new QLabel(connectionName_.isEmpty() ? quesail::databaseKindName(driver_) : connectionName_);
     titleLabel_->setProperty("i18nSkip", true);
-    QFont tf = titleLabel_->font();
-    tf.setBold(true);
-    tf.setPointSize(tf.pointSize() + 1);
-    titleLabel_->setFont(tf);
+    quesail::ui::applyRelativeFont(titleLabel_, 1, true);
     header->addWidget(titleLabel_);
 
     engineBadge_ = new QLabel(quesail::databaseKindName(driver_));
