@@ -1,8 +1,11 @@
 #include "quesail/sql/optimizer/ir_rel_to_sql.hpp"
+#include "ir_rel_to_sql_advanced.hpp"
+#include "ir_rel_to_sql_canonical.hpp"
 #include "ir_render_common.hpp"
 #include "quesail/sql/optimizer/dialect_spec.hpp"
 #include "quesail/sql/optimizer/rex_algebra.hpp"
 #include "quesail/sql/optimizer/rex_lowering.hpp"
+#include "quesail/sql/optimizer/rex_semantic.hpp"
 #include <unordered_set>
 
 namespace quesail::sql::optimizer {
@@ -18,7 +21,8 @@ struct MultiBlockCtx {
   const LogicalPlan &plan;
   const DialectSpec &spec;
   OptimizerDialectPolicy policy;
-  std::unordered_map<compiler::QueryId, std::string> cteNameByQuery;
+  ir_advanced::CtePlan ctePlan;
+  ir_advanced::DemandMap demandMap;
   std::unordered_map<RelId, std::string> wrappedAliasByRel;
   std::unordered_map<std::string, std::string> derivedColAlias;
   int subAliasSeq = 0;
@@ -30,6 +34,44 @@ struct MultiBlockCtx {
   bool resourceLimited = false;
   static constexpr std::size_t kMaxDepth = 64;
   std::string errorMsg;
+
+  const ir_advanced::DemandMask *demandFor(RelId id, std::size_t width) const {
+    return ir_advanced::demandForNode(demandMap, id, width);
+  }
+
+  std::string renderValueCellSql(const compiler::ModelStatement &q, RexId rid) {
+    if (!rid || rid >= plan.rex.nodes.size()) return {};
+    if (const auto eid = rexProvenance(plan, rid).second) {
+      UnboundEnv venv;
+      venv.ctx.dialect = {plan.program.sourceDialect, plan.program.sourceExtension};
+      const std::string astSql = renderAstCallOrWindow(q, eid, venv, false);
+      if (!astSql.empty()) return astSql;
+    }
+    if (!plan.rex.containsModelRef(rid)) {
+      bool bad = false;
+      auto noInput = [&](std::size_t) -> std::string { bad = true; return {}; };
+      std::string rexSql = renderRexDialectSql(plan.rex, rid, policy, noInput, nullptr);
+      if (!bad && !rexSql.empty()) return rexSql;
+    }
+    return {};
+  }
+
+  ir_advanced::RenderCallbacks makeAdvancedCallbacks() {
+    ir_advanced::RenderCallbacks cb;
+    cb.renderBlock = [this](RelId id, std::string &e) { return renderBlock(id, false, e); };
+    cb.renderValueCell = [this](const compiler::ModelStatement &q, RexId rid) {
+      return renderValueCellSql(q, rid);
+    };
+    cb.nextAlias = [this]() { return nextSubAlias(); };
+    cb.checkBudget = [this](std::size_t projectedBytes, std::string &e) {
+      if (!checkBudget(projectedBytes)) {
+        e = errorMsg;
+        return false;
+      }
+      return true;
+    };
+    return cb;
+  }
 
   bool checkBudget(std::size_t projectedBytes = 0) {
     if (!options) return true;
@@ -98,17 +140,70 @@ struct MultiBlockCtx {
 
   using UnboundEnv = UnboundRexEnv;
 
+  RexId lowerRexForUnbound(const compiler::ModelStatement &q, RexId rid,
+                           const std::vector<ColumnRef> &scopeOutputs,
+                           UnboundEnv &uenv, bool qualifyCols, std::size_t depth = 0) {
+    if (!rid || rid >= plan.rex.nodes.size() || depth > 32) return 0;
+    if (const auto eid = rexProvenance(plan, rid).second)
+      return uenv.lowerAst(plan, q, eid, policy, qualifyCols);
+    const auto &rn = plan.rex.nodes[rid];
+    RexNode out;
+    out.kind = rn.kind; out.text = rn.text; out.intValue = rn.intValue;
+    out.doubleValue = rn.doubleValue; out.boolValue = rn.boolValue;
+    out.sqlType = rn.sqlType; out.origin = rn.origin; out.nullable = rn.nullable;
+    if (rn.kind == RexKind::InputRef) {
+      ColumnRef col;
+      if (rn.column && !rn.column->name.empty()) col = *rn.column;
+      else if (rn.inputOrdinal < scopeOutputs.size()) col = scopeOutputs[rn.inputOrdinal];
+      if (col.name.empty()) return 0;
+      std::string text = resolveDerivedCol(col);
+      if (text.empty()) text = ir_render_detail::resolveColumnRefSql(q, col, policy, qualifyCols);
+      if (text.empty()) return 0;
+      const std::string key = "@:" + upperStr(text);
+      auto it = uenv.keyToOrd.find(key);
+      std::size_t ord = 0;
+      if (it != uenv.keyToOrd.end()) {
+        ord = it->second;
+      } else {
+        ord = uenv.colSql.size();
+        uenv.colSql.push_back(std::move(text));
+        uenv.ctx.nonNullInputs.push_back(false);
+        uenv.ctx.inputTypes.push_back(compiler::TypeFamily::Unknown);
+        uenv.keyToOrd.emplace(key, ord);
+      }
+      out.kind = RexKind::InputRef; out.inputOrdinal = ord; out.column = col;
+      return uenv.arena.add(std::move(out));
+    }
+    if (rn.kind == RexKind::Binary || rn.kind == RexKind::And || rn.kind == RexKind::Or ||
+        rn.kind == RexKind::Not || rn.kind == RexKind::IsNull || rn.kind == RexKind::IsNotNull ||
+        rn.kind == RexKind::InList) {
+      out.args.reserve(rn.args.size());
+      for (const RexId a : rn.args) {
+        const RexId la = lowerRexForUnbound(q, a, scopeOutputs, uenv, qualifyCols, depth + 1);
+        if (!la) return 0;
+        out.args.push_back(la);
+      }
+      return uenv.arena.add(std::move(out));
+    }
+    if (rn.kind == RexKind::Int64 || rn.kind == RexKind::Double || rn.kind == RexKind::String ||
+        rn.kind == RexKind::Boolean || rn.kind == RexKind::Null)
+      return uenv.arena.add(std::move(out));
+    return 0;
+  }
+
   std::string renderBoundRex(const compiler::ModelStatement &q, RexId rid,
                              const std::vector<ColumnRef> &scopeOutputs,
                              bool qualifyCols) const {
     if (!rid || plan.rex.containsModelRef(rid)) return {};
+    bool bad = false;
     auto resolve = [&](std::size_t ord) -> std::string {
-      if (ord >= scopeOutputs.size()) return policy.quoteIdentifier("col");
+      if (ord >= scopeOutputs.size()) { bad = true; return {}; }
       std::string derived = resolveDerivedCol(scopeOutputs[ord]);
       if (!derived.empty()) return derived;
       return ir_render_detail::resolveColumnRefSql(q, scopeOutputs[ord], policy, qualifyCols);
     };
-    return renderRexDialectSql(plan.rex, rid, policy, resolve, nullptr);
+    std::string rendered = renderRexDialectSql(plan.rex, rid, policy, resolve, nullptr);
+    return bad ? std::string{} : rendered;
   }
 
   std::string renderAstCallOrWindow(const compiler::ModelStatement &q,
@@ -118,6 +213,12 @@ struct MultiBlockCtx {
     if (!eid || eid >= q.expressions.size()) return {};
     const auto &e = q.expressions[eid];
     if (e.kind == compiler::ExprKind::Call && e.name.size() == 1) {
+      const std::string upName = upperStr(e.name.back());
+      if (e.routineKind == compiler::RoutineKind::Aggregate &&
+          upName != "COUNT" && upName != "SUM" && upName != "MIN" &&
+          upName != "MAX" && upName != "AVG") {
+        return {};
+      }
       const std::string fn = spec.mapScalarFunction(e.name.back());
       if (upperStr(e.name.back()) == "COUNT" && e.operands.size() == 1 &&
           e.operands[0] && e.operands[0] < q.expressions.size() &&
@@ -233,15 +334,21 @@ struct MultiBlockCtx {
           std::vector<ColumnRef> combined = nodeAt(n.inputs[0]).outputs;
           const auto &rOut = nodeAt(n.inputs[1]).outputs;
           combined.insert(combined.end(), rOut.begin(), rOut.end());
-          for (const RexId rid : n.rexPredicates)
-            onParts.push_back(renderBoundRex(q, rid, combined, true));
+          for (const RexId rid : n.rexPredicates) {
+            auto p = renderBoundRex(q, rid, combined, true);
+            if (p.empty()) { err = "join ON expression out of scope"; return {}; }
+            onParts.push_back(std::move(p));
+          }
         } else {
           UnboundEnv uenv;
           uenv.ctx.dialect = {plan.program.sourceDialect, plan.program.sourceExtension};
           uenv.ctx.unknownAsFalse = true;
           uenv.resolveColOverride = [this](const ColumnRef &col) { return resolveDerivedCol(col); };
-          for (const auto &pref : n.predicates) {
-            const RexId r = uenv.lowerAst(plan, q, pref.expression, policy, true);
+          std::vector<ColumnRef> combined = nodeAt(n.inputs[0]).outputs;
+          const auto &rOut = nodeAt(n.inputs[1]).outputs;
+          combined.insert(combined.end(), rOut.begin(), rOut.end());
+          for (const RexId pref : n.rexPredicates) {
+            const RexId r = lowerRexForUnbound(q, pref, combined, uenv, true);
             if (!r) {
               err = "join ON expression unsupported in RelToSql";
               return {};
@@ -263,21 +370,22 @@ struct MultiBlockCtx {
     }
 
     if (n.kind == RelKind::WorkingTableScan && n.workingTableOf) {
-      auto it = cteNameByQuery.find(n.workingTableOf);
-      if (it == cteNameByQuery.end()) {
+      auto it = ctePlan.nameByQuery.find(n.workingTableOf);
+      if (it == ctePlan.nameByQuery.end()) {
         err = "working table references unknown CTE";
         return {};
       }
       ++leafCount;
       std::string alias;
       if (n.table && *n.table < q.tables.size()) alias = q.tables[*n.table].alias;
+      registerDerivedOutputs(n.outputs, alias.empty() ? it->second : alias);
       return policy.quoteIdentifier(it->second) + formatAliasSuffix(alias);
     }
 
     if (n.kind == RelKind::Subquery && !n.inputs.empty()) {
       ++leafCount;
       std::string alias;
-      compiler::QueryId refQuery = 0;
+      std::string explicitAlias;
       if (n.table && *n.table < q.tables.size()) {
         const auto &tbl = q.tables[*n.table];
         if (tbl.rowMatch || tbl.pivot || tbl.unpivot || tbl.jsonTable ||
@@ -285,24 +393,36 @@ struct MultiBlockCtx {
           err = "table modifier unsupported in RelToSql";
           return {};
         }
-        refQuery = tbl.query;
+        explicitAlias = tbl.alias;
         alias = tbl.alias.empty() ? nextSubAlias() : tbl.alias;
-        auto cteIt = cteNameByQuery.find(tbl.query);
-        if (cteIt != cteNameByQuery.end()) {
-          return policy.quoteIdentifier(cteIt->second) + formatAliasSuffix(tbl.alias);
+        auto cteIt = tbl.query ? ctePlan.nameByQuery.find(tbl.query) : ctePlan.nameByQuery.end();
+        if (cteIt != ctePlan.nameByQuery.end()) {
+          registerDerivedOutputs(n.outputs, explicitAlias.empty() ? cteIt->second : explicitAlias);
+          return policy.quoteIdentifier(cteIt->second) + formatAliasSuffix(explicitAlias);
         }
       } else {
         alias = nextSubAlias();
       }
-      (void)refQuery;
+      auto relCteIt = ctePlan.nameByRel.find(n.inputs[0]);
+      if (relCteIt != ctePlan.nameByRel.end()) {
+        registerDerivedOutputs(n.outputs, explicitAlias.empty() ? relCteIt->second : explicitAlias);
+        return policy.quoteIdentifier(relCteIt->second) + formatAliasSuffix(explicitAlias);
+      }
       std::string innerErr;
       const std::string subSql = renderBlock(n.inputs[0], false, innerErr);
       if (subSql.empty()) {
         err = innerErr;
         return {};
       }
+      const auto &innerOuts = nodeAt(n.inputs[0]).outputs;
+      if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL && q.catalogChecked &&
+          (n.outputs.size() != innerOuts.size() || !std::equal(n.outputs.begin(), n.outputs.end(), innerOuts.begin(),
+              [](const ColumnRef &a, const ColumnRef &b) { return a.name == b.name; }))) {
+        err = "subquery column rename requires canonical renderer";
+        return {};
+      }
       registerDerivedOutputs(n.outputs, alias);
-      registerDerivedOutputs(nodeAt(n.inputs[0]).outputs, alias);
+      registerDerivedOutputs(innerOuts, alias);
       return "(" + subSql + ")" + formatAliasSuffix(alias);
     }
 
@@ -314,13 +434,15 @@ struct MultiBlockCtx {
       const auto &tbl = q.tables[*n.table];
       if (tbl.rowMatch || tbl.pivot || tbl.unpivot || tbl.jsonTable ||
           tbl.inheritance != compiler::TableInheritance::Default || !tbl.columnAliases.empty()) {
-        err = "scan modifier requires PlanRenderer";
+        err = "scan modifier requires canonical renderer";
         return {};
       }
-      auto cteIt = tbl.query ? cteNameByQuery.find(tbl.query) : cteNameByQuery.end();
+      auto cteIt = tbl.query ? ctePlan.nameByQuery.find(tbl.query) : ctePlan.nameByQuery.end();
       ++leafCount;
-      if (cteIt != cteNameByQuery.end())
+      if (cteIt != ctePlan.nameByQuery.end()) {
+        registerDerivedOutputs(n.outputs, tbl.alias.empty() ? cteIt->second : tbl.alias);
         return policy.quoteIdentifier(cteIt->second) + formatAliasSuffix(tbl.alias);
+      }
       if (tbl.name.empty()) {
         err = "scan table missing name";
         return {};
@@ -330,8 +452,16 @@ struct MultiBlockCtx {
 
     // Semantic boundary fallback: wrap nested operator chain (e.g. Limit/Aggregate) as derived table.
     if (!isBlockPeelableKind(n.kind) || activeBlocks.count(id) != 0) {
-      err = "operator requires PlanRenderer";
+      err = "operator requires canonical renderer";
       return {};
+    }
+    const auto &derivedOuts = nodeAt(id).outputs;
+    std::unordered_set<std::string> seenOutNames;
+    for (const auto &outCol : derivedOuts) {
+      if (!outCol.name.empty() && !seenOutNames.insert(upperStr(outCol.name)).second) {
+        err = "duplicate derived output columns require canonical renderer";
+        return {};
+      }
     }
     ++leafCount;
     std::string innerErr;
@@ -344,6 +474,24 @@ struct MultiBlockCtx {
     wrappedAliasByRel[id] = alias;
     registerDerivedOutputs(nodeAt(id).outputs, alias);
     return "(" + subSql + ")" + formatAliasSuffix(alias);
+  }
+
+  bool appendSetOpOrderBy(const RelNode &sortNode, std::string &baseSql, std::string &err) {
+    const auto &sq = plan.program.queries[sortNode.query - 1];
+    UnboundEnv uenv;
+    baseSql += " ORDER BY ";
+    for (std::size_t i = 0; i < sortNode.rexKeys.size(); ++i) {
+      if (i) baseSql += ", ";
+      const auto sortExprId = rexProvenance(plan, sortNode.rexKeys[i]).second;
+      const auto &sk = sq.expressions.at(sortExprId);
+      std::string kSql;
+      if (sk.outputColumn && *sk.outputColumn < sq.projections.size())
+        kSql = renderAstCallOrWindow(sq, sq.projections[*sk.outputColumn].expression, uenv, false);
+      if (kSql.empty()) kSql = renderAstCallOrWindow(sq, sortExprId, uenv, false);
+      if (kSql.empty()) { err = "set-op sort key unsupported"; return false; }
+      baseSql += kSql + (sortNode.descending[i] ? " DESC" : " ASC");
+    }
+    return true;
   }
 
   std::string renderBlock(RelId blockRoot, bool topLevel, std::string &err) {
@@ -360,7 +508,7 @@ struct MultiBlockCtx {
       return {};
     }
     if (!activeBlocks.insert(blockRoot).second) {
-      err = "recursive RelId cycle requires PlanRenderer";
+      err = "recursive RelId cycle requires canonical renderer";
       return {};
     }
     struct BlockGuard {
@@ -375,7 +523,7 @@ struct MultiBlockCtx {
     ++depth;
     const RelNode &topNode = nodeAt(blockRoot);
     if (!topNode.integerWidenings.empty() || topNode.sampling) {
-      err = "typed widening/sampling requires PlanRenderer";
+      err = "typed widening/sampling requires canonical renderer";
       return {};
     }
     if (!topNode.query || topNode.query > plan.program.queries.size()) {
@@ -386,15 +534,29 @@ struct MultiBlockCtx {
     if (topNode.kind == RelKind::Rename || topNode.kind == RelKind::Coerce) {
       if (topNode.inputs.size() == 1) return renderBlock(topNode.inputs.front(), topLevel, err);
     }
+    if (topNode.kind == RelKind::Values &&
+        (!topNode.valueTypes.empty() || topNode.valueCount == 0 ||
+         (topNode.valueCount > 1 && !topNode.rexKeys.empty()))) {
+      return ir_advanced::renderTypedValuesSql(
+          plan, topNode, q, policy,
+          topLevel ? nullptr : demandFor(blockRoot, topNode.outputs.size()),
+          topLevel, makeAdvancedCallbacks(), err);
+    }
+    if (topNode.kind == RelKind::SetOperation && topNode.setAlgorithm != SetAlgorithm::Native) {
+      return ir_advanced::renderAlternateSetOpSql(
+          plan, topNode, policy,
+          topLevel ? nullptr : demandFor(blockRoot, topNode.outputs.size()),
+          topLevel, makeAdvancedCallbacks(), err);
+    }
     if (topNode.kind == RelKind::Values && topNode.inputs.empty() && topNode.valueCount == 1 &&
-        !topNode.keys.empty() && topNode.keys.size() == topNode.outputs.size()) {
+        !topNode.rexKeys.empty() && topNode.rexKeys.size() == topNode.outputs.size()) {
       UnboundEnv venv;
       venv.ctx.dialect = {plan.program.sourceDialect, plan.program.sourceExtension};
       std::string out = "SELECT ";
-      for (std::size_t i = 0; i < topNode.keys.size(); ++i) {
+      for (std::size_t i = 0; i < topNode.rexKeys.size(); ++i) {
         if (i) out += ", ";
-        const std::string exprSql = renderAstCallOrWindow(q, topNode.keys[i].expression, venv, false);
-        if (exprSql.empty()) { err = "Values expression requires PlanRenderer"; return {}; }
+        const std::string exprSql = renderAstCallOrWindow(q, rexProvenance(plan, topNode.rexKeys[i]).second, venv, false);
+        if (exprSql.empty()) { err = "Values expression requires canonical renderer"; return {}; }
         out += exprSql;
         if (!topNode.outputs[i].name.empty()) out += " AS " + policy.quoteIdentifier(topNode.outputs[i].name);
       }
@@ -402,7 +564,7 @@ struct MultiBlockCtx {
       return out;
     }
     if ((topNode.kind == RelKind::SemiJoin || topNode.kind == RelKind::AntiJoin) &&
-        topNode.inputs.size() == 2 && !topNode.predicates.empty() &&
+        topNode.inputs.size() == 2 && !topNode.rexPredicates.empty() &&
         q.catalogChecked && isFullySelfContainedRex(plan.rex, topNode.rexPredicates)) {
       const std::string outerSql = renderBlock(topNode.inputs[0], topLevel, err);
       if (outerSql.empty()) return {};
@@ -415,7 +577,7 @@ struct MultiBlockCtx {
       for (std::size_t i = 0; i < topNode.rexPredicates.size(); ++i) {
         if (i) predSql += " AND ";
         const std::string piece = renderBoundRex(q, topNode.rexPredicates[i], combined, true);
-        if (piece.empty()) { err = "membership predicate requires PlanRenderer"; return {}; }
+        if (piece.empty()) { err = "membership predicate requires canonical renderer"; return {}; }
         predSql += piece;
       }
       const std::string kw = (topNode.kind == RelKind::AntiJoin) ? "NOT EXISTS" : "EXISTS";
@@ -425,7 +587,7 @@ struct MultiBlockCtx {
     }
     if (q.kind != compiler::StatementKind::Select || q.selectInto || q.valuesQuery ||
         !q.distinctOn.empty() || q.qualify || q.prewhere) {
-      err = "query clause requires PlanRenderer";
+      err = "query clause requires canonical renderer";
       return {};
     }
 
@@ -438,22 +600,14 @@ struct MultiBlockCtx {
       return seedSql + (topNode.distinct ? " UNION " : " UNION ALL ") + stepSql;
     }
 
-    if (topNode.kind == RelKind::SetOperation && topNode.inputs.size() == 2) {
-      // Synthesized union-aggregate state outputs require PlanRenderer's column pruning & state aliases.
+    if (topNode.kind == RelKind::SetOperation && topNode.inputs.size() >= 2) {
+      // Synthesized union-aggregate state outputs require canonical column pruning & state aliases.
       for (const auto &col : topNode.outputs) {
         if (col.name.rfind("aggregate_state_", 0) == 0) {
-          err = "union aggregate state requires PlanRenderer";
+          err = "union aggregate state requires canonical renderer";
           return {};
         }
       }
-      const auto &ln = nodeAt(topNode.inputs[0]);
-      const auto &rn = nodeAt(topNode.inputs[1]);
-      std::string lSql = renderBlock(topNode.inputs[0], false, err);
-      if (lSql.empty()) return {};
-      std::string rSql = renderBlock(topNode.inputs[1], false, err);
-      if (rSql.empty()) return {};
-      if (ln.kind == RelKind::Limit || ln.kind == RelKind::Sort) lSql = "(" + lSql + ")";
-      if (rn.kind == RelKind::Limit || rn.kind == RelKind::Sort) rSql = "(" + rSql + ")";
       std::string op;
       switch (topNode.setKind) {
       case compiler::SetKind::Union:
@@ -467,7 +621,46 @@ struct MultiBlockCtx {
              (topNode.distinct ? " " : " ALL ");
         break;
       }
-      return lSql + op + rSql;
+      std::string setSql;
+      for (std::size_t arm = 0; arm < topNode.inputs.size(); ++arm) {
+        if (!checkBudget(setSql.size())) { err = errorMsg; return {}; }
+        const RelId armId = topNode.inputs[arm];
+        const auto &an = nodeAt(armId);
+        std::string aSql = renderBlock(armId, false, err);
+        if (aSql.empty()) return {};
+        if (an.kind == RelKind::Limit || an.kind == RelKind::Sort) aSql = "(" + aSql + ")";
+        if (arm) setSql += op;
+        setSql += aSql;
+      }
+      const auto *setDemand = topLevel ? nullptr : demandFor(blockRoot, topNode.outputs.size());
+      const bool mustWrapPruned =
+          setDemand && (topNode.distinct || topNode.setKind != compiler::SetKind::Union) &&
+          std::find(setDemand->begin(), setDemand->end(), false) != setDemand->end();
+      if (mustWrapPruned) {
+        bool uniqueNames = !topNode.outputs.empty();
+        std::unordered_set<std::string> seenNames;
+        for (const auto &c : topNode.outputs) {
+          if (c.name.empty() || !seenNames.insert(upperStr(c.name)).second) {
+            uniqueNames = false;
+            break;
+          }
+        }
+        if (uniqueNames) {
+          const std::string outerAlias = nextSubAlias();
+          std::string wrapped = "SELECT ";
+          bool any = false;
+          for (std::size_t i = 0; i < topNode.outputs.size(); ++i) {
+            if (!(*setDemand)[i]) continue;
+            if (any) wrapped += ", ";
+            wrapped += policy.quoteIdentifier(outerAlias) + "." +
+                       policy.quoteIdentifier(topNode.outputs[i].name);
+            any = true;
+          }
+          if (!any) wrapped += "1";
+          return wrapped + " FROM (" + setSql + ")" + formatAliasSuffix(outerAlias);
+        }
+      }
+      return setSql;
     }
 
     if (topNode.kind == RelKind::Subquery && topNode.inputs.size() == 1 && !topNode.table) {
@@ -485,6 +678,7 @@ struct MultiBlockCtx {
     const RelNode *sortNode = nullptr;
     bool distinctSelect = false;
     const RelNode *projectNode = nullptr;
+    RelId projectNodeId = 0;
     const RelNode *havingNode = nullptr;
     const RelNode *aggNode = nullptr;
     const RelNode *whereNode = nullptr;
@@ -494,8 +688,8 @@ struct MultiBlockCtx {
       if (limitNode->withTies || !limitNode->rowOffset ||
           !validIntBound(*limitNode->rowOffset) ||
           (limitNode->rowLimit && !validIntBound(*limitNode->rowLimit)) ||
-          (!limitNode->rowLimit && !limitNode->keys.empty())) {
-        err = "pagination shape requires PlanRenderer";
+          (!limitNode->rowLimit && !limitNode->rexKeys.empty())) {
+        err = "pagination shape requires canonical renderer";
         return {};
       }
       if (!advance(*limitNode)) {
@@ -514,25 +708,7 @@ struct MultiBlockCtx {
         if (nodeAt(cur).kind == RelKind::SetOperation) {
           std::string baseSql = renderBlock(cur, false, err);
           if (baseSql.empty()) return {};
-          if (sortNode) {
-            const auto &sq = plan.program.queries[sortNode->query - 1];
-            UnboundEnv uenv;
-            baseSql += " ORDER BY ";
-            for (std::size_t i = 0; i < sortNode->keys.size(); ++i) {
-              if (i) baseSql += ", ";
-              const auto &sk = sq.expressions.at(sortNode->keys[i].expression);
-              std::string kSql;
-              if (sk.outputColumn && *sk.outputColumn < sq.projections.size()) {
-                kSql = renderAstCallOrWindow(sq, sq.projections[*sk.outputColumn].expression, uenv, false);
-              }
-              if (kSql.empty()) kSql = renderAstCallOrWindow(sq, sortNode->keys[i].expression, uenv, false);
-              if (kSql.empty()) {
-                err = "set-op sort key unsupported";
-                return {};
-              }
-              baseSql += kSql + (sortNode->descending[i] ? " DESC" : " ASC");
-            }
-          }
+          if (sortNode && !appendSetOpOrderBy(*sortNode, baseSql, err)) return {};
           if (limitNode) baseSql += emitPagination(*limitNode, sortNode);
           return baseSql;
         }
@@ -548,22 +724,7 @@ struct MultiBlockCtx {
       if (nodeAt(cur).kind == RelKind::SetOperation) {
         std::string baseSql = renderBlock(cur, false, err);
         if (baseSql.empty()) return {};
-        const auto &sq = plan.program.queries[sortNode->query - 1];
-        UnboundEnv senv;
-        baseSql += " ORDER BY ";
-        for (std::size_t i = 0; i < sortNode->keys.size(); ++i) {
-          if (i) baseSql += ", ";
-          const auto &sk = sq.expressions.at(sortNode->keys[i].expression);
-          std::string kSql;
-          if (sk.outputColumn && *sk.outputColumn < sq.projections.size())
-            kSql = renderAstCallOrWindow(sq, sq.projections[*sk.outputColumn].expression, senv, false);
-          if (kSql.empty()) kSql = renderAstCallOrWindow(sq, sortNode->keys[i].expression, senv, false);
-          if (kSql.empty()) {
-            err = "set-op sort key unsupported";
-            return {};
-          }
-          baseSql += kSql + (sortNode->descending[i] ? " DESC" : " ASC");
-        }
+        if (!appendSetOpOrderBy(*sortNode, baseSql, err)) return {};
         return baseSql;
       }
     }
@@ -575,9 +736,9 @@ struct MultiBlockCtx {
       }
     }
     if (nodeAt(cur).kind == RelKind::Project || nodeAt(cur).kind == RelKind::Calc) {
+      projectNodeId = cur;
       projectNode = &nodeAt(cur);
-      if (projectNode->kind == RelKind::Calc &&
-          (!projectNode->predicates.empty() || !projectNode->rexPredicates.empty()))
+      if (projectNode->kind == RelKind::Calc && !projectNode->rexPredicates.empty())
         whereNode = projectNode;
       if (!advance(*projectNode)) {
         err = "invalid Project/Calc input";
@@ -603,8 +764,8 @@ struct MultiBlockCtx {
     }
     if (nodeAt(cur).kind == RelKind::Aggregate && !nodeAt(cur).distinct) {
       aggNode = &nodeAt(cur);
-      if (!aggNode->groupingSets.empty()) {
-        err = "GROUPING SETS requires PlanRenderer";
+      if (!aggNode->rexGroupingSets.empty()) {
+        err = "GROUPING SETS requires canonical renderer";
         return {};
       }
       if (!advance(*aggNode)) {
@@ -637,7 +798,7 @@ struct MultiBlockCtx {
     const RelKind curKind = nodeAt(cur).kind;
     if (cur == blockRoot && curKind != RelKind::Scan && curKind != RelKind::Join &&
         curKind != RelKind::WorkingTableScan && curKind != RelKind::Subquery) {
-      err = "operator requires PlanRenderer";
+      err = "operator requires canonical renderer";
       return {};
     }
     std::size_t leafCount = 0;
@@ -660,7 +821,7 @@ struct MultiBlockCtx {
     bool hasWildcardProjection = false;
     for (const auto &p : q.projections) {
       if (!p.excludedColumns.empty() || !p.replacements.empty() || !p.renames.empty()) {
-        err = "wildcard modifiers require PlanRenderer";
+        err = "wildcard modifiers require canonical renderer";
         return {};
       }
       if (p.expression < q.expressions.size() &&
@@ -671,20 +832,29 @@ struct MultiBlockCtx {
 
     std::vector<std::string> selectItems;
     std::vector<std::string> projExprOnly;
-    if (projectNode != nullptr && !projectNode->keys.empty() &&
-        projectNode->keys.size() == projectNode->outputs.size() && !hasWildcardProjection) {
-      for (std::size_t i = 0; i < projectNode->keys.size(); ++i) {
-        const auto &kref = projectNode->keys[i];
-        if (!kref.query || kref.query > plan.program.queries.size()) {
+    const ir_advanced::DemandMask *projDemand =
+        (!topLevel && projectNode != nullptr)
+            ? demandFor(projectNodeId, projectNode->outputs.size())
+            : nullptr;
+    if (projectNode != nullptr && !projectNode->rexKeys.empty() &&
+        projectNode->rexKeys.size() == projectNode->outputs.size() && !hasWildcardProjection) {
+      for (std::size_t i = 0; i < projectNode->rexKeys.size(); ++i) {
+        if (!topLevel && !distinctSelect && projDemand && i < projDemand->size() && !(*projDemand)[i]) {
+          projExprOnly.emplace_back();
+          continue;
+        }
+        const RexId kref = projectNode->rexKeys[i];
+        const auto [kQuery, kExpr] = rexProvenance(plan, kref);
+        if (!kQuery || kQuery > plan.program.queries.size()) {
           err = "invalid projection query binding";
           return {};
         }
-        const auto &keyQ = plan.program.queries[kref.query - 1];
-        if (!kref.expression || kref.expression >= keyQ.expressions.size()) {
+        const auto &keyQ = plan.program.queries[kQuery - 1];
+        if (!kExpr || kExpr >= keyQ.expressions.size()) {
           err = "invalid projection expression binding";
           return {};
         }
-        const auto &pe = keyQ.expressions[kref.expression];
+        const auto &pe = keyQ.expressions[kExpr];
         std::string exprSql;
         if (pe.kind == compiler::ExprKind::Star) {
           exprSql = (pe.name.size() >= 2)
@@ -694,16 +864,23 @@ struct MultiBlockCtx {
           projExprOnly.push_back(exprSql);
           continue;
         }
-        const bool isCountCall =
-            pe.kind == compiler::ExprKind::Call && !pe.name.empty() &&
-            upperStr(pe.name.back()) == "COUNT";
-        if (keyQ.id == q.id && q.catalogChecked && i < projectNode->rexKeys.size() &&
-            !plan.rex.containsModelRef(projectNode->rexKeys[i]) &&
-            pe.kind != compiler::ExprKind::Window && !isCountCall) {
-          exprSql = renderBoundRex(q, projectNode->rexKeys[i], projInputCols, qualifyCols);
+        if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL &&
+            policy.profile.dialect == compiler::Dialect::PostgreSQL &&
+            q.catalogChecked && pe.kind == compiler::ExprKind::Cast) {
+          err = "PostgreSQL CAST projection requires canonical renderer";
+          return {};
+        }
+        const bool isAggCall =
+            pe.kind == compiler::ExprKind::Call &&
+            (pe.routineKind == compiler::RoutineKind::Aggregate ||
+             (!pe.name.empty() && upperStr(pe.name.back()) == "COUNT"));
+        if (keyQ.id == q.id && q.catalogChecked &&
+            !plan.rex.containsModelRef(kref) &&
+            pe.kind != compiler::ExprKind::Window && !isAggCall) {
+          exprSql = renderBoundRex(q, kref, projInputCols, qualifyCols);
         }
         if (exprSql.empty()) {
-          exprSql = renderAstCallOrWindow(keyQ, kref.expression, uenv, qualifyCols);
+          exprSql = renderAstCallOrWindow(keyQ, kExpr, uenv, qualifyCols);
         }
         if (exprSql.empty()) {
           err = "projection unsupported in RelToSql";
@@ -711,7 +888,7 @@ struct MultiBlockCtx {
         }
         projExprOnly.push_back(exprSql);
         std::string alias;
-        if (projectNode->keys.size() == q.projections.size() && i < q.projections.size() &&
+        if (topLevel && projectNode->rexKeys.size() == q.projections.size() && i < q.projections.size() &&
             !q.projections[i].alias.empty()) {
           alias = q.projections[i].alias;
         } else if (!topLevel) {
@@ -736,18 +913,66 @@ struct MultiBlockCtx {
           exprSql += " AS " + policy.quoteIdentifier(alias);
         selectItems.push_back(std::move(exprSql));
       }
-    } else if (!topLevel && projectNode == nullptr && !topNode.outputs.empty() &&
-               (topNode.outputs.size() != q.projections.size() || (q.tables.size() > 1 && leafCount == 1))) {
-      // Pushed-down Filter over a single Scan inside a multi-table JOIN must emit its own outputs.
-      for (const auto &outCol : topNode.outputs) {
+      if (selectItems.empty() && !topLevel && projDemand) {
+        selectItems.emplace_back("1");
+      }
+    } else if (!topLevel && hasWildcardProjection && projectNode != nullptr &&
+               !distinctSelect && projDemand != nullptr && !projectNode->outputs.empty()) {
+      for (std::size_t i = 0; i < projectNode->outputs.size(); ++i) {
+        if (!(*projDemand)[i]) {
+          projExprOnly.emplace_back();
+          continue;
+        }
+        const auto &outCol = projectNode->outputs[i];
         if (outCol.name.empty()) { err = "derived block output lacks column name"; return {}; }
         std::string exprSql = resolveDerivedCol(outCol);
         if (exprSql.empty())
           exprSql = ir_render_detail::resolveColumnRefSql(q, outCol, policy, qualifyCols && leafCount > 1);
-        if (exprSql.empty()) { err = "derived block output requires PlanRenderer"; return {}; }
+        if (exprSql.empty()) { err = "derived block output requires canonical renderer"; return {}; }
         projExprOnly.push_back(exprSql);
         selectItems.push_back(std::move(exprSql));
       }
+      if (selectItems.empty()) selectItems.emplace_back("1");
+    } else if (!topLevel && projectNode == nullptr) {
+      const ir_advanced::DemandMask *blockDemand = demandFor(blockRoot, topNode.outputs.size());
+      if (!blockDemand && plan.program.sourceDialect == compiler::Dialect::PostgreSQL && q.catalogChecked) {
+        const bool hasUnusedCol = std::any_of(topNode.outputs.begin(), topNode.outputs.end(),
+            [&](const ColumnRef &outCol) {
+              return std::none_of(q.expressions.begin(), q.expressions.end(),
+                  [&](const compiler::ModelExpression &e) {
+                    if (!e.binding || e.binding->scope != outCol.query || e.binding->table != outCol.table)
+                      return false;
+                    if (e.binding->table >= q.tables.size()) return false;
+                    const auto &def = q.tables[e.binding->table].definition;
+                    return def && e.binding->column < def->columns.size() &&
+                           def->columns[e.binding->column].name == outCol.name;
+                  });
+            });
+        if (hasUnusedCol) {
+          err = "derived block exposes unused table column; requires canonical renderer";
+          return {};
+        }
+      }
+      if (topNode.outputs.empty()) {
+        err = "derived block output lacks column list";
+        return {};
+      }
+      // Derived block without Project emits only demanded outputs, never outer q.projections.
+      for (std::size_t i = 0; i < topNode.outputs.size(); ++i) {
+        if (!distinctSelect && blockDemand && !(*blockDemand)[i]) {
+          projExprOnly.emplace_back();
+          continue;
+        }
+        const auto &outCol = topNode.outputs[i];
+        if (outCol.name.empty()) { err = "derived block output lacks column name"; return {}; }
+        std::string exprSql = resolveDerivedCol(outCol);
+        if (exprSql.empty())
+          exprSql = ir_render_detail::resolveColumnRefSql(q, outCol, policy, qualifyCols && leafCount > 1);
+        if (exprSql.empty()) { err = "derived block output requires canonical renderer"; return {}; }
+        projExprOnly.push_back(exprSql);
+        selectItems.push_back(std::move(exprSql));
+      }
+      if (selectItems.empty()) selectItems.emplace_back("1");
     } else {
       for (std::size_t i = 0; i < q.projections.size(); ++i) {
         const auto &p = q.projections[i];
@@ -760,6 +985,12 @@ struct MultiBlockCtx {
           selectItems.push_back(exprSql);
           projExprOnly.push_back(exprSql);
           continue;
+        }
+        if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL &&
+            policy.profile.dialect == compiler::Dialect::PostgreSQL &&
+            q.catalogChecked && pe.kind == compiler::ExprKind::Cast) {
+          err = "PostgreSQL CAST projection requires canonical renderer";
+          return {};
         }
         const bool isCountCall =
             pe.kind == compiler::ExprKind::Call && !pe.name.empty() &&
@@ -788,19 +1019,21 @@ struct MultiBlockCtx {
     }
 
     std::string whereSql;
-    if (whereNode && (!whereNode->rexPredicates.empty() || !whereNode->predicates.empty())) {
+    if (whereNode && !whereNode->rexPredicates.empty()) {
       const auto &wInputs = whereNode->inputs.size() == 1 ? nodeAt(whereNode->inputs[0]).outputs : emptyCols;
       std::vector<std::string> parts;
       if (q.catalogChecked && isFullySelfContainedRex(plan.rex, whereNode->rexPredicates)) {
         for (const RexId rid : whereNode->rexPredicates) {
           const auto &rn = plan.rex.get(rid);
           if (rn.kind == RexKind::Boolean && rn.boolValue) continue;
-          parts.push_back(renderBoundRex(q, rid, wInputs, qualifyCols));
+          auto p = renderBoundRex(q, rid, wInputs, qualifyCols);
+          if (p.empty()) { err = "WHERE predicate out of scope"; return {}; }
+          parts.push_back(std::move(p));
         }
       } else {
         std::vector<RexId> rawTerms;
-        for (const auto &pref : whereNode->predicates) {
-          const RexId r = uenv.lowerAst(plan, q, pref.expression, policy, qualifyCols);
+        for (const RexId pref : whereNode->rexPredicates) {
+          const RexId r = lowerRexForUnbound(q, pref, wInputs, uenv, qualifyCols);
           if (!r) {
             err = "WHERE predicate unsupported in RelToSql";
             return {};
@@ -828,17 +1061,22 @@ struct MultiBlockCtx {
     }
 
     std::string groupSql;
-    if (aggNode && !aggNode->keys.empty()) {
+    if (aggNode && !aggNode->rexKeys.empty()) {
       const auto &gInputs = aggNode->inputs.size() == 1 ? nodeAt(aggNode->inputs[0]).outputs : emptyCols;
       groupSql = " GROUP BY ";
-      for (std::size_t i = 0; i < aggNode->keys.size(); ++i) {
+      for (std::size_t i = 0; i < aggNode->rexKeys.size(); ++i) {
         if (i) groupSql += ", ";
         std::string gSql;
-        if (q.catalogChecked && i < aggNode->rexKeys.size() &&
-            !plan.rex.containsModelRef(aggNode->rexKeys[i])) {
-          gSql = renderBoundRex(q, aggNode->rexKeys[i], gInputs, qualifyCols);
+        const RexId gk = aggNode->rexKeys[i];
+        const auto gEid = rexProvenance(plan, gk).second;
+        const compiler::ModelExpression *gkExpr =
+            (gEid && gEid < q.expressions.size()) ? &q.expressions[gEid] : nullptr;
+        if (gkExpr && gkExpr->outputColumn && *gkExpr->outputColumn < projExprOnly.size()) {
+          gSql = projExprOnly[*gkExpr->outputColumn];
+        } else if (q.catalogChecked && !plan.rex.containsModelRef(gk)) {
+          gSql = renderBoundRex(q, gk, gInputs, qualifyCols);
         } else {
-          gSql = renderAstCallOrWindow(q, aggNode->keys[i].expression, uenv, qualifyCols);
+          gSql = renderAstCallOrWindow(q, gEid, uenv, qualifyCols);
         }
         if (gSql.empty()) {
           err = "GROUP BY key unsupported";
@@ -853,11 +1091,14 @@ struct MultiBlockCtx {
       const auto &hInputs = havingNode->inputs.size() == 1 ? nodeAt(havingNode->inputs[0]).outputs : emptyCols;
       std::vector<std::string> hParts;
       if (q.catalogChecked && isFullySelfContainedRex(plan.rex, havingNode->rexPredicates)) {
-        for (const RexId rid : havingNode->rexPredicates)
-          hParts.push_back(renderBoundRex(q, rid, hInputs, qualifyCols));
+        for (const RexId rid : havingNode->rexPredicates) {
+          auto hp = renderBoundRex(q, rid, hInputs, qualifyCols);
+          if (hp.empty()) { err = "HAVING predicate out of scope"; return {}; }
+          hParts.push_back(std::move(hp));
+        }
       } else {
-        for (const auto &pref : havingNode->predicates) {
-          std::string hp = renderAstCallOrWindow(q, pref.expression, uenv, qualifyCols);
+        for (const RexId pref : havingNode->rexPredicates) {
+          std::string hp = renderAstCallOrWindow(q, rexProvenance(plan, pref).second, uenv, qualifyCols);
           if (hp.empty()) {
             err = "HAVING predicate unsupported";
             return {};
@@ -876,29 +1117,30 @@ struct MultiBlockCtx {
 
     std::string orderSql;
     if (sortNode) {
-      if (sortNode->keys.empty() || sortNode->keys.size() != sortNode->descending.size() ||
-          sortNode->keys.size() != sortNode->nullOrdering.size()) {
+      if (sortNode->rexKeys.empty() || sortNode->rexKeys.size() != sortNode->descending.size() ||
+          sortNode->rexKeys.size() != sortNode->nullOrdering.size()) {
         err = "incomplete sort metadata";
         return {};
       }
       orderSql = " ORDER BY ";
       const auto &sInputs = sortNode->inputs.size() == 1 ? nodeAt(sortNode->inputs[0]).outputs : emptyCols;
-      for (std::size_t i = 0; i < sortNode->keys.size(); ++i) {
+      for (std::size_t i = 0; i < sortNode->rexKeys.size(); ++i) {
         if (i) orderSql += ", ";
         std::string keySql;
-        const auto &skExpr = q.expressions.at(sortNode->keys[i].expression);
-        if (skExpr.outputColumn && *skExpr.outputColumn < projExprOnly.size()) {
-          keySql = projExprOnly[*skExpr.outputColumn];
-        } else if (q.catalogChecked && i < sortNode->rexKeys.size() &&
-                   !plan.rex.containsModelRef(sortNode->rexKeys[i])) {
-          const RexId rx = sortNode->rexKeys[i];
+        const RexId rx = sortNode->rexKeys[i];
+        const auto sortExprId = rexProvenance(plan, rx).second;
+        const compiler::ModelExpression *skExpr =
+            (sortExprId && sortExprId < q.expressions.size()) ? &q.expressions[sortExprId] : nullptr;
+        if (skExpr && skExpr->outputColumn && *skExpr->outputColumn < projExprOnly.size()) {
+          keySql = projExprOnly[*skExpr->outputColumn];
+        } else if (q.catalogChecked && !plan.rex.containsModelRef(rx)) {
           const auto &rn = plan.rex.get(rx);
           if (rn.kind == RexKind::InputRef && rn.inputOrdinal < projExprOnly.size())
             keySql = projExprOnly[rn.inputOrdinal];
           else
             keySql = renderBoundRex(q, rx, sInputs, qualifyCols);
         } else {
-          keySql = renderAstCallOrWindow(q, sortNode->keys[i].expression, uenv, qualifyCols);
+          keySql = renderAstCallOrWindow(q, sortExprId, uenv, qualifyCols);
         }
         if (keySql.empty()) {
           err = "ORDER BY key unsupported";
@@ -935,28 +1177,6 @@ struct MultiBlockCtx {
     sql += fromSql + whereSql + groupSql + havingSql + orderSql + pageSql;
     return sql;
   }
-
-  RelId findCteRoot(compiler::QueryId cteQueryId) const {
-    for (std::size_t i = plan.nodes.size(); i > 1;) {
-      --i;
-      const auto &n = plan.nodes[i];
-      if (n.kind == RelKind::Subquery && n.inputs.size() == 1 && n.table) {
-        if (n.query > 0 && n.query <= plan.program.queries.size()) {
-          const auto &parentQ = plan.program.queries[n.query - 1];
-          if (*n.table < parentQ.tables.size() && parentQ.tables[*n.table].query == cteQueryId) {
-            return n.inputs.front();
-          }
-        }
-      }
-    }
-    for (std::size_t i = plan.nodes.size(); i > 1;) {
-      --i;
-      const auto &n = plan.nodes[i];
-      if (n.query == cteQueryId && n.kind != RelKind::WorkingTableScan)
-        return static_cast<RelId>(i);
-    }
-    return 0;
-  }
 };
 
 } // namespace
@@ -988,7 +1208,7 @@ compiler::GeneratedSql renderMultiBlockRelSql(
         const auto &def = pq.tables[e.binding->table].definition;
         if (def && e.binding->column < def->columns.size() &&
             def->columns[e.binding->column].postgresGenerated == compiler::PostgresGeneratedStorage::Virtual) {
-          return decline("PostgreSQL virtual generated column requires PlanRenderer");
+          return decline("PostgreSQL virtual generated column requires canonical renderer");
         }
       }
     }
@@ -997,44 +1217,30 @@ compiler::GeneratedSql renderMultiBlockRelSql(
   const RelNode &rootNode = plan.nodes.at(root);
   if (!rootNode.query || rootNode.query > plan.program.queries.size())
     return decline("root relation missing query binding");
-  const auto &rootQuery = plan.program.queries[rootNode.query - 1];
 
-  MultiBlockCtx ctx{plan, spec, optimizerDialectPolicy(target), {}, {}, {}, 0, {}, 0, 0, &options, false, false, {}};
-  for (const auto &cte : rootQuery.ctes) {
-    if (cte.query && !cte.name.empty())
-      ctx.cteNameByQuery[cte.query] = cte.name;
+  MultiBlockCtx ctx{plan, spec, optimizerDialectPolicy(target), {}, {}, {}, {}, 0, {}, 0, 0, &options, false, false, {}};
+  std::string cteErr;
+  if (!ir_advanced::discoverCtes(plan, root, options, ctx.ctePlan, cteErr)) {
+    const auto code = (options.shouldStop && options.shouldStop()) ||
+                              cteErr == "relational SQL generation cancelled"
+                          ? DiagnosticCode::Stopped
+                          : (cteErr == "relational SQL visit limit exceeded" ||
+                                     cteErr == "relational SQL byte limit exceeded"
+                                 ? DiagnosticCode::ResourceLimit
+                                 : DiagnosticCode::UnsupportedSyntax);
+    return decline(cteErr.empty() ? "CTE discovery failed" : cteErr, code);
   }
+  ctx.demandMap = ir_advanced::computeColumnDemand(plan, root, ctx.ctePlan);
 
   std::string withPrefix;
-  if (!rootQuery.ctes.empty()) {
-    withPrefix = (rootQuery.recursiveWith && spec.supportsRecursiveKeyword)
-                     ? "WITH RECURSIVE "
-                     : "WITH ";
-    bool first = true;
-    for (const auto &cte : rootQuery.ctes) {
-      if (!cte.query || cte.name.empty())
-        return decline("CTE lacks query body or name");
-      const RelId cteRoot = ctx.findCteRoot(cte.query);
-      if (!cteRoot)
-        return decline("unreferenced or unlowered CTE requires PlanRenderer");
-      std::string err;
-      const std::string bodySql = ctx.renderBlock(cteRoot, false, err);
-      if (bodySql.empty())
-        return decline(err.empty() ? "CTE body unsupported in RelToSql" : err);
-      if (!first) withPrefix += ", ";
-      first = false;
-      withPrefix += ctx.policy.quoteIdentifier(cte.name);
-      if (!cte.columns.empty()) {
-        withPrefix += "(";
-        for (std::size_t ci = 0; ci < cte.columns.size(); ++ci) {
-          if (ci) withPrefix += ", ";
-          withPrefix += ctx.policy.quoteIdentifier(cte.columns[ci]);
-        }
-        withPrefix += ")";
-      }
-      withPrefix += " AS (" + bodySql + ")";
-    }
-    withPrefix += " ";
+  if (!ir_advanced::emitWithPrefix(plan, ctx.ctePlan, ctx.policy, ctx.makeAdvancedCallbacks(), withPrefix, cteErr)) {
+    const auto code = ctx.stopped || cteErr == "relational SQL generation cancelled"
+                          ? DiagnosticCode::Stopped
+                          : (ctx.resourceLimited || cteErr == "relational SQL visit limit exceeded" ||
+                                     cteErr == "relational SQL byte limit exceeded"
+                                 ? DiagnosticCode::ResourceLimit
+                                 : DiagnosticCode::UnsupportedSyntax);
+    return decline(cteErr.empty() ? "CTE body unsupported in RelToSql" : cteErr, code);
   }
 
   std::string err;
@@ -1043,12 +1249,25 @@ compiler::GeneratedSql renderMultiBlockRelSql(
     const auto code = ctx.stopped ? DiagnosticCode::Stopped
                                   : (ctx.resourceLimited ? DiagnosticCode::ResourceLimit
                                                          : DiagnosticCode::UnsupportedSyntax);
-    return decline(err.empty() ? "query shape requires PlanRenderer" : err, code);
+    return decline(err.empty() ? "query shape requires canonical renderer" : err, code);
   }
   const std::string fullSql = withPrefix + mainSql + ";";
   if (fullSql.size() > options.maxBytes)
     return decline("relational SQL byte limit exceeded", DiagnosticCode::ResourceLimit);
   return {fullSql, {}};
+}
+
+compiler::GeneratedSql renderUnifiedRelSql(
+    const LogicalPlan &plan, RelId root, compiler::DialectProfile target,
+    const compiler::GenerationOptions &options, PlanSqlStyle style) {
+  if (style != PlanSqlStyle::CanonicalSubquery) {
+    auto flat = renderMultiBlockRelSql(plan, root, target, options);
+    if (style == PlanSqlStyle::MultiBlockOnly || flat.ok() ||
+        (!flat.diagnostics.empty() &&
+         flat.diagnostics.front().code == compiler::DiagnosticCode::Stopped))
+      return flat;
+  }
+  return ir_canonical_detail::renderCanonicalRelSql(plan, root, target, options);
 }
 
 } // namespace quesail::sql::optimizer

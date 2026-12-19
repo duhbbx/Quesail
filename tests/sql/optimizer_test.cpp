@@ -261,8 +261,8 @@ void transitiveJoinPredicates() {
       return item.rule == "HepFilterDuplicatePredicates";
     });
     check(result.ok() && rule != result.rules.end() &&
-          result.logical.nodes.at(rule->before).predicates.size() == 7 &&
-          result.logical.nodes.at(rule->after).predicates.size() == 5,
+          result.logical.nodes.at(rule->before).rexPredicates.size() == 7 &&
+          result.logical.nodes.at(rule->after).rexPredicates.size() == 5,
           "duplicate filtering lost a distinct or volatile predicate");
   }
   {
@@ -278,14 +278,13 @@ void transitiveJoinPredicates() {
       return item.rule == "HepFilterIntegerBounds";
     });
     check(result.ok() && rule != result.rules.end(), "integer bounds were not reduced");
-    const auto &before = result.logical.nodes.at(rule->before).predicates;
-    const auto &after = result.logical.nodes.at(rule->after).predicates;
+    const auto &before = result.logical.nodes.at(rule->before).rexPredicates;
+    const auto &after = result.logical.nodes.at(rule->after).rexPredicates;
     check(before.size() == 8 && after.size() == 5, "integer-bound filtering changed unrelated predicates");
     for (std::size_t i = 0; i < after.size(); ++i) {
       constexpr std::size_t retained[] = {1, 3, 5, 6, 7};
-      check(after[i].query == before[retained[i]].query &&
-            after[i].expression == before[retained[i]].expression,
-            "integer-bound filtering changed strictness, binding or predicate order");
+      const auto &am = result.logical.rex.get(after[i]).modelRef, &bm = result.logical.rex.get(before[retained[i]]).modelRef;
+      check(am.query == bm.query && am.expression == bm.expression, "integer-bound filtering changed strictness, binding or predicate order");
     }
     const auto printable = sc::compile(names.dialect,
         "SELECT key FROM left_input WHERE key >= 0 AND 3 < key AND 10 > key AND key < 20",
@@ -333,11 +332,11 @@ void transitiveJoinPredicates() {
     };
     const auto step = rule(rewritten);
     check(step != rewritten.rules.end(), "integer IN candidates were not narrowed");
-    const auto &before = rewritten.logical.nodes.at(step->before).predicates;
-    const auto &after = rewritten.logical.nodes.at(step->after).predicates;
+    const auto &before = rewritten.logical.nodes.at(step->before).rexPredicates;
+    const auto &after = rewritten.logical.nodes.at(step->after).rexPredicates;
     check(before.size() == 4 && after.size() == 4, "IN narrowing dropped other predicates");
-    const auto &query = rewritten.logical.program.at(after.front().query - 1);
-    const auto &narrowed = query.expressions.at(after.front().expression);
+    const auto &afterRef = rewritten.logical.rex.get(after.front()).modelRef;
+    const auto &query = rewritten.logical.program.at(afterRef.query - 1); const auto &narrowed = query.expressions.at(afterRef.expression);
     check(narrowed.operands.size() == 3 &&
           query.expressions.at(narrowed.operands[1]).value == "3" &&
           query.expressions.at(narrowed.operands[2]).kind == sc::ExprKind::Null,
@@ -2197,8 +2196,8 @@ int main() {
       check(zero.ok() && zero.best.nodes.at(zero.best.root).kind==opt::PhysicalKind::Values &&
             zero.best.nodes.at(zero.best.root).rows==1,"empty COUNT lost its singleton output");
       const auto count=zero.logical.nodes.at(zero.best.nodes.at(zero.best.root).logical);
-      check(count.outputs.size()==1 && count.outputs.front().name=="c" && count.keys.size()==1 &&
-            zero.logical.program.front().expressions.at(count.keys.front().expression).value=="0",
+      check(count.outputs.size()==1 && count.outputs.front().name=="c" && count.rexKeys.size()==1 &&
+            zero.logical.program.front().expressions.at(zero.logical.rex.get(count.rexKeys.front()).modelRef.expression).value=="0",
             "empty aggregate fold lost result identity or value");
       const auto distinct=opt::optimize(parse(
           "SELECT DISTINCT v.x,v.y FROM (VALUES (1,NULL),(1,NULL),(1,1),(-2,9),(-2,9)) AS v(x,y);"));
@@ -2212,12 +2211,10 @@ int main() {
       check(reordered.ok(),"reordered VALUES failed to plan");
       const auto &physical=reordered.best.nodes.at(reordered.best.root);
       const auto &literal=reordered.logical.nodes.at(physical.logical);
-      const auto literalValue=[&](opt::ExpressionRef ref) {
-        return reordered.logical.program.queries.at(ref.query-1).expressions.at(ref.expression).value;
-      };
+      const auto literalValue=[&](opt::RexId rid) { const auto ref=reordered.logical.rex.get(rid).modelRef; return reordered.logical.program.queries.at(ref.query-1).expressions.at(ref.expression).value; };
       check(physical.kind==opt::PhysicalKind::Values && physical.rows==1 &&
             literal.outputs.size()==2 && literal.outputs[0].name=="y" && literal.outputs[1].name=="x" &&
-            literal.keys.size()==2 && literalValue(literal.keys[0])=="2" && literalValue(literal.keys[1])=="1",
+            literal.rexKeys.size()==2 && literalValue(literal.rexKeys[0])=="2" && literalValue(literal.rexKeys[1])=="1",
             "projection and DISTINCT lost reordered literal positions");
       for (const auto *sql : {"SELECT DISTINCT v.x FROM (VALUES (1),(2147483648),(1)) AS v(x);",
                               "SELECT DISTINCT v.x FROM (VALUES ('x'),('x')) AS v(x);",
@@ -2527,7 +2524,7 @@ int main() {
         return rule.rule=="FilterRemoveTrueConjunct";
       });
       check(mixed.ok() && reduction!=mixed.rules.end() &&
-            mixed.logical.nodes.at(reduction->after).predicates.size()==1,
+            mixed.logical.nodes.at(reduction->after).rexPredicates.size()==1,
             "true conjunct was not removed independently of the bound filter");
       for (const auto *sql : {"SELECT 1 WHERE 2147483647+1=1;", "SELECT 1 WHERE NULL IN(1,TRUE);",
                               "SELECT 1 WHERE CASE WHEN random()>0 THEN TRUE ELSE FALSE END;"}) {
@@ -3206,8 +3203,8 @@ int main() {
             "local planning guessed the identity of unresolved grouping expressions");
       bool aggregateFound=false;
       for(const auto &node:grouped.logical.nodes)if(node.kind==opt::RelKind::Aggregate && !node.distinct) {
-        aggregateFound=true;check(node.groupingSets.size()==4,"logical grouping sets missing");
-        check(node.groupingSets[2].empty() && node.groupingSets[3].empty(),"empty grouping sets merged");
+        aggregateFound=true;check(node.rexGroupingSets.size()==4,"logical grouping sets missing");
+        check(node.rexGroupingSets[2].empty() && node.rexGroupingSets[3].empty(),"empty grouping sets merged");
       }
       check(aggregateFound,"no grouping aggregate");
       for(const auto &node:grouped.best.nodes)check(node.kind!=opt::PhysicalKind::SortAggregate,"arbitrary sets costed as a single sorted aggregate");

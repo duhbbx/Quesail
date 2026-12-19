@@ -50,6 +50,23 @@ std::uint64_t hashDocument(std::string_view text,
   return h;
 }
 
+std::uint64_t hashMetadata(std::uint64_t h, const WorkspaceObjectMetadata &m) {
+  auto mixStr = [&](std::string_view s) {
+    for (unsigned char b : s) {
+      h ^= b;
+      h *= 1099511628211ULL;
+    }
+    h ^= 0xffu;
+    h *= 1099511628211ULL;
+  };
+  mixStr(m.schemaName);
+  mixStr(m.objectName);
+  mixStr(m.objectKind);
+  mixStr(m.signature);
+  mixStr(m.definition);
+  return h;
+}
+
 std::string linePreviewAt(std::string_view sql, std::size_t offset) {
   if (sql.empty()) return {};
   const std::size_t pos = std::min(offset, sql.size() - 1);
@@ -482,7 +499,40 @@ std::vector<WorkspaceReferenceHit> indexCompiledDocument(const std::string &uri,
           pushHit(sh.role, {sh.range.begin + sliceOffset, sh.range.end + sliceOffset},
                   sh.objectName, sh.columnName, sh.quoted);
         }
-        return hadQueries;
+        if (!hadQueries && subHits.empty()) {
+          // Lexical table-reference fallback for procedural statements (e.g. PL/pgSQL PERFORM ... FROM tbl).
+          for (std::size_t ti = 0; ti + 1 < subComp->tokens.size(); ++ti) {
+            const auto &kw = subComp->tokens[ti];
+            if (kw.kind != TokenKind::Word) continue;
+            const bool isFromJoin = sameObjectName(kw.value, "FROM") ||
+                                    sameObjectName(kw.value, "JOIN") ||
+                                    sameObjectName(kw.value, "UPDATE") ||
+                                    sameObjectName(kw.value, "INTO");
+            if (!isFromJoin) continue;
+            std::size_t ni = ti + 1;
+            while (ni < subComp->tokens.size() && subComp->tokens[ni].kind == TokenKind::Comment) ++ni;
+            if (ni < subComp->tokens.size() && subComp->tokens[ni].kind == TokenKind::Word &&
+                sameObjectName(subComp->tokens[ni].value, "ONLY")) {
+              ++ni;
+              while (ni < subComp->tokens.size() && subComp->tokens[ni].kind == TokenKind::Comment) ++ni;
+            }
+            if (ni >= subComp->tokens.size() ||
+                (subComp->tokens[ni].kind != TokenKind::Word &&
+                 subComp->tokens[ni].kind != TokenKind::Identifier)) continue;
+            while (ni + 2 < subComp->tokens.size() &&
+                   subComp->tokens[ni + 1].kind == TokenKind::Symbol &&
+                   subComp->tokens[ni + 1].value == ".") {
+              ni += 2;
+            }
+            const auto &tblTk = subComp->tokens[ni];
+            if (sameObjectName(tblTk.value, "SELECT") || sameObjectName(tblTk.value, "VALUES") ||
+                sameObjectName(tblTk.value, "LATERAL") || sameObjectName(tblTk.value, "UNNEST")) continue;
+            pushHit(WorkspaceRefRole::Read,
+                    {tblTk.range.begin + sliceOffset, tblTk.range.end + sliceOffset},
+                    stripQuotesIdent(tblTk.value), {}, tblTk.kind == TokenKind::Identifier);
+          }
+        }
+        return hadQueries || !subHits.empty();
       };
       if (!emitInner(body, bodyOffset)) {
         std::size_t innerOff = 0, innerLen = 0;
@@ -507,10 +557,20 @@ bool SqlWorkspaceStubIndex::upsertDocument(std::string uri,
                                            Dialect dialect,
                                            std::string_view sql,
                                            LanguageOptions options) {
+  return upsertDatabaseObject(std::move(uri), docKind, dialect, sql, {}, options);
+}
+
+bool SqlWorkspaceStubIndex::upsertDatabaseObject(std::string uri,
+                                                 WorkspaceDocKind docKind,
+                                                 Dialect dialect,
+                                                 std::string_view sql,
+                                                 WorkspaceObjectMetadata metadata,
+                                                 LanguageOptions options) {
   if (uri.empty()) return false;
   const std::string_view clamped =
       sql.size() > maxDocBytes_ ? sql.substr(0, maxDocBytes_) : sql;
-  const std::uint64_t newHash = hashDocument(clamped, docKind, dialect, options.extension);
+  const std::uint64_t newHash =
+      hashMetadata(hashDocument(clamped, docKind, dialect, options.extension), metadata);
 
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -546,8 +606,26 @@ bool SqlWorkspaceStubIndex::upsertDocument(std::string uri,
   entry.extension = options.extension;
   entry.contentHash = newHash;
   entry.stamp = nextStamp_++;
+  if (metadata.definition.empty() &&
+      (docKind == WorkspaceDocKind::DatabaseView ||
+       docKind == WorkspaceDocKind::DatabaseRoutine ||
+       docKind == WorkspaceDocKind::DatabaseTrigger)) {
+    metadata.definition = std::string(clamped);
+  }
+  entry.metadata = std::move(metadata);
   entry.hits = std::move(extracted);
   docs_[std::move(uri)] = std::move(entry);
+  return true;
+}
+
+bool SqlWorkspaceStubIndex::getRecord(std::string_view uri, WorkspaceStubRecord &out) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto it = docs_.find(std::string(uri));
+  if (it == docs_.end()) return false;
+  const auto &e = it->second;
+  out = WorkspaceStubRecord{
+      e.uri, e.docKind, e.dialect, e.extension, e.contentHash,
+      e.mtimeNs, e.byteSize, e.metadata, e.hits};
   return true;
 }
 
@@ -648,7 +726,16 @@ WorkspaceImpactReport SqlWorkspaceStubIndex::analyzeImpact(
 
   std::unordered_set<std::string> seenUris;
   for (const auto &h : report.hits) {
-    if (seenUris.insert(h.uri).second) report.affectedUris.push_back(h.uri);
+    if (seenUris.insert(h.uri).second) {
+      report.affectedUris.push_back(h.uri);
+      switch (h.docKind) {
+      case WorkspaceDocKind::QueryTab: ++report.queryTabCount; break;
+      case WorkspaceDocKind::ScriptFile: ++report.scriptFileCount; break;
+      case WorkspaceDocKind::DatabaseView: ++report.viewCount; break;
+      case WorkspaceDocKind::DatabaseRoutine: ++report.routineCount; break;
+      case WorkspaceDocKind::DatabaseTrigger: ++report.triggerCount; break;
+      }
+    }
     switch (h.role) {
     case WorkspaceRefRole::Read: ++report.readCount; break;
     case WorkspaceRefRole::Write: ++report.writeCount; break;
@@ -786,7 +873,7 @@ std::vector<WorkspaceStubRecord> SqlWorkspaceStubIndex::exportRecords() const {
     const auto &e = kv.second;
     out.push_back(WorkspaceStubRecord{
         e.uri, e.docKind, e.dialect, e.extension, e.contentHash,
-        e.mtimeNs, e.byteSize, e.hits});
+        e.mtimeNs, e.byteSize, e.metadata, e.hits});
   }
   std::sort(out.begin(), out.end(), [](const WorkspaceStubRecord &a, const WorkspaceStubRecord &b) {
     return a.uri < b.uri;
@@ -810,6 +897,7 @@ void SqlWorkspaceStubIndex::importRecords(std::vector<WorkspaceStubRecord> recor
     entry.mtimeNs = rec.mtimeNs;
     entry.byteSize = rec.byteSize;
     entry.stamp = stampCounter++;
+    entry.metadata = std::move(rec.metadata);
     entry.hits = std::move(rec.hits);
     loaded[entry.uri] = std::move(entry);
   }
@@ -822,7 +910,7 @@ bool SqlWorkspaceStubIndex::saveToFile(const std::string &filePath) const {
   std::string payload;
   payload.reserve(4096);
   payload.append("QSTB", 4);
-  appendU32(payload, 1u); // format version
+  appendU32(payload, 2u); // format version 2 (includes object metadata)
 
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -841,6 +929,11 @@ bool SqlWorkspaceStubIndex::saveToFile(const std::string &filePath) const {
       appendU64(payload, e.contentHash);
       appendU64(payload, static_cast<std::uint64_t>(e.mtimeNs));
       appendU64(payload, e.byteSize);
+      appendString(payload, e.metadata.schemaName);
+      appendString(payload, e.metadata.objectName);
+      appendString(payload, e.metadata.objectKind);
+      appendString(payload, e.metadata.signature);
+      appendString(payload, e.metadata.definition);
       appendU32(payload, static_cast<std::uint32_t>(e.hits.size()));
       for (const auto &h : e.hits) {
         appendU32(payload, static_cast<std::uint32_t>(h.role));
@@ -912,7 +1005,7 @@ bool SqlWorkspaceStubIndex::loadFromFile(const std::string &filePath) {
   std::size_t pos = 4;
   std::uint32_t version = 0;
   std::uint32_t docCount = 0;
-  if (!readU32(raw, pos, version) || version != 1u) return false;
+  if (!readU32(raw, pos, version) || (version != 1u && version != 2u)) return false;
   if (!readU32(raw, pos, docCount) || docCount > maxDocuments_ * 4) return false;
 
   std::unordered_map<std::string, StubEntry> loaded;
@@ -929,8 +1022,19 @@ bool SqlWorkspaceStubIndex::loadFromFile(const std::string &filePath) {
     if (!readU32(raw, pos, extU) || extU > 256u) return false;
     if (!readU64(raw, pos, entry.contentHash) ||
         !readU64(raw, pos, mtimeU) ||
-        !readU64(raw, pos, entry.byteSize) ||
-        !readU32(raw, pos, hitCount) || hitCount > 100000u) {
+        !readU64(raw, pos, entry.byteSize)) {
+      return false;
+    }
+    if (version >= 2u) {
+      if (!readString(raw, pos, entry.metadata.schemaName, 1024) ||
+          !readString(raw, pos, entry.metadata.objectName, 1024) ||
+          !readString(raw, pos, entry.metadata.objectKind, 256) ||
+          !readString(raw, pos, entry.metadata.signature, 4096) ||
+          !readString(raw, pos, entry.metadata.definition, 1024 * 1024)) {
+        return false;
+      }
+    }
+    if (!readU32(raw, pos, hitCount) || hitCount > 100000u) {
       return false;
     }
     entry.docKind = static_cast<WorkspaceDocKind>(docKindU);

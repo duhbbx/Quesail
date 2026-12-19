@@ -30,17 +30,22 @@ QUESAIL_SQL_C_API void quesail_sql_free(char *ptr);
 /**
  * Generic stateless JSON dispatcher.
  * Supported ops: "parse_cst" (aliases: "parse", "parse/cst", "cst"),
- * "lint", "format", "complete", "convert", "optimize", "explain_feedback".
+ * "lint", "validate_rule_pack" (alias: "validate-rule-pack"),
+ * "format", "complete", "convert", "optimize",
+ * "explain_feedback" (aliases: "explain-feedback", "explain"),
+ * "refactor".
  */
 QUESAIL_SQL_C_API char *quesail_sql_invoke(const char *op, const char *request_json);
 
 QUESAIL_SQL_C_API char *quesail_sql_parse_cst(const char *request_json);
 QUESAIL_SQL_C_API char *quesail_sql_lint(const char *request_json);
+QUESAIL_SQL_C_API char *quesail_sql_validate_rule_pack(const char *request_json);
 QUESAIL_SQL_C_API char *quesail_sql_format(const char *request_json);
 QUESAIL_SQL_C_API char *quesail_sql_complete(const char *request_json);
 QUESAIL_SQL_C_API char *quesail_sql_convert(const char *request_json);
 QUESAIL_SQL_C_API char *quesail_sql_optimize(const char *request_json);
 QUESAIL_SQL_C_API char *quesail_sql_explain_feedback(const char *request_json);
+QUESAIL_SQL_C_API char *quesail_sql_refactor(const char *request_json);
 
 #ifdef __cplusplus
 }

@@ -58,7 +58,7 @@ auto Completer::predicateOperatorGrammar() -> bool {
       const auto token = word(i);
       if (token.empty()) continue;
       if (i > 0 && isSymbol(*terms[i - 1], ".")) continue;
-      if (dialect == Dialect::Db2 && token == "ORDER" && word(i + 1) == "OF") continue;
+      if (dialectMatches(dialect, DialectCompletionTag::Db2) && token == "ORDER" && word(i + 1) == "OF") continue;
       if (isUniversalClauseBoundary(token)) {
         head = i;
         hasHead = true;
@@ -87,7 +87,7 @@ auto Completer::predicateOperatorGrammar() -> bool {
     std::size_t predStart = head + 1;
     if (clause == "CONNECT" && word(predStart) == "BY") {
       ++predStart;
-      if (dialect == Dialect::Oracle && word(predStart) == "NOCYCLE") ++predStart;
+      if (dialectMatches(dialect, DialectCompletionTag::Oracle) && word(predStart) == "NOCYCLE") ++predStart;
     } else if (clause == "START" && word(predStart) == "WITH") {
       ++predStart;
     }
@@ -280,7 +280,7 @@ auto Completer::predicateOperatorGrammar() -> bool {
          lhsType->family == TypeFamily::Timestamp);
     const bool isBooleanLhs = lhsType &&
         (lhsType->category == ValueType::Boolean || lhsType->family == TypeFamily::Boolean);
-    const bool isJsonLhs = dialect == Dialect::PostgreSQL && lhsType && lhsType->isJson;
+    const bool isJsonLhs = dialectMatches(dialect, DialectCompletionTag::PostgreSql) && lhsType && lhsType->isJson;
 
     std::vector<PredicateOperatorChoice> choices;
     const char quoteCh = traits.preferredStringLiteralQuote;
@@ -295,7 +295,7 @@ auto Completer::predicateOperatorGrammar() -> bool {
     if (stage == Stage::AfterIs) {
       choices.push_back({"NULL", "NULL" + pad, "null predicate", CompletionKind::Keyword, 165, std::string::npos, true});
       choices.push_back({"NOT NULL", "NOT NULL" + pad, "non-null predicate", CompletionKind::Keyword, 164, std::string::npos, true});
-      if (dialect == Dialect::PostgreSQL || dialect == Dialect::Trino) {
+      if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) || dialectMatches(dialect, DialectCompletionTag::Trino)) {
         choices.push_back({"DISTINCT FROM", "DISTINCT FROM" + pad, "null-safe inequality", CompletionKind::Keyword, 152, std::string::npos, true});
         choices.push_back({"NOT DISTINCT FROM", "NOT DISTINCT FROM" + pad, "null-safe equality", CompletionKind::Keyword, 151, std::string::npos, true});
       }
@@ -305,7 +305,7 @@ auto Completer::predicateOperatorGrammar() -> bool {
       }
     } else if (stage == Stage::AfterIsNot) {
       choices.push_back({"NULL", "NULL" + pad, "non-null predicate", CompletionKind::Keyword, 165, std::string::npos, true});
-      if (dialect == Dialect::PostgreSQL || dialect == Dialect::Trino) {
+      if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) || dialectMatches(dialect, DialectCompletionTag::Trino)) {
         choices.push_back({"DISTINCT FROM", "DISTINCT FROM" + pad, "null-safe equality", CompletionKind::Keyword, 152, std::string::npos, true});
       }
       if (isBooleanLhs) {
@@ -451,7 +451,7 @@ auto Completer::predicateOperatorGrammar() -> bool {
 
 auto Completer::selectContinuationGrammar(bool historicalAlias) -> bool {
     if (before.size() < 2 || parameterPrefix ||
-        (!qualifier.empty() && dialect != Dialect::Oracle)) return false;
+        (!qualifier.empty() && !dialectMatches(dialect, DialectCompletionTag::Oracle))) return false;
     // Read the nearest query block to the left of the cursor. Completed
     // nested expressions are opaque, and an unmatched '(' ends this block.
     std::vector<const Token *> terms;
@@ -493,8 +493,8 @@ auto Completer::selectContinuationGrammar(bool historicalAlias) -> bool {
     using Wait = RowLockWaitGrammar;
     const auto locks = rowLockGrammar(dialect, options.language);
     const bool postgresRowLocks = locks.keyStrengths;
-    const bool oracleHierarchy = dialect == Dialect::Oracle;
-    const bool hierarchyGrammar = oracleHierarchy || dialect == Dialect::Exasol;
+    const bool oracleHierarchy = dialectMatches(dialect, DialectCompletionTag::Oracle);
+    const bool hierarchyGrammar = oracleHierarchy || dialectMatches(dialect, DialectCompletionTag::Exasol);
     const bool locksColumns = locks.targets == RowLockTargets::Columns;
     const bool oracleExtendedWait =
         featureStatus(dialect, options.language, SqlFeature::OracleExtendedRowLockWait) == FeatureStatus::Available;
@@ -504,9 +504,9 @@ auto Completer::selectContinuationGrammar(bool historicalAlias) -> bool {
     const bool lockTargets = locks.targets != RowLockTargets::None;
     for (std::size_t i = 1; i <= lastIndex; ++i) {
       const auto token = word(i);
-      if (dialect == Dialect::Db2 && token == "ORDER" && word(i + 1) == "OF") continue;
-      if (((clauses.count(token) && (token != "APPLY" || dialect == Dialect::SQLServer ||
-           (dialect == Dialect::Oracle && (word(i - 1) == "CROSS" || word(i - 1) == "OUTER")))) ||
+      if (dialectMatches(dialect, DialectCompletionTag::Db2) && token == "ORDER" && word(i + 1) == "OF") continue;
+      if (((clauses.count(token) && (token != "APPLY" || dialectMatches(dialect, DialectCompletionTag::SqlServer) ||
+           (dialectMatches(dialect, DialectCompletionTag::Oracle) && (word(i - 1) == "CROSS" || word(i - 1) == "OUTER")))) ||
            (legacyLocks && token == "LOCK")) &&
           terms[i-1]->value != ".") head = i;
     }
@@ -530,7 +530,7 @@ auto Completer::selectContinuationGrammar(bool historicalAlias) -> bool {
         (last == "ANY" || last == "ALL" || last == "GLOBAL") &&
         word(lastIndex - 1) != "AS" && !isSymbol(*terms[lastIndex - 1], ".") &&
         !isSymbol(*terms[lastIndex - 1], ",");
-    const bool applyDialect = dialect == Dialect::SQLServer || dialect == Dialect::Oracle;
+    const bool applyDialect = dialectMatches(dialect, DialectCompletionTag::SqlServer) || dialectMatches(dialect, DialectCompletionTag::Oracle);
     const bool applySource = applyDialect && clause == "APPLY";
     const bool joinModifier = (clause == "FROM" || clause == "JOIN" || applySource) &&
         (nativeModifier || last == "LEFT" || last == "RIGHT" || last == "FULL" ||
@@ -560,7 +560,7 @@ auto Completer::selectContinuationGrammar(bool historicalAlias) -> bool {
         findWord("OF") != terms.end() &&
         (last == "OF" || isSymbol(end, ",") || (locksColumns && isSymbol(end, ".")));
     if ((quotedPrefix || !qualifier.empty()) && !lockTarget) return false;
-    const bool postgresSample = dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(extension);
+    const bool postgresSample = dialectMatches(dialect, DialectCompletionTag::PostgreSql) && usesCoreSqlGrammar(extension);
     const bool pgPage = hasFeatureGrammar({dialect, extension}, SqlFeature::PostgresPaginationScope);
     const auto lockWaitChoices = [&](Wait mode) {
       std::vector<std::string> wait;
@@ -572,7 +572,7 @@ auto Completer::selectContinuationGrammar(bool historicalAlias) -> bool {
       return wait;
     };
     const auto forWait = word(head + 1) == "SHARE" ? locks.share : locks.update;
-    if (dialect == Dialect::SQLServer && clause == "FOR") {
+    if (dialectMatches(dialect, DialectCompletionTag::SqlServer) && clause == "FOR") {
       const auto format = word(head + 1);
       const auto mode = word(head + 2);
       if (head == lastIndex) choices = {"JSON", "XML", "BROWSE"};
@@ -629,7 +629,7 @@ auto Completer::selectContinuationGrammar(bool historicalAlias) -> bool {
                (table.query && !table.name.empty()))))
             return;
           add(alias, spelling(alias, quotedPrefix), "relation in this SELECT", CompletionKind::Alias, 145);
-          if (dialect == Dialect::TiDB && !table.name.empty() && table.name.back() != alias)
+          if (dialectMatches(dialect, DialectCompletionTag::TiDb) && !table.name.empty() && table.name.back() != alias)
             add(table.name.back(), spelling(table.name.back(), quotedPrefix),
                 "base table in this SELECT", CompletionKind::Table, 140);
         };
@@ -716,7 +716,7 @@ auto Completer::selectContinuationGrammar(bool historicalAlias) -> bool {
       }
       if (requiresCondition) {
         choices = {"ON"};
-        if (dialect != Dialect::SQLServer) choices.push_back("USING");
+        if (!dialectMatches(dialect, DialectCompletionTag::SqlServer)) choices.push_back("USING");
       }
     }
     if (choices.empty() && (clause == "FROM" || clause == "JOIN" || clause == "USING" || applySource)) {
@@ -728,7 +728,7 @@ auto Completer::selectContinuationGrammar(bool historicalAlias) -> bool {
       const bool inherited = nameSite.db2OrderSite == Db2OrderSite::AfterDesignator;
       if (!inherited && last != "ASC" && last != "DESC" && last != "FIRST" && last != "LAST")
         choices = {"ASC", "DESC"};
-      if (!inherited && (dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle || dialect == Dialect::Db2) &&
+      if (!inherited && (dialectMatches(dialect, DialectCompletionTag::PostgreSql) || dialectMatches(dialect, DialectCompletionTag::Oracle) || dialectMatches(dialect, DialectCompletionTag::Db2)) &&
           last != "FIRST" && last != "LAST") {
         choices.push_back("NULLS FIRST");
         choices.push_back("NULLS LAST");
@@ -770,7 +770,7 @@ auto Completer::selectContinuationGrammar(bool historicalAlias) -> bool {
       choices.insert(choices.end(), {"CROSS APPLY", "OUTER APPLY"});
     // Closed argument lists in terms are represented by a single ')' token.
     // A qualified user function named OPENJSON must not acquire a WITH schema.
-    if (dialect == Dialect::SQLServer && (from || applySource) && lastIndex == head + 2 &&
+    if (dialectMatches(dialect, DialectCompletionTag::SqlServer) && (from || applySource) && lastIndex == head + 2 &&
         word(head + 1) == "OPENJSON" && isSymbol(end, ")") &&
         sqlServerRowFunctionStatus(SqlServerRowFunction::OpenJson, options.language) == FeatureStatus::Available)
       choices.insert(choices.begin(), "WITH");
@@ -783,7 +783,7 @@ auto Completer::selectContinuationGrammar(bool historicalAlias) -> bool {
     }
     if (clickHouse && !joinModifier && std::find(choices.begin(), choices.end(), "JOIN") != choices.end())
       choices.insert(choices.end(), {"ANY LEFT JOIN", "LEFT ANY JOIN", "ALL INNER JOIN", "GLOBAL LEFT JOIN"});
-    if (dialect == Dialect::Teradata && !joinModifier &&
+    if (dialectMatches(dialect, DialectCompletionTag::Teradata) && !joinModifier &&
         (from || clause == "USING" || clause == "GROUP" || clause == "QUALIFY" || finishedPredicate)) {
       const auto blocked = [](const Token *token) {
         if (token->kind != TokenKind::Word) return false;
@@ -823,11 +823,11 @@ auto Completer::selectContinuationGrammar(bool historicalAlias) -> bool {
     const bool page = !joinModifier && (clause == "FROM" || clause == "USING" ||
         ((clause == "GROUP" || clause == "ORDER") && word(head + 1) == "BY"));
     if (page) {
-      if (mysql(dialect) || dialect == Dialect::PostgreSQL || dialect == Dialect::SQLite || dialect == Dialect::H2)
+      if (mysql(dialect) || dialectMatches(dialect, DialectCompletionTag::PostgreSql) || dialectMatches(dialect, DialectCompletionTag::Sqlite) || dialectMatches(dialect, DialectCompletionTag::H2))
         choices.push_back("LIMIT");
-      if (dialect == Dialect::PostgreSQL || dialect == Dialect::H2)
+      if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) || dialectMatches(dialect, DialectCompletionTag::H2))
         choices.push_back("FETCH FIRST");
-      if (dialect == Dialect::SQLServer && clause == "ORDER") choices.push_back("OFFSET");
+      if (dialectMatches(dialect, DialectCompletionTag::SqlServer) && clause == "ORDER") choices.push_back("OFFSET");
     }
     if (pgPage && !joinModifier) {
       const auto precedes = [&](std::string_view key) {
@@ -845,17 +845,17 @@ auto Completer::selectContinuationGrammar(bool historicalAlias) -> bool {
       else if (clause == "FETCH" && (last == "ONLY" || last == "TIES") && !precedes("OFFSET"))
         choices.insert(choices.begin(), "OFFSET");
     }
-    if (dialect == Dialect::Db2 && !joinModifier &&
+    if (dialectMatches(dialect, DialectCompletionTag::Db2) && !joinModifier &&
         (page || clause == "FETCH" || ((clause == "WHERE" || clause == "HAVING") && finishedPredicate))) {
       if (clause != "FETCH") choices.insert(choices.end(), {"OFFSET", "FETCH FIRST", "LIMIT"});
       choices.insert(choices.end(), {"FOR READ ONLY", "OPTIMIZE FOR", "WITH UR", "WITH CS", "WITH RS", "WITH RR"});
     }
-    if (dialect == Dialect::Oracle && options.language.oracleAtLeast(12) &&
+    if (dialectMatches(dialect, DialectCompletionTag::Oracle) && options.language.oracleAtLeast(12) &&
         (page || (!joinModifier && (clause == "WHERE" || clause == "HAVING") && finishedPredicate)))
       choices.insert(choices.end(), {"OFFSET", "FETCH FIRST"});
     if (rowLocks && !joinModifier &&
         (clause == "FROM" || clause == "USING" || clause == "LIMIT" ||
-         ((postgresRowLocks || dialect == Dialect::H2) && (clause == "OFFSET" || clause == "FETCH")) ||
+         ((postgresRowLocks || dialectMatches(dialect, DialectCompletionTag::H2)) && (clause == "OFFSET" || clause == "FETCH")) ||
          (clause == "WHERE" && finishedPredicate) ||
          (clause == "ORDER" && word(head + 1) == "BY"))) {
       choices.push_back("FOR UPDATE");
@@ -863,7 +863,7 @@ auto Completer::selectContinuationGrammar(bool historicalAlias) -> bool {
       if (legacyLocks) choices.push_back("LOCK IN SHARE MODE");
       if (postgresRowLocks) choices.insert(choices.end(), {"FOR NO KEY UPDATE", "FOR KEY SHARE"});
     }
-    if (dialect == Dialect::SQLServer && !joinModifier &&
+    if (dialectMatches(dialect, DialectCompletionTag::SqlServer) && !joinModifier &&
         (clause == "FROM" || applySource || clause == "FETCH" || clause == "OFFSET" ||
          (clause == "WHERE" && finishedPredicate) || (clause == "ORDER" && word(head + 1) == "BY")))
       choices.insert(choices.end(), {"FOR JSON PATH", "FOR XML PATH", "FOR BROWSE"});
@@ -930,7 +930,7 @@ auto Completer::caseGrammar() -> bool {
   }
 
 auto Completer::namedCallArgumentGrammar() -> bool {
-    const bool tsql = dialect == Dialect::SQLServer;
+    const bool tsql = dialectMatches(dialect, DialectCompletionTag::SqlServer);
     const auto &context = routineQueryContext ? *routineQueryContext : names;
     bool tableInput = false;
     const auto tableValues = [&](const std::shared_ptr<const TableDefinition> &type) {
@@ -1044,7 +1044,7 @@ auto Completer::namedCallArgumentGrammar() -> bool {
       for (std::size_t i = positional; i < parameters.size(); ++i) {
         const auto &parameter = parameters[i];
         if (parameter.name.empty() || site.precedingNames.count(parameter.name) ||
-            (parameter.variadic && dialect == Dialect::PostgreSQL)) continue;
+            (parameter.variadic && dialectMatches(dialect, DialectCompletionTag::PostgreSql))) continue;
         const auto insert = tsql ? "@" + parameter.name : spelling(parameter.name, quotedPrefix);
         const auto association = site.associationPresent ? "" : tsql ? " = " : " => ";
         add(tsql ? insert : parameter.name, insert + association,
@@ -1064,7 +1064,7 @@ auto Completer::namedCallArgumentGrammar() -> bool {
       const auto &schema = name.size() >= 2 ? name[name.size() - 2] : context.schema;
       const auto &database = name.size() == 3 ? name.front() : context.database;
       bool localFound = false;
-      if (dialect == Dialect::Oracle && context.environment != SemanticEnvironment::Sql)
+      if (dialectMatches(dialect, DialectCompletionTag::Oracle) && context.environment != SemanticEnvironment::Sql)
         for (const auto &routine : context.routines)
           if (oracleLocalRoutineMatches(routine, name)) {
             localFound = true;
@@ -1085,7 +1085,7 @@ auto Completer::namedCallArgumentGrammar() -> bool {
             offer(routine);
       }
     }
-    if (!knownRoutine && dialect == Dialect::PostgreSQL && !site.procedure &&
+    if (!knownRoutine && dialectMatches(dialect, DialectCompletionTag::PostgreSql) && !site.procedure &&
         (site.routine.size() == 2 || postgresCatalogOperatorsFirst(context))) {
       const auto builtin = builtinOperator({dialect, options.language.extension}, site.routine,
           std::vector<bool>(site.routine.size(), true), site.index);
@@ -1095,7 +1095,7 @@ auto Completer::namedCallArgumentGrammar() -> bool {
         offer(signature);
       }
     }
-    if (!offered && dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.language.extension) &&
+    if (!offered && dialectMatches(dialect, DialectCompletionTag::PostgreSql) && usesCoreSqlGrammar(options.language.extension) &&
         !site.procedure && (site.routine.size() == 1 ||
             (site.routine.size() == 2 && site.routine.front() == "pg_catalog"))) {
       const auto &routine = site.routine.back();
@@ -1129,7 +1129,7 @@ auto Completer::namedCallArgumentGrammar() -> bool {
   }
 
 auto Completer::executeModuleGrammar() -> bool {
-    if (dialect != Dialect::SQLServer || parameterPrefix) return false;
+    if (!dialectMatches(dialect, DialectCompletionTag::SqlServer) || parameterPrefix) return false;
     auto lead = qualifierStart();
     if (!lead) return false;
     const auto variable = [&](std::size_t at) {

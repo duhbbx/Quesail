@@ -222,7 +222,7 @@ struct StatementRexEnv {
         [&](std::size_t ord) -> std::string {
           return ord < inputTexts.size() ? inputTexts[ord] : ("col_" + std::to_string(ord));
         },
-        [](ExpressionRef) -> std::string { return {}; });
+        {});
   }
 };
 

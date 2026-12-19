@@ -1,4 +1,5 @@
 #include "optimizer_internal.hpp"
+#include "quesail/sql/optimizer/rex_lowering.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <charconv>
@@ -85,14 +86,22 @@ std::optional<ColumnRef> resolveColumnImpl(const LogicalPlan &plan,
 
 } // namespace
 
-std::optional<ColumnRef> resolveColumn(const LogicalPlan &plan,
-                                       ExpressionRef ref) {
+std::optional<ColumnRef> resolveModelColumn(const LogicalPlan &plan,
+                                             ExpressionRef ref) {
   return resolveColumnImpl(plan, ref, 0);
 }
 
+std::optional<ColumnRef> resolveColumn(const LogicalPlan &plan, RexId id) {
+  const auto &n = plan.rex.get(id);
+  if (n.modelRef.query) return resolveColumnImpl(plan, n.modelRef, 0);
+  return n.column;
+}
+
 std::optional<ColumnRef> scopedBoundColumn(const LogicalPlan &plan,
-                                           ExpressionRef ref,
+                                           RexId id,
                                            compiler::QueryId scope) {
+  const auto ref = plan.rex.get(id).modelRef;
+  if (!ref.query) return {};
   const auto &expression = modelExpression(plan, ref);
   if (expression.kind != compiler::ExprKind::Name || expression.localSymbol ||
       expression.outputColumn || !expression.binding ||
@@ -108,24 +117,30 @@ std::optional<ColumnRef> scopedBoundColumn(const LogicalPlan &plan,
 }
 
 std::optional<ColumnRef> scopedScalarColumn(const LogicalPlan &plan,
-                                            ExpressionRef ref,
+                                            RexId id,
                                             compiler::QueryId scope) {
+  const auto ref = plan.rex.get(id).modelRef;
+  if (!ref.query) return {};
   using compiler::TypeFamily;
   const auto &type = plan.program.types.get(modelExpression(plan, ref).sqlType);
   if (type.family == TypeFamily::Unknown || type.family == TypeFamily::Null ||
       type.arrayDimensions || type.sqliteAffinity || !type.opaqueName.empty())
     return {};
-  return scopedBoundColumn(plan, ref, scope);
+  return scopedBoundColumn(plan, id, scope);
 }
 
-std::optional<ColumnRef> boundScalarColumn(const LogicalPlan &plan,
-                                           ExpressionRef ref) {
-  return scopedScalarColumn(plan, ref, ref.query);
+std::optional<ColumnRef> boundScalarColumn(const LogicalPlan &plan, RexId id) {
+  const auto ref = plan.rex.get(id).modelRef;
+  if (!ref.query) return {};
+  return scopedScalarColumn(plan, id, ref.query);
 }
 
-bool sameIntegerType(const LogicalPlan &plan, ExpressionRef left, ExpressionRef right) {
-  const auto &leftType = plan.program.types.get(modelExpression(plan, left).sqlType);
-  const auto &rightType = plan.program.types.get(modelExpression(plan, right).sqlType);
+bool sameIntegerType(const LogicalPlan &plan, RexId left, RexId right) {
+  const auto lr = plan.rex.get(left).modelRef;
+  const auto rr = plan.rex.get(right).modelRef;
+  if (!lr.query || !rr.query) return false;
+  const auto &leftType = plan.program.types.get(modelExpression(plan, lr).sqlType);
+  const auto &rightType = plan.program.types.get(modelExpression(plan, rr).sqlType);
   using compiler::TypeFamily;
   return leftType.family == TypeFamily::Integer && rightType.family == TypeFamily::Integer &&
          leftType.bits && leftType.bits == rightType.bits && leftType.unsignedInteger &&
@@ -175,7 +190,11 @@ bool identicalPostgresUnionTypes(const compiler::SqlType &left, const compiler::
   return normalized == right;
 }
 
-std::optional<std::int64_t> exactIntegerLiteral(const LogicalPlan &plan, ExpressionRef ref) {
+std::optional<std::int64_t> exactIntegerLiteral(const LogicalPlan &plan, RexId id) {
+  const auto &rn = plan.rex.get(id);
+  if (rn.kind == RexKind::Int64 && !rn.modelRef.query) return rn.intValue;
+  const auto ref = rn.modelRef;
+  if (!ref.query) return rn.kind == RexKind::Int64 ? std::optional<std::int64_t>{rn.intValue} : std::nullopt;
   using compiler::ExprKind;
   const auto &expression = modelExpression(plan, ref);
   const auto *number = &expression;
@@ -198,6 +217,7 @@ std::optional<std::int64_t> exactIntegerLiteral(const LogicalPlan &plan, Express
 }
 
 bool postgresOperatorsUnshadowed(const LogicalPlan &plan, compiler::QueryId query) {
+  if (!query || query > plan.program.queries.size()) return false;
   return nativePostgres(plan.program.sourceProfile()) &&
       compiler::postgresCatalogOperatorsFirst(modelQuery(plan, query).context);
 }

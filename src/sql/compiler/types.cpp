@@ -1,5 +1,5 @@
 #include "quesail/sql/compiler/mysql_numeric.hpp"
-#include "quesail/sql/compiler/dialect_spec.hpp"
+#include "quesail/sql/compiler/dialect_registry.hpp"
 #include "doris_signature.hpp"
 #include "postgres_vector.hpp"
 #include "parser.hpp"
@@ -180,12 +180,13 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
                                    Dialect dialect,TypeUse use) {
   TypeResolution result;auto &type=result.type;
   const auto &spec = dialectSpecFor(dialect);
+  const auto tt = dialectTypeTraits(dialect);
   type.arrayDimensions = spec.collapsesArrayDimensionsToOne && syntax.arrayDimensions > 0 ? 1 : syntax.arrayDimensions;
   if (spec.preservesOpaqueTypeModifiers) type.opaqueModifiers = syntax.modifiers;
   if(syntax.name.empty())return result;
-  if (dialect == Dialect::Pinot && (use == TypeUse::Declaration || use == TypeUse::Catalog))
+  if (dialectTypeTraits(dialect).hasPinotSchemaTypes && (use == TypeUse::Declaration || use == TypeUse::Catalog))
     return resolvePinotType(syntax, use);
-  if (dialect == Dialect::KsqlDb && syntax.name.size() == 1 &&
+  if (dialectTypeTraits(dialect).hasKsqlDbTypes && syntax.name.size() == 1 &&
       (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
     const auto name = upper(syntax.name.front());
     if (name == "STRING" || name == "VARCHAR" || name == "BYTES") {
@@ -194,7 +195,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       return result;
     }
   }
-  if (dialect == Dialect::VoltDb && syntax.name.size() == 1 &&
+  if (dialectTypeTraits(dialect).hasVoltDbTypes && syntax.name.size() == 1 &&
       (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
     const auto name = upper(syntax.name.front());
     if (name == "TIMESTAMP") {
@@ -236,7 +237,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       return result;
     }
   }
-  if (dialect == Dialect::Ydb && syntax.name.size() == 1) {
+  if (dialectTypeTraits(dialect).hasYdbTypes && syntax.name.size() == 1) {
     const auto name = upper(syntax.name.front());
     const bool unsignedInteger = name.compare(0, 4, "UINT") == 0;
     const auto prefixLength = unsignedInteger ? 4u : 3u;
@@ -270,7 +271,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       return result;
     }
   }
-  if (dialect == Dialect::Firebird && !syntax.firebirdArrayBounds.empty()) {
+  if (dialectTypeTraits(dialect).hasFirebirdTypeExtensions && !syntax.firebirdArrayBounds.empty()) {
     if (syntax.name.size() == 1 && (syntax.nameQuoted.empty() || !syntax.nameQuoted.front()) &&
         upper(syntax.name.front()) == "BLOB") {
       result.error = "Firebird arrays cannot contain BLOB elements";
@@ -284,7 +285,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   }
   if (syntax.structured) {
     const auto &input = *syntax.structured;
-    if (dialect == Dialect::Cubrid && isCubridCollection(input.kind)) {
+    if (dialectTypeTraits(dialect).hasCubridCollections && isCubridCollection(input.kind)) {
       auto domains = std::make_shared<StructuredSqlType>();
       domains->kind = input.kind;
       for (const auto &item : input.fields) {
@@ -301,7 +302,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
         spec.supportsComplexCollectionTypes;
     if (!supported || (map && (input.fields.size() != 2 || !input.names.empty())) ||
         (!map && (input.fields.size() != input.names.size() ||
-                  (input.fields.empty() && dialect != Dialect::GoogleSql)))) {
+                  (input.fields.empty() && !dialectTypeTraits(dialect).hasGoogleSqlTypeSystem)))) {
       result.error = "invalid structured SQL type";
       return result;
     }
@@ -310,11 +311,11 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     for (const auto &item : input.fields) {
       // STRUCT/MAP members are declared in the native dialect even when
       // the outer expression was CAST. MySQL's CAST list is not applicable.
-      auto field = dialect == Dialect::MySQL && isDorisGrammar(input.olapDialect)
+      auto field = dialectTypeTraits(dialect).supportsDorisStructExtension && isDorisGrammar(input.olapDialect)
           ? resolveDeclaredType(item, DialectProfile{dialect, input.olapDialect}, use)
           : resolveDeclaredType(item, dialect, use);
       if (!field.error.empty()) return field;
-      if (dialect == Dialect::KsqlDb && map && fields->fields.empty() &&
+      if (dialectTypeTraits(dialect).hasKsqlDbTypes && map && fields->fields.empty() &&
           (field.type.family != TypeFamily::String || field.type.arrayDimensions || field.type.structured)) {
         result.error = "ksqlDB MAP keys must be STRING";
         return result;
@@ -368,18 +369,18 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       return resolveDeclaredType(plain, dialect, use);
     }
   }
-  if (dialect == Dialect::H2)
+  if (dialectTypeTraits(dialect).hasH2TypeSystem)
     for (const auto maximum : syntax.h2ArrayCardinalities)
       if (maximum && *maximum > 65536) {
         result.error = "H2 array cardinality cannot exceed 65536";
         return result;
       }
-  if(dialect==Dialect::SQLite) {
+  if (tt.sqliteAffinityTyping) {
     type.sqliteAffinity=true;type.opaqueName=syntax.name;type.opaqueModifiers=syntax.modifiers;
     for(const auto &arg:syntax.arguments)type.opaqueArguments.push_back(std::to_string(int(arg.kind))+":"+arg.value);
     return result;
   }
-  if(use==TypeUse::Signature && dialect==Dialect::PostgreSQL) {
+  if(use==TypeUse::Signature && spec.isFamily(DialectFamily::Postgres)) {
     auto checked=resolveDeclaredType(syntax,dialect,TypeUse::Declaration);
     if(!checked.error.empty())return checked;
     auto plain=syntax;
@@ -392,14 +393,14 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     result.type.length.reset();
     return result;
   }
-  if(use==TypeUse::Signature && dialect==Dialect::Oracle && (!syntax.arguments.empty() || (syntax.intervalType && (syntax.intervalType->leadingPrecision || syntax.intervalType->fractionalPrecision)))) {
+  if(use==TypeUse::Signature && tt.supportsOracleNumber && (!syntax.arguments.empty() || (syntax.intervalType && (syntax.intervalType->leadingPrecision || syntax.intervalType->fractionalPrecision)))) {
     result.error="Oracle formal parameter / return types cannot include inline length, precision or scale constraints";
     return result;
   }
   // Qualified pg_catalog names designate actual catalog type names, not SQL
   // aliases (pg_catalog.integer is not pg_catalog.int4). Quoted names must
   // match their lower-case catalog spelling exactly. Keep original AST/IR.
-  if(dialect==Dialect::PostgreSQL && syntax.name.size()==2) {
+  if(spec.isFamily(DialectFamily::Postgres) && syntax.name.size()==2) {
     const auto quoted=[&](std::size_t i){return i<syntax.nameQuoted.size() && syntax.nameQuoted[i];};
     const auto schema=quoted(0)?syntax.name[0]:canonicalIdentifier(dialect,syntax.name[0],false);
     const auto native=quoted(1)?syntax.name[1]:canonicalIdentifier(dialect,syntax.name[1],false);
@@ -420,7 +421,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     }
   }
   const auto name=upper(syntax.name.back());
-  if (dialect == Dialect::Derby && syntax.name.size() == 1 &&
+  if (dialectTypeTraits(dialect).hasDerbyTypeRules && syntax.name.size() == 1 &&
       std::find(syntax.modifiers.begin(), syntax.modifiers.end(), "FOR BIT DATA") != syntax.modifiers.end()) {
     auto plain = syntax;
     plain.name = {name == "VARCHAR" ? "VARBINARY" : "BINARY"};
@@ -431,7 +432,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     resolved.type.flavor = "derby-for-bit-data";
     return resolved;
   }
-  if (dialect == Dialect::Access && syntax.name.size() == 1 &&
+  if (dialectTypeTraits(dialect).hasAccessTypeRules && syntax.name.size() == 1 &&
       (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
     if (name == "CURRENCY") {
       if (!syntax.arguments.empty()) result.error = "Access CURRENCY has a fixed precision and scale";
@@ -452,23 +453,23 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   }
   if (mysql(dialect) && syntax.name.size() == 1 &&
       (syntax.nameQuoted.empty() || !syntax.nameQuoted.front()) &&
-      (use != TypeUse::Cast || dialect == Dialect::TiDB)) {
+      (use != TypeUse::Cast || dialectTypeTraits(dialect).hasTiDbTypeRules)) {
     auto base = mysqlNumericBase(name);
-    if (dialect == Dialect::TiDB && name == "VARCHARACTER") base = "VARCHAR";
-    if (dialect == Dialect::TiDB && name == "SQL_TSI_YEAR") base = "YEAR";
+    if (dialectTypeTraits(dialect).hasTiDbTypeRules && name == "VARCHARACTER") base = "VARCHAR";
+    if (dialectTypeTraits(dialect).hasTiDbTypeRules && name == "SQL_TSI_YEAR") base = "YEAR";
     if (base != name) {
       auto plain = syntax;
       plain.name.front() = std::string(base);
       return resolveDeclaredType(plain, dialect, use);
     }
   }
-  if(dialect==Dialect::PostgreSQL && syntax.name.size()==1 &&
+  if(spec.isFamily(DialectFamily::Postgres) && syntax.name.size()==1 &&
       (syntax.nameQuoted.empty() || !syntax.nameQuoted[0]) && (name=="FLOAT4" || name=="FLOAT8")) {
     if(!syntax.arguments.empty()){result.error="PostgreSQL float4 / float8 do not accept type modifiers";return result;}
     auto plain=syntax;plain.name={name=="FLOAT4"?"REAL":"DOUBLE"};plain.nameQuoted={false};
     return resolveDeclaredType(plain,dialect,use);
   }
-  if (dialect == Dialect::TiDB && syntax.name.size() == 1) {
+  if (dialectTypeTraits(dialect).hasTiDbTypeRules && syntax.name.size() == 1) {
     static const std::set<std::string> spatial = {"GEOMETRY", "POINT", "LINESTRING", "POLYGON",
         "MULTIPOINT", "MULTILINESTRING", "MULTIPOLYGON", "GEOMETRYCOLLECTION"};
     if (spatial.count(name)) {
@@ -476,7 +477,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       return result;
     }
   }
-  if((dialect==Dialect::MySQL || dialect==Dialect::TiDB) && use==TypeUse::Cast) {
+  if(dialectTypeTraits(dialect).hasMySqlCoreCastRules && use==TypeUse::Cast) {
     static const std::set<std::string> declarationOnly={"INT","INTEGER","BIGINT","SMALLINT","TINYINT","MEDIUMINT","VARCHAR","NVARCHAR","VARBINARY","BOOLEAN","BOOL","TEXT","BLOB","TIMESTAMP"};
     if(syntax.name.size()!=1 || (!syntax.nameQuoted.empty() && syntax.nameQuoted[0]) || declarationOnly.count(name)) {
       result.error="This dialect does not accept this CAST target; integer casts use SIGNED / UNSIGNED (64-bit)";return result;
@@ -488,7 +489,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       result.error="this MySQL CAST type does not accept parameters";return result;
     }
   }
-  if (dialect==Dialect::MariaDB && use==TypeUse::Cast && syntax.name.size()==1 &&
+  if (dialectTypeTraits(dialect).hasMariaDbTypeSystem && use==TypeUse::Cast && syntax.name.size()==1 &&
       (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
     static const std::set<std::string> declarationOnly={
         "BIGINT","SMALLINT","BOOLEAN","BOOL","TIMESTAMP","YEAR","JSON"};
@@ -508,21 +509,19 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     for(const auto &arg:syntax.arguments)type.opaqueArguments.push_back(std::to_string(int(arg.kind))+":"+arg.value);
   };
   const bool postgresType = name=="BYTEA" || name=="TIMESTAMPTZ" || name=="TIMETZ" ||
-      ((name=="INT2" || name=="INT4" || name=="INT8") && dialect!=Dialect::TiDB && dialect!=Dialect::Databend && dialect!=Dialect::Informix);
+      ((name=="INT2" || name=="INT4" || name=="INT8") && tt.supportsInt248Aliases);
   if((postgresType && !spec.isFamily(DialectFamily::Postgres)) ||
-     ((name=="VARCHAR2" || name=="NVARCHAR2" || (name=="NUMBER" && dialect!=Dialect::Snowflake) ||
-       name=="RAW" || name=="PLS_INTEGER" || name=="BINARY_INTEGER" || name=="BINARY_FLOAT" || name=="BINARY_DOUBLE") && !spec.supportsOracleIntegerNumberMapping) ||
+     ((name=="VARCHAR2" || name=="NVARCHAR2" || (name=="NUMBER" && !dialectTypeTraits(dialect).hasSnowflakeTypeSystem) ||
+       name=="RAW" || name=="PLS_INTEGER" || name=="BINARY_INTEGER" || name=="BINARY_FLOAT" || name=="BINARY_DOUBLE") && !tt.supportsOracleNumber) ||
      ((name=="DATETIME2" || name=="DATETIMEOFFSET") && !spec.isFamily(DialectFamily::SqlServer)) ||
-     (name=="TINYINT" && !spec.isFamily(DialectFamily::MySql) && !spec.isFamily(DialectFamily::SqlServer) && dialect!=Dialect::H2 &&
-      dialect!=Dialect::Trino && dialect!=Dialect::Snowflake && !spec.isFamily(DialectFamily::Lakehouse) &&
-      dialect!=Dialect::Kylin && dialect!=Dialect::SapHana && dialect!=Dialect::Phoenix && dialect!=Dialect::VoltDb) ||
+     (name=="TINYINT" && tt.supportsOpaqueOracleTinyInt) ||
      (name=="MEDIUMINT" && !spec.isFamily(DialectFamily::MySql))) {opaque();return result;}
   if(syntax.name.size()!=1 || (!syntax.nameQuoted.empty() && syntax.nameQuoted.front())) {opaque();return result;}
   auto has=[&](const char *modifier){return std::find(syntax.modifiers.begin(),syntax.modifiers.end(),modifier)!=syntax.modifiers.end();};
   auto arg=[&](std::size_t index)->std::optional<int>{return index<syntax.arguments.size() && syntax.arguments[index].kind==TokenKind::Number?integer(syntax.arguments[index].value):std::nullopt;};
   auto error=[&](std::string text){if(result.error.empty())result.error=std::move(text);};
   auto count=[&](std::size_t max){if(syntax.arguments.size()>max)error("too many arguments for type "+name);};
-  if (dialect == Dialect::Snowflake) {
+  if (dialectTypeTraits(dialect).hasSnowflakeTypeSystem) {
     if (name == "VARIANT" || name == "OBJECT" || name == "ARRAY") {
       count(0);
       opaque();
@@ -553,7 +552,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       return result;
     }
   }
-  if (dialect == Dialect::GoogleSql) {
+  if (dialectTypeTraits(dialect).hasGoogleSqlTypeSystem) {
     if (name == "NUMERIC" || name == "DECIMAL" || name == "BIGNUMERIC" || name == "BIGDECIMAL") {
       count(2);
       const bool big = name == "BIGNUMERIC" || name == "BIGDECIMAL";
@@ -607,13 +606,12 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       return result;
     }
   }
-  if ((dialect == Dialect::SparkSql || dialect == Dialect::Flink || isLakehouseSql(dialect) || dialect == Dialect::QuestDb ||
-       dialect == Dialect::CnosDb || dialect == Dialect::IoTDbTable || dialect == Dialect::IoTDbTree) && name == "STRING") {
+  if (tt.supportsStringTypeAlias && name == "STRING") {
     count(0);
     type.family = TypeFamily::String;
     return result;
   }
-  if (dialect == Dialect::Cassandra) {
+  if (dialectTypeTraits(dialect).hasCassandraTypeRules) {
     if (name == "UUID" || name == "TIMEUUID" || name == "INET") {
       count(0);
       type.opaqueName = syntax.name;
@@ -626,7 +624,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       return result;
     }
   }
-  if (dialect == Dialect::Flink && (name == "TIMESTAMP" || name == "TIMESTAMP_LTZ" || name == "TIMESTAMP_WITH_LOCAL_TIME_ZONE")) {
+  if (dialectTypeTraits(dialect).hasFlinkTimestampTypes && (name == "TIMESTAMP" || name == "TIMESTAMP_LTZ" || name == "TIMESTAMP_WITH_LOCAL_TIME_ZONE")) {
     count(1);
     type.family = TypeFamily::Timestamp;
     type.timeZone = name == "TIMESTAMP" && !has("WITH LOCAL TIME ZONE") ? TimeZoneKind::Without : TimeZoneKind::Local;
@@ -635,41 +633,41 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       error("Flink timestamp precision must be between 0 and 9");
     return result;
   }
-  if (dialect == Dialect::QuestDb && (name == "TIMESTAMP" || name == "TIMESTAMP_NS")) {
+  if (dialectTypeTraits(dialect).hasQuestDbTypeSystem && (name == "TIMESTAMP" || name == "TIMESTAMP_NS")) {
     count(0);
     type.family = TypeFamily::Timestamp;
     type.timeZone = TimeZoneKind::Without;
     type.precision = name == "TIMESTAMP_NS" ? 9 : 6;
     return result;
   }
-  if (dialect == Dialect::QuestDb && name == "SYMBOL") {
+  if (dialectTypeTraits(dialect).hasQuestDbTypeSystem && name == "SYMBOL") {
     count(0);
     type.family = TypeFamily::String;
     type.flavor = "questdb-symbol";
     return result;
   }
-  if (dialect == Dialect::QuestDb && name == "LONG") {
+  if (dialectTypeTraits(dialect).hasQuestDbTypeSystem && name == "LONG") {
     count(0);
     type.family = TypeFamily::Integer;
     type.bits = 64;
     type.unsignedInteger = false;
     return result;
   }
-  if ((dialect == Dialect::IoTDbTable || dialect == Dialect::IoTDbTree) && (name == "INT32" || name == "INT64")) {
+  if (dialectTypeTraits(dialect).hasIoTDbIntAliases && (name == "INT32" || name == "INT64")) {
     count(0);
     type.family = TypeFamily::Integer;
     type.bits = name == "INT32" ? 32 : 64;
     type.unsignedInteger = false;
     return result;
   }
-  if (dialect == Dialect::CnosDb && name == "BIGINT") {
+  if (dialectTypeTraits(dialect).hasCnosDbBigintAlias && name == "BIGINT") {
     count(0);
     type.family = TypeFamily::Integer;
     type.bits = 64;
     type.unsignedInteger = has("UNSIGNED");
     return result;
   }
-  if (dialect == Dialect::Informix && (name == "SERIAL" || name == "SERIAL8" || name == "BIGSERIAL" || name == "INT8")) {
+  if (dialectTypeTraits(dialect).hasInformixSerialTypes && (name == "SERIAL" || name == "SERIAL8" || name == "BIGSERIAL" || name == "INT8")) {
     count(name == "INT8" ? 0 : 1);
     type.family = TypeFamily::Integer;
     type.bits = name == "SERIAL" ? 32 : 64;
@@ -677,7 +675,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     type.flavor = name == "INT8" ? "informix-int8" : "informix-generated-serial";
     return result;
   }
-  if (dialect == Dialect::SapHana && name == "SECONDDATE") {
+  if (dialectTypeTraits(dialect).hasSapHanaSecondDate && name == "SECONDDATE") {
     count(0);
     type.family = TypeFamily::Timestamp;
     type.timeZone = TimeZoneKind::Without;
@@ -685,7 +683,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     type.flavor = "hana-seconddate";
     return result;
   }
-  if (dialect == Dialect::Phoenix) {
+  if (dialectTypeTraits(dialect).hasPhoenixTypeRules) {
     static constexpr std::pair<std::string_view, int> unsignedIntegers[] = {
         {"UNSIGNED_TINYINT", 8}, {"UNSIGNED_SMALLINT", 16},
         {"UNSIGNED_INT", 32}, {"UNSIGNED_LONG", 64}};
@@ -700,7 +698,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       return result;
     }
   }
-  if (dialect == Dialect::Databend) {
+  if (dialectTypeTraits(dialect).hasDatabendTypeRules) {
     const bool unsignedName = name.compare(0, 4, "UINT") == 0;
     const bool signedName = name.compare(0, 3, "INT") == 0;
     if (signedName || unsignedName) {
@@ -714,18 +712,18 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       }
     }
   }
-  if ((dialect == Dialect::Databend || dialect == Dialect::Dremio) && name == "VARIANT") {
+  if ((dialectTypeTraits(dialect).hasDatabendTypeRules || dialectTypeTraits(dialect).hasDremioVariantType) && name == "VARIANT") {
     count(0);
     opaque();
-    type.flavor = dialect == Dialect::Databend ? "databend-variant" : "dremio-variant";
+    type.flavor = dialectTypeTraits(dialect).hasDatabendTypeRules ? "databend-variant" : "dremio-variant";
     return result;
   }
-  if (dialect == Dialect::Firebird && name == "INT128") {
+  if (dialectTypeTraits(dialect).hasFirebirdTypeExtensions && name == "INT128") {
     count(0);
     type.family = TypeFamily::Integer;
     type.bits = 128;
     type.unsignedInteger = false;
-  } else if (dialect == Dialect::Firebird && name == "DECFLOAT") {
+  } else if (dialectTypeTraits(dialect).hasFirebirdTypeExtensions && name == "DECFLOAT") {
     count(1);
     const auto digits = syntax.arguments.empty() ? std::optional<int>{34} : arg(0);
     if (digits != 16 && digits != 34) error("Firebird DECFLOAT precision must be 16 or 34");
@@ -733,7 +731,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     type.flavor = "firebird-decfloat";
     type.precision = digits;
     if (digits == 16 || digits == 34) type.bits = digits == 16 ? 64 : 128;
-  } else if (dialect == Dialect::Db2 && name == "DECFLOAT") {
+  } else if (dialectTypeTraits(dialect).hasDb2Decfloat && name == "DECFLOAT") {
     count(1);
     const auto digits = syntax.arguments.empty() ? std::optional<int>{34} : arg(0);
     if (digits != 16 && digits != 34) error("Db2 DECFLOAT precision must be 16 or 34");
@@ -743,32 +741,28 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     type.family=TypeFamily::Decimal;count(2);
     type.unsignedInteger=mysql(dialect) && (has("UNSIGNED") || has("ZEROFILL"));
     if(has("ZEROFILL"))type.opaqueModifiers.push_back("ZEROFILL");
-    if(dialect==Dialect::SQLite){type.sqliteAffinity=true;opaque();return result;}
+    if(tt.sqliteAffinityTyping){type.sqliteAffinity=true;opaque();return result;}
     if(!syntax.arguments.empty()) {
       type.precision=arg(0);
-      if(!type.precision && !(dialect==Dialect::Oracle && syntax.arguments[0].value=="*"))error("type precision must be an integer");
+      if(!type.precision && !(tt.acceptsOracleStarPrecision && syntax.arguments[0].value=="*"))error("type precision must be an integer");
       type.scale=syntax.arguments.size()>1?arg(1):std::optional<int>{0};
       if(!type.scale)error("type scale must be an integer");
-    } else if(mysql(dialect)) {type.precision=10;type.scale=0;}
-    else if(dialect==Dialect::SQLServer){type.precision=18;type.scale=0;}
-    else if(dialect==Dialect::Db2){type.precision=5;type.scale=0;}
-    else if(dialect==Dialect::Firebird){type.precision=9;type.scale=0;}
-    else if(dialect==Dialect::Oracle && name!="NUMBER"){type.precision=38;type.scale=0;}
-    const int maxPrecision=mysql(dialect)?65:dialect==Dialect::PostgreSQL?1000:dialect==Dialect::Db2?31:38;
+    } else if(tt.defaultDecimalPrecision>0 && !(tt.supportsOracleNumber && name=="NUMBER")) {type.precision=tt.defaultDecimalPrecision;type.scale=0;}
+    const int maxPrecision=tt.maxDecimalPrecision;
     if(type.precision && (*type.precision<1 || *type.precision>maxPrecision))error("type precision is outside this dialect's supported range");
     if(type.scale) {
-      if(dialect==Dialect::PostgreSQL) {if(*type.scale < -1000 || *type.scale>1000)error("PostgreSQL numeric scale must be between -1000 and 1000");}
-      else if(dialect==Dialect::Oracle){if(*type.scale < -84 || *type.scale>127)error("Oracle NUMBER scale must be between -84 and 127");}
-      else if(*type.scale<0 || *type.scale>(dialect==Dialect::MariaDB?38:mysql(dialect)?30:38) || (type.precision && *type.scale>*type.precision))
+      if(tt.minDecimalScale==-1000) {if(*type.scale < tt.minDecimalScale || *type.scale>tt.maxDecimalScale)error("PostgreSQL numeric scale must be between -1000 and 1000");}
+      else if(tt.minDecimalScale==-84){if(*type.scale < tt.minDecimalScale || *type.scale>tt.maxDecimalScale)error("Oracle NUMBER scale must be between -84 and 127");}
+      else if(*type.scale<tt.minDecimalScale || *type.scale>tt.maxDecimalScale || (type.precision && *type.scale>*type.precision))
         error("decimal scale is outside this dialect's supported range");
     }
-    if (dialect == Dialect::Firebird && type.precision) {
+    if (spec.isFamily(DialectFamily::Firebird) && type.precision) {
       const auto precision = *type.precision;
       if (name == "NUMERIC" && precision <= 4) type.bits = 16;
       else if (precision <= 9) type.bits = 32;
       else type.bits = precision <= 18 ? 64 : 128;
     }
-  } else if(dialect == Dialect::Oracle && name == "SIMPLE_INTEGER" &&
+  } else if(tt.supportsOracleNumber && name == "SIMPLE_INTEGER" &&
             (use == TypeUse::Declaration || use == TypeUse::Signature)) {
     count(0);
     type.family = TypeFamily::Integer;
@@ -777,14 +771,14 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     type.flavor = name;
   } else if(mysql(dialect) && (name=="SIGNED" || name=="UNSIGNED")) {type.family=TypeFamily::Integer;type.bits=64;type.unsignedInteger=name=="UNSIGNED";}
   else if(name=="INT" || name=="INTEGER" || name=="INT4" || name=="SMALLINT" || name=="INT2" || name=="BIGINT" || name=="INT8" || name=="TINYINT" || name=="MEDIUMINT" || name=="PLS_INTEGER" || name=="BINARY_INTEGER") {
-    if(dialect==Dialect::Oracle && name!="PLS_INTEGER" && name!="BINARY_INTEGER") {
+    if(tt.supportsOracleNumber && name!="PLS_INTEGER" && name!="BINARY_INTEGER") {
       type.family=TypeFamily::Decimal;type.precision=38;type.scale=0;
     } else {
       type.family=TypeFamily::Integer;
       type.bits = mysql(dialect) ? mysqlIntegerBits(name) :
           name=="SMALLINT" || name=="INT2" ? 16 : name=="BIGINT" || name=="INT8" ? 64 :
           name=="TINYINT" ? 8 : name=="MEDIUMINT" ? 24 : 32;
-      type.unsignedInteger=(mysql(dialect) && (has("UNSIGNED") || has("ZEROFILL"))) || (dialect==Dialect::SQLServer && name=="TINYINT");
+      type.unsignedInteger=(tt.supportsUnsignedIntegers && (has("UNSIGNED") || has("ZEROFILL"))) || (tt.tinyIntIsUnsigned && name=="TINYINT");
     }
     if (mysql(dialect)) {
       // Display width is not a storage size or a decimal precision.
@@ -797,7 +791,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   } else if(name=="FLOAT" || name=="REAL" || name=="DOUBLE" || name=="BINARY_FLOAT" || name=="BINARY_DOUBLE") {
     type.family=TypeFamily::Floating;
     type.bits=name=="DOUBLE" || name=="BINARY_DOUBLE"?64:32;
-    if (name == "FLOAT" && dialect == Dialect::Firebird) {
+    if (name == "FLOAT" && spec.isFamily(DialectFamily::Firebird)) {
       count(1);
       if (!syntax.arguments.empty()) {
         const auto precision = arg(0);
@@ -811,18 +805,18 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
           error("Firebird FLOAT binary precision must be between 1 and 53");
         } else type.bits = *precision <= 24 ? 32 : 64;
       }
-    } else if(name=="FLOAT" && (dialect==Dialect::PostgreSQL || dialect==Dialect::SQLServer)) {
+    } else if(name=="FLOAT" && (spec.isFamily(DialectFamily::Postgres) || spec.isFamily(DialectFamily::SqlServer))) {
       count(1);const auto precision=syntax.arguments.empty()?std::optional<int>{53}:arg(0);
       if(!precision || *precision<1 || *precision>53)error("FLOAT binary precision must be between 1 and 53");
       else type.bits=*precision<=24?32:64;
-    } else if(dialect==Dialect::Oracle && (name=="FLOAT" || name=="REAL" || name=="DOUBLE")) {
+    } else if(tt.supportsOracleNumber && (name=="FLOAT" || name=="REAL" || name=="DOUBLE")) {
       type.family=TypeFamily::Decimal;type.bits.reset();type.flavor="oracle-float";opaque();
       if(name=="FLOAT" && !syntax.arguments.empty()) {count(1);auto p=arg(0);if(!p || *p<1 || *p>126)error("Oracle FLOAT binary precision must be between 1 and 126");}
     } else if(mysql(dialect) && name=="REAL") {type.bits.reset();type.flavor="mysql-real-sql-mode";opaque();}
     else if(mysql(dialect) && name=="FLOAT" && syntax.arguments.size()==1) {
       auto p=arg(0);if(!p || *p<0 || *p>53)error("MySQL FLOAT binary precision must be between 0 and 53");else type.bits=*p<=24?32:64;
     } else if(!syntax.arguments.empty()) {
-      if(dialect==Dialect::PostgreSQL || dialect==Dialect::SQLServer || dialect==Dialect::Firebird)error("this floating type does not accept precision arguments");
+      if(tt.rejectsFloatPrecision)error("this floating type does not accept precision arguments");
       opaque();
     }
     if (mysql(dialect) && (has("UNSIGNED") || has("ZEROFILL"))) {
@@ -830,15 +824,15 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       if (has("ZEROFILL") && type.opaqueModifiers.empty()) type.opaqueModifiers.push_back("ZEROFILL");
     }
   } else if(name=="BOOL" || name=="BOOLEAN") {type.family=TypeFamily::Boolean;if(mysql(dialect)){type.family=TypeFamily::Integer;type.bits=8;type.unsignedInteger=false;}}
-  else if(name=="BIT" && dialect==Dialect::SQLServer){type.family=TypeFamily::Integer;type.bits=1;type.unsignedInteger=true;}
-  else if(name=="INTERVAL" && (dialect==Dialect::PostgreSQL || dialect==Dialect::Oracle || dialect==Dialect::H2)) {
+  else if(name=="BIT" && tt.bitIsUnsignedOneBitInt){type.family=TypeFamily::Integer;type.bits=1;type.unsignedInteger=true;}
+  else if(name=="INTERVAL" && tt.supportsIntervalType) {
     type.family=TypeFamily::Interval;
     if(syntax.intervalType) {
       const auto &s=*syntax.intervalType;
       if(const auto invalid=validateIntervalSpec(s,dialect);!invalid.empty())error(invalid);
       type.intervalLeading=s.leading;type.intervalTrailing=s.trailing;type.precision=s.fractionalPrecision;
       type.intervalLeadingPrecision=s.leadingPrecision;
-      if(dialect==Dialect::Oracle) {
+      if(tt.supportsOracleNumber) {
         if(!((s.leading==IntervalField::Year && s.trailing==IntervalField::Month) || (s.leading==IntervalField::Day && s.trailing==IntervalField::Second)))error("invalid Oracle interval type qualifier");
         type.intervalLeadingPrecision=s.leadingPrecision.value_or(2);
         if(s.leading==IntervalField::Day && !type.precision)type.precision=6;
@@ -848,42 +842,40 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     count(1);
     if(!syntax.arguments.empty()) {type.precision=arg(0);if(!type.precision || *type.precision<0 || *type.precision>6)error("interval precision must be between 0 and 6");}
   }
-  else if(name=="DATE") {count(0);type.family=dialect==Dialect::Oracle?TypeFamily::Timestamp:TypeFamily::Date;if(dialect==Dialect::Oracle)type.flavor="oracle-date";}
-  else if(name=="SMALLDATETIME" && dialect==Dialect::SQLServer) {
+  else if(name=="DATE") {count(0);type.family=tt.dateIsTimestamp?TypeFamily::Timestamp:TypeFamily::Date;if(tt.dateIsTimestamp)type.flavor="oracle-date";}
+  else if(name=="SMALLDATETIME" && tt.supportsSmallDatetime) {
     count(0);type.family=TypeFamily::Timestamp;type.timeZone=TimeZoneKind::Without;type.flavor="smalldatetime";
   }
   else if(name=="TIME" || name=="TIMESTAMP" || name=="DATETIME" || name=="DATETIME2" || name=="TIMESTAMPTZ" || name=="TIMETZ" || name=="DATETIMEOFFSET") {
-    if(dialect==Dialect::SQLServer && name=="TIMESTAMP"){type.family=TypeFamily::Binary;type.length=8;type.lengthUnit=LengthUnit::Bytes;type.flavor="rowversion";}
+    if(tt.timestampIsRowversion && name=="TIMESTAMP"){type.family=TypeFamily::Binary;type.length=8;type.lengthUnit=LengthUnit::Bytes;type.flavor="rowversion";}
     else {
       type.family=name=="TIME" || name=="TIMETZ"?TypeFamily::Time:TypeFamily::Timestamp;
-      const auto maxPrecision = dialect == Dialect::SQLServer ? 7 :
-          (dialect == Dialect::Oracle || dialect == Dialect::H2 || dialect == Dialect::HsqlDb) ? 9 :
-          dialect == Dialect::Db2 && name == "TIMESTAMP" ? 12 : 6;
+      const auto maxPrecision = spec.isFamily(DialectFamily::Db2) && name != "TIMESTAMP" ? 6 : tt.maxTimestampPrecision;
       count(1);if(!syntax.arguments.empty()){type.precision=arg(0);if(!type.precision || *type.precision<0 || *type.precision>maxPrecision)error("fractional-second precision is outside this dialect's supported range");}
-      if (dialect == Dialect::H2 && !type.precision)
-        type.precision = use == TypeUse::Literal ? 9 : type.family == TypeFamily::Time ? 0 : 6;
-      if (dialect == Dialect::HsqlDb && use != TypeUse::Literal && !type.precision)
-        type.precision = type.family == TypeFamily::Time ? 0 : 6;
+      if (tt.usesZeroDefaultTimestampPrecision && !type.precision) {
+        if (dialectTypeTraits(dialect).hasH2TypeSystem) type.precision = use == TypeUse::Literal ? 9 : type.family == TypeFamily::Time ? 0 : 6;
+        else if (use != TypeUse::Literal) type.precision = type.family == TypeFamily::Time ? 0 : 6;
+      }
       type.timeZone=name=="TIMESTAMPTZ" || name=="TIMETZ" || name=="DATETIMEOFFSET" || has("WITH TIME ZONE")?TimeZoneKind::With:has("WITH LOCAL TIME ZONE")?TimeZoneKind::Local:TimeZoneKind::Without;
       type.flavor=name=="DATETIME" || (mysql(dialect) && use==TypeUse::Literal && name=="TIMESTAMP")?"datetime":std::string{};
-      if (dialect == Dialect::Firebird && (name == "TIME" || name == "TIMESTAMP")) {
+      if (spec.isFamily(DialectFamily::Firebird) && (name == "TIME" || name == "TIMESTAMP")) {
         if (!syntax.arguments.empty()) error("Firebird TIME and TIMESTAMP have fixed fractional precision");
         if (type.timeZone == TimeZoneKind::Local) error("Firebird does not support WITH LOCAL TIME ZONE types");
         type.precision = 4;
         if (use == TypeUse::Literal && syntax.modifiers.empty())
           type.timeZone = TimeZoneKind::Unknown; // The literal text can select a zoned type.
       }
-      if(use==TypeUse::Literal && dialect==Dialect::Oracle && name=="TIMESTAMP" && syntax.modifiers.empty())
+      if(use==TypeUse::Literal && tt.supportsOracleNumber && name=="TIMESTAMP" && syntax.modifiers.empty())
         type.timeZone=TimeZoneKind::Unknown; // Oracle may derive a zone from literal text.
     }
   } else if(name=="CHAR" || name=="CHARACTER" || name=="NCHAR" || name=="VARCHAR" || name=="VARCHAR2" || name=="NVARCHAR" || name=="NVARCHAR2" || name=="TEXT" || name=="NTEXT" || name=="CLOB" || name=="NCLOB" || name=="BYTEA" || name=="BINARY" || name=="VARBINARY" || name=="BLOB" || name=="RAW") {
     const bool binary=name=="BYTEA" || name=="BINARY" || name=="VARBINARY" || name=="BLOB" || name=="RAW";
     const bool fixed=((name=="CHAR" || name=="CHARACTER") && !has("VARYING")) || name=="NCHAR" || name=="BINARY";
     type.family=binary?(fixed?TypeFamily::Binary:TypeFamily::VarBinary):(fixed?TypeFamily::Character:TypeFamily::VarCharacter);
-    type.lengthUnit=binary?LengthUnit::Bytes:dialect==Dialect::PostgreSQL || mysql(dialect)?LengthUnit::Characters:LengthUnit::Unknown;
-    if (dialect == Dialect::H2 && !binary) type.lengthUnit = LengthUnit::Utf16CodeUnits;
-    if(dialect==Dialect::SQLServer && !binary)type.lengthUnit=name=="NCHAR" || name=="NVARCHAR" || name=="NTEXT"?LengthUnit::Utf16CodeUnits:LengthUnit::Bytes;
-    if(dialect==Dialect::Oracle && !binary)type.lengthUnit=name=="NCHAR" || name=="NVARCHAR2"?LengthUnit::Characters:
+    type.lengthUnit=binary?LengthUnit::Bytes:tt.charLengthInCharacters?LengthUnit::Characters:LengthUnit::Unknown;
+    if (tt.usesUtf16CharLength && !binary) type.lengthUnit = LengthUnit::Utf16CodeUnits;
+    if(spec.isFamily(DialectFamily::SqlServer) && !binary)type.lengthUnit=name=="NCHAR" || name=="NVARCHAR" || name=="NTEXT"?LengthUnit::Utf16CodeUnits:LengthUnit::Bytes;
+    if(tt.supportsOracleNumber && !binary)type.lengthUnit=name=="NCHAR" || name=="NVARCHAR2"?LengthUnit::Characters:
         syntax.lengthSemantics==std::optional<std::string>{"CHAR"}?LengthUnit::Characters:
         syntax.lengthSemantics==std::optional<std::string>{"BYTE"}?LengthUnit::Bytes:LengthUnit::Unknown;
     if(use==TypeUse::Cast && mysql(dialect)) {
@@ -893,7 +885,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     if(!binary)type.nationalCharacter=name=="NCHAR" || name=="NVARCHAR" || name=="NVARCHAR2" || name=="NTEXT" || name=="NCLOB";
     if(name=="TEXT" || name=="NTEXT" || name=="CLOB" || name=="NCLOB" || name=="BLOB" || name=="BYTEA")type.flavor=name;
     count(1);
-    if (dialect == Dialect::Trino && name == "VARBINARY" && !syntax.arguments.empty())
+    if (dialectTypeTraits(dialect).hasTrinoTypeSystem && name == "VARBINARY" && !syntax.arguments.empty())
       error("Trino VARBINARY does not accept a length");
     if((name=="TEXT" || name=="NTEXT" || name=="CLOB" || name=="NCLOB" || name=="BYTEA" || name=="BLOB") && !syntax.arguments.empty()) {
       if(!mysql(dialect))error("this large-object type does not accept a length");
@@ -902,25 +894,25 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     if(!syntax.arguments.empty()) {
       auto length=arg(0);
       if(length && *length>=0)type.length=std::uint64_t(*length);
-      else if(upper(syntax.arguments[0].value)=="MAX" && dialect==Dialect::SQLServer &&
+      else if(upper(syntax.arguments[0].value)=="MAX" && tt.supportsVarCharMax &&
               (name=="VARCHAR" || name=="NVARCHAR" || name=="VARBINARY"))type.flavor="max";
       else error("character / binary length must be a nonnegative integer or a supported MAX length");
       if(type.length && !mysql(dialect) && *type.length==0)error("character / binary length must be positive in this dialect");
-    } else if((fixed && !(use==TypeUse::Cast && mysql(dialect))) || (dialect==Dialect::SQLServer && (name=="VARCHAR" || name=="NVARCHAR" || name=="VARBINARY"))) type.length=use==TypeUse::Cast && dialect==Dialect::SQLServer?30:1;
+    } else if((fixed && !(use==TypeUse::Cast && !tt.preservesFixedLengthOnCast)) || (tt.supportsVarCharMax && (name=="VARCHAR" || name=="NVARCHAR" || name=="VARBINARY"))) type.length=use==TypeUse::Cast && tt.supportsVarCharMax?30:1;
     if(type.length) {
       const auto length=*type.length;
-      if(dialect==Dialect::SQLServer && length>((name=="NCHAR" || name=="NVARCHAR")?4000:8000))error("character / binary length exceeds the SQL Server bounded type limit; use a supported MAX type");
-      if(dialect==Dialect::PostgreSQL && !binary && length>10485760)error("PostgreSQL character length cannot exceed 10485760");
+      if(tt.maxNCharLength>0 && length>std::uint64_t((name=="NCHAR" || name=="NVARCHAR")?tt.maxNCharLength:tt.maxCharLength))error("character / binary length exceeds the SQL Server bounded type limit; use a supported MAX type");
+      if(spec.isFamily(DialectFamily::Postgres) && !binary && length>std::uint64_t(tt.maxCharLength))error("PostgreSQL character length cannot exceed 10485760");
       if(mysql(dialect) && use!=TypeUse::Cast && length>(fixed?255:65535))error("character / binary length exceeds the MySQL-family declaration limit");
-      if(dialect==Dialect::Oracle && length>(fixed?2000:32767))error("character length exceeds the maximum Oracle declaration limit");
+      if(tt.supportsOracleNumber && length>std::uint64_t(fixed?tt.maxCharLength:tt.maxVarCharLength))error("character length exceeds the maximum Oracle declaration limit");
     }
     if(syntax.lengthSemantics)type.flavor=*syntax.lengthSemantics;
   } else {opaque();}
-  if(dialect==Dialect::SQLite){type.sqliteAffinity=true;type.precision.reset();type.scale.reset();type.bits.reset();type.length.reset();type.unsignedInteger.reset();opaque();}
+  if(tt.sqliteAffinityTyping){type.sqliteAffinity=true;type.precision.reset();type.scale.reset();type.bits.reset();type.length.reset();type.unsignedInteger.reset();opaque();}
   if(use==TypeUse::Catalog && syntax.arguments.empty()) {
-    if(type.family==TypeFamily::Decimal && (mysql(dialect) || dialect==Dialect::SQLServer)) {type.precision.reset();type.scale.reset();}
+    if(type.family==TypeFamily::Decimal && tt.resetsDecimalParamsOnCast) {type.precision.reset();type.scale.reset();}
     if(type.family==TypeFamily::Character || type.family==TypeFamily::VarCharacter || type.family==TypeFamily::VarBinary || (type.family==TypeFamily::Binary && type.flavor!="rowversion"))type.length.reset();
-    if(dialect==Dialect::SQLServer && name=="FLOAT")type.bits.reset();
+    if(spec.isFamily(DialectFamily::SqlServer) && name=="FLOAT")type.bits.reset();
   }
   return result;
 }
@@ -935,12 +927,12 @@ std::optional<TypeResolution> resolveIvorySqlType(
   auto canonical = syntax;
   canonical.name = {name == "NUMBER" ? "NUMERIC" : name};
   canonical.nameQuoted.clear();
-  return resolveDeclaredType(canonical, name == "NUMBER" ? Dialect::PostgreSQL : Dialect::Oracle, use);
+  return resolveDeclaredType(canonical, name == "NUMBER" ? referenceEngineDialect(CoreReferenceEngine::Postgres) : referenceEngineDialect(CoreReferenceEngine::Oracle), use);
 }
 namespace {
 
 TypeResolution yellowbrickType(const BasicTypeSpec<std::vector<std::string>> &syntax, TypeUse use) {
-  const auto baseline = [&] { return resolveDeclaredType(syntax, Dialect::PostgreSQL, use); };
+  const auto baseline = [&] { return resolveDeclaredType(syntax, referenceEngineDialect(CoreReferenceEngine::Postgres), use); };
   if (syntax.name.size() != 1 || (!syntax.nameQuoted.empty() && syntax.nameQuoted.front())) return baseline();
   const auto name = upper(syntax.name.front());
   if (use == TypeUse::Declaration &&
@@ -980,7 +972,7 @@ TypeResolution yellowbrickType(const BasicTypeSpec<std::vector<std::string>> &sy
   if (name == "NUMERIC" || name == "DECIMAL" || name == "DEC") {
     auto normalized = syntax;
     normalized.name.front() = "NUMERIC";
-    auto result = resolveDeclaredType(normalized, Dialect::PostgreSQL, use);
+    auto result = resolveDeclaredType(normalized, referenceEngineDialect(CoreReferenceEngine::Postgres), use);
     if (result.error.empty()) {
       auto &type = result.type;
       if (syntax.arguments.empty() && use != TypeUse::Catalog) type.precision = 18;
@@ -1105,7 +1097,7 @@ std::optional<TypeResolution> mariaDbOracleType(
       return TypeResolution{{}, "MariaDB Oracle mode DATE does not accept a precision"};
     auto canonical = syntax;
     canonical.name.front() = "DATETIME";
-    return resolveDeclaredType(canonical, Dialect::MariaDB, use);
+    return resolveDeclaredType(canonical, referenceEngineDialect(CoreReferenceEngine::MariaDb), use);
   }
   if (name == "NUMBER") {
     auto canonical = syntax;
@@ -1115,7 +1107,7 @@ std::optional<TypeResolution> mariaDbOracleType(
         return TypeResolution{{}, "MariaDB NUMBER scale cannot exceed its declared precision"};
       canonical.arguments.front().value = "10";
     }
-    auto result = resolveDeclaredType(canonical, Dialect::MariaDB, use);
+    auto result = resolveDeclaredType(canonical, referenceEngineDialect(CoreReferenceEngine::MariaDb), use);
     if (syntax.arguments.empty()) {
       result.type.unsignedInteger = std::find(syntax.modifiers.begin(), syntax.modifiers.end(), "UNSIGNED") != syntax.modifiers.end() ||
           std::find(syntax.modifiers.begin(), syntax.modifiers.end(), "ZEROFILL") != syntax.modifiers.end();
@@ -1136,7 +1128,7 @@ std::optional<TypeResolution> mariaDbOracleType(
     }
     auto canonical = syntax;
     canonical.name.front() = name == "RAW" ? "VARBINARY" : "VARCHAR";
-    return resolveDeclaredType(canonical, Dialect::MariaDB, use);
+    return resolveDeclaredType(canonical, referenceEngineDialect(CoreReferenceEngine::MariaDb), use);
   }
   if (name == "CLOB" || name == "BLOB") {
     if (syntax.arguments.size() > (name == "BLOB" ? 1u : 0u))
@@ -1162,7 +1154,7 @@ std::optional<TypeResolution> h2Type(const BasicTypeSpec<std::vector<std::string
     canonical.name.front() = original == "VARCHAR" ? "VARBINARY" : "BINARY";
     canonical.modifiers.erase(std::remove(canonical.modifiers.begin(), canonical.modifiers.end(), "FOR BIT DATA"),
                               canonical.modifiers.end());
-    return resolveDeclaredType(canonical, Dialect::H2, use);
+    return resolveDeclaredType(canonical, referenceEngineDialect(CoreReferenceEngine::H2), use);
   }
   if (feature(H2ModeFeature::LegacyTimestampTypes)) {
     auto canonical = syntax;
@@ -1170,12 +1162,12 @@ std::optional<TypeResolution> h2Type(const BasicTypeSpec<std::vector<std::string
       if (!syntax.arguments.empty()) return TypeResolution{{}, original + " does not take type arguments in H2"};
       canonical.name.front() = "NUMERIC";
       canonical.arguments = {{TokenKind::Number, original == "MONEY" ? "19" : "10"}, {TokenKind::Number, "4"}};
-      return resolveDeclaredType(canonical, Dialect::H2, use);
+      return resolveDeclaredType(canonical, referenceEngineDialect(CoreReferenceEngine::H2), use);
     }
     if (profile.extension == SqlExtension::H2MsSqlServer && original == "UNIQUEIDENTIFIER") {
       if (!syntax.arguments.empty()) return TypeResolution{{}, "UNIQUEIDENTIFIER does not take type arguments"};
       canonical.name.front() = "UUID";
-      return resolveDeclaredType(canonical, Dialect::H2, use);
+      return resolveDeclaredType(canonical, referenceEngineDialect(CoreReferenceEngine::H2), use);
     }
     if (original == "DATETIME" || original == "SMALLDATETIME" || original == "DATETIME2" ||
         original == "DATETIMEOFFSET") {
@@ -1189,7 +1181,7 @@ std::optional<TypeResolution> h2Type(const BasicTypeSpec<std::vector<std::string
       canonical.name.front() = "TIMESTAMP";
       canonical.arguments = {{TokenKind::Number, std::to_string(*scale)}};
       if (original == "DATETIMEOFFSET") canonical.modifiers.emplace_back("WITH TIME ZONE");
-      return resolveDeclaredType(canonical, Dialect::H2, use);
+      return resolveDeclaredType(canonical, referenceEngineDialect(CoreReferenceEngine::H2), use);
     }
   }
   if (h2MySqlFamilyMode(profile.extension) &&
@@ -1198,7 +1190,7 @@ std::optional<TypeResolution> h2Type(const BasicTypeSpec<std::vector<std::string
     canonical.modifiers.erase(std::remove(canonical.modifiers.begin(), canonical.modifiers.end(), "UNSIGNED"),
                               canonical.modifiers.end());
     if (auto resolution = h2Type(canonical, profile, use)) return resolution;
-    return resolveDeclaredType(canonical, Dialect::H2, use);
+    return resolveDeclaredType(canonical, referenceEngineDialect(CoreReferenceEngine::H2), use);
   }
   if (h2MySqlFamilyMode(profile.extension) &&
       (original == "TINYINT" || original == "SMALLINT" || original == "INT" || original == "INTEGER" ||
@@ -1210,7 +1202,7 @@ std::optional<TypeResolution> h2Type(const BasicTypeSpec<std::vector<std::string
     canonical.arguments.clear();
     if (original == "MEDIUMINT") canonical.name.front() = "INTEGER";
     if (original == "BOOL") canonical.name.front() = "BOOLEAN";
-    return resolveDeclaredType(canonical, Dialect::H2, use);
+    return resolveDeclaredType(canonical, referenceEngineDialect(CoreReferenceEngine::H2), use);
   }
   if (h2MySqlFamilyMode(profile.extension) && (original == "DATETIME" || original == "YEAR")) {
     auto canonical = syntax;
@@ -1221,7 +1213,7 @@ std::optional<TypeResolution> h2Type(const BasicTypeSpec<std::vector<std::string
         return TypeResolution{{}, "H2 YEAR display width must be between one and four"};
       canonical.arguments.clear();
     }
-    return resolveDeclaredType(canonical, Dialect::H2, use);
+    return resolveDeclaredType(canonical, referenceEngineDialect(CoreReferenceEngine::H2), use);
   }
   if (postgres) {
     if (original == "NUMBER" || original == "TINYINT" || original == "BLOB" ||
@@ -1242,7 +1234,7 @@ std::optional<TypeResolution> h2Type(const BasicTypeSpec<std::vector<std::string
         canonical.name.front() = "NUMERIC";
         canonical.arguments = {{TokenKind::Number, "19"}, {TokenKind::Number, "2"}};
       } else canonical.name.front() = original == "OID" ? "INTEGER" : "JSON";
-      return resolveDeclaredType(canonical, Dialect::H2, use);
+      return resolveDeclaredType(canonical, referenceEngineDialect(CoreReferenceEngine::H2), use);
     }
   }
   if (((original == "SERIAL" || original == "BIGSERIAL") && !feature(H2ModeFeature::SerialTypes)) ||
@@ -1255,13 +1247,13 @@ std::optional<TypeResolution> h2Type(const BasicTypeSpec<std::vector<std::string
     auto canonical = syntax;
     canonical.name.front() = "TIMESTAMP";
     canonical.arguments = {{TokenKind::Number, "0"}};
-    return resolveDeclaredType(canonical, Dialect::H2, use);
+    return resolveDeclaredType(canonical, referenceEngineDialect(CoreReferenceEngine::H2), use);
   }
   if (original == "DECFLOAT" || (original == "NUMBER" && syntax.arguments.empty())) {
     const auto precision = syntax.arguments.empty() ? std::optional<int>{40} : integer(syntax.arguments.front().value);
     if (syntax.arguments.size() > 1 || !precision || *precision < 1 || *precision > 100000)
       return TypeResolution{{}, "H2 DECFLOAT precision must be between 1 and 100000"};
-    auto result = resolveDeclaredType(syntax, Dialect::H2, use);
+    auto result = resolveDeclaredType(syntax, referenceEngineDialect(CoreReferenceEngine::H2), use);
     if (!result.error.empty()) return result;
     auto &type = result.type;
     type.opaqueName.clear();
@@ -1294,7 +1286,7 @@ std::optional<TypeResolution> h2Type(const BasicTypeSpec<std::vector<std::string
     canonical.lengthSemantics.reset();
   }
   if (canonical.name != syntax.name || syntax.lengthSemantics) {
-    auto result = resolveDeclaredType(canonical, Dialect::H2, use);
+    auto result = resolveDeclaredType(canonical, referenceEngineDialect(CoreReferenceEngine::H2), use);
     if (!result.type.length && (result.type.family == TypeFamily::VarCharacter ||
                                result.type.family == TypeFamily::VarBinary))
       result.type.length = 1000000000;
@@ -1333,7 +1325,7 @@ std::optional<TypeResolution> edbType(const BasicTypeSpec<std::vector<std::strin
     }
     canonical.modifiers.clear();
     canonical.arguments.clear();
-    auto native = resolveDeclaredType(canonical, Dialect::PostgreSQL, use);
+    auto native = resolveDeclaredType(canonical, referenceEngineDialect(CoreReferenceEngine::Postgres), use);
     if (width) native.type.length = *width;
     return native;
   } else if (original == "DATE" && use != TypeUse::Declaration && use != TypeUse::Catalog) {
@@ -1344,7 +1336,7 @@ std::optional<TypeResolution> edbType(const BasicTypeSpec<std::vector<std::strin
   } else return {};
   if ((original == "CLOB" || original == "NCLOB" || original == "XMLTYPE") && !syntax.arguments.empty())
     return TypeResolution{{}, "EDB " + original + " does not take type arguments"};
-  auto native = resolveDeclaredType(canonical, Dialect::PostgreSQL, use);
+  auto native = resolveDeclaredType(canonical, referenceEngineDialect(CoreReferenceEngine::Postgres), use);
   if (original == "NVARCHAR2" || original == "NCLOB") native.type.nationalCharacter = true;
   return native;
 }
@@ -1400,7 +1392,7 @@ std::optional<TypeResolution> dorisScalarType(
     type.unsignedInteger = false;
   } else if (name == "TINYINT" || name == "SMALLINT" || name == "INT" || name == "INTEGER" ||
              name == "BIGINT" || name == "FLOAT" || name == "DOUBLE") {
-    return resolveDeclaredType(syntax, Dialect::MySQL, TypeUse::Declaration);
+    return resolveDeclaredType(syntax, referenceEngineDialect(CoreReferenceEngine::MySql), TypeUse::Declaration);
   } else {
     // IP, semi-structured and aggregation states are native domains.
     type.opaqueName = {name};
@@ -1411,9 +1403,9 @@ std::optional<TypeResolution> dorisScalarType(
 
 TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &syntax,
                                    DialectProfile profile, TypeUse use) {
-  if (profile.dialect == Dialect::MySQL && isDorisGrammar(profile.extension))
+  if (dialectTypeTraits(profile.dialect).supportsDorisStructExtension && isDorisGrammar(profile.extension))
     if (auto native = dorisScalarType(syntax, use)) return std::move(*native);
-  if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::CockroachDb &&
+  if (isDialectFamily(profile, DialectFamily::Postgres) && profile.extension == SqlExtension::CockroachDb &&
       syntax.name.size() == 1 && (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
     const auto name = upper(syntax.name.front());
     // Resolve aliases on a copy so the source spelling survives in the IR.
@@ -1485,9 +1477,9 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   }
   if (profile.extension == SqlExtension::EdbAdvancedServer)
     if (auto type = edbType(syntax, use)) return *type;
-  if (profile.dialect == Dialect::H2)
+  if (dialectTypeTraits(profile.dialect).hasH2TypeSystem)
     if (auto type = h2Type(syntax, profile, use)) return *type;
-  if (profile.dialect == Dialect::MariaDB)
+  if (dialectTypeTraits(profile.dialect).hasMariaDbTypeSystem)
     if (auto type = mariaDbOracleType(syntax, profile.extension == SqlExtension::MariaDbOracle, use)) return *type;
   if (profile.extension == SqlExtension::Babelfish && !syntax.name.empty() &&
       (syntax.name.size() == 1 || (syntax.name.size() == 2 && upper(syntax.name.front()) == "SYS"))) {
@@ -1508,7 +1500,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   if (profile.extension == SqlExtension::SapAse)
     if (auto type = sapAseType(syntax, use)) return *type;
   if (profile.extension == SqlExtension::Athena && use == TypeUse::Declaration)
-    return resolveDeclaredType(syntax, Dialect::SparkSql, use);
+    return resolveDeclaredType(syntax, referenceEngineDialect(CoreReferenceEngine::SparkSql), use);
   if (profile.extension == SqlExtension::Spanner && syntax.name.size() == 1 &&
       (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
     const auto name = upper(syntax.name.front());
@@ -1578,9 +1570,9 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       return result;
     }
   }
-  if (profile == DialectProfile{Dialect::PostgreSQL} && !syntax.name.empty() && syntax.name.size() <= 2) {
+  if (isExactReferenceEngine(profile, CoreReferenceEngine::Postgres) && !syntax.name.empty() && syntax.name.size() <= 2) {
     const auto last = syntax.name.size() - 1;
-    const auto base = canonicalIdentifier(Dialect::PostgreSQL, syntax.name.back(),
+    const auto base = canonicalIdentifier(referenceEngineDialect(CoreReferenceEngine::Postgres), syntax.name.back(),
                                           last < syntax.nameQuoted.size() && syntax.nameQuoted[last]);
     if (base == "vector" || base == "halfvec" || base == "sparsevec" || base == "bit" || base == "varbit") {
       auto result = resolveDeclaredType(syntax, profile.dialect, use);
@@ -1668,7 +1660,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     if (type == "NUMBER") canonical.name.front() = "NUMERIC";
     else if (type == "VARCHAR2" || type == "NVARCHAR2") canonical.name.front() = "VARCHAR";
     else if (type == "CLOB") canonical.name.front() = "TEXT";
-    auto result = resolveDeclaredType(canonical, Dialect::PostgreSQL, use);
+    auto result = resolveDeclaredType(canonical, referenceEngineDialect(CoreReferenceEngine::Postgres), use);
     if ((type == "NUMBER" || type == "NUMERIC" || type == "DECIMAL") && result.error.empty() &&
         result.type.scale && (*result.type.scale < 0 ||
                               (result.type.precision && *result.type.scale > *result.type.precision)))
@@ -1680,7 +1672,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   }
   if (profile.extension == SqlExtension::IvorySql)
     if (auto ivory = resolveIvorySqlType(syntax, IvorySqlMode::PostgreSQL, use)) return *ivory;
-  if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::DuckDb)
+  if (isDialectFamily(profile, DialectFamily::Postgres) && profile.extension == SqlExtension::DuckDb)
     if (auto native = resolveDuckDbNumericType(syntax)) return *native;
   if (profile.extension == SqlExtension::Dameng && syntax.name.size() == 1 &&
       (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {

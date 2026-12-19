@@ -1,9 +1,11 @@
 #include "quesail/sql/optimizer/rel_metadata.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include "quesail/sql/optimizer/rex_ir_helpers.hpp"
+#include "quesail/sql/optimizer/rex_semantic.hpp"
 #include "optimizer_internal.hpp"
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <map>
 #include <set>
@@ -13,28 +15,15 @@
 namespace quesail::sql::optimizer {
 namespace {
 using Count=std::uint64_t;
-bool equal(const ColumnRef &a,const ColumnRef &b) {
-  return a.query==b.query && a.table==b.table && a.name==b.name;
-}
-std::optional<Count> add(std::optional<Count> a,std::optional<Count> b) {
-  if(!a || !b || *a>UINT64_MAX-*b)return {};
-  return *a+*b;
-}
-Count subtractFloor(Count a, Count b) {
-  return a > b ? a - b : 0;
-}
+bool equal(const ColumnRef &a,const ColumnRef &b) { return a.query==b.query && a.table==b.table && a.name==b.name; }
+std::optional<Count> add(std::optional<Count> a,std::optional<Count> b) { return (!a || !b || *a>UINT64_MAX-*b)?std::nullopt:std::optional<Count>{*a+*b}; }
+Count subtractFloor(Count a, Count b) { return a > b ? a - b : 0; }
 std::optional<Count> multiply(std::optional<Count> a,std::optional<Count> b) {
   if((a && *a==0) || (b && *b==0))return Count{0};
-  if(!a || !b || (*b && *a>UINT64_MAX / *b))return {};
-  return *a * *b;
+  return (!a || !b || (*b && *a>UINT64_MAX / *b))?std::nullopt:std::optional<Count>{*a * *b};
 }
-std::optional<Count> number(std::optional<double> n) {
-  if(!n || !std::isfinite(*n) || *n<0 || *n>9007199254740991. || std::floor(*n)!=*n)return {};
-  return Count(*n);
-}
-bool contains(const std::vector<ColumnRef> &cols,const ColumnRef &c) {
-  return std::any_of(cols.begin(),cols.end(),[&](const auto &v){return equal(v,c);});
-}
+std::optional<Count> number(std::optional<double> n) { return (!n || !std::isfinite(*n) || *n<0 || *n>9007199254740991. || std::floor(*n)!=*n)?std::nullopt:std::optional<Count>{Count(*n)}; }
+bool contains(const std::vector<ColumnRef> &cols,const ColumnRef &c) { return std::any_of(cols.begin(),cols.end(),[&](const auto &v){return equal(v,c);}); }
 std::optional<std::size_t> columnOrdinal(const RelNode &node, const ColumnRef &column) {
   std::optional<std::size_t> result;
   for (std::size_t i = 0; i < node.outputs.size(); ++i) {
@@ -47,28 +36,18 @@ std::optional<std::size_t> columnOrdinal(const RelNode &node, const ColumnRef &c
 using ColumnKey = std::tuple<compiler::QueryId, std::size_t, std::string_view>;
 using ColumnSet = std::set<ColumnKey>;
 void intersectColumns(ColumnSet &columns, const ColumnSet &other) {
-  for (auto column = columns.begin(); column != columns.end();)
-    if (other.count(*column)) ++column;
-    else column = columns.erase(column);
+  for (auto c = columns.begin(); c != columns.end();) c = other.count(*c) ? std::next(c) : columns.erase(c);
 }
-ColumnKey key(const ColumnRef &column) {
-  return {column.query, column.table, column.name};
-}
-ColumnSet columnsOf(const RelNode &node) {
-  ColumnSet columns;
-  for (const auto &column : node.outputs) columns.insert(key(column));
-  return columns;
-}
+ColumnKey key(const ColumnRef &column) { return {column.query, column.table, column.name}; }
+ColumnSet columnsOf(const RelNode &node) { ColumnSet c; for (const auto &col : node.outputs) c.insert(key(col)); return c; }
 bool identifiedOutputs(const RelNode &node) {
   return !node.outputs.empty() && node.outputs.size() <= 4096 &&
-         std::none_of(node.outputs.begin(), node.outputs.end(),
-                      [](const auto &col) { return col.name.empty() || col.name == "*"; }) &&
+         std::none_of(node.outputs.begin(), node.outputs.end(), [](const auto &c) { return c.name.empty() || c.name == "*"; }) &&
          columnsOf(node).size() == node.outputs.size();
 }
 bool containsUniqueKey(const RelProperties &input, const ColumnSet &matched) {
-  return std::any_of(input.uniqueKeys.begin(), input.uniqueKeys.end(), [&](const auto &fields) {
-    return !fields.empty() && std::all_of(fields.begin(), fields.end(),
-        [&](const auto &column) { return matched.count(key(column)); });
+  return std::any_of(input.uniqueKeys.begin(), input.uniqueKeys.end(), [&](const auto &f) {
+    return !f.empty() && std::all_of(f.begin(), f.end(), [&](const auto &c) { return matched.count(key(c)); });
   });
 }
 using IntegerRanges=std::vector<IntegerRange>;
@@ -78,140 +57,127 @@ IntegerRanges normalizedSearchRanges(IntegerRanges ranges) {
   std::sort(ranges.begin(),ranges.end(),[](const auto &a,const auto &b) { return a.low<b.low; });
   IntegerRanges merged;
   for (const auto range:ranges) {
-    if (merged.empty() || (merged.back().high<range.low && merged.back().high+1<range.low))
-      merged.push_back(range);
+    if (merged.empty() || (merged.back().high<range.low && merged.back().high+1<range.low)) merged.push_back(range);
     else merged.back().high=std::max(merged.back().high,range.high);
   }
-  // An enclosing interval keeps the upper bound sound after reaching the
-  // range budget. It is never used as input to a complement.
-  if (merged.size()>maxSearchRanges) return {{merged.front().low,merged.back().high}};
-  return merged;
+  return merged.size()>maxSearchRanges ? IntegerRanges{{merged.front().low,merged.back().high}} : merged;
 }
 IntegerRanges intersectSearchRanges(const IntegerRanges &a,const IntegerRanges &b) {
-  IntegerRanges intersected;
-  std::size_t i=0,j=0;
-  while (i<a.size() && j<b.size()) {
+  IntegerRanges out;
+  for (std::size_t i=0,j=0; i<a.size() && j<b.size(); (a[i].high<b[j].high?++i:++j)) {
     const IntegerRange overlap{std::max(a[i].low,b[j].low),std::min(a[i].high,b[j].high)};
-    if (overlap.low<=overlap.high) intersected.push_back(overlap);
-    if (a[i].high<b[j].high) ++i;
-    else ++j;
+    if (overlap.low<=overlap.high) out.push_back(overlap);
   }
-  if (intersected.size()>maxSearchRanges) return {{intersected.front().low,intersected.back().high}};
-  return intersected;
+  return out.size()>maxSearchRanges ? IntegerRanges{{out.front().low,out.back().high}} : out;
 }
 std::optional<Count> searchCardinality(const IntegerRanges &ranges) {
   std::optional<Count> count=Count{0};
-  for (const auto range:ranges) {
-    const auto distance=static_cast<Count>(range.high)-static_cast<Count>(range.low);
-    if (distance==UINT64_MAX) return {};
-    count=add(count,distance+1);
-    if (!count) break;
+  for (const auto r:ranges) {
+    const auto d=static_cast<Count>(r.high)-static_cast<Count>(r.low);
+    if (d==UINT64_MAX || !(count=add(count,d+1))) return {};
   }
   return count;
 }
-struct IntegerPredicate {
-  ColumnRef column;
-  IntegerRanges ranges;
-};
+struct IntegerPredicate { ColumnRef column; IntegerRanges ranges; };
 IntegerRanges pointRanges(std::vector<std::int64_t> points,IntegerRange domain,bool exclude) {
-  points.erase(std::remove_if(points.begin(),points.end(),[&](auto point) {
-    return point<domain.low || point>domain.high;
-  }),points.end());
+  points.erase(std::remove_if(points.begin(),points.end(),[&](auto p) { return p<domain.low || p>domain.high; }),points.end());
   IntegerRanges ranges;
-  if (!exclude) {
-    for (const auto point:points) ranges.push_back({point,point});
-    return normalizedSearchRanges(std::move(ranges));
-  }
+  if (!exclude) { for (const auto p:points) ranges.push_back({p,p}); return normalizedSearchRanges(std::move(ranges)); }
   std::sort(points.begin(),points.end());
   points.erase(std::unique(points.begin(),points.end()),points.end());
   auto next=domain.low;
-  for (const auto point:points) {
-    if (point>next) ranges.push_back({next,point-1});
-    if (point==domain.high) return normalizedSearchRanges(std::move(ranges));
-    next=point+1;
-  }
+  for (const auto p:points) { if (p>next) ranges.push_back({next,p-1}); if (p==domain.high) return normalizedSearchRanges(std::move(ranges)); next=p+1; }
   ranges.push_back({next,domain.high});
   return normalizedSearchRanges(std::move(ranges));
 }
 IntegerRange inequalityRange(IntegerRange domain,std::string_view op,std::int64_t endpoint,bool reversed=false) {
-  const bool strict=op.size()==1;
-  const bool lower=(op.front()=='>')!=reversed;
+  const bool strict=op.size()==1, lower=(op.front()=='>')!=reversed;
   if (strict && (lower?endpoint==INT64_MAX:endpoint==INT64_MIN)) return {1,0};
-  if (lower) domain.low=std::max(domain.low,endpoint+strict);
-  else domain.high=std::min(domain.high,endpoint-strict);
+  if (lower) domain.low=std::max(domain.low,endpoint+strict); else domain.high=std::min(domain.high,endpoint-strict);
   return domain;
 }
-std::optional<IntegerRanges> membershipRanges(const LogicalPlan &plan,ExpressionRef ref,
-                                              IntegerRange domain) {
+const compiler::ModelExpression &exprAt(const LogicalPlan &plan, compiler::QueryId qid, compiler::ExprId eid) {
+  const auto &q = modelQuery(plan, qid);
+  if (!eid || eid >= q.expressions.size()) throw std::out_of_range("invalid optimizer expression reference");
+  return q.expressions[eid];
+}
+RexId findModelRex(const LogicalPlan &plan, compiler::QueryId qid, compiler::ExprId eid, RexId hint = 0) {
+  if (!qid || !eid) return 0;
+  const auto match = [&](RexId id) { return id && id < plan.rex.nodes.size() && plan.rex.nodes[id].modelRef.query == qid && plan.rex.nodes[id].modelRef.expression == eid; };
+  if (match(hint)) return hint;
+  if (hint && hint < plan.rex.nodes.size()) for (const RexId a : plan.rex.nodes[hint].args) if (match(a)) return a;
+  for (std::size_t i = 1; i < plan.rex.nodes.size(); ++i) if (match(static_cast<RexId>(i))) return static_cast<RexId>(i);
+  return 0;
+}
+std::optional<std::int64_t> exactModelInt(const LogicalPlan &plan, compiler::QueryId qid, compiler::ExprId eid) {
+  if (const RexId rid = findModelRex(plan, qid, eid)) return exactIntegerLiteral(plan, rid);
   using compiler::ExprKind;
-  const auto &expression=modelExpression(plan,ref);
-  if (expression.operands.size()>257) return {};
-  const bool exclude=expression.value=="NOT IN";
-  bool hasNull=false;
-  std::vector<std::int64_t> points;
-  for (std::size_t i=1;i<expression.operands.size();++i) {
-    const ExpressionRef item{ref.query,expression.operands[i]};
-    if (modelExpression(plan,item).kind==ExprKind::Null) {
-      hasNull=true;
-      continue;
-    }
-    const auto point=exactIntegerLiteral(plan,item);
-    if (!point) return {};
+  const auto &e = exprAt(plan, qid, eid); const auto *num = &e; bool neg = false;
+  if (e.kind == ExprKind::Unary && e.operands.size() == 1 && (e.value == "+" || e.value == "-")) { neg = e.value == "-"; num = &exprAt(plan, qid, e.operands.front()); }
+  if (num->kind != ExprKind::Number || num->value.empty() || num->value.size() > 32 || num->value.find_first_not_of("0123456789") != std::string::npos) return {};
+  std::uint64_t mag = 0; const auto end = num->value.data() + num->value.size();
+  const auto res = std::from_chars(num->value.data(), end, mag);
+  if (res.ec != std::errc{} || res.ptr != end) return {};
+  if (neg && mag == std::uint64_t(INT64_MAX) + 1) return INT64_MIN;
+  return mag > std::uint64_t(INT64_MAX) ? std::nullopt : std::optional<std::int64_t>{neg ? -static_cast<std::int64_t>(mag) : static_cast<std::int64_t>(mag)};
+}
+std::optional<ColumnRef> scopedModelScalarCol(const LogicalPlan &plan, compiler::QueryId qid, compiler::ExprId eid, compiler::QueryId scope) {
+  using compiler::TypeFamily;
+  const auto &e = exprAt(plan, qid, eid); const auto &t = plan.program.types.get(e.sqlType);
+  if (t.family == TypeFamily::Unknown || t.family == TypeFamily::Null || t.arrayDimensions || t.sqliteAffinity || !t.opaqueName.empty() ||
+      e.kind != compiler::ExprKind::Name || e.localSymbol || e.outputColumn || !e.binding || !e.extraOrEmpty().coalescedBindings.empty() || e.binding->scope != scope) return {};
+  const auto &q = modelQuery(plan, scope);
+  if (e.binding->table >= q.tables.size()) return {};
+  const auto &def = q.tables[e.binding->table].definition;
+  return (!def || e.binding->column >= def->columns.size()) ? std::nullopt : std::optional<ColumnRef>{ColumnRef{scope, e.binding->table, def->columns[e.binding->column].name}};
+}
+std::optional<ColumnRef> boundModelScalarCol(const LogicalPlan &plan, compiler::QueryId qid, compiler::ExprId eid) { return scopedModelScalarCol(plan, qid, eid, qid); }
+bool sameModelIntType(const LogicalPlan &plan, compiler::QueryId lq, compiler::ExprId le, compiler::QueryId rq, compiler::ExprId re) {
+  const auto &lt = plan.program.types.get(exprAt(plan, lq, le).sqlType), &rt = plan.program.types.get(exprAt(plan, rq, re).sqlType);
+  return lt.family == compiler::TypeFamily::Integer && rt.family == compiler::TypeFamily::Integer &&
+         lt.bits && lt.bits == rt.bits && lt.unsignedInteger && lt.unsignedInteger == rt.unsignedInteger && lt.flavor == rt.flavor;
+}
+std::optional<IntegerRanges> membershipRanges(const LogicalPlan &plan, compiler::QueryId qid, compiler::ExprId eid, IntegerRange domain) {
+  const auto &e=exprAt(plan,qid,eid); if (e.operands.size()>257) return {};
+  const bool exclude=e.value=="NOT IN"; bool hasNull=false; std::vector<std::int64_t> points;
+  for (std::size_t i=1;i<e.operands.size();++i) {
+    const auto item=e.operands[i];
+    if (exprAt(plan,qid,item).kind==compiler::ExprKind::Null) { hasNull=true; continue; }
+    const auto point=exactModelInt(plan,qid,item); if (!point) return {};
     points.push_back(*point);
   }
-  if (exclude && hasNull) return IntegerRanges{};
-  return pointRanges(std::move(points),domain,exclude);
+  return (exclude && hasNull) ? IntegerRanges{} : pointRanges(std::move(points),domain,exclude);
 }
-std::optional<IntegerRanges> quantifiedRanges(const LogicalPlan &plan,ExpressionRef ref,
-                                             IntegerRange domain) {
-  const auto &expression=modelExpression(plan,ref);
-  const auto name=std::string_view(expression.value);
-  const auto split=name.find(' ');
-  if (split==std::string_view::npos) return {};
-  const auto op=name.substr(0,split),quantifier=name.substr(split+1);
-  const bool all=quantifier=="ALL";
-  if (!all && quantifier!="ANY" && quantifier!="SOME") return {};
-  if (op!="=" && op!="<>" && op!="<" && op!=">" && op!="<=" && op!=">=") return {};
-  const auto array=postgresIntegerArrayLiteral(plan,{ref.query,expression.operands[1]},256);
+std::optional<IntegerRanges> quantifiedRanges(const LogicalPlan &plan, compiler::QueryId qid, compiler::ExprId eid, RexId hint, IntegerRange domain) {
+  const auto &e=exprAt(plan,qid,eid); const auto name=std::string_view(e.value);
+  const auto split=name.find(' '); if (split==std::string_view::npos) return {};
+  const auto op=name.substr(0,split), quantifier=name.substr(split+1); const bool all=quantifier=="ALL";
+  if ((!all && quantifier!="ANY" && quantifier!="SOME") || (op!="=" && op!="<>" && op!="<" && op!=">" && op!="<=" && op!=">=")) return {};
+  const auto arrRex=findModelRex(plan,qid,e.operands[1],hint); if (!arrRex) return {};
+  const auto array=postgresIntegerArrayLiteral(plan,arrRex,256);
   if (array.status!=IntegerArrayStatus::Ready) return {};
   if (array.nullValue) return IntegerRanges{};
-  // Universal comparison over an empty array also admits NULL left rows.
   if (all && array.elements.empty()) return {};
   std::vector<std::int64_t> points;
-  for (const auto &element:array.elements) {
-    if (element) points.push_back(*element);
-    else if (all) return IntegerRanges{};
-  }
+  for (const auto &el:array.elements) { if (el) points.push_back(*el); else if (all) return IntegerRanges{}; }
   if (points.empty()) return IntegerRanges{};
   const auto [low,high]=std::minmax_element(points.begin(),points.end());
-  if (op=="=") {
-    if (all && *low!=*high) return IntegerRanges{};
-    return pointRanges(std::move(points),domain,false);
-  }
-  if (op=="<>") {
-    if (!all && *low!=*high) return IntegerRanges{domain};
-    return pointRanges(std::move(points),domain,true);
-  }
-  const bool chooseLow=(op.front()=='>')!=all;
-  const auto range=inequalityRange(domain,op,chooseLow?*low:*high);
+  if (op=="=") return (all && *low!=*high) ? IntegerRanges{} : pointRanges(std::move(points),domain,false);
+  if (op=="<>") return (!all && *low!=*high) ? IntegerRanges{domain} : pointRanges(std::move(points),domain,true);
+  const auto range=inequalityRange(domain,op,((op.front()=='>')!=all)?*low:*high);
   return range.low<=range.high?IntegerRanges{range}:IntegerRanges{};
 }
-std::optional<IntegerRanges> betweenRanges(const LogicalPlan &plan, ExpressionRef ref, IntegerRange domain) {
-  using compiler::ExprKind;
-  const auto &expression = modelExpression(plan, ref);
-  const bool symmetric = expression.value == "BETWEEN SYMMETRIC" || expression.value == "NOT BETWEEN SYMMETRIC";
-  const bool negate = expression.value == "NOT BETWEEN" || expression.value == "NOT BETWEEN SYMMETRIC";
-  if (expression.value != "BETWEEN" && !symmetric && !negate) return {};
-  const ExpressionRef lower{ref.query, expression.operands[1]}, upper{ref.query, expression.operands[2]};
-  const bool lowerNull = modelExpression(plan, lower).kind == ExprKind::Null;
-  const bool upperNull = modelExpression(plan, upper).kind == ExprKind::Null;
-  auto low = exactIntegerLiteral(plan, lower);
-  auto high = exactIntegerLiteral(plan, upper);
+std::optional<IntegerRanges> betweenRanges(const LogicalPlan &plan, compiler::QueryId qid, compiler::ExprId eid, IntegerRange domain) {
+  const auto &e = exprAt(plan, qid, eid);
+  const bool symmetric = e.value == "BETWEEN SYMMETRIC" || e.value == "NOT BETWEEN SYMMETRIC";
+  const bool negate = e.value == "NOT BETWEEN" || e.value == "NOT BETWEEN SYMMETRIC";
+  if (e.value != "BETWEEN" && !symmetric && !negate) return {};
+  const auto lower = e.operands[1], upper = e.operands[2];
+  const bool lowerNull = exprAt(plan, qid, lower).kind == compiler::ExprKind::Null, upperNull = exprAt(plan, qid, upper).kind == compiler::ExprKind::Null;
+  auto low = exactModelInt(plan, qid, lower), high = exactModelInt(plan, qid, upper);
   if ((!low && !lowerNull) || (!high && !upperNull)) return {};
   if (lowerNull || upperNull) {
     if (!negate || symmetric || (lowerNull && upperNull)) return IntegerRanges{};
-    // In a negated asymmetric BETWEEN, a false comparison makes the
-    // conjunction false even when the other bound is NULL.
     const auto range = lowerNull ? inequalityRange(domain, ">", *high) : inequalityRange(domain, "<", *low);
     return range.low <= range.high ? IntegerRanges{range} : IntegerRanges{};
   }
@@ -224,10 +190,11 @@ std::optional<IntegerRanges> betweenRanges(const LogicalPlan &plan, ExpressionRe
   if (domain.high > inside.high) outside.push_back({inside.high + 1, domain.high});
   return outside;
 }
-std::optional<IntegerPredicate> integerPredicate(const LogicalPlan &plan,ExpressionRef ref) {
+std::optional<IntegerPredicate> integerPredicate(const LogicalPlan &plan, compiler::QueryId qid,
+                                                 compiler::ExprId eid, RexId hint = 0) {
   using compiler::ExprKind;
-  if (!postgresOperatorsUnshadowed(plan, ref.query)) return {};
-  const auto &expression=modelExpression(plan,ref);
+  if (!qid || !eid || !postgresOperatorsUnshadowed(plan, qid)) return {};
+  const auto &expression=exprAt(plan,qid,eid);
   const bool between=expression.kind==ExprKind::Between && expression.operands.size()==3;
   const bool equality=expression.value=="=" || expression.value=="IS NOT DISTINCT FROM";
   const bool unequal=expression.value=="<>" || expression.value=="!=";
@@ -238,47 +205,42 @@ std::optional<IntegerPredicate> integerPredicate(const LogicalPlan &plan,Express
       (expression.value=="IN" || expression.value=="NOT IN");
   const bool quantified=expression.kind==ExprKind::Quantified && !expression.query && expression.operands.size()==2;
   if (!between && !comparison && !membership && !quantified) return {};
-  ExpressionRef columnRef{ref.query,expression.operands[0]}, literal{ref.query,expression.operands[1]};
-  auto column=boundScalarColumn(plan,columnRef);
+  auto columnRef=expression.operands[0], literal=expression.operands[1];
+  auto column=boundModelScalarCol(plan,qid,columnRef);
   const bool reversed=comparison && !column;
-  if (reversed) {
-    std::swap(columnRef,literal);
-    column=boundScalarColumn(plan,columnRef);
-  }
+  if (reversed) { std::swap(columnRef,literal); column=boundModelScalarCol(plan,qid,columnRef); }
   if (!column) return {};
-  const auto bits=signedIntegerBits(plan.program.types.get(modelExpression(plan,columnRef).sqlType));
+  const auto bits=signedIntegerBits(plan.program.types.get(exprAt(plan,qid,columnRef).sqlType));
   if (!bits) return {};
   const auto minimum=*bits==64?INT64_MIN:-(std::int64_t{1}<<(*bits-1));
   const auto maximum=*bits==64?INT64_MAX:(std::int64_t{1}<<(*bits-1))-1;
   if (membership || quantified) {
-    auto ranges=membership?membershipRanges(plan,ref,{minimum,maximum}):quantifiedRanges(plan,ref,{minimum,maximum});
+    auto ranges=membership?membershipRanges(plan,qid,eid,{minimum,maximum}):quantifiedRanges(plan,qid,eid,hint,{minimum,maximum});
     if (!ranges) return {};
     return IntegerPredicate{std::move(*column),std::move(*ranges)};
   }
   IntegerRange range{minimum,maximum};
   if (between) {
-    auto ranges = betweenRanges(plan, ref, range);
+    auto ranges = betweenRanges(plan,qid,eid,range);
     if (!ranges) return {};
     return IntegerPredicate{std::move(*column), std::move(*ranges)};
   }
-  const auto value=exactIntegerLiteral(plan,literal);
+  const auto value=exactModelInt(plan,qid,literal);
   if (!value) return {};
   if (unequal) return IntegerPredicate{std::move(*column), pointRanges({*value}, range, true)};
-  if (equality) {
-    range.low=std::max(range.low,*value);
-    range.high=std::min(range.high,*value);
-  } else {
-    range=inequalityRange(range,expression.value,*value,reversed);
-  }
+  if (equality) { range.low=std::max(range.low,*value); range.high=std::min(range.high,*value); }
+  else range=inequalityRange(range,expression.value,*value,reversed);
   return IntegerPredicate{std::move(*column),range.low<=range.high?IntegerRanges{range}:IntegerRanges{}};
 }
 void tighten(std::optional<Count> &bound, std::optional<Count> candidate) {
   if (candidate && (!bound || *candidate < *bound)) bound = candidate;
 }
 }
-bool totalPostgresIntegerSearch(const LogicalPlan &plan, ExpressionRef predicate) {
+bool totalPostgresIntegerSearch(const LogicalPlan &plan, RexId predicate) {
+  const auto [qid, eid] = rexProvenance(plan, predicate); if (!qid) return false;
   return plan.program.sourceDialect == compiler::Dialect::PostgreSQL &&
-      compiler::usesCoreSqlGrammar(plan.program.sourceExtension) && integerPredicate(plan, predicate).has_value();
+      compiler::usesCoreSqlGrammar(plan.program.sourceExtension) &&
+      integerPredicate(plan, qid, eid, predicate).has_value();
 }
 bool coversNonNullUniqueKey(const RelProperties &input, const std::vector<ColumnRef> &columns) {
   return std::any_of(input.uniqueKeys.begin(), input.uniqueKeys.end(), [&](const auto &fields) {
@@ -337,7 +299,7 @@ struct RelMetadataQuery::Impl {
       return node->inputs.front();
     return {};
   }
-  ColumnLineage expressionLineage(ExpressionRef ref, RelId input, std::size_t depth) {
+  ColumnLineage expressionLineage(compiler::QueryId qid, compiler::ExprId eid, RelId input, std::size_t depth) {
     using namespace compiler;
     if (state != MetadataStatus::Ready) return {};
     if (depth >= limits.maxDepth || ++lineageExpressionVisits > limits.maxNodes * 32) {
@@ -348,7 +310,7 @@ struct RelMetadataQuery::Impl {
       fail(MetadataStatus::Stopped, "column origin lookup cancelled");
       return {};
     }
-    const auto &e = modelExpression(plan, ref);
+    const auto &e = exprAt(plan, qid, eid);
     if (e.query || e.extraOrEmpty().window || e.localSymbol || e.extraOrEmpty().unresolvedBooleanName ||
         !e.extraOrEmpty().coalescedBindings.empty() || e.outputColumn) return {};
     if (e.kind == ExprKind::Name) {
@@ -366,9 +328,7 @@ struct RelMetadataQuery::Impl {
     case ExprKind::TypedLiteral: case ExprKind::Parameter: case ExprKind::Star:
       return {true, {}};
     case ExprKind::AggregateFilter:
-      // FILTER constrains the rows fed into the aggregate. The aggregate's
-      // value origins are the operand columns of the call itself.
-      return e.operands.size() == 2 ? expressionLineage({ref.query, e.operands.front()}, input, depth + 1)
+      return e.operands.size() == 2 ? expressionLineage(qid, e.operands.front(), input, depth + 1)
                                     : ColumnLineage{};
     case ExprKind::Call: {
       const auto builtin = builtinOperator(plan.program.sourceDialect, e.name, e.nameQuoted, e.operands.size());
@@ -392,7 +352,7 @@ struct RelMetadataQuery::Impl {
     }
     ColumnLineage result{true, {}};
     for (auto operand : e.operands)
-      mergeOrigins(result, expressionLineage({ref.query, operand}, input, depth + 1), true);
+      mergeOrigins(result, expressionLineage(qid, operand, input, depth + 1), true);
     return result;
   }
   ColumnLineage resolveLineage(const RelNode &node, std::size_t ordinal, std::size_t depth) {
@@ -420,10 +380,11 @@ struct RelMetadataQuery::Impl {
     case RelKind::Values: {
       ColumnLineage result{true, {}};
       if (!node.valueCount) return result;
-      if (node.keys.empty() || node.keys.size() % node.outputs.size() != 0 ||
-          node.keys.size() / node.outputs.size() != node.valueCount) return {};
-      for (std::size_t i = ordinal; i < node.keys.size(); i += node.outputs.size())
-        mergeOrigins(result, expressionLineage(node.keys[i], 0, depth + 1));
+      if (node.rexKeys.empty() || node.rexKeys.size() % node.outputs.size() != 0 ||
+          node.rexKeys.size() / node.outputs.size() != node.valueCount) return {};
+      for (std::size_t i = ordinal; i < node.rexKeys.size(); i += node.outputs.size())
+        if (const auto [qid, eid] = rexProvenance(plan, node.rexKeys[i]); qid)
+          mergeOrigins(result, expressionLineage(qid, eid, 0, depth + 1));
       return result;
     }
     case RelKind::Filter: case RelKind::Sort: case RelKind::Limit: case RelKind::Window:
@@ -467,24 +428,27 @@ struct RelMetadataQuery::Impl {
       return ordinal+(node.withOrdinality?2:1)<node.outputs.size()?sameInput():ColumnLineage{};
     case RelKind::Aggregate:
       if (node.distinct) return sameInput();
-      if (!node.groupingSets.empty() || !node.rexGroupingSets.empty()) return {};
-      if (node.keys.empty() && !node.rexKeys.empty() && !node.inputs.empty()) {
-        for (const RexId rk : node.rexKeys)
-          if (const auto k = rexResolveColumn(plan.rex, rk, plan.nodes.at(node.inputs.front()).outputs); k && equal(*k, column)) return sameInput();
-        return {};
-      }
-      for (auto ref : node.keys) {
-        const auto &e = modelExpression(plan, ref); const auto &q = modelQuery(plan, ref.query);
-        if (e.outputColumn && *e.outputColumn < q.projections.size()) ref.expression = q.projections[*e.outputColumn].expression;
-        if (const auto key = boundScalarColumn(plan, ref); key && equal(*key, column)) return sameInput();
+      if (!node.rexGroupingSets.empty()) return {};
+      for (const RexId rk : node.rexKeys) {
+        auto [qid, eid] = rexProvenance(plan, rk);
+        if (!qid) {
+          if (!node.inputs.empty())
+            if (const auto k = rexResolveColumn(plan.rex, rk, plan.nodes.at(node.inputs.front()).outputs); k && equal(*k, column))
+              return sameInput();
+          continue;
+        }
+        const auto &e = exprAt(plan, qid, eid); const auto &q = modelQuery(plan, qid);
+        if (e.outputColumn && *e.outputColumn < q.projections.size()) eid = q.projections[*e.outputColumn].expression;
+        if (const auto key = boundModelScalarCol(plan, qid, eid); key && equal(*key, column)) return sameInput();
       }
       return {};
     case RelKind::Calc:
-      if (node.keys.empty() && node.rexKeys.empty()) return sameInput();
+      if (node.rexKeys.empty()) return sameInput();
       [[fallthrough]];
-    case RelKind::Project:
+    case RelKind::Project: {
       if (node.inputs.empty()) return {};
-      if (node.keys.empty() && node.rexKeys.size() == node.outputs.size()) {
+      const bool hasModel = !node.rexKeys.empty() && rexHasProvenance(plan, node.rexKeys.front());
+      if (!hasModel && node.rexKeys.size() == node.outputs.size()) {
         std::vector<std::size_t> ords;
         if (!rexCollectInputOrdinals(plan.rex, node.rexKeys[ordinal], ords)) return {};
         if (ords.empty()) return {true, {}};
@@ -493,9 +457,11 @@ struct RelMetadataQuery::Impl {
         for (const std::size_t ord : ords) mergeOrigins(out, lineage(node.inputs.front(), ord, depth + 1), derived);
         return out;
       }
-      if (node.keys.size() == 1 && modelExpression(plan, node.keys.front()).kind == ExprKind::Star) return sameInput();
-      if (node.keys.size() != node.outputs.size() || modelExpression(plan, node.keys[ordinal]).kind == ExprKind::Star) return {};
-      return expressionLineage(node.keys[ordinal], node.inputs.front(), depth + 1);
+      if (node.rexKeys.size() == 1 && rexExprKind(plan, node.rexKeys.front()) == ExprKind::Star) return sameInput();
+      if (node.rexKeys.size() != node.outputs.size() || rexExprKind(plan, node.rexKeys[ordinal]) == ExprKind::Star) return {};
+      const auto [qid, eid] = rexProvenance(plan, node.rexKeys[ordinal]);
+      return qid ? expressionLineage(qid, eid, node.inputs.front(), depth + 1) : ColumnLineage{};
+    }
     case RelKind::Rename:
       if (node.inputs.size() != 1 || plan.nodes.at(node.inputs.front()).outputs.size() != node.outputs.size())
         return {};
@@ -601,17 +567,17 @@ struct RelMetadataQuery::Impl {
     };
     bool oneLeftPerRight = atMostOne(left);
     bool oneRightPerLeft = atMostOne(right);
-    if (!join.predicates.empty() && ((!oneLeftPerRight && !left.uniqueKeys.empty()) ||
+    if (!join.rexPredicates.empty() && ((!oneLeftPerRight && !left.uniqueKeys.empty()) ||
                                      (!oneRightPerLeft && !right.uniqueKeys.empty()))) {
       const auto leftColumns = columnsOf(plan.nodes[join.inputs[0]]);
       const auto rightColumns = columnsOf(plan.nodes[join.inputs[1]]);
       ColumnSet matchedLeft, matchedRight;
-      for (auto ref : join.predicates) {
+      for (auto ref : join.rexPredicates) {
         if (limits.shouldStop && limits.shouldStop()) {
           fail(MetadataStatus::Stopped, "join key proof cancelled");
           return false;
         }
-        if (ref.query != join.query) continue;
+        if (!rexBelongsToQuery(plan, ref, join.query)) continue;
         auto equality = integerEqualityColumns(plan, ref);
         const bool nullSafe=!equality;
         if (nullSafe) equality=integerNullSafeEqualityColumns(plan,ref);
@@ -668,7 +634,7 @@ struct RelMetadataQuery::Impl {
     const bool inner=join.join==JoinKind::Inner || join.join==JoinKind::Cross;
     if (plan.program.sourceDialect!=compiler::Dialect::PostgreSQL || join.distinct ||
         join.join==JoinKind::Full || (!left.integerDomains && !right.integerDomains &&
-          (!inner || join.predicates.empty())) || !identifiedOutputs(join)) return true;
+          (!inner || join.rexPredicates.empty())) || !identifiedOutputs(join)) return true;
     const auto fields=columnsOf(join);
     std::map<ColumnKey,IntegerRanges> domains;
     ColumnSet notNull;
@@ -682,12 +648,12 @@ struct RelMetadataQuery::Impl {
     if (inner || join.join==JoinKind::Left) preserve(left);
     if (inner || join.join==JoinKind::Right) preserve(right);
     if (inner && join.kind==RelKind::Join)
-      for (auto predicate:join.predicates) {
+      for (auto predicate:join.rexPredicates) {
         if (limits.shouldStop && limits.shouldStop()) {
           fail(MetadataStatus::Stopped,"join domain inference cancelled");
           return false;
         }
-        if (predicate.query!=join.query) continue;
+        if (!rexBelongsToQuery(plan,predicate,join.query)) continue;
         auto equality=integerEqualityColumns(plan,predicate);
         const bool nullSafe=!equality;
         if (nullSafe) equality=integerNullSafeEqualityColumns(plan,predicate);
@@ -728,7 +694,7 @@ struct RelMetadataQuery::Impl {
                         RelProperties &output) {
     using compiler::Dialect;
     using compiler::ExprKind;
-    if (plan.program.sourceDialect != Dialect::PostgreSQL || filter.predicates.empty())
+    if (plan.program.sourceDialect != Dialect::PostgreSQL || filter.rexPredicates.empty())
       return true;
     const auto available=columnsOf(input);
     ColumnSet guaranteedNonNull;
@@ -776,42 +742,43 @@ struct RelMetadataQuery::Impl {
       return left;
     };
     std::size_t visited = 0;
-    const auto whenTrue = [&](const auto &visit, ExpressionRef ref, std::size_t depth) -> PredicateFacts {
-      if (state != MetadataStatus::Ready || ref.query != filter.query ||
+    const auto whenTrue = [&](const auto &visit, compiler::QueryId qid, compiler::ExprId eid, RexId hint, std::size_t depth) -> PredicateFacts {
+      if (state != MetadataStatus::Ready || qid != filter.query ||
           depth >= limits.maxDepth || ++visited > 4096) return {};
       if (limits.shouldStop && limits.shouldStop()) {
         fail(MetadataStatus::Stopped, "filter fact inference cancelled");
         return {};
       }
-      const auto &expr = modelExpression(plan, ref);
+      const auto &expr = exprAt(plan, qid, eid);
       if (expr.kind == ExprKind::Binary && expr.operands.size() == 2 && (expr.value == "AND" || expr.value == "OR"))
-        return combine(visit(visit, {ref.query, expr.operands[0]}, depth + 1),
-                       visit(visit, {ref.query, expr.operands[1]}, depth + 1), expr.value == "AND");
-      PredicateFacts result; std::optional<ExpressionRef> nullTest; bool testsNull = false;
+        return combine(visit(visit, qid, expr.operands[0], 0, depth + 1),
+                       visit(visit, qid, expr.operands[1], 0, depth + 1), expr.value == "AND");
+      PredicateFacts result; std::optional<compiler::ExprId> nullTest; bool testsNull = false;
       if (expr.kind==ExprKind::IsNull && expr.value=="IS NULL" && expr.operands.size()==1) {
-        nullTest=ExpressionRef{ref.query,expr.operands.front()}; testsNull=true;
+        nullTest=expr.operands.front(); testsNull=true;
       } else if (expr.kind==ExprKind::Binary && expr.operands.size()==2 &&
                  (expr.value=="IS DISTINCT FROM" || expr.value=="IS NOT DISTINCT FROM")) {
-        const ExpressionRef left{ref.query,expr.operands[0]}, right{ref.query,expr.operands[1]};
-        if (modelExpression(plan,left).kind==ExprKind::Null) nullTest=right;
-        else if (modelExpression(plan,right).kind==ExprKind::Null) nullTest=left;
+        const auto left=expr.operands[0], right=expr.operands[1];
+        if (exprAt(plan,qid,left).kind==ExprKind::Null) nullTest=right;
+        else if (exprAt(plan,qid,right).kind==ExprKind::Null) nullTest=left;
         testsNull=expr.value=="IS NOT DISTINCT FROM";
       }
       if (nullTest) {
-        const auto col=boundScalarColumn(plan,*nullTest);
-        const auto &type=plan.program.types.get(modelExpression(plan,*nullTest).sqlType);
+        const auto col=boundModelScalarCol(plan,qid,*nullTest);
+        const auto &type=plan.program.types.get(exprAt(plan,qid,*nullTest).sqlType);
         if (col && !postgresGroupingType(type).empty()) if (const auto k=available.find(key(*col)); k!=available.end()) {
           if (testsNull) { if (guaranteedNonNull.count(*k)) return contradiction(); result.isNull.insert(*k); }
           else result.nonNull.insert(*k);
         }
         return result;
       }
-      if (auto cmp=integerPredicate(plan,ref)) if (const auto k=available.find(key(cmp->column)); k!=available.end()) {
+      if (auto cmp=integerPredicate(plan,qid,eid,hint)) if (const auto k=available.find(key(cmp->column)); k!=available.end()) {
         if (cmp->ranges.empty()) return contradiction();
         result.nonNull.insert(*k); result.ranges.emplace(*k,std::move(cmp->ranges)); return result;
       }
-      if (const auto fields=totalPredicateColumns(plan,ref))
-        for (const auto &f:*fields) if (const auto k=available.find(key(f)); k!=available.end()) result.nonNull.insert(*k);
+      if (const RexId rid = hint ? hint : findModelRex(plan, qid, eid))
+        if (const auto fields=totalPredicateColumns(plan,rid))
+          for (const auto &f:*fields) if (const auto k=available.find(key(f)); k!=available.end()) result.nonNull.insert(*k);
       return result;
     };
     PredicateFacts proof;
@@ -823,21 +790,59 @@ struct RelMetadataQuery::Impl {
         guaranteedNonNull.insert(*name);
       }
     output.integerDomains.reset();
-    if (filter.predicates.empty() && !filter.rexPredicates.empty()) {
-      for (const RexId rid : filter.rexPredicates) {
-        const auto rf = rexExtractNullFacts(plan.rex, rid, input.outputs);
+    for (const auto predicate : filter.rexPredicates) {
+      const auto [qid, eid] = rexProvenance(plan, predicate);
+      if (!qid) {
+        auto pureInt = [&](const auto &self, RexId rid, std::size_t d) -> void {
+          if (!rid || d > 32 || proof.impossible) return;
+          const auto &rn = plan.rex.get(rid);
+          if (rn.kind == RexKind::And) { for (RexId a : rn.args) self(self, a, d + 1); return; }
+          auto colOf = [&](const RexNode &cn) { return (cn.column && !cn.column->name.empty()) ? *cn.column : (cn.inputOrdinal < input.outputs.size() ? input.outputs[cn.inputOrdinal] : ColumnRef{}); };
+          auto addRange = [&](const ColumnKey &ck, const IntegerRanges &ir) {
+            proof.nonNull.insert(ck); auto it = proof.ranges.find(ck);
+            if (it == proof.ranges.end()) proof.ranges.emplace(ck, ir);
+            else if ((it->second = intersectSearchRanges(it->second, ir)).empty()) proof.impossible = true;
+          };
+          if (rn.kind == RexKind::InList && rn.args.size() >= 2) {
+            const auto &cn = plan.rex.get(rn.args[0]); const ColumnRef col = cn.kind == RexKind::InputRef ? colOf(cn) : ColumnRef{};
+            const auto k = col.name.empty() ? available.end() : available.find(key(col)); const auto bits = signedIntegerBits(plan.program.types.get(cn.sqlType));
+            if (k == available.end() || !bits) return;
+            std::vector<std::int64_t> pts;
+            for (std::size_t i = 1; i < rn.args.size(); ++i) { const auto &an = plan.rex.get(rn.args[i]); if (an.kind != RexKind::Int64) return; pts.push_back(an.intValue); }
+            IntegerRange dom{*bits == 64 ? INT64_MIN : -(std::int64_t{1} << (*bits - 1)), *bits == 64 ? INT64_MAX : (std::int64_t{1} << (*bits - 1)) - 1};
+            IntegerRanges ir = pointRanges(std::move(pts), dom, false);
+            if (ir.empty()) proof.impossible = true; else addRange(*k, ir);
+            return;
+          }
+          if (rn.kind != RexKind::Binary || rn.args.size() != 2) return;
+          const auto &l = plan.rex.get(rn.args[0]), &r = plan.rex.get(rn.args[1]);
+          const bool lc = l.kind == RexKind::InputRef, rc = r.kind == RexKind::InputRef;
+          if (lc == rc || (lc ? r : l).kind != RexKind::Int64) return;
+          const auto &cn = lc ? l : r; const std::int64_t v = (lc ? r : l).intValue;
+          const ColumnRef col = colOf(cn); const auto k = col.name.empty() ? available.end() : available.find(key(col));
+          const auto bits = signedIntegerBits(plan.program.types.get(cn.sqlType)); if (k == available.end() || !bits) return;
+          std::string op = rn.text; if (!lc) op = op == "<" ? ">" : op == "<=" ? ">=" : op == ">" ? "<" : op == ">=" ? "<=" : op;
+          IntegerRange rg{*bits == 64 ? INT64_MIN : -(std::int64_t{1} << (*bits - 1)), *bits == 64 ? INT64_MAX : (std::int64_t{1} << (*bits - 1)) - 1};
+          if (op == "=") { rg.low = std::max(rg.low, v); rg.high = std::min(rg.high, v); }
+          else if (op == ">=" || op == ">") { if (op == ">" && v == INT64_MAX) { proof.impossible = true; return; } rg.low = std::max(rg.low, v + (op == ">")); }
+          else if (op == "<=" || op == "<") { if (op == "<" && v == INT64_MIN) { proof.impossible = true; return; } rg.high = std::min(rg.high, v - (op == "<")); }
+          else return;
+          if (rg.low > rg.high) proof.impossible = true; else addRange(*k, IntegerRanges{rg});
+        };
+        pureInt(pureInt, predicate, 0); if (proof.impossible) break;
+        const auto rf = rexExtractNullFacts(plan.rex, predicate, input.outputs);
         if (rf.impossible) { proof.impossible = true; break; }
         for (const auto &c : rf.isNull) if (const auto k = available.find(key(c)); k != available.end()) {
           if (guaranteedNonNull.count(*k)) proof.impossible = true; else proof.isNull.insert(*k);
         }
         for (const auto &c : rf.nonNull) if (const auto k = available.find(key(c)); k != available.end()) proof.nonNull.insert(*k);
         if (proof.impossible) break;
+      } else {
+        auto facts = whenTrue(whenTrue, qid, eid, predicate, 0);
+        if (state != MetadataStatus::Ready) return false;
+        proof = combine(std::move(proof), std::move(facts), true);
+        if (proof.impossible || visited > 4096) break;
       }
-    } else for (const auto predicate : filter.predicates) {
-      auto facts = whenTrue(whenTrue, predicate, 0);
-      if (state != MetadataStatus::Ready) return false;
-      proof = combine(std::move(proof), std::move(facts), true);
-      if (proof.impossible || visited > 4096) break;
     }
     if (proof.impossible) {
       output.rows = {0, Count{0}};
@@ -876,28 +881,29 @@ struct RelMetadataQuery::Impl {
     }
     return true;
   }
-  std::optional<ColumnRef> groupingColumn(ExpressionRef ref) const {
-    const auto &value = modelExpression(plan, ref);
+  std::optional<ColumnRef> groupingColumn(RexId ref) const {
+    auto [qid, eid] = rexProvenance(plan, ref); if (!qid) return {};
+    const auto &value = exprAt(plan, qid, eid);
     if (value.outputColumn) {
-      const auto &q = modelQuery(plan, ref.query);
+      const auto &q = modelQuery(plan, qid);
       if (*value.outputColumn >= q.projections.size()) return {};
-      ref.expression = q.projections[*value.outputColumn].expression;
+      eid = q.projections[*value.outputColumn].expression;
     }
-    return boundScalarColumn(plan, ref);
+    return boundModelScalarCol(plan, qid, eid);
   }
   std::vector<ColumnRef> groupedNonNullColumns(const RelNode &aggregate,
                                               const RelProperties &input) {
     if (input.nonNullColumns.empty()) return {};
     ColumnSet provenInput;
     for (const auto &column : input.nonNullColumns) provenInput.insert(key(column));
-    const auto keysIn = [&](const std::vector<ExpressionRef> &refs) {
+    const auto keysIn = [&](const std::vector<RexId> &refs) {
       ColumnSet result;
       for (auto ref : refs) {
         if (limits.shouldStop && limits.shouldStop()) {
           fail(MetadataStatus::Stopped, "grouping non-null inference cancelled");
           return ColumnSet{};
         }
-        if (ref.query != aggregate.query) continue;
+        if (!rexBelongsToQuery(plan, ref, aggregate.query)) continue;
         const auto field = groupingColumn(ref);
         if (!field) continue;
         const auto known = provenInput.find(key(*field));
@@ -908,12 +914,12 @@ struct RelMetadataQuery::Impl {
     ColumnSet proven;
     if (aggregate.distinct) {
       proven = std::move(provenInput);
-    } else if (aggregate.groupingSets.empty()) {
-      proven = keysIn(aggregate.keys);
+    } else if (aggregate.rexGroupingSets.empty()) {
+      proven = keysIn(aggregate.rexKeys);
     } else {
-      proven = keysIn(aggregate.groupingSets.front());
-      for (std::size_t i = 1; !proven.empty() && i < aggregate.groupingSets.size(); ++i) {
-        const auto arm = keysIn(aggregate.groupingSets[i]);
+      proven = keysIn(aggregate.rexGroupingSets.front());
+      for (std::size_t i = 1; !proven.empty() && i < aggregate.rexGroupingSets.size(); ++i) {
+        const auto arm = keysIn(aggregate.rexGroupingSets[i]);
         // A missing key is filled with NULL for that grouping set.
         intersectColumns(proven, arm);
       }
@@ -925,7 +931,7 @@ struct RelMetadataQuery::Impl {
   }
   std::vector<std::vector<ColumnRef>> groupedUniqueKeys(const RelNode &aggregate,
                                                         const RelProperties &input) const {
-    const auto &keys = aggregate.groupingSets.empty() ? aggregate.keys : aggregate.groupingSets.front();
+    const auto &keys = aggregate.rexGroupingSets.empty() ? aggregate.rexKeys : aggregate.rexGroupingSets.front();
     if (keys.empty()) return {};
     if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL && !input.uniqueKeys.empty()) {
       const auto outputs = columnsOf(aggregate);
@@ -962,13 +968,13 @@ struct RelMetadataQuery::Impl {
   void projectedExtremumKeys(const RelNode &project, const RelNode &input, RelProperties &output) {
     using namespace compiler;
     if (plan.program.sourceDialect != Dialect::PostgreSQL || project.kind != RelKind::Project ||
-        project.keys.size() != project.outputs.size() || !identifiedOutputs(project))
+        project.rexKeys.size() != project.outputs.size() || !identifiedOutputs(project))
       return;
     const auto *aggregate = &input;
     if (input.kind == RelKind::Filter && input.query == project.query && input.inputs.size() == 1)
       aggregate = &plan.nodes[input.inputs.front()];
     if (aggregate->kind != RelKind::Aggregate || aggregate->query != project.query ||
-        aggregate->distinct || aggregate->keys.empty() || !aggregate->groupingSets.empty() ||
+        aggregate->distinct || aggregate->rexKeys.empty() || !aggregate->rexGroupingSets.empty() ||
         aggregate->inputs.size() != 1) return;
     const auto facts = cache.find(aggregate->inputs.front());
     if (facts == cache.end() || facts->second.uniqueKeys.empty()) return;
@@ -978,14 +984,14 @@ struct RelMetadataQuery::Impl {
         baseKeys.insert(key(keyFields.front()));
     if (baseKeys.empty()) return;
 
-    for (std::size_t i = 0; i < project.keys.size() && output.uniqueKeys.size() < 64; ++i) {
+    for (std::size_t i = 0; i < project.rexKeys.size() && output.uniqueKeys.size() < 64; ++i) {
       if (limits.shouldStop && limits.shouldStop()) {
         fail(MetadataStatus::Stopped, "aggregate key inference cancelled");
         return;
       }
-      const auto ref = project.keys[i];
-      if (ref.query != aggregate->query) continue;
-      const auto &call = modelExpression(plan, ref);
+      const auto ref = project.rexKeys[i];
+      const auto [qid, eid] = rexProvenance(plan, ref); if (qid != aggregate->query) continue;
+      const auto &call = exprAt(plan, qid, eid);
       if (call.kind != ExprKind::Call || call.extraOrEmpty().window || call.distinct || call.operands.size() != 1)
         continue;
       const auto op = builtinOperator(Dialect::PostgreSQL, call.name, call.nameQuoted, 1);
@@ -993,9 +999,9 @@ struct RelMetadataQuery::Impl {
           (call.routineResolved && (call.extraOrEmpty().routineSchema != "pg_catalog" ||
             call.routineKind != RoutineKind::Aggregate || call.routineVolatility != FunctionVolatility::Immutable)))
         continue;
-      const ExpressionRef argument{ref.query, call.operands.front()};
-      const auto column = boundScalarColumn(plan, argument);
-      if (!column || !baseKeys.count(key(*column)) || !sameIntegerType(plan, ref, argument) ||
+      const auto argEid = call.operands.front();
+      const auto column = boundModelScalarCol(plan, qid, argEid);
+      if (!column || !baseKeys.count(key(*column)) || !sameModelIntType(plan, qid, eid, qid, argEid) ||
           !signedIntegerBits(plan.program.types.get(call.sqlType)))
         continue;
       // Each simple group is nonempty and disjoint. Its extremum therefore
@@ -1073,8 +1079,8 @@ struct RelMetadataQuery::Impl {
           fail(MetadataStatus::Stopped, "set operation key proof cancelled");
           return false;
         }
-        const auto &source = modelExpression(plan, {query.id, query.projections[i].expression});
-        const auto &target = modelExpression(plan, {result.id, result.projections[i].expression});
+        const auto &source = exprAt(plan, query.id, query.projections[i].expression);
+        const auto &target = exprAt(plan, result.id, result.projections[i].expression);
         const auto from = signedIntegerBits(plan.program.types.get(source.sqlType));
         const auto to = signedIntegerBits(plan.program.types.get(target.sqlType));
         const auto field = key(child.outputs[i]);
@@ -1141,16 +1147,16 @@ struct RelMetadataQuery::Impl {
     if(!active.insert(id).second)return fail(MetadataStatus::InvalidGraph,"cycle in relational metadata input");
     struct Leave {std::set<RelId>& ids;RelId id;~Leave(){ids.erase(id);}} leave{active,id};
     const auto &n=plan.nodes[id];
-    if(n.outputs.size()>4096 || n.keys.size()>4096 || n.predicates.size()>4096 || n.inputs.size()>4096)
+    if(n.outputs.size()>4096 || n.rexKeys.size()>4096 || n.rexPredicates.size()>4096 || n.inputs.size()>4096)
       return fail(MetadataStatus::ResourceLimit,"relational metadata payload limit exceeded");
-    if (n.groupingSets.size()>256) return fail(MetadataStatus::ResourceLimit,"grouping set metadata limit exceeded");
-    if (!n.groupingSets.empty() && (n.kind!=RelKind::Aggregate || n.distinct))
+    if (n.rexGroupingSets.size()>256) return fail(MetadataStatus::ResourceLimit,"grouping set metadata limit exceeded");
+    if (!n.rexGroupingSets.empty() && (n.kind!=RelKind::Aggregate || n.distinct))
       return fail(MetadataStatus::InvalidGraph,"grouping sets require an ordinary aggregate node");
     std::size_t groupingReferences=0;
-    for (const auto &set:n.groupingSets) {
+    for (const auto &set:n.rexGroupingSets) {
       if(set.size()>8192-groupingReferences)return fail(MetadataStatus::ResourceLimit,"grouping metadata reference limit exceeded");
       groupingReferences+=set.size();
-      for (auto ref:set) if(std::none_of(n.keys.begin(),n.keys.end(),[&](const auto &key){return key.query==ref.query && key.expression==ref.expression;}))
+      for (auto ref:set) if(std::none_of(n.rexKeys.begin(),n.rexKeys.end(),[&](const auto &key){return rexSameRef(plan,key,ref);}))
         return fail(MetadataStatus::InvalidGraph,"grouping metadata reference is not in the key union");
     }
     const auto arity=n.inputs.size();
@@ -1208,11 +1214,15 @@ struct RelMetadataQuery::Impl {
     };
     p.mayHaveEffects |= dependencyEffects;
     for(const auto *input:inputs)p.mayHaveEffects |= input->mayHaveEffects;
-    auto expressions=n.keys;
-    if (!membership)
-      expressions.insert(expressions.end(),n.predicates.begin(),n.predicates.end());
-    for (const auto &window:n.windowGroups)
-      expressions.insert(expressions.end(),window.functions.begin(),window.functions.end());
+    struct MetaExpr { compiler::QueryId query; compiler::ExprId expr; };
+    std::vector<MetaExpr> expressions;
+    const auto pushRex=[&](const std::vector<RexId> &list) {
+      for (RexId rid : list)
+        if (const auto [qid, eid] = rexProvenance(plan, rid); qid) expressions.push_back({qid, eid});
+    };
+    pushRex(n.rexKeys);
+    if (!membership) pushRex(n.rexPredicates);
+    for (const auto &window:n.windowGroups) pushRex(window.functions);
     if(n.kind==RelKind::Aggregate || n.kind==RelKind::Window) {
       const auto &q=modelQuery(plan,n.query);
       if(q.projections.size()>4096)return fail(MetadataStatus::ResourceLimit,"relational metadata projection budget exceeded");
@@ -1220,24 +1230,25 @@ struct RelMetadataQuery::Impl {
     }
     for(auto ref:expressions) {
       const auto &q=modelQuery(plan,ref.query);
-      std::vector<compiler::ExprId> work{ref.expression};std::set<compiler::ExprId> seen;
+      std::vector<compiler::ExprId> work{ref.expr};std::set<compiler::ExprId> seen;
       while(!work.empty()) {
         auto e=work.back();work.pop_back();if(!seen.insert(e).second)continue;
         if(++expressionVisits>limits.maxNodes*16)return fail(MetadataStatus::ResourceLimit,"relational metadata expression budget exceeded");
         if((expressionVisits&127u)==0 && limits.shouldStop && limits.shouldStop())return fail(MetadataStatus::Stopped,"relational metadata cancelled");
         if(!e || e>=q.expressions.size())return fail(MetadataStatus::InvalidGraph,"invalid metadata expression reference");
         const auto &expr=q.expressions[e];
-        // Immutability alone does not prove exception-free evaluation (casts,
-        // integer overflow, immutable UDFs). Limit rewrites preserve observable
-        // evaluation boundaries unless both properties can be established.
         using E=compiler::ExprKind;
         bool safeCorrelation=false;
         if (plan.program.sourceDialect==compiler::Dialect::PostgreSQL && q.scope.parent &&
-            expr.kind==E::Binary && expr.value=="=") {
-          const auto keys=correlatedIntegerEqualityKey(plan,{q.id,e},*q.scope.parent);
-          safeCorrelation=keys &&
-              signedIntegerBits(plan.program.types.get(modelExpression(plan,keys->left).sqlType)) &&
-              signedIntegerBits(plan.program.types.get(modelExpression(plan,keys->right).sqlType));
+            expr.kind==E::Binary && expr.value=="=" && expr.operands.size()==2 &&
+            q.id!=*q.scope.parent && postgresOperatorsUnshadowed(plan,q.id)) {
+          const auto l=expr.operands[0], r=expr.operands[1];
+          const auto &lt=plan.program.types.get(exprAt(plan,q.id,l).sqlType);
+          const auto &rt=plan.program.types.get(exprAt(plan,q.id,r).sqlType);
+          safeCorrelation=sameModelIntType(plan,q.id,l,q.id,r) &&
+              signedIntegerBits(lt) && signedIntegerBits(rt) &&
+              ((scopedModelScalarCol(plan,q.id,l,*q.scope.parent) && boundModelScalarCol(plan,q.id,r)) ||
+               (scopedModelScalarCol(plan,q.id,r,*q.scope.parent) && boundModelScalarCol(plan,q.id,l)));
         }
         const bool primitive=expr.kind==E::Name || expr.kind==E::Number || expr.kind==E::String ||
           expr.kind==E::Null || expr.kind==E::Boolean || expr.kind==E::Star || expr.kind==E::IsNull ||
@@ -1281,7 +1292,7 @@ struct RelMetadataQuery::Impl {
     case RelKind::Series:
     case RelKind::Unnest: {
       const bool series=n.kind==RelKind::Series;
-      if (!arity || (series?(n.keys.size()<2 || n.keys.size()>3):n.keys.size()!=1))
+      if (!arity || (series?(n.rexKeys.size()<2 || n.rexKeys.size()>3):n.rexKeys.size()!=1))
         return fail(MetadataStatus::InvalidGraph,"invalid PostgreSQL row expansion relation");
       const auto &input=plan.nodes.at(n.inputs.front()).outputs;
       if (n.outputs.size()!=input.size()+(n.withOrdinality?2:1) ||
@@ -1313,7 +1324,7 @@ struct RelMetadataQuery::Impl {
       if (series) {
         if (const auto elements=postgresIntegerSeriesRows(plan,n)) perInput={*elements,*elements};
       } else {
-        const auto literal=postgresIntegerArrayLiteral(plan,n.keys.front(),4096);
+        const auto literal=postgresIntegerArrayLiteral(plan,n.rexKeys.front(),4096);
         if (literal.status==IntegerArrayStatus::Ready)
           perInput={Count(literal.elements.size()),Count(literal.elements.size())};
         else if (const auto query=postgresIntegerArrayQuery(plan,n); query && !query->correlated) {
@@ -1324,7 +1335,7 @@ struct RelMetadataQuery::Impl {
       }
       p.rows.minimum=multiply(p.rows.minimum,perInput.minimum).value_or(UINT64_MAX);
       p.rows.maximum=multiply(p.rows.maximum,perInput.maximum);
-      p.mayHaveEffects|=series || modelExpression(plan,n.keys.front()).kind!=compiler::ExprKind::Name;
+      p.mayHaveEffects|=series || rexExprKind(plan,n.rexKeys.front())!=compiler::ExprKind::Name;
       break;
     }
     case RelKind::Match:
@@ -1477,17 +1488,17 @@ struct RelMetadataQuery::Impl {
     }
     case RelKind::Calc:
       p.integerDomains=inputDomains;
-      if (!n.predicates.empty()) {
+      if (!n.rexPredicates.empty()) {
         p.rows.minimum=0;
         if (!strengthenFilter(n, plan.nodes.at(n.inputs.front()), p)) return nullptr;
       }
-      if (n.keys.empty()) {
+      if (n.rexKeys.empty()) {
         if (arity!=1 || n.outputs.size()!=plan.nodes[n.inputs.front()].outputs.size() ||
             !std::equal(n.outputs.begin(),n.outputs.end(),plan.nodes[n.inputs.front()].outputs.begin(),equal))
           return fail(MetadataStatus::InvalidGraph,"invalid identity Calc row shape");
         break;
       }
-      if (arity!=1 || n.keys.size()!=n.outputs.size())
+      if (arity!=1 || n.rexKeys.size()!=n.outputs.size())
         return fail(MetadataStatus::InvalidGraph,"invalid Calc projection row shape");
       [[fallthrough]];
     case RelKind::Project: {
@@ -1498,21 +1509,33 @@ struct RelMetadataQuery::Impl {
       if(inputs.empty())return fail(MetadataStatus::InvalidGraph,"project metadata requires an input");
       const auto &child=plan.nodes[n.inputs[0]];
       std::vector<std::pair<ColumnRef,ColumnRef>> mapping;
-      if(n.keys.size()==n.outputs.size())
-        for(std::size_t i=0;i<n.keys.size();++i) {
-          auto source=n.keys[i];
-          const auto &e=modelExpression(plan,source);
+      if(n.rexKeys.size()==n.outputs.size())
+        for(std::size_t i=0;i<n.rexKeys.size();++i) {
+          const auto srcRex=n.rexKeys[i];
+          auto [qid, eid] = rexProvenance(plan, srcRex);
+          if (!qid) {
+            if (plan.rex.get(srcRex).kind==RexKind::InputRef)
+              if (auto src=rexResolveColumn(plan.rex,srcRex,child.outputs)) mapping.push_back({*src,n.outputs[i]});
+            continue;
+          }
+          const auto &e=exprAt(plan,qid,eid);
           if (plan.program.sourceDialect==compiler::Dialect::PostgreSQL &&
               e.kind==compiler::ExprKind::Cast && e.operands.size()==1) {
-            const ExpressionRef operand{source.query,e.operands.front()};
-            const auto from=signedIntegerBits(plan.program.types.get(modelExpression(plan,operand).sqlType));
+            const auto operand=e.operands.front();
+            const auto from=signedIntegerBits(plan.program.types.get(exprAt(plan,qid,operand).sqlType));
             const auto to=signedIntegerBits(plan.program.types.get(e.sqlType));
-            if (from && to && *from<=*to) source=operand;
+            if (from && to && *from<=*to) eid=operand;
           }
-          if(modelExpression(plan,source).kind==compiler::ExprKind::Name)
-            if(auto src=resolveColumn(plan,source))mapping.push_back({*src,n.outputs[i]});
+          if(const auto &ne=exprAt(plan,qid,eid); ne.kind==compiler::ExprKind::Name) {
+            if(const auto tr=findModelRex(plan,qid,eid,srcRex)) { if(auto src=resolveColumn(plan,tr)) mapping.push_back({*src,n.outputs[i]}); }
+            else if(ne.binding) {
+              const auto &o=modelQuery(plan,ne.binding->scope);
+              if(ne.binding->table<o.tables.size() && o.tables[ne.binding->table].definition && ne.binding->column<o.tables[ne.binding->table].definition->columns.size())
+                mapping.push_back({{o.id,ne.binding->table,o.tables[ne.binding->table].definition->columns[ne.binding->column].name},n.outputs[i]});
+            }
+          }
         }
-      else if(n.keys.size()==1 && modelExpression(plan,n.keys[0]).kind==compiler::ExprKind::Star)
+      else if(n.rexKeys.size()==1 && rexExprKind(plan,n.rexKeys[0])==compiler::ExprKind::Star)
         for(const auto &col:n.outputs)if(contains(child.outputs,col))mapping.push_back({col,col});
       auto mapped=[&](const ColumnRef &source)->std::optional<ColumnRef>{for(const auto &m:mapping)if(equal(m.first,source))return m.second;return {};};
       for(const auto &source:inputs[0]->uniqueKeys) {
@@ -1539,7 +1562,7 @@ struct RelMetadataQuery::Impl {
       break;
     case RelKind::Sort:case RelKind::Window:preserveDomains();break;
     case RelKind::Coerce: {
-      if (arity != 1 || !n.keys.empty() || !n.predicates.empty() ||
+      if (arity != 1 || !n.rexKeys.empty() || !n.rexPredicates.empty() ||
           n.integerWidenings.empty() || n.integerWidenings.size() > n.outputs.size())
         return fail(MetadataStatus::InvalidGraph,"invalid integer coercion input shape");
       const auto &child = plan.nodes.at(n.inputs.front());
@@ -1571,7 +1594,7 @@ struct RelMetadataQuery::Impl {
         p.rows.minimum=std::min(p.rows.minimum,*limit);
         if (!n.withTies || *limit == 0)
           p.rows.maximum=p.rows.maximum?std::min(*p.rows.maximum,*limit):*limit;
-      } else if(!n.keys.empty())p.rows.minimum=0;
+      } else if(!n.rexKeys.empty())p.rows.minimum=0;
       break;
     }
     case RelKind::Aggregate: {
@@ -1579,18 +1602,16 @@ struct RelMetadataQuery::Impl {
       p.uniqueKeys.clear();
       p.nonNullColumns = groupedNonNullColumns(n, *inputs.front());
       if (state != MetadataStatus::Ready) return nullptr;
-      if(!n.groupingSets.empty()) {
+      if(!n.rexGroupingSets.empty()) {
         p.rows={0,Count{0}};
-        for(const auto &set:n.groupingSets) {
+        for(const auto &set:n.rexGroupingSets) {
           const auto minimum=set.empty()?Count{1}:inputs[0]->rows.minimum>0?Count{1}:Count{0};
           p.rows.minimum+=minimum;
           p.rows.maximum=add(p.rows.maximum,set.empty()?std::optional<Count>{Count{1}}:inputs[0]->rows.maximum);
         }
-        // Duplicates and subtotal NULLs can collide even with distinct sets.
-        // No grouping-id/discriminator uniqueness proof is modeled here.
-        if(n.groupingSets.size()>1 || n.groupingSets.front().empty())break;
+        if(n.rexGroupingSets.size()>1 || n.rexGroupingSets.front().empty())break;
       }
-      if(n.keys.empty() && !n.distinct)p.rows={1,Count{1}};
+      if(n.rexKeys.empty() && !n.distinct)p.rows={1,Count{1}};
       else {
         p.rows.minimum=inputs[0]->rows.minimum>0?1:0;
         if(n.distinct) {
@@ -1675,40 +1696,23 @@ struct RelMetadataQuery::Impl {
     case RelKind::RepeatUnion: {
       if (inputs.size() != 2 || n.workingTableOf != n.query || !n.workingTableOf)
         return fail(MetadataStatus::InvalidGraph,"repeat union requires seed and recursive step inputs");
-      const auto &seed = inputs[0]->rows;
-      const auto &step = inputs[1]->rows;
+      const auto &seed = inputs[0]->rows, &step = inputs[1]->rows;
       p.rows.minimum = n.distinct && seed.minimum ? 1 : seed.minimum;
-      p.rows.maximum = seed.maximum && (!*seed.maximum || (step.maximum && !*step.maximum))
-                            ? seed.maximum : std::nullopt;
-      p.uniqueKeys.clear();
-      p.nonNullColumns.clear();
-      break;
+      p.rows.maximum = seed.maximum && (!*seed.maximum || (step.maximum && !*step.maximum)) ? seed.maximum : std::nullopt;
+      p.uniqueKeys.clear(); p.nonNullColumns.clear(); break;
     }
     case RelKind::Rename:
-      if (arity != 1 || n.outputs.size() != plan.nodes.at(n.inputs.front()).outputs.size() ||
-          !n.keys.empty() || !n.predicates.empty())
+      if (arity != 1 || n.outputs.size() != plan.nodes.at(n.inputs.front()).outputs.size() || !n.rexKeys.empty() || !n.rexPredicates.empty())
         return fail(MetadataStatus::InvalidGraph, "invalid positional column rename");
-      p.uniqueKeys.clear();
-      p.nonNullColumns.clear();
-      remapOutputProperties(n,plan.nodes[n.inputs.front()],*inputs.front(),p);
-      break;
+      p.uniqueKeys.clear(); p.nonNullColumns.clear(); remapOutputProperties(n,plan.nodes[n.inputs.front()],*inputs.front(),p); break;
     case RelKind::Subquery: {
-      p.mayHaveEffects |= n.materialized; // Respect the explicit optimizer fence.
-      p.uniqueKeys.clear();
-      p.nonNullColumns.clear();
-      if (n.scalar || n.correlated || !n.table || inputs.size() != 1)
-        break;
+      p.mayHaveEffects |= n.materialized; p.uniqueKeys.clear(); p.nonNullColumns.clear();
+      if (n.scalar || n.correlated || !n.table || inputs.size() != 1) break;
       const auto &owner = modelQuery(plan, n.query);
-      if (*n.table >= owner.tables.size())
-        return fail(MetadataStatus::InvalidGraph,"invalid derived table metadata reference");
-      const auto &source = owner.tables[*n.table];
-      const auto &definition=sourceDefinition(source);
-      const auto &child = plan.nodes[n.inputs[0]];
-      if (!source.query || source.query != child.query || !definition ||
-          !definition->arityKnown || !definition->complete || definition->columns.size() != n.outputs.size())
-        break;
-      remapOutputProperties(n,child,*inputs.front(),p);
-      break;
+      if (*n.table >= owner.tables.size()) return fail(MetadataStatus::InvalidGraph,"invalid derived table metadata reference");
+      const auto &source = owner.tables[*n.table]; const auto &definition=sourceDefinition(source); const auto &child = plan.nodes[n.inputs[0]];
+      if (!source.query || source.query != child.query || !definition || !definition->arityKnown || !definition->complete || definition->columns.size() != n.outputs.size()) break;
+      remapOutputProperties(n,child,*inputs.front(),p); break;
     }
     case RelKind::Modify:p.rows={0,{}};p.uniqueKeys.clear();p.nonNullColumns.clear();p.mayHaveEffects=true;break;
     }
@@ -1716,24 +1720,15 @@ struct RelMetadataQuery::Impl {
     std::size_t charge=sizeof(p)+128;
     for(const auto& key:p.uniqueKeys){charge+=sizeof(key);for(const auto &col:key)charge+=sizeof(col)+col.name.size();}
     for(const auto &col:p.nonNullColumns)charge+=sizeof(col)+col.name.size();
-    if (p.integerDomains)
-      for (const auto &domain:*p.integerDomains)
-        charge+=sizeof(domain)+domain.column.name.size()+domain.ranges.size()*sizeof(IntegerRange);
+    if (p.integerDomains) for (const auto &d:*p.integerDomains) charge+=sizeof(d)+d.column.name.size()+d.ranges.size()*sizeof(IntegerRange);
     if(charge>(limits.maxBytes-bytes)/2)return fail(MetadataStatus::ResourceLimit,"relational metadata byte limit exceeded");
     bytes+=2*charge;return &cache.emplace(id,std::move(p)).first->second;
   }
 };
 RelMetadataQuery::RelMetadataQuery(const LogicalPlan &p,MetadataLimits l):d(std::make_unique<Impl>(p,std::move(l))){}
 RelMetadataQuery::~RelMetadataQuery()=default;
-const RelProperties *RelMetadataQuery::properties(RelId id) {
-  try{return d->get(id);}catch(const std::exception& e){d->state=MetadataStatus::InvalidGraph;d->error=e.what();return nullptr;}
-}
-const ColumnLineage *RelMetadataQuery::columnOrigins(RelId id, std::size_t ordinal) {
-  try { return d->getLineage(id, ordinal); }
-  catch (const std::exception &e) { d->state = MetadataStatus::InvalidGraph; d->error = e.what(); return nullptr; }
-}
-MetadataStatus RelMetadataQuery::status() const{return d->state;}
-const std::string &RelMetadataQuery::message() const{return d->error;}
-std::size_t RelMetadataQuery::accountedBytes() const{return d->bytes;}
-void RelMetadataQuery::clear(){d->cache.clear();d->active.clear();d->lineageCache.clear();d->lineageActive.clear();d->bytes=0;d->expressionVisits=0;d->lineageExpressionVisits=0;d->state=MetadataStatus::Ready;d->error.clear();}
+const RelProperties *RelMetadataQuery::properties(RelId id) { try{return d->get(id);}catch(const std::exception& e){d->state=MetadataStatus::InvalidGraph;d->error=e.what();return nullptr;} }
+const ColumnLineage *RelMetadataQuery::columnOrigins(RelId id, std::size_t ordinal) { try { return d->getLineage(id, ordinal); } catch (const std::exception &e) { d->state = MetadataStatus::InvalidGraph; d->error = e.what(); return nullptr; } }
+MetadataStatus RelMetadataQuery::status() const{return d->state;} const std::string &RelMetadataQuery::message() const{return d->error;}
+std::size_t RelMetadataQuery::accountedBytes() const{return d->bytes;} void RelMetadataQuery::clear(){d->cache.clear();d->active.clear();d->lineageCache.clear();d->lineageActive.clear();d->bytes=0;d->expressionVisits=0;d->lineageExpressionVisits=0;d->state=MetadataStatus::Ready;d->error.clear();}
 } // namespace quesail::sql::optimizer

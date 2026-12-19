@@ -1,5 +1,6 @@
 #include "quesail/sql/compiler/extremum.hpp"
 #include "quesail/sql/optimizer/interpreter.hpp"
+#include "quesail/sql/optimizer/rex_semantic.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include "interpreter_internal.hpp"
 #include "optimizer_internal.hpp"
@@ -38,11 +39,53 @@ using Clock = std::chrono::steady_clock;
 
 class Interpreter {
   const LogicalPlan &plan;
+  LogicalPlan *mutablePlan = nullptr;
   const InterpreterLimits &limits;
   Clock::time_point deadline;
   bool sqlite;
   RelationProvider *relations;
   const LocalRow *parameters;
+  struct ModelRef { QueryId query = 0; ExprId expression = 0; };
+  const ModelExpression &exprAt(ModelRef ref) const { return modelQuery(plan, ref.query).expressions.at(ref.expression); }
+  const ModelExpression &exprAt(QueryId q, ExprId e) const { return modelQuery(plan, q).expressions.at(e); }
+  ModelRef refOf(RexId id) const { const auto [q, e] = rexProvenance(plan, id); return {q, e}; }
+  RexId arrayRexId(ModelRef ref, SourceRange at) {
+    for (std::size_t i = 1; i < plan.rex.nodes.size(); ++i)
+      if (rexProvenance(plan, static_cast<RexId>(i)) == std::pair<QueryId, ExprId>{ref.query, ref.expression}) return static_cast<RexId>(i);
+    if (!mutablePlan) return 0;
+    const auto &e = exprAt(ref); charge(at, sizeof(RexNode)); RexNode rn;
+    rn.kind = RexKind::ModelRef; rn.sqlType = e.sqlType; rn.origin = e.origin;
+    rn.modelRef.query = ref.query; rn.modelRef.expression = ref.expression;
+    if (mutablePlan->rex.nodes.empty()) mutablePlan->rex.nodes.emplace_back();
+    mutablePlan->rex.nodes.push_back(std::move(rn)); return static_cast<RexId>(mutablePlan->rex.nodes.size() - 1);
+  }
+  std::optional<std::int64_t> exactIntLiteral(ModelRef ref) const {
+    const auto &e = exprAt(ref); const auto *n = &e; bool neg = false;
+    if (e.kind == ExprKind::Unary && e.operands.size() == 1 && (e.value == "+" || e.value == "-")) { neg = e.value == "-"; n = &exprAt(ref.query, e.operands.front()); }
+    if (n->kind != ExprKind::Number || n->value.empty() || n->value.size() > 32 || n->value.find_first_not_of("0123456789") != std::string::npos) return {};
+    std::uint64_t m = 0; const auto *end = n->value.data() + n->value.size();
+    if (const auto r = std::from_chars(n->value.data(), end, m); r.ec != std::errc{} || r.ptr != end) return {};
+    if (neg && m == std::uint64_t(INT64_MAX) + 1) return INT64_MIN;
+    return m > std::uint64_t(INT64_MAX) ? std::nullopt : std::optional<std::int64_t>(neg ? -static_cast<std::int64_t>(m) : static_cast<std::int64_t>(m));
+  }
+  std::optional<ColumnRef> boundScalarCol(ModelRef ref) const {
+    const auto &e = exprAt(ref); const auto &t = plan.program.types.get(e.sqlType);
+    if (t.family == TypeFamily::Unknown || t.family == TypeFamily::Null || t.arrayDimensions || t.sqliteAffinity || !t.opaqueName.empty() || e.kind != ExprKind::Name || e.localSymbol || e.outputColumn || !e.binding || !e.extraOrEmpty().coalescedBindings.empty() || e.binding->scope != ref.query) return {};
+    const auto &q = modelQuery(plan, ref.query); if (e.binding->table >= q.tables.size()) return {};
+    const auto &def = q.tables[e.binding->table].definition;
+    return (!def || e.binding->column >= def->columns.size()) ? std::nullopt : std::optional<ColumnRef>{{ref.query, e.binding->table, def->columns[e.binding->column].name}};
+  }
+  bool sameIntType(ModelRef a, ModelRef b) const {
+    const auto &lt = plan.program.types.get(exprAt(a).sqlType), &rt = plan.program.types.get(exprAt(b).sqlType);
+    return lt.family == TypeFamily::Integer && rt.family == TypeFamily::Integer && lt.bits && lt.bits == rt.bits && lt.unsignedInteger && lt.unsignedInteger == rt.unsignedInteger && lt.flavor == rt.flavor;
+  }
+  void pushRexWork(RexId rid, std::vector<ModelRef> &work) const {
+    for (std::vector<RexId> st{rid}; !st.empty();) {
+      const RexId cur = st.back(); st.pop_back(); if (!cur || cur >= plan.rex.nodes.size()) continue;
+      if (const auto mr = refOf(cur); mr.query && mr.expression) work.push_back(mr);
+      else { const auto &rn = plan.rex.get(cur); st.insert(st.end(), rn.args.begin(), rn.args.end()); }
+    }
+  }
   std::map<std::pair<QueryId,std::size_t>,std::vector<bool>> scanColumns;
   std::size_t steps = 0, bytes = 0;
   std::size_t relationalDepth = 0, evaluationDepth = 0;
@@ -148,10 +191,12 @@ class Interpreter {
     charge(entry.origin, sizeof(entry));
     out.push_back(std::move(entry));
   }
-  std::size_t registerIntegerArray(ExpressionRef ref,SourceRange at) {
+  std::size_t registerIntegerArray(ModelRef ref,SourceRange at) {
+    const auto rid=arrayRexId(ref,at);
+    if (!rid) fail(at,"local array operation requires a signed integer array literal");
     constexpr auto cellSize=sizeof(std::optional<std::int64_t>);
     const auto elementBudget=std::min<std::size_t>(65536,(limits.maxBytes-bytes)/(2*cellSize));
-    auto array=postgresIntegerArrayLiteral(plan,ref,elementBudget,[&](auto work) { step(at,work); });
+    auto array=postgresIntegerArrayLiteral(plan,rid,elementBudget,[&](auto work) { step(at,work); });
     if (array.status==IntegerArrayStatus::ResourceLimit)
       fail(at,"local integer array exceeds the literal budget",DiagnosticCode::ResourceLimit);
     if (array.status!=IntegerArrayStatus::Ready)
@@ -184,23 +229,20 @@ class Interpreter {
   }
   const LocalValue *parameterBinding(const ModelExpression &e) const {
     if (sqlite || !parameters || e.kind!=ExprKind::Parameter) return nullptr;
-    const auto position=parameterPosition(e.value);
-    return position && *position<=parameters->size() ? &parameters->at(*position-1) : nullptr;
+    const auto p=parameterPosition(e.value);
+    return p && *p<=parameters->size() ? &parameters->at(*p-1) : nullptr;
   }
-  const LocalValue *capturedColumn(ExpressionRef ref) {
-    const auto &e=modelExpression(plan,ref);
-    if (!e.binding || e.binding->scope==ref.query) return nullptr;
+  const LocalValue *capturedColumn(ModelRef ref) {
+    const auto &e=exprAt(ref); if (!e.binding || e.binding->scope==ref.query) return nullptr;
     for (auto frame=capturedRows.rbegin(); frame!=capturedRows.rend(); ++frame) {
-      step(e.origin);
-      if (frame->schema.query!=e.binding->scope) continue;
-      step(e.origin,frame->schema.outputs.size());
-      return &frame->row.at(binding(e,&frame->schema));
+      step(e.origin); if (frame->schema.query!=e.binding->scope) continue;
+      step(e.origin,frame->schema.outputs.size()); return &frame->row.at(binding(e,&frame->schema));
     }
     return nullptr;
   }
-  void compileScalar(Scalar &out, ExpressionRef ref, const RelNode *input,
+  void compileScalar(Scalar &out, ModelRef ref, const RelNode *input,
                      bool projected, std::size_t depth = 0, const ComputedBindings *aggregate = nullptr) {
-    const auto &e = modelExpression(plan, ref);
+    const auto &e = exprAt(ref);
     step(e.origin);
     if (depth >= limits.maxDepth)
       fail(e.origin, "local expression nesting limit exceeded", DiagnosticCode::ResourceLimit);
@@ -240,7 +282,7 @@ class Interpreter {
         fail(e.origin, "unsupported local subquery expression");
       if (exists && capture &&
           std::any_of(query.projections.begin(),query.projections.end(),[&](const auto &output) {
-            const auto &value=modelExpression(plan,{query.id,output.expression});
+            const auto &value=exprAt({query.id,output.expression});
             return value.kind!=ExprKind::Name && value.kind!=ExprKind::Number &&
                    value.kind!=ExprKind::Null && value.kind!=ExprKind::Boolean;
           }))
@@ -250,12 +292,12 @@ class Interpreter {
       if (!sqlite && !exists) {
         if (query.projections.size() != 1)
           fail(e.origin, "local PostgreSQL subquery needs a resolved scalar output type");
-        const auto &output = modelExpression(plan, {query.id, query.projections.front().expression});
+        const auto &output = exprAt({query.id, query.projections.front().expression});
         if (output.type != ValueType::Integer && output.type != ValueType::Boolean &&
             !(scalar && (output.type==ValueType::String || output.type==ValueType::Decimal)))
           fail(output.origin, "local PostgreSQL subquery needs a supported scalar output");
         if (in) {
-          const auto &value = modelExpression(plan, {ref.query, e.operands.front()});
+          const auto &value = exprAt({ref.query, e.operands.front()});
           if (value.type != output.type && value.type != ValueType::Null)
             fail(value.origin, "local PostgreSQL IN subquery needs compatible exact operand types");
         }
@@ -319,7 +361,7 @@ class Interpreter {
     case ExprKind::Cast: {
       if (sqlite || e.operands.size()!=1)
         fail(e.origin,"local CAST requires a supported PostgreSQL scalar domain");
-      const auto &from=modelExpression(plan,{ref.query,e.operands.front()});
+      const auto &from=exprAt({ref.query,e.operands.front()});
       const auto &sourceType=plan.program.types.get(from.sqlType);
       const auto &destination=plan.program.types.get(e.sqlType);
       const bool null=from.kind==ExprKind::Null;
@@ -355,8 +397,8 @@ class Interpreter {
         fail(e.origin,"local array access requires element subscripts");
       const auto slot=registerIntegerArray({ref.query,e.operands.front()},e.origin);
       for (std::size_t i=1;i<e.operands.size();++i) {
-        const ExpressionRef index{ref.query,e.operands[i]};
-        const auto &value=modelExpression(plan,index);
+        const ModelRef index{ref.query,e.operands[i]};
+        const auto &value=exprAt(index);
         const auto &type=plan.program.types.get(value.sqlType);
         if (!signedIntegerBits(type) && !numericType(type) && value.kind!=ExprKind::Null)
           fail(value.origin,"local array subscript requires signed integer or exact numeric");
@@ -375,8 +417,8 @@ class Interpreter {
       const auto quantifier=name.substr(space+1);
       if (!operation || (quantifier!="ANY" && quantifier!="SOME" && quantifier!="ALL"))
         fail(e.origin,"unsupported local PostgreSQL array comparison");
-      const ExpressionRef left{ref.query,e.operands.front()};
-      const auto &operand=modelExpression(plan,left);
+      const ModelRef left{ref.query,e.operands.front()};
+      const auto &operand=exprAt(left);
       const auto &type=plan.program.types.get(operand.sqlType);
       if (operand.kind!=ExprKind::Null && !signedIntegerBits(type) && !numericType(type))
         fail(operand.origin,"local PostgreSQL array comparison needs an exact numeric left operand");
@@ -410,7 +452,7 @@ class Interpreter {
         // PG resolves an all-NULL list to text, but no collation comparison
         // occurs. Only admit actual NULL tokens, never nullable expressions.
         if (!compiler::extremumName(name) || !std::all_of(e.operands.begin(), e.operands.end(), [&](auto id) {
-              return modelExpression(plan, {ref.query, id}).kind == ExprKind::Null;
+              return exprAt({ref.query, id}).kind == ExprKind::Null;
             })) break;
       }
       if (compiler::extremumName(name)) {
@@ -419,8 +461,8 @@ class Interpreter {
         // input order without building a temporary vector of local values.
         bool first = true;
         for (const auto id : e.operands) {
-          const ExpressionRef arg{ref.query, id};
-          const auto &value = modelExpression(plan, arg);
+          const ModelRef arg{ref.query, id};
+          const auto &value = exprAt(arg);
           const auto &type = plan.program.types.get(value.sqlType);
           if (value.kind != ExprKind::Null && !(plainBoolean(result) ? plainBoolean(type) :
               (signedIntegerBits(type) || (numericType(result) && numericType(type)))))
@@ -437,8 +479,8 @@ class Interpreter {
         // Both arguments execute once, including the right side when the
         // left is NULL. Preserve the promoted left value for an unknown test.
         for (const auto id : e.operands) {
-          const ExpressionRef arg{ref.query, id};
-          const auto &value = modelExpression(plan, arg);
+          const ModelRef arg{ref.query, id};
+          const auto &value = exprAt(arg);
           const auto &type = plan.program.types.get(value.sqlType);
           if (value.kind != ExprKind::Null && !(plainBoolean(result) ? plainBoolean(type) :
               (signedIntegerBits(type) || numericType(type))))
@@ -453,8 +495,8 @@ class Interpreter {
       std::vector<std::size_t> finish;
       charge(e.origin, e.operands.size() * sizeof(std::size_t));
       for (std::size_t i = 0; i < e.operands.size(); ++i) {
-        const ExpressionRef arg{ref.query, e.operands[i]};
-        const auto &value = modelExpression(plan, arg);
+        const ModelRef arg{ref.query, e.operands[i]};
+        const auto &value = exprAt(arg);
         const auto &type = plan.program.types.get(value.sqlType);
         if (value.kind != ExprKind::Null &&
             !(plainBoolean(result) ? plainBoolean(type) :
@@ -522,7 +564,7 @@ class Interpreter {
       while (true) {
         if (++operandDepth >= limits.maxDepth)
           fail(e.origin, "local expression nesting limit exceeded", DiagnosticCode::ResourceLimit);
-        const auto &inner = modelExpression(plan, {ref.query, operand});
+        const auto &inner = exprAt({ref.query, operand});
         step(inner.origin);
         if (inner.kind == ExprKind::Number) {
           instruction(out, {Op::Literal, e.origin,
@@ -539,7 +581,7 @@ class Interpreter {
     for (auto operand : e.operands)
       compileScalar(out, {ref.query, operand}, input, projected, depth + 1, aggregate);
     if (sqlite && (*operation == Op::Distinct || *operation == Op::NotDistinct) &&
-        modelExpression(plan, {ref.query, e.operands[1]}).kind == ExprKind::Boolean)
+        exprAt({ref.query, e.operands[1]}).kind == ExprKind::Boolean)
       operation = *operation == Op::Distinct ? Op::SqliteTruthDifferent : Op::SqliteTruthEqual;
     const auto &type=plan.program.types.get(e.sqlType);
     if (!sqlite && numericType(type)) {
@@ -579,7 +621,7 @@ class Interpreter {
     const auto compileOperand = [&](ExprId id) {
       compileScalar(out, {query, id}, input, projected, depth, aggregate);
     };
-    const auto inferred = [&](ExprId id) { return modelExpression(plan, {query, id}).type; };
+    const auto inferred = [&](ExprId id) { return exprAt({query, id}).type; };
     const auto validatePredicate = [&](ExprId condition) {
       if (sqlite) return;
       const auto type = inferred(condition);
@@ -587,12 +629,12 @@ class Interpreter {
         const auto selector = inferred(e.operands.front());
         if ((selector == ValueType::Integer && type == ValueType::Boolean) ||
             (selector == ValueType::Boolean && type == ValueType::Integer))
-          fail(modelExpression(plan, {query, condition}).origin,
+          fail(exprAt({query, condition}).origin,
                "CASE selector and WHEN value use incompatible types", DiagnosticCode::InvalidQueryShape);
         return;
       }
       if (type != ValueType::Boolean && type != ValueType::Null && type != ValueType::Unknown)
-        fail(modelExpression(plan, {query, condition}).origin,
+        fail(exprAt({query, condition}).origin,
              "CASE WHEN requires a Boolean predicate", DiagnosticCode::InvalidQueryShape);
     };
     bool sawInteger = false, sawBoolean = false;
@@ -609,7 +651,7 @@ class Interpreter {
       compileOperand(e.operands[i]);
       if (simple) instruction(out, {Op::Equal, e.origin});
       const auto next = out.size();
-      instruction(out, {Op::JumpUnlessTrue, modelExpression(plan, {query, e.operands[i]}).origin});
+      instruction(out, {Op::JumpUnlessTrue, exprAt({query, e.operands[i]}).origin});
       if (simple) instruction(out, {Op::Pop, e.origin});
       branchType(e.operands[i + 1]);
       compileOperand(e.operands[i + 1]);
@@ -624,37 +666,17 @@ class Interpreter {
       fail(e.origin, "CASE results have incompatible integer and Boolean types", DiagnosticCode::InvalidQueryShape);
     for (auto jump : finish) out[jump].argument = out.size();
   }
-  static std::optional<Op> comparisonOperation(std::string_view name) {
-    if (name == "=") return Op::Equal;
-    if (name == "<>" || name == "!=") return Op::NotEqual;
-    if (name == "<") return Op::Less;
-    if (name == "<=") return Op::LessEqual;
-    if (name == ">") return Op::Greater;
-    if (name == ">=") return Op::GreaterEqual;
-    return {};
-  }
   static std::optional<Op> scalarOperation(const ModelExpression &e) {
     if (e.operands.size() == 1) {
-      if (e.kind == ExprKind::IsNull) {
-        if (e.value == "IS NULL") return Op::IsNull;
-        if (e.value == "IS NOT NULL") return Op::IsNotNull;
-      }
-      if (e.kind == ExprKind::Unary) {
-        if (e.value == "NOT") return Op::Not;
-        if (e.value == "+") return Op::Positive;
-        if (e.value == "-") return Op::Negative;
-      }
+      if (e.kind == ExprKind::IsNull) return e.value == "IS NULL" ? std::optional{Op::IsNull} : e.value == "IS NOT NULL" ? std::optional{Op::IsNotNull} : std::nullopt;
+      if (e.kind == ExprKind::Unary) return e.value == "NOT" ? std::optional{Op::Not} : e.value == "+" ? std::optional{Op::Positive} : e.value == "-" ? std::optional{Op::Negative} : std::nullopt;
       return {};
     }
     if (e.operands.size() != 2 || e.kind != ExprKind::Binary) return {};
     const auto &name = e.value;
-    if (name == "+") return Op::Add;
-    if (name == "-") return Op::Subtract;
-    if (name == "*") return Op::Multiply;
-    if (name == "/") return Op::Divide;
-    if (name == "%") return Op::Modulo;
-    if (name == "AND") return Op::And;
-    if (name == "OR") return Op::Or;
+    if (name == "+") return Op::Add; if (name == "-") return Op::Subtract;
+    if (name == "*") return Op::Multiply; if (name == "/") return Op::Divide;
+    if (name == "%") return Op::Modulo; if (name == "AND") return Op::And; if (name == "OR") return Op::Or;
     if (name == "IS DISTINCT FROM") return Op::Distinct;
     if (name == "IS NOT DISTINCT FROM") return Op::NotDistinct;
     return comparisonOperation(name);
@@ -666,8 +688,7 @@ class Interpreter {
     case Op::IsNotNull: return boolean(!isNull(a));
     case Op::ExactNumeric:
       if (isNull(a) || std::holds_alternative<LocalNumeric>(a)) return a;
-      charge(at,LocalNumeric::storageBytes);
-      return numericValue(a,at);
+      charge(at,LocalNumeric::storageBytes); return numericValue(a,at);
     case Op::TypedNumeric: {
       if (isNull(a)) return a;
       charge(at,LocalNumeric::storageBytes);
@@ -687,22 +708,13 @@ class Interpreter {
     }
     case Op::NumericNegative: {
       if (isNull(a)) return a;
-      charge(at,LocalNumeric::storageBytes);
-      LocalNumeric value;
-      value.subtract(numericValue(a,at));
-      return value;
+      charge(at,LocalNumeric::storageBytes); LocalNumeric value; value.subtract(numericValue(a,at)); return value;
     }
-    case Op::TruthTest:
-      return boolean((truth(a, at) == truth(instruction.literal, at)) != bool(instruction.argument));
-    case Op::Not: {
-      const auto t = truth(a, at);
-      return t == Truth::Null ? a : boolean(t == Truth::False);
+    case Op::TruthTest: return boolean((truth(a, at) == truth(instruction.literal, at)) != bool(instruction.argument));
+    case Op::Not: { const auto t = truth(a, at); return t == Truth::Null ? a : boolean(t == Truth::False); }
+    default: break;
     }
-    default:
-      break;
-    }
-    if (isNull(a)) return a;
-    return evalInteger(instruction, LocalValue{std::int64_t(0)}, a);
+    return isNull(a) ? a : evalInteger(instruction, LocalValue{std::int64_t(0)}, a);
   }
   static bool arithmetic(Op op) {
     return op == Op::Positive || op == Op::Negative || op == Op::Add ||
@@ -795,40 +807,29 @@ class Interpreter {
       return std::move(*result);
     }
     if (op==Op::NumericDivide || op==Op::NumericModulo) {
-      step(at,64);
-      charge(at,LocalNumeric::storageBytes);
+      step(at,64); charge(at,LocalNumeric::storageBytes);
       const auto left=numericValue(a,at), right=numericValue(b,at);
-      if (right==LocalNumeric{})
-        fail(at,"local numeric division by zero",DiagnosticCode::InvalidQueryShape);
+      if (right==LocalNumeric{}) fail(at,"local numeric division by zero",DiagnosticCode::InvalidQueryShape);
       auto result=op==Op::NumericDivide?left.dividedBy(right):left.remainder(right);
       if (!result) fail(at,"local numeric quotient exceeds its decimal range",DiagnosticCode::ResourceLimit);
       return std::move(*result);
     }
     if (arithmetic(op)) return evalInteger(instruction, a, b);
-    if (!limits.binaryTextComparison) {
-      requireNonText(a, at);
-      requireNonText(b, at);
-    }
+    if (!limits.binaryTextComparison) { requireNonText(a, at); requireNonText(b, at); }
     const auto comparison=[&]() {
       if (a.index()==b.index()) return a==b?0:a<b?-1:1;
-      const auto *left=std::get_if<LocalNumeric>(&a);
-      const auto *right=std::get_if<LocalNumeric>(&b);
-      const auto *leftInteger=std::get_if<std::int64_t>(&a);
-      const auto *rightInteger=std::get_if<std::int64_t>(&b);
-      if (left && rightInteger) return left->compare(*rightInteger);
-      if (right && leftInteger) return -right->compare(*leftInteger);
+      const auto *left=std::get_if<LocalNumeric>(&a), *right=std::get_if<LocalNumeric>(&b);
+      const auto *li=std::get_if<std::int64_t>(&a), *ri=std::get_if<std::int64_t>(&b);
+      if (left && ri) return left->compare(*ri); if (right && li) return -right->compare(*li);
       fail(at,"local comparison requires compatible value types",DiagnosticCode::InvalidQueryShape);
     }();
     switch (op) {
     case Op::Equal: case Op::NotDistinct: return boolean(comparison==0);
     case Op::Distinct: case Op::NotEqual: return boolean(comparison!=0);
-    case Op::Less: return boolean(comparison<0);
-    case Op::LessEqual: return boolean(comparison<=0);
-    case Op::Greater: return boolean(comparison>0);
-    case Op::GreaterEqual: return boolean(comparison>=0);
-    default: break;
+    case Op::Less: return boolean(comparison<0); case Op::LessEqual: return boolean(comparison<=0);
+    case Op::Greater: return boolean(comparison>0); case Op::GreaterEqual: return boolean(comparison>=0);
+    default: fail(at, "invalid local scalar operator", DiagnosticCode::InvalidQueryShape);
     }
-    fail(at, "invalid local scalar operator", DiagnosticCode::InvalidQueryShape);
   }
   SubqueryRows &subqueryRows(RelId root, SourceRange origin, std::optional<SubqueryRows> &uncached) {
     if (!working.empty()) {
@@ -1079,7 +1080,7 @@ class Interpreter {
       const auto origin = e.back().origin; auto v = eval(e, {}); e.resize(1); e.front() = {Op::Literal, origin, std::move(v)};
     }
   }
-  std::vector<Scalar> compileAll(const std::vector<ExpressionRef> &keys, const RelNode *input,
+  std::vector<Scalar> compileAll(const std::vector<ModelRef> &keys, const RelNode *input,
                                  bool projected, SourceRange at, const ComputedBindings *aggregate = nullptr) {
     charge(at, keys.size() * sizeof(Scalar));
     std::vector<Scalar> expressions(keys.size());
@@ -1088,6 +1089,30 @@ class Interpreter {
       foldConstant(expressions[i]);
     }
     return expressions;
+  }
+  std::vector<Scalar> compileRexList(const std::vector<RexId> &rexKeys, const RelNode *input,
+                                     bool projected, SourceRange at, const ComputedBindings *agg = nullptr) {
+    charge(at, rexKeys.size() * sizeof(Scalar));
+    std::vector<Scalar> out;
+    if (!agg && !rexKeys.empty()) {
+      auto ctx = makeRexCtx(input, projected, agg);
+      if (compileRexKeyList(ctx, rexKeys, input, at, out)) {
+        for (auto &e : out) foldConstant(e);
+        return out;
+      }
+    }
+    out.resize(rexKeys.size());
+    for (std::size_t i = 0; i < rexKeys.size(); ++i) {
+      const auto mr = refOf(rexKeys[i]);
+      if (mr.query && mr.expression) compileScalar(out[i], mr, input, projected, 0, agg);
+      else {
+        auto ctx = makeRexCtx(input, projected, nullptr);
+        if (!compileRexNode(ctx, rexKeys[i], input, at, out[i], 0))
+          fail(at, "unsupported pure Rex expression in local interpreter");
+      }
+      foldConstant(out[i]);
+    }
+    return out;
   }
   void compatible(const Rows &rows, std::vector<std::size_t> &types, SourceRange at) {
     for (const auto &row : rows) {
@@ -1108,7 +1133,7 @@ class Interpreter {
     std::vector<std::size_t> positions;
     if (sqlite || query.projections.size()!=n.outputs.size()) return positions;
     for (std::size_t i=0;i<query.projections.size();++i) {
-      const auto &e=modelExpression(plan,{query.id,query.projections[i].expression});
+      const auto &e=exprAt({query.id,query.projections[i].expression});
       step(e.origin);
       if (numericType(plan.program.types.get(e.sqlType))) {
         charge(e.origin,sizeof(std::size_t));
@@ -1133,9 +1158,9 @@ class Interpreter {
   Rows values(const RelNode &n) {
     const auto width = n.outputs.size();
     rowBudget(n.origin, width, n.valueCount);
-    if (n.keys.empty() && !n.valueCount) return {};
-    if (n.keys.empty() && !width && n.valueCount == 1) return {LocalRow{}};
-    if (!width || n.keys.size() != width * n.valueCount)
+    if (n.rexKeys.empty() && !n.valueCount) return {};
+    if (n.rexKeys.empty() && !width && n.valueCount == 1) return {LocalRow{}};
+    if (!width || n.rexKeys.size() != width * n.valueCount)
       fail(n.origin, "local VALUES shape is inconsistent", DiagnosticCode::InvalidQueryShape);
     Rows out;
     out.reserve(n.valueCount);
@@ -1144,8 +1169,10 @@ class Interpreter {
       LocalRow row;
       row.reserve(width);
       for (std::size_t j = 0; j < width; ++j) {
+        const RexId rid = n.rexKeys.at(index++);
         Scalar value;
-        compileScalar(value, n.keys.at(index++), nullptr, false);
+        if (!tryCompileRex(rid, nullptr, nullptr, n.origin, value))
+          compileScalar(value, refOf(rid), nullptr, false);
         row.push_back(eval(value, {}));
       }
       out.push_back(std::move(row));
@@ -1166,12 +1193,12 @@ class Interpreter {
     rows.push_back(std::move(row));
   }
   Rows integerSeries(const RelNode &n,std::size_t depth) {
-    if (sqlite || n.inputs.empty() || n.keys.size()<2 || n.keys.size()>3)
+    if (sqlite || n.inputs.empty() || n.rexKeys.size()<2 || n.rexKeys.size()>3)
       fail(n.origin,"invalid local PostgreSQL integer series",DiagnosticCode::InvalidQueryShape);
     const auto &input=plan.nodes.at(n.inputs.front());
     if (n.outputs.size()!=input.outputs.size()+(n.withOrdinality?2:1))
       fail(n.origin,"invalid local integer series output width",DiagnosticCode::InvalidQueryShape);
-    const auto expressions=compileAll(n.keys,&input,false,n.origin);
+    const auto expressions=compileRexList(n.rexKeys,&input,false,n.origin);
     const auto source=execute(n.inputs.front(),depth+1);
     Rows rows;
     for (const auto &row:source) {
@@ -1199,7 +1226,7 @@ class Interpreter {
   }
   Rows unnest(const RelNode &n,std::size_t depth) {
     const auto query=postgresIntegerArrayQuery(plan,n);
-    if (sqlite || n.keys.size()!=1 || (n.inputs.size()!=1 && !query))
+    if (sqlite || n.rexKeys.size()!=1 || (n.inputs.size()!=1 && !query))
       fail(n.origin,"invalid local PostgreSQL array expansion",DiagnosticCode::InvalidQueryShape);
     const auto &inputNode=plan.nodes.at(n.inputs.front());
     const auto &input=inputNode.outputs;
@@ -1229,7 +1256,7 @@ class Interpreter {
       return rows;
     }
     const auto elementBudget=std::min(limits.maxRows,(limits.maxBytes-bytes)/(2*sizeof(std::optional<std::int64_t>)));
-    const auto literal=postgresIntegerArrayLiteral(plan,n.keys.front(),elementBudget,
+    const auto literal=postgresIntegerArrayLiteral(plan,n.rexKeys.front(),elementBudget,
         [&](std::size_t work) { step(n.origin,work); });
     if (literal.status==IntegerArrayStatus::ResourceLimit)
       fail(n.origin,"local array literal exceeds the expansion budget",DiagnosticCode::ResourceLimit);
@@ -1252,27 +1279,30 @@ class Interpreter {
   }
   Rows projection(const RelNode &n, const RelNode &input, Rows rows,
                   const ComputedBindings *computed = nullptr) {
-    if (!computed && n.keys.size() == 1) {
-      const auto &key = modelExpression(plan, n.keys.front());
-      const auto qualifiedStar=[&] {
-        if (key.name.size()!=2) return false;
-        const auto &query=modelQuery(plan,n.query);
-        const auto &first=input.outputs.front();
-        if (first.query!=n.query || first.table>=query.tables.size()) return false;
-        const auto &table=query.tables[first.table];
-        return (table.unpivot || table.pivot) && table.alias==key.name.front() &&
-            std::all_of(input.outputs.begin(),input.outputs.end(),[&](const auto &field) {
-              return field.query==first.query && field.table==first.table;
-            });
-      };
-      if (key.kind == ExprKind::Star && !input.outputs.empty() &&
-          (key.name.empty() || qualifiedStar()) &&
-          n.outputs.size() == input.outputs.size() &&
-          std::equal(n.outputs.begin(), n.outputs.end(), input.outputs.begin(), [](const auto &a, const auto &b) {
-            return a.query == b.query && a.table == b.table && a.name == b.name;
-          })) return rows;
+    if (!computed && n.rexKeys.size() == 1) {
+      const auto mr = refOf(n.rexKeys.front());
+      if (mr.query && mr.expression) {
+        const auto &key = exprAt(mr);
+        const auto qualifiedStar=[&] {
+          if (key.name.size()!=2) return false;
+          const auto &query=modelQuery(plan,n.query);
+          const auto &first=input.outputs.front();
+          if (first.query!=n.query || first.table>=query.tables.size()) return false;
+          const auto &table=query.tables[first.table];
+          return (table.unpivot || table.pivot) && table.alias==key.name.front() &&
+              std::all_of(input.outputs.begin(),input.outputs.end(),[&](const auto &field) {
+                return field.query==first.query && field.table==first.table;
+              });
+        };
+        if (key.kind == ExprKind::Star && !input.outputs.empty() &&
+            (key.name.empty() || qualifiedStar()) &&
+            n.outputs.size() == input.outputs.size() &&
+            std::equal(n.outputs.begin(), n.outputs.end(), input.outputs.begin(), [](const auto &a, const auto &b) {
+              return a.query == b.query && a.table == b.table && a.name == b.name;
+            })) return rows;
+      }
     }
-    if (n.keys.size() != n.outputs.size())
+    if (n.rexKeys.size() != n.outputs.size())
       fail(n.origin, "local projection requires explicit output columns");
     const auto expressions = compileKeys(n, input, false, computed);
     rowBudget(n.origin, expressions.size(), rows.size());
@@ -1289,44 +1319,33 @@ class Interpreter {
   RexCompileContext makeRexCtx(const RelNode *input, bool projected, const ComputedBindings *agg) {
     return {plan, limits, sqlite, [this](SourceRange at) { step(at); }, [this](SourceRange at, std::size_t n) { charge(at, n); },
         [this](Scalar &t, Instruction e) { instruction(t, std::move(e)); }, [](SourceRange at, std::string m) { fail(at, std::move(m)); },
-        [this, input, projected, agg](ExpressionRef mr, Scalar &t, std::size_t d) { compileScalar(t, mr, input, projected, d, agg); }};
+        [this, input, projected, agg](RexId rid, Scalar &t, std::size_t d) {
+          const auto mr = refOf(rid); if (!mr.query || !mr.expression) fail(plan.rex.get(rid).origin, "missing model provenance"); compileScalar(t, mr, input, projected, d, agg); }};
   }
   bool tryCompileRex(RexId id, const RelNode *input, const ComputedBindings *agg, SourceRange origin, Scalar &out, std::size_t depth = 0) {
     if (agg != nullptr) return false;
     auto ctx = makeRexCtx(input, false, agg); return compileRexNode(ctx, id, input, origin, out, depth);
   }
   std::vector<Scalar> compileKeys(const RelNode &n, const RelNode &input, bool projected, const ComputedBindings *agg = nullptr) {
-    if (!agg && !n.rexKeys.empty() && (n.keys.empty() || n.rexKeys.size() == n.keys.size())) {
-      auto ctx = makeRexCtx(&input, projected, agg); std::vector<Scalar> out;
-      if (compileRexKeyList(ctx, n.rexKeys, &input, n.origin, out)) { for (auto &e : out) foldConstant(e); return out; }
-    }
-    return compileAll(n.keys, &input, projected, n.origin, agg);
+    return compileRexList(n.rexKeys, &input, projected, n.origin, agg);
   }
   std::vector<Scalar> compilePredicates(const RelNode &n, const RelNode &input, const ComputedBindings *aggregate = nullptr) {
     if (!sqlite) {
-      if (n.predicates.empty() && !n.rexPredicates.empty()) {
-        for (const RexId rid : n.rexPredicates)
-          if (rid && rid < plan.rex.nodes.size()) {
-            const auto &rn = plan.rex.get(rid);
-            if (rn.typeFamily != TypeFamily::Boolean && rn.typeFamily != TypeFamily::Null && rn.typeFamily != TypeFamily::Unknown)
-              fail(rn.origin, "local predicate requires a Boolean value", DiagnosticCode::InvalidQueryShape);
-          }
-      } else for (auto ref : n.predicates) {
-        const auto &e = modelExpression(plan, ref);
-        if (e.type != ValueType::Boolean && e.type != ValueType::Null && e.type != ValueType::Unknown)
-          fail(e.origin, "local predicate requires a Boolean value", DiagnosticCode::InvalidQueryShape);
-      }
-    }
-    if (!n.rexPredicates.empty() && !aggregate) {
-      std::vector<Scalar> rexCompiled; rexCompiled.reserve(n.rexPredicates.size()); bool ok = true;
       for (const RexId rid : n.rexPredicates) {
-        Scalar script;
-        if (!tryCompileRex(rid, &input, aggregate, n.origin, script)) { ok = false; break; }
-        rexCompiled.push_back(std::move(script));
+        if (!rid || rid >= plan.rex.nodes.size()) continue;
+        const auto mr = refOf(rid);
+        if (mr.query && mr.expression) {
+          const auto &e = exprAt(mr);
+          if (e.type != ValueType::Boolean && e.type != ValueType::Null && e.type != ValueType::Unknown)
+            fail(e.origin, "local predicate requires a Boolean value", DiagnosticCode::InvalidQueryShape);
+        } else {
+          const auto &rn = plan.rex.get(rid);
+          if (rn.typeFamily != TypeFamily::Boolean && rn.typeFamily != TypeFamily::Null && rn.typeFamily != TypeFamily::Unknown)
+            fail(rn.origin, "local predicate requires a Boolean value", DiagnosticCode::InvalidQueryShape);
+        }
       }
-      if (ok) return rexCompiled;
     }
-    return compileAll(n.predicates, &input, false, n.origin, aggregate);
+    return compileRexList(n.rexPredicates, &input, false, n.origin, aggregate);
   }
   bool matches(const std::vector<Scalar> &expressions, const LocalRow &row) {
     bool kept = true;
@@ -1389,17 +1408,17 @@ class Interpreter {
     const auto builtin = builtinOperator(plan.program.sourceDialect, call.name, call.nameQuoted, call.operands.size());
     return builtin && builtin->kind == kind ? builtin : std::nullopt;
   }
-  std::optional<double> literalFraction(ExpressionRef ref) {
-    const auto *value=&modelExpression(plan,ref);
+  std::optional<double> literalFraction(ModelRef ref) {
+    const auto *value=&exprAt(ref);
     const auto &type=plan.program.types.get(value->sqlType);
     if (value->kind==ExprKind::Cast && value->operands.size()==1 &&
         type.family==TypeFamily::Floating && type.bits==64 && !type.arrayDimensions && type.opaqueName.empty())
-      value=&modelExpression(plan,{ref.query,value->operands.front()});
+      value=&exprAt({ref.query,value->operands.front()});
     bool negative=false;
     if (value->kind==ExprKind::Unary && value->operands.size()==1 &&
         (value->value=="+" || value->value=="-")) {
       negative=value->value=="-";
-      value=&modelExpression(plan,{ref.query,value->operands.front()});
+      value=&exprAt({ref.query,value->operands.front()});
     }
     if (value->kind==ExprKind::Null) return {};
     if (value->kind!=ExprKind::Number || value->value.size()>128)
@@ -1411,7 +1430,7 @@ class Interpreter {
       fail(value->origin,"discrete percentile fraction is outside the supported double precision range");
     return negative?-fraction:fraction;
   }
-  AggregateTerm aggregateTerm(ExpressionRef ref, const ModelExpression &expression,
+  AggregateTerm aggregateTerm(ModelRef ref, const ModelExpression &expression,
                               const ModelExpression &call, AggregateKind kind,
                               const RelNode &input, const ComputedBindings *bindings = nullptr) {
     const bool percentile=kind==AggregateKind::PercentileDisc;
@@ -1424,7 +1443,7 @@ class Interpreter {
       // to an enclosing query block. The local operator owns only this block.
       std::vector<ExprId> pending{ref.expression};
       while (!pending.empty()) {
-        const auto &part=modelExpression(plan,{ref.query,pending.back()});
+        const auto &part=exprAt({ref.query,pending.back()});
         pending.pop_back();
         step(part.origin);
         if (part.query || (part.binding && part.binding->scope!=ref.query))
@@ -1433,8 +1452,8 @@ class Interpreter {
       }
     }
     if (!emptyCount) {
-      const ExpressionRef argument{ref.query, call.operands.back()};
-      const auto &arg = modelExpression(plan, argument);
+      const ModelRef argument{ref.query, call.operands.back()};
+      const auto &arg = exprAt(argument);
       const auto &argumentType=plan.program.types.get(arg.sqlType);
       if (!sqlite && kind==AggregateKind::Sum &&
           (signedIntegerBits(argumentType)==64 || numericType(argumentType)))
@@ -1459,8 +1478,8 @@ class Interpreter {
     if (expression.kind == ExprKind::AggregateFilter) {
       if (expression.operands.size() != 2)
         fail(expression.origin, "invalid aggregate FILTER shape", DiagnosticCode::InvalidQueryShape);
-      const ExpressionRef refFilter{ref.query, expression.operands.back()};
-      const auto &predicate = modelExpression(plan, refFilter);
+      const ModelRef refFilter{ref.query, expression.operands.back()};
+      const auto &predicate = exprAt(refFilter);
       if (!sqlite && predicate.type != ValueType::Boolean && predicate.type != ValueType::Null &&
           predicate.type != ValueType::Unknown)
         fail(predicate.origin, "aggregate FILTER requires a Boolean predicate", DiagnosticCode::InvalidQueryShape);
@@ -1469,23 +1488,24 @@ class Interpreter {
     return term;
   }
   std::vector<AggregateTerm> aggregateTerms(const RelNode &project, const RelNode *having,
-      const RelNode &input, ComputedBindings &bindings, std::vector<ExpressionRef> &grouping) {
+      const RelNode &input, ComputedBindings &bindings, std::vector<ModelRef> &grouping) {
     const auto &query = modelQuery(plan, project.query);
-    std::vector<ExpressionRef> work = project.keys;
-    if (having) work.insert(work.end(), having->predicates.begin(), having->predicates.end());
+    std::vector<ModelRef> work;
+    for (RexId rid : project.rexKeys) pushRexWork(rid, work);
+    if (having) for (RexId rid : having->rexPredicates) pushRexWork(rid, work);
     std::set<ExprId> visited;
     std::vector<AggregateTerm> terms;
     while (!work.empty()) {
       const auto ref = work.back();
       work.pop_back();
       if (ref.query != query.id) fail(project.origin, "aggregate term is outside the query block");
-      const auto &expression = modelExpression(plan, ref);
+      const auto &expression = exprAt(ref);
       step(expression.origin);
       if (!visited.insert(ref.expression).second) continue;
       if (expression.kind == ExprKind::Window && !expression.operands.empty()) {
-        const auto &base = modelExpression(plan, {query.id, expression.operands.front()});
+        const auto &base = exprAt({query.id, expression.operands.front()});
         const bool filtered = base.kind == ExprKind::AggregateFilter && base.operands.size() == 2;
-        const auto &call = filtered ? modelExpression(plan, {query.id, base.operands.front()}) : base;
+        const auto &call = filtered ? exprAt({query.id, base.operands.front()}) : base;
         for (auto child : call.operands) work.push_back({query.id, child});
         if (filtered) work.push_back({query.id, base.operands.back()});
         for (auto child = expression.operands.begin() + 1; child != expression.operands.end(); ++child)
@@ -1495,11 +1515,11 @@ class Interpreter {
       const bool filtered = expression.kind == ExprKind::AggregateFilter;
       if (filtered && expression.operands.size() != 2)
         fail(expression.origin, "invalid aggregate FILTER shape", DiagnosticCode::InvalidQueryShape);
-      const auto &call = filtered ? modelExpression(plan, {query.id, expression.operands.front()}) : expression;
+      const auto &call = filtered ? exprAt({query.id, expression.operands.front()}) : expression;
       if (!sqlite && !filtered) {
         const auto scalar = nativeOperator(call, RoutineKind::Scalar);
         if (scalar && scalar->name == "GROUPING") {
-          charge(expression.origin, sizeof(ExpressionRef));
+          charge(expression.origin, sizeof(ModelRef));
           grouping.push_back(ref);
           continue;
         }
@@ -1631,11 +1651,11 @@ class Interpreter {
     }
     return {nullptr, nullptr};
   }
-  std::size_t groupingSlot(ExpressionRef ref, const RelNode &input) {
+  std::size_t groupingSlot(ModelRef ref, const RelNode &input) {
     const auto &query = modelQuery(plan, ref.query);
-    const auto *key = &modelExpression(plan, ref);
+    const auto *key = &exprAt(ref);
     if (key->outputColumn && *key->outputColumn < query.projections.size())
-      key = &modelExpression(plan, {query.id, query.projections[*key->outputColumn].expression});
+      key = &exprAt({query.id, query.projections[*key->outputColumn].expression});
     step(key->origin, input.outputs.size() + 1);
     if (key->kind != ExprKind::Name)
       fail(key->origin, "local GROUP BY requires directly bound columns");
@@ -1644,23 +1664,23 @@ class Interpreter {
   GroupedRows aggregateRows(const RelNode &project, const RelNode &aggregate,
                             const RelNode *having, std::size_t depth) {
     if (aggregate.query != project.query || aggregate.inputs.size() != 1 ||
-        (sqlite && !aggregate.groupingSets.empty()) || (having && having->query != project.query) ||
-        project.keys.size() != project.outputs.size())
+        (sqlite && !aggregate.rexGroupingSets.empty()) || (having && having->query != project.query) ||
+        project.rexKeys.size() != project.outputs.size())
       fail(project.origin, "local aggregation requires explicit projection and simple grouping columns");
     if (having) checkScalarDependencies(*having, 1);
     const auto &input = plan.nodes.at(aggregate.inputs.front());
     ComputedBindings bindings{project.query, {}, std::set<std::size_t>{}};
-    for (auto ref : aggregate.keys) {
-      const auto slot = groupingSlot(ref, input);
+    for (RexId rid : aggregate.rexKeys) {
+      const auto slot = groupingSlot(refOf(rid), input);
       if (bindings.groupedColumns->insert(slot).second)
         charge(aggregate.origin, sizeof(std::size_t) + 3 * sizeof(void *));
     }
-    std::vector<ExpressionRef> grouping;
+    std::vector<ModelRef> grouping;
     const auto terms = aggregateTerms(project, having, input, bindings, grouping);
     std::vector<std::vector<std::size_t>> maskColumns;
     const auto maskBase = input.outputs.size() + terms.size();
     for (auto ref : grouping) {
-      const auto &call = modelExpression(plan, ref);
+      const auto &call = exprAt(ref);
       if (call.operands.empty() || call.operands.size() > 31)
         fail(call.origin, "invalid GROUPING column count", DiagnosticCode::InvalidQueryShape);
       charge(call.origin, sizeof(std::vector<std::size_t>) + (2 + call.operands.size()) * sizeof(std::size_t));
@@ -1723,14 +1743,14 @@ class Interpreter {
         output.push_back(std::move(groupRow));
       }
     };
-    if (aggregate.groupingSets.empty()) {
+    if (aggregate.rexGroupingSets.empty()) {
       charge(aggregate.origin, bindings.groupedColumns->size() * sizeof(std::size_t));
       const std::vector<std::size_t> slots(bindings.groupedColumns->begin(), bindings.groupedColumns->end());
       appendGroups(slots);
-    } else for (const auto &set : aggregate.groupingSets) {
+    } else for (const auto &set : aggregate.rexGroupingSets) {
       charge(aggregate.origin, set.size() * sizeof(std::size_t));
       std::vector<std::size_t> slots;
-      for (auto ref : set) slots.push_back(groupingSlot(ref, input));
+      for (RexId rid : set) slots.push_back(groupingSlot(refOf(rid), input));
       std::sort(slots.begin(), slots.end());
       slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
       appendGroups(slots);
@@ -1762,7 +1782,7 @@ class Interpreter {
         4 * sizeof(void *) + sizeof(std::size_t);
     const bool preferLeft = n.join == JoinKind::Inner && left.size() < right.size();
     const auto hashRows = preferLeft ? left.size() : right.size();
-    if (!sqlite && !n.predicates.empty() && n.predicates.size() <= leftSlots.size() &&
+    if (!sqlite && !n.rexPredicates.empty() && n.rexPredicates.size() <= leftSlots.size() &&
         left.size() >= 16 && right.size() >= 16 &&
         hashRows <= (limits.maxBytes - bytes) / (2 * entryBytes)) {
       const auto slot = [](const RelNode &input, const ColumnRef &key) -> std::optional<std::size_t> {
@@ -1775,7 +1795,7 @@ class Interpreter {
         }
         return found;
       };
-      for (auto predicate : n.predicates) {
+      for (auto predicate : n.rexPredicates) {
         const auto equality = integerEqualityColumns(plan, predicate, IntegerEquality::ExactSigned);
         if (!equality) break;
         auto l = slot(lhs, equality->first), r = slot(rhs, equality->second);
@@ -1788,7 +1808,7 @@ class Interpreter {
         rightSlots[keyCount] = *r;
         ++keyCount;
       }
-      if (keyCount != n.predicates.size()) keyCount = 0;
+      if (keyCount != n.rexPredicates.size()) keyCount = 0;
     }
     const auto integerKey = [&](const LocalRow &row, const auto &slots) -> std::optional<JoinKey> {
       JoinKey key{};
@@ -1879,7 +1899,7 @@ class Interpreter {
   }
   Rows correlate(const RelNode &join,std::size_t depth) {
     if (sqlite || join.inputs.size()!=2 || join.distinct || !join.correlated ||
-        !join.predicates.empty() || (join.join!=JoinKind::Cross && join.join!=JoinKind::Left))
+        !join.rexPredicates.empty() || (join.join!=JoinKind::Cross && join.join!=JoinKind::Left))
       fail(join.origin,"local LATERAL requires a PostgreSQL CROSS or LEFT dependent join");
     const auto &left=plan.nodes.at(join.inputs[0]);
     const auto &right=plan.nodes.at(join.inputs[1]);
@@ -1915,8 +1935,7 @@ class Interpreter {
     if (sqlite || !fields)
       fail(join.origin,"local membership requires verified PostgreSQL signed integer or Boolean keys");
     const auto &keys=*join.membershipKeys;
-    const auto &right=modelExpression(plan,keys.right);
-    const auto width=signedIntegerBits(plan.program.types.get(right.sqlType));
+    const auto width=signedIntegerBits(plan.program.types.get(rexExprSqlType(plan,keys.right)));
     const auto keyOf = [&](const LocalValue &value) -> std::optional<std::int64_t> {
       if (std::holds_alternative<std::monostate>(value)) return {};
       if (width) {
@@ -1940,7 +1959,7 @@ class Interpreter {
     RelationKeySet keysAtSource;
     if (relations && width && !nullAware && !(mark && join.distinct) && plan.nodes.at(join.inputs.back()).kind==RelKind::Scan && outer.size()<=RelationKeySet::maxKeys) {
       charge(join.origin,sizeof(RelationKeySet::Column)+outer.size()*sizeof(RelationKeySet::Key));
-      keysAtSource.columns.push_back({right.binding->column,*width}); keysAtSource.keys.reserve(outer.size());
+      keysAtSource.columns.push_back({rexBindingInfo(plan,keys.right)->column,*width}); keysAtSource.keys.reserve(outer.size());
       for (const auto &row:outer) {
         step(join.origin); if (const auto value=keyOf(row.at(leftOrdinal)); value && fitsSignedInteger(*value, *width)) keysAtSource.keys.push_back({*value,0,0,0});
       }
@@ -2123,7 +2142,7 @@ class Interpreter {
     return false;
   }
   Rows sort(const RelNode &n, const RelNode &input, Rows rows) {
-    if (n.keys.size() != n.descending.size() || n.keys.size() != n.nullOrdering.size())
+    if (n.rexKeys.size() != n.descending.size() || n.rexKeys.size() != n.nullOrdering.size())
       fail(n.origin, "invalid local sort key shape", DiagnosticCode::InvalidQueryShape);
     const auto expressions = compileKeys(n, input, true);
     const auto keys = evaluateKeys(expressions, rows, n.origin);
@@ -2170,8 +2189,8 @@ class Interpreter {
     bool sumZero=false;
     bool ignoreNulls=false;
   };
-  std::size_t windowIntegerArgument(ExpressionRef ref, bool allowZero = false) {
-    const auto &arg = modelExpression(plan, ref);
+  std::size_t windowIntegerArgument(ModelRef ref, bool allowZero = false) {
+    const auto &arg = exprAt(ref);
     const auto *message = allowZero ? "local window offset requires a nonnegative 32-bit integer literal"
                                     : "local window position requires a positive 32-bit integer literal";
     if (arg.kind != ExprKind::Number)
@@ -2181,9 +2200,9 @@ class Interpreter {
       fail(arg.origin, message);
     return static_cast<std::size_t>(number);
   }
-  void compileWindowInteger(Scalar &output,ExpressionRef ref,const RelNode &input,
+  void compileWindowInteger(Scalar &output,ModelRef ref,const RelNode &input,
                             const ComputedBindings &bindings,std::string_view operation) {
-    const auto &argument=modelExpression(plan,ref);
+    const auto &argument=exprAt(ref);
     const auto bits=signedIntegerBits(plan.program.types.get(argument.sqlType));
     if (argument.kind!=ExprKind::Null && (!bits || *bits>32))
       fail(argument.origin,"local PostgreSQL "+std::string(operation)+" requires a signed integer argument");
@@ -2199,14 +2218,14 @@ class Interpreter {
            DiagnosticCode::InvalidQueryShape);
     return *number;
   }
-  Scalar directWindowValue(ExpressionRef ref, const RelNode &input, const ComputedBindings &bindings) {
+  Scalar directWindowValue(ModelRef ref, const RelNode &input, const ComputedBindings &bindings) {
     Scalar scalar;
     compileScalar(scalar, ref, &input, false, 0, &bindings);
     if (scalar.size() != 1 || (scalar.front().op != Op::Load && scalar.front().op != Op::Literal))
-      fail(modelExpression(plan, ref).origin, "local window value requires a literal or an already computed input");
+      fail(exprAt(ref).origin, "local window value requires a literal or an already computed input");
     return scalar;
   }
-  WindowFrame windowFrame(ExpressionRef ref, const ModelExpression &e, std::size_t offset) {
+  WindowFrame windowFrame(ModelRef ref, const ModelExpression &e, std::size_t offset) {
     const auto &spec = *e.extraOrEmpty().window;
     if (spec.frameUnit.empty() && offset == e.operands.size()) return {};
     if (spec.frameUnit != "ROWS" && spec.frameUnit != "GROUPS" && spec.frameUnit != "RANGE")
@@ -2240,13 +2259,13 @@ class Interpreter {
     }
     return frame;
   }
-  WindowTerm windowTerm(ExpressionRef ref, const ModelExpression &e, const RelNode &input,
+  WindowTerm windowTerm(ModelRef ref, const ModelExpression &e, const RelNode &input,
                         const ComputedBindings &bindings) {
     if (!e.extraOrEmpty().window || e.operands.size() < 1 + e.extraOrEmpty().window->partitions + e.extraOrEmpty().window->ordering.size())
       fail(e.origin, "invalid local window shape", DiagnosticCode::InvalidQueryShape);
-    const auto &base = modelExpression(plan, {ref.query, e.operands.front()});
+    const auto &base = exprAt({ref.query, e.operands.front()});
     const bool filtered = base.kind == ExprKind::AggregateFilter && base.operands.size() == 2;
-    const auto &call = filtered ? modelExpression(plan, {ref.query, base.operands.front()}) : base;
+    const auto &call = filtered ? exprAt({ref.query, base.operands.front()}) : base;
     WindowTerm term{Ranking::RowNumber, e.origin, {}, {}, {}, {}, {}};
     term.ignoreNulls = e.extraOrEmpty().windowNullTreatment && e.extraOrEmpty().windowNullTreatment->mode == WindowNullTreatment::Ignore;
     const auto frameOffset = 1 + e.extraOrEmpty().window->partitions + e.extraOrEmpty().window->ordering.size();
@@ -2259,7 +2278,7 @@ class Interpreter {
         fail(e.origin, "local ranking currently requires an implicit frame");
       if (window->name == "NTILE") {
         TileBuckets buckets;
-        const ExpressionRef count{ref.query,call.operands.front()};
+        const ModelRef count{ref.query,call.operands.front()};
         if (sqlite) buckets.count=windowIntegerArgument(count);
         else compileWindowInteger(buckets.countExpression,count,input,bindings,"NTILE");
         term.function=std::move(buckets);
@@ -2271,7 +2290,7 @@ class Interpreter {
       FrameValue value;
       value.value = directWindowValue({ref.query, call.operands.front()}, input, bindings);
       if (window->name == "NTH_VALUE") {
-        const ExpressionRef position{ref.query,call.operands[1]};
+        const ModelRef position{ref.query,call.operands[1]};
         if (sqlite) value.position=windowIntegerArgument(position);
         else compileWindowInteger(value.positionExpression,position,input,bindings,"NTH_VALUE");
       }
@@ -2282,18 +2301,18 @@ class Interpreter {
       if (!defaultFrame)
         fail(e.origin, "local LAG and LEAD currently require an implicit frame");
       OffsetValue value;
-      const ExpressionRef refValue{ref.query, call.operands.front()};
+      const ModelRef refValue{ref.query, call.operands.front()};
       value.value = directWindowValue(refValue, input, bindings);
       value.following = window->name == "LEAD";
       if (call.operands.size() >= 2) {
-        const ExpressionRef offset{ref.query,call.operands[1]};
+        const ModelRef offset{ref.query,call.operands[1]};
         if (sqlite) value.offset=windowIntegerArgument(offset,true);
         else compileWindowInteger(value.offsetExpression,offset,input,bindings,"LAG/LEAD offset");
       }
       if (call.operands.size() == 3) {
-        const ExpressionRef refDefault{ref.query, call.operands[2]};
-        const auto &argument = modelExpression(plan, refValue);
-        const auto &fallback = modelExpression(plan, refDefault);
+        const ModelRef refDefault{ref.query, call.operands[2]};
+        const auto &argument = exprAt(refValue);
+        const auto &fallback = exprAt(refDefault);
         const auto supported = [](ValueType type) {
           return type == ValueType::Null || type == ValueType::Integer || type == ValueType::Boolean;
         };
@@ -2313,14 +2332,14 @@ class Interpreter {
           aggregate->name=="AVG"?AggregateKind::Average:aggregate->name=="MIN"?AggregateKind::Min:
           aggregate->name=="MAX"?AggregateKind::Max:AggregateKind::Sum;
       if (!sqlite && (kind==AggregateKind::Min || kind==AggregateKind::Max) && call.operands.size()==1) {
-        const auto &argument=modelExpression(plan,{ref.query,call.operands.front()});
+        const auto &argument=exprAt({ref.query,call.operands.front()});
         if (argument.kind!=ExprKind::Null && !signedIntegerBits(plan.program.types.get(argument.sqlType)))
           fail(argument.origin,"local window MIN/MAX requires a signed integer input");
       }
       term.function=aggregateTerm(ref,base,call,kind,input,&bindings);
       term.frame = windowFrame(ref, e, frameOffset);
     }
-    std::vector<ExpressionRef> partitions, ordering;
+    std::vector<ModelRef> partitions, ordering;
     for (std::size_t i = 0; i < e.extraOrEmpty().window->partitions; ++i)
       partitions.push_back({ref.query, e.operands[1 + i]});
     for (std::size_t i = 0; i < e.extraOrEmpty().window->ordering.size(); ++i) {
@@ -2766,12 +2785,13 @@ class Interpreter {
     auto &rows = data.rows;
     const auto width = data.schema.outputs.size() + bindings.terms.size();
     std::vector<WindowTerm> terms;
-    std::vector<ExpressionRef> work = project.keys;
+    std::vector<ModelRef> work;
+    for (RexId rid : project.rexKeys) pushRexWork(rid, work);
     std::set<ExprId> visited;
     while (!work.empty()) {
       const auto ref = work.back();
       work.pop_back();
-      const auto &e = modelExpression(plan, ref);
+      const auto &e = exprAt(ref);
       step(e.origin);
       if (ref.query != project.query || !visited.insert(ref.expression).second) continue;
       if (e.kind == ExprKind::Window) {
@@ -2788,15 +2808,16 @@ class Interpreter {
     charge(window.origin,completed.size());
     for (const auto &group:window.windowGroups) {
       std::optional<WindowOrder> order;
-      for (auto ref:group.functions) {
+      for (RexId rid:group.functions) {
         step(window.origin);
+        const auto ref=refOf(rid);
         if (ref.query!=project.query) continue;
         const auto slot=bindings.terms.find(ref.expression);
         if (slot==bindings.terms.end() || slot->second<width || slot->second-width>=terms.size()) continue;
         const auto term=slot->second-width;
         if (completed[term]) continue;
         terms[term].sumZero=std::any_of(window.nonNullWindowSums.begin(),window.nonNullWindowSums.end(),
-            [&](const auto &proof){return proof.query==ref.query && proof.expression==ref.expression;});
+            [&](RexId proof){return rexSameRef(plan,proof,rid);});
         if (!order) order=orderWindow(terms[term],rows);
         windowRows(terms[term],*order,rows,slot->second);
         completed[term]=true;
@@ -2816,7 +2837,7 @@ class Interpreter {
     const auto binding=[&](ExprId id) -> std::optional<std::uint64_t> {
       if (sqlite || !parameters || !id)
         fail(n.origin,"local pagination requires nonnegative integer literals or prepared parameters");
-      const auto &expression=modelExpression(plan,{query.id,id});
+      const auto &expression=exprAt({query.id,id});
       const auto *value=parameterBinding(expression);
       if (!value) fail(expression.origin,"local pagination requires a direct prepared parameter");
       if (isNull(*value)) return {};
@@ -2828,7 +2849,7 @@ class Interpreter {
     Pagination page;
     page.offset=n.rowOffset ? static_cast<std::uint64_t>(*n.rowOffset) : binding(query.offset).value_or(0);
     if (n.rowLimit) page.limit=static_cast<std::uint64_t>(*n.rowLimit);
-    else if (!n.keys.empty()) page.limit=binding(query.limit);
+    else if (!n.rexKeys.empty()) page.limit=binding(query.limit);
     return page;
   }
 
@@ -2838,10 +2859,10 @@ class Interpreter {
     if (!page.limit || *page.limit>=rows.size()) return rows;
     auto end=static_cast<std::size_t>(*page.limit);
     if (n.withTies && end > 0) {
-      if (input.kind != RelKind::Sort || input.inputs.size() != 1 || input.keys.empty())
+      if (input.kind != RelKind::Sort || input.inputs.size() != 1 || input.rexKeys.empty())
         fail(n.origin, "local WITH TIES needs an ordered input", DiagnosticCode::InvalidQueryShape);
       const auto &schema = plan.nodes.at(input.inputs.front());
-      const auto keys = compileAll(input.keys, &schema, true, input.origin);
+      const auto keys = compileRexList(input.rexKeys, &schema, true, input.origin);
       charge(n.origin, keys.size() * sizeof(LocalValue));
       LocalRow last;
       last.reserve(keys.size());
@@ -2897,7 +2918,7 @@ class Interpreter {
       }
       const bool star = query.tableQuery != TableQuerySyntax::None ||
           std::any_of(query.projections.begin(), query.projections.end(), [&](const auto &slot) {
-            return modelExpression(plan, {query.id,slot.expression}).kind == ExprKind::Star;
+            return exprAt({query.id,slot.expression}).kind == ExprKind::Star;
           });
       if (!star) continue;
       for (auto input = scanColumns.lower_bound({query.id,0});
@@ -2905,29 +2926,29 @@ class Interpreter {
         std::fill(input->second.begin(), input->second.end(), true);
     }
   }
-  std::optional<std::size_t> scanColumn(ExpressionRef ref,const RelNode &scan) {
+  std::optional<std::size_t> scanColumn(ModelRef ref,const RelNode &scan) {
     if (sqlite || scan.kind!=RelKind::Scan || !scan.table || scan.query!=ref.query) return {};
     const auto &q=modelQuery(plan,scan.query);
     if (!q.catalogChecked || *scan.table>=q.tables.size()) return {};
     const auto &binding=q.tables[*scan.table];
     if (binding.pivot || binding.unpivot || !binding.definition) return {};
     const auto &table=*binding.definition;
-    const auto &e=modelExpression(plan,ref);
+    const auto &e=exprAt(ref);
     if (!table.complete || table.kind!=ObjectKind::Table || e.kind!=ExprKind::Name ||
         !e.binding || e.localSymbol || e.outputColumn || !e.extraOrEmpty().coalescedBindings.empty() ||
         e.binding->scope!=scan.query || e.binding->table!=*scan.table ||
         e.binding->column>=table.columns.size()) return {};
     return e.binding->column;
   }
-  std::optional<std::size_t> scanExactColumn(ExpressionRef ref,const RelNode &scan,bool allowNumeric=true) {
+  std::optional<std::size_t> scanExactColumn(ModelRef ref,const RelNode &scan,bool allowNumeric=true) {
     const auto ordinal=scanColumn(ref,scan);
     if (!ordinal) return {};
     const auto &table=*modelQuery(plan,scan.query).tables[*scan.table].definition;
     const auto &type=table.columns[*ordinal].sqlType;
     return type && (signedIntegerBits(*type) || (allowNumeric && numericType(*type))) ? ordinal : std::nullopt;
   }
-  std::optional<RelationKeySet> scanMembershipKeys(ExpressionRef ref,const RelNode &scan) {
-    const auto &predicate=modelExpression(plan,ref);
+  std::optional<RelationKeySet> scanMembershipKeys(ModelRef ref,const RelNode &scan) {
+    const auto &predicate=exprAt(ref);
     const bool list=predicate.kind==ExprKind::In && predicate.value=="IN" &&
                     predicate.operands.size()>1 && predicate.operands.size()<=257;
     const bool quantified=predicate.kind==ExprKind::Quantified && predicate.operands.size()==2 &&
@@ -2950,11 +2971,11 @@ class Interpreter {
     if (list) {
       for (std::size_t i=1;i<predicate.operands.size();++i) {
         step(predicate.origin);
-        const ExpressionRef item{ref.query,predicate.operands[i]};
-        const auto &expression=modelExpression(plan,item);
+        const ModelRef item{ref.query,predicate.operands[i]};
+        const auto &expression=exprAt(item);
         if (expression.kind==ExprKind::Null) continue;
         if (!signedIntegerBits(plan.program.types.get(expression.sqlType))) return {};
-        auto value=exactIntegerLiteral(plan,item);
+        auto value=exactIntLiteral(item);
         if (const auto *bound=parameterBinding(expression)) {
           if (isNull(*bound)) continue;
           const auto *integer=std::get_if<std::int64_t>(bound);
@@ -2964,14 +2985,16 @@ class Interpreter {
         if (!value || !add(*value)) return {};
       }
     } else {
-      const ExpressionRef source{ref.query,predicate.operands.back()};
-      const auto &array=modelExpression(plan,source);
+      const ModelRef source{ref.query,predicate.operands.back()};
+      const auto &array=exprAt(source);
       const auto &body=array.kind==ExprKind::Cast && array.operands.size()==1?
-          modelExpression(plan,{ref.query,array.operands.front()}):array;
+          exprAt({ref.query,array.operands.front()}):array;
       // Bracket arrays and typed NULL do not depend on PostgreSQL's
       // session-specific parsing of textual array values.
       if (body.kind!=ExprKind::ArrayConstructor && body.kind!=ExprKind::Null) return {};
-      const auto literal=postgresIntegerArrayLiteral(plan,source,256,[&](auto work) {step(predicate.origin,work);});
+      const auto sourceRid=arrayRexId(source,predicate.origin);
+      if (!sourceRid) return {};
+      const auto literal=postgresIntegerArrayLiteral(plan,sourceRid,256,[&](auto work) {step(predicate.origin,work);});
       if (literal.status!=IntegerArrayStatus::Ready) return {};
       for (const auto &value:literal.elements)
         if (value && !add(*value)) return {};
@@ -2979,33 +3002,33 @@ class Interpreter {
     charge(predicate.origin,sizeof(RelationKeySet)+keys.keys.size()*sizeof(RelationKeySet::Key));
     return keys;
   }
-  std::optional<std::int64_t> scanIntegerLiteral(ExpressionRef ref) {
-    const auto &value=modelExpression(plan,ref);
+  std::optional<std::int64_t> scanIntegerLiteral(ModelRef ref) {
+    const auto &value=exprAt(ref);
     if (!signedIntegerBits(plan.program.types.get(value.sqlType))) return {};
     if (value.kind==ExprKind::Number) return exactIntegerText(value.value);
     if (value.kind==ExprKind::Unary && value.operands.size()==1 &&
         (value.value=="+" || value.value=="-")) {
-      const auto &literal=modelExpression(plan,{ref.query,value.operands.front()});
+      const auto &literal=exprAt({ref.query,value.operands.front()});
       if (literal.kind==ExprKind::Number && literal.value.size()<=19)
         return exactIntegerText(value.value=="-" ? "-"+literal.value : literal.value);
     }
     return {};
   }
-  std::optional<LocalNumeric> scanNumericLiteral(ExpressionRef ref) {
-    const auto &value=modelExpression(plan,ref);
+  std::optional<LocalNumeric> scanNumericLiteral(ModelRef ref) {
+    const auto &value=exprAt(ref);
     if (!numericType(plan.program.types.get(value.sqlType))) return {};
     if (value.kind==ExprKind::Number && value.value.size()<=128)
       return LocalNumeric::parse(value.value);
     if (value.kind==ExprKind::Unary && value.operands.size()==1 && (value.value=="+" || value.value=="-")) {
-      const auto &literal=modelExpression(plan,{ref.query,value.operands.front()});
+      const auto &literal=exprAt({ref.query,value.operands.front()});
       if (literal.kind==ExprKind::Number && literal.value.size()<=128)
         return LocalNumeric::parse(value.value=="-"?"-"+literal.value:literal.value);
     }
     return {};
   }
-  std::optional<RelationPredicate> scanPredicate(ExpressionRef ref, const RelNode &scan) {
+  std::optional<RelationPredicate> scanPredicate(ModelRef ref, const RelNode &scan) {
     const auto column=[&](ExprId id) { return scanExactColumn({ref.query,id},scan); };
-    const auto &e=modelExpression(plan,ref);
+    const auto &e=exprAt(ref);
     if (e.kind==ExprKind::IsNull && e.operands.size()==1 &&
         (e.value=="IS NULL" || e.value=="IS NOT NULL")) {
       const auto index=scanColumn({ref.query,e.operands.front()},scan);
@@ -3017,8 +3040,8 @@ class Interpreter {
     const bool reversed=!index;
     if (reversed) index=column(e.operands[1]);
     if (!index) return {};
-    const ExpressionRef constant{ref.query,e.operands[reversed?0:1]};
-    const auto &value=modelExpression(plan,constant);
+    const ModelRef constant{ref.query,e.operands[reversed?0:1]};
+    const auto &value=exprAt(constant);
     const auto &type=plan.program.types.get(value.sqlType);
     const auto &table=*modelQuery(plan,scan.query).tables[*scan.table].definition;
     const bool numericColumn=numericType(*table.columns[*index].sqlType);
@@ -3046,21 +3069,21 @@ class Interpreter {
     else return {};
     return RelationPredicate{*index,kind,number.value_or(0),null,std::move(numeric)};
   }
-  std::optional<RelationKeySet> scanDisjunctionKeys(ExpressionRef root,const RelNode &scan) {
-    const auto &expression=modelExpression(plan,root);
+  std::optional<RelationKeySet> scanDisjunctionKeys(ModelRef root,const RelNode &scan) {
+    const auto &expression=exprAt(root);
     if (expression.kind!=ExprKind::Binary || expression.value!="OR") return {};
     std::optional<RelationKeySet> combined;
-    std::vector<ExpressionRef> pending{root};
-    charge(expression.origin,sizeof(ExpressionRef));
+    std::vector<ModelRef> pending{root};
+    charge(expression.origin,sizeof(ModelRef));
     std::size_t visited=0;
     while (!pending.empty()) {
       if (++visited>2*RelationKeySet::maxKeys-1) return {};
       const auto ref=pending.back();
       pending.pop_back();
-      const auto &arm=modelExpression(plan,ref);
+      const auto &arm=exprAt(ref);
       step(arm.origin);
       if (arm.kind==ExprKind::Binary && arm.value=="OR" && arm.operands.size()==2) {
-        charge(arm.origin,2*sizeof(ExpressionRef));
+        charge(arm.origin,2*sizeof(ModelRef));
         pending.push_back({ref.query,arm.operands.back()});
         pending.push_back({ref.query,arm.operands.front()});
         continue;
@@ -3102,12 +3125,14 @@ class Interpreter {
   };
   std::optional<ScanRestrictions> scanRestrictions(const RelNode &filter, const RelNode &scan,
                                                    bool allowMembership = true) {
-    if (filter.query != scan.query || filter.inputs.size() != 1 || filter.predicates.size() > 64) return {};
+    if (filter.query != scan.query || filter.inputs.size() != 1 || filter.rexPredicates.size() > 64) return {};
     ScanRestrictions out;
     std::map<std::size_t, RelationKeySet> byColumn;
-    charge(filter.origin, filter.predicates.size() * sizeof(RelationPredicate));
-    for (auto ref : filter.predicates) {
+    charge(filter.origin, filter.rexPredicates.size() * sizeof(RelationPredicate));
+    for (RexId rid : filter.rexPredicates) {
       step(filter.origin);
+      const auto ref = refOf(rid);
+      if (!ref.query || !ref.expression) return {};
       if (auto predicate = scanPredicate(ref, scan)) {
         out.predicates.push_back(std::move(*predicate));
         continue;
@@ -3142,8 +3167,8 @@ class Interpreter {
   using JoinPredicates = std::array<std::vector<RelationPredicate>, 2>;
   JoinPredicates joinScanPredicates(const RelNode &n, const RelNode *where) {
     if (!relations || sqlite || n.inputs.size() != 2 || n.fixedOrder || n.distinct || n.correlated ||
-        n.predicates.size() > 64 || (n.join != JoinKind::Inner && n.join != JoinKind::Left &&
-                                    n.join != JoinKind::Right && n.join != JoinKind::Cross)) return {};
+        n.rexPredicates.size() > 64 || (n.join != JoinKind::Inner && n.join != JoinKind::Left &&
+                                     n.join != JoinKind::Right && n.join != JoinKind::Cross)) return {};
     const auto &left = plan.nodes.at(n.inputs[0]);
     const auto &right = plan.nodes.at(n.inputs[1]);
     if (left.kind != RelKind::Scan || right.kind != RelKind::Scan || !left.table || !right.table ||
@@ -3157,7 +3182,8 @@ class Interpreter {
       const auto &type = table->columns[binding.column].sqlType;
       return type && signedIntegerBits(*type) == 32;
     };
-    const auto side = [&](ExpressionRef ref) -> std::optional<std::pair<std::size_t, RelationPredicate>> {
+    const auto side = [&](ModelRef ref) -> std::optional<std::pair<std::size_t, RelationPredicate>> {
+      if (!ref.query || !ref.expression) return {};
       if (auto predicate = scanPredicate(ref, left)) return std::make_pair(0u, *predicate);
       if (auto predicate = scanPredicate(ref, right)) return std::make_pair(1u, *predicate);
       return {};
@@ -3165,9 +3191,10 @@ class Interpreter {
     JoinPredicates on;
     using ColumnPair = std::array<std::size_t, 2>;
     std::vector<ColumnPair> equalityKeys;
-    charge(n.origin, n.predicates.size() * (sizeof(RelationPredicate) + sizeof(ColumnPair)));
-    for (auto ref : n.predicates) {
+    charge(n.origin, n.rexPredicates.size() * (sizeof(RelationPredicate) + sizeof(ColumnPair)));
+    for (RexId rid : n.rexPredicates) {
       step(n.origin);
+      const auto ref = refOf(rid);
       if (const auto predicate = side(ref)) {
         const auto i = predicate->first;
         // Preserved-side conditions affect whether a row matches, not
@@ -3176,23 +3203,23 @@ class Interpreter {
           on[i].push_back(predicate->second);
         continue;
       }
-      const auto equal = integerEqualityColumns(plan, ref, IntegerEquality::ExactSigned);
-      if (ref.query != n.query || !equal ||
+      const auto equal = integerEqualityColumns(plan, rid, IntegerEquality::ExactSigned);
+      if (ref.query != n.query || !ref.expression || !equal ||
           !((equal->first.table == *left.table && equal->second.table == *right.table) ||
             (equal->second.table == *left.table && equal->first.table == *right.table))) return {};
-      const auto &test = modelExpression(plan, ref);
-      const auto &a = *modelExpression(plan, {ref.query, test.operands[0]}).binding;
-      const auto &b = *modelExpression(plan, {ref.query, test.operands[1]}).binding;
+      const auto &test = exprAt(ref);
+      const auto &a = *exprAt({ref.query, test.operands[0]}).binding;
+      const auto &b = *exprAt({ref.query, test.operands[1]}).binding;
       if (int32Column(a) && int32Column(b))
         equalityKeys.push_back(a.table == *left.table ? ColumnPair{a.column, b.column}
                                                       : ColumnPair{b.column, a.column});
     }
     JoinPredicates restriction;
-    if (where && where->query == n.query && where->predicates.size() <= 64) {
-      charge(where->origin, where->predicates.size() * sizeof(RelationPredicate));
-      for (auto ref : where->predicates) {
+    if (where && where->query == n.query && where->rexPredicates.size() <= 64) {
+      charge(where->origin, where->rexPredicates.size() * sizeof(RelationPredicate));
+      for (RexId rid : where->rexPredicates) {
         step(where->origin);
-        const auto predicate = side(ref);
+        const auto predicate = side(refOf(rid));
         if (!predicate) {
           restriction = {};
           break;
@@ -3240,8 +3267,8 @@ class Interpreter {
     return on;
   }
   std::optional<RelationKeySet> lookupJoinKeys(const RelNode &join, const Rows &leftRows) {
-    if (!relations || join.fixedOrder || join.correlated || join.distinct || join.predicates.empty() ||
-        join.predicates.size()>RelationKeySet::maxWidth ||
+    if (!relations || join.fixedOrder || join.correlated || join.distinct || join.rexPredicates.empty() ||
+        join.rexPredicates.size()>RelationKeySet::maxWidth ||
         join.inputs.size() != 2 || (join.join != JoinKind::Inner && join.join != JoinKind::Left) ||
         leftRows.size()>RelationKeySet::maxKeys) return {};
     const auto &left = plan.nodes.at(join.inputs[0]), &right = plan.nodes.at(join.inputs[1]);
@@ -3249,14 +3276,16 @@ class Interpreter {
     const auto &query=modelQuery(plan,right.query);
     std::array<std::size_t,RelationKeySet::maxWidth> sourceOrdinals{};
     RelationKeySet result;
-    charge(join.origin, join.predicates.size()*sizeof(RelationKeySet::Column)+
+    charge(join.origin, join.rexPredicates.size()*sizeof(RelationKeySet::Column)+
                        leftRows.size()*sizeof(RelationKeySet::Key));
-    for(auto ref:join.predicates) {
+    for(RexId rid:join.rexPredicates) {
       step(join.origin);
-      const auto &predicate=modelExpression(plan,ref);
+      const auto ref=refOf(rid);
+      if(!ref.query || !ref.expression) return {};
+      const auto &predicate=exprAt(ref);
       if(predicate.kind!=ExprKind::Binary || predicate.value!="=" || predicate.operands.size()!=2)
         return {};
-      const ExpressionRef a{ref.query,predicate.operands[0]}, b{ref.query,predicate.operands[1]};
+      const ModelRef a{ref.query,predicate.operands[0]}, b{ref.query,predicate.operands[1]};
       auto source=scanExactColumn(a,left,false);
       auto target=scanExactColumn(b,right,false);
       if(!source || !target) {
@@ -3306,12 +3335,12 @@ class Interpreter {
       return {};
     const auto &sort = plan.nodes.at(limit.inputs.front());
     if (sort.kind != RelKind::Sort || sort.query != limit.query || sort.inputs.size() != 1 ||
-        sort.keys.empty() || sort.keys.size() != sort.descending.size() ||
-        sort.keys.size() != sort.nullOrdering.size())
+        sort.rexKeys.empty() || sort.rexKeys.size() != sort.descending.size() ||
+        sort.rexKeys.size() != sort.nullOrdering.size())
       return {};
     const auto &project = plan.nodes.at(sort.inputs.front());
     if (project.kind != RelKind::Project || project.query != sort.query || project.inputs.size() != 1 ||
-        project.keys.empty() || project.keys.size() != project.outputs.size())
+        project.rexKeys.empty() || project.rexKeys.size() != project.outputs.size())
       return {};
     auto source = project.inputs.front();
     const auto &below = plan.nodes.at(source);
@@ -3333,25 +3362,29 @@ class Interpreter {
           !relations->supportsOrderedFilters(*bound.definition,filters->predicates)) return {};
     }
 
-    charge(limit.origin, project.keys.size() * (sizeof(std::size_t) + sizeof(char)) +
-                         sort.keys.size() * sizeof(RelationOrderKey));
+    charge(limit.origin, project.rexKeys.size() * (sizeof(std::size_t) + sizeof(char)) +
+                         sort.rexKeys.size() * sizeof(RelationOrderKey));
     std::vector<std::size_t> ordinals;
-    for (auto ref : project.keys) {
-      const auto &column = modelExpression(plan, ref);
+    for (RexId rid : project.rexKeys) {
+      const auto ref = refOf(rid);
+      if (!ref.query || !ref.expression) return {};
+      const auto &column = exprAt(ref);
       step(column.origin);
-      if (!boundScalarColumn(plan, ref) || column.binding->table != *scan.table ||
+      if (!boundScalarColumn(plan, rid) || column.binding->table != *scan.table ||
           !signedIntegerBits(plan.program.types.get(column.sqlType)))
         return {};
       ordinals.push_back(column.binding->column);
     }
     std::vector<char> ordered(ordinals.size());
     PageAtScan out{source, {static_cast<std::size_t>(*counts.limit + counts.offset), {}}};
-    for (std::size_t i = 0; i < sort.keys.size(); ++i) {
-      const auto ref=sort.keys[i];
-      const auto &key = modelExpression(plan, ref);
+    for (std::size_t i = 0; i < sort.rexKeys.size(); ++i) {
+      const auto rid=sort.rexKeys[i];
+      const auto ref=refOf(rid);
+      if (!ref.query || !ref.expression) return {};
+      const auto &key = exprAt(ref);
       step(key.origin);
       auto projected=key.outputColumn;
-      if (!projected && boundScalarColumn(plan,ref) && key.binding->table==*scan.table) {
+      if (!projected && boundScalarColumn(plan,rid) && key.binding->table==*scan.table) {
         const auto column=key.binding->column;
         step(key.origin,ordinals.size());
         const auto found=std::find(ordinals.begin(),ordinals.end(),column);
@@ -3479,7 +3512,7 @@ class Interpreter {
     if (!lookup) return {};
     // A bounded native numeric scan can hide NaN in rows outside its prefix.
     // Local numeric execution must keep validating every scanned value.
-    if (!signedIntegerBits(plan.program.types.get(modelExpression(plan, lookup->argument).sqlType)))
+    if (!signedIntegerBits(plan.program.types.get(exprAt(lookup->query, lookup->argExpr).sqlType)))
       return {};
     const auto &source = plan.nodes.at(lookup->scan);
     const auto &scope = modelQuery(plan, source.query);
@@ -3525,7 +3558,7 @@ class Interpreter {
       } else {
         for (auto id:input.labels) {
           step(input.origin);
-          const auto &value=modelExpression(plan,{query.id,id});
+          const auto &value=exprAt({query.id,id});
           if (value.kind==ExprKind::String) {
             charge(value.origin,sizeof(std::string)+value.value.size());
             row.emplace_back(LocalText(value.value));
@@ -3622,9 +3655,9 @@ class Interpreter {
       if (bucket.values.size()!=axisKey.size())
         fail(bucket.origin,"invalid local PIVOT bucket width",DiagnosticCode::InvalidQueryShape);
       if (!lookupKey([&](std::size_t j)->std::optional<std::int64_t> {
-            const ExpressionRef ref{query.id,bucket.values[j]};
-            if (modelExpression(plan,ref).kind==ExprKind::Null) return {};
-            const auto value=exactIntegerLiteral(plan,ref);
+            const ModelRef ref{query.id,bucket.values[j]};
+            if (exprAt(ref).kind==ExprKind::Null) return {};
+            const auto value=exactIntLiteral(ref);
             if (!value) fail(bucket.origin,"local PIVOT bucket requires an exact signed integer or NULL");
             return value;
           })) continue;
@@ -3787,13 +3820,20 @@ class Interpreter {
 
 public:
   Interpreter(const LogicalPlan &plan, const InterpreterLimits &limits, Clock::time_point deadline,
-              RelationProvider *relations = nullptr, const LocalRow *parameters = nullptr)
-      : plan(plan), limits(limits), deadline(deadline), sqlite(plan.program.sourceDialect == Dialect::SQLite),
+              RelationProvider *relations = nullptr, const LocalRow *parameters = nullptr,
+              LogicalPlan *mutablePlan = nullptr)
+      : plan(plan), mutablePlan(mutablePlan), limits(limits), deadline(deadline),
+        sqlite(plan.program.sourceDialect == Dialect::SQLite),
         relations(relations), parameters(parameters) {}
 
-  int constantTruth(ExpressionRef ref) {
+  int constantTruth(RexId ref) {
     Scalar scalar;
-    compileScalar(scalar, ref, nullptr, false);
+    if (!tryCompileRex(ref, nullptr, nullptr, plan.rex.get(ref).origin, scalar)) {
+      const auto mref = refOf(ref);
+      if (!mref.query || !mref.expression)
+        fail(plan.rex.get(ref).origin, "non-constant Rex predicate");
+      compileScalar(scalar, mref, nullptr, false);
+    }
     const auto value = truth(eval(scalar, {}), scalar.back().origin);
     return value == Truth::Null ? -1 : value == Truth::True ? 1 : 0;
   }
@@ -3821,7 +3861,7 @@ public:
     const auto literal=[&](const ModelExpression &expression) {
       if (expression.kind==ExprKind::Number) return exactIntegerText(expression.value).has_value();
       if (expression.kind!=ExprKind::Cast || expression.operands.size()!=1) return false;
-      const auto &operand=modelExpression(plan,{query.id,expression.operands.front()});
+      const auto &operand=exprAt({query.id,expression.operands.front()});
       return operand.kind==ExprKind::Null || (operand.kind==ExprKind::Number &&
           exactIntegerText(operand.value).has_value());
     };
@@ -3832,23 +3872,23 @@ public:
       if (position>=query.projections.size() || !positions.insert(position).second)
         fail(root.origin,"local exchange keys must be distinct valid output ordinals",
              DiagnosticCode::InvalidQueryShape);
-      const ExpressionRef projected{query.id,query.projections[position].expression};
-      const auto &value=modelExpression(plan,projected);
+      const ModelRef projected{query.id,query.projections[position].expression};
+      const auto &value=exprAt(projected);
       if (!signedIntegerBits(plan.program.types.get(value.sqlType)))
         fail(value.origin,"local hash exchange requires verified signed integer keys");
       bool constant=literal(value);
-      if (const auto column=boundScalarColumn(plan,projected);column && query.where) {
+      if (const auto column=boundScalarCol(projected);column && query.where) {
         std::vector<ExprId> pending{query.where};
         while (!pending.empty() && !constant) {
           step(value.origin);
-          const auto &predicate=modelExpression(plan,{query.id,pending.back()});
+          const auto &predicate=exprAt({query.id,pending.back()});
           pending.pop_back();
           if (predicate.kind==ExprKind::Binary && predicate.value=="AND" && predicate.operands.size()==2) {
             pending.insert(pending.end(),predicate.operands.begin(),predicate.operands.end());
             continue;
           }
           const auto sameBinding=[&](ExprId candidate) {
-            const auto field=boundScalarColumn(plan,{query.id,candidate});
+            const auto field=boundScalarCol({query.id,candidate});
             return field && field->query==column->query && field->table==column->table &&
                 field->name==column->name;
           };
@@ -3856,10 +3896,10 @@ public:
             constant=sameBinding(predicate.operands.front());
           if (predicate.kind==ExprKind::Binary && predicate.value=="=" && predicate.operands.size()==2) {
             for (std::size_t i=0;i<2;++i) {
-              const ExpressionRef bound{query.id,predicate.operands[i]};
-              const ExpressionRef other{query.id,predicate.operands[1-i]};
-              constant|=sameBinding(bound.expression) && sameIntegerType(plan,bound,other) &&
-                  literal(modelExpression(plan,other));
+              const ModelRef bound{query.id,predicate.operands[i]};
+              const ModelRef other{query.id,predicate.operands[1-i]};
+              constant|=sameBinding(bound.expression) && sameIntType(bound,other) &&
+                  literal(exprAt(other));
             }
           }
         }
@@ -3952,96 +3992,59 @@ public:
 };
 } // namespace
 
-std::optional<int> evaluateConstantTruth(PlannerContext &context, ExpressionRef ref) {
-  const auto &plan = context.result.logical;
+std::optional<int> evaluateConstantTruth(PlannerContext &context, RexId ref) {
+  auto &plan = context.result.logical;
   if (!supportsLocalEvaluation(plan.program.sourceProfile()))
     return std::nullopt;
-  InterpreterLimits limits;
-  limits.maxSteps = 512;
+  InterpreterLimits limits; limits.maxSteps = 512;
   limits.maxBytes = std::min<std::size_t>(32 * 1024, context.options.maxBytes - context.result.accountedBytes);
   limits.maxDepth = std::min<std::size_t>(32, context.options.maxDepth);
   limits.shouldStop = [&] { context.stop(); return false; };
-  try {
-    return Interpreter(plan, limits, context.deadline).constantTruth(ref);
-  } catch (const RuntimeFailure &) {
-    return std::nullopt;
-  }
+  try { return Interpreter(plan, limits, context.deadline, nullptr, nullptr, &plan).constantTruth(ref); }
+  catch (const RuntimeFailure &) { return std::nullopt; }
+  catch (const std::out_of_range &) { return std::nullopt; }
 }
 
 std::optional<std::vector<std::size_t>> evaluateLiteralFilter(
     PlannerContext &context, const RelNode &filter, const RelNode &input, const RelNode &values) {
   if (!supportsLocalEvaluation(context.result.logical.program.sourceProfile())) return std::nullopt;
-  InterpreterLimits limits;
-  limits.maxRows = 256;
-  limits.maxSteps = 16384;
+  InterpreterLimits limits; limits.maxRows = 256; limits.maxSteps = 16384;
   limits.maxBytes = std::min<std::size_t>(128 * 1024, context.options.maxBytes - context.result.accountedBytes);
   limits.maxDepth = std::min<std::size_t>(32, context.options.maxDepth);
   limits.shouldStop = [&] { context.stop(); return false; };
-  try {
-    return Interpreter(context.result.logical, limits, context.deadline).literalFilter(filter, input, values);
-  } catch (const RuntimeFailure &) {
-    return std::nullopt;
-  }
+  try { return Interpreter(context.result.logical, limits, context.deadline, nullptr, nullptr, &context.result.logical).literalFilter(filter, input, values); }
+  catch (const RuntimeFailure &) { return std::nullopt; }
 }
 
 namespace {
-void normalizeLimits(InterpreterLimits &limits) {
-  limits.maxRows=std::clamp<std::size_t>(limits.maxRows,1,100000);
-  limits.maxSteps=std::clamp<std::size_t>(limits.maxSteps,1,10000000);
-  limits.maxBytes=std::clamp<std::size_t>(limits.maxBytes,65536,128*1024*1024);
-  limits.maxDepth=std::clamp<std::size_t>(limits.maxDepth,1,128);
-  limits.maxTimeMs=std::clamp<std::size_t>(limits.maxTimeMs,1,10000);
-  limits.maxIterations=std::clamp<std::size_t>(limits.maxIterations,1,4096);
-}
-
-template <class Run>
-auto guardedLocal(Run run) {
-  decltype(run()) result;
-  try {
-    return run();
-  } catch (const RuntimeFailure &error) {
-    result.diagnostics.push_back(error.diagnostic);
-  } catch (const RelationScanError &error) {
-    result.diagnostics.push_back({error.code, {}, error.message});
-  } catch (const PlannerFailure &error) {
-    result.diagnostics.push_back(error.diagnostic);
-  } catch (const PlannerBudget &) {
-    result.diagnostics.push_back({DiagnosticCode::ResourceLimit, {}, "local interpreter lowering budget exceeded"});
-  } catch (const PlannerStopped &) {
-    result.diagnostics.push_back({DiagnosticCode::Stopped, {}, "local interpretation cancelled"});
-  } catch (const std::bad_alloc &) {
-    result.diagnostics.push_back({DiagnosticCode::ResourceLimit, {}, "local interpreter allocation failed"});
-  } catch (const std::exception &error) {
-    result.diagnostics.push_back({DiagnosticCode::InvalidQueryShape, {}, error.what()});
+  void normalizeLimits(InterpreterLimits &limits) {
+    limits.maxRows=std::clamp<std::size_t>(limits.maxRows,1,100000); limits.maxSteps=std::clamp<std::size_t>(limits.maxSteps,1,10000000);
+    limits.maxBytes=std::clamp<std::size_t>(limits.maxBytes,65536,128*1024*1024); limits.maxDepth=std::clamp<std::size_t>(limits.maxDepth,1,128);
+    limits.maxTimeMs=std::clamp<std::size_t>(limits.maxTimeMs,1,10000); limits.maxIterations=std::clamp<std::size_t>(limits.maxIterations,1,4096);
   }
-  return result;
-}
-
-PlannerOptions localPlannerOptions(const InterpreterLimits &limits) {
-  PlannerOptions options;
-  options.maxDepth=limits.maxDepth;
-  options.maxBytes=limits.maxBytes;
-  options.shouldStop=limits.shouldStop;
-  options.heuristic.rules={HepRule::DecorrelateExists,HepRule::RewriteInSubquery,
-                           HepRule::MarkToSemiOrAntiJoin,
-                           HepRule::FilterCorrelate,HepRule::FilterWindowTranspose,HepRule::CalcMerge,
-                           HepRule::ProjectOverSumToSum0};
-  options.heuristic.maxPasses=4;
-  options.heuristic.maxMatches=512;
-  return options;
-}
-void rewriteLocalInputs(PlannerContext &context) {
-  auto &plan=context.result.logical;
-  const auto &root=plan.nodes.at(plan.root);
-  const bool scalarPipeline=root.kind==RelKind::Project && root.inputs.size()==1 &&
-      plan.nodes.at(root.inputs.front()).kind==RelKind::Filter;
-  if (plan.program.sourceDialect!=Dialect::PostgreSQL ||
-      (!scalarPipeline && std::none_of(plan.nodes.begin(),plan.nodes.end(),[](const auto &node) {
-        return node.kind==RelKind::Correlate || node.kind==RelKind::Window ||
-               (node.kind==RelKind::Subquery && node.scalar);
-      }))) return;
-  plan.root=runHep(context);
-}
+  template <class Run> auto guardedLocal(Run run) {
+    decltype(run()) result;
+    try { return run(); }
+    catch (const RuntimeFailure &e) { result.diagnostics.push_back(e.diagnostic); }
+    catch (const RelationScanError &e) { result.diagnostics.push_back({e.code, {}, e.message}); }
+    catch (const PlannerFailure &e) { result.diagnostics.push_back(e.diagnostic); }
+    catch (const PlannerBudget &) { result.diagnostics.push_back({DiagnosticCode::ResourceLimit, {}, "local interpreter lowering budget exceeded"}); }
+    catch (const PlannerStopped &) { result.diagnostics.push_back({DiagnosticCode::Stopped, {}, "local interpretation cancelled"}); }
+    catch (const std::bad_alloc &) { result.diagnostics.push_back({DiagnosticCode::ResourceLimit, {}, "local interpreter allocation failed"}); }
+    catch (const std::exception &e) { result.diagnostics.push_back({DiagnosticCode::InvalidQueryShape, {}, e.what()}); }
+    return result;
+  }
+  PlannerOptions localPlannerOptions(const InterpreterLimits &limits) {
+    PlannerOptions o; o.maxDepth=limits.maxDepth; o.maxBytes=limits.maxBytes; o.shouldStop=limits.shouldStop;
+    o.heuristic.rules={HepRule::DecorrelateExists,HepRule::RewriteInSubquery,HepRule::MarkToSemiOrAntiJoin,HepRule::FilterCorrelate,HepRule::FilterWindowTranspose,HepRule::CalcMerge,HepRule::ProjectOverSumToSum0};
+    o.heuristic.maxPasses=4; o.heuristic.maxMatches=512; return o;
+  }
+  void rewriteLocalInputs(PlannerContext &context) {
+    auto &plan=context.result.logical; const auto &root=plan.nodes.at(plan.root);
+    const bool scalarPipeline=root.kind==RelKind::Project && root.inputs.size()==1 && plan.nodes.at(root.inputs.front()).kind==RelKind::Filter;
+    if (plan.program.sourceDialect!=Dialect::PostgreSQL || (!scalarPipeline && std::none_of(plan.nodes.begin(),plan.nodes.end(),[](const auto &n) { return n.kind==RelKind::Correlate || n.kind==RelKind::Window || (n.kind==RelKind::Subquery && n.scalar); }))) return;
+    plan.root=runHep(context);
+  }
 
 std::vector<LocalParameter> collectLocalParameters(PlannerContext &context) {
   const auto &model=context.result.logical.program;
@@ -4077,6 +4080,25 @@ std::vector<LocalParameter> collectLocalParameters(PlannerContext &context) {
   return parameters;
 }
 
+void ensureArrayRex(PlannerContext &context) {
+  auto &plan = context.result.logical; if (plan.program.sourceDialect != Dialect::PostgreSQL) return;
+  if (plan.rex.nodes.empty()) plan.rex.nodes.emplace_back();
+  for (const auto &q : plan.program.queries) {
+    context.stop();
+    for (std::size_t i = 1; i < q.expressions.size(); ++i) {
+      if ((i & 255u) == 0) context.stop();
+      const auto &e = q.expressions[i];
+      const ExprId c = (e.kind == ExprKind::Subscript && !e.operands.empty()) ? e.operands.front() : (e.kind == ExprKind::Quantified && e.operands.size() == 2) ? e.operands.back() : 0;
+      if (!c || c >= q.expressions.size() || plan.program.types.get(q.expressions[c].sqlType).arrayDimensions < 1) continue;
+      bool exists = false;
+      for (std::size_t r = 1; r < plan.rex.nodes.size(); ++r) if (rexProvenance(plan, static_cast<RexId>(r)) == std::pair<QueryId, ExprId>{q.id, c}) { exists = true; break; }
+      if (exists) continue;
+      context.charge(sizeof(RexNode)); RexNode rn; rn.kind = RexKind::ModelRef; rn.sqlType = q.expressions[c].sqlType; rn.origin = q.expressions[c].origin;
+      rn.modelRef.query = q.id; rn.modelRef.expression = c; plan.rex.nodes.push_back(std::move(rn));
+    }
+  }
+}
+
 Interpretation runInterpretation(const ModelProgram &model, InterpreterLimits limits,
                                  RelationProvider *relations,const LocalExchangeSpec *exchange=nullptr) {
   return guardedLocal([&] {
@@ -4091,6 +4113,7 @@ Interpretation runInterpretation(const ModelProgram &model, InterpreterLimits li
     lowerLogical(context,model);
     if (relations) rewriteLocalInputs(context);
     lowerFilterPredicatesToRex(lowering.logical, 4096, false);
+    ensureArrayRex(context);
     limits.maxBytes-=lowering.accountedBytes;
     return Interpreter(lowering.logical,limits,deadline,relations).run(exchange);
   });
@@ -4150,49 +4173,25 @@ LocalPreparation prepareLocalQuery(const ModelProgram &model, InterpreterLimits 
     auto parameters=collectLocalParameters(context);
     rewriteLocalInputs(context);
     lowerFilterPredicatesToRex(lowering.logical, 4096, false);
+    ensureArrayRex(context);
     context.charge(sizeof(PreparedLocalQuery)+2*sizeof(void *));
     return LocalPreparation{std::make_shared<const PreparedLocalQuery>(
         std::move(lowering.logical),std::move(parameters),lowering.accountedBytes),{}};
   });
 }
 
-const std::vector<LocalParameter> &localParameters(const PreparedLocalQuery &query) {
-  return query.parameters;
-}
+const std::vector<LocalParameter> &localParameters(const PreparedLocalQuery &query) { return query.parameters; }
 
-Interpretation executeLocalQuery(const PreparedLocalQuery &query, const LocalRow &bindings,
-                                 InterpreterLimits limits) {
-  return runPrepared(query,bindings,std::move(limits),nullptr);
-}
-
-Interpretation executeLocalQueryWithRelations(const PreparedLocalQuery &query, const LocalRow &bindings,
-                                              RelationProvider &relations, InterpreterLimits limits) {
-  return runPrepared(query,bindings,std::move(limits),&relations);
-}
-
-Interpretation interpret(const ModelProgram &model, InterpreterLimits limits) {
-  return runInterpretation(model, std::move(limits), nullptr);
-}
-Interpretation interpretWithRelations(const ModelProgram &model, RelationProvider &relations,
-                                       InterpreterLimits limits) {
-  return runInterpretation(model, std::move(limits), &relations);
-}
-Interpretation interpretPartitioned(const ModelProgram &model,const LocalExchangeSpec &exchange,
-                                    InterpreterLimits limits) {
-  return runInterpretation(model,std::move(limits),nullptr,&exchange);
-}
-Interpretation interpretPartitionedWithRelations(const ModelProgram &model,const LocalExchangeSpec &exchange,
-                                    RelationProvider &relations,InterpreterLimits limits) {
-  return runInterpretation(model,std::move(limits),&relations,&exchange);
-}
+Interpretation executeLocalQuery(const PreparedLocalQuery &q, const LocalRow &b, InterpreterLimits l) { return runPrepared(q,b,std::move(l),nullptr); }
+Interpretation executeLocalQueryWithRelations(const PreparedLocalQuery &q, const LocalRow &b, RelationProvider &r, InterpreterLimits l) { return runPrepared(q,b,std::move(l),&r); }
+Interpretation interpret(const ModelProgram &m, InterpreterLimits l) { return runInterpretation(m, std::move(l), nullptr); }
+Interpretation interpretWithRelations(const ModelProgram &m, RelationProvider &r, InterpreterLimits l) { return runInterpretation(m, std::move(l), &r); }
+Interpretation interpretPartitioned(const ModelProgram &m, const LocalExchangeSpec &e, InterpreterLimits l) { return runInterpretation(m,std::move(l),nullptr,&e); }
+Interpretation interpretPartitionedWithRelations(const ModelProgram &m, const LocalExchangeSpec &e, RelationProvider &r, InterpreterLimits l) { return runInterpretation(m,std::move(l),&r,&e); }
 std::optional<LocalValue> parseLocalBinding(std::string_view text) {
-  if (text=="null") return LocalValue{};
-  if (text=="true") return LocalValue{true};
-  if (text=="false") return LocalValue{false};
+  if (text=="null") return LocalValue{}; if (text=="true") return LocalValue{true}; if (text=="false") return LocalValue{false};
   const bool plus=text.size()>1 && text.front()=='+' && text[1]>='0' && text[1]<='9';
-  const auto number=exactIntegerText(plus?text.substr(1):text);
-  if (number) return LocalValue{*number};
+  if (const auto number=exactIntegerText(plus?text.substr(1):text)) return LocalValue{*number};
   if (auto decimal=LocalNumeric::parse(text)) return LocalValue{std::move(*decimal)};
   return {};
-}
-} // namespace quesail::sql::optimizer
+}} // namespace quesail::sql::optimizer

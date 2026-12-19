@@ -1,4 +1,5 @@
 #include "hep_internal.hpp"
+#include "quesail/sql/optimizer/rex_semantic.hpp"
 #include <cctype>
 
 namespace quesail::sql::optimizer::detail {
@@ -17,65 +18,62 @@ bool hasSingleOutput(const RelNode &node, const ColumnRef &col) {
                        [&](const ColumnRef &out) { return same(out, col); }) == 1;
 }
 
-bool isPureInnerExpression(const LogicalPlan &plan, ExpressionRef ref, QueryId innerQueryId,
+bool isPureInnerExpression(LogicalPlan &plan, RexId ref, QueryId innerQueryId,
                            const RelNode &innerSource, std::size_t depth = 0) {
   if (depth > 32)
     return false;
-  const auto &e = modelExpression(plan, ref);
-  if (e.localSymbol || e.kind == ExprKind::Subquery || e.kind == ExprKind::Exists)
+  const auto fl = rexExprFlags(plan, ref);
+  const auto kind = rexExprKind(plan, ref);
+  if (fl.localSymbol || kind == ExprKind::Subquery || kind == ExprKind::Exists) return false;
+  if ((kind == ExprKind::In || kind == ExprKind::Quantified) && rexExprSubqueryId(plan, ref) != 0)
     return false;
-  if ((e.kind == ExprKind::In || e.kind == ExprKind::Quantified) && e.query != 0)
-    return false;
-  if (e.binding && e.binding->scope != innerQueryId)
-    return false;
-  if (e.kind == ExprKind::Name) {
+  if (const auto b = rexBindingInfo(plan, ref); b && b->scope != innerQueryId) return false;
+  if (kind == ExprKind::Name) {
     const auto col = boundScalarColumn(plan, ref);
     return col && hasSingleOutput(innerSource, *col);
   }
-  if (e.kind == ExprKind::Call) {
-    if (e.extraOrEmpty().window || e.extraOrEmpty().withinGroup)
-      return false;
-    const auto builtin = builtinOperator(plan.program.sourceDialect, e.name, e.nameQuoted,
-                                         e.operands.size());
-    if (!builtin || builtin->mayThrow ||
-        callVolatility(e, plan.program.sourceDialect) != FunctionVolatility::Immutable)
+  const auto ops = rexExprOperands(plan, ref);
+  if (kind == ExprKind::Call) {
+    if (fl.hasWindow || fl.hasWithinGroup) return false;
+    const auto builtin = builtinOperator(plan.program.sourceDialect, rexExprName(plan, ref),
+                                         rexExprNameQuoted(plan, ref), ops.size());
+    if (!builtin || builtin->mayThrow || rexCallVolatility(plan, ref) != FunctionVolatility::Immutable)
       return false;
   }
-  for (const auto op : e.operands) {
-    if (!isPureInnerExpression(plan, {ref.query, op}, innerQueryId, innerSource, depth + 1))
+  for (const auto op : ops) {
+    if (!isPureInnerExpression(plan, rexForChildExpr(plan, ref, op), innerQueryId, innerSource, depth + 1))
       return false;
   }
   return true;
 }
 
 struct CorrEq {
-  ExpressionRef outerExpr;
-  ExpressionRef innerExpr;
+  QueryId query = 0;
+  ExprId outerExprId = 0;
+  ExprId innerExprId = 0;
   ColumnRef outerCol;
   ColumnRef innerCol;
 };
 
-std::optional<CorrEq> matchCorrelatedEq(const LogicalPlan &plan, ExpressionRef predRef,
+std::optional<CorrEq> matchCorrelatedEq(LogicalPlan &plan, RexId predRef,
                                         QueryId outerQueryId, const RelNode &leftNode,
                                         const RelNode &innerSource) {
-  const auto &e = modelExpression(plan, predRef);
-  if (e.kind != ExprKind::Binary || e.value != "=" || e.operands.size() != 2)
+  const auto ops = rexExprOperands(plan, predRef);
+  if (rexExprKind(plan, predRef) != ExprKind::Binary || rexExprOpValue(plan, predRef) != "=" || ops.size() != 2)
     return {};
-  const ExpressionRef lhs{predRef.query, e.operands[0]};
-  const ExpressionRef rhs{predRef.query, e.operands[1]};
-  auto tryPair = [&](ExpressionRef oRef, ExpressionRef iRef) -> std::optional<CorrEq> {
+  const QueryId qid = rexProvenance(plan, predRef).first;
+  const RexId lhs = rexForChildExpr(plan, predRef, ops[0]);
+  const RexId rhs = rexForChildExpr(plan, predRef, ops[1]);
+  auto tryPair = [&](RexId oRef, RexId iRef) -> std::optional<CorrEq> {
     const auto oCol = scopedScalarColumn(plan, oRef, outerQueryId);
     const auto iCol = boundScalarColumn(plan, iRef);
-    if (!oCol || !iCol)
+    if (!oCol || !iCol) return {};
+    if (!hasSingleOutput(leftNode, *oCol) || !hasSingleOutput(innerSource, *iCol)) return {};
+    const auto &oType = plan.program.types.get(rexExprSqlType(plan, oRef));
+    const auto &iType = plan.program.types.get(rexExprSqlType(plan, iRef));
+    if (oType.family == TypeFamily::Unknown || oType.family == TypeFamily::Null || oType.family != iType.family)
       return {};
-    if (!hasSingleOutput(leftNode, *oCol) || !hasSingleOutput(innerSource, *iCol))
-      return {};
-    const auto &oType = plan.program.types.get(modelExpression(plan, oRef).sqlType);
-    const auto &iType = plan.program.types.get(modelExpression(plan, iRef).sqlType);
-    if (oType.family == TypeFamily::Unknown || oType.family == TypeFamily::Null ||
-        oType.family != iType.family)
-      return {};
-    return CorrEq{oRef, iRef, *oCol, *iCol};
+    return CorrEq{qid, rexProvenance(plan, oRef).second, rexProvenance(plan, iRef).second, *oCol, *iCol};
   };
   if (auto eq = tryPair(lhs, rhs))
     return eq;
@@ -153,7 +151,7 @@ std::optional<RelNode> makeOutputRestoreProject(
       const auto &e = owner.expressions[i];
       if (e.kind == ExprKind::Name && !e.localSymbol && !e.outputColumn && e.binding &&
           e.binding->scope == col.query && e.binding->table == col.table) {
-        const auto resolved = resolveColumn(plan, {outerQueryId, i});
+        const auto resolved = resolveColumn(plan, rexForModelExpr(plan, outerQueryId, i));
         if (resolved && same(*resolved, col)) {
           matched = i;
           break;
@@ -186,7 +184,7 @@ std::optional<RelNode> makeOutputRestoreProject(
       matched = static_cast<ExprId>(owner.expressions.size());
       owner.expressions.push_back(std::move(refExpr));
     }
-    proj.keys.push_back({outerQueryId, matched});
+    proj.rexKeys.push_back(rexForModelExpr(plan, outerQueryId, matched));
   }
   return proj;
 }
@@ -273,7 +271,7 @@ void collectSubqueriesInOrBranch(const ModelSelect &q, ExprId root, bool insideO
 
 RelId HepPlanner::decorrelateOrSubquery(RelId id, const RelNode &where) {
   if (where.kind != RelKind::Filter || where.inputs.size() != 2 ||
-      where.predicates.empty() || where.predicates.size() > 64)
+      where.rexPredicates.empty() || where.rexPredicates.size() > 64)
     return id;
   if (where.query == 0 || where.query > plan.program.queries.size())
     return id;
@@ -292,14 +290,12 @@ RelId HepPlanner::decorrelateOrSubquery(RelId id, const RelNode &where) {
   const QueryId depQuery = plan.nodes.at(dependency.inputs.front()).query;
   std::optional<std::size_t> matchedPredIdx;
   ExprId targetSubqId = 0;
-  for (std::size_t i = 0; i < where.predicates.size(); ++i) {
-    if (where.predicates[i].query != outer.id)
-      continue;
-    const auto &topExpr = modelExpression(plan, where.predicates[i]);
-    if (!isOrExpression(topExpr))
-      continue;
+  for (std::size_t i = 0; i < where.rexPredicates.size(); ++i) {
+    const RexId topRef = where.rexPredicates[i];
+    const auto [topQ, topE] = rexProvenance(plan, topRef);
+    if (topQ != outer.id || !isOrExpression(outer.expressions.at(topE))) continue;
     std::vector<ExprId> candidates;
-    collectSubqueriesInOrBranch(outer, where.predicates[i].expression, false, candidates);
+    collectSubqueriesInOrBranch(outer, topE, false, candidates);
     for (const ExprId candId : candidates) {
       if (outer.expressions[candId].query == depQuery) {
         matchedPredIdx = i;
@@ -314,11 +310,11 @@ RelId HepPlanner::decorrelateOrSubquery(RelId id, const RelNode &where) {
     return id;
 
   // Ensure no other predicate references depQuery.
-  for (std::size_t i = 0; i < where.predicates.size(); ++i) {
+  for (std::size_t i = 0; i < where.rexPredicates.size(); ++i) {
     if (i == *matchedPredIdx)
       continue;
-    if (where.predicates[i].query == outer.id &&
-        exprReferencesQuery(outer, where.predicates[i].expression, depQuery))
+    const auto [pq, pe] = rexProvenance(plan, where.rexPredicates[i]);
+    if (pq == outer.id && exprReferencesQuery(outer, pe, depQuery))
       return id;
   }
 
@@ -341,11 +337,11 @@ RelId HepPlanner::decorrelateOrSubquery(RelId id, const RelNode &where) {
       return id;
     const auto &innerProj = plan.nodes.at(dependency.inputs.front());
     if (innerProj.kind != RelKind::Project || innerProj.query != inner.id ||
-        innerProj.inputs.size() != 1 || innerProj.keys.size() != 1)
+        innerProj.inputs.size() != 1 || innerProj.rexKeys.size() != 1)
       return id;
     const auto &restriction = plan.nodes.at(innerProj.inputs.front());
     if (restriction.kind != RelKind::Filter || restriction.query != inner.id ||
-        restriction.inputs.size() != 1 || restriction.predicates.size() != 1)
+        restriction.inputs.size() != 1 || restriction.rexPredicates.size() != 1)
       return id;
     const RelId rightId = restriction.inputs.front();
     const auto &right = plan.nodes.at(rightId);
@@ -353,11 +349,11 @@ RelId HepPlanner::decorrelateOrSubquery(RelId id, const RelNode &where) {
         properties(rightId).mayHaveEffects)
       return id;
     const auto eqKeys =
-        correlatedIntegerEqualityKey(plan, restriction.predicates.front(), outer.id);
+        correlatedIntegerEqualityKey(plan, restriction.rexPredicates.front(), outer.id);
     if (!eqKeys)
       return id;
     markJoin.inputs = {leftId, rightId};
-    markJoin.predicates = restriction.predicates;
+    markJoin.rexPredicates = restriction.rexPredicates;
     markJoin.membershipKeys = *eqKeys;
     markJoin.distinct = false; // 2VL EXISTS mark
   } else if ((subqCopy.kind == ExprKind::In || subqCopy.kind == ExprKind::Quantified) &&
@@ -381,9 +377,10 @@ RelId HepPlanner::decorrelateOrSubquery(RelId id, const RelNode &where) {
     if (right.query != inner.id || !safeRight)
       return id;
     markJoin.inputs = {leftId, rightId};
-    markJoin.predicates = {{outer.id, targetSubqId}};
+    markJoin.rexPredicates = {rexForModelExpr(plan, outer.id, targetSubqId)};
     markJoin.membershipKeys = JoinKeyPair{
-        {outer.id, subqCopy.operands.front()}, {inner.id, inner.projections.front().expression}};
+        rexForModelExpr(plan, outer.id, subqCopy.operands.front()),
+        rexForModelExpr(plan, inner.id, inner.projections.front().expression)};
     markJoin.distinct = true; // 3VL IN mark
     negateMark = isNotIn;
   } else {
@@ -396,7 +393,7 @@ RelId HepPlanner::decorrelateOrSubquery(RelId id, const RelNode &where) {
   const QueryId outerId = outer.id;
   const auto leftOutputs = left.outputs;
   const auto targetOutputs = where.outputs;
-  const auto origPreds = where.predicates;
+  const auto origPreds = where.rexPredicates;
   const SourceRange whereOrigin = where.origin;
   const TypeId boolTypeId =
       plan.program.types.intern(categoryType(ValueType::Boolean, Nullability::Unknown));
@@ -431,7 +428,7 @@ RelId HepPlanner::decorrelateOrSubquery(RelId id, const RelNode &where) {
   }
 
   const auto newOrExpr = cloneReplacingSubquery(
-      outerMut, c, origPreds[*matchedPredIdx].expression, targetSubqId, replacementId,
+      outerMut, c, rexProvenance(plan, origPreds[*matchedPredIdx]).second, targetSubqId, replacementId,
       c.options.maxNodes);
   if (!newOrExpr)
     return id;
@@ -443,14 +440,14 @@ RelId HepPlanner::decorrelateOrSubquery(RelId id, const RelNode &where) {
   const RelId markJoinId = append(std::move(markJoin));
 
   auto updatedPreds = origPreds;
-  updatedPreds[*matchedPredIdx] = {outerId, *newOrExpr};
+  updatedPreds[*matchedPredIdx] = rexForModelExpr(plan, outerId, *newOrExpr);
   RelNode postFilter;
   postFilter.kind = RelKind::Filter;
   postFilter.query = outerId;
   postFilter.origin = whereOrigin;
   postFilter.inputs = {markJoinId};
   postFilter.outputs = markOutputs;
-  postFilter.predicates = std::move(updatedPreds);
+  postFilter.rexPredicates = std::move(updatedPreds);
   const RelId postFilterId = append(std::move(postFilter));
 
   auto restore = makeOutputRestoreProject(plan, c, outerId, whereOrigin, postFilterId, targetOutputs);
@@ -461,7 +458,7 @@ RelId HepPlanner::decorrelateOrSubquery(RelId id, const RelNode &where) {
 
 RelId HepPlanner::unnestScalarProjection(RelId id, const RelNode &project) {
   if (project.kind != RelKind::Project || project.inputs.size() < 2 ||
-      project.keys.empty() || project.keys.size() != project.outputs.size())
+      project.rexKeys.empty() || project.rexKeys.size() != project.outputs.size())
     return id;
   if (project.query == 0 || project.query > plan.program.queries.size())
     return id;
@@ -484,13 +481,13 @@ RelId HepPlanner::unnestScalarProjection(RelId id, const RelNode &project) {
     const QueryId candInner = plan.nodes.at(dep.inputs[0]).query;
     std::vector<std::size_t> slots;
     bool embeddedElsewhere = false;
-    for (std::size_t s = 0; s < project.keys.size(); ++s) {
-      if (project.keys[s].query != outer.id)
-        continue;
-      const auto &ke = modelExpression(plan, project.keys[s]);
-      if (ke.kind == ExprKind::Subquery && ke.query == candInner) {
+    for (std::size_t s = 0; s < project.rexKeys.size(); ++s) {
+      const RexId kRef = project.rexKeys[s];
+      const auto [kq, ke] = rexProvenance(plan, kRef);
+      if (kq != outer.id) continue;
+      if (rexExprKind(plan, kRef) == ExprKind::Subquery && rexExprSubqueryId(plan, kRef) == candInner) {
         slots.push_back(s);
-      } else if (exprReferencesQuery(outer, project.keys[s].expression, candInner)) {
+      } else if (exprReferencesQuery(outer, ke, candInner)) {
         embeddedElsewhere = true;
         break;
       }
@@ -516,10 +513,11 @@ RelId HepPlanner::unnestScalarProjection(RelId id, const RelNode &project) {
   const auto &dep = plan.nodes.at(project.inputs[*matchedDepIdx]);
   const auto &innerProject = plan.nodes.at(dep.inputs[0]);
   if (innerProject.kind != RelKind::Project || innerProject.query != innerId ||
-      innerProject.inputs.size() != 1 || innerProject.keys.size() != 1)
+      innerProject.inputs.size() != 1 || innerProject.rexKeys.size() != 1)
     return id;
-  const ExpressionRef aggRef = innerProject.keys.front();
-  const auto &aggCallExpr = modelExpression(plan, aggRef);
+  const RexId aggRef = innerProject.rexKeys.front();
+  const auto [aggQ, aggE] = rexProvenance(plan, aggRef);
+  const auto aggCallExpr = modelQuery(plan, aggQ).expressions.at(aggE);
   const std::string fn = classifyAggregateName(plan, aggCallExpr);
   const bool isNullOnEmptyAgg = (fn == "MAX" || fn == "MIN" || fn == "SUM" || fn == "AVG");
   const bool isCountAgg = (fn == "COUNT");
@@ -528,41 +526,41 @@ RelId HepPlanner::unnestScalarProjection(RelId id, const RelNode &project) {
 
   const auto &innerAgg = plan.nodes.at(innerProject.inputs[0]);
   if (innerAgg.kind != RelKind::Aggregate || innerAgg.query != innerId ||
-      innerAgg.distinct || !innerAgg.keys.empty() || !innerAgg.groupingSets.empty() ||
+      innerAgg.distinct || !innerAgg.rexKeys.empty() || !innerAgg.rexGroupingSets.empty() ||
       innerAgg.inputs.size() != 1)
     return id;
   const auto &innerFilter = plan.nodes.at(innerAgg.inputs[0]);
   if (innerFilter.kind != RelKind::Filter || innerFilter.query != innerId ||
-      innerFilter.inputs.size() != 1 || innerFilter.predicates.empty())
+      innerFilter.inputs.size() != 1 || innerFilter.rexPredicates.empty())
     return id;
   const RelId innerSourceId = innerFilter.inputs[0];
   const auto &innerSource = plan.nodes.at(innerSourceId);
   if (innerSource.query != innerId || properties(innerSourceId).mayHaveEffects)
     return id;
 
-  const auto &aggArgExpr = modelExpression(plan, {innerId, aggCallExpr.operands.front()});
-  const bool isCountStar = isCountAgg && aggArgExpr.kind == ExprKind::Star;
-  if (!isCountStar && !isPureInnerExpression(plan, {innerId, aggCallExpr.operands.front()},
-                                             innerId, innerSource))
+  const RexId aggArgRef = rexForModelExpr(plan, innerId, aggCallExpr.operands.front());
+  const bool isCountStar = isCountAgg && rexExprKind(plan, aggArgRef) == ExprKind::Star;
+  if (!isCountStar && !isPureInnerExpression(plan, aggArgRef, innerId, innerSource))
     return id;
 
-  std::vector<ExpressionRef> corrPreds;
+  std::vector<std::size_t> corrPredIdxs;
   std::vector<CorrEq> corrEqs;
-  std::vector<ExpressionRef> localInnerPreds;
-  for (const auto pRef : innerFilter.predicates) {
+  std::vector<std::size_t> localInnerPredIdxs;
+  const auto filterPredsCopy = innerFilter.rexPredicates;
+  for (std::size_t pi = 0; pi < filterPredsCopy.size(); ++pi) {
     c.stop();
-    if (pRef.query != innerId)
-      return id;
+    const RexId pRef = filterPredsCopy[pi];
+    if (!rexBelongsToQuery(plan, pRef, innerId)) return id;
     if (const auto eq = matchCorrelatedEq(plan, pRef, outer.id, left, innerSource)) {
-      corrPreds.push_back(pRef);
+      corrPredIdxs.push_back(pi);
       corrEqs.push_back(*eq);
     } else if (isPureInnerExpression(plan, pRef, innerId, innerSource)) {
-      localInnerPreds.push_back(pRef);
+      localInnerPredIdxs.push_back(pi);
     } else {
       return id;
     }
   }
-  if (corrPreds.empty())
+  if (corrPredIdxs.empty())
     return id;
 
   const QueryId outerId = outer.id;
@@ -575,24 +573,25 @@ RelId HepPlanner::unnestScalarProjection(RelId id, const RelNode &project) {
   RelNode updatedProj = project;
 
   RelId innerInputId = innerSourceId;
-  if (!localInnerPreds.empty()) {
+  if (!localInnerPredIdxs.empty()) {
     RelNode localFilter;
     localFilter.kind = RelKind::Filter;
     localFilter.query = innerId;
     localFilter.origin = innerFilterOrigin;
     localFilter.inputs = {innerSourceId};
     localFilter.outputs = innerSourceOutputs;
-    localFilter.predicates = std::move(localInnerPreds);
+    for (const auto pi : localInnerPredIdxs)
+      localFilter.rexPredicates.push_back(filterPredsCopy[pi]);
     innerInputId = append(std::move(localFilter));
   }
 
-  std::vector<ExpressionRef> groupKeys;
+  std::vector<RexId> groupKeys;
   std::vector<ColumnRef> groupCols;
   for (const auto &eq : corrEqs) {
     const bool seen = std::any_of(groupCols.begin(), groupCols.end(),
                                   [&](const ColumnRef &col) { return same(col, eq.innerCol); });
     if (!seen) {
-      groupKeys.push_back(eq.innerExpr);
+      groupKeys.push_back(rexForModelExpr(plan, eq.query, eq.innerExprId));
       groupCols.push_back(eq.innerCol);
     }
   }
@@ -603,7 +602,7 @@ RelId HepPlanner::unnestScalarProjection(RelId id, const RelNode &project) {
   newAgg.origin = innerAggOrigin;
   newAgg.inputs = {innerInputId};
   newAgg.outputs = innerSourceOutputs;
-  newAgg.keys = groupKeys;
+  newAgg.rexKeys = groupKeys;
   const RelId newAggId = append(std::move(newAgg));
 
   const auto aggCol = makeSyntheticColumn(
@@ -618,8 +617,8 @@ RelId HepPlanner::unnestScalarProjection(RelId id, const RelNode &project) {
   newInnerProj.query = innerId;
   newInnerProj.origin = innerProjOrigin;
   newInnerProj.inputs = {newAggId};
-  newInnerProj.keys = groupKeys;
-  newInnerProj.keys.push_back(aggRef);
+  newInnerProj.rexKeys = groupKeys;
+  newInnerProj.rexKeys.push_back(aggRef);
   newInnerProj.outputs = groupCols;
   newInnerProj.outputs.push_back(aggField);
   const auto innerProjOutputs = newInnerProj.outputs;
@@ -632,7 +631,6 @@ RelId HepPlanner::unnestScalarProjection(RelId id, const RelNode &project) {
   leftJoin.query = outerId;
   leftJoin.origin = project.origin;
   leftJoin.inputs = {leftId, newInnerProjId};
-  leftJoin.predicates = corrPreds;
   leftJoin.outputs = leftOutputs;
   leftJoin.outputs.insert(leftJoin.outputs.end(), innerProjOutputs.begin(), innerProjOutputs.end());
   // Populate self-contained Rex predicates directly for single-track rendering.
@@ -700,9 +698,9 @@ RelId HepPlanner::unnestScalarProjection(RelId id, const RelNode &project) {
 
   updatedProj.inputs[0] = leftJoinId;
   updatedProj.inputs.erase(updatedProj.inputs.begin() + static_cast<std::ptrdiff_t>(*matchedDepIdx));
+  const RexId replRex = rexForModelExpr(plan, outerId, replacementExprId);
   for (const std::size_t slot : matchedSlots)
-    updatedProj.keys[slot] = {outerId, replacementExprId};
-  updatedProj.clearRex();
+    updatedProj.rexKeys[slot] = replRex;
   return append(std::move(updatedProj));
 }
 

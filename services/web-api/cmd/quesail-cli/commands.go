@@ -32,7 +32,13 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		return runDiffCmd(rest, stdout, stderr)
 	case "export":
 		return runExportCmd(rest, stdout, stderr)
-	case "format", "convert", "parse-cst", "optimize":
+	case "convert":
+		return runConvertCmd(rest, stdout, stderr)
+	case "explain-calibrate":
+		return runExplainCalibrateCmd(rest, stdout, stderr)
+	case "refactor":
+		return runRefactorCmd(rest, stdout, stderr)
+	case "format", "parse-cst", "optimize":
 		return runKernelSubCmd(sub, rest, stdout, stderr)
 	default:
 		_, _ = fmt.Fprintf(stderr, "未知子命令: %s\n", sub)
@@ -49,6 +55,7 @@ func runLintCmd(args []string, stdout, stderr io.Writer) int {
 	format := fs.String("format", "table", "table|json|sarif")
 	dialect := fs.String("dialect", "postgresql", "SQL dialect for quesail_sql_c kernel")
 	rulesFile := fs.String("rules-file", "", "Optional JSON/YAML custom lint rule pack")
+	rulePack := fs.String("rule-pack", "", "Optional JSON/YAML custom lint rule pack path")
 	_ = fs.Bool("offline", true, "Run built-in linter offline")
 	if err := fs.Parse(args); err != nil {
 		return 1
@@ -64,26 +71,26 @@ func runLintCmd(args []string, stdout, stderr io.Writer) int {
 	}
 
 	sqlText := string(raw)
+	packPath := strings.TrimSpace(*rulePack)
+	if packPath == "" {
+		packPath = strings.TrimSpace(*rulesFile)
+	}
 	var findings []lintFindingOut
 	hasErr, hasWarn := false, false
 	if k := sqlkernel.Default(); k.Available() {
 		req := sqlkernel.LintRequest{Dialect: *dialect, SQL: sqlText}
-		if strings.TrimSpace(*rulesFile) != "" {
-			cfgRaw, rErr := os.ReadFile(*rulesFile)
+		var packText string
+		if packPath != "" {
+			cfgRaw, rErr := os.ReadFile(packPath)
 			if rErr != nil {
-				_, _ = fmt.Fprintf(stderr, "read rules-file failed: %v\n", rErr)
+				_, _ = fmt.Fprintf(stderr, "read rule-pack failed: %v\n", rErr)
 				return 1
 			}
-			trimmed := strings.TrimSpace(string(cfgRaw))
-			if strings.HasPrefix(trimmed, "{") {
-				req.LintConfig = json.RawMessage(cfgRaw)
-			} else {
-				req.LintConfigYAML = string(cfgRaw)
-			}
+			packText = string(cfgRaw)
 		} else if strings.EqualFold(*envTier, "prod") {
 			req.LintConfig = json.RawMessage(`{"rules":{"lint.dml_without_where":"error","lint.truncate_table_statement":"error"}}`)
 		}
-		resp, kErr := k.Lint(req)
+		resp, kErr := k.LintWithRulePack(req, packText)
 		if kErr != nil || !resp.OK {
 			_, _ = fmt.Fprintf(stderr, "kernel lint failed: err=%v msg=%s\n", kErr, func() string {
 				if resp != nil {
@@ -288,6 +295,227 @@ func runExportCmd(args []string, stdout, stderr io.Writer) int {
 		_, _ = stdout.Write([]byte("\n"))
 	}
 	return 0
+}
+
+func runConvertCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("convert", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	filePath := fs.String("file", "", "SQL file path")
+	dialect := fs.String("dialect", "postgresql", "Source SQL dialect")
+	source := fs.String("source", "", "Source SQL dialect (alias for --dialect)")
+	target := fs.String("target", "postgresql", "Target SQL dialect")
+	mode := fs.String("mode", "strict", "Conversion mode (strict|portable|best_effort)")
+	portable := fs.Bool("portable", false, "Enable portable IR conversion mode")
+	report := fs.Bool("report", false, "Print full conversion fidelity report")
+	format := fs.String("format", "json", "Output format: json|table|sql")
+	server := fs.String("server", "", "Optional Quesail API base URL")
+	token := fs.String("token", os.Getenv("QUESAIL_TOKEN"), "Bearer token")
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	if strings.TrimSpace(*filePath) == "" {
+		_, _ = fmt.Fprintln(stderr, "--file is required")
+		return 1
+	}
+	raw, err := os.ReadFile(*filePath)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "read file failed: %v\n", err)
+		return 1
+	}
+	srcDialect := strings.TrimSpace(*source)
+	if srcDialect == "" {
+		srcDialect = *dialect
+	}
+	convMode := *mode
+	if *portable {
+		convMode = "portable"
+	}
+	req := sqlkernel.ConvertRequest{
+		SourceDialect: srcDialect,
+		TargetDialect: *target,
+		SQL:           string(raw),
+		Mode:          convMode,
+		Portable:      *portable,
+	}
+
+	var resp *sqlkernel.ConvertResponse
+	if strings.TrimSpace(*server) != "" {
+		client := &http.Client{Timeout: 60 * time.Second}
+		var httpResp sqlkernel.ConvertResponse
+		code, body, reqErr := doJSONRequest(client, http.MethodPost, strings.TrimRight(*server, "/")+"/api/v1/sql/convert", *token, req, &httpResp)
+		if reqErr != nil || code >= 400 {
+			_, _ = fmt.Fprintf(stderr, "convert failed (http=%d err=%v): %s\n", code, reqErr, string(body))
+			return 1
+		}
+		resp = &httpResp
+	} else {
+		kResp, kErr := sqlkernel.Default().ConvertWithFidelity(req)
+		if kErr != nil {
+			_, _ = fmt.Fprintf(stderr, "convert failed: %v\n", kErr)
+			return 1
+		}
+		resp = kResp
+	}
+
+	if *report || strings.EqualFold(*format, "table") {
+		_, _ = io.WriteString(stdout, formatConvertReport(resp))
+	} else if strings.EqualFold(*format, "sql") {
+		_, _ = fmt.Fprintf(stdout, "%s\n", resp.SQL)
+	} else {
+		b, _ := json.MarshalIndent(resp, "", "  ")
+		_, _ = stdout.Write(b)
+		_, _ = stdout.Write([]byte("\n"))
+	}
+	if resp.OK {
+		return 0
+	}
+	return 1
+}
+
+func runExplainCalibrateCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("explain-calibrate", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	filePath := fs.String("file", "", "Optional SQL file path")
+	explainPath := fs.String("explain", "", "Optional EXPLAIN output text file path")
+	dialect := fs.String("dialect", "postgresql", "SQL dialect")
+	server := fs.String("server", "", "Optional Quesail API base URL")
+	token := fs.String("token", os.Getenv("QUESAIL_TOKEN"), "Bearer token")
+	assetID := fs.String("asset-id", "", "Optional database asset ID (requires --server and read-only SQL)")
+	analyze := fs.Bool("analyze", false, "Use EXPLAIN ANALYZE on remote server")
+	format := fs.String("format", "table", "table|json")
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+
+	var sqlText, explainText string
+	if strings.TrimSpace(*filePath) != "" {
+		raw, err := os.ReadFile(*filePath)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "read sql file failed: %v\n", err)
+			return 1
+		}
+		sqlText = string(raw)
+	}
+	if strings.TrimSpace(*explainPath) != "" {
+		raw, err := os.ReadFile(*explainPath)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "read explain file failed: %v\n", err)
+			return 1
+		}
+		explainText = string(raw)
+	}
+	if strings.TrimSpace(explainText) == "" && strings.TrimSpace(*assetID) == "" {
+		_, _ = fmt.Fprintln(stderr, "--explain or --asset-id is required")
+		return 1
+	}
+
+	var resp *sqlkernel.ExplainFeedbackResponse
+	if strings.TrimSpace(*server) != "" || strings.TrimSpace(*assetID) != "" {
+		apiBase := strings.TrimRight(*server, "/")
+		if apiBase == "" {
+			apiBase = strings.TrimRight(envOr("QUESAIL_SERVER", "http://127.0.0.1:8080"), "/")
+		}
+		client := &http.Client{Timeout: 60 * time.Second}
+		var httpResp sqlkernel.ExplainFeedbackResponse
+		code, body, reqErr := doJSONRequest(client, http.MethodPost, apiBase+"/api/v1/sql/explain-calibrate", *token, map[string]any{
+			"dialect":     *dialect,
+			"sql":         sqlText,
+			"explainText": explainText,
+			"assetId":     *assetID,
+			"analyze":     *analyze,
+		}, &httpResp)
+		if reqErr != nil || code >= 400 {
+			_, _ = fmt.Fprintf(stderr, "explain-calibrate failed (http=%d err=%v): %s\n", code, reqErr, string(body))
+			return 1
+		}
+		resp = &httpResp
+	} else {
+		kResp, kErr := sqlkernel.Default().ExplainCalibrate(sqlkernel.ExplainFeedbackRequest{
+			Dialect:     *dialect,
+			SQL:         sqlText,
+			ExplainText: explainText,
+		})
+		if kErr != nil {
+			_, _ = fmt.Fprintf(stderr, "explain-calibrate failed: %v\n", kErr)
+			return 1
+		}
+		resp = kResp
+	}
+
+	outBytes, _ := formatExplainCalibrateOutput(*format, resp)
+	_, _ = stdout.Write(outBytes)
+	if strings.EqualFold(*format, "json") {
+		_, _ = stdout.Write([]byte("\n"))
+	}
+	if resp.OK {
+		return 0
+	}
+	return 1
+}
+
+func runRefactorCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("refactor", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	filePath := fs.String("file", "", "SQL file path")
+	dialect := fs.String("dialect", "postgresql", "SQL dialect")
+	action := fs.String("action", "discover", "discover|plan")
+	kind := fs.String("kind", "", "Refactoring kind (extract_cte|inline_cte|qualify_columns|implicit_join_to_explicit_join|in_to_exists|safe_rename_symbol)")
+	objectName := fs.String("object", "", "Target object name")
+	columnName := fs.String("column", "", "Target column name")
+	newName := fs.String("new-name", "", "New symbol name")
+	server := fs.String("server", "", "Optional Quesail API base URL")
+	token := fs.String("token", os.Getenv("QUESAIL_TOKEN"), "Bearer token")
+	format := fs.String("format", "table", "table|json")
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	if strings.TrimSpace(*filePath) == "" {
+		_, _ = fmt.Fprintln(stderr, "--file is required")
+		return 1
+	}
+	raw, err := os.ReadFile(*filePath)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "read file failed: %v\n", err)
+		return 1
+	}
+	req := sqlkernel.RefactorRequest{
+		Dialect:    *dialect,
+		SQL:        string(raw),
+		Action:     *action,
+		Kind:       *kind,
+		ObjectName: *objectName,
+		ColumnName: *columnName,
+		NewName:    *newName,
+	}
+
+	var resp *sqlkernel.RefactorResponse
+	if strings.TrimSpace(*server) != "" {
+		client := &http.Client{Timeout: 60 * time.Second}
+		var httpResp sqlkernel.RefactorResponse
+		code, body, reqErr := doJSONRequest(client, http.MethodPost, strings.TrimRight(*server, "/")+"/api/v1/sql/refactor", *token, req, &httpResp)
+		if reqErr != nil || code >= 400 {
+			_, _ = fmt.Fprintf(stderr, "refactor failed (http=%d err=%v): %s\n", code, reqErr, string(body))
+			return 1
+		}
+		resp = &httpResp
+	} else {
+		kResp, kErr := sqlkernel.Default().Refactor(req)
+		if kErr != nil {
+			_, _ = fmt.Fprintf(stderr, "refactor failed: %v\n", kErr)
+			return 1
+		}
+		resp = kResp
+	}
+
+	outBytes, _ := formatRefactorOutput(*format, resp)
+	_, _ = stdout.Write(outBytes)
+	if strings.EqualFold(*format, "json") {
+		_, _ = stdout.Write([]byte("\n"))
+	}
+	if resp.OK {
+		return 0
+	}
+	return 1
 }
 
 func runKernelSubCmd(op string, args []string, stdout, stderr io.Writer) int {

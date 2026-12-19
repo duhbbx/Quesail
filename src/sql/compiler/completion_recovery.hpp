@@ -1,5 +1,6 @@
 #pragma once
 #include "parser.hpp"
+#include "quesail/sql/compiler/dialect_registry.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 
@@ -183,7 +184,7 @@ inline std::optional<std::string> recoverQueryTail(const Compilation &attempt, c
         return d.code != DiagnosticCode::ExpectedToken && d.code != DiagnosticCode::UnsupportedSyntax;
       }))
     return {};
-  if (attempt.dialect == Dialect::Oracle && probe.oracleMergeTail) {
+  if (dialectMatches(attempt.dialect, DialectCompletionTag::Oracle) && probe.oracleMergeTail) {
     const auto &[at, suffix] = *probe.oracleMergeTail;
     if (at <= cursor || at > input.size()) return {};
     auto repaired = input;
@@ -251,7 +252,7 @@ inline std::optional<std::string> recoverQueryTail(const Compilation &attempt, c
       if (frame.keyList && word(0, "NULLS")) return " LAST";
       if (word(0, "LIMIT")) return " 1";
       if (word(0, "OFFSET"))
-        return attempt.dialect == Dialect::SQLServer || attempt.dialect == Dialect::Oracle ? " 0 ROWS" : " 0";
+        return completionDialectTraits(attempt.dialect).supportsOffsetRowsKeyword ? " 0 ROWS" : " 0";
       const auto fetching = [&](std::size_t n) {
         return word(n + 1, "FETCH") && (word(n, "FIRST") || word(n, "NEXT"));
       };
@@ -259,7 +260,7 @@ inline std::optional<std::string> recoverQueryTail(const Compilation &attempt, c
       if (last.kind == TokenKind::Number && fetching(1)) return " ROWS ONLY";
       if ((word(0, "ROW") || word(0, "ROWS")) && fetching(2)) return " ONLY";
       if (last.kind == TokenKind::Number && word(1, "OFFSET") &&
-          (attempt.dialect == Dialect::SQLServer || attempt.dialect == Dialect::Oracle)) return " ROWS";
+          completionDialectTraits(attempt.dialect).supportsOffsetRowsKeyword) return " ROWS";
     }
     if (!back && word(0, "IN")) return " (NULL)";
     if (!back && word(0, "BETWEEN")) return " NULL AND NULL";
@@ -281,7 +282,7 @@ inline std::optional<std::string> recoverQueryTail(const Compilation &attempt, c
          asciiUpper(stack.back().call->value) == "IN"))
       return " NULL";
     if (word(back, "LIKE") || word(back, "IS") || (word(back, "NOT") && word(back + 1, "IS")) ||
-        (attempt.dialect == Dialect::PostgreSQL && word(back, "ILIKE")) ||
+        (dialectMatches(attempt.dialect, DialectCompletionTag::PostgreSql) && word(back, "ILIKE")) ||
         (isMySqlDialect(attempt.dialect) && (word(back, "REGEXP") || word(back, "RLIKE"))))
       return " NULL";
     if (back >= significant.size()) return {};
@@ -449,7 +450,7 @@ inline std::optional<std::string> recoverQueryTail(const Compilation &attempt, c
   // join introducer on the analysis copy, keeping complete CTEs, derived
   // tables and earlier ON scopes. Never drop an actual source or alias.
   const auto &tailFrame = stack.empty() ? root : stack.back();
-  const bool apply = attempt.dialect == Dialect::SQLServer && word(0, "APPLY") &&
+  const bool apply = dialectMatches(attempt.dialect, DialectCompletionTag::SqlServer) && word(0, "APPLY") &&
                      (word(1, "CROSS") || word(1, "OUTER"));
   bool unfinishedJoin = false;
   if (tailFrame.hasFrom && last.range.begin > cursor && (word(0, "JOIN") || apply)) {
@@ -482,13 +483,13 @@ inline std::optional<std::string> recoverQueryTail(const Compilation &attempt, c
     return {};
   // A line break also closes any trailing single-line comment.
   suffix.insert(0, 1, '\n');
-  const auto outerSelect = attempt.dialect == Dialect::Oracle ? " SELECT 1 FROM DUAL" : " SELECT 1";
+  const auto outerSelect = completionDialectTraits(attempt.dialect).supportsDualTable ? " SELECT 1 FROM DUAL" : " SELECT 1";
   for (std::size_t i = stack.size(); i > 0; --i) {
     const auto &frame = stack[i - 1];
     if (frame.pendingWith) suffix += outerSelect;
     suffix += ')';
     if ((frame.query || frame.pendingWith) && frame.derived && frame.needsOn)
-      suffix += attempt.dialect == Dialect::PostgreSQL ? " ON TRUE" : " ON 1=1";
+      suffix += completionDialectTraits(attempt.dialect).supportsOnTrueJoin ? " ON TRUE" : " ON 1=1";
   }
   if (root.pendingWith) suffix += outerSelect;
   auto repaired = input.substr(0, end);

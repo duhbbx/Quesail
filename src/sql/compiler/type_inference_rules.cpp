@@ -1,5 +1,5 @@
 #include "type_inference_internal.hpp"
-
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 namespace quesail::sql::compiler {
 using namespace type_inference_detail;
 
@@ -727,7 +727,7 @@ SqlType mySqlJsonCallType(Compilation &c, const ModelStatement &q, const ModelEx
   using Role = MySqlJsonArgument;
   // MariaDB stores JSON as text. Its lax paths, negative indexes and warning
   // behavior are not equivalent to MySQL's native document operations.
-  const bool native = c.model.sourceProfile(q).dialect == Dialect::MySQL;
+  const bool native = dialectTypeTraits(c.model.sourceProfile(q).dialect).supportsMySqlNativeJson;
   if (native) {
     for (std::size_t i = 0; i < e.operands.size(); ++i) {
       const auto &arg = q.expressions.at(e.operands[i]);
@@ -824,7 +824,7 @@ SqlType sqlServerJsonScalarType(Compilation &c, const ModelStatement &q, const M
 
   SqlType result;
   if (e.castType && e.sqlServerOrEmpty().jsonClause && e.sqlServerOrEmpty().jsonClause->kind == SqlServerJsonClause::Kind::Returning) {
-    result = resolveDeclaredType(*e.castType, Dialect::SQLServer, TypeUse::Cast).type;
+    result = resolveDeclaredType(*e.castType, referenceEngineDialect(CoreReferenceEngine::SqlServer), TypeUse::Cast).type;
   } else if (fn.integer) {
     result.family = TypeFamily::Integer;
     result.bits = 32;

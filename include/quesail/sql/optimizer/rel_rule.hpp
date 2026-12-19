@@ -103,6 +103,7 @@ private:
 };
 
 void registerBuiltinDeclarativeRules(RelRuleRegistry &registry);
+void registerExtendedDeclarativeRules(RelRuleRegistry &registry);
 RelRuleRegistry defaultDeclarativeRelRules();
 const RelRuleRegistry &sharedDeclarativeRelRules();
 

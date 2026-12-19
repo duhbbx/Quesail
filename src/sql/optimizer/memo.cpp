@@ -1,5 +1,6 @@
 #include "memo_internal.hpp"
 #include "quesail/sql/optimizer/explain_feedback.hpp"
+#include "quesail/sql/optimizer/rex_semantic.hpp"
 
 namespace quesail::sql::optimizer {
 namespace detail {
@@ -173,40 +174,41 @@ const ColumnStatistics *Memo::findColumnStats(const ColumnRef &col) {
   return nullptr;
 }
 
-std::optional<double> Memo::numericLiteral(ExpressionRef ref) const {
-  const auto &e = modelExpression(logical, ref);
+std::optional<double> Memo::numericLiteral(RexId ref) const {
+  if (!ref || ref >= logical.rex.nodes.size()) return {};
+  const auto &rn = logical.rex.get(ref);
+  if (rn.kind == RexKind::Int64) return double(rn.intValue);
+  if (rn.kind == RexKind::Double && std::isfinite(rn.doubleValue)) return rn.doubleValue;
+  if (!rexExprFlags(logical, ref).hasModel) return {};
+  const auto [qid, eid] = rexProvenance(logical, ref); const auto &ep = exprAt(logical, qid, eid);
   std::string text;
-  if (e.kind == ExprKind::Number) {
-    text = e.value;
-  } else if (e.kind == ExprKind::Unary && e.value == "-" && e.operands.size() == 1) {
-    const auto &inner = modelExpression(logical, {ref.query, e.operands.front()});
-    if (inner.kind == ExprKind::Number)
-      text = "-" + inner.value;
+  if (ep.kind == ExprKind::Number) text = ep.value;
+  else if (ep.kind == ExprKind::Unary && ep.value == "-" && ep.operands.size() == 1) {
+    const auto &inner = exprAt(logical, qid, ep.operands.front());
+    if (inner.kind == ExprKind::Number) text = "-" + inner.value;
   }
-  if (text.empty())
-    return {};
+  if (text.empty()) return {};
   try {
     std::size_t pos = 0;
     const double v = std::stod(text, &pos);
-    if (pos == text.size() && std::isfinite(v))
-      return v;
-  } catch (...) {
-  }
+    if (pos == text.size() && std::isfinite(v)) return v;
+  } catch (...) {}
   return {};
 }
 
-std::optional<std::string> Memo::literalKey(ExpressionRef ref) const {
-  const auto &e = modelExpression(logical, ref);
-  if (e.kind == ExprKind::String)
-    return e.value;
-  if (e.kind == ExprKind::Boolean)
-    return uppercase(e.value) == "TRUE" ? "true" : "false";
-  if (e.kind == ExprKind::Number)
-    return e.value;
-  if (e.kind == ExprKind::Unary && e.value == "-" && e.operands.size() == 1) {
-    const auto &inner = modelExpression(logical, {ref.query, e.operands.front()});
-    if (inner.kind == ExprKind::Number)
-      return "-" + inner.value;
+std::optional<std::string> Memo::literalKey(RexId ref) const {
+  if (!ref || ref >= logical.rex.nodes.size()) return {};
+  const auto &rn = logical.rex.get(ref);
+  if (rn.kind == RexKind::String || rn.kind == RexKind::Double) return rn.text;
+  if (rn.kind == RexKind::Boolean) return rn.boolValue ? "true" : "false";
+  if (rn.kind == RexKind::Int64) return std::to_string(rn.intValue);
+  if (!rexExprFlags(logical, ref).hasModel) return {};
+  const auto [qid, eid] = rexProvenance(logical, ref); const auto &ep = exprAt(logical, qid, eid);
+  if (ep.kind == ExprKind::String || ep.kind == ExprKind::Number) return ep.value;
+  if (ep.kind == ExprKind::Boolean) return uppercase(ep.value) == "TRUE" ? "true" : "false";
+  if (ep.kind == ExprKind::Unary && ep.value == "-" && ep.operands.size() == 1) {
+    const auto &inner = exprAt(logical, qid, ep.operands.front());
+    if (inner.kind == ExprKind::Number) return "-" + inner.value;
   }
   return {};
 }
@@ -274,7 +276,7 @@ std::optional<double> Memo::histogramRangeSelectivity(const ColumnRef &col,
 }
 
 std::optional<double> Memo::advancedColumnPredicateSelectivity(
-      const ColumnRef &col, const std::string &op, ExpressionRef litRef, bool &assumed) {
+      const ColumnRef &col, const std::string &op, RexId litRef, bool &assumed) {
   const double nonNull = 1.0 - nullFraction(col);
   if (op == "=" || op == "<=>" || op == "IS NOT DISTINCT FROM") {
     if (const auto key = literalKey(litRef))
@@ -302,13 +304,13 @@ std::optional<bool> Memo::standardNullEquality(QueryId id) const {
 // Exact, deliberately small constant domain. Never invokes user code, folds
 // a subquery/cast, compares collation-sensitive strings or approximates a
 // decimal through floating point. -1 denotes SQL UNKNOWN.
-std::optional<int> Memo::constantPredicate(ExpressionRef ref, std::size_t depth,
+std::optional<int> Memo::constantPredicate(QueryId qid, ExprId eid, std::size_t depth,
                                            std::size_t &visits) {
   c.stop();
   if (depth >= std::min<std::size_t>(c.options.maxDepth, 64) ||
       ++visits > c.options.maxNodes * 4)
     return {};
-  const auto &e = modelExpression(logical, ref);
+  const auto &e = exprAt(logical, qid, eid);
   if (e.extraOrEmpty().unresolvedBooleanName) return {};
   if (e.kind == ExprKind::Boolean)
     return uppercase(e.value) == "TRUE" ? 1 : 0;
@@ -346,7 +348,7 @@ std::optional<int> Memo::constantPredicate(ExpressionRef ref, std::size_t depth,
   if (compiler::oracleLnnvl(logical.program.sourceProfile(), e) ||
       (dialect == Dialect::PostgreSQL && e.kind == ExprKind::TruthTest &&
        e.value == "IS NOT TRUE" && e.operands.size() == 1)) {
-    const auto state = constantPredicate({ref.query, e.operands.front()}, depth + 1, visits);
+    const auto state = constantPredicate(qid, e.operands.front(), depth + 1, visits);
     if (!state) return {};
     return *state == 1 ? 0 : 1;
   }
@@ -355,7 +357,7 @@ std::optional<int> Memo::constantPredicate(ExpressionRef ref, std::size_t depth,
       (e.value == "IN" || e.value == "NOT IN")) {
     // A matching item wins over NULL. Validate the entire list before
     // folding, including terms after the first match that could throw.
-    const auto &q = query(ref.query);
+    const auto &q = query(qid);
     std::optional<std::int64_t> key;
     bool matched = false, unknown = false;
     for (std::size_t i = 0; i < e.operands.size(); ++i) {
@@ -373,14 +375,13 @@ std::optional<int> Memo::constantPredicate(ExpressionRef ref, std::size_t depth,
   }
   if (e.kind == ExprKind::Unary && e.value == "NOT" &&
       e.operands.size() == 1) {
-    auto value =
-        constantPredicate({ref.query, e.operands[0]}, depth + 1, visits);
+    auto value = constantPredicate(qid, e.operands[0], depth + 1, visits);
     return value ? std::optional<int>{*value < 0 ? -1 : 1 - *value}
                  : std::nullopt;
   }
   if (e.kind == ExprKind::IsNull && e.operands.size() == 1 &&
       (e.value == "IS NULL" || e.value == "IS NOT NULL")) {
-    const auto &input = modelExpression(logical, {ref.query, e.operands[0]});
+    const auto &input = exprAt(logical, qid, e.operands[0]);
     if (input.kind == ExprKind::Interval && compiler::exactQualifiedInterval(logical.program.sourceProfile(), input))
       return e.value == "IS NOT NULL" ? 1 : 0;
     if (input.kind == ExprKind::TypedLiteral && compiler::portableDamengTemporalLiteral(logical.program, input))
@@ -388,37 +389,37 @@ std::optional<int> Memo::constantPredicate(ExpressionRef ref, std::size_t depth,
     if (input.kind == ExprKind::Call) {
       const auto policy = compiler::extremumNulls(logical.program.sourceProfile());
       if (policy != compiler::ExtremumNulls::Unspecified &&
-          (dialect != Dialect::PostgreSQL || postgresOperatorsUnshadowed(logical, ref.query))) {
-        if (const auto facts = compiler::integerExtremum(logical.program.sourceProfile(), query(ref.query), input))
+          (dialect != Dialect::PostgreSQL || postgresOperatorsUnshadowed(logical, qid))) {
+        if (const auto facts = compiler::integerExtremum(logical.program.sourceProfile(), query(qid), input))
           return facts->resultIsNull == (e.value == "IS NULL") ? 1 : 0;
       }
       if (dialect == Dialect::SQLServer && logical.program.sourceExtension == SqlExtension::None &&
           input.name.size() == 1 && (input.nameQuoted.empty() || !input.nameQuoted.front()) &&
           !input.routineResolved && !input.extraOrEmpty().window && !input.distinct && uppercase(input.name.front()) == "CHOOSE") {
-        const auto &q = query(ref.query);
+        const auto &q = query(qid);
         const auto position = compiler::sqlServerChoicePosition(q, input);
         if (!position || !compiler::sqlServerIntegerChoices(q, input)) return {};
         const bool isNull = !*position || nullConstant(q.expressions.at(input.operands[*position]));
         return isNull == (e.value == "IS NULL") ? 1 : 0;
       }
-      if (const auto parts = compiler::sqlServerConstructedValue(logical.program, query(ref.query), input))
+      if (const auto parts = compiler::sqlServerConstructedValue(logical.program, query(qid), input))
         return parts->isNull == (e.value == "IS NULL") ? 1 : 0;
-      if (compiler::oracleCalendarDate(logical.program, query(ref.query), input) ||
-          compiler::oracleRoundedNumber(logical.program, query(ref.query), input) ||
-          compiler::postgresCalendarInteger(logical.program, query(ref.query), input) ||
-          compiler::mySqlCalendarInteger(logical.program, query(ref.query), input) ||
-          compiler::mySqlCalendarDate(logical.program, query(ref.query), input) ||
-          compiler::damengTemporalValue(logical.program, query(ref.query), input) ||
-          compiler::damengCalendarInteger(logical.program, query(ref.query), input) ||
-          compiler::sqlServerCalendarInteger(logical.program, query(ref.query), input))
+      if (compiler::oracleCalendarDate(logical.program, query(qid), input) ||
+          compiler::oracleRoundedNumber(logical.program, query(qid), input) ||
+          compiler::postgresCalendarInteger(logical.program, query(qid), input) ||
+          compiler::mySqlCalendarInteger(logical.program, query(qid), input) ||
+          compiler::mySqlCalendarDate(logical.program, query(qid), input) ||
+          compiler::damengTemporalValue(logical.program, query(qid), input) ||
+          compiler::damengCalendarInteger(logical.program, query(qid), input) ||
+          compiler::sqlServerCalendarInteger(logical.program, query(qid), input))
         return e.value == "IS NOT NULL" ? 1 : 0;
-      if (const auto proof = compiler::oracleLiteralNullResult(logical.program.sourceProfile(), query(ref.query), input))
+      if (const auto proof = compiler::oracleLiteralNullResult(logical.program.sourceProfile(), query(qid), input))
         return proof->value.has_value() == (e.value == "IS NOT NULL") ? 1 : 0;
-      if (const auto decoded = compiler::literalDecode(logical.program.sourceProfile(), query(ref.query), input))
+      if (const auto decoded = compiler::literalDecode(logical.program.sourceProfile(), query(qid), input))
         return decoded->resultIsNull == (e.value == "IS NULL") ? 1 : 0;
-      const auto chosen = compiler::literalNullChoice(logical.program.sourceProfile(), query(ref.query), input);
+      const auto chosen = compiler::literalNullChoice(logical.program.sourceProfile(), query(qid), input);
       if (!chosen) return {};
-      const bool isNull = nullConstant(modelExpression(logical, {ref.query, *chosen}));
+      const bool isNull = nullConstant(exprAt(logical, qid, *chosen));
       return (e.value == "IS NOT NULL" ? !isNull : isNull) ? 1 : 0;
     }
     auto value = scalar(input);
@@ -430,37 +431,27 @@ std::optional<int> Memo::constantPredicate(ExpressionRef ref, std::size_t depth,
   if (e.kind != ExprKind::Binary || e.operands.size() != 2)
     return {};
   if (e.value == "AND" || e.value == "OR") {
-    auto a = constantPredicate({ref.query, e.operands[0]}, depth + 1, visits);
-    if (!a)
-      return {};
-    auto b = constantPredicate({ref.query, e.operands[1]}, depth + 1, visits);
-    if (!b)
-      return {};
-    if (e.value == "AND")
-      return *a == 0 || *b == 0 ? 0 : *a < 0 || *b < 0 ? -1 : 1;
+    auto a = constantPredicate(qid, e.operands[0], depth + 1, visits);
+    if (!a) return {};
+    auto b = constantPredicate(qid, e.operands[1], depth + 1, visits);
+    if (!b) return {};
+    if (e.value == "AND") return *a == 0 || *b == 0 ? 0 : *a < 0 || *b < 0 ? -1 : 1;
     return *a == 1 || *b == 1 ? 1 : *a < 0 || *b < 0 ? -1 : 0;
   }
-  if (dialect == Dialect::PostgreSQL && !postgresOperatorsUnshadowed(logical, ref.query))
-    return {};
+  if (dialect == Dialect::PostgreSQL && !postgresOperatorsUnshadowed(logical, qid)) return {};
   const bool nullSafe = compiler::nullComparison(e.value) != compiler::NullComparison::None;
   if (!nullSafe && e.value != "=" && e.value != "<>" && e.value != "<" &&
-      e.value != ">" && e.value != "<=" && e.value != ">=")
-    return {};
+      e.value != ">" && e.value != "<=" && e.value != ">=") return {};
   const auto compare = [&](int comparison) {
-    if (e.value == "=" || e.value == "NULL_SAFE_EQUAL" ||
-        e.value == "IS NOT DISTINCT FROM")
+    if (e.value == "=" || e.value == "NULL_SAFE_EQUAL" || e.value == "IS NOT DISTINCT FROM")
       return comparison == 0 ? 1 : 0;
-    if (e.value == "<>" || e.value == "IS DISTINCT FROM")
-      return comparison != 0 ? 1 : 0;
-    if (e.value == "<")
-      return comparison < 0 ? 1 : 0;
-    if (e.value == ">")
-      return comparison > 0 ? 1 : 0;
-    if (e.value == "<=")
-      return comparison <= 0 ? 1 : 0;
+    if (e.value == "<>" || e.value == "IS DISTINCT FROM") return comparison != 0 ? 1 : 0;
+    if (e.value == "<") return comparison < 0 ? 1 : 0;
+    if (e.value == ">") return comparison > 0 ? 1 : 0;
+    if (e.value == "<=") return comparison <= 0 ? 1 : 0;
     return comparison >= 0 ? 1 : 0;
   };
-  const auto &q = query(ref.query);
+  const auto &q = query(qid);
   const auto &left = q.expressions.at(e.operands[0]), &right = q.expressions.at(e.operands[1]);
   if (left.kind == ExprKind::Interval && right.kind == ExprKind::Interval && !nullSafe) {
     const auto profile = logical.program.sourceProfile();
@@ -546,7 +537,7 @@ std::optional<int> Memo::constantPredicate(ExpressionRef ref, std::size_t depth,
   if (a->first < 0 || b->first < 0) {
     const bool equal = a->first == b->first;
     if (e.value == "=" || e.value == "<>") {
-      const auto ansiNulls = standardNullEquality(ref.query);
+      const auto ansiNulls = standardNullEquality(qid);
       if (!ansiNulls) return {};
       if (!*ansiNulls) return (e.value == "=" ? equal : !equal) ? 1 : 0;
     }
@@ -564,27 +555,30 @@ std::optional<int> Memo::constantPredicate(ExpressionRef ref, std::size_t depth,
   return compare(comparison);
 }
 
-std::optional<int> Memo::constantPredicate(ExpressionRef ref) {
-  const auto key = std::make_pair(ref.query, ref.expression);
+std::optional<int> Memo::constantPredicate(RexId ref) {
+  if (!rexExprFlags(logical, ref).hasModel) return evaluateConstantTruth(c, ref);
+  const auto key = rexProvenance(logical, ref);
   if (const auto found = constantTruths.find(key); found != constantTruths.end())
     return found->second;
   std::size_t visits = 0;
-  auto value = constantPredicate(ref, 0, visits);
+  auto value = constantPredicate(key.first, key.second, 0, visits);
   if (!value) value = evaluateConstantTruth(c, ref);
   c.charge(96);
   constantTruths.emplace(key, value);
   return value;
 }
 
-Truth Memo::truth(ExpressionRef ref, std::size_t depth) {
+Truth Memo::truth(RexId ref, std::size_t depth) {
   c.stop();
-  if (depth >= c.options.maxDepth)
-    return {};
-  const auto &e = modelExpression(logical, ref);
+  if (depth >= c.options.maxDepth) return {};
+  if (!rexExprFlags(logical, ref).hasModel) return rexTruth(ref, {}, depth);
+  const auto [qid, eid] = rexProvenance(logical, ref);
+  const auto &e = exprAt(logical, qid, eid);
   if (e.extraOrEmpty().unresolvedBooleanName) return {};
   if (auto value = constantPredicate(ref))
     return {*value == 1 ? 1. : 0., *value == 0 ? 1. : 0., false};
-  auto child = [&](ExprId id) { return truth({ref.query, id}, depth + 1); };
+  auto toRex = [&](ExprId id) { return rexForModelExpr(logical, qid, id); };
+  auto child = [&](ExprId id) { return truth(toRex(id), depth + 1); };
   if (e.kind == ExprKind::Boolean)
     return uppercase(e.value) == "TRUE" ? Truth{1, 0, false}
                                         : Truth{0, 1, false};
@@ -602,8 +596,7 @@ Truth Memo::truth(ExpressionRef ref, std::size_t depth) {
     bool null = false, known = true;
     std::set<std::string> values;
     for (std::size_t i = 1; i < e.operands.size(); ++i) {
-      const auto &value =
-          modelExpression(logical, {ref.query, e.operands[i]});
+      const auto &value = exprAt(logical, qid, e.operands[i]);
       null |= nullConstant(value);
       if (!nullConstant(value) &&
           (value.kind == ExprKind::Number || value.kind == ExprKind::String ||
@@ -612,16 +605,16 @@ Truth Memo::truth(ExpressionRef ref, std::size_t depth) {
       else if (!nullConstant(value))
         known = false;
     }
-    if (null && standardNullEquality(ref.query) != true) return {};
+    if (null && standardNullEquality(qid) != true) return {};
     if (known)
-      if (auto col = resolveColumn(logical, {ref.query, e.operands[0]})) {
+      if (auto col = resolveColumn(logical, toRex(e.operands[0]))) {
         const auto nonNull = 1 - nullFraction(*col);
         const auto *cs = findColumnStats(*col);
         if (cs && !cs->mcv.empty()) {
           double totalProb = 0.0;
           bool mcvAssumed = false;
           for (std::size_t i = 1; i < e.operands.size(); ++i) {
-            if (const auto key = literalKey({ref.query, e.operands[i]})) {
+            if (const auto key = literalKey(toRex(e.operands[i]))) {
               bool itemAssumed = false;
               if (const auto p = mcvEqualitySelectivity(*col, *key, nonNull, itemAssumed)) {
                 totalProb += *p;
@@ -644,9 +637,9 @@ Truth Memo::truth(ExpressionRef ref, std::size_t depth) {
       }
   }
   if (e.kind == ExprKind::Between && !e.query && e.operands.size() == 3) {
-    auto col = resolveColumn(logical, {ref.query, e.operands[0]});
-    auto low = numericLiteral({ref.query, e.operands[1]});
-    auto high = numericLiteral({ref.query, e.operands[2]});
+    auto col = resolveColumn(logical, toRex(e.operands[0]));
+    auto low = numericLiteral(toRex(e.operands[1]));
+    auto high = numericLiteral(toRex(e.operands[2]));
     if (col && low && high) {
       const double nonNull = 1.0 - nullFraction(*col);
       if (*low > *high) {
@@ -676,13 +669,13 @@ Truth Memo::truth(ExpressionRef ref, std::size_t depth) {
         return {a.yes * b.yes, a.no + b.no - a.no * b.no, true};
       return {a.yes + b.yes - a.yes * b.yes, a.no * b.no, true};
     }
-    const auto &left = modelExpression(logical, {ref.query, e.operands[0]}),
-               &right = modelExpression(logical, {ref.query, e.operands[1]});
-    const auto a = resolveColumn(logical, {ref.query, e.operands[0]}),
-               b = resolveColumn(logical, {ref.query, e.operands[1]});
+    const auto &left = exprAt(logical, qid, e.operands[0]),
+               &right = exprAt(logical, qid, e.operands[1]);
+    const auto a = resolveColumn(logical, toRex(e.operands[0])),
+               b = resolveColumn(logical, toRex(e.operands[1]));
     const bool hasNullLiteral = nullConstant(left) || nullConstant(right);
     const bool plainEquality = e.value == "=" || e.value == "<>" || e.value == "!=";
-    const auto ansiNulls = hasNullLiteral && plainEquality ? standardNullEquality(ref.query) : std::optional<bool>{true};
+    const auto ansiNulls = hasNullLiteral && plainEquality ? standardNullEquality(qid) : std::optional<bool>{true};
     if (!ansiNulls) return {};
     const auto comparison = compiler::nullComparison(e.value);
     const bool distinct = comparison == compiler::NullComparison::Different || (!*ansiNulls && e.value != "=");
@@ -740,7 +733,7 @@ Truth Memo::truth(ExpressionRef ref, std::size_t depth) {
           const ExprId litExpr = a ? e.operands[1] : e.operands[0];
           bool mcvAssumed = false;
           if (const auto mcvProb = advancedColumnPredicateSelectivity(
-                  col, "=", {ref.query, litExpr}, mcvAssumed)) {
+                  col, "=", toRex(litExpr), mcvAssumed)) {
             out = {*mcvProb, std::max(0.0, nonNull - *mcvProb), mcvAssumed};
             if (nullSafe) {
               out.no = 1 - out.yes;
@@ -770,7 +763,7 @@ Truth Memo::truth(ExpressionRef ref, std::size_t depth) {
       if (a && !b) {
         bool histAssumed = false;
         if (const auto p = advancedColumnPredicateSelectivity(
-                *a, e.value, {ref.query, e.operands[1]}, histAssumed))
+                *a, e.value, toRex(e.operands[1]), histAssumed))
           return {*p, std::max(0.0, nonNull - *p), histAssumed};
       } else if (b && !a) {
         const std::string flipped = e.value == "<" ? ">"
@@ -778,7 +771,7 @@ Truth Memo::truth(ExpressionRef ref, std::size_t depth) {
                                   : e.value == ">" ? "<" : "<=";
         bool histAssumed = false;
         if (const auto p = advancedColumnPredicateSelectivity(
-                *b, flipped, {ref.query, e.operands[0]}, histAssumed))
+                *b, flipped, toRex(e.operands[0]), histAssumed))
           return {*p, std::max(0.0, nonNull - *p), histAssumed};
       }
       return {nonNull / 3, nonNull * 2 / 3, true};
@@ -801,12 +794,11 @@ Truth Memo::truth(ExpressionRef ref, std::size_t depth) {
     if (e.value == "IS NULL" || e.value == "IS NOT NULL") {
       double fraction = .1;
       bool assumed = true;
-      if (auto col = resolveColumn(logical, {ref.query, e.operands[0]})) {
+      if (auto col = resolveColumn(logical, toRex(e.operands[0]))) {
         fraction = nullFraction(*col);
         assumed = !knownNullFraction(*col);
       } else {
-        const auto &operand =
-            modelExpression(logical, {ref.query, e.operands[0]});
+        const auto &operand = exprAt(logical, qid, e.operands[0]);
         if (nullConstant(operand)) {
           fraction = 1;
           assumed = false;
@@ -824,7 +816,7 @@ Truth Memo::truth(ExpressionRef ref, std::size_t depth) {
   return {};
 }
 
-std::pair<double, bool> Memo::selectivity(ExpressionRef ref) {
+std::pair<double, bool> Memo::selectivity(RexId ref) {
   auto value = truth(ref);
   return {std::clamp(value.yes, 0., 1.), value.assumed};
 }
@@ -834,11 +826,11 @@ Truth Memo::rexTruth(RexId id, const std::vector<ColumnRef> &inputOutputs, std::
   if (id == 0 || id >= logical.rex.nodes.size() || depth >= c.options.maxDepth)
     return {};
   const auto &rn = logical.rex.get(id);
-  const auto resolveRexCol = [&](const RexNode &node) -> std::optional<ColumnRef> {
-    if (node.kind == RexKind::InputRef && node.inputOrdinal < inputOutputs.size())
-      return inputOutputs[node.inputOrdinal];
+  const auto resolveRexCol = [&](RexId rid) -> std::optional<ColumnRef> {
+    const auto &node = logical.rex.get(rid);
+    if (node.kind == RexKind::InputRef) { if (node.column && !node.column->name.empty()) return *node.column; if (node.inputOrdinal < inputOutputs.size()) return inputOutputs[node.inputOrdinal]; }
     if (node.kind == RexKind::ModelRef && node.modelRef.query && node.modelRef.expression)
-      return resolveColumn(logical, node.modelRef);
+      return resolveColumn(logical, rid);
     return std::nullopt;
   };
   switch (rn.kind) {
@@ -874,8 +866,9 @@ Truth Memo::rexTruth(RexId id, const std::vector<ColumnRef> &inputOutputs, std::
     const auto &arg = logical.rex.get(rn.args.front());
     double frac = 0.1;
     bool assumed = true;
-    if (arg.kind == RexKind::InputRef && arg.inputOrdinal < inputOutputs.size()) {
-      const auto &col = inputOutputs[arg.inputOrdinal];
+    if (arg.kind == RexKind::InputRef &&
+        ((arg.column && !arg.column->name.empty()) || arg.inputOrdinal < inputOutputs.size())) {
+      const auto &col = (arg.column && !arg.column->name.empty()) ? *arg.column : inputOutputs[arg.inputOrdinal];
       frac = nullFraction(col);
       assumed = !knownNullFraction(col);
     } else if (arg.kind == RexKind::Null) {
@@ -886,11 +879,11 @@ Truth Memo::rexTruth(RexId id, const std::vector<ColumnRef> &inputOutputs, std::
       frac = 0.0;
       assumed = false;
     } else if (arg.kind == RexKind::ModelRef && arg.modelRef.query && arg.modelRef.expression) {
-      const auto &operand = modelExpression(logical, arg.modelRef);
+      const auto &operand = exprAt(logical, arg.modelRef.query, arg.modelRef.expression);
       if (nullConstant(operand)) {
         frac = 1.0;
         assumed = false;
-      } else if (const auto col = resolveColumn(logical, arg.modelRef)) {
+      } else if (const auto col = resolveColumn(logical, rn.args.front())) {
         frac = nullFraction(*col);
         assumed = !knownNullFraction(*col);
       } else if (operand.kind == ExprKind::Number || operand.kind == ExprKind::String ||
@@ -904,8 +897,7 @@ Truth Memo::rexTruth(RexId id, const std::vector<ColumnRef> &inputOutputs, std::
   }
   case RexKind::InList: {
     if (rn.args.size() < 2) return {};
-    const auto &lhs = logical.rex.get(rn.args.front());
-    const auto colOpt = resolveRexCol(lhs);
+    const auto colOpt = resolveRexCol(rn.args.front());
     if (!colOpt) return {};
     const auto &col = *colOpt;
     const double nonNull = 1.0 - nullFraction(col);
@@ -915,7 +907,7 @@ Truth Memo::rexTruth(RexId id, const std::vector<ColumnRef> &inputOutputs, std::
       const auto &cand = logical.rex.get(rn.args[i]);
       if (cand.kind == RexKind::Null ||
           (cand.kind == RexKind::ModelRef && cand.modelRef.query && cand.modelRef.expression &&
-           nullConstant(modelExpression(logical, cand.modelRef)))) {
+           nullConstant(exprAt(logical, cand.modelRef.query, cand.modelRef.expression)))) {
         hasNull = true;
       } else {
         ++nonNullCount;
@@ -959,16 +951,17 @@ Truth Memo::rexTruth(RexId id, const std::vector<ColumnRef> &inputOutputs, std::
     if (rn.args.size() != 2) return {};
     const auto &ln = logical.rex.get(rn.args[0]);
     const auto &rn2 = logical.rex.get(rn.args[1]);
-    const auto isRexNull = [&](const RexNode &node) {
+    const auto isRexNull = [&](RexId rid) {
+      const auto &node = logical.rex.get(rid);
       return node.kind == RexKind::Null ||
              (node.kind == RexKind::ModelRef && node.modelRef.query && node.modelRef.expression &&
-              nullConstant(modelExpression(logical, node.modelRef)));
+              nullConstant(exprAt(logical, node.modelRef.query, node.modelRef.expression)));
     };
     const auto &op = rn.text;
     const bool isEq = (op == "=");
     const bool isNeq = (op == "<>" || op == "!=");
     const bool isCmp = (op == "<" || op == "<=" || op == ">" || op == ">=");
-    if ((isEq || isNeq || isCmp) && (isRexNull(ln) || isRexNull(rn2)))
+    if ((isEq || isNeq || isCmp) && (isRexNull(rn.args[0]) || isRexNull(rn.args[1])))
       return {0.0, 0.0, false};
     if ((isEq || isNeq || isCmp) &&
         ln.kind == RexKind::Int64 && rn2.kind == RexKind::Int64) {
@@ -982,8 +975,8 @@ Truth Memo::rexTruth(RexId id, const std::vector<ColumnRef> &inputOutputs, std::
       return res ? Truth{1.0, 0.0, false} : Truth{0.0, 1.0, false};
     }
     if (isEq || isNeq) {
-      const auto ca = resolveRexCol(ln);
-      const auto cb = resolveRexCol(rn2);
+      const auto ca = resolveRexCol(rn.args[0]);
+      const auto cb = resolveRexCol(rn.args[1]);
       if (ca && cb) {
         const double nonNull = (1.0 - nullFraction(*ca)) * (1.0 - nullFraction(*cb));
         const double yes = sameColumn(*ca, *cb)
@@ -1034,8 +1027,8 @@ Truth Memo::rexTruth(RexId id, const std::vector<ColumnRef> &inputOutputs, std::
       return {};
     }
     if (isCmp) {
-      const auto ca = resolveRexCol(ln);
-      const auto cb = resolveRexCol(rn2);
+      const auto ca = resolveRexCol(rn.args[0]);
+      const auto cb = resolveRexCol(rn.args[1]);
       const auto isNumLit = [](const RexNode &n) {
         return n.kind == RexKind::Int64 || n.kind == RexKind::Double;
       };
@@ -1064,7 +1057,7 @@ Truth Memo::rexTruth(RexId id, const std::vector<ColumnRef> &inputOutputs, std::
     return {};
   }
   case RexKind::ModelRef:
-    return truth(rn.modelRef, depth + 1);
+    return truth(id, depth + 1);
   default:
     return {};
   }
@@ -1075,11 +1068,11 @@ Truth Memo::rexAndTruth(const std::vector<RexId> &flatTerms,
                        std::size_t depth) {
   c.stop();
   if (depth >= c.options.maxDepth) return {};
-  const auto resolveRexCol = [&](const RexNode &node) -> std::optional<ColumnRef> {
-    if (node.kind == RexKind::InputRef && node.inputOrdinal < inputOutputs.size())
-      return inputOutputs[node.inputOrdinal];
+  const auto resolveRexCol = [&](RexId rid) -> std::optional<ColumnRef> {
+    const auto &node = logical.rex.get(rid);
+    if (node.kind == RexKind::InputRef) { if (node.column && !node.column->name.empty()) return *node.column; if (node.inputOrdinal < inputOutputs.size()) return inputOutputs[node.inputOrdinal]; }
     if (node.kind == RexKind::ModelRef && node.modelRef.query && node.modelRef.expression)
-      return resolveColumn(logical, node.modelRef);
+      return resolveColumn(logical, rid);
     return std::nullopt;
   };
   struct BoundPair {
@@ -1103,7 +1096,7 @@ Truth Memo::rexAndTruth(const std::vector<RexId> &flatTerms,
     if (op != ">" && op != ">=" && op != "<" && op != "<=") continue;
     const auto &lhs = logical.rex.get(tn.args[0]);
     const auto &rhs = logical.rex.get(tn.args[1]);
-    const auto ca = resolveRexCol(lhs), cb = resolveRexCol(rhs);
+    const auto ca = resolveRexCol(tn.args[0]), cb = resolveRexCol(tn.args[1]);
     auto numVal = [](const RexNode &n) -> std::optional<double> {
       if (n.kind == RexKind::Int64) return double(n.intValue);
       if (n.kind == RexKind::Double) return n.doubleValue;
@@ -1267,7 +1260,7 @@ Estimate Memo::estimate(const RelNode &n) {
     out.rows=bounded(out.rows*n.sampling->milliPercent/TableSampling::full);
     break;
   case RelKind::Unnest: {
-    const auto literal=postgresIntegerArrayLiteral(logical,n.keys.front(),4096);
+    const auto literal=postgresIntegerArrayLiteral(logical,n.rexKeys.front(),4096);
     const auto query=postgresIntegerArrayQuery(logical,n);
     const bool direct=literal.status==IntegerArrayStatus::Ready;
     const double elements=direct?literal.elements.size():query?in.back().rows:8;
@@ -1294,7 +1287,7 @@ Estimate Memo::estimate(const RelNode &n) {
     return {seed.rows, seed.bytes, true};
   }
   case RelKind::Calc:
-    if (!n.keys.empty()) out.bytes=std::max(8.,16.*n.outputs.size());
+    if (!n.rexKeys.empty()) out.bytes=std::max(8.,16.*n.outputs.size());
     [[fallthrough]];
   case RelKind::Filter:
     if (c.options.explainFeedback && !n.inputs.empty() && node(n.inputs.front()).kind == RelKind::Scan && node(n.inputs.front()).table) {
@@ -1305,8 +1298,9 @@ Estimate Memo::estimate(const RelNode &n) {
     }
     if (!n.rexPredicates.empty() && !n.inputs.empty()) {
       const auto &inputOutputs = node(n.inputs.front()).outputs;
-      const bool groupingHavingSpecial = !n.predicates.empty() && !modelQuery(logical, n.predicates.front().query).groupingSets.empty() &&
-                                         modelQuery(logical, n.predicates.front().query).having && node(n.inputs.front()).kind == RelKind::Aggregate;
+      const QueryId pq = rexProvenance(logical, n.rexPredicates.front()).first;
+      const bool groupingHavingSpecial = pq && !modelQuery(logical, pq).groupingSets.empty() &&
+                                         modelQuery(logical, pq).having && node(n.inputs.front()).kind == RelKind::Aggregate;
       if (groupingHavingSpecial) { out.rows = bounded(out.rows * 0.33); out.assumed = true; }
       else {
         std::vector<RexId> allTerms;
@@ -1315,16 +1309,17 @@ Estimate Memo::estimate(const RelNode &n) {
         out.rows = bounded(out.rows * std::clamp(t.yes, 0.0, 1.0)); out.assumed |= t.assumed;
       }
     } else {
-      for (auto p : n.predicates) {
-        const auto &query = modelQuery(logical, p.query);
-        const auto s = !query.groupingSets.empty() && query.having && !n.inputs.empty() && node(n.inputs.front()).kind == RelKind::Aggregate
+      for (auto p : n.rexPredicates) {
+        const QueryId pq = rexProvenance(logical, p).first;
+        const auto s = pq && !modelQuery(logical, pq).groupingSets.empty() && modelQuery(logical, pq).having &&
+                       !n.inputs.empty() && node(n.inputs.front()).kind == RelKind::Aggregate
                            ? std::make_pair(.33, true) : selectivity(p);
         out.rows = bounded(out.rows * s.first); out.assumed |= s.second;
       }
     }
     break;
   case RelKind::SemiJoin: case RelKind::AntiJoin: case RelKind::MarkJoin: {
-    if (in.size() != 2 || n.predicates.size() != 1)
+    if (in.size() != 2 || n.rexPredicates.size() != 1)
       c.fail(n.origin, "membership join requires two inputs and an equality key");
     if (n.kind == RelKind::MarkJoin) { out.rows = in[0].rows; out.bytes = in[0].bytes + 1; out.assumed = true; break; }
     const auto keys = membershipColumns(logical, n);
@@ -1373,7 +1368,7 @@ Estimate Memo::estimate(const RelNode &n) {
       const auto t = rexAndTruth(terms, combined, 0);
       out.rows = bounded(out.rows * std::clamp(t.yes, 0.0, 1.0)); out.assumed |= t.assumed;
     } else if (!calibratedJoin) {
-      for (auto p : n.predicates) { auto s = selectivity(p); out.rows = bounded(out.rows * s.first); out.assumed |= s.second; }
+      for (auto p : n.rexPredicates) { auto s = selectivity(p); out.rows = bounded(out.rows * s.first); out.assumed |= s.second; }
     }
     if (n.distinct || n.kind == RelKind::Correlate) out.assumed = true;
     if (n.join == JoinKind::Left) out.rows = std::max(out.rows, in[0].rows);
@@ -1400,10 +1395,10 @@ Estimate Memo::estimate(const RelNode &n) {
     out.assumed = true;
     break;
   case RelKind::Aggregate:
-    if (!n.groupingSets.empty()) {
+    if (!n.rexGroupingSets.empty()) {
       const auto inputRows=out.rows;
       out.rows=0;
-      for (const auto &set:n.groupingSets) {
+      for (const auto &set:n.rexGroupingSets) {
         c.stop();
         double rows=1;
         for (auto key:set) {
@@ -1419,26 +1414,26 @@ Estimate Memo::estimate(const RelNode &n) {
         out.rows=bounded(out.rows+(set.empty()?1:std::min(inputRows,rows)));
       }
       // Marginal NDVs do not prove cross-column correlation/equivalence.
-      out.assumed |= n.groupingSets.size()>1;
+      out.assumed |= n.rexGroupingSets.size()>1;
       break;
     }
     if(n.distinct && !n.inputs.empty() && uniqueRows(n.inputs[0]))break;
-    if (!n.distinct && !n.inputs.empty() && !n.keys.empty() && n.keys.size() <= 64 &&
+    if (!n.distinct && !n.inputs.empty() && !n.rexKeys.empty() && n.rexKeys.size() <= 64 &&
         logical.program.sourceDialect == Dialect::PostgreSQL) {
       std::vector<ColumnRef> groups;
-      for (auto ref : n.keys) {
+      for (auto ref : n.rexKeys) {
         auto group = boundScalarColumn(logical, ref);
-        if (!group || !signedIntegerBits(logical.program.types.get(modelExpression(logical, ref).sqlType))) break;
+        if (!group || !signedIntegerBits(logical.program.types.get(rexExprSqlType(logical, ref)))) break;
         groups.push_back(std::move(*group));
       }
-      if (const auto *facts = groups.size() == n.keys.size() ? properties(n.inputs.front()) : nullptr)
+      if (const auto *facts = groups.size() == n.rexKeys.size() ? properties(n.inputs.front()) : nullptr)
         if (coversNonNullUniqueKey(*facts, groups)) break;
     }
-    if (n.keys.empty() && !n.distinct)
+    if (n.rexKeys.empty() && !n.distinct)
       out.rows = 1;
     else {
       double distinct = 1;
-      for (auto k : n.keys) {
+      for (auto k : n.rexKeys) {
         if (auto col = resolveColumn(logical, k)) {
           auto value = ndv(*col);
           distinct = bounded(
@@ -1470,7 +1465,7 @@ Estimate Memo::estimate(const RelNode &n) {
       out.assumed = true;
     if (n.rowLimit && (!n.withTies || *n.rowLimit == 0))
       out.rows = std::min(out.rows, *n.rowLimit);
-    else if (!n.keys.empty())
+    else if (!n.rexKeys.empty())
       out.assumed = true;
     break;
   default:
@@ -1504,14 +1499,13 @@ RelDigest Memo::digest(const RelNode &n) {
   d.inputGroups.reserve(n.inputs.size());
   for (const auto input : n.inputs)
     d.inputGroups.push_back(intern(input));
-  d.predicates = n.predicates;
   d.rexPredicates = n.rexPredicates;
   d.membershipKeys = n.membershipKeys;
   d.correlationKeys = n.correlationKeys;
-  d.keys = n.keys;
+  d.rexKeys = n.rexKeys;
   d.integerWidenings = n.integerWidenings;
   d.valueTypes = n.valueTypes;
-  d.groupingSets = n.groupingSets;
+  d.rexGroupingSets = n.rexGroupingSets;
   d.windowGroups = n.windowGroups;
   d.nonNullWindowSums = n.nonNullWindowSums;
   d.outputs = n.outputs;

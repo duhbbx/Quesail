@@ -2,9 +2,14 @@
 
 #include "catalog.hpp"
 #include "compiler.hpp"
+#include "refactoring_migration.hpp"
 #include "workspace_index.hpp"
 #include <string>
 #include <vector>
+
+namespace quesail::sql::cst {
+struct MainParserCstOutput;
+}
 
 namespace quesail::sql::compiler {
 
@@ -14,7 +19,11 @@ enum class RefactoringKind {
   QualifyColumns,
   ImplicitJoinToExplicitJoin,
   InToExists,
-  SafeRenameSymbol
+  SafeRenameSymbol,
+  SubqueryToCte,
+  CteToSubquery,
+  ExpandSelectStar,
+  ExtractCommonPredicate
 };
 
 enum class RefactoringConflictSeverity {
@@ -37,6 +46,17 @@ struct RefactoringFileEdit {
   std::string previewAfter;
 };
 
+struct RefactoringAffectedTarget {
+  std::string uri;
+  WorkspaceDocKind docKind = WorkspaceDocKind::QueryTab;
+  std::string schemaName;
+  std::string objectName;
+  std::string objectKind;
+  std::size_t editCount = 0;
+  bool hasBlockingConflict = false;
+  bool hasWarning = false;
+};
+
 struct RefactoringPlan {
   RefactoringKind kind = RefactoringKind::ExtractCte;
   std::string id;
@@ -46,6 +66,9 @@ struct RefactoringPlan {
   std::vector<RefactoringConflict> conflicts;
   std::vector<RefactoringFileEdit> fileEdits;
   std::vector<std::string> ddlStatements;
+  MigrationImpactSummary impactSummary{};
+  std::vector<RefactoringAffectedTarget> affectedTargets;
+  std::vector<MigrationStep> orderedMigrationSteps;
 };
 
 enum class RenameTargetKind {
@@ -82,5 +105,23 @@ RefactoringPlan planRefactoring(const RefactoringRequest &request,
                                 const CatalogSnapshot *catalog = nullptr,
                                 const SqlWorkspaceStubIndex *workspaceIndex = nullptr,
                                 const NameResolutionContext &names = {});
+
+namespace detail {
+
+RefactoringPlan planSubqueryToCte(const RefactoringRequest &request,
+                                  const cst::MainParserCstOutput &cpo);
+
+RefactoringPlan planCteToSubquery(const RefactoringRequest &request,
+                                  const cst::MainParserCstOutput &cpo);
+
+RefactoringPlan planExpandSelectStar(const RefactoringRequest &request,
+                                     const cst::MainParserCstOutput &cpo,
+                                     const CatalogSnapshot *catalog,
+                                     const NameResolutionContext &names);
+
+RefactoringPlan planExtractCommonPredicate(const RefactoringRequest &request,
+                                           const cst::MainParserCstOutput &cpo);
+
+} // namespace detail
 
 } // namespace quesail::sql::compiler

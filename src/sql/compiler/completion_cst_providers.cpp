@@ -201,6 +201,57 @@ bool Completer::runProviderStage(CompletionStage stage, std::set<std::string> *s
     bool markShadowed(const std::string &name) override {
       return shadowed_ ? shadowed_->insert(owner_.key(name)).second : true;
     }
+    bool invokeGrammarHook(CompletionGrammarHook hook) override {
+      switch (hook) {
+      case CompletionGrammarHook::EarlySite:
+        return false;
+      case CompletionGrammarHook::DialectColumnWildcard:
+        return owner_.duckDbColumnSelectorGrammar() || owner_.duckDbWildcardGrammar() ||
+               owner_.wildcardExclusionGrammar() || owner_.dorisWildcardContinuation() ||
+               owner_.starRocksQualifyGrammar();
+      case CompletionGrammarHook::ObjectDdl:
+        return owner_.objectGrammar();
+      case CompletionGrammarHook::RowOrdinality:
+        return owner_.rowOrdinalityGrammar();
+      case CompletionGrammarHook::PredicateOperator:
+        return owner_.predicateOperatorGrammar();
+      case CompletionGrammarHook::SelectContinuation:
+        if (!owner_.selectContinuationGrammar()) return false;
+        if (!owner_.nameSite.additiveTailKeywords.empty() && !owner_.quotedPrefix &&
+            !owner_.parameterPrefix && owner_.qualifier.empty()) {
+          const auto typed = fold(owner_.prefix);
+          for (const auto &kw : owner_.nameSite.additiveTailKeywords) {
+            if (!typed.empty() && kw.rfind(typed, 0) != 0) continue;
+            if (std::find(owner_.keywordChoices.begin(), owner_.keywordChoices.end(), kw) ==
+                owner_.keywordChoices.end()) {
+              owner_.keywordChoices.push_back(kw);
+            }
+          }
+        }
+        return true;
+      case CompletionGrammarHook::AdditiveTailProbe: {
+        if (owner_.nameSite.additiveTailKeywords.empty() || owner_.quotedPrefix ||
+            owner_.parameterPrefix || !owner_.qualifier.empty()) {
+          return false;
+        }
+        const auto typed = fold(owner_.prefix);
+        std::vector<std::string> matched;
+        for (const auto &kw : owner_.nameSite.additiveTailKeywords) {
+          if (typed.empty() || kw.rfind(typed, 0) == 0) matched.push_back(kw);
+        }
+        if (matched.empty()) return false;
+        owner_.keywordChoices = std::move(matched);
+        owner_.punctuationCompletion = owner_.nameSite.keywordPunctuation;
+        owner_.expect = Expect::FixedKeywords;
+        return true;
+      }
+      case CompletionGrammarHook::CstClauseRouter:
+        return owner_.classifyClauseFromCst();
+      case CompletionGrammarHook::DialectKeyword:
+        return false;
+      }
+      return false;
+    }
     void checkBudget() const override { owner_.stop(); }
   protected:
     void doEmit(std::string label, std::string insertText, std::string detail,
@@ -223,7 +274,8 @@ bool Completer::runProviderStage(CompletionStage stage, std::set<std::string> *s
   const DialectProfile profile{dialect, options.language.extension};
   const CompletionCstContext *cstPtr = nullptr;
   if (stage == CompletionStage::ScopeSymbols || stage == CompletionStage::JoinHints ||
-      stage == CompletionStage::PreDispatch || stage == CompletionStage::Fallback) {
+      stage == CompletionStage::PreDispatch || stage == CompletionStage::EarlySite ||
+      stage == CompletionStage::CstClause || stage == CompletionStage::Fallback) {
     if (source.size() <= 32768) cstPtr = &ensureCstContext();
   }
   std::vector<CompletionVisibleRelation> relSnapshot;

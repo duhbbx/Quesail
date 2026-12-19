@@ -5,7 +5,7 @@ namespace quesail::sql::compiler::completion_detail {
 
 auto Completer::unpivotHeaderGrammar() -> bool {
     const bool nullOptions=unpivotNullOptions();
-    if ((!nullOptions && dialect!=Dialect::SQLServer) || quotedPrefix || parameterPrefix ||
+    if ((!nullOptions && !dialectMatches(dialect, DialectCompletionTag::SqlServer)) || quotedPrefix || parameterPrefix ||
         !qualifier.empty() || before.size()<4) return false;
     const auto end=before.size();
     const auto keyword=[&](std::vector<std::string> choices) {
@@ -919,7 +919,7 @@ auto Completer::aliasClauseAtCursor() -> AliasClause {
       const auto at = result.replacement.begin - base;
       if (predicate.origin.begin <= at && at < predicate.origin.end) return AliasClause::Having;
     }
-    if (oracleGrouping || dialect == Dialect::PostgreSQL || mysql(dialect) || dialect == Dialect::SQLite)
+    if (oracleGrouping || dialectMatches(dialect, DialectCompletionTag::PostgreSql) || mysql(dialect) || dialectMatches(dialect, DialectCompletionTag::Sqlite))
       for (auto group : cursorQuery->groupBy)
         if (markerExpression(group)) return AliasClause::GroupBy;
     return AliasClause::None;

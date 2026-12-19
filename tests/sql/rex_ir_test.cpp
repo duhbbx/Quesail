@@ -425,13 +425,29 @@ void testIrCrossDialectConversionAndEquivalence() {
 
 void testExpandedDeclarativeRelRulesAndPureRex() {
   const auto &reg = opt::sharedDeclarativeRelRules();
-  check(reg.rules().size() >= 12,
-        "Expected >= 12 built-in declarative RelRules, got " + std::to_string(reg.rules().size()));
+  check(reg.rules().size() >= 25,
+        "Expected >= 25 built-in declarative RelRules, got " + std::to_string(reg.rules().size()));
   for (const char *name : {
            "DeclarativeFilterDropTrue", "DeclarativeFilterDeduplicate",
            "DeclarativeSortRemoveRedundant", "DeclarativeSortDeduplicateKeys",
            "DeclarativeCalcRemoveIdentity", "DeclarativeProjectMergeRex",
-           "DeclarativeSimplifyOuterJoinRex"}) {
+           "DeclarativeSimplifyOuterJoinRex",
+           "DeclarativeFilterPushThroughProject",
+           "DeclarativeFilterPushThroughAggregate",
+           "DeclarativeFilterPushThroughSetOp",
+           "DeclarativeFilterPushThroughWindow",
+           "DeclarativeFilterPushThroughSort",
+           "DeclarativeFilterSplitJoin",
+           "DeclarativeSortLimitMerge",
+           "DeclarativeSortPushThroughUnion",
+           "DeclarativeDistinctRemoveOverUnique",
+           "DeclarativePruneEmptyJoin",
+           "DeclarativePruneEmptyFilter",
+           "DeclarativePruneEmptyProject",
+           "DeclarativePruneEmptySort",
+           "DeclarativeAggregateRemoveRedundant",
+           "DeclarativePruneEmptyLimit",
+           "DeclarativeFilterDropContradiction"}) {
     check(reg.find(name) != nullptr, std::string("Missing declarative rule: ") + name);
   }
 
@@ -533,6 +549,111 @@ void testExpandedDeclarativeRelRulesAndPureRex() {
         "rexFlattenConjuncts failed");
   const auto facts = opt::rexExtractNullFacts(plan.rex, andId, {colA, colB});
   check(!facts.impossible && facts.nonNull.size() == 2, "rexExtractNullFacts failed");
+
+  // 7. DeclarativeFilterPushThroughSort: Filter(Sort(Scan)) -> Sort(Filter(Scan))
+  opt::RelNode sortOverScan; sortOverScan.kind = opt::RelKind::Sort;
+  sortOverScan.inputs = {scanLId}; sortOverScan.outputs = {colA, colB};
+  sortOverScan.rexKeys = {refA}; sortOverScan.descending = {false}; sortOverScan.nullOrdering = {""};
+  const opt::RelId sortOverScanId = addNode(sortOverScan);
+  opt::RelNode fltOverSort; fltOverSort.kind = opt::RelKind::Filter;
+  fltOverSort.inputs = {sortOverScanId}; fltOverSort.outputs = {colA, colB};
+  fltOverSort.rexPredicates = {nnA};
+  const opt::RelId fltOverSortId = addNode(fltOverSort);
+  const auto pushSortRun = reg.runFixedPoint(ctx, fltOverSortId);
+  check(plan.nodes[pushSortRun.root].kind == opt::RelKind::Sort &&
+            plan.nodes[plan.nodes[pushSortRun.root].inputs[0]].kind == opt::RelKind::Filter,
+        "DeclarativeFilterPushThroughSort failed");
+
+  // 8. DeclarativeFilterSplitJoin: Filter(InnerJoin(L, R)) -> Join(Filter(L), Filter(R))
+  opt::RelNode ij; ij.kind = opt::RelKind::Join; ij.join = sc::JoinKind::Inner;
+  ij.inputs = {scanLId, scanRId}; ij.outputs = {colA, colB, colC};
+  const opt::RelId ijId = addNode(ij);
+  opt::RelNode fltIj; fltIj.kind = opt::RelKind::Filter;
+  fltIj.inputs = {ijId}; fltIj.outputs = {colA, colB, colC};
+  fltIj.rexPredicates = {nnA, makeIsNotNull(refC)};
+  const opt::RelId fltIjId = addNode(fltIj);
+  const auto splitJoinRun = reg.runFixedPoint(ctx, fltIjId);
+  check(plan.nodes[splitJoinRun.root].kind == opt::RelKind::Join &&
+            plan.nodes[plan.nodes[splitJoinRun.root].inputs[0]].kind == opt::RelKind::Filter &&
+            plan.nodes[plan.nodes[splitJoinRun.root].inputs[1]].kind == opt::RelKind::Filter,
+        "DeclarativeFilterSplitJoin failed");
+
+  // 9. DeclarativeSortLimitMerge: Limit(Sort(Scan)) -> Limit with sort keys
+  opt::RelNode limOverSort; limOverSort.kind = opt::RelKind::Limit;
+  limOverSort.inputs = {sortOverScanId}; limOverSort.outputs = {colA, colB};
+  limOverSort.rowLimit = 10.0; limOverSort.rowOffset = 0.0;
+  const opt::RelId limOverSortId = addNode(limOverSort);
+  const auto topNRun = reg.runFixedPoint(ctx, limOverSortId);
+  check(plan.nodes[topNRun.root].kind == opt::RelKind::Limit &&
+            plan.nodes[topNRun.root].inputs[0] == scanLId &&
+            plan.nodes[topNRun.root].rexKeys.size() == 1,
+        "DeclarativeSortLimitMerge failed");
+
+  // 10. DeclarativePruneEmpty* & DeclarativeFilterDropContradiction
+  opt::RelNode emptyVals; emptyVals.kind = opt::RelKind::Values;
+  emptyVals.outputs = {colA, colB}; emptyVals.valueCount = 0;
+  const opt::RelId emptyValsId = addNode(emptyVals);
+  opt::RelNode emptyJoin; emptyJoin.kind = opt::RelKind::Join; emptyJoin.join = sc::JoinKind::Inner;
+  emptyJoin.inputs = {emptyValsId, scanRId}; emptyJoin.outputs = {colA, colB, colC};
+  const opt::RelId emptyJoinId = addNode(emptyJoin);
+  const auto pruneJoinRun = reg.runFixedPoint(ctx, emptyJoinId);
+  check(plan.nodes[pruneJoinRun.root].kind == opt::RelKind::Values &&
+            plan.nodes[pruneJoinRun.root].valueCount == 0,
+        "DeclarativePruneEmptyJoin failed");
+
+  opt::RelNode falseFlt; falseFlt.kind = opt::RelKind::Filter;
+  falseFlt.inputs = {scanLId}; falseFlt.outputs = {colA, colB};
+  falseFlt.rexPredicates = {makeBool(false)};
+  const opt::RelId falseFltId = addNode(falseFlt);
+  const auto falseFltRun = reg.runFixedPoint(ctx, falseFltId);
+  check(plan.nodes[falseFltRun.root].kind == opt::RelKind::Values &&
+            plan.nodes[falseFltRun.root].valueCount == 0,
+        "DeclarativeFilterDropContradiction failed");
+
+  // 11. DeclarativeDistinctRemoveOverUnique
+  opt::RelNode oneRow; oneRow.kind = opt::RelKind::Values;
+  oneRow.outputs = {colA, colB}; oneRow.valueCount = 1;
+  const opt::RelId oneRowId = addNode(oneRow);
+  opt::RelNode distProj; distProj.kind = opt::RelKind::Project; distProj.distinct = true;
+  distProj.inputs = {oneRowId}; distProj.outputs = {colA, colB};
+  distProj.rexKeys = {refA, refB};
+  const opt::RelId distProjId = addNode(distProj);
+  const auto distRun = reg.runFixedPoint(ctx, distProjId);
+  check(!plan.nodes[distRun.root].distinct,
+        "DeclarativeDistinctRemoveOverUnique failed");
+
+  // 12. DeclarativeFilterPushThroughProject
+  opt::RelNode projSwap; projSwap.kind = opt::RelKind::Project;
+  projSwap.inputs = {scanLId}; projSwap.outputs = {colB, colA};
+  projSwap.rexKeys = {refB, refA};
+  const opt::RelId projSwapId = addNode(projSwap);
+  opt::RelNode fltSwap; fltSwap.kind = opt::RelKind::Filter;
+  fltSwap.inputs = {projSwapId}; fltSwap.outputs = {colB, colA};
+  fltSwap.rexPredicates = {makeIsNotNull(makeRef(1, colA))};
+  const opt::RelId fltSwapId = addNode(fltSwap);
+  const auto pushProjRun = reg.runFixedPoint(ctx, fltSwapId);
+  check(plan.nodes[pushProjRun.root].kind == opt::RelKind::Project &&
+            plan.nodes[plan.nodes[pushProjRun.root].inputs[0]].kind == opt::RelKind::Filter,
+        "DeclarativeFilterPushThroughProject failed");
+
+  // 13. DeclarativeSortPushThroughUnion
+  opt::RelNode unionNode; unionNode.kind = opt::RelKind::SetOperation;
+  unionNode.setKind = sc::SetKind::Union; unionNode.distinct = false;
+  unionNode.inputs = {scanLId, scanLId}; unionNode.outputs = {colA, colB};
+  const opt::RelId unionId = addNode(unionNode);
+  opt::RelNode topUnion; topUnion.kind = opt::RelKind::Limit;
+  topUnion.inputs = {unionId}; topUnion.outputs = {colA, colB};
+  topUnion.rexKeys = {refA}; topUnion.descending = {false}; topUnion.nullOrdering = {""};
+  topUnion.rowLimit = 5.0; topUnion.rowOffset = 2.0;
+  const opt::RelId topUnionId = addNode(topUnion);
+  const auto unionRun = reg.runFixedPoint(ctx, topUnionId);
+  const auto &uAfter = plan.nodes[plan.nodes[unionRun.root].inputs[0]];
+  check(uAfter.kind == opt::RelKind::SetOperation &&
+            plan.nodes[uAfter.inputs[0]].kind == opt::RelKind::Limit &&
+            plan.nodes[uAfter.inputs[0]].rowLimit == 7.0 &&
+            plan.nodes[uAfter.inputs[1]].kind == opt::RelKind::Limit &&
+            plan.nodes[uAfter.inputs[1]].rowLimit == 7.0,
+        "DeclarativeSortPushThroughUnion failed");
 }
 
 } // namespace

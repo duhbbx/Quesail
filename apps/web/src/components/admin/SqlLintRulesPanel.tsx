@@ -27,6 +27,7 @@ import { useApp } from '../../contexts/AppContext';
 import type { SqlLintAction, SqlLintRuleConfig, SqlLintTestResponse } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { showErrorModal } from '../ErrorDialog';
+import { CustomLintRulePackEditor } from './CustomLintRulePackEditor';
 
 const ACTION_OPTIONS: Array<{ value: SqlLintAction; label: string }> = [
   { value: 'block', label: '拦截 (Block)' },
@@ -348,6 +349,8 @@ export const SqlLintRulesPanel: React.FC = () => {
           </div>
         </div>
       </Card>
+
+      <CustomLintRulePackEditor />
     </Space>
   );
 };

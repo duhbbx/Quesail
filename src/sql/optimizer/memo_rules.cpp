@@ -1,10 +1,11 @@
 #include "memo_internal.hpp"
 #include "quesail/sql/optimizer/rex_ir_helpers.hpp"
+#include "quesail/sql/optimizer/rex_semantic.hpp"
 
 namespace quesail::sql::optimizer::detail {
 
-ExpressionRef Memo::booleanExpression(QueryId queryId,SourceRange origin,TypeId type,
-                                  ExprKind kind,std::string operation,std::vector<ExprId> operands) {
+RexId Memo::booleanExpression(QueryId queryId,SourceRange origin,TypeId type,
+                              ExprKind kind,std::string operation,std::vector<ExprId> operands) {
   c.stop();
   auto &query=logical.program.queries.at(queryId-1);
   if (query.expressions.size()>=c.options.maxNodes) throw MemoLimit{};
@@ -18,29 +19,30 @@ ExpressionRef Memo::booleanExpression(QueryId queryId,SourceRange origin,TypeId 
   c.charge(sizeof(expression)+expression.value.size()+expression.operands.size()*sizeof(ExprId));
   const auto id=static_cast<ExprId>(query.expressions.size());
   query.expressions.push_back(std::move(expression));
-  return {queryId,id};
+  return rexForModelExpr(logical,queryId,id);
 }
 
-bool Memo::wideningKey(ExpressionRef ref,const RelNode &source) {
-  const auto &cast=modelExpression(logical,ref);
+bool Memo::wideningKey(RexId ref,const RelNode &source) {
+  if (!rexExprFlags(logical,ref).hasModel) return false;
+  const auto [cq,ce]=rexProvenance(logical,ref); const auto &cast=exprAt(logical,cq,ce);
   if (cast.kind!=ExprKind::Cast || !cast.castType || cast.operands.size()!=1 ||
       signedIntegerBits(logical.program.types.get(cast.sqlType))!=64)
     return false;
-  const ExpressionRef inner{ref.query,cast.operands.front()};
-  const auto sourceType=signedIntegerBits(logical.program.types.get(modelExpression(logical,inner).sqlType));
-  const auto field=boundScalarColumn(logical,inner);
+  const RexId inner=rexForChildExpr(logical,ref,cast.operands.front());
+  const auto sourceType=rexSignedIntBits(logical,inner);
+  const auto field=rexIsBoundScalarColumn(logical,inner);
   return sourceType && *sourceType<64 && field &&
       std::any_of(source.outputs.begin(),source.outputs.end(),[&](const auto &col) {
         return sameColumn(col,*field);
       });
 }
 
-std::optional<ColumnRef> Memo::appendPrivateField(QueryId queryId,ExpressionRef value,std::string_view prefix) {
+std::optional<ColumnRef> Memo::appendPrivateField(QueryId queryId,RexId value,std::string_view prefix) {
   c.stop();
   auto &owner=logical.program.queries.at(queryId-1);
   if (owner.tables.size()>=256 || owner.expressions.size()>=c.options.maxNodes)
     return {};
-  const auto &original=modelExpression(logical,value);
+  const auto [vq,ve]=rexProvenance(logical,value); const auto &original=exprAt(logical,vq,ve);
   const auto ordinal=owner.tables.size();
   const auto name=std::string(prefix)+std::to_string(ordinal);
   auto definition=std::make_shared<TableDefinition>();
@@ -66,7 +68,7 @@ std::optional<ColumnRef> Memo::appendPrivateField(QueryId queryId,ExpressionRef 
 }
 
 void Memo::pushComputedEquality(GroupId group,RelId id,const RelNode &operation) {
-  if (logical.program.sourceDialect!=Dialect::PostgreSQL || operation.predicates.size()!=1 ||
+  if (logical.program.sourceDialect!=Dialect::PostgreSQL || operation.rexPredicates.size()!=1 ||
       operation.outputs.empty() || operation.outputs.size()>64)
     return;
   const bool filter=operation.kind==RelKind::Filter && operation.inputs.size()==1;
@@ -74,13 +76,13 @@ void Memo::pushComputedEquality(GroupId group,RelId id,const RelNode &operation)
   if (!scope.catalogChecked || (filter ? !scope.scope.parent :
       !inner(operation) || operation.join!=JoinKind::Inner || !orderedJoinOutputs(operation)))
     return;
-  const auto predicate=operation.predicates.front();
-  const auto &expression=modelExpression(logical,predicate);
-  if (predicate.query!=scope.id || expression.kind!=ExprKind::Binary ||
-      expression.value!="=" || expression.operands.size()!=2 ||
-      !sameIntegerType(logical,{scope.id,expression.operands[0]},{scope.id,expression.operands[1]}))
+  const auto predicate=operation.rexPredicates.front();
+  const auto [pq,pe]=rexProvenance(logical,predicate);
+  if (!rexExprFlags(logical,predicate).hasModel || pq!=scope.id) return;
+  const auto &expression=exprAt(logical,pq,pe);
+  if (expression.kind!=ExprKind::Binary || expression.value!="=" || expression.operands.size()!=2 ||
+      !rexSameIntegerType(logical,rexForOperand(logical,predicate,0),rexForOperand(logical,predicate,1)))
     return;
-
   for (std::size_t side=0;side<operation.inputs.size();++side) {
     c.stop();
     const auto inputId=operation.inputs[side];
@@ -88,12 +90,12 @@ void Memo::pushComputedEquality(GroupId group,RelId id,const RelNode &operation)
     if (input.kind!=RelKind::Scan || input.query!=scope.id || !input.table) continue;
     std::optional<std::size_t> position;
     for (std::size_t i=0;i<2;++i)
-      if (wideningKey({scope.id,expression.operands[i]},input)) position=i;
+      if (wideningKey(rexForChildExpr(logical,predicate,expression.operands[i]),input)) position=i;
     if (!position) continue;
     const auto computed=expression.operands[*position];
-    const ExpressionRef other{scope.id,expression.operands[1-*position]};
-    const auto opposite=scopedScalarColumn(logical,other,
-        filter?*scope.scope.parent:scope.id);
+    const RexId computedRex=rexForChildExpr(logical,predicate,computed);
+    const RexId other=rexForChildExpr(logical,predicate,expression.operands[1-*position]);
+    const auto opposite=scopedScalarColumn(logical,other,filter?*scope.scope.parent:scope.id);
     if (!opposite || (!filter &&
         std::none_of(node(operation.inputs[1-side]).outputs.begin(),node(operation.inputs[1-side]).outputs.end(),
                      [&](const auto &field){return sameColumn(field,*opposite); })))
@@ -106,26 +108,22 @@ void Memo::pushComputedEquality(GroupId group,RelId id,const RelNode &operation)
     lower.outputs=input.outputs;
     auto rewritten=expression;
     auto restore=outputBindings(operation);
-    lower.keys=outputBindings(lower);
-    if (restore.empty() || lower.keys.size()!=lower.outputs.size()) return;
-
-    // The original catalog bindings remain immutable. Append a private
-    // binding for the projected key so SQL generation can resolve it by
-    // position without exposing it in the original result row.
+    lower.rexKeys=outputBindings(lower);
+    if (restore.empty() || lower.rexKeys.size()!=lower.outputs.size()) return;
     auto &owner=logical.program.queries.at(scope.id-1);
     if (owner.expressions.size()+2>c.options.maxNodes) return;
     rewritten.operands[*position]=static_cast<ExprId>(owner.expressions.size());
-    const auto field=appendPrivateField(scope.id,{scope.id,computed},"quesail_key_");
+    const auto field=appendPrivateField(scope.id,computedRex,"quesail_key_");
     if (!field) return;
-    const ExpressionRef condition{owner.id,static_cast<ExprId>(owner.expressions.size())};
+    const auto condExprId=static_cast<ExprId>(owner.expressions.size());
     c.charge(sizeof(rewritten)+rewritten.operands.size()*sizeof(ExprId)+rewritten.value.size());
     owner.expressions.push_back(std::move(rewritten));
-    lower.keys.push_back({owner.id,computed});
+    const RexId condition=rexForModelExpr(logical,owner.id,condExprId);
+    lower.rexKeys.push_back(computedRex);
     lower.outputs.push_back(*field);
-
     auto planned=operation;
     planned.inputs[side]=make(std::move(lower));
-    planned.predicates={condition};
+    planned.rexPredicates={condition};
     planned.outputs.clear();
     for (const auto child:planned.inputs) {
       const auto &fields=node(child).outputs;
@@ -137,7 +135,7 @@ void Memo::pushComputedEquality(GroupId group,RelId id,const RelNode &operation)
     output.origin=operation.origin;
     output.inputs={make(std::move(planned))};
     output.outputs=operation.outputs;
-    output.keys=std::move(restore);
+    output.rexKeys=std::move(restore);
     equivalent(group,std::move(output),filter?"FilterFlattenCorrelatedCondition":"JoinPushExpressions",id,
                "在输入上先计算可证明无溢出的整数加宽键，比较绑定列后去掉临时字段");
     return;
@@ -147,38 +145,37 @@ void Memo::pushComputedEquality(GroupId group,RelId id,const RelNode &operation)
 void Memo::groupConstantWithDummyRow(GroupId group,RelId id,const RelNode &project) {
   if (logical.program.sourceDialect!=Dialect::PostgreSQL ||
       project.kind!=RelKind::Project || project.inputs.size()!=1 ||
-      project.keys.size()!=project.outputs.size())
+      project.rexKeys.size()!=project.outputs.size())
     return;
   auto aggregate=node(project.inputs.front());
   if (aggregate.kind!=RelKind::Aggregate || aggregate.query!=project.query ||
-      aggregate.distinct || aggregate.inputs.size()!=1 || aggregate.keys.empty() ||
-      aggregate.keys.size()>16 || !aggregate.groupingSets.empty())
+      aggregate.distinct || aggregate.inputs.size()!=1 || aggregate.rexKeys.empty() ||
+      aggregate.rexKeys.size()>16 || !aggregate.rexGroupingSets.empty())
     return;
   const auto &owner=query(project.query);
   if (!owner.catalogChecked || owner.having ||
       std::any_of(owner.orderBy.begin(),owner.orderBy.end(),[&](const auto &item) {
-        return !modelExpression(logical,{owner.id,item.expression}).outputColumn;
+        return !exprAt(logical,owner.id,item.expression).outputColumn;
       }))
     return;
   const auto inputId=aggregate.inputs.front();
   const auto &input=node(inputId);
   if (input.kind!=RelKind::Scan && input.kind!=RelKind::Filter) return;
-  std::vector<std::pair<std::size_t,ExpressionRef>> constants;
-  for (std::size_t i=0;i<aggregate.keys.size();++i) {
-    const auto &key=aggregate.keys[i];
-    if (key.query!=owner.id) return;
+  std::vector<std::pair<std::size_t,RexId>> constants;
+  for (std::size_t i=0;i<aggregate.rexKeys.size();++i) {
+    const auto key=aggregate.rexKeys[i];
+    if (!rexBelongsToQuery(logical,key,owner.id)) return;
     auto expr=key;
-    const auto &original=modelExpression(logical,key);
-    if (original.outputColumn) {
-      if (*original.outputColumn>=project.keys.size()) return;
-      expr=project.keys[*original.outputColumn];
+    if (const auto outCol=rexOutputColumnOrdinal(logical,key)) {
+      if (*outCol>=project.rexKeys.size()) return;
+      expr=project.rexKeys[*outCol];
     }
-    const auto &resolved=modelExpression(logical,expr);
-    if (!signedIntegerBits(logical.program.types.get(resolved.sqlType))) return;
+    const auto [eq,ee]=rexProvenance(logical,expr); const auto &resolved=exprAt(logical,eq,ee);
+    if (!rexSignedIntBits(logical,expr)) return;
     if (resolved.kind==ExprKind::Number && !resolved.outputColumn &&
         !resolved.value.empty() && resolved.value.find_first_not_of("0123456789")==std::string::npos)
       constants.emplace_back(i,expr);
-    else if (!boundScalarColumn(logical,expr))
+    else if (!rexIsBoundScalarColumn(logical,expr))
       return;
   }
   if (constants.empty() || owner.tables.size()+constants.size()>256 ||
@@ -191,10 +188,10 @@ void Memo::groupConstantWithDummyRow(GroupId group,RelId id,const RelNode &proje
   for (const auto &[position,ref]:constants) {
     const auto field=appendPrivateField(owner.id,ref,"quesail_group_");
     if (!field) return;
-    dummy.keys.push_back(ref);
+    dummy.rexKeys.push_back(ref);
     dummy.outputs.push_back(*field);
-    dummy.valueTypes.push_back(modelExpression(logical,ref).sqlType);
-    aggregate.keys[position]={owner.id,static_cast<ExprId>(owner.expressions.size()-1)};
+    dummy.valueTypes.push_back(rexExprSqlType(logical,ref));
+    aggregate.rexKeys[position]=rexForModelExpr(logical,owner.id,static_cast<ExprId>(owner.expressions.size()-1));
   }
   RelNode join;
   join.kind=RelKind::Join;
@@ -213,40 +210,37 @@ void Memo::groupConstantWithDummyRow(GroupId group,RelId id,const RelNode &proje
 }
 
 void Memo::expandNullSafeConditions(GroupId group,RelId id,const RelNode &relation) {
-  if (logical.program.sourceDialect!=Dialect::PostgreSQL || relation.predicates.empty() ||
-      relation.predicates.size()>32 ||
+  if (logical.program.sourceDialect!=Dialect::PostgreSQL || relation.rexPredicates.empty() ||
+      relation.rexPredicates.size()>32 ||
       (relation.kind!=RelKind::Filter && relation.kind!=RelKind::Join) ||
       (relation.kind==RelKind::Join && (relation.join==JoinKind::Full || relation.fixedOrder)) ||
       !query(relation.query).catalogChecked)
     return;
-  if (relation.rexPredicates.size() == relation.predicates.size() && !relation.rexPredicates.empty() &&
-      std::none_of(relation.rexPredicates.begin(), relation.rexPredicates.end(), [&](RexId r) {
-        return r && r < logical.rex.nodes.size() && logical.rex.get(r).kind == RexKind::Binary && logical.rex.get(r).text == "IS NOT DISTINCT FROM";
-      })) return;
   auto expanded=relation; bool changed=false;
-  for (auto &ref:expanded.predicates) {
-    const auto &before=modelExpression(logical,ref);
-    if (ref.query!=relation.query || before.kind!=ExprKind::Binary || before.value!="IS NOT DISTINCT FROM" || before.operands.size()!=2) continue;
+  for (auto &ref:expanded.rexPredicates) {
+    const auto [bq,be]=rexProvenance(logical,ref);
+    if (!rexExprFlags(logical,ref).hasModel || bq!=relation.query) continue;
+    const auto &before=exprAt(logical,bq,be);
+    if (before.kind!=ExprKind::Binary || before.value!="IS NOT DISTINCT FROM" || before.operands.size()!=2) continue;
     const auto a=before.operands[0], b=before.operands[1], type=before.sqlType;
-    const ExpressionRef left{ref.query,a}, right{ref.query,b};
-    if (!boundScalarColumn(logical,left) || !boundScalarColumn(logical,right) || !sameIntegerType(logical,left,right) ||
-        !signedIntegerBits(logical.program.types.get(modelExpression(logical,left).sqlType))) continue;
-    const auto make=[&](ExprKind kind,std::string operation,std::vector<ExprId> operands) {
-      return booleanExpression(relation.query,relation.origin,type,kind,std::move(operation),std::move(operands)).expression;
+    const RexId left=rexForChildExpr(logical,ref,a), right=rexForChildExpr(logical,ref,b);
+    if (!rexIsBoundScalarColumn(logical,left) || !rexIsBoundScalarColumn(logical,right) || !rexSameIntegerType(logical,left,right) || !rexSignedIntBits(logical,left)) continue;
+    const auto mk=[&](ExprKind kind,std::string operation,std::vector<ExprId> operands) {
+      return rexProvenance(logical,booleanExpression(relation.query,relation.origin,type,kind,std::move(operation),std::move(operands))).second;
     };
-    const auto nonNullEqual=make(ExprKind::TruthTest,"IS TRUE",{make(ExprKind::Binary,"=",{a,b})});
-    const auto bothNull=make(ExprKind::Binary,"AND",{make(ExprKind::IsNull,"IS NULL",{a}),make(ExprKind::IsNull,"IS NULL",{b})});
-    ref.expression=make(ExprKind::Binary,"OR",{nonNullEqual,bothNull}); changed=true;
+    const auto nonNullEqual=mk(ExprKind::TruthTest,"IS TRUE",{mk(ExprKind::Binary,"=",{a,b})});
+    const auto bothNull=mk(ExprKind::Binary,"AND",{mk(ExprKind::IsNull,"IS NULL",{a}),mk(ExprKind::IsNull,"IS NULL",{b})});
+    ref=booleanExpression(relation.query,relation.origin,type,ExprKind::Binary,"OR",{nonNullEqual,bothNull}); changed=true;
   }
-  if (changed) { expanded.clearRex();
+  if (changed)
     equivalent(group,std::move(expanded),relation.kind==RelKind::Filter?"FilterRemoveIsNotDistinctFrom":
                "JoinConditionExpandIsNotDistinctFrom",id,
-               "以相等为 TRUE 或两列均为 NULL 展开同类型整数的 NULL 安全相等，保持布尔结果"); }
+               "以相等为 TRUE 或两列均为 NULL 展开同类型整数的 NULL 安全相等，保持布尔结果");
 }
 
 void Memo::splitDisjunctiveJoin(GroupId group,RelId id,const RelNode &join) {
   if (logical.program.sourceDialect!=Dialect::PostgreSQL || !inner(join) ||
-      join.join!=JoinKind::Inner || join.predicates.empty() || join.predicates.size()>16 ||
+      join.join!=JoinKind::Inner || join.rexPredicates.empty() || join.rexPredicates.size()>16 ||
       !query(join.query).catalogChecked || !query(join.query).groupingSets.empty() ||
       !orderedJoinOutputs(join))
     return;
@@ -259,13 +253,13 @@ void Memo::splitDisjunctiveJoin(GroupId group,RelId id,const RelNode &join) {
         }))
       return;
   }
-  std::size_t position=join.predicates.size();
+  std::size_t position=join.rexPredicates.size();
   ExprId first=0,second=0;
   TypeId type=0;
-  for (std::size_t i=0;i<join.predicates.size();++i) {
-    const auto predicate=join.predicates[i];
-    if (predicate.query!=join.query) return;
-    const auto &expr=modelExpression(logical,predicate);
+  for (std::size_t i=0;i<join.rexPredicates.size();++i) {
+    const auto predicate=join.rexPredicates[i];
+    const auto [pq,pe]=rexProvenance(logical,predicate); if (pq!=join.query) return;
+    const auto &expr=exprAt(logical,pq,pe);
     if (expr.kind!=ExprKind::Binary || expr.value!="OR" || expr.operands.size()!=2) {
       if (!totalPredicateColumns(logical,predicate)) return;
       continue;
@@ -279,14 +273,14 @@ void Memo::splitDisjunctiveJoin(GroupId group,RelId id,const RelNode &join) {
   if (!first) return;
   for (auto term:{first,second}) {
     std::size_t visits=0;
-    const ExpressionRef ref{join.query,term};
+    const RexId ref=rexForModelExpr(logical,join.query,term);
     if (!integerEqualityColumns(logical,ref) || joinConditionInputs(ref,graph,visits)!=JoinMask{3})
       return;
   }
   auto left=join;
   auto right=join;
-  left.predicates[position].expression=first;
-  right.predicates[position].expression=second;
+  left.rexPredicates[position]=rexForModelExpr(logical,join.query,first);
+  right.rexPredicates[position]=rexForModelExpr(logical,join.query,second);
   const auto exclusion=booleanExpression(join.query,join.origin,type,ExprKind::TruthTest,"IS NOT TRUE",{first});
   const auto leftRows=make(std::move(left));
   const auto rightRows=filterInput(join,make(std::move(right)),{exclusion});
@@ -300,26 +294,27 @@ void Memo::splitDisjunctiveJoin(GroupId group,RelId id,const RelNode &join) {
              "两个等值分支可独立优化。第二支排除第一条件为 TRUE 的匹配，保留原行重数和未知条件");
 }
 
-std::vector<ExpressionRef> Memo::conjuncts(ExpressionRef ref) {
-  std::vector<ExpressionRef> result,work{ref};
+std::vector<RexId> Memo::conjuncts(RexId ref) {
+  const QueryId qid=rexProvenance(logical,ref).first;
+  std::vector<RexId> result,work{ref};
   while (!work.empty() && work.size()+result.size()<=16) {
     c.stop();
     const auto current=work.back();
     work.pop_back();
-    const auto &expr=modelExpression(logical,current);
-    if (expr.kind==ExprKind::Binary && expr.value=="AND" && expr.operands.size()==2) {
-      work.push_back({ref.query,expr.operands[1]});
-      work.push_back({ref.query,expr.operands[0]});
-    } else {
-      result.push_back(current);
-    }
+    if (const auto [cq,ce]=rexProvenance(logical,current); rexExprFlags(logical,current).hasModel)
+      if (const auto &expr=exprAt(logical,cq,ce); expr.kind==ExprKind::Binary && expr.value=="AND" && expr.operands.size()==2) {
+        work.push_back(rexForModelExpr(logical,qid,expr.operands[1]));
+        work.push_back(rexForModelExpr(logical,qid,expr.operands[0]));
+        continue;
+      }
+    result.push_back(current);
   }
-  return work.empty()?result:std::vector<ExpressionRef>{};
+  return work.empty()?result:std::vector<RexId>{};
 }
 
 void Memo::inferDisjunctFilters(GroupId group,RelId id,const RelNode &owner) {
   if (!c.options.filterPushdown || logical.program.sourceDialect!=Dialect::PostgreSQL ||
-      owner.predicates.empty() || owner.predicates.size()>16 || !query(owner.query).catalogChecked)
+      owner.rexPredicates.empty() || owner.rexPredicates.size()>16 || !query(owner.query).catalogChecked)
     return;
   const bool external=owner.kind==RelKind::Filter && owner.inputs.size()==1;
   const auto joinId=external?owner.inputs.front():id;
@@ -331,28 +326,28 @@ void Memo::inferDisjunctFilters(GroupId group,RelId id,const RelNode &owner) {
   const std::array<JoinMask,2> sides{graph.originalLeft[all],JoinMask(all^graph.originalLeft[all])};
   for (const auto ref:graph.conditions) {
     std::size_t visits=0;
-    if (ref.query!=owner.query || !joinConditionInputs(ref,graph,visits)) return;
+    if (!rexBelongsToQuery(logical,ref,owner.query) || !joinConditionInputs(ref,graph,visits)) return;
   }
-  for (const auto ref:owner.predicates) {
+  for (const auto ref:owner.rexPredicates) {
     std::size_t visits=0;
-    if (ref.query!=owner.query || !joinConditionInputs(ref,graph,visits)) return;
+    if (!rexBelongsToQuery(logical,ref,owner.query) || !joinConditionInputs(ref,graph,visits)) return;
   }
-  for (const auto ref:owner.predicates) {
-    const auto &condition=modelExpression(logical,ref);
+  for (const auto ref:owner.rexPredicates) {
+    const auto [qid,ceid]=rexProvenance(logical,ref); const auto &condition=exprAt(logical,qid,ceid);
     if (condition.kind!=ExprKind::Binary || condition.value!="OR" || condition.operands.size()!=2)
       continue;
     const auto type=condition.sqlType;
-    const auto begin=conjuncts({ref.query,condition.operands[0]});
-    const auto end=conjuncts({ref.query,condition.operands[1]});
+    const auto begin=conjuncts(rexForChildExpr(logical,ref,condition.operands[0]));
+    const auto end=conjuncts(rexForChildExpr(logical,ref,condition.operands[1]));
     if (begin.empty() || end.empty()) continue;
     bool changed=false, multipleTables=false;
     for (std::size_t side=0;side<sides.size();++side) {
-      const auto candidates=[&](const std::vector<ExpressionRef> &terms) {
+      const auto candidates=[&](const std::vector<RexId> &terms) {
         std::vector<ExprId> result;
         for (const auto term:terms) {
           std::size_t visits=0;
           const auto mask=joinConditionInputs(term,graph,visits);
-          if (mask && *mask && (*mask&sides[side])==*mask) result.push_back(term.expression);
+          if (mask && *mask && (*mask&sides[side])==*mask) result.push_back(rexProvenance(logical,term).second);
         }
         return result;
       };
@@ -361,12 +356,11 @@ void Memo::inferDisjunctFilters(GroupId group,RelId id,const RelNode &owner) {
       const auto combine=[&](const std::vector<ExprId> &terms) {
         auto result=terms.front();
         for (std::size_t i=1;i<terms.size();++i)
-          result=booleanExpression(ref.query,owner.origin,type,ExprKind::Binary,"AND",
-                                   {result,terms[i]}).expression;
+          result=rexProvenance(logical,booleanExpression(qid,owner.origin,type,ExprKind::Binary,"AND",{result,terms[i]})).second;
         return result;
       };
       const auto left=combine(a),right=combine(b);
-      const auto inferred=booleanExpression(ref.query,owner.origin,type,ExprKind::Binary,"OR",{left,right});
+      const auto inferred=booleanExpression(qid,owner.origin,type,ExprKind::Binary,"OR",{left,right});
       join.inputs[side]=filterInput(owner,join.inputs[side],{inferred});
       changed=true;
       multipleTables|=(sides[side]&(sides[side]-1))!=0;
@@ -387,7 +381,7 @@ void Memo::inferDisjunctFilters(GroupId group,RelId id,const RelNode &owner) {
 void Memo::splitFullJoin(GroupId group,RelId id,const RelNode &join) {
   if (logical.program.sourceDialect!=Dialect::PostgreSQL || join.kind!=RelKind::Join ||
       join.join!=JoinKind::Full || join.inputs.size()!=2 || join.distinct || join.fixedOrder ||
-      join.correlated || join.predicates.empty() || join.predicates.size()>32 ||
+      join.correlated || join.rexPredicates.empty() || join.rexPredicates.size()>32 ||
       join.outputs.empty() || join.outputs.size()>64 || !orderedJoinOutputs(join))
     return;
   auto &owner=logical.program.queries.at(join.query-1);
@@ -411,11 +405,11 @@ void Memo::splitFullJoin(GroupId group,RelId id,const RelNode &join) {
   }
   const auto &left=node(join.inputs.front()), &right=node(join.inputs.back());
   std::optional<ExprId> matchColumn;
-  for (const auto ref:join.predicates) {
+  for (const auto ref:join.rexPredicates) {
     c.stop();
-    if (ref.query!=join.query || !totalPredicateColumns(logical,ref)) return;
+    const auto [rq,re]=rexProvenance(logical,ref); if (rq!=join.query || !totalPredicateColumns(logical,ref)) return;
     if (matchColumn || !integerEqualityColumns(logical,ref)) continue;
-    const auto &equal=modelExpression(logical,ref);
+    const auto &equal=exprAt(logical,rq,re);
     const auto &first=owner.expressions.at(equal.operands.front());
     const auto &second=owner.expressions.at(equal.operands.back());
     if (first.binding && second.binding) {
@@ -433,12 +427,13 @@ void Memo::splitFullJoin(GroupId group,RelId id,const RelNode &join) {
   unmatched.kind=ExprKind::IsNull;
   unmatched.origin=join.origin;
   unmatched.type=ValueType::Boolean;
-  unmatched.sqlType=modelExpression(logical,join.predicates.front()).sqlType;
+  unmatched.sqlType=rexExprSqlType(logical,join.rexPredicates.front());
   unmatched.value="IS NULL";
   unmatched.operands={*matchColumn};
-  const ExpressionRef predicate{join.query,static_cast<ExprId>(owner.expressions.size())};
+  const auto predExprId=static_cast<ExprId>(owner.expressions.size());
   c.charge(sizeof(unmatched)+sizeof(ExprId)+unmatched.value.size());
   owner.expressions.push_back(std::move(unmatched));
+  const RexId predicate=rexForModelExpr(logical,join.query,predExprId);
   auto keepLeft=join;
   keepLeft.join=JoinKind::Left;
   auto probeRight=join;
@@ -461,7 +456,7 @@ std::optional<TypeId> Memo::outputType(const RelNode &relation, std::size_t ordi
   if (source.kind != StatementKind::Select || relation.outputs.size() != source.projections.size() ||
       ordinal >= relation.outputs.size() || relation.outputs[ordinal].name == "*")
     return {};
-  const auto &value = modelExpression(logical, {source.id, source.projections[ordinal].expression});
+  const auto &value = exprAt(logical, source.id, source.projections[ordinal].expression);
   if (value.kind == ExprKind::Star) return {};
   auto typeId = value.sqlType;
   if (relation.kind == RelKind::Coerce) {
@@ -546,15 +541,15 @@ void Memo::coerceSetInputs(GroupId group, RelId id, const RelNode &set) {
 
 bool Memo::directSetProjection(const RelNode &project, const RelNode &set) {
   if (project.kind != RelKind::Project || project.query != set.query ||
-      project.inputs.size() != 1 || project.keys.size() != set.outputs.size() ||
+      project.inputs.size() != 1 || project.rexKeys.size() != set.outputs.size() ||
       project.outputs.size() != set.outputs.size())
     return false;
   const auto &owner = query(set.query);
-  if (!owner.setOperation || owner.projections.size() != project.keys.size())
+  if (!owner.setOperation || owner.projections.size() != project.rexKeys.size())
     return false;
-  for (std::size_t i = 0; i < project.keys.size(); ++i) {
-    if (!sameColumn(project.outputs[i], set.outputs[i]) || project.keys[i].query != set.query ||
-        project.keys[i].expression != owner.projections[i].expression)
+  for (std::size_t i = 0; i < project.rexKeys.size(); ++i) {
+    if (!sameColumn(project.outputs[i], set.outputs[i]) ||
+        rexProvenance(logical, project.rexKeys[i]) != std::pair<QueryId, ExprId>{set.query, owner.projections[i].expression})
       return false;
   }
   return true;
@@ -664,13 +659,13 @@ void Memo::transposeSemiJoinFilter(GroupId group,RelId id,const RelNode &semi) {
       semi.kind!=RelKind::SemiJoin || semi.inputs.size()!=2 || !membershipColumns(logical,semi))
     return;
   auto filter=node(semi.inputs.front());
-  if (filter.kind!=RelKind::Filter || filter.inputs.size()!=1 || filter.predicates.empty() ||
-      filter.predicates.size()>64 || filter.query!=semi.query)
+  if (filter.kind!=RelKind::Filter || filter.inputs.size()!=1 || filter.rexPredicates.empty() ||
+      filter.rexPredicates.size()>64 || filter.query!=semi.query)
     return;
   const auto *left=properties(filter.inputs.front()), *right=properties(semi.inputs[1]);
   if (!left || !right || left->mayHaveEffects || right->mayHaveEffects ||
-      !std::all_of(filter.predicates.begin(),filter.predicates.end(),[&](auto predicate) {
-        return predicate.query==semi.query && totalPredicateColumns(logical,predicate).has_value();
+      !std::all_of(filter.rexPredicates.begin(),filter.rexPredicates.end(),[&](auto predicate) {
+        return rexBelongsToQuery(logical,predicate,semi.query) && totalPredicateColumns(logical,predicate).has_value();
       }))
     return;
   auto earlier=semi;
@@ -682,19 +677,21 @@ void Memo::transposeSemiJoinFilter(GroupId group,RelId id,const RelNode &semi) {
 
 std::optional<RelNode> Memo::membershipForJoin(const RelNode &join) {
   if (logical.program.sourceDialect!=Dialect::PostgreSQL || !inner(join) || join.correlated ||
-      join.join!=JoinKind::Inner || join.predicates.size()!=1 ||
-      !query(join.query).catalogChecked || join.predicates.front().query!=join.query ||
-      !integerEqualityColumns(logical,join.predicates.front()))
+      join.join!=JoinKind::Inner || join.rexPredicates.size()!=1 ||
+      !query(join.query).catalogChecked || !rexBelongsToQuery(logical,join.rexPredicates.front(),join.query) ||
+      !integerEqualityColumns(logical,join.rexPredicates.front()))
     return {};
-  const auto &expression=modelExpression(logical,join.predicates.front());
+  const RexId pred=join.rexPredicates.front();
+  const auto [pq,pe]=rexProvenance(logical,pred); const auto &expression=exprAt(logical,pq,pe);
   RelNode semi;
   semi.kind=RelKind::SemiJoin;
   semi.query=join.query;
   semi.origin=join.origin;
   semi.inputs=join.inputs;
   semi.outputs=node(join.inputs.front()).outputs;
-  semi.predicates=join.predicates;
-  semi.membershipKeys=JoinKeyPair{{join.query,expression.operands.front()},{join.query,expression.operands.back()}};
+  semi.rexPredicates=join.rexPredicates;
+  semi.membershipKeys=JoinKeyPair{rexForChildExpr(logical,pred,expression.operands.front()),
+                                  rexForChildExpr(logical,pred,expression.operands.back())};
   if (!membershipColumns(logical,semi))
     std::swap(semi.membershipKeys->left,semi.membershipKeys->right);
   return membershipColumns(logical,semi)?std::optional<RelNode>{std::move(semi)}:std::nullopt;
@@ -726,15 +723,15 @@ void Memo::correlateEquijoin(GroupId group,RelId id,const RelNode &join) {
 }
 
 void Memo::convertUniqueJoinToSemi(GroupId group,RelId id,const RelNode &project) {
-  if (project.kind!=RelKind::Project || project.inputs.size()!=1 || project.keys.empty() ||
-      project.keys.size()>64 || project.keys.size()!=project.outputs.size())
+  if (project.kind!=RelKind::Project || project.inputs.size()!=1 || project.rexKeys.empty() ||
+      project.rexKeys.size()>64 || project.rexKeys.size()!=project.outputs.size())
     return;
   const auto &join=node(project.inputs.front());
   auto semi=membershipForJoin(join);
   if (!semi || join.query!=project.query) return;
   const auto &owner=query(project.query);
   if (std::any_of(owner.orderBy.begin(),owner.orderBy.end(),[&](const auto &item){
-        return !modelExpression(logical,{owner.id,item.expression}).outputColumn;
+        return !exprAt(logical,owner.id,item.expression).outputColumn;
       }))
     return;
   const auto keys=membershipColumns(logical,*semi);
@@ -745,10 +742,10 @@ void Memo::convertUniqueJoinToSemi(GroupId group,RelId id,const RelNode &project
   if (keys->second.query!=owner.id || !rightTable || !rightTable->rowSecurityDisabledKnown)
     return;
   const auto &left=node(semi->inputs.front());
-  for (auto ref:project.keys) {
+  for (auto ref:project.rexKeys) {
     c.stop();
-    const auto field=boundScalarColumn(logical,ref);
-    if (!field || ref.query!=owner.id ||
+    const auto field=rexIsBoundScalarColumn(logical,ref);
+    if (!field || field->query!=owner.id ||
         std::none_of(left.outputs.begin(),left.outputs.end(),[&](const auto &out){return sameColumn(out,*field);}))
       return;
   }
@@ -760,12 +757,11 @@ void Memo::convertUniqueJoinToSemi(GroupId group,RelId id,const RelNode &project
 
 void Memo::redundantSemiJoin(GroupId group,RelId id,const RelNode &join) {
   if (logical.program.sourceDialect!=Dialect::PostgreSQL || !inner(join) ||
-      join.join!=JoinKind::Inner || join.predicates.size()!=1)
+      join.join!=JoinKind::Inner || join.rexPredicates.size()!=1)
     return;
   const auto &left=node(join.inputs.front()), &right=node(join.inputs.back());
   if (left.kind==RelKind::SemiJoin && left.inputs.size()==2 && left.inputs.back()==join.inputs.back() &&
-      left.predicates.size()==1 && left.predicates.front().query==join.predicates.front().query &&
-      left.predicates.front().expression==join.predicates.front().expression &&
+      left.rexPredicates.size()==1 && rexSameRef(logical,left.rexPredicates.front(),join.rexPredicates.front()) &&
       membershipColumns(logical,left)) {
     auto restored=join;
     restored.inputs.front()=left.inputs.front();
@@ -794,7 +790,7 @@ void Memo::transposeSemiInput(GroupId group,RelId id,const RelNode &semi) {
   auto outer=node(semi.inputs.front());
   if (outer.query!=semi.query) return;
   if (outer.kind==RelKind::Project && outer.inputs.size()==1 &&
-      outer.keys.size()==outer.outputs.size()) {
+      outer.rexKeys.size()==outer.outputs.size()) {
     const auto calc=asScalarCalc(c,outer);
     if (!calc) return;
     auto moved=semi;
@@ -804,13 +800,13 @@ void Memo::transposeSemiInput(GroupId group,RelId id,const RelNode &semi) {
       return sameColumn(field,keys->first);
     });
     if (projected==outer.outputs.end()) return;
-    moved.membershipKeys->left=outer.keys[std::size_t(projected-outer.outputs.begin())];
+    moved.membershipKeys->left=outer.rexKeys[std::size_t(projected-outer.outputs.begin())];
     if (!membershipColumns(logical,moved)) return;
     outer.inputs={make(std::move(moved))};
     equivalent(group,std::move(outer),"SemiJoinProjectTranspose",id,
                "按输出位置将半连接键绑定到直接投影前，在投影前执行存在性检查");
   } else if (inner(outer) && !outer.correlated && orderedJoinOutputs(outer)) {
-    for (auto ref:outer.predicates)
+    for (auto ref:outer.rexPredicates)
       if (!totalPredicateColumns(logical,ref)) return;
     for (std::size_t side=0;side<2;++side) {
       auto moved=semi;
@@ -829,7 +825,7 @@ void Memo::distributeJoinOverUnion(GroupId group,RelId id,const RelNode &join) {
   if (!c.options.joinUnionTranspose || logical.program.sourceDialect!=Dialect::PostgreSQL ||
       join.kind!=RelKind::Join || join.distinct || join.correlated || join.fixedOrder ||
       join.inputs.size()!=2 || join.outputs.empty() || join.outputs.size()>64 ||
-      join.predicates.empty() || join.predicates.size()>16)
+      join.rexPredicates.empty() || join.rexPredicates.size()>16)
     return;
   const auto &ownerQuery=query(join.query);
   if (!ownerQuery.catalogChecked || !ownerQuery.groupingSets.empty()) return;
@@ -878,8 +874,8 @@ void Memo::distributeJoinOverUnion(GroupId group,RelId id,const RelNode &join) {
                  (column->sqlType && signedIntegerBits(*column->sqlType).has_value());
         }))
       continue;
-    if (!std::all_of(join.predicates.begin(),join.predicates.end(),[&](auto ref) {
-          if (ref.query!=join.query) return false;
+    if (!std::all_of(join.rexPredicates.begin(),join.rexPredicates.end(),[&](auto ref) {
+          if (!rexBelongsToQuery(logical,ref,join.query)) return false;
           const auto equality=integerEqualityColumns(logical,ref,IntegerEquality::ExactSigned);
           return equality &&
               ((equality->first.table==derived.table && equality->second.table==other.table) ||
@@ -925,11 +921,11 @@ void Memo::unionToDistinct(GroupId group, RelId id, const RelNode &set) {
   std::set<std::string> names;
   const auto &source = query(set.query);
   for (std::size_t i = 0; i < set.outputs.size(); ++i) {
-    auto ref = ExpressionRef{source.id, source.projections[i].expression};
-    const auto col = boundScalarColumn(logical, ref);
+    const RexId ref = rexForModelExpr(logical, source.id, source.projections[i].expression);
+    const auto col = rexIsBoundScalarColumn(logical, ref);
     if (!col || !sameColumn(*col, set.outputs[i]) || !names.insert(col->name).second)
       return;
-    aggregate.keys.push_back(ref);
+    aggregate.rexKeys.push_back(ref);
   }
   aggregate.inputs = {make(std::move(all))};
   equivalent(group, std::move(aggregate), "UnionToDistinct", id,
@@ -952,19 +948,18 @@ void Memo::pullUpUnionDistinct(GroupId group, RelId id, const RelNode &set) {
     c.stop();
     const auto &distinct=node(arm);
     if (distinct.kind!=RelKind::Aggregate || !distinct.distinct ||
-        distinct.inputs.size()!=1 || !distinct.groupingSets.empty() ||
-        distinct.keys.size()!=set.outputs.size())
+        distinct.inputs.size()!=1 || !distinct.rexGroupingSets.empty() ||
+        distinct.rexKeys.size()!=set.outputs.size())
       continue;
     const auto &projection=node(distinct.inputs.front());
     if(projection.kind!=RelKind::Project || projection.inputs.size()!=1 ||
-       projection.query!=distinct.query || projection.keys.size()!=distinct.keys.size() ||
+       projection.query!=distinct.query || projection.rexKeys.size()!=distinct.rexKeys.size() ||
        projection.outputs.size()!=distinct.outputs.size() ||
        !sameIntegerOutputs(set,projection))
       continue;
     bool sameRows=true;
-    for(std::size_t i=0;i<projection.keys.size();++i) {
-      const auto projected=projection.keys[i], key=distinct.keys[i];
-      if (projected.query!=key.query || projected.expression!=key.expression ||
+    for(std::size_t i=0;i<projection.rexKeys.size();++i) {
+      if (!rexSameRef(logical,projection.rexKeys[i],distinct.rexKeys[i]) ||
           !sameColumn(projection.outputs[i],distinct.outputs[i])) {
         sameRows=false;
         break;
@@ -980,12 +975,12 @@ void Memo::pullUpUnionDistinct(GroupId group, RelId id, const RelNode &set) {
 void Memo::transposeSortProject(GroupId group, RelId id, const RelNode &sort) {
   if (logical.program.sourceDialect != Dialect::PostgreSQL ||
       sort.kind != RelKind::Sort || sort.inputs.size() != 1 ||
-      sort.keys.empty())
+      sort.rexKeys.empty())
     return;
   const auto &project = node(sort.inputs.front());
   if (project.kind != RelKind::Project || project.query != sort.query ||
-      project.inputs.size() != 1 || project.keys.empty() ||
-      project.keys.size() != project.outputs.size())
+      project.inputs.size() != 1 || project.rexKeys.empty() ||
+      project.rexKeys.size() != project.outputs.size())
     return;
   const auto *proof = properties(id);
   if (!proof || proof->mayHaveEffects)
@@ -996,30 +991,29 @@ void Memo::transposeSortProject(GroupId group, RelId id, const RelNode &sort) {
   std::map<ColumnKey, std::size_t> inputCounts;
   for (const auto &col : input.outputs)
     ++inputCounts[{col.query, col.table, col.name}];
-  const auto available = [&](ExpressionRef ref) {
-    const auto column = boundScalarColumn(logical, ref);
+  const auto available = [&](RexId ref) {
+    const auto column = rexIsBoundScalarColumn(logical, ref);
     if (!column)
       return false;
     const auto found = inputCounts.find({column->query, column->table, column->name});
     return found != inputCounts.end() && found->second == 1;
   };
   std::set<ColumnKey> names;
-  for (std::size_t i = 0; i < project.keys.size(); ++i) {
+  for (std::size_t i = 0; i < project.rexKeys.size(); ++i) {
     c.stop();
     const auto &out = project.outputs[i];
-    if (!available(project.keys[i]) || !names.emplace(out.query, out.table, out.name).second)
+    if (!available(project.rexKeys[i]) || !names.emplace(out.query, out.table, out.name).second)
       return;
   }
 
   auto inside = sort;
   inside.inputs = project.inputs;
   inside.outputs = input.outputs;
-  for (auto &key : inside.keys) {
-    const auto &expr = modelExpression(logical, key);
-    if (expr.outputColumn) {
-      if (*expr.outputColumn >= project.keys.size())
+  for (auto &key : inside.rexKeys) {
+    if (const auto outCol = rexOutputColumnOrdinal(logical, key)) {
+      if (*outCol >= project.rexKeys.size())
         return;
-      key = project.keys[*expr.outputColumn];
+      key = project.rexKeys[*outCol];
     }
     if (!available(key))
       return;
@@ -1032,17 +1026,17 @@ void Memo::transposeSortProject(GroupId group, RelId id, const RelNode &sort) {
 
 void Memo::copyJoinSort(GroupId group,RelId id,const RelNode &sort) {
   if (logical.program.sourceDialect!=Dialect::PostgreSQL || sort.kind!=RelKind::Sort ||
-      sort.inputs.size()!=1 || sort.keys.empty() || sort.keys.size()>32 ||
-      sort.descending.size()!=sort.keys.size() || sort.nullOrdering.size()!=sort.keys.size())
+      sort.inputs.size()!=1 || sort.rexKeys.empty() || sort.rexKeys.size()>32 ||
+      sort.descending.size()!=sort.rexKeys.size() || sort.nullOrdering.size()!=sort.rexKeys.size())
     return;
   auto sourceId=sort.inputs.front();
   std::optional<RelNode> projection;
   const auto &sourceNode=node(sourceId);
   if (sourceNode.kind==RelKind::Project) {
     if (sourceNode.query!=sort.query || sourceNode.inputs.size()!=1 ||
-        sourceNode.keys.size()!=sourceNode.outputs.size() ||
-        !std::all_of(sourceNode.keys.begin(),sourceNode.keys.end(),[&](const auto ref) {
-          return boundScalarColumn(logical,ref).has_value();
+        sourceNode.rexKeys.size()!=sourceNode.outputs.size() ||
+        !std::all_of(sourceNode.rexKeys.begin(),sourceNode.rexKeys.end(),[&](const auto ref) {
+          return rexIsBoundScalarColumn(logical,ref).has_value();
         }))
       return;
     projection=sourceNode;
@@ -1057,18 +1051,17 @@ void Memo::copyJoinSort(GroupId group,RelId id,const RelNode &sort) {
       !query(join.query).catalogChecked || !left.table || !right.table)
     return;
   std::array<RelNode,2> copies;
-  for (std::size_t i=0; i<sort.keys.size(); ++i) {
+  for (std::size_t i=0; i<sort.rexKeys.size(); ++i) {
     c.stop();
-    auto ref=sort.keys[i];
-    const auto &expression=modelExpression(logical,ref);
+    auto ref=sort.rexKeys[i];
     const auto &scope=query(sort.query);
-    if (ref.query!=scope.id) return;
-    if (expression.outputColumn) {
-      if (*expression.outputColumn>=scope.projections.size()) return;
-      ref.expression=scope.projections[*expression.outputColumn].expression;
+    if (!rexBelongsToQuery(logical,ref,scope.id)) return;
+    if (const auto outCol=rexOutputColumnOrdinal(logical,ref)) {
+      if (*outCol>=scope.projections.size()) return;
+      ref=rexForModelExpr(logical,scope.id,scope.projections[*outCol].expression);
     }
-    const auto field=boundScalarColumn(logical,ref);
-    if (!field || !signedIntegerBits(logical.program.types.get(modelExpression(logical,ref).sqlType)))
+    const auto field=rexIsBoundScalarColumn(logical,ref);
+    if (!field || !rexSignedIntBits(logical,ref))
       return;
     const auto side=field->table==left.table?0u:1u;
     const auto &source=side?right:left;
@@ -1077,13 +1070,13 @@ void Memo::copyJoinSort(GroupId group,RelId id,const RelNode &sort) {
         }))
       return;
     auto &copy=copies[side];
-    copy.keys.push_back(ref);
+    copy.rexKeys.push_back(ref);
     copy.descending.push_back(sort.descending[i]);
     copy.nullOrdering.push_back(sort.nullOrdering[i]);
   }
   for (std::size_t side=0; side<copies.size(); ++side) {
     auto &copy=copies[side];
-    if (copy.keys.empty()) continue;
+    if (copy.rexKeys.empty()) continue;
     copy.kind=RelKind::Sort;
     copy.query=sort.query;
     copy.origin=sort.origin;
@@ -1126,8 +1119,8 @@ void Memo::scalarCalcAlternatives(GroupId group,RelId id,const RelNode &relation
 
 void Memo::transposeAggregateFilter(GroupId group,RelId id,const RelNode &aggregate) {
   if (logical.program.sourceDialect!=Dialect::PostgreSQL || aggregate.kind!=RelKind::Aggregate ||
-      aggregate.distinct || aggregate.inputs.size()!=1 || aggregate.keys.empty() ||
-      aggregate.keys.size()>64 || !aggregate.groupingSets.empty())
+      aggregate.distinct || aggregate.inputs.size()!=1 || aggregate.rexKeys.empty() ||
+      aggregate.rexKeys.size()>64 || !aggregate.rexGroupingSets.empty())
     return;
   const auto &owner=query(aggregate.query);
   if (!owner.catalogChecked || owner.having || !owner.namedWindows.empty() ||
@@ -1135,32 +1128,31 @@ void Memo::transposeAggregateFilter(GroupId group,RelId id,const RelNode &aggreg
     return;
   auto filter=node(aggregate.inputs.front());
   if (filter.kind!=RelKind::Filter || filter.query!=aggregate.query || filter.inputs.size()!=1 ||
-      filter.predicates.empty() || filter.predicates.size()>32)
+      filter.rexPredicates.empty() || filter.rexPredicates.size()>32)
     return;
   const auto &source=node(filter.inputs.front());
   if (source.kind!=RelKind::Scan || source.query!=aggregate.query ||
       !properties(filter.inputs.front()) || properties(filter.inputs.front())->mayHaveEffects)
     return;
   std::vector<ColumnRef> keys;
-  for (auto key:aggregate.keys) {
+  for (auto key:aggregate.rexKeys) {
     c.stop();
-    if (key.query!=owner.id) return;
-    const auto &expression=modelExpression(logical,key);
-    if (expression.outputColumn) {
-      if (*expression.outputColumn>=owner.projections.size()) return;
-      key.expression=owner.projections[*expression.outputColumn].expression;
+    if (!rexBelongsToQuery(logical,key,owner.id)) return;
+    if (const auto outCol=rexOutputColumnOrdinal(logical,key)) {
+      if (*outCol>=owner.projections.size()) return;
+      key=rexForModelExpr(logical,owner.id,owner.projections[*outCol].expression);
     }
-    const auto field=boundScalarColumn(logical,key);
-    if (!field || !signedIntegerBits(logical.program.types.get(modelExpression(logical,key).sqlType)))
+    const auto field=rexIsBoundScalarColumn(logical,key);
+    if (!field || !rexSignedIntBits(logical,key))
       return;
     keys.push_back(*field);
   }
   const auto grouped=[&](const ColumnRef &field) {
     return std::any_of(keys.begin(),keys.end(),[&](const auto &key){return sameColumn(key,field);});
   };
-  for (auto predicate:filter.predicates) {
+  for (auto predicate:filter.rexPredicates) {
     c.stop();
-    if (predicate.query!=owner.id) return;
+    if (!rexBelongsToQuery(logical,predicate,owner.id)) return;
     const auto fields=totalPredicateColumns(logical,predicate);
     if (!fields || !std::all_of(fields->begin(),fields->end(),grouped)) return;
   }
@@ -1168,18 +1160,17 @@ void Memo::transposeAggregateFilter(GroupId group,RelId id,const RelNode &aggreg
   // group references and native extrema with no evaluation errors.
   for (const auto &output:owner.projections) {
     c.stop();
-    const ExpressionRef ref{owner.id,output.expression};
+    const RexId ref=rexForModelExpr(logical,owner.id,output.expression);
     if (const auto field=boundScalarColumn(logical,ref); field && grouped(*field)) continue;
-    const auto &call=modelExpression(logical,ref);
+    const auto [rq,re]=rexProvenance(logical,ref); const auto &call=exprAt(logical,rq,re);
     const auto op=builtinOperator(Dialect::PostgreSQL,call.name,call.nameQuoted,call.operands.size());
     if (call.kind!=ExprKind::Call || call.distinct || call.extraOrEmpty().window || call.operands.size()!=1 ||
         !op || op->kind!=RoutineKind::Aggregate || (op->name!="MIN" && op->name!="MAX") ||
         (call.routineResolved && (call.extraOrEmpty().routineSchema!="pg_catalog" ||
         call.routineKind!=RoutineKind::Aggregate || call.routineVolatility!=FunctionVolatility::Immutable)))
       return;
-    const ExpressionRef arg{owner.id,call.operands.front()};
-    if (!boundScalarColumn(logical,arg) || !sameIntegerType(logical,ref,arg) ||
-        !signedIntegerBits(logical.program.types.get(modelExpression(logical,arg).sqlType)))
+    const RexId arg=rexForChildExpr(logical,ref,call.operands.front());
+    if (!rexIsBoundScalarColumn(logical,arg) || !rexSameIntegerType(logical,ref,arg) || !rexSignedIntBits(logical,arg))
       return;
   }
   auto input=aggregate;
@@ -1194,15 +1185,15 @@ std::optional<LiteralTuple> Memo::literalTuple(const RelNode &values, std::size_
   LiteralTuple tuple(widths.size());
   for (std::size_t j = 0; j < widths.size(); ++j) {
     c.stop();
-    const auto ref = values.keys[offset + j];
-    const auto &expression = modelExpression(logical, ref);
+    const auto ref = values.rexKeys[offset + j];
+    const auto [rq, re] = rexProvenance(logical, ref); const auto &expression = exprAt(logical, rq, re);
     if (expression.kind == ExprKind::Null) continue;
     if (signedIntegerBits(logical.program.types.get(expression.sqlType)) != widths[j]) return {};
     const ModelExpression *literal = &expression;
     std::string sign;
     if (expression.kind == ExprKind::Unary && expression.operands.size() == 1 &&
         (expression.value == "+" || expression.value == "-")) {
-      literal = &modelExpression(logical, {ref.query, expression.operands.front()});
+      literal = &exprAt(logical, rq, expression.operands.front());
       if (expression.value == "-") sign = "-";
     }
     if (literal->kind != ExprKind::Number || literal->value.size() > 19) return {};
@@ -1232,28 +1223,28 @@ void Memo::foldValuesUnion(GroupId group, RelId id, const RelNode &set) {
     c.stop();
     const auto &values = node(ref);
     if (values.kind != RelKind::Values || !values.inputs.empty() || values.valueCount > 256 - count ||
-        values.outputs.size() != width || values.keys.size() != values.valueCount * width ||
+        values.outputs.size() != width || values.rexKeys.size() != values.valueCount * width ||
         !sameIntegerOutputs(set, values)) return;
     count += values.valueCount;
   }
   c.charge(count * (sizeof(LiteralTuple) + 3 * sizeof(void *) +
-                       width * (sizeof(LiteralTuple::value_type) + sizeof(ExpressionRef))));
+                       width * (sizeof(LiteralTuple::value_type) + sizeof(RexId))));
   auto result = set;
   result.kind = RelKind::Values;
   result.distinct = false;
   result.valueCount = 0;
   result.inputs.clear();
-  result.keys.clear();
-  result.keys.reserve(count * width);
+  result.rexKeys.clear();
+  result.rexKeys.reserve(count * width);
   std::set<LiteralTuple> seen;
   for (auto ref : set.inputs) {
     const auto &values = node(ref);
-    for (std::size_t offset = 0; offset < values.keys.size(); offset += width) {
+    for (std::size_t offset = 0; offset < values.rexKeys.size(); offset += width) {
       auto row = literalTuple(values, offset, widths);
       if (!row) return;
       if (set.distinct && !seen.insert(std::move(*row)).second) continue;
       ++result.valueCount;
-      result.keys.insert(result.keys.end(), values.keys.begin() + offset, values.keys.begin() + offset + width);
+      result.rexKeys.insert(result.rexKeys.end(), values.rexKeys.begin() + offset, values.rexKeys.begin() + offset + width);
     }
   }
   equivalent(group, std::move(result), "UnionToValues", id,
@@ -1263,7 +1254,7 @@ void Memo::foldValuesUnion(GroupId group, RelId id, const RelNode &set) {
 std::string Memo::sharedArmSignature(RelId id,const RelNode &set) {
   const auto &projection=node(id);
   if (projection.kind!=RelKind::Project || projection.inputs.size()!=1 ||
-      projection.keys.size()!=set.outputs.size() || !sameIntegerOutputs(set,projection))
+      projection.rexKeys.size()!=set.outputs.size() || !sameIntegerOutputs(set,projection))
     return {};
   const auto &owner=query(projection.query);
   if (!owner.catalogChecked || owner.tables.size()!=1 || owner.selectInto ||
@@ -1273,7 +1264,7 @@ std::string Memo::sharedArmSignature(RelId id,const RelNode &set) {
   const auto filtered=body.kind==RelKind::Filter && body.inputs.size()==1;
   const auto &scan=filtered?node(body.inputs.front()):body;
   if (scan.kind!=RelKind::Scan || scan.query!=owner.id || !scan.table || *scan.table!=0 ||
-      (filtered && (body.query!=owner.id || body.predicates.size()>32)))
+      (filtered && (body.query!=owner.id || body.rexPredicates.size()>32)))
     return {};
   const auto &binding=owner.tables.front();
   const auto &table=binding.definition;
@@ -1287,24 +1278,25 @@ std::string Memo::sharedArmSignature(RelId id,const RelNode &set) {
   str(table->schema);
   str(table->name);
   signature<<'/'<<int(binding.inheritance)<<'/';
-  for (auto ref:projection.keys) {
+  for (auto ref:projection.rexKeys) {
     c.stop();
-    const auto col=boundScalarColumn(logical,ref);
-    if (!col || ref.query!=owner.id || col->table!=0) return {};
-    const auto &value=modelExpression(logical,ref);
-    const auto bits=signedIntegerBits(logical.program.types.get(value.sqlType));
-    if (!bits) return {};
-    signature<<value.binding->column<<','<<*bits<<';';
+    const auto col=rexIsBoundScalarColumn(logical,ref);
+    if (!col || col->query!=owner.id || col->table!=0) return {};
+    const auto bind=rexBindingInfo(logical,ref);
+    const auto bits=rexSignedIntBits(logical,ref);
+    if (!bind || !bits) return {};
+    signature<<bind->column<<','<<*bits<<';';
   }
-  if (filtered) for (auto ref:body.predicates) {
+  if (filtered) for (auto ref:body.rexPredicates) {
     c.stop();
     const auto used=totalPredicateColumns(logical,ref);
-    if (!used || ref.query!=owner.id) return {};
-    const auto &predicate=modelExpression(logical,ref);
+    const auto [pq,pe]=rexProvenance(logical,ref);
+    if (!used || pq!=owner.id) return {};
+    const auto &predicate=exprAt(logical,pq,pe);
     signature<<'/'<<static_cast<int>(predicate.kind)<<':';
     str(predicate.value);
     for (auto operand:predicate.operands) {
-      const auto &value=modelExpression(logical,{ref.query,operand});
+      const auto &value=exprAt(logical,pq,operand);
       if (value.kind==ExprKind::Name && value.binding && value.binding->scope==owner.id &&
           value.binding->table==0) {
         signature<<'c'<<value.binding->column<<';';
@@ -1400,7 +1392,7 @@ void Memo::foldLiteralDistinct(GroupId group, RelId id, const RelNode &aggregate
   if (!query.distinct || query.projections.size() != width) return;
   std::vector<int> widths;
   for (const auto &projection : query.projections) {
-    const auto &expression = modelExpression(logical, {query.id, projection.expression});
+    const auto &expression = exprAt(logical, query.id, projection.expression);
     const auto bits = signedIntegerBits(logical.program.types.get(expression.sqlType));
     if (!bits || expression.kind != ExprKind::Name || !expression.binding) return;
     widths.push_back(*bits);
@@ -1416,9 +1408,9 @@ void Memo::foldLiteralDistinct(GroupId group, RelId id, const RelNode &aggregate
     const auto &source = node(wrapper.inputs.front());
     if (source.outputs.size() != width) return;
     if (wrapper.kind == RelKind::Project) {
-      if (wrapper.keys.size() != width) return;
+      if (wrapper.rexKeys.size() != width) return;
       for (std::size_t i = 0; i < width; ++i) {
-        const auto column = boundScalarColumn(logical, wrapper.keys[i]);
+        const auto column = rexIsBoundScalarColumn(logical, wrapper.rexKeys[i]);
         if (!column || !sameColumn(*column, source.outputs[i])) return;
       }
     } else if (wrapper.kind != RelKind::Subquery && wrapper.kind != RelKind::Rename) return;
@@ -1426,22 +1418,22 @@ void Memo::foldLiteralDistinct(GroupId group, RelId id, const RelNode &aggregate
   }
   const auto &values = node(input);
   if (values.kind != RelKind::Values || values.outputs.size() != width || values.valueCount > 256 ||
-      values.keys.size() != values.valueCount * width || !values.inputs.empty()) return;
+      values.rexKeys.size() != values.valueCount * width || !values.inputs.empty()) return;
   auto replacement = aggregate;
   replacement.kind = RelKind::Values;
   replacement.inputs.clear();
-  replacement.keys.clear();
+  replacement.rexKeys.clear();
   replacement.distinct = false;
   replacement.valueCount = 0;
   c.charge(values.valueCount * (sizeof(LiteralTuple) + 3 * sizeof(void *) +
-                             width * (sizeof(LiteralTuple::value_type) + sizeof(ExpressionRef))));
+                             width * (sizeof(LiteralTuple::value_type) + sizeof(RexId))));
   std::set<LiteralTuple> seen;
-  for (std::size_t cell = 0; cell < values.keys.size(); cell += width) {
+  for (std::size_t cell = 0; cell < values.rexKeys.size(); cell += width) {
     auto tuple = literalTuple(values, cell, widths);
     if (!tuple) return;
     if (!seen.insert(std::move(*tuple)).second) continue;
     ++replacement.valueCount;
-    replacement.keys.insert(replacement.keys.end(), values.keys.begin() + cell, values.keys.begin() + cell + width);
+    replacement.rexKeys.insert(replacement.rexKeys.end(), values.rexKeys.begin() + cell, values.rexKeys.begin() + cell + width);
   }
   if (replacement.valueCount == values.valueCount) return;
   equivalent(group, std::move(replacement), "AggregateValues", id,
@@ -1450,11 +1442,11 @@ void Memo::foldLiteralDistinct(GroupId group, RelId id, const RelNode &aggregate
 
 void Memo::foldEmptyAggregate(GroupId group, RelId id, const RelNode &project) {
   if (logical.program.sourceDialect != Dialect::PostgreSQL || project.kind != RelKind::Project ||
-      project.inputs.size() != 1 || project.keys.empty() || project.keys.size() != project.outputs.size())
+      project.inputs.size() != 1 || project.rexKeys.empty() || project.rexKeys.size() != project.outputs.size())
     return;
   const auto &aggregate = node(project.inputs.front());
   if (aggregate.kind != RelKind::Aggregate || aggregate.query != project.query || aggregate.distinct ||
-      !aggregate.keys.empty() || !aggregate.groupingSets.empty() || aggregate.inputs.size() != 1)
+      !aggregate.rexKeys.empty() || !aggregate.rexGroupingSets.empty() || aggregate.inputs.size() != 1)
     return;
   const auto &query = modelQuery(logical, project.query);
   // A fold must not mask a missing or effectful source (such as a view or
@@ -1475,11 +1467,11 @@ void Memo::foldEmptyAggregate(GroupId group, RelId id, const RelNode &project) {
       })) return;
 
   std::vector<ModelExpression> constants;
-  c.charge(project.keys.size() * sizeof(ModelExpression));
-  for (auto ref : project.keys) {
+  c.charge(project.rexKeys.size() * sizeof(ModelExpression));
+  for (auto ref : project.rexKeys) {
     c.stop();
-    const auto &call = modelExpression(logical, ref);
-    if (ref.query != query.id || call.kind != ExprKind::Call || call.distinct || call.extraOrEmpty().window ||
+    const auto [cq, ce] = rexProvenance(logical, ref); const auto &call = exprAt(logical, cq, ce);
+    if (cq != query.id || call.kind != ExprKind::Call || call.distinct || call.extraOrEmpty().window ||
         call.name.empty() || call.operands.size() != 1 ||
         (call.routineResolved && (call.extraOrEmpty().routineSchema != "pg_catalog" || call.routineKind != RoutineKind::Aggregate ||
                                   call.routineVolatility != FunctionVolatility::Immutable))) return;
@@ -1487,12 +1479,10 @@ void Memo::foldEmptyAggregate(GroupId group, RelId id, const RelNode &project) {
     if (name != "COUNT" && name != "SUM" && name != "MIN" && name != "MAX") return;
     const auto op = builtinOperator(logical.program.sourceDialect, call.name, call.nameQuoted, 1);
     if (!op || op->kind != RoutineKind::Aggregate) return;
-    const ExpressionRef argument{ref.query, call.operands.front()};
-    const auto &arg = modelExpression(logical, argument);
+    const RexId argument = rexForChildExpr(logical, ref, call.operands.front());
     const auto &result = logical.program.types.get(call.sqlType);
-    const bool star = name == "COUNT" && arg.kind == ExprKind::Star && arg.name.empty();
-    if ((!star && (!boundScalarColumn(logical, argument) ||
-                   !signedIntegerBits(logical.program.types.get(arg.sqlType)))) ||
+    const bool star = name == "COUNT" && rexIsBareStar(logical, argument);
+    if ((!star && (!rexIsBoundScalarColumn(logical, argument) || !rexSignedIntBits(logical, argument))) ||
         result.arrayDimensions || !result.opaqueName.empty() ||
         (name == "COUNT" ? signedIntegerBits(result) != 64
                          : !signedIntegerBits(result) && result.family != TypeFamily::Decimal)) return;
@@ -1507,14 +1497,15 @@ void Memo::foldEmptyAggregate(GroupId group, RelId id, const RelNode &project) {
   auto replacement = project;
   replacement.kind = RelKind::Values;
   replacement.inputs.clear();
-  replacement.keys.clear();
+  replacement.rexKeys.clear();
   replacement.valueCount = 1;
   auto &arena = logical.program.queries.at(project.query - 1).expressions;
   for (auto &constant : constants) {
     c.stop();
     c.charge(sizeof(ModelExpression) + constant.value.size());
-    replacement.keys.push_back({project.query, static_cast<ExprId>(arena.size())});
+    const auto newExprId = static_cast<ExprId>(arena.size());
     arena.push_back(std::move(constant));
+    replacement.rexKeys.push_back(rexForModelExpr(logical, project.query, newExprId));
   }
   equivalent(group, std::move(replacement), "AggregateValues", id,
              "空输入上的全局聚合仍输出一行，COUNT 为 0，SUM / MIN / MAX 为带类型 NULL");
@@ -1530,25 +1521,26 @@ void Memo::limitExtremum(GroupId group, RelId id, const RelNode &project) {
   filter.kind = RelKind::Filter;
   filter.table.reset();
   filter.inputs = {lookup->scan};
-  const auto input = lookup->argument.expression;
+  const auto input = lookup->argExpr;
   ModelExpression present;
   present.kind = ExprKind::IsNull;
   present.value = "IS NOT NULL";
   present.type = ValueType::Boolean;
   present.operands = {input};
-  present.origin = modelExpression(logical, lookup->argument).origin;
+  present.origin = exprAt(logical, lookup->query, input).origin;
   SqlType type;
   type.family = TypeFamily::Boolean;
   type.nullability = Nullability::NotNull;
   c.charge(sizeof(ModelExpression) + 512);
   present.sqlType = logical.program.types.intern(type);
-  filter.predicates = {{project.query, static_cast<ExprId>(context.expressions.size())}};
+  const auto predExprId = static_cast<ExprId>(context.expressions.size());
   context.expressions.push_back(std::move(present));
+  filter.rexPredicates = {rexForModelExpr(logical, project.query, predExprId)};
   auto sort = scan;
   sort.kind = RelKind::Sort;
   sort.table.reset();
   sort.inputs = {make(std::move(filter))};
-  sort.keys = {lookup->argument};
+  sort.rexKeys = {rexForModelExpr(logical, lookup->query, input)};
   sort.descending = {lookup->descending};
   sort.nullOrdering = {"LAST"};
   auto limit = scan;
@@ -1569,7 +1561,7 @@ void Memo::limitExtremum(GroupId group, RelId id, const RelNode &project) {
 std::optional<RelNode> Memo::unnestInput(const RelNode &relation) {
   if (logical.program.sourceDialect!=Dialect::PostgreSQL || relation.kind!=RelKind::Correlate ||
       relation.join!=JoinKind::Cross || relation.distinct || relation.inputs.size()!=2 ||
-      !relation.predicates.empty())
+      !relation.rexPredicates.empty())
     return {};
   const auto &left=node(relation.inputs.front()),&right=node(relation.inputs.back());
   if (left.query!=relation.query || right.kind!=RelKind::Subquery || !right.correlated ||
@@ -1577,22 +1569,20 @@ std::optional<RelNode> Memo::unnestInput(const RelNode &relation) {
       !orderedJoinOutputs(relation))
     return {};
   const auto &inner=node(right.inputs.front());
-  if (inner.kind!=RelKind::Unnest || inner.keys.size()!=1 ||
+  if (inner.kind!=RelKind::Unnest || inner.rexKeys.size()!=1 ||
       inner.outputs.size()!=(inner.withOrdinality?2:1) || right.outputs.size()!=inner.outputs.size() ||
       inner.inputs.size()!=1 || node(inner.inputs.front()).kind!=RelKind::Values ||
       query(inner.query).scope.parent!=relation.query)
     return {};
-  const auto ref=inner.keys.front();
-  const auto &field=modelExpression(logical,ref);
-  if (field.kind!=ExprKind::Name || !field.binding || field.binding->scope!=relation.query ||
-      field.localSymbol || field.outputColumn || !field.extraOrEmpty().coalescedBindings.empty())
+  const auto ref=inner.rexKeys.front();
+  const auto field=rexBindingInfo(logical,ref);
+  if (!field || !field->resolved || field->scope!=relation.query)
     return {};
   const auto &owner=query(relation.query);
-  const auto &binding=*field.binding;
-  if (binding.table>=owner.tables.size() || !owner.tables[binding.table].definition ||
-      binding.column>=owner.tables[binding.table].definition->columns.size())
+  if (field->table>=owner.tables.size() || !owner.tables[field->table].definition ||
+      field->column>=owner.tables[field->table].definition->columns.size())
     return {};
-  const ColumnRef column{owner.id,binding.table,owner.tables[binding.table].definition->columns[binding.column].name};
+  const ColumnRef column{owner.id,field->table,owner.tables[field->table].definition->columns[field->column].name};
   if (std::none_of(left.outputs.begin(),left.outputs.end(),[&](const auto &out) {
         return sameColumn(out,column);
       }))
@@ -1603,7 +1593,7 @@ std::optional<RelNode> Memo::unnestInput(const RelNode &relation) {
   expanded.origin=relation.origin;
   expanded.inputs={relation.inputs.front()};
   expanded.outputs=relation.outputs;
-  expanded.keys=inner.keys;
+  expanded.rexKeys=inner.rexKeys;
   expanded.withOrdinality=inner.withOrdinality;
   return expanded;
 }
@@ -1615,14 +1605,14 @@ void Memo::unnestAlternatives(GroupId group,RelId id,const RelNode &n) {
     return;
   }
   if (!c.options.filterPushdown || n.kind!=RelKind::Filter || n.inputs.size()!=1 ||
-      n.predicates.empty())
+      n.rexPredicates.empty())
     return;
   auto expanded=unnestInput(node(n.inputs.front()));
   if (!expanded) return;
   const auto &left=node(expanded->inputs.front());
-  for (const auto ref:n.predicates) {
+  for (const auto ref:n.rexPredicates) {
     const auto columns=totalPredicateColumns(logical,ref);
-    if (ref.query!=left.query || !columns ||
+    if (!rexBelongsToQuery(logical,ref,left.query) || !columns ||
         std::any_of(columns->begin(),columns->end(),[&](const auto &field) {
           return std::none_of(left.outputs.begin(),left.outputs.end(),[&](const auto &output) {
             return sameColumn(output,field);
@@ -1649,16 +1639,16 @@ void Memo::sampleAlternatives(GroupId group,RelId id,const RelNode &n) {
     auto replacement=n;
     replacement.kind=RelKind::Filter;
     replacement.sampling.reset();
-    replacement.predicates={booleanExpression(n.query,n.origin,0,ExprKind::Boolean,
+    replacement.rexPredicates={booleanExpression(n.query,n.origin,0,ExprKind::Boolean,
         n.sampling->milliPercent?"TRUE":"FALSE",{})};
     equivalent(group,std::move(replacement),"SampleToFilter",id,
                "固定百分比为 0 或 100，原生 BERNOULLI 始终拒绝或保留每一行");
   }
-  if (n.kind!=RelKind::Filter || n.predicates.empty() || !deterministic(source) ||
+  if (n.kind!=RelKind::Filter || n.rexPredicates.empty() || !deterministic(source) ||
       !verifiedGraphScan(node(source.inputs.front()),n.query))
     return;
-  if (std::any_of(n.predicates.begin(),n.predicates.end(),[&](auto ref) {
-        return ref.query!=n.query || !totalPredicateColumns(logical,ref);
+  if (std::any_of(n.rexPredicates.begin(),n.rexPredicates.end(),[&](auto ref) {
+        return !rexBelongsToQuery(logical,ref,n.query) || !totalPredicateColumns(logical,ref);
       }))
     return;
   auto inner=n;
@@ -1715,6 +1705,7 @@ void Memo::rules(GroupId group, RelId id) {
        postgresOperatorsUnshadowed(logical, n.query))) {
     bool allConstTrue = true;
     bool anyConstFalse = false;
+    bool allConstKnown = true;
     for (const RexId rid : n.rexPredicates) {
       const auto &rn = logical.rex.get(rid);
       if (rn.kind == RexKind::Boolean && !rn.boolValue) {
@@ -1722,11 +1713,12 @@ void Memo::rules(GroupId group, RelId id) {
         allConstTrue = false;
       } else if (!(rn.kind == RexKind::Boolean && rn.boolValue)) {
         allConstTrue = false;
+        allConstKnown = false;
       }
     }
     const auto &child = node(n.inputs[0]);
     const auto *facts = properties(n.inputs[0]);
-    if (anyConstFalse && facts && !facts->mayHaveEffects &&
+    if (anyConstFalse && allConstKnown && facts && !facts->mayHaveEffects &&
         (child.kind == RelKind::Scan || child.kind == RelKind::Values)) {
       RelNode empty;
       empty.kind = RelKind::Values;
@@ -1744,16 +1736,16 @@ void Memo::rules(GroupId group, RelId id) {
     }
   }
   if (c.options.filterPushdown && n.kind == RelKind::Filter &&
-      n.inputs.size() == 1 && !n.predicates.empty()) {
+      n.inputs.size() == 1 && !n.rexPredicates.empty()) {
     bool allKnown = true;
     auto remaining = n;
-    remaining.predicates.clear(); remaining.clearRex();
-    for (auto predicate : n.predicates) {
+    remaining.rexPredicates.clear();
+    for (auto predicate : n.rexPredicates) {
       const auto value = constantPredicate(predicate);
       allKnown &= value.has_value();
-      if (value != 1) remaining.predicates.push_back(predicate);
+      if (value != 1) remaining.rexPredicates.push_back(predicate);
     }
-    if (allKnown && !remaining.predicates.empty()) {
+    if (allKnown && !remaining.rexPredicates.empty()) {
       const auto &child = node(n.inputs[0]);
       const auto *facts = properties(n.inputs[0]);
       if (child.kind == RelKind::Scan ||
@@ -1767,17 +1759,17 @@ void Memo::rules(GroupId group, RelId id) {
         equivalent(group, std::move(empty), "FilterToEmpty", id,
                    "精确常量条件拒绝所有行，可直接使用空结果");
       }
-    } else if (remaining.predicates.empty()) {
+    } else if (remaining.rexPredicates.empty()) {
       auto child = node(n.inputs[0]);
       child.outputs = n.outputs;
       equivalent(group, std::move(child), "FilterRemoveTrue", id,
                  "精确常量条件恒为 TRUE，移除过滤并保留输入关系");
-    } else if (remaining.predicates.size() < n.predicates.size()) {
+    } else if (remaining.rexPredicates.size() < n.rexPredicates.size()) {
       equivalent(group, std::move(remaining), "FilterRemoveTrueConjunct", id,
                  "移除恒为 TRUE 的条件，其余条件及作用域保留");
     }
   }
-  if (c.options.joinCommutation && inner(n) && safe(n.predicates)) {
+  if (c.options.joinCommutation && inner(n) && safe(n.rexPredicates)) {
     auto swapped = n;
     std::swap(swapped.inputs[0], swapped.inputs[1]);
     equivalent(group, std::move(swapped), "JoinCommute", id,
@@ -1790,12 +1782,12 @@ void Memo::rules(GroupId group, RelId id) {
     auto variants = groups[childGroup].alternatives;
     for (auto joinId : variants) {
       const auto join = node(joinId);
-      if (!inner(join) || !safe(join.predicates))
+      if (!inner(join) || !safe(join.rexPredicates))
         continue;
       const auto leftTables = tables(join.inputs[0]),
                  rightTables = tables(join.inputs[1]);
-      std::vector<ExpressionRef> left, right, residual;
-      for (auto p : n.predicates) {
+      std::vector<RexId> left, right, residual;
+      for (auto p : n.rexPredicates) {
         auto refs = referencedColumns(c, p);
         if (movableExpression(c, p) && contained(refs, leftTables))
           left.push_back(p);
@@ -1818,7 +1810,7 @@ void Memo::rules(GroupId group, RelId id) {
         auto next = make(std::move(pushed));
         auto f = n;
         f.inputs = {next};
-        f.predicates = residual; f.clearRex();
+        f.rexPredicates = residual;
         equivalent(
             group, std::move(f), "FilterJoinPushDown", id,
             "independent predicates pushed down; cross-input/unsupported "
@@ -1826,19 +1818,19 @@ void Memo::rules(GroupId group, RelId id) {
       }
     }
   }
-  if (c.options.joinAssociation && inner(n) && safe(n.predicates)) {
+  if (c.options.joinAssociation && inner(n) && safe(n.rexPredicates)) {
     auto leftGroup = intern(n.inputs[0]);
     auto variants = groups[leftGroup].alternatives;
     for (auto leftId : variants) {
       const auto left = node(leftId);
-      if (!inner(left) || !safe(left.predicates))
+      if (!inner(left) || !safe(left.rexPredicates))
         continue;
       auto bc = tables(left.inputs[1]);
       auto cs = tables(n.inputs[1]);
       bc.insert(cs.begin(), cs.end());
-      std::vector<ExpressionRef> middle, upper;
-      auto all = left.predicates;
-      all.insert(all.end(), n.predicates.begin(), n.predicates.end());
+      std::vector<RexId> middle, upper;
+      auto all = left.rexPredicates;
+      all.insert(all.end(), n.rexPredicates.begin(), n.rexPredicates.end());
       for (auto p : all)
         if (contained(referencedColumns(c, p), bc))
           middle.push_back(p);
@@ -1850,14 +1842,14 @@ void Memo::rules(GroupId group, RelId id) {
       joined.origin = n.origin;
       joined.join = middle.empty() ? JoinKind::Cross : JoinKind::Inner;
       joined.inputs = {left.inputs[1], n.inputs[1]};
-      joined.predicates = middle;
+      joined.rexPredicates = middle;
       joined.outputs = node(joined.inputs[0]).outputs;
       const auto extra = node(joined.inputs[1]).outputs;
       joined.outputs.insert(joined.outputs.end(), extra.begin(), extra.end());
       auto mid = make(std::move(joined));
       auto root = n;
       root.inputs = {left.inputs[0], mid};
-      root.predicates = upper;
+      root.rexPredicates = upper;
       root.join = upper.empty() ? JoinKind::Cross : JoinKind::Inner;
       equivalent(group, std::move(root), "JoinAssociate", id,
                  "INNER join association with each predicate retained at a "

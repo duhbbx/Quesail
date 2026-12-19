@@ -7,6 +7,7 @@
 #include <unordered_set>
 
 namespace quesail::sql::optimizer {
+void registerAlgebraicDeclarativeRules(RelRuleRegistry &registry);
 namespace {
 
 bool sameColRef(const ColumnRef &a, const ColumnRef &b) {
@@ -50,7 +51,7 @@ bool isLiteralLimitNode(const RelNode &n) {
     return x && std::isfinite(*x) && *x >= 0 && *x <= 9007199254740991. && std::floor(*x) == *x;
   };
   return !n.withTies && valid(n.rowOffset) &&
-         (valid(n.rowLimit) || (!n.rowLimit && n.keys.empty() && n.rexKeys.empty()));
+         (valid(n.rowLimit) || (!n.rowLimit && n.rexKeys.empty()));
 }
 
 bool filterAlreadyHasRex(const LogicalPlan &plan, const RelNode &node, RexId candidate) {
@@ -256,8 +257,7 @@ void registerBuiltinDeclarativeRules(RelRuleRegistry &registry) {
           .where([](const LogicalPlan &p, RelId id) {
             const auto &outer = p.nodes[id];
             const auto &inner = p.nodes[outer.inputs[0]];
-            return outer.predicates.empty() && inner.predicates.empty() &&
-                   !outer.rexPredicates.empty() && !inner.rexPredicates.empty() &&
+            return !outer.rexPredicates.empty() && !inner.rexPredicates.empty() &&
                    sameOutputShape(outer.outputs, inner.outputs);
           }),
       true,
@@ -380,7 +380,6 @@ void registerBuiltinDeclarativeRules(RelRuleRegistry &registry) {
           const double rem = std::max(0., *inner.rowLimit - *outer.rowOffset);
           merged.rowLimit = outer.rowLimit ? std::min(*outer.rowLimit, rem) : rem;
         }
-        merged.keys.clear();
         merged.rexKeys.clear();
         return defaultAppend(ctx, std::move(merged));
       },
@@ -417,7 +416,7 @@ void registerBuiltinDeclarativeRules(RelRuleRegistry &registry) {
           if (rn.kind != RexKind::InputRef || rn.inputOrdinal != i)
             return m.root;
         }
-        if (flt.rexPredicates.size() != 1 || !flt.predicates.empty())
+        if (flt.rexPredicates.size() != 1)
           return m.root;
         const RexId pred = flt.rexPredicates[0];
         if (!pred || pred >= ctx.plan.rex.nodes.size())
@@ -451,7 +450,7 @@ void registerBuiltinDeclarativeRules(RelRuleRegistry &registry) {
           .where([](const LogicalPlan &p, RelId id) {
             const auto &flt = p.nodes[id];
             const auto &child = p.nodes[flt.inputs[0]];
-            return flt.predicates.empty() && !flt.rexPredicates.empty() &&
+            return !flt.rexPredicates.empty() &&
                    sameOutputShape(flt.outputs, child.outputs);
           }),
       true,
@@ -487,7 +486,7 @@ void registerBuiltinDeclarativeRules(RelRuleRegistry &registry) {
       RelPattern::op(RelKind::Filter, {RelPattern::any()}, true)
           .where([](const LogicalPlan &p, RelId id) {
             const auto &flt = p.nodes[id];
-            return flt.predicates.empty() && flt.rexPredicates.size() >= 2;
+            return flt.rexPredicates.size() >= 2;
           }),
       true,
       [](RelRuleContext &ctx, const RelMatch &m) -> RelId {
@@ -520,8 +519,7 @@ void registerBuiltinDeclarativeRules(RelRuleRegistry &registry) {
           .where([](const LogicalPlan &p, RelId id) {
             const auto &outer = p.nodes[id];
             const auto &inner = p.nodes[outer.inputs[0]];
-            if (!outer.keys.empty() || !inner.keys.empty() ||
-                outer.rexKeys.empty() || outer.rexKeys.size() != inner.rexKeys.size() ||
+            if (outer.rexKeys.empty() || outer.rexKeys.size() != inner.rexKeys.size() ||
                 outer.descending != inner.descending ||
                 outer.nullOrdering != inner.nullOrdering ||
                 !sameOutputShape(outer.outputs, inner.outputs))
@@ -547,7 +545,7 @@ void registerBuiltinDeclarativeRules(RelRuleRegistry &registry) {
       RelPattern::op(RelKind::Sort, {RelPattern::any()}, true)
           .where([](const LogicalPlan &p, RelId id) {
             const auto &sort = p.nodes[id];
-            return sort.keys.empty() && sort.rexKeys.size() >= 2 &&
+            return sort.rexKeys.size() >= 2 &&
                    sort.descending.size() == sort.rexKeys.size() &&
                    sort.nullOrdering.size() == sort.rexKeys.size();
           }),
@@ -583,11 +581,11 @@ void registerBuiltinDeclarativeRules(RelRuleRegistry &registry) {
           .where([](const LogicalPlan &p, RelId id) {
             const auto &calc = p.nodes[id];
             const auto &child = p.nodes[calc.inputs[0]];
-            if (!calc.predicates.empty() || !calc.rexPredicates.empty() ||
+            if (!calc.rexPredicates.empty() ||
                 !sameOutputShape(calc.outputs, child.outputs))
               return false;
-            if (calc.keys.empty() && calc.rexKeys.empty()) return true;
-            if (!calc.keys.empty() || calc.rexKeys.size() != calc.outputs.size()) return false;
+            if (calc.rexKeys.empty()) return true;
+            if (calc.rexKeys.size() != calc.outputs.size()) return false;
             for (std::size_t i = 0; i < calc.rexKeys.size(); ++i) {
               const RexId rid = calc.rexKeys[i];
               if (!rid || rid >= p.rex.nodes.size()) return false;
@@ -611,8 +609,7 @@ void registerBuiltinDeclarativeRules(RelRuleRegistry &registry) {
           .where([](const LogicalPlan &p, RelId id) {
             const auto &outer = p.nodes[id];
             const auto &inner = p.nodes[outer.inputs[0]];
-            return outer.keys.empty() && inner.keys.empty() &&
-                   !outer.rexKeys.empty() && !inner.rexKeys.empty() &&
+            return !outer.rexKeys.empty() && !inner.rexKeys.empty() &&
                    outer.rexKeys.size() == outer.outputs.size() &&
                    inner.rexKeys.size() == inner.outputs.size();
           }),
@@ -648,7 +645,7 @@ void registerBuiltinDeclarativeRules(RelRuleRegistry &registry) {
           .where([](const LogicalPlan &p, RelId id) {
             const auto &flt = p.nodes[id];
             const auto &join = p.nodes[flt.inputs[0]];
-            return flt.predicates.empty() && !flt.rexPredicates.empty() &&
+            return !flt.rexPredicates.empty() &&
                    !join.distinct && !join.fixedOrder && !join.correlated && !join.scalar &&
                    (join.join == compiler::JoinKind::Left ||
                     join.join == compiler::JoinKind::Right ||
@@ -686,6 +683,9 @@ void registerBuiltinDeclarativeRules(RelRuleRegistry &registry) {
         return defaultAppend(ctx, std::move(updatedFilter));
       },
   });
+
+  registerExtendedDeclarativeRules(registry);
+  registerAlgebraicDeclarativeRules(registry);
 }
 
 RelId RelRuleRegistry::applyNamedRule(RelRuleContext &ctx, RelId id, std::string_view name) const {

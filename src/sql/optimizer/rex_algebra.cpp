@@ -852,7 +852,9 @@ ConjunctAlgebraResult simplifyConjunctsAlgebra(RexArena &arena,
       RexId colArg = (isPureInputRef(arena, ln.args[0], argOrd) && argOrd == ord)
                          ? ln.args[0]
                          : ln.args[1];
-      RexId litArg = colArg == ln.args[0] ? ln.args[1] : ln.args[0];
+      RexId litArg = (!cc.lower->canonicalBuilt && cc.lower->lit.isInt)
+          ? makeIntNode(arena, cc.lower->lit.intVal)
+          : (colArg == ln.args[0] ? ln.args[1] : ln.args[0]);
       result.push_back(makeBinaryNode(arena, "=", colArg, litArg, ln.sqlType, ln.origin));
       out.changed = true;
       if (cc.assertedIsNotNull && ctx.unknownAsFalse)

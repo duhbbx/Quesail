@@ -9,7 +9,7 @@ using RelId = std::uint32_t;
 using GroupId = std::uint32_t;
 using PlanId = std::uint32_t;
 struct JoinKeyPair {
-  ExpressionRef left, right;
+  RexId left = 0, right = 0;
 };
 enum class RelKind {
   Values,
@@ -149,7 +149,7 @@ struct IntegerWidening {
 };
 struct WindowGroup {
   bool ordered = false;
-  std::vector<ExpressionRef> functions;
+  std::vector<RexId> functions;
 };
 enum class SetAlgorithm { Native, NullSafeMembership, BranchAggregate, CorrelatedExists };
 enum class ScanSource { Unverified, BaseTable, MaterializedView };
@@ -163,21 +163,18 @@ struct RelNode {
   compiler::JoinKind join = compiler::JoinKind::Inner;
   compiler::SetKind setKind = compiler::SetKind::Union;
   SetAlgorithm setAlgorithm = SetAlgorithm::Native;
-  std::vector<ExpressionRef> predicates;
   std::vector<RexId> rexPredicates;
   std::vector<ColumnRef> outputs;
-  std::vector<ExpressionRef> keys;
   std::vector<RexId> rexKeys;
   std::vector<IntegerWidening> integerWidenings;
   // Resolved positional types for VALUES manufactured by rewrites.
   std::vector<compiler::TypeId> valueTypes;
   // Explicit ordered grouping sets; duplicates and empty grand totals survive.
-  std::vector<std::vector<ExpressionRef>> groupingSets;
   std::vector<std::vector<RexId>> rexGroupingSets;
   void clearRex() { rexPredicates.clear(); rexKeys.clear(); rexGroupingSets.clear(); }
   // Windows sharing a verified partition and ordering can reuse one sort.
   std::vector<WindowGroup> windowGroups;
-  std::vector<ExpressionRef> nonNullWindowSums;
+  std::vector<RexId> nonNullWindowSums;
   compiler::SourceRange origin;
   bool distinct = false, correlated = false, scalar = false;
   bool fixedOrder = false;
@@ -227,7 +224,6 @@ struct PhysicalNode {
   GroupId group = 0;
   RelId logical = 0;
   std::vector<PlanId> inputs;
-  std::vector<ExpressionRef> predicates;
   std::vector<RexId> rexPredicates;
   DistributionTrait distribution;
   std::string object, index, description;

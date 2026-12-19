@@ -1,10 +1,199 @@
 #include "quesail/sql/compiler/dialect_registry.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
+#include <array>
 #include <mutex>
 #include <unordered_map>
 
 namespace quesail::sql::compiler {
 namespace {
+
+constexpr std::uint64_t tagBit(DialectCompletionTag tag) noexcept {
+  return std::uint64_t{1} << static_cast<std::uint8_t>(tag);
+}
+
+DialectCompletionTraits buildTraitsFor(DialectProfile profile) noexcept {
+  DialectCompletionTraits t;
+  const Dialect d = profile.dialect;
+  const SqlExtension ext = profile.extension;
+
+  if (isDialectFamily(d, DialectFamily::MySql)) {
+    t.tagMask |= tagBit(DialectCompletionTag::AnyMySqlFamily);
+    t.supportsBacktickQuotes = true;
+    t.supportsAtVariables = true;
+    t.supportsRoutineVarDeclarations = true;
+  }
+
+  switch (d) {
+  case Dialect::MySQL:
+    t.tagMask |= tagBit(DialectCompletionTag::MySql);
+    t.supportsSpecializedCastTypes = true;
+    t.supportsMySqlEventDdl = true;
+    t.supportsCallStatement = true;
+    break;
+  case Dialect::MariaDB:
+    t.tagMask |= tagBit(DialectCompletionTag::MariaDb);
+    t.supportsMySqlEventDdl = true;
+    t.supportsCallStatement = true;
+    break;
+  case Dialect::TiDB:
+    t.tagMask |= tagBit(DialectCompletionTag::TiDb);
+    t.supportsMySqlEventDdl = false;
+    t.supportsCallStatement = false;
+    break;
+  case Dialect::OceanBase:
+    t.tagMask |= tagBit(DialectCompletionTag::OceanBase);
+    t.supportsMySqlEventDdl = true;
+    t.supportsCallStatement = true;
+    break;
+  case Dialect::PostgreSQL:
+    t.tagMask |= tagBit(DialectCompletionTag::PostgreSql);
+    t.supportsArraySubquery = true;
+    t.supportsCallStatement = true;
+    t.supportsWindowExclude = true;
+    t.supportsWindowNullPlacement = true;
+    t.supportsOnTrueJoin = true;
+    t.supportsRoutineVarDeclarations = true;
+    t.supportsJsonTableWalk = true;
+    t.supportsIlike = true;
+    break;
+  case Dialect::Oracle:
+    t.tagMask |= tagBit(DialectCompletionTag::Oracle);
+    t.supportsApplyOperator = true;
+    t.supportsCallStatement = true;
+    t.supportsWindowNullPlacement = true;
+    t.supportsOffsetRowsKeyword = true;
+    t.supportsRoutineVarDeclarations = true;
+    t.supportsRoutinePackageObjects = true;
+    t.supportsOracleMacroOperand = true;
+    t.supportsJsonTableWalk = true;
+    t.supportsHierarchyClauses = true;
+    t.supportsDualTable = true;
+    break;
+  case Dialect::SQLServer:
+    t.tagMask |= tagBit(DialectCompletionTag::SqlServer);
+    t.supportsBracketQuotes = true;
+    t.supportsHashTempTables = true;
+    t.supportsAtVariables = true;
+    t.supportsBatchGo = true;
+    t.supportsApplyOperator = true;
+    t.supportsCallStatement = false;
+    t.supportsOffsetRowsKeyword = true;
+    t.supportsRoutineVarDeclarations = true;
+    t.supportsJsonTableWalk = true;
+    break;
+  case Dialect::SqlAnywhere:
+    t.tagMask |= tagBit(DialectCompletionTag::SqlAnywhere);
+    t.supportsCallStatement = true;
+    break;
+  case Dialect::SQLite:
+    t.tagMask |= tagBit(DialectCompletionTag::Sqlite);
+    t.supportsBracketQuotes = true;
+    t.supportsCallStatement = false;
+    t.supportsWindowExclude = true;
+    t.supportsWindowNullPlacement = true;
+    t.supportsJsonTableWalk = true;
+    break;
+  case Dialect::Db2:
+    t.tagMask |= tagBit(DialectCompletionTag::Db2);
+    t.supportsCallStatement = true;
+    t.supportsWindowNullPlacement = true;
+    break;
+  case Dialect::Firebird:
+    t.tagMask |= tagBit(DialectCompletionTag::Firebird);
+    t.supportsCallStatement = true;
+    break;
+  case Dialect::H2:
+    t.tagMask |= tagBit(DialectCompletionTag::H2);
+    t.supportsBracketQuotes = true;
+    t.supportsBacktickQuotes = true;
+    t.supportsCallStatement = true;
+    t.supportsIlike = true;
+    break;
+  case Dialect::HsqlDb:
+    t.tagMask |= tagBit(DialectCompletionTag::HsqlDb);
+    t.supportsCallStatement = true;
+    break;
+  case Dialect::Trino:
+    t.tagMask |= tagBit(DialectCompletionTag::Trino);
+    t.supportsCallStatement = true;
+    break;
+  case Dialect::Snowflake:
+    t.tagMask |= tagBit(DialectCompletionTag::Snowflake);
+    t.supportsCallStatement = true;
+    break;
+  case Dialect::SapHana:
+    t.tagMask |= tagBit(DialectCompletionTag::SapHana);
+    t.supportsCallStatement = true;
+    break;
+  case Dialect::Teradata:
+    t.tagMask |= tagBit(DialectCompletionTag::Teradata);
+    t.supportsCallStatement = true;
+    break;
+  case Dialect::Exasol:
+    t.tagMask |= tagBit(DialectCompletionTag::Exasol);
+    t.supportsCallStatement = true;
+    break;
+  case Dialect::Informix:
+    t.tagMask |= tagBit(DialectCompletionTag::Informix);
+    t.supportsCallStatement = true;
+    break;
+  case Dialect::Kylin:
+    t.tagMask |= tagBit(DialectCompletionTag::Kylin);
+    t.supportsCallStatement = true;
+    break;
+  case Dialect::Ydb:
+    t.tagMask |= tagBit(DialectCompletionTag::Ydb);
+    t.supportsBacktickQuotes = true;
+    t.supportsSpecialIdentChars = true;
+    t.supportsCallStatement = true;
+    break;
+  case Dialect::Drill:
+    t.tagMask |= tagBit(DialectCompletionTag::Drill);
+    t.supportsBacktickQuotes = true;
+    t.supportsDynamicIdentifierQuotes = true;
+    t.supportsCallStatement = true;
+    break;
+  case Dialect::Cubrid:
+    t.tagMask |= tagBit(DialectCompletionTag::Cubrid);
+    t.supportsBacktickQuotes = true;
+    t.supportsDynamicIdentifierQuotes = true;
+    t.supportsCallStatement = true;
+    break;
+  case Dialect::GoogleSql:
+    t.tagMask |= tagBit(DialectCompletionTag::GoogleSql);
+    t.supportsBacktickQuotes = true;
+    t.supportsCallStatement = true;
+    break;
+  case Dialect::KsqlDb:
+    t.tagMask |= tagBit(DialectCompletionTag::KsqlDb);
+    t.supportsSpecialIdentChars = true;
+    t.supportsCallStatement = true;
+    break;
+  case Dialect::CouchbaseSql:
+    t.tagMask |= tagBit(DialectCompletionTag::CouchbaseSql);
+    t.supportsSpecialIdentChars = true;
+    t.supportsCallStatement = true;
+    break;
+  default:
+    t.supportsCallStatement = true;
+    break;
+  }
+
+  if (ext == SqlExtension::Dameng) {
+    t.supportsHierarchyClauses = true;
+  }
+  if (ext == SqlExtension::ClickHouse) {
+    t.supportsBacktickQuotes = true;
+  }
+  if (isDorisGrammar(ext)) {
+    t.supportsSpecializedCastTypes = true;
+  }
+  if (ext == SqlExtension::EdbAdvancedServer) {
+    t.supportsRoutinePackageObjects = true;
+  }
+
+  return t;
+}
 
 void appendUnique(std::vector<std::string> &dst, std::initializer_list<const char *> items) {
   for (const char *item : items) {
@@ -20,6 +209,7 @@ void appendUnique(std::vector<std::string> &dst, const std::vector<std::string> 
 
 DialectCompletionPack buildPackFor(DialectProfile profile) {
   DialectCompletionPack pack;
+  pack.traits = buildTraitsFor(profile);
   const Dialect d = profile.dialect;
   const SqlExtension ext = profile.extension;
   const bool isMySqlFamily = isDialectFamily(d, DialectFamily::MySql);
@@ -157,6 +347,31 @@ struct PackKeyHash {
 };
 
 } // namespace
+
+DialectCompletionTraits completionDialectTraits(DialectProfile profile) noexcept {
+  return buildTraitsFor(profile);
+}
+
+DialectCompletionTraits completionDialectTraits(Dialect dialect) noexcept {
+  static const auto kTable = []() {
+    std::array<DialectCompletionTraits, static_cast<std::size_t>(Dialect::Count)> table{};
+    for (std::size_t i = 0; i < table.size(); ++i) {
+      table[i] = buildTraitsFor(DialectProfile{static_cast<Dialect>(i), SqlExtension::None});
+    }
+    return table;
+  }();
+  const auto idx = static_cast<std::size_t>(dialect);
+  if (idx < kTable.size()) return kTable[idx];
+  return DialectCompletionTraits{};
+}
+
+bool dialectMatches(DialectProfile profile, DialectCompletionTag tag) noexcept {
+  return completionDialectTraits(profile).hasTag(tag);
+}
+
+bool dialectMatches(Dialect dialect, DialectCompletionTag tag) noexcept {
+  return completionDialectTraits(dialect).hasTag(tag);
+}
 
 const DialectCompletionPack &builtinDialectCompletionPack(DialectProfile profile) {
   static std::mutex mutex;

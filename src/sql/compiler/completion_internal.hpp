@@ -367,7 +367,7 @@ class Completer {
   }
 
   bool trinoImmediateSource(const std::vector<Token> &list, const Token &literal) const {
-    if (!allowEmbeddedSql || literal.kind != TokenKind::String || dialect != Dialect::Trino ||
+    if (!allowEmbeddedSql || literal.kind != TokenKind::String || !dialectMatches(dialect, DialectCompletionTag::Trino) ||
         featureStatus(dialect, options.language, SqlFeature::TrinoExecuteImmediate) != FeatureStatus::Available)
       return false;
     const auto position = std::lower_bound(list.begin(), list.end(), literal.range.begin,
@@ -412,11 +412,11 @@ class Completer {
     while (end >= 2 && isSymbol(before[end - 1], ".") && ident(before[end - 2])) end -= 2;
     if (!end) return false;
     if (isSymbol(before[end - 1], ",")) return true;
-    if ((dialect == Dialect::SQLServer || options.language.extension == SqlExtension::Dameng) &&
+    if ((dialectMatches(dialect, DialectCompletionTag::SqlServer) || options.language.extension == SqlExtension::Dameng) &&
         (before[end - 1].kind == TokenKind::Number || isSymbol(before[end - 1], ")") ||
          wordAt(before, end - 1, "PERCENT") || wordAt(before, end - 1, "TIES"))) return true;
     if (wordAt(before, end - 1, "DISTINCT") || wordAt(before, end - 1, "ALL") ||
-        (dialect == Dialect::Oracle && wordAt(before, end - 1, "UNIQUE"))) --end;
+        (dialectMatches(dialect, DialectCompletionTag::Oracle) && wordAt(before, end - 1, "UNIQUE"))) --end;
     return end && wordAt(before, end - 1, "SELECT");
   }
 
@@ -457,7 +457,7 @@ class Completer {
   }
 
   bool unpivotNullOptions() const {
-    return dialect==Dialect::Oracle || (dialect==Dialect::PostgreSQL && options.language.calciteExtensions);
+    return dialectMatches(dialect, DialectCompletionTag::Oracle) || (dialectMatches(dialect, DialectCompletionTag::PostgreSql) && options.language.calciteExtensions);
   }
 
   bool unpivotOpenAt(std::size_t open) const {
@@ -510,8 +510,8 @@ class Completer {
   }
 
   bool namedWindowCompletion() const {
-    return dialect == Dialect::PostgreSQL || dialect == Dialect::SQLite || dialect == Dialect::H2 ||
-           dialect == Dialect::Firebird || dialect == Dialect::Kylin || (dialect == Dialect::Trino && options.language.extension != SqlExtension::PrestoSql) ||
+    return dialectMatches(dialect, DialectCompletionTag::PostgreSql) || dialectMatches(dialect, DialectCompletionTag::Sqlite) || dialectMatches(dialect, DialectCompletionTag::H2) ||
+           dialectMatches(dialect, DialectCompletionTag::Firebird) || dialectMatches(dialect, DialectCompletionTag::Kylin) || (dialectMatches(dialect, DialectCompletionTag::Trino) && options.language.extension != SqlExtension::PrestoSql) ||
            mysql(dialect) || sqlServerNamedWindowCompletion();
   }
   bool namedWindowDefinition(std::size_t opening);
@@ -579,7 +579,7 @@ class Completer {
   const char *qualifierSuffix() const { return followingDot ? "" : "."; }
 
   std::optional<std::size_t> distinctOnOpening() const {
-    if ((dialect != Dialect::PostgreSQL && dialect != Dialect::H2) ||
+    if ((!dialectMatches(dialect, DialectCompletionTag::PostgreSql) && !dialectMatches(dialect, DialectCompletionTag::H2)) ||
         options.language.extension != SqlExtension::None) return {};
     const auto opening = openColumnList(true);
     return opening && *opening >= 3 && wordAt(before, *opening - 1, "ON") &&
@@ -685,7 +685,7 @@ class Completer {
   bool constraintColumnGrammar();
 
   bool sqlServerVariableAt(std::size_t at) const {
-    return dialect == Dialect::SQLServer && at < before.size() &&
+    return dialectMatches(dialect, DialectCompletionTag::SqlServer) && at < before.size() &&
            before[at].kind == TokenKind::Parameter && !before[at].value.empty() &&
            before[at].value.front() == '@';
   }
@@ -774,7 +774,7 @@ class Completer {
   bool oracleListAggGrammar();
 
   bool sqlServerExactOrderedSetAt(std::size_t close) {
-    if (dialect != Dialect::SQLServer || close >= before.size() || !isSymbol(before[close], ")"))
+    if (!dialectMatches(dialect, DialectCompletionTag::SqlServer) || close >= before.size() || !isSymbol(before[close], ")"))
       return false;
     const auto ordering = openingParenthesis(close);
     if (!ordering || *ordering < 3 || !wordAt(before, *ordering - 1, "GROUP") ||
@@ -819,7 +819,7 @@ class Completer {
   bool wildcardExclusionGrammar();
   bool supportsJsonArrowCompletion() const {
     if (options.language.extension == SqlExtension::ClickHouse) return false;
-    return dialect == Dialect::PostgreSQL || dialect == Dialect::SQLite ||
+    return dialectMatches(dialect, DialectCompletionTag::PostgreSql) || dialectMatches(dialect, DialectCompletionTag::Sqlite) ||
            options.language.extension == SqlExtension::DuckDb;
   }
   bool jsonArrowAt(const std::vector<Token> &list, std::size_t offset) const {
@@ -892,7 +892,7 @@ class Completer {
   void ifStatementCompletion();
 
   bool sqlServerTriggerBody() const {
-    return dialect == Dialect::SQLServer && routineHeader && !routineSite.triggerRelation &&
+    return dialectMatches(dialect, DialectCompletionTag::SqlServer) && routineHeader && !routineSite.triggerRelation &&
            routine.ast.sqlServerTrigger && !routine.ast.sqlServerTrigger->relation.empty();
   }
 
@@ -920,7 +920,7 @@ class Completer {
     return sqlServerExactColumns ? name : key(name);
   }
   std::string joinColumnKey(const std::string &name) const {
-    if (dialect == Dialect::SQLServer && options.language.extension == SqlExtension::None)
+    if (dialectMatches(dialect, DialectCompletionTag::SqlServer) && options.language.extension == SqlExtension::None)
       return columnKey(name);
     const bool insensitive = mysql(dialect) || detail::foldQueryNames(dialect, options.language.extension) ||
         (catalog && catalog->columnNameEquals("a", "A"));
@@ -946,7 +946,7 @@ class Completer {
       return enumerate(count, [&](std::string_view candidate) {
         stop();
         if (wanted.empty()) return true;
-        if (parameterPrefix && dialect == Dialect::SQLServer && !candidate.empty() && candidate.front() == '@')
+        if (parameterPrefix && dialectMatches(dialect, DialectCompletionTag::SqlServer) && !candidate.empty() && candidate.front() == '@')
           candidate.remove_prefix(1);
         const auto score = nameMatch(candidate, wanted, fuzzy && !direct);
         return direct ? direct->accept(score) : score.has_value();
@@ -1032,7 +1032,7 @@ class Completer {
   void variables(bool cursorOnly = false);
 
   bool sqlServerSchemaGap() const {
-    return dialect == Dialect::SQLServer && qualifier.size() == 2 && qualifier.back().empty();
+    return dialectMatches(dialect, DialectCompletionTag::SqlServer) && qualifier.size() == 2 && qualifier.back().empty();
   }
 
   bool includeSchemaGap(SourceRange &replacement) const {
@@ -1047,14 +1047,14 @@ class Completer {
     return mysql(dialect) && !names.separateMySqlSchema;
   }
   bool skipOracleMemberScan() const {
-    return options.automatic && dialect == Dialect::Oracle && expect == Expect::Expression &&
+    return options.automatic && dialectMatches(dialect, DialectCompletionTag::Oracle) && expect == Expect::Expression &&
            qualifier.size() == 1 && catalog && !catalog->mayListOracleMembers(qualifier.front());
   }
 
   // Keep explicitly requested lists and owner-qualified lookups exhaustive.
   // Only narrow the automatic row-source popup when we know the active owner.
   bool automaticOracleSource() const {
-    if (dialect != Dialect::Oracle || options.language.extension != SqlExtension::None ||
+    if (!dialectMatches(dialect, DialectCompletionTag::Oracle) || options.language.extension != SqlExtension::None ||
         !options.automatic || expect != Expect::Relation || !qualifier.empty() ||
         names.schema.empty() || privilegeRelation) return false;
     if (nameSite.kind == NameCompletionKind::RowSource) return true;
@@ -1068,7 +1068,7 @@ class Completer {
   bool qualifiesCatalogName(const std::string &schema) const {
     return qualifier.empty() && !schema.empty() && !mysqlDatabaseQualifier() &&
         (key(schema) != key(names.schema) || nameSite.sqlServerSchemaBoundModule ||
-         (dialect == Dialect::PostgreSQL && !quotedPrefix && prefix.find('.') != std::string::npos));
+         (dialectMatches(dialect, DialectCompletionTag::PostgreSql) && !quotedPrefix && prefix.find('.') != std::string::npos));
   }
 
   std::string catalogLabel(const std::string &schema,const std::string &name) const {
@@ -1076,7 +1076,7 @@ class Completer {
   }
 
   bool tempDbTable(const std::string &database, const std::string &table, ObjectKind kind) const {
-    return dialect == Dialect::SQLServer && kind == ObjectKind::Table &&
+    return dialectMatches(dialect, DialectCompletionTag::SqlServer) && kind == ObjectKind::Table &&
            !table.empty() && table.front() == '#' && key(database) == "TEMPDB";
   }
 
@@ -1099,12 +1099,12 @@ class Completer {
   // the table to the right of the cursor. Never consume that suffix.
   bool relationQualifierSite() const {
     if (!followingDot || parameterPrefix || nameSite.informixRemoteRelation) return false;
-    if (expect != Expect::Relation && !(dialect == Dialect::SQLServer && expect == Expect::ExecuteModule) &&
+    if (expect != Expect::Relation && !(dialectMatches(dialect, DialectCompletionTag::SqlServer) && expect == Expect::ExecuteModule) &&
         !(expect == Expect::CatalogObject && (objectKind == CatalogObjectKind::Table ||
           objectKind == CatalogObjectKind::View || objectKind == CatalogObjectKind::MaterializedView)))
       return false;
     return qualifier.empty() || (qualifier.size() == 1 &&
-        (dialect == Dialect::SQLServer || dialect == Dialect::Trino));
+        (dialectMatches(dialect, DialectCompletionTag::SqlServer) || dialectMatches(dialect, DialectCompletionTag::Trino)));
   }
   void relationQualifiers();
   void projectionAliasSites();
@@ -1163,7 +1163,7 @@ public:
         names(std::move(context)), options(std::move(o)),
         allowEmbeddedSql(allowEmbedded), recoverLiteral(recover) {
     names.dialect = d;
-    if (d == Dialect::Oracle && options.language.extension == SqlExtension::None)
+    if (dialectMatches(d, DialectCompletionTag::Oracle) && options.language.extension == SqlExtension::None)
       oracleSessionOwner = names.schema;
     names.configureSqlServerQueryNames(d, options.language);
     names.configureMySqlNamespaces(options.language.extension);

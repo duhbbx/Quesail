@@ -1,6 +1,7 @@
 #pragma once
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/dialect_policy.hpp"
+#include "rex_model_bridge.hpp"
 #include <map>
 #include <set>
 namespace quesail::sql::optimizer {
@@ -30,17 +31,15 @@ std::string uppercase(std::string);
 const compiler::ModelSelect &modelQuery(const LogicalPlan &, compiler::QueryId);
 bool postgresOperatorsUnshadowed(const LogicalPlan &, compiler::QueryId);
 const std::shared_ptr<const compiler::TableDefinition> &sourceDefinition(const compiler::ModelTable &);
-const compiler::ModelExpression &modelExpression(const LogicalPlan &,
-                                                 ExpressionRef);
-std::optional<ColumnRef> resolveColumn(const LogicalPlan &, ExpressionRef);
-std::optional<ColumnRef> scopedBoundColumn(const LogicalPlan &,ExpressionRef,compiler::QueryId);
-std::optional<ColumnRef> scopedScalarColumn(const LogicalPlan &, ExpressionRef, compiler::QueryId);
-std::optional<ColumnRef> boundScalarColumn(const LogicalPlan &, ExpressionRef);
-bool sameIntegerType(const LogicalPlan &, ExpressionRef, ExpressionRef);
+std::optional<ColumnRef> resolveColumn(const LogicalPlan &, RexId);
+std::optional<ColumnRef> scopedBoundColumn(const LogicalPlan &, RexId, compiler::QueryId);
+std::optional<ColumnRef> scopedScalarColumn(const LogicalPlan &, RexId, compiler::QueryId);
+std::optional<ColumnRef> boundScalarColumn(const LogicalPlan &, RexId);
+bool sameIntegerType(const LogicalPlan &, RexId, RexId);
 std::optional<int> signedIntegerBits(const compiler::SqlType &);
 std::optional<std::pair<int, int>> boundedPostgresNumeric(const compiler::SqlType &);
 bool identicalPostgresUnionTypes(const compiler::SqlType &, const compiler::SqlType &);
-std::optional<std::int64_t> exactIntegerLiteral(const LogicalPlan &,ExpressionRef);
+std::optional<std::int64_t> exactIntegerLiteral(const LogicalPlan &, RexId);
 enum class IntegerArrayStatus { Ready, Unsupported, ResourceLimit };
 struct IntegerArrayLiteral {
   IntegerArrayStatus status = IntegerArrayStatus::Unsupported;
@@ -49,7 +48,7 @@ struct IntegerArrayLiteral {
   std::vector<Dimension> dimensions = {};
   bool nullValue = false;
 };
-IntegerArrayLiteral postgresIntegerArrayLiteral(const LogicalPlan &, ExpressionRef,
+IntegerArrayLiteral postgresIntegerArrayLiteral(const LogicalPlan &, RexId,
     std::size_t maxElements, const std::function<void(std::size_t)> &chargeWork = {});
 struct ArrayQueryInput {
   RelId root;
@@ -62,33 +61,34 @@ std::string_view postgresGroupingType(const compiler::SqlType &);
 bool isUnionAll(const RelNode &);
 struct ExtremumLookup {
   RelId scan;
-  ExpressionRef argument;
+  compiler::QueryId query = 0;
+  compiler::ExprId argExpr = 0;
   std::size_t column;
   bool descending;
 };
 std::optional<ExtremumLookup> matchExtremumLookup(const LogicalPlan &, const RelNode &);
 enum class IntegerEquality { SameType, ExactSigned };
 std::optional<std::pair<ColumnRef, ColumnRef>>
-integerEqualityColumns(const LogicalPlan &, ExpressionRef, IntegerEquality = IntegerEquality::SameType);
+integerEqualityColumns(const LogicalPlan &, RexId, IntegerEquality = IntegerEquality::SameType);
 std::optional<std::pair<ColumnRef, ColumnRef>>
-integerNullSafeEqualityColumns(const LogicalPlan &,ExpressionRef);
-std::optional<JoinKeyPair> correlatedIntegerEqualityKey(const LogicalPlan &, ExpressionRef,
+integerNullSafeEqualityColumns(const LogicalPlan &, RexId);
+std::optional<JoinKeyPair> correlatedIntegerEqualityKey(LogicalPlan &, RexId,
                                                         compiler::QueryId outer);
 std::optional<std::pair<ColumnRef, ColumnRef>> membershipColumns(const LogicalPlan &, const RelNode &);
 bool nullAwareAntiJoin(const LogicalPlan &, const RelNode &);
 std::optional<std::pair<ColumnRef, ColumnRef>> correlationColumns(const LogicalPlan &, const RelNode &);
-std::vector<ColumnRef> referencedColumns(PlannerContext &, ExpressionRef);
+std::vector<ColumnRef> referencedColumns(PlannerContext &, RexId);
 struct ScalarNullTest {
-  ExpressionRef argument;
+  RexId argument;
   bool testsNull;
   bool alwaysNull = false; // The tested expression is NULL even for a non-null column.
 };
-std::optional<ScalarNullTest> scalarNullTest(const LogicalPlan &, ExpressionRef);
-std::optional<std::vector<ColumnRef>> totalPredicateColumns(const LogicalPlan &, ExpressionRef);
-bool totalPostgresIntegerSearch(const LogicalPlan &, ExpressionRef);
-bool movableExpression(PlannerContext &, ExpressionRef);
+std::optional<ScalarNullTest> scalarNullTest(LogicalPlan &, RexId);
+std::optional<std::vector<ColumnRef>> totalPredicateColumns(const LogicalPlan &, RexId);
+bool totalPostgresIntegerSearch(const LogicalPlan &, RexId);
+bool movableExpression(PlannerContext &, RexId);
 // Exact SQL truth for a bounded, relation-independent scalar. -1 is UNKNOWN.
-std::optional<int> evaluateConstantTruth(PlannerContext &, ExpressionRef);
+std::optional<int> evaluateConstantTruth(PlannerContext &, RexId);
 std::optional<std::vector<std::size_t>> evaluateLiteralFilter(
     PlannerContext &, const RelNode &filter, const RelNode &input, const RelNode &values);
 using JoinMask = std::uint16_t;
@@ -97,7 +97,7 @@ struct JoinSearchInput {
   double rows, rowBytes;
 };
 struct JoinSearchTerm {
-  ExpressionRef expression;
+  RexId expression;
   JoinMask inputs;
   double selectivity;
 };

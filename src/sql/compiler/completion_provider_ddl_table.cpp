@@ -4,7 +4,7 @@
 namespace quesail::sql::compiler::completion_detail {
 
 auto Completer::mysqlPartitionGrammar() -> bool {
-    if (dialect != Dialect::MySQL || options.language.extension != SqlExtension::None || before.size() < 2 ||
+    if (!dialectMatches(dialect, DialectCompletionTag::MySql) || options.language.extension != SqlExtension::None || before.size() < 2 ||
         parameterPrefix || !qualifier.empty()) return false;
     const auto word = [&](std::size_t i, std::string_view spelling) {
       return i < before.size() && wordAt(before, i, spelling);
@@ -192,7 +192,7 @@ auto Completer::indexColumnGrammar() -> bool {
       return true;
     }
     if (before.size()<6) return false;
-    const bool includeAvailable=dialect==Dialect::PostgreSQL || dialect==Dialect::SQLServer;
+    const bool includeAvailable=dialectMatches(dialect, DialectCompletionTag::PostgreSql) || dialectMatches(dialect, DialectCompletionTag::SqlServer);
     const auto splitAvailable = [](const ModelDdl &ddl) {
       return ddl.object == ObjectKind::Index &&
           !ddl.predicate && !ddl.tabletCount && ddl.yugabyteSplitPoints.empty() &&
@@ -252,7 +252,7 @@ auto Completer::indexColumnGrammar() -> bool {
     }
     auto tail = last;
     bool nulls = false, nullsNot = false;
-    if (dialect == Dialect::PostgreSQL && !cockroach && options.language.postgresAtLeast(15)) {
+    if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) && !cockroach && options.language.postgresAtLeast(15)) {
       nulls = word(last, "NULLS");
       nullsNot = last > 0 && word(last, "NOT") && word(last - 1, "NULLS");
       if (nulls) --tail;
@@ -294,7 +294,7 @@ auto Completer::indexColumnGrammar() -> bool {
           keywordChoices.emplace_back("WITH");
         }
         keywordChoices.insert(keywordChoices.end(), {"VISIBLE", "NOT VISIBLE", "INVISIBLE", "VISIBILITY"});
-      } else if (dialect == Dialect::PostgreSQL) {
+      } else if (dialectMatches(dialect, DialectCompletionTag::PostgreSql)) {
         if (ddl.tablespace.empty()) {
           keywordChoices.insert(keywordChoices.begin(), "TABLESPACE");
           if (ddl.postgresIndexStorage.empty()) {
@@ -379,7 +379,7 @@ auto Completer::indexColumnGrammar() -> bool {
 
     excludeEarlierListColumns(*opening);
     indexExpressionList = standalone && !includeList &&
-                          (dialect == Dialect::PostgreSQL || dialect == Dialect::SQLite);
+                          (dialectMatches(dialect, DialectCompletionTag::PostgreSql) || dialectMatches(dialect, DialectCompletionTag::Sqlite));
     expect=Expect::ColumnList;
     return true;
   }
@@ -503,7 +503,7 @@ auto Completer::generatedValueSlot(const std::vector<std::string> &target, const
       } else if (key(column.name) != wanted) continue;
       if (column.mysqlGenerated == MySqlGeneratedStorage::Ordinary) return false;
       add("DEFAULT", "DEFAULT", "生成列 · " + column.name, CompletionKind::Keyword, 170);
-      if (dialect == Dialect::MariaDB)
+      if (dialectMatches(dialect, DialectCompletionTag::MariaDb))
         add("NULL", "NULL", "生成列 · " + column.name, CompletionKind::Keyword, 140);
       punctuationCompletion = true;
       expect = Expect::FixedKeywords;
@@ -604,7 +604,7 @@ auto Completer::writeColumnGrammar() -> bool {
              word(at, "DELAYED") || word(at, "IGNORE")) ++at;
     }
     if (insert && word(at, "INTO")) ++at;
-    if (dialect == Dialect::PostgreSQL && word(at, "ONLY")) ++at;
+    if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) && word(at, "ONLY")) ++at;
     if (at == before.size()) return false;
     // An unfinished SET or INSERT list has no bound target yet. Keep @t
     // separate from the catalog identifier [@t], even for missing bindings.
@@ -612,7 +612,7 @@ auto Completer::writeColumnGrammar() -> bool {
     if (!local && !ident(before[at])) return false;
     std::vector<std::string> target{local ? before[at].value : canonical(before[at])};
     ++at;
-    if (!local && dialect == Dialect::SQLServer && symbol(at, ".") && symbol(at + 1, ".")) {
+    if (!local && dialectMatches(dialect, DialectCompletionTag::SqlServer) && symbol(at, ".") && symbol(at + 1, ".")) {
       target.emplace_back();
       ++at;
     }
@@ -724,7 +724,7 @@ auto Completer::writeColumnGrammar() -> bool {
   }
 
 auto Completer::outputIntoGrammar() -> bool {
-    if (dialect!=Dialect::SQLServer || parameterPrefix) return false;
+    if (!dialectMatches(dialect, DialectCompletionTag::SqlServer) || parameterPrefix) return false;
     std::optional<std::size_t> destination;
     bool dml=false, output=false, merge=false;
     std::size_t depth=0;
@@ -837,7 +837,7 @@ void Completer::targetColumns() {
     if (columnListTarget.empty() || nameSite.informixRemoteRelation) return;
     if (sqlServerTriggerBody() && sqlServerTriggerRowsetName(columnListTarget)) return;
     const auto *snapshot=alterActions?static_cast<const CatalogSnapshot *>(alterActions.get()):catalog;
-    if (dialect == Dialect::SQLServer && columnListTarget.size() == 3 && columnListTarget[1].empty()) {
+    if (dialectMatches(dialect, DialectCompletionTag::SqlServer) && columnListTarget.size() == 3 && columnListTarget[1].empty()) {
       columnListTarget = sqlServerRelationCatalogName(columnListTarget, names, snapshot);
       if (columnListTarget.empty()) return;
     }
@@ -882,7 +882,7 @@ void Completer::targetColumns() {
           (generationExpressionSlot && postgresGeneratedColumn(column.postgresGenerated)) ||
           (nameSite.postgresPeriodColumn && !possiblePostgresPeriodType(
               column.sqlType ? *column.sqlType : categoryType(column.type))) ||
-          (nameSite.ttlColumns && (dialect == Dialect::TiDB
+          (nameSite.ttlColumns && (dialectMatches(dialect, DialectCompletionTag::TiDb)
               ? !possibleTiDbTtlColumn(column.type, column.sqlType.get())
               : !possibleSpannerTtlColumn(column.sqlType.get())))) continue;
       if (!budget.accept(column.name)) continue;
@@ -911,13 +911,13 @@ auto Completer::alterTableGrammar() -> bool {
       return true;
     };
     if (!word(0,"ALTER") || !word(1,"TABLE") || parameterPrefix) return false;
-    const bool pg=dialect==Dialect::PostgreSQL, ms=dialect==Dialect::SQLServer;
+    const bool pg=dialectMatches(dialect, DialectCompletionTag::PostgreSql), ms=dialectMatches(dialect, DialectCompletionTag::SqlServer);
     const bool nativePg = pg && usesCoreSqlGrammar(options.language.extension);
-    const bool maria=dialect==Dialect::MariaDB, tidb=dialect==Dialect::TiDB;
+    const bool maria=dialectMatches(dialect, DialectCompletionTag::MariaDb), tidb=dialectMatches(dialect, DialectCompletionTag::TiDb);
     const bool tableGuard=pg || maria || options.language.extension == SqlExtension::Dameng;
     const bool dropGuard=tableGuard || tidb ||
         (ms && (options.language.extension != SqlExtension::None || options.language.sqlServerAtLeast(13)));
-    const bool family=mysql(dialect), ora=dialect==Dialect::Oracle, sqlite=dialect==Dialect::SQLite;
+    const bool family=mysql(dialect), ora=dialectMatches(dialect, DialectCompletionTag::Oracle), sqlite=dialectMatches(dialect, DialectCompletionTag::Sqlite);
     const bool mysqlSpecialIndexes =
         hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlSpecialIndex);
     std::size_t at=2;
@@ -957,7 +957,7 @@ auto Completer::alterTableGrammar() -> bool {
     }
     auto action=at;
     std::size_t depth=0;
-    const bool partitionAction = dialect == Dialect::MySQL && word(at + 1, "PARTITION");
+    const bool partitionAction = dialectMatches(dialect, DialectCompletionTag::MySql) && word(at + 1, "PARTITION");
     for (std::size_t i=action;i<before.size();++i) {
       if ((i&63u)==0) stop();
       if (symbol(i,"(")) ++depth;
@@ -998,7 +998,7 @@ auto Completer::alterTableGrammar() -> bool {
       if (ora && action == at && (options.language.extension == SqlExtension::None ||
                                   options.language.extension == SqlExtension::Dameng))
         choices.insert(choices.end(), {"ENABLE CONSTRAINT", "DISABLE CONSTRAINT"});
-      if (dialect == Dialect::MySQL && options.language.extension == SqlExtension::None)
+      if (dialectMatches(dialect, DialectCompletionTag::MySql) && options.language.extension == SqlExtension::None)
         choices.insert(choices.end(), {"ENABLE KEYS", "DISABLE KEYS", "FORCE", "DEFAULT CHARACTER SET",
                                       "DEFAULT COLLATE", "CONVERT TO CHARACTER SET"});
       if (mysqlSpecialIndexes)
@@ -1019,7 +1019,7 @@ auto Completer::alterTableGrammar() -> bool {
         choices.insert(choices.end(), {"CLUSTER ON", "SET WITHOUT CLUSTER", "SET LOGGED", "SET UNLOGGED", "SET TABLESPACE"});
         if (options.language.postgresAtLeast(15)) choices.emplace_back("SET ACCESS METHOD");
       }
-      if (dialect == Dialect::MySQL && options.language.extension == SqlExtension::None)
+      if (dialectMatches(dialect, DialectCompletionTag::MySql) && options.language.extension == SqlExtension::None)
         choices.emplace_back("DROP FOREIGN KEY");
       if (nativePg && options.language.postgresAtLeast(10) && action == at)
         choices.insert(choices.end(), {"ATTACH PARTITION", "DETACH PARTITION"});
@@ -1033,7 +1033,7 @@ auto Completer::alterTableGrammar() -> bool {
       }
       if (family || ora) choices.push_back(ora?"MODIFY":"MODIFY COLUMN");
       if (family) choices.push_back("CHANGE COLUMN");
-      if (dialect == Dialect::MySQL && action == at) {
+      if (dialectMatches(dialect, DialectCompletionTag::MySql) && action == at) {
         using Kind = PartitionOperationKind;
         choices.push_back("PARTITION BY");
         for (const auto kind : {Kind::Remove, Kind::Add, Kind::Reorganize, Kind::Coalesce, Kind::Drop, Kind::Truncate,
@@ -1043,7 +1043,7 @@ auto Completer::alterTableGrammar() -> bool {
       }
       return keywords(std::move(choices));
     }
-    if (dialect == Dialect::MySQL && action == at) {
+    if (dialectMatches(dialect, DialectCompletionTag::MySql) && action == at) {
       if (word(at, "PARTITION")) {
         if (at + 1 == before.size()) return keywords({"BY"});
         if (at + 2 == before.size() && word(at + 1, "BY"))
@@ -1150,7 +1150,7 @@ auto Completer::alterTableGrammar() -> bool {
     }
     if (drop && nativeSqlServer && action + 1 == before.size())
       return keywords({"COLUMN", "CONSTRAINT"});
-    if (drop && dialect == Dialect::MySQL && options.language.extension == SqlExtension::None) {
+    if (drop && dialectMatches(dialect, DialectCompletionTag::MySql) && options.language.extension == SqlExtension::None) {
       if (action + 1 == before.size() && qualifier.empty() && !quotedPrefix)
         add("FOREIGN KEY", "FOREIGN KEY ", "foreign key constraint", CompletionKind::Keyword, 145);
       if (word(action + 1, "FOREIGN") && action + 2 == before.size()) return keywords({"KEY"});
@@ -1158,7 +1158,7 @@ auto Completer::alterTableGrammar() -> bool {
     if (alter && action + 1 == before.size() && qualifier.empty() && !quotedPrefix &&
         featureStatus(dialect, options.language, SqlFeature::MySqlIndexVisibility) == FeatureStatus::Available) {
       add("INDEX", "INDEX ", "index visibility", CompletionKind::Keyword, 150);
-      if (dialect == Dialect::MariaDB)
+      if (dialectMatches(dialect, DialectCompletionTag::MariaDb))
         add("KEY", "KEY ", "ignore index", CompletionKind::Keyword, 145);
     }
     if ((addColumn || drop) && action + 1 == before.size() && qualifier.empty() &&
@@ -1219,7 +1219,7 @@ auto Completer::alterTableGrammar() -> bool {
         return false;
       }
     }
-    if (dialect == Dialect::MySQL && action == at && action + 1 == before.size() &&
+    if (dialectMatches(dialect, DialectCompletionTag::MySql) && action == at && action + 1 == before.size() &&
         (drop || addColumn) && qualifier.empty() && !quotedPrefix)
       add("PARTITION", "PARTITION", "partition operation", CompletionKind::Keyword, 145);
     if ((!drop && !alter && !rename && !modify && !change && !addColumn) ||

@@ -205,6 +205,15 @@ std::uint64_t hashRexNode(const RexNode &n) {
   fnvMix(h, n.sqlType);
   fnvMix(h, static_cast<std::uint64_t>(n.typeFamily));
   fnvMix(h, static_cast<std::uint64_t>(n.nullable));
+  fnvMix(h, n.signedIntBits.has_value() ? 1ULL : 0ULL);
+  fnvMix(h, n.signedIntBits.value_or(0));
+  fnvMix(h, static_cast<std::uint64_t>(n.isUnsignedInt));
+  fnvMix(h, static_cast<std::uint64_t>(n.isAggregateCall));
+  fnvMix(h, static_cast<std::uint64_t>(n.isWindowCall));
+  fnvMix(h, static_cast<std::uint64_t>(n.hasSubquery));
+  fnvMix(h, static_cast<std::uint64_t>(n.isVolatile));
+  fnvMix(h, n.outputColumn.has_value() ? 1ULL : 0ULL);
+  fnvMix(h, static_cast<std::uint64_t>(n.outputColumn.value_or(0)));
   return h;
 }
 
@@ -218,7 +227,11 @@ bool exactRexEqual(const RexNode &a, const RexNode &b) {
       a.boolValue != b.boolValue || a.distinct != b.distinct ||
       a.text != b.text || a.inputOrdinal != b.inputOrdinal ||
       a.sqlType != b.sqlType || a.typeFamily != b.typeFamily ||
-      a.nullable != b.nullable || a.args != b.args)
+      a.nullable != b.nullable || a.signedIntBits != b.signedIntBits ||
+      a.isUnsignedInt != b.isUnsignedInt || a.isAggregateCall != b.isAggregateCall ||
+      a.isWindowCall != b.isWindowCall || a.hasSubquery != b.hasSubquery ||
+      a.isVolatile != b.isVolatile || a.outputColumn != b.outputColumn ||
+      a.args != b.args)
     return false;
   if (a.column.has_value() != b.column.has_value())
     return false;
@@ -351,9 +364,18 @@ bool RexArena::structurallyEqual(RexId a, RexId b, std::size_t depth) const {
   const auto &nb = nodes[b];
   if (na.kind != nb.kind || na.boolValue != nb.boolValue ||
       na.intValue != nb.intValue || na.doubleValue != nb.doubleValue ||
-      na.text != nb.text || na.inputOrdinal != nb.inputOrdinal ||
-      na.modelRef.query != nb.modelRef.query ||
-      na.modelRef.expression != nb.modelRef.expression ||
+      na.distinct != nb.distinct || na.text != nb.text ||
+      na.inputOrdinal != nb.inputOrdinal ||
+      na.signedIntBits != nb.signedIntBits ||
+      na.isUnsignedInt != nb.isUnsignedInt ||
+      na.isAggregateCall != nb.isAggregateCall ||
+      na.isWindowCall != nb.isWindowCall ||
+      na.hasSubquery != nb.hasSubquery ||
+      na.isVolatile != nb.isVolatile ||
+      na.outputColumn != nb.outputColumn ||
+      (na.kind == RexKind::ModelRef &&
+       (na.modelRef.query != nb.modelRef.query ||
+        na.modelRef.expression != nb.modelRef.expression)) ||
       na.args.size() != nb.args.size())
     return false;
   if (na.column.has_value() != nb.column.has_value())
@@ -364,6 +386,35 @@ bool RexArena::structurallyEqual(RexId a, RexId b, std::size_t depth) const {
     return false;
   for (std::size_t i = 0; i < na.args.size(); ++i) {
     if (!structurallyEqual(na.args[i], nb.args[i], depth + 1))
+      return false;
+  }
+  return true;
+}
+
+bool RexArena::sameShapeIgnoringMeta(RexId a, RexId b, std::size_t depth) const {
+  if (a == b)
+    return true;
+  if (a == 0 || b == 0 || a >= nodes.size() || b >= nodes.size() || depth > 48)
+    return false;
+  const auto &na = nodes[a];
+  const auto &nb = nodes[b];
+  if (na.kind != nb.kind || na.boolValue != nb.boolValue ||
+      na.intValue != nb.intValue || na.doubleValue != nb.doubleValue ||
+      na.distinct != nb.distinct || na.text != nb.text ||
+      na.inputOrdinal != nb.inputOrdinal ||
+      (na.kind == RexKind::ModelRef &&
+       (na.modelRef.query != nb.modelRef.query ||
+        na.modelRef.expression != nb.modelRef.expression)) ||
+      na.args.size() != nb.args.size())
+    return false;
+  if (na.column.has_value() != nb.column.has_value())
+    return false;
+  if (na.column &&
+      (na.column->query != nb.column->query || na.column->table != nb.column->table ||
+       na.column->name != nb.column->name))
+    return false;
+  for (std::size_t i = 0; i < na.args.size(); ++i) {
+    if (!sameShapeIgnoringMeta(na.args[i], nb.args[i], depth + 1))
       return false;
   }
   return true;
@@ -705,8 +756,18 @@ RexId RexArena::simplify(RexId id, const RexSimplifyContext &ctx, std::size_t de
     if (cur.args.size() < 2)
       return makeBool(false);
     const RexId lhs = simplify(cur.args[0], ctx, depth + 1);
-    if (get(lhs).kind == RexKind::Null)
-      return makeNull();
+    if (get(lhs).kind == RexKind::Null) {
+      bool sawInt = false, sawBool = false, sawStr = false, unsafe = false;
+      for (std::size_t i = 1; i < cur.args.size(); ++i) {
+        const auto &cn = get(simplify(cur.args[i], ctx, depth + 1));
+        if (cn.kind == RexKind::Null) continue;
+        if (cn.kind == RexKind::Int64 || cn.kind == RexKind::Double) sawInt = true;
+        else if (cn.kind == RexKind::Boolean) sawBool = true;
+        else if (cn.kind == RexKind::String) sawStr = true;
+        else { unsafe = true; break; }
+      }
+      if (!unsafe && (int(sawInt) + int(sawBool) + int(sawStr)) <= 1) return makeNull();
+    }
     std::vector<RexId> cands;
     bool sawNull = false;
     for (std::size_t i = 1; i < cur.args.size(); ++i) {

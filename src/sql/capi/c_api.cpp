@@ -4,8 +4,11 @@
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/conversion_matrix.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/compiler/refactoring_engine.hpp"
+#include "quesail/sql/compiler/schema_migration_pipeline.hpp"
 #include "quesail/sql/cst/formatter.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include "quesail/sql/optimizer/explain_feedback.hpp"
@@ -17,11 +20,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -270,6 +275,111 @@ std::string handleParseCst(const json::Value &req) {
   return json::dump(resp);
 }
 
+const char *customMatchKindName(optimizer::CustomLintMatchKind mk) {
+  switch (mk) {
+  case optimizer::CustomLintMatchKind::CstNode: return "cst_node";
+  case optimizer::CustomLintMatchKind::BannedFunction: return "banned_function";
+  case optimizer::CustomLintMatchKind::BannedKeyword: return "banned_keyword";
+  case optimizer::CustomLintMatchKind::NamingConvention: return "naming_convention";
+  case optimizer::CustomLintMatchKind::RequireTableComment: return "require_table_comment";
+  }
+  return "cst_node";
+}
+
+const char *lintSeverityName(int sev) {
+  switch (static_cast<optimizer::LintSeverity>(sev)) {
+  case optimizer::LintSeverity::Off: return "off";
+  case optimizer::LintSeverity::Hint: return "hint";
+  case optimizer::LintSeverity::Info: return "info";
+  case optimizer::LintSeverity::Warning: return "warning";
+  case optimizer::LintSeverity::Error: return "error";
+  }
+  return "warning";
+}
+
+const char *planDiffKindName(optimizer::PlanDiffKind k) {
+  switch (k) {
+  case optimizer::PlanDiffKind::AccessPathMismatch: return "access_path_mismatch";
+  case optimizer::PlanDiffKind::CardinalityDrift: return "cardinality_drift";
+  case optimizer::PlanDiffKind::JoinAlgorithmMismatch: return "join_algorithm_mismatch";
+  case optimizer::PlanDiffKind::MissingLiveIndexUsage: return "missing_live_index_usage";
+  }
+  return "cardinality_drift";
+}
+
+const char *planDiffSeverityName(optimizer::PlanDiffSeverity s) {
+  switch (s) {
+  case optimizer::PlanDiffSeverity::Info: return "info";
+  case optimizer::PlanDiffSeverity::Warning: return "warning";
+  case optimizer::PlanDiffSeverity::Critical: return "critical";
+  }
+  return "info";
+}
+
+const char *migrationStageName(compiler::MigrationStage st) {
+  switch (st) {
+  case compiler::MigrationStage::TypesAndSequences: return "types_and_sequences";
+  case compiler::MigrationStage::Tables: return "tables";
+  case compiler::MigrationStage::Views: return "views";
+  case compiler::MigrationStage::IndexesAndDeferredForeignKeys: return "indexes_and_deferred_fks";
+  case compiler::MigrationStage::RoutinesAndTriggers: return "routines_and_triggers";
+  }
+  return "tables";
+}
+
+const char *refactoringKindName(compiler::RefactoringKind k) {
+  switch (k) {
+  case compiler::RefactoringKind::ExtractCte: return "extract_cte";
+  case compiler::RefactoringKind::InlineCte: return "inline_cte";
+  case compiler::RefactoringKind::QualifyColumns: return "qualify_columns";
+  case compiler::RefactoringKind::ImplicitJoinToExplicitJoin: return "implicit_join_to_explicit_join";
+  case compiler::RefactoringKind::InToExists: return "in_to_exists";
+  case compiler::RefactoringKind::SafeRenameSymbol: return "safe_rename_symbol";
+  case compiler::RefactoringKind::SubqueryToCte: return "subquery_to_cte";
+  case compiler::RefactoringKind::CteToSubquery: return "cte_to_subquery";
+  case compiler::RefactoringKind::ExpandSelectStar: return "expand_select_star";
+  case compiler::RefactoringKind::ExtractCommonPredicate: return "extract_common_predicate";
+  }
+  return "unknown";
+}
+
+std::optional<compiler::RefactoringKind> parseRefactoringKind(std::string_view name) {
+  const std::string k = lowerAscii(std::string(name));
+  if (k == "extract_cte" || k == "extract-cte") return compiler::RefactoringKind::ExtractCte;
+  if (k == "inline_cte" || k == "inline-cte") return compiler::RefactoringKind::InlineCte;
+  if (k == "qualify_columns" || k == "qualify-columns") return compiler::RefactoringKind::QualifyColumns;
+  if (k == "implicit_join_to_explicit_join" || k == "implicit-join-to-explicit-join") {
+    return compiler::RefactoringKind::ImplicitJoinToExplicitJoin;
+  }
+  if (k == "in_to_exists" || k == "in-to-exists") return compiler::RefactoringKind::InToExists;
+  if (k == "safe_rename_symbol" || k == "safe-rename-symbol" || k == "rename") {
+    return compiler::RefactoringKind::SafeRenameSymbol;
+  }
+  if (k == "subquery_to_cte" || k == "subquery-to-cte") return compiler::RefactoringKind::SubqueryToCte;
+  if (k == "cte_to_subquery" || k == "cte-to-subquery") return compiler::RefactoringKind::CteToSubquery;
+  if (k == "expand_select_star" || k == "expand-select-star") return compiler::RefactoringKind::ExpandSelectStar;
+  if (k == "extract_common_predicate" || k == "extract-common-predicate") {
+    return compiler::RefactoringKind::ExtractCommonPredicate;
+  }
+  return std::nullopt;
+}
+
+bool containsDdlKeyword(std::string_view sql) {
+  const std::string low = lowerAscii(std::string(sql));
+  return low.find("create ") != std::string::npos ||
+         low.find("alter ") != std::string::npos ||
+         low.find("drop ") != std::string::npos;
+}
+
+std::string computeFidelityGrade(const compiler::ConversionResult &res) {
+  const auto &f = res.fidelity;
+  if (!res.targetValidated && res.sql.empty()) return "D";
+  if (f.unsupportedCount > 0 || !res.diagnostics.empty()) return "D";
+  if (f.manualReviewCount > 0 || res.manualStatements > 0) return "C";
+  if (f.approximateCount > 0 || res.degradedStatements > 0) return "B";
+  return "A";
+}
+
 std::string handleLint(const json::Value &req) {
   RequestContext ctx;
   std::string err;
@@ -303,6 +413,29 @@ std::string handleLint(const json::Value &req) {
     auto parsed = optimizer::LintOptions::parseConfig(json::dump(wrap), &perr);
     if (!parsed) return makeErrorJson("invalid customRules: " + perr);
     for (auto &r : parsed->customRules) lintOpts.customRules.push_back(std::move(r));
+  }
+  if (const auto *crSnake = req.find("custom_rules")) {
+    auto mergePack = [&](std::string_view packText) -> bool {
+      std::string perr;
+      auto parsed = optimizer::parseLintRulePack(packText, &perr);
+      if (!parsed) {
+        err = "invalid custom_rules: " + perr;
+        return false;
+      }
+      for (auto &r : parsed->customRules) lintOpts.customRules.push_back(std::move(r));
+      for (const auto &kv : parsed->ruleSeverities) lintOpts.ruleSeverities[kv.first] = kv.second;
+      for (const auto &d : parsed->disabledRules) lintOpts.disabledRules.insert(d);
+      return true;
+    };
+    if (crSnake->isString() && !crSnake->asString()->empty()) {
+      if (!mergePack(*crSnake->asString())) return makeErrorJson(err);
+    } else if (crSnake->isArray()) {
+      json::Value wrap = json::Value::object();
+      wrap.set("customRules", *crSnake);
+      if (!mergePack(json::dump(wrap))) return makeErrorJson(err);
+    } else if (crSnake->isObject()) {
+      if (!mergePack(json::dump(*crSnake))) return makeErrorJson(err);
+    }
   }
   if (const auto *drVal = req.find("disabledRules"); drVal && drVal->isArray()) {
     for (const auto &rv : *drVal->asArray()) {
@@ -345,6 +478,70 @@ std::string handleLint(const json::Value &req) {
   resp.set("infoCount", infoCount);
   resp.set("hintCount", hintCount);
   resp.set("blocked", errorCount > 0);
+  return json::dump(resp);
+}
+
+std::string handleValidateRulePack(const json::Value &req) {
+  if (!req.isObject()) return makeErrorJson("request JSON must be an object");
+  std::string packText;
+  for (const char *key : {"rulePack", "content", "lintConfigYaml", "custom_rules", "lintConfig"}) {
+    const auto *val = req.find(key);
+    if (!val) continue;
+    if (val->isString() && !val->asString()->empty()) {
+      packText = *val->asString();
+      break;
+    }
+    if (val->isObject()) {
+      packText = json::dump(*val);
+      break;
+    }
+    if (val->isArray() && (std::string_view(key) == "custom_rules")) {
+      json::Value wrap = json::Value::object();
+      wrap.set("customRules", *val);
+      packText = json::dump(wrap);
+      break;
+    }
+  }
+  if (packText.empty()) {
+    if (const auto *crVal = req.find("customRules"); crVal && crVal->isArray()) {
+      json::Value wrap = json::Value::object();
+      wrap.set("customRules", *crVal);
+      packText = json::dump(wrap);
+    }
+  }
+  if (packText.empty()) return makeErrorJson("'rulePack' or 'lintConfig' content is required");
+
+  std::string perr;
+  const auto parsed = optimizer::parseLintRulePack(packText, &perr);
+  json::Value resp = json::Value::object();
+  resp.set("ok", true);
+  resp.set("abiVersion", static_cast<std::int64_t>(QUESAIL_SQL_C_ABI_VERSION));
+  if (!parsed) {
+    resp.set("valid", false);
+    resp.set("error", perr);
+    resp.set("ruleCount", 0);
+    resp.set("rules", json::Value::array());
+    return json::dump(resp);
+  }
+  json::Value rules = json::Value::array();
+  for (const auto &r : parsed->customRules) {
+    json::Value ro = json::Value::object();
+    ro.set("id", r.id);
+    ro.set("code", r.code);
+    ro.set("title", r.title);
+    ro.set("matchKind", customMatchKindName(r.matchKind));
+    ro.set("severity", lintSeverityName(r.severity));
+    ro.set("enabled", r.enabled);
+    json::Value dialects = json::Value::array();
+    for (const auto &d : r.dialects) dialects.push(d);
+    ro.set("dialects", std::move(dialects));
+    rules.push(std::move(ro));
+  }
+  resp.set("valid", true);
+  resp.set("ruleCount", parsed->customRules.size());
+  resp.set("disabledCount", parsed->disabledRules.size());
+  resp.set("severityOverrideCount", parsed->ruleSeverities.size());
+  resp.set("rules", std::move(rules));
   return json::dump(resp);
 }
 
@@ -443,12 +640,15 @@ std::string handleConvert(const json::Value &req) {
   opts.allowDdlTransactionChange = req.getBool("allowDdlTransactionChange", false);
   opts.maxModelBytes = 0;
   const std::string mode = lowerAscii(req.getString("mode", "strict"));
-  if (mode == "portable") opts.mode = compiler::ConversionMode::Portable;
+  const bool portableFlag = req.getBool("portable", false);
+  if (portableFlag || mode == "portable") opts.mode = compiler::ConversionMode::Portable;
   else if (mode == "best_effort" || mode == "besteffort") {
     opts.mode = compiler::ConversionMode::BestEffortAnnotated;
   } else {
     opts.mode = compiler::ConversionMode::Strict;
   }
+  const bool isPortable = (opts.mode == compiler::ConversionMode::Portable);
+  opts.enableCanonicalFunctionMatrix = req.getBool("enableCanonicalFunctionMatrix", isPortable);
   if (targetProf->extension != compiler::SqlExtension::None) {
     opts.targetLanguage = ctx.lang;
     opts.targetLanguage->extension = targetProf->extension;
@@ -459,12 +659,91 @@ std::string handleConvert(const json::Value &req) {
   json::Value diags = json::Value::array();
   for (const auto &d : res.diagnostics) diags.push(serializeDiagnostic(src, d));
 
+  json::Value fidelityEntries = json::Value::array();
+  json::Value semanticRisks = json::Value::array();
+  json::Value manualReviewItems = json::Value::array();
+  for (const auto &fe : res.fidelity.entries) {
+    const std::string lvl = compiler::fidelityLevelName(fe.level);
+    json::Value fo = json::Value::object();
+    fo.set("level", lvl);
+    fo.set("statement", fe.statement);
+    fo.set("category", fe.category);
+    fo.set("sourceConstruct", fe.sourceConstruct);
+    fo.set("targetConstruct", fe.targetConstruct);
+    fo.set("detail", fe.detail);
+    fidelityEntries.push(fo);
+
+    if (fe.level == compiler::FidelityLevel::Approximate ||
+        fe.level == compiler::FidelityLevel::ManualReviewRequired ||
+        fe.level == compiler::FidelityLevel::Unsupported) {
+      semanticRisks.push(fo);
+    }
+    if (fe.level == compiler::FidelityLevel::ManualReviewRequired ||
+        fe.level == compiler::FidelityLevel::Unsupported) {
+      json::Value mo = json::Value::object();
+      mo.set("statement", fe.statement);
+      mo.set("category", fe.category);
+      mo.set("sourceConstruct", fe.sourceConstruct);
+      mo.set("detail", fe.detail);
+      manualReviewItems.push(std::move(mo));
+    }
+  }
+  for (const auto &so : res.statementOutcomes) {
+    if (so.disposition == compiler::ConversionDisposition::ManualRequired) {
+      json::Value mo = json::Value::object();
+      mo.set("statement", so.statement);
+      mo.set("category", "statement");
+      mo.set("sourceConstruct", "statement_" + std::to_string(so.statement));
+      mo.set("detail", so.diagnostics.empty() ? "manual review required" : so.diagnostics.front().message);
+      manualReviewItems.push(std::move(mo));
+    }
+  }
+
+  json::Value fidelityObj = json::Value::object();
+  fidelityObj.set("overall", compiler::fidelityLevelName(res.fidelity.overall));
+  fidelityObj.set("summary", res.fidelity.summary());
+  fidelityObj.set("exactCount", res.fidelity.exactCount);
+  fidelityObj.set("equivalentCount", res.fidelity.equivalentCount);
+  fidelityObj.set("approximateCount", res.fidelity.approximateCount);
+  fidelityObj.set("manualReviewCount", res.fidelity.manualReviewCount);
+  fidelityObj.set("unsupportedCount", res.fidelity.unsupportedCount);
+  fidelityObj.set("entries", std::move(fidelityEntries));
+
+  json::Value objectOrder = json::Value::array();
+  if (req.getBool("topological", false) || (isPortable && containsDdlKeyword(ctx.sql))) {
+    const auto topo = compiler::planTopologicalSchemaConversion(ctx.dialect, targetProf->dialect, ctx.sql, opts);
+    for (const auto &it : topo.items) {
+      json::Value oo = json::Value::object();
+      oo.set("stage", migrationStageName(it.stage));
+      oo.set("objectName", it.objectName);
+      oo.set("deferredForeignKey", it.deferredForeignKey);
+      objectOrder.push(std::move(oo));
+    }
+  }
+
+  json::Value notes = json::Value::array();
+  for (const auto &n : res.notes) notes.push(n);
+
+  const bool usedIrPipeline = isPortable || opts.enableCanonicalFunctionMatrix || !res.fidelity.entries.empty();
+
   json::Value resp = json::Value::object();
   resp.set("ok", res.ok());
   resp.set("abiVersion", static_cast<std::int64_t>(QUESAIL_SQL_C_ABI_VERSION));
   resp.set("sourceDialect", compiler::dialectName(ctx.dialect));
   resp.set("targetDialect", compiler::dialectName(targetProf->dialect));
   resp.set("sql", res.sql);
+  resp.set("portable", isPortable);
+  resp.set("fidelityGrade", computeFidelityGrade(res));
+  resp.set("fidelity", std::move(fidelityObj));
+  resp.set("semanticRisks", std::move(semanticRisks));
+  resp.set("manualReviewItems", std::move(manualReviewItems));
+  resp.set("usedIrPipeline", usedIrPipeline);
+  resp.set("objectOrder", std::move(objectOrder));
+  resp.set("equivalentStatements", res.equivalentStatements);
+  resp.set("degradedStatements", res.degradedStatements);
+  resp.set("manualStatements", res.manualStatements);
+  resp.set("targetValidated", res.targetValidated);
+  resp.set("notes", std::move(notes));
   resp.set("diagnostics", std::move(diags));
   return json::dump(resp);
 }
@@ -572,16 +851,29 @@ std::string handleExplainFeedback(const json::Value &req) {
       const auto afterRes = optimizer::optimize(comp->model, ctx.hasStats ? &ctx.stats : nullptr, afterOpts);
       const auto report = optimizer::compareEstimatedAndLivePlan(beforeRes->best, livePlan);
 
-      resp.set("beforeCost", beforeRes->best.root
-                                 ? beforeRes->best.nodes[beforeRes->best.root].total.score(beforeRes->weights)
-                                 : 0.0);
-      resp.set("afterCost", afterRes.best.root
-                                ? afterRes.best.nodes[afterRes.best.root].total.score(afterRes.weights)
-                                : 0.0);
+      const double beforeTotalCost = beforeRes->best.root
+          ? beforeRes->best.nodes[beforeRes->best.root].total.score(beforeRes->weights)
+          : 0.0;
+      const double afterTotalCost = afterRes.best.root
+          ? afterRes.best.nodes[afterRes.best.root].total.score(afterRes.weights)
+          : 0.0;
+      resp.set("beforeCost", beforeTotalCost);
+      resp.set("afterCost", afterTotalCost);
+      resp.set("beforeTotalCost", beforeTotalCost);
+      resp.set("afterTotalCost", afterTotalCost);
       resp.set("calibratedNodes", afterRes.feedbackCalibratedNodes);
       resp.set("compatible", report.compatible);
       resp.set("summary", report.summary);
+      resp.set("beforePlan", serializeBestPlan(beforeRes->best, beforeRes->weights));
+      resp.set("afterPlan", serializeBestPlan(afterRes.best, afterRes.weights));
+
       json::Value findings = json::Value::array();
+      json::Value drifts = json::Value::array();
+      json::Value suggestions = json::Value::array();
+      std::unordered_set<std::string> seenSuggestions;
+      auto pushSuggestion = [&](const std::string &s) {
+        if (!s.empty() && seenSuggestions.insert(s).second) suggestions.push(s);
+      };
       for (const auto &f : report.findings) {
         json::Value fo = json::Value::object();
         fo.set("object", f.object);
@@ -589,6 +881,20 @@ std::string handleExplainFeedback(const json::Value &req) {
         fo.set("liveDetail", f.liveDetail);
         fo.set("recommendation", f.recommendation);
         findings.push(std::move(fo));
+
+        json::Value df = json::Value::object();
+        df.set("node", f.object);
+        df.set("object", f.object);
+        df.set("kind", planDiffKindName(f.kind));
+        df.set("severity", planDiffSeverityName(f.severity));
+        df.set("localDetail", f.localDetail);
+        df.set("liveDetail", f.liveDetail);
+        df.set("recommendation", f.recommendation);
+        drifts.push(std::move(df));
+        pushSuggestion(f.recommendation);
+      }
+      for (const auto &a : afterRes.advice) {
+        pushSuggestion(a.detail.empty() ? a.title : (a.title + ": " + a.detail));
       }
       resp.set("findings", std::move(findings));
 
@@ -601,7 +907,28 @@ std::string handleExplainFeedback(const json::Value &req) {
         to.set("selectivityScale", t.selectivityScale);
         to.set("indexUsed", t.indexUsed);
         tables.push(std::move(to));
+
+        if (t.hasActualRows && t.estimatedRows > 0.0 && t.observedOutputRows >= 0.0) {
+          const double ratio = std::max(t.observedOutputRows, 1.0) / std::max(t.estimatedRows, 1.0);
+          if (ratio >= 2.0 || ratio <= 0.5) {
+            json::Value df = json::Value::object();
+            df.set("node", t.tableName);
+            df.set("object", t.tableName);
+            df.set("kind", "cardinality_drift");
+            df.set("severity", (ratio >= 10.0 || ratio <= 0.1) ? "critical" : "warning");
+            df.set("estimatedRows", t.estimatedRows);
+            df.set("actualRows", t.observedOutputRows);
+            df.set("ratio", ratio);
+            df.set("localDetail", "estimated=" + std::to_string(static_cast<std::int64_t>(t.estimatedRows)));
+            df.set("liveDetail", "actual=" + std::to_string(static_cast<std::int64_t>(t.observedOutputRows)));
+            df.set("recommendation", "Run ANALYZE on " + t.tableName + " to refresh table statistics");
+            drifts.push(std::move(df));
+            pushSuggestion("Run ANALYZE on " + t.tableName + " to refresh table statistics");
+          }
+        }
       }
+      resp.set("drifts", std::move(drifts));
+      resp.set("suggestions", std::move(suggestions));
       resp.set("calibratedTables", std::move(tables));
       resp.set("hasActualStats", fb.hasActualStats);
       resp.set("joinFeedbackCount", fb.joins.size());
@@ -621,8 +948,109 @@ std::string handleExplainFeedback(const json::Value &req) {
     tables.push(std::move(to));
   }
   resp.set("calibratedTables", std::move(tables));
+  resp.set("beforeTotalCost", 0.0);
+  resp.set("afterTotalCost", 0.0);
+  resp.set("calibratedNodes", 0);
+  resp.set("drifts", json::Value::array());
+  resp.set("beforePlan", json::Value::array());
+  resp.set("afterPlan", json::Value::array());
+  resp.set("suggestions", json::Value::array());
   resp.set("hasActualStats", fb.hasActualStats);
   resp.set("joinFeedbackCount", fb.joins.size());
+  return json::dump(resp);
+}
+
+json::Value serializeRefactoringPlan(const compiler::RefactoringPlan &plan) {
+  json::Value po = json::Value::object();
+  po.set("id", plan.id);
+  po.set("kind", refactoringKindName(plan.kind));
+  po.set("title", plan.title);
+  po.set("applicable", plan.applicable);
+  po.set("safeToApply", plan.safeToApply);
+  json::Value conflicts = json::Value::array();
+  for (const auto &c : plan.conflicts) {
+    json::Value co = json::Value::object();
+    co.set("severity", c.severity == compiler::RefactoringConflictSeverity::Blocking ? "blocking" : "warning");
+    co.set("code", c.code);
+    co.set("message", c.message);
+    co.set("begin", c.range.begin);
+    co.set("end", c.range.end);
+    co.set("uri", c.uri);
+    conflicts.push(std::move(co));
+  }
+  po.set("conflicts", std::move(conflicts));
+  json::Value fileEdits = json::Value::array();
+  for (const auto &fe : plan.fileEdits) {
+    json::Value fo = json::Value::object();
+    fo.set("uri", fe.uri);
+    fo.set("previewBefore", fe.previewBefore);
+    fo.set("previewAfter", fe.previewAfter);
+    json::Value edits = json::Value::array();
+    for (const auto &e : fe.edits) {
+      json::Value eo = json::Value::object();
+      eo.set("begin", e.range.begin);
+      eo.set("end", e.range.end);
+      eo.set("replacement", e.replacement);
+      edits.push(std::move(eo));
+    }
+    fo.set("edits", std::move(edits));
+    fileEdits.push(std::move(fo));
+  }
+  po.set("fileEdits", std::move(fileEdits));
+  json::Value ddls = json::Value::array();
+  for (const auto &s : plan.ddlStatements) ddls.push(s);
+  po.set("ddlStatements", std::move(ddls));
+  return po;
+}
+
+std::string handleRefactor(const json::Value &req) {
+  RequestContext ctx;
+  std::string err;
+  if (!loadCommonContext(req, ctx, err)) return makeErrorJson(err);
+  if (ctx.sql.empty()) return makeErrorJson("'sql' is required");
+
+  compiler::RefactoringRequest rreq;
+  rreq.dialect = ctx.dialect;
+  rreq.extension = ctx.extension;
+  rreq.source = ctx.sql;
+  rreq.uri = req.getString("uri", "file:///current.sql");
+  rreq.schemaName = req.getString("schemaName", ctx.names.schema);
+  rreq.objectName = req.getString("objectName");
+  rreq.columnName = req.getString("columnName");
+  rreq.newName = req.getString("newName");
+  if (const auto *sel = req.find("selection"); sel && sel->isObject()) {
+    const auto b = sel->getInt("begin").value_or(0);
+    const auto e = sel->getInt("end").value_or(b);
+    rreq.selection = {
+        static_cast<std::size_t>(std::max<std::int64_t>(0, b)),
+        static_cast<std::size_t>(std::max<std::int64_t>(b, e))};
+  }
+
+  const std::string action = lowerAscii(req.getString("action", "discover"));
+  const std::string kindStr = req.getString("kind");
+  json::Value plansArr = json::Value::array();
+
+  if (action == "plan" || (!kindStr.empty() && lowerAscii(kindStr) != "discover")) {
+    const auto kindOpt = parseRefactoringKind(kindStr);
+    if (!kindOpt) {
+      return makeErrorJson("unsupported refactoring kind: " + (kindStr.empty() ? std::string("<empty>") : kindStr));
+    }
+    rreq.kind = *kindOpt;
+    const auto plan = compiler::planRefactoring(
+        rreq, ctx.hasCatalog ? &ctx.catalog : nullptr, nullptr, ctx.names);
+    plansArr.push(serializeRefactoringPlan(plan));
+  } else {
+    const auto plans = compiler::discoverRefactorings(
+        rreq, ctx.hasCatalog ? &ctx.catalog : nullptr, nullptr, ctx.names);
+    for (const auto &p : plans) plansArr.push(serializeRefactoringPlan(p));
+  }
+
+  json::Value resp = json::Value::object();
+  resp.set("ok", true);
+  resp.set("abiVersion", static_cast<std::int64_t>(QUESAIL_SQL_C_ABI_VERSION));
+  resp.set("dialect", compiler::dialectName(ctx.dialect));
+  resp.set("action", (action == "plan" || (!kindStr.empty() && lowerAscii(kindStr) != "discover")) ? "plan" : "discover");
+  resp.set("plans", std::move(plansArr));
   return json::dump(resp);
 }
 
@@ -660,6 +1088,10 @@ char *quesail_sql_lint(const char *request_json) {
   return runSafe(request_json, handleLint);
 }
 
+char *quesail_sql_validate_rule_pack(const char *request_json) {
+  return runSafe(request_json, handleValidateRulePack);
+}
+
 char *quesail_sql_format(const char *request_json) {
   return runSafe(request_json, handleFormat);
 }
@@ -680,6 +1112,10 @@ char *quesail_sql_explain_feedback(const char *request_json) {
   return runSafe(request_json, handleExplainFeedback);
 }
 
+char *quesail_sql_refactor(const char *request_json) {
+  return runSafe(request_json, handleRefactor);
+}
+
 char *quesail_sql_invoke(const char *op, const char *request_json) {
   if (!op || !*op) return dupJsonString(makeErrorJson("operation name is required"));
   const std::string k = lowerAscii(op);
@@ -687,6 +1123,9 @@ char *quesail_sql_invoke(const char *op, const char *request_json) {
     return quesail_sql_parse_cst(request_json);
   }
   if (k == "lint") return quesail_sql_lint(request_json);
+  if (k == "validate_rule_pack" || k == "validate-rule-pack" || k == "validate_rules") {
+    return quesail_sql_validate_rule_pack(request_json);
+  }
   if (k == "format") return quesail_sql_format(request_json);
   if (k == "complete") return quesail_sql_complete(request_json);
   if (k == "convert") return quesail_sql_convert(request_json);
@@ -694,6 +1133,7 @@ char *quesail_sql_invoke(const char *op, const char *request_json) {
   if (k == "explain_feedback" || k == "explain-feedback" || k == "explain") {
     return quesail_sql_explain_feedback(request_json);
   }
+  if (k == "refactor") return quesail_sql_refactor(request_json);
   return dupJsonString(makeErrorJson("unknown operation: " + k));
 }
 

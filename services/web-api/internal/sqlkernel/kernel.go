@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 )
 
@@ -16,6 +17,9 @@ type Client struct {
 	abiVersion uint32
 	libPath    string
 }
+
+// Kernel is an alias for Client matching the SQL kernel integration vocabulary.
+type Kernel = Client
 
 var (
 	defaultOnce   sync.Once
@@ -168,12 +172,14 @@ type LintRequest struct {
 	LintConfig                 json.RawMessage   `json:"lintConfig,omitempty"`
 	LintConfigYAML             string            `json:"lintConfigYaml,omitempty"`
 	CustomRules                []json.RawMessage `json:"customRules,omitempty"`
+	CustomRulesRaw             string            `json:"custom_rules,omitempty"`
 	DisabledRules              []string          `json:"disabledRules,omitempty"`
 	IncludeCompilerDiagnostics *bool             `json:"includeCompilerDiagnostics,omitempty"`
 }
 
 // LintResponse is returned by Lint.
 type LintResponse struct {
+	Engine       string       `json:"engine,omitempty"`
 	OK           bool         `json:"ok"`
 	ABIVersion   uint32       `json:"abiVersion"`
 	Dialect      string       `json:"dialect"`
@@ -264,23 +270,39 @@ func (c *Client) Complete(req CompleteRequest) (*CompleteResponse, error) {
 
 // ConvertRequest converts SQL across any of the supported dialects.
 type ConvertRequest struct {
-	SourceDialect             string   `json:"sourceDialect"`
-	TargetDialect             string   `json:"targetDialect"`
-	SQL                       string   `json:"sql"`
-	Mode                      string   `json:"mode,omitempty"`
-	Catalog                   *Catalog `json:"catalog,omitempty"`
-	AllowDdlTransactionChange bool     `json:"allowDdlTransactionChange,omitempty"`
+	SourceDialect                 string   `json:"sourceDialect"`
+	TargetDialect                 string   `json:"targetDialect"`
+	SQL                           string   `json:"sql"`
+	Mode                          string   `json:"mode,omitempty"`
+	Portable                      bool     `json:"portable,omitempty"`
+	EnableCanonicalFunctionMatrix *bool    `json:"enableCanonicalFunctionMatrix,omitempty"`
+	Topological                   bool     `json:"topological,omitempty"`
+	Catalog                       *Catalog `json:"catalog,omitempty"`
+	AllowDdlTransactionChange     bool     `json:"allowDdlTransactionChange,omitempty"`
 }
 
 // ConvertResponse is returned by Convert.
 type ConvertResponse struct {
-	OK            bool         `json:"ok"`
-	ABIVersion    uint32       `json:"abiVersion"`
-	SourceDialect string       `json:"sourceDialect"`
-	TargetDialect string       `json:"targetDialect"`
-	SQL           string       `json:"sql"`
-	Diagnostics   []Diagnostic `json:"diagnostics"`
-	Error         string       `json:"error,omitempty"`
+	Engine               string          `json:"engine,omitempty"`
+	OK                   bool            `json:"ok"`
+	ABIVersion           uint32          `json:"abiVersion"`
+	SourceDialect        string          `json:"sourceDialect"`
+	TargetDialect        string          `json:"targetDialect"`
+	SQL                  string          `json:"sql"`
+	Portable             bool            `json:"portable,omitempty"`
+	FidelityGrade        string          `json:"fidelityGrade,omitempty"`
+	Fidelity             json.RawMessage `json:"fidelity,omitempty"`
+	SemanticRisks        json.RawMessage `json:"semanticRisks,omitempty"`
+	ManualReviewItems    json.RawMessage `json:"manualReviewItems,omitempty"`
+	UsedIRPipeline       bool            `json:"usedIrPipeline,omitempty"`
+	ObjectOrder          json.RawMessage `json:"objectOrder,omitempty"`
+	EquivalentStatements int             `json:"equivalentStatements,omitempty"`
+	DegradedStatements   int             `json:"degradedStatements,omitempty"`
+	ManualStatements     int             `json:"manualStatements,omitempty"`
+	TargetValidated      bool            `json:"targetValidated,omitempty"`
+	Notes                []string        `json:"notes,omitempty"`
+	Diagnostics          []Diagnostic    `json:"diagnostics"`
+	Error                string          `json:"error,omitempty"`
 }
 
 // Convert translates SQL between dialects via quesail_sql_c.
@@ -331,8 +353,9 @@ type ExplainFeedbackRequest struct {
 	Catalog     *Catalog `json:"catalog,omitempty"`
 }
 
-// ExplainFeedbackResponse is returned by ExplainFeedback.
+// ExplainFeedbackResponse is returned by ExplainFeedback and ExplainCalibrate.
 type ExplainFeedbackResponse struct {
+	Engine            string          `json:"engine,omitempty"`
 	OK                bool            `json:"ok"`
 	ABIVersion        uint32          `json:"abiVersion"`
 	Dialect           string          `json:"dialect"`
@@ -342,10 +365,16 @@ type ExplainFeedbackResponse struct {
 	JoinFeedbackCount int             `json:"joinFeedbackCount"`
 	BeforeCost        *float64        `json:"beforeCost,omitempty"`
 	AfterCost         *float64        `json:"afterCost,omitempty"`
+	BeforeTotalCost   *float64        `json:"beforeTotalCost,omitempty"`
+	AfterTotalCost    *float64        `json:"afterTotalCost,omitempty"`
 	CalibratedNodes   int             `json:"calibratedNodes"`
 	Compatible        *bool           `json:"compatible,omitempty"`
 	Summary           string          `json:"summary,omitempty"`
 	Findings          json.RawMessage `json:"findings,omitempty"`
+	Drifts            json.RawMessage `json:"drifts,omitempty"`
+	BeforePlan        json.RawMessage `json:"beforePlan,omitempty"`
+	AfterPlan         json.RawMessage `json:"afterPlan,omitempty"`
+	Suggestions       []string        `json:"suggestions,omitempty"`
 	CalibratedTables  json.RawMessage `json:"calibratedTables,omitempty"`
 	Error             string          `json:"error,omitempty"`
 }
@@ -357,4 +386,274 @@ func (c *Client) ExplainFeedback(req ExplainFeedbackRequest) (*ExplainFeedbackRe
 		return nil, err
 	}
 	return &resp, nil
+}
+
+// ExplainCalibrate runs before-vs-after EXPLAIN calibration with graceful go_fallback.
+func (c *Client) ExplainCalibrate(req ExplainFeedbackRequest) (*ExplainFeedbackResponse, error) {
+	if strings.TrimSpace(req.Dialect) == "" {
+		req.Dialect = "postgresql"
+	}
+	if c.Available() {
+		resp, err := c.ExplainFeedback(req)
+		if err != nil {
+			return nil, err
+		}
+		resp.Engine = "quesail_sql_c"
+		return resp, nil
+	}
+	zero := 0.0
+	return &ExplainFeedbackResponse{
+		Engine:          "go_fallback",
+		OK:              true,
+		Dialect:         req.Dialect,
+		Parsed:          strings.TrimSpace(req.ExplainText) != "",
+		AnalyzeData:     strings.Contains(strings.ToLower(req.ExplainText), "actual"),
+		BeforeTotalCost: &zero,
+		AfterTotalCost:  &zero,
+		Drifts:          json.RawMessage("[]"),
+		BeforePlan:      json.RawMessage("[]"),
+		AfterPlan:       json.RawMessage("[]"),
+		Suggestions:     []string{"原生 SQL 内核未加载，仅记录 EXPLAIN 文本；请部署 libquesail_sql_c 以启用完整代价校准。"},
+		Summary:         "go_fallback: native sql kernel unavailable",
+	}, nil
+}
+
+// ConvertWithFidelity converts SQL with full fidelity reporting and graceful go_fallback.
+func (c *Client) ConvertWithFidelity(req ConvertRequest) (*ConvertResponse, error) {
+	if req.Portable && strings.TrimSpace(req.Mode) == "" {
+		req.Mode = "portable"
+	}
+	if c.Available() {
+		resp, err := c.Convert(req)
+		if err != nil {
+			return nil, err
+		}
+		resp.Engine = "quesail_sql_c"
+		return resp, nil
+	}
+	return &ConvertResponse{
+		Engine:            "go_fallback",
+		OK:                false,
+		SourceDialect:     req.SourceDialect,
+		TargetDialect:     req.TargetDialect,
+		Portable:          req.Portable || strings.EqualFold(req.Mode, "portable"),
+		FidelityGrade:     "D",
+		SemanticRisks:     json.RawMessage("[]"),
+		ManualReviewItems: json.RawMessage(`[{"statement":1,"category":"kernel","sourceConstruct":"native_kernel","detail":"native libquesail_sql_c unavailable"}]`),
+		ObjectOrder:       json.RawMessage("[]"),
+		Error:             ErrUnavailable.Error(),
+	}, nil
+}
+
+// LintWithRulePack runs lint with an optional JSON/YAML rule pack string.
+func (c *Client) LintWithRulePack(req LintRequest, rulePack string) (*LintResponse, error) {
+	if strings.TrimSpace(req.Dialect) == "" {
+		req.Dialect = "postgresql"
+	}
+	trimmed := strings.TrimSpace(rulePack)
+	if trimmed != "" {
+		if strings.HasPrefix(trimmed, "{") {
+			req.LintConfig = json.RawMessage(trimmed)
+		} else {
+			req.LintConfigYAML = rulePack
+		}
+		req.CustomRulesRaw = rulePack
+	}
+	if c.Available() {
+		resp, err := c.Lint(req)
+		if err != nil {
+			return nil, err
+		}
+		resp.Engine = "quesail_sql_c"
+		return resp, nil
+	}
+	return &LintResponse{
+		Engine:      "go_fallback",
+		OK:          true,
+		Dialect:     req.Dialect,
+		Diagnostics: []Diagnostic{},
+	}, nil
+}
+
+// ValidateRulePackRequest validates a custom JSON/YAML lint rule pack.
+type ValidateRulePackRequest struct {
+	RulePack string `json:"rulePack"`
+}
+
+// ValidatedRuleSummary describes one validated custom lint rule.
+type ValidatedRuleSummary struct {
+	ID        string   `json:"id"`
+	Code      string   `json:"code"`
+	Title     string   `json:"title"`
+	MatchKind string   `json:"matchKind"`
+	Severity  string   `json:"severity"`
+	Enabled   bool     `json:"enabled"`
+	Dialects  []string `json:"dialects,omitempty"`
+}
+
+// ValidateRulePackResponse is returned by ValidateRulePack.
+type ValidateRulePackResponse struct {
+	Engine                string                 `json:"engine,omitempty"`
+	OK                    bool                   `json:"ok"`
+	ABIVersion            uint32                 `json:"abiVersion,omitempty"`
+	Valid                 bool                   `json:"valid"`
+	Error                 string                 `json:"error,omitempty"`
+	RuleCount             int                    `json:"ruleCount"`
+	DisabledCount         int                    `json:"disabledCount,omitempty"`
+	SeverityOverrideCount int                    `json:"severityOverrideCount,omitempty"`
+	Rules                 []ValidatedRuleSummary `json:"rules"`
+}
+
+// ValidateRulePack validates a JSON/YAML custom lint rule pack via quesail_sql_c with go_fallback.
+func (c *Client) ValidateRulePack(req ValidateRulePackRequest) (*ValidateRulePackResponse, error) {
+	trimmed := strings.TrimSpace(req.RulePack)
+	if trimmed == "" {
+		return &ValidateRulePackResponse{
+			Engine: "go_fallback",
+			OK:     true,
+			Valid:  false,
+			Error:  "rule pack content is empty",
+			Rules:  []ValidatedRuleSummary{},
+		}, nil
+	}
+	if c.Available() {
+		var resp ValidateRulePackResponse
+		if err := c.call("validate_rule_pack", req, &resp); err != nil {
+			return nil, err
+		}
+		resp.Engine = "quesail_sql_c"
+		return &resp, nil
+	}
+	// Lightweight pure-Go structural validation fallback.
+	if strings.HasPrefix(trimmed, "{") {
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+			return &ValidateRulePackResponse{
+				Engine: "go_fallback",
+				OK:     true,
+				Valid:  false,
+				Error:  "invalid JSON rule pack: " + err.Error(),
+				Rules:  []ValidatedRuleSummary{},
+			}, nil
+		}
+		count := 0
+		if rawRules, ok := obj["customRules"].([]any); ok {
+			count = len(rawRules)
+		} else if rawRules, ok := obj["rules"].([]any); ok {
+			count = len(rawRules)
+		}
+		return &ValidateRulePackResponse{
+			Engine:    "go_fallback",
+			OK:        true,
+			Valid:     true,
+			RuleCount: count,
+			Rules:     []ValidatedRuleSummary{},
+		}, nil
+	}
+	if !strings.Contains(trimmed, ":") {
+		return &ValidateRulePackResponse{
+			Engine: "go_fallback",
+			OK:     true,
+			Valid:  false,
+			Error:  "invalid YAML rule pack: missing key-value entries",
+			Rules:  []ValidatedRuleSummary{},
+		}, nil
+	}
+	count := strings.Count(trimmed, "\n  - ") + strings.Count(trimmed, "\n- ")
+	if strings.HasPrefix(trimmed, "- ") {
+		count++
+	}
+	return &ValidateRulePackResponse{
+		Engine:    "go_fallback",
+		OK:        true,
+		Valid:     true,
+		RuleCount: count,
+		Rules:     []ValidatedRuleSummary{},
+	}, nil
+}
+
+// RefactorRequest discovers or plans a SQL refactoring via quesail_sql_c.
+type RefactorRequest struct {
+	Dialect    string   `json:"dialect"`
+	SQL        string   `json:"sql"`
+	Action     string   `json:"action,omitempty"`
+	Kind       string   `json:"kind,omitempty"`
+	URI        string   `json:"uri,omitempty"`
+	SchemaName string   `json:"schemaName,omitempty"`
+	ObjectName string   `json:"objectName,omitempty"`
+	ColumnName string   `json:"columnName,omitempty"`
+	NewName    string   `json:"newName,omitempty"`
+	Selection  *Range   `json:"selection,omitempty"`
+	Catalog    *Catalog `json:"catalog,omitempty"`
+}
+
+// RefactorConflict describes a safety warning or blocking conflict for a refactoring plan.
+type RefactorConflict struct {
+	Severity string `json:"severity"`
+	Code     string `json:"code"`
+	Message  string `json:"message"`
+	Begin    int    `json:"begin"`
+	End      int    `json:"end"`
+	URI      string `json:"uri,omitempty"`
+}
+
+// RefactorFileEdit describes edits to a single SQL buffer/file.
+type RefactorFileEdit struct {
+	URI           string     `json:"uri"`
+	PreviewBefore string     `json:"previewBefore"`
+	PreviewAfter  string     `json:"previewAfter"`
+	Edits         []TextEdit `json:"edits"`
+}
+
+// RefactorPlan describes a single discovered or planned refactoring.
+type RefactorPlan struct {
+	ID            string             `json:"id"`
+	Kind          string             `json:"kind"`
+	Title         string             `json:"title"`
+	Applicable    bool               `json:"applicable"`
+	SafeToApply   bool               `json:"safeToApply"`
+	Conflicts     []RefactorConflict `json:"conflicts"`
+	FileEdits     []RefactorFileEdit `json:"fileEdits"`
+	DDLStatements []string           `json:"ddlStatements,omitempty"`
+}
+
+// RefactorResponse is returned by Refactor.
+type RefactorResponse struct {
+	Engine     string         `json:"engine,omitempty"`
+	OK         bool           `json:"ok"`
+	ABIVersion uint32         `json:"abiVersion,omitempty"`
+	Dialect    string         `json:"dialect"`
+	Action     string         `json:"action,omitempty"`
+	Plans      []RefactorPlan `json:"plans"`
+	Error      string         `json:"error,omitempty"`
+}
+
+// Refactor discovers or plans query refactorings via quesail_sql_c with go_fallback.
+func (c *Client) Refactor(req RefactorRequest) (*RefactorResponse, error) {
+	if strings.TrimSpace(req.Dialect) == "" {
+		req.Dialect = "postgresql"
+	}
+	if strings.TrimSpace(req.Action) == "" {
+		if strings.TrimSpace(req.Kind) != "" && !strings.EqualFold(req.Kind, "discover") {
+			req.Action = "plan"
+		} else {
+			req.Action = "discover"
+		}
+	}
+	if c.Available() {
+		var resp RefactorResponse
+		if err := c.call("refactor", req, &resp); err != nil {
+			return nil, err
+		}
+		resp.Engine = "quesail_sql_c"
+		return &resp, nil
+	}
+	return &RefactorResponse{
+		Engine:  "go_fallback",
+		OK:      true,
+		Dialect: req.Dialect,
+		Action:  req.Action,
+		Plans:   []RefactorPlan{},
+		Error:   "native sql kernel unavailable; refactoring requires libquesail_sql_c",
+	}, nil
 }

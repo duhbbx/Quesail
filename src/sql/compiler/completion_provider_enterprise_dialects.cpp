@@ -41,12 +41,12 @@ auto Completer::anchoredDeclarationGrammar() -> bool {
     if (!quotedPrefix && !parameterPrefix && qualifier.empty())
       for (const auto &word : routineSite.keywords)
         add(word, word, "declaration keyword", CompletionKind::Keyword, 150);
-    if (dialect == Dialect::SQLServer) {
+    if (dialectMatches(dialect, DialectCompletionTag::SqlServer)) {
       punctuationCompletion = true;
       return true;
     }
     relations();
-    if ((dialect == Dialect::Oracle || routine.ast.edbSpl) && !parameterPrefix) oracleLocalTypeNames();
+    if ((dialectMatches(dialect, DialectCompletionTag::Oracle) || routine.ast.edbSpl) && !parameterPrefix) oracleLocalTypeNames();
     if (catalog && routine.ast.edbSpl && !parameterPrefix && !qualifier.empty() && qualifier.size() <= 2)
       for (const auto &type : catalog->findEdbPackageTypes(names, qualifier)) {
         stop();
@@ -348,7 +348,7 @@ auto Completer::tiDbAdvisorGrammar() -> bool {
   }
 
 auto Completer::tiDbExplainGrammar() -> bool {
-    if (dialect != Dialect::TiDB) return false;
+    if (!dialectMatches(dialect, DialectCompletionTag::TiDb)) return false;
     const auto site = nameSite.tiDbExplain;
     if (site == TiDbExplainCompletion::Format) {
       expect = Expect::FixedKeywords;
@@ -508,7 +508,7 @@ auto Completer::mySqlJsonMembershipGrammar() -> bool {
           const auto text = opening ? name : name + "()";
           add(name, text, "JSON document", CompletionKind::Function, 142, opening ? text.size() : text.size() - 1);
         };
-        if (dialect == Dialect::MySQL && options.language.extension == SqlExtension::None) {
+        if (dialectMatches(dialect, DialectCompletionTag::MySql) && options.language.extension == SqlExtension::None) {
           for (const auto &fn : mySqlJsonFunctions)
             if (fn.result == MySqlJsonResult::Document && fn.available(dialect, options.language))
               document(std::string(fn.name));
@@ -586,7 +586,7 @@ auto Completer::mySqlJsonValueGrammar() -> bool {
   }
 
 auto Completer::mySqlFileOutputGrammar() -> bool {
-    if (dialect != Dialect::MySQL || before.size() < 2 || !qualifier.empty() ||
+    if (!dialectMatches(dialect, DialectCompletionTag::MySql) || before.size() < 2 || !qualifier.empty() ||
         quotedPrefix || parameterPrefix) return false;
     const auto last = before.size() - 1;
     if (wordAt(before, last - 1, "INTO") && (wordAt(before, last, "DUMPFILE") || wordAt(before, last, "OUTFILE"))) {
@@ -603,7 +603,7 @@ auto Completer::mySqlFileOutputGrammar() -> bool {
   }
 
 auto Completer::mySqlLoadGrammar() -> bool {
-    if (dialect != Dialect::MySQL || !wordAt(before, 0, "LOAD") || !qualifier.empty() ||
+    if (!dialectMatches(dialect, DialectCompletionTag::MySql) || !wordAt(before, 0, "LOAD") || !qualifier.empty() ||
         quotedPrefix || parameterPrefix) return false;
     if (before.size() > 1 && !wordAt(before, 1, "DATA")) return false;
     const auto last = before.size() - 1;
@@ -629,7 +629,7 @@ auto Completer::mySqlLoadGrammar() -> bool {
   }
 
 auto Completer::postgresNotificationGrammar() -> bool {
-    if (dialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(options.language.extension) ||
+    if (!dialectMatches(dialect, DialectCompletionTag::PostgreSql) || !usesCoreSqlGrammar(options.language.extension) ||
         before.empty() || !qualifier.empty() || parameterPrefix) return false;
     const bool unlisten = wordAt(before, 0, "UNLISTEN");
     const bool notify = wordAt(before, 0, "NOTIFY");
@@ -654,7 +654,7 @@ auto Completer::postgresNotificationGrammar() -> bool {
   }
 
 auto Completer::sqlServerSetGrammar() -> bool {
-    if (dialect != Dialect::SQLServer || !wordAt(before, 0, "SET") ||
+    if (!dialectMatches(dialect, DialectCompletionTag::SqlServer) || !wordAt(before, 0, "SET") ||
         !qualifier.empty() || quotedPrefix) return false;
     if (parameterPrefix && before.size() == 1) {
       expect = Expect::ScalarVariable;
@@ -686,7 +686,7 @@ auto Completer::sqlServerSetGrammar() -> bool {
   }
 
 auto Completer::postgresRoleGrammar() -> bool {
-    if (dialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(options.language.extension) ||
+    if (!dialectMatches(dialect, DialectCompletionTag::PostgreSql) || !usesCoreSqlGrammar(options.language.extension) ||
         parameterPrefix || !qualifier.empty() || before.empty()) return false;
     const bool alter = wordAt(before, 0, "ALTER");
     if (!alter && !wordAt(before, 0, "CREATE") && !wordAt(before, 0, "DROP")) return false;
@@ -786,7 +786,7 @@ void Completer::oracleDatabaseLinkChoices() {
   }
 
 auto Completer::db2OrderGrammar() -> bool {
-    if (dialect != Dialect::Db2) return false;
+    if (!dialectMatches(dialect, DialectCompletionTag::Db2)) return false;
     const auto slot = nameSite.db2OrderSite;
     if (slot == Db2OrderSite::Key) {
       // Keep the ordinary sort expressions in the same candidate list.
@@ -815,8 +815,8 @@ auto Completer::db2OrderGrammar() -> bool {
   }
 
 auto Completer::hintedTableName(std::size_t end, StatementKind *site) -> std::vector<std::string> {
-    const bool sqlite = dialect == Dialect::SQLite;
-    const bool sqlServer = dialect == Dialect::SQLServer;
+    const bool sqlite = dialectMatches(dialect, DialectCompletionTag::Sqlite);
+    const bool sqlServer = dialectMatches(dialect, DialectCompletionTag::SqlServer);
     while (!sqlite && !sqlServer && end && hintSymbol(end - 1, ")")) {
       const auto open = hintListOpening(end);
       if (!open) return {};
@@ -1046,8 +1046,8 @@ auto Completer::sqlServerTableHintGrammar() -> bool {
   }
 
 auto Completer::tableIndexHintGrammar() -> bool {
-    const bool sqlite = dialect == Dialect::SQLite;
-    const bool sqlServer = dialect == Dialect::SQLServer;
+    const bool sqlite = dialectMatches(dialect, DialectCompletionTag::Sqlite);
+    const bool sqlServer = dialectMatches(dialect, DialectCompletionTag::SqlServer);
     if ((!sqlite && !sqlServer && !supportsMySqlIndexHints(dialect, options.language.extension)) ||
         before.size() < 2 || parameterPrefix || !qualifier.empty()) return false;
     if (sqlServer && options.language.extension == SqlExtension::None &&
@@ -1100,7 +1100,7 @@ auto Completer::tableIndexHintGrammar() -> bool {
   }
 
 auto Completer::sqliteMaintenanceGrammar() -> bool {
-    if (dialect != Dialect::SQLite || before.empty() || parameterPrefix) return false;
+    if (!dialectMatches(dialect, DialectCompletionTag::Sqlite) || before.empty() || parameterPrefix) return false;
     const bool vacuum = hintWord(0, "VACUUM");
     const bool analyze = hintWord(0, "ANALYZE");
     if (!vacuum && !analyze && !hintWord(0, "REINDEX")) return false;

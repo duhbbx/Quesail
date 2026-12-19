@@ -1,168 +1,61 @@
 import type {
-  ActiveSshSession,
-  AiChatRequest,
-  AiChatResponse,
-  AiConfigResponse,
-  ApproverDelegation,
-  AssetDiagnosticResult,
-  AssetItem,
-  AuditChainVerifyReport,
-  AuditLogItem,
-  AuthProviderConfig,
-  AuthUser,
-  BIReport,
-  BIReportRunResult,
-  BackupDrillPlan,
-  BackupDrillRun,
-  BatchApproveResult,
-  CatalogNode,
-  CatalogResponse,
-  ComplianceReport,
-  CompleteSqlResponse,
-  ConvertSqlResponse,
-  CreateMigrationPayload,
-  DataAccessPolicy,
-  DataArchiveJob,
-  DBAccessRequest,
-  DbMonitorSnapshot,
-  DependenciesResponse,
-  DesktopSyncBundle,
-  DiagnoseSqlResponse,
-  DriverCatalogItem,
-  DriverListResponse,
-  DriverRuntimeInfo,
-  PublicAuthProviders,
-  ReleasePipeline,
-  ReleaseStage,
-  SchemaDriftCheck,
-  SecurityPolicy,
-  SensitiveColumnTag,
-  SiemConfig,
-  SiemConfigResponse,
-  SiemStats,
-  WatermarkTraceResponse,
-  SensitiveScanResponse,
-  SlowSQLFingerprintsResponse,
-  TableStorageStatsResponse,
-  BreakGlassPolicy,
-  BreakGlassSession,
-  NotifySettings,
-  NotificationDeliveryLog,
-  OnlineDDLTools,
-  OnlineDDLAnalysis,
-  OnlineDDLJob,
-  ObjectDiffItem,
-  TicketDMLSnapshot,
-  WireProxyListenerStatus,
-  WireProxyToken,
-  WireProxyActiveSession,
-  EdgeAgent,
-  EnvPolicyItem,
-  ExplainResponse,
-  ExportJobItem,
-  ExternalKmsConfig,
-  FormatSqlResponse,
-  GitOpsRepo,
-  GitOpsRun,
-  GlobalSearchResponse,
-  GuacActiveSession,
-  GuacSessionItem,
-  GuacStatus,
-  HaClusterStatus,
-  HealthResponse,
-  InfraInspectResponse,
-  InspectionReport,
-  InspectionSchedule,
-  MfaSetupResponse,
-  MfaStatusResponse,
-  MfaStepUpStatus,
-  ParsedImportFileResponse,
-  MfaVerifyResponse,
-  MigrationJobItem,
-  NoSqlInspectResponse,
-  NotificationChannel,
-  ObjectSourceResponse,
-  OpenApiDocument,
-  OptimizeSqlResponse,
-  PamRotationLog,
-  PamRotationPolicy,
-  PiiAutoScanConfig,
-  PlatformPreferences,
-  PolicyCheckResponse,
-  PreExecuteDriftReport,
-  PreferencesResponse,
-  ProjectItem,
-  QuesailImportPayload,
-  QuesailImportResult,
-  QueryHistoryItem,
-  QueryResultResponse,
-  RedisCommandResponse,
-  RedisKeysResponse,
-  RedisValueResponse,
-  RelatedTableImpact,
-  RoleItem,
-  RolePermissionMatrix,
-  SavedQueryRecord,
-  ScheduledSqlRunResult,
-  ScheduledSqlTask,
-  DataCompareOptionsPayload,
-  DataCompareResponse,
-  SchemaCompareOptionsPayload,
-  SchemaCompareResponse,
-  SchemaResponse,
-  SemanticHighlightPreset,
-  ServerOpsKind,
-  ServerOpsResponse,
-  SftpEntry,
-  SlowSqlEntry,
-  SqlLintRuleConfig,
-  SqlLintRulesResponse,
-  SqlLintTestResponse,
-  SshBatchExecResponse,
-  SshCmdRule,
-  SshCommandCheckResponse,
-  SshPresetsResponse,
-  SshRecordingItem,
-  SshSessionWatchResponse,
-  StatementImpact,
-  StatementTemplateKind,
-  StatementTemplateResponse,
-  StegoWatermarkDecodeResult,
-  SubmitTicketPayload,
-  SymbolInfoResponse,
-  TableActionSqlKind,
-  TableActionSqlResponse,
-  TableDataCommitPayload,
-  TableDataCommitResponse,
-  TableDataQueryPayload,
-  TableDataResponse,
-  TableDdlPreviewPayload,
-  TableDdlPreviewResponse,
-  TableDetailResponse,
-  TerminalColorPreset,
-  TerraformExportResult,
-  TicketApproverOption,
-  TicketGovernancePolicy,
-  TicketImpactReport,
-  TicketItem,
-  TicketPayload,
-  TicketPostCheckReport,
-  TicketScheduleInfo,
-  UserAssetGrant,
-  UserConnectionLayout,
-  UserConnectionLayoutResponse,
-  UserItem,
-  UserNotificationItem,
-  UserWorkbenchPreferences,
-  UserWorkbenchPreferencesResponse,
-  WarmMetadataResponse,
-  WorkerExportFormat,
-  WorkerExportResultResponse,
-  WorkflowPresetItem,
-  WorkflowTemplate,
-  WorkflowValidationResponse,
-  WorkflowVersion
+  ActiveSshSession, AiChatRequest, AiChatResponse, AiConfigResponse,
+  ApproverDelegation, AssetDiagnosticResult, AssetItem, AuditChainVerifyReport,
+  AuditLogItem, AuthProviderConfig, AuthUser, BIReport,
+  BIReportRunResult, BackupDrillPlan, BackupDrillRun, BatchApproveResult,
+  CatalogNode, CatalogResponse, ComplianceReport, CompleteSqlResponse,
+  ConvertSqlResponse, CreateMigrationPayload, DataAccessPolicy, DataArchiveJob,
+  DBAccessRequest, DbMonitorSnapshot, DependenciesResponse, DesktopSyncBundle,
+  DiagnoseSqlResponse, DriverCatalogItem, DriverListResponse, DriverRuntimeInfo,
+  PublicAuthProviders, ReleasePipeline, ReleaseStage, SchemaDriftCheck,
+  SecurityPolicy, SensitiveColumnTag, SiemConfig, SiemConfigResponse,
+  SiemStats, WatermarkTraceResponse, SensitiveScanResponse, SlowSQLFingerprintsResponse,
+  TableStorageStatsResponse, BreakGlassPolicy, BreakGlassSession, NotifySettings,
+  NotificationDeliveryLog, OnlineDDLTools, OnlineDDLAnalysis, OnlineDDLJob,
+  ObjectDiffItem, TicketDMLSnapshot, WireProxyListenerStatus, WireProxyToken,
+  WireProxyActiveSession, EdgeAgent, EnvPolicyItem, ExplainResponse,
+  ExportJobItem, ExternalKmsConfig, FormatSqlResponse, GitOpsRepo,
+  GitOpsRun, GlobalSearchResponse, GuacActiveSession, GuacSessionItem,
+  GuacStatus, HaClusterStatus, HealthResponse, InfraInspectResponse,
+  InspectionReport, InspectionSchedule, MfaSetupResponse, MfaStatusResponse,
+  MfaStepUpStatus, ParsedImportFileResponse, MfaVerifyResponse, MigrationJobItem,
+  NoSqlInspectResponse, NotificationChannel, ObjectSourceResponse, OpenApiDocument,
+  OptimizeSqlResponse, PamRotationLog, PamRotationPolicy, PiiAutoScanConfig,
+  PlatformPreferences, PolicyCheckResponse, PreExecuteDriftReport, PreferencesResponse,
+  ProjectItem, QuesailImportPayload, QuesailImportResult, QueryHistoryItem,
+  QueryResultResponse, RedisCommandResponse, RedisKeysResponse, RedisValueResponse,
+  RelatedTableImpact, RoleItem, RolePermissionMatrix, SavedQueryRecord,
+  ScheduledSqlRunResult, ScheduledSqlTask, DataCompareOptionsPayload, DataCompareResponse,
+  SchemaCompareOptionsPayload, SchemaCompareResponse, SchemaResponse, SemanticHighlightPreset,
+  ServerOpsKind, ServerOpsResponse, SftpEntry, SlowSqlEntry,
+  SqlLintRuleConfig, SqlLintRulesResponse, SqlLintTestResponse, SshBatchExecResponse,
+  SshCmdRule, SshCommandCheckResponse, SshPresetsResponse, SshRecordingItem,
+  SshSessionWatchResponse, StatementImpact, StatementTemplateKind, StatementTemplateResponse,
+  StegoWatermarkDecodeResult, SubmitTicketPayload, SymbolInfoResponse, TableActionSqlKind,
+  TableActionSqlResponse, TableDataCommitPayload, TableDataCommitResponse, TableDataQueryPayload,
+  TableDataResponse, TableDdlPreviewPayload, TableDdlPreviewResponse, TableDetailResponse,
+  TerminalColorPreset, TerraformExportResult, TicketApproverOption, TicketGovernancePolicy,
+  TicketImpactReport, TicketItem, TicketPayload, TicketPostCheckReport,
+  TicketScheduleInfo, UserAssetGrant, UserConnectionLayout, UserConnectionLayoutResponse,
+  UserItem, UserNotificationItem, UserWorkbenchPreferences, UserWorkbenchPreferencesResponse,
+  WarmMetadataResponse, WorkerExportFormat, WorkerExportResultResponse, WorkflowPresetItem,
+  WorkflowTemplate, WorkflowValidationResponse, WorkflowVersion
 } from '../types/api';
+import { sqlKernelClient } from './sqlKernelClient';
+
+const mapKernelSeverity = (sev: string): 'error' | 'warning' | 'info' => {
+  const s = (sev || '').toLowerCase();
+  return s === 'error' ? 'error' : s === 'warning' || s === 'warn' ? 'warning' : 'info';
+};
+const mapKernelDiag = (d: { line?: number; column?: number; endLine?: number; endColumn?: number; severity?: string; ruleId?: string; code?: number; message?: string }) => ({
+  line: Number(d.line || 1),
+  column: d.column,
+  endLine: d.endLine,
+  endColumn: d.endColumn,
+  severity: mapKernelSeverity(d.severity || 'info'),
+  code: d.ruleId || (d.code !== undefined ? String(d.code) : undefined),
+  message: String(d.message || '')
+});
 
 const TOKEN_KEY = 'quesail_access_token';
 const LEGACY_OFFLINE_KEYS = ['quesail_offline_preview', 'quesail_demo_users_v1'];
@@ -1610,57 +1503,58 @@ export const api = {
     };
   },
 
-  formatSql: (assetId: string, payload: { driver?: string; sql: string }) =>
-    request<FormatSqlResponse>(`/workbench/${assetId}/format-sql`, {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    }),
-
+  formatSql: async (assetId: string, payload: { driver?: string; sql: string }): Promise<FormatSqlResponse> => {
+    if (payload.driver && (await sqlKernelClient.isAvailable())) {
+      try {
+        const res = await sqlKernelClient.format({ dialect: payload.driver, sql: payload.sql });
+        if (res.ok && res.sql) return { formattedSql: res.sql };
+      } catch { /* fallback to workbench endpoint */ }
+    }
+    return request<FormatSqlResponse>(`/workbench/${assetId}/format-sql`, { method: 'POST', body: JSON.stringify(payload) });
+  },
   diagnoseSql: async (
     assetId: string,
     payload: { driver?: string; database?: string; schema?: string; sql: string },
     signal?: AbortSignal
   ): Promise<DiagnoseSqlResponse> => {
-    const raw = await request<RawRecord>(`/workbench/${assetId}/diagnose-sql`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-      signal
-    });
+    if (payload.driver && !payload.database && !payload.schema && (await sqlKernelClient.isAvailable())) {
+      try {
+        const res = await sqlKernelClient.lint({ dialect: payload.driver, sql: payload.sql }, signal);
+        return { metadataFresh: false, catalogObjectCount: 0, diagnostics: (res.diagnostics || []).map(mapKernelDiag) };
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') throw err;
+      }
+    }
+    const raw = await request<RawRecord>(`/workbench/${assetId}/diagnose-sql`, { method: 'POST', body: JSON.stringify(payload), signal });
     const list = Array.isArray(raw.diagnostics) ? raw.diagnostics : [];
-    return {
-      metadataFresh: Boolean(raw.metadataFresh),
-      catalogObjectCount: Number(raw.catalogObjectCount || 0),
-      diagnostics: list.map((d: RawRecord) => ({
-        line: Number(d.line || 1),
-        column: d.column,
-        endLine: d.endLine,
-        endColumn: d.endColumn,
-        severity: String(d.severity || 'info').toLowerCase() as 'error' | 'warning' | 'info',
-        code: d.code,
-        message: String(d.message || '')
-      }))
-    };
+    return { metadataFresh: Boolean(raw.metadataFresh), catalogObjectCount: Number(raw.catalogObjectCount || 0), diagnostics: list.map((d: RawRecord) => mapKernelDiag(d)) };
   },
-
   completeSql: async (
     assetId: string,
-    payload: {
-      driver?: string;
-      database?: string;
-      schema?: string;
-      sql: string;
-      cursor: number;
-      maxItems?: number;
-      automatic?: boolean;
-    },
+    payload: { driver?: string; database?: string; schema?: string; sql: string; cursor: number; maxItems?: number; automatic?: boolean },
     signal?: AbortSignal
   ): Promise<CompleteSqlResponse | null> => {
+    if (payload.driver && !payload.database && !payload.schema && (await sqlKernelClient.isAvailable())) {
+      try {
+        const res = await sqlKernelClient.complete({ dialect: payload.driver, sql: payload.sql, offset: payload.cursor, limit: payload.maxItems }, signal);
+        if (res.ok && Array.isArray(res.items) && res.items.length > 0) {
+          let from = payload.cursor;
+          while (from > 0 && /[A-Za-z0-9_$]/.test(payload.sql[from - 1])) from -= 1;
+          return {
+            from,
+            to: payload.cursor,
+            metadataFresh: false,
+            parsedScope: Boolean(res.parsedScope),
+            suppressed: false,
+            items: res.items.map((it) => ({ label: it.label, insertText: it.insertText, detail: it.detail, kind: it.kind, priority: it.priority }))
+          };
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') return null;
+      }
+    }
     try {
-      return await request<CompleteSqlResponse>(`/workbench/${assetId}/complete-sql`, {
-        method: 'POST',
-        body: JSON.stringify(payload),
-        signal
-      });
+      return await request<CompleteSqlResponse>(`/workbench/${assetId}/complete-sql`, { method: 'POST', body: JSON.stringify(payload), signal });
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') return null;
       return null;
@@ -2401,23 +2295,44 @@ export const api = {
     }
   },
 
-  optimizeSql: (
+  optimizeSql: async (
     assetId: string,
     payload: { driver?: string; database?: string; schema?: string; sql: string }
-  ) =>
-    request<OptimizeSqlResponse>(`/workbench/${encodeURIComponent(assetId)}/optimize-sql`, {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    }),
-
-  convertSql: (
+  ): Promise<OptimizeSqlResponse> => {
+    if (payload.driver && !payload.database && !payload.schema && (await sqlKernelClient.isAvailable())) {
+      try {
+        const t0 = performance.now();
+        const res = await sqlKernelClient.optimize({ dialect: payload.driver, sql: payload.sql });
+        if (res.ok) {
+          return {
+            ok: true,
+            elapsedMs: Math.round(performance.now() - t0),
+            baselineCost: res.cost,
+            bestCost: res.cost,
+            rulesApplied: [],
+            advice: (res.advice || []).map((a) => ({ title: a.title, detail: a.detail, severity: 'info', category: 'optimizer' })),
+            planReport: res.planSql,
+            diagnostics: (res.diagnostics || []).map(mapKernelDiag)
+          };
+        }
+      } catch { /* fallback to workbench endpoint */ }
+    }
+    return request<OptimizeSqlResponse>(`/workbench/${encodeURIComponent(assetId)}/optimize-sql`, { method: 'POST', body: JSON.stringify(payload) });
+  },
+  convertSql: async (
     assetId: string,
     payload: { sourceDriver?: string; targetDriver: string; database?: string; schema?: string; sql: string }
-  ) =>
-    request<ConvertSqlResponse>(`/workbench/${encodeURIComponent(assetId)}/convert-sql`, {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    }),
+  ): Promise<ConvertSqlResponse> => {
+    if (payload.sourceDriver && payload.targetDriver && (await sqlKernelClient.isAvailable())) {
+      try {
+        const res = await sqlKernelClient.convert({ sourceDialect: payload.sourceDriver, targetDialect: payload.targetDriver, sql: payload.sql, mode: 'portable' });
+        if (res.ok && res.sql) {
+          return { ok: true, targetValidated: true, sourceDialect: res.sourceDialect, targetDialect: res.targetDialect, convertedSql: res.sql, diagnostics: (res.diagnostics || []).map(mapKernelDiag) };
+        }
+      } catch { /* fallback to workbench endpoint */ }
+    }
+    return request<ConvertSqlResponse>(`/workbench/${encodeURIComponent(assetId)}/convert-sql`, { method: 'POST', body: JSON.stringify(payload) });
+  },
 
   getObjectDependencies: (assetId: string, database?: string) =>
     request<DependenciesResponse>(

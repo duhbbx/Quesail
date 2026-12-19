@@ -123,7 +123,7 @@ public:
       }
     } else if (ctx.siteKind == CompletionSiteKind::Type) {
       const bool specializedCast =
-          ctx.castTypeSlot && (ctx.dialect == Dialect::MySQL || isDorisGrammar(ctx.profile.extension));
+          ctx.castTypeSlot && completionDialectTraits(ctx.profile).supportsSpecializedCastTypes;
       if (!specializedCast) {
         for (const auto &typeName : pluginPack->dataTypes) {
           sink.emit(typeName, typeName, "dialect plugin data type", CompletionKind::Type, 130);
@@ -429,11 +429,62 @@ public:
   }
 };
 
+class GrammarHookProvider final : public ICompletionProvider {
+public:
+  GrammarHookProvider(std::string_view id,
+                      CompletionStage stage,
+                      int priority,
+                      CompletionGrammarHook hook)
+      : id_(id), stage_(stage), priority_(priority), hook_(hook) {}
+
+  std::string_view id() const override { return id_; }
+  CompletionStage stage() const override { return stage_; }
+  int priority() const override { return priority_; }
+
+  void provide(const CompletionContext &ctx, CompletionSink &sink) const override {
+    (void)ctx;
+    if (sink.invokeGrammarHook(hook_)) {
+      sink.claim();
+    }
+  }
+
+private:
+  std::string_view id_;
+  CompletionStage stage_;
+  int priority_;
+  CompletionGrammarHook hook_;
+};
+
 } // namespace
 
 void registerBuiltInCompletionProviders(CompletionProviderRegistry &registry) {
+  registry.registerProvider(std::make_shared<GrammarHookProvider>(
+      "early_site_router", CompletionStage::EarlySite, 100, CompletionGrammarHook::EarlySite));
+  registry.registerProvider(std::make_shared<GrammarHookProvider>(
+      "dialect_column_wildcard", CompletionStage::ClauseGrammar, 300,
+      CompletionGrammarHook::DialectColumnWildcard));
+  registry.registerProvider(std::make_shared<GrammarHookProvider>(
+      "object_ddl", CompletionStage::ClauseGrammar, 200, CompletionGrammarHook::ObjectDdl));
+  registry.registerProvider(std::make_shared<GrammarHookProvider>(
+      "row_ordinality", CompletionStage::ClauseGrammar, 100, CompletionGrammarHook::RowOrdinality));
+  registry.registerProvider(std::make_shared<GrammarHookProvider>(
+      "predicate_operator", CompletionStage::PredicateOperator, 100,
+      CompletionGrammarHook::PredicateOperator));
+  registry.registerProvider(std::make_shared<GrammarHookProvider>(
+      "select_continuation", CompletionStage::TailContinuation, 200,
+      CompletionGrammarHook::SelectContinuation));
+  registry.registerProvider(std::make_shared<GrammarHookProvider>(
+      "additive_tail_probe", CompletionStage::TailContinuation, 100,
+      CompletionGrammarHook::AdditiveTailProbe));
+  registry.registerProvider(std::make_shared<GrammarHookProvider>(
+      "cst_clause_router", CompletionStage::CstClause, 100,
+      CompletionGrammarHook::CstClauseRouter));
+  registry.registerProvider(std::make_shared<GrammarHookProvider>(
+      "dialect_keyword_hints", CompletionStage::DialectKeyword, 100,
+      CompletionGrammarHook::DialectKeyword));
   registry.registerProvider(std::make_shared<DialectPluginCompletionProvider>());
   registry.registerProvider(std::make_shared<CstScopeSymbolProvider>());
+  registerProceduralLocalSymbolProvider(registry);
   registry.registerProvider(std::make_shared<JoinConditionCompletionProvider>());
   registry.registerProvider(std::make_shared<LikeWildcardSnippetProvider>());
 }

@@ -456,12 +456,12 @@ void testPlanSqlSingleTrackRexOnly() {
   check(comp && comp->ok(), "plan_sql single-track compile fixture failed");
   opt::LogicalPlan lp = opt::buildLogicalPlan(comp->model);
   for (std::size_t i = 1; i < lp.nodes.size(); ++i) {
-    auto &n = lp.nodes[i];
-    if (n.kind == opt::RelKind::Filter && !n.rexPredicates.empty())
-      n.predicates.clear();
-    if ((n.kind == opt::RelKind::Aggregate || n.kind == opt::RelKind::Project ||
-         n.kind == opt::RelKind::Sort) && !n.rexKeys.empty())
-      n.keys.clear();
+    const auto &n = lp.nodes[i];
+    if (n.kind == opt::RelKind::Filter)
+      check(!n.rexPredicates.empty(), "Filter node must carry Rex predicates");
+    if (n.kind == opt::RelKind::Aggregate || n.kind == opt::RelKind::Project ||
+        n.kind == opt::RelKind::Sort)
+      check(!n.rexKeys.empty(), "Aggregate/Project/Sort node must carry Rex keys");
   }
   const auto rendered = opt::generatePlanSql(lp, lp.root);
   check(rendered.ok() &&

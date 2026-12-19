@@ -1,7 +1,9 @@
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include "quesail/sql/optimizer/rex_lowering.hpp"
+#include "quesail/sql/optimizer/rex_semantic.hpp"
 #include "optimizer_internal.hpp"
+#include "rex_model_bridge.hpp"
 #include <algorithm>
 #include <cmath>
 #include <unordered_map>
@@ -35,8 +37,9 @@ class Builder {
       context.fail(q.origin, "invalid expression ID in optimizer input");
     return q.expressions[id];
   }
-  std::vector<ExpressionRef> predicates(const ModelSelect &q, ExprId root) {
-    std::vector<ExpressionRef> out;
+  std::vector<RexId> predicates(const ModelSelect &q, ExprId root,
+                              const std::vector<ColumnRef> &inputs = {}) {
+    std::vector<RexId> out;
     std::vector<ExprId> work;
     if (root)
       work.push_back(root);
@@ -53,7 +56,7 @@ class Builder {
         work.push_back(e.operands[1]);
         work.push_back(e.operands[0]);
       } else
-        out.push_back({q.id, id});
+        out.push_back(rexForModelExpr(plan, q.id, id, inputs));
     }
     return out;
   }
@@ -103,8 +106,8 @@ class Builder {
         context.charge(sizeof(WindowGroup)+signature.size()+64);
         groups.push_back({ordered,{}});
       }
-      context.charge(sizeof(ExpressionRef));
-      groups[entry->second].functions.push_back({q.id,id});
+      context.charge(sizeof(RexId));
+      groups[entry->second].functions.push_back(rexForModelExpr(plan, q.id, id));
     }
     return groups;
   }
@@ -125,7 +128,7 @@ class Builder {
   }
   ColumnRef column(const ModelSelect &q, const ModelExpression &e) {
     if (auto resolved =
-            resolveColumn(plan, {q.id, ExprId(&e - q.expressions.data())}))
+            resolveModelColumn(plan, {q.id, ExprId(&e - q.expressions.data())}))
       return *resolved;
     if (e.binding) {
       const auto &owner = query(e.binding->scope);
@@ -150,10 +153,9 @@ class Builder {
     return {q.id, std::size_t(-1), "expression"};
   }
   void subqueries(RelId target, const ModelSelect &q,
-                  const std::vector<ExpressionRef> &expressions) {
+                  const std::vector<RexId> &expressions) {
     std::vector<ExprId> work;
-    for (auto e : expressions)
-      work.push_back(e.expression);
+    for (auto rid : expressions) if (const auto eid = rexProvenance(plan, rid).second) work.push_back(eid);
     std::set<ExprId> seen;
     std::set<QueryId> added;
     while (!work.empty()) {
@@ -209,7 +211,7 @@ class Builder {
         // Without a complete catalog an unbound name may use an outer
         // query. Do not cache its result as independent.
         if (current.scope.parent && e.kind==ExprKind::Name && !e.binding &&
-            !e.localSymbol && !resolveColumn(plan,{current.id,ExprId(&e-current.expressions.data())}))
+            !e.localSymbol && !resolveModelColumn(plan,{current.id,ExprId(&e-current.expressions.data())}))
           return true;
         add(e.query);
       }
@@ -282,11 +284,12 @@ class Builder {
     expand.query=q.id;
     expand.origin=value.origin;
     expand.inputs={input};
-    for (auto argument:value.operands) expand.keys.push_back({q.id,argument});
+    const auto inputCols = plan.nodes[input].outputs;
+    for (auto argument:value.operands) expand.rexKeys.push_back(rexForModelExpr(plan, q.id, argument, inputCols));
     expand.outputs={{q.id,std::size_t(-1),
                      q.projections.front().alias.empty()?value.name.back():q.projections.front().alias}};
     const auto result=append(std::move(expand));
-    subqueries(result,q,plan.nodes[result].keys);
+    subqueries(result,q,plan.nodes[result].rexKeys);
     return result;
   }
   RelId relation(const ModelSelect &q, RelationId id, bool preserveTableFunctionOrder) {
@@ -336,7 +339,7 @@ class Builder {
                      "local PIVOT or UNPIVOT planning requires resolved input and output columns");
       if (t.jsonTable) {
         n.kind = RelKind::TableFunction;
-        n.keys.push_back({q.id,t.jsonTable->document});
+        n.rexKeys.push_back(rexForModelExpr(plan, q.id, t.jsonTable->document));
       } else if (t.workingTableOf) {
         const auto seed = workingSeeds.find(t.workingTableOf);
         if (seed == workingSeeds.end() || plan.nodes.at(seed->second).query != t.query)
@@ -397,7 +400,7 @@ class Builder {
         return append(std::move(transformed));
       }
       if (t.jsonTable)
-        subqueries(result, q, plan.nodes[result].keys);
+        subqueries(result, q, plan.nodes[result].rexKeys);
       if (t.sampling) {
         if (plan.nodes[result].kind!=RelKind::Scan)
           context.fail(q.origin,"TABLESAMPLE requires a scan");
@@ -422,10 +425,10 @@ class Builder {
     n.fixedOrder = q.fixedJoinOrder || r.fixedOrder || preserveTableFunctionOrder;
     n.origin = q.origin;
     n.inputs = {relation(q, r.left, preserveTableFunctionOrder), relation(q, r.right, preserveTableFunctionOrder)};
-    n.predicates = predicates(q, r.condition);
     n.outputs = plan.nodes[n.inputs[0]].outputs;
     const auto &right = plan.nodes[n.inputs[1]].outputs;
     n.outputs.insert(n.outputs.end(), right.begin(), right.end());
+    n.rexPredicates = predicates(q, r.condition, n.outputs);
     if (r.natural || !r.usingColumns.empty()) {
       context.result.advice.push_back(
           {AdviceKind::MissingStatistics, q.origin,
@@ -652,7 +655,7 @@ public:
       for (const auto &col : q.tables.front().definition->columns)
         n.outputs.push_back({q.id, 0, col.name});
       for (const auto &row : q.rows)
-        for (auto cell : row) n.keys.push_back({q.id, cell});
+        for (auto cell : row) n.rexKeys.push_back(rexForModelExpr(plan, q.id, cell));
       root = append(std::move(n));
     } else if (q.kind == StatementKind::Insert) {
       if (q.source)
@@ -702,14 +705,15 @@ public:
       candidates.join=withoutTarget && withoutSource?JoinKind::Full:
           withoutTarget?JoinKind::Right:withoutSource?JoinKind::Left:JoinKind::Inner;
       candidates.fixedOrder=true;
-      candidates.predicates=predicates(q,q.mergeOn);
-      const auto joins=candidates.predicates;
+      candidates.rexPredicates=predicates(q,q.mergeOn,candidates.outputs);
+      const auto joins=candidates.rexPredicates;
       subqueries(root,q,joins);
     }
     if (q.where) {
       root = unary(RelKind::Filter, root, q);
-      plan.nodes[root].predicates = predicates(q, q.where);
-      subqueries(root, q, plan.nodes[root].predicates);
+      const auto inCols = plan.nodes[plan.nodes[root].inputs.front()].outputs;
+      plan.nodes[root].rexPredicates = predicates(q, q.where, inCols);
+      subqueries(root, q, plan.nodes[root].rexPredicates);
     }
     const auto rowFunction=q.kind==StatementKind::Select?projectRowFunction(q,root):std::nullopt;
     if (rowFunction) {
@@ -736,22 +740,24 @@ public:
         aggregate.kind = RelKind::Aggregate; aggregate.inputs = {root};
         aggregate.query = q.id; aggregate.origin = q.origin;
         aggregate.outputs = plan.nodes[root].outputs;
-        for (auto e : q.groupBy) aggregate.keys.push_back({q.id, e});
+        const auto aggInputs = plan.nodes[root].outputs;
+        for (auto e : q.groupBy) aggregate.rexKeys.push_back(rexForModelExpr(plan, q.id, e, aggInputs));
         for (const auto &set : q.groupingSets) {
-          std::vector<ExpressionRef> refs;
-          for (auto e : set) refs.push_back({q.id, e});
-          aggregate.groupingSets.push_back(std::move(refs));
+          std::vector<RexId> refs;
+          for (auto e : set) refs.push_back(rexForModelExpr(plan, q.id, e, aggInputs));
+          aggregate.rexGroupingSets.push_back(std::move(refs));
         }
         root = append(std::move(aggregate));
         if (q.having) {
           root = unary(RelKind::Filter, root, q);
-          plan.nodes[root].predicates = predicates(q, q.having);
-          subqueries(root, q, plan.nodes[root].predicates);
+          plan.nodes[root].rexPredicates = predicates(q, q.having, aggInputs);
+          subqueries(root, q, plan.nodes[root].rexPredicates);
         }
       } else if (q.having) {
         root = unary(RelKind::Filter, root, q);
-        plan.nodes[root].predicates = predicates(q, q.having);
-        subqueries(root, q, plan.nodes[root].predicates);
+        const auto inCols = plan.nodes[plan.nodes[root].inputs.front()].outputs;
+        plan.nodes[root].rexPredicates = predicates(q, q.having, inCols);
+        subqueries(root, q, plan.nodes[root].rexPredicates);
       }
       if (features->window) {
         auto window=RelNode{};
@@ -774,11 +780,12 @@ public:
           if (const auto &definition = q.tables[index].definition)
             for (const auto &field : definition->columns)
               if (field.hidden) hidden.emplace(index, field.name);
+      const auto projInputs = plan.nodes[root].outputs;
       for (const auto &p : q.projections) {
         const auto &e = expression(q, p.expression);
         if (!p.excludedColumns.empty() || !p.replacements.empty() || !p.renames.empty())
           context.fail(e.origin, "local planning does not yet model wildcard exclusions");
-        project.keys.push_back({q.id, p.expression});
+        project.rexKeys.push_back(rexForModelExpr(plan, q.id, p.expression, projInputs));
         if (e.kind == ExprKind::Star) {
           for (const auto &col : plan.nodes[root].outputs) {
             if (hidden.count({col.table, col.name})) continue;
@@ -800,23 +807,24 @@ public:
           project.outputs.push_back(std::move(out));
         }
       }
-      subqueries(projected, q, plan.nodes[projected].keys);
+      subqueries(projected, q, plan.nodes[projected].rexKeys);
       root = projected;
       if (q.distinct) {
+        const auto distinctInputs = plan.nodes[root].outputs;
         root = unary(RelKind::Aggregate, root, q);
         plan.nodes[root].distinct = true;
         for (const auto &p : q.projections)
-          plan.nodes[root].keys.push_back({q.id, p.expression});
+          plan.nodes[root].rexKeys.push_back(rexForModelExpr(plan, q.id, p.expression, distinctInputs));
       }
     } else if (q.kind != StatementKind::Select) {
       root = unary(RelKind::Modify, root, q);
       plan.nodes[root].table = q.targetTable;
       if (q.kind==StatementKind::Merge) {
-        std::vector<ExpressionRef> actions;
+        std::vector<RexId> actions;
         const auto add=[&](ExprId expression) {
           if (!expression) return;
-          context.charge(sizeof(ExpressionRef));
-          actions.push_back({q.id,expression});
+          context.charge(sizeof(RexId));
+          actions.push_back(rexForModelExpr(plan, q.id, expression));
         };
         for (const auto &branch:q.mergeClauses) {
           add(branch.condition);
@@ -828,9 +836,10 @@ public:
       }
     }
     if (q.kind == StatementKind::Select && !q.orderBy.empty()) {
+      const auto sortInputs = plan.nodes[root].outputs;
       root = unary(RelKind::Sort, root, q);
       for (const auto &order : q.orderBy) {
-        plan.nodes[root].keys.push_back({q.id, order.expression});
+        plan.nodes[root].rexKeys.push_back(rexForModelExpr(plan, q.id, order.expression, sortInputs));
         plan.nodes[root].descending.push_back(order.descending);
         plan.nodes[root].nullOrdering.push_back(order.nulls);
       }
@@ -842,7 +851,7 @@ public:
           q.offset ? integer(q, q.offset) : std::optional<double>{0};
       plan.nodes[root].withTies = q.limitWithTies && !q.orderBy.empty();
       if (q.limit)
-        plan.nodes[root].keys.push_back({q.id, q.limit});
+        plan.nodes[root].rexKeys.push_back(rexForModelExpr(plan, q.id, q.limit));
     }
     queries[id] = root;
     return root;

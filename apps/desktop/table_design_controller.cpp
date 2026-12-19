@@ -6,6 +6,7 @@
 #include "quesail/query_service.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/table_design_impact.hpp"
+#include "table_design_rename_impact.hpp"
 #include "database_job.hpp"
 
 #include "message_dialog.hpp"
@@ -49,7 +50,10 @@ QString impactActionLabel(quesail::ColumnChangeImpactAction action) {
 
 enum class ImpactChoice { Cancel, AutoSyncAndSave, SaveAsDraft };
 
-ImpactChoice promptColumnImpactDialog(QWidget *parent, const quesail::TableColumnImpactReport &report) {
+ImpactChoice promptColumnImpactDialog(
+    QWidget *parent,
+    const quesail::TableColumnImpactReport &report,
+    const std::function<void(QWidget *)> &onPreviewCrossObject) {
     QDialog dlg(parent);
     dlg.setWindowTitle(quesail::trText(QStringLiteral("字段变更依赖影响检查")));
     dlg.resize(760, 420);
@@ -100,6 +104,15 @@ ImpactChoice promptColumnImpactDialog(QWidget *parent, const quesail::TableColum
     }
 
     auto *buttons = new QHBoxLayout;
+    if (onPreviewCrossObject) {
+        auto *crossBtn = new quesail::ui::PushButton(
+            quesail::trText(QStringLiteral("跨对象影响预览")), &dlg);
+        crossBtn->setObjectName(QStringLiteral("tableImpactCrossObjectButton"));
+        QObject::connect(crossBtn, &QPushButton::clicked, &dlg, [&] {
+            onPreviewCrossObject(&dlg);
+        });
+        buttons->addWidget(crossBtn);
+    }
     buttons->addStretch(1);
     ImpactChoice choice = ImpactChoice::Cancel;
 
@@ -343,16 +356,45 @@ void TableDesignController::save() {
         guard->pane_.setDesignInProgress(false);
         emit guard->activityChanged();
 
+        quesail::desktop::TableDesignCrossObjectInput crossInput;
+        crossInput.profile = profileCopy;
+        crossInput.before = before;
+        crossInput.after = draft;
+        crossInput.metadata = guard->pane_.triggerSql
+                                  ? guard->pane_.triggerSql->compilerMetadataSnapshot()
+                                  : quesail::MetadataSnapshotPtr{};
         if (extResult) {
+            crossInput.externalDependents = *extResult;
             for (auto &ext : *extResult) {
                 localReport.impacts.push_back(std::move(ext));
             }
         }
-        if (localReport.isEmpty()) {
+        const auto crossPlan = quesail::desktop::buildTableDesignCrossObjectPlan(crossInput);
+        const bool hasCrossImpact = quesail::desktop::hasTableDesignCrossObjectImpact(crossPlan);
+        if (localReport.isEmpty() && !hasCrossImpact) {
             guard->proceedSave(profileCopy, draft);
             return;
         }
-        const auto choice = promptColumnImpactDialog(guard->pane_.window(), localReport);
+        if (localReport.isEmpty() && hasCrossImpact) {
+            quesail::desktop::previewTableDesignCrossObjectImpact(
+                guard->pane_.window(), crossInput, false);
+            const auto confirm = quesail::ui::MessageDialog::question(
+                guard->pane_.window(),
+                quesail::trText(QStringLiteral("确认保存表结构")),
+                quesail::trText(QStringLiteral("检测到跨对象引用或需要迁移的依赖对象，是否仍继续保存表结构？")),
+                QMessageBox::Save | QMessageBox::Cancel,
+                QMessageBox::Cancel);
+            if (confirm != QMessageBox::Save) {
+                emit guard->statusChanged(quesail::trText(QStringLiteral("已取消保存表结构")));
+                return;
+            }
+            guard->proceedSave(profileCopy, draft);
+            return;
+        }
+        const auto choice = promptColumnImpactDialog(
+            guard->pane_.window(), localReport, [&crossInput](QWidget *dlgParent) {
+                quesail::desktop::previewTableDesignCrossObjectImpact(dlgParent, crossInput, true);
+            });
         if (choice == ImpactChoice::Cancel) {
             emit guard->statusChanged(quesail::trText(QStringLiteral("已取消保存表结构")));
             return;

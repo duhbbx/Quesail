@@ -72,6 +72,13 @@ struct RexNode {
   compiler::SourceRange origin{};
   compiler::TypeFamily typeFamily = compiler::TypeFamily::Unknown;
   bool nullable = true;
+  std::optional<std::uint8_t> signedIntBits;
+  bool isUnsignedInt = false;
+  bool isAggregateCall = false;
+  bool isWindowCall = false;
+  bool hasSubquery = false;
+  bool isVolatile = false;
+  std::optional<std::size_t> outputColumn;
 };
 
 // Hash-consed expression arena owned by LogicalPlan so logical rewrites and
@@ -101,6 +108,7 @@ struct RexArena {
   bool containsModelRef(RexId id, std::size_t depth = 0) const;
   std::size_t nodeCount(RexId id, std::size_t depth = 0) const;
   bool structurallyEqual(RexId a, RexId b, std::size_t depth = 0) const;
+  bool sameShapeIgnoringMeta(RexId a, RexId b, std::size_t depth = 0) const;
 
   std::string renderSql(
       RexId id, const OptimizerDialectPolicy &policy,

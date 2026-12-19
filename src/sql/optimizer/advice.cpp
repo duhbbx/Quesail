@@ -47,7 +47,7 @@ void inspectAdvice(PlannerContext &c) {
           "行数、NDV、NULL "
           "比例或选择率未完全来自本地统计；成本是当前假设下的相对值，不是实际耗"
           "时。优先核对统计，再判断改写收益。");
-    if (n.kind == RelKind::Join && n.predicates.empty())
+    if (n.kind == RelKind::Join && n.rexPredicates.empty())
       add(AdviceKind::CartesianJoin, n.origin, "连接没有匹配谓词",
           "该关系产生笛卡尔积。确认是否遗漏连接条件；有意组合所有行时应保留。");
     if (p.self.memory > c.options.memoryBytes) {
@@ -99,7 +99,7 @@ void inspectAdvice(PlannerContext &c) {
           return (operand.kind == ExprKind::Call ||
                   operand.kind == ExprKind::Cast) &&
                  !referencedColumns(
-                      c, {q.id, ExprId(&operand - q.expressions.data())})
+                      c, rexForModelExpr(r.logical, q.id, ExprId(&operand - q.expressions.data())))
                       .empty();
         };
         if ((wrappedColumn(left) || wrappedColumn(right)) &&
@@ -134,7 +134,7 @@ void inspectAdvice(PlannerContext &c) {
         work.push_back(relation.condition);
     examined.clear();
     auto addKey = [&](ExprId id, bool equality, SourceRange origin) {
-      auto col = resolveColumn(r.logical, {q.id, id});
+      auto col = resolveColumn(r.logical, rexForModelExpr(r.logical, q.id, id));
       if (!col || col->query != q.id || col->table >= q.tables.size())
         return;
       const auto &t = q.tables[col->table];
@@ -168,8 +168,8 @@ void inspectAdvice(PlannerContext &c) {
            e.value == "<=" || e.value == ">=")) {
         const auto &left = q.expressions.at(e.operands[0]),
                    &right = q.expressions.at(e.operands[1]);
-        auto a = resolveColumn(r.logical, {q.id, e.operands[0]}),
-             b = resolveColumn(r.logical, {q.id, e.operands[1]});
+        auto a = resolveColumn(r.logical, rexForModelExpr(r.logical, q.id, e.operands[0])),
+             b = resolveColumn(r.logical, rexForModelExpr(r.logical, q.id, e.operands[1]));
         const bool join = e.value == "=" && a && b &&
                           (a->query != b->query || a->table != b->table);
         if (scalar(right) || join)
@@ -196,7 +196,7 @@ void inspectAdvice(PlannerContext &c) {
           for (const auto &item : q.orderBy) {
             if (columns.size() >= 3)
               break;
-            if (auto col = resolveColumn(r.logical, {q.id, item.expression})) {
+            if (auto col = resolveColumn(r.logical, rexForModelExpr(r.logical, q.id, item.expression))) {
               if (col->query == q.id && col->table == entry.first &&
                   std::find(columns.begin(), columns.end(), col->name) == columns.end())
                 columns.push_back(col->name);
@@ -215,7 +215,7 @@ void inspectAdvice(PlannerContext &c) {
         for (const auto &proj : q.projections) {
           if (includeCols.size() >= 4)
             break;
-          if (auto col = resolveColumn(r.logical, {q.id, proj.expression})) {
+          if (auto col = resolveColumn(r.logical, rexForModelExpr(r.logical, q.id, proj.expression))) {
             if (col->query == q.id && col->table == entry.first &&
                 std::find(columns.begin(), columns.end(), col->name) == columns.end() &&
                 std::find(includeCols.begin(), includeCols.end(), col->name) == includeCols.end())

@@ -43,6 +43,9 @@ interface QueryEditorToolbarProps {
   onExplain: (analyze: boolean) => void;
   onOptimizeSql: () => void;
   onOpenConvertModal: () => void;
+  onOpenExplainCalibrate?: () => void;
+  onOpenConversionFidelity?: () => void;
+  onOpenLintRulePack?: () => void;
   onOpenHistory: () => void;
   onSubmitTicket: () => void;
 }
@@ -64,6 +67,9 @@ export const QueryEditorToolbar: React.FC<QueryEditorToolbarProps> = ({
   onExplain,
   onOptimizeSql,
   onOpenConvertModal,
+  onOpenExplainCalibrate,
+  onOpenConversionFidelity,
+  onOpenLintRulePack,
   onOpenHistory,
   onSubmitTicket
 }) => {
@@ -82,9 +88,12 @@ export const QueryEditorToolbar: React.FC<QueryEditorToolbarProps> = ({
   const explainMenuItems = useMemo<MenuProps['items']>(
     () => [
       { key: 'explain', label: 'EXPLAIN (预估计划)', onClick: () => onExplain(false) },
-      { key: 'explain-analyze', label: 'EXPLAIN ANALYZE (实际执行采样)', onClick: () => onExplain(true) }
+      { key: 'explain-analyze', label: 'EXPLAIN ANALYZE (实际执行采样)', onClick: () => onExplain(true) },
+      ...(onOpenExplainCalibrate
+        ? [{ type: 'divider' as const }, { key: 'explain-calibrate', label: 'EXPLAIN 代价校准', onClick: onOpenExplainCalibrate }]
+        : [])
     ],
-    [onExplain]
+    [onExplain, onOpenExplainCalibrate]
   );
 
   const moreMenuItems = useMemo<MenuProps['items']>(() => {
@@ -93,12 +102,18 @@ export const QueryEditorToolbar: React.FC<QueryEditorToolbarProps> = ({
       items.push(
         { key: 'expand-star', icon: <UnorderedListOutlined />, label: '展开 *', onClick: onExpandSelectStar },
         { key: 'convert-dialect', icon: <RetweetOutlined />, label: '方言转换', disabled: !hasAsset, onClick: onOpenConvertModal },
+        ...(onOpenConversionFidelity
+          ? [{ key: 'convert-fidelity', icon: <RetweetOutlined />, label: '转换保真报告', onClick: onOpenConversionFidelity }]
+          : []),
+        ...(onOpenLintRulePack
+          ? [{ key: 'lint-rule-pack', icon: <SafetyCertificateOutlined />, label: '团队 Lint 规则包', onClick: onOpenLintRulePack }]
+          : []),
         { type: 'divider' }
       );
     }
     items.push({ key: 'history', icon: <HistoryOutlined />, label: t('workbench.history'), onClick: onOpenHistory });
     return items;
-  }, [supportsSqlTools, hasAsset, onExpandSelectStar, onOpenConvertModal, onOpenHistory, t]);
+  }, [supportsSqlTools, hasAsset, onExpandSelectStar, onOpenConvertModal, onOpenConversionFidelity, onOpenLintRulePack, onOpenHistory, t]);
 
   return (
     <div

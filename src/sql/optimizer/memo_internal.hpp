@@ -31,6 +31,9 @@ struct Estimate {
   bool assumed = false;
 };
 inline bool sameColumn(const ColumnRef &a, const ColumnRef &b);
+inline const ModelExpression &exprAt(const LogicalPlan &plan, QueryId q, ExprId e) {
+  return modelQuery(plan, q).expressions.at(e);
+}
 struct RelDigest {
   RelKind kind = RelKind::Values;
   compiler::QueryId query = 0;
@@ -48,16 +51,15 @@ struct RelDigest {
   std::optional<double> rowLimit, rowOffset;
   std::optional<compiler::TableSampling> sampling;
   std::vector<GroupId> inputGroups;
-  std::vector<ExpressionRef> predicates;
   std::vector<RexId> rexPredicates;
   std::optional<JoinKeyPair> membershipKeys;
   std::optional<JoinKeyPair> correlationKeys;
-  std::vector<ExpressionRef> keys;
+  std::vector<RexId> rexKeys;
   std::vector<IntegerWidening> integerWidenings;
   std::vector<compiler::TypeId> valueTypes;
-  std::vector<std::vector<ExpressionRef>> groupingSets;
+  std::vector<std::vector<RexId>> rexGroupingSets;
   std::vector<WindowGroup> windowGroups;
-  std::vector<ExpressionRef> nonNullWindowSums;
+  std::vector<RexId> nonNullWindowSums;
   std::vector<ColumnRef> outputs;
   std::vector<bool> descending;
   std::vector<std::string> nullOrdering;
@@ -65,9 +67,6 @@ struct RelDigest {
 
   static void hashCombine(std::size_t &seed, std::size_t v) {
     seed ^= v + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2);
-  }
-  static bool sameExpr(const ExpressionRef &a, const ExpressionRef &b) {
-    return a.query == b.query && a.expression == b.expression;
   }
   static bool sameOptDouble(const std::optional<double> &a, const std::optional<double> &b) {
     if (a.has_value() != b.has_value())
@@ -107,28 +106,18 @@ struct RelDigest {
     }
     for (const auto g : inputGroups)
       hashCombine(h, g);
-    for (const auto &p : predicates) {
-      hashCombine(h, p.query);
-      hashCombine(h, p.expression);
-    }
     for (const auto rp : rexPredicates)
       hashCombine(h, rp);
     if (membershipKeys) {
-      hashCombine(h, membershipKeys->left.query);
-      hashCombine(h, membershipKeys->left.expression);
-      hashCombine(h, membershipKeys->right.query);
-      hashCombine(h, membershipKeys->right.expression);
+      hashCombine(h, membershipKeys->left);
+      hashCombine(h, membershipKeys->right);
     }
     if (correlationKeys) {
-      hashCombine(h, correlationKeys->left.query);
-      hashCombine(h, correlationKeys->left.expression);
-      hashCombine(h, correlationKeys->right.query);
-      hashCombine(h, correlationKeys->right.expression);
+      hashCombine(h, correlationKeys->left);
+      hashCombine(h, correlationKeys->right);
     }
-    for (const auto &k : keys) {
-      hashCombine(h, k.query);
-      hashCombine(h, k.expression);
-    }
+    for (const auto rk : rexKeys)
+      hashCombine(h, rk);
     for (const auto &w : integerWidenings) {
       hashCombine(h, w.ordinal);
       hashCombine(h, w.source);
@@ -136,24 +125,18 @@ struct RelDigest {
     }
     for (const auto t : valueTypes)
       hashCombine(h, t);
-    for (const auto &gs : groupingSets) {
+    for (const auto &gs : rexGroupingSets) {
       hashCombine(h, gs.size());
-      for (const auto &r : gs) {
-        hashCombine(h, r.query);
-        hashCombine(h, r.expression);
-      }
+      for (const auto r : gs)
+        hashCombine(h, r);
     }
     for (const auto &wg : windowGroups) {
       hashCombine(h, wg.ordered ? 1 : 0);
-      for (const auto &r : wg.functions) {
-        hashCombine(h, r.query);
-        hashCombine(h, r.expression);
-      }
+      for (const auto r : wg.functions)
+        hashCombine(h, r);
     }
-    for (const auto &z : nonNullWindowSums) {
-      hashCombine(h, z.query);
-      hashCombine(h, z.expression);
-    }
+    for (const auto z : nonNullWindowSums)
+      hashCombine(h, z);
     for (const auto &o : outputs) {
       hashCombine(h, o.query);
       hashCombine(h, o.table);
@@ -169,18 +152,17 @@ struct RelDigest {
   std::size_t approxBytes() const {
     std::size_t total = sizeof(RelDigest) +
                         inputGroups.size() * sizeof(GroupId) +
-                        predicates.size() * sizeof(ExpressionRef) +
                         rexPredicates.size() * sizeof(RexId) +
-                        keys.size() * sizeof(ExpressionRef) +
+                        rexKeys.size() * sizeof(RexId) +
                         integerWidenings.size() * sizeof(IntegerWidening) +
                         valueTypes.size() * sizeof(compiler::TypeId) +
-                        nonNullWindowSums.size() * sizeof(ExpressionRef) +
+                        nonNullWindowSums.size() * sizeof(RexId) +
                         outputs.size() * (sizeof(ColumnRef) + 16) +
                         descending.size();
-    for (const auto &gs : groupingSets)
-      total += gs.size() * sizeof(ExpressionRef);
+    for (const auto &gs : rexGroupingSets)
+      total += gs.size() * sizeof(RexId);
     for (const auto &wg : windowGroups)
-      total += wg.functions.size() * sizeof(ExpressionRef);
+      total += wg.functions.size() * sizeof(RexId);
     for (const auto &n : nullOrdering)
       total += sizeof(std::string) + n.size();
     return total;
@@ -198,7 +180,9 @@ struct RelDigest {
         !sameOptDouble(rowLimit, other.rowLimit) || !sameOptDouble(rowOffset, other.rowOffset) ||
         inputGroups != other.inputGroups || valueTypes != other.valueTypes ||
         descending != other.descending || nullOrdering != other.nullOrdering ||
-        rexPredicates != other.rexPredicates)
+        rexPredicates != other.rexPredicates || rexKeys != other.rexKeys ||
+        rexGroupingSets != other.rexGroupingSets ||
+        nonNullWindowSums != other.nonNullWindowSums)
       return false;
     if (sampling.has_value() != other.sampling.has_value())
       return false;
@@ -206,21 +190,15 @@ struct RelDigest {
                      sampling->milliPercent != other.sampling->milliPercent ||
                      sampling->repeatable != other.sampling->repeatable))
       return false;
-    if (predicates.size() != other.predicates.size() ||
-        !std::equal(predicates.begin(), predicates.end(), other.predicates.begin(), sameExpr))
-      return false;
     if (membershipKeys.has_value() != other.membershipKeys.has_value())
       return false;
-    if (membershipKeys && (!sameExpr(membershipKeys->left, other.membershipKeys->left) ||
-                           !sameExpr(membershipKeys->right, other.membershipKeys->right)))
+    if (membershipKeys && (membershipKeys->left != other.membershipKeys->left ||
+                           membershipKeys->right != other.membershipKeys->right))
       return false;
     if (correlationKeys.has_value() != other.correlationKeys.has_value())
       return false;
-    if (correlationKeys && (!sameExpr(correlationKeys->left, other.correlationKeys->left) ||
-                            !sameExpr(correlationKeys->right, other.correlationKeys->right)))
-      return false;
-    if (keys.size() != other.keys.size() ||
-        !std::equal(keys.begin(), keys.end(), other.keys.begin(), sameExpr))
+    if (correlationKeys && (correlationKeys->left != other.correlationKeys->left ||
+                            correlationKeys->right != other.correlationKeys->right))
       return false;
     if (integerWidenings.size() != other.integerWidenings.size() ||
         !std::equal(integerWidenings.begin(), integerWidenings.end(), other.integerWidenings.begin(),
@@ -228,27 +206,13 @@ struct RelDigest {
                       return a.ordinal == b.ordinal && a.source == b.source && a.target == b.target;
                     }))
       return false;
-    if (groupingSets.size() != other.groupingSets.size())
-      return false;
-    for (std::size_t i = 0; i < groupingSets.size(); ++i) {
-      if (groupingSets[i].size() != other.groupingSets[i].size() ||
-          !std::equal(groupingSets[i].begin(), groupingSets[i].end(),
-                      other.groupingSets[i].begin(), sameExpr))
-        return false;
-    }
     if (windowGroups.size() != other.windowGroups.size())
       return false;
     for (std::size_t i = 0; i < windowGroups.size(); ++i) {
       if (windowGroups[i].ordered != other.windowGroups[i].ordered ||
-          windowGroups[i].functions.size() != other.windowGroups[i].functions.size() ||
-          !std::equal(windowGroups[i].functions.begin(), windowGroups[i].functions.end(),
-                      other.windowGroups[i].functions.begin(), sameExpr))
+          windowGroups[i].functions != other.windowGroups[i].functions)
         return false;
     }
-    if (nonNullWindowSums.size() != other.nonNullWindowSums.size() ||
-        !std::equal(nonNullWindowSums.begin(), nonNullWindowSums.end(),
-                    other.nonNullWindowSums.begin(), sameExpr))
-      return false;
     if (outputs.size() != other.outputs.size() ||
         !std::equal(outputs.begin(), outputs.end(), other.outputs.begin(), sameColumn))
       return false;
@@ -393,7 +357,7 @@ struct Truth {
 
 struct JoinGraph {
   std::vector<RelId> scans;
-  std::vector<ExpressionRef> conditions;
+  std::vector<RexId> conditions;
   std::array<JoinMask,std::size_t{1}<<maxJoinSearchInputs> originalLeft{};
   std::array<JoinMask,64> tableMasks{};
   std::size_t preservedOuterInputs=0;
@@ -441,8 +405,8 @@ class Memo {
   bool knownNullFraction(const ColumnRef &col);
   double nullFraction(const ColumnRef &col);
   const ColumnStatistics *findColumnStats(const ColumnRef &col);
-  std::optional<double> numericLiteral(ExpressionRef ref) const;
-  std::optional<std::string> literalKey(ExpressionRef ref) const;
+  std::optional<double> numericLiteral(RexId ref) const;
+  std::optional<std::string> literalKey(RexId ref) const;
   static double histogramCdf(const ColumnStatistics &cs, double value, bool inclusive);
   std::optional<double> mcvEqualitySelectivity(const ColumnRef &col,
                                                const std::string &key,
@@ -454,14 +418,14 @@ class Memo {
                                                   double nonNull,
                                                   bool &assumed);
   std::optional<double> advancedColumnPredicateSelectivity(
-      const ColumnRef &col, const std::string &op, ExpressionRef litRef, bool &assumed);
+      const ColumnRef &col, const std::string &op, RexId litRef, bool &assumed);
   bool nullConstant(const ModelExpression &e) const;
   std::optional<bool> standardNullEquality(QueryId id) const;
-  std::optional<int> constantPredicate(ExpressionRef ref, std::size_t depth,
+  std::optional<int> constantPredicate(QueryId qid, ExprId eid, std::size_t depth,
                                        std::size_t &visits);
-  std::optional<int> constantPredicate(ExpressionRef ref);
-  Truth truth(ExpressionRef ref, std::size_t depth = 0);
-  std::pair<double, bool> selectivity(ExpressionRef ref);
+  std::optional<int> constantPredicate(RexId ref);
+  Truth truth(RexId ref, std::size_t depth = 0);
+  std::pair<double, bool> selectivity(RexId ref);
   Truth rexTruth(RexId id, const std::vector<ColumnRef> &inputOutputs, std::size_t depth = 0);
   Truth rexAndTruth(const std::vector<RexId> &flatTerms, const std::vector<ColumnRef> &inputOutputs,
                     std::size_t depth = 0);
@@ -478,30 +442,30 @@ class Memo {
   bool contained(const std::vector<ColumnRef> &refs,
                  const std::set<std::pair<QueryId, std::size_t>> &subset);
   bool inner(const RelNode &n) const;
-  bool safe(const std::vector<ExpressionRef> &predicates);
-  RelId filterInput(const RelNode &owner, RelId input, std::vector<ExpressionRef> predicates);
+  bool safe(const std::vector<RexId> &predicates);
+  RelId filterInput(const RelNode &owner, RelId input, std::vector<RexId> predicates);
   void pushJoinCondition(GroupId group, RelId id, const RelNode &join);
   bool orderedJoinOutputs(const RelNode &join) const;
   bool verifiedGraphScan(const RelNode &relation,QueryId queryId);
   JoinMask collectJoinTree(RelId id,QueryId queryId,JoinGraph &graph,std::size_t depth=0,
                            bool preserveOuter=false);
-  std::optional<JoinMask> joinConditionInputs(ExpressionRef ref,const JoinGraph &graph,
+  std::optional<JoinMask> joinConditionInputs(RexId ref,const JoinGraph &graph,
                                              std::size_t &visits,std::size_t depth=0);
-  std::vector<ExpressionRef> outputBindings(const RelNode &root);
+  std::vector<RexId> outputBindings(const RelNode &root);
   std::optional<std::vector<std::vector<ColumnRef>>> joinProjection(
       const RelNode &root,const JoinGraph &graph,const std::vector<JoinSearchTerm> &terms);
   void reorderJoinGraph(GroupId group,RelId id,const RelNode &root);
   void extractJoinFilter(GroupId group,RelId id,const RelNode &join);
   void transposeJoinProjection(GroupId group,RelId id,const RelNode &relation);
-  ExpressionRef booleanExpression(QueryId queryId,SourceRange origin,TypeId type,
-                                  ExprKind kind,std::string operation,std::vector<ExprId> operands);
-  bool wideningKey(ExpressionRef ref,const RelNode &source);
-  std::optional<ColumnRef> appendPrivateField(QueryId queryId,ExpressionRef value,std::string_view prefix);
+  RexId booleanExpression(QueryId queryId,SourceRange origin,TypeId type,
+                          ExprKind kind,std::string operation,std::vector<ExprId> operands);
+  bool wideningKey(RexId ref,const RelNode &source);
+  std::optional<ColumnRef> appendPrivateField(QueryId queryId,RexId value,std::string_view prefix);
   void pushComputedEquality(GroupId group,RelId id,const RelNode &operation);
   void groupConstantWithDummyRow(GroupId group,RelId id,const RelNode &project);
   void expandNullSafeConditions(GroupId group,RelId id,const RelNode &relation);
   void splitDisjunctiveJoin(GroupId group,RelId id,const RelNode &join);
-  std::vector<ExpressionRef> conjuncts(ExpressionRef ref);
+  std::vector<RexId> conjuncts(RexId ref);
   void inferDisjunctFilters(GroupId group,RelId id,const RelNode &owner);
   void splitFullJoin(GroupId group,RelId id,const RelNode &join);
   std::optional<TypeId> outputType(const RelNode &relation, std::size_t ordinal) const;

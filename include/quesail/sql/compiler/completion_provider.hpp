@@ -17,11 +17,30 @@ namespace quesail::sql::compiler {
 
 enum class CompletionStage : std::uint8_t {
   PreDispatch,
+  EarlySite,
+  ClauseGrammar,
+  PredicateOperator,
+  TailContinuation,
+  CstClause,
   ScopeSymbols,
+  ScopeSymbol = ScopeSymbols,
   JoinHints,
+  DialectKeyword,
   DialectPack,
   Snippets,
   Fallback
+};
+
+enum class CompletionGrammarHook : std::uint8_t {
+  EarlySite,
+  DialectColumnWildcard,
+  ObjectDdl,
+  RowOrdinality,
+  PredicateOperator,
+  SelectContinuation,
+  AdditiveTailProbe,
+  CstClauseRouter,
+  DialectKeyword
 };
 
 enum class CompletionSiteKind : std::uint8_t {
@@ -54,8 +73,8 @@ struct CompletionVisibleRelation {
 };
 
 struct CompletionContext {
-  Dialect dialect = Dialect::PostgreSQL;
-  DialectProfile profile{Dialect::PostgreSQL, SqlExtension::None};
+  Dialect dialect{};
+  DialectProfile profile{};
   const DialectSpec *spec = nullptr;
   std::string_view source;
   std::size_t cursor = 0;
@@ -115,6 +134,10 @@ public:
     (void)name;
     return true;
   }
+  virtual bool invokeGrammarHook(CompletionGrammarHook hook) {
+    (void)hook;
+    return false;
+  }
   virtual void checkBudget() const {}
 
   void claim() noexcept { claimed_ = true; }
@@ -167,6 +190,28 @@ public:
 
   static std::string_view stageName(CompletionStage stage) noexcept;
 
+  struct ExpectedTypeHint {
+    ValueType valueType = ValueType::Unknown;
+    TypeFamily typeFamily = TypeFamily::Unknown;
+    std::string reason;
+    bool strictNumeric = false;
+    bool booleanContext = false;
+    bool stringContext = false;
+    bool temporalContext = false;
+    int argIndex = -1;
+
+    bool hasHint() const noexcept {
+      return valueType != ValueType::Unknown ||
+             typeFamily != TypeFamily::Unknown ||
+             strictNumeric || booleanContext || stringContext || temporalContext;
+    }
+  };
+
+  ExpectedTypeHint inferExpectedType(const CompletionContext &ctx) const;
+  void rankCandidates(const ExpectedTypeHint &hint,
+                      std::vector<CompletionItem> &items,
+                      std::string_view prefix = {}) const;
+
 private:
   CompletionProviderRegistry() = default;
 
@@ -180,5 +225,27 @@ private:
   mutable std::mutex mutex_;
   std::vector<Entry> providers_;
 };
+
+using ExpectedTypeHint = CompletionProviderRegistry::ExpectedTypeHint;
+
+struct ProceduralLocalSymbol {
+  std::string name;
+  std::string sqlTypeName;
+  ValueType valueType = ValueType::Unknown;
+  TypeFamily typeFamily = TypeFamily::Unknown;
+  CompletionKind kind = CompletionKind::Variable;
+  bool isParameter = false;
+  bool isOutput = false;
+  bool isCursor = false;
+  bool isIterator = false;
+};
+
+ExpectedTypeHint inferExpectedCompletionType(const CompletionContext &ctx);
+void applyExpectedTypeRanking(const ExpectedTypeHint &hint,
+                              std::vector<CompletionItem> &items,
+                              std::string_view prefix = {});
+std::vector<ProceduralLocalSymbol> extractProceduralLocalSymbols(
+    const CompletionContext &ctx);
+void registerProceduralLocalSymbolProvider(CompletionProviderRegistry &registry);
 
 } // namespace quesail::sql::compiler

@@ -24,21 +24,14 @@ import { CodeMirrorEditor, formatSqlQuick } from '../CodeMirrorEditor';
 import { expandStatementStars, findAllStarExpansionsInStatement, findProjectionStarOffsets } from '../../utils/sqlStarExpand';
 import { getGrantedDatabases, getGrantedSchemas, isDatabaseAllowedByGrants, isSchemaAllowedByGrants, resolvePreferredDatabase } from '../../utils/assetScope';
 import { pickPreferredSchema, resolveContextSelectorMode, resolveEngineProfile, canWriteAssetDirectly } from '../../utils/engineProfiles';
-import {
-  loadSavedParamBindings,
-  saveParamBindings,
-  scanSqlParameters,
-  substituteSqlParameters
-} from '../../utils/sqlParameters';
+import { loadSavedParamBindings, saveParamBindings, scanSqlParameters, substituteSqlParameters } from '../../utils/sqlParameters';
 import { inferChangeTicketKind } from '../../utils/ticketKinds';
 import { DbDriverIcon } from '../DbDriverIcon';
 import { EnvBadge } from '../EnvBadge';
 import { VirtualResultGrid } from '../VirtualResultGrid';
 import { CellInspectorDrawer } from './CellInspectorDrawer';
-import { InlineAiRewriteModal } from './InlineAiRewriteModal';
 import { QueryEditorToolbar } from './QueryEditorToolbar';
-import { ResultSetCompareModal, type CompareResultCandidate } from './ResultSetCompareModal';
-import { ShareSnapshotModal } from './ShareSnapshotModal';
+import { QueryTabKernelOverlays, wrapStatementsInTransaction } from './QueryTabKernelOverlays';
 import { SqlOutlinePanel } from './SqlOutlinePanel';
 import { ResultChartView } from './ResultChartView';
 import { VisualExplainView } from './VisualExplainView';
@@ -74,21 +67,6 @@ function isMutatingSqlStatement(sqlText: string): boolean {
     .replace(/^\s*(?:--[^\n]*\n|\/\*[\s\S]*?\*\/\s*)*/g, '')
     .trim();
   return /^(INSERT|UPDATE|DELETE|MERGE|REPLACE|UPSERT|CREATE|ALTER|DROP|TRUNCATE|RENAME)\b/i.test(stripped);
-}
-
-function wrapStatementsInTransaction(stmts: string[], driverKey?: string): string {
-  const cleaned = stmts.map((s) => s.trim().replace(/;+\s*$/, '') + ';').join('\n');
-  const d = (driverKey || '').toLowerCase();
-  if (d.includes('mysql') || d.includes('maria') || d.includes('tidb')) {
-    return `START TRANSACTION;\n${cleaned}\nCOMMIT;`;
-  }
-  if (d.includes('sqlserver') || d.includes('mssql')) {
-    return `BEGIN TRANSACTION;\n${cleaned}\nCOMMIT TRANSACTION;`;
-  }
-  if (d.includes('oracle') || d.includes('dameng') || d === 'dm' || d === 'dm8') {
-    return `${cleaned}\nCOMMIT;`;
-  }
-  return `BEGIN;\n${cleaned}\nCOMMIT;`;
 }
 
 const SQL_SNIPPETS: Array<{ key: string; label: string; sql: string }> = [
@@ -173,6 +151,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   const [compareOpen, setCompareOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [inlineAiOpen, setInlineAiOpen] = useState(false);
+  const [kernelOverlays, setKernelOverlays] = useState({ calibrationOpen: false, fidelityOpen: false, rulePackOpen: false });
 
   const [policyReport, setPolicyReport] = useState<PolicyCheckResponse | null>(null);
   const [policyModalOpen, setPolicyModalOpen] = useState(false);
@@ -209,13 +188,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   const [rowInspectIdx, setRowInspectIdx] = useState(0);
 
   // SQL Parameter Binding Modal state
-  const [paramModal, setParamModal] = useState<{
-    open: boolean;
-    rawSql: string;
-    params: string[];
-    values: Record<string, string>;
-    autoQuote: boolean;
-  }>({ open: false, rawSql: '', params: [], values: {}, autoQuote: true });
+  const [paramModal, setParamModal] = useState<{ open: boolean; rawSql: string; params: string[]; values: Record<string, string>; autoQuote: boolean; }>({ open: false, rawSql: '', params: [], values: {}, autoQuote: true });
 
   // C++ SQL Optimizer Drawer state
   const [optimizerOpen, setOptimizerOpen] = useState(false);
@@ -1604,6 +1577,9 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         onExplain={(analyze) => void handleExplain(analyze)}
         onOptimizeSql={() => void handleOptimizeSql()}
         onOpenConvertModal={handleOpenConvertModal}
+        onOpenExplainCalibrate={() => setKernelOverlays((s) => ({ ...s, calibrationOpen: true }))}
+        onOpenConversionFidelity={() => setKernelOverlays((s) => ({ ...s, fidelityOpen: true }))}
+        onOpenLintRulePack={() => setKernelOverlays((s) => ({ ...s, rulePackOpen: true }))}
         onOpenHistory={onOpenHistory}
         onSubmitTicket={() =>
           openTicketModal({
@@ -2620,92 +2596,32 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         </Space>
       </Modal>
 
-      <Modal
-        title={`手动事务脚本预览 (${txStagedSqls.length} 条写入语句)`}
-        open={txPreviewOpen}
-        width={720}
-        onCancel={() => setTxPreviewOpen(false)}
-        footer={[
-          <Button key="close" onClick={() => setTxPreviewOpen(false)}>
-            关闭
-          </Button>,
-          <Button
-            key="rollback"
-            danger
-            onClick={() => {
-              setTxPreviewOpen(false);
-              handleRollbackManualTx();
-            }}
-          >
-            ROLLBACK 回滚
-          </Button>,
-          <Button
-            key="commit"
-            type="primary"
-            loading={txCommitting}
-            onClick={() => {
-              setTxPreviewOpen(false);
-              void handleCommitManualTx();
-            }}
-          >
-            COMMIT 提交
-          </Button>
-        ]}
-      >
-        <div style={{ height: 280, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          <CodeMirrorEditor
-            value={wrapStatementsInTransaction(txStagedSqls, asset?.driverKey)}
-            language="sql"
-            dialect={asset?.driverKey}
-            readOnly
-          />
-        </div>
-      </Modal>
-
-      <InlineAiRewriteModal
-        open={inlineAiOpen}
-        onClose={() => setInlineAiOpen(false)}
+      <QueryTabKernelOverlays
+        state={kernelOverlays}
+        onCloseCalibration={() => setKernelOverlays((s) => ({ ...s, calibrationOpen: false }))}
+        onCloseFidelity={() => setKernelOverlays((s) => ({ ...s, fidelityOpen: false }))}
+        onCloseRulePack={() => setKernelOverlays((s) => ({ ...s, rulePackOpen: false }))}
         asset={asset}
         database={database}
         schema={schema}
+        sql={sql}
         selectedSql={selectedSql}
-        fullSql={sql}
-        onApplySql={(rewritten, replaceSelection) => {
-          if (replaceSelection && selectedSql && sql.includes(selectedSql)) {
-            onChangeSql(sql.replace(selectedSql, rewritten));
-          } else {
-            onChangeSql(rewritten);
-          }
-          message.success('已应用 AI 改写 SQL');
-        }}
-      />
-      <ResultSetCompareModal
-        open={compareOpen}
-        onClose={() => setCompareOpen(false)}
-        candidates={[
-          ...resultSets.map<CompareResultCandidate>((rs, i) => ({
-            id: `result-${i}`,
-            label: rs.title || `结果 ${i + 1}`,
-            result: rs
-          })),
-          ...pinnedResults.map<CompareResultCandidate>((p) => ({
-            id: p.id,
-            label: `固定 · ${p.title}`,
-            result: p.set
-          }))
-        ]}
-      />
-      <ShareSnapshotModal
-        open={shareOpen}
-        onClose={() => setShareOpen(false)}
-        defaultTitle={`${asset?.assetName || '查询'} 结果快照`}
-        assetName={asset?.assetName}
-        envTier={asset?.envTier}
-        payload={
-          activeResultSet
-            ? { ...activeResultSet, rows: activeResultSet.rows.slice(0, 200), truncated: activeResultSet.truncated || activeResultSet.rows.length > 200 }
-            : null
-        }
+        onApplySql={onChangeSql}
+        txPreviewOpen={txPreviewOpen}
+        txStagedSqls={txStagedSqls}
+        txCommitting={txCommitting}
+        onCloseTxPreview={() => setTxPreviewOpen(false)}
+        onRollbackManualTx={handleRollbackManualTx}
+        onCommitManualTx={() => { void handleCommitManualTx(); }}
+        inlineAiOpen={inlineAiOpen}
+        onCloseInlineAi={() => setInlineAiOpen(false)}
+        compareOpen={compareOpen}
+        onCloseCompare={() => setCompareOpen(false)}
+        resultSets={resultSets}
+        pinnedResults={pinnedResults}
+        shareOpen={shareOpen}
+        onCloseShare={() => setShareOpen(false)}
+        activeResultSet={activeResultSet}
       />
     </div>
   );

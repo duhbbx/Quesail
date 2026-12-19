@@ -31,10 +31,22 @@ std::string_view CompletionProviderRegistry::stageName(CompletionStage stage) no
   switch (stage) {
   case CompletionStage::PreDispatch:
     return "pre_dispatch";
+  case CompletionStage::EarlySite:
+    return "early_site";
+  case CompletionStage::ClauseGrammar:
+    return "clause_grammar";
+  case CompletionStage::PredicateOperator:
+    return "predicate_operator";
+  case CompletionStage::TailContinuation:
+    return "tail_continuation";
+  case CompletionStage::CstClause:
+    return "cst_clause";
   case CompletionStage::ScopeSymbols:
     return "scope_symbols";
   case CompletionStage::JoinHints:
     return "join_hints";
+  case CompletionStage::DialectKeyword:
+    return "dialect_keyword";
   case CompletionStage::DialectPack:
     return "dialect_pack";
   case CompletionStage::Snippets:
@@ -118,6 +130,17 @@ bool CompletionProviderRegistry::runStage(
     if (sink.isClaimed()) break;
   }
   return anyActivity;
+}
+
+CompletionProviderRegistry::ExpectedTypeHint
+CompletionProviderRegistry::inferExpectedType(const CompletionContext &ctx) const {
+  return inferExpectedCompletionType(ctx);
+}
+
+void CompletionProviderRegistry::rankCandidates(const ExpectedTypeHint &hint,
+                                                std::vector<CompletionItem> &items,
+                                                std::string_view prefix) const {
+  applyExpectedTypeRanking(hint, items, prefix);
 }
 
 } // namespace quesail::sql::compiler

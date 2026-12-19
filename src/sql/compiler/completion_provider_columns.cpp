@@ -266,8 +266,8 @@ void Completer::outputAliases() {
     }
     const bool grouping = aliasClause == AliasClause::GroupBy;
     const bool having = aliasClause == AliasClause::Having;
-    const bool oracleGrouping = dialect == Dialect::Oracle && (grouping || having);
-    const bool nativePg = dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None;
+    const bool oracleGrouping = dialectMatches(dialect, DialectCompletionTag::Oracle) && (grouping || having);
+    const bool nativePg = dialectMatches(dialect, DialectCompletionTag::PostgreSql) && options.language.extension == SqlExtension::None;
     const bool expressionGrouping = oracleGrouping || (mysql(dialect) && (grouping || having)) ||
                                     (nativePg && grouping);
     const bool oraclePositions = oracleGrouping && grouping && !quotedPrefix &&
@@ -319,7 +319,7 @@ void Completer::outputAliases() {
       for (const auto &table : cursorQuery->tables) {
         stop();
         if (!table.definition || !table.definition->complete) {
-          if (dialect != Dialect::MySQL || options.language.extension != SqlExtension::None) return;
+          if (!dialectMatches(dialect, DialectCompletionTag::MySql) || options.language.extension != SqlExtension::None) return;
           const auto alias = table.alias.empty() && !table.name.empty() ? table.name.back() : table.alias;
           partialSources.insert(relationKey(alias));
         }
@@ -397,7 +397,7 @@ auto Completer::matchesTablePath(const ModelTable &table, const std::string &ali
     const auto equal = [&](const std::string &a, const std::string &b) {
       return relationKey(a) == relationKey(b) || (catalog && catalog->relationNameEquals(a, b));
     };
-    if (dialect == Dialect::Trino && count > 1)
+    if (dialectMatches(dialect, DialectCompletionTag::Trino) && count > 1)
       return detail::matchesTrinoTablePath(table, names, parts, count, equal);
     if (names.olapCatalogs && (count == 2 || count == 3)) {
       const auto path = detail::olapTablePath(table, &names);
@@ -409,7 +409,7 @@ auto Completer::matchesTablePath(const ModelTable &table, const std::string &ali
       const auto owner = detail::baseTableOwner(dialect, options.language.extension, table);
       if (!owner.empty() && equal(parts.front(), std::string(owner))) return true;
     }
-    if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None && count == 2 &&
+    if (dialectMatches(dialect, DialectCompletionTag::Oracle) && options.language.extension == SqlExtension::None && count == 2 &&
         oracleSchemaQualifiedRelation(table, {parts[0], parts[1]})) return true;
     return table.alias.empty() && count == table.name.size() &&
            std::equal(parts.begin(), parts.begin() + count, table.name.begin(), equal);
@@ -433,7 +433,7 @@ void Completer::columns() {
         const auto &name = row.names[i];
         if (!name.empty() && counts.at(asciiUpper(name)) == 1)
           add(name, spelling(name, quotedPrefix),
-              std::string(dialect == Dialect::Trino ? "Trino ROW field · " : "Struct field · ") +
+              std::string(dialectMatches(dialect, DialectCompletionTag::Trino) ? "Trino ROW field · " : "Struct field · ") +
                   (i < row.fields.size() ? std::string(valueTypeName(valueCategory(row.fields.at(i)))) : std::string("field")),
               CompletionKind::Column, 160);
       }
@@ -488,10 +488,10 @@ void Completer::columns() {
     const auto matches = [&](const VisibleRelation &relation, const std::vector<std::string> &parts,
                              std::size_t count) {
       // INSERTED and DELETED have grammar-defined names even in CS databases.
-      if (count == 1 && dialect == Dialect::SQLServer && relation.table.pseudo)
+      if (count == 1 && dialectMatches(dialect, DialectCompletionTag::SqlServer) && relation.table.pseudo)
         return fold(parts.front()) == fold(relation.alias);
       if (count == 1)
-        return (dialect != Dialect::PostgreSQL || relation.owner.empty()) &&
+        return (!dialectMatches(dialect, DialectCompletionTag::PostgreSql) || relation.owner.empty()) &&
                (relationKey(parts.front()) == relationKey(relation.alias) ||
                 (catalog && catalog->relationNameEquals(parts.front(), relation.alias)));
       return matchesTablePath(relation.table, relation.alias, parts, count);
@@ -580,7 +580,7 @@ void Completer::columns() {
         // Use unverified names only for expression suggestions, never for
         // target lists, star expansion, full text indexes or writable fields.
         const auto &source = relation.table;
-        const bool oracleAlias = dialect == Dialect::Oracle && options.language.extension == SqlExtension::None &&
+        const bool oracleAlias = dialectMatches(dialect, DialectCompletionTag::Oracle) && options.language.extension == SqlExtension::None &&
             qualifier.size() == 1 && !source.alias.empty() && !source.oracleDatabaseLink &&
             source.oracleSynonym == OracleSynonymResolution::None && !source.oracleRowSource &&
             !source.oracleFlashback && !source.pivot && !source.unpivot && !source.rowMatch;
@@ -606,10 +606,10 @@ void Completer::columns() {
       }
       const bool qualifiedOnly = relation.table.rowVersion ||
           (relation.table.pseudo && relation.alias == "excluded" &&
-           (dialect == Dialect::SQLite || dialect == Dialect::PostgreSQL));
+           (dialectMatches(dialect, DialectCompletionTag::Sqlite) || dialectMatches(dialect, DialectCompletionTag::PostgreSql)));
       // PostgreSQL permits duplicate output labels. Qualifying such a
       // label by this same relation still leaves an ambiguous reference.
-      const bool checkLabels = dialect == Dialect::PostgreSQL &&
+      const bool checkLabels = dialectMatches(dialect, DialectCompletionTag::PostgreSql) &&
           (relation.table.query || !relation.table.columnAliases.empty());
       std::map<std::string_view, std::size_t> positions;
       const auto primary = !relation.table.query && !relation.table.pseudo &&
@@ -654,7 +654,7 @@ void Completer::columns() {
                            false, false, keyField, idxField, colFamily});
       }
     }
-    const bool sqliteSharedSource = dialect == Dialect::SQLite && qualifier.size() == 1 &&
+    const bool sqliteSharedSource = dialectMatches(dialect, DialectCompletionTag::Sqlite) && qualifier.size() == 1 &&
         !visible.empty() && visible.front().depth == 0 && !visible.front().owner.empty() &&
         std::all_of(visible.begin(), visible.end(), [&](const auto &relation) {
           return relation.depth || key(relation.alias) == key(qualifier.front());

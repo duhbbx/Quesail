@@ -18,10 +18,6 @@ inline bool same(const ColumnRef &a, const ColumnRef &b) {
 inline bool columns(const std::vector<ColumnRef> &a, const std::vector<ColumnRef> &b) {
   return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), same);
 }
-inline bool expressions(const std::vector<ExpressionRef> &a, const std::vector<ExpressionRef> &b) {
-  return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(),
-      [](const auto &x, const auto &y) { return x.query == y.query && x.expression == y.expression; });
-}
 
 enum class SqlTruth { False, Unknown, True };
 inline constexpr unsigned truthBit(SqlTruth value) { return 1u << static_cast<unsigned>(value); }
@@ -47,7 +43,7 @@ struct VerifiedSetArm {
 };
 struct SetFilterArm {
   RelId scan;
-  std::vector<ExpressionRef> projection, predicates;
+  std::vector<RexId> projection, predicates;
 };
 enum class ProjectionFilterPath { Direct, Sort, Window };
 struct JoinComparison {
@@ -77,12 +73,12 @@ class HepPlanner {
   compiler::TypeId outputType(RelId id,std::size_t ordinal,std::size_t depth=0);
   void preserveValuesTypes(RelId original,RelNode &values);
   bool literalLimit(const RelNode &n) const;
-  std::optional<Binding> columnIdentity(ExpressionRef ref,std::size_t depth=0);
+  std::optional<Binding> columnIdentity(RexId ref,std::size_t depth=0);
   RelId removeDependentGroupKeys(RelId id, const RelNode &aggregate, const RelNode &input);
   RelId removeSingletonAggregate(RelId id, RelNode project);
   RelId filterCaseAggregates(RelId id, RelNode project);
-  std::string nativeUnaryAggregate(ExpressionRef ref) const;
-  std::string nativeExtremum(ExpressionRef ref) const;
+  std::string nativeUnaryAggregate(RexId ref) const;
+  std::string nativeExtremum(RexId ref) const;
   RelId reduceGroupKeyExtrema(RelId id,RelNode project);
   RelId moveGlobalAggregateFilter(RelId id,RelNode project);
   RelId mergeAggregateProject(RelId id,RelNode project);
@@ -92,21 +88,21 @@ class HepPlanner {
   RelId mergeExtremumAggregates(RelId id, const RelNode &project);
   RelId reduceBigintAverage(RelId id,const RelNode &project);
   RelId splitGroupingSets(RelId id, const RelNode &project);
-  bool pureSortKey(ExpressionRef ref,std::size_t depth=0);
-  bool fixedLiteral(ExpressionRef ref, std::size_t depth = 0);
+  bool pureSortKey(RexId ref,std::size_t depth=0);
+  bool fixedLiteral(RexId ref, std::size_t depth = 0);
   RelId mergeDirectProjections(RelId id, const RelNode &outer);
   bool exactValuesType(const compiler::SqlType &type) const;
-  bool valuesPredicate(ExpressionRef ref, const RelNode &input, std::size_t depth = 0);
+  bool valuesPredicate(RexId ref, const RelNode &input, std::size_t depth = 0);
   RelId reduceValues(RelId id, const RelNode &operation);
   std::optional<std::map<Binding,compiler::ExprId>> columnsFixedByFilter(RelId input, compiler::QueryId query);
   RelId pullUpConstantGroupKeys(RelId id,const RelNode &project);
   RelId removeConstantSortKeys(RelId id, const RelNode &sort);
   bool pureSortKeys(const RelNode &n);
-  bool scalarType(ExpressionRef ref) const;
-  std::optional<unsigned> postgresPredicateOnNullSide(ExpressionRef ref, std::size_t nullSide,
+  bool scalarType(RexId ref) const;
+  std::optional<unsigned> postgresPredicateOnNullSide(RexId ref, std::size_t nullSide,
       std::size_t otherSide, std::size_t &visited, std::size_t depth = 0);
   RelId simplifyOuterJoin(RelId id, const RelNode &filter, RelNode join);
-  std::optional<RelNode> membershipPreFilter(const RelNode &where,ExpressionRef selected);
+  std::optional<RelNode> membershipPreFilter(const RelNode &where,RexId selected);
   RelId decorrelateExists(RelId id, const RelNode &where);
   RelId decorrelateOrSubquery(RelId id, const RelNode &where);
   RelId unnestDependentJoin(RelId id, const RelNode &node);
@@ -148,7 +144,7 @@ class HepPlanner {
   static bool containsOutput(const RelNode &node, const ColumnRef &column);
   RelId pruneSetInput(RelId id, const RelNode &set);
   RelId deriveJoinNullFilters(RelId id, RelNode join);
-  std::optional<JoinComparison> transitiveComparison(ExpressionRef ref);
+  std::optional<JoinComparison> transitiveComparison(RexId ref);
   RelId removeDuplicatePredicates(RelId id, const RelNode &filter);
   RelId removeWeakerIntegerBounds(RelId id, const RelNode &filter);
   RelId narrowIntegerPointSets(RelId id, const RelNode &filter);
@@ -156,7 +152,7 @@ class HepPlanner {
   RelId applyRexSimplify(RelId id, const RelNode &n);
   RelId applyDeclarativeRule(RelId id, std::string_view ruleName);
   RelId applyRexJoinEquivalencePushdown(RelId id, const RelNode &join);
-  bool totalTransitivePredicates(const std::vector<ExpressionRef> &terms, compiler::QueryId query);
+  bool totalTransitivePredicates(const std::vector<RexId> &terms, compiler::QueryId query);
   std::optional<std::size_t> transitiveBaseTable(RelId input, const compiler::ModelStatement &q);
   bool canSkipEmptyFilteredScan(const RelNode &filter);
   RelId filterInferredJoinInput(RelId input, compiler::ModelStatement &q, compiler::SourceRange origin,

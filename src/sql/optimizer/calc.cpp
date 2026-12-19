@@ -1,6 +1,8 @@
 #include "optimizer_internal.hpp"
+#include "rex_model_bridge.hpp"
 #include "quesail/sql/optimizer/dialect_policy.hpp"
 #include "quesail/sql/optimizer/interpreter.hpp"
+#include "quesail/sql/optimizer/rex_semantic.hpp"
 
 #include <algorithm>
 
@@ -27,35 +29,38 @@ std::optional<std::size_t> projectedField(const RelNode &calc,const ColumnRef &f
   if (position==calc.outputs.end() || !contains(calc,field)) return {};
   return static_cast<std::size_t>(position-calc.outputs.begin());
 }
-std::optional<std::vector<ColumnRef>> calcPredicateColumns(const LogicalPlan &plan,
-                                                           ExpressionRef condition) {
+std::optional<std::vector<ColumnRef>> calcPredicateColumns(LogicalPlan &plan,
+                                                           RexId condition) {
   if (auto cols = totalPredicateColumns(plan, condition))
     return cols;
   if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL)
     return {};
   using compiler::ExprKind;
-  const auto &e = modelExpression(plan, condition);
-  if (e.kind == ExprKind::Boolean && !e.extraOrEmpty().unresolvedBooleanName)
+  const auto fl = rexExprFlags(plan, condition);
+  if (!fl.hasModel) return {};
+  const auto kind = rexExprKind(plan, condition);
+  const auto val = rexExprOpValue(plan, condition);
+  const auto ops = rexExprOperands(plan, condition);
+  if (kind == ExprKind::Boolean && !fl.unresolvedBooleanName)
     return std::vector<ColumnRef>{};
-  if (e.kind == ExprKind::IsNull && e.operands.size() == 1 &&
-      (e.value == "IS NULL" || e.value == "IS NOT NULL")) {
-    if (auto col = boundScalarColumn(plan, {condition.query, e.operands.front()}))
+  if (kind == ExprKind::IsNull && ops.size() == 1 && (val == "IS NULL" || val == "IS NOT NULL")) {
+    const RexId arg = rexForChildExpr(plan, condition, ops.front());
+    if (auto col = boundScalarColumn(plan, arg))
       return std::vector<ColumnRef>{std::move(*col)};
     return {};
   }
-  if (e.kind == ExprKind::Binary && e.operands.size() == 2 &&
-      (e.value == "=" || e.value == "<>" || e.value == "!=" ||
-       e.value == "<" || e.value == ">" || e.value == "<=" || e.value == ">=")) {
-    const ExpressionRef lref{condition.query, e.operands[0]};
-    const ExpressionRef rref{condition.query, e.operands[1]};
+  if (kind == ExprKind::Binary && ops.size() == 2 &&
+      (val == "=" || val == "<>" || val == "!=" || val == "<" || val == ">" || val == "<=" || val == ">=")) {
+    const RexId lref = rexForChildExpr(plan, condition, ops[0]);
+    const RexId rref = rexForChildExpr(plan, condition, ops[1]);
     auto a = boundScalarColumn(plan, lref);
     auto b = boundScalarColumn(plan, rref);
     if (a && b)
       return std::vector<ColumnRef>{std::move(*a), std::move(*b)};
     if (bool(a) != bool(b)) {
-      const auto &other = modelExpression(plan, a ? rref : lref);
-      if (other.kind == ExprKind::Number || other.kind == ExprKind::String ||
-          other.kind == ExprKind::Boolean || other.kind == ExprKind::Parameter)
+      const auto ok = rexExprKind(plan, a ? rref : lref);
+      if (ok == ExprKind::Number || ok == ExprKind::String ||
+          ok == ExprKind::Boolean || ok == ExprKind::Parameter)
         return std::vector<ColumnRef>{a ? std::move(*a) : std::move(*b)};
     }
   }
@@ -65,9 +70,9 @@ std::optional<std::vector<ColumnRef>> calcPredicateColumns(const LogicalPlan &pl
 
 std::optional<RelNode> asScalarCalc(PlannerContext &context,const RelNode &relation) {
   using namespace compiler;
-  const auto &plan=context.result.logical;
+  auto &plan=context.result.logical;
   if (!supportsPlanSqlGeneration(plan.program.sourceProfile()) || relation.inputs.size()!=1 ||
-      relation.outputs.empty() || relation.outputs.size()>128 || relation.predicates.size()>64 ||
+      relation.outputs.empty() || relation.outputs.size()>128 || relation.rexPredicates.size()>64 ||
       (relation.kind!=RelKind::Filter && relation.kind!=RelKind::Project && relation.kind!=RelKind::Calc))
     return {};
   const auto &input=plan.nodes.at(relation.inputs.front());
@@ -80,26 +85,26 @@ std::optional<RelNode> asScalarCalc(PlannerContext &context,const RelNode &relat
     const auto &below=plan.nodes.at(input.inputs.front());
     if (below.kind==RelKind::Window || below.kind==RelKind::Aggregate) return {};
   }
-  if (relation.keys.empty()) {
+  if (relation.rexKeys.empty()) {
     if (relation.kind==RelKind::Project || !sameOutputs(relation,input)) return {};
-  } else if (relation.keys.size()!=relation.outputs.size() || relation.kind==RelKind::Filter) {
+  } else if (relation.rexKeys.size()!=relation.outputs.size() || relation.kind==RelKind::Filter) {
     return {};
   }
-  for (auto key:relation.keys) {
+  for (const auto key:relation.rexKeys) {
     context.stop();
-    const auto field=boundScalarColumn(plan,key);
-    if (!field || key.query!=input.query || !contains(input,*field)) return {};
+    if (!rexBelongsToQuery(plan, key, input.query)) return {};
+    const auto field=boundScalarColumn(plan, key);
+    if (!field || !contains(input,*field)) return {};
   }
-  for (auto condition:relation.predicates) {
+  for (const auto condition:relation.rexPredicates) {
     context.stop();
-    if (condition.query!=input.query) return {};
-    const auto fields=calcPredicateColumns(plan,condition);
+    if (!rexBelongsToQuery(plan, condition, input.query)) return {};
+    const auto fields=calcPredicateColumns(plan, condition);
     if (!fields || std::any_of(fields->begin(),fields->end(),[&](const auto &col) {
           return !contains(input,col);
         }))
       return {};
   }
-  if (relation.predicates.empty() && !relation.rexPredicates.empty()) return {};
   auto calc=relation;
   calc.kind=RelKind::Calc;
   return calc;
@@ -107,58 +112,59 @@ std::optional<RelNode> asScalarCalc(PlannerContext &context,const RelNode &relat
 
 std::optional<RelNode> mergeScalarCalcs(PlannerContext &context,const RelNode &upper,
                                       const RelNode &lower) {
-  const auto &plan=context.result.logical;
+  auto &plan=context.result.logical;
   if (upper.kind!=RelKind::Calc || lower.kind!=RelKind::Calc || lower.inputs.size()!=1 ||
-      upper.query!=lower.query || upper.predicates.size()+lower.predicates.size()>64 ||
-      (upper.predicates.empty() && !upper.rexPredicates.empty()) ||
-      (lower.predicates.empty() && !lower.rexPredicates.empty()))
+      upper.query!=lower.query || upper.rexPredicates.size()+lower.rexPredicates.size()>64)
     return {};
   auto calc=upper;
   const auto preservesField=[&](const ColumnRef &field) {
     const auto position=projectedField(lower,field);
     if (!position) return false;
-    if (lower.keys.empty()) return true;
-    const auto source=boundScalarColumn(plan,lower.keys.at(*position));
+    if (lower.rexKeys.empty()) return true;
+    const auto source=boundScalarColumn(plan,lower.rexKeys.at(*position));
     return source && same(*source,field);
   };
   // The upper predicate stays in its original bindings. Only direct fields
   // that the lower projection leaves unchanged may cross that projection.
-  for (auto condition:upper.predicates) {
+  for (const auto condition:upper.rexPredicates) {
     context.stop();
-    const auto fields=calcPredicateColumns(plan,condition);
+    if (!rexExprFlags(plan, condition).hasModel) return {};
+    const auto fields=calcPredicateColumns(plan, condition);
     if (!fields || !std::all_of(fields->begin(),fields->end(),preservesField)) return {};
   }
-  calc.rexPredicates.clear();
-  if (calc.keys.empty()) {
-    calc.keys=lower.keys;
-  } else if (!lower.keys.empty()) {
-    for (auto &ref:calc.keys) {
+  for (const auto condition:lower.rexPredicates) {
+    if (!rexExprFlags(plan, condition).hasModel) return {};
+  }
+  if (calc.rexKeys.empty()) {
+    calc.rexKeys=lower.rexKeys;
+  } else if (!lower.rexKeys.empty()) {
+    for (auto &ref:calc.rexKeys) {
       context.stop();
-      const auto field=boundScalarColumn(plan,ref);
+      const auto field=boundScalarColumn(plan, ref);
       if (!field) return {};
       const auto position=projectedField(lower,*field);
       if (!position) return {};
-      const auto input=lower.keys.at(*position);
-      if (!(plan.program.types.get(modelExpression(plan,input).sqlType)==
-            plan.program.types.get(modelExpression(plan,ref).sqlType)))
+      const auto input=lower.rexKeys.at(*position);
+      if (!(plan.program.types.get(rexExprSqlType(plan, input))==
+            plan.program.types.get(rexExprSqlType(plan, ref))))
         return {};
       ref=input;
     }
   }
   calc.inputs=lower.inputs;
-  calc.predicates=lower.predicates;
-  calc.predicates.insert(calc.predicates.end(),upper.predicates.begin(),upper.predicates.end());
+  calc.rexPredicates=lower.rexPredicates;
+  calc.rexPredicates.insert(calc.rexPredicates.end(),upper.rexPredicates.begin(),upper.rexPredicates.end());
   return calc;
 }
 
 bool isIdentityCalc(const LogicalPlan &plan,const RelNode &relation) {
-  if (relation.kind!=RelKind::Calc || relation.inputs.size()!=1 || !relation.predicates.empty()) return false;
+  if (relation.kind!=RelKind::Calc || relation.inputs.size()!=1 || !relation.rexPredicates.empty()) return false;
   const auto &input=plan.nodes.at(relation.inputs.front());
   if (!sameOutputs(relation,input)) return false;
-  if (relation.keys.empty()) return true;
-  if (relation.keys.size()!=input.outputs.size()) return false;
-  for (std::size_t i=0;i<relation.keys.size();++i) {
-    const auto field=boundScalarColumn(plan,relation.keys[i]);
+  if (relation.rexKeys.empty()) return true;
+  if (relation.rexKeys.size()!=input.outputs.size()) return false;
+  for (std::size_t i=0;i<relation.rexKeys.size();++i) {
+    const auto field=boundScalarColumn(plan,relation.rexKeys[i]);
     if (!field || !same(*field,input.outputs[i])) return false;
   }
   return true;
@@ -168,32 +174,32 @@ std::optional<RelNode> reduceDecimalPredicates(PlannerContext &context,const Rel
   using namespace compiler;
   auto &plan=context.result.logical;
   if (plan.program.sourceDialect!=Dialect::PostgreSQL || original.inputs.size()!=1 ||
-      !postgresOperatorsUnshadowed(plan, original.query) || original.predicates.empty() || original.predicates.size()>64 ||
+      !postgresOperatorsUnshadowed(plan, original.query) || original.rexPredicates.empty() || original.rexPredicates.size()>64 ||
       (original.kind!=RelKind::Filter && original.kind!=RelKind::Calc))
     return {};
   auto &scope=plan.program.queries.at(original.query-1);
-  if (!scope.catalogChecked || scope.expressions.size()+2*original.predicates.size()>context.options.maxNodes)
+  if (!scope.catalogChecked || scope.expressions.size()+2*original.rexPredicates.size()>context.options.maxNodes)
     return {};
   const auto &input=plan.nodes.at(original.inputs.front());
-  const auto integerCast=[&](ExpressionRef ref)->std::optional<ExprId> {
-    const auto &cast=modelExpression(plan,ref);
-    if (cast.kind!=ExprKind::Cast || !cast.castType || cast.operands.size()!=1) return {};
-    const auto &output=plan.program.types.get(cast.sqlType);
+  const auto integerCast=[&](RexId ref)->std::optional<ExprId> {
+    const auto ops = rexExprOperands(plan, ref);
+    if (rexExprKind(plan, ref)!=ExprKind::Cast || !rexExprFlags(plan, ref).hasCastType || ops.size()!=1) return {};
+    const auto &output=plan.program.types.get(rexExprSqlType(plan, ref));
     if (output.family!=TypeFamily::Decimal || output.arrayDimensions || !output.opaqueName.empty() ||
         output.sqliteAffinity || (output.scale && *output.scale!=0))
       return {};
-    const ExpressionRef arg{ref.query,cast.operands.front()};
+    const RexId arg = rexForChildExpr(plan, ref, ops.front());
     const auto field=boundScalarColumn(plan,arg);
-    const auto bits=signedIntegerBits(plan.program.types.get(modelExpression(plan,arg).sqlType));
+    const auto bits=signedIntegerBits(plan.program.types.get(rexExprSqlType(plan,arg)));
     if (!field || !bits || !contains(input,*field)) return {};
     const auto required=*bits==64?19:*bits==32?10:5;
     if (output.precision && *output.precision<required) return {};
-    return arg.expression;
+    return rexProvenance(plan, arg).second;
   };
-  const auto fixedInteger=[&](ExpressionRef ref)->std::optional<std::string> {
-    const auto &expr=modelExpression(plan,ref);
-    if (expr.kind!=ExprKind::Number || expr.value.size()>56) return {};
-    const auto decimal=LocalNumeric::parse(expr.value);
+  const auto fixedInteger=[&](RexId ref)->std::optional<std::string> {
+    const auto exprVal = rexExprOpValue(plan, ref);
+    if (rexExprKind(plan, ref)!=ExprKind::Number || exprVal.size()>56) return {};
+    const auto decimal=LocalNumeric::parse(exprVal);
     if (!decimal) return {};
     auto value=decimal->decimal();
     const auto dot=value.find('.');
@@ -207,46 +213,45 @@ std::optional<RelNode> reduceDecimalPredicates(PlannerContext &context,const Rel
       return {};
     return value;
   };
-  const auto add=[&](ModelExpression expression) {
-    context.charge(sizeof(expression)+expression.value.size()+expression.operands.size()*sizeof(ExprId));
-    const auto id=static_cast<ExprId>(scope.expressions.size());
-    scope.expressions.push_back(std::move(expression));
-    return id;
-  };
   auto reduced=original;
   bool changed=false;
-  for (auto &ref:reduced.predicates) {
+  for (auto &ref:reduced.rexPredicates) {
     context.stop();
-    auto predicate=modelExpression(plan,ref);
-    if (ref.query!=scope.id || predicate.kind!=ExprKind::Binary || predicate.operands.size()!=2 ||
-        (predicate.value!="=" && predicate.value!="<>" && predicate.value!="!=" &&
-         predicate.value!="<" && predicate.value!=">" && predicate.value!="<=" && predicate.value!=">="))
+    const QueryId qid = rexProvenance(plan, ref).first;
+    if (qid!=scope.id) continue;
+    const auto pval = rexExprOpValue(plan, ref);
+    const auto pops = rexExprOperands(plan, ref);
+    if (rexExprKind(plan, ref)!=ExprKind::Binary || pops.size()!=2 ||
+        (pval!="=" && pval!="<>" && pval!="!=" &&
+         pval!="<" && pval!=">" && pval!="<=" && pval!=">="))
       continue;
-    const ExpressionRef left{ref.query,predicate.operands[0]},right{ref.query,predicate.operands[1]};
+    const RexId left = rexForChildExpr(plan, ref, pops[0]);
+    const RexId right = rexForChildExpr(plan, ref, pops[1]);
     const auto a=integerCast(left),b=integerCast(right);
     if (!a && !b) continue;
+    std::vector<ExprId> newOps;
     if (a && b) {
-      if (!sameIntegerType(plan,{ref.query,*a},{ref.query,*b})) continue;
-      predicate.operands={*a,*b};
+      if (!sameIntegerType(plan, rexForModelExpr(plan, qid, *a), rexForModelExpr(plan, qid, *b))) continue;
+      newOps={*a,*b};
     } else {
-      const auto literalRef=a?right:left;
+      const RexId literalRef=a?right:left;
       const auto integral=fixedInteger(literalRef);
       if (!integral) continue;
-      auto literal=modelExpression(plan,literalRef);
-      literal.type=ValueType::Integer;
-      literal.value=*integral;
       SqlType integer;
       integer.family=TypeFamily::Integer;
       integer.bits=32;
       integer.unsignedInteger=false;
       integer.nullability=Nullability::NotNull;
       const auto before=plan.program.types.accountedBytes();
-      literal.sqlType=plan.program.types.intern(std::move(integer));
+      const auto litType=plan.program.types.intern(std::move(integer));
       context.charge(plan.program.types.accountedBytes()-before);
-      const auto id=add(std::move(literal));
-      predicate.operands=a?std::vector<ExprId>{*a,id}:std::vector<ExprId>{id,*b};
+      const auto id=rexCloneAsIntLiteral(plan, qid, literalRef, *integral, litType);
+      context.charge(sizeof(ModelExpression)+integral->size());
+      newOps=a?std::vector<ExprId>{*a,id}:std::vector<ExprId>{id,*b};
     }
-    ref.expression=add(std::move(predicate));
+    const auto newExprId=rexCloneForQuery(plan, qid, ref, &newOps);
+    context.charge(sizeof(ModelExpression)+pval.size()+newOps.size()*sizeof(ExprId));
+    ref=rexForModelExpr(plan, qid, newExprId);
     changed=true;
   }
   return changed?std::optional<RelNode>{std::move(reduced)}:std::nullopt;

@@ -1,5 +1,5 @@
 #include "conversion_helpers_internal.hpp"
-#include "quesail/sql/compiler/dialect_spec.hpp"
+#include "quesail/sql/compiler/dialect_registry.hpp"
 
 namespace quesail::sql::compiler::conversion_detail {
 
@@ -49,7 +49,7 @@ bool resolveIntegerSeries(ModelProgram &model, ModelStatement &query, ModelTable
   if (!table.definition || table.definition->columns.size() != 1 || table.sourceLateralKeyword ||
       table.ordinalityColumn || table.pivot || table.unpivot || table.sampling || !table.sqlServerHints.empty()) return false;
   const auto source = model.sourceDialect;
-  const bool postgres = source == Dialect::PostgreSQL;
+  const bool postgres = isDialectFamily(source, DialectFamily::Postgres);
   const ModelStatement *arguments = &query;
   const std::vector<ExprId> *operands = nullptr;
   const SqlType *type = nullptr;
@@ -88,7 +88,7 @@ bool resolveIntegerSeries(ModelProgram &model, ModelStatement &query, ModelTable
   } else {
     series.step = !postgres && series.start && series.stop && *series.start > *series.stop ? -1 : 1;
   }
-  if (postgres && featureStatus(Dialect::SQLServer, targetLanguage, SqlFeature::SqlServerGenerateSeries) != FeatureStatus::Available) {
+  if (postgres && featureStatus(referenceEngineDialect(CoreReferenceEngine::SqlServer), targetLanguage, SqlFeature::SqlServerGenerateSeries) != FeatureStatus::Available) {
     errors.push_back({DiagnosticCode::UnsupportedVersion, origin,
                       "target GENERATE_SERIES requires SQL Server 2022 and database compatibility level 160"});
     return false;
@@ -187,7 +187,7 @@ const char *windowTransferRefusal(const ModelProgram &program, const ModelStatem
       builtin->kind != RoutineKind::Window || targetRoutine->kind != RoutineKind::Window ||
       !windowSupportsNullTreatment(program.sourceDialect, builtin->name) ||
       !windowSupportsNullTreatment(target, targetRoutine->name) ||
-      (call.routineResolved && (program.sourceDialect != Dialect::PostgreSQL ||
+      (call.routineResolved && (!isDialectFamily(program.sourceDialect, DialectFamily::Postgres) ||
         call.routineKind != RoutineKind::Window || call.extraOrEmpty().routineSchema != "pg_catalog")))
     return "the source routine must resolve to a navigation function available in both engines";
   if (call.operands.size() < builtin->minArguments || call.operands.size() > builtin->maxArguments)
@@ -279,9 +279,7 @@ void reverseWindowFrame(ModelExpression &window) {
 }
 
 bool nativeNullSafePredicate(Dialect dialect) {
-  return mysqlFamily(dialect) || dialect == Dialect::PostgreSQL || dialect == Dialect::SQLite ||
-         dialect == Dialect::SQLServer || dialect == Dialect::H2 || dialect == Dialect::Trino ||
-         dialect == Dialect::Firebird;
+  return dialectConversionTraits(dialect).hasNativeNullSafePredicate;
 }
 std::vector<bool> predicateSites(const ModelStatement &q) {
   std::vector<bool> sites(q.expressions.size());
@@ -306,7 +304,7 @@ bool exactNullSafeOperand(const ModelProgram &model, const ModelStatement &q,
                                  ExprId id, Dialect target, bool repeatable = false) {
   const auto &e = q.expressions.at(id);
   if (e.kind == ExprKind::Null || exactSignedIntegerLiteral(q, id, false)) return true;
-  if (model.sourceDialect == Dialect::SQLite || target == Dialect::SQLite) return false;
+  if (dialectConversionTraits(model.sourceDialect).supportsSqliteMaintenance || dialectConversionTraits(target).supportsSqliteMaintenance) return false;
   const auto &type = model.types.get(e.sqlType);
   if (type.family != TypeFamily::Integer || type.unsignedInteger != false ||
       !type.bits || *type.bits <= 0 || *type.bits > 64 || type.arrayDimensions ||
@@ -326,8 +324,8 @@ bool mysqlNullIfPortable(const ModelProgram &model, const ModelStatement &q,
   const auto a = call.operands.front(), b = call.operands.back();
   if (q.expressions.at(a).kind == ExprKind::Null) return false;
   const auto firstDecimal = mySqlDecimalLiteral(q, a);
-  if (!firstDecimal && !exactNullSafeOperand(model, q, a, Dialect::PostgreSQL, true)) return false;
-  return exactNullSafeOperand(model, q, b, Dialect::PostgreSQL, true) ||
+  if (!firstDecimal && !exactNullSafeOperand(model, q, a, referenceEngineDialect(CoreReferenceEngine::Postgres), true)) return false;
+  return exactNullSafeOperand(model, q, b, referenceEngineDialect(CoreReferenceEngine::Postgres), true) ||
          (firstDecimal && mySqlDecimalLiteral(q, b));
 }
 
@@ -343,8 +341,8 @@ bool postgresNullIfToMySql(const ModelProgram &model, const ModelStatement &q,
     const auto b = mySqlDecimalLiteral(q, right);
     return q.expressions.at(right).kind == ExprKind::Null || (b && a->scale == b->scale);
   }
-  return exactNullSafeOperand(model, q, left, Dialect::MySQL, true) &&
-         exactNullSafeOperand(model, q, right, Dialect::MySQL, true);
+  return exactNullSafeOperand(model, q, left, referenceEngineDialect(CoreReferenceEngine::MySql), true) &&
+         exactNullSafeOperand(model, q, right, referenceEngineDialect(CoreReferenceEngine::MySql), true);
 }
 
 bool mysqlResultScalePortable(const ModelProgram &model, const ModelStatement &q,
@@ -388,7 +386,7 @@ bool oracleExactNumericOperand(const ModelProgram &model, const ModelStatement &
         *type.scale <= *type.precision && type.opaqueName.empty() &&
         !type.arrayDimensions && !type.structured && type.flavor.empty()) return true;
   }
-  if (exactNullSafeOperand(model, q, operand, Dialect::PostgreSQL, true)) return true;
+  if (exactNullSafeOperand(model, q, operand, referenceEngineDialect(CoreReferenceEngine::Postgres), true)) return true;
   const auto &literal = e.kind == ExprKind::Unary && (e.value == "-" || e.value == "+") &&
       e.operands.size() == 1 ? q.expressions.at(e.operands.front()) : e;
   if (literal.kind != ExprKind::Number) return false;
@@ -523,7 +521,7 @@ void lowerMySqlConditionals(const ModelProgram &model, ModelStatement &q,
   std::vector<bool> converted;
   const auto integer = [&](ExprId id) {
     return (!converted.empty() && id < size && converted[id]) ||
-           exactNullSafeOperand(model, q, id, Dialect::PostgreSQL, true);
+           exactNullSafeOperand(model, q, id, referenceEngineDialect(CoreReferenceEngine::Postgres), true);
   };
   const auto predicate = [&](const ModelExpression &test) {
     return test.kind == ExprKind::Boolean || exactNumericPredicate(test, integer);
@@ -535,9 +533,9 @@ void lowerMySqlConditionals(const ModelProgram &model, ModelStatement &q,
     if (call.kind != ExprKind::Call || call.name.size() != 1 || call.routineResolved ||
         (!call.nameQuoted.empty() && call.nameQuoted.front()) || call.distinct || call.extraOrEmpty().window) continue;
     const auto name = asciiUpper(call.name.front());
-    if (model.sourceDialect == Dialect::MySQL && name == "NULLIF" && !mysqlNullIfPortable(model, q, call))
+    if (dialectConversionTraits(model.sourceDialect).supportsMySqlNullIfAndCoalesceChecks && name == "NULLIF" && !mysqlNullIfPortable(model, q, call))
       issue(errors, call.origin, "NULLIF requires a repeatable operand and equivalent comparison, collation and result types");
-    if (model.sourceDialect == Dialect::MySQL && name == "COALESCE" && !mysqlResultScalePortable(model, q, call.operands))
+    if (dialectConversionTraits(model.sourceDialect).supportsMySqlNullIfAndCoalesceChecks && name == "COALESCE" && !mysqlResultScalePortable(model, q, call.operands))
       issue(errors, call.origin, "COALESCE requires a typed result and matching decimal scales");
     const bool conditional = name == "IF";
     if ((!conditional && name != "IFNULL") || call.operands.size() != (conditional ? 3u : 2u)) continue;
@@ -549,7 +547,7 @@ void lowerMySqlConditionals(const ModelProgram &model, ModelStatement &q,
     if (!integral) {
       // PostgreSQL numeric preserves the scale of the selected literal.
       // MySQL aggregates scale across all branches, including skipped ones.
-      if (model.sourceDialect != Dialect::MySQL) continue;
+      if (!dialectConversionTraits(model.sourceDialect).supportsMySqlNullIfAndCoalesceChecks) continue;
       const auto a = mySqlDecimalLiteral(q, left), b = mySqlDecimalLiteral(q, right);
       if ((!leftNull && !a) || (!rightNull && !b) || (a && b && a->scale != b->scale)) continue;
     }
@@ -565,7 +563,7 @@ void lowerMySqlConditionals(const ModelProgram &model, ModelStatement &q,
       const auto &test = q.expressions[condition];
       if (!predicate(test)) {
         if (!integer(condition) &&
-            !(model.sourceDialect == Dialect::MySQL && mySqlDecimalLiteral(q, condition))) continue;
+            !(dialectConversionTraits(model.sourceDialect).supportsMySqlNullIfAndCoalesceChecks && mySqlDecimalLiteral(q, condition))) continue;
         if (q.expressions.size() + 2 > nodeLimit) {
           errors.push_back({DiagnosticCode::ResourceLimit, result.origin, "IF predicate rewrite exceeds expression node limit"});
           return;
@@ -615,7 +613,7 @@ bool sqlServerIntegerFallback(const ModelProgram &model, const ModelStatement &q
     const auto &value = q.expressions.at(id);
     if (value.kind == ExprKind::Null) return 0;
     const auto &type = model.types.get(value.sqlType);
-    if (!exactNullSafeOperand(model, q, id, Dialect::PostgreSQL, true) ||
+    if (!exactNullSafeOperand(model, q, id, referenceEngineDialect(CoreReferenceEngine::Postgres), true) ||
         type.family != TypeFamily::Integer || type.unsignedInteger != false ||
         (type.bits != 16 && type.bits != 32 && type.bits != 64)) return -1;
     return *type.bits;
@@ -633,11 +631,11 @@ void transferExtremum(const ModelProgram &model, const ModelStatement &q, ModelE
   const auto from = extremumNulls(profile), to = extremumNulls(target);
   const auto name = asciiUpper(call.name.front());
   const auto facts = integerExtremum(profile, q, call, &model);
-  const bool oracleNumber = profile.dialect == Dialect::Oracle && profile.extension == SqlExtension::None;
+  const bool oracleNumber = dialectTypeTraits(profile).supportsOracleNumber && profile.extension == SqlExtension::None;
   if (shadowed || !facts || !facts->hasValue || to != ExtremumNulls::Ignore ||
-      (oracleNumber && (target.dialect != Dialect::PostgreSQL ||
+      (oracleNumber && (!isDialectFamily(target.dialect, DialectFamily::Postgres) ||
                         q.expressions.at(call.operands.front()).kind == ExprKind::Null)) ||
-      (target.dialect == Dialect::SQLServer && call.operands.size() > 254)) {
+      (dialectConversionTraits(target).maxCoalesceArgs > 0 && call.operands.size() > dialectConversionTraits(target).maxCoalesceArgs)) {
     issue(errors, call.origin, name + " requires proven integer comparisons, matching NULL rules and target arity");
     return;
   }
@@ -691,7 +689,7 @@ void lowerSqlServerChoice(const ModelProgram &model, const ModelStatement &q, Mo
   const auto &type = model.types.get(index.sqlType);
   const bool bound = index.kind == ExprKind::Name && (type.bits == 16 || type.bits == 32) &&
                      !type.structured && type.flavor.empty() &&
-                     exactNullSafeOperand(model, q, selector, Dialect::PostgreSQL, true);
+                     exactNullSafeOperand(model, q, selector, referenceEngineDialect(CoreReferenceEngine::Postgres), true);
   if ((!position && !bound) || !sqlServerIntegerChoices(q, call, &model)) {
     issue(errors, call.origin, "CHOOSE needs a proven INT index and signed integer choices or NULL to preserve coercion and evaluation");
     return;
@@ -855,7 +853,7 @@ bool sqlServerNullSensitive(const ModelStatement &q, const ModelExpression &e, D
     case ExprKind::Number:
     case ExprKind::Boolean:
     case ExprKind::BinaryLiteral: return false;
-    case ExprKind::String: return source == Dialect::Oracle && value.value.empty();
+    case ExprKind::String: return dialectConversionTraits(source).emptyStringIsNull && value.value.empty();
     default: return true;
     }
   };
@@ -872,7 +870,7 @@ bool sqlServerNullSensitive(const ModelStatement &q, const ModelExpression &e, D
   return std::any_of(e.operands.begin(), e.operands.end(), [&](ExprId id) {
     const auto &value = q.expressions.at(id);
     return value.kind == ExprKind::Null || value.kind == ExprKind::Parameter || value.kind == ExprKind::Variable ||
-        (source == Dialect::Oracle && value.kind == ExprKind::String && value.value.empty());
+        (dialectConversionTraits(source).emptyStringIsNull && value.kind == ExprKind::String && value.value.empty());
   });
 }
 bool lowerSqlServerNullEquality(const ModelProgram &model, const ModelStatement &q,
@@ -964,7 +962,7 @@ LanguageOptions conversionTargetLanguage(const ConversionOptions &options) {
 std::optional<WideCountIR> lowerWideCount(const ModelProgram &program,
                                                const ModelStatement &query,
                                                const ModelExpression &call) {
-  if (program.sourceDialect != Dialect::SQLServer || call.routineResolved ||
+  if (!isDialectFamily(program.sourceDialect, DialectFamily::SqlServer) || call.routineResolved ||
       call.name.size() != 1 || call.operands.size() != 1)
     return std::nullopt;
   const auto builtin = builtinOperator(program.sourceProfile(), call.name, call.nameQuoted, 1);
@@ -976,7 +974,7 @@ std::optional<WideCountIR> lowerWideCount(const ModelProgram &program,
 bool renderWideCount(const WideCountIR &count, DialectProfile target, const ModelStatement &query,
                             ModelExpression &result, std::vector<ModelExpression> &appended,
                             std::size_t nodeLimit, bool windowed) {
-  if (target == DialectProfile{Dialect::PostgreSQL}) {
+  if (isExactReferenceEngine(target, CoreReferenceEngine::Postgres)) {
     // PostgreSQL's native COUNT has the required return domain. DISTINCT still
     // needs a separate proof of equivalent equality semantics.
     if (count.distinct) return false;

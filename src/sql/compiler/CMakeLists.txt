@@ -12,7 +12,7 @@ add_library(quesail_sql_syntax ${_quesail_sql_frontend_type}
     postgres_cursor.cpp sqlserver_cursor.cpp sqlserver_bulk_insert.cpp sqlserver_local_table.cpp sqlserver_alter_index.cpp oracle_multi_insert.cpp
     transaction.cpp prepared.cpp postgres_prepared.cpp sql_literal.cpp json_table.cpp sqlite_json_rows.cpp
     postgres_json.cpp postgres_json_table.cpp operator_catalog.cpp merge.cpp query_features.cpp context.cpp
-    dialect_ext.cpp dialect_registry.cpp dialect_spec.cpp dialect_spec_table.cpp dialect_completion_packs.cpp dialect_features.cpp lexical_rules.cpp lexer.cpp
+    dialect_ext.cpp dialect_registry.cpp dialect_capability_traits.cpp dialect_spec.cpp dialect_spec_table.cpp dialect_completion_packs.cpp dialect_features.cpp lexical_rules.cpp lexer.cpp
     parser.cpp parser_dialect_bridge.cpp stack_budget.cpp dml.cpp ddl.cpp mysql_partition.cpp
     index_hints.cpp postgres_cte.cpp joins.cpp query_extensions.cpp spark_literals.cpp postgres_generated.cpp
     db2_path.cpp sql_trim.cpp mariadb_sequences.cpp trivia.cpp cst_syntax_tree.cpp cst_green_cache.cpp
@@ -69,7 +69,7 @@ endif()
 add_library(quesail_sql_sema ${_quesail_sql_frontend_type}
     type_inference.cpp type_inference_rules.cpp type_inference_calls.cpp script_context.cpp script_context_observe.cpp script_context_dialects.cpp
     semantic.cpp grouping.cpp conversion.cpp conversion_dialect_rules.cpp conversion_script.cpp conversion_helpers.cpp conversion_matrix.cpp
-    schema_migration_pipeline.cpp routine.cpp routine_blocks.cpp routine_semantic.cpp routine_emit.cpp routine_printer.cpp
+    schema_migration_pipeline.cpp procedural_portable_converter.cpp procedural_portable_transforms.cpp procedural_advanced_transforms.cpp routine.cpp routine_blocks.cpp routine_semantic.cpp routine_emit.cpp routine_printer.cpp
     model.cpp model_select.cpp model_select_commands.cpp model_dml_ddl.cpp model_expr.cpp model_ddl.cpp
     dump.cpp dump_dialects.cpp dump_ddl.cpp printer.cpp printer_expr.cpp printer_query.cpp
     printer_ddl.cpp incremental.cpp sqlserver_dynamic.cpp sqlserver_control_flow.cpp compile_driver.cpp embedded_sql_literal_check.cpp
@@ -104,13 +104,13 @@ target_link_libraries(quesail_sql_frontend INTERFACE quesail_sql_sema)
 # IDE tooling layer placed strictly above quesail_sql_ir so completion, quick-fix,
 # refactoring, and formatters can legally reuse Rex/IR utilities without cycles.
 add_library(quesail_sql_ide ${_quesail_sql_frontend_type}
-    completion.cpp completion_clauses.cpp completion_dialects.cpp completion_ddl.cpp completion_pipeline.cpp completion_cst_providers.cpp
+    completion.cpp completion_clauses.cpp completion_dialects.cpp completion_ddl.cpp completion_cst_providers.cpp
     completion_dialect_tables.cpp completion_provider_columns.cpp completion_provider_scope_symbols.cpp
     completion_provider_olap_dialects.cpp completion_provider_query_grammar.cpp completion_provider_enterprise_dialects.cpp
     completion_provider_ddl_table.cpp completion_provider_ddl_admin.cpp
-    completion_provider_registry.cpp completion_builtin_providers.cpp
+    completion_provider_registry.cpp completion_builtin_providers.cpp completion_provider_expected_type.cpp
     scope_resolver.cpp outline.cpp signature_help.cpp symbol_info.cpp symbol_graph.cpp
-    quick_fix.cpp workspace_index.cpp refactoring_migration.cpp refactoring_engine.cpp
+    quick_fix.cpp workspace_index.cpp refactoring_migration.cpp refactoring_engine.cpp refactoring_query_transforms.cpp
     format_style.cpp cst_formatter.cpp cst_formatter_layout.cpp cst_formatter_driver.cpp cst_editor.cpp
 )
 target_include_directories(quesail_sql_ide PUBLIC
@@ -217,6 +217,21 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
     set_target_properties(quesail-sql-fuzz-regression PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
     add_test(NAME quesail-sql-fuzz-regression COMMAND quesail-sql-fuzz-regression)
     set_tests_properties(quesail-sql-fuzz-regression PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-dialect-traits-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/dialect_traits_convergence_test.cpp")
+    target_link_libraries(quesail-sql-dialect-traits-tests PRIVATE quesail_sql_syntax)
+    set_target_properties(quesail-sql-dialect-traits-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-dialect-traits COMMAND quesail-sql-dialect-traits-tests)
+    set_tests_properties(quesail-sql-dialect-traits PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-completion-expected-type-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/completion_expected_type_test.cpp")
+    target_link_libraries(quesail-sql-completion-expected-type-tests PRIVATE quesail_sql_ide Threads::Threads)
+    set_target_properties(quesail-sql-completion-expected-type-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-completion-expected-type COMMAND quesail-sql-completion-expected-type-tests)
+    set_tests_properties(quesail-sql-completion-expected-type PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-procedural-advanced-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/procedural_advanced_conversion_test.cpp")
+    target_link_libraries(quesail-sql-procedural-advanced-tests PRIVATE quesail_sql_frontend Threads::Threads)
+    set_target_properties(quesail-sql-procedural-advanced-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-procedural-advanced COMMAND quesail-sql-procedural-advanced-tests)
+    set_tests_properties(quesail-sql-procedural-advanced PROPERTIES TIMEOUT 30 LABELS "sql;unit")
     if(QUESAIL_ENABLE_FUZZERS AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         add_executable(quesail-sql-fuzzer "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/sql_fuzzer.cpp")
         target_link_libraries(quesail-sql-fuzzer PRIVATE quesail_sql_ide Threads::Threads)

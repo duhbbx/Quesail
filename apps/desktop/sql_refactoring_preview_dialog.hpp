@@ -25,6 +25,7 @@ private:
   void populate();
   void applyTheme();
   void updatePreviewForSelection(QTreeWidgetItem *item);
+  QString combinedMigrationScript() const;
 
   quesail::sql::compiler::RefactoringPlan plan_;
   QLabel *summaryLabel_ = nullptr;

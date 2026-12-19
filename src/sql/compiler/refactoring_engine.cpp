@@ -880,7 +880,10 @@ RefactoringPlan planSafeRenameSymbol(const RefactoringRequest &request,
   }
 
   if (!isLocal && workspaceIndex) {
-    const auto wsRename = workspaceIndex->computeWorkspaceRename(targetSymbol, newName);
+    const auto wsRename =
+        (kind == RenameTargetKind::Column && !oldCol.empty())
+            ? workspaceIndex->computeWorkspaceColumnRename(oldName, oldCol, newName)
+            : workspaceIndex->computeWorkspaceRename(targetSymbol, newName);
     for (const auto &fe : wsRename.fileEdits) {
       if (fe.uri == request.uri || fe.edits.empty()) continue;
       plan.fileEdits.push_back({fe.uri, fe.edits, {}, {}});
@@ -891,6 +894,8 @@ RefactoringPlan planSafeRenameSymbol(const RefactoringRequest &request,
     }
   }
 
+  SchemaMigrationPlan migPlan;
+  bool hasMigration = false;
   if (!isLocal && (kind == RenameTargetKind::Table || kind == RenameTargetKind::Column)) {
     SchemaMigrationRequest migReq;
     migReq.dialect = request.dialect;
@@ -901,9 +906,11 @@ RefactoringPlan planSafeRenameSymbol(const RefactoringRequest &request,
     migReq.tableName = oldName;
     migReq.columnName = oldCol;
     migReq.newName = newName;
-    const auto migPlan = planSchemaMigration(migReq, catalog, workspaceIndex, names);
+    migPlan = planSchemaMigration(migReq, catalog, workspaceIndex, names);
+    hasMigration = true;
     if (!migPlan.migrationSql.empty())
       plan.ddlStatements.push_back(migPlan.migrationSql);
+    plan.orderedMigrationSteps = migPlan.orderedSteps;
     for (const auto &b : migPlan.blockingErrors) {
       plan.conflicts.push_back({RefactoringConflictSeverity::Blocking,
                                 "refactor.migration_blocked", b, {}, {}});
@@ -912,6 +919,76 @@ RefactoringPlan planSafeRenameSymbol(const RefactoringRequest &request,
       plan.conflicts.push_back({RefactoringConflictSeverity::Warning,
                                 "refactor.migration_warning", w, {}, {}});
     }
+  }
+
+  // Build unified cross-object impact summary & grouped affected targets.
+  std::map<std::string, RefactoringAffectedTarget> targetMap;
+  auto ensureTarget = [&](const std::string &uri, std::size_t editCount) {
+    auto &t = targetMap[uri];
+    if (t.uri.empty()) {
+      t.uri = uri;
+      t.docKind = WorkspaceDocKind::QueryTab;
+      if (workspaceIndex) {
+        WorkspaceStubRecord rec;
+        if (workspaceIndex->getRecord(uri, rec)) {
+          t.docKind = rec.docKind;
+          t.schemaName = rec.metadata.schemaName;
+          t.objectName = rec.metadata.objectName;
+          t.objectKind = rec.metadata.objectKind;
+        }
+      }
+      if (t.objectName.empty()) {
+        const auto slash = uri.rfind('/');
+        t.objectName = (slash != std::string::npos) ? uri.substr(slash + 1) : uri;
+      }
+      if (t.docKind == WorkspaceDocKind::QueryTab && uri.rfind("file://", 0) == 0 &&
+          uri != request.uri) {
+        t.docKind = WorkspaceDocKind::ScriptFile;
+      }
+    }
+    t.editCount += editCount;
+  };
+  for (const auto &fe : plan.fileEdits) {
+    ensureTarget(fe.uri, fe.edits.size());
+  }
+  if (hasMigration) {
+    for (const auto &step : migPlan.orderedSteps) {
+      if (step.uri.empty()) continue;
+      ensureTarget(step.uri, 0);
+      auto &t = targetMap[step.uri];
+      if (t.objectKind.empty()) t.objectKind = step.objectKind;
+      if (step.severity == MigrationConflictSeverity::Blocking) t.hasBlockingConflict = true;
+      else if (step.severity == MigrationConflictSeverity::Warning) t.hasWarning = true;
+    }
+  }
+  for (const auto &c : plan.conflicts) {
+    if (c.uri.empty()) continue;
+    auto it = targetMap.find(c.uri);
+    if (it == targetMap.end()) continue;
+    if (c.severity == RefactoringConflictSeverity::Blocking) it->second.hasBlockingConflict = true;
+    else it->second.hasWarning = true;
+  }
+  for (auto &kv : targetMap) {
+    switch (kv.second.docKind) {
+    case WorkspaceDocKind::ScriptFile: ++plan.impactSummary.scriptFileCount; break;
+    case WorkspaceDocKind::QueryTab: ++plan.impactSummary.queryTabCount; break;
+    case WorkspaceDocKind::DatabaseView: ++plan.impactSummary.viewCount; break;
+    case WorkspaceDocKind::DatabaseRoutine: ++plan.impactSummary.routineCount; break;
+    case WorkspaceDocKind::DatabaseTrigger: ++plan.impactSummary.triggerCount; break;
+    }
+    plan.affectedTargets.push_back(std::move(kv.second));
+  }
+  if (hasMigration) {
+    plan.impactSummary.scriptFileCount =
+        std::max(plan.impactSummary.scriptFileCount, migPlan.impactSummary.scriptFileCount);
+    plan.impactSummary.queryTabCount =
+        std::max(plan.impactSummary.queryTabCount, migPlan.impactSummary.queryTabCount);
+    plan.impactSummary.viewCount =
+        std::max(plan.impactSummary.viewCount, migPlan.impactSummary.viewCount);
+    plan.impactSummary.routineCount =
+        std::max(plan.impactSummary.routineCount, migPlan.impactSummary.routineCount);
+    plan.impactSummary.triggerCount =
+        std::max(plan.impactSummary.triggerCount, migPlan.impactSummary.triggerCount);
   }
 
   plan.safeToApply = std::none_of(plan.conflicts.begin(), plan.conflicts.end(), [](const auto &c) {
@@ -942,6 +1019,14 @@ RefactoringPlan planRefactoring(const RefactoringRequest &request,
     return planInToExists(request, cpo);
   case RefactoringKind::SafeRenameSymbol:
     return planSafeRenameSymbol(request, cpo, catalog, workspaceIndex, names);
+  case RefactoringKind::SubqueryToCte:
+    return detail::planSubqueryToCte(request, cpo);
+  case RefactoringKind::CteToSubquery:
+    return detail::planCteToSubquery(request, cpo);
+  case RefactoringKind::ExpandSelectStar:
+    return detail::planExpandSelectStar(request, cpo, catalog, names);
+  case RefactoringKind::ExtractCommonPredicate:
+    return detail::planExtractCommonPredicate(request, cpo);
   }
   return {};
 }
@@ -962,6 +1047,10 @@ std::vector<RefactoringPlan> discoverRefactorings(const RefactoringRequest &requ
   pushIfApplicable(planQualifyColumns(request, cpo, catalog, names));
   pushIfApplicable(planImplicitJoinToExplicitJoin(request, cpo));
   pushIfApplicable(planInToExists(request, cpo));
+  pushIfApplicable(detail::planSubqueryToCte(request, cpo));
+  pushIfApplicable(detail::planCteToSubquery(request, cpo));
+  pushIfApplicable(detail::planExpandSelectStar(request, cpo, catalog, names));
+  pushIfApplicable(detail::planExtractCommonPredicate(request, cpo));
   if (!request.newName.empty())
     pushIfApplicable(planSafeRenameSymbol(request, cpo, catalog, workspaceIndex, names));
   return plans;

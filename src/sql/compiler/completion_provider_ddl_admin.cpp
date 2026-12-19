@@ -27,7 +27,7 @@ auto Completer::triggerRowGrammar() -> bool {
     while (at<before.size() && isSymbol(before[at],".")) {
       if (++at>=before.size() || !ident(before[at++])) return false;
     }
-    const bool sqlite=dialect==Dialect::SQLite;
+    const bool sqlite=dialectMatches(dialect, DialectCompletionTag::Sqlite);
     if (wordAt(before,at,"FOR") && wordAt(before,at+1,"EACH") && wordAt(before,at+2,"ROW")) at+=3;
     else if (!sqlite) return false;
     if (!sqlite && (wordAt(before,at,"PRECEDES") || wordAt(before,at,"FOLLOWS"))) {
@@ -469,7 +469,7 @@ auto Completer::vendorTableGrammar() -> bool {
   }
 
 auto Completer::distributionGrammar() -> bool {
-    const bool tidb = dialect == Dialect::TiDB;
+    const bool tidb = dialectMatches(dialect, DialectCompletionTag::TiDb);
     const bool oceanBaseOracle = options.language.extension == SqlExtension::OceanBaseOracle;
     const bool tableGroups = hasFeatureGrammar({dialect, options.language.extension},
                                                 SqlFeature::OceanBaseTableGroup);
@@ -519,7 +519,7 @@ auto Completer::distributionGrammar() -> bool {
       return false;
     }
     if (!tidb && !tableGroups) return false;
-    if (dialect == Dialect::OceanBase && create &&
+    if (dialectMatches(dialect, DialectCompletionTag::OceanBase) && create &&
         (word(1) == "INDEX" || (word(1) == "UNIQUE" && word(2) == "INDEX")) &&
         before.back().value == ")")
       return offer({"LOCAL", "GLOBAL"});
@@ -628,7 +628,7 @@ auto Completer::inspectionGrammar() -> bool {
           if (i % 2 ? !ident(before[i]) : !isSymbol(before[i], ".")) return keywords({});
         return keywords({"ALL"});
       }
-      if (dialect == Dialect::MySQL && options.language.extension == SqlExtension::None &&
+      if (dialectMatches(dialect, DialectCompletionTag::MySql) && options.language.extension == SqlExtension::None &&
           before.size() == 1) {
         for (const std::string choice : {"FORMAT", "FOR CONNECTION", "SELECT", "TABLE",
                                          "WITH", "INSERT", "REPLACE", "UPDATE", "DELETE"})
@@ -862,8 +862,8 @@ auto Completer::inspectionGrammar() -> bool {
     for (const auto &token : before) if (token.kind==TokenKind::Word && fold(token.value)=="WHERE") return false;
     std::size_t head=1;
     while (head<before.size() && (word(head)=="EXTENDED" || word(head)=="FULL" || word(head)=="GLOBAL" || word(head)=="SESSION")) ++head;
-    const bool diagnostics = head == 1 && (dialect == Dialect::MySQL || dialect == Dialect::MariaDB);
-    const bool replication = dialect == Dialect::MySQL && options.language.extension == SqlExtension::None && head == 1;
+    const bool diagnostics = head == 1 && (dialectMatches(dialect, DialectCompletionTag::MySql) || dialectMatches(dialect, DialectCompletionTag::MariaDb));
+    const bool replication = dialectMatches(dialect, DialectCompletionTag::MySql) && options.language.extension == SqlExtension::None && head == 1;
     const bool legacyReplication = replication && (!options.language.mySqlVersion || !options.language.mySqlAtLeast(8, 4));
     const bool modernReplication = replication && options.language.mySqlAtLeast(8, 0, 22);
     const bool modernLogStatus = replication && options.language.mySqlAtLeast(8, 2);
@@ -925,7 +925,7 @@ auto Completer::inspectionGrammar() -> bool {
       const bool materialized = isOlapExtension(options.language.extension);
       const bool sequence = featureStatus(dialect, options.language, SqlFeature::MariaDbSequences) == FeatureStatus::Available;
       if (head+1==before.size()) {
-        if (dialect == Dialect::TiDB) return keywords({"TABLE","VIEW","DATABASE","SCHEMA"});
+        if (dialectMatches(dialect, DialectCompletionTag::TiDb)) return keywords({"TABLE","VIEW","DATABASE","SCHEMA"});
         if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::OceanBaseShowTableGroups))
           return keywords({"TABLE","VIEW","DATABASE","SCHEMA","FUNCTION","PROCEDURE","TRIGGER","EVENT","TABLEGROUP"});
         std::vector<std::string> objects{"TABLE","VIEW","DATABASE","SCHEMA","FUNCTION","PROCEDURE","TRIGGER","EVENT"};
@@ -975,7 +975,7 @@ auto Completer::inspectionGrammar() -> bool {
           !(before.size() == target + 2 && ident(before[target]) && isSymbol(before.back(), ".")))
         return keywords({});
       if (object == "TABLE" || object == "VIEW") return false;
-      if (dialect == Dialect::TiDB) return keywords({});
+      if (dialectMatches(dialect, DialectCompletionTag::TiDb)) return keywords({});
       if (object == "FUNCTION" || object == "PROCEDURE" || (sequence && object == "SEQUENCE"))
         return false;
       if (object != "TRIGGER" && object != "EVENT") return keywords({});
@@ -1012,7 +1012,7 @@ auto Completer::inspectionGrammar() -> bool {
   }
 
 auto Completer::loadableFunctionGrammar() -> bool {
-    if ((dialect!=Dialect::MySQL && dialect!=Dialect::MariaDB) || quotedPrefix ||
+    if ((!dialectMatches(dialect, DialectCompletionTag::MySql) && !dialectMatches(dialect, DialectCompletionTag::MariaDb)) || quotedPrefix ||
         parameterPrefix || !qualifier.empty()) return false;
     const auto word=[&](std::size_t i,std::string_view value) {
       return i<before.size() && before[i].kind==TokenKind::Word && fold(before[i].value)==value;
@@ -1024,7 +1024,7 @@ auto Completer::loadableFunctionGrammar() -> bool {
       return true;
     };
     const auto typed=fold(prefix);
-    const bool replace=dialect==Dialect::MariaDB && word(1,"OR") && word(2,"REPLACE");
+    const bool replace=dialectMatches(dialect, DialectCompletionTag::MariaDb) && word(1,"OR") && word(2,"REPLACE");
     std::size_t at=replace?3:1;
     if (at==before.size() && typed.size()>=2 && std::string_view("AGGREGATE").find(typed)==0)
       return choices({"AGGREGATE FUNCTION"});
@@ -1054,7 +1054,7 @@ auto Completer::loadableFunctionGrammar() -> bool {
   }
 
 auto Completer::mysqlViewHeaderGrammar() -> bool {
-    if (dialect != Dialect::MySQL && dialect != Dialect::MariaDB) return false;
+    if (!dialectMatches(dialect, DialectCompletionTag::MySql) && !dialectMatches(dialect, DialectCompletionTag::MariaDb)) return false;
     const auto word = [&](std::size_t i, std::string_view text) {
       return i < before.size() && before[i].kind == TokenKind::Word && fold(before[i].value) == text;
     };
@@ -1119,10 +1119,10 @@ auto Completer::mysqlViewHeaderGrammar() -> bool {
   }
 
 auto Completer::privilegeGrammar() -> bool {
-    const bool pg = dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.language.extension);
-    const bool ms = dialect == Dialect::SQLServer;
-    const bool oracle = dialect == Dialect::Oracle;
-    const bool my = dialect == Dialect::MySQL || dialect == Dialect::MariaDB;
+    const bool pg = dialectMatches(dialect, DialectCompletionTag::PostgreSql) && usesCoreSqlGrammar(options.language.extension);
+    const bool ms = dialectMatches(dialect, DialectCompletionTag::SqlServer);
+    const bool oracle = dialectMatches(dialect, DialectCompletionTag::Oracle);
+    const bool my = dialectMatches(dialect, DialectCompletionTag::MySql) || dialectMatches(dialect, DialectCompletionTag::MariaDb);
     if (!pg && !ms && !oracle && !my) return false;
     const bool grant = wordAt(before, 0, "GRANT");
     if (!grant && !wordAt(before, 0, "REVOKE") && !(ms && wordAt(before, 0, "DENY"))) return false;
@@ -1359,7 +1359,7 @@ auto Completer::objectGrammar() -> bool {
         (dorisTry && calls.back() == "TRY_CAST"))) ||
         (options.language.extension == SqlExtension::CockroachDb && calls.back() == "ANNOTATE_TYPE" &&
          typeSlot && isSymbol(before[typeSlot - 1], ",")) ||
-        (dialect == Dialect::MySQL && options.language.extension == SqlExtension::None &&
+        (dialectMatches(dialect, DialectCompletionTag::MySql) && options.language.extension == SqlExtension::None &&
          calls.back() == "CONVERT" && typeSlot && before[typeSlot - 1].value == ","));
     if(castTypeSlot ||
        isSymbol(before.back(), "::") || (typeSlot && isSymbol(before[typeSlot - 1], "::")) ||
@@ -1408,7 +1408,7 @@ auto Completer::objectGrammar() -> bool {
     auto found=kinds.find(object);if(found==kinds.end())return false;
     objectKind=found->second;
     if (first == "DROP" && objectKind == CatalogObjectKind::Index && before.size() == at + 1 &&
-        dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None &&
+        dialectMatches(dialect, DialectCompletionTag::PostgreSql) && options.language.extension == SqlExtension::None &&
         options.language.postgresAtLeast(9) && qualifier.empty() && !quotedPrefix && !parameterPrefix)
       add("CONCURRENTLY", "CONCURRENTLY ", "concurrent PostgreSQL index removal", CompletionKind::Keyword, 135);
     if (object == "VIEW" && at && word(at - 1) == "MATERIALIZED") {

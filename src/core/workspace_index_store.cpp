@@ -17,7 +17,20 @@ namespace quesail {
 namespace {
 
 constexpr int kBusyTimeoutMs = 5000;
-constexpr const char *kSchemaVersion = "1";
+constexpr const char *kSchemaVersion = "2";
+
+bool hasTable(sqlite3 *db, const char *tableName) {
+  sqlite3_stmt *stmt = nullptr;
+  if (sqlite3_prepare_v2(db,
+                         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1;",
+                         -1, &stmt, nullptr) != SQLITE_OK) {
+    return false;
+  }
+  sqlite3_bind_text(stmt, 1, tableName, -1, SQLITE_STATIC);
+  const bool exists = (sqlite3_step(stmt) == SQLITE_ROW);
+  sqlite3_finalize(stmt);
+  return exists;
+}
 
 struct BusyError final : std::runtime_error {
   using std::runtime_error::runtime_error;
@@ -170,7 +183,15 @@ SqliteHandle openStore(const QString &dbPath, bool createIfMissing) {
             "CREATE INDEX IF NOT EXISTS idx_ws_refs_obj_col "
             "  ON workspace_references(object_name_lower, column_name_lower);"
             "CREATE INDEX IF NOT EXISTS idx_ws_refs_uri "
-            "  ON workspace_references(uri);");
+            "  ON workspace_references(uri);"
+            "CREATE TABLE IF NOT EXISTS workspace_object_metadata ("
+            "  uri TEXT PRIMARY KEY,"
+            "  schema_name TEXT NOT NULL,"
+            "  object_name TEXT NOT NULL,"
+            "  object_kind TEXT NOT NULL,"
+            "  signature TEXT NOT NULL,"
+            "  definition TEXT NOT NULL"
+            ");");
     Statement metaStmt(handle.get(),
                        "INSERT OR REPLACE INTO workspace_meta(key, value) VALUES('schema_version', ?);");
     metaStmt.bindStdString(1, kSchemaVersion);
@@ -235,10 +256,15 @@ bool WorkspaceIndexSqliteStore::save(const sql::compiler::SqlWorkspaceStubIndex 
 
         Statement delDoc(db.get(), "DELETE FROM workspace_documents WHERE uri = ?;");
         Statement delRefs(db.get(), "DELETE FROM workspace_references WHERE uri = ?;");
+        Statement delMeta(db.get(), "DELETE FROM workspace_object_metadata WHERE uri = ?;");
         Statement upsertDoc(db.get(),
                             "INSERT OR REPLACE INTO workspace_documents("
                             "uri, doc_kind, dialect, extension, content_hash, mtime_ns, byte_size, updated_ms) "
                             "VALUES(?, ?, ?, ?, ?, ?, ?, ?);");
+        Statement upsertMeta(db.get(),
+                             "INSERT OR REPLACE INTO workspace_object_metadata("
+                             "uri, schema_name, object_name, object_kind, signature, definition) "
+                             "VALUES(?, ?, ?, ?, ?, ?);");
         Statement insRef(db.get(),
                          "INSERT INTO workspace_references("
                          "uri, role, range_begin, range_end, object_name, object_name_lower, "
@@ -274,6 +300,26 @@ bool WorkspaceIndexSqliteStore::save(const sql::compiler::SqlWorkspaceStubIndex 
           delRefs.bindStdString(1, rec.uri);
           delRefs.stepDone();
 
+          const bool hasMeta = !rec.metadata.schemaName.empty() ||
+                               !rec.metadata.objectName.empty() ||
+                               !rec.metadata.objectKind.empty() ||
+                               !rec.metadata.signature.empty() ||
+                               !rec.metadata.definition.empty();
+          if (hasMeta) {
+            upsertMeta.reset();
+            upsertMeta.bindStdString(1, rec.uri);
+            upsertMeta.bindStdString(2, rec.metadata.schemaName);
+            upsertMeta.bindStdString(3, rec.metadata.objectName);
+            upsertMeta.bindStdString(4, rec.metadata.objectKind);
+            upsertMeta.bindStdString(5, rec.metadata.signature);
+            upsertMeta.bindStdString(6, rec.metadata.definition);
+            upsertMeta.stepDone();
+          } else {
+            delMeta.reset();
+            delMeta.bindStdString(1, rec.uri);
+            delMeta.stepDone();
+          }
+
           for (const auto &h : rec.hits) {
             insRef.reset();
             insRef.bindStdString(1, rec.uri);
@@ -295,6 +341,9 @@ bool WorkspaceIndexSqliteStore::save(const sql::compiler::SqlWorkspaceStubIndex 
           delRefs.reset();
           delRefs.bindStdString(1, kv.first);
           delRefs.stepDone();
+          delMeta.reset();
+          delMeta.bindStdString(1, kv.first);
+          delMeta.stepDone();
           delDoc.reset();
           delDoc.bindStdString(1, kv.first);
           delDoc.stepDone();
@@ -362,6 +411,22 @@ bool WorkspaceIndexSqliteStore::load(sql::compiler::SqlWorkspaceStubIndex &index
         hit.previewLine = selRef.columnString(6);
         hit.quoted = sqlite3_column_int(selRef.stmt, 7) != 0;
         rec.hits.push_back(std::move(hit));
+      }
+    }
+    if (hasTable(db.get(), "workspace_object_metadata")) {
+      Statement selMeta(db.get(),
+                        "SELECT uri, schema_name, object_name, object_kind, signature, definition "
+                        "FROM workspace_object_metadata;");
+      while (selMeta.stepRow()) {
+        const std::string uri = selMeta.columnString(0);
+        const auto it = posByUri.find(uri);
+        if (it == posByUri.end()) continue;
+        auto &meta = records[it->second].metadata;
+        meta.schemaName = selMeta.columnString(1);
+        meta.objectName = selMeta.columnString(2);
+        meta.objectKind = selMeta.columnString(3);
+        meta.signature = selMeta.columnString(4);
+        meta.definition = selMeta.columnString(5);
       }
     }
     index.importRecords(std::move(records));
@@ -443,15 +508,39 @@ int ingestMetadataObjectsIntoWorkspaceIndex(
     } else {
       continue;
     }
+    const QString effectiveSchema = obj.schema.isEmpty() ? metadata->schema : obj.schema;
     const QString uri = QStringLiteral("db://%1/%2/%3/%4/%5")
                             .arg(profileId,
                                  obj.database.isEmpty() ? metadata->database : obj.database,
-                                 obj.schema.isEmpty() ? metadata->schema : obj.schema,
+                                 effectiveSchema,
                                  kindLower,
                                  obj.name);
+    sql::compiler::WorkspaceObjectMetadata meta;
+    meta.schemaName = effectiveSchema.toStdString();
+    meta.objectName = obj.name.toStdString();
+    meta.objectKind = kindLower.toStdString();
+    if (docKind == sql::compiler::WorkspaceDocKind::DatabaseRoutine) {
+      QStringList args;
+      for (const auto &col : obj.columns) {
+        if (!col.input) continue;
+        const QString part = col.type.isEmpty() ? col.name : (col.name + QLatin1Char(' ') + col.type);
+        args.push_back(part);
+      }
+      if (!args.isEmpty()) {
+        meta.signature = (obj.name + QLatin1Char('(') + args.join(QStringLiteral(", ")) + QLatin1Char(')')).toStdString();
+      } else if (obj.maxArgs > 0 || obj.minArgs > 0) {
+        meta.signature = QStringLiteral("%1(%2..%3)").arg(obj.name).arg(obj.minArgs).arg(obj.maxArgs).toStdString();
+      } else {
+        meta.signature = (obj.name + QStringLiteral("()")).toStdString();
+      }
+    } else if (!obj.type.isEmpty()) {
+      meta.signature = obj.type.toStdString();
+    }
     const QByteArray bytes = obj.definition.toUtf8();
-    index.upsertDocument(uri.toStdString(), docKind, dialect,
-                         std::string_view(bytes.constData(), std::size_t(bytes.size())), lang);
+    meta.definition.assign(bytes.constData(), std::size_t(bytes.size()));
+    index.upsertDatabaseObject(uri.toStdString(), docKind, dialect,
+                               std::string_view(bytes.constData(), std::size_t(bytes.size())),
+                               std::move(meta), lang);
     ++count;
   }
   return count;

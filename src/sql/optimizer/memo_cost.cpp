@@ -1,6 +1,7 @@
 #include "memo_internal.hpp"
 #include "quesail/sql/optimizer/rex_equivalence.hpp"
 #include "quesail/sql/optimizer/rex_ir_helpers.hpp"
+#include "quesail/sql/optimizer/rex_semantic.hpp"
 
 namespace quesail::sql::optimizer::detail {
 
@@ -27,7 +28,7 @@ PlanId Memo::append(PhysicalNode n) {
   }
   c.charge(sizeof(n) + n.inputs.size() * sizeof(PlanId) + n.object.size() +
            n.index.size() + n.description.size() +
-           n.predicates.size() * sizeof(ExpressionRef) +
+           n.rexPredicates.size() * sizeof(RexId) +
            n.ordering.size() * sizeof(ColumnRef) +
            n.orderKeys.size() * sizeof(OrderKey) +
            n.scanOrdinals.size() * sizeof(std::size_t));
@@ -40,10 +41,9 @@ std::vector<OrderKey> Memo::orderingKeys(const RelNode &n) {
   std::vector<OrderKey> out;
   const std::vector<ColumnRef> emptyCols;
   const auto &inCols = n.inputs.empty() ? emptyCols : node(n.inputs.front()).outputs;
-  const std::size_t count = !n.rexKeys.empty() ? n.rexKeys.size() : n.keys.size();
-  for (std::size_t i = 0; i < count; ++i) {
-    auto col = i < n.rexKeys.size() ? rexResolveColumn(logical.rex, n.rexKeys[i], inCols) : std::nullopt;
-    if (!col && i < n.keys.size()) col = resolveColumn(logical, n.keys[i]);
+  for (std::size_t i = 0; i < n.rexKeys.size(); ++i) {
+    auto col = rexResolveColumn(logical.rex, n.rexKeys[i], inCols);
+    if (!col) col = resolveColumn(logical, n.rexKeys[i]);
     if (!col) return {};
     out.push_back(OrderKey{std::move(*col), i < n.descending.size() && n.descending[i],
                            i < n.nullOrdering.size() ? n.nullOrdering[i] : std::string{}});
@@ -67,19 +67,26 @@ bool Memo::ordered(const std::vector<OrderKey> &offered,
 }
 
 bool Memo::equijoin(const RelNode &n) {
-  if (n.inputs.size() != 2) return false;
-  if (!n.rexPredicates.empty()) {
-    const auto &lc = node(n.inputs[0]).outputs, &rc = node(n.inputs[1]).outputs;
-    for (const RexId rid : n.rexPredicates)
-      if (rexEqualityColumns(logical, rid, lc, rc)) return true;
-  }
+  if (n.inputs.size() != 2 || n.rexPredicates.empty()) return false;
+  const auto &lc = node(n.inputs[0]).outputs, &rc = node(n.inputs[1]).outputs;
+  for (const RexId rid : n.rexPredicates)
+    if (rexEqualityColumns(logical, rid, lc, rc)) return true;
   auto left = tables(n.inputs[0]), right = tables(n.inputs[1]);
-  for (auto p : n.predicates) {
-    const auto &e = modelExpression(logical, p);
-    if (e.kind != ExprKind::Binary || e.value != "=" || e.operands.size() != 2) continue;
-    auto a = resolveColumn(logical, {p.query, e.operands[0]}), b = resolveColumn(logical, {p.query, e.operands[1]});
-    if (a && b && ((left.count({a->query, a->table}) && right.count({b->query, b->table})) ||
-                   (right.count({a->query, a->table}) && left.count({b->query, b->table})))) return true;
+  std::vector<ColumnRef> combined = lc; combined.insert(combined.end(), rc.begin(), rc.end());
+  auto matchSides = [&](const std::optional<ColumnRef> &a, const std::optional<ColumnRef> &b) {
+    return a && b && ((left.count({a->query, a->table}) && right.count({b->query, b->table})) ||
+                      (right.count({a->query, a->table}) && left.count({b->query, b->table})));
+  };
+  for (auto p : n.rexPredicates) {
+    if (const auto [pq, pe] = rexProvenance(logical, p); rexExprFlags(logical, p).hasModel)
+      if (const auto &e = exprAt(logical, pq, pe); e.kind == ExprKind::Binary && e.value == "=" && e.operands.size() == 2 &&
+          matchSides(resolveColumn(logical, rexForChildExpr(logical, p, e.operands[0])),
+                     resolveColumn(logical, rexForChildExpr(logical, p, e.operands[1])))) return true;
+    const auto &rn = logical.rex.get(p);
+    if (rn.kind == RexKind::Binary && rn.text == "=" && rn.args.size() == 2) {
+      auto colOf = [&](RexId x) { auto c = rexResolveColumn(logical.rex, x, combined); return c ? c : resolveColumn(logical, x); };
+      if (matchSides(colOf(rn.args[0]), colOf(rn.args[1]))) return true;
+    }
   }
   return false;
 }
@@ -93,7 +100,7 @@ std::optional<MergeJoinOrder> Memo::mergeJoinOrder(
   using compiler::Dialect;
   if (logical.program.sourceDialect!=Dialect::PostgreSQL || join.kind!=RelKind::Join ||
       join.inputs.size()!=2 || join.fixedOrder || join.distinct || join.correlated ||
-      join.predicates.empty() || join.predicates.size()>8 ||
+      join.rexPredicates.empty() || join.rexPredicates.size()>8 ||
       (join.join!=JoinKind::Inner && join.join!=JoinKind::Left && join.join!=JoinKind::Right) ||
       !query(join.query).catalogChecked)
     return {};
@@ -105,11 +112,11 @@ std::optional<MergeJoinOrder> Memo::mergeJoinOrder(
   };
   const auto &left=node(join.inputs[0]), &right=node(join.inputs[1]);
   std::vector<std::array<ColumnRef,2>> pairs;
-  c.charge(join.predicates.size()*(sizeof(pairs.front())+2*sizeof(ColumnRef)+sizeof(std::size_t)+sizeof(bool)));
-  for (auto ref:join.predicates) {
+  c.charge(join.rexPredicates.size()*(sizeof(pairs.front())+2*sizeof(ColumnRef)+sizeof(std::size_t)+sizeof(bool)));
+  for (auto ref:join.rexPredicates) {
     c.stop();
     auto pair=integerEqualityColumns(logical,ref,IntegerEquality::ExactSigned);
-    if (ref.query!=join.query || !pair) return {};
+    if (!rexBelongsToQuery(logical,ref,join.query) || !pair) return {};
     auto &a=pair->first;
     auto &b=pair->second;
     if (inOutput(right,a) && inOutput(left,b)) std::swap(a,b);
@@ -175,7 +182,7 @@ PhysicalNode Memo::mergeJoin(const RelNode &join,PhysicalNode base,const MergeJo
   const auto runRows=single || unique ? std::min(1.0,build.rows)
       : std::clamp(build.rows/distinct,0.0,build.rows);
   const auto bytes=bounded(left.rowBytes+right.rowBytes+runRows*build.rowBytes);
-  base.self.cpu=bounded((left.rows+right.rows)*join.predicates.size()+base.rows);
+  base.self.cpu=bounded((left.rows+right.rows)*join.rexPredicates.size()+base.rows);
   base.self.memory=std::min(bytes,c.options.memoryBytes);
   base.self.io=bytes>c.options.memoryBytes?bounded(2*bytes/c.options.pageBytes):0;
   base.description=base.self.io>0
@@ -192,7 +199,7 @@ std::optional<TopNPerGroupInfo> Memo::detectTopNPerGroup(const RelNode &filterNo
                                                       double fallbackInputRows) {
   if (!dialectPolicy.supportsTopNPerGroupPushdown ||
       filterNode.kind != RelKind::Filter || filterNode.inputs.size() != 1 ||
-      filterNode.predicates.empty())
+      filterNode.rexPredicates.empty())
     return {};
 
   RelId cur = filterNode.inputs.front();
@@ -219,50 +226,46 @@ std::optional<TopNPerGroupInfo> Memo::detectTopNPerGroup(const RelNode &filterNo
   if (!windowNode || windowNode->inputs.size() != 1)
     return {};
 
-  std::vector<ExpressionRef> rankWindows;
+  std::vector<RexId> rankWindows;
   for (const auto &wg : windowNode->windowGroups) {
-    for (const auto &wref : wg.functions) {
-      const auto &we = modelExpression(logical, wref);
-      if (we.kind == ExprKind::Window && !we.operands.empty()) {
-        const auto &call = modelExpression(logical, {wref.query, we.operands.front()});
-        if (!call.name.empty() && isRankingWindowName(uppercase(call.name.back())))
-          rankWindows.push_back(wref);
-      }
+    for (const auto wref : wg.functions) {
+      if (const auto [wq, weid] = rexProvenance(logical, wref); rexExprFlags(logical, wref).hasModel)
+        if (const auto &we = exprAt(logical, wq, weid); we.kind == ExprKind::Window && !we.operands.empty())
+          if (const auto &call = exprAt(logical, wq, we.operands.front()); !call.name.empty() && isRankingWindowName(uppercase(call.name.back())))
+            rankWindows.push_back(wref);
     }
   }
   if (rankWindows.empty())
     return {};
 
-  auto isRankColumn = [&](const ColumnRef &col) -> std::optional<ExpressionRef> {
+  auto isRankColumn = [&](const ColumnRef &col) -> std::optional<RexId> {
     if (projectNode) {
-      const std::size_t n = std::min(projectNode->outputs.size(), projectNode->keys.size());
+      const std::size_t n = std::min(projectNode->outputs.size(), projectNode->rexKeys.size());
       for (std::size_t i = 0; i < n; ++i) {
         if (projectNode->outputs[i].name != col.name &&
             !sameColumn(projectNode->outputs[i], col))
           continue;
-        const auto kref = projectNode->keys[i];
-        const auto &ke = modelExpression(logical, kref);
-        if (ke.kind == ExprKind::Window && !ke.operands.empty()) {
-          const auto &call = modelExpression(logical, {kref.query, ke.operands.front()});
-          if (!call.name.empty() && isRankingWindowName(uppercase(call.name.back())))
-            return kref;
-        }
+        const auto kref = projectNode->rexKeys[i];
+        if (const auto [kq, keid] = rexProvenance(logical, kref); rexExprFlags(logical, kref).hasModel)
+          if (const auto &ke = exprAt(logical, kq, keid); ke.kind == ExprKind::Window && !ke.operands.empty())
+            if (const auto &call = exprAt(logical, kq, ke.operands.front()); !call.name.empty() && isRankingWindowName(uppercase(call.name.back())))
+              return kref;
       }
     }
     return {};
   };
 
   std::optional<std::size_t> bestLimit;
-  std::optional<ExpressionRef> matchedWindow;
-  for (const auto &pred : filterNode.predicates) {
-    const auto &e = modelExpression(logical, pred);
-    if (e.kind != ExprKind::Binary || e.operands.size() != 2)
-      continue;
-    const ExpressionRef lhs{pred.query, e.operands[0]};
-    const ExpressionRef rhs{pred.query, e.operands[1]};
+  std::optional<RexId> matchedWindow;
+  for (const auto pred : filterNode.rexPredicates) {
+    if (!rexExprFlags(logical, pred).hasModel) continue;
+    const auto [pq, pe] = rexProvenance(logical, pred); const auto &ep = exprAt(logical, pq, pe);
+    if (ep.kind != ExprKind::Binary || ep.operands.size() != 2) continue;
+    const RexId lhs = rexForChildExpr(logical, pred, ep.operands[0]);
+    const RexId rhs = rexForChildExpr(logical, pred, ep.operands[1]);
     auto a = resolveColumn(logical, lhs);
     auto b = resolveColumn(logical, rhs);
-    std::string op = e.value;
+    std::string op = ep.value;
     std::optional<ColumnRef> col;
     std::optional<double> num;
     if (a && !b) {
@@ -298,11 +301,12 @@ std::optional<TopNPerGroupInfo> Memo::detectTopNPerGroup(const RelNode &filterNo
     return {};
 
   double partEst = 1.0;
-  const auto &we = modelExpression(logical, *matchedWindow);
+  if (!rexExprFlags(logical, *matchedWindow).hasModel) return {};
+  const auto [wq, weid] = rexProvenance(logical, *matchedWindow); const auto &we = exprAt(logical, wq, weid);
   const std::size_t partCount =
       we.extraOrEmpty().window ? we.extraOrEmpty().window->partitions : 0;
   for (std::size_t pIdx = 0; pIdx < partCount && 1 + pIdx < we.operands.size(); ++pIdx) {
-    const ExpressionRef pRef{matchedWindow->query, we.operands[1 + pIdx]};
+    const RexId pRef = rexForChildExpr(logical, *matchedWindow, we.operands[1 + pIdx]);
     if (const auto pCol = resolveColumn(logical, pRef)) {
       partEst = std::min(std::max(1.0, fallbackInputRows),
                          partEst * ndv(*pCol).first);
@@ -337,7 +341,7 @@ std::pair<std::size_t, std::size_t> Memo::estimatePrunedPartitions(
   auto matchScanPartCol = [&](const ColumnRef &col) {
     return col.query == scanQuery && col.table == scanTable && col.name == partCol;
   };
-  auto applyBound = [&](const std::string &op, ExpressionRef litRef, ExpressionRef predRef) {
+  auto applyBound = [&](const std::string &op, RexId litRef, RexId predRef) {
     matchedAny = true;
     if (op == "=") {
       if (const auto k = literalKey(litRef)) {
@@ -367,11 +371,12 @@ std::pair<std::size_t, std::size_t> Memo::estimatePrunedPartitions(
     }
   };
 
-  for (const auto &pred : filterNode.predicates) {
-    const auto &e = modelExpression(logical, pred);
+  for (const auto pred : filterNode.rexPredicates) {
+    if (!rexExprFlags(logical, pred).hasModel) continue;
+    const auto [pq, pe] = rexProvenance(logical, pred); const auto &e = exprAt(logical, pq, pe);
     if (e.kind == ExprKind::Binary && e.operands.size() == 2) {
-      const ExpressionRef lhs{pred.query, e.operands[0]};
-      const ExpressionRef rhs{pred.query, e.operands[1]};
+      const RexId lhs = rexForChildExpr(logical, pred, e.operands[0]);
+      const RexId rhs = rexForChildExpr(logical, pred, e.operands[1]);
       auto a = resolveColumn(logical, lhs);
       auto b = resolveColumn(logical, rhs);
       if (a && !b && matchScanPartCol(*a)) {
@@ -383,9 +388,9 @@ std::pair<std::size_t, std::size_t> Memo::estimatePrunedPartitions(
       }
     } else if (e.kind == ExprKind::Between && !e.query &&
                e.value == "BETWEEN" && e.operands.size() == 3) {
-      auto col = resolveColumn(logical, {pred.query, e.operands[0]});
-      auto low = numericLiteral({pred.query, e.operands[1]});
-      auto high = numericLiteral({pred.query, e.operands[2]});
+      auto col = resolveColumn(logical, rexForChildExpr(logical, pred, e.operands[0]));
+      auto low = numericLiteral(rexForChildExpr(logical, pred, e.operands[1]));
+      auto high = numericLiteral(rexForChildExpr(logical, pred, e.operands[2]));
       if (col && matchScanPartCol(*col) && low && high) {
         matchedAny = true;
         if (!minVal || *low > *minVal) { minVal = *low; minIncl = true; }
@@ -394,12 +399,12 @@ std::pair<std::size_t, std::size_t> Memo::estimatePrunedPartitions(
       }
     } else if (e.kind == ExprKind::In && !e.query &&
                e.value == "IN" && e.operands.size() >= 2) {
-      auto col = resolveColumn(logical, {pred.query, e.operands[0]});
+      auto col = resolveColumn(logical, rexForChildExpr(logical, pred, e.operands[0]));
       if (col && matchScanPartCol(*col)) {
         std::vector<std::string> keys;
         bool allKnown = true;
         for (std::size_t idx = 1; idx < e.operands.size(); ++idx) {
-          if (const auto k = literalKey({pred.query, e.operands[idx]}))
+          if (const auto k = literalKey(rexForChildExpr(logical, pred, e.operands[idx])))
             keys.push_back(*k);
           else
             allKnown = false;
@@ -545,7 +550,7 @@ std::optional<std::vector<std::vector<OrderKey>>>
       c.stop();
       const auto &branch = node(set.inputs[i]);
       const auto &model = query(branch.query);
-      const ExpressionRef keyRef{model.id, model.projections[position].expression};
+      const RexId keyRef = rexForModelExpr(logical, model.id, model.projections[position].expression);
       const auto observed = integerOutputType(branch, position);
       if (!boundScalarColumn(logical, keyRef) || !observed ||
           logical.program.types.get(*expected).bits != logical.program.types.get(*observed).bits ||
@@ -560,10 +565,10 @@ std::optional<std::vector<std::vector<OrderKey>>>
 std::optional<PhysicalNode> Memo::nonNullIndexFirst(const RelNode &limit, const RelNode &sort,
                                                      PhysicalNode base) {
   if (logical.program.sourceDialect != Dialect::PostgreSQL ||
-      limit.rowLimit != 1 || limit.rowOffset != 0 || sort.keys.size() != 1 ||
+      limit.rowLimit != 1 || limit.rowOffset != 0 || sort.rexKeys.size() != 1 ||
       sort.descending.size() != 1) return {};
   const auto &filter = node(sort.inputs.front());
-  if (filter.kind != RelKind::Filter || filter.inputs.size() != 1 || filter.predicates.size() != 1)
+  if (filter.kind != RelKind::Filter || filter.inputs.size() != 1 || filter.rexPredicates.size() != 1)
     return {};
   const auto &scan = node(filter.inputs.front());
   if (scan.kind != RelKind::Scan || !scan.table || scan.query != sort.query) return {};
@@ -571,14 +576,14 @@ std::optional<PhysicalNode> Memo::nonNullIndexFirst(const RelNode &limit, const 
   const auto &source = query.tables[*scan.table];
   if (!query.catalogChecked || !source.definition || source.definition->kind != ObjectKind::Table ||
       !(source.inheritance == TableInheritance::Only || source.definition->noDescendantsKnown)) return {};
-  const auto predicate = filter.predicates.front();
-  const auto &condition = modelExpression(logical, predicate);
-  if (condition.kind != ExprKind::IsNull || condition.value != "IS NOT NULL" ||
-      condition.operands.size() != 1) return {};
-  const auto key = sort.keys.front();
+  const auto predicate = filter.rexPredicates.front();
+  if (!rexExprFlags(logical, predicate).hasModel) return {};
+  const auto [cq, ce] = rexProvenance(logical, predicate); const auto &condition = exprAt(logical, cq, ce);
+  if (condition.kind != ExprKind::IsNull || condition.value != "IS NOT NULL" || condition.operands.size() != 1) return {};
+  const auto key = sort.rexKeys.front();
   const auto column = boundScalarColumn(logical, key);
-  const auto nonNull = boundScalarColumn(logical, {predicate.query, condition.operands.front()});
-  const auto &type = logical.program.types.get(modelExpression(logical, key).sqlType);
+  const auto nonNull = boundScalarColumn(logical, rexForChildExpr(logical, predicate, condition.operands.front()));
+  const auto &type = logical.program.types.get(rexExprSqlType(logical, key));
   if (!column || !nonNull || !sameColumn(*column, *nonNull) || column->query != scan.query ||
       column->table != *scan.table || (!signedIntegerBits(type) && !boundedPostgresNumeric(type)))
     return {};
@@ -592,7 +597,7 @@ std::optional<PhysicalNode> Memo::nonNullIndexFirst(const RelNode &limit, const 
   if (!best) return {};
   base.kind = PhysicalKind::IndexScan;
   base.inputs.clear();
-  base.predicates = filter.predicates;
+  base.rexPredicates = filter.rexPredicates;
   base.object = (stats.schema.empty() ? "" : stats.schema + ".") + stats.name;
   base.index = best->name;
   assignNodeOrdering(base, orderingKeys(sort));
@@ -608,15 +613,15 @@ std::optional<PhysicalNode> Memo::nonNullIndexFirst(const RelNode &limit, const 
 
 std::optional<PhysicalNode> Memo::projectedScan(const RelNode &project,const PhysicalNode &child,
                                              const PhysicalNode &output) {
-  if (project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>256 ||
-      project.keys.size()!=project.outputs.size() || !child.inputs.empty() ||
+  if (project.inputs.size()!=1 || project.rexKeys.empty() || project.rexKeys.size()>256 ||
+      project.rexKeys.size()!=project.outputs.size() || !child.inputs.empty() ||
       child.logical!=project.inputs.front() ||
       (child.kind!=PhysicalKind::TableScan && child.kind!=PhysicalKind::IndexScan))
     return {};
   const auto &scan=node(project.inputs.front());
   const auto &q=query(project.query);
   if (scan.kind!=RelKind::Scan || scan.query!=q.id || !q.catalogChecked ||
-      !scan.table || *scan.table>=q.tables.size() || project.keys.size()>=scan.outputs.size())
+      !scan.table || *scan.table>=q.tables.size() || project.rexKeys.size()>=scan.outputs.size())
     return {};
   const auto &definition=q.tables[*scan.table].definition;
   if (!definition || definition->kind!=compiler::ObjectKind::Table || !definition->complete ||
@@ -628,14 +633,24 @@ std::optional<PhysicalNode> Memo::projectedScan(const RelNode &project,const Phy
   copyNodeOrdering(result, output);
   result.rowBytes=0;
   const auto &statistics=table(q.id,*scan.table);
-  c.charge(project.keys.size()*sizeof(std::size_t));
-  result.scanOrdinals.reserve(project.keys.size());
-  for (auto ref:project.keys) {
+  c.charge(project.rexKeys.size()*sizeof(std::size_t));
+  result.scanOrdinals.reserve(project.rexKeys.size());
+  for (auto ref:project.rexKeys) {
     c.stop();
-    const auto field=boundScalarColumn(logical,ref);
-    if (ref.query!=q.id || !field || field->table!=scan.table)
-      return {};
-    const auto ordinal=modelExpression(logical,ref).binding->column;
+    std::optional<ColumnRef> field;
+    std::size_t ordinal = 0;
+    if (rexBelongsToQuery(logical, ref, q.id)) {
+      field = boundScalarColumn(logical, ref);
+      const auto bind = rexBindingInfo(logical, ref);
+      if (!field || field->table != scan.table || !bind) return {};
+      ordinal = bind->column;
+    } else {
+      const auto &rn = logical.rex.get(ref);
+      if (rn.kind != RexKind::InputRef || !rn.column || rn.column->query != q.id || rn.column->table != scan.table)
+        return {};
+      field = *rn.column;
+      ordinal = rn.inputOrdinal;
+    }
     if (ordinal>=scan.outputs.size() || !sameColumn(*field,scan.outputs[ordinal]))
       return {};
     result.scanOrdinals.push_back(ordinal);
@@ -661,7 +676,7 @@ PlanId Memo::implementation(GroupId group, RelId id,
     if (i == 0 && n.kind == RelKind::Sort)
       childOrder = orderingKeys(n);
     else if (i == 0 && (n.kind == RelKind::Project ||
-                       (n.kind==RelKind::Calc && !n.keys.empty()))) {
+                       (n.kind==RelKind::Calc && !n.rexKeys.empty()))) {
       for (const auto &key : required) {
         auto match = std::find_if(
             n.outputs.begin(), n.outputs.end(),
@@ -672,15 +687,15 @@ PlanId Memo::implementation(GroupId group, RelId id,
         }
         const auto index = std::size_t(match - n.outputs.begin());
         const bool star =
-            std::any_of(n.keys.begin(), n.keys.end(), [&](auto keyRef) {
-              return modelExpression(logical, keyRef).kind == ExprKind::Star;
+            std::any_of(n.rexKeys.begin(), n.rexKeys.end(), [&](auto keyRef) {
+              return rexExprKind(logical, keyRef) == ExprKind::Star;
             });
         std::optional<ColumnRef> input;
-        if (index < n.keys.size()) {
-          const auto &value = modelExpression(logical, n.keys[index]);
-          if (value.kind == ExprKind::Name)
-            input = resolveColumn(logical, n.keys[index]);
-          else if (value.kind == ExprKind::Star)
+        if (index < n.rexKeys.size()) {
+          const auto kind = rexExprKind(logical, n.rexKeys[index]);
+          if (kind == ExprKind::Name)
+            input = resolveColumn(logical, n.rexKeys[index]);
+          else if (kind == ExprKind::Star)
             input = key.column;
         } else if (star)
           input = key.column;
@@ -710,7 +725,6 @@ PlanId Memo::implementation(GroupId group, RelId id,
   base.rows = estimate.rows;
   base.rowBytes = estimate.bytes;
   base.assumedStatistics = estimate.assumed;
-  base.predicates = n.predicates;
   base.rexPredicates = n.rexPredicates;
   const auto inputRows =
       children.empty() ? 0 : physical->nodes[children[0]].rows;
@@ -733,7 +747,7 @@ PlanId Memo::implementation(GroupId group, RelId id,
     base.rows=double(n.valueCount);
     base.kind =
         n.valueCount == 0 ? PhysicalKind::Empty : PhysicalKind::Values;
-    base.self.cpu = base.rows * .01 + n.keys.size() * .01;
+    base.self.cpu = base.rows * .01 + n.rexKeys.size() * .01;
     return addPlan(base);
   case RelKind::TableFunction:
     base.kind = PhysicalKind::TableFunctionScan;
@@ -811,7 +825,7 @@ PlanId Memo::implementation(GroupId group, RelId id,
                      tableSamplePercent(n.sampling->milliPercent) + "%";
     return addPlan(base);
   case RelKind::Unnest: {
-    const auto literal=postgresIntegerArrayLiteral(logical,n.keys.front(),4096);
+    const auto literal=postgresIntegerArrayLiteral(logical,n.rexKeys.front(),4096);
     const auto query=postgresIntegerArrayQuery(logical,n);
     const bool direct=literal.status==IntegerArrayStatus::Ready;
     const double elements=direct?literal.elements.size():query?physical->nodes[children.back()].rows:8;
@@ -864,8 +878,7 @@ PlanId Memo::implementation(GroupId group, RelId id,
   case RelKind::Filter: {
     base.rows=std::min(base.rows,inputRows);
     base.kind = PhysicalKind::Filter;
-    const std::size_t filterTermsCount = std::max<std::size_t>(1,
-        !n.rexPredicates.empty() ? n.rexPredicates.size() : n.predicates.size());
+    const std::size_t filterTermsCount = std::max<std::size_t>(1, n.rexPredicates.size());
     base.self.cpu = bounded(base.self.cpu + inputRows * filterTermsCount);
     copyNodeOrdering(base, physical->nodes[children[0]]);
     if (c.options.enableDistributionPlanning)
@@ -918,56 +931,39 @@ PlanId Memo::implementation(GroupId group, RelId id,
           collectRefs(collectRefs, cid, 0);
           const auto &cn = logical.rex.get(cid);
           if (cn.kind == RexKind::Binary && cn.args.size() == 2 &&
-              (cn.text == "=" || cn.text == "<" || cn.text == "<=" ||
-               cn.text == ">" || cn.text == ">=")) {
-            const auto &ln = logical.rex.get(cn.args[0]);
-            const auto &rn = logical.rex.get(cn.args[1]);
-            const RexNode *refNode = nullptr;
-            const RexNode *valNode = nullptr;
-            if (ln.kind == RexKind::InputRef && isLiteralOrParam(rn)) {
-              refNode = &ln;
-              valNode = &rn;
-            } else if (rn.kind == RexKind::InputRef && isLiteralOrParam(ln)) {
-              refNode = &rn;
-              valNode = &ln;
-            }
-            if (refNode && valNode && refNode->inputOrdinal < inOutputs.size()) {
-              const auto &col = inOutputs[refNode->inputOrdinal];
+              (cn.text == "=" || cn.text == "<" || cn.text == "<=" || cn.text == ">" || cn.text == ">=")) {
+            const auto colOf = [&](RexId argId) -> std::optional<ColumnRef> {
+              const auto &n = logical.rex.get(argId);
+              if (n.kind == RexKind::InputRef && n.inputOrdinal < inOutputs.size()) return inOutputs[n.inputOrdinal];
+              return n.kind == RexKind::ModelRef ? resolveColumn(logical, argId) : std::nullopt;
+            };
+            const auto &ln = logical.rex.get(cn.args[0]), &rn = logical.rex.get(cn.args[1]);
+            std::optional<ColumnRef> colOpt; const RexNode *valNode = nullptr; bool flipped = false;
+            if (isLiteralOrParam(rn) && (colOpt = colOf(cn.args[0]))) valNode = &rn;
+            else if (isLiteralOrParam(ln) && (colOpt = colOf(cn.args[1]))) { valNode = &ln; flipped = true; }
+            if (colOpt && valNode) {
+              const auto &col = *colOpt;
               if (col.query == scan.query && col.table == *scan.table) {
+                collectNeededCol(col);
                 const bool isEq = (cn.text == "=");
-                const double dNdV = std::max(1.0, ndv(col).first);
-                const double nonNull = 1.0 - nullFraction(col);
+                const double dNdV = std::max(1.0, ndv(col).first), nonNull = 1.0 - nullFraction(col);
                 double est = isEq ? nonNull / dNdV : std::min(0.35, nonNull * 0.35);
                 bool statAssumed = false;
                 if (isEq) {
                   std::optional<std::string> k;
-                  if (valNode->kind == RexKind::String)
-                    k = valNode->text;
-                  else if (valNode->kind == RexKind::Boolean)
-                    k = valNode->boolValue ? "true" : "false";
-                  else if (valNode->kind == RexKind::Int64)
-                    k = std::to_string(valNode->intValue);
-                  else if (valNode->kind == RexKind::Double)
-                    k = valNode->text;
-                  if (k) {
-                    if (const auto mp = mcvEqualitySelectivity(col, *k, nonNull, statAssumed))
-                      est = *mp;
-                  }
+                  if (valNode->kind == RexKind::String) k = valNode->text;
+                  else if (valNode->kind == RexKind::Boolean) k = valNode->boolValue ? "true" : "false";
+                  else if (valNode->kind == RexKind::Int64) k = std::to_string(valNode->intValue);
+                  else if (valNode->kind == RexKind::Double) k = valNode->text;
+                  if (k) { if (const auto mp = mcvEqualitySelectivity(col, *k, nonNull, statAssumed)) est = *mp; }
                 } else {
                   std::optional<double> num;
-                  if (valNode->kind == RexKind::Int64)
-                    num = double(valNode->intValue);
-                  else if (valNode->kind == RexKind::Double)
-                    num = valNode->doubleValue;
+                  if (valNode->kind == RexKind::Int64) num = double(valNode->intValue);
+                  else if (valNode->kind == RexKind::Double) num = valNode->doubleValue;
                   if (num) {
                     std::string op = cn.text;
-                    if (refNode == &rn) {
-                      op = (op == "<") ? ">" : (op == "<=") ? ">="
-                         : (op == ">") ? "<" : "<=";
-                    }
-                    if (const auto hp = histogramRangeSelectivity(
-                            col, op, *num, nonNull, statAssumed))
-                      est = *hp;
+                    if (flipped) op = (op == "<") ? ">" : (op == "<=") ? ">=" : (op == ">") ? "<" : "<=";
+                    if (const auto hp = histogramRangeSelectivity(col, op, *num, nonNull, statAssumed)) est = *hp;
                   }
                 }
                 atomicPreds.push_back({col.name, isEq, std::clamp(est, 1.0 / std::max(1.0, t.rows), 1.0)});
@@ -975,40 +971,40 @@ PlanId Memo::implementation(GroupId group, RelId id,
             }
           } else if (cn.kind == RexKind::InList && cn.args.size() >= 2) {
             const auto &ln = logical.rex.get(cn.args[0]);
-            if (ln.kind == RexKind::InputRef && ln.inputOrdinal < inOutputs.size()) {
+            std::optional<ColumnRef> colOpt = (ln.kind == RexKind::InputRef && ln.inputOrdinal < inOutputs.size())
+                ? std::optional<ColumnRef>(inOutputs[ln.inputOrdinal])
+                : (ln.kind == RexKind::ModelRef ? resolveColumn(logical, cn.args[0]) : std::nullopt);
+            if (colOpt) {
               bool allLit = true;
               for (std::size_t j = 1; j < cn.args.size(); ++j)
                 if (!isLiteralOrParam(logical.rex.get(cn.args[j]))) { allLit = false; break; }
-              const auto &col = inOutputs[ln.inputOrdinal];
+              const auto &col = *colOpt;
               if (allLit && col.query == scan.query && col.table == *scan.table) {
-                const double dNdV = std::max(1.0, ndv(col).first);
-                const double nonNull = 1.0 - nullFraction(col);
+                collectNeededCol(col);
+                const double dNdV = std::max(1.0, ndv(col).first), nonNull = 1.0 - nullFraction(col);
                 const double est = std::min(1.0, nonNull * double(cn.args.size() - 1) / dNdV);
                 atomicPreds.push_back({col.name, true, std::clamp(est, 1.0 / std::max(1.0, t.rows), 1.0)});
               }
             }
-          }
-        }
-      }
-      if (atomicPreds.empty() && n.rexPredicates.empty() && !n.predicates.empty()) {
-        totalConjuncts = n.predicates.size();
-        for (auto p : n.predicates) {
-          const auto &e = modelExpression(logical, p);
-          if (e.kind == ExprKind::Binary && e.operands.size() == 2 &&
-              (e.value == "=" || e.value == "<" || e.value == ">" || e.value == "<=" || e.value == ">=")) {
-            auto a = resolveColumn(logical, {p.query, e.operands[0]}), b = resolveColumn(logical, {p.query, e.operands[1]});
-            const auto &other = modelExpression(logical, {p.query, a ? e.operands[1] : e.operands[0]});
-            auto col = a ? a : b;
-            if (col && col->query == scan.query && col->table == *scan.table &&
-                (other.kind == ExprKind::Number || other.kind == ExprKind::String || other.kind == ExprKind::Parameter)) {
-              collectNeededCol(*col);
-              atomicPreds.push_back({col->name, e.value == "=", selectivity(p).first});
-            }
-          } else if (e.kind == ExprKind::In && !e.query && e.value == "IN" && e.operands.size() >= 2) {
-            auto col = resolveColumn(logical, {p.query, e.operands[0]});
-            if (col && col->query == scan.query && col->table == *scan.table) {
-              collectNeededCol(*col);
-              atomicPreds.push_back({col->name, true, selectivity(p).first});
+          } else if (cn.kind == RexKind::ModelRef && rexExprFlags(logical, cid).hasModel) {
+            const auto [cq, ce] = rexProvenance(logical, cid); const auto &ep = exprAt(logical, cq, ce);
+            if (ep.kind == ExprKind::Binary && ep.operands.size() == 2 &&
+                (ep.value == "=" || ep.value == "<" || ep.value == ">" || ep.value == "<=" || ep.value == ">=")) {
+              auto a = resolveColumn(logical, rexForChildExpr(logical, cid, ep.operands[0]));
+              auto b = resolveColumn(logical, rexForChildExpr(logical, cid, ep.operands[1]));
+              const auto &other = exprAt(logical, cq, a ? ep.operands[1] : ep.operands[0]);
+              auto col = a ? a : b;
+              if (col && col->query == scan.query && col->table == *scan.table &&
+                  (other.kind == ExprKind::Number || other.kind == ExprKind::String || other.kind == ExprKind::Parameter)) {
+                collectNeededCol(*col);
+                atomicPreds.push_back({col->name, ep.value == "=", selectivity(cid).first});
+              }
+            } else if (ep.kind == ExprKind::In && !ep.query && ep.value == "IN" && ep.operands.size() >= 2) {
+              auto col = resolveColumn(logical, rexForChildExpr(logical, cid, ep.operands[0]));
+              if (col && col->query == scan.query && col->table == *scan.table) {
+                collectNeededCol(*col);
+                atomicPreds.push_back({col->name, true, selectivity(cid).first});
+              }
             }
           }
         }
@@ -1165,7 +1161,7 @@ PlanId Memo::implementation(GroupId group, RelId id,
     const auto &right = physical->nodes[children[1]];
     base.kind = PhysicalKind::CorrelatedNestedLoop;
     base.rows = bounded(left.rows * right.rows);
-    for (auto predicate : n.predicates)
+    for (auto predicate : n.rexPredicates)
       base.rows = bounded(base.rows * selectivity(predicate).first);
     if (n.join == JoinKind::Left) base.rows = std::max(base.rows,left.rows);
     base.assumedStatistics = true;
@@ -1214,7 +1210,7 @@ PlanId Memo::implementation(GroupId group, RelId id,
     if (!membership) base.kind = PhysicalKind::NestedLoopJoin;
     if (n.fixedOrder) base.description = "source relation preserves the left-to-right evaluation order";
     base.self.cpu = bounded(left.rows * right.rows *
-                            std::max<std::size_t>(1, n.predicates.size()));
+                            std::max<std::size_t>(1, n.rexPredicates.size()));
     base.self.memory =
         std::min(c.options.memoryBytes, right.rows * right.rowBytes);
     if (right.rows * right.rowBytes > c.options.memoryBytes)
@@ -1234,19 +1230,24 @@ PlanId Memo::implementation(GroupId group, RelId id,
         } else if (n.inputs.size() == 2) {
           const auto leftTbls = tables(n.inputs[0]);
           const auto rightTbls = tables(n.inputs[1]);
-          for (const auto &p : n.predicates) {
-            const auto &e = modelExpression(logical, p);
-            if (e.kind == ExprKind::Binary && e.value == "=" && e.operands.size() == 2) {
-              auto a = resolveColumn(logical, {p.query, e.operands[0]});
-              auto b = resolveColumn(logical, {p.query, e.operands[1]});
-              if (a && b) {
-                if (leftTbls.count({a->query, a->table}) && rightTbls.count({b->query, b->table})) {
-                  eqLeftCols.push_back(*a);
-                  eqRightCols.push_back(*b);
-                } else if (rightTbls.count({a->query, a->table}) && leftTbls.count({b->query, b->table})) {
-                  eqLeftCols.push_back(*b);
-                  eqRightCols.push_back(*a);
-                }
+          for (const auto p : n.rexPredicates) {
+            std::optional<ColumnRef> a, b; bool isModelEq = false;
+            if (rexExprFlags(logical, p).hasModel) {
+              const auto [pq, pe] = rexProvenance(logical, p); const auto &e = exprAt(logical, pq, pe);
+              if (e.kind == ExprKind::Binary && e.value == "=" && e.operands.size() == 2) {
+                isModelEq = true;
+                a = resolveColumn(logical, rexForChildExpr(logical, p, e.operands[0]));
+                b = resolveColumn(logical, rexForChildExpr(logical, p, e.operands[1]));
+              }
+            }
+            if (!isModelEq) if (const auto pair = rexEqualityColumns(logical, p, node(n.inputs[0]).outputs, node(n.inputs[1]).outputs)) {
+              a = pair->first; b = pair->second;
+            }
+            if (a && b) {
+              if (leftTbls.count({a->query, a->table}) && rightTbls.count({b->query, b->table})) {
+                eqLeftCols.push_back(*a); eqRightCols.push_back(*b);
+              } else if (rightTbls.count({a->query, a->table}) && leftTbls.count({b->query, b->table})) {
+                eqLeftCols.push_back(*b); eqRightCols.push_back(*a);
               }
             }
           }
@@ -1267,7 +1268,7 @@ PlanId Memo::implementation(GroupId group, RelId id,
         hash.self.memory = bytes;
         hash.self.cpu = bounded(
             ((leftNode.rows + rightNode.rows) * 3 +
-             base.rows * std::max<std::size_t>(1, n.predicates.size())) *
+             base.rows * std::max<std::size_t>(1, n.rexPredicates.size())) *
             dialectPolicy.hashJoinMultiplier);
         hash.self.io = 0;
         if (bytes > c.options.memoryBytes) {
@@ -1437,26 +1438,26 @@ PlanId Memo::implementation(GroupId group, RelId id,
   }
   case RelKind::Aggregate: {
     if(inputRows==0) {
-      if(!n.groupingSets.empty())base.rows=double(std::count_if(n.groupingSets.begin(),n.groupingSets.end(),[](const auto &set){return set.empty();}));
-      else base.rows=n.keys.empty() && !n.distinct?1:0;
+      if(!n.rexGroupingSets.empty())base.rows=double(std::count_if(n.rexGroupingSets.begin(),n.rexGroupingSets.end(),[](const auto &set){return set.empty();}));
+      else base.rows=n.rexKeys.empty() && !n.distinct?1:0;
     }
     base.kind = PhysicalKind::HashAggregate;
-    base.self.cpu = bounded(inputRows * 2 * std::max<std::size_t>(1,n.groupingSets.size()) + n.groupingSets.size());
-    const auto keyCpu = inputRows * .15 * n.keys.size();
-    if (n.groupingSets.empty()) base.self.cpu = bounded(base.self.cpu + keyCpu);
+    base.self.cpu = bounded(inputRows * 2 * std::max<std::size_t>(1,n.rexGroupingSets.size()) + n.rexGroupingSets.size());
+    const auto keyCpu = inputRows * .15 * n.rexKeys.size();
+    if (n.rexGroupingSets.empty()) base.self.cpu = bounded(base.self.cpu + keyCpu);
     base.self.memory =
         bounded(base.rows * std::max(32.0, base.rowBytes) * 1.5);
     if (base.self.memory > c.options.memoryBytes)
       base.self.io = 2 * base.self.memory / c.options.pageBytes;
-    if (!n.groupingSets.empty()) {
-      base.description="hash states for "+std::to_string(n.groupingSets.size())+" ordered grouping sets (estimate)";
+    if (!n.rexGroupingSets.empty()) {
+      base.description="hash states for "+std::to_string(n.rexGroupingSets.size())+" ordered grouping sets (estimate)";
       clearNodeOrdering(base);
       return addPlan(base); // An ordinary sorted aggregate cannot implement arbitrary sets.
     }
     if (c.options.enableDistributionPlanning) {
       std::vector<ColumnRef> groupCols;
       bool allCols = true;
-      for (const auto &k : n.keys) {
+      for (const auto k : n.rexKeys) {
         if (const auto col = resolveColumn(logical, k)) groupCols.push_back(*col);
         else { allCols = false; break; }
       }
@@ -1503,12 +1504,12 @@ PlanId Memo::implementation(GroupId group, RelId id,
   case RelKind::Project:
   case RelKind::Calc: {
     const bool calc=n.kind==RelKind::Calc;
-    base.rows=calc && !n.predicates.empty()?std::min(inputRows,base.rows):inputRows;
+    base.rows=calc && !n.rexPredicates.empty()?std::min(inputRows,base.rows):inputRows;
     base.kind=calc?PhysicalKind::Calc:PhysicalKind::Project;
     if (calc) {
-      base.self.cpu=bounded(inputRows*(.05+n.predicates.size()*.75));
+      base.self.cpu=bounded(inputRows*(.05+n.rexPredicates.size()*.75));
       base.description="scalar predicates and projection in one pass";
-      if (n.keys.empty()) {
+      if (n.rexKeys.empty()) {
         copyNodeOrdering(base, physical->nodes[children[0]]);
         if (c.options.enableDistributionPlanning)
           base.distribution = physical->nodes[children[0]].distribution;
@@ -1530,12 +1531,12 @@ PlanId Memo::implementation(GroupId group, RelId id,
     }
     base.self.cpu =
         bounded(base.self.cpu +
-                base.rows * std::max<std::size_t>(1, n.keys.size()) * .1);
+                base.rows * std::max<std::size_t>(1, n.rexKeys.size()) * .1);
     clearNodeOrdering(base);
     for (const auto &inKey : physical->nodes[children[0]].orderKeys) {
       bool mapped = false;
-      if (std::any_of(n.keys.begin(), n.keys.end(), [&](auto key) {
-            return modelExpression(logical, key).kind == ExprKind::Star;
+      if (std::any_of(n.rexKeys.begin(), n.rexKeys.end(), [&](auto key) {
+            return rexExprKind(logical, key) == ExprKind::Star;
           })) {
         const auto found = std::find_if(
             n.outputs.begin(), n.outputs.end(),
@@ -1547,10 +1548,9 @@ PlanId Memo::implementation(GroupId group, RelId id,
         }
       }
       for (std::size_t i = 0;
-           !mapped && i < n.keys.size() && i < n.outputs.size(); ++i) {
-        const auto &value = modelExpression(logical, n.keys[i]);
-        if (value.kind == ExprKind::Name)
-          if (auto column = resolveColumn(logical, n.keys[i]);
+           !mapped && i < n.rexKeys.size() && i < n.outputs.size(); ++i) {
+        if (rexExprKind(logical, n.rexKeys[i]) == ExprKind::Name)
+          if (auto column = resolveColumn(logical, n.rexKeys[i]);
               column && sameColumn(*column, inKey.column)) {
             base.ordering.push_back(n.outputs[i]);
             base.orderKeys.push_back(OrderKey{n.outputs[i], inKey.descending, inKey.nullOrdering});
@@ -1624,13 +1624,14 @@ PlanId Memo::implementation(GroupId group, RelId id,
       functions+=group.functions.size();
       for (const auto ref:group.functions) {
         c.stop();
-        const auto &window=modelExpression(logical,ref);
+        if (!rexExprFlags(logical, ref).hasModel) continue;
+        const auto [wq, we] = rexProvenance(logical, ref); const auto &window = exprAt(logical, wq, we);
         if (window.extraOrEmpty().windowNullTreatment && window.extraOrEmpty().windowNullTreatment->mode == WindowNullTreatment::Ignore)
           ++ignoreNulls;
         if (window.operands.empty()) continue;
-        const auto *call=&modelExpression(logical,{ref.query,window.operands.front()});
+        const auto *call=&exprAt(logical,wq,window.operands.front());
         if (call->kind==ExprKind::AggregateFilter && !call->operands.empty())
-          call=&modelExpression(logical,{ref.query,call->operands.front()});
+          call=&exprAt(logical,wq,call->operands.front());
         const auto op=builtinOperator(logical.program.sourceDialect,call->name,call->nameQuoted,call->operands.size());
         if (op && op->kind==RoutineKind::Aggregate && (op->name=="MIN" || op->name=="MAX")) ++extrema;
       }
@@ -1724,16 +1725,10 @@ PlanId Memo::solve(GroupId group, const std::vector<OrderKey> &required,
 }
 
 void Memo::build(PhysicalPlan &target, GroupId root, bool original) {
-  physical = &target;
-  target.nodes.clear();
-  target.nodes.emplace_back();
-  winners.clear();
-  solving.clear();
-  baseline = original;
-  const DistributionTrait rootDist =
-      (c.options.enableDistributionPlanning && !original)
-          ? DistributionTrait{DistributionKind::Singleton, {}}
-          : DistributionTrait{};
+  physical = &target; target.nodes.clear(); target.nodes.emplace_back();
+  winners.clear(); solving.clear(); baseline = original;
+  const DistributionTrait rootDist = (c.options.enableDistributionPlanning && !original)
+      ? DistributionTrait{DistributionKind::Singleton, {}} : DistributionTrait{};
   target.root = solve(root, {}, rootDist);
 }
 

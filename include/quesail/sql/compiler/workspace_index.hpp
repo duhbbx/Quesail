@@ -27,6 +27,14 @@ struct WorkspaceReferenceHit {
   bool quoted = false;
 };
 
+struct WorkspaceObjectMetadata {
+  std::string schemaName;
+  std::string objectName;
+  std::string objectKind; // e.g. "view", "materializedview", "procedure", "function", "package", "trigger"
+  std::string signature;
+  std::string definition;
+};
+
 struct WorkspaceImpactReport {
   std::string targetObject;
   std::string targetColumn;
@@ -34,6 +42,11 @@ struct WorkspaceImpactReport {
   std::size_t writeCount = 0;
   std::size_t ddlCount = 0;
   std::size_t viewDependencyCount = 0;
+  std::size_t queryTabCount = 0;
+  std::size_t scriptFileCount = 0;
+  std::size_t viewCount = 0;
+  std::size_t routineCount = 0;
+  std::size_t triggerCount = 0;
   std::vector<std::string> affectedUris;
   std::vector<WorkspaceReferenceHit> hits;
 };
@@ -63,6 +76,7 @@ struct WorkspaceStubRecord {
   std::uint64_t contentHash = 0;
   std::int64_t mtimeNs = 0;
   std::uint64_t byteSize = 0;
+  WorkspaceObjectMetadata metadata;
   std::vector<WorkspaceReferenceHit> hits;
 };
 
@@ -97,6 +111,16 @@ public:
                       Dialect dialect,
                       std::string_view sql,
                       LanguageOptions options = {});
+
+  /// Ingests or updates a live database object definition with explicit schema/name/kind/signature metadata.
+  bool upsertDatabaseObject(std::string uri,
+                            WorkspaceDocKind docKind,
+                            Dialect dialect,
+                            std::string_view sql,
+                            WorkspaceObjectMetadata metadata,
+                            LanguageOptions options = {});
+
+  bool getRecord(std::string_view uri, WorkspaceStubRecord &out) const;
 
   void removeDocument(std::string_view uri);
   void clear();
@@ -142,6 +166,7 @@ private:
     std::int64_t mtimeNs = 0;
     std::uint64_t byteSize = 0;
     std::uint64_t stamp = 0;
+    WorkspaceObjectMetadata metadata;
     std::vector<WorkspaceReferenceHit> hits;
   };
 

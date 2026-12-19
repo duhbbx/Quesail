@@ -212,7 +212,7 @@ int main(){try{
     });
     check(planned.ok() && fused!=planned.rules.end(),"Memo did not combine scalar expressions");
     const auto original=planned.logical.nodes.at(fused->after);
-    check(original.kind==o::RelKind::Calc && original.keys.size()==3 && original.predicates.size()==2,
+    check(original.kind==o::RelKind::Calc && original.rexKeys.size()==3 && original.rexPredicates.size()==2,
           "combined Calc lost output expressions or predicates");
     planned.logical.root=fused->after;
     o::PlannerOptions split;
@@ -221,8 +221,8 @@ int main(){try{
     const auto &project=planned.logical.nodes.at(converted);
     const auto &filter=planned.logical.nodes.at(project.inputs.front());
     check(project.kind==o::RelKind::Project && filter.kind==o::RelKind::Filter &&
-          filter.inputs==original.inputs && project.keys.size()==original.keys.size() &&
-          filter.predicates.size()==original.predicates.size(),
+          filter.inputs==original.inputs && project.rexKeys.size()==original.rexKeys.size() &&
+          filter.rexPredicates.size()==original.rexPredicates.size(),
           "Calc split changed the original scalar program");
     planned.logical.root=converted;
     o::PlannerOptions merge;
@@ -637,7 +637,7 @@ int main(){try{
   check(c::dumpModel(*duplicateBound)==before,"Hep sorting rules mutated source model");
   for(const auto &event:duplicate.rules)if(event.rule=="HepSortDuplicateKeys") {
     const auto &sort=duplicate.logical.nodes.at(event.after);
-    check(sort.keys.size()==2 && sort.descending[0]==false && sort.nullOrdering[0]=="LAST","duplicate rule lost first key direction / NULL placement");
+    check(sort.rexKeys.size()==2 && sort.descending[0]==false && sort.nullOrdering[0]=="LAST","duplicate rule lost first key direction / NULL placement");
   }
   for(const auto &sql:{"SELECT id FROM owned_key ORDER BY random(),random();","SELECT ABS(n) AS a,ABS(n) AS b FROM owned_key ORDER BY a,b;"}) {
     auto cpl=c::compile(c::Dialect::PostgreSQL,sql,{},&catalog);check(cpl->ok(),"unknown sort expression fixture");
@@ -739,7 +739,7 @@ int main(){try{
       const auto &afterJoin = result.logical.nodes.at(after.inputs.front());
       check(beforeJoin.join != expected && afterJoin.kind == o::RelKind::Join && afterJoin.join == expected,
             "outer join rule picked the wrong preserved side");
-      check(beforeJoin.inputs == afterJoin.inputs && before.predicates.size() == after.predicates.size(),
+      check(beforeJoin.inputs == afterJoin.inputs && before.rexPredicates.size() == after.rexPredicates.size(),
             "outer join rule changed join inputs or dropped filters");
     }
     for (const auto &sql : {
@@ -777,7 +777,7 @@ int main(){try{
       const auto &before = result.logical.nodes.at(event->before);
       const auto &after = result.logical.nodes.at(event->after);
       check(before.join == after.join && before.outputs.size() == after.outputs.size() &&
-            before.predicates.size() == 3 && after.predicates.size() == predicateCount,
+            before.rexPredicates.size() == 3 && after.rexPredicates.size() == predicateCount,
             "ON pushdown changed join identity or discarded a retained condition");
       check((result.logical.nodes.at(after.inputs[0]).kind == o::RelKind::Filter) == leftFilter &&
             (result.logical.nodes.at(after.inputs[1]).kind == o::RelKind::Filter) == rightFilter,
@@ -810,7 +810,7 @@ int main(){try{
     const auto &afterInput = pushedGroup.logical.nodes.at(afterGroup.inputs.front());
     check(beforeGroup.kind == o::RelKind::Filter && beforeInput.kind == o::RelKind::Aggregate &&
           afterGroup.kind == o::RelKind::Aggregate && afterInput.kind == o::RelKind::Filter &&
-          afterInput.predicates.size() == 2 && beforeInput.inputs == afterInput.inputs,
+          afterInput.rexPredicates.size() == 2 && beforeInput.inputs == afterInput.inputs,
           "HAVING pushdown changed aggregate identity or dropped a predicate");
     for (const auto *sql : {
            "SELECT n,COUNT(*) FROM owned_key GROUP BY n HAVING COUNT(*)>1;",
@@ -843,8 +843,8 @@ int main(){try{
             next.outputs.front().name == "k", "set rewrite lost multiplicity or outer alias");
       for (auto arm : next.inputs) {
         const auto &filter = result.logical.nodes.at(arm);
-        check(filter.kind == o::RelKind::Filter && filter.predicates.size() == previous.predicates.size() &&
-              filter.predicates.front().query == previous.predicates.front().query &&
+        check(filter.kind == o::RelKind::Filter && filter.rexPredicates.size() == previous.rexPredicates.size() &&
+              result.logical.rex.get(filter.rexPredicates.front()).modelRef.query == result.logical.rex.get(previous.rexPredicates.front()).modelRef.query &&
               result.logical.nodes.at(filter.inputs.front()).outputs.front().name == "k",
               "rewritten set operand lost the original selection scope");
       }
@@ -890,11 +890,12 @@ int main(){try{
     const auto &movedProject = pushedProject.logical.nodes.at(wrapped.inputs.at(0));
     const auto &selection = pushedProject.logical.nodes.at(movedProject.inputs.at(0));
     const auto &sourceQuery = pushedProject.logical.program.queries.at(movedProject.query - 1);
-    const auto comparison = selection.predicates.at(0);
+    const auto comparison = pushedProject.logical.rex.get(selection.rexPredicates.at(0)).modelRef;
     const auto &rewrite = sourceQuery.expressions.at(comparison.expression);
     check(wrapped.kind == o::RelKind::Subquery && wrapped.outputs.at(0).name == "shown" &&
           movedProject.kind == o::RelKind::Project && selection.kind == o::RelKind::Filter &&
-          comparison.query == movedProject.query && rewrite.operands.at(0) == movedProject.keys.at(1).expression,
+          comparison.query == movedProject.query &&
+          rewrite.operands.at(0) == pushedProject.logical.rex.get(movedProject.rexKeys.at(1)).modelRef.expression,
           "projection pushdown lost an output alias or mapped a filter to the wrong input column");
     for (const auto *sql : {
         "SELECT s.n FROM (SELECT n+1 AS n FROM owned_key) s WHERE s.n>7;",
@@ -1028,7 +1029,7 @@ int main(){try{
       check(event != result.rules.end(), "bound EXISTS did not decorrelate");
       const auto &joined = result.logical.nodes.at(event->after);
       check(joined.kind == (negated ? o::RelKind::AntiJoin : o::RelKind::SemiJoin) &&
-            joined.outputs.size() == 2 && joined.predicates.size() == 1 &&
+            joined.outputs.size() == 2 && joined.rexPredicates.size() == 1 &&
             result.logical.nodes.at(joined.inputs[1]).kind == o::RelKind::Scan,
             "EXISTS rewrite lost membership or the left output shape");
       o::RelMetadataQuery facts(result.logical);
@@ -1069,8 +1070,8 @@ int main(){try{
       check(event!=rewrite.rules.end(),"verified IN/NOT IN was not rewritten");
       const auto &node=rewrite.logical.nodes.at(event->after);
       check(node.kind==entry.second && node.membershipKeys &&
-            node.membershipKeys->left.query==node.query &&
-            node.membershipKeys->right.query!=node.query,
+            rewrite.logical.rex.get(node.membershipKeys->left).modelRef.query==node.query &&
+            rewrite.logical.rex.get(node.membershipKeys->right).modelRef.query!=node.query,
             "IN rewrite did not preserve independently scoped key expressions");
       if (entry.second == o::RelKind::AntiJoin)
         check(std::any_of(rewrite.best.nodes.begin(), rewrite.best.nodes.end(), [](const auto &physical) {
@@ -1257,7 +1258,7 @@ int main(){try{
           "typed UNION DISTINCT did not get an aggregate alternative");
     const auto &aggregate=distinctUnion.logical.nodes.at(dedup->after);
     const auto &append=distinctUnion.logical.nodes.at(aggregate.inputs.at(0));
-    check(aggregate.kind==o::RelKind::Aggregate && aggregate.distinct && aggregate.keys.size()==1 &&
+    check(aggregate.kind==o::RelKind::Aggregate && aggregate.distinct && aggregate.rexKeys.size()==1 &&
           aggregate.outputs.at(0).name=="kept" && append.kind==o::RelKind::SetOperation &&
           !append.distinct && append.inputs==distinctUnion.logical.nodes.at(dedup->before).inputs,
           "UNION deduplication changed output shape or inputs");
@@ -1318,7 +1319,8 @@ int main(){try{
     const auto &below = sorted.logical.nodes.at(output.inputs.at(0));
     check(output.kind == o::RelKind::Project && output.outputs.at(0).name == "saved" &&
           below.kind == o::RelKind::Sort && below.outputs.at(0).name == "n" &&
-          below.keys.at(0).expression == output.keys.at(0).expression &&
+          sorted.logical.rex.get(below.rexKeys.at(0)).modelRef.expression ==
+              sorted.logical.rex.get(output.rexKeys.at(0)).modelRef.expression &&
           below.descending.at(0) && below.nullOrdering.at(0) == "FIRST" &&
           sorted.logical.nodes.at(transpose->before).kind == o::RelKind::Sort,
           "sort transposition changed ordering, aliases, or the original plan");
@@ -1371,12 +1373,22 @@ int main(){try{
   p=unknown.properties(scan.logical.root);check(p && !p->rows.maximum,"assumed statistics became a hard row bound");
   check(!o::optimize(parse("SELECT unknown_call();")).ok(),"unknown routine assumed scalar");
   // All non-trivial normalization rules can operate on manually built plans.
+  const auto mkRef = [](o::LogicalPlan &p, c::QueryId q, c::ExprId e) {
+    if (p.rex.nodes.empty()) p.rex.nodes.emplace_back();
+    o::RexNode rn; rn.kind = o::RexKind::ModelRef; rn.modelRef = {q, e};
+    if (q && e && q <= p.program.queries.size() && e < p.program.queries[q - 1].expressions.size()) {
+      rn.sqlType = p.program.queries[q - 1].expressions[e].sqlType;
+      rn.origin = p.program.queries[q - 1].expressions[e].origin;
+    }
+    p.rex.nodes.push_back(rn); return static_cast<o::RexId>(p.rex.nodes.size() - 1);
+  };
   o::OptimizationResult filters;filters.logical.program=parse("SELECT 1 WHERE 1=1;");filters.logical.nodes.resize(1);auto leaf=append(filters.logical,values);
-  const auto &q=filters.logical.program.queries.front();o::RelNode filter;filter.kind=o::RelKind::Filter;filter.query=1;filter.inputs={leaf};filter.predicates={{1,q.where}};
+  const auto &q=filters.logical.program.queries.front();o::RelNode filter;filter.kind=o::RelKind::Filter;filter.query=1;filter.inputs={leaf};filter.rexPredicates={mkRef(filters.logical,1,q.where)};
   auto first=append(filters.logical,filter);filter.inputs={first};append(filters.logical,filter);
-  auto merged=hep(filters);check(filters.logical.nodes[merged].inputs==std::vector<o::RelId>{leaf} && filters.logical.nodes[merged].predicates.size()==2,"filter merge missing");
+  o::PlannerOptions filterMergeOnly;filterMergeOnly.heuristic.rules={o::HepRule::FilterMerge};
+  auto merged=hep(filters,filterMergeOnly);check(filters.logical.nodes[merged].inputs==std::vector<o::RelId>{leaf} && filters.logical.nodes[merged].rexPredicates.size()==2,"filter merge missing");
   o::OptimizationResult sorts;sorts.logical.program=parse("SELECT 1 ORDER BY 1;");sorts.logical.nodes.resize(1);leaf=append(sorts.logical,values);
-  o::RelNode sort;sort.kind=o::RelKind::Sort;sort.query=1;sort.inputs={leaf};sort.keys={{1,sorts.logical.program.queries.front().orderBy.front().expression}};sort.descending={false};sort.nullOrdering={""};
+  o::RelNode sort;sort.kind=o::RelKind::Sort;sort.query=1;sort.inputs={leaf};sort.rexKeys={mkRef(sorts.logical,1,sorts.logical.program.queries.front().orderBy.front().expression)};sort.descending={false};sort.nullOrdering={""};
   first=append(sorts.logical,sort);sort.inputs={first};append(sorts.logical,sort);
   o::PlannerOptions mergeOnly;mergeOnly.heuristic.rules={o::HepRule::SortRemove};
   check(hep(sorts,mergeOnly)==first,"sort merge missing");
@@ -1391,19 +1403,20 @@ int main(){try{
     o::RelNode input;input.kind=o::RelKind::Values;input.query=1;input.valueCount=20;
     const auto child=append(grouping,input);
     const auto key=grouping.program.queries[0].groupBy[0];
-    o::RelNode aggregate;aggregate.kind=o::RelKind::Aggregate;aggregate.query=1;aggregate.inputs={child};aggregate.keys={{1,key}};aggregate.groupingSets={{{1,key}},{},{}};
+    const auto keyRex=mkRef(grouping,1,key);
+    o::RelNode aggregate;aggregate.kind=o::RelKind::Aggregate;aggregate.query=1;aggregate.inputs={child};aggregate.rexKeys={keyRex};aggregate.rexGroupingSets={{keyRex},{},{}};
     const auto root=append(grouping,aggregate);
     o::RelMetadataQuery proof(grouping);auto props=proof.properties(root);
     check(props && props->rows.minimum==3 && props->rows.maximum==22,"grouping bounds do not sum per set");
     check(props->uniqueKeys.empty() && props->nonNullColumns.empty(),"subtotal/duplicate rows gained a false key or non-null proof");
     grouping.nodes[child].valueCount=0;proof.clear();props=proof.properties(root);
     check(props && props->rows.minimum==2 && props->rows.maximum==2,"grand totals vanish on empty input");
-    grouping.nodes[root].groupingSets={{{1,key}}};proof.clear();props=proof.properties(root);
+    grouping.nodes[root].rexGroupingSets={{keyRex}};proof.clear();props=proof.properties(root);
     check(props && props->rows.minimum==0 && props->rows.maximum==0,"nonempty grouping set creates a row on empty input");
-    grouping.nodes[root].groupingSets={{},{}};proof.clear();props=proof.properties(root);
+    grouping.nodes[root].rexGroupingSets={{},{}};proof.clear();props=proof.properties(root);
     check(props && props->rows.minimum==2 && props->rows.maximum==2 && props->uniqueKeys.empty(),"duplicate grand totals gained uniqueness");
-    grouping.nodes[root].groupingSets={{{1,0}}};proof.clear();check(!proof.properties(root) && proof.status()==o::MetadataStatus::InvalidGraph,"invalid metadata grouping reference accepted");
-    grouping.nodes[root].groupingSets.resize(257);proof.clear();check(!proof.properties(root) && proof.status()==o::MetadataStatus::ResourceLimit,"metadata grouping budget ignored");
+    grouping.nodes[root].rexGroupingSets={{mkRef(grouping,1,0)}};proof.clear();check(!proof.properties(root) && proof.status()==o::MetadataStatus::InvalidGraph,"invalid metadata grouping reference accepted");
+    grouping.nodes[root].rexGroupingSets.resize(257);proof.clear();check(!proof.properties(root) && proof.status()==o::MetadataStatus::ResourceLimit,"metadata grouping budget ignored");
   }
   std::cout<<"PASS relational metadata and Hep proofs, lineage, effects, budgets, original DAG\n";return 0;
 }catch(const std::exception&e){std::cerr<<"FAIL metadata/Hep: "<<e.what()<<'\n';return 1;}}

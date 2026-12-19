@@ -19,7 +19,7 @@ void Completer::ifStatementCompletion() {
         (eol && source[eol - 1] == '\r' ? "\r\n" : "\n");
     const auto line = newline == std::string::npos ? 0 : newline + 1;
     const auto indent = source.substr(line, skipHorizontal(line) - line);
-    if (dialect == Dialect::Firebird)
+    if (dialectMatches(dialect, DialectCompletionTag::Firebird))
       add("IF", "IF (condition) THEN" + lineBreak + indent + "BEGIN" + lineBreak +
                     indent + "  " + lineBreak + indent + "END",
           "procedural IF statement", CompletionKind::Snippet, 170, 4, 9);
@@ -41,7 +41,7 @@ auto Completer::lookupDefinition(const VisibleRelation &relation) -> std::option
       }
       if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::OracleSynonym))
         return ScriptContext::resolveOracleRelationIn(*catalog, names, relation.table.name).table;
-      if (dialect == Dialect::SQLServer && relation.table.name.size() == 3 && relation.table.name[1].empty()) {
+      if (dialectMatches(dialect, DialectCompletionTag::SqlServer) && relation.table.name.size() == 3 && relation.table.name[1].empty()) {
         const auto resolved = sqlServerRelationCatalogName(relation.table.name, names, catalog);
         if (resolved.empty()) return {};
         return catalog->findTable(names, resolved);
@@ -83,7 +83,7 @@ auto Completer::joinFields(const ModelStatement &query, RelationId id,
       const auto [existing, fresh] = left->try_emplace(name, field);
       if (fresh) continue;
       auto &other = existing->second;
-      const bool natural = relation.natural && (dialect != Dialect::SQLite ||
+      const bool natural = relation.natural && (!dialectMatches(dialect, DialectCompletionTag::Sqlite) ||
           (!other.definition->hidden && !field.definition->hidden));
       if ((natural || merged.count(name)) && other.count == 1 && field.count == 1)
         other.merged = true;
@@ -195,23 +195,23 @@ auto Completer::db2OlapSite() -> bool {
   }
 
 void Completer::functions(Invocation site) {
-    if (dialect == Dialect::SQLServer && parameterPrefix && site == Invocation::Expression &&
+    if (dialectMatches(dialect, DialectCompletionTag::SqlServer) && parameterPrefix && site == Invocation::Expression &&
         !prefix.empty() && prefix.front() == '@' && prefix.compare(0, 2, "@@") != 0) return;
     if (oracleCollectionMembers(site)) return;
     const bool tableValued = site == Invocation::RowSource;
-    const bool procedure = site == Invocation::Procedure || (tableValued && dialect == Dialect::Firebird);
+    const bool procedure = site == Invocation::Procedure || (tableValued && dialectMatches(dialect, DialectCompletionTag::Firebird));
     const bool trigger = site == Invocation::TriggerFunction;
     const bool eventTrigger = site == Invocation::EventTriggerFunction;
-    const bool bareCall = dialect == Dialect::SQLServer && (procedure || site == Invocation::ExecuteScalar);
+    const bool bareCall = dialectMatches(dialect, DialectCompletionTag::SqlServer) && (procedure || site == Invocation::ExecuteScalar);
     const bool opened = openingParenthesisFollows();
     if (site == Invocation::Expression && sqlServerTriggerBody() && !routine.ast.sqlServerTrigger->events.empty() &&
         qualifier.empty() && !parameterPrefix && !quotedPrefix)
       add("COLUMNS_UPDATED", opened ? "COLUMNS_UPDATED" : "COLUMNS_UPDATED()", "trigger change mask",
           CompletionKind::Function, 132);
-    if (dialect == Dialect::Teradata && site == Invocation::Expression && qualifier.empty() &&
+    if (dialectMatches(dialect, DialectCompletionTag::Teradata) && site == Invocation::Expression && qualifier.empty() &&
         !quotedPrefix && cursorQuery && cursorQuery->teradataSample)
       add("SAMPLEID", "SAMPLEID", "Teradata sample number", CompletionKind::Keyword, 136);
-    if (dialect == Dialect::Trino && site == Invocation::Expression && qualifier.empty() && !quotedPrefix) {
+    if (dialectMatches(dialect, DialectCompletionTag::Trino) && site == Invocation::Expression && qualifier.empty() && !quotedPrefix) {
       add("CURRENT_PATH", "CURRENT_PATH", "current SQL path", CompletionKind::Function, 90);
       if (featureStatus(dialect, options.language, SqlFeature::TrinoCurrentNamespace) == FeatureStatus::Available) {
         add("CURRENT_CATALOG", "CURRENT_CATALOG", "current catalog", CompletionKind::Function, 90);
@@ -243,7 +243,7 @@ void Completer::functions(Invocation site) {
     };
     if (nameSite.mysqlIndexExpression) {
       if (qualifier.empty() && !quotedPrefix && !parameterPrefix) {
-        if (dialect == Dialect::MySQL && options.language.extension == SqlExtension::None &&
+        if (dialectMatches(dialect, DialectCompletionTag::MySql) && options.language.extension == SqlExtension::None &&
             featureStatus(dialect, options.language, SqlFeature::MySqlExpressionIndex) == FeatureStatus::Available) {
           if (nameSite.mysqlIndexCastInput) {
             call("JSON_EXTRACT", "JSON_EXTRACT", "从 JSON 文档提取索引值", CompletionKind::Function, 151);
@@ -264,7 +264,7 @@ void Completer::functions(Invocation site) {
         }
         for (const auto *name : {"JSON_DEPTH", "JSON_LENGTH"})
           call(name, name, "expression index function", CompletionKind::Function, 120);
-        if (dialect != Dialect::TiDB)
+        if (!dialectMatches(dialect, DialectCompletionTag::TiDb))
           for (const auto *name : {"ABS", "LOWER", "TRIM"})
             call(name, name, "expression index function", CompletionKind::Function, 120);
       }
@@ -276,7 +276,7 @@ void Completer::functions(Invocation site) {
       if (!detail::dorisBefore4(options.language))
         call("TRY_CAST", "TRY_CAST", "TRY_CAST(表达式 AS 目标类型)", CompletionKind::Function, 85);
     }
-    if (dialect == Dialect::MySQL && options.language.extension == SqlExtension::None &&
+    if (dialectMatches(dialect, DialectCompletionTag::MySql) && options.language.extension == SqlExtension::None &&
         site == Invocation::Expression && qualifier.empty() && !quotedPrefix && !parameterPrefix)
       call("CONVERT", "CONVERT", "CONVERT(expr, type) / CONVERT(expr USING charset)", CompletionKind::Function, 85);
     if (site == Invocation::Expression && qualifier.empty() && !quotedPrefix && !parameterPrefix &&
@@ -285,12 +285,12 @@ void Completer::functions(Invocation site) {
       add("MATCH", opened ? "MATCH" : "MATCH() AGAINST ('')", "full-text relevance",
           CompletionKind::Function, 85, opened ? 5 : 6);
     }
-    if (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.language.extension) &&
+    if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) && usesCoreSqlGrammar(options.language.extension) &&
         options.language.postgresAtLeast(17) && site == Invocation::Expression &&
         qualifier.empty() && !quotedPrefix)
       for (const auto *name : {"JSON_EXISTS", "JSON_VALUE", "JSON_QUERY"})
         call(name, name, "PostgreSQL SQL/JSON", CompletionKind::Function, 85);
-    if (dialect == Dialect::Oracle && site == Invocation::Expression &&
+    if (dialectMatches(dialect, DialectCompletionTag::Oracle) && site == Invocation::Expression &&
         qualifier.empty() && !quotedPrefix && !parameterPrefix)
       for (const auto *name : {"JSON_VALUE", "JSON_QUERY"})
         call(name, name, "Oracle SQL/JSON", CompletionKind::Function, 85);
@@ -331,17 +331,17 @@ void Completer::functions(Invocation site) {
       if (package.empty()) {
         if (!catalogQualifierMatches(database, schema)) return {};
         const bool qualify = qualifier.empty() && !schema.empty() &&
-            ((dialect == Dialect::SQLServer && !procedure) || dialect == Dialect::Db2 ||
+            ((dialectMatches(dialect, DialectCompletionTag::SqlServer) && !procedure) || dialectMatches(dialect, DialectCompletionTag::Db2) ||
              key(schema) != key(names.schema)) &&
             !mysqlDatabaseQualifier();
         return qualify ? std::vector<std::string>{schema} : std::vector<std::string>{};
       }
-      if (dialect == Dialect::Firebird && database == names.database) {
+      if (dialectMatches(dialect, DialectCompletionTag::Firebird) && database == names.database) {
         if (qualifier.empty()) return std::vector<std::string>{package};
         if (qualifier.size() == 1 && key(qualifier.front()) == key(package)) return std::vector<std::string>{};
         return {};
       }
-      if (dialect != Dialect::Oracle || database != names.database) return {};
+      if (!dialectMatches(dialect, DialectCompletionTag::Oracle) || database != names.database) return {};
       if (qualifier.empty()) {
         if (!schema.empty() && key(schema) != key(names.schema)) return std::vector<std::string>{schema, package};
         return std::vector<std::string>{package};
@@ -359,7 +359,7 @@ void Completer::functions(Invocation site) {
     const bool indexExpression = indexExpressionList ||
         (cursorQuery && cursorQuery->kind == StatementKind::Create &&
          cursorQuery->ddl && cursorQuery->ddl->object == ObjectKind::Index &&
-         dialect == Dialect::PostgreSQL);
+         dialectMatches(dialect, DialectCompletionTag::PostgreSql));
     const auto emit = [&](const RoutineDefinition &r, std::string_view category) {
       if (postgresPageExpression && r.kind != RoutineKind::Scalar && r.kind != RoutineKind::Unknown) return;
       if (site == Invocation::Expression && options.language.extension == SqlExtension::Dameng &&
@@ -369,7 +369,7 @@ void Completer::functions(Invocation site) {
           !damengModuleFunction(r)) return;
       if (r.procedure != procedure || trigger != (r.kind == RoutineKind::TriggerFunction) ||
           eventTrigger != (r.kind == RoutineKind::EventTriggerFunction)) return;
-      if (tableValued && dialect == Dialect::Firebird && r.kind != RoutineKind::TableFunction) return;
+      if (tableValued && dialectMatches(dialect, DialectCompletionTag::Firebird) && r.kind != RoutineKind::TableFunction) return;
       if (r.proceduralScope) {
         const bool scoped = qualifier.size() == 1 && r.proceduralLabel == qualifier.front();
         if (r.oracleRecordType && !options.language.oracleAtLeast(18)) return;
@@ -383,9 +383,9 @@ void Completer::functions(Invocation site) {
           (r.kind == RoutineKind::Aggregate || r.kind == RoutineKind::Window ||
            r.kind == RoutineKind::TableFunction || r.volatility == FunctionVolatility::Stable ||
            r.volatility == FunctionVolatility::Volatile)) return;
-      if (dialect == Dialect::SQLServer && !procedure &&
+      if (dialectMatches(dialect, DialectCompletionTag::SqlServer) && !procedure &&
           (r.kind == RoutineKind::TableFunction) != tableValued) return;
-      if (dialect == Dialect::Oracle && !procedure) {
+      if (dialectMatches(dialect, DialectCompletionTag::Oracle) && !procedure) {
         if (r.oracleSqlMacro) {
           if (featureStatus(dialect, options.language, oracleMacroFeature(*r.oracleSqlMacro)) != FeatureStatus::Available)
             return;
@@ -399,9 +399,9 @@ void Completer::functions(Invocation site) {
       }
       if (site == Invocation::ExecuteScalar && r.kind != RoutineKind::Scalar &&
           r.kind != RoutineKind::Unknown) return;
-      if (tableValued && dialect == Dialect::PostgreSQL &&
+      if (tableValued && dialectMatches(dialect, DialectCompletionTag::PostgreSql) &&
           (r.kind == RoutineKind::Aggregate || r.kind == RoutineKind::Window)) return;
-      if (!procedure && dialect == Dialect::PostgreSQL && r.schema == "pg_catalog") {
+      if (!procedure && dialectMatches(dialect, DialectCompletionTag::PostgreSql) && r.schema == "pg_catalog") {
         const auto name = fold(r.name);
         if (name == "MODE" || name == "PERCENTILE_DISC" || name == "PERCENTILE_CONT") return;
       }
@@ -413,12 +413,12 @@ void Completer::functions(Invocation site) {
         insertion += spelling(part) + ".";
       }
       if (!r.packageName.empty() && !scope->empty())
-        add(label.substr(0, label.size() - 1), insertion, dialect == Dialect::Firebird ? "Firebird package" : "Oracle package",
+        add(label.substr(0, label.size() - 1), insertion, dialectMatches(dialect, DialectCompletionTag::Firebird) ? "Firebird package" : "Oracle package",
             CompletionKind::Package, 115);
-      const bool onDb2Path = dialect == Dialect::Db2 && names.db2RoutinePath &&
+      const bool onDb2Path = dialectMatches(dialect, DialectCompletionTag::Db2) && names.db2RoutinePath &&
           db2PathContains(*names.db2RoutinePath, r.schema);
       int priority = onDb2Path ? 125 : 110;
-      if (dialect == Dialect::PostgreSQL && qualifier.empty() && !r.schema.empty()) {
+      if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) && qualifier.empty() && !r.schema.empty()) {
         if (r.schema == names.schema) priority = 119;
         else if (r.schema != "pg_catalog" && std::find(pgOwners.begin(), pgOwners.end(), r.schema) != pgOwners.end())
           priority = 115;
@@ -436,7 +436,7 @@ void Completer::functions(Invocation site) {
         add(r.schema + "." + r.name, qualified + (appendParens ? "()" : ""), detail,
             procedure ? CompletionKind::Procedure : CompletionKind::Function,
             110, qualified.size() + (appendParens ? 1 : 0), 0, replacement, r.name, r.comment);
-      } else if (dialect == Dialect::Firebird && procedure && r.minArguments == 0)
+      } else if (dialectMatches(dialect, DialectCompletionTag::Firebird) && procedure && r.minArguments == 0)
         add(label + r.name, name, detail, CompletionKind::Procedure, 110,
             std::string::npos, 0, {std::size_t(-1), std::size_t(-1)}, {}, r.comment);
       else
@@ -452,7 +452,7 @@ void Completer::functions(Invocation site) {
                  node.expression.begin <= result.replacement.begin &&
                  result.replacement.begin < node.expression.end;
         });
-    const bool oracleProceduralCall = dialect == Dialect::Oracle && routineHeader &&
+    const bool oracleProceduralCall = dialectMatches(dialect, DialectCompletionTag::Oracle) && routineHeader &&
         (routineSite.oracleProcedureName || routineSite.oracleScalarInitializer ||
          (routineQueryContext && routineQueryContext->environment != SemanticEnvironment::Sql));
     const bool standardQualifier = (qualifier.size() == 1 && qualifier.front() == "STANDARD") ||
@@ -528,19 +528,19 @@ void Completer::functions(Invocation site) {
       for (const auto &r : listing) emit(r, catalog->current() ? "" : " · cached");
     }
     if (tableValued) {
-      if (dialect == Dialect::PostgreSQL && !procedure &&
+      if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) && !procedure &&
           (qualifier.empty() || (qualifier.size() == 1 && qualifier.front() == "pg_catalog")))
         for (const auto &builtin : builtinOperators({dialect, options.language.extension})) {
           if (!builtin.nativeTableResult) continue;
           const auto name = spelling(canonicalIdentifier(dialect, builtin.name, false), quotedPrefix);
           call(builtin.name, name, "native function returning named fields", CompletionKind::Function, 120);
         }
-      if (dialect == Dialect::Oracle && qualifier.empty() && !quotedPrefix)
+      if (dialectMatches(dialect, DialectCompletionTag::Oracle) && qualifier.empty() && !quotedPrefix)
         call("TABLE", "TABLE", "Oracle collection row source", CompletionKind::Function, 120);
-      if (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.language.extension) &&
+      if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) && usesCoreSqlGrammar(options.language.extension) &&
           options.language.postgresAtLeast(17) && qualifier.empty() && !quotedPrefix)
         call("JSON_TABLE", "JSON_TABLE", "PostgreSQL SQL/JSON row source", CompletionKind::Function, 120);
-      if (dialect == Dialect::SQLServer && qualifier.empty() && !quotedPrefix)
+      if (dialectMatches(dialect, DialectCompletionTag::SqlServer) && qualifier.empty() && !quotedPrefix)
         for (const auto kind : {SqlServerRowFunction::OpenJson, SqlServerRowFunction::StringSplit,
                                 SqlServerRowFunction::GenerateSeries, SqlServerRowFunction::ContainsTable,
                                 SqlServerRowFunction::FreeTextTable}) {
@@ -550,9 +550,9 @@ void Completer::functions(Invocation site) {
         }
       return;
     }
-    const bool nativeScope=dialect==Dialect::PostgreSQL && qualifier.size()==1 && qualifier.front()=="pg_catalog";
+    const bool nativeScope=dialectMatches(dialect, DialectCompletionTag::PostgreSql) && qualifier.size()==1 && qualifier.front()=="pg_catalog";
     if (procedure || site == Invocation::ExecuteScalar || (!qualifier.empty() && !nativeScope)) return;
-    const bool db2Olap = dialect == Dialect::Db2 && site == Invocation::Expression &&
+    const bool db2Olap = dialectMatches(dialect, DialectCompletionTag::Db2) && site == Invocation::Expression &&
                          !quotedPrefix && !parameterPrefix && db2OlapSite();
     const bool historicalTransaction = cockroachTransactionTimestampSite();
     for (const auto &builtin:builtinOperators({dialect, options.language.extension})) {
@@ -562,11 +562,11 @@ void Completer::functions(Invocation site) {
         continue;
       if (historicalTransaction && (builtin.name == "WITH_MIN_TIMESTAMP" || builtin.name == "WITH_MAX_STALENESS"))
         continue;
-      if (dialect == Dialect::PostgreSQL && builtin.name == "DATE_BIN" && !options.language.postgresAtLeast(14))
+      if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) && builtin.name == "DATE_BIN" && !options.language.postgresAtLeast(14))
         continue;
-      if (dialect == Dialect::PostgreSQL && builtin.name == "RANDOM_NORMAL" &&
+      if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) && builtin.name == "RANDOM_NORMAL" &&
           (!usesCoreSqlGrammar(options.language.extension) || !options.language.postgresAtLeast(16))) continue;
-      if (dialect == Dialect::SQLServer) {
+      if (dialectMatches(dialect, DialectCompletionTag::SqlServer)) {
         if (extremumName(builtin.name) && (quotedPrefix || !options.language.sqlServerAtLeast(16))) continue;
         if (const auto *jsonScalar = sqlServerJsonScalar(builtin.name);
             jsonScalar && (quotedPrefix || featureStatus(dialect, options.language, jsonScalar->feature) != FeatureStatus::Available))
@@ -594,9 +594,9 @@ void Completer::functions(Invocation site) {
           (quotedPrefix || !mySqlJsonAggregateAvailable(dialect, options.language))) continue;
       if (const auto *fn = mySqlJsonFunction({dialect, options.language.extension}, builtin.name);
           fn && (quotedPrefix || !fn->available(dialect, options.language))) continue;
-      if (dialect == Dialect::MySQL && builtin.name == "JSON_VALUE" && !options.language.mySqlAtLeast(8, 0, 21))
+      if (dialectMatches(dialect, DialectCompletionTag::MySql) && builtin.name == "JSON_VALUE" && !options.language.mySqlAtLeast(8, 0, 21))
         continue;
-      if (dialect == Dialect::SQLServer && (builtin.name == "CONTAINS" || builtin.name == "FREETEXT")) {
+      if (dialectMatches(dialect, DialectCompletionTag::SqlServer) && (builtin.name == "CONTAINS" || builtin.name == "FREETEXT")) {
         auto i = before.size();
         while (i && isSymbol(before[i - 1], "(")) --i;
         const bool condition = i && (wordAt(before, i - 1, "WHERE") || wordAt(before, i - 1, "HAVING") ||
@@ -615,7 +615,7 @@ void Completer::functions(Invocation site) {
       // Catalog routines and ordered-set names use identifier spelling.
       // Plain built-in templates would discard an explicit identifier quote.
       if (quotedPrefix && !builtin.requiresWithinGroup) continue;
-      if (dialect == Dialect::Db2 && builtin.kind == RoutineKind::Window) {
+      if (dialectMatches(dialect, DialectCompletionTag::Db2) && builtin.kind == RoutineKind::Window) {
         if (!db2Olap) continue;
         if (opened || !options.snippets) {
           call(builtin.name, builtin.name, "Db2 OLAP", CompletionKind::Function, 35);
@@ -632,10 +632,10 @@ void Completer::functions(Invocation site) {
         const auto name=spelling(canonicalIdentifier(dialect,builtin.name,false),quotedPrefix);
         const bool mode=builtin.name=="MODE";
         const auto lead=name+(mode?"(":"(0.5")+") WITHIN GROUP (ORDER BY ";
-        const bool analytic = dialect == Dialect::SQLServer && sqlServerExactPercentile(builtin.name);
+        const bool analytic = dialectMatches(dialect, DialectCompletionTag::SqlServer) && sqlServerExactPercentile(builtin.name);
         add(builtin.name,opened ? name : lead + (analytic ? ") OVER ()" : ")"),
             analytic ? "SQL Server analytic percentile" :
-            dialect == Dialect::SQLServer ? "SQL Server approximate percentile" : "PostgreSQL ordered-set aggregate",
+            dialectMatches(dialect, DialectCompletionTag::SqlServer) ? "SQL Server approximate percentile" : "PostgreSQL ordered-set aggregate",
             CompletionKind::Function,75,opened?name.size():mode?lead.size():name.size()+1,
             !opened && !mode?3:0);
       } else if (qualifier.empty() || builtin.nativeProfile != SqlExtension::None ||
@@ -647,7 +647,7 @@ void Completer::functions(Invocation site) {
             "SESSIONTIMEZONE","DBTIMEZONE"};
         const bool bare=valueKeywords.count(builtin.name) &&
             (!mysql(dialect) || builtin.name!="SYSDATE");
-        if (dialect == Dialect::SQLServer &&
+        if (dialectMatches(dialect, DialectCompletionTag::SqlServer) &&
             (builtin.name == "CONVERT" || builtin.name == "TRY_CONVERT" || builtin.name == "TRY_CAST")) {
           const auto args = builtin.name == "TRY_CAST" ? "(expression AS data_type)" :
                                                        "(data_type, expression [, style])";
@@ -691,7 +691,7 @@ void Completer::keywords() {
     if (expect == Expect::VariableTarget) {
       for (const auto &word:keywordChoices)
         grammarKeyword(word, "clause keyword", 150);
-      if (dialect == Dialect::PostgreSQL && !before.empty() && fold(before.back().value) == "INTO")
+      if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) && !before.empty() && fold(before.back().value) == "INTO")
         add("STRICT", "STRICT", "exactly one result row", CompletionKind::Keyword, 110);
       return;
     }
@@ -731,22 +731,17 @@ void Completer::keywords() {
       return;
     const auto &dialectPack = builtinDialectCompletionPack({dialect, options.language.extension});
     const auto &version = options.language.nativeProductVersion;
-    if (dialect == Dialect::HsqlDb && expect == Expect::Expression && (!version || version->couldMeet(2, 5)))
+    if (dialectMatches(dialect, DialectCompletionTag::HsqlDb) && expect == Expect::Expression && (!version || version->couldMeet(2, 5)))
       add("PERIOD", "PERIOD", "HyperSQL period predicate", CompletionKind::Keyword, 85);
     std::vector<std::string> words = {
-        "SELECT",      "FROM",       "WHERE",      "JOIN",        "LEFT JOIN",
-        "RIGHT JOIN",  "INNER JOIN", "CROSS JOIN", "ON",          "AS",
-        "GROUP BY",    "HAVING",     "ORDER BY",   "ASC",         "DESC",
-        "AND",         "OR",         "NOT",        "NULL",        "IS NULL",
-        "IS NOT NULL", "IN",         "EXISTS",     "BETWEEN",     "LIKE",
-        "DISTINCT",    "UNION",      "UNION ALL",  "WITH",        "CASE",
-        "WHEN",        "THEN",       "ELSE",       "END",         "INSERT INTO",
-        "VALUES",      "UPDATE",     "SET",        "DELETE FROM", "CREATE",
-        "ALTER",       "DROP",       "TABLE",      "VIEW",        "INDEX",
-        "FUNCTION",    "PROCEDURE",  "TRIGGER",    "PRIMARY KEY", "FOREIGN KEY",
-        "REFERENCES",  "CHECK",      "UNIQUE",     "NOT NULL",    "DEFAULT",
-        "BEGIN",       "RETURN",     "DECLARE",    "IF",          "WHILE",
-        "COMMIT",      "ROLLBACK"};
+        "SELECT", "FROM", "WHERE", "JOIN", "LEFT JOIN", "RIGHT JOIN", "INNER JOIN", "CROSS JOIN",
+        "ON", "AS", "GROUP BY", "HAVING", "ORDER BY", "ASC", "DESC", "AND", "OR", "NOT", "NULL",
+        "IS NULL", "IS NOT NULL", "IN", "EXISTS", "BETWEEN", "LIKE", "DISTINCT", "UNION",
+        "UNION ALL", "WITH", "CASE", "WHEN", "THEN", "ELSE", "END", "INSERT INTO", "VALUES",
+        "UPDATE", "SET", "DELETE FROM", "CREATE", "ALTER", "DROP", "TABLE", "VIEW", "INDEX",
+        "FUNCTION", "PROCEDURE", "TRIGGER", "PRIMARY KEY", "FOREIGN KEY", "REFERENCES", "CHECK",
+        "UNIQUE", "NOT NULL", "DEFAULT", "BEGIN", "RETURN", "DECLARE", "IF", "WHILE", "COMMIT",
+        "ROLLBACK"};
     if (expect == Expect::Expression)
       words.erase(std::remove(words.begin(), words.end(), "WITH"), words.end());
     if (expect == Expect::Expression) {
@@ -764,13 +759,13 @@ void Completer::keywords() {
           featureStatus(dialect, options.language, SqlFeature::MySqlIntersectExcept) != FeatureStatus::RequiresNewerVersion;
       if (mysqlSupportsSet) {
         words.emplace_back("INTERSECT");
-        if (dialect != Dialect::Oracle || oracleModern == FeatureStatus::Available) words.emplace_back("EXCEPT");
+        if (!dialectMatches(dialect, DialectCompletionTag::Oracle) || oracleModern == FeatureStatus::Available) words.emplace_back("EXCEPT");
       }
-      if (dialect == Dialect::Oracle || dialect == Dialect::OceanBase || dialect == Dialect::H2)
+      if (dialectMatches(dialect, DialectCompletionTag::Oracle) || dialectMatches(dialect, DialectCompletionTag::OceanBase) || dialectMatches(dialect, DialectCompletionTag::H2))
         words.emplace_back("MINUS");
     }
     words.insert(words.end(), dialectPack.generalKeywords.begin(), dialectPack.generalKeywords.end());
-    if (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.language.extension))
+    if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) && usesCoreSqlGrammar(options.language.extension))
       words.insert(words.end(), {"SIMILAR TO", "NOT SIMILAR TO"});
     if (mysql(dialect) && options.language.extension == SqlExtension::None && expect == Expect::Expression &&
         qualifier.empty() && !quotedPrefix && !parameterPrefix && !prefix.empty() && prefix.front() == '_') {
@@ -783,15 +778,15 @@ void Completer::keywords() {
             130, introducer.size() + (literalFollows ? 0 : 1));
       }
     }
-    if (dialect==Dialect::PostgreSQL && expect==Expect::Expression)
+    if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) && expect==Expect::Expression)
       add("ARRAY","ARRAY[","array constructor",CompletionKind::Keyword,95);
-    if ((dialect == Dialect::MySQL || dialect == Dialect::MariaDB) && !routineHeader &&
+    if ((dialectMatches(dialect, DialectCompletionTag::MySql) || dialectMatches(dialect, DialectCompletionTag::MariaDb)) && !routineHeader &&
         expect == Expect::Statement) {
       add("LOCK TABLES", "LOCK TABLES ", "acquire session table locks", CompletionKind::Keyword, 125);
       add("UNLOCK TABLES", "UNLOCK TABLES;", "release session table locks", CompletionKind::Keyword, 125);
       add("HANDLER", "HANDLER ", "open, read or close a table handler in this session", CompletionKind::Keyword, 125);
     }
-    if (dialect == Dialect::PostgreSQL && routineHeader && expect == Expect::Statement) {
+    if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) && routineHeader && expect == Expect::Statement) {
       add("FOREACH", "FOREACH ", "iterate over an array in PL/pgSQL", CompletionKind::Keyword, 125);
       if (routineSite.statement && !routine.ast.edbSpl &&
           routine.ast.postgresBody == PostgresRoutineBody::PlPgSql)
@@ -806,7 +801,7 @@ void Completer::keywords() {
       }
       add("ASSERT", "ASSERT ", "check a PL/pgSQL condition", CompletionKind::Keyword, 125);
     }
-    if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None &&
+    if (dialectMatches(dialect, DialectCompletionTag::Oracle) && options.language.extension == SqlExtension::None &&
         routineHeader && expect == Expect::Statement)
       add("FORALL", "FORALL ", "bulk PL/SQL statement", CompletionKind::Keyword, 130);
     if (dialectSpecFor({dialect, options.language.extension}).supportsHierarchyClauses &&
@@ -833,7 +828,7 @@ void Completer::keywords() {
         }
       }
     }
-    if (dialect == Dialect::H2) {
+    if (dialectMatches(dialect, DialectCompletionTag::H2)) {
       const auto mode = options.language.extension;
       if (h2MySqlFamilyMode(mode)) {
         words.emplace_back("REPLACE INTO");
@@ -849,20 +844,20 @@ void Completer::keywords() {
         words.push_back("USE");
         words.push_back(options.language.extension == SqlExtension::StarRocks ? "SET CATALOG" : "SWITCH");
       }
-      if (dialect == Dialect::Oracle)
+      if (dialectMatches(dialect, DialectCompletionTag::Oracle))
         words.insert(words.end(), {"SAVEPOINT", "ROLLBACK TO", "SET TRANSACTION"});
-      if (dialect == Dialect::Informix) {
+      if (dialectMatches(dialect, DialectCompletionTag::Informix)) {
         words.insert(words.end(), {"DATABASE", "CLOSE DATABASE", "BEGIN WORK"});
         if (names.informixDatabaseScope == InformixDatabaseScope::Closed)
           words = {"DATABASE", "CREATE DATABASE", "DROP DATABASE"};
       }
-      if (dialect == Dialect::Db2)
+      if (dialectMatches(dialect, DialectCompletionTag::Db2))
         words.insert(words.end(), {"VALUES", "SET SCHEMA", "SET PATH", "SET CURRENT ISOLATION",
                                   "LOCK TABLE", "SET CURRENT LOCK TIMEOUT", "EXPLAIN", "MERGE INTO"});
-      if (dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle || dialect == Dialect::SQLServer ||
-          dialect == Dialect::MySQL || dialect == Dialect::MariaDB)
+      if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) || dialectMatches(dialect, DialectCompletionTag::Oracle) || dialectMatches(dialect, DialectCompletionTag::SqlServer) ||
+          dialectMatches(dialect, DialectCompletionTag::MySql) || dialectMatches(dialect, DialectCompletionTag::MariaDb))
         words.insert(words.end(), {"GRANT", "REVOKE"});
-      if (dialect == Dialect::Trino) {
+      if (dialectMatches(dialect, DialectCompletionTag::Trino)) {
         words = {"SELECT", "WITH", "VALUES", "TABLE", "INSERT INTO", "DELETE FROM", "CREATE TABLE", "CREATE VIEW",
                  "ALTER TABLE", "DROP", "EXPLAIN", "SHOW", "DESCRIBE", "USE", "SET SESSION", "RESET SESSION", "SET PATH", "SET ROLE",
                  "PREPARE", "EXECUTE", "DEALLOCATE PREPARE", "CREATE MATERIALIZED VIEW",
@@ -875,7 +870,7 @@ void Completer::keywords() {
         if (featureStatus(dialect, options.language, SqlFeature::TrinoSetTimeZone) == FeatureStatus::Available)
           words.push_back("SET TIME ZONE");
       }
-      if (dialect == Dialect::Firebird) {
+      if (dialectMatches(dialect, DialectCompletionTag::Firebird)) {
         words = {"SELECT", "WITH", "INSERT INTO", "UPDATE", "UPDATE OR INSERT INTO", "DELETE FROM",
                  "CREATE TABLE", "CREATE VIEW", "CREATE INDEX", "CREATE SEQUENCE", "ALTER TABLE",
                  "DROP", "COMMIT", "ROLLBACK", "CREATE FUNCTION", "CREATE PROCEDURE", "EXECUTE BLOCK", "EXECUTE PROCEDURE",
@@ -890,31 +885,31 @@ void Completer::keywords() {
         if (featureStatus(dialect, options.language, SqlFeature::FirebirdSessionManagement) == FeatureStatus::Available)
           words.insert(words.end(), {"SET DECFLOAT ROUND", "SET DECFLOAT TRAPS TO", "SET TIME ZONE", "ALTER SESSION RESET"});
       }
-      if (dialect == Dialect::SQLServer) words.push_back("DENY");
-      if (!routineHeader && (dialect == Dialect::MySQL || dialect == Dialect::MariaDB))
+      if (dialectMatches(dialect, DialectCompletionTag::SqlServer)) words.push_back("DENY");
+      if (!routineHeader && (dialectMatches(dialect, DialectCompletionTag::MySql) || dialectMatches(dialect, DialectCompletionTag::MariaDb)))
         words.push_back("SIGNAL");
-      if (!routineHeader && dialect == Dialect::MySQL) words.push_back("LOAD DATA");
+      if (!routineHeader && dialectMatches(dialect, DialectCompletionTag::MySql)) words.push_back("LOAD DATA");
       if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlDo))
         words.push_back("DO");
-      if (mysql(dialect) || dialect == Dialect::SQLite) words.push_back("REPLACE INTO");
+      if (mysql(dialect) || dialectMatches(dialect, DialectCompletionTag::Sqlite)) words.push_back("REPLACE INTO");
       if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::CockroachUpsert))
         words.push_back("UPSERT INTO");
-      if (dialect == Dialect::SQLite)
-        for (auto word : {"VACUUM", "ANALYZE", "REINDEX", "PRAGMA"}) words.push_back(word);
-      if (dialect == Dialect::Oracle || (dialect == Dialect::PostgreSQL &&
+      if (dialectMatches(dialect, DialectCompletionTag::Sqlite))
+        words.insert(words.end(), {"VACUUM", "ANALYZE", "REINDEX", "PRAGMA"});
+      if (dialectMatches(dialect, DialectCompletionTag::Oracle) || (dialectMatches(dialect, DialectCompletionTag::PostgreSql) &&
                                        options.language.extension == SqlExtension::None))
         words.push_back("LOCK TABLE");
-      if (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.language.extension))
+      if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) && usesCoreSqlGrammar(options.language.extension))
         words.insert(words.end(), {"CREATE POLICY", "ALTER POLICY", "DROP POLICY"});
-      if (!routineHeader && dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None)
+      if (!routineHeader && dialectMatches(dialect, DialectCompletionTag::PostgreSql) && options.language.extension == SqlExtension::None)
         words.insert(words.end(), {"ANALYZE", "CHECKPOINT", "CLUSTER"});
-      if (dialect!=Dialect::SQLite && dialect!=Dialect::TiDB && dialect!=Dialect::Firebird)
-        words.push_back(dialect==Dialect::SQLServer?"EXEC":"CALL");
-      if (dialect == Dialect::TiDB)
+      if (!dialectMatches(dialect, DialectCompletionTag::Sqlite) && !dialectMatches(dialect, DialectCompletionTag::TiDb) && !dialectMatches(dialect, DialectCompletionTag::Firebird))
+        words.push_back(dialectMatches(dialect, DialectCompletionTag::SqlServer)?"EXEC":"CALL");
+      if (dialectMatches(dialect, DialectCompletionTag::TiDb))
         words.insert(words.end(), {"ADMIN SHOW DDL", "RECOVER TABLE", "FLASHBACK TABLE", "FLASHBACK DATABASE"});
       if (featureStatus(dialect, options.language, SqlFeature::TiDbIndexAdvisor) == FeatureStatus::Available)
         words.push_back("RECOMMEND INDEX");
-      if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None)
+      if (dialectMatches(dialect, DialectCompletionTag::Oracle) && options.language.extension == SqlExtension::None)
         words.push_back("MERGE INTO");
       if (options.language.extension == SqlExtension::StarRocks)
         words.insert(words.end(), {"CREATE MATERIALIZED VIEW", "ALTER MATERIALIZED VIEW",
@@ -927,12 +922,12 @@ void Completer::keywords() {
                                    "BUILD INDEX", "CANCEL BUILD INDEX ON", "SHOW BUILD INDEX"});
       if (detail::dorisPolicyAvailable(options.language, InspectionKind::DorisAnalyzers))
         words.insert(words.end(), {"CREATE INVERTED INDEX", "DROP INVERTED INDEX", "SHOW INVERTED INDEX"});
-      if (dialect == Dialect::H2) words.insert(words.end(), {"MERGE INTO", "EXPLAIN"});
-      if (mysql(dialect)) for(auto word:{"DELIMITER","SHOW","DESCRIBE","EXPLAIN"}) words.push_back(word);
-      if ((dialect == Dialect::MySQL || (dialect == Dialect::SQLServer && !routineHeader)) &&
+      if (dialectMatches(dialect, DialectCompletionTag::H2)) words.insert(words.end(), {"MERGE INTO", "EXPLAIN"});
+      if (mysql(dialect)) words.insert(words.end(), {"DELIMITER", "SHOW", "DESCRIBE", "EXPLAIN"});
+      if ((dialectMatches(dialect, DialectCompletionTag::MySql) || (dialectMatches(dialect, DialectCompletionTag::SqlServer) && !routineHeader)) &&
           options.language.extension == SqlExtension::None)
         words.push_back("USE");
-      if (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.language.extension)) {
+      if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) && usesCoreSqlGrammar(options.language.extension)) {
         words.insert(words.end(), {"EXPLAIN", "LISTEN", "NOTIFY", "UNLISTEN", "REINDEX"});
         if (!routineHeader &&
             featureStatus(dialect, options.language, SqlFeature::PostgresRepack) == FeatureStatus::Available)
@@ -946,28 +941,27 @@ void Completer::keywords() {
         if (!routineHeader)
           words.insert(words.end(), {"REFRESH MATERIALIZED VIEW", "CREATE EXTENSION", "ALTER EXTENSION", "DROP EXTENSION"});
         if (!routineHeader)
-          for (auto word : {"PREPARE", "EXECUTE", "DEALLOCATE", "DECLARE", "FETCH", "MOVE", "CLOSE"})
-            words.push_back(word);
+          words.insert(words.end(), {"PREPARE", "EXECUTE", "DEALLOCATE", "DECLARE", "FETCH", "MOVE", "CLOSE"});
       }
-      if (dialect == Dialect::MySQL || dialect == Dialect::PostgreSQL || dialect == Dialect::H2)
+      if (dialectMatches(dialect, DialectCompletionTag::MySql) || dialectMatches(dialect, DialectCompletionTag::PostgreSql) || dialectMatches(dialect, DialectCompletionTag::H2))
         words.push_back("TABLE");
-      if (dialect == Dialect::MySQL || dialect == Dialect::PostgreSQL ||
-          dialect == Dialect::SQLite || dialect == Dialect::H2)
+      if (dialectMatches(dialect, DialectCompletionTag::MySql) || dialectMatches(dialect, DialectCompletionTag::PostgreSql) ||
+          dialectMatches(dialect, DialectCompletionTag::Sqlite) || dialectMatches(dialect, DialectCompletionTag::H2))
         words.push_back("VALUES");
-      if (dialect == Dialect::SQLServer) {
+      if (dialectMatches(dialect, DialectCompletionTag::SqlServer)) {
         words.insert(words.end(), {"OPEN", "FETCH", "CLOSE", "DEALLOCATE"});
         if (!routineHeader || !routine.ast.function) words.push_back("PRINT");
       }
-      if (dialect==Dialect::SQLServer || (routineHeader && dialect!=Dialect::Firebird)) words.push_back("DECLARE");
+      if (dialectMatches(dialect, DialectCompletionTag::SqlServer) || (routineHeader && !dialectMatches(dialect, DialectCompletionTag::Firebird))) words.push_back("DECLARE");
       if (routineHeader) {
         words.push_back("WHILE");
-        if (dialect != Dialect::Firebird || routine.ast.function) words.push_back("RETURN");
+        if (!dialectMatches(dialect, DialectCompletionTag::Firebird) || routine.ast.function) words.push_back("RETURN");
         if (routine.ast.firebirdModule && !routine.ast.firebirdModule->outputs.empty()) words.push_back("SUSPEND");
         if (routine.ast.firebirdModule) {
           words.push_back("EXIT");
           if (routine.ast.cursors.size() > 1) words.insert(words.end(), {"OPEN", "FETCH", "CLOSE"});
         }
-        if (dialect != Dialect::SQLServer && routineSite.statement)
+        if (!dialectMatches(dialect, DialectCompletionTag::SqlServer) && routineSite.statement)
           ifStatementCompletion();
         else
           words.push_back("IF");
@@ -976,29 +970,25 @@ void Completer::keywords() {
         else
           words.push_back("END");
         if (mysql(dialect)) {
-          for (auto word : {"LOOP", "REPEAT", "LEAVE", "ITERATE", "SIGNAL", "RESIGNAL", "GET DIAGNOSTICS"})
-            words.push_back(word);
-          if (!routine.ast.function && (dialect==Dialect::MySQL || dialect==Dialect::MariaDB))
-            for (auto word:{"PREPARE","EXECUTE","DEALLOCATE PREPARE"}) words.push_back(word);
-          if (visibleRoutineScope())
-            for (auto word : {"OPEN", "FETCH", "CLOSE"}) words.push_back(word);
+          words.insert(words.end(), {"LOOP", "REPEAT", "LEAVE", "ITERATE", "SIGNAL", "RESIGNAL", "GET DIAGNOSTICS"});
+          if (!routine.ast.function && (dialectMatches(dialect, DialectCompletionTag::MySql) || dialectMatches(dialect, DialectCompletionTag::MariaDb)))
+            words.insert(words.end(), {"PREPARE", "EXECUTE", "DEALLOCATE PREPARE"});
+          if (visibleRoutineScope()) words.insert(words.end(), {"OPEN", "FETCH", "CLOSE"});
         }
-        else if (dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle)
-          for (auto word : {"FOR", "LOOP", "EXIT WHEN", "CONTINUE WHEN"}) words.push_back(word);
-        if (dialect == Dialect::Oracle && visibleRoutineScope())
-          for (auto word : {"OPEN", "FETCH", "CLOSE"}) words.push_back(word);
-        if (dialect == Dialect::PostgreSQL) {
-          words.push_back("GET DIAGNOSTICS");
-          for (auto word : {"OPEN", "FETCH", "MOVE", "CLOSE"}) words.push_back(word);
-        }
+        else if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) || dialectMatches(dialect, DialectCompletionTag::Oracle))
+          words.insert(words.end(), {"FOR", "LOOP", "EXIT WHEN", "CONTINUE WHEN"});
+        if (dialectMatches(dialect, DialectCompletionTag::Oracle) && visibleRoutineScope())
+          words.insert(words.end(), {"OPEN", "FETCH", "CLOSE"});
+        if (dialectMatches(dialect, DialectCompletionTag::PostgreSql))
+          words.insert(words.end(), {"GET DIAGNOSTICS", "OPEN", "FETCH", "MOVE", "CLOSE"});
       }
     }
     if (expect == Expect::QueryStart) {
       words={"SELECT","WITH"};
-      if (dialect == Dialect::MySQL || dialect == Dialect::PostgreSQL || dialect == Dialect::H2)
+      if (dialectMatches(dialect, DialectCompletionTag::MySql) || dialectMatches(dialect, DialectCompletionTag::PostgreSql) || dialectMatches(dialect, DialectCompletionTag::H2))
         words.push_back("TABLE");
-      if (dialect == Dialect::MySQL || dialect == Dialect::PostgreSQL ||
-          dialect == Dialect::SQLite || dialect == Dialect::H2)
+      if (dialectMatches(dialect, DialectCompletionTag::MySql) || dialectMatches(dialect, DialectCompletionTag::PostgreSql) ||
+          dialectMatches(dialect, DialectCompletionTag::Sqlite) || dialectMatches(dialect, DialectCompletionTag::H2))
         words.push_back("VALUES");
     }
     if ((expect == Expect::Statement || expect == Expect::QueryStart) &&
@@ -1046,21 +1036,21 @@ void Completer::keywords() {
       }
       if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::RoutineSqlBody))
         words.insert(words.end(), {"FUNCTION", "PROCEDURE", "TRIGGER"});
-      else if (dialect == Dialect::SQLite)
+      else if (dialectMatches(dialect, DialectCompletionTag::Sqlite))
         words.push_back("TRIGGER");
       if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::DuckDbMacros))
         words.insert(words.end(), {"MACRO", "FUNCTION"});
       if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::OceanBaseTableGroup))
         words.push_back("TABLEGROUP");
-      if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None &&
+      if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) && options.language.extension == SqlExtension::None &&
           !before.empty() && wordAt(before, before.size() - 1, "CREATE"))
         words.insert(words.end(), {"OR REPLACE VIEW", "TEMP VIEW", "TEMPORARY VIEW", "RECURSIVE VIEW"});
     }
     if (!caseFrames.empty()) {
       words={"CASE","AND","OR","NOT","NULL","IS NULL","IS NOT NULL","IN","EXISTS","BETWEEN","LIKE","TRUE","FALSE"};
-      if (dialect==Dialect::PostgreSQL) words.push_back("ILIKE");
+      if (dialectMatches(dialect, DialectCompletionTag::PostgreSql)) words.push_back("ILIKE");
     }
-    if (expect == Expect::Expression && dialect == Dialect::Firebird && !quotedPrefix && qualifier.empty()) {
+    if (expect == Expect::Expression && dialectMatches(dialect, DialectCompletionTag::Firebird) && !quotedPrefix && qualifier.empty()) {
       if (!prefix.empty() && prefix.front() == '_')
         for (const auto *name : {"_ASCII", "_UTF8", "_ISO8859_1", "_UNICODE_FSS", "_OCTETS", "_NONE"})
           add(name, std::string(name) + " ", "Firebird literal character set", CompletionKind::Keyword, 115);
@@ -1078,10 +1068,10 @@ void Completer::keywords() {
       add("ANNOTATE_TYPE", hasParen ? "ANNOTATE_TYPE" : "ANNOTATE_TYPE()", "CockroachDB 类型标注",
           CompletionKind::Function, 134, hasParen ? 13 : 14);
     }
-    if (expect == Expect::Expression && dialect == Dialect::Db2 && !quotedPrefix && qualifier.empty())
+    if (expect == Expect::Expression && dialectMatches(dialect, DialectCompletionTag::Db2) && !quotedPrefix && qualifier.empty())
       for (const auto &reg : db2Registers)
         add(std::string(reg.name), std::string(reg.name), "Db2 special register", CompletionKind::Keyword, 130);
-    if (expect == Expect::Expression && dialect == Dialect::MariaDB && !quotedPrefix && qualifier.empty() &&
+    if (expect == Expect::Expression && dialectMatches(dialect, DialectCompletionTag::MariaDb) && !quotedPrefix && qualifier.empty() &&
         featureStatus(dialect, options.language, SqlFeature::MariaDbSequences) == FeatureStatus::Available) {
       for (auto phrase : {"NEXT VALUE FOR", "PREVIOUS VALUE FOR"})
         add(phrase, std::string(phrase) + " ", "MariaDB sequence value", CompletionKind::Keyword, 135);
@@ -1097,14 +1087,14 @@ void Completer::keywords() {
                  "VARCHAR", "CHAR",     "DATE",   "TIMESTAMP"};
         words.insert(words.end(), dialectPack.dataTypes.begin(), dialectPack.dataTypes.end());
       }
-      if (dialect == Dialect::Firebird &&
+      if (dialectMatches(dialect, DialectCompletionTag::Firebird) &&
           featureStatus(dialect, options.language, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available)
         words.insert(words.end(), {"INT128", "DECFLOAT", "TIME WITH TIME ZONE", "TIMESTAMP WITH TIME ZONE"});
-      if (dialect == Dialect::SQLServer && options.language.extension == SqlExtension::None &&
+      if (dialectMatches(dialect, DialectCompletionTag::SqlServer) && options.language.extension == SqlExtension::None &&
           options.language.sqlServerAtLeast(17))
         words.push_back("JSON");
     }
-    if (expect == Expect::Type && dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None &&
+    if (expect == Expect::Type && dialectMatches(dialect, DialectCompletionTag::PostgreSql) && options.language.extension == SqlExtension::None &&
         !prefix.empty() && !parameterPrefix && !quotedPrefix && qualifier.empty()) {
       for (const auto *name : {"vector", "halfvec", "sparsevec"})
         add(name, name, "pgvector extension type", CompletionKind::Type, 115);
@@ -1113,7 +1103,7 @@ void Completer::keywords() {
       dorisTypeSuggestions(0);
       return;
     }
-    if(expect==Expect::Type && castTypeSlot && dialect==Dialect::MySQL)words=mysqlCastTypeNames();
+    if(expect==Expect::Type && castTypeSlot && dialectMatches(dialect, DialectCompletionTag::MySql))words=mysqlCastTypeNames();
     const ExpectedTokenSet *activeExpected =
         aliasExpectedTokens ? &*aliasExpectedTokens
                             : (parsed ? &parsed->expectedTokens : nullptr);

@@ -55,11 +55,11 @@ bool isSqlServerTarget(Dialect d) {
 }
 
 bool isClickHouseProfile(DialectProfile p) {
-  return p.dialect == Dialect::MySQL && p.extension == SqlExtension::ClickHouse;
+  return dialectConversionTraits(p).isClickHouseAnalytics;
 }
 
 bool isDuckDbProfile(DialectProfile p) {
-  return p.dialect == Dialect::PostgreSQL && p.extension == SqlExtension::DuckDb;
+  return dialectConversionTraits(p).isDuckDbAnalytics;
 }
 
 ExprId addIntExpr(ModelStatement &q, std::string digits) {
@@ -252,10 +252,10 @@ std::optional<CanonicalFunctionMapping> lookupCanonicalFunctionMapping(
       return {};
     FidelityLevel fid = FidelityLevel::SemanticallyEquivalent;
     std::string note = "Mapped null-fallback call to ANSI COALESCE";
-    if (source.dialect == Dialect::SQLServer && upper == "ISNULL") {
+    if (dialectConversionTraits(source.dialect).supportsIsNullFunc && upper == "ISNULL") {
       fid = FidelityLevel::Approximate;
       note = "COALESCE widens result types via ANSI precedence whereas SQL Server ISNULL keeps the first operand type";
-    } else if (source.dialect == Dialect::Oracle && upper == "NVL") {
+    } else if (isDialectFamily(source.dialect, DialectFamily::Oracle) && upper == "NVL") {
       fid = FidelityLevel::Approximate;
       note = "Oracle treats empty strings as NULL; COALESCE on target preserves empty strings";
     }
@@ -310,7 +310,7 @@ std::optional<CanonicalFunctionMapping> lookupCanonicalFunctionMapping(
           FidelityLevel::Approximate, "SQL Server LEN excludes trailing spaces unlike CHAR_LENGTH/LENGTH"};
     }
     if (isSqliteTarget(td) || isOracleFamilyTarget(td)) {
-      const bool trailingNote = source.dialect == Dialect::SQLServer && upper == "LEN";
+      const bool trailingNote = dialectConversionTraits(source.dialect).supportsLenFunc && upper == "LEN";
       return CanonicalFunctionMapping{
           CanonicalFunction::StringLength, "LENGTH", {0}, false, false,
           trailingNote ? FidelityLevel::Approximate : FidelityLevel::SemanticallyEquivalent,
@@ -320,8 +320,8 @@ std::optional<CanonicalFunctionMapping> lookupCanonicalFunctionMapping(
     const bool clickHouse = isClickHouseProfile(target);
     return CanonicalFunctionMapping{
         CanonicalFunction::StringLength, clickHouse ? "lengthUTF8" : "CHAR_LENGTH", {0}, false, false,
-        source.dialect == Dialect::SQLServer ? FidelityLevel::Approximate : FidelityLevel::SemanticallyEquivalent,
-        source.dialect == Dialect::SQLServer
+        dialectConversionTraits(source.dialect).usesSqlServerLenSemantics ? FidelityLevel::Approximate : FidelityLevel::SemanticallyEquivalent,
+        dialectConversionTraits(source.dialect).usesSqlServerLenSemantics
             ? "Target CHAR_LENGTH counts trailing spaces unlike SQL Server LEN"
             : "Mapped character length function to CHAR_LENGTH"};
   }
@@ -561,7 +561,7 @@ std::optional<CanonicalFunctionMapping> lookupCanonicalFunctionMapping(
         FidelityLevel::Approximate, "Mapped SQLite STRFTIME to MySQL DATE_FORMAT(expr, format)"};
   }
   if (upper == "DATE_TRUNC" && arity == 2 &&
-      (isPostgresFamilyTarget(td) || isDuckDbProfile(target) || td == Dialect::TiDB)) {
+      dialectConversionTraits(target).supportsDateTruncTarget) {
     return CanonicalFunctionMapping{
         CanonicalFunction::DateTrunc, "DATE_TRUNC", {0, 1}, false, false,
         FidelityLevel::Approximate, "Date truncation boundary respects target session timezone"};
@@ -888,7 +888,7 @@ void applyCanonicalFunctionMatrix(const ModelProgram &model,
       std::vector<ExprId> parts;
       parts.reserve(origOperands.size());
       for (const ExprId op : origOperands) {
-        if (srcProfile.dialect == Dialect::PostgreSQL && isSqliteTarget(target)) {
+        if (isDialectFamily(srcProfile, DialectFamily::Postgres) && isSqliteTarget(target)) {
           const ExprId emptyId = addStringExpr(q, "", origOrigin);
           ModelExpression coal;
           coal.kind = ExprKind::Call;
@@ -1242,12 +1242,12 @@ bool applyCanonicalUpsertMatrix(ModelStatement &q,
                                 std::vector<FidelityEntry> &fidelityEntries) {
   if (q.kind != StatementKind::Insert || source == target)
     return false;
-  const bool pgOrSqliteSrc = (source == Dialect::PostgreSQL || source == Dialect::SQLite);
-  const bool pgOrSqliteDst = (target == Dialect::PostgreSQL || target == Dialect::SQLite);
+  const bool pgOrSqliteSrc = (isDialectFamily(source, DialectFamily::Postgres) || dialectConversionTraits(source).supportsSqliteMaintenance);
+  const bool pgOrSqliteDst = (isDialectFamily(target, DialectFamily::Postgres) || dialectConversionTraits(target).supportsSqliteMaintenance);
 
   // Case 1: PostgreSQL <-> SQLite ON CONFLICT
   if (pgOrSqliteSrc && pgOrSqliteDst && !q.conflicts.empty() && q.insertSource != InsertSource::DefaultValues) {
-    bool supported = q.conflicts.size() == 1 || target == Dialect::SQLite;
+    bool supported = q.conflicts.size() == 1 || dialectConversionTraits(target).supportsSqliteMaintenance;
     for (const auto &arm : q.conflicts) {
       if (arm.action == ConflictClause::Action::Select || !arm.constraint.empty()) {
         supported = false;

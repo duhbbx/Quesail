@@ -101,7 +101,7 @@ struct RexCompileContext {
   std::function<void(SourceRange, std::size_t)> charge;
   std::function<void(Scalar &, Instruction)> emit;
   std::function<void(SourceRange, std::string)> fail;
-  std::function<void(ExpressionRef, Scalar &, std::size_t)> compileFallbackModel;
+  std::function<void(RexId, Scalar &, std::size_t)> compileFallbackModel;
 };
 
 bool compileRexNode(RexCompileContext &ctx, RexId id, const RelNode *input,

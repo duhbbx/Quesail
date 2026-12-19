@@ -40,10 +40,15 @@ add_library(quesail_sql_ir ${_quesail_sql_optimizer_type}
     rex_algebra.cpp
     rex_equivalence.cpp
     rex_lowering.cpp
+    rex_semantic.cpp
     rex_ir_helpers.cpp
+    rex_model_bridge.cpp
     rex_dialect_render.cpp
     ir_flat_render.cpp
     ir_rel_to_sql.cpp
+    ir_rel_to_sql_advanced.cpp
+    ir_rel_to_sql_canonical_expr.cpp
+    ir_rel_to_sql_canonical_ops.cpp
 )
 target_link_libraries(quesail_sql_ir PUBLIC quesail_sql_sema)
 quesail_configure_sql_lib(quesail_sql_ir)
@@ -62,6 +67,8 @@ add_library(quesail_sql_optimizer ${_quesail_sql_optimizer_type}
     dump.cpp
     rel_metadata.cpp
     rel_rule.cpp
+    rel_rule_extended.cpp
+    rel_rule_algebraic.cpp
     hep.cpp
     hep_aggregate.cpp
     hep_join.cpp
@@ -94,6 +101,7 @@ quesail_configure_sql_lib(quesail_sql_lint)
 
 add_library(quesail_sql_lsp ${_quesail_sql_optimizer_type}
     ../lsp/server.cpp
+    ../lsp/server_refactoring.cpp
 )
 target_link_libraries(quesail_sql_lsp PUBLIC quesail_sql_lint)
 quesail_configure_sql_lib(quesail_sql_lsp)
@@ -182,4 +190,22 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
  set_target_properties(quesail-sql-c-api-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
  add_test(NAME quesail-sql-c-api COMMAND quesail-sql-c-api-tests)
  set_tests_properties(quesail-sql-c-api PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-optimizer-pure-rex-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/optimizer_pure_rex_test.cpp")
+ target_link_libraries(quesail-sql-optimizer-pure-rex-tests PRIVATE quesail_sql_optimizer)
+ set_target_properties(quesail-sql-optimizer-pure-rex-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-optimizer-pure-rex COMMAND quesail-sql-optimizer-pure-rex-tests)
+ set_tests_properties(quesail-sql-optimizer-pure-rex PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-ir-rel-to-sql-convergence-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/ir_rel_to_sql_convergence_test.cpp")
+ target_link_libraries(quesail-sql-ir-rel-to-sql-convergence-tests PRIVATE quesail_sql_optimizer)
+ set_target_properties(quesail-sql-ir-rel-to-sql-convergence-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-ir-rel-to-sql-convergence COMMAND quesail-sql-ir-rel-to-sql-convergence-tests)
+ set_tests_properties(quesail-sql-ir-rel-to-sql-convergence PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-refactoring-query-rename-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/refactoring_query_and_rename_test.cpp")
+ target_link_libraries(quesail-sql-refactoring-query-rename-tests PRIVATE quesail_sql_lsp Threads::Threads)
+ set_target_properties(quesail-sql-refactoring-query-rename-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-refactoring-query-rename COMMAND quesail-sql-refactoring-query-rename-tests)
+ set_tests_properties(quesail-sql-refactoring-query-rename PROPERTIES TIMEOUT 30 LABELS "sql;unit")
 endif()

@@ -65,16 +65,13 @@ auto Completer::windowGrammar() -> bool {
     if (!windowOpening || quotedPrefix || parameterPrefix || !qualifier.empty() ||
         openColumnList()!=windowOpening) return false;
     const auto start=*windowOpening+1,n=before.size();
-    const auto word=[&](std::size_t i,std::string_view value) { return wordAt(before,i,value); };
     const auto offer=[&](std::vector<std::string> choices) {
-      keywordChoices=std::move(choices);
-      expect=Expect::FixedKeywords;
-      return true;
+      return finishHintKeywords(std::move(choices));
     };
-    const bool exclusionSupported=dialect==Dialect::PostgreSQL || dialect==Dialect::SQLite;
-    const bool nullPlacement=exclusionSupported || dialect==Dialect::Oracle || dialect==Dialect::Db2;
+    const bool exclusionSupported=completionDialectTraits(dialect).supportsWindowExclude;
+    const bool nullPlacement=completionDialectTraits(dialect).supportsWindowNullPlacement;
     bool frameAllowed = true;
-    if (dialect == Dialect::Db2 && *windowOpening) {
+    if (dialectMatches(dialect, DialectCompletionTag::Db2) && *windowOpening) {
       if (const auto end = windowCallEnd(*windowOpening - 1)) {
         const auto open = openingParenthesis(*end);
         if (open && *open && before[*open - 1].kind == TokenKind::Word &&
@@ -82,11 +79,11 @@ auto Completer::windowGrammar() -> bool {
           frameAllowed = !db2WindowForbidsFrame(fold(before[*open - 1].value));
       }
     }
-    const bool analytic = *windowOpening >= 2 && word(*windowOpening - 1, "OVER") &&
+    const bool analytic = *windowOpening >= 2 && hintWord(*windowOpening - 1, "OVER") &&
         sqlServerExactOrderedSetAt(*windowOpening - 2);
     if (analytic) {
       if (start == n) return offer({"PARTITION BY"});
-      if (n == start + 1 && word(start, "PARTITION")) return offer({"BY"});
+      if (n == start + 1 && hintWord(start, "PARTITION")) return offer({"BY"});
       return false;
     }
     if (start==n) return offer({"PARTITION BY","ORDER BY"});
@@ -99,17 +96,17 @@ auto Completer::windowGrammar() -> bool {
       if (isSymbol(before[i],"(")) { ++depth; continue; }
       if (isSymbol(before[i],")") && depth) { --depth; continue; }
       if (depth) continue;
-      ordered|=word(i,"ORDER") && word(i+1,"BY");
-      partitioned|=word(i,"PARTITION") && word(i+1,"BY");
-      if (!frame && (word(i,"ROWS") || word(i,"RANGE") || word(i,"GROUPS"))) frame=i;
-      if (frame && word(i,"AND")) separator=i;
-      exclusion|=word(i,"EXCLUDE");
+      ordered|=hintWord(i,"ORDER") && hintWord(i+1,"BY");
+      partitioned|=hintWord(i,"PARTITION") && hintWord(i+1,"BY");
+      if (!frame && (hintWord(i,"ROWS") || hintWord(i,"RANGE") || hintWord(i,"GROUPS"))) frame=i;
+      if (frame && hintWord(i,"AND")) separator=i;
+      exclusion|=hintWord(i,"EXCLUDE");
     }
     if (exclusion) {
       if (!exclusionSupported || !frame) return false;
-      if (word(last,"EXCLUDE")) return offer({"NO OTHERS","CURRENT ROW","GROUP","TIES"});
-      if (last>start && word(last-1,"EXCLUDE") && word(last,"NO")) return offer({"OTHERS"});
-      if (last>start && word(last-1,"EXCLUDE") && word(last,"CURRENT")) return offer({"ROW"});
+      if (hintWord(last,"EXCLUDE")) return offer({"NO OTHERS","CURRENT ROW","GROUP","TIES"});
+      if (last>start && hintWord(last-1,"EXCLUDE") && hintWord(last,"NO")) return offer({"OTHERS"});
+      if (last>start && hintWord(last-1,"EXCLUDE") && hintWord(last,"CURRENT")) return offer({"ROW"});
       return false;
     }
     const auto finishedExpression=[&] {
@@ -118,19 +115,19 @@ auto Completer::windowGrammar() -> bool {
           isSymbol(token,")") || isSymbol(token,"]")) return true;
       if (!ident(token)) return false;
       for (const auto *operatorWord:{"BY","AND","OR","IS","LIKE","NOT","WHEN","THEN","ELSE","COLLATE"})
-        if (word(last,operatorWord)) return false;
+        if (hintWord(last,operatorWord)) return false;
       return true;
     };
     if (!frame) {
-      if (word(last,"PARTITION") || word(last,"ORDER")) return offer({"BY"});
-      if (word(last,"NULLS")) return ordered && nullPlacement?offer({"FIRST","LAST"}):false;
+      if (hintWord(last,"PARTITION") || hintWord(last,"ORDER")) return offer({"BY"});
+      if (hintWord(last,"NULLS")) return ordered && nullPlacement?offer({"FIRST","LAST"}):false;
       if (!finishedExpression()) return false;
       if (!ordered)
         return (partitioned || (n==start+1 && ident(before[start])))?offer({"ORDER BY"}):false;
-      const bool hasNullPlacement=word(last,"FIRST") || word(last,"LAST");
+      const bool hasNullPlacement=hintWord(last,"FIRST") || hintWord(last,"LAST");
       std::vector<std::string> choices;
       const bool inherited = nameSite.db2OrderSite == Db2OrderSite::AfterDesignator;
-      if (!inherited && !hasNullPlacement && !word(last,"ASC") && !word(last,"DESC"))
+      if (!inherited && !hasNullPlacement && !hintWord(last,"ASC") && !hintWord(last,"DESC"))
         choices={"ASC","DESC"};
       if (!inherited && !hasNullPlacement && nullPlacement) {
         choices.push_back("NULLS FIRST");
@@ -144,26 +141,26 @@ auto Completer::windowGrammar() -> bool {
       return offer(std::move(choices));
     }
 
-    const bool between=word(*frame+1,"BETWEEN");
+    const bool between=hintWord(*frame+1,"BETWEEN");
     const bool ending=between && separator.has_value();
     const auto begin=ending?*separator+1:*frame+1+std::size_t(between);
-    const bool startFollowing=ending && *separator>*frame+1 && word(*separator-1,"FOLLOWING");
-    const bool startCurrent=ending && *separator>*frame+1 && word(*separator-1,"ROW");
+    const bool startFollowing=ending && *separator>*frame+1 && hintWord(*separator-1,"FOLLOWING");
+    const bool startCurrent=ending && *separator>*frame+1 && hintWord(*separator-1,"ROW");
     if (begin==n) {
       if (ending)
         return startFollowing?offer({"UNBOUNDED FOLLOWING"}):offer({"CURRENT ROW","UNBOUNDED FOLLOWING"});
       if (between) return offer({"UNBOUNDED PRECEDING","CURRENT ROW"});
       return offer({"BETWEEN","UNBOUNDED PRECEDING","CURRENT ROW"});
     }
-    if (last==begin && word(last,"UNBOUNDED")) return offer({ending?"FOLLOWING":"PRECEDING"});
-    if (last==begin && word(last,"CURRENT")) return offer({"ROW"});
-    if (word(last,"PRECEDING") || word(last,"FOLLOWING") || word(last,"ROW")) {
+    if (last==begin && hintWord(last,"UNBOUNDED")) return offer({ending?"FOLLOWING":"PRECEDING"});
+    if (last==begin && hintWord(last,"CURRENT")) return offer({"ROW"});
+    if (hintWord(last,"PRECEDING") || hintWord(last,"FOLLOWING") || hintWord(last,"ROW")) {
       if (between && !ending) return offer({"AND"});
       if (exclusionSupported) return offer({"EXCLUDE"});
       return false;
     }
     if (finishedExpression()) {
-      if (dialect==Dialect::SQLServer && word(*frame,"RANGE")) return offer({});
+      if (dialectMatches(dialect, DialectCompletionTag::SqlServer) && hintWord(*frame,"RANGE")) return offer({});
       if (!between) return offer({"PRECEDING"});
       if (ending && (startFollowing || startCurrent)) return offer({"FOLLOWING"});
       return offer({"PRECEDING","FOLLOWING"});
@@ -172,23 +169,20 @@ auto Completer::windowGrammar() -> bool {
   }
 
 auto Completer::fetchGrammar() -> bool {
-    const bool sqlServer = dialect == Dialect::SQLServer;
-    if ((!sqlServer && dialect != Dialect::PostgreSQL && dialect != Dialect::Oracle) ||
+    const bool sqlServer = dialectMatches(dialect, DialectCompletionTag::SqlServer);
+    if ((!sqlServer && !dialectMatches(dialect, DialectCompletionTag::PostgreSql) && !dialectMatches(dialect, DialectCompletionTag::Oracle)) ||
         before.size() < 3) return false;
-    const auto word = [&](std::size_t i, std::string_view text) {
-      return before[i].kind == TokenKind::Word && fold(before[i].value) == text;
-    };
     auto index = before.size() - 1;
-    const bool afterWith = word(index, "WITH");
+    const bool afterWith = hintWord(index, "WITH");
     if (afterWith && sqlServer) return false;
     index -= afterWith;
-    if (index < 2 || (!word(index, "ROWS") && !word(index, "ROW"))) return false;
+    if (index < 2 || (!hintWord(index, "ROWS") && !hintWord(index, "ROW"))) return false;
     --index;
     if (before[index].kind == TokenKind::Number || before[index].kind == TokenKind::Parameter) {
       if (index == 0) return false;
       --index;
     }
-    if (index < 1 || (!word(index, "FIRST") && !word(index, "NEXT")) || !word(index - 1, "FETCH"))
+    if (index < 1 || (!hintWord(index, "FIRST") && !hintWord(index, "NEXT")) || !hintWord(index - 1, "FETCH"))
       return false;
     keywordChoices = afterWith ? std::vector<std::string>{"TIES"} :
                      sqlServer ? std::vector<std::string>{"ONLY"} : std::vector<std::string>{"ONLY", "WITH TIES"};
@@ -198,7 +192,7 @@ auto Completer::fetchGrammar() -> bool {
 
 auto Completer::selectIntoGrammar() -> bool {
     if (!routineHeader || before.empty() ||
-        (!mysql(dialect) && dialect != Dialect::PostgreSQL && dialect != Dialect::Oracle)) return false;
+        (!mysql(dialect) && !dialectMatches(dialect, DialectCompletionTag::PostgreSql) && !dialectMatches(dialect, DialectCompletionTag::Oracle))) return false;
     std::size_t start = before.size();
     while (start > 0 && !(before[start - 1].kind == TokenKind::Symbol && before[start - 1].value == ";"))
       --start;
@@ -225,27 +219,24 @@ auto Completer::selectIntoGrammar() -> bool {
     }
     if (!targets) return false;
     expect = Expect::VariableTarget;
-    if (dialect == Dialect::MySQL && last == "INTO" && !quotedPrefix && !parameterPrefix)
+    if (dialectMatches(dialect, DialectCompletionTag::MySql) && last == "INTO" && !quotedPrefix && !parameterPrefix)
       keywordChoices = {"OUTFILE", "DUMPFILE"};
     return true;
   }
 
 auto Completer::pgDiagnosticsGrammar() -> bool {
-    if (!routineHeader || dialect != Dialect::PostgreSQL || before.empty()) return false;
-    const auto word = [&](std::size_t i, std::string_view value) {
-      return i < before.size() && before[i].kind == TokenKind::Word && fold(before[i].value) == value;
-    };
+    if (!routineHeader || !dialectMatches(dialect, DialectCompletionTag::PostgreSql) || before.empty()) return false;
     const auto count = before.size();
     auto start = count;
-    while (start > 0 && !word(start - 1, "GET")) {
+    while (start > 0 && !hintWord(start - 1, "GET")) {
       const auto &t = before[--start];
       if (t.kind == TokenKind::Symbol && t.value == ";") return false;
     }
     if (!start) return false;
     if (start > 1) {
       const auto previous = start - 2;
-      if (!word(previous, "BEGIN") && !word(previous, "THEN") && !word(previous, "ELSE") &&
-          !word(previous, "LOOP") &&
+      if (!hintWord(previous, "BEGIN") && !hintWord(previous, "THEN") && !hintWord(previous, "ELSE") &&
+          !hintWord(previous, "LOOP") &&
           !(before[previous].kind == TokenKind::Symbol && before[previous].value == ";"))
         return false;
     }
@@ -254,8 +245,8 @@ auto Completer::pgDiagnosticsGrammar() -> bool {
       expect = Expect::FixedKeywords;
       return true;
     }
-    const bool stacked = word(start, "STACKED");
-    if (stacked || word(start, "CURRENT")) {
+    const bool stacked = hintWord(start, "STACKED");
+    if (stacked || hintWord(start, "CURRENT")) {
       ++start;
       if (start == count) {
         keywordChoices = {"DIAGNOSTICS"};
@@ -263,7 +254,7 @@ auto Completer::pgDiagnosticsGrammar() -> bool {
         return true;
       }
     }
-    if (!word(start, "DIAGNOSTICS")) return false;
+    if (!hintWord(start, "DIAGNOSTICS")) return false;
     if (start + 1 == count || before.back().value == "," || before.back().value == ".") {
       expect = Expect::VariableTarget;
       return true;
@@ -278,7 +269,7 @@ auto Completer::pgDiagnosticsGrammar() -> bool {
   }
 
 auto Completer::temporalGrammar() -> bool {
-    if (dialect == Dialect::SQLite || before.empty()) return false;
+    if (dialectMatches(dialect, DialectCompletionTag::Sqlite) || before.empty()) return false;
     const auto n = before.size();
     if (n >= 2 && before.back().value == "(" && before[n-2].kind == TokenKind::Word &&
         (n == 2 || before[n-3].value != ".")) {
@@ -294,7 +285,7 @@ auto Completer::temporalGrammar() -> bool {
         return true;
       }
     }
-    if (dialect == Dialect::SQLServer && options.language.extension == SqlExtension::None &&
+    if (dialectMatches(dialect, DialectCompletionTag::SqlServer) && options.language.extension == SqlExtension::None &&
         options.language.sqlServerAtLeast(11) && options.snippets && !quotedPrefix &&
         isSymbol(before.back(), ",")) {
       // Recover the current argument, ignoring nested commas. Do not
@@ -321,7 +312,7 @@ auto Completer::temporalGrammar() -> bool {
     }
     // PostgreSQL accepts arbitrary text expressions, including columns.
     // Offer string snippets without taking over ordinary name completion.
-    if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None &&
+    if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) && options.language.extension == SqlExtension::None &&
         !quotedPrefix && n >= 2 && before.back().value == "(" && before[n-2].kind == TokenKind::Word &&
         options.snippets && (n >= 3 && before[n-3].value == "." ?
           n >= 4 && wordAt(before, n-4, "PG_CATALOG") && (n == 4 || before[n-5].value != ".") :
@@ -342,7 +333,7 @@ auto Completer::temporalGrammar() -> bool {
         }
       }
     }
-    if (dialect == Dialect::SQLServer) return false;
+    if (dialectMatches(dialect, DialectCompletionTag::SqlServer)) return false;
     auto word=[&](std::size_t i){return i<before.size() && before[i].kind==TokenKind::Word?fold(before[i].value):std::string{};};
     auto keywords=[&](std::vector<std::string> words){keywordChoices=std::move(words);expect=Expect::FixedKeywords;return true;};
     std::vector<std::size_t> open;
@@ -371,7 +362,7 @@ auto Completer::temporalGrammar() -> bool {
         }
       }
     }
-    if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None &&
+    if (dialectMatches(dialect, DialectCompletionTag::Oracle) && options.language.extension == SqlExtension::None &&
         options.snippets && !quotedPrefix && !open.empty() && open.back() > 0 && isSymbol(before.back(), ",") &&
         oracleRounding(word(open.back()-1)) &&
         (!oracleDirectedRounding(word(open.back()-1)) || options.language.oracleAtLeast(23)) &&
@@ -402,13 +393,13 @@ auto Completer::temporalGrammar() -> bool {
       const auto start=open.back()+1;
       if(start==before.size()) {
         std::vector<std::string> fields={"YEAR","MONTH","DAY","HOUR","MINUTE","SECOND"};
-        if(dialect==Dialect::PostgreSQL)for(auto f:{"CENTURY","DECADE","DOW","DOY","EPOCH","ISODOW","ISOYEAR","JULIAN","MICROSECONDS","MILLENNIUM","MILLISECONDS","QUARTER","TIMEZONE","TIMEZONE_HOUR","TIMEZONE_MINUTE","WEEK"})fields.push_back(f);
+        if(dialectMatches(dialect, DialectCompletionTag::PostgreSql))for(auto f:{"CENTURY","DECADE","DOW","DOY","EPOCH","ISODOW","ISOYEAR","JULIAN","MICROSECONDS","MILLENNIUM","MILLISECONDS","QUARTER","TIMEZONE","TIMEZONE_HOUR","TIMEZONE_MINUTE","WEEK"})fields.push_back(f);
         else if (options.language.extension == SqlExtension::Dameng) {
           fields.assign(damengExtractFields.begin(), damengExtractFields.end());
           add("WEEK", "WEEK", "DM8 EXTRACT requires COMPATIBLE_MODE=4", CompletionKind::Keyword, 80);
         }
-        else if(dialect==Dialect::Oracle)for(auto f:{"TIMEZONE_HOUR","TIMEZONE_MINUTE","TIMEZONE_REGION","TIMEZONE_ABBR"})fields.push_back(f);
-        else if (dialect == Dialect::Firebird) {
+        else if(dialectMatches(dialect, DialectCompletionTag::Oracle))for(auto f:{"TIMEZONE_HOUR","TIMEZONE_MINUTE","TIMEZONE_REGION","TIMEZONE_ABBR"})fields.push_back(f);
+        else if (dialectMatches(dialect, DialectCompletionTag::Firebird)) {
           fields.assign(firebirdExtractFields.begin(), firebirdExtractFields.end());
           if (featureStatus(dialect, options.language, SqlFeature::AtTimeZone) == FeatureStatus::Available)
             fields.insert(fields.end(), firebirdTimeZoneExtractFields.begin(), firebirdTimeZoneExtractFields.end());
@@ -430,7 +421,7 @@ auto Completer::temporalGrammar() -> bool {
       if(word(head)!="INTERVAL")continue;
       auto i=head+1;
       const bool dm = options.language.extension == SqlExtension::Dameng;
-      const bool oracle = dialect == Dialect::Oracle && options.language.extension == SqlExtension::None;
+      const bool oracle = dialectMatches(dialect, DialectCompletionTag::Oracle) && options.language.extension == SqlExtension::None;
       const auto oracleTypeSlot = [&] {
         if (!oracle || !head) return false;
         if (word(head - 1) == "AS")
@@ -527,15 +518,12 @@ void Completer::excludeEarlierListColumns(std::size_t opening) {
   }
 
 auto Completer::conflictColumnGrammar() -> bool {
-    if ((dialect!=Dialect::PostgreSQL && dialect!=Dialect::SQLite) || before.size()<7 ||
+    if ((!dialectMatches(dialect, DialectCompletionTag::PostgreSql) && !dialectMatches(dialect, DialectCompletionTag::Sqlite)) || before.size()<7 ||
         parameterPrefix || !qualifier.empty()) return false;
-    const auto word=[&](std::size_t i,std::string_view value) {
-      return before[i].kind==TokenKind::Word && fold(before[i].value)==value;
-    };
-    if ((!word(0,"INSERT") && !word(0,"WITH") && !(dialect==Dialect::SQLite && word(0,"REPLACE"))) || before.back().kind!=TokenKind::Symbol ||
+    if ((!hintWord(0,"INSERT") && !hintWord(0,"WITH") && !(dialectMatches(dialect, DialectCompletionTag::Sqlite) && hintWord(0,"REPLACE"))) || before.back().kind!=TokenKind::Symbol ||
         (before.back().value!="(" && before.back().value!=",")) return false;
     const auto opening=openColumnList();
-    if (!opening || *opening<2 || !word(*opening-2,"ON") || !word(*opening-1,"CONFLICT"))
+    if (!opening || *opening<2 || !hintWord(*opening-2,"ON") || !hintWord(*opening-1,"CONFLICT"))
       return false;
     const auto readTarget=[&](const ModelStatement &statement) {
       if (statement.kind!=StatementKind::Insert || statement.conflicts.empty() || !statement.target)
@@ -572,40 +560,34 @@ auto Completer::conflictColumnGrammar() -> bool {
 auto Completer::conflictAssignmentGrammar() -> bool {
     const bool mysqlFamily=mysql(dialect);
     const bool openGauss=featureStatus(dialect, options.language, SqlFeature::OpenGaussDuplicateKey)==FeatureStatus::Available;
-    const bool standardConflict=(dialect==Dialect::PostgreSQL && !openGauss) || dialect==Dialect::SQLite ||
+    const bool standardConflict=(dialectMatches(dialect, DialectCompletionTag::PostgreSql) && !openGauss) || dialectMatches(dialect, DialectCompletionTag::Sqlite) ||
         featureStatus(dialect, options.language, SqlFeature::OpenGaussOnConflict)==FeatureStatus::Available;
     if ((!mysqlFamily && !openGauss && !standardConflict) ||
         before.size()<7 || parameterPrefix || qualifier.size()>1) return false;
-    const auto word=[&](std::size_t i,std::string_view value) {
-      return i<before.size() && before[i].kind==TokenKind::Word && fold(before[i].value)==value;
-    };
-    const auto symbol=[&](std::size_t i,std::string_view value) {
-      return i<before.size() && before[i].kind==TokenKind::Symbol && before[i].value==value;
-    };
-    if (!word(0,"INSERT") && !word(0,"WITH") &&
-        !((mysqlFamily || dialect==Dialect::SQLite) && word(0,"REPLACE"))) return false;
-    if (!symbol(before.size()-1,",") && !symbol(before.size()-1,".") &&
-        !word(before.size()-1,"UPDATE") && !word(before.size()-1,"SET")) return false;
+    if (!hintWord(0,"INSERT") && !hintWord(0,"WITH") &&
+        !((mysqlFamily || dialectMatches(dialect, DialectCompletionTag::Sqlite)) && hintWord(0,"REPLACE"))) return false;
+    if (!hintSymbol(before.size()-1,",") && !hintSymbol(before.size()-1,".") &&
+        !hintWord(before.size()-1,"UPDATE") && !hintWord(before.size()-1,"SET")) return false;
     std::size_t depth=0;
     bool sawConflict=false, duplicateKey=false;
     std::optional<std::size_t> start;
     for (std::size_t i=1;i<before.size();++i) {
       if ((i&63u)==0) stop();
-      if (symbol(i,"(")) { ++depth; continue; }
-      if (symbol(i,")") && depth) { --depth; continue; }
+      if (hintSymbol(i,"(")) { ++depth; continue; }
+      if (hintSymbol(i,")") && depth) { --depth; continue; }
       if (depth) continue;
-      if ((mysqlFamily || openGauss) && word(i,"ON") && word(i+1,"DUPLICATE") &&
-          word(i+2,"KEY") && word(i+3,"UPDATE")) {
+      if ((mysqlFamily || openGauss) && hintWord(i,"ON") && hintWord(i+1,"DUPLICATE") &&
+          hintWord(i+2,"KEY") && hintWord(i+3,"UPDATE")) {
         duplicateKey=true;
         start=i+4;
         break;
       }
       if (standardConflict) {
-        if (word(i,"ON") && word(i+1,"CONFLICT")) {
+        if (hintWord(i,"ON") && hintWord(i+1,"CONFLICT")) {
           sawConflict=true;
           start.reset();
         }
-        if (sawConflict && word(i,"DO") && word(i+1,"UPDATE") && word(i+2,"SET")) {
+        if (sawConflict && hintWord(i,"DO") && hintWord(i+1,"UPDATE") && hintWord(i+2,"SET")) {
           start=i+3;
         }
       }
@@ -615,19 +597,19 @@ auto Completer::conflictAssignmentGrammar() -> bool {
     std::set<std::string> assigned;
     for (std::size_t i=*start;i<before.size();++i) {
       if ((i&63u)==0) stop();
-      if (symbol(i,"(")) ++depth;
-      else if (symbol(i,")") && depth) --depth;
-      else if (!depth && (word(i,"WHERE") || word(i,"RETURNING") || symbol(i,";"))) return false;
-      else if (!depth && symbol(i,",")) {
+      if (hintSymbol(i,"(")) ++depth;
+      else if (hintSymbol(i,")") && depth) --depth;
+      else if (!depth && (hintWord(i,"WHERE") || hintWord(i,"RETURNING") || hintSymbol(i,";"))) return false;
+      else if (!depth && hintSymbol(i,",")) {
         auto field=assignment;
-        if (duplicateKey && field+2<i && ident(before[field]) && symbol(field+1,".")) field+=2;
-        if (field+1>=i || !ident(before[field]) || !symbol(field+1,"=")) return false;
+        if (duplicateKey && field+2<i && ident(before[field]) && hintSymbol(field+1,".")) field+=2;
+        if (field+1>=i || !ident(before[field]) || !hintSymbol(field+1,"=")) return false;
         assigned.insert(key(canonical(before[field])));
         assignment=i+1;
       }
     }
     if (depth || (assignment!=before.size() && (!duplicateKey || qualifier.size()!=1 ||
-        assignment+2!=before.size() || !ident(before[assignment]) || !symbol(assignment+1,".")))) return false;
+        assignment+2!=before.size() || !ident(before[assignment]) || !hintSymbol(assignment+1,".")))) return false;
     const auto readTarget=[&](const ModelStatement &statement) {
       const auto action=duplicateKey?ConflictClause::Action::DuplicateKey:ConflictClause::Action::Update;
       if (statement.kind!=StatementKind::Insert || !statement.target ||
@@ -677,22 +659,19 @@ auto Completer::conflictAssignmentGrammar() -> bool {
 
 auto Completer::openGaussDuplicateGrammar() -> bool {
     if (featureStatus(dialect, options.language, SqlFeature::OpenGaussDuplicateKey)!=FeatureStatus::Available ||
-        before.empty() || quotedPrefix || parameterPrefix || !qualifier.empty() || !wordAt(before, 0, "INSERT"))
+        before.empty() || quotedPrefix || parameterPrefix || !qualifier.empty() || !hintWord(0, "INSERT"))
       return false;
     std::size_t depth=0;
-    const auto word=[&](std::size_t i, std::string_view spelling) {
-      return i<before.size() && wordAt(before, i, spelling);
-    };
     for (std::size_t i=1; i<before.size(); ++i) {
       if ((i&63u)==0) stop();
       if (isSymbol(before[i],"(")) { ++depth; continue; }
       if (isSymbol(before[i],")") && depth) { --depth; continue; }
-      if (depth || !word(i,"ON") || !word(i+1,"DUPLICATE")) continue;
+      if (depth || !hintWord(i,"ON") || !hintWord(i+1,"DUPLICATE")) continue;
       const auto completed=before.size()-i;
       if (completed==2) keywordChoices={"KEY UPDATE"};
-      else if (completed==3 && word(i+2,"KEY")) keywordChoices={"UPDATE"};
-      else if (completed==4 && word(i+2,"KEY") && word(i+3,"UPDATE")) keywordChoices={"NOTHING"};
-      else if (completed>4 && word(i+2,"KEY") && word(i+3,"UPDATE") && isSymbol(before.back(),"=")) {
+      else if (completed==3 && hintWord(i+2,"KEY")) keywordChoices={"UPDATE"};
+      else if (completed==4 && hintWord(i+2,"KEY") && hintWord(i+3,"UPDATE")) keywordChoices={"NOTHING"};
+      else if (completed>4 && hintWord(i+2,"KEY") && hintWord(i+3,"UPDATE") && isSymbol(before.back(),"=")) {
         add("VALUES", "VALUES()", "column of the proposed insert row", CompletionKind::Snippet, 156, 7);
         return false;
       } else return false;
@@ -703,15 +682,12 @@ auto Completer::openGaussDuplicateGrammar() -> bool {
   }
 
 auto Completer::conflictActionGrammar() -> bool {
-    const bool sqlite = dialect == Dialect::SQLite;
+    const bool sqlite = dialectMatches(dialect, DialectCompletionTag::Sqlite);
     const bool openGauss = featureStatus(dialect, options.language, SqlFeature::OpenGaussOnConflict)==FeatureStatus::Available;
     const auto select = featureStatus(dialect, options.language, SqlFeature::PostgresConflictSelect);
     if ((!sqlite && !openGauss && select == FeatureStatus::Unavailable) || before.empty() ||
         !qualifier.empty() || quotedPrefix || parameterPrefix)
       return false;
-    const auto word = [&](std::size_t i, std::string_view spelling) {
-      return i < before.size() && wordAt(before, i, spelling);
-    };
     std::size_t depth = 0;
     bool insert = false;
     std::optional<std::size_t> conflict, action;
@@ -720,41 +696,41 @@ auto Completer::conflictActionGrammar() -> bool {
       if (isSymbol(before[i], "(")) { ++depth; continue; }
       if (isSymbol(before[i], ")") && depth) { --depth; continue; }
       if (depth) continue;
-      insert |= word(i, "INSERT") || word(i, "REPLACE");
-      if (insert && word(i, "ON") && word(i + 1, "CONFLICT")) {
+      insert |= hintWord(i, "INSERT") || hintWord(i, "REPLACE");
+      if (insert && hintWord(i, "ON") && hintWord(i + 1, "CONFLICT")) {
         conflict = i;
         action.reset();
       }
-      if (conflict && word(i, "DO")) action = i;
-      if (word(i, "RETURNING")) return false;
+      if (conflict && hintWord(i, "DO")) action = i;
+      if (hintWord(i, "RETURNING")) return false;
     }
     if (!conflict || depth) return false;
     const auto last = before.size() - 1;
     const auto targetAt = *conflict + 2;
     const bool target = targetAt < before.size() &&
-        (isSymbol(before[targetAt], "(") || (word(targetAt, "ON") && word(targetAt + 1, "CONSTRAINT")));
+        (isSymbol(before[targetAt], "(") || (hintWord(targetAt, "ON") && hintWord(targetAt + 1, "CONSTRAINT")));
     if (action == last) {
       keywordChoices = {"NOTHING"};
       if (sqlite || target) keywordChoices.push_back("UPDATE SET");
       if (target && select == FeatureStatus::Available) keywordChoices.push_back("SELECT");
-    } else if (word(last, "UPDATE") && last > *conflict && word(last - 1, "DO"))
+    } else if (hintWord(last, "UPDATE") && last > *conflict && hintWord(last - 1, "DO"))
       keywordChoices = {"SET"};
-    else if (word(last, "CONFLICT") && last == *conflict + 1)
+    else if (hintWord(last, "CONFLICT") && last == *conflict + 1)
       keywordChoices = sqlite ? std::vector<std::string>{"DO NOTHING", "DO UPDATE SET"} :
                                 std::vector<std::string>{"ON CONSTRAINT", "DO NOTHING"};
-    else if (select == FeatureStatus::Available && action && word(*action + 1, "SELECT")) {
+    else if (select == FeatureStatus::Available && action && hintWord(*action + 1, "SELECT")) {
       const auto after = *action + 2;
       if (before.size() == after)
         keywordChoices = {"RETURNING", "WHERE", "FOR UPDATE", "FOR NO KEY UPDATE", "FOR SHARE", "FOR KEY SHARE"};
-      else if (!word(after, "FOR")) return false;
+      else if (!hintWord(after, "FOR")) return false;
       else if (last == after)
         keywordChoices = {"UPDATE", "NO KEY UPDATE", "SHARE", "KEY SHARE"};
-      else if (last == after + 1 && word(last, "NO")) keywordChoices = {"KEY UPDATE"};
-      else if (last == after + 1 && word(last, "KEY")) keywordChoices = {"SHARE"};
-      else if (last == after + 2 && word(after + 1, "NO") && word(last, "KEY")) keywordChoices = {"UPDATE"};
-      else if ((last == after + 1 && (word(last, "SHARE") || word(last, "UPDATE"))) ||
-               (last == after + 2 && word(after + 1, "KEY") && word(last, "SHARE")) ||
-               (last == after + 3 && word(after + 1, "NO") && word(after + 2, "KEY") && word(last, "UPDATE")))
+      else if (last == after + 1 && hintWord(last, "NO")) keywordChoices = {"KEY UPDATE"};
+      else if (last == after + 1 && hintWord(last, "KEY")) keywordChoices = {"SHARE"};
+      else if (last == after + 2 && hintWord(after + 1, "NO") && hintWord(last, "KEY")) keywordChoices = {"UPDATE"};
+      else if ((last == after + 1 && (hintWord(last, "SHARE") || hintWord(last, "UPDATE"))) ||
+               (last == after + 2 && hintWord(after + 1, "KEY") && hintWord(last, "SHARE")) ||
+               (last == after + 3 && hintWord(after + 1, "NO") && hintWord(after + 2, "KEY") && hintWord(last, "UPDATE")))
         keywordChoices = {"RETURNING", "WHERE"};
       else return false;
     } else return false;
@@ -763,19 +739,16 @@ auto Completer::conflictActionGrammar() -> bool {
   }
 
 auto Completer::postgresReturningGrammar() -> bool {
-    if (dialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(options.language.extension) ||
+    if (!dialectMatches(dialect, DialectCompletionTag::PostgreSql) || !usesCoreSqlGrammar(options.language.extension) ||
         !options.language.postgresAtLeast(18) ||
         before.empty() || !qualifier.empty() || quotedPrefix || parameterPrefix) return false;
     std::size_t depth = 0;
     std::optional<std::size_t> returning;
-    const auto word = [&](std::size_t i, std::string_view spelling) {
-      return i < before.size() && wordAt(before, i, spelling);
-    };
     for (std::size_t i = 0; i < before.size(); ++i) {
       if ((i & 63u) == 0) stop();
       if (isSymbol(before[i], "(")) { ++depth; continue; }
       if (isSymbol(before[i], ")") && depth) { --depth; continue; }
-      if (!depth && word(i, "RETURNING")) returning = i;
+      if (!depth && hintWord(i, "RETURNING")) returning = i;
     }
     if (!returning) return false;
     const std::size_t last = before.size() - 1, after = *returning + 1;
@@ -784,7 +757,7 @@ auto Completer::postgresReturningGrammar() -> bool {
           CompletionKind::Keyword, 140, 13, 7);
       return false;
     }
-    if (!word(after, "WITH")) return false;
+    if (!hintWord(after, "WITH")) return false;
     if (last == after) {
       add("(OLD AS …, NEW AS …)", "(OLD AS old_row, NEW AS new_row)", "return both row versions",
           CompletionKind::Snippet, 150, 8, 7);
@@ -797,24 +770,21 @@ auto Completer::postgresReturningGrammar() -> bool {
     if (last == after + 1 || isSymbol(before.back(), ",")) {
       bool old = false, next = false;
       for (std::size_t i = after + 2; i < last; ++i) {
-        old |= word(i, "OLD") && word(i + 1, "AS");
-        next |= word(i, "NEW") && word(i + 1, "AS");
+        old |= hintWord(i, "OLD") && hintWord(i + 1, "AS");
+        next |= hintWord(i, "NEW") && hintWord(i + 1, "AS");
       }
       if (!old) keywordChoices.push_back("OLD AS");
       if (!next) keywordChoices.push_back("NEW AS");
     } else if ((last == after + 2 || isSymbol(before[last - 1], ",")) &&
-               (word(last, "OLD") || word(last, "NEW"))) keywordChoices = {"AS"};
+               (hintWord(last, "OLD") || hintWord(last, "NEW"))) keywordChoices = {"AS"};
     expect = Expect::FixedKeywords;
     return true;
   }
 
 auto Completer::postgresIdentityOverrideGrammar() -> bool {
-    if (dialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(options.language.extension) ||
+    if (!dialectMatches(dialect, DialectCompletionTag::PostgreSql) || !usesCoreSqlGrammar(options.language.extension) ||
         !options.language.postgresAtLeast(10) ||
         before.empty() || quotedPrefix || parameterPrefix || !qualifier.empty()) return false;
-    const auto word = [&](std::size_t i, std::string_view spelling) {
-      return i < before.size() && wordAt(before, i, spelling);
-    };
     std::size_t depth = 0;
     bool merge = false, insert = false;
     std::optional<std::size_t> overriding;
@@ -823,11 +793,11 @@ auto Completer::postgresIdentityOverrideGrammar() -> bool {
       if (isSymbol(before[i], "(")) { ++depth; continue; }
       if (isSymbol(before[i], ")") && depth) { --depth; continue; }
       if (depth) continue;
-      merge |= word(i, "MERGE");
-      if (word(i, "INSERT")) { insert = true; overriding.reset(); }
+      merge |= hintWord(i, "MERGE");
+      if (hintWord(i, "INSERT")) { insert = true; overriding.reset(); }
       if (!insert) continue;
-      if (word(i, "OVERRIDING")) overriding = i;
-      if (word(i, "VALUES") || word(i, "SELECT") || word(i, "DEFAULT") || word(i, "RETURNING") || word(i, "WHEN")) {
+      if (hintWord(i, "OVERRIDING")) overriding = i;
+      if (hintWord(i, "VALUES") || hintWord(i, "SELECT") || hintWord(i, "DEFAULT") || hintWord(i, "RETURNING") || hintWord(i, "WHEN")) {
         insert = false;
         overriding.reset();
       }
@@ -840,8 +810,8 @@ auto Completer::postgresIdentityOverrideGrammar() -> bool {
     }
     if (!overriding) return false;
     if (last == *overriding) keywordChoices = {"SYSTEM VALUE", "USER VALUE"};
-    else if (last == *overriding + 1 && (word(last, "SYSTEM") || word(last, "USER"))) keywordChoices = {"VALUE"};
-    else if (last == *overriding + 2 && word(last, "VALUE"))
+    else if (last == *overriding + 1 && (hintWord(last, "SYSTEM") || hintWord(last, "USER"))) keywordChoices = {"VALUE"};
+    else if (last == *overriding + 2 && hintWord(last, "VALUE"))
       keywordChoices = merge ? std::vector<std::string>{"VALUES"} : std::vector<std::string>{"VALUES", "SELECT", "WITH"};
     else return false;
     expect = Expect::FixedKeywords;
@@ -849,27 +819,25 @@ auto Completer::postgresIdentityOverrideGrammar() -> bool {
   }
 
 auto Completer::postgresCteTraversalGrammar() -> bool {
-    if (dialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(options.language.extension) ||
+    if (!dialectMatches(dialect, DialectCompletionTag::PostgreSql) || !usesCoreSqlGrammar(options.language.extension) ||
         !options.language.postgresAtLeast(14) || before.size() < 5 || parameterPrefix || !qualifier.empty()) return false;
     const auto size = before.size();
-    const auto word = [&](std::size_t i, std::string_view value) { return i < size && wordAt(before, i, value); };
-    const auto symbol = [&](std::size_t i, std::string_view value) { return i < size && isSymbol(before[i], value); };
     // Find the WITH at the cursor's depth. A view, INSERT or subquery can
     // precede it, and a finished sibling may contain its own recursive WITH.
     std::size_t start = size, nested = 0;
     for (auto k = size; k > 0;) {
       --k;
       if ((k & 63u) == 0) stop();
-      if (symbol(k, ")")) { ++nested; continue; }
-      if (symbol(k, "(")) {
+      if (hintSymbol(k, ")")) { ++nested; continue; }
+      if (hintSymbol(k, "(")) {
         if (!nested) break;
         --nested;
         continue;
       }
       if (nested) continue;
-      if (word(k, "WITH") && word(k + 1, "RECURSIVE")) { start = k; break; }
-      if (word(k, "SELECT") || word(k, "INSERT") || word(k, "UPDATE") || word(k, "DELETE") ||
-          word(k, "MERGE") || symbol(k, ";")) break;
+      if (hintWord(k, "WITH") && hintWord(k + 1, "RECURSIVE")) { start = k; break; }
+      if (hintWord(k, "SELECT") || hintWord(k, "INSERT") || hintWord(k, "UPDATE") || hintWord(k, "DELETE") ||
+          hintWord(k, "MERGE") || hintSymbol(k, ";")) break;
     }
     if (start == size) return false;
     const auto offer = [&](std::vector<std::string> choices) {
@@ -881,8 +849,8 @@ auto Completer::postgresCteTraversalGrammar() -> bool {
       std::size_t depth = 0;
       for (auto i = start; i < size; ++i) {
         if ((i & 63u) == 0) stop();
-        if (symbol(i, "(")) ++depth;
-        else if (symbol(i, ")") && --depth == 0) return i + 1;
+        if (hintSymbol(i, "(")) ++depth;
+        else if (hintSymbol(i, ")") && --depth == 0) return i + 1;
       }
       return size + 1;
     };
@@ -895,15 +863,15 @@ auto Completer::postgresCteTraversalGrammar() -> bool {
       stop();
       if (!ident(before[i])) return false;
       const auto name = canonical(before[i++]);
-      if (symbol(i, "(")) i = close(i);
-      if (!word(i++, "AS")) return false;
-      if (word(i, "NOT")) ++i;
-      if (word(i, "MATERIALIZED")) ++i;
-      if (!symbol(i, "(")) return false;
+      if (hintSymbol(i, "(")) i = close(i);
+      if (!hintWord(i++, "AS")) return false;
+      if (hintWord(i, "NOT")) ++i;
+      if (hintWord(i, "MATERIALIZED")) ++i;
+      if (!hintSymbol(i, "(")) return false;
       const auto bodyStart = i + 1;
       const auto bodyEnd = i = close(i);
       if (i > size) return false;
-      if (symbol(i, ",")) { ++i; continue; }
+      if (hintSymbol(i, ",")) { ++i; continue; }
       const auto traversalShape = [&]() -> std::shared_ptr<const TableDefinition> {
         // A matching column, schema-qualified table, or inner WITH shadow
         // doesn't make the UNION recursive. Ask the binder only at a
@@ -911,7 +879,7 @@ auto Completer::postgresCteTraversalGrammar() -> bool {
         bool unionQuery = false;
         for (auto k = bodyStart; k + 1 < bodyEnd; ++k) {
           if ((k & 63u) == 0) stop();
-          if (word(k, "UNION")) { unionQuery = true; break; }
+          if (hintWord(k, "UNION")) { unionQuery = true; break; }
         }
         if (!unionQuery) return {};
         const auto begin = before[start].range.begin;
@@ -952,22 +920,22 @@ auto Completer::postgresCteTraversalGrammar() -> bool {
             expect = Expect::ColumnList;
             return false;
           }
-          if (!ident(before[i]) || word(i, "SET")) return false;
+          if (!ident(before[i]) || hintWord(i, "SET")) return false;
           used.insert(key(canonical(before[i++])));
-          if (!symbol(i, ",")) break;
+          if (!hintSymbol(i, ",")) break;
           ++i;
         }
         if (i == size) { offer({"SET"}); return false; }
-        return word(i++, "SET");
+        return hintWord(i++, "SET");
       };
-      if (word(i, "SEARCH")) {
+      if (hintWord(i, "SEARCH")) {
         ++i;
         if (i == size) return offer({"DEPTH FIRST", "BREADTH FIRST"});
-        if (!word(i, "DEPTH") && !word(i, "BREADTH")) return false;
+        if (!hintWord(i, "DEPTH") && !hintWord(i, "BREADTH")) return false;
         if (++i == size) return offer({"FIRST"});
-        if (!word(i++, "FIRST")) return false;
+        if (!hintWord(i++, "FIRST")) return false;
         if (i == size) return offer({"BY"});
-        if (!word(i++, "BY")) return false;
+        if (!hintWord(i++, "BY")) return false;
         if (!keyList()) return expect == Expect::FixedKeywords || expect == Expect::ColumnList;
         if (i == size) return offer({});
         if (!ident(before[i++])) return false;
@@ -977,36 +945,36 @@ auto Completer::postgresCteTraversalGrammar() -> bool {
           return false;
         }
       }
-      if (word(i, "CYCLE")) {
+      if (hintWord(i, "CYCLE")) {
         ++i;
         if (!keyList()) return expect == Expect::FixedKeywords || expect == Expect::ColumnList;
         if (i == size) return offer({});
         if (!ident(before[i++])) return false;
         if (i == size) return offer({"TO", "USING"});
-        if (word(i, "TO")) {
+        if (hintWord(i, "TO")) {
           const auto trailingConstant = [&](std::string_view terminator) {
             if (++i == size) { offer({"TRUE", "FALSE", "NULL"}); return false; }
-            for (; i < size && !word(i, terminator); ++i) {
+            for (; i < size && !hintWord(i, terminator); ++i) {
               if ((i & 63u) == 0) stop();
-              if (word(i, "SELECT") || word(i, "INSERT") || word(i, "UPDATE") || word(i, "DELETE")) return false;
+              if (hintWord(i, "SELECT") || hintWord(i, "INSERT") || hintWord(i, "UPDATE") || hintWord(i, "DELETE")) return false;
             }
             if (i == size) { offer({std::string(terminator)}); return false; }
             return true;
           };
           if (!trailingConstant("DEFAULT") || !trailingConstant("USING")) return expect == Expect::FixedKeywords;
         }
-        if (!word(i++, "USING")) return false;
+        if (!hintWord(i++, "USING")) return false;
         if (i == size) return offer({});
         if (!ident(before[i++])) return false;
       }
-      if (!symbol(i, ",")) return false;
+      if (!hintSymbol(i, ",")) return false;
       ++i;
     }
     return false;
   }
 
 auto Completer::rowFunctionEndsAt(std::size_t end) -> bool {
-    if (dialect!=Dialect::PostgreSQL || end<4 || before[end-1].kind!=TokenKind::Symbol ||
+    if (!dialectMatches(dialect, DialectCompletionTag::PostgreSql) || end<4 || before[end-1].kind!=TokenKind::Symbol ||
         before[end-1].value!=")") return false;
     const auto word=[&](std::size_t at,std::string_view spelling) {
       return before[at].kind==TokenKind::Word && fold(before[at].value)==spelling;
@@ -1053,15 +1021,10 @@ auto Completer::rowOrdinalityGrammar() -> bool {
     if (before.size()<5 || quotedPrefix || parameterPrefix || !qualifier.empty() ||
         before.back().kind!=TokenKind::Word || fold(before.back().value)!="WITH" ||
         !rowFunctionEndsAt(before.size()-1)) return false;
-    const auto after=std::lower_bound(tokens.begin(),tokens.end(),result.replacement.end,
-        [](const Token &token,std::size_t at) { return token.range.begin<at; });
-    const auto next=std::find_if(after,tokens.end(),
-        [](const Token &token) { return token.kind!=TokenKind::Comment; });
+    const auto next=nextCompletionToken();
     if (next!=tokens.end() && next->kind==TokenKind::Word && fold(next->value)=="ORDINALITY")
       return false;
-    keywordChoices={"ORDINALITY"};
-    expect=Expect::FixedKeywords;
-    return true;
+    return finishHintKeywords({"ORDINALITY"});
   }
 
 auto Completer::groupConcatGrammar() -> bool {
@@ -1078,13 +1041,13 @@ auto Completer::groupConcatGrammar() -> bool {
       }
     }
     if (!open || open == before.size() || (open >= 2 && isSymbol(before[open - 2], "."))) return false;
-    const bool jsonArray = dialect == Dialect::MariaDB && mySqlJsonAggregateAvailable(dialect, options.language) &&
+    const bool jsonArray = dialectMatches(dialect, DialectCompletionTag::MariaDb) && mySqlJsonAggregateAvailable(dialect, options.language) &&
                            wordAt(before, open - 1, "JSON_ARRAYAGG");
     if (!jsonArray && !wordAt(before, open - 1, "GROUP_CONCAT")) return false;
     const auto last = [&](std::string_view word) { return wordAt(before, before.size() - 1, word); };
     if (open + 1 == before.size()) {
       add("DISTINCT", "DISTINCT ", "aggregate distinct values", CompletionKind::Keyword, 154);
-      if (dialect == Dialect::TiDB)
+      if (dialectMatches(dialect, DialectCompletionTag::TiDb))
         add("ALL", "ALL ", "all aggregate values", CompletionKind::Keyword, 153);
       return false;
     }
@@ -1136,54 +1099,42 @@ auto Completer::groupConcatGrammar() -> bool {
     }
     if (!jsonArray && clause != Clause::Separator)
       add("SEPARATOR", "SEPARATOR ''", "delimiter between values", CompletionKind::Keyword, 154, 11);
-    if (dialect == Dialect::MariaDB)
+    if (dialectMatches(dialect, DialectCompletionTag::MariaDb))
       add("LIMIT", "LIMIT ", "limit inputs to this aggregate", CompletionKind::Keyword, 152);
     expect = Expect::FixedKeywords;
     return true;
   }
 
 auto Completer::oracleListAggGrammar() -> bool {
-    if (dialect != Dialect::Oracle || quotedPrefix || parameterPrefix || !qualifier.empty() || before.size() < 3)
+    if (!dialectMatches(dialect, DialectCompletionTag::Oracle) || quotedPrefix || parameterPrefix || !qualifier.empty() || before.size() < 3)
       return false;
     const auto size = before.size();
-    const auto word = [&](std::size_t i, std::string_view name) { return i < size && wordAt(before, i, name); };
-    const auto symbol = [&](std::size_t i, std::string_view punct) { return i < size && isSymbol(before[i], punct); };
     const auto offer = [&](std::vector<std::string> choices) {
-      keywordChoices = std::move(choices);
-      expect = Expect::FixedKeywords;
-      return true;
+      return finishHintKeywords(std::move(choices));
     };
     const auto listOpen = [&](std::size_t open) {
-      return open && word(open - 1, "LISTAGG") && (open == 1 || !symbol(open - 2, "."));
+      return open && hintWord(open - 1, "LISTAGG") && (open == 1 || !hintSymbol(open - 2, "."));
     };
     const auto completedOpen = [&](std::size_t end) -> std::optional<std::size_t> {
-      if (!symbol(end, ")")) return {};
-      std::size_t depth = 1;
-      for (auto i = end; i > 0;) {
-        --i;
-        if ((i & 63u) == 0) stop();
-        if (symbol(i, ")")) ++depth;
-        else if (symbol(i, "(") && --depth == 0) return i;
-      }
-      return {};
+      return hintSymbol(end, ")") ? openingParenthesis(end) : std::optional<std::size_t>{};
     };
     const auto finishedList = [&](std::size_t end) {
       const auto open = completedOpen(end);
       return open && listOpen(*open);
     };
     const auto last = size - 1;
-    if (word(last, "WITHIN") && finishedList(last - 1)) return offer({"GROUP"});
-    if (last >= 2 && word(last, "GROUP") && word(last - 1, "WITHIN") && finishedList(last - 2))
+    if (hintWord(last, "WITHIN") && finishedList(last - 1)) return offer({"GROUP"});
+    if (last >= 2 && hintWord(last, "GROUP") && hintWord(last - 1, "WITHIN") && finishedList(last - 2))
       return offer({"("});
-    if (last >= 3 && symbol(last, "(") && word(last - 1, "GROUP") && word(last - 2, "WITHIN") && finishedList(last - 3)) {
+    if (last >= 3 && hintSymbol(last, "(") && hintWord(last - 1, "GROUP") && hintWord(last - 2, "WITHIN") && finishedList(last - 3)) {
       punctuationCompletion = true;
       return offer({"ORDER BY"});
     }
-    if (last >= 4 && word(last, "ORDER") && symbol(last - 1, "(") && word(last - 2, "GROUP") &&
-        word(last - 3, "WITHIN") && finishedList(last - 4)) return offer({"BY"});
+    if (last >= 4 && hintWord(last, "ORDER") && hintSymbol(last - 1, "(") && hintWord(last - 2, "GROUP") &&
+        hintWord(last - 3, "WITHIN") && finishedList(last - 4)) return offer({"BY"});
     const auto finishedOrder = [&](std::size_t close) {
       const auto open = completedOpen(close);
-      return open && *open >= 3 && word(*open - 1, "GROUP") && word(*open - 2, "WITHIN") && finishedList(*open - 3);
+      return open && *open >= 3 && hintWord(*open - 1, "GROUP") && hintWord(*open - 2, "WITHIN") && finishedList(*open - 3);
     };
     if (finishedList(last) || finishedOrder(last)) {
       const auto next = nextCompletionToken();
@@ -1196,7 +1147,7 @@ auto Completer::oracleListAggGrammar() -> bool {
         add("OVER", "OVER ()", "analyze LISTAGG in partitions", CompletionKind::Keyword, 150, 6);
       return false;
     }
-    if (symbol(last, "(") && word(last - 1, "OVER") && (finishedList(last - 2) || finishedOrder(last - 2))) {
+    if (hintSymbol(last, "(") && hintWord(last - 1, "OVER") && (finishedList(last - 2) || finishedOrder(last - 2))) {
       punctuationCompletion = true;
       return offer({"PARTITION BY"});
     }
@@ -1204,33 +1155,33 @@ auto Completer::oracleListAggGrammar() -> bool {
     for (auto i = size; i > 0;) {
       --i;
       if ((i & 63u) == 0) stop();
-      if (symbol(i, ")")) { ++depth; continue; }
-      if (!symbol(i, "(")) continue;
+      if (hintSymbol(i, ")")) { ++depth; continue; }
+      if (!hintSymbol(i, "(")) continue;
       if (depth) { --depth; continue; }
       if (!listOpen(i)) return false;
       auto on = size;
       for (auto j = i + 1; j < size; ++j) {
         if ((j & 63u) == 0) stop();
-        if (symbol(j, "(")) ++depth;
-        else if (symbol(j, ")") && depth) --depth;
-        else if (!depth && word(j, "ON")) { on = j; break; }
+        if (hintSymbol(j, "(")) ++depth;
+        else if (hintSymbol(j, ")") && depth) --depth;
+        else if (!depth && hintWord(j, "ON")) { on = j; break; }
       }
       if (on == size) {
-        if (last == i || symbol(last, ",")) punctuationCompletion = true;
+        if (last == i || hintSymbol(last, ",")) punctuationCompletion = true;
         const auto kind = before[last].kind;
-        if (last > i && !word(last, "DISTINCT") && !word(last, "ALL") &&
+        if (last > i && !hintWord(last, "DISTINCT") && !hintWord(last, "ALL") &&
             (ident(before[last]) || kind == TokenKind::String || kind == TokenKind::Number ||
-             kind == TokenKind::Parameter || symbol(last, ")")))
+             kind == TokenKind::Parameter || hintSymbol(last, ")")))
           add("ON OVERFLOW", "ON OVERFLOW ", "Oracle LISTAGG size limit policy", CompletionKind::Keyword, 155);
         return false;
       }
       if (last == on) return offer({"OVERFLOW"});
-      if (!word(on + 1, "OVERFLOW")) return false;
+      if (!hintWord(on + 1, "OVERFLOW")) return false;
       if (last == on + 1) return offer({"TRUNCATE", "ERROR"});
-      if (word(on + 2, "ERROR")) return offer({});
-      if (!word(on + 2, "TRUNCATE")) return false;
-      if (word(last, "WITH") || word(last, "WITHOUT")) return offer({"COUNT"});
-      if (word(last, "COUNT") && (word(last - 1, "WITH") || word(last - 1, "WITHOUT"))) return offer({});
+      if (hintWord(on + 2, "ERROR")) return offer({});
+      if (!hintWord(on + 2, "TRUNCATE")) return false;
+      if (hintWord(last, "WITH") || hintWord(last, "WITHOUT")) return offer({"COUNT"});
+      if (hintWord(last, "COUNT") && (hintWord(last - 1, "WITH") || hintWord(last - 1, "WITHOUT"))) return offer({});
       add("WITH COUNT", "WITH COUNT", "include the number of omitted values", CompletionKind::Keyword, 155);
       add("WITHOUT COUNT", "WITHOUT COUNT", "omit the number of truncated values", CompletionKind::Keyword, 155);
       return false;
@@ -1242,7 +1193,7 @@ auto Completer::orderedSetGrammar() -> bool {
     const bool exact = featureStatus(dialect, options.language, SqlFeature::SqlServerExactPercentiles) == FeatureStatus::Available;
     const bool approximate = featureStatus(dialect, options.language, SqlFeature::SqlServerApproxPercentiles) == FeatureStatus::Available;
     const bool concat = featureStatus(dialect, options.language, SqlFeature::SqlServerStringAggOrder) == FeatureStatus::Available;
-    const bool postgres = dialect == Dialect::PostgreSQL;
+    const bool postgres = dialectMatches(dialect, DialectCompletionTag::PostgreSql);
     if ((!exact && !approximate && !concat && !postgres) || quotedPrefix || parameterPrefix ||
         !qualifier.empty() || before.size()<3) return false;
     const auto i=before.size()-1;

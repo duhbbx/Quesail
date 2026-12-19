@@ -1,4 +1,5 @@
 #include "quesail/sql/optimizer/rex_ir_helpers.hpp"
+#include "optimizer_internal.hpp"
 #include "quesail/sql/optimizer/rex_lowering.hpp"
 #include <algorithm>
 #include <functional>
@@ -28,8 +29,8 @@ std::optional<ColumnRef> rexResolveColumn(
   if (id == 0 || id >= arena.nodes.size()) return std::nullopt;
   const RexNode &n = arena.get(id);
   if (n.kind == RexKind::InputRef) {
+    if (n.column && !n.column->name.empty()) return n.column;
     if (n.inputOrdinal < inputs.size()) return inputs[n.inputOrdinal];
-    if (n.column) return n.column;
   }
   return std::nullopt;
 }
@@ -122,8 +123,14 @@ std::optional<std::pair<ColumnRef, ColumnRef>> matchSideEquality(
   combined.insert(combined.end(), leftInputs.begin(), leftInputs.end());
   combined.insert(combined.end(), rightInputs.begin(), rightInputs.end());
 
-  auto a = rexResolveColumn(arena, n.args[0], combined);
-  auto b = rexResolveColumn(arena, n.args[1], combined);
+  auto resolveArg = [&](RexId argId) -> std::optional<ColumnRef> {
+    if (auto c = rexResolveColumn(arena, argId, combined)) return c;
+    if (argId && argId < arena.nodes.size() && arena.get(argId).kind == RexKind::ModelRef)
+      return resolveColumn(plan, argId);
+    return std::nullopt;
+  };
+  auto a = resolveArg(n.args[0]);
+  auto b = resolveArg(n.args[1]);
   if (!a || !b) return std::nullopt;
 
   const bool aLeft = inList(leftInputs, *a);

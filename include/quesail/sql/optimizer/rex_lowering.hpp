@@ -12,6 +12,11 @@ struct RexLoweringSummary {
   std::size_t modelFallbackExprs = 0;
 };
 
+// Boundary-only model lookup/lowering helpers (for rex_lowering.cpp,
+// ir_model_helpers.cpp, rex_model_bridge.cpp, logical.cpp only).
+const compiler::ModelExpression &modelExpression(const LogicalPlan &, ExpressionRef);
+std::optional<ColumnRef> resolveModelColumn(const LogicalPlan &, ExpressionRef);
+
 // Lowers a compiler expression against inputOutputs, also supporting Cast,
 // output-ordinal column references (Sort/Aggregate), and portable scalar/aggregate Calls.
 RexId lowerExpressionExtended(LogicalPlan &plan, ExpressionRef ref,

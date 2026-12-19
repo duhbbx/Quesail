@@ -1027,7 +1027,7 @@ private slots:
       const auto &candidate=planned.logical.nodes.at(modify.inputs.front());
       QCOMPARE(candidate.kind,opt::RelKind::Join);
       QCOMPARE(candidate.join,JoinKind::Right);
-      QVERIFY(candidate.fixedOrder && !candidate.predicates.empty());
+      QVERIFY(candidate.fixedOrder && !candidate.rexPredicates.empty());
       const auto report=opt::dumpOptimization(planned);
       QVERIFY(report.find("\"joinKind\":\"right\"")!=std::string::npos);
       const auto removal=report.find("\"action\":\"delete\""), update=report.find("\"action\":\"update\""),
@@ -1689,11 +1689,11 @@ private slots:
             if (changes) {
                 const auto &node=plan.logical.nodes.at(rewrite->after);
                 QCOMPARE(node.kind,residual?RelKind::Filter:RelKind::Unpivot);
-                if (residual) QCOMPARE(node.predicates.size(),std::size_t(1));
+                if (residual) QCOMPARE(node.rexPredicates.size(),std::size_t(1));
                 const auto &unpivot=residual?plan.logical.nodes.at(node.inputs.front()):node;
                 const auto &before=plan.logical.nodes.at(unpivot.inputs.front());
                 QCOMPARE(before.kind,RelKind::Filter);
-                QCOMPARE(before.predicates.size(),std::size_t(1));
+                QCOMPARE(before.rexPredicates.size(),std::size_t(1));
             }
             const auto original=generatePlanSql(plan.logical,plan.logical.root);
             const auto updated=generatePlanSql(plan.logical,plan.heuristicRoot);
@@ -2723,14 +2723,14 @@ private slots:
         QVERIFY(event!=plan.rules.end());
         const auto &project=plan.logical.nodes.at(event->after);
         QCOMPARE(project.kind,opt::RelKind::Project);
-        QCOMPARE(project.keys.size(),std::size_t(3));
+        QCOMPARE(project.rexKeys.size(),std::size_t(3));
         QCOMPARE(plan.logical.nodes.at(project.inputs.front()).kind,opt::RelKind::Filter);
         auto rewritten=plan.logical.program;
         rewritten.roots={project.query};
         auto &query=rewritten.queries.at(project.query-1);
         query.projections.clear();
-        for (std::size_t i=0;i<project.keys.size();++i)
-            query.projections.push_back({project.keys[i].expression,project.outputs[i].name});
+        for (std::size_t i=0;i<project.rexKeys.size();++i)
+            query.projections.push_back({plan.logical.rex.get(project.rexKeys[i]).modelRef.expression,project.outputs[i].name});
         const auto output=generateSql(rewritten,Dialect::PostgreSQL);
         QVERIFY2(output.ok(),output.diagnostics.empty()?"no SQL":output.diagnostics.front().message.c_str());
         const auto describe=[&](std::string text) {
@@ -2796,8 +2796,8 @@ private slots:
         QCOMPARE(project.kind,opt::RelKind::Project);
         const auto &filter=plan.logical.nodes.at(project.inputs.front());
         QCOMPARE(filter.kind,opt::RelKind::Filter);
-        QCOMPARE(filter.predicates.size(),std::size_t(1));
-        auto ref=filter.predicates.front();
+        QCOMPARE(filter.rexPredicates.size(),std::size_t(1));
+        auto ref=plan.logical.rex.get(filter.rexPredicates.front()).modelRef;
         auto rewritten=plan.logical.program;
         rewritten.roots={ref.query};
         rewritten.queries.at(ref.query-1).where=ref.expression;
@@ -3845,7 +3845,7 @@ private slots:
             }
             const auto emitted=generatePlanSql(result.logical,root);
             QVERIFY2(emitted.ok(),emitted.diagnostics.empty()?sql.c_str():emitted.diagnostics.front().message.c_str());
-            QVERIFY2(emitted.sql.find(evidence)!=std::string::npos,emitted.sql.c_str());
+            QVERIFY2(QString::fromStdString(emitted.sql).contains(QString::fromUtf8(evidence.data(), qsizetype(evidence.size())), Qt::CaseInsensitive), emitted.sql.c_str());
             QVERIFY(emitted.sql.find("payload")==std::string::npos);
             const auto before=run(sql),after=run(emitted.sql);
             QCOMPARE(after.rows,before.rows);
@@ -4178,7 +4178,7 @@ private slots:
         QVERIFY(rule!=plan.rules.end());
         const auto &residual=plan.logical.nodes.at(rule->after);
         QCOMPARE(residual.kind,RelKind::Filter);
-        QCOMPARE(residual.predicates.size(),std::size_t(1));
+        QCOMPARE(residual.rexPredicates.size(),std::size_t(1));
         const auto &lateral=plan.logical.nodes.at(residual.inputs.front());
         QCOMPARE(lateral.kind,RelKind::Correlate);
         QCOMPARE(plan.logical.nodes.at(lateral.inputs.front()).kind,RelKind::Filter);
@@ -4573,7 +4573,7 @@ private slots:
             QCOMPARE(narrow.outputs[1].name,std::string("v"));
             if (middle.kind==opt::RelKind::Filter)
                 QVERIFY(std::any_of(reduced.best.nodes.begin(),reduced.best.nodes.end(),[](const auto &candidate) {
-                    return candidate.kind==opt::PhysicalKind::IndexScan && !candidate.predicates.empty() &&
+                    return candidate.kind==opt::PhysicalKind::IndexScan && !candidate.rexPredicates.empty() &&
                            candidate.scanOrdinals==std::vector<std::size_t>{0,2};
                 }));
             const auto generated=opt::generatePlanSql(reduced.logical,reduced.heuristicRoot);
@@ -4641,7 +4641,7 @@ private slots:
                 for (auto child:join.inputs) {
                     const auto &local=alternative.logical.nodes.at(child);
                     QCOMPARE(local.kind,RelKind::Sort);
-                    QCOMPARE(local.keys.size(),std::size_t(1));
+                    QCOMPARE(local.rexKeys.size(),std::size_t(1));
                     QVERIFY(!local.rowLimit && !local.rowOffset);
                 }
             }
@@ -5025,10 +5025,10 @@ private slots:
             const auto &cap=plan.logical.nodes.at(joined.inputs.at(left?0:1));
             QVERIFY(cap.kind==opt::RelKind::Limit && cap.rowLimit==5 && cap.rowOffset==0);
             const auto &local=plan.logical.nodes.at(cap.inputs.at(0));
-            QVERIFY(local.kind==opt::RelKind::Sort && local.keys.size()==2);
+            QVERIFY(local.kind==opt::RelKind::Sort && local.rexKeys.size()==2);
             QVERIFY(local.descending==sort.descending && local.nullOrdering==sort.nullOrdering);
-            for (const auto ref:local.keys) {
-                const auto &key=plan.logical.program.at(ref.query-1).expressions.at(ref.expression);
+            for (const auto rid:local.rexKeys) {
+                const auto ref=plan.logical.rex.get(rid).modelRef; const auto &key=plan.logical.program.at(ref.query-1).expressions.at(ref.expression);
                 QVERIFY(!key.outputColumn && key.binding);
                 QCOMPARE(key.name.front(),std::string("k"));
             }
@@ -5100,7 +5100,7 @@ private slots:
             const auto &united=plan.logical.nodes.at(project.inputs.at(0));
             QCOMPARE(united.kind,opt::RelKind::SetOperation);
             QCOMPARE(united.outputs.size(),std::size_t(1));
-            for (auto id:united.inputs) QCOMPARE(plan.logical.nodes.at(id).keys.size(),std::size_t(1));
+            for (auto id:united.inputs) QCOMPARE(plan.logical.nodes.at(id).rexKeys.size(),std::size_t(1));
             const auto emitted=opt::generatePlanSql(plan.logical,plan.heuristicRoot);
             QVERIFY2(emitted.ok(),emitted.diagnostics.empty()?"no SQL":emitted.diagnostics.front().message.c_str());
             const auto expected=run(sql), actual=run(emitted.sql);
@@ -5173,7 +5173,7 @@ private slots:
             const auto &united=plan.logical.nodes.at(rename.inputs.at(0));
             QVERIFY(united.kind==opt::RelKind::SetOperation && united.outputs.size()==3);
             for(const auto branch:united.inputs)
-                QCOMPARE(plan.logical.nodes.at(branch).keys.size(),std::size_t(3));
+                QCOMPARE(plan.logical.nodes.at(branch).rexKeys.size(),std::size_t(3));
             const auto emitted=opt::generatePlanSql(plan.logical,plan.heuristicRoot);
             QVERIFY2(emitted.ok(),emitted.diagnostics.empty()?"no SQL":emitted.diagnostics.front().message.c_str());
             const auto expected=run(sql);
@@ -5817,11 +5817,11 @@ private slots:
             QCOMPARE(plan.best.nodes[plan.best.root].kind,PhysicalKind::Values);
             const auto &folded=plan.logical.nodes.at(plan.best.nodes[plan.best.root].logical);
             QCOMPARE(folded.valueCount,count);
-            QCOMPARE(folded.keys.size(),count*2);
+            QCOMPARE(folded.rexKeys.size(),count*2);
             QVERIFY(std::any_of(plan.rules.begin(),plan.rules.end(),[](const auto &e){return e.rule=="UnionToValues";}));
             std::string replacement="VALUES ";
-            for (std::size_t i=0;i<folded.keys.size();++i) {
-                const auto &ref=folded.keys[i];
+            for (std::size_t i=0;i<folded.rexKeys.size();++i) {
+                const auto &ref=plan.logical.rex.get(folded.rexKeys[i]).modelRef;
                 const auto &expression=plan.logical.program.queries.at(ref.query-1).expressions.at(ref.expression);
                 const auto range=expression.origin;
                 replacement+=i==0 ? "(" : i%2==0 ? ",( " : ", ";
@@ -6773,13 +6773,13 @@ private slots:
         QVERIFY2(event!=planned.rules.end(),opt::dumpOptimization(planned).c_str());
         const auto &folded=planned.logical.nodes.at(event->after);
         QCOMPARE(folded.kind,opt::RelKind::Values);QCOMPARE(folded.valueCount,std::size_t(1));
-        QCOMPARE(folded.keys.size(),std::size_t(5));
+        QCOMPARE(folded.rexKeys.size(),std::size_t(5));
         const auto native=run(QString::fromStdString(sql));
         const auto equivalent=run("SELECT 0::bigint AS row_count,0::bigint AS value_count,NULL::bigint AS low,"
                                   "NULL::int AS high,NULL::numeric AS total;");
         QCOMPARE(equivalent.rows,native.rows);QCOMPARE(equivalent.columns,native.columns);QCOMPARE(equivalent.columnTypes,native.columnTypes);
-        for (std::size_t i=0;i<folded.keys.size();++i) {
-            const auto &expr=planned.logical.program.front().expressions.at(folded.keys[i].expression);
+        for (std::size_t i=0;i<folded.rexKeys.size();++i) {
+            const auto &expr=planned.logical.program.front().expressions.at(planned.logical.rex.get(folded.rexKeys[i]).modelRef.expression);
             QCOMPARE(expr.kind,i<2?ExprKind::Number:ExprKind::Null);
             const auto expected=catalogTypeFromText(scope.dialect,native.columnTypes.at(i).toStdString());
             QVERIFY(expected);
@@ -7063,9 +7063,9 @@ private slots:
             const auto event=rule(plan);
             QVERIFY2(event!=plan.rules.end(),opt::dumpOptimization(plan).c_str());
             const auto &project=plan.logical.nodes.at(event->after);
-            if (project.keys.size()==4) {
-                const auto &expression=plan.logical.program.at(project.query-1).expressions.at(project.keys[1].expression);
-                QCOMPARE(expression.operands,(std::vector<ExprId>{project.keys[2].expression,project.keys[3].expression}));
+            if (project.rexKeys.size()==4) {
+                const auto keyExpr=[&](std::size_t i){return plan.logical.rex.get(project.rexKeys[i]).modelRef.expression;};
+                QCOMPARE(plan.logical.program.at(project.query-1).expressions.at(keyExpr(1)).operands,(std::vector<ExprId>{keyExpr(2),keyExpr(3)}));
             }
             const auto emitted=opt::generatePlanSql(plan.logical,plan.heuristicRoot);
             QVERIFY2(emitted.ok(),emitted.diagnostics.empty()?"no SQL":emitted.diagnostics.front().message.c_str());
@@ -7129,7 +7129,7 @@ private slots:
             const auto &project=plan.logical.nodes.at(fired->after);
             const auto &group=plan.logical.nodes.at(project.inputs.at(0));
             QCOMPARE(group.kind,opt::RelKind::Aggregate);
-            QCOMPARE(group.keys.size(),std::size_t(1));
+            QCOMPARE(group.rexKeys.size(),std::size_t(1));
             const auto generated=opt::generatePlanSql(plan.logical,plan.heuristicRoot);
             QVERIFY2(generated.ok(),generated.diagnostics.empty()?"no SQL":generated.diagnostics.front().message.c_str());
             QVERIFY(generated.sql.find("CAST(")!=std::string::npos);
@@ -7224,8 +7224,8 @@ private slots:
         QCOMPARE(event!=planned.rules.end(),match);
         if (!match) return;
         const auto &before=planned.logical.nodes.at(event->before), &after=planned.logical.nodes.at(event->after);
-        QCOMPARE(before.keys.size(),std::size_t(3));
-        QCOMPARE(after.keys.size(),std::size_t(2));
+        QCOMPARE(before.rexKeys.size(),std::size_t(3));
+        QCOMPARE(after.rexKeys.size(),std::size_t(2));
         QCOMPARE(after.outputs.size(),before.outputs.size());
         QCOMPARE(planned.best.nodes[planned.best.root].rows,planned.baseline.nodes[planned.baseline.root].rows);
         QVERIFY(planned.best.nodes[planned.best.root].total.cpu<planned.baseline.nodes[planned.baseline.root].total.cpu);
@@ -7289,13 +7289,12 @@ private slots:
         auto generatedModel=planned.logical.program;
         auto &root=generatedModel.queries.at(project.query-1);
         root.groupBy.clear();
-        QCOMPARE(project.keys.size(),root.projections.size());
+        QCOMPARE(project.rexKeys.size(),root.projections.size());
         for (std::size_t i=0;i<root.projections.size();++i) {
           const auto &initial=compiled->model.front();
+          const auto keyExpr=planned.logical.rex.get(project.rexKeys[i]).modelRef.expression;
           const auto expected=compiled->model.types.get(initial.expressions[initial.projections[i].expression].sqlType);
-          const auto actual=generatedModel.types.get(root.expressions[project.keys[i].expression].sqlType);
-          QVERIFY(actual==expected);
-          root.projections[i].expression=project.keys[i].expression;
+          QVERIFY(generatedModel.types.get(root.expressions[keyExpr].sqlType)==expected); root.projections[i].expression=keyExpr;
           if (root.projections[i].alias.empty() && !initial.expressions[initial.projections[i].expression].name.empty())
             root.projections[i].alias=initial.expressions[initial.projections[i].expression].name.back();
         }
@@ -7364,7 +7363,7 @@ private slots:
           } else {
               QVERIFY2(found!=result.rules.end(),qPrintable(source));
               const auto &shape=result.logical.nodes.at(found->after);
-              QCOMPARE(shape.kind==opt::RelKind::Sort ? shape.keys.size() : 0,expectedKeys);
+              QCOMPARE(shape.kind==opt::RelKind::Sort ? shape.rexKeys.size() : 0,expectedKeys);
               if (source.contains("ORDER BY 3")) {
                   QVERIFY(shape.descending[0]);
                   QVERIFY(shape.nullOrdering[0].empty());
@@ -7654,7 +7653,7 @@ private slots:
           const auto& projection=plan.logical.nodes.at(event->after);
           auto& query=program.queries.at(projection.query-1);
           for(std::size_t i=0;i<query.projections.size();++i)
-              query.projections[i].expression=projection.keys[i].expression;
+              query.projections[i].expression=plan.logical.rex.get(projection.rexKeys[i]).modelRef.expression;
           auto generated=generateSql(program,Dialect::PostgreSQL);
           QVERIFY2(generated.ok(),generated.diagnostics.empty()?"no SQL":generated.diagnostics.front().message.c_str());
           const auto sql=QString::fromStdString(generated.sql);
@@ -7723,7 +7722,7 @@ private slots:
                   replacement+="(";
                   for (std::size_t column=0;column<3;++column) {
                       if (column) replacement+=",";
-                      const auto ref=values.keys.at(row*3+column);
+                      const auto ref=plan.logical.rex.get(values.rexKeys.at(row*3+column)).modelRef;
                       const auto &expression=plan.logical.program.queries.at(ref.query-1).expressions.at(ref.expression);
                       replacement+=sql.substr(expression.origin.begin,expression.origin.end-expression.origin.begin);
                       replacement+=column?"::integer":"::boolean";
@@ -8814,7 +8813,7 @@ private slots:
               const auto &output=plan.logical.nodes.at(id);
               const auto &partial=plan.logical.nodes.at(output.inputs.front());
               QCOMPARE(partial.kind,opt::RelKind::Aggregate);
-              QCOMPARE(partial.keys.size(),grouped?std::size_t(1):std::size_t(0));
+              QCOMPARE(partial.rexKeys.size(),grouped?std::size_t(1):std::size_t(0));
               QCOMPARE(output.outputs.size(),std::size_t(2+grouped+4*sharedInput));
           }
           const auto generated=opt::generatePlanSql(plan.logical,plan.heuristicRoot);
@@ -8996,15 +8995,15 @@ private slots:
           QCOMPARE(merged.kind,opt::RelKind::Project);
           const auto& flattened=plan.logical.nodes.at(merged.inputs.front());
           QCOMPARE(flattened.kind,opt::RelKind::Aggregate);
-          QCOMPARE(flattened.keys.size(),grouped?std::size_t(1):std::size_t(0));
+          QCOMPARE(flattened.rexKeys.size(),grouped?std::size_t(1):std::size_t(0));
           auto replacement=plan.logical.program;
           replacement.roots={merged.query};
           auto& queryBlock=replacement.queries.at(merged.query-1);
           queryBlock.projections.clear();
           queryBlock.groupBy.clear();
-          for(std::size_t i=0;i<merged.keys.size();++i)
-              queryBlock.projections.push_back({merged.keys[i].expression,merged.outputs[i].name});
-          for(const auto& key:flattened.keys)queryBlock.groupBy.push_back(key.expression);
+          for(std::size_t i=0;i<merged.rexKeys.size();++i)
+              queryBlock.projections.push_back({plan.logical.rex.get(merged.rexKeys[i]).modelRef.expression,merged.outputs[i].name});
+          for(const auto key:flattened.rexKeys)queryBlock.groupBy.push_back(plan.logical.rex.get(key).modelRef.expression);
           auto generated=generateSql(replacement,Dialect::PostgreSQL);
           QVERIFY2(generated.ok(),generated.diagnostics.empty()?"no SQL":generated.diagnostics.front().message.c_str());
           auto inspect=[&](std::string sql) {

@@ -1,6 +1,7 @@
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/interpreter.hpp"
 #include "quesail/sql/optimizer/rel_metadata.hpp"
+#include "quesail/sql/optimizer/rex_semantic.hpp"
 #include <algorithm>
 #include <chrono>
 #include <iomanip>
@@ -65,10 +66,6 @@ void column(std::ostream &out, const ColumnRef &c) {
     out << c.table;
   out << ",\"name\":" << json(c.name) << '}';
 }
-void expression(std::ostream &out, ExpressionRef ref) {
-  out << "{\"query\":" << ref.query << ",\"expression\":" << ref.expression
-      << '}';
-}
 void logical(std::ostream &out, const LogicalPlan &p) {
   out << "{\"root\":" << p.root << ",\"nodes\":[";
   for (std::size_t i = 1; i < p.nodes.size(); ++i) {
@@ -84,21 +81,24 @@ void logical(std::ostream &out, const LogicalPlan &p) {
       out << n.inputs[j];
     }
     out << "],\"predicates\":[";
-    for (std::size_t j = 0; j < n.predicates.size(); ++j) {
+    for (std::size_t j = 0; j < n.rexPredicates.size(); ++j) {
       if (j)
         out << ',';
-      expression(out, n.predicates[j]);
+      out << rexFormatProvenanceJson(p, n.rexPredicates[j]);
     }
     out << "],\"keys\":[";
-    for (std::size_t j = 0; j < n.keys.size(); ++j) {
+    for (std::size_t j = 0; j < n.rexKeys.size(); ++j) {
       if (j)
         out << ',';
-      expression(out, n.keys[j]);
+      out << rexFormatProvenanceJson(p, n.rexKeys[j]);
     }
     out << "],\"groupingSets\":[";
-    for (std::size_t j=0;j<n.groupingSets.size();++j) {
+    for (std::size_t j=0;j<n.rexGroupingSets.size();++j) {
       if(j)out<<',';out<<'[';
-      for(std::size_t k=0;k<n.groupingSets[j].size();++k) { if(k)out<<',';expression(out,n.groupingSets[j][k]); }
+      for(std::size_t k=0;k<n.rexGroupingSets[j].size();++k) {
+        if(k)out<<',';
+        out << rexFormatProvenanceJson(p, n.rexGroupingSets[j][k]);
+      }
       out<<']';
     }
     out << "],\"windowGroups\":[";
@@ -108,14 +108,14 @@ void logical(std::ostream &out, const LogicalPlan &p) {
       out << "{\"ordered\":" << (window.ordered?"true":"false") << ",\"functions\":[";
       for (std::size_t k=0;k<window.functions.size();++k) {
         if (k) out << ',';
-        expression(out,window.functions[k]);
+        out << rexFormatProvenanceJson(p, window.functions[k]);
       }
       out << "]}";
     }
     out << "],\"nonNullWindowSums\":[";
     for (std::size_t j=0;j<n.nonNullWindowSums.size();++j) {
       if (j) out << ',';
-      expression(out,n.nonNullWindowSums[j]);
+      out << rexFormatProvenanceJson(p, n.nonNullWindowSums[j]);
     }
     out << "],\"outputs\":[";
     for (std::size_t j = 0; j < n.outputs.size(); ++j) {
@@ -219,9 +219,8 @@ void logical(std::ostream &out, const LogicalPlan &p) {
     }
     if (n.membershipKeys) {
       const auto &key = *n.membershipKeys;
-      out << ",\"membershipKeys\":{\"left\":{\"query\":" << key.left.query
-          << ",\"expression\":" << key.left.expression << "},\"right\":{\"query\":"
-          << key.right.query << ",\"expression\":" << key.right.expression << "}}";
+      out << ",\"membershipKeys\":{\"left\":" << rexFormatProvenanceJson(p, key.left)
+          << ",\"right\":" << rexFormatProvenanceJson(p, key.right) << "}";
     }
     if (n.table)
       out << ",\"table\":" << *n.table;
@@ -315,7 +314,7 @@ void statistics(std::ostream &out, const std::vector<TableStatistics> &tables) {
   }
   out << ']';
 }
-void plan(std::ostream &out, const PhysicalPlan &p) {
+void plan(std::ostream &out, const PhysicalPlan &p, const LogicalPlan &logical) {
   out << "{\"root\":" << p.root << ",\"nodes\":[";
   std::set<PlanId> seen;
   std::vector<PlanId> work;
@@ -354,10 +353,10 @@ void plan(std::ostream &out, const PhysicalPlan &p) {
       column(out, n.ordering[i]);
     }
     out << "],\"predicates\":[";
-    for (std::size_t i = 0; i < n.predicates.size(); ++i) {
+    for (std::size_t i = 0; i < n.rexPredicates.size(); ++i) {
       if (i)
         out << ',';
-      expression(out, n.predicates[i]);
+      out << rexFormatProvenanceJson(logical, n.rexPredicates[i]);
     }
     out << ']';
     if (!n.scanOrdinals.empty()) {
@@ -468,9 +467,9 @@ std::string dumpOptimization(const OptimizationResult &result,
       << ",\"logicalExpressions\":" << result.memo.logicalExpressions
       << ",\"physicalExpressions\":" << result.memo.physicalExpressions
       << ",\"ruleMatches\":" << result.memo.ruleMatches << "},\"baseline\":";
-  plan(out, result.baseline);
+  plan(out, result.baseline, result.logical);
   out << ",\"best\":";
-  plan(out, result.best);
+  plan(out, result.best, result.logical);
   out<<",\"heuristic\":{\"root\":"<<result.heuristicRoot<<",\"matches\":"<<result.heuristicMatches
      <<",\"passes\":"<<result.heuristicPasses<<",\"complete\":"<<(result.heuristicComplete?"true":"false")<<'}';
   out << ",\"logical\":";

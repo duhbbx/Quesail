@@ -149,21 +149,22 @@ def sql_sublayer(rel_path: str) -> str | None:
     name = norm.rsplit("/", 1)[-1]
     ide_sources = {
         "completion.cpp", "completion_clauses.cpp", "completion_dialects.cpp",
-        "completion_ddl.cpp", "completion_pipeline.cpp", "completion_cst_providers.cpp",
+        "completion_ddl.cpp", "completion_cst_providers.cpp",
         "completion_dialect_tables.cpp", "completion_provider_columns.cpp",
         "completion_provider_scope_symbols.cpp", "completion_provider_olap_dialects.cpp",
         "completion_provider_query_grammar.cpp", "completion_provider_enterprise_dialects.cpp",
         "completion_provider_ddl_table.cpp", "completion_provider_ddl_admin.cpp",
         "completion_provider_registry.cpp", "completion_builtin_providers.cpp",
+        "completion_provider_expected_type.cpp",
         "scope_resolver.cpp",
         "outline.cpp", "signature_help.cpp", "symbol_info.cpp", "symbol_graph.cpp",
         "quick_fix.cpp", "workspace_index.cpp", "refactoring_migration.cpp",
-        "refactoring_engine.cpp", "format_style.cpp",
+        "refactoring_engine.cpp", "refactoring_query_transforms.cpp", "format_style.cpp",
         "cst_formatter.cpp", "cst_formatter_layout.cpp",
         "cst_formatter_driver.cpp", "cst_editor.cpp",
     }
     ide_headers = {
-        "completion.hpp", "completion_internal.hpp", "completion_pipeline.hpp",
+        "completion.hpp", "completion_internal.hpp",
         "completion_dialect_tables.hpp", "completion_provider.hpp",
         "scope_resolver.hpp", "outline.hpp",
         "signature_help.hpp", "symbol_info.hpp", "symbol_graph.hpp",
@@ -177,11 +178,16 @@ def sql_sublayer(rel_path: str) -> str | None:
             "rex_algebra.hpp", "rex_algebra.cpp",
             "rex_equivalence.hpp", "rex_equivalence.cpp",
             "rex_lowering.hpp", "rex_lowering.cpp",
+            "rex_semantic.hpp", "rex_semantic.cpp",
             "rex_dialect_render.hpp", "rex_dialect_render.cpp",
+            "rex_model_bridge.hpp", "rex_model_bridge.cpp",
             "dialect_spec.hpp", "dialect_spec.cpp",
             "dialect_policy.hpp", "dialect_policy.cpp",
             "ir_flat_render.hpp", "ir_flat_render.cpp",
             "ir_rel_to_sql.hpp", "ir_rel_to_sql.cpp",
+            "ir_rel_to_sql_advanced.hpp", "ir_rel_to_sql_advanced.cpp",
+            "ir_rel_to_sql_canonical.hpp", "ir_rel_to_sql_canonical_expr.cpp",
+            "ir_rel_to_sql_canonical_ops.cpp",
             "ir_model_helpers.cpp",
         }
         if name in ir_names:
@@ -192,7 +198,7 @@ def sql_sublayer(rel_path: str) -> str | None:
         "schema_migration_pipeline", "printer", "dump", "routine",
         "script_context", "incremental", "sqlserver_dynamic", "sqlserver_control_flow",
         "compile_driver", "embedded_sql_literal_check", "sema_dialect_checks",
-        "postgres_distinct_on",
+        "postgres_distinct_on", "procedural_portable", "procedural_advanced",
     )
     if norm.startswith("src/sql/compiler/") or norm.startswith("include/quesail/sql/compiler/"):
         if name in ide_sources or name in ide_headers:
@@ -205,6 +211,7 @@ def sql_sublayer(rel_path: str) -> str | None:
             "conversion_helpers_internal.hpp", "conversion_dialect_rules.hpp", "model_internal.hpp", "printer_internal.hpp",
             "dump_internal.hpp", "routine_internal.hpp", "type_inference_internal.hpp",
             "script_context_internal.hpp", "sqlserver_dynamic.hpp", "sqlserver_control_flow.hpp",
+            "procedural_portable_converter.hpp",
         }:
             return "sql_sema"
         return "sql_syntax"
@@ -222,6 +229,94 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
     sublayer = sql_sublayer(rel_path)
     text = data.decode("utf-8", errors="replace")
     violations: list[str] = []
+
+    norm_rel = normalize_path(rel_path)
+    base_name = norm_rel.rsplit("/", 1)[-1]
+    if norm_rel.startswith("src/sql/compiler/completion") and base_name.endswith((".cpp", ".hpp")):
+        for lineno, raw_line, in_block_comment in strip_line_comments_state(text.splitlines()):
+            if in_block_comment:
+                continue
+            code = raw_line.split("//", 1)[0]
+            if "Dialect::" in code:
+                violations.append(
+                    f"  {rel_path}:{lineno}: completion files must not branch on Dialect:: directly; use DialectCompletionPack / completionDialectTraits"
+                )
+    dialect_traits_locked_files = {
+        "src/sql/compiler/types.cpp",
+        "src/sql/compiler/type_inference.cpp",
+        "src/sql/compiler/type_inference_calls.cpp",
+        "src/sql/compiler/type_inference_rules.cpp",
+        "src/sql/compiler/conversion.cpp",
+        "src/sql/compiler/conversion_dialect_rules.cpp",
+        "src/sql/compiler/conversion_helpers.cpp",
+        "src/sql/compiler/conversion_matrix.cpp",
+        "src/sql/compiler/conversion_script.cpp",
+        "src/sql/compiler/parser.cpp",
+        "src/sql/compiler/parser_dialect_bridge.cpp",
+    }
+    if norm_rel in dialect_traits_locked_files:
+        for lineno, raw_line, in_block_comment in strip_line_comments_state(text.splitlines()):
+            if in_block_comment:
+                continue
+            code = raw_line.split("//", 1)[0]
+            if "Dialect::" in code:
+                violations.append(
+                    f"  {rel_path}:{lineno}: frontend file must not branch on Dialect:: directly; use dialect_capability_traits"
+                )
+    if (
+        norm_rel.startswith(("include/quesail/sql/optimizer/", "src/sql/optimizer/"))
+        and base_name.endswith((".cpp", ".hpp"))
+    ):
+        for lineno, raw_line, in_block_comment in strip_line_comments_state(text.splitlines()):
+            if in_block_comment:
+                continue
+            code = raw_line.split("//", 1)[0]
+            if "class PlanRenderer" in code:
+                violations.append(
+                    f"  {rel_path}:{lineno}: PlanRenderer is retired; use CanonicalRelSqlRenderer / renderUnifiedRelSql"
+                )
+    rex_bridge_impl_files = {
+        "src/sql/optimizer/rex_model_bridge.cpp",
+        "src/sql/optimizer/rex_semantic.cpp",
+    }
+    rex_bridge_call_re = re.compile(r"\b(rexModelExpr|rexTryModelExpr|rexQueryId|rexExprId)\b")
+    if (
+        norm_rel.startswith("src/sql/optimizer/")
+        and base_name.endswith(".cpp")
+        and norm_rel not in rex_bridge_impl_files
+    ):
+        for lineno, raw_line, in_block_comment in strip_line_comments_state(text.splitlines()):
+            if in_block_comment:
+                continue
+            code = raw_line.split("//", 1)[0]
+            if rex_bridge_call_re.search(code):
+                violations.append(
+                    f"  {rel_path}:{lineno}: optimizer .cpp must not call rexModelExpr/rexTryModelExpr/rexQueryId/rexExprId directly; use rex_semantic.hpp"
+                )
+    optimizer_model_ref_boundary = {
+        "include/quesail/sql/optimizer/rex.hpp",
+        "include/quesail/sql/optimizer/rex_dialect_render.hpp",
+        "include/quesail/sql/optimizer/rex_ir_helpers.hpp",
+        "include/quesail/sql/optimizer/rex_lowering.hpp",
+        "src/sql/optimizer/ir_model_helpers.cpp",
+        "src/sql/optimizer/rex.cpp",
+        "src/sql/optimizer/rex_dialect_render.cpp",
+        "src/sql/optimizer/rex_lowering.cpp",
+        "src/sql/optimizer/rex_model_bridge.cpp",
+    }
+    if (
+        norm_rel.startswith(("include/quesail/sql/optimizer/", "src/sql/optimizer/"))
+        and base_name.endswith((".cpp", ".hpp"))
+        and norm_rel not in optimizer_model_ref_boundary
+    ):
+        for lineno, raw_line, in_block_comment in strip_line_comments_state(text.splitlines()):
+            if in_block_comment:
+                continue
+            code = raw_line.split("//", 1)[0]
+            if "ExpressionRef" in code or "modelExpression" in code:
+                violations.append(
+                    f"  {rel_path}:{lineno}: pure-Rex optimizer file must not reference ExpressionRef or modelExpression"
+                )
 
     for lineno, raw_line, in_block_comment in strip_line_comments_state(text.splitlines()):
         if in_block_comment:
@@ -275,6 +370,7 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
                 "conversion_helpers_internal.hpp", "conversion_dialect_rules.hpp", "model_internal.hpp", "printer_internal.hpp",
                 "dump_internal.hpp", "routine_internal.hpp", "type_inference_internal.hpp",
                 "script_context_internal.hpp", "sqlserver_dynamic.hpp", "sqlserver_control_flow.hpp",
+            "procedural_portable_converter.hpp",
             }:
                 violations.append(
                     f"  {rel_path}:{lineno}: SQL syntax layer must not depend on Sema header ({header})"

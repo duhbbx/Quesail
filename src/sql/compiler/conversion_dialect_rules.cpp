@@ -1,47 +1,32 @@
 #include "conversion_dialect_rules.hpp"
-
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 namespace quesail::sql::compiler::conversion_detail {
 
 bool defaultNullsFirst(Dialect dialect, bool descending) noexcept {
-  if (dialect == Dialect::Trino) return false;
-  const DialectSpec &spec = dialectSpecFor(dialect);
-  // Firebird sorts NULLs first on ASC in conversion's historical null-order rule.
-  const bool ascendingFirst = !spec.nullsSortHighByDefault || spec.isFamily(DialectFamily::Firebird);
-  return ascendingFirst != descending;
+  const auto traits = dialectConversionTraits(dialect);
+  if (traits.nullsSortLastUnconditionally) return false;
+  return traits.ascendingNullsFirstHistorical != descending;
 }
 
 bool targetSupportsExplicitNullOrdering(Dialect target) noexcept {
-  const DialectSpec &spec = dialectSpecFor(target);
-  return spec.isFamily(DialectFamily::Postgres) || spec.isFamily(DialectFamily::Oracle) ||
-         spec.isFamily(DialectFamily::Sqlite) || spec.isFamily(DialectFamily::Db2) ||
-         spec.isFamily(DialectFamily::Firebird) || target == Dialect::Trino;
+  return dialectConversionTraits(target).supportsExplicitNullOrderingConversion;
 }
 
 bool targetSupportsGroupingSetsForConversion(Dialect target) noexcept {
-  const DialectSpec &spec = dialectSpecFor(target);
-  return spec.isFamily(DialectFamily::Postgres) || spec.isFamily(DialectFamily::SqlServer) ||
-         spec.isFamily(DialectFamily::Oracle);
+  return dialectConversionTraits(target).supportsGroupingSetsConversion;
 }
 
 bool targetSupportsWindowExclusion(Dialect target) noexcept {
-  const DialectSpec &spec = dialectSpecFor(target);
-  return spec.isFamily(DialectFamily::Postgres) || spec.isFamily(DialectFamily::Sqlite);
+  return dialectConversionTraits(target).supportsWindowExclusionConversion;
 }
 
 bool castHasNoProvedCrossProductMapping(Dialect source, Dialect target) noexcept {
-  const DialectSpec &src = dialectSpecFor(source);
-  const DialectSpec &dst = dialectSpecFor(target);
-  const auto blocked = [](const DialectSpec &s) {
-    return s.isFamily(DialectFamily::Sqlite) || s.profile.dialect == Dialect::MariaDB ||
-           s.profile.dialect == Dialect::OceanBase || s.profile.dialect == Dialect::TiDB;
-  };
-  return blocked(src) || blocked(dst);
+  return dialectConversionTraits(source).blocksUnprovedCrossProductCast ||
+         dialectConversionTraits(target).blocksUnprovedCrossProductCast;
 }
 
 bool supportsSequenceConversion(Dialect dialect) noexcept {
-  const DialectSpec &spec = dialectSpecFor(dialect);
-  return spec.isFamily(DialectFamily::Postgres) || spec.isFamily(DialectFamily::Oracle) ||
-         spec.isFamily(DialectFamily::SqlServer);
+  return dialectConversionTraits(dialect).supportsSequenceConversion;
 }
 
 std::string_view sequenceNoCacheLabel(Dialect dialect) noexcept {
@@ -296,8 +281,8 @@ void convertCastViaSpec(ModelProgram &program, ModelStatement &q, ModelExpressio
     syntax.nameQuoted = {false};
   }
   const auto name = syntax.name.empty() ? std::string{} : asciiUpper(syntax.name[0]);
-  if (((source == Dialect::H2 && dstSpec.isFamily(DialectFamily::Postgres)) ||
-       (srcSpec.isFamily(DialectFamily::Postgres) && target == Dialect::H2)) &&
+  if (((dialectConversionTraits(source).supportsH2AtLocalVersionCheck && dstSpec.isFamily(DialectFamily::Postgres)) ||
+       (srcSpec.isFamily(DialectFamily::Postgres) && dialectConversionTraits(target).supportsH2AtLocalVersionCheck)) &&
       name == "BOOLEAN" && syntax.name.size() == 1 && syntax.modifiers.empty() &&
       !syntax.arrayDimensions && original.error.empty() && original.type.family == TypeFamily::Boolean &&
       original.type.opaqueName.empty() && e.operands.size() == 1) {
@@ -312,11 +297,11 @@ void convertCastViaSpec(ModelProgram &program, ModelStatement &q, ModelExpressio
       return;
     }
   }
-  if (srcSpec.profile.dialect == Dialect::MySQL && name == "SIGNED" &&
+  if (dialectConversionTraits(source).usesMySqlSignedIntegerCast && name == "SIGNED" &&
       (dstSpec.isFamily(DialectFamily::Postgres) || dstSpec.isFamily(DialectFamily::SqlServer))) {
     syntax.name = {"BIGINT"};
     syntax.nameQuoted = {false};
-  } else if (dstSpec.profile.dialect == Dialect::MySQL && original.type.family == TypeFamily::Integer &&
+  } else if (dialectConversionTraits(target).usesMySqlSignedIntegerCast && original.type.family == TypeFamily::Integer &&
              original.type.bits == 64 && original.type.unsignedInteger == false) {
     syntax.name = {"SIGNED"};
     syntax.nameQuoted = {false};

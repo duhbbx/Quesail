@@ -103,10 +103,108 @@ void testBuiltInProvidersRegistered() {
   auto contains = [&](std::string_view target) {
     return std::find(ids.begin(), ids.end(), target) != ids.end();
   };
+  assert(contains("early_site_router"));
+  assert(contains("dialect_column_wildcard"));
+  assert(contains("object_ddl"));
+  assert(contains("row_ordinality"));
+  assert(contains("predicate_operator"));
+  assert(contains("select_continuation"));
+  assert(contains("additive_tail_probe"));
+  assert(contains("cst_clause_router"));
+  assert(contains("dialect_keyword_hints"));
   assert(contains("dialect_plugin_pack"));
   assert(contains("cst_scope_symbols"));
   assert(contains("join_condition_hints"));
   assert(contains("like_wildcard_snippet"));
+
+  assert(CompletionProviderRegistry::stageName(CompletionStage::EarlySite) == "early_site");
+  assert(CompletionProviderRegistry::stageName(CompletionStage::ClauseGrammar) == "clause_grammar");
+  assert(CompletionProviderRegistry::stageName(CompletionStage::PredicateOperator) == "predicate_operator");
+  assert(CompletionProviderRegistry::stageName(CompletionStage::TailContinuation) == "tail_continuation");
+  assert(CompletionProviderRegistry::stageName(CompletionStage::CstClause) == "cst_clause");
+  assert(CompletionProviderRegistry::stageName(CompletionStage::ScopeSymbol) == "scope_symbols");
+  assert(CompletionProviderRegistry::stageName(CompletionStage::ScopeSymbols) == "scope_symbols");
+  assert(CompletionProviderRegistry::stageName(CompletionStage::DialectKeyword) == "dialect_keyword");
+  assert(CompletionProviderRegistry::stageName(CompletionStage::Fallback) == "fallback");
+}
+
+void testDialectCompletionTraitsAndTags() {
+  assert(dialectMatches(Dialect::MySQL, DialectCompletionTag::AnyMySqlFamily));
+  assert(dialectMatches(Dialect::MariaDB, DialectCompletionTag::AnyMySqlFamily));
+  assert(dialectMatches(Dialect::TiDB, DialectCompletionTag::AnyMySqlFamily));
+  assert(dialectMatches(Dialect::OceanBase, DialectCompletionTag::AnyMySqlFamily));
+  assert(!dialectMatches(Dialect::PostgreSQL, DialectCompletionTag::AnyMySqlFamily));
+  assert(dialectMatches(Dialect::PostgreSQL, DialectCompletionTag::PostgreSql));
+
+  assert(completionDialectTraits(Dialect::PostgreSQL).supportsWindowExclude);
+  assert(completionDialectTraits(Dialect::PostgreSQL).supportsWindowNullPlacement);
+  assert(completionDialectTraits(Dialect::PostgreSQL).supportsOnTrueJoin);
+  assert(completionDialectTraits(Dialect::Oracle).supportsDualTable);
+  assert(completionDialectTraits(Dialect::Oracle).supportsOffsetRowsKeyword);
+  assert(completionDialectTraits(Dialect::SQLServer).supportsOffsetRowsKeyword);
+  assert(completionDialectTraits(Dialect::SQLServer).supportsApplyOperator);
+  assert(!completionDialectTraits(Dialect::SQLite).supportsCallStatement);
+  assert(!completionDialectTraits(Dialect::TiDB).supportsCallStatement);
+  assert(!completionDialectTraits(Dialect::SQLServer).supportsCallStatement);
+  assert(completionDialectTraits(Dialect::PostgreSQL).supportsCallStatement);
+
+  const DialectProfile dameng{Dialect::Oracle, SqlExtension::Dameng};
+  assert(completionDialectTraits(dameng).supportsHierarchyClauses);
+  const DialectProfile doris{Dialect::MySQL, SqlExtension::Doris};
+  assert(completionDialectTraits(doris).supportsSpecializedCastTypes);
+  const DialectProfile ch{Dialect::MySQL, SqlExtension::ClickHouse};
+  assert(completionDialectTraits(ch).supportsBacktickQuotes);
+  assert(builtinDialectCompletionPack(DialectProfile{Dialect::PostgreSQL, SqlExtension::None})
+             .traits.hasTag(DialectCompletionTag::PostgreSql));
+}
+
+void testMultiStageTraceAndNestedCteScope() {
+  MemoryCatalog catalog;
+  TableDefinition users;
+  users.name = "users";
+  users.columns.push_back(makeCol("id", ValueType::Integer));
+  users.columns.push_back(makeCol("name", ValueType::String));
+  catalog.tables.push_back(users);
+
+  CompletionOptions opts;
+  opts.enableTrace = true;
+
+  // Predicate operator stage driven through CompletionProviderRegistry (no CompletionPipeline).
+  const std::string predSql = "SELECT * FROM users WHERE name ";
+  const auto predRes = completeSql(Dialect::PostgreSQL, predSql, predSql.size(), &catalog, {}, opts);
+  assert(hasTrace(predRes, "predicate_operator"));
+  assert(!predRes.providerTrace.empty());
+  assert(predRes.providerTrace.back().providerId == "predicate_operator");
+  assert(predRes.providerTrace.back().stage == "predicate_operator");
+  assert(predRes.providerTrace.back().claimed);
+
+  // Tail continuation stage driven through CompletionProviderRegistry.
+  const std::string tailSql = "SELECT * FROM users ";
+  const auto tailRes = completeSql(Dialect::PostgreSQL, tailSql, tailSql.size(), &catalog, {}, opts);
+  assert(hasTrace(tailRes, "select_continuation"));
+  assert(!tailRes.providerTrace.empty());
+  assert(tailRes.providerTrace.back().providerId == "select_continuation");
+  assert(tailRes.providerTrace.back().stage == "tail_continuation");
+  assert(tailRes.providerTrace.back().claimed);
+
+  // Nested CTE + subquery column completion via CST + ScopeResolver backbone.
+  const std::string cteSql =
+      "WITH base_cte AS (SELECT id, name FROM users), "
+      "outer_cte AS (SELECT id, name FROM base_cte) "
+      "SELECT o. FROM outer_cte o";
+  const auto ctePos = cteSql.find("o. ") + 2;
+  const auto cteRes = completeSql(Dialect::PostgreSQL, cteSql, ctePos, &catalog, {}, opts);
+  assert(hasItemLabel(cteRes, "id"));
+  assert(hasItemLabel(cteRes, "name"));
+
+  // Procedural local variable and parameter completion via CST scope symbols.
+  const std::string plSql =
+      "CREATE FUNCTION f(p_factor INT) RETURNS INT LANGUAGE plpgsql AS $$ "
+      "DECLARE v_total INT; BEGIN SELECT v_ FROM users; RETURN p_factor; END; $$";
+  const auto vPos = plSql.find("v_ ") + 2;
+  const auto vRes = completeSql(Dialect::PostgreSQL, plSql, vPos, &catalog, {}, opts);
+  assert(hasItemLabel(vRes, "v_total"));
+  assert(hasTrace(vRes, "cst_scope_symbols"));
 }
 
 void testCustomStatelessProviderAndClaim() {
@@ -248,9 +346,11 @@ void testBuiltInLikeWildcardAndJoinHints() {
 
 int main() {
   testBuiltInProvidersRegistered();
+  testDialectCompletionTraitsAndTags();
   testCustomStatelessProviderAndClaim();
   testDialectPluginCompletionPack();
   testBuiltInLikeWildcardAndJoinHints();
+  testMultiStageTraceAndNestedCteScope();
   std::cout << "completion_provider_test: ALL PASSED\n";
   return 0;
 }

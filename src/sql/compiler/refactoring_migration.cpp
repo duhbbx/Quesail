@@ -1,7 +1,10 @@
 #include "quesail/sql/compiler/refactoring_migration.hpp"
 #include <algorithm>
 #include <cctype>
+#include <map>
+#include <queue>
 #include <sstream>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace quesail::sql::compiler {
@@ -125,6 +128,106 @@ std::string joinQuotedColumns(const std::vector<std::string> &cols,
   }
   return out;
 }
+
+std::string lowerAsciiStr(std::string_view s) {
+  std::string out(s);
+  for (char &c : out)
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return out;
+}
+
+std::string upperAsciiStr(std::string_view s) {
+  std::string out(s);
+  for (char &c : out)
+    c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  return out;
+}
+
+std::string trimCopy(std::string_view s) {
+  std::size_t b = 0, e = s.size();
+  while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+  while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+  return std::string(s.substr(b, e - b));
+}
+
+std::string applyTextEditsDescending(const std::string &src, const std::vector<TextEdit> &edits) {
+  std::vector<TextEdit> sorted = edits;
+  std::sort(sorted.begin(), sorted.end(), [](const TextEdit &a, const TextEdit &b) {
+    if (a.range.begin != b.range.begin) return a.range.begin > b.range.begin;
+    return a.range.end > b.range.end;
+  });
+  std::string out = src;
+  for (const auto &ed : sorted) {
+    if (ed.range.begin <= ed.range.end && ed.range.end <= out.size())
+      out.replace(ed.range.begin, ed.range.end - ed.range.begin, ed.replacement);
+  }
+  return out;
+}
+
+std::string ensureCreateOrReplace(std::string ddl, Dialect dialect) {
+  ddl = trimCopy(ddl);
+  if (ddl.empty()) return ddl;
+  const std::string up = upperAsciiStr(ddl);
+  const bool useCreateOrAlter = (dialect == Dialect::SQLServer);
+  const bool supportsOrReplace =
+      (dialect != Dialect::SQLite && dialect != Dialect::SQLServer);
+
+  if (up.rfind("CREATE OR REPLACE ", 0) == 0 || up.rfind("CREATE OR ALTER ", 0) == 0) {
+    if (ddl.back() != ';') ddl.push_back(';');
+    return ddl;
+  }
+  if (up.rfind("CREATE ", 0) == 0) {
+    static const char *const kPrefixes[] = {
+        "CREATE MATERIALIZED VIEW ",
+        "CREATE VIEW ",
+        "CREATE PROCEDURE ",
+        "CREATE FUNCTION ",
+        "CREATE TRIGGER "
+    };
+    for (const char *pfx : kPrefixes) {
+      if (up.rfind(pfx, 0) == 0) {
+        if (useCreateOrAlter) {
+          ddl = "CREATE OR ALTER " + ddl.substr(7);
+        } else if (supportsOrReplace && std::string_view(pfx).find("MATERIALIZED") == std::string_view::npos) {
+          ddl = "CREATE OR REPLACE " + ddl.substr(7);
+        }
+        break;
+      }
+    }
+  }
+  if (ddl.back() != ';') ddl.push_back(';');
+  return ddl;
+}
+
+const char *docKindLabel(WorkspaceDocKind kind) {
+  switch (kind) {
+  case WorkspaceDocKind::DatabaseView: return "view";
+  case WorkspaceDocKind::DatabaseRoutine: return "routine";
+  case WorkspaceDocKind::DatabaseTrigger: return "trigger";
+  case WorkspaceDocKind::ScriptFile: return "script";
+  case WorkspaceDocKind::QueryTab:
+  default: return "query_tab";
+  }
+}
+
+int docKindTier(WorkspaceDocKind kind) {
+  switch (kind) {
+  case WorkspaceDocKind::DatabaseView: return 0;
+  case WorkspaceDocKind::DatabaseRoutine: return 1;
+  case WorkspaceDocKind::DatabaseTrigger: return 2;
+  default: return 3;
+  }
+}
+
+struct LiveDependentNode {
+  std::string uri;
+  WorkspaceDocKind docKind = WorkspaceDocKind::DatabaseView;
+  std::string objectName;
+  std::string objectKind;
+  std::string definition;
+  bool directHit = false;
+  std::vector<TextEdit> edits;
+};
 
 } // namespace
 
@@ -257,22 +360,194 @@ SchemaMigrationPlan planSchemaMigration(const SchemaMigrationRequest &request,
     }
   }
 
-  // 2. Workspace index impact analysis
+  // 2. Unified workspace + live DB object impact analysis & topological dependency discovery
+  std::vector<LiveDependentNode> liveDependents;
+  bool hasDependencyCycle = false;
   if (workspaceIndex != nullptr && !request.tableName.empty()) {
     const WorkspaceImpactReport report =
         request.kind == SchemaMigrationKind::RenameTable
             ? workspaceIndex->analyzeImpact(request.tableName)
             : workspaceIndex->analyzeImpact(request.tableName, request.columnName);
     plan.affectedUris = report.affectedUris;
+    plan.impactSummary.scriptFileCount = report.scriptFileCount;
+    plan.impactSummary.queryTabCount = report.queryTabCount;
+    plan.impactSummary.viewCount = report.viewCount;
+    plan.impactSummary.routineCount = report.routineCount;
+    plan.impactSummary.triggerCount = report.triggerCount;
+
+    std::unordered_map<std::string, LiveDependentNode> liveMap;
+    std::unordered_set<std::string> seenLiveUris;
+    auto registerLiveUri = [&](const std::string &uri, WorkspaceDocKind kind, bool direct) {
+      if (kind != WorkspaceDocKind::DatabaseView &&
+          kind != WorkspaceDocKind::DatabaseRoutine &&
+          kind != WorkspaceDocKind::DatabaseTrigger) {
+        return false;
+      }
+      if (!seenLiveUris.insert(uri).second) return false;
+      LiveDependentNode node;
+      node.uri = uri;
+      node.docKind = kind;
+      node.directHit = direct;
+      node.objectKind = docKindLabel(kind);
+      WorkspaceStubRecord rec;
+      if (workspaceIndex->getRecord(uri, rec)) {
+        node.objectName = rec.metadata.objectName;
+        if (!rec.metadata.objectKind.empty()) node.objectKind = rec.metadata.objectKind;
+        node.definition = rec.metadata.definition;
+      }
+      if (node.objectName.empty()) {
+        const auto slash = uri.rfind('/');
+        node.objectName = (slash != std::string::npos) ? uri.substr(slash + 1) : uri;
+      }
+      liveMap[uri] = std::move(node);
+      return true;
+    };
+
     for (const auto &hit : report.hits) {
       if (hit.role == WorkspaceRefRole::ViewDependency ||
           hit.docKind == WorkspaceDocKind::DatabaseView) {
         pushUnique(plan.dependentViews, hit.uri);
+        registerLiveUri(hit.uri, WorkspaceDocKind::DatabaseView, true);
+      } else if (hit.docKind == WorkspaceDocKind::DatabaseRoutine) {
+        pushUnique(plan.dependentRoutines, hit.uri);
+        registerLiveUri(hit.uri, WorkspaceDocKind::DatabaseRoutine, true);
+      } else if (hit.docKind == WorkspaceDocKind::DatabaseTrigger) {
+        pushUnique(plan.dependentTriggers, hit.uri);
+        registerLiveUri(hit.uri, WorkspaceDocKind::DatabaseTrigger, true);
       }
+    }
+
+    // Transitively discover dependent live DB objects (e.g., view v_top selecting from view v_base).
+    std::queue<std::string> bfs;
+    for (const auto &kv : liveMap) {
+      if (!kv.second.objectName.empty()) bfs.push(kv.second.objectName);
+    }
+    std::unordered_set<std::string> expandedNames;
+    while (!bfs.empty() && liveMap.size() < 256) {
+      const std::string depObjName = bfs.front();
+      bfs.pop();
+      if (!expandedNames.insert(lowerAsciiStr(depObjName)).second) continue;
+      const auto nextHits = workspaceIndex->findUsages(depObjName);
+      for (const auto &nh : nextHits) {
+        if (nh.role == WorkspaceRefRole::DdlDefinition) continue;
+        if (registerLiveUri(nh.uri, nh.docKind, false)) {
+          if (nh.docKind == WorkspaceDocKind::DatabaseView) {
+            pushUnique(plan.dependentViews, nh.uri);
+            ++plan.impactSummary.viewCount;
+          } else if (nh.docKind == WorkspaceDocKind::DatabaseRoutine) {
+            pushUnique(plan.dependentRoutines, nh.uri);
+            ++plan.impactSummary.routineCount;
+          } else if (nh.docKind == WorkspaceDocKind::DatabaseTrigger) {
+            pushUnique(plan.dependentTriggers, nh.uri);
+            ++plan.impactSummary.triggerCount;
+          }
+          pushUnique(plan.affectedUris, nh.uri);
+          const auto &added = liveMap.at(nh.uri);
+          if (!added.objectName.empty()) bfs.push(added.objectName);
+        }
+      }
+    }
+
+    // Attach rename text edits for direct live DB object hits.
+    if (request.kind != SchemaMigrationKind::DropColumn && !request.newName.empty()) {
+      const WorkspaceRenamePlan wsRename =
+          request.kind == SchemaMigrationKind::RenameTable
+              ? workspaceIndex->computeWorkspaceRename(request.tableName, request.newName)
+              : workspaceIndex->computeWorkspaceColumnRename(
+                    request.tableName, request.columnName, request.newName);
+      for (const auto &fe : wsRename.fileEdits) {
+        if (const auto it = liveMap.find(fe.uri); it != liveMap.end())
+          it->second.edits = fe.edits;
+      }
+    }
+
+    // Topological sort of live DB objects: if B references A's object name, A comes before B.
+    std::vector<std::string> liveUris;
+    liveUris.reserve(liveMap.size());
+    for (const auto &kv : liveMap) liveUris.push_back(kv.first);
+    std::sort(liveUris.begin(), liveUris.end(), [&](const std::string &a, const std::string &b) {
+      const int ta = docKindTier(liveMap.at(a).docKind);
+      const int tb = docKindTier(liveMap.at(b).docKind);
+      if (ta != tb) return ta < tb;
+      return a < b;
+    });
+
+    std::unordered_map<std::string, std::size_t> idxByUri;
+    std::unordered_map<std::string, std::vector<std::size_t>> urisByObjName;
+    for (std::size_t i = 0; i < liveUris.size(); ++i) {
+      idxByUri[liveUris[i]] = i;
+      const std::string key = lowerAsciiStr(liveMap.at(liveUris[i]).objectName);
+      if (!key.empty()) urisByObjName[key].push_back(i);
+    }
+
+    const std::size_t n = liveUris.size();
+    std::vector<std::vector<std::size_t>> adj(n);
+    std::vector<std::size_t> indeg(n, 0);
+    for (std::size_t b = 0; b < n; ++b) {
+      WorkspaceStubRecord rec;
+      if (!workspaceIndex->getRecord(liveUris[b], rec)) continue;
+      std::unordered_set<std::size_t> seenParents;
+      for (const auto &hit : rec.hits) {
+        if (hit.role == WorkspaceRefRole::DdlDefinition) continue;
+        const auto pit = urisByObjName.find(lowerAsciiStr(hit.objectName));
+        if (pit == urisByObjName.end()) continue;
+        for (const std::size_t a : pit->second) {
+          if (a == b || !seenParents.insert(a).second) continue;
+          adj[a].push_back(b);
+          ++indeg[b];
+        }
+      }
+    }
+
+    auto cmpQueue = [&](std::size_t a, std::size_t b) {
+      const int ta = docKindTier(liveMap.at(liveUris[a]).docKind);
+      const int tb = docKindTier(liveMap.at(liveUris[b]).docKind);
+      if (ta != tb) return ta > tb;
+      return liveUris[a] > liveUris[b];
+    };
+    std::priority_queue<std::size_t, std::vector<std::size_t>, decltype(cmpQueue)> ready(cmpQueue);
+    for (std::size_t i = 0; i < n; ++i) {
+      if (indeg[i] == 0) ready.push(i);
+    }
+
+    std::vector<std::size_t> topoOrder;
+    topoOrder.reserve(n);
+    while (!ready.empty()) {
+      const std::size_t u = ready.top();
+      ready.pop();
+      topoOrder.push_back(u);
+      for (const std::size_t v : adj[u]) {
+        if (--indeg[v] == 0) ready.push(v);
+      }
+    }
+    if (topoOrder.size() < n) {
+      hasDependencyCycle = true;
+      std::vector<bool> placed(n, false);
+      for (const std::size_t u : topoOrder) placed[u] = true;
+      for (std::size_t i = 0; i < n; ++i) {
+        if (!placed[i]) topoOrder.push_back(i);
+      }
+    }
+
+    liveDependents.reserve(n);
+    for (const std::size_t i : topoOrder) {
+      liveDependents.push_back(std::move(liveMap.at(liveUris[i])));
+    }
+
+    if (hasDependencyCycle) {
+      plan.warnings.push_back("Detected circular dependency among database views/routines/triggers; verify migration order manually.");
     }
     if (report.viewDependencyCount > 0 || !plan.dependentViews.empty()) {
       plan.warnings.push_back("Found " + std::to_string(plan.dependentViews.size()) +
                               " dependent view(s) referencing target object.");
+    }
+    if (!plan.dependentRoutines.empty()) {
+      plan.warnings.push_back("Found " + std::to_string(plan.dependentRoutines.size()) +
+                              " dependent routine(s) referencing target object.");
+    }
+    if (!plan.dependentTriggers.empty()) {
+      plan.warnings.push_back("Found " + std::to_string(plan.dependentTriggers.size()) +
+                              " dependent trigger(s) referencing target object.");
     }
     if (report.readCount + report.writeCount > 0) {
       plan.warnings.push_back("Found " + std::to_string(report.readCount + report.writeCount) +
@@ -297,6 +572,16 @@ SchemaMigrationPlan planSchemaMigration(const SchemaMigrationRequest &request,
 
     std::ostringstream sql;
     sql << "-- Quesail Schema Migration Plan\n";
+    if (plan.impactSummary.scriptFileCount + plan.impactSummary.queryTabCount +
+            plan.impactSummary.viewCount + plan.impactSummary.routineCount +
+            plan.impactSummary.triggerCount > 0) {
+      sql << "-- Impact Summary: "
+          << plan.impactSummary.scriptFileCount << " script(s), "
+          << plan.impactSummary.queryTabCount << " tab(s), "
+          << plan.impactSummary.viewCount << " view(s), "
+          << plan.impactSummary.routineCount << " routine(s), "
+          << plan.impactSummary.triggerCount << " trigger(s)\n";
+    }
     if (!plan.blockingErrors.empty()) {
       sql << "-- BLOCKED (" << plan.blockingErrors.size() << " error(s)):\n";
       for (const auto &err : plan.blockingErrors)
@@ -319,6 +604,18 @@ SchemaMigrationPlan planSchemaMigration(const SchemaMigrationRequest &request,
       sql << (request.dialect == Dialect::SQLServer ? "BEGIN TRANSACTION;\n" : "BEGIN;\n");
     }
 
+    std::size_t stepOrder = 1;
+    auto pushStep = [&](std::string objectKind,
+                        std::string uri,
+                        std::string objectName,
+                        std::string statement,
+                        MigrationConflictSeverity severity,
+                        std::string note) {
+      plan.orderedSteps.push_back({stepOrder++, std::move(objectKind), std::move(uri),
+                                   std::move(objectName), std::move(statement),
+                                   severity, std::move(note)});
+    };
+
     if (request.emitExecutableCascadeDdl && !fkCascades.empty() &&
         request.dialect != Dialect::SQLite) {
       const bool mysqlDropFk =
@@ -339,6 +636,10 @@ SchemaMigrationPlan planSchemaMigration(const SchemaMigrationRequest &request,
             "ALTER TABLE " + dropChildQual +
             (mysqlDropFk ? " DROP FOREIGN KEY " : " DROP CONSTRAINT ") + fkIdent + ";";
         plan.cascadeDropStatements.push_back(dropStmt);
+        pushStep("foreign_key", {}, entry.fk.name, dropStmt,
+                 plan.safeToApply ? MigrationConflictSeverity::Safe : MigrationConflictSeverity::Blocking,
+                 "Drop dependent foreign key before altering target object");
+        sql << "-- Step " << (stepOrder - 1) << " [foreign_key]: drop " << entry.fk.name << "\n";
         sql << dropStmt << "\n";
 
         if (request.kind != SchemaMigrationKind::DropColumn && !entry.fk.columns.empty() &&
@@ -372,18 +673,19 @@ SchemaMigrationPlan planSchemaMigration(const SchemaMigrationRequest &request,
       }
     }
 
+    std::string primaryStmt;
     switch (request.kind) {
     case SchemaMigrationKind::RenameTable:
       if (request.dialect == Dialect::MySQL || request.dialect == Dialect::MariaDB) {
-        sql << "RENAME TABLE " << qualifiedTable << " TO " << qualifiedTableNew << ";\n";
+        primaryStmt = "RENAME TABLE " + qualifiedTable + " TO " + qualifiedTableNew + ";";
       } else if (request.dialect == Dialect::SQLServer) {
         const std::string oldTarget =
             request.schemaName.empty() ? request.tableName
                                        : (request.schemaName + "." + request.tableName);
-        sql << "EXEC sp_rename N'" << escapeSingleQuoted(oldTarget) << "', N'"
-            << escapeSingleQuoted(request.newName) << "';\n";
+        primaryStmt = "EXEC sp_rename N'" + escapeSingleQuoted(oldTarget) + "', N'" +
+                      escapeSingleQuoted(request.newName) + "';";
       } else {
-        sql << "ALTER TABLE " << qualifiedTable << " RENAME TO " << quotedTableNew << ";\n";
+        primaryStmt = "ALTER TABLE " + qualifiedTable + " RENAME TO " + quotedTableNew + ";";
       }
       break;
 
@@ -393,31 +695,95 @@ SchemaMigrationPlan planSchemaMigration(const SchemaMigrationRequest &request,
             (request.schemaName.empty() ? request.tableName
                                         : (request.schemaName + "." + request.tableName)) +
             "." + request.columnName;
-        sql << "EXEC sp_rename N'" << escapeSingleQuoted(oldTarget) << "', N'"
-            << escapeSingleQuoted(request.newName) << "', N'COLUMN';\n";
+        primaryStmt = "EXEC sp_rename N'" + escapeSingleQuoted(oldTarget) + "', N'" +
+                      escapeSingleQuoted(request.newName) + "', N'COLUMN';";
       } else {
-        sql << "ALTER TABLE " << qualifiedTable << " RENAME COLUMN " << quotedColumn << " TO "
-            << quotedColumnNew << ";\n";
+        primaryStmt = "ALTER TABLE " + qualifiedTable + " RENAME COLUMN " + quotedColumn +
+                      " TO " + quotedColumnNew + ";";
       }
       break;
 
     case SchemaMigrationKind::DropColumn:
-      sql << "ALTER TABLE " << qualifiedTable << " DROP COLUMN " << quotedColumn << ";\n";
+      primaryStmt = "ALTER TABLE " + qualifiedTable + " DROP COLUMN " + quotedColumn + ";";
       break;
     }
 
+    pushStep("table", {}, request.tableName, primaryStmt,
+             plan.safeToApply ? MigrationConflictSeverity::Safe : MigrationConflictSeverity::Blocking,
+             plan.safeToApply ? "Primary schema change" : "Blocked by schema conflicts");
+    sql << "-- Step " << (stepOrder - 1) << " [table]: " << request.tableName << "\n";
+    sql << primaryStmt << "\n";
+
     for (const auto &recreateStmt : plan.cascadeRecreateStatements) {
+      pushStep("foreign_key", {}, {}, recreateStmt,
+               plan.safeToApply ? MigrationConflictSeverity::Safe : MigrationConflictSeverity::Blocking,
+               "Recreate dependent foreign key after altering target object");
+      sql << "-- Step " << (stepOrder - 1) << " [foreign_key]: recreate constraint\n";
       sql << recreateStmt << "\n";
     }
 
+    // Topologically ordered rewritten live DB objects (views -> routines -> triggers)
+    if (request.includeDependentViewDrafts && !liveDependents.empty()) {
+      sql << "\n-- Dependent Database Objects (topologically ordered):\n";
+      for (const auto &dep : liveDependents) {
+        std::string stmt;
+        MigrationConflictSeverity sev = MigrationConflictSeverity::Safe;
+        std::string note;
+        if (!plan.safeToApply) {
+          sev = MigrationConflictSeverity::Blocking;
+        }
+        if (dep.definition.empty()) {
+          stmt = "-- Missing source DDL for " + dep.objectKind + " " + dep.objectName +
+                 " (" + dep.uri + "); refresh/recreate manually.";
+          if (sev == MigrationConflictSeverity::Safe) sev = MigrationConflictSeverity::Warning;
+          note = "Source definition unavailable; manual review required";
+        } else {
+          std::string rewrittenDef = dep.edits.empty()
+                                         ? dep.definition
+                                         : applyTextEditsDescending(dep.definition, dep.edits);
+          stmt = ensureCreateOrReplace(rewrittenDef, request.dialect);
+          if (dep.definition.find('*') != std::string::npos &&
+              request.kind == SchemaMigrationKind::RenameColumn) {
+            if (sev == MigrationConflictSeverity::Safe) sev = MigrationConflictSeverity::Warning;
+            note = "Contains wildcard '*'; verify downstream projection compatibility";
+          } else if (hasDependencyCycle) {
+            if (sev == MigrationConflictSeverity::Safe) sev = MigrationConflictSeverity::Warning;
+            note = "Part of a dependency cycle; verify recreation order";
+          } else if (!dep.directHit) {
+            note = "Transitive dependent object; verify/revalidate after upstream change";
+          } else if (request.kind == SchemaMigrationKind::DropColumn) {
+            if (sev == MigrationConflictSeverity::Safe) sev = MigrationConflictSeverity::Warning;
+            note = "Dropped column referenced; update definition manually";
+          } else {
+            note = "Rewritten definition in topological dependency order";
+          }
+          plan.rewrittenObjectStatements.push_back(stmt);
+        }
+        pushStep(dep.objectKind, dep.uri, dep.objectName, stmt, sev, note);
+        sql << "-- Step " << (stepOrder - 1) << " [" << dep.objectKind << "] "
+            << dep.objectName;
+        if (sev == MigrationConflictSeverity::Blocking) sql << " [BLOCKING]";
+        else if (sev == MigrationConflictSeverity::Warning) sql << " [WARNING]";
+        else sql << " [SAFE]";
+        sql << "\n" << stmt << "\n";
+      }
+    }
+
     if (request.includeDependentViewDrafts &&
-        (!plan.dependentForeignKeys.empty() || !plan.dependentViews.empty())) {
+        (!plan.dependentForeignKeys.empty() || !plan.dependentViews.empty() ||
+         !plan.dependentRoutines.empty() || !plan.dependentTriggers.empty())) {
       sql << "\n-- Follow-up checklist:\n";
       for (const auto &fk : plan.dependentForeignKeys) {
         sql << "--   [FK] Verify constraint " << fk << "\n";
       }
       for (const auto &v : plan.dependentViews) {
         sql << "--   [VIEW] Refresh or recreate dependent view " << v << "\n";
+      }
+      for (const auto &r : plan.dependentRoutines) {
+        sql << "--   [ROUTINE] Recompile or verify dependent routine " << r << "\n";
+      }
+      for (const auto &t : plan.dependentTriggers) {
+        sql << "--   [TRIGGER] Verify dependent trigger " << t << "\n";
       }
     }
 

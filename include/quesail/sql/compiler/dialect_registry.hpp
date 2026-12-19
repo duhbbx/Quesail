@@ -1,5 +1,6 @@
 #pragma once
 
+#include "dialect_capability_traits.hpp"
 #include "dialect_ext.hpp"
 #include "dialect_spec.hpp"
 #include <atomic>
@@ -100,7 +101,69 @@ struct DialectCompletionEntry {
   std::string filterText;
 };
 
+enum class DialectCompletionTag : std::uint8_t {
+  MySql,
+  MariaDb,
+  TiDb,
+  OceanBase,
+  PostgreSql,
+  Oracle,
+  SqlServer,
+  SqlAnywhere,
+  Sqlite,
+  Db2,
+  Firebird,
+  H2,
+  HsqlDb,
+  Trino,
+  Snowflake,
+  SapHana,
+  Teradata,
+  Exasol,
+  Informix,
+  Kylin,
+  Ydb,
+  Drill,
+  Cubrid,
+  GoogleSql,
+  KsqlDb,
+  CouchbaseSql,
+  AnyMySqlFamily,
+};
+
+struct DialectCompletionTraits {
+  std::uint64_t tagMask = 0;
+  bool supportsBracketQuotes = false;
+  bool supportsBacktickQuotes = false;
+  bool supportsHashTempTables = false;
+  bool supportsAtVariables = false;
+  bool supportsBatchGo = false;
+  bool supportsApplyOperator = false;
+  bool supportsArraySubquery = false;
+  bool supportsCallStatement = false;
+  bool supportsWindowExclude = false;
+  bool supportsWindowNullPlacement = false;
+  bool supportsOffsetRowsKeyword = false;
+  bool supportsOnTrueJoin = false;
+  bool supportsRoutineVarDeclarations = false;
+  bool supportsRoutinePackageObjects = false;
+  bool supportsSpecializedCastTypes = false;
+  bool supportsMySqlEventDdl = false;
+  bool supportsOracleMacroOperand = false;
+  bool supportsJsonTableWalk = false;
+  bool supportsSpecialIdentChars = false;
+  bool supportsDynamicIdentifierQuotes = false;
+  bool supportsIlike = false;
+  bool supportsHierarchyClauses = false;
+  bool supportsDualTable = false;
+
+  constexpr bool hasTag(DialectCompletionTag tag) const noexcept {
+    return (tagMask & (std::uint64_t{1} << static_cast<std::uint8_t>(tag))) != 0;
+  }
+};
+
 struct DialectCompletionPack {
+  DialectCompletionTraits traits{};
   std::vector<std::string> generalKeywords;
   std::vector<std::string> statementKeywords;
   std::vector<std::string> createObjectKeywords;
@@ -108,6 +171,11 @@ struct DialectCompletionPack {
   std::vector<DialectCompletionEntry> entries;
   bool replaceBuiltInTypes = false;
 };
+
+DialectCompletionTraits completionDialectTraits(DialectProfile profile) noexcept;
+DialectCompletionTraits completionDialectTraits(Dialect dialect) noexcept;
+bool dialectMatches(DialectProfile profile, DialectCompletionTag tag) noexcept;
+bool dialectMatches(Dialect dialect, DialectCompletionTag tag) noexcept;
 
 const DialectCompletionPack &builtinDialectCompletionPack(DialectProfile profile);
 DialectCompletionPack effectiveDialectCompletionPack(DialectProfile profile);
@@ -135,6 +203,12 @@ public:
 
   DialectDescriptor describe(DialectProfile profile) const;
   DialectDescriptor describe(Dialect dialect) const;
+  DialectTypeTraits typeTraits(DialectProfile profile) const noexcept { return dialectTypeTraits(profile); }
+  DialectTypeTraits typeTraits(Dialect dialect) const noexcept { return dialectTypeTraits(dialect); }
+  DialectConversionTraits conversionTraits(DialectProfile profile) const noexcept { return dialectConversionTraits(profile); }
+  DialectConversionTraits conversionTraits(Dialect dialect) const noexcept { return dialectConversionTraits(dialect); }
+  DialectParserTraits parserTraits(DialectProfile profile) const noexcept { return dialectParserTraits(profile); }
+  DialectParserTraits parserTraits(Dialect dialect) const noexcept { return dialectParserTraits(dialect); }
 
   void registerExtensionDescriptor(std::string name, DialectDescriptor descriptor);
   std::optional<DialectDescriptor> findExtensionDescriptor(std::string_view name) const;
@@ -163,23 +237,15 @@ private:
   DialectRegistry() = default;
 
   struct ProfileKey {
-    Dialect dialect;
-    SqlExtension extension;
-    bool operator==(const ProfileKey &o) const noexcept {
-      return dialect == o.dialect && extension == o.extension;
-    }
+    Dialect dialect; SqlExtension extension;
+    bool operator==(const ProfileKey &o) const noexcept { return dialect == o.dialect && extension == o.extension; }
   };
   struct ProfileKeyHash {
     std::size_t operator()(const ProfileKey &k) const noexcept {
-      return (static_cast<std::size_t>(k.dialect) * 1315423911u) ^
-             static_cast<std::size_t>(k.extension);
+      return (static_cast<std::size_t>(k.dialect) * 1315423911u) ^ static_cast<std::size_t>(k.extension);
     }
   };
-
-  struct PluginEntry {
-    DialectPlugin plugin;
-    std::shared_ptr<const DialectSpec> stableSpec;
-  };
+  struct PluginEntry { DialectPlugin plugin; std::shared_ptr<const DialectSpec> stableSpec; };
 
   mutable std::mutex mutex_;
   std::atomic<std::size_t> pluginCount_{0};

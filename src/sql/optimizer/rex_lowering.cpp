@@ -114,6 +114,69 @@ bool safeMulI64(std::int64_t a, std::int64_t b, std::int64_t &out) {
   return true;
 }
 
+bool isKnownAggregateFn(std::string_view fn) {
+  return fn == "COUNT" || fn == "SUM" || fn == "MIN" || fn == "MAX" || fn == "AVG" ||
+         fn == "ARRAY_AGG" || fn == "STRING_AGG" || fn == "GROUP_CONCAT" ||
+         fn == "JSON_AGG" || fn == "JSONB_AGG" || fn == "BOOL_AND" ||
+         fn == "BOOL_OR" || fn == "EVERY" || fn == "STDDEV" ||
+         fn == "STDDEV_POP" || fn == "STDDEV_SAMP" || fn == "VARIANCE" ||
+         fn == "VAR_POP" || fn == "VAR_SAMP" || fn == "BIT_AND" ||
+         fn == "BIT_OR" || fn == "BIT_XOR" || fn == "MEDIAN" ||
+         fn == "PERCENTILE_CONT" || fn == "PERCENTILE_DISC" ||
+         fn == "COUNT_IF" || fn == "ANY_VALUE";
+}
+
+bool isKnownVolatileFn(std::string_view fn) {
+  return fn == "RANDOM" || fn == "RAND" || fn == "UUID" ||
+         fn == "UUID_GENERATE_V4" || fn == "GEN_RANDOM_UUID" ||
+         fn == "CLOCK_TIMESTAMP" || fn == "TIME_OF_DAY" || fn == "TIMEOFDAY" ||
+         fn == "NEXTVAL" || fn == "SETVAL" || fn == "CURRVAL" ||
+         fn == "LASTVAL" || fn == "TXID_CURRENT" || fn == "PG_CURRENT_XACT_ID" ||
+         fn == "LAST_INSERT_ID" || fn == "NEWID" || fn == "SYS_GUID" ||
+         fn == "GUID" || fn == "RANDOMBLOB";
+}
+
+void stampSemanticFields(RexNode &node, const compiler::ModelExpression &e,
+                         const compiler::SqlType &eType, const RexArena &arena,
+                         ExpressionRef ref) {
+  node.sqlType = e.sqlType;
+  node.origin = e.origin;
+  node.typeFamily = eType.family;
+  node.nullable = (eType.nullability != compiler::Nullability::NotNull);
+  node.modelRef = ref;
+  node.signedIntBits.reset();
+  node.isUnsignedInt =
+      (eType.family == compiler::TypeFamily::Integer && eType.unsignedInteger == true);
+  if (eType.family == compiler::TypeFamily::Integer && eType.unsignedInteger == false &&
+      (eType.bits == 16 || eType.bits == 32 || eType.bits == 64) && eType.flavor.empty() &&
+      eType.opaqueName.empty() && !eType.arrayDimensions && !eType.sqliteAffinity) {
+    node.signedIntBits = static_cast<std::uint8_t>(*eType.bits);
+  }
+  const bool selfAgg = (e.routineKind == compiler::RoutineKind::Aggregate) ||
+                       (!e.routineResolved && node.kind == RexKind::Call &&
+                        isKnownAggregateFn(node.text));
+  const bool selfWin = static_cast<bool>(e.extraOrEmpty().window) ||
+                       (e.routineKind == compiler::RoutineKind::Window);
+  const bool selfSubq = (e.query != 0) ||
+                        (e.kind == compiler::ExprKind::Subquery) ||
+                        (e.kind == compiler::ExprKind::Exists);
+  const bool selfVol = (e.routineVolatility == compiler::FunctionVolatility::Volatile) ||
+                       (!e.routineResolved && node.kind == RexKind::Call &&
+                        isKnownVolatileFn(node.text));
+  node.isAggregateCall = selfAgg;
+  node.isWindowCall = selfWin;
+  node.hasSubquery = selfSubq;
+  node.isVolatile = selfVol;
+  for (const RexId arg : node.args) {
+    const auto &an = arena.get(arg);
+    if (an.isAggregateCall) node.isAggregateCall = true;
+    if (an.isWindowCall) node.isWindowCall = true;
+    if (an.hasSubquery) node.hasSubquery = true;
+    if (an.isVolatile) node.isVolatile = true;
+  }
+  node.outputColumn = e.outputColumn;
+}
+
 bool isPureForDuplication(const RexArena &arena, RexId id, std::size_t depth = 0) {
   if (id == 0 || id >= arena.nodes.size() || depth > 24) return false;
   const auto &n = arena.nodes[id];
@@ -135,10 +198,7 @@ RexId RexArena::lowerModelExpression(const LogicalPlan &plan, ExpressionRef ref,
   const auto &e = modelExpression(plan, ref);
   const auto &eType = plan.program.types.get(e.sqlType);
   const auto emitTyped = [&](RexNode node) -> RexId {
-    node.sqlType = e.sqlType;
-    node.origin = e.origin;
-    node.typeFamily = eType.family;
-    node.nullable = (eType.nullability != compiler::Nullability::NotNull);
+    stampSemanticFields(node, e, eType, *this, ref);
     return add(std::move(node));
   };
   const auto makeFallback = [&] {
@@ -171,17 +231,15 @@ RexId RexArena::lowerModelExpression(const LogicalPlan &plan, ExpressionRef ref,
   }
   case EK::Number: {
     RexNode node;
-    node.sqlType = e.sqlType;
-    node.origin = e.origin;
     std::int64_t iVal = 0;
     double dVal = 0.0;
     if (parseExactInt64(e.value, iVal)) {
       node.kind = RexKind::Int64; node.intValue = iVal; node.text = e.value;
-      return add(std::move(node));
+      return emitTyped(std::move(node));
     }
     if (parseDoubleLiteral(e.value, dVal)) {
       node.kind = RexKind::Double; node.doubleValue = dVal; node.text = e.value;
-      return add(std::move(node));
+      return emitTyped(std::move(node));
     }
     return makeFallback();
   }
@@ -190,16 +248,14 @@ RexId RexArena::lowerModelExpression(const LogicalPlan &plan, ExpressionRef ref,
       return makeFallback();
     RexNode node;
     node.kind = RexKind::String; node.text = e.value;
-    node.sqlType = e.sqlType; node.origin = e.origin;
-    return add(std::move(node));
+    return emitTyped(std::move(node));
   }
   case EK::Name: {
-    if (const auto resolved = resolveColumn(plan, ref)) {
+    if (const auto resolved = resolveModelColumn(plan, ref)) {
       if (const auto ord = findColumnOrdinal(inputOutputs, *resolved)) {
         RexNode node;
         node.kind = RexKind::InputRef; node.inputOrdinal = *ord; node.column = *resolved;
-        node.sqlType = e.sqlType; node.origin = e.origin;
-        return add(std::move(node));
+        return emitTyped(std::move(node));
       }
     }
     return makeFallback();
@@ -211,8 +267,8 @@ RexId RexArena::lowerModelExpression(const LogicalPlan &plan, ExpressionRef ref,
     if (!child) return makeFallback();
     RexNode node;
     node.kind = (op == "NOT") ? RexKind::Not : RexKind::Unary;
-    node.text = op; node.args = {child}; node.sqlType = e.sqlType; node.origin = e.origin;
-    return add(std::move(node));
+    node.text = op; node.args = {child};
+    return emitTyped(std::move(node));
   }
   case EK::IsNull: {
     if (e.operands.size() != 1) return makeFallback();
@@ -220,8 +276,8 @@ RexId RexArena::lowerModelExpression(const LogicalPlan &plan, ExpressionRef ref,
     if (!child) return makeFallback();
     RexNode node;
     node.kind = (upperStr(e.value) == "IS NOT NULL") ? RexKind::IsNotNull : RexKind::IsNull;
-    node.args = {child}; node.sqlType = e.sqlType; node.origin = e.origin;
-    return add(std::move(node));
+    node.args = {child};
+    return emitTyped(std::move(node));
   }
   case EK::Binary: {
     if (e.operands.size() != 2) return makeFallback();
@@ -230,8 +286,6 @@ RexId RexArena::lowerModelExpression(const LogicalPlan &plan, ExpressionRef ref,
     if (!lhs || !rhs) return makeFallback();
     const auto op = upperStr(e.value);
     RexNode node;
-    node.sqlType = e.sqlType;
-    node.origin = e.origin;
     if (op == "AND") {
       node.kind = RexKind::And; node.args = {lhs, rhs};
     } else if (op == "OR") {
@@ -264,7 +318,7 @@ RexId RexArena::lowerModelExpression(const LogicalPlan &plan, ExpressionRef ref,
     } else {
       return makeFallback();
     }
-    return add(std::move(node));
+    return emitTyped(std::move(node));
   }
   case EK::Between: {
     const auto op = upperStr(e.value);
@@ -281,14 +335,13 @@ RexId RexArena::lowerModelExpression(const LogicalPlan &plan, ExpressionRef ref,
     const RexId geId = add(std::move(ge));
     const RexId leId = add(std::move(le));
     RexNode conj; conj.kind = RexKind::And; conj.args = {geId, leId};
-    conj.sqlType = e.sqlType; conj.origin = e.origin;
-    const RexId conjId = add(std::move(conj));
     if (op == "NOT BETWEEN") {
+      conj.sqlType = e.sqlType; conj.origin = e.origin;
+      const RexId conjId = add(std::move(conj));
       RexNode neg; neg.kind = RexKind::Not; neg.text = "NOT"; neg.args = {conjId};
-      neg.sqlType = e.sqlType; neg.origin = e.origin;
-      return add(std::move(neg));
+      return emitTyped(std::move(neg));
     }
-    return conjId;
+    return emitTyped(std::move(conj));
   }
   case EK::In: {
     const auto op = upperStr(e.value);
@@ -302,14 +355,13 @@ RexId RexArena::lowerModelExpression(const LogicalPlan &plan, ExpressionRef ref,
       loweredArgs.push_back(a);
     }
     RexNode list; list.kind = RexKind::InList; list.args = std::move(loweredArgs);
-    list.sqlType = e.sqlType; list.origin = e.origin;
-    const RexId listId = add(std::move(list));
     if (op == "NOT IN") {
+      list.sqlType = e.sqlType; list.origin = e.origin;
+      const RexId listId = add(std::move(list));
       RexNode neg; neg.kind = RexKind::Not; neg.text = "NOT"; neg.args = {listId};
-      neg.sqlType = e.sqlType; neg.origin = e.origin;
-      return add(std::move(neg));
+      return emitTyped(std::move(neg));
     }
-    return listId;
+    return emitTyped(std::move(list));
   }
   case EK::Call: {
     if (e.name.size() != 1 || e.distinct || e.extraOrEmpty().window) return makeFallback();
@@ -337,8 +389,7 @@ RexId RexArena::lowerModelExpression(const LogicalPlan &plan, ExpressionRef ref,
       loweredArgs.push_back(a);
     }
     RexNode node; node.kind = RexKind::Case; node.args = std::move(loweredArgs);
-    node.sqlType = e.sqlType; node.origin = e.origin;
-    return add(std::move(node));
+    return emitTyped(std::move(node));
   }
   default:
     return makeFallback();
@@ -358,10 +409,7 @@ RexId lowerExpressionExtended(LogicalPlan &plan, ExpressionRef ref,
   const auto &eType = plan.program.types.get(e.sqlType);
 
   auto emitNode = [&](RexNode node) -> RexId {
-    node.sqlType = e.sqlType;
-    node.origin = e.origin;
-    node.typeFamily = eType.family;
-    node.nullable = (eType.nullability != compiler::Nullability::NotNull);
+    stampSemanticFields(node, e, eType, arena, ref);
     return arena.add(std::move(node));
   };
 
@@ -393,9 +441,7 @@ RexId lowerExpressionExtended(LogicalPlan &plan, ExpressionRef ref,
         node.kind = RexKind::Cast;
         node.text = typeText;
         node.args = {inner};
-        node.sqlType = e.sqlType;
-        node.origin = e.origin;
-        return arena.add(std::move(node));
+        return emitNode(std::move(node));
       }
     }
     return makeFallback();
@@ -431,9 +477,7 @@ RexId lowerExpressionExtended(LogicalPlan &plan, ExpressionRef ref,
           node.distinct = e.distinct;
           node.text = fn;
           node.args = std::move(loweredArgs);
-          node.sqlType = e.sqlType;
-          node.origin = e.origin;
-          return arena.add(std::move(node));
+          return emitNode(std::move(node));
         }
       }
     }
@@ -471,9 +515,7 @@ RexId lowerExpressionExtended(LogicalPlan &plan, ExpressionRef ref,
         node.kind = (op == "AND") ? RexKind::And : (op == "OR" ? RexKind::Or : RexKind::Binary);
         node.text = (op == "!=") ? "<>" : op;
         node.args = {l, r};
-        node.sqlType = e.sqlType;
-        node.origin = e.origin;
-        return arena.add(std::move(node));
+        return emitNode(std::move(node));
       }
     }
   }
@@ -497,6 +539,56 @@ RexLoweringSummary lowerAllRelExpressionsToRex(LogicalPlan &plan,
       ++summary.selfContainedExprs;
   };
 
+  auto rexInputsMatch = [&](const auto &self, RexId id, const std::vector<ColumnRef> &inputs,
+                            std::size_t depth) -> bool {
+    if (!id || id >= plan.rex.nodes.size() || depth > 32) return false;
+    const auto &rn = plan.rex.nodes[id];
+    if (rn.kind == RexKind::InputRef) {
+      if (rn.inputOrdinal >= inputs.size()) return false;
+      if (rn.column && !rn.column->name.empty()) {
+        const auto &target = inputs[rn.inputOrdinal];
+        if (target.query != rn.column->query || target.table != rn.column->table ||
+            target.name != rn.column->name)
+          return false;
+      }
+      return true;
+    }
+    for (const RexId arg : rn.args) {
+      if (!self(self, arg, inputs, depth + 1)) return false;
+    }
+    return true;
+  };
+
+  auto relink = [&](RexId rid, const std::vector<ColumnRef> &inputs) -> RexId {
+    if (!rid || rid >= plan.rex.nodes.size()) return rid;
+    const auto &cur = plan.rex.nodes[rid];
+    if (cur.kind != RexKind::ModelRef && !forceRefresh &&
+        rexInputsMatch(rexInputsMatch, rid, inputs, 0)) {
+      record(rid);
+      return rid;
+    }
+    const ExpressionRef ref = cur.modelRef;
+    if (!ref.query || ref.query > plan.program.queries.size() ||
+        !ref.expression || ref.expression >= plan.program.queries[ref.query - 1].expressions.size()) {
+      record(rid);
+      return rid;
+    }
+    RexId r = lowerExpressionExtended(plan, ref, inputs);
+    if (r) {
+      if (plan.rex.nodes[r].modelRef.query != ref.query ||
+          plan.rex.nodes[r].modelRef.expression != ref.expression) {
+        RexNode copy = plan.rex.nodes[r];
+        copy.modelRef = ref;
+        plan.rex.nodes.push_back(std::move(copy));
+        r = static_cast<RexId>(plan.rex.nodes.size() - 1);
+      }
+      record(r);
+      return r;
+    }
+    record(rid);
+    return rid;
+  };
+
   for (std::size_t i = 1; i < plan.nodes.size(); ++i) {
     if (plan.rex.size() >= maxNodes)
       break;
@@ -514,49 +606,35 @@ RexLoweringSummary lowerAllRelExpressionsToRex(LogicalPlan &plan,
 
     bool touched = false;
     if ((node.kind == RelKind::Filter || node.kind == RelKind::Calc) &&
-        !node.predicates.empty() &&
-        (forceRefresh || node.rexPredicates.empty()) &&
-        node.inputs.size() == 1) {
+        !node.rexPredicates.empty() && node.inputs.size() == 1) {
       const auto inputs = childOutputs(0);
-      node.rexPredicates.clear();
-      node.rexPredicates.reserve(node.predicates.size());
-      for (const auto &pred : node.predicates) {
-        const RexId r = lowerExpressionExtended(plan, pred, inputs);
-        node.rexPredicates.push_back(r);
-        record(r);
-      }
+      for (auto &rid : node.rexPredicates) rid = relink(rid, inputs);
       touched = true;
     }
 
     if ((node.kind == RelKind::Join || node.kind == RelKind::SemiJoin ||
          node.kind == RelKind::AntiJoin || node.kind == RelKind::MarkJoin ||
          node.kind == RelKind::Correlate) &&
-        !node.predicates.empty() &&
-        (forceRefresh || node.rexPredicates.empty()) &&
-        node.inputs.size() == 2) {
+        !node.rexPredicates.empty() && node.inputs.size() == 2) {
       std::vector<ColumnRef> combined = childOutputs(0);
       const auto right = childOutputs(1);
       combined.insert(combined.end(), right.begin(), right.end());
-      node.rexPredicates.clear();
-      node.rexPredicates.reserve(node.predicates.size());
-      for (const auto &pred : node.predicates) {
-        const RexId r = lowerExpressionExtended(plan, pred, combined);
-        node.rexPredicates.push_back(r);
-        record(r);
-      }
+      for (auto &rid : node.rexPredicates) rid = relink(rid, combined);
       touched = true;
     }
 
     if ((node.kind == RelKind::Calc || node.kind == RelKind::Project ||
          node.kind == RelKind::Sort || node.kind == RelKind::Aggregate ||
          node.kind == RelKind::Values) &&
-        !node.keys.empty() &&
-        (forceRefresh || refreshKeysAndGroups || node.rexKeys.empty())) {
+        !node.rexKeys.empty() && (forceRefresh || refreshKeysAndGroups)) {
       const bool isWildcardProject =
-          node.kind == RelKind::Project && node.keys.size() == 1 &&
-          node.keys.front().query > 0 &&
-          node.keys.front().query <= plan.program.queries.size() &&
-          modelExpression(plan, node.keys.front()).kind == compiler::ExprKind::Star;
+          node.kind == RelKind::Project && node.rexKeys.size() == 1 &&
+          node.rexKeys.front() > 0 && node.rexKeys.front() < plan.rex.nodes.size() &&
+          plan.rex.nodes[node.rexKeys.front()].modelRef.query > 0 &&
+          plan.rex.nodes[node.rexKeys.front()].modelRef.query <= plan.program.queries.size() &&
+          plan.rex.nodes[node.rexKeys.front()].modelRef.expression > 0 &&
+          modelExpression(plan, plan.rex.nodes[node.rexKeys.front()].modelRef).kind ==
+              compiler::ExprKind::Star;
       if (!isWildcardProject) {
         const auto inputs = (node.kind == RelKind::Values)
                                 ? std::vector<ColumnRef>{}
@@ -565,32 +643,31 @@ RexLoweringSummary lowerAllRelExpressionsToRex(LogicalPlan &plan,
         keyCtx.dialect = {plan.program.sourceDialect, plan.program.sourceExtension};
         keyCtx.inputTypes.resize(inputs.size(), compiler::TypeFamily::Unknown);
         keyCtx.nonNullInputs.resize(inputs.size(), false);
-        node.rexKeys.clear();
-        node.rexKeys.reserve(node.keys.size());
-        for (const auto &key : node.keys) {
-          RexId r = lowerExpressionExtended(plan, key, inputs);
-          if (r) r = simplifyCastAlgebra(plan.rex, r, keyCtx);
-          node.rexKeys.push_back(r);
-          record(r);
+        for (auto &rid : node.rexKeys) {
+          rid = relink(rid, inputs);
+          const auto &rn = plan.rex.get(rid);
+          const bool keepPgCast = plan.program.sourceDialect == compiler::Dialect::PostgreSQL &&
+              (rn.kind == RexKind::Cast || (rn.modelRef.query && rn.modelRef.expression &&
+               modelExpression(plan, rn.modelRef).kind == compiler::ExprKind::Cast));
+          if (rid && rn.kind != RexKind::ModelRef && !keepPgCast) {
+            const RexId simp = simplifyCastAlgebra(plan.rex, rid, keyCtx);
+            if (simp && simp != rid) {
+              RexNode copy = plan.rex.nodes[simp];
+              copy.modelRef = plan.rex.nodes[rid].modelRef;
+              plan.rex.nodes.push_back(std::move(copy));
+              rid = static_cast<RexId>(plan.rex.nodes.size() - 1);
+            }
+          }
         }
         touched = true;
       }
     }
 
-    if (node.kind == RelKind::Aggregate && !node.groupingSets.empty() &&
-        (forceRefresh || refreshKeysAndGroups || node.rexGroupingSets.empty())) {
+    if (node.kind == RelKind::Aggregate && !node.rexGroupingSets.empty() &&
+        (forceRefresh || refreshKeysAndGroups)) {
       const auto inputs = childOutputs(0);
-      node.rexGroupingSets.clear();
-      node.rexGroupingSets.reserve(node.groupingSets.size());
-      for (const auto &gset : node.groupingSets) {
-        std::vector<RexId> loweredSet;
-        loweredSet.reserve(gset.size());
-        for (const auto &key : gset) {
-          const RexId r = lowerExpressionExtended(plan, key, inputs);
-          loweredSet.push_back(r);
-          record(r);
-        }
-        node.rexGroupingSets.push_back(std::move(loweredSet));
+      for (auto &gset : node.rexGroupingSets) {
+        for (auto &rid : gset) rid = relink(rid, inputs);
       }
       touched = true;
     }

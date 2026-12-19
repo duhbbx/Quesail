@@ -255,12 +255,12 @@ void Completer::snippets() {
         add("*", "*", "all columns", CompletionKind::Snippet, 150);
       }
     }
-    if(expect==Expect::Expression && (mysql(dialect) || dialect==Dialect::PostgreSQL || dialect==Dialect::Oracle)) {
+    if(expect==Expect::Expression && (mysql(dialect) || dialectMatches(dialect, DialectCompletionTag::PostgreSql) || dialectMatches(dialect, DialectCompletionTag::Oracle))) {
       add("EXTRACT template","EXTRACT(YEAR FROM DATE '2000-01-01')","temporal field extraction",CompletionKind::Snippet,80,24,10);
       if(!mysql(dialect))add("INTERVAL literal","INTERVAL '1' DAY","typed interval literal",CompletionKind::Snippet,80,10,1);
       else add("DATE_ADD template","DATE_ADD(CURRENT_DATE, INTERVAL 1 DAY)","date arithmetic",CompletionKind::Snippet,80,32,1);
       for(const auto &entry:std::vector<std::pair<std::string,std::string>>{{"DATE","2000-01-01"},{"TIME","12:00:00"},{"TIMESTAMP","2000-01-01 12:00:00"}}) {
-        if (dialect == Dialect::Oracle && entry.first == "TIME" && options.language.extension != SqlExtension::Dameng) continue;
+        if (dialectMatches(dialect, DialectCompletionTag::Oracle) && entry.first == "TIME" && options.language.extension != SqlExtension::Dameng) continue;
         if (options.language.extension == SqlExtension::Dameng && entry.first == "TIMESTAMP")
           add("DATETIME literal", "DATETIME '" + entry.second + "'", "typed temporal literal",
               CompletionKind::Snippet, 80, 10, entry.second.size());
@@ -298,7 +298,7 @@ void Completer::snippets() {
           std::string("object_name").size(), range);
     };
     item("TABLE",
-         dialect == Dialect::Oracle
+         dialectMatches(dialect, DialectCompletionTag::Oracle)
              ? "TABLE object_name (\n  id NUMBER(10, 0) PRIMARY KEY\n);"
              : "TABLE object_name (\n  id INTEGER PRIMARY KEY\n);");
     item("VIEW", "VIEW object_name AS\nSELECT column_name\nFROM table_name;");
@@ -309,9 +309,9 @@ void Completer::snippets() {
     }
     if (dialectSpecFor({dialect, options.language.extension}).supportsSequenceObject)
       item("SEQUENCE","SEQUENCE object_name START WITH 1 INCREMENT BY 1;");
-    if (dialect==Dialect::PostgreSQL || dialect==Dialect::Oracle)
+    if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) || dialectMatches(dialect, DialectCompletionTag::Oracle))
       item("MATERIALIZED VIEW","MATERIALIZED VIEW object_name AS\nSELECT column_name\nFROM table_name;");
-    if (mysql(dialect) || dialect==Dialect::PostgreSQL || dialect==Dialect::SQLServer) {
+    if (mysql(dialect) || dialectMatches(dialect, DialectCompletionTag::PostgreSql) || dialectMatches(dialect, DialectCompletionTag::SqlServer)) {
       item("DATABASE","DATABASE object_name;");
       item("SCHEMA","SCHEMA object_name;");
     }
@@ -323,7 +323,7 @@ void Completer::snippets() {
                                  : "TABLEGROUP object_name;");
     }
     const bool routineBodies = hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::RoutineSqlBody);
-    if (dialect == Dialect::PostgreSQL && routineBodies) {
+    if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) && routineBodies) {
       item("FUNCTION",
            "FUNCTION object_name(p_value INTEGER) RETURNS INTEGER\nLANGUAGE "
            "plpgsql AS $body$\nBEGIN\n  RETURN p_value;\nEND;\n$body$;");
@@ -341,7 +341,7 @@ void Completer::snippets() {
            "PROCEDURE object_name(IN p_value INTEGER)\nSELECT p_value;");
       item("TRIGGER", "TRIGGER object_name BEFORE INSERT ON table_name\nFOR "
                       "EACH ROW SET NEW.column_name = NEW.column_name;");
-    } else if (dialect == Dialect::Oracle) {
+    } else if (dialectMatches(dialect, DialectCompletionTag::Oracle)) {
       item("FUNCTION", "FUNCTION object_name(p_value NUMBER) RETURN "
                        "NUMBER\nAS\nBEGIN\n  RETURN p_value;\nEND;");
       item(
@@ -349,17 +349,17 @@ void Completer::snippets() {
           "PROCEDURE object_name(p_value IN NUMBER)\nAS\nBEGIN\n  NULL;\nEND;");
       item("TRIGGER", "TRIGGER object_name BEFORE INSERT ON table_name\nFOR "
                       "EACH ROW\nBEGIN\n  NULL;\nEND;");
-    } else if (dialect == Dialect::SQLServer) {
+    } else if (dialectMatches(dialect, DialectCompletionTag::SqlServer)) {
       item("FUNCTION", "FUNCTION object_name(@p_value INTEGER) RETURNS "
                        "INTEGER\nAS\nBEGIN\n  RETURN @p_value;\nEND;");
       item("PROCEDURE", "PROCEDURE object_name @p_value INTEGER\nAS\nBEGIN\n  "
                         "SET NOCOUNT ON;\nEND;");
       item("TRIGGER", "TRIGGER object_name ON dbo.table_name AFTER "
                       "INSERT\nAS\nBEGIN\n  SET NOCOUNT ON;\nEND;");
-    } else if (dialect == Dialect::Firebird) {
+    } else if (dialectMatches(dialect, DialectCompletionTag::Firebird)) {
       item("FUNCTION", "FUNCTION object_name(p_value INTEGER) RETURNS INTEGER\nAS\nBEGIN\n  RETURN p_value;\nEND");
       item("PROCEDURE", "PROCEDURE object_name(p_value INTEGER)\nAS\nBEGIN\n  EXIT;\nEND");
-    } else if (dialect == Dialect::SQLite)
+    } else if (dialectMatches(dialect, DialectCompletionTag::Sqlite))
       item("TRIGGER", "TRIGGER object_name AFTER INSERT ON table_name\nBEGIN\n "
                       " SELECT 1;\nEND;");
   }

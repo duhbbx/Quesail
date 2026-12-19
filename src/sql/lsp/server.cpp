@@ -5,7 +5,6 @@
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/outline.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
-#include "quesail/sql/compiler/refactoring_migration.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/compiler/signature_help.hpp"
 #include "quesail/sql/compiler/symbol_graph.hpp"
@@ -22,6 +21,16 @@
 #include <variant>
 
 namespace quesail::sql::lsp {
+std::vector<std::string> buildRefactoringCodeActionJsons(
+    const std::string &uri, compiler::Dialect dialect, const std::string &source,
+    const compiler::Compilation &compilation, compiler::SourceRange reqRange,
+    const compiler::LanguageOptions &langOptions, const compiler::CatalogSnapshot *catalog,
+    const compiler::SqlWorkspaceStubIndex *workspaceIndex, const compiler::NameResolutionContext &names);
+std::string buildExecuteRefactoringCommandJson(
+    std::string_view command, std::string_view argsJson, const std::string &docUri,
+    compiler::Dialect dialect, const std::string &source, const compiler::LanguageOptions &langOptions,
+    const compiler::CatalogSnapshot *catalog, const compiler::SqlWorkspaceStubIndex *workspaceIndex,
+    const compiler::NameResolutionContext &names);
 namespace {
 
 // Minimal zero-dependency C++17 JSON DOM for LSP JSON-RPC and SARIF output.
@@ -990,6 +999,14 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
     auto codeLensOpts = JsonValue::object();
     codeLensOpts.set("resolveProvider", false);
     caps.set("codeLensProvider", std::move(codeLensOpts));
+    auto execCmdOpts = JsonValue::object();
+    auto cmds = JsonValue::array();
+    for (const char *c : {"quesail.refactor.subqueryToCte", "quesail.refactor.cteToSubquery",
+                          "quesail.refactor.expandSelectStar", "quesail.refactor.extractCommonPredicate",
+                          "quesail.refactor.safeRenamePreview", "quesail.refactor.migrationPreview"})
+      cmds.push(c);
+    execCmdOpts.set("commands", std::move(cmds));
+    caps.set("executeCommandProvider", std::move(execCmdOpts));
     caps.set("semanticTokensProvider", std::move(semOpts));
 
     auto serverInfo = JsonValue::object();
@@ -1006,6 +1023,27 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
   if (method == "initialized" || method == "$/cancelRequest" ||
       method == "$/setTrace")
     return resp;
+
+  if (method == "workspace/executeCommand") {
+    const std::string cmd = params ? params->getString("command") : "";
+    const JsonValue *argsVal = params ? params->find("arguments") : nullptr;
+    const std::string argsJson = argsVal ? dumpJson(*argsVal) : "[]";
+    std::string targetUri;
+    if (argsVal && argsVal->isArray() && !argsVal->asArray()->empty() &&
+        argsVal->asArray()->front().isObject())
+      targetUri = argsVal->asArray()->front().getString("uri");
+    const auto it = documents_.find(targetUri);
+    const std::string src = it != documents_.end() ? it->second.text : std::string{};
+    const compiler::Dialect dial = it != documents_.end() ? it->second.dialect : options_.defaultDialect;
+    const std::string resJson = buildExecuteRefactoringCommandJson(
+        cmd, argsJson, targetUri, dial, src, options_.language,
+        &effectiveCatalog_, &workspaceIndex_, options_.names);
+    JsonParser parser(resJson);
+    auto parsed = parser.parseRoot();
+    resp.outgoingJsonMessages.push_back(
+        makeJsonRpcReply(idVal, parsed ? std::move(*parsed) : JsonValue(nullptr)));
+    return resp;
+  }
 
   if (method == "workspace/didChangeConfiguration") {
     const JsonValue *settings = params ? params->find("settings") : nullptr;
@@ -1880,58 +1918,11 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
                options_.names, reqRange.begin)) {
         pushQuickFix(qf);
       }
-
-      const auto symInfo = compiler::inspectSqlSymbol(
-          doc.dialect, doc.text, *doc.compilation, &effectiveCatalog_,
-          options_.names, reqRange.begin);
-      if ((symInfo.kind == compiler::SqlSymbolKind::Table ||
-           symInfo.kind == compiler::SqlSymbolKind::Column) &&
-          !symInfo.name.empty()) {
-        compiler::SchemaMigrationRequest migReq;
-        migReq.dialect = doc.dialect;
-        migReq.extension = options_.language.extension;
-        if (symInfo.kind == compiler::SqlSymbolKind::Table) {
-          migReq.kind = compiler::SchemaMigrationKind::RenameTable;
-          migReq.tableName = symInfo.name;
-          migReq.newName = symInfo.name + "_v2";
-        } else {
-          const auto dotPos = symInfo.qualifiedName.rfind('.');
-          if (dotPos != std::string::npos && dotPos > 0) {
-            std::string qualifier = symInfo.qualifiedName.substr(0, dotPos);
-            const auto prevDot = qualifier.rfind('.');
-            if (prevDot != std::string::npos) {
-              migReq.schemaName = qualifier.substr(0, prevDot);
-              migReq.tableName = qualifier.substr(prevDot + 1);
-            } else {
-              migReq.tableName = qualifier;
-            }
-          }
-          migReq.kind = compiler::SchemaMigrationKind::RenameColumn;
-          migReq.columnName = symInfo.name;
-          migReq.newName = symInfo.name + "_v2";
-        }
-        if (!migReq.tableName.empty()) {
-          const auto migPlan = compiler::planSchemaMigration(
-              migReq, &effectiveCatalog_, &workspaceIndex_, options_.names);
-          if (!migPlan.migrationSql.empty()) {
-            auto act = JsonValue::object();
-            act.set("title",
-                    "Generate Migration DDL Preview (" + symInfo.name + ")");
-            act.set("kind", "refactor.rewrite");
-            auto edits = JsonValue::array();
-            const std::string prefix =
-                doc.text.empty() || doc.text.back() == '\n' ? "\n" : "\n\n";
-            edits.push(makeLspTextEdit(
-                idx, compiler::SourceRange{doc.text.size(), doc.text.size()},
-                prefix + migPlan.migrationSql));
-            auto changes = JsonValue::object();
-            changes.set(doc.uri, std::move(edits));
-            auto wsEdit = JsonValue::object();
-            wsEdit.set("changes", std::move(changes));
-            act.set("edit", std::move(wsEdit));
-            actions.push(std::move(act));
-          }
-        }
+      for (const auto &actJson : buildRefactoringCodeActionJsons(
+               doc.uri, doc.dialect, doc.text, *doc.compilation, reqRange,
+               options_.language, &effectiveCatalog_, &workspaceIndex_, options_.names)) {
+        if (auto parsedAct = JsonParser(actJson).parseRoot())
+          actions.push(std::move(*parsedAct));
       }
     }
     for (const auto &d : doc.diagnostics) {

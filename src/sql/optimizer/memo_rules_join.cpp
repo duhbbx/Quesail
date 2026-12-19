@@ -1,4 +1,5 @@
 #include "memo_internal.hpp"
+#include "quesail/sql/optimizer/rex_semantic.hpp"
 
 namespace quesail::sql::optimizer::detail {
 
@@ -33,27 +34,27 @@ bool Memo::inner(const RelNode &n) const {
          n.inputs.size() == 2 && !n.distinct && !n.fixedOrder;
 }
 
-bool Memo::safe(const std::vector<ExpressionRef> &predicates) {
+bool Memo::safe(const std::vector<RexId> &predicates) {
   for (auto p : predicates)
     if (!movableExpression(c, p))
       return false;
   return true;
 }
 
-RelId Memo::filterInput(const RelNode &owner, RelId input, std::vector<ExpressionRef> predicates) {
+RelId Memo::filterInput(const RelNode &owner, RelId input, std::vector<RexId> predicates) {
   RelNode filter;
   filter.kind = RelKind::Filter;
   filter.query = owner.query;
   filter.origin = owner.origin;
   filter.inputs = {input};
   filter.outputs = node(input).outputs;
-  filter.predicates = std::move(predicates);
+  filter.rexPredicates = std::move(predicates);
   return make(std::move(filter));
 }
 
 void Memo::pushJoinCondition(GroupId group, RelId id, const RelNode &join) {
   if (join.kind != RelKind::Join || join.inputs.size() != 2 || join.fixedOrder || join.distinct ||
-      join.predicates.empty() || modelQuery(logical, join.query).kind != StatementKind::Select)
+      join.rexPredicates.empty() || modelQuery(logical, join.query).kind != StatementKind::Select)
     return;
   const bool pushLeft = join.join == JoinKind::Inner || join.join == JoinKind::Right;
   const bool pushRight = join.join == JoinKind::Inner || join.join == JoinKind::Left;
@@ -67,10 +68,10 @@ void Memo::pushJoinCondition(GroupId group, RelId id, const RelNode &join) {
     const auto *proof = properties(input);
     if (!proof || proof->mayHaveEffects) return;
   }
-  std::vector<ExpressionRef> lhs, rhs, residual;
-  for (auto ref : join.predicates) {
+  std::vector<RexId> lhs, rhs, residual;
+  for (auto ref : join.rexPredicates) {
     c.stop();
-    if (ref.query != join.query) return;
+    if (!rexBelongsToQuery(logical, ref, join.query)) return;
     const auto columns = totalPredicateColumns(logical, ref);
     if (!columns) return;
     const auto only = [&](std::size_t table) {
@@ -85,7 +86,7 @@ void Memo::pushJoinCondition(GroupId group, RelId id, const RelNode &join) {
   auto pushed = join;
   if (!lhs.empty()) pushed.inputs[0] = filterInput(join, join.inputs[0], std::move(lhs));
   if (!rhs.empty()) pushed.inputs[1] = filterInput(join, join.inputs[1], std::move(rhs));
-  pushed.predicates = std::move(residual);
+  pushed.rexPredicates = std::move(residual);
   equivalent(group, std::move(pushed), "JoinConditionPushDown", id,
              "将无副作用的单侧 ON 条件移入内连接输入或外连接的非保留侧，仍保留外连接行");
 }
@@ -101,7 +102,7 @@ bool Memo::orderedJoinOutputs(const RelNode &join) const {
 bool Memo::verifiedGraphScan(const RelNode &relation, QueryId queryId) {
   if (relation.kind != RelKind::Scan || relation.query != queryId || !relation.table ||
       *relation.table >= query(queryId).tables.size() || !relation.inputs.empty() ||
-      !relation.predicates.empty())
+      !relation.rexPredicates.empty())
     return false;
   const auto &schema = query(queryId).tables.at(*relation.table).definition;
   return schema && schema->kind == ObjectKind::Table && schema->complete && schema->arityKnown &&
@@ -129,10 +130,10 @@ JoinMask Memo::collectJoinTree(RelId id, QueryId queryId, JoinGraph &graph, std:
       !relation.distinct &&
       (relation.join == JoinKind::Left || relation.join == JoinKind::Right ||
        relation.join == JoinKind::Full) &&
-      relation.inputs.size() == 2 && relation.predicates.size() == 1 &&
+      relation.inputs.size() == 2 && relation.rexPredicates.size() == 1 &&
       orderedJoinOutputs(relation) && graph.scans.size() < maxJoinSearchInputs &&
-      relation.predicates.front().query == queryId &&
-      integerEqualityColumns(logical, relation.predicates.front())) {
+      rexBelongsToQuery(logical, relation.rexPredicates.front(), queryId) &&
+      integerEqualityColumns(logical, relation.rexPredicates.front())) {
     const auto &left = node(relation.inputs.front()), &right = node(relation.inputs.back());
     if (!verifiedGraphScan(left, queryId) || !verifiedGraphScan(right, queryId) ||
         left.table == right.table || *left.table >= graph.tableMasks.size() ||
@@ -150,30 +151,34 @@ JoinMask Memo::collectJoinTree(RelId id, QueryId queryId, JoinGraph &graph, std:
   const auto left = collectJoinTree(relation.inputs.front(), queryId, graph, depth + 1, preserveOuter);
   if (!left) return 0;
   const auto right = collectJoinTree(relation.inputs.back(), queryId, graph, depth + 1, preserveOuter);
-  if (!right || relation.predicates.size() > 64 - graph.conditions.size()) return 0;
-  graph.conditions.insert(graph.conditions.end(), relation.predicates.begin(),
-                          relation.predicates.end());
+  if (!right || relation.rexPredicates.size() > 64 - graph.conditions.size()) return 0;
+  graph.conditions.insert(graph.conditions.end(), relation.rexPredicates.begin(),
+                          relation.rexPredicates.end());
   graph.originalLeft[left | right] = left;
   return JoinMask(left | right);
 }
 
-std::optional<JoinMask> Memo::joinConditionInputs(ExpressionRef ref, const JoinGraph &graph,
+std::optional<JoinMask> Memo::joinConditionInputs(RexId ref, const JoinGraph &graph,
                                                   std::size_t &visits, std::size_t depth) {
   c.stop();
   if (++visits > 256 || depth > 16) return {};
-  const auto &expression = modelExpression(logical, ref);
+  if (!rexExprFlags(logical, ref).hasModel) return {};
+  const auto [qid, eid] = rexProvenance(logical, ref);
+  const auto &expression = exprAt(logical, qid, eid);
   if (expression.kind == ExprKind::Binary && expression.operands.size() == 2 &&
       (expression.value == "AND" || expression.value == "OR")) {
-    const auto left = joinConditionInputs({ref.query, expression.operands[0]}, graph, visits, depth + 1);
+    const auto left = joinConditionInputs(rexForChildExpr(logical, ref, expression.operands[0]),
+                                          graph, visits, depth + 1);
     if (!left) return {};
-    const auto right = joinConditionInputs({ref.query, expression.operands[1]}, graph, visits, depth + 1);
+    const auto right = joinConditionInputs(rexForChildExpr(logical, ref, expression.operands[1]),
+                                           graph, visits, depth + 1);
     return right ? std::optional<JoinMask>{JoinMask(*left | *right)} : std::nullopt;
   }
   const auto fields = totalPredicateColumns(logical, ref);
   if (!fields) return {};
   JoinMask mask = 0;
   for (const auto &field : *fields) {
-    if (field.query != ref.query || field.table >= graph.tableMasks.size() ||
+    if (field.query != qid || field.table >= graph.tableMasks.size() ||
         !graph.tableMasks[field.table])
       return {};
     mask = JoinMask(mask | graph.tableMasks[field.table]);
@@ -181,7 +186,7 @@ std::optional<JoinMask> Memo::joinConditionInputs(ExpressionRef ref, const JoinG
   return mask;
 }
 
-std::vector<ExpressionRef> Memo::outputBindings(const RelNode &root) {
+std::vector<RexId> Memo::outputBindings(const RelNode &root) {
   auto &scope = logical.program.queries.at(root.query - 1);
   if (scope.expressions.size() + root.outputs.size() > c.options.maxNodes) return {};
   std::map<std::pair<std::size_t, std::size_t>, ExprId> available;
@@ -190,12 +195,14 @@ std::vector<ExpressionRef> Memo::outputBindings(const RelNode &root) {
     const auto &entry = scope.expressions[i];
     if (!entry.binding) continue;
     const auto id = static_cast<ExprId>(i);
-    if (boundScalarColumn(logical, {root.query, id}) &&
-        available.try_emplace(std::make_pair(entry.binding->table, entry.binding->column), id).second)
+    const auto key = std::make_pair(entry.binding->table, entry.binding->column);
+    if (!available.count(key) && boundScalarColumn(logical, rexForModelExpr(logical, root.query, id))) {
+      available.emplace(key, id);
       c.charge(64);
+    }
   }
-  std::vector<ExpressionRef> result;
-  c.charge(root.outputs.size() * sizeof(ExpressionRef));
+  std::vector<RexId> result;
+  c.charge(root.outputs.size() * sizeof(RexId));
   for (const auto &out : root.outputs) {
     c.stop();
     if (out.query != root.query || out.table >= scope.tables.size()) return {};
@@ -209,7 +216,7 @@ std::vector<ExpressionRef> Memo::outputBindings(const RelNode &root) {
     const auto ordinal = std::size_t(found - columns.begin());
     const auto existing = available.find({out.table, ordinal});
     if (existing != available.end()) {
-      result.push_back({root.query, existing->second});
+      result.push_back(rexForModelExpr(logical, root.query, existing->second));
       continue;
     }
     if (!found->sqlType) return {};
@@ -224,8 +231,9 @@ std::vector<ExpressionRef> Memo::outputBindings(const RelNode &root) {
     expression.sqlType = logical.program.types.intern(*found->sqlType);
     c.charge(logical.program.types.accountedBytes() - bytes + sizeof(expression) +
              sizeof(std::string) + out.name.size() + sizeof(bool));
-    result.push_back({root.query, static_cast<ExprId>(scope.expressions.size())});
+    const auto newExprId = static_cast<ExprId>(scope.expressions.size());
     scope.expressions.push_back(std::move(expression));
+    result.push_back(rexForModelExpr(logical, root.query, newExprId));
   }
   return result;
 }
@@ -233,16 +241,16 @@ std::vector<ExpressionRef> Memo::outputBindings(const RelNode &root) {
 std::optional<std::vector<std::vector<ColumnRef>>> Memo::joinProjection(
     const RelNode &root, const JoinGraph &graph, const std::vector<JoinSearchTerm> &terms) {
   const auto &scope = query(root.query);
-  if (root.keys.size() != root.outputs.size() || root.keys.empty() ||
+  if (root.rexKeys.size() != root.outputs.size() || root.rexKeys.empty() ||
       std::any_of(scope.orderBy.begin(), scope.orderBy.end(), [&](const auto &item) {
-        return !modelExpression(logical, {scope.id, item.expression}).outputColumn;
+        return !exprAt(logical, scope.id, item.expression).outputColumn;
       }))
     return {};
   std::set<std::pair<std::size_t, std::string>> needed;
-  for (auto ref : root.keys) {
+  for (auto ref : root.rexKeys) {
     c.stop();
-    const auto field = boundScalarColumn(logical, ref);
-    if (!field || ref.query != scope.id) return {};
+    const auto field = rexIsBoundScalarColumn(logical, ref);
+    if (!field || field->query != scope.id) return {};
     needed.emplace(field->table, field->name);
   }
   for (const auto &term : terms)
@@ -277,17 +285,17 @@ void Memo::reorderJoinGraph(GroupId group, RelId id, const RelNode &root) {
   const auto &scope = query(root.query);
   if (!scope.catalogChecked || scope.kind != StatementKind::Select) return;
   JoinGraph graph;
-  if (filter && input.predicates.size() > 64) return;
-  if (filter) graph.conditions = input.predicates;
+  if (filter && input.rexPredicates.size() > 64) return;
+  if (filter) graph.conditions = input.rexPredicates;
   const auto full = collectJoinTree(filter ? input.inputs.front() : body, root.query, graph, 0, true);
   if (!full || graph.scans.size() < 3 || graph.conditions.empty()) return;
   c.charge(graph.scans.size() * (sizeof(RelId) + sizeof(JoinSearchInput)) +
-           graph.conditions.size() * (sizeof(ExpressionRef) + sizeof(JoinSearchTerm)));
+           graph.conditions.size() * (sizeof(RexId) + sizeof(JoinSearchTerm)));
 
   std::vector<JoinSearchTerm> terms;
   for (auto ref : graph.conditions) {
     std::size_t visits = 0;
-    if (ref.query != root.query) return;
+    if (!rexBelongsToQuery(logical, ref, root.query)) return;
     const auto inputs = joinConditionInputs(ref, graph, visits);
     if (!inputs || !*inputs) return;
     terms.push_back({ref, *inputs, selectivity(ref).first});
@@ -302,20 +310,18 @@ void Memo::reorderJoinGraph(GroupId group, RelId id, const RelNode &root) {
   auto scans = graph.scans;
   std::sort(scans.begin(), scans.end());
   auto conditions = graph.conditions;
-  const auto expressionOrder = [](const auto &a, const auto &b) {
-    return std::tie(a.query, a.expression) < std::tie(b.query, b.expression);
-  };
+  const auto expressionOrder = [&](RexId a, RexId b) { return rexProvenance(logical, a) < rexProvenance(logical, b); };
   std::sort(conditions.begin(), conditions.end(), expressionOrder);
   JoinGraphKey signature;
   signature.query = root.query;
   signature.scans = scans;
   signature.conditions.reserve(conditions.size());
   for (const auto expression : conditions)
-    signature.conditions.emplace_back(expression.query, expression.expression);
+    signature.conditions.push_back(rexProvenance(logical, expression));
   if (projected) {
-    signature.keys.reserve(root.keys.size());
-    for (const auto key : root.keys)
-      signature.keys.emplace_back(key.query, key.expression);
+    signature.keys.reserve(root.rexKeys.size());
+    for (const auto key : root.rexKeys)
+      signature.keys.push_back(rexProvenance(logical, key));
   }
   const std::size_t sigBytes = signature.approxBytes();
   if (!joinGraphs.insert(std::move(signature)).second) return;
@@ -331,7 +337,7 @@ void Memo::reorderJoinGraph(GroupId group, RelId id, const RelNode &root) {
   }
   std::vector<RelId> leaves = graph.scans;
   bool leavesReady = false;
-  std::vector<ExpressionRef> restore;
+  std::vector<RexId> restore;
   enum class Method { LeftDeep, DynamicProgramming, PushThrough };
   std::vector<std::pair<Method, JoinOrder>> alternatives;
   if (!projected && graph.scans.size() == 3) {
@@ -363,7 +369,7 @@ void Memo::reorderJoinGraph(GroupId group, RelId id, const RelNode &root) {
     if (!filter && !trims && original(original, full)) continue;
     if (!leavesReady) {
       for (std::size_t i = 0; i < leaves.size(); ++i) {
-        std::vector<ExpressionRef> predicates;
+        std::vector<RexId> predicates;
         for (const auto &term : terms)
           if (term.inputs == (JoinMask{1} << i)) predicates.push_back(term.expression);
         if (!predicates.empty())
@@ -375,8 +381,8 @@ void Memo::reorderJoinGraph(GroupId group, RelId id, const RelNode &root) {
           narrow.origin = root.origin;
           narrow.inputs = {leaves[i]};
           narrow.outputs = (*projectedFields)[i];
-          narrow.keys = outputBindings(narrow);
-          if (narrow.keys.empty()) return;
+          narrow.rexKeys = outputBindings(narrow);
+          if (narrow.rexKeys.empty()) return;
           leaves[i] = make(std::move(narrow));
         }
       }
@@ -403,8 +409,8 @@ void Memo::reorderJoinGraph(GroupId group, RelId id, const RelNode &root) {
       for (const auto &term : terms)
         if ((term.inputs & subset) == term.inputs && (term.inputs & leftMask) &&
             (term.inputs & rightMask))
-          join.predicates.push_back(term.expression);
-      join.join = join.predicates.empty() ? JoinKind::Cross : JoinKind::Inner;
+          join.rexPredicates.push_back(term.expression);
+      join.join = join.rexPredicates.empty() ? JoinKind::Cross : JoinKind::Inner;
       return make(std::move(join));
     };
     const auto tree = build(build, full);
@@ -424,7 +430,7 @@ void Memo::reorderJoinGraph(GroupId group, RelId id, const RelNode &root) {
       answer.origin = root.origin;
       answer.inputs = {tree};
       answer.outputs = root.outputs;
-      answer.keys = restore;
+      answer.rexKeys = restore;
     }
     const auto name = method == Method::PushThrough
         ? "JoinPushThroughJoin"
@@ -444,8 +450,8 @@ void Memo::reorderJoinGraph(GroupId group, RelId id, const RelNode &root) {
 
 void Memo::extractJoinFilter(GroupId group, RelId id, const RelNode &join) {
   if (logical.program.sourceDialect != Dialect::PostgreSQL || !inner(join) ||
-      join.join != JoinKind::Inner || join.correlated || join.predicates.empty() ||
-      join.predicates.size() > 32 || !orderedJoinOutputs(join))
+      join.join != JoinKind::Inner || join.correlated || join.rexPredicates.empty() ||
+      join.rexPredicates.size() > 32 || !orderedJoinOutputs(join))
     return;
   const auto &owner = query(join.query);
   if (!owner.catalogChecked || owner.kind != StatementKind::Select ||
@@ -453,20 +459,20 @@ void Memo::extractJoinFilter(GroupId group, RelId id, const RelNode &join) {
         return node(child).kind != RelKind::Scan || node(child).query != join.query;
       }))
     return;
-  for (const auto ref : join.predicates) {
+  for (const auto ref : join.rexPredicates) {
     c.stop();
-    if (ref.query != join.query || !totalPredicateColumns(logical, ref)) return;
+    if (!rexBelongsToQuery(logical, ref, join.query) || !totalPredicateColumns(logical, ref)) return;
   }
   auto cross = join;
   cross.join = JoinKind::Cross;
-  cross.predicates.clear();
+  cross.rexPredicates.clear();
   RelNode filter;
   filter.kind = RelKind::Filter;
   filter.query = join.query;
   filter.origin = join.origin;
   filter.inputs = {make(std::move(cross))};
   filter.outputs = join.outputs;
-  filter.predicates = join.predicates;
+  filter.rexPredicates = join.rexPredicates;
   equivalent(group, std::move(filter), "JoinExtractFilter", id,
              "将内连接的安全条件提取到笛卡尔连接上方，保留列绑定和 SQL 三值逻辑");
 }
@@ -476,8 +482,8 @@ void Memo::transposeJoinProjection(GroupId group, RelId id, const RelNode &relat
       relation.correlated || relation.outputs.size() > 128 || !orderedJoinOutputs(relation) ||
       !query(relation.query).catalogChecked)
     return;
-  for (auto ref : relation.predicates)
-    if (ref.query != relation.query || !totalPredicateColumns(logical, ref)) return;
+  for (auto ref : relation.rexPredicates)
+    if (!rexBelongsToQuery(logical, ref, relation.query) || !totalPredicateColumns(logical, ref)) return;
   const auto &owner = query(relation.query);
   auto join = relation;
   bool changed = false;
@@ -492,7 +498,7 @@ void Memo::transposeJoinProjection(GroupId group, RelId id, const RelNode &relat
     if (!binding.query || !binding.name.empty() || projection.kind != RelKind::Project ||
         projection.query != binding.query || projection.inputs.size() != 1 ||
         projection.outputs.size() != derived.outputs.size() ||
-        projection.keys.size() != projection.outputs.size())
+        projection.rexKeys.size() != projection.outputs.size())
       continue;
     const auto sourceId = projection.inputs.front();
     const auto &source = node(sourceId);
@@ -506,17 +512,19 @@ void Memo::transposeJoinProjection(GroupId group, RelId id, const RelNode &relat
     renamed.inputs = {sourceId};
     renamed.outputs = source.outputs;
     std::set<std::size_t> mapped;
-    for (std::size_t i = 0; i < projection.keys.size(); ++i) {
+    for (std::size_t i = 0; i < projection.rexKeys.size(); ++i) {
       c.stop();
-      const auto field = boundScalarColumn(logical, projection.keys[i]);
+      const auto field = boundScalarColumn(logical, projection.rexKeys[i]);
       if (!field) break;
-      const auto ordinal = modelExpression(logical, projection.keys[i]).binding->column;
+      const auto kp = rexBindingInfo(logical, projection.rexKeys[i]);
+      if (!kp) break;
+      const auto ordinal = kp->column;
       if (ordinal >= source.outputs.size() || !sameColumn(*field, source.outputs[ordinal]) ||
           !mapped.insert(ordinal).second)
         break;
       renamed.outputs[ordinal] = derived.outputs[i];
     }
-    if (mapped.size() != projection.keys.size()) continue;
+    if (mapped.size() != projection.rexKeys.size()) continue;
     input = make(std::move(renamed));
     changed = true;
   }
@@ -534,7 +542,7 @@ void Memo::transposeJoinProjection(GroupId group, RelId id, const RelNode &relat
   projection.origin = relation.origin;
   projection.inputs = {make(std::move(join))};
   projection.outputs = relation.outputs;
-  projection.keys = std::move(keys);
+  projection.rexKeys = std::move(keys);
   equivalent(group, std::move(projection), "JoinProjectTranspose", id,
              "从内连接输入提起直接列投影，按原位置恢复结果。连接仍使用经过验证的同一列绑定");
 }

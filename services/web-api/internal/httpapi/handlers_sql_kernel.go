@@ -40,7 +40,8 @@ func (s *Server) handleSQLKernelParseCST(w http.ResponseWriter, r *http.Request)
 func (s *Server) handleSQLKernelLint(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		sqlkernel.LintRequest
-		EnvTier string `json:"envTier,omitempty"`
+		EnvTier  string `json:"envTier,omitempty"`
+		RulePack string `json:"rulePack,omitempty"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -51,7 +52,11 @@ func (s *Server) handleSQLKernelLint(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(body.Dialect) == "" {
 			body.Dialect = "postgresql"
 		}
-		resp, err := k.Lint(body.LintRequest)
+		rulePack := strings.TrimSpace(body.RulePack)
+		if rulePack == "" && len(body.LintConfig) == 0 && strings.TrimSpace(body.LintConfigYAML) == "" && strings.TrimSpace(body.CustomRulesRaw) == "" && len(body.CustomRules) == 0 {
+			rulePack = s.activeTeamRulePackContent(r.Context())
+		}
+		resp, err := k.LintWithRulePack(body.LintRequest, rulePack)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "sql_kernel_error", err.Error())
 			return
@@ -157,7 +162,7 @@ func (s *Server) handleSQLKernelConvert(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusServiceUnavailable, "sql_kernel_unavailable", sqlkernel.ErrUnavailable.Error())
 		return
 	}
-	resp, err := k.Convert(req)
+	resp, err := k.ConvertWithFidelity(req)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "sql_kernel_error", err.Error())
 		return
