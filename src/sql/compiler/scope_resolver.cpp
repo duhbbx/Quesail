@@ -162,10 +162,16 @@ void appendRoutineSymbols(Dialect dialect,
     return;
 
   insideRoutine = true;
+  ProceduralScopeId activeScope = 0;
+  for (const auto &s : rc.ast.scopes)
+    if (s.id && s.origin.begin <= cursor && (s.origin.end <= s.origin.begin || s.origin.end >= cursor) &&
+        (!activeScope || s.origin.begin >= rc.ast.scopes[activeScope].origin.begin)) activeScope = s.id;
+  std::set<ProceduralScopeId> ancestorScopes;
+  for (auto sid = activeScope; sid; sid = rc.ast.scopes[sid].parent) ancestorScopes.insert(sid);
   std::set<std::string> seen;
   for (const auto &sym : rc.ast.symbols) {
-    if (sym.name.empty() || sym.name == kSentinel)
-      continue;
+    if (sym.name.empty() || sym.name == kSentinel) continue;
+    if (activeScope ? !ancestorScopes.count(sym.scope) : sym.kind == SymbolKind::ExceptionStatus) continue;
     if (sym.origin.begin > cursor && sym.kind != SymbolKind::Parameter &&
         sym.kind != SymbolKind::OutputParameter && sym.kind != SymbolKind::Implicit)
       continue;

@@ -2,7 +2,12 @@
 # - QThread::start() / QEventDispatcherGlib eventfd wakeup handoff
 # - QThread internal QWaitCondition::~QWaitCondition() vs wakeAll() on thread teardown
 # - Qt::QueuedConnection / QMetaObject::invokeMethod event handoff through QObject::event()
+# - QTest::qRun() watchdog thread, Qt6Gui/Widgets icon/font loader threads, Qt6Network thread
 called_from_lib:libglib-2.0.so
 called_from_lib:libQt6Core.so
+called_from_lib:libQt6Test.so
+called_from_lib:libQt6Gui.so
+called_from_lib:libQt6Widgets.so
+called_from_lib:libQt6Network.so
 race:QObject::event
 race:QWaitCondition::

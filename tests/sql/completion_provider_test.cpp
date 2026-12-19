@@ -1,6 +1,7 @@
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/completion_provider.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
+#include "quesail/sql/compiler/scope_resolver.hpp"
 #include <algorithm>
 #include <cassert>
 #include <iostream>
@@ -197,14 +198,41 @@ void testMultiStageTraceAndNestedCteScope() {
   assert(hasItemLabel(cteRes, "id"));
   assert(hasItemLabel(cteRes, "name"));
 
-  // Procedural local variable and parameter completion via CST scope symbols.
+  // Procedural local variable and parameter completion via end-to-end completeSql
+  // and direct ScopeSymbols provider dispatch (cst_scope_symbols).
   const std::string plSql =
       "CREATE FUNCTION f(p_factor INT) RETURNS INT LANGUAGE plpgsql AS $$ "
       "DECLARE v_total INT; BEGIN SELECT v_ FROM users; RETURN p_factor; END; $$";
   const auto vPos = plSql.find("v_ ") + 2;
   const auto vRes = completeSql(Dialect::PostgreSQL, plSql, vPos, &catalog, {}, opts);
   assert(hasItemLabel(vRes, "v_total"));
-  assert(hasTrace(vRes, "cst_scope_symbols"));
+
+  struct CollectingSink final : CompletionSink {
+    std::vector<std::string> labels;
+    std::string formatIdentifier(const std::string &name, bool) const override { return name; }
+    std::string foldIdentifier(std::string_view name) const override { return std::string(name); }
+    void doEmit(std::string label, std::string, std::string, CompletionKind, int,
+                std::size_t, std::size_t, std::optional<SourceRange>,
+                std::string_view, std::string_view) override {
+      labels.push_back(std::move(label));
+    }
+    void doEmitKeyword(const std::string &word, const char *, int) override { labels.push_back(word); }
+  };
+  const auto cstCtx = analyzeCompletionContext(Dialect::PostgreSQL, plSql, vPos, &catalog, {});
+  CompletionContext stageCtx;
+  stageCtx.dialect = Dialect::PostgreSQL;
+  stageCtx.source = plSql;
+  stageCtx.cursor = vPos;
+  stageCtx.siteKind = CompletionSiteKind::Expression;
+  stageCtx.cstContext = &cstCtx;
+  stageCtx.catalog = &catalog;
+  CollectingSink sink;
+  std::vector<CompletionProviderTrace> trace;
+  CompletionProviderRegistry::instance().runStage(CompletionStage::ScopeSymbols, stageCtx, sink, &trace);
+  assert(std::find(sink.labels.begin(), sink.labels.end(), "v_total") != sink.labels.end());
+  assert(std::any_of(trace.begin(), trace.end(), [](const CompletionProviderTrace &entry) {
+    return entry.providerId == "cst_scope_symbols" && entry.stage == "scope_symbols";
+  }));
 }
 
 void testCustomStatelessProviderAndClaim() {

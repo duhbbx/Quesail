@@ -20,18 +20,30 @@ concurrency:
 
 jobs:
   analyze:
-    name: Analyze (${{ matrix.language }})
+    name: Analyze (${{ matrix.shard }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
           - language: go
+            shard: go
             build-mode: autobuild
           - language: javascript-typescript
+            shard: javascript-typescript
             build-mode: none
           - language: c-cpp
+            shard: cpp-core-1
+            build-mode: manual
+          - language: c-cpp
+            shard: cpp-core-2
+            build-mode: manual
+          - language: c-cpp
+            shard: cpp-sql-syntax
+            build-mode: manual
+          - language: c-cpp
+            shard: cpp-sql-backend
             build-mode: manual
 
     steps:
@@ -56,10 +68,30 @@ jobs:
           cmake -S . -B build-codeql -G Ninja \
             -DCMAKE_BUILD_TYPE=CodeQL -DQUESAIL_BUILD_TESTS=OFF -DQUESAIL_ENABLE_PCH=OFF \
             -DCMAKE_CXX_FLAGS_CODEQL="-O0 -g0" -DCMAKE_C_FLAGS_CODEQL="-O0 -g0"
-          cmake --build build-codeql --parallel "$(nproc)" \
-            --target quesail_sql_syntax quesail_sql_sema quesail_sql_ide quesail-sql quesail_core
+          targets=()
+          case "${{ matrix.shard }}" in
+            cpp-core-1)
+              mapfile -t targets < <(ninja -C build-codeql -t targets all | grep -E '^CMakeFiles/quesail_core\.dir/.*\.o:' | cut -d: -f1 | LC_ALL=C sort | awk 'NR % 2 == 1')
+              ;;
+            cpp-core-2)
+              mapfile -t targets < <(ninja -C build-codeql -t targets all | grep -E '^CMakeFiles/quesail_core\.dir/.*\.o:' | cut -d: -f1 | LC_ALL=C sort | awk 'NR % 2 == 0')
+              ;;
+            cpp-sql-syntax)
+              mapfile -t targets < <(ninja -C build-codeql -t targets all | grep -E '^src/sql/compiler/CMakeFiles/quesail_sql_syntax\.dir/.*\.o:' | cut -d: -f1 | LC_ALL=C sort)
+              ;;
+            cpp-sql-backend)
+              mapfile -t targets < <(ninja -C build-codeql -t targets all | grep -E '^src/sql/(compiler/CMakeFiles/(quesail_sql_sema|quesail_sql_ide|quesail-sql)|optimizer/CMakeFiles/(quesail_sql_ir|quesail_sql_optimizer|quesail_sql_lint|quesail_sql_lsp))\.dir/.*\.o:' | cut -d: -f1 | LC_ALL=C sort)
+              ;;
+            *)
+              echo "Unknown CodeQL C++ shard: ${{ matrix.shard }}" >&2
+              exit 2
+              ;;
+          esac
+          echo "Building ${#targets[@]} object targets for ${{ matrix.shard }}..."
+          test "${#targets[@]}" -gt 0
+          ninja -C build-codeql -j "$(nproc)" "${targets[@]}"
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v3
         with:
-          category: "/language:${{ matrix.language }}"
+          category: "/language:${{ matrix.shard }}"

@@ -847,7 +847,7 @@ ConjunctAlgebraResult simplifyConjunctsAlgebra(RexArena &arena,
     // Collapse tight closed integer/numeric singleton: a >= k AND a <= k -> a = k
     if (cc.lower && cc.upper && cc.lower->inclusive && cc.upper->inclusive &&
         compareNumeric(cc.lower->lit, cc.upper->lit) == 0) {
-      const auto &ln = arena.get(cc.lower->predId);
+      const RexNode ln = arena.get(cc.lower->predId);
       std::size_t argOrd = 0;
       RexId colArg = (isPureInputRef(arena, ln.args[0], argOrd) && argOrd == ord)
                          ? ln.args[0]
@@ -865,7 +865,7 @@ ConjunctAlgebraResult simplifyConjunctsAlgebra(RexArena &arena,
     const std::size_t colOrd = ord;
     auto emitBoundRex = [&, colOrd](const Bound &b) -> RexId {
       if (!b.canonicalBuilt) {
-        const auto &orig = arena.get(b.predId);
+        const RexNode orig = arena.get(b.predId);
         std::size_t argOrd = 0;
         RexId colArg = (orig.args.size() == 2 && isPureInputRef(arena, orig.args[0], argOrd) && argOrd == colOrd)
                            ? orig.args[0]

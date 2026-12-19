@@ -433,6 +433,11 @@ jobs:
             qt6-base-dev qt6-qpa-plugins qt6-5compat-dev qt6-websockets-dev \
             libsqlite3-dev libssl-dev libpq-dev default-libmysqlclient-dev \
             libhiredis-dev libssh2-1-dev unixodbc-dev
+      - name: Set up JDK 25 for JDBC bridge
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: '25'
       - name: Configure and build offline suites with Clang coverage
         env:
           CC: clang
@@ -442,7 +447,7 @@ jobs:
           CCACHE_COMPRESS: '1'
         run: |
           cmake -S . -B build-cov -G Ninja -DCMAKE_BUILD_TYPE=Debug \
-            -DQUESAIL_BUNDLE_HIREDIS=ON -DQUESAIL_ENABLE_COVERAGE=ON \
+            -DQUESAIL_BUNDLE_HIREDIS=ON -DQUESAIL_ENABLE_COVERAGE=ON -DQUESAIL_JDBC_SKIP_JLINK=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld"
           cmake --build build-cov --parallel "$(nproc)"

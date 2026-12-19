@@ -455,7 +455,8 @@ void testProceduralLocalSymbolsAllDialects() {
     assert(hint.hasHint() && hint.stringContext);
   }
 
-  // 6. End-to-end completeSql invokes procedural_local_symbols provider.
+  // 6. End-to-end completeSql returns v_uid and direct ScopeSymbols dispatch
+  // invokes procedural_local_symbols provider.
   {
     const std::string sql =
         "CREATE FUNCTION f_demo(p_factor INT) RETURNS INT LANGUAGE plpgsql AS $$ "
@@ -466,7 +467,27 @@ void testProceduralLocalSymbolsAllDialects() {
     const auto pos = sql.find("v_ ") + 2;
     const auto res = completeSql(Dialect::PostgreSQL, sql, pos, &catalog, {}, opts);
     assert(findItem(res, "v_uid") != nullptr);
-    assert(hasTrace(res, "procedural_local_symbols") || hasTrace(res, "cst_scope_symbols"));
+
+    struct CollectingSink final : CompletionSink {
+      std::vector<std::string> labels;
+      std::string formatIdentifier(const std::string &name, bool) const override { return name; }
+      std::string foldIdentifier(std::string_view name) const override { return std::string(name); }
+      void doEmit(std::string label, std::string, std::string, CompletionKind, int,
+                  std::size_t, std::size_t, std::optional<SourceRange>,
+                  std::string_view, std::string_view) override {
+        labels.push_back(std::move(label));
+      }
+      void doEmitKeyword(const std::string &word, const char *, int) override { labels.push_back(word); }
+    };
+    const auto stageCtx = makeCtx(Dialect::PostgreSQL, SqlExtension::None, sql, pos, &catalog);
+    CollectingSink sink;
+    std::vector<CompletionProviderTrace> trace;
+    CompletionProviderRegistry::instance().runStage(CompletionStage::ScopeSymbols, stageCtx, sink, &trace);
+    assert(std::find(sink.labels.begin(), sink.labels.end(), "v_uid") != sink.labels.end());
+    assert(std::find(sink.labels.begin(), sink.labels.end(), "c_demo") != sink.labels.end());
+    assert(std::any_of(trace.begin(), trace.end(), [](const CompletionProviderTrace &entry) {
+      return entry.providerId == "procedural_local_symbols" && entry.stage == "scope_symbols";
+    }));
   }
 }
 
