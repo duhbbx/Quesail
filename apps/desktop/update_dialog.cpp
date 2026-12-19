@@ -10,8 +10,9 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QFormLayout>
 #include <QFrame>
+#include <QGridLayout>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMetaObject>
@@ -21,6 +22,9 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QRunnable>
+#include <QScreen>
+#include <QScrollArea>
+#include <QSizePolicy>
 #include <QStandardPaths>
 #include <QStyle>
 #include <QTextBrowser>
@@ -88,12 +92,27 @@ UpdateDialog::UpdateDialog(const QString &currentVersion,
     const auto palette = quesail::ui::themePalette(quesail::ui::currentThemeMode());
 
     auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(18, 16, 18, 16);
-    root->setSpacing(12);
+    root->setContentsMargins(16, 14, 16, 14);
+    root->setSpacing(10);
+
+    scrollArea_ = new QScrollArea(this);
+    scrollArea_->setObjectName(QStringLiteral("updateDialogScrollArea"));
+    scrollArea_->setFrameShape(QFrame::NoFrame);
+    scrollArea_->setWidgetResizable(true);
+    scrollArea_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scrollArea_->viewport()->setAutoFillBackground(false);
+
+    scrollContent_ = new QWidget(scrollArea_);
+    auto *contentLayout = new QVBoxLayout(scrollContent_);
+    contentLayout->setContentsMargins(0, 0, 4, 0);
+    contentLayout->setSpacing(12);
+    scrollArea_->setWidget(scrollContent_);
+    root->addWidget(scrollArea_, 1);
 
     // 1. Top update summary & primary action card
-    auto *sourceCard = new QFrame(this);
+    auto *sourceCard = new QFrame(scrollContent_);
     quesail::ui::styleCardPanel(sourceCard);
+    sourceCard->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
     auto *sourceLayout = new QVBoxLayout(sourceCard);
     sourceLayout->setContentsMargins(16, 14, 16, 14);
     sourceLayout->setSpacing(10);
@@ -170,11 +189,12 @@ UpdateDialog::UpdateDialog(const QString &currentVersion,
     warningLayout->addWidget(safetyDetailLabel_, 1);
     sourceLayout->addWidget(safetyWarningBanner_);
 
-    root->addWidget(sourceCard);
+    contentLayout->addWidget(sourceCard);
 
     // 2. Release notes & direct download/install action card
-    auto *notesCard = new QFrame(this);
+    auto *notesCard = new QFrame(scrollContent_);
     quesail::ui::styleCardPanel(notesCard);
+    notesCard->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::MinimumExpanding);
     auto *notesLayout = new QVBoxLayout(notesCard);
     notesLayout->setContentsMargins(16, 14, 16, 14);
     notesLayout->setSpacing(10);
@@ -195,7 +215,8 @@ UpdateDialog::UpdateDialog(const QString &currentVersion,
     releaseNotesView_->setObjectName(QStringLiteral("updateReleaseNotesView"));
     releaseNotesView_->setReadOnly(true);
     releaseNotesView_->setOpenExternalLinks(false);
-    releaseNotesView_->setMinimumHeight(160);
+    releaseNotesView_->setMinimumHeight(140);
+    releaseNotesView_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     releaseNotesView_->setPlaceholderText(QStringLiteral("点击“检查更新”后，将在此显示新版本的更新说明。"));
     notesLayout->addWidget(releaseNotesView_, 1);
 
@@ -234,36 +255,44 @@ UpdateDialog::UpdateDialog(const QString &currentVersion,
     actionRow->addWidget(openInstallerBtn_);
     notesLayout->addLayout(actionRow);
 
-    root->addWidget(notesCard, 1);
+    contentLayout->addWidget(notesCard, 1);
 
     // 3. Collapsible offline & advanced verification section
     auto *toggleRow = new QHBoxLayout;
     toggleRow->setContentsMargins(0, 0, 0, 0);
-    advancedToggleBtn_ = new quesail::ui::PushButton(QStringLiteral("展开离线更新与高级校验"), this);
+    advancedToggleBtn_ = new quesail::ui::PushButton(QStringLiteral("展开离线更新与高级校验"), scrollContent_);
     advancedToggleBtn_->setObjectName(QStringLiteral("toggleAdvancedUpdateButton"));
     toggleRow->addWidget(advancedToggleBtn_);
     toggleRow->addStretch();
-    root->addLayout(toggleRow);
+    contentLayout->addLayout(toggleRow);
 
-    advancedPanel_ = new QFrame(this);
+    advancedPanel_ = new QFrame(scrollContent_);
     advancedPanel_->setObjectName(QStringLiteral("updateAdvancedPanel"));
     quesail::ui::styleCardPanel(advancedPanel_);
+    advancedPanel_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
     auto *advLayout = new QVBoxLayout(advancedPanel_);
     advLayout->setContentsMargins(16, 14, 16, 14);
     advLayout->setSpacing(10);
 
-    auto *advForm = new QFormLayout;
-    advForm->setContentsMargins(0, 0, 0, 0);
-    advForm->setHorizontalSpacing(12);
-    advForm->setVerticalSpacing(8);
-    advForm->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
-    advForm->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
-    advForm->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    auto *advGrid = new QGridLayout;
+    advGrid->setContentsMargins(0, 0, 0, 0);
+    advGrid->setHorizontalSpacing(12);
+    advGrid->setVerticalSpacing(10);
+    advGrid->setColumnStretch(0, 0);
+    advGrid->setColumnStretch(1, 1);
+
+    auto makeFieldLabel = [this, &palette](const QString &text) {
+        auto *lbl = new QLabel(text, advancedPanel_);
+        lbl->setStyleSheet(QStringLiteral("color:%1;").arg(palette.textSecondary));
+        lbl->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        return lbl;
+    };
 
     auto *urlRow = new QHBoxLayout;
     urlRow->setSpacing(8);
     manifestUrlInput_ = new quesail::ui::TextInput(advancedPanel_);
     manifestUrlInput_->setObjectName(QStringLiteral("updateManifestUrlInput"));
+    manifestUrlInput_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     manifestUrlInput_->setText(QString::fromLatin1(kDefaultManifestUrl));
     manifestUrlInput_->setPlaceholderText(QStringLiteral("输入更新清单 JSON 地址 (https://)"));
     importManifestBtn_ = new quesail::ui::PushButton(QStringLiteral("导入本地清单"), advancedPanel_);
@@ -273,16 +302,19 @@ UpdateDialog::UpdateDialog(const QString &currentVersion,
 
     expectedSha256Input_ = new quesail::ui::TextInput(advancedPanel_);
     expectedSha256Input_->setObjectName(QStringLiteral("updateExpectedSha256Input"));
+    expectedSha256Input_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     expectedSha256Input_->setPlaceholderText(QStringLiteral("64 位十六进制 SHA-256 摘要"));
 
     expectedSignatureInput_ = new quesail::ui::TextInput(advancedPanel_);
     expectedSignatureInput_->setObjectName(QStringLiteral("updateExpectedSignatureInput"));
+    expectedSignatureInput_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     expectedSignatureInput_->setPlaceholderText(QStringLiteral("可选：十六进制发布签名（至少 64 位）"));
 
     auto *pkgRow = new QHBoxLayout;
     pkgRow->setSpacing(8);
     packagePathInput_ = new quesail::ui::TextInput(advancedPanel_);
     packagePathInput_->setObjectName(QStringLiteral("updatePackagePathInput"));
+    packagePathInput_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     packagePathInput_->setReadOnly(true);
     packagePathInput_->setPlaceholderText(QStringLiteral("选择已下载的本地安装包进行离线校验"));
     verifyPackageBtn_ = new quesail::ui::PushButton(QStringLiteral("选择安装包并校验"), advancedPanel_);
@@ -290,11 +322,15 @@ UpdateDialog::UpdateDialog(const QString &currentVersion,
     pkgRow->addWidget(packagePathInput_, 1);
     pkgRow->addWidget(verifyPackageBtn_);
 
-    advForm->addRow(QStringLiteral("清单来源"), urlRow);
-    advForm->addRow(QStringLiteral("期望 SHA-256"), expectedSha256Input_);
-    advForm->addRow(QStringLiteral("发布签名"), expectedSignatureInput_);
-    advForm->addRow(QStringLiteral("本地安装包"), pkgRow);
-    advLayout->addLayout(advForm);
+    advGrid->addWidget(makeFieldLabel(QStringLiteral("清单来源")), 0, 0);
+    advGrid->addLayout(urlRow, 0, 1);
+    advGrid->addWidget(makeFieldLabel(QStringLiteral("期望 SHA-256")), 1, 0);
+    advGrid->addWidget(expectedSha256Input_, 1, 1);
+    advGrid->addWidget(makeFieldLabel(QStringLiteral("发布签名")), 2, 0);
+    advGrid->addWidget(expectedSignatureInput_, 2, 1);
+    advGrid->addWidget(makeFieldLabel(QStringLiteral("本地安装包")), 3, 0);
+    advGrid->addLayout(pkgRow, 3, 1);
+    advLayout->addLayout(advGrid);
 
     auto *verifyStatusRow = new QHBoxLayout;
     verifyStatusRow->setSpacing(8);
@@ -323,11 +359,13 @@ UpdateDialog::UpdateDialog(const QString &currentVersion,
     installPlanView_ = new QPlainTextEdit(advancedPanel_);
     installPlanView_->setObjectName(QStringLiteral("updateInstallPlanView"));
     installPlanView_->setReadOnly(true);
-    installPlanView_->setMaximumHeight(92);
+    installPlanView_->setMinimumHeight(80);
+    installPlanView_->setMaximumHeight(110);
+    installPlanView_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     installPlanView_->setPlaceholderText(QStringLiteral("完成安装包校验后可查看阶段化安装与回滚步骤。"));
     advLayout->addWidget(installPlanView_);
 
-    root->addWidget(advancedPanel_);
+    contentLayout->addWidget(advancedPanel_);
     advancedPanel_->setVisible(false);
 
     // Footer
@@ -486,10 +524,21 @@ void UpdateDialog::updateActionButtons() {
 
 void UpdateDialog::toggleAdvancedPanel() {
     const bool expand = advancedPanel_->isHidden();
-    advancedPanel_->setVisible(expand);
-    advancedToggleBtn_->setText(expand
-                                    ? QStringLiteral("收起离线更新与高级校验")
-                                    : QStringLiteral("展开离线更新与高级校验"));
+    if (expand) {
+        collapsedHeight_ = height();
+        advancedPanel_->setVisible(true);
+        advancedToggleBtn_->setText(QStringLiteral("收起离线更新与高级校验"));
+        scrollContent_->adjustSize();
+        const int targetH = collapsedHeight_ + advancedPanel_->sizeHint().height() + 20;
+        QScreen *scr = screen() ? screen() : QGuiApplication::primaryScreen();
+        const int maxH = scr ? static_cast<int>(scr->availableGeometry().height() * 0.88) : 840;
+        resize(width(), qMin(targetH, maxH));
+    } else {
+        advancedPanel_->setVisible(false);
+        advancedToggleBtn_->setText(QStringLiteral("展开离线更新与高级校验"));
+        if (collapsedHeight_ >= minimumHeight())
+            resize(width(), collapsedHeight_);
+    }
 }
 
 void UpdateDialog::checkRemoteUpdates() {

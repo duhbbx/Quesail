@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTextBrowser>
 #include <QtTest>
@@ -61,17 +62,53 @@ private slots:
 
         auto *toggleBtn = dialog.findChild<QPushButton *>(QStringLiteral("toggleAdvancedUpdateButton"));
         auto *advPanel = dialog.findChild<QFrame *>(QStringLiteral("updateAdvancedPanel"));
+        auto *notesView = dialog.findChild<QTextBrowser *>(QStringLiteral("updateReleaseNotesView"));
+        auto *downloadBtn = dialog.findChild<QPushButton *>(QStringLiteral("downloadUpdateButton"));
         auto *manifestInput = dialog.findChild<QLineEdit *>(QStringLiteral("updateManifestUrlInput"));
         auto *shaInput = dialog.findChild<QLineEdit *>(QStringLiteral("updateExpectedSha256Input"));
+        auto *sigInput = dialog.findChild<QLineEdit *>(QStringLiteral("updateExpectedSignatureInput"));
         auto *pkgInput = dialog.findChild<QLineEdit *>(QStringLiteral("updatePackagePathInput"));
         auto *verifyBtn = dialog.findChild<QPushButton *>(QStringLiteral("verifyUpdatePackageButton"));
+        auto *verifyBadge = dialog.findChild<QLabel *>(QStringLiteral("updateVerificationBadge"));
+        auto *planView = dialog.findChild<QPlainTextEdit *>(QStringLiteral("updateInstallPlanView"));
 
-        QVERIFY(toggleBtn && advPanel && manifestInput && shaInput && pkgInput && verifyBtn);
+        QVERIFY(toggleBtn && advPanel && notesView && downloadBtn &&
+                manifestInput && shaInput && sigInput && pkgInput &&
+                verifyBtn && verifyBadge && planView);
         QVERIFY(advPanel->isHidden());
 
         toggleBtn->click();
         QTest::qWait(30);
         QApplication::processEvents();
+
+        auto assertNoVerticalOverlap = [&]() {
+            QVERIFY2(notesView->geometry().bottom() < downloadBtn->geometry().top(),
+                     qPrintable(QStringLiteral("notesView overlaps downloadBtn: %1 vs %2")
+                                    .arg(notesView->geometry().bottom())
+                                    .arg(downloadBtn->geometry().top())));
+            QVERIFY2(manifestInput->geometry().bottom() < shaInput->geometry().top(),
+                     qPrintable(QStringLiteral("manifestInput overlaps shaInput: %1 vs %2")
+                                    .arg(manifestInput->geometry().bottom())
+                                    .arg(shaInput->geometry().top())));
+            QVERIFY2(shaInput->geometry().bottom() < sigInput->geometry().top(),
+                     qPrintable(QStringLiteral("shaInput overlaps sigInput: %1 vs %2")
+                                    .arg(shaInput->geometry().bottom())
+                                    .arg(sigInput->geometry().top())));
+            QVERIFY2(sigInput->geometry().bottom() < pkgInput->geometry().top(),
+                     qPrintable(QStringLiteral("sigInput overlaps pkgInput: %1 vs %2")
+                                    .arg(sigInput->geometry().bottom())
+                                    .arg(pkgInput->geometry().top())));
+            QVERIFY2(pkgInput->geometry().bottom() < verifyBadge->geometry().top(),
+                     qPrintable(QStringLiteral("pkgInput overlaps verifyBadge: %1 vs %2")
+                                    .arg(pkgInput->geometry().bottom())
+                                    .arg(verifyBadge->geometry().top())));
+            QVERIFY2(verifyBadge->geometry().bottom() < planView->geometry().top(),
+                     qPrintable(QStringLiteral("verifyBadge overlaps planView: %1 vs %2")
+                                    .arg(verifyBadge->geometry().bottom())
+                                    .arg(planView->geometry().top())));
+            QVERIFY2(planView->height() >= 70,
+                     qPrintable(QStringLiteral("planView crushed: height=%1").arg(planView->height())));
+        };
 
         QVERIFY(!advPanel->isHidden());
         QVERIFY2(manifestInput->width() >= 200,
@@ -84,6 +121,13 @@ private slots:
                  qPrintable(QStringLiteral("verifyBtn clipped: height=%1 sizeHint=%2")
                                 .arg(verifyBtn->height())
                                 .arg(verifyBtn->sizeHint().height())));
+        assertNoVerticalOverlap();
+
+        // Shrinking the dialog while expanded must still keep zero overlap via QScrollArea.
+        dialog.resize(740, 520);
+        QTest::qWait(30);
+        QApplication::processEvents();
+        assertNoVerticalOverlap();
     }
 
     void manifestLoadPopulatesNotesAndEnablesDownload() {

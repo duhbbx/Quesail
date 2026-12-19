@@ -13,6 +13,7 @@ class QNetworkAccessManager;
 class QNetworkReply;
 class QPlainTextEdit;
 class QProgressBar;
+class QScrollArea;
 class QTextBrowser;
 class QTimer;
 
@@ -91,6 +92,9 @@ private:
     bool downloadTimedOut_ = false;
 
     // Header / Channel / Check controls
+    QScrollArea *scrollArea_ = nullptr;
+    QWidget *scrollContent_ = nullptr;
+    int collapsedHeight_ = 0;
     quesail::ui::Select *channelSelect_ = nullptr;
     quesail::ui::PushButton *checkUpdatesBtn_ = nullptr;
     QLabel *platformInfoLabel_ = nullptr;
