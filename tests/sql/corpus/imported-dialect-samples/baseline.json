@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "files": [
+    {
+      "path": "mysql/yangxu.sqltest",
+      "dialect": "mysql",
+      "min_total_cases": 616,
+      "min_valid_cases": 196,
+      "min_valid_passed": 174
+    },
+    {
+      "path": "oracle/yangxu-oracle.sqltest",
+      "dialect": "oracle",
+      "min_total_cases": 1620,
+      "min_valid_cases": 755,
+      "min_valid_passed": 369
+    },
+    {
+      "path": "postgresql/yangxu-postgresql.sqltest",
+      "dialect": "postgresql",
+      "min_total_cases": 2042,
+      "min_valid_cases": 1470,
+      "min_valid_passed": 1158
+    }
+  ]
+}
