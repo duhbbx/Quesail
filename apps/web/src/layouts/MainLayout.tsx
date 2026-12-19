@@ -30,6 +30,7 @@ import {
   DiffOutlined,
   ExperimentOutlined,
   FileTextOutlined,
+  GithubOutlined,
   GlobalOutlined,
   ImportOutlined,
   KeyOutlined,
@@ -462,6 +463,18 @@ export const MainLayout: React.FC = () => {
               icon={<SettingOutlined />}
               aria-label="首选项"
               onClick={() => navigate('/preferences')}
+            />
+          </Tooltip>
+
+          <Tooltip title="GitHub 项目地址">
+            <Button
+              size="small"
+              type="text"
+              icon={<GithubOutlined />}
+              aria-label="GitHub 项目地址"
+              href="https://github.com/duhbbx/Quesail"
+              target="_blank"
+              rel="noopener noreferrer"
             />
           </Tooltip>
 
