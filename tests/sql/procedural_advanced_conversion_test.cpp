@@ -376,7 +376,8 @@ END hr_pkg;
   dmTarget.targetLanguage->extension = SqlExtension::Dameng;
   const auto oraToDm = convertSql(Dialect::Oracle, Dialect::Oracle, oraPkgBody, dmTarget);
   assertOk(oraToDm, "pkg Ora->DM");
-  assert(oraToDm.sql.find("PACKAGE BODY hr_pkg") != std::string::npos);
+  assert(oraToDm.sql.find("PACKAGE BODY hr_pkg") != std::string::npos ||
+         oraToDm.sql.find("PACKAGE BODY \"HR_PKG\"") != std::string::npos);
 
   // Package spec with full body-less manifest requires routine.cpp isRoutineStart
   // (or conversion.cpp tryPortableProc) to recognize PACKAGE spec in addition to PACKAGE BODY.

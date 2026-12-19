@@ -30,13 +30,13 @@ std::string trimAscii(std::string_view s) {
 }
 
 std::string unquoteName(std::string_view s) {
-  s = trimAscii(s);
-  if (s.size() >= 2) {
-    const char a = s.front(), b = s.back();
+  const std::string trimmed = trimAscii(s);
+  if (trimmed.size() >= 2) {
+    const char a = trimmed.front(), b = trimmed.back();
     if ((a == '"' && b == '"') || (a == '`' && b == '`') || (a == '[' && b == ']'))
-      return std::string(s.substr(1, s.size() - 2));
+      return trimmed.substr(1, trimmed.size() - 2);
   }
-  return std::string(s);
+  return trimmed;
 }
 
 std::string applyTextEdits(const std::string &source, const std::vector<TextEdit> &edits) {

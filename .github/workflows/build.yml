@@ -731,7 +731,7 @@ jobs:
             "$IMAGE" bash -ec '
             build_args=(-DQUESAIL_BUNDLE_HIREDIS=ON -DQUESAIL_SEPARATE_DEBUG_SYMBOLS=ON)
             if [[ "$EDITION" == archlinux ]]; then
-              pacman -Syu --noconfirm --needed ccache cmake ninja python qt6-base qt6-5compat sqlite openssl postgresql-libs mariadb-libs libssh2 unixodbc ca-certificates hiredis
+              pacman -Syu --noconfirm --needed ccache cmake ninja python qt6-base qt6-5compat sqlite openssl postgresql-libs mariadb-libs libssh2 unixodbc ca-certificates hiredis ttf-dejavu
             elif [[ "$EDITION" == fedora || "$EDITION" == rocky9 ]]; then
               repo_args=()
               if [[ "$EDITION" == rocky9 ]]; then

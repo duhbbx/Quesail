@@ -742,6 +742,7 @@ bool discoverCtes(const LogicalPlan &plan,
       std::string tblName;
       compiler::CteMaterialization mat = compiler::CteMaterialization::Default;
       bool isNamedCte = false;
+      std::vector<std::string> tblCols;
       if (n.table && n.query > 0 && n.query <= plan.program.queries.size()) {
         const auto &parentQ = plan.program.queries[n.query - 1];
         if (*n.table < parentQ.tables.size()) {
@@ -754,6 +755,10 @@ bool discoverCtes(const LogicalPlan &plan,
           }
           if (tblQuery != 0 && explicitByQuery.find(tblQuery) != explicitByQuery.end())
             isNamedCte = true;
+          if (tblName.rfind("quesail_shared_", 0) == 0 && tbl.definition &&
+              !tbl.definition->columns.empty()) {
+            for (const auto &col : tbl.definition->columns) tblCols.push_back(col.name);
+          }
         }
       }
       const bool shouldHoist = isNamedCte || n.materialized || n.cteReferenceCount >= 2;
@@ -765,7 +770,7 @@ bool discoverCtes(const LogicalPlan &plan,
           const auto &cq = plan.program.queries[tblQuery - 1];
           if (cq.setOperation && cq.setOperation->recursive) recursive = true;
         }
-        if (!registerCte(tblQuery, n.inputs.front(), tblName, {}, mat, recursive))
+        if (!registerCte(tblQuery, n.inputs.front(), tblName, tblCols, mat, recursive))
           return false;
       }
     }
@@ -788,6 +793,19 @@ bool discoverCtes(const LogicalPlan &plan,
                      rootQuery.recursiveWith && isRecursiveBody(plan, body))) {
       return false;
     }
+  }
+  if (!rootQuery.ctes.empty() && out.ctes.size() > 1) {
+    std::unordered_map<compiler::QueryId, std::size_t> declOrder;
+    for (std::size_t i = 0; i < rootQuery.ctes.size(); ++i)
+      declOrder[rootQuery.ctes[i].query] = i;
+    std::stable_sort(out.ctes.begin(), out.ctes.end(),
+                     [&](const DiscoveredCte &a, const DiscoveredCte &b) {
+                       const auto ia = declOrder.find(a.queryId);
+                       const auto ib = declOrder.find(b.queryId);
+                       const std::size_t oa = ia != declOrder.end() ? ia->second : rootQuery.ctes.size();
+                       const std::size_t ob = ib != declOrder.end() ? ib->second : rootQuery.ctes.size();
+                       return oa < ob;
+                     });
   }
   return true;
 }

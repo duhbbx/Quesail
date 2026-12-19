@@ -38,14 +38,14 @@ std::string trimCopy(std::string_view text) {
 }
 
 std::string unquoteIdentifier(std::string_view text) {
-  text = trimCopy(text);
-  if (text.size() >= 2) {
-    const char a = text.front();
-    const char b = text.back();
+  const std::string trimmed = trimCopy(text);
+  if (trimmed.size() >= 2) {
+    const char a = trimmed.front();
+    const char b = trimmed.back();
     if ((a == '"' && b == '"') || (a == '`' && b == '`') || (a == '[' && b == ']'))
-      return std::string(text.substr(1, text.size() - 2));
+      return trimmed.substr(1, trimmed.size() - 2);
   }
-  return std::string(text);
+  return trimmed;
 }
 
 bool isWordChar(unsigned char c) {

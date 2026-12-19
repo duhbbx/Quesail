@@ -907,26 +907,26 @@ std::vector<ProceduralLocalSymbol> extractProceduralLocalSymbols(const Completio
           std::vector<ProceduralLocalSymbol> pendingVars;
           std::size_t cur = i + 1;
           bool stmtEnded = false;
-          for (; cur < toks.size() && toks[cur].range.begin <= cursorPos && !isSymbolEq(toks[cur], ";");) {
+          for (; cur < toks.size() && toks[cur].range.begin < cursorPos && !isSymbolEq(toks[cur], ";");) {
             if (toks[cur].kind != TokenKind::Parameter || toks[cur].value.empty() || toks[cur].value.front() != '@') break;
             const std::string vName = toks[cur].value;
             const ParsedType pt = parseTypeSpec(toks, cur + 1, ctx, true);
             pendingVars.push_back({vName, pt.text, pt.classified.valueType, pt.classified.typeFamily,
                                    CompletionKind::Variable, false, false, false, false});
             cur = pt.nextIndex;
-            for (int d = 0; cur < toks.size(); ++cur) {
+            for (int d = 0; cur < toks.size() && toks[cur].range.begin < cursorPos; ++cur) {
               if (isSymbolEq(toks[cur], "(")) ++d;
               else if (isSymbolEq(toks[cur], ")") && d > 0) --d;
               else if (d == 0 && (isSymbolEq(toks[cur], ",") || isSymbolEq(toks[cur], ";"))) break;
             }
-            if (cur < toks.size() && isSymbolEq(toks[cur], ";") && toks[cur].range.begin <= cursorPos) {
+            if (cur < toks.size() && isSymbolEq(toks[cur], ";") && toks[cur].range.begin < cursorPos) {
               stmtEnded = true;
               break;
             }
             if (cur < toks.size() && isSymbolEq(toks[cur], ",")) { ++cur; continue; }
             break;
           }
-          if (cur < toks.size() && isSymbolEq(toks[cur], ";") && toks[cur].range.begin <= cursorPos)
+          if (cur < toks.size() && isSymbolEq(toks[cur], ";") && toks[cur].range.begin < cursorPos)
             stmtEnded = true;
           if (stmtEnded) {
             for (auto &sv : pendingVars) upsertSymbol(out, index, std::move(sv));

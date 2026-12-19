@@ -1,0 +1,2 @@
+# Uninstrumented system Qt6 QThread::start() -> GLib QEventDispatcherGlib eventfd/write wakeup handoff
+called_from_lib:libglib-2.0.so

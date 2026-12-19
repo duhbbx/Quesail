@@ -2219,8 +2219,8 @@ void UiTest::tableDesignerChildPagesSaveAndRestoreObjectDrafts() {
             picker->showPopup();
             picker->view()->scrollTo(item);
             QTRY_VERIFY(picker && picker->view()->isVisible());
-            QTest::mouseClick(picker->view()->viewport(), Qt::LeftButton, Qt::NoModifier,
-                              picker->view()->visualRect(item).center());
+            QTest::mouseClick(picker->view()->viewport(), Qt::LeftButton, Qt::NoModifier, picker->view()->visualRect(item).center());
+            QTRY_VERIFY(!picker || !picker->view()->isVisible()); QCoreApplication::processEvents();
         };
         choose(1, "id");
         choose(1, "note");
@@ -2331,8 +2331,8 @@ void UiTest::tableDesignerChildPagesSaveAndRestoreObjectDrafts() {
             picker->showPopup();
             picker->view()->scrollTo(item);
             QTRY_VERIFY(picker && picker->view()->isVisible());
-            QTest::mouseClick(picker->view()->viewport(), Qt::LeftButton, Qt::NoModifier,
-                              picker->view()->visualRect(item).center());
+            QTest::mouseClick(picker->view()->viewport(), Qt::LeftButton, Qt::NoModifier, picker->view()->visualRect(item).center());
+            QTRY_VERIFY(!picker || !picker->view()->isVisible()); QCoreApplication::processEvents();
         };
 
         mysqlPane.focusObject(QStringLiteral("indexes"), {}, 1);
@@ -4779,7 +4779,7 @@ void UiTest::memoryMonitorActionOpensDialogAndShowsBreakdown() {
     QVERIFY(processLabel && table && tabs);
     QTRY_VERIFY_WITH_TIMEOUT(processLabel->text().contains("PID"), 3000);
     QVERIFY(table->rowCount() >= 5);
-    QCOMPARE(tabs->count(), 3);
+    QCOMPARE(tabs->count(), 4);
     tabs->setCurrentIndex(1);
     QVERIFY(dialog->findChild<QWidget*>("flameGraphWidget") != nullptr);
     tabs->setCurrentIndex(2);

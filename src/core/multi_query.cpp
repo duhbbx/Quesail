@@ -829,10 +829,27 @@ QVector<MultiQueryTargetOutcome> executeMultiQueryBatch(
         explicit BatchWorkerThread(std::function<void()> fn) : fn_(std::move(fn)) {
             setStackSize(sql::compiler::workerStackBytes);
         }
+        void joinAndSync() {
+            wait();
+            std::lock_guard<std::mutex> lk(doneMu_);
+            (void)done_;
+        }
     protected:
-        void run() override { fn_(); }
+        void run() override {
+            struct DoneSignal {
+                std::mutex &mu;
+                bool &done;
+                ~DoneSignal() {
+                    std::lock_guard<std::mutex> lk(mu);
+                    done = true;
+                }
+            } signal{doneMu_, done_};
+            fn_();
+        }
     private:
         std::function<void()> fn_;
+        std::mutex doneMu_;
+        bool done_ = false;
     };
 
     const auto finalizeImmediate = [&](int idx, MultiQueryTargetState state, const QString &errText) {
@@ -1003,6 +1020,11 @@ QVector<MultiQueryTargetOutcome> executeMultiQueryBatch(
                 }
             }
 
+            if (onStateChanged)
+                onStateChanged(prepared.targetId, outcome.state);
+            if (onTargetCompleted)
+                onTargetCompleted(outcome);
+
             {
                 std::lock_guard<std::mutex> lock(schedMutex);
                 const int remain = activeByProfile.value(heldProfileId) - 1;
@@ -1013,11 +1035,6 @@ QVector<MultiQueryTargetOutcome> executeMultiQueryBatch(
                 --totalActive;
             }
             schedCv.notify_all();
-
-            if (onStateChanged)
-                onStateChanged(prepared.targetId, outcome.state);
-            if (onTargetCompleted)
-                onTargetCompleted(outcome);
         }
     };
 
@@ -1029,7 +1046,7 @@ QVector<MultiQueryTargetOutcome> executeMultiQueryBatch(
         threads.push_back(std::move(thread));
     }
     for (auto &thread : threads)
-        thread->wait();
+        thread->joinAndSync();
 
     return outcomes;
 }

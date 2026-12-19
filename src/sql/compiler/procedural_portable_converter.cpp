@@ -1031,6 +1031,29 @@ bool tryConvertProceduralPortable(DialectProfile source,
   // Lower transaction boundaries (PRAGMA AUTONOMOUS_TRANSACTION, SAVEPOINT, ROLLBACK TO, COMMIT/ROLLBACK)
   rewriteTransactionBoundaries(hdr.declareSection, hdr.bodySection, srcFam, dstFam, isTrigger, isFunction, ft);
 
+  // Hoist SQL Server DECLARE statements from BEGIN..END body into declareSection before cursor extraction.
+  if (srcFam == ProcFamily::SQLServer && !hdr.bodySection.empty()) {
+    std::string hoisted, remaining;
+    std::size_t pos = 0;
+    while (pos < hdr.bodySection.size()) {
+      const std::size_t wsEnd = skipWsAndComments(hdr.bodySection, pos);
+      if (wsEnd >= hdr.bodySection.size()) break;
+      if (matchKeywordAt(hdr.bodySection, wsEnd, "DECLARE")) {
+        const std::size_t semi = findStatementSemi(hdr.bodySection, wsEnd);
+        const std::string stmt = trim(hdr.bodySection.substr(wsEnd, semi - wsEnd));
+        if (!stmt.empty()) hoisted += (hoisted.empty() ? "" : "\n") + stmt + ";";
+        pos = semi < hdr.bodySection.size() ? semi + 1 : semi;
+      } else {
+        remaining = trim(hdr.bodySection.substr(wsEnd));
+        break;
+      }
+    }
+    if (!hoisted.empty()) {
+      hdr.declareSection = hdr.declareSection.empty() ? hoisted : (hdr.declareSection + "\n" + hoisted);
+      hdr.bodySection = std::move(remaining);
+    }
+  }
+
   // Extract and rewrite explicit cursor declarations (CURSOR c IS SELECT ...)
   CursorContext cursorCtx;
   extractAndRewriteCursorDecls(hdr.declareSection, srcFam, dstFam, cursorCtx, ft);

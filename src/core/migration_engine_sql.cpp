@@ -2784,6 +2784,11 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
         }
     }
     if (kind == MigrationObjectKind::Procedure || kind == MigrationObjectKind::Function) {
+        const auto ir = parseRoutineHeaderToIr(trimmed, sourceKind, kind == MigrationObjectKind::Function);
+        if (ir.parsed) {
+            const QString rendered = renderRoutineFromIr(ir, targetKind, notes, status);
+            return hasExecutableSqlTokens(rendered, targetKind) ? rendered : QString{};
+        }
         if (const auto srcD = compilerDialectFor(sourceKind), dstD = compilerDialectFor(targetKind);
             srcD && dstD) {
             try {
@@ -2828,11 +2833,6 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
                 }
             } catch (const std::exception &) {
             }
-        }
-        const auto ir = parseRoutineHeaderToIr(trimmed, sourceKind, kind == MigrationObjectKind::Function);
-        if (ir.parsed) {
-            const QString rendered = renderRoutineFromIr(ir, targetKind, notes, status);
-            return hasExecutableSqlTokens(rendered, targetKind) ? rendered : QString{};
         }
     }
 

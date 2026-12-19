@@ -398,7 +398,7 @@ jobs:
       - name: Run TSan suite with JUnit XML
         env:
           QT_QPA_PLATFORM: offscreen
-          TSAN_OPTIONS: second_deadlock_stack=1:halt_on_error=1
+          TSAN_OPTIONS: second_deadlock_stack=1:halt_on_error=1:suppressions=${{ github.workspace }}/scripts/tsan-suppressions.txt
         run: |
           ctest --test-dir build-tsan --output-on-failure \
             --output-junit "$PWD/build-tsan/tsan-junit.xml" \

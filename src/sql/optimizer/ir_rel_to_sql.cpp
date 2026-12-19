@@ -42,17 +42,17 @@ struct MultiBlockCtx {
 
   std::string renderValueCellSql(const compiler::ModelStatement &q, RexId rid) {
     if (!rid || rid >= plan.rex.nodes.size()) return {};
-    if (const auto eid = rexProvenance(plan, rid).second) {
-      UnboundEnv venv;
-      venv.ctx.dialect = {plan.program.sourceDialect, plan.program.sourceExtension};
-      const std::string astSql = renderAstCallOrWindow(q, eid, venv, false);
-      if (!astSql.empty()) return astSql;
-    }
     if (!plan.rex.containsModelRef(rid)) {
       bool bad = false;
       auto noInput = [&](std::size_t) -> std::string { bad = true; return {}; };
       std::string rexSql = renderRexDialectSql(plan.rex, rid, policy, noInput, nullptr);
       if (!bad && !rexSql.empty()) return rexSql;
+    }
+    if (const auto eid = rexProvenance(plan, rid).second) {
+      UnboundEnv venv;
+      venv.ctx.dialect = {plan.program.sourceDialect, plan.program.sourceExtension};
+      const std::string astSql = renderAstCallOrWindow(q, eid, venv, false);
+      if (!astSql.empty()) return astSql;
     }
     return {};
   }
@@ -215,7 +215,14 @@ struct MultiBlockCtx {
     const auto &e = q.expressions[eid];
     if (e.kind == compiler::ExprKind::Call && e.name.size() == 1) {
       const std::string upName = upperStr(e.name.back());
-      if (e.routineKind == compiler::RoutineKind::Aggregate &&
+      if ((e.routineKind == compiler::RoutineKind::Aggregate ||
+           upName == "STDDEV" || upName == "STDDEV_POP" || upName == "STDDEV_SAMP" ||
+           upName == "VARIANCE" || upName == "VAR_POP" || upName == "VAR_SAMP" ||
+           upName == "ARRAY_AGG" || upName == "STRING_AGG" || upName == "GROUP_CONCAT" ||
+           upName == "JSON_AGG" || upName == "JSONB_AGG" || upName == "BOOL_AND" ||
+           upName == "BOOL_OR" || upName == "EVERY" || upName == "BIT_AND" ||
+           upName == "BIT_OR" || upName == "BIT_XOR" || upName == "MEDIAN" ||
+           upName == "PERCENTILE_CONT" || upName == "PERCENTILE_DISC") &&
           upName != "COUNT" && upName != "SUM" && upName != "MIN" &&
           upName != "MAX" && upName != "AVG") {
         return {};
@@ -993,12 +1000,13 @@ struct MultiBlockCtx {
           err = "PostgreSQL CAST projection requires canonical renderer";
           return {};
         }
-        const bool isCountCall =
-            pe.kind == compiler::ExprKind::Call && !pe.name.empty() &&
-            upperStr(pe.name.back()) == "COUNT";
+        const bool isAggCall =
+            pe.kind == compiler::ExprKind::Call &&
+            (pe.routineKind == compiler::RoutineKind::Aggregate ||
+             (!pe.name.empty() && upperStr(pe.name.back()) == "COUNT"));
         if (q.catalogChecked && projectNode && i < projectNode->rexKeys.size() &&
             !plan.rex.containsModelRef(projectNode->rexKeys[i]) &&
-            pe.kind != compiler::ExprKind::Window && !isCountCall) {
+            pe.kind != compiler::ExprKind::Window && !isAggCall) {
           exprSql = renderBoundRex(q, projectNode->rexKeys[i], projInputCols, qualifyCols);
         }
         if (exprSql.empty()) {
@@ -1230,6 +1238,14 @@ compiler::GeneratedSql renderMultiBlockRelSql(
                                  ? DiagnosticCode::ResourceLimit
                                  : DiagnosticCode::UnsupportedSyntax);
     return decline(cteErr.empty() ? "CTE discovery failed" : cteErr, code);
+  }
+  if (ctx.ctePlan.hasRecursive || plan.program.queries[rootNode.query - 1].recursiveWith)
+    return decline("recursive CTE query requires canonical renderer",
+                   DiagnosticCode::UnsupportedSyntax);
+  for (const auto &cte : ctx.ctePlan.ctes) {
+    if (cte.name.rfind("quesail_shared_", 0) == 0)
+      return decline("shared materialized CTE requires canonical renderer",
+                     DiagnosticCode::UnsupportedSyntax);
   }
   ctx.demandMap = ir_advanced::computeColumnDemand(plan, root, ctx.ctePlan);
 

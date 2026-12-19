@@ -3896,7 +3896,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           break;
         }
         auto emitted = emitRoutine(routine.model, target, options);
-        if (!emitted.ok()) {
+        if (!emitted.ok() || (options.mode != ConversionMode::Strict && emitted.sql.find("\"AUTONOMOUS_TRANSACTION\"") != std::string::npos)) {
           if (tryPortableProc(begin, end, sql, true)) {
             while (cursor < stream.size() && stream[cursor].range.begin < end) ++cursor;
             if (!recordOutcome(count, {begin, end}, ConversionDisposition::Equivalent, std::move(sql), {}, sourceBatch, false, false)) break;

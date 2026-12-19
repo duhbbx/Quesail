@@ -546,7 +546,7 @@ void registerAlgebraicDeclarativeRules(RelRuleRegistry &registry) {
       true,
       [](RelRuleContext &ctx, const RelMatch &m) -> RelId {
         RelNode outer = ctx.plan.nodes[m.captures[0]];
-        const auto &inner = ctx.plan.nodes[m.captures[1]];
+        const RelNode inner = ctx.plan.nodes[outer.inputs[0]];
         outer.inputs = inner.inputs;
         return appendNode(ctx, std::move(outer));
       },
@@ -657,7 +657,7 @@ void registerAlgebraicDeclarativeRules(RelRuleRegistry &registry) {
       true,
       [](RelRuleContext &ctx, const RelMatch &m) -> RelId {
         RelNode semi = ctx.plan.nodes[m.captures[0]];
-        const auto &rightProj = ctx.plan.nodes[m.captures[1]];
+        const RelNode rightProj = ctx.plan.nodes[semi.inputs[1]];
         semi.inputs[1] = rightProj.inputs[0];
         return appendNode(ctx, std::move(semi));
       },
@@ -683,10 +683,10 @@ void registerAlgebraicDeclarativeRules(RelRuleRegistry &registry) {
           }),
       true,
       [](RelRuleContext &ctx, const RelMatch &m) -> RelId {
-        const auto &outer = ctx.plan.nodes[m.captures[0]];
-        const auto &inner = ctx.plan.nodes[m.captures[1]];
+        const RelNode outer = ctx.plan.nodes[m.captures[0]];
+        const RelNode inner = ctx.plan.nodes[outer.inputs[0]];
         const RelId baseId = inner.inputs[0];
-        const auto &base = ctx.plan.nodes[baseId];
+        const RelNode base = ctx.plan.nodes[baseId];
         std::vector<RexId> composed;
         composed.reserve(outer.rexKeys.size());
         for (const RexId rk : outer.rexKeys) {
