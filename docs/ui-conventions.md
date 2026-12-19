@@ -45,6 +45,21 @@
    - 依赖缓存画刷或编辑器格式的自绘控件，应在主题切换刷新路径（或 `refreshTheme()` / `QEvent::PaletteChange`）重读 `activeThemeSpec()`。
    - 极少数固定语义色（如数据库环境色标识或品牌图标源文件）若确需保留字面量，必须在同行标注 `// theme-allow: <原因>`（详见 `docs/theme-guide.md`）。
 
+## 原生窗口与显存卫生（防止 macOS `IOSurface` 膨胀）
+
+1. **先挂载父对象，再调 `setVisible(expr)` / `show()`**：
+   - 创建子控件时优先传入父对象 `parent`。
+   - 若创建时未传父对象，**必须先** `layout->addWidget(w)`（且 `layout` 已绑定到父 `QWidget` 或已 `addLayout` 到父布局）后再调用 `setVisible(...)` 或 `show()`。仅 `hide()` / `setVisible(false)` 允许在挂载前调用。
+   - 否则在 macOS Qt Cocoa 下，`setVisible(true)` 会先生成一个顶层 `NSWindow` 并打上 `Qt::WA_NativeWindow`，加入布局后会连带把祖先与兄弟控件升级成原生 `QCocoaWindow`，造成数百 MB 的重复 Retina `IOSurface` 帧缓冲。
+2. **禁止在子控件上设置 `Qt::WA_TranslucentBackground` 或 `Qt::WA_NativeWindow`**：
+   - `Qt::WA_TranslucentBackground` 仅允许用于无边框顶层弹层（统一走 `apps/desktop/popup_surface.hpp`）；子控件透明覆盖一律使用 `Qt::WA_NoSystemBackground`。
+   - 禁止在 `context_menu_mac.mm` / `window_appearance.cpp` 之外直接调用 `winId()`、`effectiveWinId()`、`createWinId()`；确需例外的极少数场景必须在同行标注 `// native-widget-allow: <原因>`。
+3. **堆上非模态对话框显式销毁**：
+   - `new *Dialog(...)` 必须设置 `Qt::WA_DeleteOnClose`（或绑定 `finished -> deleteLater`），避免关闭后长期隐藏占用窗口与图形缓冲。
+4. **全局防线与自动门禁**：
+   - `apps/desktop/main.cpp` 保持开启 `Qt::AA_DontCreateNativeWidgetSiblings`。
+   - 由 `scripts/check-qt-native-widgets.py`（`scripts/check-ui-standards.sh` 的 `[11/11]`）与 `quesail-memory-diagnostics` 单测共同拦截回归。
+
 ## 提交前自动检查
 
 开发完成后，在提交前运行：

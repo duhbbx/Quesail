@@ -263,7 +263,7 @@ public:
   explicit SqlSignaturePopup(QWidget *parent = nullptr) : QFrame(parent) {
     setObjectName("sqlSignaturePopup");
     setFrameShape(QFrame::NoFrame);
-    setAttribute(Qt::WA_TranslucentBackground);
+    setAttribute(Qt::WA_TranslucentBackground); // native-widget-allow: floating signature help overlay
     setFocusPolicy(Qt::NoFocus);
     setAttribute(Qt::WA_ShowWithoutActivating);
     auto *layout = new QVBoxLayout(this);
