@@ -63,16 +63,20 @@ COPY apps/desktop/ apps/desktop/
 COPY apps/tools/ apps/tools/
 COPY apps/sql/ apps/sql/
 RUN --mount=type=cache,target=/root/.ccache \
+    --mount=type=cache,target=/root/.cache/cmake-fetch \
     cmake -S . -B /tmp/build-worker -G Ninja \
       -DCMAKE_BUILD_TYPE=Release \
       -DQUESAIL_BUILD_TESTS=OFF \
       -DQUESAIL_WITH_JDBC=OFF \
       -DQUESAIL_ENABLE_PCH=OFF \
       -DQUESAIL_SHARED_CORE=OFF \
+      -DQUESAIL_BUNDLE_HIREDIS=ON \
+      -DFETCHCONTENT_BASE_DIR=/root/.cache/cmake-fetch \
       -DCMAKE_C_COMPILER_LAUNCHER=ccache \
       -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
- && CCACHE_DIR=/root/.ccache CCACHE_MAXSIZE=2G cmake --build /tmp/build-worker --target quesail-worker \
- && install -Dm755 /tmp/build-worker/quesail-worker /out/quesail-worker
+ && CCACHE_DIR=/root/.ccache CCACHE_MAXSIZE=2G cmake --build /tmp/build-worker --target quesail-worker quesail_hiredis \
+ && install -Dm755 /tmp/build-worker/quesail-worker /out/quesail-worker \
+ && install -Dm755 /tmp/build-worker/driver-runtime/redis/libquesail-hiredis.so /out/libquesail-hiredis.so
 
 ################################################################################
 # Stage 3b: Build standalone C++20 quesail-duckdb-worker (links libduckdb.so)
@@ -123,6 +127,7 @@ COPY --from=go-builder /out/quesail-zookeeper-worker /usr/local/bin/quesail-zook
 COPY --from=go-builder /out/quesail-nebula-worker /usr/local/bin/quesail-nebula-worker
 COPY --from=go-builder /out/quesail-servicebus-worker /usr/local/bin/quesail-servicebus-worker
 COPY --from=worker-builder /out/quesail-worker /usr/local/bin/quesail-worker
+COPY --from=worker-builder /out/libquesail-hiredis.so /usr/local/bin/driver-runtime/redis/libquesail-hiredis.so
 COPY --from=duckdb-worker-builder /out/quesail-duckdb-worker /usr/local/bin/quesail-duckdb-worker
 COPY --from=duckdb-worker-builder /out/libduckdb.so /usr/local/lib/quesail/duckdb/libduckdb.so
 COPY deploy/docker/entrypoint.sh /usr/local/bin/quesail-entrypoint.sh
