@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "driver_aliases": {
+    "sqlite": "sqlite",
+    "sqlite3": "sqlite",
+    "postgres": "postgres",
+    "postgresql": "postgres",
+    "mysql": "mysql"
+  },
+  "sample_requests": [
+    {
+      "jsonrpc": "2.0",
+      "id": "contract-1",
+      "method": "worker.ping",
+      "params": {
+        "unknownFutureField": "ignored"
+      }
+    }
+  ],
+  "profile_sample": {
+    "connectionId": "conn-contract-1",
+    "driver": "postgresql",
+    "host": "127.0.0.1",
+    "port": 5432,
+    "database": "contract_db",
+    "user": "readonly_user",
+    "readOnly": true,
+    "unknownExtraField": 42
+  }
+}

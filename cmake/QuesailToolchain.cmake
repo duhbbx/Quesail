@@ -15,8 +15,18 @@ if(QUESAIL_USE_CCACHE AND NOT CMAKE_CXX_COMPILER_LAUNCHER AND NOT CMAKE_C_COMPIL
     endif()
 endif()
 
+option(QUESAIL_STRICT_SWITCH_WARNINGS "Promote unhandled switch enum warnings to errors" OFF)
 if(MSVC)
     add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/utf-8>)
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/we4715>)
+    if(QUESAIL_STRICT_SWITCH_WARNINGS)
+        add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/we4062>)
+    endif()
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-Werror=return-type>)
+    if(QUESAIL_STRICT_SWITCH_WARNINGS)
+        add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-Werror=switch>)
+    endif()
 endif()
 
 option(QUESAIL_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehavioritizer" OFF)

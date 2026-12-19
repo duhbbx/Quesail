@@ -14,7 +14,9 @@ on:
 
 permissions:
   actions: read
+  attestations: write
   contents: write
+  id-token: write
 
 jobs:
   attach:
@@ -45,9 +47,9 @@ jobs:
                    and (.head_branch == "main" or (.head_branch | startswith("release/")) or .head_branch == $tag) then "vendor"
               else error("Unexpected build workflow or ref") end
             ')"
-          dir="$(mktemp -d)"
-          trap 'rm -rf -- "$dir"' EXIT
-          mkdir "$dir/upload"
+          dir="$RUNNER_TEMP/quesail-release-attach"
+          rm -rf -- "$dir"
+          mkdir -p "$dir/upload"
           pattern='Quesail-*'
           if [[ "$workflow" == vendor ]]; then pattern='Quesail-vendor-*'; fi
           gh run download "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" --pattern "$pattern" --dir "$dir/download"
@@ -123,3 +125,11 @@ jobs:
               gh release upload "$RELEASE" "$asset" --repo "$GITHUB_REPOSITORY"
             fi
           done
+      - name: Attest build provenance for uploaded release assets
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/quesail-release-attach/upload/*
+      - name: Clean temporary release upload directory
+        if: always()
+        run: rm -rf -- "${{ runner.temp }}/quesail-release-attach"

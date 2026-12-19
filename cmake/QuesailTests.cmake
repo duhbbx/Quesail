@@ -97,6 +97,14 @@ quesail_add_core_test(quesail-plugin-examples-tests quesail-plugin-examples
 quesail_add_core_test(quesail-worker-protocol-tests quesail-worker-protocol
     SOURCES tests/worker_protocol_test.cpp
     LIBS ${QUESAIL_QT}::Network SQLite::SQLite3)
+quesail_add_core_test(quesail-protocol-contract-tests quesail-protocol-contract
+    SOURCES tests/protocol_contract_test.cpp
+    DEFS QUESAIL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 30)
+quesail_add_core_test(quesail-fault-injection-tests quesail-fault-injection
+    SOURCES tests/fault_injection_test.cpp
+    TIMEOUT 30)
 quesail_add_core_test(quesail-worker-migration-rpc-tests quesail-worker-migration-rpc
     SOURCES tests/worker_migration_rpc_test.cpp
     LIBS ${QUESAIL_QT}::Network SQLite::SQLite3

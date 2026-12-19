@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "tools": [
+    {
+      "name": "quesail_add_connection",
+      "permission": "dataWrite",
+      "valid_args": {
+        "name": "contract-pg",
+        "driver": "postgresql",
+        "host": "127.0.0.1",
+        "port": 5432,
+        "database": "appdb",
+        "user": "reader",
+        "tls": true,
+        "passwordless": false
+      },
+      "invalid_args": {
+        "name": "   ",
+        "driver": "postgresql"
+      }
+    },
+    {
+      "name": "quesail_duplicate_connection",
+      "permission": "dataWrite",
+      "valid_args": {
+        "connection": "conn-123",
+        "name": "contract-copy"
+      },
+      "invalid_args": {
+        "connection": ""
+      }
+    },
+    {
+      "name": "quesail_delete_connection",
+      "permission": "fullAccess",
+      "valid_args": {
+        "connection": "conn-123"
+      },
+      "invalid_args": {
+        "connection": "conn-123",
+        "unexpectedField": true
+      }
+    }
+  ]
+}

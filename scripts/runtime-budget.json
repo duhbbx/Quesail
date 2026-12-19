@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "macos": {
+    "max_startup_ms": 3500,
+    "max_phys_footprint_mb": 260,
+    "max_iosurface_mb": 130,
+    "max_iosurface_regions": 25,
+    "max_native_windows": 3
+  },
+  "linux": {
+    "max_startup_ms": 4000,
+    "max_rss_mb": 280
+  },
+  "package_max_mb": {
+    "macos_app": 420,
+    "linux_portable": 420,
+    "windows_app": 450
+  }
+}

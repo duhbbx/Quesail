@@ -1,0 +1,45 @@
+{
+  "headers": {
+    "apps/desktop/components.hpp": {
+      "direct_local": 6,
+      "transitive_local": 21,
+      "transitive_qt": 56
+    },
+    "apps/desktop/main_window.hpp": {
+      "direct_local": 8,
+      "transitive_local": 67,
+      "transitive_qt": 29
+    },
+    "apps/desktop/popup_surface.hpp": {
+      "direct_local": 1,
+      "transitive_local": 1,
+      "transitive_qt": 14
+    },
+    "apps/desktop/query_pane.hpp": {
+      "direct_local": 26,
+      "transitive_local": 96,
+      "transitive_qt": 83
+    },
+    "apps/desktop/theme_style.hpp": {
+      "direct_local": 1,
+      "transitive_local": 1,
+      "transitive_qt": 11
+    },
+    "include/quesail/database_types.hpp": {
+      "direct_local": 0,
+      "transitive_local": 0,
+      "transitive_qt": 3
+    },
+    "include/quesail/memory_diagnostics.hpp": {
+      "direct_local": 0,
+      "transitive_local": 0,
+      "transitive_qt": 4
+    },
+    "include/quesail/types.hpp": {
+      "direct_local": 8,
+      "transitive_local": 9,
+      "transitive_qt": 10
+    }
+  },
+  "version": 1
+}
