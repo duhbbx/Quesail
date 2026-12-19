@@ -1,10 +1,14 @@
 #include "main_window_internal.hpp"
+#include "export_paths.hpp"
 #include "quesail/file_open_routing.hpp"
 
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QFileDialog>
 #include <QFileInfo>
+#include <QKeySequence>
+#include <QMenu>
 #include <QMimeData>
 #include <QUrl>
 #include <QUuid>
@@ -35,6 +39,37 @@ FileAnalyticsPane *MainWindow::openFileAnalyticsPane() {
     const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("本地文件分析"));
     tabs_->setCurrentIndex(index);
     return pane;
+}
+
+void MainWindow::appendLocalFileOpenActions(QMenu &fileMenu) {
+    using Icon = quesail::ui::QuickActionIcon;
+    using quesail::ui::addIconAction;
+    auto *openSql =
+        addIconAction(fileMenu, Icon::Open, QStringLiteral("打开 SQL 文件"), this, &MainWindow::openSqlFile);
+    openSql->setObjectName(QStringLiteral("menuOpenSql"));
+    openSql->setShortcut(QKeySequence::Open);
+
+    auto *openDbOrData = addIconAction(
+        fileMenu, Icon::Database, QStringLiteral("打开数据库或数据文件"), this, &MainWindow::openLocalDatabaseOrDataFile);
+    openDbOrData->setObjectName(QStringLiteral("menuOpenLocalDatabaseFile"));
+    openDbOrData->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+O")));
+}
+
+void MainWindow::openLocalDatabaseOrDataFile() {
+    const QString filter = QStringLiteral(
+        "支持的数据库与数据文件 (*.sqlite *.sqlite3 *.db *.db3 *.s3db *.sl3 *.duckdb *.ddb *.mv.db *.mdb *.accdb *.csv *.tsv *.parquet *.json *.jsonl *.ndjson *.xlsx);;"
+        "SQLite 数据库 (*.sqlite *.sqlite3 *.db *.db3 *.s3db *.sl3);;"
+        "DuckDB 数据库 (*.duckdb *.ddb);;"
+        "H2 本地数据库 (*.mv.db);;"
+        "Access 数据库 (*.mdb *.accdb);;"
+        "数据文件 (*.csv *.tsv *.parquet *.json *.jsonl *.ndjson *.xlsx);;"
+        "所有文件 (*)");
+    const QStringList paths = QFileDialog::getOpenFileNames(
+        this, quesail::trText(QStringLiteral("打开数据库或数据文件")), quesail::ui::defaultOpenDirectory(this), filter);
+    if (paths.isEmpty())
+        return;
+    if (!openExternalFiles(paths))
+        status_->setText(quesail::trText(QStringLiteral("未识别所选文件类型，请确认文件格式受支持")));
 }
 
 bool MainWindow::openExternalFiles(const QStringList &paths) {
@@ -95,6 +130,8 @@ bool MainWindow::openExternalFiles(const QStringList &paths) {
             for (const auto &entry : std::as_const(profiles_)) {
                 if (entry.driver != route.databaseKind || entry.http.enabled || entry.ssh.enabled)
                     continue;
+                if (route.databaseKind == quesail::DatabaseKind::H2 && !entry.h2File)
+                    continue;
                 if (canonicalOrAbsoluteFilePath(entry.database) == targetPath) {
                     profileId = entry.id;
                     break;
@@ -110,6 +147,10 @@ bool MainWindow::openExternalFiles(const QStringList &paths) {
                 created.id = QUuid::createUuid().toString(QUuid::Id128);
                 created.driver = route.databaseKind;
                 created.database = targetPath;
+                if (route.databaseKind == quesail::DatabaseKind::H2) {
+                    created.h2File = true;
+                    created.user = QStringLiteral("sa");
+                }
                 created.credentialSource = quesail::CredentialSource::Passwordless;
                 created.name = quesail::suggestFileDatabaseConnectionName(targetPath, existingNames);
                 auto updated = profiles_;

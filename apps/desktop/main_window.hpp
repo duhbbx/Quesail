@@ -281,6 +281,7 @@ class MainWindow final : public QMainWindow {
     void refreshObjectsPanes();
     void generateStatement(QTreeWidgetItem *, quesail::StatementTemplate);
     void openSqlFile();
+    void openLocalDatabaseOrDataFile();
     void openQuickJump();
     void saveCurrentDocument(bool saveAs = false);
     ErPane *createErPane();
@@ -463,6 +464,7 @@ class MainWindow final : public QMainWindow {
     void applyGridPreferences(QueryPane *pane);
     void applyGridPreferences(DataPane *pane);
     FileAnalyticsPane *openFileAnalyticsPane();
+    void appendLocalFileOpenActions(QMenu &fileMenu);
     void exportCurrent();
     QueryPane *currentPane() const;
     void refreshWorkspaceActivity();

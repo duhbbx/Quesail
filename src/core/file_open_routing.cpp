@@ -31,6 +31,22 @@ bool isSqlScriptSuffix(const QString &suffix) {
            suffix == QLatin1String("pkb");
 }
 
+bool hasH2MvStoreMagicHeader(const QString &path) {
+    QFileInfo info(path);
+    if (!info.exists() || !info.isFile())
+        return false;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray head = file.read(16);
+    return head.startsWith(QByteArrayLiteral("H:2,"));
+}
+
+bool isH2DatabaseFilePath(const QString &path) {
+    return QFileInfo(path).fileName().endsWith(QLatin1String(".mv.db"), Qt::CaseInsensitive) ||
+           hasH2MvStoreMagicHeader(path);
+}
+
 bool hasAccessMagicHeader(const QString &path) {
     QFileInfo info(path);
     if (!info.exists() || !info.isFile())
@@ -94,6 +110,9 @@ DatabaseKind detectFileDatabaseKindForOpen(const QString &filePath) {
     const QString normalized = normalizeOpenPath(filePath);
     if (normalized.isEmpty())
         return DatabaseKind::Unknown;
+
+    if (isH2DatabaseFilePath(normalized))
+        return DatabaseKind::H2;
 
     const DatabaseKind detected = detectLocalDatabaseFileKind(normalized);
     if (detected != DatabaseKind::Unknown)
@@ -171,9 +190,15 @@ OpenFileRoute classifyOpenFilePath(const QString &filePath) {
 QString suggestFileDatabaseConnectionName(const QString &filePath,
                                           const QStringList &existingNames) {
     const QFileInfo info(filePath.trimmed());
-    QString base = info.completeBaseName().trimmed();
+    QString base;
+    const QString fileName = info.fileName();
+    if (fileName.endsWith(QLatin1String(".mv.db"), Qt::CaseInsensitive) && fileName.size() > 6) {
+        base = fileName.left(fileName.size() - 6).trimmed();
+    } else {
+        base = info.completeBaseName().trimmed();
+    }
     if (base.isEmpty())
-        base = info.fileName().trimmed();
+        base = fileName.trimmed();
     if (base.isEmpty())
         base = QStringLiteral("Database");
 

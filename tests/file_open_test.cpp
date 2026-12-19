@@ -3,6 +3,7 @@
 #include "er_pane.hpp"
 #include "file_analytics_pane.hpp"
 #include "main_window.hpp"
+#include "navigation_pane.hpp"
 #include "query_pane.hpp"
 #include "quesail/cancellation.hpp"
 #include "quesail/database.hpp"
@@ -10,6 +11,9 @@
 #include "quesail/file_open_routing.hpp"
 #include "quesail/local_store.hpp"
 
+#include <QAction>
+#include <QApplication>
+#include <QDialog>
 #include <QDir>
 #include <QFile>
 #include <QPlainTextEdit>
@@ -17,6 +21,7 @@
 #include <QTableView>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 #include <QXmlStreamReader>
 
 class FileOpenTest final : public QObject {
@@ -35,6 +40,8 @@ private slots:
         const QString jsonDataPath = dir.filePath(QStringLiteral("records.json"));
         const QString sqlitePath = dir.filePath(QStringLiteral("app.sqlite"));
         const QString db3Path = dir.filePath(QStringLiteral("legacy.db3"));
+        const QString h2MvDbPath = dir.filePath(QStringLiteral("embedded.mv.db"));
+        const QString magicH2Path = dir.filePath(QStringLiteral("magic_h2.dat"));
         const QString duckdbPath = dir.filePath(QStringLiteral("analytics.duckdb"));
         const QString accdbPath = dir.filePath(QStringLiteral("office.accdb"));
         const QString csvPath = dir.filePath(QStringLiteral("sales.csv"));
@@ -64,6 +71,11 @@ private slots:
             f.write(QByteArray("SQLite format 3\0", 16));
             f.write(QByteArray(84, '\0'));
         }
+        {
+            QFile f(magicH2Path);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("H:2,blockSize:4096\n");
+        }
 
         const auto sqlRoute = quesail::classifyOpenFilePath(sqlPath);
         QCOMPARE(sqlRoute.action, quesail::OpenFileAction::SqlScript);
@@ -88,6 +100,14 @@ private slots:
         const auto magicSqliteRoute = quesail::classifyOpenFilePath(sniffedSqlitePath);
         QCOMPARE(magicSqliteRoute.action, quesail::OpenFileAction::FileDatabase);
         QCOMPARE(magicSqliteRoute.databaseKind, quesail::DatabaseKind::SQLite);
+
+        const auto h2MvRoute = quesail::classifyOpenFilePath(h2MvDbPath);
+        QCOMPARE(h2MvRoute.action, quesail::OpenFileAction::FileDatabase);
+        QCOMPARE(h2MvRoute.databaseKind, quesail::DatabaseKind::H2);
+
+        const auto magicH2Route = quesail::classifyOpenFilePath(magicH2Path);
+        QCOMPARE(magicH2Route.action, quesail::OpenFileAction::FileDatabase);
+        QCOMPARE(magicH2Route.databaseKind, quesail::DatabaseKind::H2);
 
         const auto duckRoute = quesail::classifyOpenFilePath(duckdbPath);
         QCOMPARE(duckRoute.action, quesail::OpenFileAction::FileDatabase);
@@ -121,6 +141,10 @@ private slots:
         const QString numbered = quesail::suggestFileDatabaseConnectionName(
             QStringLiteral("/tmp/archive/sales.sqlite"), existing);
         QCOMPARE(numbered, QStringLiteral("sales (2)"));
+
+        const QString h2Name = quesail::suggestFileDatabaseConnectionName(
+            QStringLiteral("/tmp/inventory.mv.db"), existing);
+        QCOMPARE(h2Name, QStringLiteral("inventory"));
     }
 
     void mainWindowOpensSqlErSqliteAndCsv() {
@@ -177,10 +201,18 @@ private slots:
             f.write("id,city,score\n1,Shanghai,98\n2,Beijing,95\n");
         }
 
+        const QString h2Path = filesDir.filePath(QStringLiteral("demo.mv.db"));
+        {
+            QFile f(h2Path);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("H:2,blockSize:4096\n");
+        }
+
         MainWindow window(dataDir.path(), nullptr, nullptr, false, false);
         window.resize(1100, 720);
         window.show();
         QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QVERIFY(window.findChild<QAction *>(QStringLiteral("menuOpenLocalDatabaseFile")) != nullptr);
         auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
         QVERIFY(tabs);
 
@@ -223,6 +255,32 @@ private slots:
         QVERIFY(analyticsEditor && analyticsTable);
         QTRY_VERIFY_WITH_TIMEOUT(analyticsEditor->toPlainText().contains(QStringLiteral("SELECT * FROM")), 8000);
         QTRY_VERIFY_WITH_TIMEOUT(analyticsTable->model() && analyticsTable->model()->rowCount() == 2, 10000);
+
+        // Opening H2 .mv.db creates an embedded H2 profile (h2File=true, user=sa) and reuses it on reopen.
+        QObject::disconnect(window.navigation_, &NavigationPane::missingDriverDetected, &window, nullptr);
+        QTimer dismissModals;
+        dismissModals.setInterval(20);
+        QObject::connect(&dismissModals, &QTimer::timeout, &window, [] {
+            if (auto *dlg = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+                dlg->reject();
+        });
+        dismissModals.start();
+        QVERIFY(window.openExternalFiles({h2Path}));
+        QCOMPARE(window.profiles_.size(), 2);
+        const auto &h2Profile = window.profiles_.last();
+        QCOMPARE(h2Profile.driver, quesail::DatabaseKind::H2);
+        QVERIFY(h2Profile.h2File);
+        QCOMPARE(h2Profile.user, QStringLiteral("sa"));
+        QCOMPARE(h2Profile.name, QStringLiteral("demo"));
+        QCOMPARE(QFileInfo(h2Profile.database).canonicalFilePath(),
+                 QFileInfo(h2Path).canonicalFilePath());
+        auto *h2QueryPane = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(h2QueryPane);
+        QCOMPARE(h2QueryPane->profileId, h2Profile.id);
+
+        QVERIFY(window.openExternalFiles({h2Path}));
+        QCOMPARE(window.profiles_.size(), 2);
+        dismissModals.stop();
 
         QVERIFY(!window.openExternalFiles({filesDir.filePath(QStringLiteral("missing.sql"))}));
     }
