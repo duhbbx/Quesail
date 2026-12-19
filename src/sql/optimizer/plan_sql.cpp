@@ -4,14 +4,13 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <stdexcept>
 
 namespace quesail::sql::optimizer {
 namespace {
 using namespace compiler;
 
-struct RenderFailure {
-  Diagnostic diagnostic;
-};
+struct RenderFailure { Diagnostic diagnostic; };
 
 class PlanRenderer {
   using Demand = std::vector<bool>;
