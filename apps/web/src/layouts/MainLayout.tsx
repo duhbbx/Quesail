@@ -6,7 +6,6 @@ import {
   Button,
   Dropdown,
   Layout,
-  Select,
   Space,
   Tag,
   Tooltip,
@@ -21,6 +20,7 @@ import {
   BgColorsOutlined,
   BookOutlined,
   BranchesOutlined,
+  CheckOutlined,
   CloudSyncOutlined,
   CodeOutlined,
   ConsoleSqlOutlined,
@@ -302,7 +302,8 @@ export const MainLayout: React.FC = () => {
   const isSqlite = health?.sqliteSingleNodeWarning || health?.dbDriver === 'sqlite';
 
   return (
-    <Layout style={{ height: '100vh', width: '100%', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+    <Layout style={{ height: '100vh', width: '100%', overflow: 'hidden', display: 'flex', flexDirection: 'row' }}>
+      <div style={{ flex: 1, minWidth: 0, height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       {/* Top QuickEntryBar (Desktop Quesail Qt Ribbon Style) */}
       <header className="qs-quick-bar">
         <div
@@ -434,34 +435,6 @@ export const MainLayout: React.FC = () => {
         </div>
 
         <Space size={8} style={{ flexShrink: 0 }}>
-          <Space size={4}>
-            <BgColorsOutlined style={{ color: themeSpec.colors.textSecondary, fontSize: 13 }} />
-            <Select
-              size="small"
-              value={themeId}
-              onChange={(val) => setThemeId(val as QuesailThemeId)}
-              style={{ width: 118 }}
-              options={Object.values(QUESAIL_THEMES).map((th) => ({
-                value: th.id,
-                label: lang === 'en_US' ? th.nameEn : th.nameZh
-              }))}
-            />
-          </Space>
-
-          <Space size={4}>
-            <GlobalOutlined style={{ color: themeSpec.colors.textSecondary, fontSize: 13 }} />
-            <Select
-              size="small"
-              value={lang}
-              onChange={(val) => setLang(val as AppLanguage)}
-              style={{ width: 92 }}
-              options={[
-                { value: 'zh_CN', label: '简体中文' },
-                { value: 'en_US', label: 'English' }
-              ]}
-            />
-          </Space>
-
           <Tooltip title={unreadNotificationCount > 0 ? `消息中心（${unreadNotificationCount} 条未读）` : '消息中心'}>
             <Badge
               count={unreadNotificationCount}
@@ -495,6 +468,37 @@ export const MainLayout: React.FC = () => {
           <Dropdown
             menu={{
               items: [
+                {
+                  key: 'theme-submenu',
+                  icon: <BgColorsOutlined />,
+                  label: '背景主题',
+                  children: Object.values(QUESAIL_THEMES).map((th) => ({
+                    key: `theme-${th.id}`,
+                    icon: themeId === th.id ? <CheckOutlined style={{ color: themeSpec.colors.accent }} /> : <span style={{ display: 'inline-block', width: 14 }} />,
+                    label: lang === 'en_US' ? th.nameEn : th.nameZh,
+                    onClick: () => setThemeId(th.id as QuesailThemeId)
+                  }))
+                },
+                {
+                  key: 'lang-submenu',
+                  icon: <GlobalOutlined />,
+                  label: '界面语言',
+                  children: [
+                    {
+                      key: 'lang-zh_CN',
+                      icon: lang === 'zh_CN' ? <CheckOutlined style={{ color: themeSpec.colors.accent }} /> : <span style={{ display: 'inline-block', width: 14 }} />,
+                      label: '简体中文',
+                      onClick: () => setLang('zh_CN' as AppLanguage)
+                    },
+                    {
+                      key: 'lang-en_US',
+                      icon: lang === 'en_US' ? <CheckOutlined style={{ color: themeSpec.colors.accent }} /> : <span style={{ display: 'inline-block', width: 14 }} />,
+                      label: 'English',
+                      onClick: () => setLang('en_US' as AppLanguage)
+                    }
+                  ]
+                },
+                { type: 'divider' },
                 {
                   key: 'preferences',
                   icon: <SettingOutlined />,
@@ -621,6 +625,8 @@ export const MainLayout: React.FC = () => {
           </Button>
         </Space>
       </footer>
+      </div>
+      <div id="qs-ai-dock-host" style={{ display: 'flex', flexShrink: 0, height: '100%', minHeight: 0 }} />
 
       {canManageAssets && <ImportQuesailModal />}
       <RequestAccessModal />

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Button, Card, Dropdown, Space, Tabs, Tag, Typography, message } from 'antd';
 import type { MenuProps } from 'antd';
@@ -269,6 +270,10 @@ export const WorkbenchPage: React.FC = () => {
   const [aiOpen, setAiOpen] = useState(false);
   const [aiExpanded, setAiExpanded] = useState(false);
   const [aiPendingAction, setAiPendingAction] = useState<AiPendingAction | null>(null);
+  const [aiDockHost, setAiDockHost] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    setAiDockHost(document.getElementById('qs-ai-dock-host'));
+  }, []);
 
   const loadBreakGlassState = useCallback(async () => {
     try {
@@ -1372,6 +1377,43 @@ export const WorkbenchPage: React.FC = () => {
     }
   };
 
+  const aiDockNode = (
+    <div
+      style={{
+        display: aiOpen ? 'flex' : 'none',
+        flexShrink: 0,
+        width: aiExpanded ? Math.min(760, Math.max(aiWidth, 580)) : aiWidth,
+        height: '100%',
+        position: 'relative',
+        minHeight: 0
+      }}
+    >
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        onMouseDown={(e) => { e.preventDefault(); setResizingAi(true); }}
+        style={{ position: 'absolute', left: -2, top: 0, bottom: 0, width: 5, cursor: 'col-resize', zIndex: 5, background: resizingAi ? themeSpec.colors.accent : 'transparent' }}
+      />
+      <AiAssistantDrawer
+        open={aiOpen}
+        expanded={aiExpanded}
+        onToggleExpand={() => setAiExpanded((v) => !v)}
+        onClose={() => setAiOpen(false)}
+        asset={selectedAsset}
+        database={activeTab?.database || selectedDb}
+        schema={activeTab?.schema}
+        currentSql={activeTab?.kind === 'query' ? activeTab.sql || '' : ''}
+        schemaSummary={schemaSummary}
+        pendingAction={aiPendingAction}
+        onInsertSql={insertHistorySql}
+        onOpenInNewTab={(sqlText, title) => handleNewQuery(sqlText, title, selectedAsset?.id)}
+        onCreateTicket={(sqlText, title) =>
+          openTicketModal({ assetId: selectedAsset?.id, database: activeTab?.database || selectedDb, schema: activeTab?.schema, title: title || 'AI 建议 SQL 变更', sql: sqlText })
+        }
+      />
+    </div>
+  );
+
   return (
     <>
       <div style={{ display: 'flex', flexDirection: 'row', flex: 1, minHeight: 0, minWidth: 0, height: '100%' }}>
@@ -2187,40 +2229,7 @@ export const WorkbenchPage: React.FC = () => {
           }
         />
         </div>
-        <div
-          style={{
-            display: aiOpen ? 'flex' : 'none',
-            flexShrink: 0,
-            width: aiExpanded ? Math.min(760, Math.max(aiWidth, 580)) : aiWidth,
-            height: '100%',
-            position: 'relative',
-            minHeight: 0
-          }}
-        >
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            onMouseDown={(e) => { e.preventDefault(); setResizingAi(true); }}
-            style={{ position: 'absolute', left: -2, top: 0, bottom: 0, width: 5, cursor: 'col-resize', zIndex: 5, background: resizingAi ? themeSpec.colors.accent : 'transparent' }}
-          />
-          <AiAssistantDrawer
-            open={aiOpen}
-            expanded={aiExpanded}
-            onToggleExpand={() => setAiExpanded((v) => !v)}
-            onClose={() => setAiOpen(false)}
-            asset={selectedAsset}
-            database={activeTab?.database || selectedDb}
-            schema={activeTab?.schema}
-            currentSql={activeTab?.kind === 'query' ? activeTab.sql || '' : ''}
-            schemaSummary={schemaSummary}
-            pendingAction={aiPendingAction}
-            onInsertSql={insertHistorySql}
-            onOpenInNewTab={(sqlText, title) => handleNewQuery(sqlText, title, selectedAsset?.id)}
-            onCreateTicket={(sqlText, title) =>
-              openTicketModal({ assetId: selectedAsset?.id, database: activeTab?.database || selectedDb, schema: activeTab?.schema, title: title || 'AI 建议 SQL 变更', sql: sqlText })
-            }
-          />
-        </div>
+        {aiDockHost ? createPortal(aiDockNode, aiDockHost) : aiDockNode}
       </div>
 
       <SqlHistoryDrawer
