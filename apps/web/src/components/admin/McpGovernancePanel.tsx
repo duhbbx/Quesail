@@ -465,11 +465,30 @@ export const McpGovernancePanel: React.FC<McpGovernancePanelProps> = ({ assets, 
                       />
                     </Space>
                     <Space size={6}>
+                      <span>写前确认</span>
+                      <Switch
+                        size="small"
+                        checked={policy.requireWriteConfirmation}
+                        onChange={(v) => setPolicy((p) => ({ ...p, requireWriteConfirmation: v }))}
+                      />
+                    </Space>
+                    <Space size={6}>
                       <span>仅提案模式</span>
                       <Switch
                         size="small"
                         checked={policy.proposeActionOnly}
                         onChange={(v) => setPolicy((p) => ({ ...p, proposeActionOnly: v }))}
+                      />
+                    </Space>
+                    <Space size={6}>
+                      <span>单次语句上限</span>
+                      <InputNumber
+                        size="small"
+                        min={1}
+                        max={8}
+                        style={{ width: 64 }}
+                        value={policy.queryStatementLimit}
+                        onChange={(v) => setPolicy((p) => ({ ...p, queryStatementLimit: Number(v || 1) }))}
                       />
                     </Space>
                     <Space size={6}>

@@ -1,4 +1,4 @@
-import { request } from './client';
+import { getAccessToken, request } from './client';
 import type { AiChatContextMeta, AiChatRequest } from '../types/api';
 
 export type AIAPIStyle = 'chat_completions' | 'openai_responses' | 'anthropic_messages';
@@ -21,6 +21,8 @@ export interface AIModelProfileItem {
   baseUrl?: string;
   model: string;
   hasApiKey: boolean;
+  hasCustomHeaders?: boolean;
+  customHeaderKeys?: string[];
   sendApiKey: boolean;
   temperature: number;
   contextTokens: number;
@@ -42,6 +44,7 @@ export interface AIAssistantPolicy {
   allowExplainAutoEnrich: boolean;
   maskPiiInContext: boolean;
   allowedEnvTiers: string[];
+  fallbackModelId?: string;
 }
 
 export interface AIModelsResponse {
@@ -51,13 +54,18 @@ export interface AIModelsResponse {
   canConfigure: boolean;
 }
 
+export interface AIChatExtendedContextMeta extends AiChatContextMeta {
+  redactedCount?: number;
+}
+
 export interface AIChatExtendedResponse {
   reply: string;
   suggestedSql?: string;
   provider: string;
   modelId?: string;
+  fallbackFrom?: string;
   fallbackReason?: string;
-  context?: AiChatContextMeta;
+  context?: AIChatExtendedContextMeta;
 }
 
 export interface MCPConnectionPolicy {
@@ -158,7 +166,14 @@ export interface MCPClientSnippets {
 export const aiMcpApi = {
   listModels: () => request<AIModelsResponse>('/ai/models', { method: 'GET' }),
 
-  saveModel: (payload: Partial<AIModelProfileItem> & { apiKey?: string; clearApiKey?: boolean }) =>
+  saveModel: (
+    payload: Partial<AIModelProfileItem> & {
+      apiKey?: string;
+      clearApiKey?: boolean;
+      customHeaders?: Record<string, string>;
+      clearCustomHeaders?: boolean;
+    }
+  ) =>
     request<{ model: AIModelProfileItem }>('/ai/models', { method: 'POST', body: JSON.stringify(payload) }),
 
   deleteModel: (modelId: string) =>
@@ -173,6 +188,7 @@ export const aiMcpApi = {
     baseUrl?: string;
     model?: string;
     apiKey?: string;
+    customHeaders?: Record<string, string>;
     sendApiKey?: boolean;
     proxyUrl?: string;
     temperature?: number;
@@ -187,6 +203,7 @@ export const aiMcpApi = {
     apiStyle?: AIAPIStyle;
     baseUrl?: string;
     apiKey?: string;
+    customHeaders?: Record<string, string>;
     proxyUrl?: string;
   }) =>
     request<{ ok: boolean; models: string[]; error?: string }>('/ai/models/discover', {
@@ -201,6 +218,71 @@ export const aiMcpApi = {
 
   chat: (payload: AiChatRequest & { modelId?: string }) =>
     request<AIChatExtendedResponse>('/ai/chat', { method: 'POST', body: JSON.stringify(payload) }),
+
+  chatStream: async (
+    payload: AiChatRequest & { modelId?: string },
+    handlers: {
+      onMeta?: (meta: Partial<AIChatExtendedResponse>) => void;
+      onDelta?: (text: string) => void;
+      onDone?: (res: AIChatExtendedResponse) => void;
+    },
+    signal?: AbortSignal
+  ): Promise<void> => {
+    const headers = new Headers({ 'Content-Type': 'application/json', Accept: 'text/event-stream' });
+    const tok = getAccessToken();
+    if (tok) headers.set('Authorization', `Bearer ${tok}`);
+    const resp = await fetch('/api/v1/ai/chat/stream', {
+      method: 'POST',
+      headers,
+      credentials: 'include',
+      body: JSON.stringify(payload),
+      signal
+    });
+    if (!resp.ok) {
+      const txt = await resp.text().catch(() => resp.statusText);
+      let msg = txt || `HTTP ${resp.status}`;
+      try {
+        const parsed = JSON.parse(txt) as { error?: { message?: string } | string; message?: string };
+        if (typeof parsed.error === 'string') msg = parsed.error;
+        else if (parsed.error?.message) msg = parsed.error.message;
+        else if (parsed.message) msg = parsed.message;
+      } catch {
+        // raw text fallback
+      }
+      throw new Error(msg);
+    }
+    const reader = resp.body?.getReader();
+    if (!reader) {
+      throw new Error('浏览器不支持流式响应读取');
+    }
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const blocks = buffer.split(/\r?\n\r?\n/);
+      buffer = blocks.pop() || '';
+      for (const blk of blocks) {
+        let evName = 'message';
+        const dataLines: string[] = [];
+        for (const rawLine of blk.split(/\r?\n/)) {
+          if (rawLine.startsWith('event:')) evName = rawLine.slice(6).trim();
+          else if (rawLine.startsWith('data:')) dataLines.push(rawLine.slice(5).trim());
+        }
+        if (dataLines.length === 0) continue;
+        const jsonStr = dataLines.join('\n');
+        try {
+          const parsed = JSON.parse(jsonStr);
+          if (evName === 'meta') handlers.onMeta?.(parsed);
+          else if (evName === 'delta' && typeof parsed.text === 'string') handlers.onDelta?.(parsed.text);
+          else if (evName === 'done') handlers.onDone?.(parsed);
+        } catch {
+          // ignore malformed event chunk
+        }
+      }
+    }
+  },
 
   getMcpPolicy: () => request<MCPPolicyResponse>('/admin/mcp/policy', { method: 'GET' }),
 

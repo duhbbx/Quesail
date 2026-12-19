@@ -6,20 +6,23 @@ import {
   ClearOutlined,
   CloseOutlined,
   CodeOutlined,
+  DiffOutlined,
   InfoCircleOutlined,
   PlusOutlined,
   RobotOutlined,
   SafetyCertificateOutlined,
   SendOutlined,
   SettingOutlined,
+  StopOutlined,
   ThunderboltOutlined
 } from '@ant-design/icons';
 import { api } from '../../api/client';
-import { aiMcpApi, type AIModelProfileItem } from '../../api/aiMcpClient';
+import { aiMcpApi, type AIChatExtendedContextMeta, type AIModelProfileItem } from '../../api/aiMcpClient';
 import { useApp } from '../../contexts/AppContext';
-import type { AiChatContextMeta, AiChatRequest, AssetItem } from '../../types/api';
+import type { AiChatRequest, AssetItem } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { showErrorModal } from '../ErrorDialog';
+import { AiMessageRenderer, SqlDiffPreview } from './AiMessageRenderer';
 
 interface ChatMsg {
   id: string;
@@ -27,8 +30,9 @@ interface ChatMsg {
   text: string;
   suggestedSql?: string;
   provider?: string;
+  fallbackFrom?: string;
   fallbackReason?: string;
-  contextMeta?: AiChatContextMeta;
+  contextMeta?: AIChatExtendedContextMeta;
 }
 
 export interface AiPendingAction {
@@ -91,9 +95,13 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   };
 
   const [messages, setMessages] = useState<ChatMsg[]>([INITIAL_WELCOME]);
+  const [diffOpenIds, setDiffOpenIds] = useState<Record<string, boolean>>({});
+  const abortRef = useRef<AbortController | null>(null);
   const lastActionIdRef = useRef<number | null>(null);
   const messagesRef = useRef<ChatMsg[]>(messages);
   messagesRef.current = messages;
+
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   useEffect(() => {
     if (open) {
@@ -151,43 +159,89 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
         .slice(-6)
         .map((m) => ({ role: m.role, content: m.text }));
 
-      setMessages((prev) => [...prev, { id: `u-${Date.now()}`, role: 'user', text: displayLabel }]);
+      const userId = `u-${Date.now()}`;
+      const assistantId = `a-${Date.now() + 1}`;
+      setMessages((prev) => [
+        ...prev,
+        { id: userId, role: 'user', text: displayLabel },
+        { id: assistantId, role: 'assistant', text: '', provider: providerName }
+      ]);
       if (!customPrompt) setPrompt('');
+      abortRef.current?.abort();
+      const ac = new AbortController();
+      abortRef.current = ac;
       setLoading(true);
       try {
-        const res = await aiMcpApi.chat({
-          assetId: asset?.id,
-          database,
-          schema,
-          mode,
-          prompt: displayLabel,
-          currentSql: override?.sql ?? currentSql,
-          errorText: override?.errorText,
-          schemaSummary,
-          history: recentHistory,
-          autoFetchContext: true,
-          modelId: selectedModelId || undefined
-        });
-        setMessages((prev) => [
-          ...prev,
+        await aiMcpApi.chatStream(
           {
-            id: `a-${Date.now()}`,
-            role: 'assistant',
-            text: res.reply,
-            suggestedSql: res.suggestedSql,
-            provider: res.provider,
-            fallbackReason: res.fallbackReason,
-            contextMeta: res.context
-          }
-        ]);
-        setProviderName(res.provider);
+            assetId: asset?.id,
+            database,
+            schema,
+            mode,
+            prompt: displayLabel,
+            currentSql: override?.sql ?? currentSql,
+            errorText: override?.errorText,
+            schemaSummary,
+            history: recentHistory,
+            autoFetchContext: true,
+            modelId: selectedModelId || undefined
+          },
+          {
+            onMeta: (meta) => {
+              if (meta.provider) setProviderName(meta.provider);
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId
+                    ? {
+                        ...m,
+                        provider: meta.provider ?? m.provider,
+                        fallbackFrom: meta.fallbackFrom ?? m.fallbackFrom,
+                        fallbackReason: meta.fallbackReason ?? m.fallbackReason,
+                        contextMeta: meta.context ?? m.contextMeta
+                      }
+                    : m
+                )
+              );
+            },
+            onDelta: (chunk) => {
+              setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, text: m.text + chunk } : m)));
+            },
+            onDone: (res) => {
+              setProviderName(res.provider);
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId
+                    ? {
+                        ...m,
+                        text: res.reply || m.text,
+                        suggestedSql: res.suggestedSql,
+                        provider: res.provider,
+                        fallbackFrom: res.fallbackFrom,
+                        fallbackReason: res.fallbackReason,
+                        contextMeta: res.context
+                      }
+                    : m
+                )
+              );
+            }
+          },
+          ac.signal
+        );
       } catch (err) {
-        showErrorModal({ key: 'ai-chat-request', title: 'AI SQL 助手请求失败', error: err, asset });
+        if ((err as { name?: string })?.name === 'AbortError') {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === assistantId ? { ...m, text: m.text || '已停止生成' } : m))
+          );
+        } else {
+          setMessages((prev) => prev.filter((m) => m.id !== assistantId || m.text !== ''));
+          showErrorModal({ key: 'ai-chat-request', title: 'AI SQL 助手请求失败', error: err, asset });
+        }
       } finally {
+        if (abortRef.current === ac) abortRef.current = null;
         setLoading(false);
       }
     },
-    [asset, currentSql, database, prompt, schema, schemaSummary, selectedModelId]
+    [asset, currentSql, database, prompt, providerName, schema, schemaSummary, selectedModelId]
   );
 
   useEffect(() => {
@@ -407,6 +461,18 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
                         已附带 EXPLAIN
                       </Tag>
                     )}
+                    {(m.contextMeta.redactedCount ?? 0) > 0 && (
+                      <Tag color="cyan" style={{ margin: 0, fontSize: 10 }}>
+                        已脱敏 {m.contextMeta.redactedCount} 处
+                      </Tag>
+                    )}
+                    {m.fallbackFrom && (
+                      <Tooltip title={`主模型 ${m.fallbackFrom} 调用失败，已自动切换至备用模型`}>
+                        <Tag color="gold" style={{ margin: 0, fontSize: 10 }}>
+                          备用模型接管
+                        </Tag>
+                      </Tooltip>
+                    )}
                     {m.fallbackReason && (
                       <Tooltip title={`远端模型调用失败，已回退内置引擎：${m.fallbackReason}`}>
                         <Tag color="warning" style={{ margin: 0, fontSize: 10 }}>
@@ -417,15 +483,32 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
                   </Space>
                 )}
               </div>
-              <div style={{ whiteSpace: 'pre-wrap', fontSize: 12.5, lineHeight: 1.6, color: c.textPrimary }}>
-                {m.text}
-              </div>
+              {m.role === 'assistant' ? (
+                <AiMessageRenderer text={m.text || (loading ? '正在生成' : '')} />
+              ) : (
+                <div style={{ whiteSpace: 'pre-wrap', fontSize: 12.5, lineHeight: 1.6, color: c.textPrimary }}>
+                  {m.text}
+                </div>
+              )}
               {m.suggestedSql && (
                 <div style={{ marginTop: 8 }}>
-                  <div style={{ height: 140, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-                    <CodeMirrorEditor value={m.suggestedSql} language="sql" dialect={asset?.driverKey} readOnly />
-                  </div>
+                  {diffOpenIds[m.id] && currentSql.trim() ? (
+                    <SqlDiffPreview originalSql={currentSql} suggestedSql={m.suggestedSql} />
+                  ) : (
+                    <div style={{ height: 140, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+                      <CodeMirrorEditor value={m.suggestedSql} language="sql" dialect={asset?.driverKey} readOnly />
+                    </div>
+                  )}
                   <Space size={6} wrap style={{ marginTop: 6 }}>
+                    {currentSql.trim() && (
+                      <Button
+                        size="small"
+                        icon={<DiffOutlined />}
+                        onClick={() => setDiffOpenIds((prev) => ({ ...prev, [m.id]: !prev[m.id] }))}
+                      >
+                        {diffOpenIds[m.id] ? '查看建议 SQL' : '对比 SQL 差异'}
+                      </Button>
+                    )}
                     <Button size="small" icon={<CodeOutlined />} onClick={() => onInsertSql(m.suggestedSql!)}>
                       插入当前编辑器
                     </Button>
@@ -467,15 +550,25 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
               }
             }}
           />
-          <Button
-            type="primary"
-            icon={<SendOutlined />}
-            loading={loading}
-            onClick={() => void sendRequest('generate_sql')}
-            style={{ height: 'auto' }}
-          >
-            发送
-          </Button>
+          {loading ? (
+            <Button
+              danger
+              icon={<StopOutlined />}
+              onClick={() => abortRef.current?.abort()}
+              style={{ height: 'auto' }}
+            >
+              停止生成
+            </Button>
+          ) : (
+            <Button
+              type="primary"
+              icon={<SendOutlined />}
+              onClick={() => void sendRequest('generate_sql')}
+              style={{ height: 'auto' }}
+            >
+              发送
+            </Button>
+          )}
         </div>
         <Typography.Text type="secondary" style={{ fontSize: 11 }}>
           当前上下文：{asset?.assetName || '未选连接'} ({asset?.driverKey || 'sql'}) · ⌘/Ctrl+Enter 发送

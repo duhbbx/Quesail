@@ -1,10 +1,8 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,8 +26,10 @@ type AIModelProfile struct {
 	APIStyle       string   `json:"apiStyle"` // chat_completions | openai_responses | anthropic_messages
 	BaseURL        string   `json:"baseUrl"`
 	Model          string   `json:"model"`
-	APIKeyEnc      string   `json:"apiKeyEnc,omitempty"`
-	SendAPIKey     bool     `json:"sendApiKey"`
+	APIKeyEnc        string   `json:"apiKeyEnc,omitempty"`
+	CustomHeadersEnc string   `json:"customHeadersEnc,omitempty"`
+	CustomHeaderKeys []string `json:"customHeaderKeys,omitempty"`
+	SendAPIKey       bool     `json:"sendApiKey"`
 	Temperature    float64  `json:"temperature"`
 	ContextTokens  int      `json:"contextTokens"`
 	OutputTokens   int      `json:"outputTokens"`
@@ -50,6 +50,7 @@ type AIAssistantPolicy struct {
 	AllowExplainAutoEnrich bool     `json:"allowExplainAutoEnrich"`
 	MaskPIIInContext       bool     `json:"maskPiiInContext"`
 	AllowedEnvTiers        []string `json:"allowedEnvTiers"`
+	FallbackModelID        string   `json:"fallbackModelId,omitempty"`
 }
 
 type aiProviderPresetSpec struct {
@@ -225,9 +226,16 @@ func aiModelView(m AIModelProfile, isAdmin bool) map[string]any {
 		"providerPreset": m.ProviderPreset,
 		"apiStyle":       m.APIStyle,
 		"baseUrl":        baseURL,
-		"model":          m.Model,
-		"hasApiKey":      m.APIKeyEnc != "",
-		"sendApiKey":     m.SendAPIKey,
+		"model":            m.Model,
+		"hasApiKey":        m.APIKeyEnc != "",
+		"hasCustomHeaders": m.CustomHeadersEnc != "",
+		"customHeaderKeys": func() []string {
+			if m.CustomHeaderKeys == nil {
+				return []string{}
+			}
+			return m.CustomHeaderKeys
+		}(),
+		"sendApiKey":       m.SendAPIKey,
 		"temperature":    m.Temperature,
 		"contextTokens":  m.ContextTokens,
 		"outputTokens":   m.OutputTokens,
@@ -341,187 +349,6 @@ func buildLLMHTTPClient(proxyURL string, timeout time.Duration) *http.Client {
 	return cli
 }
 
-func callLLMProvider(
-	ctx context.Context,
-	profile AIModelProfile,
-	apiKey string,
-	sysPrompt string,
-	messages []map[string]string,
-	maxTokens int,
-) (string, error) {
-	style := firstString(profile.APIStyle, "chat_completions")
-	endpoint := normalizeLLMRequestURL(profile.BaseURL, style)
-	if endpoint == "" {
-		return "", errors.New("未配置模型接口地址")
-	}
-	if maxTokens <= 0 && profile.OutputTokens > 0 {
-		maxTokens = profile.OutputTokens
-	}
-	modelName := firstString(strings.TrimSpace(profile.Model), "gpt-4o-mini")
-	cli := buildLLMHTTPClient(profile.ProxyURL, 35*time.Second)
-
-	var payloadMap map[string]any
-	switch style {
-	case "anthropic_messages":
-		if maxTokens <= 0 {
-			maxTokens = 1024
-		}
-		msgs := make([]map[string]string, 0, len(messages))
-		for _, m := range messages {
-			if m["role"] == "system" {
-				continue
-			}
-			msgs = append(msgs, m)
-		}
-		payloadMap = map[string]any{
-			"model":      modelName,
-			"max_tokens": maxTokens,
-			"messages":   msgs,
-		}
-		if strings.TrimSpace(sysPrompt) != "" {
-			payloadMap["system"] = sysPrompt
-		}
-		if profile.Temperature >= 0 && profile.Temperature <= 1.0 {
-			payloadMap["temperature"] = profile.Temperature
-		}
-	case "openai_responses":
-		inputItems := make([]map[string]any, 0, len(messages))
-		for _, m := range messages {
-			if m["role"] == "system" {
-				continue
-			}
-			inputItems = append(inputItems, map[string]any{
-				"role":    m["role"],
-				"content": m["content"],
-			})
-		}
-		payloadMap = map[string]any{
-			"model": modelName,
-			"input": inputItems,
-		}
-		if strings.TrimSpace(sysPrompt) != "" {
-			payloadMap["instructions"] = sysPrompt
-		}
-		if maxTokens > 0 {
-			payloadMap["max_output_tokens"] = maxTokens
-		}
-	default:
-		allMsgs := make([]map[string]string, 0, len(messages)+1)
-		if strings.TrimSpace(sysPrompt) != "" {
-			allMsgs = append(allMsgs, map[string]string{"role": "system", "content": sysPrompt})
-		}
-		for _, m := range messages {
-			if m["role"] == "system" {
-				continue
-			}
-			allMsgs = append(allMsgs, m)
-		}
-		payloadMap = map[string]any{
-			"model":       modelName,
-			"messages":    allMsgs,
-			"temperature": profile.Temperature,
-		}
-		if maxTokens > 0 {
-			payloadMap["max_tokens"] = maxTokens
-		}
-	}
-
-	payload, err := json.Marshal(payloadMap)
-	if err != nil {
-		return "", err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if profile.SendAPIKey && apiKey != "" {
-		if style == "anthropic_messages" {
-			req.Header.Set("x-api-key", apiKey)
-			req.Header.Set("anthropic-version", "2023-06-01")
-		} else {
-			req.Header.Set("Authorization", "Bearer "+apiKey)
-		}
-	}
-
-	resp, err := cli.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncateStr(string(body), 280))
-	}
-
-	switch style {
-	case "anthropic_messages":
-		var out struct {
-			Content []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"content"`
-		}
-		if err := json.Unmarshal(body, &out); err != nil {
-			return "", fmt.Errorf("解析 Anthropic 响应失败: %w", err)
-		}
-		var parts []string
-		for _, blk := range out.Content {
-			if blk.Text != "" {
-				parts = append(parts, blk.Text)
-			}
-		}
-		if len(parts) == 0 {
-			return "", errors.New("Anthropic 返回内容为空")
-		}
-		return strings.Join(parts, "\n"), nil
-
-	case "openai_responses":
-		var out struct {
-			OutputText string `json:"output_text"`
-			Output     []struct {
-				Content []struct {
-					Text string `json:"text"`
-				} `json:"content"`
-			} `json:"output"`
-		}
-		if err := json.Unmarshal(body, &out); err != nil {
-			return "", fmt.Errorf("解析 OpenAI Responses 响应失败: %w", err)
-		}
-		if strings.TrimSpace(out.OutputText) != "" {
-			return out.OutputText, nil
-		}
-		var parts []string
-		for _, item := range out.Output {
-			for _, c := range item.Content {
-				if c.Text != "" {
-					parts = append(parts, c.Text)
-				}
-			}
-		}
-		if len(parts) == 0 {
-			return "", errors.New("OpenAI Responses 返回内容为空")
-		}
-		return strings.Join(parts, "\n"), nil
-
-	default:
-		var out struct {
-			Choices []struct {
-				Message struct {
-					Content string `json:"content"`
-				} `json:"message"`
-			} `json:"choices"`
-		}
-		if err := json.Unmarshal(body, &out); err != nil {
-			return "", fmt.Errorf("解析 OpenAI 兼容响应失败: %w", err)
-		}
-		if len(out.Choices) == 0 {
-			return "", errors.New("模型返回 choices 为空")
-		}
-		return out.Choices[0].Message.Content, nil
-	}
-}
-
 func (s *Server) handleListAIModels(w http.ResponseWriter, r *http.Request) {
 	p, _ := rbac.FromContext(r.Context())
 	isAdmin := canConfigureAI(p)
@@ -554,9 +381,11 @@ func (s *Server) handleUpsertAIModel(w http.ResponseWriter, r *http.Request) {
 		APIStyle       string   `json:"apiStyle"`
 		BaseURL        string   `json:"baseUrl"`
 		Model          string   `json:"model"`
-		APIKey         string   `json:"apiKey"`
-		ClearAPIKey    bool     `json:"clearApiKey"`
-		SendAPIKey     *bool    `json:"sendApiKey"`
+		APIKey             string            `json:"apiKey"`
+		ClearAPIKey        bool              `json:"clearApiKey"`
+		CustomHeaders      map[string]string `json:"customHeaders"`
+		ClearCustomHeaders bool              `json:"clearCustomHeaders"`
+		SendAPIKey         *bool             `json:"sendApiKey"`
 		Temperature    float64  `json:"temperature"`
 		ContextTokens  int      `json:"contextTokens"`
 		OutputTokens   int      `json:"outputTokens"`
@@ -647,6 +476,19 @@ func (s *Server) handleUpsertAIModel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		item.APIKeyEnc = enc
+	}
+	if req.ClearCustomHeaders {
+		item.CustomHeadersEnc = ""
+		item.CustomHeaderKeys = []string{}
+	} else if cleaned := sanitizeCustomHeaders(req.CustomHeaders); len(cleaned) > 0 {
+		rawH, _ := json.Marshal(cleaned)
+		encH, err := s.vault.Encrypt(rawH)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "encrypt_failed", err.Error())
+			return
+		}
+		item.CustomHeadersEnc = encH
+		item.CustomHeaderKeys = sortedHeaderKeys(cleaned)
 	}
 
 	if req.IsDefault || len(list) == 0 {
@@ -742,14 +584,15 @@ func (s *Server) handleTestAIModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ModelID     string  `json:"modelId"`
-		APIStyle    string  `json:"apiStyle"`
-		BaseURL     string  `json:"baseUrl"`
-		Model       string  `json:"model"`
-		APIKey      string  `json:"apiKey"`
-		SendAPIKey  *bool   `json:"sendApiKey"`
-		ProxyURL    string  `json:"proxyUrl"`
-		Temperature float64 `json:"temperature"`
+		ModelID       string            `json:"modelId"`
+		APIStyle      string            `json:"apiStyle"`
+		BaseURL       string            `json:"baseUrl"`
+		Model         string            `json:"model"`
+		APIKey        string            `json:"apiKey"`
+		CustomHeaders map[string]string `json:"customHeaders"`
+		SendAPIKey    *bool             `json:"sendApiKey"`
+		ProxyURL      string            `json:"proxyUrl"`
+		Temperature   float64           `json:"temperature"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -764,6 +607,7 @@ func (s *Server) handleTestAIModel(w http.ResponseWriter, r *http.Request) {
 		Temperature: req.Temperature,
 	}
 	apiKey := strings.TrimSpace(req.APIKey)
+	customHeaders := sanitizeCustomHeaders(req.CustomHeaders)
 	if req.ModelID != "" {
 		for _, m := range s.loadAIModelProfiles(r.Context()) {
 			if m.ID == req.ModelID {
@@ -785,6 +629,9 @@ func (s *Server) handleTestAIModel(w http.ResponseWriter, r *http.Request) {
 						apiKey = string(dec)
 					}
 				}
+				if len(customHeaders) == 0 {
+					customHeaders = s.decryptModelCustomHeaders(m)
+				}
 				break
 			}
 		}
@@ -793,9 +640,9 @@ func (s *Server) handleTestAIModel(w http.ResponseWriter, r *http.Request) {
 		prof.SendAPIKey = *req.SendAPIKey
 	}
 	start := time.Now()
-	testCtx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	testCtx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
-	reply, err := callLLMProvider(testCtx, prof, apiKey, "Reply concisely with OK.", []map[string]string{
+	reply, err := callLLMProviderWithRetry(testCtx, prof, apiKey, customHeaders, "Reply concisely with OK.", []map[string]string{
 		{"role": "user", "content": "ping"},
 	}, 32)
 	latency := time.Since(start).Milliseconds()
@@ -813,11 +660,12 @@ func (s *Server) handleDiscoverAIModels(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req struct {
-		ModelID  string `json:"modelId"`
-		APIStyle string `json:"apiStyle"`
-		BaseURL  string `json:"baseUrl"`
-		APIKey   string `json:"apiKey"`
-		ProxyURL string `json:"proxyUrl"`
+		ModelID       string            `json:"modelId"`
+		APIStyle      string            `json:"apiStyle"`
+		BaseURL       string            `json:"baseUrl"`
+		APIKey        string            `json:"apiKey"`
+		CustomHeaders map[string]string `json:"customHeaders"`
+		ProxyURL      string            `json:"proxyUrl"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -827,6 +675,7 @@ func (s *Server) handleDiscoverAIModels(w http.ResponseWriter, r *http.Request) 
 	apiKey := strings.TrimSpace(req.APIKey)
 	style := firstString(req.APIStyle, "chat_completions")
 	proxyURL := req.ProxyURL
+	customHeaders := sanitizeCustomHeaders(req.CustomHeaders)
 	if req.ModelID != "" {
 		for _, m := range s.loadAIModelProfiles(r.Context()) {
 			if m.ID == req.ModelID {
@@ -844,6 +693,9 @@ func (s *Server) handleDiscoverAIModels(w http.ResponseWriter, r *http.Request) 
 						apiKey = string(dec)
 					}
 				}
+				if len(customHeaders) == 0 {
+					customHeaders = s.decryptModelCustomHeaders(m)
+				}
 				break
 			}
 		}
@@ -858,14 +710,7 @@ func (s *Server) handleDiscoverAIModels(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "models": []string{}, "error": err.Error()})
 		return
 	}
-	if apiKey != "" {
-		if style == "anthropic_messages" {
-			httpReq.Header.Set("x-api-key", apiKey)
-			httpReq.Header.Set("anthropic-version", "2023-06-01")
-		} else {
-			httpReq.Header.Set("Authorization", "Bearer "+apiKey)
-		}
-	}
+	applyLLMHeaders(httpReq, style, apiKey, true, customHeaders)
 	cli := buildLLMHTTPClient(proxyURL, 15*time.Second)
 	resp, err := cli.Do(httpReq)
 	if err != nil {

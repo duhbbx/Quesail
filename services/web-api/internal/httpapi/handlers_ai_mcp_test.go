@@ -311,3 +311,230 @@ func TestWebMCPServerPermissionsAndTools(t *testing.T) {
 		t.Fatalf("expected revoked token to return 401, got %d", resp.StatusCode)
 	}
 }
+
+func TestAIP0RedactionRetryFallbackHeadersAndStream(t *testing.T) {
+	retryAttempts := 0
+	capturedPrompt := ""
+	primaryAlwaysFail := false
+	llmMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/primary/chat/completions":
+			if r.Header.Get("X-Tenant-Id") != "acme" {
+				http.Error(w, "missing custom header", http.StatusBadRequest)
+				return
+			}
+			var body struct {
+				Stream   bool `json:"stream"`
+				Messages []struct {
+					Role    string `json:"role"`
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			for _, m := range body.Messages {
+				capturedPrompt += m.Content + "\n"
+			}
+			if primaryAlwaysFail {
+				http.Error(w, "primary down", http.StatusInternalServerError)
+				return
+			}
+			if body.Stream {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fl, _ := w.(http.Flusher)
+				_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n"))
+				if fl != nil {
+					fl.Flush()
+				}
+				_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"lo\\n```sql\\nSELECT 42;\\n```\"}}]}\n\n"))
+				_, _ = w.Write([]byte("data: [DONE]\n\n"))
+				if fl != nil {
+					fl.Flush()
+				}
+				return
+			}
+			retryAttempts++
+			if retryAttempts < 3 {
+				http.Error(w, "temporary overload", http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte("{\"choices\":[{\"message\":{\"content\":\"Recovered OK\"}}]}"))
+		case "/fallback/chat/completions":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte("{\"choices\":[{\"message\":{\"content\":\"Fallback Model OK\"}}]}"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer llmMock.Close()
+
+	mockW := &worker.MockClient{}
+	ts, _, _ := setupTestServerWithMock(t, mockW)
+	token, srcID, _ := bootstrapAndCreateTwoAssets(t, ts, false, "dev")
+	client := ts.Client()
+
+	// Create primary model with custom header + maxRetries=2
+	resp, raw := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/ai/models", token, map[string]any{
+		"name":           "Primary Model",
+		"providerPreset": "openai-compatible",
+		"apiStyle":       "chat_completions",
+		"baseUrl":        llmMock.URL + "/primary",
+		"model":          "p-model",
+		"apiKey":         "sk-primary-test",
+		"customHeaders":  map[string]string{"X-Tenant-Id": "acme"},
+		"maxRetries":     2,
+		"isDefault":      true,
+		"enabled":        true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("create primary failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	if strings.Contains(string(raw), "acme") {
+		t.Fatalf("expected custom header value encrypted/hidden, got: %s", string(raw))
+	}
+	if !strings.Contains(string(raw), "X-Tenant-Id") {
+		t.Fatalf("expected customHeaderKeys to expose key name, got: %s", string(raw))
+	}
+
+	// Create secondary fallback model
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/ai/models", token, map[string]any{
+		"name":           "Fallback Model",
+		"providerPreset": "openai-compatible",
+		"apiStyle":       "chat_completions",
+		"baseUrl":        llmMock.URL + "/fallback",
+		"model":          "f-model",
+		"apiKey":         "sk-fallback-test",
+		"enabled":        true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("create fallback failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var fbOut struct {
+		Model struct {
+			ID string `json:"id"`
+		} `json:"model"`
+	}
+	_ = json.Unmarshal(raw, &fbOut)
+
+	// Configure global policy with PII masking + fallbackModelId
+	resp, raw = doJSON(t, client, http.MethodPut, ts.URL+"/api/v1/ai/policy", token, map[string]any{
+		"enabled":          true,
+		"maskPiiInContext": true,
+		"allowedEnvTiers":  []string{"dev"},
+		"fallbackModelId":  fbOut.Model.ID,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("put policy failed (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	// 1. Retry (503 -> 503 -> 200) + Custom Header + PII Redaction
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/ai/chat", token, map[string]any{
+		"assetId":          srcID,
+		"mode":             "chat",
+		"prompt":           "联系 13812345678 或 alice@example.com",
+		"currentSql":       "SELECT * FROM u WHERE password='SuperSecret123'",
+		"autoFetchContext": false,
+	})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "Recovered OK") || retryAttempts != 3 {
+		t.Fatalf("expected retry recovery on 3rd attempt (got %d attempts, status %d): %s", retryAttempts, resp.StatusCode, string(raw))
+	}
+	if strings.Contains(capturedPrompt, "13812345678") || strings.Contains(capturedPrompt, "alice@example.com") || strings.Contains(capturedPrompt, "SuperSecret123") {
+		t.Fatalf("PII leaked to outbound LLM: %s", capturedPrompt)
+	}
+	var chatOut struct {
+		Context struct {
+			RedactedCount int `json:"redactedCount"`
+		} `json:"context"`
+	}
+	_ = json.Unmarshal(raw, &chatOut)
+	if chatOut.Context.RedactedCount < 3 {
+		t.Fatalf("expected >= 3 redacted items, got %d", chatOut.Context.RedactedCount)
+	}
+
+	// 2. SSE Stream test
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/ai/chat/stream", token, map[string]any{
+		"assetId":          srcID,
+		"mode":             "generate_sql",
+		"prompt":           "test stream",
+		"autoFetchContext": false,
+	})
+	streamBody := string(raw)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(streamBody, "event: meta") || !strings.Contains(streamBody, "event: delta") || !strings.Contains(streamBody, "SELECT 42;") {
+		t.Fatalf("unexpected SSE stream response (%d): %s", resp.StatusCode, streamBody)
+	}
+
+	// 3. Fallback model takeover when primary persistently returns 500
+	primaryAlwaysFail = true
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/ai/chat", token, map[string]any{
+		"assetId":          srcID,
+		"mode":             "chat",
+		"prompt":           "hi fallback",
+		"autoFetchContext": false,
+	})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "Fallback Model OK") || !strings.Contains(string(raw), "fallbackFrom") {
+		t.Fatalf("expected fallback model takeover (%d): %s", resp.StatusCode, string(raw))
+	}
+}
+
+func TestMCPStatementLimitAndWriteConfirmation(t *testing.T) {
+	mockW := &worker.MockClient{
+		QueryFn: func(_ context.Context, _ worker.QueryParams) (worker.QueryResult, error) {
+			return worker.QueryResult{Columns: []string{"ok"}, Rows: [][]any{{1}}, AffectedRows: 1}, nil
+		},
+	}
+	ts, _, _ := setupTestServerWithMock(t, mockW)
+	adminTok, devAssetID, _ := bootstrapAndCreateTwoAssets(t, ts, false, "dev")
+	client := ts.Client()
+
+	resp, raw := doJSON(t, client, http.MethodPut, ts.URL+"/api/v1/admin/mcp/policy", adminTok, map[string]any{
+		"enabled":                  true,
+		"defaultPermission":        "data_write",
+		"defaultAllDatabases":      true,
+		"requireWriteConfirmation": true,
+		"queryStatementLimit":      1,
+		"queryTimeoutSeconds":      15,
+		"maxRows":                  100,
+		"connectionPolicies": map[string]any{
+			devAssetID: map[string]any{"permission": "data_write"},
+		},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("put mcp policy failed (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	// Multi-statement blocked
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/mcp", adminTok, map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": "quesail_query", "arguments": map[string]any{"connection": devAssetID, "sql": "SELECT 1; SELECT 2;"}},
+	})
+	if !strings.Contains(string(raw), "STATEMENT_LIMIT_EXCEEDED") {
+		t.Fatalf("expected STATEMENT_LIMIT_EXCEEDED, got: %s", string(raw))
+	}
+
+	// Semicolon inside string literal allowed
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/mcp", adminTok, map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+		"params": map[string]any{"name": "quesail_query", "arguments": map[string]any{"connection": devAssetID, "sql": "SELECT 'a;b'"}},
+	})
+	if !strings.Contains(string(raw), `"isError":false`) {
+		t.Fatalf("expected quoted semicolon query allowed, got: %s", string(raw))
+	}
+
+	// Unconfirmed write rejected
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/mcp", adminTok, map[string]any{
+		"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+		"params": map[string]any{"name": "quesail_execute", "arguments": map[string]any{"connection": devAssetID, "sql": "UPDATE t SET a=1 WHERE id=1"}},
+	})
+	if !strings.Contains(string(raw), "WRITE_CONFIRMATION_REQUIRED") {
+		t.Fatalf("expected WRITE_CONFIRMATION_REQUIRED, got: %s", string(raw))
+	}
+
+	// Confirmed write succeeds on dev
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/mcp", adminTok, map[string]any{
+		"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+		"params": map[string]any{"name": "quesail_execute", "arguments": map[string]any{"connection": devAssetID, "sql": "UPDATE t SET a=1 WHERE id=1", "confirmed": true}},
+	})
+	if !strings.Contains(string(raw), `"isError":false`) {
+		t.Fatalf("expected confirmed write to succeed, got: %s", string(raw))
+	}
+}

@@ -308,6 +308,7 @@ func (s *Server) registerAIMCPRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/ai/models/discover", s.rbac.Middleware("", s.handleDiscoverAIModels))
 	mux.HandleFunc("GET /api/v1/ai/policy", s.rbac.Middleware("", s.handleGetAIPolicy))
 	mux.HandleFunc("PUT /api/v1/ai/policy", s.rbac.Middleware("", s.handlePutAIPolicy))
+	mux.HandleFunc("POST /api/v1/ai/chat/stream", s.rbac.Middleware("query:read", s.handleAIChatStream))
 
 	// Admin MCP Governance
 	mux.HandleFunc("GET /api/v1/admin/mcp/policy", s.rbac.Middleware("", s.handleGetMCPPolicy))

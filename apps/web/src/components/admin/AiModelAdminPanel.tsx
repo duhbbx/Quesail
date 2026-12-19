@@ -64,8 +64,25 @@ const DEFAULT_POLICY: AIAssistantPolicy = {
   allowSchemaAutoEnrich: true,
   allowExplainAutoEnrich: true,
   maskPiiInContext: true,
-  allowedEnvTiers: ['dev', 'test', 'staging', 'prod']
+  allowedEnvTiers: ['dev', 'test', 'staging', 'prod'],
+  fallbackModelId: ''
 };
+
+function parseCustomHeadersText(raw?: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  (raw || '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .forEach((line) => {
+      const idx = line.indexOf(':');
+      if (idx <= 0) return;
+      const k = line.slice(0, idx).trim();
+      const v = line.slice(idx + 1).trim();
+      if (k && v) out[k] = v;
+    });
+  return out;
+}
 
 export const AiModelAdminPanel: React.FC<AiModelAdminPanelProps> = ({ roles }) => {
   const { themeSpec } = useApp();
@@ -122,7 +139,9 @@ export const AiModelAdminPanel: React.FC<AiModelAdminPanelProps> = ({ roles }) =
       enabled: true,
       isDefault: models.length === 0,
       allowedRoles: [],
-      clearApiKey: false
+      clearApiKey: false,
+      customHeadersText: '',
+      clearCustomHeaders: false
     });
     setModalOpen(true);
   };
@@ -140,6 +159,8 @@ export const AiModelAdminPanel: React.FC<AiModelAdminPanelProps> = ({ roles }) =
       model: item.model,
       apiKey: '',
       clearApiKey: false,
+      customHeadersText: '',
+      clearCustomHeaders: false,
       sendApiKey: item.sendApiKey ?? true,
       temperature: item.temperature ?? 0.2,
       contextTokens: item.contextTokens ?? 0,
@@ -173,6 +194,7 @@ export const AiModelAdminPanel: React.FC<AiModelAdminPanelProps> = ({ roles }) =
         apiStyle: vals.apiStyle,
         baseUrl: vals.baseUrl,
         apiKey: vals.apiKey || undefined,
+        customHeaders: parseCustomHeadersText(vals.customHeadersText),
         proxyUrl: vals.proxyUrl || undefined
       });
       if (res.ok && res.models.length > 0) {
@@ -199,6 +221,7 @@ export const AiModelAdminPanel: React.FC<AiModelAdminPanelProps> = ({ roles }) =
         baseUrl: vals.baseUrl,
         model: vals.model,
         apiKey: vals.apiKey || undefined,
+        customHeaders: parseCustomHeadersText(vals.customHeadersText),
         sendApiKey: vals.sendApiKey,
         proxyUrl: vals.proxyUrl || undefined,
         temperature: vals.temperature
@@ -228,6 +251,8 @@ export const AiModelAdminPanel: React.FC<AiModelAdminPanelProps> = ({ roles }) =
         model: vals.model,
         apiKey: vals.apiKey || undefined,
         clearApiKey: Boolean(vals.clearApiKey),
+        customHeaders: parseCustomHeadersText(vals.customHeadersText),
+        clearCustomHeaders: Boolean(vals.clearCustomHeaders),
         sendApiKey: Boolean(vals.sendApiKey),
         temperature: Number(vals.temperature ?? 0.2),
         contextTokens: Number(vals.contextTokens ?? 0),
@@ -448,6 +473,18 @@ export const AiModelAdminPanel: React.FC<AiModelAdminPanelProps> = ({ roles }) =
               onChange={(vals) => setPolicy((p) => ({ ...p, allowedEnvTiers: vals as string[] }))}
             />
           </Form.Item>
+          <Form.Item label="主模型失败时自动切换的备用模型">
+            <Select
+              allowClear
+              style={{ maxWidth: 360 }}
+              placeholder="不启用（失败后回退内置规则引擎）"
+              value={policy.fallbackModelId || undefined}
+              onChange={(v) => setPolicy((p) => ({ ...p, fallbackModelId: v || '' }))}
+              options={models
+                .filter((m) => m.enabled)
+                .map((m) => ({ value: m.id, label: `${m.name} (${m.model})${m.isDefault ? ' · 默认' : ''}` }))}
+            />
+          </Form.Item>
           <Form.Item label="全局系统指令 (System Prompt)">
             <Input.TextArea
               rows={3}
@@ -549,6 +586,26 @@ export const AiModelAdminPanel: React.FC<AiModelAdminPanelProps> = ({ roles }) =
             />
           </Form.Item>
 
+          <Form.Item
+            name="customHeadersText"
+            label={
+              <Space size={6} wrap>
+                <span>自定义请求头 (Vault 加密，每行一条 Header: Value)</span>
+                {(editing?.customHeaderKeys || []).map((k) => (
+                  <Tag key={k} color="cyan" style={{ margin: 0 }}>
+                    {k}
+                  </Tag>
+                ))}
+              </Space>
+            }
+          >
+            <Input.TextArea
+              rows={2}
+              className="qs-mono"
+              placeholder={'X-Tenant-Id: acme\nOpenAI-Organization: org-xxx'}
+            />
+          </Form.Item>
+
           <Space wrap size={20}>
             <Form.Item name="enabled" label="启用" valuePropName="checked" style={{ marginBottom: 0 }}>
               <Switch />
@@ -561,6 +618,11 @@ export const AiModelAdminPanel: React.FC<AiModelAdminPanelProps> = ({ roles }) =
             </Form.Item>
             {editing?.hasApiKey && (
               <Form.Item name="clearApiKey" label="清除已存密钥" valuePropName="checked" style={{ marginBottom: 0 }}>
+                <Switch />
+              </Form.Item>
+            )}
+            {editing?.hasCustomHeaders && (
+              <Form.Item name="clearCustomHeaders" label="清除自定义头" valuePropName="checked" style={{ marginBottom: 0 }}>
                 <Switch />
               </Form.Item>
             )}

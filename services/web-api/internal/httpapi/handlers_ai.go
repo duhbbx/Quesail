@@ -128,10 +128,11 @@ type aiChatTurn struct {
 }
 
 type aiContextMeta struct {
-	TablesCount  int    `json:"tablesCount"`
-	HasExplain   bool   `json:"hasExplain"`
-	Dialect      string `json:"dialect"`
-	AutoEnriched bool   `json:"autoEnriched"`
+	TablesCount   int    `json:"tablesCount"`
+	HasExplain    bool   `json:"hasExplain"`
+	Dialect       string `json:"dialect"`
+	AutoEnriched  bool   `json:"autoEnriched"`
+	RedactedCount int    `json:"redactedCount,omitempty"`
 }
 
 var (
@@ -619,115 +620,46 @@ func buildLocalCopilotReply(mode, dialect, prompt, currentSQL, errorText, schema
 
 func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 	p, _ := rbac.FromContext(r.Context())
-	aiPolicy := s.loadAIPolicy(r.Context())
-	if !aiPolicy.Enabled {
-		writeError(w, http.StatusForbidden, "ai_disabled", "管理员已关闭全局 AI 助手功能")
-		return
-	}
-	var req struct {
-		AssetID          string       `json:"assetId"`
-		Database         string       `json:"database"`
-		Schema           string       `json:"schema"`
-		Mode             string       `json:"mode"` // chat | generate_sql | explain | optimize | fix_error
-		Prompt           string       `json:"prompt"`
-		CurrentSQL       string       `json:"currentSql"`
-		ErrorText        string       `json:"errorText"`
-		SchemaSummary    string       `json:"schemaSummary"`
-		ExplainPlan      string       `json:"explainPlan"`
-		ModelID          string       `json:"modelId"`
-		History          []aiChatTurn `json:"history"`
-		AutoFetchContext *bool        `json:"autoFetchContext"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+	prep, errStatus, errCode, errMsg := s.prepareAIChatExecution(r, p)
+	if errStatus != 0 {
+		writeError(w, errStatus, errCode, errMsg)
 		return
 	}
 
-	var assetPtr *db.Asset
-	if strings.TrimSpace(req.AssetID) != "" {
-		if asset, err := s.store.GetAssetByID(r.Context(), strings.TrimSpace(req.AssetID)); err == nil && asset.ID != "" {
-			assetPtr = &asset
+	candidates := make([]AIModelProfile, 0, 2)
+	if primary, ok := s.resolveUsableAIModel(r.Context(), p, prep.req.ModelID); ok && primary.BaseURL != "" {
+		candidates = append(candidates, primary)
+		if fb, ok := s.resolveFallbackAIModel(r.Context(), p, primary.ID, prep.policy); ok {
+			candidates = append(candidates, fb)
 		}
-	}
-	autoFetch := true
-	if req.AutoFetchContext != nil {
-		autoFetch = *req.AutoFetchContext
-	}
-	if !aiPolicy.AllowSchemaAutoEnrich {
-		autoFetch = false
-	}
-	if assetPtr != nil {
-		if !aiEnvTierAllowed(aiPolicy, assetPtr.EnvTier) {
-			autoFetch = false
-		}
-		mcpPol := s.loadMCPPolicy(r.Context())
-		if cp, ok := mcpPol.ConnectionPolicies[assetPtr.ID]; ok && cp.AllowAIContext != nil && !*cp.AllowAIContext {
-			autoFetch = false
-		}
-	}
-	explainInput := req.ExplainPlan
-	if !aiPolicy.AllowExplainAutoEnrich {
-		explainInput = ""
-	}
-	enrichedSummary, enrichedExplain, ctxMeta := s.enrichAIContext(
-		r.Context(), p, assetPtr, req.Database, req.Schema, req.Mode, req.CurrentSQL, req.Prompt, req.SchemaSummary, explainInput, autoFetch,
-	)
-	if !aiPolicy.AllowExplainAutoEnrich {
-		enrichedExplain = ""
-		ctxMeta.HasExplain = false
 	}
 
 	fallbackReason := ""
-	if profile, ok := s.resolveUsableAIModel(r.Context(), p, req.ModelID); ok && profile.BaseURL != "" {
+	primaryName := ""
+	for idx, profile := range candidates {
+		if idx == 0 {
+			primaryName = firstString(profile.Name, profile.Model)
+		}
 		var apiKey string
 		if profile.APIKeyEnc != "" {
 			if rawKey, err := s.vault.Decrypt(profile.APIKeyEnc); err == nil {
 				apiKey = string(rawKey)
 			}
 		}
-		sysPrompt := fmt.Sprintf("你是 Quesail 数据库平台的资深 DBA 与 SQL 助手。当前目标方言：%s，数据库：%s，Schema：%s。请用简洁中文回答；如果给出了可执行 SQL 或 DDL，请放在 ```sql 代码块中。\n已知表结构摘要：\n%s\n%s",
-			ctxMeta.Dialect,
-			firstString(req.Database, "-"),
-			firstString(req.Schema, "-"),
-			truncateStr(enrichedSummary, 3500),
-			func() string {
-				if enrichedExplain == "" {
-					return ""
-				}
-				return "\n当前 SQL 执行计划 (EXPLAIN)：\n" + truncateStr(enrichedExplain, 2500)
-			}(),
-		)
-		if strings.TrimSpace(aiPolicy.GlobalSystemPrompt) != "" {
-			sysPrompt = strings.TrimSpace(aiPolicy.GlobalSystemPrompt) + "\n\n" + sysPrompt
-		}
-		messages := make([]map[string]string, 0, 8)
-		hist := req.History
-		if len(hist) > 6 {
-			hist = hist[len(hist)-6:]
-		}
-		for _, turn := range hist {
-			role := strings.ToLower(strings.TrimSpace(turn.Role))
-			content := strings.TrimSpace(turn.Content)
-			if (role == "user" || role == "assistant") && content != "" {
-				messages = append(messages, map[string]string{
-					"role":    role,
-					"content": truncateStr(content, 1500),
-				})
-			}
-		}
-		userPrompt := fmt.Sprintf("模式：%s\n用户需求：%s\n\n当前 SQL：\n%s\n\n报错信息：\n%s",
-			firstString(req.Mode, "chat"), req.Prompt, truncateStr(req.CurrentSQL, 3000), truncateStr(req.ErrorText, 1200))
-		messages = append(messages, map[string]string{"role": "user", "content": userPrompt})
-
-		replyText, callErr := callLLMProvider(r.Context(), profile, apiKey, sysPrompt, messages, profile.OutputTokens)
+		customHeaders := s.decryptModelCustomHeaders(profile)
+		replyText, callErr := callLLMProviderWithRetry(r.Context(), profile, apiKey, customHeaders, prep.sysPrompt, prep.messages, profile.OutputTokens)
 		if callErr == nil && strings.TrimSpace(replyText) != "" {
-			writeJSON(w, http.StatusOK, map[string]any{
+			res := map[string]any{
 				"reply":        replyText,
 				"suggestedSql": extractSQLBlock(replyText),
 				"provider":     firstString(profile.Name, profile.Model),
 				"modelId":      profile.ID,
-				"context":      ctxMeta,
-			})
+				"context":      prep.ctxMeta,
+			}
+			if idx > 0 && primaryName != "" {
+				res["fallbackFrom"] = primaryName
+			}
+			writeJSON(w, http.StatusOK, res)
 			return
 		}
 		if callErr != nil {
@@ -735,12 +667,12 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	reply, suggestedSQL := buildLocalCopilotReply(req.Mode, ctxMeta.Dialect, req.Prompt, req.CurrentSQL, req.ErrorText, enrichedSummary, enrichedExplain)
+	reply, suggestedSQL := buildLocalCopilotReply(prep.req.Mode, prep.ctxMeta.Dialect, prep.req.Prompt, prep.req.CurrentSQL, prep.req.ErrorText, prep.enrichedSummary, prep.enrichedExplain)
 	res := map[string]any{
 		"reply":        reply,
 		"suggestedSql": suggestedSQL,
 		"provider":     "quesail-builtin-copilot",
-		"context":      ctxMeta,
+		"context":      prep.ctxMeta,
 	}
 	if fallbackReason != "" {
 		res["fallbackReason"] = fallbackReason

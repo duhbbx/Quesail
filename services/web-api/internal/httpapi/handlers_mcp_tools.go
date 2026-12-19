@@ -90,6 +90,7 @@ var mcpToolCatalog = []mcpToolSpec{
 			"database":   map[string]any{"type": "string"},
 			"schema":     map[string]any{"type": "string"},
 			"sql":        map[string]any{"type": "string"},
+			"confirmed":  map[string]any{"type": "boolean", "description": "策略开启写前确认时的显式确认标记"},
 		}, "connection", "sql"),
 	},
 	{
@@ -101,6 +102,7 @@ var mcpToolCatalog = []mcpToolSpec{
 			"database":   map[string]any{"type": "string"},
 			"schema":     map[string]any{"type": "string"},
 			"sql":        map[string]any{"type": "string"},
+			"confirmed":  map[string]any{"type": "boolean", "description": "策略开启写前确认时的显式确认标记"},
 		}, "connection", "sql"),
 	},
 	{
@@ -163,6 +165,68 @@ func (s *Server) visibleMCPToolDefinitions(pol MCPPolicyConfig, tokenMaxPerm str
 		})
 	}
 	return out
+}
+
+func countSQLStatements(sqlText string) int {
+	n := len(sqlText)
+	count := 0
+	hasToken := false
+	for i := 0; i < n; i++ {
+		ch := sqlText[i]
+		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+			continue
+		}
+		// Line comment --
+		if ch == '-' && i+1 < n && sqlText[i+1] == '-' {
+			i += 2
+			for i < n && sqlText[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		// Block comment /* ... */
+		if ch == '/' && i+1 < n && sqlText[i+1] == '*' {
+			i += 2
+			for i+1 < n && !(sqlText[i] == '*' && sqlText[i+1] == '/') {
+				i++
+			}
+			i++
+			continue
+		}
+		// Quoted strings/identifiers: '...', "...", `...`
+		if ch == '\'' || ch == '"' || ch == '`' {
+			hasToken = true
+			quote := ch
+			i++
+			for i < n {
+				if sqlText[i] == '\\' && quote != '"' && i+1 < n {
+					i += 2
+					continue
+				}
+				if sqlText[i] == quote {
+					if i+1 < n && sqlText[i+1] == quote {
+						i += 2
+						continue
+					}
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if ch == ';' {
+			if hasToken {
+				count++
+				hasToken = false
+			}
+			continue
+		}
+		hasToken = true
+	}
+	if hasToken {
+		count++
+	}
+	return count
 }
 
 func findMCPToolSpec(name string) (mcpToolSpec, bool) {
@@ -458,6 +522,11 @@ func (s *Server) executeMCPTool(
 		if sqlText == "" {
 			return fail("error", "MISSING_ARG", "sql 不能为空")
 		}
+		if stmtLimit := pol.QueryStatementLimit; stmtLimit > 0 {
+			if stmtCount := countSQLStatements(sqlText); stmtCount > stmtLimit {
+				return fail("denied", "STATEMENT_LIMIT_EXCEEDED", fmt.Sprintf("单次查询最多允许 %d 条语句，当前检测到 %d 条", stmtLimit, stmtCount))
+			}
+		}
 		if isWriteStatement(sqlText) || isDDLStatement(sqlText) {
 			return fail("denied", "READ_ONLY_QUERY", "quesail_query 仅允许只读查询；写入请使用 quesail_execute 或 quesail_propose_sql")
 		}
@@ -496,7 +565,18 @@ func (s *Server) executeMCPTool(
 		if sqlText == "" {
 			return fail("error", "MISSING_ARG", "sql 不能为空")
 		}
+		if stmtLimit := pol.QueryStatementLimit; stmtLimit > 0 {
+			if stmtCount := countSQLStatements(sqlText); stmtCount > stmtLimit {
+				return fail("denied", "STATEMENT_LIMIT_EXCEEDED", fmt.Sprintf("单次执行最多允许 %d 条语句，当前检测到 %d 条", stmtLimit, stmtCount))
+			}
+		}
 		isDDL := isDDLStatement(sqlText)
+		if (isDDL || isWriteStatement(sqlText)) && pol.RequireWriteConfirmation {
+			confirmed, _ := args["confirmed"].(bool)
+			if !confirmed {
+				return fail("denied", "WRITE_CONFIRMATION_REQUIRED", "策略已开启写前确认：请先向用户确认变更影响后携带 confirmed=true 重试，或改用 quesail_propose_sql 提交变更工单")
+			}
+		}
 		if isDDL && mcpPermRank(eff.Effective) < mcpPermRank("full_access") {
 			return fail("denied", "DDL_PERMISSION_DENIED", "执行 DDL 需要完全访问 (full_access) 权限；请改用 quesail_propose_sql 提交审批工单")
 		}
