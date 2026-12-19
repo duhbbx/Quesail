@@ -234,3 +234,49 @@ func TestEnterpriseNextERModelLOBEdgeAndAIOps(t *testing.T) {
 	}
 	_ = httptest.NewRequest // keep import clean if needed
 }
+
+func TestDataTasksExportsAndScheduledSQLRoutes(t *testing.T) {
+	mockW := &worker.MockClient{}
+	ts, _, _ := setupTestServerWithMock(t, mockW)
+	token, srcID, _ := bootstrapAndCreateTwoAssets(t, ts, false, "dev")
+	client := ts.Client()
+
+	for _, p := range []string{"/api/v1/workbench/exports", "/api/v1/exports"} {
+		resp, raw := doJSON(t, client, http.MethodGet, ts.URL+p, token, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s failed (%d): %s", p, resp.StatusCode, string(raw))
+		}
+	}
+
+	for _, p := range []string{"/api/v1/workbench/scheduled-sql", "/api/v1/scheduled-sql"} {
+		resp, raw := doJSON(t, client, http.MethodGet, ts.URL+p, token, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s failed (%d): %s", p, resp.StatusCode, string(raw))
+		}
+	}
+
+	resp, raw := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/scheduled-sql", token, map[string]any{
+		"name":      "daily_check",
+		"isEnabled": true,
+		"assetId":   srcID,
+		"sql":       "SELECT 1",
+		"cronExpr":  "0 8 * * *",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/v1/scheduled-sql failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var out struct {
+		Item struct {
+			Name      string `json:"name"`
+			JobName   string `json:"jobName"`
+			IsEnabled bool   `json:"isEnabled"`
+			Enabled   bool   `json:"enabled"`
+		} `json:"item"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("unmarshal scheduled sql item: %v", err)
+	}
+	if out.Item.Name != "daily_check" || out.Item.JobName != "daily_check" || !out.Item.IsEnabled || !out.Item.Enabled {
+		t.Fatalf("unexpected scheduled sql response: %+v", out.Item)
+	}
+}

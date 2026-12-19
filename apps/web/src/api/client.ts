@@ -2457,7 +2457,7 @@ export const api = {
 
   // Async Masked Exports & Scheduled SQL
   listExports: async (): Promise<{ items: ExportJobItem[] }> =>
-    ensureItems(await request<{ items?: ExportJobItem[] | null }>('/exports', { method: 'GET' })),
+    ensureItems(await request<{ items?: ExportJobItem[] | null }>('/workbench/exports', { method: 'GET' })),
 
   createExport: async (payload: {
     assetId: string;
@@ -2465,7 +2465,7 @@ export const api = {
     sql: string;
     format: 'csv' | 'jsonl' | 'sql';
   }): Promise<ExportJobItem> => {
-    const raw = await request<RawRecord>('/exports', {
+    const raw = await request<RawRecord>(`/workbench/${encodeURIComponent(payload.assetId)}/exports`, {
       method: 'POST',
       body: JSON.stringify(payload)
     });
@@ -2487,7 +2487,7 @@ export const api = {
     const doFetch = async (token: string | null) => {
       const headers = new Headers();
       if (token) headers.set('Authorization', `Bearer ${token}`);
-      return fetch(`/api/v1/exports/${encodeURIComponent(jobId)}/download`, {
+      return fetch(`/api/v1/workbench/exports/${encodeURIComponent(jobId)}/download`, {
         method: 'GET',
         headers,
         credentials: 'include'
@@ -2514,12 +2514,12 @@ export const api = {
   },
 
   listScheduledSql: async (): Promise<{ items: ScheduledSqlTask[] }> =>
-    ensureItems(await request<{ items?: ScheduledSqlTask[] | null }>('/scheduled-sql', { method: 'GET' })),
+    ensureItems(await request<{ items?: ScheduledSqlTask[] | null }>('/workbench/scheduled-sql', { method: 'GET' })),
 
   saveScheduledSql: async (
     payload: Partial<ScheduledSqlTask> & { name: string; assetId: string; sql: string; cronExpr: string }
   ): Promise<ScheduledSqlTask> => {
-    const raw = await request<RawRecord>('/scheduled-sql', {
+    const raw = await request<RawRecord>('/workbench/scheduled-sql', {
       method: 'POST',
       body: JSON.stringify(payload)
     });
@@ -2527,10 +2527,10 @@ export const api = {
   },
 
   deleteScheduledSql: (id: string) =>
-    request<{ deleted?: boolean }>(`/scheduled-sql/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    request<{ deleted?: boolean }>(`/workbench/scheduled-sql/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   runScheduledSql: (id: string) =>
-    request<ScheduledSqlRunResult>(`/scheduled-sql/${encodeURIComponent(id)}/run`, { method: 'POST' }),
+    request<ScheduledSqlRunResult>(`/workbench/scheduled-sql/${encodeURIComponent(id)}/run`, { method: 'POST' }),
 
   // NoSQL / MQ Inspector (MongoDB / Kafka / ZooKeeper / ClickHouse)
   nosqlInspect: (

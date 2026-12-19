@@ -56,7 +56,7 @@
     "apps/web/src/components/workbench/CatalogTreePane.tsx": 3238,
     "apps/web/src/components/workbench/ConfigWorkbenchTabView.tsx": 1539,
     "apps/web/src/components/workbench/DataGeneratorTabView.tsx": 1378,
-    "apps/web/src/components/workbench/DataTasksTabView.tsx": 1341,
+    "apps/web/src/components/workbench/DataTasksTabView.tsx": 1323,
     "apps/web/src/components/workbench/EsWorkbenchTabView.tsx": 1208,
     "apps/web/src/components/workbench/MongoWorkbenchTabView.tsx": 1802,
     "apps/web/src/components/workbench/QueryTabView.tsx": 2741,

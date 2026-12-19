@@ -48,7 +48,7 @@ import type {
   StegoWatermarkDecodeResult,
   TableDetailResponse
 } from '../../types/api';
-import { canWriteAssetDirectly } from '../../utils/engineProfiles';
+import { canWriteAssetDirectly, resolveEngineProfile } from '../../utils/engineProfiles';
 import { formatQualifiedSqlName, quoteSqlIdentifier } from '../../utils/sqlIdentifiers';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { EnvBadge } from '../EnvBadge';
@@ -77,6 +77,10 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
 }) => {
   const { themeSpec, envPolicies, hasCapability, openTicketModal } = useApp();
   const c = themeSpec.colors;
+  const [activeSubTab, setActiveSubTab] = useState('exports');
+  const sqlAssets = useMemo(() => dbAssets.filter((a) => resolveEngineProfile(a).supportsSqlTools), [dbAssets]);
+  const initialSqlAsset = sqlAssets.find((a) => a.id === defaultAssetId) || sqlAssets[0];
+  const initialSqlDb = initialSqlAsset && initialSqlAsset.id === defaultAssetId ? (defaultDatabase || initialSqlAsset.dbName || '') : (initialSqlAsset?.dbName || '');
 
   // Sub-tab 1: Async Masked Export Center
   const [exportsLoading, setExportsLoading] = useState(false);
@@ -102,15 +106,16 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
   const [schedForm] = Form.useForm();
 
   // Sub-tab 3: Object Dependency Lineage
-  const [depAssetId, setDepAssetId] = useState<string>(defaultAssetId || dbAssets[0]?.id || '');
-  const [depDatabase, setDepDatabase] = useState<string>(defaultDatabase || dbAssets[0]?.dbName || '');
+  const [depAssetId, setDepAssetId] = useState<string>(initialSqlAsset?.id || '');
+  const [depDatabase, setDepDatabase] = useState<string>(initialSqlDb);
   const [depLoading, setDepLoading] = useState(false);
   const [depData, setDepData] = useState<DependenciesResponse | null>(null);
   const [depFilter, setDepFilter] = useState('');
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
+  const depAutoLoadedRef = useRef('');
 
   // Sub-tab 4: Data Archiving & TTL Cleanup Wizard
-  const [archAssetId, setArchAssetId] = useState<string>(defaultAssetId || dbAssets[0]?.id || '');
+  const [archAssetId, setArchAssetId] = useState<string>(initialSqlAsset?.id || '');
   const [archTables, setArchTables] = useState<TableDetailResponse[]>([]);
   const [archTableName, setArchTableName] = useState<string>('');
   const [archTimeCol, setArchTimeCol] = useState<string>('');
@@ -127,18 +132,15 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
   const archAbortRef = useRef(false);
 
   const archAsset = useMemo(
-    () => dbAssets.find((a) => a.id === archAssetId) || dbAssets[0] || null,
-    [dbAssets, archAssetId]
+    () => sqlAssets.find((a) => a.id === archAssetId) || sqlAssets[0] || null,
+    [sqlAssets, archAssetId]
   );
 
-  const activeArchTable = useMemo(
-    () => archTables.find((t) => t.table === archTableName) || archTables[0] || null,
-    [archTables, archTableName]
-  );
+  const activeArchTable = useMemo(() => archTables.find((t) => t.table === archTableName) || archTables[0] || null, [archTables, archTableName]);
 
   useEffect(() => {
-    if (!archAsset) {
-      setArchTables([]);
+    if (activeSubTab !== 'archive' || !archAsset) {
+      if (!archAsset) setArchTables([]);
       return;
     }
     let active = true;
@@ -146,19 +148,11 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
       .then((res) => {
         if (!active) return;
         setArchTables(res.details);
-        if (res.details[0]) {
-          setArchTableName(res.details[0].table);
-        } else {
-          setArchTableName('');
-        }
+        setArchTableName(res.details[0]?.table || '');
       })
-      .catch(() => {
-        if (active) setArchTables([]);
-      });
-    return () => {
-      active = false;
-    };
-  }, [archAsset]);
+      .catch(() => { if (active) setArchTables([]); });
+    return () => { active = false; };
+  }, [activeSubTab, archAsset]);
 
   useEffect(() => {
     if (!activeArchTable) {
@@ -349,29 +343,33 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
     }
   }, []);
 
+  const depAsset = useMemo(() => sqlAssets.find((a) => a.id === depAssetId) || null, [sqlAssets, depAssetId]);
+
   const loadDependencies = useCallback(async (assetId?: string, db?: string) => {
     const targetId = assetId || depAssetId;
     if (!targetId) return;
+    depAutoLoadedRef.current = targetId;
     setDepLoading(true);
     try {
       const res = await api.getObjectDependencies(targetId, db !== undefined ? db : depDatabase);
       setDepData(res);
       setFocusedNodeId(res.nodes[0]?.id || null);
     } catch (err) {
-      showErrorModal({ key: `data-tasks-deps:${targetId}`, title: '加载对象依赖血缘失败', error: err });
-    } finally {
-      setDepLoading(false);
-    }
-  }, [depAssetId, depDatabase]);
+      showErrorModal({ key: `data-tasks-deps:${targetId}`, title: '加载对象依赖血缘失败', error: err, asset: sqlAssets.find((a) => a.id === targetId) || null });
+    } finally { setDepLoading(false); }
+  }, [depAssetId, depDatabase, sqlAssets]);
 
   useEffect(() => {
     void loadExports();
     void loadScheduled();
-    if (depAssetId) {
-      void loadDependencies(depAssetId, depDatabase);
-    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (activeSubTab === 'dependencies' && depAssetId && depAutoLoadedRef.current !== depAssetId && !depLoading) {
+      void loadDependencies(depAssetId, depDatabase);
+    }
+  }, [activeSubTab, depAssetId, depDatabase, depLoading, loadDependencies]);
 
   const openCreateSchedModal = () => {
     setEditingTask(null);
@@ -429,16 +427,13 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
     return { upstream, downstream };
   }, [depData, focusedNodeId]);
 
-  const depAsset = useMemo(
-    () => dbAssets.find((a) => a.id === depAssetId) || null,
-    [dbAssets, depAssetId]
-  );
-
   return (
     <div className="qs-flat-pane">
       <Tabs
         className="qs-workbench-tabs qs-workbench-tabs--inner qs-workbench-tabs--scroll"
         size="small"
+        activeKey={activeSubTab}
+        onChange={setActiveSubTab}
         style={{ flex: 1, minHeight: 0 }}
         items={[
           {
@@ -713,23 +708,16 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
                 >
                   <Space wrap size={8}>
                     <Select
-                      size="small"
-                      showSearch
-                      optionFilterProp="label"
-                      popupMatchSelectWidth={false}
-                      style={{ width: 240 }}
-                      value={depAssetId}
+                      size="small" showSearch optionFilterProp="label" popupMatchSelectWidth={false} style={{ width: 240 }}
+                      value={depAssetId || undefined} placeholder="选择 SQL 数据源"
                       onChange={(id) => {
                         setDepAssetId(id);
-                        const a = dbAssets.find((x) => x.id === id);
+                        const a = sqlAssets.find((x) => x.id === id);
                         const nextDb = a?.dbName || '';
                         setDepDatabase(nextDb);
                         void loadDependencies(id, nextDb);
                       }}
-                      options={dbAssets.map((a) => ({
-                        value: a.id,
-                        label: `${a.assetName} (${a.driverKey})`
-                      }))}
+                      options={sqlAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.driverKey})` }))}
                     />
                     {depAsset && <EnvBadge env={depAsset.envTier} />}
                     <Input
@@ -918,15 +906,9 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
                   }}
                 >
                   <Select
-                    size="small"
-                    showSearch
-                    optionFilterProp="label"
-                    popupMatchSelectWidth={false}
-                    style={{ width: 220 }}
-                    value={archAsset?.id}
-                    onChange={setArchAssetId}
-                    placeholder="选择数据源"
-                    options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.driverKey})` }))}
+                    size="small" showSearch optionFilterProp="label" popupMatchSelectWidth={false} style={{ width: 220 }}
+                    value={archAsset?.id} onChange={setArchAssetId} placeholder="选择 SQL 数据源"
+                    options={sqlAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.driverKey})` }))}
                   />
                   <Select
                     size="small"
