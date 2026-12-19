@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Empty, Input, Modal, Space, Spin, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Empty, Input, Modal, Space, Spin, Table, Tabs, Tag, Typography } from 'antd';
 import { CodeOutlined, SearchOutlined } from '@ant-design/icons';
 import { sqlKernelApi, type FindUsagesResponse, type ObjectUsageItem } from '../../api/sqlKernelClient';
 import { showErrorModal } from '../ErrorDialog';
+import { ColumnLineageTab } from './ColumnLineageTab';
 
 interface FindUsagesModalProps {
   open: boolean;
@@ -89,93 +90,117 @@ export const FindUsagesModal: React.FC<FindUsagesModalProps> = ({
         <Button onClick={onClose}>关闭</Button>
       }
     >
-      <Space direction="vertical" size={12} style={{ width: '100%' }}>
-        <Space.Compact style={{ width: '100%' }}>
-          <Input
-            placeholder="可选：进一步限定列名 (columnName)"
-            value={colFilter}
-            onChange={(e) => setColFilter(e.target.value)}
-            onPressEnter={() => void runSearch()}
-          />
-          <Button type="primary" icon={<SearchOutlined />} loading={loading} onClick={() => void runSearch()}>
-            重新扫描
-          </Button>
-        </Space.Compact>
+      <Tabs
+        size="small"
+        items={[
+          {
+            key: 'usages',
+            label: '全部引用',
+            children: (
+              <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                <Space.Compact style={{ width: '100%' }}>
+                  <Input
+                    placeholder="可选：进一步限定列名 (columnName)"
+                    value={colFilter}
+                    onChange={(e) => setColFilter(e.target.value)}
+                    onPressEnter={() => void runSearch()}
+                  />
+                  <Button type="primary" icon={<SearchOutlined />} loading={loading} onClick={() => void runSearch()}>
+                    重新扫描
+                  </Button>
+                </Space.Compact>
 
-        {resp?.catalogNote && (
-          <Alert type="info" showIcon message={resp.catalogNote} />
-        )}
+                {resp?.catalogNote && (
+                  <Alert type="info" showIcon message={resp.catalogNote} />
+                )}
 
-        {resp && (
-          <Space wrap size={6}>
-            <Tag>共命中 {resp.totalCount} 处</Tag>
-            {Object.entries(SOURCE_META).map(([k, meta]) =>
-              countsBySource[k] ? (
-                <Tag key={k} color={meta.color}>
-                  {meta.label}: {countsBySource[k]}
-                </Tag>
-              ) : null
-            )}
-          </Space>
-        )}
+                {resp && (
+                  <Space wrap size={6}>
+                    <Tag>共命中 {resp.totalCount} 处</Tag>
+                    {Object.entries(SOURCE_META).map(([k, meta]) =>
+                      countsBySource[k] ? (
+                        <Tag key={k} color={meta.color}>
+                          {meta.label}: {countsBySource[k]}
+                        </Tag>
+                      ) : null
+                    )}
+                  </Space>
+                )}
 
-        <Spin spinning={loading}>
-          {!resp || resp.usages.length === 0 ? (
-            <Empty description="暂未在查询库、BI 看板、定时任务、发布单或数据库视图中发现引用" />
-          ) : (
-            <Table<ObjectUsageItem>
-              size="small"
-              rowKey={(r) => `${r.source}-${r.id}-${r.line}`}
-              pagination={{ pageSize: 8, hideOnSinglePage: true }}
-              dataSource={resp.usages}
-              columns={[
-                {
-                  title: '来源',
-                  dataIndex: 'source',
-                  width: 112,
-                  render: (src: ObjectUsageItem['source']) => {
-                    const meta = SOURCE_META[src] || { label: src, color: 'default' };
-                    return <Tag color={meta.color}>{meta.label}</Tag>;
-                  }
-                },
-                {
-                  title: '名称',
-                  dataIndex: 'title',
-                  width: 180,
-                  ellipsis: true
-                },
-                {
-                  title: '匹配片段',
-                  dataIndex: 'snippet',
-                  render: (snippet: string, row) => (
-                    <Typography.Text className="qs-mono" style={{ fontSize: 12 }} ellipsis={{ tooltip: snippet }}>
-                      L{row.line}: {snippet}
-                    </Typography.Text>
-                  )
-                },
-                {
-                  title: '操作',
-                  width: 96,
-                  render: (_, row) =>
-                    onOpenSqlSnippet ? (
-                      <Button
-                        size="small"
-                        type="link"
-                        icon={<CodeOutlined />}
-                        onClick={() => {
-                          onOpenSqlSnippet(row.snippet, `引用 · ${row.title}`);
-                          onClose();
-                        }}
-                      >
-                        查看
-                      </Button>
-                    ) : null
-                }
-              ]}
-            />
-          )}
-        </Spin>
-      </Space>
+                <Spin spinning={loading}>
+                  {!resp || resp.usages.length === 0 ? (
+                    <Empty description="暂未在查询库、BI 看板、定时任务、发布单或数据库视图中发现引用" />
+                  ) : (
+                    <Table<ObjectUsageItem>
+                      size="small"
+                      rowKey={(r) => `${r.source}-${r.id}-${r.line}`}
+                      pagination={{ pageSize: 8, hideOnSinglePage: true }}
+                      dataSource={resp.usages}
+                      columns={[
+                        {
+                          title: '来源',
+                          dataIndex: 'source',
+                          width: 112,
+                          render: (src: ObjectUsageItem['source']) => {
+                            const meta = SOURCE_META[src] || { label: src, color: 'default' };
+                            return <Tag color={meta.color}>{meta.label}</Tag>;
+                          }
+                        },
+                        {
+                          title: '名称',
+                          dataIndex: 'title',
+                          width: 180,
+                          ellipsis: true
+                        },
+                        {
+                          title: '匹配片段',
+                          dataIndex: 'snippet',
+                          render: (snippet: string, row) => (
+                            <Typography.Text className="qs-mono" style={{ fontSize: 12 }} ellipsis={{ tooltip: snippet }}>
+                              L{row.line}: {snippet}
+                            </Typography.Text>
+                          )
+                        },
+                        {
+                          title: '操作',
+                          width: 96,
+                          render: (_, row) =>
+                            onOpenSqlSnippet ? (
+                              <Button
+                                size="small"
+                                type="link"
+                                icon={<CodeOutlined />}
+                                onClick={() => {
+                                  onOpenSqlSnippet(row.snippet, `引用 · ${row.title}`);
+                                  onClose();
+                                }}
+                              >
+                                查看
+                              </Button>
+                            ) : null
+                        }
+                      ]}
+                    />
+                  )}
+                </Spin>
+              </Space>
+            )
+          },
+          {
+            key: 'lineage',
+            label: '列级血缘与爆炸半径',
+            children: (
+              <ColumnLineageTab
+                assetId={assetId}
+                tableName={objectName}
+                schema={schema}
+                database={database}
+                initialColumn={columnName}
+              />
+            )
+          }
+        ]}
+      />
     </Modal>
   );
 };

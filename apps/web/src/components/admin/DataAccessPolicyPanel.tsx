@@ -22,6 +22,7 @@ import { api } from '../../api/client';
 import type { AssetItem, DataAccessPolicy, RoleItem, UserItem } from '../../types/api';
 import { AssetSelect } from '../AssetSelect';
 import { showErrorModal } from '../ErrorDialog';
+import { RlsPoliciesTab } from './RlsPoliciesTab';
 
 interface DataAccessPolicyPanelProps {
   assets?: AssetItem[];
@@ -372,6 +373,9 @@ export const DataAccessPolicyPanel: React.FC<DataAccessPolicyPanelProps> = ({
           </Form.Item>
         </Form>
       </Modal>
+      <div style={{ marginTop: 16 }}>
+        <RlsPoliciesTab />
+      </div>
     </Card>
   );
 };

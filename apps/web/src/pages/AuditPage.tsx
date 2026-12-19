@@ -27,6 +27,8 @@ import {
   WarningOutlined
 } from '@ant-design/icons';
 import { api } from '../api/client';
+import { ComplianceReportTab } from '../components/audit/ComplianceReportTab';
+import { UebaAlertsTab } from '../components/audit/UebaAlertsTab';
 import { useI18n } from '../i18n';
 import type {
   AuditChainVerifyReport,
@@ -697,6 +699,16 @@ export const AuditPage: React.FC = () => {
                 </Card>
               </Space>
             )
+          },
+          {
+            key: 'ueba',
+            label: 'UEBA 异常监测',
+            children: <UebaAlertsTab />
+          },
+          {
+            key: 'compliance',
+            label: '合规举证报告',
+            children: <ComplianceReportTab />
           }
         ]}
       />

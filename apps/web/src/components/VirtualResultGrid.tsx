@@ -18,6 +18,7 @@ import {
 import { Button, Empty, Space, Tag, Tooltip, Typography, message } from 'antd';
 import type { QueryResultResponse } from '../types/api';
 import { computeAutoColumnWidth } from '../utils/tableColumnSizing';
+import { ColumnProfileBar } from './ColumnProfileBar';
 
 interface VirtualResultGridProps {
   result: QueryResultResponse | null;
@@ -327,6 +328,13 @@ export const VirtualResultGrid: React.FC<VirtualResultGridProps> = ({ result, on
 
   return (
     <div style={{ height: '100%', width: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+      {selectedColName && (
+        <ColumnProfileBar
+          result={result}
+          columnName={selectedColName}
+          onClose={() => setSelectedColName(null)}
+        />
+      )}
       <div
         ref={parentRef}
         style={{

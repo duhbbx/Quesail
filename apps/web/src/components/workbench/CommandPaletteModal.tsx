@@ -57,6 +57,12 @@ interface CommandPaletteModalProps {
       | 'migration'
       | 'data_tasks'
       | 'nosql_mq'
+      | 'sql_notebook'
+      | 'local_file_analytics'
+      | 'bi_reports'
+      | 'datalake_browser'
+      | 'olap_ops'
+      | 'online_ddl'
   ) => void;
   onOpenSshOps?: () => void;
   onOpenAi?: () => void;
@@ -196,6 +202,46 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           subtitle: '统一巡检集群状态、索引与配置中心元数据',
           icon: <RadarChartOutlined style={{ color: themeSpec.colors.accent }} />,
           run: () => onOpenTool('infra_browser')
+        },
+        {
+          id: 'tool-sql-notebook',
+          category: '研发与分析',
+          title: '打开 SQL 笔记本',
+          subtitle: 'Markdown + 多 SQL Cell 交互式复盘与报告导出',
+          icon: <CodeOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('sql_notebook')
+        },
+        {
+          id: 'tool-local-file-analytics',
+          category: '研发与分析',
+          title: '打开本地文件 SQL 分析',
+          subtitle: '拖入 CSV / TSV / JSON 执行只读内存 SQL 关联分析',
+          icon: <TableOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('local_file_analytics')
+        },
+        {
+          id: 'tool-bi-reports',
+          category: '研发与分析',
+          title: '打开轻报表与 BI 看板',
+          subtitle: '参数化单图报表与 AI 生成多卡片仪表盘',
+          icon: <RadarChartOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('bi_reports')
+        },
+        {
+          id: 'tool-datalake',
+          category: '多模数据源',
+          title: '打开 S3 / MinIO 数据湖查询',
+          subtitle: '对象存储浏览与 DuckDB 零导入 Parquet/CSV 查询',
+          icon: <CloudServerOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('datalake_browser')
+        },
+        {
+          id: 'tool-olap-ops',
+          category: '多模数据源',
+          title: '打开 OLAP 运维面板 (ClickHouse / Doris / StarRocks)',
+          subtitle: '分区副本、Merge 队列、物化视图与导入作业监控',
+          icon: <RadarChartOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('olap_ops')
         }
       );
     }

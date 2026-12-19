@@ -103,6 +103,20 @@ async function main() {
   assert.equal(ana.status, 200, `file-analytics HTTP ${ana.status}: ${ana.text}`);
   assert.equal(ana.json?.rowCount, 2, `unexpected rowCount: ${ana.text}`);
   console.log('[smoke] PASS POST /api/v1/workbench/file-analytics/query');
+
+  // 9. Wave A–B endpoints smoke checks
+  for (const ep of [
+    '/api/v1/notebooks',
+    '/api/v1/governance/rls-policies',
+    '/api/v1/security/ueba/config',
+    '/api/v1/ai/runbooks/templates',
+    '/api/v1/bi/dashboards',
+    '/api/v1/datalake/connections'
+  ]) {
+    const r = await req(ep, { headers: authHeaders });
+    assert.equal(r.status, 200, `${ep} HTTP ${r.status}`);
+    console.log(`[smoke] PASS GET ${ep}`);
+  }
 }
 
 main().catch((err) => {

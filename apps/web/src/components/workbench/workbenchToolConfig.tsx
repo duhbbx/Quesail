@@ -60,6 +60,12 @@ export function renderWorkbenchTabIcon(kind: WorkspaceTabKind): React.ReactNode 
       return <RadarChartOutlined />;
     case 'local_file_analytics':
       return <TableOutlined />;
+    case 'sql_notebook':
+      return <FileTextOutlined />;
+    case 'datalake_browser':
+      return <CloudServerOutlined />;
+    case 'olap_ops':
+      return <RadarChartOutlined />;
     case 'nosql_mq':
       return <ClusterOutlined />;
     case 'mongo_workbench':

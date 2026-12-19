@@ -18,6 +18,7 @@ import { api } from '../../api/client';
 import { queryPortalApi, type QueryLibraryMeta } from '../../api/queryPortalClient';
 import { QueryTemplateRunnerModal } from './QueryTemplateRunnerModal';
 import { QueryVersionHistoryModal } from './QueryVersionHistoryModal';
+import { QueryGitSyncDrawer } from './QueryGitSyncDrawer';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
@@ -66,6 +67,7 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
   const [assetIdDraft, setAssetIdDraft] = useState<string | undefined>(undefined);
   const [visDraft, setVisDraft] = useState<'private' | 'team'>('team');
   const [sqlDraft, setSqlDraft] = useState('');
+  const [gitSyncOpen, setGitSyncOpen] = useState(false);
 
   const refreshFromServerAndLocal = useCallback(async () => {
     const localList = loadSavedQueries();
@@ -297,6 +299,9 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
                 </Button>
                 <Button size="small" icon={<DownloadOutlined />} onClick={handleExportAll}>
                   导出
+                </Button>
+                <Button size="small" onClick={() => setGitSyncOpen(true)}>
+                  Git 同步
                 </Button>
               </Space>
               <Segmented
@@ -550,6 +555,11 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
           />
         </>
       )}
+      <QueryGitSyncDrawer
+        open={gitSyncOpen}
+        onClose={() => setGitSyncOpen(false)}
+        onSynced={() => void refreshFromServerAndLocal()}
+      />
     </div>
   );
 };

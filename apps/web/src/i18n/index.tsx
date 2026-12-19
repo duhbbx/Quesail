@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useCallback, useMemo } from
 import zhCN from 'antd/locale/zh_CN';
 import enUS from 'antd/locale/en_US';
 import type { Locale } from 'antd/es/locale';
+import { EXTRA_I18N_MESSAGES } from './extraMessages';
 
 export type AppLanguage = 'zh_CN' | 'en_US';
 
@@ -299,8 +300,14 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const t = useCallback(
-    (key: TranslationKey, vars?: Record<string, string | number>) => {
-      let text: string = MESSAGES[lang][key] ?? MESSAGES.zh_CN[key] ?? key;
+    (key: TranslationKey | string, vars?: Record<string, string | number>) => {
+      const extraLoc = lang === 'en_US' ? 'en-US' : 'zh-CN';
+      let text: string =
+        (MESSAGES[lang] as Record<string, string>)[key] ??
+        EXTRA_I18N_MESSAGES[extraLoc]?.[key] ??
+        (MESSAGES.zh_CN as Record<string, string>)[key] ??
+        EXTRA_I18N_MESSAGES['zh-CN']?.[key] ??
+        key;
       if (vars) {
         for (const [k, v] of Object.entries(vars)) {
           text = text.replace(`{${k}}`, String(v));

@@ -333,6 +333,16 @@ func (s *Server) Handler() http.Handler {
 	s.registerRedisToolRoutes(mux)
 	s.registerSQLKernelExtRoutes(mux)
 	s.registerFileAnalyticsRoutes(mux)
+	s.registerNotebookRoutes(mux)
+	s.registerColumnLineageRoutes(mux)
+	s.registerQueryGitRoutes(mux)
+	s.registerRlsUebaRoutes(mux)
+	s.registerComplianceRoutes(mux)
+	s.registerAiRunbookRoutes(mux)
+	s.registerBiDashboardRoutes(mux)
+	s.registerSubsetMaskRoutes(mux)
+	s.registerDataLakeRoutes(mux)
+	s.registerOlapOpsRoutes(mux)
 
 	// Telemetry, Stability Concurrency Guard & JIT Auto-Revocation
 	mux.HandleFunc("GET /api/v1/telemetry/traces", s.rbac.Middleware("", s.handleListTelemetryTraces))

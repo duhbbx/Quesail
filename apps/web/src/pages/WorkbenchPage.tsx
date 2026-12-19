@@ -36,6 +36,9 @@ const DataTasksTabView = lazy(() => import('../components/workbench/DataTasksTab
 const OnlineDdlTabView = lazy(() => import('../components/workbench/OnlineDdlTabView').then((m) => ({ default: m.OnlineDdlTabView })));
 const BiReportsTabView = lazy(() => import('../components/workbench/BiReportsTabView').then((m) => ({ default: m.BiReportsTabView })));
 const LocalFileAnalyticsTabView = lazy(() => import('../components/workbench/LocalFileAnalyticsTabView').then((m) => ({ default: m.LocalFileAnalyticsTabView })));
+const SqlNotebookTabView = lazy(() => import('../components/workbench/SqlNotebookTabView').then((m) => ({ default: m.SqlNotebookTabView })));
+const DataLakeTabView = lazy(() => import('../components/workbench/DataLakeTabView').then((m) => ({ default: m.DataLakeTabView })));
+const OlapOpsTabView = lazy(() => import('../components/workbench/OlapOpsTabView').then((m) => ({ default: m.OlapOpsTabView })));
 import { renderWorkbenchTabIcon } from '../components/workbench/workbenchToolConfig';
 import { BreakGlassModal } from '../components/workbench/BreakGlassModal';
 import { WireProxyConnectModal } from '../components/workbench/WireProxyConnectModal';
@@ -73,7 +76,10 @@ export type WorkbenchToolId =
   | 'timeseries_workbench'
   | 'online_ddl'
   | 'bi_reports'
-  | 'local_file_analytics';
+  | 'local_file_analytics'
+  | 'sql_notebook'
+  | 'datalake_browser'
+  | 'olap_ops';
 
 const DRAFT_STORAGE_KEY = 'quesail_workbench_tabs_v1';
 const META_CACHE_STORAGE_KEY = 'quesail_meta_cache_v1';
@@ -920,7 +926,10 @@ export const WorkbenchPage: React.FC = () => {
         data_tasks: { key: 'tool:data_tasks', title: '数据任务与血缘' },
         online_ddl: { key: 'tool:online_ddl', title: '无锁 DDL 变更' },
         bi_reports: { key: 'tool:bi_reports', title: '轻报表看板' },
-        local_file_analytics: { key: 'tool:local_file_analytics', title: '本地文件 SQL 分析' }
+        local_file_analytics: { key: 'tool:local_file_analytics', title: '本地文件 SQL 分析' },
+        sql_notebook: { key: 'tool:sql_notebook', title: 'SQL 笔记本' },
+        datalake_browser: { key: 'tool:datalake_browser', title: 'S3 数据湖' },
+        olap_ops: { key: 'tool:olap_ops', title: 'OLAP 运维' }
       };
       openOrFocusTab({
         key: meta[tool].key,
@@ -1775,18 +1784,11 @@ export const WorkbenchPage: React.FC = () => {
                                 label: '数据任务与血缘',
                                 onClick: () => handleOpenTool('data_tasks')
                               },
-                              {
-                                key: 'bi_reports',
-                                icon: <RadarChartOutlined />,
-                                label: '参数化轻报表 (Mini BI)',
-                                onClick: () => handleOpenTool('bi_reports')
-                              },
-                              {
-                                key: 'local_file_analytics',
-                                icon: <TableOutlined />,
-                                label: '本地文件 SQL 分析',
-                                onClick: () => handleOpenTool('local_file_analytics')
-                              },
+                              { key: 'bi_reports', icon: <RadarChartOutlined />, label: '参数化轻报表 (Mini BI)', onClick: () => handleOpenTool('bi_reports') },
+                              { key: 'local_file_analytics', icon: <TableOutlined />, label: '本地文件 SQL 分析', onClick: () => handleOpenTool('local_file_analytics') },
+                              { key: 'sql_notebook', icon: <CodeOutlined />, label: 'SQL 笔记本', onClick: () => handleOpenTool('sql_notebook') },
+                              { key: 'datalake_browser', icon: <CloudServerOutlined />, label: 'S3 数据湖查询', onClick: () => handleOpenTool('datalake_browser') },
+                              { key: 'olap_ops', icon: <RadarChartOutlined />, label: 'OLAP 运维面板', onClick: () => handleOpenTool('olap_ops') },
                               {
                                 key: 'online_ddl',
                                 icon: <RocketOutlined />,
@@ -2145,6 +2147,12 @@ export const WorkbenchPage: React.FC = () => {
                     );
                   } else if (tb.kind === 'local_file_analytics') {
                     content = <LocalFileAnalyticsTabView />;
+                  } else if (tb.kind === 'sql_notebook') {
+                    content = <SqlNotebookTabView dbAssets={dbAssets} defaultAssetId={tabAsset?.id} />;
+                  } else if (tb.kind === 'datalake_browser') {
+                    content = <DataLakeTabView />;
+                  } else if (tb.kind === 'olap_ops') {
+                    content = <OlapOpsTabView dbAssets={dbAssets} defaultAssetId={tabAsset?.id} />;
                   } else if (tb.kind === 'online_ddl') {
                     content = (
                       <OnlineDdlTabView
