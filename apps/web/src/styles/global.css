@@ -959,3 +959,60 @@ body,
 .qs-toolbar-scroll::-webkit-scrollbar {
   display: none;
 }
+
+/* Global auto-fit & manually resizable Ant Design tables */
+.qs-table-enhanced .ant-table-content {
+  overflow-x: auto !important;
+}
+
+.qs-table-enhanced table {
+  table-layout: fixed;
+}
+
+.qs-table-enhanced .ant-table-thead > tr > th {
+  position: relative;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.qs-table-enhanced .ant-table-tbody > tr > td {
+  overflow: hidden;
+  overflow-wrap: break-word;
+}
+
+.qs-col-resize-handle {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  bottom: 0;
+  width: 7px;
+  cursor: col-resize;
+  z-index: 3;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.qs-col-resize-handle::after {
+  content: '';
+  position: absolute;
+  top: 18%;
+  bottom: 18%;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  border-radius: 1px;
+  background: transparent;
+  transition: background-color 0.12s ease;
+}
+
+.qs-col-resize-handle:hover::after,
+body.qs-col-resizing .qs-col-resize-handle:hover::after {
+  background: var(--qs-accent);
+}
+
+body.qs-col-resizing,
+body.qs-col-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}

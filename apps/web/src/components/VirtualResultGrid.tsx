@@ -11,6 +11,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { BarChartOutlined, CloseOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
 import { Button, Empty, Space, Tag, Tooltip, Typography } from 'antd';
 import type { QueryResultResponse } from '../types/api';
+import { computeAutoColumnWidth } from '../utils/tableColumnSizing';
 
 interface VirtualResultGridProps {
   result: QueryResultResponse | null;
@@ -133,9 +134,18 @@ export const VirtualResultGrid: React.FC<VirtualResultGridProps> = ({ result, on
             </Tooltip>
           </div>
         ),
-        size: col.includes('json') || col.includes('xml') || col.includes('yaml') || col.includes('payload') ? 230 : 145,
+        size: computeAutoColumnWidth(
+          col,
+          result.rows.slice(0, 80).map((r) => r[idx]),
+          {
+            headerExtraPx: Math.round(colType.length * 6.5) + (isMaskedCol ? 18 : 0) + 48,
+            cellExtraPx: 26,
+            minPx: 84,
+            maxPx: 460
+          }
+        ),
         minSize: 80,
-        maxSize: 520,
+        maxSize: 960,
         cell: (info) => {
           const v = info.getValue();
           if (v === null || v === undefined) {
@@ -215,7 +225,16 @@ export const VirtualResultGrid: React.FC<VirtualResultGridProps> = ({ result, on
                     <div
                       onMouseDown={header.getResizeHandler()}
                       onTouchStart={header.getResizeHandler()}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        table.setColumnSizing((prev) => {
+                          const next = { ...prev };
+                          delete next[header.column.id];
+                          return next;
+                        });
+                      }}
                       onClick={(e) => e.stopPropagation()}
+                      title="拖拽调整列宽，双击自适应"
                       className="qs-vgrid-resizer"
                     />
                   </th>

@@ -90,7 +90,7 @@ function buildPrefixTree(items: RedisKeyItem[]): PrefixTreeNode[] {
           isLeaf: true,
           icon: <KeyOutlined />,
           title: (
-            <Space size={6}>
+            <Space size={4}>
               <span className="qs-mono" style={{ fontSize: 12 }}>
                 {branch.segment}
               </span>
@@ -108,7 +108,7 @@ function buildPrefixTree(items: RedisKeyItem[]): PrefixTreeNode[] {
           icon: <FolderOutlined />,
           children,
           title: (
-            <Space size={6}>
+            <Space size={4}>
               <span style={{ fontWeight: 600, fontSize: 12 }}>{branch.segment}</span>
               <Typography.Text type="secondary" style={{ fontSize: 11 }}>
                 ({children.length})
@@ -627,7 +627,7 @@ export const RedisBrowserTabView: React.FC<RedisBrowserTabViewProps> = ({
                           Bounded SCAN
                         </Typography.Text>
                       </div>
-                      <div style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: listViewMode === 'tree' ? 6 : 0 }}>
+                      <div style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: listViewMode === 'tree' ? '4px 2px' : 0 }}>
                         {listViewMode === 'list' ? (
                           <Table
                             size="small"
@@ -667,6 +667,7 @@ export const RedisBrowserTabView: React.FC<RedisBrowserTabViewProps> = ({
                           />
                         ) : (
                           <Tree<PrefixTreeNode>
+                            className="qs-nav-tree"
                             showIcon
                             blockNode
                             defaultExpandAll={filteredKeys.length <= 40}

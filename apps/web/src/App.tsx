@@ -4,6 +4,7 @@ import { Button, ConfigProvider, Result, Spin } from 'antd';
 import { I18nProvider, useI18n } from './i18n';
 import { AppProvider, useApp } from './contexts/AppContext';
 import { buildAntdThemeConfig } from './themes/tokens';
+import { installGlobalTableEnhancer } from './utils/globalTableEnhancer';
 import { MainLayout } from './layouts/MainLayout';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { LoginPage } from './pages/LoginPage';
@@ -88,6 +89,8 @@ const ThemedRouter: React.FC = () => {
   const { themeSpec, user } = useApp();
   const { antdLocale } = useI18n();
   const antdThemeCfg = useMemo(() => buildAntdThemeConfig(themeSpec), [themeSpec]);
+
+  useEffect(() => installGlobalTableEnhancer(), []);
 
   useEffect(() => {
     const userLabel = user?.displayName?.trim() || user?.username?.trim();
