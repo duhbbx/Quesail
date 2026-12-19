@@ -7,7 +7,9 @@
 
 #include <QAbstractTableModel>
 #include <QAction>
+#include <QApplication>
 #include <QBrush>
+#include <QClipboard>
 #include <QColor>
 #include <QDateTime>
 #include <QFontDatabase>
@@ -532,10 +534,19 @@ DbMonitorPane::DbMonitorPane(const QVector<quesail::ConnectionProfile> *profiles
     auto *warnLayout = new QHBoxLayout(warningBar_);
     warnLayout->setContentsMargins(10, 5, 10, 5);
     warningLabel_ = new QLabel(warningBar_);
+    warningLabel_->setObjectName(QStringLiteral("dbMonitorWarningLabel"));
     warningLabel_->setTextFormat(Qt::PlainText);
+    warningLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
     warningLabel_->setWordWrap(true);
     warningLabel_->setStyleSheet(QStringLiteral("QLabel { color:%1; border:0; background:transparent; }").arg(pal.badgeTestFg));
     warnLayout->addWidget(warningLabel_, 1);
+    auto *copyWarningBtn = new Button(quesail::trText(QStringLiteral("复制")),
+                                      QStringLiteral("dbMonitorCopyWarning"), Icon::Copy, warningBar_);
+    connect(copyWarningBtn, &QToolButton::clicked, this, [this] {
+        if (auto *clipboard = QApplication::clipboard())
+            clipboard->setText(warningLabel_->text());
+    });
+    warnLayout->addWidget(copyWarningBtn, 0, Qt::AlignTop);
     warningBar_->hide();
     root->addWidget(warningBar_);
 

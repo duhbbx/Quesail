@@ -17,9 +17,11 @@
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QItemSelectionModel>
+#include <QKeySequence>
 #include <QLabel>
 #include <QMetaObject>
 #include <QSet>
+#include <QShortcut>
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStyledItemDelegate>
@@ -414,31 +416,7 @@ void MultiQueryPane::buildUi() {
 
     // Tab 2: Per-target ResultGrid
     auto *perTargetPage = new QWidget(outputTabs_);
-    auto *perTargetLayout = new QVBoxLayout(perTargetPage);
-    perTargetLayout->setContentsMargins(4, 4, 4, 4);
-    perTargetLayout->setSpacing(4);
-    auto *perTargetBar = new QHBoxLayout;
-    perTargetSelect_ = new quesail::ui::Select(perTargetPage);
-    perTargetSelect_->setObjectName(QStringLiteral("multiQueryPerTargetSelect"));
-    perTargetSelect_->setMinimumWidth(200);
-    perTargetResultSetSelect_ = new quesail::ui::Select(perTargetPage);
-    perTargetResultSetSelect_->setObjectName(QStringLiteral("multiQueryResultSetSelect"));
-    perTargetMessageLabel_ = new QLabel(perTargetPage);
-    perTargetMessageLabel_->setObjectName(QStringLiteral("muted"));
-    perTargetBar->addWidget(new QLabel(quesail::trText(QStringLiteral("目标连接")), perTargetPage));
-    perTargetBar->addWidget(perTargetSelect_);
-    perTargetBar->addWidget(new QLabel(quesail::trText(QStringLiteral("结果集")), perTargetPage));
-    perTargetBar->addWidget(perTargetResultSetSelect_);
-    perTargetBar->addWidget(perTargetMessageLabel_, 1);
-    perTargetLayout->addLayout(perTargetBar);
-
-    perTargetGrid_ = new quesail::ui::ObjectGrid(perTargetPage);
-    perTargetGrid_->setObjectName(QStringLiteral("multiQueryPerTargetGrid"));
-    quesail::ui::installResultHeader(perTargetGrid_);
-    perTargetResultModel_ = new ResultModel(perTargetGrid_);
-    perTargetGrid_->setModel(perTargetResultModel_);
-    quesail::ui::configureResultGrid(perTargetGrid_);
-    perTargetLayout->addWidget(perTargetGrid_, 1);
+    buildPerTargetOutputWidgets(perTargetPage);
     outputTabs_->addTab(perTargetPage, quesail::trText(QStringLiteral("单目标结果")));
 
     // Tab 3: Unified Stacked View
@@ -547,7 +525,13 @@ void MultiQueryPane::buildUi() {
 
     connect(summaryTable_->selectionModel(), &QItemSelectionModel::currentRowChanged, this,
             [this](const QModelIndex &current, const QModelIndex &) { onSummaryRowSelected(current); });
+    connect(summaryTable_, &QTableView::clicked, this, &MultiQueryPane::onSummaryCellClicked);
     connect(summaryTable_, &QWidget::customContextMenuRequested, this, &MultiQueryPane::onSummaryContextMenu);
+    auto *summaryCopyShortcut =
+        new QShortcut(QKeySequence::Copy, summaryTable_, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
+    connect(summaryCopyShortcut, &QShortcut::activated, this, [this] {
+        copySummaryRowMessage(summaryTable_->currentIndex().row());
+    });
 
     connect(perTargetSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MultiQueryPane::refreshPerTargetOutput);
     connect(perTargetResultSetSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MultiQueryPane::refreshPerTargetOutput);
@@ -1179,6 +1163,15 @@ void MultiQueryPane::onSummaryContextMenu(const QPoint &pos) {
     const auto outcome = outcomes.at(index.row());
 
     quesail::ui::ContextMenu menu(this);
+    auto *viewAct = quesail::ui::addIconAction(
+        menu, quesail::ui::QuickActionIcon::Info, QStringLiteral("查看完整消息"), this,
+        [this, row = index.row()] { showSummaryMessageDetail(row); });
+    viewAct->setObjectName(QStringLiteral("multiQuerySummaryViewMessage"));
+    auto *copyAct = quesail::ui::addIconAction(
+        menu, quesail::ui::QuickActionIcon::Copy, QStringLiteral("复制消息"), this,
+        [this, row = index.row()] { copySummaryRowMessage(row); });
+    copyAct->setObjectName(QStringLiteral("multiQuerySummaryCopyMessage"));
+    menu.addSeparator();
     quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Refresh, QStringLiteral("重试此目标"), this,
                                [this, tid = outcome.targetId] { retrySingleTarget(tid); })
         ->setEnabled(!running_ && !externalBusy_);
@@ -1194,47 +1187,6 @@ void MultiQueryPane::onSummaryContextMenu(const QPoint &pos) {
                                    });
     }
     menu.execAt(summaryTable_->viewport()->mapToGlobal(pos), this);
-}
-
-void MultiQueryPane::refreshPerTargetOutput() {
-    const QString tid = perTargetSelect_->currentData().toString();
-    if (tid.isEmpty() || !latestOutcomes_.contains(tid)) {
-        perTargetResultModel_->setResult({});
-        perTargetMessageLabel_->clear();
-        QSignalBlocker b(perTargetResultSetSelect_);
-        perTargetResultSetSelect_->clear();
-        return;
-    }
-
-    const auto &o = latestOutcomes_.value(tid);
-    {
-        QSignalBlocker b(perTargetResultSetSelect_);
-        const int prevSet = perTargetResultSetSelect_->currentIndex();
-        perTargetResultSetSelect_->clear();
-        for (int i = 0; i < o.results.size(); ++i)
-            perTargetResultSetSelect_->addItem(quesail::trText(QStringLiteral("结果集 #%1")).arg(i + 1), i);
-        if (prevSet >= 0 && prevSet < o.results.size())
-            perTargetResultSetSelect_->setCurrentIndex(prevSet);
-    }
-
-    const int rsIdx = perTargetResultSetSelect_->currentIndex();
-    if (rsIdx >= 0 && rsIdx < o.results.size()) {
-        perTargetResultModel_->setResult(o.results.at(rsIdx));
-        quesail::ui::autoFitGridColumns(perTargetGrid_);
-    } else {
-        perTargetResultModel_->setResult({});
-    }
-
-    QStringList msgs;
-    if (!o.error.isEmpty())
-        msgs << o.error;
-    msgs << o.warnings;
-    if (msgs.isEmpty())
-        msgs << quesail::trText(QStringLiteral("%1 · %2 行 · %3 ms"))
-                    .arg(multiQueryTargetStateLabel(o.state))
-                    .arg(o.totalRows)
-                    .arg(o.elapsedMs);
-    perTargetMessageLabel_->setText(msgs.join(QStringLiteral(" | ")));
 }
 
 void MultiQueryPane::refreshUnifiedOutput() {

@@ -3,6 +3,8 @@
 #include "components.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
+#include <QApplication>
+#include <QClipboard>
 #include <QDialogButtonBox>
 #include <QGuiApplication>
 #include <QPainterPath>
@@ -100,7 +102,7 @@ MessageDialog::MessageDialog(QMessageBox::Icon icon, const QString& title, const
                              QMessageBox::StandardButtons buttons, QWidget* parent)
     : QDialog(parent), text_(new QLabel(text)), informative_(new QLabel),
       body_(new QScrollArea(this)), details_(new QPlainTextEdit(this)),
-      reveal_(new PushButton("显示详情")), buttons_(new TranslatedButtonBox(this)) {
+      reveal_(new PushButton(quesail::trText(QStringLiteral("显示详情")))), buttons_(new TranslatedButtonBox(this)) {
     setObjectName("messageDialog");
     setWindowTitle(title);
     setWindowFlag(Qt::WindowContextHelpButtonHint, false);
@@ -114,6 +116,7 @@ MessageDialog::MessageDialog(QMessageBox::Icon icon, const QString& title, const
         QLabel#messageTitle { font-size:17px; font-weight:600; color:%1; }
         QLabel#messageDescription, QLabel#messageInformative { font-size:13px; }
         QLabel#messageInformative { color:%3; }
+        QLabel#messageDialogCopied { font-size:12px; color:%16; background:transparent; border:0; }
         QScrollArea#messageScroll { background:%2; border:0; }
         QWidget#messageFooter { background:%4; border-top:1px solid %5; }
         QDialog#messageDialog QPushButton { background:%2; border:1px solid %6; border-radius:6px;
@@ -128,7 +131,7 @@ MessageDialog::MessageDialog(QMessageBox::Icon icon, const QString& title, const
     )")
                       .arg(c.textPrimary, c.bgSurface, c.textSecondary, c.bgPanelHeader, c.borderSubtle,
                            c.border, c.bgHover, c.borderFocus, c.bgPressed, c.accent, c.accentHover,
-                           c.danger, c.bgCanvas, ed.selectionBg, ed.selectionFg));
+                           c.danger, c.bgCanvas, ed.selectionBg, ed.selectionFg, c.accentText));
 
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -146,6 +149,7 @@ MessageDialog::MessageDialog(QMessageBox::Icon icon, const QString& title, const
     auto* titleLabel = new QLabel(title, header);
     titleLabel->setObjectName("messageTitle");
     titleLabel->setTextFormat(Qt::PlainText);
+    titleLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     titleLabel->setWordWrap(true);
     heading->addWidget(titleLabel, 1);
     layout->addWidget(header);
@@ -161,7 +165,7 @@ MessageDialog::MessageDialog(QMessageBox::Icon icon, const QString& title, const
     informative_->setTextFormat(Qt::PlainText);
     for (auto* label : {text_, informative_}) {
         label->setWordWrap(true);
-        label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        label->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
         paragraphs->addWidget(label);
     }
     informative_->hide();
@@ -194,7 +198,23 @@ MessageDialog::MessageDialog(QMessageBox::Icon icon, const QString& title, const
         detailArea->setVisible(expanded);
         reveal_->setText(quesail::trText(expanded ? QStringLiteral("收起详情") : QStringLiteral("显示详情")));
     });
+    copyButton_ = new PushButton(quesail::trText(QStringLiteral("复制信息")), footer);
+    copyButton_->setObjectName("copyMessageDialogText");
+    copyButton_->setAutoDefault(false);
+    copyButton_->setVisible(icon == QMessageBox::Warning || icon == QMessageBox::Critical);
+    copiedHint_ = new QLabel(quesail::trText(QStringLiteral("已复制")), footer);
+    copiedHint_->setObjectName("messageDialogCopied");
+    copiedHint_->setTextFormat(Qt::PlainText);
+    copiedHint_->hide();
+    connect(copyButton_, &QPushButton::clicked, this, [this] {
+        if (auto* clipboard = QApplication::clipboard())
+            clipboard->setText(copyableText());
+        if (copiedHint_)
+            copiedHint_->show();
+    });
     actions->addWidget(reveal_);
+    actions->addWidget(copyButton_);
+    actions->addWidget(copiedHint_);
     actions->addStretch();
     actions->addWidget(buttons_);
     layout->addWidget(footer);
@@ -274,9 +294,22 @@ void MessageDialog::setInformativeText(const QString& text) {
     informative_->setVisible(!text.isEmpty());
 }
 
+QString MessageDialog::copyableText() const {
+    QStringList parts;
+    if (text_ && !text_->text().trimmed().isEmpty())
+        parts << text_->text();
+    if (informative_ && !informative_->text().trimmed().isEmpty())
+        parts << informative_->text();
+    if (details_ && !details_->toPlainText().trimmed().isEmpty())
+        parts << details_->toPlainText();
+    return parts.join(QStringLiteral("\n\n"));
+}
+
 void MessageDialog::setDetailedText(const QString& text) {
     details_->setPlainText(translateErrorText(text));
     reveal_->setVisible(!text.isEmpty());
+    if (!text.isEmpty() && copyButton_)
+        copyButton_->show();
 }
 
 void MessageDialog::reject() {

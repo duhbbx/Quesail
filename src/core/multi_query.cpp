@@ -5,6 +5,7 @@
 #include "quesail/database_scope.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/query_context.hpp"
 #include "quesail/query_safety.hpp"
 #include "quesail/result_export.hpp"
 #include "quesail/sql.hpp"
@@ -246,7 +247,10 @@ MultiQueryTargetOutcome runMultiQueryOnSession(
 
         if (caps.supportsSchema && !prepared.schema.isEmpty()) {
             try {
-                db->setQuerySchema(prepared.schema, activeCancel);
+                ConnectionProfile schemaProfile = connProfile;
+                if (!prepared.database.isEmpty())
+                    schemaProfile.database = prepared.database;
+                applyQuerySchema(*db, schemaProfile, prepared.schema, activeCancel);
             } catch (const std::exception &schemaErr) {
                 if (reusedSession && preExecSwitchFailedOut) {
                     *preExecSwitchFailedOut = true;

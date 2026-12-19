@@ -2,12 +2,16 @@
 #include "components.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
+#include <QApplication>
+#include <QClipboard>
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QKeySequence>
 #include <QLabel>
 #include <QPalette>
 #include <QRegularExpression>
+#include <QShortcut>
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTreeWidget>
@@ -121,7 +125,23 @@ SqlProblemsPane::SqlProblemsPane(QWidget *parent) : QWidget(parent) {
           [this](QTreeWidgetItem *item, int) { navigateToItem(item); });
   connect(tree_, &QTreeWidget::itemActivated, this,
           [this](QTreeWidgetItem *item, int) { navigateToItem(item); });
-  connect(tree_, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+  auto copyDiagnostic = [this](int idx) {
+    if (idx < 0 || idx >= diagnostics_.size())
+      return;
+    const auto &d = diagnostics_.at(idx);
+    const QString loc = locations_.value(idx, QStringLiteral("1:1"));
+    const QString rule = d.ruleId.isEmpty() ? QString() : QStringLiteral(" [%1]").arg(d.ruleId);
+    const QString text = QStringLiteral("[%1] %2%3 %4").arg(severityLabel(d), loc, rule, d.message);
+    if (auto *clipboard = QApplication::clipboard())
+      clipboard->setText(text);
+  };
+  auto *copyShortcut = new QShortcut(QKeySequence::Copy, tree_, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
+  connect(copyShortcut, &QShortcut::activated, this, [this, copyDiagnostic] {
+    QTreeWidgetItem *item = tree_ ? tree_->currentItem() : nullptr;
+    if (item)
+      copyDiagnostic(item->data(0, Qt::UserRole).toInt());
+  });
+  connect(tree_, &QWidget::customContextMenuRequested, this, [this, copyDiagnostic](const QPoint &pos) {
     QTreeWidgetItem *item = tree_->itemAt(pos);
     if (!item)
       return;
@@ -134,6 +154,10 @@ SqlProblemsPane::SqlProblemsPane(QWidget *parent) : QWidget(parent) {
         menu, quesail::ui::QuickActionIcon::Locate, "跳转到位置", this,
         [this, diag] { emit navigateRequested(diag.begin, diag.end); });
     jumpAct->setObjectName("problemJumpToLocation");
+    auto *copyAct = quesail::ui::addIconAction(
+        menu, quesail::ui::QuickActionIcon::Copy, "复制诊断信息", this,
+        [copyDiagnostic, idx] { copyDiagnostic(idx); });
+    copyAct->setObjectName("problemCopyDiagnostic");
     if (!readOnly_ && !diag.quickFixes.isEmpty()) {
       menu.addSeparator();
       for (const auto &fix : diag.quickFixes) {

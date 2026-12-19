@@ -1,6 +1,8 @@
 #include "ai_assistant.hpp"
 #include "components.hpp"
 #include "connection_controller.hpp"
+#include "message_dialog.hpp"
+#include "theme_style.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/profile_store.hpp"
 #include "quesail/query_service.hpp"
@@ -8,6 +10,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QFrame>
 #include <QHash>
 #include <QImage>
@@ -15,8 +18,10 @@
 #include <QLineEdit>
 #include <QMainWindow>
 #include <QMenu>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPlainTextEdit>
+#include <QPushButton>
 #include <QScopeGuard>
 #include <QSpinBox>
 #include <QStackedWidget>
@@ -538,6 +543,70 @@ private slots:
         const auto auth = controller.authenticatedProfile(profile.id);
         QVERIFY(auth.has_value());
         QCOMPARE(auth->password, QStringLiteral("s3cr3t-test-pw"));
+    }
+
+    void messageDialogCopyButtonAndSelectableErrorLabelFilter() {
+        quesail::ui::installSelectableTipLabelsFilter(qApp);
+
+        quesail::ui::MessageDialog warnDlg(
+            QMessageBox::Warning,
+            QStringLiteral("查询失败"),
+            QStringLiteral("主错误信息 ORA-00942"),
+            QMessageBox::Ok);
+        warnDlg.setInformativeText(QStringLiteral("补充说明"));
+        warnDlg.setDetailedText(QStringLiteral("堆栈明细"));
+        warnDlg.show();
+        QCoreApplication::processEvents();
+
+        auto *copyBtn = warnDlg.findChild<QPushButton *>(QStringLiteral("copyMessageDialogText"));
+        auto *copiedHint = warnDlg.findChild<QLabel *>(QStringLiteral("messageDialogCopied"));
+        auto *descLbl = warnDlg.findChild<QLabel *>(QStringLiteral("messageDescription"));
+        QVERIFY(copyBtn && copyBtn->isVisible());
+        QVERIFY(copiedHint && !copiedHint->isVisible());
+        QVERIFY(descLbl);
+        QVERIFY(descLbl->textInteractionFlags() & Qt::TextSelectableByMouse);
+        QVERIFY(descLbl->textInteractionFlags() & Qt::TextSelectableByKeyboard);
+
+        if (auto *cb = QApplication::clipboard())
+            cb->clear();
+        QTest::mouseClick(copyBtn, Qt::LeftButton);
+        QVERIFY(copiedHint->isVisible());
+        if (auto *cb = QApplication::clipboard()) {
+            const QString copied = cb->text();
+            QVERIFY(copied.contains(QStringLiteral("ORA-00942")));
+            QVERIFY(copied.contains(QStringLiteral("补充说明")));
+            QVERIFY(copied.contains(QStringLiteral("堆栈明细")));
+        }
+
+        quesail::ui::MessageDialog qDlg(
+            QMessageBox::Question,
+            QStringLiteral("确认操作"),
+            QStringLiteral("是否继续？"),
+            QMessageBox::Yes | QMessageBox::No);
+        qDlg.show();
+        QCoreApplication::processEvents();
+        auto *qCopyBtn = qDlg.findChild<QPushButton *>(QStringLiteral("copyMessageDialogText"));
+        QVERIFY(qCopyBtn && !qCopyBtn->isVisible());
+
+        // Initially empty word-wrapped label becomes selectable via global filter.
+        QWidget host;
+        auto *wrapped = new QLabel(&host);
+        wrapped->setWordWrap(true);
+        host.show();
+        wrapped->show();
+        QCoreApplication::processEvents();
+        wrapped->setText(QStringLiteral("动态写入的错误说明"));
+        QVERIFY(wrapped->textInteractionFlags() & Qt::TextSelectableByMouse);
+
+        // Non-word-wrapped plain label populated later with an error term becomes selectable on press.
+        auto *plainErr = new QLabel(&host);
+        plainErr->show();
+        QCoreApplication::processEvents();
+        plainErr->setText(QStringLiteral("连接失败: timeout"));
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(4, 4), QPointF(4, 4),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(plainErr, &press);
+        QVERIFY(plainErr->textInteractionFlags() & Qt::TextSelectableByMouse);
     }
 };
 

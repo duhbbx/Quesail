@@ -157,8 +157,7 @@ public:
         summaryLabel = new QLabel(initialSummary, header);
         summaryLabel->setObjectName(QStringLiteral("muted"));
         summaryLabel->setTextFormat(Qt::PlainText);
-        if (!queryTab)
-            summaryLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        summaryLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
         headerLayout->addStretch();
         headerLayout->addWidget(summaryLabel);
 

@@ -12,7 +12,9 @@
 
 class QFrame;
 class QLabel;
+class QPlainTextEdit;
 class QSplitter;
+class QStackedWidget;
 class QTabWidget;
 class QTableView;
 class QThread;
@@ -22,6 +24,7 @@ class SqlEditor;
 namespace quesail::ui {
 class Button;
 class CheckBox;
+class Dialog;
 class NumberInput;
 class ObjectGrid;
 class Select;
@@ -204,7 +207,12 @@ private:
     void retrySingleTarget(const QString &targetId);
     void cancelSingleTarget(const QString &targetId);
     void onSummaryRowSelected(const QModelIndex &current);
+    void onSummaryCellClicked(const QModelIndex &index);
     void onSummaryContextMenu(const QPoint &pos);
+    void showSummaryMessageDetail(int row);
+    void copySummaryRowMessage(int row);
+    void buildPerTargetOutputWidgets(QWidget *perTargetPage);
+    void copyPerTargetErrorText();
     void refreshPerTargetOutput();
     void refreshUnifiedOutput();
     void refreshDiffOutput();
@@ -264,9 +272,21 @@ private:
     MultiQuerySummaryModel *summaryModel_ = nullptr;
     quesail::ui::Select *perTargetSelect_ = nullptr;
     quesail::ui::Select *perTargetResultSetSelect_ = nullptr;
+    QStackedWidget *perTargetStack_ = nullptr;
+    QFrame *perTargetErrorPage_ = nullptr;
+    QLabel *perTargetErrorHeader_ = nullptr;
+    QLabel *perTargetErrorCopiedHint_ = nullptr;
+    QPlainTextEdit *perTargetErrorView_ = nullptr;
+    quesail::ui::Button *perTargetCopyErrorBtn_ = nullptr;
+    quesail::ui::Button *perTargetErrorCopyBtn_ = nullptr;
     quesail::ui::ObjectGrid *perTargetGrid_ = nullptr;
     ResultModel *perTargetResultModel_ = nullptr;
     QLabel *perTargetMessageLabel_ = nullptr;
+    QPointer<quesail::ui::Dialog> summaryDetailDialog_;
+    QLabel *summaryDetailMetaLabel_ = nullptr;
+    QLabel *summaryDetailCopiedHint_ = nullptr;
+    QPlainTextEdit *summaryDetailView_ = nullptr;
+    QString summaryDetailTargetId_;
 
     quesail::ui::CheckBox *caseInsensitiveMergeCheck_ = nullptr;
     quesail::ui::ObjectGrid *unifiedGrid_ = nullptr;

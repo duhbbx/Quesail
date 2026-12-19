@@ -47,7 +47,7 @@ inline TargetDialectCapabilities targetDialectCapabilities(DialectProfile target
     caps.paginationStyle = CanonicalPaginationStyle::FetchFirst;
     caps.supportsNullsOrdering = true;
     caps.requiresOneRowFrom = true;
-    caps.oneRowTable = "SYS.DUAL";
+    caps.oneRowTable = target.extension == SqlExtension::Dameng ? "DUAL" : "SYS.DUAL";
     caps.supportsNvl = true;
     caps.supportsBooleanType = false;
     break;

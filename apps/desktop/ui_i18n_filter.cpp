@@ -8,7 +8,9 @@
 #include <QAction>
 #include <QActionEvent>
 #include <QApplication>
+#include <QClipboard>
 #include <QComboBox>
+#include <QContextMenuEvent>
 #include <QCoreApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -33,6 +35,7 @@
 #include <QTabWidget>
 #include <QTableView>
 #include <QTableWidget>
+#include <QTextDocumentFragment>
 #include <QTextEdit>
 #include <QTreeView>
 #include <QTreeWidget>
@@ -587,12 +590,28 @@ bool shouldEnableSelectableTipLabel(const QLabel *label) {
         }
     }
 
+    const QString sqlSeverity = label->property("sqlSeverity").toString();
+    const QString level = label->property("level").toString();
+    if (sqlSeverity.compare(QLatin1String("error"), Qt::CaseInsensitive) == 0 ||
+        sqlSeverity.compare(QLatin1String("warning"), Qt::CaseInsensitive) == 0 ||
+        level.compare(QLatin1String("error"), Qt::CaseInsensitive) == 0 ||
+        level.compare(QLatin1String("warning"), Qt::CaseInsensitive) == 0) {
+        return true;
+    }
+    if (qobject_cast<QStatusBar *>(label->parentWidget()) != nullptr)
+        return true;
+    if (label->wordWrap())
+        return true;
+
     static const QStringList kObjectNameKeywords{
         QStringLiteral("tip"),
         QStringLiteral("hint"),
         QStringLiteral("status"),
         QStringLiteral("warn"),
         QStringLiteral("error"),
+        QStringLiteral("fail"),
+        QStringLiteral("exception"),
+        QStringLiteral("issue"),
         QStringLiteral("banner"),
         QStringLiteral("muted"),
         QStringLiteral("notice"),
@@ -625,12 +644,30 @@ bool shouldEnableSelectableTipLabel(const QLabel *label) {
     const QString trimmedText = label->text().trimmed();
     if (trimmedText.isEmpty())
         return false;
-    if (qobject_cast<QStatusBar *>(label->parentWidget()) != nullptr)
-        return true;
-    if (label->wordWrap())
-        return true;
     if (trimmedText.contains(QLatin1Char('\n')))
         return true;
+
+    static const QStringList kErrorTerms{
+        QString::fromUtf16(u"\x5931\x8d25"), // 失败
+        QString::fromUtf16(u"\x9519\x8bef"), // 错误
+        QString::fromUtf16(u"\x5f02\x5e38"), // 异常
+        QString::fromUtf16(u"\x65e0\x6548"), // 无效
+        QString::fromUtf16(u"\x65e0\x6cd5"), // 无法
+        QString::fromUtf16(u"\x8d85\x65f6"), // 超时
+        QString::fromUtf16(u"\x62d2\x7edd"), // 拒绝
+        QStringLiteral("error"),
+        QStringLiteral("failed"),
+        QStringLiteral("exception"),
+        QStringLiteral("denied"),
+        QStringLiteral("timeout"),
+        QStringLiteral("ORA-"),
+        QStringLiteral("SQLSTATE"),
+        QStringLiteral("errno"),
+    };
+    for (const QString &term : kErrorTerms) {
+        if (trimmedText.contains(term, Qt::CaseInsensitive))
+            return true;
+    }
 
     if (trimmedText.size() >= 3 &&
         (trimmedText.at(2) == QLatin1Char(':') || trimmedText.at(2) == QChar(0xff1a))) {
@@ -671,12 +708,52 @@ public:
     explicit SelectableTipLabelFilter(QObject *parent = nullptr) : QObject(parent) {}
 
 protected:
+    static void ensureSelectable(QLabel *label) {
+        if (label && shouldEnableSelectableTipLabel(label)) {
+            label->setTextInteractionFlags(label->textInteractionFlags() |
+                                           Qt::TextSelectableByMouse |
+                                           Qt::TextSelectableByKeyboard);
+        }
+    }
+
     bool eventFilter(QObject *watched, QEvent *event) override {
         const QEvent::Type type = event->type();
-        if (type == QEvent::Polish || type == QEvent::Show) {
+        if (type == QEvent::Polish || type == QEvent::Show ||
+            type == QEvent::MouseButtonPress || type == QEvent::ContextMenu) {
             if (auto *label = qobject_cast<QLabel *>(watched)) {
-                if (shouldEnableSelectableTipLabel(label))
-                    label->setTextInteractionFlags(label->textInteractionFlags() | Qt::TextSelectableByMouse);
+                ensureSelectable(label);
+                if (type == QEvent::ContextMenu &&
+                    label->contextMenuPolicy() == Qt::DefaultContextMenu &&
+                    (label->textInteractionFlags() & Qt::TextSelectableByMouse)) {
+                    const QString raw = label->text();
+                    const bool isRich = label->textFormat() == Qt::RichText ||
+                        (label->textFormat() == Qt::AutoText && Qt::mightBeRichText(raw));
+                    const QString plain = isRich
+                        ? QTextDocumentFragment::fromHtml(raw).toPlainText()
+                        : raw;
+                    if (!plain.trimmed().isEmpty()) {
+                        QMenu menu(label);
+                        menu.setObjectName(QStringLiteral("selectableLabelContextMenu"));
+                        if (label->hasSelectedText()) {
+                            auto *copySel = menu.addAction(quesail::trText(QStringLiteral("复制选中内容")));
+                            QObject::connect(copySel, &QAction::triggered, label, [label] {
+                                if (auto *cb = QApplication::clipboard())
+                                    cb->setText(label->selectedText());
+                            });
+                        }
+                        auto *copyAll = menu.addAction(quesail::trText(QStringLiteral("复制全部内容")));
+                        QObject::connect(copyAll, &QAction::triggered, label, [plain] {
+                            if (auto *cb = QApplication::clipboard())
+                                cb->setText(plain);
+                        });
+                        auto *selectAll = menu.addAction(quesail::trText(QStringLiteral("全选")));
+                        QObject::connect(selectAll, &QAction::triggered, label, [label, plainLen = plain.size()] {
+                            label->setSelection(0, plainLen);
+                        });
+                        menu.exec(static_cast<QContextMenuEvent *>(event)->globalPos());
+                        return true;
+                    }
+                }
             }
         }
         return QObject::eventFilter(watched, event);

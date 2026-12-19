@@ -553,6 +553,9 @@ void BiDashboardPane::rebuildCardsGrid() {
         cardLayout->addWidget(header);
 
         auto *errorLbl = new QLabel(cardFrame);
+        errorLbl->setObjectName(QStringLiteral("biCardErrorLabel"));
+        errorLbl->setTextFormat(Qt::PlainText);
+        errorLbl->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
         errorLbl->setWordWrap(true);
         errorLbl->setStyleSheet(QStringLiteral("QLabel { color:%1; padding:6px 12px; }").arg(palette.danger));
         errorLbl->hide();

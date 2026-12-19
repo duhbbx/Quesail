@@ -1,6 +1,7 @@
 #include "multi_query_pane.hpp"
 
 #include "components.hpp"
+#include "chrome_buttons.hpp"
 #include "main_window_internal.hpp"
 #include "message_dialog.hpp"
 #include "quesail/i18n.hpp"
@@ -9,20 +10,31 @@
 #include "quesail/ui_theme.hpp"
 #include "quesail/xlsx_codec.hpp"
 #include "quick_action_icons.hpp"
+#include "result_grid.hpp"
+#include "result_model.hpp"
 
+#include <QApplication>
+#include <QClipboard>
 #include <QColor>
+#include <QDialogButtonBox>
 #include <QFileDialog>
+#include <QFontDatabase>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
 #include <QMetaObject>
+#include <QPlainTextEdit>
 #include <QPointer>
 #include <QSaveFile>
 #include <QSet>
 #include <QSignalBlocker>
+#include <QStackedWidget>
 #include <QStandardPaths>
+#include <QStyle>
 #include <QTabWidget>
 #include <QTableView>
+#include <QTextCursor>
 #include <QThread>
 #include <QUuid>
 #include <QVBoxLayout>
@@ -332,6 +344,53 @@ int MultiQuerySummaryModel::columnCount(const QModelIndex &parent) const {
     return parent.isValid() ? 0 : ColCount;
 }
 
+QString formatOutcomeMessageBody(const MultiQueryTargetOutcome &o) {
+    const QString err = o.error.isEmpty() ? QString() : quesail::ui::translateErrorText(o.error);
+    const QString warn = o.warnings.join(QLatin1Char('\n'));
+    if (!err.isEmpty() && !warn.isEmpty())
+        return err + QStringLiteral("\n\n") + warn;
+    if (!err.isEmpty())
+        return err;
+    if (!warn.isEmpty())
+        return warn;
+    if (o.state == MultiQueryTargetState::Succeeded)
+        return quesail::trText(QStringLiteral("完成 %1 条语句")).arg(o.executedStatements);
+    return multiQueryTargetStateLabel(o.state);
+}
+
+QString singleLinePreview(const QString &text) {
+    QString out = text;
+    out.replace(QLatin1Char('\r'), QLatin1Char(' '));
+    out.replace(QLatin1Char('\n'), QLatin1Char(' '));
+    return out.simplified();
+}
+
+void setSeverityProperty(QLabel *label, const QString &severity) {
+    if (!label)
+        return;
+    if (label->property("sqlSeverity").toString() == severity)
+        return;
+    label->setProperty("sqlSeverity", severity);
+    label->style()->unpolish(label);
+    label->style()->polish(label);
+}
+
+QString formatOutcomeMetaHeader(const MultiQueryTargetOutcome &o) {
+    const QString ns = (!o.database.isEmpty() && !o.schema.isEmpty())
+        ? o.database + QLatin1Char('.') + o.schema
+        : (!o.database.isEmpty() ? o.database : o.schema);
+    if (ns.isEmpty()) {
+        return quesail::trText(QStringLiteral("%1 · %2 · %3 · %4 ms"))
+            .arg(o.profileName, databaseKindName(o.driver),
+                 multiQueryTargetStateLabel(o.state))
+            .arg(o.elapsedMs);
+    }
+    return quesail::trText(QStringLiteral("%1 · %2 (%3) · %4 · %5 ms"))
+        .arg(o.profileName, databaseKindName(o.driver), ns,
+             multiQueryTargetStateLabel(o.state))
+        .arg(o.elapsedMs);
+}
+
 QVariant MultiQuerySummaryModel::data(const QModelIndex &index, int role) const {
     if (!index.isValid() || index.row() < 0 || index.row() >= outcomes_.size())
         return {};
@@ -340,8 +399,16 @@ QVariant MultiQuerySummaryModel::data(const QModelIndex &index, int role) const 
         return quesail::ui::connectionListIcon(o.driver);
     if (role == Qt::ForegroundRole && index.column() == ColState)
         return targetStateColor(o.state);
-    if (role == Qt::ToolTipRole && (!o.error.isEmpty() || !o.warnings.isEmpty()))
-        return !o.error.isEmpty() ? o.error : o.warnings.join(QLatin1Char('\n'));
+    if (role == Qt::ForegroundRole && index.column() == ColMessage && !o.error.isEmpty())
+        return QColor(quesail::activeThemeSpec().colors.danger);
+    if (role == Qt::ToolTipRole) {
+        if (index.column() == ColMessage) {
+            return formatOutcomeMessageBody(o) + QLatin1Char('\n') +
+                   quesail::trText(QStringLiteral("点击单元格查看完整消息并复制"));
+        }
+        if (!o.error.isEmpty() || !o.warnings.isEmpty())
+            return formatOutcomeMessageBody(o);
+    }
     if (role != Qt::DisplayRole)
         return {};
 
@@ -363,11 +430,7 @@ QVariant MultiQuerySummaryModel::data(const QModelIndex &index, int role) const 
     case ColAffected:
         return o.affectedRows;
     case ColMessage:
-        if (!o.error.isEmpty())
-            return o.error;
-        if (!o.warnings.isEmpty())
-            return o.warnings.join(QStringLiteral("; "));
-        return quesail::trText(QStringLiteral("完成 %1 条语句")).arg(o.executedStatements);
+        return singleLinePreview(formatOutcomeMessageBody(o));
     default:
         break;
     }
@@ -1075,4 +1138,341 @@ void MultiQueryPane::openScopeExpansionDialog(const QString &profileIdOverride) 
     }
     if (!selected.isEmpty())
         applyExpandedScopesForProfile(pid, selected, true);
+}
+
+void MultiQueryPane::buildPerTargetOutputWidgets(QWidget *perTargetPage) {
+    auto *perTargetLayout = new QVBoxLayout(perTargetPage);
+    perTargetLayout->setContentsMargins(4, 4, 4, 4);
+    perTargetLayout->setSpacing(4);
+    auto *perTargetBar = new QHBoxLayout;
+    perTargetBar->setSpacing(6);
+    perTargetSelect_ = new quesail::ui::Select(perTargetPage);
+    perTargetSelect_->setObjectName(QStringLiteral("multiQueryPerTargetSelect"));
+    perTargetSelect_->setMinimumWidth(200);
+    perTargetResultSetSelect_ = new quesail::ui::Select(perTargetPage);
+    perTargetResultSetSelect_->setObjectName(QStringLiteral("multiQueryResultSetSelect"));
+    perTargetMessageLabel_ = new QLabel(perTargetPage);
+    perTargetMessageLabel_->setObjectName(QStringLiteral("multiQueryPerTargetMessage"));
+    perTargetMessageLabel_->setTextFormat(Qt::PlainText);
+    perTargetMessageLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    perTargetMessageLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    perTargetCopyErrorBtn_ = new quesail::ui::Button(
+        quesail::trText(QStringLiteral("复制错误")),
+        QStringLiteral("multiQueryBarCopyError"),
+        quesail::ui::QuickActionIcon::Copy,
+        perTargetPage);
+    perTargetCopyErrorBtn_->setVisible(false);
+
+    perTargetBar->addWidget(new QLabel(quesail::trText(QStringLiteral("目标连接")), perTargetPage));
+    perTargetBar->addWidget(perTargetSelect_);
+    perTargetBar->addWidget(new QLabel(quesail::trText(QStringLiteral("结果集")), perTargetPage));
+    perTargetBar->addWidget(perTargetResultSetSelect_);
+    perTargetBar->addWidget(perTargetMessageLabel_, 1);
+    perTargetBar->addWidget(perTargetCopyErrorBtn_);
+    perTargetLayout->addLayout(perTargetBar);
+
+    perTargetStack_ = new QStackedWidget(perTargetPage);
+    perTargetStack_->setObjectName(QStringLiteral("multiQueryPerTargetStack"));
+
+    perTargetGrid_ = new quesail::ui::ObjectGrid(perTargetStack_);
+    perTargetGrid_->setObjectName(QStringLiteral("multiQueryPerTargetGrid"));
+    quesail::ui::installResultHeader(perTargetGrid_);
+    perTargetResultModel_ = new ResultModel(perTargetGrid_);
+    perTargetGrid_->setModel(perTargetResultModel_);
+    quesail::ui::configureResultGrid(perTargetGrid_);
+    perTargetStack_->addWidget(perTargetGrid_);
+
+    perTargetErrorPage_ = new QFrame(perTargetStack_);
+    perTargetErrorPage_->setObjectName(QStringLiteral("multiQueryPerTargetErrorPage"));
+    auto *errLayout = new QVBoxLayout(perTargetErrorPage_);
+    errLayout->setContentsMargins(10, 8, 10, 10);
+    errLayout->setSpacing(8);
+    auto *errHeaderRow = new QHBoxLayout;
+    errHeaderRow->setSpacing(8);
+    perTargetErrorHeader_ = new QLabel(perTargetErrorPage_);
+    perTargetErrorHeader_->setObjectName(QStringLiteral("multiQueryPerTargetErrorHeader"));
+    perTargetErrorHeader_->setTextFormat(Qt::PlainText);
+    perTargetErrorHeader_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    perTargetErrorHeader_->setWordWrap(true);
+    perTargetErrorCopiedHint_ = new QLabel(quesail::trText(QStringLiteral("已复制")), perTargetErrorPage_);
+    perTargetErrorCopiedHint_->setObjectName(QStringLiteral("multiQueryPerTargetErrorCopied"));
+    perTargetErrorCopiedHint_->setTextFormat(Qt::PlainText);
+    perTargetErrorCopiedHint_->hide();
+    perTargetErrorCopyBtn_ = new quesail::ui::Button(
+        quesail::trText(QStringLiteral("复制错误信息")),
+        QStringLiteral("multiQueryCopyPerTargetError"),
+        quesail::ui::QuickActionIcon::Copy,
+        perTargetErrorPage_);
+    errHeaderRow->addWidget(perTargetErrorHeader_, 1);
+    errHeaderRow->addWidget(perTargetErrorCopiedHint_);
+    errHeaderRow->addWidget(perTargetErrorCopyBtn_);
+    errLayout->addLayout(errHeaderRow);
+
+    perTargetErrorView_ = new QPlainTextEdit(perTargetErrorPage_);
+    perTargetErrorView_->setObjectName(QStringLiteral("multiQueryPerTargetErrorView"));
+    perTargetErrorView_->setReadOnly(true);
+    perTargetErrorView_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    perTargetErrorView_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    perTargetErrorView_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    errLayout->addWidget(perTargetErrorView_, 1);
+
+    quesail::ui::bindThemeRefresh(perTargetErrorPage_, [this] {
+        if (!perTargetErrorPage_)
+            return;
+        const auto spec = quesail::activeThemeSpec();
+        const auto &c = spec.colors;
+        const auto &ed = spec.editor;
+        perTargetErrorPage_->setStyleSheet(
+            QStringLiteral(
+                "QFrame#multiQueryPerTargetErrorPage { background:%1; border:1px solid %2; border-radius:6px; }"
+                "QLabel#multiQueryPerTargetErrorHeader { color:%3; font-weight:600; background:transparent; border:0; }"
+                "QLabel#multiQueryPerTargetErrorCopied { color:%4; font-size:12px; background:transparent; border:0; }"
+                "QPlainTextEdit#multiQueryPerTargetErrorView { background:%5; color:%6; border:1px solid %2; "
+                "border-radius:6px; padding:8px 10px; selection-background-color:%7; selection-color:%8; }")
+                .arg(c.bgSurface, c.borderSubtle, c.danger, c.accentText,
+                     c.bgCanvas, c.textPrimary, ed.selectionBg, ed.selectionFg));
+    });
+
+    perTargetStack_->addWidget(perTargetErrorPage_);
+    perTargetStack_->setCurrentWidget(perTargetGrid_);
+    perTargetLayout->addWidget(perTargetStack_, 1);
+
+    connect(perTargetCopyErrorBtn_, &QToolButton::clicked, this, &MultiQueryPane::copyPerTargetErrorText);
+    connect(perTargetErrorCopyBtn_, &QToolButton::clicked, this, &MultiQueryPane::copyPerTargetErrorText);
+}
+
+void MultiQueryPane::refreshPerTargetOutput() {
+    const QString tid = perTargetSelect_->currentData().toString();
+    if (tid.isEmpty() || !latestOutcomes_.contains(tid)) {
+        perTargetResultModel_->setResult({});
+        perTargetMessageLabel_->clear();
+        perTargetMessageLabel_->setToolTip({});
+        setSeverityProperty(perTargetMessageLabel_, {});
+        if (perTargetCopyErrorBtn_)
+            perTargetCopyErrorBtn_->setVisible(false);
+        if (perTargetErrorView_)
+            perTargetErrorView_->clear();
+        if (perTargetErrorHeader_)
+            perTargetErrorHeader_->clear();
+        if (perTargetErrorCopiedHint_)
+            perTargetErrorCopiedHint_->hide();
+        if (perTargetStack_)
+            perTargetStack_->setCurrentWidget(perTargetGrid_);
+        QSignalBlocker b(perTargetResultSetSelect_);
+        perTargetResultSetSelect_->clear();
+        return;
+    }
+
+    const auto &o = latestOutcomes_.value(tid);
+    {
+        QSignalBlocker b(perTargetResultSetSelect_);
+        const int prevSet = perTargetResultSetSelect_->currentIndex();
+        perTargetResultSetSelect_->clear();
+        for (int i = 0; i < o.results.size(); ++i)
+            perTargetResultSetSelect_->addItem(quesail::trText(QStringLiteral("结果集 #%1")).arg(i + 1), i);
+        if (prevSet >= 0 && prevSet < o.results.size())
+            perTargetResultSetSelect_->setCurrentIndex(prevSet);
+    }
+
+    const int rsIdx = perTargetResultSetSelect_->currentIndex();
+    if (rsIdx >= 0 && rsIdx < o.results.size()) {
+        perTargetResultModel_->setResult(o.results.at(rsIdx));
+        quesail::ui::autoFitGridColumns(perTargetGrid_);
+    } else {
+        perTargetResultModel_->setResult({});
+    }
+
+    const bool hasError = !o.error.isEmpty();
+    const bool hasIssue = hasError || !o.warnings.isEmpty();
+    const bool showErrorPanel =
+        o.results.isEmpty() && (hasIssue || o.state == MultiQueryTargetState::Failed ||
+                                o.state == MultiQueryTargetState::Cancelled ||
+                                o.state == MultiQueryTargetState::Skipped);
+    const QString fullMessage = formatOutcomeMessageBody(o);
+    if (perTargetErrorCopiedHint_)
+        perTargetErrorCopiedHint_->hide();
+
+    if (showErrorPanel) {
+        perTargetMessageLabel_->setText(
+            quesail::trText(QStringLiteral("%1 · %2 ms"))
+                .arg(multiQueryTargetStateLabel(o.state))
+                .arg(o.elapsedMs));
+        perTargetMessageLabel_->setToolTip(fullMessage);
+        setSeverityProperty(perTargetMessageLabel_,
+                            (hasError || o.state == MultiQueryTargetState::Failed)
+                                ? QStringLiteral("error")
+                                : QStringLiteral("warning"));
+        if (perTargetCopyErrorBtn_)
+            perTargetCopyErrorBtn_->setVisible(false);
+        if (perTargetErrorHeader_)
+            perTargetErrorHeader_->setText(formatOutcomeMetaHeader(o));
+        if (perTargetErrorView_) {
+            perTargetErrorView_->setPlainText(fullMessage);
+            perTargetErrorView_->moveCursor(QTextCursor::Start);
+        }
+        if (perTargetStack_)
+            perTargetStack_->setCurrentWidget(perTargetErrorPage_);
+        return;
+    }
+
+    if (perTargetStack_)
+        perTargetStack_->setCurrentWidget(perTargetGrid_);
+    if (hasIssue) {
+        perTargetMessageLabel_->setText(singleLinePreview(fullMessage));
+        perTargetMessageLabel_->setToolTip(fullMessage);
+        setSeverityProperty(perTargetMessageLabel_,
+                            hasError ? QStringLiteral("error") : QStringLiteral("warning"));
+        if (perTargetCopyErrorBtn_)
+            perTargetCopyErrorBtn_->setVisible(true);
+    } else {
+        perTargetMessageLabel_->setText(
+            quesail::trText(QStringLiteral("%1 · %2 行 · %3 ms"))
+                .arg(multiQueryTargetStateLabel(o.state))
+                .arg(o.totalRows)
+                .arg(o.elapsedMs));
+        perTargetMessageLabel_->setToolTip({});
+        setSeverityProperty(perTargetMessageLabel_, {});
+        if (perTargetCopyErrorBtn_)
+            perTargetCopyErrorBtn_->setVisible(false);
+    }
+}
+
+void MultiQueryPane::copyPerTargetErrorText() {
+    const QString tid = perTargetSelect_->currentData().toString();
+    if (tid.isEmpty() || !latestOutcomes_.contains(tid))
+        return;
+    const QString text = formatOutcomeMessageBody(latestOutcomes_.value(tid));
+    if (auto *clipboard = QApplication::clipboard())
+        clipboard->setText(text);
+    if (perTargetErrorCopiedHint_ && perTargetStack_ &&
+        perTargetStack_->currentWidget() == perTargetErrorPage_) {
+        perTargetErrorCopiedHint_->show();
+    }
+    if (statusLabel_)
+        statusLabel_->setText(quesail::trText(QStringLiteral("已复制错误信息到剪贴板")));
+}
+
+void MultiQueryPane::onSummaryCellClicked(const QModelIndex &index) {
+    if (!index.isValid() || index.column() != MultiQuerySummaryModel::ColMessage)
+        return;
+    showSummaryMessageDetail(index.row());
+}
+
+void MultiQueryPane::copySummaryRowMessage(int row) {
+    const auto &outcomes = summaryModel_->outcomes();
+    if (row < 0 || row >= outcomes.size())
+        return;
+    if (auto *clipboard = QApplication::clipboard())
+        clipboard->setText(formatOutcomeMessageBody(outcomes.at(row)));
+    if (statusLabel_)
+        statusLabel_->setText(quesail::trText(QStringLiteral("已复制消息到剪贴板")));
+}
+
+void MultiQueryPane::showSummaryMessageDetail(int row) {
+    const auto &outcomes = summaryModel_->outcomes();
+    if (row < 0 || row >= outcomes.size())
+        return;
+    const auto &o = outcomes.at(row);
+
+    if (!summaryDetailDialog_) {
+        auto *dlg = new quesail::ui::Dialog(this);
+        dlg->setObjectName(QStringLiteral("multiQueryMessageDetailDialog"));
+        dlg->setAttribute(Qt::WA_DeleteOnClose);
+        dlg->setWindowModality(Qt::NonModal);
+        dlg->resize(640, 360);
+        dlg->setMinimumSize(460, 240);
+
+        auto *layout = new QVBoxLayout(dlg);
+        layout->setContentsMargins(16, 14, 16, 14);
+        layout->setSpacing(10);
+
+        summaryDetailMetaLabel_ = new QLabel(dlg);
+        summaryDetailMetaLabel_->setObjectName(QStringLiteral("multiQueryMessageDetailMeta"));
+        summaryDetailMetaLabel_->setTextFormat(Qt::PlainText);
+        summaryDetailMetaLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+        summaryDetailMetaLabel_->setWordWrap(true);
+        layout->addWidget(summaryDetailMetaLabel_);
+
+        summaryDetailView_ = new QPlainTextEdit(dlg);
+        summaryDetailView_->setObjectName(QStringLiteral("multiQueryMessageDetailView"));
+        summaryDetailView_->setReadOnly(true);
+        summaryDetailView_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+        summaryDetailView_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+        summaryDetailView_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+        layout->addWidget(summaryDetailView_, 1);
+
+        auto *footer = new QHBoxLayout;
+        footer->setSpacing(8);
+        auto *copyBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("复制消息")), dlg);
+        copyBtn->setObjectName(QStringLiteral("multiQueryCopyDetailBtn"));
+        copyBtn->setAutoDefault(false);
+        summaryDetailCopiedHint_ = new QLabel(quesail::trText(QStringLiteral("已复制")), dlg);
+        summaryDetailCopiedHint_->setObjectName(QStringLiteral("multiQueryDetailCopiedHint"));
+        summaryDetailCopiedHint_->setTextFormat(Qt::PlainText);
+        summaryDetailCopiedHint_->hide();
+        auto *switchBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("查看单目标结果")), dlg);
+        switchBtn->setObjectName(QStringLiteral("multiQuerySwitchToPerTargetBtn"));
+        switchBtn->setAutoDefault(false);
+        auto *closeBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("关闭")), dlg);
+        closeBtn->setProperty("primary", true);
+        closeBtn->setDefault(true);
+
+        footer->addWidget(copyBtn);
+        footer->addWidget(summaryDetailCopiedHint_);
+        footer->addWidget(switchBtn);
+        footer->addStretch();
+        footer->addWidget(closeBtn);
+        layout->addLayout(footer);
+
+        quesail::ui::bindThemeRefresh(dlg, [dlg] {
+            const auto spec = quesail::activeThemeSpec();
+            const auto &c = spec.colors;
+            const auto &ed = spec.editor;
+            dlg->setStyleSheet(
+                QStringLiteral(
+                    "QDialog#multiQueryMessageDetailDialog { background:%1; color:%2; }"
+                    "QLabel#multiQueryMessageDetailMeta { color:%3; font-weight:600; background:transparent; border:0; }"
+                    "QLabel#multiQueryDetailCopiedHint { color:%4; font-size:12px; background:transparent; border:0; }"
+                    "QPlainTextEdit#multiQueryMessageDetailView { background:%5; color:%2; border:1px solid %6; "
+                    "border-radius:6px; padding:8px 10px; selection-background-color:%7; selection-color:%8; }")
+                    .arg(c.bgSurface, c.textPrimary, c.textSecondary, c.accentText,
+                         c.bgCanvas, c.borderSubtle, ed.selectionBg, ed.selectionFg));
+        });
+
+        connect(copyBtn, &QPushButton::clicked, dlg, [this] {
+            if (!summaryDetailView_)
+                return;
+            if (auto *clipboard = QApplication::clipboard())
+                clipboard->setText(summaryDetailView_->toPlainText());
+            if (summaryDetailCopiedHint_)
+                summaryDetailCopiedHint_->show();
+        });
+        connect(switchBtn, &QPushButton::clicked, dlg, [this, dlg] {
+            if (perTargetSelect_ && !summaryDetailTargetId_.isEmpty()) {
+                const int idx = perTargetSelect_->findData(summaryDetailTargetId_);
+                if (idx >= 0)
+                    perTargetSelect_->setCurrentIndex(idx);
+            }
+            if (outputTabs_ && outputTabs_->count() > 1)
+                outputTabs_->setCurrentIndex(1);
+            dlg->accept();
+        });
+        connect(closeBtn, &QPushButton::clicked, dlg, &QDialog::accept);
+        summaryDetailDialog_ = dlg;
+    }
+
+    summaryDetailTargetId_ = o.targetId;
+    summaryDetailDialog_->setWindowTitle(
+        quesail::trText(!o.error.isEmpty() ? QStringLiteral("执行错误详情") : QStringLiteral("执行消息详情")));
+    if (summaryDetailMetaLabel_)
+        summaryDetailMetaLabel_->setText(formatOutcomeMetaHeader(o));
+    if (summaryDetailView_) {
+        summaryDetailView_->setPlainText(formatOutcomeMessageBody(o));
+        summaryDetailView_->moveCursor(QTextCursor::Start);
+    }
+    if (summaryDetailCopiedHint_)
+        summaryDetailCopiedHint_->hide();
+    summaryDetailDialog_->show();
+    summaryDetailDialog_->raise();
+    summaryDetailDialog_->activateWindow();
 }

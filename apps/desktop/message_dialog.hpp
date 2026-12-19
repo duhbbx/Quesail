@@ -43,11 +43,14 @@ protected:
     void setVisible(bool visible) override;
 
 private:
+    QString copyableText() const;
     QLabel* text_;
     QLabel* informative_;
     QScrollArea* body_;
     QPlainTextEdit* details_;
     QPushButton* reveal_;
+    QPushButton* copyButton_ = nullptr;
+    QLabel* copiedHint_ = nullptr;
     QDialogButtonBox* buttons_;
     QAbstractButton* clickedButton_ = nullptr;
     QPushButton* defaultButton_ = nullptr;

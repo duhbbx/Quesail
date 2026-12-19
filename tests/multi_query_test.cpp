@@ -4,14 +4,20 @@
 #include "multi_query_pane.hpp"
 #include "quesail/database.hpp"
 #include "quesail/multi_query.hpp"
+#include "quesail/query_context.hpp"
 #include "quesail/xlsx_codec.hpp"
 #include "result_model.hpp"
 
+#include <QApplication>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
+#include <QDialog>
 #include <QFile>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QStackedWidget>
 #include <QTabWidget>
 #include <QTableView>
 #include <QTemporaryDir>
@@ -695,6 +701,173 @@ private slots:
         QCOMPARE(pane.targetModel()->rows().size(), 4);
         QCOMPARE(pane.currentOptions().maxConcurrencyPerConnection, 3);
         QCOMPARE(pane.currentOptions().reuseSessionPerConnection, false);
+    }
+
+    void perTargetErrorPanelAndSummaryCellDetailCopy() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("err_test.sqlite"));
+        QVector<ConnectionProfile> profiles{sqliteProfile(QStringLiteral("s1"), QStringLiteral("SQLite-Err"), dbPath)};
+        execSqliteSetup(profiles[0], {QStringLiteral("CREATE TABLE real_t (id INT);")});
+
+        MultiQueryPane pane(
+            &profiles,
+            [&profiles](const QString &id) -> std::optional<ConnectionProfile> {
+                for (const auto &p : profiles) {
+                    if (p.id == id)
+                        return p;
+                }
+                return std::nullopt;
+            },
+            nullptr, nullptr, dir.filePath(QStringLiteral("presets.json")));
+        pane.resize(1100, 720);
+        pane.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&pane));
+
+        auto *sourceCombo = pane.findChild<QComboBox *>(QStringLiteral("multiQuerySourceDialectSelect"));
+        if (sourceCombo) {
+            const int sqIdx = sourceCombo->findData(static_cast<int>(DatabaseKind::SQLite));
+            if (sqIdx >= 0)
+                sourceCombo->setCurrentIndex(sqIdx);
+        }
+        pane.targetModel()->mutableRows()[0].spec.enabled = true;
+        pane.targetModel()->notifyTargetChanged(0);
+
+        auto *editor = pane.findChild<SqlEditor *>(QStringLiteral("multiQueryMasterEditor"));
+        QVERIFY(editor);
+        editor->setPlainText(QStringLiteral("SELECT * FROM nonexistent_table_xyz;"));
+        pane.executeAll();
+        QTRY_VERIFY_WITH_TIMEOUT(
+            pane.summaryModel()->outcomes().size() == 1 &&
+                pane.summaryModel()->outcomes().at(0).state == MultiQueryTargetState::Failed,
+            5000);
+        const auto &failOutcome = pane.summaryModel()->outcomes().at(0);
+        QCOMPARE(failOutcome.state, MultiQueryTargetState::Failed);
+        QVERIFY(!failOutcome.error.isEmpty());
+
+        auto *summaryTable = pane.findChild<QTableView *>(QStringLiteral("multiQuerySummaryTable"));
+        QVERIFY(summaryTable);
+        emit summaryTable->clicked(pane.summaryModel()->index(0, MultiQuerySummaryModel::ColMessage));
+        QCoreApplication::processEvents();
+
+        auto *detailDlg = pane.findChild<QDialog *>(QStringLiteral("multiQueryMessageDetailDialog"));
+        QVERIFY(detailDlg && detailDlg->isVisible());
+        auto *detailView = detailDlg->findChild<QPlainTextEdit *>(QStringLiteral("multiQueryMessageDetailView"));
+        QVERIFY(detailView);
+        QVERIFY(detailView->toPlainText().contains(QStringLiteral("nonexistent_table_xyz")));
+        auto *detailCopyBtn = detailDlg->findChild<QPushButton *>(QStringLiteral("multiQueryCopyDetailBtn"));
+        QVERIFY(detailCopyBtn);
+        if (auto *cb = QApplication::clipboard())
+            cb->clear();
+        QTest::mouseClick(detailCopyBtn, Qt::LeftButton);
+        if (auto *cb = QApplication::clipboard())
+            QVERIFY(cb->text().contains(QStringLiteral("nonexistent_table_xyz")));
+
+        auto *switchBtn = detailDlg->findChild<QPushButton *>(QStringLiteral("multiQuerySwitchToPerTargetBtn"));
+        QVERIFY(switchBtn);
+        QTest::mouseClick(switchBtn, Qt::LeftButton);
+        QCoreApplication::processEvents();
+
+        auto *outputTabs = pane.findChild<QTabWidget *>(QStringLiteral("multiQueryOutputTabs"));
+        QVERIFY(outputTabs);
+        QCOMPARE(outputTabs->currentIndex(), 1);
+        auto *stack = pane.findChild<QStackedWidget *>(QStringLiteral("multiQueryPerTargetStack"));
+        auto *errPage = pane.findChild<QWidget *>(QStringLiteral("multiQueryPerTargetErrorPage"));
+        auto *errView = pane.findChild<QPlainTextEdit *>(QStringLiteral("multiQueryPerTargetErrorView"));
+        auto *errCopyBtn = pane.findChild<QToolButton *>(QStringLiteral("multiQueryCopyPerTargetError"));
+        QVERIFY(stack && errPage && errView && errCopyBtn);
+        QCOMPARE(stack->currentWidget(), errPage);
+        QVERIFY(errView->toPlainText().contains(QStringLiteral("nonexistent_table_xyz")));
+        if (auto *cb = QApplication::clipboard())
+            cb->clear();
+        QTest::mouseClick(errCopyBtn, Qt::LeftButton);
+        if (auto *cb = QApplication::clipboard())
+            QVERIFY(cb->text().contains(QStringLiteral("nonexistent_table_xyz")));
+
+        // Running valid SQL switches the lower area back to the result grid.
+        editor->setPlainText(QStringLiteral("SELECT 1 AS ok;"));
+        pane.executeAll();
+        QTRY_VERIFY_WITH_TIMEOUT(
+            pane.summaryModel()->outcomes().size() == 1 &&
+                pane.summaryModel()->outcomes().at(0).state == MultiQueryTargetState::Succeeded,
+            5000);
+        auto *grid = pane.findChild<QWidget *>(QStringLiteral("multiQueryPerTargetGrid"));
+        QVERIFY(grid);
+        QCOMPARE(stack->currentWidget(), grid);
+        QCOMPARE(pane.perTargetResultModel()->rowCount(), 1);
+    }
+
+    void damengDualConversionAndSchemaSwitch() {
+        MultiQueryTargetSpec dmTarget;
+        dmTarget.targetId = QStringLiteral("dm1");
+        dmTarget.profileId = QStringLiteral("dm1");
+        dmTarget.profileName = QStringLiteral("skylerx-dm8");
+        dmTarget.driver = DatabaseKind::Dameng;
+        dmTarget.schema = QStringLiteral("SYSDBA");
+        dmTarget.enabled = true;
+        dmTarget.sqlMode = MultiQuerySqlMode::AutoConvert;
+
+        // 1. MySQL SELECT without FROM -> Dameng must emit unqualified DUAL (never SYS.DUAL).
+        {
+            MultiQueryOptions opts;
+            opts.sourceDialect = DatabaseKind::MySQL;
+            opts.autoConvertHeterogeneous = true;
+            const auto plan = prepareMultiQueryPlan(QStringLiteral("SELECT 1 AS ping;"), {dmTarget}, opts);
+            QCOMPARE(plan.targets.size(), 1);
+            const auto &t = plan.targets.at(0);
+            QCOMPARE(t.conversionStatus, MultiQueryConversionStatus::Equivalent);
+            QVERIFY(!t.blocked);
+            QVERIFY(t.resolvedSql.contains(QStringLiteral("DUAL"), Qt::CaseInsensitive));
+            QVERIFY(!t.resolvedSql.contains(QStringLiteral("SYS.DUAL"), Qt::CaseInsensitive));
+            QVERIFY(!t.resolvedSql.contains(QStringLiteral("\"SYS\".\"DUAL\""), Qt::CaseInsensitive));
+        }
+
+        // 2. Oracle SELECT ... FROM SYS.DUAL -> Dameng must rewrite SYS.DUAL to unqualified DUAL.
+        {
+            MultiQueryOptions opts;
+            opts.sourceDialect = DatabaseKind::Oracle;
+            opts.autoConvertHeterogeneous = true;
+            const auto plan = prepareMultiQueryPlan(QStringLiteral("SELECT 1 AS ping FROM SYS.DUAL;"), {dmTarget}, opts);
+            QCOMPARE(plan.targets.size(), 1);
+            const auto &t = plan.targets.at(0);
+            QCOMPARE(t.conversionStatus, MultiQueryConversionStatus::Equivalent);
+            QVERIFY(!t.blocked);
+            QVERIFY(t.resolvedSql.contains(QStringLiteral("DUAL"), Qt::CaseInsensitive));
+            QVERIFY(!t.resolvedSql.contains(QStringLiteral("SYS.DUAL"), Qt::CaseInsensitive));
+            QVERIFY(!t.resolvedSql.contains(QStringLiteral("\"SYS\".\"DUAL\""), Qt::CaseInsensitive));
+        }
+
+        // 3. applyQuerySchema on Dameng must execute SET SCHEMA "SYSDBA" instead of raw JDBC setQuerySchema.
+        {
+            class FakeDamengDatabase final : public Database {
+            public:
+                QStringList executedSql;
+                bool setQuerySchemaCalled = false;
+                QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+                    executedSql << sql;
+                    return {};
+                }
+                QueryResult executeBound(const QString &sql, const QVector<QVariant> &, QueryLimits,
+                                         const Cancellation &) override {
+                    executedSql << sql;
+                    return {};
+                }
+                void setQuerySchema(const QString &, const Cancellation &) override {
+                    setQuerySchemaCalled = true;
+                }
+                QStringList tables() override { return {}; }
+                QString serverVersion() override { return QStringLiteral("8.1.3.162"); }
+            };
+
+            FakeDamengDatabase fakeDb;
+            ConnectionProfile dmProfile;
+            dmProfile.id = QStringLiteral("dm1");
+            dmProfile.name = QStringLiteral("skylerx-dm8");
+            dmProfile.driver = DatabaseKind::Dameng;
+            applyQuerySchema(fakeDb, dmProfile, QStringLiteral("SYSDBA"), cancellation());
+            QVERIFY(!fakeDb.setQuerySchemaCalled);
+            QCOMPARE(fakeDb.executedSql, QStringList{QStringLiteral("SET SCHEMA \"SYSDBA\"")});
+        }
     }
 };
 
