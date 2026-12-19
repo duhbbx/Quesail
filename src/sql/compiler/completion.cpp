@@ -2606,10 +2606,9 @@ void Completer::scopes() {
     if (visible.empty() && parsed && !parsed->syntaxValid && !parsed->recoveredStatements.empty() &&
         !rowSourceArgument && !joinScope && !pageScope && !nameSite.postgresPaginationValue)
       recoveredAstScope(*parsed, at);
-    // Unified single-source CST + ScopeResolver fallback for syntactically
-    // unfinished queries, keeping enclosing query/subquery boundaries intact.
-    if (visible.empty() && !rowSourceArgument && !joinScope && !pageScope && !nameSite.postgresPaginationValue)
-      cstScopeFallback();
+    // Unified single-source CST + ScopeResolver backbone for unfinished/routine queries.
+    if (!rowSourceArgument && !joinScope && !pageScope && !nameSite.postgresPaginationValue)
+      visible.empty() ? cstScopeFallback() : supplementCstScope();
     detectJsonOperatorSite();
     resolveGenericRowCompletion();
   }

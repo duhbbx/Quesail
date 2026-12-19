@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/dialect_spec.hpp"
 #include "quesail/sql/lsp/server.hpp"
 #include "quesail/sql/optimizer/dialect_policy.hpp"
@@ -837,6 +838,54 @@ void testIsolatedSqlQueryGraphs() {
         "Independent SqlQueryGraph instances must maintain isolated Early Cutoff state");
 }
 
+void testCompletionCstBackboneAndTrace() {
+  sc::MemoryCatalog cat = makeSubqueryCatalog();
+  sc::TableDefinition vOrders;
+  vOrders.database = "app";
+  vOrders.schema = "public";
+  vOrders.name = "v_customer_orders";
+  vOrders.columns = {
+      {"order_count", sc::ValueType::Integer, std::make_shared<sc::SqlType>(sc::SqlType{sc::TypeFamily::Integer})},
+      {"lifetime_total", sc::ValueType::Decimal, std::make_shared<sc::SqlType>(sc::SqlType{sc::TypeFamily::Decimal})},
+  };
+  cat.tables.push_back(vOrders);
+  sc::NameResolutionContext ns{"app", "public", sc::Dialect::PostgreSQL};
+
+  // 1. Multi-line Dameng routine ORDER BY li -> suggests lifetime_total via CST/ScopeResolver backbone
+  sc::CompletionOptions dmOpts;
+  dmOpts.language.extension = sc::SqlExtension::Dameng;
+  dmOpts.enableTrace = true;
+  const std::string dmProc =
+      "CREATE OR REPLACE PROCEDURE public.usp_top(p_top IN INT)\n"
+      "AS\n"
+      "BEGIN\n"
+      "  SELECT\n"
+      "    order_count, lifetime_total\n"
+      "  FROM public.v_customer_orders\n"
+      "  ORDER BY li\n"
+      "END;\n";
+  const std::size_t dmCaret = dmProc.find("ORDER BY li") + 11;
+  const auto dmRes = sc::completeSql(sc::Dialect::Oracle, dmProc, dmCaret, &cat, ns, dmOpts);
+  bool sawLifetime = false;
+  for (const auto &it : dmRes.items) {
+    if (it.label == "lifetime_total" || it.label == "LIFETIME_TOTAL")
+      sawLifetime = true;
+  }
+  check(sawLifetime, "Multi-line Dameng routine completion must suggest lifetime_total");
+
+  // 2. JOIN ... ON completion runs cleanly through modular completion_cst_providers.cpp
+  sc::CompletionOptions pgOpts;
+  pgOpts.enableTrace = true;
+  const std::string joinSql = "SELECT u.id FROM public.users u LEFT JOIN public.orders o ON ";
+  const auto joinRes = sc::completeSql(sc::Dialect::PostgreSQL, joinSql, joinSql.size(), &cat, ns, pgOpts);
+  bool sawJoinHint = false;
+  for (const auto &it : joinRes.items) {
+    if (it.label.find("user_id") != std::string::npos && it.label.find('=') != std::string::npos)
+      sawJoinHint = true;
+  }
+  check(sawJoinHint, "JOIN ON completion must emit unified join condition via completion_cst_providers");
+}
+
 } // namespace
 
 int main() {
@@ -858,6 +907,7 @@ int main() {
     testHepLiveDeclarativeRelRules();
     testDialectSpecExtendedCapabilities();
     testIsolatedSqlQueryGraphs();
+    testCompletionCstBackboneAndTrace();
     std::cout << "PASS arch-v2: DialectSpec, Hash-Consed Rex & Equivalence, Multi-Block RelToSql, QueryGraph/LSP Early Cutoff, Hep Join Pushdown, Interpreter rexKeys, Procedural Rex CFG, Single-Track plan_sql, Declarative RelRule, MarkJoin OR, Scalar Projection Unnest, Unified IR Renderer, Live Hep RelRules, Extended DialectSpec, Isolated SqlQueryGraph\n";
     return 0;
   } catch (const std::exception &e) {

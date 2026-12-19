@@ -54,7 +54,7 @@ endif()
 # IDE tooling layer placed strictly above quesail_sql_ir so completion, quick-fix,
 # refactoring, and formatters can legally reuse Rex/IR utilities without cycles.
 add_library(quesail_sql_ide ${_quesail_sql_frontend_type}
-    completion.cpp completion_clauses.cpp completion_dialects.cpp completion_ddl.cpp completion_pipeline.cpp
+    completion.cpp completion_clauses.cpp completion_dialects.cpp completion_ddl.cpp completion_pipeline.cpp completion_cst_providers.cpp
     scope_resolver.cpp outline.cpp signature_help.cpp symbol_info.cpp symbol_graph.cpp
     quick_fix.cpp workspace_index.cpp refactoring_migration.cpp refactoring_engine.cpp
     format_style.cpp formatter.cpp cst_formatter.cpp cst_editor.cpp

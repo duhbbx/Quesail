@@ -935,8 +935,17 @@ void collectEnclosingCstScopeFallback(
       }
     }
     if (!relEntry.definition && catalog && relEntry.oracleDatabaseLink.empty()) {
-      if (auto found = catalog->findTable(names, relEntry.tableName))
+      if (auto found = catalog->findTable(names, relEntry.tableName)) {
         relEntry.definition = std::make_shared<const TableDefinition>(std::move(*found));
+      } else if (dialect == Dialect::Oracle) {
+        std::vector<std::string> lowerParts = relEntry.tableName;
+        for (auto &part : lowerParts) {
+          for (char &ch : part)
+            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        }
+        if (auto lowerFound = catalog->findTable(names, lowerParts))
+          relEntry.definition = std::make_shared<const TableDefinition>(std::move(*lowerFound));
+      }
     }
 
     const std::string relDedupKey = foldKey(alias) + "|" + std::to_string(relEntry.tableName.size());
@@ -973,6 +982,137 @@ void collectEnclosingCstScopeFallback(
   }
 }
 
+std::size_t findLastInnerDmlStart(std::string_view up) {
+  static constexpr std::string_view kKeywords[] = {
+      "SELECT", "WITH", "UPDATE", "DELETE", "INSERT", "MERGE"};
+  std::size_t best = std::string::npos;
+  for (const std::string_view kw : kKeywords) {
+    std::size_t pos = up.size();
+    while (pos > 0) {
+      const std::size_t found = up.rfind(kw, pos - 1);
+      if (found == std::string::npos) break;
+      const bool leftOk =
+          (found == 0) || !isWordChar(static_cast<unsigned char>(up[found - 1]));
+      const std::size_t after = found + kw.size();
+      const bool rightOk =
+          after < up.size() &&
+          (std::isspace(static_cast<unsigned char>(up[after])) != 0 || up[after] == '(');
+      if (leftOk && rightOk) {
+        if (best == std::string::npos || found > best) best = found;
+        break;
+      }
+      pos = found;
+    }
+  }
+  return best;
+}
+
+void inferInsertOrCaseTarget(const std::vector<Token> &pre,
+                             const CatalogSnapshot *catalog,
+                             const NameResolutionContext &names,
+                             CompletionCstContext &result) {
+  if (!result.comparisonColumn.empty() || pre.empty()) return;
+  auto isSym = [](const Token &t, std::string_view s) {
+    return t.kind == TokenKind::Symbol && t.value == s;
+  };
+  auto isKw = [](const Token &t, std::string_view w) {
+    return t.kind == TokenKind::Word && upperCopy(t.value) == w;
+  };
+  // CASE [qual.]col WHEN |
+  if (pre.size() >= 3 && isKw(pre.back(), "WHEN")) {
+    const auto &id = pre[pre.size() - 2];
+    if ((id.kind == TokenKind::Word || id.kind == TokenKind::Identifier) &&
+        isKw(pre[pre.size() - 3], "CASE")) {
+      result.comparisonColumn = unquoteIdentifier(id.value);
+      return;
+    }
+    if (pre.size() >= 5 && isSym(pre[pre.size() - 3], ".") &&
+        (id.kind == TokenKind::Word || id.kind == TokenKind::Identifier) &&
+        (pre[pre.size() - 4].kind == TokenKind::Word ||
+         pre[pre.size() - 4].kind == TokenKind::Identifier) &&
+        isKw(pre[pre.size() - 5], "CASE")) {
+      result.comparisonQualifier = unquoteIdentifier(pre[pre.size() - 4].value);
+      result.comparisonColumn = unquoteIdentifier(id.value);
+      return;
+    }
+  }
+  // INSERT INTO <tbl> [(c1, c2, ...)] VALUES (v1, |
+  std::size_t valuesIdx = std::string::npos;
+  int parenDepth = 0;
+  for (std::size_t i = pre.size(); i > 0;) {
+    --i;
+    if (isSym(pre[i], ")")) ++parenDepth;
+    else if (isSym(pre[i], "(")) {
+      if (parenDepth == 0 && i > 0 && isKw(pre[i - 1], "VALUES")) {
+        valuesIdx = i - 1;
+        break;
+      }
+      if (parenDepth > 0) --parenDepth;
+    } else if (parenDepth == 0 && isSym(pre[i], ";")) {
+      return;
+    }
+  }
+  if (valuesIdx == std::string::npos || valuesIdx + 1 >= pre.size()) return;
+  std::size_t valueOrdinal = 0;
+  int depth = 0;
+  for (std::size_t i = valuesIdx + 2; i < pre.size(); ++i) {
+    if (isSym(pre[i], "(")) ++depth;
+    else if (isSym(pre[i], ")")) { if (depth > 0) --depth; }
+    else if (depth == 0 && isSym(pre[i], ",")) ++valueOrdinal;
+  }
+  std::size_t intoIdx = std::string::npos;
+  for (std::size_t i = valuesIdx; i > 0;) {
+    --i;
+    if (isSym(pre[i], ";")) return;
+    if (isKw(pre[i], "INTO") && i > 0 && isKw(pre[i - 1], "INSERT")) {
+      intoIdx = i;
+      break;
+    }
+  }
+  if (intoIdx == std::string::npos || intoIdx + 1 >= valuesIdx) return;
+  std::vector<std::string> tblParts;
+  std::size_t j = intoIdx + 1;
+  while (j < valuesIdx && (pre[j].kind == TokenKind::Word || pre[j].kind == TokenKind::Identifier)) {
+    tblParts.push_back(unquoteIdentifier(pre[j].value));
+    ++j;
+    if (j < valuesIdx && isSym(pre[j], ".")) ++j;
+    else break;
+  }
+  if (j < valuesIdx && isSym(pre[j], "(")) {
+    std::vector<std::string> colList;
+    std::size_t k = j + 1;
+    while (k < valuesIdx && !isSym(pre[k], ")")) {
+      if (pre[k].kind == TokenKind::Word || pre[k].kind == TokenKind::Identifier)
+        colList.push_back(unquoteIdentifier(pre[k].value));
+      ++k;
+    }
+    if (valueOrdinal < colList.size()) {
+      result.insertTargetColumn = colList[valueOrdinal];
+      result.comparisonColumn = colList[valueOrdinal];
+    }
+  }
+  if (catalog && !tblParts.empty()) {
+    if (auto found = catalog->findTable(names, tblParts)) {
+      if (result.insertTargetColumn.empty() && valueOrdinal < found->columns.size()) {
+        result.insertTargetColumn = found->columns[valueOrdinal].name;
+        result.comparisonColumn = result.insertTargetColumn;
+      }
+      if (!result.insertTargetColumn.empty()) {
+        const std::string want = foldKey(result.insertTargetColumn);
+        for (const auto &col : found->columns) {
+          if (foldKey(col.name) == want) {
+            result.expectedType = col.type;
+            result.expectedTypeFamily =
+                col.sqlType ? col.sqlType->family
+                            : inferTypeFamilyFromName(formatSqlTypeName(col.sqlType, col.type));
+            break;
+          }
+        }
+      }
+    }
+  }
+}
+
 } // namespace
 
 std::vector<ScopeEntry> resolveLexicalScopeAt(Dialect dialect,
@@ -990,7 +1130,8 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
                                               std::size_t cursor,
                                               const CatalogSnapshot *catalog,
                                               const NameResolutionContext &names,
-                                              LanguageOptions options) {
+                                              LanguageOptions options,
+                                              const CompletionPreparsedHint *preparsed) {
   CompletionCstContext result;
   std::size_t sentinelBegin = 0, sentinelEnd = 0;
   const std::string patched = injectSentinelAtCursor(sql, cursor, sentinelBegin, sentinelEnd);
@@ -1002,14 +1143,26 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
     seen.insert(foldKey(sym.qualifier) + "." + foldKey(sym.name) + "#" +
                 std::to_string(static_cast<int>(sym.kind)) + "#" + std::to_string(sym.depth));
 
-  const auto mainCst = cst::parseSqlCstWithMainParser(dialect, patched, options, catalog, names);
-  const auto *comp = mainCst.compilation.get();
-  const auto &cstParsed = mainCst.cst;
+  const Compilation *comp = nullptr;
+  std::size_t modelSentinel = sentinelBegin;
+  cst::CstParseResult cstParsed;
+  std::shared_ptr<const Compilation> ownedComp;
+  if (preparsed && preparsed->compilation && !preparsed->compilation->model.empty()) {
+    comp = preparsed->compilation;
+    modelSentinel = preparsed->sentinelBegin;
+    result.reusedPreparsedModel = true;
+    cstParsed = cst::parseSqlCst(dialect, patched, options);
+  } else {
+    auto mainCst = cst::parseSqlCstWithMainParser(dialect, patched, options, catalog, names);
+    ownedComp = std::move(mainCst.compilation);
+    comp = ownedComp.get();
+    cstParsed = std::move(mainCst.cst);
+  }
   if (comp && !comp->model.empty()) {
     const ModelStatement *enclosing = nullptr;
     std::size_t bestSpan = std::size_t(-1);
     for (const auto &q : comp->model.queries) {
-      if (q.origin.begin <= sentinelBegin && sentinelBegin <= q.origin.end) {
+      if (q.origin.begin <= modelSentinel && modelSentinel <= q.origin.end) {
         const std::size_t span = q.origin.end - q.origin.begin;
         if (span < bestSpan) {
           bestSpan = span;
@@ -1029,7 +1182,7 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
     const ModelStatement *cur = enclosing;
     while (cur) {
       collectFromQueryModel(comp->model, *cur, catalog, names, depth++, result.visibleSymbols, seen,
-                            depth0Rels, result.visibleRelations, result.visibleCtes, sentinelBegin);
+                            depth0Rels, result.visibleRelations, result.visibleCtes, modelSentinel);
       if (!cur->scope.parent || *cur->scope.parent == 0 || *cur->scope.parent > comp->model.queries.size())
         break;
       cur = &comp->model.queries[*cur->scope.parent - 1];
@@ -1038,7 +1191,7 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
     const SelectStatement *best = nullptr;
     std::size_t bestSpan = std::size_t(-1);
     for (const auto &s : comp->recoveredStatements) {
-      if (s.range.begin <= sentinelBegin && (s.range.end == 0 || sentinelBegin <= s.range.end)) {
+      if (s.range.begin <= modelSentinel && (s.range.end == 0 || modelSentinel <= s.range.end)) {
         const std::size_t span = s.range.end >= s.range.begin ? s.range.end - s.range.begin : std::size_t(-1);
         if (span < bestSpan) {
           bestSpan = span;
@@ -1049,21 +1202,14 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
     if (!best) best = &comp->recoveredStatements.back();
     if (best)
       collectFromRecoveredSelect(dialect, *comp, *best, catalog, names, result.visibleSymbols, seen,
-                                 depth0Rels, result.visibleRelations, result.visibleCtes, sentinelBegin);
+                                 depth0Rels, result.visibleRelations, result.visibleCtes, modelSentinel);
   }
 
   // If the cursor is inside a procedural query whose SQL body failed top-level parse because
   // of CREATE PROCEDURE wrapper tokens, also parse the extracted inner SQL query slice around cursor.
   if (depth0Rels.empty() && result.insideRoutine) {
     const std::string up = upperCopy(patched.substr(0, sentinelBegin));
-    const std::size_t selPos = up.rfind("SELECT ");
-    const std::size_t updPos = up.rfind("UPDATE ");
-    const std::size_t delPos = up.rfind("DELETE ");
-    std::size_t queryStart = std::string::npos;
-    for (const std::size_t pos : {selPos, updPos, delPos}) {
-      if (pos != std::string::npos && (queryStart == std::string::npos || pos > queryStart))
-        queryStart = pos;
-    }
+    const std::size_t queryStart = findLastInnerDmlStart(up);
     if (queryStart != std::string::npos) {
       const std::string querySlice = patched.substr(queryStart);
       if (auto inner = compile(dialect, querySlice, options, catalog, names)) {
@@ -1081,6 +1227,13 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
     }
   }
 
+  if (result.reusedPreparsedModel && result.visibleRelations.empty()) {
+    auto mainCst = cst::parseSqlCstWithMainParser(dialect, patched, options, catalog, names);
+    ownedComp = std::move(mainCst.compilation);
+    comp = ownedComp.get();
+    cstParsed = std::move(mainCst.cst);
+    result.reusedPreparsedModel = false;
+  }
   const auto root = cstParsed.redRoot();
   const auto sentinelNode = findSentinelNode(root, sentinelBegin);
 
@@ -1229,13 +1382,15 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
       if (w == "SELECT") { if (result.clause == CstClauseKind::Unknown) result.clause = CstClauseKind::SelectList; break; }
       if (w == "SET") { if (result.clause == CstClauseKind::Unknown) result.clause = CstClauseKind::UpdateSet; break; }
       if (w == "HAVING") { if (result.clause == CstClauseKind::Unknown) result.clause = CstClauseKind::HavingClause; break; }
-      if (w == "QUALIFY" || w == "WINDOW" || w == "LIMIT" || w == "OFFSET" || w == "FETCH") break;
+      if (w == "QUALIFY" || w == "WINDOW" || w == "LIMIT" || w == "OFFSET" || w == "FETCH" ||
+          w == "RETURNING" || w == "PREWHERE" || w == "PRIOR" || w == "CONNECT" || w == "START") break;
       if (w == "BY") {
         auto prev = std::next(it);
         if (prev != comp->tokens.rend() && prev->kind == TokenKind::Word) {
           const std::string pw = upperCopy(prev->value);
           if (pw == "ORDER") { if (result.clause == CstClauseKind::Unknown) result.clause = CstClauseKind::OrderByClause; break; }
           if (pw == "GROUP") { if (result.clause == CstClauseKind::Unknown) result.clause = CstClauseKind::GroupByClause; break; }
+          if (pw == "CONNECT") { if (result.clause == CstClauseKind::Unknown) result.clause = CstClauseKind::WhereClause; break; }
         }
       }
     }
@@ -1268,6 +1423,8 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
                pre[pre.size() - 2].kind == TokenKind::Word &&
                upperCopy(pre[pre.size() - 2].value) == "IN") {
       assignColBefore(pre.size() - 3);
+    } else {
+      inferInsertOrCaseTarget(pre, catalog, names, result);
     }
   }
 

@@ -7,6 +7,8 @@
 
 namespace quesail::sql::compiler {
 
+struct Compilation;
+
 enum class ScopeSymbolKind {
   TableAlias,
   Cte,
@@ -63,6 +65,12 @@ enum class CstClauseKind {
   ProceduralBody
 };
 
+struct CompletionPreparsedHint {
+  const Compilation *compilation = nullptr;
+  std::size_t baseOffset = 0;
+  std::size_t sentinelBegin = 0;
+};
+
 struct CompletionCstContext {
   CstClauseKind clause = CstClauseKind::Unknown;
   std::string qualifier;
@@ -72,11 +80,13 @@ struct CompletionCstContext {
   TypeFamily expectedTypeFamily = TypeFamily::Unknown;
   std::string comparisonColumn;
   std::string comparisonQualifier;
+  std::string insertTargetColumn;
   bool insideRoutine = false;
   bool partialSelectExpression = false;
   bool partialOrderOrGroupClause = false;
   bool setFinalOrderBy = false;
   bool resolvedFromAstOrCst = false;
+  bool reusedPreparsedModel = false;
   std::vector<ScopeEntry> visibleSymbols;
   std::vector<ForeignKeyJoinHint> joinHints;
   std::vector<CstTableScopeEntry> visibleRelations;
@@ -95,6 +105,7 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
                                               std::size_t cursor,
                                               const CatalogSnapshot *catalog = nullptr,
                                               const NameResolutionContext &names = {},
-                                              LanguageOptions options = {});
+                                              LanguageOptions options = {},
+                                              const CompletionPreparsedHint *preparsed = nullptr);
 
 } // namespace quesail::sql::compiler

@@ -3,48 +3,6 @@
 
 namespace quesail::sql::compiler::completion_detail {
 
-void Completer::cstScopeFallback() {
-    stop();
-    const auto &cstCtx = ensureCstContext();
-    partialOrderOrGroupClause = cstCtx.partialOrderOrGroupClause;
-    if (cstCtx.setFinalOrderBy) return;
-    partialSelectExpression = cstCtx.partialSelectExpression;
-
-    for (const auto &cteName : cstCtx.visibleCtes) {
-      if (!cteName.empty() && std::find(ctes.begin(), ctes.end(), cteName) == ctes.end()) {
-        ctes.push_back(cteName);
-      }
-    }
-    for (const auto &rel : cstCtx.visibleRelations) {
-      stop();
-      ModelTable table;
-      table.name = rel.tableName;
-      table.definition = rel.definition;
-      if (!rel.oracleDatabaseLink.empty()) {
-        table.oracleDatabaseLink =
-            OracleDatabaseLinkReference{rel.oracleDatabaseLink, rel.oracleDatabaseLinkRange};
-      }
-      if (!rel.alias.empty() &&
-          (table.name.empty() || relationKey(rel.alias) != relationKey(table.name.back()))) {
-        table.alias = rel.alias;
-      }
-      std::string alias = !rel.alias.empty()
-          ? rel.alias
-          : (!table.name.empty() ? table.name.back() : std::string{});
-      if (alias.empty() || alias == marker) continue;
-      const auto previous = std::find_if(visible.begin(), visible.end(), [&](const auto &relation) {
-        return relationKey(relation.alias) == relationKey(alias);
-      });
-      VisibleRelation next{std::move(alias), std::move(table), false, rel.depth};
-      if (previous == visible.end() || distinguishSources(*previous, next)) {
-        visible.push_back(std::move(next));
-      }
-    }
-    if (cstCtx.resolvedFromAstOrCst && (!visible.empty() || !ctes.empty())) {
-      result.parsedScope = true;
-    }
-  }
-
 auto Completer::windowReferenceGrammar() -> bool {
     if (windowReference==WindowReference::None) return false;
     const bool copied=windowReference==WindowReference::Copy;

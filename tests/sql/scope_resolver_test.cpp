@@ -1,3 +1,4 @@
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/scope_resolver.hpp"
 #include "quesail/sql/compiler/completion.hpp"
 #include <algorithm>
@@ -173,6 +174,79 @@ void testUnifiedCstFallbackRelationsCtesAndInExpectedType() {
   assert(!joinCtx.joinHints.empty());
 }
 
+void testPreparsedReuseMultilineRoutineAndInsertCaseExpectedType() {
+  const auto cat = makeSalesCatalog();
+  NameResolutionContext names;
+  names.database = "sales";
+  names.schema = "sales";
+
+  // 1. Preparsed ModelProgram reuse skips full semantic re-compilation
+  const std::string qSql = "SELECT o.order_id FROM orders o WHERE o.customer_id = ";
+  const auto comp = compile(Dialect::PostgreSQL, qSql + "1", {}, &cat, names);
+  assert(comp && comp->ok());
+  CompletionPreparsedHint hint{comp.get(), 0, qSql.size()};
+  const auto reused =
+      analyzeCompletionContext(Dialect::PostgreSQL, qSql, qSql.size(), &cat, names, {}, &hint);
+  assert(reused.reusedPreparsedModel);
+  assert(!reused.visibleRelations.empty());
+  assert(reused.comparisonColumn == "customer_id");
+  assert(reused.expectedType == ValueType::Integer);
+
+  // 2. Multi-line Dameng procedural body resolves inner view columns & routine params
+  TableDefinition vOrders;
+  vOrders.database = "sales";
+  vOrders.schema = "sales";
+  vOrders.name = "v_customer_orders";
+  vOrders.columns = {
+      {"order_count", ValueType::Integer, std::make_shared<SqlType>(SqlType{TypeFamily::Integer})},
+      {"lifetime_total", ValueType::Decimal, std::make_shared<SqlType>(SqlType{TypeFamily::Decimal})},
+  };
+  MemoryCatalog dmCat = cat;
+  dmCat.tables.push_back(vOrders);
+  LanguageOptions dmOpts;
+  dmOpts.extension = SqlExtension::Dameng;
+  const std::string dmProc =
+      "CREATE OR REPLACE PROCEDURE sales.usp_top_customers(p_top IN INT)\n"
+      "AS\n"
+      "BEGIN\n"
+      "  SELECT\n"
+      "    TOP p_top order_count, lifetime_total\n"
+      "  FROM sales.v_customer_orders\n"
+      "  ORDER BY li\n"
+      "END;\n";
+  const std::size_t dmCaret = dmProc.find("ORDER BY li") + 11;
+  const auto dmCtx = analyzeCompletionContext(Dialect::Oracle, dmProc, dmCaret, &dmCat, names, dmOpts);
+  assert(dmCtx.insideRoutine);
+  auto ieq = [](std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+      if (std::toupper(static_cast<unsigned char>(a[i])) !=
+          std::toupper(static_cast<unsigned char>(b[i]))) return false;
+    }
+    return true;
+  };
+  bool sawLifetime = false;
+  bool sawParam = false;
+  for (const auto &sym : dmCtx.visibleSymbols) {
+    if (ieq(sym.name, "lifetime_total")) sawLifetime = true;
+    if (ieq(sym.name, "p_top") && sym.kind == ScopeSymbolKind::Parameter) sawParam = true;
+  }
+  assert(sawLifetime);
+  assert(sawParam);
+
+  // 3. INSERT INTO ... (cols) VALUES (v1, | infers positional column & type
+  const std::string insSql = "INSERT INTO orders (order_id, customer_id, amount) VALUES (1, ";
+  const auto insCtx = analyzeCompletionContext(Dialect::PostgreSQL, insSql, insSql.size(), &cat, names);
+  assert(insCtx.insertTargetColumn == "customer_id");
+  assert(insCtx.expectedType == ValueType::Integer);
+
+  // 4. CASE col WHEN | infers expected type from col
+  const std::string caseSql = "SELECT CASE o.amount WHEN ";
+  const auto caseCtx = analyzeCompletionContext(Dialect::PostgreSQL, caseSql, caseSql.size(), &cat, names);
+  assert(caseCtx.comparisonQualifier == "o");
+  assert(caseCtx.comparisonColumn == "amount");
+}
+
 } // namespace
 
 int main() {
@@ -180,6 +254,7 @@ int main() {
   testDamengProcedureScopeResolution();
   testQualifiedDotSentinelInCst();
   testUnifiedCstFallbackRelationsCtesAndInExpectedType();
+  testPreparsedReuseMultilineRoutineAndInsertCaseExpectedType();
   std::cout << "PASS scope_resolver_test\n";
   return 0;
 }

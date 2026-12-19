@@ -4962,15 +4962,9 @@ void Completer::grammar() {
              c.wildcardExclusionGrammar() || c.dorisWildcardContinuation() ||
              c.starRocksQualifyGrammar();
     });
-    pipeline.add("object_ddl", "clause_grammar", [](Completer &c) {
-      return c.objectGrammar();
-    });
-    pipeline.add("row_ordinality", "clause_grammar", [](Completer &c) {
-      return c.rowOrdinalityGrammar();
-    });
-    pipeline.add("predicate_operator", "predicate_operator", [](Completer &c) {
-      return c.predicateOperatorGrammar();
-    });
+    pipeline.add("object_ddl", "clause_grammar", [](Completer &c) { return c.objectGrammar(); });
+    pipeline.add("row_ordinality", "clause_grammar", [](Completer &c) { return c.rowOrdinalityGrammar(); });
+    pipeline.add("predicate_operator", "predicate_operator", [](Completer &c) { return c.predicateOperatorGrammar(); });
     pipeline.add("select_continuation", "tail_continuation", [](Completer &c) {
       if (!c.selectContinuationGrammar()) return false;
       if (!c.nameSite.additiveTailKeywords.empty() && !c.quotedPrefix &&
@@ -5001,8 +4995,10 @@ void Completer::grammar() {
       c.expect = Expect::FixedKeywords;
       return true;
     });
-    if (pipeline.execute(*this, options.enableTrace ? &result.providerTrace : nullptr))
-      return;
+    pipeline.add("cst_clause_router", "cst_clause", [](Completer &c) {
+      return c.classifyClauseFromCst();
+    });
+    if (pipeline.execute(*this, options.enableTrace ? &result.providerTrace : nullptr)) return;
     const auto boundary = [](const Token &token) {
       if (token.kind == TokenKind::Symbol) return token.value == ";";
       if (token.kind != TokenKind::Word) return false;
