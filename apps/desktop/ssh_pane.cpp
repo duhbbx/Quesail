@@ -962,7 +962,7 @@ private:
         result->header()->setStretchLastSection(false);
         result->header()->setSectionResizeMode(0, QHeaderView::Stretch);
         for (int i = 1; i < headers.size(); ++i)
-            result->header()->setSectionResizeMode(i, QHeaderView::ResizeToContents);
+            { result->header()->setSectionResizeMode(i, QHeaderView::Interactive); result->header()->resizeSection(i, 96); }
     }
 
     void buildFiles() {
@@ -1157,7 +1157,7 @@ private:
         localFiles_->hideColumn(3);
         localFiles_->header()->setStretchLastSection(false);
         localFiles_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-        localFiles_->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+        localFiles_->header()->setSectionResizeMode(1, QHeaderView::Interactive); localFiles_->header()->resizeSection(1, 90);
         layout->addWidget(localFiles_, 1);
         QObject::connect(localPath_, &QLineEdit::returnPressed, pane_, [this] { showLocalDirectory(localPath_->text()); });
         QObject::connect(localFiles_, &QTreeView::activated, pane_, [this](const QModelIndex &item) {

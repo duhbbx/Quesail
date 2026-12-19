@@ -5496,7 +5496,7 @@ void UiTest::compactCheckboxesZeroNavMarginAndThinScrollbars() {
     QVERIFY(navigation && navigation->layout());
     QCOMPARE(navigation->layout()->contentsMargins(), QMargins(0, 0, 0, 0));
 
-    const QString css = window.styleSheet();
+    const QString css = qApp->styleSheet();
     QVERIFY(css.contains(QStringLiteral("QCheckBox::indicator { width:12px; height:12px;")));
     QVERIFY(css.contains(QStringLiteral("QScrollBar:vertical { width:7px;")));
     QVERIFY(css.contains(QStringLiteral("QScrollBar:horizontal { height:7px;")));
@@ -7114,7 +7114,7 @@ void UiTest::calmToolbarHighlightsAndFullTableTranspose() {
     quesail::setCurrentThemeId(QStringLiteral("dark"));
     QWidget dummyHost;
     quesail::ui::applyTheme(&dummyHost, quesail::ui::ThemeMode::Dark);
-    const QString css = dummyHost.styleSheet();
+    const QString css = qApp->styleSheet();
     const auto &darkColors = quesail::activeThemeSpec().colors;
 
     QVERIFY(!css.contains(QStringLiteral("QComboBox[connectionPicker=\"true\"]:enabled")));
@@ -7157,14 +7157,13 @@ void UiTest::calmToolbarHighlightsAndFullTableTranspose() {
 
     auto *inspectorBtn = pane->findChild<QToolButton *>(QStringLiteral("queryResultInspector"));
     auto *rawGrid = pane->findChild<QTableView *>(QStringLiteral("resultTable"));
-    auto *transposedGrid = pane->findChild<QTableView *>(QStringLiteral("transposedResultTable"));
-    auto *drawer = pane->findChild<quesail::ui::CellInspectorDrawer *>(QStringLiteral("cellInspectorDrawer"));
-    QVERIFY(inspectorBtn && rawGrid && transposedGrid && drawer);
+    QVERIFY(inspectorBtn && rawGrid && !pane->findChild<QTableView *>(QStringLiteral("transposedResultTable")) && !pane->findChild<quesail::ui::CellInspectorDrawer *>(QStringLiteral("cellInspectorDrawer")));
     QVERIFY(rawGrid->isVisibleTo(pane));
-    QVERIFY(!transposedGrid->isVisibleTo(pane));
-
     inspectorBtn->click();
     QTest::qWait(20);
+    auto *transposedGrid = pane->findChild<QTableView *>(QStringLiteral("transposedResultTable"));
+    auto *drawer = pane->findChild<quesail::ui::CellInspectorDrawer *>(QStringLiteral("cellInspectorDrawer"));
+    QVERIFY(transposedGrid && drawer);
 
     QVERIFY(!rawGrid->isVisibleTo(pane));
     QVERIFY(transposedGrid->isVisibleTo(pane));
@@ -7245,12 +7244,12 @@ void UiTest::dataPaneTransposeFrozenColumnsAndInspectorDetails() {
 
     auto *qInspectorBtn = qPane->findChild<QToolButton *>(QStringLiteral("queryResultInspector"));
     auto *qRawGrid = qPane->findChild<QTableView *>(QStringLiteral("resultTable"));
-    auto *qTransposedGrid = qPane->findChild<QTableView *>(QStringLiteral("transposedResultTable"));
-    auto *qDrawer = qPane->findChild<quesail::ui::CellInspectorDrawer *>(QStringLiteral("cellInspectorDrawer"));
-    QVERIFY(qInspectorBtn && qRawGrid && qTransposedGrid && qDrawer);
-
+    QVERIFY(qInspectorBtn && qRawGrid && !qPane->findChild<QTableView *>(QStringLiteral("transposedResultTable")) && !qPane->findChild<quesail::ui::CellInspectorDrawer *>(QStringLiteral("cellInspectorDrawer")));
     qInspectorBtn->click();
     QTest::qWait(20);
+    auto *qTransposedGrid = qPane->findChild<QTableView *>(QStringLiteral("transposedResultTable"));
+    auto *qDrawer = qPane->findChild<quesail::ui::CellInspectorDrawer *>(QStringLiteral("cellInspectorDrawer"));
+    QVERIFY(qTransposedGrid && qDrawer);
     auto *qFrozen = qTransposedGrid->findChild<QTableView *>(QStringLiteral("frozenTransposedColumnsView"));
     QVERIFY(qTransposedGrid->isVisibleTo(qPane));
     QVERIFY(!qRawGrid->isVisibleTo(qPane));
@@ -7303,13 +7302,13 @@ void UiTest::dataPaneTransposeFrozenColumnsAndInspectorDetails() {
 
     auto *dInspectorBtn = dataPane.findChild<QToolButton *>(QStringLiteral("dataResultInspector"));
     auto *dRawGrid = dataPane.findChild<QTableView *>(QStringLiteral("dataGrid"));
-    auto *dTransposedGrid = dataPane.findChild<QTableView *>(QStringLiteral("dataTransposedGrid"));
-    auto *dDrawer = dataPane.findChild<quesail::ui::CellInspectorDrawer *>(QStringLiteral("dataCellInspectorDrawer"));
-    QVERIFY(dInspectorBtn && dRawGrid && dTransposedGrid && dDrawer);
+    QVERIFY(dInspectorBtn && dRawGrid && !dataPane.findChild<QTableView *>(QStringLiteral("dataTransposedGrid")) && !dataPane.findChild<quesail::ui::CellInspectorDrawer *>(QStringLiteral("dataCellInspectorDrawer")));
     QVERIFY(dInspectorBtn->isEnabled());
-
     dInspectorBtn->click();
     QTest::qWait(20);
+    auto *dTransposedGrid = dataPane.findChild<QTableView *>(QStringLiteral("dataTransposedGrid"));
+    auto *dDrawer = dataPane.findChild<quesail::ui::CellInspectorDrawer *>(QStringLiteral("dataCellInspectorDrawer"));
+    QVERIFY(dTransposedGrid && dDrawer);
     auto *dFrozen = dTransposedGrid->findChild<QTableView *>(QStringLiteral("frozenTransposedColumnsView"));
     QVERIFY(dTransposedGrid->isVisibleTo(&dataPane));
     QVERIFY(!dRawGrid->isVisibleTo(&dataPane));

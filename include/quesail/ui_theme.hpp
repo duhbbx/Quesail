@@ -5,6 +5,7 @@
 #include <QString>
 #include <QStringList>
 #include <QVector>
+#include <cstdint>
 #ifdef QT_GUI_LIB
 #include <QColor>
 #endif
@@ -162,6 +163,11 @@ void setCurrentThemeId(const QString &id);
  * Returns the ThemeSpec of the currently active theme.
  */
 ThemeSpec activeThemeSpec();
+
+/**
+ * Lock-free monotonically increasing counter incremented whenever the active theme changes.
+ */
+std::uint64_t activeThemeGeneration();
 
 /**
  * Parses and validates a JSON theme pack, filling optional omitted tokens from the light or dark baseline.

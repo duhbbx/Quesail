@@ -252,6 +252,10 @@ quesail_add_desktop_test(quesail-memory-diagnostics-tests quesail-memory-diagnos
     SOURCES tests/memory_diagnostics_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-ui-perf-tests quesail-ui-perf
+    SOURCES tests/ui_perf_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-theme-system-tests quesail-theme-system
     SOURCES tests/theme_system_test.cpp
     TIMEOUT 90)
@@ -295,6 +299,11 @@ quesail_add_desktop_test(quesail-redis-ops-tools-tests quesail-redis-ops-tools
 quesail_add_core_test(quesail-postgres-tests quesail-postgres
     SOURCES tests/postgres_test.cpp
     DEPS quesail-federate
+    LABELS live-db
+    TIMEOUT 120)
+
+quesail_add_core_test(quesail-sql-live-procedural-tests quesail-sql-live-procedural
+    SOURCES tests/sql_live_procedural_regression_test.cpp
     LABELS live-db
     TIMEOUT 120)
 

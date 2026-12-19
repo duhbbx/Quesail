@@ -941,7 +941,7 @@ void MigrationReportDashboard::setReport(const quesail::MigrationTaskReport &rep
         issuesTable_->setItem(r, 3, new QTableWidgetItem(iss.detail));
         issuesTable_->setItem(r, 4, new QTableWidgetItem(iss.suggestion));
     }
-    issuesTable_->resizeRowsToContents();
+    if (issuesTable_->rowCount() <= 200) issuesTable_->resizeRowsToContents(); // perf-allow: capped at <=200 migration issues
 
     // Per-object timing table
     objectTimingTable_->setSortingEnabled(false);

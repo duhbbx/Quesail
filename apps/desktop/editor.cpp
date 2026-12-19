@@ -13,8 +13,10 @@
 #include "application_settings.hpp"
 #include "editor_completion_popup.hpp"
 #include "editor_offsets.hpp"
+#include "editor_perf_helpers.hpp"
 #include "json_code_view.hpp"
 #include "sql_i18n_adapter.hpp"
+#include "sql_editor_refactoring_helpers.hpp"
 #include "sql_refactoring_preview_dialog.hpp"
 #include "sql_workspace_usages_dialog.hpp"
 #include "components.hpp"
@@ -2864,19 +2866,10 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
         !quesail::isMongoFamily(diagnosticKind_)) {
       auto *refactorMenu = quesail::ui::addIconMenu(menu, quesail::ui::QuickActionIcon::Edit, "重构");
       refactorMenu->setObjectName("editorRefactorMenu");
-      using RK = quesail::sql::compiler::RefactoringKind;
-      quesail::ui::addIconAction(*refactorMenu, quesail::ui::QuickActionIcon::Edit, "提取为 CTE", this,
-                                 [this] { runRefactoring(RK::ExtractCte); });
-      quesail::ui::addIconAction(*refactorMenu, quesail::ui::QuickActionIcon::Edit, "内联 CTE", this,
-                                 [this] { runRefactoring(RK::InlineCte); });
-      quesail::ui::addIconAction(*refactorMenu, quesail::ui::QuickActionIcon::Edit, "补全所有列限定符", this,
-                                 [this] { runRefactoring(RK::QualifyColumns); });
-      quesail::ui::addIconAction(*refactorMenu, quesail::ui::QuickActionIcon::Edit, "隐式连接转显式 JOIN", this,
-                                 [this] { runRefactoring(RK::ImplicitJoinToExplicitJoin); });
-      quesail::ui::addIconAction(*refactorMenu, quesail::ui::QuickActionIcon::Edit, "IN 子查询转 EXISTS", this,
-                                 [this] { runRefactoring(RK::InToExists); });
-      quesail::ui::addIconAction(*refactorMenu, quesail::ui::QuickActionIcon::Edit, "安全重命名符号", this,
-                                 [this] { runRefactoring(RK::SafeRenameSymbol); });
+      quesail::desktop::populateSqlRefactoringMenu(
+          *refactorMenu, this, [this](quesail::sql::compiler::RefactoringKind kind) {
+            runRefactoring(kind);
+          });
     }
   }
   const bool hasCode = !document()->isEmpty() && !selectedSqlOrAll().trimmed().isEmpty();
@@ -3087,19 +3080,16 @@ void SqlEditor::scheduleEditorSelections() {
   });
 }
 void SqlEditor::setDiffLineHighlights(QVector<QPair<int, QColor>> highlights) {
-  diffLineHighlights_ = std::move(highlights);
-  updateEditorSelections();
+  diffLineHighlights_ = std::move(highlights); scheduleEditorSelections();
 }
-
 void SqlEditor::refreshTheme() {
-  highlightInvalidated_ = true;
-  highlightedBlocks_.clear();
-  if (!largeDocument_ && highlighter_ && highlighter_->document())
-    highlighter_->rehighlight();
-  updateEditorSelections();
-  refreshGutterTheme();
-  if (auto *sig = static_cast<SqlSignaturePopup *>(signaturePopup_.data()))
-    sig->applyTheme();
+  highlightInvalidated_ = true; highlightedBlocks_.clear();
+  if (!largeDocument_ && highlighter_ && highlighter_->document()) {
+    if (document()->blockCount() > 250) quesail::ui::scheduleViewportFirstRehighlight(this, highlighter_);
+    else highlighter_->rehighlight();
+  }
+  scheduleEditorSelections(); refreshGutterTheme();
+  if (auto *sig = static_cast<SqlSignaturePopup *>(signaturePopup_.data())) sig->applyTheme();
 }
 // Only scan a small document when the caret actually touches a block
 // keyword. Quoted text, transaction openers and comments are filtered by
@@ -3799,37 +3789,38 @@ bool SqlEditor::runRefactoring(quesail::sql::compiler::RefactoringKind kind) {
   req.selection = {byteBegin, byteEnd};
 
   QVector<WorkspaceSqlDocument> wsDocs;
-  quesail::sql::compiler::SqlWorkspaceStubIndex wsIndex;
-  bool hasWorkspace = false;
-  if (workspaceDocumentProvider_) {
+  if (workspaceDocumentProvider_)
     wsDocs = workspaceDocumentProvider_();
-    for (const auto &doc : wsDocs) {
-      if (doc.uri.isEmpty())
-        continue;
-      const QByteArray docBytes = doc.sql.toUtf8();
-      wsIndex.upsertDocument(
-          doc.uri.toStdString(), doc.kind, doc.dialect,
-          std::string_view(docBytes.constData(), std::size_t(docBytes.size())),
-          doc.language);
-      if (doc.editor == this)
-        req.uri = doc.uri.toStdString();
-      hasWorkspace = true;
-    }
-  }
+  quesail::sql::compiler::SqlWorkspaceStubIndex wsIndex;
+  const bool isSafeRename =
+      kind == quesail::sql::compiler::RefactoringKind::SafeRenameSymbol;
+  const auto hydration = quesail::desktop::hydrateRefactoringWorkspaceIndex(
+      wsIndex, wsDocs, this, compilerMetadata_, dialect, lang, diagnosticDatabase_, isSafeRename);
+  req.uri = hydration.currentUri.toStdString();
+  const bool hasWorkspace = hydration.hasWorkspace;
 
-  if (kind == quesail::sql::compiler::RefactoringKind::ExtractCte) {
+  if (kind == quesail::sql::compiler::RefactoringKind::ExtractCte ||
+      kind == quesail::sql::compiler::RefactoringKind::SubqueryToCte) {
+    const QString dialogTitle =
+        kind == quesail::sql::compiler::RefactoringKind::SubqueryToCte
+            ? quesail::trText(QStringLiteral("子查询转为 CTE"))
+            : quesail::trText(QStringLiteral("提取为 CTE"));
+    const QString defaultName =
+        kind == quesail::sql::compiler::RefactoringKind::SubqueryToCte
+            ? QStringLiteral("subq_cte")
+            : QStringLiteral("cte_extracted");
     bool ok = false;
     const QString cteName = QInputDialog::getText(
         this,
-        quesail::trText(QStringLiteral("提取为 CTE")),
+        dialogTitle,
         quesail::trText(QStringLiteral("CTE 名称：")),
         QLineEdit::Normal,
-        QStringLiteral("cte_extracted"),
+        defaultName,
         &ok).trimmed();
     if (!ok || cteName.isEmpty())
       return false;
     req.newName = cteName.toStdString();
-  } else if (kind == quesail::sql::compiler::RefactoringKind::SafeRenameSymbol) {
+  } else if (isSafeRename) {
     const QString selected = tc.selectedText().trimmed();
     bool ok = false;
     const QString newName = QInputDialog::getText(
@@ -3857,34 +3848,12 @@ bool SqlEditor::runRefactoring(quesail::sql::compiler::RefactoringKind kind) {
     return false;
   }
 
-  QHash<QString, int> wsDocIndexByUri;
-  for (int i = 0; i < wsDocs.size(); ++i)
-    wsDocIndexByUri.insert(wsDocs[i].uri, i);
-
-  for (auto &fe : plan.fileEdits) {
-    if (fe.uri == req.uri || !fe.previewBefore.empty())
-      continue;
-    const QString feUri = QString::fromStdString(fe.uri);
-    const int idx = wsDocIndexByUri.value(feUri, -1);
-    if (idx < 0)
-      continue;
-    std::string before = wsDocs[idx].sql.toUtf8().toStdString();
-    std::string after = before;
-    auto sortedEdits = fe.edits;
-    std::sort(sortedEdits.begin(), sortedEdits.end(),
-              [](const quesail::sql::compiler::TextEdit &a,
-                 const quesail::sql::compiler::TextEdit &b) {
-                return a.range.begin != b.range.begin
-                    ? a.range.begin > b.range.begin
-                    : a.range.end > b.range.end;
-              });
-    for (const auto &e : sortedEdits) {
-      if (e.range.end <= after.size() && e.range.begin <= e.range.end)
-        after.replace(e.range.begin, e.range.end - e.range.begin, e.replacement);
-    }
-    fe.previewBefore = std::move(before);
-    fe.previewAfter = std::move(after);
-  }
+  plan.title = quesail::desktop::localizeRefactoringTitle(
+                   QString::fromStdString(plan.id), QString::fromStdString(plan.title))
+                   .toStdString();
+  const auto &wsDocIndexByUri = hydration.wsDocIndexByUri;
+  quesail::desktop::populateRefactoringFilePreviews(
+      plan, hydration.currentUri, wsDocs, wsDocIndexByUri, compilerMetadata_);
 
   SqlRefactoringPreviewDialog dlg(plan, this);
   if (dlg.exec() != QDialog::Accepted)

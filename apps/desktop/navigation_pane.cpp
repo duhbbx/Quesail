@@ -857,10 +857,11 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
     tree_->setHeaderHidden(true);
     tree_->setItemDelegate(new NavigationIconDelegate(tree_));
     tree_->setIndentation(17);
+    tree_->setUniformRowHeights(true);
     tree_->setExpandsOnDoubleClick(false);
     tree_->setTextElideMode(Qt::ElideNone);
     tree_->header()->setStretchLastSection(false);
-    tree_->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    quesail::ui::installSampledTreeColumnWidth(tree_, 0);
     tree_->setContextMenuPolicy(Qt::CustomContextMenu);
     layout->addWidget(tree_, 1);
     using HoverDetails = quesail::ui::HoverDetails;
@@ -2243,24 +2244,20 @@ auto childIdentity(const quesail::CatalogNode &node) {
                            node.key, node.name);
 }
 } // namespace
-void NavigationPane::reconcileCatalogChildren(
-    QTreeWidgetItem *parent, const QVector<quesail::CatalogNode> &nodes,
-    bool truncated) {
-
+void NavigationPane::reconcileCatalogChildren(QTreeWidgetItem *parent, const QVector<quesail::CatalogNode> &nodes, bool truncated) {
     auto children = nodes;
     const auto parentNode = parent->data(0,CatalogRole).value<quesail::CatalogNode>();
     const auto parentProfile = parent->data(0,ProfileRole).toString();
     const auto profile = std::find_if(profiles_.cbegin(),profiles_.cend(),[&](const auto &p){return p.id == parentProfile;});
     if ((parentNode.kind == "database" || parentNode.kind == "schema") && profile != profiles_.cend()) {
         const bool canUseSnippets = parentNode.kind == "database" && quesail::isMySqlFamily(profile->driver);
-        quesail::CatalogNode root;
-        root.kind = canUseSnippets ? "querySnippets" : "queryLibrary";
-        root.name = "查询库";
-        root.database = parentNode.database;
-        root.schema = parentNode.schema;
-        root.expandable = canUseSnippets;
+        quesail::CatalogNode root; root.kind = canUseSnippets ? "querySnippets" : "queryLibrary";
+        root.name = "查询库"; root.database = parentNode.database; root.schema = parentNode.schema; root.expandable = canUseSnippets;
         children.append(root);
     }
+    const bool suppressPaint = children.size() >= 32 && tree_ && tree_->updatesEnabled();
+    if (suppressPaint) tree_->setUpdatesEnabled(false);
+    const auto restorePaint = qScopeGuard([this, suppressPaint] { if (suppressPaint && tree_) tree_->setUpdatesEnabled(true); });
     using Identity = decltype(childIdentity(quesail::CatalogNode{}));
     std::multimap<Identity, QTreeWidgetItem *> current;
     for (int i = parent->childCount() - 1; i >= 0; --i) {

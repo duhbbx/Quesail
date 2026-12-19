@@ -6,6 +6,7 @@
 #include "quesail/olap_workbench.hpp"
 #include "quesail/tablespaces.hpp"
 #include "table_pane.hpp"
+#include "table_design_rename_impact.hpp"
 #include "quesail/table_design.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/metadata_cache.hpp"
@@ -813,7 +814,7 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
     });
     auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);auto* toolbar=new QWidget;toolbar->setObjectName("tableToolbar");auto* tools=new QHBoxLayout(toolbar);quesail::ui::compactToolbarRow(tools,4,4);
     save=new quesail::ui::Button("保存","saveTable");save->setProperty("primary",true);quesail::ui::setButtonIcon(save,quesail::ui::QuickActionIcon::Save,Qt::white);tools->addWidget(save);add=new quesail::ui::Button("添加字段","addColumn", quesail::ui::QuickActionIcon::Add);insert=new quesail::ui::Button("插入字段","insertColumn", quesail::ui::QuickActionIcon::Add);remove=new quesail::ui::Button("删除字段","removeColumn", quesail::ui::QuickActionIcon::Remove);copyColumns_=new quesail::ui::Button("复制字段","copyTableColumns", quesail::ui::QuickActionIcon::Copy);pasteColumns_=new quesail::ui::Button("粘贴字段","pasteTableColumns", quesail::ui::QuickActionIcon::Paste);up=new quesail::ui::Button("上移","moveColumnUp",quesail::ui::QuickActionIcon::Up);down=new quesail::ui::Button("下移","moveColumnDown",quesail::ui::QuickActionIcon::Down);for(auto* b:{add,insert,remove,copyColumns_,pasteColumns_,up,down})tools->addWidget(b);
-    reload=new quesail::ui::Button("重新读取","reloadTable", quesail::ui::QuickActionIcon::Refresh);tools->addWidget(reload);reload->setVisible(existing);stop=new quesail::ui::Button("停止","stopTable", quesail::ui::QuickActionIcon::Stop);stop->setEnabled(false);tools->addWidget(stop);tools->addStretch();layout->addWidget(toolbar);
+    reload=new quesail::ui::Button("重新读取","reloadTable", quesail::ui::QuickActionIcon::Refresh);tools->addWidget(reload);reload->setVisible(existing);auto* impactBtn=new quesail::ui::Button(quesail::trText(QStringLiteral("跨对象影响")),"previewTableImpact",quesail::ui::QuickActionIcon::Compare);tools->addWidget(impactBtn);impactBtn->setVisible(existing);stop=new quesail::ui::Button("停止","stopTable", quesail::ui::QuickActionIcon::Stop);stop->setEnabled(false);tools->addWidget(stop);tools->addStretch();layout->addWidget(toolbar);
     auto* tableIdentity = new QWidget;
     tableIdentity->setObjectName("tableDesignIdentity");
     auto* identityLayout = new QHBoxLayout(tableIdentity);
@@ -1011,7 +1012,7 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
     if (quesail::usesSparkObjectDialect(p.driver) || p.driver==K::Databend) fields->setColumnHidden(3,true);
     if (p.driver==K::Dremio) {
         fields->setColumnHidden(3,!existing);
-        fields->horizontalHeader()->setSectionResizeMode(3,QHeaderView::ResizeToContents);
+        fields->horizontalHeader()->setSectionResizeMode(3,QHeaderView::Interactive); fields->setColumnWidth(3,96);
     }
     if (p.driver==K::Access) {
         fields->setColumnHidden(6,true);
@@ -1773,13 +1774,11 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
             emit draftChanged();
         });
     }
-    connect(save,&QToolButton::clicked,this,&TablePane::requestSave);connect(reload,&QToolButton::clicked,this,&TablePane::requestReload);connect(stop,&QToolButton::clicked,this,&TablePane::stopRequested);connect(add,&QToolButton::clicked,this,[this]{addItem();});connect(insert,&QToolButton::clicked,this,[this]{addItem(true);});connect(remove,&QToolButton::clicked,this,&TablePane::removeItem);connect(copyColumns_,&QToolButton::clicked,this,&TablePane::copyTableColumns);connect(pasteColumns_,&QToolButton::clicked,this,&TablePane::pasteTableColumns);connect(up,&QToolButton::clicked,this,[this]{auto r=fields->currentIndex().row();model->moveColumn(r,-1);fields->setCurrentIndex(model->index(qMax(0,r-1),0));});connect(down,&QToolButton::clicked,this,[this]{auto r=fields->currentIndex().row();model->moveColumn(r,1);fields->setCurrentIndex(model->index(qMin(model->rowCount()-1,r+1),0));});
+    connect(save,&QToolButton::clicked,this,&TablePane::requestSave);connect(reload,&QToolButton::clicked,this,&TablePane::requestReload);connect(impactBtn,&QToolButton::clicked,this,[this]{quesail::desktop::previewTableDesignCrossObjectImpact(window(),{profile,baseline,definition(),triggerSql?triggerSql->compilerMetadataSnapshot():quesail::MetadataSnapshotPtr{},{}},true);});connect(stop,&QToolButton::clicked,this,&TablePane::stopRequested);connect(add,&QToolButton::clicked,this,[this]{addItem();});connect(insert,&QToolButton::clicked,this,[this]{addItem(true);});connect(remove,&QToolButton::clicked,this,&TablePane::removeItem);connect(copyColumns_,&QToolButton::clicked,this,&TablePane::copyTableColumns);connect(pasteColumns_,&QToolButton::clicked,this,&TablePane::pasteTableColumns);connect(up,&QToolButton::clicked,this,[this]{auto r=fields->currentIndex().row();model->moveColumn(r,-1);fields->setCurrentIndex(model->index(qMax(0,r-1),0));});connect(down,&QToolButton::clicked,this,[this]{auto r=fields->currentIndex().row();model->moveColumn(r,1);fields->setCurrentIndex(model->index(qMin(model->rowCount()-1,r+1),0));});
     auto changed=[this]{updateSql();emit draftChanged();};for(auto* m:objectModels){connect(m,&QAbstractItemModel::dataChanged,this,changed);connect(m,&QAbstractItemModel::rowsInserted,this,changed);connect(m,&QAbstractItemModel::rowsRemoved,this,changed);}connect(model,&QAbstractItemModel::dataChanged,this,changed);connect(model,&QAbstractItemModel::rowsInserted,this,changed);connect(model,&QAbstractItemModel::rowsRemoved,this,changed);connect(model,&QAbstractItemModel::rowsMoved,this,changed);connect(name,&QLineEdit::textChanged,this,changed);connect(comment,&QPlainTextEdit::textChanged,this,changed);for(auto* input:options)connect(input,&QLineEdit::textChanged,this,changed);connect(withoutRowid,&QCheckBox::toggled,this,changed);connect(strict,&QCheckBox::toggled,this,changed);connect(sections,&QTabWidget::currentChanged,this,[this]{commitEditor();updateTools();});
     connect(fields,&QWidget::customContextMenuRequested,this,[this](QPoint at){quesail::ui::ContextMenu menu(fields);quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Add, "添加字段",this,[this]{addItem();});quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Add, "插入字段",this,[this]{addItem(true);});quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Remove, "删除字段",this,[this]{removeItem();});menu.addSeparator();
-    quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Copy, "复制字段", this, [this] { copyTableColumns(); })
-        ->setEnabled(copyColumns_->isEnabled());
-    auto *copyAlter = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Copy, "复制为 SQL ALTER",
-                                                  this, [this] { copySelectedColumnsAsAlterSql(); });
+    quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Copy, "复制字段", this, [this] { copyTableColumns(); })->setEnabled(copyColumns_->isEnabled());
+    auto *copyAlter = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Copy, "复制为 SQL ALTER", this, [this] { copySelectedColumnsAsAlterSql(); });
     copyAlter->setObjectName(QStringLiteral("tableCopyColumnsAsAlter"));
     copyAlter->setEnabled(copyColumns_->isEnabled());
     QStringList existingNames;

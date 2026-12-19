@@ -94,11 +94,16 @@ SqlWorkspaceUsagesDialog::SqlWorkspaceUsagesDialog(
                           quesail::trText(QStringLiteral("类型")),
                           quesail::trText(QStringLiteral("行号")),
                           quesail::trText(QStringLiteral("代码片段"))});
+  tree_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+  tree_->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
   if (auto *hdr = tree_->header()) {
-    hdr->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    hdr->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    hdr->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    hdr->setSectionResizeMode(0, QHeaderView::Interactive);
+    hdr->setSectionResizeMode(1, QHeaderView::Interactive);
+    hdr->setSectionResizeMode(2, QHeaderView::Interactive);
     hdr->setSectionResizeMode(3, QHeaderView::Stretch);
+    hdr->resizeSection(0, 180);
+    hdr->resizeSection(1, 64);
+    hdr->resizeSection(2, 76);
   }
   root->addWidget(tree_, 1);
 

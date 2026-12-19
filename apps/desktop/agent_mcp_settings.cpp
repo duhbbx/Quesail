@@ -117,7 +117,7 @@ void showAudit(QWidget *parent, const QString &workspace) {
         } catch (const std::exception &) {
             status->setText("调用历史无法读取。");
         }
-        grid->resizeColumnsToContents();
+        grid->resizeColumnsToContents(); // perf-allow: bounded MCP audit history dialog
     };
     QObject::connect(refresh, &QPushButton::clicked, &dialog, populate);
     QObject::connect(clear, &QPushButton::clicked, &dialog, [&] {

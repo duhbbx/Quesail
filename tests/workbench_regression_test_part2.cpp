@@ -2699,10 +2699,10 @@ void WorkbenchRegressionTest::testSprintQFeatures() {
             const auto &c = theme.colors;
             const auto &ed = theme.editor;
             QVERIFY(!ed.selectionBg.isEmpty() && !ed.selectionFg.isEmpty());
-            QVERIFY(dummy.styleSheet().contains(
+            QVERIFY(qApp->styleSheet().contains(
                 QStringLiteral("QHeaderView::section:horizontal:checked { background:%1; color:%2; font-weight:normal; }")
                     .arg(c.bgPanelHeader, c.textSecondary)));
-            QVERIFY(dummy.styleSheet().contains(
+            QVERIFY(qApp->styleSheet().contains(
                 QStringLiteral("QHeaderView::section:vertical:checked { background:%1; color:%2; font-weight:600; }")
                     .arg(ed.selectionBg, ed.selectionFg)));
         }

@@ -15,7 +15,7 @@ class ObjectTree : public QTreeWidget {
 public:
     using QTreeWidget::indexFromItem;
     using QTreeWidget::itemFromIndex;
-    using QTreeWidget::QTreeWidget;
+    explicit ObjectTree(QWidget *parent = nullptr);
     void afterDoubleClick(QTreeWidgetItem *item, std::function<void(QTreeWidgetItem *)> action);
 
 protected:
@@ -34,7 +34,10 @@ private:
 
 template <typename View> class DeferredItemView : public View {
 public:
-    using View::View;
+    explicit DeferredItemView(QWidget *parent = nullptr) : View(parent) {
+        this->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        this->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+    }
 
     void afterDoubleClick(const QModelIndex &item, std::function<void(const QModelIndex &)> action) {
         if (!handlingDoubleClick_) {
@@ -90,5 +93,8 @@ protected:
 private:
     void showKeyboardMenu();
 };
+
+std::pair<int, int> visibleRowBounds(const QTableView *view);
+void installSampledTreeColumnWidth(QTreeWidget *tree, int column = 0);
 
 } // namespace quesail::ui

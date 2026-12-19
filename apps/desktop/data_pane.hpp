@@ -64,7 +64,7 @@ public:
     ResultModel::ColumnDisplayFormat columnFormat(int column) const;
     void setHighlightMatchingValues(bool enabled);
     bool highlightMatchingValuesEnabled() const { return highlightMatchingValues_; }
-    void setHighlightedMatchValue(std::optional<QVariant> value);
+    void setHighlightedMatchValue(std::optional<QVariant> value, int firstVisibleRow = -1, int lastVisibleRow = -1);
     void setShowColumnComments(bool show);
     bool showColumnComments() const { return showColumnComments_; }
     void setShowInvisibleChars(bool show);
@@ -311,5 +311,6 @@ private:
     void previewForeignKeyRow(const quesail::FkJumpTarget &target, const QVariant &value);
     void triggerForeignKeyAtCurrentCell(bool previewOnly);
     void syncTransposedGrid();
+    void ensureInspectorViews();
     void updateSelectionInspector();
 };

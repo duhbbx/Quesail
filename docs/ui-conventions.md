@@ -63,6 +63,14 @@
    - `apps/desktop/main.cpp` 保持开启 `Qt::AA_DontCreateNativeWidgetSiblings`。
    - 由 `scripts/check-qt-native-widgets.py`（`scripts/check-ui-standards.sh` 的 `[11/11]`）与 `quesail-memory-diagnostics` 单测共同拦截回归。
 
+## 流畅度与主线程性能规范
+
+1. **主线程目标预算**：事件循环滞后 P95 < 8 ms；普通交互（输入、切 Tab、滚动）无 >50 ms 同步阻塞。
+2. **热路径零锁取色与早退**：`ResultModel::data()` / `DataGridModel::data()` 等高频回调必须先过滤不支持的 `role`，并复用基于 `quesail::activeThemeGeneration()` 的无锁缓存（`ResultModel::gridThemeColors()`），禁止在 `data()` 中反复调用 `activeThemeSpec()` 或构造非 `static` 正则。
+3. **批量树/表更新与尺寸计算**：批量增删树节点或表格行时使用 `setUpdatesEnabled(false)`（配合 `qScopeGuard` 恢复）；大表列宽自适应使用采样 `autoFitGridColumns`，禁止无上限 `resizeColumnsToContents()` / `resizeRowsToContents()`。
+4. **运行时卡顿探针**：`apps/desktop/ui_perf_monitor.hpp` 默认在应用活跃时以 50ms 心跳采集滞后与卡顿事件（窗口切后台自动暂停零 CPU），可在「内存与性能监控 → 界面流畅度」查看；设置 `QUESAIL_UI_STALL_MS=<阈值>` 可在控制台打印超阈值卡顿告警。
+5. **自动门禁与压测**：`scripts/check-ui-perf.py --all`（`scripts/check-ui-standards.sh` 的 `[12/12]`）全量扫描拦截嵌套 `QEventLoop::exec()`、`processEvents()`、无上限 `resize*ToContents()` 与热路径 `activeThemeSpec()`；`quesail-ui-perf-tests` 已接入 CI，离线覆盖卡顿监控、50,000 行网格热路径、大脚本编辑与 4 主题往返切换。
+
 ## 提交前自动检查
 
 开发完成后，在提交前运行：

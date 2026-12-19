@@ -298,8 +298,8 @@ void ThemeSystemTest::widgetAndEditorLiveRefresh() {
         editor.refreshTheme();
         readOnly.refreshTheme();
 
-        QVERIFY(!window.styleSheet().isEmpty());
-        QVERIFY(window.styleSheet().contains(spec.colors.bgCanvas, Qt::CaseInsensitive));
+        QVERIFY(window.styleSheet().isEmpty());
+        QVERIFY(qApp->styleSheet().contains(spec.colors.bgCanvas, Qt::CaseInsensitive));
         QVERIFY(prefDialog.styleSheet().contains(spec.colors.bgCanvas, Qt::CaseInsensitive));
         QCOMPARE(editor.palette().color(QPalette::Base), QColor(spec.editor.background));
         QCOMPARE(readOnly.palette().color(QPalette::Base), QColor(spec.editor.background));
@@ -466,9 +466,9 @@ void ThemeSystemTest::dialogsAndControlsMatchAllFourThemes() {
         ui::setCurrentThemeId(themeId);
         ui::applyTheme(&window, spec);
 
-        QVERIFY(window.styleSheet().contains(QStringLiteral("QTableCornerButton::section")));
-        QVERIFY(window.styleSheet().contains(QStringLiteral("QHeaderView {")));
-        QVERIFY(window.styleSheet().contains(QStringLiteral("QScrollBar:horizontal")));
+        QVERIFY(qApp->styleSheet().contains(QStringLiteral("QTableCornerButton::section")));
+        QVERIFY(qApp->styleSheet().contains(QStringLiteral("QHeaderView {")));
+        QVERIFY(qApp->styleSheet().contains(QStringLiteral("QScrollBar:horizontal")));
 
         ui::MessageDialog msg(QMessageBox::Warning, QStringLiteral("警告"), QStringLiteral("内容"),
                               QMessageBox::Ok, &window);
@@ -602,15 +602,9 @@ void ThemeSystemTest::paletteSelectPopupAndConnectionDialogDarkTheme() {
     QVERIFY(qApp->styleSheet().contains(QStringLiteral("alternate-background-color")));
     QVERIFY(qApp->styleSheet().contains(QStringLiteral(":selected:!active")));
 
-    // bindThemeRefresh live update + auto-pruning when owner is destroyed.
+    // bindThemeRefresh live update for visible widgets and auto-pruning on destroy.
     int calls = 0;
-    {
-        QWidget owned;
-        ui::bindThemeRefresh(&owned, [&calls] { ++calls; });
-        QCOMPARE(calls, 1);
-        ui::notifyThemeRefreshes();
-        QCOMPARE(calls, 2);
-    }
+    { QWidget owned; owned.show(); ui::bindThemeRefresh(&owned, [&calls] { ++calls; }); QCOMPARE(calls, 1); ui::notifyThemeRefreshes(); QCOMPARE(calls, 2); }
     ui::notifyThemeRefreshes();
     QCOMPARE(calls, 2);
 
@@ -641,6 +635,8 @@ void ThemeSystemTest::paletteSelectPopupAndConnectionDialogDarkTheme() {
     ui::setCurrentThemeId(QStringLiteral("light-green"));
     ui::applyTheme(&win);
     ui::notifyThemeRefreshes();
+    dlg.show();
+    QCoreApplication::processEvents();
     QVERIFY(dlg.styleSheet().contains(activeThemeSpec().colors.bgCanvas, Qt::CaseInsensitive));
 }
 
@@ -1286,9 +1282,10 @@ void ThemeSystemTest::instantThemeAndLanguageSwitchDeferredTabsAndDynamicPanes()
     QCOMPARE(dataPane->tabTitle(), QStringLiteral("orders · 数据"));
 
     // Theme switching across light -> dark -> light-yellow -> light-green -> light + deferred tab sync.
-    const QString initialCss = mainWindow.styleSheet();
-    ui::applyTheme(&mainWindow); // Identical theme key deduplication must keep existing stylesheet untouched cleanly.
-    QCOMPARE(mainWindow.styleSheet(), initialCss);
+    const QString initialCss = qApp->styleSheet();
+    ui::applyTheme(&mainWindow); // Identical theme key deduplication must keep existing stylesheet untouched.
+    QVERIFY(mainWindow.styleSheet().isEmpty());
+    QCOMPARE(qApp->styleSheet(), initialCss);
 
     tabs->setCurrentWidget(objectsPane);
     QCoreApplication::processEvents();
@@ -2127,7 +2124,7 @@ void ThemeSystemTest::reportedPanesHeadersAndTabsTranslatedInEnUs() {
     QVERIFY(flameSearch->text().isEmpty());
     QVERIFY2(!flameSearch->placeholderText().isEmpty() && !hasCjkChar(flameSearch->placeholderText()),
              qPrintable(flameSearch->placeholderText()));
-    auto *guideEdit = memDlg.findChild<QPlainTextEdit *>();
+    auto *guideEdit = memDlg.findChild<QPlainTextEdit *>(QStringLiteral("diagnosticsGuideText"));
     QVERIFY(guideEdit);
     const QString guideText = guideEdit->toPlainText();
     QVERIFY(guideText.contains(QStringLiteral("Current Runtime Information")));

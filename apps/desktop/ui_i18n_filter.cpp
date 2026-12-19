@@ -465,6 +465,10 @@ protected:
             type != QEvent::WindowTitleChange && type != QEvent::LayoutRequest) {
             return QObject::eventFilter(watched, event);
         }
+        if ((type == QEvent::WindowTitleChange || type == QEvent::LayoutRequest) &&
+            quesail::currentUiLanguage() == quesail::UiLanguage::ZhCn) {
+            return QObject::eventFilter(watched, event);
+        }
 
         auto *w = qobject_cast<QWidget *>(watched);
         if (!w)
@@ -721,6 +725,10 @@ protected:
         if (type == QEvent::Polish || type == QEvent::Show ||
             type == QEvent::MouseButtonPress || type == QEvent::ContextMenu) {
             if (auto *label = qobject_cast<QLabel *>(watched)) {
+                if (type != QEvent::ContextMenu &&
+                    (label->textInteractionFlags() & Qt::TextSelectableByMouse)) {
+                    return QObject::eventFilter(watched, event);
+                }
                 ensureSelectable(label);
                 if (type == QEvent::ContextMenu &&
                     label->contextMenuPolicy() == Qt::DefaultContextMenu &&

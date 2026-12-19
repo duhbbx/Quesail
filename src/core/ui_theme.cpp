@@ -11,6 +11,7 @@
 #include <QMutexLocker>
 #include <QRegularExpression>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 
 static void initQuesailThemesResource() {
@@ -45,6 +46,11 @@ ThemeSpec &activeThemeCacheStorage() {
 bool &activeThemeCacheValidStorage() {
     static bool valid = false;
     return valid;
+}
+
+std::atomic<std::uint64_t> &activeThemeGenerationStorage() {
+    static std::atomic<std::uint64_t> gen{1};
+    return gen;
 }
 
 void ensureThemeResourcesInitialized() {
@@ -494,6 +500,11 @@ void setCurrentThemeId(const QString &id) {
     QMutexLocker locker(&themeMutex());
     currentThemeIdStorage() = resolved;
     activeThemeCacheValidStorage() = false;
+    activeThemeGenerationStorage().fetch_add(1, std::memory_order_release);
+}
+
+std::uint64_t activeThemeGeneration() {
+    return activeThemeGenerationStorage().load(std::memory_order_acquire);
 }
 
 ThemeSpec activeThemeSpec() {
@@ -640,6 +651,7 @@ bool registerCustomThemeJson(const QByteArray &jsonBytes, QString *outId, QStrin
     QMutexLocker locker(&themeMutex());
     customThemesStorage().insert(parsed.id, std::move(parsed));
     activeThemeCacheValidStorage() = false;
+    activeThemeGenerationStorage().fetch_add(1, std::memory_order_release);
     return true;
 }
 
@@ -687,6 +699,7 @@ void resetCustomThemes() {
     if (!builtinThemeIds().contains(currentThemeIdStorage()))
         currentThemeIdStorage() = QStringLiteral("light");
     activeThemeCacheValidStorage() = false;
+    activeThemeGenerationStorage().fetch_add(1, std::memory_order_release);
 }
 
 double computeWcagContrastRatioRgb(int r1, int g1, int b1, int r2, int g2, int b2) {

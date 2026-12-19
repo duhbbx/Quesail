@@ -1,0 +1,14 @@
+#pragma once
+
+#include <functional>
+
+class QSplitter;
+
+namespace quesail::ui {
+
+bool prefersReducedMotion();
+
+void animateSplitterPane(QSplitter *splitter, int paneIndex, bool show, int targetSize,
+                         std::function<void()> onFinished = {}, bool forceAnimate = false);
+
+} // namespace quesail::ui

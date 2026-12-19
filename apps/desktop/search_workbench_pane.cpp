@@ -1,6 +1,7 @@
 #include "search_workbench_pane.hpp"
 #include "components.hpp"
 #include "editor.hpp"
+#include "item_view_delegates.hpp"
 #include "message_dialog.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/query_service.hpp"
@@ -640,6 +641,18 @@ QWidget *SearchWorkbenchPane::buildAliasesTab() {
         QStringLiteral("路由"), QStringLiteral("过滤条件"), QStringLiteral("操作")
     });
     aliasesTable_->setObjectName(QStringLiteral("esAliasesTable"));
+    aliasesTable_->setMouseTracking(true);
+    aliasesTable_->setItemDelegateForColumn(5, new InlineActionsDelegate({
+        {QStringLiteral("浏览文档"), {}, [this](int r) {
+            if (r < 0 || r >= visibleAliases_.size()) return;
+            selectDocumentsIndex(visibleAliases_.at(r).alias);
+            tabs_->setCurrentIndex(kTabDocuments);
+            runDocumentSearch(0);
+        }},
+        {QStringLiteral("解绑"), [this](int) { return !readOnly_; }, [this](int r) {
+            if (r >= 0 && r < visibleAliases_.size()) removeAliasEntry(visibleAliases_.at(r));
+        }},
+    }, aliasesTable_));
     layout->addWidget(aliasesTable_, 1);
 
     connect(aliasesFilterInput_, &QLineEdit::textChanged, this, &SearchWorkbenchPane::renderAliasesTable);
@@ -1549,23 +1562,7 @@ void SearchWorkbenchPane::renderAliasesTable() {
             routing = routing.isEmpty() ? a.routingSearch : QStringLiteral("%1 / %2").arg(routing, a.routingSearch);
         aliasesTable_->setItem(r, 3, new QTableWidgetItem(routing));
         aliasesTable_->setItem(r, 4, new QTableWidgetItem(a.filter));
-
-        auto *actionCell = new QWidget;
-        auto *cellLayout = new QHBoxLayout(actionCell);
-        cellLayout->setContentsMargins(2, 2, 2, 2);
-        cellLayout->setSpacing(4);
-        auto *browseBtn = new Button(QStringLiteral("浏览文档"), QStringLiteral("esAliasBrowseBtn"), Icon::Search);
-        auto *removeBtn = new Button(QStringLiteral("解绑"), QStringLiteral("esAliasRemoveBtn"), Icon::Remove);
-        removeBtn->setEnabled(!readOnly_);
-        connect(browseBtn, &QToolButton::clicked, this, [this, a] {
-            selectDocumentsIndex(a.alias);
-            tabs_->setCurrentIndex(kTabDocuments);
-            runDocumentSearch(0);
-        });
-        connect(removeBtn, &QToolButton::clicked, this, [this, a] { removeAliasEntry(a); });
-        cellLayout->addWidget(browseBtn);
-        cellLayout->addWidget(removeBtn);
-        aliasesTable_->setCellWidget(r, 5, actionCell);
+        aliasesTable_->setItem(r, 5, new QTableWidgetItem());
     }
     updateControls();
 }

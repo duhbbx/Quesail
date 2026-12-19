@@ -3,6 +3,7 @@
 #include "workspace_tabs.hpp"
 #include "query_pane.hpp"
 #include "quesail/local_store.hpp"
+#include "quesail/profile_store.hpp"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -205,4 +206,37 @@ void runWorkspaceDiskWrite(const std::function<void()> &write) {
     writer->wait();
     if (failure)
         std::rethrow_exception(failure);
+}
+
+void saveProfileWorkspaceAsync(const quesail::ProfileStore &store, quesail::WorkspaceProfiles workspace,
+                               QObject *receiver, std::function<void(QString)> onFinished) {
+    QPointer<QObject> guard(receiver);
+    workspaceSessionWritePool().start(QRunnable::create(
+        [store, workspace = std::move(workspace), guard, onFinished = std::move(onFinished)]() mutable {
+            QString errorText;
+            try {
+                store.saveWorkspace(workspace);
+            } catch (const std::exception &e) {
+                errorText = QString::fromUtf8(e.what());
+            } catch (...) {
+                errorText = QStringLiteral("保存工作区会话失败");
+            }
+            if (!onFinished)
+                return;
+            if (auto *app = QCoreApplication::instance()) {
+                QMetaObject::invokeMethod(
+                    app,
+                    [guard, receiverPresent = (guard != nullptr), errorText = std::move(errorText),
+                     onFinished = std::move(onFinished)]() mutable {
+                        if (receiverPresent && !guard)
+                            return;
+                        onFinished(std::move(errorText));
+                    },
+                    Qt::QueuedConnection);
+            }
+        }));
+}
+
+void flushWorkspaceWrites() {
+    workspaceSessionWritePool().waitForDone();
 }

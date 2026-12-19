@@ -1,5 +1,5 @@
 #include "main_window_internal.hpp"
-
+#include "ui_motion.hpp"
 using quesail::desktop::main_window_detail::connectionsDigest;
 
 void MainWindow::openSchemaCompare() {
@@ -1248,16 +1248,12 @@ void MainWindow::setupMenus() {
         goLine->setEnabled(editor);
         complete->setEnabled(writable);
     };
-    connect(tabs_, &QTabWidget::currentChanged, this,
-            [commandActions](int) { commandActions(); });
-    connect(edit, &QMenu::aboutToShow, this, commandActions);
-    commandActions();
+    connect(tabs_, &QTabWidget::currentChanged, this, [commandActions](int) { commandActions(); });
+    connect(edit, &QMenu::aboutToShow, this, commandActions); commandActions();
     auto *view = addTopMenu("视图");
     auto *sidebar = addIconAction(*view, Icon::Sidebar, "连接资源");
-    sidebar->setObjectName("menuConnectionResources");
-    sidebar->setCheckable(true);
-    sidebar->setChecked(true);
-    connect(sidebar, &QAction::toggled, navigation_, &QWidget::setVisible);
+    sidebar->setObjectName("menuConnectionResources"); sidebar->setCheckable(true); sidebar->setChecked(true);
+    connect(sidebar, &QAction::toggled, this, [this](bool visible) { if (auto *s = findChild<QSplitter *>(QStringLiteral("workspaceSplitter"))) quesail::ui::animateSplitterPane(s, s->indexOf(navigation_), visible, 260); else navigation_->setVisible(visible); });
     refreshAction_ = addIconAction(*view, Icon::Refresh, "刷新选中对象", this, [this] {
         navigation_->expandCatalog(navigation_->currentItem(), true);
     });

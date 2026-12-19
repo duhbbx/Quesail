@@ -5,9 +5,14 @@
 #include <QHash>
 #include <QSet>
 #include <QStringList>
+#include <atomic>
+#include <memory>
 #include <optional>
 
+class QTimer;
+
 class ResultModel final : public QAbstractTableModel {
+    Q_OBJECT
 public:
     using QAbstractTableModel::QAbstractTableModel;
     enum class ColumnDisplayFormat { Default, UnixSeconds, UnixMilliseconds, UnixSecondsUtc, UnixMillisecondsUtc, Uuid, DateDmy, DateTimeDmy };
@@ -25,7 +30,10 @@ public:
         int row = -1;
         int column = -1;
     };
-    int totalViewRowCount() const { return hasView() ? displayRows_.size() : result_.rows.size(); }
+    int totalViewRowCount() const {
+        const int raw = hasView() ? displayRows_.size() : result_.rows.size();
+        return (visibleRowLimit_ >= 0 && visibleRowLimit_ < raw) ? visibleRowLimit_ : raw;
+    }
     int pageSize() const { return pageSize_; }
     int pageIndex() const { return pageIndex_; }
     int pageCount() const {
@@ -47,6 +55,11 @@ public:
     void appendPreview(const quesail::QueryResult &);
     void finishPreview(const quesail::QueryResult &);
     void setResult(quesail::QueryResult result);
+    void setResultProgressive(quesail::QueryResult result, int initialRows = 300, int chunkSize = 2000);
+    bool isProgressiveLoading() const { return visibleRowLimit_ >= 0 && visibleRowLimit_ < result_.rows.size(); }
+    void setAsyncViewEnabled(bool enabled) { asyncViewEnabled_ = enabled; }
+    bool asyncViewEnabled() const { return asyncViewEnabled_; }
+    bool isViewBusy() const { return viewBusy_; }
     void setResultPreservingView(quesail::QueryResult result);
     void setColumnComments(QStringList comments);
     const QStringList& columnComments() const { return columnComments_; }
@@ -58,10 +71,27 @@ public:
     bool typeColorCodingEnabled() const { return typeColorCoding_; }
     void setHighlightMatchingValues(bool enabled);
     bool highlightMatchingValuesEnabled() const { return highlightMatchingValues_; }
-    void setHighlightedMatchValue(std::optional<QVariant> value);
+    void setHighlightedMatchValue(std::optional<QVariant> value, int firstVisibleRow = -1, int lastVisibleRow = -1);
     void setShowInvisibleChars(bool show);
     bool showInvisibleChars() const { return showInvisibleChars_; }
     static bool isTemporalColumnType(const QString& columnType);
+    struct GridThemeColors {
+        bool isDark = false;
+        QColor bgSurface;
+        QColor textMuted;
+        QColor accent;
+        QColor temporalFg;
+        QColor boolFg;
+        QColor blobFg;
+        QColor numberFg;
+        QColor searchFocusedBg;
+        QColor searchMatchBg;
+        QColor deletedRowBg;
+        QColor insertedRowBg;
+        QColor touchedCellBg;
+        QColor sameValueMatchBg;
+    };
+    static const GridThemeColors& gridThemeColors();
     static QVariant cellTypeForeground(const QVariant& value, bool columnIsTemporal,
                                        ColumnDisplayFormat format = ColumnDisplayFormat::Default);
     static std::optional<QString> formatUnixTimestamp(const QVariant& value, ColumnDisplayFormat format);
@@ -97,7 +127,15 @@ public:
     std::optional<SearchMatch> navigateSearchMatch(int delta);
     bool hasFilter() const { return !filters_.isEmpty() || !whereFilter_.isEmpty(); }
     bool hasView() const { return hasFilter() || !sort_.isEmpty(); }
+signals:
+    void progressiveLoadFinished();
+    void viewBusyChanged(bool busy);
 private:
+    void cancelProgressiveLoad(bool revealAll);
+    void advanceProgressiveChunk();
+    void triggerViewRebuild();
+    bool canRebuildAsync() const;
+    void dispatchAsyncViewRebuild();
     void clampPageIndex();
     void rebuildView();
     void rebuildColumnCache();
@@ -128,4 +166,10 @@ private:
     int currentSearchMatchIndex_ = -1;
     int pageSize_ = 0;
     int pageIndex_ = 0;
+    int visibleRowLimit_ = -1;
+    int progressiveChunkSize_ = 2000;
+    QTimer* progressiveTimer_ = nullptr;
+    bool asyncViewEnabled_ = false;
+    bool viewBusy_ = false;
+    std::shared_ptr<std::atomic<quint64>> viewGen_ = std::make_shared<std::atomic<quint64>>(0);
 };

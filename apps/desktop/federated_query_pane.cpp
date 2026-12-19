@@ -813,7 +813,7 @@ void FederatedQueryPane::runFederatedQuery() {
 
         resultModel_->setResult(outcome->result);
         chartView_->setResult(outcome->result);
-        resultTable_->resizeColumnsToContents();
+        if (resultModel_->rowCount() <= 200) resultTable_->resizeColumnsToContents(); // perf-allow: capped at <=200 rows
         for (int c = 0; c < resultModel_->columnCount(); ++c) {
             if (resultTable_->columnWidth(c) > 280)
                 resultTable_->setColumnWidth(c, 280);

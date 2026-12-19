@@ -40,7 +40,7 @@
 #include <QPlainTextEdit>
 #include <QSet>
 #include <QScrollBar>
-#include <QSettings>
+#include "ui_preferences_cache.hpp"
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSplitter>
@@ -1124,8 +1124,7 @@ QStringList loadSavedGridColumnOrder(const QString& tableKey) {
     const QString trimmed = tableKey.trimmed();
     if (trimmed.isEmpty())
         return {};
-    QSettings settings;
-    return settings.value(QStringLiteral("grid/columnOrder/") + trimmed).toStringList();
+    return UiPreferencesCache::instance().value(QStringLiteral("grid/columnOrder/") + trimmed).toStringList();
 }
 
 bool applySavedGridColumnOrder(QTableView& grid, const QString& tableKey) {
@@ -1163,16 +1162,13 @@ void saveGridColumnOrder(const QTableView& grid, const QString& tableKey) {
     const QStringList order = currentGridColumnOrder(grid);
     if (order.isEmpty())
         return;
-    QSettings settings;
-    settings.setValue(QStringLiteral("grid/columnOrder/") + trimmed, order);
+    UiPreferencesCache::instance().setValue(QStringLiteral("grid/columnOrder/") + trimmed, order);
 }
 
 void resetGridColumnOrder(QTableView& grid, const QString& tableKey) {
     const QString trimmed = tableKey.trimmed();
-    if (!trimmed.isEmpty()) {
-        QSettings settings;
-        settings.remove(QStringLiteral("grid/columnOrder/") + trimmed);
-    }
+    if (!trimmed.isEmpty())
+        UiPreferencesCache::instance().remove(QStringLiteral("grid/columnOrder/") + trimmed);
     if (auto* header = grid.horizontalHeader()) {
         for (int logical = 0; logical < header->count(); ++logical) {
             const int currentVisual = header->visualIndex(logical);
@@ -1203,13 +1199,14 @@ QString resultSelectionText(QTableView* grid,bool includeHeaders,int valueRole){
 void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QModelIndex&)> appendActions){
     retainResultColumnVisibility(*grid);
     if (auto* resultModel = dynamic_cast<ResultModel*>(grid->model())) {
+        resultModel->setAsyncViewEnabled(true);
         if (auto* selection = grid->selectionModel()) {
             QObject::connect(selection, &QItemSelectionModel::currentChanged, grid,
-                             [resultModel](const QModelIndex& current, const QModelIndex&) {
+                             [grid, resultModel](const QModelIndex& current, const QModelIndex&) {
+                                 const auto [r0, r1] = visibleRowBounds(grid);
                                  resultModel->setHighlightedMatchValue(
-                                     current.isValid()
-                                         ? std::optional<QVariant>(resultModel->data(current, Qt::UserRole))
-                                         : std::nullopt);
+                                     current.isValid() ? std::optional<QVariant>(resultModel->data(current, Qt::UserRole)) : std::nullopt,
+                                     r0, r1);
                              });
         }
     }
@@ -1911,13 +1908,12 @@ void saveTableViewPreferences(const QString& tableKey, const TableViewPreference
     const QString trimmed = tableKey.trimmed();
     if (trimmed.isEmpty())
         return;
-    QSettings settings;
-    settings.beginGroup(QStringLiteral("grid/viewPrefs/") + trimmed);
-    settings.setValue(QStringLiteral("sortColumn"), prefs.sortColumn);
-    settings.setValue(QStringLiteral("sortOrder"),
-                      prefs.sortOrder == Qt::DescendingOrder ? QStringLiteral("desc") : QStringLiteral("asc"));
-    settings.setValue(QStringLiteral("valuePanelWordWrap"), prefs.valuePanelWordWrap);
-    settings.endGroup();
+    auto& prefsCache = UiPreferencesCache::instance();
+    const QString prefix = QStringLiteral("grid/viewPrefs/") + trimmed + QLatin1Char('/');
+    prefsCache.setValue(prefix + QStringLiteral("sortColumn"), prefs.sortColumn);
+    prefsCache.setValue(prefix + QStringLiteral("sortOrder"),
+                        prefs.sortOrder == Qt::DescendingOrder ? QStringLiteral("desc") : QStringLiteral("asc"));
+    prefsCache.setValue(prefix + QStringLiteral("valuePanelWordWrap"), prefs.valuePanelWordWrap);
 }
 
 TableViewPreferences loadTableViewPreferences(const QString& tableKey) {
@@ -1925,13 +1921,12 @@ TableViewPreferences loadTableViewPreferences(const QString& tableKey) {
     const QString trimmed = tableKey.trimmed();
     if (trimmed.isEmpty())
         return prefs;
-    QSettings settings;
-    settings.beginGroup(QStringLiteral("grid/viewPrefs/") + trimmed);
-    prefs.sortColumn = settings.value(QStringLiteral("sortColumn"), -1).toInt();
-    const QString orderStr = settings.value(QStringLiteral("sortOrder"), QStringLiteral("asc")).toString();
+    auto& prefsCache = UiPreferencesCache::instance();
+    const QString prefix = QStringLiteral("grid/viewPrefs/") + trimmed + QLatin1Char('/');
+    prefs.sortColumn = prefsCache.value(prefix + QStringLiteral("sortColumn"), -1).toInt();
+    const QString orderStr = prefsCache.value(prefix + QStringLiteral("sortOrder"), QStringLiteral("asc")).toString();
     prefs.sortOrder = (orderStr == QLatin1String("desc")) ? Qt::DescendingOrder : Qt::AscendingOrder;
-    prefs.valuePanelWordWrap = settings.value(QStringLiteral("valuePanelWordWrap"), true).toBool();
-    settings.endGroup();
+    prefs.valuePanelWordWrap = prefsCache.value(prefix + QStringLiteral("valuePanelWordWrap"), true).toBool();
     return prefs;
 }
 
@@ -1939,8 +1934,11 @@ void resetTableViewPreferences(const QString& tableKey) {
     const QString trimmed = tableKey.trimmed();
     if (trimmed.isEmpty())
         return;
-    QSettings settings;
-    settings.remove(QStringLiteral("grid/viewPrefs/") + trimmed);
+    auto& prefsCache = UiPreferencesCache::instance();
+    const QString prefix = QStringLiteral("grid/viewPrefs/") + trimmed + QLatin1Char('/');
+    prefsCache.remove(prefix + QStringLiteral("sortColumn"));
+    prefsCache.remove(prefix + QStringLiteral("sortOrder"));
+    prefsCache.remove(prefix + QStringLiteral("valuePanelWordWrap"));
 }
 
 int computeBoundedHeaderColumnWidth(int nameWidthPx, int commentWidthPx, int sampleDataWidthPx,
@@ -1960,8 +1958,7 @@ QStringList loadTableFilterHistory(const QString& tableKey) {
     const QString trimmed = tableKey.trimmed();
     if (trimmed.isEmpty())
         return {};
-    QSettings settings;
-    return settings.value(QStringLiteral("grid/filterHistory/") + trimmed).toStringList();
+    return UiPreferencesCache::instance().value(QStringLiteral("grid/filterHistory/") + trimmed).toStringList();
 }
 
 void recordTableFilterHistory(const QString& tableKey, const QString& filterExpr, int maxEntries) {
@@ -1970,22 +1967,21 @@ void recordTableFilterHistory(const QString& tableKey, const QString& filterExpr
     if (trimmedKey.isEmpty() || trimmedExpr.isEmpty())
         return;
     const int cap = qBound(1, maxEntries, 100);
-    QSettings settings;
+    auto& prefsCache = UiPreferencesCache::instance();
     const QString key = QStringLiteral("grid/filterHistory/") + trimmedKey;
-    QStringList list = settings.value(key).toStringList();
+    QStringList list = prefsCache.value(key).toStringList();
     list.removeAll(trimmedExpr);
     list.prepend(trimmedExpr);
     while (list.size() > cap)
         list.removeLast();
-    settings.setValue(key, list);
+    prefsCache.setValue(key, list);
 }
 
 void clearTableFilterHistory(const QString& tableKey) {
     const QString trimmed = tableKey.trimmed();
     if (trimmed.isEmpty())
         return;
-    QSettings settings;
-    settings.remove(QStringLiteral("grid/filterHistory/") + trimmed);
+    UiPreferencesCache::instance().remove(QStringLiteral("grid/filterHistory/") + trimmed);
 }
 
 Qt::SortOrder nextGridColumnSortOrder(int currentSortColumn,

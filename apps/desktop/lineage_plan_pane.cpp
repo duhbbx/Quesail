@@ -1213,7 +1213,7 @@ void LineagePlanPane::runLineageAnalysis() {
     const auto graph = quesail::analyzeColumnLineage(sql, dialect);
     graphCanvas_->setGraph(graph);
     edgeModel_->setGraph(graph);
-    edgeTable_->resizeColumnsToContents();
+    if (edgeModel_->rowCount() <= 300) edgeTable_->resizeColumnsToContents(); // perf-allow: capped at <=300 lineage edges
 
     lineageSummaryLabel_->setText(
         quesail::trText(QStringLiteral("%1 个字段节点 · %2 条血缘边"))

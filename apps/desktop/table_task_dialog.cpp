@@ -677,7 +677,7 @@ void TableTaskDialog::setMessage(const QString& text) {
 }
 void TableTaskDialog::fitResultColumns() {
     if (!result_ || !model_ || model_->columnCount() == 0) return;
-    if (!rules_ || model_->columnCount() <= 64) result_->resizeColumnsToContents();
+    if ((!rules_ || model_->columnCount() <= 64) && model_->rowCount() <= 200) result_->resizeColumnsToContents(); // perf-allow: capped at <=200 rows and <=64 cols
     const auto fm = result_->horizontalHeader()->fontMetrics();
     for (int c = 0; c < model_->columnCount(); ++c) {
         const auto header = model_->headerData(c, Qt::Horizontal, Qt::DisplayRole).toString();

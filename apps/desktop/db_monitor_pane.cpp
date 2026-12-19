@@ -670,10 +670,14 @@ DbMonitorPane::DbMonitorPane(const QVector<quesail::ConnectionProfile> *profiles
     slowQueryTable_->verticalHeader()->hide();
     slowQueryTable_->horizontalHeader()->setStretchLastSection(false);
     slowQueryTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    slowQueryTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    slowQueryTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    slowQueryTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    slowQueryTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
+    slowQueryTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
+    slowQueryTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Interactive);
+    slowQueryTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Interactive);
+    slowQueryTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Interactive);
+    slowQueryTable_->setColumnWidth(1, 84);
+    slowQueryTable_->setColumnWidth(2, 96);
+    slowQueryTable_->setColumnWidth(3, 96);
+    slowQueryTable_->setColumnWidth(4, 96);
     slowSplitter->addWidget(slowQueryTable_);
 
     slowQuerySqlPreview_ = createSqlPreview("dbMonitorSlowSqlPreview", slowSplitter);

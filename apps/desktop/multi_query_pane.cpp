@@ -1225,7 +1225,7 @@ void MultiQueryPane::refreshDiffOutput() {
                                    .arg(latestDiff_.comparedTargets)
                                    .arg(latestDiff_.matchingTargets)
                                    .arg(latestDiff_.differingTargets));
-    diffSummaryTable_->resizeColumnsToContents();
+    quesail::ui::autoFitGridColumns(diffSummaryTable_);
     if (!latestDiff_.targets.isEmpty()) {
         diffSummaryTable_->selectRow(0);
         diffDetailModel_->setEntries(latestDiff_.targets.front().samples);

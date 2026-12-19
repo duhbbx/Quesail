@@ -6,7 +6,11 @@
 #include <QDate>
 #include <QDateTime>
 #include <QPalette>
+#include <QPointer>
+#include <QRunnable>
+#include <QThreadPool>
 #include <QTime>
+#include <QTimer>
 #include <QUuid>
 #include <algorithm>
 #include <cmath>
@@ -196,24 +200,60 @@ bool ResultModel::isTemporalColumnType(const QString& columnType) {
            columnType.contains(QLatin1String("TIME"), Qt::CaseInsensitive);
 }
 
+static QColor blendColor(const QColor &base, const QColor &overlay, qreal alpha) {
+    const qreal inv = 1.0 - alpha;
+    return QColor::fromRgbF(
+        base.redF() * inv + overlay.redF() * alpha,
+        base.greenF() * inv + overlay.greenF() * alpha,
+        base.blueF() * inv + overlay.blueF() * alpha);
+}
+
+const ResultModel::GridThemeColors &ResultModel::gridThemeColors() {
+    static std::uint64_t cachedGen = 0;
+    static GridThemeColors cache;
+    const std::uint64_t gen = quesail::activeThemeGeneration();
+    if (gen == cachedGen)
+        return cache;
+    const auto spec = quesail::activeThemeSpec();
+    const QColor surface(spec.colors.bgSurface);
+    const QColor warning(spec.colors.warning);
+    const qreal stateBlend = spec.isDark ? 0.24 : 0.16;
+    cache.isDark = spec.isDark;
+    cache.bgSurface = surface;
+    cache.textMuted = QColor(spec.colors.textMuted);
+    cache.accent = QColor(spec.colors.accent);
+    cache.temporalFg = QColor(spec.editor.stringLiteral);
+    cache.boolFg = QColor(spec.editor.identifierSchema);
+    cache.blobFg = QColor(spec.editor.number);
+    cache.numberFg = QColor(spec.editor.functionName);
+    cache.searchFocusedBg = blendColor(surface, warning, spec.isDark ? 0.55 : 0.45);
+    cache.searchMatchBg = blendColor(surface, warning, spec.isDark ? 0.28 : 0.24);
+    cache.deletedRowBg = blendColor(surface, QColor(spec.colors.danger), stateBlend);
+    cache.insertedRowBg = blendColor(surface, QColor(spec.colors.success), stateBlend);
+    cache.touchedCellBg = blendColor(surface, warning, stateBlend);
+    cache.sameValueMatchBg = matchingCellBackground(spec.isDark);
+    cachedGen = gen;
+    return cache;
+}
+
 QVariant ResultModel::cellTypeForeground(const QVariant& value, bool columnIsTemporal, ColumnDisplayFormat format) {
     if (isNull(value))
         return {};
     if (format == ColumnDisplayFormat::Uuid && formatUuidValue(value).has_value())
         return {};
-    const auto spec = quesail::activeThemeSpec();
+    const auto &colors = gridThemeColors();
     if ((format != ColumnDisplayFormat::Default &&
          (formatUnixTimestamp(value, format).has_value() || formatDateDmyValue(value, format).has_value())) ||
         looksLikeTemporalValue(value, columnIsTemporal)) {
-        return QColor(spec.editor.stringLiteral);
+        return colors.temporalFg;
     }
     const auto type = value.userType();
     if (type == QMetaType::Bool)
-        return QColor(spec.editor.identifierSchema);
+        return colors.boolFg;
     if (type == QMetaType::QByteArray)
-        return QColor(spec.editor.number);
+        return colors.blobFg;
     if (number(value))
-        return QColor(spec.editor.functionName);
+        return colors.numberFg;
     return {};
 }
 
@@ -228,78 +268,89 @@ void ResultModel::rebuildColumnCache() {
 }
 
 QVariant ResultModel::data(const QModelIndex& index, int role) const {
-    if (!index.isValid() || index.row() >= rowCount() || index.column() >= columnCount()) return {};
-    const auto row = sourceRow(index.row());
-    const auto value = result_.rows[row].value(index.column());
-    if(role==Qt::UserRole)return value;
-    const bool null = !value.isValid() || value.isNull();
-    const auto fmt = indexedColumnFormats_.value(index.column(), ColumnDisplayFormat::Default);
-    const auto tsText = formatUnixTimestamp(value, fmt);
-    const auto uuidText = fmt == ColumnDisplayFormat::Uuid ? formatUuidValue(value) : std::nullopt;
-    const auto dmyText = formatDateDmyValue(value, fmt);
-    if (role == Qt::DisplayRole || role == Qt::ToolTipRole) {
-        if (null) return QStringLiteral("NULL");
-        if (tsText) {
-            if (role == Qt::ToolTipRole)
-                return quesail::trText(QStringLiteral("%1\n原始值: %2")).arg(*tsText, value.toString());
-            return *tsText;
-        }
-        if (uuidText) {
-            if (role == Qt::ToolTipRole) {
-                const QString raw = value.userType() == QMetaType::QByteArray
-                    ? QStringLiteral("0x") + QString::fromLatin1(value.toByteArray().toHex())
-                    : value.toString();
-                return quesail::trText(QStringLiteral("UUID: %1\n原始值: %2")).arg(*uuidText, raw);
-            }
-            return *uuidText;
-        }
-        if (dmyText) {
-            if (role == Qt::ToolTipRole)
-                return quesail::trText(QStringLiteral("%1\n原始值: %2")).arg(*dmyText, value.toString());
-            return *dmyText;
-        }
-        if (value.userType() == QMetaType::QByteArray) return QString("[BLOB: %1 bytes]").arg(value.toByteArray().size());
-        auto text = value.toString();
-        if (showInvisibleChars_)
-            text = visualizeInvisibleChars(text);
-        if (role == Qt::ToolTipRole)
-            return formatHoverTooltip(text);
-        constexpr int kMaxDisplayChars = 150;
-        return text.size() > kMaxDisplayChars ? text.left(kMaxDisplayChars) + QStringLiteral("…") : text;
+    if (role != Qt::DisplayRole && role != Qt::ToolTipRole && role != Qt::ForegroundRole &&
+        role != Qt::BackgroundRole && role != Qt::TextAlignmentRole && role != Qt::UserRole) {
+        return {};
     }
+    if (!index.isValid() || index.row() >= rowCount() || index.column() >= columnCount()) return {};
+    static const QVariant kEmptyVariant;
+    const auto row = sourceRow(index.row());
+    const int col = index.column();
+    const auto& cells = result_.rows[row];
+    const QVariant& value = col < cells.size() ? cells.at(col) : kEmptyVariant;
+    if (role == Qt::UserRole) return value;
+    const bool null = !value.isValid() || value.isNull();
     if (role == Qt::ForegroundRole) {
         if (null)
-            return QColor(quesail::activeThemeSpec().colors.textMuted);
+            return gridThemeColors().textMuted;
         if (!typeColorCoding_)
             return {};
-        return cellTypeForeground(value, columnTypeIsTemporal_.value(index.column(), false), fmt);
+        const auto fmt = indexedColumnFormats_.value(col, ColumnDisplayFormat::Default);
+        return cellTypeForeground(value, columnTypeIsTemporal_.value(col, false), fmt);
     }
     if (role == Qt::BackgroundRole) {
         if (!searchHighlightQuery_.isEmpty() && !searchMatches_.isEmpty()) {
-            const quint64 cellKey = (quint64(index.row()) << 32) | quint32(index.column());
+            const quint64 cellKey = (quint64(index.row()) << 32) | quint32(col);
             if (searchMatchKeys_.contains(cellKey)) {
-                const bool dark = isDarkPalette();
+                const auto &colors = gridThemeColors();
                 const bool focused = currentSearchMatchIndex_ >= 0 &&
                     currentSearchMatchIndex_ < searchMatches_.size() &&
                     searchMatches_.at(currentSearchMatchIndex_).row == index.row() &&
-                    searchMatches_.at(currentSearchMatchIndex_).column == index.column();
-                if (focused)
-                    return dark ? QColor("#854d0e") : QColor("#fde047");
-                return dark ? QColor("#422006") : QColor("#fef9c3");
+                    searchMatches_.at(currentSearchMatchIndex_).column == col;
+                return focused ? colors.searchFocusedBg : colors.searchMatchBg;
             }
         }
         if (highlightMatchingValues_ && highlightedMatchValue_.has_value() && !null &&
             sameHighlightValue(value, *highlightedMatchValue_))
-            return matchingCellBackground(isDarkPalette());
+            return gridThemeColors().sameValueMatchBg;
         return {};
     }
+    const auto fmt = indexedColumnFormats_.value(col, ColumnDisplayFormat::Default);
     if (role == Qt::TextAlignmentRole) {
+        if (null)
+            return int(Qt::AlignLeft | Qt::AlignVCenter);
         const auto type = value.userType();
-        const bool numeric = !tsText && !uuidText && !dmyText && (type == QMetaType::LongLong || type == QMetaType::Int || type == QMetaType::Double ||
-                                         type == QMetaType::UInt || type == QMetaType::ULongLong);
+        const bool baseNumeric = (type == QMetaType::LongLong || type == QMetaType::Int || type == QMetaType::Double ||
+                                  type == QMetaType::UInt || type == QMetaType::ULongLong);
+        const bool numeric = baseNumeric &&
+            (fmt == ColumnDisplayFormat::Default ||
+             (!formatUnixTimestamp(value, fmt) &&
+              !(fmt == ColumnDisplayFormat::Uuid && formatUuidValue(value)) &&
+              !formatDateDmyValue(value, fmt)));
         return int((numeric ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
     }
-    return {};
+    if (null) return QStringLiteral("NULL");
+    if (fmt != ColumnDisplayFormat::Default) {
+        if (const auto tsText = formatUnixTimestamp(value, fmt)) {
+            if (role == Qt::ToolTipRole)
+                return quesail::trText(QStringLiteral("%1\n原始值: %2")).arg(*tsText, value.toString());
+            return *tsText;
+        }
+        if (fmt == ColumnDisplayFormat::Uuid) {
+            if (const auto uuidText = formatUuidValue(value)) {
+                if (role == Qt::ToolTipRole) {
+                    const QString raw = value.userType() == QMetaType::QByteArray
+                        ? QStringLiteral("0x") + QString::fromLatin1(value.toByteArray().toHex())
+                        : value.toString();
+                    return quesail::trText(QStringLiteral("UUID: %1\n原始值: %2")).arg(*uuidText, raw);
+                }
+                return *uuidText;
+            }
+        }
+        if (const auto dmyText = formatDateDmyValue(value, fmt)) {
+            if (role == Qt::ToolTipRole)
+                return quesail::trText(QStringLiteral("%1\n原始值: %2")).arg(*dmyText, value.toString());
+            return *dmyText;
+        }
+    }
+    if (value.userType() == QMetaType::QByteArray) return QString("[BLOB: %1 bytes]").arg(value.toByteArray().size());
+    auto text = value.toString();
+    if (showInvisibleChars_)
+        text = visualizeInvisibleChars(text);
+    if (role == Qt::ToolTipRole)
+        return formatHoverTooltip(text);
+    constexpr int kMaxDisplayChars = 150;
+    return text.size() > kMaxDisplayChars ? text.left(kMaxDisplayChars) + QStringLiteral("…") : text;
 }
 QVariant ResultModel::headerData(int section, Qt::Orientation orientation, int role) const {
     if (orientation == Qt::Horizontal && role == Qt::UserRole)
@@ -344,7 +395,81 @@ QVariant ResultModel::headerData(int section, Qt::Orientation orientation, int r
     }
     return text;
 }
+void ResultModel::cancelProgressiveLoad(bool revealAll) {
+    if (progressiveTimer_)
+        progressiveTimer_->stop();
+    if (!revealAll) {
+        visibleRowLimit_ = -1;
+        return;
+    }
+    if (visibleRowLimit_ >= 0 && visibleRowLimit_ < result_.rows.size())
+        visibleRowLimit_ = -1;
+}
+
+void ResultModel::advanceProgressiveChunk() {
+    const int total = result_.rows.size();
+    if (visibleRowLimit_ < 0 || visibleRowLimit_ >= total) {
+        visibleRowLimit_ = -1;
+        emit progressiveLoadFinished();
+        return;
+    }
+    const int first = visibleRowLimit_;
+    const int last = std::min(total - 1, first + progressiveChunkSize_ - 1);
+    beginInsertRows({}, first, last);
+    visibleRowLimit_ = last + 1;
+    endInsertRows();
+    if (visibleRowLimit_ >= total) {
+        visibleRowLimit_ = -1;
+        emit progressiveLoadFinished();
+    } else if (progressiveTimer_) {
+        progressiveTimer_->start();
+    }
+}
+
+void ResultModel::setResultProgressive(quesail::QueryResult result, int initialRows, int chunkSize) {
+    const int safeInitial = std::max(1, initialRows);
+    if (pageSize_ != 0 || result.rows.size() <= safeInitial) {
+        setResult(std::move(result));
+        return;
+    }
+    viewGen_->fetch_add(1);
+    if (viewBusy_) {
+        viewBusy_ = false;
+        emit viewBusyChanged(false);
+    }
+    cancelProgressiveLoad(false);
+    beginResetModel();
+    result_ = std::move(result);
+    columnComments_.clear();
+    filters_.clear();
+    matchAny_ = false;
+    whereFilter_.clear();
+    whereRows_.clear();
+    sort_.clear();
+    displayRows_.clear();
+    pageIndex_ = 0;
+    highlightedMatchValue_.reset();
+    visibleRowLimit_ = safeInitial;
+    progressiveChunkSize_ = std::max(64, chunkSize);
+    rebuildColumnCache();
+    rebuildSearchMatches();
+    endResetModel();
+    if (!progressiveTimer_) {
+        progressiveTimer_ = new QTimer(this);
+        progressiveTimer_->setSingleShot(true);
+        progressiveTimer_->setInterval(0);
+        connect(progressiveTimer_, &QTimer::timeout, this, &ResultModel::advanceProgressiveChunk);
+    }
+    progressiveTimer_->start();
+}
+
 void ResultModel::setResult(quesail::QueryResult result) {
+    viewGen_->fetch_add(1);
+    if (viewBusy_) {
+        viewBusy_ = false;
+        emit viewBusyChanged(false);
+    }
+    cancelProgressiveLoad(false);
     beginResetModel();
     result_ = std::move(result);
     columnComments_.clear();
@@ -676,7 +801,7 @@ void ResultModel::setHighlightMatchingValues(bool enabled) {
         emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {Qt::BackgroundRole});
 }
 
-void ResultModel::setHighlightedMatchValue(std::optional<QVariant> value) {
+void ResultModel::setHighlightedMatchValue(std::optional<QVariant> value, int firstVisibleRow, int lastVisibleRow) {
     if (value && isNull(*value))
         value.reset();
     const bool unchanged = (!value.has_value() && !highlightedMatchValue_.has_value()) ||
@@ -685,8 +810,15 @@ void ResultModel::setHighlightedMatchValue(std::optional<QVariant> value) {
     if (unchanged)
         return;
     highlightedMatchValue_ = std::move(value);
-    if (highlightMatchingValues_ && rowCount() > 0 && columnCount() > 0)
-        emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {Qt::BackgroundRole});
+    if (highlightMatchingValues_ && rowCount() > 0 && columnCount() > 0) {
+        const int startRow = (firstVisibleRow >= 0 && lastVisibleRow >= firstVisibleRow)
+            ? std::clamp(firstVisibleRow, 0, rowCount() - 1)
+            : 0;
+        const int endRow = (firstVisibleRow >= 0 && lastVisibleRow >= firstVisibleRow)
+            ? std::clamp(lastVisibleRow, startRow, rowCount() - 1)
+            : (rowCount() - 1);
+        emit dataChanged(index(startRow, 0), index(endRow, columnCount() - 1), {Qt::BackgroundRole});
+    }
 }
 
 quesail::QueryResult ResultModel::displayedResult() const {
@@ -742,7 +874,7 @@ void ResultModel::setPageIndex(int page) {
 
 void ResultModel::setSortColumn(int column, Qt::SortOrder order, bool append) {
     if (column < -1 || column >= columnCount()) return;
-    beginResetModel();
+    cancelProgressiveLoad(true);
     if (!append || column == -1) sort_.clear();
     if (column >= 0) {
         const auto previous = std::find_if(sort_.begin(), sort_.end(), [column](const auto& entry) {
@@ -752,8 +884,7 @@ void ResultModel::setSortColumn(int column, Qt::SortOrder order, bool append) {
         else previous->order = order;
     }
     pageIndex_ = 0;
-    rebuildView();
-    endResetModel();
+    triggerViewRebuild();
 }
 
 void ResultModel::setSortColumns(QVector<SortColumn> order) {
@@ -769,11 +900,10 @@ void ResultModel::setSortColumns(QVector<SortColumn> order) {
         if (!dup)
             cleaned << entry;
     }
-    beginResetModel();
+    cancelProgressiveLoad(true);
     sort_ = std::move(cleaned);
     pageIndex_ = 0;
-    rebuildView();
-    endResetModel();
+    triggerViewRebuild();
 }
 
 void ResultModel::setFilter(std::optional<Filter> filter) {
@@ -790,27 +920,135 @@ void ResultModel::setFilters(QVector<Filter> filters, bool matchAny) {
         if (f.column < 0 || f.column >= cols)
             return;
     }
-    beginResetModel();
+    cancelProgressiveLoad(true);
     filters_ = std::move(filters);
     matchAny_ = matchAny;
     whereFilter_.clear();
     whereRows_.clear();
     pageIndex_ = 0;
-    rebuildView();
-    endResetModel();
+    triggerViewRebuild();
 }
 
 void ResultModel::setWhereFilter(QString expression, QVector<int> rows) {
     if (std::any_of(rows.cbegin(), rows.cend(), [&](int row) { return row < 0 || row >= result_.rows.size(); }))
         return;
-    beginResetModel();
+    cancelProgressiveLoad(true);
     filters_.clear();
     matchAny_ = false;
     whereFilter_ = std::move(expression);
     whereRows_ = std::move(rows);
     pageIndex_ = 0;
+    triggerViewRebuild();
+}
+
+bool ResultModel::canRebuildAsync() const {
+    return asyncViewEnabled_ && result_.rows.size() > 5000 && whereFilter_.isEmpty() && hasView();
+}
+
+void ResultModel::triggerViewRebuild() {
+    if (canRebuildAsync()) {
+        dispatchAsyncViewRebuild();
+        return;
+    }
+    viewGen_->fetch_add(1);
+    if (viewBusy_) {
+        viewBusy_ = false;
+        emit viewBusyChanged(false);
+    }
+    beginResetModel();
     rebuildView();
     endResetModel();
+}
+
+void ResultModel::dispatchAsyncViewRebuild() {
+    const quint64 gen = viewGen_->fetch_add(1) + 1;
+    if (!viewBusy_) {
+        viewBusy_ = true;
+        emit viewBusyChanged(true);
+    }
+    // Snapshot only the columns referenced by active filters/sorts so the worker
+    // never touches result_ and we avoid cloning the full 50k-row matrix.
+    QHash<int, QVector<QVariant>> colData;
+    const int totalRows = result_.rows.size();
+    auto ensureColumn = [&](int col) {
+        if (col < 0 || colData.contains(col))
+            return;
+        QVector<QVariant> vals;
+        vals.reserve(totalRows);
+        for (int r = 0; r < totalRows; ++r)
+            vals.push_back(result_.rows[r].value(col));
+        colData.insert(col, std::move(vals));
+    };
+    const auto filters = filters_;
+    const bool matchAny = matchAny_;
+    const auto sorts = sort_;
+    for (const auto& f : filters)
+        ensureColumn(f.column);
+    for (const auto& s : sorts)
+        ensureColumn(s.column);
+
+    QPointer<ResultModel> guard(this);
+    const auto genToken = viewGen_;
+    QThreadPool::globalInstance()->start(QRunnable::create(
+        [guard, genToken, gen, totalRows, filters, matchAny, sorts, colData = std::move(colData)]() mutable {
+            if (genToken->load() != gen)
+                return;
+            QVector<int> rows;
+            rows.reserve(totalRows);
+            if (filters.isEmpty()) {
+                for (int r = 0; r < totalRows; ++r)
+                    rows.push_back(r);
+            } else {
+                for (int r = 0; r < totalRows; ++r) {
+                    if ((r & 1023) == 0 && genToken->load() != gen)
+                        return;
+                    bool ok = !matchAny;
+                    for (const auto& f : filters) {
+                        const auto colIt = colData.constFind(f.column);
+                        const QVariant val = (colIt != colData.cend()) ? colIt.value().at(r) : QVariant{};
+                        const bool m = matches(val, f);
+                        if (matchAny) {
+                            if (m) { ok = true; break; }
+                        } else {
+                            if (!m) { ok = false; break; }
+                        }
+                    }
+                    if (ok)
+                        rows.push_back(r);
+                }
+            }
+            if (genToken->load() != gen)
+                return;
+            if (!sorts.isEmpty()) {
+                std::stable_sort(rows.begin(), rows.end(), [&](int a, int b) {
+                    for (const auto& s : sorts) {
+                        const auto colIt = colData.constFind(s.column);
+                        if (colIt == colData.cend())
+                            continue;
+                        const int order = compareValues(colIt.value().at(a), colIt.value().at(b), s.order);
+                        if (order != 0)
+                            return order < 0;
+                    }
+                    return false;
+                });
+            }
+            if (genToken->load() != gen || guard.isNull())
+                return;
+            QMetaObject::invokeMethod(
+                guard.data(),
+                [guard, genToken, gen, rows = std::move(rows)]() mutable {
+                    if (guard.isNull() || genToken->load() != gen)
+                        return;
+                    guard->beginResetModel();
+                    guard->displayRows_ = std::move(rows);
+                    guard->clampPageIndex();
+                    guard->rebuildSearchMatches();
+                    guard->endResetModel();
+                    guard->viewBusy_ = false;
+                    emit guard->viewBusyChanged(false);
+                },
+                Qt::QueuedConnection);
+        }));
 }
 
 void ResultModel::rebuildView() {

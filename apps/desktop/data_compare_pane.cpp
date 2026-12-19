@@ -640,8 +640,8 @@ DataComparePane::DataComparePane(
     sideBySideTable_->setAlternatingRowColors(false);
     sideBySideTable_->verticalHeader()->hide();
     sideBySideTable_->verticalHeader()->setDefaultSectionSize(24);
-    sideBySideTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    sideBySideTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    sideBySideTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive); sideBySideTable_->setColumnWidth(0, 140);
+    sideBySideTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive); sideBySideTable_->setColumnWidth(1, 88);
     sideBySideTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
     sideBySideTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
     sideLayout->addWidget(sideBySideTable_, 1);
@@ -1121,7 +1121,7 @@ void DataComparePane::startCompare() {
 
         compareResult_ = std::move(*out->data);
         diffModel_->setResult(&compareResult_);
-        diffTable_->resizeColumnsToContents();
+        if (diffModel_->rowCount() <= 200) diffTable_->resizeColumnsToContents(); // perf-allow: capped at <=200 rows
         if (diffModel_->columnCount() > 1)
             diffTable_->setColumnWidth(1, qMin(240, qMax(110, diffTable_->columnWidth(1))));
 

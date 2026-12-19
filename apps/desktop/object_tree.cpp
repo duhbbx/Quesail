@@ -1,12 +1,22 @@
 #include "object_tree.hpp"
 
+#include <QAbstractItemModel>
 #include <QContextMenuEvent>
 #include <QEvent>
+#include <QFontMetrics>
 #include <QHeaderView>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QPointer>
+#include <QVector>
+#include <algorithm>
 
 namespace quesail::ui {
+
+ObjectTree::ObjectTree(QWidget *parent) : QTreeWidget(parent) {
+    setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+}
 
 void ObjectTree::afterDoubleClick(QTreeWidgetItem *item, std::function<void(QTreeWidgetItem *)> action) {
     if (!handlingDoubleClick_) {
@@ -148,6 +158,121 @@ void ObjectGrid::keyPressEvent(QKeyEvent *event) {
 
 void ObjectGrid::showKeyboardMenu() {
     emit customContextMenuRequested(currentIndex().isValid() ? visualRect(currentIndex()).center() : QPoint(8, 8));
+}
+
+std::pair<int, int> visibleRowBounds(const QTableView *view) {
+    if (!view || !view->model() || !view->viewport())
+        return {-1, -1};
+    const int total = view->model()->rowCount();
+    if (total <= 0)
+        return {-1, -1};
+    int top = view->rowAt(0);
+    if (top < 0)
+        top = 0;
+    int bottom = view->rowAt(std::max(0, view->viewport()->height() - 1));
+    if (bottom < 0)
+        bottom = total - 1;
+    if (bottom < top)
+        bottom = top;
+    return {std::max(0, top - 1), std::min(total - 1, bottom + 1)};
+}
+
+namespace {
+class SampledTreeColumnWidthFilter final : public QObject {
+public:
+    SampledTreeColumnWidthFilter(QTreeWidget *tree, int column)
+        : QObject(tree), tree_(tree), column_(column) {
+        timer_.setSingleShot(true);
+        timer_.setInterval(50);
+        connect(&timer_, &QTimer::timeout, this, [this] { recompute(); });
+        if (auto *model = tree->model()) {
+            connect(model, &QAbstractItemModel::rowsInserted, this, [this] { schedule(); });
+            connect(model, &QAbstractItemModel::rowsRemoved, this, [this] { schedule(); });
+            connect(model, &QAbstractItemModel::modelReset, this, [this] { schedule(); });
+            connect(model, &QAbstractItemModel::layoutChanged, this, [this] { schedule(); });
+        }
+        connect(tree, &QTreeWidget::itemExpanded, this, [this] { schedule(); });
+        connect(tree, &QTreeWidget::itemCollapsed, this, [this] { schedule(); });
+        if (auto *vp = tree->viewport())
+            vp->installEventFilter(this);
+        schedule();
+    }
+
+    void schedule() {
+        if (!timer_.isActive())
+            timer_.start();
+    }
+
+    void recompute() {
+        if (tree_.isNull() || !tree_->header() || !tree_->viewport())
+            return;
+        auto *header = tree_->header();
+        const int viewportWidth = std::max(0, tree_->viewport()->width());
+        const int indent = std::max(0, tree_->indentation());
+        const QFontMetrics fm = tree_->fontMetrics();
+        int maxWidth = viewportWidth;
+
+        struct Entry {
+            QTreeWidgetItem *item;
+            int depth;
+        };
+        QVector<Entry> stack;
+        const int topCount = tree_->topLevelItemCount();
+        stack.reserve(std::min(topCount, 256));
+        for (int i = 0; i < topCount && stack.size() < 256; ++i) {
+            if (auto *top = tree_->topLevelItem(i); top && !top->isHidden())
+                stack.push_back({top, 0});
+        }
+        std::reverse(stack.begin(), stack.end());
+        constexpr int kMaxSampled = 256;
+        int sampled = 0;
+        while (!stack.isEmpty() && sampled < kMaxSampled) {
+            const Entry cur = stack.back();
+            stack.pop_back();
+            if (!cur.item || cur.item->isHidden())
+                continue;
+            ++sampled;
+            const int textWidth = fm.horizontalAdvance(cur.item->text(column_));
+            const int candidate = indent * cur.depth + 48 + textWidth;
+            if (candidate > maxWidth)
+                maxWidth = candidate;
+            if (cur.item->isExpanded() && sampled < kMaxSampled) {
+                const int childCount = cur.item->childCount();
+                const int pushLimit = std::min(childCount, kMaxSampled - sampled);
+                for (int i = pushLimit - 1; i >= 0; --i) {
+                    if (auto *child = cur.item->child(i); child && !child->isHidden())
+                        stack.push_back({child, cur.depth + 1});
+                }
+            }
+        }
+        const int currentWidth = header->sectionSize(column_);
+        if (currentWidth < viewportWidth || std::abs(maxWidth - currentWidth) > 4)
+            header->resizeSection(column_, maxWidth);
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if (!tree_.isNull() && watched == tree_->viewport() && event && event->type() == QEvent::Resize)
+            schedule();
+        return false;
+    }
+
+private:
+    QPointer<QTreeWidget> tree_;
+    int column_ = 0;
+    QTimer timer_;
+};
+} // namespace
+
+void installSampledTreeColumnWidth(QTreeWidget *tree, int column) {
+    if (!tree || !tree->header() || column < 0)
+        return;
+    tree->header()->setSectionResizeMode(column, QHeaderView::Interactive);
+    const QString name = QStringLiteral("_quesailSampledTreeWidth_%1").arg(column);
+    if (tree->findChild<QObject *>(name, Qt::FindDirectChildrenOnly))
+        return;
+    auto *filter = new SampledTreeColumnWidthFilter(tree, column);
+    filter->setObjectName(name);
 }
 
 } // namespace quesail::ui

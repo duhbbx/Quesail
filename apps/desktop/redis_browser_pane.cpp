@@ -313,8 +313,8 @@ RedisBrowserPane::RedisBrowserPane(const quesail::ConnectionProfile &profile,
     tree_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     tree_->header()->setStretchLastSection(false);
     tree_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-    tree_->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    tree_->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    tree_->header()->setSectionResizeMode(1, QHeaderView::Interactive); tree_->header()->resizeSection(1, 76);
+    tree_->header()->setSectionResizeMode(2, QHeaderView::Interactive); tree_->header()->resizeSection(2, 84);
     for (const auto column : {prefixSearchColumn, prefixRefreshColumn}) {
         tree_->header()->setSectionResizeMode(column, QHeaderView::Fixed);
         tree_->header()->resizeSection(column, 26);

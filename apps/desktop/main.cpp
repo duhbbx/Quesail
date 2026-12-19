@@ -19,6 +19,9 @@
 #include "startup_timing.hpp"
 #include "theme_style.hpp"
 #include "ui_i18n_filter.hpp"
+#include "ui_perf_monitor.hpp"
+#include "ui_preferences_cache.hpp"
+#include "workspace_session_store.hpp"
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDir>
@@ -167,6 +170,7 @@ int main(int argc, char **argv) {
     // 或者统一拦截/调整某些事件，来应用一致的 popup 样式与行为（例如 macOS 上的阴影、圆角、定位）。
     app.installEventFilter(&menuPopupStyle);
     quesail::ui::installUiAutoTranslator(&app);
+    quesail::ui::UiPerfMonitor::instance().install(&app);
     QTimer::singleShot(400, &app, [] {
         const auto active = quesail::currentUiLanguage();
         if (active != quesail::UiLanguage::ZhCn)
@@ -442,6 +446,8 @@ int main(int argc, char **argv) {
     // aboutToQuit 时兜底写一次 startup.write(data)：保证无论应用怎么退出，启动耗时数据都会落盘。
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &window,
                      [&] {
+                         flushWorkspaceWrites();
+                         quesail::ui::UiPreferencesCache::instance().flushSync();
                          if (primaryInstance)
                              startup.write(data);
                      });
@@ -477,6 +483,7 @@ int main(int argc, char **argv) {
         });
     }
     startup.mark("window_show_returned");
+    quesail::ui::UiPerfMonitor::instance().setStartupReport(QString::fromUtf8(startup.report()));
     if (primaryInstance)
         QTimer::singleShot(1500, &window, [&] { startup.write(data); });
 

@@ -4,6 +4,7 @@
 
 #include "components.hpp"
 #include "export_paths.hpp"
+#include "item_view_delegates.hpp"
 #include "message_dialog.hpp"
 #include "quesail/database.hpp"
 
@@ -290,10 +291,15 @@ FileAnalyticsPane::FileAnalyticsPane(QWidget *parent) : WorkspacePane(parent) {
     schemaTree_->setHeaderLabels({QStringLiteral("对象 / 列"), QStringLiteral("格式 / 类型"), QStringLiteral("大小")});
     schemaTree_->setRootIsDecorated(true);
     schemaTree_->setAlternatingRowColors(true);
+    schemaTree_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    schemaTree_->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+    schemaTree_->setItemDelegateForColumn(1, new quesail::ui::BadgePillDelegate(schemaTree_));
     schemaTree_->header()->setStretchLastSection(false);
     schemaTree_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-    schemaTree_->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    schemaTree_->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    schemaTree_->header()->setSectionResizeMode(1, QHeaderView::Interactive);
+    schemaTree_->header()->setSectionResizeMode(2, QHeaderView::Interactive);
+    schemaTree_->header()->resizeSection(1, 86);
+    schemaTree_->header()->resizeSection(2, 84);
     schemaLayout->addWidget(schemaTree_, 1);
 
     leftSplitter_->addWidget(fileListCard);
@@ -786,14 +792,8 @@ void FileAnalyticsPane::rebuildSourceViews(const QString &selectAlias) {
         treeItem->setText(2, sizeText);
         treeItem->setToolTip(0, src.path);
 
-        auto *badgeHost = new QWidget(schemaTree_);
-        badgeHost->setAutoFillBackground(false);
-        auto *badgeLayout = new QHBoxLayout(badgeHost);
-        badgeLayout->setContentsMargins(2, 1, 2, 1);
-        badgeLayout->setSpacing(0);
-        badgeLayout->addWidget(quesail::ui::makeBadgeLabel(formatText, badgeKindForFormat(src.format), badgeHost));
-        badgeLayout->addStretch();
-        schemaTree_->setItemWidget(treeItem, 1, badgeHost);
+        treeItem->setText(1, formatText);
+        treeItem->setData(1, quesail::ui::kBadgeKindRole, badgeKindForFormat(src.format));
 
         for (int c = 0; c < src.columns.size(); ++c) {
             auto *colItem = new QTreeWidgetItem(treeItem);

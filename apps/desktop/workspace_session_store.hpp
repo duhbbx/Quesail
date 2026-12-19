@@ -47,5 +47,13 @@ private:
     QString path_, legacyPath_;
 };
 
+namespace quesail {
+class ProfileStore;
+struct WorkspaceProfiles;
+} // namespace quesail
+
 // Runs disk work on a dedicated worker thread without spinning a nested QEventLoop.
 void runWorkspaceDiskWrite(const std::function<void()> &write);
+void saveProfileWorkspaceAsync(const quesail::ProfileStore &store, quesail::WorkspaceProfiles workspace,
+                               QObject *receiver = nullptr, std::function<void(QString)> onFinished = {});
+void flushWorkspaceWrites();

@@ -1,4 +1,5 @@
 #include "main_window_internal.hpp"
+#include "ui_motion.hpp"
 
 QJsonObject MainWindow::runAgentConnectionAction(const QString &name, const QJsonObject &arguments) {
     using namespace quesail;
@@ -458,7 +459,7 @@ void MainWindow::openAiAssistant() {
         });
         connect(tabs_, &QTabWidget::currentChanged, aiAssistant_, [this] { aiAssistant_->refreshContext(); });
     }
-    aiAssistant_->show();
+    quesail::ui::animateSplitterPane(aiWorkspaceSplitter_, aiWorkspaceSplitter_->indexOf(aiAssistant_), true, 405);
     quickEntries_->setAiAssistantVisible(true);
     if (auto *entry = findChild<QAction *>("menuAiAssistant"))
         entry->setChecked(true);
@@ -468,7 +469,7 @@ void MainWindow::openAiAssistant() {
 void MainWindow::toggleAiAssistant() {
     if (aiAssistant_ && !aiAssistant_->isHidden()) {
         aiAssistant_->setExpanded(false);
-        aiAssistant_->hide();
+        quesail::ui::animateSplitterPane(aiWorkspaceSplitter_, aiWorkspaceSplitter_->indexOf(aiAssistant_), false, 405);
         quickEntries_->setAiAssistantVisible(false);
         if (auto *entry = findChild<QAction *>("menuAiAssistant"))
             entry->setChecked(false);

@@ -40,13 +40,12 @@
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QMouseEvent>
-#include <QSettings>
+#include "ui_motion.hpp"
+#include "ui_preferences_cache.hpp"
 #include <QUuid>
 #include <QPersistentModelIndex>
 #include <QPointer>
 #include <QRegularExpression>
-#include <QSettings>
-#include <QUuid>
 #include <QShortcut>
 #include <QClipboard>
 #include <QApplication>
@@ -81,7 +80,7 @@ bool filterNeedsValue(Filter operation) {
 }
 
 Filter defaultFilterOpSetting() {
-    const int raw = QSettings().value(QStringLiteral("dataPane/defaultFilterOperator"), int(Filter::Equal)).toInt();
+    const int raw = quesail::ui::UiPreferencesCache::instance().value(QStringLiteral("dataPane/defaultFilterOperator"), int(Filter::Equal)).toInt();
     const auto candidate = static_cast<Filter>(raw);
     for (const auto& entry : filterOperations()) {
         if (entry.second == candidate)
@@ -93,7 +92,7 @@ Filter defaultFilterOpSetting() {
 void saveDefaultFilterOpSetting(Filter op) {
     for (const auto& entry : filterOperations()) {
         if (entry.second == op) {
-            QSettings().setValue(QStringLiteral("dataPane/defaultFilterOperator"), int(op));
+            quesail::ui::UiPreferencesCache::instance().setValue(QStringLiteral("dataPane/defaultFilterOperator"), int(op));
             return;
         }
     }
@@ -789,17 +788,15 @@ void CachedQueryRowsEditor::attach() {
     connect(grid_.selectionModel(), &QItemSelectionModel::selectionChanged, this, &CachedQueryRowsEditor::updateActions);
     connect(grid_.selectionModel(), &QItemSelectionModel::currentChanged, this,
             [this](const QModelIndex& current, const QModelIndex&) {
-                if (current.isValid() && current.row() < model_->rows.size() &&
-                    current.column() < model_->schema.columns.size()) {
+                const auto [r0, r1] = quesail::ui::visibleRowBounds(&grid_);
+                if (current.isValid() && current.row() < model_->rows.size() && current.column() < model_->schema.columns.size()) {
                     const auto& row = model_->rows.at(current.row());
                     const bool defaultValue = row.defaulted.contains(current.column()) ||
                         (row.state == quesail::DataRowState::Inserted && !row.touched.contains(current.column()));
                     const auto& value = row.values.at(current.column());
-                    model_->setHighlightedMatchValue((defaultValue || nullValue(value))
-                                                         ? std::nullopt
-                                                         : std::optional<QVariant>(value));
+                    model_->setHighlightedMatchValue((defaultValue || nullValue(value)) ? std::nullopt : std::optional<QVariant>(value), r0, r1);
                 } else {
-                    model_->setHighlightedMatchValue(std::nullopt);
+                    model_->setHighlightedMatchValue(std::nullopt, r0, r1);
                 }
                 updateActions();
             });
@@ -987,6 +984,7 @@ void CachedQueryRowsEditor::changeEvent(QEvent* event) {
 }
 
 QVariant DataGridModel::data(const QModelIndex& i,int role)const {
+    if(role!=Qt::DisplayRole && role!=Qt::ToolTipRole && role!=Qt::EditRole && role!=Qt::BackgroundRole && role!=Qt::ForegroundRole && role!=Qt::FontRole && role!=Qt::UserRole)return {};
     if(!i.isValid() || i.row()>=rows.size() || i.column()>=schema.columns.size())return {};const auto& row=rows[i.row()];const auto& value=row.values[i.column()];bool defaultValue=row.defaulted.contains(i.column()) || (row.state==quesail::DataRowState::Inserted && !row.touched.contains(i.column()));
     if(role==Qt::UserRole)return defaultValue ? QVariant(QStringLiteral("DEFAULT")) : value;
     if(role==Qt::EditRole)return value.userType()==QMetaType::QByteArray?QString::fromLatin1(value.toByteArray().toHex()):value;
@@ -1030,32 +1028,25 @@ QVariant DataGridModel::data(const QModelIndex& i,int role)const {
         return text.size() > 150 ? text.left(150) + QStringLiteral("…") : text;
     }
     if(role==Qt::BackgroundRole){
-        const auto spec = quesail::activeThemeSpec();
-        const QColor surface(spec.colors.bgSurface);
-        if (!searchHighlightQuery_.isEmpty() && !searchMatches_.isEmpty()) {
-            const quint64 cellKey = (quint64(i.row()) << 32) | quint32(i.column());
-            if (searchMatchKeys_.contains(cellKey)) {
-                const bool focused = currentSearchMatchIndex_ >= 0 &&
-                    currentSearchMatchIndex_ < searchMatches_.size() &&
-                    searchMatches_.at(currentSearchMatchIndex_).row == i.row() &&
-                    searchMatches_.at(currentSearchMatchIndex_).column == i.column();
-                return blendThemeColor(surface, QColor(spec.colors.warning),
-                                       focused ? (spec.isDark ? 0.55 : 0.45) : (spec.isDark ? 0.28 : 0.24));
-            }
+        const bool hasSearch=!searchHighlightQuery_.isEmpty() && !searchMatches_.isEmpty();
+        const bool hasState=row.state!=quesail::DataRowState::Clean;
+        const bool hasTouched=row.touched.contains(i.column());
+        const bool hasMatch=highlightMatchingValues_ && highlightedMatchValue_.has_value() && !defaultValue && !nullValue(value);
+        if(!hasSearch && !hasState && !hasTouched && !hasMatch)return {};
+        const auto& colors=ResultModel::gridThemeColors();
+        if(hasSearch && searchMatchKeys_.contains((quint64(i.row())<<32)|quint32(i.column()))){
+            const bool focused=currentSearchMatchIndex_>=0 && currentSearchMatchIndex_<searchMatches_.size() && searchMatches_.at(currentSearchMatchIndex_).row==i.row() && searchMatches_.at(currentSearchMatchIndex_).column==i.column();
+            return focused?colors.searchFocusedBg:colors.searchMatchBg;
         }
-        const qreal stateBlend = spec.isDark ? 0.24 : 0.16;
-        if(row.state==quesail::DataRowState::Deleted) return blendThemeColor(surface, QColor(spec.colors.danger), stateBlend);
-        if(row.state==quesail::DataRowState::Inserted) return blendThemeColor(surface, QColor(spec.colors.success), stateBlend);
-        if(row.touched.contains(i.column())) return blendThemeColor(surface, QColor(spec.colors.warning), stateBlend);
-        if(highlightMatchingValues_ && highlightedMatchValue_.has_value() && !defaultValue && !nullValue(value) &&
-           ResultModel::sameHighlightValue(value, *highlightedMatchValue_)) {
-            return ResultModel::matchingCellBackground(spec.isDark);
-        }
+        if(row.state==quesail::DataRowState::Deleted)return colors.deletedRowBg;
+        if(row.state==quesail::DataRowState::Inserted)return colors.insertedRowBg;
+        if(hasTouched)return colors.touchedCellBg;
+        if(hasMatch && ResultModel::sameHighlightValue(value,*highlightedMatchValue_))return colors.sameValueMatchBg;
     }
     if(role==Qt::FontRole && row.state==quesail::DataRowState::Deleted){QFont f;f.setStrikeOut(true);return f;}
     if(role==Qt::FontRole && !defaultValue && !nullValue(value) && hasForeignKeyAtColumn(i.column())){QFont f;f.setUnderline(true);return f;}
-    if(role==Qt::ForegroundRole && (defaultValue || nullValue(value)))return QColor(quesail::activeThemeSpec().colors.textMuted);
-    if(role==Qt::ForegroundRole && row.state!=quesail::DataRowState::Deleted && hasForeignKeyAtColumn(i.column()))return QColor(quesail::activeThemeSpec().colors.accent);
+    if(role==Qt::ForegroundRole && (defaultValue || nullValue(value)))return ResultModel::gridThemeColors().textMuted;
+    if(role==Qt::ForegroundRole && row.state!=quesail::DataRowState::Deleted && hasForeignKeyAtColumn(i.column()))return ResultModel::gridThemeColors().accent;
     if(role==Qt::ForegroundRole && typeColorCoding_)
         return ResultModel::cellTypeForeground(
             value, columnTypeIsTemporal_.value(i.column(), false),
@@ -1938,40 +1929,19 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     bodySplitter_->setHandleWidth(1);
     grid=new quesail::ui::ObjectGrid;grid->setObjectName("dataGrid");quesail::ui::installResultHeader(grid);model=new DataGridModel(grid);grid->setModel(model);grid->setItemDelegate(new CellDelegate(grid,grid));grid->setAlternatingRowColors(true);grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setSelectionBehavior(QAbstractItemView::SelectItems);grid->setEditTriggers(QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed);grid->verticalHeader()->setDefaultSectionSize(24);grid->verticalHeader()->setMinimumSectionSize(20);grid->verticalHeader()->setSectionResizeMode(QHeaderView::Interactive);grid->horizontalHeader()->setDefaultSectionSize(170);grid->horizontalHeader()->setStretchLastSection(false);grid->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);grid->horizontalHeader()->setSectionsMovable(true);grid->setWordWrap(false);
     bodySplitter_->addWidget(grid);
-
-    transposedGrid_ = quesail::ui::createTransposedResultGrid(bodySplitter_);
-    transposedGrid_->setObjectName(QStringLiteral("dataTransposedGrid"));
-    quesail::ui::configureResultGrid(transposedGrid_);
-    quesail::ui::setTransposedResultGridFreezeFieldColumns(transposedGrid_, freezeTransposedFieldColumns_);
-    transposedGrid_->hide();
-    bodySplitter_->addWidget(transposedGrid_);
-
-    inspectorDrawer_ = new quesail::ui::CellInspectorDrawer(bodySplitter_);
-    inspectorDrawer_->setObjectName(QStringLiteral("dataCellInspectorDrawer"));
-    inspectorDrawer_->hide();
-    bodySplitter_->addWidget(inspectorDrawer_);
     bodySplitter_->setStretchFactor(0, 1);
-    bodySplitter_->setStretchFactor(1, 1);
-    bodySplitter_->setStretchFactor(2, 0);
     layout->addWidget(bodySplitter_, 1);
 
     connect(inspectorBtn_, &QToolButton::toggled, this, [this](bool checked) {
-        if (checked)
+        if (checked) {
             finishCellEditing();
-        syncTransposedGrid();
-        if (inspectorDrawer_) {
-            inspectorDrawer_->setVisible(checked);
-            if (checked) {
-                if (bodySplitter_)
-                    bodySplitter_->setSizes({0, qMax(400, width() - 340), 340});
-                updateSelectionInspector();
-            }
+            ensureInspectorViews();
         }
-    });
-    connect(inspectorDrawer_, &quesail::ui::CellInspectorDrawer::closeRequested, this, [this] {
-        // Closing the detail drawer keeps the table transposed until inspectorBtn_ is clicked again.
-        if (inspectorDrawer_)
-            inspectorDrawer_->hide();
+        syncTransposedGrid();
+        if (inspectorDrawer_ && bodySplitter_) {
+            quesail::ui::animateSplitterPane(bodySplitter_, bodySplitter_->indexOf(inspectorDrawer_), checked, 340);
+            if (checked) updateSelectionInspector();
+        }
     });
     grid->setProperty("quesailColumnOrderKey", p.id + QLatin1Char('/') + n.database + QLatin1Char('/') + n.schema + QLatin1Char('/') + n.object);
     grid->viewport()->installEventFilter(this);
@@ -1998,14 +1968,15 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     connect(columnJump_, &QToolButton::clicked, this, [this] { quesail::ui::jumpToResultColumn(*grid); });
     connect(model,&DataGridModel::pendingChanged,this,[this]{updateActions();emit tabTitleChanged(tabTitle());});
     connect(grid->selectionModel(),&QItemSelectionModel::currentChanged,this,[this](const QModelIndex& current, const QModelIndex&){
+        const auto [r0, r1] = quesail::ui::visibleRowBounds(grid);
         if (current.isValid() && current.row() < model->rows.size() && current.column() < model->schema.columns.size()) {
             const auto& row = model->rows.at(current.row());
             const bool defaultValue = row.defaulted.contains(current.column()) ||
                 (row.state == quesail::DataRowState::Inserted && !row.touched.contains(current.column()));
             const auto& value = row.values.at(current.column());
-            model->setHighlightedMatchValue((defaultValue || nullValue(value)) ? std::nullopt : std::optional<QVariant>(value));
+            model->setHighlightedMatchValue((defaultValue || nullValue(value)) ? std::nullopt : std::optional<QVariant>(value), r0, r1);
         } else {
-            model->setHighlightedMatchValue(std::nullopt);
+            model->setHighlightedMatchValue(std::nullopt, r0, r1);
         }
         updateActions();
         updateSelectionInspector();
@@ -3320,8 +3291,7 @@ QVector<DataPane::FilterHistoryEntry> DataPane::loadFilterHistory(const QString 
     const QString key = tableKey.trimmed();
     if (key.isEmpty())
         return {};
-    QSettings settings;
-    const QByteArray raw = settings.value(QStringLiteral("dataPane/filterHistory/") + key).toByteArray();
+    const QByteArray raw = quesail::ui::UiPreferencesCache::instance().value(QStringLiteral("dataPane/filterHistory/") + key).toByteArray();
     if (raw.isEmpty())
         return {};
     QJsonParseError err;
@@ -3364,17 +3334,15 @@ void DataPane::recordFilterHistory(const QString &tableKey, const FilterHistoryE
             {QStringLiteral("value"), item.value}
         });
     }
-    QSettings settings;
-    settings.setValue(QStringLiteral("dataPane/filterHistory/") + key,
-                      QJsonDocument(arr).toJson(QJsonDocument::Compact));
+    quesail::ui::UiPreferencesCache::instance().setValue(QStringLiteral("dataPane/filterHistory/") + key,
+                                                       QJsonDocument(arr).toJson(QJsonDocument::Compact));
 }
 
 void DataPane::clearFilterHistory(const QString &tableKey) {
     const QString key = tableKey.trimmed();
     if (key.isEmpty())
         return;
-    QSettings settings;
-    settings.remove(QStringLiteral("dataPane/filterHistory/") + key);
+    quesail::ui::UiPreferencesCache::instance().remove(QStringLiteral("dataPane/filterHistory/") + key);
 }
 
 void DataPane::changeEvent(QEvent *event) {
@@ -3621,7 +3589,7 @@ void DataPane::previewForeignKeyRow(const quesail::FkJumpTarget &target, const Q
             if (modelPtr)
                 modelPtr->setResult(res.result);
             if (gridPtr)
-                gridPtr->resizeColumnsToContents();
+                gridPtr->resizeColumnsToContents(); // perf-allow: bounded FK reference preview dialog
             if (statusPtr) {
                 statusPtr->setText(res.result.rows.isEmpty()
                     ? quesail::trText(QStringLiteral("未找到匹配的关联记录（0 行）"))
@@ -3657,6 +3625,30 @@ void DataPane::setMaxGridColumnWidth(int px) {
     if (transposedGrid_ && transposedGrid_->model() && transposedGrid_->model()->columnCount() > 0) {
         quesail::ui::autoFitGridColumns(transposedGrid_, maxGridColumnWidth_);
         quesail::ui::syncTransposedResultGridFrozenColumns(transposedGrid_);
+    }
+}
+
+void DataPane::ensureInspectorViews() {
+    if (!bodySplitter_) return;
+    if (!transposedGrid_) {
+        transposedGrid_ = quesail::ui::createTransposedResultGrid(bodySplitter_);
+        transposedGrid_->setObjectName(QStringLiteral("dataTransposedGrid"));
+        quesail::ui::configureResultGrid(transposedGrid_);
+        quesail::ui::setTransposedResultGridFreezeFieldColumns(transposedGrid_, freezeTransposedFieldColumns_);
+        transposedGrid_->hide();
+        bodySplitter_->insertWidget(1, transposedGrid_);
+        bodySplitter_->setStretchFactor(1, 1);
+    }
+    if (!inspectorDrawer_) {
+        inspectorDrawer_ = new quesail::ui::CellInspectorDrawer(bodySplitter_);
+        inspectorDrawer_->setObjectName(QStringLiteral("dataCellInspectorDrawer"));
+        inspectorDrawer_->hide();
+        bodySplitter_->addWidget(inspectorDrawer_);
+        bodySplitter_->setStretchFactor(bodySplitter_->indexOf(inspectorDrawer_), 0);
+        connect(inspectorDrawer_, &quesail::ui::CellInspectorDrawer::closeRequested, this, [this] {
+            if (inspectorDrawer_ && bodySplitter_)
+                quesail::ui::animateSplitterPane(bodySplitter_, bodySplitter_->indexOf(inspectorDrawer_), false, 340);
+        });
     }
 }
 

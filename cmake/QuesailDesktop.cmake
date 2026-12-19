@@ -5,10 +5,12 @@ set(quesail_desktop_ui_sources
     apps/desktop/application_settings.cpp
     apps/desktop/chrome_buttons.cpp
     apps/desktop/context_select.cpp
+    apps/desktop/editor_perf_helpers.cpp
     apps/desktop/env_watermark_overlay.cpp
     apps/desktop/export_paths.cpp
     apps/desktop/hex_viewer.cpp
     apps/desktop/hover_details.cpp
+    apps/desktop/item_view_delegates.cpp
     apps/desktop/json_code_view.cpp
     apps/desktop/keymap_dialog.cpp
     apps/desktop/memory_monitor_dialog.cpp
@@ -23,6 +25,9 @@ set(quesail_desktop_ui_sources
     apps/desktop/theme_style.cpp
     apps/desktop/toolbar_menu.cpp
     apps/desktop/ui_i18n_filter.cpp
+    apps/desktop/ui_motion.cpp
+    apps/desktop/ui_perf_monitor.cpp
+    apps/desktop/ui_preferences_cache.cpp
     apps/desktop/update_dialog.cpp
     apps/desktop/window_appearance.cpp
     resources/fonts/fonts.qrc
@@ -69,6 +74,7 @@ set(quesail_desktop_editor_sources
     apps/desktop/sql_ast_view.cpp
     apps/desktop/sql_conversion.cpp
     apps/desktop/sql_document_snapshot.cpp
+    apps/desktop/sql_editor_refactoring_helpers.cpp
     apps/desktop/sql_i18n_adapter.cpp
     apps/desktop/sql_optimization.cpp
     apps/desktop/sql_outline.cpp
@@ -255,6 +261,7 @@ set(quesail_desktop_library_sources
     apps/desktop/sql_formatting.cpp
     apps/desktop/statement_controller.cpp
     apps/desktop/table_design_controller.cpp
+    apps/desktop/table_design_rename_impact.cpp
     apps/desktop/table_task_dialog.cpp
     apps/desktop/tablespace_dialog.cpp
     apps/desktop/workspace_lifecycle.cpp

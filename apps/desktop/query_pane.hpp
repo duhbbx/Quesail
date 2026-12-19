@@ -302,13 +302,6 @@ public:
         grid->setModel(model);
         bodySplitter->addWidget(grid);
 
-        transposedGrid = quesail::ui::createTransposedResultGrid();
-        transposedGrid->setObjectName(isPinned ? QStringLiteral("pinnedTransposedResultTable")
-                                               : QStringLiteral("transposedResultTable"));
-        quesail::ui::configureResultGrid(transposedGrid);
-        transposedGrid->hide();
-        bodySplitter->addWidget(transposedGrid);
-
         if (isPrimary) {
             mongoJsonPanel = new QWidget(bodySplitter);
             mongoJsonPanel->setObjectName("mongoJsonPanel");
@@ -341,18 +334,9 @@ public:
             bodySplitter->addWidget(mongoJsonPanel);
         }
 
-        inspectorDrawer = new quesail::ui::CellInspectorDrawer;
-        inspectorDrawer->setObjectName("cellInspectorDrawer");
-        inspectorDrawer->hide();
-        bodySplitter->addWidget(inspectorDrawer);
         bodySplitter->setStretchFactor(0, 1);
-        bodySplitter->setStretchFactor(1, 1);
-        if (isPrimary) {
-            bodySplitter->setStretchFactor(2, 1);
-            bodySplitter->setStretchFactor(3, 0);
-        } else {
-            bodySplitter->setStretchFactor(2, 0);
-        }
+        if (isPrimary)
+            bodySplitter->setStretchFactor(1, 1);
         root->addWidget(bodySplitter, 1);
 
         statusStrip = new QWidget(this);

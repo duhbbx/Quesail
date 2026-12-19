@@ -316,10 +316,15 @@ GitWorkspacePane::GitWorkspacePane(QWidget *parent) : WorkspacePane(parent) {
     fileTable_->setAlternatingRowColors(true);
     fileTable_->verticalHeader()->hide();
     fileTable_->verticalHeader()->setDefaultSectionSize(24);
-    fileTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    fileTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    fileTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    fileTable_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    fileTable_->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+    fileTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
+    fileTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
+    fileTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Interactive);
     fileTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+    fileTable_->setColumnWidth(0, 70);
+    fileTable_->setColumnWidth(1, 70);
+    fileTable_->setColumnWidth(2, 72);
     leftLayout->addWidget(fileTable_, 1);
 
     // Right panel: diff preview
@@ -370,10 +375,15 @@ GitWorkspacePane::GitWorkspacePane(QWidget *parent) : WorkspacePane(parent) {
     commitTable_->setAlternatingRowColors(true);
     commitTable_->verticalHeader()->hide();
     commitTable_->verticalHeader()->setDefaultSectionSize(24);
-    commitTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    commitTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    commitTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    commitTable_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    commitTable_->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+    commitTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
+    commitTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
+    commitTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Interactive);
     commitTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+    commitTable_->setColumnWidth(0, 84);
+    commitTable_->setColumnWidth(1, 120);
+    commitTable_->setColumnWidth(2, 142);
     bottomLayout->addWidget(commitTable_, 1);
 
     verticalSplitter_->addWidget(topSplitter_);

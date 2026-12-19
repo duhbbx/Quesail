@@ -1,0 +1,493 @@
+#include "components.hpp"
+#include "editor.hpp"
+#include "editor_perf_helpers.hpp"
+#include "item_view_delegates.hpp"
+#include "memory_monitor_dialog.hpp"
+#include "object_tree.hpp"
+#include "quesail/ui_theme.hpp"
+#include "result_model.hpp"
+#include "theme_style.hpp"
+#include "ui_motion.hpp"
+#include "ui_perf_monitor.hpp"
+#include "ui_preferences_cache.hpp"
+
+#include <QApplication>
+#include <QDateTime>
+#include <QElapsedTimer>
+#include <QHeaderView>
+#include <QLabel>
+#include <QMainWindow>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPixmap>
+#include <QPlainTextEdit>
+#include <QScopeGuard>
+#include <QSettings>
+#include <QSignalSpy>
+#include <QSplitter>
+#include <QStyleOptionViewItem>
+#include <QSyntaxHighlighter>
+#include <QTableWidget>
+#include <QTest>
+#include <QTextCursor>
+#include <QTreeWidgetItem>
+
+using namespace quesail;
+
+class UiPerfTest final : public QObject {
+    Q_OBJECT
+
+private slots:
+    void uiPerfMonitorLagStatsAndStallDialog() {
+        auto &mon = ui::UiPerfMonitor::instance();
+        mon.reset();
+        mon.setStallThresholdMs(50);
+        mon.setStartupReport(QStringLiteral("Quesail test | startup\nstage\telapsed_ms\ttotal_ms\nmain\t12.50\t12.50\n"));
+
+        for (const qint64 sample : {2, 4, 5, 8, 12, 20, 65, 240}) {
+            mon.recordSample(sample, QStringLiteral("mainWindow"), QStringLiteral("sqlEditor"));
+        }
+
+        const auto snap = mon.snapshot();
+        QCOMPARE(snap.totalSamples, quint64(8));
+        QCOMPARE(snap.maxLagMs, qint64(240));
+        QCOMPARE(snap.over16MsCount, quint64(3));
+        QCOMPARE(snap.over50MsCount, quint64(2));
+        QCOMPARE(snap.over200MsCount, quint64(1));
+        QCOMPARE(snap.recentStalls.size(), 2);
+        QVERIFY(snap.p50LagMs >= 8 && snap.p50LagMs <= 12);
+        QVERIFY(snap.p95LagMs >= 65);
+
+        const QString report = mon.formatSummaryReport();
+        QVERIFY(report.contains(QStringLiteral("240")));
+        QVERIFY(report.contains(QStringLiteral("sqlEditor")));
+
+        MemoryMonitorDialog dlg(
+            [] { return WorkspaceMemorySnapshot{}; },
+            [] { return QString{}; },
+            [] { return QString{}; });
+        dlg.refreshSmoothness();
+
+        auto *summary = dlg.findChild<QLabel *>(QStringLiteral("uiSmoothnessSummaryLabel"));
+        auto *stallTable = dlg.findChild<QTableWidget *>(QStringLiteral("uiStallEventsTable"));
+        auto *startupView = dlg.findChild<QPlainTextEdit *>(QStringLiteral("startupTimingReportView"));
+        QVERIFY(summary && stallTable && startupView);
+        QVERIFY(summary->text().contains(QStringLiteral("240")));
+        QCOMPARE(stallTable->rowCount(), 2);
+        QCOMPARE(stallTable->item(0, 1)->text(), QStringLiteral("240"));
+        QCOMPARE(stallTable->item(1, 1)->text(), QStringLiteral("65"));
+        QVERIFY(startupView->toPlainText().contains(QStringLiteral("12.50")));
+
+        mon.reset();
+    }
+
+    void resultModelLargeScrollHotPathAndThemeCacheInvalidation() {
+        const QString prevTheme = currentThemeId();
+        const auto restore = qScopeGuard([&] { setCurrentThemeId(prevTheme); });
+
+        constexpr int kRows = 50000;
+        constexpr int kCols = 25;
+        QueryResult res;
+        res.columns.reserve(kCols);
+        res.columnTypes.reserve(kCols);
+        for (int c = 0; c < kCols; ++c) {
+            res.columns.push_back(QStringLiteral("col_%1").arg(c));
+            res.columnTypes.push_back((c % 5 == 1) ? QStringLiteral("TIMESTAMP")
+                                    : (c % 5 == 0) ? QStringLiteral("BIGINT")
+                                                   : QStringLiteral("VARCHAR"));
+        }
+        res.rows.reserve(kRows);
+        for (int r = 0; r < kRows; ++r) {
+            QVector<QVariant> row;
+            row.reserve(kCols);
+            for (int c = 0; c < kCols; ++c) {
+                switch (c % 5) {
+                case 0: row.push_back(r * 10 + c); break;
+                case 1: row.push_back(QStringLiteral("2026-12-19 10:20:30")); break;
+                case 2: row.push_back(QVariant{}); break;
+                case 3: row.push_back(QStringLiteral("row_%1_payload").arg(r)); break;
+                default: row.push_back((r + c) % 2 == 0); break;
+                }
+            }
+            res.rows.push_back(std::move(row));
+        }
+
+        ResultModel model;
+        model.setPageSize(0);
+        model.setResult(std::move(res));
+
+        const int roles[] = {
+            Qt::DisplayRole, Qt::ForegroundRole, Qt::BackgroundRole,
+            Qt::TextAlignmentRole, Qt::FontRole, Qt::DecorationRole, Qt::CheckStateRole
+        };
+
+        QElapsedTimer timer;
+        timer.start();
+        qint64 nonNullCount = 0;
+        for (int r = 0; r < 1000; ++r) {
+            for (int c = 0; c < kCols; ++c) {
+                const QModelIndex idx = model.index(r, c);
+                for (const int role : roles) {
+                    if (model.data(idx, role).isValid())
+                        ++nonNullCount;
+                }
+            }
+        }
+        const qint64 elapsedMs = timer.elapsed();
+        qInfo().noquote() << QStringLiteral("[ui-perf] ResultModel 50k×25 (175k data() calls): %1 ms").arg(elapsedMs);
+        QVERIFY(nonNullCount > 0);
+        QVERIFY2(elapsedMs < 2500, qPrintable(QStringLiteral("ResultModel::data hot path too slow: %1 ms").arg(elapsedMs)));
+
+        // Theme switch must invalidate cached colors immediately via activeThemeGeneration().
+        setCurrentThemeId(QStringLiteral("dark"));
+        const std::uint64_t darkGen = activeThemeGeneration();
+        const QColor darkMuted = model.data(model.index(0, 2), Qt::ForegroundRole).value<QColor>();
+        setCurrentThemeId(QStringLiteral("light"));
+        const std::uint64_t lightGen = activeThemeGeneration();
+        const QColor lightMuted = model.data(model.index(0, 2), Qt::ForegroundRole).value<QColor>();
+        QVERIFY(lightGen > darkGen);
+        QVERIFY(darkMuted.isValid() && lightMuted.isValid());
+        QVERIFY(darkMuted != lightMuted);
+    }
+
+    void navigationTreeBulkCatalogReconcilePerformance() {
+        constexpr int kTableCount = 2500;
+        ui::ObjectTree tree;
+        tree.setHeaderHidden(true);
+        tree.setUniformRowHeights(true);
+
+        QElapsedTimer timer;
+        timer.start();
+        tree.setUpdatesEnabled(false);
+        auto *folder = new QTreeWidgetItem(&tree, {QStringLiteral("Tables")});
+        QList<QTreeWidgetItem *> items;
+        items.reserve(kTableCount);
+        for (int i = 0; i < kTableCount; ++i)
+            items.append(new QTreeWidgetItem({QStringLiteral("tbl_business_entity_%1").arg(i)}));
+        folder->addChildren(items);
+        folder->setExpanded(true);
+        for (int i = 0; i < kTableCount; ++i)
+            folder->child(i)->setHidden((i % 3) != 0);
+        tree.setUpdatesEnabled(true);
+        const qint64 elapsedMs = timer.elapsed();
+        qInfo().noquote() << QStringLiteral("[ui-perf] ObjectTree 2,500 tables insert+filter: %1 ms").arg(elapsedMs);
+        QCOMPARE(folder->childCount(), kTableCount);
+        QVERIFY2(elapsedMs < 3000, qPrintable(QStringLiteral("ObjectTree bulk reconcile too slow: %1 ms").arg(elapsedMs)));
+    }
+
+    void sqlEditorLargeScriptEditResponsiveness() {
+        QStringList lines;
+        lines.reserve(2000);
+        for (int i = 0; i < 2000; ++i)
+            lines << QStringLiteral("SELECT id, name, amount FROM orders WHERE id = %1;").arg(i);
+
+        SqlEditor editor;
+        editor.resize(900, 600);
+        editor.setPlainText(lines.join(QLatin1Char('\n')));
+
+        QElapsedTimer timer;
+        timer.start();
+        QTextCursor cursor = editor.textCursor();
+        for (int i = 0; i < 30; ++i) {
+            cursor.movePosition(QTextCursor::Start);
+            cursor.insertText(QStringLiteral("-- tick %1\n").arg(i));
+        }
+        const qint64 elapsedMs = timer.elapsed();
+        qInfo().noquote() << QStringLiteral("[ui-perf] SqlEditor 2,000-line script 30 edits: %1 ms").arg(elapsedMs);
+        QVERIFY2(elapsedMs < 2000, qPrintable(QStringLiteral("SqlEditor large script edits too slow: %1 ms").arg(elapsedMs)));
+    }
+
+    void fourThemeSwitchRoundTripBudget() {
+        const QString prevTheme = currentThemeId();
+        const auto restore = qScopeGuard([&] { setCurrentThemeId(prevTheme); });
+
+        QMainWindow window;
+        window.resize(960, 640);
+        auto *central = new QWidget(&window);
+        window.setCentralWidget(central);
+
+        const QStringList themes{
+            QStringLiteral("dark"),
+            QStringLiteral("light"),
+            QStringLiteral("light-yellow"),
+            QStringLiteral("light-green"),
+        };
+        std::uint64_t lastGen = activeThemeGeneration();
+        QElapsedTimer timer;
+        timer.start();
+        for (const QString &id : themes) {
+            setCurrentThemeId(id);
+            const std::uint64_t gen = activeThemeGeneration();
+            QVERIFY(gen > lastGen);
+            lastGen = gen;
+            const ThemeSpec spec = activeThemeSpec();
+            ui::applyTheme(&window, spec);
+            const QString qss = ui::menuStyleSheet(spec);
+            QVERIFY(!qss.isEmpty());
+        }
+        const qint64 elapsedMs = timer.elapsed();
+        qInfo().noquote() << QStringLiteral("[ui-perf] 4-theme switch round trip: %1 ms").arg(elapsedMs);
+        QVERIFY2(elapsedMs < 3000, qPrintable(QStringLiteral("4-theme switch too slow: %1 ms").arg(elapsedMs)));
+    }
+
+    void noDuplicateGlobalQssAndDeferredThemeRefresh() {
+        const QString prevTheme = currentThemeId();
+        const auto restore = qScopeGuard([&] {
+            setCurrentThemeId(prevTheme);
+            ui::applyTheme(nullptr);
+            ui::notifyThemeRefreshes();
+        });
+
+        setCurrentThemeId(QStringLiteral("dark"));
+        QMainWindow win;
+        ui::applyTheme(&win);
+        QVERIFY(win.styleSheet().isEmpty());
+        QVERIFY(qApp->styleSheet().contains(activeThemeSpec().colors.bgCanvas, Qt::CaseInsensitive));
+
+        int deferredCalls = 0;
+        {
+            QWidget hiddenOwned;
+            ui::bindThemeRefresh(&hiddenOwned, [&deferredCalls] { ++deferredCalls; });
+            QCOMPARE(deferredCalls, 1);
+            ui::notifyThemeRefreshes();
+            QCOMPARE(deferredCalls, 1);
+            hiddenOwned.show();
+            QCoreApplication::processEvents();
+            QCOMPARE(deferredCalls, 2);
+        }
+        ui::notifyThemeRefreshes();
+        QCOMPARE(deferredCalls, 2);
+    }
+
+    void scrollPerPixelAndSampledTreeColumnWidth() {
+        ui::ObjectTree tree;
+        QCOMPARE(tree.verticalScrollMode(), QAbstractItemView::ScrollPerPixel);
+        QCOMPARE(tree.horizontalScrollMode(), QAbstractItemView::ScrollPerPixel);
+
+        ui::ObjectGrid grid;
+        QCOMPARE(grid.verticalScrollMode(), QAbstractItemView::ScrollPerPixel);
+        QCOMPARE(grid.horizontalScrollMode(), QAbstractItemView::ScrollPerPixel);
+
+        tree.resize(260, 400);
+        tree.setHeaderHidden(true);
+        ui::installSampledTreeColumnWidth(&tree, 0);
+        QCOMPARE(tree.header()->sectionResizeMode(0), QHeaderView::Interactive);
+
+        auto *folder = new QTreeWidgetItem(&tree, {QStringLiteral("Tables")});
+        const QString longName = QStringLiteral("tbl_very_long_business_analytics_fact_table_with_detailed_suffix_0001");
+        QList<QTreeWidgetItem *> items;
+        items.reserve(2500);
+        items.append(new QTreeWidgetItem({longName}));
+        for (int i = 1; i < 2500; ++i)
+            items.append(new QTreeWidgetItem({QStringLiteral("t_%1").arg(i)}));
+        folder->addChildren(items);
+        folder->setExpanded(true);
+
+        QElapsedTimer timer;
+        timer.start();
+        QTest::qWait(80);
+        const qint64 elapsedMs = timer.elapsed();
+        qInfo().noquote() << QStringLiteral("[ui-perf] Sampled tree width (2,500 items): %1 ms, col0=%2px")
+                                 .arg(elapsedMs)
+                                 .arg(tree.header()->sectionSize(0));
+        QVERIFY(tree.header()->sectionSize(0) > 260);
+        QVERIFY(elapsedMs < 1500);
+    }
+
+    void highlightMatchingValuesEmitsViewportBoundedDataChanged() {
+        constexpr int kRows = 50000;
+        QueryResult res;
+        res.columns = {QStringLiteral("id"), QStringLiteral("grp")};
+        res.columnTypes = {QStringLiteral("INT"), QStringLiteral("VARCHAR")};
+        res.rows.reserve(kRows);
+        for (int r = 0; r < kRows; ++r)
+            res.rows.push_back({r, QStringLiteral("match_value")});
+
+        ResultModel model;
+        model.setPageSize(0);
+        model.setResult(std::move(res));
+        model.setHighlightMatchingValues(true);
+
+        QSignalSpy spy(&model, &QAbstractItemModel::dataChanged);
+        model.setHighlightedMatchValue(QVariant(QStringLiteral("match_value")), 10, 40);
+        QCOMPARE(spy.count(), 1);
+        const auto args = spy.takeFirst();
+        const QModelIndex topLeft = args.at(0).toModelIndex();
+        const QModelIndex bottomRight = args.at(1).toModelIndex();
+        QCOMPARE(topLeft.row(), 10);
+        QCOMPARE(bottomRight.row(), 40);
+        QCOMPARE(topLeft.column(), 0);
+        QCOMPARE(bottomRight.column(), 1);
+
+        // Off-screen rows must still paint with the match background when later scrolled into view.
+        const QVariant offscreenBg = model.data(model.index(45000, 1), Qt::BackgroundRole);
+        QVERIFY(offscreenBg.isValid());
+        QCOMPARE(offscreenBg.value<QColor>(), ResultModel::gridThemeColors().sameValueMatchBg);
+    }
+
+    void preferencesCacheReadsZeroDiskAndFlushesSync() {
+        auto &cache = ui::UiPreferencesCache::instance();
+        const QString key = QStringLiteral("uiPerfTest/sampleKey");
+        const auto cleanup = qScopeGuard([&] {
+            cache.remove(key);
+            cache.flushSync();
+        });
+
+        cache.invalidate(key);
+        cache.setValue(key, QStringLiteral("first"));
+        QCOMPARE(cache.value(key).toString(), QStringLiteral("first"));
+        cache.setValue(key, QStringLiteral("second"));
+        QCOMPARE(cache.value(key).toString(), QStringLiteral("second"));
+        cache.flushSync();
+
+        QSettings settings;
+        QCOMPARE(settings.value(key).toString(), QStringLiteral("second"));
+
+        cache.remove(key);
+        QVERIFY(!cache.value(key).isValid());
+        cache.flushSync();
+        QVERIFY(!settings.contains(key));
+    }
+
+    void badgeLabelUsesGlobalQssWithoutPerWidgetStyleSheet() {
+        const QString prevTheme = currentThemeId();
+        const auto restore = qScopeGuard([&] {
+            setCurrentThemeId(prevTheme);
+            ui::applyTheme(nullptr);
+        });
+
+        for (const QString &themeId : {QStringLiteral("dark"), QStringLiteral("light"),
+                                       QStringLiteral("light-yellow"), QStringLiteral("light-green")}) {
+            setCurrentThemeId(themeId);
+            ui::applyTheme(nullptr);
+            QWidget host;
+            auto *badge = ui::makeBadgeLabel(QStringLiteral("PROD"), QStringLiteral("prod"), &host);
+            QCOMPARE(badge->property("badgeKind").toString(), QStringLiteral("prod"));
+            QVERIFY(badge->styleSheet().isEmpty());
+            const auto &c = activeThemeSpec().colors;
+            QVERIFY(qApp->styleSheet().contains(c.badgeProdBg, Qt::CaseInsensitive));
+            QVERIFY(qApp->styleSheet().contains(c.badgeStagingBg, Qt::CaseInsensitive));
+            QVERIFY(qApp->styleSheet().contains(c.badgeTestBg, Qt::CaseInsensitive));
+            QVERIFY(qApp->styleSheet().contains(c.badgeDevBg, Qt::CaseInsensitive));
+        }
+    }
+
+    void resultModelProgressiveLoadAndAsyncLargeSort() {
+        constexpr int kRows = 6000;
+        QueryResult res;
+        res.columns = {QStringLiteral("id"), QStringLiteral("val")};
+        res.columnTypes = {QStringLiteral("INT"), QStringLiteral("INT")};
+        res.rows.reserve(kRows);
+        for (int r = 0; r < kRows; ++r)
+            res.rows.push_back({r, kRows - r});
+
+        ResultModel model;
+        model.setPageSize(0);
+        model.setAsyncViewEnabled(true);
+        QSignalSpy doneSpy(&model, &ResultModel::progressiveLoadFinished);
+        model.setResultProgressive(std::move(res), 300, 1500);
+        QCOMPARE(model.rowCount(), 300);
+        QVERIFY(model.isProgressiveLoading());
+        QTRY_VERIFY_WITH_TIMEOUT(doneSpy.count() == 1, 5000);
+        QCOMPARE(model.rowCount(), kRows);
+        QVERIFY(!model.isProgressiveLoading());
+
+        QSignalSpy busySpy(&model, &ResultModel::viewBusyChanged);
+        model.setSortColumn(1, Qt::AscendingOrder);
+        QTRY_VERIFY_WITH_TIMEOUT(!model.isViewBusy() && busySpy.count() >= 2, 5000);
+        QCOMPARE(model.data(model.index(0, 1), Qt::UserRole).toInt(), 1);
+        QCOMPARE(model.data(model.index(kRows - 1, 1), Qt::UserRole).toInt(), kRows);
+    }
+
+    void uiMotionSplitterAnimationAndReducedMotion() {
+        QVERIFY(ui::prefersReducedMotion()); // offscreen platform
+
+        QSplitter splitter(Qt::Horizontal);
+        splitter.resize(800, 400);
+        auto *mainPane = new QWidget(&splitter);
+        auto *drawer = new QWidget(&splitter);
+        drawer->hide();
+        splitter.setSizes({800, 0});
+        splitter.show();
+        QCoreApplication::processEvents();
+
+        bool finishedReduced = false;
+        ui::animateSplitterPane(&splitter, 1, true, 300, [&] { finishedReduced = true; }, false);
+        QVERIFY(finishedReduced);
+        QVERIFY(drawer->isVisible());
+        QCOMPARE(splitter.sizes().at(1), 300);
+
+        bool finishedAnimated = false;
+        ui::animateSplitterPane(&splitter, 1, false, 300, [&] { finishedAnimated = true; }, true);
+        QTRY_VERIFY_WITH_TIMEOUT(finishedAnimated, 1500);
+        QVERIFY(!drawer->isVisible());
+        Q_UNUSED(mainPane);
+    }
+
+    void viewportFirstRehighlightCompletesOnLargeScript() {
+        struct CountingHighlighter final : public QSyntaxHighlighter {
+            using QSyntaxHighlighter::QSyntaxHighlighter;
+            int count = 0;
+            void highlightBlock(const QString &) override { ++count; }
+        };
+
+        QPlainTextEdit editor;
+        editor.resize(600, 300);
+        QStringList lines;
+        lines.reserve(2000);
+        for (int i = 0; i < 2000; ++i)
+            lines << QStringLiteral("SELECT %1;").arg(i);
+        editor.setPlainText(lines.join(QLatin1Char('\n')));
+        auto *hl = new CountingHighlighter(editor.document());
+        hl->count = 0;
+
+        QElapsedTimer timer;
+        timer.start();
+        ui::scheduleViewportFirstRehighlight(&editor, hl, 10, 120);
+        const qint64 syncMs = timer.elapsed();
+        qInfo().noquote() << QStringLiteral("[ui-perf] Viewport-first rehighlight sync slice: %1 ms (%2 blocks)")
+                                 .arg(syncMs)
+                                 .arg(hl->count);
+        QVERIFY(hl->count > 0 && hl->count < 500);
+        QVERIFY(syncMs < 200);
+
+        // Trigger a second pass mid-flight to verify cancellation safety.
+        ui::scheduleViewportFirstRehighlight(&editor, hl, 10, 200);
+        QTRY_VERIFY_WITH_TIMEOUT(hl->count >= 2000, 5000);
+    }
+
+    void badgeAndInlineActionsDelegatesPaintWithoutWidgets() {
+        QTableWidget table(2, 2);
+        table.setItem(0, 0, new QTableWidgetItem(QStringLiteral("PARQUET")));
+        table.item(0, 0)->setData(ui::kBadgeKindRole, QStringLiteral("prod"));
+        table.setItem(1, 0, new QTableWidgetItem(QStringLiteral("VARCHAR")));
+        table.setItem(0, 1, new QTableWidgetItem());
+        table.setItem(1, 1, new QTableWidgetItem());
+        table.resize(400, 120);
+
+        int clickedRow = -1;
+        auto *badgeDelegate = new ui::BadgePillDelegate(&table);
+        auto *actionDelegate = new ui::InlineActionsDelegate({
+            {QStringLiteral("Open"), {}, [&](int r) { clickedRow = r; }},
+        }, &table);
+        table.setItemDelegateForColumn(0, badgeDelegate);
+        table.setItemDelegateForColumn(1, actionDelegate);
+
+        QPixmap pm(400, 120);
+        pm.fill(Qt::transparent);
+        table.render(&pm);
+        QVERIFY(!pm.isNull());
+
+        QStyleOptionViewItem opt;
+        opt.rect = QRect(0, 0, 180, 32);
+        opt.font = table.font();
+        const QPoint clickPos(24, 16);
+        QMouseEvent releaseEv(QEvent::MouseButtonRelease, QPointF(clickPos), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        const bool handled = actionDelegate->editorEvent(&releaseEv, table.model(), opt, table.model()->index(0, 1));
+        QVERIFY(handled);
+        QCOMPARE(clickedRow, 0);
+    }
+};
+
+QTEST_MAIN(UiPerfTest)
+#include "ui_perf_test.moc"

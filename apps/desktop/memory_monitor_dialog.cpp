@@ -4,6 +4,7 @@
 #include "components.hpp"
 #include "export_paths.hpp"
 #include "theme_style.hpp"
+#include "ui_perf_monitor.hpp"
 
 #include <QAbstractItemView>
 #include <QApplication>
@@ -404,6 +405,73 @@ MemoryMonitorDialog::MemoryMonitorDialog(SnapshotCollector collectWorkspace,
     devLayout->addLayout(devActions);
     tabs_->addTab(devPage, "开发与泄漏排查");
 
+    // Tab 4: UI Smoothness & Stall Watchdog
+    auto *smoothPage = new QWidget(tabs_);
+    smoothPage->setObjectName(QStringLiteral("uiSmoothnessPage"));
+    auto *smoothLayout = new QVBoxLayout(smoothPage);
+    smoothLayout->setContentsMargins(10, 10, 10, 10);
+    smoothLayout->setSpacing(8);
+
+    smoothnessSummary_ = new QLabel(smoothPage);
+    smoothnessSummary_->setObjectName(QStringLiteral("uiSmoothnessSummaryLabel"));
+    smoothnessSummary_->setTextFormat(Qt::PlainText);
+    smoothnessSummary_->setWordWrap(true);
+    smoothnessSummary_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    smoothLayout->addWidget(smoothnessSummary_);
+
+    auto *smoothActions = new QHBoxLayout;
+    smoothActions->setSpacing(8);
+    auto *refreshSmoothBtn = new quesail::ui::Button(
+        quesail::trText(QStringLiteral("刷新流畅度")), QStringLiteral("refreshSmoothnessButton"), smoothPage);
+    auto *resetSmoothBtn = new quesail::ui::Button(
+        quesail::trText(QStringLiteral("重置统计")), QStringLiteral("resetSmoothnessButton"), smoothPage);
+    auto *copySmoothBtn = new quesail::ui::Button(
+        quesail::trText(QStringLiteral("复制流畅度报告")), QStringLiteral("copySmoothnessReportButton"), smoothPage);
+    smoothActions->addWidget(refreshSmoothBtn);
+    smoothActions->addWidget(resetSmoothBtn);
+    smoothActions->addWidget(copySmoothBtn);
+    smoothActions->addStretch();
+    smoothLayout->addLayout(smoothActions);
+
+    stallTable_ = new QTableWidget(0, 4, smoothPage);
+    stallTable_->setObjectName(QStringLiteral("uiStallEventsTable"));
+    stallTable_->setHorizontalHeaderLabels({
+        quesail::trText(QStringLiteral("时间")),
+        quesail::trText(QStringLiteral("阻塞时长 (ms)")),
+        quesail::trText(QStringLiteral("活动窗口")),
+        quesail::trText(QStringLiteral("焦点控件")),
+    });
+    stallTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    stallTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    stallTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    stallTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+    stallTable_->verticalHeader()->setVisible(false);
+    stallTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    stallTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    stallTable_->setAlternatingRowColors(true);
+    smoothLayout->addWidget(stallTable_, 1);
+
+    auto *startupLabel = new QLabel(quesail::trText(QStringLiteral("冷启动阶段耗时")), smoothPage);
+    smoothLayout->addWidget(startupLabel);
+    startupTimingView_ = new QPlainTextEdit(smoothPage);
+    startupTimingView_->setObjectName(QStringLiteral("startupTimingReportView"));
+    startupTimingView_->setReadOnly(true);
+    startupTimingView_->setMaximumHeight(120);
+    smoothLayout->addWidget(startupTimingView_);
+
+    connect(refreshSmoothBtn, &QToolButton::clicked, this, &MemoryMonitorDialog::refreshSmoothness);
+    connect(resetSmoothBtn, &QToolButton::clicked, this, [this] {
+        quesail::ui::UiPerfMonitor::instance().reset();
+        refreshSmoothness();
+    });
+    connect(copySmoothBtn, &QToolButton::clicked, this, [this] {
+        if (auto *cb = QApplication::clipboard())
+            cb->setText(quesail::ui::UiPerfMonitor::instance().formatSummaryReport());
+        if (statusLabel_)
+            statusLabel_->setText(quesail::trText(QStringLiteral("已复制界面流畅度报告到剪贴板")));
+    });
+    tabs_->addTab(smoothPage, quesail::trText(QStringLiteral("界面流畅度")));
+
     auto *footer = new QHBoxLayout;
     footer->addStretch();
     auto *closeButton = new quesail::ui::Button("关闭", "closeMemoryMonitorButton");
@@ -469,7 +537,47 @@ void MemoryMonitorDialog::refreshOverview() {
     const auto workspace = collectWorkspace_ ? collectWorkspace_() : WorkspaceMemorySnapshot{};
     lastWorkspace_ = workspace;
     applyOverview(process, workspace, lastBridges_);
+    refreshSmoothness();
     startBackgroundJdbcInspection(false);
+}
+
+void MemoryMonitorDialog::refreshSmoothness() {
+    if (!smoothnessSummary_ || !stallTable_ || !startupTimingView_)
+        return;
+    const auto snap = quesail::ui::UiPerfMonitor::instance().snapshot();
+    const QString stateLabel = quesail::trText(snap.active ? QStringLiteral("运行中") : QStringLiteral("已暂停"));
+    smoothnessSummary_->setText(
+        quesail::trText(QStringLiteral("监控状态：%1 · 告警阈值：%2 ms · 采样次数：%3\n"
+                                       "事件循环滞后：P50 %4 ms · P95 %5 ms · 最大 %6 ms\n"
+                                       "掉帧 / 卡顿：>16ms %7 次 · >50ms %8 次 · >200ms %9 次"))
+            .arg(stateLabel)
+            .arg(snap.stallThresholdMs)
+            .arg(snap.totalSamples)
+            .arg(snap.p50LagMs)
+            .arg(snap.p95LagMs)
+            .arg(snap.maxLagMs)
+            .arg(snap.over16MsCount)
+            .arg(snap.over50MsCount)
+            .arg(snap.over200MsCount));
+
+    const bool suppress = stallTable_->updatesEnabled();
+    if (suppress)
+        stallTable_->setUpdatesEnabled(false);
+    stallTable_->setRowCount(snap.recentStalls.size());
+    for (int i = 0; i < snap.recentStalls.size(); ++i) {
+        const auto &ev = snap.recentStalls.at(snap.recentStalls.size() - 1 - i);
+        stallTable_->setItem(i, 0, new QTableWidgetItem(ev.timestamp.toString(QStringLiteral("HH:mm:ss.zzz"))));
+        stallTable_->setItem(i, 1, new QTableWidgetItem(QString::number(ev.lagMs)));
+        stallTable_->setItem(i, 2, new QTableWidgetItem(ev.activeWindow));
+        stallTable_->setItem(i, 3, new QTableWidgetItem(ev.focusWidget));
+    }
+    if (suppress)
+        stallTable_->setUpdatesEnabled(true);
+
+    startupTimingView_->setPlainText(
+        snap.startupReport.trimmed().isEmpty()
+            ? quesail::trText(QStringLiteral("尚无冷启动采样记录"))
+            : snap.startupReport.trimmed());
 }
 
 void MemoryMonitorDialog::startBackgroundJdbcInspection(bool triggerGc) {

@@ -340,6 +340,8 @@ private slots:
             [] {},
             [] {},
             nullptr);
+        assistant.show();
+        QCoreApplication::processEvents();
         auto *question = assistant.findChild<QPlainTextEdit *>(QStringLiteral("aiQuestion"));
         QVERIFY(question);
         QVERIFY2(question->styleSheet().contains(QStringLiteral("font-size: 14px;")),
@@ -382,6 +384,8 @@ private slots:
         quesail::ui::setActiveUiFont(origFamily, 12);
         QWidget window;
         auto *label = new QLabel(QStringLiteral("Metric"), &window);
+        window.show();
+        QCoreApplication::processEvents();
         quesail::ui::applyTheme(&window, quesail::ui::activeThemeSpec());
         quesail::ui::applyRelativeFont(label, 4, true);
         QCOMPARE(label->font().pixelSize(), quesail::ui::currentUiFontSizePx() + 4);
@@ -448,21 +452,27 @@ private slots:
         auto *frame = new QFrame(&window);
         quesail::ui::styleCardPanel(frame);
         auto *badge = quesail::ui::makeBadgeLabel(QStringLiteral("PROD"), QStringLiteral("prod"), &window);
+        window.show();
+        QCoreApplication::processEvents();
 
         const QString darkSurface = quesail::activeThemeSpec().colors.bgSurface;
-        QVERIFY2(frame->styleSheet().contains(darkSurface, Qt::CaseInsensitive),
-                 qPrintable(frame->styleSheet()));
+        QVERIFY(frame->property("cardPanel").toBool());
+        QVERIFY(frame->styleSheet().isEmpty());
+        QVERIFY2(qApp->styleSheet().contains(darkSurface, Qt::CaseInsensitive),
+                 qPrintable(qApp->styleSheet()));
 
         quesail::ui::setCurrentThemeId(QStringLiteral("light"));
         quesail::ui::applyTheme(&window, quesail::ui::activeThemeSpec());
         quesail::ui::notifyThemeRefreshes();
 
         const auto lightColors = quesail::activeThemeSpec().colors;
-        QVERIFY2(frame->styleSheet().contains(lightColors.bgSurface, Qt::CaseInsensitive),
-                 qPrintable(frame->styleSheet()));
-        QVERIFY(!frame->styleSheet().contains(darkSurface, Qt::CaseInsensitive));
-        QVERIFY2(badge->styleSheet().contains(lightColors.badgeProdBg, Qt::CaseInsensitive),
-                 qPrintable(badge->styleSheet()));
+        QVERIFY(frame->styleSheet().isEmpty());
+        QVERIFY(badge->property("badgeKind").toString() == QStringLiteral("prod"));
+        QVERIFY(badge->styleSheet().isEmpty());
+        QVERIFY2(qApp->styleSheet().contains(lightColors.bgSurface, Qt::CaseInsensitive),
+                 qPrintable(qApp->styleSheet()));
+        QVERIFY2(qApp->styleSheet().contains(lightColors.badgeProdBg, Qt::CaseInsensitive),
+                 qPrintable(qApp->styleSheet()));
     }
 
     void connectionPasswordDialogDisplaysInfoAndPersistsSecret() {

@@ -18,6 +18,7 @@
 #include "quesail/vector_service.hpp"
 #include <algorithm>
 #include "message_dialog.hpp"
+#include "ui_motion.hpp"
 #include <QActionGroup>
 #include <QCoreApplication>
 #include <QFileInfo>
@@ -555,31 +556,28 @@ void QueryPane::wireResultPage(QueryResultPage *page) {
     connect(page->columnJumpBtn, &QToolButton::clicked, page, [page] {
         quesail::ui::jumpToResultColumn(*page->grid);
     });
-    if (page->inspectorBtn && page->inspectorDrawer) {
+    if (page->inspectorBtn) {
         connect(page->inspectorBtn, &QToolButton::toggled, page, [this, page](bool checked) {
-            syncTransposedGrid(page);
-            page->inspectorDrawer->setVisible(checked);
-            if (checked) {
-                if (page->bodySplitter) {
-                    QList<int> sizes(page->bodySplitter->count(), 0);
-                    QWidget *mainView = (page->transposedGrid && page->transposedGrid->isVisible())
-                        ? static_cast<QWidget *>(page->transposedGrid)
-                        : static_cast<QWidget *>(page->grid);
-                    const int mainIdx = page->bodySplitter->indexOf(mainView);
-                    const int drawerIdx = page->bodySplitter->indexOf(page->inspectorDrawer);
-                    if (mainIdx >= 0)
-                        sizes[mainIdx] = qMax(400, width() - 340);
-                    if (drawerIdx >= 0)
-                        sizes[drawerIdx] = 340;
-                    page->bodySplitter->setSizes(sizes);
-                }
-                updateSelectionInspector(page->grid);
+            if (checked && page->bodySplitter && !page->transposedGrid) {
+                page->transposedGrid = quesail::ui::createTransposedResultGrid();
+                page->transposedGrid->setObjectName(page->isPinned ? QStringLiteral("pinnedTransposedResultTable") : QStringLiteral("transposedResultTable"));
+                quesail::ui::configureResultGrid(page->transposedGrid);
+                page->transposedGrid->hide();
+                page->bodySplitter->insertWidget(1, page->transposedGrid); page->bodySplitter->setStretchFactor(1, 1);
             }
-        });
-        connect(page->inspectorDrawer, &quesail::ui::CellInspectorDrawer::closeRequested, page, [page] {
-            // Closing the detail drawer keeps the table transposed until inspectorBtn is clicked again.
-            if (page->inspectorDrawer)
-                page->inspectorDrawer->hide();
+            if (checked && page->bodySplitter && !page->inspectorDrawer) {
+                page->inspectorDrawer = new quesail::ui::CellInspectorDrawer; page->inspectorDrawer->setObjectName("cellInspectorDrawer");
+                page->inspectorDrawer->hide(); page->bodySplitter->addWidget(page->inspectorDrawer);
+                page->bodySplitter->setStretchFactor(page->bodySplitter->indexOf(page->inspectorDrawer), 0);
+                connect(page->inspectorDrawer, &quesail::ui::CellInspectorDrawer::closeRequested, page, [page] {
+                    if (page->inspectorDrawer && page->bodySplitter)
+                        quesail::ui::animateSplitterPane(page->bodySplitter, page->bodySplitter->indexOf(page->inspectorDrawer), false, 340);
+                });
+            }
+            syncTransposedGrid(page);
+            if (!page->inspectorDrawer || !page->bodySplitter) return;
+            quesail::ui::animateSplitterPane(page->bodySplitter, page->bodySplitter->indexOf(page->inspectorDrawer), checked, 340);
+            if (checked) updateSelectionInspector(page->grid);
         });
     }
     if (page->piiMaskBtn) {
@@ -796,7 +794,7 @@ void QueryPane::applyMongoViewMode(const QString &mode) {
     if (primaryPage_->grid) {
         if (effective == QLatin1String("document")) {
             primaryPage_->grid->setWordWrap(true);
-            primaryPage_->grid->resizeRowsToContents();
+            if (primaryPage_->model && primaryPage_->model->rowCount() <= 100) primaryPage_->grid->resizeRowsToContents(); // perf-allow: capped at <=100 document rows
         } else if (effective == QLatin1String("table")) {
             primaryPage_->grid->setWordWrap(false);
         }

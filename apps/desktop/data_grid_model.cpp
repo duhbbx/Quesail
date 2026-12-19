@@ -1,5 +1,7 @@
 #include "data_pane.hpp"
 
+#include <algorithm>
+
 namespace {
 bool isNullCell(const QVariant &v) { return !v.isValid() || v.isNull(); }
 } // namespace
@@ -43,7 +45,7 @@ void DataGridModel::setHighlightMatchingValues(bool enabled) {
         emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {Qt::BackgroundRole});
 }
 
-void DataGridModel::setHighlightedMatchValue(std::optional<QVariant> value) {
+void DataGridModel::setHighlightedMatchValue(std::optional<QVariant> value, int firstVisibleRow, int lastVisibleRow) {
     if (value && isNullCell(*value))
         value.reset();
     const bool unchanged = (!value.has_value() && !highlightedMatchValue_.has_value()) ||
@@ -52,8 +54,15 @@ void DataGridModel::setHighlightedMatchValue(std::optional<QVariant> value) {
     if (unchanged)
         return;
     highlightedMatchValue_ = std::move(value);
-    if (highlightMatchingValues_ && rowCount() > 0 && columnCount() > 0)
-        emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {Qt::BackgroundRole});
+    if (highlightMatchingValues_ && rowCount() > 0 && columnCount() > 0) {
+        const int startRow = (firstVisibleRow >= 0 && lastVisibleRow >= firstVisibleRow)
+            ? std::clamp(firstVisibleRow, 0, rowCount() - 1)
+            : 0;
+        const int endRow = (firstVisibleRow >= 0 && lastVisibleRow >= firstVisibleRow)
+            ? std::clamp(lastVisibleRow, startRow, rowCount() - 1)
+            : (rowCount() - 1);
+        emit dataChanged(index(startRow, 0), index(endRow, columnCount() - 1), {Qt::BackgroundRole});
+    }
 }
 
 void DataGridModel::setShowColumnComments(bool show) {

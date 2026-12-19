@@ -294,34 +294,7 @@ QString menuStyleSheet(ThemeMode mode) {
 
 QLabel *makeBadgeLabel(const QString &text, const QString &kind, QWidget *parent) {
     auto *label = new QLabel(text, parent);
-    label->setProperty("badgeKind", kind);
-    const QPointer<QLabel> target(label);
-    bindThemeRefresh(label, [target, kind]() {
-        if (target.isNull())
-            return;
-        const auto p = themePalette(currentThemeMode());
-        QString bg = p.bgSubtle, fg = p.textSecondary, border = p.border;
-        if (kind == QLatin1String("prod") || kind == QLatin1String("danger")) {
-            bg = p.badgeProdBg;
-            fg = p.badgeProdFg;
-            border = fg;
-        } else if (kind == QLatin1String("staging")) {
-            bg = p.badgeStagingBg;
-            fg = p.badgeStagingFg;
-            border = fg;
-        } else if (kind == QLatin1String("test") || kind == QLatin1String("warning")) {
-            bg = p.badgeTestBg;
-            fg = p.badgeTestFg;
-            border = fg;
-        } else if (kind == QLatin1String("dev") || kind == QLatin1String("success")) {
-            bg = p.badgeDevBg;
-            fg = p.badgeDevFg;
-            border = fg;
-        }
-        target->setStyleSheet(QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; "
-                                             "border-radius:9px; padding:1px 8px; font-size:11px; font-weight:600; }")
-                                  .arg(bg, fg, border));
-    });
+    label->setProperty("badgeKind", kind.isEmpty() ? QStringLiteral("default") : kind);
     return label;
 }
 
@@ -331,15 +304,8 @@ void styleCardPanel(QFrame *frame, ThemeMode mode) {
     frame->setFrameShape(QFrame::StyledPanel);
     frame->setProperty("cardPanel", true);
     if (mode == currentThemeMode()) {
-        const QPointer<QFrame> target(frame);
-        bindThemeRefresh(frame, [target]() {
-            if (target.isNull())
-                return;
-            const auto &c = activeThemeSpec().colors;
-            target->setStyleSheet(QStringLiteral("QFrame[cardPanel=\"true\"] { background:%1; border:1px solid %2; "
-                                                 "border-radius:8px; }")
-                                      .arg(c.bgSurface, c.border));
-        });
+        // Styled by the global QFrame[cardPanel="true"] rule in applyTheme() —
+        // avoid attaching per-card local QSS and theme-refresh callbacks.
         return;
     }
     const auto p = themePalette(mode);
@@ -387,10 +353,52 @@ QPalette buildThemePalette(const quesail::ThemeSpec &spec) {
     return pal;
 }
 
+namespace {
+class DeferredThemeRefreshFilter final : public QObject {
+public:
+    DeferredThemeRefreshFilter(QWidget *owner, std::function<void()> refresh)
+        : QObject(owner), owner_(owner), refresh_(std::move(refresh)) {
+        if (owner)
+            owner->installEventFilter(this);
+    }
+
+    void setRefresh(std::function<void()> refresh) { refresh_ = std::move(refresh); }
+    void markDirty() { dirty_ = true; }
+    void clearDirty() { dirty_ = false; }
+    void flushIfNeeded() {
+        if (!dirty_ || owner_.isNull() || !refresh_)
+            return;
+        dirty_ = false;
+        refresh_();
+    }
+
+protected:
+    bool eventFilter(QObject *, QEvent *event) override {
+        if (dirty_ && event && event->type() == QEvent::Show)
+            flushIfNeeded();
+        return false;
+    }
+
+private:
+    QPointer<QWidget> owner_;
+    std::function<void()> refresh_;
+    bool dirty_ = false;
+};
+} // namespace
+
 void bindThemeRefresh(QWidget *owner, std::function<void()> refresh) {
     if (!owner || !refresh)
         return;
     refresh();
+    auto *filter = static_cast<DeferredThemeRefreshFilter *>(
+        owner->findChild<QObject *>(QStringLiteral("_quesailDeferredThemeRefresh"), Qt::FindDirectChildrenOnly));
+    if (!filter) {
+        filter = new DeferredThemeRefreshFilter(owner, refresh);
+        filter->setObjectName(QStringLiteral("_quesailDeferredThemeRefresh"));
+    } else {
+        filter->setRefresh(refresh);
+        filter->clearDirty();
+    }
     auto &entries = themeRefreshRegistry();
     entries.erase(std::remove_if(entries.begin(), entries.end(), [owner](const ThemeRefreshEntry &entry) {
         return entry.owner.isNull() || entry.owner == owner;
@@ -409,8 +417,17 @@ void notifyThemeRefreshes() {
     }), entries.end());
     const auto snapshot = entries;
     for (const auto &entry : snapshot) {
-        if (!entry.owner.isNull() && entry.refresh)
-            entry.refresh();
+        if (entry.owner.isNull() || !entry.refresh)
+            continue;
+        auto *filter = static_cast<DeferredThemeRefreshFilter *>(
+            entry.owner->findChild<QObject *>(QStringLiteral("_quesailDeferredThemeRefresh"), Qt::FindDirectChildrenOnly));
+        if (!entry.owner->isVisible() && filter) {
+            filter->markDirty();
+            continue;
+        }
+        if (filter)
+            filter->clearDirty();
+        entry.refresh();
     }
     notifying = false;
 }
@@ -435,8 +452,9 @@ QString themeCacheKey(const quesail::ThemeSpec &spec) {
              &c.tabSelectedBorder, &c.borderToolbar, &c.bgPressed, &c.tabInactiveBg,
              &c.bgPanelHeader, &c.scrollTrack, &c.scrollHandle, &c.menuPopupBg,
              &c.menuPopupSelectedBg, &c.menuPopupSelectedFg, &c.toolbarPopupSelectedBg,
-             &c.toolbarPopupSelectedFg, &ed.background, &ed.foreground, &ed.selectionBg,
-             &ed.selectionFg}) {
+             &c.toolbarPopupSelectedFg, &c.badgeProdBg, &c.badgeProdFg, &c.badgeStagingBg,
+             &c.badgeStagingFg, &c.badgeTestBg, &c.badgeTestFg, &c.badgeDevBg, &c.badgeDevFg,
+             &ed.background, &ed.foreground, &ed.selectionBg, &ed.selectionFg}) {
         key += *tok;
         key += QLatin1Char(';');
     }
@@ -634,11 +652,20 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
                                       .arg(basePx)
                                       .arg(basePx + 3)
                                       .arg(basePx + 6)
-                                      .arg(fontCss);
+                                      .arg(fontCss)
+                                      + QStringLiteral(R"(
+        QLabel[badgeKind] { background:%1; color:%2; border:1px solid %3; border-radius:9px; padding:1px 8px; font-size:11px; font-weight:600; }
+        QLabel[badgeKind="prod"], QLabel[badgeKind="danger"] { background:%4; color:%5; border-color:%5; }
+        QLabel[badgeKind="staging"] { background:%6; color:%7; border-color:%7; }
+        QLabel[badgeKind="test"], QLabel[badgeKind="warning"] { background:%8; color:%9; border-color:%9; }
+        QLabel[badgeKind="dev"], QLabel[badgeKind="success"] { background:%10; color:%11; border-color:%11; }
+    )").arg(c.bgSubtle, c.textSecondary, c.border, c.badgeProdBg, c.badgeProdFg, c.badgeStagingBg,
+            c.badgeStagingFg, c.badgeTestBg, c.badgeTestFg, c.badgeDevBg, c.badgeDevFg);
         assets.pal = buildThemePalette(spec);
         it = cache.insert(cacheKey, std::move(assets));
     }
-    if (auto *app = qobject_cast<QApplication *>(QCoreApplication::instance())) {
+    QApplication *app = qobject_cast<QApplication *>(QCoreApplication::instance());
+    if (app) {
         installSelectableTipLabelsFilter(app);
         if (app->property("_quesailAppliedThemeKey").toString() != cacheKey) {
             app->setProperty("_quesailAppliedThemeKey", cacheKey);
@@ -666,7 +693,8 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         widget->setProperty("_quesailAppliedThemeKey", cacheKey);
         widget->setProperty("quesailThemeId", spec.id);
         widget->setPalette(it->pal);
-        widget->setStyleSheet(it->css);
+        if (!app)
+            widget->setStyleSheet(it->css);
     }
     if (widget) {
         syncNativeWindowTitleBar(widget->window(), spec);

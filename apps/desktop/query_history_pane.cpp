@@ -342,18 +342,24 @@ QueryHistoryPane::QueryHistoryPane(const QString &dataDirectory,
     tableView_->setContextMenuPolicy(Qt::CustomContextMenu);
     tableView_->verticalHeader()->setVisible(false);
     tableView_->verticalHeader()->setDefaultSectionSize(28);
+    tableView_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    tableView_->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
     auto *header = tableView_->horizontalHeader();
     header->setHighlightSections(false);
     header->setStretchLastSection(false);
-    header->setSectionResizeMode(QueryHistoryModel::ColTime, QHeaderView::ResizeToContents);
+    header->setSectionResizeMode(QueryHistoryModel::ColTime, QHeaderView::Interactive);
     header->setSectionResizeMode(QueryHistoryModel::ColConnection, QHeaderView::Interactive);
     header->setSectionResizeMode(QueryHistoryModel::ColDatabase, QHeaderView::Interactive);
     header->setSectionResizeMode(QueryHistoryModel::ColSql, QHeaderView::Stretch);
-    header->setSectionResizeMode(QueryHistoryModel::ColDuration, QHeaderView::ResizeToContents);
-    header->setSectionResizeMode(QueryHistoryModel::ColRows, QHeaderView::ResizeToContents);
-    header->setSectionResizeMode(QueryHistoryModel::ColStatus, QHeaderView::ResizeToContents);
+    header->setSectionResizeMode(QueryHistoryModel::ColDuration, QHeaderView::Interactive);
+    header->setSectionResizeMode(QueryHistoryModel::ColRows, QHeaderView::Interactive);
+    header->setSectionResizeMode(QueryHistoryModel::ColStatus, QHeaderView::Interactive);
+    tableView_->setColumnWidth(QueryHistoryModel::ColTime, 148);
     tableView_->setColumnWidth(QueryHistoryModel::ColConnection, 150);
     tableView_->setColumnWidth(QueryHistoryModel::ColDatabase, 120);
+    tableView_->setColumnWidth(QueryHistoryModel::ColDuration, 82);
+    tableView_->setColumnWidth(QueryHistoryModel::ColRows, 72);
+    tableView_->setColumnWidth(QueryHistoryModel::ColStatus, 78);
     splitter_->addWidget(tableView_);
 
     // Right inspector container

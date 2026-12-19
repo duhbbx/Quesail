@@ -50,6 +50,7 @@ public:
     ~MemoryMonitorDialog() override;
 
     void refreshOverview();
+    void refreshSmoothness();
 
 protected:
     void changeEvent(QEvent *event) override;
@@ -95,6 +96,9 @@ private:
     QTableWidget *hotFramesTable_ = nullptr;
     QPlainTextEdit *diagnosticsGuide_ = nullptr;
     QToolButton *copyCommandsButton_ = nullptr;
+    QLabel *smoothnessSummary_ = nullptr;
+    QTableWidget *stallTable_ = nullptr;
+    QPlainTextEdit *startupTimingView_ = nullptr;
 
     quesail::StackProfileResult lastProfile_;
     QVector<quesail::JdbcBridgeMemorySnapshot> lastBridges_;
