@@ -1,5 +1,6 @@
 #include "quesail/worker_protocol.hpp"
 #include "worker_migration_rpc.hpp"
+#include "worker_sql_outline.hpp"
 
 #include "quesail/cancellation.hpp"
 #include "quesail/catalog.hpp"
@@ -280,6 +281,7 @@ bool isFastLaneMethod(const QString &method) {
            method == QLatin1String("worker.convert_sql") || method == QLatin1String("worker.warm_metadata") ||
            method == QLatin1String("worker.invalidate_metadata") || method == QLatin1String("worker.policy_check") ||
            method == QLatin1String("worker.rollback_plan") || method == QLatin1String("worker.format_sql") ||
+           method == QLatin1String("worker.outline_sql") ||
            method == QLatin1String("worker.export_result") || method == QLatin1String("worker.server_ops_parse") ||
            method == QLatin1String("worker.cancel") || isMigrationFastLaneMethod(method);
 }
@@ -2394,6 +2396,9 @@ QJsonObject WorkerRpcServer::Impl::executeMethod(const QString &method,
         return handleRollbackPlan(id, params);
     if (method == QLatin1String("worker.format_sql"))
         return handleFormatSql(id, params);
+    if (method == QLatin1String("worker.outline_sql"))
+        return handleWorkerOutlineSql(id, params, &parseWorkerDriverKind, &makeRpcSuccessObject,
+            [](const QJsonValue &i, int c, const QString &m) { return makeRpcErrorObject(i, c, m); });
     if (method == QLatin1String("worker.health_inspect"))
         return handleHealthInspect(id, params, cancel);
     if (method == QLatin1String("worker.db_monitor"))

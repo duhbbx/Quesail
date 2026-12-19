@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { Button, Divider, Dropdown, Popover, Segmented, Space, Tag, Tooltip, Typography } from 'antd';
+import { Button, Divider, Dropdown, Segmented, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
 import {
   ApartmentOutlined,
@@ -26,17 +26,12 @@ import { useI18n } from '../../i18n';
 
 export type ResultLayoutMode = 'vertical' | 'horizontal' | 'editor_only';
 
-export interface QueryOutlineItem {
-  line: number;
-  keyword: string;
-  preview: string;
-}
-
 interface QueryEditorToolbarProps {
   supportsSqlTools: boolean;
   hasAsset: boolean;
   snippetMenuItems: MenuProps['items'];
-  sqlOutline: QueryOutlineItem[];
+  outlineOpen: boolean;
+  onToggleOutline: () => void;
   resultLayout: ResultLayoutMode;
   onChangeResultLayout: (layout: ResultLayoutMode) => void;
   onOpenSqlFile: () => void;
@@ -44,7 +39,6 @@ interface QueryEditorToolbarProps {
   onOpenSaveLibrary: () => void;
   onFormatSql: () => void;
   onExpandSelectStar: () => void;
-  onJumpEditorTo: (line: number) => void;
   onPolicyCheck: () => void;
   onExplain: (analyze: boolean) => void;
   onOptimizeSql: () => void;
@@ -57,7 +51,8 @@ export const QueryEditorToolbar: React.FC<QueryEditorToolbarProps> = ({
   supportsSqlTools,
   hasAsset,
   snippetMenuItems,
-  sqlOutline,
+  outlineOpen,
+  onToggleOutline,
   resultLayout,
   onChangeResultLayout,
   onOpenSqlFile,
@@ -65,7 +60,6 @@ export const QueryEditorToolbar: React.FC<QueryEditorToolbarProps> = ({
   onOpenSaveLibrary,
   onFormatSql,
   onExpandSelectStar,
-  onJumpEditorTo,
   onPolicyCheck,
   onExplain,
   onOptimizeSql,
@@ -105,40 +99,6 @@ export const QueryEditorToolbar: React.FC<QueryEditorToolbarProps> = ({
     items.push({ key: 'history', icon: <HistoryOutlined />, label: t('workbench.history'), onClick: onOpenHistory });
     return items;
   }, [supportsSqlTools, hasAsset, onExpandSelectStar, onOpenConvertModal, onOpenHistory, t]);
-
-  const outlineContent = (
-    <div style={{ width: 320, maxHeight: 280, overflow: 'auto' }}>
-      <Typography.Text strong style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>
-        SQL 语句结构导航 ({sqlOutline.length})
-      </Typography.Text>
-      {sqlOutline.length === 0 ? (
-        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          未识别到顶层 SQL 语句
-        </Typography.Text>
-      ) : (
-        sqlOutline.map((st, idx) => (
-          <div
-            key={`${st.line}-${idx}`}
-            onClick={() => onJumpEditorTo(st.line)}
-            style={{
-              padding: '4px 6px',
-              cursor: 'pointer',
-              borderBottom: `1px solid ${themeSpec.colors.borderSubtle}`
-            }}
-          >
-            <Space size={6}>
-              <Tag color="blue" style={{ margin: 0, fontSize: 10 }}>
-                L{st.line} · {st.keyword}
-              </Tag>
-              <span className="qs-mono" style={{ fontSize: 11.5 }}>
-                {st.preview}
-              </span>
-            </Space>
-          </div>
-        ))
-      )}
-    </div>
-  );
 
   return (
     <div
@@ -200,11 +160,19 @@ export const QueryEditorToolbar: React.FC<QueryEditorToolbarProps> = ({
         <Button size="small" icon={<SafetyCertificateOutlined />} onClick={onPolicyCheck} style={{ flexShrink: 0 }}>
           {t('workbench.policyCheck')}
         </Button>
-        <Popover trigger="click" placement="bottomLeft" content={outlineContent}>
-          <Button size="small" icon={<CompassOutlined />} style={{ flexShrink: 0 }}>
+        {supportsSqlTools && (
+          <Button
+            size="small"
+            icon={<CompassOutlined />}
+            type={outlineOpen ? 'primary' : 'default'}
+            ghost={outlineOpen}
+            onClick={onToggleOutline}
+            title={outlineOpen ? '隐藏左侧 SQL 结构导航' : '显示左侧 SQL 结构导航'}
+            style={{ flexShrink: 0 }}
+          >
             结构导航
           </Button>
-        </Popover>
+        )}
         <Dropdown menu={{ items: moreMenuItems }} trigger={['click']}>
           <Button size="small" icon={<ToolOutlined />} style={{ flexShrink: 0 }}>
             更多 <DownOutlined style={{ fontSize: 10, marginLeft: 2 }} />

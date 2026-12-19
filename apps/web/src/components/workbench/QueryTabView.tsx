@@ -5,6 +5,7 @@ import type { MenuProps, TabsProps } from 'antd';
 import { ApartmentOutlined, BarChartOutlined, BugOutlined, CaretRightOutlined, CloseOutlined, CodeOutlined, CopyOutlined, DatabaseOutlined, DownloadOutlined, EyeOutlined, FilterOutlined, LeftOutlined, PushpinOutlined, RightOutlined, StopOutlined, SwapOutlined, SyncOutlined, ThunderboltOutlined, UnorderedListOutlined } from '@ant-design/icons';
 import { api } from '../../api/client';
 import { sqlLspClient } from '../../api/sqlLspClient';
+import { fetchSqlOutline, type SqlOutlineResponse } from '../../api/sqlOutlineClient';
 import { useApp } from '../../contexts/AppContext';
 import { useI18n } from '../../i18n';
 import type {
@@ -36,6 +37,7 @@ import { VirtualResultGrid } from '../VirtualResultGrid';
 import { CellInspectorDrawer } from './CellInspectorDrawer';
 import { InlineAiRewriteModal } from './InlineAiRewriteModal';
 import { QueryEditorToolbar } from './QueryEditorToolbar';
+import { SqlOutlinePanel } from './SqlOutlinePanel';
 import { ResultChartView } from './ResultChartView';
 import { VisualExplainView } from './VisualExplainView';
 import { saveQueryItem } from './queryLibraryStore';
@@ -156,6 +158,16 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
     objectCount: 0
   });
   const [jumpToLine, setJumpToLine] = useState<{ line: number; nonce: number } | null>(null);
+  const [outlineOpen, setOutlineOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('quesail_wb_sql_outline_open_v1') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [outlineData, setOutlineData] = useState<SqlOutlineResponse>({ roots: [] });
+  const [outlineLoading, setOutlineLoading] = useState(false);
+  const [outlineError, setOutlineError] = useState<string | null>(null);
   const [inlineAiOpen, setInlineAiOpen] = useState(false);
 
   const [policyReport, setPolicyReport] = useState<PolicyCheckResponse | null>(null);
@@ -1139,22 +1151,55 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
     message.success('已保存为本地 .sql 脚本');
   };
 
-  const sqlOutline = useMemo(() => {
-    const lines = sql.split('\n');
-    const items: Array<{ line: number; keyword: string; preview: string }> = [];
-    const kwRe = /^\s*(SELECT|WITH|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|EXPLAIN|SHOW)\b/i;
-    lines.forEach((ln, idx) => {
-      const m = kwRe.exec(ln);
-      if (m) {
-        items.push({
-          line: idx + 1,
-          keyword: m[1].toUpperCase(),
-          preview: ln.trim().slice(0, 72)
-        });
+  const handleToggleOutline = useCallback(() => {
+    setOutlineOpen((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('quesail_wb_sql_outline_open_v1', next ? '1' : '0');
+      } catch {
+        // Ignore storage write errors.
       }
+      return next;
     });
-    return items;
-  }, [sql]);
+  }, []);
+
+  useEffect(() => {
+    if (!outlineOpen || !engineProfile.supportsSqlTools || !asset) {
+      if (!sql.trim()) {
+        setOutlineData({ roots: [] });
+        setOutlineError(null);
+        setOutlineLoading(false);
+      }
+      return;
+    }
+    if (!sql.trim()) {
+      setOutlineData({ roots: [] });
+      setOutlineError(null);
+      setOutlineLoading(false);
+      return;
+    }
+    const ac = new AbortController();
+    const timer = window.setTimeout(() => {
+      setOutlineLoading(true);
+      void fetchSqlOutline(asset.id, { driver: asset.driverKey, sql }, ac.signal)
+        .then((res) => {
+          if (ac.signal.aborted) return;
+          setOutlineData(res);
+          setOutlineError(null);
+        })
+        .catch((err: unknown) => {
+          if (ac.signal.aborted) return;
+          setOutlineError(err instanceof Error ? err.message : 'SQL 结构解析失败');
+        })
+        .finally(() => {
+          if (!ac.signal.aborted) setOutlineLoading(false);
+        });
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      ac.abort();
+    };
+  }, [outlineOpen, engineProfile.supportsSqlTools, asset, sql]);
 
   const snippetMenuItems: MenuProps['items'] = SQL_SNIPPETS.map((sn) => ({
     key: sn.key,
@@ -1519,7 +1564,8 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         supportsSqlTools={engineProfile.supportsSqlTools}
         hasAsset={Boolean(asset)}
         snippetMenuItems={snippetMenuItems}
-        sqlOutline={sqlOutline}
+        outlineOpen={outlineOpen}
+        onToggleOutline={handleToggleOutline}
         resultLayout={resultLayout}
         onChangeResultLayout={setResultLayout}
         onOpenSqlFile={() => sqlFileInputRef.current?.click()}
@@ -1531,7 +1577,6 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         }}
         onFormatSql={() => void handleFormatCpp()}
         onExpandSelectStar={() => void handleExpandSelectStar()}
-        onJumpEditorTo={jumpEditorTo}
         onPolicyCheck={() => void handlePolicyCheck()}
         onExplain={(analyze) => void handleExplain(analyze)}
         onOptimizeSql={() => void handleOptimizeSql()}
@@ -1795,26 +1840,41 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           flex: '1 1 0',
           minHeight: 96,
           display: 'flex',
-          flexDirection: 'column',
+          flexDirection: 'row',
           overflow: 'hidden'
         }}
       >
-        <CodeMirrorEditor
-          value={sql}
-          onChange={onChangeSql}
-          onSelectionChange={setSelectedSql}
-          onCursorChange={(pos) => setCursorOffset(pos.offset)}
-          onRunShortcut={() => void handleRun(selectedSql.trim() ? 'selection' : 'all')}
-          onRequestCompletions={handleRequestCompletions}
-          onLookupSymbol={handleLookupSymbol}
-          onGotoSymbol={onGotoSymbol}
-          diagnostics={diagnostics}
-          jumpToLine={jumpToLine}
-          language="sql"
-          dialect={asset?.driverKey}
-          schemaTables={schemaCompletionMap}
-          flat
-        />
+        {engineProfile.supportsSqlTools && outlineOpen && (
+          <SqlOutlinePanel
+            roots={outlineData.roots}
+            partial={outlineData.partial}
+            truncated={outlineData.truncated}
+            loading={outlineLoading}
+            error={outlineError}
+            cursorOffset={cursorOffset}
+            hasSql={Boolean(sql.trim())}
+            onJumpToLine={jumpEditorTo}
+            onClose={handleToggleOutline}
+          />
+        )}
+        <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+          <CodeMirrorEditor
+            value={sql}
+            onChange={onChangeSql}
+            onSelectionChange={setSelectedSql}
+            onCursorChange={(pos) => setCursorOffset(pos.offset)}
+            onRunShortcut={() => void handleRun(selectedSql.trim() ? 'selection' : 'all')}
+            onRequestCompletions={handleRequestCompletions}
+            onLookupSymbol={handleLookupSymbol}
+            onGotoSymbol={onGotoSymbol}
+            diagnostics={diagnostics}
+            jumpToLine={jumpToLine}
+            language="sql"
+            dialect={asset?.driverKey}
+            schemaTables={schemaCompletionMap}
+            flat
+          />
+        </div>
       </div>
 
       {/* Live Diagnostics Status Bar */}

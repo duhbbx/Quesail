@@ -967,6 +967,7 @@ type Client interface {
 	PolicyCheck(ctx context.Context, p PolicyCheckParams) (PolicyCheckResult, error)
 	RollbackPlan(ctx context.Context, p RollbackPlanParams) (RollbackPlanResult, error)
 	FormatSQL(ctx context.Context, p FormatSQLParams) (FormatSQLResult, error)
+	OutlineSQL(ctx context.Context, p OutlineSQLParams) (OutlineSQLResult, error)
 	HealthInspect(ctx context.Context, p HealthInspectParams) (HealthInspectResult, error)
 	DBMonitor(ctx context.Context, p DBMonitorParams) (DBMonitorResult, error)
 	SlowSQL(ctx context.Context, p SlowSQLParams) (SlowSQLResult, error)

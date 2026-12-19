@@ -260,6 +260,8 @@ set(quesail_core_sources
     src/core/web_workbench.cpp
     src/core/worker_migration_rpc.hpp
     src/core/worker_migration_rpc.cpp
+    src/core/worker_sql_outline.hpp
+    src/core/worker_sql_outline.cpp
     src/core/worker_protocol.cpp
     src/core/zookeeper_commands.cpp
 

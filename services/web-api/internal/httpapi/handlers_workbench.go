@@ -886,33 +886,6 @@ func (s *Server) handleWorkbenchExplain(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, ParseExplainPlan(asset.DriverKey, req.SQL, res))
 }
 
-func (s *Server) handleWorkbenchFormatSQL(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		SQL string `json:"sql"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
-		return
-	}
-	if strings.TrimSpace(req.SQL) == "" {
-		writeError(w, http.StatusBadRequest, "empty_sql", "SQL 语句不能为空")
-		return
-	}
-	asset, ok := s.loadAuthorizedAsset(w, r, r.PathValue("assetId"), "", "")
-	if !ok {
-		return
-	}
-	res, err := s.worker.FormatSQL(r.Context(), worker.FormatSQLParams{
-		Driver: asset.DriverKey,
-		SQL:    req.SQL,
-	})
-	if err != nil {
-		writeError(w, http.StatusBadGateway, "worker_format_sql_failed", err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
 func (s *Server) triggerAsyncMetadataWarm(userID string, asset db.Asset, database, schema string) {
 	if asset.AssetKind != "database" {
 		return
@@ -1209,6 +1182,8 @@ func (s *Server) handleWorkbenchPostAction(w http.ResponseWriter, r *http.Reques
 		s.handleWorkbenchExplain(w, r)
 	case "format-sql":
 		s.handleWorkbenchFormatSQL(w, r)
+	case "outline-sql":
+		s.handleWorkbenchOutlineSQL(w, r)
 	case "diagnose-sql":
 		s.handleWorkbenchDiagnoseSQL(w, r)
 	case "complete-sql":
