@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Button, Card, Dropdown, Space, Tabs, Tag, Typography, message } from 'antd';
+import { Button, Card, Dropdown, Space, Spin, Tabs, Tag, Typography, message } from 'antd';
 import type { MenuProps } from 'antd';
 import { AppstoreOutlined, AuditOutlined, BookOutlined, BranchesOutlined, CloudServerOutlined, CloudSyncOutlined, ClusterOutlined, CodeOutlined, DatabaseOutlined, DeploymentUnitOutlined, DiffOutlined, ExperimentOutlined, FileSearchOutlined, FileTextOutlined, FireOutlined, HistoryOutlined, KeyOutlined, LineChartOutlined, PlusOutlined, RadarChartOutlined, RobotOutlined, RocketOutlined, SafetyCertificateOutlined, SearchOutlined, SendOutlined, SettingOutlined, SwapOutlined, TableOutlined, ThunderboltOutlined, ToolOutlined, UnorderedListOutlined } from '@ant-design/icons';
 import { api, isAuthExpiredError } from '../api/client';
@@ -20,30 +20,31 @@ import { QueryTabView } from '../components/workbench/QueryTabView';
 import { TableDataTabView } from '../components/workbench/TableDataTabView';
 import { TableDesignTabView } from '../components/workbench/TableDesignTabView';
 import { ObjectSourceTabView } from '../components/workbench/ObjectSourceTabView';
+import { loadWorkbenchDraftsIDB, saveWorkbenchDraftsIDB } from '../utils/workbenchDraftDb';
 import { ObjectsListTabView } from '../components/workbench/ObjectsListTabView';
-import { SshOpsTabView } from '../components/workbench/SshOpsTabView';
-import { QueryLibraryTabView } from '../components/workbench/QueryLibraryTabView';
-import { ErDiagramTabView } from '../components/workbench/ErDiagramTabView';
-import { SchemaCompareTabView } from '../components/workbench/SchemaCompareTabView';
-import { DataGeneratorTabView } from '../components/workbench/DataGeneratorTabView';
-import { DataCompareTabView } from '../components/workbench/DataCompareTabView';
-import { ObjectSearchTabView } from '../components/workbench/ObjectSearchTabView';
-import { RedisBrowserTabView } from '../components/workbench/RedisBrowserTabView';
-import { InfraBrowserTabView } from '../components/workbench/InfraBrowserTabView';
-import { MigrationTabView } from '../components/workbench/MigrationTabView';
-import { DataTasksTabView } from '../components/workbench/DataTasksTabView';
-import { OnlineDdlTabView } from '../components/workbench/OnlineDdlTabView';
-import { BiReportsTabView } from '../components/workbench/BiReportsTabView';
+const SshOpsTabView = lazy(() => import('../components/workbench/SshOpsTabView').then((m) => ({ default: m.SshOpsTabView })));
+const QueryLibraryTabView = lazy(() => import('../components/workbench/QueryLibraryTabView').then((m) => ({ default: m.QueryLibraryTabView })));
+const ErDiagramTabView = lazy(() => import('../components/workbench/ErDiagramTabView').then((m) => ({ default: m.ErDiagramTabView })));
+const SchemaCompareTabView = lazy(() => import('../components/workbench/SchemaCompareTabView').then((m) => ({ default: m.SchemaCompareTabView })));
+const DataGeneratorTabView = lazy(() => import('../components/workbench/DataGeneratorTabView').then((m) => ({ default: m.DataGeneratorTabView })));
+const DataCompareTabView = lazy(() => import('../components/workbench/DataCompareTabView').then((m) => ({ default: m.DataCompareTabView })));
+const ObjectSearchTabView = lazy(() => import('../components/workbench/ObjectSearchTabView').then((m) => ({ default: m.ObjectSearchTabView })));
+const RedisBrowserTabView = lazy(() => import('../components/workbench/RedisBrowserTabView').then((m) => ({ default: m.RedisBrowserTabView })));
+const InfraBrowserTabView = lazy(() => import('../components/workbench/InfraBrowserTabView').then((m) => ({ default: m.InfraBrowserTabView })));
+const MigrationTabView = lazy(() => import('../components/workbench/MigrationTabView').then((m) => ({ default: m.MigrationTabView })));
+const DataTasksTabView = lazy(() => import('../components/workbench/DataTasksTabView').then((m) => ({ default: m.DataTasksTabView })));
+const OnlineDdlTabView = lazy(() => import('../components/workbench/OnlineDdlTabView').then((m) => ({ default: m.OnlineDdlTabView })));
+const BiReportsTabView = lazy(() => import('../components/workbench/BiReportsTabView').then((m) => ({ default: m.BiReportsTabView })));
 import { BreakGlassModal } from '../components/workbench/BreakGlassModal';
 import { WireProxyConnectModal } from '../components/workbench/WireProxyConnectModal';
 import { realtimeEvents } from '../api/realtime';
-import { NoSqlMqBrowserTabView } from '../components/workbench/NoSqlMqBrowserTabView';
-import { MongoWorkbenchTabView } from '../components/workbench/MongoWorkbenchTabView';
-import { EsWorkbenchTabView } from '../components/workbench/EsWorkbenchTabView';
-import { MqWorkbenchTabView } from '../components/workbench/MqWorkbenchTabView';
-import { ConfigWorkbenchTabView } from '../components/workbench/ConfigWorkbenchTabView';
-import { GraphWorkbenchTabView } from '../components/workbench/GraphWorkbenchTabView';
-import { TimeSeriesWorkbenchTabView } from '../components/workbench/TimeSeriesWorkbenchTabView';
+const NoSqlMqBrowserTabView = lazy(() => import('../components/workbench/NoSqlMqBrowserTabView').then((m) => ({ default: m.NoSqlMqBrowserTabView })));
+const MongoWorkbenchTabView = lazy(() => import('../components/workbench/MongoWorkbenchTabView').then((m) => ({ default: m.MongoWorkbenchTabView })));
+const EsWorkbenchTabView = lazy(() => import('../components/workbench/EsWorkbenchTabView').then((m) => ({ default: m.EsWorkbenchTabView })));
+const MqWorkbenchTabView = lazy(() => import('../components/workbench/MqWorkbenchTabView').then((m) => ({ default: m.MqWorkbenchTabView })));
+const ConfigWorkbenchTabView = lazy(() => import('../components/workbench/ConfigWorkbenchTabView').then((m) => ({ default: m.ConfigWorkbenchTabView })));
+const GraphWorkbenchTabView = lazy(() => import('../components/workbench/GraphWorkbenchTabView').then((m) => ({ default: m.GraphWorkbenchTabView })));
+const TimeSeriesWorkbenchTabView = lazy(() => import('../components/workbench/TimeSeriesWorkbenchTabView').then((m) => ({ default: m.TimeSeriesWorkbenchTabView })));
 import { AiAssistantDrawer, type AiPendingAction } from '../components/workbench/AiAssistantDrawer';
 import { SqlHistoryDrawer } from '../components/workbench/SqlHistoryDrawer';
 import { WorkspaceTabTooltip } from '../components/workbench/WorkspaceTabTooltip';
@@ -435,16 +436,37 @@ export const WorkbenchPage: React.FC = () => {
     }
   }, [activeTab, selectedAsset, warmScopeMetadata]);
 
-  // Persist query tab drafts cleanly
+  // Hydrate larger offline SQL drafts from IndexedDB when available.
+  const idbHydratedRef = useRef(false);
+  useEffect(() => {
+    void loadWorkbenchDraftsIDB().then((stored) => {
+      idbHydratedRef.current = true;
+      if (!stored || stored.length === 0) return;
+      setTabs((prev) => {
+        const localSqlLen = prev.reduce((s, tb) => s + (tb.kind === 'query' ? (tb.sql || '').length : 0), 0);
+        const idbSqlLen = stored.reduce((s, tb) => s + (tb.sql || '').length, 0);
+        if (prev.length === 0 || (prev.length <= 1 && idbSqlLen > localSqlLen)) {
+          return stored.map((d) => ({ ...d, assetId: d.assetId || '', kind: 'query' as const }));
+        }
+        return prev;
+      });
+    });
+  }, []);
+
+  // Persist query tab drafts to localStorage (quick sync) and IndexedDB (large offline guard).
   useEffect(() => {
     const queryDrafts = tabs
       .filter((tb) => tb.kind === 'query')
-      .map(({ key, title, assetId, database, sql }) => ({ key, title, assetId, database, sql }));
-    if (queryDrafts.length > 0) {
-      localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(queryDrafts));
-    } else {
-      localStorage.removeItem(DRAFT_STORAGE_KEY);
+      .map(({ key, title, assetId, database, schema, sql }) => ({ key, title, assetId, database, schema, sql }));
+    try {
+      if (queryDrafts.length > 0) localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(queryDrafts));
+      else localStorage.removeItem(DRAFT_STORAGE_KEY);
+    } catch {
+      // Ignore localStorage quota overflow; IndexedDB stores full drafts below.
     }
+    if (!idbHydratedRef.current && queryDrafts.length === 0) return;
+    const t = window.setTimeout(() => void saveWorkbenchDraftsIDB(queryDrafts), 400);
+    return () => window.clearTimeout(t);
   }, [tabs]);
 
   // Global Cmd+K / Ctrl+K shortcut for Command Palette
@@ -2219,7 +2241,11 @@ export const WorkbenchPage: React.FC = () => {
                       </WorkspaceTabTooltip>
                     ),
                     closable: true,
-                    children: content
+                    children: (
+                      <Suspense fallback={<div style={{ padding: 48, textAlign: 'center' }}><Spin /></div>}>
+                        {content}
+                      </Suspense>
+                    )
                   };
                 })}
               />

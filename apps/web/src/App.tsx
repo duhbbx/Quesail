@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { Button, ConfigProvider, Result, Spin } from 'antd';
 import { I18nProvider, useI18n } from './i18n';
@@ -10,13 +10,19 @@ import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { LoginPage } from './pages/LoginPage';
 import { BootstrapPage } from './pages/BootstrapPage';
 import { WorkbenchPage } from './pages/WorkbenchPage';
-import { WorkflowsPage } from './pages/WorkflowsPage';
-import { TicketsPage } from './pages/TicketsPage';
-import { DiagnosticsPage } from './pages/DiagnosticsPage';
-import { OpsPage } from './pages/OpsPage';
-import { AuditPage } from './pages/AuditPage';
-import { AdminPage } from './pages/AdminPage';
-import { PreferencesPage } from './pages/PreferencesPage';
+const WorkflowsPage = lazy(() => import('./pages/WorkflowsPage').then((m) => ({ default: m.WorkflowsPage })));
+const TicketsPage = lazy(() => import('./pages/TicketsPage').then((m) => ({ default: m.TicketsPage })));
+const DiagnosticsPage = lazy(() => import('./pages/DiagnosticsPage').then((m) => ({ default: m.DiagnosticsPage })));
+const OpsPage = lazy(() => import('./pages/OpsPage').then((m) => ({ default: m.OpsPage })));
+const AuditPage = lazy(() => import('./pages/AuditPage').then((m) => ({ default: m.AuditPage })));
+const AdminPage = lazy(() => import('./pages/AdminPage').then((m) => ({ default: m.AdminPage })));
+const PreferencesPage = lazy(() => import('./pages/PreferencesPage').then((m) => ({ default: m.PreferencesPage })));
+
+const RouteFallback: React.FC = () => (
+  <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 32 }}>
+    <Spin size="large" />
+  </div>
+);
 
 const RequireAuth: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, authChecked, health } = useApp();
@@ -100,6 +106,7 @@ const ThemedRouter: React.FC = () => {
   return (
     <ConfigProvider theme={antdThemeCfg} locale={antdLocale}>
       <BrowserRouter>
+        <Suspense fallback={<RouteFallback />}>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
           <Route path="/bootstrap" element={<BootstrapPage />} />
@@ -157,6 +164,7 @@ const ThemedRouter: React.FC = () => {
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        </Suspense>
       </BrowserRouter>
     </ConfigProvider>
   );

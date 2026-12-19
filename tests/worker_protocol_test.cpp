@@ -1337,6 +1337,14 @@ private slots:
         QVERIFY(!firstRoot.value(QStringLiteral("children")).toArray().isEmpty());
         const QJsonObject secondRoot = outlineRoots.at(1).toObject();
         QCOMPARE(secondRoot.value(QStringLiteral("line")).toInt(), 6);
+        const QJsonArray outlineFolds =
+            outlineResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("folds")).toArray();
+        QVERIFY2(!outlineFolds.isEmpty(),
+                 qPrintable(QString::fromUtf8(QJsonDocument(outlineResp).toJson(QJsonDocument::Compact))));
+        const QJsonObject firstFold = outlineFolds.at(0).toObject();
+        QVERIFY(firstFold.value(QStringLiteral("startLine")).toInt() >= 1);
+        QVERIFY(firstFold.value(QStringLiteral("endLine")).toInt() >
+                firstFold.value(QStringLiteral("startLine")).toInt());
 
         const QJsonObject invResp = callRpc(
             QStringLiteral("inv1"),

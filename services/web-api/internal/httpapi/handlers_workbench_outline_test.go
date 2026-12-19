@@ -29,6 +29,9 @@ func TestWorkbenchOutlineSQL(t *testing.T) {
 						},
 					},
 				},
+				Folds: []worker.OutlineSQLFold{
+					{StartLine: 1, EndLine: 2, Kind: "statement", Label: "SELECT"},
+				},
 			}, nil
 		},
 	}
@@ -102,5 +105,8 @@ func TestWorkbenchOutlineSQL(t *testing.T) {
 	}
 	if len(out.Roots) != 1 || len(out.Roots[0].Children) != 1 || out.Roots[0].Children[0].Label != "WHERE" {
 		t.Fatalf("unexpected outline payload: %s", string(raw))
+	}
+	if len(out.Folds) != 1 || out.Folds[0].StartLine != 1 || out.Folds[0].EndLine != 2 {
+		t.Fatalf("unexpected folds payload: %s", string(raw))
 	}
 }

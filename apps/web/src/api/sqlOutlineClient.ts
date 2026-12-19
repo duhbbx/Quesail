@@ -10,8 +10,16 @@ export interface SqlOutlineNode {
   children?: SqlOutlineNode[];
 }
 
+export interface SqlFoldRegion {
+  startLine: number;
+  endLine: number;
+  kind: 'statement' | 'cte' | 'subquery' | 'block' | 'comment' | 'region' | 'join' | string;
+  label?: string;
+}
+
 export interface SqlOutlineResponse {
   roots: SqlOutlineNode[];
+  folds: SqlFoldRegion[];
   partial?: boolean;
   truncated?: boolean;
 }
@@ -45,6 +53,7 @@ export async function fetchSqlOutline(
   const data = (await res.json()) as Partial<SqlOutlineResponse>;
   return {
     roots: Array.isArray(data.roots) ? data.roots : [],
+    folds: Array.isArray(data.folds) ? data.folds : [],
     partial: Boolean(data.partial),
     truncated: Boolean(data.truncated)
   };

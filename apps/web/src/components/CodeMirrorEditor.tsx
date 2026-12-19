@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { basicSetup } from 'codemirror';
-import { EditorState, Compartment, Prec, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state';
+import { EditorState, Compartment, Prec, StateEffect, StateField } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, hoverTooltip, keymap } from '@codemirror/view';
 import { indentWithTab } from '@codemirror/commands';
 import {
@@ -30,6 +30,13 @@ import { yaml } from '@codemirror/lang-yaml';
 import { LanguageSupport } from '@codemirror/language';
 import { useApp } from '../contexts/AppContext';
 import type { CompleteSqlResponse, SqlDiagnosticItem, SymbolInfoResponse } from '../types/api';
+import type { SqlFoldRegion } from '../api/sqlOutlineClient';
+import {
+  buildDiagnosticsDecorations,
+  createCppSqlFoldExtension,
+  setSqlFoldsEffect,
+  sqlFoldsField
+} from './codeMirrorSqlExtensions';
 import { findStarExpansionAtCursor } from '../utils/sqlStarExpand';
 
 export type CodeLanguage = 'sql' | 'json' | 'xml' | 'yaml' | 'text';
@@ -51,6 +58,7 @@ interface CodeMirrorEditorProps {
   onLookupSymbol?: (req: { sql: string; cursor: number }) => Promise<SymbolInfoResponse | null>;
   onGotoSymbol?: (info: SymbolInfoResponse) => void;
   diagnostics?: SqlDiagnosticItem[];
+  foldRegions?: SqlFoldRegion[];
   jumpToLine?: { line: number; nonce: number } | null;
   language?: CodeLanguage;
   dialect?: string;
@@ -61,69 +69,6 @@ interface CodeMirrorEditorProps {
 }
 
 const setDiagnosticsEffect = StateEffect.define<SqlDiagnosticItem[]>();
-
-const SEVERITY_RANK: Record<SqlDiagnosticItem['severity'], number> = {
-  error: 3,
-  warning: 2,
-  info: 1
-};
-
-function buildDiagnosticsDecorations(doc: EditorState['doc'], items: SqlDiagnosticItem[]): DecorationSet {
-  if (!items || items.length === 0 || doc.lines === 0) return Decoration.none;
-  const perLine = new Map<number, SqlDiagnosticItem['severity']>();
-  const decoEntries: Array<{ from: number; to: number; side: number; deco: Decoration }> = [];
-
-  for (const item of items) {
-    const startLineNum = Math.max(1, Math.min(item.line || 1, doc.lines));
-    const endLineNum = Math.max(startLineNum, Math.min(item.endLine || startLineNum, doc.lines));
-    const existing = perLine.get(startLineNum);
-    if (!existing || SEVERITY_RANK[item.severity] > SEVERITY_RANK[existing]) {
-      perLine.set(startLineNum, item.severity);
-    }
-    if (item.column && item.column >= 1 && (item.severity === 'error' || item.severity === 'warning')) {
-      const startLine = doc.line(startLineNum);
-      const endLine = doc.line(endLineNum);
-      const startPos = Math.min(startLine.from + item.column - 1, startLine.to);
-      const rawEndCol = item.endColumn && item.endColumn >= 1 ? item.endColumn : item.column + 1;
-      let endPos = Math.min(endLine.from + Math.max(0, rawEndCol - 1), endLine.to);
-      if (endPos <= startPos && startPos < startLine.to) {
-        endPos = Math.min(startLine.to, startPos + 1);
-      }
-      if (endPos > startPos) {
-        const cls = item.severity === 'error' ? 'qs-cm-diag-error-mark' : 'qs-cm-diag-warning-mark';
-        decoEntries.push({
-          from: startPos,
-          to: endPos,
-          side: 1,
-          deco: Decoration.mark({ class: cls })
-        });
-      }
-    }
-  }
-
-  for (const [lineNum, sev] of perLine.entries()) {
-    const line = doc.line(lineNum);
-    const cls =
-      sev === 'error'
-        ? 'qs-cm-diag-error-line'
-        : sev === 'warning'
-        ? 'qs-cm-diag-warning-line'
-        : 'qs-cm-diag-info-line';
-    decoEntries.push({
-      from: line.from,
-      to: line.from,
-      side: -1,
-      deco: Decoration.line({ class: cls })
-    });
-  }
-
-  decoEntries.sort((a, b) => a.from - b.from || a.side - b.side || a.to - b.to);
-  const builder = new RangeSetBuilder<Decoration>();
-  for (const entry of decoEntries) {
-    builder.add(entry.from, entry.to, entry.deco);
-  }
-  return builder.finish();
-}
 
 interface MatchedDiagnostic {
   diag: SqlDiagnosticItem;
@@ -758,6 +703,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
   onLookupSymbol,
   onGotoSymbol,
   diagnostics,
+  foldRegions,
   jumpToLine,
   language = 'sql',
   dialect,
@@ -1336,6 +1282,8 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
           ]
         }),
         diagnosticsField,
+        sqlFoldsField,
+        createCppSqlFoldExtension(),
         backendCompletionExt,
         symbolHoverExt,
         symbolGotoExt,
@@ -1362,6 +1310,19 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
             {
               key: 'Tab',
               run: (view) => (completionStatus(view.state) === 'active' ? acceptCompletion(view) : false)
+            },
+            {
+              key: 'F12',
+              run: (view) => {
+                const lookup = onLookupSymbolRef.current;
+                const gotoFn = onGotoSymbolRef.current;
+                if (!lookup || !gotoFn) return false;
+                const pos = view.state.selection.main.head;
+                void lookup({ sql: view.state.doc.toString(), cursor: pos }).then((info) => {
+                  if (info && info.found) gotoFn(info);
+                });
+                return true;
+              }
             }
           ])
         ),
@@ -1404,6 +1365,9 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
     if (diagnostics && diagnostics.length > 0) {
       view.dispatch({ effects: setDiagnosticsEffect.of(diagnostics) });
     }
+    if (foldRegions && foldRegions.length > 0) {
+      view.dispatch({ effects: setSqlFoldsEffect.of(foldRegions) });
+    }
     const resizeObserver =
       typeof ResizeObserver !== 'undefined'
         ? new ResizeObserver((entries) => {
@@ -1443,6 +1407,12 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
       effects: setDiagnosticsEffect.of(diagnostics || [])
     });
   }, [diagnostics]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({ effects: setSqlFoldsEffect.of(foldRegions || []) });
+  }, [foldRegions]);
 
   useEffect(() => {
     const view = viewRef.current;

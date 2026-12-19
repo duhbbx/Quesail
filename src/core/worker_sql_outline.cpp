@@ -2,6 +2,7 @@
 
 #include "quesail/database_sql.hpp"
 #include "quesail/sql/compiler/outline.hpp"
+#include "quesail/sql_folding.hpp"
 #include "quesail/worker_protocol.hpp"
 
 #include <QByteArray>
@@ -48,9 +49,50 @@ QJsonObject serializeOutlineNode(const sql::compiler::SqlOutlineNode &node,
     return obj;
 }
 
-QJsonObject emptyOutlineResult(bool partial = false, bool truncated = false) {
+QString foldKindKey(SqlFoldKind kind) {
+    switch (kind) {
+    case SqlFoldKind::Statement:
+        return QStringLiteral("statement");
+    case SqlFoldKind::Cte:
+        return QStringLiteral("cte");
+    case SqlFoldKind::Subquery:
+        return QStringLiteral("subquery");
+    case SqlFoldKind::Block:
+        return QStringLiteral("block");
+    case SqlFoldKind::Comment:
+        return QStringLiteral("comment");
+    case SqlFoldKind::NamedRegion:
+        return QStringLiteral("region");
+    case SqlFoldKind::Join:
+        return QStringLiteral("join");
+    }
+    return QStringLiteral("statement");
+}
+
+QJsonArray collectSqlFoldsJson(const QString &sql, DatabaseKind kind) {
+    QJsonArray folds;
+    try {
+        const QVector<SqlFoldRegion> regions = sqlEditorFoldRegions(sql, scriptDialect(kind));
+        for (const auto &r : regions) {
+            if (r.endLine <= r.startLine)
+                continue;
+            folds.append(QJsonObject{
+                {QStringLiteral("startLine"), r.startLine + 1},
+                {QStringLiteral("endLine"), r.endLine + 1},
+                {QStringLiteral("kind"), foldKindKey(r.kind)},
+                {QStringLiteral("label"), r.label},
+            });
+        }
+    } catch (...) {
+        // Return best-effort empty fold list on unexpected lexer errors.
+    }
+    return folds;
+}
+
+QJsonObject emptyOutlineResult(bool partial = false, bool truncated = false, QJsonArray folds = {}) {
     return QJsonObject{
         {QStringLiteral("roots"), QJsonArray{}},
+        {QStringLiteral("folds"), std::move(folds)},
         {QStringLiteral("partial"), partial},
         {QStringLiteral("truncated"), truncated},
     };
@@ -104,11 +146,12 @@ QJsonObject handleWorkerOutlineSql(const QJsonValue &id,
         return std::chrono::steady_clock::now() >= deadline;
     };
 
+    const QJsonArray folds = collectSqlFoldsJson(sql, kind);
     try {
         const sql::compiler::SqlOutline outline =
             sql::compiler::outlineSql(frontend->dialect, utf8.toStdString(), options);
         if (outline.roots.empty()) {
-            return makeSuccess(id, emptyOutlineResult(outline.partial, outline.truncated));
+            return makeSuccess(id, emptyOutlineResult(outline.partial, outline.truncated, folds));
         }
 
         const std::size_t byteLen = static_cast<std::size_t>(utf8.size());
@@ -137,11 +180,12 @@ QJsonObject handleWorkerOutlineSql(const QJsonValue &id,
         return makeSuccess(id,
                            QJsonObject{
                                {QStringLiteral("roots"), roots},
+                               {QStringLiteral("folds"), folds},
                                {QStringLiteral("partial"), outline.partial},
                                {QStringLiteral("truncated"), outline.truncated},
                            });
     } catch (...) {
-        return makeSuccess(id, emptyOutlineResult(true, false));
+        return makeSuccess(id, emptyOutlineResult(true, false, folds));
     }
 }
 

@@ -52,7 +52,10 @@ func (s *Server) handleWorkbenchOutlineSQL(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if strings.TrimSpace(req.SQL) == "" {
-		writeJSON(w, http.StatusOK, worker.OutlineSQLResult{Roots: []worker.OutlineSQLNode{}})
+		writeJSON(w, http.StatusOK, worker.OutlineSQLResult{
+			Roots: []worker.OutlineSQLNode{},
+			Folds: []worker.OutlineSQLFold{},
+		})
 		return
 	}
 	driver := strings.TrimSpace(req.Driver)
@@ -69,6 +72,9 @@ func (s *Server) handleWorkbenchOutlineSQL(w http.ResponseWriter, r *http.Reques
 	}
 	if res.Roots == nil {
 		res.Roots = []worker.OutlineSQLNode{}
+	}
+	if res.Folds == nil {
+		res.Folds = []worker.OutlineSQLFold{}
 	}
 	writeJSON(w, http.StatusOK, res)
 }

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom';
 import { Alert, Button, Checkbox, Drawer, Dropdown, Empty, Input, Modal, Popover, Segmented, Select, Space, Statistic, Table, Tabs, Tag, Tooltip, Typography, message } from 'antd';
 import type { MenuProps, TabsProps } from 'antd';
-import { ApartmentOutlined, BarChartOutlined, BugOutlined, CaretRightOutlined, CloseOutlined, CodeOutlined, CopyOutlined, DatabaseOutlined, DownloadOutlined, EyeOutlined, FilterOutlined, LeftOutlined, PushpinOutlined, RightOutlined, StopOutlined, SwapOutlined, SyncOutlined, ThunderboltOutlined, UnorderedListOutlined } from '@ant-design/icons';
+import { ApartmentOutlined, BarChartOutlined, BugOutlined, CaretRightOutlined, CloseOutlined, CodeOutlined, CopyOutlined, DatabaseOutlined, DiffOutlined, DownloadOutlined, EyeOutlined, FilterOutlined, LeftOutlined, PushpinOutlined, RightOutlined, StopOutlined, SwapOutlined, SyncOutlined, ThunderboltOutlined, UnorderedListOutlined } from '@ant-design/icons';
 import { api } from '../../api/client';
 import { sqlLspClient } from '../../api/sqlLspClient';
 import { fetchSqlOutline, type SqlOutlineResponse } from '../../api/sqlOutlineClient';
@@ -37,6 +37,7 @@ import { VirtualResultGrid } from '../VirtualResultGrid';
 import { CellInspectorDrawer } from './CellInspectorDrawer';
 import { InlineAiRewriteModal } from './InlineAiRewriteModal';
 import { QueryEditorToolbar } from './QueryEditorToolbar';
+import { ResultSetCompareModal, type CompareResultCandidate } from './ResultSetCompareModal';
 import { SqlOutlinePanel } from './SqlOutlinePanel';
 import { ResultChartView } from './ResultChartView';
 import { VisualExplainView } from './VisualExplainView';
@@ -165,9 +166,10 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       return true;
     }
   });
-  const [outlineData, setOutlineData] = useState<SqlOutlineResponse>({ roots: [] });
+  const [outlineData, setOutlineData] = useState<SqlOutlineResponse>({ roots: [], folds: [] });
   const [outlineLoading, setOutlineLoading] = useState(false);
   const [outlineError, setOutlineError] = useState<string | null>(null);
+  const [compareOpen, setCompareOpen] = useState(false);
   const [inlineAiOpen, setInlineAiOpen] = useState(false);
 
   const [policyReport, setPolicyReport] = useState<PolicyCheckResponse | null>(null);
@@ -1164,23 +1166,23 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!outlineOpen || !engineProfile.supportsSqlTools || !asset) {
+    if (!engineProfile.supportsSqlTools || !asset) {
       if (!sql.trim()) {
-        setOutlineData({ roots: [] });
+        setOutlineData({ roots: [], folds: [] });
         setOutlineError(null);
         setOutlineLoading(false);
       }
       return;
     }
     if (!sql.trim()) {
-      setOutlineData({ roots: [] });
+      setOutlineData({ roots: [], folds: [] });
       setOutlineError(null);
       setOutlineLoading(false);
       return;
     }
     const ac = new AbortController();
     const timer = window.setTimeout(() => {
-      setOutlineLoading(true);
+      if (outlineOpen) setOutlineLoading(true);
       void fetchSqlOutline(asset.id, { driver: asset.driverKey, sql }, ac.signal)
         .then((res) => {
           if (ac.signal.aborted) return;
@@ -1385,6 +1387,11 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
                 onClick={() => handlePinResult(rs, idx)}
               >
                 固定结果
+              </Button>
+            )}
+            {resultSets.length + pinnedResults.length >= 2 && (
+              <Button size="small" icon={<DiffOutlined />} onClick={() => setCompareOpen(true)}>
+                对比结果
               </Button>
             )}
           </Space>
@@ -1868,6 +1875,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
             onLookupSymbol={handleLookupSymbol}
             onGotoSymbol={onGotoSymbol}
             diagnostics={diagnostics}
+            foldRegions={outlineData.folds}
             jumpToLine={jumpToLine}
             language="sql"
             dialect={asset?.driverKey}
@@ -2654,6 +2662,22 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           }
           message.success('已应用 AI 改写 SQL');
         }}
+      />
+      <ResultSetCompareModal
+        open={compareOpen}
+        onClose={() => setCompareOpen(false)}
+        candidates={[
+          ...resultSets.map<CompareResultCandidate>((rs, i) => ({
+            id: `result-${i}`,
+            label: rs.title || `结果 ${i + 1}`,
+            result: rs
+          })),
+          ...pinnedResults.map<CompareResultCandidate>((p) => ({
+            id: p.id,
+            label: `固定 · ${p.title}`,
+            result: p.set
+          }))
+        ]}
       />
     </div>
   );
