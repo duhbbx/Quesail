@@ -643,6 +643,24 @@ void testUnnestScalarProjection() {
           "HepUnnestScalarProjection must rewrite scalar MAX subquery to LEFT JOIN");
     check(opt::generatePlanSql(res.logical, res.heuristicRoot).ok(),
           "Unnested MAX scalar projection generatePlanSql failed");
+    const auto flat = opt::renderMultiBlockRelSql(
+        res.logical, res.heuristicRoot, {sc::Dialect::PostgreSQL, sc::SqlExtension::None});
+    check(flat.ok() &&
+              flat.sql.find("LEFT JOIN") != std::string::npos &&
+              flat.sql.find("GROUP BY") != std::string::npos &&
+              flat.sql.find("MAX(") != std::string::npos &&
+              flat.sql.find("sub1") != std::string::npos &&
+              flat.sql.find("\"u\".\"user_id\"") == std::string::npos,
+          "renderMultiBlockRelSql must emit clean flat LEFT JOIN SQL for MAX scalar unnest: " + flat.sql);
+    const auto flatComp = sc::compile(
+        sc::Dialect::PostgreSQL, flat.sql, {}, &cat, {"app", "public", sc::Dialect::PostgreSQL});
+    check(flatComp && flatComp->ok(),
+          "Rendered flat MAX scalar unnest SQL failed to compile: " + flat.sql);
+    const auto flatOut = opt::interpretWithRelations(flatComp->model, data, {});
+    check(flatOut.ok() && flatOut.rows.size() == 2 &&
+              std::get<std::int64_t>(flatOut.rows[0][1]) == 250 &&
+              std::holds_alternative<std::monostate>(flatOut.rows[1][1]),
+          "Rendered flat MAX scalar unnest SQL row mismatch: " + flat.sql);
     const auto out = opt::interpretWithRelations(comp->model, data, {});
     check(out.ok() && out.rows.size() == 2 &&
               std::get<std::int64_t>(out.rows[0][1]) == 250 &&
@@ -671,6 +689,24 @@ void testUnnestScalarProjection() {
           "HepUnnestScalarProjection must rewrite scalar COUNT(*) subquery to LEFT JOIN");
     check(opt::generatePlanSql(res.logical, res.heuristicRoot).ok(),
           "Unnested COUNT(*) scalar projection generatePlanSql failed");
+    const auto flat = opt::renderMultiBlockRelSql(
+        res.logical, res.heuristicRoot, {sc::Dialect::PostgreSQL, sc::SqlExtension::None});
+    check(flat.ok() &&
+              flat.sql.find("LEFT JOIN") != std::string::npos &&
+              flat.sql.find("GROUP BY") != std::string::npos &&
+              flat.sql.find("COUNT(*)") != std::string::npos &&
+              flat.sql.find("CASE WHEN") != std::string::npos &&
+              flat.sql.find("sub1") != std::string::npos,
+          "renderMultiBlockRelSql must emit clean flat LEFT JOIN SQL for COUNT(*) scalar unnest: " + flat.sql);
+    const auto flatComp = sc::compile(
+        sc::Dialect::PostgreSQL, flat.sql, {}, &cat, {"app", "public", sc::Dialect::PostgreSQL});
+    check(flatComp && flatComp->ok(),
+          "Rendered flat COUNT(*) scalar unnest SQL failed to compile: " + flat.sql);
+    const auto flatOut = opt::interpretWithRelations(flatComp->model, data, {});
+    check(flatOut.ok() && flatOut.rows.size() == 2 &&
+              std::get<std::int64_t>(flatOut.rows[0][1]) == 2 &&
+              std::get<std::int64_t>(flatOut.rows[1][1]) == 0,
+          "Rendered flat COUNT(*) scalar unnest SQL row mismatch: " + flat.sql);
     const auto out = opt::interpretWithRelations(comp->model, data, {});
     check(out.ok() && out.rows.size() == 2 &&
               std::get<std::int64_t>(out.rows[0][1]) == 2 &&
@@ -693,6 +729,12 @@ void testOptimizerRewriteQuickFix() {
         !d.quickFixes.front().edits.empty()) {
       const auto &repl = d.quickFixes.front().edits.front().replacement;
       if (repl.find("LEFT JOIN") != std::string::npos) {
+        check(repl.find("GROUP BY") != std::string::npos &&
+                  repl.find("MAX(") != std::string::npos &&
+                  repl.find("sub1") != std::string::npos &&
+                  repl.find("\"r1\"") == std::string::npos &&
+                  repl.find("FROM (SELECT") == std::string::npos,
+              "QSQL049 quick-fix should emit clean flat RelToSql LEFT JOIN rewrite: " + repl);
         const auto recomp = sc::compile(sc::Dialect::PostgreSQL, repl, {}, &cat, ns);
         check(recomp && recomp->ok(),
               "QSQL049 quick-fix replacement SQL failed to re-compile: " + repl);

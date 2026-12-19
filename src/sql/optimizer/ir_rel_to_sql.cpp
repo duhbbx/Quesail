@@ -20,8 +20,28 @@ struct MultiBlockCtx {
   OptimizerDialectPolicy policy;
   std::unordered_map<compiler::QueryId, std::string> cteNameByQuery;
   std::unordered_map<RelId, std::string> wrappedAliasByRel;
+  std::unordered_map<std::string, std::string> derivedColAlias;
   int subAliasSeq = 0;
   std::string errorMsg;
+
+  static std::string derivedColKey(const ColumnRef &col) {
+    return std::to_string(col.query) + ":" + std::to_string(col.table) + ":" + upperStr(col.name);
+  }
+
+  void registerDerivedOutputs(const std::vector<ColumnRef> &outputs, const std::string &alias) {
+    if (alias.empty()) return;
+    for (const auto &col : outputs) {
+      if (!col.name.empty())
+        derivedColAlias[derivedColKey(col)] = alias;
+    }
+  }
+
+  std::string resolveDerivedCol(const ColumnRef &col) const {
+    if (col.name.empty()) return {};
+    auto it = derivedColAlias.find(derivedColKey(col));
+    if (it == derivedColAlias.end()) return {};
+    return policy.quoteIdentifier(it->second) + "." + policy.quoteIdentifier(col.name);
+  }
 
   const RelNode &nodeAt(RelId id) const { return plan.nodes.at(id); }
 
@@ -50,7 +70,14 @@ struct MultiBlockCtx {
   std::string renderBoundRex(const compiler::ModelStatement &q, RexId rid,
                              const std::vector<ColumnRef> &scopeOutputs,
                              bool qualifyCols) const {
-    return renderBoundRexSql(plan, q, rid, scopeOutputs, policy, qualifyCols);
+    if (!rid || plan.rex.containsModelRef(rid)) return {};
+    auto resolve = [&](std::size_t ord) -> std::string {
+      if (ord >= scopeOutputs.size()) return policy.quoteIdentifier("col");
+      std::string derived = resolveDerivedCol(scopeOutputs[ord]);
+      if (!derived.empty()) return derived;
+      return ir_render_detail::resolveColumnRefSql(q, scopeOutputs[ord], policy, qualifyCols);
+    };
+    return renderRexDialectSql(plan.rex, rid, policy, resolve, nullptr);
   }
 
   std::string renderAstCallOrWindow(const compiler::ModelStatement &q,
@@ -181,6 +208,7 @@ struct MultiBlockCtx {
           UnboundEnv uenv;
           uenv.ctx.dialect = {plan.program.sourceDialect, plan.program.sourceExtension};
           uenv.ctx.unknownAsFalse = true;
+          uenv.resolveColOverride = [this](const ColumnRef &col) { return resolveDerivedCol(col); };
           for (const auto &pref : n.predicates) {
             const RexId r = uenv.lowerAst(plan, q, pref.expression, policy, true);
             if (!r) {
@@ -242,6 +270,8 @@ struct MultiBlockCtx {
         err = innerErr;
         return {};
       }
+      registerDerivedOutputs(n.outputs, alias);
+      registerDerivedOutputs(nodeAt(n.inputs[0]).outputs, alias);
       return "(" + subSql + ")" + formatAliasSuffix(alias);
     }
 
@@ -277,6 +307,7 @@ struct MultiBlockCtx {
     }
     const std::string alias = nextSubAlias();
     wrappedAliasByRel[id] = alias;
+    registerDerivedOutputs(nodeAt(id).outputs, alias);
     return "(" + subSql + ")" + formatAliasSuffix(alias);
   }
 
@@ -485,6 +516,16 @@ struct MultiBlockCtx {
       }
     }
 
+    struct DerivedScopeGuard {
+      std::unordered_map<std::string, std::string> &target;
+      std::unordered_map<std::string, std::string> saved;
+      explicit DerivedScopeGuard(std::unordered_map<std::string, std::string> &m)
+          : target(m), saved(std::move(m)) {
+        target.clear();
+      }
+      ~DerivedScopeGuard() { target = std::move(saved); }
+    } derivedGuard(derivedColAlias);
+
     std::size_t leafCount = 0;
     const std::string fromBody = renderFromRel(cur, q, leafCount, err);
     if (fromBody.empty()) return {};
@@ -494,6 +535,7 @@ struct MultiBlockCtx {
     UnboundEnv uenv;
     uenv.ctx.dialect = {plan.program.sourceDialect, plan.program.sourceExtension};
     uenv.ctx.unknownAsFalse = true;
+    uenv.resolveColOverride = [this](const ColumnRef &col) { return resolveDerivedCol(col); };
 
     const std::vector<ColumnRef> emptyCols;
     const auto &projInputCols =
@@ -501,43 +543,118 @@ struct MultiBlockCtx {
             ? nodeAt(projectNode->inputs[0]).outputs
             : emptyCols;
 
-    std::vector<std::string> selectItems;
-    std::vector<std::string> projExprOnly;
-    for (std::size_t i = 0; i < q.projections.size(); ++i) {
-      const auto &p = q.projections[i];
+    bool hasWildcardProjection = false;
+    for (const auto &p : q.projections) {
       if (!p.excludedColumns.empty() || !p.replacements.empty() || !p.renames.empty()) {
         err = "wildcard modifiers require PlanRenderer";
         return {};
       }
-      const auto &pe = q.expressions.at(p.expression);
-      std::string exprSql;
-      if (pe.kind == compiler::ExprKind::Star) {
-        exprSql = (pe.name.size() >= 2)
-                      ? (policy.quoteIdentifier(pe.name[pe.name.size() - 2]) + ".*")
-                      : "*";
-        selectItems.push_back(exprSql);
+      if (p.expression < q.expressions.size() &&
+          q.expressions[p.expression].kind == compiler::ExprKind::Star) {
+        hasWildcardProjection = true;
+      }
+    }
+
+    std::vector<std::string> selectItems;
+    std::vector<std::string> projExprOnly;
+    if (projectNode != nullptr && !projectNode->keys.empty() &&
+        projectNode->keys.size() == projectNode->outputs.size() && !hasWildcardProjection) {
+      for (std::size_t i = 0; i < projectNode->keys.size(); ++i) {
+        const auto &kref = projectNode->keys[i];
+        if (!kref.query || kref.query > plan.program.queries.size()) {
+          err = "invalid projection query binding";
+          return {};
+        }
+        const auto &keyQ = plan.program.queries[kref.query - 1];
+        if (!kref.expression || kref.expression >= keyQ.expressions.size()) {
+          err = "invalid projection expression binding";
+          return {};
+        }
+        const auto &pe = keyQ.expressions[kref.expression];
+        std::string exprSql;
+        if (pe.kind == compiler::ExprKind::Star) {
+          exprSql = (pe.name.size() >= 2)
+                        ? (policy.quoteIdentifier(pe.name[pe.name.size() - 2]) + ".*")
+                        : "*";
+          selectItems.push_back(exprSql);
+          projExprOnly.push_back(exprSql);
+          continue;
+        }
+        const bool isCountCall =
+            pe.kind == compiler::ExprKind::Call && !pe.name.empty() &&
+            upperStr(pe.name.back()) == "COUNT";
+        if (keyQ.id == q.id && q.catalogChecked && i < projectNode->rexKeys.size() &&
+            !plan.rex.containsModelRef(projectNode->rexKeys[i]) &&
+            pe.kind != compiler::ExprKind::Window && !isCountCall) {
+          exprSql = renderBoundRex(q, projectNode->rexKeys[i], projInputCols, qualifyCols);
+        }
+        if (exprSql.empty()) {
+          exprSql = renderAstCallOrWindow(keyQ, kref.expression, uenv, qualifyCols);
+        }
+        if (exprSql.empty()) {
+          err = "projection unsupported in RelToSql";
+          return {};
+        }
         projExprOnly.push_back(exprSql);
-        continue;
+        std::string alias;
+        if (projectNode->keys.size() == q.projections.size() && i < q.projections.size() &&
+            !q.projections[i].alias.empty()) {
+          alias = q.projections[i].alias;
+        } else if (!topLevel) {
+          const std::string &outName = projectNode->outputs[i].name;
+          if (!outName.empty() && outName != "expression") {
+            if (pe.kind != compiler::ExprKind::Name) {
+              alias = outName;
+            } else {
+              std::string bareColName = pe.name.empty() ? std::string{} : pe.name.back();
+              if (pe.binding && pe.binding->scope == keyQ.id &&
+                  pe.binding->table < keyQ.tables.size()) {
+                const auto &tbl = keyQ.tables[pe.binding->table];
+                if (tbl.definition && pe.binding->column < tbl.definition->columns.size())
+                  bareColName = tbl.definition->columns[pe.binding->column].name;
+              }
+              if (outName != bareColName)
+                alias = outName;
+            }
+          }
+        }
+        if (!alias.empty())
+          exprSql += " AS " + policy.quoteIdentifier(alias);
+        selectItems.push_back(std::move(exprSql));
       }
-      const bool isCountCall =
-          pe.kind == compiler::ExprKind::Call && !pe.name.empty() &&
-          upperStr(pe.name.back()) == "COUNT";
-      if (q.catalogChecked && projectNode && i < projectNode->rexKeys.size() &&
-          !plan.rex.containsModelRef(projectNode->rexKeys[i]) &&
-          pe.kind != compiler::ExprKind::Window && !isCountCall) {
-        exprSql = renderBoundRex(q, projectNode->rexKeys[i], projInputCols, qualifyCols);
+    } else {
+      for (std::size_t i = 0; i < q.projections.size(); ++i) {
+        const auto &p = q.projections[i];
+        const auto &pe = q.expressions.at(p.expression);
+        std::string exprSql;
+        if (pe.kind == compiler::ExprKind::Star) {
+          exprSql = (pe.name.size() >= 2)
+                        ? (policy.quoteIdentifier(pe.name[pe.name.size() - 2]) + ".*")
+                        : "*";
+          selectItems.push_back(exprSql);
+          projExprOnly.push_back(exprSql);
+          continue;
+        }
+        const bool isCountCall =
+            pe.kind == compiler::ExprKind::Call && !pe.name.empty() &&
+            upperStr(pe.name.back()) == "COUNT";
+        if (q.catalogChecked && projectNode && i < projectNode->rexKeys.size() &&
+            !plan.rex.containsModelRef(projectNode->rexKeys[i]) &&
+            pe.kind != compiler::ExprKind::Window && !isCountCall) {
+          exprSql = renderBoundRex(q, projectNode->rexKeys[i], projInputCols, qualifyCols);
+        }
+        if (exprSql.empty()) {
+          exprSql = renderAstCallOrWindow(q, p.expression, uenv, qualifyCols);
+        }
+        if (exprSql.empty()) {
+          err = "projection unsupported in RelToSql";
+          return {};
+        }
+        projExprOnly.push_back(exprSql);
+        if (!p.alias.empty())
+          exprSql += " AS " + policy.quoteIdentifier(p.alias);
+        selectItems.push_back(std::move(exprSql));
       }
-      if (exprSql.empty()) {
-        exprSql = renderAstCallOrWindow(q, p.expression, uenv, qualifyCols);
-      }
-      if (exprSql.empty()) {
-        err = "projection unsupported in RelToSql";
-        return {};
-      }
-      projExprOnly.push_back(exprSql);
-      if (!p.alias.empty())
-        exprSql += " AS " + policy.quoteIdentifier(p.alias);
-      selectItems.push_back(std::move(exprSql));
     }
     if (selectItems.empty()) {
       err = "empty SELECT list";

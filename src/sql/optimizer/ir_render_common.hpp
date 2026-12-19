@@ -7,6 +7,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -112,7 +113,7 @@ inline std::string resolveColumnRefSql(const compiler::ModelStatement &q,
                                        const OptimizerDialectPolicy &policy,
                                        bool qualify) {
   std::string tableIdent;
-  if (col.table < q.tables.size()) {
+  if (col.query == q.id && col.table < q.tables.size()) {
     const auto &tbl = q.tables[col.table];
     if (!tbl.alias.empty()) tableIdent = tbl.alias;
     else if (qualify && !tbl.name.empty()) tableIdent = tbl.name.back();
@@ -141,6 +142,7 @@ struct UnboundRexEnv {
   RexSimplifyContext ctx;
   std::vector<std::string> colSql;
   std::unordered_map<std::string, std::size_t> keyToOrd;
+  std::function<std::string(const ColumnRef &)> resolveColOverride;
 
   std::size_t internCol(const compiler::ModelStatement &q,
                         const compiler::ModelExpression &e,
@@ -148,22 +150,32 @@ struct UnboundRexEnv {
                         bool qualifyWithTable) {
     std::string qual;
     std::string colName = e.name.empty() ? std::string{"col"} : e.name.back();
-    if (e.binding && e.binding->scope == q.id && e.binding->table < q.tables.size()) {
-      const auto &tbl = q.tables[e.binding->table];
-      if (!tbl.alias.empty()) qual = tbl.alias;
-      else if (qualifyWithTable && !tbl.name.empty()) qual = tbl.name.back();
-      if (tbl.definition && e.binding->column < tbl.definition->columns.size())
-        colName = tbl.definition->columns[e.binding->column].name;
+    std::string overrideSql;
+    if (e.binding) {
+      if (e.binding->scope == q.id && e.binding->table < q.tables.size()) {
+        const auto &tbl = q.tables[e.binding->table];
+        if (!tbl.alias.empty()) qual = tbl.alias;
+        else if (qualifyWithTable && !tbl.name.empty()) qual = tbl.name.back();
+        if (tbl.definition && e.binding->column < tbl.definition->columns.size())
+          colName = tbl.definition->columns[e.binding->column].name;
+      }
+      if (resolveColOverride) {
+        overrideSql = resolveColOverride(ColumnRef{e.binding->scope, e.binding->table, colName});
+      }
     } else if (e.name.size() >= 2) {
       qual = e.name[e.name.size() - 2];
     }
-    const std::string key = upperStr(qual) + "." + upperStr(colName);
+    const std::string key = !overrideSql.empty()
+                                ? ("@:" + upperStr(overrideSql))
+                                : (upperStr(qual) + "." + upperStr(colName));
     auto it = keyToOrd.find(key);
     if (it != keyToOrd.end()) return it->second;
     const std::size_t ord = colSql.size();
-    colSql.push_back(qual.empty()
-                         ? policy.quoteIdentifier(colName)
-                         : (policy.quoteIdentifier(qual) + "." + policy.quoteIdentifier(colName)));
+    colSql.push_back(!overrideSql.empty()
+                         ? overrideSql
+                         : (qual.empty()
+                                ? policy.quoteIdentifier(colName)
+                                : (policy.quoteIdentifier(qual) + "." + policy.quoteIdentifier(colName))));
     ctx.nonNullInputs.push_back(false);
     ctx.inputTypes.push_back(compiler::TypeFamily::Unknown);
     keyToOrd.emplace(key, ord);
@@ -369,7 +381,7 @@ struct UnboundRexEnv {
       return arena.add(std::move(n));
     }
     case EK::Case: {
-      if (e.operands.size() < 2 || !e.value.empty()) return 0;
+      if (e.operands.size() < 2 || (!e.value.empty() && e.value != "searched")) return 0;
       std::vector<RexId> args;
       args.reserve(e.operands.size());
       for (const auto opId : e.operands) {
