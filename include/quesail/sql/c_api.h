@@ -1,0 +1,49 @@
+#ifndef QUESAIL_SQL_C_API_H
+#define QUESAIL_SQL_C_API_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#if defined(_WIN32)
+#  if defined(QUESAIL_SQL_C_EXPORTS)
+#    define QUESAIL_SQL_C_API __declspec(dllexport)
+#  else
+#    define QUESAIL_SQL_C_API __declspec(dllimport)
+#  endif
+#elif defined(__GNUC__) || defined(__clang__)
+#  define QUESAIL_SQL_C_API __attribute__((visibility("default")))
+#else
+#  define QUESAIL_SQL_C_API
+#endif
+
+#define QUESAIL_SQL_C_ABI_VERSION 1u
+
+/** Returns QUESAIL_SQL_C_ABI_VERSION for runtime compatibility checks. */
+QUESAIL_SQL_C_API uint32_t quesail_sql_abi_version(void);
+
+/** Frees any UTF-8 JSON string returned by quesail_sql_* functions. NULL-safe. */
+QUESAIL_SQL_C_API void quesail_sql_free(char *ptr);
+
+/**
+ * Generic stateless JSON dispatcher.
+ * Supported ops: "parse_cst" (aliases: "parse", "parse/cst", "cst"),
+ * "lint", "format", "complete", "convert", "optimize", "explain_feedback".
+ */
+QUESAIL_SQL_C_API char *quesail_sql_invoke(const char *op, const char *request_json);
+
+QUESAIL_SQL_C_API char *quesail_sql_parse_cst(const char *request_json);
+QUESAIL_SQL_C_API char *quesail_sql_lint(const char *request_json);
+QUESAIL_SQL_C_API char *quesail_sql_format(const char *request_json);
+QUESAIL_SQL_C_API char *quesail_sql_complete(const char *request_json);
+QUESAIL_SQL_C_API char *quesail_sql_convert(const char *request_json);
+QUESAIL_SQL_C_API char *quesail_sql_optimize(const char *request_json);
+QUESAIL_SQL_C_API char *quesail_sql_explain_feedback(const char *request_json);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* QUESAIL_SQL_C_API_H */

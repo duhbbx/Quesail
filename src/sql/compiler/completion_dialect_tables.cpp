@@ -180,25 +180,7 @@ void Completer::snippets() {
         !qualifier.empty())
       return;
     postgresDistanceSnippet();
-    if (expect == Expect::Expression && !before.empty()) {
-      for (std::size_t idx = before.size(); idx > 0; --idx) {
-        if (before[idx - 1].kind == TokenKind::Comment) continue;
-        if (before[idx - 1].kind == TokenKind::Word) {
-          const auto kw = fold(before[idx - 1].value);
-          if (kw == "LIKE" || kw == "ILIKE") {
-            const auto next = nextCompletionToken();
-            const bool literalFollows = next != tokens.end() &&
-                (next->kind == TokenKind::String || next->kind == TokenKind::BinaryLiteral);
-            if (!literalFollows) {
-              const char q = (dialect == Dialect::Access || dialect == Dialect::CouchbaseSql) ? '"' : '\'';
-              const std::string tpl = std::string(1, q) + "%%" + q;
-              add(tpl, tpl, "LIKE pattern wildcard", CompletionKind::Snippet, 168, 2);
-            }
-          }
-        }
-        break;
-      }
-    }
+    // LIKE/ILIKE wildcard snippet is now provided by LikeWildcardSnippetProvider.
     // Expand the exact abbreviation at a statement boundary only. Never
     // replace the remainder of a longer identifier or an existing SQL clause.
     if (expect == Expect::Statement && !routineHeader && !prefix.empty() &&
@@ -325,14 +307,14 @@ void Completer::snippets() {
       item("MACRO", "MACRO object_name (p_value) AS p_value;");
       item("FUNCTION", "FUNCTION object_name (p_value) AS p_value;");
     }
-    if(dialect==Dialect::PostgreSQL || dialect==Dialect::Oracle || dialect==Dialect::SQLServer)
+    if (dialectSpecFor({dialect, options.language.extension}).supportsSequenceObject)
       item("SEQUENCE","SEQUENCE object_name START WITH 1 INCREMENT BY 1;");
-    if(dialect==Dialect::PostgreSQL || dialect==Dialect::Oracle)
+    if (dialect==Dialect::PostgreSQL || dialect==Dialect::Oracle)
       item("MATERIALIZED VIEW","MATERIALIZED VIEW object_name AS\nSELECT column_name\nFROM table_name;");
-    if(mysql(dialect) || dialect==Dialect::PostgreSQL || dialect==Dialect::SQLServer)
+    if (mysql(dialect) || dialect==Dialect::PostgreSQL || dialect==Dialect::SQLServer) {
       item("DATABASE","DATABASE object_name;");
-    if(mysql(dialect) || dialect==Dialect::PostgreSQL || dialect==Dialect::SQLServer)
       item("SCHEMA","SCHEMA object_name;");
+    }
 
     if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::OceanBaseTableGroup)) {
       const bool sharding = featureStatus(dialect, options.language,

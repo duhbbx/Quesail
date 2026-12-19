@@ -45,7 +45,18 @@ void EditorSqlTools::open(QWidget &pane, const SqlEditor &editor, EditorSqlTool 
     if (tool == EditorSqlTool::Convert)
         showSqlConversion(&pane, context.dialect, sqlText, context, snapshot, settings_.formatting,
                           output, kind, versions);
-    else
+    else {
+        std::optional<quesail::ConnectionProfile> liveProfile;
+        if (found != profiles_.cend()) {
+            quesail::ConnectionProfile runtime = *found;
+            runtime.database = database.isEmpty() ||
+                               found->driver == quesail::DatabaseKind::SQLite ||
+                               quesail::usesOracleSql(found->driver)
+                                   ? found->database : database;
+            liveProfile = std::move(runtime);
+        }
         showSqlOptimization(&pane, context.dialect, sqlText, context, snapshot, storePath_,
-                            statisticsKey, settings_, output, kind, versions);
+                            statisticsKey, settings_, output, kind, versions,
+                            std::move(liveProfile));
+    }
 }

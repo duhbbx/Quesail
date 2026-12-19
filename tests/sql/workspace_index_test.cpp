@@ -416,6 +416,40 @@ void testCrossTabDeclarationInvalidation() {
   WS_REQUIRE(affected[0] == "tab://consumer.sql");
 }
 
+void testTriggerExportImportAndColumnRename() {
+  SqlWorkspaceStubIndex ws;
+  WS_REQUIRE(ws.upsertDocument("db://p1/main/public/view/v_orders",
+                               WorkspaceDocKind::DatabaseView, Dialect::PostgreSQL,
+                               "CREATE VIEW v_orders AS SELECT o.id, o.total_amt FROM orders o;"));
+  WS_REQUIRE(ws.upsertDocument("db://p1/main/public/trigger/trg_orders",
+                               WorkspaceDocKind::DatabaseTrigger, Dialect::PostgreSQL,
+                               "CREATE TRIGGER trg_orders AFTER INSERT ON orders FOR EACH ROW EXECUTE FUNCTION fn_audit();"));
+  WS_REQUIRE(ws.upsertDocument("tab://q1",
+                               WorkspaceDocKind::QueryTab, Dialect::PostgreSQL,
+                               "SELECT o.total_amt FROM orders o WHERE o.total_amt > 10;"));
+
+  const auto exported = ws.exportRecords();
+  WS_REQUIRE(exported.size() == 3);
+  bool sawTrigger = false;
+  for (const auto &r : exported) {
+    if (r.docKind == WorkspaceDocKind::DatabaseTrigger) sawTrigger = true;
+  }
+  WS_REQUIRE(sawTrigger);
+
+  SqlWorkspaceStubIndex restored;
+  restored.importRecords(exported);
+  WS_REQUIRE(restored.documentCount() == 3);
+
+  const auto colPlan = restored.computeWorkspaceColumnRename("orders", "total_amt", "gross_amt");
+  WS_REQUIRE(colPlan.ok);
+  WS_REQUIRE(colPlan.totalReplacements >= 2);
+  WS_REQUIRE(!colPlan.hasConflicts());
+
+  // Conflict: column `id` already exists on `orders`
+  const auto conflict = restored.computeWorkspaceColumnRename("orders", "total_amt", "id");
+  WS_REQUIRE(conflict.ok && conflict.hasConflicts());
+}
+
 } // namespace
 
 int main() {
@@ -424,6 +458,7 @@ int main() {
   testPhase42PersistentWorkspaceStubIndex();
   testPhase50SchemaMigrationDdlPlanning();
   testCrossTabDeclarationInvalidation();
+  testTriggerExportImportAndColumnRename();
   std::cout << "quesail-sql-workspace-index-tests (Phases 25-53) passed\n";
   return 0;
 }

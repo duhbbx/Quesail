@@ -1745,8 +1745,7 @@ void Completer::grammar() {
       return;
     }
     auto last = fold(before.back().value);
-    std::string previous =
-        before.size() > 1 ? fold(before[before.size() - 2].value) : "";
+    std::string previous = before.size() > 1 ? fold(before[before.size() - 2].value) : "";
     if (routineHeader && (mysql(dialect) || dialect == Dialect::SQLServer) &&
         last == "SET" && before.back().kind == TokenKind::Word && before.size() > 1 &&
         boundary(before[before.size() - 2])) {
@@ -1781,7 +1780,7 @@ void Completer::grammar() {
           u == "JOIN" || (dialect == Dialect::SQLServer && u == "APPLY") || u == "TABLE" ||
           u == "SET" || u == "VALUES" || u == "RETURNING" ||
           u == "CALL" || u == "EXEC" || u == "EXECUTE" ||
-          ((dialect == Dialect::Exasol || dialect == Dialect::Oracle) &&
+          (dialectSpecFor({dialect, options.language.extension}).supportsHierarchyClauses &&
            ((u == "START" && wordAt(before, i + 1, "WITH")) ||
             (u == "CONNECT" && wordAt(before, i + 1, "BY")))))
         clause = u;

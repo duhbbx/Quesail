@@ -1,5 +1,6 @@
 #include "quesail/sql/optimizer/rel_metadata.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/optimizer/rex_ir_helpers.hpp"
 #include "optimizer_internal.hpp"
 #include <algorithm>
 #include <array>
@@ -466,25 +467,34 @@ struct RelMetadataQuery::Impl {
       return ordinal+(node.withOrdinality?2:1)<node.outputs.size()?sameInput():ColumnLineage{};
     case RelKind::Aggregate:
       if (node.distinct) return sameInput();
-      if (!node.groupingSets.empty()) return {};
+      if (!node.groupingSets.empty() || !node.rexGroupingSets.empty()) return {};
+      if (node.keys.empty() && !node.rexKeys.empty() && !node.inputs.empty()) {
+        for (const RexId rk : node.rexKeys)
+          if (const auto k = rexResolveColumn(plan.rex, rk, plan.nodes.at(node.inputs.front()).outputs); k && equal(*k, column)) return sameInput();
+        return {};
+      }
       for (auto ref : node.keys) {
-        const auto &e = modelExpression(plan, ref);
-        const auto &query = modelQuery(plan, ref.query);
-        if (e.outputColumn && *e.outputColumn < query.projections.size())
-          ref.expression = query.projections[*e.outputColumn].expression;
-        const auto key = boundScalarColumn(plan, ref);
-        if (key && equal(*key, column)) return sameInput();
+        const auto &e = modelExpression(plan, ref); const auto &q = modelQuery(plan, ref.query);
+        if (e.outputColumn && *e.outputColumn < q.projections.size()) ref.expression = q.projections[*e.outputColumn].expression;
+        if (const auto key = boundScalarColumn(plan, ref); key && equal(*key, column)) return sameInput();
       }
       return {};
     case RelKind::Calc:
-      if (node.keys.empty()) return sameInput();
+      if (node.keys.empty() && node.rexKeys.empty()) return sameInput();
       [[fallthrough]];
     case RelKind::Project:
       if (node.inputs.empty()) return {};
-      if (node.keys.size() == 1 && modelExpression(plan, node.keys.front()).kind == ExprKind::Star)
-        return sameInput();
-      if (node.keys.size() != node.outputs.size() ||
-          modelExpression(plan, node.keys[ordinal]).kind == ExprKind::Star) return {};
+      if (node.keys.empty() && node.rexKeys.size() == node.outputs.size()) {
+        std::vector<std::size_t> ords;
+        if (!rexCollectInputOrdinals(plan.rex, node.rexKeys[ordinal], ords)) return {};
+        if (ords.empty()) return {true, {}};
+        const bool derived = plan.rex.get(node.rexKeys[ordinal]).kind != RexKind::InputRef;
+        ColumnLineage out{true, {}};
+        for (const std::size_t ord : ords) mergeOrigins(out, lineage(node.inputs.front(), ord, depth + 1), derived);
+        return out;
+      }
+      if (node.keys.size() == 1 && modelExpression(plan, node.keys.front()).kind == ExprKind::Star) return sameInput();
+      if (node.keys.size() != node.outputs.size() || modelExpression(plan, node.keys[ordinal]).kind == ExprKind::Star) return {};
       return expressionLineage(node.keys[ordinal], node.inputs.front(), depth + 1);
     case RelKind::Rename:
       if (node.inputs.size() != 1 || plan.nodes.at(node.inputs.front()).outputs.size() != node.outputs.size())
@@ -774,18 +784,12 @@ struct RelMetadataQuery::Impl {
         return {};
       }
       const auto &expr = modelExpression(plan, ref);
-      if (expr.kind == ExprKind::Binary && expr.operands.size() == 2 &&
-          (expr.value == "AND" || expr.value == "OR")) {
-        auto left = visit(visit, {ref.query, expr.operands[0]}, depth + 1);
-        auto right = visit(visit, {ref.query, expr.operands[1]}, depth + 1);
-        return combine(std::move(left), std::move(right), expr.value == "AND");
-      }
-      PredicateFacts result;
-      std::optional<ExpressionRef> nullTest;
-      bool testsNull=false;
+      if (expr.kind == ExprKind::Binary && expr.operands.size() == 2 && (expr.value == "AND" || expr.value == "OR"))
+        return combine(visit(visit, {ref.query, expr.operands[0]}, depth + 1),
+                       visit(visit, {ref.query, expr.operands[1]}, depth + 1), expr.value == "AND");
+      PredicateFacts result; std::optional<ExpressionRef> nullTest; bool testsNull = false;
       if (expr.kind==ExprKind::IsNull && expr.value=="IS NULL" && expr.operands.size()==1) {
-        nullTest=ExpressionRef{ref.query,expr.operands.front()};
-        testsNull=true;
+        nullTest=ExpressionRef{ref.query,expr.operands.front()}; testsNull=true;
       } else if (expr.kind==ExprKind::Binary && expr.operands.size()==2 &&
                  (expr.value=="IS DISTINCT FROM" || expr.value=="IS NOT DISTINCT FROM")) {
         const ExpressionRef left{ref.query,expr.operands[0]}, right{ref.query,expr.operands[1]};
@@ -794,34 +798,20 @@ struct RelMetadataQuery::Impl {
         testsNull=expr.value=="IS NOT DISTINCT FROM";
       }
       if (nullTest) {
-        const auto argument=*nullTest;
-        const auto column=boundScalarColumn(plan,argument);
-        const auto &type=plan.program.types.get(modelExpression(plan,argument).sqlType);
-        if (column && !postgresGroupingType(type).empty()) {
-          const auto known=available.find(key(*column));
-          if (known!=available.end()) {
-            if (testsNull) {
-              if (guaranteedNonNull.count(*known)) return contradiction();
-              result.isNull.insert(*known);
-            } else result.nonNull.insert(*known);
-          }
+        const auto col=boundScalarColumn(plan,*nullTest);
+        const auto &type=plan.program.types.get(modelExpression(plan,*nullTest).sqlType);
+        if (col && !postgresGroupingType(type).empty()) if (const auto k=available.find(key(*col)); k!=available.end()) {
+          if (testsNull) { if (guaranteedNonNull.count(*k)) return contradiction(); result.isNull.insert(*k); }
+          else result.nonNull.insert(*k);
         }
         return result;
       }
-      if (auto comparison=integerPredicate(plan,ref)) {
-        const auto known=available.find(key(comparison->column));
-        if (known!=available.end()) {
-          if (comparison->ranges.empty())
-            return contradiction();
-          result.nonNull.insert(*known);
-          result.ranges.emplace(*known,std::move(comparison->ranges));
-          return result;
-        }
+      if (auto cmp=integerPredicate(plan,ref)) if (const auto k=available.find(key(cmp->column)); k!=available.end()) {
+        if (cmp->ranges.empty()) return contradiction();
+        result.nonNull.insert(*k); result.ranges.emplace(*k,std::move(cmp->ranges)); return result;
       }
       if (const auto fields=totalPredicateColumns(plan,ref))
-        for (const auto &field:*fields)
-          if (const auto known=available.find(key(field));known!=available.end())
-            result.nonNull.insert(*known);
+        for (const auto &f:*fields) if (const auto k=available.find(key(f)); k!=available.end()) result.nonNull.insert(*k);
       return result;
     };
     PredicateFacts proof;
@@ -833,7 +823,17 @@ struct RelMetadataQuery::Impl {
         guaranteedNonNull.insert(*name);
       }
     output.integerDomains.reset();
-    for (const auto predicate : filter.predicates) {
+    if (filter.predicates.empty() && !filter.rexPredicates.empty()) {
+      for (const RexId rid : filter.rexPredicates) {
+        const auto rf = rexExtractNullFacts(plan.rex, rid, input.outputs);
+        if (rf.impossible) { proof.impossible = true; break; }
+        for (const auto &c : rf.isNull) if (const auto k = available.find(key(c)); k != available.end()) {
+          if (guaranteedNonNull.count(*k)) proof.impossible = true; else proof.isNull.insert(*k);
+        }
+        for (const auto &c : rf.nonNull) if (const auto k = available.find(key(c)); k != available.end()) proof.nonNull.insert(*k);
+        if (proof.impossible) break;
+      }
+    } else for (const auto predicate : filter.predicates) {
       auto facts = whenTrue(whenTrue, predicate, 0);
       if (state != MetadataStatus::Ready) return false;
       proof = combine(std::move(proof), std::move(facts), true);

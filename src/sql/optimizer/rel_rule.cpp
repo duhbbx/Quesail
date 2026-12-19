@@ -1,5 +1,6 @@
 #include "quesail/sql/optimizer/rel_rule.hpp"
 #include "quesail/sql/optimizer/rex_equivalence.hpp"
+#include "quesail/sql/optimizer/rex_ir_helpers.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -438,6 +439,251 @@ void registerBuiltinDeclarativeRules(RelRuleRegistry &registry) {
         simplified.distinct = false;
         simplified.outputs = left.outputs;
         return defaultAppend(ctx, std::move(simplified));
+      },
+  });
+
+  // 6. DeclarativeFilterDropTrue: remove constant TRUE Rex predicates; collapse empty Filter
+  registry.registerRule({
+      "DeclarativeFilterDropTrue",
+      "predicate",
+      "声明式规则移除恒为 TRUE 的纯 Rex 过滤条件并消除空 Filter",
+      RelPattern::op(RelKind::Filter, {RelPattern::any()}, true)
+          .where([](const LogicalPlan &p, RelId id) {
+            const auto &flt = p.nodes[id];
+            const auto &child = p.nodes[flt.inputs[0]];
+            return flt.predicates.empty() && !flt.rexPredicates.empty() &&
+                   sameOutputShape(flt.outputs, child.outputs);
+          }),
+      true,
+      [](RelRuleContext &ctx, const RelMatch &m) -> RelId {
+        const auto &flt = ctx.plan.nodes[m.captures[0]];
+        RexSimplifyContext sctx;
+        sctx.unknownAsFalse = true;
+        sctx.dialect = {ctx.plan.program.sourceDialect, ctx.plan.program.sourceExtension};
+        std::vector<RexId> kept;
+        kept.reserve(flt.rexPredicates.size());
+        bool changed = false;
+        for (const RexId rid : flt.rexPredicates) {
+          const auto truth = rexEvaluateConstantTruth(ctx.plan.rex, rid, sctx);
+          if (truth && *truth == 1) {
+            changed = true;
+            continue;
+          }
+          kept.push_back(rid);
+        }
+        if (!changed) return m.root;
+        if (kept.empty()) return flt.inputs[0];
+        RelNode updated = flt;
+        updated.rexPredicates = std::move(kept);
+        return defaultAppend(ctx, std::move(updated));
+      },
+  });
+
+  // 7. DeclarativeFilterDeduplicate: remove structurally duplicate pure-Rex predicates
+  registry.registerRule({
+      "DeclarativeFilterDeduplicate",
+      "predicate",
+      "声明式规则对纯 Rex Filter 的结构等价谓词去重",
+      RelPattern::op(RelKind::Filter, {RelPattern::any()}, true)
+          .where([](const LogicalPlan &p, RelId id) {
+            const auto &flt = p.nodes[id];
+            return flt.predicates.empty() && flt.rexPredicates.size() >= 2;
+          }),
+      true,
+      [](RelRuleContext &ctx, const RelMatch &m) -> RelId {
+        const auto &flt = ctx.plan.nodes[m.captures[0]];
+        std::vector<RexId> unique;
+        unique.reserve(flt.rexPredicates.size());
+        for (const RexId rid : flt.rexPredicates) {
+          if (!rid || !rexIsMovable(ctx.plan.rex, rid)) {
+            unique.push_back(rid);
+            continue;
+          }
+          const bool dup = std::any_of(unique.begin(), unique.end(), [&](RexId prev) {
+            return prev == rid || ctx.plan.rex.structurallyEqual(prev, rid);
+          });
+          if (!dup) unique.push_back(rid);
+        }
+        if (unique.size() == flt.rexPredicates.size()) return m.root;
+        RelNode updated = flt;
+        updated.rexPredicates = std::move(unique);
+        return defaultAppend(ctx, std::move(updated));
+      },
+  });
+
+  // 8. DeclarativeSortRemoveRedundant: collapse identical stacked pure-Rex Sort(Sort(X))
+  registry.registerRule({
+      "DeclarativeSortRemoveRedundant",
+      "sort",
+      "声明式规则消除外层被内层完全覆盖的冗余纯 Rex Sort",
+      RelPattern::op(RelKind::Sort, {RelPattern::op(RelKind::Sort, {RelPattern::any()}, true)}, true)
+          .where([](const LogicalPlan &p, RelId id) {
+            const auto &outer = p.nodes[id];
+            const auto &inner = p.nodes[outer.inputs[0]];
+            if (!outer.keys.empty() || !inner.keys.empty() ||
+                outer.rexKeys.empty() || outer.rexKeys.size() != inner.rexKeys.size() ||
+                outer.descending != inner.descending ||
+                outer.nullOrdering != inner.nullOrdering ||
+                !sameOutputShape(outer.outputs, inner.outputs))
+              return false;
+            for (std::size_t i = 0; i < outer.rexKeys.size(); ++i) {
+              if (!rexIsMovable(p.rex, outer.rexKeys[i]) ||
+                  !p.rex.structurallyEqual(outer.rexKeys[i], inner.rexKeys[i]))
+                return false;
+            }
+            return true;
+          }),
+      true,
+      [](RelRuleContext &ctx, const RelMatch &m) -> RelId {
+        return ctx.plan.nodes[m.captures[0]].inputs[0];
+      },
+  });
+
+  // 9. DeclarativeSortDeduplicateKeys: drop duplicate trailing pure-Rex ORDER BY keys
+  registry.registerRule({
+      "DeclarativeSortDeduplicateKeys",
+      "sort",
+      "声明式规则消除纯 Rex Sort 中重复出现的排序键",
+      RelPattern::op(RelKind::Sort, {RelPattern::any()}, true)
+          .where([](const LogicalPlan &p, RelId id) {
+            const auto &sort = p.nodes[id];
+            return sort.keys.empty() && sort.rexKeys.size() >= 2 &&
+                   sort.descending.size() == sort.rexKeys.size() &&
+                   sort.nullOrdering.size() == sort.rexKeys.size();
+          }),
+      true,
+      [](RelRuleContext &ctx, const RelMatch &m) -> RelId {
+        const auto &sort = ctx.plan.nodes[m.captures[0]];
+        RelNode updated = sort;
+        updated.rexKeys.clear();
+        updated.descending.clear();
+        updated.nullOrdering.clear();
+        for (std::size_t i = 0; i < sort.rexKeys.size(); ++i) {
+          const RexId rk = sort.rexKeys[i];
+          const bool movable = rexIsMovable(ctx.plan.rex, rk);
+          const bool dup = movable && std::any_of(
+              updated.rexKeys.begin(), updated.rexKeys.end(),
+              [&](RexId prev) { return prev == rk || ctx.plan.rex.structurallyEqual(prev, rk); });
+          if (dup) continue;
+          updated.rexKeys.push_back(rk);
+          updated.descending.push_back(sort.descending[i]);
+          updated.nullOrdering.push_back(sort.nullOrdering[i]);
+        }
+        if (updated.rexKeys.size() == sort.rexKeys.size()) return m.root;
+        return defaultAppend(ctx, std::move(updated));
+      },
+  });
+
+  // 10. DeclarativeCalcRemoveIdentity: remove pass-through Calc(X) -> X
+  registry.registerRule({
+      "DeclarativeCalcRemoveIdentity",
+      "calc",
+      "声明式规则消除无过滤且恒等投影的 Calc 算子",
+      RelPattern::op(RelKind::Calc, {RelPattern::any()}, true)
+          .where([](const LogicalPlan &p, RelId id) {
+            const auto &calc = p.nodes[id];
+            const auto &child = p.nodes[calc.inputs[0]];
+            if (!calc.predicates.empty() || !calc.rexPredicates.empty() ||
+                !sameOutputShape(calc.outputs, child.outputs))
+              return false;
+            if (calc.keys.empty() && calc.rexKeys.empty()) return true;
+            if (!calc.keys.empty() || calc.rexKeys.size() != calc.outputs.size()) return false;
+            for (std::size_t i = 0; i < calc.rexKeys.size(); ++i) {
+              const RexId rid = calc.rexKeys[i];
+              if (!rid || rid >= p.rex.nodes.size()) return false;
+              const auto &rn = p.rex.get(rid);
+              if (rn.kind != RexKind::InputRef || rn.inputOrdinal != i) return false;
+            }
+            return true;
+          }),
+      true,
+      [](RelRuleContext &ctx, const RelMatch &m) -> RelId {
+        return ctx.plan.nodes[m.captures[0]].inputs[0];
+      },
+  });
+
+  // 11. DeclarativeProjectMergeRex: compose pure-Rex Project(Project(X))
+  registry.registerRule({
+      "DeclarativeProjectMergeRex",
+      "project",
+      "声明式规则合并连续的纯 Rex 投影算子并重映射 InputRef",
+      RelPattern::op(RelKind::Project, {RelPattern::op(RelKind::Project, {RelPattern::any()}, true)}, true)
+          .where([](const LogicalPlan &p, RelId id) {
+            const auto &outer = p.nodes[id];
+            const auto &inner = p.nodes[outer.inputs[0]];
+            return outer.keys.empty() && inner.keys.empty() &&
+                   !outer.rexKeys.empty() && !inner.rexKeys.empty() &&
+                   outer.rexKeys.size() == outer.outputs.size() &&
+                   inner.rexKeys.size() == inner.outputs.size();
+          }),
+      true,
+      [](RelRuleContext &ctx, const RelMatch &m) -> RelId {
+        const auto &outer = ctx.plan.nodes[m.captures[0]];
+        const auto &inner = ctx.plan.nodes[m.captures[1]];
+        for (const RexId rk : inner.rexKeys) {
+          if (!rexIsMovable(ctx.plan.rex, rk)) return m.root;
+        }
+        std::vector<RexId> composed;
+        composed.reserve(outer.rexKeys.size());
+        for (const RexId rk : outer.rexKeys) {
+          const RexId mapped = rexRemapInputRefs(ctx.plan.rex, rk, inner.rexKeys);
+          if (!mapped) return m.root;
+          composed.push_back(mapped);
+        }
+        RelNode merged = outer;
+        merged.inputs = inner.inputs;
+        merged.rexKeys = std::move(composed);
+        return defaultAppend(ctx, std::move(merged));
+      },
+  });
+
+  // 12. DeclarativeSimplifyOuterJoinRex: reduce outer joins via 3-valued Rex null-rejection
+  registry.registerRule({
+      "DeclarativeSimplifyOuterJoinRex",
+      "join",
+      "声明式规则基于 Rex 三值逻辑拒空性化简外连接类型",
+      RelPattern::op(RelKind::Filter,
+                     {RelPattern::op(RelKind::Join, {RelPattern::any(), RelPattern::any()}, true)},
+                     true)
+          .where([](const LogicalPlan &p, RelId id) {
+            const auto &flt = p.nodes[id];
+            const auto &join = p.nodes[flt.inputs[0]];
+            return flt.predicates.empty() && !flt.rexPredicates.empty() &&
+                   !join.distinct && !join.fixedOrder && !join.correlated && !join.scalar &&
+                   (join.join == compiler::JoinKind::Left ||
+                    join.join == compiler::JoinKind::Right ||
+                    join.join == compiler::JoinKind::Full);
+          }),
+      true,
+      [](RelRuleContext &ctx, const RelMatch &m) -> RelId {
+        const auto &flt = ctx.plan.nodes[m.captures[0]];
+        RelNode join = ctx.plan.nodes[m.captures[1]];
+        const std::size_t leftCount = ctx.plan.nodes[join.inputs[0]].outputs.size();
+        const std::size_t rightCount = ctx.plan.nodes[join.inputs[1]].outputs.size();
+        bool rejectsNullLeft = false, rejectsNullRight = false;
+        for (const RexId pred : flt.rexPredicates) {
+          for (std::size_t i = 0; i < leftCount && !rejectsNullLeft; ++i) {
+            if (rexIsNullRejecting(ctx.plan.rex, pred, i)) rejectsNullLeft = true;
+          }
+          for (std::size_t i = 0; i < rightCount && !rejectsNullRight; ++i) {
+            if (rexIsNullRejecting(ctx.plan.rex, pred, leftCount + i)) rejectsNullRight = true;
+          }
+        }
+        auto reduced = join.join;
+        if (join.join == compiler::JoinKind::Full) {
+          if (rejectsNullLeft && rejectsNullRight) reduced = compiler::JoinKind::Inner;
+          else if (rejectsNullLeft) reduced = compiler::JoinKind::Left;
+          else if (rejectsNullRight) reduced = compiler::JoinKind::Right;
+        } else if ((join.join == compiler::JoinKind::Left && rejectsNullRight) ||
+                   (join.join == compiler::JoinKind::Right && rejectsNullLeft)) {
+          reduced = compiler::JoinKind::Inner;
+        }
+        if (reduced == join.join) return m.root;
+        join.join = reduced;
+        RelNode updatedFilter = flt;
+        updatedFilter.inputs[0] = defaultAppend(ctx, std::move(join));
+        if (!updatedFilter.inputs[0]) return m.root;
+        return defaultAppend(ctx, std::move(updatedFilter));
       },
   });
 }

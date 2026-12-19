@@ -3444,6 +3444,7 @@
     "巡检时间 (UTC)": "Heure d'inspection (UTC)",
     "巡检时间 (UTC): %1": "Heure d'inspection (UTC) : %1",
     "巡检明细": "Détails de l'inspection",
+    "工作区索引路径为空": "Le chemin d'index de l'espace de travail est vide",
     "已保存 InterSystems SQL 结构": "Structure SQL InterSystems enregistrée",
     "已保存订阅": "Abonnements enregistrés",
     "已修改索引放置。底层副本由 YugabyteDB 在后台迁移。": "Placement d'index modifié. Les réplicas sous-jacents sont migrés par YugabyteDB en arrière-plan.",

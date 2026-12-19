@@ -530,7 +530,7 @@ void Completer::variables(bool cursorOnly) {
       }
     }
     if (!scope && !cursorOnly)
-      emitCstRoutineAndProjectionSymbols(shadowed);
+      runProviderStage(CompletionStage::ScopeSymbols, &shadowed);
     if (scope && !cursorOnly && routine.ast.mySqlTrigger && expect == Expect::Expression &&
         qualifier.empty() && !quotedPrefix && !parameterPrefix &&
         featureStatus(dialect, options.language, SqlFeature::MariaDbTriggerEvents) == FeatureStatus::Available) {

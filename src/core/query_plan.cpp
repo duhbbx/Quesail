@@ -558,4 +558,170 @@ double computeExplainGraphZoomScale(double currentScale,
     const double next = currentScale * safeFactor;
     return qBound(lo, next, hi);
 }
+
+namespace {
+
+QString flattenPlanResultToText(const QueryResult &qr) {
+    QStringList lines;
+    lines.reserve(qr.rows.size());
+    for (const auto &row : qr.rows) {
+        if (row.size() == 1) {
+            lines.append(row.first().toString());
+        } else {
+            QStringList cells;
+            cells.reserve(row.size());
+            for (const auto &cell : row) {
+                if (cell.isNull()) continue;
+                cells.append(cell.toString());
+            }
+            if (!cells.isEmpty())
+                lines.append(cells.join(QStringLiteral(" | ")));
+        }
+    }
+    return lines.join(QLatin1Char('\n')).trimmed();
+}
+
+bool isReadOnlyExplainKeyword(const QString &firstUpper) {
+    return firstUpper == QLatin1String("SELECT") ||
+           firstUpper == QLatin1String("WITH") ||
+           firstUpper == QLatin1String("VALUES") ||
+           firstUpper == QLatin1String("TABLE");
+}
+
+} // namespace
+
+LiveExplainResponse runLiveExplainForCalibration(
+    const LiveExplainRequest &request,
+    const Cancellation &cancel) {
+    LiveExplainResponse resp;
+    QElapsedTimer timer;
+    timer.start();
+    const auto finish = [&]() {
+        resp.elapsedMs = timer.elapsed();
+        return resp;
+    };
+
+    try {
+        if (cancel && cancel->load()) {
+            resp.cancelled = true;
+            return finish();
+        }
+        const QString trimmedSql = request.sql.trimmed();
+        if (trimmedSql.isEmpty()) {
+            resp.error = QStringLiteral("SQL 语句为空，无法执行实库 EXPLAIN");
+            return finish();
+        }
+        const QByteArray bytes = trimmedSql.toUtf8();
+        if (bytes.size() > 1024 * 1024) {
+            resp.error = QStringLiteral("执行计划输入超过 1 MiB 上限");
+            return finish();
+        }
+
+        const auto dialect = connectionScriptDialect(request.profile);
+        const auto spans = sql::splitStatements(
+            std::string_view(bytes.constData(), std::size_t(bytes.size())), dialect);
+        if (spans.size() != 1 || spans.front().compound) {
+            resp.error = QStringLiteral("请选中单条查询语句执行实库 EXPLAIN 校准");
+            return finish();
+        }
+        const auto original = sql::statementSource(
+            std::string_view(bytes.constData(), std::size_t(bytes.size())), spans.front(), dialect);
+        const QString statement = QString::fromUtf8(original.data(), int(original.size()));
+        const auto tokens = sql::lex(original, dialect);
+        QString firstKw;
+        for (const auto &tok : tokens.tokens) {
+            const auto word = original.substr(tok.begin, tok.end - tok.begin);
+            if (tok.kind == sql::TokenKind::Comment || word == "(")
+                continue;
+            firstKw = QString::fromUtf8(word.data(), qsizetype(word.size())).toUpper();
+            break;
+        }
+
+        const bool readOnlyQuery = isReadOnlyExplainKeyword(firstKw);
+        const DatabaseKind k = request.profile.driver;
+        const bool tryAnalyze = request.analyze && readOnlyQuery &&
+            (usesNativePostgres(k) || k == DatabaseKind::OpenGauss || isMySqlFamily(k));
+
+        QueryLimits limits = request.limits;
+        limits.maxBytes = qBound(qint64{1024}, static_cast<qint64>(limits.maxBytes), qint64{4 * 1024 * 1024});
+        limits.maxCellBytes = int(qMin<qint64>(limits.maxBytes, 1024 * 1024));
+        limits.maxRows = qBound(1, limits.maxRows, 10000);
+
+        auto runEstimated = [&]() -> LiveExplainResponse {
+            PlanRequestTrace trace;
+            const QueryResult qr = readQueryPlan(
+                request.profile, statement, limits, cancel, {}, request.schema, &trace);
+            if (qr.cancelled) {
+                resp.cancelled = true;
+                return finish();
+            }
+            if (!qr.error.isEmpty()) {
+                resp.error = qr.error;
+                return finish();
+            }
+            resp.planText = flattenPlanResultToText(qr);
+            resp.issuedCommand = trace.commands.join(QStringLiteral("; "));
+            resp.usedAnalyze = false;
+            resp.ok = !resp.planText.isEmpty();
+            if (!resp.ok)
+                resp.error = QStringLiteral("实库返回了空的执行计划结果");
+            return finish();
+        };
+
+        if (!tryAnalyze)
+            return runEstimated();
+
+        const bool isPg = usesNativePostgres(k) || k == DatabaseKind::OpenGauss;
+        const QString cmd = isPg
+            ? (QStringLiteral("EXPLAIN (ANALYZE, FORMAT JSON, VERBOSE, COSTS) ") + statement)
+            : (QStringLiteral("EXPLAIN ANALYZE ") + statement);
+
+        std::unique_ptr<Database> db = connectDatabase(request.profile);
+        struct RollbackGuard {
+            Database *conn = nullptr;
+            ~RollbackGuard() {
+                if (conn) {
+                    try {
+                        conn->transaction(TransactionAction::Rollback, cancellation());
+                    } catch (...) {
+                    }
+                }
+            }
+        } rollbackGuard;
+
+        applyQuerySchema(*db, request.profile, request.schema, cancel);
+        db->setAutoCommit(false);
+        rollbackGuard.conn = db.get();
+
+        const QueryResult qr = db->execute(cmd, limits, cancel);
+        if (qr.cancelled || (cancel && cancel->load())) {
+            resp.cancelled = true;
+            return finish();
+        }
+        if (!qr.error.isEmpty()) {
+            // Older MySQL / incompatible server builds may not support EXPLAIN ANALYZE;
+            // safely downgrade to estimated EXPLAIN in an isolated session.
+            if (!isPg)
+                return runEstimated();
+            resp.error = qr.error;
+            return finish();
+        }
+        resp.planText = flattenPlanResultToText(qr);
+        resp.issuedCommand = cmd;
+        resp.usedAnalyze = true;
+        resp.ok = !resp.planText.isEmpty();
+        if (!resp.ok)
+            resp.error = QStringLiteral("实库 EXPLAIN ANALYZE 返回为空");
+        return finish();
+    } catch (const std::exception &e) {
+        if (cancel && cancel->load())
+            resp.cancelled = true;
+        else
+            resp.error = QString::fromUtf8(e.what());
+        return finish();
+    } catch (...) {
+        resp.error = QStringLiteral("执行实库 EXPLAIN 时发生未知异常");
+        return finish();
+    }
+}
 } // namespace quesail

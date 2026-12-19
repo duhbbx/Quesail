@@ -1832,6 +1832,71 @@ void testFormatSqlPreferredAndRangePreferred() {
   assert(rr.sql.find("SELECT") != std::string::npos);
 }
 
+void testCstFormatterDdlAndProceduralBodies() {
+  // 1. Trailing DDL options on CREATE TABLE and CREATE SEQUENCE
+  compiler::FormatStyle ddlStyle;
+  ddlStyle.ddlOptions = compiler::ListLayout::Vertical;
+  const std::string tblSql =
+      "create table items (id int primary key, label varchar(256), amt decimal(18, 4)) "
+      "ENGINE = InnoDB DEFAULT CHARSET = utf8mb4;";
+  const auto tblFmt = formatSqlCstPreservingTrivia(Dialect::MySQL, tblSql, ddlStyle);
+  assert(tblFmt.ok);
+  assert(tblFmt.sql.find("varchar(256)") != std::string::npos);
+  assert(tblFmt.sql.find("decimal(18, 4)") != std::string::npos);
+  assert(tblFmt.sql.find("\n  ENGINE = InnoDB") != std::string::npos);
+  assert(tblFmt.sql.find("\n  DEFAULT CHARSET = utf8mb4") != std::string::npos);
+  assert(formatSqlCstPreservingTrivia(Dialect::MySQL, tblFmt.sql, ddlStyle).sql == tblFmt.sql);
+
+  const auto seqFmt = formatSqlCstPreservingTrivia(
+      Dialect::PostgreSQL, "create sequence seq start with 1 increment by 2;", ddlStyle);
+  assert(seqFmt.ok);
+  assert(seqFmt.sql.find("\n  START WITH 1") != std::string::npos);
+  assert(seqFmt.sql.find("\n  INCREMENT BY 2") != std::string::npos);
+
+  // 2. Empty parentheses and type modifiers stay tight even under Vertical layout
+  compiler::FormatStyle vertStyle;
+  vertStyle.ddlColumns = compiler::ListLayout::Vertical;
+  vertStyle.functionArguments = compiler::ListLayout::Vertical;
+  const auto tightFmt = formatSqlCstPreservingTrivia(
+      Dialect::Oracle, "ALTER TABLE t MODIFY (label varchar2(256 CHAR), amount number(18, -2));",
+      vertStyle);
+  assert(tightFmt.ok);
+  assert(tightFmt.sql.find("varchar2(256 CHAR)") != std::string::npos ||
+         tightFmt.sql.find("VARCHAR2(256 CHAR)") != std::string::npos);
+
+  // 3. Standalone procedural block indentation & idempotence
+  const std::string blockSql =
+      "DECLARE v_x INT; BEGIN IF v_x > 0 THEN RETURN v_x; ELSE RETURN 0; END IF; END;";
+  const auto blockFmt = formatSqlPreferred(Dialect::PostgreSQL, blockSql);
+  assert(blockFmt.ok());
+  assert(blockFmt.sql.find("DECLARE\n  v_x INT;\nBEGIN\n") == 0);
+  assert(blockFmt.sql.find("\nEND;") != std::string::npos);
+  assert(formatSqlPreferred(Dialect::PostgreSQL, blockFmt.sql).sql == blockFmt.sql);
+
+  // 4. Dollar-quoted PL/pgSQL body formatted recursively; non-SQL python body preserved verbatim
+  const std::string plpgsql =
+      "CREATE OR REPLACE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $body$ "
+      "BEGIN RETURN 1; END; $body$;";
+  const auto plFmt = formatSqlPreferred(Dialect::PostgreSQL, plpgsql);
+  assert(plFmt.ok());
+  assert(plFmt.sql.find("$body$\nBEGIN\n  RETURN 1;\nEND;\n$body$") != std::string::npos);
+
+  const std::string pyFn =
+      "CREATE FUNCTION pyf() RETURNS text LANGUAGE python AS $$not a SQL body$$;";
+  const auto pyFmt = formatSqlPreferred(Dialect::PostgreSQL, pyFn);
+  assert(pyFmt.ok());
+  assert(pyFmt.sql.find("$$not a SQL body$$") != std::string::npos);
+
+  // 5. Exact FormatTokenMapping populated on formatSqlPreferred
+  const std::string qSrc = "select a, b from t where a = 1;";
+  const auto pref = formatSqlPreferred(Dialect::PostgreSQL, qSrc);
+  assert(pref.ok() && pref.syntaxSupported && !pref.mapping.empty());
+  for (const auto &m : pref.mapping) {
+    assert(m.before.end <= qSrc.size());
+    assert(m.after.end <= pref.sql.size());
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1864,6 +1929,7 @@ int main() {
   testPhase52MainParserErrorStateCstAndSingleLex();
   testPhase53RefactoringsAndConfigurableCstFormat();
   testFormatSqlPreferredAndRangePreferred();
+  testCstFormatterDdlAndProceduralBodies();
   std::cout << "quesail-sql-cst-tests (Phases 28-53) passed\n";
   return 0;
 }

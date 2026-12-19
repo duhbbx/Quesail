@@ -1003,8 +1003,11 @@ RelId HepPlanner::rule(RelId id,HepRule rule) {
     return pushTransitiveJoinPredicates(id, n);
   if (rule == HepRule::ValuesReduce)
     return reduceValues(id, n);
-  if (rule == HepRule::ProjectMerge)
+  if (rule == HepRule::ProjectMerge) {
+    if (const RelId decl = applyDeclarativeRule(id, "DeclarativeProjectMergeRex"); decl != id)
+      return decl;
     return mergeDirectProjections(id, n);
+  }
   if (rule == HepRule::AggregateProjectPullUpConstants)
     return pullUpConstantGroupKeys(id,n);
   if (rule == HepRule::ProjectJoinTranspose)
@@ -1023,8 +1026,11 @@ RelId HepPlanner::rule(RelId id,HepRule rule) {
     return pullUpUnionConstants(id,n);
   if (rule == HepRule::SetOpToFilter)
     return mergeSetFilters(id,n);
-  if (rule==HepRule::CalcRemove)
+  if (rule==HepRule::CalcRemove) {
+    if (const RelId decl = applyDeclarativeRule(id, "DeclarativeCalcRemoveIdentity"); decl != id)
+      return decl;
     return isIdentityCalc(plan,n)?n.inputs.front():id;
+  }
   if (rule==HepRule::CalcMerge) {
     const auto upper=asScalarCalc(c,n);
     if (!upper) return id;
@@ -1098,6 +1104,8 @@ RelId HepPlanner::rule(RelId id,HepRule rule) {
   case HepRule::Count:
     break; // handled before unary / output-shape restrictions
   case HepRule::SimplifyOuterJoin:
+    if (const RelId decl = applyDeclarativeRule(id, "DeclarativeSimplifyOuterJoinRex"); decl != id)
+      return decl;
     return simplifyOuterJoin(id, n, child);
   case HepRule::FilterAggregateTranspose:
     return pushAggregateFilter(id, n, child);
@@ -1186,6 +1194,8 @@ RelId HepPlanner::rule(RelId id,HepRule rule) {
     }
     break;
   case HepRule::FilterDuplicatePredicates:
+    if (const RelId decl = applyDeclarativeRule(id, "DeclarativeFilterDeduplicate"); decl != id)
+      return decl;
     return removeDuplicatePredicates(id, n);
   case HepRule::FilterIntegerBounds:
     return removeWeakerIntegerBounds(id, n);
@@ -1209,6 +1219,8 @@ RelId HepPlanner::rule(RelId id,HepRule rule) {
     }
     break;
   case HepRule::SortRemove:
+    if (const RelId decl = applyDeclarativeRule(id, "DeclarativeSortRemoveRedundant"); decl != id)
+      return decl;
     if(n.kind==RelKind::Sort && child.kind==RelKind::Sort && child.inputs.size()==1 &&
         expressions(n.keys,child.keys) && n.descending==child.descending && n.nullOrdering==child.nullOrdering && pureSortKeys(n))return input;
     break;
@@ -1223,6 +1235,8 @@ RelId HepPlanner::rule(RelId id,HepRule rule) {
     break;
   }
   case HepRule::SortDuplicateKeys: {
+    if (const RelId decl = applyDeclarativeRule(id, "DeclarativeSortDeduplicateKeys"); decl != id)
+      return decl;
     if(n.kind!=RelKind::Sort || n.keys.size()<2 || n.descending.size()!=n.keys.size() || n.nullOrdering.size()!=n.keys.size())break;
     if(n.keys.size()>4096)throw HepLimit{};
     c.charge(n.keys.size()*(sizeof(Binding)+96+sizeof(ExpressionRef)+sizeof(std::string)));

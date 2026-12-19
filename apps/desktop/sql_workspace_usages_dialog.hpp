@@ -40,7 +40,9 @@ public:
   void setWorkspaceDirectory(const QString &dirPath, const QString &cachePath = {});
   void setCatalogMetadata(const quesail::MetadataSnapshotPtr &metadata,
                           const QString &database = {},
-                          const QString &schema = {});
+                          const QString &schema = {},
+                          const QString &profileId = {});
+  void setIndexStorePath(const QString &storePath);
   bool hasRenameConflicts(const QString &newName) const;
   int applyWorkspaceRename(const QString &newName);
   QString generateMigrationDdl(const QString &newName, bool dropColumn = false) const;
@@ -60,6 +62,7 @@ private:
   quesail::MetadataSnapshotPtr catalogMetadata_;
   QString catalogDatabase_;
   QString catalogSchema_;
+  QString catalogProfileId_;
   quesail::sql::compiler::Dialect workspaceDialect_ =
       quesail::sql::compiler::Dialect::PostgreSQL;
   QVector<WorkspaceSqlDocument> documents_;
@@ -70,6 +73,7 @@ private:
   quesail::ui::ObjectTree *tree_ = nullptr;
   quesail::ui::TextInput *renameInput_ = nullptr;
   quesail::ui::PushButton *renameApplyButton_ = nullptr;
+  quesail::ui::PushButton *chooseFolderButton_ = nullptr;
   quesail::ui::PushButton *migrationDdlButton_ = nullptr;
   quesail::ui::PushButton *dropColumnDdlButton_ = nullptr;
   quesail::ui::PushButton *openDdlTabButton_ = nullptr;

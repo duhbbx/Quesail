@@ -154,19 +154,22 @@ def sql_sublayer(rel_path: str) -> str | None:
         "completion_provider_scope_symbols.cpp", "completion_provider_olap_dialects.cpp",
         "completion_provider_query_grammar.cpp", "completion_provider_enterprise_dialects.cpp",
         "completion_provider_ddl_table.cpp", "completion_provider_ddl_admin.cpp",
+        "completion_provider_registry.cpp", "completion_builtin_providers.cpp",
         "scope_resolver.cpp",
         "outline.cpp", "signature_help.cpp", "symbol_info.cpp", "symbol_graph.cpp",
         "quick_fix.cpp", "workspace_index.cpp", "refactoring_migration.cpp",
-        "refactoring_engine.cpp", "format_style.cpp", "formatter.cpp",
-        "cst_formatter.cpp", "cst_editor.cpp",
+        "refactoring_engine.cpp", "format_style.cpp",
+        "cst_formatter.cpp", "cst_formatter_layout.cpp",
+        "cst_formatter_driver.cpp", "cst_editor.cpp",
     }
     ide_headers = {
         "completion.hpp", "completion_internal.hpp", "completion_pipeline.hpp",
-        "completion_dialect_tables.hpp",
+        "completion_dialect_tables.hpp", "completion_provider.hpp",
         "scope_resolver.hpp", "outline.hpp",
         "signature_help.hpp", "symbol_info.hpp", "symbol_graph.hpp",
         "quick_fix.hpp", "workspace_index.hpp", "refactoring_engine.hpp",
         "refactoring_migration.hpp", "formatter.hpp", "format_style.hpp",
+        "cst_formatter_internal.hpp",
     }
     if norm.startswith("src/sql/optimizer/") or norm.startswith("include/quesail/sql/optimizer/"):
         ir_names = {
@@ -259,6 +262,7 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
                     "signature_help.hpp", "symbol_info.hpp", "symbol_graph.hpp",
                     "quick_fix.hpp", "workspace_index.hpp", "refactoring_engine.hpp",
                     "refactoring_migration.hpp", "formatter.hpp", "format_style.hpp",
+        "cst_formatter_internal.hpp",
                 }
                 or header in {"quesail/sql/cst/formatter.hpp", "quesail/sql/cst/editor.hpp"}
             ):
@@ -285,6 +289,7 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
                     "signature_help.hpp", "symbol_info.hpp", "symbol_graph.hpp",
                     "quick_fix.hpp", "workspace_index.hpp", "refactoring_engine.hpp",
                     "refactoring_migration.hpp", "formatter.hpp", "format_style.hpp",
+        "cst_formatter_internal.hpp",
                 }
                 or header in {"quesail/sql/cst/formatter.hpp", "quesail/sql/cst/editor.hpp"}
             ):

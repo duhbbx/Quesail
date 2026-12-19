@@ -54,6 +54,64 @@ bool isDialectFamily(Dialect dialect, DialectFamily family) noexcept;
 
 class DialectRegistry;
 
+enum class DialectCompletionKind : std::uint8_t {
+  Keyword,
+  Function,
+  Type,
+  Snippet
+};
+
+enum class DialectCompletionSite : std::uint32_t {
+  None = 0,
+  Statement = 1u << 0,
+  Expression = 1u << 1,
+  Type = 1u << 2,
+  CreateObject = 1u << 3,
+  QueryStart = 1u << 4,
+  Any = 0xFFFFFFFFu
+};
+
+inline constexpr DialectCompletionSite operator|(DialectCompletionSite a,
+                                                 DialectCompletionSite b) noexcept {
+  return static_cast<DialectCompletionSite>(
+      static_cast<std::uint32_t>(a) | static_cast<std::uint32_t>(b));
+}
+
+inline constexpr DialectCompletionSite operator&(DialectCompletionSite a,
+                                                 DialectCompletionSite b) noexcept {
+  return static_cast<DialectCompletionSite>(
+      static_cast<std::uint32_t>(a) & static_cast<std::uint32_t>(b));
+}
+
+inline constexpr bool hasCompletionSite(DialectCompletionSite mask,
+                                        DialectCompletionSite flag) noexcept {
+  return (static_cast<std::uint32_t>(mask) & static_cast<std::uint32_t>(flag)) != 0;
+}
+
+struct DialectCompletionEntry {
+  std::string label;
+  std::string insertText;
+  std::string detail;
+  DialectCompletionKind kind = DialectCompletionKind::Keyword;
+  DialectCompletionSite sites = DialectCompletionSite::Any;
+  int priority = 120;
+  std::size_t cursorOffset = std::string::npos;
+  std::size_t selectionLength = 0;
+  std::string filterText;
+};
+
+struct DialectCompletionPack {
+  std::vector<std::string> generalKeywords;
+  std::vector<std::string> statementKeywords;
+  std::vector<std::string> createObjectKeywords;
+  std::vector<std::string> dataTypes;
+  std::vector<DialectCompletionEntry> entries;
+  bool replaceBuiltInTypes = false;
+};
+
+const DialectCompletionPack &builtinDialectCompletionPack(DialectProfile profile);
+DialectCompletionPack effectiveDialectCompletionPack(DialectProfile profile);
+
 struct DialectPlugin {
   std::string id;
   DialectProfile profile{Dialect::PostgreSQL, SqlExtension::None};
@@ -65,6 +123,7 @@ struct DialectPlugin {
   std::string extPayloadKey;
   std::function<void(const DialectExtSlot &, std::ostream &)> extDumper;
   std::function<void(const DialectExtSlot &, std::ostream &)> extPrinter;
+  DialectCompletionPack completionPack{};
 };
 
 class DialectRegistry {
@@ -90,6 +149,7 @@ public:
   bool unregisterPlugin(std::string_view id);
   const DialectSpec *findRegisteredSpec(DialectProfile profile) const;
   std::optional<DialectPlugin> findPlugin(DialectProfile profile) const;
+  std::optional<DialectCompletionPack> findCompletionPack(DialectProfile profile) const;
   std::optional<DialectPlugin> findPluginById(std::string_view id) const;
   std::vector<std::string> registeredPluginIds() const;
   std::uint64_t pluginEpoch() const noexcept { return pluginEpoch_.load(std::memory_order_acquire); }

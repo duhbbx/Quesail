@@ -24,7 +24,7 @@
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
-#include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/cst/formatter.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql_policy_guard.hpp"
@@ -3118,7 +3118,7 @@ QJsonObject WorkerRpcServer::Impl::handleFormatSql(const QJsonValue &id, const Q
             return std::chrono::steady_clock::now() >= deadline;
         };
         try {
-            const sql::compiler::FormatResult formattedResult = sql::compiler::formatSql(
+            const sql::compiler::FormatResult formattedResult = sql::cst::formatSqlPreferred(
                 frontend->dialect,
                 utf8.toStdString(),
                 style,

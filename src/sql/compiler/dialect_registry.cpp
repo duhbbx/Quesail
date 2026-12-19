@@ -228,6 +228,15 @@ std::optional<DialectPlugin> DialectRegistry::findPlugin(DialectProfile profile)
   return it->second->plugin;
 }
 
+std::optional<DialectCompletionPack> DialectRegistry::findCompletionPack(DialectProfile profile) const {
+  if (pluginCount_.load(std::memory_order_acquire) == 0) return std::nullopt;
+  const ProfileKey pkey{profile.dialect, profile.extension};
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto it = pluginsByProfile_.find(pkey);
+  if (it == pluginsByProfile_.end()) return std::nullopt;
+  return it->second->plugin.completionPack;
+}
+
 std::optional<DialectPlugin> DialectRegistry::findPluginById(std::string_view id) const {
   const std::string keyId = normalizeRegistryKey(id);
   std::lock_guard<std::mutex> lock(mutex_);

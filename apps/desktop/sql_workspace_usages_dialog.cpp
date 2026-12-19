@@ -4,9 +4,14 @@
 #include "quesail/i18n.hpp"
 #include "quesail/sql/compiler/refactoring_migration.hpp"
 #include "quesail/ui_theme.hpp"
+#include "quesail/workspace_index_store.hpp"
 #include <QDir>
+#include <QFile>
+#include <QFileDialog>
 #include <QFontDatabase>
+#include <QSaveFile>
 #include <QStandardPaths>
+#include <QUrl>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -33,6 +38,18 @@ QString roleLabel(quesail::sql::compiler::WorkspaceRefRole role) {
   case Role::ViewDependency: return quesail::trText(QStringLiteral("视图依赖"));
   }
   return quesail::trText(QStringLiteral("读取"));
+}
+
+QString docKindLabel(quesail::sql::compiler::WorkspaceDocKind kind) {
+  using Kind = quesail::sql::compiler::WorkspaceDocKind;
+  switch (kind) {
+  case Kind::QueryTab: return quesail::trText(QStringLiteral("查询标签"));
+  case Kind::ScriptFile: return quesail::trText(QStringLiteral("本地脚本"));
+  case Kind::DatabaseView: return quesail::trText(QStringLiteral("实库视图"));
+  case Kind::DatabaseRoutine: return quesail::trText(QStringLiteral("实库过程"));
+  case Kind::DatabaseTrigger: return quesail::trText(QStringLiteral("实库触发器"));
+  }
+  return quesail::trText(QStringLiteral("查询标签"));
 }
 
 int utf8ByteToUtf16(const QByteArray &utf8, std::size_t byteOffset) {
@@ -94,20 +111,33 @@ SqlWorkspaceUsagesDialog::SqlWorkspaceUsagesDialog(
         quesail::trText(QStringLiteral("输入新的对象名称")));
     renameRow->addWidget(renameInput_, 1);
 
-    if (columnName_.isEmpty()) {
-      renameApplyButton_ = new quesail::ui::PushButton(
-          quesail::trText(QStringLiteral("跨标签重命名")), this);
-      renameApplyButton_->setObjectName(
-          QStringLiteral("workspaceRenameApplyButton"));
-      renameRow->addWidget(renameApplyButton_);
+    renameApplyButton_ = new quesail::ui::PushButton(
+        columnName_.isEmpty()
+            ? quesail::trText(QStringLiteral("跨工作区重命名"))
+            : quesail::trText(QStringLiteral("跨工作区安全重命名")),
+        this);
+    renameApplyButton_->setObjectName(
+        QStringLiteral("workspaceRenameApplyButton"));
+    renameRow->addWidget(renameApplyButton_);
 
-      connect(renameApplyButton_, &QPushButton::clicked, this, [this] {
-        const QString nextName = renameInput_->text().trimmed();
-        if (nextName.isEmpty())
-          return;
-        applyWorkspaceRename(nextName);
-      });
-    }
+    connect(renameApplyButton_, &QPushButton::clicked, this, [this] {
+      const QString nextName = renameInput_->text().trimmed();
+      if (nextName.isEmpty())
+        return;
+      applyWorkspaceRename(nextName);
+    });
+
+    chooseFolderButton_ = new quesail::ui::PushButton(
+        quesail::trText(QStringLiteral("选择本地 SQL 文件夹")), this);
+    chooseFolderButton_->setObjectName(
+        QStringLiteral("workspaceChooseFolderButton"));
+    renameRow->addWidget(chooseFolderButton_);
+    connect(chooseFolderButton_, &QPushButton::clicked, this, [this] {
+      const QString dir = QFileDialog::getExistingDirectory(
+          this, quesail::trText(QStringLiteral("选择本地 SQL 脚本文件夹")), workspaceDir_);
+      if (!dir.isEmpty())
+        setWorkspaceDirectory(dir, workspaceCachePath_);
+    });
 
     migrationDdlButton_ = new quesail::ui::PushButton(
         quesail::trText(QStringLiteral("生成迁移 DDL")), this);
@@ -218,36 +248,58 @@ void SqlWorkspaceUsagesDialog::setWorkspaceDirectory(const QString &dirPath,
     const QString cacheDir =
         QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
     if (!cacheDir.isEmpty()) {
-      workspaceCachePath_ =
-          QDir(cacheDir).filePath(QStringLiteral("sql_workspace_stub.qstb"));
+      workspaceCachePath_ = quesail::WorkspaceIndexSqliteStore::defaultPath(
+          cacheDir, workspaceDir_ + QLatin1Char('|') + catalogProfileId_ +
+                        QLatin1Char('|') + catalogDatabase_);
     }
   }
   if (!documents_.isEmpty()) workspaceDialect_ = documents_.front().dialect;
   rebuildIndexAndPopulate();
 }
 
+void SqlWorkspaceUsagesDialog::setIndexStorePath(const QString &storePath) {
+  workspaceCachePath_ = storePath.trimmed();
+  rebuildIndexAndPopulate();
+}
+
 void SqlWorkspaceUsagesDialog::setCatalogMetadata(const quesail::MetadataSnapshotPtr &metadata,
                                                   const QString &database,
-                                                  const QString &schema) {
+                                                  const QString &schema,
+                                                  const QString &profileId) {
   catalogMetadata_ = metadata;
   catalogDatabase_ = database.trimmed();
   catalogSchema_ = schema.trimmed();
+  catalogProfileId_ = profileId.trimmed();
+  rebuildIndexAndPopulate();
 }
 
 bool SqlWorkspaceUsagesDialog::hasRenameConflicts(const QString &newName) const {
   const QString cleanNew = newName.trimmed();
-  if (cleanNew.isEmpty() || !columnName_.isEmpty()) return false;
-  const auto plan =
-      index_.computeWorkspaceRename(objectName_.toStdString(), cleanNew.toStdString());
+  if (cleanNew.isEmpty()) return false;
+  const auto plan = columnName_.isEmpty()
+      ? index_.computeWorkspaceRename(objectName_.toStdString(), cleanNew.toStdString())
+      : index_.computeWorkspaceColumnRename(objectName_.toStdString(),
+                                            columnName_.toStdString(),
+                                            cleanNew.toStdString());
   return plan.hasConflicts();
 }
 
 void SqlWorkspaceUsagesDialog::rebuildIndexAndPopulate() {
   index_.clear();
-  if (!workspaceDir_.isEmpty()) {
-    if (!workspaceCachePath_.isEmpty())
+  const bool useSqliteStore =
+      !workspaceCachePath_.isEmpty() && !workspaceCachePath_.endsWith(QLatin1String(".qstb"));
+  if (!workspaceCachePath_.isEmpty()) {
+    if (useSqliteStore)
+      quesail::WorkspaceIndexSqliteStore(workspaceCachePath_).load(index_);
+    else
       index_.loadFromFile(workspaceCachePath_.toStdString());
+  }
+  if (!workspaceDir_.isEmpty()) {
     index_.scanDirectory(workspaceDir_.toStdString(), workspaceDialect_);
+  }
+  if (catalogMetadata_) {
+    quesail::ingestMetadataObjectsIntoWorkspaceIndex(
+        index_, catalogMetadata_, workspaceDialect_, catalogProfileId_);
   }
   for (auto &doc : documents_) {
     if (doc.editor)
@@ -258,20 +310,35 @@ void SqlWorkspaceUsagesDialog::rebuildIndexAndPopulate() {
         std::string_view(bytes.constData(), std::size_t(bytes.size())),
         doc.language);
   }
-  if (!workspaceDir_.isEmpty() && !workspaceCachePath_.isEmpty()) {
-    index_.saveToFile(workspaceCachePath_.toStdString());
+  if (!workspaceCachePath_.isEmpty()) {
+    if (useSqliteStore)
+      quesail::WorkspaceIndexSqliteStore(workspaceCachePath_).save(index_);
+    else if (!workspaceDir_.isEmpty())
+      index_.saveToFile(workspaceCachePath_.toStdString());
   }
 
   report_ = index_.analyzeImpact(objectName_.toStdString(),
                                    columnName_.toStdString());
 
+  std::size_t dbObjHits = 0;
+  std::size_t scriptHits = 0;
+  for (const auto &h : report_.hits) {
+    if (h.docKind == quesail::sql::compiler::WorkspaceDocKind::ScriptFile)
+      ++scriptHits;
+    else if (h.docKind == quesail::sql::compiler::WorkspaceDocKind::DatabaseView ||
+             h.docKind == quesail::sql::compiler::WorkspaceDocKind::DatabaseRoutine ||
+             h.docKind == quesail::sql::compiler::WorkspaceDocKind::DatabaseTrigger)
+      ++dbObjHits;
+  }
   summaryLabel_->setText(
       quesail::trText(
-          QStringLiteral("影响面：%1 处读取 · %2 处写入 · %3 处 DDL · %4 处视图依赖（涉及 %5 个文档）"))
+          QStringLiteral("影响面：%1 处读取 · %2 处写入 · %3 处 DDL · %4 处视图依赖（含 %5 处实库对象、%6 处本地脚本，共 %7 个文档）"))
           .arg(report_.readCount)
           .arg(report_.writeCount)
           .arg(report_.ddlCount)
           .arg(report_.viewDependencyCount)
+          .arg(dbObjHits)
+          .arg(scriptHits)
           .arg(report_.affectedUris.size()));
 
   tree_->clear();
@@ -292,10 +359,13 @@ void SqlWorkspaceUsagesDialog::rebuildIndexAndPopulate() {
       end16 = utf8ByteToUtf16(utf8, hit.range.end);
       const QString prefix = docIt->sql.left(begin16);
       lineNumber = 1 + int(prefix.count(QLatin1Char('\n')));
+    } else if (uri.startsWith(QLatin1String("file://"))) {
+      title = QUrl(uri).toLocalFile();
     }
     const QString snippet = QString::fromStdString(hit.previewLine).trimmed();
+    const QString kindAndRole = docKindLabel(hit.docKind) + QStringLiteral(" · ") + roleLabel(hit.role);
     auto *item = new QTreeWidgetItem(
-        tree_, {title, roleLabel(hit.role), QString::number(lineNumber), snippet});
+        tree_, {title, kindAndRole, QString::number(lineNumber), snippet});
     item->setData(0, kUriRole, uri);
     item->setData(0, kBegin16Role, begin16);
     item->setData(0, kEnd16Role, end16);
@@ -324,11 +394,14 @@ void SqlWorkspaceUsagesDialog::jumpToSelectedItem() {
 
 int SqlWorkspaceUsagesDialog::applyWorkspaceRename(const QString &newName) {
   const QString cleanNew = newName.trimmed();
-  if (cleanNew.isEmpty() || !columnName_.isEmpty())
+  if (cleanNew.isEmpty())
     return 0;
 
-  const auto plan = index_.computeWorkspaceRename(objectName_.toStdString(),
-                                                  cleanNew.toStdString());
+  const auto plan = columnName_.isEmpty()
+      ? index_.computeWorkspaceRename(objectName_.toStdString(), cleanNew.toStdString())
+      : index_.computeWorkspaceColumnRename(objectName_.toStdString(),
+                                            columnName_.toStdString(),
+                                            cleanNew.toStdString());
   if (!plan.ok || plan.totalReplacements == 0) {
     if (statusLabel_) {
       statusLabel_->setText(
@@ -350,17 +423,10 @@ int SqlWorkspaceUsagesDialog::applyWorkspaceRename(const QString &newName) {
   }
 
   int appliedTotal = 0;
+  int updatedDiskFiles = 0;
+  int affectedDbObjects = 0;
   for (const auto &fe : plan.fileEdits) {
     const QString uri = QString::fromStdString(fe.uri);
-    const auto docIt = std::find_if(documents_.begin(), documents_.end(),
-                                    [&](const WorkspaceSqlDocument &d) {
-                                      return d.uri == uri;
-                                    });
-    if (docIt == documents_.end() || !docIt->editor)
-      continue;
-
-    const QString currentText = docIt->editor->toPlainText();
-    const QByteArray bytes = currentText.toUtf8();
     auto edits = fe.edits;
     std::sort(edits.begin(), edits.end(),
               [](const quesail::sql::compiler::TextEdit &a,
@@ -369,30 +435,78 @@ int SqlWorkspaceUsagesDialog::applyWorkspaceRename(const QString &newName) {
                     ? a.range.begin > b.range.begin
                     : a.range.end > b.range.end;
               });
-    QTextCursor tc(docIt->editor->document());
-    tc.beginEditBlock();
-    for (const auto &ed : edits) {
-      if (ed.range.begin > ed.range.end ||
-          ed.range.end > std::size_t(bytes.size())) {
-        continue;
+    const auto docIt = std::find_if(documents_.begin(), documents_.end(),
+                                    [&](const WorkspaceSqlDocument &d) {
+                                      return d.uri == uri;
+                                    });
+    if (docIt != documents_.end() && docIt->editor) {
+      const QString currentText = docIt->editor->toPlainText();
+      const QByteArray bytes = currentText.toUtf8();
+      QTextCursor tc(docIt->editor->document());
+      tc.beginEditBlock();
+      for (const auto &ed : edits) {
+        if (ed.range.begin > ed.range.end ||
+            ed.range.end > std::size_t(bytes.size())) {
+          continue;
+        }
+        tc.setPosition(utf8ByteToUtf16(bytes, ed.range.begin));
+        tc.setPosition(utf8ByteToUtf16(bytes, ed.range.end), QTextCursor::KeepAnchor);
+        tc.insertText(QString::fromStdString(ed.replacement));
+        ++appliedTotal;
       }
-      const int start16 = utf8ByteToUtf16(bytes, ed.range.begin);
-      const int end16 = utf8ByteToUtf16(bytes, ed.range.end);
-      tc.setPosition(start16);
-      tc.setPosition(end16, QTextCursor::KeepAnchor);
-      tc.insertText(QString::fromStdString(ed.replacement));
-      ++appliedTotal;
+      tc.endEditBlock();
+      docIt->sql = docIt->editor->toPlainText();
+      continue;
     }
-    tc.endEditBlock();
-    docIt->sql = docIt->editor->toPlainText();
+    if (uri.startsWith(QLatin1String("file://"))) {
+      const QString localPath = QUrl(uri).toLocalFile();
+      QFile inFile(localPath);
+      if (!inFile.open(QIODevice::ReadOnly))
+        continue;
+      QByteArray bytes = inFile.readAll();
+      inFile.close();
+      bool changedFile = false;
+      for (const auto &ed : edits) {
+        if (ed.range.begin > ed.range.end ||
+            ed.range.end > std::size_t(bytes.size())) {
+          continue;
+        }
+        bytes.replace(int(ed.range.begin), int(ed.range.end - ed.range.begin),
+                      QByteArray::fromStdString(ed.replacement));
+        ++appliedTotal;
+        changedFile = true;
+      }
+      if (changedFile) {
+        QSaveFile outFile(localPath);
+        if (outFile.open(QIODevice::WriteOnly)) {
+          outFile.write(bytes);
+          if (outFile.commit())
+            ++updatedDiskFiles;
+        }
+      }
+    } else if (uri.startsWith(QLatin1String("db://"))) {
+      ++affectedDbObjects;
+    }
   }
 
-  objectName_ = cleanNew;
+  if (columnName_.isEmpty())
+    objectName_ = cleanNew;
+  else
+    columnName_ = cleanNew;
   rebuildIndexAndPopulate();
+  if (affectedDbObjects > 0 && migrationPreview_) {
+    const QString ddl = generateMigrationDdl(cleanNew, false);
+    if (!ddl.isEmpty()) {
+      migrationPreview_->setPlainText(ddl);
+      migrationPreview_->show();
+    }
+  }
   if (statusLabel_) {
     statusLabel_->setText(
-        quesail::trText(QStringLiteral("已跨标签页更新 %1 处引用"))
-            .arg(appliedTotal));
+        quesail::trText(QStringLiteral("已更新 %1 处引用（含 %2 个本地脚本，%3 个实库对象已生成迁移 DDL 预览）"))
+            .arg(appliedTotal)
+            .arg(updatedDiskFiles)
+            .arg(affectedDbObjects));
   }
   return appliedTotal;
 }

@@ -142,6 +142,9 @@ if(QUESAIL_WITH_JDBC)
 endif()
 
 quesail_add_core_test(quesail-view-tests quesail-views SOURCES tests/view_test.cpp)
+quesail_add_core_test(quesail-workspace-index-store-tests quesail-workspace-index-store
+    SOURCES tests/workspace_index_store_test.cpp
+    TIMEOUT 30)
 if(QUESAIL_DUCKDB_INCLUDE AND QUESAIL_DUCKDB_LIBRARY)
     target_include_directories(quesail-view-tests PRIVATE "${QUESAIL_DUCKDB_INCLUDE}")
     target_compile_definitions(quesail-view-tests PRIVATE QUESAIL_VIEW_DUCKDB=1)

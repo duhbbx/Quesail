@@ -1296,37 +1296,37 @@ class Interpreter {
     auto ctx = makeRexCtx(input, false, agg); return compileRexNode(ctx, id, input, origin, out, depth);
   }
   std::vector<Scalar> compileKeys(const RelNode &n, const RelNode &input, bool projected, const ComputedBindings *agg = nullptr) {
-    if (!agg && !n.rexKeys.empty() && n.rexKeys.size() == n.keys.size()) {
+    if (!agg && !n.rexKeys.empty() && (n.keys.empty() || n.rexKeys.size() == n.keys.size())) {
       auto ctx = makeRexCtx(&input, projected, agg); std::vector<Scalar> out;
       if (compileRexKeyList(ctx, n.rexKeys, &input, n.origin, out)) { for (auto &e : out) foldConstant(e); return out; }
     }
     return compileAll(n.keys, &input, projected, n.origin, agg);
   }
-  std::vector<Scalar> compilePredicates(const RelNode &n, const RelNode &input,
-                                        const ComputedBindings *aggregate = nullptr) {
+  std::vector<Scalar> compilePredicates(const RelNode &n, const RelNode &input, const ComputedBindings *aggregate = nullptr) {
     if (!sqlite) {
-      for (auto ref : n.predicates) {
+      if (n.predicates.empty() && !n.rexPredicates.empty()) {
+        for (const RexId rid : n.rexPredicates)
+          if (rid && rid < plan.rex.nodes.size()) {
+            const auto &rn = plan.rex.get(rid);
+            if (rn.typeFamily != TypeFamily::Boolean && rn.typeFamily != TypeFamily::Null && rn.typeFamily != TypeFamily::Unknown)
+              fail(rn.origin, "local predicate requires a Boolean value", DiagnosticCode::InvalidQueryShape);
+          }
+      } else for (auto ref : n.predicates) {
         const auto &e = modelExpression(plan, ref);
         if (e.type != ValueType::Boolean && e.type != ValueType::Null && e.type != ValueType::Unknown)
           fail(e.origin, "local predicate requires a Boolean value", DiagnosticCode::InvalidQueryShape);
       }
     }
     if (!n.rexPredicates.empty() && !aggregate) {
-      std::vector<Scalar> rexCompiled;
-      rexCompiled.reserve(n.rexPredicates.size());
-      bool ok = true;
+      std::vector<Scalar> rexCompiled; rexCompiled.reserve(n.rexPredicates.size()); bool ok = true;
       for (const RexId rid : n.rexPredicates) {
         Scalar script;
-        if (!tryCompileRex(rid, &input, aggregate, n.origin, script)) {
-          ok = false;
-          break;
-        }
+        if (!tryCompileRex(rid, &input, aggregate, n.origin, script)) { ok = false; break; }
         rexCompiled.push_back(std::move(script));
       }
       if (ok) return rexCompiled;
     }
-    auto expressions = compileAll(n.predicates, &input, false, n.origin, aggregate);
-    return expressions;
+    return compileAll(n.predicates, &input, false, n.origin, aggregate);
   }
   bool matches(const std::vector<Scalar> &expressions, const LocalRow &row) {
     bool kept = true;
@@ -1336,16 +1336,14 @@ class Interpreter {
   }
   Rows filter(const RelNode &n, const RelNode &input, Rows rows) {
     const auto expressions = compilePredicates(n, input);
-    const auto firstDropped = std::remove_if(rows.begin(), rows.end(), [&](const auto &row) {
-      step(n.origin);
-      return !matches(expressions, row);
-    });
-    rows.erase(firstDropped, rows.end());
+    rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const auto &row) {
+      step(n.origin); return !matches(expressions, row);
+    }), rows.end());
     return rows;
   }
   Rows scalarCalc(const RelNode &n,const RelNode &input,Rows rows) {
     const auto conditions=compilePredicates(n,input);
-    const auto projected=compileAll(n.keys,&input,false,n.origin);
+    const auto projected=compileKeys(n,input,false);
     std::size_t kept=0;
     for (auto &row:rows) {
       step(n.origin);

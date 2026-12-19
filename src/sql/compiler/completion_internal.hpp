@@ -16,6 +16,7 @@
 #include "date_function.hpp"
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/completion_match.hpp"
+#include "quesail/sql/compiler/completion_provider.hpp"
 #include "quesail/sql/compiler/scope_resolver.hpp"
 #include "sqlserver_type_methods.hpp"
 #include "sqlserver_local_scalar.hpp"
@@ -154,8 +155,7 @@ class Completer {
   std::optional<DuckDbWildcardSite> duckDbWildcard;
   std::optional<std::size_t> dorisReplacementStar, dorisReplacementOpening;
 
-  NameCompletionProbe nameSite{0}
-;
+  NameCompletionProbe nameSite{0};
   bool projectionStar = false, starSpaceBefore = false, starSpaceAfter = false;
   bool followingDot = false;
   bool followingClause = false;
@@ -268,7 +268,7 @@ class Completer {
   }
 
   std::string key(const std::string &n) const {
-    return mysql(dialect) || dialect == Dialect::SQLServer || detail::foldQueryNames(dialect, options.language.extension)
+    return mysql(dialect) || isDialectFamily(dialect, DialectFamily::SqlServer) || detail::foldQueryNames(dialect, options.language.extension)
         ? fold(n) : n;
   }
 
@@ -492,7 +492,7 @@ class Completer {
   }
 
   std::size_t unpivotInputDepth() {
-    if ((!unpivotNullOptions() && dialect!=Dialect::SQLServer) || before.size()<6 ||
+    if ((!unpivotNullOptions() && !isDialectFamily(dialect, DialectFamily::SqlServer)) || before.size()<6 ||
         parameterPrefix || !qualifier.empty() ||
         (!isSymbol(before.back(),"(") && !isSymbol(before.back(),","))) return 0;
     const auto open=openColumnList();
@@ -614,10 +614,8 @@ class Completer {
   void findOracleMacroOperand(const ModelStatement &query, std::size_t at);
   bool oracleMacroOperandGrammar();
   void recoveredAstScope(const Compilation &compiled, std::size_t at);
-  void cstScopeFallback(); void supplementCstScope(); bool classifyClauseFromCst(); void emitCstRoutineAndProjectionSymbols(std::set<std::string> &shadowed);
-  bool windowReferenceGrammar();
-  bool windowGrammar();
-  bool fetchGrammar();
+  void cstScopeFallback(); void supplementCstScope(); bool classifyClauseFromCst();
+  bool windowReferenceGrammar(); bool windowGrammar(); bool fetchGrammar();
   bool selectIntoGrammar();
   bool pgDiagnosticsGrammar();
   bool temporalGrammar();
@@ -1132,7 +1130,8 @@ class Completer {
   bool oracleCollectionMembers(Invocation site);
   bool db2OlapSite();
   void functions(Invocation site = Invocation::Expression);
-  void suggestJoinOnConditions();
+  CompletionSiteKind currentSiteKind() const noexcept;
+  bool runProviderStage(CompletionStage stage, std::set<std::string> *shadowed = nullptr);
   struct ExpectedComparisonType {
     ValueType category = ValueType::Unknown;
     TypeFamily family = TypeFamily::Unknown;

@@ -12,7 +12,7 @@
 
 namespace quesail::sql::compiler {
 
-enum class WorkspaceDocKind { QueryTab, ScriptFile, DatabaseView, DatabaseRoutine };
+enum class WorkspaceDocKind { QueryTab, ScriptFile, DatabaseView, DatabaseRoutine, DatabaseTrigger };
 
 enum class WorkspaceRefRole { Read, Write, DdlDefinition, ViewDependency };
 
@@ -53,6 +53,17 @@ struct WorkspaceRenamePlan {
   std::vector<std::string> conflicts;
   std::size_t totalReplacements = 0;
   bool hasConflicts() const noexcept { return !conflicts.empty(); }
+};
+
+struct WorkspaceStubRecord {
+  std::string uri;
+  WorkspaceDocKind docKind = WorkspaceDocKind::QueryTab;
+  Dialect dialect = Dialect::PostgreSQL;
+  SqlExtension extension = SqlExtension::None;
+  std::uint64_t contentHash = 0;
+  std::int64_t mtimeNs = 0;
+  std::uint64_t byteSize = 0;
+  std::vector<WorkspaceReferenceHit> hits;
 };
 
 struct WorkspaceScanOptions {
@@ -105,6 +116,13 @@ public:
 
   WorkspaceRenamePlan computeWorkspaceRename(std::string_view oldObjectName,
                                              std::string_view newObjectName) const;
+
+  WorkspaceRenamePlan computeWorkspaceColumnRename(std::string_view objectName,
+                                                   std::string_view oldColumnName,
+                                                   std::string_view newColumnName) const;
+
+  std::vector<WorkspaceStubRecord> exportRecords() const;
+  void importRecords(std::vector<WorkspaceStubRecord> records);
 
   bool saveToFile(const std::string &filePath) const;
   bool loadFromFile(const std::string &filePath);

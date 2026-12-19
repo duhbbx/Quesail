@@ -304,4 +304,171 @@ std::size_t syncMissingRexOnPlan(LogicalPlan &plan, std::size_t maxNodes) {
   return summary.loweredNodes;
 }
 
+bool rexFlattenConjuncts(const RexArena &arena, RexId id,
+                         std::vector<RexId> &out, std::size_t maxTerms) {
+  if (!id || id >= arena.nodes.size()) return false;
+  std::vector<RexId> work{id};
+  while (!work.empty() && work.size() + out.size() <= maxTerms) {
+    const RexId cur = work.back();
+    work.pop_back();
+    if (!cur || cur >= arena.nodes.size()) return false;
+    const RexNode &n = arena.get(cur);
+    if (n.kind == RexKind::And && !n.args.empty()) {
+      for (auto it = n.args.rbegin(); it != n.args.rend(); ++it) {
+        work.push_back(*it);
+      }
+    } else {
+      out.push_back(cur);
+    }
+  }
+  return work.empty();
+}
+
+bool rexScalarTypeValid(const LogicalPlan &plan, RexId id) {
+  if (!id || id >= plan.rex.nodes.size()) return false;
+  const auto &rn = plan.rex.get(id);
+  const auto &type = plan.program.types.get(rn.sqlType);
+  return type.family != compiler::TypeFamily::Unknown &&
+         type.family != compiler::TypeFamily::Null &&
+         !type.arrayDimensions && !type.sqliteAffinity && type.opaqueName.empty();
+}
+
+bool rexCollectInputOrdinals(const RexArena &arena, RexId id,
+                             std::vector<std::size_t> &out,
+                             std::size_t maxDepth) {
+  if (!id || id >= arena.nodes.size() || maxDepth == 0) return false;
+  const RexNode &n = arena.get(id);
+  switch (n.kind) {
+  case RexKind::Null:
+  case RexKind::Boolean:
+  case RexKind::Int64:
+  case RexKind::Double:
+  case RexKind::String:
+  case RexKind::Parameter:
+    return true;
+  case RexKind::InputRef:
+    if (std::find(out.begin(), out.end(), n.inputOrdinal) == out.end())
+      out.push_back(n.inputOrdinal);
+    return true;
+  case RexKind::ModelRef:
+    return false;
+  default:
+    for (const RexId a : n.args) {
+      if (!rexCollectInputOrdinals(arena, a, out, maxDepth - 1)) return false;
+    }
+    return true;
+  }
+}
+
+RexId rexRemapInputRefs(RexArena &arena, RexId id,
+                        const std::vector<RexId> &substitutions,
+                        std::size_t maxDepth) {
+  if (!id || id >= arena.nodes.size() || maxDepth == 0) return 0;
+  const RexNode orig = arena.get(id);
+  if (orig.kind == RexKind::InputRef) {
+    if (orig.inputOrdinal >= substitutions.size()) return 0;
+    return substitutions[orig.inputOrdinal];
+  }
+  if (orig.kind == RexKind::ModelRef) return 0;
+  if (orig.args.empty()) return id;
+  std::vector<RexId> remapped;
+  remapped.reserve(orig.args.size());
+  bool changed = false;
+  for (const RexId a : orig.args) {
+    const RexId ra = rexRemapInputRefs(arena, a, substitutions, maxDepth - 1);
+    if (!ra) return 0;
+    if (ra != a) changed = true;
+    remapped.push_back(ra);
+  }
+  if (!changed) return id;
+  RexNode copy = orig;
+  copy.args = std::move(remapped);
+  return arena.intern(std::move(copy));
+}
+
+namespace {
+
+void mergeUniqueCol(std::vector<ColumnRef> &dst, const ColumnRef &col) {
+  if (!inList(dst, col)) dst.push_back(col);
+}
+
+RexNullFacts intersectCols(const RexNullFacts &a, const RexNullFacts &b) {
+  if (a.impossible) return b;
+  if (b.impossible) return a;
+  RexNullFacts out;
+  for (const auto &c : a.nonNull) if (inList(b.nonNull, c)) out.nonNull.push_back(c);
+  for (const auto &c : a.isNull) if (inList(b.isNull, c)) out.isNull.push_back(c);
+  return out;
+}
+
+RexNullFacts extractFactsImpl(const RexArena &arena, RexId id,
+                              const std::vector<ColumnRef> &inputs,
+                              std::size_t depth, std::size_t maxDepth) {
+  RexNullFacts out;
+  if (!id || id >= arena.nodes.size() || depth >= maxDepth) return out;
+  const RexNode &n = arena.get(id);
+  if (n.kind == RexKind::And && !n.args.empty()) {
+    for (const RexId a : n.args) {
+      const auto sub = extractFactsImpl(arena, a, inputs, depth + 1, maxDepth);
+      if (sub.impossible) { out.impossible = true; return out; }
+      for (const auto &c : sub.nonNull) mergeUniqueCol(out.nonNull, c);
+      for (const auto &c : sub.isNull) mergeUniqueCol(out.isNull, c);
+    }
+    for (const auto &c : out.isNull) if (inList(out.nonNull, c)) { out.impossible = true; break; }
+    return out;
+  }
+  if (n.kind == RexKind::Or && !n.args.empty()) {
+    RexNullFacts acc = extractFactsImpl(arena, n.args[0], inputs, depth + 1, maxDepth);
+    for (std::size_t i = 1; i < n.args.size(); ++i)
+      acc = intersectCols(acc, extractFactsImpl(arena, n.args[i], inputs, depth + 1, maxDepth));
+    return acc;
+  }
+  if (const auto nt = rexScalarNullTest(arena, id)) {
+    if (const auto col = rexResolveColumn(arena, nt->argument, inputs)) {
+      if (nt->testsNull) out.isNull.push_back(*col);
+      else out.nonNull.push_back(*col);
+    }
+    return out;
+  }
+  if (n.kind == RexKind::Boolean && !n.boolValue) out.impossible = true;
+  return out;
+}
+
+} // namespace
+
+RexNullFacts rexExtractNullFacts(const RexArena &arena, RexId id,
+                                 const std::vector<ColumnRef> &inputs,
+                                 std::size_t maxDepth) {
+  return extractFactsImpl(arena, id, inputs, 0, maxDepth);
+}
+
+bool rexAllSignedIntEquiJoin(const LogicalPlan &plan, const RelNode &join,
+                             const RelNode &left, const RelNode &right) {
+  if (join.rexPredicates.empty()) return false;
+  for (const RexId rid : join.rexPredicates) {
+    const auto keys = rexEqualityColumns(plan, rid, left.outputs, right.outputs, true);
+    if (!keys || keys->first.table == keys->second.table) return false;
+  }
+  return true;
+}
+
+bool rexOuterJoinNullRejection(const LogicalPlan &plan, const RelNode &filter,
+                               const RelNode &join, const RelNode &left, const RelNode &right,
+                               bool &rejectsNullLeft, bool &rejectsNullRight) {
+  rejectsNullLeft = false;
+  rejectsNullRight = false;
+  if (filter.rexPredicates.empty()) return false;
+  for (const RexId rid : filter.rexPredicates) {
+    const auto test = rexScalarNullTest(plan.rex, rid);
+    if (!test) return false;
+    const auto column = rexResolveColumn(plan.rex, test->argument, join.outputs);
+    if (!column || (column->table != left.table && column->table != right.table)) return false;
+    if (!test->testsNull) {
+      rejectsNullLeft |= column->table == left.table;
+      rejectsNullRight |= column->table == right.table;
+    }
+  }
+  return true;
+}
+
 } // namespace quesail::sql::optimizer

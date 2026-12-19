@@ -3444,6 +3444,7 @@
     "巡检时间 (UTC)": "Inspection Time (UTC)",
     "巡检时间 (UTC): %1": "Inspection Time (UTC): %1",
     "巡检明细": "Inspection Details",
+    "工作区索引路径为空": "Workspace index path is empty",
     "已保存 InterSystems SQL 结构": "Saved InterSystems SQL structure",
     "已保存订阅": "Saved Subscriptions",
     "已修改索引放置。底层副本由 YugabyteDB 在后台迁移。": "Index placement modified. Underlying replicas are migrated by YugabyteDB in the background.",

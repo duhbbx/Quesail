@@ -2,6 +2,7 @@
 #include "optimizer_internal.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include "quesail/sql/optimizer/rel_metadata.hpp"
+#include "quesail/sql/optimizer/rex_ir_helpers.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>

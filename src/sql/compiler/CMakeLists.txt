@@ -12,7 +12,7 @@ add_library(quesail_sql_syntax ${_quesail_sql_frontend_type}
     postgres_cursor.cpp sqlserver_cursor.cpp sqlserver_bulk_insert.cpp sqlserver_local_table.cpp sqlserver_alter_index.cpp oracle_multi_insert.cpp
     transaction.cpp prepared.cpp postgres_prepared.cpp sql_literal.cpp json_table.cpp sqlite_json_rows.cpp
     postgres_json.cpp postgres_json_table.cpp operator_catalog.cpp merge.cpp query_features.cpp context.cpp
-    dialect_ext.cpp dialect_registry.cpp dialect_spec.cpp dialect_spec_table.cpp dialect_features.cpp lexical_rules.cpp lexer.cpp
+    dialect_ext.cpp dialect_registry.cpp dialect_spec.cpp dialect_spec_table.cpp dialect_completion_packs.cpp dialect_features.cpp lexical_rules.cpp lexer.cpp
     parser.cpp parser_dialect_bridge.cpp stack_budget.cpp dml.cpp ddl.cpp mysql_partition.cpp
     index_hints.cpp postgres_cte.cpp joins.cpp query_extensions.cpp spark_literals.cpp postgres_generated.cpp
     db2_path.cpp sql_trim.cpp mariadb_sequences.cpp trivia.cpp cst_syntax_tree.cpp cst_green_cache.cpp
@@ -108,9 +108,10 @@ add_library(quesail_sql_ide ${_quesail_sql_frontend_type}
     completion_dialect_tables.cpp completion_provider_columns.cpp completion_provider_scope_symbols.cpp
     completion_provider_olap_dialects.cpp completion_provider_query_grammar.cpp completion_provider_enterprise_dialects.cpp
     completion_provider_ddl_table.cpp completion_provider_ddl_admin.cpp
+    completion_provider_registry.cpp completion_builtin_providers.cpp
     scope_resolver.cpp outline.cpp signature_help.cpp symbol_info.cpp symbol_graph.cpp
     quick_fix.cpp workspace_index.cpp refactoring_migration.cpp refactoring_engine.cpp
-    format_style.cpp formatter.cpp cst_formatter.cpp cst_editor.cpp
+    format_style.cpp cst_formatter.cpp cst_formatter_layout.cpp cst_formatter_driver.cpp cst_editor.cpp
 )
 target_include_directories(quesail_sql_ide PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../include"
@@ -135,9 +136,10 @@ else()
     target_compile_options(quesail_sql_ide PRIVATE -Wall -Wextra -Wpedantic "$<$<OR:$<CONFIG:>,$<CONFIG:Debug>>:-O2>")
 endif()
 add_executable(quesail-sql "${CMAKE_CURRENT_SOURCE_DIR}/../../../apps/sql/main.cpp")
-target_link_libraries(quesail-sql PRIVATE quesail_sql_lsp)
+target_link_libraries(quesail-sql PRIVATE quesail_sql_lsp quesail_sql_c)
 set_target_properties(quesail-sql PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
-    AUTOMOC OFF RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    AUTOMOC OFF RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    BUILD_RPATH "${CMAKE_BINARY_DIR}")
 if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
@@ -155,6 +157,11 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
     set_target_properties(quesail-sql-completion-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF)
     add_test(NAME quesail-sql-completion COMMAND quesail-sql-completion-tests)
     set_tests_properties(quesail-sql-completion PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-completion-provider-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/completion_provider_test.cpp")
+    target_link_libraries(quesail-sql-completion-provider-tests PRIVATE quesail_sql_ide Threads::Threads)
+    set_target_properties(quesail-sql-completion-provider-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-completion-provider COMMAND quesail-sql-completion-provider-tests)
+    set_tests_properties(quesail-sql-completion-provider PROPERTIES TIMEOUT 30 LABELS "sql;unit")
     add_executable(quesail-sql-conversion-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/conversion_test.cpp")
     target_link_libraries(quesail-sql-conversion-tests PRIVATE quesail_sql_ide)
     set_target_properties(quesail-sql-conversion-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF)

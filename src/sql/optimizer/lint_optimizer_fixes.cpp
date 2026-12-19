@@ -1,5 +1,5 @@
 #include "lint_internal.hpp"
-#include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/cst/formatter.hpp"
 #include "quesail/sql/optimizer/ir_rel_to_sql.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/plan_sql.hpp"
@@ -105,7 +105,7 @@ void collectOptimizerRewriteQuickFixes(
     fmtOpts.language = compilation.options;
     fmtOpts.language.limits.sourceBytes = genOpts.maxBytes;
     fmtOpts.maxOutputBytes = genOpts.maxBytes;
-    const auto formatted = formatSql(dialect, sql, {}, fmtOpts);
+    const auto formatted = cst::formatSqlPreferred(dialect, sql, {}, fmtOpts);
     if (formatted.ok() && !formatted.sql.empty())
       sql = formatted.sql;
     return sql;

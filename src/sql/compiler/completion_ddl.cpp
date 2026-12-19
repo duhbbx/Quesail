@@ -729,6 +729,7 @@ void Completer::keywords() {
     if(expect==Expect::ExecuteModule || expect==Expect::TriggerFunction || expect==Expect::CatalogObject || expect==Expect::ObjectDeclaration || expect==Expect::WriteColumn || expect==Expect::ReferenceColumn || expect==Expect::ColumnList || expect==Expect::JoinColumn || expect==Expect::OutputColumn)return;
     if (!qualifier.empty() || parameterPrefix || quotedPrefix)
       return;
+    const auto &dialectPack = builtinDialectCompletionPack({dialect, options.language.extension});
     const auto &version = options.language.nativeProductVersion;
     if (dialect == Dialect::HsqlDb && expect == Expect::Expression && (!version || version->couldMeet(2, 5)))
       add("PERIOD", "PERIOD", "HyperSQL period predicate", CompletionKind::Keyword, 85);
@@ -768,16 +769,7 @@ void Completer::keywords() {
       if (dialect == Dialect::Oracle || dialect == Dialect::OceanBase || dialect == Dialect::H2)
         words.emplace_back("MINUS");
     }
-    if (mysql(dialect) || dialect == Dialect::PostgreSQL ||
-        dialect == Dialect::SQLite || dialect == Dialect::H2) {
-      words.push_back("LIMIT");
-      words.push_back("OFFSET");
-    }
-    if (dialect == Dialect::PostgreSQL)
-      for (auto w : {"RETURNING", "ON CONFLICT", "MATERIALIZED VIEW", "LATERAL",
-                     "ILIKE", "NOT ILIKE", "IS DISTINCT FROM",
-                     "IS NOT DISTINCT FROM", "LANGUAGE plpgsql", "ELSIF"})
-        words.push_back(w);
+    words.insert(words.end(), dialectPack.generalKeywords.begin(), dialectPack.generalKeywords.end());
     if (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.language.extension))
       words.insert(words.end(), {"SIMILAR TO", "NOT SIMILAR TO"});
     if (mysql(dialect) && options.language.extension == SqlExtension::None && expect == Expect::Expression &&
@@ -814,15 +806,11 @@ void Completer::keywords() {
       }
       add("ASSERT", "ASSERT ", "check a PL/pgSQL condition", CompletionKind::Keyword, 125);
     }
-    if (dialect == Dialect::Oracle)
-      for (auto w :
-           {"DUAL", "CONNECT BY", "START WITH", "ROWNUM", "ROWID",
-            "ELSIF", "EXCEPTION", "LOOP", "AUTHID CURRENT_USER"})
-        words.push_back(w);
     if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None &&
         routineHeader && expect == Expect::Statement)
       add("FORALL", "FORALL ", "bulk PL/SQL statement", CompletionKind::Keyword, 130);
-    if ((dialect == Dialect::Oracle || dialect == Dialect::Exasol) && expect == Expect::Expression) {
+    if (dialectSpecFor({dialect, options.language.extension}).supportsHierarchyClauses &&
+        expect == Expect::Expression) {
       const auto trailing = [&](std::size_t offset, std::string_view word) {
         return before.size() > offset && before[before.size() - offset - 1].kind == TokenKind::Word &&
                fold(before[before.size() - offset - 1].value) == word;
@@ -846,7 +834,6 @@ void Completer::keywords() {
       }
     }
     if (dialect == Dialect::H2) {
-      words.insert(words.end(), {"FETCH FIRST", "ILIKE"});
       const auto mode = options.language.extension;
       if (h2MySqlFamilyMode(mode)) {
         words.emplace_back("REPLACE INTO");
@@ -855,17 +842,6 @@ void Completer::keywords() {
       if (supportsH2ModeFeature(mode, H2ModeFeature::SelectTop)) words.emplace_back("TOP");
       if (supportsH2ModeFeature(mode, H2ModeFeature::Minus)) words.emplace_back("MINUS");
     }
-    if (dialect == Dialect::SQLServer)
-      for (auto w : {"TOP", "OUTPUT", "GO", "MERGE", "CROSS APPLY",
-                     "OUTER APPLY", "TRY", "CATCH", "EXEC"})
-        words.push_back(w);
-    if (mysql(dialect))
-      for (auto w : {"AUTO_INCREMENT", "ENGINE", "DELIMITER", "ELSEIF", "LEAVE",
-                     "LOOP", "CALL"})
-        words.push_back(w);
-    if(dialect==Dialect::PostgreSQL || dialect==Dialect::Oracle || dialect==Dialect::SQLServer)
-      for(auto w:{"GROUPING SETS","ROLLUP","CUBE"})words.push_back(w);
-    if(mysql(dialect))words.push_back("WITH ROLLUP");
     if (expect == Expect::Statement) {
       words={"SELECT","INSERT INTO","UPDATE","DELETE FROM","CREATE","ALTER","DROP",
              "WITH","BEGIN","COMMIT","ROLLBACK","TRUNCATE","SET"};
@@ -1063,8 +1039,7 @@ void Completer::keywords() {
         if (next == tokens.end() || next->kind != TokenKind::Word || fold(next->value) != "OR")
           words.emplace_back("OR ALTER");
       }
-      if (options.language.extension == SqlExtension::Dameng)
-        words.insert(words.end(), {"SPATIAL INDEX", "BITMAP INDEX"});
+      words.insert(words.end(), dialectPack.createObjectKeywords.begin(), dialectPack.createObjectKeywords.end());
       if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlSpecialIndex)) {
         words.push_back("FULLTEXT INDEX");
         words.push_back("SPATIAL INDEX");
@@ -1075,23 +1050,11 @@ void Completer::keywords() {
         words.push_back("TRIGGER");
       if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::DuckDbMacros))
         words.insert(words.end(), {"MACRO", "FUNCTION"});
-      if (dialect == Dialect::MySQL || dialect == Dialect::MariaDB) words.push_back("EVENT");
-      if(dialect!=Dialect::SQLite) words.push_back("SCHEMA");
       if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::OceanBaseTableGroup))
         words.push_back("TABLEGROUP");
-      if(mysql(dialect) || dialect==Dialect::PostgreSQL || dialect==Dialect::SQLServer)words.push_back("DATABASE");
-      if(dialect==Dialect::PostgreSQL || dialect==Dialect::Oracle || dialect==Dialect::SQLServer)for(auto w:{"SEQUENCE","TYPE"})words.push_back(w);
-      if(dialect==Dialect::PostgreSQL || dialect==Dialect::Oracle)words.push_back("MATERIALIZED VIEW");
       if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None &&
           !before.empty() && wordAt(before, before.size() - 1, "CREATE"))
         words.insert(words.end(), {"OR REPLACE VIEW", "TEMP VIEW", "TEMPORARY VIEW", "RECURSIVE VIEW"});
-      if(dialect==Dialect::PostgreSQL && usesCoreSqlGrammar(options.language.extension))
-        words.push_back("EXTENSION");
-      if(dialect==Dialect::Oracle || dialect==Dialect::SQLServer)words.push_back("SYNONYM");
-      if(dialect==Dialect::Oracle)words.push_back("PACKAGE");
-      if(mysql(dialect) && dialect!=Dialect::TiDB)words.push_back("EVENT");
-      if (dialect == Dialect::MySQL || dialect == Dialect::MariaDB)
-        words.insert(words.end(),{"ALGORITHM","DEFINER","SQL SECURITY"});
     }
     if (!caseFrames.empty()) {
       words={"CASE","AND","OR","NOT","NULL","IS NULL","IS NOT NULL","IN","EXISTS","BETWEEN","LIKE","TRUE","FALSE"};
@@ -1127,40 +1090,16 @@ void Completer::keywords() {
             std::char_traits<char>::length(function) + 1);
     }
     if (expect == Expect::Type) {
-      words = {"INTEGER", "SMALLINT", "BIGINT", "DECIMAL",  "NUMERIC",
-               "VARCHAR", "CHAR",     "DATE",   "TIMESTAMP"};
-      if (mysql(dialect))
-        for (auto w : {"INT", "TEXT", "DATETIME", "JSON", "DOUBLE", "BOOLEAN"})
-          words.push_back(w);
-      if (dialect == Dialect::PostgreSQL)
-        for (auto w : {"TEXT", "JSONB", "JSON", "BOOLEAN", "UUID", "BYTEA",
-                       "TIMESTAMPTZ"})
-          words.push_back(w);
-      if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::CockroachDb)
-        words.insert(words.end(), {"STRING", "BYTES", "BLOB", "INT", "INT2", "INT4", "INT8", "INT64", "VECTOR"});
-      if (isDorisGrammar(options.language.extension))
-        words.insert(words.end(), {"LARGEINT", "TINYINT", "FLOAT", "STRING", "DATEV2", "DATETIMEV2", "DECIMALV3", "HLL", "BITMAP"});
-      if (options.language.extension == SqlExtension::Redshift)
-        words.insert(words.end(), {"SUPER", "VARBYTE", "VARBINARY", "BINARY VARYING"});
-      if (dialect == Dialect::Db2)
-        words.insert(words.end(), {"DECFLOAT", "REAL", "DOUBLE", "BOOLEAN", "TIME", "CLOB", "BLOB", "XML"});
-      if (dialect == Dialect::Firebird) {
-        words.insert(words.end(), {"FLOAT", "DOUBLE PRECISION", "BOOLEAN", "TIME", "BLOB"});
-        if (featureStatus(dialect, options.language, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available)
-          words.insert(words.end(), {"INT128", "DECFLOAT", "TIME WITH TIME ZONE", "TIMESTAMP WITH TIME ZONE"});
+      if (dialectPack.replaceBuiltInTypes) {
+        words = dialectPack.dataTypes;
+      } else {
+        words = {"INTEGER", "SMALLINT", "BIGINT", "DECIMAL",  "NUMERIC",
+                 "VARCHAR", "CHAR",     "DATE",   "TIMESTAMP"};
+        words.insert(words.end(), dialectPack.dataTypes.begin(), dialectPack.dataTypes.end());
       }
-      if (dialect == Dialect::Oracle)
-        words = {"NUMBER",      "VARCHAR2",  "NVARCHAR2", "CHAR",
-                 "DATE",        "TIMESTAMP", "CLOB",      "BLOB",
-                 "PLS_INTEGER", "BOOLEAN"};
-      if (options.language.extension == SqlExtension::Dameng)
-        words.insert(words.end(), {"INTERVAL", "TIME", "DATETIME", "TIME WITH TIME ZONE", "DATETIME WITH TIME ZONE",
-                                   "TIMESTAMP WITH TIME ZONE", "TIMESTAMP WITH LOCAL TIME ZONE"});
-      if (dialect == Dialect::SQLServer)
-        for (auto w : {"INT", "TINYINT", "FLOAT", "REAL", "NVARCHAR", "NCHAR", "BIT", "TIME",
-                       "DATETIME", "DATETIME2", "SMALLDATETIME", "DATETIMEOFFSET", "BINARY",
-                       "UNIQUEIDENTIFIER", "VARBINARY", "MONEY", "SMALLMONEY", "HIERARCHYID", "XML"})
-          words.push_back(w);
+      if (dialect == Dialect::Firebird &&
+          featureStatus(dialect, options.language, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available)
+        words.insert(words.end(), {"INT128", "DECFLOAT", "TIME WITH TIME ZONE", "TIMESTAMP WITH TIME ZONE"});
       if (dialect == Dialect::SQLServer && options.language.extension == SqlExtension::None &&
           options.language.sqlServerAtLeast(17))
         words.push_back("JSON");

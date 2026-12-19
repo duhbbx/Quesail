@@ -86,30 +86,15 @@ bool betterCandidate(const CompletionItem &a, const CompletionItem &b) {
 }
 // A quoted candidate must lex as an identifier in the current session.
 char identifierOpener(Dialect d, const LanguageOptions &language) {
-  if (mysql(d)) return '`';
-  switch (d) {
-  case Dialect::SQLServer:
-  case Dialect::Access:
-  case Dialect::SqlAnywhere:
-    return '[';
-  case Dialect::Drill: {
+  if (d == Dialect::Drill) {
     const auto mode = language.drillQuotingState.effective(language.drillIdentifierQuote);
     return mode == DrillIdentifierQuote::Bracket ? '[' :
            mode == DrillIdentifierQuote::DoubleQuote ? '"' : '`';
   }
-  case Dialect::Cubrid:
-    return language.cubridAnsiQuotes ? '"' : '`';
-  case Dialect::Ydb:
-  case Dialect::SparkSql:
-  case Dialect::Flink:
-  case Dialect::GoogleSql:
-  case Dialect::Impala:
-  case Dialect::CouchbaseSql:
-  case Dialect::IoTDbTree:
-    return '`';
-  default:
-    return '"';
-  }
+  if (d == Dialect::Cubrid) return language.cubridAnsiQuotes ? '"' : '`';
+  const auto style = dialectSpecFor({d, language.extension}).quoteStyle;
+  return style == IdentifierQuoteStyle::Backtick ? '`'
+       : style == IdentifierQuoteStyle::Bracket ? '[' : '"';
 }
 bool escapedIdentifier(Dialect d, const LanguageOptions &language) {
   return language.extension == SqlExtension::ClickHouse || d == Dialect::GoogleSql ||
@@ -2943,6 +2928,14 @@ auto Completer::run() -> CompletionResult {
           !(expect == Expect::Relation && nameSite.kind != NameCompletionKind::None))
         return result;
       result.metadataFresh = catalog && catalog->current();
+      if (runProviderStage(CompletionStage::PreDispatch)) {
+        std::stable_sort(result.items.begin(), result.items.end(), betterCandidate);
+        if (result.items.size() > options.maxItems) {
+          result.truncated = true;
+          result.items.resize(options.maxItems);
+        }
+        return result;
+      }
       const bool exasolLocal = dialect == Dialect::Exasol && qualifier.size() == 1 && before.size() >= 2 &&
           wordAt(before, before.size() - 2, "LOCAL") && isSymbol(before.back(), ".");
       // A user-variable token is already in its own namespace. Do not
@@ -3062,7 +3055,7 @@ auto Completer::run() -> CompletionResult {
                  expect != Expect::SelectContinuation && expect != Expect::PredicateOperator) {
         if (!oracleCollectionIndexSite) {
           if (expect == Expect::Expression && qualifier.empty() && !parameterPrefix && !quotedPrefix)
-            suggestJoinOnConditions();
+            runProviderStage(CompletionStage::JoinHints);
           outputAliases();
           columns();
         }
@@ -3078,7 +3071,10 @@ auto Completer::run() -> CompletionResult {
       if (!sessionVariable && !memberSite && !aliasKeywordsOnly && !exasolLocal &&
           !callOwner && !ownerSite && !aliasSite && !showRelation) {
         keywords();
+        runProviderStage(CompletionStage::DialectPack);
         snippets();
+        runProviderStage(CompletionStage::Snippets);
+        runProviderStage(CompletionStage::Fallback);
         if (names.database != initialDatabase) result.statementAbbreviation = false;
       }
       std::stable_sort(result.items.begin(), result.items.end(), betterCandidate);

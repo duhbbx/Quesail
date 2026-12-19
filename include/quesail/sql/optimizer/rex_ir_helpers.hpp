@@ -52,4 +52,38 @@ std::optional<int> rexEvaluateConstantTruth(
 // matching rexPredicates/rexKeys/rexGroupingSets populated in plan.rex.
 std::size_t syncMissingRexOnPlan(LogicalPlan &plan, std::size_t maxNodes = 65536);
 
+// Pure-Rex helpers replacing legacy ModelExpression/ExpressionRef inspections.
+bool rexFlattenConjuncts(const RexArena &arena, RexId id,
+                         std::vector<RexId> &out, std::size_t maxTerms = 16);
+
+bool rexScalarTypeValid(const LogicalPlan &plan, RexId id);
+
+bool rexCollectInputOrdinals(const RexArena &arena, RexId id,
+                             std::vector<std::size_t> &out,
+                             std::size_t maxDepth = 32);
+
+RexId rexRemapInputRefs(RexArena &arena, RexId id,
+                        const std::vector<RexId> &substitutions,
+                        std::size_t maxDepth = 32);
+
+struct RexNullFacts {
+  std::vector<ColumnRef> nonNull;
+  std::vector<ColumnRef> isNull;
+  bool impossible = false;
+};
+
+// Collects guaranteed non-null / is-null / contradiction facts from a pure-Rex predicate.
+RexNullFacts rexExtractNullFacts(const RexArena &arena, RexId id,
+                                 const std::vector<ColumnRef> &inputs,
+                                 std::size_t maxDepth = 32);
+
+// Validates ON equality predicates for outer-join simplification using Rex IR.
+bool rexAllSignedIntEquiJoin(const LogicalPlan &plan, const RelNode &join,
+                             const RelNode &left, const RelNode &right);
+
+// Computes (rejectsNullLeft, rejectsNullRight) for non-PG IS [NOT] NULL predicates via Rex IR.
+bool rexOuterJoinNullRejection(const LogicalPlan &plan, const RelNode &filter,
+                               const RelNode &join, const RelNode &left, const RelNode &right,
+                               bool &rejectsNullLeft, bool &rejectsNullRight);
+
 } // namespace quesail::sql::optimizer

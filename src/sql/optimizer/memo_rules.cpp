@@ -1,4 +1,5 @@
 #include "memo_internal.hpp"
+#include "quesail/sql/optimizer/rex_ir_helpers.hpp"
 
 namespace quesail::sql::optimizer::detail {
 
@@ -218,29 +219,24 @@ void Memo::expandNullSafeConditions(GroupId group,RelId id,const RelNode &relati
       (relation.kind==RelKind::Join && (relation.join==JoinKind::Full || relation.fixedOrder)) ||
       !query(relation.query).catalogChecked)
     return;
-  auto expanded=relation;
-  bool changed=false;
+  if (relation.rexPredicates.size() == relation.predicates.size() && !relation.rexPredicates.empty() &&
+      std::none_of(relation.rexPredicates.begin(), relation.rexPredicates.end(), [&](RexId r) {
+        return r && r < logical.rex.nodes.size() && logical.rex.get(r).kind == RexKind::Binary && logical.rex.get(r).text == "IS NOT DISTINCT FROM";
+      })) return;
+  auto expanded=relation; bool changed=false;
   for (auto &ref:expanded.predicates) {
     const auto &before=modelExpression(logical,ref);
-    if (ref.query!=relation.query || before.kind!=ExprKind::Binary ||
-        before.value!="IS NOT DISTINCT FROM" || before.operands.size()!=2)
-      continue;
+    if (ref.query!=relation.query || before.kind!=ExprKind::Binary || before.value!="IS NOT DISTINCT FROM" || before.operands.size()!=2) continue;
     const auto a=before.operands[0], b=before.operands[1], type=before.sqlType;
     const ExpressionRef left{ref.query,a}, right{ref.query,b};
-    if (!boundScalarColumn(logical,left) || !boundScalarColumn(logical,right) ||
-        !sameIntegerType(logical,left,right) ||
-        !signedIntegerBits(logical.program.types.get(modelExpression(logical,left).sqlType)))
-      continue;
+    if (!boundScalarColumn(logical,left) || !boundScalarColumn(logical,right) || !sameIntegerType(logical,left,right) ||
+        !signedIntegerBits(logical.program.types.get(modelExpression(logical,left).sqlType))) continue;
     const auto make=[&](ExprKind kind,std::string operation,std::vector<ExprId> operands) {
       return booleanExpression(relation.query,relation.origin,type,kind,std::move(operation),std::move(operands)).expression;
     };
-    const auto equal=make(ExprKind::Binary,"=",{a,b});
-    const auto nonNullEqual=make(ExprKind::TruthTest,"IS TRUE",{equal});
-    const auto aNull=make(ExprKind::IsNull,"IS NULL",{a});
-    const auto bNull=make(ExprKind::IsNull,"IS NULL",{b});
-    const auto bothNull=make(ExprKind::Binary,"AND",{aNull,bNull});
-    ref.expression=make(ExprKind::Binary,"OR",{nonNullEqual,bothNull});
-    changed=true;
+    const auto nonNullEqual=make(ExprKind::TruthTest,"IS TRUE",{make(ExprKind::Binary,"=",{a,b})});
+    const auto bothNull=make(ExprKind::Binary,"AND",{make(ExprKind::IsNull,"IS NULL",{a}),make(ExprKind::IsNull,"IS NULL",{b})});
+    ref.expression=make(ExprKind::Binary,"OR",{nonNullEqual,bothNull}); changed=true;
   }
   if (changed) { expanded.clearRex();
     equivalent(group,std::move(expanded),relation.kind==RelKind::Filter?"FilterRemoveIsNotDistinctFrom":

@@ -764,7 +764,122 @@ int main() {
             "QSQL047 must not fire when COMMIT is outside the loop");
     }
 
-    std::cout << "PASS SQL static lint engine (47 rules + procedural CFG, RexSimplify Quick-Fixes, lineage, suppression)\n";
+    // 24. Declarative custom Lint rule DSL (JSON & YAML rule packs)
+    {
+      const std::string yamlPack =
+          "# Team SQL standards\n"
+          "enabled: true\n"
+          "disabledRules:\n"
+          "  - lint.select_star\n"
+          "customRules:\n"
+          "  - id: team.ban_nvl\n"
+          "    kind: banned_function\n"
+          "    severity: error\n"
+          "    dialects: [oracle, postgresql]\n"
+          "    functions: [NVL]\n"
+          "    message: \"Use COALESCE instead of {{match}}\"\n"
+          "    quickFix:\n"
+          "      title: \"Replace with COALESCE\"\n"
+          "      position: replace\n"
+          "      replacement: \"COALESCE\"\n"
+          "  - id: team.no_cross_join\n"
+          "    kind: banned_keyword\n"
+          "    severity: warning\n"
+          "    keywords: [\"CROSS JOIN\"]\n"
+          "  - id: team.no_select_star_cst\n"
+          "    kind: cst_node\n"
+          "    severity: info\n"
+          "    nodeKinds: [SelectClause]\n"
+          "    textContains: \"*\"\n"
+          "  - id: team.table_prefix\n"
+          "    kind: naming_convention\n"
+          "    target: table\n"
+          "    requiredPrefix: \"t_\"\n"
+          "    caseStyle: snake_case\n"
+          "    severity: warning\n"
+          "    quickFix:\n"
+          "      title: \"Prefix with t_\"\n"
+          "      position: before\n"
+          "      replacement: \"{{prefix}}\"\n"
+          "  - id: team.table_comment\n"
+          "    kind: require_table_comment\n"
+          "    requireColumnComments: true\n"
+          "    severity: warning\n"
+          "    quickFix:\n"
+          "      title: \"Add table comment\"\n"
+          "      position: append_statement\n"
+          "      replacement: \" COMMENT='TODO'\"\n";
+      std::string parseErr;
+      const auto yamlOpts = o::LintOptions::parseConfig(yamlPack, &parseErr);
+      check(yamlOpts.has_value(), "YAML rule pack must parse: " + parseErr);
+      check(yamlOpts->customRules.size() == 5, "YAML pack must load 5 custom rules");
+
+      const std::string qSql =
+          "SELECT *, NVL(a, 0) FROM users u CROSS JOIN orders o;";
+      const auto qComp = c::compile(c::Dialect::PostgreSQL, qSql, {}, &cat, ctx);
+      const auto qDiags = o::lintSql(c::Dialect::PostgreSQL, qSql, *qComp, &cat, ctx, *yamlOpts);
+      const auto *nvlDiag = findRule(qDiags, "team.ban_nvl");
+      check(nvlDiag != nullptr && nvlDiag->severity == c::DiagnosticSeverity::Error &&
+                !nvlDiag->quickFixes.empty() &&
+                nvlDiag->quickFixes.front().edits.front().replacement == "COALESCE",
+            "team.ban_nvl must fire with COALESCE quickFix");
+      check(findRule(qDiags, "team.no_cross_join") != nullptr,
+            "team.no_cross_join must fire on CROSS JOIN");
+      check(findRule(qDiags, "team.no_select_star_cst") != nullptr,
+            "team.no_select_star_cst must fire on SelectClause containing '*'");
+      check(findRule(qDiags, "lint.select_star") == nullptr,
+            "disabledRules in YAML pack must suppress lint.select_star");
+
+      // Dialect filter: oracle/postgresql rule must NOT fire on MySQL
+      const auto myComp = c::compile(c::Dialect::MySQL, "SELECT NVL(a, 0) FROM users;");
+      const auto myDiags = o::lintSql(c::Dialect::MySQL, "SELECT NVL(a, 0) FROM users;", *myComp, nullptr, {}, *yamlOpts);
+      check(findRule(myDiags, "team.ban_nvl") == nullptr,
+            "dialect filter must skip team.ban_nvl on MySQL");
+
+      // Inline suppression works for custom rules too
+      const std::string supSql = "SELECT NVL(a, 0) FROM users; -- quesail-disable-line team.ban_nvl";
+      const auto supComp = c::compile(c::Dialect::PostgreSQL, supSql);
+      const auto supDiags = o::lintSql(c::Dialect::PostgreSQL, supSql, *supComp, nullptr, {}, *yamlOpts);
+      check(findRule(supDiags, "team.ban_nvl") == nullptr,
+            "quesail-disable-line must suppress custom rule team.ban_nvl");
+
+      // Naming convention + table/column comment checks + quickFix templates
+      const std::string badDdl = "CREATE TABLE BadUsers (id INT, name VARCHAR(32));";
+      const auto badComp = c::compile(c::Dialect::MySQL, badDdl);
+      const auto badDiags = o::lintSql(c::Dialect::MySQL, badDdl, *badComp, nullptr, {}, *yamlOpts);
+      const auto *prefixDiag = findRule(badDiags, "team.table_prefix");
+      check(prefixDiag != nullptr && !prefixDiag->quickFixes.empty() &&
+                prefixDiag->quickFixes.front().edits.front().replacement == "t_",
+            "team.table_prefix must flag BadUsers with t_ prefix quickFix");
+      const auto *commentDiag = findRule(badDiags, "team.table_comment");
+      check(commentDiag != nullptr && !commentDiag->quickFixes.empty(),
+            "team.table_comment must flag table/columns without COMMENT");
+
+      // Valid table with prefix and comments passes
+      const std::string goodDdl =
+          "CREATE TABLE t_users (id INT COMMENT 'pk', name VARCHAR(32) COMMENT 'n') COMMENT='users';";
+      const auto goodComp = c::compile(c::Dialect::MySQL, goodDdl);
+      const auto goodDiags = o::lintSql(c::Dialect::MySQL, goodDdl, *goodComp, nullptr, {}, *yamlOpts);
+      check(findRule(goodDiags, "team.table_prefix") == nullptr,
+            "t_users must satisfy team.table_prefix");
+      check(findRule(goodDiags, "team.table_comment") == nullptr,
+            "table & columns with COMMENT must satisfy team.table_comment");
+
+      // JSON custom rule pack via legacy parseJsonConfig path (Desktop/LSP compatibility)
+      const std::string jsonPack = R"({
+        "customRules": [{
+          "id": "team.ban_sleep",
+          "kind": "banned_function",
+          "functions": ["PG_SLEEP"],
+          "severity": "error"
+        }]
+      })";
+      const auto jsonOpts = o::LintOptions::parseJsonConfig(jsonPack, &parseErr);
+      check(jsonOpts.has_value() && jsonOpts->customRules.size() == 1,
+            "parseJsonConfig must support customRules JSON packs: " + parseErr);
+    }
+
+    std::cout << "PASS SQL static lint engine (47 rules + custom JSON/YAML DSL + procedural CFG, RexSimplify Quick-Fixes, lineage, suppression)\n";
     return 0;
   } catch (const std::exception &e) {
     std::cerr << "FAIL lint test: " << e.what() << '\n';

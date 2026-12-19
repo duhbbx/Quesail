@@ -87,6 +87,7 @@ set(quesail_core_sources
     src/core/sql_file_task.cpp
     src/core/sql_policy_guard.cpp
     src/core/statement_templates.cpp
+    src/core/workspace_index_store.cpp
     src/sql/lexer.cpp
     src/sql/script.cpp
 

@@ -1,7 +1,9 @@
+#include "quesail/sql/c_api.h"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/cst/formatter.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/lsp/server.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
@@ -232,7 +234,7 @@ int main(int argc, char **argv) {
   SqlExtension extension = SqlExtension::None;
   bool ast = false, format = false, dumpStyle = false, optimize = false, evaluate = false;
   bool lsp = false, lint = false;
-  std::string lintFormat = "text", lintConfigPath;
+  std::string lintFormat = "text", lintConfigPath, cApiOp;
   std::vector<std::string> lspSchemaPaths;
   std::string stylePath, preset = "Readable";
   std::optional<DialectProfile> emitDialect, convertDialect;
@@ -271,7 +273,8 @@ int main(int argc, char **argv) {
                  "       quesail-sql --dialect postgresql --rewrite-materialized-view declarations.sql "
                  "--verified-materialized-snapshot [--allow-partial-materialization] [query.sql|-]\n"
                  "       quesail-sql --lsp [--dialect postgresql] [--lint-config file] [--schema file]\n"
-                 "       quesail-sql lint --dialect postgresql [--lint-format text|json|sarif] [--lint-config file] [file|-]\n";
+                 "       quesail-sql lint --dialect postgresql [--lint-format text|json|sarif] [--lint-config file] [file|-]\n"
+                 "       quesail-sql --c-api parse_cst|lint|format|complete|convert|optimize|explain_feedback [request.json|-]\n";
   };
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
@@ -384,6 +387,8 @@ int main(int argc, char **argv) {
       lintFormat = argv[++i];
     else if (arg == "--lint-config" && i + 1 < argc)
       lintConfigPath = argv[++i];
+    else if (arg == "--c-api" && i + 1 < argc)
+      cApiOp = argv[++i];
     else if (arg == "--schema" && i + 1 < argc)
       lspSchemaPaths.push_back(argv[++i]);
     else if (path.empty() && (arg == "-" || arg.empty() || arg[0] != '-'))
@@ -392,6 +397,28 @@ int main(int argc, char **argv) {
       usage();
       return 2;
     }
+  }
+  if (!cApiOp.empty()) {
+    std::ifstream cfgFile;
+    std::istream *in = &std::cin;
+    if (!path.empty() && path != "-") {
+      cfgFile.open(path, std::ios::binary);
+      if (!cfgFile) {
+        std::cerr << "Cannot open request JSON file\n";
+        return 2;
+      }
+      in = &cfgFile;
+    }
+    std::string req((std::istreambuf_iterator<char>(*in)), std::istreambuf_iterator<char>());
+    char *resp = quesail_sql_invoke(cApiOp.c_str(), req.c_str());
+    if (!resp) {
+      std::cerr << "quesail_sql_invoke returned null\n";
+      return 1;
+    }
+    const std::string outStr(resp);
+    quesail_sql_free(resp);
+    std::cout << outStr << '\n';
+    return outStr.find("\"ok\":true") != std::string::npos ? 0 : 1;
   }
   if (lsp && !dialect)
     dialect = Dialect::PostgreSQL;
@@ -515,7 +542,7 @@ int main(int argc, char **argv) {
     std::string cfgBytes((std::istreambuf_iterator<char>(cfg)),
                          std::istreambuf_iterator<char>());
     std::string errMsg;
-    auto parsed = quesail::sql::optimizer::LintOptions::parseJsonConfig(
+    auto parsed = quesail::sql::optimizer::LintOptions::parseConfig(
         cfgBytes, &errMsg);
     if (!parsed) {
       std::cerr << "Invalid lint config: " << errMsg << '\n';
@@ -597,7 +624,7 @@ int main(int argc, char **argv) {
     }
     FormatOptions formatting;
     formatting.language = options;
-    auto formatted = formatSql(*dialect, source, style, formatting);
+    auto formatted = quesail::sql::cst::formatSqlPreferred(*dialect, source, style, formatting);
     if (!formatted.ok()) {
       for (const auto &error : formatted.diagnostics)
         std::cerr << error.message << '\n';

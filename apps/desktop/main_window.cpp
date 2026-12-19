@@ -1,6 +1,8 @@
 #include "main_window_internal.hpp"
 #include "editor_workspace_sync.hpp"
 #include "sql_workspace_usages_dialog.hpp"
+#include "quesail/workspace_index_store.hpp"
+#include <QStandardPaths>
 #include "mongo_workbench_pane.hpp"
 #include "mq_workbench_pane.hpp"
 #include "graph_workbench_pane.hpp"
@@ -1333,30 +1335,27 @@ QVector<WorkspaceSqlDocument> MainWindow::collectWorkspaceSqlDocuments() const {
 
 void MainWindow::openWorkspaceUsagesDialog(const QString &objectName,
                                            const QString &columnName) {
-    if (objectName.trimmed().isEmpty())
-        return;
+    if (objectName.trimmed().isEmpty()) return;
     const auto docs = collectWorkspaceSqlDocuments();
-    if (docs.isEmpty())
-        return;
-    SqlWorkspaceUsagesDialog dialog(objectName, columnName, docs, this);
-    QString activeProfileId;
-    QString activeDb;
-    QString activeSchema;
+    QString pId, db, schema;
+    quesail::MetadataSnapshotPtr meta;
     if (tabs_) {
-        if (auto *activeQp = qobject_cast<QueryPane *>(tabs_->currentWidget())) {
-            activeProfileId = activeQp->profileId;
-            activeDb = activeQp->database;
-            activeSchema = activeQp->schema;
-            if (activeQp->editor) {
-                dialog.setCatalogMetadata(activeQp->editor->compilerMetadataSnapshot(),
-                                          activeQp->database, activeQp->schema);
-            }
+        if (auto *qp = qobject_cast<QueryPane *>(tabs_->currentWidget())) {
+            pId = qp->profileId; db = qp->database; schema = qp->schema;
+            if (qp->editor) meta = qp->editor->compilerMetadataSnapshot();
+        } else if (auto *sp = qobject_cast<SourcePane *>(tabs_->currentWidget())) {
+            pId = sp->profileId; db = sp->node.database; schema = sp->node.schema;
+            if (sp->editor) meta = sp->editor->compilerMetadataSnapshot();
         }
     }
+    if (docs.isEmpty() && !meta) return;
+    SqlWorkspaceUsagesDialog dialog(objectName, columnName, docs, this);
+    const QString cacheDir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    if (!cacheDir.isEmpty()) dialog.setIndexStorePath(quesail::WorkspaceIndexSqliteStore::defaultPath(cacheDir, pId + QLatin1Char('|') + db));
+    if (meta) dialog.setCatalogMetadata(meta, db, schema, pId);
     connect(&dialog, &SqlWorkspaceUsagesDialog::openMigrationDdlRequested, this,
-            [this, &dialog, activeProfileId, activeDb, activeSchema](const QString &ddl) {
-              newQuery(ddl, activeProfileId, activeDb, quesail::WorkspaceTabKind::Query,
-                       activeSchema, /*forceSqlEditor=*/true);
+            [this, &dialog, pId, db, schema](const QString &ddl) {
+              newQuery(ddl, pId, db, quesail::WorkspaceTabKind::Query, schema, /*forceSqlEditor=*/true);
               dialog.accept();
             });
     connect(&dialog, &SqlWorkspaceUsagesDialog::navigateToHit, this,

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/quesail/quesail/services/web-api/internal/sqllint"
+	"github.com/quesail/quesail/services/web-api/internal/sqlkernel"
 )
 
 func runCLI(args []string, stdout, stderr io.Writer) int {
@@ -31,6 +32,8 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		return runDiffCmd(rest, stdout, stderr)
 	case "export":
 		return runExportCmd(rest, stdout, stderr)
+	case "format", "convert", "parse-cst", "optimize":
+		return runKernelSubCmd(sub, rest, stdout, stderr)
 	default:
 		_, _ = fmt.Fprintf(stderr, "未知子命令: %s\n", sub)
 		return 1
@@ -44,6 +47,8 @@ func runLintCmd(args []string, stdout, stderr io.Writer) int {
 	envTier := fs.String("env", "prod", "prod|test|dev")
 	failOn := fs.String("fail-on", "error", "error|warning|none")
 	format := fs.String("format", "table", "table|json|sarif")
+	dialect := fs.String("dialect", "postgresql", "SQL dialect for quesail_sql_c kernel")
+	rulesFile := fs.String("rules-file", "", "Optional JSON/YAML custom lint rule pack")
 	_ = fs.Bool("offline", true, "Run built-in linter offline")
 	if err := fs.Parse(args); err != nil {
 		return 1
@@ -58,27 +63,69 @@ func runLintCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	rules := sqllint.DefaultRules()
-	// Check SQL statements via internal sqllint package cleanly without requiring server
 	sqlText := string(raw)
-	lintRes := sqllint.Evaluate(sqlText, *envTier, rules)
 	var findings []lintFindingOut
 	hasErr, hasWarn := false, false
-	for _, f := range lintRes {
-		sev := strings.ToLower(string(f.Severity))
-		if sev == "error" || sev == "block" {
-			hasErr = true
-			sev = "error"
-		} else if sev == "warning" || sev == "warn" {
-			hasWarn = true
-			sev = "warning"
+	if k := sqlkernel.Default(); k.Available() {
+		req := sqlkernel.LintRequest{Dialect: *dialect, SQL: sqlText}
+		if strings.TrimSpace(*rulesFile) != "" {
+			cfgRaw, rErr := os.ReadFile(*rulesFile)
+			if rErr != nil {
+				_, _ = fmt.Fprintf(stderr, "read rules-file failed: %v\n", rErr)
+				return 1
+			}
+			trimmed := strings.TrimSpace(string(cfgRaw))
+			if strings.HasPrefix(trimmed, "{") {
+				req.LintConfig = json.RawMessage(cfgRaw)
+			} else {
+				req.LintConfigYAML = string(cfgRaw)
+			}
+		} else if strings.EqualFold(*envTier, "prod") {
+			req.LintConfig = json.RawMessage(`{"rules":{"lint.dml_without_where":"error","lint.truncate_table_statement":"error"}}`)
 		}
-		findings = append(findings, lintFindingOut{
-			RuleID:   f.RuleID,
-			Severity: sev,
-			Line:     f.Line,
-			Message:  f.Message,
-		})
+		resp, kErr := k.Lint(req)
+		if kErr != nil || !resp.OK {
+			_, _ = fmt.Fprintf(stderr, "kernel lint failed: err=%v msg=%s\n", kErr, func() string {
+				if resp != nil {
+					return resp.Error
+				}
+				return ""
+			}())
+			return 1
+		}
+		for _, d := range resp.Diagnostics {
+			sev := strings.ToLower(d.Severity)
+			if sev == "error" {
+				hasErr = true
+			} else if sev == "warning" {
+				hasWarn = true
+			}
+			findings = append(findings, lintFindingOut{
+				RuleID:   d.RuleID,
+				Severity: sev,
+				Line:     d.Line,
+				Message:  d.Message,
+			})
+		}
+	} else {
+		rules := sqllint.DefaultRules()
+		lintRes := sqllint.Evaluate(sqlText, *envTier, rules)
+		for _, f := range lintRes {
+			sev := strings.ToLower(string(f.Severity))
+			if sev == "error" || sev == "block" {
+				hasErr = true
+				sev = "error"
+			} else if sev == "warning" || sev == "warn" {
+				hasWarn = true
+				sev = "warning"
+			}
+			findings = append(findings, lintFindingOut{
+				RuleID:   f.RuleID,
+				Severity: sev,
+				Line:     f.Line,
+				Message:  f.Message,
+			})
+		}
 	}
 	outBytes, _ := formatLintOutput(*format, *filePath, findings)
 	_, _ = stdout.Write(outBytes)
@@ -241,6 +288,57 @@ func runExportCmd(args []string, stdout, stderr io.Writer) int {
 		_, _ = stdout.Write([]byte("\n"))
 	}
 	return 0
+}
+
+func runKernelSubCmd(op string, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet(op, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	filePath := fs.String("file", "", "SQL file path")
+	dialect := fs.String("dialect", "postgresql", "Source SQL dialect")
+	target := fs.String("target", "postgresql", "Target SQL dialect (for convert)")
+	preset := fs.String("preset", "Readable", "Format preset (for format)")
+	mode := fs.String("mode", "strict", "Conversion mode (strict|portable|best_effort)")
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	if strings.TrimSpace(*filePath) == "" {
+		_, _ = fmt.Fprintln(stderr, "--file is required")
+		return 1
+	}
+	raw, err := os.ReadFile(*filePath)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "read file failed: %v\n", err)
+		return 1
+	}
+	k := sqlkernel.Default()
+	if !k.Available() {
+		_, _ = fmt.Fprintln(stderr, sqlkernel.ErrUnavailable.Error())
+		return 1
+	}
+	var payload map[string]any
+	nativeOp := strings.ReplaceAll(op, "-", "_")
+	switch op {
+	case "format":
+		payload = map[string]any{"dialect": *dialect, "sql": string(raw), "preset": *preset}
+	case "convert":
+		payload = map[string]any{"sourceDialect": *dialect, "targetDialect": *target, "sql": string(raw), "mode": *mode}
+	case "parse-cst":
+		payload = map[string]any{"dialect": *dialect, "sql": string(raw)}
+	case "optimize":
+		payload = map[string]any{"dialect": *dialect, "sql": string(raw)}
+	}
+	b, _ := json.Marshal(payload)
+	out, kErr := k.Invoke(nativeOp, b)
+	if kErr != nil {
+		_, _ = fmt.Fprintf(stderr, "%s failed: %v\n", op, kErr)
+		return 1
+	}
+	_, _ = stdout.Write(out)
+	_, _ = stdout.Write([]byte("\n"))
+	if strings.Contains(string(out), `"ok":true`) {
+		return 0
+	}
+	return 1
 }
 
 func envOr(k, def string) string {

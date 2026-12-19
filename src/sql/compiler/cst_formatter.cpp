@@ -39,29 +39,70 @@ std::string lowerAscii(std::string_view s) {
 bool isSqlKeywordUpper(std::string_view up) {
   static const std::unordered_set<std::string_view> kKeywords{
       "ADD",       "ALL",        "ALTER",     "AND",       "ANY",        "AS",
-      "ASC",       "BEGIN",      "BETWEEN",   "BY",        "CALL",       "CASCADE",
-      "CASE",      "CAST",       "CHECK",     "CLOSE",     "COALESCE",   "COLLATE",
-      "COLUMN",    "COMMIT",     "CONSTRAINT","CREATE",    "CROSS",      "CURRENT",
-      "CURSOR",    "DATABASE",   "DECLARE",   "DEFAULT",   "DELETE",     "DESC",
-      "DISTINCT",  "DO",         "DROP",      "ELSE",      "ELSIF",      "END",
-      "ESCAPE",    "EXCEPT",     "EXCEPTION", "EXEC",      "EXECUTE",    "EXISTS",
-      "EXPLAIN",   "FALSE",      "FETCH",     "FILTER",    "FIRST",      "FOR",
-      "FOREIGN",   "FROM",       "FULL",      "FUNCTION",  "GLOBAL",     "GRANT",
-      "GROUP",     "HAVING",     "IF",        "ILIKE",     "IMMEDIATE",  "IN",
+      "ASC",       "BEGIN",      "BETWEEN",   "BY",        "CACHE",      "CALL",
+      "CASCADE",   "CASE",       "CAST",      "CHARSET",   "CHECK",      "CLOSE",
+      "COALESCE",  "COLLATE",    "COLUMN",    "COMMIT",    "COMPRESSION","CONSTRAINT",
+      "CREATE",    "CROSS",      "CURRENT",   "CURSOR",    "CYCLE",      "DATABASE",
+      "DECLARE",   "DEFAULT",    "DELETE",    "DESC",      "DISTINCT",   "DO",
+      "DROP",      "ELSE",       "ELSIF",     "END",       "ENGINE",     "ESCAPE",
+      "EXCEPT",    "EXCEPTION",  "EXEC",      "EXECUTE",   "EXISTS",     "EXPLAIN",
+      "FALSE",     "FETCH",      "FILTER",    "FIRST",     "FOR",        "FOREIGN",
+      "FROM",      "FULL",       "FUNCTION",  "GLOBAL",    "GRANT",      "GROUP",
+      "HAVING",    "IF",         "ILIKE",     "IMMEDIATE", "IN",         "INCREMENT",
       "INDEX",     "INNER",      "INSERT",    "INTERSECT", "INTO",       "IS",
       "JOIN",      "KEY",        "LAST",      "LATERAL",   "LEFT",       "LIKE",
-      "LIMIT",     "LOCAL",      "LOOP",      "MATCHED",   "MATERIALIZED","MERGE",
-      "NATURAL",   "NEXT",       "NOT",       "NULL",      "NULLIF",     "NULLS",
-      "OFFSET",    "ON",         "ONLY",      "OPEN",      "OR",         "ORDER",
-      "OUTER",     "OUTPUT",     "OVER",      "PARTITION", "PERCENT",    "PRIMARY",
-      "PROCEDURE", "QUALIFY",    "RAISE",     "RANGE",     "RECURSIVE",  "REFERENCES",
-      "REPLACE",   "RETURNING",  "RETURNS",   "RIGHT",     "ROLLBACK",   "ROW",
-      "ROWS",      "SCHEMA",     "SELECT",    "SET",       "SHOW",       "SOME",
-      "START",     "TABLE",      "TEMP",      "TEMPORARY", "THEN",       "TOP",
-      "TRUNCATE",  "TRUE",       "TRY",       "UNBOUNDED", "UNION",      "UNIQUE",
-      "UPDATE",    "USE",        "USING",     "VALUES",    "VIEW",       "WHEN",
-      "WHERE",     "WHILE",      "WINDOW",    "WITH",      "WITHOUT"};
+      "LIMIT",     "LOCAL",      "LOOP",      "MATCHED",   "MATERIALIZED","MAXVALUE",
+      "MERGE",     "MINVALUE",   "NATURAL",   "NEXT",      "NOT",        "NULL",
+      "NULLIF",    "NULLS",      "OFFSET",    "ON",        "ONLY",       "OPEN",
+      "OR",        "ORDER",      "ORGANIZATION","OUTER",   "OUTPUT",     "OVER",
+      "PARTITION", "PERCENT",    "PRIMARY",   "PROCEDURE", "PROPERTIES", "QUALIFY",
+      "RAISE",     "RANGE",      "RECURSIVE", "REFERENCES","REPLACE",    "RETURNING",
+      "RETURNS",   "RIGHT",      "ROLLBACK",  "ROW",       "ROW_FORMAT", "ROWS",
+      "SCHEMA",    "SELECT",     "SEQUENCE",  "SET",       "SHOW",       "SOME",
+      "START",     "STORAGE",    "TABLE",     "TABLESPACE","TEMP",       "TEMPORARY",
+      "THEN",      "TOP",        "TRUNCATE",  "TRUE",      "TRY",        "UNBOUNDED",
+      "UNION",     "UNIQUE",     "UPDATE",    "USE",       "USING",      "VALUES",
+      "VIEW",      "WHEN",       "WHERE",     "WHILE",     "WINDOW",     "WITH",
+      "WITHOUT"};
   return kKeywords.count(up) != 0;
+}
+
+bool isSqlTypeKeywordUpper(std::string_view up) {
+  static const std::unordered_set<std::string_view> kTypes{
+      "BIGINT",      "BINARY",    "BIT",        "BLOB",      "BOOLEAN",
+      "BYTEA",       "CHAR",      "CHARACTER",  "CLOB",      "DATE",
+      "DATETIME",    "DATETIME2", "DATETIMEOFFSET", "DEC",   "DECIMAL",
+      "DECFLOAT",    "DOUBLE",    "ENUM",       "FLOAT",     "INT",
+      "INT2",        "INT4",      "INT8",       "INTEGER",   "INTERVAL",
+      "JSON",        "JSONB",     "LARGEINT",   "MEDIUMINT", "NCHAR",
+      "NUMBER",      "NUMERIC",   "NVARCHAR",   "NVARCHAR2", "RAW",
+      "REAL",        "SET",       "SMALLINT",   "STRING",    "TEXT",
+      "TIME",        "TIMESTAMP", "TIMESTAMPTZ","TINYINT",   "VARBINARY",
+      "VARBYTE",     "VARCHAR",   "VARCHAR2",   "VECTOR"};
+  return kTypes.count(up) != 0;
+}
+
+bool isNonSqlRoutineLanguage(std::string_view lowerLang) {
+  return lowerLang == "python" || lowerLang == "plpython3u" || lowerLang == "plpythonu" ||
+         lowerLang == "plpython2u" || lowerLang == "javascript" || lowerLang == "plv8" ||
+         lowerLang == "c" || lowerLang == "internal" || lowerLang == "plperl" ||
+         lowerLang == "plperlu" || lowerLang == "plruby" || lowerLang == "plr";
+}
+
+bool isDollarQuotedToken(std::string_view text, std::string_view &delimOut, std::string_view &bodyOut) {
+  if (text.size() < 4 || text.front() != '$') return false;
+  const std::size_t second = text.find('$', 1);
+  if (second == std::string_view::npos || second + 1 >= text.size()) return false;
+  const std::string_view delim = text.substr(0, second + 1);
+  if (delim.size() * 2 > text.size()) return false;
+  if (text.substr(text.size() - delim.size()) != delim) return false;
+  for (std::size_t i = 1; i < second; ++i) {
+    const unsigned char c = static_cast<unsigned char>(delim[i]);
+    if (!std::isalnum(c) && c != '_') return false;
+  }
+  delimOut = delim;
+  bodyOut = text.substr(delim.size(), text.size() - delim.size() * 2);
+  return true;
 }
 
 bool containsErrorNodeOrFlag(const GreenNode &node) {
@@ -476,6 +517,89 @@ bool isMajorClauseLead(const std::vector<FlatToken> &tokens,
   return false;
 }
 
+bool isDdlOptionLead(const std::vector<FlatToken> &tokens, std::size_t idx) {
+  if (idx == 0 || tokens[idx].token->tokenKind != TokenKind::Word) return false;
+  const std::string up = upperAscii(tokens[idx].token->text);
+  const std::string prevUp =
+      tokens[idx - 1].token->tokenKind == TokenKind::Word
+          ? upperAscii(tokens[idx - 1].token->text)
+          : std::string{};
+  const std::string nextUp =
+      idx + 1 < tokens.size() && tokens[idx + 1].token->tokenKind == TokenKind::Word
+          ? upperAscii(tokens[idx + 1].token->text)
+          : std::string{};
+  if (up == "ORGANIZATION" && nextUp == "INDEX") return true;
+  if (up == "DEFAULT" && (nextUp == "CHARSET" || nextUp == "CHARACTER")) return true;
+  if (up == "CHARSET" && prevUp != "DEFAULT") return true;
+  if (up == "ENGINE" || up == "ROW_FORMAT" || up == "COMPRESSION" ||
+      up == "TABLESPACE" || up == "STORAGE" || up == "PROPERTIES" ||
+      up == "REPLICA_NUM" || up == "BLOCK_SIZE" || up == "PCTFREE" ||
+      up == "TABLET_SIZE" || up == "USE_BLOOM_FILTER" ||
+      up == "ENABLE_MACRO_BLOCK_BLOOM_FILTER")
+    return true;
+  if ((up == "DISTRIBUTED" || up == "PARTITION") && nextUp == "BY") return true;
+  if (up == "START" && nextUp == "WITH") return true;
+  if (up == "INCREMENT" && nextUp == "BY") return true;
+  if (up == "MINVALUE" || up == "MAXVALUE" || up == "CACHE" || up == "CYCLE") return prevUp != "NO";
+  if (up == "NO" && (nextUp == "CYCLE" || nextUp == "CACHE" || nextUp == "MINVALUE" || nextUp == "MAXVALUE"))
+    return true;
+  return false;
+}
+
+bool isCreateDdlHeader(const std::vector<FlatToken> &tokens) {
+  if (tokens.size() < 2 || tokens[0].token->tokenKind != TokenKind::Word) return false;
+  if (upperAscii(tokens[0].token->text) != "CREATE") return false;
+  for (std::size_t i = 1; i < std::min<std::size_t>(tokens.size(), 6); ++i) {
+    if (tokens[i].token->tokenKind != TokenKind::Word) continue;
+    const std::string w = upperAscii(tokens[i].token->text);
+    if (w == "TABLE" || w == "SEQUENCE") return true;
+    if (w == "FUNCTION" || w == "PROCEDURE" || w == "TRIGGER" || w == "VIEW") return false;
+  }
+  return false;
+}
+
+bool isRoutineCreateHeader(const std::vector<FlatToken> &tokens) {
+  if (tokens.empty() || tokens[0].token->tokenKind != TokenKind::Word) return false;
+  if (upperAscii(tokens[0].token->text) != "CREATE") return false;
+  for (std::size_t i = 1; i < std::min<std::size_t>(tokens.size(), 6); ++i) {
+    if (tokens[i].token->tokenKind != TokenKind::Word) continue;
+    const std::string w = upperAscii(tokens[i].token->text);
+    if (w == "FUNCTION" || w == "PROCEDURE" || w == "TRIGGER") return true;
+  }
+  return false;
+}
+
+std::string routineLanguageLower(const std::vector<FlatToken> &tokens) {
+  for (std::size_t i = 0; i + 1 < tokens.size(); ++i) {
+    if (tokens[i].token->tokenKind == TokenKind::Word &&
+        upperAscii(tokens[i].token->text) == "LANGUAGE" &&
+        tokens[i + 1].token->tokenKind == TokenKind::Word) {
+      return lowerAscii(tokens[i + 1].token->text);
+    }
+  }
+  return {};
+}
+
+bool isProceduralBlockStart(const std::vector<FlatToken> &tokens, std::size_t idx) {
+  if (tokens[idx].token->tokenKind != TokenKind::Word) return false;
+  const std::string up = upperAscii(tokens[idx].token->text);
+  const std::string nextUp =
+      idx + 1 < tokens.size() && tokens[idx + 1].token->tokenKind == TokenKind::Word
+          ? upperAscii(tokens[idx + 1].token->text)
+          : std::string{};
+  if (up == "BEGIN") {
+    // Exclude transaction statements like BEGIN; or BEGIN IMMEDIATE; / BEGIN WORK;
+    if (idx + 1 == tokens.size() || tokens[idx + 1].token->kind == SyntaxKind::Semicolon)
+      return false;
+    if (nextUp == "IMMEDIATE" || nextUp == "DEFERRED" || nextUp == "EXCLUSIVE" ||
+        nextUp == "WORK" || nextUp == "TRANSACTION")
+      return false;
+    return true;
+  }
+  return up == "DECLARE" || up == "IF" || up == "LOOP" || up == "WHILE" ||
+         up == "REPEAT" || up == "TRY";
+}
+
 bool shouldBreakBeforeToken(const std::vector<FlatToken> &tokens,
                             std::size_t idx,
                             int parenDepth,
@@ -569,10 +693,12 @@ bool needsSpaceBetween(const std::vector<FlatToken> &tokens,
           up == "JOIN" || up == "HAVING" || up == "RETURNING") {
         return true;
       }
-      if (isSqlKeywordUpper(up) && up != "CAST" && up != "COALESCE" &&
+      if (isSqlKeywordUpper(up) && !isSqlTypeKeywordUpper(up) &&
+          up != "CAST" && up != "COALESCE" &&
           up != "NULLIF" && up != "REPLACE" && up != "INSERT") {
         return true;
       }
+      if (isSqlTypeKeywordUpper(up)) return false;
       return false;
     }
     if (prev->tokenKind == TokenKind::Identifier) return false;
@@ -607,8 +733,18 @@ bool needsSpaceBetween(const std::vector<FlatToken> &tokens,
   return true;
 }
 
-int formatHealthyStatement(const GreenNode &stmtNode,
+CstFormatResult formatSqlCstPreservingTriviaImpl(Dialect dialect,
+                                                 std::string_view source,
+                                                 const FormatStyle &style,
+                                                 const FormatOptions &options,
+                                                 GreenNodeCache *cache,
+                                                 unsigned depth);
+
+int formatHealthyStatement(Dialect dialect,
+                           const GreenNode &stmtNode,
                            const FormatStyle &style,
+                           const FormatOptions &options,
+                           unsigned depth,
                            DocArena &arena,
                            std::vector<int> &leadingFileParts) {
   std::vector<FlatToken> tokens;
@@ -617,12 +753,34 @@ int formatHealthyStatement(const GreenNode &stmtNode,
     return arena.text("");
   }
 
+  const bool isCreateDdl = isCreateDdlHeader(tokens);
+  const bool isRoutineStmt = isRoutineCreateHeader(tokens);
+  const std::string routineLang = isRoutineStmt ? routineLanguageLower(tokens) : std::string{};
+  const bool formatDollarBody =
+      style.formatRoutineBodies && depth < 4 && !isNonSqlRoutineLanguage(routineLang);
+
+  // Detect standalone procedural block (e.g. DECLARE ... BEGIN ... END; or BEGIN ... END;)
+  bool hasProceduralRoot = false;
+  for (std::size_t i = 0; i < tokens.size(); ++i) {
+    if (tokens[i].token->tokenKind == TokenKind::Word) {
+      const std::string w = upperAscii(tokens[i].token->text);
+      if (w == "DECLARE" || (w == "BEGIN" && isProceduralBlockStart(tokens, i))) {
+        hasProceduralRoot = true;
+        break;
+      }
+    }
+  }
+
   std::vector<int> docs;
   bool atLineStart = true;
   bool firstTokenPending = true;
   int parenDepth = 0;
+  int typeModParenDepth = -1;
   bool betweenPending = false;
   int caseDepth = 0;
+  int blockDepth = 0;
+  bool inDeclareSection = false;
+  bool sawBodyCloseParen = false;
 
   auto emitCommentTrivia = [&](const GreenTrivia &tr,
                                bool isLeading,
@@ -697,15 +855,36 @@ int formatHealthyStatement(const GreenNode &stmtNode,
     const bool isLeadingCommaTarget =
         style.commaPosition == compiler::CommaPosition::Leading &&
         tok->text == "," &&
+        typeModParenDepth < 0 &&
         (tokens[i].parentKind == SyntaxKind::SelectItemList ||
          tokens[i].parentKind == SyntaxKind::ColumnDefList ||
          tokens[i].parentKind == SyntaxKind::SetClause);
+    const bool isEmptyParenOpen =
+        isOpenParen(tok->text) && i + 1 < tokens.size() && isCloseParen(tokens[i + 1].token->text);
+    const bool isEmptyParenClose =
+        isCloseParen(tok->text) && i > 0 && isOpenParen(tokens[i - 1].token->text);
     const bool breakVerticalDdl =
         style.ddlColumns == compiler::ListLayout::Vertical && i > 0 &&
+        typeModParenDepth < 0 && !isEmptyParenOpen && !isEmptyParenClose &&
         ((tokens[i - 1].token->text == "(" && tokens[i].parentKind == SyntaxKind::ColumnDefList &&
           !isCloseParen(tok->text)) ||
          (isCloseParen(tok->text) && tokens[i - 1].parentKind == SyntaxKind::ColumnDefList &&
           tokens[i - 1].token->text != "("));
+    const bool isProceduralEnd =
+        hasProceduralRoot && up == "END" && caseDepth == 0 && blockDepth > 0;
+    const bool isProceduralClauseBreak =
+        hasProceduralRoot && i > 0 && parenDepth == 0 &&
+        (up == "BEGIN" || up == "DECLARE" || up == "EXCEPTION" || up == "ELSIF" ||
+         (up == "ELSE" && caseDepth == 0 && blockDepth > 0) ||
+         isProceduralEnd);
+    const bool breakAfterInternalSemi =
+        hasProceduralRoot && i > 0 && tokens[i - 1].token->kind == SyntaxKind::Semicolon &&
+        parenDepth == 0 && (blockDepth > 0 || inDeclareSection);
+    const bool isDdlOptionBreak =
+        isCreateDdl && i > 0 && parenDepth == 0 &&
+        (sawBodyCloseParen || (tokens.size() >= 2 && tokens[1].token->tokenKind == TokenKind::Word &&
+                               upperAscii(tokens[1].token->text) == "SEQUENCE")) &&
+        isDdlOptionLead(tokens, i);
     const bool breakCaseBranch =
         style.indentCaseBranches && caseDepth > 0 &&
         (up == "WHEN" || up == "ELSE" || up == "END");
@@ -725,14 +904,31 @@ int formatHealthyStatement(const GreenNode &stmtNode,
 
     if (isCloseParen(tok->text) && parenDepth > 0) {
       --parenDepth;
+      if (typeModParenDepth == parenDepth) typeModParenDepth = -1;
+      if (isCreateDdl && parenDepth == 0) sawBodyCloseParen = true;
     }
-    if (up == "END" && caseDepth > 0) {
-      --caseDepth;
+    if (up == "END") {
+      if (caseDepth > 0) {
+        --caseDepth;
+      } else if (isProceduralEnd && blockDepth > 0) {
+        // Consume matching END IF / END LOOP / END WHILE / END REPEAT without double decrement.
+        --blockDepth;
+      }
     }
 
     if (i > 0) {
-      if (!atLineStart &&
-          (breakVerticalDdl || breakCaseBranch ||
+      if (!atLineStart && isDdlOptionBreak) {
+        if (style.ddlOptions == compiler::ListLayout::Vertical) {
+          docs.push_back(arena.indent(1, arena.hardLine()));
+          atLineStart = true;
+        } else if (style.ddlOptions == compiler::ListLayout::Fit) {
+          docs.push_back(arena.indent(1, arena.softLine()));
+          atLineStart = false;
+        } else if (needsSpaceBetween(tokens, i - 1, i, style)) {
+          docs.push_back(arena.text(" "));
+        }
+      } else if (!atLineStart &&
+          (breakVerticalDdl || breakCaseBranch || isProceduralClauseBreak || breakAfterInternalSemi ||
            shouldBreakBeforeToken(tokens, i, parenDepth, betweenPending, style))) {
         docs.push_back(arena.hardLine());
         atLineStart = true;
@@ -752,7 +948,7 @@ int formatHealthyStatement(const GreenNode &stmtNode,
           docs.push_back(arena.text(" "));
         }
       } else if (needsSpaceBetween(tokens, i - 1, i, style)) {
-        if (tokens[i - 1].token->text == "," &&
+        if (typeModParenDepth < 0 && tokens[i - 1].token->text == "," &&
             style.commaPosition != compiler::CommaPosition::Leading &&
             (tokens[i].parentKind == SyntaxKind::SelectItemList ||
              tokens[i].parentKind == SyntaxKind::ColumnDefList ||
@@ -779,10 +975,15 @@ int formatHealthyStatement(const GreenNode &stmtNode,
       betweenPending = false;
     }
 
-    // Determine indentation adjustments for clauses / CASE / continuations
+    // Determine indentation adjustments for clauses / CASE / procedural blocks / continuations
     int lineIndent = 0;
     if (atLineStart && !firstTokenPending) {
-      if (breakCaseBranch) {
+      if (isProceduralEnd || up == "BEGIN" || up == "DECLARE" || up == "EXCEPTION" ||
+          (isProceduralClauseBreak && (up == "ELSIF" || up == "ELSE"))) {
+        lineIndent = std::max(0, blockDepth - (up == "ELSIF" || up == "ELSE" ? 1 : 0));
+      } else if (inDeclareSection || (hasProceduralRoot && blockDepth > 0)) {
+        lineIndent = inDeclareSection ? 1 : blockDepth;
+      } else if (breakCaseBranch) {
         lineIndent = parenDepth + caseDepth + (up == "END" ? 0 : 1);
       } else if (isLeadingCommaTarget) {
         lineIndent = parenDepth + (parenDepth == 0 ? 1 : 0);
@@ -798,6 +999,25 @@ int formatHealthyStatement(const GreenNode &stmtNode,
     }
 
     std::string spelled = formatTokenSpelling(*tok, style.keywordCase);
+    if (formatDollarBody && tok->tokenKind == TokenKind::String) {
+      std::string_view delim, body;
+      if (isDollarQuotedToken(spelled, delim, body) && !body.empty()) {
+        FormatStyle innerStyle = style;
+        innerStyle.finalNewline = false;
+        const auto innerFmt = formatSqlCstPreservingTriviaImpl(
+            dialect, body, innerStyle, options, nullptr, depth + 1);
+        if (innerFmt.ok && !innerFmt.sql.empty() && innerFmt.verbatimErrorStatements == 0) {
+          std::string rebuilt;
+          rebuilt.reserve(delim.size() * 2 + innerFmt.sql.size() + 2);
+          rebuilt.append(delim);
+          rebuilt.push_back('\n');
+          rebuilt.append(innerFmt.sql);
+          if (innerFmt.sql.back() != '\n') rebuilt.push_back('\n');
+          rebuilt.append(delim);
+          spelled = std::move(rebuilt);
+        }
+      }
+    }
     if (atLineStart && lineIndent > 0 && !docs.empty() &&
         arena.nodes[docs.back()].kind == DocArena::Kind::HardLine) {
       docs.back() = arena.indent(lineIndent, arena.hardLine());
@@ -810,10 +1030,29 @@ int formatHealthyStatement(const GreenNode &stmtNode,
     atLineStart = false;
     firstTokenPending = false;
 
+    if (up == "DECLARE" && hasProceduralRoot) {
+      inDeclareSection = true;
+    } else if (up == "BEGIN" && hasProceduralRoot && isProceduralBlockStart(tokens, i)) {
+      inDeclareSection = false;
+      ++blockDepth;
+    } else if (hasProceduralRoot && blockDepth > 0 &&
+               (up == "IF" || up == "LOOP" || up == "WHILE" || up == "REPEAT" || up == "TRY")) {
+      const std::string prevW =
+          i > 0 && tokens[i - 1].token->tokenKind == TokenKind::Word
+              ? upperAscii(tokens[i - 1].token->text)
+              : std::string{};
+      if (prevW != "END" && prevW != "ELSIF") {
+        ++blockDepth;
+      }
+    }
     if (up == "CASE") {
       ++caseDepth;
     }
     if (isOpenParen(tok->text)) {
+      if (typeModParenDepth < 0 && i > 0 && tokens[i - 1].token->tokenKind == TokenKind::Word &&
+          isSqlTypeKeywordUpper(upperAscii(tokens[i - 1].token->text))) {
+        typeModParenDepth = parenDepth;
+      }
       ++parenDepth;
     }
 
@@ -918,14 +1157,45 @@ bool verifyLosslessOutput(Dialect dialect,
   return true;
 }
 
-} // namespace
+std::vector<compiler::FormatTokenMapping> buildCstTokenMapping(
+    Dialect dialect,
+    std::string_view input,
+    std::string_view output,
+    const FormatOptions &options) {
+  compiler::Compilation inComp(dialect, std::string(input), options.language, "<cst-map-in>");
+  compiler::lex(inComp, /*opaqueComments=*/false, /*recoverSymbols=*/true);
+  compiler::Compilation outComp(dialect, std::string(output), options.language, "<cst-map-out>");
+  compiler::lex(outComp, /*opaqueComments=*/false, /*recoverSymbols=*/true);
+  auto codeTokens = [](const std::vector<compiler::Token> &toks) {
+    std::vector<const compiler::Token *> res;
+    res.reserve(toks.size());
+    for (const auto &t : toks) {
+      if (t.kind != TokenKind::End) res.push_back(&t);
+    }
+    return res;
+  };
+  const auto a = codeTokens(inComp.tokens);
+  const auto b = codeTokens(outComp.tokens);
+  std::vector<compiler::FormatTokenMapping> mapping;
+  if (a.size() != b.size()) return mapping;
+  mapping.reserve(a.size());
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    mapping.push_back({a[i]->range, b[i]->range});
+  }
+  return mapping;
+}
 
-CstFormatResult formatSqlCstPreservingTrivia(Dialect dialect,
-                                             std::string_view source,
-                                             const FormatStyle &style,
-                                             const FormatOptions &options,
-                                             GreenNodeCache *cache) {
+CstFormatResult formatSqlCstPreservingTriviaImpl(Dialect dialect,
+                                                 std::string_view source,
+                                                 const FormatStyle &style,
+                                                 const FormatOptions &options,
+                                                 GreenNodeCache *cache,
+                                                 unsigned depth) {
   CstFormatResult res;
+  if (depth > 4) {
+    res.error = "Routine body formatting recursion limit exceeded";
+    return res;
+  }
   if (source.empty()) {
     res.ok = true;
     return res;
@@ -983,7 +1253,8 @@ CstFormatResult formatSqlCstPreservingTrivia(Dialect dialect,
 
     DocArena arena;
     std::vector<int> leadingParts;
-    const int bodyDoc = formatHealthyStatement(*stmt, style, arena, leadingParts);
+    const int bodyDoc =
+        formatHealthyStatement(dialect, *stmt, style, options, depth, arena, leadingParts);
     std::string chunk;
     if (!leadingParts.empty()) {
       chunk += renderDoc(arena, arena.concat(std::move(leadingParts)), style, eol);
@@ -1056,6 +1327,16 @@ CstFormatResult formatSqlCstPreservingTrivia(Dialect dialect,
   return res;
 }
 
+} // namespace
+
+CstFormatResult formatSqlCstPreservingTrivia(Dialect dialect,
+                                             std::string_view source,
+                                             const FormatStyle &style,
+                                             const FormatOptions &options,
+                                             GreenNodeCache *cache) {
+  return formatSqlCstPreservingTriviaImpl(dialect, source, style, options, cache, 0);
+}
+
 compiler::FormatResult formatSqlPreferred(Dialect dialect,
                                           std::string source,
                                           const FormatStyle &style,
@@ -1066,6 +1347,7 @@ compiler::FormatResult formatSqlPreferred(Dialect dialect,
   if (cstFmt.ok &&
       !(cstFmt.formattedStatements == 0 && cstFmt.verbatimErrorStatements > 0)) {
     compiler::FormatResult out;
+    out.mapping = buildCstTokenMapping(dialect, source, cstFmt.sql, options);
     out.sql = cstFmt.sql;
     out.syntaxSupported = true;
     return out;
@@ -1083,6 +1365,7 @@ compiler::FormatResult formatSqlRangePreferred(Dialect dialect,
       formatStatementRangePreservingTrivia(dialect, source, range, style, options, cache);
   if (cstRes.ok) {
     compiler::FormatResult out;
+    out.mapping = buildCstTokenMapping(dialect, source, cstRes.newText, options);
     out.sql = cstRes.newText;
     out.syntaxSupported = true;
     return out;

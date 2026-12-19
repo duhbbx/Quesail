@@ -1,6 +1,7 @@
 #pragma once
 
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/optimizer/lint_custom_rules.hpp"
 #include <cstddef>
 #include <mutex>
 #include <optional>
@@ -47,9 +48,12 @@ struct LintOptions {
   std::size_t maxDiagnostics = 64;
   std::unordered_map<std::string, LintSeverity> ruleSeverities;
   bool respectInlineSuppressions = true;
+  std::vector<CustomLintRule> customRules;
 
   static std::optional<LintOptions> parseJsonConfig(std::string_view jsonText,
                                                     std::string *errorOut = nullptr);
+  static std::optional<LintOptions> parseConfig(std::string_view configText,
+                                                std::string *errorOut = nullptr);
 };
 
 std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,

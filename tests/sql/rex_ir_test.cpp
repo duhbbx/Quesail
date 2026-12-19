@@ -4,9 +4,12 @@
 #include "quesail/sql/optimizer/lint.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/plan_sql.hpp"
+#include "quesail/sql/optimizer/rel_metadata.hpp"
+#include "quesail/sql/optimizer/rel_rule.hpp"
 #include "quesail/sql/optimizer/rex.hpp"
 #include "quesail/sql/optimizer/rex_algebra.hpp"
 #include "quesail/sql/optimizer/rex_dialect_render.hpp"
+#include "quesail/sql/optimizer/rex_ir_helpers.hpp"
 #include "quesail/sql/optimizer/rex_lowering.hpp"
 #include <algorithm>
 #include <iostream>
@@ -420,6 +423,118 @@ void testIrCrossDialectConversionAndEquivalence() {
   }
 }
 
+void testExpandedDeclarativeRelRulesAndPureRex() {
+  const auto &reg = opt::sharedDeclarativeRelRules();
+  check(reg.rules().size() >= 12,
+        "Expected >= 12 built-in declarative RelRules, got " + std::to_string(reg.rules().size()));
+  for (const char *name : {
+           "DeclarativeFilterDropTrue", "DeclarativeFilterDeduplicate",
+           "DeclarativeSortRemoveRedundant", "DeclarativeSortDeduplicateKeys",
+           "DeclarativeCalcRemoveIdentity", "DeclarativeProjectMergeRex",
+           "DeclarativeSimplifyOuterJoinRex"}) {
+    check(reg.find(name) != nullptr, std::string("Missing declarative rule: ") + name);
+  }
+
+  opt::LogicalPlan plan;
+  plan.program.sourceDialect = sc::Dialect::PostgreSQL;
+  plan.nodes.emplace_back(); // slot 0 reserved
+  const opt::ColumnRef colA{1, 1, "a"};
+  const opt::ColumnRef colB{1, 1, "b"};
+  const opt::ColumnRef colC{1, 2, "c"};
+
+  auto addNode = [&](opt::RelNode n) -> opt::RelId {
+    plan.nodes.push_back(std::move(n));
+    return static_cast<opt::RelId>(plan.nodes.size() - 1);
+  };
+  auto makeBool = [&](bool v) {
+    opt::RexNode r; r.kind = opt::RexKind::Boolean; r.boolValue = v; r.typeFamily = sc::TypeFamily::Boolean;
+    return plan.rex.intern(std::move(r));
+  };
+  auto makeRef = [&](std::size_t ord, const opt::ColumnRef &c) {
+    opt::RexNode r; r.kind = opt::RexKind::InputRef; r.inputOrdinal = ord; r.column = c;
+    return plan.rex.intern(std::move(r));
+  };
+  auto makeIsNotNull = [&](opt::RexId arg) {
+    opt::RexNode r; r.kind = opt::RexKind::IsNotNull; r.args = {arg}; r.typeFamily = sc::TypeFamily::Boolean;
+    return plan.rex.intern(std::move(r));
+  };
+
+  opt::RelNode scanL; scanL.kind = opt::RelKind::Scan; scanL.table = 1; scanL.outputs = {colA, colB};
+  const opt::RelId scanLId = addNode(scanL);
+  opt::RelNode scanR; scanR.kind = opt::RelKind::Scan; scanR.table = 2; scanR.outputs = {colC};
+  const opt::RelId scanRId = addNode(scanR);
+
+  // 1. FilterDropTrue + FilterDeduplicate on pure-Rex Filter
+  const opt::RexId refA = makeRef(0, colA);
+  const opt::RexId refB = makeRef(1, colB);
+  const opt::RexId refC = makeRef(2, colC);
+  const opt::RexId nnA = makeIsNotNull(refA);
+  opt::RelNode flt; flt.kind = opt::RelKind::Filter; flt.inputs = {scanLId}; flt.outputs = {colA, colB};
+  flt.rexPredicates = {makeBool(true), nnA, nnA};
+  const opt::RelId fltId = addNode(flt);
+  opt::RelRuleContext ctx{plan, {}, 4096};
+  const auto fltRun = reg.runFixedPoint(ctx, fltId);
+  check(plan.nodes[fltRun.root].kind == opt::RelKind::Filter &&
+            plan.nodes[fltRun.root].rexPredicates.size() == 1,
+        "DeclarativeFilterDropTrue/Deduplicate failed to reduce to 1 predicate");
+
+  // 2. SortRemoveRedundant + SortDeduplicateKeys
+  opt::RelNode s1; s1.kind = opt::RelKind::Sort; s1.inputs = {scanLId}; s1.outputs = {colA, colB};
+  s1.rexKeys = {refA, refA}; s1.descending = {false, false};
+  s1.nullOrdering = {"", ""};
+  const opt::RelId s1Id = addNode(s1);
+  opt::RelNode s2 = s1; s2.inputs = {s1Id}; s2.rexKeys = {refA}; s2.descending = {false};
+  s2.nullOrdering = {""};
+  const opt::RelId s2Id = addNode(s2);
+  const auto sortRun = reg.runFixedPoint(ctx, s2Id);
+  check(plan.nodes[sortRun.root].kind == opt::RelKind::Sort &&
+            plan.nodes[sortRun.root].rexKeys.size() == 1 &&
+            plan.nodes[sortRun.root].inputs[0] == scanLId,
+        "DeclarativeSort rules failed to dedupe and collapse stacked Sort");
+
+  // 3. CalcRemoveIdentity
+  opt::RelNode calc; calc.kind = opt::RelKind::Calc; calc.inputs = {scanLId}; calc.outputs = {colA, colB};
+  calc.rexKeys = {refA, refB};
+  const opt::RelId calcId = addNode(calc);
+  const auto calcRun = reg.runFixedPoint(ctx, calcId);
+  check(calcRun.root == scanLId, "DeclarativeCalcRemoveIdentity failed to collapse identity Calc");
+
+  // 4. ProjectMergeRex
+  opt::RelNode pInner; pInner.kind = opt::RelKind::Project; pInner.inputs = {scanLId};
+  pInner.outputs = {colB, colA}; pInner.rexKeys = {refB, refA};
+  const opt::RelId pInnerId = addNode(pInner);
+  opt::RelNode pOuter; pOuter.kind = opt::RelKind::Project; pOuter.inputs = {pInnerId};
+  pOuter.outputs = {colA}; pOuter.rexKeys = {makeRef(1, colA)};
+  const opt::RelId pOuterId = addNode(pOuter);
+  const auto projRun = reg.runFixedPoint(ctx, pOuterId);
+  check(plan.nodes[projRun.root].kind == opt::RelKind::Project &&
+            plan.nodes[projRun.root].inputs[0] == scanLId &&
+            plan.nodes[projRun.root].rexKeys.size() == 1 &&
+            plan.rex.get(plan.nodes[projRun.root].rexKeys[0]).inputOrdinal == 0,
+        "DeclarativeProjectMergeRex failed to compose InputRefs");
+
+  // 5. SimplifyOuterJoinRex (LEFT JOIN + right.c IS NOT NULL -> INNER JOIN)
+  opt::RelNode lj; lj.kind = opt::RelKind::Join; lj.join = sc::JoinKind::Left;
+  lj.inputs = {scanLId, scanRId}; lj.outputs = {colA, colB, colC};
+  const opt::RelId ljId = addNode(lj);
+  opt::RelNode jf; jf.kind = opt::RelKind::Filter; jf.inputs = {ljId}; jf.outputs = {colA, colB, colC};
+  jf.rexPredicates = {makeIsNotNull(refC)};
+  const opt::RelId jfId = addNode(jf);
+  const auto joinRun = reg.runFixedPoint(ctx, jfId);
+  const opt::RelId simplifiedJoin = plan.nodes[joinRun.root].inputs[0];
+  check(plan.nodes[simplifiedJoin].join == sc::JoinKind::Inner,
+        "DeclarativeSimplifyOuterJoinRex failed to reduce LEFT JOIN to INNER JOIN");
+
+  // 6. rexFlattenConjuncts + rexExtractNullFacts
+  opt::RexNode andNode; andNode.kind = opt::RexKind::And; andNode.args = {nnA, makeIsNotNull(refB)};
+  const opt::RexId andId = plan.rex.intern(std::move(andNode));
+  std::vector<opt::RexId> terms;
+  check(opt::rexFlattenConjuncts(plan.rex, andId, terms) && terms.size() == 2,
+        "rexFlattenConjuncts failed");
+  const auto facts = opt::rexExtractNullFacts(plan.rex, andId, {colA, colB});
+  check(!facts.impossible && facts.nonNull.size() == 2, "rexExtractNullFacts failed");
+}
+
 } // namespace
 
 int main() {
@@ -428,6 +543,7 @@ int main() {
     testUnifiedRexAlgebraAnd3VL();
     testSharedLintIntegration();
     testIrCrossDialectConversionAndEquivalence();
+    testExpandedDeclarativeRelRulesAndPureRex();
     std::cout << "PASS rex-ir: all-operator lowering, unified 3VL/interval algebra, Lint, IR conversion, and interpreter equivalence\n";
     return 0;
   } catch (const std::exception &e) {

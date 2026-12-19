@@ -21,23 +21,6 @@ bool isComparisonOp(const Token &tok) {
           tok.value == "<" || tok.value == "<=" || tok.value == ">" || tok.value == ">=");
 }
 
-bool typeFamiliesCompatible(ValueType a, ValueType b) {
-  if (a == ValueType::Unknown || b == ValueType::Unknown) return true;
-  if (a == b) return true;
-  const bool numA = a == ValueType::Integer || a == ValueType::Decimal;
-  const bool numB = b == ValueType::Integer || b == ValueType::Decimal;
-  return numA && numB;
-}
-
-std::string singularizeTableBase(std::string name) {
-  if (name.size() > 3 && fold(name.substr(name.size() - 3)) == "IES")
-    return name.substr(0, name.size() - 3) + "y";
-  if (name.size() > 2 && (name.back() == 's' || name.back() == 'S') &&
-      name[name.size() - 2] != 's' && name[name.size() - 2] != 'S')
-    name.pop_back();
-  return name;
-}
-
 } // namespace
 
 const CompletionCstContext &Completer::ensureCstContext() {
@@ -174,212 +157,117 @@ auto Completer::expectedComparisonType() -> std::optional<ExpectedComparisonType
   return resolvePrecedingColumnType(lhsEnd);
 }
 
-void Completer::suggestJoinOnConditions() {
-  if (expect != Expect::Expression || !qualifier.empty() || parameterPrefix || quotedPrefix) return;
-  const auto lastOpt = prevNonCommentIndex(before, before.size());
-  if (!lastOpt) return;
-  const bool atOn = wordAt(before, *lastOpt, "ON");
-  const bool atConjunction = wordAt(before, *lastOpt, "AND") || wordAt(before, *lastOpt, "OR");
-  if (!atOn && !atConjunction) return;
-
-  const auto &cstCtx = ensureCstContext();
-  if (cstCtx.clause != CstClauseKind::JoinCondition) return;
-
-  std::set<std::string> emittedExprs;
-  const auto emitJoinExpr = [&](const std::string &expr, const std::string &detail, int prio) {
-    if (!emittedExprs.insert(fold(expr)).second) return;
-    add(expr, expr, detail, CompletionKind::Snippet, prio);
-  };
-
-  for (const auto &hint : cstCtx.joinHints) {
-    const std::string expr = spelling(hint.leftAlias, false) + "." + spelling(hint.leftColumn, false) +
-                             " = " + spelling(hint.rightAlias, false) + "." + spelling(hint.rightColumn, false);
-    const std::string detail = hint.constraintName.empty() ? "suggested join condition"
-                                                           : ("FK: " + hint.constraintName);
-    emitJoinExpr(expr, detail, hint.inferred ? 168 : 205);
-  }
-
-  struct RelEntry {
-    const VisibleRelation *rel;
-    std::shared_ptr<const TableDefinition> def;
-  };
-  std::vector<RelEntry> depth0;
-  std::set<std::string> seenRels;
-  for (const auto &rel : visible) {
-    if (rel.depth != 0) continue;
-    const std::string tag = relationPrefix(rel) +
-                            relationKey(rel.alias.empty() ? (!rel.table.name.empty() ? rel.table.name.back() : "") : rel.alias);
-    if (tag.empty() || !seenRels.insert(tag).second) continue;
-    depth0.push_back(RelEntry{&rel, definition(rel)});
-  }
-  if (depth0.size() < 2) return;
-
-  auto colRef = [&](const VisibleRelation &rel, const std::string &col) -> std::string {
-    if (rel.alias.empty()) return spelling(col, false);
-    return relationPrefix(rel) + spelling(rel.alias, false) + "." + spelling(col, false);
-  };
-  auto tableNameOf = [](const VisibleRelation &rel, const std::shared_ptr<const TableDefinition> &def) -> std::string {
-    if (def && !def->name.empty()) return def->name;
-    if (!rel.table.name.empty()) return rel.table.name.back();
-    return rel.alias;
-  };
-  auto tableSchemaOf = [](const VisibleRelation &rel, const std::shared_ptr<const TableDefinition> &def) -> std::string {
-    if (def && !def->schema.empty()) return def->schema;
-    if (rel.table.name.size() >= 2) return rel.table.name[rel.table.name.size() - 2];
-    return rel.owner;
-  };
-  auto hasColumn = [&](const TableDefinition *def, const std::string &name) -> const ColumnDefinition * {
-    if (!def) return nullptr;
-    const auto k = columnKey(name);
-    for (const auto &c : def->columns)
-      if (columnKey(c.name) == k) return &c;
-    return nullptr;
-  };
-  auto preferRightFirst = [&](const VisibleRelation &lhs, const VisibleRelation &rhs) -> bool {
-    if (prefix.empty()) return false;
-    const auto wanted = fold(prefix);
-    return fold(rhs.alias).rfind(wanted, 0) == 0 && fold(lhs.alias).rfind(wanted, 0) != 0;
-  };
-  auto formatFk = [&](const VisibleRelation &ownerRel, const std::vector<std::string> &ownerCols,
-                      const VisibleRelation &targetRel, const std::vector<std::string> &targetCols,
-                      bool ownerFirst) -> std::string {
-    std::string expr;
-    for (std::size_t i = 0; i < ownerCols.size(); ++i) {
-      if (i > 0) expr += " AND ";
-      const std::string a = colRef(ownerRel, ownerCols[i]);
-      const std::string b = colRef(targetRel, targetCols[i]);
-      expr += ownerFirst ? (a + " = " + b) : (b + " = " + a);
-    }
-    return expr;
-  };
-
-  const std::size_t rhsIdx = depth0.size() - 1;
-  std::set<std::pair<std::size_t, std::size_t>> fkMatchedPairs;
-  auto tryFkDirection = [&](std::size_t idxA, std::size_t idxB) {
-    const auto &relA = *depth0[idxA].rel;
-    const auto &defA = depth0[idxA].def;
-    const auto &relB = *depth0[idxB].rel;
-    const auto &defB = depth0[idxB].def;
-    if (!defA || defA->foreignKeys.empty()) return;
-    const std::string nameB = tableNameOf(relB, defB);
-    const std::string schemaB = tableSchemaOf(relB, defB);
-    for (const auto &fk : defA->foreignKeys) {
-      if (fk.columns.empty() || fk.columns.size() != fk.refColumns.size()) continue;
-      if (relationKey(fk.refTable) != relationKey(nameB)) continue;
-      if (!fk.refSchema.empty() && !schemaB.empty() && relationKey(fk.refSchema) != relationKey(schemaB))
-        continue;
-      bool allExist = true;
-      for (std::size_t c = 0; c < fk.columns.size(); ++c) {
-        if (!hasColumn(defA.get(), fk.columns[c]) || (defB && !hasColumn(defB.get(), fk.refColumns[c]))) {
-          allExist = false;
-          break;
-        }
-      }
-      if (!allExist) continue;
-      const bool aFirst = !preferRightFirst(relA, relB);
-      const std::string expr = formatFk(relA, fk.columns, relB, fk.refColumns, aFirst);
-      const std::string detail = fk.name.empty() ? std::string("FK join condition") : ("FK: " + fk.name);
-      emitJoinExpr(expr, detail, 210);
-      fkMatchedPairs.insert({std::min(idxA, idxB), std::max(idxA, idxB)});
-    }
-  };
-
-  for (std::size_t i = rhsIdx; i > 0;) {
-    --i;
-    tryFkDirection(rhsIdx, i);
-    tryFkDirection(i, rhsIdx);
-  }
-  if (atConjunction) {
-    for (std::size_t i = 0; i < rhsIdx; ++i)
-      for (std::size_t j = i + 1; j < rhsIdx; ++j) {
-        tryFkDirection(i, j);
-        tryFkDirection(j, i);
-      }
-  }
-
-  auto primaryColumn = [&](const TableDefinition *def) -> std::string {
-    if (!def) return {};
-    if (def->primaryKeyKnown && def->primaryKey.size() == 1) return def->primaryKey.front();
-    if (const auto *idCol = hasColumn(def, "id")) return idCol->name;
-    return {};
-  };
-
-  const auto &relRhs = *depth0[rhsIdx].rel;
-  const auto &defRhs = depth0[rhsIdx].def;
-  for (std::size_t i = rhsIdx; i > 0;) {
-    --i;
-    if (fkMatchedPairs.count({i, rhsIdx})) continue;
-    const auto &relLhs = *depth0[i].rel;
-    const auto &defLhs = depth0[i].def;
-    if (!defLhs || !defRhs) continue;
-
-    auto tryPkToFkName = [&](const VisibleRelation &pkRel, const TableDefinition &pkDef,
-                             const VisibleRelation &fkRel, const TableDefinition &fkDef) {
-      const std::string pk = primaryColumn(&pkDef);
-      if (pk.empty()) return false;
-      const std::string baseName = tableNameOf(pkRel, {});
-      const std::string sing = singularizeTableBase(baseName);
-      const auto *pkCol = hasColumn(&pkDef, pk);
-      std::vector<std::string> candidates{baseName + "_id"};
-      if (sing != baseName) candidates.push_back(sing + "_id");
-      if (columnKey(pk) != "id") {
-        candidates.push_back(baseName + "_" + pk);
-        if (sing != baseName) candidates.push_back(sing + "_" + pk);
-      }
-      for (const auto &cand : candidates) {
-        if (const auto *fkCol = hasColumn(&fkDef, cand)) {
-          if (pkCol && !typeFamiliesCompatible(pkCol->type, fkCol->type)) continue;
-          const bool pkFirst = !preferRightFirst(pkRel, fkRel);
-          const std::string expr = pkFirst
-              ? colRef(pkRel, pkCol ? pkCol->name : pk) + " = " + colRef(fkRel, fkCol->name)
-              : colRef(fkRel, fkCol->name) + " = " + colRef(pkRel, pkCol ? pkCol->name : pk);
-          emitJoinExpr(expr, "suggested join condition", 175);
-          return true;
-        }
-      }
-      return false;
-    };
-
-    bool matched = tryPkToFkName(relLhs, *defLhs, relRhs, *defRhs);
-    matched = tryPkToFkName(relRhs, *defRhs, relLhs, *defLhs) || matched;
-    if (!matched) {
-      for (const auto &colA : defLhs->columns) {
-        const auto fkName = fold(colA.name);
-        if (fkName.size() <= 3 || fkName.compare(fkName.size() - 3, 3, "_ID") != 0) continue;
-        if (const auto *colB = hasColumn(defRhs.get(), colA.name)) {
-          if (!typeFamiliesCompatible(colA.type, colB->type)) continue;
-          emitJoinExpr(colRef(relLhs, colA.name) + " = " + colRef(relRhs, colB->name),
-                       "suggested join condition", 170);
-        }
-      }
-    }
+CompletionSiteKind Completer::currentSiteKind() const noexcept {
+  switch (expect) {
+  case Expect::Expression: return CompletionSiteKind::Expression;
+  case Expect::Statement: return CompletionSiteKind::Statement;
+  case Expect::QueryStart: return CompletionSiteKind::QueryStart;
+  case Expect::Relation: return CompletionSiteKind::Relation;
+  case Expect::CreateObject: return CompletionSiteKind::CreateObject;
+  case Expect::Type: return CompletionSiteKind::Type;
+  case Expect::ColumnList:
+  case Expect::OutputColumn:
+  case Expect::CursorUpdateColumn:
+  case Expect::JoinedUpdateColumn: return CompletionSiteKind::Column;
+  case Expect::JoinColumn: return CompletionSiteKind::JoinColumn;
+  case Expect::WriteColumn:
+  case Expect::ReferenceColumn: return CompletionSiteKind::WriteColumn;
+  case Expect::Procedure:
+  case Expect::ExecuteModule:
+  case Expect::TriggerFunction:
+  case Expect::RoutineObject: return CompletionSiteKind::Procedure;
+  case Expect::CatalogObject: return CompletionSiteKind::CatalogObject;
+  case Expect::FixedKeywords:
+  case Expect::SelectContinuation: return CompletionSiteKind::FixedKeywords;
+  case Expect::PredicateOperator: return CompletionSiteKind::PredicateOperator;
+  case Expect::VariableTarget: return CompletionSiteKind::VariableTarget;
+  case Expect::ScalarVariable: return CompletionSiteKind::ScalarVariable;
+  case Expect::InspectionKeyword: return CompletionSiteKind::InspectionKeyword;
+  default: return CompletionSiteKind::Unknown;
   }
 }
 
-void Completer::emitCstRoutineAndProjectionSymbols(std::set<std::string> &shadowed) {
-  if (parameterPrefix || quotedPrefix || !qualifier.empty() ||
-      expect != Expect::Expression || source.size() > 32768)
-    return;
-  const auto &cstCtx = ensureCstContext();
-  for (const auto &sym : cstCtx.visibleSymbols) {
-    if (sym.kind != ScopeSymbolKind::Parameter && sym.kind != ScopeSymbolKind::LocalVariable &&
-        sym.kind != ScopeSymbolKind::Cursor)
-      continue;
-    if (sym.name.empty() || !shadowed.insert(key(sym.name)).second) continue;
-    std::string detail =
-        sym.kind == ScopeSymbolKind::Parameter ? "routine parameter"
-        : sym.kind == ScopeSymbolKind::Cursor ? "cursor"
-                                              : "local variable";
-    if (!sym.sqlTypeName.empty()) detail += " · " + sym.sqlTypeName;
-    const auto ckind =
-        sym.kind == ScopeSymbolKind::Parameter ? CompletionKind::RoutineParameter
-        : sym.kind == ScopeSymbolKind::Cursor ? CompletionKind::Cursor
-                                              : CompletionKind::Variable;
-    int prio = 140 + scoreExpectedTypeCompatibility(
-                         cstCtx.expectedType, cstCtx.expectedTypeFamily,
-                         sym.valueType, sym.typeFamily, prefix.empty());
-    add(sym.name, spelling(sym.name, quotedPrefix), std::move(detail), ckind, prio);
+bool Completer::runProviderStage(CompletionStage stage, std::set<std::string> *shadowed) {
+  class CompleterSink final : public CompletionSink {
+  public:
+    CompleterSink(Completer &owner, std::set<std::string> *shadowedSet)
+        : owner_(owner), shadowed_(shadowedSet) {}
+    std::string formatIdentifier(const std::string &name, bool forceQuote) const override {
+      return owner_.spelling(name, forceQuote);
+    }
+    std::string foldIdentifier(std::string_view name) const override {
+      return fold(std::string(name));
+    }
+    bool markShadowed(const std::string &name) override {
+      return shadowed_ ? shadowed_->insert(owner_.key(name)).second : true;
+    }
+    void checkBudget() const override { owner_.stop(); }
+  protected:
+    void doEmit(std::string label, std::string insertText, std::string detail,
+                CompletionKind kind, int priority, std::size_t cursorOffset,
+                std::size_t selectionLength, std::optional<SourceRange> replacement,
+                std::string_view filterText, std::string_view comment) override {
+      owner_.add(std::move(label), std::move(insertText), std::move(detail), kind,
+                 priority, cursorOffset, selectionLength,
+                 replacement ? *replacement : owner_.result.replacement,
+                 filterText, comment);
+    }
+    void doEmitKeyword(const std::string &word, const char *detail, int priority) override {
+      owner_.grammarKeyword(word, detail, priority);
+    }
+  private:
+    Completer &owner_;
+    std::set<std::string> *shadowed_;
+  };
+
+  const DialectProfile profile{dialect, options.language.extension};
+  const CompletionCstContext *cstPtr = nullptr;
+  if (stage == CompletionStage::ScopeSymbols || stage == CompletionStage::JoinHints ||
+      stage == CompletionStage::PreDispatch || stage == CompletionStage::Fallback) {
+    if (source.size() <= 32768) cstPtr = &ensureCstContext();
   }
+  std::vector<CompletionVisibleRelation> relSnapshot;
+  if (stage == CompletionStage::JoinHints || stage == CompletionStage::PreDispatch ||
+      stage == CompletionStage::Fallback) {
+    relSnapshot.reserve(visible.size());
+    for (const auto &rel : visible) {
+      relSnapshot.push_back(CompletionVisibleRelation{
+          rel.alias, rel.table.name, rel.owner, relationPrefix(rel),
+          rel.depth, definition(rel)});
+    }
+  }
+  CompletionContext ctx;
+  ctx.dialect = dialect;
+  ctx.profile = profile;
+  ctx.spec = &dialectSpecFor(profile);
+  ctx.source = source;
+  ctx.cursor = cursor;
+  ctx.replacement = result.replacement;
+  ctx.prefix = prefix;
+  ctx.quotedPrefix = quotedPrefix;
+  ctx.parameterPrefix = parameterPrefix;
+  ctx.insideRoutine = routineHeader;
+  ctx.insideCaseExpression = !caseFrames.empty();
+  ctx.castTypeSlot = castTypeSlot;
+  ctx.automatic = options.automatic;
+  ctx.snippetsEnabled = options.snippets;
+  ctx.keywordCase = options.keywordCase;
+  ctx.siteKind = currentSiteKind();
+  ctx.clause = cstPtr ? cstPtr->clause : CstClauseKind::Unknown;
+  ctx.qualifier = &qualifier;
+  ctx.tokens = &tokens;
+  ctx.beforeTokens = &before;
+  ctx.cstContext = cstPtr;
+  ctx.visibleCtes = &ctes;
+  ctx.visibleRelations = relSnapshot.empty() ? nullptr : &relSnapshot;
+  ctx.catalog = catalog;
+  ctx.names = &names;
+  ctx.options = &options;
+
+  CompleterSink sink(*this, shadowed);
+  CompletionProviderRegistry::instance().runStage(
+      stage, ctx, sink, options.enableTrace ? &result.providerTrace : nullptr);
+  return sink.isClaimed();
 }
 
 bool Completer::classifyClauseFromCst() {

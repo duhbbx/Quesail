@@ -107,45 +107,32 @@ RelId HepPlanner::simplifyOuterJoin(RelId id, const RelNode &filter, RelNode joi
       properties(join.inputs[0]).mayHaveEffects || properties(join.inputs[1]).mayHaveEffects)
     return id;
 
-  // Restrict ON to ordinary integer comparisons. Reclassifying the join
-  // enables later reordering, so expressions with effects or implicit casts
-  // are outside this rule's proof.
-  for (auto ref : join.predicates) {
-    c.stop();
-    const auto keys = integerEqualityColumns(plan, ref);
+  if (join.rexPredicates.size() == join.predicates.size() && !join.rexPredicates.empty()) {
+    if (!rexAllSignedIntEquiJoin(plan, join, left, right)) return id;
+  } else for (auto ref : join.predicates) {
+    c.stop(); const auto keys = integerEqualityColumns(plan, ref);
     if (ref.query != join.query || !keys || keys->first.table == keys->second.table ||
         (keys->first.table != left.table && keys->first.table != right.table) ||
-        (keys->second.table != left.table && keys->second.table != right.table))
-      return id;
+        (keys->second.table != left.table && keys->second.table != right.table)) return id;
   }
-
-  // The builder split the top-level conjunction. Each side needs one term
-  // which cannot be TRUE on its null-extended rows. Keep the original terms.
-  bool rejectsNullLeft = false, rejectsNullRight = false;
-  const bool postgres = postgresSemantics;
+  bool rejectsNullLeft = false, rejectsNullRight = false, postgres = postgresSemantics;
   std::size_t visited = 0;
-  for (auto ref : filter.predicates) {
-    c.stop();
-    if (ref.query != join.query) return id;
+  if (!postgres && filter.rexPredicates.size() == filter.predicates.size() && !filter.rexPredicates.empty()) {
+    if (!rexOuterJoinNullRejection(plan, filter, join, left, right, rejectsNullLeft, rejectsNullRight)) return id;
+  } else for (auto ref : filter.predicates) {
+    c.stop(); if (ref.query != join.query) return id;
     if (postgres) {
       const auto nullLeft = postgresPredicateOnNullSide(ref, *left.table, *right.table, visited);
       const auto nullRight = postgresPredicateOnNullSide(ref, *right.table, *left.table, visited);
       if (!nullLeft || !nullRight) return id;
-      rejectsNullLeft |= !(*nullLeft & True);
-      rejectsNullRight |= !(*nullRight & True);
-      continue;
+      rejectsNullLeft |= !(*nullLeft & True); rejectsNullRight |= !(*nullRight & True); continue;
     }
     const auto &predicate = modelExpression(plan, ref);
-    if (predicate.kind != ExprKind::IsNull ||
-        predicate.operands.size() != 1 ||
-        (predicate.value != "IS NULL" && predicate.value != "IS NOT NULL"))
-      return id;
+    if (predicate.kind != ExprKind::IsNull || predicate.operands.size() != 1 ||
+        (predicate.value != "IS NULL" && predicate.value != "IS NOT NULL")) return id;
     const auto column = boundScalarColumn(plan, {ref.query, predicate.operands.front()});
     if (!column || (column->table != left.table && column->table != right.table)) return id;
-    if (predicate.value == "IS NOT NULL") {
-      rejectsNullLeft |= column->table == left.table;
-      rejectsNullRight |= column->table == right.table;
-    }
+    if (predicate.value == "IS NOT NULL") { rejectsNullLeft |= column->table == left.table; rejectsNullRight |= column->table == right.table; }
   }
   auto reduced = join.join;
   if (join.join == JoinKind::Full) {

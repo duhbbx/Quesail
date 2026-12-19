@@ -36,6 +36,8 @@ bool compileRexNode(RexCompileContext &ctx, RexId id, const RelNode *input,
     }
     return true;
   }
+  case RexKind::Double:
+    return false;
   case RexKind::String:
     if (!ctx.limits.binaryTextComparison)
       ctx.fail(origin, "text comparison requires an explicit local collation");
@@ -94,15 +96,23 @@ bool compileRexNode(RexCompileContext &ctx, RexId id, const RelNode *input,
       ctx.emit(out, {*cmp, origin});
       return true;
     }
-    if ((rn.text != "+" && rn.text != "-" && rn.text != "*") || !ok(rn.args[0]) || !ok(rn.args[1]))
+    if ((rn.text != "+" && rn.text != "-" && rn.text != "*" &&
+         rn.text != "/" && rn.text != "%") ||
+        !ok(rn.args[0]) || !ok(rn.args[1]))
       return false;
     const auto &type = plan.program.types.get(rn.sqlType);
-    const Op arithOp = rn.text == "+" ? Op::Add : (rn.text == "-" ? Op::Subtract : Op::Multiply);
+    const Op arithOp = rn.text == "+" ? Op::Add
+                     : rn.text == "-" ? Op::Subtract
+                     : rn.text == "*" ? Op::Multiply
+                     : rn.text == "/" ? Op::Divide
+                                      : Op::Modulo;
     if (!sqlite && numericType(type)) {
-      ctx.emit(out, {arithOp == Op::Add
-                         ? Op::NumericAdd
-                         : (arithOp == Op::Subtract ? Op::NumericSubtract : Op::NumericMultiply),
-                     origin});
+      const Op numOp = arithOp == Op::Add      ? Op::NumericAdd
+                     : arithOp == Op::Subtract ? Op::NumericSubtract
+                     : arithOp == Op::Multiply ? Op::NumericMultiply
+                     : arithOp == Op::Divide   ? Op::NumericDivide
+                                               : Op::NumericModulo;
+      ctx.emit(out, {numOp, origin});
       return true;
     }
     const std::size_t width = sqlite ? 64 : signedIntegerBits(type).value_or(0);

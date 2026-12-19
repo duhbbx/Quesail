@@ -6,6 +6,28 @@ bool supportsExplainStatement(DatabaseKind kind, const QString &firstKeyword,
                               const QString &secondKeyword = {});
 // Estimated plan in an isolated session; never runs the submitted DML.
 QueryResult readQueryPlan(const ConnectionProfile&,const QString&,QueryLimits,const Cancellation&,const std::function<void()>& connected={},const QString& schema={},PlanRequestTrace* trace=nullptr,const BoundQueryStatement* binding=nullptr);
+
+struct LiveExplainRequest {
+    ConnectionProfile profile;
+    QString sql;
+    QString schema;
+    bool analyze = true;
+    QueryLimits limits{10000, 1024 * 1024, 4 * 1024 * 1024};
+};
+struct LiveExplainResponse {
+    bool ok = false;
+    bool cancelled = false;
+    bool usedAnalyze = false;
+    QString planText;
+    QString issuedCommand;
+    QString error;
+    qint64 elapsedMs = 0;
+};
+// Executes EXPLAIN ANALYZE on read-only queries inside an isolated rolled-back
+// transaction, or falls back to safe estimated EXPLAIN for DML/older servers.
+LiveExplainResponse runLiveExplainForCalibration(
+    const LiveExplainRequest &request,
+    const Cancellation &cancel);
 struct TrinoExplainAnalyzeSummary {
     bool valid = false;
     QString fragmentCount;

@@ -1,5 +1,6 @@
 #include "lint_internal.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
+#include "quesail/sql/optimizer/lint_custom_rules.hpp"
 #include "quesail/sql/optimizer/procedural_flow.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
 #include "quesail/sql/optimizer/dialect_policy.hpp"
@@ -1948,11 +1949,8 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
     if (!headTokens.empty() && compiler::isRoutineStart(dialect, headTokens, 0, compilation.options))
       for (auto &pd : analyzeProceduralSql(dialect, source, compilation.options, catalog, names, options)) emit(std::move(pd));
   }
-  {
-    std::vector<Diagnostic> optDiags;
-    collectOptimizerRewriteQuickFixes(dialect, source, compilation, catalog, names, optDiags);
-    for (auto &od : optDiags) emit(std::move(od));
-  }
+  {std::vector<Diagnostic> optDiags; collectOptimizerRewriteQuickFixes(dialect, source, compilation, catalog, names, optDiags); for (auto &od : optDiags) emit(std::move(od));}
+  for (auto &cd : evaluateCustomLintRules(dialect, source, compilation, options)) emit(std::move(cd));
   return out;
 }
 

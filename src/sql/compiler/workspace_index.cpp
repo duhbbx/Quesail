@@ -204,10 +204,60 @@ std::uint64_t fnv1aPayloadHash(std::string_view data) {
   return h;
 }
 
+bool extractDollarQuotedBody(std::string_view tokText,
+                             std::string_view &delimOut,
+                             std::string_view &bodyOut) {
+  if (tokText.size() < 4 || tokText.front() != '$') return false;
+  const std::size_t second = tokText.find('$', 1);
+  if (second == std::string_view::npos) return false;
+  for (std::size_t i = 1; i < second; ++i) {
+    const unsigned char c = static_cast<unsigned char>(tokText[i]);
+    if (std::isspace(c) || c == '$') return false;
+  }
+  const std::string_view delim = tokText.substr(0, second + 1);
+  if (tokText.size() < delim.size() * 2) return false;
+  if (tokText.substr(tokText.size() - delim.size()) != delim) return false;
+  delimOut = delim;
+  bodyOut = tokText.substr(delim.size(), tokText.size() - delim.size() * 2);
+  return true;
+}
+
+bool locateBeginEndInnerSlice(std::string_view body,
+                              std::size_t &innerOffset,
+                              std::size_t &innerLen) {
+  auto isIdentChar = [](unsigned char c) {
+    return std::isalnum(c) || c == '_';
+  };
+  std::size_t beginEnd = std::string_view::npos;
+  std::size_t lastEndPos = std::string_view::npos;
+  std::size_t pos = 0;
+  while (pos < body.size()) {
+    while (pos < body.size() && !isIdentChar(static_cast<unsigned char>(body[pos]))) ++pos;
+    const std::size_t start = pos;
+    while (pos < body.size() && isIdentChar(static_cast<unsigned char>(body[pos]))) ++pos;
+    const std::string_view word = body.substr(start, pos - start);
+    if (beginEnd == std::string_view::npos && sameObjectName(word, "BEGIN")) {
+      beginEnd = pos;
+    } else if (sameObjectName(word, "END")) {
+      lastEndPos = start;
+    }
+  }
+  if (beginEnd == std::string_view::npos || lastEndPos == std::string_view::npos ||
+      lastEndPos <= beginEnd) {
+    return false;
+  }
+  innerOffset = beginEnd;
+  innerLen = lastEndPos - beginEnd;
+  return true;
+}
+
 std::vector<WorkspaceReferenceHit> indexCompiledDocument(const std::string &uri,
                                                        WorkspaceDocKind docKind,
+                                                       Dialect dialect,
+                                                       const LanguageOptions &options,
                                                        std::string_view sql,
-                                                       const Compilation &comp) {
+                                                       const Compilation &comp,
+                                                       int depth = 0) {
   std::vector<WorkspaceReferenceHit> hits;
   std::unordered_set<std::string> dedup;
   auto pushHit = [&](WorkspaceRefRole role, SourceRange range, std::string objName,
@@ -312,6 +362,9 @@ std::vector<WorkspaceReferenceHit> indexCompiledDocument(const std::string &uri,
           ownerObj = tbl.name.back();
         }
       }
+      if (ownerObj.empty() && stmt.tables.empty() && stmt.target && !stmt.target->name.empty()) {
+        ownerObj = stmt.target->name.back();
+      }
       if (ownerObj.empty()) continue;
 
       SourceRange colSeg{};
@@ -325,41 +378,116 @@ std::vector<WorkspaceReferenceHit> indexCompiledDocument(const std::string &uri,
     }
   }
 
-  // Fallback DDL token detection when DDL syntax is only partially captured in ModelProgram
-  if (comp.syntaxValid) {
+  // Fallback DDL token detection for procedural/trigger DDL or partially captured ModelProgram
+  {
+    auto skipComments = [&](std::size_t &idx) {
+      while (idx < comp.tokens.size() && comp.tokens[idx].kind == TokenKind::Comment) ++idx;
+    };
+    auto readQualifiedLastToken = [&](std::size_t &idx) -> const Token * {
+      skipComments(idx);
+      if (idx >= comp.tokens.size() ||
+          (comp.tokens[idx].kind != TokenKind::Word &&
+           comp.tokens[idx].kind != TokenKind::Identifier)) {
+        return nullptr;
+      }
+      while (idx + 2 < comp.tokens.size() &&
+             comp.tokens[idx + 1].kind == TokenKind::Symbol &&
+             comp.tokens[idx + 1].value == ".") {
+        idx += 2;
+      }
+      return &comp.tokens[idx];
+    };
     for (std::size_t ti = 0; ti + 2 < comp.tokens.size(); ++ti) {
       const auto &tk0 = comp.tokens[ti];
-      const auto &tk1 = comp.tokens[ti + 1];
       if (tk0.kind != TokenKind::Word) continue;
-      if ((sameObjectName(tk0.value, "CREATE") || sameObjectName(tk0.value, "ALTER") ||
-           sameObjectName(tk0.value, "DROP")) &&
-          tk1.kind == TokenKind::Word &&
-          (sameObjectName(tk1.value, "TABLE") || sameObjectName(tk1.value, "VIEW") ||
-           sameObjectName(tk1.value, "FUNCTION") || sameObjectName(tk1.value, "PROCEDURE"))) {
-        std::size_t nameIdx = ti + 2;
-        if (nameIdx + 2 < comp.tokens.size() && sameObjectName(comp.tokens[nameIdx].value, "OR") &&
-            sameObjectName(comp.tokens[nameIdx + 1].value, "REPLACE")) {
-          nameIdx += 2;
+      if (!sameObjectName(tk0.value, "CREATE") && !sameObjectName(tk0.value, "ALTER") &&
+          !sameObjectName(tk0.value, "DROP")) {
+        continue;
+      }
+      std::size_t kindIdx = ti + 1;
+      skipComments(kindIdx);
+      while (kindIdx < comp.tokens.size() && comp.tokens[kindIdx].kind == TokenKind::Word) {
+        const auto &kw = comp.tokens[kindIdx].value;
+        if (sameObjectName(kw, "OR") && kindIdx + 1 < comp.tokens.size() &&
+            sameObjectName(comp.tokens[kindIdx + 1].value, "REPLACE")) {
+          kindIdx += 2;
+        } else if (sameObjectName(kw, "CONSTRAINT") || sameObjectName(kw, "MATERIALIZED") ||
+                   sameObjectName(kw, "TEMPORARY") || sameObjectName(kw, "TEMP")) {
+          ++kindIdx;
+        } else {
+          break;
         }
-        while (nameIdx < comp.tokens.size() && comp.tokens[nameIdx].kind == TokenKind::Comment) {
-          ++nameIdx;
-        }
-        if (nameIdx + 2 < comp.tokens.size() && sameObjectName(comp.tokens[nameIdx].value, "IF")) {
-          if (sameObjectName(comp.tokens[nameIdx + 1].value, "NOT")) nameIdx += 3;
-          else nameIdx += 2;
-        }
-        if (nameIdx < comp.tokens.size() &&
-            (comp.tokens[nameIdx].kind == TokenKind::Word ||
-             comp.tokens[nameIdx].kind == TokenKind::Identifier)) {
-          // Handle schema.obj
-          while (nameIdx + 2 < comp.tokens.size() &&
-                 comp.tokens[nameIdx + 1].kind == TokenKind::Symbol &&
-                 comp.tokens[nameIdx + 1].value == ".") {
-            nameIdx += 2;
+        skipComments(kindIdx);
+      }
+      if (kindIdx >= comp.tokens.size() || comp.tokens[kindIdx].kind != TokenKind::Word) continue;
+      const auto &tk1 = comp.tokens[kindIdx];
+      const bool isTrigger = sameObjectName(tk1.value, "TRIGGER");
+      if (!sameObjectName(tk1.value, "TABLE") && !sameObjectName(tk1.value, "VIEW") &&
+          !sameObjectName(tk1.value, "FUNCTION") && !sameObjectName(tk1.value, "PROCEDURE") &&
+          !isTrigger && !sameObjectName(tk1.value, "PACKAGE")) {
+        continue;
+      }
+      std::size_t nameIdx = kindIdx + 1;
+      skipComments(nameIdx);
+      if (nameIdx + 1 < comp.tokens.size() && sameObjectName(comp.tokens[nameIdx].value, "IF")) {
+        if (sameObjectName(comp.tokens[nameIdx + 1].value, "NOT")) nameIdx += 3;
+        else nameIdx += 2;
+      }
+      if (const Token *objTk = readQualifiedLastToken(nameIdx)) {
+        pushHit(WorkspaceRefRole::DdlDefinition, objTk->range, stripQuotesIdent(objTk->value), {},
+                objTk->kind == TokenKind::Identifier);
+      }
+      if (isTrigger) {
+        for (std::size_t scan = nameIdx + 1; scan < comp.tokens.size(); ++scan) {
+          const auto &sk = comp.tokens[scan];
+          if (sk.kind == TokenKind::Symbol && sk.value == ";") break;
+          if (sk.kind != TokenKind::Word) continue;
+          if (sameObjectName(sk.value, "FOR") || sameObjectName(sk.value, "BEGIN") ||
+              sameObjectName(sk.value, "AS") || sameObjectName(sk.value, "EXECUTE") ||
+              sameObjectName(sk.value, "WHEN") || sameObjectName(sk.value, "REFERENCING")) {
+            break;
           }
-          const auto &objTk = comp.tokens[nameIdx];
-          pushHit(WorkspaceRefRole::DdlDefinition, objTk.range, stripQuotesIdent(objTk.value), {},
-                  objTk.kind == TokenKind::Identifier);
+          if (sameObjectName(sk.value, "ON")) {
+            std::size_t tblIdx = scan + 1;
+            if (const Token *tblTk = readQualifiedLastToken(tblIdx)) {
+              pushHit(WorkspaceRefRole::DdlDefinition, tblTk->range, stripQuotesIdent(tblTk->value),
+                      {}, tblTk->kind == TokenKind::Identifier);
+            }
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // Recurse into dollar-quoted routine/trigger bodies (e.g. PL/pgSQL $$ ... $$).
+  if (depth < 2) {
+    for (const auto &tok : comp.tokens) {
+      if (tok.kind != TokenKind::String || tok.range.end <= tok.range.begin ||
+          tok.range.end > sql.size()) {
+        continue;
+      }
+      const std::string_view raw = sql.substr(tok.range.begin, tok.range.end - tok.range.begin);
+      std::string_view delim, body;
+      if (!extractDollarQuotedBody(raw, delim, body) || body.empty()) continue;
+      const std::size_t bodyOffset = tok.range.begin + delim.size();
+      auto emitInner = [&](std::string_view slice, std::size_t sliceOffset) {
+        if (slice.empty()) return false;
+        const auto subComp = compile(dialect, std::string(slice), options, nullptr, {}, uri);
+        if (!subComp) return false;
+        const bool hadQueries = !subComp->model.queries.empty();
+        const auto subHits =
+            indexCompiledDocument(uri, docKind, dialect, options, slice, *subComp, depth + 1);
+        for (const auto &sh : subHits) {
+          pushHit(sh.role, {sh.range.begin + sliceOffset, sh.range.end + sliceOffset},
+                  sh.objectName, sh.columnName, sh.quoted);
+        }
+        return hadQueries;
+      };
+      if (!emitInner(body, bodyOffset)) {
+        std::size_t innerOff = 0, innerLen = 0;
+        if (locateBeginEndInnerSlice(body, innerOff, innerLen)) {
+          emitInner(body.substr(innerOff, innerLen), bodyOffset + innerOff);
         }
       }
     }
@@ -395,7 +523,7 @@ bool SqlWorkspaceStubIndex::upsertDocument(std::string uri,
   const auto comp = compile(dialect, std::string(clamped), options, nullptr, {}, uri);
   std::vector<WorkspaceReferenceHit> extracted;
   if (comp) {
-    extracted = indexCompiledDocument(uri, docKind, clamped, *comp);
+    extracted = indexCompiledDocument(uri, docKind, dialect, options, clamped, *comp);
   }
 
   std::lock_guard<std::mutex> lock(mutex_);
@@ -588,6 +716,107 @@ WorkspaceRenamePlan SqlWorkspaceStubIndex::computeWorkspaceRename(
   return plan;
 }
 
+WorkspaceRenamePlan SqlWorkspaceStubIndex::computeWorkspaceColumnRename(
+    std::string_view objectName,
+    std::string_view oldColumnName,
+    std::string_view newColumnName) const {
+  WorkspaceRenamePlan plan;
+  const std::string targetObj = stripQuotesIdent(objectName);
+  plan.oldName = stripQuotesIdent(oldColumnName);
+  const std::string trimmedNew = [&] {
+    std::size_t b = 0, e = newColumnName.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(newColumnName[b]))) ++b;
+    while (e > b && std::isspace(static_cast<unsigned char>(newColumnName[e - 1]))) --e;
+    return std::string(newColumnName.substr(b, e - b));
+  }();
+  if (targetObj.empty() || plan.oldName.empty() || trimmedNew.empty()) {
+    plan.error = "Object name, column name, and replacement name must not be empty";
+    return plan;
+  }
+  plan.newName = stripQuotesIdent(trimmedNew);
+
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::vector<std::string> uris;
+  uris.reserve(docs_.size());
+  for (const auto &kv : docs_) uris.push_back(kv.first);
+  std::sort(uris.begin(), uris.end());
+
+  for (const auto &uri : uris) {
+    const auto &entry = docs_.at(uri);
+    std::vector<TextEdit> edits;
+    const std::string formatted = formatForDialect(entry.dialect, entry.extension, trimmedNew);
+    for (const auto &hit : entry.hits) {
+      if (hit.columnName.empty()) continue;
+      if (!sameObjectName(hit.objectName, targetObj) || !sameObjectName(hit.columnName, plan.oldName))
+        continue;
+      if (!edits.empty() && hit.range.begin < edits.back().range.end) continue;
+      edits.push_back({hit.range, formatted});
+    }
+    if (!edits.empty()) {
+      plan.totalReplacements += edits.size();
+      plan.fileEdits.push_back({uri, entry.dialect, std::move(edits)});
+    }
+  }
+
+  if (plan.fileEdits.empty()) {
+    plan.error = "No workspace references found for '" + targetObj + "." + plan.oldName + "'";
+    return plan;
+  }
+  if (!sameObjectName(plan.oldName, plan.newName)) {
+    for (const auto &uri : uris) {
+      const auto &entry = docs_.at(uri);
+      for (const auto &hit : entry.hits) {
+        if (!hit.columnName.empty() && sameObjectName(hit.objectName, targetObj) &&
+            sameObjectName(hit.columnName, plan.newName)) {
+          plan.conflicts.push_back(uri);
+          break;
+        }
+      }
+    }
+  }
+  plan.ok = true;
+  return plan;
+}
+
+std::vector<WorkspaceStubRecord> SqlWorkspaceStubIndex::exportRecords() const {
+  std::vector<WorkspaceStubRecord> out;
+  std::lock_guard<std::mutex> lock(mutex_);
+  out.reserve(docs_.size());
+  for (const auto &kv : docs_) {
+    const auto &e = kv.second;
+    out.push_back(WorkspaceStubRecord{
+        e.uri, e.docKind, e.dialect, e.extension, e.contentHash,
+        e.mtimeNs, e.byteSize, e.hits});
+  }
+  std::sort(out.begin(), out.end(), [](const WorkspaceStubRecord &a, const WorkspaceStubRecord &b) {
+    return a.uri < b.uri;
+  });
+  return out;
+}
+
+void SqlWorkspaceStubIndex::importRecords(std::vector<WorkspaceStubRecord> records) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::unordered_map<std::string, StubEntry> loaded;
+  loaded.reserve(std::min<std::size_t>(records.size(), maxDocuments_));
+  std::uint64_t stampCounter = nextStamp_;
+  for (auto &rec : records) {
+    if (rec.uri.empty() || loaded.size() >= maxDocuments_) continue;
+    StubEntry entry;
+    entry.uri = std::move(rec.uri);
+    entry.docKind = rec.docKind;
+    entry.dialect = rec.dialect;
+    entry.extension = rec.extension;
+    entry.contentHash = rec.contentHash;
+    entry.mtimeNs = rec.mtimeNs;
+    entry.byteSize = rec.byteSize;
+    entry.stamp = stampCounter++;
+    entry.hits = std::move(rec.hits);
+    loaded[entry.uri] = std::move(entry);
+  }
+  docs_ = std::move(loaded);
+  nextStamp_ = stampCounter;
+}
+
 bool SqlWorkspaceStubIndex::saveToFile(const std::string &filePath) const {
   if (filePath.empty()) return false;
   std::string payload;
@@ -695,7 +924,7 @@ bool SqlWorkspaceStubIndex::loadFromFile(const std::string &filePath) {
     std::uint32_t docKindU = 0, dialectU = 0, extU = 0, hitCount = 0;
     std::uint64_t mtimeU = 0;
     if (!readString(raw, pos, entry.uri, 4096) || entry.uri.empty()) return false;
-    if (!readU32(raw, pos, docKindU) || docKindU > 3u) return false;
+    if (!readU32(raw, pos, docKindU) || docKindU > 4u) return false;
     if (!readU32(raw, pos, dialectU) || dialectU > 256u) return false;
     if (!readU32(raw, pos, extU) || extU > 256u) return false;
     if (!readU64(raw, pos, entry.contentHash) ||

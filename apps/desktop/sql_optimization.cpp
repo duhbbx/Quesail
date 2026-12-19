@@ -5,6 +5,7 @@
 #include "components.hpp"
 #include "editor.hpp"
 #include "quesail/local_store.hpp"
+#include "quesail/query_plan.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql/cst/formatter.hpp"
 #include "quesail/sql/optimizer/explain_feedback.hpp"
@@ -23,6 +24,7 @@
 #include <QLabel>
 #include <QListWidget>
 #include "message_dialog.hpp"
+#include <QPalette>
 #include <QRunnable>
 #include <QSaveFile>
 #include <QSemaphore>
@@ -37,6 +39,7 @@
 #include <cmath>
 Q_DECLARE_METATYPE(quesail::sql::optimizer::OptimizationResult)
 Q_DECLARE_METATYPE(quesail::sql::optimizer::MemoryStatistics)
+Q_DECLARE_METATYPE(quesail::LiveExplainResponse)
 namespace {
 namespace sc = quesail::sql::compiler;
 namespace opt = quesail::sql::optimizer;
@@ -107,7 +110,28 @@ struct Request {
   sc::FormatStyle formatting;
   quesail::DatabaseKind kind = quesail::DatabaseKind::Unknown;
   sc::ServerVersionOptions versions;
+  std::optional<quesail::ConnectionProfile> liveProfile;
   bool load = false, save = false, calciteSyntax = false;
+};
+class LiveExplainTask final : public QObject, public QRunnable {
+  Q_OBJECT
+public:
+  quesail::LiveExplainRequest request;
+  std::shared_ptr<std::atomic_bool> cancel =
+      std::make_shared<std::atomic_bool>(false);
+  void run() override {
+    quesail::LiveExplainResponse resp;
+    try {
+      resp = quesail::runLiveExplainForCalibration(request, cancel);
+    } catch (const std::exception &e) {
+      resp.error = QString::fromUtf8(e.what());
+    } catch (...) {
+      resp.error = quesail::trText(QStringLiteral("执行实库 EXPLAIN 时发生未知异常"));
+    }
+    emit finished(resp);
+  }
+signals:
+  void finished(const quesail::LiveExplainResponse &);
 };
 class Task final : public QObject, public QRunnable {
   Q_OBJECT
@@ -248,6 +272,9 @@ class Dialog final : public quesail::ui::Dialog {
   quesail::ui::Button *applyPlanSql = nullptr;
   QString lastPlanSql_;
   QPlainTextEdit *liveExplainInput = nullptr;
+  QPlainTextEdit *calibrationDiffView = nullptr;
+  quesail::ui::Button *runLiveCalibrateBtn = nullptr;
+  QCheckBox *liveAnalyzeBox = nullptr;
   quesail::ui::Button *compareLiveBtn = nullptr;
   quesail::ui::Button *applyLiveFeedbackBtn = nullptr;
   quesail::ui::Button *clearLiveFeedbackBtn = nullptr;
@@ -256,6 +283,10 @@ class Dialog final : public quesail::ui::Dialog {
   std::optional<opt::LiveExplainPlan> lastLiveExplain_;
   opt::PhysicalPlan lastBestPlan;
   bool hasLastBestPlan = false;
+  bool hasPreCalibration_ = false;
+  double preCalibrationCost_ = 0.0;
+  QString preCalibrationPlanSummary_;
+  std::shared_ptr<std::atomic_bool> liveCancel_;
   std::shared_ptr<std::atomic_bool> active;
   std::uint64_t revision = 0;
   bool loaded = false;
@@ -274,7 +305,12 @@ class Dialog final : public quesail::ui::Dialog {
     if (active)
       active->store(true);
     active.reset();
+    if (liveCancel_)
+      liveCancel_->store(true);
+    liveCancel_.reset();
     analyze->setEnabled(true);
+    if (runLiveCalibrateBtn)
+      runLiveCalibrateBtn->setEnabled(base.liveProfile.has_value());
     cancel->setEnabled(false);
     copy->setEnabled(false);
     exportReport->setEnabled(false);
@@ -305,6 +341,127 @@ class Dialog final : public quesail::ui::Dialog {
     reportBytes.clear();
     status->setText(
         "更改后请重新分析。成本为通用相对单位，缺少统计时使用假设值。");
+  }
+  QString summarizePlanTree(const opt::PhysicalPlan &plan) const {
+    if (!plan.root || plan.root >= plan.nodes.size())
+      return {};
+    QStringList lines;
+    std::function<void(opt::PlanId, int)> walk = [&](opt::PlanId id, int depth) {
+      if (!id || id >= plan.nodes.size() || lines.size() >= 64)
+        return;
+      const auto &node = plan.nodes[id];
+      const QString indent = QString(depth * 2, QLatin1Char(' '));
+      lines.append(QStringLiteral("%1%2 (rows=%3, cost=%4)")
+                       .arg(indent, name(opt::physicalKindName(node.kind)))
+                       .arg(node.rows, 0, 'g', 6)
+                       .arg(node.total.score(opt::CostWeights{}), 0, 'g', 6));
+      for (const auto child : node.inputs)
+        walk(child, depth + 1);
+    };
+    walk(plan.root, 0);
+    return lines.join(QLatin1Char('\n'));
+  }
+  void capturePreCalibrationSnapshot() {
+    if (!hasLastBestPlan || !lastBestPlan.root || lastBestPlan.root >= lastBestPlan.nodes.size()) {
+      hasPreCalibration_ = false;
+      preCalibrationCost_ = 0.0;
+      preCalibrationPlanSummary_.clear();
+      return;
+    }
+    hasPreCalibration_ = true;
+    preCalibrationCost_ = lastBestPlan.nodes[lastBestPlan.root].total.score(opt::CostWeights{});
+    preCalibrationPlanSummary_ = summarizePlanTree(lastBestPlan);
+  }
+  void renderCalibrationComparison(const opt::OptimizationResult &afterResult) {
+    if (!calibrationDiffView || !hasPreCalibration_ || !afterResult.best.root)
+      return;
+    const double afterCost =
+        afterResult.best.nodes[afterResult.best.root].total.score(afterResult.weights);
+    const QString afterTree = summarizePlanTree(afterResult.best);
+    const bool planChanged = (preCalibrationPlanSummary_ != afterTree);
+    const QString text = quesail::trText(
+        QStringLiteral("=== 校准前最优计划（相对成本 %1）===\n%2\n\n"
+                       "=== 校准后最优计划（相对成本 %3 · 已校准 %4 个算子 · %5）===\n%6"))
+        .arg(preCalibrationCost_, 0, 'g', 7)
+        .arg(preCalibrationPlanSummary_.isEmpty() ? QStringLiteral("(none)") : preCalibrationPlanSummary_)
+        .arg(afterCost, 0, 'g', 7)
+        .arg(qulonglong(afterResult.feedbackCalibratedNodes))
+        .arg(planChanged ? quesail::trText(QStringLiteral("计划结构已变化"))
+                         : quesail::trText(QStringLiteral("计划结构未变化，成本已按实库基数更新")))
+        .arg(afterTree);
+    calibrationDiffView->setPlainText(text);
+    calibrationDiffView->show();
+  }
+  void triggerLiveExplainCalibration() {
+    if (!base.liveProfile.has_value() || !liveCompareStatus || !runLiveCalibrateBtn)
+      return;
+    const QString sqlText = source->toPlainText().trimmed();
+    if (sqlText.isEmpty()) {
+      liveCompareStatus->setText(quesail::trText(QStringLiteral("请先输入 SQL 查询语句。")));
+      return;
+    }
+    if (liveCancel_)
+      liveCancel_->store(true);
+    static const int registeredLive = qRegisterMetaType<quesail::LiveExplainResponse>();
+    Q_UNUSED(registeredLive);
+    auto *task = new LiveExplainTask;
+    task->request.profile = *base.liveProfile;
+    task->request.sql = sqlText;
+    task->request.schema = name(base.context.schema);
+    task->request.analyze = liveAnalyzeBox ? liveAnalyzeBox->isChecked() : true;
+    liveCancel_ = task->cancel;
+    const auto flag = liveCancel_;
+    const auto stamp = revision;
+    connect(this, &QObject::destroyed, [flag] { flag->store(true); });
+    connect(
+        task, &LiveExplainTask::finished, this,
+        [this, stamp](const quesail::LiveExplainResponse &resp) {
+          if (stamp != revision)
+            return;
+          if (runLiveCalibrateBtn)
+            runLiveCalibrateBtn->setEnabled(base.liveProfile.has_value());
+          if (resp.cancelled) {
+            if (liveCompareStatus)
+              liveCompareStatus->setText(quesail::trText(QStringLiteral("实库 EXPLAIN 执行已取消。")));
+            return;
+          }
+          if (!resp.ok) {
+            if (liveCompareStatus)
+              liveCompareStatus->setText(
+                  quesail::trText(QStringLiteral("实库 EXPLAIN 失败：%1")).arg(resp.error));
+            return;
+          }
+          if (liveExplainInput)
+            liveExplainInput->setPlainText(resp.planText);
+          if (!hasLastBestPlan || !lastBestPlan.root) {
+            if (liveCompareStatus)
+              liveCompareStatus->setText(quesail::trText(
+                  QStringLiteral("已拉取实库 %1 计划（%2 ms）；请先运行本地分析后再对比校准。"))
+                  .arg(resp.usedAnalyze ? QStringLiteral("EXPLAIN ANALYZE") : QStringLiteral("EXPLAIN"))
+                  .arg(resp.elapsedMs));
+            return;
+          }
+          compareLiveExplain();
+          if (!lastLiveExplain_ || !lastLiveExplain_->parsed)
+            return;
+          capturePreCalibrationSnapshot();
+          auto fb = opt::extractExplainFeedback(*lastLiveExplain_, &lastBestPlan);
+          base.options.explainFeedback = std::move(fb);
+          if (clearLiveFeedbackBtn)
+            clearLiveFeedbackBtn->setEnabled(true);
+          if (liveCompareStatus) {
+            liveCompareStatus->setText(
+                quesail::trText(QStringLiteral("已从实库 %1（%2 ms）校准 %3 张表并触发重算"))
+                    .arg(resp.usedAnalyze ? QStringLiteral("EXPLAIN ANALYZE") : QStringLiteral("EXPLAIN"))
+                    .arg(resp.elapsedMs)
+                    .arg(qulonglong(base.options.explainFeedback->tables.size())));
+          }
+          start(false);
+        },
+        Qt::QueuedConnection);
+    runLiveCalibrateBtn->setEnabled(false);
+    liveCompareStatus->setText(quesail::trText(QStringLiteral("正在独立只读会话中执行实库 EXPLAIN")));
+    pool().start(task);
   }
   void compareLiveExplain() {
     if (!liveCompareStatus || !liveCompareFindings || !liveExplainInput)
@@ -590,6 +747,8 @@ class Dialog final : public quesail::ui::Dialog {
             .arg(result.searchComplete ? QString{}
                                        : quesail::trText(QStringLiteral(" · 搜索达到预算，保留已完成方案")),
                  reportWarning));
+    if (base.options.explainFeedback.has_value() && hasPreCalibration_)
+      renderCalibrationComparison(result);
   }
   void start(bool persist = false) {
     Request request = base;
@@ -778,9 +937,22 @@ public:
     auto *liveLayout = new QVBoxLayout(liveComparePane);
     liveLayout->setContentsMargins(6, 6, 6, 6);
     auto *liveIntro = new QLabel(
-        "粘贴来自实库的 EXPLAIN / EXPLAIN (FORMAT JSON) 输出，与本地优化器候选计划对比索引访问、连接算法及基数偏差。");
+        "可直接点击「一键实库 EXPLAIN 校准」在独立只读会话拉取真实计划并自动回流校准，或手动粘贴来自实库的 EXPLAIN 输出对比差异。");
     liveIntro->setWordWrap(true);
     liveLayout->addWidget(liveIntro);
+    auto *liveActionBar = new QHBoxLayout;
+    runLiveCalibrateBtn = new quesail::ui::Button("一键实库 EXPLAIN 校准", "runLiveExplainAndCalibrate");
+    runLiveCalibrateBtn->setEnabled(base.liveProfile.has_value());
+    runLiveCalibrateBtn->setToolTip(
+        "在独立只读会话中对当前 SQL 执行 EXPLAIN / EXPLAIN ANALYZE（自动回滚），对比偏差并回流校准本地优化器。");
+    liveAnalyzeBox = new QCheckBox("执行 ANALYZE（仅只读查询）");
+    liveAnalyzeBox->setObjectName("liveExplainUseAnalyze");
+    liveAnalyzeBox->setChecked(true);
+    liveAnalyzeBox->setEnabled(base.liveProfile.has_value());
+    liveActionBar->addWidget(runLiveCalibrateBtn);
+    liveActionBar->addWidget(liveAnalyzeBox);
+    liveActionBar->addStretch();
+    liveLayout->addLayout(liveActionBar);
     liveExplainInput = new QPlainTextEdit;
     liveExplainInput->setObjectName("optimizationLiveExplainInput");
     liveExplainInput->setPlaceholderText("在此粘贴实库 EXPLAIN 输出（JSON 或文本）");
@@ -804,6 +976,17 @@ public:
     liveCompareFindings->setWordWrap(true);
     liveCompareFindings->setObjectName("optimizationLiveCompareFindings");
     liveLayout->addWidget(liveCompareFindings, 1);
+    calibrationDiffView = new QPlainTextEdit;
+    calibrationDiffView->setObjectName("optimizationCalibrationDiff");
+    calibrationDiffView->setReadOnly(true);
+    calibrationDiffView->setProperty("i18nSkip", true);
+    const auto edSpec = quesail::activeThemeSpec().editor;
+    QPalette diffPal = calibrationDiffView->palette();
+    diffPal.setColor(QPalette::Base, QColor(edSpec.background));
+    diffPal.setColor(QPalette::Text, QColor(edSpec.foreground));
+    calibrationDiffView->setPalette(diffPal);
+    liveLayout->addWidget(calibrationDiffView, 1);
+    calibrationDiffView->hide();
     tabs->addTab(liveComparePane, "实库 EXPLAIN 对比");
     splitter->addWidget(tabs);
     splitter->setStretchFactor(0, 1);
@@ -828,11 +1011,14 @@ public:
     footer->addWidget(close);
     layout->addLayout(footer);
     connect(analyze, &QToolButton::clicked, this, [this] { start(); });
+    if (runLiveCalibrateBtn)
+      connect(runLiveCalibrateBtn, &QToolButton::clicked, this, [this] { triggerLiveExplainCalibration(); });
     if (compareLiveBtn)
       connect(compareLiveBtn, &QToolButton::clicked, this, [this] { compareLiveExplain(); });
     if (applyLiveFeedbackBtn)
       connect(applyLiveFeedbackBtn, &QToolButton::clicked, this, [this] {
         if (!lastLiveExplain_ || !lastLiveExplain_->parsed) return;
+        capturePreCalibrationSnapshot();
         const auto savedLive = *lastLiveExplain_;
         auto fb = opt::extractExplainFeedback(savedLive, hasLastBestPlan ? &lastBestPlan : nullptr);
         base.options.explainFeedback = std::move(fb);
@@ -846,6 +1032,13 @@ public:
     if (clearLiveFeedbackBtn)
       connect(clearLiveFeedbackBtn, &QToolButton::clicked, this, [this] {
         base.options.explainFeedback.reset();
+        hasPreCalibration_ = false;
+        preCalibrationCost_ = 0.0;
+        preCalibrationPlanSummary_.clear();
+        if (calibrationDiffView) {
+          calibrationDiffView->clear();
+          calibrationDiffView->hide();
+        }
         clearLiveFeedbackBtn->setEnabled(false);
         start(false);
       });
@@ -934,11 +1127,13 @@ void showSqlOptimization(QWidget *parent, sc::Dialect dialect,
                          quesail::MetadataSnapshotPtr metadata,
                          const QString &path, const QString &key,
                          const ApplicationSettings &settings, quesail::ui::ExportContext exportContext,
-                         quesail::DatabaseKind kind, sc::ServerVersionOptions versions) {
+                         quesail::DatabaseKind kind, sc::ServerVersionOptions versions,
+                         std::optional<quesail::ConnectionProfile> liveProfile) {
   Request r;
   r.dialect = dialect;
   r.kind = kind;
   r.versions = std::move(versions);
+  r.liveProfile = std::move(liveProfile);
   r.sql = sql;
   r.context = context;
   r.metadata = std::move(metadata);

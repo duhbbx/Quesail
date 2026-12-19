@@ -81,6 +81,8 @@ quesail_configure_sql_lib(quesail_sql_optimizer)
 
 add_library(quesail_sql_lint ${_quesail_sql_optimizer_type}
     lint.cpp
+    lint_custom_rules.cpp
+    lint_rule_pack_parser.cpp
     lint_optimizer_fixes.cpp
     lint_registry.cpp
     procedural_flow.cpp
@@ -95,6 +97,28 @@ add_library(quesail_sql_lsp ${_quesail_sql_optimizer_type}
 )
 target_link_libraries(quesail_sql_lsp PUBLIC quesail_sql_lint)
 quesail_configure_sql_lib(quesail_sql_lsp)
+
+add_library(quesail_sql_c SHARED
+    ../capi/c_api.cpp
+)
+target_link_libraries(quesail_sql_c PRIVATE quesail_sql_lsp)
+quesail_configure_sql_lib(quesail_sql_c)
+set_target_properties(quesail_sql_c PROPERTIES
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    C_VISIBILITY_PRESET hidden
+    CXX_VISIBILITY_PRESET hidden
+    DEFINE_SYMBOL QUESAIL_SQL_C_EXPORTS
+    BUILD_RPATH "${CMAKE_BINARY_DIR}"
+)
+if(APPLE)
+    set_target_properties(quesail_sql_c PROPERTIES
+        MACOSX_RPATH ON
+        INSTALL_NAME_DIR "@rpath"
+        INSTALL_RPATH "@loader_path")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set_target_properties(quesail_sql_c PROPERTIES INSTALL_RPATH "$ORIGIN")
+endif()
 
 if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
  add_executable(quesail-sql-optimizer-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/optimizer_test.cpp")
@@ -152,4 +176,10 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
  set_target_properties(quesail-sql-dialect-plugin-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
  add_test(NAME quesail-sql-dialect-plugin COMMAND quesail-sql-dialect-plugin-tests)
  set_tests_properties(quesail-sql-dialect-plugin PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-c-api-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/c_api_test.cpp")
+ target_link_libraries(quesail-sql-c-api-tests PRIVATE quesail_sql_c quesail_sql_lint)
+ set_target_properties(quesail-sql-c-api-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-c-api COMMAND quesail-sql-c-api-tests)
+ set_tests_properties(quesail-sql-c-api PROPERTIES TIMEOUT 30 LABELS "sql;unit")
 endif()
