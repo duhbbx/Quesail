@@ -185,7 +185,7 @@ private:
     quesail::AiAgent *agent_;
     quesail::AiLocalCli *local_;
     QLabel *status_, *conversationTitle_;
-    QPlainTextEdit *question_, *trace_;
+    QPlainTextEdit *question_ = nullptr, *trace_ = nullptr;
     QFont chatFont_;
     QStackedWidget *results_;
     QWidget *empty_;

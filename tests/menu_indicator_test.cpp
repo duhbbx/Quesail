@@ -1,13 +1,17 @@
+#include "ai_assistant.hpp"
 #include "components.hpp"
 
 #include <QApplication>
+#include <QHash>
 #include <QImage>
 #include <QMainWindow>
 #include <QMenu>
 #include <QPainter>
+#include <QPlainTextEdit>
 #include <QScopeGuard>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
 #include <QToolButton>
@@ -291,6 +295,47 @@ private slots:
                  qPrintable(QString("Dynamic ToolbarMenu clipped on first open: actual=%1x%2 hint=%3x%4")
                                 .arg(dynamicActual.width()).arg(dynamicActual.height())
                                 .arg(dynamicHint.width()).arg(dynamicHint.height())));
+    }
+
+    void aiQuestionFollowsPixelSizedUiFont() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto restoreFont = qScopeGuard([] {
+            quesail::ui::setActiveUiFont({}, 12);
+            quesail::ui::applyTheme(nullptr);
+            quesail::ui::notifyThemeRefreshes();
+        });
+
+        quesail::ui::setActiveUiFont({}, 12);
+        quesail::ui::applyTheme(nullptr);
+        QVERIFY(QApplication::font().pointSize() < 0);
+        QCOMPARE(QApplication::font().pixelSize(), 12);
+
+        QHash<QString, quesail::AiProfileSecrets> secrets;
+        AiAssistant assistant(
+            dir.path(),
+            [](bool) { return AiQueryContext{}; },
+            [] { return QVector<quesail::ConnectionProfile>{}; },
+            [](const AiQueryContext &, const QString &, quesail::AiDraftTarget) { return false; },
+            [](const QJsonObject &) { return false; },
+            [](const QString &) -> std::optional<quesail::ConnectionProfile> { return std::nullopt; },
+            secrets,
+            [] {},
+            [] {},
+            nullptr);
+        auto *question = assistant.findChild<QPlainTextEdit *>(QStringLiteral("aiQuestion"));
+        QVERIFY(question);
+        QVERIFY2(question->styleSheet().contains(QStringLiteral("font-size: 14px;")),
+                 qPrintable(question->styleSheet()));
+        QVERIFY(!question->styleSheet().contains(QStringLiteral("font-size: 8pt;")));
+        QVERIFY(question->font().pixelSize() >= 14);
+
+        quesail::ui::setActiveUiFont({}, 16);
+        quesail::ui::applyTheme(&assistant);
+        quesail::ui::notifyThemeRefreshes();
+        QVERIFY2(question->styleSheet().contains(QStringLiteral("font-size: 17px;")),
+                 qPrintable(question->styleSheet()));
+        QCOMPARE(question->font().pixelSize(), 17);
     }
 };
 

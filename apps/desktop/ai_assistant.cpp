@@ -2273,7 +2273,7 @@ void AiAssistant::exportTurn() {
 QWidget *AiAssistant::createQuestionPage() {
     auto *page = new QWidget(this);
     page->setObjectName("aiConversation");
-    ui::bindThemeRefresh(page, [page] {
+    ui::bindThemeRefresh(page, [this, page] {
         const auto &c = quesail::activeThemeSpec().colors;
         page->setStyleSheet(
             QStringLiteral(R"(
@@ -2326,8 +2326,8 @@ QWidget *AiAssistant::createQuestionPage() {
                 QSplitter#aiComposerSplit::handle:hover, QSplitter#aiComposerSplit::handle:focus { background: %5; }
                 QFrame#aiComposerGrip { background: %9; border-radius: 1px; }
             )")
-                .arg(c.textSecondary, c.bgSurface, c.borderSubtle, c.textPrimary, c.bgHover,
-                     c.borderFocus, c.accentSoft, c.textDisabled, c.border));
+                .arg(c.textSecondary, c.bgSurface, c.borderSubtle, c.textPrimary, c.bgHover, c.borderFocus, c.accentSoft, c.textDisabled, c.border));
+        if (question_) applyChatAppearance();
     });
     auto *layout = new QVBoxLayout(page);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -3604,16 +3604,16 @@ void AiAssistant::reloadModelSettings() {
 
 void AiAssistant::applyChatAppearance() {
     chatFont_ = QApplication::font();
-    if (!chatPreferences_.fontFamily.isEmpty())
-        chatFont_.setFamily(chatPreferences_.fontFamily);
-    if (chatPreferences_.fontSize)
-        chatFont_.setPointSize(chatPreferences_.fontSize);
-    auto family = chatFont_.family();
-    family.replace('\\', "\\\\").replace('"', "\\\"");
-    question_->setStyleSheet(question_->property("baseChatStyle").toString() +
-        QString("QPlainTextEdit#aiQuestion { font-family: \"%1\"; font-size: %2pt; }")
-            .arg(family).arg(qMax(8, chatFont_.pointSize())));
-    question_->document()->setDefaultFont(chatFont_);
+    if (!chatPreferences_.fontFamily.isEmpty()) chatFont_.setFamily(chatPreferences_.fontFamily);
+    if (chatPreferences_.fontSize) chatFont_.setPointSize(chatPreferences_.fontSize);
+    auto family = chatFont_.family().replace('\\', "\\\\").replace('"', "\\\"");
+    QFont qFont = chatFont_;
+    const bool usePt = qFont.pointSize() > 0;
+    const int qPx = qMax(14, (qFont.pixelSize() > 0 ? qFont.pixelSize() : ui::currentUiFontSizePx()) + 1);
+    if (!usePt) qFont.setPixelSize(qPx);
+    const QString sizeCss = usePt ? QStringLiteral("%1pt").arg(qMax(8, qFont.pointSize())) : QStringLiteral("%1px").arg(qPx);
+    question_->setStyleSheet(question_->property("baseChatStyle").toString() + QStringLiteral("QPlainTextEdit#aiQuestion { font-family: \"%1\"; font-size: %2; }").arg(family, sizeCss));
+    question_->document()->setDefaultFont(qFont);
     const auto density = chatPreferences_.density;
     const auto spacing = chatSpacing(density);
     transcriptLayout_->setSpacing(spacing.turns);
