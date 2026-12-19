@@ -64,7 +64,7 @@
     "apps/web/src/components/workbench/SshOpsTabView.tsx": 1366,
     "apps/web/src/components/workbench/TableDataTabView.tsx": 1373,
     "apps/web/src/components/workbench/TableDesignTabView.tsx": 1031,
-    "apps/web/src/pages/AdminPage.tsx": 3268,
+    "apps/web/src/pages/AdminPage.tsx": 3256,
     "apps/web/src/pages/TicketsPage.tsx": 3654,
     "apps/web/src/pages/WorkbenchPage.tsx": 2315,
     "apps/web/src/pages/WorkflowsPage.tsx": 1080,

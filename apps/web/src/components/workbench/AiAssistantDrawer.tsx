@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Button, Form, Input, InputNumber, Space, Tag, Typography, message } from 'antd';
+import { useNavigate } from 'react-router-dom';
+import { Button, Form, Input, InputNumber, Select, Space, Tag, Tooltip, Typography, message } from 'antd';
 import {
   BugOutlined,
   ClearOutlined,
@@ -14,6 +15,7 @@ import {
   ThunderboltOutlined
 } from '@ant-design/icons';
 import { api } from '../../api/client';
+import { aiMcpApi, type AIModelProfileItem } from '../../api/aiMcpClient';
 import { useApp } from '../../contexts/AppContext';
 import type { AiChatContextMeta, AiChatRequest, AssetItem } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
@@ -25,6 +27,7 @@ interface ChatMsg {
   text: string;
   suggestedSql?: string;
   provider?: string;
+  fallbackReason?: string;
   contextMeta?: AiChatContextMeta;
 }
 
@@ -63,6 +66,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   onOpenInNewTab,
   onCreateTicket
 }) => {
+  const navigate = useNavigate();
   const { themeSpec, hasCapability } = useApp();
   const c = themeSpec.colors;
 
@@ -70,6 +74,8 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   const [loading, setLoading] = useState(false);
   const [showConfig, setShowConfig] = useState(false);
   const [canConfigureFromApi, setCanConfigureFromApi] = useState<boolean | undefined>(undefined);
+  const [availableModels, setAvailableModels] = useState<AIModelProfileItem[]>([]);
+  const [selectedModelId, setSelectedModelId] = useState<string>('');
   const [providerName, setProviderName] = useState('quesail-builtin-copilot');
   const [cfgBaseUrl, setCfgBaseUrl] = useState('');
   const [cfgModel, setCfgModel] = useState('gpt-4o-mini');
@@ -91,6 +97,24 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
 
   useEffect(() => {
     if (open) {
+      aiMcpApi
+        .listModels()
+        .then((res) => {
+          setCanConfigureFromApi(res.canConfigure);
+          const usable = (res.models || []).filter((m) => m.enabled);
+          setAvailableModels(usable);
+          const def = usable.find((m) => m.isDefault) || usable[0];
+          if (def) {
+            setSelectedModelId((prev) => (usable.some((m) => m.id === prev) ? prev : def.id));
+            setProviderName(def.name || def.model);
+          } else {
+            setSelectedModelId('');
+            setProviderName('quesail-builtin-copilot');
+          }
+        })
+        .catch(() => {
+          // ignore
+        });
       api
         .getAiConfig()
         .then((cfg) => {
@@ -99,7 +123,6 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
           setCfgModel(cfg.model || 'gpt-4o-mini');
           setCfgTemp(cfg.temperature ?? 0.2);
           setHasApiKey(cfg.hasApiKey);
-          setProviderName(cfg.hasApiKey || cfg.baseUrl ? cfg.model : 'quesail-builtin-copilot');
         })
         .catch(() => {
           // ignore
@@ -132,7 +155,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
       if (!customPrompt) setPrompt('');
       setLoading(true);
       try {
-        const res = await api.aiChat({
+        const res = await aiMcpApi.chat({
           assetId: asset?.id,
           database,
           schema,
@@ -142,7 +165,8 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
           errorText: override?.errorText,
           schemaSummary,
           history: recentHistory,
-          autoFetchContext: true
+          autoFetchContext: true,
+          modelId: selectedModelId || undefined
         });
         setMessages((prev) => [
           ...prev,
@@ -152,6 +176,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
             text: res.reply,
             suggestedSql: res.suggestedSql,
             provider: res.provider,
+            fallbackReason: res.fallbackReason,
             contextMeta: res.context
           }
         ]);
@@ -162,7 +187,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
         setLoading(false);
       }
     },
-    [asset, currentSql, database, prompt, schema, schemaSummary]
+    [asset, currentSql, database, prompt, schema, schemaSummary, selectedModelId]
   );
 
   useEffect(() => {
@@ -235,9 +260,14 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
         </Space>
         <Space size={4} style={{ flexShrink: 0 }}>
           {canConfigure ? (
-            <Button size="small" icon={<SettingOutlined />} onClick={() => setShowConfig((s) => !s)}>
-              模型配置
-            </Button>
+            <>
+              <Button size="small" onClick={() => navigate('/admin', { state: { tab: 'ai-models' } })}>
+                后台管理模型
+              </Button>
+              <Button size="small" icon={<SettingOutlined />} onClick={() => setShowConfig((s) => !s)}>
+                快速配置
+              </Button>
+            </>
           ) : (
             <Tag style={{ margin: 0 }}>仅管理员可配置</Tag>
           )}
@@ -262,6 +292,27 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
           overflow: 'hidden'
         }}
       >
+        {availableModels.length > 0 && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            <Typography.Text type="secondary" style={{ fontSize: 12, flexShrink: 0 }}>
+              当前模型
+            </Typography.Text>
+            <Select
+              size="small"
+              style={{ flex: 1, minWidth: 0 }}
+              value={selectedModelId || undefined}
+              onChange={(id) => {
+                setSelectedModelId(id);
+                const found = availableModels.find((m) => m.id === id);
+                if (found) setProviderName(found.name || found.model);
+              }}
+              options={availableModels.map((m) => ({
+                value: m.id,
+                label: `${m.name} (${m.model})${m.isDefault ? ' · 默认' : ''}`
+              }))}
+            />
+          </div>
+        )}
         {canConfigure && showConfig && (
           <div
             style={{
@@ -355,6 +406,13 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
                       <Tag color="purple" style={{ margin: 0, fontSize: 10 }}>
                         已附带 EXPLAIN
                       </Tag>
+                    )}
+                    {m.fallbackReason && (
+                      <Tooltip title={`远端模型调用失败，已回退内置引擎：${m.fallbackReason}`}>
+                        <Tag color="warning" style={{ margin: 0, fontSize: 10 }}>
+                          已回退内置引擎
+                        </Tag>
+                      </Tooltip>
                     )}
                   </Space>
                 )}

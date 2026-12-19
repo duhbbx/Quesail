@@ -319,6 +319,7 @@ func (s *Server) Handler() http.Handler {
 	s.registerERModelRoutes(mux)
 	s.registerEnterpriseSSORoutes(mux)
 	s.registerEdgeTopologyRoutes(mux)
+	s.registerAIMCPRoutes(mux)
 	s.registerAIOpsRoutes(mux)
 
 	// Telemetry, Stability Concurrency Guard & JIT Auto-Revocation

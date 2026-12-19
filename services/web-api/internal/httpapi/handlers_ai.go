@@ -1,11 +1,9 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"regexp"
 	"sort"
@@ -621,6 +619,11 @@ func buildLocalCopilotReply(mode, dialect, prompt, currentSQL, errorText, schema
 
 func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 	p, _ := rbac.FromContext(r.Context())
+	aiPolicy := s.loadAIPolicy(r.Context())
+	if !aiPolicy.Enabled {
+		writeError(w, http.StatusForbidden, "ai_disabled", "管理员已关闭全局 AI 助手功能")
+		return
+	}
 	var req struct {
 		AssetID          string       `json:"assetId"`
 		Database         string       `json:"database"`
@@ -631,6 +634,7 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 		ErrorText        string       `json:"errorText"`
 		SchemaSummary    string       `json:"schemaSummary"`
 		ExplainPlan      string       `json:"explainPlan"`
+		ModelID          string       `json:"modelId"`
 		History          []aiChatTurn `json:"history"`
 		AutoFetchContext *bool        `json:"autoFetchContext"`
 	}
@@ -649,15 +653,35 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 	if req.AutoFetchContext != nil {
 		autoFetch = *req.AutoFetchContext
 	}
+	if !aiPolicy.AllowSchemaAutoEnrich {
+		autoFetch = false
+	}
+	if assetPtr != nil {
+		if !aiEnvTierAllowed(aiPolicy, assetPtr.EnvTier) {
+			autoFetch = false
+		}
+		mcpPol := s.loadMCPPolicy(r.Context())
+		if cp, ok := mcpPol.ConnectionPolicies[assetPtr.ID]; ok && cp.AllowAIContext != nil && !*cp.AllowAIContext {
+			autoFetch = false
+		}
+	}
+	explainInput := req.ExplainPlan
+	if !aiPolicy.AllowExplainAutoEnrich {
+		explainInput = ""
+	}
 	enrichedSummary, enrichedExplain, ctxMeta := s.enrichAIContext(
-		r.Context(), p, assetPtr, req.Database, req.Schema, req.Mode, req.CurrentSQL, req.Prompt, req.SchemaSummary, req.ExplainPlan, autoFetch,
+		r.Context(), p, assetPtr, req.Database, req.Schema, req.Mode, req.CurrentSQL, req.Prompt, req.SchemaSummary, explainInput, autoFetch,
 	)
+	if !aiPolicy.AllowExplainAutoEnrich {
+		enrichedExplain = ""
+		ctxMeta.HasExplain = false
+	}
 
-	cfg := s.loadAIConfig(r.Context())
-	if cfg.BaseURL != "" && (cfg.APIKeyEnc != "" || strings.Contains(strings.ToLower(cfg.BaseURL), "localhost") || strings.Contains(cfg.BaseURL, "127.0.0.1") || strings.Contains(cfg.BaseURL, "ollama")) {
+	fallbackReason := ""
+	if profile, ok := s.resolveUsableAIModel(r.Context(), p, req.ModelID); ok && profile.BaseURL != "" {
 		var apiKey string
-		if cfg.APIKeyEnc != "" {
-			if rawKey, err := s.vault.Decrypt(cfg.APIKeyEnc); err == nil {
+		if profile.APIKeyEnc != "" {
+			if rawKey, err := s.vault.Decrypt(profile.APIKeyEnc); err == nil {
 				apiKey = string(rawKey)
 			}
 		}
@@ -673,9 +697,10 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 				return "\n当前 SQL 执行计划 (EXPLAIN)：\n" + truncateStr(enrichedExplain, 2500)
 			}(),
 		)
-		messages := []map[string]string{
-			{"role": "system", "content": sysPrompt},
+		if strings.TrimSpace(aiPolicy.GlobalSystemPrompt) != "" {
+			sysPrompt = strings.TrimSpace(aiPolicy.GlobalSystemPrompt) + "\n\n" + sysPrompt
 		}
+		messages := make([]map[string]string, 0, 8)
 		hist := req.History
 		if len(hist) > 6 {
 			hist = hist[len(hist)-6:]
@@ -694,50 +719,31 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 			firstString(req.Mode, "chat"), req.Prompt, truncateStr(req.CurrentSQL, 3000), truncateStr(req.ErrorText, 1200))
 		messages = append(messages, map[string]string{"role": "user", "content": userPrompt})
 
-		payload, _ := json.Marshal(map[string]any{
-			"model":       firstString(cfg.Model, "gpt-4o-mini"),
-			"temperature": cfg.Temperature,
-			"messages":    messages,
-		})
-		httpReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, cfg.BaseURL+"/chat/completions", bytes.NewReader(payload))
-		if err == nil {
-			httpReq.Header.Set("Content-Type", "application/json")
-			if apiKey != "" {
-				httpReq.Header.Set("Authorization", "Bearer "+apiKey)
-			}
-			cli := &http.Client{Timeout: 35 * time.Second}
-			resp, err := cli.Do(httpReq)
-			if err == nil {
-				defer resp.Body.Close()
-				body, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
-				if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-					var llmRes struct {
-						Choices []struct {
-							Message struct {
-								Content string `json:"content"`
-							} `json:"message"`
-						} `json:"choices"`
-					}
-					if json.Unmarshal(body, &llmRes) == nil && len(llmRes.Choices) > 0 {
-						replyText := llmRes.Choices[0].Message.Content
-						writeJSON(w, http.StatusOK, map[string]any{
-							"reply":        replyText,
-							"suggestedSql": extractSQLBlock(replyText),
-							"provider":     cfg.Model,
-							"context":      ctxMeta,
-						})
-						return
-					}
-				}
-			}
+		replyText, callErr := callLLMProvider(r.Context(), profile, apiKey, sysPrompt, messages, profile.OutputTokens)
+		if callErr == nil && strings.TrimSpace(replyText) != "" {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"reply":        replyText,
+				"suggestedSql": extractSQLBlock(replyText),
+				"provider":     firstString(profile.Name, profile.Model),
+				"modelId":      profile.ID,
+				"context":      ctxMeta,
+			})
+			return
+		}
+		if callErr != nil {
+			fallbackReason = callErr.Error()
 		}
 	}
 
 	reply, suggestedSQL := buildLocalCopilotReply(req.Mode, ctxMeta.Dialect, req.Prompt, req.CurrentSQL, req.ErrorText, enrichedSummary, enrichedExplain)
-	writeJSON(w, http.StatusOK, map[string]any{
+	res := map[string]any{
 		"reply":        reply,
 		"suggestedSql": suggestedSQL,
 		"provider":     "quesail-builtin-copilot",
 		"context":      ctxMeta,
-	})
+	}
+	if fallbackReason != "" {
+		res["fallbackReason"] = fallbackReason
+	}
+	writeJSON(w, http.StatusOK, res)
 }
