@@ -30,6 +30,14 @@ BadgeColors badgeColorsForKind(const QString &kind) {
         return {QColor(c.badgeDevBg), QColor(c.badgeDevFg), QColor(c.badgeDevFg)};
     return {QColor(c.bgSubtle), QColor(c.textSecondary), QColor(c.border)};
 }
+
+QPoint mousePos(const QMouseEvent *ev) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    return ev->position().toPoint();
+#else
+    return ev->pos();
+#endif
+}
 } // namespace
 
 BadgePillDelegate::BadgePillDelegate(QObject *parent) : QStyledItemDelegate(parent) {}
@@ -164,7 +172,7 @@ bool InlineActionsDelegate::editorEvent(QEvent *event, QAbstractItemModel *,
         const auto rects = buttonRects(option, index.row());
         int hit = -1;
         for (int i = 0; i < rects.size(); ++i) {
-            if (rects.at(i).contains(mouse->pos())) {
+            if (rects.at(i).contains(mousePos(mouse))) {
                 hit = i;
                 break;
             }
@@ -179,7 +187,7 @@ bool InlineActionsDelegate::editorEvent(QEvent *event, QAbstractItemModel *,
             return false;
         const auto rects = buttonRects(option, index.row());
         for (int i = 0; i < actions_.size() && i < rects.size(); ++i) {
-            if (!rects.at(i).contains(mouse->pos()))
+            if (!rects.at(i).contains(mousePos(mouse)))
                 continue;
             const auto &action = actions_.at(i);
             if (action.isEnabled && !action.isEnabled(index.row()))

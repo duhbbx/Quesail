@@ -6,6 +6,7 @@
 #include "quesail/sql/optimizer/rex_algebra.hpp"
 #include "quesail/sql/optimizer/rex_lowering.hpp"
 #include "quesail/sql/optimizer/rex_semantic.hpp"
+#include <algorithm>
 #include <unordered_set>
 
 namespace quesail::sql::optimizer {

@@ -2,7 +2,6 @@
 #include "application_settings.hpp"
 #include "workspace_tabs.hpp"
 #include "quesail/profile_store.hpp"
-#include "quesail/pii_masking.hpp"
 #include "quesail/keymap_presets.hpp"
 #include "quesail/query_service.hpp"
 #include "quesail/statement_templates.hpp"
@@ -22,6 +21,7 @@ namespace quesail::ui { class TaskCenter; }
 namespace quesail {
 enum class Db2MqtAction;
 enum class CqlTableAction;
+struct PiiMaskingConfig;
 }
 class ApplicationHelp;
 class AiAssistant;
@@ -121,7 +121,7 @@ class MainWindow final : public QMainWindow {
     QList<int> aiWorkspaceSizes_;
     AgentMcpRuntime *mcpRuntime_ = nullptr;
     QHash<QString, quesail::AiProfileSecrets> aiSessionSecrets_;
-    quesail::PiiMaskingConfig piiMaskingConfig_ = quesail::defaultPiiMaskingConfig();
+    std::unique_ptr<quesail::PiiMaskingConfig> piiMaskingConfig_;
     quesail::KeymapProfile keymapProfile_ = quesail::builtinKeymapProfile(quesail::KeymapPreset::Default);
     QHash<QString, QJsonObject> lastDataPaneViews_;
     std::unique_ptr<ApplicationSettingsEditor> settingsEditor_;

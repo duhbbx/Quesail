@@ -56,7 +56,7 @@ jobs:
           cmake -S . -B build-codeql -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DQUESAIL_BUILD_TESTS=OFF
           cmake --build build-codeql --parallel "$(nproc)" \
-            --target quesail_sql_frontend quesail-sql quesail_core
+            --target quesail_sql_syntax quesail_sql_sema quesail_sql_ide quesail-sql quesail_core
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v3

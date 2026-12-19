@@ -4,6 +4,7 @@
 #include <QMetaObject>
 #include <QRunnable>
 #include <QSettings>
+#include <QThread>
 
 namespace quesail::ui {
 

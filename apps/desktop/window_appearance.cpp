@@ -1,6 +1,7 @@
 #include "theme_style.hpp"
 #include "quesail/i18n.hpp"
 
+#include <QApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>

@@ -45,9 +45,9 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
         const QString piiPath = QDir(dataDirectory_).filePath(QStringLiteral("pii-masking.json"));
         quesail::PiiMaskingConfig loadedPii;
         if (QFile::exists(piiPath) && quesail::loadPiiMaskingConfig(piiPath, loadedPii))
-            piiMaskingConfig_ = loadedPii;
+            piiMaskingConfig_ = std::make_unique<quesail::PiiMaskingConfig>(std::move(loadedPii));
         else
-            piiMaskingConfig_ = quesail::defaultPiiMaskingConfig();
+            piiMaskingConfig_ = std::make_unique<quesail::PiiMaskingConfig>(quesail::defaultPiiMaskingConfig());
     }
     setSqlTextAppearance(*this, preferences_.editorFontFamily,
         preferences_.editorFontSize, preferences_.editorIndentWidth);
@@ -933,7 +933,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
         openRedisConsole(id, database, sql))
         return;
     auto *pane = new QueryPane(profiles_, kind);
-    pane->setPiiMaskingConfig(piiMaskingConfig_, preferences_.piiMaskingEnabled);
+    pane->setPiiMaskingConfig(*piiMaskingConfig_, preferences_.piiMaskingEnabled);
     applyGridPreferences(pane);
     pane->editor->setHoverDdlPreviewEnabled(preferences_.hoverDdlPreview);
     pane->editor->setEmacsKeybindingsEnabled(keymapProfile_.preset == quesail::KeymapPreset::Emacs);

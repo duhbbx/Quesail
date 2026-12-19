@@ -9,9 +9,9 @@
 #include <cmath>
 #include <map>
 #include <set>
+#include <stdexcept>
 #include <tuple>
 #include <utility>
-
 namespace quesail::sql::optimizer {
 namespace {
 using Count=std::uint64_t;

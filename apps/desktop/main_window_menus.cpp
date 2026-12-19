@@ -498,17 +498,17 @@ void MainWindow::openAutomationPane() {
 }
 
 void MainWindow::openPiiMaskingDialog() {
-    PiiMaskingDialog dialog(piiMaskingConfig_, this);
+    PiiMaskingDialog dialog(*piiMaskingConfig_, this);
     if (dialog.exec() != QDialog::Accepted)
         return;
-    piiMaskingConfig_ = dialog.config();
+    *piiMaskingConfig_ = dialog.config();
     const QString piiPath = QDir(dataDirectory_).filePath(QStringLiteral("pii-masking.json"));
     QString err;
-    if (!quesail::savePiiMaskingConfig(piiPath, piiMaskingConfig_, &err) && !err.isEmpty())
+    if (!quesail::savePiiMaskingConfig(piiPath, *piiMaskingConfig_, &err) && !err.isEmpty())
         showError(QStringLiteral("保存脱敏规则失败"), err);
     for (int i = 0; i < tabs_->count(); ++i) {
         if (auto *qp = qobject_cast<QueryPane *>(tabs_->widget(i)))
-            qp->setPiiMaskingConfig(piiMaskingConfig_);
+            qp->setPiiMaskingConfig(*piiMaskingConfig_);
     }
 }
 

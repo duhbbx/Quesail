@@ -4,7 +4,6 @@
 #include <QAbstractItemView>
 #include <QEvent>
 #include <QFrame>
-#include <QLabel>
 #include <QMenu>
 #include <QPainter>
 #include <QPointer>
@@ -145,7 +144,7 @@ class MenuPopupStyle final : public QObject {
                 preparePopupWindow(*menu);
             } else if (auto *w = qobject_cast<QWidget *>(watched); w && w->isWindow()) {
                 if (w->windowType() == Qt::ToolTip &&
-                    (w->inherits("QTipLabel") || qobject_cast<QLabel *>(w))) {
+                    (w->inherits("QTipLabel") || w->inherits("QLabel"))) {
                     preparePopupWindow(*w);
                 } else if (auto *view = qobject_cast<QAbstractItemView *>(w);
                            view && view->windowType() == Qt::Popup &&

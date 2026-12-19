@@ -482,7 +482,11 @@ private slots:
         opt.rect = QRect(0, 0, 180, 32);
         opt.font = table.font();
         const QPoint clickPos(24, 16);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        QMouseEvent releaseEv(QEvent::MouseButtonRelease, QPointF(clickPos), QPointF(clickPos), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+#else
         QMouseEvent releaseEv(QEvent::MouseButtonRelease, QPointF(clickPos), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+#endif
         const bool handled = actionDelegate->editorEvent(&releaseEv, table.model(), opt, table.model()->index(0, 1));
         QVERIFY(handled);
         QCOMPARE(clickedRow, 0);

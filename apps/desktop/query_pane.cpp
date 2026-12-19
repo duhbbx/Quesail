@@ -17,6 +17,7 @@
 #include "quesail/search_index.hpp"
 #include "quesail/vector_service.hpp"
 #include <algorithm>
+#include "env_watermark_overlay.hpp"
 #include "message_dialog.hpp"
 #include "ui_motion.hpp"
 #include <QActionGroup>
@@ -42,7 +43,6 @@ namespace {
 constexpr int draftByteLimit = quesail::editableScriptBytes * 2;
 constexpr int maxEditableSqlLines = 2'000'000;
 constexpr int maxEditableSqlLineLength = 2 * 1024 * 1024;
-
 bool validateEditorSize(const QString &source) {
     int lines = 1;
     int lineStart = 0;

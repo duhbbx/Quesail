@@ -301,9 +301,9 @@ void MainWindow::showSettings(int category, const QString &mcpConnection, const 
             const QString piiPath = QDir(dataDirectory_).filePath(QStringLiteral("pii-masking.json"));
             quesail::PiiMaskingConfig loadedPii;
             if (QFile::exists(piiPath) && quesail::loadPiiMaskingConfig(piiPath, loadedPii))
-                piiMaskingConfig_ = loadedPii;
+                *piiMaskingConfig_ = loadedPii;
             else
-                piiMaskingConfig_ = quesail::defaultPiiMaskingConfig();
+                *piiMaskingConfig_ = quesail::defaultPiiMaskingConfig();
         }
         applyEditorSettings();
         for (int i = 0; i < tabs_->count(); ++i)

@@ -14,7 +14,7 @@
 #include "estimated_plan_view.hpp"
 #include "chart_view_widget.hpp"
 #include "cell_inspector_drawer.hpp"
-#include "env_watermark_overlay.hpp"
+namespace quesail::ui { class EnvWatermarkOverlay; }
 #include "quesail/document_commands.hpp"
 #include "quesail/graph_workbench.hpp"
 #include "quesail/mq_workbench.hpp"
