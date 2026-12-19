@@ -183,8 +183,8 @@ SqlEditorArea::SqlEditorArea(SqlEditor *editor, QToolButton *outlineToggle, bool
     crumbLayout->setSpacing(2);
     crumbLayout->addStretch(1);
     breadcrumbsEnabled_ = editor_->showSqlBreadcrumbs();
-    breadcrumbsBar_->setVisible(breadcrumbsEnabled_ && !editor_->largeDocument() && !editor_->isJsonContext());
     editorBox->addWidget(breadcrumbsBar_);
+    breadcrumbsBar_->setVisible(breadcrumbsEnabled_ && !editor_->largeDocument() && !editor_->isJsonContext());
     addWidget(editorContainer_);
     setStretchFactor(0, 0);
     setStretchFactor(1, 1);

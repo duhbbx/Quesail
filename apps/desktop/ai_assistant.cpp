@@ -3333,6 +3333,7 @@ QWidget *AiAssistant::appendTranscriptTurn(const Turn &turn, bool waiting) {
 
     if (waiting || !turn.agentProgress.isEmpty()) {
         auto *section = new QWidget;
+        layout->addWidget(section);
         auto *progressLayout = new QVBoxLayout(section);
         progressLayout->setContentsMargins(0, 0, 0, 0);
         progressLayout->setSpacing(spacing.items);
@@ -3358,7 +3359,6 @@ QWidget *AiAssistant::appendTranscriptTurn(const Turn &turn, bool waiting) {
             showProgress(expanded);
         });
         section->setVisible(!turn.agentProgress.isEmpty());
-        layout->addWidget(section);
         if (waiting)
             pendingProgress_ = progress;
     }
@@ -4289,8 +4289,6 @@ void AiAssistant::editScopeMemory() {
     apply->setObjectName("aiApplyScopeMemorySuggestion");
     auto *ignore = new PushButton("忽略建议");
     const auto hasSuggestion = memorySuggestions_.contains(memoryKey);
-    apply->setVisible(hasSuggestion);
-    ignore->setVisible(hasSuggestion);
     auto *cancel = new PushButton("取消");
     auto *save = new PushButton("保存");
     save->setObjectName("aiSaveScopeMemory");
@@ -4302,6 +4300,8 @@ void AiAssistant::editScopeMemory() {
     footer->addWidget(cancel);
     footer->addWidget(save);
     layout->addLayout(footer);
+    apply->setVisible(hasSuggestion);
+    ignore->setVisible(hasSuggestion);
     suggest->setEnabled(!recent.isEmpty() && activeAiProfile(models_));
     suggest->setToolTip("将当前范围的近期问答发送给所选模型，生成可编辑的建议");
     const auto checkLength = [editor, status, save] {

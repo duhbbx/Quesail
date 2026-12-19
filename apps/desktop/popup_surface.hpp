@@ -6,6 +6,8 @@
 #include <QFrame>
 #include <QMenu>
 #include <QPainter>
+#include <QPointer>
+#include <QTimer>
 
 namespace quesail::ui {
 
@@ -87,6 +89,7 @@ inline void stylePopupList(QAbstractItemView &view) {
 }
 
 void syncNativeWindowTitleBar(QWidget *window, const quesail::ThemeSpec &spec);
+void releaseMacWindowSurfaces(QWidget *window);
 
 // 这段代码是一个 Qt 事件过滤器，核心作用是：在 QMenu 即将被"打磨"（Polish）完成、准备显示之前，
 // 拦截它并调用 preparePopupWindow() 对菜单的弹出窗口做统一定制
@@ -108,6 +111,18 @@ class MenuPopupStyle final : public QObject {
         } else if (type == QEvent::Show || type == QEvent::WinIdChange) {
             if (auto *w = qobject_cast<QWidget *>(watched); w && w->isWindow() && !qobject_cast<QMenu *>(w))
                 syncNativeWindowTitleBar(w, quesail::activeThemeSpec());
+        } else if (type == QEvent::Hide) {
+            if (auto *w = qobject_cast<QWidget *>(watched);
+                w && w->isWindow() &&
+                (w->windowType() == Qt::Popup || w->windowType() == Qt::ToolTip ||
+                 w->windowType() == Qt::Dialog || w->windowType() == Qt::Sheet ||
+                 qobject_cast<QMenu *>(w))) {
+                QPointer<QWidget> safe(w);
+                QTimer::singleShot(0, w, [safe] {
+                    if (safe && !safe->isVisible())
+                        releaseMacWindowSurfaces(safe);
+                });
+            }
         }
         return false;
     }

@@ -338,10 +338,10 @@ void MongoWorkbenchPane::setupUi() {
     dbStatsBadge_->setObjectName(QStringLiteral("mongoDbStatsBadge"));
     header->addWidget(dbStatsBadge_);
 
-    readOnlyBadge_ = new QLabel(quesail::trText(QStringLiteral("只读连接")));
+    readOnlyBadge_ = new QLabel(quesail::trText(QStringLiteral("只读连接")), this);
     readOnlyBadge_->setObjectName(QStringLiteral("mongoReadOnlyBadge"));
-    readOnlyBadge_->setVisible(readOnly_);
     header->addWidget(readOnlyBadge_);
+    readOnlyBadge_->setVisible(readOnly_);
 
     header->addStretch(1);
 

@@ -633,11 +633,11 @@ QWidget *OlapTsWorkbenchPane::buildOlapPartitionsTab() {
     olapPartFilterInput_->setPlaceholderText(quesail::trText(QStringLiteral("按表名或分区名称过滤")));
     bar->addWidget(olapPartFilterInput_, 1);
 
-    olapActiveOnlyCheck_ = new CheckBox(quesail::trText(QStringLiteral("仅活跃分片")));
+    olapActiveOnlyCheck_ = new CheckBox(quesail::trText(QStringLiteral("仅活跃分片")), this);
     olapActiveOnlyCheck_->setObjectName(QStringLiteral("olapActiveOnlyCheck"));
     olapActiveOnlyCheck_->setChecked(true);
-    olapActiveOnlyCheck_->setVisible(driver_ == quesail::DatabaseKind::ClickHouse);
     bar->addWidget(olapActiveOnlyCheck_);
+    olapActiveOnlyCheck_->setVisible(driver_ == quesail::DatabaseKind::ClickHouse);
 
     olapPartRefreshBtn_ = new Button(QStringLiteral("加载分区"), QStringLiteral("olapLoadPartitionsBtn"), Icon::Refresh);
     bar->addWidget(olapPartRefreshBtn_);

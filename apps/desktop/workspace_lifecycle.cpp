@@ -1,5 +1,7 @@
 #include "main_window.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/memory_diagnostics.hpp"
+#include "theme_style.hpp"
 #include <QListWidget>
 #include "query_session_controller.hpp"
 #include "query_snippet_controller.hpp"
@@ -170,6 +172,18 @@ void MainWindow::disposeWorkspacePane(WorkspacePane* pane) {
     }
     tabs_->removeTab(index);
     pane->deleteLater();
+    auto *trimTimer = findChild<QTimer *>(QStringLiteral("quesailTrimResourcesTimer"), Qt::FindDirectChildrenOnly);
+    if (!trimTimer) {
+        trimTimer = new QTimer(this);
+        trimTimer->setObjectName(QStringLiteral("quesailTrimResourcesTimer"));
+        trimTimer->setSingleShot(true);
+        trimTimer->setInterval(350);
+        connect(trimTimer, &QTimer::timeout, this, [] {
+            quesail::ui::trimMacHiddenWindowResources();
+            quesail::releaseUnusedProcessMemory();
+        });
+    }
+    trimTimer->start();
     returnFromDriverManager(pane);
 }
 

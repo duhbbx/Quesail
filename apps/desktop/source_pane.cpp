@@ -63,12 +63,12 @@ SourcePane::SourcePane(const quesail::ConnectionProfile& p,const quesail::Catalo
     if (p.driver==quesail::DatabaseKind::Db2) compile->setText(
         n.kind=="packageBody" ? "重新编译包体" :
         quesail::isPackageObject(n.kind) || quesail::isPackageMember(n) ? "重新验证整个包" : "重新验证");
+    toolbar->addWidget(compile);
     compile->setVisible(quesail::supportsObjectCompile(p.driver,n.kind) &&
         !(p.driver == quesail::DatabaseKind::MogDb && quesail::isPackageMember(n)));
     compile->setToolTip(p.driver==quesail::DatabaseKind::SQLServer ? "标记服务器上的例程，在下次运行时重新编译" :
         quesail::isInterSystems(p.driver) ? "编译服务器上保存的整个所属类；请先保存本地修改" :
         "编译服务器上的已保存定义；请先保存本地修改");
-    toolbar->addWidget(compile);
     properties=new quesail::ui::Button("属性","sourceProperties",quesail::ui::QuickActionIcon::Info);
     toolbar->addWidget(properties);
     connect(compile,&QToolButton::clicked,this,&SourcePane::compileRequested);
@@ -76,7 +76,7 @@ SourcePane::SourcePane(const quesail::ConnectionProfile& p,const quesail::Catalo
     query=new quesail::ui::Button("查询视图","querySource",quesail::ui::QuickActionIcon::NewQuery);
     query->setToolTip("在新查询标签中编辑 SELECT；查询已保存的视图");toolbar->addWidget(query);
     query->setVisible(quesail::isSourceRelation(n.kind));connect(query,&QToolButton::clicked,this,&SourcePane::queryRequested);
-    toolbar->addWidget(run);run->setVisible(quesail::isSourceRelation(n.kind) || quesail::isRoutineObject(n.kind));debug=new quesail::ui::Button("调试","debugSource",quesail::ui::QuickActionIcon::Search);debug->setVisible(quesail::isRoutineObject(n.kind));debug->setToolTip("按数据库能力检查环境并启动交互式或辅助调试");toolbar->addWidget(debug);connect(debug,&QToolButton::clicked,this,&SourcePane::debugRequested);toolbar->addWidget(stop);auto* format=format_=new quesail::ui::Button("格式化 SQL","formatSource",quesail::ui::QuickActionIcon::Format);toolbar->addWidget(format);auto* convert=convert_=new quesail::ui::Button("转换 SQL","convertSource",quesail::ui::QuickActionIcon::Compare);toolbar->addWidget(convert);auto *outlineToggle = outlineToggle_ = new quesail::ui::Button("结构导航", "toggleSqlOutline", quesail::ui::QuickActionIcon::Outline);toolbar->addWidget(outlineToggle);connect(convert,&QToolButton::clicked,this,[this]{openSqlTool(EditorSqlTool::Convert);});connect(format,&QToolButton::clicked,this,&SourcePane::formatRequested);if (quesail::isPackageObject(n.kind)) {
+    toolbar->addWidget(run);run->setVisible(quesail::isSourceRelation(n.kind) || quesail::isRoutineObject(n.kind));debug=new quesail::ui::Button("调试","debugSource",quesail::ui::QuickActionIcon::Search);toolbar->addWidget(debug);debug->setVisible(quesail::isRoutineObject(n.kind));debug->setToolTip("按数据库能力检查环境并启动交互式或辅助调试");connect(debug,&QToolButton::clicked,this,&SourcePane::debugRequested);toolbar->addWidget(stop);auto* format=format_=new quesail::ui::Button("格式化 SQL","formatSource",quesail::ui::QuickActionIcon::Format);toolbar->addWidget(format);auto* convert=convert_=new quesail::ui::Button("转换 SQL","convertSource",quesail::ui::QuickActionIcon::Compare);toolbar->addWidget(convert);auto *outlineToggle = outlineToggle_ = new quesail::ui::Button("结构导航", "toggleSqlOutline", quesail::ui::QuickActionIcon::Outline);toolbar->addWidget(outlineToggle);connect(convert,&QToolButton::clicked,this,[this]{openSqlTool(EditorSqlTool::Convert);});connect(format,&QToolButton::clicked,this,&SourcePane::formatRequested);if (quesail::isPackageObject(n.kind)) {
         splitButton_ = new quesail::ui::Button("并排编辑", "splitPackageSource");
         connect(splitButton_, &QToolButton::clicked, this, &SourcePane::packageSplitRequested);
         toolbar->addWidget(splitButton_);

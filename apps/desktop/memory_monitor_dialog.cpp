@@ -3,6 +3,7 @@
 #include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "export_paths.hpp"
+#include "theme_style.hpp"
 
 #include <QAbstractItemView>
 #include <QApplication>
@@ -436,8 +437,9 @@ MemoryMonitorDialog::MemoryMonitorDialog(SnapshotCollector collectWorkspace,
         startBackgroundJdbcInspection(true);
     });
     connect(releaseHeapButton_, &QToolButton::clicked, this, [this] {
+        quesail::ui::trimMacHiddenWindowResources();
         quesail::releaseUnusedProcessMemory();
-        statusLabel_->setText(QStringLiteral("已请求系统释放闲置堆内存页"));
+        statusLabel_->setText(quesail::trText(QStringLiteral("已请求释放闲置堆内存与隐藏窗口图形缓存")));
         refreshOverview();
     });
 
@@ -512,7 +514,7 @@ void MemoryMonitorDialog::applyOverview(const quesail::ProcessMemoryInfo &proces
         + quesail::trText(QStringLiteral("常驻内存 (RSS): %5 · 虚拟内存: %6\n"))
         + quesail::trText(QStringLiteral("C++ 堆使用 / 已分配: %7 / %8\n"))
         + quesail::trText(QStringLiteral("工作区: %9 个标签 · %10 个打开连接 · %11 个后台会话 · %12 个任务"));
-    processSummary_->setText(processTpl
+    QString processText = processTpl
         .arg(process.pid)
         .arg(instanceMode)
         .arg(workspace.runningInstanceCount)
@@ -524,7 +526,18 @@ void MemoryMonitorDialog::applyOverview(const quesail::ProcessMemoryInfo &proces
         .arg(workspace.openTabs)
         .arg(workspace.openConnections)
         .arg(workspace.activeSessions)
-        .arg(workspace.activeTasks));
+        .arg(workspace.activeTasks);
+    if (process.heapFragmentationBytes > 0) {
+        processText += QLatin1Char('\n') +
+            quesail::trText(QStringLiteral("C++ 堆闲置碎片: %1")).arg(formatBytes(process.heapFragmentationBytes));
+    }
+    if (process.iosurfaceBytes > 0 || process.iosurfaceRegionCount > 0) {
+        processText += QLatin1Char('\n') +
+            quesail::trText(QStringLiteral("图形帧缓冲 (IOSurface): %1（%2 个区域）"))
+                .arg(formatBytes(process.iosurfaceBytes))
+                .arg(process.iosurfaceRegionCount);
+    }
+    processSummary_->setText(processText);
 
     if (bridges.isEmpty()) {
         const QString jreEmptyTpl = quesail::trText(QStringLiteral("状态: 未启动（未打开 JDBC 连接时按需启动，空闲 60 秒后自动退出）\n"))
@@ -561,6 +574,22 @@ void MemoryMonitorDialog::applyOverview(const quesail::ProcessMemoryInfo &proces
     }
 
     QVector<MemoryBreakdownRow> rows = workspace.rows;
+    if (process.iosurfaceBytes > 0 || process.iosurfaceRegionCount > 0) {
+        rows.push_back({
+            quesail::trText(QStringLiteral("macOS 图形帧缓冲 (IOSurface)")),
+            quesail::trText(QStringLiteral("Qt / CoreAnimation 窗口与弹窗帧缓冲（非 SQL 数据缓存）")),
+            process.iosurfaceBytes,
+            process.iosurfaceRegionCount
+        });
+    }
+    if (process.heapFragmentationBytes > 0) {
+        rows.push_back({
+            quesail::trText(QStringLiteral("C++ 堆闲置页 / 碎片")),
+            quesail::trText(QStringLiteral("已向系统申请但当前未使用的 malloc 空闲块，可点击“释放闲置堆内存”回收")),
+            process.heapFragmentationBytes,
+            0
+        });
+    }
     for (const auto &b : bridges) {
         for (const auto &pool : b.pools) {
             rows.push_back({

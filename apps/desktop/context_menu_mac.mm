@@ -1,9 +1,12 @@
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
+#include "quesail/memory_diagnostics.hpp"
 #include "theme_style.hpp"
 #include <QApplication>
 #include <QCoreApplication>
 #include <QEvent>
 #include <QGuiApplication>
+#include <QPixmapCache>
 #include <QPointer>
 #include <QScopeGuard>
 #include <QWidget>
@@ -165,18 +168,29 @@ void syncMacWindowTitleBar(QWidget *window, const quesail::ThemeSpec &spec) {
         if (!nsWindow || !([nsWindow styleMask] & NSWindowStyleMaskTitled))
             return;
 
-        NSAppearanceName appearanceName = spec.isDark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua;
-        [nsWindow setAppearance:[NSAppearance appearanceNamed:appearanceName]];
-
         const QColor titleBg(spec.colors.bgToolbar.isEmpty() ? spec.colors.bgSurface : spec.colors.bgToolbar);
+        const QString cacheKey = QStringLiteral("%1|%2|%3")
+            .arg(QString::number(reinterpret_cast<quintptr>(nsWindow), 16))
+            .arg(spec.isDark ? 1 : 0)
+            .arg(titleBg.isValid() ? titleBg.name(QColor::HexArgb) : QString{});
+        static constexpr char kTitleBarCacheProp[] = "_quesailMacTitleBarKey";
+        if (window->property(kTitleBarCacheProp).toString() == cacheKey)
+            return;
+
+        NSAppearanceName appearanceName = spec.isDark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua;
+        if (![nsWindow.appearance.name isEqualToString:appearanceName])
+            [nsWindow setAppearance:[NSAppearance appearanceNamed:appearanceName]];
+
         if (titleBg.isValid()) {
             const QColor rgb = titleBg.toRgb();
-            nsWindow.titlebarAppearsTransparent = YES;
+            if (!nsWindow.titlebarAppearsTransparent)
+                nsWindow.titlebarAppearsTransparent = YES;
             nsWindow.backgroundColor = [NSColor colorWithSRGBRed:rgb.redF()
                                                             green:rgb.greenF()
                                                              blue:rgb.blueF()
                                                             alpha:1.0];
         }
+        window->setProperty(kTitleBarCacheProp, cacheKey);
     }
 }
 
@@ -185,9 +199,41 @@ void syncMacAppAppearance(const quesail::ThemeSpec &spec) {
         return;
     @autoreleasepool {
         NSAppearanceName appearanceName = spec.isDark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua;
-        [NSApp setAppearance:[NSAppearance appearanceNamed:appearanceName]];
+        if (![NSApp.appearance.name isEqualToString:appearanceName])
+            [NSApp setAppearance:[NSAppearance appearanceNamed:appearanceName]];
         for (QWidget *top : QApplication::topLevelWidgets())
             syncMacWindowTitleBar(top, spec);
     }
+}
+
+void releaseMacWindowSurfaces(QWidget *window) {
+    if (!window || !window->isWindow() || window->isVisible() || !window->testAttribute(Qt::WA_WState_Created))
+        return;
+    if (QGuiApplication::platformName() != QLatin1String("cocoa"))
+        return;
+
+    @autoreleasepool {
+        NSView *view = reinterpret_cast<NSView *>(window->winId());
+        if (view && view.layer)
+            view.layer.contents = nil;
+        if (NSWindow *nsWindow = view ? [view window] : nil; nsWindow && ![nsWindow isVisible])
+            [nsWindow setViewsNeedDisplay:NO];
+        [CATransaction flush];
+    }
+}
+
+void trimMacHiddenWindowResources() {
+    if (QGuiApplication::platformName() != QLatin1String("cocoa"))
+        return;
+
+    QPixmapCache::clear();
+    @autoreleasepool {
+        for (QWidget *top : QApplication::topLevelWidgets()) {
+            if (top && !top->isVisible() && top->testAttribute(Qt::WA_WState_Created))
+                releaseMacWindowSurfaces(top);
+        }
+        [CATransaction flush];
+    }
+    quesail::releaseUnusedProcessMemory();
 }
 }

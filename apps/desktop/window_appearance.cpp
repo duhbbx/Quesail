@@ -261,4 +261,9 @@ void syncNativeAppAppearance(const quesail::ThemeSpec &spec) {
 #endif
 }
 
+#ifndef Q_OS_MACOS
+void releaseMacWindowSurfaces(QWidget *) {}
+void trimMacHiddenWindowResources() {}
+#endif
+
 } // namespace quesail::ui

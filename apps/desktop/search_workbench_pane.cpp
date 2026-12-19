@@ -168,10 +168,10 @@ void SearchWorkbenchPane::setupUi() {
     clusterBadge_->setObjectName(QStringLiteral("esClusterBadge"));
     header->addWidget(clusterBadge_);
 
-    readOnlyBadge_ = new QLabel(quesail::trText(QStringLiteral("只读连接")));
+    readOnlyBadge_ = new QLabel(quesail::trText(QStringLiteral("只读连接")), this);
     readOnlyBadge_->setObjectName(QStringLiteral("esReadOnlyBadge"));
-    readOnlyBadge_->setVisible(readOnly_);
     header->addWidget(readOnlyBadge_);
+    readOnlyBadge_->setVisible(readOnly_);
 
     header->addStretch(1);
 

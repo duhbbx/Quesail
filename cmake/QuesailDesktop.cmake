@@ -35,7 +35,7 @@ target_link_libraries(quesail_desktop_ui PUBLIC quesail_core ${QUESAIL_QT}::Widg
 if(APPLE)
     target_sources(quesail_desktop_ui PRIVATE apps/desktop/context_menu_mac.mm)
     set_source_files_properties(apps/desktop/context_menu_mac.mm PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
-    target_link_libraries(quesail_desktop_ui PUBLIC "-framework AppKit")
+    target_link_libraries(quesail_desktop_ui PUBLIC "-framework AppKit" "-framework QuartzCore")
 endif()
 if(QUESAIL_ENABLE_PCH)
     target_precompile_headers(quesail_desktop_ui PRIVATE

@@ -17,7 +17,6 @@ EnvWatermarkOverlay::EnvWatermarkOverlay(QWidget *parent) : QWidget(parent) {
     setProperty("i18nSkip", true);
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
     setAttribute(Qt::WA_NoSystemBackground, true);
-    setAttribute(Qt::WA_TranslucentBackground, true);
     setFocusPolicy(Qt::NoFocus);
 
     if (parent)

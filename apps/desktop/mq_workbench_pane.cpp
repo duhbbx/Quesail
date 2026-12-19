@@ -165,10 +165,10 @@ void MqWorkbenchPane::setupUi() {
     protocolBadge_->setProperty("i18nSkip", true);
     header->addWidget(protocolBadge_);
 
-    readOnlyBadge_ = new QLabel(quesail::trText(QStringLiteral("只读连接")));
+    readOnlyBadge_ = new QLabel(quesail::trText(QStringLiteral("只读连接")), this);
     readOnlyBadge_->setObjectName(QStringLiteral("mqReadOnlyBadge"));
-    readOnlyBadge_->setVisible(readOnly_);
     header->addWidget(readOnlyBadge_);
+    readOnlyBadge_->setVisible(readOnly_);
 
     vhostLabel_ = new QLabel(quesail::trText(QStringLiteral("虚拟主机")));
     vhostSelect_ = new Select;
