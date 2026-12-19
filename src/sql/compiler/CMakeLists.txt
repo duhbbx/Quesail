@@ -55,6 +55,9 @@ endif()
 # refactoring, and formatters can legally reuse Rex/IR utilities without cycles.
 add_library(quesail_sql_ide ${_quesail_sql_frontend_type}
     completion.cpp completion_clauses.cpp completion_dialects.cpp completion_ddl.cpp completion_pipeline.cpp completion_cst_providers.cpp
+    completion_dialect_tables.cpp completion_provider_columns.cpp completion_provider_scope_symbols.cpp
+    completion_provider_olap_dialects.cpp completion_provider_query_grammar.cpp completion_provider_enterprise_dialects.cpp
+    completion_provider_ddl_table.cpp completion_provider_ddl_admin.cpp
     scope_resolver.cpp outline.cpp signature_help.cpp symbol_info.cpp symbol_graph.cpp
     quick_fix.cpp workspace_index.cpp refactoring_migration.cpp refactoring_engine.cpp
     format_style.cpp formatter.cpp cst_formatter.cpp cst_editor.cpp

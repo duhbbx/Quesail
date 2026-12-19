@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/completion_dialect_tables.hpp"
 #include "quesail/sql/compiler/dialect_spec.hpp"
 #include "quesail/sql/optimizer/dialect_policy.hpp"
 
@@ -364,12 +365,9 @@ void Completer::emitCstRoutineAndProjectionSymbols(std::set<std::string> &shadow
         sym.kind == ScopeSymbolKind::Parameter ? CompletionKind::RoutineParameter
         : sym.kind == ScopeSymbolKind::Cursor ? CompletionKind::Cursor
                                               : CompletionKind::Variable;
-    int prio = 140;
-    if ((cstCtx.expectedType != ValueType::Unknown && sym.valueType == cstCtx.expectedType) ||
-        (cstCtx.expectedTypeFamily != TypeFamily::Unknown &&
-         sym.typeFamily == cstCtx.expectedTypeFamily)) {
-      prio += 8;
-    }
+    int prio = 140 + scoreExpectedTypeCompatibility(
+                         cstCtx.expectedType, cstCtx.expectedTypeFamily,
+                         sym.valueType, sym.typeFamily, prefix.empty());
     add(sym.name, spelling(sym.name, quotedPrefix), std::move(detail), ckind, prio);
   }
 }

@@ -1,5 +1,6 @@
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/completion.hpp"
+#include "quesail/sql/compiler/completion_dialect_tables.hpp"
 #include "quesail/sql/compiler/dialect_spec.hpp"
 #include "quesail/sql/lsp/server.hpp"
 #include "quesail/sql/optimizer/dialect_policy.hpp"
@@ -886,6 +887,50 @@ void testCompletionCstBackboneAndTrace() {
   check(sawJoinHint, "JOIN ON completion must emit unified join condition via completion_cst_providers");
 }
 
+void testCompletionDialectTablesAndTypeScoring() {
+  auto hasKw = [](const std::vector<sc::DialectCapabilityKeyword> &kws, std::string_view target) {
+    for (const auto &k : kws)
+      if (k.keyword == target) return true;
+    return false;
+  };
+  const auto pgKws = sc::dialectCapabilityKeywords({sc::Dialect::PostgreSQL, sc::SqlExtension::None});
+  const auto myKws = sc::dialectCapabilityKeywords({sc::Dialect::MySQL, sc::SqlExtension::None});
+  const auto dmKws = sc::dialectCapabilityKeywords({sc::Dialect::Oracle, sc::SqlExtension::Dameng});
+  const auto duckKws = sc::dialectCapabilityKeywords({sc::Dialect::PostgreSQL, sc::SqlExtension::DuckDb});
+  const auto chKws = sc::dialectCapabilityKeywords({sc::Dialect::MySQL, sc::SqlExtension::ClickHouse});
+
+  check(hasKw(pgKws, "RETURNING") && hasKw(pgKws, "ILIKE") && hasKw(pgKws, "DISTINCT ON") &&
+            hasKw(pgKws, "EXCEPT"),
+        "PG capability keywords missing expected entries");
+  check(!hasKw(myKws, "FULL OUTER JOIN") && !hasKw(myKws, "RETURNING"),
+        "MySQL capability keywords should omit FULL OUTER JOIN and RETURNING");
+  check(hasKw(dmKws, "MINUS") && hasKw(dmKws, "RETURNING"),
+        "Dameng capability keywords should include MINUS and RETURNING");
+  check(hasKw(duckKws, "QUALIFY") && hasKw(duckKws, "ILIKE") &&
+            hasKw(chKws, "QUALIFY") && hasKw(chKws, "ILIKE"),
+        "DuckDB/ClickHouse capability keywords should include QUALIFY and ILIKE");
+
+  const int exactFam = sc::scoreExpectedTypeCompatibility(
+      sc::ValueType::Integer, sc::TypeFamily::Integer,
+      sc::ValueType::Integer, sc::TypeFamily::Integer, true);
+  const int wideNum = sc::scoreExpectedTypeCompatibility(
+      sc::ValueType::Integer, sc::TypeFamily::Integer,
+      sc::ValueType::Decimal, sc::TypeFamily::Decimal, true);
+  const int tempCompat = sc::scoreExpectedTypeCompatibility(
+      sc::ValueType::String, sc::TypeFamily::Date,
+      sc::ValueType::String, sc::TypeFamily::Timestamp, true);
+  const int mismatch = sc::scoreExpectedTypeCompatibility(
+      sc::ValueType::Integer, sc::TypeFamily::Integer,
+      sc::ValueType::String, sc::TypeFamily::String, true);
+  check(exactFam > wideNum && wideNum > 0 && tempCompat > 0 && mismatch == 0,
+        "scoreExpectedTypeCompatibility ranking invariant violated");
+
+  check(sc::quoteWithDialectSpec({sc::Dialect::PostgreSQL, sc::SqlExtension::None}, "a\"b") == "\"a\"\"b\"" &&
+            sc::quoteWithDialectSpec({sc::Dialect::MySQL, sc::SqlExtension::None}, "a`b") == "`a``b`" &&
+            sc::quoteWithDialectSpec({sc::Dialect::SQLServer, sc::SqlExtension::None}, "a]b") == "[a]]b]",
+        "quoteWithDialectSpec escaping mismatch");
+}
+
 } // namespace
 
 int main() {
@@ -908,6 +953,7 @@ int main() {
     testDialectSpecExtendedCapabilities();
     testIsolatedSqlQueryGraphs();
     testCompletionCstBackboneAndTrace();
+    testCompletionDialectTablesAndTypeScoring();
     std::cout << "PASS arch-v2: DialectSpec, Hash-Consed Rex & Equivalence, Multi-Block RelToSql, QueryGraph/LSP Early Cutoff, Hep Join Pushdown, Interpreter rexKeys, Procedural Rex CFG, Single-Track plan_sql, Declarative RelRule, MarkJoin OR, Scalar Projection Unnest, Unified IR Renderer, Live Hep RelRules, Extended DialectSpec, Isolated SqlQueryGraph\n";
     return 0;
   } catch (const std::exception &e) {

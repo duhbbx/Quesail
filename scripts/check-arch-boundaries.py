@@ -150,6 +150,10 @@ def sql_sublayer(rel_path: str) -> str | None:
     ide_sources = {
         "completion.cpp", "completion_clauses.cpp", "completion_dialects.cpp",
         "completion_ddl.cpp", "completion_pipeline.cpp", "completion_cst_providers.cpp",
+        "completion_dialect_tables.cpp", "completion_provider_columns.cpp",
+        "completion_provider_scope_symbols.cpp", "completion_provider_olap_dialects.cpp",
+        "completion_provider_query_grammar.cpp", "completion_provider_enterprise_dialects.cpp",
+        "completion_provider_ddl_table.cpp", "completion_provider_ddl_admin.cpp",
         "scope_resolver.cpp",
         "outline.cpp", "signature_help.cpp", "symbol_info.cpp", "symbol_graph.cpp",
         "quick_fix.cpp", "workspace_index.cpp", "refactoring_migration.cpp",
@@ -158,6 +162,7 @@ def sql_sublayer(rel_path: str) -> str | None:
     }
     ide_headers = {
         "completion.hpp", "completion_internal.hpp", "completion_pipeline.hpp",
+        "completion_dialect_tables.hpp",
         "scope_resolver.hpp", "outline.hpp",
         "signature_help.hpp", "symbol_info.hpp", "symbol_graph.hpp",
         "quick_fix.hpp", "workspace_index.hpp", "refactoring_engine.hpp",
@@ -232,7 +237,8 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
                 header.startswith("quesail/sql/optimizer/")
                 or "/optimizer/" in header
                 or base in {
-                    "completion.hpp", "scope_resolver.hpp", "outline.hpp",
+                    "completion.hpp", "completion_dialect_tables.hpp",
+                    "scope_resolver.hpp", "outline.hpp",
                     "signature_help.hpp", "symbol_info.hpp", "symbol_graph.hpp",
                     "quick_fix.hpp", "workspace_index.hpp", "refactoring_engine.hpp",
                     "refactoring_migration.hpp", "formatter.hpp", "format_style.hpp",
