@@ -35,7 +35,7 @@ constexpr qint64 kMaxPackageDownloadBytes = 512LL * 1024 * 1024;
 constexpr int kManifestTimeoutMs = 10000;
 constexpr int kPackageIdleTimeoutMs = 60000;
 constexpr auto kDefaultManifestUrl =
-    "https://github.com/duhbbx/Quesail/releases/latest/download/quesail-manifest.json";
+    "https://github.com/duhbbx/Quesail/releases/latest/download/quesail-release-manifest.json";
 constexpr auto kDefaultReleasesPageUrl =
     "https://github.com/duhbbx/Quesail/releases/latest";
 
