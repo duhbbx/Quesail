@@ -4,8 +4,15 @@
 #include "quesail/sql/compiler/schema_migration_pipeline.hpp"
 #include "quesail/sql/compiler/scope_resolver.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
+#include <set>
+#include <sstream>
 #include <stdexcept>
+#include <string>
 
 #undef assert
 #define assert(cond)                                                                               \
@@ -147,12 +154,114 @@ CREATE TABLE [dbo].[Invoices] (
   assert(convertSql(Dialect::SQLServer, Dialect::PostgreSQL, ssmsDdl, msToPg).ok());
 }
 
+namespace fs = std::filesystem;
+
+std::string readFileText(const fs::path &path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in)
+    throw std::runtime_error("Cannot open sample SQL file: " + path.string());
+  return std::string{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+std::string stripPsqlMetaCommands(const std::string &sql) {
+  std::istringstream in(sql);
+  std::string line;
+  std::string out;
+  while (std::getline(in, line)) {
+    if (!line.empty() && line.front() == '\\')
+      continue;
+    out += line;
+    out.push_back('\n');
+  }
+  return out;
+}
+
+void testSampleSqlFiles(const fs::path &samplesDir) {
+  if (!fs::exists(samplesDir) || !fs::is_directory(samplesDir))
+    throw std::runtime_error("Sample SQL directory not found: " + samplesDir.string());
+
+  const fs::path sqlRoot = samplesDir.parent_path();
+  std::vector<std::string> looseFiles;
+  for (const auto &entry : fs::directory_iterator(sqlRoot)) {
+    if (entry.is_regular_file() && entry.path().extension() == ".sql")
+      looseFiles.push_back(entry.path().filename().string());
+  }
+  if (!looseFiles.empty()) {
+    std::sort(looseFiles.begin(), looseFiles.end());
+    std::ostringstream msg;
+    msg << "Unexpected loose .sql file(s) in " << sqlRoot.string() << ": ";
+    for (std::size_t i = 0; i < looseFiles.size(); ++i) {
+      if (i > 0) msg << ", ";
+      msg << looseFiles[i];
+    }
+    throw std::runtime_error(msg.str());
+  }
+
+  std::set<std::string> seenFiles;
+  for (const auto &entry : fs::directory_iterator(samplesDir)) {
+    if (entry.is_regular_file() && entry.path().extension() == ".sql")
+      seenFiles.insert(entry.path().filename().string());
+  }
+
+  const std::vector<std::pair<std::string, Dialect>> strictSamples = {
+      {"mysql-select.sql", Dialect::MySQL},
+      {"postgresql-select.sql", Dialect::PostgreSQL},
+      {"postgresql-nested-select.sql", Dialect::PostgreSQL},
+  };
+  for (const auto &[name, dialect] : strictSamples) {
+    if (!seenFiles.erase(name))
+      throw std::runtime_error("Missing expected sample SQL file: " + name);
+    const std::string sql = readFileText(samplesDir / name);
+    checkFullPipeline(dialect, {}, sql);
+  }
+
+  const std::string pgDumpName = "pg-test-case.sql";
+  if (!seenFiles.erase(pgDumpName))
+    throw std::runtime_error("Missing expected sample SQL file: " + pgDumpName);
+  const std::string rawPgDump = readFileText(samplesDir / pgDumpName);
+  const auto rawCst = quesail::sql::cst::parseSqlCst(Dialect::PostgreSQL, rawPgDump, {});
+  assert(rawCst.green && rawCst.green->toText() == rawPgDump);
+  const auto rawCompiled = compile(Dialect::PostgreSQL, rawPgDump, {});
+  assert(rawCompiled != nullptr);
+
+  const std::string strippedPgDump = stripPsqlMetaCommands(rawPgDump);
+  const auto strippedCst = quesail::sql::cst::parseSqlCst(Dialect::PostgreSQL, strippedPgDump, {});
+  assert(strippedCst.green && strippedCst.green->toText() == strippedPgDump);
+  const auto strippedCompiled = compile(Dialect::PostgreSQL, strippedPgDump, {});
+  assert(strippedCompiled != nullptr);
+  assert(strippedCompiled->diagnostics.size() <= 5);
+  for (const auto &diag : strippedCompiled->diagnostics) {
+    const bool knownGap = diag.message.find("OWNED") != std::string::npos ||
+                          diag.code == DiagnosticCode::UnsupportedSyntax ||
+                          diag.code == DiagnosticCode::ExpectedToken;
+    if (!knownGap) {
+      throw std::runtime_error("Unexpected diagnostic in " + pgDumpName + ": " + diag.message);
+    }
+  }
+  std::cout << "INFO sample " << pgDumpName << " stripped diagnostics="
+            << strippedCompiled->diagnostics.size() << "/5\n";
+
+  if (!seenFiles.empty()) {
+    std::ostringstream msg;
+    msg << "Unregistered .sql file(s) in " << samplesDir.string() << ": ";
+    bool first = true;
+    for (const auto &name : seenFiles) {
+      if (!first) msg << ", ";
+      msg << name;
+      first = false;
+    }
+    throw std::runtime_error(msg.str());
+  }
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
   testDamengCorpus();
   testOracleAndPostgresCorpus();
   testMysqlAndSqlServerCorpus();
+  const fs::path samplesDir = argc >= 2 ? fs::path(argv[1]) : fs::path("tests/sql/samples");
+  testSampleSqlFiles(samplesDir);
   std::cout << "PASS corpus_regression_test\n";
   return 0;
 }

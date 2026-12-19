@@ -111,10 +111,11 @@ jobs:
           elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
             export QUESAIL_DIFF_BASE="HEAD~1"
           fi
-          python3 -m py_compile scripts/bundle-offline-drivers.py scripts/check-staged-secrets.py scripts/generate-release-manifest.py scripts/prepare-release.py scripts/check-thread-safety.py scripts/archive-debug-symbols.py scripts/check-file-line-limits.py scripts/check-arch-boundaries.py scripts/check-cpp-static.py scripts/check-coverage.py scripts/check-ui-perf.py
-          python3 -m unittest tests/check_coverage_test.py
+          python3 -m py_compile scripts/bundle-offline-drivers.py scripts/check-staged-secrets.py scripts/generate-release-manifest.py scripts/prepare-release.py scripts/check-thread-safety.py scripts/archive-debug-symbols.py scripts/check-file-line-limits.py scripts/check-arch-boundaries.py scripts/check-cpp-static.py scripts/check-coverage.py scripts/check-ui-perf.py scripts/check-qt-native-widgets.py scripts/check-compiler-warnings.py scripts/check-runtime-budget.py scripts/check-include-fanout.py scripts/check-visual-regression.py scripts/export-diagnostic-bundle.py
+          python3 -m unittest discover -s tests -p "*_test.py"
           python3 scripts/bundle-offline-drivers.py list --verify-catalog
           python3 scripts/check-staged-secrets.py --all
+          python3 scripts/check-include-fanout.py --check --check-graph
           bash scripts/check-ui-standards.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -186,7 +187,7 @@ jobs:
           cmake --build build-asan --parallel "$(nproc)" \
             --target quesail_core quesail_desktop_ui quesail_desktop_editor quesail_desktop_infra quesail_desktop_transfer quesail_desktop_design quesail_desktop_core
           cmake --build build-asan --parallel 1 \
-            --target quesail-security-logging-tests quesail-tests quesail-i18n-fk-tests quesail-theme-system-tests quesail-result-export-tests quesail-ui-tests quesail-sql-fuzz-regression quesail-multi-query-tests quesail-worker-protocol-tests quesail-desktop-track1-security-tests quesail-ui-perf-tests
+            --target quesail-security-logging-tests quesail-tests quesail-i18n-fk-tests quesail-theme-system-tests quesail-result-export-tests quesail-ui-tests quesail-sql-fuzz-regression quesail-sql-property-tests quesail-multi-query-tests quesail-worker-protocol-tests quesail-protocol-contract-tests quesail-fault-injection-tests quesail-memory-diagnostics-tests quesail-desktop-track1-security-tests quesail-ui-perf-tests
           ccache -s || true
       - name: Run sanitizer tests with JUnit XML
         env:
@@ -196,7 +197,7 @@ jobs:
         run: |
           ctest --test-dir build-asan --output-on-failure \
             --output-junit "$PWD/build-asan/asan-junit.xml" \
-            -R "^(quesail-security-logging|quesail-core|quesail-i18n-fk|quesail-theme-system|quesail-result-export|quesail-sql-fuzz-regression|quesail-multi-query|quesail-worker-protocol|quesail-desktop-track1-security|quesail-ui-perf)$"
+            -R "^(quesail-security-logging|quesail-core|quesail-i18n-fk|quesail-theme-system|quesail-result-export|quesail-sql-fuzz-regression|quesail-sql-property|quesail-multi-query|quesail-worker-protocol|quesail-protocol-contract|quesail-fault-injection|quesail-memory-diagnostics|quesail-desktop-track1-security|quesail-ui-perf)$"
           ./build-asan/quesail-ui-tests dataGeneratorSwitchConnectionsWithoutJdbc allSupportedDialectsDataGeneratorSmoke
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

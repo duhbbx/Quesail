@@ -1,0 +1,167 @@
+name: Nightly Deep Quality & Supply Chain
+
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-deep-quality-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  supply-chain-sbom-osv:
+    name: SBOM Generation & OSV Vulnerability Scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Generate CycloneDX SBOM via Syft
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh -s -- -b /usr/local/bin v1.19.0
+          syft scan dir:. -o cyclonedx-json=quesail-sbom.cdx.json
+      - name: Run OSV-Scanner (advisory report)
+        run: |
+          curl -sSfL https://github.com/google/osv-scanner/releases/download/v1.9.2/osv-scanner_linux_amd64 -o /usr/local/bin/osv-scanner
+          chmod +x /usr/local/bin/osv-scanner
+          osv-scanner --recursive --format json . > osv-report.json || true
+          osv-scanner --recursive . > osv-summary.txt || true
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" && -f osv-summary.txt ]]; then
+            {
+              echo "### OSV-Scanner Summary"
+              echo '```'
+              head -n 80 osv-summary.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: supply-chain-sbom-and-osv
+          path: |
+            quesail-sbom.cdx.json
+            osv-report.json
+            osv-summary.txt
+
+  nightly-sql-fuzzing:
+    name: Continuous SQL libFuzzer (10 min)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Clang & build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld cmake ninja-build
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz-corpus
+          key: sql-fuzz-corpus-${{ github.run_id }}
+          restore-keys: |
+            sql-fuzz-corpus-
+      - name: Build and run quesail-sql-fuzzer
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          mkdir -p fuzz-corpus fuzz-artifacts
+          cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DQUESAIL_COMPILER_ONLY=ON -DQUESAIL_ENABLE_FUZZERS=ON \
+            -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld"
+          cmake --build build-fuzz --target quesail-sql-fuzzer --parallel "$(nproc)"
+          ./build-fuzz/src/sql/compiler/quesail-sql-fuzzer fuzz-corpus \
+            -artifact_prefix=fuzz-artifacts/ -max_total_time=600 -max_len=4096
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: sql-fuzzer-crashes
+          path: fuzz-artifacts/
+
+  runtime-budget-and-visual-smoke:
+    name: Runtime Budget & 4-Theme Visual Smoke (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            binary: build/quesail.app/Contents/MacOS/quesail
+          - os: ubuntu-24.04
+            binary: build/quesail
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-nightly-${{ matrix.os }}-${{ github.sha }}
+          restore-keys: |
+            ccache-nightly-${{ matrix.os }}-
+      - name: Install dependencies (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build python3 pkg-config ccache lld \
+            qt6-base-dev qt6-qpa-plugins qt6-5compat-dev qt6-websockets-dev \
+            libsqlite3-dev libssl-dev libpq-dev default-libmysqlclient-dev \
+            libhiredis-dev libssh2-1-dev unixodbc-dev xvfb
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install cmake ninja qt@6 ccache libssh2 libpq
+      - name: Configure and build quesail
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_MAXSIZE: 2G
+          CCACHE_COMPRESS: '1'
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DQUESAIL_BUNDLE_HIREDIS=ON
+          cmake --build build --target quesail quesail-cli --parallel "$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
+      - name: Run runtime budget & 4-theme visual checks
+        run: |
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            xvfb-run -a python3 scripts/check-runtime-budget.py --binary "${{ matrix.binary }}" --markdown-out runtime-budget.md --json-out runtime-budget.json
+            xvfb-run -a python3 scripts/check-visual-regression.py --binary "${{ matrix.binary }}" --output-dir visual-snapshots --markdown-out visual-report.md
+          else
+            python3 scripts/check-runtime-budget.py --binary "${{ matrix.binary }}" --markdown-out runtime-budget.md --json-out runtime-budget.json
+            python3 scripts/check-visual-regression.py --binary "${{ matrix.binary }}" --output-dir visual-snapshots --markdown-out visual-report.md
+          fi
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            cat runtime-budget.md >> "$GITHUB_STEP_SUMMARY"
+            cat visual-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: runtime-and-visual-${{ matrix.os }}
+          path: |
+            runtime-budget.md
+            runtime-budget.json
+            visual-report.md
+            visual-snapshots/
+
+  linux-portable-smoke:
+    name: Linux Shared-Lib & CLI Smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build python3 pkg-config lld \
+            qt6-base-dev qt6-qpa-plugins qt6-5compat-dev qt6-websockets-dev \
+            libsqlite3-dev libssl-dev libpq-dev default-libmysqlclient-dev \
+            libhiredis-dev libssh2-1-dev unixodbc-dev
+      - name: Build and verify quesail & quesail-cli linkage
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DQUESAIL_BUNDLE_HIREDIS=ON
+          cmake --build build --target quesail quesail-cli --parallel "$(nproc)"
+          ! ldd build/quesail | grep -q "not found"
+          ! ldd build/quesail-cli | grep -q "not found"
+          QT_QPA_PLATFORM=offscreen ./build/quesail --version
+          ./build/quesail-cli --version
