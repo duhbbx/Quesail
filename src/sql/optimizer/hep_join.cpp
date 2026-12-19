@@ -218,11 +218,11 @@ RelId HepPlanner::decorrelateExists(RelId id, const RelNode &where) {
       rexExprOpValue(plan, project.rexKeys.front()) != "1")
     return id;
   const auto &restriction = plan.nodes.at(project.inputs.front());
-  const auto [rq, re] = rexProvenance(plan, restriction.rexPredicates.front());
   if (restriction.kind != RelKind::Filter || restriction.query != inner.id ||
-      restriction.inputs.size() != 1 || restriction.rexPredicates.size() != 1 ||
-      rq != inner.id || re != inner.where)
+      restriction.inputs.size() != 1 || restriction.rexPredicates.size() != 1)
     return id;
+  const auto [rq, re] = rexProvenance(plan, restriction.rexPredicates.front());
+  if (rq != inner.id || re != inner.where) return id;
   const auto rightId = restriction.inputs.front();
   const auto &right = plan.nodes.at(rightId);
   if (right.kind != RelKind::Scan || right.query != inner.id || !right.table ||

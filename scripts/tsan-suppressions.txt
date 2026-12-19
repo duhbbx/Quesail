@@ -1,2 +1,8 @@
-# Uninstrumented system Qt6 QThread::start() -> GLib QEventDispatcherGlib eventfd/write wakeup handoff
+# Uninstrumented system Qt6 / GLib synchronization primitives lack TSan happens-before edges:
+# - QThread::start() / QEventDispatcherGlib eventfd wakeup handoff
+# - QThread internal QWaitCondition::~QWaitCondition() vs wakeAll() on thread teardown
+# - Qt::QueuedConnection / QMetaObject::invokeMethod event handoff through QObject::event()
 called_from_lib:libglib-2.0.so
+called_from_lib:libQt6Core.so
+race:QObject::event
+race:QWaitCondition::

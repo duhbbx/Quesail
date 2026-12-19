@@ -32,9 +32,6 @@ bool matchImpl(const LogicalPlan &plan, RelId id, const RelPattern &pattern, Rel
   } else if (pattern.exactArity && !node.inputs.empty()) {
     return false;
   }
-  if (pattern.predicate && !pattern.predicate(plan, id))
-    return false;
-
   const std::size_t savedCaptures = out.captures.size();
   out.captures.push_back(id);
   for (std::size_t i = 0; i < pattern.children.size(); ++i) {
@@ -42,6 +39,10 @@ bool matchImpl(const LogicalPlan &plan, RelId id, const RelPattern &pattern, Rel
       out.captures.resize(savedCaptures);
       return false;
     }
+  }
+  if (pattern.predicate && !pattern.predicate(plan, id)) {
+    out.captures.resize(savedCaptures);
+    return false;
   }
   return true;
 }

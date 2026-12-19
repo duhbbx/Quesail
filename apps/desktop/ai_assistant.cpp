@@ -4544,7 +4544,7 @@ void AiAssistant::send() {
     const auto request = messages(context, &memoryFingerprint);
     const auto prior = selectedTurn_ >= 0 && turns_.at(selectedTurn_).session == sessionId_ ?
         &turns_.at(selectedTurn_) : nullptr;
-    pending_.emplace();
+    pending_ = Turn{};
     pending_->memoryFingerprint = memoryFingerprint;
     pending_->context = context;
     pending_->requestReview = requestWriteReview;

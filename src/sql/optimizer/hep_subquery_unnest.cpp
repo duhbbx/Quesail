@@ -629,7 +629,7 @@ RelId HepPlanner::unnestScalarProjection(RelId id, const RelNode &project) {
   leftJoin.join = JoinKind::Left;
   leftJoin.correlated = false;
   leftJoin.query = outerId;
-  leftJoin.origin = project.origin;
+  leftJoin.origin = updatedProj.origin;
   leftJoin.inputs = {leftId, newInnerProjId};
   leftJoin.outputs = leftOutputs;
   leftJoin.outputs.insert(leftJoin.outputs.end(), innerProjOutputs.begin(), innerProjOutputs.end());
@@ -651,7 +651,7 @@ RelId HepPlanner::unnestScalarProjection(RelId id, const RelNode &project) {
     eqNode.kind = RexKind::Binary;
     eqNode.text = "=";
     eqNode.args = {plan.rex.intern(std::move(lRef)), plan.rex.intern(std::move(rRef))};
-    eqNode.origin = project.origin;
+    eqNode.origin = updatedProj.origin;
     leftJoin.rexPredicates.push_back(plan.rex.intern(std::move(eqNode)));
   }
   const RelId leftJoinId = append(std::move(leftJoin));

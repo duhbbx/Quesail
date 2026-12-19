@@ -820,7 +820,7 @@ void RedisBrowserPane::searchPrefix(const QByteArray &prefix) {
 
 void RedisBrowserPane::refreshPrefix(const QByteArray &prefix) {
     if (pending_ != Request::None) return;
-    auto &refresh = prefixRefresh_.emplace();
+    auto &refresh = *(prefixRefresh_ = PrefixRefresh{});
     refresh.prefix = prefix;
     refresh.remainingKeys = keyLimit;
     refresh.remainingBytes = keyByteLimit;

@@ -193,8 +193,9 @@ public:
         }
         connect(tree, &QTreeWidget::itemExpanded, this, [this] { schedule(); });
         connect(tree, &QTreeWidget::itemCollapsed, this, [this] { schedule(); });
-        if (auto *vp = tree->viewport())
-            vp->installEventFilter(this);
+        viewport_ = tree->viewport();
+        if (viewport_)
+            viewport_->installEventFilter(this);
         schedule();
     }
 
@@ -252,13 +253,16 @@ public:
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override {
-        if (!tree_.isNull() && watched == tree_->viewport() && event && event->type() == QEvent::Resize)
+        if (!event || event->type() != QEvent::Resize)
+            return false;
+        if (watched == viewport_ && !tree_.isNull())
             schedule();
         return false;
     }
 
 private:
     QPointer<QTreeWidget> tree_;
+    QPointer<QWidget> viewport_;
     int column_ = 0;
     QTimer timer_;
 };
