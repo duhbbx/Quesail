@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Button, Divider, Dropdown, Popover, Select, Space, Tag, Tooltip, Typography } from 'antd';
+import { Button, Dropdown, Popover, Select, Space, Tag, Tooltip, Typography } from 'antd';
 import type { MenuProps } from 'antd';
 import {
   ArrowUpOutlined,
@@ -10,14 +10,14 @@ import {
   FileTextOutlined,
   InfoCircleOutlined,
   PlusOutlined,
-  SettingOutlined,
   StopOutlined,
   ThunderboltOutlined
 } from '@ant-design/icons';
-import type { AIModelProfileItem } from '../../api/aiMcpClient';
+import type { AIModelProfileItem, AIProviderPreset } from '../../api/aiMcpClient';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem } from '../../types/api';
 import { DbDriverIcon } from '../DbDriverIcon';
+import { AiModelPicker } from './AiModelPicker';
 
 export type AiComposerOperation = 'ask/auto' | 'ask/explain' | 'ask/optimize' | 'ask/fix' | 'agent/auto';
 
@@ -48,8 +48,12 @@ interface AiComposerBoxProps {
   currentSqlLength: number;
   estContextTokens: number;
   availableModels: AIModelProfileItem[];
+  presets: AIProviderPreset[];
   selectedModelId: string;
-  onChangeModelId: (id: string) => void;
+  modelOverrides: Record<string, string>;
+  reasoningOverrides: Record<string, string>;
+  onSelectModel: (profileId: string, modelName: string) => void;
+  onChangeReasoning: (profileId: string, effort: string) => void;
   providerName: string;
   canConfigure: boolean;
   onManageModels: () => void;
@@ -95,8 +99,12 @@ export const AiComposerBox: React.FC<AiComposerBoxProps> = ({
   currentSqlLength,
   estContextTokens,
   availableModels,
+  presets,
   selectedModelId,
-  onChangeModelId,
+  modelOverrides,
+  reasoningOverrides,
+  onSelectModel,
+  onChangeReasoning,
   providerName,
   canConfigure,
   onManageModels,
@@ -194,6 +202,7 @@ export const AiComposerBox: React.FC<AiComposerBoxProps> = ({
   const contextScopeText = [database || asset?.dbName, schema].filter(Boolean).join(' · ');
   const activeOpLabel = OPERATION_OPTIONS.find((o) => o.value === operation)?.label || operation;
 
+  const activeReasoning = selectedModelId ? (reasoningOverrides[selectedModelId] || '') : '';
   const previewContent = (
     <div style={{ width: 270, fontSize: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
       <Typography.Text strong style={{ fontSize: 12.5 }}>发送上下文预览</Typography.Text>
@@ -201,6 +210,7 @@ export const AiComposerBox: React.FC<AiComposerBoxProps> = ({
       {contextScopeText && <div>范围：{contextScopeText}</div>}
       <div>模式：{activeOpLabel}</div>
       <div>模型：{providerName}</div>
+      {activeReasoning && <div>推理强度：{activeReasoning}</div>}
       <div>当前 SQL：{includeCurrentSql ? `${currentSqlLength} 字符` : '未附带'}</div>
       <div>表结构摘要：{includeSchema ? `${availableTables.length} 张表` : '未附带'}</div>
       {pinnedTables.length > 0 && <div>指定引用：{pinnedTables.map((t) => `@${t}`).join(', ')}</div>}
@@ -350,43 +360,18 @@ export const AiComposerBox: React.FC<AiComposerBoxProps> = ({
           </Space>
 
           <Space size={4} style={{ flexShrink: 0 }}>
-            {availableModels.length > 0 ? (
-              <Select
-                size="small"
-                variant="borderless"
-                showSearch
-                popupMatchSelectWidth={false}
-                style={{ maxWidth: 132 }}
-                value={selectedModelId || undefined}
-                onChange={onChangeModelId}
-                filterOption={(input, option) =>
-                  String(option?.label || '').toLowerCase().includes(input.trim().toLowerCase())
-                }
-                options={availableModels.map((m) => ({
-                  value: m.id,
-                  label: `${m.name}${m.isDefault ? ' · 默认' : ''}`
-                }))}
-                popupRender={(menu) => (
-                  <>
-                    {menu}
-                    {canConfigure && (
-                      <>
-                        <Divider style={{ margin: '4px 0' }} />
-                        <div style={{ padding: '0 4px 4px' }}>
-                          <Button type="text" size="small" block icon={<SettingOutlined />} onClick={onManageModels} style={{ textAlign: 'left' }}>
-                            管理模型
-                          </Button>
-                        </div>
-                      </>
-                    )}
-                  </>
-                )}
-              />
-            ) : (
-              <Typography.Text type="secondary" style={{ fontSize: 11.5, paddingInline: 4 }}>
-                内置引擎
-              </Typography.Text>
-            )}
+            <AiModelPicker
+              availableModels={availableModels}
+              presets={presets}
+              selectedModelId={selectedModelId}
+              modelOverrides={modelOverrides}
+              reasoningOverrides={reasoningOverrides}
+              canConfigure={canConfigure}
+              disabled={loading}
+              onSelectModel={onSelectModel}
+              onChangeReasoning={onChangeReasoning}
+              onManageModels={onManageModels}
+            />
 
             <Popover trigger="click" placement="topRight" content={previewContent}>
               <button type="button" className="qs-ai-icon-btn" title="预览发送上下文">

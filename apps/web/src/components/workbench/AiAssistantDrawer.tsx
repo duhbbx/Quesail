@@ -23,7 +23,8 @@ import {
   type AIAgentStepEvent,
   type AIChatExtendedContextMeta,
   type AIChatSessionItem,
-  type AIModelProfileItem
+  type AIModelProfileItem,
+  type AIProviderPreset
 } from '../../api/aiMcpClient';
 import { useApp } from '../../contexts/AppContext';
 import type { AiChatRequest, AssetItem } from '../../types/api';
@@ -93,8 +94,43 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   const [showConfig, setShowConfig] = useState(false);
   const [canConfigureFromApi, setCanConfigureFromApi] = useState<boolean | undefined>(undefined);
   const [availableModels, setAvailableModels] = useState<AIModelProfileItem[]>([]);
-  const [selectedModelId, setSelectedModelId] = useState<string>('');
+  const [presets, setPresets] = useState<AIProviderPreset[]>([]);
+  const [selectedModelId, setSelectedModelId] = useState<string>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('quesail_ai_model_prefs_v1') || '{}') as { selectedModelId?: string };
+      return typeof saved.selectedModelId === 'string' ? saved.selectedModelId : '';
+    } catch {
+      return '';
+    }
+  });
+  const [modelOverrides, setModelOverrides] = useState<Record<string, string>>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('quesail_ai_model_prefs_v1') || '{}') as { modelOverrides?: Record<string, string> };
+      return saved.modelOverrides && typeof saved.modelOverrides === 'object' ? saved.modelOverrides : {};
+    } catch {
+      return {};
+    }
+  });
+  const [reasoningOverrides, setReasoningOverrides] = useState<Record<string, string>>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('quesail_ai_model_prefs_v1') || '{}') as { reasoningOverrides?: Record<string, string> };
+      return saved.reasoningOverrides && typeof saved.reasoningOverrides === 'object' ? saved.reasoningOverrides : {};
+    } catch {
+      return {};
+    }
+  });
   const [providerName, setProviderName] = useState('quesail-builtin-copilot');
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        'quesail_ai_model_prefs_v1',
+        JSON.stringify({ selectedModelId, modelOverrides, reasoningOverrides })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [selectedModelId, modelOverrides, reasoningOverrides]);
   const [cfgBaseUrl, setCfgBaseUrl] = useState('');
   const [cfgModel, setCfgModel] = useState('gpt-4o-mini');
   const [cfgApiKey, setCfgApiKey] = useState('');
@@ -170,12 +206,17 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
         .listModels()
         .then((res) => {
           setCanConfigureFromApi(res.canConfigure);
+          setPresets(res.presets || []);
           const usable = (res.models || []).filter((m) => m.enabled);
           setAvailableModels(usable);
           const def = usable.find((m) => m.isDefault) || usable[0];
           if (def) {
-            setSelectedModelId((prev) => (usable.some((m) => m.id === prev) ? prev : def.id));
-            setProviderName(def.name || def.model);
+            setSelectedModelId((prev) => {
+              const chosen = usable.find((m) => m.id === prev) || def;
+              const override = (modelOverrides[chosen.id] || '').trim();
+              setProviderName(override ? `${chosen.name} (${override})` : (chosen.name || chosen.model));
+              return chosen.id;
+            });
           } else {
             setSelectedModelId('');
             setProviderName('quesail-builtin-copilot');
@@ -247,7 +288,12 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
           schemaSummary: includeSchema ? schemaSummary : '',
           history: recentHistory,
           autoFetchContext: includeSchema,
-          modelId: selectedModelId || undefined
+          modelId: selectedModelId || undefined,
+          modelName: selectedModelId && modelOverrides[selectedModelId]?.trim() ? modelOverrides[selectedModelId].trim() : undefined,
+          reasoningEffort:
+            selectedModelId && reasoningOverrides[selectedModelId]?.trim()
+              ? reasoningOverrides[selectedModelId].trim()
+              : undefined
         };
         const streamHandlers = {
           onMeta: (meta: Partial<{ provider: string; fallbackFrom: string; fallbackReason: string; context: AIChatExtendedContextMeta }>) => {
@@ -822,11 +868,34 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
           currentSqlLength={(currentSql || '').length}
           estContextTokens={estContextTokens}
           availableModels={availableModels}
+          presets={presets}
           selectedModelId={selectedModelId}
-          onChangeModelId={(id) => {
-            setSelectedModelId(id);
-            const found = availableModels.find((m) => m.id === id);
-            if (found) setProviderName(found.name || found.model);
+          modelOverrides={modelOverrides}
+          reasoningOverrides={reasoningOverrides}
+          onSelectModel={(profileId, modelName) => {
+            setSelectedModelId(profileId);
+            const found = availableModels.find((m) => m.id === profileId);
+            const trimmed = modelName.trim();
+            setModelOverrides((prev) => {
+              const next = { ...prev };
+              if (!trimmed || trimmed === (found?.model || '')) {
+                delete next[profileId];
+              } else {
+                next[profileId] = trimmed;
+              }
+              return next;
+            });
+            if (found) {
+              setProviderName(trimmed && trimmed !== found.model ? `${found.name} (${trimmed})` : (found.name || found.model));
+            }
+          }}
+          onChangeReasoning={(profileId, effort) => {
+            setReasoningOverrides((prev) => {
+              const next = { ...prev };
+              if (!effort.trim()) delete next[profileId];
+              else next[profileId] = effort.trim();
+              return next;
+            });
           }}
           providerName={providerName}
           canConfigure={canConfigure}

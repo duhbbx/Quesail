@@ -92,13 +92,21 @@ func (s *Server) callOpenAIAgentRound(
 ) (content string, calls []agentToolCall, rawMsg map[string]any, err error) {
 	endpoint := normalizeLLMRequestURL(prof.BaseURL, "chat_completions")
 	payload := map[string]any{
-		"model":       firstString(prof.Model, "gpt-4o-mini"),
-		"messages":    messages,
-		"tools":       tools,
-		"temperature": prof.Temperature,
+		"model":    firstString(prof.Model, "gpt-4o-mini"),
+		"messages": messages,
+		"tools":    tools,
 	}
-	if prof.OutputTokens > 0 {
-		payload["max_tokens"] = prof.OutputTokens
+	maxTok := prof.OutputTokens
+	if effort := strings.TrimSpace(prof.ReasoningEffort); effort != "" {
+		payload["reasoning_effort"] = effort
+		if maxTok > 0 && maxTok < 8192 {
+			maxTok = 8192
+		}
+	} else {
+		payload["temperature"] = prof.Temperature
+	}
+	if maxTok > 0 {
+		payload["max_tokens"] = maxTok
 	}
 	b, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(b))
@@ -279,7 +287,9 @@ func (s *Server) handleAIAgentStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if prof, ok := s.resolveUsableAIModel(r.Context(), p, prep.req.ModelID); ok && prof.BaseURL != "" && (prof.APIStyle == "chat_completions" || prof.APIStyle == "anthropic_messages") {
-		providerName := firstString(prof.Name, prof.Model)
+		hasModelOverride := strings.TrimSpace(prep.req.ModelName) != ""
+		prof = applyAIRuntimeOverrides(prof, prep.req.ModelName, prep.req.ReasoningEffort)
+		providerName := formatAIProviderLabel(prof, hasModelOverride)
 		writeSSEEvent(w, flusher, "meta", map[string]any{"provider": providerName, "modelId": prof.ID, "context": prep.ctxMeta})
 		var apiKey string
 		if prof.APIKeyEnc != "" {

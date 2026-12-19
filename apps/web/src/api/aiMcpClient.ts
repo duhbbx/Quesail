@@ -336,11 +336,11 @@ export const aiMcpApi = {
   savePolicy: (payload: AIAssistantPolicy) =>
     request<AIAssistantPolicy>('/ai/policy', { method: 'PUT', body: JSON.stringify(payload) }),
 
-  chat: (payload: AiChatRequest & { modelId?: string }) =>
+  chat: (payload: AiChatRequest & { modelId?: string; modelName?: string; reasoningEffort?: string }) =>
     request<AIChatExtendedResponse>('/ai/chat', { method: 'POST', body: JSON.stringify(payload) }),
 
   chatStream: async (
-    payload: AiChatRequest & { modelId?: string },
+    payload: AiChatRequest & { modelId?: string; modelName?: string; reasoningEffort?: string },
     handlers: {
       onMeta?: (meta: Partial<AIChatExtendedResponse>) => void;
       onDelta?: (text: string) => void;
@@ -405,7 +405,7 @@ export const aiMcpApi = {
   },
 
   agentStream: async (
-    payload: AiChatRequest & { modelId?: string },
+    payload: AiChatRequest & { modelId?: string; modelName?: string; reasoningEffort?: string },
     handlers: {
       onMeta?: (meta: Partial<AIChatExtendedResponse>) => void;
       onStep?: (step: AIAgentStepEvent) => void;

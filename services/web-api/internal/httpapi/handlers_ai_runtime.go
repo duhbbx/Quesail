@@ -166,7 +166,26 @@ func isRetryableLLMError(ctx context.Context, err error) bool {
 	return true
 }
 
-func buildLLMPayload(style, modelName string, temperature float64, sysPrompt string, messages []map[string]string, maxTokens int, stream bool) map[string]any {
+func applyAIRuntimeOverrides(prof AIModelProfile, modelName, reasoningEffort string) AIModelProfile {
+	if m := strings.TrimSpace(modelName); m != "" && len(m) <= 200 {
+		prof.Model = m
+	}
+	if re := strings.TrimSpace(reasoningEffort); re != "" && len(re) <= 32 {
+		prof.ReasoningEffort = re
+	}
+	return prof
+}
+
+func formatAIProviderLabel(prof AIModelProfile, hasModelOverride bool) string {
+	base := firstString(prof.Name, prof.Model)
+	if hasModelOverride && prof.Name != "" && prof.Model != "" && !strings.EqualFold(prof.Name, prof.Model) {
+		return fmt.Sprintf("%s (%s)", prof.Name, prof.Model)
+	}
+	return base
+}
+
+func buildLLMPayload(style, modelName string, temperature float64, reasoningEffort string, sysPrompt string, messages []map[string]string, maxTokens int, stream bool) map[string]any {
+	effort := strings.TrimSpace(reasoningEffort)
 	var payloadMap map[string]any
 	switch style {
 	case "anthropic_messages":
@@ -197,6 +216,12 @@ func buildLLMPayload(style, modelName string, temperature float64, sysPrompt str
 		if strings.TrimSpace(sysPrompt) != "" {
 			payloadMap["instructions"] = sysPrompt
 		}
+		if effort != "" {
+			payloadMap["reasoning"] = map[string]any{"effort": effort}
+			if maxTokens > 0 && maxTokens < 8192 {
+				maxTokens = 8192
+			}
+		}
 		if maxTokens > 0 {
 			payloadMap["max_output_tokens"] = maxTokens
 		}
@@ -210,7 +235,15 @@ func buildLLMPayload(style, modelName string, temperature float64, sysPrompt str
 				allMsgs = append(allMsgs, m)
 			}
 		}
-		payloadMap = map[string]any{"model": modelName, "messages": allMsgs, "temperature": temperature}
+		payloadMap = map[string]any{"model": modelName, "messages": allMsgs}
+		if effort != "" {
+			payloadMap["reasoning_effort"] = effort
+			if maxTokens > 0 && maxTokens < 8192 {
+				maxTokens = 8192
+			}
+		} else {
+			payloadMap["temperature"] = temperature
+		}
 		if maxTokens > 0 {
 			payloadMap["max_tokens"] = maxTokens
 		}
@@ -306,7 +339,7 @@ func callLLMProvider(
 		maxTokens = profile.OutputTokens
 	}
 	modelName := firstString(strings.TrimSpace(profile.Model), "gpt-4o-mini")
-	payload, err := json.Marshal(buildLLMPayload(style, modelName, profile.Temperature, sysPrompt, messages, maxTokens, false))
+	payload, err := json.Marshal(buildLLMPayload(style, modelName, profile.Temperature, profile.ReasoningEffort, sysPrompt, messages, maxTokens, false))
 	if err != nil {
 		return "", err
 	}
@@ -435,7 +468,7 @@ func streamLLMProvider(
 		maxTokens = profile.OutputTokens
 	}
 	modelName := firstString(strings.TrimSpace(profile.Model), "gpt-4o-mini")
-	payload, err := json.Marshal(buildLLMPayload(style, modelName, profile.Temperature, sysPrompt, messages, maxTokens, true))
+	payload, err := json.Marshal(buildLLMPayload(style, modelName, profile.Temperature, profile.ReasoningEffort, sysPrompt, messages, maxTokens, true))
 	if err != nil {
 		return "", err
 	}
@@ -508,6 +541,8 @@ type aiChatRequestBody struct {
 	SchemaSummary    string       `json:"schemaSummary"`
 	ExplainPlan      string       `json:"explainPlan"`
 	ModelID          string       `json:"modelId"`
+	ModelName        string       `json:"modelName,omitempty"`
+	ReasoningEffort  string       `json:"reasoningEffort,omitempty"`
 	History          []aiChatTurn `json:"history"`
 	AutoFetchContext *bool        `json:"autoFetchContext"`
 }
@@ -674,8 +709,10 @@ func (s *Server) handleAIChatStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	flusher, _ := w.(http.Flusher)
 
+	hasModelOverride := strings.TrimSpace(prep.req.ModelName) != ""
 	candidates := make([]AIModelProfile, 0, 2)
 	if primary, ok := s.resolveUsableAIModel(r.Context(), p, prep.req.ModelID); ok && primary.BaseURL != "" {
+		primary = applyAIRuntimeOverrides(primary, prep.req.ModelName, prep.req.ReasoningEffort)
 		candidates = append(candidates, primary)
 		if fb, ok := s.resolveFallbackAIModel(r.Context(), p, primary.ID, prep.policy); ok {
 			candidates = append(candidates, fb)
@@ -685,8 +722,9 @@ func (s *Server) handleAIChatStream(w http.ResponseWriter, r *http.Request) {
 	fallbackReason := ""
 	primaryName := ""
 	for idx, prof := range candidates {
+		label := formatAIProviderLabel(prof, hasModelOverride && idx == 0)
 		if idx == 0 {
-			primaryName = firstString(prof.Name, prof.Model)
+			primaryName = label
 		}
 		var apiKey string
 		if prof.APIKeyEnc != "" {
@@ -716,7 +754,7 @@ func (s *Server) handleAIChatStream(w http.ResponseWriter, r *http.Request) {
 				if !emitted {
 					emitted = true
 					meta := map[string]any{
-						"provider": firstString(prof.Name, prof.Model),
+						"provider": label,
 						"modelId":  prof.ID,
 						"context":  prep.ctxMeta,
 					}
@@ -737,7 +775,7 @@ func (s *Server) handleAIChatStream(w http.ResponseWriter, r *http.Request) {
 			done := map[string]any{
 				"reply":        fullText,
 				"suggestedSql": extractSQLBlock(fullText),
-				"provider":     firstString(prof.Name, prof.Model),
+				"provider":     label,
 				"modelId":      prof.ID,
 				"context":      prep.ctxMeta,
 			}
@@ -746,16 +784,16 @@ func (s *Server) handleAIChatStream(w http.ResponseWriter, r *http.Request) {
 				status = "fallback"
 				done["fallbackFrom"] = primaryName
 			}
-			s.recordAIChatAudit(r.Context(), p, prep, prof.ID, firstString(prof.Name, prof.Model), status, fbFrom, fullText)
+			s.recordAIChatAudit(r.Context(), p, prep, prof.ID, label, status, fbFrom, fullText)
 			writeSSEEvent(w, flusher, "done", done)
 			return
 		}
 		if emitted {
-			s.recordAIChatAudit(r.Context(), p, prep, prof.ID, firstString(prof.Name, prof.Model), "ok", "", fullText)
+			s.recordAIChatAudit(r.Context(), p, prep, prof.ID, label, "ok", "", fullText)
 			writeSSEEvent(w, flusher, "done", map[string]any{
 				"reply":        fullText,
 				"suggestedSql": extractSQLBlock(fullText),
-				"provider":     firstString(prof.Name, prof.Model),
+				"provider":     label,
 				"modelId":      prof.ID,
 				"context":      prep.ctxMeta,
 			})
