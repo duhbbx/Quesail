@@ -14,6 +14,9 @@ struct ProcessMemoryInfo {
     qint64 virtualBytes = 0;
     qint64 heapUsedBytes = 0;
     qint64 heapAllocatedBytes = 0;
+    qint64 heapFragmentationBytes = 0;
+    qint64 iosurfaceBytes = 0;
+    int iosurfaceRegionCount = 0;
     bool valid = false;
 };
 

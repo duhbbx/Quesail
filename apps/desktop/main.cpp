@@ -17,6 +17,7 @@
 #include "quesail/ssh_tunnel.hpp"
 #include "quesail/version.hpp"
 #include "startup_timing.hpp"
+#include "theme_style.hpp"
 #include "ui_i18n_filter.hpp"
 #include <QApplication>
 #include <QCommandLineParser>
@@ -154,6 +155,7 @@ int main(int argc, char **argv) {
 #endif
     StartupTiming startup;
     QCoreApplication::setAttribute(Qt::AA_DontShowIconsInMenus, false);
+    QCoreApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
     QuesailApplication app(argc, argv);
     app.setStyle(new quesail::ui::ChromeStyle);
     quesail::ui::MenuPopupStyle menuPopupStyle;
@@ -450,6 +452,23 @@ int main(int argc, char **argv) {
     app.setFileOpenHandler([&window](const QString &path) {
         window.openExternalFiles(QStringList{path});
     });
+    auto *inactiveTrimTimer = new QTimer(&window);
+    inactiveTrimTimer->setObjectName(QStringLiteral("quesailInactiveTrimTimer"));
+    inactiveTrimTimer->setSingleShot(true);
+    inactiveTrimTimer->setInterval(5000);
+    QObject::connect(inactiveTrimTimer, &QTimer::timeout, &window, [&app] {
+        if (app.applicationState() != Qt::ApplicationActive) {
+            quesail::ui::trimMacHiddenWindowResources();
+            quesail::releaseUnusedProcessMemory();
+        }
+    });
+    QObject::connect(&app, &QGuiApplication::applicationStateChanged, &window,
+                     [inactiveTrimTimer](Qt::ApplicationState state) {
+                         if (state == Qt::ApplicationInactive || state == Qt::ApplicationHidden)
+                             inactiveTrimTimer->start();
+                         else if (state == Qt::ApplicationActive)
+                             inactiveTrimTimer->stop();
+                     });
     window.show();
     initialOpenFiles.append(app.takePendingOpenFiles());
     if (!initialOpenFiles.isEmpty()) {

@@ -614,8 +614,8 @@ void MainWindow::showQuickBackup() {
     backup->setObjectName("createSqliteBackup");
     restore->setObjectName("restoreSqliteBackup");
     for (auto* button : {backup, restore, stop, close}) tools->addWidget(button);
-    stop->setVisible(!quickBackup_.isEmpty());
     layout->addLayout(tools);
+    stop->setVisible(!quickBackup_.isEmpty());
     connect(close, &QPushButton::clicked, &dialog, &QDialog::reject);
     connect(stop, &QPushButton::clicked, &dialog, [this, &dialog] {
         if (!quickBackup_.isEmpty()) tasks_->cancel(quickBackup_);

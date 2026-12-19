@@ -16,7 +16,10 @@
 
 #if defined(Q_OS_MACOS)
 #include <libproc.h>
+#include <limits>
 #include <mach/mach.h>
+#include <mach/mach_vm.h>
+#include <mach/vm_statistics.h>
 #include <malloc/malloc.h>
 #include <sys/resource.h>
 #include <unistd.h>
@@ -70,6 +73,41 @@ ProcessMemoryInfo readProcessMemory(qint64 pid) {
         malloc_zone_statistics(nullptr, &stats);
         info.heapUsedBytes = qint64(stats.size_in_use);
         info.heapAllocatedBytes = qint64(stats.size_allocated);
+        info.heapFragmentationBytes = qMax<qint64>(0, info.heapAllocatedBytes - info.heapUsedBytes);
+
+        mach_vm_address_t address = 0;
+        natural_t depth = 0;
+        const qint64 pageSize = qint64(vm_page_size);
+        for (;;) {
+            mach_vm_size_t size = 0;
+            vm_region_submap_info_data_64_t submapInfo{};
+            mach_msg_type_number_t infoCount = VM_REGION_SUBMAP_INFO_COUNT_64;
+            const kern_return_t kr = mach_vm_region_recurse(
+                mach_task_self(),
+                &address,
+                &size,
+                &depth,
+                reinterpret_cast<vm_region_recurse_info_t>(&submapInfo),
+                &infoCount);
+            if (kr != KERN_SUCCESS)
+                break;
+            if (submapInfo.is_submap) {
+                ++depth;
+                continue;
+            }
+            if (submapInfo.user_tag == VM_MEMORY_IOSURFACE) {
+                ++info.iosurfaceRegionCount;
+                const qint64 dirtyOrSwapped =
+                    qint64(submapInfo.pages_dirtied) + qint64(submapInfo.pages_swapped_out);
+                const qint64 regionBytes = dirtyOrSwapped > 0
+                    ? qMin<qint64>(qint64(size), dirtyOrSwapped * pageSize)
+                    : qMin<qint64>(qint64(size), qint64(submapInfo.pages_resident) * pageSize);
+                info.iosurfaceBytes += regionBytes;
+            }
+            if (size == 0 || address > std::numeric_limits<mach_vm_address_t>::max() - size)
+                break;
+            address += size;
+        }
         return info;
     }
     rusage_info_v4 rusage{};

@@ -882,8 +882,8 @@ void showRoutineCall(QWidget* parent, const quesail::ConnectionProfile& connecti
     scroll->setWidgetResizable(true);
     scroll->setWidget(form);
     scroll->setMaximumHeight(225);
-    scroll->setVisible(!definition.parameters.isEmpty());
     layout->addWidget(scroll);
+    scroll->setVisible(!definition.parameters.isEmpty());
     auto* preview = new SqlEditor;
     preview->setReadOnly(true);
     preview->setSqlToolsEnabled(false,false);

@@ -202,9 +202,9 @@ public:
         headerLayout->addWidget(inspectorBtn);
 
         pinBtn = makeButton("固定结果", "pinQueryResult", Icon::Save);
+        headerLayout->addWidget(pinBtn);
         pinBtn->setVisible(queryTab && !isPinned);
         pinBtn->setToolTip("将当前结果快照固定到独立结果标签页，后续执行不会覆盖");
-        headerLayout->addWidget(pinBtn);
 
         compareBtn = makeButton("结果对比", "compareQueryResults", Icon::Compare);
         compareBtn->setVisible(false);
@@ -213,9 +213,9 @@ public:
 
         piiMaskBtn = makeButton("脱敏预览", "queryPiiMaskToggle", Icon::Protection);
         piiMaskBtn->setCheckable(true);
+        headerLayout->addWidget(piiMaskBtn);
         piiMaskBtn->setVisible(queryTab);
         piiMaskBtn->setToolTip("按脱敏规则遮蔽当前结果中的敏感字段展示");
-        headerLayout->addWidget(piiMaskBtn);
 
         sourceBtn = makeButton("编辑源表", "queryEditSourceTable", Icon::EditTable);
         sourceBtn->hide();
@@ -713,8 +713,8 @@ public:
             views->addWidget(control);
         }
         resultsBelow->setChecked(true);
-        viewToolbar->setVisible(kind == quesail::WorkspaceTabKind::Query);
         layout->addWidget(viewToolbar);
+        viewToolbar->setVisible(kind == quesail::WorkspaceTabKind::Query);
         connect(resultsBelow, &QToolButton::clicked, this, [this] { setResultsLayout(false); });
         connect(resultsBeside, &QToolButton::clicked, this, [this] { setResultsLayout(true); });
         connect(focusEditor, &QToolButton::clicked, this, &QueryPane::setEditorFocus);
@@ -746,7 +746,7 @@ public:
         const auto runIcon = kind == quesail::WorkspaceTabKind::Preview ? Icon::Refresh
             : kind == quesail::WorkspaceTabKind::Definition ? Icon::Document : Icon::Run;
         quesail::ui::setButtonIcon(run, runIcon, Qt::white);tools->addWidget(run);
-        runStatement=button("运行当前语句","runStatement", quesail::ui::QuickActionIcon::Run);runStatement->setVisible(kind==quesail::WorkspaceTabKind::Query);tools->addWidget(runStatement);
+        runStatement=button("运行当前语句","runStatement", quesail::ui::QuickActionIcon::Run);tools->addWidget(runStatement);runStatement->setVisible(kind==quesail::WorkspaceTabKind::Query);
         stop=button("停止","stopQuery", quesail::ui::QuickActionIcon::Stop);stop->setEnabled(false);tools->addWidget(stop);
         tools->addStretch();
         auto* cap=new QLabel("缓存上限");cap->setObjectName("muted");tools->addWidget(cap);
@@ -757,10 +757,10 @@ public:
         limit->setVisible(query);
         formatDdlButton_ = button("格式化 DDL", "formatDefinitionDdl", Icon::Format);
         formatDdlButton_->setCheckable(true);
-        formatDdlButton_->setVisible(definition);
         tools->addWidget(formatDdlButton_);
+        formatDdlButton_->setVisible(definition);
         exportButton=button("导出","exportCsv", quesail::ui::QuickActionIcon::Export);tools->addWidget(exportButton);layout->addWidget(toolbar);
-        auto* transactionTools=new QWidget;transactionTools_=transactionTools;transactionTools->setObjectName("queryTransactionToolbar");transactionTools->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);auto* transactionLayout=new QHBoxLayout(transactionTools);quesail::ui::compactToolbarRow(transactionLayout,3,4);autoCommit=new quesail::ui::CheckBox("自动提交");autoCommit->setObjectName("queryAutoCommit");autoCommit->setChecked(true);transactionLayout->addWidget(autoCommit);transactionLayout->addSpacing(3);beginTransaction=button("开始事务","beginTransaction", quesail::ui::QuickActionIcon::Events);commitTransaction=button("提交","commitTransaction",Icon::Check);rollbackTransaction=button("回滚","rollbackTransaction", quesail::ui::QuickActionIcon::Undo);transactionLayout->addWidget(beginTransaction);transactionLayout->addWidget(commitTransaction);transactionLayout->addWidget(rollbackTransaction);transactionStatus=new QLabel("无活动事务");transactionStatus->setObjectName("queryTransactionStatus");transactionLayout->addStretch();transactionLayout->addWidget(transactionStatus);transactionTools->setVisible(kind==quesail::WorkspaceTabKind::Query);layout->addWidget(transactionTools);
+        auto* transactionTools=new QWidget;transactionTools_=transactionTools;transactionTools->setObjectName("queryTransactionToolbar");transactionTools->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);auto* transactionLayout=new QHBoxLayout(transactionTools);quesail::ui::compactToolbarRow(transactionLayout,3,4);autoCommit=new quesail::ui::CheckBox("自动提交");autoCommit->setObjectName("queryAutoCommit");autoCommit->setChecked(true);transactionLayout->addWidget(autoCommit);transactionLayout->addSpacing(3);beginTransaction=button("开始事务","beginTransaction", quesail::ui::QuickActionIcon::Events);commitTransaction=button("提交","commitTransaction",Icon::Check);rollbackTransaction=button("回滚","rollbackTransaction", quesail::ui::QuickActionIcon::Undo);transactionLayout->addWidget(beginTransaction);transactionLayout->addWidget(commitTransaction);transactionLayout->addWidget(rollbackTransaction);transactionStatus=new QLabel("无活动事务");transactionStatus->setObjectName("queryTransactionStatus");transactionLayout->addStretch();transactionLayout->addWidget(transactionStatus);layout->addWidget(transactionTools);transactionTools->setVisible(kind==quesail::WorkspaceTabKind::Query);
         scriptPolicy_ = new QLabel;
         scriptPolicy_->setObjectName("sqlScriptPolicy");
         scriptPolicy_->setTextFormat(Qt::PlainText);

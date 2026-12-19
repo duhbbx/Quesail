@@ -173,11 +173,12 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     newUser_=new Button("新建用户","serverAccountNewUser",QuickActionIcon::Add);
     newRole_=new Button("新建角色","serverAccountNewRole",QuickActionIcon::Protection);
     external_=new Button(engine_==E::Ignite2 ? "输入账号" : "选择外部用户","serverAccountExternalUser",QuickActionIcon::Settings);
-    external_->setVisible(engine_==E::Db2 || engine_==E::Ignite2);
+    external_->setParent(this);
     heading->addWidget(refresh_);
     heading->addWidget(newUser_);
     heading->addWidget(newRole_);
     heading->addWidget(external_);
+    external_->setVisible(engine_==E::Db2 || engine_==E::Ignite2);
 
     statusRow_ = createBannerRow(status_, "serverAccountsStatus", "serverAccountsCopyStatus", this);
     layout->addWidget(statusRow_);
@@ -195,10 +196,10 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     filter_->setClearButtonEnabled(true);
     type_=field("serverAccountsKind");
     type_->addItems({"全部","用户","角色"});
-    type_->setVisible(engine_!=E::Ignite3 && engine_!=E::Ignite2);
     filters->addWidget(filter_,1);
     filters->addWidget(type_);
     leftLayout->addLayout(filters);
+    type_->setVisible(engine_!=E::Ignite3 && engine_!=E::Ignite2);
     model_=new QStandardItemModel(this);
     model_->setHorizontalHeaderLabels({quesail::trText(QStringLiteral("账号")),
                                        quesail::trText(QStringLiteral("类型"))});

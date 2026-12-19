@@ -47,10 +47,10 @@ ScheduledJobsPane::ScheduledJobsPane(ConnectionProfile profile, QueryService &se
     reload_ = new ui::Button("刷新", "refreshScheduledJobs");
     for (auto *button : {create_, edit_, toggle_, remove_})
         tools->addWidget(button);
-    toggle_->setVisible(supportsScheduledJobToggle(profile_.driver));
     tools->addStretch();
     tools->addWidget(reload_);
     layout->addLayout(tools);
+    toggle_->setVisible(supportsScheduledJobToggle(profile_.driver));
     table_ = new ui::ObjectGrid;
     table_->setObjectName("scheduledJobsTable");
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);

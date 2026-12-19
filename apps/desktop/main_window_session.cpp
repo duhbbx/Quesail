@@ -879,6 +879,7 @@ void MainWindow::openMemoryMonitor() {
                     : QString("当前内存元数据缓存为空。");
             },
             this);
+        memoryMonitor_->setAttribute(Qt::WA_DeleteOnClose);
     }
     memoryMonitor_->show();
     memoryMonitor_->raise();

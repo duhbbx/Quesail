@@ -964,10 +964,10 @@ void GraphWorkbenchPane::setupUi() {
     engineBadge_->setProperty("i18nSkip", true);
     header->addWidget(engineBadge_);
 
-    readOnlyBadge_ = new QLabel(quesail::trText(QStringLiteral("只读连接")));
+    readOnlyBadge_ = new QLabel(quesail::trText(QStringLiteral("只读连接")), this);
     readOnlyBadge_->setObjectName(QStringLiteral("graphReadOnlyBadge"));
-    readOnlyBadge_->setVisible(readOnly_);
     header->addWidget(readOnlyBadge_);
+    readOnlyBadge_->setVisible(readOnly_);
 
     countsBadge_ = new QLabel(quesail::trText(QStringLiteral("节点 0 · 边 0")));
     countsBadge_->setObjectName(QStringLiteral("graphCountsBadge"));

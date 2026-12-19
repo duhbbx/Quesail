@@ -38,6 +38,8 @@ struct ThemePalette {
 
 void syncNativeWindowTitleBar(QWidget *window, const quesail::ThemeSpec &spec);
 void syncNativeAppAppearance(const quesail::ThemeSpec &spec);
+void releaseMacWindowSurfaces(QWidget *window);
+void trimMacHiddenWindowResources();
 QStringList registerBundledAndCustomUiFonts(const QString &dataDirectory = {});
 QStringList bundledUiFontFamilies();
 QString importCustomUiFontFile(const QString &sourcePath, const QString &dataDirectory, QString *error = nullptr);
