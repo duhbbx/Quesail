@@ -442,10 +442,28 @@ void registerBuiltinDeclarativeRules(RelRuleRegistry &registry) {
   });
 }
 
+RelId RelRuleRegistry::applyNamedRule(RelRuleContext &ctx, RelId id, std::string_view name) const {
+  if (!id || id >= ctx.plan.nodes.size() || !isEnabled(name))
+    return id;
+  const RelRule *rule = find(name);
+  if (!rule || !rule->apply)
+    return id;
+  RelMatch match;
+  if (!matchRelPattern(ctx.plan, id, rule->pattern, match))
+    return id;
+  const RelId next = rule->apply(ctx, match);
+  return (next && next != id) ? next : id;
+}
+
 RelRuleRegistry defaultDeclarativeRelRules() {
   RelRuleRegistry reg;
   registerBuiltinDeclarativeRules(reg);
   return reg;
+}
+
+const RelRuleRegistry &sharedDeclarativeRelRules() {
+  static const RelRuleRegistry kShared = defaultDeclarativeRelRules();
+  return kShared;
 }
 
 } // namespace quesail::sql::optimizer

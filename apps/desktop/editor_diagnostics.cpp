@@ -186,6 +186,7 @@ public:
   QString lintRuleConfigJson;
   std::shared_ptr<std::atomic_bool> cancel;
   SqlDocumentSnapshotPtr docSnapshot;
+  std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> queryGraph;
   void run() override {
     try {
       runInner();
@@ -202,7 +203,7 @@ public:
   void runInner() {
     auto result = checkEditorSql(source, kind, database, schema, cancel, snapshot, calciteExtensions,
                                  versions, related, staticLint, disabledLintRules, docSnapshot,
-                                 lintRuleConfigJson);
+                                 lintRuleConfigJson, queryGraph);
     if (safety.enabled && safety.warnings && !cancel->load() && source.size() <= 1024 * 1024 &&
         SqlDiagnosticController::computeMaxSqlParenNestingDepth(
             source, SqlDiagnosticController::maxLiveDiagnosticNestingDepth + 1) <=
@@ -246,8 +247,8 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
                               const QVector<quesail::MetadataSnapshotPtr> &related,
                               bool staticLint,
                               const QStringList &disabledLintRules,
-                              SqlDocumentSnapshotPtr docSnapshot,
-                              const QString &lintRuleConfigJson) {
+                              SqlDocumentSnapshotPtr docSnapshot, const QString &lintRuleConfigJson,
+                              std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> queryGraph) {
   SqlCheckResult out;
   constexpr int maxBytes = 1024 * 1024;
   if (text.size() > maxBytes) {
@@ -911,7 +912,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
           }
         }
         if (catalogTag == 0) catalogTag = 1;
-        static quesail::sql::optimizer::SqlQueryGraph desktopQueryGraph({256});
+        auto activeGraph = queryGraph ? std::move(queryGraph) : std::make_shared<quesail::sql::optimizer::SqlQueryGraph>(quesail::sql::optimizer::StatementCompilationCacheConfig{64});
         const auto lintOpts = buildLintOptions();
         LanguageOptions cacheLangOpts = options;
         cacheLangOpts.shouldStop = {};
@@ -933,7 +934,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
           std::shared_ptr<const quesail::sql::optimizer::CachedStatementAnalysis> cached;
           std::shared_ptr<const Compilation> checked;
           if (spanSql.size() <= 32768) {
-            cached = desktopQueryGraph.analyzeSingleStatement(
+            cached = activeGraph->analyzeSingleStatement(
                 spanSql, compilerKind, cacheLangOpts, &catalog, catalogTag,
                 scope, lintOpts, /*prefixStateHash=*/0,
                 /*computeInlayHints=*/false, /*computeQuickFixes=*/true,
@@ -1350,10 +1351,8 @@ void SqlDiagnosticController::setLintRuleConfigJson(const QString &json) {
   waiting_ = false;
   invalidate();
 }
-void SqlDiagnosticController::setDocumentSnapshotProvider(
-    std::function<SqlDocumentSnapshotPtr()> provider) {
-  snapshotProvider_ = std::move(provider);
-}
+void SqlDiagnosticController::setDocumentSnapshotProvider(std::function<SqlDocumentSnapshotPtr()> provider) { snapshotProvider_ = std::move(provider); }
+void SqlDiagnosticController::setQueryGraph(std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> graph) { queryGraph_ = std::move(graph); }
 void SqlDiagnosticController::invalidate() {
   ++revision_;
   if (cancel_)
@@ -1389,6 +1388,7 @@ void SqlDiagnosticController::launch() {
   task->schema = schema_;
   task->revision = revision_;
   task->cancel = std::make_shared<std::atomic_bool>(false);
+  task->queryGraph = queryGraph_;
   task->snapshot = snapshot_;
   task->related = related_;
   task->safety = safety_;

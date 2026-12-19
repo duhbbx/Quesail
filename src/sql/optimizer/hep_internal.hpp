@@ -153,6 +153,7 @@ class HepPlanner {
   RelId narrowIntegerPointSets(RelId id, const RelNode &filter);
   RexSimplifyContext buildRexCtx(RelId relId);
   RelId applyRexSimplify(RelId id, const RelNode &n);
+  RelId applyDeclarativeRule(RelId id, std::string_view ruleName);
   RelId applyRexJoinEquivalencePushdown(RelId id, const RelNode &join);
   bool totalTransitivePredicates(const std::vector<ExpressionRef> &terms, compiler::QueryId query);
   std::optional<std::size_t> transitiveBaseTable(RelId input, const compiler::ModelStatement &q);

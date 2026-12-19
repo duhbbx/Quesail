@@ -44,6 +44,13 @@ DialectSpec makeSpec(DialectProfile profile) {
     s.requiresDualForTablelessSelect = false;
     s.supportsBooleanLiterals = true;
     s.supportsNativeValues = true;
+    s.supportsReturning = true;
+    s.supportsIlike = true;
+    s.supportsFullOuterJoin = true;
+    s.supportsLateral = true;
+    s.supportsQualify = false;
+    s.supportsDistinctOn = true;
+    s.nullsSortHighByDefault = true;
     s.supportsParallelScan = true;
     s.engineFamily = profile.extension == SqlExtension::OpenGauss ? "opengauss" : "postgresql";
     return s;
@@ -61,6 +68,13 @@ DialectSpec makeSpec(DialectProfile profile) {
     s.requiresDualForTablelessSelect = false;
     s.supportsBooleanLiterals = true;
     s.supportsNativeValues = true;
+    s.supportsReturning = true;
+    s.supportsIlike = true;
+    s.supportsFullOuterJoin = true;
+    s.supportsLateral = true;
+    s.supportsQualify = true;
+    s.supportsDistinctOn = true;
+    s.nullsSortHighByDefault = true;
     s.storageLayout = StorageLayout::Columnar;
     s.supportsParallelScan = true;
     s.supportsBitmapOrIndexScan = false;
@@ -85,6 +99,13 @@ DialectSpec makeSpec(DialectProfile profile) {
     s.concatUsesFunction = true;
     s.distinctFromSupported = true;
     s.distinctFromOperator = "<=>";
+    s.supportsReturning = (profile.dialect == Dialect::MariaDB);
+    s.supportsIlike = false;
+    s.supportsFullOuterJoin = false;
+    s.supportsLateral = (profile.dialect == Dialect::MySQL);
+    s.supportsQualify = false;
+    s.supportsDistinctOn = false;
+    s.nullsSortHighByDefault = false;
     s.supportsMergeJoin = false;
     s.engineFamily = profile.dialect == Dialect::MariaDB ? "mariadb" : "mysql";
     return s;
@@ -103,6 +124,13 @@ DialectSpec makeSpec(DialectProfile profile) {
     s.supportsNativeValues = false;
     s.concatUsesFunction = true;
     s.distinctFromSupported = false;
+    s.supportsReturning = false;
+    s.supportsIlike = true;
+    s.supportsFullOuterJoin = true;
+    s.supportsLateral = false;
+    s.supportsQualify = true;
+    s.supportsDistinctOn = false;
+    s.nullsSortHighByDefault = true;
     s.storageLayout = StorageLayout::Columnar;
     s.supportsMergeJoin = false;
     s.supportsParallelScan = true;
@@ -127,6 +155,13 @@ DialectSpec makeSpec(DialectProfile profile) {
     s.concatUsesFunction = true;
     s.distinctFromSupported = true;
     s.distinctFromOperator = "<=>";
+    s.supportsReturning = false;
+    s.supportsIlike = false;
+    s.supportsFullOuterJoin = false;
+    s.supportsLateral = true;
+    s.supportsQualify = false;
+    s.supportsDistinctOn = false;
+    s.nullsSortHighByDefault = false;
     s.storageLayout = StorageLayout::HybridHtap;
     s.supportsParallelScan = true;
     s.scanIoMultiplier = 0.9;
@@ -148,6 +183,13 @@ DialectSpec makeSpec(DialectProfile profile) {
     s.concatUsesFunction = true;
     s.distinctFromSupported = true;
     s.distinctFromOperator = "<=>";
+    s.supportsReturning = false;
+    s.supportsIlike = false;
+    s.supportsFullOuterJoin = false;
+    s.supportsLateral = false;
+    s.supportsQualify = false;
+    s.supportsDistinctOn = false;
+    s.nullsSortHighByDefault = false;
     s.storageLayout = StorageLayout::HybridHtap;
     s.supportsParallelScan = true;
     s.scanIoMultiplier = 0.85;
@@ -166,6 +208,13 @@ DialectSpec makeSpec(DialectProfile profile) {
     s.requiresDualForTablelessSelect = false;
     s.supportsBooleanLiterals = true;
     s.supportsNativeValues = true;
+    s.supportsReturning = true;
+    s.supportsIlike = false;
+    s.supportsFullOuterJoin = true;
+    s.supportsLateral = false;
+    s.supportsQualify = false;
+    s.supportsDistinctOn = false;
+    s.nullsSortHighByDefault = false;
     s.supportsHashJoin = false;
     s.supportsMergeJoin = false;
     s.supportsPartitionPruning = false;
@@ -189,6 +238,13 @@ DialectSpec makeSpec(DialectProfile profile) {
     s.emptyStringIsNull = true;
     s.exceptKeyword = "MINUS";
     s.distinctFromSupported = false;
+    s.supportsReturning = true;
+    s.supportsIlike = false;
+    s.supportsFullOuterJoin = true;
+    s.supportsLateral = true;
+    s.supportsQualify = false;
+    s.supportsDistinctOn = false;
+    s.nullsSortHighByDefault = true;
     s.supportsParallelScan = true;
     if (profile.extension == SqlExtension::Dameng) {
       s.engineFamily = "dameng";
@@ -215,6 +271,13 @@ DialectSpec makeSpec(DialectProfile profile) {
     s.supportsNativeValues = true;
     s.concatUsesFunction = true;
     s.distinctFromSupported = false;
+    s.supportsReturning = false;
+    s.supportsIlike = false;
+    s.supportsFullOuterJoin = true;
+    s.supportsLateral = false;
+    s.supportsQualify = false;
+    s.supportsDistinctOn = false;
+    s.nullsSortHighByDefault = false;
     s.supportsParallelScan = true;
     s.engineFamily = "sqlserver";
     return s;
@@ -247,6 +310,41 @@ const std::vector<DialectSpec> &specTable() {
 }
 
 } // namespace
+
+std::string DialectSpec::quoteIdentifier(std::string_view ident) const {
+  std::string out;
+  out.reserve(ident.size() + 4);
+  switch (quoteStyle) {
+  case IdentifierQuoteStyle::DoubleQuote:
+    out.push_back('"');
+    for (const char ch : ident) {
+      if (ch == '"')
+        out.push_back('"');
+      out.push_back(ch);
+    }
+    out.push_back('"');
+    break;
+  case IdentifierQuoteStyle::Backtick:
+    out.push_back('`');
+    for (const char ch : ident) {
+      if (ch == '`')
+        out.push_back('`');
+      out.push_back(ch);
+    }
+    out.push_back('`');
+    break;
+  case IdentifierQuoteStyle::Bracket:
+    out.push_back('[');
+    for (const char ch : ident) {
+      if (ch == ']')
+        out.push_back(']');
+      out.push_back(ch);
+    }
+    out.push_back(']');
+    break;
+  }
+  return out;
+}
 
 std::string DialectSpec::mapCastType(std::string_view rawType) const {
   const std::string t = upperAsciiLocal(trimAsciiLocal(rawType));

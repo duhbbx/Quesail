@@ -16,7 +16,7 @@
 #include <optional>
 namespace quesail { struct ObjectIdentifierAtCursor; }
 namespace quesail::sql::compiler { enum class RefactoringKind; }
-namespace quesail::sql::optimizer { class StatementCompilationCache; }
+namespace quesail::sql::optimizer { class SqlQueryGraph; }
 struct ApplicationSettings;
 // Appearance follows the nearest settings scope, including windows and dialogs.
 QFont sqlTextFont(const QString &family = {}, int size = 12);
@@ -331,7 +331,7 @@ private:
     std::pair<quesail::sql::compiler::Dialect, quesail::sql::compiler::LanguageOptions> editorCompilerContext() const;
     void syncCstEdit(int position, int removed, int added);
     mutable std::unique_ptr<quesail::sql::cst::IncrementalCstSession> cstSession_;
-    mutable std::unique_ptr<quesail::sql::optimizer::StatementCompilationCache> compilationCache_;
+    mutable std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> queryGraph_;
     std::uint64_t catalogVersion_ = 1;
     mutable quesail::sql::compiler::Dialect cstDialect_ = quesail::sql::compiler::Dialect::PostgreSQL;
     mutable quesail::sql::compiler::SqlExtension cstExtension_ = quesail::sql::compiler::SqlExtension::None;

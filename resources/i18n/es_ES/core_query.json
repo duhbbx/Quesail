@@ -1783,6 +1783,7 @@
     "增量": "Incremental",
     "增量刷新基线": "Línea base de actualización incremental",
     "声明式 3 层模式规则将仅按标记列过滤的 MarkJoin 化简为 SemiJoin/AntiJoin": "La regla declarativa de patrón de 3 niveles simplifica un MarkJoin filtrado solo por su marca a SemiJoin/AntiJoin",
+    "声明式 RelRule 模式匹配改写（纯 Rex 合并、恒等消除、分页折叠与 MarkJoin 化简）": "Reescritura declarativa por patrones RelRule (fusión Rex pura, eliminación de identidad, plegado de límites y simplificación de MarkJoin)",
     "声明式规则合并连续的字面量 LIMIT/OFFSET 算子": "La regla declarativa fusiona operadores LIMIT/OFFSET literales consecutivos",
     "声明式规则合并连续的纯 Rex 过滤算子": "La regla declarativa fusiona operadores Filter Rex puros consecutivos",
     "声明式规则消除恒等 Rex 投影算子": "La regla declarativa elimina operadores Project Rex identidad",

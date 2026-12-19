@@ -1783,6 +1783,7 @@
     "增量": "Incremental",
     "增量刷新基线": "Incremental Refresh Baseline",
     "声明式 3 层模式规则将仅按标记列过滤的 MarkJoin 化简为 SemiJoin/AntiJoin": "Declarative 3-level pattern rule simplifies a mark-only filtered MarkJoin to SemiJoin/AntiJoin",
+    "声明式 RelRule 模式匹配改写（纯 Rex 合并、恒等消除、分页折叠与 MarkJoin 化简）": "Declarative RelRule pattern rewrite (pure-Rex merge, identity removal, limit folding, and MarkJoin simplification)",
     "声明式规则合并连续的字面量 LIMIT/OFFSET 算子": "Declarative rule merges consecutive literal LIMIT/OFFSET operators",
     "声明式规则合并连续的纯 Rex 过滤算子": "Declarative rule merges consecutive pure-Rex Filter operators",
     "声明式规则消除恒等 Rex 投影算子": "Declarative rule removes identity Rex Project operators",

@@ -1783,6 +1783,7 @@
     "增量": "增量",
     "增量刷新基线": "增量重新整理基線",
     "声明式 3 层模式规则将仅按标记列过滤的 MarkJoin 化简为 SemiJoin/AntiJoin": "宣告式 3 層模式規則將僅依標記欄篩選的 MarkJoin 化簡為 SemiJoin/AntiJoin",
+    "声明式 RelRule 模式匹配改写（纯 Rex 合并、恒等消除、分页折叠与 MarkJoin 化简）": "宣告式 RelRule 模式匹配改寫（純 Rex 合併、恆等消除、分頁摺疊與 MarkJoin 化簡）",
     "声明式规则合并连续的字面量 LIMIT/OFFSET 算子": "宣告式規則合併連續的字面量 LIMIT/OFFSET 運算子",
     "声明式规则合并连续的纯 Rex 过滤算子": "宣告式規則合併連續的純 Rex 篩選運算子",
     "声明式规则消除恒等 Rex 投影算子": "宣告式規則消除恆等 Rex 投影運算子",

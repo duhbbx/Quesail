@@ -205,7 +205,7 @@ quesail_add_desktop_test(quesail-workbench-regression-tests quesail-workbench-re
         tests/workbench_regression_test_part2.cpp
         tests/workbench_regression_test_part3.cpp
         tests/workbench_regression_test_part4.cpp
-    LIBS quesail_sql_frontend
+    LIBS quesail_sql_ide
     PCH
     TIMEOUT 60)
 if(TARGET quesail-jdbc)

@@ -1783,6 +1783,7 @@
     "增量": "증분",
     "增量刷新基线": "증분 새로 고침 기준선",
     "声明式 3 层模式规则将仅按标记列过滤的 MarkJoin 化简为 SemiJoin/AntiJoin": "선언적 3계층 패턴 규칙으로 마크 열만으로 필터링된 MarkJoin을 SemiJoin/AntiJoin으로 단순화합니다",
+    "声明式 RelRule 模式匹配改写（纯 Rex 合并、恒等消除、分页折叠与 MarkJoin 化简）": "선언적 RelRule 패턴 재작성(순수 Rex 병합, 항등 투영 제거, 페이징 통합 및 MarkJoin 단순화)",
     "声明式规则合并连续的字面量 LIMIT/OFFSET 算子": "선언적 규칙으로 연속된 리터럴 LIMIT/OFFSET 연산자를 병합합니다",
     "声明式规则合并连续的纯 Rex 过滤算子": "선언적 규칙으로 연속된 순수 Rex Filter 연산자를 병합합니다",
     "声明式规则消除恒等 Rex 投影算子": "선언적 규칙으로 항등 Rex Project 연산자를 제거합니다",

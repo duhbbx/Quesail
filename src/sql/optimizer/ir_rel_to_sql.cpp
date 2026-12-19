@@ -854,7 +854,7 @@ compiler::GeneratedSql renderMultiBlockRelSql(
     return decline("root relation missing query binding");
   const auto &rootQuery = plan.program.queries[rootNode.query - 1];
 
-  MultiBlockCtx ctx{plan, spec, optimizerDialectPolicy(target)};
+  MultiBlockCtx ctx{plan, spec, optimizerDialectPolicy(target), {}, {}, {}, 0, {}};
   for (const auto &cte : rootQuery.ctes) {
     if (cte.query && !cte.name.empty())
       ctx.cteNameByQuery[cte.query] = cte.name;

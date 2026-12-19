@@ -32,7 +32,7 @@ function(quesail_configure_sql_lib target_name)
 endfunction()
 
 # Acyclic SQL middle/back-end layers:
-#   quesail_sql_frontend -> quesail_sql_ir -> quesail_sql_optimizer -> quesail_sql_lint -> quesail_sql_lsp
+#   quesail_sql_frontend -> quesail_sql_ir -> { quesail_sql_optimizer, quesail_sql_ide } -> quesail_sql_lint -> quesail_sql_lsp
 add_library(quesail_sql_ir ${_quesail_sql_optimizer_type}
     dialect_policy.cpp
     ir_model_helpers.cpp
@@ -85,7 +85,7 @@ add_library(quesail_sql_lint ${_quesail_sql_optimizer_type}
     compilation_cache.cpp
     query_graph.cpp
 )
-target_link_libraries(quesail_sql_lint PUBLIC quesail_sql_optimizer)
+target_link_libraries(quesail_sql_lint PUBLIC quesail_sql_optimizer quesail_sql_ide)
 quesail_configure_sql_lib(quesail_sql_lint)
 
 add_library(quesail_sql_lsp ${_quesail_sql_optimizer_type}

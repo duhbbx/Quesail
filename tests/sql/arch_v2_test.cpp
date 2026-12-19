@@ -5,6 +5,7 @@
 #include "quesail/sql/optimizer/dialect_spec.hpp"
 #include "quesail/sql/optimizer/interpreter.hpp"
 #include "quesail/sql/optimizer/ir_conversion.hpp"
+#include "quesail/sql/optimizer/ir_flat_render.hpp"
 #include "quesail/sql/optimizer/ir_rel_to_sql.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
@@ -746,6 +747,96 @@ void testOptimizerRewriteQuickFix() {
         "lintSql must emit QSQL049 lint.optimizer_rewrite_available with compilable LEFT JOIN QuickFix");
 }
 
+void testUnifiedIrRelRenderer() {
+  const auto cat = makeMultiTableCatalog();
+  const auto comp = sc::compile(
+      sc::Dialect::PostgreSQL,
+      "SELECT u.id, u.name FROM public.users u WHERE u.id > 5 ORDER BY u.id LIMIT 10;",
+      {}, &cat, {"app", "public", sc::Dialect::PostgreSQL});
+  check(comp && comp->ok(), "unified IR renderer compile fixture failed");
+  const opt::LogicalPlan lp = opt::buildLogicalPlan(comp->model);
+  const sc::DialectProfile pg{sc::Dialect::PostgreSQL, sc::SqlExtension::None};
+  const auto flat = opt::renderFlatSingleBlockSql(lp, lp.root, pg);
+  const auto multi = opt::renderMultiBlockRelSql(lp, lp.root, pg);
+  check(flat.ok() && multi.ok() && flat.sql == multi.sql,
+        "renderFlatSingleBlockSql must delegate identically to renderMultiBlockRelSql");
+}
+
+void testHepLiveDeclarativeRelRules() {
+  const auto cat = makeSubqueryCatalog();
+  const auto comp = sc::compile(
+      sc::Dialect::PostgreSQL,
+      "SELECT u.id FROM (SELECT u2.id FROM public.users u2 LIMIT 10) u LIMIT 5;",
+      {}, &cat, {"app", "public", sc::Dialect::PostgreSQL});
+  check(comp && comp->ok(), "live declarative Hep rule compile fixture failed");
+  opt::PlannerOptions opts;
+  opts.heuristic.enabled = true;
+  opts.heuristic.rules = {opt::HepRule::DeclarativeRules};
+  const auto res = opt::optimize(comp->model, nullptr, opts);
+  check(res.ok(), "optimize with HepRule::DeclarativeRules failed");
+  bool sawDecl = false;
+  for (const auto &ev : res.rules) {
+    if (ev.rule == "HepDeclarativeRules")
+      sawDecl = true;
+  }
+  check(sawDecl, "HepRule::DeclarativeRules must fire DeclarativeLimitMerge inside optimize()");
+
+  const auto &shared = opt::sharedDeclarativeRelRules();
+  check(shared.find("DeclarativeFilterMerge") != nullptr &&
+            shared.find("DeclarativeLimitMerge") != nullptr &&
+            shared.find("DeclarativeProjectRemoveIdentity") != nullptr &&
+            shared.find("DeclarativeMarkJoinToSemiOrAnti") != nullptr,
+        "sharedDeclarativeRelRules must expose all built-in declarative rules");
+}
+
+void testDialectSpecExtendedCapabilities() {
+  const auto &pg = sc::dialectSpecFor({sc::Dialect::PostgreSQL, sc::SqlExtension::None});
+  const auto &mysql = sc::dialectSpecFor({sc::Dialect::MySQL, sc::SqlExtension::None});
+  const auto &oracle = sc::dialectSpecFor({sc::Dialect::Oracle, sc::SqlExtension::None});
+  const auto &dameng = sc::dialectSpecFor({sc::Dialect::Oracle, sc::SqlExtension::Dameng});
+  const auto &sqlite = sc::dialectSpecFor({sc::Dialect::SQLite, sc::SqlExtension::None});
+  const auto &mssql = sc::dialectSpecFor({sc::Dialect::SQLServer, sc::SqlExtension::None});
+  const auto &duck = sc::dialectSpecFor({sc::Dialect::PostgreSQL, sc::SqlExtension::DuckDb});
+  const auto &ch = sc::dialectSpecFor({sc::Dialect::MySQL, sc::SqlExtension::ClickHouse});
+
+  check(pg.quoteIdentifier("a\"b") == "\"a\"\"b\"", "PG quoteIdentifier escaping mismatch");
+  check(mysql.quoteIdentifier("a`b") == "`a``b`", "MySQL quoteIdentifier escaping mismatch");
+  check(mssql.quoteIdentifier("a]b") == "[a]]b]", "SQL Server quoteIdentifier escaping mismatch");
+  check(pg.supportsReturning && pg.supportsIlike && pg.supportsDistinctOn && pg.supportsLateral &&
+            pg.nullsSortHighByDefault,
+        "PG extended DialectSpec flags mismatch");
+  check(!mysql.supportsReturning && !mysql.supportsFullOuterJoin && !mysql.supportsIlike &&
+            mysql.supportsLateral && !mysql.nullsSortHighByDefault,
+        "MySQL extended DialectSpec flags mismatch");
+  check(oracle.supportsReturning && dameng.supportsReturning && oracle.nullsSortHighByDefault &&
+            oracle.supportsFullOuterJoin,
+        "Oracle/Dameng extended DialectSpec flags mismatch");
+  check(sqlite.supportsReturning && !sqlite.supportsLateral && !sqlite.nullsSortHighByDefault,
+        "SQLite extended DialectSpec flags mismatch");
+  check(!mssql.supportsLateral && mssql.supportsFullOuterJoin && !mssql.nullsSortHighByDefault,
+        "SQL Server extended DialectSpec flags mismatch");
+  check(duck.supportsQualify && duck.supportsIlike && ch.supportsQualify && ch.supportsIlike,
+        "DuckDB/ClickHouse extended DialectSpec flags mismatch");
+}
+
+void testIsolatedSqlQueryGraphs() {
+  opt::SqlQueryGraph g1({64});
+  opt::SqlQueryGraph g2({64});
+  const std::string uri = "editor://tab-1";
+  g1.setDocumentDialect(uri, sc::Dialect::PostgreSQL);
+  g2.setDocumentDialect(uri, sc::Dialect::MySQL);
+  g1.setDocumentText(uri, "SELECT 1;");
+  g2.setDocumentText(uri, "SELECT 2;");
+  (void)g1.diagnostics(uri);
+  (void)g2.diagnostics(uri);
+  // Comment-only edit on g1 triggers Early Cutoff without affecting g2.
+  g1.setDocumentText(uri, "/* comment */ SELECT 1;");
+  (void)g1.diagnostics(uri);
+  check(g1.stats().cstEarlyCutoffs == 1 && g2.stats().cstEarlyCutoffs == 0 &&
+            g1.stats().cstRecomputes == 1 && g2.stats().cstRecomputes == 1,
+        "Independent SqlQueryGraph instances must maintain isolated Early Cutoff state");
+}
+
 } // namespace
 
 int main() {
@@ -763,7 +854,11 @@ int main() {
     testMarkJoinOrSubqueryDecorrelation();
     testUnnestScalarProjection();
     testOptimizerRewriteQuickFix();
-    std::cout << "PASS arch-v2: DialectSpec, Hash-Consed Rex & Equivalence, Multi-Block RelToSql, QueryGraph/LSP Early Cutoff, Hep Join Pushdown, Interpreter rexKeys, Procedural Rex CFG, Single-Track plan_sql, Declarative RelRule, MarkJoin OR, Scalar Projection Unnest\n";
+    testUnifiedIrRelRenderer();
+    testHepLiveDeclarativeRelRules();
+    testDialectSpecExtendedCapabilities();
+    testIsolatedSqlQueryGraphs();
+    std::cout << "PASS arch-v2: DialectSpec, Hash-Consed Rex & Equivalence, Multi-Block RelToSql, QueryGraph/LSP Early Cutoff, Hep Join Pushdown, Interpreter rexKeys, Procedural Rex CFG, Single-Track plan_sql, Declarative RelRule, MarkJoin OR, Scalar Projection Unnest, Unified IR Renderer, Live Hep RelRules, Extended DialectSpec, Isolated SqlQueryGraph\n";
     return 0;
   } catch (const std::exception &e) {
     std::cerr << "FAIL arch-v2: " << e.what() << '\n';

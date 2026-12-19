@@ -1,4 +1,5 @@
 #include "hep_internal.hpp"
+#include "quesail/sql/optimizer/rel_rule.hpp"
 #include "quesail/sql/optimizer/rex_algebra.hpp"
 #include "quesail/sql/optimizer/rex_equivalence.hpp"
 
@@ -936,8 +937,17 @@ RelId HepPlanner::applyRexSimplify(RelId id, const RelNode &n) {
   return append(std::move(updated));
 }
 
+RelId HepPlanner::applyDeclarativeRule(RelId id, std::string_view ruleName) {
+  c.stop();
+  RelRuleContext ctx{plan, [this](RelNode node) { return append(std::move(node)); }, c.options.maxNodes};
+  const auto &reg = sharedDeclarativeRelRules();
+  return ruleName.empty() ? reg.applyNode(ctx, id) : reg.applyNamedRule(ctx, id, ruleName);
+}
+
 RelId HepPlanner::rule(RelId id,HepRule rule) {
   const auto n=plan.nodes.at(id);
+  if (rule == HepRule::DeclarativeRules)
+    return applyDeclarativeRule(id, {});
   if (rule == HepRule::RexSimplify)
     return applyRexSimplify(id, n);
   if (rule == HepRule::DecorrelateExists)
@@ -950,8 +960,11 @@ RelId HepPlanner::rule(RelId id,HepRule rule) {
     return unnestScalarProjection(id, n);
   if (rule == HepRule::RewriteInSubquery)
     return rewriteInSubquery(id, n);
-  if (rule == HepRule::MarkToSemiOrAntiJoin)
+  if (rule == HepRule::MarkToSemiOrAntiJoin) {
+    if (const RelId decl = applyDeclarativeRule(id, "DeclarativeMarkJoinToSemiOrAnti"); decl != id)
+      return decl;
     return rewriteInSubquery(id,n,true);
+  }
   if (rule == HepRule::RemoveUnusedOuterJoin)
     return removeUnusedOuterJoin(id, n);
   if (rule == HepRule::AggregateRemove)
@@ -1064,7 +1077,7 @@ RelId HepPlanner::rule(RelId id,HepRule rule) {
   const auto input=n.inputs[0];const auto child=plan.nodes.at(input);
   if(!columns(n.outputs,child.outputs))return id;
   switch(rule) {
-  case HepRule::PruneEmpty:case HepRule::RexSimplify:case HepRule::DecorrelateExists:case HepRule::DecorrelateOrSubquery:case HepRule::UnnestDependentJoin:case HepRule::UnnestScalarProjection:case HepRule::RemoveUnusedOuterJoin:
+  case HepRule::PruneEmpty:case HepRule::RexSimplify:case HepRule::DeclarativeRules:case HepRule::DecorrelateExists:case HepRule::DecorrelateOrSubquery:case HepRule::UnnestDependentJoin:case HepRule::UnnestScalarProjection:case HepRule::RemoveUnusedOuterJoin:
   case HepRule::RewriteInSubquery:case HepRule::MarkToSemiOrAntiJoin:
   case HepRule::AggregateRemove:case HepRule::AggregateJoinRemove:
   case HepRule::JoinDeriveNotNull:case HepRule::JoinPushTransitivePredicates:
@@ -1153,6 +1166,8 @@ RelId HepPlanner::rule(RelId id,HepRule rule) {
   }
   case HepRule::FilterMerge:
     if(c.options.filterPushdown && n.kind==RelKind::Filter && child.kind==RelKind::Filter && child.inputs.size()==1) {
+      if (const RelId decl = applyDeclarativeRule(id, "DeclarativeFilterMerge"); decl != id)
+        return decl;
       for(auto ref:n.predicates)if(!movableExpression(c,ref))return id;
       for(auto ref:child.predicates)if(!movableExpression(c,ref))return id;
       if (n.predicates.empty() && child.predicates.empty()) {
@@ -1177,6 +1192,8 @@ RelId HepPlanner::rule(RelId id,HepRule rule) {
   case HepRule::FilterIntegerPointSets:
     return narrowIntegerPointSets(id, n);
   case HepRule::ProjectRemove:
+    if (const RelId decl = applyDeclarativeRule(id, "DeclarativeProjectRemoveIdentity"); decl != id)
+      return decl;
     if(n.kind==RelKind::Project && !n.keys.empty()) {
       if(n.keys.size()==1 && modelExpression(plan,n.keys[0]).kind==compiler::ExprKind::Star) {
         const auto &star=modelExpression(plan,n.keys[0]);
@@ -1224,6 +1241,11 @@ RelId HepPlanner::rule(RelId id,HepRule rule) {
   case HepRule::AggregateDuplicateKeys:
     return removeDependentGroupKeys(id, n, child);
   case HepRule::LimitMerge:
+    if (n.kind==RelKind::Limit && child.kind==RelKind::Limit && child.inputs.size()==1 &&
+        !properties(child.inputs[0]).mayHaveEffects) {
+      if (const RelId decl = applyDeclarativeRule(id, "DeclarativeLimitMerge"); decl != id)
+        return decl;
+    }
     if(n.kind==RelKind::Limit && child.kind==RelKind::Limit && child.inputs.size()==1 && literalLimit(n) && literalLimit(child) &&
         !properties(child.inputs[0]).mayHaveEffects) {
       auto merged=n;
@@ -1323,6 +1345,7 @@ RelId HepPlanner::apply(RelId id,const std::vector<HepRule> &rules) {
       if(selected==HepRule::ProjectCorrelateTranspose)reason="LATERAL 两侧保留输出所需字段，左侧还保留所有被嵌套右查询绑定的列";
       if(selected==HepRule::SortJoinTranspose)reason="外连接按保留侧的非空唯一键确定顺序，匹配侧的唯一键保证每行只产生一行。在保留侧先读 LIMIT + OFFSET 行，保留全局排序和分页";
       if(selected==HepRule::RexSimplify)reason="基于 RexArena 对过滤表达式执行代数化简、De Morgan 下推、Sargable 改写与常量区间收缩";
+      if(selected==HepRule::DeclarativeRules)reason="声明式 RelRule 模式匹配改写（纯 Rex 合并、恒等消除、分页折叠与 MarkJoin 化简）";
       const bool substitution=&rules==&c.options.heuristic.substitutions;
       c.result.rules.push_back({hepRuleName(selected),std::move(reason),0,id,after,true,substitution});
       id=after;
@@ -1416,6 +1439,7 @@ const char* hepRuleName(HepRule rule) {
   case HepRule::FilterIntegerBounds:return "HepFilterIntegerBounds";
   case HepRule::FilterIntegerPointSets:return "HepFilterIntegerPointSets";
   case HepRule::RexSimplify:return "HepRexSimplify";
+  case HepRule::DeclarativeRules:return "HepDeclarativeRules";
   case HepRule::PruneEmpty:return "HepPruneEmpty";
   case HepRule::SimplifyOuterJoin:return "HepSimplifyOuterJoin";
   case HepRule::DecorrelateExists:return "HepDecorrelateExists";

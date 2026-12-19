@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 
+namespace quesail::sql::optimizer { class SqlQueryGraph; }
 struct SqlTextEdit {
   int begin = 0, end = 0; // UTF-16 document positions, half-open
   QString replacement;
@@ -73,7 +74,8 @@ SqlCheckResult checkEditorSql(const QString &, quesail::DatabaseKind,
                               bool staticLint = true,
                               const QStringList &disabledLintRules = {},
                               SqlDocumentSnapshotPtr docSnapshot = {},
-                              const QString &lintRuleConfigJson = {});
+                              const QString &lintRuleConfigJson = {},
+                              std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> queryGraph = {});
 class SqlDiagnosticController final : public QObject {
   Q_OBJECT
 public:
@@ -95,6 +97,7 @@ public:
   void setLintRuleConfigJson(const QString &json);
   QString lintRuleConfigJson() const { return lintRuleConfigJson_; }
   void setDocumentSnapshotProvider(std::function<SqlDocumentSnapshotPtr()> provider);
+  void setQueryGraph(std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> graph);
 signals:
   void updated(const SqlCheckResult &);
 
@@ -114,6 +117,7 @@ private:
   bool running_ = false;
   bool waiting_ = false;
   std::shared_ptr<std::atomic_bool> cancel_;
+  std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> queryGraph_;
   bool suspended_ = false;
   bool staticLintEnabled_ = true;
   QStringList disabledLintRules_;

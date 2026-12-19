@@ -1,5 +1,4 @@
 #include "quesail/sql/optimizer/ir_conversion.hpp"
-#include "quesail/sql/optimizer/ir_flat_render.hpp"
 #include "quesail/sql/optimizer/ir_rel_to_sql.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/plan_sql.hpp"
@@ -110,9 +109,7 @@ IrQueryConversionResult convertQueryViaIr(compiler::DialectProfile source,
   compiler::GenerationOptions genOpts = options.conversion.generation;
   genOpts.compactExpressions = true;
   compiler::GeneratedSql rendered =
-      renderFlatSingleBlockSql(optRes.logical, selectedRoot, target, genOpts);
-  if (!rendered.ok() || rendered.sql.empty())
-    rendered = renderMultiBlockRelSql(optRes.logical, selectedRoot, target, genOpts);
+      renderMultiBlockRelSql(optRes.logical, selectedRoot, target, genOpts);
   if (!rendered.ok() || rendered.sql.empty())
     rendered = optimizer::generatePlanSql(optRes, target, genOpts);
   if (!rendered.ok() || rendered.sql.empty())

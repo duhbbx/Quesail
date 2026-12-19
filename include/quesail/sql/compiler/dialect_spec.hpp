@@ -51,6 +51,13 @@ struct DialectSpec {
   bool concatUsesFunction = false;
   bool distinctFromSupported = true;
   std::string_view distinctFromOperator; // e.g. "<=>" on MySQL family
+  bool supportsReturning = false;
+  bool supportsIlike = false;
+  bool supportsFullOuterJoin = true;
+  bool supportsLateral = true;
+  bool supportsQualify = false;
+  bool supportsDistinctOn = false;
+  bool nullsSortHighByDefault = true;
 
   // Storage & optimizer cost characteristics
   StorageLayout storageLayout = StorageLayout::RowStore;
@@ -63,6 +70,7 @@ struct DialectSpec {
   double scanIoMultiplier = 1.0;
   double hashJoinMultiplier = 1.0;
 
+  std::string quoteIdentifier(std::string_view ident) const;
   std::string mapCastType(std::string_view rawType) const;
   std::string mapScalarFunction(std::string_view rawFn) const;
 };

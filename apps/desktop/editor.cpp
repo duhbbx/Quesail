@@ -6,7 +6,7 @@
 #include "quesail/sql/compiler/workspace_index.hpp"
 #include "quesail/sql/compiler/symbol_graph.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
-#include "quesail/sql/optimizer/compilation_cache.hpp"
+#include "quesail/sql/optimizer/query_graph.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include "editor.hpp"
@@ -1163,6 +1163,8 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
       },
       this);
   diagnosticController_->setDocumentSnapshotProvider([this] { return documentSnapshot(); });
+  queryGraph_ = std::make_shared<quesail::sql::optimizer::SqlQueryGraph>(quesail::sql::optimizer::StatementCompilationCacheConfig{256});
+  diagnosticController_->setQueryGraph(queryGraph_);
   connect(diagnosticController_, &SqlDiagnosticController::updated, this,
           [this](const SqlCheckResult &result) {
             unreferencedOutputs_ = result.unreferencedOutputs;
@@ -1707,8 +1709,7 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
         hintByLine.insert(h.lineNumber, h.text);
     }
     const auto &c = quesail::activeThemeSpec().colors;
-    QFont hintFont = font();
-    hintFont.setPointSizeF(qMax<qreal>(8.0, hintFont.pointSizeF() - 1.5));
+    const QFont hintFont = quesail::ui::adjustedFont(font(), -1.5, 8.0);
     const QFontMetricsF hintFm(hintFont);
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing, true);
@@ -4090,16 +4091,13 @@ void SqlEditor::refreshInlayHints() {
           appendHint(docPos, QString::fromStdString(h.label));
         }
       };
-      if (!compilationCache_) {
-        compilationCache_ = std::make_unique<quesail::sql::optimizer::StatementCompilationCache>();
-      }
+      if (!queryGraph_) queryGraph_ = std::make_shared<quesail::sql::optimizer::SqlQueryGraph>(quesail::sql::optimizer::StatementCompilationCacheConfig{256});
       const auto cstRoot = currentCstRoot();
       if (cstRoot && cstSession_ && cstSession_->text() == utf8) {
         quesail::sql::optimizer::LintOptions noLintOpts;
         noLintOpts.enabled = false;
-        const auto analysis = compilationCache_->analyzeScript(
-            cstSession_->greenRoot(), utf8, dialect, lang, usableCat ? &cat : nullptr,
-            catalogVersion_, ctx, noLintOpts);
+        const std::string editorUri = QStringLiteral("editor://%1").arg(reinterpret_cast<quintptr>(this), 0, 16).toStdString();
+        const auto analysis = queryGraph_->analyzeWithExternalCst(editorUri, cstSession_->greenRoot(), utf8, dialect, lang, usableCat ? &cat : nullptr, catalogVersion_, ctx, noLintOpts);
         emitInlay(analysis.inlayHints);
       } else if (const auto comp = quesail::sql::compiler::compile(
                      dialect, utf8, lang, usableCat ? &cat : nullptr, ctx)) {

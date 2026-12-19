@@ -147,6 +147,21 @@ def strip_line_comments_state(lines: list[str]) -> list[tuple[int, str, bool]]:
 def sql_sublayer(rel_path: str) -> str | None:
     norm = normalize_path(rel_path)
     name = norm.rsplit("/", 1)[-1]
+    ide_sources = {
+        "completion.cpp", "completion_clauses.cpp", "completion_dialects.cpp",
+        "completion_ddl.cpp", "completion_pipeline.cpp", "scope_resolver.cpp",
+        "outline.cpp", "signature_help.cpp", "symbol_info.cpp", "symbol_graph.cpp",
+        "quick_fix.cpp", "workspace_index.cpp", "refactoring_migration.cpp",
+        "refactoring_engine.cpp", "format_style.cpp", "formatter.cpp",
+        "cst_formatter.cpp", "cst_editor.cpp",
+    }
+    ide_headers = {
+        "completion.hpp", "completion_internal.hpp", "completion_pipeline.hpp",
+        "scope_resolver.hpp", "outline.hpp",
+        "signature_help.hpp", "symbol_info.hpp", "symbol_graph.hpp",
+        "quick_fix.hpp", "workspace_index.hpp", "refactoring_engine.hpp",
+        "refactoring_migration.hpp", "formatter.hpp", "format_style.hpp",
+    }
     if norm.startswith("src/sql/optimizer/") or norm.startswith("include/quesail/sql/optimizer/"):
         ir_names = {
             "rex.hpp", "rex.cpp",
@@ -163,6 +178,14 @@ def sql_sublayer(rel_path: str) -> str | None:
         if name in ir_names:
             return "sql_ir"
         return "sql_optimizer_or_lint"
+    if norm.startswith("src/sql/compiler/") or norm.startswith("include/quesail/sql/compiler/"):
+        if name in ide_sources or name in ide_headers:
+            return "sql_ide"
+        return "sql_frontend"
+    if norm.startswith("include/quesail/sql/cst/"):
+        if name in {"formatter.hpp", "editor.hpp"}:
+            return "sql_ide"
+        return "sql_frontend"
     return None
 
 
@@ -202,16 +225,37 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
                 )
             elif sublayer is not None and (header.startswith("quesail/sql/lsp/") or "/lsp/" in header):
                 violations.append(
-                    f"  {rel_path}:{lineno}: IR/Optimizer/Lint layer must not depend on LSP ({header})"
+                    f"  {rel_path}:{lineno}: IR/Optimizer/Lint/IDE/Frontend layer must not depend on LSP ({header})"
                 )
-            elif sublayer == "sql_ir" and base in {
-                "lint.hpp",
-                "compilation_cache.hpp",
-                "query_graph.hpp",
-                "procedural_flow.hpp",
-            }:
+            elif sublayer == "sql_frontend" and (
+                header.startswith("quesail/sql/optimizer/")
+                or "/optimizer/" in header
+                or base in {
+                    "completion.hpp", "scope_resolver.hpp", "outline.hpp",
+                    "signature_help.hpp", "symbol_info.hpp", "symbol_graph.hpp",
+                    "quick_fix.hpp", "workspace_index.hpp", "refactoring_engine.hpp",
+                    "refactoring_migration.hpp", "formatter.hpp", "format_style.hpp",
+                }
+                or header in {"quesail/sql/cst/formatter.hpp", "quesail/sql/cst/editor.hpp"}
+            ):
                 violations.append(
-                    f"  {rel_path}:{lineno}: IR layer must not depend on upper Lint/Cache/CFG header ({header})"
+                    f"  {rel_path}:{lineno}: SQL frontend layer must not depend on IDE or Optimizer ({header})"
+                )
+            elif sublayer == "sql_ir" and (
+                base in {
+                    "lint.hpp",
+                    "compilation_cache.hpp",
+                    "query_graph.hpp",
+                    "procedural_flow.hpp",
+                    "completion.hpp", "scope_resolver.hpp", "outline.hpp",
+                    "signature_help.hpp", "symbol_info.hpp", "symbol_graph.hpp",
+                    "quick_fix.hpp", "workspace_index.hpp", "refactoring_engine.hpp",
+                    "refactoring_migration.hpp", "formatter.hpp", "format_style.hpp",
+                }
+                or header in {"quesail/sql/cst/formatter.hpp", "quesail/sql/cst/editor.hpp"}
+            ):
+                violations.append(
+                    f"  {rel_path}:{lineno}: IR layer must not depend on upper IDE/Lint/Cache/CFG header ({header})"
                 )
         elif layer == "public_header":
             if "apps/desktop/" in header or header.startswith("src/") or "/src/" in header:

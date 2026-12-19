@@ -86,6 +86,7 @@ public:
   bool setEnabled(std::string_view name, bool enabled);
   bool isEnabled(std::string_view name) const;
 
+  RelId applyNamedRule(RelRuleContext &ctx, RelId id, std::string_view name) const;
   RelId applyNode(RelRuleContext &ctx, RelId id,
                   std::vector<RuleEvent> *events = nullptr,
                   std::unordered_map<std::string, RelRuleStat> *stats = nullptr) const;
@@ -103,5 +104,6 @@ private:
 
 void registerBuiltinDeclarativeRules(RelRuleRegistry &registry);
 RelRuleRegistry defaultDeclarativeRelRules();
+const RelRuleRegistry &sharedDeclarativeRelRules();
 
 } // namespace quesail::sql::optimizer
