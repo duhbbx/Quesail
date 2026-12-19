@@ -32,6 +32,7 @@ import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, BIReport, BIReportParamDef, BIReportRunResult, QueryResultSet } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { ResultChartView } from './ResultChartView';
+import { BiDashboardCanvasTab } from './BiDashboardCanvasTab';
 import { AssetSelect } from '../AssetSelect';
 import { showErrorModal } from '../ErrorDialog';
 
@@ -428,6 +429,9 @@ export const BiReportsTabView: React.FC<BiReportsTabViewProps> = ({ dbAssets, de
           </Space>
         </Form>
       </Modal>
+      <div style={{ marginTop: 16 }}>
+        <BiDashboardCanvasTab dbAssets={dbAssets} defaultAssetId={defaultAssetId} />
+      </div>
     </div>
   );
 };

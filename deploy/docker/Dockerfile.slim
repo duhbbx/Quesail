@@ -12,15 +12,15 @@ COPY apps/web/ ./
 RUN pnpm typecheck && pnpm build
 
 ################################################################################
-# Stage 2: Build Go Control Plane (services/web-api, pure Go CGO_ENABLED=0)
+# Stage 2: Build Go Control Plane (services/web-api, CGO enabled for sqlkernel)
 ################################################################################
-FROM golang:1.24-alpine AS go-builder
+FROM golang:1.24-bookworm AS go-builder
 ARG TARGETARCH
 WORKDIR /src/services/web-api
 COPY services/web-api/go.mod services/web-api/go.sum* ./
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build go mod download
 COPY services/web-api/ ./
-RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build env CGO_ENABLED=0 GOOS=linux ${TARGETARCH:+GOARCH=$TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/quesail-web ./cmd/quesail-web
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build env CGO_ENABLED=1 GOOS=linux ${TARGETARCH:+GOARCH=$TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/quesail-web ./cmd/quesail-web
 
 COPY apps/tools/mongo_worker /src/apps/tools/mongo_worker
 COPY apps/tools/cassandra_worker /src/apps/tools/cassandra_worker
@@ -74,9 +74,10 @@ RUN --mount=type=cache,target=/root/.ccache \
       -DFETCHCONTENT_BASE_DIR=/root/.cache/cmake-fetch \
       -DCMAKE_C_COMPILER_LAUNCHER=ccache \
       -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
- && CCACHE_DIR=/root/.ccache CCACHE_MAXSIZE=2G cmake --build /tmp/build-worker --target quesail-worker quesail_hiredis \
+ && CCACHE_DIR=/root/.ccache CCACHE_MAXSIZE=2G cmake --build /tmp/build-worker --target quesail-worker quesail_hiredis quesail_sql_c \
  && install -Dm755 /tmp/build-worker/quesail-worker /out/quesail-worker \
- && install -Dm755 /tmp/build-worker/driver-runtime/redis/libquesail-hiredis.so /out/libquesail-hiredis.so
+ && install -Dm755 /tmp/build-worker/driver-runtime/redis/libquesail-hiredis.so /out/libquesail-hiredis.so \
+ && install -Dm755 /tmp/build-worker/libquesail_sql_c.so /out/libquesail_sql_c.so
 
 ################################################################################
 # Stage 3b: Build standalone C++20 quesail-duckdb-worker (links libduckdb.so)
@@ -128,10 +129,11 @@ COPY --from=go-builder /out/quesail-nebula-worker /usr/local/bin/quesail-nebula-
 COPY --from=go-builder /out/quesail-servicebus-worker /usr/local/bin/quesail-servicebus-worker
 COPY --from=worker-builder /out/quesail-worker /usr/local/bin/quesail-worker
 COPY --from=worker-builder /out/libquesail-hiredis.so /usr/local/bin/driver-runtime/redis/libquesail-hiredis.so
+COPY --from=worker-builder /out/libquesail_sql_c.so /usr/local/lib/libquesail_sql_c.so
 COPY --from=duckdb-worker-builder /out/quesail-duckdb-worker /usr/local/bin/quesail-duckdb-worker
 COPY --from=duckdb-worker-builder /out/libduckdb.so /usr/local/lib/quesail/duckdb/libduckdb.so
 COPY deploy/docker/entrypoint.sh /usr/local/bin/quesail-entrypoint.sh
-RUN chmod 755 /usr/local/bin/quesail-entrypoint.sh
+RUN ldconfig && chmod 755 /usr/local/bin/quesail-entrypoint.sh
 
 USER quesail
 WORKDIR /var/lib/quesail
@@ -142,6 +144,7 @@ ENV QUESAIL_LISTEN_ADDR=":8080" \
     QUESAIL_DATA_DIR="/var/lib/quesail/data" \
     QUESAIL_RECORDINGS_DIR="/var/lib/quesail/recordings" \
     QUESAIL_DRIVERS_DIR="/var/lib/quesail/drivers" \
+    QUESAIL_SQL_C_LIB="/usr/local/lib/libquesail_sql_c.so" \
     QUESAIL_DB_DRIVER="sqlite" \
     QUESAIL_DB_DSN="/var/lib/quesail/data/quesail.db"
 

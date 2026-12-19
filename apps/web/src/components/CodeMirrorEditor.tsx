@@ -3,6 +3,7 @@ import { basicSetup } from 'codemirror';
 import { EditorState, Compartment, Prec, StateEffect, StateField } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, hoverTooltip, keymap } from '@codemirror/view';
 import { indentWithTab } from '@codemirror/commands';
+import { buildPresetKeymap, getKeymapPreset, KEYMAP_CHANGE_EVENT } from '../utils/keymapPresets';
 import {
   autocompletion,
   acceptCompletion,
@@ -34,6 +35,7 @@ import type { SqlFoldRegion } from '../api/sqlOutlineClient';
 import {
   buildDiagnosticsDecorations,
   createCppSqlFoldExtension,
+  findDiagnosticsAtPos,
   setSqlFoldsEffect,
   sqlFoldsField
 } from './codeMirrorSqlExtensions';
@@ -54,6 +56,7 @@ interface CodeMirrorEditorProps {
   onSelectionChange?: (selectedText: string) => void;
   onCursorChange?: (pos: { line: number; offset: number }) => void;
   onRunShortcut?: () => void;
+  onFormatShortcut?: () => void;
   onRequestCompletions?: (req: CompletionRequest) => Promise<CompleteSqlResponse | null>;
   onLookupSymbol?: (req: { sql: string; cursor: number }) => Promise<SymbolInfoResponse | null>;
   onGotoSymbol?: (info: SymbolInfoResponse) => void;
@@ -69,65 +72,6 @@ interface CodeMirrorEditorProps {
 }
 
 const setDiagnosticsEffect = StateEffect.define<SqlDiagnosticItem[]>();
-
-interface MatchedDiagnostic {
-  diag: SqlDiagnosticItem;
-  from: number;
-  to: number;
-}
-
-function findDiagnosticsAtPos(
-  doc: EditorState['doc'],
-  pos: number,
-  items: SqlDiagnosticItem[]
-): { matches: SqlDiagnosticItem[]; from: number; to: number } {
-  if (!items || items.length === 0 || doc.lines === 0) {
-    return { matches: [], from: pos, to: pos };
-  }
-  const clampedPos = Math.max(0, Math.min(pos, doc.length));
-  const cursorLine = doc.lineAt(clampedPos);
-  const onLine: MatchedDiagnostic[] = [];
-  const colMatched: MatchedDiagnostic[] = [];
-
-  for (const item of items) {
-    const startLineNum = Math.max(1, Math.min(item.line || 1, doc.lines));
-    const endLineNum = Math.max(startLineNum, Math.min(item.endLine || startLineNum, doc.lines));
-    if (cursorLine.number < startLineNum || cursorLine.number > endLineNum) {
-      continue;
-    }
-    const startLine = doc.line(startLineNum);
-    const endLine = doc.line(endLineNum);
-
-    if (item.column && item.column >= 1) {
-      const startPos = Math.min(startLine.from + item.column - 1, startLine.to);
-      const rawEndCol = item.endColumn && item.endColumn >= 1 ? item.endColumn : item.column + 1;
-      let endPos = Math.min(endLine.from + Math.max(0, rawEndCol - 1), endLine.to);
-      if (endPos <= startPos && startPos < startLine.to) {
-        endPos = Math.min(startLine.to, startPos + 1);
-      }
-      onLine.push({ diag: item, from: startPos, to: endPos });
-      if (clampedPos >= startPos && clampedPos <= endPos) {
-        colMatched.push({ diag: item, from: startPos, to: endPos });
-      }
-    } else {
-      onLine.push({ diag: item, from: startLine.from, to: endLine.to });
-    }
-  }
-
-  if (onLine.length === 0) {
-    return { matches: [], from: pos, to: pos };
-  }
-
-  const lineWideNoCol = onLine.filter((m) => !m.diag.column || m.diag.column < 1);
-  const chosen = colMatched.length > 0 ? [...colMatched, ...lineWideNoCol] : onLine;
-  const from = Math.min(...chosen.map((m) => m.from));
-  const to = Math.max(...chosen.map((m) => m.to));
-  return {
-    matches: chosen.map((m) => m.diag),
-    from,
-    to
-  };
-}
 
 const diagnosticsField = StateField.define<DecorationSet>({
   create() {
@@ -699,6 +643,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
   onSelectionChange,
   onCursorChange,
   onRunShortcut,
+  onFormatShortcut,
   onRequestCompletions,
   onLookupSymbol,
   onGotoSymbol,
@@ -714,6 +659,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
 }) => {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const keymapCompRef = useRef(new Compartment());
   const themeComp = useRef(new Compartment());
   const langComp = useRef(new Compartment());
   const readOnlyComp = useRef(new Compartment());
@@ -726,6 +672,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
   const onSelectionRef = useRef(onSelectionChange);
   const onCursorChangeRef = useRef(onCursorChange);
   const onRunShortcutRef = useRef(onRunShortcut);
+  const onFormatShortcutRef = useRef(onFormatShortcut);
   const onRequestCompletionsRef = useRef(onRequestCompletions);
   const onLookupSymbolRef = useRef(onLookupSymbol);
   const onGotoSymbolRef = useRef(onGotoSymbol);
@@ -738,6 +685,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
   onSelectionRef.current = onSelectionChange;
   onCursorChangeRef.current = onCursorChange;
   onRunShortcutRef.current = onRunShortcut;
+  onFormatShortcutRef.current = onFormatShortcut;
   onRequestCompletionsRef.current = onRequestCompletions;
   onLookupSymbolRef.current = onLookupSymbol;
   onGotoSymbolRef.current = onGotoSymbol;
@@ -1287,18 +1235,15 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
         backendCompletionExt,
         symbolHoverExt,
         symbolGotoExt,
+        keymapCompRef.current.of(
+          Prec.highest(keymap.of(buildPresetKeymap({
+            preset: getKeymapPreset(),
+            onRun: () => onRunShortcutRef.current?.(),
+            onFormat: () => onFormatShortcutRef.current?.()
+          })))
+        ),
         Prec.highest(
           keymap.of([
-            {
-              key: 'Mod-Enter',
-              run: () => {
-                if (onRunShortcutRef.current) {
-                  onRunShortcutRef.current();
-                  return true;
-                }
-                return false;
-              }
-            },
             {
               key: 'Ctrl-Space',
               run: (view) => startCompletion(view)
@@ -1380,7 +1325,20 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
     if (resizeObserver && hostRef.current) {
       resizeObserver.observe(hostRef.current);
     }
+    const onKeymapChange = () => {
+      view.dispatch({
+        effects: keymapCompRef.current.reconfigure(
+          Prec.highest(keymap.of(buildPresetKeymap({
+            preset: getKeymapPreset(),
+            onRun: () => onRunShortcutRef.current?.(),
+            onFormat: () => onFormatShortcutRef.current?.()
+          })))
+        )
+      });
+    };
+    window.addEventListener(KEYMAP_CHANGE_EVENT, onKeymapChange);
     return () => {
+      window.removeEventListener(KEYMAP_CHANGE_EVENT, onKeymapChange);
       resizeObserver?.disconnect();
       completionAbortRef.current?.abort();
       view.destroy();

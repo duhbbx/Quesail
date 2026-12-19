@@ -10,6 +10,7 @@ import {
   Select,
   Space,
   Table,
+  Tabs,
   Tag,
   Typography,
   message
@@ -28,6 +29,7 @@ import type { SqlLintAction, SqlLintRuleConfig, SqlLintTestResponse } from '../.
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { showErrorModal } from '../ErrorDialog';
 import { CustomLintRulePackEditor } from './CustomLintRulePackEditor';
+import { CustomLintDslStudio } from './CustomLintDslStudio';
 
 const ACTION_OPTIONS: Array<{ value: SqlLintAction; label: string }> = [
   { value: 'block', label: '拦截 (Block)' },
@@ -131,7 +133,7 @@ export const SqlLintRulesPanel: React.FC = () => {
     />
   );
 
-  return (
+  const matrixContent = (
     <Space direction="vertical" size={12} style={{ width: '100%' }}>
       <Card
         size="small"
@@ -352,5 +354,15 @@ export const SqlLintRulesPanel: React.FC = () => {
 
       <CustomLintRulePackEditor />
     </Space>
+  );
+
+  return (
+    <Tabs
+      defaultActiveKey="matrix"
+      items={[
+        { key: 'matrix', label: '内置规则矩阵', children: matrixContent },
+        { key: 'dsl', label: '自定义 Lint DSL（C++ 内核）', children: <CustomLintDslStudio /> }
+      ]}
+    />
   );
 };

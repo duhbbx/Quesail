@@ -246,6 +246,8 @@ func (s *Server) withQueryGuard(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		ctx, endSpan := s.tracer.StartSpan(r.Context(), "go", "go.query_guard", map[string]string{"assetId": assetID})
+		s.observeUEBAQuery(ctx, actor, assetID)
+		r = s.applyRLSToQueryRequest(r, actor, assetID)
 		rec := &metricsResponseRecorder{ResponseWriter: w, status: http.StatusOK}
 		start := time.Now()
 		next(rec, r.WithContext(ctx))

@@ -20,9 +20,11 @@ import {
   PlusOutlined,
   ReloadOutlined,
   RocketOutlined,
+  SafetyCertificateOutlined,
   StopOutlined
 } from '@ant-design/icons';
 import { api } from '../../api/client';
+import { sqlKernelApi } from '../../api/sqlKernelClient';
 import { useApp } from '../../contexts/AppContext';
 import type { ReleasePipeline, ReleaseStage } from '../../types/api';
 import { AssetSelect } from '../AssetSelect';
@@ -50,6 +52,40 @@ export const ReleasePipelinePanel: React.FC<ReleasePipelinePanelProps> = ({ onOp
   const [createOpen, setCreateOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [advancingId, setAdvancingId] = useState<string | null>(null);
+  const [gateCheckingId, setGateCheckingId] = useState<string | null>(null);
+  const [gateResults, setGateResults] = useState<Record<string, { ok: boolean; errors: number; warnings: number; engine: string; targetEnv: string }>>({});
+
+  const handlePreAdvanceGateCheck = async (rp: ReleasePipeline) => {
+    const nextStage = rp.stages[Math.min(rp.curStage, rp.stages.length - 1)];
+    if (!nextStage) return;
+    setGateCheckingId(rp.id);
+    try {
+      const lint = await sqlKernelApi.lint({
+        dialect: 'postgresql',
+        sql: rp.sqlScript,
+        envTier: nextStage.envTier || 'prod'
+      });
+      setGateResults((prev) => ({
+        ...prev,
+        [rp.id]: {
+          ok: !lint.blocked && lint.errorCount === 0,
+          errors: lint.errorCount,
+          warnings: lint.warningCount,
+          engine: lint.engine,
+          targetEnv: nextStage.envTier || 'prod'
+        }
+      }));
+      if (lint.blocked || lint.errorCount > 0) {
+        message.warning(`门禁预检发现 ${lint.errorCount} 条阻断级问题，请复核后再推进`);
+      } else {
+        message.success(`推进前门禁预检通过（告警 ${lint.warningCount} 条）`);
+      }
+    } catch (err) {
+      showErrorModal({ key: 'release-gate-err', title: '执行推进前门禁预检失败', error: err });
+    } finally {
+      setGateCheckingId(null);
+    }
+  };
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -216,6 +252,14 @@ export const ReleasePipelinePanel: React.FC<ReleasePipelinePanelProps> = ({ onOp
                     <>
                       <Button
                         size="small"
+                        icon={<SafetyCertificateOutlined />}
+                        loading={gateCheckingId === rp.id}
+                        onClick={() => void handlePreAdvanceGateCheck(rp)}
+                      >
+                        门禁预检
+                      </Button>
+                      <Button
+                        size="small"
                         type="primary"
                         icon={<RocketOutlined />}
                         loading={advancingId === rp.id}
@@ -239,6 +283,13 @@ export const ReleasePipelinePanel: React.FC<ReleasePipelinePanelProps> = ({ onOp
                   <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                     {rp.description}
                   </Typography.Text>
+                )}
+                {gateResults[rp.id] && (
+                  <Alert
+                    type={gateResults[rp.id].ok ? 'success' : 'warning'}
+                    showIcon
+                    message={`推进前门禁（${gateResults[rp.id].targetEnv.toUpperCase()} · ${gateResults[rp.id].engine === 'quesail_sql_c' ? 'C++ 内核' : 'Go 规则'}）：阻断 ${gateResults[rp.id].errors} · 告警 ${gateResults[rp.id].warnings}`}
+                  />
                 )}
                 <Steps
                   size="small"

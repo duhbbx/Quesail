@@ -1,12 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Card, Form, Input, Space, Tag, Typography, message } from 'antd';
-import { SafetyCertificateOutlined } from '@ant-design/icons';
+import { Alert, Button, Card, Form, Input, Segmented, Space, Table, Tag, Typography, message } from 'antd';
+import { KeyOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
 import { api } from '../api/client';
 import type { MfaSetupResponse, MfaStatusResponse } from '../types/api';
 import { PreferencesPanel } from '../components/admin/PreferencesPanel';
 import { showErrorModal } from '../components/ErrorDialog';
+import { KEYMAP_PRESETS, getKeymapPreset, setKeymapPreset, type KeymapPresetId } from '../utils/keymapPresets';
+import { useI18n } from '../i18n';
 
 export const PreferencesPage: React.FC = () => {
+  const { t } = useI18n();
+  const [keymapId, setKeymapId] = useState<KeymapPresetId>(() => getKeymapPreset());
   const [mfaStatus, setMfaStatus] = useState<MfaStatusResponse | null>(null);
   const [mfaSetup, setMfaSetup] = useState<MfaSetupResponse | null>(null);
   const [mfaCode, setMfaCode] = useState('');
@@ -34,8 +38,56 @@ export const PreferencesPage: React.FC = () => {
         size="small"
         title={
           <Space size={8}>
+            <KeyOutlined />
+            <span>{t('pref.keymapTitle')}</span>
+            <Tag color="blue">{KEYMAP_PRESETS[keymapId].label}</Tag>
+          </Space>
+        }
+        extra={
+          <Segmented
+            size="small"
+            value={keymapId}
+            onChange={(val) => {
+              const next = val as KeymapPresetId;
+              setKeymapId(next);
+              setKeymapPreset(next);
+              message.success(`已切换为 ${KEYMAP_PRESETS[next].label} 快捷键方案`);
+            }}
+            options={Object.values(KEYMAP_PRESETS).map((p) => ({ value: p.id, label: p.label }))}
+          />
+        }
+      >
+        <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 10 }}>
+          {KEYMAP_PRESETS[keymapId].description}（保存于当前浏览器并即时生效于已打开的 SQL 编辑器）
+        </Typography.Paragraph>
+        <Table
+          size="small"
+          pagination={false}
+          rowKey="action"
+          dataSource={[
+            { action: '运行查询 / 选中语句', shortcut: KEYMAP_PRESETS[keymapId].run },
+            { action: '格式化 SQL', shortcut: KEYMAP_PRESETS[keymapId].format },
+            { action: '切换单行注释', shortcut: KEYMAP_PRESETS[keymapId].comment },
+            { action: '向下复制当前行', shortcut: KEYMAP_PRESETS[keymapId].duplicateLine },
+            { action: '跳转到对象定义', shortcut: KEYMAP_PRESETS[keymapId].gotoDef }
+          ]}
+          columns={[
+            { title: '操作', dataIndex: 'action' },
+            {
+              title: '快捷键',
+              dataIndex: 'shortcut',
+              render: (v: string) => <Tag className="qs-mono">{v}</Tag>
+            }
+          ]}
+        />
+      </Card>
+
+      <Card
+        size="small"
+        title={
+          <Space size={8}>
             <SafetyCertificateOutlined />
-            <span>个人 MFA 二次验证（TOTP 身份认证器）</span>
+            <span>{t('pref.mfaTitle')}</span>
             <Tag color={mfaStatus?.enabled ? 'green' : 'default'}>
               {mfaStatus?.enabled ? '已启用' : '未启用'}
             </Tag>

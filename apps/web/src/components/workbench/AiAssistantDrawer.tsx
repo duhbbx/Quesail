@@ -34,6 +34,7 @@ import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { showErrorModal } from '../ErrorDialog';
 import { AiComposerBox, type AiAttachedFile, type AiComposerOperation } from './AiComposerBox';
 import { AiMessageRenderer, SqlDiffPreview } from './AiMessageRenderer';
+import { AiRunbookAgentTab } from './AiRunbookAgentTab';
 
 interface ChatMsg {
   id: string;
@@ -164,6 +165,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   messagesRef.current = messages;
   const chatListRef = useRef<HTMLDivElement | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [runbookOpen, setRunbookOpen] = useState(false);
 
   useEffect(() => {
     const el = chatListRef.current;
@@ -636,6 +638,16 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
         )}
 
         {/* Chat History */}
+        <div style={{ display: 'flex', justifyContent: 'flex-end', flexShrink: 0 }}>
+          <Button size="small" type="link" style={{ padding: '0 4px' }} onClick={() => setRunbookOpen((v) => !v)}>
+            {runbookOpen ? '返回对话' : '排障剧本 (Runbook)'}
+          </Button>
+        </div>
+        {runbookOpen ? (
+          <div style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
+            <AiRunbookAgentTab assetId={asset?.id} currentSql={currentSql} onSubmitDraftTicket={onCreateTicket} />
+          </div>
+        ) : (
         <div ref={chatListRef} style={{ flex: 1, minHeight: 0, overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 8, paddingRight: 2 }}>
           {messages.map((m) => (
             <div
@@ -854,6 +866,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
             </div>
           ))}
         </div>
+        )}
 
         {/* Desktop-aligned Prompt Composer */}
         <AiComposerBox

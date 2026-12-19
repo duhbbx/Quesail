@@ -784,3 +784,18 @@ export const sqlKernelClient = {
     });
   }
 };
+
+export { sqlKernelApi, applyUtf8TextEdits } from './sqlKernelApi';
+export type {
+  SqlKernelStatus,
+  SqlTextEdit,
+  SqlQuickFix,
+  CustomLintPackResponse,
+  ExplainFeedbackFinding,
+  ExplainFeedbackResponse,
+  ObjectUsageItem,
+  FindUsagesResponse,
+  LocalAnalyticsTablePayload,
+  LocalAnalyticsQueryResponse,
+  RedisSlowlogItem,
+} from './sqlKernelApi';

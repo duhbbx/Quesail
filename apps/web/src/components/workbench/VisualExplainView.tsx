@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Alert,
+  Button,
   Card,
   Descriptions,
   Empty,
@@ -10,19 +11,25 @@ import {
   Statistic,
   Table,
   Tag,
-  Typography
+  Typography,
+  message
 } from 'antd';
 import {
   ApartmentOutlined,
   ExclamationCircleOutlined,
+  ThunderboltOutlined,
   WarningOutlined
 } from '@ant-design/icons';
+import { sqlKernelApi, type ExplainFeedbackResponse } from '../../api/sqlKernelClient';
 import { useApp } from '../../contexts/AppContext';
 import type { ExplainPlanNode, ExplainResponse } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 
 interface VisualExplainViewProps {
   result: ExplainResponse | null;
+  sql?: string;
+  dialect?: string;
+  onApplySql?: (sql: string) => void;
 }
 
 interface FlatPlanRow extends ExplainPlanNode {
@@ -41,8 +48,29 @@ function flattenPlanNodes(nodes: ExplainPlanNode[] | undefined, depth = 0): Flat
   return out;
 }
 
-export const VisualExplainView: React.FC<VisualExplainViewProps> = ({ result }) => {
+export const VisualExplainView: React.FC<VisualExplainViewProps> = ({ result, sql, dialect, onApplySql }) => {
   const { themeSpec } = useApp();
+  const [calibrating, setCalibrating] = useState(false);
+  const [feedback, setFeedback] = useState<ExplainFeedbackResponse | null>(null);
+  const [feedbackError, setFeedbackError] = useState<string>('');
+
+  const runCalibration = async () => {
+    if (!result?.rawPlan) return;
+    setCalibrating(true);
+    setFeedbackError('');
+    try {
+      const resp = await sqlKernelApi.explainFeedback({
+        dialect: dialect || 'postgresql',
+        sql: sql || '',
+        explainText: result.rawPlan
+      });
+      setFeedback(resp);
+    } catch (err) {
+      setFeedbackError(err instanceof Error ? err.message : '原生 SQL 内核暂不可用，无法执行校准分析');
+    } finally {
+      setCalibrating(false);
+    }
+  };
   const c = themeSpec.colors;
 
   const [viewMode, setViewMode] = useState<'tree' | 'table' | 'raw'>('tree');
@@ -226,6 +254,105 @@ export const VisualExplainView: React.FC<VisualExplainViewProps> = ({ result }) 
       {(result.warnings || []).map((w, i) => (
         <Alert key={i} type="warning" showIcon message={w} />
       ))}
+
+      <Card
+        size="small"
+        title={
+          <Space size={6}>
+            <ThunderboltOutlined style={{ color: c.accent }} />
+            <span>C++ 优化器 EXPLAIN ANALYZE 校准诊断</span>
+            {feedback?.calibratedNodes ? (
+              <Tag color="blue">已校准 {feedback.calibratedNodes} 个算子</Tag>
+            ) : null}
+          </Space>
+        }
+        extra={
+          <Button
+            size="small"
+            icon={<ThunderboltOutlined />}
+            loading={calibrating}
+            onClick={() => void runCalibration()}
+          >
+            运行校准分析
+          </Button>
+        }
+      >
+        {feedbackError ? (
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            {feedbackError}
+          </Typography.Text>
+        ) : !feedback ? (
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            点击「运行校准分析」，由 C++ `libquesail_sql_c` 对比预估与实际行数偏差并生成索引 / ANALYZE 建议。
+          </Typography.Text>
+        ) : (
+          <Space direction="vertical" size={8} style={{ width: '100%' }}>
+            <Space wrap size={8}>
+              <Tag color={feedback.parsed ? 'green' : 'default'}>
+                {feedback.parsed ? '计划已解析' : '未识别标准计划格式'}
+              </Tag>
+              {feedback.hasActualStats && <Tag color="cyan">含实际运行统计</Tag>}
+              {typeof feedback.beforeCost === 'number' && typeof feedback.afterCost === 'number' && (
+                <Tag color="blue">
+                  代价校准：{feedback.beforeCost.toFixed(1)} → {feedback.afterCost.toFixed(1)}
+                </Tag>
+              )}
+              {feedback.joinFeedbackCount > 0 && <Tag>Join 反馈：{feedback.joinFeedbackCount}</Tag>}
+            </Space>
+            {feedback.summary && <Alert type="info" showIcon message={feedback.summary} />}
+            {(feedback.findings || []).map((f, idx) => (
+              <div
+                key={idx}
+                style={{
+                  padding: '6px 10px',
+                  borderRadius: 6,
+                  background: c.bgCanvas,
+                  border: `1px solid ${c.borderSubtle}`,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8
+                }}
+              >
+                <Space direction="vertical" size={2} style={{ minWidth: 0, flex: 1 }}>
+                  <Space size={6} wrap>
+                    <Tag color={f.severity === 'error' || f.severity === 'high' ? 'red' : 'orange'}>
+                      {f.severity || 'hint'}
+                    </Tag>
+                    <Typography.Text strong style={{ fontSize: 12 }}>
+                      {f.title || f.ruleId || f.node || '偏差提示'}
+                    </Typography.Text>
+                    {typeof f.estimatedRows === 'number' && typeof f.actualRows === 'number' && (
+                      <Tag className="qs-mono">
+                        est={f.estimatedRows} / act={f.actualRows}
+                      </Tag>
+                    )}
+                  </Space>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    {f.message || f.recommendation || JSON.stringify(f)}
+                  </Typography.Text>
+                </Space>
+                {f.suggestedSql && (
+                  <Button
+                    size="small"
+                    type="link"
+                    onClick={() => {
+                      if (onApplySql) {
+                        onApplySql(String(f.suggestedSql));
+                      } else {
+                        void navigator.clipboard?.writeText(String(f.suggestedSql));
+                        message.success('已复制建议 SQL');
+                      }
+                    }}
+                  >
+                    {onApplySql ? '插入 SQL' : '复制 SQL'}
+                  </Button>
+                )}
+              </div>
+            ))}
+          </Space>
+        )}
+      </Card>
 
       {viewMode === 'tree' && (
         <div style={{ display: 'grid', gridTemplateColumns: activeNode ? 'minmax(0, 1.8fr) minmax(260px, 1fr)' : '1fr', gap: 10 }}>

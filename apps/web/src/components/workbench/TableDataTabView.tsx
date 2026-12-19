@@ -36,6 +36,7 @@ import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { CellInspectorDrawer } from './CellInspectorDrawer';
 import { WideTableColumnBar } from './WideTableColumnBar';
 import { TableImportWizardModal } from './TableImportWizardModal';
+import { FkPreviewPopover } from './FkPreviewPopover';
 import type { InspectedCellPayload } from './workbenchTypes';
 import { showErrorModal } from '../ErrorDialog';
 import { formatQualifiedSqlName, quoteSqlIdentifier } from '../../utils/sqlIdentifiers';
@@ -1092,17 +1093,7 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
                                 )}
                               </span>
                               {fkInfo && val !== null && val !== undefined && (
-                                <Space size={4} style={{ flexShrink: 0 }}>
-                                  <Tooltip title={`外键跳转 ${fkInfo.fk.refTable} (${fkInfo.refCol} = ${String(val)})`}>
-                                    <LinkOutlined
-                                      style={{ color: themeSpec.colors.accent, fontSize: 12, cursor: 'pointer' }}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleNavigateForeignKey(fkInfo, val);
-                                      }}
-                                    />
-                                  </Tooltip>
-                                </Space>
+                                <FkPreviewPopover asset={asset} database={database} schema={schema} fk={fkInfo.fk} refCol={fkInfo.refCol} value={String(val)} onJumpFullTable={() => handleNavigateForeignKey(fkInfo, val)} />
                               )}
                             </div>
                           </Dropdown>

@@ -56,6 +56,11 @@ func (s *Server) handleSQLKernelLint(w http.ResponseWriter, r *http.Request) {
 		if rulePack == "" && len(body.LintConfig) == 0 && strings.TrimSpace(body.LintConfigYAML) == "" && strings.TrimSpace(body.CustomRulesRaw) == "" && len(body.CustomRules) == 0 {
 			rulePack = s.activeTeamRulePackContent(r.Context())
 		}
+		if rulePack == "" && strings.TrimSpace(body.LintConfigYAML) == "" && len(body.LintConfig) == 0 && len(body.CustomRules) == 0 {
+			if pack := s.loadCustomLintPack(r.Context()); pack.Enabled && strings.TrimSpace(pack.YAMLText) != "" {
+				body.LintConfigYAML = pack.YAMLText
+			}
+		}
 		resp, err := k.LintWithRulePack(body.LintRequest, rulePack)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "sql_kernel_error", err.Error())

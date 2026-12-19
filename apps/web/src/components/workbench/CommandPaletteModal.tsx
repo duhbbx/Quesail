@@ -57,6 +57,15 @@ interface CommandPaletteModalProps {
       | 'migration'
       | 'data_tasks'
       | 'nosql_mq'
+      | 'sql_notebook'
+      | 'local_file_analytics'
+      | 'bi_reports'
+      | 'datalake_browser'
+      | 'olap_ops'
+      | 'online_ddl'
+      | 'data_catalog'
+      | 'data_quality'
+      | 'schema_time_machine'
   ) => void;
   onOpenSshOps?: () => void;
   onOpenAi?: () => void;
@@ -196,6 +205,70 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           subtitle: '统一巡检集群状态、索引与配置中心元数据',
           icon: <RadarChartOutlined style={{ color: themeSpec.colors.accent }} />,
           run: () => onOpenTool('infra_browser')
+        },
+        {
+          id: 'tool-sql-notebook',
+          category: '研发与分析',
+          title: '打开 SQL 笔记本',
+          subtitle: 'Markdown + 多 SQL Cell 交互式复盘与报告导出',
+          icon: <CodeOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('sql_notebook')
+        },
+        {
+          id: 'tool-local-file-analytics',
+          category: '研发与分析',
+          title: '打开本地文件 SQL 分析',
+          subtitle: '拖入 CSV / TSV / JSON 执行只读内存 SQL 关联分析',
+          icon: <TableOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('local_file_analytics')
+        },
+        {
+          id: 'tool-bi-reports',
+          category: '研发与分析',
+          title: '打开轻报表与 BI 看板',
+          subtitle: '参数化单图报表与 AI 生成多卡片仪表盘',
+          icon: <RadarChartOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('bi_reports')
+        },
+        {
+          id: 'tool-datalake',
+          category: '多模数据源',
+          title: '打开 S3 / MinIO 数据湖查询',
+          subtitle: '对象存储浏览与 DuckDB 零导入 Parquet/CSV 查询',
+          icon: <CloudServerOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('datalake_browser')
+        },
+        {
+          id: 'tool-olap-ops',
+          category: '多模数据源',
+          title: '打开 OLAP 运维面板 (ClickHouse / Doris / StarRocks)',
+          subtitle: '分区副本、Merge 队列、物化视图与导入作业监控',
+          icon: <RadarChartOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('olap_ops')
+        },
+        {
+          id: 'tool-data-catalog',
+          category: '治理与质量',
+          title: '打开数据资产目录与业务词典 (Wiki)',
+          subtitle: '按业务语义（如「实付金额」）搜索物理表列与负责人',
+          icon: <BookOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('data_catalog')
+        },
+        {
+          id: 'tool-data-quality',
+          category: '治理与质量',
+          title: '打开数据质量监控 (DQC)',
+          subtitle: '配置非空率、主键唯一、行数波动与 T-1 准时性断言',
+          icon: <ExperimentOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('data_quality')
+        },
+        {
+          id: 'tool-schema-tm',
+          category: '治理与质量',
+          title: '打开 Schema 变更时光机',
+          subtitle: '历史 DDL 快照时间轴、任意版本 Diff 与回滚 DDL 生成',
+          icon: <DiffOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('schema_time_machine')
         }
       );
     }

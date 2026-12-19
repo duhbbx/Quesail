@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Alert, Button, Checkbox, Drawer, Dropdown, Empty, Input, Modal, Popover, Segmented, Select, Space, Statistic, Table, Tabs, Tag, Tooltip, Typography, message } from 'antd';
+import { Alert, Button, Checkbox, Drawer, Dropdown, Empty, Input, Modal, Popover, Segmented, Select, Space, Table, Tabs, Tag, Tooltip, Typography, message } from 'antd';
 import type { MenuProps, TabsProps } from 'antd';
 import { ApartmentOutlined, BarChartOutlined, BugOutlined, CaretRightOutlined, CloseOutlined, CodeOutlined, CopyOutlined, DatabaseOutlined, DiffOutlined, DownloadOutlined, EyeOutlined, FilterOutlined, LeftOutlined, PushpinOutlined, RightOutlined, StopOutlined, SwapOutlined, SyncOutlined, ThunderboltOutlined, UnorderedListOutlined } from '@ant-design/icons';
 import { api } from '../../api/client';
@@ -39,6 +39,11 @@ import { saveQueryItem } from './queryLibraryStore';
 import { SplitPane } from './SplitPane';
 import type { InspectedCellPayload } from './workbenchTypes';
 import { showErrorModal } from '../ErrorDialog';
+import { sqlKernelApi, type SqlKernelLintResponse } from '../../api/sqlKernelClient';
+import { QueryOptimizerDrawer } from './QueryOptimizerDrawer';
+import { isMutatingSqlStatement, SQL_SNIPPETS } from './QueryTabHelpers';
+import { SqlKernelDiagnosticsBar } from './SqlKernelDiagnosticsBar';
+import { SqlReferenceSplitPane } from './SqlReferenceSplitPane';
 
 interface QueryTabViewProps {
   tabKey: string;
@@ -61,41 +66,6 @@ interface QueryTabViewProps {
   onOpenDedicatedWorkbench?: (asset: AssetItem, database?: string) => void;
   onAskAiFix?: (errorText: string, sql: string) => void;
 }
-
-function isMutatingSqlStatement(sqlText: string): boolean {
-  const stripped = sqlText
-    .replace(/^\s*(?:--[^\n]*\n|\/\*[\s\S]*?\*\/\s*)*/g, '')
-    .trim();
-  return /^(INSERT|UPDATE|DELETE|MERGE|REPLACE|UPSERT|CREATE|ALTER|DROP|TRUNCATE|RENAME)\b/i.test(stripped);
-}
-
-const SQL_SNIPPETS: Array<{ key: string; label: string; sql: string }> = [
-  {
-    key: 'select',
-    label: 'SELECT 分页查询',
-    sql: 'SELECT id, order_no, status, amount_cents, created_at\nFROM public.orders\nWHERE status = \'PAID\'\nORDER BY id DESC\nLIMIT 100;'
-  },
-  {
-    key: 'join',
-    label: 'JOIN 关联查询',
-    sql: 'SELECT o.id, o.order_no, o.amount_cents, c.full_name, c.phone\nFROM public.orders o\nINNER JOIN public.customers c ON c.id = o.user_id\nORDER BY o.id DESC\nLIMIT 100;'
-  },
-  {
-    key: 'cte',
-    label: 'CTE (WITH) 聚合统计',
-    sql: 'WITH daily_orders AS (\n  SELECT date_trunc(\'day\', created_at) AS biz_day, status, amount_cents\n  FROM public.orders\n)\nSELECT biz_day, status, COUNT(*) AS cnt, SUM(amount_cents) AS gmv_cents\nFROM daily_orders\nGROUP BY biz_day, status\nORDER BY biz_day DESC;'
-  },
-  {
-    key: 'create_table',
-    label: 'CREATE TABLE 建表模板',
-    sql: 'CREATE TABLE public.example_audit (\n  id BIGINT PRIMARY KEY,\n  biz_key VARCHAR(64) NOT NULL,\n  payload JSONB,\n  created_at TIMESTAMPTZ NOT NULL DEFAULT now()\n);'
-  },
-  {
-    key: 'explain',
-    label: 'EXPLAIN ANALYZE 模板',
-    sql: 'EXPLAIN (ANALYZE, BUFFERS)\nSELECT id, order_no, status\nFROM public.orders\nWHERE status = \'PAID\'\nLIMIT 100;'
-  }
-];
 
 export const QueryTabView: React.FC<QueryTabViewProps> = ({
   tabKey,
@@ -126,6 +96,10 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
 
   const [selectedSql, setSelectedSql] = useState('');
   const [cursorOffset, setCursorOffset] = useState(0);
+  const [splitRefOpen, setSplitRefOpen] = useState(false);
+  const [splitRefSql, setSplitRefSql] = useState('');
+  const [kernelLintRes, setKernelLintRes] = useState<SqlKernelLintResponse | null>(null);
+  const [kernelLinting, setKernelLinting] = useState(false);
   const [running, setRunning] = useState(false);
   const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
   const cancelledRef = useRef(false);
@@ -1479,7 +1453,12 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           <Empty description="点击工具栏「EXPLAIN」生成可视化执行计划" />
         </div>
       ) : (
-        <VisualExplainView result={explainResult} />
+        <VisualExplainView
+          result={explainResult}
+          sql={selectedSql.trim() || sql}
+          dialect={asset?.driverKey}
+          onApplySql={(nextSql) => onChangeSql(sql ? `${sql}\n\n${nextSql}` : nextSql)}
+        />
       )
     });
 
@@ -1533,7 +1512,15 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           <span>图表</span>
         </Space>
       ),
-      children: <ResultChartView resultSet={activeResultSet} />
+      children: (
+        <ResultChartView
+          resultSet={activeResultSet}
+          assetId={asset?.id}
+          database={database || asset?.dbName}
+          schema={schema}
+          sql={selectedSql.trim() || sql}
+        />
+      )
     });
 
     return items;
@@ -1863,6 +1850,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
             onSelectionChange={setSelectedSql}
             onCursorChange={(pos) => setCursorOffset(pos.offset)}
             onRunShortcut={() => void handleRun(selectedSql.trim() ? 'selection' : 'all')}
+            onFormatShortcut={() => void handleFormatCpp()}
             onRequestCompletions={handleRequestCompletions}
             onLookupSymbol={handleLookupSymbol}
             onGotoSymbol={onGotoSymbol}
@@ -1875,7 +1863,32 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
             flat
           />
         </div>
+        {splitRefOpen && (
+          <div style={{ width: '44%', minWidth: 260, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+            <SqlReferenceSplitPane
+              leftSql={sql}
+              referenceSql={splitRefSql}
+              onChangeReferenceSql={setSplitRefSql}
+              onSwapToLeft={(ref) => {
+                setSplitRefSql(sql);
+                onChangeSql(ref);
+              }}
+              onClose={() => setSplitRefOpen(false)}
+              dialect={asset?.driverKey}
+              presetSources={SQL_SNIPPETS.map((s) => ({ key: s.key, label: s.label, sql: s.sql }))}
+            />
+          </div>
+        )}
       </div>
+      <SqlKernelDiagnosticsBar
+        result={kernelLintRes}
+        getCurrentSql={() => sql}
+        onApplyQuickFix={(nextSql, title) => {
+          onChangeSql(nextSql);
+          message.success(`已应用快速修复：${title}`);
+        }}
+        onClose={() => setKernelLintRes(null)}
+      />
 
       {/* Live Diagnostics Status Bar */}
       <div
@@ -1928,6 +1941,42 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           )}
         </Space>
         <Space size={6} style={{ flexShrink: 0 }}>
+          <Tooltip title="调用 C++ SQL 内核执行深度 Lint 与 Quick-Fix 检查">
+            <Button
+              size="small"
+              type="text"
+              loading={kernelLinting}
+              style={{ padding: '0 6px', height: 20, fontSize: 11.5 }}
+              onClick={async () => {
+                setKernelLinting(true);
+                try {
+                  const res = await sqlKernelApi.lint({
+                    dialect: asset?.driverKey || 'postgresql',
+                    sql,
+                    envTier: asset?.envTier || 'dev'
+                  });
+                  setKernelLintRes(res);
+                } catch (err) {
+                  showErrorModal({ key: 'kernel-lint-err', title: '内核深度检查失败', error: err, asset });
+                } finally {
+                  setKernelLinting(false);
+                }
+              }}
+            >
+              内核检查
+            </Button>
+          </Tooltip>
+          <Button
+            size="small"
+            type="text"
+            style={{ padding: '0 6px', height: 20, fontSize: 11.5 }}
+            onClick={() => {
+              if (!splitRefOpen && !splitRefSql) setSplitRefSql(sql);
+              setSplitRefOpen((v) => !v);
+            }}
+          >
+            {splitRefOpen ? '关闭对照' : '分屏对照'}
+          </Button>
           <Tooltip title="选中 SQL 或全文内联 AI 改写 (⌘/Ctrl+K)">
             <Button size="small" type="text" icon={<ThunderboltOutlined />} style={{ padding: '0 6px', height: 20, fontSize: 11.5 }} onClick={() => setInlineAiOpen(true)}>
               AI 改写
@@ -2252,125 +2301,13 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         </Space>
       </Modal>
 
-      {/* C++ SQL Optimizer Drawer */}
-      <Drawer
-        title="C++ 代价优化器与执行计划建议"
-        width={680}
+      <QueryOptimizerDrawer
         open={optimizerOpen}
         onClose={() => setOptimizerOpen(false)}
-      >
-        {optimizing ? (
-          <Typography.Text type="secondary">正在调用 C++ 查询优化器分析逻辑与物理代价</Typography.Text>
-        ) : optimizeResult ? (
-          <Space direction="vertical" style={{ width: '100%' }} size={14}>
-            <Space wrap size={16}>
-              <Statistic title="基线代价 (Baseline)" value={optimizeResult.baselineCost} precision={2} />
-              <Statistic
-                title="优化后代价 (Best)"
-                value={optimizeResult.bestCost}
-                precision={2}
-                valueStyle={{ color: themeSpec.colors.success }}
-              />
-              <Statistic
-                title="优化耗时"
-                value={optimizeResult.elapsedMs}
-                suffix="ms"
-              />
-              {optimizeResult.baselineCost > 0 && (
-                <Statistic
-                  title="代价降幅"
-                  value={Math.max(
-                    0,
-                    ((optimizeResult.baselineCost - optimizeResult.bestCost) / optimizeResult.baselineCost) * 100
-                  )}
-                  precision={1}
-                  suffix="%"
-                  valueStyle={{ color: themeSpec.colors.accent }}
-                />
-              )}
-            </Space>
-
-            {optimizeResult.rulesApplied.length > 0 && (
-              <div>
-                <Typography.Text strong>命中优化规则：</Typography.Text>
-                <div style={{ marginTop: 6, display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                  {optimizeResult.rulesApplied.map((r) => (
-                    <Tag key={r} color="blue" style={{ margin: 0 }}>
-                      {r}
-                    </Tag>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div>
-              <Typography.Text strong>优化建议明细 ({optimizeResult.advice.length})</Typography.Text>
-              <Space direction="vertical" style={{ width: '100%', marginTop: 6 }} size={8}>
-                {optimizeResult.advice.length === 0 ? (
-                  <Alert type="success" showIcon message="当前 SQL 逻辑计划已较优，暂无额外改写建议" />
-                ) : (
-                  optimizeResult.advice.map((adv, idx) => (
-                    <div
-                      key={idx}
-                      style={{
-                        padding: 10,
-                        borderRadius: 6,
-                        border: `1px solid ${themeSpec.colors.borderSubtle}`,
-                        background: themeSpec.colors.bgSubtle
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                        <Typography.Text strong>{adv.title}</Typography.Text>
-                        {typeof adv.line === 'number' && adv.line > 0 && (
-                          <Button
-                            size="small"
-                            type="link"
-                            style={{ padding: 0, height: 'auto' }}
-                            onClick={() => {
-                              jumpEditorTo(adv.line!);
-                              setOptimizerOpen(false);
-                            }}
-                          >
-                            定位 L{adv.line}
-                          </Button>
-                        )}
-                      </div>
-                      <Typography.Text type="secondary" style={{ fontSize: 12.5, display: 'block', marginTop: 4 }}>
-                        {adv.detail}
-                      </Typography.Text>
-                    </div>
-                  ))
-                )}
-              </Space>
-            </div>
-
-            {optimizeResult.planReport && (
-              <div>
-                <Typography.Text strong>物理执行计划报告：</Typography.Text>
-                <div style={{ height: 210, marginTop: 6, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-                  <CodeMirrorEditor value={optimizeResult.planReport} language="text" readOnly />
-                </div>
-              </div>
-            )}
-
-            {optimizeResult.diagnostics && optimizeResult.diagnostics.length > 0 && (
-              <div>
-                <Typography.Text strong>伴随诊断：</Typography.Text>
-                <Space direction="vertical" style={{ width: '100%', marginTop: 6 }} size={4}>
-                  {optimizeResult.diagnostics.map((d, i) => (
-                    <Alert
-                      key={i}
-                      type={d.severity === 'error' ? 'error' : d.severity === 'warning' ? 'warning' : 'info'}
-                      showIcon
-                      message={`L${d.line}: ${d.message}`}
-                    />
-                  ))}
-                </Space>
-              </div>
-            )}
-          </Space>
-        ) : null}
-      </Drawer>
+        optimizing={optimizing}
+        optimizeResult={optimizeResult}
+        onJumpToLine={jumpEditorTo}
+      />
 
       {/* Dialect Converter Modal */}
       <Modal

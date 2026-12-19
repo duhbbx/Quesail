@@ -18,6 +18,7 @@ const AuditPage = lazy(() => import('./pages/AuditPage').then((m) => ({ default:
 const AdminPage = lazy(() => import('./pages/AdminPage').then((m) => ({ default: m.AdminPage })));
 const PreferencesPage = lazy(() => import('./pages/PreferencesPage').then((m) => ({ default: m.PreferencesPage })));
 const ShareSnapshotPage = lazy(() => import('./pages/ShareSnapshotPage').then((m) => ({ default: m.ShareSnapshotPage })));
+const MobileTicketApprovePage = lazy(() => import('./pages/MobileTicketApprovePage').then((m) => ({ default: m.MobileTicketApprovePage })));
 
 const RouteFallback: React.FC = () => (
   <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 32 }}>
@@ -111,6 +112,8 @@ const ThemedRouter: React.FC = () => {
         <Routes>
           <Route path="/login" element={<LoginPage />} />
           <Route path="/bootstrap" element={<BootstrapPage />} />
+          <Route path="/m/tickets" element={<RequireAuth><MobileTicketApprovePage /></RequireAuth>} />
+          <Route path="/m/tickets/:ticketId" element={<RequireAuth><MobileTicketApprovePage /></RequireAuth>} />
           <Route
             path="/"
             element={
