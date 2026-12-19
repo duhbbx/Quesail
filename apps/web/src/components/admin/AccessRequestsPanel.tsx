@@ -18,8 +18,7 @@ import { CheckOutlined, CloseOutlined, DeleteOutlined, PlusOutlined, ReloadOutli
 import { api } from '../../api/client';
 import { realtimeEvents } from '../../api/realtime';
 import type { AssetItem, DBAccessRequest } from '../../types/api';
-import { DbDriverIcon } from '../DbDriverIcon';
-import { EnvBadge } from '../EnvBadge';
+import { AssetSelect, filterTextOption } from '../AssetSelect';
 import { showErrorModal } from '../ErrorDialog';
 
 
@@ -347,9 +346,9 @@ export const AccessRequestsPanel: React.FC<AccessRequestsPanelProps> = ({ assets
                   }
                 >
                   <Space wrap size={10} style={{ width: '100%' }}>
-                    <Select
-                      showSearch
-                      optionFilterProp="label"
+                    <AssetSelect
+                      assets={assets}
+                      showEnvBadge
                       placeholder="选择数据源 / 主机资产"
                       style={{ width: 250 }}
                       value={row.assetId || undefined}
@@ -371,22 +370,12 @@ export const AccessRequestsPanel: React.FC<AccessRequestsPanelProps> = ({ assets
                         }
                         void preloadAssetSchema(val);
                       }}
-                      options={assets.map((a) => ({
-                        value: a.id,
-                        label: `[${a.envTier.toUpperCase()}] ${a.assetName} (${a.driverKey})`,
-                        node: (
-                          <Space size={6}>
-                            <DbDriverIcon driverKey={a.driverKey} assetKind={a.assetKind} size={14} />
-                            <EnvBadge env={a.envTier} />
-                            <span>{a.assetName}</span>
-                          </Space>
-                        )
-                      }))}
                     />
 
                     <AutoComplete
                       style={{ width: 150 }}
                       placeholder="数据库 (*)"
+                      filterOption={filterTextOption}
                       value={row.databaseName}
                       onChange={(val) =>
                         setGrantRows((prev) =>
@@ -402,6 +391,7 @@ export const AccessRequestsPanel: React.FC<AccessRequestsPanelProps> = ({ assets
                     <AutoComplete
                       style={{ width: 140 }}
                       placeholder="Schema (*)"
+                      filterOption={filterTextOption}
                       value={row.schemaName}
                       onChange={(val) =>
                         setGrantRows((prev) =>

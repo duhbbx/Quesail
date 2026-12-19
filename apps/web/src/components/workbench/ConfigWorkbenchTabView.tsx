@@ -32,6 +32,7 @@ import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, InfraInspectResponse, QueryResultResponse } from '../../types/api';
 import { canWriteAssetDirectly, resolveEngineFamily } from '../../utils/engineProfiles';
+import { AssetSelect, filterTextOption } from '../AssetSelect';
 import { CodeMirrorEditor, type CodeLanguage } from '../CodeMirrorEditor';
 import { EnvBadge } from '../EnvBadge';
 import { showErrorModal } from '../ErrorDialog';
@@ -797,16 +798,7 @@ export const ConfigWorkbenchTabView: React.FC<ConfigWorkbenchTabViewProps> = ({
         >
           <Space wrap size={8}>
             <ApartmentOutlined style={{ color: c.accent }} />
-            <Select
-              size="small"
-              style={{ width: 250 }}
-              value={targetAsset.id}
-              onChange={setSelectedAssetId}
-              options={candidateAssets.map((a) => ({
-                value: a.id,
-                label: `${a.assetName} (${a.driverKey})`
-              }))}
-            />
+            <AssetSelect assets={candidateAssets} showEnv={false} size="small" style={{ width: 250 }} value={targetAsset.id} onChange={setSelectedAssetId} />
             <EnvBadge env={targetAsset.envTier} />
             <Tag color="blue" style={{ margin: 0 }}>
               {engine.toUpperCase()}
@@ -814,6 +806,8 @@ export const ConfigWorkbenchTabView: React.FC<ConfigWorkbenchTabViewProps> = ({
             {engine === 'nacos' && (
               <Select
                 size="small"
+                showSearch
+                filterOption={filterTextOption}
                 style={{ width: 170 }}
                 value={nacosNs}
                 onChange={(v) => {

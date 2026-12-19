@@ -9,6 +9,7 @@ import {
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, SchemaCompareObjectDiff } from '../../types/api';
+import { AssetSelect, filterTextOption } from '../AssetSelect';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { SplitPane } from './SplitPane';
 import { showErrorModal } from '../ErrorDialog';
@@ -239,17 +240,20 @@ export const SchemaCompareTabView: React.FC<SchemaCompareTabViewProps> = ({
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               源库 (基准):
             </Typography.Text>
-            <Select
+            <AssetSelect
+              assets={dbAssets}
+              showEnv={false}
               size="small"
-              style={{ width: 190 }}
+              style={{ width: 200 }}
               value={sourceAssetId}
               onChange={setSourceAssetId}
-              options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.envTier})` }))}
             />
             {sourceDbList.length > 0 && (
               <Select
                 size="small"
-                style={{ width: 120 }}
+                showSearch
+                filterOption={filterTextOption}
+                style={{ width: 130 }}
                 value={sourceDb || undefined}
                 onChange={setSourceDb}
                 placeholder="源库名"
@@ -283,17 +287,20 @@ export const SchemaCompareTabView: React.FC<SchemaCompareTabViewProps> = ({
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               目标库 (待同步):
             </Typography.Text>
-            <Select
+            <AssetSelect
+              assets={dbAssets}
+              showEnv={false}
               size="small"
-              style={{ width: 190 }}
+              style={{ width: 200 }}
               value={targetAssetId}
               onChange={setTargetAssetId}
-              options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.envTier})` }))}
             />
             {targetDbList.length > 0 && (
               <Select
                 size="small"
-                style={{ width: 120 }}
+                showSearch
+                filterOption={filterTextOption}
+                style={{ width: 130 }}
                 value={targetDb || undefined}
                 onChange={setTargetDb}
                 placeholder="目标库名"

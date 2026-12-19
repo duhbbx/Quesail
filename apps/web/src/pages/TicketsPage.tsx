@@ -34,6 +34,7 @@ import type {
   TicketState
 } from '../types/api';
 import { DbDriverIcon } from '../components/DbDriverIcon';
+import { AssetSelect, filterTextOption } from '../components/AssetSelect';
 import { EnvBadge } from '../components/EnvBadge';
 import { CodeMirrorEditor, formatSqlQuick } from '../components/CodeMirrorEditor';
 import { WorkflowGraphCanvas, type RuntimeNodeStatus } from '../components/WorkflowGraphCanvas';
@@ -2705,7 +2706,9 @@ export const TicketsPage: React.FC = () => {
             </Form.Item>
             {createKind !== 'perm_grant' && (
               <Form.Item label="目标资产" style={{ width: 320 }}>
-                <Select
+                <AssetSelect
+                  assets={assets}
+                  showEnvBadge
                   value={createAssetId}
                   onChange={(nextId) => {
                     const nextAsset = assets.find((a) => a.id === nextId);
@@ -2716,17 +2719,6 @@ export const TicketsPage: React.FC = () => {
                     setImpactPreview(null);
                     setObjectDiffsPreview(null);
                   }}
-                  options={assets.map((a) => ({
-                    value: a.id,
-                    label: (
-                      <Space size={6}>
-                        <DbDriverIcon driverKey={a.driverKey} assetKind={a.assetKind} size={14} />
-                        <span>
-                          [{a.envTier.toUpperCase()}] {a.assetName} ({a.driverKey})
-                        </span>
-                      </Space>
-                    )
-                  }))}
                 />
               </Form.Item>
             )}
@@ -2742,6 +2734,7 @@ export const TicketsPage: React.FC = () => {
                     loading={schemaLoading}
                     placeholder="选择或输入数据库"
                     value={createDatabase || undefined}
+                    filterOption={filterTextOption}
                     onSearch={setDbSearch}
                     onChange={(val) => {
                       setCreateDatabase(val || '');
@@ -2761,6 +2754,7 @@ export const TicketsPage: React.FC = () => {
                     loading={schemaLoading}
                     placeholder="选择或输入 Schema"
                     value={createSchema || undefined}
+                    filterOption={filterTextOption}
                     onSearch={setSchemaSearch}
                     onChange={(val) => {
                       setCreateSchema(val || '');

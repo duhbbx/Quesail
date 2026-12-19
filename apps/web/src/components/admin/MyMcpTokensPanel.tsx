@@ -18,6 +18,7 @@ import {
 import { CopyOutlined, KeyOutlined, ReloadOutlined } from '@ant-design/icons';
 import { aiMcpApi, type MCPClientSnippets, type MCPTokenItem } from '../../api/aiMcpClient';
 import { useApp } from '../../contexts/AppContext';
+import { AssetSelect } from '../AssetSelect';
 import { showErrorModal } from '../ErrorDialog';
 
 const PERM_ORDER = ['schema', 'read_only', 'data_write', 'full_access'];
@@ -260,7 +261,7 @@ export const MyMcpTokensPanel: React.FC = () => {
             </Form.Item>
           </div>
           <Form.Item name="allowedAssetIds" label="限定连接（留空遵循当前账号全部授权）">
-            <Select mode="multiple" allowClear options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.envTier})` }))} />
+            <AssetSelect<string[]> assets={dbAssets} mode="multiple" allowClear />
           </Form.Item>
           <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 12 }}>
             <Form.Item name="allowedCidrsText" label="IP / CIDR 白名单（逗号分隔，留空不限）">

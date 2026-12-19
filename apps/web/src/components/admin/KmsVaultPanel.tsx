@@ -23,6 +23,7 @@ import {
 } from '@ant-design/icons';
 import { ApiError, api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
+import { AssetSelect } from '../AssetSelect';
 import type { AssetItem, ExternalKmsConfig, TerraformExportResult } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { showErrorModal } from '../ErrorDialog';
@@ -231,16 +232,11 @@ export const KmsVaultPanel: React.FC<KmsVaultPanelProps> = ({ assets }) => {
 
                 <Card size="small" title="资产密钥手动推拉同步（Step-Up MFA 保护）">
                   <Space wrap>
-                    <Select
-                      showSearch
-                      optionFilterProp="label"
+                    <AssetSelect
+                      assets={assets}
                       style={{ width: 260 }}
                       value={syncAssetId || undefined}
                       onChange={setSyncAssetId}
-                      options={assets.map((a) => ({
-                        value: a.id,
-                        label: `${a.assetName} (${a.driverKey} / ${a.envTier})`
-                      }))}
                     />
                     <Select
                       style={{ width: 190 }}

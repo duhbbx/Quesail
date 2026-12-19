@@ -33,6 +33,7 @@ import {
 } from '../../api/enterpriseNextClient';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, TableDetailResponse } from '../../types/api';
+import { AssetSelect } from '../AssetSelect';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { showErrorModal } from '../ErrorDialog';
 
@@ -323,12 +324,13 @@ export const ErModelProjectDrawer: React.FC<ErModelProjectDrawerProps> = ({
                       ]}
                     />
                     {diffMode === 'model_vs_live' ? (
-                      <Select
+                      <AssetSelect
+                        assets={dbAssets}
+                        showEnv={false}
                         size="small"
-                        style={{ width: 200 }}
+                        style={{ width: 210 }}
                         value={targetAssetId || undefined}
                         onChange={setTargetAssetId}
-                        options={dbAssets.map((a) => ({ label: `${a.assetName} (${a.driverKey})`, value: a.id }))}
                       />
                     ) : (
                       <Select

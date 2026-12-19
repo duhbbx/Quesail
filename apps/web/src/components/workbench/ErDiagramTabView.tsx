@@ -27,6 +27,7 @@ import {
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, CatalogNode, TableDetailResponse } from '../../types/api';
+import { AssetSelect, filterTextOption } from '../AssetSelect';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { ErModelProjectDrawer } from './ErModelProjectDrawer';
 import { discoverAssetTableDetails } from './tableMetadataHelper';
@@ -546,7 +547,9 @@ export const ErDiagramTabView: React.FC<ErDiagramTabViewProps> = ({
         }}
       >
         <Space wrap size={8}>
-          <Select
+          <AssetSelect
+            assets={dbAssets}
+            showEnv={false}
             size="small"
             style={{ width: 220 }}
             value={targetAsset?.id}
@@ -554,11 +557,12 @@ export const ErDiagramTabView: React.FC<ErDiagramTabViewProps> = ({
               setSelectedAssetId(id);
               setSelectedSchemaFilter('');
             }}
-            options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.driverKey})` }))}
           />
           {schemaOptions.length > 0 && (
             <Select
               size="small"
+              showSearch
+              filterOption={filterTextOption}
               allowClear
               placeholder="全部 Schema"
               style={{ width: 140 }}

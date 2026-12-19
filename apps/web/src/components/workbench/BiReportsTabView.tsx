@@ -32,6 +32,7 @@ import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, BIReport, BIReportParamDef, BIReportRunResult, QueryResultSet } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { ResultChartView } from './ResultChartView';
+import { AssetSelect } from '../AssetSelect';
 import { showErrorModal } from '../ErrorDialog';
 
 interface BiReportsTabViewProps {
@@ -391,9 +392,7 @@ export const BiReportsTabView: React.FC<BiReportsTabViewProps> = ({ dbAssets, de
           </Form.Item>
           <Space style={{ width: '100%' }} size={12}>
             <Form.Item label="目标数据源" name="assetId" rules={[{ required: true }]} style={{ flex: 1 }}>
-              <Select
-                options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.driverKey})` }))}
-              />
+              <AssetSelect assets={dbAssets} showEnv={false} />
             </Form.Item>
             <Form.Item label="目标数据库" name="databaseName" style={{ width: 160 }}>
               <Input placeholder="appdb" />

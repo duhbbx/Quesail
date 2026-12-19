@@ -45,6 +45,7 @@ import type {
   SlowSqlEntry
 } from '../types/api';
 import { ProdWatermarkGuard } from '../components/ProdWatermarkGuard';
+import { AssetSelect } from '../components/AssetSelect';
 import { EnvBadge } from '../components/EnvBadge';
 import { CodeMirrorEditor } from '../components/CodeMirrorEditor';
 import { SchemaDriftPanel } from '../components/diagnostics/SchemaDriftPanel';
@@ -246,14 +247,12 @@ export const DiagnosticsPage: React.FC = () => {
               <Typography.Title level={5} style={{ margin: 0 }}>
                 {t('diagnostics.title')}
               </Typography.Title>
-              <Select
+              <AssetSelect
+                assets={dbAssets}
+                showEnv={false}
                 style={{ width: 240 }}
                 value={selectedAsset?.id}
                 onChange={(id) => setActiveAssetId(id)}
-                options={dbAssets.map((a) => ({
-                  value: a.id,
-                  label: `${a.assetName} (${a.driverKey})`
-                }))}
               />
               {selectedAsset && <EnvBadge env={selectedAsset.envTier} />}
             </Space>

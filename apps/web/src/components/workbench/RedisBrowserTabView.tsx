@@ -34,6 +34,7 @@ import {
   SendOutlined
 } from '@ant-design/icons';
 import { api } from '../../api/client';
+import { AssetSelect, filterTextOption } from '../AssetSelect';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, RedisKeyItem, RedisValueResponse } from '../../types/api';
 import { canWriteAssetDirectly, resolveEngineFamily } from '../../utils/engineProfiles';
@@ -536,21 +537,9 @@ export const RedisBrowserTabView: React.FC<RedisBrowserTabViewProps> = ({
           }}
         >
           <Space wrap size={6}>
-            <Select
-              size="small"
-              style={{ width: 210 }}
-              value={targetAsset.id}
-              onChange={setSelectedAssetId}
-              options={candidateAssets.map((a) => ({
-                value: a.id,
-                label: a.endpointHidden || !a.host ? a.assetName : `${a.assetName} (${a.host}:${a.port})`
-              }))}
-            />
+            <AssetSelect assets={candidateAssets} showEnv={false} showDriver={false} showHost size="small" style={{ width: 220 }} value={targetAsset.id} onChange={setSelectedAssetId} />
             <EnvBadge env={targetAsset.envTier} />
-            <Select
-              size="small"
-              style={{ width: 84 }}
-              value={dbIdx}
+            <Select size="small" showSearch filterOption={filterTextOption} style={{ width: 90 }} value={dbIdx}
               onChange={setDbIdx}
               options={Array.from({ length: 16 }, (_, i) => ({ value: i, label: `db${i}` }))}
             />

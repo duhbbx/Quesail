@@ -39,6 +39,7 @@ import {
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem } from '../../types/api';
 import { inferChangeTicketKind } from '../../utils/ticketKinds';
+import { AssetSelect } from '../AssetSelect';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { showErrorModal } from '../ErrorDialog';
 import { SplitPane } from './SplitPane';
@@ -577,14 +578,15 @@ export const SqlBatchAssessmentPane: React.FC<SqlBatchAssessmentPaneProps> = ({ 
             </Space>
 
             <Space wrap size={8}>
-              <Select
+              <AssetSelect
+                assets={dbAssets}
+                showEnv={false}
                 allowClear
-                style={{ width: 190 }}
+                style={{ width: 200 }}
                 size="small"
                 placeholder="工单目标数据源"
                 value={targetAssetId || undefined}
                 onChange={(v) => setTargetAssetId(v || '')}
-                options={dbAssets.map((a) => ({ label: `${a.assetName} (${a.driverKey})`, value: a.id }))}
               />
               <Button
                 size="small"

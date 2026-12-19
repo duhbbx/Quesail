@@ -17,6 +17,7 @@ import {
 import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { aiMcpApi, type AIGlossaryItem } from '../../api/aiMcpClient';
 import { useApp } from '../../contexts/AppContext';
+import { AssetSelect } from '../AssetSelect';
 import { showErrorModal } from '../ErrorDialog';
 
 const CATEGORY_OPTIONS = [
@@ -114,14 +115,14 @@ export const AiGlossaryTab: React.FC = () => {
             onChange={(e) => setQuery(e.target.value)}
             onPressEnter={() => void loadList()}
           />
-          <Select
+          <AssetSelect
+            assets={dbAssets}
             size="small"
             allowClear
             placeholder="筛选关联连接"
             style={{ width: 170 }}
             value={assetFilter}
             onChange={setAssetFilter}
-            options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.envTier})` }))}
           />
           <Button size="small" icon={<ReloadOutlined spin={loading} />} onClick={() => void loadList()}>
             刷新
@@ -252,11 +253,7 @@ export const AiGlossaryTab: React.FC = () => {
           </Form.Item>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 12, alignItems: 'end' }}>
             <Form.Item name="assetId" label="限定连接（留空为全局词条）" style={{ marginBottom: 0 }}>
-              <Select
-                allowClear
-                placeholder="全局生效"
-                options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.envTier})` }))}
-              />
+              <AssetSelect assets={dbAssets} allowClear placeholder="全局生效" />
             </Form.Item>
             <Form.Item name="enabled" label="启用注入" valuePropName="checked" style={{ marginBottom: 0 }}>
               <Switch />

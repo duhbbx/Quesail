@@ -43,6 +43,7 @@ import {
   resolveEngineFamily
 } from '../../utils/engineProfiles';
 import { formatQualifiedSqlName, quoteSqlIdentifier } from '../../utils/sqlIdentifiers';
+import { AssetSelect, filterTextOption } from '../AssetSelect';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { showErrorModal } from '../ErrorDialog';
 import { ProdWatermarkGuard } from '../ProdWatermarkGuard';
@@ -1014,12 +1015,11 @@ export const DataGeneratorTabView: React.FC<DataGeneratorTabViewProps> = ({
         }}
       >
         <Space wrap size={6}>
-          <Select
+          <AssetSelect
+            assets={sqlAssets}
+            showEnv={false}
             size="small"
-            showSearch
-            optionFilterProp="label"
-            popupMatchSelectWidth={false}
-            style={{ width: 195 }}
+            style={{ width: 205 }}
             placeholder="选择连接"
             value={targetAsset?.id}
             onChange={(nextId) => {
@@ -1029,13 +1029,12 @@ export const DataGeneratorTabView: React.FC<DataGeneratorTabViewProps> = ({
               setSelectedSchema('');
               setSelectedTableName('');
             }}
-            options={sqlAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.driverKey})` }))}
           />
           {showDbSelect && (
             <Select
               size="small"
               showSearch
-              optionFilterProp="label"
+              filterOption={filterTextOption}
               popupMatchSelectWidth={false}
               style={{ width: 150 }}
               loading={loadingScope}
@@ -1052,7 +1051,7 @@ export const DataGeneratorTabView: React.FC<DataGeneratorTabViewProps> = ({
             <Select
               size="small"
               showSearch
-              optionFilterProp="label"
+              filterOption={filterTextOption}
               popupMatchSelectWidth={false}
               style={{ width: 150 }}
               loading={loadingScope}

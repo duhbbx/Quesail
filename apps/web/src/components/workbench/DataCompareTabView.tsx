@@ -7,6 +7,7 @@ import type { AssetItem, TableDetailResponse } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { SplitPane } from './SplitPane';
 import { discoverAssetTableDetails } from './tableMetadataHelper';
+import { AssetSelect, filterTextOption } from '../AssetSelect';
 import { showErrorModal } from '../ErrorDialog';
 
 type RowDiffStatus = 'only_source' | 'only_target' | 'modified' | 'identical';
@@ -215,15 +216,18 @@ export const DataCompareTabView: React.FC<DataCompareTabViewProps> = ({
         }}
       >
         <Space wrap size={6}>
-          <Select
+          <AssetSelect
+            assets={dbAssets}
+            showDriver={false}
             size="small"
-            style={{ width: 170 }}
+            style={{ width: 190 }}
             value={sourceAssetId}
             onChange={setSourceAssetId}
-            options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.envTier})` }))}
           />
           <Select
             size="small"
+            showSearch
+            filterOption={filterTextOption}
             style={{ width: 140 }}
             value={srcTableName}
             onChange={(t) => {
@@ -233,15 +237,18 @@ export const DataCompareTabView: React.FC<DataCompareTabViewProps> = ({
             options={srcTables.map((t) => ({ value: t.table, label: t.table }))}
           />
           <DiffOutlined style={{ color: c.accent }} />
-          <Select
+          <AssetSelect
+            assets={dbAssets}
+            showDriver={false}
             size="small"
-            style={{ width: 170 }}
+            style={{ width: 190 }}
             value={targetAssetId}
             onChange={setTargetAssetId}
-            options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.envTier})` }))}
           />
           <Select
             size="small"
+            showSearch
+            filterOption={filterTextOption}
             style={{ width: 140 }}
             value={tgtTableName}
             onChange={setTgtTableName}

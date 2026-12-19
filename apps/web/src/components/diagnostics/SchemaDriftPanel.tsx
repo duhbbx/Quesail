@@ -23,6 +23,7 @@ import {
 } from '@ant-design/icons';
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
+import { AssetSelect } from '../AssetSelect';
 import type { NotificationChannel, SchemaDriftCheck, SchemaDriftDiff } from '../../types/api';
 import { showErrorModal } from '../ErrorDialog';
 
@@ -251,14 +252,14 @@ export const SchemaDriftPanel: React.FC = () => {
           </Form.Item>
           <Space style={{ width: '100%' }} size={12} wrap>
             <Form.Item label="基准连接 (Baseline)" style={{ width: 260 }} required>
-              <Select
-                showSearch
+              <AssetSelect
+                assets={dbAssets}
+                showEnvBadge
                 value={baseAssetId}
                 onChange={(v) => {
                   setBaseAssetId(v);
                   setBaseDb(dbAssets.find((a) => a.id === v)?.dbName || '');
                 }}
-                options={dbAssets.map((a) => ({ value: a.id, label: `[${a.envTier.toUpperCase()}] ${a.assetName}` }))}
               />
             </Form.Item>
             <Form.Item label="基准库 (Database)" style={{ width: 150 }}>
@@ -270,14 +271,14 @@ export const SchemaDriftPanel: React.FC = () => {
           </Space>
           <Space style={{ width: '100%' }} size={12} wrap>
             <Form.Item label="目标连接 (Target)" style={{ width: 260 }} required>
-              <Select
-                showSearch
+              <AssetSelect
+                assets={dbAssets}
+                showEnvBadge
                 value={tgtAssetId}
                 onChange={(v) => {
                   setTgtAssetId(v);
                   setTgtDb(dbAssets.find((a) => a.id === v)?.dbName || '');
                 }}
-                options={dbAssets.map((a) => ({ value: a.id, label: `[${a.envTier.toUpperCase()}] ${a.assetName}` }))}
               />
             </Form.Item>
             <Form.Item label="目标库 (Database)" style={{ width: 150 }}>

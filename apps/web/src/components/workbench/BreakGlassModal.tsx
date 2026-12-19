@@ -11,6 +11,7 @@ import {
 } from 'antd';
 import { FireOutlined } from '@ant-design/icons';
 import { api } from '../../api/client';
+import { AssetSelect } from '../AssetSelect';
 import { showErrorModal } from '../ErrorDialog';
 import type { AssetItem, BreakGlassSession } from '../../types/api';
 
@@ -100,15 +101,7 @@ export const BreakGlassModal: React.FC<Props> = ({
 
         <Form form={form} layout="vertical">
           <Form.Item name="assetId" label="目标数据源" rules={[{ required: true, message: '请选择目标数据源' }]}>
-            <Select
-              showSearch
-              popupMatchSelectWidth={false}
-              optionFilterProp="label"
-              options={dbAssets.map((a) => ({
-                value: a.id,
-                label: `${a.assetName} (${a.driverKey} / ${a.envTier})`
-              }))}
-            />
+            <AssetSelect assets={dbAssets} />
           </Form.Item>
 
           <Form.Item name="databaseName" label="限定数据库名 (留空表示按当前默认授权范围)">

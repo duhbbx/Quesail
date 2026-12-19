@@ -6,7 +6,6 @@ import {
   Card,
   Empty,
   Popconfirm,
-  Select,
   Space,
   Table,
   Tag,
@@ -23,6 +22,7 @@ import {
 import { api, buildGuacWsUrl } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, GuacActiveSession, GuacSessionItem, GuacStatus } from '../../types/api';
+import { AssetSelect } from '../AssetSelect';
 import { showErrorModal } from '../ErrorDialog';
 
 interface GuacBastionViewProps {
@@ -226,16 +226,15 @@ export const GuacBastionView: React.FC<GuacBastionViewProps> = ({ assets }) => {
         }
         extra={
           <Space size={8}>
-            <Select
+            <AssetSelect
+              assets={guiAssets}
+              showEnv={false}
+              showHost
               size="small"
               style={{ width: 260 }}
               placeholder="选择 RDP / VNC 资产"
               value={selectedAssetId || undefined}
               onChange={setSelectedAssetId}
-              options={guiAssets.map((a) => ({
-                value: a.id,
-                label: `${a.assetName} (${(a.driverKey || a.assetKind).toUpperCase()} · ${a.host}:${a.port})`
-              }))}
             />
             {wsState === 'connected' ? (
               <Button size="small" danger icon={<DisconnectOutlined />} onClick={disconnectCanvas}>

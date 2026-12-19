@@ -15,6 +15,7 @@ import {
 } from '../../api/aiMcpClient';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, NotificationChannel, UserItem } from '../../types/api';
+import { AssetSelect } from '../AssetSelect';
 import { EnvBadge } from '../EnvBadge';
 import { showErrorModal } from '../ErrorDialog';
 import { McpPlaygroundTab } from './McpPlaygroundTab';
@@ -837,10 +838,10 @@ export const McpGovernancePanel: React.FC<McpGovernancePanelProps> = ({ assets, 
             </Form.Item>
           </div>
           <Form.Item name="allowedAssetIds" label="限定可访问连接（留空遵循用户与策略范围）">
-            <Select
+            <AssetSelect<string[]>
+              assets={dbAssets}
               mode="multiple"
               allowClear
-              options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.envTier})` }))}
             />
           </Form.Item>
           <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 12 }}>

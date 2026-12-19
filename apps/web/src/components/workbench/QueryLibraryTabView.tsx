@@ -25,6 +25,7 @@ import {
   saveQueryItem,
   type SavedQueryItem
 } from './queryLibraryStore';
+import { AssetSelect } from '../AssetSelect';
 import { showErrorModal } from '../ErrorDialog';
 
 interface QueryLibraryEntry extends SavedQueryItem {
@@ -398,14 +399,15 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
                       { value: 'private', label: '仅自己可见' }
                     ]}
                   />
-                  <Select
+                  <AssetSelect
+                    assets={dbAssets}
                     size="small"
                     allowClear
+                    showEnv={false}
                     placeholder="关联数据源（可选）"
                     value={assetIdDraft}
                     onChange={setAssetIdDraft}
                     style={{ width: 200 }}
-                    options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.driverKey})` }))}
                   />
                 </div>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
