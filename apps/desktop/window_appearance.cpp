@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 
 #include <QApplication>
+#include <QColor>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -9,6 +10,7 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QSet>
+#include <QWidget>
 
 #ifdef Q_OS_WIN
 #ifndef WIN32_LEAN_AND_MEAN
