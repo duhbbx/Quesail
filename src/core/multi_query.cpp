@@ -1298,7 +1298,7 @@ QVector<XlsxSheetData> buildMultiQueryXlsxSheets(const QVector<MultiQueryTargetO
 
     XlsxSheetData summarySheet;
     summarySheet.name = sanitizeXlsxSheetName(quesail::trText(QStringLiteral("执行总览")), usedLower);
-    summarySheet.columns = {
+    summarySheet.columns = QStringList{
         quesail::trText(QStringLiteral("连接名称")),
         quesail::trText(QStringLiteral("数据库类型")),
         quesail::trText(QStringLiteral("数据库")),
@@ -1333,7 +1333,7 @@ QVector<XlsxSheetData> buildMultiQueryXlsxSheets(const QVector<MultiQueryTargetO
     if (diffSummary.valid) {
         XlsxSheetData diffSheet;
         diffSheet.name = sanitizeXlsxSheetName(quesail::trText(QStringLiteral("结果对比")), usedLower);
-        diffSheet.columns = {
+        diffSheet.columns = QStringList{
             quesail::trText(QStringLiteral("连接名称")),
             quesail::trText(QStringLiteral("数据库类型")),
             quesail::trText(QStringLiteral("对比状态")),

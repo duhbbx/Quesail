@@ -22,7 +22,7 @@ jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -54,7 +54,8 @@ jobs:
             libsqlite3-dev libssl-dev libpq-dev default-libmysqlclient-dev \
             libhiredis-dev libssh2-1-dev unixodbc-dev
           cmake -S . -B build-codeql -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DQUESAIL_BUILD_TESTS=OFF
+            -DCMAKE_BUILD_TYPE=Debug -DQUESAIL_BUILD_TESTS=OFF \
+            -DCMAKE_CXX_FLAGS_DEBUG="-O0 -g0" -DCMAKE_C_FLAGS_DEBUG="-O0 -g0"
           cmake --build build-codeql --parallel "$(nproc)" \
             --target quesail_sql_syntax quesail_sql_sema quesail_sql_ide quesail-sql quesail_core
 

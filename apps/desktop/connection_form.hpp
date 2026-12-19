@@ -4,6 +4,7 @@
 #include <QAction>
 #include <QFormLayout>
 #include <QHideEvent>
+#include <QLabel>
 #include <QScrollArea>
 
 namespace quesail::ui::connectionForm {

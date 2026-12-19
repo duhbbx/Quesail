@@ -7,6 +7,7 @@
 #include "quesail/vector_service.hpp"
 #include "main_window.hpp"
 #include "quesail/pii_masking.hpp"
+#include <QStyleHints>
 #include "quesail/agent_desktop.hpp"
 #include "ai_assistant.hpp"
 #include "agent_mcp_settings.hpp"

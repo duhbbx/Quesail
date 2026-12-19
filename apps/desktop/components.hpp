@@ -13,6 +13,6 @@
 #include <QFile>
 #include <QGuiApplication>
 #include <QHeaderView>
+#include <QLabel>
 #include <QPainterPath>
 #include <QStyleFactory>
-#include <QStyleHints>
