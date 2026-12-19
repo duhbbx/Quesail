@@ -295,6 +295,11 @@ quesail_add_desktop_test(quesail-redis-ops-tools-tests quesail-redis-ops-tools
     SOURCES tests/redis_ops_tools_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-update-dialog-tests quesail-update-dialog
+    SOURCES tests/update_dialog_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 60)
+
 # Driver integration tests
 quesail_add_core_test(quesail-postgres-tests quesail-postgres
     SOURCES tests/postgres_test.cpp

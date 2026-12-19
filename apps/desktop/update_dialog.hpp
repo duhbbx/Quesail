@@ -6,23 +6,27 @@
 #include <QPointer>
 #include <QThreadPool>
 
+class QFile;
 class QFrame;
 class QLabel;
 class QNetworkAccessManager;
 class QNetworkReply;
 class QPlainTextEdit;
+class QProgressBar;
+class QScrollArea;
 class QTextBrowser;
+class QTimer;
 
 namespace quesail::ui {
-class Button;
 class PushButton;
 class Select;
 class TextInput;
 } // namespace quesail::ui
 
 /**
- * @brief Desktop dialog for checking signed release manifests, verifying SHA-256
- *        checksums off the GUI thread, and checking pre-install draft/task safety.
+ * @brief Desktop dialog for checking signed release manifests, downloading and
+ *        verifying matching packages off the GUI thread, and checking
+ *        pre-install workspace safety.
  */
 class UpdateDialog final : public QDialog {
     Q_OBJECT
@@ -39,17 +43,26 @@ public:
     const quesail::UpdateVerificationResult &lastVerificationResult() const { return verificationResult_; }
     const quesail::UpdateInstallPlan &lastInstallPlan() const { return installPlan_; }
 
+    void loadManifestBytes(const QByteArray &bytes, const QString &sourceLabel);
+
 private:
     void checkRemoteUpdates();
     void importLocalManifest();
+    void downloadMatchedArtifact();
+    void openDownloadPage();
+    void openVerifiedInstaller();
     void selectAndVerifyPackage();
+    void startPackageVerification(const QString &path);
     void refreshInstallPlan();
+    void toggleAdvancedPanel();
 
     void applyManifestBytes(const QByteArray &bytes, const QString &sourceLabel);
     void updateCheckBanner();
     void updateSafetyBadge();
+    void updateActionButtons();
     void updateVerificationBadge(bool busy = false);
     void setBadgeStyle(QLabel *badge, const QString &text, const QString &kind);
+    void cleanupActiveDownload(bool removePartFile);
     void cancelActiveWork();
 
     QString currentVersion_;
@@ -69,32 +82,49 @@ private:
     QThreadPool workerPool_;
     QNetworkAccessManager *network_ = nullptr;
     QPointer<QNetworkReply> activeReply_;
+    QPointer<QNetworkReply> activeDownloadReply_;
+    QPointer<QTimer> downloadIdleTimer_;
+    QFile *downloadFile_ = nullptr;
+    QString downloadPartPath_;
+    QString downloadFinalPath_;
+    qint64 downloadedBytes_ = 0;
+    bool downloadExceededLimit_ = false;
+    bool downloadTimedOut_ = false;
 
     // Header / Channel / Check controls
+    QScrollArea *scrollArea_ = nullptr;
+    QWidget *scrollContent_ = nullptr;
+    int collapsedHeight_ = 0;
     quesail::ui::Select *channelSelect_ = nullptr;
-    quesail::ui::TextInput *manifestUrlInput_ = nullptr;
-    quesail::ui::Button *checkUpdatesBtn_ = nullptr;
-    quesail::ui::Button *importManifestBtn_ = nullptr;
+    quesail::ui::PushButton *checkUpdatesBtn_ = nullptr;
     QLabel *platformInfoLabel_ = nullptr;
     QLabel *checkStatusBadge_ = nullptr;
     QLabel *checkSummaryLabel_ = nullptr;
+    QLabel *safetyBadge_ = nullptr;
+    QFrame *safetyWarningBanner_ = nullptr;
+    QLabel *safetyDetailLabel_ = nullptr;
 
-    // Release notes & matched artifact
+    // Release notes & direct download/install controls
     QTextBrowser *releaseNotesView_ = nullptr;
     QLabel *artifactInfoLabel_ = nullptr;
+    QProgressBar *downloadProgressBar_ = nullptr;
+    QLabel *downloadStatusLabel_ = nullptr;
+    quesail::ui::PushButton *downloadBtn_ = nullptr;
+    quesail::ui::PushButton *openDownloadPageBtn_ = nullptr;
+    quesail::ui::PushButton *openInstallerBtn_ = nullptr;
 
-    // SHA-256 verification card
+    // Collapsible offline & advanced verification section
+    quesail::ui::PushButton *advancedToggleBtn_ = nullptr;
+    QFrame *advancedPanel_ = nullptr;
+    quesail::ui::TextInput *manifestUrlInput_ = nullptr;
+    quesail::ui::PushButton *importManifestBtn_ = nullptr;
     quesail::ui::TextInput *expectedSha256Input_ = nullptr;
     quesail::ui::TextInput *expectedSignatureInput_ = nullptr;
     quesail::ui::TextInput *packagePathInput_ = nullptr;
-    quesail::ui::Button *verifyPackageBtn_ = nullptr;
+    quesail::ui::PushButton *verifyPackageBtn_ = nullptr;
     QLabel *verificationBadge_ = nullptr;
     QLabel *verificationDetailLabel_ = nullptr;
-
-    // Pre-install safety & plan card
-    QLabel *safetyBadge_ = nullptr;
-    QLabel *safetyDetailLabel_ = nullptr;
-    quesail::ui::Button *buildPlanBtn_ = nullptr;
+    quesail::ui::PushButton *buildPlanBtn_ = nullptr;
     QPlainTextEdit *installPlanView_ = nullptr;
 
     quesail::ui::PushButton *closeBtn_ = nullptr;

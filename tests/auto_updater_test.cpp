@@ -327,6 +327,42 @@ private slots:
         QCOMPARE(arch64.value(QStringLiteral("hash")).toString(), meta.windowsX64Sha256);
         QVERIFY(arch64.value(QStringLiteral("url")).toString().contains(QStringLiteral("Quesail-0.61.0-Win10-x64-Portable.zip")));
     }
+
+    void artifactSelectionSkipsComponentsAndPrefersInstaller() {
+        auto makeArtifact = [](const char *platform, const char *arch, const char *format, const char *file) {
+            quesail::ReleaseArtifact a;
+            a.platform = QString::fromLatin1(platform);
+            a.arch = QString::fromLatin1(arch);
+            a.format = QString::fromLatin1(format);
+            a.downloadUrl = QStringLiteral("https://example.com/releases/v0.61.0/") + QString::fromLatin1(file);
+            return a;
+        };
+
+        quesail::ReleaseManifest manifest;
+        manifest.version = QStringLiteral("0.61.0");
+        manifest.channel = quesail::UpdateChannel::Stable;
+        manifest.artifacts = {
+            makeArtifact("macos", "arm64", "tar.gz", "Quesail-0.61.0-Driver-Redis-macos-arm64.tar.gz"),
+            makeArtifact("macos", "arm64", "tar.gz", "Quesail-0.61.0-JRE-macos-arm64.tar.gz"),
+            makeArtifact("macos", "arm64", "zip", "Quesail-0.61.0-macOS-Arm-Portable.zip"),
+            makeArtifact("macos", "arm64", "pkg", "Quesail-0.61.0-macOS-Arm-Setup.pkg"),
+            makeArtifact("windows", "x64", "zip", "Quesail-0.61.0-Worker-Kafka-windows-x86_64.zip"),
+            makeArtifact("windows", "x64", "zip", "Quesail-0.61.0-Win11-x64-Portable.zip"),
+            makeArtifact("windows", "x64", "exe", "Quesail-0.61.0-Win11-x64-Setup.exe"),
+        };
+
+        const auto macArt = quesail::selectArtifactForPlatform(
+            manifest, QStringLiteral("macos"), QStringLiteral("arm64"));
+        QVERIFY(macArt.has_value());
+        QCOMPARE(macArt->format, QStringLiteral("pkg"));
+        QVERIFY(macArt->downloadUrl.endsWith(QStringLiteral("Quesail-0.61.0-macOS-Arm-Setup.pkg")));
+
+        const auto winArt = quesail::selectArtifactForPlatform(
+            manifest, QStringLiteral("windows"), QStringLiteral("x86_64"));
+        QVERIFY(winArt.has_value());
+        QCOMPARE(winArt->format, QStringLiteral("exe"));
+        QVERIFY(winArt->downloadUrl.endsWith(QStringLiteral("Quesail-0.61.0-Win11-x64-Setup.exe")));
+    }
 };
 
 QTEST_GUILESS_MAIN(AutoUpdaterTest)

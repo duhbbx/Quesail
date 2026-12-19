@@ -442,6 +442,69 @@ ReleaseManifest parseReleaseManifest(const QByteArray &jsonBytes, QString *error
     return manifest;
 }
 
+bool isAuxiliaryComponentArtifact(const ReleaseArtifact &artifact) {
+    const int slashIdx = artifact.downloadUrl.lastIndexOf(QLatin1Char('/'));
+    const QString fileLower = (slashIdx >= 0 ? artifact.downloadUrl.mid(slashIdx + 1) : artifact.downloadUrl)
+                                  .trimmed()
+                                  .toLower();
+    return fileLower.contains(QLatin1String("-driver-")) ||
+           fileLower.contains(QLatin1String("-drivers-")) ||
+           fileLower.contains(QLatin1String("-jre-")) ||
+           fileLower.contains(QLatin1String("-worker-"));
+}
+
+int scoreArtifactForPlatform(const ReleaseArtifact &artifact,
+                             const QString &targetPlatform,
+                             const QString &targetArch) {
+    const QString artArch = normalizeArchKey(artifact.arch);
+    int score = -1;
+    if (!targetArch.isEmpty() && artArch == targetArch)
+        score = 100;
+    else if (targetArch.isEmpty() || artArch == QLatin1String("universal") || artArch == QLatin1String("any"))
+        score = 50;
+    if (score < 0)
+        return -1;
+
+    const QString fmt = artifact.format.trimmed().toLower();
+    const int slashIdx = artifact.downloadUrl.lastIndexOf(QLatin1Char('/'));
+    const QString fileLower = (slashIdx >= 0 ? artifact.downloadUrl.mid(slashIdx + 1) : artifact.downloadUrl)
+                                  .trimmed()
+                                  .toLower();
+
+    if (targetPlatform == QLatin1String("macos")) {
+        if (fmt == QLatin1String("pkg") || fmt == QLatin1String("dmg"))
+            score += 30;
+        else if (fmt == QLatin1String("zip"))
+            score += 10;
+    } else if (targetPlatform == QLatin1String("windows")) {
+        if (fmt == QLatin1String("exe") || fmt == QLatin1String("msi"))
+            score += 30;
+        else if (fmt == QLatin1String("zip"))
+            score += 10;
+        if (fileLower.contains(QLatin1String("win11")))
+            score += 4;
+        else if (fileLower.contains(QLatin1String("win10")))
+            score += 3;
+    } else if (targetPlatform == QLatin1String("linux") ||
+               targetPlatform == QLatin1String("uos") ||
+               targetPlatform == QLatin1String("kylin")) {
+        if (fmt == QLatin1String("deb") || fmt == QLatin1String("rpm") || fmt == QLatin1String("appimage"))
+            score += 30;
+        else if (fmt == QLatin1String("pkg.tar.zst"))
+            score += 25;
+        else if (fmt == QLatin1String("tar.gz"))
+            score += 10;
+    } else if (targetPlatform == QLatin1String("harmonyos")) {
+        if (fmt == QLatin1String("hap"))
+            score += 30;
+    }
+
+    if (!fileLower.contains(QLatin1String("-portable")))
+        score += 5;
+
+    return score;
+}
+
 std::optional<ReleaseArtifact> selectArtifactForPlatform(const ReleaseManifest &manifest,
                                                          const QString &platform,
                                                          const QString &arch) {
@@ -450,23 +513,21 @@ std::optional<ReleaseArtifact> selectArtifactForPlatform(const ReleaseManifest &
     if (targetPlatform.isEmpty())
         return std::nullopt;
 
+    std::optional<ReleaseArtifact> best;
+    int bestScore = -1;
     for (const ReleaseArtifact &artifact : manifest.artifacts) {
         if (normalizePlatformKey(artifact.platform) != targetPlatform)
             continue;
-        const QString artArch = normalizeArchKey(artifact.arch);
-        if (!targetArch.isEmpty() && artArch == targetArch)
-            return artifact;
-    }
-
-    for (const ReleaseArtifact &artifact : manifest.artifacts) {
-        if (normalizePlatformKey(artifact.platform) != targetPlatform)
+        if (isAuxiliaryComponentArtifact(artifact))
             continue;
-        const QString artArch = normalizeArchKey(artifact.arch);
-        if (targetArch.isEmpty() || artArch == QLatin1String("universal") || artArch == QLatin1String("any"))
-            return artifact;
+        const int score = scoreArtifactForPlatform(artifact, targetPlatform, targetArch);
+        if (score > bestScore) {
+            bestScore = score;
+            best = artifact;
+        }
     }
 
-    return std::nullopt;
+    return best;
 }
 
 UpdateCheckResult evaluateUpdateAvailability(const QString &currentVersion,
