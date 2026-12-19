@@ -635,14 +635,15 @@ struct OracleDatabaseLinkOptions {
   std::optional<std::string> service;
   std::optional<EdbDatabaseLinkConnector> edbConnector;
 };
+template<class Name> struct BasicOracleDatabaseLinkOwner {
+  EdbDatabaseLinkOwnerKind kind = EdbDatabaseLinkOwnerKind::Named;
+  std::optional<Name> name;
+  SourceRange origin;
+};
 template<class Name, class Qualified> struct BasicOracleDatabaseLink : OracleDatabaseLinkOptions {
   using Identity = BasicOracleDatabaseLinkIdentity<Name, Qualified>;
   std::optional<Identity> connection, authentication;
-  struct Owner {
-    EdbDatabaseLinkOwnerKind kind = EdbDatabaseLinkOwnerKind::Named;
-    std::optional<Name> name;
-    SourceRange origin;
-  };
+  using Owner = BasicOracleDatabaseLinkOwner<Name>;
   std::optional<Owner> edbOwner;
 };
 using OracleDatabaseLinkSyntax = BasicOracleDatabaseLink<NamePart, QualifiedName>;

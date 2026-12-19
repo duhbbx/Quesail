@@ -173,14 +173,15 @@ template<class QName> struct BasicDorisFunctionSignature {
 };
 enum class OracleIteratorAssociation { IterandIndex, ExplicitIndex, Sequence };
 enum class OracleIteratorSource { Scalar, Values, Indices, Pairs };
+struct OracleAssociativeIterationIterand {
+  std::uint32_t symbol = 0;
+  std::string name;
+  SourceRange origin;
+  std::optional<bool> writable;
+  std::shared_ptr<const BasicTypeSpec<std::vector<std::string>>> declaredType = {};
+};
 struct OracleAssociativeIteration {
-  struct Iterand {
-    std::uint32_t symbol = 0;
-    std::string name;
-    SourceRange origin;
-    std::optional<bool> writable;
-    std::shared_ptr<const BasicTypeSpec<std::vector<std::string>>> declaredType = {};
-  };
+  using Iterand = OracleAssociativeIterationIterand;
   struct Control {
     OracleIteratorSource source = OracleIteratorSource::Scalar;
     std::size_t first = 0; // Positions in the choice's operand vector.

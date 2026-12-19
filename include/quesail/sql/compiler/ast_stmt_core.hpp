@@ -300,6 +300,10 @@ struct RedshiftSuperSettings {
   bool nullOnParseError = false;
   bool &value(RedshiftSuperOption);
 };
+struct PgRuntimeSettingIvoryCompatibility {
+  std::optional<IvorySqlMode> value;
+  bool valid = true;
+};
 struct PgRuntimeSetting {
   struct SystemOptions {
     SourceRange origin;
@@ -308,10 +312,7 @@ struct PgRuntimeSetting {
   struct RoutineNamePolicy {
     std::optional<LocalNamePolicy> value; // DEFAULT or RESET restores the starting policy.
   };
-  struct IvoryCompatibility {
-    std::optional<IvorySqlMode> value;
-    bool valid = true;
-  };
+  using IvoryCompatibility = PgRuntimeSettingIvoryCompatibility;
   struct PolarPartitionValidation {
     std::optional<bool> skip; // DEFAULT, RESET and SHOW carry no Boolean assignment.
   };

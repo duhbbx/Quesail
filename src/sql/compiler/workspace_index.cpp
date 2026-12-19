@@ -4,7 +4,20 @@
 #include <cctype>
 #include <chrono>
 #include <cstring>
+#if defined(__MINGW32__) && defined(__GNUC__) && __GNUC__ < 9
+#define QUESAIL_SQL_NO_STD_FILESYSTEM 1
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <cstdio>
+#include <cwchar>
+#include <windows.h>
+#else
 #include <filesystem>
+#endif
 #include <fstream>
 #include <unordered_set>
 
@@ -136,6 +149,7 @@ bool tokenMatchesObjectLastSegment(const std::vector<Token> &tokens,
   return false;
 }
 
+#ifndef QUESAIL_SQL_NO_STD_FILESYSTEM
 std::string pathToFileUri(const std::filesystem::path &path) {
   std::error_code ec;
   std::filesystem::path norm = std::filesystem::weakly_canonical(path, ec);
@@ -165,6 +179,109 @@ std::int64_t fileMtimeNs(const std::filesystem::path &p, std::error_code &ec) {
   const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(ftime.time_since_epoch());
   return static_cast<std::int64_t>(ns.count());
 }
+#else
+std::wstring utf8ToWide(const std::string &utf8) {
+  if (utf8.empty()) return {};
+  const int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()),
+                                         nullptr, 0);
+  if (needed <= 0) return {};
+  std::wstring wide(static_cast<std::size_t>(needed), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), &wide[0], needed);
+  return wide;
+}
+
+std::string wideToUtf8(const std::wstring &wide) {
+  if (wide.empty()) return {};
+  const int needed = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
+                                         nullptr, 0, nullptr, nullptr);
+  if (needed <= 0) return {};
+  std::string utf8(static_cast<std::size_t>(needed), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), &utf8[0], needed,
+                      nullptr, nullptr);
+  return utf8;
+}
+
+std::string pathToFileUri(const std::string &path) {
+  const std::wstring wpath = utf8ToWide(path);
+  std::string generic = path;
+  if (!wpath.empty()) {
+    const DWORD needed = GetFullPathNameW(wpath.c_str(), 0, nullptr, nullptr);
+    if (needed > 1) {
+      std::wstring full(static_cast<std::size_t>(needed), L'\0');
+      const DWORD written = GetFullPathNameW(wpath.c_str(), needed, &full[0], nullptr);
+      if (written > 0 && written < needed) {
+        full.resize(written);
+        generic = wideToUtf8(full);
+      }
+    }
+  }
+  std::replace(generic.begin(), generic.end(), '\\', '/');
+  if (generic.empty()) return {};
+  if (generic.front() == '/') return "file://" + generic;
+  return "file:///" + generic;
+}
+
+bool isSqlFileExtension(const std::string &path) {
+  const std::size_t sep = path.find_last_of("/\\");
+  const std::size_t dot = path.find_last_of('.');
+  if (dot == std::string::npos || (sep != std::string::npos && dot < sep)) return false;
+  return lowerAscii(path.substr(dot)) == ".sql";
+}
+
+bool isSkippedDirectoryName(const std::string &name) {
+  if (name.empty() || name == "." || name == "..") return false;
+  if (name.front() == '.') return true;
+  const std::string low = lowerAscii(name);
+  return low == "node_modules" || low == "build" || low == "target" || low == "dist" ||
+         low == "__pycache__";
+}
+
+bool ensureParentDirectoriesWin(const std::string &filePath) {
+  const std::size_t sep = filePath.find_last_of("/\\");
+  if (sep == std::string::npos || sep == 0) return true;
+  const std::string parent = filePath.substr(0, sep);
+  std::string cur;
+  cur.reserve(parent.size());
+  for (std::size_t i = 0; i < parent.size(); ++i) {
+    const char ch = parent[i];
+    cur.push_back(ch);
+    const bool atSep = (ch == '/' || ch == '\\');
+    const bool atEnd = (i + 1 == parent.size());
+    if (!atSep && !atEnd) continue;
+    std::string dir = atSep ? cur.substr(0, cur.size() - 1) : cur;
+    if (dir.empty() || (dir.size() == 2 && dir[1] == ':')) continue;
+    const std::wstring wdir = utf8ToWide(dir);
+    if (!wdir.empty() && !CreateDirectoryW(wdir.c_str(), nullptr)) {
+      if (GetLastError() != ERROR_ALREADY_EXISTS) return false;
+    }
+  }
+  return true;
+}
+
+bool writeBinaryFileWin(const std::string &path, const std::string &payload) {
+  const std::wstring wpath = utf8ToWide(path);
+  if (wpath.empty()) return false;
+  FILE *fp = _wfopen(wpath.c_str(), L"wb");
+  if (!fp) return false;
+  const std::size_t written =
+      payload.empty() ? 0 : std::fwrite(payload.data(), 1, payload.size(), fp);
+  const bool flushOk = std::fflush(fp) == 0;
+  const bool closeOk = std::fclose(fp) == 0;
+  return written == payload.size() && flushOk && closeOk;
+}
+
+bool readBinaryFileWin(const std::string &path, std::uint64_t expectedSize, std::string &out) {
+  const std::wstring wpath = utf8ToWide(path);
+  if (wpath.empty()) return false;
+  FILE *fp = _wfopen(wpath.c_str(), L"rb");
+  if (!fp) return false;
+  out.assign(static_cast<std::size_t>(expectedSize), '\0');
+  const std::size_t got =
+      expectedSize == 0 ? 0 : std::fread(&out[0], 1, static_cast<std::size_t>(expectedSize), fp);
+  std::fclose(fp);
+  return got == static_cast<std::size_t>(expectedSize);
+}
+#endif
 
 void appendU32(std::string &buf, std::uint32_t v) {
   for (int i = 0; i < 4; ++i) buf.push_back(static_cast<char>((v >> (i * 8)) & 0xffU));
@@ -950,6 +1067,7 @@ bool SqlWorkspaceStubIndex::saveToFile(const std::string &filePath) const {
   const std::uint64_t checksum = fnv1aPayloadHash(payload);
   appendU64(payload, checksum);
 
+#ifndef QUESAIL_SQL_NO_STD_FILESYSTEM
   std::error_code ec;
   const std::filesystem::path target(filePath);
   if (target.has_parent_path()) {
@@ -979,6 +1097,20 @@ bool SqlWorkspaceStubIndex::saveToFile(const std::string &filePath) const {
     }
   }
   return true;
+#else
+  if (!ensureParentDirectoriesWin(filePath)) return false;
+  const std::string tmpPath = filePath + ".tmp";
+  if (!writeBinaryFileWin(tmpPath, payload)) {
+    DeleteFileW(utf8ToWide(tmpPath).c_str());
+    return false;
+  }
+  if (!MoveFileExW(utf8ToWide(tmpPath).c_str(), utf8ToWide(filePath).c_str(),
+                   MOVEFILE_REPLACE_EXISTING)) {
+    DeleteFileW(utf8ToWide(tmpPath).c_str());
+    return false;
+  }
+  return true;
+#endif
 }
 
 bool SqlWorkspaceStubIndex::loadFromFile(const std::string &filePath) {
@@ -1085,6 +1217,7 @@ WorkspaceScanStats SqlWorkspaceStubIndex::scanDirectory(const std::string &rootD
   WorkspaceScanStats stats;
   if (rootDir.empty()) return stats;
 
+#ifndef QUESAIL_SQL_NO_STD_FILESYSTEM
   std::error_code ec;
   const std::filesystem::path rootPath(rootDir);
   if (!std::filesystem::exists(rootPath, ec) || !std::filesystem::is_directory(rootPath, ec)) {
@@ -1184,6 +1317,97 @@ WorkspaceScanStats SqlWorkspaceStubIndex::scanDirectory(const std::string &rootD
 
     it.increment(ec);
   }
+#else
+  const DWORD rootAttr = GetFileAttributesW(utf8ToWide(rootDir).c_str());
+  if (rootAttr == INVALID_FILE_ATTRIBUTES || (rootAttr & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+    return stats;
+  }
+
+  std::string rootUriPrefix = pathToFileUri(rootDir);
+  if (!rootUriPrefix.empty() && rootUriPrefix.back() != '/') rootUriPrefix.push_back('/');
+
+  std::unordered_set<std::string> seenUris;
+  std::vector<std::pair<std::string, std::size_t>> stack;
+  stack.push_back({rootDir, 0});
+  while (!stack.empty()) {
+    const auto cur = std::move(stack.back());
+    stack.pop_back();
+    const std::string pattern = cur.first + "\\*";
+    WIN32_FIND_DATAW ffd;
+    HANDLE hFind = FindFirstFileW(utf8ToWide(pattern).c_str(), &ffd);
+    if (hFind == INVALID_HANDLE_VALUE) continue;
+    do {
+      if (wcscmp(ffd.cFileName, L".") == 0 || wcscmp(ffd.cFileName, L"..") == 0) continue;
+      const std::string fname = wideToUtf8(ffd.cFileName);
+      const std::string fullPath = cur.first + "\\" + fname;
+      if ((ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        if (cur.second < scanOpts.maxDepth && !isSkippedDirectoryName(fname)) {
+          stack.push_back({fullPath, cur.second + 1});
+        }
+        continue;
+      }
+      if ((ffd.dwFileAttributes & (FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
+          !isSqlFileExtension(fullPath)) {
+        continue;
+      }
+      if (stats.scannedFiles >= scanOpts.maxFiles) {
+        ++stats.skippedFiles;
+        continue;
+      }
+      ++stats.scannedFiles;
+
+      const std::uint64_t fsize = (static_cast<std::uint64_t>(ffd.nFileSizeHigh) << 32) |
+                                  static_cast<std::uint64_t>(ffd.nFileSizeLow);
+      if (fsize > scanOpts.maxFileBytes) {
+        ++stats.skippedFiles;
+        continue;
+      }
+      const std::uint64_t ticks = (static_cast<std::uint64_t>(ffd.ftLastWriteTime.dwHighDateTime) << 32) |
+                                  static_cast<std::uint64_t>(ffd.ftLastWriteTime.dwLowDateTime);
+      const std::int64_t mtime = static_cast<std::int64_t>(ticks * 100ULL);
+      const std::string uri = pathToFileUri(fullPath);
+      seenUris.insert(uri);
+
+      bool fastHit = false;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto found = docs_.find(uri);
+        if (found != docs_.end() &&
+            found->second.docKind == WorkspaceDocKind::ScriptFile &&
+            found->second.dialect == defaultDialect &&
+            found->second.extension == langOpts.extension &&
+            found->second.mtimeNs != 0 &&
+            found->second.mtimeNs == mtime &&
+            found->second.byteSize == fsize) {
+          found->second.stamp = nextStamp_++;
+          fastHit = true;
+        }
+      }
+      if (fastHit) {
+        ++stats.cacheHitFiles;
+        continue;
+      }
+
+      std::string content;
+      if (!readBinaryFileWin(fullPath, fsize, content)) {
+        ++stats.skippedFiles;
+        continue;
+      }
+      const bool updated = upsertDocument(uri, WorkspaceDocKind::ScriptFile, defaultDialect,
+                                          content, langOpts);
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (const auto found = docs_.find(uri); found != docs_.end()) {
+          found->second.mtimeNs = mtime;
+          found->second.byteSize = fsize;
+        }
+      }
+      if (updated) ++stats.reparsedFiles;
+      else ++stats.cacheHitFiles;
+    } while (FindNextFileW(hFind, &ffd) != 0);
+    FindClose(hFind);
+  }
+#endif
 
   // Prune deleted ScriptFile entries rooted under rootDir
   {
