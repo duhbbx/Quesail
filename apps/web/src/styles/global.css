@@ -950,3 +950,12 @@ body,
   color: var(--qs-accentText) !important;
   font-weight: 600;
 }
+
+.qs-toolbar-scroll {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.qs-toolbar-scroll::-webkit-scrollbar {
+  display: none;
+}

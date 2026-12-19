@@ -1,0 +1,254 @@
+import React, { useMemo } from 'react';
+import { Button, Divider, Dropdown, Popover, Segmented, Space, Tag, Tooltip, Typography } from 'antd';
+import type { MenuProps } from 'antd';
+import {
+  ApartmentOutlined,
+  BookOutlined,
+  BulbOutlined,
+  ColumnHeightOutlined,
+  ColumnWidthOutlined,
+  CompassOutlined,
+  DownOutlined,
+  ExpandOutlined,
+  FolderOpenOutlined,
+  FormatPainterOutlined,
+  HistoryOutlined,
+  RetweetOutlined,
+  SafetyCertificateOutlined,
+  SaveOutlined,
+  SendOutlined,
+  SnippetsOutlined,
+  ToolOutlined,
+  UnorderedListOutlined
+} from '@ant-design/icons';
+import { useApp } from '../../contexts/AppContext';
+import { useI18n } from '../../i18n';
+
+export type ResultLayoutMode = 'vertical' | 'horizontal' | 'editor_only';
+
+export interface QueryOutlineItem {
+  line: number;
+  keyword: string;
+  preview: string;
+}
+
+interface QueryEditorToolbarProps {
+  supportsSqlTools: boolean;
+  hasAsset: boolean;
+  snippetMenuItems: MenuProps['items'];
+  sqlOutline: QueryOutlineItem[];
+  resultLayout: ResultLayoutMode;
+  onChangeResultLayout: (layout: ResultLayoutMode) => void;
+  onOpenSqlFile: () => void;
+  onSaveSqlFile: () => void;
+  onOpenSaveLibrary: () => void;
+  onFormatSql: () => void;
+  onExpandSelectStar: () => void;
+  onJumpEditorTo: (line: number) => void;
+  onPolicyCheck: () => void;
+  onExplain: (analyze: boolean) => void;
+  onOptimizeSql: () => void;
+  onOpenConvertModal: () => void;
+  onOpenHistory: () => void;
+  onSubmitTicket: () => void;
+}
+
+export const QueryEditorToolbar: React.FC<QueryEditorToolbarProps> = ({
+  supportsSqlTools,
+  hasAsset,
+  snippetMenuItems,
+  sqlOutline,
+  resultLayout,
+  onChangeResultLayout,
+  onOpenSqlFile,
+  onSaveSqlFile,
+  onOpenSaveLibrary,
+  onFormatSql,
+  onExpandSelectStar,
+  onJumpEditorTo,
+  onPolicyCheck,
+  onExplain,
+  onOptimizeSql,
+  onOpenConvertModal,
+  onOpenHistory,
+  onSubmitTicket
+}) => {
+  const { themeSpec } = useApp();
+  const { t } = useI18n();
+
+  const scriptMenuItems = useMemo<MenuProps['items']>(
+    () => [
+      { key: 'open-sql', icon: <FolderOpenOutlined />, label: '打开 SQL', onClick: onOpenSqlFile },
+      { key: 'save-sql', icon: <SaveOutlined />, label: '保存 SQL', onClick: onSaveSqlFile },
+      { key: 'save-lib', icon: <BookOutlined />, label: '保存到查询库', onClick: onOpenSaveLibrary }
+    ],
+    [onOpenSqlFile, onSaveSqlFile, onOpenSaveLibrary]
+  );
+
+  const explainMenuItems = useMemo<MenuProps['items']>(
+    () => [
+      { key: 'explain', label: 'EXPLAIN (预估计划)', onClick: () => onExplain(false) },
+      { key: 'explain-analyze', label: 'EXPLAIN ANALYZE (实际执行采样)', onClick: () => onExplain(true) }
+    ],
+    [onExplain]
+  );
+
+  const moreMenuItems = useMemo<MenuProps['items']>(() => {
+    const items: MenuProps['items'] = [];
+    if (supportsSqlTools) {
+      items.push(
+        { key: 'expand-star', icon: <UnorderedListOutlined />, label: '展开 *', onClick: onExpandSelectStar },
+        { key: 'convert-dialect', icon: <RetweetOutlined />, label: '方言转换', disabled: !hasAsset, onClick: onOpenConvertModal },
+        { type: 'divider' }
+      );
+    }
+    items.push({ key: 'history', icon: <HistoryOutlined />, label: t('workbench.history'), onClick: onOpenHistory });
+    return items;
+  }, [supportsSqlTools, hasAsset, onExpandSelectStar, onOpenConvertModal, onOpenHistory, t]);
+
+  const outlineContent = (
+    <div style={{ width: 320, maxHeight: 280, overflow: 'auto' }}>
+      <Typography.Text strong style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>
+        SQL 语句结构导航 ({sqlOutline.length})
+      </Typography.Text>
+      {sqlOutline.length === 0 ? (
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          未识别到顶层 SQL 语句
+        </Typography.Text>
+      ) : (
+        sqlOutline.map((st, idx) => (
+          <div
+            key={`${st.line}-${idx}`}
+            onClick={() => onJumpEditorTo(st.line)}
+            style={{
+              padding: '4px 6px',
+              cursor: 'pointer',
+              borderBottom: `1px solid ${themeSpec.colors.borderSubtle}`
+            }}
+          >
+            <Space size={6}>
+              <Tag color="blue" style={{ margin: 0, fontSize: 10 }}>
+                L{st.line} · {st.keyword}
+              </Tag>
+              <span className="qs-mono" style={{ fontSize: 11.5 }}>
+                {st.preview}
+              </span>
+            </Space>
+          </div>
+        ))
+      )}
+    </div>
+  );
+
+  return (
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        flexWrap: 'nowrap',
+        gap: 8,
+        padding: '4px 10px',
+        background: themeSpec.colors.bgPanelHeader,
+        borderBottom: `1px solid ${themeSpec.colors.borderSubtle}`,
+        flexShrink: 0,
+        minHeight: 34
+      }}
+    >
+      <div
+        className="qs-toolbar-scroll"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 4,
+          flex: '1 1 auto',
+          minWidth: 0,
+          overflowX: 'auto',
+          flexWrap: 'nowrap'
+        }}
+      >
+        <Dropdown menu={{ items: scriptMenuItems }} trigger={['click']}>
+          <Button size="small" icon={<FolderOpenOutlined />} style={{ flexShrink: 0 }}>
+            脚本 <DownOutlined style={{ fontSize: 10, marginLeft: 2 }} />
+          </Button>
+        </Dropdown>
+        <Dropdown menu={{ items: snippetMenuItems }}>
+          <Button size="small" icon={<SnippetsOutlined />} style={{ flexShrink: 0 }}>
+            {t('workbench.snippets')}
+          </Button>
+        </Dropdown>
+        <Divider type="vertical" style={{ margin: '0 2px', height: 14, flexShrink: 0 }} />
+        {supportsSqlTools && (
+          <>
+            <Button size="small" icon={<FormatPainterOutlined />} onClick={onFormatSql} style={{ flexShrink: 0 }}>
+              {t('workbench.formatSql')}
+            </Button>
+            <Dropdown.Button
+              size="small"
+              style={{ width: 'auto', flexShrink: 0 }}
+              icon={<ApartmentOutlined />}
+              onClick={() => onExplain(false)}
+              menu={{ items: explainMenuItems }}
+            >
+              EXPLAIN
+            </Dropdown.Button>
+            <Button size="small" icon={<BulbOutlined />} disabled={!hasAsset} onClick={onOptimizeSql} style={{ flexShrink: 0 }}>
+              优化建议
+            </Button>
+          </>
+        )}
+        <Button size="small" icon={<SafetyCertificateOutlined />} onClick={onPolicyCheck} style={{ flexShrink: 0 }}>
+          {t('workbench.policyCheck')}
+        </Button>
+        <Popover trigger="click" placement="bottomLeft" content={outlineContent}>
+          <Button size="small" icon={<CompassOutlined />} style={{ flexShrink: 0 }}>
+            结构导航
+          </Button>
+        </Popover>
+        <Dropdown menu={{ items: moreMenuItems }} trigger={['click']}>
+          <Button size="small" icon={<ToolOutlined />} style={{ flexShrink: 0 }}>
+            更多 <DownOutlined style={{ fontSize: 10, marginLeft: 2 }} />
+          </Button>
+        </Dropdown>
+      </div>
+
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+        <Button size="small" icon={<SendOutlined />} onClick={onSubmitTicket}>
+          {t('workbench.submitTicket')}
+        </Button>
+        <Divider type="vertical" style={{ margin: '0 2px', height: 14 }} />
+        <Segmented
+          size="small"
+          value={resultLayout}
+          onChange={(val) => onChangeResultLayout(val as ResultLayoutMode)}
+          options={[
+            {
+              value: 'vertical',
+              icon: (
+                <Tooltip title="结果区在下方">
+                  <ColumnHeightOutlined />
+                </Tooltip>
+              )
+            },
+            {
+              value: 'horizontal',
+              icon: (
+                <Tooltip title="结果区在右侧">
+                  <ColumnWidthOutlined />
+                </Tooltip>
+              )
+            },
+            {
+              value: 'editor_only',
+              icon: (
+                <Tooltip title="专注编辑">
+                  <ExpandOutlined />
+                </Tooltip>
+              )
+            }
+          ]}
+        />
+      </div>
+    </div>
+  );
+};

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom';
 import { Alert, Button, Checkbox, Drawer, Dropdown, Empty, Input, Modal, Popover, Segmented, Select, Space, Statistic, Table, Tabs, Tag, Tooltip, Typography, message } from 'antd';
 import type { MenuProps, TabsProps } from 'antd';
-import { ApartmentOutlined, BarChartOutlined, BookOutlined, BugOutlined, BulbOutlined, CaretRightOutlined, CloseOutlined, CodeOutlined, ColumnHeightOutlined, ColumnWidthOutlined, CompassOutlined, CopyOutlined, DatabaseOutlined, DownloadOutlined, ExpandOutlined, EyeOutlined, FilterOutlined, FolderOpenOutlined, FormatPainterOutlined, HistoryOutlined, LeftOutlined, PushpinOutlined, RetweetOutlined, RightOutlined, SafetyCertificateOutlined, SaveOutlined, SendOutlined, SnippetsOutlined, StopOutlined, SwapOutlined, SyncOutlined, ThunderboltOutlined, UnorderedListOutlined } from '@ant-design/icons';
+import { ApartmentOutlined, BarChartOutlined, BugOutlined, CaretRightOutlined, CloseOutlined, CodeOutlined, CopyOutlined, DatabaseOutlined, DownloadOutlined, EyeOutlined, FilterOutlined, LeftOutlined, PushpinOutlined, RightOutlined, StopOutlined, SwapOutlined, SyncOutlined, ThunderboltOutlined, UnorderedListOutlined } from '@ant-design/icons';
 import { api } from '../../api/client';
 import { sqlLspClient } from '../../api/sqlLspClient';
 import { useApp } from '../../contexts/AppContext';
@@ -35,6 +35,7 @@ import { EnvBadge } from '../EnvBadge';
 import { VirtualResultGrid } from '../VirtualResultGrid';
 import { CellInspectorDrawer } from './CellInspectorDrawer';
 import { InlineAiRewriteModal } from './InlineAiRewriteModal';
+import { QueryEditorToolbar } from './QueryEditorToolbar';
 import { ResultChartView } from './ResultChartView';
 import { VisualExplainView } from './VisualExplainView';
 import { saveQueryItem } from './queryLibraryStore';
@@ -1514,160 +1515,38 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           message.success(`已加载脚本 "${f.name}"`);
         }}
       />
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: 6,
-          padding: '5px 10px',
-          background: themeSpec.colors.bgPanelHeader,
-          borderBottom: `1px solid ${themeSpec.colors.borderSubtle}`,
-          flexShrink: 0
+      <QueryEditorToolbar
+        supportsSqlTools={engineProfile.supportsSqlTools}
+        hasAsset={Boolean(asset)}
+        snippetMenuItems={snippetMenuItems}
+        sqlOutline={sqlOutline}
+        resultLayout={resultLayout}
+        onChangeResultLayout={setResultLayout}
+        onOpenSqlFile={() => sqlFileInputRef.current?.click()}
+        onSaveSqlFile={handleDownloadSqlFile}
+        onOpenSaveLibrary={() => {
+          setLibTitle(`查询 ${new Date().toLocaleTimeString()}`);
+          setLibDesc('');
+          setSaveLibOpen(true);
         }}
-      >
-        <Space wrap size={6}>
-          <Button size="small" icon={<FolderOpenOutlined />} onClick={() => sqlFileInputRef.current?.click()}>
-            打开 SQL
-          </Button>
-          <Button size="small" icon={<SaveOutlined />} onClick={handleDownloadSqlFile}>
-            保存 SQL
-          </Button>
-          <Button
-            size="small"
-            icon={<BookOutlined />}
-            onClick={() => {
-              setLibTitle(`查询 ${new Date().toLocaleTimeString()}`);
-              setLibDesc('');
-              setSaveLibOpen(true);
-            }}
-          >
-            保存到查询库
-          </Button>
-          <Dropdown menu={{ items: snippetMenuItems }}>
-            <Button size="small" icon={<SnippetsOutlined />}>
-              {t('workbench.snippets')}
-            </Button>
-          </Dropdown>
-          {engineProfile.supportsSqlTools && (
-            <>
-              <Button size="small" icon={<FormatPainterOutlined />} onClick={() => void handleFormatCpp()}>
-                {t('workbench.formatSql')}
-              </Button>
-              <Tooltip title="将当前语句中的 SELECT * 展开为显式列名（也可在 * 后触发补全或悬停 * 展开）">
-                <Button size="small" icon={<UnorderedListOutlined />} onClick={() => void handleExpandSelectStar()}>
-                  展开 *
-                </Button>
-              </Tooltip>
-            </>
-          )}
-          <Popover
-            trigger="click"
-            placement="bottomLeft"
-            content={
-              <div style={{ width: 320, maxHeight: 280, overflow: 'auto' }}>
-                <Typography.Text strong style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>
-                  SQL 语句结构导航 ({sqlOutline.length})
-                </Typography.Text>
-                {sqlOutline.length === 0 ? (
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    未识别到顶层 SQL 语句
-                  </Typography.Text>
-                ) : (
-                  sqlOutline.map((st, idx) => (
-                    <div
-                      key={`${st.line}-${idx}`}
-                      onClick={() => jumpEditorTo(st.line)}
-                      style={{
-                        padding: '4px 6px',
-                        cursor: 'pointer',
-                        borderBottom: `1px solid ${themeSpec.colors.borderSubtle}`
-                      }}
-                    >
-                      <Space size={6}>
-                        <Tag color="blue" style={{ margin: 0, fontSize: 10 }}>
-                          L{st.line} · {st.keyword}
-                        </Tag>
-                        <span className="qs-mono" style={{ fontSize: 11.5 }}>
-                          {st.preview}
-                        </span>
-                      </Space>
-                    </div>
-                  ))
-                )}
-              </div>
-            }
-          >
-            <Button size="small" icon={<CompassOutlined />}>
-              结构导航
-            </Button>
-          </Popover>
-          <Button size="small" icon={<SafetyCertificateOutlined />} onClick={() => void handlePolicyCheck()}>
-            {t('workbench.policyCheck')}
-          </Button>
-          {engineProfile.supportsSqlTools && (
-            <>
-              <Dropdown.Button
-                size="small"
-                icon={<ApartmentOutlined />}
-                onClick={() => void handleExplain(false)}
-                menu={{
-                  items: [
-                    {
-                      key: 'explain',
-                      label: 'EXPLAIN (预估计划)',
-                      onClick: () => void handleExplain(false)
-                    },
-                    {
-                      key: 'explain-analyze',
-                      label: 'EXPLAIN ANALYZE (实际执行采样)',
-                      onClick: () => void handleExplain(true)
-                    }
-                  ]
-                }}
-              >
-                EXPLAIN
-              </Dropdown.Button>
-              <Button size="small" icon={<BulbOutlined />} disabled={!asset} onClick={() => void handleOptimizeSql()}>
-                优化建议
-              </Button>
-              <Button size="small" icon={<RetweetOutlined />} disabled={!asset} onClick={handleOpenConvertModal}>
-                方言转换
-              </Button>
-            </>
-          )}
-          <Button size="small" icon={<HistoryOutlined />} onClick={onOpenHistory}>
-            {t('workbench.history')}
-          </Button>
-          <Button
-            size="small"
-            icon={<SendOutlined />}
-            onClick={() =>
-              openTicketModal({
-                sql,
-                assetId: asset?.id,
-                database: database || asset?.dbName,
-                schema: effectiveSchema,
-                kind: inferChangeTicketKind(sql, asset?.driverKey)
-              })
-            }
-          >
-            {t('workbench.submitTicket')}
-          </Button>
-        </Space>
-
-        <Segmented
-          size="small"
-          value={resultLayout}
-          onChange={(val) => setResultLayout(val as 'vertical' | 'horizontal' | 'editor_only')}
-          options={[
-            { value: 'vertical', icon: <ColumnHeightOutlined />, label: '下方' },
-            { value: 'horizontal', icon: <ColumnWidthOutlined />, label: '右侧' },
-            { value: 'editor_only', icon: <ExpandOutlined />, label: '专注编辑' }
-          ]}
-        />
-      </div>
+        onFormatSql={() => void handleFormatCpp()}
+        onExpandSelectStar={() => void handleExpandSelectStar()}
+        onJumpEditorTo={jumpEditorTo}
+        onPolicyCheck={() => void handlePolicyCheck()}
+        onExplain={(analyze) => void handleExplain(analyze)}
+        onOptimizeSql={() => void handleOptimizeSql()}
+        onOpenConvertModal={handleOpenConvertModal}
+        onOpenHistory={onOpenHistory}
+        onSubmitTicket={() =>
+          openTicketModal({
+            sql,
+            assetId: asset?.id,
+            database: database || asset?.dbName,
+            schema: effectiveSchema,
+            kind: inferChangeTicketKind(sql, asset?.driverKey)
+          })
+        }
+      />
 
       {/* Row 2: Context & Execute strip */}
       <div
@@ -1677,6 +1556,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           alignItems: 'center',
           flexWrap: 'wrap',
           gap: 6,
+          rowGap: 4,
           padding: '5px 10px',
           background: themeSpec.colors.bgSurface,
           borderBottom: `1px solid ${themeSpec.colors.borderSubtle}`,
@@ -1798,7 +1678,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           </Button>
         </Space>
 
-        <Space size={6}>
+        <Space size={6} style={{ marginLeft: 'auto' }}>
           {detectedSqlParams.length > 0 && (
             <Tooltip title={`识别到参数占位符: ${detectedSqlParams.join(', ')}`}>
               <Tag color="purple" style={{ margin: 0 }}>
