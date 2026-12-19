@@ -45,6 +45,7 @@ import { GraphWorkbenchTabView } from '../components/workbench/GraphWorkbenchTab
 import { TimeSeriesWorkbenchTabView } from '../components/workbench/TimeSeriesWorkbenchTabView';
 import { AiAssistantDrawer, type AiPendingAction } from '../components/workbench/AiAssistantDrawer';
 import { SqlHistoryDrawer } from '../components/workbench/SqlHistoryDrawer';
+import { WorkspaceTabTooltip } from '../components/workbench/WorkspaceTabTooltip';
 import { CommandPaletteModal } from '../components/workbench/CommandPaletteModal';
 import type { WorkspaceTab, WorkspaceTabKind } from '../components/workbench/workbenchTypes';
 
@@ -2162,16 +2163,18 @@ export const WorkbenchPage: React.FC = () => {
                   return {
                     key: tb.key,
                     label: (
-                      <span className={isProdTab ? 'qs-tab-label qs-tab-label--prod' : 'qs-tab-label'}>
-                        {tabIcon(tb.kind)}
-                        <span>{tb.title}</span>
-                        {badgeAsset && (
-                          <EnvBadge
-                            env={badgeAsset.envTier}
-                            style={{ fontSize: 10, lineHeight: '14px', padding: '0 4px' }}
-                          />
-                        )}
-                      </span>
+                      <WorkspaceTabTooltip tab={tb} asset={badgeAsset}>
+                        <span className={isProdTab ? 'qs-tab-label qs-tab-label--prod' : 'qs-tab-label'}>
+                          {tabIcon(tb.kind)}
+                          <span>{tb.title}</span>
+                          {badgeAsset && (
+                            <EnvBadge
+                              env={badgeAsset.envTier}
+                              style={{ fontSize: 10, lineHeight: '14px', padding: '0 4px' }}
+                            />
+                          )}
+                        </span>
+                      </WorkspaceTabTooltip>
                     ),
                     closable: true,
                     children: content
