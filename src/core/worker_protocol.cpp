@@ -589,41 +589,34 @@ bool containsDdlKeyword(const QString &sqlText) {
 
 QJsonObject buildMetadataTablesSummary(const MetadataSnapshot &snapshot,
                                        int *tableCountOut = nullptr,
-                                       int *routineCountOut = nullptr) {
+                                       int *routineCountOut = nullptr,
+                                       const QString &preferredSchema = {}) {
     QJsonObject tablesJson;
-    int tables = 0;
-    int routines = 0;
+    QSet<QString> preferredUnqualified;
+    const QString prefSch = preferredSchema.trimmed();
+    int tables = 0, routines = 0;
     for (const auto &obj : snapshot.objects) {
         const QString kind = obj.kind.trimmed().toLower();
-        if (kind == QLatin1String("function") ||
-            kind == QLatin1String("procedure") ||
-            kind == QLatin1String("package")) {
+        if (kind == QLatin1String("function") || kind == QLatin1String("procedure") || kind == QLatin1String("package")) {
             ++routines;
             continue;
         }
-        if (kind != QLatin1String("table") &&
-            kind != QLatin1String("view") &&
-            kind != QLatin1String("materializedview") &&
-            kind != QLatin1String("materialized_view")) {
-            continue;
-        }
+        if (kind != QLatin1String("table") && kind != QLatin1String("view") &&
+            kind != QLatin1String("materializedview") && kind != QLatin1String("materialized_view")) continue;
         ++tables;
-        if (tables > kMaxWarmTablesPayload || obj.name.isEmpty())
-            continue;
+        if (tables > kMaxWarmTablesPayload || obj.name.isEmpty()) continue;
         QJsonArray colsJson;
-        for (const auto &col : obj.columns) {
-            if (!col.name.isEmpty())
-                colsJson.append(col.name);
-        }
-        if (!obj.schema.isEmpty())
-            tablesJson.insert(obj.schema + QLatin1Char('.') + obj.name, colsJson);
-        if (!tablesJson.contains(obj.name) || colsJson.size() > tablesJson.value(obj.name).toArray().size())
+        for (const auto &col : obj.columns) { if (!col.name.isEmpty()) colsJson.append(col.name); }
+        const bool isPreferred = !prefSch.isEmpty() && obj.schema.compare(prefSch, Qt::CaseInsensitive) == 0;
+        if (!obj.schema.isEmpty()) tablesJson.insert(obj.schema + QLatin1Char('.') + obj.name, colsJson);
+        const bool hadUnq = tablesJson.contains(obj.name);
+        if (isPreferred || (!preferredUnqualified.contains(obj.name) && (!hadUnq || colsJson.size() > tablesJson.value(obj.name).toArray().size()))) {
             tablesJson.insert(obj.name, colsJson);
+            if (isPreferred) preferredUnqualified.insert(obj.name);
+        }
     }
-    if (tableCountOut)
-        *tableCountOut = tables;
-    if (routineCountOut)
-        *routineCountOut = routines;
+    if (tableCountOut) *tableCountOut = tables;
+    if (routineCountOut) *routineCountOut = routines;
     return tablesJson;
 }
 
@@ -1710,53 +1703,43 @@ struct WorkerRpcServer::Impl {
     QHash<QString, CachedJsonEntry> schemaResultCache;
     QHash<QString, CachedJsonEntry> catalogResultCache;
 
-    MetadataSnapshotPtr lookupCachedMetadata(const QString &tenantUserId,
-                                             const QString &connectionId,
-                                             const QString &database,
-                                             const QString &schema = {}) {
-        const QString connId = connectionId.trimmed();
-        if (connId.isEmpty())
-            return {};
+    MetadataSnapshotPtr lookupCachedMetadata(const QString &tenantUserId, const QString &connectionId,
+                                             const QString &database, const QString &schema = {}) {
+        const QString connId = connectionId.trimmed(), reqSch = schema.trimmed();
+        if (connId.isEmpty()) return {};
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         std::lock_guard<std::mutex> lock(metadataCacheMutex);
-
-        const auto makeKey = [&](const QString &db, const QString &sch) {
-            return tenantUserId.trimmed() + QLatin1Char('\n') + connId +
-                   QLatin1Char('\n') + db + QLatin1Char('\n') + sch;
+        const auto coversSchema = [&](const MetadataSnapshotPtr &snap) {
+            if (!snap) return false;
+            if (reqSch.isEmpty() || snap->schema.compare(reqSch, Qt::CaseInsensitive) == 0) return true;
+            const bool multi = usesNativePostgres(snap->driver) || isMySqlFamily(snap->driver) ||
+                snap->driver == DatabaseKind::SQLServer || snap->driver == DatabaseKind::SQLite ||
+                usesRemoteSqliteDialect(snap->driver);
+            if (multi && snap->schema.isEmpty()) return true;
+            return snap->searchPath.size() == 1 && snap->searchPath.first().compare(reqSch, Qt::CaseInsensitive) == 0;
         };
-
+        const auto makeKey = [&](const QString &db, const QString &sch) {
+            return tenantUserId.trimmed() + QLatin1Char('\n') + connId + QLatin1Char('\n') + db + QLatin1Char('\n') + sch;
+        };
         const auto tryKey = [&](const QString &key) -> MetadataSnapshotPtr {
             const auto it = metadataCache.find(key);
-            if (it == metadataCache.end())
-                return {};
-            if (it->snapshot && it->snapshot->usable(now))
-                return it->snapshot;
+            if (it == metadataCache.end()) return {};
+            if (it->snapshot && it->snapshot->usable(now)) return it->snapshot;
             metadataCache.erase(it);
             return {};
         };
-
-        if (auto exact = tryKey(makeKey(database, schema)))
-            return exact;
-        if (!schema.isEmpty()) {
-            if (auto dbWide = tryKey(makeKey(database, QString())))
-                return dbWide;
+        if (auto exact = tryKey(makeKey(database, reqSch))) return exact;
+        if (!reqSch.isEmpty()) {
+            if (auto dbWide = tryKey(makeKey(database, QString())); coversSchema(dbWide)) return dbWide;
         }
-
         // Handle file databases where callers might pass "" or "main" instead of file path.
         MetadataSnapshotPtr bestFallback;
         for (auto it = metadataCache.begin(); it != metadataCache.end();) {
-            if (!it->snapshot || !it->snapshot->usable(now)) {
-                it = metadataCache.erase(it);
-                continue;
-            }
-            const bool sameConn = it->tenantUserId == tenantUserId.trimmed() &&
-                                  it->connectionId == connId;
-            if (sameConn &&
-                (database.isEmpty() ||
-                 (database == QLatin1String("main") && isFileDatabase(it->snapshot->driver)) ||
-                 it->database == database)) {
-                if (!bestFallback || it->snapshot->refreshedMs > bestFallback->refreshedMs)
-                    bestFallback = it->snapshot;
+            if (!it->snapshot || !it->snapshot->usable(now)) { it = metadataCache.erase(it); continue; }
+            const bool sameConn = it->tenantUserId == tenantUserId.trimmed() && it->connectionId == connId;
+            if (sameConn && coversSchema(it->snapshot) &&
+                (database.isEmpty() || (database == QLatin1String("main") && isFileDatabase(it->snapshot->driver)) || it->database == database)) {
+                if (!bestFallback || it->snapshot->refreshedMs > bestFallback->refreshedMs) bestFallback = it->snapshot;
             }
             ++it;
         }
@@ -4682,7 +4665,7 @@ QJsonObject WorkerRpcServer::Impl::handleWarmMetadata(const QJsonValue &id,
 
     int tableCount = 0;
     int routineCount = 0;
-    const QJsonObject tablesJson = buildMetadataTablesSummary(*snapshot, &tableCount, &routineCount);
+    const QJsonObject tablesJson = buildMetadataTablesSummary(*snapshot, &tableCount, &routineCount, schema);
 
     return makeRpcSuccessObject(
         id,

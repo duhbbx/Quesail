@@ -2,39 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Button, Card, Dropdown, Space, Tabs, Tag, Typography } from 'antd';
 import type { MenuProps } from 'antd';
-import {
-  AppstoreOutlined,
-  AuditOutlined,
-  BookOutlined,
-  BranchesOutlined,
-  CloudServerOutlined,
-  CloudSyncOutlined,
-  ClusterOutlined,
-  CodeOutlined,
-  DatabaseOutlined,
-  DeploymentUnitOutlined,
-  DiffOutlined,
-  ExperimentOutlined,
-  FileSearchOutlined,
-  FileTextOutlined,
-  FireOutlined,
-  HistoryOutlined,
-  KeyOutlined,
-  LineChartOutlined,
-  PlusOutlined,
-  RadarChartOutlined,
-  RobotOutlined,
-  RocketOutlined,
-  SafetyCertificateOutlined,
-  SearchOutlined,
-  SendOutlined,
-  SettingOutlined,
-  SwapOutlined,
-  TableOutlined,
-  ThunderboltOutlined,
-  ToolOutlined,
-  UnorderedListOutlined
-} from '@ant-design/icons';
+import { AppstoreOutlined, AuditOutlined, BookOutlined, BranchesOutlined, CloudServerOutlined, CloudSyncOutlined, ClusterOutlined, CodeOutlined, DatabaseOutlined, DeploymentUnitOutlined, DiffOutlined, ExperimentOutlined, FileSearchOutlined, FileTextOutlined, FireOutlined, HistoryOutlined, KeyOutlined, LineChartOutlined, PlusOutlined, RadarChartOutlined, RobotOutlined, RocketOutlined, SafetyCertificateOutlined, SearchOutlined, SendOutlined, SettingOutlined, SwapOutlined, TableOutlined, ThunderboltOutlined, ToolOutlined, UnorderedListOutlined } from '@ant-design/icons';
 import { api, isAuthExpiredError } from '../api/client';
 import { useApp } from '../contexts/AppContext';
 import type { AssetItem, BreakGlassSession, CatalogNode, CatalogNodeKind, SymbolInfoResponse } from '../types/api';
@@ -109,8 +77,8 @@ const EMPTY_SCHEMA_MAP: Record<string, string[]> = {};
 type ScopedSchemaMap = Record<string, Record<string, string[]>>;
 type ScopedMetaStatus = Record<string, { ready: boolean; objectCount: number; loading: boolean; failed?: boolean }>;
 
-function makeScopeKey(assetId?: string, database?: string): string {
-  return `${assetId || ''}::${database || ''}`;
+function makeScopeKey(assetId?: string, database?: string, schema?: string): string {
+  return `${assetId || ''}::${database || ''}::${schema || ''}`;
 }
 
 function isSqlMetadataAsset(asset?: AssetItem | null): boolean {
@@ -369,23 +337,25 @@ export const WorkbenchPage: React.FC = () => {
   );
 
   const activeScopeKey = useMemo(
-    () => makeScopeKey(selectedAsset?.id, activeTab?.database || selectedDb || selectedAsset?.dbName),
-    [selectedAsset, activeTab?.database, selectedDb]
+    () => makeScopeKey(selectedAsset?.id, activeTab?.database || selectedDb || selectedAsset?.dbName, activeTab?.schema || selectedSchema),
+    [selectedAsset, activeTab?.database, activeTab?.schema, selectedDb, selectedSchema]
   );
 
   const schemaSummary = useMemo(() => {
-    const activeMap = schemaMapByScope[activeScopeKey] ?? EMPTY_SCHEMA_MAP;
+    const fallbackKey = makeScopeKey(selectedAsset?.id, activeTab?.database || selectedDb || selectedAsset?.dbName);
+    const activeMap = schemaMapByScope[activeScopeKey] ?? (activeTab?.schema || selectedSchema ? EMPTY_SCHEMA_MAP : schemaMapByScope[fallbackKey] ?? EMPTY_SCHEMA_MAP);
     const entries = Object.entries(activeMap).slice(0, 30);
     if (entries.length === 0) return '';
     return entries.map(([tbl, cols]) => `${tbl}(${cols.slice(0, 12).join(', ')})`).join('\n');
-  }, [schemaMapByScope, activeScopeKey]);
+  }, [schemaMapByScope, activeScopeKey, selectedAsset, activeTab?.database, activeTab?.schema, selectedDb, selectedSchema]);
 
   const warmScopeMetadata = useCallback(
-    async (assetId: string, database?: string, forceRefresh = false) => {
+    async (assetId: string, database?: string, forceRefresh = false, schema?: string) => {
       const targetAsset = assets.find((a) => a.id === assetId);
       if (!isSqlMetadataAsset(targetAsset)) return;
       const dbName = database || targetAsset?.dbName || '';
-      const scopeKey = makeScopeKey(assetId, dbName);
+      const schName = (schema || '').trim();
+      const scopeKey = makeScopeKey(assetId, dbName, schName);
       if (!forceRefresh) {
         const lastAttempt = warmAttemptRef.current[scopeKey] || 0;
         if (metadataStatusByScope[scopeKey]?.ready && schemaMapByScope[scopeKey]) return;
@@ -403,7 +373,11 @@ export const WorkbenchPage: React.FC = () => {
         }
       }));
       try {
-        const res = await api.warmMetadata(assetId, { database: dbName, forceRefresh });
+        const res = await api.warmMetadata(assetId, {
+          database: dbName,
+          schema: schName || undefined,
+          forceRefresh
+        });
         const tables = res.tables || {};
         const count = Number(res.objectCount || Object.keys(tables).length);
         setSchemaMapByScope((prev) => ({
@@ -457,7 +431,7 @@ export const WorkbenchPage: React.FC = () => {
       const preferredDb = resolvePreferredDatabase(selectedAsset);
       setSelectedDb(preferredDb);
       if (activeTab && activeTab.assetId === selectedAsset.id && isSqlMetadataAsset(selectedAsset)) {
-        void warmScopeMetadata(selectedAsset.id, activeTab.database || preferredDb, false);
+        void warmScopeMetadata(selectedAsset.id, activeTab.database || preferredDb, false, activeTab.schema);
       }
     }
   }, [activeTab, selectedAsset, warmScopeMetadata]);
@@ -1865,7 +1839,8 @@ export const WorkbenchPage: React.FC = () => {
                   const boundAsset = tb.assetId ? assets.find((a) => a.id === tb.assetId) || null : null;
                   const tabAsset = dbAssets.find((a) => a.id === tb.assetId) || selectedAsset;
                   const tabDb = tb.database || (tabAsset?.id === selectedAsset?.id ? selectedDb : tabAsset?.dbName);
-                  const tabScopeKey = makeScopeKey(tabAsset?.id, tabDb || tabAsset?.dbName);
+                  const tabScopeKey = makeScopeKey(tabAsset?.id, tabDb || tabAsset?.dbName, tb.schema);
+                  const tabFallbackScopeKey = makeScopeKey(tabAsset?.id, tabDb || tabAsset?.dbName);
                   let content: React.ReactNode = null;
 
                   if (tb.kind === 'query') {
@@ -1916,11 +1891,17 @@ export const WorkbenchPage: React.FC = () => {
                             setTabs((prev) =>
                               prev.map((item) => (item.key === tb.key ? { ...item, schema: nextSchema } : item))
                             );
+                            if (tabAsset) {
+                              void warmScopeMetadata(tabAsset.id, tabDb, false, nextSchema);
+                            }
                           }}
-                          schemaCompletionMap={schemaMapByScope[tabScopeKey] ?? EMPTY_SCHEMA_MAP}
+                          schemaCompletionMap={
+                            schemaMapByScope[tabScopeKey] ??
+                            (tb.schema ? EMPTY_SCHEMA_MAP : schemaMapByScope[tabFallbackScopeKey] ?? EMPTY_SCHEMA_MAP)
+                          }
                           metadataStatus={metadataStatusByScope[tabScopeKey]}
                           onRefreshMetadata={(force) =>
-                            tabAsset ? warmScopeMetadata(tabAsset.id, tabDb, Boolean(force)) : undefined
+                            tabAsset ? warmScopeMetadata(tabAsset.id, tabDb, Boolean(force), tb.schema) : undefined
                           }
                           onOpenHistory={() => setHistoryOpen(true)}
                           onOpenInNewTab={(sqlText, title) =>
