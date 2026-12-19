@@ -288,6 +288,8 @@ export interface MigrationExecuteRequest extends MigrationPlanRequest {
   splitTableConstraints?: boolean;
   autoCreateTargetSchema?: boolean;
   sampleVerifyRows?: number;
+  maxRowsPerSec?: number;
+  resumeFailedOnly?: boolean;
   dryRun: boolean;
 }
 

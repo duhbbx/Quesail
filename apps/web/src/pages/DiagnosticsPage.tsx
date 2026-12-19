@@ -52,6 +52,7 @@ import {
   ThunderboltOutlined
 } from '@ant-design/icons';
 import { api } from '../api/client';
+import { SlowSqlAiModal } from '../components/diagnostics/SlowSqlAiModal';
 import { useApp } from '../contexts/AppContext';
 import { useI18n } from '../i18n';
 import type {
@@ -797,39 +798,20 @@ export const DiagnosticsPage: React.FC = () => {
         </Form>
       </Modal>
 
-      <Modal
-        title="AI 索引诊断与建索引建议"
-        open={Boolean(aiDiagSlow)}
-        width={680}
-        onCancel={() => setAiDiagSlow(null)}
-        footer={[
-          <Button key="close" onClick={() => setAiDiagSlow(null)}>{t('common.close')}</Button>,
-          aiDiagSlow?.suggestedIndexSql && (
-            <Button key="ticket" type="primary" icon={<RocketOutlined />} onClick={() => { const idxSql = aiDiagSlow.suggestedIndexSql!; setAiDiagSlow(null); openTicketModal({ kind: 'ddl_change', assetId: selectedAsset?.id, database: selectedAsset?.dbName, title: 'AI 索引诊断建索引工单', sql: idxSql }); }}>
-              转建索引工单
-            </Button>
-          )
-        ].filter(Boolean)}
-      >
-        {aiDiagSlow && (
-          <Space direction="vertical" style={{ width: '100%' }} size={12}>
-            <Descriptions bordered size="small" column={3}>
-              <Descriptions.Item label="执行次数">{aiDiagSlow.execCount}</Descriptions.Item>
-              <Descriptions.Item label="平均耗时">{aiDiagSlow.avgTimeMs} ms</Descriptions.Item>
-              <Descriptions.Item label="扫描行数">{aiDiagSlow.rowsExamined}</Descriptions.Item>
-            </Descriptions>
-            <div>
-              <Typography.Text strong>慢 SQL 样本</Typography.Text>
-              <div style={{ height: 100, marginTop: 6 }}><CodeMirrorEditor value={aiDiagSlow.sampleSql} language="sql" readOnly /></div>
-            </div>
-            <Alert type="info" showIcon message="AI 索引诊断结论" description={aiDiagSlow.aiSuggestion || '建议为 WHERE 过滤列与 ORDER BY 排序列建立联合索引，避免大表全表扫描与 Filesort。'} />
-            <div>
-              <Typography.Text strong>推荐建索引 DDL</Typography.Text>
-              <div style={{ height: 95, marginTop: 6 }}><CodeMirrorEditor value={aiDiagSlow.suggestedIndexSql || '-- 暂未生成推荐索引 DDL，请结合执行计划确认过滤列选择性'} language="sql" readOnly /></div>
-            </div>
-          </Space>
-        )}
-      </Modal>
+      <SlowSqlAiModal
+        slow={aiDiagSlow}
+        asset={selectedAsset}
+        onClose={() => setAiDiagSlow(null)}
+        onOpenTicket={(idxSql, title) =>
+          openTicketModal({
+            kind: 'ddl_change',
+            assetId: selectedAsset?.id,
+            database: selectedAsset?.dbName,
+            title,
+            sql: idxSql
+          })
+        }
+      />
 
       <Modal
         open={Boolean(inspectSessionSql)}

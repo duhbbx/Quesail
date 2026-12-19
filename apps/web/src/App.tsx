@@ -17,6 +17,7 @@ const OpsPage = lazy(() => import('./pages/OpsPage').then((m) => ({ default: m.O
 const AuditPage = lazy(() => import('./pages/AuditPage').then((m) => ({ default: m.AuditPage })));
 const AdminPage = lazy(() => import('./pages/AdminPage').then((m) => ({ default: m.AdminPage })));
 const PreferencesPage = lazy(() => import('./pages/PreferencesPage').then((m) => ({ default: m.PreferencesPage })));
+const ShareSnapshotPage = lazy(() => import('./pages/ShareSnapshotPage').then((m) => ({ default: m.ShareSnapshotPage })));
 
 const RouteFallback: React.FC = () => (
   <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 32 }}>
@@ -121,6 +122,7 @@ const ThemedRouter: React.FC = () => {
             <Route index element={<WorkbenchPage />} />
             <Route path="tickets" element={<TicketsPage />} />
             <Route path="preferences" element={<PreferencesPage />} />
+            <Route path="share/:shareId" element={<ShareSnapshotPage />} />
             <Route
               path="workflows"
               element={

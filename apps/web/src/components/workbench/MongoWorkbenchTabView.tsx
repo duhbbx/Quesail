@@ -51,6 +51,7 @@ import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { EnvBadge } from '../EnvBadge';
 import { showErrorModal } from '../ErrorDialog';
 import { ProdWatermarkGuard } from '../ProdWatermarkGuard';
+import { AGG_STAGE_PRESETS, MongoStagePreviewBar } from './MongoStagePreviewBar';
 
 type MongoSection = 'documents' | 'aggregation' | 'indexes' | 'command';
 
@@ -79,26 +80,7 @@ interface MongoIndexRow {
   raw: Record<string, unknown>;
 }
 
-const AGG_STAGE_PRESETS: Array<{ op: string; label: string; template: string }> = [
-  { op: '$match', label: '$match 条件过滤', template: '{\n  "status": "PAID"\n}' },
-  {
-    op: '$group',
-    label: '$group 分组聚合',
-    template: '{\n  "_id": "$status",\n  "count": { "$sum": 1 }\n}'
-  },
-  { op: '$project', label: '$project 字段投影', template: '{\n  "_id": 1,\n  "status": 1\n}' },
-  { op: '$sort', label: '$sort 排序', template: '{\n  "_id": -1\n}' },
-  { op: '$limit', label: '$limit 条数限制', template: '50' },
-  { op: '$skip', label: '$skip 跳过条数', template: '0' },
-  { op: '$unwind', label: '$unwind 数组展开', template: '"$items"' },
-  {
-    op: '$lookup',
-    label: '$lookup 关联集合',
-    template:
-      '{\n  "from": "users",\n  "localField": "user_id",\n  "foreignField": "_id",\n  "as": "userInfo"\n}'
-  },
-  { op: '$count', label: '$count 计数', template: '"total"' }
-];
+// AGG_STAGE_PRESETS extracted to MongoStagePreviewBar.tsx
 
 function parseQueryDocs(res: QueryResultResponse | null): Array<Record<string, unknown>> {
   if (!res || !Array.isArray(res.rows)) return [];
@@ -546,6 +528,7 @@ export const MongoWorkbenchTabView: React.FC<MongoWorkbenchTabViewProps> = ({
     { id: 'st-2', op: '$limit', json: '50', enabled: true }
   ]);
   const [aggRunning, setAggRunning] = useState(false);
+  const [aggPreviewIdx, setAggPreviewIdx] = useState<number | null>(null);
   const [aggDocs, setAggDocs] = useState<Array<Record<string, unknown>>>([]);
   const [aggElapsedMs, setAggElapsedMs] = useState(0);
   const [aggView, setAggView] = useState<'table' | 'json'>('json');
@@ -556,14 +539,16 @@ export const MongoWorkbenchTabView: React.FC<MongoWorkbenchTabViewProps> = ({
       .map((s) => ({ [s.op]: parseStageValue(s.op, s.json) }));
   }, [stages]);
 
-  const handleRunAggregation = async () => {
+  const handleRunAggregation = async (maxStageIdx?: number) => {
     if (!targetAsset || !activeCollection) {
       message.warning('请先选择目标集合');
       return;
     }
     setAggRunning(true);
+    setAggPreviewIdx(maxStageIdx ?? null);
     try {
-      const pipeline = buildPipelineArray();
+      const fullSlice = maxStageIdx !== undefined ? stages.slice(0, maxStageIdx + 1) : stages;
+      const pipeline = fullSlice.filter((s) => s.enabled).map((s) => ({ [s.op]: parseStageValue(s.op, s.json) }));
       const hasMutateStage = pipeline.some((st) => '$out' in st || '$merge' in st);
       const cmd = { aggregate: activeCollection, pipeline, cursor: {} };
       if (hasMutateStage && !canDirectWrite) {
@@ -1180,6 +1165,12 @@ export const MongoWorkbenchTabView: React.FC<MongoWorkbenchTabViewProps> = ({
               ),
               children: (
                 <div className="qs-flat-pane" style={{ padding: 8, gap: 8, overflow: 'auto' }}>
+                  <MongoStagePreviewBar
+                    stages={stages}
+                    running={aggRunning}
+                    activePreviewIdx={aggPreviewIdx}
+                    onPreviewUpTo={(idx) => void handleRunAggregation(idx)}
+                  />
                   <div
                     style={{
                       display: 'flex',

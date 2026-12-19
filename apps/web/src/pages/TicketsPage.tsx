@@ -2204,7 +2204,7 @@ export const TicketsPage: React.FC = () => {
             )}
 
             {detailTicket.ticketKind !== 'perm_grant' && detailIsSql && (
-              <TicketAiPrecheckCard ticketId={detailTicket.id} />
+              <TicketAiPrecheckCard ticketId={detailTicket.id} ticketStatus={detailTicket.ticketState} />
             )}
 
             {(detailPayload?.postCheck || ((detailTicket.ticketState === 'succeeded' || detailTicket.ticketState === 'failed') && canExecute)) && (

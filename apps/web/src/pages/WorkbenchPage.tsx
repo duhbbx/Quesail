@@ -1428,6 +1428,7 @@ export const WorkbenchPage: React.FC = () => {
         schemaSummary={schemaSummary}
         pendingAction={aiPendingAction}
         onInsertSql={insertHistorySql}
+        onApplyAndRunSql={(sqlText) => window.dispatchEvent(new CustomEvent('quesail:apply-and-run-sql', { detail: { tabKey: activeTabKey, sql: sqlText } }))}
         onOpenInNewTab={(sqlText, title) => handleNewQuery(sqlText, title, selectedAsset?.id)}
         onCreateTicket={(sqlText, title) =>
           openTicketModal({ assetId: selectedAsset?.id, database: activeTab?.database || selectedDb, schema: activeTab?.schema, title: title || 'AI 建议 SQL 变更', sql: sqlText })

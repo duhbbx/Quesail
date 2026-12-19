@@ -4,6 +4,9 @@ import {
   CopyOutlined,
   DeleteOutlined,
   DownloadOutlined,
+  FolderOutlined,
+  FormOutlined,
+  HistoryOutlined,
   PlayCircleOutlined,
   PlusOutlined,
   SaveOutlined,
@@ -12,6 +15,9 @@ import {
   UploadOutlined
 } from '@ant-design/icons';
 import { api } from '../../api/client';
+import { queryPortalApi, type QueryLibraryMeta } from '../../api/queryPortalClient';
+import { QueryTemplateRunnerModal } from './QueryTemplateRunnerModal';
+import { QueryVersionHistoryModal } from './QueryVersionHistoryModal';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
@@ -47,7 +53,12 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
   const [selectedId, setSelectedId] = useState<string>(() => items[0]?.id || '');
   const [keyword, setKeyword] = useState('');
   const [tagFilter, setTagFilter] = useState<string>('ALL');
+  const [folderFilter, setFolderFilter] = useState<string>('ALL');
   const [visFilter, setVisFilter] = useState<'all' | 'team' | 'private'>('all');
+  const [metaMap, setMetaMap] = useState<Record<string, QueryLibraryMeta>>({});
+  const [folderDraft, setFolderDraft] = useState('');
+  const [runnerOpen, setRunnerOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   const [titleDraft, setTitleDraft] = useState('');
   const [descDraft, setDescDraft] = useState('');
@@ -59,7 +70,11 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
   const refreshFromServerAndLocal = useCallback(async () => {
     const localList = loadSavedQueries();
     try {
-      const serverRes = await api.listSavedQueries();
+      const [serverRes, metaRes] = await Promise.all([
+        api.listSavedQueries(),
+        queryPortalApi.listMeta().catch(() => ({ items: {} }))
+      ]);
+      setMetaMap(metaRes.items || {});
       const map = new Map<string, QueryLibraryEntry>();
       serverRes.items.forEach((s) =>
         map.set(s.id, {
@@ -107,9 +122,19 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
       setTagsDraft(selectedItem.tags);
       setAssetIdDraft(selectedItem.assetId);
       setVisDraft(selectedItem.visibility || 'team');
+      setFolderDraft(metaMap[selectedItem.id]?.folder || '');
       setSqlDraft(selectedItem.sql);
     }
-  }, [selectedItem?.id]);
+  }, [selectedItem?.id, metaMap]);
+
+  const allFolders = useMemo(() => {
+    const s = new Set<string>();
+    items.forEach((it) => {
+      const f = metaMap[it.id]?.folder;
+      if (f) s.add(f);
+    });
+    return Array.from(s).sort();
+  }, [items, metaMap]);
 
   const allTags = useMemo(() => {
     const s = new Set<string>();
@@ -122,15 +147,19 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
     return items.filter((it) => {
       if (visFilter !== 'all' && (it.visibility || 'private') !== visFilter) return false;
       if (tagFilter !== 'ALL' && !it.tags.includes(tagFilter)) return false;
+      const folderVal = metaMap[it.id]?.folder || '';
+      if (folderFilter === '__UNFILED__' && folderVal !== '') return false;
+      if (folderFilter !== 'ALL' && folderFilter !== '__UNFILED__' && folderVal !== folderFilter) return false;
       if (!kw) return true;
       return (
         it.title.toLowerCase().includes(kw) ||
         it.description.toLowerCase().includes(kw) ||
         it.sql.toLowerCase().includes(kw) ||
+        folderVal.toLowerCase().includes(kw) ||
         it.tags.some((t) => t.toLowerCase().includes(kw))
       );
     });
-  }, [items, keyword, tagFilter, visFilter]);
+  }, [items, keyword, tagFilter, folderFilter, visFilter, metaMap]);
 
   const handleCreateNew = async () => {
     const title = `新建保存查询 ${items.length + 1}`;
@@ -167,6 +196,10 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
         visibility: visDraft,
         sql: sqlDraft
       });
+      await queryPortalApi
+        .saveMeta(saved.id, { folder: folderDraft, sql: sqlDraft, note: descDraft || '' })
+        .then((mr) => setMetaMap((prev) => ({ ...prev, [saved.id]: mr.item })))
+        .catch(() => {});
       await refreshFromServerAndLocal();
       setSelectedId(saved.id);
       message.success(`已保存到服务端查询库 "${saved.title}"`);
@@ -232,6 +265,20 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
         }}
       />
 
+      <div style={{ padding: '4px 8px', borderBottom: `1px solid ${c.borderSubtle}`, display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+        <FolderOutlined style={{ fontSize: 12, color: c.textMuted }} />
+        <Select
+          size="small"
+          value={folderFilter}
+          onChange={setFolderFilter}
+          style={{ width: 200 }}
+          options={[
+            { value: 'ALL', label: '全部目录' },
+            { value: '__UNFILED__', label: '未分组' },
+            ...allFolders.map((f) => ({ value: f, label: f }))
+          ]}
+        />
+      </div>
       <SplitPane
         direction="horizontal"
         storageKey="quesail_wb_query_library_split_v1"
@@ -360,6 +407,20 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
                   </Button>
                   <Button
                     size="small"
+                    icon={<FormOutlined />}
+                    onClick={() => setRunnerOpen(true)}
+                  >
+                    参数查数
+                  </Button>
+                  <Button
+                    size="small"
+                    icon={<HistoryOutlined />}
+                    onClick={() => setHistoryOpen(true)}
+                  >
+                    版本历史 ({selectedItem ? (metaMap[selectedItem.id]?.revisions?.length || 0) : 0})
+                  </Button>
+                  <Button
+                    size="small"
                     icon={<CopyOutlined />}
                     onClick={() => {
                       navigator.clipboard?.writeText(sqlDraft);
@@ -416,7 +477,15 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
                     addonBefore="说明"
                     value={descDraft}
                     onChange={(e) => setDescDraft(e.target.value)}
-                    style={{ flex: 1, minWidth: 220 }}
+                    style={{ flex: 1, minWidth: 180 }}
+                  />
+                  <Input
+                    size="small"
+                    addonBefore={<FolderOutlined />}
+                    placeholder="目录路径，如 运营报表/订单"
+                    value={folderDraft}
+                    onChange={(e) => setFolderDraft(e.target.value)}
+                    style={{ width: 200 }}
                   />
                   <Select
                     mode="tags"
@@ -447,6 +516,40 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
           )
         }
       />
+      {selectedItem && (
+        <>
+          <QueryTemplateRunnerModal
+            open={runnerOpen}
+            onClose={() => setRunnerOpen(false)}
+            queryId={selectedItem.id}
+            title={titleDraft || selectedItem.title}
+            sql={sqlDraft}
+            defaultAssetId={assetIdDraft}
+            dbAssets={dbAssets}
+            savedSpecs={metaMap[selectedItem.id]?.paramSpecs || []}
+            onSpecsSaved={(specs) =>
+              setMetaMap((prev) => ({
+                ...prev,
+                [selectedItem.id]: {
+                  ...(prev[selectedItem.id] || { queryId: selectedItem.id, updatedMs: Date.now() }),
+                  paramSpecs: specs
+                }
+              }))
+            }
+          />
+          <QueryVersionHistoryModal
+            open={historyOpen}
+            onClose={() => setHistoryOpen(false)}
+            title={titleDraft || selectedItem.title}
+            currentSql={sqlDraft}
+            revisions={metaMap[selectedItem.id]?.revisions || []}
+            onRestoreVersion={(sql, ver) => {
+              setSqlDraft(sql);
+              message.success(`已载入历史版本 v${ver}，点击「保存」可正式生效`);
+            }}
+          />
+        </>
+      )}
     </div>
   );
 };

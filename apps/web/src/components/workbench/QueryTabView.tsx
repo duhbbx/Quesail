@@ -38,6 +38,7 @@ import { CellInspectorDrawer } from './CellInspectorDrawer';
 import { InlineAiRewriteModal } from './InlineAiRewriteModal';
 import { QueryEditorToolbar } from './QueryEditorToolbar';
 import { ResultSetCompareModal, type CompareResultCandidate } from './ResultSetCompareModal';
+import { ShareSnapshotModal } from './ShareSnapshotModal';
 import { SqlOutlinePanel } from './SqlOutlinePanel';
 import { ResultChartView } from './ResultChartView';
 import { VisualExplainView } from './VisualExplainView';
@@ -170,6 +171,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   const [outlineLoading, setOutlineLoading] = useState(false);
   const [outlineError, setOutlineError] = useState<string | null>(null);
   const [compareOpen, setCompareOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [inlineAiOpen, setInlineAiOpen] = useState(false);
 
   const [policyReport, setPolicyReport] = useState<PolicyCheckResponse | null>(null);
@@ -1153,6 +1155,17 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
     message.success('已保存为本地 .sql 脚本');
   };
 
+  useEffect(() => {
+    const onApplyRun = (ev: Event) => {
+      const det = (ev as CustomEvent<{ tabKey?: string; sql?: string }>).detail;
+      if (!det?.sql || det.tabKey !== tabKey) return;
+      onChangeSql(det.sql);
+      void executeSqlDirectly(det.sql);
+    };
+    window.addEventListener('quesail:apply-and-run-sql', onApplyRun);
+    return () => window.removeEventListener('quesail:apply-and-run-sql', onApplyRun);
+  }, [tabKey, onChangeSql, executeSqlDirectly]);
+
   const handleToggleOutline = useCallback(() => {
     setOutlineOpen((prev) => {
       const next = !prev;
@@ -1394,6 +1407,9 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
                 对比结果
               </Button>
             )}
+            <Button size="small" disabled={rs.rows.length === 0} onClick={() => setShareOpen(true)}>
+              分享快照
+            </Button>
           </Space>
         </div>
         <div style={{ flex: '1 1 0', height: 0, minHeight: 0, overflow: 'hidden' }}>
@@ -2678,6 +2694,18 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
             result: p.set
           }))
         ]}
+      />
+      <ShareSnapshotModal
+        open={shareOpen}
+        onClose={() => setShareOpen(false)}
+        defaultTitle={`${asset?.assetName || '查询'} 结果快照`}
+        assetName={asset?.assetName}
+        envTier={asset?.envTier}
+        payload={
+          activeResultSet
+            ? { ...activeResultSet, rows: activeResultSet.rows.slice(0, 200), truncated: activeResultSet.truncated || activeResultSet.rows.length > 200 }
+            : null
+        }
       />
     </div>
   );

@@ -300,15 +300,15 @@ func (s *Server) handleMigrationSQLAssess(w http.ResponseWriter, r *http.Request
 		params.Items = items
 	} else {
 		var req struct {
-			SourceDriver          string                    `json:"sourceDriver"`
-			TargetDriver          string                    `json:"targetDriver"`
-			Mode                  string                    `json:"mode"`
-			EnableCanonicalMatrix *bool                     `json:"enableCanonicalMatrix"`
-			TopologicalSchema     bool                      `json:"topologicalSchema"`
-			SourceQualifier       string                    `json:"sourceQualifier"`
-			TargetQualifier       string                    `json:"targetQualifier"`
-			FileName              string                    `json:"fileName"`
-			SQL                   string                    `json:"sql"`
+			SourceDriver          string                     `json:"sourceDriver"`
+			TargetDriver          string                     `json:"targetDriver"`
+			Mode                  string                     `json:"mode"`
+			EnableCanonicalMatrix *bool                      `json:"enableCanonicalMatrix"`
+			TopologicalSchema     bool                       `json:"topologicalSchema"`
+			SourceQualifier       string                     `json:"sourceQualifier"`
+			TargetQualifier       string                     `json:"targetQualifier"`
+			FileName              string                     `json:"fileName"`
+			SQL                   string                     `json:"sql"`
 			Items                 []worker.SQLBatchItemInput `json:"items"`
 		}
 		if err := decodeJSON(r, &req); err != nil {
@@ -552,6 +552,8 @@ func (s *Server) handleMigrationStudioExecute(w http.ResponseWriter, r *http.Req
 		SplitTableConstraints  bool                               `json:"splitTableConstraints"`
 		AutoCreateTargetSchema bool                               `json:"autoCreateTargetSchema"`
 		SampleVerifyRows       int                                `json:"sampleVerifyRows"`
+		MaxRowsPerSec          int                                `json:"maxRowsPerSec,omitempty"`
+		ResumeFailedOnly       bool                               `json:"resumeFailedOnly,omitempty"`
 		DryRun                 bool                               `json:"dryRun"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -600,6 +602,20 @@ func (s *Server) handleMigrationStudioExecute(w http.ResponseWriter, r *http.Req
 		workerThreads = 2
 	} else if workerThreads > 8 {
 		workerThreads = 8
+	}
+	if req.MaxRowsPerSec > 0 {
+		// Apply conservative batch & concurrency caps when operator enables throttling.
+		if capBatch := req.MaxRowsPerSec / 2; capBatch < batchSize {
+			batchSize = capBatch
+			if batchSize < 50 {
+				batchSize = 50
+			}
+		}
+		if req.MaxRowsPerSec <= 1000 && workerThreads > 1 {
+			workerThreads = 1
+		} else if req.MaxRowsPerSec <= 3000 && workerThreads > 2 {
+			workerThreads = 2
+		}
 	}
 	sampleVerify := req.SampleVerifyRows
 	if sampleVerify < 0 {

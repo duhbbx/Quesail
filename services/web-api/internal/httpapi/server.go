@@ -40,48 +40,48 @@ import (
 
 // Server wires all domain services onto an HTTP ServeMux.
 type Server struct {
-	cfg        config.Config
-	store      *db.Store
-	vault      *crypto.Vault
-	auth       *auth.Service
-	rbac       *rbac.Enforcer
-	worker     worker.Client
-	ticket     *ticket.Service
-	inspection *inspection.Service
-	ssh        *sshproxy.Service
-	recStorage recording.RecordingStorage
-	audit      *audit.Service
-	spa          http.Handler
-	migHub       *migrationHub
-	events       *events.Hub
-	redisBus     *events.RedisBus
-	wsTickets    *auth.WSTicketStore
-	onlineDDL    *onlineddl.Manager
-	edgeHub      *edgeagent.Hub
-	wireProxy    *wireproxy.Service
-	guacReg      *guac.Registry
-	siem         *audit.SIEMForwarder
-	tracer        *telemetry.Tracer
-	queryGuard    *QueryConcurrencyGuard
-	ssoHTTPClient *http.Client
-	warmMu       sync.Mutex
-	warmInFlight map[string]time.Time
-	exfilMu      sync.Mutex
-	exfilBuckets map[string][]int64
-	mfaStepUpMu    sync.Mutex
-	mfaStepUpUntil map[string]time.Time
-	assetDiagCache sync.Map
-	dataDir        string
-	nodeID         string
-	startedAt      time.Time
+	cfg               config.Config
+	store             *db.Store
+	vault             *crypto.Vault
+	auth              *auth.Service
+	rbac              *rbac.Enforcer
+	worker            worker.Client
+	ticket            *ticket.Service
+	inspection        *inspection.Service
+	ssh               *sshproxy.Service
+	recStorage        recording.RecordingStorage
+	audit             *audit.Service
+	spa               http.Handler
+	migHub            *migrationHub
+	events            *events.Hub
+	redisBus          *events.RedisBus
+	wsTickets         *auth.WSTicketStore
+	onlineDDL         *onlineddl.Manager
+	edgeHub           *edgeagent.Hub
+	wireProxy         *wireproxy.Service
+	guacReg           *guac.Registry
+	siem              *audit.SIEMForwarder
+	tracer            *telemetry.Tracer
+	queryGuard        *QueryConcurrencyGuard
+	ssoHTTPClient     *http.Client
+	warmMu            sync.Mutex
+	warmInFlight      map[string]time.Time
+	exfilMu           sync.Mutex
+	exfilBuckets      map[string][]int64
+	mfaStepUpMu       sync.Mutex
+	mfaStepUpUntil    map[string]time.Time
+	assetDiagCache    sync.Map
+	dataDir           string
+	nodeID            string
+	startedAt         time.Time
 	httpRequests      atomic.Uint64
 	httpStatus2xx     atomic.Uint64
 	httpStatus3xx     atomic.Uint64
 	httpStatus4xx     atomic.Uint64
 	httpStatus5xx     atomic.Uint64
 	httpDurationMsSum atomic.Uint64
-	bgCtx        context.Context
-	bgCancel     context.CancelFunc
+	bgCtx             context.Context
+	bgCancel          context.CancelFunc
 }
 
 // Deps bundles dependencies required to construct the HTTP Server.
@@ -124,23 +124,23 @@ func NewServer(d Deps) *Server {
 		nodeID = firstString(hostName, "node") + "-" + uid
 	}
 	srv := &Server{
-		cfg:          d.Config,
-		store:        d.Store,
-		vault:        d.Vault,
-		auth:         d.Auth,
-		rbac:         d.RBAC,
-		worker:       d.Worker,
-		ticket:       d.Ticket,
-		inspection:   d.Inspection,
-		ssh:          d.SSH,
-		recStorage:   d.RecStorage,
-		audit:        d.Audit,
-		spa:          ui.NewSPAHandler(d.Config.WebDir, d.Config.EmbedUI),
-		migHub:       newMigrationHub(),
-		events:       evHub,
-		wsTickets:    auth.NewWSTicketStore(),
-		onlineDDL:    onlineddl.NewManager(d.Store, d.Worker, evHub),
-		edgeHub:      edgeHub,
+		cfg:            d.Config,
+		store:          d.Store,
+		vault:          d.Vault,
+		auth:           d.Auth,
+		rbac:           d.RBAC,
+		worker:         d.Worker,
+		ticket:         d.Ticket,
+		inspection:     d.Inspection,
+		ssh:            d.SSH,
+		recStorage:     d.RecStorage,
+		audit:          d.Audit,
+		spa:            ui.NewSPAHandler(d.Config.WebDir, d.Config.EmbedUI),
+		migHub:         newMigrationHub(),
+		events:         evHub,
+		wsTickets:      auth.NewWSTicketStore(),
+		onlineDDL:      onlineddl.NewManager(d.Store, d.Worker, evHub),
+		edgeHub:        edgeHub,
 		wireProxy:      wireproxy.NewService(d.Store, d.Vault, d.Audit, dialViaZoneOrTCP),
 		guacReg:        guac.NewRegistry(),
 		tracer:         telemetry.NewTracerFromEnv(),
@@ -148,10 +148,10 @@ func NewServer(d Deps) *Server {
 		warmInFlight:   make(map[string]time.Time),
 		mfaStepUpUntil: make(map[string]time.Time),
 		dataDir:        d.DataDir,
-		nodeID:       nodeID,
-		startedAt:    time.Now(),
-		bgCtx:        bgCtx,
-		bgCancel:     bgCancel,
+		nodeID:         nodeID,
+		startedAt:      time.Now(),
+		bgCtx:          bgCtx,
+		bgCancel:       bgCancel,
 	}
 	if d.Config.RedisAddr != "" {
 		srv.redisBus = events.NewRedisBus(d.Config.RedisAddr, d.Config.RedisPassword, d.Config.RedisChannel, nodeID, evHub)
@@ -321,6 +321,8 @@ func (s *Server) Handler() http.Handler {
 	s.registerEdgeTopologyRoutes(mux)
 	s.registerAIMCPRoutes(mux)
 	s.registerAIOpsRoutes(mux)
+	s.registerQueryPortalRoutes(mux)
+	s.registerRedisToolRoutes(mux)
 
 	// Telemetry, Stability Concurrency Guard & JIT Auto-Revocation
 	mux.HandleFunc("GET /api/v1/telemetry/traces", s.rbac.Middleware("", s.handleListTelemetryTraces))

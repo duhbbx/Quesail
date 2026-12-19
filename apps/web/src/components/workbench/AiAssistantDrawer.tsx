@@ -12,6 +12,7 @@ import {
   ExpandOutlined,
   HistoryOutlined,
   PlusOutlined,
+  PlayCircleOutlined,
   RobotOutlined,
   SafetyCertificateOutlined,
   SettingOutlined
@@ -28,6 +29,7 @@ import {
 } from '../../api/aiMcpClient';
 import { useApp } from '../../contexts/AppContext';
 import type { AiChatRequest, AssetItem } from '../../types/api';
+import { canWriteAssetDirectly } from '../../utils/engineProfiles';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { showErrorModal } from '../ErrorDialog';
 import { AiComposerBox, type AiAttachedFile, type AiComposerOperation } from './AiComposerBox';
@@ -66,6 +68,7 @@ interface AiAssistantDrawerProps {
   expanded?: boolean;
   onToggleExpand?: () => void;
   onInsertSql: (sql: string) => void;
+  onApplyAndRunSql?: (sql: string) => void;
   onOpenInNewTab: (sql: string, title?: string) => void;
   onCreateTicket?: (sql: string, title?: string) => void;
 }
@@ -82,6 +85,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   expanded = false,
   onToggleExpand,
   onInsertSql,
+  onApplyAndRunSql,
   onOpenInNewTab,
   onCreateTicket
 }) => {
@@ -822,6 +826,11 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
                     <Button size="small" icon={<CodeOutlined />} onClick={() => onInsertSql(m.suggestedSql!)}>
                       插入当前编辑器
                     </Button>
+                    {onApplyAndRunSql && asset && canWriteAssetDirectly(asset, hasCapability('query:write_direct')) && (
+                      <Button size="small" icon={<PlayCircleOutlined />} onClick={() => onApplyAndRunSql(m.suggestedSql!)}>
+                        应用并运行
+                      </Button>
+                    )}
                     <Button
                       size="small"
                       type="primary"

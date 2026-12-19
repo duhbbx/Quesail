@@ -11,6 +11,7 @@ import { EnvBadge } from '../EnvBadge';
 import { showErrorModal } from '../ErrorDialog';
 import { ProdWatermarkGuard } from '../ProdWatermarkGuard';
 import { RedisValueViewer } from './RedisValueViewer';
+import { RedisToolsModal } from './RedisToolsModal';
 import { SplitPane } from './SplitPane';
 
 interface RedisBrowserTabViewProps {
@@ -169,6 +170,7 @@ export const RedisBrowserTabView: React.FC<RedisBrowserTabViewProps> = ({
   const [loadingKeys, setLoadingKeys] = useState(false);
   const [keys, setKeys] = useState<RedisKeyItem[]>([]);
   const [selectedKey, setSelectedKey] = useState<string>('');
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [keyDetail, setKeyDetail] = useState<RedisValueResponse | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
 
@@ -560,6 +562,9 @@ export const RedisBrowserTabView: React.FC<RedisBrowserTabViewProps> = ({
             />
             <Button size="small" icon={<ReloadOutlined spin={loadingKeys} />} onClick={() => void loadKeys()}>
               扫描键
+            </Button>
+            <Button size="small" onClick={() => setToolsOpen(true)}>
+              空间分析
             </Button>
             <Button
               size="small"
@@ -1233,6 +1238,18 @@ export const RedisBrowserTabView: React.FC<RedisBrowserTabViewProps> = ({
             titleHint={inspectValue?.title}
           />
         </Modal>
+        <RedisToolsModal
+          open={toolsOpen}
+          onClose={() => setToolsOpen(false)}
+          asset={targetAsset}
+          dbIndex={dbIdx}
+          onJumpToKey={(k) => {
+            setActiveSubTab('keys');
+            setSelectedKey(k);
+          }}
+          onDeleted={() => void loadKeys()}
+          onSubmitTicket={onSubmitTicket}
+        />
       </div>
     </ProdWatermarkGuard>
   );

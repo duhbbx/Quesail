@@ -8,6 +8,7 @@ import {
   Input,
   InputNumber,
   Progress,
+  Select,
   Space,
   Steps,
   Switch,
@@ -114,6 +115,7 @@ export const LiveHeteroMigrationPane: React.FC<LiveHeteroMigrationPaneProps> = (
   const [continueOnError, setContinueOnError] = useState(true);
   const [splitTableConstraints, setSplitTableConstraints] = useState(true);
   const [sampleVerifyRows, setSampleVerifyRows] = useState(50);
+  const [maxRowsPerSec, setMaxRowsPerSec] = useState(0);
   const [dryRun, setDryRun] = useState(false);
   const [executing, setExecuting] = useState(false);
   const [execResult, setExecResult] = useState<MigrationExecuteResult | null>(null);
@@ -217,9 +219,18 @@ export const LiveHeteroMigrationPane: React.FC<LiveHeteroMigrationPaneProps> = (
     }
   };
 
-  const handleExecute = async (forceDryRun?: boolean) => {
+  const handleExecute = async (forceDryRun?: boolean, resumeFailedOnly?: boolean) => {
     if (!sourceAssetId || !targetAssetId) return;
     const effectiveDryRun = Boolean(forceDryRun || dryRun || targetIsProtected);
+    const failedKeys =
+      resumeFailedOnly && execResult
+        ? execResult.objectResults.filter((o) => o.status === 'failed' || o.errorSummary).map((o) => o.objectKey)
+        : [];
+    const targetKeys = resumeFailedOnly && failedKeys.length > 0 ? failedKeys : Array.from(selectedObjectKeys);
+    const targetDataKeys =
+      resumeFailedOnly && failedKeys.length > 0
+        ? Array.from(migrateDataKeys).filter((k) => failedKeys.includes(k))
+        : Array.from(migrateDataKeys);
     setExecuting(true);
     try {
       const res = await migrationApi.executeLive({
@@ -234,8 +245,8 @@ export const LiveHeteroMigrationPane: React.FC<LiveHeteroMigrationPaneProps> = (
         identifierCase,
         caseSensitiveMatching: caseSensitive,
         lengthPolicy,
-        selectedObjectKeys: Array.from(selectedObjectKeys),
-        migrateDataKeys: Array.from(migrateDataKeys),
+        selectedObjectKeys: targetKeys,
+        migrateDataKeys: targetDataKeys,
         editedDdls: Object.keys(editedDdls).length > 0 ? editedDdls : undefined,
         batchSize,
         workerThreads,
@@ -243,6 +254,8 @@ export const LiveHeteroMigrationPane: React.FC<LiveHeteroMigrationPaneProps> = (
         splitTableConstraints,
         autoCreateTargetSchema,
         sampleVerifyRows,
+        maxRowsPerSec: maxRowsPerSec > 0 ? maxRowsPerSec : undefined,
+        resumeFailedOnly: Boolean(resumeFailedOnly),
         dryRun: effectiveDryRun
       });
       setExecResult(res);
@@ -546,6 +559,20 @@ export const LiveHeteroMigrationPane: React.FC<LiveHeteroMigrationPaneProps> = (
               <InputNumber min={0} max={1000} value={sampleVerifyRows} onChange={(v) => setSampleVerifyRows(v ?? 50)} />
             </Space>
             <Space>
+              <Typography.Text style={{ fontSize: 12, color: c.textSecondary }}>限速控制：</Typography.Text>
+              <Select
+                style={{ width: 130 }}
+                value={maxRowsPerSec}
+                onChange={setMaxRowsPerSec}
+                options={[
+                  { value: 0, label: '不限速' },
+                  { value: 500, label: '500 行/秒' },
+                  { value: 2000, label: '2,000 行/秒' },
+                  { value: 5000, label: '5,000 行/秒' }
+                ]}
+              />
+            </Space>
+            <Space>
               <Switch size="small" checked={continueOnError} onChange={setContinueOnError} />
               <Typography.Text style={{ fontSize: 12, color: c.textSecondary }}>遇错继续后续对象</Typography.Text>
             </Space>
@@ -628,6 +655,16 @@ export const LiveHeteroMigrationPane: React.FC<LiveHeteroMigrationPaneProps> = (
                 >
                   下载完整迁移 SQL
                 </Button>
+                {execResult.failedObjects > 0 && !execResult.dryRun && (
+                  <Button
+                    size="small"
+                    type="primary"
+                    loading={executing}
+                    onClick={() => void handleExecute(false, true)}
+                  >
+                    断点续传（重试 {execResult.failedObjects} 个失败对象）
+                  </Button>
+                )}
                 {execResult.failedObjectsSql && (
                   <Button
                     size="small"
