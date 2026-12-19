@@ -64,6 +64,12 @@ func (s *Server) handleMCPResourcesList(ctx context.Context, authCtx mcpAuthCont
 			"description": "当前身份在 Quesail Web 可访问的数据库资产及实际 MCP 权限。",
 			"mimeType":    "application/json",
 		},
+		{
+			"uri":         "quesail://glossary",
+			"name":        "业务口径与 SQL 知识库",
+			"description": "平台维护的业务指标口径、表级业务注释与 SQL 规范示例。",
+			"mimeType":    "application/json",
+		},
 	}
 	envMap := s.envPolicyMap(ctx)
 	assets, _ := s.store.ListAssets(ctx, nil, "")
@@ -98,6 +104,11 @@ func (s *Server) handleMCPResourcesRead(ctx context.Context, authCtx mcpAuthCont
 	tokMax := ""
 	if authCtx.token != nil {
 		tokMax = authCtx.token.MaxPermission
+	}
+	if uri == "quesail://glossary" {
+		entries, _ := s.store.ListAIGlossaryEntries(ctx, "", "", true)
+		raw, _ := json.MarshalIndent(entries, "", "  ")
+		return map[string]any{"contents": []map[string]any{{"uri": uri, "mimeType": "application/json", "text": string(raw)}}}, nil
 	}
 	if uri == "quesail://connections" {
 		assets, _ := s.store.ListAssets(ctx, nil, "")
@@ -424,10 +435,11 @@ func (s *Server) handleListMyMCPTokens(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
 		return
 	}
-	mine := make([]db.MCPToken, 0)
+	guards, _ := s.store.ListMCPTokenGuards(r.Context())
+	mine := make([]map[string]any, 0)
 	for _, t := range all {
 		if t.UserID == p.User.ID {
-			mine = append(mine, t)
+			mine = append(mine, formatMCPTokenWithGuard(t, guards[t.ID]))
 		}
 	}
 	maxDays := pol.SelfTokenMaxDays
@@ -467,6 +479,8 @@ func (s *Server) handleCreateMyMCPToken(w http.ResponseWriter, r *http.Request) 
 		MaxPermission   string   `json:"maxPermission"`
 		AllowedAssetIDs []string `json:"allowedAssetIds"`
 		ExpireDays      int      `json:"expireDays"`
+		AllowedCIDRs    []string `json:"allowedCidrs"`
+		RateLimitRPM    int      `json:"rateLimitRpm"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -512,11 +526,13 @@ func (s *Server) handleCreateMyMCPToken(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "save_failed", err.Error())
 		return
 	}
+	guard := db.MCPTokenGuard{TokenID: saved.ID, AllowedCIDRs: req.AllowedCIDRs, RateLimitRPM: req.RateLimitRPM}
+	_ = s.store.UpsertMCPTokenGuard(r.Context(), guard)
 	_ = s.audit.Record(r.Context(), p.User.ID, p.User.Username, "", "", "settings", "create_self_mcp_token", "low", clientIP(r), map[string]any{
 		"tokenId": saved.ID, "maxPermission": chosen, "expireDays": days,
 	})
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"item":     saved,
+		"item":     formatMCPTokenWithGuard(saved, guard),
 		"token":    plain,
 		"snippets": buildMCPClientSnippets(r, plain),
 	})

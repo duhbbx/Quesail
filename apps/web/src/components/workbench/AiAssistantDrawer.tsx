@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Button, Form, Input, InputNumber, Select, Space, Tag, Tooltip, Typography, message } from 'antd';
+import { Button, Collapse, Form, Input, InputNumber, Segmented, Select, Space, Tag, Tooltip, Typography, message } from 'antd';
 import {
   BugOutlined,
   ClearOutlined,
@@ -20,6 +20,8 @@ import {
 import { api } from '../../api/client';
 import {
   aiMcpApi,
+  type AIAgentProposalEvent,
+  type AIAgentStepEvent,
   type AIChatExtendedContextMeta,
   type AIChatSessionItem,
   type AIModelProfileItem
@@ -39,6 +41,8 @@ interface ChatMsg {
   fallbackFrom?: string;
   fallbackReason?: string;
   contextMeta?: AIChatExtendedContextMeta;
+  steps?: AIAgentStepEvent[];
+  proposals?: AIAgentProposalEvent[];
 }
 
 export interface AiPendingAction {
@@ -105,6 +109,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   const [sessions, setSessions] = useState<AIChatSessionItem[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>('');
   const [pinnedTables, setPinnedTables] = useState<string[]>([]);
+  const [assistantMode, setAssistantMode] = useState<'chat' | 'agent'>('chat');
   const abortRef = useRef<AbortController | null>(null);
   const lastActionIdRef = useRef<number | null>(null);
   const messagesRef = useRef<ChatMsg[]>(messages);
@@ -213,79 +218,91 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
       const effectivePrompt =
         pinnedTables.length > 0 ? `[引用对象: ${pinnedTables.map((t) => `@${t}`).join(', ')}]\n${displayLabel}` : displayLabel;
       try {
-        await aiMcpApi.chatStream(
-          {
-            assetId: asset?.id,
-            database,
-            schema,
-            mode,
-            prompt: effectivePrompt,
-            currentSql: override?.sql ?? currentSql,
-            errorText: override?.errorText,
-            schemaSummary,
-            history: recentHistory,
-            autoFetchContext: true,
-            modelId: selectedModelId || undefined
-          },
-          {
-            onMeta: (meta) => {
-              if (meta.provider) setProviderName(meta.provider);
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === assistantId
-                    ? {
-                        ...m,
-                        provider: meta.provider ?? m.provider,
-                        fallbackFrom: meta.fallbackFrom ?? m.fallbackFrom,
-                        fallbackReason: meta.fallbackReason ?? m.fallbackReason,
-                        contextMeta: meta.context ?? m.contextMeta
-                      }
-                    : m
-                )
-              );
-            },
-            onDelta: (chunk) => {
-              setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, text: m.text + chunk } : m)));
-            },
-            onDone: (res) => {
-              setProviderName(res.provider);
-              const finalized = messagesRef.current.map((m) =>
+        const reqPayload = {
+          assetId: asset?.id,
+          database,
+          schema,
+          mode,
+          prompt: effectivePrompt,
+          currentSql: override?.sql ?? currentSql,
+          errorText: override?.errorText,
+          schemaSummary,
+          history: recentHistory,
+          autoFetchContext: true,
+          modelId: selectedModelId || undefined
+        };
+        const streamHandlers = {
+          onMeta: (meta: Partial<{ provider: string; fallbackFrom: string; fallbackReason: string; context: AIChatExtendedContextMeta }>) => {
+            if (meta.provider) setProviderName(meta.provider);
+            setMessages((prev) =>
+              prev.map((m) =>
                 m.id === assistantId
                   ? {
                       ...m,
-                      text: res.reply || m.text,
-                      suggestedSql: res.suggestedSql,
-                      provider: res.provider,
-                      fallbackFrom: res.fallbackFrom,
-                      fallbackReason: res.fallbackReason,
-                      contextMeta: res.context
+                      provider: meta.provider ?? m.provider,
+                      fallbackFrom: meta.fallbackFrom ?? m.fallbackFrom,
+                      fallbackReason: meta.fallbackReason ?? m.fallbackReason,
+                      contextMeta: meta.context ?? m.contextMeta
                     }
                   : m
-              );
-              setMessages(finalized);
-              void aiMcpApi
-                .saveSession({
-                  id: activeSessionId || undefined,
-                  assetId: asset?.id,
-                  assetName: asset?.assetName,
-                  database,
-                  schema,
-                  modelId: res.modelId || selectedModelId || undefined,
-                  messages: finalized.filter((m) => m.id !== 'welcome')
-                })
-                .then((saved) => {
-                  if (saved.session?.id) {
-                    setActiveSessionId(saved.session.id);
-                    void refreshSessions();
-                  }
-                })
-                .catch(() => {
-                  // non-fatal persistence
-                });
-            }
+              )
+            );
           },
-          ac.signal
-        );
+          onStep: (step: AIAgentStepEvent) => {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantId ? { ...m, steps: [...(m.steps || []), step] } : m))
+            );
+          },
+          onProposal: (prop: AIAgentProposalEvent) => {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantId ? { ...m, proposals: [...(m.proposals || []), prop] } : m))
+            );
+          },
+          onDelta: (chunk: string) => {
+            setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, text: m.text + chunk } : m)));
+          },
+          onDone: (res: { reply: string; suggestedSql?: string; provider: string; modelId?: string; fallbackFrom?: string; fallbackReason?: string; context?: AIChatExtendedContextMeta }) => {
+            setProviderName(res.provider);
+            const finalized = messagesRef.current.map((m) =>
+              m.id === assistantId
+                ? {
+                    ...m,
+                    text: res.reply || m.text,
+                    suggestedSql: res.suggestedSql,
+                    provider: res.provider,
+                    fallbackFrom: res.fallbackFrom,
+                    fallbackReason: res.fallbackReason,
+                    contextMeta: res.context
+                  }
+                : m
+            );
+            setMessages(finalized);
+            void aiMcpApi
+              .saveSession({
+                id: activeSessionId || undefined,
+                assetId: asset?.id,
+                assetName: asset?.assetName,
+                database,
+                schema,
+                modelId: res.modelId || selectedModelId || undefined,
+                messages: finalized.filter((m) => m.id !== 'welcome')
+              })
+              .then((saved) => {
+                if (saved.session?.id) {
+                  setActiveSessionId(saved.session.id);
+                  void refreshSessions();
+                }
+              })
+              .catch(() => {
+                // non-fatal persistence
+              });
+          }
+        };
+        if (assistantMode === 'agent') {
+          await aiMcpApi.agentStream(reqPayload, streamHandlers, ac.signal);
+        } else {
+          await aiMcpApi.chatStream(reqPayload, streamHandlers, ac.signal);
+        }
       } catch (err) {
         if ((err as { name?: string })?.name === 'AbortError') {
           setMessages((prev) =>
@@ -300,7 +317,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
         setLoading(false);
       }
     },
-    [activeSessionId, asset, currentSql, database, pinnedTables, prompt, providerName, refreshSessions, schema, schemaSummary, selectedModelId]
+    [activeSessionId, asset, assistantMode, currentSql, database, pinnedTables, prompt, providerName, refreshSessions, schema, schemaSummary, selectedModelId]
   );
 
   useEffect(() => {
@@ -405,6 +422,19 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
           overflow: 'hidden'
         }}
       >
+        {/* Mode Switch & Session Selector */}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexShrink: 0 }}>
+          <Segmented
+            size="small"
+            value={assistantMode}
+            onChange={(v) => setAssistantMode(v as 'chat' | 'agent')}
+            options={[
+              { value: 'chat', label: '对话模式' },
+              { value: 'agent', label: 'Agent 模式' }
+            ]}
+          />
+          <Tag style={{ margin: 0, fontSize: 10.5, flexShrink: 0 }}>约 {estContextTokens} tokens</Tag>
+        </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
           <Select
             size="small"
@@ -450,7 +480,6 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
               }}
             />
           )}
-          <Tag style={{ margin: 0, fontSize: 10.5, flexShrink: 0 }}>约 {estContextTokens} tokens</Tag>
         </div>
 
         {availableTables.length > 0 && (
@@ -586,6 +615,11 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
                         已脱敏 {m.contextMeta.redactedCount} 处
                       </Tag>
                     )}
+                    {(m.contextMeta.ragMatches ?? 0) > 0 && (
+                      <Tag color="geekblue" style={{ margin: 0, fontSize: 10 }}>
+                        RAG 命中 {m.contextMeta.ragMatches} 条
+                      </Tag>
+                    )}
                     {m.fallbackFrom && (
                       <Tooltip title={`主模型 ${m.fallbackFrom} 调用失败，已自动切换至备用模型`}>
                         <Tag color="gold" style={{ margin: 0, fontSize: 10 }}>
@@ -603,12 +637,110 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
                   </Space>
                 )}
               </div>
+              {m.role === 'assistant' && m.steps && m.steps.length > 0 && (
+                <Collapse
+                  size="small"
+                  style={{ marginBottom: 8, background: c.bgSurface }}
+                  items={[
+                    {
+                      key: 'steps',
+                      label: (
+                        <span style={{ fontSize: 11.5 }}>
+                          已执行 {m.steps.length} 步自主探查
+                        </span>
+                      ),
+                      children: (
+                        <Space direction="vertical" size={4} style={{ width: '100%' }}>
+                          {m.steps.map((st, idx) => (
+                            <div
+                              key={`${st.stepIndex}-${idx}`}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 6,
+                                fontSize: 11.5,
+                                padding: '3px 6px',
+                                background: c.bgSubtle,
+                                border: `1px solid ${c.borderSubtle}`
+                              }}
+                            >
+                              <Space size={4} style={{ minWidth: 0 }}>
+                                <Tag color={st.ok ? 'success' : 'error'} style={{ margin: 0, fontSize: 10 }}>
+                                  {st.ok ? '成功' : '失败'}
+                                </Tag>
+                                <span className="qs-mono" style={{ fontWeight: 600 }}>{st.tool}</span>
+                                <Typography.Text type="secondary" ellipsis style={{ maxWidth: 200, fontSize: 11 }}>
+                                  {st.summary}
+                                </Typography.Text>
+                              </Space>
+                              <Typography.Text type="secondary" style={{ fontSize: 10.5, flexShrink: 0 }}>
+                                {st.elapsedMs} ms
+                              </Typography.Text>
+                            </div>
+                          ))}
+                        </Space>
+                      )
+                    }
+                  ]}
+                />
+              )}
               {m.role === 'assistant' ? (
                 <AiMessageRenderer text={m.text || (loading ? '正在生成' : '')} />
               ) : (
                 <div style={{ whiteSpace: 'pre-wrap', fontSize: 12.5, lineHeight: 1.6, color: c.textPrimary }}>
                   {m.text}
                 </div>
+              )}
+              {m.role === 'assistant' && m.proposals && m.proposals.length > 0 && (
+                <Space direction="vertical" size={6} style={{ width: '100%', marginTop: 8 }}>
+                  {m.proposals.map((prop, idx) => (
+                    <div
+                      key={`${prop.title}-${idx}`}
+                      style={{
+                        padding: 8,
+                        background: c.bgSurface,
+                        border: `1px solid ${c.accentBorder}`
+                      }}
+                    >
+                      <Space size={6} style={{ marginBottom: 4 }}>
+                        <Tag color="gold" style={{ margin: 0 }}>待确认变更提案</Tag>
+                        <Typography.Text strong style={{ fontSize: 12 }}>{prop.title}</Typography.Text>
+                      </Space>
+                      {prop.reason && (
+                        <div style={{ fontSize: 11.5, color: c.textMuted, marginBottom: 4 }}>{prop.reason}</div>
+                      )}
+                      <pre
+                        className="qs-mono"
+                        style={{
+                          margin: 0,
+                          padding: 6,
+                          fontSize: 11.5,
+                          background: c.bgSubtle,
+                          border: `1px solid ${c.borderSubtle}`,
+                          overflowX: 'auto'
+                        }}
+                      >
+                        {prop.sql}
+                      </pre>
+                      <Space size={6} style={{ marginTop: 6 }}>
+                        {onCreateTicket && (
+                          <Button
+                            size="small"
+                            type="primary"
+                            icon={<SafetyCertificateOutlined />}
+                            onClick={() => onCreateTicket(prop.sql, prop.title)}
+                          >
+                            转为变更工单
+                          </Button>
+                        )}
+                        <Button size="small" icon={<CodeOutlined />} onClick={() => onInsertSql(prop.sql)}>
+                          插入当前编辑器
+                        </Button>
+                      </Space>
+                    </div>
+                  ))}
+                </Space>
               )}
               {m.suggestedSql && (
                 <div style={{ marginTop: 8 }}>

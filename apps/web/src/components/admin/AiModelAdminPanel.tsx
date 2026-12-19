@@ -42,6 +42,7 @@ import { useApp } from '../../contexts/AppContext';
 import type { RoleItem } from '../../types/api';
 import { showErrorModal } from '../ErrorDialog';
 import { AiAuditStatsTab } from './AiAuditStatsTab';
+import { AiGlossaryTab } from './AiGlossaryTab';
 
 interface AiModelAdminPanelProps {
   roles: RoleItem[];
@@ -667,6 +668,11 @@ export const AiModelAdminPanel: React.FC<AiModelAdminPanelProps> = ({ roles }) =
           key: 'audit-stats',
           label: '调用统计与审计',
           children: <AiAuditStatsTab />
+        },
+        {
+          key: 'glossary',
+          label: '业务词典 / SQL RAG',
+          children: <AiGlossaryTab />
         }
       ]}
     />

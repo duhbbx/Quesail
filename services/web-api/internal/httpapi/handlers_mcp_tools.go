@@ -369,6 +369,9 @@ func (s *Server) executeMCPTool(
 	}
 	fail := func(status, code, msg string) (map[string]any, bool) {
 		record(status, code+": "+msg)
+		if status == "denied" && pol.AlertOnDenied {
+			s.notifyMCPAlert(pol, "MCP 高危拦截告警: "+code, fmt.Sprintf("用户 %s / 客户端 %s / 工具 %s / 连接 %s\n原因: %s", p.User.Username, clientLabel, toolName, firstString(assetName, "-"), msg))
+		}
 		return map[string]any{"ok": false, "code": code, "error": msg}, true
 	}
 
@@ -411,6 +414,17 @@ func (s *Server) executeMCPTool(
 		}
 		record("ok", fmt.Sprintf("listed %d connections", len(items)))
 		return map[string]any{"ok": true, "connections": items}, false
+
+	case "quesail_close_session":
+		sid := mcpArgStr(args, "sessionId")
+		if sid == "" {
+			return fail("error", "MISSING_ARG", "sessionId 不能为空")
+		}
+		mcpCursorStore.Lock()
+		delete(mcpCursorStore.sessions, sid)
+		mcpCursorStore.Unlock()
+		record("ok", "closed session "+sid)
+		return map[string]any{"ok": true, "closed": true, "sessionId": sid}, false
 
 	case "quesail_review_status":
 		tid := mcpArgStr(args, "ticketId", "id")
@@ -492,11 +506,18 @@ func (s *Server) executeMCPTool(
 			return fail("error", "TICKET_SUBMIT_FAILED", err.Error())
 		}
 		record("ok", "ticket "+tk.TicketNo)
+		if strings.EqualFold(asset.EnvTier, "prod") && pol.AlertOnProdPropose {
+			s.notifyMCPAlert(pol, "MCP 生产变更提案告警: "+tk.TicketNo, fmt.Sprintf("用户 %s 通过 MCP (%s) 向生产资产 %s 提交变更工单: %s", p.User.Username, clientLabel, asset.AssetName, tk.Title))
+		}
 		return map[string]any{"ok": true, "ticketId": tk.ID, "ticketNo": tk.TicketNo, "status": tk.TicketState}, false
 	}
 
 	if mcpPermRank(eff.Effective) < mcpPermRank(spec.RequiredPermission) {
 		return fail("denied", "MCP_PERMISSION_DENIED", fmt.Sprintf("需要 %s 权限，当前实际生效权限为 %s (limit=%s)", spec.RequiredPermission, eff.Effective, eff.Limit))
+	}
+
+	if res, isErr, handled := s.executeMCPMultimodalTool(ctx, r, authCtx, pol, asset, dbName, toolName, args, record, fail); handled {
+		return res, isErr
 	}
 
 	prof, err := s.inspection.BuildWorkerProfile(asset)
@@ -689,6 +710,15 @@ func (s *Server) executeMCPTool(
 		return map[string]any{"ok": true, "explain": res}, false
 
 	case "quesail_query":
+		pageSize := mcpArgInt(args, "pageSize", 0)
+		if cur := mcpArgStr(args, "cursor"); cur != "" {
+			cols, rows, nextCur, hasMore, ok := popMCPCursor(cur, pageSize)
+			if !ok {
+				return fail("error", "CURSOR_EXPIRED", "分页游标已过期或无效，请重新执行查询")
+			}
+			record("ok", fmt.Sprintf("cursor page rows=%d", len(rows)))
+			return map[string]any{"ok": true, "columns": cols, "rows": rows, "rowCount": len(rows), "nextCursor": nextCur, "hasMore": hasMore}, false
+		}
 		sqlText := mcpArgStr(args, "sql")
 		if sqlText == "" {
 			return fail("error", "MISSING_ARG", "sql 不能为空")
@@ -702,14 +732,8 @@ func (s *Server) executeMCPTool(
 			return fail("denied", "READ_ONLY_QUERY", "quesail_query 仅允许只读查询；写入请使用 quesail_execute 或 quesail_propose_sql")
 		}
 		maxRows := pol.MaxRows
-		if reqRowsRaw, ok := args["maxRows"]; ok {
-			var reqRows int
-			if b, err := json.Marshal(reqRowsRaw); err == nil {
-				_ = json.Unmarshal(b, &reqRows)
-				if reqRows > 0 && reqRows < maxRows {
-					maxRows = reqRows
-				}
-			}
+		if reqRows := mcpArgInt(args, "maxRows", 0); reqRows > 0 && reqRows < maxRows {
+			maxRows = reqRows
 		}
 		res, err := s.worker.Query(ctx, worker.QueryParams{
 			RequestID: db.NewUUIDv7(), TenantUserID: p.User.ID, Profile: prof,
@@ -728,8 +752,20 @@ func (s *Server) executeMCPTool(
 			maskedRows, maskedCount, _, _ = s.applyDynamicMasking(ctx, p, asset, dbName, schemaName, res.Columns, res.Rows)
 			res.Rows = maskedRows
 		}
-		record("ok", fmt.Sprintf("rows=%d masked=%d", len(res.Rows), maskedCount))
-		return map[string]any{"ok": true, "columns": res.Columns, "rows": res.Rows, "rowCount": len(res.Rows), "maskedCells": maskedCount, "elapsedMs": res.ElapsedMs}, false
+		nextCursor := ""
+		hasMore := false
+		outRows := res.Rows
+		if pageSize > 0 && len(res.Rows) > pageSize {
+			outRows = res.Rows[:pageSize]
+			nextCursor = storeMCPCursor(res.Columns, res.Rows[pageSize:])
+			hasMore = true
+		}
+		record("ok", fmt.Sprintf("rows=%d masked=%d", len(outRows), maskedCount))
+		out := map[string]any{"ok": true, "columns": res.Columns, "rows": outRows, "rowCount": len(outRows), "totalFetched": len(res.Rows), "maskedCells": maskedCount, "elapsedMs": res.ElapsedMs, "hasMore": hasMore}
+		if nextCursor != "" {
+			out["nextCursor"] = nextCursor
+		}
+		return out, false
 
 	case "quesail_execute":
 		sqlText := mcpArgStr(args, "sql")

@@ -1,52 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import {
-  Button,
-  Alert,
-  Badge,
-  Card,
-  Descriptions,
-  Drawer,
-  Dropdown,
-  Form,
-  Input,
-  InputNumber,
-  Modal,
-  Popconfirm,
-  Radio,
-  Segmented,
-  Select,
-  Space,
-  Spin,
-  Switch,
-  Table,
-  Tabs,
-  Tag,
-  Timeline,
-  Tooltip,
-  Typography,
-  message
-} from 'antd';
-import {
-  CalendarOutlined,
-  CheckOutlined,
-  CloseOutlined,
-  CopyOutlined,
-  DownloadOutlined,
-  ExportOutlined,
-  EyeOutlined,
-  FormatPainterOutlined,
-  MessageOutlined,
-  PlayCircleOutlined,
-  PlusOutlined,
-  ReloadOutlined,
-  RollbackOutlined,
-  SafetyCertificateOutlined,
-  SearchOutlined,
-  StopOutlined,
-  SwapOutlined,
-  WarningOutlined
-} from '@ant-design/icons';
+import { Button, Alert, Badge, Card, Descriptions, Drawer, Dropdown, Form, Input, InputNumber, Modal, Popconfirm, Radio, Segmented, Select, Space, Spin, Switch, Table, Tabs, Tag, Timeline, Tooltip, Typography, message } from 'antd';
+import { CalendarOutlined, CheckOutlined, CloseOutlined, CopyOutlined, DownloadOutlined, ExportOutlined, EyeOutlined, FormatPainterOutlined, MessageOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, RollbackOutlined, SafetyCertificateOutlined, SearchOutlined, StopOutlined, SwapOutlined, WarningOutlined } from '@ant-design/icons';
 import { ApiError, api } from '../api/client';
 import { realtimeEvents } from '../api/realtime';
 import { useApp } from '../contexts/AppContext';
@@ -84,6 +39,7 @@ import { CodeMirrorEditor, formatSqlQuick } from '../components/CodeMirrorEditor
 import { WorkflowGraphCanvas, type RuntimeNodeStatus } from '../components/WorkflowGraphCanvas';
 import { showErrorModal } from '../components/ErrorDialog';
 import { ReleasePipelinePanel } from '../components/tickets/ReleasePipelinePanel';
+import { TicketAiPrecheckCard } from '../components/tickets/TicketAiPrecheckCard';
 import { TicketObjectDiffCard } from '../components/tickets/TicketObjectDiffCard';
 import { MfaStepUpModal } from '../components/MfaStepUpModal';
 
@@ -2244,6 +2200,10 @@ export const TicketsPage: React.FC = () => {
 
             {detailTicket.ticketKind !== 'perm_grant' && detailPayload?.objectDiffs && detailPayload.objectDiffs.length > 0 && (
               <TicketObjectDiffCard objectDiffs={detailPayload.objectDiffs} />
+            )}
+
+            {detailTicket.ticketKind !== 'perm_grant' && detailIsSql && (
+              <TicketAiPrecheckCard ticketId={detailTicket.id} />
             )}
 
             {(detailPayload?.postCheck || ((detailTicket.ticketState === 'succeeded' || detailTicket.ticketState === 'failed') && canExecute)) && (

@@ -116,6 +116,58 @@ export interface AIModelsResponse {
 
 export interface AIChatExtendedContextMeta extends AiChatContextMeta {
   redactedCount?: number;
+  ragMatches?: number;
+}
+
+export interface AIGlossaryItem {
+  id: string;
+  term: string;
+  aliases: string;
+  category: 'term' | 'metric' | 'table_desc' | 'sql_rule';
+  definition: string;
+  sqlSnippet: string;
+  assetId: string;
+  tags: string;
+  enabled: boolean;
+  createdBy?: string;
+  updatedMs?: number;
+}
+
+export interface AIAgentStepEvent {
+  stepIndex: number;
+  tool: string;
+  args: Record<string, unknown>;
+  ok: boolean;
+  summary: string;
+  elapsedMs: number;
+}
+
+export interface AIAgentProposalEvent {
+  title: string;
+  sql: string;
+  reason?: string;
+  database?: string;
+  schema?: string;
+}
+
+export interface AIInlineEditResponse {
+  rewrittenSql: string;
+  explanation: string;
+  provider: string;
+  context?: AIChatExtendedContextMeta;
+}
+
+export interface TicketAIPrecheckResponse {
+  ticketId: string;
+  score: number;
+  riskLevel: 'low' | 'medium' | 'high';
+  summary: string;
+  lockRisks: string[];
+  rollbackAssessment: string;
+  checklist: string[];
+  approvalAdvice: string;
+  provider: string;
+  elapsedMs: number;
 }
 
 export interface AIChatExtendedResponse {
@@ -150,6 +202,9 @@ export interface MCPPolicyConfig {
   allowUserSelfTokens?: boolean;
   selfTokenMaxPermission?: string;
   selfTokenMaxDays?: number;
+  alertChannelId?: string;
+  alertOnDenied?: boolean;
+  alertOnProdPropose?: boolean;
   disabledTools: string[];
   connectionPolicies: Record<string, MCPConnectionPolicy>;
 }
@@ -199,6 +254,8 @@ export interface MCPTokenItem {
   revoked: boolean;
   createdBy: string;
   createdMs: number;
+  allowedCidrs?: string[];
+  rateLimitRpm?: number;
 }
 
 export interface MCPAuditItem {
@@ -347,6 +404,110 @@ export const aiMcpApi = {
     }
   },
 
+  agentStream: async (
+    payload: AiChatRequest & { modelId?: string },
+    handlers: {
+      onMeta?: (meta: Partial<AIChatExtendedResponse>) => void;
+      onStep?: (step: AIAgentStepEvent) => void;
+      onProposal?: (prop: AIAgentProposalEvent) => void;
+      onDelta?: (text: string) => void;
+      onDone?: (res: AIChatExtendedResponse) => void;
+    },
+    signal?: AbortSignal
+  ): Promise<void> => {
+    const headers = new Headers({ 'Content-Type': 'application/json', Accept: 'text/event-stream' });
+    const tok = getAccessToken();
+    if (tok) headers.set('Authorization', `Bearer ${tok}`);
+    const resp = await fetch('/api/v1/ai/agent/stream', {
+      method: 'POST',
+      headers,
+      credentials: 'include',
+      body: JSON.stringify(payload),
+      signal
+    });
+    if (!resp.ok) {
+      const txt = await resp.text().catch(() => resp.statusText);
+      let msg = txt || `HTTP ${resp.status}`;
+      try {
+        const parsed = JSON.parse(txt) as { error?: { message?: string } | string; message?: string };
+        if (typeof parsed.error === 'string') msg = parsed.error;
+        else if (parsed.error?.message) msg = parsed.error.message;
+        else if (parsed.message) msg = parsed.message;
+      } catch {
+        // raw text fallback
+      }
+      throw new Error(msg);
+    }
+    const reader = resp.body?.getReader();
+    if (!reader) throw new Error('浏览器不支持流式响应读取');
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const blocks = buffer.split(/\r?\n\r?\n/);
+      buffer = blocks.pop() || '';
+      for (const blk of blocks) {
+        let evName = 'message';
+        const dataLines: string[] = [];
+        for (const rawLine of blk.split(/\r?\n/)) {
+          if (rawLine.startsWith('event:')) evName = rawLine.slice(6).trim();
+          else if (rawLine.startsWith('data:')) dataLines.push(rawLine.slice(5).trim());
+        }
+        if (dataLines.length === 0) continue;
+        try {
+          const parsed = JSON.parse(dataLines.join('\n'));
+          if (evName === 'meta') handlers.onMeta?.(parsed);
+          else if (evName === 'step') handlers.onStep?.(parsed as AIAgentStepEvent);
+          else if (evName === 'proposal') handlers.onProposal?.(parsed as AIAgentProposalEvent);
+          else if (evName === 'delta' && typeof parsed.text === 'string') handlers.onDelta?.(parsed.text);
+          else if (evName === 'done') handlers.onDone?.(parsed);
+        } catch {
+          // ignore malformed event chunk
+        }
+      }
+    }
+  },
+
+  inlineEdit: (payload: {
+    assetId?: string;
+    database?: string;
+    schema?: string;
+    selectedSql?: string;
+    fullSql?: string;
+    instruction?: string;
+    action?: string;
+    targetDialect?: string;
+    modelId?: string;
+  }) =>
+    request<AIInlineEditResponse>('/ai/inline-edit', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  ticketAiPrecheck: (ticketId: string) =>
+    request<TicketAIPrecheckResponse>(`/tickets/${encodeURIComponent(ticketId)}/ai-precheck`, {
+      method: 'POST'
+    }),
+
+  listGlossary: (params?: { assetId?: string; q?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.assetId) qs.set('assetId', params.assetId);
+    if (params?.q) qs.set('q', params.q);
+    const s = qs.toString();
+    return request<{ items: AIGlossaryItem[] }>(`/ai/glossary${s ? `?${s}` : ''}`, { method: 'GET' });
+  },
+
+  saveGlossary: (payload: Partial<AIGlossaryItem>) =>
+    request<{ item: AIGlossaryItem }>('/ai/glossary', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  deleteGlossary: (entryId: string) =>
+    request<{ deleted: boolean }>(`/ai/glossary/${encodeURIComponent(entryId)}`, { method: 'DELETE' }),
+
   getMcpPolicy: () => request<MCPPolicyResponse>('/admin/mcp/policy', { method: 'GET' }),
 
   saveMcpPolicy: (payload: MCPPolicyConfig) =>
@@ -362,11 +523,19 @@ export const aiMcpApi = {
     maxPermission: string;
     allowedAssetIds?: string[];
     expireDays?: number;
+    allowedCidrs?: string[];
+    rateLimitRpm?: number;
   }) =>
     request<{ item: MCPTokenItem; token: string; snippets?: MCPClientSnippets }>('/admin/mcp/tokens', {
       method: 'POST',
       body: JSON.stringify(payload)
     }),
+
+  rotateMcpToken: (tokenId: string) =>
+    request<{ item: MCPTokenItem; token: string; snippets?: MCPClientSnippets }>(
+      `/admin/mcp/tokens/${encodeURIComponent(tokenId)}/rotate`,
+      { method: 'POST' }
+    ),
 
   revokeMcpToken: (tokenId: string) =>
     request<{ revoked: boolean }>(`/admin/mcp/tokens/${encodeURIComponent(tokenId)}`, { method: 'DELETE' }),
@@ -439,11 +608,19 @@ export const aiMcpApi = {
     maxPermission: string;
     allowedAssetIds?: string[];
     expireDays?: number;
+    allowedCidrs?: string[];
+    rateLimitRpm?: number;
   }) =>
     request<{ item: MCPTokenItem; token: string; snippets: MCPClientSnippets }>('/mcp/my-tokens', {
       method: 'POST',
       body: JSON.stringify(payload)
     }),
+
+  rotateMyMcpToken: (tokenId: string) =>
+    request<{ item: MCPTokenItem; token: string; snippets: MCPClientSnippets }>(
+      `/mcp/my-tokens/${encodeURIComponent(tokenId)}/rotate`,
+      { method: 'POST' }
+    ),
 
   revokeMyMcpToken: (tokenId: string) =>
     request<{ revoked: boolean }>(`/mcp/my-tokens/${encodeURIComponent(tokenId)}`, { method: 'DELETE' })

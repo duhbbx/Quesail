@@ -43,6 +43,9 @@ type MCPPolicyConfig struct {
 	AllowUserSelfTokens      bool                           `json:"allowUserSelfTokens"`
 	SelfTokenMaxPermission   string                         `json:"selfTokenMaxPermission"`
 	SelfTokenMaxDays         int                            `json:"selfTokenMaxDays"`
+	AlertChannelID           string                         `json:"alertChannelId,omitempty"`
+	AlertOnDenied            bool                           `json:"alertOnDenied"`
+	AlertOnProdPropose       bool                           `json:"alertOnProdPropose"`
 	DisabledTools            []string                       `json:"disabledTools"`
 	ConnectionPolicies       map[string]MCPConnectionPolicy `json:"connectionPolicies"`
 }
@@ -289,6 +292,14 @@ func (s *Server) authenticateMCPRequest(r *http.Request) (mcpAuthContext, error)
 			if tok.ExpireMs > 0 && tok.ExpireMs <= time.Now().UnixMilli() {
 				return mcpAuthContext{}, errors.New("MCP 令牌已过期")
 			}
+			if guard, gErr := s.store.GetMCPTokenGuard(r.Context(), tok.ID); gErr == nil {
+				if !mcpIPAllowed(clientIP(r), guard.AllowedCIDRs) {
+					return mcpAuthContext{}, errors.New("IP_NOT_ALLOWED: 当前来源 IP 不在令牌白名单内")
+				}
+				if !allowMCPTokenRPM(tok.ID, guard.RateLimitRPM) {
+					return mcpAuthContext{}, errors.New("RATE_LIMIT_EXCEEDED: MCP 令牌调用频率超过每分钟上限")
+				}
+			}
 			principal, err := s.rbac.LoadPrincipal(r.Context(), tok.UserID)
 			if err != nil {
 				return mcpAuthContext{}, errors.New("MCP 令牌关联用户已停用或不存在")
@@ -320,6 +331,12 @@ func (s *Server) registerAIMCPRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/v1/ai/sessions/{sessionId}", s.rbac.Middleware("query:read", s.handleDeleteAISession))
 	mux.HandleFunc("GET /api/v1/admin/ai/audit", s.rbac.Middleware("", s.handleAdminListAIAudit))
 	mux.HandleFunc("GET /api/v1/admin/ai/stats", s.rbac.Middleware("", s.handleAdminAIStats))
+	mux.HandleFunc("GET /api/v1/ai/glossary", s.rbac.Middleware("", s.handleListAIGlossary))
+	mux.HandleFunc("POST /api/v1/ai/glossary", s.rbac.Middleware("", s.handleUpsertAIGlossary))
+	mux.HandleFunc("DELETE /api/v1/ai/glossary/{entryId}", s.rbac.Middleware("", s.handleDeleteAIGlossary))
+	mux.HandleFunc("POST /api/v1/ai/inline-edit", s.rbac.Middleware("query:read", s.handleAIInlineEdit))
+	mux.HandleFunc("POST /api/v1/ai/agent/stream", s.rbac.Middleware("query:read", s.handleAIAgentStream))
+	mux.HandleFunc("POST /api/v1/tickets/{ticketId}/ai-precheck", s.rbac.Middleware("", s.handleTicketAIPrecheck))
 
 	// Admin MCP Governance
 	mux.HandleFunc("GET /api/v1/admin/mcp/policy", s.rbac.Middleware("", s.handleGetMCPPolicy))
@@ -327,6 +344,7 @@ func (s *Server) registerAIMCPRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/admin/mcp/tools", s.rbac.Middleware("", s.handleListMCPToolsAdmin))
 	mux.HandleFunc("GET /api/v1/admin/mcp/tokens", s.rbac.Middleware("", s.handleListMCPTokens))
 	mux.HandleFunc("POST /api/v1/admin/mcp/tokens", s.rbac.Middleware("", s.handleCreateMCPToken))
+	mux.HandleFunc("POST /api/v1/admin/mcp/tokens/{tokenId}/rotate", s.rbac.Middleware("", s.handleRotateMCPToken))
 	mux.HandleFunc("DELETE /api/v1/admin/mcp/tokens/{tokenId}", s.rbac.Middleware("", s.handleRevokeMCPToken))
 	mux.HandleFunc("GET /api/v1/admin/mcp/audit", s.rbac.Middleware("", s.handleListMCPAudit))
 	mux.HandleFunc("DELETE /api/v1/admin/mcp/audit", s.rbac.Middleware("", s.handleClearMCPAudit))
@@ -338,6 +356,7 @@ func (s *Server) registerAIMCPRoutes(mux *http.ServeMux) {
 	// User Self-Service MCP Tokens
 	mux.HandleFunc("GET /api/v1/mcp/my-tokens", s.rbac.Middleware("", s.handleListMyMCPTokens))
 	mux.HandleFunc("POST /api/v1/mcp/my-tokens", s.rbac.Middleware("", s.handleCreateMyMCPToken))
+	mux.HandleFunc("POST /api/v1/mcp/my-tokens/{tokenId}/rotate", s.rbac.Middleware("", s.handleRotateMyMCPToken))
 	mux.HandleFunc("DELETE /api/v1/mcp/my-tokens/{tokenId}", s.rbac.Middleware("", s.handleRevokeMyMCPToken))
 
 	// Streamable HTTP MCP Endpoint (reuses C++ quesail-worker + Web 4-layer RBAC)
@@ -358,7 +377,7 @@ func (s *Server) handleGetMCPPolicy(w http.ResponseWriter, r *http.Request) {
 	assets, _ := s.store.ListAssets(r.Context(), nil, "")
 	matrix := make([]map[string]any, 0, len(assets))
 	for _, a := range assets {
-		if a.AssetKind != "database" {
+		if a.AssetKind != "database" && a.AssetKind != "ssh" {
 			continue
 		}
 		res := resolveMCPConnectionAccess(pol, envMap, a, "", "")
@@ -440,7 +459,12 @@ func (s *Server) handleListMCPTokens(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	guards, _ := s.store.ListMCPTokenGuards(r.Context())
+	out := make([]map[string]any, 0, len(items))
+	for _, it := range items {
+		out = append(out, formatMCPTokenWithGuard(it, guards[it.ID]))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
 }
 
 func (s *Server) handleCreateMCPToken(w http.ResponseWriter, r *http.Request) {
@@ -455,6 +479,8 @@ func (s *Server) handleCreateMCPToken(w http.ResponseWriter, r *http.Request) {
 		MaxPermission   string   `json:"maxPermission"`
 		AllowedAssetIDs []string `json:"allowedAssetIds"`
 		ExpireDays      int      `json:"expireDays"`
+		AllowedCIDRs    []string `json:"allowedCidrs"`
+		RateLimitRPM    int      `json:"rateLimitRpm"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -501,11 +527,13 @@ func (s *Server) handleCreateMCPToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "save_failed", err.Error())
 		return
 	}
+	guard := db.MCPTokenGuard{TokenID: saved.ID, AllowedCIDRs: req.AllowedCIDRs, RateLimitRPM: req.RateLimitRPM}
+	_ = s.store.UpsertMCPTokenGuard(r.Context(), guard)
 	_ = s.audit.Record(r.Context(), p.User.ID, p.User.Username, "", "", "settings", "create_mcp_token", "medium", clientIP(r), map[string]any{
 		"tokenId": saved.ID, "bindUser": targetUser.Username, "maxPermission": maxPerm,
 	})
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"item":     saved,
+		"item":     formatMCPTokenWithGuard(saved, guard),
 		"token":    plain,
 		"snippets": buildMCPClientSnippets(r, plain),
 	})
@@ -589,7 +617,13 @@ func (s *Server) handleMCPHTTPDelete(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleMCPHTTPPost(w http.ResponseWriter, r *http.Request) {
 	authCtx, err := s.authenticateMCPRequest(r)
 	if err != nil {
-		writeError(w, http.StatusUnauthorized, "unauthorized", err.Error())
+		code := http.StatusUnauthorized
+		if strings.HasPrefix(err.Error(), "IP_NOT_ALLOWED:") {
+			code = http.StatusForbidden
+		} else if strings.HasPrefix(err.Error(), "RATE_LIMIT_EXCEEDED:") {
+			code = http.StatusTooManyRequests
+		}
+		writeError(w, code, "mcp_auth_denied", err.Error())
 		return
 	}
 	pol := s.loadMCPPolicy(r.Context())
