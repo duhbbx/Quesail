@@ -20,6 +20,7 @@ const TAB_KIND_LABELS: Record<WorkspaceTabKind, string> = {
   objects_list: '对象列表',
   ssh_ops: 'SSH 运维',
   query_library: '查询库',
+  local_file_analytics: '本地文件分析',
   er_diagram: 'ER 模型',
   schema_compare: '结构比对',
   data_generator: '测试数据生成',

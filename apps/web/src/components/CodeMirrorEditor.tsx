@@ -3,6 +3,7 @@ import { basicSetup } from 'codemirror';
 import { EditorState, Compartment, Prec, StateEffect, StateField } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, hoverTooltip, keymap } from '@codemirror/view';
 import { indentWithTab } from '@codemirror/commands';
+import { buildPresetKeymap, getKeymapPreset, KEYMAP_CHANGE_EVENT } from '../utils/keymapPresets';
 import {
   autocompletion,
   acceptCompletion,
@@ -54,6 +55,7 @@ interface CodeMirrorEditorProps {
   onSelectionChange?: (selectedText: string) => void;
   onCursorChange?: (pos: { line: number; offset: number }) => void;
   onRunShortcut?: () => void;
+  onFormatShortcut?: () => void;
   onRequestCompletions?: (req: CompletionRequest) => Promise<CompleteSqlResponse | null>;
   onLookupSymbol?: (req: { sql: string; cursor: number }) => Promise<SymbolInfoResponse | null>;
   onGotoSymbol?: (info: SymbolInfoResponse) => void;
@@ -699,6 +701,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
   onSelectionChange,
   onCursorChange,
   onRunShortcut,
+  onFormatShortcut,
   onRequestCompletions,
   onLookupSymbol,
   onGotoSymbol,
@@ -714,6 +717,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
 }) => {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const keymapCompRef = useRef(new Compartment());
   const themeComp = useRef(new Compartment());
   const langComp = useRef(new Compartment());
   const readOnlyComp = useRef(new Compartment());
@@ -726,6 +730,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
   const onSelectionRef = useRef(onSelectionChange);
   const onCursorChangeRef = useRef(onCursorChange);
   const onRunShortcutRef = useRef(onRunShortcut);
+  const onFormatShortcutRef = useRef(onFormatShortcut);
   const onRequestCompletionsRef = useRef(onRequestCompletions);
   const onLookupSymbolRef = useRef(onLookupSymbol);
   const onGotoSymbolRef = useRef(onGotoSymbol);
@@ -738,6 +743,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
   onSelectionRef.current = onSelectionChange;
   onCursorChangeRef.current = onCursorChange;
   onRunShortcutRef.current = onRunShortcut;
+  onFormatShortcutRef.current = onFormatShortcut;
   onRequestCompletionsRef.current = onRequestCompletions;
   onLookupSymbolRef.current = onLookupSymbol;
   onGotoSymbolRef.current = onGotoSymbol;
@@ -1287,18 +1293,15 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
         backendCompletionExt,
         symbolHoverExt,
         symbolGotoExt,
+        keymapCompRef.current.of(
+          Prec.highest(keymap.of(buildPresetKeymap({
+            preset: getKeymapPreset(),
+            onRun: () => onRunShortcutRef.current?.(),
+            onFormat: () => onFormatShortcutRef.current?.()
+          })))
+        ),
         Prec.highest(
           keymap.of([
-            {
-              key: 'Mod-Enter',
-              run: () => {
-                if (onRunShortcutRef.current) {
-                  onRunShortcutRef.current();
-                  return true;
-                }
-                return false;
-              }
-            },
             {
               key: 'Ctrl-Space',
               run: (view) => startCompletion(view)
@@ -1380,7 +1383,20 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
     if (resizeObserver && hostRef.current) {
       resizeObserver.observe(hostRef.current);
     }
+    const onKeymapChange = () => {
+      view.dispatch({
+        effects: keymapCompRef.current.reconfigure(
+          Prec.highest(keymap.of(buildPresetKeymap({
+            preset: getKeymapPreset(),
+            onRun: () => onRunShortcutRef.current?.(),
+            onFormat: () => onFormatShortcutRef.current?.()
+          })))
+        )
+      });
+    };
+    window.addEventListener(KEYMAP_CHANGE_EVENT, onKeymapChange);
     return () => {
+      window.removeEventListener(KEYMAP_CHANGE_EVENT, onKeymapChange);
       resizeObserver?.disconnect();
       completionAbortRef.current?.abort();
       view.destroy();

@@ -120,6 +120,7 @@ export const ShareSnapshotPage: React.FC = () => {
             </Typography.Text>
             {share.envTier && <EnvBadge env={share.envTier as EnvTier} />}
             <Tag color="blue" style={{ margin: 0 }}>只读快照</Tag>
+            <Tag color="green" style={{ margin: 0 }}>PII 脱敏保护</Tag>
             {share.assetName && <Tag style={{ margin: 0 }}>{share.assetName}</Tag>}
           </Space>
           <Space size={8}>

@@ -4,6 +4,7 @@ import { BarChartOutlined, DeleteOutlined, SearchOutlined, WarningOutlined } fro
 import { request } from '../../api/client';
 import type { AssetItem } from '../../types/api';
 import { showErrorModal } from '../ErrorDialog';
+import { RedisPubSubTab, RedisSlowlogTab } from './RedisOpsExtraTabs';
 
 interface PrefixAnalyzeResp {
   db: number;
@@ -346,6 +347,16 @@ export const RedisToolsModal: React.FC<RedisToolsModalProps> = ({
                 )}
               </div>
             )
+          },
+          {
+            key: 'slowlog',
+            label: '慢日志 (Slowlog)',
+            children: <RedisSlowlogTab asset={asset} />
+          },
+          {
+            key: 'pubsub',
+            label: 'Pub/Sub 监听',
+            children: <RedisPubSubTab asset={asset} />
           }
         ]}
       />

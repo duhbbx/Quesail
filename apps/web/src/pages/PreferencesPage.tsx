@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Card, Form, Input, Space, Tag, Typography, message } from 'antd';
-import { SafetyCertificateOutlined } from '@ant-design/icons';
+import { Alert, Button, Card, Form, Input, Segmented, Space, Table, Tag, Typography, message } from 'antd';
+import { KeyOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
 import { api } from '../api/client';
 import type { MfaSetupResponse, MfaStatusResponse } from '../types/api';
 import { PreferencesPanel } from '../components/admin/PreferencesPanel';
 import { showErrorModal } from '../components/ErrorDialog';
+import { KEYMAP_PRESETS, getKeymapPreset, setKeymapPreset, type KeymapPresetId } from '../utils/keymapPresets';
 
 export const PreferencesPage: React.FC = () => {
+  const [keymapId, setKeymapId] = useState<KeymapPresetId>(() => getKeymapPreset());
   const [mfaStatus, setMfaStatus] = useState<MfaStatusResponse | null>(null);
   const [mfaSetup, setMfaSetup] = useState<MfaSetupResponse | null>(null);
   const [mfaCode, setMfaCode] = useState('');
@@ -29,6 +31,54 @@ export const PreferencesPage: React.FC = () => {
   return (
     <div style={{ maxWidth: 1200, margin: '0 auto', width: '100%', display: 'flex', flexDirection: 'column', gap: 16 }}>
       <PreferencesPanel />
+
+      <Card
+        size="small"
+        title={
+          <Space size={8}>
+            <KeyOutlined />
+            <span>SQL 编辑器快捷键方案</span>
+            <Tag color="blue">{KEYMAP_PRESETS[keymapId].label}</Tag>
+          </Space>
+        }
+        extra={
+          <Segmented
+            size="small"
+            value={keymapId}
+            onChange={(val) => {
+              const next = val as KeymapPresetId;
+              setKeymapId(next);
+              setKeymapPreset(next);
+              message.success(`已切换为 ${KEYMAP_PRESETS[next].label} 快捷键方案`);
+            }}
+            options={Object.values(KEYMAP_PRESETS).map((p) => ({ value: p.id, label: p.label }))}
+          />
+        }
+      >
+        <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 10 }}>
+          {KEYMAP_PRESETS[keymapId].description}（保存于当前浏览器并即时生效于已打开的 SQL 编辑器）
+        </Typography.Paragraph>
+        <Table
+          size="small"
+          pagination={false}
+          rowKey="action"
+          dataSource={[
+            { action: '运行查询 / 选中语句', shortcut: KEYMAP_PRESETS[keymapId].run },
+            { action: '格式化 SQL', shortcut: KEYMAP_PRESETS[keymapId].format },
+            { action: '切换单行注释', shortcut: KEYMAP_PRESETS[keymapId].comment },
+            { action: '向下复制当前行', shortcut: KEYMAP_PRESETS[keymapId].duplicateLine },
+            { action: '跳转到对象定义', shortcut: KEYMAP_PRESETS[keymapId].gotoDef }
+          ]}
+          columns={[
+            { title: '操作', dataIndex: 'action' },
+            {
+              title: '快捷键',
+              dataIndex: 'shortcut',
+              render: (v: string) => <Tag className="qs-mono">{v}</Tag>
+            }
+          ]}
+        />
+      </Card>
 
       <Card
         size="small"

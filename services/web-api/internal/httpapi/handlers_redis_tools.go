@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
@@ -14,6 +15,8 @@ import (
 func (s *Server) registerRedisToolRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/multimodal/{assetId}/redis/prefix-analyze", s.rbac.Middleware("query:read", s.handleRedisPrefixAnalyze))
 	mux.HandleFunc("POST /api/v1/multimodal/{assetId}/redis/prefix-delete", s.rbac.Middleware("query:read", s.handleRedisPrefixDelete))
+	mux.HandleFunc("POST /api/v1/multimodal/{assetId}/redis/slowlog", s.rbac.Middleware("query:read", s.handleRedisSlowlog))
+	mux.HandleFunc("GET /api/v1/multimodal/{assetId}/redis/pubsub", s.rbac.Middleware("query:read", s.handleRedisPubSubSSE))
 }
 
 func redisPrefixBucket(key string) string {
@@ -381,4 +384,206 @@ func (s *Server) handleRedisPrefixDelete(w http.ResponseWriter, r *http.Request)
 		"deleted":   deleted,
 		"truncated": truncated,
 	})
+}
+
+type redisSlowlogEntry struct {
+	ID         int64  `json:"id"`
+	Timestamp  int64  `json:"timestamp"`
+	DurationUs int64  `json:"durationUs"`
+	Command    string `json:"command"`
+	ClientAddr string `json:"clientAddr,omitempty"`
+	ClientName string `json:"clientName,omitempty"`
+}
+
+func respInt64(v any) int64 {
+	switch x := v.(type) {
+	case int64:
+		return x
+	case int:
+		return int64(x)
+	case string:
+		n, _ := strconv.ParseInt(x, 10, 64)
+		return n
+	default:
+		return 0
+	}
+}
+
+func parseRedisSlowlogEntries(raw any) []redisSlowlogEntry {
+	rows, ok := raw.([]any)
+	if !ok {
+		return []redisSlowlogEntry{}
+	}
+	items := make([]redisSlowlogEntry, 0, len(rows))
+	for _, r := range rows {
+		arr, ok := r.([]any)
+		if !ok || len(arr) < 4 {
+			continue
+		}
+		entry := redisSlowlogEntry{
+			ID:         respInt64(arr[0]),
+			Timestamp:  respInt64(arr[1]),
+			DurationUs: respInt64(arr[2]),
+		}
+		if args, ok := arr[3].([]any); ok {
+			parts := make([]string, 0, len(args))
+			for _, a := range args {
+				parts = append(parts, fmt.Sprintf("%v", a))
+			}
+			cmd := strings.Join(parts, " ")
+			if len(cmd) > 512 {
+				cmd = cmd[:512] + "…"
+			}
+			entry.Command = cmd
+		}
+		if len(arr) > 4 && arr[4] != nil {
+			entry.ClientAddr = fmt.Sprintf("%v", arr[4])
+		}
+		if len(arr) > 5 && arr[5] != nil {
+			entry.ClientName = fmt.Sprintf("%v", arr[5])
+		}
+		items = append(items, entry)
+	}
+	return items
+}
+
+func (s *Server) handleRedisSlowlog(w http.ResponseWriter, r *http.Request) {
+	asset, ok := s.loadAuthorizedAsset(w, r, r.PathValue("assetId"), "", "")
+	if !ok {
+		return
+	}
+	var req struct {
+		Count int `json:"count"`
+	}
+	_ = decodeJSON(r, &req)
+	count := req.Count
+	if count <= 0 {
+		count = 50
+	}
+	if count > 128 {
+		count = 128
+	}
+	prof, err := s.inspection.BuildWorkerProfile(asset)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "decrypt_failed", err.Error())
+		return
+	}
+	conn, rd, err := dialRedis(r.Context(), prof.Host, prof.Port, prof.User, prof.Password, 0, prof.TLSEnabled)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "redis_connect_failed", err.Error())
+		return
+	}
+	defer conn.Close()
+
+	if _, err := conn.Write(encodeRESPCommand("SLOWLOG", "GET", strconv.Itoa(count))); err != nil {
+		writeError(w, http.StatusBadGateway, "redis_slowlog_failed", err.Error())
+		return
+	}
+	raw, err := readRESPValue(rd, 0)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "redis_slowlog_failed", err.Error())
+		return
+	}
+	items := parseRedisSlowlogEntries(raw)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"count": len(items),
+		"items": items,
+	})
+}
+
+func (s *Server) handleRedisPubSubSSE(w http.ResponseWriter, r *http.Request) {
+	asset, ok := s.loadAuthorizedAsset(w, r, r.PathValue("assetId"), "", "")
+	if !ok {
+		return
+	}
+	pattern := strings.TrimSpace(r.URL.Query().Get("pattern"))
+	if pattern == "" {
+		pattern = "*"
+	}
+	durationSec := 30
+	if d, err := strconv.Atoi(r.URL.Query().Get("durationSec")); err == nil {
+		if d < 5 {
+			d = 5
+		} else if d > 60 {
+			d = 60
+		}
+		durationSec = d
+	}
+
+	prof, err := s.inspection.BuildWorkerProfile(asset)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "decrypt_failed", err.Error())
+		return
+	}
+	conn, rd, err := dialRedis(r.Context(), prof.Host, prof.Port, prof.User, prof.Password, 0, prof.TLSEnabled)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "redis_connect_failed", err.Error())
+		return
+	}
+	defer conn.Close()
+
+	if _, err := conn.Write(encodeRESPCommand("PSUBSCRIBE", pattern)); err != nil {
+		writeError(w, http.StatusBadGateway, "redis_psubscribe_failed", err.Error())
+		return
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming_unsupported", "当前连接不支持 SSE 流式推送")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	deadline := time.Now().Add(time.Duration(durationSec) * time.Second)
+	_ = conn.SetReadDeadline(deadline)
+
+	go func() {
+		<-r.Context().Done()
+		_ = conn.Close()
+	}()
+
+	sendSSE := func(event string, payload any) {
+		raw, _ := json.Marshal(payload)
+		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, raw)
+		flusher.Flush()
+	}
+	sendSSE("ready", map[string]any{"pattern": pattern, "durationSec": durationSec})
+
+	const maxMessages = 200
+	sent := 0
+	for sent < maxMessages && time.Now().Before(deadline) {
+		select {
+		case <-r.Context().Done():
+			return
+		default:
+		}
+		val, err := readRESPValue(rd, 0)
+		if err != nil {
+			sendSSE("done", map[string]any{"reason": "timeout_or_closed", "received": sent})
+			return
+		}
+		arr, ok := val.([]any)
+		if !ok || len(arr) < 4 {
+			continue
+		}
+		kind := strings.ToLower(fmt.Sprintf("%v", arr[0]))
+		if kind != "pmessage" {
+			continue
+		}
+		payloadStr := fmt.Sprintf("%v", arr[3])
+		if len(payloadStr) > 4096 {
+			payloadStr = payloadStr[:4096] + "…"
+		}
+		sendSSE("message", map[string]any{
+			"pattern": fmt.Sprintf("%v", arr[1]),
+			"channel": fmt.Sprintf("%v", arr[2]),
+			"payload": payloadStr,
+			"ts":      time.Now().UnixMilli(),
+		})
+		sent++
+	}
+	sendSSE("done", map[string]any{"reason": "limit_reached", "received": sent})
 }

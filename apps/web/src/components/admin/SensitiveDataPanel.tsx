@@ -419,6 +419,22 @@ export const SensitiveDataPanel: React.FC<Props> = ({ assets, roles }) => {
             {lastScanStats}
           </Typography.Paragraph>
         )}
+        <div style={{ marginTop: 10, display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            5 端统一脱敏覆盖矩阵：
+          </Typography.Text>
+          {[
+            '查询结果网格',
+            '流式数据导出',
+            '只读快照分享',
+            'AI 上下文脱敏',
+            'MCP 工具调用'
+          ].map((surface) => (
+            <Tag key={surface} color={items.length > 0 ? 'green' : 'default'}>
+              {surface} · {items.length > 0 ? `已纳管 ${items.length} 条规则` : '待纳管规则'}
+            </Tag>
+          ))}
+        </div>
       </Card>
 
       <Card

@@ -331,6 +331,8 @@ func (s *Server) Handler() http.Handler {
 	s.registerAIOpsRoutes(mux)
 	s.registerQueryPortalRoutes(mux)
 	s.registerRedisToolRoutes(mux)
+	s.registerSQLKernelExtRoutes(mux)
+	s.registerFileAnalyticsRoutes(mux)
 
 	// Telemetry, Stability Concurrency Guard & JIT Auto-Revocation
 	mux.HandleFunc("GET /api/v1/telemetry/traces", s.rbac.Middleware("", s.handleListTelemetryTraces))

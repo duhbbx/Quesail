@@ -26,7 +26,8 @@ export type WorkspaceTabKind =
   | 'graph_workbench'
   | 'timeseries_workbench'
   | 'online_ddl'
-  | 'bi_reports';
+  | 'bi_reports'
+  | 'local_file_analytics';
 
 export interface WorkspaceTab {
   key: string;

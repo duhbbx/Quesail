@@ -51,6 +51,11 @@ func (s *Server) handleSQLKernelLint(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(body.Dialect) == "" {
 			body.Dialect = "postgresql"
 		}
+		if strings.TrimSpace(body.LintConfigYAML) == "" && len(body.LintConfig) == 0 && len(body.CustomRules) == 0 {
+			if pack := s.loadCustomLintPack(r.Context()); pack.Enabled && strings.TrimSpace(pack.YAMLText) != "" {
+				body.LintConfigYAML = pack.YAMLText
+			}
+		}
 		resp, err := k.Lint(body.LintRequest)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "sql_kernel_error", err.Error())

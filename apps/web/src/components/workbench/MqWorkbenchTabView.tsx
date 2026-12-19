@@ -36,45 +36,13 @@ import { EnvBadge } from '../EnvBadge';
 import { showErrorModal } from '../ErrorDialog';
 import { ProdWatermarkGuard } from '../ProdWatermarkGuard';
 import { SplitPane } from './SplitPane';
+import { KafkaOpsExtensionPanel } from './KafkaOpsExtensionPanel';
+import { defaultCommandForProtocol, detectMqProtocol, queryResultToRecords } from './mqWorkbenchHelpers';
 
 interface MqWorkbenchTabViewProps {
   initialAssetId?: string;
   assets: AssetItem[];
   onSubmitTicket: (payload: string, title?: string, assetId?: string, database?: string) => void;
-}
-
-type MqProtocol = 'kafka' | 'rabbitmq' | 'rocketmq' | 'other';
-
-function detectMqProtocol(driverKey?: string): MqProtocol {
-  const d = (driverKey || '').toLowerCase();
-  if (d.includes('kafka')) return 'kafka';
-  if (d.includes('rabbitmq')) return 'rabbitmq';
-  if (d.includes('rocketmq')) return 'rocketmq';
-  return 'other';
-}
-
-function queryResultToRecords(res: QueryResultResponse | null): Array<Record<string, unknown>> {
-  if (!res || !Array.isArray(res.rows)) return [];
-  return res.rows.map((row, idx) => {
-    const rec: Record<string, unknown> = { __rowIndex: idx };
-    res.columns.forEach((col, cIdx) => {
-      rec[col] = row[cIdx];
-    });
-    return rec;
-  });
-}
-
-function defaultCommandForProtocol(protocol: MqProtocol): string {
-  switch (protocol) {
-    case 'kafka':
-      return JSON.stringify({ operation: 'topics' }, null, 2);
-    case 'rabbitmq':
-      return JSON.stringify({ resource: 'overview' }, null, 2);
-    case 'rocketmq':
-      return JSON.stringify({ operation: 'topics' }, null, 2);
-    default:
-      return JSON.stringify({ operation: 'status' }, null, 2);
-  }
 }
 
 export const MqWorkbenchTabView: React.FC<MqWorkbenchTabViewProps> = ({
@@ -774,6 +742,19 @@ export const MqWorkbenchTabView: React.FC<MqWorkbenchTabViewProps> = ({
                       <div style={{ flex: 1, minHeight: 220, display: 'flex', flexDirection: 'column' }}>
                         <CodeMirrorEditor value={pubValue} onChange={setPubValue} language="json" />
                       </div>
+                    </div>
+                  )
+                },
+                {
+                  key: 'lag_dlq',
+                  label: 'Lag 与死信重放',
+                  children: (
+                    <div style={{ padding: 8, height: '100%', overflow: 'auto' }}>
+                      <KafkaOpsExtensionPanel
+                        asset={targetAsset}
+                        canDirectWrite={canDirectWrite}
+                        onSubmitTicket={onSubmitTicket}
+                      />
                     </div>
                   )
                 },

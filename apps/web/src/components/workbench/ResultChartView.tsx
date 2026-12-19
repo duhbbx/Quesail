@@ -1,19 +1,27 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Empty, Segmented, Select, Space, Tag, Typography, message } from 'antd';
+import { Button, Empty, Input, Modal, Segmented, Select, Space, Tag, Typography, message } from 'antd';
 import {
   AreaChartOutlined,
   BarChartOutlined,
   DownloadOutlined,
   LineChartOutlined,
-  PieChartOutlined
+  PieChartOutlined,
+  PushpinOutlined
 } from '@ant-design/icons';
+import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import type { QueryResultSet } from '../../types/api';
+import { showErrorModal } from '../ErrorDialog';
 
 type ChartKind = 'bar' | 'line' | 'area' | 'pie';
 
 interface ResultChartViewProps {
   resultSet: QueryResultSet | null;
+  assetId?: string;
+  database?: string;
+  schema?: string;
+  sql?: string;
+  onPinnedToBi?: () => void;
 }
 
 function isNumericValue(v: unknown): boolean {
@@ -24,9 +32,20 @@ function isNumericValue(v: unknown): boolean {
   return false;
 }
 
-export const ResultChartView: React.FC<ResultChartViewProps> = ({ resultSet }) => {
+export const ResultChartView: React.FC<ResultChartViewProps> = ({
+  resultSet,
+  assetId,
+  database,
+  schema,
+  sql,
+  onPinnedToBi
+}) => {
   const { themeSpec } = useApp();
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const [pinOpen, setPinOpen] = useState(false);
+  const [pinTitle, setPinTitle] = useState('');
+  const [pinDesc, setPinDesc] = useState('');
+  const [pinSaving, setPinSaving] = useState(false);
 
   const c = themeSpec.colors;
   const ed = themeSpec.editor;
@@ -394,6 +413,19 @@ export const ResultChartView: React.FC<ResultChartViewProps> = ({ resultSet }) =
               {activePoint.label}: {activePoint.value}
             </Tag>
           )}
+          {assetId && sql && (
+            <Button
+              size="small"
+              icon={<PushpinOutlined />}
+              onClick={() => {
+                setPinTitle(`${xCol || '指标'} · ${yCol || '趋势'} 报表`);
+                setPinDesc('');
+                setPinOpen(true);
+              }}
+            >
+              固定到 BI 看板
+            </Button>
+          )}
           <Button size="small" icon={<DownloadOutlined />} onClick={exportSvg}>
             导出 SVG
           </Button>
@@ -403,6 +435,62 @@ export const ResultChartView: React.FC<ResultChartViewProps> = ({ resultSet }) =
       <div style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: 8 }}>
         {chartType === 'pie' ? renderPie() : renderCartesian()}
       </div>
+
+      <Modal
+        open={pinOpen}
+        onCancel={() => setPinOpen(false)}
+        title="固定到轻报表 BI 看板"
+        okText="保存到看板"
+        confirmLoading={pinSaving}
+        onOk={async () => {
+          if (!pinTitle.trim() || !assetId || !sql) {
+            message.warning('请填写报表标题');
+            return;
+          }
+          setPinSaving(true);
+          try {
+            await api.saveBIReport({
+              reportName: pinTitle.trim(),
+              description: pinDesc.trim() || undefined,
+              assetId,
+              databaseName: database || undefined,
+              schemaName: schema || undefined,
+              sqlText: sql,
+              chartKind: chartType,
+              chartConfig: { xCol, yCol, limitN } as Record<string, unknown>,
+              params: [],
+              refreshSec: 0,
+              isShared: false
+            });
+            message.success('已固定到轻报表看板');
+            setPinOpen(false);
+            onPinnedToBi?.();
+          } catch (err) {
+            showErrorModal({ key: 'pin-bi-err', title: '固定到 BI 看板失败', error: err });
+          } finally {
+            setPinSaving(false);
+          }
+        }}
+      >
+        <Space direction="vertical" size={10} style={{ width: '100%' }}>
+          <Input
+            placeholder="报表标题"
+            value={pinTitle}
+            onChange={(e) => setPinTitle(e.target.value)}
+          />
+          <Input.TextArea
+            rows={2}
+            placeholder="可选：报表说明"
+            value={pinDesc}
+            onChange={(e) => setPinDesc(e.target.value)}
+          />
+          <Space wrap>
+            <Tag color="blue">图表：{chartType}</Tag>
+            <Tag>维度 X：{xCol}</Tag>
+            <Tag>指标 Y：{yCol}</Tag>
+          </Space>
+        </Space>
+      </Modal>
     </div>
   );
 };
