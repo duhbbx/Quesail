@@ -1,30 +1,14 @@
 #pragma once
 
-#include "quesail/sql/compiler/dialect.hpp"
+#include "quesail/sql/compiler/dialect_spec.hpp"
 #include <string>
 #include <string_view>
 
 namespace quesail::sql::optimizer {
 
-enum class PlanPaginationStyle {
-  LimitOffset,      // LIMIT n [OFFSET m] (PostgreSQL)
-  LimitMaxOffset,   // LIMIT n [OFFSET m] / LIMIT 18446744073709551615 OFFSET m (MySQL / MariaDB)
-  LimitNegOneOffset,// LIMIT n [OFFSET m] / LIMIT -1 OFFSET m (SQLite)
-  OffsetFetch,      // [OFFSET m ROWS] [FETCH NEXT n ROWS ONLY] (Oracle)
-  TopOrOffsetFetch  // SELECT TOP (n) ... / ORDER BY ... OFFSET m ROWS FETCH NEXT n ROWS ONLY (SQL Server)
-};
-
-enum class IdentifierQuoteStyle {
-  DoubleQuote, // "..."
-  Backtick,    // `...`
-  Bracket      // [...]
-};
-
-enum class StorageLayout {
-  RowStore,
-  Columnar,
-  HybridHtap
-};
+using compiler::IdentifierQuoteStyle;
+using compiler::PlanPaginationStyle;
+using compiler::StorageLayout;
 
 struct OptimizerDialectPolicy {
   compiler::DialectProfile profile{};

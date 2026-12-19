@@ -1325,10 +1325,10 @@ Estimate Memo::estimate(const RelNode &n) {
       }
     }
     break;
-  case RelKind::SemiJoin:
-  case RelKind::AntiJoin: {
+  case RelKind::SemiJoin: case RelKind::AntiJoin: case RelKind::MarkJoin: {
     if (in.size() != 2 || n.predicates.size() != 1)
       c.fail(n.origin, "membership join requires two inputs and an equality key");
+    if (n.kind == RelKind::MarkJoin) { out.rows = in[0].rows; out.bytes = in[0].bytes + 1; out.assumed = true; break; }
     const auto keys = membershipColumns(logical, n);
     if (!keys) c.fail(n.origin, "membership join has an invalid equality key");
     const auto inputNullFraction = [&](std::size_t side, const ColumnRef &key) {

@@ -1,0 +1,149 @@
+#include "quesail/sql/optimizer/ir_conversion.hpp"
+#include "quesail/sql/optimizer/ir_flat_render.hpp"
+#include "quesail/sql/optimizer/ir_rel_to_sql.hpp"
+#include "quesail/sql/optimizer/optimizer.hpp"
+#include "quesail/sql/optimizer/plan_sql.hpp"
+#include "quesail/sql/optimizer/rex_lowering.hpp"
+#include <string>
+
+namespace quesail::sql::optimizer {
+namespace {
+
+bool hasCompilationError(const compiler::Compilation &comp) {
+  for (const auto &d : comp.diagnostics) {
+    if (d.severity == compiler::DiagnosticSeverity::Error)
+      return true;
+  }
+  return false;
+}
+
+} // namespace
+
+IrQueryConversionResult convertQueryViaIr(compiler::DialectProfile source,
+                                          compiler::DialectProfile target,
+                                          std::string_view sql,
+                                          const IrQueryConversionOptions &options) {
+  IrQueryConversionResult out;
+  out.conversion.source = source.dialect;
+  out.conversion.target = target.dialect;
+
+  auto fallbackWith = [&](std::string reason) -> IrQueryConversionResult {
+    out.usedIrPipeline = false;
+    out.fallbackReason = std::move(reason);
+    if (options.fallbackToAstConverter) {
+      compiler::ConversionOptions convOpts = options.conversion;
+      convOpts.language.extension = source.extension;
+      if (!convOpts.targetLanguage) {
+        convOpts.targetLanguage = convOpts.language;
+        convOpts.targetLanguage->extension = target.extension;
+      }
+      out.conversion = compiler::convertSql(source.dialect, target.dialect, std::string(sql), std::move(convOpts));
+    }
+    return out;
+  };
+
+  if (!supportsPlanSqlGeneration(target))
+    return fallbackWith("target dialect is outside the Rel/Rex plan-SQL emitter");
+  if (!options.conversion.qualifiers.empty())
+    return fallbackWith("qualifier remapping uses AST schema conversion");
+  if (options.conversion.mode == compiler::ConversionMode::BestEffortAnnotated)
+    return fallbackWith("best-effort annotated mode uses AST converter");
+
+  compiler::LanguageOptions srcLang = options.conversion.language;
+  srcLang.extension = source.extension;
+  compiler::NameResolutionContext srcNames = options.conversion.names;
+  srcNames.dialect = source.dialect;
+
+  const auto compiled = compiler::compile(
+      source.dialect, std::string(sql), srcLang, options.conversion.catalog, srcNames);
+  if (!compiled || !compiled->ok() || compiled->model.roots.size() != 1 ||
+      compiled->model.queries.empty()) {
+    return fallbackWith("source SQL did not compile to a single query model");
+  }
+
+  for (const auto &q : compiled->model.queries) {
+    if (q.kind != compiler::StatementKind::Select || q.selectInto)
+      return fallbackWith("non-SELECT or SELECT INTO statement uses AST converter");
+    if (q.tables.size() > 0) {
+      for (const auto &t : q.tables) {
+        if (t.rowMatch || t.pivot || t.unpivot)
+          return fallbackWith("MATCH_RECOGNIZE/PIVOT/UNPIVOT uses AST converter");
+      }
+    }
+  }
+
+  PlannerOptions plannerOpts;
+  plannerOpts.shouldStop = options.conversion.language.shouldStop;
+  plannerOpts.joinCommutation = false;
+  plannerOpts.joinAssociation = false;
+  plannerOpts.alternateSetAlgorithms = false;
+  plannerOpts.heuristic.enabled = options.enableAlgebraicSimplification;
+  if (options.enableAlgebraicSimplification) {
+    plannerOpts.heuristic.rules = {
+        HepRule::FilterNullability,
+        HepRule::FilterMerge,
+        HepRule::FilterDuplicatePredicates,
+        HepRule::FilterIntegerBounds,
+        HepRule::FilterIntegerPointSets,
+        HepRule::RexSimplify,
+        HepRule::ProjectRemove,
+    };
+  } else {
+    plannerOpts.heuristic.rules.clear();
+  }
+
+  OptimizationResult optRes = optimize(compiled->model, nullptr, plannerOpts);
+  if (!optRes.ok())
+    return fallbackWith(optRes.diagnostics.empty()
+                            ? std::string("optimizer declined query shape")
+                            : optRes.diagnostics.front().message);
+
+  const RexLoweringSummary lowerSummary =
+      lowerAllRelExpressionsToRex(optRes.logical, plannerOpts.maxExpressions, false, true);
+
+  const RelId selectedRoot =
+      (optRes.best.root && optRes.best.root < optRes.best.nodes.size() &&
+       optRes.best.nodes[optRes.best.root].logical)
+          ? optRes.best.nodes[optRes.best.root].logical
+          : (optRes.heuristicRoot ? optRes.heuristicRoot : optRes.logical.root);
+
+  compiler::GenerationOptions genOpts = options.conversion.generation;
+  genOpts.compactExpressions = true;
+  compiler::GeneratedSql rendered =
+      renderFlatSingleBlockSql(optRes.logical, selectedRoot, target, genOpts);
+  if (!rendered.ok() || rendered.sql.empty())
+    rendered = renderMultiBlockRelSql(optRes.logical, selectedRoot, target, genOpts);
+  if (!rendered.ok() || rendered.sql.empty())
+    rendered = optimizer::generatePlanSql(optRes, target, genOpts);
+  if (!rendered.ok() || rendered.sql.empty())
+    return fallbackWith(rendered.diagnostics.empty()
+                            ? std::string("plan-SQL emitter declined query shape")
+                            : rendered.diagnostics.front().message);
+
+  compiler::LanguageOptions tgtLang = options.conversion.targetLanguage.value_or(srcLang);
+  tgtLang.extension = target.extension;
+  compiler::NameResolutionContext tgtNames = srcNames;
+  tgtNames.dialect = target.dialect;
+  const compiler::CatalogSnapshot *tgtCatalog =
+      (source.dialect == target.dialect) ? options.conversion.catalog : nullptr;
+  const auto revalidated = compiler::compile(
+      target.dialect, rendered.sql, tgtLang, tgtCatalog, tgtNames);
+  if (!revalidated || !revalidated->ok() || hasCompilationError(*revalidated)) {
+    std::string detail = revalidated && !revalidated->diagnostics.empty()
+                             ? revalidated->diagnostics.front().message
+                             : "unknown compile failure";
+    return fallbackWith("target dialect revalidation failed (" + detail + "): " + rendered.sql);
+  }
+
+  out.usedIrPipeline = true;
+  out.simplifiedPredicates = optRes.rules.size();
+  out.selfContainedRexExprs = lowerSummary.selfContainedExprs;
+  out.conversion.sql = rendered.sql;
+  out.conversion.targetValidated = true;
+  out.conversion.equivalentStatements = 1;
+  out.conversion.fidelity.overall = compiler::FidelityLevel::Exact;
+  out.conversion.fidelity.exactCount = 1;
+  return out;
+}
+
+} // namespace quesail::sql::optimizer

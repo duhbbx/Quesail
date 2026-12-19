@@ -529,18 +529,18 @@ int main() {
             "respectInlineSuppressions = false must bypass inline suppression");
     }
 
-    // 21. Phase 32 + 43 + 46: 47-rule LintRuleRegistry (QSQL001-QSQL047) & flat rule JSON config
+    // 21. Phase 32 + 43 + 46 + Arch v2: 48-rule LintRuleRegistry (QSQL001-QSQL048) & flat rule JSON config
     {
       const auto &reg = o::LintRuleRegistry::instance();
       const auto allRules = reg.allRules();
-      check(allRules.size() == 47,
-            "LintRuleRegistry must register 47 rules (QSQL001-QSQL047), got: " +
+      check(allRules.size() == 48,
+            "LintRuleRegistry must register 48 rules (QSQL001-QSQL048), got: " +
                 std::to_string(allRules.size()));
       check(reg.findRule("QSQL020") && reg.findRule("QSQL040") &&
                 reg.findRule("QSQL041") && reg.findRule("QSQL044") &&
                 reg.findRule("QSQL045") && reg.findRule("QSQL046") &&
-                reg.findRule("QSQL047"),
-            "Registry must expose QSQL020 through QSQL047");
+                reg.findRule("QSQL047") && reg.findRule("QSQL048"),
+            "Registry must expose QSQL020 through QSQL048");
 
       std::string flatErr;
       const auto flatOpts = o::LintOptions::parseJsonConfig(

@@ -1080,6 +1080,7 @@
     "已连接 %1:%2": "Connected to %1:%2",
     "已连接 Telnet %1:%2": "Connected to Telnet %1:%2",
     "已连接 · %1": "Connected · %1",
+    "已通过自包含 Rel/Rex IR 管线完成跨库查询降低与验证": "Lowered and verified cross-dialect query via self-contained Rel/Rex IR pipeline",
     "已阻断高危 SSH 命令": "High-risk SSH command blocked",
     "布尔过滤 (bool/filter)": "Bool Filter (bool/filter)",
     "布局": "Layout",

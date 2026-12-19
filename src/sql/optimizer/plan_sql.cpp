@@ -273,11 +273,11 @@ class PlanRenderer {
         return true;
       };
       if (binding->query==query) {
-        for (auto *source:scope)
-          if (!resolveFrom(source)) return {};
+        for (auto *source:scope) if (!resolveFrom(source)) return {};
       } else {
-        for (auto *source:outerInputs)
-          if (!resolveFrom(source)) return {};
+        for (auto *source:outerInputs) if (!resolveFrom(source)) return {};
+        if (!match && outerInputs.empty())
+          for (auto *source:scope) if (!resolveFrom(source)) return {};
       }
       return match;
     };
@@ -307,36 +307,47 @@ class PlanRenderer {
     }
     write(rendered.sql);
   }
-  void predicates(const RelNode &n,std::initializer_list<Input *> scope,
-                  ExpressionScope mode=ExpressionScope::Scalar) {
-    if (!n.rexPredicates.empty() && mode==ExpressionScope::Scalar &&
-        scope.size()==1 && outerInputs.empty()) {
-      auto *source=*scope.begin();
-      const auto resolveInput=[&](std::size_t ord) -> std::string {
-        source->columns.at(ord)=true;
-        return policy.quoteIdentifier(source->alias) + "." + policy.quoteIdentifier(slotName(ord));
-      };
+  void renderRexExpr(RexId rid, std::initializer_list<Input *> scope, ExpressionScope mode) {
+    auto it = scope.begin();
+    Input *first = (scope.size() >= 1) ? *it++ : nullptr;
+    Input *second = (scope.size() >= 2) ? *it : nullptr;
+    const auto resolveInput = [&](std::size_t ord) -> std::string {
+      if (first && ord < first->node->outputs.size()) {
+        first->columns.at(ord) = true;
+        return policy.quoteIdentifier(first->alias) + "." + policy.quoteIdentifier(slotName(ord));
+      }
+      if (first && second) {
+        const std::size_t rightOrd = ord - first->node->outputs.size();
+        if (rightOrd < second->node->outputs.size()) {
+          second->columns.at(rightOrd) = true;
+          return policy.quoteIdentifier(second->alias) + "." + policy.quoteIdentifier(slotName(rightOrd));
+        }
+      }
+      throw std::out_of_range("Rex input ordinal out of scope");
+    };
+    write(plan.rex.renderSql(rid, policy, resolveInput, [&](ExpressionRef mref) {
+      const auto begin = sql.size(); expression(mref, scope, mode);
+      auto captured = sql.substr(begin); sql.resize(begin); return captured;
+    }));
+  }
+  static bool hasPredicates(const RelNode &n) { return !n.rexPredicates.empty() || !n.predicates.empty(); }
+  void emitKey(const RelNode &n,std::size_t i,std::initializer_list<Input *> scope,ExpressionScope mode=ExpressionScope::Scalar) {
+    if (i<n.rexKeys.size() && outerInputs.empty()) renderRexExpr(n.rexKeys[i],scope,mode);
+    else expression(n.keys[i],scope,mode);
+  }
+  void predicates(const RelNode &n,std::initializer_list<Input *> scope, ExpressionScope mode=ExpressionScope::Scalar) {
+    const bool useRex=!n.rexPredicates.empty() && scope.size()<=2 && outerInputs.empty() &&
+        (mode==ExpressionScope::Scalar || (mode==ExpressionScope::Grouped && (n.predicates.empty() || !nativePostgres(policy.profile))));
+    if (useRex) {
       for (std::size_t i=0;i<n.rexPredicates.size();++i) {
         if (i) write(" AND ");
-        write("(");
-        const auto txt=plan.rex.renderSql(n.rexPredicates[i], policy, resolveInput,
-            [&](ExpressionRef mref) {
-              const auto begin=sql.size();
-              expression(mref,scope,mode);
-              auto captured=sql.substr(begin);
-              sql.resize(begin);
-              return captured;
-            });
-        write(txt);
-        write(")");
+        write("("); renderRexExpr(n.rexPredicates[i], scope, mode); write(")");
       }
       return;
     }
     for (std::size_t i=0;i<n.predicates.size();++i) {
       if (i) write(" AND ");
-      write("(");
-      expression(n.predicates[i],scope,mode);
-      write(")");
+      write("("); expression(n.predicates[i],scope,mode); write(")");
     }
   }
 
@@ -383,30 +394,22 @@ class PlanRenderer {
   }
   void values(const RelNode &n,const Demand &needed,bool visible) {
     const bool typed=n.valueTypes.size()==n.outputs.size();
+    const std::size_t cellCount=!n.rexKeys.empty()?n.rexKeys.size():n.keys.size();
     if (!n.valueCount) {
-      if (!typed || !n.keys.empty())
-        fail(n.origin,"relational SQL requires resolved output types for an empty relation");
+      if (!typed || cellCount) fail(n.origin,"relational SQL requires resolved output types for an empty relation");
       write("SELECT ");
-      fields(n,needed,visible,[&](auto i) {
-        write("CAST(NULL AS ");
-        typeSql(n.valueTypes[i],n.origin);
-        write(")");
-      });
+      fields(n,needed,visible,[&](auto i) { write("CAST(NULL AS "); typeSql(n.valueTypes[i],n.origin); write(")"); });
       if (policy.requiresDualForTablelessSelect) write(" FROM DUAL");
       write(policy.supportsBooleanLiterals ? " WHERE FALSE" : " WHERE 1 = 0");
       return;
     }
-    if (n.valueCount==1 && n.outputs.empty() && n.keys.empty()) {
-      write("SELECT 1");
-      if (policy.requiresDualForTablelessSelect) write(" FROM DUAL");
-      return;
+    if (n.valueCount==1 && n.outputs.empty() && !cellCount) {
+      write("SELECT 1"); if (policy.requiresDualForTablelessSelect) write(" FROM DUAL"); return;
     }
-    if (n.outputs.empty() || n.outputs.size()>options.maxVisits/n.valueCount ||
-        n.keys.size()!=n.outputs.size()*n.valueCount)
+    if (n.outputs.empty() || n.outputs.size()>options.maxVisits/n.valueCount || cellCount!=n.outputs.size()*n.valueCount)
       fail(n.origin,"relational SQL requires typed nonempty VALUES rows");
     Input source{&n,"r"+std::to_string(++nextAlias),Demand(n.outputs.size())};
-    write("SELECT ");
-    inputColumns(n,source,needed,visible);
+    write("SELECT "); inputColumns(n,source,needed,visible);
     if (!policy.supportsNativeValues) {
       write(" FROM (");
       for (std::size_t row=0;row<n.valueCount;++row) {
@@ -415,23 +418,13 @@ class PlanRenderer {
         for (std::size_t i=0;i<n.outputs.size();++i) {
           if (i) write(", ");
           if (typed && nativePostgres(policy.profile)) write("CAST(");
-          expression(n.keys[row*n.outputs.size()+i],{});
-          if (typed && nativePostgres(policy.profile)) {
-            write(" AS ");
-            typeSql(n.valueTypes[i],n.origin);
-            write(")");
-          }
-          if (row==0) {
-            write(" AS ");
-            identifier(slotName(i));
-          }
+          emitKey(n,row*n.outputs.size()+i,{});
+          if (typed && nativePostgres(policy.profile)) { write(" AS "); typeSql(n.valueTypes[i],n.origin); write(")"); }
+          if (row==0) { write(" AS "); identifier(slotName(i)); }
         }
         if (policy.requiresDualForTablelessSelect) write(" FROM DUAL");
       }
-      write(")");
-      tableAliasSpace();
-      identifier(source.alias);
-      return;
+      write(")"); tableAliasSpace(); identifier(source.alias); return;
     }
     write(" FROM (VALUES ");
     for (std::size_t row=0;row<n.valueCount;++row) {
@@ -440,23 +433,13 @@ class PlanRenderer {
       for (std::size_t i=0;i<n.outputs.size();++i) {
         if (i) write(", ");
         if (typed) write("CAST(");
-        expression(n.keys[row*n.outputs.size()+i],{});
-        if (typed) {
-          write(" AS ");
-          typeSql(n.valueTypes[i],n.origin);
-          write(")");
-        }
+        emitKey(n,row*n.outputs.size()+i,{});
+        if (typed) { write(" AS "); typeSql(n.valueTypes[i],n.origin); write(")"); }
       }
       write(")");
     }
-    write(")");
-    tableAliasSpace();
-    identifier(source.alias);
-    write("(");
-    for (std::size_t i=0;i<n.outputs.size();++i) {
-      if (i) write(", ");
-      identifier(slotName(i));
-    }
+    write(")"); tableAliasSpace(); identifier(source.alias); write("(");
+    for (std::size_t i=0;i<n.outputs.size();++i) { if (i) write(", "); identifier(slotName(i)); }
     write(")");
   }
   void scan(const RelNode &n,const ModelStatement &q,const Demand &needed,bool visible,
@@ -630,7 +613,8 @@ class PlanRenderer {
     const auto *filter=body.kind==RelKind::Filter?&body:nullptr;
     const auto &sourceNode=filter?unary(*filter):body;
     if (filter) sameShape(*filter,sourceNode);
-    if (project && project->keys.size()!=project->outputs.size())
+    const std::size_t pCount=project?(!project->rexKeys.empty()?project->rexKeys.size():project->keys.size()):0;
+    if (project && pCount!=project->outputs.size())
       fail(root.origin,"relational SQL recursive projection needs explicit columns");
     if (project && sourceNode.kind==RelKind::Join && sourceNode.inputs.size()==2 &&
         !sourceNode.distinct && !sourceNode.correlated &&
@@ -639,11 +623,11 @@ class PlanRenderer {
       const bool leftWorking=left.node->kind==RelKind::WorkingTableScan;
       const bool rightWorking=right.node->kind==RelKind::WorkingTableScan;
       if (leftWorking==rightWorking ||
-          sourceNode.predicates.empty()!=(sourceNode.join==JoinKind::Cross))
+          hasPredicates(sourceNode)==(sourceNode.join==JoinKind::Cross))
         fail(root.origin,"relational SQL recursive join needs one direct working-table input");
       verifyWorkingTable(*(leftWorking?left.node:right.node));
       write("SELECT ");
-      fields(root,needed,false,[&](auto i) { expression(project->keys[i],{&left,&right}); });
+      fields(root,needed,false,[&](auto i) { emitKey(*project,i,{&left,&right}); });
       const auto suffix=collectSuffix([&] {
         if (sourceNode.join==JoinKind::Inner) {
           write(" ON ");
@@ -674,7 +658,7 @@ class PlanRenderer {
     Input source{&sourceNode,"r"+std::to_string(++nextAlias),Demand(sourceNode.outputs.size())};
     write("SELECT ");
     fields(root,needed,false,[&](auto i) {
-      if (project) expression(project->keys[i],{&source});
+      if (project) emitKey(*project,i,{&source});
       else column(source,i);
     });
     write(" FROM ");
@@ -758,61 +742,60 @@ class PlanRenderer {
   void scalarCalc(const RelNode &n,const Demand &needed,bool visible,std::size_t depth) {
     const auto sourceId=n.inputs.front();
     auto source=input(sourceId);
+    const std::size_t keyCount=!n.rexKeys.empty()?n.rexKeys.size():n.keys.size();
     write("SELECT ");
-    if (n.keys.empty()) {
+    if (!keyCount) {
       sameShape(n,*source.node);
       inputColumns(n,source,needed,visible);
     } else {
-      if (n.keys.size()!=n.outputs.size())
+      if (keyCount!=n.outputs.size())
         fail(n.origin,"relational SQL Calc has incomplete projection",DiagnosticCode::InvalidQueryShape);
-      fields(n,needed,visible,[&](auto i) { expression(n.keys[i],{&source}); });
+      fields(n,needed,visible,[&](auto i) { emitKey(n,i,{&source}); });
     }
     const auto suffix=collectSuffix([&] {
-      if (!n.predicates.empty() || !n.rexPredicates.empty()) {
-        write(" WHERE ");
-        predicates(n,{&source});
-      }
+      if (hasPredicates(n)) { write(" WHERE "); predicates(n,{&source}); }
     });
-    write(" FROM ");
-    from(sourceId,source,depth);
-    appendSuffix(suffix);
+    write(" FROM "); from(sourceId,source,depth); appendSuffix(suffix);
   }
-  void groupKeys(const std::vector<ExpressionRef> &keys,Input &source) {
+  void groupKeys(const std::vector<ExpressionRef> &keys,const std::vector<RexId> &rexKeys,Input &source) {
+    if (keys.empty() && !rexKeys.empty()) {
+      for (std::size_t i=0;i<rexKeys.size();++i) {
+        if (i) write(", ");
+        renderRexExpr(rexKeys[i],{&source},ExpressionScope::Scalar);
+      }
+      return;
+    }
     for (std::size_t i=0;i<keys.size();++i) {
       auto ref=keys[i];
       const auto &original=modelExpression(plan,ref);
       if (original.outputColumn) {
         const auto &owner=modelQuery(plan,ref.query);
         if (*original.outputColumn>=owner.projections.size())
-          fail(original.origin,"relational SQL group ordinal is outside the projection",
-               DiagnosticCode::InvalidQueryShape);
+          fail(original.origin,"relational SQL group ordinal is outside the projection",DiagnosticCode::InvalidQueryShape);
         ref.expression=owner.projections[*original.outputColumn].expression;
       }
       const auto &key=modelExpression(plan,ref);
       if (!boundScalarColumn(plan,ref) || postgresGroupingType(plan.program.types.get(key.sqlType)).empty())
         fail(key.origin,"relational SQL grouping needs a bound PostgreSQL integer or Boolean column");
       if (i) write(", ");
-      expression(ref,{&source});
+      if (rexKeys.size()==keys.size() && outerInputs.empty()) renderRexExpr(rexKeys[i],{&source},ExpressionScope::Scalar);
+      else expression(ref,{&source});
     }
   }
   void groupBy(const RelNode &group,Input &source) {
     write(" GROUP BY ");
-    if (!group.groupingSets.empty()) {
+    const std::size_t gsCount=!group.rexGroupingSets.empty()?group.rexGroupingSets.size():group.groupingSets.size();
+    if (gsCount) {
       write("GROUPING SETS (");
-      for (std::size_t i=0;i<group.groupingSets.size();++i) {
-        visit(group.origin);
-        if (i) write(", ");
-        write("(");
-        groupKeys(group.groupingSets[i],source);
+      for (std::size_t i=0;i<gsCount;++i) {
+        visit(group.origin); if (i) write(", "); write("(");
+        const std::vector<ExpressionRef> emptyExpr; const std::vector<RexId> emptyRex;
+        groupKeys(i<group.groupingSets.size()?group.groupingSets[i]:emptyExpr,i<group.rexGroupingSets.size()?group.rexGroupingSets[i]:emptyRex,source);
         write(")");
       }
       write(")");
-    } else if (group.keys.empty()) {
-      // An empty grouping list produces one group even on an empty input.
-      write("()");
-    } else {
-      groupKeys(group.keys,source);
-    }
+    } else if (group.keys.empty() && group.rexKeys.empty()) write("()");
+    else groupKeys(group.keys,group.rexKeys,source);
   }
   void project(const RelNode &n,const ModelStatement &q,const Demand &needed,
                bool visible,std::size_t depth) {
@@ -839,16 +822,15 @@ class PlanRenderer {
     if (group) {
       visit(group->origin);
       if (having) visit(having->origin);
-      if (group->query!=q.id || group->distinct ||
-          (having && (having->query!=q.id || having->predicates.empty())))
+      if (group->query!=q.id || group->distinct || (having && (having->query!=q.id || !hasPredicates(*having))))
         fail(group->origin,"invalid grouped projection shape",DiagnosticCode::InvalidQueryShape);
       sameShape(*group,unary(*group));
       sourceId=group->inputs.front();
     }
     auto source=input(sourceId);
-    const bool star=!group && n.keys.size()==1 &&
-        modelExpression(plan,n.keys.front()).kind==ExprKind::Star;
-    if (!star && (n.keys.size()!=n.outputs.size() || n.keys.empty()))
+    const bool star=!group && n.rexKeys.empty() && n.keys.size()==1 && modelExpression(plan,n.keys.front()).kind==ExprKind::Star;
+    const std::size_t keyCount=!n.rexKeys.empty()?n.rexKeys.size():n.keys.size();
+    if (!star && (keyCount!=n.outputs.size() || !keyCount))
       fail(n.origin,"relational SQL projection requires explicit columns");
     const auto mode=windowed?(group?ExpressionScope::GroupedWindow:ExpressionScope::Windowed):
         group?ExpressionScope::Grouped:ExpressionScope::Scalar;
@@ -863,7 +845,7 @@ class PlanRenderer {
         column(source,static_cast<std::size_t>(position-outputs.begin()));
         return;
       }
-      expression(n.keys[i],{&source},mode);
+      emitKey(n,i,{&source},mode);
     });
     const auto suffix=collectSuffix([&] {
       if (group) groupBy(*group,source);
@@ -959,6 +941,9 @@ class PlanRenderer {
         return signedIntegerBits(plan.program.types.get(found->target));
       return integerWidth(n.inputs.front(),column,depth+1);
     }
+    if ((n.kind==RelKind::SemiJoin || n.kind==RelKind::AntiJoin || n.kind==RelKind::MarkJoin) &&
+        !n.inputs.empty() && column<node(n.inputs.front()).outputs.size())
+      return integerWidth(n.inputs.front(),column,depth+1);
     if (n.inputs.size()==1 && (n.kind==RelKind::Sort || n.kind==RelKind::Limit ||
         n.kind==RelKind::Filter || n.kind==RelKind::Rename || n.kind==RelKind::Subquery ||
         n.kind==RelKind::Sample ||
@@ -1214,29 +1199,28 @@ class PlanRenderer {
       return static_cast<std::size_t>(found-columns.begin());
     };
     const auto outerKey=slot(outer,keys->first), innerKey=slot(inner,keys->second);
-    outer.columns[outerKey]=true;
-    inner.columns[innerKey]=true;
+    outer.columns[outerKey]=true; inner.columns[innerKey]=true;
+    if (n.kind==RelKind::MarkJoin) {
+      const auto width=outer.node->outputs.size();
+      if (n.outputs.size()!=width+1 || !std::equal(outer.node->outputs.begin(),outer.node->outputs.end(),n.outputs.begin(),sameColumn))
+        fail(n.origin,"relational SQL mark join changed left output shape",DiagnosticCode::InvalidQueryShape);
+      write("SELECT ");
+      fields(n,needed,visible,[&](auto i) {
+        if (i<width) { column(outer,i); return; }
+        if (n.distinct) { write("("); column(outer,outerKey); write(" IN (SELECT "); column(inner,innerKey); write(" FROM "); from(n.inputs[1],inner,depth); write("))"); }
+        else { write("(EXISTS (SELECT 1 FROM "); from(n.inputs[1],inner,depth); write(" WHERE "); column(outer,outerKey); write(" = "); column(inner,innerKey); write("))"); }
+      });
+      write(" FROM "); from(n.inputs[0],outer,depth); return;
+    }
     write("SELECT ");
     inputColumns(n,outer,needed,visible);
     write(" FROM ");
     from(n.inputs[0],outer,depth);
     if (nullAwareAntiJoin(plan, n)) {
-      write(" WHERE ");
-      column(outer,outerKey);
-      write(" NOT IN (SELECT ");
-      column(inner,innerKey);
-      write(" FROM ");
-      from(n.inputs[1],inner,depth);
-      write(")");
-      return;
+      write(" WHERE "); column(outer,outerKey); write(" NOT IN (SELECT "); column(inner,innerKey); write(" FROM "); from(n.inputs[1],inner,depth); write(")"); return;
     }
     write(n.kind==RelKind::AntiJoin?" WHERE NOT EXISTS (SELECT 1 FROM ":" WHERE EXISTS (SELECT 1 FROM ");
-    from(n.inputs[1],inner,depth);
-    write(" WHERE ");
-    column(outer,outerKey);
-    write(" = ");
-    column(inner,innerKey);
-    write(")");
+    from(n.inputs[1],inner,depth); write(" WHERE "); column(outer,outerKey); write(" = "); column(inner,innerKey); write(")");
   }
   void integerArrayArgument(ExpressionRef ref,Input &source) {
     const auto &argument=modelExpression(plan,ref);
@@ -1519,7 +1503,7 @@ class PlanRenderer {
         if (!binding.name.empty() || inner.scope.parent!=n.query || !inner.scope.parentTables)
           fail(n.origin,"relational SQL LATERAL requires verified outer scope bindings");
       }
-    } else if (n.predicates.empty()!=(n.join==JoinKind::Cross)) {
+    } else if (hasPredicates(n)==(n.join==JoinKind::Cross)) {
       fail(n.origin,"relational SQL join predicate shape is unsupported");
     }
     write("SELECT ");
@@ -1559,7 +1543,7 @@ class PlanRenderer {
         if (n.join==JoinKind::Left) write(" ON TRUE");
         return;
       }
-      if (n.predicates.empty()) return;
+      if (!hasPredicates(n)) return;
       write(" ON ");
       predicates(n,{&left,&right});
     });
@@ -1572,18 +1556,19 @@ class PlanRenderer {
     appendSuffix(suffix);
   }
   void order(const RelNode &n,Input &source) {
-    if (n.keys.empty() || n.keys.size()!=n.descending.size() || n.keys.size()!=n.nullOrdering.size())
+    const std::size_t keyCount=!n.rexKeys.empty()?n.rexKeys.size():n.keys.size();
+    if (!keyCount || keyCount!=n.descending.size() || keyCount!=n.nullOrdering.size())
       fail(n.origin,"relational SQL ordering metadata is incomplete",DiagnosticCode::InvalidQueryShape);
     write(" ORDER BY ");
-    for (std::size_t i=0;i<n.keys.size();++i) {
+    const auto emitSortKey=[&](std::size_t idx) { emitKey(n,idx,{&source},ExpressionScope::Sort); };
+    for (std::size_t i=0;i<keyCount;++i) {
       if (i) write(", ");
       if (!policy.supportsNullsOrdering &&
           (n.nullOrdering[i]=="FIRST" || n.nullOrdering[i]=="LAST")) {
-        write("CASE WHEN ");
-        expression(n.keys[i],{&source},ExpressionScope::Sort);
+        write("CASE WHEN "); emitSortKey(i);
         write(n.nullOrdering[i]=="FIRST"?" IS NULL THEN 0 ELSE 1 END, ":" IS NULL THEN 1 ELSE 0 END, ");
       }
-      expression(n.keys[i],{&source},ExpressionScope::Sort);
+      emitSortKey(i);
       write(n.descending[i]?" DESC":" ASC");
       if (policy.supportsNullsOrdering) {
         if (n.nullOrdering[i]=="FIRST") write(" NULLS FIRST");
@@ -1602,54 +1587,25 @@ class PlanRenderer {
     if (n.withTies || !n.rowOffset || !valid(*n.rowOffset) ||
         (!n.rowLimit && !n.keys.empty()) || (n.rowLimit && !valid(*n.rowLimit)))
       fail(n.origin,"relational SQL pagination requires literal LIMIT and OFFSET without ties");
+    const auto uStr = [](double v) { return std::to_string(static_cast<std::uint64_t>(v)); };
     switch (policy.pagination) {
     case PlanPaginationStyle::LimitOffset:
-      if (n.rowLimit) {
-        write(" LIMIT ");
-        write(std::to_string(static_cast<std::uint64_t>(*n.rowLimit)));
-      }
-      if (*n.rowOffset) {
-        write(" OFFSET ");
-        write(std::to_string(static_cast<std::uint64_t>(*n.rowOffset)));
-      }
+      if (n.rowLimit) write(" LIMIT " + uStr(*n.rowLimit));
+      if (*n.rowOffset) write(" OFFSET " + uStr(*n.rowOffset));
       break;
     case PlanPaginationStyle::LimitMaxOffset:
-      if (n.rowLimit) {
-        write(" LIMIT ");
-        write(std::to_string(static_cast<std::uint64_t>(*n.rowLimit)));
-        if (*n.rowOffset) {
-          write(" OFFSET ");
-          write(std::to_string(static_cast<std::uint64_t>(*n.rowOffset)));
-        }
-      } else if (*n.rowOffset) {
-        write(" LIMIT 18446744073709551615 OFFSET ");
-        write(std::to_string(static_cast<std::uint64_t>(*n.rowOffset)));
-      }
-      break;
     case PlanPaginationStyle::LimitNegOneOffset:
       if (n.rowLimit) {
-        write(" LIMIT ");
-        write(std::to_string(static_cast<std::uint64_t>(*n.rowLimit)));
-        if (*n.rowOffset) {
-          write(" OFFSET ");
-          write(std::to_string(static_cast<std::uint64_t>(*n.rowOffset)));
-        }
+        write(" LIMIT " + uStr(*n.rowLimit));
+        if (*n.rowOffset) write(" OFFSET " + uStr(*n.rowOffset));
       } else if (*n.rowOffset) {
-        write(" LIMIT -1 OFFSET ");
-        write(std::to_string(static_cast<std::uint64_t>(*n.rowOffset)));
+        write(policy.pagination == PlanPaginationStyle::LimitMaxOffset ? " LIMIT 18446744073709551615 OFFSET " : " LIMIT -1 OFFSET ");
+        write(uStr(*n.rowOffset));
       }
       break;
     case PlanPaginationStyle::OffsetFetch:
-      if (*n.rowOffset) {
-        write(" OFFSET ");
-        write(std::to_string(static_cast<std::uint64_t>(*n.rowOffset)));
-        write(" ROWS");
-      }
-      if (n.rowLimit) {
-        write(" FETCH NEXT ");
-        write(std::to_string(static_cast<std::uint64_t>(*n.rowLimit)));
-        write(" ROWS ONLY");
-      }
+      if (*n.rowOffset) write(" OFFSET " + uStr(*n.rowOffset) + " ROWS");
+      if (n.rowLimit) write(" FETCH NEXT " + uStr(*n.rowLimit) + " ROWS ONLY");
       break;
     case PlanPaginationStyle::TopOrOffsetFetch:
       if (!ordering && *n.rowOffset == 0) {
@@ -1720,10 +1676,7 @@ class PlanRenderer {
       setOperation(n,q,needed,visible,depth);
       return;
     }
-    if (n.kind==RelKind::SemiJoin || n.kind==RelKind::AntiJoin) {
-      membership(n,needed,visible,depth);
-      return;
-    }
+    if (n.kind==RelKind::SemiJoin || n.kind==RelKind::AntiJoin || n.kind==RelKind::MarkJoin) { membership(n,needed,visible,depth); return; }
     const auto &child=primary(n);
     if (n.kind==RelKind::Sample) {
       sameShape(n,child);

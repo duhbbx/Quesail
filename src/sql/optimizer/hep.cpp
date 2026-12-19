@@ -1,4 +1,6 @@
 #include "hep_internal.hpp"
+#include "quesail/sql/optimizer/rex_algebra.hpp"
+#include "quesail/sql/optimizer/rex_equivalence.hpp"
 
 namespace quesail::sql::optimizer {
 namespace detail {
@@ -539,7 +541,7 @@ RelId HepPlanner::removeDuplicatePredicates(RelId id, const RelNode &filter) {
   std::set<PredicateKey> seen;
   auto reduced = filter;
   reduced.predicates.clear();
-  reduced.rexPredicates.clear();
+  reduced.clearRex();
   for (const auto ref : filter.predicates) {
     c.stop();
     std::optional<PredicateKey> key;
@@ -605,7 +607,7 @@ RelId HepPlanner::removeWeakerIntegerBounds(RelId id, const RelNode &filter) {
   }
   auto reduced = filter;
   reduced.predicates.clear();
-  reduced.rexPredicates.clear();
+  reduced.clearRex();
   for (std::size_t i = 0; i < filter.predicates.size(); ++i) {
     c.stop();
     if (const auto &bound = recognized[i]) {
@@ -674,7 +676,7 @@ RelId HepPlanner::narrowIntegerPointSets(RelId id, const RelNode &filter) {
     query.expressions.push_back(std::move(narrowed));
     changed = true;
   }
-  if (changed) result.rexPredicates.clear();
+  if (changed) result.clearRex();
   return changed ? append(std::move(result)) : id;
 }
 
@@ -723,12 +725,55 @@ RexSimplifyContext HepPlanner::buildRexCtx(RelId relId) {
 }
 
 RelId HepPlanner::applyRexSimplify(RelId id, const RelNode &n) {
-  if (n.kind != RelKind::Filter || n.inputs.size() != 1 ||
-      (n.predicates.empty() && n.rexPredicates.empty()) ||
-      n.predicates.size() > 128 || plan.rex.size() >= 32768)
+  if (n.predicates.size() > 128 || plan.rex.size() >= 32768)
     return id;
   if (postgresSemantics && n.query > 0 && n.query <= plan.program.queries.size() &&
       !compiler::postgresCatalogOperatorsFirst(modelQuery(plan, n.query).context))
+    return id;
+
+  // Inner/Cross Join & Calc/Project/Sort direct Rex simplification
+  if ((n.kind == RelKind::Join || n.kind == RelKind::SemiJoin || n.kind == RelKind::AntiJoin) &&
+      n.inputs.size() == 2 && !n.rexPredicates.empty() && n.join == compiler::JoinKind::Inner) {
+    RexSimplifyContext joinCtx = buildRexCtx(n.inputs[0]);
+    const RexSimplifyContext rCtx = buildRexCtx(n.inputs[1]);
+    joinCtx.nonNullInputs.insert(joinCtx.nonNullInputs.end(), rCtx.nonNullInputs.begin(), rCtx.nonNullInputs.end());
+    joinCtx.inputTypes.insert(joinCtx.inputTypes.end(), rCtx.inputTypes.begin(), rCtx.inputTypes.end());
+    joinCtx.unknownAsFalse = true;
+    const auto eqRes = deriveEquivalentPredicates(plan.rex, n.rexPredicates, joinCtx);
+    if (eqRes.contradiction) {
+      RelNode updated = n;
+      RexNode fNode; fNode.kind = RexKind::Boolean; fNode.boolValue = false;
+      updated.rexPredicates = {plan.rex.add(std::move(fNode))};
+      return append(std::move(updated));
+    }
+    const auto alg = simplifyConjunctsAlgebra(plan.rex, n.rexPredicates, joinCtx);
+    if (alg.changed && !alg.contradiction) {
+      RelNode updated = n;
+      updated.rexPredicates = alg.conjuncts;
+      const RelId simplifiedId = append(std::move(updated));
+      return applyRexJoinEquivalencePushdown(simplifiedId, plan.nodes.at(simplifiedId));
+    }
+    return applyRexJoinEquivalencePushdown(id, n);
+  }
+  if ((n.kind == RelKind::Calc || n.kind == RelKind::Project || n.kind == RelKind::Sort) &&
+      n.inputs.size() == 1 && !n.rexKeys.empty() && n.rexPredicates.empty()) {
+    const RexSimplifyContext keyCtx = buildRexCtx(n.inputs.front());
+    std::vector<RexId> newKeys;
+    newKeys.reserve(n.rexKeys.size());
+    bool keyChanged = false;
+    for (const RexId rk : n.rexKeys) {
+      const RexId sk = simplifyCastAlgebra(plan.rex, plan.rex.simplify(rk, keyCtx), keyCtx);
+      if (sk != rk && !plan.rex.structurallyEqual(sk, rk)) keyChanged = true;
+      newKeys.push_back(sk ? sk : rk);
+    }
+    if (!keyChanged) return id;
+    RelNode updated = n;
+    updated.rexKeys = std::move(newKeys);
+    return append(std::move(updated));
+  }
+
+  if (n.kind != RelKind::Filter || n.inputs.size() != 1 ||
+      (n.predicates.empty() && n.rexPredicates.empty()))
     return id;
   const RelId inputId = n.inputs.front();
   const auto &child = plan.nodes.at(inputId);
@@ -850,30 +895,21 @@ RelId HepPlanner::applyRexSimplify(RelId id, const RelNode &n) {
     }
   }
 
-  // Sub-pass B: In-place Filter rexPredicates algebraic simplification.
+  // Sub-pass B: In-place Filter rexPredicates unified algebraic simplification.
   std::vector<RexId> origTerms;
   collectFilterTerms(origTerms, child.outputs);
   if (origTerms.empty())
     return id;
-  const RexId origRoot = [&] {
-    if (origTerms.size() == 1)
-      return origTerms.front();
-    RexNode conj;
-    conj.kind = RexKind::And;
-    conj.args = origTerms;
-    conj.origin = n.origin;
-    return plan.rex.add(std::move(conj));
-  }();
   const RexSimplifyContext rexCtx = buildRexCtx(inputId);
-  const RexId simplified = plan.rex.simplify(origRoot, rexCtx);
-  if (!simplified)
-    return id;
-  std::vector<RexId> newConjuncts;
-  const auto &sn = plan.rex.get(simplified);
-  if (sn.kind == RexKind::Boolean || sn.kind == RexKind::Null)
-    newConjuncts.push_back(simplified);
-  else
-    plan.rex.collectConjuncts(simplified, newConjuncts);
+  const auto eqRes = deriveEquivalentPredicates(plan.rex, origTerms, rexCtx);
+  if (eqRes.contradiction) {
+    RelNode updated = n;
+    RexNode fNode; fNode.kind = RexKind::Boolean; fNode.boolValue = false;
+    updated.rexPredicates = {plan.rex.add(std::move(fNode))};
+    return append(std::move(updated));
+  }
+  const auto alg = simplifyConjunctsAlgebra(plan.rex, origTerms, rexCtx);
+  std::vector<RexId> newConjuncts = alg.conjuncts;
   if (newConjuncts.empty())
     return id;
   std::vector<RexId> currentConjuncts;
@@ -881,7 +917,8 @@ RelId HepPlanner::applyRexSimplify(RelId id, const RelNode &n) {
     for (const RexId t : n.rexPredicates)
       plan.rex.collectConjuncts(t, currentConjuncts);
   } else {
-    plan.rex.collectConjuncts(origRoot, currentConjuncts);
+    for (const RexId t : origTerms)
+      plan.rex.collectConjuncts(t, currentConjuncts);
   }
   if (currentConjuncts.size() == newConjuncts.size()) {
     bool identical = true;
@@ -901,10 +938,16 @@ RelId HepPlanner::applyRexSimplify(RelId id, const RelNode &n) {
 
 RelId HepPlanner::rule(RelId id,HepRule rule) {
   const auto n=plan.nodes.at(id);
+  if (rule == HepRule::RexSimplify)
+    return applyRexSimplify(id, n);
   if (rule == HepRule::DecorrelateExists)
     return decorrelateExists(id, n);
+  if (rule == HepRule::DecorrelateOrSubquery)
+    return decorrelateOrSubquery(id, n);
   if (rule == HepRule::UnnestDependentJoin)
     return unnestDependentJoin(id, n);
+  if (rule == HepRule::UnnestScalarProjection)
+    return unnestScalarProjection(id, n);
   if (rule == HepRule::RewriteInSubquery)
     return rewriteInSubquery(id, n);
   if (rule == HepRule::MarkToSemiOrAntiJoin)
@@ -994,7 +1037,7 @@ RelId HepPlanner::rule(RelId id,HepRule rule) {
     auto projected=n;
     projected.kind=RelKind::Project;
     projected.inputs={source};
-    projected.predicates.clear();
+    projected.predicates.clear(); projected.clearRex();
     return append(std::move(projected));
   }
   // Empty results preserve this operator's output identity, including aliases
@@ -1021,7 +1064,7 @@ RelId HepPlanner::rule(RelId id,HepRule rule) {
   const auto input=n.inputs[0];const auto child=plan.nodes.at(input);
   if(!columns(n.outputs,child.outputs))return id;
   switch(rule) {
-  case HepRule::PruneEmpty:case HepRule::DecorrelateExists:case HepRule::UnnestDependentJoin:case HepRule::RemoveUnusedOuterJoin:
+  case HepRule::PruneEmpty:case HepRule::RexSimplify:case HepRule::DecorrelateExists:case HepRule::DecorrelateOrSubquery:case HepRule::UnnestDependentJoin:case HepRule::UnnestScalarProjection:case HepRule::RemoveUnusedOuterJoin:
   case HepRule::RewriteInSubquery:case HepRule::MarkToSemiOrAntiJoin:
   case HepRule::AggregateRemove:case HepRule::AggregateJoinRemove:
   case HepRule::JoinDeriveNotNull:case HepRule::JoinPushTransitivePredicates:
@@ -1070,7 +1113,7 @@ RelId HepPlanner::rule(RelId id,HepRule rule) {
     std::map<Binding, bool> tests;
     auto reduced = n;
     reduced.predicates.clear();
-    reduced.rexPredicates.clear();
+    reduced.clearRex();
     for(auto ref:n.predicates) {
       c.stop();
       const auto test = scalarNullTest(plan, ref);
@@ -1122,7 +1165,7 @@ RelId HepPlanner::rule(RelId id,HepRule rule) {
       if (n.predicates.empty() != child.predicates.empty()) return id;
       auto merged=n;merged.inputs=child.inputs;merged.predicates=child.predicates;
       merged.predicates.insert(merged.predicates.end(),n.predicates.begin(),n.predicates.end());
-      merged.rexPredicates.clear();
+      merged.clearRex();
       if(merged.predicates.size()>4096)throw HepLimit{};
       return append(std::move(merged));
     }
@@ -1133,8 +1176,6 @@ RelId HepPlanner::rule(RelId id,HepRule rule) {
     return removeWeakerIntegerBounds(id, n);
   case HepRule::FilterIntegerPointSets:
     return narrowIntegerPointSets(id, n);
-  case HepRule::RexSimplify:
-    return applyRexSimplify(id, n);
   case HepRule::ProjectRemove:
     if(n.kind==RelKind::Project && !n.keys.empty()) {
       if(n.keys.size()==1 && modelExpression(plan,n.keys[0]).kind==compiler::ExprKind::Star) {
@@ -1258,7 +1299,9 @@ RelId HepPlanner::apply(RelId id,const std::vector<HepRule> &rules) {
       if(selected==HepRule::JoinPushTransitivePredicates)reason="整数等值键匹配时值相同。在对应输入提前应用已验证的范围条件，同时保留原条件、重复行和外连接补 NULL 语义";
       if(selected==HepRule::SimplifyOuterJoin)reason="按 SQL 三值逻辑验证，某侧补 NULL 后 WHERE 不可能为 TRUE，可收紧连接类型并保留原过滤条件";
       if(selected==HepRule::DecorrelateExists)reason="EXISTS / NOT EXISTS 只依赖是否有同类型整数等值匹配；保留左侧重复行，右侧重复不放大结果，NULL 不构成匹配";
+      if(selected==HepRule::DecorrelateOrSubquery)reason="OR 分支中的 EXISTS / IN 改写为保留全部左行并产出布尔标记列的 MarkJoin（IN 保持三值逻辑 NULL 语义）";
       if(selected==HepRule::UnnestDependentJoin)reason="将相关标量聚合子查询或 LATERAL 依赖连接去相关化为普通等值连接与分组聚合";
+      if(selected==HepRule::UnnestScalarProjection)reason="SELECT 投影中的相关标量聚合子查询改写为 LEFT JOIN 分组聚合，COUNT 空组自动补 0 避免 COUNT-bug";
       if(selected==HepRule::RewriteInSubquery)reason="WHERE IN 保留找到等值匹配的行；NOT IN 保留空集与 NULL 的三值逻辑";
       if(selected==HepRule::MarkToSemiOrAntiJoin)reason="IS TRUE 仅接受存在等值匹配的行。IS NOT TRUE 同时接受 FALSE 与 UNKNOWN，因此可用普通反连接";
       if(selected==HepRule::RemoveUnusedOuterJoin)reason="投影只引用保留侧，另一侧的完整唯一键证明每行至多匹配一次；外连接仍保留未匹配行，基线保持原连接";
@@ -1376,7 +1419,9 @@ const char* hepRuleName(HepRule rule) {
   case HepRule::PruneEmpty:return "HepPruneEmpty";
   case HepRule::SimplifyOuterJoin:return "HepSimplifyOuterJoin";
   case HepRule::DecorrelateExists:return "HepDecorrelateExists";
+  case HepRule::DecorrelateOrSubquery:return "HepDecorrelateOrSubquery";
   case HepRule::UnnestDependentJoin:return "HepUnnestDependentJoin";
+  case HepRule::UnnestScalarProjection:return "HepUnnestScalarProjection";
   case HepRule::RewriteInSubquery:return "HepRewriteInSubquery";
   case HepRule::MarkToSemiOrAntiJoin:return "HepMarkToSemiOrAntiJoin";
   case HepRule::RemoveUnusedOuterJoin:return "HepRemoveUnusedOuterJoin";

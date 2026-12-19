@@ -4,6 +4,7 @@
 #include "sql_conversion.hpp"
 #include "quesail/sql/compiler/conversion_matrix.hpp"
 #include "quesail/sql/compiler/schema_migration_pipeline.hpp"
+#include "quesail/sql/optimizer/ir_conversion.hpp"
 #include "editor_offsets.hpp"
 #include "components.hpp"
 #include "editor.hpp"
@@ -168,8 +169,23 @@ public:
                   .toStdString());
         }
       } else {
-        result =
-            sc::convertSql(source, target, text.toUtf8().toStdString(), options);
+        if (enableCanonicalMatrix && options.qualifiers.empty() &&
+            mode != sc::ConversionMode::BestEffortAnnotated) {
+          quesail::sql::optimizer::IrQueryConversionOptions irOpts;
+          irOpts.conversion = options;
+          auto irRes = quesail::sql::optimizer::convertQueryViaIr(
+              {source, options.language.extension},
+              {target, options.targetLanguage ? options.targetLanguage->extension : sc::SqlExtension::None},
+              text.toUtf8().toStdString(), irOpts);
+          result = std::move(irRes.conversion);
+          if (irRes.usedIrPipeline) {
+            result.notes.push_back(
+                quesail::trText(QStringLiteral("已通过自包含 Rel/Rex IR 管线完成跨库查询降低与验证")).toStdString());
+          }
+        } else {
+          result =
+              sc::convertSql(source, target, text.toUtf8().toStdString(), options);
+        }
         if (result.ok()) {
           sc::FormatOptions format;
           format.language = *options.targetLanguage;

@@ -28,6 +28,7 @@ enum class RelKind {
   Correlate,
   SemiJoin,
   AntiJoin,
+  MarkJoin,
   TableFunction,
   Rename,
   Coerce,
@@ -66,6 +67,8 @@ enum class PhysicalKind {
   NestedLoopAntiJoin,
   HashSemiJoin,
   HashAntiJoin,
+  NestedLoopMarkJoin,
+  HashMarkJoin,
   TableFunctionScan,
   MergeUnion,
   MergeJoin,
@@ -163,11 +166,14 @@ struct RelNode {
   std::vector<RexId> rexPredicates;
   std::vector<ColumnRef> outputs;
   std::vector<ExpressionRef> keys;
+  std::vector<RexId> rexKeys;
   std::vector<IntegerWidening> integerWidenings;
   // Resolved positional types for VALUES manufactured by rewrites.
   std::vector<compiler::TypeId> valueTypes;
   // Explicit ordered grouping sets; duplicates and empty grand totals survive.
   std::vector<std::vector<ExpressionRef>> groupingSets;
+  std::vector<std::vector<RexId>> rexGroupingSets;
+  void clearRex() { rexPredicates.clear(); rexKeys.clear(); rexGroupingSets.clear(); }
   // Windows sharing a verified partition and ordering can reuse one sort.
   std::vector<WindowGroup> windowGroups;
   std::vector<ExpressionRef> nonNullWindowSums;
@@ -280,12 +286,12 @@ struct Advice {
   compiler::SourceRange origin;
   std::string title, detail;
 };
-enum class HepRule { FilterMerge, ProjectRemove, SortRemove, LimitMerge, DistinctRemove, SortLimitRemove, SortDuplicateKeys, FilterNullability, PruneEmpty, SimplifyOuterJoin, DecorrelateExists, UnnestDependentJoin, RemoveUnusedOuterJoin, RewriteInSubquery, FilterAggregateTranspose, FilterSetOpTranspose, SortUnionTranspose, FilterProjectTranspose, SortConstantKeys, AggregateDuplicateKeys, AggregateRemove, JoinDeriveNotNull, AggregateCaseToFilter, AggregateMerge, ValuesReduce, FilterSortTranspose, AggregateUnionTranspose, ProjectMerge, AggregateGroupingSetsToUnion, SortJoinTranspose, AggregateProjectPullUpConstants, ProjectJoinTranspose, AggregateReduceFunctions, ProjectSetOpTranspose, UnionPullUpConstants, FilterCorrelate, FilterWindowTranspose, AggregateJoinRemove, ProjectFilterTranspose, ProjectWindowTranspose, ProjectCorrelateTranspose, SetOpToFilter, AggregateReduceFunctionsOnGroupKeys, AggregateExtractProject, AggregateFilterToFilteredAggregate, AggregateProjectMerge, CalcMerge, CalcSplit, CalcRemove, AggregateExpandDistinct, ProjectAggregateMerge, ProjectJoinJoinRemove, AggregateJoinJoinRemove, ProjectOverSumToSum0, MarkToSemiOrAntiJoin, AggregateJoinTranspose, FilterUnpivotTranspose, JoinPushTransitivePredicates, FilterDuplicatePredicates, FilterIntegerBounds, FilterIntegerPointSets, RexSimplify, Count };
+enum class HepRule { FilterMerge, ProjectRemove, SortRemove, LimitMerge, DistinctRemove, SortLimitRemove, SortDuplicateKeys, FilterNullability, PruneEmpty, SimplifyOuterJoin, DecorrelateExists, UnnestDependentJoin, RemoveUnusedOuterJoin, RewriteInSubquery, FilterAggregateTranspose, FilterSetOpTranspose, SortUnionTranspose, FilterProjectTranspose, SortConstantKeys, AggregateDuplicateKeys, AggregateRemove, JoinDeriveNotNull, AggregateCaseToFilter, AggregateMerge, ValuesReduce, FilterSortTranspose, AggregateUnionTranspose, ProjectMerge, AggregateGroupingSetsToUnion, SortJoinTranspose, AggregateProjectPullUpConstants, ProjectJoinTranspose, AggregateReduceFunctions, ProjectSetOpTranspose, UnionPullUpConstants, FilterCorrelate, FilterWindowTranspose, AggregateJoinRemove, ProjectFilterTranspose, ProjectWindowTranspose, ProjectCorrelateTranspose, SetOpToFilter, AggregateReduceFunctionsOnGroupKeys, AggregateExtractProject, AggregateFilterToFilteredAggregate, AggregateProjectMerge, CalcMerge, CalcSplit, CalcRemove, AggregateExpandDistinct, ProjectAggregateMerge, ProjectJoinJoinRemove, AggregateJoinJoinRemove, ProjectOverSumToSum0, MarkToSemiOrAntiJoin, AggregateJoinTranspose, FilterUnpivotTranspose, JoinPushTransitivePredicates, FilterDuplicatePredicates, FilterIntegerBounds, FilterIntegerPointSets, RexSimplify, DecorrelateOrSubquery, UnnestScalarProjection, Count };
 enum class HepMatchOrder { BottomUp, TopDown };
 struct HepProgram {
   bool enabled=true;
   HepMatchOrder order=HepMatchOrder::BottomUp;
-  std::vector<HepRule> rules={HepRule::DecorrelateExists,HepRule::UnnestDependentJoin,HepRule::RewriteInSubquery,HepRule::MarkToSemiOrAntiJoin,
+  std::vector<HepRule> rules={HepRule::DecorrelateExists,HepRule::UnnestDependentJoin,HepRule::RewriteInSubquery,HepRule::MarkToSemiOrAntiJoin,HepRule::DecorrelateOrSubquery,HepRule::UnnestScalarProjection,
       HepRule::SimplifyOuterJoin,HepRule::RemoveUnusedOuterJoin,HepRule::FilterAggregateTranspose,HepRule::FilterCorrelate,HepRule::FilterSetOpTranspose,HepRule::FilterWindowTranspose,HepRule::FilterSortTranspose,HepRule::FilterProjectTranspose,HepRule::FilterNullability,HepRule::FilterMerge,HepRule::FilterDuplicatePredicates,HepRule::FilterIntegerBounds,HepRule::FilterIntegerPointSets,HepRule::RexSimplify,HepRule::ValuesReduce,HepRule::ProjectMerge,HepRule::ProjectRemove,HepRule::ProjectFilterTranspose,HepRule::ProjectWindowTranspose,HepRule::ProjectCorrelateTranspose,HepRule::ProjectJoinTranspose,HepRule::ProjectSetOpTranspose,
       HepRule::FilterUnpivotTranspose,HepRule::SortRemove,HepRule::LimitMerge,HepRule::DistinctRemove,HepRule::SetOpToFilter,HepRule::UnionPullUpConstants,HepRule::SortUnionTranspose,HepRule::SortJoinTranspose,
       HepRule::SortLimitRemove,HepRule::SortDuplicateKeys,HepRule::SortConstantKeys,HepRule::AggregateDuplicateKeys,

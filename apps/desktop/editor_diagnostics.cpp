@@ -8,7 +8,7 @@
 #include "sql_i18n_adapter.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
 #include "quesail/sql/compiler/incremental.hpp"
-#include "quesail/sql/optimizer/compilation_cache.hpp"
+#include "quesail/sql/optimizer/query_graph.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
 #include "quesail/sql/optimizer/procedural_flow.hpp"
 #include "quesail/sql.hpp"
@@ -911,7 +911,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
           }
         }
         if (catalogTag == 0) catalogTag = 1;
-        static quesail::sql::optimizer::StatementCompilationCache desktopStatementCache({256});
+        static quesail::sql::optimizer::SqlQueryGraph desktopQueryGraph({256});
         const auto lintOpts = buildLintOptions();
         LanguageOptions cacheLangOpts = options;
         cacheLangOpts.shouldStop = {};
@@ -933,7 +933,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
           std::shared_ptr<const quesail::sql::optimizer::CachedStatementAnalysis> cached;
           std::shared_ptr<const Compilation> checked;
           if (spanSql.size() <= 32768) {
-            cached = desktopStatementCache.analyzeSingleStatement(
+            cached = desktopQueryGraph.analyzeSingleStatement(
                 spanSql, compilerKind, cacheLangOpts, &catalog, catalogTag,
                 scope, lintOpts, /*prefixStateHash=*/0,
                 /*computeInlayHints=*/false, /*computeQuickFixes=*/true,

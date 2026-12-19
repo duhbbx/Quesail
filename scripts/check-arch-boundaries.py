@@ -144,10 +144,33 @@ def strip_line_comments_state(lines: list[str]) -> list[tuple[int, str, bool]]:
     return result
 
 
+def sql_sublayer(rel_path: str) -> str | None:
+    norm = normalize_path(rel_path)
+    name = norm.rsplit("/", 1)[-1]
+    if norm.startswith("src/sql/optimizer/") or norm.startswith("include/quesail/sql/optimizer/"):
+        ir_names = {
+            "rex.hpp", "rex.cpp",
+            "rex_algebra.hpp", "rex_algebra.cpp",
+            "rex_equivalence.hpp", "rex_equivalence.cpp",
+            "rex_lowering.hpp", "rex_lowering.cpp",
+            "rex_dialect_render.hpp", "rex_dialect_render.cpp",
+            "dialect_spec.hpp", "dialect_spec.cpp",
+            "dialect_policy.hpp", "dialect_policy.cpp",
+            "ir_flat_render.hpp", "ir_flat_render.cpp",
+            "ir_rel_to_sql.hpp", "ir_rel_to_sql.cpp",
+            "ir_model_helpers.cpp",
+        }
+        if name in ir_names:
+            return "sql_ir"
+        return "sql_optimizer_or_lint"
+    return None
+
+
 def check_file_content(rel_path: str, data: bytes) -> list[str]:
     layer = layer_for_file(rel_path)
     if layer is None:
         return []
+    sublayer = sql_sublayer(rel_path)
     text = data.decode("utf-8", errors="replace")
     violations: list[str] = []
 
@@ -176,6 +199,19 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
             elif "apps/desktop/" in header:
                 violations.append(
                     f"  {rel_path}:{lineno}: SQL layer must not include desktop UI header ({header})"
+                )
+            elif sublayer is not None and (header.startswith("quesail/sql/lsp/") or "/lsp/" in header):
+                violations.append(
+                    f"  {rel_path}:{lineno}: IR/Optimizer/Lint layer must not depend on LSP ({header})"
+                )
+            elif sublayer == "sql_ir" and base in {
+                "lint.hpp",
+                "compilation_cache.hpp",
+                "query_graph.hpp",
+                "procedural_flow.hpp",
+            }:
+                violations.append(
+                    f"  {rel_path}:{lineno}: IR layer must not depend on upper Lint/Cache/CFG header ({header})"
                 )
         elif layer == "public_header":
             if "apps/desktop/" in header or header.startswith("src/") or "/src/" in header:

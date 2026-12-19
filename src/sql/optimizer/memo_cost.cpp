@@ -1,4 +1,5 @@
 #include "memo_internal.hpp"
+#include "quesail/sql/optimizer/rex_equivalence.hpp"
 
 namespace quesail::sql::optimizer::detail {
 
@@ -895,28 +896,22 @@ PlanId Memo::implementation(GroupId group, RelId id,
 
       if (!n.rexPredicates.empty()) {
         std::vector<RexId> conjuncts;
-        for (const RexId rid : n.rexPredicates)
-          logical.rex.collectConjuncts(rid, conjuncts);
+        for (const RexId rid : n.rexPredicates) logical.rex.collectConjuncts(rid, conjuncts);
+        RexSimplifyContext eqCtx; eqCtx.unknownAsFalse = true;
+        eqCtx.dialect = {logical.program.sourceDialect, logical.program.sourceExtension};
+        const auto eqRes = deriveEquivalentPredicates(logical.rex, conjuncts, eqCtx);
+        conjuncts.insert(conjuncts.end(), eqRes.derivedPredicates.begin(), eqRes.derivedPredicates.end());
         totalConjuncts = conjuncts.size();
         const auto &inOutputs = input.outputs;
         auto collectRefs = [&](auto &self, RexId rx, std::size_t d) -> void {
-          if (rx == 0 || rx >= logical.rex.nodes.size() || d > 24)
-            return;
+          if (rx == 0 || rx >= logical.rex.nodes.size() || d > 24) return;
           const auto &rn = logical.rex.get(rx);
-          if (rn.kind == RexKind::InputRef && rn.inputOrdinal < inOutputs.size()) {
-            collectNeededCol(inOutputs[rn.inputOrdinal]);
-            return;
-          }
-          for (const RexId a : rn.args)
-            self(self, a, d + 1);
+          if (rn.kind == RexKind::InputRef && rn.inputOrdinal < inOutputs.size()) { collectNeededCol(inOutputs[rn.inputOrdinal]); return; }
+          for (const RexId a : rn.args) self(self, a, d + 1);
         };
         auto isLiteralOrParam = [&](const RexNode &rn) {
-          if (rn.kind == RexKind::Int64 || rn.kind == RexKind::Double ||
-              rn.kind == RexKind::String || rn.kind == RexKind::Boolean)
-            return true;
-          if (rn.kind == RexKind::ModelRef)
-            return modelExpression(logical, rn.modelRef).kind == ExprKind::Parameter;
-          return false;
+          if (rn.kind == RexKind::Int64 || rn.kind == RexKind::Double || rn.kind == RexKind::String || rn.kind == RexKind::Boolean) return true;
+          return rn.kind == RexKind::ModelRef && modelExpression(logical, rn.modelRef).kind == ExprKind::Parameter;
         };
         for (const RexId cid : conjuncts) {
           collectRefs(collectRefs, cid, 0);
@@ -1200,16 +1195,16 @@ PlanId Memo::implementation(GroupId group, RelId id,
     }
     return addPlan(base);
   }
-  case RelKind::SemiJoin:
-  case RelKind::AntiJoin:
+  case RelKind::SemiJoin: case RelKind::AntiJoin: case RelKind::MarkJoin:
   case RelKind::Join: {
-    if (children.size() < 2)
-      c.fail(n.origin, "invalid physical join");
-    const auto left = physical->nodes[children[0]],
-               right = physical->nodes[children[1]];
+    if (children.size() < 2) c.fail(n.origin, "invalid physical join");
+    const auto left = physical->nodes[children[0]], right = physical->nodes[children[1]];
     const bool membership = n.kind != RelKind::Join;
     const bool nullAware = nullAwareAntiJoin(logical, n);
-    if (membership) {
+    if (n.kind == RelKind::MarkJoin) {
+      base.rows = left.rows; base.kind = PhysicalKind::NestedLoopMarkJoin;
+      base.description = n.distinct ? "null-aware mark join; preserve every left row with 3VL boolean mark" : "existence mark join; preserve every left row with boolean mark";
+    } else if (membership) {
       base.rows = std::min(base.rows, left.rows);
       if (!right.rows)
         base.rows = n.kind == RelKind::AntiJoin ? left.rows : 0;
@@ -1265,8 +1260,7 @@ PlanId Memo::implementation(GroupId group, RelId id,
                                const PhysicalNode &rightNode, PlanId lPlan, PlanId rPlan,
                                DistributionTrait outDist) {
         auto hash = base;
-        hash.kind = n.kind == RelKind::SemiJoin ? PhysicalKind::HashSemiJoin :
-                    n.kind == RelKind::AntiJoin ? PhysicalKind::HashAntiJoin : PhysicalKind::HashJoin;
+        hash.kind = n.kind == RelKind::SemiJoin ? PhysicalKind::HashSemiJoin : n.kind == RelKind::AntiJoin ? PhysicalKind::HashAntiJoin : n.kind == RelKind::MarkJoin ? PhysicalKind::HashMarkJoin : PhysicalKind::HashJoin;
         hash.buildLeft = buildLeft;
         hash.inputs = {lPlan, rPlan};
         hash.distribution = std::move(outDist);

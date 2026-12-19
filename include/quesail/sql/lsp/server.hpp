@@ -8,6 +8,7 @@
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include "quesail/sql/optimizer/compilation_cache.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
+#include "quesail/sql/optimizer/query_graph.hpp"
 #include <istream>
 #include <memory>
 #include <optional>
@@ -63,7 +64,10 @@ public:
   std::optional<optimizer::ScriptCacheAnalysis> lastAnalysisStats(
       std::string_view uri) const;
   const optimizer::StatementCompilationCache &compilationCache() const {
-    return compilationCache_;
+    return queryGraph_.cache();
+  }
+  optimizer::QueryGraphStats queryGraphStats() const {
+    return queryGraph_.stats();
   }
 
   // Handle a single unframed JSON-RPC 2.0 request/notification payload.
@@ -103,7 +107,7 @@ private:
   LspServerOptions options_;
   compiler::MemoryCatalog effectiveCatalog_;
   std::uint64_t catalogVersion_ = 1;
-  optimizer::StatementCompilationCache compilationCache_;
+  optimizer::SqlQueryGraph queryGraph_;
   compiler::SqlWorkspaceStubIndex workspaceIndex_;
   std::string workspaceRoot_;
   std::string workspaceCachePath_;

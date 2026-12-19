@@ -6,6 +6,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace quesail::sql::optimizer {
@@ -60,6 +61,7 @@ struct RexNode {
   std::int64_t intValue = 0;
   double doubleValue = 0.0;
   bool boolValue = false;
+  bool distinct = false;
   std::string text;
   std::size_t inputOrdinal = 0;
   std::optional<ColumnRef> column;
@@ -67,15 +69,21 @@ struct RexNode {
   std::vector<RexId> args;
   compiler::TypeId sqlType = 0;
   compiler::SourceRange origin{};
+  compiler::TypeFamily typeFamily = compiler::TypeFamily::Unknown;
+  bool nullable = true;
 };
 
-// Mutable expression arena owned by LogicalPlan so logical rewrites and
+// Hash-consed expression arena owned by LogicalPlan so logical rewrites and
 // constant folding can build/simplify expressions without mutating ModelProgram.
 struct RexArena {
   std::vector<RexNode> nodes; // Index 0 reserved.
+  std::unordered_map<std::uint64_t, std::vector<RexId>> internBuckets_;
+  std::uint64_t dedupHits_ = 0;
 
   RexArena();
   RexId add(RexNode node);
+  RexId intern(RexNode node);
+  std::uint64_t dedupHits() const { return dedupHits_; }
   const RexNode &get(RexId id) const;
   std::size_t size() const;
   bool empty() const { return size() == 0; }

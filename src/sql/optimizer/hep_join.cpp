@@ -946,7 +946,7 @@ RelId HepPlanner::pushAggregateFilter(RelId id, const RelNode &filter, RelNode a
       return id;
   }
   auto early = filter;
-  early.inputs = {input}; early.rexPredicates.clear();
+  early.inputs = {input}; early.clearRex();
   aggregate.inputs = {append(std::move(early))};
   return append(std::move(aggregate));
 }
@@ -984,9 +984,9 @@ RelId HepPlanner::pushUnpivotFilter(RelId id,const RelNode &filter,RelNode unpiv
   auto early=filter;
   early.inputs={source};
   early.outputs=input.outputs;
-  early.predicates.clear(); early.rexPredicates.clear();
+  early.predicates.clear(); early.clearRex();
   auto residual=filter;
-  residual.predicates.clear(); residual.rexPredicates.clear();
+  residual.predicates.clear(); residual.clearRex();
   for (auto predicate:filter.predicates) {
     c.stop();
     const auto refs=predicate.query==q.id?totalPredicateColumns(plan,predicate):std::nullopt;
@@ -1034,13 +1034,13 @@ RelId HepPlanner::pushCorrelateFilter(RelId id,const RelNode &filter,RelNode cor
   auto leftFilter=filter;
   leftFilter.inputs={correlate.inputs[0]};
   leftFilter.outputs=left.outputs;
-  leftFilter.predicates=std::move(early); leftFilter.rexPredicates.clear();
+  leftFilter.predicates=std::move(early); leftFilter.clearRex();
   correlate.inputs[0]=append(std::move(leftFilter));
   const auto pushed=append(std::move(correlate));
   if (residual.empty()) return pushed;
   auto result=filter;
   result.inputs={pushed};
-  result.predicates=std::move(residual); result.rexPredicates.clear();
+  result.predicates=std::move(residual); result.clearRex();
   return append(std::move(result));
 }
 

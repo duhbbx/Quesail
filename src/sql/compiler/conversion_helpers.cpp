@@ -1,4 +1,5 @@
 #include "conversion_helpers_internal.hpp"
+#include "quesail/sql/compiler/dialect_spec.hpp"
 
 namespace quesail::sql::compiler::conversion_detail {
 
@@ -1027,6 +1028,19 @@ bool renderWideCount(const WideCountIR &count, DialectProfile target, const Mode
   result.operands = {coalesce};
   setCastType(result, "BIGINT", {});
   return true;
+}
+
+// Unified frontend accessors delegating to the single declarative DialectSpec.
+std::string canonicalTargetCastType(DialectProfile target, std::string_view rawType) {
+  return dialectSpecFor(target).mapCastType(rawType);
+}
+
+std::string canonicalTargetFunction(DialectProfile target, std::string_view rawFn) {
+  return dialectSpecFor(target).mapScalarFunction(rawFn);
+}
+
+std::string_view canonicalExceptKeyword(DialectProfile target) {
+  return dialectSpecFor(target).exceptKeyword;
 }
 
 } // namespace quesail::sql::compiler::conversion_detail

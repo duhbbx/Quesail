@@ -427,8 +427,8 @@ struct RelMetadataQuery::Impl {
     }
     case RelKind::Filter: case RelKind::Sort: case RelKind::Limit: case RelKind::Window:
     case RelKind::Sample:
-    case RelKind::SemiJoin: case RelKind::AntiJoin:
-      return sameInput();
+    case RelKind::SemiJoin: case RelKind::AntiJoin: case RelKind::MarkJoin:
+      return (node.kind==RelKind::MarkJoin && !node.inputs.empty() && ordinal>=plan.nodes[node.inputs[0]].outputs.size()) ? ColumnLineage{true,{}} : sameInput();
     case RelKind::Unpivot: {
       const auto &query=modelQuery(plan,node.query);
       if (node.inputs.size()!=1 || !node.table || *node.table>=query.tables.size()) return {};
@@ -1155,7 +1155,7 @@ struct RelMetadataQuery::Impl {
     }
     const auto arity=n.inputs.size();
     const bool leaf=n.kind==RelKind::Values || n.kind==RelKind::Scan || n.kind==RelKind::WorkingTableScan;
-    const bool membership=n.kind==RelKind::SemiJoin || n.kind==RelKind::AntiJoin;
+    const bool membership=n.kind==RelKind::SemiJoin || n.kind==RelKind::AntiJoin || n.kind==RelKind::MarkJoin;
     const bool binary=membership || n.kind==RelKind::Join || n.kind==RelKind::SetOperation ||
                       n.kind==RelKind::RepeatUnion || n.kind==RelKind::Correlate;
     const bool variable=n.kind==RelKind::Subquery || n.kind==RelKind::Modify;
@@ -1601,21 +1601,19 @@ struct RelMetadataQuery::Impl {
       }
       break;
     }
-    case RelKind::SemiJoin:case RelKind::AntiJoin: {
+    case RelKind::SemiJoin:case RelKind::AntiJoin:case RelKind::MarkJoin: {
       const auto keys=membershipColumns(plan,n);
-      if(inputs.size()!=2 || !keys)
-        return fail(MetadataStatus::InvalidGraph,"membership join metadata requires a verified equality key");
+      if(inputs.size()!=2 || !keys) return fail(MetadataStatus::InvalidGraph,"membership join metadata requires a verified equality key");
       const auto &left=plan.nodes[n.inputs[0]];
-      if(n.outputs.size()!=left.outputs.size() ||
-         !std::equal(n.outputs.begin(),n.outputs.end(),left.outputs.begin(),equal))
+      const std::size_t expectedOut=left.outputs.size()+(n.kind==RelKind::MarkJoin?1u:0u);
+      if(n.outputs.size()!=expectedOut || !std::equal(left.outputs.begin(),left.outputs.end(),n.outputs.begin(),equal))
         return fail(MetadataStatus::InvalidGraph,"membership join changes left output identity");
       preserveDomains();
+      if(n.kind==RelKind::MarkJoin){p.rows=inputs[0]->rows;if(!n.distinct && !contains(p.nonNullColumns,n.outputs.back()))p.nonNullColumns.push_back(n.outputs.back());break;}
       const auto &right=inputs[1]->rows;
       p.rows.minimum=0;
-      if(right.maximum && !*right.maximum)
-        p.rows=n.kind==RelKind::AntiJoin?inputs[0]->rows:RowBounds{0,Count{0}};
-      else if (right.minimum && nullAwareAntiJoin(plan, n) && !contains(p.nonNullColumns, keys->first))
-        p.nonNullColumns.push_back(keys->first);
+      if(right.maximum && !*right.maximum) p.rows=n.kind==RelKind::AntiJoin?inputs[0]->rows:RowBounds{0,Count{0}};
+      else if (right.minimum && nullAwareAntiJoin(plan, n) && !contains(p.nonNullColumns, keys->first)) p.nonNullColumns.push_back(keys->first);
       break;
     }
     case RelKind::Correlate:

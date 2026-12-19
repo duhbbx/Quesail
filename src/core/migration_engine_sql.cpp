@@ -1,15 +1,11 @@
 #include "migration_engine_internal.hpp"
+#include "quesail/sql/optimizer/ir_conversion.hpp"
 
 namespace quesail {
 namespace migration_detail {
 
-bool isSqlIdentStart(QChar ch) {
-    return ch.isLetter() || ch == QLatin1Char('_');
-}
-
-bool isSqlIdentChar(QChar ch) {
-    return ch.isLetterOrNumber() || ch == QLatin1Char('_') || ch == QLatin1Char('$') || ch == QLatin1Char('#');
-}
+bool isSqlIdentStart(QChar ch) { return ch.isLetter() || ch == QLatin1Char('_'); }
+bool isSqlIdentChar(QChar ch) { return ch.isLetterOrNumber() || ch == QLatin1Char('_') || ch == QLatin1Char('$') || ch == QLatin1Char('#'); }
 
 
 bool parseSqlIdentAt(const QString &sql, int pos, int &endPos, SqlIdentToken &out) {
@@ -2860,9 +2856,12 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
                 opts.allowDamengReadOnlyQuery = viewQuery;
                 opts.allowDdlTransactionChange = (kind == MigrationObjectKind::Table);
                 opts.enableCanonicalFunctionMatrix = enableCanonicalMatrix;
-                opts.mode = mode;
-                opts.maxModelBytes = 0;
-                const auto conv = sql::compiler::convertSql(*srcDialect, *dstDialect, input.toStdString(), opts);
+                opts.mode = mode; opts.maxModelBytes = 0;
+                sql::compiler::ConversionResult conv;
+                if (viewQuery && mode != sql::compiler::ConversionMode::BestEffortAnnotated) {
+                    sql::optimizer::IrQueryConversionOptions irOpts; irOpts.conversion = opts; irOpts.fallbackToAstConverter = true;
+                    conv = sql::optimizer::convertQueryViaIr({*srcDialect, opts.language.extension}, {*dstDialect, targetExtension}, input.toStdString(), irOpts).conversion;
+                } else { conv = sql::compiler::convertSql(*srcDialect, *dstDialect, input.toStdString(), opts); }
                 if (conv.ok() && !conv.sql.empty()) {
                     const QString nextSql = QString::fromStdString(conv.sql).trimmed();
                     if (!hasExecutableSqlTokens(nextSql, targetKind))

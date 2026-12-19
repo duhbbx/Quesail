@@ -71,7 +71,7 @@ quesail_add_core_test(quesail-local-file-analytics-tests quesail-local-file-anal
 quesail_add_core_test(quesail-column-lineage-tests quesail-column-lineage SOURCES tests/column_lineage_test.cpp)
 quesail_add_core_test(quesail-chart-federated-tests quesail-chart-federated
     SOURCES tests/chart_federated_test.cpp
-    LIBS quesail_sql_frontend quesail_sql_optimizer)
+    LIBS quesail_sql_frontend quesail_sql_lsp)
 quesail_add_core_test(quesail-pii-masking-tests quesail-pii-masking SOURCES tests/pii_masking_test.cpp)
 quesail_add_core_test(quesail-grid-analytics-tests quesail-grid-analytics SOURCES tests/grid_analytics_test.cpp)
 quesail_add_core_test(quesail-visual-query-builder-tests quesail-visual-query-builder SOURCES tests/visual_query_builder_test.cpp)
@@ -236,6 +236,10 @@ endif()
 quesail_add_desktop_test(quesail-menu-indicator-tests quesail-menu-indicator
     SOURCES tests/menu_indicator_test.cpp
     TIMEOUT 30)
+
+quesail_add_desktop_test(quesail-result-header-tests quesail-result-header
+    SOURCES tests/result_header_test.cpp
+    TIMEOUT 60)
 
 quesail_add_desktop_test(quesail-theme-system-tests quesail-theme-system
     SOURCES tests/theme_system_test.cpp

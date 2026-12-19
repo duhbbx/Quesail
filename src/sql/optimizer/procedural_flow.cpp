@@ -1,4 +1,6 @@
 #include "quesail/sql/optimizer/procedural_flow.hpp"
+#include "quesail/sql/optimizer/rex.hpp"
+#include "quesail/sql/optimizer/rex_algebra.hpp"
 #include <algorithm>
 #include <cctype>
 #include <set>
@@ -90,6 +92,315 @@ bool startsWithCommitKeyword(std::string_view src, SourceRange range) {
   return true;
 }
 
+enum class ProcTokKind {
+  Eof, Invalid, Number, String, Ident, LParen, RParen,
+  Plus, Minus, Star, Slash, Eq, Neq, Lt, Le, Gt, Ge
+};
+
+struct ProcTok {
+  ProcTokKind kind = ProcTokKind::Eof;
+  std::string text;
+};
+
+std::vector<ProcTok> tokenizeProcExpr(std::string_view src) {
+  std::vector<ProcTok> out;
+  std::size_t i = 0;
+  while (i < src.size()) {
+    const unsigned char ch = static_cast<unsigned char>(src[i]);
+    if (std::isspace(ch)) { ++i; continue; }
+    if (src[i] == '-' && i + 1 < src.size() && src[i + 1] == '-') {
+      i += 2;
+      while (i < src.size() && src[i] != '\n') ++i;
+      continue;
+    }
+    if (src[i] == '/' && i + 1 < src.size() && src[i + 1] == '*') {
+      i += 2;
+      while (i + 1 < src.size() && !(src[i] == '*' && src[i + 1] == '/')) ++i;
+      i = (i + 1 < src.size()) ? i + 2 : src.size();
+      continue;
+    }
+    if (src[i] == '\'') {
+      ++i;
+      std::string lit;
+      bool closed = false;
+      while (i < src.size()) {
+        if (src[i] == '\'') {
+          if (i + 1 < src.size() && src[i + 1] == '\'') {
+            lit.push_back('\'');
+            i += 2;
+            continue;
+          }
+          ++i;
+          closed = true;
+          break;
+        }
+        lit.push_back(src[i++]);
+      }
+      if (!closed) { out.push_back({ProcTokKind::Invalid, {}}); return out; }
+      out.push_back({ProcTokKind::String, std::move(lit)});
+      continue;
+    }
+    if (std::isdigit(ch)) {
+      const std::size_t start = i;
+      while (i < src.size() && std::isdigit(static_cast<unsigned char>(src[i]))) ++i;
+      if (i < src.size() && src[i] == '.') { out.push_back({ProcTokKind::Invalid, {}}); return out; }
+      out.push_back({ProcTokKind::Number, std::string(src.substr(start, i - start))});
+      continue;
+    }
+    if (std::isalpha(ch) || ch == '_' || ch == '@') {
+      const std::size_t start = i++;
+      while (i < src.size()) {
+        const unsigned char nc = static_cast<unsigned char>(src[i]);
+        if (!std::isalnum(nc) && nc != '_' && nc != '$' && nc != '.') break;
+        ++i;
+      }
+      out.push_back({ProcTokKind::Ident, std::string(src.substr(start, i - start))});
+      continue;
+    }
+    if (src[i] == '(') { out.push_back({ProcTokKind::LParen, "("}); ++i; continue; }
+    if (src[i] == ')') { out.push_back({ProcTokKind::RParen, ")"}); ++i; continue; }
+    if (src[i] == '+') { out.push_back({ProcTokKind::Plus, "+"}); ++i; continue; }
+    if (src[i] == '-') { out.push_back({ProcTokKind::Minus, "-"}); ++i; continue; }
+    if (src[i] == '*') { out.push_back({ProcTokKind::Star, "*"}); ++i; continue; }
+    if (src[i] == '/') { out.push_back({ProcTokKind::Slash, "/"}); ++i; continue; }
+    if (src[i] == '=') { out.push_back({ProcTokKind::Eq, "="}); ++i; continue; }
+    if (src[i] == '<') {
+      if (i + 1 < src.size() && src[i + 1] == '>') { out.push_back({ProcTokKind::Neq, "<>"}); i += 2; continue; }
+      if (i + 1 < src.size() && src[i + 1] == '=') { out.push_back({ProcTokKind::Le, "<="}); i += 2; continue; }
+      out.push_back({ProcTokKind::Lt, "<"}); ++i; continue;
+    }
+    if (src[i] == '>') {
+      if (i + 1 < src.size() && src[i + 1] == '=') { out.push_back({ProcTokKind::Ge, ">="}); i += 2; continue; }
+      out.push_back({ProcTokKind::Gt, ">"}); ++i; continue;
+    }
+    if (src[i] == '!' && i + 1 < src.size() && src[i + 1] == '=') {
+      out.push_back({ProcTokKind::Neq, "<>"}); i += 2; continue;
+    }
+    out.push_back({ProcTokKind::Invalid, {}});
+    return out;
+  }
+  out.push_back({ProcTokKind::Eof, {}});
+  return out;
+}
+
+class ProcRexParser {
+public:
+  ProcRexParser(const std::vector<ProcTok> &toks, RexArena &arena,
+                const std::unordered_map<std::string, RexId> &env)
+      : toks_(toks), arena_(arena), env_(env) {}
+
+  RexId parse() {
+    const RexId root = parseOr();
+    if (!root || peek().kind != ProcTokKind::Eof) return 0;
+    return root;
+  }
+
+private:
+  const std::vector<ProcTok> &toks_;
+  RexArena &arena_;
+  const std::unordered_map<std::string, RexId> &env_;
+  std::size_t pos_ = 0;
+  std::unordered_map<std::string, std::size_t> symOrds_;
+
+  const ProcTok &peek() const { return toks_[std::min(pos_, toks_.size() - 1)]; }
+  bool isKw(std::string_view kw) const {
+    return peek().kind == ProcTokKind::Ident && lowerAscii(peek().text) == kw;
+  }
+
+  RexId parseOr(int depth = 0) {
+    if (depth > 32) return 0;
+    RexId lhs = parseAnd(depth + 1);
+    if (!lhs) return 0;
+    while (isKw("or")) {
+      ++pos_;
+      const RexId rhs = parseAnd(depth + 1);
+      if (!rhs) return 0;
+      RexNode n;
+      n.kind = RexKind::Or;
+      n.args = {lhs, rhs};
+      lhs = arena_.add(std::move(n));
+    }
+    return lhs;
+  }
+
+  RexId parseAnd(int depth) {
+    if (depth > 32) return 0;
+    RexId lhs = parseNot(depth + 1);
+    if (!lhs) return 0;
+    while (isKw("and")) {
+      ++pos_;
+      const RexId rhs = parseNot(depth + 1);
+      if (!rhs) return 0;
+      RexNode n;
+      n.kind = RexKind::And;
+      n.args = {lhs, rhs};
+      lhs = arena_.add(std::move(n));
+    }
+    return lhs;
+  }
+
+  RexId parseNot(int depth) {
+    if (depth > 32) return 0;
+    if (isKw("not")) {
+      ++pos_;
+      const RexId inner = parseNot(depth + 1);
+      if (!inner) return 0;
+      RexNode n;
+      n.kind = RexKind::Not;
+      n.text = "NOT";
+      n.args = {inner};
+      return arena_.add(std::move(n));
+    }
+    return parseCmp(depth + 1);
+  }
+
+  RexId parseCmp(int depth) {
+    RexId lhs = parseAdd(depth + 1);
+    if (!lhs) return 0;
+    if (isKw("is")) {
+      ++pos_;
+      bool negate = false;
+      if (isKw("not")) { negate = true; ++pos_; }
+      if (!isKw("null")) return 0;
+      ++pos_;
+      RexNode n;
+      n.kind = negate ? RexKind::IsNotNull : RexKind::IsNull;
+      n.args = {lhs};
+      return arena_.add(std::move(n));
+    }
+    const ProcTokKind k = peek().kind;
+    if (k == ProcTokKind::Eq || k == ProcTokKind::Neq || k == ProcTokKind::Lt ||
+        k == ProcTokKind::Le || k == ProcTokKind::Gt || k == ProcTokKind::Ge) {
+      const std::string op = peek().text;
+      ++pos_;
+      const RexId rhs = parseAdd(depth + 1);
+      if (!rhs) return 0;
+      return makeBinaryNode(arena_, op, lhs, rhs);
+    }
+    return lhs;
+  }
+
+  RexId parseAdd(int depth) {
+    RexId lhs = parseMul(depth + 1);
+    if (!lhs) return 0;
+    while (peek().kind == ProcTokKind::Plus || peek().kind == ProcTokKind::Minus) {
+      const std::string op = peek().text;
+      ++pos_;
+      const RexId rhs = parseMul(depth + 1);
+      if (!rhs) return 0;
+      lhs = makeBinaryNode(arena_, op, lhs, rhs);
+    }
+    return lhs;
+  }
+
+  RexId parseMul(int depth) {
+    RexId lhs = parsePrimary(depth + 1);
+    if (!lhs) return 0;
+    while (peek().kind == ProcTokKind::Star || peek().kind == ProcTokKind::Slash) {
+      const std::string op = peek().text;
+      ++pos_;
+      const RexId rhs = parsePrimary(depth + 1);
+      if (!rhs) return 0;
+      lhs = makeBinaryNode(arena_, op, lhs, rhs);
+    }
+    return lhs;
+  }
+
+  RexId parsePrimary(int depth) {
+    if (depth > 32) return 0;
+    const ProcTok &t = peek();
+    if (t.kind == ProcTokKind::Minus || t.kind == ProcTokKind::Plus) {
+      const std::string op = t.text;
+      ++pos_;
+      const RexId inner = parsePrimary(depth + 1);
+      if (!inner) return 0;
+      RexNode n;
+      n.kind = RexKind::Unary;
+      n.text = op;
+      n.args = {inner};
+      return arena_.add(std::move(n));
+    }
+    if (t.kind == ProcTokKind::LParen) {
+      ++pos_;
+      const RexId inner = parseOr(depth + 1);
+      if (!inner || peek().kind != ProcTokKind::RParen) return 0;
+      ++pos_;
+      return inner;
+    }
+    if (t.kind == ProcTokKind::Number) {
+      ++pos_;
+      try {
+        std::size_t p = 0;
+        const long long v = std::stoll(t.text, &p, 10);
+        if (p == t.text.size()) return makeIntNode(arena_, static_cast<std::int64_t>(v));
+      } catch (...) {
+      }
+      return 0;
+    }
+    if (t.kind == ProcTokKind::String) {
+      ++pos_;
+      RexNode n; n.kind = RexKind::String; n.text = t.text;
+      return arena_.add(std::move(n));
+    }
+    if (t.kind == ProcTokKind::Ident) {
+      const std::string low = lowerAscii(t.text);
+      ++pos_;
+      if (peek().kind == ProcTokKind::LParen) return 0; // Do not guess arbitrary functions
+      if (low == "true" || low == "false") { RexNode n; n.kind = RexKind::Boolean; n.boolValue = (low == "true"); return arena_.add(std::move(n)); }
+      if (low == "null") { RexNode n; n.kind = RexKind::Null; return arena_.add(std::move(n)); }
+      auto it = env_.find(low);
+      if (it != env_.end() && it->second != 0) return it->second;
+      auto [ordIt, inserted] = symOrds_.emplace(low, symOrds_.size());
+      (void)inserted;
+      RexNode n;
+      n.kind = RexKind::InputRef;
+      n.inputOrdinal = ordIt->second;
+      return arena_.add(std::move(n));
+    }
+    return 0;
+  }
+};
+
+std::string_view stripAssignPrefix(std::string_view s) {
+  auto trim = [](std::string_view v) {
+    while (!v.empty() && std::isspace(static_cast<unsigned char>(v.front()))) v.remove_prefix(1);
+    while (!v.empty() && std::isspace(static_cast<unsigned char>(v.back()))) v.remove_suffix(1);
+    return v;
+  };
+  s = trim(s);
+  if (s.size() >= 2 && s[0] == ':' && s[1] == '=') return trim(s.substr(2));
+  if (!s.empty() && s[0] == '=') return trim(s.substr(1));
+  if (s.size() >= 7) {
+    std::string head(s.substr(0, 7));
+    if (lowerAscii(head) == "default" &&
+        (s.size() == 7 || std::isspace(static_cast<unsigned char>(s[7]))))
+      return trim(s.substr(7));
+  }
+  return s;
+}
+
+bool isScalarRexConst(const RexArena &arena, RexId id) {
+  if (id == 0 || id >= arena.nodes.size()) return false;
+  const RexKind k = arena.get(id).kind;
+  return k == RexKind::Int64 || k == RexKind::Boolean ||
+         k == RexKind::String || k == RexKind::Null;
+}
+
+RexId evalProcExprSpan(std::string_view spanText, RexArena &arena,
+                       const std::unordered_map<std::string, RexId> &envByName) {
+  const std::string_view cleaned = stripAssignPrefix(spanText);
+  if (cleaned.empty()) return 0;
+  const auto toks = tokenizeProcExpr(cleaned);
+  if (toks.empty() || toks.back().kind != ProcTokKind::Eof) return 0;
+  ProcRexParser parser(toks, arena, envByName);
+  const RexId root = parser.parse();
+  if (!root) return 0;
+  RexSimplifyContext ctx;
+  ctx.unknownAsFalse = false;
+  const RexId s1 = arena.simplify(root, ctx);
+  return simplifyThreeValuedLogic(arena, s1, ctx);
+}
+
 struct FlowContext {
   const RoutineCompilation &rc;
   std::string_view source;
@@ -104,6 +415,8 @@ struct FlowContext {
   std::set<ProceduralCursorId> closedCursors;
   std::unordered_map<ProceduralCursorId, SourceRange> firstOpenOrigin;
   std::vector<Diagnostic> diagnostics;
+  RexArena rexArena;
+  std::unordered_map<ProceduralSymbolId, RexId> constEnv;
 
   FlowContext(const RoutineCompilation &r, std::string_view s)
       : rc(r),
@@ -117,6 +430,89 @@ struct FlowContext {
       if (sym.kind == SymbolKind::Variable || sym.kind == SymbolKind::Parameter) {
         localVarAndParamByLower.emplace(lowerAscii(sym.name), static_cast<ProceduralSymbolId>(i));
       }
+      if (isTrackedLocalVar(sym) && validSpan(source, sym.initializer)) {
+        const auto envMap = namedConstEnv();
+        const RexId val = evalProcExprSpan(
+            source.substr(sym.initializer.begin, sym.initializer.end - sym.initializer.begin),
+            rexArena, envMap);
+        if (isScalarRexConst(rexArena, val))
+          constEnv[static_cast<ProceduralSymbolId>(i)] = val;
+      }
+    }
+  }
+
+  std::unordered_map<std::string, RexId> namedConstEnv() const {
+    std::unordered_map<std::string, RexId> out;
+    for (const auto &kv : constEnv) {
+      if (kv.first > 0 && kv.first < symCount && !rc.ast.symbols[kv.first].name.empty())
+        out.emplace(lowerAscii(rc.ast.symbols[kv.first].name), kv.second);
+    }
+    return out;
+  }
+
+  static std::unordered_map<ProceduralSymbolId, RexId> intersectConstEnv(
+      const std::unordered_map<ProceduralSymbolId, RexId> &a,
+      const std::unordered_map<ProceduralSymbolId, RexId> &b) {
+    std::unordered_map<ProceduralSymbolId, RexId> out;
+    for (const auto &kv : a) {
+      auto it = b.find(kv.first);
+      if (it != b.end() && it->second == kv.second) out.emplace(kv.first, kv.second);
+    }
+    return out;
+  }
+
+  void collectWrittenSymbolsInSubtree(std::uint32_t nodeId,
+                                      std::unordered_set<ProceduralSymbolId> &written,
+                                      int depth = 0) const {
+    if (nodeId == 0 || nodeId >= rc.ast.nodes.size() || depth > 48) return;
+    const auto &node = rc.ast.nodes[nodeId];
+    if (node.target != 0 &&
+        (node.kind == ProceduralKind::Assign || node.kind == ProceduralKind::NumericFor ||
+         node.kind == ProceduralKind::QueryForSource || node.kind == ProceduralKind::ArrayForSource))
+      written.insert(node.target);
+    if (node.selectInto) {
+      for (const auto sid : node.selectInto->targets) written.insert(sid);
+    }
+    if (node.cursor) {
+      for (const auto sid : node.cursor->targets) written.insert(sid);
+      for (const auto &d : node.cursor->destinations) written.insert(d.symbol);
+    }
+    for (const auto cid : node.children) collectWrittenSymbolsInSubtree(cid, written, depth + 1);
+    for (const auto oid : node.otherwise) collectWrittenSymbolsInSubtree(oid, written, depth + 1);
+  }
+
+  void updateConstForNodeWrites(const ProceduralAstNode &node) {
+    if (node.kind == ProceduralKind::Assign && node.target > 0 && node.target < symCount &&
+        !node.targetField && node.sqlServerOperation == SqlServerScalarOperator::Assign &&
+        validSpan(source, node.expression)) {
+      const auto envMap = namedConstEnv();
+      const RexId val = evalProcExprSpan(
+          source.substr(node.expression.begin, node.expression.end - node.expression.begin),
+          rexArena, envMap);
+      if (isScalarRexConst(rexArena, val)) {
+        constEnv[node.target] = val;
+      } else {
+        constEnv.erase(node.target);
+      }
+      return;
+    }
+    if (node.target != 0 &&
+        (node.kind == ProceduralKind::Assign || node.kind == ProceduralKind::NumericFor ||
+         node.kind == ProceduralKind::QueryForSource || node.kind == ProceduralKind::ArrayForSource)) {
+      constEnv.erase(node.target);
+    }
+    if (node.selectInto) {
+      for (const auto sid : node.selectInto->targets) constEnv.erase(sid);
+    }
+    if (node.postgresDynamicInto) {
+      for (const auto &t : node.postgresDynamicInto->targets) constEnv.erase(t.symbol);
+    }
+    if (node.firebirdReturningInto) {
+      for (const auto &t : node.firebirdReturningInto->targets) constEnv.erase(t.symbol);
+    }
+    if (node.cursor) {
+      for (const auto sid : node.cursor->targets) constEnv.erase(sid);
+      for (const auto &d : node.cursor->destinations) constEnv.erase(d.symbol);
     }
   }
 
@@ -313,46 +709,76 @@ struct FlowContext {
 
     case ProceduralKind::If: {
       inspectExprReads(nodeId, initState, /*checkUninitialized=*/true);
+
+      // QSQL048: Evaluate procedural IF/ELSIF condition via RexArena + 3VL
+      std::optional<bool> foldedCond;
+      if (validSpan(source, node.expression)) {
+        const auto envMap = namedConstEnv();
+        const RexId condRex = evalProcExprSpan(
+            source.substr(node.expression.begin, node.expression.end - node.expression.begin),
+            rexArena, envMap);
+        if (condRex != 0 && rexArena.get(condRex).kind == RexKind::Boolean) {
+          foldedCond = rexArena.get(condRex).boolValue;
+          emitDiag(DiagnosticSeverity::Warning, node.expression,
+                   *foldedCond ? "Procedural condition always evaluates to TRUE"
+                               : "Procedural condition always evaluates to FALSE",
+                   "lint.proc_constant_condition");
+        }
+      }
+
+      const auto savedConst = constEnv;
       std::vector<bool> thenInit = initState;
       bool thenTerm = false;
       bool emittedThenUnreach = false;
       for (const auto childId : node.children) {
         if (childId >= rc.ast.nodes.size()) continue;
         const auto &child = rc.ast.nodes[childId];
-        if (thenTerm && !emittedThenUnreach && child.kind != ProceduralKind::Null &&
-            validSpan(source, child.origin)) {
+        if (((foldedCond && !*foldedCond) || thenTerm) && !emittedThenUnreach &&
+            child.kind != ProceduralKind::Null && validSpan(source, child.origin)) {
           emittedThenUnreach = true;
           emitDiag(DiagnosticSeverity::Warning, child.origin,
-                   "Unreachable statement after unconditional control transfer",
+                   (foldedCond && !*foldedCond)
+                       ? "Unreachable THEN branch: procedural condition always evaluates to FALSE"
+                       : "Unreachable statement after unconditional control transfer",
                    "lint.proc_unreachable_code");
         }
         if (walkNode(childId, thenInit, depth + 1)) thenTerm = true;
       }
+      auto thenConst = constEnv;
 
+      constEnv = savedConst;
       std::vector<bool> elseInit = initState;
       bool elseTerm = false;
       bool emittedElseUnreach = false;
       for (const auto childId : node.otherwise) {
         if (childId >= rc.ast.nodes.size()) continue;
         const auto &child = rc.ast.nodes[childId];
-        if (elseTerm && !emittedElseUnreach && child.kind != ProceduralKind::Null &&
-            validSpan(source, child.origin)) {
+        if (((foldedCond && *foldedCond) || elseTerm) && !emittedElseUnreach &&
+            child.kind != ProceduralKind::Null && validSpan(source, child.origin)) {
           emittedElseUnreach = true;
           emitDiag(DiagnosticSeverity::Warning, child.origin,
-                   "Unreachable statement after unconditional control transfer",
+                   (foldedCond && *foldedCond)
+                       ? "Unreachable ELSE branch: preceding condition always evaluates to TRUE"
+                       : "Unreachable statement after unconditional control transfer",
                    "lint.proc_unreachable_code");
         }
         if (walkNode(childId, elseInit, depth + 1)) elseTerm = true;
       }
+      auto elseConst = constEnv;
 
       const bool hasElseBranch = node.hasElse || !node.otherwise.empty();
       if (thenTerm && elseTerm && hasElseBranch) return true;
       if (thenTerm && hasElseBranch) {
         initState = std::move(elseInit);
+        constEnv = std::move(elseConst);
       } else if (elseTerm && hasElseBranch) {
         initState = std::move(thenInit);
+        constEnv = std::move(thenConst);
       } else if (hasElseBranch) {
         initState = intersectStates(thenInit, elseInit);
+        constEnv = intersectConstEnv(thenConst, elseConst);
+      } else {
+        constEnv = intersectConstEnv(thenConst, savedConst);
       }
       return false;
     }
@@ -416,12 +842,32 @@ struct FlowContext {
     case ProceduralKind::ArrayFor:
     case ProceduralKind::MySqlSetAssignments: {
       inspectExprReads(nodeId, initState, /*checkUninitialized=*/true);
+      std::unordered_set<ProceduralSymbolId> loopKills;
+      collectWrittenSymbolsInSubtree(nodeId, loopKills);
+      for (const auto ks : loopKills) constEnv.erase(ks);
+
+      if (node.kind == ProceduralKind::While && validSpan(source, node.expression)) {
+        const auto envMap = namedConstEnv();
+        const RexId condRex = evalProcExprSpan(
+            source.substr(node.expression.begin, node.expression.end - node.expression.begin),
+            rexArena, envMap);
+        if (condRex != 0 && rexArena.get(condRex).kind == RexKind::Boolean) {
+          emitDiag(DiagnosticSeverity::Warning, node.expression,
+                   rexArena.get(condRex).boolValue
+                       ? "Procedural WHILE condition always evaluates to TRUE"
+                       : "Procedural WHILE condition always evaluates to FALSE",
+                   "lint.proc_constant_condition");
+        }
+      }
+
       std::vector<bool> bodyInit = initState;
       applyWrites(node, bodyInit);
+      updateConstForNodeWrites(node);
       if (node.kind == ProceduralKind::MySqlSetAssignments) {
         for (const auto childId : node.children) walkNode(childId, initState, depth + 1);
         return false;
       }
+      const auto loopSavedConst = constEnv;
       bool bodyTerm = false;
       bool emittedUnreach = false;
       ++loopDepth;
@@ -438,6 +884,7 @@ struct FlowContext {
         if (walkNode(childId, bodyInit, depth + 1)) bodyTerm = true;
       }
       --loopDepth;
+      constEnv = intersectConstEnv(loopSavedConst, constEnv);
       return false;
     }
 
@@ -574,6 +1021,7 @@ struct FlowContext {
 
       for (const auto childId : node.children) walkNode(childId, initState, depth + 1);
       applyWrites(node, initState);
+      updateConstForNodeWrites(node);
       return isDirectTerminator(node);
     }
 
@@ -581,6 +1029,7 @@ struct FlowContext {
       inspectExprReads(nodeId, initState, /*checkUninitialized=*/true);
       for (const auto childId : node.children) walkNode(childId, initState, depth + 1);
       applyWrites(node, initState);
+      updateConstForNodeWrites(node);
       return isDirectTerminator(node);
     }
     }

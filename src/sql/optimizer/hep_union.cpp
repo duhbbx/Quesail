@@ -663,7 +663,7 @@ RelId HepPlanner::pushSetFilter(RelId id, const RelNode &filter, const RelNode &
     alias.inputs = {arm};
     auto selection = filter;
     selection.inputs = {append(std::move(alias))};
-    selection.rexPredicates.clear();
+    selection.clearRex();
     return append(std::move(selection));
   };
   moved.inputs.clear();
@@ -1087,7 +1087,7 @@ RelId HepPlanner::pushProjectionFilter(RelId id, const RelNode &filter, RelNode 
   moved.inputs.front() = scanId;
   moved.outputs = scan.outputs;
   moved.predicates=std::move(early);
-  moved.rexPredicates.clear();
+  moved.clearRex();
   for (auto &predicate : moved.predicates)
     predicate = {project.query, import(import, predicate)};
   project.inputs.front() = append(std::move(moved));
@@ -1111,7 +1111,7 @@ RelId HepPlanner::pushProjectionFilter(RelId id, const RelNode &filter, RelNode 
   auto remaining=filter;
   remaining.inputs={replaced};
   remaining.predicates=std::move(residual);
-  remaining.rexPredicates.clear();
+  remaining.clearRex();
   return append(std::move(remaining));
 }
 

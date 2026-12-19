@@ -107,7 +107,9 @@ class HepPlanner {
   RelId simplifyOuterJoin(RelId id, const RelNode &filter, RelNode join);
   std::optional<RelNode> membershipPreFilter(const RelNode &where,ExpressionRef selected);
   RelId decorrelateExists(RelId id, const RelNode &where);
+  RelId decorrelateOrSubquery(RelId id, const RelNode &where);
   RelId unnestDependentJoin(RelId id, const RelNode &node);
+  RelId unnestScalarProjection(RelId id, const RelNode &project);
   RelId rewriteInSubquery(RelId id, const RelNode &where,bool marked=false);
   bool directProjection(const RelNode &project, const RelNode &input);
   bool safeMembershipInputFilter(const RelNode &filter);
@@ -151,6 +153,7 @@ class HepPlanner {
   RelId narrowIntegerPointSets(RelId id, const RelNode &filter);
   RexSimplifyContext buildRexCtx(RelId relId);
   RelId applyRexSimplify(RelId id, const RelNode &n);
+  RelId applyRexJoinEquivalencePushdown(RelId id, const RelNode &join);
   bool totalTransitivePredicates(const std::vector<ExpressionRef> &terms, compiler::QueryId query);
   std::optional<std::size_t> transitiveBaseTable(RelId input, const compiler::ModelStatement &q);
   bool canSkipEmptyFilteredScan(const RelNode &filter);

@@ -1,6 +1,7 @@
 #include "quesail/sql/compiler/extremum.hpp"
 #include "quesail/sql/optimizer/interpreter.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
+#include "interpreter_internal.hpp"
 #include "optimizer_internal.hpp"
 #include <algorithm>
 #include <array>
@@ -31,65 +32,9 @@ public:
 
 namespace {
 using namespace compiler;
+using namespace interpreter_detail;
 using Rows = std::vector<LocalRow>;
 using Clock = std::chrono::steady_clock;
-struct RuntimeFailure { Diagnostic diagnostic; };
-enum class Op {
-  Literal, Load, Duplicate, Pop, Jump, JumpUnlessTrue, Positive, Negative, ExactNumeric,
-  TypedNumeric, NumericToInteger, NumericNegative, Not, IsNull, IsNotNull,
-  Add, Subtract, NumericAdd, NumericSubtract, NumericMultiply, NumericDivide, NumericModulo,
-  Multiply, Divide, Modulo, And, Or,
-  Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual, Distinct, NotDistinct, NullIf, Greatest, Least,
-  SqliteTruthEqual, SqliteTruthDifferent, TruthTest, Between, In, Like,
-  ScalarSubquery, ExistsSubquery, InSubquery, ArrayIndex, ArrayCompare
-};
-struct Instruction {
-  Op op;
-  SourceRange origin;
-  LocalValue literal = std::monostate{};
-  std::size_t argument = 0;
-  const RelNode *capturedInput = nullptr;
-};
-using Scalar = std::vector<Instruction>;
-
-bool isNull(const LocalValue &value) {
-  return std::holds_alternative<std::monostate>(value);
-}
-
-constexpr std::size_t maxLocalParameters = 1024;
-std::optional<std::size_t> parameterPosition(std::string_view spelling) {
-  if (spelling.size()<2 || spelling.size()>5 || spelling.front()!='$' || spelling[1]=='0') return {};
-  std::size_t position=0;
-  const auto end=spelling.data()+spelling.size();
-  const auto parsed=std::from_chars(spelling.data()+1,end,position);
-  if (parsed.ec!=std::errc{} || parsed.ptr!=end || position>maxLocalParameters) return {};
-  return position;
-}
-
-std::optional<std::int64_t> exactIntegerText(std::string_view value) {
-  if (value.empty()) return {};
-  std::int64_t number=0;
-  const auto end=value.data()+value.size();
-  const auto parsed=std::from_chars(value.data(),end,number);
-  if (parsed.ec!=std::errc{} || parsed.ptr!=end) return {};
-  return number;
-}
-
-bool plainBoolean(const SqlType &type) {
-  return type.family==TypeFamily::Boolean && type.flavor.empty() &&
-      !type.arrayDimensions && !type.sqliteAffinity && type.opaqueName.empty();
-}
-
-bool numericType(const SqlType &type) {
-  return type.family==TypeFamily::Decimal &&
-      !type.arrayDimensions && !type.sqliteAffinity && type.opaqueName.empty() && type.flavor.empty();
-}
-
-bool fitsSignedInteger(std::int64_t value, int bits) {
-  if (bits==64) return true;
-  const auto bound=std::int64_t(1) << (bits-1);
-  return value>=-bound && value<bound;
-}
 
 class Interpreter {
   const LogicalPlan &plan;
@@ -1129,20 +1074,18 @@ class Interpreter {
     }
     return stack.back();
   }
+  void foldConstant(Scalar &e) {
+    if (e.size() > 1 && std::none_of(e.begin(), e.end(), [](const auto &op) { return op.op == Op::Load; })) {
+      const auto origin = e.back().origin; auto v = eval(e, {}); e.resize(1); e.front() = {Op::Literal, origin, std::move(v)};
+    }
+  }
   std::vector<Scalar> compileAll(const std::vector<ExpressionRef> &keys, const RelNode *input,
                                  bool projected, SourceRange at, const ComputedBindings *aggregate = nullptr) {
     charge(at, keys.size() * sizeof(Scalar));
     std::vector<Scalar> expressions(keys.size());
     for (std::size_t i = 0; i < keys.size(); ++i) {
-      auto &expression = expressions[i];
-      compileScalar(expression, keys[i], input, projected, 0, aggregate);
-      if (expression.size() > 1 && std::none_of(expression.begin(), expression.end(),
-              [](const auto &op) { return op.op == Op::Load; })) {
-        const auto origin = expression.back().origin;
-        auto value = eval(expression, {});
-        expression.resize(1);
-        expression.front() = {Op::Literal, origin, std::move(value)};
-      }
+      compileScalar(expressions[i], keys[i], input, projected, 0, aggregate);
+      foldConstant(expressions[i]);
     }
     return expressions;
   }
@@ -1331,7 +1274,7 @@ class Interpreter {
     }
     if (n.keys.size() != n.outputs.size())
       fail(n.origin, "local projection requires explicit output columns");
-    const auto expressions = compileAll(n.keys, &input, false, n.origin, computed);
+    const auto expressions = compileKeys(n, input, false, computed);
     rowBudget(n.origin, expressions.size(), rows.size());
     for (auto &row : rows) {
       step(n.origin);
@@ -1343,124 +1286,21 @@ class Interpreter {
     }
     return rows;
   }
-  bool tryCompileRex(RexId id, const RelNode *input, const ComputedBindings *aggregate,
-                     SourceRange fallbackOrigin, Scalar &out, std::size_t depth = 0) {
-    if (aggregate != nullptr || id == 0 || id >= plan.rex.nodes.size() || depth >= limits.maxDepth)
-      return false;
-    const auto &rn = plan.rex.get(id);
-    const SourceRange origin = rn.origin.begin < rn.origin.end ? rn.origin : fallbackOrigin;
-    step(origin);
-    switch (rn.kind) {
-    case RexKind::Null:
-      instruction(out, {Op::Literal, origin, std::monostate{}});
-      return true;
-    case RexKind::Boolean:
-      instruction(out, {Op::Literal, origin, boolean(rn.boolValue)});
-      return true;
-    case RexKind::Int64: {
-      const auto &t = plan.program.types.get(rn.sqlType);
-      if (!sqlite && numericType(t)) {
-        charge(origin, LocalNumeric::storageBytes);
-        instruction(out, {Op::Literal, origin, LocalNumeric(rn.intValue)});
-      } else {
-        instruction(out, {Op::Literal, origin, rn.intValue});
-      }
-      return true;
+  RexCompileContext makeRexCtx(const RelNode *input, bool projected, const ComputedBindings *agg) {
+    return {plan, limits, sqlite, [this](SourceRange at) { step(at); }, [this](SourceRange at, std::size_t n) { charge(at, n); },
+        [this](Scalar &t, Instruction e) { instruction(t, std::move(e)); }, [](SourceRange at, std::string m) { fail(at, std::move(m)); },
+        [this, input, projected, agg](ExpressionRef mr, Scalar &t, std::size_t d) { compileScalar(t, mr, input, projected, d, agg); }};
+  }
+  bool tryCompileRex(RexId id, const RelNode *input, const ComputedBindings *agg, SourceRange origin, Scalar &out, std::size_t depth = 0) {
+    if (agg != nullptr) return false;
+    auto ctx = makeRexCtx(input, false, agg); return compileRexNode(ctx, id, input, origin, out, depth);
+  }
+  std::vector<Scalar> compileKeys(const RelNode &n, const RelNode &input, bool projected, const ComputedBindings *agg = nullptr) {
+    if (!agg && !n.rexKeys.empty() && n.rexKeys.size() == n.keys.size()) {
+      auto ctx = makeRexCtx(&input, projected, agg); std::vector<Scalar> out;
+      if (compileRexKeyList(ctx, n.rexKeys, &input, n.origin, out)) { for (auto &e : out) foldConstant(e); return out; }
     }
-    case RexKind::String:
-      if (!limits.binaryTextComparison)
-        fail(origin, "text comparison requires an explicit local collation");
-      charge(origin, sizeof(std::string) + rn.text.size());
-      instruction(out, {Op::Literal, origin, LocalText(rn.text)});
-      return true;
-    case RexKind::InputRef:
-      if (!input || rn.inputOrdinal >= input->outputs.size())
-        return false;
-      instruction(out, {Op::Load, origin, std::monostate{}, rn.inputOrdinal});
-      return true;
-    case RexKind::Not:
-      if (rn.args.size() != 1) return false;
-      if (!tryCompileRex(rn.args[0], input, aggregate, origin, out, depth + 1)) return false;
-      instruction(out, {Op::Not, origin});
-      return true;
-    case RexKind::IsNull:
-    case RexKind::IsNotNull:
-      if (rn.args.size() != 1) return false;
-      if (!tryCompileRex(rn.args[0], input, aggregate, origin, out, depth + 1)) return false;
-      instruction(out, {rn.kind == RexKind::IsNull ? Op::IsNull : Op::IsNotNull, origin});
-      return true;
-    case RexKind::And:
-    case RexKind::Or: {
-      if (rn.args.empty()) return false;
-      if (!tryCompileRex(rn.args[0], input, aggregate, origin, out, depth + 1)) return false;
-      const Op combineOp = rn.kind == RexKind::And ? Op::And : Op::Or;
-      for (std::size_t i = 1; i < rn.args.size(); ++i) {
-        if (!tryCompileRex(rn.args[i], input, aggregate, origin, out, depth + 1)) return false;
-        instruction(out, {combineOp, origin});
-      }
-      return true;
-    }
-    case RexKind::InList:
-      if (rn.args.size() < 2) return false;
-      for (const RexId arg : rn.args) {
-        if (!tryCompileRex(arg, input, aggregate, origin, out, depth + 1)) return false;
-      }
-      instruction(out, {Op::In, origin, std::monostate{}, rn.args.size() - 1});
-      return true;
-    case RexKind::Unary: {
-      if (rn.args.size() != 1 || (rn.text != "-" && rn.text != "+"))
-        return false;
-      if (!tryCompileRex(rn.args[0], input, aggregate, origin, out, depth + 1)) return false;
-      const auto &type = plan.program.types.get(rn.sqlType);
-      if (!sqlite && numericType(type)) {
-        instruction(out, {rn.text == "-" ? Op::NumericNegative : Op::ExactNumeric, origin});
-        return true;
-      }
-      const std::size_t width = sqlite ? 64 : signedIntegerBits(type).value_or(0);
-      if (!width) return false;
-      instruction(out, {rn.text == "-" ? Op::Negative : Op::Positive, origin, std::monostate{}, width});
-      return true;
-    }
-    case RexKind::Binary: {
-      if (rn.args.size() != 2) return false;
-      std::optional<Op> cmp = comparisonOperation(rn.text);
-      if (!cmp && (rn.text == "IS DISTINCT FROM" || rn.text == "IS NOT DISTINCT FROM")) {
-        if (sqlite) return false;
-        cmp = rn.text == "IS DISTINCT FROM" ? Op::Distinct : Op::NotDistinct;
-      }
-      if (cmp) {
-        if (!tryCompileRex(rn.args[0], input, aggregate, origin, out, depth + 1)) return false;
-        if (!tryCompileRex(rn.args[1], input, aggregate, origin, out, depth + 1)) return false;
-        instruction(out, {*cmp, origin});
-        return true;
-      }
-      if (rn.text == "+" || rn.text == "-" || rn.text == "*") {
-        const auto &type = plan.program.types.get(rn.sqlType);
-        const Op arithOp = rn.text == "+" ? Op::Add : (rn.text == "-" ? Op::Subtract : Op::Multiply);
-        if (!sqlite && numericType(type)) {
-          if (!tryCompileRex(rn.args[0], input, aggregate, origin, out, depth + 1)) return false;
-          if (!tryCompileRex(rn.args[1], input, aggregate, origin, out, depth + 1)) return false;
-          const Op numOp = arithOp == Op::Add ? Op::NumericAdd :
-                           arithOp == Op::Subtract ? Op::NumericSubtract : Op::NumericMultiply;
-          instruction(out, {numOp, origin});
-          return true;
-        }
-        const std::size_t width = sqlite ? 64 : signedIntegerBits(type).value_or(0);
-        if (!width) return false;
-        if (!tryCompileRex(rn.args[0], input, aggregate, origin, out, depth + 1)) return false;
-        if (!tryCompileRex(rn.args[1], input, aggregate, origin, out, depth + 1)) return false;
-        instruction(out, {arithOp, origin, std::monostate{}, width});
-        return true;
-      }
-      return false;
-    }
-    case RexKind::ModelRef:
-      if (!rn.modelRef.query || !rn.modelRef.expression) return false;
-      compileScalar(out, rn.modelRef, input, false, depth + 1, aggregate);
-      return true;
-    default:
-      return false;
-    }
+    return compileAll(n.keys, &input, projected, n.origin, agg);
   }
   std::vector<Scalar> compilePredicates(const RelNode &n, const RelNode &input,
                                         const ComputedBindings *aggregate = nullptr) {
@@ -2095,21 +1935,16 @@ class Interpreter {
     };
     const auto leftOrdinal=slot(join.inputs.front(),fields->first);
     const auto rightOrdinal=slot(join.inputs.back(),fields->second);
-    const bool anti=join.kind==RelKind::AntiJoin;
-    const bool nullAware = nullAwareAntiJoin(plan, join);
+    const bool anti=join.kind==RelKind::AntiJoin, mark=join.kind==RelKind::MarkJoin, nullAware=nullAwareAntiJoin(plan,join);
     auto outer=execute(join.inputs[0],depth+1);
     if (outer.empty()) return outer;
     const RelationKeySet *lookup=nullptr;
     RelationKeySet keysAtSource;
-    if (relations && width && !nullAware && plan.nodes.at(join.inputs.back()).kind==RelKind::Scan &&
-        outer.size()<=RelationKeySet::maxKeys) {
+    if (relations && width && !nullAware && !(mark && join.distinct) && plan.nodes.at(join.inputs.back()).kind==RelKind::Scan && outer.size()<=RelationKeySet::maxKeys) {
       charge(join.origin,sizeof(RelationKeySet::Column)+outer.size()*sizeof(RelationKeySet::Key));
-      keysAtSource.columns.push_back({right.binding->column,*width});
-      keysAtSource.keys.reserve(outer.size());
+      keysAtSource.columns.push_back({right.binding->column,*width}); keysAtSource.keys.reserve(outer.size());
       for (const auto &row:outer) {
-        step(join.origin);
-        if (const auto value=keyOf(row.at(leftOrdinal)); value && fitsSignedInteger(*value, *width))
-          keysAtSource.keys.push_back({*value,0,0,0});
+        step(join.origin); if (const auto value=keyOf(row.at(leftOrdinal)); value && fitsSignedInteger(*value, *width)) keysAtSource.keys.push_back({*value,0,0,0});
       }
       std::sort(keysAtSource.keys.begin(),keysAtSource.keys.end());
       keysAtSource.keys.erase(std::unique(keysAtSource.keys.begin(),keysAtSource.keys.end()),keysAtSource.keys.end());
@@ -2126,12 +1961,16 @@ class Interpreter {
       if (const auto key=keyOf(row.at(rightOrdinal))) matches.insert(*key);
       else hasNull=true;
     }
+    if (mark) {
+      for (auto &row:outer) {
+        step(join.origin); const auto key=keyOf(row.at(leftOrdinal)); const bool exists=key && matches.find(*key)!=matches.end();
+        row.push_back(join.distinct?(exists?boolean(true):(!inner.empty() && (!key || hasNull)?LocalValue{}:boolean(false))):boolean(exists));
+      }
+      return outer;
+    }
     const auto removed=std::remove_if(outer.begin(),outer.end(),[&](const auto &row) {
-      step(join.origin);
-      const auto key=keyOf(row.at(leftOrdinal));
-      const bool exists=key && matches.find(*key)!=matches.end();
-      if (nullAware && !inner.empty() && (!key || hasNull)) return true;
-      return exists==anti;
+      step(join.origin); const auto key=keyOf(row.at(leftOrdinal)); const bool exists=key && matches.find(*key)!=matches.end();
+      return (nullAware && !inner.empty() && (!key || hasNull)) || exists==anti;
     });
     outer.erase(removed,outer.end());
     return outer;
@@ -2288,16 +2127,12 @@ class Interpreter {
   Rows sort(const RelNode &n, const RelNode &input, Rows rows) {
     if (n.keys.size() != n.descending.size() || n.keys.size() != n.nullOrdering.size())
       fail(n.origin, "invalid local sort key shape", DiagnosticCode::InvalidQueryShape);
-    const auto expressions = compileAll(n.keys, &input, true, n.origin);
+    const auto expressions = compileKeys(n, input, true);
     const auto keys = evaluateKeys(expressions, rows, n.origin);
     charge(n.origin, rows.size() * sizeof(std::size_t) + sizeof(LocalRow) * rows.size());
-    std::vector<std::size_t> order(rows.size());
-    std::iota(order.begin(), order.end(), std::size_t{0});
-    std::stable_sort(order.begin(), order.end(), [&](auto l, auto r) {
-      return orderedBefore(keys[l], keys[r], n.descending, n.nullOrdering, n.origin);
-    });
-    Rows sorted;
-    sorted.reserve(rows.size());
+    std::vector<std::size_t> order(rows.size()); std::iota(order.begin(), order.end(), std::size_t{0});
+    std::stable_sort(order.begin(), order.end(), [&](auto l, auto r) { return orderedBefore(keys[l], keys[r], n.descending, n.nullOrdering, n.origin); });
+    Rows sorted; sorted.reserve(rows.size());
     for (auto i : order) sorted.push_back(std::move(rows[i]));
     return sorted;
   }
@@ -3877,7 +3712,7 @@ class Interpreter {
     if (n.kind == RelKind::RepeatUnion) return repeatUnion(n, depth);
     if (n.kind == RelKind::WorkingTableScan) return workingRows(n);
     if (n.kind == RelKind::Correlate) return correlate(n,depth);
-    if (n.kind==RelKind::SemiJoin || n.kind==RelKind::AntiJoin) return membership(n,depth);
+    if (n.kind==RelKind::SemiJoin || n.kind==RelKind::AntiJoin || n.kind==RelKind::MarkJoin) return membership(n,depth);
     if (n.kind == RelKind::SetOperation) {
       if (n.inputs.size() < 2 || n.inputs.size() > 64)
         fail(n.origin, "invalid local set input arity", DiagnosticCode::InvalidQueryShape);

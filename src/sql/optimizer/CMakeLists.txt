@@ -2,28 +2,97 @@ set(_quesail_sql_optimizer_type STATIC)
 if(QUESAIL_SHARED_CORE)
     set(_quesail_sql_optimizer_type SHARED)
 endif()
-add_library(quesail_sql_optimizer ${_quesail_sql_optimizer_type} optimizer.cpp dialect_policy.cpp rex.cpp logical.cpp memo.cpp memo_rules.cpp memo_cost.cpp join_order.cpp calc.cpp advice.cpp dump.cpp rel_metadata.cpp hep.cpp hep_aggregate.cpp hep_join.cpp hep_union.cpp interpreter.cpp local_numeric.cpp materialized_view.cpp plan_sql.cpp plan_compare.cpp lint.cpp compilation_cache.cpp procedural_flow.cpp ../lsp/server.cpp)
-target_include_directories(quesail_sql_optimizer PUBLIC
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../../include"
-)
-target_link_libraries(quesail_sql_optimizer PUBLIC quesail_sql_frontend)
-set_target_properties(quesail_sql_optimizer PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON AUTOMOC OFF)
-if(QUESAIL_SHARED_CORE)
-    set_target_properties(quesail_sql_optimizer PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
-    if(APPLE)
-        set_target_properties(quesail_sql_optimizer PROPERTIES
-            MACOSX_RPATH ON
-            INSTALL_NAME_DIR "@rpath"
-            INSTALL_RPATH "@loader_path")
-    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        set_target_properties(quesail_sql_optimizer PROPERTIES INSTALL_RPATH "$ORIGIN")
+
+function(quesail_configure_sql_lib target_name)
+    target_include_directories(${target_name} PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../include"
+    )
+    set_target_properties(${target_name} PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+        POSITION_INDEPENDENT_CODE ON
+        AUTOMOC OFF)
+    if(QUESAIL_SHARED_CORE)
+        set_target_properties(${target_name} PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+        if(APPLE)
+            set_target_properties(${target_name} PROPERTIES
+                MACOSX_RPATH ON
+                INSTALL_NAME_DIR "@rpath"
+                INSTALL_RPATH "@loader_path")
+        elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            set_target_properties(${target_name} PROPERTIES INSTALL_RPATH "$ORIGIN")
+        endif()
     endif()
-endif()
-if(MSVC)
- target_compile_options(quesail_sql_optimizer PRIVATE /W4 /utf-8)
-else()
- target_compile_options(quesail_sql_optimizer PRIVATE -Wall -Wextra -Wpedantic "$<$<OR:$<CONFIG:>,$<CONFIG:Debug>>:-O2>")
-endif()
+    if(MSVC)
+        target_compile_options(${target_name} PRIVATE /W4 /utf-8)
+    else()
+        target_compile_options(${target_name} PRIVATE -Wall -Wextra -Wpedantic "$<$<OR:$<CONFIG:>,$<CONFIG:Debug>>:-O2>")
+    endif()
+endfunction()
+
+# Acyclic SQL middle/back-end layers:
+#   quesail_sql_frontend -> quesail_sql_ir -> quesail_sql_optimizer -> quesail_sql_lint -> quesail_sql_lsp
+add_library(quesail_sql_ir ${_quesail_sql_optimizer_type}
+    dialect_policy.cpp
+    ir_model_helpers.cpp
+    rex.cpp
+    rex_algebra.cpp
+    rex_equivalence.cpp
+    rex_lowering.cpp
+    rex_dialect_render.cpp
+    ir_flat_render.cpp
+    ir_rel_to_sql.cpp
+)
+target_link_libraries(quesail_sql_ir PUBLIC quesail_sql_frontend)
+quesail_configure_sql_lib(quesail_sql_ir)
+
+add_library(quesail_sql_optimizer ${_quesail_sql_optimizer_type}
+    optimizer.cpp
+    logical.cpp
+    ir_conversion.cpp
+    memo.cpp
+    memo_rules.cpp
+    memo_rules_join.cpp
+    memo_cost.cpp
+    join_order.cpp
+    calc.cpp
+    advice.cpp
+    dump.cpp
+    rel_metadata.cpp
+    rel_rule.cpp
+    hep.cpp
+    hep_aggregate.cpp
+    hep_join.cpp
+    hep_rex_join.cpp
+    hep_subquery_unnest.cpp
+    hep_union.cpp
+    interpreter.cpp
+    interpreter_rex.cpp
+    local_numeric.cpp
+    materialized_view.cpp
+    plan_sql.cpp
+    plan_compare.cpp
+)
+target_link_libraries(quesail_sql_optimizer PUBLIC quesail_sql_ir)
+quesail_configure_sql_lib(quesail_sql_optimizer)
+
+add_library(quesail_sql_lint ${_quesail_sql_optimizer_type}
+    lint.cpp
+    lint_registry.cpp
+    procedural_flow.cpp
+    compilation_cache.cpp
+    query_graph.cpp
+)
+target_link_libraries(quesail_sql_lint PUBLIC quesail_sql_optimizer)
+quesail_configure_sql_lib(quesail_sql_lint)
+
+add_library(quesail_sql_lsp ${_quesail_sql_optimizer_type}
+    ../lsp/server.cpp
+)
+target_link_libraries(quesail_sql_lsp PUBLIC quesail_sql_lint)
+quesail_configure_sql_lib(quesail_sql_lsp)
+
 if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
  add_executable(quesail-sql-optimizer-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/optimizer_test.cpp")
  target_link_libraries(quesail-sql-optimizer-tests PRIVATE quesail_sql_optimizer)
@@ -46,14 +115,26 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
  set_tests_properties(quesail-sql-rel-metadata PROPERTIES TIMEOUT 30 LABELS "sql;unit")
 
  add_executable(quesail-sql-lint-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/lint_test.cpp")
- target_link_libraries(quesail-sql-lint-tests PRIVATE quesail_sql_optimizer)
+ target_link_libraries(quesail-sql-lint-tests PRIVATE quesail_sql_lint)
  set_target_properties(quesail-sql-lint-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF)
  add_test(NAME quesail-sql-lint COMMAND quesail-sql-lint-tests)
  set_tests_properties(quesail-sql-lint PROPERTIES TIMEOUT 30 LABELS "sql;unit")
 
  add_executable(quesail-sql-lsp-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/lsp_test.cpp")
- target_link_libraries(quesail-sql-lsp-tests PRIVATE quesail_sql_optimizer)
+ target_link_libraries(quesail-sql-lsp-tests PRIVATE quesail_sql_lsp)
  set_target_properties(quesail-sql-lsp-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF)
  add_test(NAME quesail-sql-lsp COMMAND quesail-sql-lsp-tests)
  set_tests_properties(quesail-sql-lsp PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-rex-ir-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/rex_ir_test.cpp")
+ target_link_libraries(quesail-sql-rex-ir-tests PRIVATE quesail_sql_lint)
+ set_target_properties(quesail-sql-rex-ir-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF)
+ add_test(NAME quesail-sql-rex-ir COMMAND quesail-sql-rex-ir-tests)
+ set_tests_properties(quesail-sql-rex-ir PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-arch-v2-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/arch_v2_test.cpp")
+ target_link_libraries(quesail-sql-arch-v2-tests PRIVATE quesail_sql_lsp)
+ set_target_properties(quesail-sql-arch-v2-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF)
+ add_test(NAME quesail-sql-arch-v2 COMMAND quesail-sql-arch-v2-tests)
+ set_tests_properties(quesail-sql-arch-v2 PROPERTIES TIMEOUT 30 LABELS "sql;unit")
 endif()

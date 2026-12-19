@@ -1,5 +1,6 @@
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/optimizer/rex_lowering.hpp"
 #include "optimizer_internal.hpp"
 #include <algorithm>
 #include <cmath>
@@ -855,5 +856,7 @@ void buildLogical(PlannerContext &context) {
                  "select one complete SQL statement for local optimization");
   Builder builder(context);
   p.root = builder.run(p.program.roots.front());
+  if (p.root != 0)
+    lowerAllRelExpressionsToRex(p, context.options.maxExpressions, false, true);
 }
 } // namespace quesail::sql::optimizer

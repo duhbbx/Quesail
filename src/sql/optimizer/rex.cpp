@@ -1,78 +1,18 @@
 #include "quesail/sql/optimizer/rex.hpp"
+#include "quesail/sql/optimizer/rex_algebra.hpp"
+#include "quesail/sql/optimizer/rex_dialect_render.hpp"
 #include "optimizer_internal.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <sstream>
 
 namespace quesail::sql::optimizer {
 namespace {
-
-std::string upperAscii(std::string_view s) {
-  std::string out(s);
-  for (char &ch : out)
-    ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
-  return out;
-}
-
-bool parseExactInt64(const std::string &spelling, std::int64_t &out) {
-  if (spelling.empty())
-    return false;
-  std::size_t pos = 0;
-  if (spelling[0] == '+' || spelling[0] == '-')
-    pos = 1;
-  if (pos >= spelling.size())
-    return false;
-  for (std::size_t i = pos; i < spelling.size(); ++i) {
-    if (!std::isdigit(static_cast<unsigned char>(spelling[i])))
-      return false;
-  }
-  char *endPtr = nullptr;
-  errno = 0;
-  const long long val = std::strtoll(spelling.c_str(), &endPtr, 10);
-  if (errno == ERANGE || endPtr != spelling.c_str() + spelling.size())
-    return false;
-  out = static_cast<std::int64_t>(val);
-  return true;
-}
-
-bool parseDoubleLiteral(const std::string &spelling, double &out) {
-  if (spelling.empty())
-    return false;
-  char *endPtr = nullptr;
-  errno = 0;
-  const double val = std::strtod(spelling.c_str(), &endPtr);
-  if (errno == ERANGE || endPtr != spelling.c_str() + spelling.size() || !std::isfinite(val))
-    return false;
-  out = val;
-  return true;
-}
-
-std::optional<std::size_t> findColumnOrdinal(const std::vector<ColumnRef> &outputs,
-                                             const ColumnRef &col) {
-  for (std::size_t i = 0; i < outputs.size(); ++i) {
-    if (outputs[i].query == col.query && outputs[i].table == col.table &&
-        outputs[i].name == col.name)
-      return i;
-  }
-  return std::nullopt;
-}
-
-std::string escapeSqlString(std::string_view text) {
-  std::string out;
-  out.reserve(text.size() + 2);
-  out.push_back('\'');
-  for (const char ch : text) {
-    if (ch == '\'')
-      out.push_back('\'');
-    out.push_back(ch);
-  }
-  out.push_back('\'');
-  return out;
-}
 
 bool safeAddInt64(std::int64_t a, std::int64_t b, std::int64_t &out) {
   if ((b > 0 && a > (std::numeric_limits<std::int64_t>::max)() - b) ||
@@ -230,16 +170,62 @@ bool isDateOrTimestampInputRex(const RexArena &arena, RexId id, const RexSimplif
   return f == compiler::TypeFamily::Date || f == compiler::TypeFamily::Timestamp;
 }
 
-bool isPureForDuplication(const RexArena &arena, RexId id, std::size_t depth = 0) {
-  if (id == 0 || id >= arena.nodes.size() || depth > 24)
-    return false;
-  const auto &n = arena.nodes[id];
-  if (n.kind == RexKind::ModelRef || n.kind == RexKind::Call)
-    return false;
-  for (const RexId arg : n.args) {
-    if (!isPureForDuplication(arena, arg, depth + 1))
-      return false;
+inline void fnvMix(std::uint64_t &h, std::uint64_t v) {
+  h ^= v;
+  h *= 1099511628211ULL;
+}
+
+inline void fnvMixStr(std::uint64_t &h, std::string_view s) {
+  fnvMix(h, s.size());
+  for (unsigned char c : s)
+    fnvMix(h, c);
+}
+
+std::uint64_t hashRexNode(const RexNode &n) {
+  std::uint64_t h = 14695981039346656037ULL;
+  fnvMix(h, static_cast<std::uint64_t>(n.kind));
+  fnvMix(h, static_cast<std::uint64_t>(n.intValue));
+  const double canonicalD = (n.doubleValue == 0.0) ? 0.0 : n.doubleValue;
+  std::uint64_t dBits = 0;
+  std::memcpy(&dBits, &canonicalD, sizeof(dBits));
+  fnvMix(h, dBits);
+  fnvMix(h, static_cast<std::uint64_t>(n.boolValue));
+  fnvMix(h, static_cast<std::uint64_t>(n.distinct));
+  fnvMixStr(h, n.text);
+  fnvMix(h, n.inputOrdinal);
+  fnvMix(h, n.column.has_value() ? 1ULL : 0ULL);
+  if (n.column) {
+    fnvMix(h, n.column->query);
+    fnvMix(h, n.column->table);
+    fnvMixStr(h, n.column->name);
   }
+  fnvMix(h, n.args.size());
+  for (const RexId a : n.args)
+    fnvMix(h, a);
+  fnvMix(h, n.sqlType);
+  fnvMix(h, static_cast<std::uint64_t>(n.typeFamily));
+  fnvMix(h, static_cast<std::uint64_t>(n.nullable));
+  return h;
+}
+
+bool exactRexEqual(const RexNode &a, const RexNode &b) {
+  const double ad = (a.doubleValue == 0.0) ? 0.0 : a.doubleValue;
+  const double bd = (b.doubleValue == 0.0) ? 0.0 : b.doubleValue;
+  std::uint64_t ab = 0, bb = 0;
+  std::memcpy(&ab, &ad, sizeof(ab));
+  std::memcpy(&bb, &bd, sizeof(bb));
+  if (a.kind != b.kind || a.intValue != b.intValue || ab != bb ||
+      a.boolValue != b.boolValue || a.distinct != b.distinct ||
+      a.text != b.text || a.inputOrdinal != b.inputOrdinal ||
+      a.sqlType != b.sqlType || a.typeFamily != b.typeFamily ||
+      a.nullable != b.nullable || a.args != b.args)
+    return false;
+  if (a.column.has_value() != b.column.has_value())
+    return false;
+  if (a.column &&
+      (a.column->query != b.column->query || a.column->table != b.column->table ||
+       a.column->name != b.column->name))
+    return false;
   return true;
 }
 
@@ -248,10 +234,30 @@ bool isPureForDuplication(const RexArena &arena, RexId id, std::size_t depth = 0
 RexArena::RexArena() { nodes.emplace_back(); }
 
 RexId RexArena::add(RexNode node) {
+  return intern(std::move(node));
+}
+
+RexId RexArena::intern(RexNode node) {
   if (nodes.empty())
     nodes.emplace_back();
+  if (node.kind == RexKind::ModelRef || node.kind == RexKind::Null) {
+    if (node.kind == RexKind::ModelRef) {
+      nodes.push_back(std::move(node));
+      return static_cast<RexId>(nodes.size() - 1);
+    }
+  }
+  const std::uint64_t h = hashRexNode(node);
+  auto &bucket = internBuckets_[h];
+  for (const RexId cand : bucket) {
+    if (cand < nodes.size() && exactRexEqual(nodes[cand], node)) {
+      ++dedupHits_;
+      return cand;
+    }
+  }
   nodes.push_back(std::move(node));
-  return static_cast<RexId>(nodes.size() - 1);
+  const RexId id = static_cast<RexId>(nodes.size() - 1);
+  bucket.push_back(id);
+  return id;
 }
 
 const RexNode &RexArena::get(RexId id) const {
@@ -269,287 +275,6 @@ std::size_t RexArena::accountedBytes() const {
   for (const auto &n : nodes)
     total += n.text.size() + n.args.size() * sizeof(RexId);
   return total;
-}
-
-RexId RexArena::lowerModelExpression(const LogicalPlan &plan, ExpressionRef ref,
-                                     const std::vector<ColumnRef> &inputOutputs,
-                                     std::size_t depth) {
-  if (ref.query == 0 || ref.query > plan.program.queries.size())
-    return 0;
-  const auto &q = modelQuery(plan, ref.query);
-  if (ref.expression == 0 || ref.expression >= q.expressions.size())
-    return 0;
-  const auto &e = modelExpression(plan, ref);
-  const auto makeFallback = [&] {
-    RexNode node;
-    node.kind = RexKind::ModelRef;
-    node.modelRef = ref;
-    node.sqlType = e.sqlType;
-    node.origin = e.origin;
-    return add(std::move(node));
-  };
-  if (depth > 48)
-    return makeFallback();
-
-  using EK = compiler::ExprKind;
-  switch (e.kind) {
-  case EK::Null: {
-    RexNode node;
-    node.kind = RexKind::Null;
-    node.sqlType = e.sqlType;
-    node.origin = e.origin;
-    return add(std::move(node));
-  }
-  case EK::Boolean: {
-    if (e.extraOrEmpty().unresolvedBooleanName)
-      return makeFallback();
-    RexNode node;
-    node.kind = RexKind::Boolean;
-    node.boolValue = upperAscii(e.value) == "TRUE";
-    node.sqlType = e.sqlType;
-    node.origin = e.origin;
-    return add(std::move(node));
-  }
-  case EK::Number: {
-    RexNode node;
-    node.sqlType = e.sqlType;
-    node.origin = e.origin;
-    std::int64_t iVal = 0;
-    double dVal = 0.0;
-    if (parseExactInt64(e.value, iVal)) {
-      node.kind = RexKind::Int64;
-      node.intValue = iVal;
-      node.text = e.value;
-      return add(std::move(node));
-    }
-    if (parseDoubleLiteral(e.value, dVal)) {
-      node.kind = RexKind::Double;
-      node.doubleValue = dVal;
-      node.text = e.value;
-      return add(std::move(node));
-    }
-    return makeFallback();
-  }
-  case EK::String: {
-    if (e.value.empty() &&
-        plan.program.types.get(e.sqlType).nullability != compiler::Nullability::NotNull)
-      return makeFallback();
-    RexNode node;
-    node.kind = RexKind::String;
-    node.text = e.value;
-    node.sqlType = e.sqlType;
-    node.origin = e.origin;
-    return add(std::move(node));
-  }
-  case EK::Name: {
-    if (const auto resolved = resolveColumn(plan, ref)) {
-      if (const auto ord = findColumnOrdinal(inputOutputs, *resolved)) {
-        RexNode node;
-        node.kind = RexKind::InputRef;
-        node.inputOrdinal = *ord;
-        node.column = *resolved;
-        node.sqlType = e.sqlType;
-        node.origin = e.origin;
-        return add(std::move(node));
-      }
-    }
-    return makeFallback();
-  }
-  case EK::Unary: {
-    if (e.operands.size() != 1)
-      return makeFallback();
-    const auto op = upperAscii(e.value);
-    const RexId child = lowerModelExpression(plan, {ref.query, e.operands.front()}, inputOutputs, depth + 1);
-    if (!child)
-      return makeFallback();
-    RexNode node;
-    node.kind = (op == "NOT") ? RexKind::Not : RexKind::Unary;
-    node.text = op;
-    node.args = {child};
-    node.sqlType = e.sqlType;
-    node.origin = e.origin;
-    return add(std::move(node));
-  }
-  case EK::IsNull: {
-    if (e.operands.size() != 1)
-      return makeFallback();
-    const RexId child = lowerModelExpression(plan, {ref.query, e.operands.front()}, inputOutputs, depth + 1);
-    if (!child)
-      return makeFallback();
-    RexNode node;
-    node.kind = (upperAscii(e.value) == "IS NOT NULL") ? RexKind::IsNotNull : RexKind::IsNull;
-    node.args = {child};
-    node.sqlType = e.sqlType;
-    node.origin = e.origin;
-    return add(std::move(node));
-  }
-  case EK::Binary: {
-    if (e.operands.size() != 2)
-      return makeFallback();
-    const RexId lhs = lowerModelExpression(plan, {ref.query, e.operands[0]}, inputOutputs, depth + 1);
-    const RexId rhs = lowerModelExpression(plan, {ref.query, e.operands[1]}, inputOutputs, depth + 1);
-    if (!lhs || !rhs)
-      return makeFallback();
-    const auto op = upperAscii(e.value);
-    RexNode node;
-    node.sqlType = e.sqlType;
-    node.origin = e.origin;
-    if (op == "AND") {
-      node.kind = RexKind::And;
-      node.args = {lhs, rhs};
-    } else if (op == "OR") {
-      node.kind = RexKind::Or;
-      node.args = {lhs, rhs};
-    } else if (op == "+" || op == "-" || op == "*" || op == "/" ||
-               op == "=" || op == "<>" || op == "!=" || op == "<" ||
-               op == "<=" || op == ">" || op == ">=" || op == "||") {
-      if (op == "+" || op == "-" || op == "*" || op == "/") {
-        const auto &ln = get(lhs);
-        const auto &rn = get(rhs);
-        if (ln.kind == RexKind::Int64 && rn.kind == RexKind::Int64) {
-          const int bits = plan.program.types.get(e.sqlType).bits.value_or(32);
-          if (bits <= 32) {
-            std::int64_t val = 0;
-            bool ok = false;
-            if (op == "+") ok = safeAddInt64(ln.intValue, rn.intValue, val);
-            else if (op == "-") ok = safeSubInt64(ln.intValue, rn.intValue, val);
-            else if (op == "*") ok = safeMulInt64(ln.intValue, rn.intValue, val);
-            else if (op == "/" && rn.intValue != 0 &&
-                     !(ln.intValue == (std::numeric_limits<std::int64_t>::min)() && rn.intValue == -1)) {
-              val = ln.intValue / rn.intValue;
-              ok = true;
-            }
-            if (!ok || val < -2147483648LL || val > 2147483647LL)
-              return makeFallback();
-          }
-        }
-      }
-      node.kind = RexKind::Binary;
-      node.text = (op == "!=") ? "<>" : op;
-      node.args = {lhs, rhs};
-    } else {
-      return makeFallback();
-    }
-    return add(std::move(node));
-  }
-  case EK::Between: {
-    const auto op = upperAscii(e.value);
-    if (e.operands.size() != 3 || (op != "BETWEEN" && op != "NOT BETWEEN"))
-      return makeFallback();
-    const RexId val = lowerModelExpression(plan, {ref.query, e.operands[0]}, inputOutputs, depth + 1);
-    const RexId lo = lowerModelExpression(plan, {ref.query, e.operands[1]}, inputOutputs, depth + 1);
-    const RexId hi = lowerModelExpression(plan, {ref.query, e.operands[2]}, inputOutputs, depth + 1);
-    if (!val || !lo || !hi || !isPureForDuplication(*this, val) || nodeCount(val) > 16)
-      return makeFallback();
-    RexNode ge;
-    ge.kind = RexKind::Binary;
-    ge.text = ">=";
-    ge.args = {val, lo};
-    ge.sqlType = e.sqlType;
-    ge.origin = e.origin;
-    const RexId geId = add(std::move(ge));
-    RexNode le;
-    le.kind = RexKind::Binary;
-    le.text = "<=";
-    le.args = {val, hi};
-    le.sqlType = e.sqlType;
-    le.origin = e.origin;
-    const RexId leId = add(std::move(le));
-    RexNode conj;
-    conj.kind = RexKind::And;
-    conj.args = {geId, leId};
-    conj.sqlType = e.sqlType;
-    conj.origin = e.origin;
-    const RexId conjId = add(std::move(conj));
-    if (op == "NOT BETWEEN") {
-      RexNode neg;
-      neg.kind = RexKind::Not;
-      neg.text = "NOT";
-      neg.args = {conjId};
-      neg.sqlType = e.sqlType;
-      neg.origin = e.origin;
-      return add(std::move(neg));
-    }
-    return conjId;
-  }
-  case EK::In: {
-    const auto op = upperAscii(e.value);
-    if (e.query || (op != "IN" && op != "NOT IN") || e.operands.size() < 2 || e.operands.size() > 65)
-      return makeFallback();
-    std::vector<RexId> loweredArgs;
-    loweredArgs.reserve(e.operands.size());
-    for (const auto argExpr : e.operands) {
-      const RexId a = lowerModelExpression(plan, {ref.query, argExpr}, inputOutputs, depth + 1);
-      if (!a)
-        return makeFallback();
-      loweredArgs.push_back(a);
-    }
-    RexNode list;
-    list.kind = RexKind::InList;
-    list.args = std::move(loweredArgs);
-    list.sqlType = e.sqlType;
-    list.origin = e.origin;
-    const RexId listId = add(std::move(list));
-    if (op == "NOT IN") {
-      RexNode neg;
-      neg.kind = RexKind::Not;
-      neg.text = "NOT";
-      neg.args = {listId};
-      neg.sqlType = e.sqlType;
-      neg.origin = e.origin;
-      return add(std::move(neg));
-    }
-    return listId;
-  }
-  case EK::Call: {
-    if (e.name.size() != 1 || e.distinct || e.extraOrEmpty().window)
-      return makeFallback();
-    const auto fn = upperAscii(e.name.back());
-    if (fn != "COALESCE" && fn != "ABS" && fn != "LOWER" && fn != "UPPER" &&
-        fn != "LENGTH" && fn != "CHAR_LENGTH" && fn != "NULLIF" &&
-        fn != "YEAR" && fn != "DATE")
-      return makeFallback();
-    std::vector<RexId> loweredArgs;
-    loweredArgs.reserve(e.operands.size());
-    for (const auto argExpr : e.operands) {
-      const RexId a = lowerModelExpression(plan, {ref.query, argExpr}, inputOutputs, depth + 1);
-      if (!a)
-        return makeFallback();
-      loweredArgs.push_back(a);
-    }
-    RexNode node;
-    node.kind = RexKind::Call;
-    node.text = fn;
-    node.args = std::move(loweredArgs);
-    node.sqlType = e.sqlType;
-    node.origin = e.origin;
-    return add(std::move(node));
-  }
-  case EK::Case: {
-    // Lower searched CASE (pairs of when/then plus optional trailing else, without CASE base value)
-    if (e.operands.size() < 2)
-      return makeFallback();
-    // Require explicit searched CASE shape (value is empty in ModelExpression)
-    if (!e.value.empty())
-      return makeFallback();
-    std::vector<RexId> loweredArgs;
-    loweredArgs.reserve(e.operands.size());
-    for (const auto argExpr : e.operands) {
-      const RexId a = lowerModelExpression(plan, {ref.query, argExpr}, inputOutputs, depth + 1);
-      if (!a)
-        return makeFallback();
-      loweredArgs.push_back(a);
-    }
-    RexNode node;
-    node.kind = RexKind::Case;
-    node.args = std::move(loweredArgs);
-    node.sqlType = e.sqlType;
-    node.origin = e.origin;
-    return add(std::move(node));
-  }
-  default:
-    return makeFallback();
-  }
 }
 
 bool RexArena::containsModelRef(RexId id, std::size_t depth) const {
@@ -1180,218 +905,14 @@ RexId RexArena::simplify(RexId id, const RexSimplifyContext &ctx, std::size_t de
       }
     }
 
-    // Pass 5b: Exact Int64 RangeSet reduction per InputRef.
-    if (terms.size() >= 2 && !sawNull) {
-      struct IntRangeState {
-        std::size_t ord = 0;
-        RexId sampleRef = 0;
-        bool hasLo = false;
-        std::int64_t lo = 0;
-        bool hasHi = false;
-        std::int64_t hi = 0;
-        std::vector<std::int64_t> excluded;
-        std::optional<std::vector<std::int64_t>> inValues;
-        std::vector<std::size_t> consumedIndices;
-      };
-      std::vector<IntRangeState> states;
-      auto getState = [&](std::size_t ord, RexId refId) -> IntRangeState & {
-        for (auto &st : states) {
-          if (st.ord == ord)
-            return st;
-        }
-        states.push_back(IntRangeState{ord, refId, false, 0, false, 0, {}, std::nullopt, {}});
-        return states.back();
-      };
-      for (std::size_t i = 0; i < terms.size(); ++i) {
-        const auto &tn = get(terms[i]);
-        if (tn.kind == RexKind::Binary && tn.args.size() == 2 &&
-            get(tn.args[0]).kind == RexKind::InputRef &&
-            isIntegerInputRex(*this, tn.args[0], ctx) &&
-            get(tn.args[1]).kind == RexKind::Int64) {
-          const std::size_t ord = get(tn.args[0]).inputOrdinal;
-          const std::int64_t k = get(tn.args[1]).intValue;
-          if (tn.text == "=" || tn.text == "<>" || tn.text == "<" ||
-              tn.text == "<=" || tn.text == ">" || tn.text == ">=") {
-            auto &st = getState(ord, tn.args[0]);
-            st.consumedIndices.push_back(i);
-            if (tn.text == "=") {
-              st.lo = st.hasLo ? (std::max)(st.lo, k) : k;
-              st.hasLo = true;
-              st.hi = st.hasHi ? (std::min)(st.hi, k) : k;
-              st.hasHi = true;
-            } else if (tn.text == ">=") {
-              st.lo = st.hasLo ? (std::max)(st.lo, k) : k;
-              st.hasLo = true;
-            } else if (tn.text == ">") {
-              if (k == (std::numeric_limits<std::int64_t>::max)()) {
-                if (ctx.unknownAsFalse || isKnownNotNullRex(*this, tn.args[0], ctx))
-                  return makeBool(false);
-                continue;
-              }
-              st.lo = st.hasLo ? (std::max)(st.lo, k + 1) : (k + 1);
-              st.hasLo = true;
-            } else if (tn.text == "<=") {
-              st.hi = st.hasHi ? (std::min)(st.hi, k) : k;
-              st.hasHi = true;
-            } else if (tn.text == "<") {
-              if (k == (std::numeric_limits<std::int64_t>::min)()) {
-                if (ctx.unknownAsFalse || isKnownNotNullRex(*this, tn.args[0], ctx))
-                  return makeBool(false);
-                continue;
-              }
-              st.hi = st.hasHi ? (std::min)(st.hi, k - 1) : (k - 1);
-              st.hasHi = true;
-            } else if (tn.text == "<>") {
-              st.excluded.push_back(k);
-            }
-          }
-        } else if (tn.kind == RexKind::InList && tn.args.size() >= 2 &&
-                   get(tn.args[0]).kind == RexKind::InputRef &&
-                   isIntegerInputRex(*this, tn.args[0], ctx)) {
-          bool allInt = true;
-          std::vector<std::int64_t> vals;
-          vals.reserve(tn.args.size() - 1);
-          for (std::size_t j = 1; j < tn.args.size(); ++j) {
-            if (get(tn.args[j]).kind != RexKind::Int64) {
-              allInt = false;
-              break;
-            }
-            vals.push_back(get(tn.args[j]).intValue);
-          }
-          if (allInt) {
-            auto &st = getState(get(tn.args[0]).inputOrdinal, tn.args[0]);
-            st.consumedIndices.push_back(i);
-            if (!st.inValues) {
-              st.inValues = std::move(vals);
-            } else {
-              std::vector<std::int64_t> inter;
-              for (const std::int64_t v : *st.inValues) {
-                if (std::find(vals.begin(), vals.end(), v) != vals.end() &&
-                    std::find(inter.begin(), inter.end(), v) == inter.end())
-                  inter.push_back(v);
-              }
-              st.inValues = std::move(inter);
-            }
-          }
-        }
-      }
-
-      std::vector<bool> dropIdx(terms.size(), false);
-      std::vector<RexId> replacementTerms;
-      bool rangeModified = false;
-      for (auto &st : states) {
-        if (st.consumedIndices.size() < 2)
-          continue;
-        if (st.hasLo && st.hasHi && st.lo > st.hi) {
-          if (ctx.unknownAsFalse || isKnownNotNullRex(*this, st.sampleRef, ctx))
-            return makeBool(false);
-          continue;
-        }
-        if (st.inValues) {
-          std::vector<std::int64_t> surviving;
-          for (const std::int64_t v : *st.inValues) {
-            if (st.hasLo && v < st.lo)
-              continue;
-            if (st.hasHi && v > st.hi)
-              continue;
-            if (std::find(st.excluded.begin(), st.excluded.end(), v) != st.excluded.end())
-              continue;
-            if (std::find(surviving.begin(), surviving.end(), v) == surviving.end())
-              surviving.push_back(v);
-          }
-          if (surviving.empty()) {
-            if (ctx.unknownAsFalse || isKnownNotNullRex(*this, st.sampleRef, ctx))
-              return makeBool(false);
-            continue;
-          }
-          rangeModified = true;
-          for (const std::size_t idx : st.consumedIndices)
-            dropIdx[idx] = true;
-          if (surviving.size() == 1) {
-            RexNode eq;
-            eq.kind = RexKind::Binary;
-            eq.text = "=";
-            eq.args = {st.sampleRef, makeInt(surviving.front())};
-            eq.sqlType = cur.sqlType;
-            eq.origin = cur.origin;
-            replacementTerms.push_back(add(std::move(eq)));
-          } else {
-            RexNode list;
-            list.kind = RexKind::InList;
-            list.args.push_back(st.sampleRef);
-            for (const std::int64_t v : surviving)
-              list.args.push_back(makeInt(v));
-            list.sqlType = cur.sqlType;
-            list.origin = cur.origin;
-            replacementTerms.push_back(add(std::move(list)));
-          }
-          continue;
-        }
-
-        // Tighten continuous integer bounds & exclusions.
-        if (st.hasLo && st.hasHi && st.lo == st.hi) {
-          if (std::find(st.excluded.begin(), st.excluded.end(), st.lo) != st.excluded.end()) {
-            if (ctx.unknownAsFalse || isKnownNotNullRex(*this, st.sampleRef, ctx))
-              return makeBool(false);
-            continue;
-          }
-          rangeModified = true;
-          for (const std::size_t idx : st.consumedIndices)
-            dropIdx[idx] = true;
-          RexNode eq;
-          eq.kind = RexKind::Binary;
-          eq.text = "=";
-          eq.args = {st.sampleRef, makeInt(st.lo)};
-          eq.sqlType = cur.sqlType;
-          eq.origin = cur.origin;
-          replacementTerms.push_back(add(std::move(eq)));
-          continue;
-        }
-
-        rangeModified = true;
-        for (const std::size_t idx : st.consumedIndices)
-          dropIdx[idx] = true;
-        if (st.hasLo) {
-          RexNode cmp;
-          cmp.kind = RexKind::Binary;
-          cmp.text = ">=";
-          cmp.args = {st.sampleRef, makeInt(st.lo)};
-          cmp.sqlType = cur.sqlType;
-          cmp.origin = cur.origin;
-          replacementTerms.push_back(add(std::move(cmp)));
-        }
-        if (st.hasHi) {
-          RexNode cmp;
-          cmp.kind = RexKind::Binary;
-          cmp.text = "<=";
-          cmp.args = {st.sampleRef, makeInt(st.hi)};
-          cmp.sqlType = cur.sqlType;
-          cmp.origin = cur.origin;
-          replacementTerms.push_back(add(std::move(cmp)));
-        }
-        std::sort(st.excluded.begin(), st.excluded.end());
-        st.excluded.erase(std::unique(st.excluded.begin(), st.excluded.end()), st.excluded.end());
-        for (const std::int64_t ex : st.excluded) {
-          if ((st.hasLo && ex < st.lo) || (st.hasHi && ex > st.hi))
-            continue;
-          RexNode cmp;
-          cmp.kind = RexKind::Binary;
-          cmp.text = "<>";
-          cmp.args = {st.sampleRef, makeInt(ex)};
-          cmp.sqlType = cur.sqlType;
-          cmp.origin = cur.origin;
-          replacementTerms.push_back(add(std::move(cmp)));
-        }
-      }
-      if (rangeModified) {
-        std::vector<RexId> nextTerms;
-        for (std::size_t i = 0; i < terms.size(); ++i) {
-          if (!dropIdx[i])
-            nextTerms.push_back(terms[i]);
-        }
-        nextTerms.insert(nextTerms.end(), replacementTerms.begin(), replacementTerms.end());
-        terms = std::move(nextTerms);
-      }
+    // Pass 5b: Unified cross-conjunct RangeSet, point-set, and equality reduction.
+    if (terms.size() >= 2 && !sawNull && depth < 12) {
+      const auto alg = simplifyConjunctsAlgebra(*this, terms, ctx, false, true);
+      if (alg.contradiction)
+        return makeBool(false);
+      if (alg.tautology)
+        return makeBool(true);
+      terms = alg.conjuncts;
     }
 
     if (sawNull)
@@ -1530,67 +1051,16 @@ RexId RexArena::simplify(RexId id, const RexSimplifyContext &ctx, std::size_t de
       }
     }
 
-    // Pass 4: Merge `col = c1 OR col = c2 ...` (and existing `col IN (...)`) -> `col IN (c1, c2, ...)`.
-    if (!sawNull && terms.size() >= 2) {
-      auto extractColSimpleLiterals = [&](RexId tid, RexId &colOut, std::vector<RexId> &valsOut) -> bool {
-        const auto &tn = get(tid);
-        if (tn.kind == RexKind::Binary && tn.text == "=" && tn.args.size() == 2 &&
-            get(tn.args[0]).kind == RexKind::InputRef && isSimpleLiteral(get(tn.args[1]))) {
-          colOut = tn.args[0];
-          valsOut.push_back(tn.args[1]);
-          return true;
-        }
-        if (tn.kind == RexKind::InList && tn.args.size() >= 2 &&
-            get(tn.args[0]).kind == RexKind::InputRef) {
-          for (std::size_t k = 1; k < tn.args.size(); ++k) {
-            if (!isSimpleLiteral(get(tn.args[k])))
-              return false;
-          }
-          colOut = tn.args[0];
-          valsOut.insert(valsOut.end(), tn.args.begin() + 1, tn.args.end());
-          return true;
-        }
-        return false;
-      };
-      std::vector<bool> merged(terms.size(), false);
-      std::vector<RexId> rebuiltTerms;
-      bool didMerge = false;
-      for (std::size_t i = 0; i < terms.size(); ++i) {
-        if (merged[i])
-          continue;
-        RexId targetCol = 0;
-        std::vector<RexId> values;
-        if (extractColSimpleLiterals(terms[i], targetCol, values)) {
-          std::vector<std::size_t> groupIdx = {i};
-          for (std::size_t j = i + 1; j < terms.size(); ++j) {
-            if (merged[j])
-              continue;
-            RexId otherCol = 0;
-            std::vector<RexId> otherVals;
-            if (extractColSimpleLiterals(terms[j], otherCol, otherVals) &&
-                structurallyEqual(otherCol, targetCol)) {
-              values.insert(values.end(), otherVals.begin(), otherVals.end());
-              groupIdx.push_back(j);
-            }
-          }
-          if (groupIdx.size() >= 2) {
-            for (const std::size_t idx : groupIdx)
-              merged[idx] = true;
-            RexNode list;
-            list.kind = RexKind::InList;
-            list.args.push_back(targetCol);
-            list.args.insert(list.args.end(), values.begin(), values.end());
-            list.sqlType = cur.sqlType;
-            list.origin = cur.origin;
-            rebuiltTerms.push_back(simplify(add(std::move(list)), ctx, depth + 1));
-            didMerge = true;
-            continue;
-          }
-        }
-        rebuiltTerms.push_back(terms[i]);
-      }
-      if (didMerge)
-        terms = std::move(rebuiltTerms);
+    // Pass 4: Unified disjunct bound absorption, tautology, and OR-to-IN collapsing.
+    if (!sawNull && terms.size() >= 2 && depth < 12) {
+      const RexId orRes = simplifyDisjunctsAlgebra(*this, terms, ctx, false);
+      const auto &orn = get(orRes);
+      if (orn.kind == RexKind::Boolean && orn.boolValue)
+        return makeBool(true);
+      if (orn.kind == RexKind::Or)
+        terms = orn.args;
+      else
+        terms = {orRes};
     }
 
     if (sawNull)
@@ -1699,7 +1169,8 @@ RexId RexArena::simplify(RexId id, const RexSimplifyContext &ctx, std::size_t de
       return id;
     RexNode rebuilt = cur;
     rebuilt.args = {simplify(cur.args.front(), ctx, depth + 1)};
-    return add(std::move(rebuilt));
+    const RexId loweredCast = add(std::move(rebuilt));
+    return simplifyCastAlgebra(*this, loweredCast, ctx, nullptr, depth + 1);
   }
   }
   return id;
@@ -1709,123 +1180,7 @@ std::string RexArena::renderSql(
     RexId id, const OptimizerDialectPolicy &policy,
     const std::function<std::string(std::size_t)> &resolveInput,
     const std::function<std::string(ExpressionRef)> &renderModelFallback) const {
-  if (id == 0 || id >= nodes.size())
-    return "NULL";
-  const auto &n = nodes[id];
-  switch (n.kind) {
-  case RexKind::Null:
-    return "NULL";
-  case RexKind::Boolean:
-    if (policy.supportsBooleanLiterals)
-      return n.boolValue ? "TRUE" : "FALSE";
-    return n.boolValue ? "(1 = 1)" : "(1 = 0)";
-  case RexKind::Int64:
-    return n.text.empty() ? std::to_string(n.intValue) : n.text;
-  case RexKind::Double:
-    if (!n.text.empty())
-      return n.text;
-    {
-      std::ostringstream ss;
-      ss << n.doubleValue;
-      return ss.str();
-    }
-  case RexKind::String:
-    return escapeSqlString(n.text);
-  case RexKind::InputRef:
-    return resolveInput ? resolveInput(n.inputOrdinal)
-                        : policy.quoteIdentifier(n.column ? n.column->name : "col");
-  case RexKind::ModelRef:
-    return renderModelFallback ? renderModelFallback(n.modelRef) : "NULL";
-  case RexKind::Unary:
-    if (n.args.size() != 1)
-      return "NULL";
-    return "(" + n.text + " " +
-           renderSql(n.args[0], policy, resolveInput, renderModelFallback) + ")";
-  case RexKind::Not:
-    if (n.args.size() != 1)
-      return "NULL";
-    return "(NOT " + renderSql(n.args[0], policy, resolveInput, renderModelFallback) + ")";
-  case RexKind::IsNull:
-    if (n.args.size() != 1)
-      return "NULL";
-    return "(" + renderSql(n.args[0], policy, resolveInput, renderModelFallback) + " IS NULL)";
-  case RexKind::IsNotNull:
-    if (n.args.size() != 1)
-      return "NULL";
-    return "(" + renderSql(n.args[0], policy, resolveInput, renderModelFallback) + " IS NOT NULL)";
-  case RexKind::Binary:
-    if (n.args.size() != 2)
-      return "NULL";
-    return "(" + renderSql(n.args[0], policy, resolveInput, renderModelFallback) +
-           " " + n.text + " " +
-           renderSql(n.args[1], policy, resolveInput, renderModelFallback) + ")";
-  case RexKind::And:
-  case RexKind::Or: {
-    if (n.args.empty())
-      return n.kind == RexKind::And ? (policy.supportsBooleanLiterals ? "TRUE" : "(1 = 1)")
-                                    : (policy.supportsBooleanLiterals ? "FALSE" : "(1 = 0)");
-    const char *sep = (n.kind == RexKind::And) ? " AND " : " OR ";
-    std::string out = "(";
-    for (std::size_t i = 0; i < n.args.size(); ++i) {
-      if (i)
-        out += sep;
-      out += renderSql(n.args[i], policy, resolveInput, renderModelFallback);
-    }
-    out.push_back(')');
-    return out;
-  }
-  case RexKind::Call: {
-    std::string fn = n.text;
-    if (fn == "CHAR_LENGTH" && policy.profile.dialect == compiler::Dialect::SQLServer)
-      fn = "LEN";
-    else if (fn == "CHAR_LENGTH" &&
-             (policy.profile.dialect == compiler::Dialect::Oracle ||
-              policy.profile.dialect == compiler::Dialect::SQLite))
-      fn = "LENGTH";
-    std::string out = fn + "(";
-    for (std::size_t i = 0; i < n.args.size(); ++i) {
-      if (i)
-        out += ", ";
-      out += renderSql(n.args[i], policy, resolveInput, renderModelFallback);
-    }
-    out.push_back(')');
-    return out;
-  }
-  case RexKind::Cast: {
-    if (n.args.size() != 1)
-      return "NULL";
-    return "CAST(" + renderSql(n.args[0], policy, resolveInput, renderModelFallback) +
-           " AS " + n.text + ")";
-  }
-  case RexKind::InList: {
-    if (n.args.size() < 2)
-      return policy.supportsBooleanLiterals ? "FALSE" : "(1 = 0)";
-    std::string out = "(" + renderSql(n.args[0], policy, resolveInput, renderModelFallback) + " IN (";
-    for (std::size_t i = 1; i < n.args.size(); ++i) {
-      if (i > 1)
-        out += ", ";
-      out += renderSql(n.args[i], policy, resolveInput, renderModelFallback);
-    }
-    out += "))";
-    return out;
-  }
-  case RexKind::Case: {
-    if (n.args.size() < 2)
-      return "NULL";
-    const std::size_t pairCount = n.args.size() / 2;
-    const bool hasElse = (n.args.size() % 2) == 1;
-    std::string out = "CASE";
-    for (std::size_t i = 0; i < pairCount; ++i) {
-      out += " WHEN " + renderSql(n.args[i * 2], policy, resolveInput, renderModelFallback);
-      out += " THEN " + renderSql(n.args[i * 2 + 1], policy, resolveInput, renderModelFallback);
-    }
-    if (hasElse)
-      out += " ELSE " + renderSql(n.args.back(), policy, resolveInput, renderModelFallback);
-    out += " END";
-    return out;
-  }
-  }
-  return "NULL";
+  return renderRexDialectSql(*this, id, policy, resolveInput, renderModelFallback);
 }
 
 } // namespace quesail::sql::optimizer

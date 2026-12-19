@@ -283,6 +283,9 @@ std::optional<WideCountIR> lowerWideCount(const ModelProgram &program,
 bool renderWideCount(const WideCountIR &count, DialectProfile target, const ModelStatement &query,
                      ModelExpression &result, std::vector<ModelExpression> &appended,
                      std::size_t nodeLimit, bool windowed);
+std::string canonicalTargetCastType(DialectProfile target, std::string_view rawType);
+std::string canonicalTargetFunction(DialectProfile target, std::string_view rawFn);
+std::string_view canonicalExceptKeyword(DialectProfile target);
 
 } // namespace conversion_detail
 } // namespace quesail::sql::compiler

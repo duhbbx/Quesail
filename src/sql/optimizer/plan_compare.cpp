@@ -572,7 +572,8 @@ PlanComparisonReport compareEstimatedAndLivePlan(const PhysicalPlan &localPlan,
       else if (pn.kind == PhysicalKind::NestedLoopJoin || pn.kind == PhysicalKind::HashJoin ||
                pn.kind == PhysicalKind::MergeJoin || pn.kind == PhysicalKind::HashSemiJoin ||
                pn.kind == PhysicalKind::HashAntiJoin || pn.kind == PhysicalKind::NestedLoopSemiJoin ||
-               pn.kind == PhysicalKind::NestedLoopAntiJoin)
+               pn.kind == PhysicalKind::NestedLoopAntiJoin ||
+               pn.kind == PhysicalKind::HashMarkJoin || pn.kind == PhysicalKind::NestedLoopMarkJoin)
         localJoins.push_back(&pn);
       for (const PlanId childId : pn.inputs)
         work.push_back(childId);
@@ -656,10 +657,12 @@ PlanComparisonReport compareEstimatedAndLivePlan(const PhysicalPlan &localPlan,
     const bool liveMerge = rLower.find("merge join") != std::string::npos;
     const bool localNested = lj->kind == PhysicalKind::NestedLoopJoin ||
                              lj->kind == PhysicalKind::NestedLoopSemiJoin ||
-                             lj->kind == PhysicalKind::NestedLoopAntiJoin;
+                             lj->kind == PhysicalKind::NestedLoopAntiJoin ||
+                             lj->kind == PhysicalKind::NestedLoopMarkJoin;
     const bool localHash = lj->kind == PhysicalKind::HashJoin ||
                            lj->kind == PhysicalKind::HashSemiJoin ||
-                           lj->kind == PhysicalKind::HashAntiJoin;
+                           lj->kind == PhysicalKind::HashAntiJoin ||
+                           lj->kind == PhysicalKind::HashMarkJoin;
     const bool localMerge = lj->kind == PhysicalKind::MergeJoin;
 
     if ((localHash && liveNested) || (localNested && liveHash) ||

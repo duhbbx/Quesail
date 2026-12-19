@@ -860,10 +860,9 @@ void SqlLspServer::reanalyzeDocument(OpenDocument &doc, bool cstAlreadyUpdated) 
 
   doc.compilation.reset();
 
-  auto analysis = compilationCache_.analyzeScript(
-      doc.cstSession->greenRoot(), doc.text, doc.dialect, options_.language,
-      &effectiveCatalog_, catalogVersion_, options_.names, options_.lintOptions,
-      doc.uri);
+  auto analysis = queryGraph_.analyzeWithExternalCst(
+      doc.uri, doc.cstSession->greenRoot(), doc.text, doc.dialect, options_.language,
+      &effectiveCatalog_, catalogVersion_, options_.names, options_.lintOptions);
   doc.diagnostics = std::move(analysis.diagnostics);
   doc.inlayHints = std::move(analysis.inlayHints);
   doc.lastAnalysisStats = analysis;
