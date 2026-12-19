@@ -41,6 +41,7 @@ import {
   TableOutlined
 } from '@ant-design/icons';
 import { api } from '../../api/client';
+import { AssetSelect, filterTextOption } from '../AssetSelect';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, QueryResultResponse } from '../../types/api';
 import { getGrantedDatabases, isDatabaseAllowedByGrants, resolvePreferredDatabase } from '../../utils/assetScope';
@@ -910,20 +911,13 @@ export const MongoWorkbenchTabView: React.FC<MongoWorkbenchTabViewProps> = ({
           }}
         >
           <Space wrap size={6}>
-            <Select
-              size="small"
-              style={{ width: 220 }}
-              value={targetAsset.id}
-              onChange={(id) => setSelectedAssetId(id)}
-              options={candidateAssets.map((a) => ({
-                value: a.id,
-                label: `${a.assetName} (${a.driverKey})`
-              }))}
-            />
+            <AssetSelect assets={candidateAssets} showEnv={false} size="small" style={{ width: 220 }} value={targetAsset.id} onChange={(id) => setSelectedAssetId(id)} />
             <EnvBadge env={targetAsset.envTier} />
             <Select
               size="small"
-              style={{ width: 145 }}
+              showSearch
+              filterOption={filterTextOption}
+              style={{ width: 155 }}
               value={activeDb || undefined}
               placeholder="选择数据库"
               prefix={<DatabaseOutlined />}

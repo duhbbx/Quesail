@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Empty, Input, Segmented, Select, Space, Spin, Table, Tag, Typography } from 'antd';
+import { Button, Empty, Input, Segmented, Space, Spin, Table, Tag, Typography } from 'antd';
 import { CodeOutlined, ReloadOutlined, SearchOutlined, TableOutlined, ToolOutlined } from '@ant-design/icons';
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, CatalogNode, GlobalSearchItem } from '../../types/api';
+import { AssetSelect } from '../AssetSelect';
 import { EnvBadge } from '../EnvBadge';
 import { showErrorModal } from '../ErrorDialog';
 
@@ -152,17 +153,19 @@ export const ObjectSearchTabView: React.FC<ObjectSearchTabViewProps> = ({
         }}
       >
         <Space wrap size={8}>
-          <Select
+          <AssetSelect
+            assets={dbAssets}
+            showEnv={false}
             size="small"
-            showSearch
-            optionFilterProp="label"
-            popupMatchSelectWidth={false}
             style={{ width: 220 }}
             value={selectedAssetId}
             onChange={setSelectedAssetId}
-            options={[
-              { value: '__ALL__', label: `全部已授权连接 (${dbAssets.length})` },
-              ...dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.driverKey})` }))
+            extraOptions={[
+              {
+                value: '__ALL__',
+                label: `全部已授权连接 (${dbAssets.length})`,
+                searchText: '全部已授权连接 all'
+              }
             ]}
           />
           <Input

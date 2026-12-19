@@ -24,6 +24,7 @@ import {
   ReloadOutlined
 } from '@ant-design/icons';
 import { api } from '../../api/client';
+import { AssetSelect } from '../AssetSelect';
 import { showErrorModal } from '../ErrorDialog';
 import type { AssetItem, GitOpsRepo, GitOpsRun } from '../../types/api';
 
@@ -364,14 +365,7 @@ export const GitOpsPanel: React.FC<GitOpsPanelProps> = ({ assets, onOpenTicket }
             </Form.Item>
           </Space>
           <Form.Item label="绑定目标数据源" name="assetId" rules={[{ required: true, message: '请选择目标数据源' }]}>
-            <Select
-              showSearch
-              optionFilterProp="label"
-              options={sqlAssets.map((a) => ({
-                value: a.id,
-                label: `${a.assetName} (${a.driverKey} / ${a.envTier})`
-              }))}
-            />
+            <AssetSelect assets={sqlAssets} />
           </Form.Item>
           <Space style={{ width: '100%' }} size={12}>
             <Form.Item label="目标库名（可选）" name="databaseName" style={{ flex: 1 }}>

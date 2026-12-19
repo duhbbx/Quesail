@@ -8,7 +8,6 @@ import {
   InputNumber,
   Modal,
   Popconfirm,
-  Select,
   Space,
   Switch,
   Table,
@@ -25,6 +24,7 @@ import {
 } from '@ant-design/icons';
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
+import { AssetSelect } from '../AssetSelect';
 import type { DataArchiveJob } from '../../types/api';
 import { showErrorModal } from '../ErrorDialog';
 
@@ -265,14 +265,14 @@ export const DataArchivePanel: React.FC = () => {
           </Form.Item>
           <Space style={{ width: '100%' }} size={12} wrap>
             <Form.Item label="目标数据源" style={{ width: 250 }} required>
-              <Select
-                showSearch
+              <AssetSelect
+                assets={dbAssets}
+                showEnvBadge
                 value={assetId}
                 onChange={(v) => {
                   setAssetId(v);
                   setDbName(dbAssets.find((a) => a.id === v)?.dbName || '');
                 }}
-                options={dbAssets.map((a) => ({ value: a.id, label: `[${a.envTier.toUpperCase()}] ${a.assetName}` }))}
               />
             </Form.Item>
             <Form.Item label="Database" style={{ width: 150 }}>

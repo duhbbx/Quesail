@@ -609,6 +609,14 @@ func (s *Server) prepareAIChatExecution(r *http.Request, p *rbac.Principal) (pre
 	if strings.TrimSpace(aiPolicy.GlobalSystemPrompt) != "" {
 		sysPrompt = strings.TrimSpace(aiPolicy.GlobalSystemPrompt) + "\n\n" + sysPrompt
 	}
+	assetIDForRAG := ""
+	if assetPtr != nil {
+		assetIDForRAG = assetPtr.ID
+	}
+	if matched := s.matchGlossaryForPrompt(r.Context(), assetIDForRAG, req.Prompt+" "+req.CurrentSQL, 5); len(matched) > 0 {
+		ctxMeta.RAGMatches = len(matched)
+		sysPrompt += formatGlossaryBlock(matched)
+	}
 
 	messages := make([]map[string]string, 0, 8)
 	hist := req.History

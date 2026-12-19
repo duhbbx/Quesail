@@ -1,52 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import {
-  Button,
-  Alert,
-  Badge,
-  Card,
-  Descriptions,
-  Drawer,
-  Dropdown,
-  Form,
-  Input,
-  InputNumber,
-  Modal,
-  Popconfirm,
-  Radio,
-  Segmented,
-  Select,
-  Space,
-  Spin,
-  Switch,
-  Table,
-  Tabs,
-  Tag,
-  Timeline,
-  Tooltip,
-  Typography,
-  message
-} from 'antd';
-import {
-  CalendarOutlined,
-  CheckOutlined,
-  CloseOutlined,
-  CopyOutlined,
-  DownloadOutlined,
-  ExportOutlined,
-  EyeOutlined,
-  FormatPainterOutlined,
-  MessageOutlined,
-  PlayCircleOutlined,
-  PlusOutlined,
-  ReloadOutlined,
-  RollbackOutlined,
-  SafetyCertificateOutlined,
-  SearchOutlined,
-  StopOutlined,
-  SwapOutlined,
-  WarningOutlined
-} from '@ant-design/icons';
+import { Button, Alert, Badge, Card, Descriptions, Drawer, Dropdown, Form, Input, InputNumber, Modal, Popconfirm, Radio, Segmented, Select, Space, Spin, Switch, Table, Tabs, Tag, Timeline, Tooltip, Typography, message } from 'antd';
+import { CalendarOutlined, CheckOutlined, CloseOutlined, CopyOutlined, DownloadOutlined, ExportOutlined, EyeOutlined, FormatPainterOutlined, MessageOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, RollbackOutlined, SafetyCertificateOutlined, SearchOutlined, StopOutlined, SwapOutlined, WarningOutlined } from '@ant-design/icons';
 import { ApiError, api } from '../api/client';
 import { realtimeEvents } from '../api/realtime';
 import { useApp } from '../contexts/AppContext';
@@ -79,11 +34,13 @@ import type {
   TicketState
 } from '../types/api';
 import { DbDriverIcon } from '../components/DbDriverIcon';
+import { AssetSelect, filterTextOption } from '../components/AssetSelect';
 import { EnvBadge } from '../components/EnvBadge';
 import { CodeMirrorEditor, formatSqlQuick } from '../components/CodeMirrorEditor';
 import { WorkflowGraphCanvas, type RuntimeNodeStatus } from '../components/WorkflowGraphCanvas';
 import { showErrorModal } from '../components/ErrorDialog';
 import { ReleasePipelinePanel } from '../components/tickets/ReleasePipelinePanel';
+import { TicketAiPrecheckCard } from '../components/tickets/TicketAiPrecheckCard';
 import { TicketObjectDiffCard } from '../components/tickets/TicketObjectDiffCard';
 import { MfaStepUpModal } from '../components/MfaStepUpModal';
 
@@ -2246,6 +2203,10 @@ export const TicketsPage: React.FC = () => {
               <TicketObjectDiffCard objectDiffs={detailPayload.objectDiffs} />
             )}
 
+            {detailTicket.ticketKind !== 'perm_grant' && detailIsSql && (
+              <TicketAiPrecheckCard ticketId={detailTicket.id} />
+            )}
+
             {(detailPayload?.postCheck || ((detailTicket.ticketState === 'succeeded' || detailTicket.ticketState === 'failed') && canExecute)) && (
               <Card
                 size="small"
@@ -2745,7 +2706,9 @@ export const TicketsPage: React.FC = () => {
             </Form.Item>
             {createKind !== 'perm_grant' && (
               <Form.Item label="目标资产" style={{ width: 320 }}>
-                <Select
+                <AssetSelect
+                  assets={assets}
+                  showEnvBadge
                   value={createAssetId}
                   onChange={(nextId) => {
                     const nextAsset = assets.find((a) => a.id === nextId);
@@ -2756,17 +2719,6 @@ export const TicketsPage: React.FC = () => {
                     setImpactPreview(null);
                     setObjectDiffsPreview(null);
                   }}
-                  options={assets.map((a) => ({
-                    value: a.id,
-                    label: (
-                      <Space size={6}>
-                        <DbDriverIcon driverKey={a.driverKey} assetKind={a.assetKind} size={14} />
-                        <span>
-                          [{a.envTier.toUpperCase()}] {a.assetName} ({a.driverKey})
-                        </span>
-                      </Space>
-                    )
-                  }))}
                 />
               </Form.Item>
             )}
@@ -2782,6 +2734,7 @@ export const TicketsPage: React.FC = () => {
                     loading={schemaLoading}
                     placeholder="选择或输入数据库"
                     value={createDatabase || undefined}
+                    filterOption={filterTextOption}
                     onSearch={setDbSearch}
                     onChange={(val) => {
                       setCreateDatabase(val || '');
@@ -2801,6 +2754,7 @@ export const TicketsPage: React.FC = () => {
                     loading={schemaLoading}
                     placeholder="选择或输入 Schema"
                     value={createSchema || undefined}
+                    filterOption={filterTextOption}
                     onSearch={setSchemaSearch}
                     onChange={(val) => {
                       setCreateSchema(val || '');

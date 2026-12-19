@@ -15,6 +15,7 @@ import {
 } from 'antd';
 import { ApiOutlined, CopyOutlined, KeyOutlined, StopOutlined } from '@ant-design/icons';
 import { api } from '../../api/client';
+import { AssetSelect } from '../AssetSelect';
 import { showErrorModal } from '../ErrorDialog';
 import type { AssetItem, WireProxyToken } from '../../types/api';
 
@@ -129,18 +130,12 @@ export const WireProxyConnectModal: React.FC<Props> = ({ open, assets, defaultAs
         />
 
         <Space wrap size={10} style={{ width: '100%' }}>
-          <Select
-            showSearch
+          <AssetSelect
+            assets={proxyAssets}
             style={{ width: 260 }}
-            popupMatchSelectWidth={false}
             placeholder="选择数据源"
             value={assetId || undefined}
             onChange={setAssetId}
-            optionFilterProp="label"
-            options={proxyAssets.map((a) => ({
-              value: a.id,
-              label: `${a.assetName} (${a.driverKey} / ${a.envTier})`
-            }))}
           />
           <Input
             style={{ width: 150 }}

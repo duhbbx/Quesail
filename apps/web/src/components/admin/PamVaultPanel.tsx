@@ -8,7 +8,6 @@ import {
   InputNumber,
   Modal,
   Popconfirm,
-  Select,
   Space,
   Switch,
   Table,
@@ -24,6 +23,7 @@ import {
   SyncOutlined
 } from '@ant-design/icons';
 import { ApiError, api } from '../../api/client';
+import { AssetSelect } from '../AssetSelect';
 import { showErrorModal } from '../ErrorDialog';
 import { MfaStepUpModal } from '../MfaStepUpModal';
 import type { AssetItem, PamRotationLog, PamRotationPolicy } from '../../types/api';
@@ -293,19 +293,14 @@ export const PamVaultPanel: React.FC<PamVaultPanelProps> = ({ assets }) => {
       >
         <Form form={form} layout="vertical">
           <Form.Item label="托管资产" name="assetId" rules={[{ required: true, message: '请选择目标资产' }]}>
-            <Select
-              showSearch
-              optionFilterProp="label"
+            <AssetSelect
+              assets={assets}
               onChange={(aid) => {
                 const found = assets.find((a) => a.id === aid);
                 if (found?.username && !editingPolicy) {
                   form.setFieldValue('accountName', found.username);
                 }
               }}
-              options={assets.map((a) => ({
-                value: a.id,
-                label: `${a.assetName} (${a.driverKey} / ${a.envTier})`
-              }))}
             />
           </Form.Item>
           <Form.Item label="目标账号名称" name="accountName" rules={[{ required: true, message: '请输入待轮换账号' }]}>

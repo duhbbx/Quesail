@@ -8,7 +8,6 @@ import {
   InputNumber,
   Modal,
   Popconfirm,
-  Select,
   Space,
   Switch,
   Table,
@@ -25,6 +24,7 @@ import {
 } from '@ant-design/icons';
 import { api } from '../../api/client';
 import type { AssetItem, BackupDrillPlan, BackupDrillRun } from '../../types/api';
+import { AssetSelect } from '../AssetSelect';
 import { showErrorModal } from '../ErrorDialog';
 
 interface BackupDrillPanelProps {
@@ -267,14 +267,7 @@ export const BackupDrillPanel: React.FC<BackupDrillPanelProps> = ({ assets }) =>
             <Input placeholder="生产核心库每日沙箱恢复验收" />
           </Form.Item>
           <Form.Item label="源数据库资产" name="sourceAssetId" rules={[{ required: true, message: '请选择源库' }]}>
-            <Select
-              showSearch
-              optionFilterProp="label"
-              options={sqlAssets.map((a) => ({
-                value: a.id,
-                label: `${a.assetName} (${a.driverKey} / ${a.envTier})`
-              }))}
-            />
+            <AssetSelect assets={sqlAssets} />
           </Form.Item>
           <Space style={{ width: '100%' }} size={12}>
             <Form.Item label="指定库名（可选）" name="sourceDb" style={{ flex: 1 }}>

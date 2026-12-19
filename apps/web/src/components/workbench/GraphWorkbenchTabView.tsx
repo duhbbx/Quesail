@@ -29,6 +29,7 @@ import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, QueryResultResponse } from '../../types/api';
 import { canWriteAssetDirectly, resolveEngineFamily } from '../../utils/engineProfiles';
+import { AssetSelect } from '../AssetSelect';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { EnvBadge } from '../EnvBadge';
 import { showErrorModal } from '../ErrorDialog';
@@ -357,15 +358,13 @@ export const GraphWorkbenchTabView: React.FC<GraphWorkbenchTabViewProps> = ({
         >
           <Space wrap size={8}>
             <DeploymentUnitOutlined style={{ color: c.accent }} />
-            <Select
+            <AssetSelect
+              assets={candidateAssets}
+              showEnv={false}
               size="small"
               style={{ width: 240 }}
               value={targetAsset.id}
               onChange={setSelectedAssetId}
-              options={candidateAssets.map((a) => ({
-                value: a.id,
-                label: `${a.assetName} (${a.driverKey})`
-              }))}
             />
             <EnvBadge env={targetAsset.envTier} />
             <Tag color="blue" style={{ margin: 0 }}>

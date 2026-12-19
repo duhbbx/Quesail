@@ -8,7 +8,6 @@ import {
   Input,
   InputNumber,
   Progress,
-  Select,
   Space,
   Steps,
   Switch,
@@ -40,6 +39,7 @@ import {
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem } from '../../types/api';
 import { inferChangeTicketKind } from '../../utils/ticketKinds';
+import { AssetSelect } from '../AssetSelect';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { showErrorModal } from '../ErrorDialog';
 import { MigrationHistoryDrawer } from './MigrationHistoryDrawer';
@@ -271,11 +271,6 @@ export const LiveHeteroMigrationPane: React.FC<LiveHeteroMigrationPaneProps> = (
       .join('\n\n');
   }, [execResult, planResult, selectedObjectKeys, editedDdls]);
 
-  const assetOptions = dbAssets.map((a) => ({
-    label: `${a.assetName} (${a.driverKey} · ${a.envTier})`,
-    value: a.id
-  }));
-
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 12, height: '100%', overflow: 'auto' }}>
       <div
@@ -322,14 +317,12 @@ export const LiveHeteroMigrationPane: React.FC<LiveHeteroMigrationPaneProps> = (
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-              <Select
-                showSearch
-                optionFilterProp="label"
+              <AssetSelect
+                assets={dbAssets}
                 style={{ width: 250 }}
                 placeholder="选择源数据库资产"
                 value={sourceAssetId || undefined}
                 onChange={setSourceAssetId}
-                options={assetOptions}
               />
               <Input
                 style={{ width: 150 }}
@@ -338,14 +331,12 @@ export const LiveHeteroMigrationPane: React.FC<LiveHeteroMigrationPaneProps> = (
                 onChange={(e) => setSourceDatabase(e.target.value)}
               />
               <SwapRightOutlined style={{ color: c.textMuted }} />
-              <Select
-                showSearch
-                optionFilterProp="label"
+              <AssetSelect
+                assets={dbAssets}
                 style={{ width: 250 }}
                 placeholder="选择目标数据库资产"
                 value={targetAssetId || undefined}
                 onChange={setTargetAssetId}
-                options={assetOptions}
               />
               <Input
                 style={{ width: 150 }}

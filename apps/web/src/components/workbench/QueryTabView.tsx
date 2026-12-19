@@ -1,61 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import {
-  Alert,
-  Button,
-  Checkbox,
-  Drawer,
-  Dropdown,
-  Empty,
-  Input,
-  Modal,
-  Popover,
-  Segmented,
-  Select,
-  Space,
-  Table,
-  Tabs,
-  Tag,
-  Tooltip,
-  Typography,
-  message
-} from 'antd';
+import { Alert, Button, Checkbox, Drawer, Dropdown, Empty, Input, Modal, Popover, Segmented, Select, Space, Statistic, Table, Tabs, Tag, Tooltip, Typography, message } from 'antd';
 import type { MenuProps, TabsProps } from 'antd';
-import {
-  ApartmentOutlined,
-  BarChartOutlined,
-  BookOutlined,
-  BugOutlined,
-  BulbOutlined,
-  CaretRightOutlined,
-  CloseOutlined,
-  CodeOutlined,
-  ColumnHeightOutlined,
-  ColumnWidthOutlined,
-  CompassOutlined,
-  CopyOutlined,
-  DatabaseOutlined,
-  DownloadOutlined,
-  ExpandOutlined,
-  EyeOutlined,
-  FilterOutlined,
-  FolderOpenOutlined,
-  FormatPainterOutlined,
-  HistoryOutlined,
-  LeftOutlined,
-  PushpinOutlined,
-  RetweetOutlined,
-  RightOutlined,
-  SafetyCertificateOutlined,
-  SaveOutlined,
-  SendOutlined,
-  SnippetsOutlined,
-  StopOutlined,
-  SwapOutlined,
-  SyncOutlined,
-  UnorderedListOutlined
-} from '@ant-design/icons';
-import { Statistic } from 'antd';
+import { ApartmentOutlined, BarChartOutlined, BookOutlined, BugOutlined, BulbOutlined, CaretRightOutlined, CloseOutlined, CodeOutlined, ColumnHeightOutlined, ColumnWidthOutlined, CompassOutlined, CopyOutlined, DatabaseOutlined, DownloadOutlined, ExpandOutlined, EyeOutlined, FilterOutlined, FolderOpenOutlined, FormatPainterOutlined, HistoryOutlined, LeftOutlined, PushpinOutlined, RetweetOutlined, RightOutlined, SafetyCertificateOutlined, SaveOutlined, SendOutlined, SnippetsOutlined, StopOutlined, SwapOutlined, SyncOutlined, ThunderboltOutlined, UnorderedListOutlined } from '@ant-design/icons';
 import { api } from '../../api/client';
 import { sqlLspClient } from '../../api/sqlLspClient';
 import { useApp } from '../../contexts/AppContext';
@@ -87,6 +34,7 @@ import { DbDriverIcon } from '../DbDriverIcon';
 import { EnvBadge } from '../EnvBadge';
 import { VirtualResultGrid } from '../VirtualResultGrid';
 import { CellInspectorDrawer } from './CellInspectorDrawer';
+import { InlineAiRewriteModal } from './InlineAiRewriteModal';
 import { ResultChartView } from './ResultChartView';
 import { VisualExplainView } from './VisualExplainView';
 import { saveQueryItem } from './queryLibraryStore';
@@ -207,6 +155,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
     objectCount: 0
   });
   const [jumpToLine, setJumpToLine] = useState<{ line: number; nonce: number } | null>(null);
+  const [inlineAiOpen, setInlineAiOpen] = useState(false);
 
   const [policyReport, setPolicyReport] = useState<PolicyCheckResponse | null>(null);
   const [policyModalOpen, setPolicyModalOpen] = useState(false);
@@ -1955,6 +1904,13 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
 
       {/* Editor */}
       <div
+        onKeyDownCapture={(e) => {
+          if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+            e.preventDefault();
+            e.stopPropagation();
+            setInlineAiOpen(true);
+          }
+        }}
         style={{
           flex: '1 1 0',
           minHeight: 96,
@@ -2032,6 +1988,11 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           )}
         </Space>
         <Space size={6} style={{ flexShrink: 0 }}>
+          <Tooltip title="选中 SQL 或全文内联 AI 改写 (⌘/Ctrl+K)">
+            <Button size="small" type="text" icon={<ThunderboltOutlined />} style={{ padding: '0 6px', height: 20, fontSize: 11.5 }} onClick={() => setInlineAiOpen(true)}>
+              AI 改写
+            </Button>
+          </Tooltip>
           <Typography.Text type="secondary" style={{ fontSize: 11, whiteSpace: 'nowrap' }}>
             {database || asset?.dbName || '-'} · {asset?.driverKey || 'sql'}
             {metadataStatus?.loading
@@ -2736,6 +2697,24 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           />
         </div>
       </Modal>
+
+      <InlineAiRewriteModal
+        open={inlineAiOpen}
+        onClose={() => setInlineAiOpen(false)}
+        asset={asset}
+        database={database}
+        schema={schema}
+        selectedSql={selectedSql}
+        fullSql={sql}
+        onApplySql={(rewritten, replaceSelection) => {
+          if (replaceSelection && selectedSql && sql.includes(selectedSql)) {
+            onChangeSql(sql.replace(selectedSql, rewritten));
+          } else {
+            onChangeSql(rewritten);
+          }
+          message.success('已应用 AI 改写 SQL');
+        }}
+      />
     </div>
   );
 };

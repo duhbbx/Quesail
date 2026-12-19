@@ -25,6 +25,7 @@ import {
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import type { ReleasePipeline, ReleaseStage } from '../../types/api';
+import { AssetSelect } from '../AssetSelect';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { EnvBadge } from '../EnvBadge';
 import { showErrorModal } from '../ErrorDialog';
@@ -326,9 +327,10 @@ export const ReleasePipelinePanel: React.FC<ReleasePipelinePanelProps> = ({ onOp
                       )
                     }
                   />
-                  <Select
+                  <AssetSelect
+                    assets={dbAssets}
+                    showEnvBadge
                     size="small"
-                    showSearch
                     style={{ width: 240 }}
                     value={st.assetId}
                     onChange={(assetId) => {
@@ -346,10 +348,6 @@ export const ReleasePipelinePanel: React.FC<ReleasePipelinePanelProps> = ({ onOp
                         )
                       );
                     }}
-                    options={dbAssets.map((a) => ({
-                      value: a.id,
-                      label: `[${a.envTier.toUpperCase()}] ${a.assetName}`
-                    }))}
                   />
                   <Input
                     size="small"

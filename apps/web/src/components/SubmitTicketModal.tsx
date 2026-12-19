@@ -38,8 +38,7 @@ import {
   normalizeCreateTicketKind
 } from '../utils/ticketKinds';
 import { CodeMirrorEditor, formatSqlQuick } from './CodeMirrorEditor';
-import { DbDriverIcon } from './DbDriverIcon';
-import { EnvBadge } from './EnvBadge';
+import { AssetSelect, filterTextOption } from './AssetSelect';
 import { showErrorModal } from './ErrorDialog';
 import { TicketObjectDiffCard } from './tickets/TicketObjectDiffCard';
 
@@ -479,9 +478,9 @@ export const SubmitTicketModal: React.FC = () => {
               />
             </Form.Item>
             <Form.Item label="目标资产" style={{ width: 340 }}>
-              <Select
-                showSearch
-                optionFilterProp="searchLabel"
+              <AssetSelect
+                assets={selectableAssets}
+                showEnvBadge
                 value={assetId || undefined}
                 onChange={(nextId) => {
                   const nextAsset = assets.find((a) => a.id === nextId);
@@ -493,19 +492,6 @@ export const SubmitTicketModal: React.FC = () => {
                   setObjectDiffsPreview(null);
                   setPrecheckAttempted(false);
                 }}
-                options={selectableAssets.map((a) => ({
-                  value: a.id,
-                  searchLabel: `${a.assetName} ${a.driverKey} ${a.envTier}`,
-                  label: (
-                    <Space size={6}>
-                      <DbDriverIcon driverKey={a.driverKey} assetKind={a.assetKind} size={14} />
-                      <EnvBadge env={a.envTier} />
-                      <span>
-                        {a.assetName} ({a.driverKey})
-                      </span>
-                    </Space>
-                  )
-                }))}
               />
             </Form.Item>
           </Space>
@@ -518,6 +504,7 @@ export const SubmitTicketModal: React.FC = () => {
                 loading={schemaLoading}
                 placeholder="选择或输入数据库"
                 value={database || undefined}
+                filterOption={filterTextOption}
                 onSearch={setDbSearch}
                 onChange={(val) => {
                   setDatabase(val || '');
@@ -539,6 +526,7 @@ export const SubmitTicketModal: React.FC = () => {
                   loading={schemaLoading}
                   placeholder="选择或输入 Schema"
                   value={schema || undefined}
+                  filterOption={filterTextOption}
                   onSearch={setSchemaSearch}
                   onChange={(val) => {
                     setSchema(val || '');

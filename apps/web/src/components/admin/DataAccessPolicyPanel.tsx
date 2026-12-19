@@ -20,6 +20,7 @@ import {
 import { DeleteOutlined, EditOutlined, LockOutlined, PlusOutlined } from '@ant-design/icons';
 import { api } from '../../api/client';
 import type { AssetItem, DataAccessPolicy, RoleItem, UserItem } from '../../types/api';
+import { AssetSelect } from '../AssetSelect';
 import { showErrorModal } from '../ErrorDialog';
 
 interface DataAccessPolicyPanelProps {
@@ -306,13 +307,13 @@ export const DataAccessPolicyPanel: React.FC<DataAccessPolicyPanelProps> = ({
           <Row gutter={12}>
             <Col span={12}>
               <Form.Item label="目标数据库资产 (留空表示全部)">
-                <Select
+                <AssetSelect
+                  assets={dbAssets}
                   allowClear
-                  showSearch
+                  showEnv={false}
                   placeholder="全部资产"
                   value={assetId || undefined}
                   onChange={(v) => setAssetId(v || '')}
-                  options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.driverKey})` }))}
                 />
               </Form.Item>
             </Col>

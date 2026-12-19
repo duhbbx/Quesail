@@ -19,6 +19,7 @@ import { DeleteOutlined, PlusOutlined, ReloadOutlined, SafetyCertificateOutlined
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, EnvTier, UserAssetGrant, UserItem } from '../../types/api';
+import { AssetSelect, filterTextOption } from '../AssetSelect';
 import { DbDriverIcon } from '../DbDriverIcon';
 import { EnvBadge } from '../EnvBadge';
 import { showErrorModal } from '../ErrorDialog';
@@ -202,14 +203,10 @@ export const UserGrantsDrawer: React.FC<UserGrantsDrawerProps> = ({ user, assets
                 rules={[{ required: true, message: '请选择数据源或主机资产' }]}
                 style={{ width: 260 }}
               >
-                <Select
-                  showSearch
-                  optionFilterProp="label"
+                <AssetSelect
+                  assets={assets}
+                  showEnvBadge
                   placeholder="选择连接资产"
-                  options={assets.map((a) => ({
-                    value: a.id,
-                    label: `[${a.envTier.toUpperCase()}] ${a.assetName} (${a.driverKey})`
-                  }))}
                 />
               </Form.Item>
 
@@ -221,6 +218,7 @@ export const UserGrantsDrawer: React.FC<UserGrantsDrawerProps> = ({ user, assets
               >
                 <AutoComplete
                   placeholder="* 或输入库名"
+                  filterOption={filterTextOption}
                   options={[
                     { value: '*', label: '*（全部数据库）' },
                     ...dbChoices.map((d) => ({ value: d, label: d }))
@@ -236,6 +234,7 @@ export const UserGrantsDrawer: React.FC<UserGrantsDrawerProps> = ({ user, assets
               >
                 <AutoComplete
                   placeholder="* 或输入 Schema"
+                  filterOption={filterTextOption}
                   options={[
                     { value: '*', label: '*（全部 Schema）' },
                     ...schemaChoices.map((s) => ({ value: s, label: s }))

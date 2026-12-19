@@ -31,6 +31,7 @@ import {
 } from '@ant-design/icons';
 import { api } from '../../api/client';
 import { realtimeEvents } from '../../api/realtime';
+import { AssetSelect } from '../AssetSelect';
 import { showErrorModal } from '../ErrorDialog';
 import { ProdWatermarkGuard } from '../ProdWatermarkGuard';
 import type {
@@ -230,18 +231,12 @@ export const OnlineDdlTabView: React.FC<Props> = ({
               <Space orientation="vertical" size={10} style={{ width: '100%' }}>
                 <Row gutter={8}>
                   <Col span={14}>
-                    <Select
-                      showSearch
+                    <AssetSelect
+                      assets={dbAssets}
                       style={{ width: '100%' }}
-                      popupMatchSelectWidth={false}
                       placeholder="选择数据库资产"
                       value={assetId || undefined}
                       onChange={setAssetId}
-                      optionFilterProp="label"
-                      options={dbAssets.map((a) => ({
-                        value: a.id,
-                        label: `${a.assetName} (${a.driverKey} / ${a.envTier})`
-                      }))}
                     />
                   </Col>
                   <Col span={10}>

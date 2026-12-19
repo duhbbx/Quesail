@@ -133,6 +133,7 @@ type aiContextMeta struct {
 	Dialect       string `json:"dialect"`
 	AutoEnriched  bool   `json:"autoEnriched"`
 	RedactedCount int    `json:"redactedCount,omitempty"`
+	RAGMatches    int    `json:"ragMatches,omitempty"`
 }
 
 var (

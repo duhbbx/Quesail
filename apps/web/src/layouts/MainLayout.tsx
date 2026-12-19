@@ -113,7 +113,10 @@ export const MainLayout: React.FC = () => {
   }, [location.pathname, navItems]);
 
   const isWorkbenchRoute = location.pathname === '/';
-  const isFullBleedRoute = isWorkbenchRoute || location.pathname.startsWith('/admin');
+  const isFullBleedRoute =
+    isWorkbenchRoute ||
+    location.pathname.startsWith('/admin') ||
+    location.pathname.startsWith('/diagnostics');
 
   useEffect(() => {
     const onOpenTicket = (ev: Event) => {

@@ -30,6 +30,7 @@ import {
   ScanOutlined
 } from '@ant-design/icons';
 import { api } from '../../api/client';
+import { AssetSelect } from '../AssetSelect';
 import { showErrorModal } from '../ErrorDialog';
 import type { AssetItem, PiiAutoScanConfig, RoleItem, SensitiveColumnTag } from '../../types/api';
 
@@ -382,18 +383,12 @@ export const SensitiveDataPanel: React.FC<Props> = ({ assets, roles }) => {
 
       <Card size="small" title="一键敏感字段发现扫描">
         <Space wrap size={10}>
-          <Select
-            showSearch
+          <AssetSelect
+            assets={dbAssets}
             style={{ width: 260 }}
-            popupMatchSelectWidth={false}
             placeholder="选择数据库资产"
             value={scanAssetId || undefined}
             onChange={(v) => setScanAssetId(v)}
-            optionFilterProp="label"
-            options={dbAssets.map((a) => ({
-              value: a.id,
-              label: `${a.assetName} (${a.driverKey} / ${a.envTier})`
-            }))}
           />
           <Input
             style={{ width: 160 }}
@@ -459,14 +454,14 @@ export const SensitiveDataPanel: React.FC<Props> = ({ assets, roles }) => {
                 ]}
               />
             </Space>
-            <Select
+            <AssetSelect<string[]>
+              assets={dbAssets}
               mode="multiple"
               allowClear
               style={{ minWidth: 240, maxWidth: 420 }}
               placeholder="目标 SQL 数据源（留空为全部）"
               value={scheduleCfg.assetIds}
               onChange={(vals) => setScheduleCfg((c) => ({ ...c, assetIds: vals }))}
-              options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.envTier})` }))}
             />
             <Space size={6}>
               <Typography.Text style={{ fontSize: 12 }}>每表采样</Typography.Text>
@@ -506,16 +501,13 @@ export const SensitiveDataPanel: React.FC<Props> = ({ assets, roles }) => {
         title="敏感字段策略台账"
         extra={
           <Space wrap size={8}>
-            <Select
+            <AssetSelect
+              assets={dbAssets}
               allowClear
-              showSearch
               style={{ width: 190 }}
-              popupMatchSelectWidth={false}
               placeholder="按数据源筛选"
               value={filterAssetId || undefined}
               onChange={(v) => setFilterAssetId(v || '')}
-              optionFilterProp="label"
-              options={dbAssets.map((a) => ({ value: a.id, label: a.assetName }))}
             />
             <Select
               allowClear
@@ -675,12 +667,7 @@ export const SensitiveDataPanel: React.FC<Props> = ({ assets, roles }) => {
       >
         <Form form={form} layout="vertical">
           <Form.Item name="assetId" label="数据源" rules={[{ required: true, message: '请选择数据源' }]}>
-            <Select
-              showSearch
-              disabled={Boolean(editingTag)}
-              optionFilterProp="label"
-              options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.envTier})` }))}
-            />
+            <AssetSelect assets={dbAssets} disabled={Boolean(editingTag)} />
           </Form.Item>
           <Row gutter={12}>
             <Col span={12}>

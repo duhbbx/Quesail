@@ -55,6 +55,7 @@ import type {
   SshCmdRule,
   TerminalColorPreset
 } from '../../types/api';
+import { AssetSelect } from '../AssetSelect';
 import { ProdWatermarkGuard } from '../ProdWatermarkGuard';
 import { EnvBadge } from '../EnvBadge';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
@@ -651,7 +652,11 @@ export const SshOpsTabView: React.FC<SshOpsTabViewProps> = ({ initialAssetId }) 
           }}
         >
           <Space wrap size={8}>
-            <Select
+            <AssetSelect
+              assets={sshAssets}
+              showEnv={false}
+              showDriver={false}
+              showHost
               size="small"
               style={{ width: 240 }}
               value={selectedAsset?.id}
@@ -664,10 +669,6 @@ export const SshOpsTabView: React.FC<SshOpsTabViewProps> = ({ initialAssetId }) 
                   setActiveSshTab(key);
                 }
               }}
-              options={sshAssets.map((a) => ({
-                value: a.id,
-                label: `${a.assetName} (${a.host})`
-              }))}
             />
             {selectedAsset && <EnvBadge env={selectedAsset.envTier} />}
             <Tag color={isRecordingOn ? 'red' : 'default'} style={{ margin: 0 }}>
@@ -1074,16 +1075,15 @@ export const SshOpsTabView: React.FC<SshOpsTabViewProps> = ({ initialAssetId }) 
         onClose={() => setBatchDrawerOpen(false)}
       >
         <Space direction="vertical" style={{ width: '100%' }} size={12}>
-          <Select
+          <AssetSelect<string[]>
+            assets={sshAssets}
+            showDriver={false}
+            showHost
             mode="multiple"
             style={{ width: '100%' }}
             placeholder="选择目标 SSH 主机资产（支持多选）"
             value={batchAssetIds}
             onChange={setBatchAssetIds}
-            options={sshAssets.map((a) => ({
-              value: a.id,
-              label: `[${a.envTier.toUpperCase()}] ${a.assetName} (${a.host})`
-            }))}
           />
           <Input.TextArea
             rows={3}

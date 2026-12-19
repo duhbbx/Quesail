@@ -50,6 +50,7 @@ import type {
 } from '../../types/api';
 import { canWriteAssetDirectly, resolveEngineProfile } from '../../utils/engineProfiles';
 import { formatQualifiedSqlName, quoteSqlIdentifier } from '../../utils/sqlIdentifiers';
+import { AssetSelect } from '../AssetSelect';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { EnvBadge } from '../EnvBadge';
 import { showErrorModal } from '../ErrorDialog';
@@ -707,8 +708,10 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
                   }}
                 >
                   <Space wrap size={8}>
-                    <Select
-                      size="small" showSearch optionFilterProp="label" popupMatchSelectWidth={false} style={{ width: 240 }}
+                    <AssetSelect
+                      assets={sqlAssets}
+                      showEnv={false}
+                      size="small" style={{ width: 240 }}
                       value={depAssetId || undefined} placeholder="选择 SQL 数据源"
                       onChange={(id) => {
                         setDepAssetId(id);
@@ -717,7 +720,6 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
                         setDepDatabase(nextDb);
                         void loadDependencies(id, nextDb);
                       }}
-                      options={sqlAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.driverKey})` }))}
                     />
                     {depAsset && <EnvBadge env={depAsset.envTier} />}
                     <Input
@@ -905,11 +907,7 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
                     border: `1px solid ${c.borderSubtle}`
                   }}
                 >
-                  <Select
-                    size="small" showSearch optionFilterProp="label" popupMatchSelectWidth={false} style={{ width: 220 }}
-                    value={archAsset?.id} onChange={setArchAssetId} placeholder="选择 SQL 数据源"
-                    options={sqlAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.driverKey})` }))}
-                  />
+                  <AssetSelect assets={sqlAssets} showEnv={false} size="small" style={{ width: 220 }} value={archAsset?.id} onChange={setArchAssetId} placeholder="选择 SQL 数据源" />
                   <Select
                     size="small"
                     showSearch
@@ -1174,10 +1172,9 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
       >
         <Space direction="vertical" style={{ width: '100%' }} size={10}>
           <Space wrap style={{ width: '100%' }}>
-            <Select
-              showSearch
-              optionFilterProp="label"
-              popupMatchSelectWidth={false}
+            <AssetSelect
+              assets={dbAssets}
+              showEnv={false}
               style={{ width: 240 }}
               value={exportAssetId}
               onChange={(id) => {
@@ -1185,7 +1182,6 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
                 const a = dbAssets.find((x) => x.id === id);
                 if (a?.dbName) setExportDatabase(a.dbName);
               }}
-              options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.driverKey})` }))}
             />
             <Input
               style={{ width: 180 }}
@@ -1243,7 +1239,7 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
           </Form.Item>
           <Space style={{ width: '100%' }} size={12}>
             <Form.Item name="assetId" label="数据源" rules={[{ required: true }]} style={{ width: 240 }}>
-              <Select options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.driverKey})` }))} />
+              <AssetSelect assets={dbAssets} showEnv={false} />
             </Form.Item>
             <Form.Item name="database" label="Database" style={{ width: 170 }}>
               <Input />

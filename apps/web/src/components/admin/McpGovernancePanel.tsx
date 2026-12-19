@@ -1,31 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import {
-  Alert,
-  Button,
-  Card,
-  Form,
-  Input,
-  InputNumber,
-  Modal,
-  Popconfirm,
-  Select,
-  Space,
-  Switch,
-  Table,
-  Tabs,
-  Tag,
-  Typography,
-  message
-} from 'antd';
-import {
-  ApiOutlined,
-  CopyOutlined,
-  DeleteOutlined,
-  KeyOutlined,
-  ReloadOutlined,
-  SafetyCertificateOutlined,
-  SaveOutlined
-} from '@ant-design/icons';
+import { Alert, Button, Card, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Switch, Table, Tabs, Tag, Typography, message } from 'antd';
+import { ApiOutlined, CopyOutlined, DeleteOutlined, KeyOutlined, ReloadOutlined, SafetyCertificateOutlined, SaveOutlined } from '@ant-design/icons';
+import { api } from '../../api/client';
 import {
   aiMcpApi,
   type MCPAuditItem,
@@ -38,7 +14,8 @@ import {
   type MCPToolAdminItem
 } from '../../api/aiMcpClient';
 import { useApp } from '../../contexts/AppContext';
-import type { AssetItem, UserItem } from '../../types/api';
+import type { AssetItem, NotificationChannel, UserItem } from '../../types/api';
+import { AssetSelect } from '../AssetSelect';
 import { EnvBadge } from '../EnvBadge';
 import { showErrorModal } from '../ErrorDialog';
 import { McpPlaygroundTab } from './McpPlaygroundTab';
@@ -122,6 +99,7 @@ export const McpGovernancePanel: React.FC<McpGovernancePanelProps> = ({ assets, 
   const [scopeDbList, setScopeDbList] = useState<string[]>([]);
   const [scopeLoading, setScopeLoading] = useState(false);
   const [scopeNewDb, setScopeNewDb] = useState('');
+  const [channels, setChannels] = useState<NotificationChannel[]>([]);
 
   const dbAssets = assets.filter((a) => a.assetKind === 'database');
 
@@ -141,6 +119,7 @@ export const McpGovernancePanel: React.FC<McpGovernancePanelProps> = ({ assets, 
       setTokens(tokRes.items || []);
       setAudits(audRes.items || []);
       setSnippets(snipRes);
+      api.listNotificationChannels().then((r) => setChannels(r.items || [])).catch(() => {});
     } catch (err) {
       showErrorModal({ key: 'mcp-gov-load', title: '加载 MCP 与连接权限策略失败', error: err });
     } finally {
@@ -214,13 +193,19 @@ export const McpGovernancePanel: React.FC<McpGovernancePanelProps> = ({ assets, 
 
   const handleCreateToken = async () => {
     const vals = await tokenForm.validateFields();
+    const cidrs = String(vals.allowedCidrsText || '')
+      .split(/[\s,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
     try {
       const res = await aiMcpApi.createMcpToken({
         name: vals.name,
         userId: vals.userId || undefined,
         maxPermission: vals.maxPermission,
         allowedAssetIds: vals.allowedAssetIds || [],
-        expireDays: Number(vals.expireDays ?? 30)
+        expireDays: Number(vals.expireDays ?? 30),
+        allowedCidrs: cidrs,
+        rateLimitRpm: Number(vals.rateLimitRpm || 0)
       });
       setCreatedTokenPlain(res.token);
       setCreatedTokenSnippets(res.snippets || null);
@@ -342,6 +327,23 @@ export const McpGovernancePanel: React.FC<McpGovernancePanelProps> = ({ assets, 
                       <span>最长天数</span>
                       <InputNumber size="small" min={1} max={365} style={{ width: 72 }} value={policy.selfTokenMaxDays ?? 30} onChange={(v) => setPolicy((p) => ({ ...p, selfTokenMaxDays: Number(v || 30) }))} />
                     </Space>
+                    <Space size={6}>
+                      <span>高危告警通知渠道</span>
+                      <Select
+                        size="small" allowClear placeholder="不启用告警推送" style={{ width: 170 }}
+                        value={policy.alertChannelId || undefined}
+                        onChange={(v) => setPolicy((p) => ({ ...p, alertChannelId: v || '' }))}
+                        options={channels.filter((ch) => ch.isEnabled).map((ch) => ({ value: ch.id, label: `${ch.name} (${ch.kind})` }))}
+                      />
+                    </Space>
+                    <Space size={6}>
+                      <span>拦截告警</span>
+                      <Switch size="small" checked={Boolean(policy.alertOnDenied)} onChange={(v) => setPolicy((p) => ({ ...p, alertOnDenied: v }))} />
+                    </Space>
+                    <Space size={6}>
+                      <span>生产提案告警</span>
+                      <Switch size="small" checked={Boolean(policy.alertOnProdPropose)} onChange={(v) => setPolicy((p) => ({ ...p, alertOnProdPropose: v }))} />
+                    </Space>
                   </Space>
 
                   {createdTokenPlain && (
@@ -396,27 +398,54 @@ export const McpGovernancePanel: React.FC<McpGovernancePanelProps> = ({ assets, 
                           )
                       },
                       {
+                        title: '安全约束',
+                        render: (_: unknown, r: MCPTokenItem) => (
+                          <Space size={4} wrap>
+                            {r.allowedCidrs && r.allowedCidrs.length > 0 ? (
+                              <Tag color="cyan" style={{ margin: 0 }}>CIDR: {r.allowedCidrs.join(',')}</Tag>
+                            ) : (
+                              <Tag style={{ margin: 0 }}>不限 IP</Tag>
+                            )}
+                            {(r.rateLimitRpm ?? 0) > 0 && (
+                              <Tag color="gold" style={{ margin: 0 }}>{r.rateLimitRpm} RPM</Tag>
+                            )}
+                          </Space>
+                        )
+                      },
+                      {
                         title: '最近调用',
                         dataIndex: 'lastUsedMs',
                         render: (ms: number) => (ms > 0 ? new Date(ms).toLocaleString() : '未使用')
                       },
                       {
                         title: '操作',
-                        width: 90,
+                        width: 140,
                         render: (_: unknown, r: MCPTokenItem) =>
                           !r.revoked && (
-                            <Popconfirm
-                              title={`确认吊销令牌「${r.name}」？`}
-                              onConfirm={async () => {
-                                await aiMcpApi.revokeMcpToken(r.id);
-                                message.success('令牌已吊销');
-                                await loadAll();
-                              }}
-                            >
-                              <Button size="small" danger>
-                                吊销
-                              </Button>
-                            </Popconfirm>
+                            <Space size={4}>
+                              <Popconfirm
+                                title={`确认轮换令牌「${r.name}」？旧密钥将立即失效`}
+                                onConfirm={async () => {
+                                  const res = await aiMcpApi.rotateMcpToken(r.id);
+                                  setCreatedTokenPlain(res.token);
+                                  setCreatedTokenSnippets(res.snippets || null);
+                                  message.success('已轮换令牌并生成新密钥');
+                                  await loadAll();
+                                }}
+                              >
+                                <Button size="small">轮换</Button>
+                              </Popconfirm>
+                              <Popconfirm
+                                title={`确认吊销令牌「${r.name}」？`}
+                                onConfirm={async () => {
+                                  await aiMcpApi.revokeMcpToken(r.id);
+                                  message.success('令牌已吊销');
+                                  await loadAll();
+                                }}
+                              >
+                                <Button size="small" danger>吊销</Button>
+                              </Popconfirm>
+                            </Space>
                           )
                       }
                     ]}
@@ -809,12 +838,20 @@ export const McpGovernancePanel: React.FC<McpGovernancePanelProps> = ({ assets, 
             </Form.Item>
           </div>
           <Form.Item name="allowedAssetIds" label="限定可访问连接（留空遵循用户与策略范围）">
-            <Select
+            <AssetSelect<string[]>
+              assets={dbAssets}
               mode="multiple"
               allowClear
-              options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.envTier})` }))}
             />
           </Form.Item>
+          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 12 }}>
+            <Form.Item name="allowedCidrsText" label="IP / CIDR 白名单（逗号分隔，留空不限）">
+              <Input placeholder="例如：127.0.0.1/32, 10.0.0.0/8" />
+            </Form.Item>
+            <Form.Item name="rateLimitRpm" label="限流上限 (RPM，0 不限)">
+              <InputNumber min={0} max={10000} style={{ width: '100%' }} />
+            </Form.Item>
+          </div>
         </Form>
       </Modal>
 
