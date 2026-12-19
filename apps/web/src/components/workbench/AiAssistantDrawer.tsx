@@ -1,21 +1,16 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Button, Collapse, Form, Input, InputNumber, Segmented, Select, Space, Tag, Tooltip, Typography, message } from 'antd';
+import { Button, Collapse, Form, Input, InputNumber, Select, Space, Tag, Tooltip, Typography, message } from 'antd';
 import {
-  BugOutlined,
   ClearOutlined,
   CloseOutlined,
   CodeOutlined,
   DeleteOutlined,
   DiffOutlined,
-  InfoCircleOutlined,
   PlusOutlined,
   RobotOutlined,
   SafetyCertificateOutlined,
-  SendOutlined,
-  SettingOutlined,
-  StopOutlined,
-  ThunderboltOutlined
+  SettingOutlined
 } from '@ant-design/icons';
 import { api } from '../../api/client';
 import {
@@ -30,6 +25,7 @@ import { useApp } from '../../contexts/AppContext';
 import type { AiChatRequest, AssetItem } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { showErrorModal } from '../ErrorDialog';
+import { AiComposerBox, type AiAttachedFile, type AiComposerOperation } from './AiComposerBox';
 import { AiMessageRenderer, SqlDiffPreview } from './AiMessageRenderer';
 
 interface ChatMsg {
@@ -109,7 +105,11 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   const [sessions, setSessions] = useState<AIChatSessionItem[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>('');
   const [pinnedTables, setPinnedTables] = useState<string[]>([]);
-  const [assistantMode, setAssistantMode] = useState<'chat' | 'agent'>('chat');
+  const [composerOp, setComposerOp] = useState<AiComposerOperation>('ask/auto');
+  const [includeCurrentSql, setIncludeCurrentSql] = useState(true);
+  const [includeSchema, setIncludeSchema] = useState(true);
+  const [attachedFile, setAttachedFile] = useState<AiAttachedFile | null>(null);
+  const assistantMode: 'chat' | 'agent' = composerOp.startsWith('agent/') ? 'agent' : 'chat';
   const abortRef = useRef<AbortController | null>(null);
   const lastActionIdRef = useRef<number | null>(null);
   const messagesRef = useRef<ChatMsg[]>(messages);
@@ -131,9 +131,11 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
 
   const estContextTokens = React.useMemo(() => {
     const histLen = messages.reduce((sum, m) => sum + m.text.length, 0);
-    const totalChars = (currentSql || '').length + (schemaSummary || '').length + histLen + prompt.length;
-    return Math.ceil(totalChars / 3);
-  }, [currentSql, schemaSummary, messages, prompt]);
+    const sqlLen = includeCurrentSql ? (currentSql || '').length : 0;
+    const schemaLen = includeSchema ? (schemaSummary || '').length : 0;
+    const fileLen = attachedFile ? attachedFile.size : 0;
+    return Math.ceil((sqlLen + schemaLen + fileLen + histLen + prompt.length) / 3);
+  }, [currentSql, schemaSummary, messages, prompt, includeCurrentSql, includeSchema, attachedFile]);
 
   const refreshSessions = useCallback(async () => {
     try {
@@ -215,8 +217,9 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
       const ac = new AbortController();
       abortRef.current = ac;
       setLoading(true);
-      const effectivePrompt =
-        pinnedTables.length > 0 ? `[引用对象: ${pinnedTables.map((t) => `@${t}`).join(', ')}]\n${displayLabel}` : displayLabel;
+      const filePrefix = attachedFile ? `[附加文件: ${attachedFile.name}]\n${attachedFile.content}\n\n` : '';
+      const tablePrefix = pinnedTables.length > 0 ? `[引用对象: ${pinnedTables.map((t) => `@${t}`).join(', ')}]\n` : '';
+      const effectivePrompt = `${filePrefix}${tablePrefix}${displayLabel}`;
       try {
         const reqPayload = {
           assetId: asset?.id,
@@ -224,11 +227,11 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
           schema,
           mode,
           prompt: effectivePrompt,
-          currentSql: override?.sql ?? currentSql,
+          currentSql: override?.sql ?? (includeCurrentSql ? currentSql : ''),
           errorText: override?.errorText,
-          schemaSummary,
+          schemaSummary: includeSchema ? schemaSummary : '',
           history: recentHistory,
-          autoFetchContext: true,
+          autoFetchContext: includeSchema,
           modelId: selectedModelId || undefined
         };
         const streamHandlers = {
@@ -317,7 +320,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
         setLoading(false);
       }
     },
-    [activeSessionId, asset, assistantMode, currentSql, database, pinnedTables, prompt, providerName, refreshSessions, schema, schemaSummary, selectedModelId]
+    [activeSessionId, asset, assistantMode, attachedFile, currentSql, database, includeCurrentSql, includeSchema, pinnedTables, prompt, providerName, refreshSessions, schema, schemaSummary, selectedModelId]
   );
 
   useEffect(() => {
@@ -422,19 +425,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
           overflow: 'hidden'
         }}
       >
-        {/* Mode Switch & Session Selector */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexShrink: 0 }}>
-          <Segmented
-            size="small"
-            value={assistantMode}
-            onChange={(v) => setAssistantMode(v as 'chat' | 'agent')}
-            options={[
-              { value: 'chat', label: '对话模式' },
-              { value: 'agent', label: 'Agent 模式' }
-            ]}
-          />
-          <Tag style={{ margin: 0, fontSize: 10.5, flexShrink: 0 }}>约 {estContextTokens} tokens</Tag>
-        </div>
+        {/* Session Selector */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
           <Select
             size="small"
@@ -466,6 +457,12 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
               setMessages([INITIAL_WELCOME]);
             }}
           />
+          <Button
+            size="small"
+            icon={<ClearOutlined />}
+            title="清空对话"
+            onClick={() => setMessages([INITIAL_WELCOME])}
+          />
           {activeSessionId && (
             <Button
               size="small"
@@ -481,41 +478,6 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
             />
           )}
         </div>
-
-        {availableTables.length > 0 && (
-          <Select
-            size="small"
-            mode="multiple"
-            allowClear
-            style={{ width: '100%', flexShrink: 0 }}
-            placeholder="@引用表结构（可选，精准聚焦目标表）"
-            value={pinnedTables}
-            onChange={setPinnedTables}
-            options={availableTables.map((t) => ({ value: t, label: `@${t}` }))}
-          />
-        )}
-
-        {availableModels.length > 0 && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-            <Typography.Text type="secondary" style={{ fontSize: 12, flexShrink: 0 }}>
-              当前模型
-            </Typography.Text>
-            <Select
-              size="small"
-              style={{ flex: 1, minWidth: 0 }}
-              value={selectedModelId || undefined}
-              onChange={(id) => {
-                setSelectedModelId(id);
-                const found = availableModels.find((m) => m.id === id);
-                if (found) setProviderName(found.name || found.model);
-              }}
-              options={availableModels.map((m) => ({
-                value: m.id,
-                label: `${m.name} (${m.model})${m.isDefault ? ' · 默认' : ''}`
-              }))}
-            />
-          </div>
-        )}
         {canConfigure && showConfig && (
           <div
             style={{
@@ -553,26 +515,6 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
             </Form>
           </div>
         )}
-
-        {/* Quick Copilot Actions */}
-        <Space wrap size={6}>
-          <Button size="small" icon={<ThunderboltOutlined />} onClick={() => void sendRequest('optimize')}>
-            SQL 审查优化
-          </Button>
-          <Button size="small" icon={<InfoCircleOutlined />} onClick={() => void sendRequest('explain')}>
-            解释当前 SQL
-          </Button>
-          <Button size="small" icon={<BugOutlined />} onClick={() => void sendRequest('fix_error')}>
-            诊断修复
-          </Button>
-          <Button
-            size="small"
-            icon={<ClearOutlined />}
-            onClick={() => setMessages([INITIAL_WELCOME])}
-          >
-            清空对话
-          </Button>
-        </Space>
 
         {/* Chat History */}
         <div style={{ flex: 1, minHeight: 0, overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -788,43 +730,51 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
           ))}
         </div>
 
-        {/* Prompt Composer */}
-        <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-          <Input.TextArea
-            rows={2}
-            placeholder="描述需求（如：按天统计 orders 表金额最高的客户 Top 10）"
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                e.preventDefault();
-                void sendRequest('generate_sql');
-              }
-            }}
-          />
-          {loading ? (
-            <Button
-              danger
-              icon={<StopOutlined />}
-              onClick={() => abortRef.current?.abort()}
-              style={{ height: 'auto' }}
-            >
-              停止生成
-            </Button>
-          ) : (
-            <Button
-              type="primary"
-              icon={<SendOutlined />}
-              onClick={() => void sendRequest('generate_sql')}
-              style={{ height: 'auto' }}
-            >
-              发送
-            </Button>
-          )}
-        </div>
-        <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-          当前上下文：{asset?.assetName || '未选连接'} ({asset?.driverKey || 'sql'}) · ⌘/Ctrl+Enter 发送
-        </Typography.Text>
+        {/* Desktop-aligned Prompt Composer */}
+        <AiComposerBox
+          asset={asset}
+          database={database}
+          schema={schema}
+          prompt={prompt}
+          onChangePrompt={setPrompt}
+          loading={loading}
+          operation={composerOp}
+          onChangeOperation={setComposerOp}
+          availableTables={availableTables}
+          pinnedTables={pinnedTables}
+          onChangePinnedTables={setPinnedTables}
+          includeCurrentSql={includeCurrentSql}
+          onToggleIncludeCurrentSql={setIncludeCurrentSql}
+          includeSchema={includeSchema}
+          onToggleIncludeSchema={setIncludeSchema}
+          attachedFile={attachedFile}
+          onChangeAttachedFile={setAttachedFile}
+          currentSqlLength={(currentSql || '').length}
+          estContextTokens={estContextTokens}
+          availableModels={availableModels}
+          selectedModelId={selectedModelId}
+          onChangeModelId={(id) => {
+            setSelectedModelId(id);
+            const found = availableModels.find((m) => m.id === id);
+            if (found) setProviderName(found.name || found.model);
+          }}
+          providerName={providerName}
+          canConfigure={canConfigure}
+          onManageModels={() => navigate('/admin', { state: { tab: 'ai-models' } })}
+          onSend={() => {
+            const reqMode: AiChatRequest['mode'] =
+              composerOp === 'ask/explain'
+                ? 'explain'
+                : composerOp === 'ask/optimize'
+                ? 'optimize'
+                : composerOp === 'ask/fix'
+                ? 'fix_error'
+                : 'generate_sql';
+            void sendRequest(reqMode);
+          }}
+          onStop={() => abortRef.current?.abort()}
+          onQuickAction={(mode) => void sendRequest(mode)}
+        />
       </div>
     </div>
   );
