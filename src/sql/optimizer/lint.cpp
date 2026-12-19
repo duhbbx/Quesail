@@ -1,3 +1,4 @@
+#include "lint_internal.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
 #include "quesail/sql/optimizer/procedural_flow.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
@@ -1938,21 +1939,20 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
 
   // QSQL041-QSQL044: Procedural CFG / dataflow rules for PL/pgSQL, PL/SQL, T-SQL, MySQL, DMPL
   {
-    std::vector<Token> headTokens;
-    headTokens.reserve(16);
+    std::vector<Token> headTokens; headTokens.reserve(16);
     for (const auto &tk : compilation.tokens) {
       if (tk.kind == TokenKind::Comment) continue;
       headTokens.push_back(tk);
       if (tk.kind == TokenKind::End || headTokens.size() >= 16) break;
     }
-    if (!headTokens.empty() &&
-        compiler::isRoutineStart(dialect, headTokens, 0, compilation.options)) {
-      for (auto &pd : analyzeProceduralSql(dialect, source, compilation.options, catalog, names, options)) {
-        emit(std::move(pd));
-      }
-    }
+    if (!headTokens.empty() && compiler::isRoutineStart(dialect, headTokens, 0, compilation.options))
+      for (auto &pd : analyzeProceduralSql(dialect, source, compilation.options, catalog, names, options)) emit(std::move(pd));
   }
-
+  {
+    std::vector<Diagnostic> optDiags;
+    collectOptimizerRewriteQuickFixes(dialect, source, compilation, catalog, names, optDiags);
+    for (auto &od : optDiags) emit(std::move(od));
+  }
   return out;
 }
 

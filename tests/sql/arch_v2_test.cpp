@@ -6,6 +6,7 @@
 #include "quesail/sql/optimizer/interpreter.hpp"
 #include "quesail/sql/optimizer/ir_conversion.hpp"
 #include "quesail/sql/optimizer/ir_rel_to_sql.hpp"
+#include "quesail/sql/optimizer/lint.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/plan_sql.hpp"
 #include "quesail/sql/optimizer/procedural_flow.hpp"
@@ -678,6 +679,31 @@ void testUnnestScalarProjection() {
   }
 }
 
+void testOptimizerRewriteQuickFix() {
+  const auto cat = makeSubqueryCatalog();
+  const std::string sql =
+      "SELECT u.id, (SELECT MAX(o.amount) FROM public.orders o WHERE o.user_id = u.id) AS max_amt FROM public.users u;";
+  const sc::NameResolutionContext ns{"app", "public", sc::Dialect::PostgreSQL};
+  const auto comp = sc::compile(sc::Dialect::PostgreSQL, sql, {}, &cat, ns);
+  check(comp && comp->ok(), "QSQL049 quick-fix compile fixture failed");
+  const auto diags = opt::lintSql(sc::Dialect::PostgreSQL, sql, *comp, &cat, ns);
+  bool sawRewriteFix = false;
+  for (const auto &d : diags) {
+    if (d.ruleId == "lint.optimizer_rewrite_available" && !d.quickFixes.empty() &&
+        !d.quickFixes.front().edits.empty()) {
+      const auto &repl = d.quickFixes.front().edits.front().replacement;
+      if (repl.find("LEFT JOIN") != std::string::npos) {
+        const auto recomp = sc::compile(sc::Dialect::PostgreSQL, repl, {}, &cat, ns);
+        check(recomp && recomp->ok(),
+              "QSQL049 quick-fix replacement SQL failed to re-compile: " + repl);
+        sawRewriteFix = true;
+      }
+    }
+  }
+  check(sawRewriteFix,
+        "lintSql must emit QSQL049 lint.optimizer_rewrite_available with compilable LEFT JOIN QuickFix");
+}
+
 } // namespace
 
 int main() {
@@ -694,6 +720,7 @@ int main() {
     testDeclarativeRelRuleEngine();
     testMarkJoinOrSubqueryDecorrelation();
     testUnnestScalarProjection();
+    testOptimizerRewriteQuickFix();
     std::cout << "PASS arch-v2: DialectSpec, Hash-Consed Rex & Equivalence, Multi-Block RelToSql, QueryGraph/LSP Early Cutoff, Hep Join Pushdown, Interpreter rexKeys, Procedural Rex CFG, Single-Track plan_sql, Declarative RelRule, MarkJoin OR, Scalar Projection Unnest\n";
     return 0;
   } catch (const std::exception &e) {

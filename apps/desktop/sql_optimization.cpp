@@ -6,6 +6,7 @@
 #include "editor.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/optimizer/ir_rel_to_sql.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/plan_compare.hpp"
 #include "quesail/sql/optimizer/plan_sql.hpp"
@@ -188,7 +189,16 @@ public:
           sc::GenerationOptions generation;
           generation.maxBytes=256*1024;
           generation.shouldStop=language.shouldStop;
-          auto preview=opt::generatePlanSql(result,planProfile,generation);
+          const opt::RelId previewRoot = result.heuristicRoot ? result.heuristicRoot : result.logical.root;
+          auto preview = opt::renderMultiBlockRelSql(result.logical, previewRoot, planProfile, generation);
+          bool flatValid = preview.ok() && !preview.sql.empty();
+          if (flatValid) {
+            auto checkFlat = sc::compile(request.dialect, preview.sql, language,
+                                         request.metadata ? &catalog : nullptr, request.context);
+            flatValid = checkFlat && checkFlat->ok();
+          }
+          if (!flatValid)
+            preview = opt::generatePlanSql(result, planProfile, generation);
           if (preview.ok()) {
             sc::FormatOptions format;
             format.language=language;
@@ -234,6 +244,8 @@ class Dialog final : public quesail::ui::Dialog {
   QStandardItemModel *statistics;
   QPlainTextEdit *report;
   SqlReadOnlyView *planSql=nullptr;
+  quesail::ui::Button *applyPlanSql = nullptr;
+  QString lastPlanSql_;
   QPlainTextEdit *liveExplainInput = nullptr;
   quesail::ui::Button *compareLiveBtn = nullptr;
   QLabel *liveCompareStatus = nullptr;
@@ -280,6 +292,9 @@ class Dialog final : public quesail::ui::Dialog {
       planSql->setSourceSql({});
       planSql->setPlaceholderText("分析后显示可生成的优化计划 SQL。");
     }
+    lastPlanSql_.clear();
+    if (applyPlanSql)
+      applyPlanSql->setEnabled(false);
     reportBytes.clear();
     status->setText(
         "更改后请重新分析。成本为通用相对单位，缺少统计时使用假设值。");
@@ -459,6 +474,10 @@ class Dialog final : public quesail::ui::Dialog {
     tree(baseline, result.baseline, result.weights);
     if (planSql) {
       planSql->setSourceSql(preview);
+      lastPlanSql_ = preview;
+      if (applyPlanSql)
+        applyPlanSql->setEnabled(!preview.trimmed().isEmpty() &&
+                                 preview.trimmed() != source->toPlainText().trimmed());
       if (!previewError.isEmpty())
         planSql->setPlaceholderText(quesail::trText(QStringLiteral("该逻辑计划暂时无法生成目标方言 SQL。\n%1")).arg(previewError));
     }
@@ -505,13 +524,16 @@ class Dialog final : public quesail::ui::Dialog {
     for (const auto &r : result.rules) {
       if (rules->count() >= 1000)
         break;
-      auto *item =
-          new QListWidgetItem(name(r.rule) + QString(" · %1 · %2 → %3")
-                                                 .arg(r.heuristic?QString("HEP"):QString("G%1").arg(r.group))
-                                                 .arg(r.before)
-                                                 .arg(r.after),
-                              rules);
-      item->setToolTip(quesail::trText(name(r.reason)));
+      const QString reasonText = quesail::trText(name(r.reason));
+      auto *item = new QListWidgetItem(
+          quesail::trText(QStringLiteral("%1 · %2 · %3 → %4\n%5"))
+              .arg(name(r.rule),
+                   r.heuristic ? QStringLiteral("HEP") : QStringLiteral("G%1").arg(r.group))
+              .arg(r.before)
+              .arg(r.after)
+              .arg(reasonText),
+          rules);
+      item->setToolTip(reasonText);
     }
     QString reportWarning;
     try {
@@ -534,13 +556,18 @@ class Dialog final : public quesail::ui::Dialog {
                    result.weights),
                after = result.best.nodes[result.best.root].total.score(
                    result.weights);
+    const QString rulesSummary = result.rules.empty()
+                                     ? QString{}
+                                     : quesail::trText(QStringLiteral(" · %1 条改写规则"))
+                                           .arg(qulonglong(result.rules.size()));
     status->setText(
         quesail::trText(QStringLiteral(
-            "基线 %1 → 候选 %2（相对成本） · %3 组 / %4 个逻辑候选 · %5 ms%6%7"))
+            "基线 %1 → 候选 %2（相对成本） · %3 组 / %4 个逻辑候选%5 · %6 ms%7%8"))
             .arg(before, 0, 'g', 7)
             .arg(after, 0, 'g', 7)
             .arg(qulonglong(result.memo.groups))
             .arg(qulonglong(result.memo.logicalExpressions))
+            .arg(rulesSummary)
             .arg(result.elapsedMs, 0, 'f', 1)
             .arg(result.searchComplete ? QString{}
                                        : quesail::trText(QStringLiteral(" · 搜索达到预算，保留已完成方案")),
@@ -702,6 +729,7 @@ public:
     advice->setWordWrap(true);
     advice->setObjectName("optimizationAdvice");
     rules = new QListWidget;
+    rules->setWordWrap(true);
     report = new QPlainTextEdit;
     report->setReadOnly(true);
     tabs->addTab(best, "候选计划");
@@ -714,7 +742,17 @@ public:
       planSql->setDialect(base.dialect);
       planSql->setObjectName("optimizationPlanSql");
       planSql->setFormatStyle(base.formatting);
-      const auto sqlTab = tabs->addTab(planSql->withActions(),"计划 SQL");
+      auto *planSqlPage = new QWidget;
+      auto *planSqlLayout = new QVBoxLayout(planSqlPage);
+      planSqlLayout->setContentsMargins(0, 0, 0, 0);
+      auto *planSqlBar = new QHBoxLayout;
+      applyPlanSql = new quesail::ui::Button("应用到源 SQL", "applyOptimizationPlanSql");
+      applyPlanSql->setEnabled(false);
+      planSqlBar->addWidget(applyPlanSql);
+      planSqlBar->addStretch();
+      planSqlLayout->addLayout(planSqlBar);
+      planSqlLayout->addWidget(planSql->withActions(), 1);
+      const auto sqlTab = tabs->addTab(planSqlPage,"计划 SQL");
       tabs->setTabToolTip(sqlTab,"显示启发式改写后的逻辑计划 SQL。");
     }
     tabs->addTab(report, "报告 JSON");
@@ -768,6 +806,14 @@ public:
     connect(analyze, &QToolButton::clicked, this, [this] { start(); });
     if (compareLiveBtn)
       connect(compareLiveBtn, &QToolButton::clicked, this, [this] { compareLiveExplain(); });
+    if (applyPlanSql)
+      connect(applyPlanSql, &QToolButton::clicked, this, [this] {
+        if (lastPlanSql_.trimmed().isEmpty())
+          return;
+        source->setPlainText(lastPlanSql_);
+        status->setText(quesail::trText(
+            QStringLiteral("已将优化后的计划 SQL 应用到源编辑器，可点击「分析 SQL」复核。")));
+      });
     connect(save, &QToolButton::clicked, this, [this] { start(true); });
     connect(cancel, &QToolButton::clicked, this, [this] {
       invalidate();

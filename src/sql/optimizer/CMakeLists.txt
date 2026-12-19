@@ -79,6 +79,7 @@ quesail_configure_sql_lib(quesail_sql_optimizer)
 
 add_library(quesail_sql_lint ${_quesail_sql_optimizer_type}
     lint.cpp
+    lint_optimizer_fixes.cpp
     lint_registry.cpp
     procedural_flow.cpp
     compilation_cache.cpp

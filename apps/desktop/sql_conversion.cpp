@@ -117,6 +117,7 @@ public:
   void run() override {
     const quesail::OperationTimer timing(quesail::TimedOperation::SqlConvert);
     sc::ConversionResult result;
+    bool usedIrPipeline = false;
     try {
       sc::ConversionOptions options;
       options.language.setServerVersions(sourceVersions);
@@ -178,6 +179,7 @@ public:
               {target, options.targetLanguage ? options.targetLanguage->extension : sc::SqlExtension::None},
               text.toUtf8().toStdString(), irOpts);
           result = std::move(irRes.conversion);
+          usedIrPipeline = irRes.usedIrPipeline;
           if (irRes.usedIrPipeline) {
             result.notes.push_back(
                 quesail::trText(QStringLiteral("已通过自包含 Rel/Rex IR 管线完成跨库查询降低与验证")).toStdString());
@@ -206,11 +208,11 @@ public:
       result.diagnostics.push_back(
           {sc::DiagnosticCode::InvalidQueryShape, {}, quesail::trText(QStringLiteral("未知内部异常")).toStdString()});
     }
-    emit completed(result);
+    emit completed(result, usedIrPipeline);
     conversionSlots.release();
   }
 signals:
-  void completed(const sc::ConversionResult &);
+  void completed(const sc::ConversionResult &, bool usedIrPipeline);
 };
 class ConversionDialog final : public quesail::ui::Dialog {
   sc::Dialect initial;
@@ -360,26 +362,35 @@ class ConversionDialog final : public quesail::ui::Dialog {
     status->setText("正在本地解析、绑定变量、转换并验证目标语法…");
     connect(
         task, &ConversionTask::completed, this,
-        [this, stamp](const sc::ConversionResult &result) {
+        [this, stamp](const sc::ConversionResult &result, bool usedIrPipeline) {
           if (stamp != revision)
             return;
           active.reset();
           convert->setEnabled(true);
           cancel->setEnabled(false);
-          const auto showFidelity = [this](const sc::ConversionFidelityReport &fid) {
+          const QString pipelineLabel =
+              usedIrPipeline
+                  ? quesail::trText(QStringLiteral("Rel/Rex IR 语义转译"))
+                  : quesail::trText(QStringLiteral("AST 语法转译"));
+          const auto showFidelity = [this, pipelineLabel](const sc::ConversionFidelityReport &fid, bool fallbackOverall = false) {
             if (!fid.entries.empty() || fid.approximateCount > 0 ||
                 fid.manualReviewCount > 0 || fid.unsupportedCount > 0 ||
                 fid.equivalentCount > 0 || fid.exactCount > 0) {
               fidelitySummary->setText(
-                  quesail::trText(QStringLiteral("保真度评估（%1）：完全一致 %2 · 等价 %3 · 近似 %4 · 需人工复核 %5 · 不支持 %6"))
-                      .arg(localizeFidelityLevel(fid.overall))
+                  quesail::trText(QStringLiteral("管线：%1 · 保真度评估（%2）：完全一致 %3 · 等价 %4 · 近似 %5 · 需人工复核 %6 · 不支持 %7"))
+                      .arg(pipelineLabel, localizeFidelityLevel(fid.overall))
                       .arg(qulonglong(fid.exactCount))
                       .arg(qulonglong(fid.equivalentCount))
                       .arg(qulonglong(fid.approximateCount))
                       .arg(qulonglong(fid.manualReviewCount))
                       .arg(qulonglong(fid.unsupportedCount)));
+            } else if (fallbackOverall) {
+              fidelitySummary->setText(
+                  quesail::trText(QStringLiteral("管线：%1 · 保真度评估：%2"))
+                      .arg(pipelineLabel, localizeFidelityLevel(fid.overall)));
             } else {
-              fidelitySummary->clear();
+              fidelitySummary->setText(
+                  quesail::trText(QStringLiteral("管线：%1")).arg(pipelineLabel));
             }
           };
           if (!result.ok()) {
@@ -414,12 +425,7 @@ class ConversionDialog final : public quesail::ui::Dialog {
             }
             return;
           }
-          showFidelity(result.fidelity);
-          if (fidelitySummary->text().isEmpty()) {
-            fidelitySummary->setText(
-                quesail::trText(QStringLiteral("保真度评估：%1"))
-                    .arg(localizeFidelityLevel(result.fidelity.overall)));
-          }
+          showFidelity(result.fidelity, true);
           output->setSourceSql(QString::fromStdString(result.sql));
           if (result.modelReportTruncated) {
             model->setPlainText("统一模型超过显示上限。转换后的 SQL 已生成并通过语法校验。");

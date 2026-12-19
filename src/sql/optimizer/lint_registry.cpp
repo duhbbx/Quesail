@@ -334,6 +334,9 @@ LintRuleRegistry::LintRuleRegistry() {
       {"lint.proc_constant_condition", "QSQL048", "Constant procedural branch condition",
        "Detect IF/ELSIF/WHILE conditions in procedural SQL that fold to a constant boolean via Rex simplification.",
        LintCategory::Correctness, LintSeverity::Warning, false},
+      {"lint.optimizer_rewrite_available", "QSQL049", "Optimizer relational rewrite available",
+       "Offer one-click SQL rewrites backed by the relational optimizer (scalar subquery unnesting, OR subquery decorrelation).",
+       LintCategory::Performance, LintSeverity::Hint, true},
   };
 }
 
