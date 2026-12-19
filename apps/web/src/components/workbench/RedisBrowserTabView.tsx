@@ -1,53 +1,30 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  Alert,
-  Button,
-  Empty,
-  Input,
-  InputNumber,
-  Modal,
-  Popconfirm,
-  Segmented,
-  Select,
-  Space,
-  Table,
-  Tabs,
-  Tag,
-  Tree,
-  Typography,
-  message
-} from 'antd';
+import { Alert, Button, Empty, Input, InputNumber, Modal, Popconfirm, Segmented, Select, Space, Table, Tabs, Tag, Tooltip, Tree, Typography, message } from 'antd';
 import type { DataNode } from 'antd/es/tree';
-import {
-  ClockCircleOutlined,
-  CodeOutlined,
-  DeleteOutlined,
-  EditOutlined,
-  FolderOutlined,
-  FormatPainterOutlined,
-  KeyOutlined,
-  PlayCircleOutlined,
-  PlusOutlined,
-  ReloadOutlined,
-  SaveOutlined,
-  SearchOutlined,
-  SendOutlined
-} from '@ant-design/icons';
+import { ClockCircleOutlined, CodeOutlined, DeleteOutlined, EditOutlined, EyeOutlined, FolderOutlined, KeyOutlined, LockOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, SendOutlined } from '@ant-design/icons';
 import { api } from '../../api/client';
-import { AssetSelect, filterTextOption } from '../AssetSelect';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, RedisKeyItem, RedisValueResponse } from '../../types/api';
 import { canWriteAssetDirectly, resolveEngineFamily } from '../../utils/engineProfiles';
-import { CodeMirrorEditor } from '../CodeMirrorEditor';
+import { DbDriverIcon } from '../DbDriverIcon';
 import { EnvBadge } from '../EnvBadge';
 import { showErrorModal } from '../ErrorDialog';
 import { ProdWatermarkGuard } from '../ProdWatermarkGuard';
+import { RedisValueViewer } from './RedisValueViewer';
 import { SplitPane } from './SplitPane';
 
 interface RedisBrowserTabViewProps {
   initialAssetId?: string;
+  initialDatabase?: string;
+  initialSection?: 'keys' | 'cli';
   assets: AssetItem[];
   onSubmitTicket?: (payload: string, title?: string, assetId?: string, database?: string) => void;
+}
+
+function parseRedisDbIndex(raw?: string): number {
+  const cleaned = String(raw || '').trim().toLowerCase().replace(/^db/, '');
+  const n = Number.parseInt(cleaned, 10);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
 }
 
 interface PrefixTreeNode extends DataNode {
@@ -158,6 +135,8 @@ const CLI_QUICK_CHIPS = [
 
 export const RedisBrowserTabView: React.FC<RedisBrowserTabViewProps> = ({
   initialAssetId,
+  initialDatabase,
+  initialSection = 'keys',
   assets,
   onSubmitTicket
 }) => {
@@ -170,17 +149,20 @@ export const RedisBrowserTabView: React.FC<RedisBrowserTabViewProps> = ({
   );
   const candidateAssets = redisAssets.length > 0 ? redisAssets : assets;
 
-  const [selectedAssetId, setSelectedAssetId] = useState<string>(initialAssetId || candidateAssets[0]?.id || '');
-  useEffect(() => {
-    if (initialAssetId) setSelectedAssetId(initialAssetId);
-  }, [initialAssetId]);
-
   const targetAsset = useMemo(
-    () => candidateAssets.find((a) => a.id === selectedAssetId) || candidateAssets[0] || null,
-    [candidateAssets, selectedAssetId]
+    () => (initialAssetId ? candidateAssets.find((a) => a.id === initialAssetId) : undefined) || candidateAssets[0] || null,
+    [candidateAssets, initialAssetId]
   );
 
-  const [dbIdx, setDbIdx] = useState<number>(0);
+  const dbIdx = useMemo(
+    () => parseRedisDbIndex(initialDatabase ?? targetAsset?.dbName),
+    [initialDatabase, targetAsset?.dbName]
+  );
+  const [activeSubTab, setActiveSubTab] = useState<'keys' | 'cli'>(initialSection);
+  useEffect(() => {
+    setActiveSubTab(initialSection);
+  }, [initialSection]);
+  const [inspectValue, setInspectValue] = useState<{ title: string; value: string } | null>(null);
   const [pattern, setPattern] = useState<string>('*');
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [listViewMode, setListViewMode] = useState<'list' | 'tree'>('list');
@@ -452,6 +434,13 @@ export const RedisBrowserTabView: React.FC<RedisBrowserTabViewProps> = ({
   const runCli = async (commandToRun?: string) => {
     const cmd = (commandToRun ?? cmdInput).trim();
     if (!targetAsset || !cmd) return;
+    const firstVerb = (cmd.match(/^["']?([A-Za-z0-9_-]+)["']?/)?.[1] || '').toUpperCase();
+    if (firstVerb === 'SELECT' || firstVerb === 'SWAPDB') {
+      const blockedMsg = `当前终端已锁定在 db${dbIdx}，不允许执行 ${firstVerb} 切换数据库；请从左侧导航选择目标 DB 新建查询`;
+      setCmdHistory((prev) => [{ cmd, reply: '', ms: 0, err: blockedMsg }, ...prev.slice(0, 29)]);
+      message.warning(blockedMsg);
+      return;
+    }
     try {
       const res = await api.redisRunCommand(targetAsset.id, { db: dbIdx, command: cmd });
       setCmdHistory((prev) => [{ cmd: res.command, reply: res.reply, ms: res.elapsedMs }, ...prev.slice(0, 29)]);
@@ -537,12 +526,14 @@ export const RedisBrowserTabView: React.FC<RedisBrowserTabViewProps> = ({
           }}
         >
           <Space wrap size={6}>
-            <AssetSelect assets={candidateAssets} showEnv={false} showDriver={false} showHost size="small" style={{ width: 220 }} value={targetAsset.id} onChange={setSelectedAssetId} />
+            <Space size={6}>
+              <DbDriverIcon driverKey={targetAsset.driverKey} assetKind={targetAsset.assetKind} size={15} />
+              <Typography.Text strong style={{ fontSize: 13 }}>{targetAsset.assetName}</Typography.Text>
+            </Space>
             <EnvBadge env={targetAsset.envTier} />
-            <Select size="small" showSearch filterOption={filterTextOption} style={{ width: 90 }} value={dbIdx}
-              onChange={setDbIdx}
-              options={Array.from({ length: 16 }, (_, i) => ({ value: i, label: `db${i}` }))}
-            />
+            <Tooltip title="当前 Redis 面板已锁定此逻辑库；如需操作其他 DB，请从左侧导航对应库新建查询">
+              <Tag icon={<LockOutlined />} color="blue" style={{ margin: 0 }}>db{dbIdx}</Tag>
+            </Tooltip>
             <Input
               size="small"
               prefix={<SearchOutlined style={{ color: c.textMuted }} />}
@@ -596,6 +587,8 @@ export const RedisBrowserTabView: React.FC<RedisBrowserTabViewProps> = ({
         <Tabs
           className="qs-workbench-tabs qs-workbench-tabs--inner"
           size="small"
+          activeKey={activeSubTab}
+          onChange={(k) => setActiveSubTab(k as 'keys' | 'cli')}
           style={{ flex: 1, minHeight: 0 }}
           items={[
             {
@@ -766,47 +759,14 @@ export const RedisBrowserTabView: React.FC<RedisBrowserTabViewProps> = ({
 
                         {/* Type-Aware Value Editor */}
                         {keyDetail.type === 'string' ? (
-                          <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                            <Space size={6}>
-                              <Button
-                                size="small"
-                                icon={<FormatPainterOutlined />}
-                                onClick={() => {
-                                  try {
-                                    setStringDraft(JSON.stringify(JSON.parse(stringDraft), null, 2));
-                                  } catch {
-                                    message.info('当前值不是标准 JSON 格式');
-                                  }
-                                }}
-                              >
-                                JSON 格式化
-                              </Button>
-                              <Button
-                                size="small"
-                                type="primary"
-                                icon={canDirectWrite ? <SaveOutlined /> : <SendOutlined />}
-                                onClick={() => void handleSaveString()}
-                              >
-                                {canDirectWrite ? '保存值' : '提交变更工单'}
-                              </Button>
-                            </Space>
-                            <div
-                              style={{
-                                flex: '1 1 0',
-                                minHeight: 160,
-                                border: `1px solid ${c.borderSubtle}`,
-                                display: 'flex',
-                                flexDirection: 'column',
-                                overflow: 'hidden'
-                              }}
-                            >
-                              <CodeMirrorEditor
-                                value={stringDraft}
-                                language="json"
-                                onChange={setStringDraft}
-                              />
-                            </div>
-                          </div>
+                          <RedisValueViewer
+                            value={stringDraft}
+                            editable
+                            onChange={setStringDraft}
+                            onSave={() => void handleSaveString()}
+                            canDirectWrite={canDirectWrite}
+                            titleHint={keyDetail.key}
+                          />
                         ) : keyDetail.type === 'hash' ? (
                           <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 6, overflow: 'auto' }}>
                             <Space>
@@ -844,32 +804,16 @@ export const RedisBrowserTabView: React.FC<RedisBrowserTabViewProps> = ({
                                 },
                                 {
                                   title: '操作',
-                                  width: 130,
+                                  width: 175,
                                   render: (_: unknown, row: { field: string; value: string }) => (
-                                    <Space size={4}>
-                                      <Button
-                                        size="small"
-                                        type="link"
-                                        onClick={() => {
-                                          setItemField(row.field);
-                                          setItemValue(row.value);
-                                          setItemModalOpen(true);
-                                        }}
-                                      >
-                                        编辑
-                                      </Button>
+                                    <Space size={2}>
+                                      <Button size="small" type="link" icon={<EyeOutlined />} onClick={() => setInspectValue({ title: `${keyDetail.key} · ${row.field}`, value: row.value })}>查看</Button>
+                                      <Button size="small" type="link" onClick={() => { setItemField(row.field); setItemValue(row.value); setItemModalOpen(true); }}>编辑</Button>
                                       <Popconfirm
                                         title={`移除字段 ${row.field}？`}
-                                        onConfirm={() =>
-                                          void execRedisWriteOrTicket(
-                                            ['HDEL', keyDetail.key, row.field],
-                                            `Redis HDEL ${keyDetail.key}.${row.field}`
-                                          )
-                                        }
+                                        onConfirm={() => void execRedisWriteOrTicket(['HDEL', keyDetail.key, row.field], `Redis HDEL ${keyDetail.key}.${row.field}`)}
                                       >
-                                        <Button size="small" type="link" danger>
-                                          删除
-                                        </Button>
+                                        <Button size="small" type="link" danger>删除</Button>
                                       </Popconfirm>
                                     </Space>
                                   )
@@ -908,23 +852,17 @@ export const RedisBrowserTabView: React.FC<RedisBrowserTabViewProps> = ({
                                 },
                                 {
                                   title: '操作',
-                                  width: 90,
-                                  render: (_: unknown, row: { value: string }) => (
-                                    <Popconfirm
-                                      title="确认移除该元素？"
-                                      onConfirm={() =>
-                                        void execRedisWriteOrTicket(
-                                          keyDetail.type === 'list'
-                                            ? ['LREM', keyDetail.key, '1', row.value]
-                                            : ['SREM', keyDetail.key, row.value],
-                                          `Redis 移除成员: ${keyDetail.key}`
-                                        )
-                                      }
-                                    >
-                                      <Button size="small" type="link" danger>
-                                        移除
-                                      </Button>
-                                    </Popconfirm>
+                                  width: 140,
+                                  render: (_: unknown, row: { index: number; value: string }) => (
+                                    <Space size={2}>
+                                      <Button size="small" type="link" icon={<EyeOutlined />} onClick={() => setInspectValue({ title: `${keyDetail.key} [#${row.index}]`, value: row.value })}>查看</Button>
+                                      <Popconfirm
+                                        title="确认移除该元素？"
+                                        onConfirm={() => void execRedisWriteOrTicket(keyDetail.type === 'list' ? ['LREM', keyDetail.key, '1', row.value] : ['SREM', keyDetail.key, row.value], `Redis 移除成员: ${keyDetail.key}`)}
+                                      >
+                                        <Button size="small" type="link" danger>移除</Button>
+                                      </Popconfirm>
+                                    </Space>
                                   )
                                 }
                               ]}
@@ -967,32 +905,16 @@ export const RedisBrowserTabView: React.FC<RedisBrowserTabViewProps> = ({
                                 },
                                 {
                                   title: '操作',
-                                  width: 130,
+                                  width: 175,
                                   render: (_: unknown, row: { member: string; score: string }) => (
-                                    <Space size={4}>
-                                      <Button
-                                        size="small"
-                                        type="link"
-                                        onClick={() => {
-                                          setItemValue(row.member);
-                                          setItemScore(Number(row.score || 0));
-                                          setItemModalOpen(true);
-                                        }}
-                                      >
-                                        改分
-                                      </Button>
+                                    <Space size={2}>
+                                      <Button size="small" type="link" icon={<EyeOutlined />} onClick={() => setInspectValue({ title: `${keyDetail.key} (score ${row.score})`, value: row.member })}>查看</Button>
+                                      <Button size="small" type="link" onClick={() => { setItemValue(row.member); setItemScore(Number(row.score || 0)); setItemModalOpen(true); }}>改分</Button>
                                       <Popconfirm
                                         title={`移除成员 ${row.member}？`}
-                                        onConfirm={() =>
-                                          void execRedisWriteOrTicket(
-                                            ['ZREM', keyDetail.key, row.member],
-                                            `Redis ZREM ${keyDetail.key}`
-                                          )
-                                        }
+                                        onConfirm={() => void execRedisWriteOrTicket(['ZREM', keyDetail.key, row.member], `Redis ZREM ${keyDetail.key}`)}
                                       >
-                                        <Button size="small" type="link" danger>
-                                          移除
-                                        </Button>
+                                        <Button size="small" type="link" danger>移除</Button>
                                       </Popconfirm>
                                     </Space>
                                   )
@@ -1024,18 +946,17 @@ export const RedisBrowserTabView: React.FC<RedisBrowserTabViewProps> = ({
                               dataSource={streamRows}
                               columns={[
                                 { title: 'Entry ID', dataIndex: 'id', width: 170, render: (v: string) => <span className="qs-mono">{v}</span> },
-                                { title: '消息内容', dataIndex: 'payload', render: (v: string) => <span className="qs-mono">{v}</span> }
+                                { title: '消息内容', dataIndex: 'payload', render: (v: string) => <span className="qs-mono">{v}</span> },
+                                { title: '操作', width: 80, render: (_: unknown, row: { id: string; payload: string }) => <Button size="small" type="link" icon={<EyeOutlined />} onClick={() => setInspectValue({ title: `${keyDetail.key} · ${row.id}`, value: row.payload })}>查看</Button> }
                               ]}
                             />
                           </div>
                         ) : (
-                          <div style={{ flex: '1 1 0', minHeight: 160, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-                            <CodeMirrorEditor
-                              value={JSON.stringify(keyDetail.value ?? null, null, 2)}
-                              language="json"
-                              readOnly
-                            />
-                          </div>
+                          <RedisValueViewer
+                            value={JSON.stringify(keyDetail.value ?? null, null, 2)}
+                            editable={false}
+                            titleHint={keyDetail.key}
+                          />
                         )}
                       </div>
                     ) : (
@@ -1062,8 +983,8 @@ export const RedisBrowserTabView: React.FC<RedisBrowserTabViewProps> = ({
                     showIcon
                     message={
                       canDirectWrite
-                        ? '开发环境已开启有权限直写与全量审计日志；全库清空/系统级命令（FLUSHALL / FLUSHDB / SHUTDOWN / DEBUG / CONFIG SET）始终被安全护栏拦截。'
-                        : '当前为生产或只读资产：仅允许只读检测命令；写/删/改值操作请使用「键值浏览器」自动生成变更工单审批执行。'
+                        ? `当前终端已锁定在 db${dbIdx}，不允许执行 SELECT / SWAPDB 切换数据库；开发环境已开启有权限直写与全量审计日志，高危命令（FLUSHALL / FLUSHDB / SHUTDOWN / DEBUG / CONFIG SET）始终被拦截。`
+                        : `当前终端已锁定在 db${dbIdx}，不允许执行 SELECT / SWAPDB 切换数据库；生产或只读资产仅允许只读检测命令，写操作请使用「键值浏览器」生成变更工单审批执行。`
                     }
                   />
                   <Space wrap size={6}>
@@ -1117,9 +1038,14 @@ export const RedisBrowserTabView: React.FC<RedisBrowserTabViewProps> = ({
                           <span className="qs-mono" style={{ fontWeight: 600, color: c.accentText }}>
                             &gt; {item.cmd}
                           </span>
-                          <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-                            {item.ms} ms
-                          </Typography.Text>
+                          <Space size={8}>
+                            {!item.err && item.reply && (
+                              <Button size="small" type="link" icon={<EyeOutlined />} style={{ padding: 0, height: 'auto' }} onClick={() => setInspectValue({ title: `CLI 输出 · ${item.cmd.slice(0, 48)}`, value: item.reply })}>
+                                富格式查看
+                              </Button>
+                            )}
+                            <Typography.Text type="secondary" style={{ fontSize: 11 }}>{item.ms} ms</Typography.Text>
+                          </Space>
                         </Space>
                         <pre
                           className="qs-mono"
@@ -1291,6 +1217,20 @@ export const RedisBrowserTabView: React.FC<RedisBrowserTabViewProps> = ({
               onChange={(e) => setItemValue(e.target.value)}
             />
           </Space>
+        </Modal>
+        <Modal
+          title={inspectValue?.title || '富格式查看'}
+          open={Boolean(inspectValue)}
+          onCancel={() => setInspectValue(null)}
+          footer={null}
+          width={760}
+        >
+          <RedisValueViewer
+            value={inspectValue?.value || ''}
+            editable={false}
+            height={440}
+            titleHint={inspectValue?.title}
+          />
         </Modal>
       </div>
     </ProdWatermarkGuard>

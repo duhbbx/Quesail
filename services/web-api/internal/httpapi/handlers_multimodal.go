@@ -425,11 +425,7 @@ func isRedisReadOnlyCommand(tokens []string) bool {
 		sub := strings.ToUpper(strings.TrimSpace(tokens[1]))
 		return sub == "INFO" || sub == "NODES" || sub == "SLOTS"
 	case "SLOWLOG":
-		if len(tokens) < 2 {
-			return false
-		}
-		sub := strings.ToUpper(strings.TrimSpace(tokens[1]))
-		return sub == "GET" || sub == "LEN"
+		return len(tokens) >= 2 && (strings.EqualFold(strings.TrimSpace(tokens[1]), "GET") || strings.EqualFold(strings.TrimSpace(tokens[1]), "LEN"))
 	default:
 		return false
 	}
@@ -455,6 +451,10 @@ func (s *Server) handleRedisCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	verb := strings.ToUpper(tokens[0])
+	if verb == "SELECT" || verb == "SWAPDB" {
+		writeError(w, http.StatusForbidden, "redis_db_switch_blocked", fmt.Sprintf("当前终端已锁定在 db%d，不允许执行 %s 切换数据库；请从左侧导航选择目标 DB 新建查询", req.DB, verb))
+		return
+	}
 	if isRedisAlwaysBlockedCommand(tokens) {
 		writeError(w, http.StatusForbidden, "redis_cmd_blocked", "安全护栏已拦截高危系统级 Redis 命令 ("+verb+")")
 		return

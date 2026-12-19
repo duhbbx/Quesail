@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Button, Card, Dropdown, Space, Tabs, Tag, Typography } from 'antd';
+import { Button, Card, Dropdown, Space, Tabs, Tag, Typography, message } from 'antd';
 import type { MenuProps } from 'antd';
 import { AppstoreOutlined, AuditOutlined, BookOutlined, BranchesOutlined, CloudServerOutlined, CloudSyncOutlined, ClusterOutlined, CodeOutlined, DatabaseOutlined, DeploymentUnitOutlined, DiffOutlined, ExperimentOutlined, FileSearchOutlined, FileTextOutlined, FireOutlined, HistoryOutlined, KeyOutlined, LineChartOutlined, PlusOutlined, RadarChartOutlined, RobotOutlined, RocketOutlined, SafetyCertificateOutlined, SearchOutlined, SendOutlined, SettingOutlined, SwapOutlined, TableOutlined, ThunderboltOutlined, ToolOutlined, UnorderedListOutlined } from '@ant-design/icons';
 import { api, isAuthExpiredError } from '../api/client';
@@ -557,31 +557,27 @@ export const WorkbenchPage: React.FC = () => {
   );
 
   const handleOpenRedis = useCallback(
-    (redisAsset?: AssetItem, redisAssetId?: string) => {
-      const redisCandidates = assets.filter((a) => (a.driverKey || '').toLowerCase().includes('redis'));
-      const target =
-        redisAsset ||
-        (redisAssetId ? redisCandidates.find((a) => a.id === redisAssetId) : null) ||
-        redisCandidates.find((a) => a.id === activeAssetId) ||
-        redisCandidates[0];
-      if (target) {
-        setActiveAssetId(target.id);
-        openOrFocusTab({
-          key: `redis:${target.id}`,
-          kind: 'redis_browser',
-          title: `${target.assetName} [Redis]`,
-          assetId: target.id
-        });
+    (redisAsset?: AssetItem, database?: string, section: 'keys' | 'cli' = 'keys', createNew = false) => {
+      if (!redisAsset || !database) {
+        message.info('请在左侧导航展开 Redis 连接，在目标逻辑库（如 db0）上双击或右键「新建查询」');
+        return;
+      }
+      const rawDb = String(database).trim();
+      const dbLabel = /^db\d+$/i.test(rawDb) ? rawDb.toLowerCase() : /^\d+$/.test(rawDb) ? `db${rawDb}` : 'db0';
+      setActiveAssetId(redisAsset.id);
+      const mappedSection = section === 'cli' ? 'command' : 'documents';
+      if (createNew) {
+        const nextKey = `redis:${redisAsset.id}:${dbLabel}:${Date.now()}`;
+        setTabs((prev) => [
+          ...prev,
+          { key: nextKey, kind: 'redis_browser', title: `${redisAsset.assetName} · ${dbLabel}`, assetId: redisAsset.id, database: dbLabel, initialSection: mappedSection }
+        ]);
+        setActiveTabKey(nextKey);
       } else {
-        openOrFocusTab({
-          key: 'redis:default',
-          kind: 'redis_browser',
-          title: 'Redis 浏览器',
-          assetId: ''
-        });
+        openOrFocusTab({ key: `redis:${redisAsset.id}:${dbLabel}`, kind: 'redis_browser', title: `${redisAsset.assetName} · ${dbLabel}`, assetId: redisAsset.id, database: dbLabel, initialSection: mappedSection });
       }
     },
-    [assets, activeAssetId, openOrFocusTab, setActiveAssetId]
+    [openOrFocusTab, setActiveAssetId]
   );
 
   const handleOpenInfra = useCallback(
@@ -796,7 +792,7 @@ export const WorkbenchPage: React.FC = () => {
         return;
       }
       if (fam === 'redis') {
-        handleOpenRedis(resolved);
+        handleOpenRedis(resolved, database);
         return;
       }
       if (fam === 'search') {
@@ -1261,8 +1257,8 @@ export const WorkbenchPage: React.FC = () => {
       onOpenSshOps: (sshAsset: AssetItem) => {
         handleOpenSshOps(sshAsset);
       },
-      onOpenRedis: (redisAsset: AssetItem) => {
-        handleOpenRedis(redisAsset);
+      onOpenRedis: (redisAsset: AssetItem, database?: string, section?: 'keys' | 'cli', createNew?: boolean) => {
+        handleOpenRedis(redisAsset, database, section, createNew);
       },
       onOpenMongo: (mongoAsset, database, collection, section) => {
         handleOpenMongoWorkbench(mongoAsset, database, collection, section);
@@ -2044,6 +2040,8 @@ export const WorkbenchPage: React.FC = () => {
                     content = (
                       <RedisBrowserTabView
                         initialAssetId={tb.assetId}
+                        initialDatabase={tb.database}
+                        initialSection={tb.initialSection === 'command' ? 'cli' : 'keys'}
                         assets={assets}
                         onSubmitTicket={(payload, title, assetId, database) =>
                           treeActions.onSubmitTicket(payload, title, assetId, database)

@@ -311,6 +311,15 @@ func TestMongoAndRedisGovernanceProdVsDevAudit(t *testing.T) {
 	if resp.StatusCode != 403 {
 		t.Fatalf("expected 403 always blocking FLUSHALL, got %d: %s", resp.StatusCode, string(raw))
 	}
+	for _, switchCmd := range []string{"SELECT 2", "SWAPDB 0 1"} {
+		resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/multimodal/"+redisDev.ID+"/redis/command", boot.AccessToken, map[string]any{
+			"db":      0,
+			"command": switchCmd,
+		})
+		if resp.StatusCode != 403 || !strings.Contains(string(raw), "redis_db_switch_blocked") {
+			t.Fatalf("expected 403 redis_db_switch_blocked for %q, got %d: %s", switchCmd, resp.StatusCode, string(raw))
+		}
+	}
 	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/multimodal/"+redisDev.ID+"/redis/command", devTok.AccessToken, map[string]any{
 		"db":      0,
 		"command": "SET k1 v1",
