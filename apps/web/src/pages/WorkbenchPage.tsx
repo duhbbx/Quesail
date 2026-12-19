@@ -1,40 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Button, Card, Dropdown, Space, Tabs, Tag, Typography } from 'antd';
+import { Button, Card, Dropdown, Space, Tabs, Tag, Typography, message } from 'antd';
 import type { MenuProps } from 'antd';
-import {
-  AppstoreOutlined,
-  AuditOutlined,
-  BookOutlined,
-  BranchesOutlined,
-  CloudServerOutlined,
-  CloudSyncOutlined,
-  ClusterOutlined,
-  CodeOutlined,
-  DatabaseOutlined,
-  DeploymentUnitOutlined,
-  DiffOutlined,
-  ExperimentOutlined,
-  FileSearchOutlined,
-  FileTextOutlined,
-  FireOutlined,
-  HistoryOutlined,
-  KeyOutlined,
-  LineChartOutlined,
-  PlusOutlined,
-  RadarChartOutlined,
-  RobotOutlined,
-  RocketOutlined,
-  SafetyCertificateOutlined,
-  SearchOutlined,
-  SendOutlined,
-  SettingOutlined,
-  SwapOutlined,
-  TableOutlined,
-  ThunderboltOutlined,
-  ToolOutlined,
-  UnorderedListOutlined
-} from '@ant-design/icons';
+import { AppstoreOutlined, AuditOutlined, BookOutlined, BranchesOutlined, CloudServerOutlined, CloudSyncOutlined, ClusterOutlined, CodeOutlined, DatabaseOutlined, DeploymentUnitOutlined, DiffOutlined, ExperimentOutlined, FileSearchOutlined, FileTextOutlined, FireOutlined, HistoryOutlined, KeyOutlined, LineChartOutlined, PlusOutlined, RadarChartOutlined, RobotOutlined, RocketOutlined, SafetyCertificateOutlined, SearchOutlined, SendOutlined, SettingOutlined, SwapOutlined, TableOutlined, ThunderboltOutlined, ToolOutlined, UnorderedListOutlined } from '@ant-design/icons';
 import { api, isAuthExpiredError } from '../api/client';
 import { useApp } from '../contexts/AppContext';
 import type { AssetItem, BreakGlassSession, CatalogNode, CatalogNodeKind, SymbolInfoResponse } from '../types/api';
@@ -77,6 +46,7 @@ import { GraphWorkbenchTabView } from '../components/workbench/GraphWorkbenchTab
 import { TimeSeriesWorkbenchTabView } from '../components/workbench/TimeSeriesWorkbenchTabView';
 import { AiAssistantDrawer, type AiPendingAction } from '../components/workbench/AiAssistantDrawer';
 import { SqlHistoryDrawer } from '../components/workbench/SqlHistoryDrawer';
+import { WorkspaceTabTooltip } from '../components/workbench/WorkspaceTabTooltip';
 import { CommandPaletteModal } from '../components/workbench/CommandPaletteModal';
 import type { WorkspaceTab, WorkspaceTabKind } from '../components/workbench/workbenchTypes';
 
@@ -109,8 +79,8 @@ const EMPTY_SCHEMA_MAP: Record<string, string[]> = {};
 type ScopedSchemaMap = Record<string, Record<string, string[]>>;
 type ScopedMetaStatus = Record<string, { ready: boolean; objectCount: number; loading: boolean; failed?: boolean }>;
 
-function makeScopeKey(assetId?: string, database?: string): string {
-  return `${assetId || ''}::${database || ''}`;
+function makeScopeKey(assetId?: string, database?: string, schema?: string): string {
+  return `${assetId || ''}::${database || ''}::${schema || ''}`;
 }
 
 function isSqlMetadataAsset(asset?: AssetItem | null): boolean {
@@ -298,7 +268,12 @@ export const WorkbenchPage: React.FC = () => {
   const [bgMfaRequired, setBgMfaRequired] = useState(false);
   const [bgNowMs, setBgNowMs] = useState(() => Date.now());
   const [aiOpen, setAiOpen] = useState(false);
+  const [aiExpanded, setAiExpanded] = useState(false);
   const [aiPendingAction, setAiPendingAction] = useState<AiPendingAction | null>(null);
+  const [aiDockHost, setAiDockHost] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    setAiDockHost(document.getElementById('qs-ai-dock-host'));
+  }, []);
 
   const loadBreakGlassState = useCallback(async () => {
     try {
@@ -328,27 +303,19 @@ export const WorkbenchPage: React.FC = () => {
   }, [activeBreakGlass.length]);
   const [aiWidth, setAiWidth] = useState<number>(() => {
     try {
-      const saved = Number(localStorage.getItem('quesail_wb_ai_width_v1') || '400');
-      if (Number.isFinite(saved) && saved >= 320 && saved <= 680) {
-        return saved;
-      }
-    } catch {
-      // ignore storage errors
-    }
-    return 400;
+      const saved = Number(localStorage.getItem('quesail_wb_ai_width_v1') || '420');
+      if (Number.isFinite(saved) && saved >= 360 && saved <= 760) return saved;
+    } catch { /* ignore */ }
+    return 420;
   });
   const [resizingAi, setResizingAi] = useState(false);
 
   useEffect(() => {
     if (!resizingAi) return;
     const handleMove = (ev: MouseEvent) => {
-      const clamped = Math.min(680, Math.max(320, window.innerWidth - ev.clientX));
+      const clamped = Math.min(760, Math.max(360, window.innerWidth - ev.clientX));
       setAiWidth(clamped);
-      try {
-        localStorage.setItem('quesail_wb_ai_width_v1', String(Math.round(clamped)));
-      } catch {
-        // ignore storage errors
-      }
+      try { localStorage.setItem('quesail_wb_ai_width_v1', String(Math.round(clamped))); } catch { /* ignore */ }
     };
     const handleUp = () => setResizingAi(false);
     window.addEventListener('mousemove', handleMove);
@@ -369,23 +336,25 @@ export const WorkbenchPage: React.FC = () => {
   );
 
   const activeScopeKey = useMemo(
-    () => makeScopeKey(selectedAsset?.id, activeTab?.database || selectedDb || selectedAsset?.dbName),
-    [selectedAsset, activeTab?.database, selectedDb]
+    () => makeScopeKey(selectedAsset?.id, activeTab?.database || selectedDb || selectedAsset?.dbName, activeTab?.schema || selectedSchema),
+    [selectedAsset, activeTab?.database, activeTab?.schema, selectedDb, selectedSchema]
   );
 
   const schemaSummary = useMemo(() => {
-    const activeMap = schemaMapByScope[activeScopeKey] ?? EMPTY_SCHEMA_MAP;
+    const fallbackKey = makeScopeKey(selectedAsset?.id, activeTab?.database || selectedDb || selectedAsset?.dbName);
+    const activeMap = schemaMapByScope[activeScopeKey] ?? (activeTab?.schema || selectedSchema ? EMPTY_SCHEMA_MAP : schemaMapByScope[fallbackKey] ?? EMPTY_SCHEMA_MAP);
     const entries = Object.entries(activeMap).slice(0, 30);
     if (entries.length === 0) return '';
     return entries.map(([tbl, cols]) => `${tbl}(${cols.slice(0, 12).join(', ')})`).join('\n');
-  }, [schemaMapByScope, activeScopeKey]);
+  }, [schemaMapByScope, activeScopeKey, selectedAsset, activeTab?.database, activeTab?.schema, selectedDb, selectedSchema]);
 
   const warmScopeMetadata = useCallback(
-    async (assetId: string, database?: string, forceRefresh = false) => {
+    async (assetId: string, database?: string, forceRefresh = false, schema?: string) => {
       const targetAsset = assets.find((a) => a.id === assetId);
       if (!isSqlMetadataAsset(targetAsset)) return;
       const dbName = database || targetAsset?.dbName || '';
-      const scopeKey = makeScopeKey(assetId, dbName);
+      const schName = (schema || '').trim();
+      const scopeKey = makeScopeKey(assetId, dbName, schName);
       if (!forceRefresh) {
         const lastAttempt = warmAttemptRef.current[scopeKey] || 0;
         if (metadataStatusByScope[scopeKey]?.ready && schemaMapByScope[scopeKey]) return;
@@ -403,7 +372,11 @@ export const WorkbenchPage: React.FC = () => {
         }
       }));
       try {
-        const res = await api.warmMetadata(assetId, { database: dbName, forceRefresh });
+        const res = await api.warmMetadata(assetId, {
+          database: dbName,
+          schema: schName || undefined,
+          forceRefresh
+        });
         const tables = res.tables || {};
         const count = Number(res.objectCount || Object.keys(tables).length);
         setSchemaMapByScope((prev) => ({
@@ -457,7 +430,7 @@ export const WorkbenchPage: React.FC = () => {
       const preferredDb = resolvePreferredDatabase(selectedAsset);
       setSelectedDb(preferredDb);
       if (activeTab && activeTab.assetId === selectedAsset.id && isSqlMetadataAsset(selectedAsset)) {
-        void warmScopeMetadata(selectedAsset.id, activeTab.database || preferredDb, false);
+        void warmScopeMetadata(selectedAsset.id, activeTab.database || preferredDb, false, activeTab.schema);
       }
     }
   }, [activeTab, selectedAsset, warmScopeMetadata]);
@@ -583,31 +556,27 @@ export const WorkbenchPage: React.FC = () => {
   );
 
   const handleOpenRedis = useCallback(
-    (redisAsset?: AssetItem, redisAssetId?: string) => {
-      const redisCandidates = assets.filter((a) => (a.driverKey || '').toLowerCase().includes('redis'));
-      const target =
-        redisAsset ||
-        (redisAssetId ? redisCandidates.find((a) => a.id === redisAssetId) : null) ||
-        redisCandidates.find((a) => a.id === activeAssetId) ||
-        redisCandidates[0];
-      if (target) {
-        setActiveAssetId(target.id);
-        openOrFocusTab({
-          key: `redis:${target.id}`,
-          kind: 'redis_browser',
-          title: `${target.assetName} [Redis]`,
-          assetId: target.id
-        });
+    (redisAsset?: AssetItem, database?: string, section: 'keys' | 'cli' = 'keys', createNew = false) => {
+      if (!redisAsset || !database) {
+        message.info('请在左侧导航展开 Redis 连接，在目标逻辑库（如 db0）上双击或右键「新建查询」');
+        return;
+      }
+      const rawDb = String(database).trim();
+      const dbLabel = /^db\d+$/i.test(rawDb) ? rawDb.toLowerCase() : /^\d+$/.test(rawDb) ? `db${rawDb}` : 'db0';
+      setActiveAssetId(redisAsset.id);
+      const mappedSection = section === 'cli' ? 'command' : 'documents';
+      if (createNew) {
+        const nextKey = `redis:${redisAsset.id}:${dbLabel}:${Date.now()}`;
+        setTabs((prev) => [
+          ...prev,
+          { key: nextKey, kind: 'redis_browser', title: `${redisAsset.assetName} · ${dbLabel}`, assetId: redisAsset.id, database: dbLabel, initialSection: mappedSection }
+        ]);
+        setActiveTabKey(nextKey);
       } else {
-        openOrFocusTab({
-          key: 'redis:default',
-          kind: 'redis_browser',
-          title: 'Redis 浏览器',
-          assetId: ''
-        });
+        openOrFocusTab({ key: `redis:${redisAsset.id}:${dbLabel}`, kind: 'redis_browser', title: `${redisAsset.assetName} · ${dbLabel}`, assetId: redisAsset.id, database: dbLabel, initialSection: mappedSection });
       }
     },
-    [assets, activeAssetId, openOrFocusTab, setActiveAssetId]
+    [openOrFocusTab, setActiveAssetId]
   );
 
   const handleOpenInfra = useCallback(
@@ -822,7 +791,7 @@ export const WorkbenchPage: React.FC = () => {
         return;
       }
       if (fam === 'redis') {
-        handleOpenRedis(resolved);
+        handleOpenRedis(resolved, database);
         return;
       }
       if (fam === 'search') {
@@ -1287,8 +1256,8 @@ export const WorkbenchPage: React.FC = () => {
       onOpenSshOps: (sshAsset: AssetItem) => {
         handleOpenSshOps(sshAsset);
       },
-      onOpenRedis: (redisAsset: AssetItem) => {
-        handleOpenRedis(redisAsset);
+      onOpenRedis: (redisAsset: AssetItem, database?: string, section?: 'keys' | 'cli', createNew?: boolean) => {
+        handleOpenRedis(redisAsset, database, section, createNew);
       },
       onOpenMongo: (mongoAsset, database, collection, section) => {
         handleOpenMongoWorkbench(mongoAsset, database, collection, section);
@@ -1408,9 +1377,47 @@ export const WorkbenchPage: React.FC = () => {
     }
   };
 
+  const aiDockNode = (
+    <div
+      style={{
+        display: aiOpen ? 'flex' : 'none',
+        flexShrink: 0,
+        width: aiExpanded ? Math.min(760, Math.max(aiWidth, 580)) : aiWidth,
+        height: '100%',
+        position: 'relative',
+        minHeight: 0
+      }}
+    >
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        onMouseDown={(e) => { e.preventDefault(); setResizingAi(true); }}
+        style={{ position: 'absolute', left: -2, top: 0, bottom: 0, width: 5, cursor: 'col-resize', zIndex: 5, background: resizingAi ? themeSpec.colors.accent : 'transparent' }}
+      />
+      <AiAssistantDrawer
+        open={aiOpen}
+        expanded={aiExpanded}
+        onToggleExpand={() => setAiExpanded((v) => !v)}
+        onClose={() => setAiOpen(false)}
+        asset={selectedAsset}
+        database={activeTab?.database || selectedDb}
+        schema={activeTab?.schema}
+        currentSql={activeTab?.kind === 'query' ? activeTab.sql || '' : ''}
+        schemaSummary={schemaSummary}
+        pendingAction={aiPendingAction}
+        onInsertSql={insertHistorySql}
+        onOpenInNewTab={(sqlText, title) => handleNewQuery(sqlText, title, selectedAsset?.id)}
+        onCreateTicket={(sqlText, title) =>
+          openTicketModal({ assetId: selectedAsset?.id, database: activeTab?.database || selectedDb, schema: activeTab?.schema, title: title || 'AI 建议 SQL 变更', sql: sqlText })
+        }
+      />
+    </div>
+  );
+
   return (
     <>
-      <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0, height: '100%' }}>
+      <div style={{ display: 'flex', flexDirection: 'row', flex: 1, minHeight: 0, minWidth: 0, height: '100%' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0, height: '100%' }}>
         <SplitPane
           direction="horizontal"
           storageKey="quesail_wb_main_split_v1"
@@ -1865,7 +1872,8 @@ export const WorkbenchPage: React.FC = () => {
                   const boundAsset = tb.assetId ? assets.find((a) => a.id === tb.assetId) || null : null;
                   const tabAsset = dbAssets.find((a) => a.id === tb.assetId) || selectedAsset;
                   const tabDb = tb.database || (tabAsset?.id === selectedAsset?.id ? selectedDb : tabAsset?.dbName);
-                  const tabScopeKey = makeScopeKey(tabAsset?.id, tabDb || tabAsset?.dbName);
+                  const tabScopeKey = makeScopeKey(tabAsset?.id, tabDb || tabAsset?.dbName, tb.schema);
+                  const tabFallbackScopeKey = makeScopeKey(tabAsset?.id, tabDb || tabAsset?.dbName);
                   let content: React.ReactNode = null;
 
                   if (tb.kind === 'query') {
@@ -1916,11 +1924,17 @@ export const WorkbenchPage: React.FC = () => {
                             setTabs((prev) =>
                               prev.map((item) => (item.key === tb.key ? { ...item, schema: nextSchema } : item))
                             );
+                            if (tabAsset) {
+                              void warmScopeMetadata(tabAsset.id, tabDb, false, nextSchema);
+                            }
                           }}
-                          schemaCompletionMap={schemaMapByScope[tabScopeKey] ?? EMPTY_SCHEMA_MAP}
+                          schemaCompletionMap={
+                            schemaMapByScope[tabScopeKey] ??
+                            (tb.schema ? EMPTY_SCHEMA_MAP : schemaMapByScope[tabFallbackScopeKey] ?? EMPTY_SCHEMA_MAP)
+                          }
                           metadataStatus={metadataStatusByScope[tabScopeKey]}
                           onRefreshMetadata={(force) =>
-                            tabAsset ? warmScopeMetadata(tabAsset.id, tabDb, Boolean(force)) : undefined
+                            tabAsset ? warmScopeMetadata(tabAsset.id, tabDb, Boolean(force), tb.schema) : undefined
                           }
                           onOpenHistory={() => setHistoryOpen(true)}
                           onOpenInNewTab={(sqlText, title) =>
@@ -2063,6 +2077,8 @@ export const WorkbenchPage: React.FC = () => {
                     content = (
                       <RedisBrowserTabView
                         initialAssetId={tb.assetId}
+                        initialDatabase={tb.database}
+                        initialSection={tb.initialSection === 'command' ? 'cli' : 'keys'}
                         assets={assets}
                         onSubmitTicket={(payload, title, assetId, database) =>
                           treeActions.onSubmitTicket(payload, title, assetId, database)
@@ -2189,16 +2205,18 @@ export const WorkbenchPage: React.FC = () => {
                   return {
                     key: tb.key,
                     label: (
-                      <span className={isProdTab ? 'qs-tab-label qs-tab-label--prod' : 'qs-tab-label'}>
-                        {tabIcon(tb.kind)}
-                        <span>{tb.title}</span>
-                        {badgeAsset && (
-                          <EnvBadge
-                            env={badgeAsset.envTier}
-                            style={{ fontSize: 10, lineHeight: '14px', padding: '0 4px' }}
-                          />
-                        )}
-                      </span>
+                      <WorkspaceTabTooltip tab={tb} asset={badgeAsset}>
+                        <span className={isProdTab ? 'qs-tab-label qs-tab-label--prod' : 'qs-tab-label'}>
+                          {tabIcon(tb.kind)}
+                          <span>{tb.title}</span>
+                          {badgeAsset && (
+                            <EnvBadge
+                              env={badgeAsset.envTier}
+                              style={{ fontSize: 10, lineHeight: '14px', padding: '0 4px' }}
+                            />
+                          )}
+                        </span>
+                      </WorkspaceTabTooltip>
                     ),
                     closable: true,
                     children: content
@@ -2207,59 +2225,11 @@ export const WorkbenchPage: React.FC = () => {
               />
               )}
               </div>
-              <div
-                style={{
-                  display: aiOpen ? 'flex' : 'none',
-                  flexShrink: 0,
-                  width: aiWidth,
-                  height: '100%',
-                  position: 'relative',
-                  minHeight: 0
-                }}
-              >
-                <div
-                  role="separator"
-                  aria-orientation="vertical"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    setResizingAi(true);
-                  }}
-                  style={{
-                    position: 'absolute',
-                    left: -2,
-                    top: 0,
-                    bottom: 0,
-                    width: 5,
-                    cursor: 'col-resize',
-                    zIndex: 5,
-                    background: resizingAi ? themeSpec.colors.accent : 'transparent'
-                  }}
-                />
-                <AiAssistantDrawer
-                  open={aiOpen}
-                  onClose={() => setAiOpen(false)}
-                  asset={selectedAsset}
-                  database={activeTab?.database || selectedDb}
-                  schema={activeTab?.schema}
-                  currentSql={activeTab?.kind === 'query' ? activeTab.sql || '' : ''}
-                  schemaSummary={schemaSummary}
-                  pendingAction={aiPendingAction}
-                  onInsertSql={insertHistorySql}
-                  onOpenInNewTab={(sqlText, title) => handleNewQuery(sqlText, title, selectedAsset?.id)}
-                  onCreateTicket={(sqlText, title) =>
-                    openTicketModal({
-                      assetId: selectedAsset?.id,
-                      database: activeTab?.database || selectedDb,
-                      schema: activeTab?.schema,
-                      title: title || 'AI 建议 SQL 变更',
-                      sql: sqlText
-                    })
-                  }
-                />
-              </div>
             </div>
           }
         />
+        </div>
+        {aiDockHost ? createPortal(aiDockNode, aiDockHost) : aiDockNode}
       </div>
 
       <SqlHistoryDrawer

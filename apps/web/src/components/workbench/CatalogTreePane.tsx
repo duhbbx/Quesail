@@ -122,7 +122,7 @@ export interface CatalogTreeActions {
   onOpenOnlineDdl?: (asset: AssetItem, database?: string, schema?: string, table?: string, initialSql?: string) => void;
   onOpenErDiagram?: (asset: AssetItem, database?: string) => void;
   onOpenSshOps?: (asset: AssetItem) => void;
-  onOpenRedis?: (asset: AssetItem) => void;
+  onOpenRedis?: (asset: AssetItem, database?: string, section?: 'keys' | 'cli', createNew?: boolean) => void;
   onOpenMongo?: (
     asset: AssetItem,
     database?: string,
@@ -679,6 +679,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
       switch (kind) {
         case 'connection':
         case 'database':
+        case 'redisDatabase':
         case 'tablespaces':
           return <DatabaseOutlined style={{ color: c.accent }} />;
         case 'mongoCollection':
@@ -1422,18 +1423,6 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         }
       }
 
-      if (isRedisDriver(asset.driverKey) || family === 'redis') {
-        items.push({
-          key: 'conn_open_redis',
-          icon: <ThunderboltOutlined />,
-          label: '打开 Redis 浏览器',
-          onClick: () => {
-            onSelectAsset(asset.id);
-            actions.onOpenRedis?.(asset);
-          }
-        });
-      }
-
       if (isNoSqlDriver(asset.driverKey) && family !== 'mongo' && family !== 'mq' && family !== 'config') {
         items.push({
           key: 'conn_open_nosql',
@@ -1696,24 +1685,13 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
 
       if (isMongoAsset && node.kind === 'database') {
         const dbName = node.database || node.name;
-        items.push({
-          key: 'mongo_db_open_wb',
-          icon: <DatabaseOutlined />,
-          label: '打开 MongoDB 工作台',
-          onClick: () => {
-            onSelectAsset(asset.id);
-            actions.onOpenMongo?.(asset, dbName, undefined, 'documents');
-          }
-        });
-        items.push({
-          key: 'mongo_db_open_cmd',
-          icon: <CodeOutlined />,
-          label: '打开 Mongo 命令控制台',
-          onClick: () => {
-            onSelectAsset(asset.id);
-            actions.onOpenMongo?.(asset, dbName, undefined, 'command');
-          }
-        });
+        items.push({ key: 'mongo_db_open_wb', icon: <DatabaseOutlined />, label: '打开 MongoDB 工作台', onClick: () => { onSelectAsset(asset.id); actions.onOpenMongo?.(asset, dbName, undefined, 'documents'); } });
+        items.push({ key: 'mongo_db_open_cmd', icon: <CodeOutlined />, label: '打开 Mongo 命令控制台', onClick: () => { onSelectAsset(asset.id); actions.onOpenMongo?.(asset, dbName, undefined, 'command'); } });
+      }
+      if (node.kind === 'redisDatabase' || (isRedisDriver(asset.driverKey) && node.kind === 'database')) {
+        const dbName = node.database || node.name;
+        items.push({ key: 'redis_new_query', icon: <PlusOutlined />, label: '新建查询', onClick: () => { onSelectAsset(asset.id); actions.onOpenRedis?.(asset, dbName, 'keys', true); } });
+        items.push({ key: 'redis_open_cli', icon: <CodeOutlined />, label: '打开命令终端', onClick: () => { onSelectAsset(asset.id); actions.onOpenRedis?.(asset, dbName, 'cli', true); } });
       }
 
       if (isDataObj) {
@@ -2161,6 +2139,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           node.kind === 'event' ||
           node.kind === 'serverAccounts' ||
           node.kind === 'user' ||
+          node.kind === 'redisDatabase' ||
           node.hasChildren === false;
 
         const healthBadge =
@@ -2205,16 +2184,17 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
                     className={node.kind === 'column' || node.kind === 'index' ? 'qs-mono' : undefined}
                     style={{
                       fontSize: node.kind === 'column' ? 12 : 12.5,
-                      fontWeight: isNodeSelected || node.kind === 'database' || node.kind === 'schema' ? 600 : 400,
+                      fontWeight: isNodeSelected || node.kind === 'database' || node.kind === 'redisDatabase' || node.kind === 'schema' ? 600 : 400,
                       color: isNodeSelected ? themeSpec.colors.accentText : undefined
                     }}
                   >
                     {displayTableName}
                   </span>
                   {containerCount !== null && (
-                    <Typography.Text type="secondary" style={{ fontSize: 11, flexShrink: 0 }}>
-                      ({containerCount})
-                    </Typography.Text>
+                    <Typography.Text type="secondary" style={{ fontSize: 11, flexShrink: 0 }}>({containerCount})</Typography.Text>
+                  )}
+                  {node.kind === 'redisDatabase' && node.tableProperties?.REDIS_KEY_COUNT !== undefined && (
+                    <Typography.Text type="secondary" style={{ fontSize: 11, flexShrink: 0 }}>({String(node.tableProperties.REDIS_KEY_COUNT)})</Typography.Text>
                   )}
                   {tableRowCount !== null && (
                     <Tooltip title={`估算行数: ${tableRowCount.toLocaleString()} 行`}>
@@ -2838,10 +2818,6 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
                   actions.onOpenSshOps?.(asset);
                   return;
                 }
-                if (fam === 'redis') {
-                  actions.onOpenRedis?.(asset);
-                  return;
-                }
                 if (fam === 'search') {
                   actions.onOpenEs?.(asset);
                   return;
@@ -2878,7 +2854,9 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
                 const raw = treeNode.rawNode;
                 const asset = treeNode.asset;
                 onSelectAsset(asset.id);
-                if (raw.kind === 'mongoCollection') {
+                if (raw.kind === 'redisDatabase' || (isRedisDriver(asset.driverKey) && raw.kind === 'database')) {
+                  actions.onOpenRedis?.(asset, raw.database || raw.name, 'keys', false);
+                } else if (raw.kind === 'mongoCollection') {
                   actions.onOpenMongo?.(
                     asset,
                     raw.database || asset.dbName,

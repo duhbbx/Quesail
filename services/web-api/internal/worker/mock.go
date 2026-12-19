@@ -35,6 +35,7 @@ type MockClient struct {
 	PolicyCheckFn        func(context.Context, PolicyCheckParams) (PolicyCheckResult, error)
 	RollbackPlanFn       func(context.Context, RollbackPlanParams) (RollbackPlanResult, error)
 	FormatSQLFn          func(context.Context, FormatSQLParams) (FormatSQLResult, error)
+	OutlineSQLFn         func(context.Context, OutlineSQLParams) (OutlineSQLResult, error)
 	HealthInspectFn      func(context.Context, HealthInspectParams) (HealthInspectResult, error)
 	DBMonitorFn          func(context.Context, DBMonitorParams) (DBMonitorResult, error)
 	SlowSQLFn            func(context.Context, SlowSQLParams) (SlowSQLResult, error)
@@ -348,6 +349,13 @@ func (m *MockClient) FormatSQL(ctx context.Context, p FormatSQLParams) (FormatSQ
 		return m.FormatSQLFn(ctx, p)
 	}
 	return FormatSQLResult{FormattedSQL: p.SQL}, nil
+}
+
+func (m *MockClient) OutlineSQL(ctx context.Context, p OutlineSQLParams) (OutlineSQLResult, error) {
+	if m.OutlineSQLFn != nil {
+		return m.OutlineSQLFn(ctx, p)
+	}
+	return OutlineSQLResult{Roots: []OutlineSQLNode{}}, nil
 }
 
 func (m *MockClient) HealthInspect(ctx context.Context, p HealthInspectParams) (HealthInspectResult, error) {

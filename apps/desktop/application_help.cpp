@@ -33,6 +33,7 @@
 
 namespace {
 
+const auto projectPage = "https://github.com/duhbbx/Quesail";
 const auto latestReleaseUrl = "https://github.com/duhbbx/Quesail/releases/latest";
 
 // 发布页的地址
@@ -387,8 +388,9 @@ void ApplicationHelp::showAbout() {
         QFrame#aboutSystemDivider { background:%7; border:0; }
         QLabel[aboutFieldLabel=true], QLabel#aboutCopyStatus { color:%5; }
         QLabel[aboutFieldValue=true] { color:%4; font-weight:600; font-size:13px; }
-        QToolButton#copyAboutSystemInfo { background:%6; border-color:%3; color:%4; }
-        QToolButton#copyAboutSystemInfo:hover, QToolButton#copyAboutSystemInfo:focus { background:%8; border-color:%9; }
+        QToolButton#copyAboutSystemInfo, QToolButton#openAboutGitHub { background:%6; border-color:%3; color:%4; }
+        QToolButton#copyAboutSystemInfo:hover, QToolButton#openAboutGitHub:hover,
+        QToolButton#copyAboutSystemInfo:focus, QToolButton#openAboutGitHub:focus { background:%8; border-color:%9; }
       )")
             .arg(c.bgCanvas, c.bgPanelHeader, c.border, c.textPrimary, c.textSecondary,
                  c.bgSurface, c.borderSubtle, c.bgHover, c.borderFocus));
@@ -413,6 +415,13 @@ void ApplicationHelp::showAbout() {
     identity->addWidget(name);
     identity->addWidget(subtitle);
     heading->addLayout(identity, 1);
+    auto *github = new quesail::ui::Button("GitHub", "openAboutGitHub", Icon::GitHub);
+    github->setToolTip(QString::fromLatin1(projectPage));
+    github->setCursor(Qt::PointingHandCursor);
+    heading->addWidget(github, 0, Qt::AlignVCenter);
+    connect(github, &QToolButton::clicked, &dialog, [] {
+        QDesktopServices::openUrl(QUrl(QString::fromLatin1(projectPage)));
+    });
     layout->addWidget(product);
 
     auto *panel = new QFrame;

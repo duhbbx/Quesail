@@ -27,6 +27,7 @@
         <file alias="fold-vertical.png">png/fold-vertical.png</file>
         <file alias="folder-open.png">png/folder-open.png</file>
         <file alias="folder-plus.png">png/folder-plus.png</file>
+        <file alias="github.png">png/github.png</file>
         <file alias="indent-decrease.png">png/indent-decrease.png</file>
         <file alias="indent-increase.png">png/indent-increase.png</file>
         <file alias="info.png">png/info.png</file>

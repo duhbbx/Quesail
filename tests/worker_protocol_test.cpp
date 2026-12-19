@@ -1295,6 +1295,49 @@ private slots:
         QCOMPARE(convFailRes.value(QStringLiteral("ok")).toBool(), false);
         QVERIFY(!convFailRes.value(QStringLiteral("diagnostics")).toArray().isEmpty());
 
+        const QJsonObject outlineEmptyResp = callRpc(
+            QStringLiteral("outline_empty"),
+            QStringLiteral("worker.outline_sql"),
+            QJsonObject{
+                {QStringLiteral("driver"), QStringLiteral("postgresql")},
+                {QStringLiteral("sql"), QStringLiteral("   \n\t  ")},
+            });
+        QVERIFY2(!outlineEmptyResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(outlineEmptyResp).toJson(QJsonDocument::Compact))));
+        const QJsonObject outlineEmptyRes = outlineEmptyResp.value(QStringLiteral("result")).toObject();
+        QVERIFY(outlineEmptyRes.value(QStringLiteral("roots")).toArray().isEmpty());
+        QCOMPARE(outlineEmptyRes.value(QStringLiteral("partial")).toBool(), false);
+        QCOMPARE(outlineEmptyRes.value(QStringLiteral("truncated")).toBool(), false);
+
+        const QString outlineSqlScript = QStringLiteral(
+            "-- 中文注释\n"
+            "WITH recent_users AS (\n"
+            "  SELECT id, name FROM users WHERE active = true\n"
+            ")\n"
+            "SELECT r.id, r.name FROM recent_users r;\n"
+            "DELETE FROM audit_logs WHERE id = 1;\n");
+        const QJsonObject outlineResp = callRpc(
+            QStringLiteral("outline1"),
+            QStringLiteral("worker.outline_sql"),
+            QJsonObject{
+                {QStringLiteral("driver"), QStringLiteral("postgresql")},
+                {QStringLiteral("sql"), outlineSqlScript},
+            });
+        QVERIFY2(!outlineResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(outlineResp).toJson(QJsonDocument::Compact))));
+        const QJsonArray outlineRoots =
+            outlineResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("roots")).toArray();
+        QVERIFY2(outlineRoots.size() >= 2,
+                 qPrintable(QString::fromUtf8(QJsonDocument(outlineResp).toJson(QJsonDocument::Compact))));
+        const QJsonObject firstRoot = outlineRoots.at(0).toObject();
+        QCOMPARE(firstRoot.value(QStringLiteral("line")).toInt(), 2);
+        const int expectedFirstBegin = outlineSqlScript.indexOf(QStringLiteral("WITH"));
+        QCOMPARE(firstRoot.value(QStringLiteral("begin")).toInt(), expectedFirstBegin);
+        QVERIFY(firstRoot.value(QStringLiteral("end")).toInt() > expectedFirstBegin);
+        QVERIFY(!firstRoot.value(QStringLiteral("children")).toArray().isEmpty());
+        const QJsonObject secondRoot = outlineRoots.at(1).toObject();
+        QCOMPARE(secondRoot.value(QStringLiteral("line")).toInt(), 6);
+
         const QJsonObject invResp = callRpc(
             QStringLiteral("inv1"),
             QStringLiteral("worker.invalidate_metadata"),

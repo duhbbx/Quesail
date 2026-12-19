@@ -18,10 +18,10 @@ import (
 const aiConfigSettingKey = "ai_assistant_config"
 
 type storedAIConfig struct {
-	Provider    string `json:"provider"`
-	BaseURL     string `json:"baseUrl"`
-	Model       string `json:"model"`
-	APIKeyEnc   string `json:"apiKeyEnc,omitempty"`
+	Provider    string  `json:"provider"`
+	BaseURL     string  `json:"baseUrl"`
+	Model       string  `json:"model"`
+	APIKeyEnc   string  `json:"apiKeyEnc,omitempty"`
 	Temperature float64 `json:"temperature"`
 }
 
@@ -627,8 +627,10 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	hasModelOverride := strings.TrimSpace(prep.req.ModelName) != ""
 	candidates := make([]AIModelProfile, 0, 2)
 	if primary, ok := s.resolveUsableAIModel(r.Context(), p, prep.req.ModelID); ok && primary.BaseURL != "" {
+		primary = applyAIRuntimeOverrides(primary, prep.req.ModelName, prep.req.ReasoningEffort)
 		candidates = append(candidates, primary)
 		if fb, ok := s.resolveFallbackAIModel(r.Context(), p, primary.ID, prep.policy); ok {
 			candidates = append(candidates, fb)
@@ -638,8 +640,9 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 	fallbackReason := ""
 	primaryName := ""
 	for idx, profile := range candidates {
+		label := formatAIProviderLabel(profile, hasModelOverride && idx == 0)
 		if idx == 0 {
-			primaryName = firstString(profile.Name, profile.Model)
+			primaryName = label
 		}
 		var apiKey string
 		if profile.APIKeyEnc != "" {
@@ -655,7 +658,7 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 			res := map[string]any{
 				"reply":        replyText,
 				"suggestedSql": extractSQLBlock(replyText),
-				"provider":     firstString(profile.Name, profile.Model),
+				"provider":     label,
 				"modelId":      profile.ID,
 				"context":      prep.ctxMeta,
 			}
@@ -664,7 +667,7 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 				status = "fallback"
 				res["fallbackFrom"] = primaryName
 			}
-			s.recordAIChatAudit(r.Context(), p, prep, profile.ID, firstString(profile.Name, profile.Model), status, fbFrom, replyText)
+			s.recordAIChatAudit(r.Context(), p, prep, profile.ID, label, status, fbFrom, replyText)
 			writeJSON(w, http.StatusOK, res)
 			return
 		}

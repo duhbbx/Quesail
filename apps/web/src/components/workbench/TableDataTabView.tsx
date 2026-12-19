@@ -1,22 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import {
-  Alert,
-  Button,
-  Checkbox,
-  Drawer,
-  Dropdown,
-  Empty,
-  Input,
-  Modal,
-  Select,
-  Space,
-  Table,
-  Tag,
-  Tooltip,
-  Typography,
-  message
-} from 'antd';
+import { Alert, Button, Checkbox, Drawer, Dropdown, Empty, Input, Modal, Select, Space, Table, Tag, Tooltip, Typography, message } from 'antd';
+import { computeAutoColumnWidth } from '../../utils/tableColumnSizing';
 import type { MenuProps } from 'antd';
 import {
   CheckOutlined,
@@ -276,29 +261,26 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
     [protectedColumns]
   );
 
+  const calcAutoWidth = useCallback((colName: string, ci: number) => {
+    if (!data) return 160;
+    const colType = data.columnTypes[ci] || 'TEXT';
+    const extra = Math.round(colType.length * 6.5) + (data.primaryKeyColumns.includes(colName) ? 36 : 0) + (fkByColumn.has(colName.toLowerCase()) ? 64 : 0) + 44;
+    return computeAutoColumnWidth(colName, data.rows.slice(0, 50).map((r) => r?.[ci]), { headerExtraPx: extra, cellExtraPx: 26, minPx: 96, maxPx: 380 });
+  }, [data, fkByColumn]);
+
   useEffect(() => {
     if (!data) return;
     setColWidths((prev) => {
       let changed = false;
       const next = { ...prev };
-      const sampleCount = Math.min(data.rows.length, 30);
       data.columns.forEach((colName, ci) => {
         if (typeof next[colName] === 'number' && next[colName] > 0) return;
-        const colType = data.columnTypes[ci] || 'TEXT';
-        const isPk = data.primaryKeyColumns.includes(colName);
-        const hasFk = fkByColumn.has(colName.toLowerCase());
-        let est = colName.length * 8 + colType.length * 6 + (isPk ? 36 : 0) + (hasFk ? 64 : 0) + 44;
-        for (let r = 0; r < sampleCount; r += 1) {
-          const val = data.rows[r]?.[ci];
-          const textLen = val === null || val === undefined ? 4 : String(val).length;
-          est = Math.max(est, Math.round(textLen * 7.5 + 48));
-        }
-        next[colName] = Math.min(280, Math.max(130, est));
+        next[colName] = calcAutoWidth(colName, ci);
         changed = true;
       });
       return changed ? next : prev;
     });
-  }, [data, fkByColumn]);
+  }, [data, calcAutoWidth]);
 
   const getColWidth = useCallback((colName: string) => colWidths[colName] ?? 160, [colWidths]);
 
@@ -950,7 +932,9 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
                       </Space>
                       <div
                         className="qs-vgrid-resizer"
+                        title="拖拽调整列宽，双击自适应"
                         onClick={(e) => e.stopPropagation()}
+                        onDoubleClick={(e) => { e.stopPropagation(); setColWidths((prev) => ({ ...prev, [colName]: calcAutoWidth(colName, ci) })); }}
                         onMouseDown={(e) => startResizeCol(colName, e)}
                       />
                     </th>

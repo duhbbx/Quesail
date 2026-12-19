@@ -20,27 +20,28 @@ const (
 )
 
 type AIModelProfile struct {
-	ID             string   `json:"id"`
-	Name           string   `json:"name"`
-	ProviderPreset string   `json:"providerPreset"`
-	APIStyle       string   `json:"apiStyle"` // chat_completions | openai_responses | anthropic_messages
-	BaseURL        string   `json:"baseUrl"`
-	Model          string   `json:"model"`
+	ID               string   `json:"id"`
+	Name             string   `json:"name"`
+	ProviderPreset   string   `json:"providerPreset"`
+	APIStyle         string   `json:"apiStyle"` // chat_completions | openai_responses | anthropic_messages
+	BaseURL          string   `json:"baseUrl"`
+	Model            string   `json:"model"`
+	ReasoningEffort  string   `json:"reasoningEffort,omitempty"`
 	APIKeyEnc        string   `json:"apiKeyEnc,omitempty"`
 	CustomHeadersEnc string   `json:"customHeadersEnc,omitempty"`
 	CustomHeaderKeys []string `json:"customHeaderKeys,omitempty"`
 	SendAPIKey       bool     `json:"sendApiKey"`
-	Temperature    float64  `json:"temperature"`
-	ContextTokens  int      `json:"contextTokens"`
-	OutputTokens   int      `json:"outputTokens"`
-	MaxRetries     int      `json:"maxRetries"`
-	ProxyURL       string   `json:"proxyUrl,omitempty"`
-	IsDefault      bool     `json:"isDefault"`
-	Enabled        bool     `json:"enabled"`
-	AllowedRoles   []string `json:"allowedRoles"`
-	Description    string   `json:"description,omitempty"`
-	CreatedBy      string   `json:"createdBy,omitempty"`
-	UpdatedMs      int64    `json:"updatedMs"`
+	Temperature      float64  `json:"temperature"`
+	ContextTokens    int      `json:"contextTokens"`
+	OutputTokens     int      `json:"outputTokens"`
+	MaxRetries       int      `json:"maxRetries"`
+	ProxyURL         string   `json:"proxyUrl,omitempty"`
+	IsDefault        bool     `json:"isDefault"`
+	Enabled          bool     `json:"enabled"`
+	AllowedRoles     []string `json:"allowedRoles"`
+	Description      string   `json:"description,omitempty"`
+	CreatedBy        string   `json:"createdBy,omitempty"`
+	UpdatedMs        int64    `json:"updatedMs"`
 }
 
 type AIAssistantPolicy struct {
@@ -222,11 +223,11 @@ func aiModelView(m AIModelProfile, isAdmin bool) map[string]any {
 		allowedRoles = []string{}
 	}
 	return map[string]any{
-		"id":             m.ID,
-		"name":           m.Name,
-		"providerPreset": m.ProviderPreset,
-		"apiStyle":       m.APIStyle,
-		"baseUrl":        baseURL,
+		"id":               m.ID,
+		"name":             m.Name,
+		"providerPreset":   m.ProviderPreset,
+		"apiStyle":         m.APIStyle,
+		"baseUrl":          baseURL,
 		"model":            m.Model,
 		"hasApiKey":        m.APIKeyEnc != "",
 		"hasCustomHeaders": m.CustomHeadersEnc != "",
@@ -236,18 +237,18 @@ func aiModelView(m AIModelProfile, isAdmin bool) map[string]any {
 			}
 			return m.CustomHeaderKeys
 		}(),
-		"sendApiKey":       m.SendAPIKey,
-		"temperature":    m.Temperature,
-		"contextTokens":  m.ContextTokens,
-		"outputTokens":   m.OutputTokens,
-		"maxRetries":     m.MaxRetries,
-		"proxyUrl":       proxyURL,
-		"isDefault":      m.IsDefault,
-		"enabled":        m.Enabled,
-		"allowedRoles":   allowedRoles,
-		"description":    m.Description,
-		"createdBy":      m.CreatedBy,
-		"updatedMs":      m.UpdatedMs,
+		"sendApiKey":    m.SendAPIKey,
+		"temperature":   m.Temperature,
+		"contextTokens": m.ContextTokens,
+		"outputTokens":  m.OutputTokens,
+		"maxRetries":    m.MaxRetries,
+		"proxyUrl":      proxyURL,
+		"isDefault":     m.IsDefault,
+		"enabled":       m.Enabled,
+		"allowedRoles":  allowedRoles,
+		"description":   m.Description,
+		"createdBy":     m.CreatedBy,
+		"updatedMs":     m.UpdatedMs,
 	}
 }
 
@@ -376,26 +377,26 @@ func (s *Server) handleUpsertAIModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ID             string   `json:"id"`
-		Name           string   `json:"name"`
-		ProviderPreset string   `json:"providerPreset"`
-		APIStyle       string   `json:"apiStyle"`
-		BaseURL        string   `json:"baseUrl"`
-		Model          string   `json:"model"`
+		ID                 string            `json:"id"`
+		Name               string            `json:"name"`
+		ProviderPreset     string            `json:"providerPreset"`
+		APIStyle           string            `json:"apiStyle"`
+		BaseURL            string            `json:"baseUrl"`
+		Model              string            `json:"model"`
 		APIKey             string            `json:"apiKey"`
 		ClearAPIKey        bool              `json:"clearApiKey"`
 		CustomHeaders      map[string]string `json:"customHeaders"`
 		ClearCustomHeaders bool              `json:"clearCustomHeaders"`
 		SendAPIKey         *bool             `json:"sendApiKey"`
-		Temperature    float64  `json:"temperature"`
-		ContextTokens  int      `json:"contextTokens"`
-		OutputTokens   int      `json:"outputTokens"`
-		MaxRetries     int      `json:"maxRetries"`
-		ProxyURL       string   `json:"proxyUrl"`
-		IsDefault      bool     `json:"isDefault"`
-		Enabled        *bool    `json:"enabled"`
-		AllowedRoles   []string `json:"allowedRoles"`
-		Description    string   `json:"description"`
+		Temperature        float64           `json:"temperature"`
+		ContextTokens      int               `json:"contextTokens"`
+		OutputTokens       int               `json:"outputTokens"`
+		MaxRetries         int               `json:"maxRetries"`
+		ProxyURL           string            `json:"proxyUrl"`
+		IsDefault          bool              `json:"isDefault"`
+		Enabled            *bool             `json:"enabled"`
+		AllowedRoles       []string          `json:"allowedRoles"`
+		Description        string            `json:"description"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -656,10 +657,6 @@ func (s *Server) handleTestAIModel(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDiscoverAIModels(w http.ResponseWriter, r *http.Request) {
 	p, _ := rbac.FromContext(r.Context())
-	if !canConfigureAI(p) {
-		writeError(w, http.StatusForbidden, "forbidden", "仅管理员可拉取远端模型列表")
-		return
-	}
 	var req struct {
 		ModelID       string            `json:"modelId"`
 		APIStyle      string            `json:"apiStyle"`
@@ -672,12 +669,46 @@ func (s *Server) handleDiscoverAIModels(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
+	isAdmin := canConfigureAI(p)
 	baseURL := req.BaseURL
 	apiKey := strings.TrimSpace(req.APIKey)
 	style := firstString(req.APIStyle, "chat_completions")
 	proxyURL := req.ProxyURL
 	customHeaders := sanitizeCustomHeaders(req.CustomHeaders)
-	if req.ModelID != "" {
+	if !isAdmin {
+		if strings.TrimSpace(req.ModelID) == "" ||
+			strings.TrimSpace(req.BaseURL) != "" ||
+			strings.TrimSpace(req.APIKey) != "" ||
+			strings.TrimSpace(req.ProxyURL) != "" ||
+			len(customHeaders) > 0 {
+			writeError(w, http.StatusForbidden, "forbidden", "仅管理员可使用自定义地址拉取远端模型列表")
+			return
+		}
+		found := false
+		for _, m := range s.loadAIModelProfiles(r.Context()) {
+			if m.ID == req.ModelID {
+				if !m.Enabled || !principalCanUseAIModel(p, m) {
+					writeError(w, http.StatusForbidden, "forbidden", "无权访问该模型配置")
+					return
+				}
+				baseURL = m.BaseURL
+				style = firstString(m.APIStyle, "chat_completions")
+				proxyURL = m.ProxyURL
+				if m.APIKeyEnc != "" {
+					if dec, err := s.vault.Decrypt(m.APIKeyEnc); err == nil {
+						apiKey = string(dec)
+					}
+				}
+				customHeaders = s.decryptModelCustomHeaders(m)
+				found = true
+				break
+			}
+		}
+		if !found {
+			writeError(w, http.StatusForbidden, "forbidden", "无权访问该模型配置")
+			return
+		}
+	} else if req.ModelID != "" {
 		for _, m := range s.loadAIModelProfiles(r.Context()) {
 			if m.ID == req.ModelID {
 				if baseURL == "" {
@@ -725,8 +756,12 @@ func (s *Server) handleDiscoverAIModels(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var parsed struct {
-		Data   []struct{ ID string `json:"id"` }     `json:"data"`
-		Models []struct{ Name string `json:"name"` } `json:"models"`
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+		Models []struct {
+			Name string `json:"name"`
+		} `json:"models"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "models": []string{}, "error": "响应不是合法的 JSON 模型列表"})
