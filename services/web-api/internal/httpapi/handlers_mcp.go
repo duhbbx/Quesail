@@ -40,6 +40,9 @@ type MCPPolicyConfig struct {
 	QueryTimeoutSeconds      int                            `json:"queryTimeoutSeconds"`
 	MaxRows                  int                            `json:"maxRows"`
 	QueryStatementLimit      int                            `json:"queryStatementLimit"`
+	AllowUserSelfTokens      bool                           `json:"allowUserSelfTokens"`
+	SelfTokenMaxPermission   string                         `json:"selfTokenMaxPermission"`
+	SelfTokenMaxDays         int                            `json:"selfTokenMaxDays"`
 	DisabledTools            []string                       `json:"disabledTools"`
 	ConnectionPolicies       map[string]MCPConnectionPolicy `json:"connectionPolicies"`
 }
@@ -77,6 +80,9 @@ func defaultMCPPolicy() MCPPolicyConfig {
 		QueryTimeoutSeconds:      15,
 		MaxRows:                  200,
 		QueryStatementLimit:      1,
+		AllowUserSelfTokens:      true,
+		SelfTokenMaxPermission:   "read_only",
+		SelfTokenMaxDays:         30,
 		DisabledTools:            []string{},
 		ConnectionPolicies:       map[string]MCPConnectionPolicy{},
 	}
@@ -309,6 +315,11 @@ func (s *Server) registerAIMCPRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/ai/policy", s.rbac.Middleware("", s.handleGetAIPolicy))
 	mux.HandleFunc("PUT /api/v1/ai/policy", s.rbac.Middleware("", s.handlePutAIPolicy))
 	mux.HandleFunc("POST /api/v1/ai/chat/stream", s.rbac.Middleware("query:read", s.handleAIChatStream))
+	mux.HandleFunc("GET /api/v1/ai/sessions", s.rbac.Middleware("query:read", s.handleListAISessions))
+	mux.HandleFunc("POST /api/v1/ai/sessions", s.rbac.Middleware("query:read", s.handleUpsertAISession))
+	mux.HandleFunc("DELETE /api/v1/ai/sessions/{sessionId}", s.rbac.Middleware("query:read", s.handleDeleteAISession))
+	mux.HandleFunc("GET /api/v1/admin/ai/audit", s.rbac.Middleware("", s.handleAdminListAIAudit))
+	mux.HandleFunc("GET /api/v1/admin/ai/stats", s.rbac.Middleware("", s.handleAdminAIStats))
 
 	// Admin MCP Governance
 	mux.HandleFunc("GET /api/v1/admin/mcp/policy", s.rbac.Middleware("", s.handleGetMCPPolicy))
@@ -320,6 +331,14 @@ func (s *Server) registerAIMCPRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/admin/mcp/audit", s.rbac.Middleware("", s.handleListMCPAudit))
 	mux.HandleFunc("DELETE /api/v1/admin/mcp/audit", s.rbac.Middleware("", s.handleClearMCPAudit))
 	mux.HandleFunc("GET /api/v1/admin/mcp/client-snippets", s.rbac.Middleware("", s.handleGetMCPClientSnippets))
+	mux.HandleFunc("GET /api/v1/admin/mcp/assets/{assetId}/databases", s.rbac.Middleware("", s.handleAdminMCPAssetDatabases))
+	mux.HandleFunc("POST /api/v1/admin/mcp/simulate", s.rbac.Middleware("", s.handleAdminMCPSimulate))
+	mux.HandleFunc("POST /api/v1/admin/mcp/playground", s.rbac.Middleware("", s.handleAdminMCPPlayground))
+
+	// User Self-Service MCP Tokens
+	mux.HandleFunc("GET /api/v1/mcp/my-tokens", s.rbac.Middleware("", s.handleListMyMCPTokens))
+	mux.HandleFunc("POST /api/v1/mcp/my-tokens", s.rbac.Middleware("", s.handleCreateMyMCPToken))
+	mux.HandleFunc("DELETE /api/v1/mcp/my-tokens/{tokenId}", s.rbac.Middleware("", s.handleRevokeMyMCPToken))
 
 	// Streamable HTTP MCP Endpoint (reuses C++ quesail-worker + Web 4-layer RBAC)
 	mux.HandleFunc("POST /api/v1/mcp", s.handleMCPHTTPPost)
@@ -485,7 +504,11 @@ func (s *Server) handleCreateMCPToken(w http.ResponseWriter, r *http.Request) {
 	_ = s.audit.Record(r.Context(), p.User.ID, p.User.Username, "", "", "settings", "create_mcp_token", "medium", clientIP(r), map[string]any{
 		"tokenId": saved.ID, "bindUser": targetUser.Username, "maxPermission": maxPerm,
 	})
-	writeJSON(w, http.StatusCreated, map[string]any{"item": saved, "token": plain})
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"item":     saved,
+		"token":    plain,
+		"snippets": buildMCPClientSnippets(r, plain),
+	})
 }
 
 func (s *Server) handleRevokeMCPToken(w http.ResponseWriter, r *http.Request) {
@@ -536,37 +559,7 @@ func (s *Server) handleGetMCPClientSnippets(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusForbidden, "forbidden", "仅管理员可获取 MCP 客户端配置模板")
 		return
 	}
-	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-		scheme = "https"
-	}
-	endpoint := fmt.Sprintf("%s://%s/api/v1/mcp", scheme, r.Host)
-	claudeJSON, _ := json.MarshalIndent(map[string]any{
-		"mcpServers": map[string]any{
-			"quesail-web": map[string]any{
-				"type":    "http",
-				"url":     endpoint,
-				"headers": map[string]string{"Authorization": "Bearer <QUESAIL_MCP_TOKEN>"},
-			},
-		},
-	}, "", "  ")
-	vscodeJSON, _ := json.MarshalIndent(map[string]any{
-		"servers": map[string]any{
-			"quesail-web": map[string]any{
-				"type":    "http",
-				"url":     endpoint,
-				"headers": map[string]string{"Authorization": "Bearer <QUESAIL_MCP_TOKEN>"},
-			},
-		},
-	}, "", "  ")
-	codexTOML := fmt.Sprintf("[mcp_servers.quesail_web]\nurl = %q\nbearer_token_env_var = \"QUESAIL_MCP_TOKEN\"\n", endpoint)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"endpoint":      endpoint,
-		"claudeDesktop": string(claudeJSON),
-		"cursor":        string(claudeJSON),
-		"vscode":        string(vscodeJSON),
-		"codex":         codexTOML,
-	})
+	writeJSON(w, http.StatusOK, buildMCPClientSnippets(r, "<QUESAIL_MCP_TOKEN>"))
 }
 
 func mcpRPCResult(id any, result map[string]any, modern bool) map[string]any {
@@ -632,7 +625,7 @@ func (s *Server) handleMCPHTTPPost(w http.ResponseWriter, r *http.Request) {
 	case "server/discover":
 		writeJSON(w, http.StatusOK, mcpRPCResult(req.ID, map[string]any{
 			"supportedVersions": mcpSupportedVersions,
-			"capabilities":      map[string]any{"tools": map[string]any{}},
+			"capabilities":      map[string]any{"tools": map[string]any{}, "resources": map[string]any{}, "prompts": map[string]any{}},
 			"_meta": map[string]any{
 				"io.modelcontextprotocol/serverInfo": map[string]any{"name": "quesail-web", "version": "1.0.0"},
 			},
@@ -650,7 +643,7 @@ func (s *Server) handleMCPHTTPPost(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, mcpRPCResult(req.ID, map[string]any{
 			"protocolVersion": proto,
-			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"capabilities":    map[string]any{"tools": map[string]any{}, "resources": map[string]any{}, "prompts": map[string]any{}},
 			"serverInfo":      map[string]any{"name": "quesail-web", "version": "1.0.0"},
 			"instructions":    "Quesail Web multi-tenant MCP server aligned with Desktop permissions and C++ quesail-worker.",
 		}, false))
@@ -676,6 +669,28 @@ func (s *Server) handleMCPHTTPPost(w http.ResponseWriter, r *http.Request) {
 			"structuredContent": resultPayload,
 			"isError":           isErr,
 		}, modern))
+	case "resources/list":
+		res := s.handleMCPResourcesList(r.Context(), authCtx, pol)
+		writeJSON(w, http.StatusOK, mcpRPCResult(req.ID, res, modern))
+	case "resources/read":
+		uri, _ := req.Params["uri"].(string)
+		res, rpcErr := s.handleMCPResourcesRead(r.Context(), authCtx, pol, uri)
+		if rpcErr != nil {
+			writeJSON(w, http.StatusOK, mcpRPCError(req.ID, rpcErr.code, rpcErr.msg))
+			return
+		}
+		writeJSON(w, http.StatusOK, mcpRPCResult(req.ID, res, modern))
+	case "prompts/list":
+		writeJSON(w, http.StatusOK, mcpRPCResult(req.ID, handleMCPPromptsList(), modern))
+	case "prompts/get":
+		name, _ := req.Params["name"].(string)
+		pArgs, _ := req.Params["arguments"].(map[string]any)
+		res, rpcErr := handleMCPPromptsGet(name, pArgs)
+		if rpcErr != nil {
+			writeJSON(w, http.StatusOK, mcpRPCError(req.ID, rpcErr.code, rpcErr.msg))
+			return
+		}
+		writeJSON(w, http.StatusOK, mcpRPCResult(req.ID, res, modern))
 	default:
 		writeJSON(w, http.StatusOK, mcpRPCError(req.ID, -32601, "Method not found: "+req.Method))
 	}

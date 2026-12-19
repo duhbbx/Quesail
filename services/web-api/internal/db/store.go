@@ -243,7 +243,10 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err := s.migrateEnterpriseNext(ctx); err != nil {
 		return err
 	}
-	return s.migrateAIMCP(ctx)
+	if err := s.migrateAIMCP(ctx); err != nil {
+		return err
+	}
+	return s.migrateAIMCPP1(ctx)
 }
 
 func (s *Store) ensureTable(ctx context.Context, tbl TableSpec) error {

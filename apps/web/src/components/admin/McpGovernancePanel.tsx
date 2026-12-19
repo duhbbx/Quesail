@@ -41,6 +41,7 @@ import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, UserItem } from '../../types/api';
 import { EnvBadge } from '../EnvBadge';
 import { showErrorModal } from '../ErrorDialog';
+import { McpPlaygroundTab } from './McpPlaygroundTab';
 
 interface McpGovernancePanelProps {
   assets: AssetItem[];
@@ -83,6 +84,9 @@ const DEFAULT_POLICY: MCPPolicyConfig = {
   queryTimeoutSeconds: 15,
   maxRows: 200,
   queryStatementLimit: 1,
+  allowUserSelfTokens: true,
+  selfTokenMaxPermission: 'read_only',
+  selfTokenMaxDays: 30,
   disabledTools: [],
   connectionPolicies: {}
 };
@@ -109,11 +113,15 @@ export const McpGovernancePanel: React.FC<McpGovernancePanelProps> = ({ assets, 
 
   const [tokenModalOpen, setTokenModalOpen] = useState(false);
   const [createdTokenPlain, setCreatedTokenPlain] = useState<string | null>(null);
+  const [createdTokenSnippets, setCreatedTokenSnippets] = useState<MCPClientSnippets | null>(null);
   const [tokenForm] = Form.useForm();
 
   const [scopeAsset, setScopeAsset] = useState<MCPEffectiveMatrixRow | null>(null);
   const [scopeAllDbs, setScopeAllDbs] = useState(true);
-  const [scopeText, setScopeText] = useState('');
+  const [scopeRows, setScopeRows] = useState<Record<string, string>>({});
+  const [scopeDbList, setScopeDbList] = useState<string[]>([]);
+  const [scopeLoading, setScopeLoading] = useState(false);
+  const [scopeNewDb, setScopeNewDb] = useState('');
 
   const dbAssets = assets.filter((a) => a.assetKind === 'database');
 
@@ -173,25 +181,32 @@ export const McpGovernancePanel: React.FC<McpGovernancePanelProps> = ({ assets, 
     });
   };
 
-  const openScopeModal = (row: MCPEffectiveMatrixRow) => {
+  const openScopeModal = async (row: MCPEffectiveMatrixRow) => {
     const cur = policy.connectionPolicies[row.assetId];
+    const existingScopes = { ...(cur?.databaseScopes || {}) };
     setScopeAsset(row);
     setScopeAllDbs(cur?.allDatabases !== false);
-    const lines = Object.entries(cur?.databaseScopes || {}).map(([db, perm]) => `${db}=${perm}`);
-    setScopeText(lines.join('\n'));
+    setScopeRows(existingScopes);
+    setScopeNewDb('');
+    setScopeDbList(Object.keys(existingScopes));
+    setScopeLoading(true);
+    try {
+      const res = await aiMcpApi.listMcpAssetDatabases(row.assetId);
+      const merged = Array.from(new Set([...(res.databases || []), ...Object.keys(existingScopes)])).sort();
+      setScopeDbList(merged);
+    } catch {
+      // keep existing scopes
+    } finally {
+      setScopeLoading(false);
+    }
   };
 
   const applyScopeModal = () => {
     if (!scopeAsset) return;
     const scopes: Record<string, string> = {};
-    scopeText
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean)
-      .forEach((line) => {
-        const [dbName, perm] = line.split('=').map((s) => s.trim());
-        if (dbName && perm) scopes[dbName] = perm;
-      });
+    Object.entries(scopeRows).forEach(([dbName, perm]) => {
+      if (dbName.trim() && perm && perm !== 'inherit') scopes[dbName.trim()] = perm;
+    });
     updateConnPolicy(scopeAsset.assetId, { allDatabases: scopeAllDbs, databaseScopes: scopes });
     setScopeAsset(null);
     message.info('已更新库级作用域草稿，请点击右上角「保存策略」生效');
@@ -208,6 +223,7 @@ export const McpGovernancePanel: React.FC<McpGovernancePanelProps> = ({ assets, 
         expireDays: Number(vals.expireDays ?? 30)
       });
       setCreatedTokenPlain(res.token);
+      setCreatedTokenSnippets(res.snippets || null);
       setTokenModalOpen(false);
       tokenForm.resetFields();
       await loadAll();
@@ -308,21 +324,46 @@ export const McpGovernancePanel: React.FC<McpGovernancePanelProps> = ({ assets, 
                     </Button>
                   </div>
 
+                  <Space wrap size={16} style={{ padding: '6px 10px', borderRadius: 6, background: c.bgSubtle, border: `1px solid ${c.borderSubtle}` }}>
+                    <Space size={6}>
+                      <span>允许个人自助签发</span>
+                      <Switch size="small" checked={policy.allowUserSelfTokens !== false} onChange={(v) => setPolicy((p) => ({ ...p, allowUserSelfTokens: v }))} />
+                    </Space>
+                    <Space size={6}>
+                      <span>自助上限权限</span>
+                      <Select
+                        size="small" style={{ width: 110 }}
+                        value={policy.selfTokenMaxPermission || 'read_only'}
+                        onChange={(v) => setPolicy((p) => ({ ...p, selfTokenMaxPermission: v }))}
+                        options={['schema', 'read_only', 'data_write', 'full_access'].map((k) => ({ value: k, label: PERM_LABELS[k] }))}
+                      />
+                    </Space>
+                    <Space size={6}>
+                      <span>最长天数</span>
+                      <InputNumber size="small" min={1} max={365} style={{ width: 72 }} value={policy.selfTokenMaxDays ?? 30} onChange={(v) => setPolicy((p) => ({ ...p, selfTokenMaxDays: Number(v || 30) }))} />
+                    </Space>
+                  </Space>
+
                   {createdTokenPlain && (
                     <Alert
                       type="success"
                       showIcon
                       closable
-                      onClose={() => setCreatedTokenPlain(null)}
-                      message="新签发的 MCP 访问令牌（仅展示一次，请立即保存）"
+                      onClose={() => { setCreatedTokenPlain(null); setCreatedTokenSnippets(null); }}
+                      message="新签发的 MCP 访问令牌（仅展示一次，以下配置已自动填入令牌）"
                       description={
-                        <Space style={{ marginTop: 6 }}>
-                          <span className="qs-mono" style={{ fontWeight: 600 }}>
-                            {createdTokenPlain}
-                          </span>
-                          <Button size="small" icon={<CopyOutlined />} onClick={() => copyText(createdTokenPlain, 'MCP 令牌')}>
-                            复制令牌
-                          </Button>
+                        <Space direction="vertical" style={{ width: '100%', marginTop: 6 }} size={8}>
+                          <Space>
+                            <span className="qs-mono" style={{ fontWeight: 600 }}>{createdTokenPlain}</span>
+                            <Button size="small" icon={<CopyOutlined />} onClick={() => copyText(createdTokenPlain, 'MCP 令牌')}>复制令牌</Button>
+                          </Space>
+                          {createdTokenSnippets && (
+                            <Space wrap size={6}>
+                              <Button size="small" onClick={() => copyText(createdTokenSnippets.cursor, 'Cursor 配置')}>复制 Cursor 配置</Button>
+                              <Button size="small" onClick={() => copyText(createdTokenSnippets.claudeDesktop, 'Claude 配置')}>复制 Claude 配置</Button>
+                              <Button size="small" onClick={() => copyText(createdTokenSnippets.vscode, 'VS Code 配置')}>复制 VS Code 配置</Button>
+                            </Space>
+                          )}
                         </Space>
                       }
                     />
@@ -611,12 +652,15 @@ export const McpGovernancePanel: React.FC<McpGovernancePanelProps> = ({ assets, 
                       },
                       {
                         title: '库级作用域',
-                        width: 110,
-                        render: (_: unknown, r: MCPEffectiveMatrixRow) => (
-                          <Button size="small" onClick={() => openScopeModal(r)}>
-                            配置库权限
-                          </Button>
-                        )
+                        width: 130,
+                        render: (_: unknown, r: MCPEffectiveMatrixRow) => {
+                          const cnt = Object.keys(policy.connectionPolicies[r.assetId]?.databaseScopes || {}).length;
+                          return (
+                            <Button size="small" onClick={() => void openScopeModal(r)}>
+                              {cnt > 0 ? `配置库权限 (${cnt})` : '配置库权限'}
+                            </Button>
+                          );
+                        }
                       }
                     ]}
                   />
@@ -722,6 +766,11 @@ export const McpGovernancePanel: React.FC<McpGovernancePanelProps> = ({ assets, 
                   />
                 </Space>
               )
+            },
+            {
+              key: 'playground',
+              label: '权限仿真与调试台',
+              children: <McpPlaygroundTab assets={assets} users={users} tokens={tokens} tools={tools} />
             }
           ]}
         />
@@ -772,6 +821,7 @@ export const McpGovernancePanel: React.FC<McpGovernancePanelProps> = ({ assets, 
       <Modal
         title={`库级作用域配置 · ${scopeAsset?.assetName || ''}`}
         open={Boolean(scopeAsset)}
+        width={600}
         onCancel={() => setScopeAsset(null)}
         okText="应用草稿"
         onOk={applyScopeModal}
@@ -781,15 +831,46 @@ export const McpGovernancePanel: React.FC<McpGovernancePanelProps> = ({ assets, 
             <span>允许访问未单独列出的其他数据库</span>
             <Switch checked={scopeAllDbs} onChange={setScopeAllDbs} />
           </Space>
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            每行填写一条「数据库名=权限」，权限可选：disabled / schema / read_only / data_write / full_access
-          </Typography.Text>
-          <Input.TextArea
-            rows={6}
-            className="qs-mono"
-            value={scopeText}
-            onChange={(e) => setScopeText(e.target.value)}
-            placeholder={'orders=read_only\nanalytics=schema\nsecret_db=disabled'}
+          <Space>
+            <Input
+              size="small" style={{ width: 220 }} placeholder="手动添加数据库名"
+              value={scopeNewDb} onChange={(e) => setScopeNewDb(e.target.value)}
+            />
+            <Button
+              size="small"
+              onClick={() => {
+                const name = scopeNewDb.trim();
+                if (!name) return;
+                setScopeDbList((prev) => (prev.includes(name) ? prev : [...prev, name].sort()));
+                setScopeRows((prev) => ({ ...prev, [name]: prev[name] || 'read_only' }));
+                setScopeNewDb('');
+              }}
+            >
+              添加库
+            </Button>
+          </Space>
+          <Table
+            rowKey={(dbName) => dbName}
+            size="small"
+            loading={scopeLoading}
+            pagination={{ pageSize: 8, size: 'small' }}
+            dataSource={scopeDbList}
+            locale={{ emptyText: '暂未发现数据库，可在上方手动添加' }}
+            columns={[
+              { title: '数据库名', render: (_, dbName: string) => <span className="qs-mono">{dbName}</span> },
+              {
+                title: 'MCP 权限',
+                width: 170,
+                render: (_, dbName: string) => (
+                  <Select
+                    size="small" style={{ width: 140 }}
+                    value={scopeRows[dbName] || 'inherit'}
+                    onChange={(v) => setScopeRows((prev) => ({ ...prev, [dbName]: v }))}
+                    options={['inherit', 'disabled', 'schema', 'read_only', 'data_write', 'full_access'].map((k) => ({ value: k, label: PERM_LABELS[k] }))}
+                  />
+                )
+              }
+            ]}
           />
         </Space>
       </Modal>

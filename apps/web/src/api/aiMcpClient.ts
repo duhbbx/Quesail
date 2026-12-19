@@ -45,6 +45,66 @@ export interface AIAssistantPolicy {
   maskPiiInContext: boolean;
   allowedEnvTiers: string[];
   fallbackModelId?: string;
+  dailyQuotaPerUser?: number;
+}
+
+export interface AIChatSessionItem {
+  id: string;
+  userId: string;
+  username: string;
+  title: string;
+  assetId?: string;
+  assetName?: string;
+  database?: string;
+  schema?: string;
+  modelId?: string;
+  messages: unknown[];
+  updatedMs: number;
+  createdMs: number;
+}
+
+export interface AIChatAuditItem {
+  id: string;
+  userId: string;
+  username: string;
+  modelId?: string;
+  modelName?: string;
+  assetId?: string;
+  assetName?: string;
+  mode: string;
+  status: string;
+  fallbackFrom?: string;
+  redactedCount: number;
+  estPromptTokens: number;
+  estOutputTokens: number;
+  elapsedMs: number;
+  createdMs: number;
+}
+
+export interface AIStatsResponse {
+  totalCalls: number;
+  successCalls: number;
+  fallbackCalls: number;
+  builtinCalls: number;
+  totalPromptTokens: number;
+  totalOutputTokens: number;
+  totalRedacted: number;
+  avgElapsedMs: number;
+  byModel: Array<{ name: string; calls: number; tokens: number }>;
+  byUser: Array<{ name: string; calls: number; tokens: number }>;
+}
+
+export interface MCPSimulateRow {
+  assetId: string;
+  assetName: string;
+  driverKey: string;
+  envTier: string;
+  rbacAllowed: boolean;
+  tokenAllowed: boolean;
+  effective: string;
+  limit: string;
+  allowWriteReview: boolean;
+  allowAiContext: boolean;
 }
 
 export interface AIModelsResponse {
@@ -87,6 +147,9 @@ export interface MCPPolicyConfig {
   queryTimeoutSeconds: number;
   maxRows: number;
   queryStatementLimit: number;
+  allowUserSelfTokens?: boolean;
+  selfTokenMaxPermission?: string;
+  selfTokenMaxDays?: number;
   disabledTools: string[];
   connectionPolicies: Record<string, MCPConnectionPolicy>;
 }
@@ -300,7 +363,7 @@ export const aiMcpApi = {
     allowedAssetIds?: string[];
     expireDays?: number;
   }) =>
-    request<{ item: MCPTokenItem; token: string }>('/admin/mcp/tokens', {
+    request<{ item: MCPTokenItem; token: string; snippets?: MCPClientSnippets }>('/admin/mcp/tokens', {
       method: 'POST',
       body: JSON.stringify(payload)
     }),
@@ -312,5 +375,76 @@ export const aiMcpApi = {
 
   clearMcpAudit: () => request<{ cleared: boolean }>('/admin/mcp/audit', { method: 'DELETE' }),
 
-  getMcpClientSnippets: () => request<MCPClientSnippets>('/admin/mcp/client-snippets', { method: 'GET' })
+  getMcpClientSnippets: () => request<MCPClientSnippets>('/admin/mcp/client-snippets', { method: 'GET' }),
+
+  listSessions: (params?: { assetId?: string; q?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.assetId) qs.set('assetId', params.assetId);
+    if (params?.q) qs.set('q', params.q);
+    const s = qs.toString();
+    return request<{ items: AIChatSessionItem[] }>(`/ai/sessions${s ? `?${s}` : ''}`, { method: 'GET' });
+  },
+
+  saveSession: (payload: {
+    id?: string;
+    title?: string;
+    assetId?: string;
+    assetName?: string;
+    database?: string;
+    schema?: string;
+    modelId?: string;
+    messages: unknown[];
+  }) => request<{ session: AIChatSessionItem }>('/ai/sessions', { method: 'POST', body: JSON.stringify(payload) }),
+
+  deleteSession: (sessionId: string) =>
+    request<{ deleted: boolean }>(`/ai/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' }),
+
+  listAdminAiAudit: () => request<{ items: AIChatAuditItem[] }>('/admin/ai/audit', { method: 'GET' }),
+
+  getAdminAiStats: () => request<AIStatsResponse>('/admin/ai/stats', { method: 'GET' }),
+
+  listMcpAssetDatabases: (assetId: string) =>
+    request<{ databases: string[]; live: boolean }>(`/admin/mcp/assets/${encodeURIComponent(assetId)}/databases`, {
+      method: 'GET'
+    }),
+
+  simulateMcp: (payload: { userId?: string; tokenId?: string; database?: string }) =>
+    request<{ user: string; token: string; rows: MCPSimulateRow[] }>('/admin/mcp/simulate', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  runMcpPlayground: (payload: {
+    toolName: string;
+    arguments: Record<string, unknown>;
+    userId?: string;
+    tokenId?: string;
+  }) =>
+    request<{ ok: boolean; isError: boolean; elapsedMs: number; result: unknown }>('/admin/mcp/playground', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  listMyMcpTokens: () =>
+    request<{
+      allowed: boolean;
+      maxPermission: string;
+      maxDays: number;
+      endpoint: string;
+      items: MCPTokenItem[];
+    }>('/mcp/my-tokens', { method: 'GET' }),
+
+  createMyMcpToken: (payload: {
+    name: string;
+    maxPermission: string;
+    allowedAssetIds?: string[];
+    expireDays?: number;
+  }) =>
+    request<{ item: MCPTokenItem; token: string; snippets: MCPClientSnippets }>('/mcp/my-tokens', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  revokeMyMcpToken: (tokenId: string) =>
+    request<{ revoked: boolean }>(`/mcp/my-tokens/${encodeURIComponent(tokenId)}`, { method: 'DELETE' })
 };

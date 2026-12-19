@@ -514,6 +514,8 @@ type aiChatRequestBody struct {
 
 type preparedAIChat struct {
 	req             aiChatRequestBody
+	asset           *db.Asset
+	startedAt       time.Time
 	policy          AIAssistantPolicy
 	ctxMeta         aiContextMeta
 	enrichedSummary string
@@ -526,6 +528,13 @@ func (s *Server) prepareAIChatExecution(r *http.Request, p *rbac.Principal) (pre
 	aiPolicy := s.loadAIPolicy(r.Context())
 	if !aiPolicy.Enabled {
 		return preparedAIChat{}, http.StatusForbidden, "ai_disabled", "管理员已关闭全局 AI 助手功能"
+	}
+	if aiPolicy.DailyQuotaPerUser > 0 && !canConfigureAI(p) {
+		now := time.Now()
+		startOfDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).UnixMilli()
+		if used, err := s.store.CountUserAICallsSince(r.Context(), p.User.ID, startOfDay); err == nil && used >= aiPolicy.DailyQuotaPerUser {
+			return preparedAIChat{}, http.StatusTooManyRequests, "ai_daily_quota_exceeded", "今日 AI 助手调用次数已达管理员设置的配额上限"
+		}
 	}
 	var req aiChatRequestBody
 	if err := decodeJSON(r, &req); err != nil {
@@ -624,6 +633,8 @@ func (s *Server) prepareAIChatExecution(r *http.Request, p *rbac.Principal) (pre
 
 	return preparedAIChat{
 		req:             req,
+		asset:           assetPtr,
+		startedAt:       time.Now(),
 		policy:          aiPolicy,
 		ctxMeta:         ctxMeta,
 		enrichedSummary: enrichedSummary,
@@ -713,6 +724,8 @@ func (s *Server) handleAIChatStream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if streamErr == nil && strings.TrimSpace(fullText) != "" {
+			fbFrom := ""
+			status := "ok"
 			done := map[string]any{
 				"reply":        fullText,
 				"suggestedSql": extractSQLBlock(fullText),
@@ -721,12 +734,16 @@ func (s *Server) handleAIChatStream(w http.ResponseWriter, r *http.Request) {
 				"context":      prep.ctxMeta,
 			}
 			if idx > 0 && primaryName != "" {
+				fbFrom = primaryName
+				status = "fallback"
 				done["fallbackFrom"] = primaryName
 			}
+			s.recordAIChatAudit(r.Context(), p, prep, prof.ID, firstString(prof.Name, prof.Model), status, fbFrom, fullText)
 			writeSSEEvent(w, flusher, "done", done)
 			return
 		}
 		if emitted {
+			s.recordAIChatAudit(r.Context(), p, prep, prof.ID, firstString(prof.Name, prof.Model), "ok", "", fullText)
 			writeSSEEvent(w, flusher, "done", map[string]any{
 				"reply":        fullText,
 				"suggestedSql": extractSQLBlock(fullText),
@@ -742,6 +759,7 @@ func (s *Server) handleAIChatStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	reply, suggestedSQL := buildLocalCopilotReply(prep.req.Mode, prep.ctxMeta.Dialect, prep.req.Prompt, prep.req.CurrentSQL, prep.req.ErrorText, prep.enrichedSummary, prep.enrichedExplain)
+	s.recordAIChatAudit(r.Context(), p, prep, "", "quesail-builtin-copilot", "builtin", primaryName, reply)
 	meta := map[string]any{"provider": "quesail-builtin-copilot", "context": prep.ctxMeta}
 	if fallbackReason != "" {
 		meta["fallbackReason"] = fallbackReason

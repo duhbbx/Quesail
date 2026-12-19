@@ -52,7 +52,7 @@
     "apps/desktop/visual_query_builder_pane.cpp": 1983,
     "apps/web/src/api/client.ts": 3376,
     "apps/web/src/components/CodeMirrorEditor.tsx": 1493,
-    "apps/web/src/components/admin/PreferencesPanel.tsx": 1283,
+    "apps/web/src/components/admin/PreferencesPanel.tsx": 1264,
     "apps/web/src/components/workbench/CatalogTreePane.tsx": 3238,
     "apps/web/src/components/workbench/ConfigWorkbenchTabView.tsx": 1539,
     "apps/web/src/components/workbench/DataGeneratorTabView.tsx": 1378,

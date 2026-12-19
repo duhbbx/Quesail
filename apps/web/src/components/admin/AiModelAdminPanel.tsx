@@ -14,6 +14,7 @@ import {
   Space,
   Switch,
   Table,
+  Tabs,
   Tag,
   Typography,
   message
@@ -40,6 +41,7 @@ import {
 import { useApp } from '../../contexts/AppContext';
 import type { RoleItem } from '../../types/api';
 import { showErrorModal } from '../ErrorDialog';
+import { AiAuditStatsTab } from './AiAuditStatsTab';
 
 interface AiModelAdminPanelProps {
   roles: RoleItem[];
@@ -288,7 +290,14 @@ export const AiModelAdminPanel: React.FC<AiModelAdminPanelProps> = ({ roles }) =
   };
 
   return (
-    <Space direction="vertical" style={{ width: '100%' }} size={14}>
+    <Tabs
+      size="small"
+      items={[
+        {
+          key: 'models',
+          label: '模型与安全策略',
+          children: (
+            <Space direction="vertical" style={{ width: '100%' }} size={14}>
       <Card
         size="small"
         title="AI 模型配置"
@@ -485,6 +494,15 @@ export const AiModelAdminPanel: React.FC<AiModelAdminPanelProps> = ({ roles }) =
                 .map((m) => ({ value: m.id, label: `${m.name} (${m.model})${m.isDefault ? ' · 默认' : ''}` }))}
             />
           </Form.Item>
+          <Form.Item label="每日单用户调用配额 (0 为不限)">
+            <InputNumber
+              min={0}
+              max={10000}
+              style={{ width: 140 }}
+              value={policy.dailyQuotaPerUser ?? 0}
+              onChange={(v) => setPolicy((p) => ({ ...p, dailyQuotaPerUser: Number(v || 0) }))}
+            />
+          </Form.Item>
           <Form.Item label="全局系统指令 (System Prompt)">
             <Input.TextArea
               rows={3}
@@ -642,6 +660,15 @@ export const AiModelAdminPanel: React.FC<AiModelAdminPanelProps> = ({ roles }) =
           </div>
         </Form>
       </Modal>
-    </Space>
+            </Space>
+          )
+        },
+        {
+          key: 'audit-stats',
+          label: '调用统计与审计',
+          children: <AiAuditStatsTab />
+        }
+      ]}
+    />
   );
 };

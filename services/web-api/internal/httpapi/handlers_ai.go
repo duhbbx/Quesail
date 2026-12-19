@@ -649,6 +649,8 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 		customHeaders := s.decryptModelCustomHeaders(profile)
 		replyText, callErr := callLLMProviderWithRetry(r.Context(), profile, apiKey, customHeaders, prep.sysPrompt, prep.messages, profile.OutputTokens)
 		if callErr == nil && strings.TrimSpace(replyText) != "" {
+			fbFrom := ""
+			status := "ok"
 			res := map[string]any{
 				"reply":        replyText,
 				"suggestedSql": extractSQLBlock(replyText),
@@ -657,8 +659,11 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 				"context":      prep.ctxMeta,
 			}
 			if idx > 0 && primaryName != "" {
+				fbFrom = primaryName
+				status = "fallback"
 				res["fallbackFrom"] = primaryName
 			}
+			s.recordAIChatAudit(r.Context(), p, prep, profile.ID, firstString(profile.Name, profile.Model), status, fbFrom, replyText)
 			writeJSON(w, http.StatusOK, res)
 			return
 		}
@@ -668,6 +673,7 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	reply, suggestedSQL := buildLocalCopilotReply(prep.req.Mode, prep.ctxMeta.Dialect, prep.req.Prompt, prep.req.CurrentSQL, prep.req.ErrorText, prep.enrichedSummary, prep.enrichedExplain)
+	s.recordAIChatAudit(r.Context(), p, prep, "", "quesail-builtin-copilot", "builtin", primaryName, reply)
 	res := map[string]any{
 		"reply":        reply,
 		"suggestedSql": suggestedSQL,

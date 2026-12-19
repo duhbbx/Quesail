@@ -51,6 +51,7 @@ type AIAssistantPolicy struct {
 	MaskPIIInContext       bool     `json:"maskPiiInContext"`
 	AllowedEnvTiers        []string `json:"allowedEnvTiers"`
 	FallbackModelID        string   `json:"fallbackModelId,omitempty"`
+	DailyQuotaPerUser      int      `json:"dailyQuotaPerUser"`
 }
 
 type aiProviderPresetSpec struct {

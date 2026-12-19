@@ -146,6 +146,43 @@ var mcpToolCatalog = []mcpToolSpec{
 			"schema":       map[string]any{"type": "string"},
 		}, "sourceDriver", "targetDriver", "sql"),
 	},
+	{
+		Name: "quesail_search", Group: "metadata", Title: "全局对象搜索",
+		Description: "按关键词检索指定库内表、视图与字段名（受 RBAC 与 MCP 权限过滤）。",
+		RequiredPermission: "schema", ReadOnlyHint: true,
+		InputSchema: objSchema(map[string]any{
+			"connection": map[string]any{"type": "string"},
+			"database":   map[string]any{"type": "string"},
+			"keyword":    map[string]any{"type": "string"},
+		}, "connection", "keyword"),
+	},
+	{
+		Name: "quesail_sample", Group: "sql", Title: "安全抽样表数据",
+		Description: "按方言自动生成只读限行抽样 SQL（默认 10 行，上限 50 行），自动应用 PII 脱敏。",
+		RequiredPermission: "read_only", ReadOnlyHint: true,
+		InputSchema: objSchema(map[string]any{
+			"connection": map[string]any{"type": "string"},
+			"database":   map[string]any{"type": "string"},
+			"schema":     map[string]any{"type": "string"},
+			"table":      map[string]any{"type": "string"},
+			"limit":      map[string]any{"type": "integer"},
+		}, "connection", "table"),
+	},
+	{
+		Name: "quesail_select", Group: "sql", Title: "结构化只读查询",
+		Description: "传入表名、列清单、只读 WHERE 与 ORDER BY，自动生成安全方言查询并脱敏返回。",
+		RequiredPermission: "read_only", ReadOnlyHint: true,
+		InputSchema: objSchema(map[string]any{
+			"connection": map[string]any{"type": "string"},
+			"database":   map[string]any{"type": "string"},
+			"schema":     map[string]any{"type": "string"},
+			"table":      map[string]any{"type": "string"},
+			"columns":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"where":      map[string]any{"type": "string"},
+			"orderBy":    map[string]any{"type": "string"},
+			"limit":      map[string]any{"type": "integer"},
+		}, "connection", "table"),
+	},
 }
 
 func (s *Server) visibleMCPToolDefinitions(pol MCPPolicyConfig, tokenMaxPerm string) []map[string]any {
@@ -227,6 +264,19 @@ func countSQLStatements(sqlText string) int {
 		count++
 	}
 	return count
+}
+
+func mcpQuoteIdent(ident, driverKey string) string {
+	ident = strings.TrimSpace(ident)
+	d := strings.ToLower(driverKey)
+	switch {
+	case strings.Contains(d, "mysql"), strings.Contains(d, "maria"), strings.Contains(d, "tidb"), strings.Contains(d, "doris"), strings.Contains(d, "starrocks"):
+		return "`" + strings.ReplaceAll(ident, "`", "``") + "`"
+	case strings.Contains(d, "mssql"), strings.Contains(d, "sqlserver"):
+		return "[" + strings.ReplaceAll(ident, "]", "]]") + "]"
+	default:
+		return `"` + strings.ReplaceAll(ident, `"`, `""`) + `"`
+	}
 }
 
 func findMCPToolSpec(name string) (mcpToolSpec, bool) {
@@ -491,6 +541,127 @@ func (s *Server) executeMCPTool(
 		}
 		record("ok", "dependencies loaded")
 		return map[string]any{"ok": true, "dependencies": res}, false
+
+	case "quesail_search":
+		kw := strings.ToLower(mcpArgStr(args, "keyword", "query"))
+		if kw == "" {
+			return fail("error", "MISSING_ARG", "keyword 不能为空")
+		}
+		schemaRes, err := s.worker.Schema(ctx, worker.SchemaParams{
+			RequestID: db.NewUUIDv7(), TenantUserID: p.User.ID, Profile: prof, Database: dbName,
+		})
+		if err != nil {
+			return fail("error", "WORKER_ERROR", err.Error())
+		}
+		matches := make([]map[string]any, 0)
+		for _, tbl := range schemaRes.Tables {
+			if ok, _ := s.rbac.CanAccessAssetScope(ctx, p, asset, dbName, tbl.Schema, tbl.Name); !ok {
+				continue
+			}
+			if strings.Contains(strings.ToLower(tbl.Name), kw) || strings.Contains(strings.ToLower(tbl.Schema), kw) {
+				matches = append(matches, map[string]any{"kind": firstString(tbl.Kind, "table"), "schema": tbl.Schema, "name": tbl.Name})
+			} else {
+				for _, col := range tbl.Columns {
+					if strings.Contains(strings.ToLower(col.Name), kw) {
+						matches = append(matches, map[string]any{"kind": "column", "schema": tbl.Schema, "table": tbl.Name, "name": col.Name, "type": col.Type})
+					}
+				}
+			}
+			if len(matches) >= 50 {
+				break
+			}
+		}
+		record("ok", fmt.Sprintf("search '%s' hits=%d", kw, len(matches)))
+		return map[string]any{"ok": true, "keyword": kw, "matches": matches, "count": len(matches)}, false
+
+	case "quesail_sample", "quesail_select":
+		tbl := mcpArgStr(args, "table")
+		if tbl == "" {
+			return fail("error", "MISSING_ARG", "table 不能为空")
+		}
+		limit := 10
+		if toolName == "quesail_select" {
+			limit = pol.MaxRows
+		}
+		if rawLim, ok := args["limit"]; ok {
+			var parsed int
+			if b, err := json.Marshal(rawLim); err == nil && json.Unmarshal(b, &parsed) == nil && parsed > 0 {
+				limit = parsed
+			}
+		}
+		if toolName == "quesail_sample" && limit > 50 {
+			limit = 50
+		}
+		if limit > pol.MaxRows {
+			limit = pol.MaxRows
+		}
+		colExpr := "*"
+		if toolName == "quesail_select" {
+			if colsRaw, ok := args["columns"].([]any); ok && len(colsRaw) > 0 {
+				parts := make([]string, 0, len(colsRaw))
+				for _, c := range colsRaw {
+					cs := strings.TrimSpace(fmt.Sprint(c))
+					if cs != "" {
+						parts = append(parts, mcpQuoteIdent(cs, asset.DriverKey))
+					}
+				}
+				if len(parts) > 0 {
+					colExpr = strings.Join(parts, ", ")
+				}
+			}
+		}
+		qualified := mcpQuoteIdent(tbl, asset.DriverKey)
+		if schemaName != "" {
+			qualified = mcpQuoteIdent(schemaName, asset.DriverKey) + "." + qualified
+		}
+		whereExpr := ""
+		orderExpr := ""
+		if toolName == "quesail_select" {
+			whereExpr = strings.TrimSpace(mcpArgStr(args, "where"))
+			orderExpr = strings.TrimSpace(mcpArgStr(args, "orderBy"))
+			for _, frag := range []string{whereExpr, orderExpr} {
+				if frag != "" && (strings.Contains(frag, ";") || isWriteStatement(frag) || isDDLStatement(frag)) {
+					return fail("denied", "UNSAFE_CLAUSE", "where / orderBy 参数不允许包含分号或写操作语句")
+				}
+			}
+		}
+		drvLow := strings.ToLower(asset.DriverKey)
+		var sqlText string
+		if strings.Contains(drvLow, "mssql") || strings.Contains(drvLow, "sqlserver") {
+			sqlText = fmt.Sprintf("SELECT TOP (%d) %s FROM %s", limit, colExpr, qualified)
+		} else {
+			sqlText = fmt.Sprintf("SELECT %s FROM %s", colExpr, qualified)
+		}
+		if whereExpr != "" {
+			sqlText += " WHERE " + whereExpr
+		}
+		if orderExpr != "" {
+			sqlText += " ORDER BY " + orderExpr
+		}
+		if strings.Contains(drvLow, "oracle") || strings.Contains(drvLow, "dameng") || drvLow == "dm" || drvLow == "dm8" {
+			sqlText += fmt.Sprintf(" FETCH FIRST %d ROWS ONLY", limit)
+		} else if !strings.Contains(drvLow, "mssql") && !strings.Contains(drvLow, "sqlserver") {
+			sqlText += fmt.Sprintf(" LIMIT %d", limit)
+		}
+		res, err := s.worker.Query(ctx, worker.QueryParams{
+			RequestID: db.NewUUIDv7(), TenantUserID: p.User.ID, Profile: prof,
+			Database: dbName, Schema: schemaName, SQL: sqlText,
+			Limits: worker.QueryLimits{MaxRows: limit, MaxBytes: 4 * 1024 * 1024, MaxCellBytes: 65536},
+		})
+		if err != nil {
+			return fail("error", "WORKER_ERROR", err.Error())
+		}
+		if res.Error != "" {
+			return fail("error", "QUERY_ERROR", res.Error)
+		}
+		maskedCount := 0
+		if pol.MaskSensitiveResults {
+			var maskedRows [][]any
+			maskedRows, maskedCount, _, _ = s.applyDynamicMasking(ctx, p, asset, dbName, schemaName, res.Columns, res.Rows)
+			res.Rows = maskedRows
+		}
+		record("ok", fmt.Sprintf("%s rows=%d masked=%d", toolName, len(res.Rows), maskedCount))
+		return map[string]any{"ok": true, "sql": sqlText, "columns": res.Columns, "rows": res.Rows, "rowCount": len(res.Rows), "maskedCells": maskedCount, "elapsedMs": res.ElapsedMs}, false
 
 	case "quesail_health_inspect":
 		res, err := s.worker.HealthInspect(ctx, worker.HealthInspectParams{

@@ -6,6 +6,7 @@ import {
   ClearOutlined,
   CloseOutlined,
   CodeOutlined,
+  DeleteOutlined,
   DiffOutlined,
   InfoCircleOutlined,
   PlusOutlined,
@@ -17,7 +18,12 @@ import {
   ThunderboltOutlined
 } from '@ant-design/icons';
 import { api } from '../../api/client';
-import { aiMcpApi, type AIChatExtendedContextMeta, type AIModelProfileItem } from '../../api/aiMcpClient';
+import {
+  aiMcpApi,
+  type AIChatExtendedContextMeta,
+  type AIChatSessionItem,
+  type AIModelProfileItem
+} from '../../api/aiMcpClient';
 import { useApp } from '../../contexts/AppContext';
 import type { AiChatRequest, AssetItem } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
@@ -96,15 +102,48 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
 
   const [messages, setMessages] = useState<ChatMsg[]>([INITIAL_WELCOME]);
   const [diffOpenIds, setDiffOpenIds] = useState<Record<string, boolean>>({});
+  const [sessions, setSessions] = useState<AIChatSessionItem[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string>('');
+  const [pinnedTables, setPinnedTables] = useState<string[]>([]);
   const abortRef = useRef<AbortController | null>(null);
   const lastActionIdRef = useRef<number | null>(null);
   const messagesRef = useRef<ChatMsg[]>(messages);
   messagesRef.current = messages;
 
+  const availableTables = React.useMemo(() => {
+    const names: string[] = [];
+    const seen = new Set<string>();
+    (schemaSummary || '').split('\n').forEach((line) => {
+      const m = line.trim().match(/^([a-zA-Z0-9_."`[\]]+)\s*\(/);
+      const name = m ? m[1] : line.trim().split(/[\s:]/)[0];
+      if (name && name.length > 1 && !name.startsWith('#') && !name.startsWith('--') && !seen.has(name)) {
+        seen.add(name);
+        names.push(name);
+      }
+    });
+    return names.slice(0, 60);
+  }, [schemaSummary]);
+
+  const estContextTokens = React.useMemo(() => {
+    const histLen = messages.reduce((sum, m) => sum + m.text.length, 0);
+    const totalChars = (currentSql || '').length + (schemaSummary || '').length + histLen + prompt.length;
+    return Math.ceil(totalChars / 3);
+  }, [currentSql, schemaSummary, messages, prompt]);
+
+  const refreshSessions = useCallback(async () => {
+    try {
+      const res = await aiMcpApi.listSessions({ assetId: asset?.id });
+      setSessions(res.items || []);
+    } catch {
+      // ignore
+    }
+  }, [asset?.id]);
+
   useEffect(() => () => abortRef.current?.abort(), []);
 
   useEffect(() => {
     if (open) {
+      void refreshSessions();
       aiMcpApi
         .listModels()
         .then((res) => {
@@ -171,6 +210,8 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
       const ac = new AbortController();
       abortRef.current = ac;
       setLoading(true);
+      const effectivePrompt =
+        pinnedTables.length > 0 ? `[引用对象: ${pinnedTables.map((t) => `@${t}`).join(', ')}]\n${displayLabel}` : displayLabel;
       try {
         await aiMcpApi.chatStream(
           {
@@ -178,7 +219,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
             database,
             schema,
             mode,
-            prompt: displayLabel,
+            prompt: effectivePrompt,
             currentSql: override?.sql ?? currentSql,
             errorText: override?.errorText,
             schemaSummary,
@@ -208,21 +249,39 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
             },
             onDone: (res) => {
               setProviderName(res.provider);
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === assistantId
-                    ? {
-                        ...m,
-                        text: res.reply || m.text,
-                        suggestedSql: res.suggestedSql,
-                        provider: res.provider,
-                        fallbackFrom: res.fallbackFrom,
-                        fallbackReason: res.fallbackReason,
-                        contextMeta: res.context
-                      }
-                    : m
-                )
+              const finalized = messagesRef.current.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      text: res.reply || m.text,
+                      suggestedSql: res.suggestedSql,
+                      provider: res.provider,
+                      fallbackFrom: res.fallbackFrom,
+                      fallbackReason: res.fallbackReason,
+                      contextMeta: res.context
+                    }
+                  : m
               );
+              setMessages(finalized);
+              void aiMcpApi
+                .saveSession({
+                  id: activeSessionId || undefined,
+                  assetId: asset?.id,
+                  assetName: asset?.assetName,
+                  database,
+                  schema,
+                  modelId: res.modelId || selectedModelId || undefined,
+                  messages: finalized.filter((m) => m.id !== 'welcome')
+                })
+                .then((saved) => {
+                  if (saved.session?.id) {
+                    setActiveSessionId(saved.session.id);
+                    void refreshSessions();
+                  }
+                })
+                .catch(() => {
+                  // non-fatal persistence
+                });
             }
           },
           ac.signal
@@ -241,7 +300,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
         setLoading(false);
       }
     },
-    [asset, currentSql, database, prompt, providerName, schema, schemaSummary, selectedModelId]
+    [activeSessionId, asset, currentSql, database, pinnedTables, prompt, providerName, refreshSessions, schema, schemaSummary, selectedModelId]
   );
 
   useEffect(() => {
@@ -346,6 +405,67 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
           overflow: 'hidden'
         }}
       >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          <Select
+            size="small"
+            allowClear
+            style={{ flex: 1, minWidth: 0 }}
+            placeholder="历史会话（自动保存）"
+            value={activeSessionId || undefined}
+            onChange={(sid) => {
+              if (!sid) {
+                setActiveSessionId('');
+                setMessages([INITIAL_WELCOME]);
+                return;
+              }
+              const found = sessions.find((s) => s.id === sid);
+              if (found) {
+                setActiveSessionId(found.id);
+                const restored = Array.isArray(found.messages) ? (found.messages as ChatMsg[]) : [];
+                setMessages([INITIAL_WELCOME, ...restored]);
+              }
+            }}
+            options={sessions.map((s) => ({ value: s.id, label: s.title }))}
+          />
+          <Button
+            size="small"
+            icon={<PlusOutlined />}
+            title="新建会话"
+            onClick={() => {
+              setActiveSessionId('');
+              setMessages([INITIAL_WELCOME]);
+            }}
+          />
+          {activeSessionId && (
+            <Button
+              size="small"
+              danger
+              icon={<DeleteOutlined />}
+              title="删除当前会话"
+              onClick={async () => {
+                await aiMcpApi.deleteSession(activeSessionId);
+                setActiveSessionId('');
+                setMessages([INITIAL_WELCOME]);
+                void refreshSessions();
+              }}
+            />
+          )}
+          <Tag style={{ margin: 0, fontSize: 10.5, flexShrink: 0 }}>约 {estContextTokens} tokens</Tag>
+        </div>
+
+        {availableTables.length > 0 && (
+          <Select
+            size="small"
+            mode="multiple"
+            allowClear
+            style={{ width: '100%', flexShrink: 0 }}
+            placeholder="@引用表结构（可选，精准聚焦目标表）"
+            value={pinnedTables}
+            onChange={setPinnedTables}
+            options={availableTables.map((t) => ({ value: t, label: `@${t}` }))}
+          />
+        )}
+
         {availableModels.length > 0 && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
             <Typography.Text type="secondary" style={{ fontSize: 12, flexShrink: 0 }}>
