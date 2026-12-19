@@ -7,10 +7,13 @@
 #include <QClipboard>
 #include <QDialogButtonBox>
 #include <QGuiApplication>
+#include <QHBoxLayout>
+#include <QLayout>
 #include <QPainterPath>
 #include <QPlainTextEdit>
 #include <QScreen>
 #include <QScrollArea>
+#include <QVBoxLayout>
 
 namespace quesail::ui {
 namespace {

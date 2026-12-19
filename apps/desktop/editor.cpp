@@ -58,11 +58,11 @@
 #include <QTextLayout>
 #include <QToolTip>
 #include <QTreeView>
+#include <QVBoxLayout>
 #include <limits>
 #include <type_traits>
 #include <unordered_set>
 #include <utility>
-
 namespace {
 quesail::sql::Dialect displayDialect(
     quesail::sql::compiler::Dialect dialect,

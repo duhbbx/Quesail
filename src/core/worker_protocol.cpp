@@ -7000,7 +7000,7 @@ QJsonObject WorkerRpcServer::Impl::handleExportResult(const QJsonValue &id,
     qr.rows.reserve(rawRows.size());
     for (const auto &rv : rawRows) {
         const QJsonArray cells = rv.toArray();
-        QVariantList row;
+        QVector<QVariant> row;
         row.reserve(qr.columns.size());
         for (int i = 0; i < qr.columns.size(); ++i) {
             row.append(i < cells.size() ? jsonValueToVariantCell(cells.at(i)) : QVariant());

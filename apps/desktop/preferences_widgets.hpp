@@ -1,8 +1,10 @@
 #pragma once
 
 #include "components.hpp"
+#include <QHBoxLayout>
 #include <QScrollArea>
 #include <QSplitter>
+#include <QVBoxLayout>
 
 namespace quesail::ui {
 

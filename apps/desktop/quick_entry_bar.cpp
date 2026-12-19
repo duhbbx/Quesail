@@ -1,5 +1,6 @@
 #include "quick_entry_bar.hpp"
 #include "quick_action_icons.hpp"
+#include <QHBoxLayout>
 
 namespace quesail::ui {
 
