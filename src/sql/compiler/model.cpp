@@ -316,24 +316,6 @@ MemoryCatalog::findRoutines(const NameResolutionContext &ctx,
       found.push_back(routine);
   return found;
 }
-std::vector<std::size_t> relationLeaves(const ModelStatement &query, RelationId root,
-                                       const std::function<void()> &checkCancellation) {
-  std::vector<std::size_t> result;
-  std::vector<RelationId> work{root};
-  while (!work.empty()) {
-    checkCancellation();
-    const auto id = work.back();
-    work.pop_back();
-    const auto &relation = query.relations.at(id - 1);
-    if (!relation.left) {
-      result.push_back(relation.table);
-    } else {
-      work.push_back(relation.right);
-      work.push_back(relation.left);
-    }
-  }
-  return result;
-}
 } // namespace quesail::sql::compiler
 
 namespace quesail::sql::compiler::model_detail {

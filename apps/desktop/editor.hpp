@@ -181,6 +181,7 @@ public:
     bool renameSymbolAtCursor(const QString &newName = {});
     bool runRefactoring(quesail::sql::compiler::RefactoringKind kind);
     void setWorkspaceDocumentProvider(std::function<QVector<WorkspaceSqlDocument>()> provider);
+    void invalidateWorkspaceAnalysis(std::uint64_t workspaceRevision);
     void goToLine();
     void copyCodeScreenshot();
     void saveCodeScreenshot();

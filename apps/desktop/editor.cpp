@@ -1190,17 +1190,13 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
       },
       this);
   completionController_->setDocumentSnapshotProvider([this] { return documentSnapshot(); });
+  completionController_->setCachedCstProvider([this] { return (cstSession_ && cstTrackedText_ == textSnapshot()) ? std::pair{cstSession_->greenRoot(), cstSession_->text()} : std::pair<std::shared_ptr<const quesail::sql::cst::GreenNode>, std::string>{}; });
   connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] {
-    if (!applyingAstSelection_)
-      astSelectionStack_.clear();
-    if (!largeDocument_)
-      completionController_->invalidate();
+    if (!applyingAstSelection_) astSelectionStack_.clear();
+    if (!largeDocument_) completionController_->invalidate();
     if (signaturePopup_ && signaturePopup_->isVisible() && !isReadOnly() && !largeDocument_)
       completionController_->requestSignatureHelp(true);
-    if (hasFocus()) {
-      if (auto *im = QGuiApplication::inputMethod())
-        im->update(Qt::ImCursorRectangle);
-    }
+    if (hasFocus()) { if (auto *im = QGuiApplication::inputMethod()) im->update(Qt::ImCursorRectangle); }
   });
   // A selection can change just the anchor, leaving both the document
   // revision and the caret unchanged. Tab now belongs to the selection.

@@ -3,53 +3,103 @@ set(_quesail_sql_frontend_type STATIC)
 if(QUESAIL_SHARED_CORE)
     set(_quesail_sql_frontend_type SHARED)
 endif()
-add_library(quesail_sql_frontend ${_quesail_sql_frontend_type}
-    time_zone_expression.cpp
-    temporal.cpp qualified_interval.cpp dameng_temporal.cpp mysql_temporal.cpp oracle_calendar.cpp postgres_calendar.cpp sqlserver_constructors.cpp sqlserver_temporal.cpp firebird_temporal.cpp types.cpp type_inference.cpp type_inference_rules.cpp type_inference_calls.cpp inspection.cpp table_lock.cpp oracle_flashback.cpp oracle_session.cpp oracle_routine_alter.cpp oracle_constraint_alter.cpp oracle_synonym.cpp oracle_database_link.cpp tidb_snapshot.cpp tidb_explain.cpp mysql_handler.cpp row_policy.cpp postgres_explain.cpp postgres_cursor.cpp sqlserver_cursor.cpp sqlserver_bulk_insert.cpp sqlserver_local_table.cpp sqlserver_alter_index.cpp oracle_multi_insert.cpp transaction.cpp prepared.cpp postgres_prepared.cpp sql_literal.cpp json_table.cpp sqlite_json_rows.cpp postgres_json.cpp postgres_json_table.cpp operator_catalog.cpp merge.cpp script_context.cpp script_context_observe.cpp script_context_dialects.cpp semantic.cpp grouping.cpp query_features.cpp conversion.cpp conversion_script.cpp conversion_helpers.cpp conversion_matrix.cpp schema_migration_pipeline.cpp routine.cpp routine_blocks.cpp routine_semantic.cpp routine_emit.cpp routine_printer.cpp
-    context.cpp dialect_ext.cpp dialect_registry.cpp dialect_spec.cpp dialect_features.cpp lexical_rules.cpp lexer.cpp parser.cpp parser_dialect_bridge.cpp stack_budget.cpp dml.cpp ddl.cpp mysql_partition.cpp index_hints.cpp postgres_cte.cpp joins.cpp query_extensions.cpp model.cpp model_select.cpp model_select_commands.cpp model_dml_ddl.cpp model_expr.cpp model_ddl.cpp dump.cpp dump_dialects.cpp dump_ddl.cpp printer.cpp printer_expr.cpp printer_query.cpp printer_ddl.cpp
-    spark_literals.cpp postgres_generated.cpp db2_path.cpp sql_trim.cpp mariadb_sequences.cpp incremental.cpp trivia.cpp cst_syntax_tree.cpp cst_green_cache.cpp cst_typed_nodes.cpp cst_syntax_map.cpp cst_parser_events.cpp
-    frontends/registry.cpp frontends/mysql.cpp frontends/clickhouse.cpp frontends/postgresql.cpp
-    frontends/oracle.cpp frontends/sqlite.cpp frontends/sqlserver.cpp frontends/h2.cpp frontends/db2.cpp frontends/db2i.cpp db2i_semantic.cpp db2i_label.cpp frontends/db2z.cpp frontends/db2z_tablespace.cpp frontends/db2z_table.cpp db2z_storage.cpp db2z_tablespace.cpp frontends/firebird.cpp frontends/dameng.cpp frontends/trino.cpp frontends/trino_ddl.cpp frontends/warehouse.cpp frontends/spark_generators.cpp frontends/cloud.cpp frontends/snowflake_dynamic.cpp frontends/spanner.cpp frontends/lakehouse.cpp frontends/enterprise.cpp frontends/mpp.cpp frontends/vertica_projection.cpp frontends/teradata_sample.cpp frontends/timeseries.cpp frontends/telemetry.cpp frontends/streaming.cpp frontends/greenplum.cpp frontends/ignite.cpp frontends/office.cpp frontends/embedded_java.cpp frontends/domestic.cpp frontends/sharding.cpp frontends/singlestore.cpp
-    frontends/hologres.cpp frontends/athena.cpp frontends/athena_table.cpp frontends/athena_partitions.cpp frontends/yellowbrick.cpp frontends/yellowbrick_partitions.cpp
-    frontends/cratedb.cpp
-    frontends/drill.cpp frontends/druid.cpp frontends/druid_intervals.cpp frontends/pinot.cpp frontends/pinot_ddl.cpp frontends/cubrid.cpp frontends/sqlanywhere.cpp frontends/ksqldb.cpp frontends/alloydb.cpp frontends/netezza.cpp frontends/voltdb.cpp frontends/timesten.cpp
-    frontends/synapse.cpp frontends/fabric_warehouse.cpp frontends/fabric_copy.cpp frontends/edb.cpp frontends/sap_ase.cpp frontends/babelfish.cpp frontends/sap_iq.cpp frontends/sap_iq_indexes.cpp frontends/aurora_dsql.cpp frontends/couchbase_sql.cpp frontends/vitess.cpp vitess_vschema.cpp vitess_inspection.cpp vitess_sequence.cpp
-    frontends/firebolt.cpp
-    frontends/monetdb.cpp
-    frontends/ydb.cpp frontends/gbase.cpp frontends/iotdb_tree.cpp frontends/gbase8c.cpp frontends/xugu.cpp frontends/golden.cpp frontends/manticore.cpp frontends/transwarp.cpp frontends/doltgres.cpp frontends/ivorysql.cpp frontends/sundb.cpp frontends/oscar.cpp frontends/vastbase.cpp frontends/highgo.cpp frontends/flink.cpp frontends/cql.cpp frontends/cql_keyspace.cpp frontends/cql_index.cpp frontends/mysql_ndb.cpp mysql_ndb.cpp
-    sqlserver_table_switch.cpp sqlserver_partition_ddl.cpp mysql_tablespace.cpp sqlserver_statistics.cpp sqlserver_fulltext.cpp sqlserver_local_scalar.cpp sqlserver_dynamic.cpp sqlserver_control_flow.cpp oracle_qualified_iterator.cpp sqlserver_type_methods.cpp frontends/sqlserver_json.cpp
-    postgres_statistics.cpp postgres_privileges.cpp postgres_role.cpp postgres_maintenance.cpp postgres_publication.cpp postgres_subscription.cpp postgres_extension.cpp postgres_partition.cpp postgres_table_controls.cpp postgres_inheritance.cpp postgres_temporal_constraints.cpp sqlserver_permissions.cpp
-    oracle_grouping.cpp oracle_partition.cpp oracle_partition_alter.cpp oracle_domain_index.cpp oracle_index.cpp oracle_view.cpp oracle_privileges.cpp oracle_storage.cpp postgres_namespace.cpp postgres_types.cpp postgres_foreign_data.cpp postgres_event_trigger.cpp postgres_distinct_on.cpp mysql_privileges.cpp mysql_account.cpp mysql_replication.cpp mysql_signal.cpp
-    clickhouse_fill.cpp
-    duckdb_wildcard.cpp duckdb_lambda.cpp duckdb_macro.cpp
-    yugabyte_layout.cpp frontends/yugabyte.cpp
-    mysql_online_ddl.cpp mysql_file_transfer.cpp
-    tidb_index.cpp tidb_index_advisor.cpp tidb_ttl.cpp
-    frontends/mariadb.cpp frontends/mariadb_oracle.cpp frontends/oceanbase.cpp frontends/tidb.cpp frontends/duckdb.cpp frontends/opengauss.cpp frontends/timescale.cpp
-    cockroach_explain.cpp cockroach_snapshot.cpp frontends/cockroach.cpp)
-target_include_directories(quesail_sql_frontend PUBLIC
+find_package(Threads REQUIRED)
+add_library(quesail_sql_syntax ${_quesail_sql_frontend_type}
+    time_zone_expression.cpp temporal.cpp qualified_interval.cpp dameng_temporal.cpp mysql_temporal.cpp oracle_calendar.cpp
+    postgres_calendar.cpp sqlserver_constructors.cpp sqlserver_temporal.cpp firebird_temporal.cpp types.cpp inspection.cpp
+    table_lock.cpp oracle_flashback.cpp oracle_session.cpp oracle_routine_alter.cpp oracle_constraint_alter.cpp oracle_synonym.cpp
+    oracle_database_link.cpp tidb_snapshot.cpp tidb_explain.cpp mysql_handler.cpp row_policy.cpp postgres_explain.cpp
+    postgres_cursor.cpp sqlserver_cursor.cpp sqlserver_bulk_insert.cpp sqlserver_local_table.cpp sqlserver_alter_index.cpp oracle_multi_insert.cpp
+    transaction.cpp prepared.cpp postgres_prepared.cpp sql_literal.cpp json_table.cpp sqlite_json_rows.cpp
+    postgres_json.cpp postgres_json_table.cpp operator_catalog.cpp merge.cpp query_features.cpp context.cpp
+    dialect_ext.cpp dialect_registry.cpp dialect_spec.cpp dialect_features.cpp lexical_rules.cpp lexer.cpp
+    parser.cpp parser_dialect_bridge.cpp stack_budget.cpp dml.cpp ddl.cpp mysql_partition.cpp
+    index_hints.cpp postgres_cte.cpp joins.cpp query_extensions.cpp spark_literals.cpp postgres_generated.cpp
+    db2_path.cpp sql_trim.cpp mariadb_sequences.cpp trivia.cpp cst_syntax_tree.cpp cst_green_cache.cpp
+    cst_typed_nodes.cpp cst_syntax_map.cpp cst_parser_events.cpp frontends/registry.cpp frontends/mysql.cpp frontends/clickhouse.cpp
+    frontends/postgresql.cpp frontends/oracle.cpp frontends/sqlite.cpp frontends/sqlserver.cpp frontends/h2.cpp frontends/db2.cpp
+    frontends/db2i.cpp db2i_semantic.cpp db2i_label.cpp frontends/db2z.cpp frontends/db2z_tablespace.cpp frontends/db2z_table.cpp
+    db2z_storage.cpp db2z_tablespace.cpp frontends/firebird.cpp frontends/dameng.cpp frontends/trino.cpp frontends/trino_ddl.cpp
+    frontends/warehouse.cpp frontends/spark_generators.cpp frontends/cloud.cpp frontends/snowflake_dynamic.cpp frontends/spanner.cpp frontends/lakehouse.cpp
+    frontends/enterprise.cpp frontends/mpp.cpp frontends/vertica_projection.cpp frontends/teradata_sample.cpp frontends/timeseries.cpp frontends/telemetry.cpp
+    frontends/streaming.cpp frontends/greenplum.cpp frontends/ignite.cpp frontends/office.cpp frontends/embedded_java.cpp frontends/domestic.cpp
+    frontends/sharding.cpp frontends/singlestore.cpp frontends/hologres.cpp frontends/athena.cpp frontends/athena_table.cpp frontends/athena_partitions.cpp
+    frontends/yellowbrick.cpp frontends/yellowbrick_partitions.cpp frontends/cratedb.cpp frontends/drill.cpp frontends/druid.cpp frontends/druid_intervals.cpp
+    frontends/pinot.cpp frontends/pinot_ddl.cpp frontends/cubrid.cpp frontends/sqlanywhere.cpp frontends/ksqldb.cpp frontends/alloydb.cpp
+    frontends/netezza.cpp frontends/voltdb.cpp frontends/timesten.cpp frontends/synapse.cpp frontends/fabric_warehouse.cpp frontends/fabric_copy.cpp
+    frontends/edb.cpp frontends/sap_ase.cpp frontends/babelfish.cpp frontends/sap_iq.cpp frontends/sap_iq_indexes.cpp frontends/aurora_dsql.cpp
+    frontends/couchbase_sql.cpp frontends/vitess.cpp vitess_vschema.cpp vitess_inspection.cpp vitess_sequence.cpp frontends/firebolt.cpp
+    frontends/monetdb.cpp frontends/ydb.cpp frontends/gbase.cpp frontends/iotdb_tree.cpp frontends/gbase8c.cpp frontends/xugu.cpp
+    frontends/golden.cpp frontends/manticore.cpp frontends/transwarp.cpp frontends/doltgres.cpp frontends/ivorysql.cpp frontends/sundb.cpp
+    frontends/oscar.cpp frontends/vastbase.cpp frontends/highgo.cpp frontends/flink.cpp frontends/cql.cpp frontends/cql_keyspace.cpp
+    frontends/cql_index.cpp frontends/mysql_ndb.cpp mysql_ndb.cpp sqlserver_table_switch.cpp sqlserver_partition_ddl.cpp mysql_tablespace.cpp
+    sqlserver_statistics.cpp sqlserver_fulltext.cpp sqlserver_local_scalar.cpp oracle_qualified_iterator.cpp sqlserver_type_methods.cpp frontends/sqlserver_json.cpp
+    postgres_statistics.cpp postgres_privileges.cpp postgres_role.cpp postgres_maintenance.cpp postgres_publication.cpp postgres_subscription.cpp
+    postgres_extension.cpp postgres_partition.cpp postgres_table_controls.cpp postgres_inheritance.cpp postgres_temporal_constraints.cpp sqlserver_permissions.cpp
+    oracle_grouping.cpp oracle_partition.cpp oracle_partition_alter.cpp oracle_domain_index.cpp oracle_index.cpp oracle_view.cpp
+    oracle_privileges.cpp oracle_storage.cpp postgres_namespace.cpp postgres_types.cpp postgres_foreign_data.cpp postgres_event_trigger.cpp
+    mysql_privileges.cpp mysql_account.cpp mysql_replication.cpp mysql_signal.cpp clickhouse_fill.cpp
+    duckdb_wildcard.cpp duckdb_lambda.cpp duckdb_macro.cpp yugabyte_layout.cpp frontends/yugabyte.cpp mysql_online_ddl.cpp
+    mysql_file_transfer.cpp tidb_index.cpp tidb_index_advisor.cpp tidb_ttl.cpp frontends/mariadb.cpp frontends/mariadb_oracle.cpp
+    frontends/oceanbase.cpp frontends/tidb.cpp frontends/duckdb.cpp frontends/opengauss.cpp frontends/timescale.cpp cockroach_explain.cpp
+    cockroach_snapshot.cpp frontends/cockroach.cpp syntax_helpers.cpp)
+target_include_directories(quesail_sql_syntax PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../include"
 )
-find_package(Threads REQUIRED)
-target_link_libraries(quesail_sql_frontend PRIVATE Threads::Threads)
-target_compile_features(quesail_sql_frontend PUBLIC cxx_std_17)
-set_target_properties(quesail_sql_frontend PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON AUTOMOC OFF)
+target_link_libraries(quesail_sql_syntax PRIVATE Threads::Threads)
+target_compile_features(quesail_sql_syntax PUBLIC cxx_std_17)
+set_target_properties(quesail_sql_syntax PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON AUTOMOC OFF)
 if(QUESAIL_SHARED_CORE)
-    set_target_properties(quesail_sql_frontend PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    set_target_properties(quesail_sql_syntax PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
     if(APPLE)
-        set_target_properties(quesail_sql_frontend PROPERTIES
+        set_target_properties(quesail_sql_syntax PROPERTIES
             MACOSX_RPATH ON
             INSTALL_NAME_DIR "@rpath"
             INSTALL_RPATH "@loader_path")
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        set_target_properties(quesail_sql_frontend PROPERTIES INSTALL_RPATH "$ORIGIN")
+        set_target_properties(quesail_sql_syntax PROPERTIES INSTALL_RPATH "$ORIGIN")
     endif()
 endif()
 if(MSVC)
-    target_compile_options(quesail_sql_frontend PRIVATE /W4 /utf-8 /bigobj)
+    target_compile_options(quesail_sql_syntax PRIVATE /W4 /utf-8 /bigobj)
 else()
-    target_compile_options(quesail_sql_frontend PRIVATE -Wall -Wextra -Wpedantic "$<$<OR:$<CONFIG:>,$<CONFIG:Debug>>:-O2>")
+    target_compile_options(quesail_sql_syntax PRIVATE -Wall -Wextra -Wpedantic "$<$<OR:$<CONFIG:>,$<CONFIG:Debug>>:-O2>")
 endif()
+
+add_library(quesail_sql_sema ${_quesail_sql_frontend_type}
+    type_inference.cpp type_inference_rules.cpp type_inference_calls.cpp script_context.cpp script_context_observe.cpp script_context_dialects.cpp
+    semantic.cpp grouping.cpp conversion.cpp conversion_script.cpp conversion_helpers.cpp conversion_matrix.cpp
+    schema_migration_pipeline.cpp routine.cpp routine_blocks.cpp routine_semantic.cpp routine_emit.cpp routine_printer.cpp
+    model.cpp model_select.cpp model_select_commands.cpp model_dml_ddl.cpp model_expr.cpp model_ddl.cpp
+    dump.cpp dump_dialects.cpp dump_ddl.cpp printer.cpp printer_expr.cpp printer_query.cpp
+    printer_ddl.cpp incremental.cpp sqlserver_dynamic.cpp sqlserver_control_flow.cpp compile_driver.cpp embedded_sql_literal_check.cpp
+    sema_dialect_checks.cpp postgres_distinct_on.cpp)
+target_include_directories(quesail_sql_sema PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../include"
+)
+target_link_libraries(quesail_sql_sema PUBLIC quesail_sql_syntax PRIVATE Threads::Threads)
+target_compile_features(quesail_sql_sema PUBLIC cxx_std_17)
+set_target_properties(quesail_sql_sema PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON AUTOMOC OFF)
+if(QUESAIL_SHARED_CORE)
+    set_target_properties(quesail_sql_sema PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    if(APPLE)
+        set_target_properties(quesail_sql_sema PROPERTIES
+            MACOSX_RPATH ON
+            INSTALL_NAME_DIR "@rpath"
+            INSTALL_RPATH "@loader_path")
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set_target_properties(quesail_sql_sema PROPERTIES INSTALL_RPATH "$ORIGIN")
+    endif()
+endif()
+if(MSVC)
+    target_compile_options(quesail_sql_sema PRIVATE /W4 /utf-8 /bigobj)
+else()
+    target_compile_options(quesail_sql_sema PRIVATE -Wall -Wextra -Wpedantic "$<$<OR:$<CONFIG:>,$<CONFIG:Debug>>:-O2>")
+endif()
+
+# Compatibility alias target so downstream consumers linking quesail_sql_frontend keep working.
+add_library(quesail_sql_frontend INTERFACE)
+target_link_libraries(quesail_sql_frontend INTERFACE quesail_sql_sema)
 
 # IDE tooling layer placed strictly above quesail_sql_ir so completion, quick-fix,
 # refactoring, and formatters can legally reuse Rex/IR utilities without cycles.

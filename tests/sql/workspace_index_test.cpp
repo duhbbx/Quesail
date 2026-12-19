@@ -394,6 +394,28 @@ void testPhase50SchemaMigrationDdlPlanning() {
   }
 }
 
+void testCrossTabDeclarationInvalidation() {
+  SqlWorkspaceStubIndex ws;
+  ws.upsertDocument("tab://ddl.sql", WorkspaceDocKind::QueryTab, Dialect::PostgreSQL,
+                    "CREATE TABLE orders (id INT, total DECIMAL);");
+  ws.upsertDocument("tab://consumer.sql", WorkspaceDocKind::QueryTab, Dialect::PostgreSQL,
+                    "SELECT o.id FROM orders o;");
+  ws.upsertDocument("tab://unrelated.sql", WorkspaceDocKind::QueryTab, Dialect::PostgreSQL,
+                    "SELECT u.id FROM users u;");
+
+  const auto prev = ws.declaredObjectNames("tab://ddl.sql");
+  WS_REQUIRE(prev.size() == 1 && prev[0] == "orders");
+  ws.upsertDocument("tab://ddl.sql", WorkspaceDocKind::QueryTab, Dialect::PostgreSQL,
+                    "CREATE TABLE orders_v2 (id INT, total DECIMAL);");
+  const auto curr = ws.declaredObjectNames("tab://ddl.sql");
+  WS_REQUIRE(curr.size() == 1 && curr[0] == "orders_v2");
+
+  const auto affected =
+      ws.affectedDocumentsForDeclarationChange("tab://ddl.sql", prev, curr);
+  WS_REQUIRE(affected.size() == 1);
+  WS_REQUIRE(affected[0] == "tab://consumer.sql");
+}
+
 } // namespace
 
 int main() {
@@ -401,6 +423,7 @@ int main() {
   test100DocWorkspaceIncrementalPerformance();
   testPhase42PersistentWorkspaceStubIndex();
   testPhase50SchemaMigrationDdlPlanning();
+  testCrossTabDeclarationInvalidation();
   std::cout << "quesail-sql-workspace-index-tests (Phases 25-53) passed\n";
   return 0;
 }

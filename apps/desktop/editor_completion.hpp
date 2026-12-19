@@ -100,6 +100,8 @@ public:
   void setKeywordCase(quesail::sql::compiler::KeywordCase value);
   int autoTriggerDelayMs() const { return autoTriggerDelayMs_; }
   void setDocumentSnapshotProvider(std::function<SqlDocumentSnapshotPtr()> provider);
+  using CachedCstProvider = std::function<std::pair<std::shared_ptr<const quesail::sql::cst::GreenNode>, std::string>()>;
+  void setCachedCstProvider(CachedCstProvider provider) { cachedCstProvider_ = std::move(provider); }
   static bool isInsideCteColumnList(const QString &sql, int cursorOffset);
   static QString normalizeCteColumnInsertText(const QString &sql, int cursorOffset,
                                               const QString &insertText, const QString &itemKind);
@@ -115,6 +117,7 @@ signals:
 private:
   Read read_;
   std::function<SqlDocumentSnapshotPtr()> snapshotProvider_;
+  CachedCstProvider cachedCstProvider_;
   QVector<QPair<QString,QString>> snippets_;
   QHash<QString, QString> abbreviations_;
   QTimer timer_, metadataDelay_, signatureTimer_;

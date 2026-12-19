@@ -736,23 +736,4 @@ CstParseResult buildGreenCstFromParserEvents(Dialect dialect,
                                       cache);
 }
 
-MainParserCstOutput parseSqlCstWithMainParser(Dialect dialect,
-                                              std::string_view source,
-                                              LanguageOptions options,
-                                              const compiler::CatalogSnapshot *catalog,
-                                              NameResolutionContext names,
-                                              GreenNodeCache *cache) {
-  ParserCstEventRecorder recorder;
-  MainParserCstOutput out;
-  out.compilation = compiler::compileWithCstEvents(
-      dialect, std::string(source), std::move(options), catalog, std::move(names), &recorder);
-  out.parserEventCount = recorder.recordedCount();
-  if (out.compilation) {
-    out.cst = buildGreenCstFromParserEvents(dialect, source, *out.compilation, recorder, cache);
-  } else {
-    out.cst = buildGreenCstFromParserEvents(dialect, source, recorder, options, cache);
-  }
-  return out;
-}
-
 } // namespace quesail::sql::cst

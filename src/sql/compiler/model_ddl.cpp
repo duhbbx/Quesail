@@ -24,40 +24,6 @@ std::size_t typeSyntaxBytes(const BasicTypeSpec<std::vector<std::string>> &synta
   }
   return bytes;
 }
-BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &c,const BasicTypeSpec<QualifiedName> &t) {
-  BasicTypeSpec<std::vector<std::string>> out;
-  for(const auto &part:t.name) {
-    out.name.push_back(canonicalIdentifier(c.dialect,c.ast.identifier(part.identifier),part.quoted));
-    out.nameQuoted.push_back(part.quoted);
-  }
-  out.arguments=t.arguments;out.modifiers=t.modifiers;out.lengthSemantics=t.lengthSemantics;
-  out.intervalType=t.intervalType;out.arrayDimensions=t.arrayDimensions;out.h2ArrayCardinalities=t.h2ArrayCardinalities;out.origin=t.origin;out.anchor=t.anchor;
-  out.firebirdArrayBounds = t.firebirdArrayBounds;
-  out.firebirdLegacyFloatPrecision = t.firebirdLegacyFloatPrecision;
-  if (t.sqlServerXml) {
-    auto xml = std::make_shared<BasicSqlServerXmlType<std::vector<std::string>>>();
-    xml->mode = t.sqlServerXml->mode;
-    for (const auto &part : t.sqlServerXml->collection)
-      xml->collection.push_back(canonicalIdentifier(c.dialect, c.ast.identifier(part.identifier), part.quoted));
-    out.sqlServerXml = std::move(xml);
-  }
-  if (t.structured) {
-    using Structured = BasicTypeSpec<std::vector<std::string>>::Structured;
-    auto structure = std::make_shared<Structured>();
-    structure->olapDialect = t.structured->olapDialect;
-    structure->fieldComments = t.structured->fieldComments;
-    structure->kind = t.structured->kind;
-    for (const auto &field : t.structured->fields)
-      structure->fields.push_back(lowerTypeSpec(c, field));
-    for (const auto &name : t.structured->names) {
-      auto &parts = structure->names.emplace_back();
-      for (const auto &part : name)
-        parts.push_back(canonicalIdentifier(c.dialect, c.ast.identifier(part.identifier), part.quoted));
-    }
-    out.structured = std::move(structure);
-  }
-  return out;
-}
 void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   if (d.couchbaseNamespace) work.push_back(d.couchbaseNamespace->options);
   if (d.couchbaseIndex) {

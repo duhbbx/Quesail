@@ -184,14 +184,31 @@ def sql_sublayer(rel_path: str) -> str | None:
         if name in ir_names:
             return "sql_ir"
         return "sql_optimizer_or_lint"
+    sema_prefixes = (
+        "model", "semantic", "grouping", "type_inference", "conversion",
+        "schema_migration_pipeline", "printer", "dump", "routine",
+        "script_context", "incremental", "sqlserver_dynamic", "sqlserver_control_flow",
+        "compile_driver", "embedded_sql_literal_check", "sema_dialect_checks",
+        "postgres_distinct_on",
+    )
     if norm.startswith("src/sql/compiler/") or norm.startswith("include/quesail/sql/compiler/"):
         if name in ide_sources or name in ide_headers:
             return "sql_ide"
-        return "sql_frontend"
+        if name.endswith(".cpp") and name.startswith(sema_prefixes):
+            return "sql_sema"
+        if name in {
+            "conversion.hpp", "conversion_matrix.hpp", "schema_migration_pipeline.hpp",
+            "script_context.hpp", "conversion_internal.hpp", "conversion_canonical.hpp",
+            "conversion_helpers_internal.hpp", "model_internal.hpp", "printer_internal.hpp",
+            "dump_internal.hpp", "routine_internal.hpp", "type_inference_internal.hpp",
+            "script_context_internal.hpp", "sqlserver_dynamic.hpp", "sqlserver_control_flow.hpp",
+        }:
+            return "sql_sema"
+        return "sql_syntax"
     if norm.startswith("include/quesail/sql/cst/"):
         if name in {"formatter.hpp", "editor.hpp"}:
             return "sql_ide"
-        return "sql_frontend"
+        return "sql_syntax"
     return None
 
 
@@ -233,7 +250,7 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
                 violations.append(
                     f"  {rel_path}:{lineno}: IR/Optimizer/Lint/IDE/Frontend layer must not depend on LSP ({header})"
                 )
-            elif sublayer == "sql_frontend" and (
+            elif sublayer in {"sql_syntax", "sql_sema"} and (
                 header.startswith("quesail/sql/optimizer/")
                 or "/optimizer/" in header
                 or base in {
@@ -246,7 +263,17 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
                 or header in {"quesail/sql/cst/formatter.hpp", "quesail/sql/cst/editor.hpp"}
             ):
                 violations.append(
-                    f"  {rel_path}:{lineno}: SQL frontend layer must not depend on IDE or Optimizer ({header})"
+                    f"  {rel_path}:{lineno}: SQL syntax/sema layer must not depend on IDE or Optimizer ({header})"
+                )
+            elif sublayer == "sql_syntax" and base in {
+                "conversion.hpp", "conversion_matrix.hpp", "schema_migration_pipeline.hpp",
+                "script_context.hpp", "conversion_internal.hpp", "conversion_canonical.hpp",
+                "conversion_helpers_internal.hpp", "model_internal.hpp", "printer_internal.hpp",
+                "dump_internal.hpp", "routine_internal.hpp", "type_inference_internal.hpp",
+                "script_context_internal.hpp", "sqlserver_dynamic.hpp", "sqlserver_control_flow.hpp",
+            }:
+                violations.append(
+                    f"  {rel_path}:{lineno}: SQL syntax layer must not depend on Sema header ({header})"
                 )
             elif sublayer == "sql_ir" and (
                 base in {

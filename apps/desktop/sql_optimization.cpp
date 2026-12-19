@@ -6,6 +6,7 @@
 #include "editor.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/cst/formatter.hpp"
 #include "quesail/sql/optimizer/ir_rel_to_sql.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/plan_compare.hpp"
@@ -206,7 +207,7 @@ public:
             format.language.limits.sourceBytes=generation.maxBytes;
             format.maxOutputBytes=generation.maxBytes;
             format.shouldStop=language.shouldStop;
-            auto formatted=sc::formatSql(request.dialect,preview.sql,request.formatting,format);
+            auto formatted = quesail::sql::cst::formatSqlPreferred(request.dialect, preview.sql, request.formatting, format);
             if (formatted.ok() && formatted.syntaxSupported)
               planSql=name(formatted.sql);
             else

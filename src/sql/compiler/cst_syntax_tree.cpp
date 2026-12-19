@@ -223,8 +223,8 @@ SliceParseOutput parseSlice(Dialect dialect,
     const std::string_view stmtSlice = slice.substr(sBegin, sEnd - sBegin);
     auto [it, inserted] = sliceCache.try_emplace(stmtSlice);
     if (inserted) {
-      it->second.comp = compiler::compileWithCstEvents(
-          dialect, std::string(stmtSlice), options, nullptr, {}, &it->second.recorder);
+      it->second.comp = compiler::parseSyntaxWithCstEvents(
+          dialect, std::string(stmtSlice), options, &it->second.recorder);
     }
     CstParseResult stmtCst = it->second.comp
         ? buildGreenCstFromParserEvents(dialect, stmtSlice, *it->second.comp,
@@ -607,8 +607,12 @@ SubBlockSpliceOutcome trySpliceInnerContainer(
           const std::string_view slice(newText.data() + enclosingBegin, newBlkLen);
           std::string wrapped(slice);
           wrapped.push_back(';');
-          auto mainBlk = parseSqlCstWithMainParser(dialect, wrapped, options, nullptr, {}, cache);
-          if (mainBlk.cst.green) {
+          ParserCstEventRecorder blkRecorder;
+          auto blkComp = compiler::parseSyntaxWithCstEvents(dialect, wrapped, options, &blkRecorder);
+          CstParseResult blkCst = blkComp
+              ? buildGreenCstFromParserEvents(dialect, wrapped, *blkComp, blkRecorder, cache)
+              : buildGreenCstFromParserEvents(dialect, wrapped, blkRecorder, options, cache);
+          if (blkCst.green) {
             std::shared_ptr<const GreenNode> newBlk;
             const auto findMatchingBlk = [&](auto &&self, const GreenNode &g) -> void {
               if (newBlk) return;
@@ -623,7 +627,7 @@ SubBlockSpliceOutcome trySpliceInnerContainer(
                 }
               }
             };
-            findMatchingBlk(findMatchingBlk, *mainBlk.cst.green);
+            findMatchingBlk(findMatchingBlk, *blkCst.green);
             if (newBlk && newBlk->toText() == slice) {
               std::vector<GreenNode::Child> updated = node->children;
               updated[enclosingIdx] = std::move(newBlk);

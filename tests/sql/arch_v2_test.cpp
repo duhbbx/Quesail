@@ -931,6 +931,57 @@ void testCompletionDialectTablesAndTypeScoring() {
         "quoteWithDialectSpec escaping mismatch");
 }
 
+void testQueryGraphScriptContextCachedCstAndWorkspaceRev() {
+  using namespace quesail::sql::optimizer;
+  using namespace quesail::sql::compiler;
+  SqlQueryGraph graph;
+  LintOptions lintOpts;
+  lintOpts.enabled = true;
+  LanguageOptions lang;
+  NameResolutionContext names;
+  const std::string proc1 =
+      "CREATE OR REPLACE PROCEDURE p_demo() LANGUAGE plpgsql AS $$ "
+      "DECLARE v_unused INT := 1; BEGIN SELECT 1; END; $$;";
+  const auto r1 = graph.analyzeScriptContext(
+      "doc://proc.sql", proc1, Dialect::PostgreSQL, lang, nullptr, 1, names,
+      lintOpts, /*procedural=*/true, /*runScriptContext=*/true, true);
+  check(!r1.usedEarlyCutoff, "initial script context analysis should miss");
+  check(graph.cachedCst("doc://proc.sql", proc1, Dialect::PostgreSQL, lang) != nullptr,
+        "cachedCst should return green CST on exact match");
+  check(graph.cachedCst("doc://proc.sql", proc1 + " ", Dialect::PostgreSQL, lang) == nullptr,
+        "cachedCst should reject mismatched text");
+
+  // Formatting/comment-only edit must hit Early Cutoff!
+  const std::string proc2 =
+      "-- leading comment\nCREATE OR REPLACE PROCEDURE p_demo() LANGUAGE plpgsql AS $$ "
+      "DECLARE  v_unused   INT := 1;  BEGIN  SELECT   1;  END; $$;";
+  const auto statsBefore = graph.stats();
+  const auto r2 = graph.analyzeScriptContext(
+      "doc://proc.sql", proc2, Dialect::PostgreSQL, lang, nullptr, 1, names,
+      lintOpts, true, true, true);
+  check(r2.usedEarlyCutoff, "comment/whitespace edit in script context should hit Early Cutoff");
+  check(graph.stats().compileRecomputes == statsBefore.compileRecomputes,
+        "Early Cutoff must not increment compileRecomputes");
+
+  // Bumping workspace revision must invalidate cached script context!
+  graph.bumpWorkspaceRevision();
+  const auto r3 = graph.analyzeScriptContext(
+      "doc://proc.sql", proc2, Dialect::PostgreSQL, lang, nullptr, 1, names,
+      lintOpts, true, true, true);
+  check(!r3.usedEarlyCutoff, "bumpWorkspaceRevision must invalidate cached script analysis");
+
+  // Catalog-less mode must also participate in Early Cutoff!
+  const std::string q1 = "SELECT * FROM users;";
+  const auto qRes1 = graph.analyzeScriptContext(
+      "doc://q.sql", q1, Dialect::PostgreSQL, lang, nullptr, 0, names,
+      lintOpts, false, false, true);
+  check(!qRes1.usedEarlyCutoff, "initial catalog-less analysis should miss");
+  const auto qRes2 = graph.analyzeScriptContext(
+      "doc://q.sql", "SELECT  *   FROM  users; -- comment", Dialect::PostgreSQL, lang,
+      nullptr, 0, names, lintOpts, false, false, true);
+  check(qRes2.usedEarlyCutoff, "catalog-less whitespace edit should hit Early Cutoff");
+}
+
 } // namespace
 
 int main() {
@@ -954,6 +1005,7 @@ int main() {
     testIsolatedSqlQueryGraphs();
     testCompletionCstBackboneAndTrace();
     testCompletionDialectTablesAndTypeScoring();
+    testQueryGraphScriptContextCachedCstAndWorkspaceRev();
     std::cout << "PASS arch-v2: DialectSpec, Hash-Consed Rex & Equivalence, Multi-Block RelToSql, QueryGraph/LSP Early Cutoff, Hep Join Pushdown, Interpreter rexKeys, Procedural Rex CFG, Single-Track plan_sql, Declarative RelRule, MarkJoin OR, Scalar Projection Unnest, Unified IR Renderer, Live Hep RelRules, Extended DialectSpec, Isolated SqlQueryGraph\n";
     return 0;
   } catch (const std::exception &e) {

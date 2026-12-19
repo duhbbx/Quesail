@@ -35,37 +35,6 @@ bool possibleMySqlFullTextColumn(ValueType category, const SqlType *type) {
   return !type->arrayDimensions && (type->family == TypeFamily::String ||
       type->family == TypeFamily::Character || type->family == TypeFamily::VarCharacter);
 }
-ValueType typeCategory(const std::vector<std::string> &name, Dialect dialect) {
-  if (name.size() != 1)
-    return ValueType::Unknown;
-  const auto spelling = asciiUpper(name[0]);
-  const auto n = isMySqlDialect(dialect) ? mysqlNumericBase(spelling) : std::string_view(spelling);
-  if (isMySqlDialect(dialect) && n == "DEC") return ValueType::Decimal;
-  for (auto word :
-       {"INT", "INTEGER", "SMALLINT", "BIGINT", "TINYINT", "MEDIUMINT",
-        "PLS_INTEGER", "BINARY_INTEGER", "INT2", "INT4", "INT8"})
-    if (n == word)
-      return ValueType::Integer;
-  for (auto word : {"DECIMAL", "NUMERIC", "NUMBER", "FLOAT", "DOUBLE", "REAL",
-                    "DOUBLE PRECISION", "BINARY_FLOAT", "BINARY_DOUBLE",
-                    "MONEY", "SMALLMONEY"})
-    if (n == word)
-      return ValueType::Decimal;
-  for (auto word :
-       {"CHAR", "VARCHAR", "VARCHAR2", "NVARCHAR", "NVARCHAR2", "NCHAR", "TEXT",
-        "NTEXT", "CLOB", "NCLOB", "CHARACTER", "CHARACTER VARYING"})
-    if (n == word)
-      return ValueType::String;
-  if (n == "BIT" && dialect == Dialect::SQLServer)
-    return ValueType::Integer;
-  if (n == "BOOL" || n == "BOOLEAN")
-    return ValueType::Boolean;
-  for (auto word :
-       {"BINARY", "VARBINARY", "BLOB", "BYTEA", "RAW", "IMAGE", "BIT"})
-    if (n == word)
-      return ValueType::Binary;
-  return ValueType::Unknown;
-}
 namespace {
 bool builtinCandidate(const ModelExpression &e,Dialect dialect) {
   return !e.routineResolved && e.kind==ExprKind::Call && !e.oracleOrEmpty().collectionSubscript &&

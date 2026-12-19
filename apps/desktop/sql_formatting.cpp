@@ -110,24 +110,11 @@ public:
       const std::string utf8Source = bytes.toStdString();
       const auto styleToUse = style ? *style : styleFor(global, script);
       if (selectionByteRange) {
-        const auto cstRes = quesail::sql::cst::formatStatementRangePreservingTrivia(
+        result = quesail::sql::cst::formatSqlRangePreferred(
             dialect, utf8Source, *selectionByteRange, styleToUse, options);
-        if (cstRes.ok) {
-          result.sql = cstRes.newText;
-          result.syntaxSupported = true;
-        } else {
-          result = sc::formatSqlRange(dialect, utf8Source, *selectionByteRange,
-                                      styleToUse, options);
-        }
       } else {
-        const auto cstFmt = quesail::sql::cst::formatSqlCstPreservingTrivia(
+        result = quesail::sql::cst::formatSqlPreferred(
             dialect, utf8Source, styleToUse, options);
-        if (cstFmt.ok && !(cstFmt.formattedStatements == 0 && cstFmt.verbatimErrorStatements > 0)) {
-          result.sql = cstFmt.sql;
-          result.syntaxSupported = true;
-        } else {
-          result = sc::formatSql(dialect, utf8Source, styleToUse, options);
-        }
       }
     } catch (const std::exception &error) {
       result.diagnostics.push_back(

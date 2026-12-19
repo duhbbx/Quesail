@@ -1,45 +1,9 @@
 #include "frontends.hpp"
-#include "quesail/sql/compiler/script_context.hpp"
 
 #include <algorithm>
 #include <set>
 
 namespace quesail::sql::compiler {
-namespace {
-
-bool positiveInt32(std::uint64_t value) {
-  return value > 0 && value <= 2'147'483'647;
-}
-
-void validatePartition(Compilation &c, const TableDefinition &table, const std::string &column, SourceRange range) {
-  const auto found = std::find_if(table.columns.begin(), table.columns.end(),
-                                 [&](const auto &candidate) { return candidate.name == column; });
-  if (found == table.columns.end()) {
-    if (table.complete) c.report(DiagnosticCode::UnknownColumn, range, "VoltDB partition column does not exist: " + column);
-    return;
-  }
-  if (!found->nonNullKnown && table.voltDb)
-    c.report(DiagnosticCode::InvalidQueryShape, range, "VoltDB partition column must be declared NOT NULL");
-
-  if (found->sqlType) {
-    const auto &type = *found->sqlType;
-    if (type.arrayDimensions || (type.family != TypeFamily::Unknown && type.family != TypeFamily::Integer &&
-        type.family != TypeFamily::VarCharacter && type.family != TypeFamily::String &&
-        type.family != TypeFamily::VarBinary && type.family != TypeFamily::Bytes))
-      c.report(DiagnosticCode::InvalidQueryShape, range, "VoltDB partition column must be integral, VARCHAR, or VARBINARY");
-  }
-  if (!table.voltDb) return;
-  for (const auto &unique : table.voltDb->keys) {
-    checkStop(c);
-    const auto includesPartition = std::find(unique.columns.begin(), unique.columns.end(), column) != unique.columns.end();
-    if (unique.assumed && includesPartition)
-      c.report(DiagnosticCode::InvalidQueryShape, range, "VoltDB ASSUMEUNIQUE must exclude the partition column");
-    if (!unique.assumed && !includesPartition)
-      c.report(DiagnosticCode::InvalidQueryShape, range, "VoltDB unique keys must include the partition column");
-  }
-}
-
-} // namespace
 
 std::optional<Statement> VoltDbParser::dialectStatement() {
   if (at("CREATE") && at("STREAM", 1)) return streamStatement(false);
@@ -254,95 +218,5 @@ ExprId VoltDbParser::specializedValue() {
 }
 
 void VoltDbParser::pagination(SelectStatement &query) { limitOffset(query, false, true); }
-
-static void validateVoltStatement(Compilation &c, const ModelStatement &statement, const ScriptContext &catalog) {
-  if (statement.kind == StatementKind::Select)
-    for (const auto &source : statement.tables) {
-      if (source.pseudo || !source.definition || !source.definition->voltDb || !source.definition->voltDb->stream) continue;
-      c.report(DiagnosticCode::InvalidQueryShape, source.sourceNameOrigin, "VoltDB streams cannot be read by SQL queries");
-    }
-  if (statement.target && statement.target->definition && statement.target->definition->voltDb &&
-      statement.target->definition->voltDb->stream && statement.kind != StatementKind::Insert)
-    c.report(DiagnosticCode::InvalidQueryShape, statement.target->sourceNameOrigin,
-             "VoltDB streams only accept INSERT");
-  if (!statement.ddl || !statement.ddl->voltDbTable) return;
-  const auto &ddl = *statement.ddl;
-  const auto &spec = *ddl.voltDbTable;
-  const auto report = [&](SourceRange range, std::string message) {
-    c.report(DiagnosticCode::InvalidQueryShape, range, std::move(message));
-  };
-  const auto relation = catalog.findTable(statement.context, ddl.name);
-  if (statement.kind == StatementKind::Drop) {
-    if (relation && relation->voltDb && relation->voltDb->stream != spec.stream)
-      report(spec.origin, "VoltDB DROP STREAM and DROP TABLE target different objects");
-    return;
-  }
-  if (statement.kind == StatementKind::Alter) {
-    if (!relation && catalog.tableLookupComplete(statement.context, ddl.name))
-      c.report(DiagnosticCode::UnknownTable, spec.origin, "VoltDB table does not exist");
-    if (relation && relation->voltDb) {
-      const auto &definition = *relation->voltDb;
-      if (definition.stream) report(spec.origin, "VoltDB table changes require a table, not a stream");
-      if (spec.ttl && definition.ttlPresent == true) report(spec.origin, "VoltDB table already has a TTL policy");
-      if (spec.dropTtl && definition.ttlPresent == false) report(spec.origin, "VoltDB table does not have a TTL policy");
-    }
-    if (relation && spec.partition)
-      validatePartition(c, *relation, *spec.partition, spec.partitionOrigin.value_or(spec.origin));
-  }
-  if (spec.ttl && (spec.ttl->value > 2'147'483'647 ||
-       (spec.ttl->batchSize && !positiveInt32(*spec.ttl->batchSize)) ||
-       (spec.ttl->maxFrequency && !positiveInt32(*spec.ttl->maxFrequency))))
-    report(spec.ttl->origin, "VoltDB TTL requires a nonnegative 32-bit value, batch size and frequency must be positive");
-
-  const TableDefinition *table = relation ? &*relation : nullptr;
-  TableDefinition declared;
-  if (statement.kind == StatementKind::Create) {
-    declared.voltDb = std::make_shared<VoltDbCatalog>();
-    for (const auto &column : ddl.definitions) declared.columns.push_back(declaredColumn(column, Dialect::VoltDb));
-    table = &declared;
-  }
-  if (!table) return;
-  if (statement.kind == StatementKind::Create && spec.partition)
-    validatePartition(c, *table, *spec.partition, spec.partitionOrigin.value_or(spec.origin));
-  if (spec.ttl) {
-    const auto &ttl = *spec.ttl;
-    const auto column = std::find_if(table->columns.begin(), table->columns.end(),
-                                    [&](const auto &item) { return item.name == ttl.column; });
-    if (column == table->columns.end()) {
-      if (table->complete)
-        c.report(DiagnosticCode::UnknownColumn, ttl.origin, "VoltDB TTL column does not exist: " + ttl.column);
-    } else {
-      const auto &product = c.options.nativeProductVersion;
-      const bool legacyIntegers = product && product->major == 10 && product->minor == 1;
-      const auto type = column->sqlType ? column->sqlType->family : TypeFamily::Unknown;
-      const bool temporal = type == TypeFamily::Unknown || type == TypeFamily::Timestamp ||
-                            (legacyIntegers && type == TypeFamily::Integer);
-      if (!temporal || (table->voltDb && !column->nonNullKnown))
-        report(ttl.origin, legacyIntegers ? "VoltDB 10.1 TTL requires a NOT NULL timestamp or integer" :
-                                          "VoltDB TTL requires a NOT NULL TIMESTAMP");
-    }
-  }
-  if (spec.route) {
-    const auto check = [&](const auto &columns) {
-      std::set<std::string> seen;
-      for (const auto &name : columns) {
-        checkStop(c);
-        if (!seen.insert(name).second) report(spec.route->origin, "duplicate VoltDB topic mapping column: " + name);
-        if (table->complete && std::none_of(table->columns.begin(), table->columns.end(),
-                                           [&](const auto &column) { return column.name == name; }))
-          c.report(DiagnosticCode::UnknownColumn, spec.route->origin, "VoltDB topic mapping column does not exist: " + name);
-      }
-    };
-    check(spec.route->key);
-    check(spec.route->value);
-  }
-}
-
-void validateVoltDb(Compilation &c, QueryId root, const ScriptContext &catalog) {
-  for (std::size_t i = root - 1; i < c.model.queries.size(); ++i) {
-    checkStop(c);
-    validateVoltStatement(c, c.model.at(i), catalog);
-  }
-}
 
 } // namespace quesail::sql::compiler

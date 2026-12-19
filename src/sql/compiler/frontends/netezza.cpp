@@ -1,5 +1,4 @@
 #include "frontends.hpp"
-#include "quesail/sql/compiler/script_context.hpp"
 
 #include <algorithm>
 #include <set>
@@ -262,45 +261,6 @@ void NetezzaParser::validateDialectStatement(const Statement &statement) {
   if (statement.ddl && statement.ddl->object == ObjectKind::Index)
     fail("Netezza organizes tables through distribution and organization keys", DiagnosticCode::UnsupportedSyntax);
 }
-
-void validateNetezza(Compilation &c, const ModelStatement &statement, const ScriptContext &catalog) {
-  if (const auto *maintenance = statement.ext<BasicNetezzaMaintenance<std::vector<std::string>, std::string>>()) {
-    const auto &command = *maintenance;
-    if (command.table.empty()) return;
-    const auto table = catalog.findTable(statement.context, command.table);
-    if (!table) {
-      if (catalog.tableLookupComplete(statement.context, command.table))
-        c.report(DiagnosticCode::UnknownTable, command.origin, "Netezza maintenance table does not exist");
-      return;
-    }
-    if (table->kindKnown && table->kind != ObjectKind::Table)
-      c.report(DiagnosticCode::InvalidQueryShape, command.origin, "Netezza maintenance requires a base table");
-    std::set<std::string> seen;
-    for (const auto &column : command.columns) {
-      checkStop(c);
-      if (!seen.insert(column).second)
-        c.report(DiagnosticCode::InvalidQueryShape, command.origin, "duplicate Netezza statistics column: " + column);
-      else if (table->complete && std::none_of(table->columns.begin(), table->columns.end(),
-             [&](const auto &candidate) { return catalog.columnNameEquals(candidate.name, column); }))
-        c.report(DiagnosticCode::UnknownColumn, command.origin, "unknown Netezza statistics column: " + column);
-    }
-  }
-
-  if (statement.kind == StatementKind::Update && statement.target && statement.target->definition) {
-    const auto &keys = statement.target->definition->netezzaDistribution;
-    if (keys.empty()) return;
-    for (const auto &assignment : statement.assignments) {
-      for (const auto id : assignment.targets) {
-        checkStop(c);
-        const auto &target = statement.expressions.at(id);
-        if (!target.name.empty() && std::find(keys.begin(), keys.end(), target.name.back()) != keys.end())
-          c.report(DiagnosticCode::InvalidQueryShape, target.origin,
-                   "Netezza cannot update a column used as a distribution key");
-      }
-    }
-  }
-}
-
 
 void validateNetezzaTimeTravel(Compilation &c) {
   for (const auto &query : c.model.queries) {

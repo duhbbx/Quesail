@@ -523,9 +523,8 @@ struct NameCompletionProbe {
 std::unique_ptr<Compilation> compileWithNameCompletion(
     Dialect, std::string, LanguageOptions, const CatalogSnapshot *,
     NameResolutionContext, NameCompletionProbe &);
-std::unique_ptr<Compilation> compileWithCstEvents(
-    Dialect, std::string, LanguageOptions, const CatalogSnapshot *,
-    NameResolutionContext, cst::ParserCstEventRecorder *);
+std::unique_ptr<Compilation> compileWithCstEvents(Dialect, std::string, LanguageOptions, const CatalogSnapshot *, NameResolutionContext, cst::ParserCstEventRecorder *);
+std::unique_ptr<Compilation> parseSyntaxWithCstEvents(Dialect, std::string, LanguageOptions, cst::ParserCstEventRecorder *);
 NameCompletionKind ddlNameCompletionKind(ObjectKind);
 bool sqlServerImplicitStatementStart(const Token &);
 bool sqlServerTriggerRowsetName(std::string_view);

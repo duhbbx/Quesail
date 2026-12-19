@@ -1808,6 +1808,30 @@ void testPhase53RefactoringsAndConfigurableCstFormat() {
   }
 }
 
+void testFormatSqlPreferredAndRangePreferred() {
+  const std::string sql =
+      "-- header comment\n"
+      "select a, b /* mid */ from t where a = 1;\n"
+      "select from where (((;\n"
+      "select c from t2; -- tail\n";
+  const auto r1 = formatSqlPreferred(Dialect::PostgreSQL, sql);
+  assert(r1.ok() && r1.syntaxSupported);
+  assert(r1.sql.find("-- header comment") != std::string::npos);
+  assert(r1.sql.find("/* mid */") != std::string::npos);
+  assert(r1.sql.find("-- tail") != std::string::npos);
+  assert(r1.sql.find("select from where (((;") != std::string::npos);
+  const auto r2 = formatSqlPreferred(Dialect::PostgreSQL, r1.sql);
+  assert(r2.ok() && r2.sql == r1.sql);
+
+  const std::string rangeSrc = "select a from t1;\nselect x,y from t2 where x=1;";
+  const std::size_t secondStart = rangeSrc.find("select x");
+  const auto rr = formatSqlRangePreferred(
+      Dialect::PostgreSQL, rangeSrc, {secondStart, rangeSrc.size()});
+  assert(rr.ok() && rr.syntaxSupported);
+  assert(rr.sql.find("select a from t1;") == 0);
+  assert(rr.sql.find("SELECT") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
@@ -1839,6 +1863,7 @@ int main() {
   testPhase51MainParserCreateClauseAndSelectItemEvents();
   testPhase52MainParserErrorStateCstAndSingleLex();
   testPhase53RefactoringsAndConfigurableCstFormat();
+  testFormatSqlPreferredAndRangePreferred();
   std::cout << "quesail-sql-cst-tests (Phases 28-53) passed\n";
   return 0;
 }

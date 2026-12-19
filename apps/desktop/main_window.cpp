@@ -1,4 +1,5 @@
 #include "main_window_internal.hpp"
+#include "editor_workspace_sync.hpp"
 #include "sql_workspace_usages_dialog.hpp"
 #include "mongo_workbench_pane.hpp"
 #include "mq_workbench_pane.hpp"
@@ -1023,10 +1024,9 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                 openImportWizardFor(pane->profileId, node);
             });
     pane->editor->setWorkspaceDocumentProvider([this] { return collectWorkspaceSqlDocuments(); });
-    connect(pane->editor, &SqlEditor::workspaceUsagesRequested, this,
-            [this](const QString &objName, const QString &colName) {
-              openWorkspaceUsagesDialog(objName, colName);
-            });
+    if (!workspaceCoordinator_) workspaceCoordinator_ = new quesail::desktop::SqlWorkspaceCoordinator(this);
+    workspaceCoordinator_->registerEditor(pane->editor, QStringLiteral("query://%1").arg(reinterpret_cast<quintptr>(pane->editor), 0, 16), quesail::sql::compiler::WorkspaceDocKind::QueryTab);
+    connect(pane->editor, &SqlEditor::workspaceUsagesRequested, this, [this](const QString &objName, const QString &colName) { openWorkspaceUsagesDialog(objName, colName); });
     connect(pane,&QueryPane::editResultRecordRequested,this,[this,pane](const quesail::CatalogNode& node,const QString& operation) {
         const auto refresh=[guard=QPointer<QueryPane>(pane)] {
             if (guard) guard->invalidateResultEditing();

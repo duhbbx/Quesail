@@ -91,6 +91,12 @@ public:
   void clear();
   std::size_t documentCount() const;
 
+  std::vector<std::string> declaredObjectNames(std::string_view uri) const;
+  std::vector<std::string> affectedDocumentsForDeclarationChange(
+      std::string_view changedUri,
+      const std::vector<std::string> &previousDeclaredNames,
+      const std::vector<std::string> &currentDeclaredNames) const;
+
   std::vector<WorkspaceReferenceHit> findUsages(std::string_view objectName,
                                                 std::string_view columnName = {}) const;
 

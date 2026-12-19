@@ -86,6 +86,7 @@ class CqlViewPane;
 class MemoryMonitorDialog;
 struct WorkspaceMemorySnapshot;
 class QEvent;
+namespace quesail::desktop { class SqlWorkspaceCoordinator; }
 class MainWindow final : public QMainWindow {
     Q_OBJECT
     friend class UiTest;
@@ -127,6 +128,7 @@ class MainWindow final : public QMainWindow {
     void openAiAssistant();
     void toggleAiAssistant();
     std::unique_ptr<EditorSqlTools> editorSqlTools_;
+    quesail::desktop::SqlWorkspaceCoordinator *workspaceCoordinator_ = nullptr;
     ConnectionController *connectionController_;
     QuerySessionController *querySessions_;
     NavigationPane *navigation_;

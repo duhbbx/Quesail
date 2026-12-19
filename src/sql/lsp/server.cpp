@@ -1951,7 +1951,6 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
     compiler::FormatOptions fmtOpts;
     fmtOpts.language = options_.language;
     auto edits = JsonValue::array();
-    bool handledLosslessRange = false;
     if (method == "textDocument/rangeFormatting") {
       const auto reqRange =
           extractLspRange(params ? params->find("range") : nullptr, idx)
@@ -1959,36 +1958,23 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
       const auto cstRes = cst::formatStatementRangePreservingTrivia(
           doc.dialect, doc.text, reqRange, options_.formatStyle, fmtOpts);
       if (cstRes.ok) {
-        handledLosslessRange = true;
         for (const auto &ed : cstRes.edits) {
-          if (ed.range.begin < ed.range.end || !ed.replacement.empty()) {
+          if (ed.range.begin < ed.range.end || !ed.replacement.empty())
             edits.push(makeLspTextEdit(idx, ed.range, ed.replacement));
-          }
         }
       } else {
-        const auto formatted = compiler::formatSqlRange(
+        const auto formatted = cst::formatSqlRangePreferred(
             doc.dialect, doc.text, reqRange, options_.formatStyle, fmtOpts);
-        if (formatted.ok() && formatted.sql != doc.text) {
+        if (formatted.ok() && formatted.sql != doc.text)
           edits.push(makeLspTextEdit(idx, {0, doc.text.size()}, formatted.sql));
-        }
       }
     }
     if (method == "textDocument/formatting") {
-      const auto cstFmt = cst::formatSqlCstPreservingTrivia(
+      const auto formatted = cst::formatSqlPreferred(
           doc.dialect, doc.text, options_.formatStyle, fmtOpts);
-      if (cstFmt.ok) {
-        if (cstFmt.sql != doc.text) {
-          edits.push(makeLspTextEdit(idx, {0, doc.text.size()}, cstFmt.sql));
-        }
-      } else {
-        const auto formatted = compiler::formatSql(doc.dialect, doc.text,
-                                                   options_.formatStyle, fmtOpts);
-        if (formatted.ok() && formatted.sql != doc.text) {
-          edits.push(makeLspTextEdit(idx, {0, doc.text.size()}, formatted.sql));
-        }
-      }
+      if (formatted.ok() && formatted.sql != doc.text)
+        edits.push(makeLspTextEdit(idx, {0, doc.text.size()}, formatted.sql));
     }
-    (void)handledLosslessRange;
     resp.outgoingJsonMessages.push_back(makeJsonRpcReply(idVal, std::move(edits)));
     return resp;
   }

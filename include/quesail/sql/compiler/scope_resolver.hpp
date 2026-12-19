@@ -1,6 +1,7 @@
 #pragma once
 
 #include "catalog.hpp"
+#include "quesail/sql/cst/syntax_tree.hpp"
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -69,6 +70,8 @@ struct CompletionPreparsedHint {
   const Compilation *compilation = nullptr;
   std::size_t baseOffset = 0;
   std::size_t sentinelBegin = 0;
+  std::shared_ptr<const cst::GreenNode> cachedCst = {};
+  std::string_view cachedCstSource = {};
 };
 
 struct CompletionCstContext {
@@ -87,6 +90,7 @@ struct CompletionCstContext {
   bool setFinalOrderBy = false;
   bool resolvedFromAstOrCst = false;
   bool reusedPreparsedModel = false;
+  bool reusedCachedCst = false;
   std::vector<ScopeEntry> visibleSymbols;
   std::vector<ForeignKeyJoinHint> joinHints;
   std::vector<CstTableScopeEntry> visibleRelations;

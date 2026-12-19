@@ -1,8 +1,9 @@
 #include "frontends.hpp"
-#include "../conversion_internal.hpp"
+#include "quesail/sql/compiler/literal_facts.hpp"
 #include <algorithm>
 #include <array>
 #include <stdexcept>
+#include <unordered_set>
 
 namespace quesail::sql::compiler {
 

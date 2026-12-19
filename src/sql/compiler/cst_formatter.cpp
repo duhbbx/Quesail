@@ -1,4 +1,5 @@
 #include "quesail/sql/cst/formatter.hpp"
+#include "quesail/sql/cst/editor.hpp"
 #include "quesail/sql/cst/green_cache.hpp"
 #include "quesail/sql/cst/parser_events.hpp"
 #include "parser.hpp"
@@ -1053,6 +1054,40 @@ CstFormatResult formatSqlCstPreservingTrivia(Dialect dialect,
   res.sql = std::move(assembled);
   res.preservedComments = commentCount;
   return res;
+}
+
+compiler::FormatResult formatSqlPreferred(Dialect dialect,
+                                          std::string source,
+                                          const FormatStyle &style,
+                                          FormatOptions options,
+                                          GreenNodeCache *cache) {
+  const auto cstFmt =
+      formatSqlCstPreservingTrivia(dialect, source, style, options, cache);
+  if (cstFmt.ok &&
+      !(cstFmt.formattedStatements == 0 && cstFmt.verbatimErrorStatements > 0)) {
+    compiler::FormatResult out;
+    out.sql = cstFmt.sql;
+    out.syntaxSupported = true;
+    return out;
+  }
+  return compiler::formatSql(dialect, std::move(source), style, std::move(options));
+}
+
+compiler::FormatResult formatSqlRangePreferred(Dialect dialect,
+                                               std::string source,
+                                               compiler::SourceRange range,
+                                               const FormatStyle &style,
+                                               FormatOptions options,
+                                               GreenNodeCache *cache) {
+  const auto cstRes =
+      formatStatementRangePreservingTrivia(dialect, source, range, style, options, cache);
+  if (cstRes.ok) {
+    compiler::FormatResult out;
+    out.sql = cstRes.newText;
+    out.syntaxSupported = true;
+    return out;
+  }
+  return compiler::formatSqlRange(dialect, std::move(source), range, style, std::move(options));
 }
 
 } // namespace quesail::sql::cst

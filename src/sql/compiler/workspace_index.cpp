@@ -438,6 +438,52 @@ std::size_t SqlWorkspaceStubIndex::documentCount() const {
   return docs_.size();
 }
 
+std::vector<std::string> SqlWorkspaceStubIndex::declaredObjectNames(std::string_view uri) const {
+  std::vector<std::string> out;
+  std::unordered_set<std::string> seen;
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto it = docs_.find(std::string(uri));
+  if (it == docs_.end()) return out;
+  for (const auto &hit : it->second.hits) {
+    if (hit.role != WorkspaceRefRole::DdlDefinition || hit.objectName.empty()) continue;
+    const std::string norm = lowerAscii(stripQuotesIdent(hit.objectName));
+    if (seen.insert(norm).second) out.push_back(norm);
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+std::vector<std::string> SqlWorkspaceStubIndex::affectedDocumentsForDeclarationChange(
+    std::string_view changedUri,
+    const std::vector<std::string> &previousDeclaredNames,
+    const std::vector<std::string> &currentDeclaredNames) const {
+  std::unordered_set<std::string> targetNames;
+  for (const auto &n : previousDeclaredNames) {
+    if (!n.empty()) targetNames.insert(lowerAscii(stripQuotesIdent(n)));
+  }
+  for (const auto &n : currentDeclaredNames) {
+    if (!n.empty()) targetNames.insert(lowerAscii(stripQuotesIdent(n)));
+  }
+  if (targetNames.empty()) return {};
+
+  std::vector<std::string> affected;
+  std::lock_guard<std::mutex> lock(mutex_);
+  for (const auto &kv : docs_) {
+    if (kv.first == changedUri) continue;
+    bool matches = false;
+    for (const auto &hit : kv.second.hits) {
+      if (hit.objectName.empty()) continue;
+      if (targetNames.count(lowerAscii(stripQuotesIdent(hit.objectName))) != 0) {
+        matches = true;
+        break;
+      }
+    }
+    if (matches) affected.push_back(kv.first);
+  }
+  std::sort(affected.begin(), affected.end());
+  return affected;
+}
+
 std::vector<WorkspaceReferenceHit> SqlWorkspaceStubIndex::findUsages(
     std::string_view objectName,
     std::string_view columnName) const {

@@ -5,6 +5,7 @@
 #include "result_diff_dialog.hpp"
 #include "query_error_location.hpp"
 #include "quesail/sql/statement_cursor.hpp"
+#include "quesail/sql/cst/formatter.hpp"
 #include "data_pane.hpp"
 #include "quesail/etcd_commands.hpp"
 #include "neo4j_graph_view.hpp"
@@ -223,8 +224,7 @@ void QueryPane::connectControls() {
                 if (profile)
                     options.language.extension = profile->extension;
                 const QByteArray bytes = rawDefinitionDdl_.toUtf8();
-                const auto formatted = quesail::sql::compiler::formatSql(
-                    dialect, bytes.toStdString(), quesail::sql::compiler::FormatStyle{}, options);
+                const auto formatted = quesail::sql::cst::formatSqlPreferred(dialect, bytes.toStdString(), quesail::sql::compiler::FormatStyle{}, options);
                 if (formatted.ok() && !formatted.sql.empty())
                     nextText = QString::fromStdString(formatted.sql);
             }

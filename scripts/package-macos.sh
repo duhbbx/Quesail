@@ -70,7 +70,7 @@ quesail_binary="$stage_dir/Contents/MacOS/quesail"
 frameworks_dir="$stage_dir/Contents/Frameworks"
 mkdir -p "$frameworks_dir"
 shared_core_libs=()
-for core_lib_name in libquesail_core.dylib libquesail_sql_frontend.dylib libquesail_sql_ir.dylib libquesail_sql_ide.dylib libquesail_sql_optimizer.dylib libquesail_sql_lint.dylib libquesail_sql_lsp.dylib; do
+for core_lib_name in libquesail_core.dylib libquesail_sql_syntax.dylib libquesail_sql_sema.dylib libquesail_sql_ir.dylib libquesail_sql_ide.dylib libquesail_sql_optimizer.dylib libquesail_sql_lint.dylib libquesail_sql_lsp.dylib; do
   if [[ -f "$build_dir/$core_lib_name" ]]; then
     ditto "$build_dir/$core_lib_name" "$frameworks_dir/$core_lib_name"
     install_name_tool -id "@rpath/$core_lib_name" "$frameworks_dir/$core_lib_name"

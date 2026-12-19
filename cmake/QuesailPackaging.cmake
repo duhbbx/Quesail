@@ -4,10 +4,10 @@ if(NOT QUESAIL_HARMONYOS)
     install(TARGETS quesail BUNDLE DESTINATION . RUNTIME DESTINATION bin)
     if(QUESAIL_SHARED_CORE)
         if(APPLE)
-            install(TARGETS quesail_core quesail_sql_frontend quesail_sql_ir quesail_sql_ide quesail_sql_optimizer quesail_sql_lint quesail_sql_lsp
+            install(TARGETS quesail_core quesail_sql_syntax quesail_sql_sema quesail_sql_ir quesail_sql_ide quesail_sql_optimizer quesail_sql_lint quesail_sql_lsp
                 LIBRARY DESTINATION "quesail.app/Contents/Frameworks")
         elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            install(TARGETS quesail_core quesail_sql_frontend quesail_sql_ir quesail_sql_ide quesail_sql_optimizer quesail_sql_lint quesail_sql_lsp
+            install(TARGETS quesail_core quesail_sql_syntax quesail_sql_sema quesail_sql_ir quesail_sql_ide quesail_sql_optimizer quesail_sql_lint quesail_sql_lsp
                 LIBRARY DESTINATION "lib/quesail")
         endif()
     endif()

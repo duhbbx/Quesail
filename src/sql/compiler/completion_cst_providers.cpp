@@ -44,23 +44,33 @@ const CompletionCstContext &Completer::ensureCstContext() {
   if (!cstContext_) {
     const std::size_t relCursor = cursor >= base ? cursor - base : cursor;
     // Single-parse reuse: when the main completer already compiled a usable
-    // ModelProgram for the same document slice, pass it to ScopeResolver so
-    // it skips a duplicate full semantic compilation pass.
+    // ModelProgram for the same document slice, pass it (plus any host-cached
+    // lossless Green CST matching the exact text) to ScopeResolver.
+    const bool hasCachedCst =
+        options.cachedCst && options.cachedCstSource == source;
     if (base == 0 && parsed && parsed->syntaxValid && !parsed->model.empty() && source.size() <= 32768) {
-      CompletionPreparsedHint hint{parsed.get(), base, relCursor};
+      CompletionPreparsedHint hint{parsed.get(), base, relCursor,
+                                   hasCachedCst ? options.cachedCst : nullptr,
+                                   hasCachedCst ? std::string_view(options.cachedCstSource) : std::string_view{}};
       cstContext_ = analyzeCompletionContext(
           dialect, source, cursor, catalog, names, options.language, &hint);
     } else if (source.size() <= 32768) {
+      CompletionPreparsedHint hint{nullptr, 0, cursor,
+                                   hasCachedCst ? options.cachedCst : nullptr,
+                                   hasCachedCst ? std::string_view(options.cachedCstSource) : std::string_view{}};
       cstContext_ = analyzeCompletionContext(
-          dialect, source, cursor, catalog, names, options.language);
+          dialect, source, cursor, catalog, names, options.language, hasCachedCst ? &hint : nullptr);
     } else if (code.size() <= 32768) {
-      CompletionPreparsedHint hint{parsed.get(), base, relCursor};
+      CompletionPreparsedHint hint{parsed.get(), base, relCursor, {}, {}};
       const CompletionPreparsedHint *hintPtr =
           (parsed && parsed->syntaxValid && !parsed->model.empty()) ? &hint : nullptr;
       cstContext_ = analyzeCompletionContext(
           dialect, code, relCursor, catalog, names, options.language, hintPtr);
     } else {
       cstContext_.emplace();
+    }
+    if (options.enableTrace && cstContext_->reusedCachedCst) {
+      result.providerTrace.push_back({"cst_cache", "scope", true});
     }
   }
   return *cstContext_;

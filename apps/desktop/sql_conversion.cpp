@@ -4,6 +4,7 @@
 #include "sql_conversion.hpp"
 #include "quesail/sql/compiler/conversion_matrix.hpp"
 #include "quesail/sql/compiler/schema_migration_pipeline.hpp"
+#include "quesail/sql/cst/formatter.hpp"
 #include "quesail/sql/optimizer/ir_conversion.hpp"
 #include "editor_offsets.hpp"
 #include "components.hpp"
@@ -194,7 +195,7 @@ public:
           format.language.limits.sourceBytes = options.generation.maxBytes;
           format.maxOutputBytes = options.generation.maxBytes;
           format.shouldStop = options.language.shouldStop;
-          auto formatted = sc::formatSql(target, result.sql, style, format);
+          auto formatted = quesail::sql::cst::formatSqlPreferred(target, result.sql, style, format);
           if (formatted.ok())
             result.sql = std::move(formatted.sql);
           else

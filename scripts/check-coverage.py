@@ -243,7 +243,7 @@ def collect_cpp_coverage(
         raise RuntimeError(f"llvm-profdata merge failed: {proc.stderr.strip()}")
 
     candidates: list[pathlib.Path] = []
-    for lib_glob in ("libquesail_core.*", "libquesail_sql_frontend.*", "libquesail_sql_ir.*", "libquesail_sql_ide.*", "libquesail_sql_optimizer.*", "libquesail_sql_lint.*", "libquesail_sql_lsp.*"):
+    for lib_glob in ("libquesail_core.*", "libquesail_sql_syntax.*", "libquesail_sql_sema.*", "libquesail_sql_ir.*", "libquesail_sql_ide.*", "libquesail_sql_optimizer.*", "libquesail_sql_lint.*", "libquesail_sql_lsp.*"):
         for match in sorted(build_dir.glob(lib_glob)):
             if match.is_file() and (match.suffix in {".dylib", ".so"} or ".so." in match.name):
                 candidates.append(match)

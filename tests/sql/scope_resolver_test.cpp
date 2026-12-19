@@ -247,6 +247,40 @@ void testPreparsedReuseMultilineRoutineAndInsertCaseExpectedType() {
   assert(caseCtx.comparisonColumn == "amount");
 }
 
+void testCompletionCachedCstReuse() {
+  MemoryCatalog cat;
+  TableDefinition orders;
+  orders.name = "orders";
+  orders.columns = {{"order_id", ValueType::Integer}, {"amount", ValueType::Decimal}};
+  cat.tables.push_back(std::move(orders));
+
+  NameResolutionContext names;
+  const std::string sql = "SELECT o.am FROM orders o";
+  const auto parsed = quesail::sql::cst::parseSqlCst(Dialect::PostgreSQL, sql);
+  assert(parsed.green != nullptr);
+
+  const std::size_t cursor = sql.find("am") + 2;
+  CompletionPreparsedHint hint{nullptr, 0, cursor, parsed.green, sql};
+  const auto ctx = analyzeCompletionContext(
+      Dialect::PostgreSQL, sql, cursor, &cat, names, {}, &hint);
+  assert(ctx.reusedCachedCst);
+  assert(ctx.qualifier == "o");
+
+  CompletionOptions opts;
+  opts.enableTrace = true;
+  opts.cachedCst = parsed.green;
+  opts.cachedCstSource = sql;
+  const auto comp = completeSql(Dialect::PostgreSQL, sql, cursor, &cat, names, opts);
+  bool foundAmount = false;
+  for (const auto &it : comp.items)
+    if (it.label == "amount") foundAmount = true;
+  assert(foundAmount);
+  bool sawTrace = false;
+  for (const auto &tr : comp.providerTrace)
+    if (tr.providerId == "cst_cache" && tr.claimed) sawTrace = true;
+  assert(sawTrace);
+}
+
 } // namespace
 
 int main() {
@@ -255,6 +289,7 @@ int main() {
   testQualifiedDotSentinelInCst();
   testUnifiedCstFallbackRelationsCtesAndInExpectedType();
   testPreparsedReuseMultilineRoutineAndInsertCaseExpectedType();
+  testCompletionCachedCstReuse();
   std::cout << "PASS scope_resolver_test\n";
   return 0;
 }

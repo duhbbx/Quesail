@@ -5,6 +5,7 @@
 #include "quesail/search_index.hpp"
 #include "quesail/vector_service.hpp"
 #include "editor_diagnostics.hpp"
+#include "editor_diagnostics_graph.hpp"
 #include "sql_i18n_adapter.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
 #include "quesail/sql/compiler/incremental.hpp"
@@ -721,39 +722,35 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
       }
       return lintOpts;
     };
+    auto activeGraph = quesail::desktop::ensureEditorQueryGraph(queryGraph);
+    const std::uint64_t scriptCatalogTag = usableCatalog
+        ? quesail::desktop::computeEditorCatalogTag(snapshot, related) : 0;
+    const std::string diagUri = "<desktop-editor-script>";
     if (usesScriptContext()) {
       quesail::MetadataCatalog catalog(snapshot, related);
       NameResolutionContext scope{database.toStdString(), schema.toStdString(), dialect, {}};
       scope.sqlServerScalarsComplete = dialect == Dialect::SQLServer;
-      const auto procScope = scope;
-      auto checked = checkSqlScript(dialect, source, options, usableCatalog ? &catalog : nullptr,
-                                    std::move(scope), [&](const ModelProgram &model, std::size_t base) {
-                                      collectLinks(model, base, catalog);
-                                      collectAliases(model, base);
-                                    });
+      auto cachedScript = quesail::desktop::analyzeEditorScriptWithGraph(
+          activeGraph, diagUri, source, dialect, options,
+          usableCatalog ? &catalog : nullptr, scriptCatalogTag, scope,
+          buildLintOptions(), procedural, /*runScriptContext=*/true, /*computeQuickFixes=*/true);
+      for (const auto &obs : cachedScript.observedModels) {
+        if (obs.second) {
+          collectLinks(*obs.second, obs.first, catalog);
+          collectAliases(*obs.second, obs.first);
+        }
+      }
       for (const auto &d : diagnostics)
         if (d.message.rfind("疑似中文", 0) == 0)
-          checked.diagnostics.push_back(d);
-      diagnostics = std::move(checked.diagnostics);
-      diagnostics.insert(diagnostics.end(), checked.runtimeDiagnostics.begin(),
-                         checked.runtimeDiagnostics.end());
-      metadataUsed = checked.metadataUsed;
-      if (staticLint && procedural && !options.shouldStop()) {
-        const auto procLintOpts = buildLintOptions();
-        if (procLintOpts.enabled) {
-          for (auto &pd : quesail::sql::optimizer::analyzeProceduralSql(
-                   dialect, source, options, usableCatalog ? &catalog : nullptr,
-                   procScope, procLintOpts)) {
-            if (options.shouldStop() || diagnostics.size() >= options.limits.diagnostics)
-              break;
-            const bool dup = std::any_of(
-                diagnostics.begin(), diagnostics.end(), [&](const auto &old) {
-                  return old.ruleId == pd.ruleId && old.range.begin == pd.range.begin &&
-                         old.range.end == pd.range.end && old.message == pd.message;
-                });
-            if (!dup) diagnostics.push_back(std::move(pd));
-          }
-        }
+          cachedScript.diagnostics.push_back(d);
+      diagnostics = std::move(cachedScript.diagnostics);
+      metadataUsed = cachedScript.metadataUsed;
+      for (auto &qf : cachedScript.quickFixes)
+        rawFixes.emplace_back(0, std::move(qf));
+      if (cachedScript.compilation) {
+        collectUnused(*cachedScript.compilation, 0);
+        if (cachedScript.compilation->ok())
+          collectAliases(cachedScript.compilation->model, 0);
       }
     }
     std::vector<bool> catalogMarks(diagnostics.size(), false);
@@ -802,9 +799,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
           spanBegin);
     };
     if (usesScriptContext()) {
-      std::optional<quesail::MetadataCatalog> scriptCatalog;
       if (usableCatalog) {
-        scriptCatalog.emplace(snapshot, related);
         for (std::size_t i = 0; i < diagnostics.size(); ++i) {
           const auto &d = diagnostics[i];
           catalogMarks[i] =
@@ -817,22 +812,19 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
                d.message.find("procedural variable") == std::string::npos);
         }
       }
-      if (c) {
-        const quesail::MetadataCatalog *catPtr = scriptCatalog ? &*scriptCatalog : nullptr;
-        collectUnused(*c, 0);
-        if (c->ok())
-          collectAliases(c->model, 0);
-        collectFixes(*c, source, 0, catPtr);
-        if (c->syntaxValid)
-          collectLint(*c, source, 0, catPtr);
-      }
     }
     if (!usesScriptContext() && !usableCatalog) {
       collectUnused(*c, 0);
       if (c->ok()) collectAliases(c->model, 0);
       if (c && c->syntaxValid) {
-        collectFixes(*c, source, 0, nullptr);
-        collectLint(*c, source, 0, nullptr);
+        auto cachedScript = quesail::desktop::analyzeEditorScriptWithGraph(
+            activeGraph, diagUri, source, dialect, options, nullptr, 0,
+            {database.toStdString(), schema.toStdString(), dialect},
+            buildLintOptions(), /*procedural=*/false, /*runScriptContext=*/false,
+            /*computeQuickFixes=*/true);
+        for (auto &qf : cachedScript.quickFixes)
+          rawFixes.emplace_back(0, std::move(qf));
+        appendLintDiagnostics(std::move(cachedScript.diagnostics), 0);
       }
     }
     if (!usesScriptContext() && usableCatalog) {
@@ -896,23 +888,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         if (c && c->syntaxValid)
           collectFixes(*c, source, 0, nullptr);
         quesail::MetadataCatalog catalog(snapshot, related);
-        std::uint64_t catalogTag = 14695981039346656037ULL;
-        const auto mix = [&](std::uint64_t v) {
-          catalogTag ^= v;
-          catalogTag *= 1099511628211ULL;
-        };
-        mix(static_cast<std::uint64_t>(snapshot->refreshedMs));
-        mix(static_cast<std::uint64_t>(snapshot->objects.size()));
-        mix(static_cast<std::uint64_t>(related.size()));
-        for (const QChar ch : snapshot->key) mix(static_cast<std::uint64_t>(ch.unicode()));
-        for (const auto &relSnap : related) {
-          if (relSnap) {
-            mix(static_cast<std::uint64_t>(relSnap->refreshedMs));
-            mix(static_cast<std::uint64_t>(relSnap->objects.size()));
-          }
-        }
-        if (catalogTag == 0) catalogTag = 1;
-        auto activeGraph = queryGraph ? std::move(queryGraph) : std::make_shared<quesail::sql::optimizer::SqlQueryGraph>(quesail::sql::optimizer::StatementCompilationCacheConfig{64});
+        const std::uint64_t catalogTag = scriptCatalogTag;
         const auto lintOpts = buildLintOptions();
         LanguageOptions cacheLangOpts = options;
         cacheLangOpts.shouldStop = {};

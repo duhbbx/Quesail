@@ -110,10 +110,11 @@ public:
   SqlCompletionController::Activation activation = SqlCompletionController::Activation::Automatic;
   std::shared_ptr<std::atomic_bool> cancel;
   SqlDocumentSnapshotPtr docSnapshot;
+  std::shared_ptr<const quesail::sql::cst::GreenNode> cachedCst;
+  std::string cachedCstSource;
   void run() override;
   void runGuardedInner();
-  void appendCatalogItems(EditorCompletionResult &, const sc::CompletionOptions &, const QStringList &,
-                          int begin, int end) const;
+  void appendCatalogItems(EditorCompletionResult &, const sc::CompletionOptions &, const QStringList &, int begin, int end) const;
 signals:
   void completed(const EditorCompletionResult &);
 };
@@ -959,9 +960,8 @@ void CompletionTask::runGuardedInner() {
       emit completed(result);
       return;
     }
-    auto completed =
-        sc::completeSql(dialect, std::move(*analysis), std::size_t(byteCursor),
-                        hasMetadata ? &catalog : nullptr, context, options);
+    if (cachedCst && cachedCstSource == *analysis) { options.cachedCst = cachedCst; options.cachedCstSource = cachedCstSource; }
+    auto completed = sc::completeSql(dialect, std::move(*analysis), std::size_t(byteCursor), hasMetadata ? &catalog : nullptr, context, options);
     std::unordered_map<std::size_t,int> positions{{0,0}};
     const auto documentPosition=[&](std::size_t offset) {
       if (useDocSnap)
@@ -1603,14 +1603,13 @@ void SqlCompletionController::start() {
   }
   auto *task = new CompletionTask;
   task->text = std::move(snapshot.first);
-  task->docSnapshot = std::move(docSnap);
-  task->cursor = snapshot.second;
-  if (insertionEnd_ == task->cursor)
-    task->recentInputLength = insertionEnd_ - insertionStart_;
-  task->kind = kind_;
-  task->calciteExtensions=calciteExtensions_;
-  task->qualifyColumnsWithAlias = qualifyColumnsWithAlias_;
-  task->suggestSequenceNames = suggestSequenceNames_;
+  task->docSnapshot = std::move(docSnap); task->cursor = snapshot.second;
+  if (cachedCstProvider_) {
+    auto cached = cachedCstProvider_(); task->cachedCst = std::move(cached.first); task->cachedCstSource = std::move(cached.second);
+  }
+  if (insertionEnd_ == task->cursor) task->recentInputLength = insertionEnd_ - insertionStart_;
+  task->kind = kind_; task->calciteExtensions = calciteExtensions_;
+  task->qualifyColumnsWithAlias = qualifyColumnsWithAlias_; task->suggestSequenceNames = suggestSequenceNames_;
   task->keywordCase = keywordCase_;
   task->versions = quesail::compilerVersionsWithMetadata(serverVersions_, kind_, database_, metadata_);
   task->database = database_;

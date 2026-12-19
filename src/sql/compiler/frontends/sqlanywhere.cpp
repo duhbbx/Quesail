@@ -1,15 +1,10 @@
 #include "frontends.hpp"
-#include "quesail/sql/compiler/script_context.hpp"
 
 #include <algorithm>
 #include <array>
-#include <charconv>
-#include <limits>
 
 namespace quesail::sql::compiler {
 namespace {
-constexpr auto maximumLimit = std::numeric_limits<std::int64_t>::max();
-constexpr auto minimumLimit = std::numeric_limits<std::int64_t>::min();
 
 bool limitKeywordIn(std::string_view options) {
   while (!options.empty()) {
@@ -24,86 +19,6 @@ bool limitKeywordIn(std::string_view options) {
     options.remove_prefix(comma + 1);
   }
   return false;
-}
-
-std::optional<std::int64_t> parseInteger(std::string_view text) {
-  std::int64_t value = 0;
-  const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
-  if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) return {};
-  return value;
-}
-
-std::optional<std::int64_t> evaluateArithmetic(std::string_view op, std::int64_t a, std::int64_t b) {
-  if (op == "+") {
-    if ((b > 0 && a > maximumLimit - b) || (b < 0 && a < minimumLimit - b)) return {};
-    return a + b;
-  }
-  if (op == "-") {
-    if ((b > 0 && a < minimumLimit + b) || (b < 0 && a > maximumLimit + b)) return {};
-    return a - b;
-  }
-  if (a > 0) {
-    if ((b > 0 && a > maximumLimit / b) || (b < 0 && b < minimumLimit / a)) return {};
-  } else if (a < 0) {
-    if ((b > 0 && a < minimumLimit / b) || (b < 0 && a < maximumLimit / b)) return {};
-  }
-  return a * b;
-}
-
-void checkPagination(Compilation &c, const ModelStatement &query, const ScriptContext &catalog) {
-  const auto count = query.limit;
-  const auto start = query.sqlAnywhereStartAt;
-  const auto offset = start ? ExprId{} : query.offset;
-  if (!count && !start && !offset) return;
-  const auto &expressions = query.expressions;
-  const auto report = [&](ExprId id, std::string message) {
-    c.report(DiagnosticCode::InvalidQueryShape, expressions.at(id).origin, std::move(message));
-  };
-  std::vector<bool> visited(expressions.size());
-  std::vector<ExprId> pending{count, start, offset};
-  while (!pending.empty()) {
-    checkStop(c);
-    const auto id = pending.back();
-    pending.pop_back();
-    if (!id || visited.at(id)) continue;
-    visited[id] = true;
-    const auto &value = expressions[id];
-    if (value.kind == ExprKind::Unary) continue; // The child is an unsigned literal token.
-    pending.insert(pending.end(), value.operands.begin(), value.operands.end());
-  }
-  std::vector<std::optional<std::int64_t>> constants(expressions.size());
-  for (ExprId id = 1; id < expressions.size(); ++id) {
-    if ((id & 255u) == 0) checkStop(c);
-    if (!visited[id]) continue;
-    const auto &value = expressions[id];
-    if (value.kind == ExprKind::Variable) {
-      if (!value.localSymbol && catalog.sqlAnywhereVariableWasDropped(query.context, value.name))
-        report(id, "SQL Anywhere pagination references a variable dropped earlier in this script");
-      else if (value.type != ValueType::Integer && value.type != ValueType::Unknown)
-        report(id, "SQL Anywhere pagination requires an integer variable");
-      continue;
-    }
-    if (value.kind == ExprKind::Parameter) continue;
-    if (value.kind == ExprKind::Number) {
-      constants[id] = parseInteger(value.value);
-    } else if (value.kind == ExprKind::Unary) {
-      const auto &magnitude = expressions.at(value.operands.front()).value;
-      constants[id] = value.value == "-" ? parseInteger("-" + magnitude) : parseInteger(magnitude);
-    } else {
-      const auto &left = constants.at(value.operands.front());
-      const auto &right = constants.at(value.operands.back());
-      if (!left || !right) continue;
-      constants[id] = evaluateArithmetic(value.value, *left, *right);
-    }
-    if (!constants[id]) report(id, "SQL Anywhere row limit exceeds the signed 64-bit range");
-  }
-  if (constants[count] && *constants[count] < 0) report(count, "SQL Anywhere row count cannot be negative");
-  if (constants[start] && *constants[start] < 1) report(start, "SQL Anywhere START AT uses positions starting at one");
-  if (constants[offset] && *constants[offset] < 0) report(offset, "SQL Anywhere OFFSET cannot be negative");
-  const auto writtenOffset = start ? constants[start] : offset ? constants[offset] : std::optional<std::int64_t>{0};
-  if (constants[count] && writtenOffset && *writtenOffset >= (start ? 1 : 0) && *constants[count] >= 0 &&
-      *constants[count] >= maximumLimit - (*writtenOffset - (start ? 1 : 0)))
-    report(count, "SQL Anywhere row count and offset exceed the supported combined range");
 }
 } // namespace
 
@@ -593,40 +508,4 @@ void SqlAnywhereParser::validateDialectStatement(const Statement &statement) {
          DiagnosticCode::InvalidQueryShape);
 }
 
-void validateSqlAnywhere(Compilation &c, QueryId root, const ScriptContext &catalog) {
-  for (std::size_t i = root - 1; i < c.model.queries.size(); ++i) {
-    checkStop(c);
-    const auto &query = c.model.at(i);
-    checkPagination(c, query, catalog);
-    if (!query.ddl) continue;
-    const bool localTemporary = query.ddl->sqlAnywhereTemporaryTable && query.ddl->sqlAnywhereTemporaryTable->local();
-    const auto checkConstraint = [&](const auto &constraint) {
-      if (localTemporary && constraint.kind == ConstraintKind::ForeignKey)
-        c.report(DiagnosticCode::InvalidQueryShape, constraint.origin,
-                 "SQL Anywhere local temporary tables do not support foreign keys");
-    };
-    const auto checkNumbering = [&](const auto &column) {
-      if (!column.sqlAnywhereNumbering) return;
-      const auto &numbering = *column.sqlAnywhereNumbering;
-      const auto type = resolveDeclaredType(column.type, c.model.sourceProfile(), TypeUse::Declaration);
-      if (type.type.family != TypeFamily::Unknown && type.type.family != TypeFamily::Integer &&
-          type.type.family != TypeFamily::Decimal)
-        c.report(DiagnosticCode::InvalidQueryShape, numbering.origin,
-                 "SQL Anywhere automatic numbering requires an integer or exact numeric column");
-      if (numbering.partitionSize == 0)
-        c.report(DiagnosticCode::InvalidQueryShape, numbering.origin,
-                 "SQL Anywhere GLOBAL AUTOINCREMENT partition size must be positive");
-      if (column.defaultValue)
-        c.report(DiagnosticCode::InvalidQueryShape, numbering.origin,
-                 "SQL Anywhere automatic numbering cannot be combined with another DEFAULT");
-    };
-    for (const auto &constraint : query.ddl->constraints) checkConstraint(constraint);
-    for (const auto &column : query.ddl->definitions) {
-      checkNumbering(column);
-      for (const auto &constraint : column.constraints) checkConstraint(constraint);
-    }
-    for (const auto &action : query.ddl->actions)
-      if (action.column) checkNumbering(*action.column);
-  }
-}
 } // namespace quesail::sql::compiler

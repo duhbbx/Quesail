@@ -29,4 +29,29 @@ CstFormatResult formatSqlCstPreservingTrivia(
     const compiler::FormatOptions &options = {},
     GreenNodeCache *cache = nullptr);
 
+/**
+ * Preferred lossless full-document SQL formatter entrypoint: runs
+ * formatSqlCstPreservingTrivia first and falls back to compiler::formatSql
+ * only when the CST formatter cannot safely format the document.
+ */
+compiler::FormatResult formatSqlPreferred(
+    compiler::Dialect dialect,
+    std::string source,
+    const compiler::FormatStyle &style = {},
+    compiler::FormatOptions options = {},
+    GreenNodeCache *cache = nullptr);
+
+/**
+ * Preferred lossless range SQL formatter entrypoint: runs
+ * formatStatementRangePreservingTrivia first and falls back to
+ * compiler::formatSqlRange when CST range formatting fails.
+ */
+compiler::FormatResult formatSqlRangePreferred(
+    compiler::Dialect dialect,
+    std::string source,
+    compiler::SourceRange range,
+    const compiler::FormatStyle &style = {},
+    compiler::FormatOptions options = {},
+    GreenNodeCache *cache = nullptr);
+
 } // namespace quesail::sql::cst

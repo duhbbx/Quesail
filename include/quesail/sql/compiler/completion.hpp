@@ -1,6 +1,7 @@
 #pragma once
 #include "catalog.hpp"
 #include "formatter.hpp"
+#include "quesail/sql/cst/syntax_tree.hpp"
 #include <unordered_map>
 namespace quesail::sql::compiler {
 enum class CompletionKind {
@@ -51,6 +52,9 @@ struct CompletionOptions {
   bool enableTrace = false;
   // Optional lower-case object/column MRU weights from host session history.
   std::unordered_map<std::string, int> recentUsage = {};
+  // Optional pre-built lossless CST matching the exact source text passed to completeSql.
+  std::shared_ptr<const cst::GreenNode> cachedCst = {};
+  std::string cachedCstSource = {};
 };
 struct CompletionResult {
   std::vector<CompletionItem> items;

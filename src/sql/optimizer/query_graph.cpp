@@ -1,4 +1,6 @@
 #include "quesail/sql/optimizer/query_graph.hpp"
+#include "quesail/sql/compiler/script_context.hpp"
+#include "quesail/sql/optimizer/procedural_flow.hpp"
 #include <algorithm>
 #include <cctype>
 #include <vector>
@@ -82,15 +84,19 @@ std::uint64_t semanticTokenFingerprint(std::string_view src) {
 std::uint64_t computeExternalOptionsHash(compiler::Dialect dialect,
                                          const compiler::LanguageOptions &lang,
                                          std::uint64_t catalogVersion,
+                                         std::uint64_t workspaceRevision,
                                          const compiler::NameResolutionContext &names,
-                                         const LintOptions &lint) {
+                                         const LintOptions &lint,
+                                         std::uint64_t extraFlags = 0) {
   std::uint64_t h = 14695981039346656037ULL;
+  fnvU64(h, extraFlags);
   fnvU64(h, static_cast<std::uint64_t>(dialect));
   fnvU64(h, static_cast<std::uint64_t>(lang.extension));
   fnvU64(h, lang.mysqlNoBackslashEscapes ? 1ULL : 0ULL);
   fnvU64(h, lang.mysqlPipesAsConcat ? 1ULL : 0ULL);
   fnvU64(h, lang.calciteExtensions ? 1ULL : 0ULL);
   fnvU64(h, catalogVersion);
+  fnvU64(h, workspaceRevision);
   fnvStr(h, names.database);
   fnvStr(h, names.schema);
   fnvU64(h, lint.enabled ? 1ULL : 0ULL);
@@ -163,6 +169,27 @@ void SqlQueryGraph::setLintOptions(LintOptions opts) {
   lintOptsChangedAt_ = revision_;
 }
 
+std::uint64_t SqlQueryGraph::bumpWorkspaceRevision() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  ++revision_;
+  ++workspaceRevision_;
+  workspaceChangedAt_ = revision_;
+  return workspaceRevision_;
+}
+
+void SqlQueryGraph::setWorkspaceRevision(std::uint64_t rev) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (rev == workspaceRevision_) return;
+  ++revision_;
+  workspaceRevision_ = rev;
+  workspaceChangedAt_ = revision_;
+}
+
+std::uint64_t SqlQueryGraph::workspaceRevision() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return workspaceRevision_;
+}
+
 void SqlQueryGraph::removeDocument(std::string_view uri) {
   std::lock_guard<std::mutex> lock(mutex_);
   auto it = docs_.find(std::string(uri));
@@ -189,8 +216,9 @@ void SqlQueryGraph::ensureCstLocked(DocumentState &doc) {
 
 void SqlQueryGraph::ensureAnalysisLocked(DocumentState &doc) {
   ensureCstLocked(doc);
-  const std::uint64_t depRev =
-      std::max(doc.cstChangedAt, std::max(catalogChangedAt_, lintOptsChangedAt_));
+  const std::uint64_t depRev = std::max(
+      doc.cstChangedAt,
+      std::max(catalogChangedAt_, std::max(lintOptsChangedAt_, workspaceChangedAt_)));
   if (doc.diagVerifiedAt >= depRev && !doc.text.empty()) {
     ++stats_.lintEarlyCutoffs;
     return;
@@ -214,6 +242,47 @@ std::shared_ptr<const cst::GreenNode> SqlQueryGraph::parseCst(const std::string 
   if (it == docs_.end()) return nullptr;
   ensureCstLocked(it->second);
   return it->second.cstRoot;
+}
+
+std::shared_ptr<const cst::GreenNode> SqlQueryGraph::cachedCst(
+    const std::string &uri,
+    std::string_view expectedText,
+    compiler::Dialect dialect,
+    const compiler::LanguageOptions &lang) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto it = docs_.find(uri);
+  if (it == docs_.end()) return nullptr;
+  const auto &doc = it->second;
+  if (!doc.cstRoot || doc.text != expectedText || doc.dialect != dialect ||
+      doc.langOptions.extension != lang.extension) {
+    return nullptr;
+  }
+  return doc.cstRoot;
+}
+
+void SqlQueryGraph::storeExternalCst(
+    const std::string &uri,
+    const std::shared_ptr<const cst::GreenNode> &greenRoot,
+    std::string_view text,
+    compiler::Dialect dialect,
+    const compiler::LanguageOptions &lang) {
+  if (uri.empty() || !greenRoot) return;
+  std::lock_guard<std::mutex> lock(mutex_);
+  ++revision_;
+  auto &doc = docs_[uri];
+  if (doc.uri.empty()) doc.uri = uri;
+  const std::uint64_t fp = semanticTokenFingerprint(text);
+  const bool sameSem = (doc.cstRoot != nullptr && fp == doc.lastSemanticFingerprint &&
+                        doc.dialect == dialect && doc.langOptions.extension == lang.extension);
+  doc.text.assign(text.data(), text.size());
+  doc.dialect = dialect;
+  doc.langOptions = lang;
+  doc.cstRoot = greenRoot;
+  doc.cstVerifiedAt = revision_;
+  if (!sameSem) {
+    doc.lastSemanticFingerprint = fp;
+    doc.cstChangedAt = revision_;
+  }
 }
 
 std::vector<compiler::Diagnostic> SqlQueryGraph::diagnostics(const std::string &uri) {
@@ -248,7 +317,7 @@ ScriptCacheAnalysis SqlQueryGraph::analyzeWithExternalCst(
   if (doc.uri.empty()) doc.uri = uri;
   const std::uint64_t fp = semanticTokenFingerprint(text);
   const std::uint64_t optHash =
-      computeExternalOptionsHash(dialect, lang, catalogVersion, names, lintOpts);
+      computeExternalOptionsHash(dialect, lang, catalogVersion, workspaceRevision_, names, lintOpts);
   const bool earlyCutoff =
       (doc.cstRoot != nullptr && doc.diagVerifiedAt > 0 &&
        fp == doc.lastSemanticFingerprint && optHash == doc.lastExternalOptionsHash);
@@ -303,6 +372,128 @@ std::shared_ptr<const CachedStatementAnalysis> SqlQueryGraph::analyzeSingleState
     ++stats_.lintRecomputes;
   }
   return res;
+}
+
+CachedScriptContextAnalysis SqlQueryGraph::analyzeScriptContext(
+    const std::string &uri,
+    std::string_view text,
+    compiler::Dialect dialect,
+    const compiler::LanguageOptions &lang,
+    const compiler::CatalogSnapshot *catalog,
+    std::uint64_t catalogVersion,
+    const compiler::NameResolutionContext &names,
+    const LintOptions &lintOpts,
+    bool procedural,
+    bool runScriptContext,
+    bool computeQuickFixes) {
+  const std::uint64_t fp = semanticTokenFingerprint(text);
+  const std::uint64_t flags = (procedural ? 1ULL : 0ULL) |
+                              (runScriptContext ? 2ULL : 0ULL) |
+                              (computeQuickFixes ? 4ULL : 0ULL);
+  std::uint64_t optHash = 0;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    optHash = computeExternalOptionsHash(dialect, lang, catalogVersion, workspaceRevision_,
+                                         names, lintOpts, flags);
+    if (!uri.empty()) {
+      auto it = docs_.find(uri);
+      if (it != docs_.end() && it->second.scriptCtxVerifiedAt > 0 &&
+          it->second.scriptCtxFingerprint == fp && it->second.scriptCtxOptionsHash == optHash) {
+        ++stats_.cstEarlyCutoffs;
+        ++stats_.lintEarlyCutoffs;
+        CachedScriptContextAnalysis hit = it->second.cachedScriptContext;
+        hit.usedEarlyCutoff = true;
+        return hit;
+      }
+    }
+  }
+
+  // Compute outside mutex so concurrent readers (completion, inlay hints) stay lock-free.
+  CachedScriptContextAnalysis out;
+  const std::string source(text);
+  compiler::LanguageOptions workLang = lang;
+  workLang.shouldStop = {};
+
+  auto appendUnique = [&](std::vector<compiler::Diagnostic> &dest,
+                          std::vector<compiler::Diagnostic> incoming) {
+    for (auto &d : incoming) {
+      if (dest.size() >= workLang.limits.diagnostics) break;
+      const bool dup = std::any_of(dest.begin(), dest.end(), [&](const auto &old) {
+        return old.code == d.code && old.ruleId == d.ruleId &&
+               old.range.begin == d.range.begin && old.range.end == d.range.end &&
+               old.message == d.message;
+      });
+      if (!dup) dest.push_back(std::move(d));
+    }
+  };
+
+  const auto cstParsed = cst::parseSqlCst(dialect, source, workLang);
+  if (runScriptContext) {
+    compiler::NameResolutionContext scope = names;
+    scope.dialect = dialect;
+    scope.sqlServerScalarsComplete = dialect == compiler::Dialect::SQLServer;
+    const auto procScope = scope;
+    auto checked = compiler::checkSqlScript(
+        dialect, source, workLang, catalog, std::move(scope),
+        [&](const compiler::ModelProgram &model, std::size_t base) {
+          out.observedModels.emplace_back(
+              base, std::make_shared<const compiler::ModelProgram>(model));
+        });
+    out.diagnostics = std::move(checked.diagnostics);
+    out.diagnostics.insert(out.diagnostics.end(), checked.runtimeDiagnostics.begin(),
+                           checked.runtimeDiagnostics.end());
+    out.metadataUsed = checked.metadataUsed;
+    if (lintOpts.enabled && procedural) {
+      appendUnique(out.diagnostics,
+                   analyzeProceduralSql(dialect, source, workLang, catalog, procScope, lintOpts));
+    }
+    auto comp = compiler::compile(dialect, source, workLang, catalog, names,
+                                  uri.empty() ? "<script-ctx>" : uri);
+    out.compilation = std::shared_ptr<const compiler::Compilation>(std::move(comp));
+  } else {
+    auto comp = compiler::compile(dialect, source, workLang, catalog, names,
+                                  uri.empty() ? "<script-ctx>" : uri);
+    if (comp) {
+      out.diagnostics = comp->diagnostics;
+    }
+    out.compilation = std::shared_ptr<const compiler::Compilation>(std::move(comp));
+  }
+
+  if (out.compilation && out.compilation->syntaxValid) {
+    if (computeQuickFixes) {
+      out.quickFixes = compiler::computeSqlQuickFixes(
+          dialect, source, *out.compilation, catalog, names, std::string::npos);
+    }
+    if (lintOpts.enabled) {
+      appendUnique(out.diagnostics,
+                   lintSql(dialect, source, *out.compilation, catalog, names, lintOpts));
+    }
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ++revision_;
+    ++stats_.cstRecomputes;
+    ++stats_.compileRecomputes;
+    ++stats_.lintRecomputes;
+    if (!uri.empty()) {
+      auto &doc = docs_[uri];
+      if (doc.uri.empty()) doc.uri = uri;
+      doc.text = source;
+      doc.dialect = dialect;
+      doc.langOptions = lang;
+      if (cstParsed.green) {
+        doc.cstRoot = cstParsed.green;
+        doc.cstVerifiedAt = revision_;
+        doc.lastSemanticFingerprint = fp;
+      }
+      doc.scriptCtxFingerprint = fp;
+      doc.scriptCtxOptionsHash = optHash;
+      doc.scriptCtxVerifiedAt = revision_;
+      doc.cachedScriptContext = out;
+    }
+  }
+  return out;
 }
 
 QueryGraphStats SqlQueryGraph::stats() const {

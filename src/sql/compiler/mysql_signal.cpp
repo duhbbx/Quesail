@@ -1,5 +1,5 @@
 #include "mysql_signal.hpp"
-#include "conversion_internal.hpp"
+#include "mysql_diagnostics.hpp"
 #include "parser.hpp"
 #include <algorithm>
 #include <charconv>

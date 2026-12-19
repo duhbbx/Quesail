@@ -1147,11 +1147,26 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
   std::size_t modelSentinel = sentinelBegin;
   cst::CstParseResult cstParsed;
   std::shared_ptr<const Compilation> ownedComp;
+  const bool canReuseCachedCst =
+      preparsed && preparsed->cachedCst && preparsed->cachedCstSource == sql &&
+      cursor > 0 && cursor <= sql.size() &&
+      isWordChar(static_cast<unsigned char>(sql[cursor - 1]));
   if (preparsed && preparsed->compilation && !preparsed->compilation->model.empty()) {
     comp = preparsed->compilation;
     modelSentinel = preparsed->sentinelBegin;
     result.reusedPreparsedModel = true;
-    cstParsed = cst::parseSqlCst(dialect, patched, options);
+    if (canReuseCachedCst) {
+      cstParsed.green = preparsed->cachedCst;
+      result.reusedCachedCst = true;
+    } else {
+      cstParsed = cst::parseSqlCst(dialect, patched, options);
+    }
+  } else if (canReuseCachedCst) {
+    cstParsed.green = preparsed->cachedCst;
+    result.reusedCachedCst = true;
+    ownedComp = std::shared_ptr<const Compilation>(compile(dialect, sql, options, catalog, names));
+    comp = ownedComp.get();
+    modelSentinel = cursor;
   } else {
     auto mainCst = cst::parseSqlCstWithMainParser(dialect, patched, options, catalog, names);
     ownedComp = std::move(mainCst.compilation);
@@ -1227,15 +1242,18 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
     }
   }
 
-  if (result.reusedPreparsedModel && result.visibleRelations.empty()) {
+  if ((result.reusedPreparsedModel || result.reusedCachedCst) && result.visibleRelations.empty()) {
     auto mainCst = cst::parseSqlCstWithMainParser(dialect, patched, options, catalog, names);
     ownedComp = std::move(mainCst.compilation);
     comp = ownedComp.get();
     cstParsed = std::move(mainCst.cst);
     result.reusedPreparsedModel = false;
+    result.reusedCachedCst = false;
   }
   const auto root = cstParsed.redRoot();
-  const auto sentinelNode = findSentinelNode(root, sentinelBegin);
+  const auto sentinelNode = result.reusedCachedCst && root
+      ? root->deepestTokenAt(cursor > 0 ? cursor - 1 : 0)
+      : findSentinelNode(root, sentinelBegin);
 
   if (result.visibleRelations.empty() && comp) {
     std::unordered_map<std::string, std::shared_ptr<TableDefinition>> cstCteDefs;
@@ -1247,13 +1265,19 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
   result.resolvedFromAstOrCst = !result.visibleRelations.empty() || !result.visibleCtes.empty();
   result.joinHints = computeJoinHints(depth0Rels);
 
+  const auto matchesCursor = [&](const std::shared_ptr<const cst::RedNode> &n) {
+    if (!n) return false;
+    if (!result.reusedCachedCst) return containsSentinel(n);
+    const std::size_t probe = cursor > 0 ? cursor - 1 : 0;
+    return n->fullRange().begin <= probe && probe < n->fullRange().end;
+  };
   for (auto p = sentinelNode ? sentinelNode->parentNode() : nullptr; p; p = p->parentNode()) {
     switch (p->kind()) {
     case cst::SyntaxKind::QualifiedName: {
       if (result.qualifier.empty()) {
         cst::QualifiedNameView qv(p);
         const auto parts = qv.parts();
-        if (parts.size() >= 2 && containsSentinel(parts.back()))
+        if (parts.size() >= 2 && matchesCursor(parts.back()))
           result.qualifier = unquoteIdentifier(parts[parts.size() - 2]->toText());
       }
       break;
@@ -1263,11 +1287,11 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
         cst::BinaryExpressionView bv(p);
         const auto lhs = bv.lhs();
         const auto rhs = bv.rhs();
-        if (lhs && rhs && containsSentinel(rhs) && !containsSentinel(lhs)) {
+        if (lhs && rhs && matchesCursor(rhs) && !matchesCursor(lhs)) {
           auto [qual, col] = extractColAndQualifier(lhs);
           result.comparisonQualifier = std::move(qual);
           result.comparisonColumn = std::move(col);
-        } else if (lhs && rhs && containsSentinel(lhs) && !containsSentinel(rhs)) {
+        } else if (lhs && rhs && matchesCursor(lhs) && !matchesCursor(rhs)) {
           auto [qual, col] = extractColAndQualifier(rhs);
           result.comparisonQualifier = std::move(qual);
           result.comparisonColumn = std::move(col);
@@ -1278,7 +1302,7 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
     case cst::SyntaxKind::Assignment: {
       if (result.comparisonColumn.empty()) {
         cst::AssignmentView av(p);
-        if (const auto lhs = av.lhs(); lhs && av.rhs() && containsSentinel(av.rhs())) {
+        if (const auto lhs = av.lhs(); lhs && av.rhs() && matchesCursor(av.rhs())) {
           auto [qual, col] = extractColAndQualifier(lhs);
           result.comparisonQualifier = std::move(qual);
           result.comparisonColumn = std::move(col);
@@ -1293,8 +1317,10 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
           result.callName = unquoteIdentifier(callee->toText());
         if (const auto args = fv.argumentList()) {
           const auto ranges = args->argumentRanges();
+          const std::size_t callProbe =
+              result.reusedCachedCst ? (cursor > 0 ? cursor - 1 : 0) : sentinelBegin;
           for (std::size_t idx = 0; idx < ranges.size(); ++idx) {
-            if (sentinelBegin >= ranges[idx].begin && sentinelBegin <= ranges[idx].end) {
+            if (callProbe >= ranges[idx].begin && callProbe <= ranges[idx].end) {
               result.callArgIndex = idx;
               break;
             }

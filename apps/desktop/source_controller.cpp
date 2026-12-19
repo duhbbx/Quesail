@@ -17,6 +17,7 @@
 #include "sqlserver_indexed_view_dialog.hpp"
 #include "cql_index_dialog.hpp"
 #include "cql_view_dialog.hpp"
+#include "editor_workspace_sync.hpp"
 #include "main_window.hpp"
 #include "quesail/database_tools.hpp"
 #include "metadata_controller.hpp"
@@ -49,10 +50,9 @@ SourcePane *MainWindow::createSourcePane(const quesail::ConnectionProfile &profi
     auto *pane = new SourcePane(profile, node, existing);
     pane->setSqlTools(*editorSqlTools_);
     pane->editor->setWorkspaceDocumentProvider([this] { return collectWorkspaceSqlDocuments(); });
-    connect(pane->editor, &SqlEditor::workspaceUsagesRequested, this,
-            [this](const QString &objName, const QString &colName) {
-              openWorkspaceUsagesDialog(objName, colName);
-            });
+    if (!workspaceCoordinator_) workspaceCoordinator_ = new quesail::desktop::SqlWorkspaceCoordinator(this);
+    workspaceCoordinator_->registerEditor(pane->editor, QStringLiteral("source://%1").arg(reinterpret_cast<quintptr>(pane->editor), 0, 16), quesail::sql::compiler::WorkspaceDocKind::DatabaseView);
+    connect(pane->editor, &SqlEditor::workspaceUsagesRequested, this, [this](const QString &objName, const QString &colName) { openWorkspaceUsagesDialog(objName, colName); });
     connect(pane, &SourcePane::formatRequested, this, [this, pane] { formatWorkspaceEditor(pane); });
     connect(pane, &SourcePane::saveRequested, this, [this, pane] { saveSource(pane); });
     connect(pane, &SourcePane::compileRequested, this, [this, pane] {
