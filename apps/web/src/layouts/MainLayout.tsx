@@ -96,16 +96,16 @@ export const MainLayout: React.FC = () => {
 
   const navItems = useMemo(() => {
     const all = [
-      { key: '/', menuId: 'workbench', icon: <DatabaseOutlined style={{ fontSize: 15 }} />, label: '工作台' },
-      { key: '/tickets', menuId: 'tickets', icon: <FileTextOutlined style={{ fontSize: 15 }} />, label: '工单审批' },
-      { key: '/workflows', menuId: 'workflows', icon: <ShareAltOutlined style={{ fontSize: 15 }} />, label: '审批流' },
-      { key: '/diagnostics', menuId: 'diagnostics', icon: <DashboardOutlined style={{ fontSize: 15 }} />, label: '巡检监控' },
-      { key: '/ops', menuId: 'ops', icon: <CodeOutlined style={{ fontSize: 15 }} />, label: 'SSH 运维' },
-      { key: '/audit', menuId: 'audit', icon: <AuditOutlined style={{ fontSize: 15 }} />, label: '审计' },
-      { key: '/admin', menuId: 'admin', icon: <SettingOutlined style={{ fontSize: 15 }} />, label: '后台管理' }
+      { key: '/', menuId: 'workbench', icon: <DatabaseOutlined style={{ fontSize: 15 }} />, label: t('nav.workbench') },
+      { key: '/tickets', menuId: 'tickets', icon: <FileTextOutlined style={{ fontSize: 15 }} />, label: t('nav.tickets') },
+      { key: '/workflows', menuId: 'workflows', icon: <ShareAltOutlined style={{ fontSize: 15 }} />, label: t('nav.workflows') },
+      { key: '/diagnostics', menuId: 'diagnostics', icon: <DashboardOutlined style={{ fontSize: 15 }} />, label: t('nav.diagnostics') },
+      { key: '/ops', menuId: 'ops', icon: <CodeOutlined style={{ fontSize: 15 }} />, label: t('nav.ops') },
+      { key: '/audit', menuId: 'audit', icon: <AuditOutlined style={{ fontSize: 15 }} />, label: t('nav.audit') },
+      { key: '/admin', menuId: 'admin', icon: <SettingOutlined style={{ fontSize: 15 }} />, label: t('nav.admin') }
     ];
     return all.filter((item) => canAccessMenu(item.menuId));
-  }, [canAccessMenu]);
+  }, [canAccessMenu, t]);
 
   const selectedKey = useMemo(() => {
     if (location.pathname.startsWith('/admin')) return '/admin';
@@ -495,33 +495,38 @@ export const MainLayout: React.FC = () => {
                 {
                   key: 'lang-submenu',
                   icon: <GlobalOutlined />,
-                  label: '界面语言',
-                  children: [
-                    {
-                      key: 'lang-zh_CN',
-                      icon: lang === 'zh_CN' ? <CheckOutlined style={{ color: themeSpec.colors.accent }} /> : <span style={{ display: 'inline-block', width: 14 }} />,
-                      label: '简体中文',
-                      onClick: () => setLang('zh_CN' as AppLanguage)
-                    },
-                    {
-                      key: 'lang-en_US',
-                      icon: lang === 'en_US' ? <CheckOutlined style={{ color: themeSpec.colors.accent }} /> : <span style={{ display: 'inline-block', width: 14 }} />,
-                      label: 'English',
-                      onClick: () => setLang('en_US' as AppLanguage)
-                    }
-                  ]
+                  label: t('layout.language'),
+                  children: (
+                    [
+                      ['zh_CN', '简体中文'],
+                      ['zh_TW', '繁體中文'],
+                      ['en_US', 'English'],
+                      ['ja_JP', '日本語']
+                    ] as const
+                  ).map(([code, lbl]) => ({
+                    key: `lang-${code}`,
+                    icon: lang === code ? <CheckOutlined style={{ color: themeSpec.colors.accent }} /> : <span style={{ display: 'inline-block', width: 14 }} />,
+                    label: lbl,
+                    onClick: () => setLang(code as AppLanguage)
+                  }))
                 },
                 { type: 'divider' },
                 {
+                  key: 'mobile-approve',
+                  icon: <FileTextOutlined />,
+                  label: t('nav.mobileApprove'),
+                  onClick: () => navigate('/m/tickets')
+                },
+                {
                   key: 'preferences',
                   icon: <SettingOutlined />,
-                  label: '首选项',
+                  label: t('nav.preferences'),
                   onClick: () => navigate('/preferences')
                 },
                 {
                   key: 'change-password',
                   icon: <KeyOutlined />,
-                  label: '修改密码',
+                  label: t('layout.changePassword'),
                   onClick: () => setChangePasswordModalOpen(true)
                 },
                 { type: 'divider' },

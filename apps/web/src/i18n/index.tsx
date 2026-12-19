@@ -1,10 +1,13 @@
 import React, { createContext, useContext, useState, useCallback, useMemo } from 'react';
 import zhCN from 'antd/locale/zh_CN';
+import zhTW from 'antd/locale/zh_TW';
 import enUS from 'antd/locale/en_US';
+import jaJP from 'antd/locale/ja_JP';
 import type { Locale } from 'antd/es/locale';
 import { EXTRA_I18N_MESSAGES } from './extraMessages';
+import { LOCALE_PACKS } from './localePacks';
 
-export type AppLanguage = 'zh_CN' | 'en_US';
+export type AppLanguage = 'zh_CN' | 'en_US' | 'zh_TW' | 'ja_JP';
 
 const STORAGE_KEY = 'quesail_web_lang';
 
@@ -283,7 +286,7 @@ interface I18nContextValue {
   lang: AppLanguage;
   setLang: (lang: AppLanguage) => void;
   antdLocale: Locale;
-  t: (key: TranslationKey, vars?: Record<string, string | number>) => string;
+  t: (key: TranslationKey | string, vars?: Record<string, string | number>) => string;
 }
 
 const I18nContext = createContext<I18nContextValue | null>(null);
@@ -291,7 +294,10 @@ const I18nContext = createContext<I18nContextValue | null>(null);
 export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [lang, setLangState] = useState<AppLanguage>(() => {
     const saved = localStorage.getItem(STORAGE_KEY);
-    return saved === 'en_US' ? 'en_US' : 'zh_CN';
+    if (saved === 'en_US' || saved === 'zh_TW' || saved === 'ja_JP' || saved === 'zh_CN') {
+      return saved;
+    }
+    return 'zh_CN';
   });
 
   const setLang = useCallback((next: AppLanguage) => {
@@ -301,11 +307,15 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const t = useCallback(
     (key: TranslationKey | string, vars?: Record<string, string | number>) => {
-      const extraLoc = lang === 'en_US' ? 'en-US' : 'zh-CN';
+      const extraLoc =
+        lang === 'en_US' ? 'en-US' : lang === 'zh_TW' ? 'zh-TW' : lang === 'ja_JP' ? 'ja-JP' : 'zh-CN';
+      const basePack = lang === 'en_US' ? MESSAGES.en_US : MESSAGES.zh_CN;
       let text: string =
-        (MESSAGES[lang] as Record<string, string>)[key] ??
+        LOCALE_PACKS[lang]?.[key] ??
         EXTRA_I18N_MESSAGES[extraLoc]?.[key] ??
+        (basePack as Record<string, string>)[key] ??
         (MESSAGES.zh_CN as Record<string, string>)[key] ??
+        LOCALE_PACKS.zh_CN[key] ??
         EXTRA_I18N_MESSAGES['zh-CN']?.[key] ??
         key;
       if (vars) {
@@ -318,7 +328,8 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [lang]
   );
 
-  const antdLocale = lang === 'en_US' ? enUS : zhCN;
+  const antdLocale =
+    lang === 'en_US' ? enUS : lang === 'zh_TW' ? zhTW : lang === 'ja_JP' ? jaJP : zhCN;
 
   const value = useMemo(() => ({ lang, setLang, antdLocale, t }), [lang, setLang, antdLocale, t]);
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;

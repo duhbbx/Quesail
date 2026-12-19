@@ -63,6 +63,9 @@ interface CommandPaletteModalProps {
       | 'datalake_browser'
       | 'olap_ops'
       | 'online_ddl'
+      | 'data_catalog'
+      | 'data_quality'
+      | 'schema_time_machine'
   ) => void;
   onOpenSshOps?: () => void;
   onOpenAi?: () => void;
@@ -242,6 +245,30 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           subtitle: '分区副本、Merge 队列、物化视图与导入作业监控',
           icon: <RadarChartOutlined style={{ color: themeSpec.colors.accent }} />,
           run: () => onOpenTool('olap_ops')
+        },
+        {
+          id: 'tool-data-catalog',
+          category: '治理与质量',
+          title: '打开数据资产目录与业务词典 (Wiki)',
+          subtitle: '按业务语义（如「实付金额」）搜索物理表列与负责人',
+          icon: <BookOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('data_catalog')
+        },
+        {
+          id: 'tool-data-quality',
+          category: '治理与质量',
+          title: '打开数据质量监控 (DQC)',
+          subtitle: '配置非空率、主键唯一、行数波动与 T-1 准时性断言',
+          icon: <ExperimentOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('data_quality')
+        },
+        {
+          id: 'tool-schema-tm',
+          category: '治理与质量',
+          title: '打开 Schema 变更时光机',
+          subtitle: '历史 DDL 快照时间轴、任意版本 Diff 与回滚 DDL 生成',
+          icon: <DiffOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('schema_time_machine')
         }
       );
     }

@@ -30,7 +30,10 @@ export type WorkspaceTabKind =
   | 'local_file_analytics'
   | 'sql_notebook'
   | 'datalake_browser'
-  | 'olap_ops';
+  | 'olap_ops'
+  | 'data_catalog'
+  | 'data_quality'
+  | 'schema_time_machine';
 
 export interface WorkspaceTab {
   key: string;

@@ -39,6 +39,9 @@ const LocalFileAnalyticsTabView = lazy(() => import('../components/workbench/Loc
 const SqlNotebookTabView = lazy(() => import('../components/workbench/SqlNotebookTabView').then((m) => ({ default: m.SqlNotebookTabView })));
 const DataLakeTabView = lazy(() => import('../components/workbench/DataLakeTabView').then((m) => ({ default: m.DataLakeTabView })));
 const OlapOpsTabView = lazy(() => import('../components/workbench/OlapOpsTabView').then((m) => ({ default: m.OlapOpsTabView })));
+const DataCatalogWikiTabView = lazy(() => import('../components/workbench/DataCatalogWikiTabView').then((m) => ({ default: m.DataCatalogWikiTabView })));
+const DataQualityTabView = lazy(() => import('../components/workbench/DataQualityTabView').then((m) => ({ default: m.DataQualityTabView })));
+const SchemaTimeMachineTabView = lazy(() => import('../components/workbench/SchemaTimeMachineTabView').then((m) => ({ default: m.SchemaTimeMachineTabView })));
 import { renderWorkbenchTabIcon } from '../components/workbench/workbenchToolConfig';
 import { BreakGlassModal } from '../components/workbench/BreakGlassModal';
 import { WireProxyConnectModal } from '../components/workbench/WireProxyConnectModal';
@@ -79,7 +82,10 @@ export type WorkbenchToolId =
   | 'local_file_analytics'
   | 'sql_notebook'
   | 'datalake_browser'
-  | 'olap_ops';
+  | 'olap_ops'
+  | 'data_catalog'
+  | 'data_quality'
+  | 'schema_time_machine';
 
 const DRAFT_STORAGE_KEY = 'quesail_workbench_tabs_v1';
 const META_CACHE_STORAGE_KEY = 'quesail_meta_cache_v1';
@@ -929,7 +935,10 @@ export const WorkbenchPage: React.FC = () => {
         local_file_analytics: { key: 'tool:local_file_analytics', title: '本地文件 SQL 分析' },
         sql_notebook: { key: 'tool:sql_notebook', title: 'SQL 笔记本' },
         datalake_browser: { key: 'tool:datalake_browser', title: 'S3 数据湖' },
-        olap_ops: { key: 'tool:olap_ops', title: 'OLAP 运维' }
+        olap_ops: { key: 'tool:olap_ops', title: 'OLAP 运维' },
+        data_catalog: { key: 'tool:data_catalog', title: '数据资产目录' },
+        data_quality: { key: 'tool:data_quality', title: '数据质量监控' },
+        schema_time_machine: { key: 'tool:schema_time_machine', title: 'Schema 时光机' }
       };
       openOrFocusTab({
         key: meta[tool].key,
@@ -1742,53 +1751,21 @@ export const WorkbenchPage: React.FC = () => {
                           trigger={['click']}
                           menu={{
                             items: [
-                              {
-                                key: 'query_library',
-                                icon: <BookOutlined />,
-                                label: '查询库',
-                                onClick: () => handleOpenTool('query_library')
-                              },
-                              {
-                                key: 'object_search',
-                                icon: <SearchOutlined />,
-                                label: '全局对象搜索',
-                                onClick: () => handleOpenTool('object_search')
-                              },
-                              {
-                                key: 'er_diagram',
-                                icon: <DeploymentUnitOutlined />,
-                                label: 'ER 模型图',
-                                onClick: () => handleOpenTool('er_diagram')
-                              },
-                              {
-                                key: 'schema_compare',
-                                icon: <DiffOutlined />,
-                                label: '结构对比与同步',
-                                onClick: () => handleOpenTool('schema_compare')
-                              },
-                              {
-                                key: 'data_compare',
-                                icon: <SwapOutlined />,
-                                label: '数据对比与同步',
-                                onClick: () => handleOpenTool('data_compare')
-                              },
-                              {
-                                key: 'migration',
-                                icon: <CloudSyncOutlined />,
-                                label: '跨库迁移 (SSE)',
-                                onClick: () => handleOpenTool('migration')
-                              },
-                              {
-                                key: 'data_tasks',
-                                icon: <BranchesOutlined />,
-                                label: '数据任务与血缘',
-                                onClick: () => handleOpenTool('data_tasks')
-                              },
+                              { key: 'query_library', icon: <BookOutlined />, label: '查询库', onClick: () => handleOpenTool('query_library') },
+                              { key: 'object_search', icon: <SearchOutlined />, label: '全局对象搜索', onClick: () => handleOpenTool('object_search') },
+                              { key: 'er_diagram', icon: <DeploymentUnitOutlined />, label: 'ER 模型图', onClick: () => handleOpenTool('er_diagram') },
+                              { key: 'schema_compare', icon: <DiffOutlined />, label: '结构对比与同步', onClick: () => handleOpenTool('schema_compare') },
+                              { key: 'data_compare', icon: <SwapOutlined />, label: '数据对比与同步', onClick: () => handleOpenTool('data_compare') },
+                              { key: 'migration', icon: <CloudSyncOutlined />, label: '跨库迁移 (SSE)', onClick: () => handleOpenTool('migration') },
+                              { key: 'data_tasks', icon: <BranchesOutlined />, label: '数据任务与血缘', onClick: () => handleOpenTool('data_tasks') },
                               { key: 'bi_reports', icon: <RadarChartOutlined />, label: '参数化轻报表 (Mini BI)', onClick: () => handleOpenTool('bi_reports') },
                               { key: 'local_file_analytics', icon: <TableOutlined />, label: '本地文件 SQL 分析', onClick: () => handleOpenTool('local_file_analytics') },
                               { key: 'sql_notebook', icon: <CodeOutlined />, label: 'SQL 笔记本', onClick: () => handleOpenTool('sql_notebook') },
                               { key: 'datalake_browser', icon: <CloudServerOutlined />, label: 'S3 数据湖查询', onClick: () => handleOpenTool('datalake_browser') },
                               { key: 'olap_ops', icon: <RadarChartOutlined />, label: 'OLAP 运维面板', onClick: () => handleOpenTool('olap_ops') },
+                              { key: 'data_catalog', icon: <BookOutlined />, label: '数据资产目录与词典', onClick: () => handleOpenTool('data_catalog') },
+                              { key: 'data_quality', icon: <ExperimentOutlined />, label: '数据质量监控 (DQC)', onClick: () => handleOpenTool('data_quality') },
+                              { key: 'schema_time_machine', icon: <DiffOutlined />, label: 'Schema 变更时光机', onClick: () => handleOpenTool('schema_time_machine') },
                               {
                                 key: 'online_ddl',
                                 icon: <RocketOutlined />,
@@ -2153,6 +2130,12 @@ export const WorkbenchPage: React.FC = () => {
                     content = <DataLakeTabView />;
                   } else if (tb.kind === 'olap_ops') {
                     content = <OlapOpsTabView dbAssets={dbAssets} defaultAssetId={tabAsset?.id} />;
+                  } else if (tb.kind === 'data_catalog') {
+                    content = <DataCatalogWikiTabView dbAssets={dbAssets} onOpenInQuery={(sqlText, title, assetId) => handleNewQuery(sqlText, title, assetId)} />;
+                  } else if (tb.kind === 'data_quality') {
+                    content = <DataQualityTabView dbAssets={dbAssets} defaultAssetId={tabAsset?.id} />;
+                  } else if (tb.kind === 'schema_time_machine') {
+                    content = <SchemaTimeMachineTabView dbAssets={dbAssets} defaultAssetId={tabAsset?.id} />;
                   } else if (tb.kind === 'online_ddl') {
                     content = (
                       <OnlineDdlTabView

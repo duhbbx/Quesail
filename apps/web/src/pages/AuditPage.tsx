@@ -702,12 +702,12 @@ export const AuditPage: React.FC = () => {
           },
           {
             key: 'ueba',
-            label: 'UEBA 异常监测',
+            label: t('audit.tabUeba'),
             children: <UebaAlertsTab />
           },
           {
             key: 'compliance',
-            label: '合规举证报告',
+            label: t('audit.tabCompliance'),
             children: <ComplianceReportTab />
           }
         ]}

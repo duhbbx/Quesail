@@ -66,6 +66,12 @@ export function renderWorkbenchTabIcon(kind: WorkspaceTabKind): React.ReactNode 
       return <CloudServerOutlined />;
     case 'olap_ops':
       return <RadarChartOutlined />;
+    case 'data_catalog':
+      return <BookOutlined />;
+    case 'data_quality':
+      return <ExperimentOutlined />;
+    case 'schema_time_machine':
+      return <DiffOutlined />;
     case 'nosql_mq':
       return <ClusterOutlined />;
     case 'mongo_workbench':

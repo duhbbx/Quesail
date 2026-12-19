@@ -111,7 +111,10 @@ async function main() {
     '/api/v1/security/ueba/config',
     '/api/v1/ai/runbooks/templates',
     '/api/v1/bi/dashboards',
-    '/api/v1/datalake/connections'
+    '/api/v1/datalake/connections',
+    '/api/v1/catalog/wiki',
+    '/api/v1/dqc/rules',
+    '/api/v1/schema-history'
   ]) {
     const r = await req(ep, { headers: authHeaders });
     assert.equal(r.status, 200, `${ep} HTTP ${r.status}`);

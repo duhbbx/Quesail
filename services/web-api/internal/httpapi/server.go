@@ -343,6 +343,9 @@ func (s *Server) Handler() http.Handler {
 	s.registerSubsetMaskRoutes(mux)
 	s.registerDataLakeRoutes(mux)
 	s.registerOlapOpsRoutes(mux)
+	s.registerDataCatalogRoutes(mux)
+	s.registerDataQualityRoutes(mux)
+	s.registerSchemaTimeMachineRoutes(mux)
 
 	// Telemetry, Stability Concurrency Guard & JIT Auto-Revocation
 	mux.HandleFunc("GET /api/v1/telemetry/traces", s.rbac.Middleware("", s.handleListTelemetryTraces))

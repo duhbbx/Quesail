@@ -6,8 +6,10 @@ import type { MfaSetupResponse, MfaStatusResponse } from '../types/api';
 import { PreferencesPanel } from '../components/admin/PreferencesPanel';
 import { showErrorModal } from '../components/ErrorDialog';
 import { KEYMAP_PRESETS, getKeymapPreset, setKeymapPreset, type KeymapPresetId } from '../utils/keymapPresets';
+import { useI18n } from '../i18n';
 
 export const PreferencesPage: React.FC = () => {
+  const { t } = useI18n();
   const [keymapId, setKeymapId] = useState<KeymapPresetId>(() => getKeymapPreset());
   const [mfaStatus, setMfaStatus] = useState<MfaStatusResponse | null>(null);
   const [mfaSetup, setMfaSetup] = useState<MfaSetupResponse | null>(null);
@@ -37,7 +39,7 @@ export const PreferencesPage: React.FC = () => {
         title={
           <Space size={8}>
             <KeyOutlined />
-            <span>SQL 编辑器快捷键方案</span>
+            <span>{t('pref.keymapTitle')}</span>
             <Tag color="blue">{KEYMAP_PRESETS[keymapId].label}</Tag>
           </Space>
         }
@@ -85,7 +87,7 @@ export const PreferencesPage: React.FC = () => {
         title={
           <Space size={8}>
             <SafetyCertificateOutlined />
-            <span>个人 MFA 二次验证（TOTP 身份认证器）</span>
+            <span>{t('pref.mfaTitle')}</span>
             <Tag color={mfaStatus?.enabled ? 'green' : 'default'}>
               {mfaStatus?.enabled ? '已启用' : '未启用'}
             </Tag>
