@@ -5,16 +5,27 @@
 #include "message_dialog.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/result_export.hpp"
+#include "quesail/sql/compiler/worker_stack.hpp"
 #include "quesail/ui_theme.hpp"
 #include "quesail/xlsx_codec.hpp"
 #include "quick_action_icons.hpp"
 
 #include <QColor>
 #include <QFileDialog>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QListWidget>
+#include <QMetaObject>
+#include <QPointer>
 #include <QSaveFile>
+#include <QSet>
+#include <QSignalBlocker>
 #include <QStandardPaths>
 #include <QTabWidget>
 #include <QTableView>
+#include <QThread>
+#include <QUuid>
+#include <QVBoxLayout>
 
 using namespace quesail;
 
@@ -422,7 +433,7 @@ QVariant MultiQueryDiffSummaryModel::data(const QModelIndex &index, int role) co
         return {};
     switch (index.column()) {
     case 0:
-        return t.profileName;
+        return multiQueryTargetDisplayName(t.profileName, t.database, t.schema);
     case 1:
         return databaseKindName(t.driver);
     case 2:
@@ -443,7 +454,7 @@ QVariant MultiQueryDiffSummaryModel::headerData(int section, Qt::Orientation ori
         return {};
     switch (section) {
     case 0:
-        return quesail::trText(QStringLiteral("连接名称"));
+        return quesail::trText(QStringLiteral("连接 / 目标"));
     case 1:
         return quesail::trText(QStringLiteral("数据库类型"));
     case 2:
@@ -612,4 +623,456 @@ MultiQueryPane *MainWindow::openMultiQuery() {
     const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("多连接 SQL 执行"));
     tabs_->setCurrentIndex(index);
     return pane;
+}
+
+void MultiQueryPane::applyExpandedScopesForProfile(const QString &profileId,
+                                                   const QVector<MultiQueryNamespaceEntry> &entries,
+                                                   bool autoEnableAdded) {
+    if (profileId.isEmpty() || entries.isEmpty())
+        return;
+
+    auto rows = targetModel_->rows();
+    int insertAt = -1;
+    MultiQueryTargetRow templateRow;
+    bool foundProfile = false;
+    QSet<QString> existingKeys;
+    for (int i = 0; i < rows.size(); ++i) {
+        if (rows.at(i).spec.profileId == profileId) {
+            if (!foundProfile) {
+                templateRow = rows.at(i);
+                foundProfile = true;
+            }
+            insertAt = i + 1;
+            existingKeys.insert(rows.at(i).spec.database + QLatin1Char('\x1f') + rows.at(i).spec.schema);
+        }
+    }
+    if (!foundProfile) {
+        const auto prof = findProfile(profileId);
+        if (!prof.has_value() || !supportsMultiQuerySql(prof->driver))
+            return;
+        templateRow.spec.profileId = prof->id;
+        templateRow.spec.profileName = prof->name;
+        templateRow.spec.driver = prof->driver;
+        templateRow.spec.environment = prof->environment;
+        templateRow.spec.readOnly = prof->readOnly;
+        templateRow.spec.sqlMode = MultiQuerySqlMode::AutoConvert;
+        insertAt = rows.size();
+    }
+
+    QVector<MultiQueryTargetRow> kept;
+    QSet<QString> requestedKeys;
+    for (const auto &e : entries)
+        requestedKeys.insert(e.database + QLatin1Char('\x1f') + e.schema);
+
+    for (const auto &r : rows) {
+        if (r.spec.profileId != profileId) {
+            kept.push_back(r);
+            continue;
+        }
+        const QString key = r.spec.database + QLatin1Char('\x1f') + r.spec.schema;
+        if (requestedKeys.contains(key)) {
+            MultiQueryTargetRow updated = r;
+            if (autoEnableAdded)
+                updated.spec.enabled = true;
+            kept.push_back(std::move(updated));
+        }
+    }
+
+    // Recompute insertion index right after the last kept row of this profile.
+    insertAt = kept.size();
+    for (int i = kept.size() - 1; i >= 0; --i) {
+        if (kept.at(i).spec.profileId == profileId) {
+            insertAt = i + 1;
+            break;
+        }
+    }
+
+    QSet<QString> usedIds;
+    for (const auto &r : kept)
+        usedIds.insert(r.spec.targetId);
+
+    for (const auto &e : entries) {
+        const QString key = e.database + QLatin1Char('\x1f') + e.schema;
+        if (existingKeys.contains(key))
+            continue;
+        MultiQueryTargetRow added;
+        added.spec = templateRow.spec;
+        QString tid = makeMultiQueryTargetId(profileId, e.database, e.schema);
+        if (usedIds.contains(tid))
+            tid = tid + QStringLiteral("#") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+        usedIds.insert(tid);
+        added.spec.targetId = tid;
+        added.spec.database = e.database;
+        added.spec.schema = e.schema;
+        added.spec.enabled = autoEnableAdded;
+        added.hasPrepared = false;
+        added.hasOutcome = false;
+        kept.insert(insertAt++, std::move(added));
+    }
+
+    targetModel_->setRows(std::move(kept));
+    updateActionStates();
+    statusLabel_->setText(quesail::trText(QStringLiteral("已为「%1」配置 %2 个库/Schema 目标"))
+                              .arg(templateRow.spec.profileName)
+                              .arg(entries.size()));
+}
+
+QString MultiQueryPane::duplicateTargetRow(const QString &targetId) {
+    auto rows = targetModel_->rows();
+    const int idx = targetRowIndexById(targetId);
+    if (idx < 0)
+        return {};
+    MultiQueryTargetRow copy = rows.at(idx);
+    copy.spec.targetId = makeMultiQueryTargetId(copy.spec.profileId, copy.spec.database, copy.spec.schema) +
+                         QStringLiteral("#") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+    copy.hasPrepared = false;
+    copy.hasOutcome = false;
+    copy.liveState = MultiQueryTargetState::Pending;
+    copy.targetCancel.reset();
+    const QString newId = copy.spec.targetId;
+    rows.insert(idx + 1, std::move(copy));
+    targetModel_->setRows(std::move(rows));
+    const int vRow = targetModel_->visibleRowForTargetId(newId);
+    if (vRow >= 0 && targetsTable_)
+        targetsTable_->selectRow(vRow);
+    updateActionStates();
+    return newId;
+}
+
+void MultiQueryPane::removeTargetRow(const QString &targetId) {
+    auto rows = targetModel_->rows();
+    const int idx = targetRowIndexById(targetId);
+    if (idx < 0)
+        return;
+    const QString pid = rows.at(idx).spec.profileId;
+    int sameProfileCount = 0;
+    for (const auto &r : rows) {
+        if (r.spec.profileId == pid)
+            ++sameProfileCount;
+    }
+    if (sameProfileCount <= 1)
+        return;
+    rows.removeAt(idx);
+    targetModel_->setRows(std::move(rows));
+    updateActionStates();
+}
+
+void MultiQueryPane::collapseExpandedTargets(const QString &profileId) {
+    auto rows = targetModel_->rows();
+    const auto prof = findProfile(profileId);
+    bool keptFirst = false;
+    QVector<MultiQueryTargetRow> next;
+    for (auto &r : rows) {
+        if (r.spec.profileId != profileId) {
+            next.push_back(std::move(r));
+            continue;
+        }
+        if (keptFirst)
+            continue;
+        keptFirst = true;
+        r.spec.targetId = profileId;
+        if (prof.has_value()) {
+            r.spec.database = prof->database;
+            const auto caps = multiQueryScopeCapabilities(prof->driver);
+            r.spec.schema = caps.supportsSchema &&
+                                    (usesOracleSql(prof->driver) || prof->driver == DatabaseKind::Dameng)
+                ? prof->user.toUpper()
+                : QString();
+        }
+        r.hasPrepared = false;
+        r.hasOutcome = false;
+        next.push_back(std::move(r));
+    }
+    if (!keptFirst)
+        return;
+    targetModel_->setRows(std::move(next));
+    updateActionStates();
+}
+
+void MultiQueryPane::onTargetContextMenu(const QPoint &pos) {
+    if (running_ || externalBusy_)
+        return;
+    const QModelIndex idx = targetsTable_->indexAt(pos);
+    if (!idx.isValid())
+        return;
+    targetsTable_->selectRow(idx.row());
+    const int srcRow = targetModel_->sourceRowForVisible(idx.row());
+    if (srcRow < 0 || srcRow >= targetModel_->rows().size())
+        return;
+    const auto &row = targetModel_->rows().at(srcRow);
+    const QString tid = row.spec.targetId;
+    const QString pid = row.spec.profileId;
+    const auto caps = multiQueryScopeCapabilities(row.spec.driver);
+    int sameProfileCount = 0;
+    for (const auto &r : targetModel_->rows()) {
+        if (r.spec.profileId == pid)
+            ++sameProfileCount;
+    }
+
+    quesail::ui::ContextMenu menu(this);
+    if (caps.supportsDatabase || caps.supportsSchema) {
+        auto *expandAct = menu.addAction(quesail::trText(QStringLiteral("展开库/Schema")));
+        connect(expandAct, &QAction::triggered, this, [this, pid] { openScopeExpansionDialog(pid); });
+    }
+    auto *dupAct = menu.addAction(quesail::trText(QStringLiteral("复制目标行")));
+    connect(dupAct, &QAction::triggered, this, [this, tid] { duplicateTargetRow(tid); });
+    if (sameProfileCount > 1) {
+        auto *removeAct = menu.addAction(quesail::trText(QStringLiteral("移除当前目标行")));
+        connect(removeAct, &QAction::triggered, this, [this, tid] { removeTargetRow(tid); });
+        auto *collapseAct = menu.addAction(quesail::trText(QStringLiteral("折叠回单行连接")));
+        connect(collapseAct, &QAction::triggered, this, [this, pid] { collapseExpandedTargets(pid); });
+    }
+    menu.execAt(targetsTable_->viewport()->mapToGlobal(pos), this);
+}
+
+void MultiQueryPane::openScopeExpansionDialog(const QString &profileIdOverride) {
+    QString pid = profileIdOverride;
+    if (pid.isEmpty()) {
+        const int idx = targetRowIndexById(selectedTargetId());
+        if (idx >= 0)
+            pid = targetModel_->rows().at(idx).spec.profileId;
+    }
+    if (pid.isEmpty())
+        return;
+    const auto prof = findProfile(pid);
+    if (!prof.has_value())
+        return;
+    const auto caps = multiQueryScopeCapabilities(prof->driver);
+    if (!caps.supportsDatabase && !caps.supportsSchema)
+        return;
+
+    quesail::ui::Dialog dialog(this);
+    dialog.setWindowTitle(quesail::trText(QStringLiteral("展开库/Schema 目标")));
+    dialog.resize(520, 480);
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(14, 12, 14, 12);
+    layout->setSpacing(8);
+
+    auto *headerLbl = new QLabel(
+        quesail::trText(QStringLiteral("连接：%1（%2）")).arg(prof->name, databaseKindName(prof->driver)),
+        &dialog);
+    headerLbl->setProperty("i18nSkip", true);
+    layout->addWidget(headerLbl);
+
+    quesail::ui::Select *modeSelect = nullptr;
+    quesail::ui::Select *dbContextSelect = nullptr;
+    if (caps.supportsDatabase && caps.supportsSchema) {
+        auto *modeRow = new QHBoxLayout;
+        modeRow->addWidget(new QLabel(quesail::trText(QStringLiteral("展开方式")), &dialog));
+        modeSelect = new quesail::ui::Select(&dialog);
+        modeSelect->addItem(quesail::trText(QStringLiteral("按数据库展开")), false);
+        modeSelect->addItem(quesail::trText(QStringLiteral("按指定库的 Schema 展开")), true);
+        modeRow->addWidget(modeSelect, 1);
+        modeRow->addWidget(new QLabel(quesail::trText(QStringLiteral("数据库")), &dialog));
+        dbContextSelect = new quesail::ui::Select(&dialog);
+        dbContextSelect->setEditable(true);
+        if (!prof->database.isEmpty())
+            dbContextSelect->addItem(prof->database);
+        if (cachedNamespaces_) {
+            const auto dbs = extractMultiQueryNamespacesFromCatalog(
+                prof->driver, cachedNamespaces_(pid), QString(), false);
+            for (const auto &d : dbs) {
+                if (!d.database.isEmpty() && dbContextSelect->findText(d.database) < 0)
+                    dbContextSelect->addItem(d.database);
+            }
+        }
+        dbContextSelect->setEditText(prof->database);
+        modeRow->addWidget(dbContextSelect, 1);
+        layout->addLayout(modeRow);
+    }
+
+    auto *filterRow = new QHBoxLayout;
+    auto *patternInput = new quesail::ui::TextInput(&dialog);
+    patternInput->setObjectName(QStringLiteral("multiQueryScopePattern"));
+    patternInput->setPlaceholderText(quesail::trText(QStringLiteral("筛选或通配符，例如 tenant_*, shard_0?")));
+    auto *selectMatchBtn = new quesail::ui::Button(QStringLiteral("全选匹配项"), QStringLiteral("multiQueryScopeSelectMatch"), &dialog);
+    auto *clearMatchBtn = new quesail::ui::Button(QStringLiteral("取消匹配项"), QStringLiteral("multiQueryScopeClearMatch"), &dialog);
+    auto *refreshBtn = new quesail::ui::Button(QStringLiteral("从服务器刷新"), QStringLiteral("multiQueryScopeRefresh"), &dialog);
+    filterRow->addWidget(patternInput, 1);
+    filterRow->addWidget(selectMatchBtn);
+    filterRow->addWidget(clearMatchBtn);
+    filterRow->addWidget(refreshBtn);
+    layout->addLayout(filterRow);
+
+    auto *listWidget = new QListWidget(&dialog);
+    listWidget->setObjectName(QStringLiteral("multiQueryScopeList"));
+    layout->addWidget(listWidget, 1);
+
+    auto *statusLbl = new QLabel(&dialog);
+    layout->addWidget(statusLbl);
+
+    auto *buttons = new quesail::ui::FormButtons(&dialog);
+    layout->addWidget(buttons);
+
+    QSet<QString> preChecked;
+    for (const auto &r : targetModel_->rows()) {
+        if (r.spec.profileId == pid)
+            preChecked.insert(r.spec.database + QLatin1Char('\x1f') + r.spec.schema);
+    }
+
+    const auto currentWantSchemas = [&] {
+        if (modeSelect)
+            return modeSelect->currentData().toBool();
+        return !caps.supportsDatabase && caps.supportsSchema;
+    };
+    const auto currentDbContext = [&] {
+        if (dbContextSelect)
+            return dbContextSelect->currentText().trimmed();
+        return QString();
+    };
+    const auto updateCounter = [&] {
+        int checked = 0;
+        for (int i = 0; i < listWidget->count(); ++i) {
+            if (listWidget->item(i)->checkState() == Qt::Checked)
+                ++checked;
+        }
+        statusLbl->setText(quesail::trText(QStringLiteral("已选 %1 个目标（共 %2 项）"))
+                               .arg(checked).arg(listWidget->count()));
+    };
+    const auto populateEntries = [&](const QVector<MultiQueryNamespaceEntry> &entries) {
+        QSignalBlocker blocker(listWidget);
+        QSet<QString> checkedNow = preChecked;
+        for (int i = 0; i < listWidget->count(); ++i) {
+            auto *it = listWidget->item(i);
+            const QString key = it->data(Qt::UserRole).toString() + QLatin1Char('\x1f') +
+                                it->data(Qt::UserRole + 1).toString();
+            if (it->checkState() == Qt::Checked)
+                checkedNow.insert(key);
+            else
+                checkedNow.remove(key);
+        }
+        listWidget->clear();
+        for (const auto &e : entries) {
+            const QString label = multiQueryTargetNamespaceLabel(e.database, e.schema);
+            if (label.isEmpty())
+                continue;
+            auto *item = new QListWidgetItem(label, listWidget);
+            item->setData(Qt::UserRole, e.database);
+            item->setData(Qt::UserRole + 1, e.schema);
+            item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+            const QString key = e.database + QLatin1Char('\x1f') + e.schema;
+            item->setCheckState(checkedNow.contains(key) ? Qt::Checked : Qt::Unchecked);
+            item->setHidden(!matchesMultiQueryNamespacePattern(label, patternInput->text()));
+        }
+        updateCounter();
+    };
+    const auto loadCached = [&] {
+        const bool wantSchemas = currentWantSchemas();
+        const QString dbCtx = wantSchemas ? currentDbContext() : QString();
+        if (dbContextSelect)
+            dbContextSelect->setEnabled(wantSchemas);
+        QVector<MultiQueryNamespaceEntry> initial;
+        QSet<QString> seen;
+        const auto addUnique = [&](const MultiQueryNamespaceEntry &e) {
+            const QString k = e.database + QLatin1Char('\x1f') + e.schema;
+            if (!seen.contains(k) && (!e.database.isEmpty() || !e.schema.isEmpty())) {
+                seen.insert(k);
+                initial.push_back(e);
+            }
+        };
+        if (cachedNamespaces_) {
+            for (const auto &e : extractMultiQueryNamespacesFromCatalog(
+                     prof->driver, cachedNamespaces_(pid), dbCtx, wantSchemas)) {
+                addUnique(e);
+            }
+        }
+        for (const auto &r : targetModel_->rows()) {
+            if (r.spec.profileId != pid)
+                continue;
+            if (wantSchemas && !r.spec.schema.isEmpty())
+                addUnique({r.spec.database.isEmpty() ? dbCtx : r.spec.database, r.spec.schema});
+            else if (!wantSchemas && !r.spec.database.isEmpty())
+                addUnique({r.spec.database, QString()});
+        }
+        populateEntries(initial);
+    };
+
+    const Cancellation fetchCancel = std::make_shared<std::atomic_bool>(false);
+    connect(&dialog, &QDialog::finished, &dialog, [fetchCancel] { fetchCancel->store(true); });
+    connect(patternInput, &QLineEdit::textChanged, &dialog, [listWidget](const QString &pat) {
+        for (int i = 0; i < listWidget->count(); ++i) {
+            auto *it = listWidget->item(i);
+            it->setHidden(!matchesMultiQueryNamespacePattern(it->text(), pat));
+        }
+    });
+    connect(selectMatchBtn, &QToolButton::clicked, &dialog, [listWidget, &updateCounter] {
+        for (int i = 0; i < listWidget->count(); ++i) {
+            if (!listWidget->item(i)->isHidden())
+                listWidget->item(i)->setCheckState(Qt::Checked);
+        }
+        updateCounter();
+    });
+    connect(clearMatchBtn, &QToolButton::clicked, &dialog, [listWidget, &updateCounter] {
+        for (int i = 0; i < listWidget->count(); ++i) {
+            if (!listWidget->item(i)->isHidden())
+                listWidget->item(i)->setCheckState(Qt::Unchecked);
+        }
+        updateCounter();
+    });
+    connect(listWidget, &QListWidget::itemChanged, &dialog, [&updateCounter] { updateCounter(); });
+    if (modeSelect)
+        connect(modeSelect, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog, loadCached);
+    if (dbContextSelect)
+        connect(dbContextSelect, &QComboBox::currentTextChanged, &dialog, loadCached);
+
+    connect(refreshBtn, &QToolButton::clicked, &dialog, [&] {
+        std::optional<ConnectionProfile> authProf = authenticate_ ? authenticate_(pid) : findProfile(pid);
+        if (!authProf.has_value()) {
+            statusLbl->setText(quesail::trText(QStringLiteral("未完成连接认证，无法刷新列表。")));
+            return;
+        }
+        fetchCancel->store(false);
+        refreshBtn->setEnabled(false);
+        statusLbl->setText(quesail::trText(QStringLiteral("正在读取库/Schema 列表...")));
+        const bool wantSchemas = currentWantSchemas();
+        const QString dbCtx = wantSchemas ? currentDbContext() : QString();
+        const QPointer<QDialog> dlgGuard(&dialog);
+        const QPointer<QToolButton> btnGuard(refreshBtn);
+        const QPointer<QLabel> statusGuard(statusLbl);
+        auto *worker = QThread::create([dlgGuard, btnGuard, statusGuard, auth = *authProf,
+                                        dbCtx, wantSchemas, fetchCancel, &populateEntries] {
+            MultiQueryNamespaceListResult res;
+            try {
+                res = listMultiQueryNamespaces(auth, dbCtx, wantSchemas, fetchCancel);
+            } catch (const std::exception &ex) {
+                res.error = QString::fromUtf8(ex.what());
+            } catch (...) {
+                res.error = quesail::trText(QStringLiteral("读取库/Schema 列表时发生未知异常。"));
+            }
+            if (!dlgGuard)
+                return;
+            QMetaObject::invokeMethod(dlgGuard.data(), [dlgGuard, btnGuard, statusGuard, res, &populateEntries] {
+                if (!dlgGuard)
+                    return;
+                if (btnGuard)
+                    btnGuard->setEnabled(true);
+                if (res.cancelled)
+                    return;
+                if (!res.error.isEmpty()) {
+                    if (statusGuard)
+                        statusGuard->setText(res.error);
+                    return;
+                }
+                populateEntries(res.entries);
+            }, Qt::QueuedConnection);
+        });
+        worker->setStackSize(quesail::sql::compiler::workerStackBytes);
+        connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+        worker->start();
+    });
+
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    loadCached();
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    QVector<MultiQueryNamespaceEntry> selected;
+    for (int i = 0; i < listWidget->count(); ++i) {
+        auto *it = listWidget->item(i);
+        if (it->checkState() == Qt::Checked)
+            selected.push_back({it->data(Qt::UserRole).toString(), it->data(Qt::UserRole + 1).toString()});
+    }
+    if (!selected.isEmpty())
+        applyExpandedScopesForProfile(pid, selected, true);
 }

@@ -163,6 +163,12 @@ public:
     void refreshConnections();
 
     quesail::MultiQueryOptions currentOptions() const;
+    void applyExpandedScopesForProfile(const QString &profileId,
+                                       const QVector<quesail::MultiQueryNamespaceEntry> &entries,
+                                       bool autoEnableAdded = true);
+    QString duplicateTargetRow(const QString &targetId);
+    void removeTargetRow(const QString &targetId);
+    void collapseExpandedTargets(const QString &profileId);
     MultiQueryTargetModel *targetModel() const { return targetModel_; }
     MultiQuerySummaryModel *summaryModel() const { return summaryModel_; }
     ResultModel *perTargetResultModel() const { return perTargetResultModel_; }
@@ -187,6 +193,8 @@ private:
     void selectAllTargets(bool checked);
     void onTargetFilterChanged();
     void onTargetRowSelected(const QModelIndex &current);
+    void onTargetContextMenu(const QPoint &pos);
+    void openScopeExpansionDialog(const QString &profileIdOverride = {});
     void onSourceDialectChanged();
     void syncOverrideEditorFromSelection();
     void saveTargetOverride();
@@ -227,6 +235,8 @@ private:
     quesail::ui::CheckBox *perTargetTxCheck_ = nullptr;
     quesail::ui::CheckBox *failFastCheck_ = nullptr;
     quesail::ui::NumberInput *concurrencySpin_ = nullptr;
+    quesail::ui::NumberInput *perConnConcurrencySpin_ = nullptr;
+    quesail::ui::CheckBox *reuseSessionCheck_ = nullptr;
     quesail::ui::NumberInput *rowLimitSpin_ = nullptr;
     quesail::ui::Select *presetSelect_ = nullptr;
     quesail::ui::Button *savePresetButton_ = nullptr;
@@ -234,6 +244,7 @@ private:
 
     quesail::ui::TextInput *targetFilterInput_ = nullptr;
     quesail::ui::Select *envFilterSelect_ = nullptr;
+    quesail::ui::Button *expandScopesButton_ = nullptr;
     quesail::ui::Button *selectNonProdButton_ = nullptr;
     quesail::ui::Button *clearSelectionButton_ = nullptr;
     QTableView *targetsTable_ = nullptr;

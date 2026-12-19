@@ -270,8 +270,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
          }},
         this);
     connectionController_->setSshDefaults(preferences_.sshDefaults);
-    connect(connectionController_, &ConnectionController::connectionSaved, this,
-            &MainWindow::handleConnectionSaved);
+    connect(connectionController_, &ConnectionController::connectionSaved, this, &MainWindow::handleConnectionSaved);
+    connect(connectionController_, &ConnectionController::credentialsPersisted, this, [this](const QString &) { lastConnectionsDigest_ = connectionsDigest(dataDirectory_); syncConnections(); });
     connect(connectionController_, &ConnectionController::connectionsImported, this,
             [this](QVector<quesail::ConnectionGroup> groups) {
                 navigation_->setConnectionGroups(std::move(groups));
@@ -286,8 +286,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 lastConnectionsDigest_ = connectionsDigest(dataDirectory_);
                 navigation_->rebuild();
             });
-    connect(connectionController_, &ConnectionController::statusChanged, status_,
-            &QLabel::setText);
+    connect(connectionController_, &ConnectionController::statusChanged, status_, &QLabel::setText);
     editorSqlTools_ = std::make_unique<EditorSqlTools>(
         profiles_, *metadata_, preferences_, quesail::localStorePath(dataDirectory_));
     snippets_ = new QuerySnippetController(quesail::localStorePath(dataDirectory_),*navigation_,this);

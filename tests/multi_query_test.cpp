@@ -11,11 +11,13 @@
 #include <QComboBox>
 #include <QFile>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QTabWidget>
 #include <QTableView>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QToolButton>
+#include <atomic>
 #include <memory>
 
 using namespace quesail;
@@ -434,6 +436,265 @@ private slots:
         const int tabCountAfterOpen = tabs->count();
         menuAction->trigger();
         QCOMPARE(tabs->count(), tabCountAfterOpen);
+    }
+
+    void targetIdDisplayNameAndWildcardMatching() {
+        QCOMPARE(makeMultiQueryTargetId(QStringLiteral("p1")), QStringLiteral("p1"));
+        QCOMPARE(makeMultiQueryTargetId(QStringLiteral("p1"), QStringLiteral("tenant_01")),
+                 QStringLiteral("p1::tenant_01::"));
+        QCOMPARE(makeMultiQueryTargetId(QStringLiteral("p1"), QStringLiteral("app"), QStringLiteral("public")),
+                 QStringLiteral("p1::app::public"));
+
+        QCOMPARE(multiQueryTargetNamespaceLabel(QStringLiteral("app"), QStringLiteral("public")),
+                 QStringLiteral("app.public"));
+        QCOMPARE(multiQueryTargetNamespaceLabel(QStringLiteral("tenant_01"), QString()),
+                 QStringLiteral("tenant_01"));
+        QCOMPARE(multiQueryTargetDisplayName(QStringLiteral("ClusterA"), QStringLiteral("app"), QStringLiteral("public")),
+                 QStringLiteral("ClusterA · app.public"));
+        QCOMPARE(multiQueryTargetDisplayName(QStringLiteral("ClusterA"), QString(), QString()),
+                 QStringLiteral("ClusterA"));
+
+        QVERIFY(matchesMultiQueryNamespacePattern(QStringLiteral("tenant_01"), QString()));
+        QVERIFY(matchesMultiQueryNamespacePattern(QStringLiteral("tenant_01"), QStringLiteral("tenant_*")));
+        QVERIFY(matchesMultiQueryNamespacePattern(QStringLiteral("TENANT_99"), QStringLiteral("tenant_*")));
+        QVERIFY(!matchesMultiQueryNamespacePattern(QStringLiteral("analytics_01"), QStringLiteral("tenant_*")));
+        QVERIFY(matchesMultiQueryNamespacePattern(QStringLiteral("shard_03"), QStringLiteral("shard_0?")));
+        QVERIFY(!matchesMultiQueryNamespacePattern(QStringLiteral("shard_12"), QStringLiteral("shard_0?")));
+        QVERIFY(matchesMultiQueryNamespacePattern(QStringLiteral("billing_db"), QStringLiteral("tenant_*, billing")));
+        QVERIFY(matchesMultiQueryNamespacePattern(QStringLiteral("order_core"), QStringLiteral("CORE")));
+
+        QVERIFY(supportsMultiQueryInSessionDatabaseSwitch(DatabaseKind::MySQL));
+        QVERIFY(supportsMultiQueryInSessionDatabaseSwitch(DatabaseKind::SQLServer));
+        QVERIFY(supportsMultiQueryInSessionDatabaseSwitch(DatabaseKind::ClickHouse));
+        QVERIFY(!supportsMultiQueryInSessionDatabaseSwitch(DatabaseKind::PostgreSQL));
+        QVERIFY(!supportsMultiQueryInSessionDatabaseSwitch(DatabaseKind::Oracle));
+
+        MultiQueryOptions opts;
+        opts.reuseSessionPerConnection = true;
+
+        ConnectionProfile pg;
+        pg.id = QStringLiteral("pg1");
+        pg.driver = DatabaseKind::PostgreSQL;
+        pg.database = QStringLiteral("db1");
+        MultiQueryPreparedTarget pgA;
+        pgA.database = QStringLiteral("db1");
+        pgA.schema = QStringLiteral("s1");
+        MultiQueryPreparedTarget pgB = pgA;
+        pgB.schema = QStringLiteral("s2");
+        MultiQueryPreparedTarget pgOtherDb = pgA;
+        pgOtherDb.database = QStringLiteral("db2");
+        QCOMPARE(multiQuerySessionReuseKey(pg, pgA, opts), multiQuerySessionReuseKey(pg, pgB, opts));
+        QVERIFY(multiQuerySessionReuseKey(pg, pgA, opts) != multiQuerySessionReuseKey(pg, pgOtherDb, opts));
+
+        ConnectionProfile my;
+        my.id = QStringLiteral("my1");
+        my.driver = DatabaseKind::MySQL;
+        MultiQueryPreparedTarget myA;
+        myA.database = QStringLiteral("t1");
+        MultiQueryPreparedTarget myB;
+        myB.database = QStringLiteral("t2");
+        QCOMPARE(multiQuerySessionReuseKey(my, myA, opts), multiQuerySessionReuseKey(my, myB, opts));
+
+        ConnectionProfile ora;
+        ora.id = QStringLiteral("ora1");
+        ora.driver = DatabaseKind::Oracle;
+        MultiQueryPreparedTarget oraA;
+        oraA.schema = QStringLiteral("APP_A");
+        MultiQueryPreparedTarget oraB;
+        oraB.schema = QStringLiteral("APP_B");
+        QCOMPARE(multiQuerySessionReuseKey(ora, oraA, opts), multiQuerySessionReuseKey(ora, oraB, opts));
+
+        opts.reuseSessionPerConnection = false;
+        QVERIFY(multiQuerySessionReuseKey(my, myA, opts).isEmpty());
+
+        QVector<CatalogNode> catalog;
+        CatalogNode d1;
+        d1.kind = QStringLiteral("database");
+        d1.database = QStringLiteral("tenant_01");
+        CatalogNode s1;
+        s1.kind = QStringLiteral("schema");
+        s1.database = QStringLiteral("tenant_01");
+        s1.schema = QStringLiteral("public");
+        catalog << d1 << s1 << d1;
+        const auto dbs = extractMultiQueryNamespacesFromCatalog(DatabaseKind::PostgreSQL, catalog, {}, false);
+        QCOMPARE(dbs.size(), 1);
+        QCOMPARE(dbs[0].database, QStringLiteral("tenant_01"));
+        const auto schemas = extractMultiQueryNamespacesFromCatalog(
+            DatabaseKind::PostgreSQL, catalog, QStringLiteral("tenant_01"), true);
+        QCOMPARE(schemas.size(), 1);
+        QCOMPARE(schemas[0].schema, QStringLiteral("public"));
+    }
+
+    void sameConnectionMultiScopeThrottlingAndReuse() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto prof = sqliteProfile(QStringLiteral("sq1"), QStringLiteral("SharedSQLite"),
+                                        dir.filePath(QStringLiteral("shared.sqlite")));
+        execSqliteSetup(prof, {
+            QStringLiteral("CREATE TABLE items (id INT PRIMARY KEY, label TEXT);"),
+            QStringLiteral("INSERT INTO items VALUES (1, 'alpha'), (2, 'beta');"),
+        });
+
+        QVector<MultiQueryTargetSpec> specs;
+        for (int i = 1; i <= 6; ++i) {
+            MultiQueryTargetSpec s;
+            const QString dbTag = QStringLiteral("tenant_0%1").arg(i);
+            s.targetId = makeMultiQueryTargetId(prof.id, dbTag);
+            s.profileId = prof.id;
+            s.profileName = prof.name;
+            s.driver = prof.driver;
+            s.database = dbTag;
+            s.enabled = true;
+            specs.push_back(s);
+        }
+
+        for (int cap : {1, 2}) {
+            MultiQueryOptions opts;
+            opts.sourceDialect = DatabaseKind::SQLite;
+            opts.maxConcurrency = 4;
+            opts.maxConcurrencyPerConnection = cap;
+            opts.reuseSessionPerConnection = true;
+
+            const auto plan = prepareMultiQueryPlan(
+                QStringLiteral("SELECT id, label FROM items ORDER BY id;"), specs, opts);
+            QCOMPARE(plan.runnableCount, 6);
+
+            std::atomic<int> active{0};
+            std::atomic<int> maxObserved{0};
+            const auto outcomes = executeMultiQueryBatch(
+                {prof}, plan, opts, cancellation(),
+                [&](const QString &, MultiQueryTargetState st) {
+                    if (st == MultiQueryTargetState::Running) {
+                        const int cur = active.fetch_add(1) + 1;
+                        int prev = maxObserved.load();
+                        while (cur > prev && !maxObserved.compare_exchange_weak(prev, cur)) {}
+                    } else if (st == MultiQueryTargetState::Succeeded ||
+                               st == MultiQueryTargetState::Failed ||
+                               st == MultiQueryTargetState::Cancelled ||
+                               st == MultiQueryTargetState::Skipped) {
+                        active.fetch_sub(1);
+                    }
+                });
+            QCOMPARE(outcomes.size(), 6);
+            QVERIFY2(maxObserved.load() <= cap,
+                     qPrintable(QStringLiteral("Observed %1 concurrent > cap %2").arg(maxObserved.load()).arg(cap)));
+            for (const auto &o : outcomes)
+                QCOMPARE(o.state, MultiQueryTargetState::Succeeded);
+
+            const auto unified = buildUnifiedMultiQueryResult(outcomes);
+            QCOMPARE(unified.rows.size(), 12);
+            QCOMPARE(unified.rows[0][2].toString(), QStringLiteral("tenant_01"));
+            QCOMPARE(unified.rows[10][2].toString(), QStringLiteral("tenant_06"));
+
+            const auto diff = buildMultiQueryDiff(outcomes);
+            QVERIFY(diff.valid);
+            QCOMPARE(diff.baselineName, QStringLiteral("SharedSQLite · tenant_01"));
+            QCOMPARE(diff.matchingTargets, 6);
+
+            const auto sheets = buildMultiQueryXlsxSheets(outcomes, unified, diff);
+            // 1 summary + 1 unified + 1 diff + 6 per-target sheets
+            QCOMPARE(sheets.size(), 9);
+            QSet<QString> names;
+            for (const auto &sh : sheets)
+                names.insert(sh.name);
+            QCOMPARE(names.size(), 9);
+        }
+    }
+
+    void presetAndPaneMultiScopeExpandDuplicateCollapse() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString presetPath = dir.filePath(QStringLiteral("multi_scope_presets.json"));
+
+        ConnectionProfile myProf;
+        myProf.id = QStringLiteral("my-cluster");
+        myProf.name = QStringLiteral("MySQL-A");
+        myProf.driver = DatabaseKind::MySQL;
+        myProf.database = QStringLiteral("default_db");
+        myProf.environment = ConnectionEnvironment::Development;
+
+        ConnectionProfile pgProf;
+        pgProf.id = QStringLiteral("pg-cluster");
+        pgProf.name = QStringLiteral("PG-A");
+        pgProf.driver = DatabaseKind::PostgreSQL;
+        pgProf.database = QStringLiteral("app");
+        pgProf.environment = ConnectionEnvironment::Testing;
+
+        // Preset serialization round-trip with multiple targets on one profileId
+        MultiQueryPreset preset;
+        preset.id = QStringLiteral("p-scope");
+        preset.name = QStringLiteral("Multi-Tenant Check");
+        preset.masterSql = QStringLiteral("SELECT 1;");
+        preset.options.maxConcurrency = 6;
+        preset.options.maxConcurrencyPerConnection = 3;
+        preset.options.reuseSessionPerConnection = false;
+        for (const QString &db : {QStringLiteral("tenant_1"), QStringLiteral("tenant_2"), QStringLiteral("tenant_3")}) {
+            MultiQueryTargetSpec s;
+            s.targetId = makeMultiQueryTargetId(myProf.id, db);
+            s.profileId = myProf.id;
+            s.profileName = myProf.name;
+            s.driver = myProf.driver;
+            s.database = db;
+            s.enabled = true;
+            preset.targets.push_back(s);
+        }
+        QVERIFY(saveMultiQueryPresetsFile(presetPath, {preset}));
+        const auto loaded = loadMultiQueryPresetsFile(presetPath);
+        QCOMPARE(loaded.size(), 1);
+        QCOMPARE(loaded[0].options.maxConcurrencyPerConnection, 3);
+        QCOMPARE(loaded[0].options.reuseSessionPerConnection, false);
+        QCOMPARE(loaded[0].targets.size(), 3);
+        QCOMPARE(loaded[0].targets[0].database, QStringLiteral("tenant_1"));
+        QCOMPARE(loaded[0].targets[2].database, QStringLiteral("tenant_3"));
+
+        QVector<ConnectionProfile> profiles{myProf, pgProf};
+        MultiQueryPane pane(
+            &profiles,
+            nullptr, nullptr,
+            [](const QString &) { return QVector<CatalogNode>{}; },
+            presetPath);
+        pane.resize(1100, 720);
+        pane.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&pane));
+        QCOMPARE(pane.targetModel()->rows().size(), 2);
+
+        pane.applyExpandedScopesForProfile(
+            myProf.id,
+            {{QStringLiteral("tenant_1"), {}}, {QStringLiteral("tenant_2"), {}}, {QStringLiteral("tenant_3"), {}}},
+            true);
+        QCOMPARE(pane.targetModel()->rows().size(), 4);
+        QSet<QString> tids;
+        for (const auto &r : pane.targetModel()->rows())
+            tids.insert(r.spec.targetId);
+        QCOMPARE(tids.size(), 4);
+
+        // refreshConnections must preserve expanded rows and update live profile metadata
+        profiles[0].name = QStringLiteral("MySQL-A-Renamed");
+        pane.refreshConnections();
+        QCOMPARE(pane.targetModel()->rows().size(), 4);
+        QCOMPARE(pane.targetModel()->rows()[0].spec.profileName, QStringLiteral("MySQL-A-Renamed"));
+        QCOMPARE(pane.targetModel()->rows()[2].spec.database, QStringLiteral("tenant_3"));
+
+        // duplicate -> remove -> collapse
+        const QString dupId = pane.duplicateTargetRow(pane.targetModel()->rows()[0].spec.targetId);
+        QVERIFY(!dupId.isEmpty());
+        QCOMPARE(pane.targetModel()->rows().size(), 5);
+        pane.removeTargetRow(dupId);
+        QCOMPARE(pane.targetModel()->rows().size(), 4);
+        pane.collapseExpandedTargets(myProf.id);
+        QCOMPARE(pane.targetModel()->rows().size(), 2);
+        QCOMPARE(pane.targetModel()->rows()[0].spec.targetId, myProf.id);
+
+        // Applying saved preset restores all 3 expanded rows and throttling options
+        auto *presetCombo = pane.findChild<QComboBox *>(QStringLiteral("multiQueryPresetSelect"));
+        QVERIFY(presetCombo);
+        const int pIdx = presetCombo->findData(QStringLiteral("p-scope"));
+        QVERIFY(pIdx >= 0);
+        presetCombo->setCurrentIndex(pIdx);
+        emit presetCombo->activated(pIdx);
+        QCOMPARE(pane.targetModel()->rows().size(), 4);
+        QCOMPARE(pane.currentOptions().maxConcurrencyPerConnection, 3);
+        QCOMPARE(pane.currentOptions().reuseSessionPerConnection, false);
     }
 };
 

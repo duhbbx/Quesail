@@ -1,5 +1,6 @@
 #pragma once
 
+#include "chrome_buttons.hpp"
 #include "quesail/connection_archive.hpp"
 #include "quesail/types.hpp"
 #include <QObject>
@@ -12,6 +13,26 @@ quesail::WorkspaceProfiles parseOpenSshConfigData(const QByteArray &data, const 
 
 class QWidget;
 class ConnectionDialog;
+
+namespace quesail::ui::connectionForm {
+class PasswordInput;
+}
+
+class ConnectionPasswordDialog final : public quesail::ui::Dialog {
+    Q_OBJECT
+
+public:
+    ConnectionPasswordDialog(const quesail::ConnectionProfile &profile,
+                             bool allowRemember,
+                             QWidget *parent = nullptr);
+
+    QString password() const;
+    bool rememberPassword() const;
+
+private:
+    quesail::ui::connectionForm::PasswordInput *passwordInput_ = nullptr;
+    quesail::ui::CheckBox *rememberCheck_ = nullptr;
+};
 
 namespace quesail {
 class ProfileStore;
@@ -43,12 +64,14 @@ public:
     void importOpenSshConfig();
     void exportConnections(const QString& preferredId = {});
     bool promptPassword(quesail::ConnectionProfile &);
+    bool persistRememberedPassword(quesail::ConnectionProfile &);
     std::optional<quesail::ConnectionProfile> authenticatedProfile(const QString &id);
     quesail::SshEnvironment sshEnvironment(const quesail::ConnectionProfile &) const;
     void setSshDefaults(const quesail::SshSessionOptions &defaults) { sshDefaults_ = defaults; }
 
 signals:
     void connectionSaved(const QString &id, bool edited, bool endpointChanged);
+    void credentialsPersisted(const QString &id);
     void connectionsImported(QVector<quesail::ConnectionGroup> groups);
     void statusChanged(const QString &message);
 

@@ -1,4 +1,7 @@
+#include "quesail/catalog.hpp"
+#include "quesail/dameng_schema_export.hpp"
 #include "quesail/data_transfer.hpp"
+#include "quesail/database.hpp"
 #include "quesail/fk_navigation.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/migration_assessment.hpp"
@@ -102,6 +105,7 @@ private slots:
     void preloadAndAsyncWarmupCachesAllLanguages();
     void queryAnalysisTextEnglishAndObjectList();
     void versionedWindowTitleTranslations();
+    void damengTriggerCatalogSkipsInvalidTriggerTypeColumn();
 };
 
 #ifndef Q_MOC_RUN
@@ -615,6 +619,80 @@ void I18nFkTest::versionedWindowTitleTranslations() {
              QStringLiteral("Quesail v0.60.22 — 数据库工作台（新实例）"));
     QCOMPARE(trText(QStringLiteral("Quesail v%1 — 数据库工作台（新实例）"), UiLanguage::EnUs).arg(QStringLiteral("0.60.22")),
              QStringLiteral("Quesail v0.60.22 — Database Workbench (New Instance)"));
+}
+
+void I18nFkTest::damengTriggerCatalogSkipsInvalidTriggerTypeColumn() {
+    struct MockDamengDb final : Database {
+        bool failAllSource = false;
+        QStringList seenSql;
+
+        QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+            seenSql << sql;
+            if (sql.contains(QLatin1String("TRIGGER_TYPE"), Qt::CaseInsensitive) ||
+                sql.contains(QLatin1String("TRIGGERING_EVENT"), Qt::CaseInsensitive)) {
+                throw std::runtime_error("第1 行附近出现错误:\n无效的列名[TRIGGER_TYPE]");
+            }
+            QueryResult r;
+            if (sql.contains(QLatin1String("all_objects"), Qt::CaseInsensitive)) {
+                r.columns = {"TRIGGER_NAME", "TABLE_NAME", "OWNER", "FLAG", "STATUS"};
+                r.rows.push_back({"TRG_ORDERS_AUDIT", "ORDERS", "SYSDBA", "O", "VALID"});
+                return r;
+            }
+            if (sql.contains(QLatin1String("SYS.ALL_SOURCE"), Qt::CaseInsensitive)) {
+                if (failAllSource)
+                    throw std::runtime_error("没有权限读取 SYS.ALL_SOURCE");
+                r.columns = {"NAME", "LINE", "TEXT"};
+                r.rows.push_back({"TRG_ORDERS_AUDIT", 1, "-- audit comment"});
+                r.rows.push_back({"TRG_ORDERS_AUDIT", 2,
+                                  "CREATE OR REPLACE TRIGGER TRG_ORDERS_AUDIT BEFORE INSERT ON ORDERS FOR EACH ROW"});
+                return r;
+            }
+            if (sql.contains(QLatin1String("SYS.ALL_TRIGGERS"), Qt::CaseInsensitive)) {
+                if (failAllSource)
+                    throw std::runtime_error("没有权限读取 TRIGGER_BODY");
+                r.columns = {"TRIGGER_NAME", "TRIGGER_BODY"};
+                return r;
+            }
+            return r;
+        }
+        QStringList tables() override { return {}; }
+        QString serverVersion() override { return QStringLiteral("DM8"); }
+    };
+
+    ConnectionProfile profile;
+    profile.driver = DatabaseKind::Dameng;
+    profile.user = QStringLiteral("SYSDBA");
+
+    CatalogNode folder;
+    folder.kind = QStringLiteral("triggers");
+    folder.schema = QStringLiteral("SYSDBA");
+
+    MockDamengDb okDb;
+    const auto resOk = loadTriggerCatalog(okDb, profile, folder, cancellation());
+    QVERIFY(resOk.error.isEmpty());
+    QCOMPARE(resOk.nodes.size(), 1);
+    QCOMPARE(resOk.nodes[0].name, QStringLiteral("TRG_ORDERS_AUDIT"));
+    QCOMPARE(resOk.nodes[0].tableProperties.value(QStringLiteral("triggerAction")).toString(),
+             QStringLiteral("BEFORE INSERT"));
+    QCOMPARE(resOk.nodes[0].comment, QStringLiteral("audit comment"));
+    for (const QString &q : okDb.seenSql) {
+        QVERIFY(!q.contains(QLatin1String("TRIGGER_TYPE"), Qt::CaseInsensitive));
+        QVERIFY(!q.contains(QLatin1String("TRIGGERING_EVENT"), Qt::CaseInsensitive));
+    }
+
+    MockDamengDb deniedDb;
+    deniedDb.failAllSource = true;
+    const auto resDenied = loadTriggerCatalog(deniedDb, profile, folder, cancellation());
+    QVERIFY(resDenied.error.isEmpty());
+    QCOMPARE(resDenied.nodes.size(), 1);
+    QCOMPARE(resDenied.nodes[0].name, QStringLiteral("TRG_ORDERS_AUDIT"));
+
+    const QString fallbackSql = buildDamengTriggerDictionaryFallbackSql(QStringLiteral("SYSDBA"), QStringLiteral("TRG1"));
+    QVERIFY(fallbackSql.contains(QLatin1String("ALL_TRIGGERS")));
+    QVERIFY(fallbackSql.contains(QLatin1String("TRIGGER_BODY")));
+    QVERIFY(!fallbackSql.contains(QLatin1String("TRIGGER_TYPE")));
+    QVERIFY(!fallbackSql.contains(QLatin1String("TRIGGERING_EVENT")));
+    QVERIFY(!fallbackSql.contains(QLatin1String("WHEN_CLAUSE")));
 }
 
 #endif

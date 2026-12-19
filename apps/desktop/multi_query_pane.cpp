@@ -236,6 +236,15 @@ void MultiQueryPane::buildUi() {
     concurrencySpin_->setObjectName(QStringLiteral("multiQueryConcurrency"));
     concurrencySpin_->setRange(1, 16);
     concurrencySpin_->setValue(4);
+    auto *perConnLabel = new QLabel(quesail::trText(QStringLiteral("每连接并发")), toolbarCard);
+    perConnConcurrencySpin_ = new quesail::ui::NumberInput(toolbarCard);
+    perConnConcurrencySpin_->setObjectName(QStringLiteral("multiQueryPerConnConcurrency"));
+    perConnConcurrencySpin_->setRange(1, 16);
+    perConnConcurrencySpin_->setValue(2);
+    reuseSessionCheck_ = new quesail::ui::CheckBox(quesail::trText(QStringLiteral("复用同连接会话")), toolbarCard);
+    reuseSessionCheck_->setObjectName(QStringLiteral("multiQueryReuseSession"));
+    reuseSessionCheck_->setChecked(true);
+    reuseSessionCheck_->setToolTip(quesail::trText(QStringLiteral("同一连接展开多个库/Schema 时复用连接会话（PostgreSQL 跨库自动建连）")));
 
     auto *limitLabel = new QLabel(quesail::trText(QStringLiteral("单库行数上限")), toolbarCard);
     rowLimitSpin_ = new quesail::ui::NumberInput(toolbarCard);
@@ -252,6 +261,9 @@ void MultiQueryPane::buildUi() {
     optionsRow->addSpacing(6);
     optionsRow->addWidget(concurrencyLabel);
     optionsRow->addWidget(concurrencySpin_);
+    optionsRow->addWidget(perConnLabel);
+    optionsRow->addWidget(perConnConcurrencySpin_);
+    optionsRow->addWidget(reuseSessionCheck_);
     optionsRow->addWidget(limitLabel);
     optionsRow->addWidget(rowLimitSpin_);
     optionsRow->addStretch(1);
@@ -272,10 +284,12 @@ void MultiQueryPane::buildUi() {
     auto *targetHeader = new QHBoxLayout;
     auto *targetTitle = new QLabel(quesail::trText(QStringLiteral("目标连接列表")), targetCard);
     targetTitle->setObjectName(QStringLiteral("sectionTitle"));
+    expandScopesButton_ = new quesail::ui::Button(QStringLiteral("展开库/Schema"), QStringLiteral("multiQueryExpandScopes"), targetCard);
     selectNonProdButton_ = new quesail::ui::Button(QStringLiteral("全选非生产"), QStringLiteral("multiQuerySelectNonProd"), targetCard);
     clearSelectionButton_ = new quesail::ui::Button(QStringLiteral("清空"), QStringLiteral("multiQueryClearSelection"), targetCard);
     targetHeader->addWidget(targetTitle);
     targetHeader->addStretch(1);
+    targetHeader->addWidget(expandScopesButton_);
     targetHeader->addWidget(selectNonProdButton_);
     targetHeader->addWidget(clearSelectionButton_);
     targetLayout->addLayout(targetHeader);
@@ -302,6 +316,7 @@ void MultiQueryPane::buildUi() {
     targetsTable_->setAlternatingRowColors(true);
     targetsTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
     targetsTable_->setSelectionMode(QAbstractItemView::SingleSelection);
+    targetsTable_->setContextMenuPolicy(Qt::CustomContextMenu);
     targetsTable_->verticalHeader()->setVisible(false);
     targetsTable_->verticalHeader()->setDefaultSectionSize(28);
     targetsTable_->setItemDelegateForColumn(
@@ -514,6 +529,7 @@ void MultiQueryPane::buildUi() {
     connect(deletePresetButton_, &QToolButton::clicked, this, &MultiQueryPane::deleteSelectedPreset);
     connect(presetSelect_, QOverload<int>::of(&QComboBox::activated), this, [this] { applySelectedPreset(); });
 
+    connect(expandScopesButton_, &QToolButton::clicked, this, [this] { openScopeExpansionDialog(); });
     connect(selectNonProdButton_, &QToolButton::clicked, this, &MultiQueryPane::selectTargetsNonProduction);
     connect(clearSelectionButton_, &QToolButton::clicked, this, [this] { selectAllTargets(false); });
     connect(targetFilterInput_, &QLineEdit::textChanged, this, &MultiQueryPane::onTargetFilterChanged);
@@ -522,6 +538,7 @@ void MultiQueryPane::buildUi() {
 
     connect(targetsTable_->selectionModel(), &QItemSelectionModel::currentRowChanged, this,
             [this](const QModelIndex &current, const QModelIndex &) { onTargetRowSelected(current); });
+    connect(targetsTable_, &QWidget::customContextMenuRequested, this, &MultiQueryPane::onTargetContextMenu);
     connect(targetModel_, &MultiQueryTargetModel::targetsEdited, this, [this] { updateActionStates(); });
 
     connect(saveOverrideButton_, &QToolButton::clicked, this, &MultiQueryPane::saveTargetOverride);
@@ -562,37 +579,38 @@ void MultiQueryPane::refreshConnections() {
     if (!profiles_)
         return;
 
-    QHash<QString, MultiQueryTargetRow> existingById;
-    for (const auto &row : targetModel_->rows())
-        existingById.insert(row.spec.targetId, row);
-
+    QHash<QString, QVector<MultiQueryTargetRow>> existingByProfile;
+    for (const auto &row : targetModel_->rows()) {
+        const QString pid = row.spec.profileId.isEmpty() ? row.spec.targetId : row.spec.profileId;
+        existingByProfile[pid].push_back(row);
+    }
     QVector<MultiQueryTargetRow> updated;
     for (const auto &profile : *profiles_) {
         if (!supportsMultiQuerySql(profile.driver))
             continue;
-        MultiQueryTargetRow row;
-        const QString tid = profile.id;
-        if (existingById.contains(tid)) {
-            row = existingById.value(tid);
-        } else {
-            row.spec.targetId = tid;
+        auto rowsForProfile = existingByProfile.value(profile.id);
+        if (rowsForProfile.isEmpty()) {
+            MultiQueryTargetRow row;
+            row.spec.targetId = profile.id;
             row.spec.enabled = false;
             row.spec.database = profile.database;
             const auto caps = multiQueryScopeCapabilities(profile.driver);
             if (caps.supportsSchema)
                 row.spec.schema = usesOracleSql(profile.driver) || profile.driver == DatabaseKind::Dameng
-                    ? profile.user.toUpper()
-                    : QString();
+                    ? profile.user.toUpper() : QString();
             row.spec.sqlMode = MultiQuerySqlMode::AutoConvert;
+            rowsForProfile.push_back(std::move(row));
         }
-        row.spec.profileId = profile.id;
-        row.spec.profileName = profile.name;
-        row.spec.driver = profile.driver;
-        row.spec.environment = profile.environment;
-        row.spec.readOnly = profile.readOnly;
-        if (!profile.readOnly)
-            row.spec.allowReadOnlyWriteOverride = false;
-        updated.push_back(std::move(row));
+        for (auto &row : rowsForProfile) {
+            row.spec.profileId = profile.id;
+            row.spec.profileName = profile.name;
+            row.spec.driver = profile.driver;
+            row.spec.environment = profile.environment;
+            row.spec.readOnly = profile.readOnly;
+            if (!profile.readOnly)
+                row.spec.allowReadOnlyWriteOverride = false;
+            updated.push_back(std::move(row));
+        }
     }
     targetModel_->setRows(std::move(updated));
     updateActionStates();
@@ -610,6 +628,8 @@ MultiQueryOptions MultiQueryPane::currentOptions() const {
         ? MultiQueryFailurePolicy::FailFast
         : MultiQueryFailurePolicy::ContinueOnError;
     opts.maxConcurrency = concurrencySpin_->value();
+    opts.maxConcurrencyPerConnection = perConnConcurrencySpin_->value();
+    opts.reuseSessionPerConnection = reuseSessionCheck_->isChecked();
     opts.maxRowsPerTarget = rowLimitSpin_->value();
     opts.caseInsensitiveColumnMerge = caseInsensitiveMergeCheck_->isChecked();
     return opts;
@@ -697,8 +717,10 @@ void MultiQueryPane::syncOverrideEditorFromSelection() {
     }
 
     const auto &row = targetModel_->rows().at(idx);
-    overrideTargetLabel_->setText(quesail::trText(QStringLiteral("%1 (%2)"))
-                                      .arg(row.spec.profileName, databaseKindName(row.spec.driver)));
+    overrideTargetLabel_->setText(
+        QStringLiteral("%1 (%2)").arg(
+            multiQueryTargetDisplayName(row.spec.profileName, row.spec.database, row.spec.schema),
+            databaseKindName(row.spec.driver)));
     overrideEditor_->setDiagnosticContext(row.spec.driver, row.spec.database, row.spec.schema);
 
     if (row.spec.sqlMode == MultiQuerySqlMode::CustomOverride && !row.spec.customSql.trimmed().isEmpty()) {
@@ -876,7 +898,8 @@ void MultiQueryPane::launchBatch(const QSet<QString> &onlyTargetIds) {
         QStringList reasons;
         for (const auto &pt : plan.targets) {
             if (pt.blocked && !pt.blockedReason.isEmpty())
-                reasons << QStringLiteral("• %1: %2").arg(pt.profileName, pt.blockedReason);
+                reasons << QStringLiteral("• %1: %2").arg(
+                    multiQueryTargetDisplayName(pt.profileName, pt.database, pt.schema), pt.blockedReason);
         }
         quesail::ui::MessageDialog::warning(
             this, quesail::trText(QStringLiteral("无法执行多连接 SQL")),
@@ -888,22 +911,26 @@ void MultiQueryPane::launchBatch(const QSet<QString> &onlyTargetIds) {
 
     // Confirm production writes or manual read-only-override writes explicitly.
     QStringList riskyTargets;
+    QSet<QString> riskyProfiles;
     for (const auto &pt : plan.targets) {
         if (pt.blocked)
             continue;
         if (pt.requiresProductionConfirmation || (pt.readOnly && pt.hasWriteOrDdl)) {
-            QString tag = pt.environment == ConnectionEnvironment::Production
+            const QString tag = pt.environment == ConnectionEnvironment::Production
                 ? quesail::trText(QStringLiteral("生产环境"))
                 : quesail::trText(QStringLiteral("只读连接写入"));
-            riskyTargets << QStringLiteral("• %1 [%2] (%3)").arg(pt.profileName, tag, databaseKindName(pt.driver));
+            riskyProfiles.insert(pt.profileId);
+            riskyTargets << QStringLiteral("• %1 [%2] (%3)").arg(
+                multiQueryTargetDisplayName(pt.profileName, pt.database, pt.schema),
+                tag, databaseKindName(pt.driver));
         }
     }
     if (!riskyTargets.isEmpty()) {
         quesail::ui::MessageDialog confirm(
             QMessageBox::Warning,
             quesail::trText(QStringLiteral("高风险多连接写入确认")),
-            quesail::trText(QStringLiteral("即将在 %1 个生产/只读授权目标上执行写入或 DDL 语句，是否继续？"))
-                .arg(riskyTargets.size()),
+            quesail::trText(QStringLiteral("即将在 %1 个连接（共 %2 个库/Schema 目标）上执行高风险写入或 DDL 语句，是否继续？"))
+                .arg(riskyProfiles.size()).arg(riskyTargets.size()),
             QMessageBox::Yes | QMessageBox::No, this);
         confirm.setInformativeText(riskyTargets.join(QLatin1Char('\n')));
         confirm.setDefaultButton(QMessageBox::No);
@@ -1069,12 +1096,10 @@ void MultiQueryPane::launchBatch(const QSet<QString> &onlyTargetIds) {
                     guard->perTargetSelect_->clear();
                     guard->diffBaselineSelect_->clear();
                     for (const auto &o : ordered) {
-                        guard->perTargetSelect_->addItem(
-                            quesail::ui::connectionListIcon(o.driver), o.profileName, o.targetId);
-                        if (o.state == MultiQueryTargetState::Succeeded) {
-                            guard->diffBaselineSelect_->addItem(
-                                quesail::ui::connectionListIcon(o.driver), o.profileName, o.targetId);
-                        }
+                        const QString display = multiQueryTargetDisplayName(o.profileName, o.database, o.schema);
+                        guard->perTargetSelect_->addItem(quesail::ui::connectionListIcon(o.driver), display, o.targetId);
+                        if (o.state == MultiQueryTargetState::Succeeded)
+                            guard->diffBaselineSelect_->addItem(quesail::ui::connectionListIcon(o.driver), display, o.targetId);
                     }
                     const int pIdx = guard->perTargetSelect_->findData(prevPerTarget);
                     if (pIdx >= 0)
@@ -1328,30 +1353,63 @@ void MultiQueryPane::applySelectedPreset() {
         perTargetTxCheck_->setChecked(p.options.perTargetTransaction);
         failFastCheck_->setChecked(p.options.failurePolicy == MultiQueryFailurePolicy::FailFast);
         concurrencySpin_->setValue(p.options.maxConcurrency);
+        perConnConcurrencySpin_->setValue(p.options.maxConcurrencyPerConnection);
+        reuseSessionCheck_->setChecked(p.options.reuseSessionPerConnection);
         rowLimitSpin_->setValue(p.options.maxRowsPerTarget);
         caseInsensitiveMergeCheck_->setChecked(p.options.caseInsensitiveColumnMerge);
         masterEditor_->setPlainText(p.masterSql);
 
-        QHash<QString, MultiQueryTargetSpec> byProfile;
+        QHash<QString, QVector<MultiQueryTargetSpec>> byProfile;
         for (const auto &t : p.targets)
-            byProfile.insert(t.profileId, t);
+            byProfile[t.profileId].push_back(t);
 
-        auto &rows = targetModel_->mutableRows();
-        for (auto &row : rows) {
-            if (byProfile.contains(row.spec.profileId)) {
-                const auto &saved = byProfile.value(row.spec.profileId);
-                row.spec.enabled = saved.enabled;
-                row.spec.database = saved.database;
-                row.spec.schema = saved.schema;
-                row.spec.allowReadOnlyWriteOverride = row.spec.readOnly && saved.allowReadOnlyWriteOverride;
-                row.spec.sqlMode = saved.sqlMode;
-                row.spec.customSql = saved.customSql;
-            } else {
-                row.spec.enabled = false;
+        QVector<MultiQueryTargetRow> restored;
+        QSet<QString> usedIds;
+        if (profiles_) {
+            for (const auto &profile : *profiles_) {
+                if (!supportsMultiQuerySql(profile.driver))
+                    continue;
+                const auto savedList = byProfile.value(profile.id);
+                if (savedList.isEmpty()) {
+                    MultiQueryTargetRow base;
+                    base.spec.targetId = profile.id;
+                    base.spec.profileId = profile.id;
+                    base.spec.profileName = profile.name;
+                    base.spec.driver = profile.driver;
+                    base.spec.environment = profile.environment;
+                    base.spec.readOnly = profile.readOnly;
+                    base.spec.database = profile.database;
+                    const auto caps = multiQueryScopeCapabilities(profile.driver);
+                    if (caps.supportsSchema)
+                        base.spec.schema = usesOracleSql(profile.driver) || profile.driver == DatabaseKind::Dameng
+                            ? profile.user.toUpper() : QString();
+                    base.spec.enabled = false;
+                    base.spec.sqlMode = MultiQuerySqlMode::AutoConvert;
+                    restored.push_back(std::move(base));
+                    usedIds.insert(profile.id);
+                    continue;
+                }
+                for (const auto &saved : savedList) {
+                    MultiQueryTargetRow row;
+                    QString tid = saved.targetId.isEmpty()
+                        ? makeMultiQueryTargetId(profile.id, saved.database, saved.schema) : saved.targetId;
+                    if (usedIds.contains(tid))
+                        tid = tid + QStringLiteral("#") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+                    usedIds.insert(tid);
+                    row.spec = saved;
+                    row.spec.targetId = tid;
+                    row.spec.profileId = profile.id;
+                    row.spec.profileName = profile.name;
+                    row.spec.driver = profile.driver;
+                    row.spec.environment = profile.environment;
+                    row.spec.readOnly = profile.readOnly;
+                    row.spec.allowReadOnlyWriteOverride = profile.readOnly && saved.allowReadOnlyWriteOverride;
+                    row.hasPrepared = false;
+                    restored.push_back(std::move(row));
+                }
             }
-            row.hasPrepared = false;
         }
-        targetModel_->notifyAllChanged();
+        targetModel_->setRows(std::move(restored));
         onSourceDialectChanged();
         updateActionStates();
         statusLabel_->setText(quesail::trText(QStringLiteral("已应用方案：%1")).arg(p.name));
@@ -1389,6 +1447,15 @@ void MultiQueryPane::updateActionStates() {
         }
     }
 
+    const int selIdx = targetRowIndexById(selectedTargetId());
+    bool canExpand = false;
+    if (selIdx >= 0) {
+        const auto caps = multiQueryScopeCapabilities(targetModel_->rows().at(selIdx).spec.driver);
+        canExpand = caps.supportsDatabase || caps.supportsSchema;
+    }
+    expandScopesButton_->setEnabled(idle && canExpand);
+    perConnConcurrencySpin_->setEnabled(idle);
+    reuseSessionCheck_->setEnabled(idle);
     runButton_->setEnabled(idle && enabledCount > 0);
     stopButton_->setEnabled(running_);
     retryFailedButton_->setEnabled(idle && hasRetryable);

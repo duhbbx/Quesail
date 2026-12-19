@@ -22,7 +22,18 @@ struct MultiBlockCtx {
   std::unordered_map<RelId, std::string> wrappedAliasByRel;
   std::unordered_map<std::string, std::string> derivedColAlias;
   int subAliasSeq = 0;
+  std::unordered_set<RelId> activeBlocks;
+  std::size_t depth = 0;
+  static constexpr std::size_t kMaxDepth = 64;
   std::string errorMsg;
+
+  static bool isBlockPeelableKind(RelKind kind) {
+    return kind == RelKind::Limit || kind == RelKind::Sort ||
+           kind == RelKind::Project || kind == RelKind::Calc ||
+           kind == RelKind::Filter || kind == RelKind::Aggregate ||
+           kind == RelKind::Window || kind == RelKind::SetOperation ||
+           kind == RelKind::RepeatUnion;
+  }
 
   static std::string derivedColKey(const ColumnRef &col) {
     return std::to_string(col.query) + ":" + std::to_string(col.table) + ":" + upperStr(col.name);
@@ -298,6 +309,10 @@ struct MultiBlockCtx {
     }
 
     // Semantic boundary fallback: wrap nested operator chain (e.g. Limit/Aggregate) as derived table.
+    if (!isBlockPeelableKind(n.kind) || activeBlocks.count(id) != 0) {
+      err = "operator requires PlanRenderer";
+      return {};
+    }
     ++leafCount;
     std::string innerErr;
     const std::string subSql = renderBlock(id, false, innerErr);
@@ -316,6 +331,24 @@ struct MultiBlockCtx {
       err = "invalid RelId";
       return {};
     }
+    if (depth >= kMaxDepth) {
+      err = "RelToSql nesting depth limit exceeded";
+      return {};
+    }
+    if (!activeBlocks.insert(blockRoot).second) {
+      err = "recursive RelId cycle requires PlanRenderer";
+      return {};
+    }
+    struct BlockGuard {
+      std::unordered_set<RelId> &set;
+      std::size_t &d;
+      RelId id;
+      ~BlockGuard() {
+        --d;
+        set.erase(id);
+      }
+    } blockGuard{activeBlocks, depth, blockRoot};
+    ++depth;
     const RelNode &topNode = nodeAt(blockRoot);
     if (!topNode.query || topNode.query > plan.program.queries.size()) {
       err = "missing query scope";
@@ -526,6 +559,12 @@ struct MultiBlockCtx {
       ~DerivedScopeGuard() { target = std::move(saved); }
     } derivedGuard(derivedColAlias);
 
+    const RelKind curKind = nodeAt(cur).kind;
+    if (cur == blockRoot && curKind != RelKind::Scan && curKind != RelKind::Join &&
+        curKind != RelKind::WorkingTableScan && curKind != RelKind::Subquery) {
+      err = "operator requires PlanRenderer";
+      return {};
+    }
     std::size_t leafCount = 0;
     const std::string fromBody = renderFromRel(cur, q, leafCount, err);
     if (fromBody.empty()) return {};
@@ -854,7 +893,7 @@ compiler::GeneratedSql renderMultiBlockRelSql(
     return decline("root relation missing query binding");
   const auto &rootQuery = plan.program.queries[rootNode.query - 1];
 
-  MultiBlockCtx ctx{plan, spec, optimizerDialectPolicy(target), {}, {}, {}, 0, {}};
+  MultiBlockCtx ctx{plan, spec, optimizerDialectPolicy(target), {}, {}, {}, 0, {}, 0, {}};
   for (const auto &cte : rootQuery.ctes) {
     if (cte.query && !cte.name.empty())
       ctx.cteNameByQuery[cte.query] = cte.name;

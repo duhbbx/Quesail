@@ -81,7 +81,7 @@ ThemeSpec makeEmergencyLightFallback() {
         "#99b1cb", "#eef4fa", "#edf2f7", "#245c99", "#3674b8", "#f4f7fa",
         "#c3cfdb", "#aa3834", "#912c29", "#b45309", "#1f7a4c", "#fde8e8",
         "#9b1c1c", "#ffedd5", "#9a3412", "#fef3c7", "#92400e", "#dcfce7",
-        "#166534", "rgba(252,253,255,0.98)", "#2878d8", "#ffffff", "#e6f1fb", "#194c79"
+        "#166534", "#fcfdff", "#2878d8", "#ffffff", "#e6f1fb", "#194c79"
     };
     s.editor = {
         "#ffffff", "#253548", "#f3f7fc", "#9ec5fe", "#102136", "#f8fafc",

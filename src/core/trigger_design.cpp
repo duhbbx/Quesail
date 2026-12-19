@@ -925,39 +925,32 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
     const auto result = run(db, sql, c);
     QHash<QString, QString> damengActions, damengComments;
     if (k == K::Dameng && !result.rows.isEmpty() && !c->load()) {
-        const auto meta = db.execute(
-            "SELECT trigger_name,trigger_type,triggering_event FROM all_triggers WHERE owner=" +
-                lit(scope, k) + " AND table_name IS NOT NULL" +
-                (table.isEmpty() ? QString{} : " AND table_name=" + lit(table, k)),
-            {4096, 1024 * 1024, 4096}, c);
-        if (meta.error.isEmpty() && !meta.cancelled) {
-            for (const auto &r : meta.rows) {
-                const QString act = formatTriggerActionText(r.value(1).toString(), r.value(2).toString());
-                if (!act.isEmpty())
-                    damengActions.insert(r.value(0).toString(), act);
+        auto collectHeader = [&](const QString &name, const QString &ddl) {
+            if (!damengActions.contains(name)) {
+                const QString act = extractTriggerActionFromDdl(ddl, false);
+                if (!act.isEmpty()) damengActions.insert(name, act);
             }
-        }
-        const auto src = db.execute(
-            "SELECT name,line,text FROM SYS.ALL_SOURCE WHERE owner=" + lit(scope, k) +
-                " AND type='TRIGGER' AND line <= 12 ORDER BY name,line",
-            {8192, 2 * 1024 * 1024, 8192}, c);
-        if (src.error.isEmpty() && !src.cancelled) {
-            QHash<QString, QString> headerByName;
-            for (const auto &r : src.rows) {
-                auto &buf = headerByName[r.value(0).toString()];
-                if (buf.size() < 1024)
-                    buf += r.value(2).toString() + QLatin1Char('\n');
+            if (!damengComments.contains(name)) {
+                const QString cmt = extractLeadingTriggerComment(ddl);
+                if (!cmt.isEmpty()) damengComments.insert(name, cmt);
             }
-            for (auto it = headerByName.cbegin(); it != headerByName.cend(); ++it) {
-                if (!damengActions.contains(it.key())) {
-                    const QString act = extractTriggerActionFromDdl(it.value(), false);
-                    if (!act.isEmpty())
-                        damengActions.insert(it.key(), act);
-                }
-                const QString cmt = extractLeadingTriggerComment(it.value());
-                if (!cmt.isEmpty())
-                    damengComments.insert(it.key(), cmt);
+        };
+        try {
+            const auto src = db.execute("SELECT name,line,text FROM SYS.ALL_SOURCE WHERE owner=" + lit(scope, k) + " AND type='TRIGGER' AND line <= 12 ORDER BY name,line", {8192, 2 * 1024 * 1024, 8192}, c);
+            if (src.error.isEmpty() && !src.cancelled) {
+                QHash<QString, QString> headerByName;
+                for (const auto &r : src.rows) { auto &buf = headerByName[r.value(0).toString()]; if (buf.size() < 1024) buf += r.value(2).toString() + QLatin1Char('\n'); }
+                for (auto it = headerByName.cbegin(); it != headerByName.cend(); ++it) collectHeader(it.key(), it.value());
             }
+        } catch (...) {}
+        bool missing = false;
+        for (const auto &r : result.rows) if (!damengActions.contains(r.value(0).toString()) || !damengComments.contains(r.value(0).toString())) { missing = true; break; }
+        if (missing && !c->load()) {
+            try {
+                const auto bodyRes = db.execute("SELECT trigger_name,trigger_body FROM SYS.ALL_TRIGGERS WHERE owner=" + lit(scope, k) + " AND table_name IS NOT NULL" + (table.isEmpty() ? QString{} : " AND table_name=" + lit(table, k)), {4096, 2 * 1024 * 1024, 4096}, c);
+                if (bodyRes.error.isEmpty() && !bodyRes.cancelled)
+                    for (const auto &r : bodyRes.rows) collectHeader(r.value(0).toString(), r.value(1).toString());
+            } catch (...) {}
         }
     }
     CatalogResult out;

@@ -1526,6 +1526,7 @@
     "分页范围无效": "Ungültiger Paginierungsbereich",
     "切换 Schema `%1` 提示：%2": "Hinweis beim Schema-Wechsel zu `%1`: %2",
     "切换当前目录": "Aktuellen Katalog wechseln",
+    "切换数据库 `%1` 失败：%2": "Wechsel zur Datenbank `%1` fehlgeschlagen: %2",
     "列名有歧义，请使用结果中的完整列名": "Spaltenname ist mehrdeutig; bitte verwenden Sie den vollständigen Spaltennamen aus den Ergebnissen",
     "列的新名称与现有名称相同": "Der neue Spaltenname stimmt mit dem vorhandenen Namen überein",
     "列缺失": "Fehlende Spalte",

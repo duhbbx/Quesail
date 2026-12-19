@@ -291,39 +291,56 @@ QString menuStyleSheet(ThemeMode mode) {
 }
 
 QLabel *makeBadgeLabel(const QString &text, const QString &kind, QWidget *parent) {
-    const auto p = themePalette(currentThemeMode());
-    QString bg = p.bgSubtle, fg = p.textSecondary, border = p.border;
-    if (kind == QLatin1String("prod") || kind == QLatin1String("danger")) {
-        bg = p.badgeProdBg;
-        fg = p.badgeProdFg;
-        border = fg;
-    } else if (kind == QLatin1String("staging")) {
-        bg = p.badgeStagingBg;
-        fg = p.badgeStagingFg;
-        border = fg;
-    } else if (kind == QLatin1String("test") || kind == QLatin1String("warning")) {
-        bg = p.badgeTestBg;
-        fg = p.badgeTestFg;
-        border = fg;
-    } else if (kind == QLatin1String("dev") || kind == QLatin1String("success")) {
-        bg = p.badgeDevBg;
-        fg = p.badgeDevFg;
-        border = fg;
-    }
     auto *label = new QLabel(text, parent);
     label->setProperty("badgeKind", kind);
-    label->setStyleSheet(QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; "
-                                        "border-radius:9px; padding:1px 8px; font-size:11px; font-weight:600; }")
-                             .arg(bg, fg, border));
+    const QPointer<QLabel> target(label);
+    bindThemeRefresh(label, [target, kind]() {
+        if (target.isNull())
+            return;
+        const auto p = themePalette(currentThemeMode());
+        QString bg = p.bgSubtle, fg = p.textSecondary, border = p.border;
+        if (kind == QLatin1String("prod") || kind == QLatin1String("danger")) {
+            bg = p.badgeProdBg;
+            fg = p.badgeProdFg;
+            border = fg;
+        } else if (kind == QLatin1String("staging")) {
+            bg = p.badgeStagingBg;
+            fg = p.badgeStagingFg;
+            border = fg;
+        } else if (kind == QLatin1String("test") || kind == QLatin1String("warning")) {
+            bg = p.badgeTestBg;
+            fg = p.badgeTestFg;
+            border = fg;
+        } else if (kind == QLatin1String("dev") || kind == QLatin1String("success")) {
+            bg = p.badgeDevBg;
+            fg = p.badgeDevFg;
+            border = fg;
+        }
+        target->setStyleSheet(QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; "
+                                             "border-radius:9px; padding:1px 8px; font-size:11px; font-weight:600; }")
+                                  .arg(bg, fg, border));
+    });
     return label;
 }
 
 void styleCardPanel(QFrame *frame, ThemeMode mode) {
     if (!frame)
         return;
-    const auto p = themePalette(mode);
     frame->setFrameShape(QFrame::StyledPanel);
     frame->setProperty("cardPanel", true);
+    if (mode == currentThemeMode()) {
+        const QPointer<QFrame> target(frame);
+        bindThemeRefresh(frame, [target]() {
+            if (target.isNull())
+                return;
+            const auto &c = activeThemeSpec().colors;
+            target->setStyleSheet(QStringLiteral("QFrame[cardPanel=\"true\"] { background:%1; border:1px solid %2; "
+                                                 "border-radius:8px; }")
+                                      .arg(c.bgSurface, c.border));
+        });
+        return;
+    }
+    const auto p = themePalette(mode);
     frame->setStyleSheet(QStringLiteral("QFrame[cardPanel=\"true\"] { background:%1; border:1px solid %2; "
                                         "border-radius:8px; }")
                              .arg(p.bgSurface, p.border));
@@ -442,6 +459,7 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         assets.css = (QStringLiteral(R"(
         QMainWindow, QDialog { background:%2; color:%7; }
         QWidget { font-family:%42; font-size:%39px; color:%7; }
+        QFrame[cardPanel="true"] { background:%3; border:1px solid %6; border-radius:8px; }
         QToolButton, QPushButton { padding:4px 9px; border:1px solid transparent; border-radius:4px; background:transparent; color:%7; }
         QToolButton:hover, QPushButton:hover { background:%5; border-color:%6; }
         QToolButton:disabled, QPushButton:disabled { color:%15; }

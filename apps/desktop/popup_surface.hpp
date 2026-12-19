@@ -6,6 +6,7 @@
 #include <QFrame>
 #include <QMenu>
 #include <QPainter>
+#include <QRegularExpression>
 
 namespace quesail::ui {
 
@@ -28,15 +29,43 @@ inline void preparePopupWindow(QWidget &widget) {
         widget.setWindowOpacity(1.0);
 }
 
+inline QColor parseThemeColor(const QString &value, const QColor &fallback) {
+    const QString trimmed = value.trimmed();
+    if (trimmed.isEmpty())
+        return fallback;
+    const QColor direct(trimmed);
+    if (direct.isValid())
+        return direct;
+    static const QRegularExpression rgbaRe(
+        QStringLiteral("^rgba?\\(\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})(?:\\s*,\\s*([0-9]*\\.?[0-9]+))?\\s*\\)$"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto m = rgbaRe.match(trimmed);
+    if (m.hasMatch()) {
+        const int r = qBound(0, m.captured(1).toInt(), 255);
+        const int g = qBound(0, m.captured(2).toInt(), 255);
+        const int b = qBound(0, m.captured(3).toInt(), 255);
+        int a = 255;
+        if (!m.captured(4).isEmpty()) {
+            bool ok = false;
+            const double af = m.captured(4).toDouble(&ok);
+            if (ok)
+                a = qBound(0, qRound(af * 255.0), 255);
+        }
+        return QColor(r, g, b, a);
+    }
+    return fallback;
+}
+
 inline void paintPopupSurface(QWidget &widget, const QString &fillOverride = {}) {
     QPainter painter(&widget);
     painter.setCompositionMode(QPainter::CompositionMode_Source);
     painter.fillRect(widget.rect(), Qt::transparent);
     painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
     painter.setRenderHint(QPainter::Antialiasing);
-    QColor fill(fillOverride.isEmpty() ? popupFillColor() : fillOverride);
+    const QColor surfaceFallback = parseThemeColor(popupFillColor(), Qt::white);
+    QColor fill = parseThemeColor(fillOverride.isEmpty() ? popupFillColor() : fillOverride, surfaceFallback);
     fill.setAlpha(255);
-    painter.setPen(QColor(popupBorderColor()));
+    painter.setPen(parseThemeColor(popupBorderColor(), Qt::gray));
     painter.setBrush(fill);
     painter.drawRoundedRect(
         QRectF(widget.rect()).adjusted(0.5, 0.5, -0.5, -0.5), popupCornerRadius,

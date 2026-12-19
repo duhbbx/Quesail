@@ -1,4 +1,6 @@
 #include "connection_controller.hpp"
+#include "components.hpp"
+#include "connection_form.hpp"
 #include "quesail/i18n.hpp"
 #include "connection_dialog.hpp"
 #include "quesail/connection_options.hpp"
@@ -6,14 +8,19 @@
 #include "quesail/profile_store.hpp"
 #include "quesail/secret_store.hpp"
 #include "quesail/ssh_session.hpp"
+#include "quick_action_icons.hpp"
 #include <QFile>
 #include <QFileInfo>
+#include <QFormLayout>
+#include <QHBoxLayout>
 #include <QInputDialog>
+#include <QLabel>
 #include "message_dialog.hpp"
 #include <QScopeGuard>
 #include <QSet>
 #include <QTimer>
 #include <QUuid>
+#include <QVBoxLayout>
 #include <algorithm>
 #include <functional>
 #include <utility>
@@ -32,6 +39,134 @@ bool unencryptedOpenSshKey(const QString &path) {
     header.fill('\0');
     return unencrypted;
 }
+}
+
+ConnectionPasswordDialog::ConnectionPasswordDialog(const quesail::ConnectionProfile &profile,
+                                                   bool allowRemember,
+                                                   QWidget *parent)
+    : quesail::ui::Dialog(parent) {
+    setObjectName(QStringLiteral("connectionPasswordDialog"));
+    setWindowTitle(quesail::trText(QStringLiteral("连接密码")));
+    setMinimumWidth(440);
+
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(20, 18, 20, 16);
+    root->setSpacing(14);
+
+    // Header: driver icon + connection name + driver/env subtitle
+    auto *header = new QHBoxLayout;
+    header->setSpacing(12);
+    auto *iconLbl = new QLabel(this);
+    iconLbl->setFixedSize(32, 32);
+    iconLbl->setPixmap(quesail::ui::connectionListIcon(profile.driver).pixmap(32, 32));
+    header->addWidget(iconLbl, 0, Qt::AlignTop);
+
+    auto *titleCol = new QVBoxLayout;
+    titleCol->setSpacing(3);
+    auto *titleLbl = new QLabel(profile.name, this);
+    titleLbl->setObjectName(QStringLiteral("connectionPasswordTitle"));
+    titleLbl->setProperty("i18nSkip", true);
+    titleLbl->setTextFormat(Qt::PlainText);
+    titleLbl->setWordWrap(true);
+    quesail::ui::applyRelativeFont(titleLbl, 3, true);
+    titleCol->addWidget(titleLbl);
+
+    auto *subRow = new QHBoxLayout;
+    subRow->setSpacing(8);
+    auto *driverLbl = new QLabel(quesail::databaseKindName(profile.driver), this);
+    driverLbl->setObjectName(QStringLiteral("muted"));
+    driverLbl->setProperty("i18nSkip", true);
+    subRow->addWidget(driverLbl);
+    if (profile.environment != quesail::ConnectionEnvironment::Unspecified) {
+        const QString envKind = profile.environment == quesail::ConnectionEnvironment::Production ? QStringLiteral("prod")
+                              : profile.environment == quesail::ConnectionEnvironment::Staging    ? QStringLiteral("staging")
+                              : profile.environment == quesail::ConnectionEnvironment::Testing    ? QStringLiteral("test")
+                                                                                                  : QStringLiteral("dev");
+        subRow->addWidget(quesail::ui::makeBadgeLabel(
+            quesail::trText(quesail::connectionEnvironmentLabel(profile.environment)), envKind, this));
+    }
+    subRow->addStretch(1);
+    titleCol->addLayout(subRow);
+    header->addLayout(titleCol, 1);
+    root->addLayout(header);
+
+    // Connection metadata card (host / port / username)
+    auto *infoCard = new QFrame(this);
+    infoCard->setObjectName(QStringLiteral("connectionPasswordInfoCard"));
+    quesail::ui::styleCardPanel(infoCard);
+    auto *form = new QFormLayout(infoCard);
+    form->setContentsMargins(14, 10, 14, 10);
+    form->setHorizontalSpacing(14);
+    form->setVerticalSpacing(6);
+    form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+
+    auto makeRow = [&](const QString &labelText, const QString &valueText, const QString &objName) {
+        auto *keyLbl = new QLabel(quesail::trText(labelText), infoCard);
+        keyLbl->setObjectName(QStringLiteral("muted"));
+        auto *valLbl = new QLabel(valueText, infoCard);
+        valLbl->setObjectName(objName);
+        valLbl->setProperty("i18nSkip", true);
+        valLbl->setTextFormat(Qt::PlainText);
+        valLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        form->addRow(keyLbl, valLbl);
+    };
+    const QString hostText = !profile.host.trimmed().isEmpty()
+        ? profile.host.trimmed()
+        : (!profile.http.url.trimmed().isEmpty() ? profile.http.url.trimmed() : QStringLiteral("-"));
+    const QString portText = profile.port > 0 ? QString::number(profile.port) : QStringLiteral("-");
+    const QString userText = !profile.user.trimmed().isEmpty() ? profile.user.trimmed() : QStringLiteral("-");
+    makeRow(QStringLiteral("主机"), hostText, QStringLiteral("connectionPasswordHost"));
+    makeRow(QStringLiteral("端口"), portText, QStringLiteral("connectionPasswordPort"));
+    makeRow(QStringLiteral("用户名"), userText, QStringLiteral("connectionPasswordUser"));
+    root->addWidget(infoCard);
+
+    // Password input
+    auto *pwCol = new QVBoxLayout;
+    pwCol->setSpacing(6);
+    auto *pwLbl = new QLabel(quesail::trText(QStringLiteral("密码")), this);
+    pwCol->addWidget(pwLbl);
+    passwordInput_ = new quesail::ui::connectionForm::PasswordInput(this);
+    passwordInput_->setObjectName(QStringLiteral("connectionPasswordInput"));
+    passwordInput_->setPlaceholderText(quesail::trText(QStringLiteral("请输入连接密码")));
+    passwordInput_->setMinimumHeight(34);
+    pwCol->addWidget(passwordInput_);
+    root->addLayout(pwCol);
+
+    // Remember password checkbox
+    rememberCheck_ = new quesail::ui::CheckBox(quesail::trText(QStringLiteral("记住密码")), this);
+    rememberCheck_->setObjectName(QStringLiteral("connectionPasswordRemember"));
+    rememberCheck_->setToolTip(quesail::trText(QStringLiteral("加密保存密码到本地工作区，并在连接设置中记住密码，下次连接无需再次输入")));
+    rememberCheck_->setChecked(allowRemember && profile.savePassword);
+    rememberCheck_->setVisible(allowRemember);
+    root->addWidget(rememberCheck_);
+
+    // Action buttons
+    auto *footer = new QHBoxLayout;
+    footer->setSpacing(8);
+    footer->addStretch(1);
+    auto *cancelBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("取消")), this);
+    cancelBtn->setAutoDefault(false);
+    auto *okBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("确定")), this);
+    okBtn->setProperty("primary", true);
+    okBtn->setDefault(true);
+    footer->addWidget(cancelBtn);
+    footer->addWidget(okBtn);
+    root->addLayout(footer);
+
+    connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
+    connect(okBtn, &QPushButton::clicked, this, &QDialog::accept);
+    connect(passwordInput_, &QLineEdit::returnPressed, this, &QDialog::accept);
+
+    quesail::ui::applyTheme(this, quesail::activeThemeSpec());
+    passwordInput_->setFocus();
+}
+
+QString ConnectionPasswordDialog::password() const {
+    return passwordInput_ ? passwordInput_->text() : QString{};
+}
+
+bool ConnectionPasswordDialog::rememberPassword() const {
+    return rememberCheck_ && rememberCheck_->isVisible() && rememberCheck_->isChecked();
 }
 
 ConnectionController::ConnectionController(
@@ -355,8 +490,53 @@ bool ConnectionController::trustSshHop(const QString &id, const QString &key) {
     return true;
 }
 
+bool ConnectionController::persistRememberedPassword(quesail::ConnectionProfile &p) {
+    if (p.id.isEmpty() || p.password.isEmpty() ||
+        !quesail::localSecretStoreAvailable() || !storePath_.endsWith(QLatin1String(".sqlite")))
+        return false;
+
+    quesail::WorkspaceProfiles updated{profiles_, workspace_.groups()};
+    auto found = std::find_if(updated.connections.begin(), updated.connections.end(),
+                              [&](const auto &entry) { return entry.id == p.id; });
+    if (found == updated.connections.end())
+        return false;
+
+    if (p.secretsLoaded) {
+        if (!p.ssh.password.isEmpty()) found->ssh.password = p.ssh.password;
+        if (!p.ssh.passphrase.isEmpty()) found->ssh.passphrase = p.ssh.passphrase;
+        if (!p.http.password.isEmpty()) found->http.password = p.http.password;
+        if (!p.http.proxyPassword.isEmpty()) found->http.proxyPassword = p.http.proxyPassword;
+        if (!p.proxy.password.isEmpty()) found->proxy.password = p.proxy.password;
+        if (!p.ssl.damengKeystorePassword.isEmpty()) found->ssl.damengKeystorePassword = p.ssl.damengKeystorePassword;
+    }
+    found->password = p.password;
+    found->savePassword = true;
+    found->credentialSource = quesail::CredentialSource::LocalEncrypted;
+    found->secretsLoaded = true;
+    found->credentialStorePath = storePath_;
+
+    try {
+        store_.saveWorkspace(updated);
+    } catch (const std::exception &error) {
+        quesail::ui::MessageDialog::warning(
+            owner_, quesail::trText(QStringLiteral("无法保存密码")), QString::fromUtf8(error.what()));
+        return false;
+    }
+
+    p.savePassword = true;
+    p.credentialSource = quesail::CredentialSource::LocalEncrypted;
+    p.secretsLoaded = true;
+    p.credentialStorePath = storePath_;
+    profiles_ = std::move(updated.connections);
+    emit credentialsPersisted(p.id);
+    emit statusChanged(quesail::trText(QStringLiteral("已加密保存「%1」的密码，下次连接无需再次输入")).arg(p.name));
+    return true;
+}
+
 bool ConnectionController::promptPassword(quesail::ConnectionProfile &p) {
     quesail::useSessionCredentialsOnly(p);
+    if (p.credentialStorePath.isEmpty())
+        p.credentialStorePath = storePath_;
     if (quesail::hasRememberedSecrets(p) && !p.secretsLoaded) {
         try {
             quesail::loadConnectionSecrets(p);
@@ -426,10 +606,14 @@ bool ConnectionController::promptPassword(quesail::ConnectionProfile &p) {
         quesail::usesExternalDatabaseAuth(p) ||
         !p.password.isEmpty())
         return true;
-    bool ok = false;
-    auto password = QInputDialog::getText(owner_, "连接密码", quesail::trText(QStringLiteral("%1 的密码")).arg(p.name),
-                                          QLineEdit::Password, {}, &ok);
-    if (ok)
-        p.password = password;
-    return ok;
+    const bool canRemember = !p.id.isEmpty() && quesail::localSecretStoreAvailable() &&
+        storePath_.endsWith(QLatin1String(".sqlite")) &&
+        std::any_of(profiles_.cbegin(), profiles_.cend(), [&](const auto &e) { return e.id == p.id; });
+    ConnectionPasswordDialog dialog(p, canRemember, owner_);
+    if (dialog.exec() != QDialog::Accepted)
+        return false;
+    p.password = dialog.password();
+    if (canRemember && dialog.rememberPassword() && !p.password.isEmpty())
+        persistRememberedPassword(p);
+    return true;
 }

@@ -12,20 +12,17 @@
 #include "quesail/sql/compiler/worker_stack.hpp"
 #include "quesail/sql_policy_guard.hpp"
 
-#include <QDir>
 #include <QElapsedTimer>
-#include <QFile>
-#include <QFileInfo>
 #include <QHash>
-#include <QJsonDocument>
-#include <QSaveFile>
 #include <QSet>
 #include <QThread>
-#include <QUuid>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <vector>
 
@@ -151,6 +148,261 @@ const QueryResult *primaryTabularResult(const MultiQueryTargetOutcome &outcome) 
             return &r;
     }
     return outcome.results.isEmpty() ? nullptr : &outcome.results.front();
+}
+
+ConnectionProfile scopedTargetProfile(const ConnectionProfile &authenticatedProfile,
+                                      const MultiQueryPreparedTarget &prepared,
+                                      const MultiQueryOptions &options) {
+    ConnectionProfile connProfile = authenticatedProfile;
+    if (!options.readOnlyGuard && prepared.readOnly && prepared.allowReadOnlyWriteOverride)
+        connProfile.readOnly = false;
+    const auto caps = multiQueryScopeCapabilities(connProfile.driver);
+    if (caps.supportsDatabase && !prepared.database.isEmpty()) {
+        if (isInterSystems(connProfile.driver)) {
+            CatalogNode scopeNode;
+            scopeNode.kind = QStringLiteral("database");
+            scopeNode.database = prepared.database;
+            connProfile = scopeDatabase(connProfile, scopeNode);
+        } else {
+            connProfile.database = prepared.database;
+        }
+    }
+    return connProfile;
+}
+
+MultiQueryTargetOutcome runMultiQueryOnSession(
+    Database *db,
+    const ConnectionProfile &connProfile,
+    const MultiQueryPreparedTarget &prepared,
+    const MultiQueryOptions &options,
+    const Cancellation &targetCancel,
+    const Cancellation &globalCancel,
+    const std::shared_ptr<std::atomic<qint64>> &sharedCachedBytes,
+    bool reusedSession,
+    bool *sessionReusableOut,
+    bool *preExecSwitchFailedOut = nullptr) {
+    if (sessionReusableOut)
+        *sessionReusableOut = false;
+    if (preExecSwitchFailedOut)
+        *preExecSwitchFailedOut = false;
+
+    MultiQueryTargetOutcome outcome;
+    outcome.targetId = prepared.targetId;
+    outcome.profileId = prepared.profileId;
+    outcome.profileName = prepared.profileName.isEmpty() ? connProfile.name : prepared.profileName;
+    outcome.driver = connProfile.driver;
+    outcome.database = prepared.database;
+    outcome.schema = prepared.schema;
+    outcome.executedSql = prepared.resolvedSql;
+
+    QElapsedTimer timer;
+    timer.start();
+    const Cancellation activeCancel =
+        targetCancel ? targetCancel : (globalCancel ? globalCancel : cancellation());
+    const auto checkCancelled = [&] {
+        if (isCancelled(targetCancel, globalCancel)) {
+            activeCancel->store(true);
+            return true;
+        }
+        return activeCancel->load();
+    };
+
+    try {
+        if (!db)
+            throw std::runtime_error(quesail::trText(QStringLiteral("无法建立数据库连接。")).toStdString());
+        if (checkCancelled()) {
+            outcome.state = MultiQueryTargetState::Cancelled;
+            outcome.elapsedMs = timer.elapsed();
+            return outcome;
+        }
+
+        const auto caps = multiQueryScopeCapabilities(connProfile.driver);
+        if (reusedSession && caps.supportsDatabase && !prepared.database.isEmpty() &&
+            supportsMultiQueryInSessionDatabaseSwitch(connProfile.driver)) {
+            const QString useSql = QStringLiteral("USE %1").arg(quoteIdentifier(prepared.database, connProfile.driver));
+            QueryLimits switchLimits;
+            switchLimits.maxRows = 1;
+            switchLimits.maxBytes = 64 * 1024;
+            switchLimits.maxCellBytes = 4 * 1024;
+            const QueryResult swRes = db->execute(useSql, switchLimits, activeCancel);
+            if (swRes.cancelled || checkCancelled()) {
+                outcome.state = MultiQueryTargetState::Cancelled;
+                outcome.error = swRes.error.isEmpty()
+                    ? quesail::trText(QStringLiteral("执行已取消。"))
+                    : swRes.error;
+                outcome.elapsedMs = timer.elapsed();
+                return outcome;
+            }
+            if (!swRes.error.isEmpty()) {
+                if (preExecSwitchFailedOut)
+                    *preExecSwitchFailedOut = true;
+                outcome.state = MultiQueryTargetState::Failed;
+                outcome.error = quesail::trText(QStringLiteral("切换数据库 `%1` 失败：%2"))
+                                    .arg(prepared.database, swRes.error);
+                outcome.elapsedMs = timer.elapsed();
+                return outcome;
+            }
+        }
+
+        if (caps.supportsSchema && !prepared.schema.isEmpty()) {
+            try {
+                db->setQuerySchema(prepared.schema, activeCancel);
+            } catch (const std::exception &schemaErr) {
+                if (reusedSession && preExecSwitchFailedOut) {
+                    *preExecSwitchFailedOut = true;
+                    outcome.state = MultiQueryTargetState::Failed;
+                    outcome.error = QString::fromUtf8(schemaErr.what());
+                    outcome.elapsedMs = timer.elapsed();
+                    return outcome;
+                }
+                outcome.warnings << quesail::trText(QStringLiteral("切换 Schema `%1` 提示：%2"))
+                                        .arg(prepared.schema, QString::fromUtf8(schemaErr.what()));
+            }
+        }
+
+        bool txActive = false;
+        bool txFailed = false;
+        if (options.perTargetTransaction) {
+            try {
+                db->setAutoCommit(false);
+                db->transaction(TransactionAction::Begin, activeCancel);
+                txActive = true;
+            } catch (const std::exception &txErr) {
+                outcome.warnings << quesail::trText(QStringLiteral("开启单目标事务未生效（将按驱动默认模式执行）：%1"))
+                                        .arg(QString::fromUtf8(txErr.what()));
+            }
+        }
+
+        const QByteArray bytes = prepared.resolvedSql.toUtf8();
+        const sql::Dialect lexDialect = scriptDialect(connProfile.driver, connProfile.iotdbTable);
+        const auto spans = sql::splitStatements(
+            std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())),
+            lexDialect);
+
+        QStringList statements;
+        statements.reserve(static_cast<int>(spans.size()));
+        for (const auto &span : spans) {
+            const auto src = sql::statementSource(
+                std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())),
+                span, lexDialect);
+            const QString stmt = QString::fromUtf8(src.data(), static_cast<int>(src.size())).trimmed();
+            if (!stmt.isEmpty())
+                statements << stmt;
+        }
+        if (statements.isEmpty() && !prepared.resolvedSql.trimmed().isEmpty())
+            statements << prepared.resolvedSql.trimmed();
+
+        const int rowLimit = qBound(1, options.maxRowsPerTarget, 100000);
+        const qint64 memoryBudget = qMax<qint64>(1024 * 1024, options.maxTotalCachedBytes);
+        QueryLimits limits;
+        limits.maxRows = rowLimit;
+        limits.maxBytes = memoryBudget;
+        limits.maxCellBytes = 64 * 1024;
+
+        bool failed = false;
+        for (int i = 0; i < statements.size(); ++i) {
+            if (checkCancelled()) {
+                outcome.state = MultiQueryTargetState::Cancelled;
+                break;
+            }
+
+            QueryResult res = db->execute(statements.at(i), limits, activeCancel);
+            if (res.cancelled || checkCancelled()) {
+                outcome.state = MultiQueryTargetState::Cancelled;
+                outcome.error = res.error.isEmpty()
+                    ? quesail::trText(QStringLiteral("执行已取消。"))
+                    : res.error;
+                failed = true;
+                break;
+            }
+
+            if (!res.error.isEmpty()) {
+                outcome.state = MultiQueryTargetState::Failed;
+                outcome.error = quesail::trText(QStringLiteral("第 %1 条语句执行失败：%2"))
+                                    .arg(i + 1)
+                                    .arg(res.error);
+                failed = true;
+                break;
+            }
+
+            const auto appendBoundedResult = [&](QueryResult &itemRes) {
+                if (itemRes.truncated)
+                    outcome.truncatedByLimit = true;
+                qint64 resBytes = estimateQueryResultBytes(itemRes);
+                if (sharedCachedBytes) {
+                    const qint64 current = sharedCachedBytes->load();
+                    if (current + resBytes > memoryBudget && !itemRes.rows.isEmpty()) {
+                        const qint64 remaining = qMax<qint64>(0, memoryBudget - current);
+                        const qint64 avgRow = qMax<qint64>(64, resBytes / qMax(1, itemRes.rows.size()));
+                        const int keepRows = static_cast<int>(qMin<qint64>(itemRes.rows.size(), remaining / avgRow));
+                        if (keepRows < itemRes.rows.size()) {
+                            itemRes.rows.resize(qMax(0, keepRows));
+                            itemRes.truncated = true;
+                            outcome.truncatedByMemoryBudget = true;
+                        }
+                        resBytes = estimateQueryResultBytes(itemRes);
+                    }
+                    sharedCachedBytes->fetch_add(resBytes);
+                }
+                itemRes.cachedBytes = resBytes;
+                outcome.cachedBytes += resBytes;
+                outcome.affectedRows += qMax<qint64>(0, itemRes.affectedRows);
+                outcome.totalRows += itemRes.rows.size();
+                outcome.results.push_back(itemRes);
+            };
+
+            auto extraResults = res.moreResults;
+            res.moreResults.clear();
+            appendBoundedResult(res);
+            for (auto &extra : extraResults)
+                appendBoundedResult(extra);
+
+            ++outcome.executedStatements;
+        }
+
+        if (txActive) {
+            try {
+                if (failed || outcome.state == MultiQueryTargetState::Cancelled) {
+                    db->transaction(TransactionAction::Rollback, cancellation());
+                    outcome.warnings << quesail::trText(QStringLiteral("当前目标事务已回滚。"));
+                } else {
+                    db->transaction(TransactionAction::Commit, cancellation());
+                }
+                db->setAutoCommit(true);
+            } catch (const std::exception &txEndErr) {
+                txFailed = true;
+                outcome.warnings << quesail::trText(QStringLiteral("结束事务提示：%1"))
+                                        .arg(QString::fromUtf8(txEndErr.what()));
+            }
+        }
+
+        if (!failed && outcome.state != MultiQueryTargetState::Cancelled)
+            outcome.state = MultiQueryTargetState::Succeeded;
+        if (outcome.truncatedByMemoryBudget) {
+            outcome.warnings << quesail::trText(QStringLiteral("批次总结果缓存已达到内存上限（%1 MB），部分行已截断。"))
+                                    .arg(memoryBudget / (1024 * 1024));
+        }
+        if (sessionReusableOut) {
+            *sessionReusableOut = db->healthy() && !failed && !txFailed &&
+                outcome.state == MultiQueryTargetState::Succeeded &&
+                !isCancelled(targetCancel, globalCancel);
+        }
+    } catch (const std::exception &ex) {
+        if (reusedSession && outcome.executedStatements == 0 && preExecSwitchFailedOut)
+            *preExecSwitchFailedOut = true;
+        outcome.state = isCancelled(targetCancel, globalCancel)
+            ? MultiQueryTargetState::Cancelled
+            : MultiQueryTargetState::Failed;
+        outcome.error = QString::fromUtf8(ex.what());
+    } catch (...) {
+        if (reusedSession && outcome.executedStatements == 0 && preExecSwitchFailedOut)
+            *preExecSwitchFailedOut = true;
+        outcome.state = MultiQueryTargetState::Failed;
+        outcome.error = quesail::trText(QStringLiteral("执行目标时发生未知异常。"));
+    }
+
+    outcome.elapsedMs = timer.elapsed();
+    return outcome;
 }
 
 } // namespace
@@ -470,206 +722,66 @@ MultiQueryTargetOutcome executeMultiQueryTarget(
     const Cancellation &globalCancel,
     const std::shared_ptr<std::atomic<qint64>> &sharedCachedBytes) {
 
-    MultiQueryTargetOutcome outcome;
-    outcome.targetId = prepared.targetId;
-    outcome.profileId = prepared.profileId;
-    outcome.profileName = prepared.profileName.isEmpty() ? authenticatedProfile.name : prepared.profileName;
-    outcome.driver = authenticatedProfile.driver;
-    outcome.database = prepared.database;
-    outcome.schema = prepared.schema;
-    outcome.executedSql = prepared.resolvedSql;
-
     if (prepared.blocked) {
+        MultiQueryTargetOutcome outcome;
+        outcome.targetId = prepared.targetId;
+        outcome.profileId = prepared.profileId;
+        outcome.profileName = prepared.profileName.isEmpty() ? authenticatedProfile.name : prepared.profileName;
+        outcome.driver = authenticatedProfile.driver;
+        outcome.database = prepared.database;
+        outcome.schema = prepared.schema;
+        outcome.executedSql = prepared.resolvedSql;
         outcome.state = MultiQueryTargetState::Skipped;
         outcome.error = prepared.blockedReason;
         return outcome;
     }
 
     if (isCancelled(targetCancel, globalCancel)) {
+        MultiQueryTargetOutcome outcome;
+        outcome.targetId = prepared.targetId;
+        outcome.profileId = prepared.profileId;
+        outcome.profileName = prepared.profileName.isEmpty() ? authenticatedProfile.name : prepared.profileName;
+        outcome.driver = authenticatedProfile.driver;
+        outcome.database = prepared.database;
+        outcome.schema = prepared.schema;
+        outcome.executedSql = prepared.resolvedSql;
         outcome.state = MultiQueryTargetState::Cancelled;
         outcome.error = quesail::trText(QStringLiteral("执行前已取消。"));
         return outcome;
     }
 
-    QElapsedTimer timer;
-    timer.start();
-    const Cancellation activeCancel =
-        targetCancel ? targetCancel : (globalCancel ? globalCancel : cancellation());
-    const auto checkCancelled = [&] {
-        if (isCancelled(targetCancel, globalCancel)) {
-            activeCancel->store(true);
-            return true;
-        }
-        return activeCancel->load();
-    };
-
     try {
-        ConnectionProfile connProfile = authenticatedProfile;
-        if (!options.readOnlyGuard && prepared.readOnly && prepared.allowReadOnlyWriteOverride)
-            connProfile.readOnly = false;
-        const auto caps = multiQueryScopeCapabilities(connProfile.driver);
-        if (caps.supportsDatabase && !prepared.database.isEmpty()) {
-            if (isInterSystems(connProfile.driver)) {
-                CatalogNode scopeNode;
-                scopeNode.kind = QStringLiteral("database");
-                scopeNode.database = prepared.database;
-                connProfile = scopeDatabase(connProfile, scopeNode);
-            } else {
-                connProfile.database = prepared.database;
-            }
-        }
-
+        const ConnectionProfile connProfile = scopedTargetProfile(authenticatedProfile, prepared, options);
         auto db = connectDatabase(connProfile);
-        if (!db)
-            throw std::runtime_error(quesail::trText(QStringLiteral("无法建立数据库连接。")).toStdString());
-
-        if (checkCancelled()) {
-            outcome.state = MultiQueryTargetState::Cancelled;
-            outcome.elapsedMs = timer.elapsed();
-            return outcome;
-        }
-
-        if (caps.supportsSchema && !prepared.schema.isEmpty()) {
-            try {
-                db->setQuerySchema(prepared.schema, activeCancel);
-            } catch (const std::exception &schemaErr) {
-                outcome.warnings << quesail::trText(QStringLiteral("切换 Schema `%1` 提示：%2"))
-                                        .arg(prepared.schema, QString::fromUtf8(schemaErr.what()));
-            }
-        }
-
-        bool txActive = false;
-        if (options.perTargetTransaction) {
-            try {
-                db->setAutoCommit(false);
-                db->transaction(TransactionAction::Begin, activeCancel);
-                txActive = true;
-            } catch (const std::exception &txErr) {
-                outcome.warnings << quesail::trText(QStringLiteral("开启单目标事务未生效（将按驱动默认模式执行）：%1"))
-                                        .arg(QString::fromUtf8(txErr.what()));
-            }
-        }
-
-        const QByteArray bytes = prepared.resolvedSql.toUtf8();
-        const sql::Dialect lexDialect = scriptDialect(connProfile.driver, connProfile.iotdbTable);
-        const auto spans = sql::splitStatements(
-            std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())),
-            lexDialect);
-
-        QStringList statements;
-        statements.reserve(static_cast<int>(spans.size()));
-        for (const auto &span : spans) {
-            const auto src = sql::statementSource(
-                std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())),
-                span, lexDialect);
-            const QString stmt = QString::fromUtf8(src.data(), static_cast<int>(src.size())).trimmed();
-            if (!stmt.isEmpty())
-                statements << stmt;
-        }
-        if (statements.isEmpty() && !prepared.resolvedSql.trimmed().isEmpty())
-            statements << prepared.resolvedSql.trimmed();
-
-        const int rowLimit = qBound(1, options.maxRowsPerTarget, 100000);
-        const qint64 memoryBudget = qMax<qint64>(1024 * 1024, options.maxTotalCachedBytes);
-        QueryLimits limits;
-        limits.maxRows = rowLimit;
-        limits.maxBytes = memoryBudget;
-        limits.maxCellBytes = 64 * 1024;
-
-        bool failed = false;
-        for (int i = 0; i < statements.size(); ++i) {
-            if (checkCancelled()) {
-                outcome.state = MultiQueryTargetState::Cancelled;
-                break;
-            }
-
-            QueryResult res = db->execute(statements.at(i), limits, activeCancel);
-            if (res.cancelled || checkCancelled()) {
-                outcome.state = MultiQueryTargetState::Cancelled;
-                outcome.error = res.error.isEmpty()
-                    ? quesail::trText(QStringLiteral("执行已取消。"))
-                    : res.error;
-                failed = true;
-                break;
-            }
-
-            if (!res.error.isEmpty()) {
-                outcome.state = MultiQueryTargetState::Failed;
-                outcome.error = quesail::trText(QStringLiteral("第 %1 条语句执行失败：%2"))
-                                    .arg(i + 1)
-                                    .arg(res.error);
-                failed = true;
-                break;
-            }
-
-            const auto appendBoundedResult = [&](QueryResult &itemRes) {
-                if (itemRes.truncated)
-                    outcome.truncatedByLimit = true;
-                qint64 resBytes = estimateQueryResultBytes(itemRes);
-                if (sharedCachedBytes) {
-                    const qint64 current = sharedCachedBytes->load();
-                    if (current + resBytes > memoryBudget && !itemRes.rows.isEmpty()) {
-                        const qint64 remaining = qMax<qint64>(0, memoryBudget - current);
-                        const qint64 avgRow = qMax<qint64>(64, resBytes / qMax(1, itemRes.rows.size()));
-                        const int keepRows = static_cast<int>(qMin<qint64>(itemRes.rows.size(), remaining / avgRow));
-                        if (keepRows < itemRes.rows.size()) {
-                            itemRes.rows.resize(qMax(0, keepRows));
-                            itemRes.truncated = true;
-                            outcome.truncatedByMemoryBudget = true;
-                        }
-                        resBytes = estimateQueryResultBytes(itemRes);
-                    }
-                    sharedCachedBytes->fetch_add(resBytes);
-                }
-                itemRes.cachedBytes = resBytes;
-                outcome.cachedBytes += resBytes;
-                outcome.affectedRows += qMax<qint64>(0, itemRes.affectedRows);
-                outcome.totalRows += itemRes.rows.size();
-                outcome.results.push_back(itemRes);
-            };
-
-            auto extraResults = res.moreResults;
-            res.moreResults.clear();
-            appendBoundedResult(res);
-            for (auto &extra : extraResults)
-                appendBoundedResult(extra);
-
-            ++outcome.executedStatements;
-        }
-
-        if (txActive) {
-            try {
-                if (failed || outcome.state == MultiQueryTargetState::Cancelled) {
-                    db->transaction(TransactionAction::Rollback, cancellation());
-                    outcome.warnings << quesail::trText(QStringLiteral("当前目标事务已回滚。"));
-                } else {
-                    db->transaction(TransactionAction::Commit, cancellation());
-                }
-                db->setAutoCommit(true);
-            } catch (const std::exception &txEndErr) {
-                outcome.warnings << quesail::trText(QStringLiteral("结束事务提示：%1"))
-                                        .arg(QString::fromUtf8(txEndErr.what()));
-            }
-        }
-
-        if (!failed && outcome.state != MultiQueryTargetState::Cancelled)
-            outcome.state = MultiQueryTargetState::Succeeded;
-        if (outcome.truncatedByMemoryBudget) {
-            outcome.warnings << quesail::trText(QStringLiteral("批次总结果缓存已达到内存上限（%1 MB），部分行已截断。"))
-                                    .arg(memoryBudget / (1024 * 1024));
-        }
+        return runMultiQueryOnSession(
+            db.get(), connProfile, prepared, options, targetCancel, globalCancel, sharedCachedBytes, false, nullptr);
     } catch (const std::exception &ex) {
+        MultiQueryTargetOutcome outcome;
+        outcome.targetId = prepared.targetId;
+        outcome.profileId = prepared.profileId;
+        outcome.profileName = prepared.profileName.isEmpty() ? authenticatedProfile.name : prepared.profileName;
+        outcome.driver = authenticatedProfile.driver;
+        outcome.database = prepared.database;
+        outcome.schema = prepared.schema;
+        outcome.executedSql = prepared.resolvedSql;
         outcome.state = isCancelled(targetCancel, globalCancel)
             ? MultiQueryTargetState::Cancelled
             : MultiQueryTargetState::Failed;
         outcome.error = QString::fromUtf8(ex.what());
+        return outcome;
     } catch (...) {
+        MultiQueryTargetOutcome outcome;
+        outcome.targetId = prepared.targetId;
+        outcome.profileId = prepared.profileId;
+        outcome.profileName = prepared.profileName.isEmpty() ? authenticatedProfile.name : prepared.profileName;
+        outcome.driver = authenticatedProfile.driver;
+        outcome.database = prepared.database;
+        outcome.schema = prepared.schema;
+        outcome.executedSql = prepared.resolvedSql;
         outcome.state = MultiQueryTargetState::Failed;
         outcome.error = quesail::trText(QStringLiteral("执行目标时发生未知异常。"));
+        return outcome;
     }
-
-    outcome.elapsedMs = timer.elapsed();
-    return outcome;
 }
 
 QVector<MultiQueryTargetOutcome> executeMultiQueryBatch(
@@ -693,9 +805,20 @@ QVector<MultiQueryTargetOutcome> executeMultiQueryBatch(
 
     const auto sharedCachedBytes = std::make_shared<std::atomic<qint64>>(0);
     const Cancellation effectiveGlobalCancel = globalCancel ? globalCancel : cancellation();
-    std::atomic<int> nextIndex{0};
-
     const int maxWorkers = qBound(1, qMin(options.maxConcurrency, count), 16);
+    const int perConnCap = qBound(1, options.maxConcurrencyPerConnection, maxWorkers);
+
+    std::mutex schedMutex;
+    std::condition_variable schedCv;
+    QVector<int> pending;
+    pending.reserve(count);
+    for (int i = 0; i < count; ++i)
+        pending.push_back(i);
+    QHash<QString, int> activeByProfile;
+    int totalActive = 0;
+
+    std::mutex poolMutex;
+    std::map<QString, std::vector<std::unique_ptr<Database>>> idleSessions;
 
     class BatchWorkerThread final : public QThread {
     public:
@@ -708,76 +831,163 @@ QVector<MultiQueryTargetOutcome> executeMultiQueryBatch(
         std::function<void()> fn_;
     };
 
+    const auto finalizeImmediate = [&](int idx, MultiQueryTargetState state, const QString &errText) {
+        const auto &prepared = plan.targets.at(idx);
+        MultiQueryTargetOutcome item;
+        item.targetId = prepared.targetId;
+        item.profileId = prepared.profileId;
+        item.profileName = prepared.profileName;
+        item.driver = prepared.driver;
+        item.database = prepared.database;
+        item.schema = prepared.schema;
+        item.executedSql = prepared.resolvedSql;
+        item.state = state;
+        item.error = errText;
+        outcomes[idx] = item;
+        if (onStateChanged)
+            onStateChanged(prepared.targetId, state);
+        if (onTargetCompleted)
+            onTargetCompleted(item);
+    };
+
     const auto runWorker = [&] {
         for (;;) {
-            const int idx = nextIndex.fetch_add(1);
-            if (idx >= count)
-                break;
+            int idx = -1;
+            bool immediateDone = false;
+            QString heldProfileId;
+
+            {
+                std::unique_lock<std::mutex> lock(schedMutex);
+                for (;;) {
+                    if (pending.isEmpty())
+                        return;
+                    // Fast-finalize blocked, cancelled, or unauthenticated entries without taking a slot.
+                    for (int p = 0; p < pending.size(); ++p) {
+                        const int cand = pending.at(p);
+                        const auto &prepared = plan.targets.at(cand);
+                        const Cancellation tc =
+                            cand < perTargetCancellations.size() ? perTargetCancellations.at(cand) : Cancellation{};
+                        if (prepared.blocked || isCancelled(tc, effectiveGlobalCancel) ||
+                            !profileMap.contains(prepared.profileId)) {
+                            idx = cand;
+                            pending.removeAt(p);
+                            immediateDone = true;
+                            break;
+                        }
+                        if (activeByProfile.value(prepared.profileId) < perConnCap) {
+                            idx = cand;
+                            pending.removeAt(p);
+                            heldProfileId = prepared.profileId;
+                            activeByProfile[heldProfileId] = activeByProfile.value(heldProfileId) + 1;
+                            ++totalActive;
+                            break;
+                        }
+                    }
+                    if (idx >= 0)
+                        break;
+                    if (totalActive == 0) {
+                        idx = pending.takeFirst();
+                        heldProfileId = plan.targets.at(idx).profileId;
+                        activeByProfile[heldProfileId] = activeByProfile.value(heldProfileId) + 1;
+                        ++totalActive;
+                        break;
+                    }
+                    schedCv.wait(lock);
+                }
+            }
 
             const auto &prepared = plan.targets.at(idx);
             const Cancellation targetCancel =
                 idx < perTargetCancellations.size() ? perTargetCancellations.at(idx) : Cancellation{};
 
-            if (prepared.blocked) {
-                MultiQueryTargetOutcome blockedOutcome;
-                blockedOutcome.targetId = prepared.targetId;
-                blockedOutcome.profileId = prepared.profileId;
-                blockedOutcome.profileName = prepared.profileName;
-                blockedOutcome.driver = prepared.driver;
-                blockedOutcome.database = prepared.database;
-                blockedOutcome.schema = prepared.schema;
-                blockedOutcome.executedSql = prepared.resolvedSql;
-                blockedOutcome.state = MultiQueryTargetState::Skipped;
-                blockedOutcome.error = prepared.blockedReason;
-                outcomes[idx] = blockedOutcome;
-                if (onStateChanged)
-                    onStateChanged(prepared.targetId, MultiQueryTargetState::Skipped);
-                if (onTargetCompleted)
-                    onTargetCompleted(blockedOutcome);
-                continue;
-            }
-
-            if (isCancelled(targetCancel, effectiveGlobalCancel)) {
-                MultiQueryTargetOutcome cancelledOutcome;
-                cancelledOutcome.targetId = prepared.targetId;
-                cancelledOutcome.profileId = prepared.profileId;
-                cancelledOutcome.profileName = prepared.profileName;
-                cancelledOutcome.driver = prepared.driver;
-                cancelledOutcome.database = prepared.database;
-                cancelledOutcome.schema = prepared.schema;
-                cancelledOutcome.executedSql = prepared.resolvedSql;
-                cancelledOutcome.state = MultiQueryTargetState::Cancelled;
-                cancelledOutcome.error = quesail::trText(QStringLiteral("已取消或跳过。"));
-                outcomes[idx] = cancelledOutcome;
-                if (onStateChanged)
-                    onStateChanged(prepared.targetId, MultiQueryTargetState::Cancelled);
-                if (onTargetCompleted)
-                    onTargetCompleted(cancelledOutcome);
-                continue;
-            }
-
-            const auto profIt = profileMap.constFind(prepared.profileId);
-            if (profIt == profileMap.cend()) {
-                MultiQueryTargetOutcome missingProfile;
-                missingProfile.targetId = prepared.targetId;
-                missingProfile.profileId = prepared.profileId;
-                missingProfile.profileName = prepared.profileName;
-                missingProfile.driver = prepared.driver;
-                missingProfile.state = MultiQueryTargetState::Skipped;
-                missingProfile.error = quesail::trText(QStringLiteral("未找到连接配置或未完成认证，已跳过。"));
-                outcomes[idx] = missingProfile;
-                if (onStateChanged)
-                    onStateChanged(prepared.targetId, MultiQueryTargetState::Skipped);
-                if (onTargetCompleted)
-                    onTargetCompleted(missingProfile);
+            if (immediateDone) {
+                if (prepared.blocked)
+                    finalizeImmediate(idx, MultiQueryTargetState::Skipped, prepared.blockedReason);
+                else if (isCancelled(targetCancel, effectiveGlobalCancel))
+                    finalizeImmediate(idx, MultiQueryTargetState::Cancelled,
+                                      quesail::trText(QStringLiteral("已取消或跳过。")));
+                else
+                    finalizeImmediate(idx, MultiQueryTargetState::Skipped,
+                                      quesail::trText(QStringLiteral("未找到连接配置或未完成认证，已跳过。")));
                 continue;
             }
 
             if (onStateChanged)
                 onStateChanged(prepared.targetId, MultiQueryTargetState::Running);
 
-            MultiQueryTargetOutcome outcome = executeMultiQueryTarget(
-                profIt.value(), prepared, options, targetCancel, effectiveGlobalCancel, sharedCachedBytes);
+            MultiQueryTargetOutcome outcome;
+            const auto &authProfile = profileMap.value(prepared.profileId);
+            const QString reuseKey = multiQuerySessionReuseKey(authProfile, prepared, options);
+            std::unique_ptr<Database> pooledDb;
+            if (!reuseKey.isEmpty()) {
+                std::lock_guard<std::mutex> pLock(poolMutex);
+                auto it = idleSessions.find(reuseKey);
+                while (it != idleSessions.end() && !it->second.empty()) {
+                    auto cand = std::move(it->second.back());
+                    it->second.pop_back();
+                    if (cand && cand->healthy()) {
+                        pooledDb = std::move(cand);
+                        break;
+                    }
+                }
+            }
+
+            bool reusable = false;
+            bool switchFailed = false;
+            const ConnectionProfile connProfile = scopedTargetProfile(authProfile, prepared, options);
+            try {
+                if (pooledDb) {
+                    outcome = runMultiQueryOnSession(
+                        pooledDb.get(), connProfile, prepared, options, targetCancel,
+                        effectiveGlobalCancel, sharedCachedBytes, true, &reusable, &switchFailed);
+                    if (switchFailed && !isCancelled(targetCancel, effectiveGlobalCancel)) {
+                        pooledDb.reset();
+                        auto freshDb = connectDatabase(connProfile);
+                        outcome = runMultiQueryOnSession(
+                            freshDb.get(), connProfile, prepared, options, targetCancel,
+                            effectiveGlobalCancel, sharedCachedBytes, false, &reusable, nullptr);
+                        pooledDb = std::move(freshDb);
+                    }
+                } else {
+                    auto freshDb = connectDatabase(connProfile);
+                    outcome = runMultiQueryOnSession(
+                        freshDb.get(), connProfile, prepared, options, targetCancel,
+                        effectiveGlobalCancel, sharedCachedBytes, false, &reusable, nullptr);
+                    pooledDb = std::move(freshDb);
+                }
+            } catch (const std::exception &ex) {
+                outcome.targetId = prepared.targetId;
+                outcome.profileId = prepared.profileId;
+                outcome.profileName = prepared.profileName;
+                outcome.driver = authProfile.driver;
+                outcome.database = prepared.database;
+                outcome.schema = prepared.schema;
+                outcome.executedSql = prepared.resolvedSql;
+                outcome.state = isCancelled(targetCancel, effectiveGlobalCancel)
+                    ? MultiQueryTargetState::Cancelled
+                    : MultiQueryTargetState::Failed;
+                outcome.error = QString::fromUtf8(ex.what());
+                reusable = false;
+            } catch (...) {
+                outcome.targetId = prepared.targetId;
+                outcome.profileId = prepared.profileId;
+                outcome.profileName = prepared.profileName;
+                outcome.driver = authProfile.driver;
+                outcome.database = prepared.database;
+                outcome.schema = prepared.schema;
+                outcome.executedSql = prepared.resolvedSql;
+                outcome.state = MultiQueryTargetState::Failed;
+                outcome.error = quesail::trText(QStringLiteral("执行目标时发生未知异常。"));
+                reusable = false;
+            }
+
+            if (reusable && pooledDb && !reuseKey.isEmpty()) {
+                std::lock_guard<std::mutex> pLock(poolMutex);
+                idleSessions[reuseKey].push_back(std::move(pooledDb));
+            } else {
+                pooledDb.reset();
+            }
+
             outcomes[idx] = outcome;
 
             if (options.failurePolicy == MultiQueryFailurePolicy::FailFast &&
@@ -788,6 +998,17 @@ QVector<MultiQueryTargetOutcome> executeMultiQueryBatch(
                         c->store(true);
                 }
             }
+
+            {
+                std::lock_guard<std::mutex> lock(schedMutex);
+                const int remain = activeByProfile.value(heldProfileId) - 1;
+                if (remain <= 0)
+                    activeByProfile.remove(heldProfileId);
+                else
+                    activeByProfile[heldProfileId] = remain;
+                --totalActive;
+            }
+            schedCv.notify_all();
 
             if (onStateChanged)
                 onStateChanged(prepared.targetId, outcome.state);
@@ -924,7 +1145,8 @@ MultiQueryDiffSummary buildMultiQueryDiff(const QVector<MultiQueryTargetOutcome>
 
     summary.valid = true;
     summary.baselineTargetId = baseline->targetId;
-    summary.baselineName = baseline->profileName;
+    summary.baselineName = multiQueryTargetDisplayName(
+        baseline->profileName, baseline->database, baseline->schema);
 
     const auto keyOf = [caseInsensitiveColumns](const QString &col) {
         return caseInsensitiveColumns ? col.toCaseFolded() : col;
@@ -944,6 +1166,8 @@ MultiQueryDiffSummary buildMultiQueryDiff(const QVector<MultiQueryTargetOutcome>
         item.targetId = o.targetId;
         item.profileName = o.profileName;
         item.driver = o.driver;
+        item.database = o.database;
+        item.schema = o.schema;
         item.isBaseline = (o.targetId == baseline->targetId);
         item.baselineRows = baselineRes->rows.size();
 
@@ -1115,7 +1339,7 @@ QVector<XlsxSheetData> buildMultiQueryXlsxSheets(const QVector<MultiQueryTargetO
             quesail::trText(QStringLiteral("NULL/空串差异"))};
         for (const auto &t : diffSummary.targets) {
             diffSheet.rows.push_back({
-                t.profileName,
+                multiQueryTargetDisplayName(t.profileName, t.database, t.schema),
                 databaseKindName(t.driver),
                 t.statusNote,
                 t.baselineRows,
@@ -1133,161 +1357,14 @@ QVector<XlsxSheetData> buildMultiQueryXlsxSheets(const QVector<MultiQueryTargetO
         if (!res || res->columns.isEmpty())
             continue;
         XlsxSheetData targetSheet;
-        targetSheet.name = sanitizeXlsxSheetName(o.profileName, usedLower);
+        targetSheet.name = sanitizeXlsxSheetName(
+            multiQueryTargetDisplayName(o.profileName, o.database, o.schema), usedLower);
         targetSheet.columns = res->columns;
         targetSheet.rows = res->rows;
         sheets.push_back(std::move(targetSheet));
     }
 
     return sheets;
-}
-
-QJsonObject serializeMultiQueryPreset(const MultiQueryPreset &preset) {
-    QJsonObject optObj;
-    optObj.insert(QStringLiteral("sourceDialect"), databaseKindKey(preset.options.sourceDialect));
-    optObj.insert(QStringLiteral("autoConvertHeterogeneous"), preset.options.autoConvertHeterogeneous);
-    optObj.insert(QStringLiteral("readOnlyGuard"), preset.options.readOnlyGuard);
-    optObj.insert(QStringLiteral("allowDegradedConversion"), preset.options.allowDegradedConversion);
-    optObj.insert(QStringLiteral("perTargetTransaction"), preset.options.perTargetTransaction);
-    optObj.insert(QStringLiteral("failurePolicy"),
-                  preset.options.failurePolicy == MultiQueryFailurePolicy::FailFast
-                      ? QStringLiteral("fail_fast")
-                      : QStringLiteral("continue"));
-    optObj.insert(QStringLiteral("maxConcurrency"), preset.options.maxConcurrency);
-    optObj.insert(QStringLiteral("maxRowsPerTarget"), preset.options.maxRowsPerTarget);
-    optObj.insert(QStringLiteral("caseInsensitiveColumnMerge"), preset.options.caseInsensitiveColumnMerge);
-
-    QJsonArray targetArray;
-    for (const auto &t : preset.targets) {
-        QJsonObject obj;
-        obj.insert(QStringLiteral("targetId"), t.targetId);
-        obj.insert(QStringLiteral("profileId"), t.profileId);
-        obj.insert(QStringLiteral("profileName"), t.profileName);
-        obj.insert(QStringLiteral("driver"), databaseKindKey(t.driver));
-        obj.insert(QStringLiteral("database"), t.database);
-        obj.insert(QStringLiteral("schema"), t.schema);
-        obj.insert(QStringLiteral("enabled"), t.enabled);
-        obj.insert(QStringLiteral("allowReadOnlyWriteOverride"), t.allowReadOnlyWriteOverride);
-        obj.insert(QStringLiteral("sqlMode"), static_cast<int>(t.sqlMode));
-        obj.insert(QStringLiteral("customSql"), t.customSql);
-        obj.insert(QStringLiteral("timeoutMs"), t.timeoutMs);
-        targetArray.append(obj);
-    }
-
-    QJsonObject root;
-    root.insert(QStringLiteral("id"), preset.id.isEmpty() ? QUuid::createUuid().toString(QUuid::WithoutBraces) : preset.id);
-    root.insert(QStringLiteral("name"), preset.name);
-    root.insert(QStringLiteral("masterSql"), preset.masterSql);
-    root.insert(QStringLiteral("options"), optObj);
-    root.insert(QStringLiteral("targets"), targetArray);
-    return root;
-}
-
-MultiQueryPreset parseMultiQueryPreset(const QJsonObject &obj, QString *error) {
-    MultiQueryPreset preset;
-    preset.id = obj.value(QStringLiteral("id")).toString();
-    preset.name = obj.value(QStringLiteral("name")).toString().trimmed();
-    if (preset.name.isEmpty()) {
-        if (error)
-            *error = quesail::trText(QStringLiteral("方案名称不能为空。"));
-        return {};
-    }
-    preset.masterSql = obj.value(QStringLiteral("masterSql")).toString();
-
-    const QJsonObject optObj = obj.value(QStringLiteral("options")).toObject();
-    if (!optObj.value(QStringLiteral("sourceDialect")).toString().isEmpty())
-        preset.options.sourceDialect = databaseKindFromKey(optObj.value(QStringLiteral("sourceDialect")).toString());
-    preset.options.autoConvertHeterogeneous = optObj.value(QStringLiteral("autoConvertHeterogeneous")).toBool(true);
-    preset.options.readOnlyGuard = optObj.value(QStringLiteral("readOnlyGuard")).toBool(true);
-    preset.options.allowDegradedConversion = optObj.value(QStringLiteral("allowDegradedConversion")).toBool(false);
-    preset.options.perTargetTransaction = optObj.value(QStringLiteral("perTargetTransaction")).toBool(false);
-    preset.options.failurePolicy = optObj.value(QStringLiteral("failurePolicy")).toString() == QLatin1String("fail_fast")
-        ? MultiQueryFailurePolicy::FailFast
-        : MultiQueryFailurePolicy::ContinueOnError;
-    preset.options.maxConcurrency = qBound(1, optObj.value(QStringLiteral("maxConcurrency")).toInt(4), 16);
-    preset.options.maxRowsPerTarget = qBound(10, optObj.value(QStringLiteral("maxRowsPerTarget")).toInt(1000), 100000);
-    preset.options.caseInsensitiveColumnMerge = optObj.value(QStringLiteral("caseInsensitiveColumnMerge")).toBool(true);
-
-    const QJsonArray targetArray = obj.value(QStringLiteral("targets")).toArray();
-    for (const auto &entry : targetArray) {
-        const QJsonObject to = entry.toObject();
-        MultiQueryTargetSpec spec;
-        spec.targetId = to.value(QStringLiteral("targetId")).toString();
-        spec.profileId = to.value(QStringLiteral("profileId")).toString();
-        spec.profileName = to.value(QStringLiteral("profileName")).toString();
-        spec.driver = databaseKindFromKey(to.value(QStringLiteral("driver")).toString());
-        spec.database = to.value(QStringLiteral("database")).toString();
-        spec.schema = to.value(QStringLiteral("schema")).toString();
-        spec.enabled = to.value(QStringLiteral("enabled")).toBool(true);
-        spec.allowReadOnlyWriteOverride = to.value(QStringLiteral("allowReadOnlyWriteOverride")).toBool(false);
-        const int modeInt = to.value(QStringLiteral("sqlMode")).toInt(static_cast<int>(MultiQuerySqlMode::AutoConvert));
-        if (modeInt >= 0 && modeInt <= static_cast<int>(MultiQuerySqlMode::CustomOverride))
-            spec.sqlMode = static_cast<MultiQuerySqlMode>(modeInt);
-        spec.customSql = to.value(QStringLiteral("customSql")).toString();
-        spec.timeoutMs = qBound(1000, to.value(QStringLiteral("timeoutMs")).toInt(30000), 600000);
-        if (!spec.profileId.isEmpty())
-            preset.targets.push_back(spec);
-    }
-    return preset;
-}
-
-QJsonArray serializeMultiQueryPresets(const QVector<MultiQueryPreset> &presets) {
-    QJsonArray array;
-    for (const auto &p : presets)
-        array.append(serializeMultiQueryPreset(p));
-    return array;
-}
-
-QVector<MultiQueryPreset> parseMultiQueryPresets(const QJsonArray &array) {
-    QVector<MultiQueryPreset> out;
-    for (const auto &val : array) {
-        if (!val.isObject())
-            continue;
-        QString err;
-        MultiQueryPreset p = parseMultiQueryPreset(val.toObject(), &err);
-        if (err.isEmpty() && !p.name.isEmpty())
-            out.push_back(p);
-    }
-    return out;
-}
-
-QVector<MultiQueryPreset> loadMultiQueryPresetsFile(const QString &path, QString *error) {
-    QFile file(path);
-    if (!file.exists())
-        return {};
-    if (!file.open(QIODevice::ReadOnly)) {
-        if (error)
-            *error = file.errorString();
-        return {};
-    }
-    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
-    if (!doc.isArray()) {
-        if (error)
-            *error = quesail::trText(QStringLiteral("多连接 SQL 方案文件格式无效。"));
-        return {};
-    }
-    return parseMultiQueryPresets(doc.array());
-}
-
-bool saveMultiQueryPresetsFile(const QString &path,
-                               const QVector<MultiQueryPreset> &presets,
-                               QString *error) {
-    const QFileInfo info(path);
-    QDir().mkpath(info.absolutePath());
-    QSaveFile out(path);
-    if (!out.open(QIODevice::WriteOnly)) {
-        if (error)
-            *error = out.errorString();
-        return false;
-    }
-    const QJsonDocument doc(serializeMultiQueryPresets(presets));
-    out.write(doc.toJson(QJsonDocument::Indented));
-    if (!out.commit()) {
-        if (error)
-            *error = out.errorString();
-        return false;
-    }
-    return true;
 }
 
 } // namespace quesail

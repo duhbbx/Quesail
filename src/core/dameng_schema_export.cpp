@@ -215,8 +215,7 @@ QString buildDamengTriggerDictionaryFallbackSql(const QString& schema, const QSt
         where << QStringLiteral("TRIGGER_NAME = '%1'").arg(tn);
     const QString whereSql = where.isEmpty() ? QString() : (QStringLiteral(" WHERE ") + where.join(QStringLiteral(" AND ")));
     return QStringLiteral(
-        "SELECT TRIGGER_NAME, TABLE_OWNER, TABLE_NAME, TRIGGER_TYPE, TRIGGERING_EVENT, "
-        "STATUS, DESCRIPTION, WHEN_CLAUSE, TRIGGER_BODY "
+        "SELECT TRIGGER_NAME, TABLE_OWNER, TABLE_NAME, STATUS, DESCRIPTION, TRIGGER_BODY "
         "FROM %1%2 ORDER BY TRIGGER_NAME;")
         .arg(viewName, whereSql);
 }

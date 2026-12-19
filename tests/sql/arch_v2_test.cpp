@@ -982,6 +982,43 @@ void testQueryGraphScriptContextCachedCstAndWorkspaceRev() {
   check(qRes2.usedEarlyCutoff, "catalog-less whitespace edit should hit Early Cutoff");
 }
 
+void testRelToSqlNoInfiniteRecursionOnUnsupportedOperator() {
+  using namespace quesail::sql::optimizer;
+  using namespace quesail::sql::compiler;
+  LanguageOptions lang;
+  lang.calciteExtensions = true;
+  const std::string unpivotSql =
+      "SELECT u.* FROM (VALUES (1,2,3,4)) s(q1,v1,q2,v2) "
+      "UNPIVOT ((total,units) FOR (label,period) IN ((q1,v1),(q2,v2))) u";
+  auto comp = compile(Dialect::PostgreSQL, unpivotSql, lang);
+  check(comp && comp->ok(), "Calcite UNPIVOT query should compile");
+  PlannerOptions optOpts;
+  const auto res = optimize(comp->model, nullptr, optOpts);
+  check(res.ok(), "Calcite UNPIVOT query should optimize");
+  const RelId root = res.heuristicRoot ? res.heuristicRoot : res.logical.root;
+  const auto mb = renderMultiBlockRelSql(res.logical, root, DialectProfile{Dialect::PostgreSQL}, {});
+  // Must terminate cleanly (no stack overflow); either declines to PlanRenderer or emits valid SQL.
+  (void)mb;
+  const auto fallback = generatePlanSql(res, DialectProfile{Dialect::PostgreSQL}, {});
+  check(fallback.ok() && !fallback.sql.empty(), "generatePlanSql should handle UNPIVOT");
+
+  // Synthetic plan with an unsupported top-level RelKind (Values) must decline immediately.
+  LogicalPlan synthetic;
+  synthetic.program.sourceDialect = Dialect::PostgreSQL;
+  ModelStatement dummyStmt;
+  dummyStmt.id = 1;
+  dummyStmt.kind = StatementKind::Select;
+  synthetic.program.queries.push_back(std::move(dummyStmt));
+  synthetic.nodes.emplace_back(); // slot 0 invalid sentinel
+  RelNode vals;
+  vals.kind = RelKind::Values;
+  vals.query = 1;
+  synthetic.nodes.push_back(std::move(vals));
+  synthetic.root = 1;
+  const auto synRes = renderMultiBlockRelSql(synthetic, 1, DialectProfile{Dialect::PostgreSQL}, {});
+  check(!synRes.ok(), "unsupported RelKind::Values should decline cleanly");
+}
+
 } // namespace
 
 int main() {
@@ -1006,6 +1043,7 @@ int main() {
     testCompletionCstBackboneAndTrace();
     testCompletionDialectTablesAndTypeScoring();
     testQueryGraphScriptContextCachedCstAndWorkspaceRev();
+    testRelToSqlNoInfiniteRecursionOnUnsupportedOperator();
     std::cout << "PASS arch-v2: DialectSpec, Hash-Consed Rex & Equivalence, Multi-Block RelToSql, QueryGraph/LSP Early Cutoff, Hep Join Pushdown, Interpreter rexKeys, Procedural Rex CFG, Single-Track plan_sql, Declarative RelRule, MarkJoin OR, Scalar Projection Unnest, Unified IR Renderer, Live Hep RelRules, Extended DialectSpec, Isolated SqlQueryGraph\n";
     return 0;
   } catch (const std::exception &e) {

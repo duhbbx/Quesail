@@ -1526,6 +1526,7 @@
     "分页范围无效": "Intervalo de paginación no válido",
     "切换 Schema `%1` 提示：%2": "Aviso al cambiar al esquema `%1`: %2",
     "切换当前目录": "Cambiar catálogo actual",
+    "切换数据库 `%1` 失败：%2": "No se pudo cambiar a la base de datos `%1`: %2",
     "列名有歧义，请使用结果中的完整列名": "El nombre de columna es ambiguo; utilice el nombre completo de la columna de los resultados",
     "列的新名称与现有名称相同": "El nuevo nombre de columna es igual al nombre existente",
     "列缺失": "Columna faltante",

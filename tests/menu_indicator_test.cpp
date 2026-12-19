@@ -1,10 +1,18 @@
 #include "ai_assistant.hpp"
 #include "components.hpp"
+#include "connection_controller.hpp"
+#include "quesail/local_store.hpp"
+#include "quesail/profile_store.hpp"
+#include "quesail/query_service.hpp"
+#include "quesail/secret_store.hpp"
 
 #include <QApplication>
+#include <QCheckBox>
+#include <QFrame>
 #include <QHash>
 #include <QImage>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMainWindow>
 #include <QMenu>
 #include <QPainter>
@@ -381,6 +389,155 @@ private slots:
         QVERIFY(label->font().bold());
         QVERIFY2(label->styleSheet().contains(QStringLiteral("font-size:20px;font-weight:700;")),
                  qPrintable(label->styleSheet()));
+    }
+
+    void lightThemeToolbarMenuIsNotBlack() {
+        const QString origTheme = quesail::ui::currentThemeId();
+        const auto restore = qScopeGuard([origTheme] {
+            quesail::ui::setCurrentThemeId(origTheme);
+            quesail::ui::applyTheme(nullptr);
+            quesail::ui::notifyThemeRefreshes();
+        });
+
+        const QColor parsed = quesail::ui::parseThemeColor(QStringLiteral("rgba(252,253,255,0.98)"), QColor());
+        QVERIFY(parsed.isValid());
+        QCOMPARE(parsed.red(), 252);
+        QCOMPARE(parsed.green(), 253);
+        QCOMPARE(parsed.blue(), 255);
+
+        quesail::ui::setCurrentThemeId(QStringLiteral("light"));
+        quesail::ui::applyTheme(nullptr);
+
+        QWidget host;
+        auto *anchor = new QToolButton(&host);
+        auto *menu = new quesail::ui::ToolbarMenu(anchor, Qt::AlignRight);
+        menu->setObjectName(QStringLiteral("navSearchOptionsMenu"));
+        menu->addAction(QStringLiteral("Exact"));
+        menu->addAction(QStringLiteral("Fuzzy"));
+        menu->resize(menu->sizeHint());
+
+        QImage image(menu->size(), QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        menu->render(&image);
+        const QColor sample = image.pixelColor(image.width() - 6, image.height() / 2);
+        QVERIFY2(pixelLuminance(sample) > 230,
+                 qPrintable(QStringLiteral("Expected bright light-theme popup, got %1 (lum=%2)")
+                                .arg(sample.name())
+                                .arg(pixelLuminance(sample))));
+    }
+
+    void cardPanelAndBadgeRefreshOnThemeSwitch() {
+        const QString origTheme = quesail::ui::currentThemeId();
+        const auto restore = qScopeGuard([origTheme] {
+            quesail::ui::setCurrentThemeId(origTheme);
+            quesail::ui::applyTheme(nullptr);
+            quesail::ui::notifyThemeRefreshes();
+        });
+
+        quesail::ui::setCurrentThemeId(QStringLiteral("dark"));
+        QWidget window;
+        quesail::ui::applyTheme(&window, quesail::ui::activeThemeSpec());
+        auto *frame = new QFrame(&window);
+        quesail::ui::styleCardPanel(frame);
+        auto *badge = quesail::ui::makeBadgeLabel(QStringLiteral("PROD"), QStringLiteral("prod"), &window);
+
+        const QString darkSurface = quesail::activeThemeSpec().colors.bgSurface;
+        QVERIFY2(frame->styleSheet().contains(darkSurface, Qt::CaseInsensitive),
+                 qPrintable(frame->styleSheet()));
+
+        quesail::ui::setCurrentThemeId(QStringLiteral("light"));
+        quesail::ui::applyTheme(&window, quesail::ui::activeThemeSpec());
+        quesail::ui::notifyThemeRefreshes();
+
+        const auto lightColors = quesail::activeThemeSpec().colors;
+        QVERIFY2(frame->styleSheet().contains(lightColors.bgSurface, Qt::CaseInsensitive),
+                 qPrintable(frame->styleSheet()));
+        QVERIFY(!frame->styleSheet().contains(darkSurface, Qt::CaseInsensitive));
+        QVERIFY2(badge->styleSheet().contains(lightColors.badgeProdBg, Qt::CaseInsensitive),
+                 qPrintable(badge->styleSheet()));
+    }
+
+    void connectionPasswordDialogDisplaysInfoAndPersistsSecret() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString storePath = dir.filePath(QStringLiteral("connections.sqlite"));
+
+        quesail::ConnectionProfile profile;
+        profile.id = QStringLiteral("mongo-orb-1");
+        profile.name = QStringLiteral("OrbStack MongoDB 8 (Local)");
+        profile.driver = quesail::DatabaseKind::MongoDb;
+        profile.host = QStringLiteral("127.0.0.1");
+        profile.port = 27017;
+        profile.user = QStringLiteral("admin");
+        profile.environment = quesail::ConnectionEnvironment::Development;
+        profile.savePassword = false;
+        profile.credentialSource = quesail::CredentialSource::Prompt;
+
+        quesail::ProfileStore store(storePath);
+        QVector<quesail::ConnectionProfile> profiles{profile};
+        store.saveWorkspace({profiles, {}});
+
+        ConnectionPasswordDialog dialog(profile, true);
+        dialog.show();
+        auto *titleLbl = dialog.findChild<QLabel *>(QStringLiteral("connectionPasswordTitle"));
+        auto *hostLbl = dialog.findChild<QLabel *>(QStringLiteral("connectionPasswordHost"));
+        auto *portLbl = dialog.findChild<QLabel *>(QStringLiteral("connectionPasswordPort"));
+        auto *userLbl = dialog.findChild<QLabel *>(QStringLiteral("connectionPasswordUser"));
+        auto *pwInput = dialog.findChild<QLineEdit *>(QStringLiteral("connectionPasswordInput"));
+        auto *rememberCheck = dialog.findChild<QCheckBox *>(QStringLiteral("connectionPasswordRemember"));
+        QVERIFY(titleLbl && hostLbl && portLbl && userLbl && pwInput && rememberCheck);
+        QCOMPARE(titleLbl->text(), QStringLiteral("OrbStack MongoDB 8 (Local)"));
+        QCOMPARE(hostLbl->text(), QStringLiteral("127.0.0.1"));
+        QCOMPARE(portLbl->text(), QStringLiteral("27017"));
+        QCOMPARE(userLbl->text(), QStringLiteral("admin"));
+        QCOMPARE(pwInput->echoMode(), QLineEdit::Password);
+        QVERIFY(rememberCheck->isVisible());
+        QVERIFY(!rememberCheck->isChecked());
+
+        quesail::QueryService service;
+        QWidget owner;
+        ConnectionController controller(
+            service, store, profiles, storePath,
+            {[] { return QVector<quesail::ConnectionGroup>{}; },
+             [] { return false; },
+             [](const QString &) { return true; },
+             nullptr},
+            &owner);
+
+        bool persistedSignal = false;
+        QObject::connect(&controller, &ConnectionController::credentialsPersisted, &owner,
+                         [&](const QString &id) { persistedSignal = (id == profile.id); });
+
+        profile.password = QStringLiteral("s3cr3t-test-pw");
+        QVERIFY(controller.persistRememberedPassword(profile));
+        QVERIFY(persistedSignal);
+        QVERIFY(profiles[0].savePassword);
+        QCOMPARE(profiles[0].credentialSource, quesail::CredentialSource::LocalEncrypted);
+
+        // Verify raw connections document never contains plaintext password.
+        {
+            quesail::LocalStore rawDb(storePath);
+            const auto docBytes = rawDb.document(QStringLiteral("connections"));
+            QVERIFY(docBytes.has_value());
+            QVERIFY(!docBytes->contains("s3cr3t-test-pw"));
+        }
+
+        // Verify fresh load from disk recovers encrypted secret cleanly.
+        auto reloaded = store.loadWorkspace();
+        QCOMPARE(reloaded.connections.size(), 1);
+        auto loaded = reloaded.connections[0];
+        QVERIFY(loaded.savePassword);
+        QCOMPARE(loaded.credentialSource, quesail::CredentialSource::LocalEncrypted);
+        QVERIFY(loaded.password.isEmpty());
+        QVERIFY(quesail::hasRememberedSecrets(loaded));
+        loaded.credentialStorePath = storePath;
+        quesail::loadConnectionSecrets(loaded);
+        QCOMPARE(loaded.password, QStringLiteral("s3cr3t-test-pw"));
+
+        // Verify authenticatedProfile succeeds silently without prompting.
+        const auto auth = controller.authenticatedProfile(profile.id);
+        QVERIFY(auth.has_value());
+        QCOMPARE(auth->password, QStringLiteral("s3cr3t-test-pw"));
     }
 };
 

@@ -16,6 +16,8 @@
 
 namespace quesail {
 
+struct CatalogNode;
+
 enum class MultiQuerySqlMode { Raw, AutoConvert, CustomOverride };
 enum class MultiQueryFailurePolicy { ContinueOnError, FailFast };
 enum class MultiQueryConversionStatus { Direct, Equivalent, Degraded, ManualRequired, Failed, Custom };
@@ -50,6 +52,8 @@ struct MultiQueryOptions {
     bool perTargetTransaction = false;
     MultiQueryFailurePolicy failurePolicy = MultiQueryFailurePolicy::ContinueOnError;
     int maxConcurrency = 4;
+    int maxConcurrencyPerConnection = 2;
+    bool reuseSessionPerConnection = true;
     int maxRowsPerTarget = 1000;
     qint64 maxTotalCachedBytes = 64LL * 1024 * 1024;
     bool caseInsensitiveColumnMerge = true;
@@ -123,6 +127,8 @@ struct MultiQueryDiffTargetSummary {
     QString targetId;
     QString profileName;
     DatabaseKind driver = DatabaseKind::SQLite;
+    QString database;
+    QString schema;
     bool isBaseline = false;
     bool comparable = false;
     QString statusNote;
@@ -153,8 +159,41 @@ struct MultiQueryPreset {
     QVector<MultiQueryTargetSpec> targets;
 };
 
+struct MultiQueryNamespaceEntry {
+    QString database;
+    QString schema;
+};
+
+struct MultiQueryNamespaceListResult {
+    QVector<MultiQueryNamespaceEntry> entries;
+    QString error;
+    bool cancelled = false;
+};
+
 bool supportsMultiQuerySql(DatabaseKind kind);
 MultiQueryScopeCapabilities multiQueryScopeCapabilities(DatabaseKind kind);
+QString makeMultiQueryTargetId(const QString &profileId,
+                               const QString &database = {},
+                               const QString &schema = {});
+QString multiQueryTargetNamespaceLabel(const QString &database, const QString &schema);
+QString multiQueryTargetDisplayName(const QString &profileName,
+                                    const QString &database,
+                                    const QString &schema);
+bool supportsMultiQueryInSessionDatabaseSwitch(DatabaseKind kind);
+QString multiQuerySessionReuseKey(const ConnectionProfile &profile,
+                                  const MultiQueryPreparedTarget &prepared,
+                                  const MultiQueryOptions &options);
+bool matchesMultiQueryNamespacePattern(const QString &text, const QString &pattern);
+QVector<MultiQueryNamespaceEntry> extractMultiQueryNamespacesFromCatalog(
+    DatabaseKind driver,
+    const QVector<CatalogNode> &nodes,
+    const QString &databaseFilter = {},
+    bool wantSchemas = false);
+MultiQueryNamespaceListResult listMultiQueryNamespaces(
+    const ConnectionProfile &authenticatedProfile,
+    const QString &databaseFilter = {},
+    bool wantSchemas = false,
+    const Cancellation &cancel = {});
 QString multiQueryConversionStatusLabel(MultiQueryConversionStatus status);
 QString multiQueryTargetStateLabel(MultiQueryTargetState state);
 QString multiQueryDiffKindLabel(MultiQueryDiffKind kind);
@@ -220,3 +259,5 @@ Q_DECLARE_METATYPE(quesail::MultiQueryPreparedTarget)
 Q_DECLARE_METATYPE(quesail::MultiQueryPlan)
 Q_DECLARE_METATYPE(quesail::MultiQueryTargetOutcome)
 Q_DECLARE_METATYPE(quesail::MultiQueryDiffSummary)
+Q_DECLARE_METATYPE(quesail::MultiQueryNamespaceEntry)
+Q_DECLARE_METATYPE(quesail::MultiQueryNamespaceListResult)

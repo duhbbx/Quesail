@@ -1526,6 +1526,7 @@
     "分页范围无效": "Plage de pagination invalide",
     "切换 Schema `%1` 提示：%2": "Avis de changement de schéma `%1` : %2",
     "切换当前目录": "Changer le catalogue actuel",
+    "切换数据库 `%1` 失败：%2": "Échec du changement vers la base « %1 » : %2",
     "列名有歧义，请使用结果中的完整列名": "Le nom de colonne est ambigu ; veuillez utiliser le nom de colonne complet issu des résultats",
     "列的新名称与现有名称相同": "Le nouveau nom de colonne est identique au nom existant",
     "列缺失": "Colonne manquante",
