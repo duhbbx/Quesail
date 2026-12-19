@@ -19,6 +19,9 @@
 - 下拉框、筛选候选列表、工具栏菜单和自定义弹层统一使用 `apps/desktop/popup_surface.hpp` 定义的外观。自定义容器复用 `PopupSurface`，补全候选列表使用 `stylePopupList`。
 - 弹层只保留一层连续的圆角外边框。容器绘制外边框和不透明底色，内部列表移除额外外框，搜索框可保留自身的焦点边框。
 - 应用自行绘制的顶层弹层使用无边框窗口，四角与弹层轮廓一致，仅轮廓外透明。若系统阴影带出矩形描边，关闭该窗口的系统阴影。
+- **macOS 双重边框成因与防线**：在 macOS 上若对非透明或未关闭系统阴影的 `Qt::ToolTip` / `Qt::Popup` 顶层 `NSWindow` 直接应用 QSS `border-radius`，系统窗口边框/阴影会叠加一层直角外框，形成“外直内圆”双重边框。
+  - `MenuPopupStyle` 会在 `QEvent::Polish` 时统一对 `QMenu`、Qt 内置 `QToolTip`（`QTipLabel`）调用 `preparePopupWindow(...)`（同时关闭 `autoFillBackground`），并对未显式调用 `stylePopupList(...)` 的顶层 `Qt::Popup` `QAbstractItemView`（如 `QCompleter` 弹框）做兜底接管。
+  - `scripts/check-qt-native-widgets.py` 已静态拦截：① `select.cpp` 外直接使用 `new QComboBox`；② 使用 `QCompleter` / `setCompleter(...)` 但同文件未调用 `stylePopupList`；③ `popup_surface.hpp` 外直接 `new QWidget/QFrame/QLabel(..., Qt::Popup|Qt::ToolTip)`。
 - 修改弹层后，在内容密集的背景上检查四角、边框和正文遮挡，并验证过滤前后的样式一致。
 
 ## 国际化规范（i18n）

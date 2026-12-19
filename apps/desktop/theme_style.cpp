@@ -272,14 +272,16 @@ QString menuStyleSheet(const quesail::ThemeSpec &spec) {
                "QMenu#navSearchOptionsMenu::item:disabled { color:%7; }\n"
                "QMenu#navSearchOptionsMenu::item:disabled:selected { background:transparent; color:%7; }\n"
                "QMenu#navSearchOptionsMenu::indicator { width:12px; height:12px; }\n"
-               "QMenu#navSearchOptionsMenu::separator { height:1px; background:%8; margin:3px 6px; }")
+               "QMenu#navSearchOptionsMenu::separator { height:1px; background:%8; margin:3px 6px; }\n"
+               "QToolTip { background:%14; color:%4; border:1px solid %2; border-radius:6px; padding:5px 8px; }")
         .arg(c.menuPopupBg, c.border)
         .arg(popupCornerRadius)
         .arg(c.textPrimary, c.menuPopupSelectedBg, c.menuPopupSelectedFg, c.textDisabled,
              c.borderSubtle, c.toolbarPopupSelectedBg, c.toolbarPopupSelectedFg)
         .arg(basePx + 1)
         .arg(basePx)
-        .arg(qMax(10, basePx - 1));
+        .arg(qMax(10, basePx - 1))
+        .arg(c.bgSurface);
 }
 
 QString menuStyleSheet(ThemeMode mode) {
@@ -580,7 +582,7 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QHeaderView::section:vertical:checked { background:%33; color:%34; font-weight:600; }
         QTableView QTableCornerButton::section, QTableWidget QTableCornerButton::section { background:%35; border:0; border-right:1px solid %17; border-bottom:1px solid %6; }
         QAbstractScrollArea::corner { background:%36; border:0; }
-        QToolTip { background:%3; color:%7; border:1px solid %6; padding:4px 7px; border-radius:4px; }
+        QToolTip { background:%3; color:%7; border:1px solid %6; padding:5px 8px; border-radius:6px; }
         QProgressBar { border:1px solid %6; border-radius:6px; background:%4; color:%7; text-align:center; min-height:14px; }
         QProgressBar::chunk { background:%10; border-radius:5px; }
         QSplitter::handle { background:%17; width:1px; height:1px; }

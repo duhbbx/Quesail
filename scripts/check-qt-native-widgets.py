@@ -18,10 +18,15 @@ WINID_ALLOWED_FILES = {
     "apps/desktop/context_menu_mac.mm",
     "apps/desktop/window_appearance.cpp",
 }
+RAW_COMBOBOX_ALLOWED_FILES = {"apps/desktop/select.cpp"}
+RAW_POPUP_ALLOWED_FILES = {"apps/desktop/popup_surface.hpp"}
 
 SET_VISIBLE_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*->\s*setVisible\s*\(([^;)]*)\)")
 WA_ATTR_RE = re.compile(r"\bQt::(WA_TranslucentBackground|WA_NativeWindow)\b")
 WINID_RE = re.compile(r"(?:->|\.)\s*(?:winId|effectiveWinId|createWinId)\s*\(|\b(?:winId|effectiveWinId|createWinId)\s*\(")
+RAW_COMBOBOX_RE = re.compile(r"\bnew\s+QComboBox\b")
+COMPLETER_RE = re.compile(r"\bnew\s+QCompleter\b|->\s*setCompleter\s*\(")
+RAW_POPUP_RE = re.compile(r"\bnew\s+(?:QWidget|QFrame|QLabel)\s*\([^;]*\bQt::(?:Popup|ToolTip)\b")
 ADD_LAYOUT_RE = re.compile(r"\baddLayout\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\b")
 LAYOUT_CTOR_RE = re.compile(
     r"\b(?:auto|Q(?:HBox|VBox|Grid|Form)Layout)\s*\*\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"
@@ -203,11 +208,29 @@ def check_file(path: Path) -> list[str]:
     rel = path.relative_to(ROOT).as_posix()
     raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     clean_lines = [strip_comments_keep_strings(l) for l in raw_lines]
+    file_has_style_popup_list = any("stylePopupList" in cl for cl in clean_lines)
     violations: list[str] = []
 
     for i, (raw, clean) in enumerate(zip(raw_lines, clean_lines)):
         if ALLOW_MARKER in raw:
             continue
+
+        # Check 4: Popup double-border prevention
+        if rel not in RAW_COMBOBOX_ALLOWED_FILES and RAW_COMBOBOX_RE.search(clean):
+            violations.append(
+                f"{rel}:{i + 1}: raw 'new QComboBox' outside select.cpp "
+                f"(use quesail::ui::Select so dropdown popup gets unified single border)"
+            )
+        if not file_has_style_popup_list and COMPLETER_RE.search(clean):
+            violations.append(
+                f"{rel}:{i + 1}: QCompleter used without stylePopupList in file "
+                f"(call quesail::ui::stylePopupList(*completer->popup()) or add '// {ALLOW_MARKER} <reason>')"
+            )
+        if rel not in RAW_POPUP_ALLOWED_FILES and RAW_POPUP_RE.search(clean):
+            violations.append(
+                f"{rel}:{i + 1}: raw top-level Qt::Popup/Qt::ToolTip widget "
+                f"(inherit quesail::ui::PopupSurface instead or add '// {ALLOW_MARKER} <reason>')"
+            )
 
         # Check 2: Disallowed WA_TranslucentBackground / WA_NativeWindow
         if rel not in TRANSLUCENT_ALLOWED_FILES:

@@ -708,9 +708,9 @@ QWidget *SearchWorkbenchPane::buildRestConsoleTab() {
     restPathInput_->setPlaceholderText(QStringLiteral("/_search 或 /my_index/_settings"));
     restPathModel_ = new QStringListModel(restPathInput_);
     restPathCompleter_ = new QCompleter(restPathModel_, restPathInput_);
-    restPathCompleter_->setCaseSensitivity(Qt::CaseInsensitive);
-    restPathCompleter_->setFilterMode(Qt::MatchContains);
+    restPathCompleter_->setCaseSensitivity(Qt::CaseInsensitive); restPathCompleter_->setFilterMode(Qt::MatchContains);
     restPathInput_->setCompleter(restPathCompleter_);
+    quesail::ui::stylePopupList(*restPathCompleter_->popup());
     restSendBtn_ = new Button(QStringLiteral("发送请求"), QStringLiteral("esRestSend"), Icon::Run);
     auto *formatBtn = new Button(QStringLiteral("格式化 JSON"), QStringLiteral("esRestFormat"), Icon::Format);
     restPresetBtn_ = new Button(QStringLiteral("API 预设"), QStringLiteral("esRestPresets"), Icon::Bi);

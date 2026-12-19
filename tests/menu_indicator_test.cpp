@@ -11,6 +11,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
+#include <QCompleter>
 #include <QFrame>
 #include <QHash>
 #include <QImage>
@@ -25,10 +26,12 @@
 #include <QScopeGuard>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QStringListModel>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
 #include <QToolButton>
+#include <QToolTip>
 
 #include <algorithm>
 #include <cmath>
@@ -607,6 +610,59 @@ private slots:
                           Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
         QCoreApplication::sendEvent(plainErr, &press);
         QVERIFY(plainErr->textInteractionFlags() & Qt::TextSelectableByMouse);
+    }
+
+    void tooltipAndCompleterPopupsUseSingleRoundedBorderSurface() {
+        const QString prevStyle = qApp->styleSheet();
+        quesail::ui::MenuPopupStyle popupStyle;
+        qApp->installEventFilter(&popupStyle);
+        const auto cleanup = qScopeGuard([&] {
+            QToolTip::hideText();
+            qApp->removeEventFilter(&popupStyle);
+            qApp->setStyleSheet(prevStyle);
+        });
+        qApp->setStyleSheet(quesail::ui::menuStyleSheet(quesail::activeThemeSpec()));
+
+        QWidget host;
+        host.resize(240, 120);
+        host.show();
+        QCoreApplication::processEvents();
+
+        QToolTip::showText(host.mapToGlobal(QPoint(10, 10)),
+                           QStringLiteral("折叠全部导航节点"), &host);
+        QWidget *tip = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (QWidget *w : QApplication::topLevelWidgets()) {
+                if (w && w->isVisible() && w->inherits("QTipLabel")) {
+                    tip = w;
+                    return true;
+                }
+            }
+            return false;
+        }(), 2000);
+        QVERIFY(tip);
+        QVERIFY(tip->windowFlags() & Qt::FramelessWindowHint);
+        QVERIFY(tip->windowFlags() & Qt::NoDropShadowWindowHint);
+        QVERIFY(tip->testAttribute(Qt::WA_TranslucentBackground));
+        QVERIFY(!tip->autoFillBackground());
+
+        QImage img(tip->size(), QImage::Format_ARGB32);
+        img.fill(Qt::transparent);
+        tip->render(&img);
+        QCOMPARE(qAlpha(img.pixel(0, 0)), 0);
+        QCOMPARE(qAlpha(img.pixel(img.width() / 2, img.height() / 2)), 255);
+
+        // Fallback in MenuPopupStyle must also style an unstyled QCompleter popup.
+        QLineEdit edit(&host);
+        auto *completer = new QCompleter(new QStringListModel({QStringLiteral("/_search"), QStringLiteral("/_cat")}, &edit), &edit);
+        edit.setCompleter(completer);
+        auto *popup = completer->popup();
+        QVERIFY(popup);
+        popup->ensurePolished();
+        QVERIFY(popup->property("_quesailPopupListStyled").toBool());
+        QVERIFY(popup->windowFlags() & Qt::FramelessWindowHint);
+        QVERIFY(popup->windowFlags() & Qt::NoDropShadowWindowHint);
+        QVERIFY(popup->testAttribute(Qt::WA_TranslucentBackground));
     }
 };
 

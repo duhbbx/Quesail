@@ -4,6 +4,7 @@
 #include <QAbstractItemView>
 #include <QEvent>
 #include <QFrame>
+#include <QLabel>
 #include <QMenu>
 #include <QPainter>
 #include <QPointer>
@@ -27,6 +28,8 @@ inline void preparePopupWindow(QWidget &widget) {
 
     if (!widget.testAttribute(Qt::WA_TranslucentBackground))
         widget.setAttribute(Qt::WA_TranslucentBackground);
+    if (widget.autoFillBackground())
+        widget.setAutoFillBackground(false);
     if (!qFuzzyCompare(widget.windowOpacity(), 1.0))
         widget.setWindowOpacity(1.0);
 }
@@ -110,6 +113,9 @@ class PopupListSurface final : public QObject {
 };
 
 inline void stylePopupList(QAbstractItemView &view) {
+    if (view.property("_quesailPopupListStyled").toBool())
+        return;
+    view.setProperty("_quesailPopupListStyled", true);
     preparePopupWindow(view);
     view.setStyleSheet("QAbstractItemView { border:1px solid transparent; "
                        "padding:3px; outline:0; "
@@ -135,11 +141,26 @@ class MenuPopupStyle final : public QObject {
         // Includes menus created by Qt, such as submenus and line edit menus.
         const auto type = event->type();
         if (type == QEvent::Polish) {
-            if (auto *menu = qobject_cast<QMenu *>(watched))
+            if (auto *menu = qobject_cast<QMenu *>(watched)) {
                 preparePopupWindow(*menu);
+            } else if (auto *w = qobject_cast<QWidget *>(watched); w && w->isWindow()) {
+                if (w->windowType() == Qt::ToolTip &&
+                    (w->inherits("QTipLabel") || qobject_cast<QLabel *>(w))) {
+                    preparePopupWindow(*w);
+                } else if (auto *view = qobject_cast<QAbstractItemView *>(w);
+                           view && view->windowType() == Qt::Popup &&
+                           !view->property("_quesailPopupListStyled").toBool()) {
+                    stylePopupList(*view);
+                }
+            }
         } else if (type == QEvent::Show || type == QEvent::WinIdChange) {
-            if (auto *w = qobject_cast<QWidget *>(watched); w && w->isWindow() && !qobject_cast<QMenu *>(w))
+            if (auto *w = qobject_cast<QWidget *>(watched); w && w->isWindow() && !qobject_cast<QMenu *>(w)) {
+                if (type == QEvent::Show && w->windowType() == Qt::ToolTip && w->inherits("QTipLabel")) {
+                    if (!qFuzzyCompare(w->windowOpacity(), 1.0))
+                        w->setWindowOpacity(1.0);
+                }
                 syncNativeWindowTitleBar(w, quesail::activeThemeSpec());
+            }
         } else if (type == QEvent::Hide) {
             if (auto *w = qobject_cast<QWidget *>(watched);
                 w && w->isWindow() &&
