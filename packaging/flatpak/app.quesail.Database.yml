@@ -27,6 +27,7 @@ modules:
     post-install:
       - install -Dm755 bin/quesail-sql /app/bin/quesail-sql
       - install -Dm644 packaging/linux/quesail.desktop /app/share/applications/app.quesail.Database.desktop
+      - install -Dm644 packaging/linux/quesail-mime.xml /app/share/mime/packages/app.quesail.Database.xml
       - install -Dm644 resources/branding/quesail-256.png /app/share/icons/hicolor/256x256/apps/app.quesail.Database.png
       - sed -i 's/^Icon=quesail$/Icon=app.quesail.Database/' /app/share/applications/app.quesail.Database.desktop
     sources:

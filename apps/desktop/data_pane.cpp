@@ -653,6 +653,8 @@ CachedQueryRowsEditor::CachedQueryRowsEditor(quesail::ui::ObjectGrid& grid, cons
         page.canInsertSingleRow = quesail::canInsertQuestDbRows(profile, table);
         page.canUpdateSingleRow = quesail::canUpdateQuestDbRow(profile, table);
     }
+    model_->setShowColumnComments(result.showColumnComments());
+    model_->setTypeColorCodingEnabled(result.typeColorCodingEnabled());
     model_->setPage(page);
     connect(insert_, &QToolButton::clicked, this, [this] {
         finishCellEditing();
@@ -1054,6 +1056,10 @@ QVariant DataGridModel::data(const QModelIndex& i,int role)const {
     if(role==Qt::FontRole && !defaultValue && !nullValue(value) && hasForeignKeyAtColumn(i.column())){QFont f;f.setUnderline(true);return f;}
     if(role==Qt::ForegroundRole && (defaultValue || nullValue(value)))return QColor(quesail::activeThemeSpec().colors.textMuted);
     if(role==Qt::ForegroundRole && row.state!=quesail::DataRowState::Deleted && hasForeignKeyAtColumn(i.column()))return QColor(quesail::activeThemeSpec().colors.accent);
+    if(role==Qt::ForegroundRole && typeColorCoding_)
+        return ResultModel::cellTypeForeground(
+            value, columnTypeIsTemporal_.value(i.column(), false),
+            indexedColumnFormats_.value(i.column(), ResultModel::ColumnDisplayFormat::Default));
     return {};
 }
 QVariant DataGridModel::headerData(int index,Qt::Orientation o,int role)const {
@@ -1130,12 +1136,6 @@ bool DataGridModel::setData(const QModelIndex& i,const QVariant& input,int role)
     if(!searchHighlightQuery_.isEmpty())rebuildSearchMatches();
     emit dataChanged(i,i);emit headerDataChanged(Qt::Vertical,i.row(),i.row());emit pendingChanged();return true;
 }
-void DataGridModel::rebuildColumnFormatCache() {
-    const int cols = schema.columns.size();
-    indexedColumnFormats_.resize(cols);
-    for (int c = 0; c < cols; ++c)
-        indexedColumnFormats_[c] = columnFormats_.value(schema.columns.at(c).name, ResultModel::ColumnDisplayFormat::Default);
-}
 void DataGridModel::rebuildForeignKeyCache() {
     const int cols = schema.columns.size();
     fkColumnLabels_.clear();
@@ -1169,58 +1169,6 @@ bool DataGridModel::hasAnyForeignKey() const {
 }
 QString DataGridModel::foreignKeySummaryAtColumn(int column) const {
     return (column >= 0 && column < fkColumnLabels_.size()) ? fkColumnLabels_.at(column) : QString();
-}
-void DataGridModel::setColumnFormat(int column, ResultModel::ColumnDisplayFormat format) {
-    if (column < 0 || column >= schema.columns.size())
-        return;
-    const QString name = schema.columns.at(column).name;
-    if (format == ResultModel::ColumnDisplayFormat::Default)
-        columnFormats_.remove(name);
-    else
-        columnFormats_.insert(name, format);
-    if (column < indexedColumnFormats_.size())
-        indexedColumnFormats_[column] = format;
-    if (rowCount() > 0)
-        emit dataChanged(index(0, column), index(rowCount() - 1, column), {Qt::DisplayRole, Qt::ToolTipRole});
-}
-ResultModel::ColumnDisplayFormat DataGridModel::columnFormat(int column) const {
-    if (column < 0 || column >= schema.columns.size())
-        return ResultModel::ColumnDisplayFormat::Default;
-    return indexedColumnFormats_.value(column, ResultModel::ColumnDisplayFormat::Default);
-}
-void DataGridModel::setHighlightMatchingValues(bool enabled) {
-    if (highlightMatchingValues_ == enabled)
-        return;
-    highlightMatchingValues_ = enabled;
-    if (rowCount() > 0 && columnCount() > 0)
-        emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {Qt::BackgroundRole});
-}
-void DataGridModel::setHighlightedMatchValue(std::optional<QVariant> value) {
-    if (value && nullValue(*value))
-        value.reset();
-    const bool unchanged = (!value.has_value() && !highlightedMatchValue_.has_value()) ||
-        (value.has_value() && highlightedMatchValue_.has_value() &&
-         ResultModel::sameHighlightValue(*value, *highlightedMatchValue_));
-    if (unchanged)
-        return;
-    highlightedMatchValue_ = std::move(value);
-    if (highlightMatchingValues_ && rowCount() > 0 && columnCount() > 0)
-        emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {Qt::BackgroundRole});
-}
-void DataGridModel::setShowColumnComments(bool show) {
-    if (showColumnComments_ == show)
-        return;
-    showColumnComments_ = show;
-    if (columnCount() > 0)
-        emit headerDataChanged(Qt::Horizontal, 0, columnCount() - 1);
-}
-void DataGridModel::setShowInvisibleChars(bool show) {
-    if (showInvisibleChars_ == show)
-        return;
-    showInvisibleChars_ = show;
-    if (rowCount() > 0 && columnCount() > 0)
-        emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1),
-                         {Qt::DisplayRole, Qt::ToolTipRole});
 }
 void DataGridModel::setPage(const quesail::DataPageResult& page){beginResetModel();schema=page.schema;editable=page.editable;canInsertSingleRow=page.canInsertSingleRow;canModifyCqlRow=page.canModifyCqlRow;canUpdateSingleRow=page.canUpdateSingleRow;rows.clear();for(int i=0;i<page.result.rows.size();++i){quesail::DataRowChange row;row.original=row.values=page.result.rows[i];row.version=page.versions.value(i);rows<<row;}highlightedMatchValue_.reset();rebuildColumnFormatCache();rebuildForeignKeyCache();rebuildSearchMatches();endResetModel();emit pendingChanged();}
 bool DataGridModel::canAddRow() const {

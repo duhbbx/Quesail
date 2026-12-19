@@ -55,6 +55,7 @@ struct ApplicationSettings {
          piiMaskingEnabled = false, prodDefaultReadOnly = true,
          defaultTablePkSortDescending = false, hoverDdlPreview = true,
          minimalSqlIdentifierQuoting = false, showGridColumnComments = true,
+         gridTypeColorCoding = false,
          freezeTransposedFieldColumns = true,
          allowExplicitColumnQueryEditing = true,
          defaultQueryRunCurrent = false, confirmBeforeExit = false,
@@ -120,6 +121,7 @@ struct ApplicationSettings {
     QString querySplitLayout = QStringLiteral("vertical");
     struct FileAssociationSettings {
         bool associateSql = true;
+        bool associateModel = true;
         bool associateSqlite = true;
         bool associateDuckDb = true;
         bool associateCsv = false;

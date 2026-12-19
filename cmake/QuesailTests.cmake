@@ -97,6 +97,10 @@ quesail_add_core_test(quesail-plugin-examples-tests quesail-plugin-examples
 quesail_add_core_test(quesail-worker-protocol-tests quesail-worker-protocol
     SOURCES tests/worker_protocol_test.cpp
     LIBS ${QUESAIL_QT}::Network SQLite::SQLite3)
+quesail_add_core_test(quesail-worker-migration-rpc-tests quesail-worker-migration-rpc
+    SOURCES tests/worker_migration_rpc_test.cpp
+    LIBS ${QUESAIL_QT}::Network SQLite::SQLite3
+    TIMEOUT 90)
 quesail_add_core_test(quesail-ai-rag-mq-ssh-tests quesail-ai-rag-mq-ssh SOURCES tests/ai_rag_mq_ssh_test.cpp)
 quesail_add_core_test(quesail-enterprise-guard-tests quesail-enterprise-guard SOURCES tests/enterprise_guard_inspection_test.cpp)
 quesail_add_core_test(quesail-modern-db-features-tests quesail-modern-db-features SOURCES tests/modern_db_features_test.cpp)
@@ -252,6 +256,11 @@ quesail_add_desktop_test(quesail-script-p0-p1-tests quesail-script-p0-p1
 quesail_add_desktop_test(quesail-er-tests quesail-er-model
     SOURCES tests/er_model_test.cpp
     QRC resources/action-icons/action_icons.qrc)
+
+quesail_add_desktop_test(quesail-file-open-tests quesail-file-open
+    SOURCES tests/file_open_test.cpp
+    TIMEOUT 90)
+target_compile_definitions(quesail-file-open-tests PRIVATE QUESAIL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 
 quesail_add_desktop_test(quesail-infra-connections-tests quesail-infra-connections
     SOURCES tests/infra_connections_test.cpp

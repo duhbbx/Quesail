@@ -32,6 +32,7 @@ import type {
   SiemStats
 } from '../../types/api';
 import { showErrorModal } from '../ErrorDialog';
+import { EnterpriseSsoOrgSyncPanel } from './EnterpriseSsoOrgSyncPanel';
 
 interface SsoSecurityPanelProps {
   channels?: NotificationChannel[];
@@ -711,6 +712,11 @@ export const SsoSecurityPanel: React.FC<SsoSecurityPanelProps> = ({ channels = [
                 </Form>
               </Space>
             )
+          },
+          {
+            key: 'enterprise-im-saml',
+            label: 'IM 扫码 SSO / SAML 2.0 / 组织同步',
+            children: <EnterpriseSsoOrgSyncPanel />
           }
         ]}
       />

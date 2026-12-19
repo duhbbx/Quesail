@@ -28,6 +28,7 @@ import {
 } from '@ant-design/icons';
 import { api } from '../../api/client';
 import { showErrorModal } from '../ErrorDialog';
+import { EdgeTopologyGraph } from './EdgeTopologyGraph';
 import type {
   EdgeAgent,
   WireProxyActiveSession,
@@ -369,6 +370,11 @@ export const WireProxyEdgePanel: React.FC = () => {
                 />
               </Card>
             )
+          },
+          {
+            key: 'edge-topology',
+            label: 'VPC 拓扑与多节点故障切换',
+            children: <EdgeTopologyGraph />
           }
         ]}
       />

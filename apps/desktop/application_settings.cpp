@@ -119,6 +119,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     s.hoverDdlPreview = flag("hoverDdlPreview", true);
     s.minimalSqlIdentifierQuoting = flag("minimalSqlIdentifierQuoting", false);
     s.showGridColumnComments = flag("showGridColumnComments", true);
+    s.gridTypeColorCoding = flag("gridTypeColorCoding", false);
     s.freezeTransposedFieldColumns = flag("freezeTransposedFieldColumns", true);
     s.allowExplicitColumnQueryEditing = flag("allowExplicitColumnQueryEditing", true);
     s.defaultQueryRunCurrent = flag("defaultQueryRunCurrent", false);
@@ -138,6 +139,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
         const QJsonObject assoc = root.value("fileAssociations").toObject();
         if (!assoc.isEmpty()) {
             s.fileAssociations.associateSql = assoc.value("sql").toBool(s.fileAssociations.associateSql);
+            s.fileAssociations.associateModel = assoc.value("model").toBool(s.fileAssociations.associateModel);
             s.fileAssociations.associateSqlite = assoc.value("sqlite").toBool(s.fileAssociations.associateSqlite);
             s.fileAssociations.associateDuckDb = assoc.value("duckdb").toBool(s.fileAssociations.associateDuckDb);
             s.fileAssociations.associateCsv = assoc.value("csv").toBool(s.fileAssociations.associateCsv);
@@ -494,6 +496,7 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"hoverDdlPreview", s.hoverDdlPreview},
                      {"minimalSqlIdentifierQuoting", s.minimalSqlIdentifierQuoting},
                      {"showGridColumnComments", s.showGridColumnComments},
+                     {"gridTypeColorCoding", s.gridTypeColorCoding},
                      {"freezeTransposedFieldColumns", s.freezeTransposedFieldColumns},
                      {"allowExplicitColumnQueryEditing", s.allowExplicitColumnQueryEditing},
                      {"defaultQueryRunCurrent", s.defaultQueryRunCurrent},
@@ -504,6 +507,7 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"querySplitLayout", s.querySplitLayout},
                      {"fileAssociations", QJsonObject{
                          {"sql", s.fileAssociations.associateSql},
+                         {"model", s.fileAssociations.associateModel},
                          {"sqlite", s.fileAssociations.associateSqlite},
                          {"duckdb", s.fileAssociations.associateDuckDb},
                          {"csv", s.fileAssociations.associateCsv},
@@ -741,6 +745,7 @@ QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
     obj.insert(QStringLiteral("damengVarcharUnit"), settings.damengVarcharUnit);
     obj.insert(QStringLiteral("minimalSqlIdentifierQuoting"), settings.minimalSqlIdentifierQuoting);
     obj.insert(QStringLiteral("showGridColumnComments"), settings.showGridColumnComments);
+    obj.insert(QStringLiteral("gridTypeColorCoding"), settings.gridTypeColorCoding);
     obj.insert(QStringLiteral("freezeTransposedFieldColumns"), settings.freezeTransposedFieldColumns);
     obj.insert(QStringLiteral("allowExplicitColumnQueryEditing"), settings.allowExplicitColumnQueryEditing);
     obj.insert(QStringLiteral("formatSqlOnSave"), settings.formatSqlOnSave);
@@ -905,6 +910,8 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
         target.minimalSqlIdentifierQuoting = obj.value(QStringLiteral("minimalSqlIdentifierQuoting")).toBool(target.minimalSqlIdentifierQuoting);
     if (obj.contains(QStringLiteral("showGridColumnComments")))
         target.showGridColumnComments = obj.value(QStringLiteral("showGridColumnComments")).toBool(target.showGridColumnComments);
+    if (obj.contains(QStringLiteral("gridTypeColorCoding")))
+        target.gridTypeColorCoding = obj.value(QStringLiteral("gridTypeColorCoding")).toBool(target.gridTypeColorCoding);
     if (obj.contains(QStringLiteral("freezeTransposedFieldColumns")))
         target.freezeTransposedFieldColumns = obj.value(QStringLiteral("freezeTransposedFieldColumns")).toBool(target.freezeTransposedFieldColumns);
     if (obj.contains(QStringLiteral("allowExplicitColumnQueryEditing")))

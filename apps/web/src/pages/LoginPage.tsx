@@ -15,6 +15,7 @@ import {
 } from 'antd';
 import { LockOutlined, UserOutlined } from '@ant-design/icons';
 import { api, setAccessToken } from '../api/client';
+import { enterpriseNextApi, type PublicEnterpriseSSO } from '../api/enterpriseNextClient';
 import { useApp } from '../contexts/AppContext';
 import { useI18n, type AppLanguage } from '../i18n';
 import { QUESAIL_THEMES, type QuesailThemeId } from '../themes/tokens';
@@ -28,36 +29,51 @@ export const LoginPage: React.FC = () => {
   const { lang, setLang, t } = useI18n();
   const [authSource, setAuthSource] = useState<'local' | 'ldap' | 'oidc'>('local');
   const [loading, setLoading] = useState(false);
-  const [pubProviders, setPubProviders] = useState<PublicAuthProviders | null>(null);
+  const [pubProviders, setPubProviders] = useState<PublicEnterpriseSSO | null>(null);
+  const [legacyProviders, setLegacyProviders] = useState<PublicAuthProviders | null>(null);
 
   useEffect(() => {
     void api
       .getPublicAuthProviders()
+      .then((res) => setLegacyProviders(res))
+      .catch(() => {});
+    void enterpriseNextApi
+      .getPublicEnterpriseSSO()
       .then((res) => setPubProviders(res))
-      .catch(() => {
-        // ignore discovery error on unauthenticated page
-      });
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
     const params = new URLSearchParams(location.search);
+    const ssoToken = params.get('sso_token');
+    if (ssoToken) {
+      setAccessToken(ssoToken);
+      void api.me().then((u) => {
+        setUser(u);
+        navigate('/', { replace: true });
+      }).catch(() => {});
+      return;
+    }
+    const imProv = params.get('im_provider') as 'feishu' | 'dingtalk' | 'wecom' | null;
     const code = params.get('code');
     if (!code) return;
     setAuthSource('oidc');
     setLoading(true);
-    void api
-      .login({
-        authSource: 'oidc',
-        code,
-        redirectUri: `${window.location.origin}/login`
-      })
+    const loginPromise = imProv
+      ? enterpriseNextApi.loginIMCallback(imProv, code)
+      : api.login({
+          authSource: 'oidc',
+          code,
+          redirectUri: `${window.location.origin}/login`
+        });
+    void loginPromise
       .then((res) => {
         setAccessToken(res.accessToken);
         setUser(res.user);
         navigate('/', { replace: true });
       })
       .catch((err) => {
-        showErrorModal({ key: 'oidc-callback-failed', title: 'OIDC 单点登录回调失败', error: err });
+        showErrorModal({ key: 'oidc-callback-failed', title: '企业单点登录回调失败', error: err });
       })
       .finally(() => setLoading(false));
   }, [location.search, navigate, setUser]);
@@ -151,39 +167,61 @@ export const LoginPage: React.FC = () => {
           {authSource === 'oidc' ? (
             <Space direction="vertical" style={{ width: '100%' }} size={12}>
               <Alert
-                type={pubProviders?.oidcEnabled ? 'info' : 'warning'}
+                type={legacyProviders?.oidcEnabled || pubProviders?.feishu.enabled || pubProviders?.dingtalk.enabled || pubProviders?.wecom.enabled || pubProviders?.saml.enabled ? 'info' : 'warning'}
                 showIcon
-                message="OIDC / OAuth2 单点登录"
+                message="企业统一身份认证 (OIDC / IM 扫码 / SAML 2.0)"
                 description={
-                  pubProviders?.oidcEnabled
-                    ? '已就绪：点击下方按钮将跳转至企业身份提供商（Keycloak / 飞书 / Okta）完成授权并自动映射角色。'
-                    : '平台管理员尚未启用 OIDC 提供商配置，请在「系统管理 → SSO 与安全风控」中开启。'
+                  legacyProviders?.oidcEnabled
+                    ? '已就绪：可使用 OIDC 或下方启用的飞书 / 钉钉 / 企业微信 / SAML 2.0 登录。'
+                    : '可使用下方启用的飞书 / 钉钉 / 企业微信扫码或 SAML 2.0 单点登录；管理员可在「安全与审计 → SSO」配置。'
                 }
               />
-              {pubProviders?.enforceMfaAllUsers && (
+              {legacyProviders?.enforceMfaAllUsers && (
                 <Tag color="gold">当前租户已开启全员 MFA 强校验要求</Tag>
               )}
-              <Button
-                type="primary"
-                block
-                size="large"
-                loading={loading}
-                disabled={!pubProviders?.oidcEnabled || !pubProviders?.oidcAuthorizeUrl}
-                onClick={() => {
-                  if (!pubProviders?.oidcAuthorizeUrl) return;
-                  const url = new URL(pubProviders.oidcAuthorizeUrl);
-                  if (pubProviders.oidcClientId) url.searchParams.set('client_id', pubProviders.oidcClientId);
-                  url.searchParams.set(
-                    'redirect_uri',
-                    pubProviders.oidcRedirectUri || `${window.location.origin}/login`
-                  );
-                  url.searchParams.set('response_type', 'code');
-                  url.searchParams.set('scope', 'openid profile email');
-                  window.location.href = url.toString();
-                }}
-              >
-                前往企业 SSO 登录
-              </Button>
+              {legacyProviders?.oidcEnabled && legacyProviders?.oidcAuthorizeUrl && (
+                <Button
+                  type="primary"
+                  block
+                  size="large"
+                  loading={loading}
+                  onClick={() => {
+                    const url = new URL(legacyProviders.oidcAuthorizeUrl!);
+                    if (legacyProviders.oidcClientId) url.searchParams.set('client_id', legacyProviders.oidcClientId);
+                    url.searchParams.set(
+                      'redirect_uri',
+                      legacyProviders.oidcRedirectUri || `${window.location.origin}/login`
+                    );
+                    url.searchParams.set('response_type', 'code');
+                    url.searchParams.set('scope', 'openid profile email');
+                    window.location.href = url.toString();
+                  }}
+                >
+                  前往 OIDC SSO 登录
+                </Button>
+              )}
+              <Space wrap style={{ width: '100%', justifyContent: 'center' }}>
+                {pubProviders?.feishu.enabled && pubProviders.feishu.authorizeUrl && (
+                  <Button onClick={() => { window.location.href = pubProviders.feishu.authorizeUrl; }}>
+                    飞书扫码登录
+                  </Button>
+                )}
+                {pubProviders?.dingtalk.enabled && pubProviders.dingtalk.authorizeUrl && (
+                  <Button onClick={() => { window.location.href = pubProviders.dingtalk.authorizeUrl; }}>
+                    钉钉扫码登录
+                  </Button>
+                )}
+                {pubProviders?.wecom.enabled && pubProviders.wecom.authorizeUrl && (
+                  <Button onClick={() => { window.location.href = pubProviders.wecom.authorizeUrl; }}>
+                    企业微信扫码登录
+                  </Button>
+                )}
+                {pubProviders?.saml.enabled && pubProviders.saml.ssoUrl && (
+                  <Button onClick={() => { window.location.href = pubProviders.saml.ssoUrl; }}>
+                    SAML 2.0 单点登录
+                  </Button>
+                )}
+              </Space>
             </Space>
           ) : (
             <Form layout="vertical" onFinish={onFinish} initialValues={{ username: 'admin', password: '' }}>

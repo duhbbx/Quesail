@@ -28,6 +28,7 @@ import {
   StopOutlined
 } from '@ant-design/icons';
 import { api } from '../../api/client';
+import { enterpriseNextApi, type JITRevocationLogItem } from '../../api/enterpriseNextClient';
 import { showErrorModal } from '../ErrorDialog';
 import type { AuditLogItem, BreakGlassPolicy, BreakGlassSession, RoleItem } from '../../types/api';
 
@@ -52,6 +53,8 @@ export const BreakGlassPanel: React.FC<Props> = ({ roles }) => {
   const [loading, setLoading] = useState(false);
   const [filterState, setFilterState] = useState<string>('');
   const [filterReview, setFilterReview] = useState<string>('');
+  const [jitLogs, setJitLogs] = useState<JITRevocationLogItem[]>([]);
+  const [reaping, setReaping] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [auditDrawerOpen, setAuditDrawerOpen] = useState(false);
@@ -72,13 +75,15 @@ export const BreakGlassPanel: React.FC<Props> = ({ roles }) => {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [pol, sessRes] = await Promise.all([
+      const [pol, sessRes, revRes] = await Promise.all([
         api.getBreakGlassPolicy(),
         api.listBreakGlassSessions({
           state: filterState || undefined,
           reviewState: filterReview || undefined
-        })
+        }),
+        enterpriseNextApi.listJITRevocations().catch(() => ({ items: [] as JITRevocationLogItem[] }))
       ]);
+      setJitLogs(revRes.items || []);
       setPolicy(pol);
       setSessions(sessRes.items || []);
     } catch (err) {
@@ -256,6 +261,22 @@ export const BreakGlassPanel: React.FC<Props> = ({ roles }) => {
                 { value: 'reviewed', label: '已复核归档' }
               ]}
             />
+            <Button
+              icon={<StopOutlined />}
+              loading={reaping}
+              onClick={async () => {
+                setReaping(true);
+                try {
+                  const res = await enterpriseNextApi.reapExpiredJIT();
+                  message.success(`已自动回收 ${res.reaped} 个过期 JIT 提权窗口并强断关联活跃会话`);
+                  await loadAll();
+                } finally {
+                  setReaping(false);
+                }
+              }}
+            >
+              回收过期 JIT 并强断会话
+            </Button>
             <Button icon={<ReloadOutlined />} onClick={() => void loadAll()} loading={loading}>
               刷新
             </Button>
@@ -385,6 +406,26 @@ export const BreakGlassPanel: React.FC<Props> = ({ roles }) => {
           ]}
         />
       </Card>
+
+      {jitLogs.length > 0 && (
+        <Card size="small" title={`JIT 自动到期回收与强断会话记录 (${jitLogs.length})`}>
+          <Table
+            rowKey="id"
+            size="small"
+            pagination={{ pageSize: 5 }}
+            dataSource={jitLogs}
+            columns={[
+              { title: '提权编号', dataIndex: 'sessionNo', width: 120 },
+              { title: '操作人', dataIndex: 'username', width: 110 },
+              { title: '资产', dataIndex: 'assetName', width: 150 },
+              { title: '强断活跃 DB 会话数', dataIndex: 'killedSessions', width: 150 },
+              { title: '会话 ID', dataIndex: 'killDetails', className: 'qs-mono' },
+              { title: '回收执行者', dataIndex: 'revokedBy', width: 110 },
+              { title: '回收时间', dataIndex: 'revokedMs', width: 165, render: (v: number) => new Date(v).toLocaleString() }
+            ]}
+          />
+        </Card>
+      )}
 
       <Drawer
         open={auditDrawerOpen}

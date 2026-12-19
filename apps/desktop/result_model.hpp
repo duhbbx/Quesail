@@ -61,6 +61,9 @@ public:
     void setHighlightedMatchValue(std::optional<QVariant> value);
     void setShowInvisibleChars(bool show);
     bool showInvisibleChars() const { return showInvisibleChars_; }
+    static bool isTemporalColumnType(const QString& columnType);
+    static QVariant cellTypeForeground(const QVariant& value, bool columnIsTemporal,
+                                       ColumnDisplayFormat format = ColumnDisplayFormat::Default);
     static std::optional<QString> formatUnixTimestamp(const QVariant& value, ColumnDisplayFormat format);
     static std::optional<QString> formatUuidValue(const QVariant& value);
     static std::optional<QString> formatDateDmyValue(const QVariant& value, ColumnDisplayFormat format);
@@ -112,7 +115,7 @@ private:
     QVector<bool> columnTypeIsTemporal_;
     mutable qint64 cachedPaletteKey_ = -1;
     mutable bool cachedDark_ = false;
-    bool typeColorCoding_ = true;
+    bool typeColorCoding_ = false;
     bool highlightMatchingValues_ = false;
     std::optional<QVariant> highlightedMatchValue_;
     QStringList columnComments_;

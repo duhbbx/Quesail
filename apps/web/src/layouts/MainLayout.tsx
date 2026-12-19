@@ -210,7 +210,7 @@ export const MainLayout: React.FC = () => {
     {
       key: 'migration',
       icon: <CloudSyncOutlined />,
-      label: '跨库迁移 (SSE)',
+      label: '异构迁移与评估',
       onClick: () => handleOpenWorkbenchTool('migration')
     },
     {

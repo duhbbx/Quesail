@@ -100,6 +100,10 @@ def portable(build_dir, package_dir, label):
         if i18n_dir.is_dir():
             (app / "share/quesail").mkdir(parents=True, exist_ok=True)
             shutil.copytree(i18n_dir, app / "share/quesail/i18n", dirs_exist_ok=True)
+        (app / "share/applications").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source_root / "packaging/linux/quesail.desktop", app / "share/applications/quesail.desktop")
+        (app / "share/mime/packages").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source_root / "packaging/linux/quesail-mime.xml", app / "share/mime/packages/quesail.xml")
         for library in libraries:
             # The portable archive uses the distribution's system loader and glibc.
             if not re.match(r"^(?:ld-linux|ld64|lib(?:c|m|mvec|dl|pthread|rt|resolv|util|anl|nss_[^.]*)\.so)", library.name):

@@ -51,6 +51,9 @@ import { SchemaDriftPanel } from '../components/diagnostics/SchemaDriftPanel';
 import { DataArchivePanel } from '../components/diagnostics/DataArchivePanel';
 import { LockTopologyPanel } from '../components/diagnostics/LockTopologyPanel';
 import { ObservabilityPanel } from '../components/diagnostics/ObservabilityPanel';
+import { AIOpsAttributionPanel } from '../components/diagnostics/AIOpsAttributionPanel';
+import { TraceWaterfallPanel } from '../components/diagnostics/TraceWaterfallPanel';
+import { StabilityGuardPanel } from '../components/diagnostics/StabilityGuardPanel';
 
 const CATEGORY_LABEL: Record<InspectionFinding['category'], string> = {
   configuration: '参数配置',
@@ -636,6 +639,33 @@ export const DiagnosticsPage: React.FC = () => {
                   }
                 />
               )
+            },
+            {
+              key: 'aiops_attribution',
+              label: 'AIOps 故障自动归因',
+              children: (
+                <AIOpsAttributionPanel
+                  asset={selectedAsset}
+                  onOpenTicket={(sql, title) =>
+                    openTicketModal({
+                      assetId: selectedAsset?.id,
+                      database: selectedAsset?.dbName,
+                      title,
+                      sql
+                    })
+                  }
+                />
+              )
+            },
+            {
+              key: 'otel_traces',
+              label: 'OpenTelemetry 链路追踪',
+              children: <TraceWaterfallPanel />
+            },
+            {
+              key: 'stability_guard',
+              label: '高并发配额与熔断守卫',
+              children: <StabilityGuardPanel />
             },
             {
               key: 'schema_drift',

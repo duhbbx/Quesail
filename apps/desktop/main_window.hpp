@@ -66,6 +66,9 @@ class SqlEditor;
 class ObjectsPane;
 class StartupTiming;
 class ErPane;
+class FileAnalyticsPane;
+class QDragEnterEvent;
+class QDropEvent;
 class QThread;
 class QTimer;
 namespace quesail::ui {
@@ -87,6 +90,7 @@ class MainWindow final : public QMainWindow {
     Q_OBJECT
     friend class UiTest;
     friend class ThemeSystemTest;
+    friend class FileOpenTest;
   public:
     explicit MainWindow(const QString &dataDirectory, QWidget *parent = nullptr,
                         StartupTiming *startup = nullptr, bool autoConnectOnStartup = true,
@@ -95,6 +99,7 @@ class MainWindow final : public QMainWindow {
     void runCurrent();
     void prepareDocumentationScreenshot();
     bool openAgentTarget(const QJsonObject &request);
+    bool openExternalFiles(const QStringList &paths);
     QJsonObject runAgentConnectionAction(const QString &name, const QJsonObject &arguments);
     void analyzeCurrent();
     void scheduleUpdateCheck();
@@ -453,10 +458,15 @@ class MainWindow final : public QMainWindow {
     void refreshDynamicLanguageLabels();
     void updateWindowTitle();
     void applyEditorSettings();
+    void applyGridPreferences(QueryPane *pane);
+    void applyGridPreferences(DataPane *pane);
+    FileAnalyticsPane *openFileAnalyticsPane();
     void exportCurrent();
     QueryPane *currentPane() const;
     void refreshWorkspaceActivity();
     bool event(QEvent *) override;
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
     void changeEvent(QEvent *event) override;
     void closeEvent(QCloseEvent *) override;
     void paintEvent(QPaintEvent *) override;

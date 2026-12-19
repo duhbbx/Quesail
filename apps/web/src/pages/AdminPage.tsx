@@ -30,38 +30,11 @@ import {
 } from 'antd';
 import type { MenuProps } from 'antd';
 import {
-  ApiOutlined,
-  BellOutlined,
-  BgColorsOutlined,
-  BranchesOutlined,
-  CheckCircleOutlined,
-  CloseCircleOutlined,
-  CloudDownloadOutlined,
-  CloudServerOutlined,
-  CodeOutlined,
-  CopyOutlined,
-  DashboardOutlined,
-  DatabaseOutlined,
-  DeleteOutlined,
-  EditOutlined,
-  FireOutlined,
-  FolderOutlined,
-  ImportOutlined,
-  KeyOutlined,
-  LockOutlined,
-  PlusOutlined,
-  RadarChartOutlined,
-  ReloadOutlined,
-  SafetyCertificateOutlined,
-  SafetyOutlined,
-  SaveOutlined,
-  SearchOutlined,
-  SendOutlined,
-  SettingOutlined,
-  StopOutlined,
-  TeamOutlined,
-  ThunderboltOutlined,
-  UserOutlined
+  ApiOutlined, BellOutlined, BgColorsOutlined, BranchesOutlined, CheckCircleOutlined, CloseCircleOutlined,
+  CloudDownloadOutlined, CloudServerOutlined, CodeOutlined, CopyOutlined, DashboardOutlined, DatabaseOutlined,
+  DeleteOutlined, EditOutlined, FireOutlined, FolderOutlined, ImportOutlined, KeyOutlined, LockOutlined,
+  PlusOutlined, RadarChartOutlined, ReloadOutlined, RobotOutlined, SafetyCertificateOutlined, SafetyOutlined,
+  SaveOutlined, SearchOutlined, SendOutlined, SettingOutlined, StopOutlined, TeamOutlined, ThunderboltOutlined, UserOutlined
 } from '@ant-design/icons';
 import { api } from '../api/client';
 import { sqlLspClient } from '../api/sqlLspClient';
@@ -101,6 +74,8 @@ import { KmsVaultPanel } from '../components/admin/KmsVaultPanel';
 import { SsoSecurityPanel } from '../components/admin/SsoSecurityPanel';
 import { DataAccessPolicyPanel } from '../components/admin/DataAccessPolicyPanel';
 import { OpenApiExplorerPanel } from '../components/admin/OpenApiExplorerPanel';
+import { AiModelAdminPanel } from '../components/admin/AiModelAdminPanel';
+import { McpGovernancePanel } from '../components/admin/McpGovernancePanel';
 import { showErrorModal } from '../components/ErrorDialog';
 import { validateStrongPassword } from '../components/ChangePasswordModal';
 import { DbDriverIcon } from '../components/DbDriverIcon';
@@ -490,6 +465,15 @@ export const AdminPage: React.FC = () => {
           { key: 'notifications', icon: <BellOutlined />, label: '通知渠道' },
           { key: 'sso-security', icon: <SafetyCertificateOutlined />, label: 'SSO 与安全风控' },
           { key: 'mfa', icon: <SafetyCertificateOutlined />, label: 'MFA 二次验证' }
+        ]
+      },
+      {
+        type: 'group',
+        key: 'ai-mcp',
+        label: 'AI 与 MCP 治理',
+        children: [
+          { key: 'ai-models', icon: <RobotOutlined />, label: 'AI 模型配置' },
+          { key: 'mcp-governance', icon: <ApiOutlined />, label: 'MCP 与连接权限' }
         ]
       },
       {
@@ -2154,6 +2138,10 @@ export const AdminPage: React.FC = () => {
         return <SsoSecurityPanel channels={channels} />;
       case 'openapi':
         return <OpenApiExplorerPanel />;
+      case 'ai-models':
+        return <AiModelAdminPanel roles={roles} />;
+      case 'mcp-governance':
+        return <McpGovernancePanel assets={assets} users={users} />;
       case 'notifications':
         return (
           <>

@@ -31,6 +31,7 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/qt-qmake-path.txt" CONTENT "$<TARGET_FILE:Qt6::qmake>\n")
     install(FILES packaging/linux/quesail.desktop DESTINATION share/applications)
+    install(FILES packaging/linux/quesail-mime.xml DESTINATION share/mime/packages RENAME quesail.xml)
     install(FILES resources/branding/quesail-256.png
         DESTINATION share/icons/hicolor/256x256/apps RENAME quesail.png)
     install(FILES LICENSE DESTINATION share/doc/quesail RENAME copyright)

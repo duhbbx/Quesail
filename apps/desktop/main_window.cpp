@@ -935,11 +935,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
         return;
     auto *pane = new QueryPane(profiles_, kind);
     pane->setPiiMaskingConfig(piiMaskingConfig_, preferences_.piiMaskingEnabled);
-    pane->setMinimalIdentifierQuoting(preferences_.minimalSqlIdentifierQuoting);
-    pane->setShowColumnComments(preferences_.showGridColumnComments);
-    pane->setFreezeTransposedFieldColumns(preferences_.freezeTransposedFieldColumns);
-    pane->setMaxGridColumnWidth(preferences_.maxGridColumnWidth);
-    pane->setDefaultQueryRunCurrent(preferences_.defaultQueryRunCurrent);
+    applyGridPreferences(pane);
     pane->editor->setHoverDdlPreviewEnabled(preferences_.hoverDdlPreview);
     pane->editor->setEmacsKeybindingsEnabled(keymapProfile_.preset == quesail::KeymapPreset::Emacs);
     if (kind == quesail::WorkspaceTabKind::Query) {
@@ -1517,9 +1513,7 @@ DataPane *MainWindow::createDataPane(const quesail::ConnectionProfile &p,
         return connectionController_->authenticatedProfile(id);
     });
     pane->setDefaultPkSortDescending(preferences_.defaultTablePkSortDescending);
-    pane->setShowColumnComments(preferences_.showGridColumnComments);
-    pane->setFreezeTransposedFieldColumns(preferences_.freezeTransposedFieldColumns);
-    pane->setMaxGridColumnWidth(preferences_.maxGridColumnWidth);
+    applyGridPreferences(pane);
     if (const auto saved = lastDataPaneViews_.value(dataPaneViewKey(p.id, node)); !saved.isEmpty())
         pane->restoreState(saved);
     const auto index = addWorkspaceTab(pane, pane->tabTitle());

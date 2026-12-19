@@ -1,36 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import {
-  Button,
-  Checkbox,
-  Empty,
-  Input,
-  InputNumber,
-  Progress,
-  Select,
-  Space,
-  Switch,
-  Table,
-  Tabs,
-  Tag,
-  Typography,
-  message
-} from 'antd';
-import {
-  CodeOutlined,
-  ReloadOutlined,
-  RocketOutlined,
-  SendOutlined,
-  SwapRightOutlined
-} from '@ant-design/icons';
-import { api } from '../../api/client';
-import { realtimeEvents } from '../../api/realtime';
+import React, { useState } from 'react';
+import { Segmented, Typography } from 'antd';
+import { CloudSyncOutlined, FileSearchOutlined } from '@ant-design/icons';
 import { useApp } from '../../contexts/AppContext';
-import type { AssetItem, MigrationJobItem } from '../../types/api';
-import { inferChangeTicketKind } from '../../utils/ticketKinds';
-import { CodeMirrorEditor } from '../CodeMirrorEditor';
-import { SplitPane } from './SplitPane';
-import { discoverAssetTableDetails } from './tableMetadataHelper';
-import { showErrorModal } from '../ErrorDialog';
+import type { AssetItem } from '../../types/api';
+import { LiveHeteroMigrationPane } from './LiveHeteroMigrationPane';
+import { SqlBatchAssessmentPane } from './SqlBatchAssessmentPane';
 
 interface MigrationTabViewProps {
   dbAssets: AssetItem[];
@@ -43,336 +17,69 @@ export const MigrationTabView: React.FC<MigrationTabViewProps> = ({
   defaultSourceAssetId,
   onOpenInQuery
 }) => {
-  const { themeSpec, openTicketModal } = useApp();
+  const { themeSpec } = useApp();
   const c = themeSpec.colors;
-
-  const [jobName, setJobName] = useState('');
-  const [sourceAssetId, setSourceAssetId] = useState<string>(defaultSourceAssetId || dbAssets[0]?.id || '');
-  const [targetAssetId, setTargetAssetId] = useState<string>(dbAssets[1]?.id || dbAssets[0]?.id || '');
-  const [availableTables, setAvailableTables] = useState<string[]>([]);
-  const [selectedTables, setSelectedTables] = useState<string[]>([]);
-
-  const [includeDdl, setIncludeDdl] = useState(true);
-  const [includeData, setIncludeData] = useState(true);
-  const [deferIndexesFk, setDeferIndexesFk] = useState(true);
-  const [dryRun, setDryRun] = useState(true);
-  const [maxRowsPerTable, setMaxRowsPerTable] = useState(500);
-
-  const [submitting, setSubmitting] = useState(false);
-  const [jobs, setJobs] = useState<MigrationJobItem[]>([]);
-  const [selectedJobId, setSelectedJobId] = useState<string>('');
-
-  const srcAsset = useMemo(() => dbAssets.find((a) => a.id === sourceAssetId) || null, [dbAssets, sourceAssetId]);
-  const tgtAsset = useMemo(() => dbAssets.find((a) => a.id === targetAssetId) || null, [dbAssets, targetAssetId]);
-
-  const loadJobs = async () => {
-    try {
-      const res = await api.listMigrations();
-      setJobs(res.items);
-      if (!selectedJobId && res.items[0]) {
-        setSelectedJobId(res.items[0].id);
-      }
-    } catch {
-      // ignore
-    }
-  };
-
-  useEffect(() => {
-    void loadJobs();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    if (!srcAsset) return;
-    let active = true;
-    discoverAssetTableDetails(srcAsset, srcAsset.dbName, 30)
-      .then((res) => {
-        if (!active) return;
-        const names = res.refs.map((r) => `${r.schema}.${r.table}`);
-        setAvailableTables(names);
-        setSelectedTables(names.slice(0, 6));
-      })
-      .catch(() => {
-        if (active) {
-          setAvailableTables([]);
-          setSelectedTables([]);
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [srcAsset]);
-
-  const activeJob = useMemo(
-    () => jobs.find((j) => j.id === selectedJobId) || jobs[0] || null,
-    [jobs, selectedJobId]
-  );
-
-  // Subscribe to unified EventHub SSE updates while active job is running
-  useEffect(() => {
-    if (!activeJob || activeJob.jobState === 'completed' || activeJob.jobState === 'failed') {
-      return;
-    }
-    return realtimeEvents.on<MigrationJobItem>('migration.progress', (updated) => {
-      if (!updated?.id) return;
-      setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
-    });
-  }, [activeJob?.id, activeJob?.jobState]);
-
-  const handleStart = async () => {
-    if (!srcAsset || !tgtAsset || selectedTables.length === 0) {
-      message.warning('请选择源库、目标库及至少一张迁移表');
-      return;
-    }
-    setSubmitting(true);
-    try {
-      const created = await api.createMigration({
-        jobName: jobName.trim() || `${srcAsset.assetName} → ${tgtAsset.assetName}`,
-        sourceAssetId: srcAsset.id,
-        targetAssetId: tgtAsset.id,
-        sourceDb: srcAsset.dbName,
-        targetDb: tgtAsset.dbName,
-        tables: selectedTables,
-        options: {
-          includeDdl,
-          includeData,
-          deferIndexesFk,
-          dryRun,
-          maxRowsPerTable
-        }
-      });
-      setJobs((prev) => [created, ...prev]);
-      setSelectedJobId(created.id);
-      message.success(`后台迁移任务已创建：${created.jobName}`);
-    } catch (err) {
-      showErrorModal({
-        key: 'migration-create',
-        title: '启动数据迁移任务失败',
-        error: err,
-        asset: srcAsset
-      });
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  const [studioMode, setStudioMode] = useState<'sql_assess' | 'live_migration'>('sql_assess');
 
   return (
-    <div className="qs-flat-pane">
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: c.bgCanvas }}>
       <div
         style={{
-          padding: '8px 10px',
-          background: c.bgPanelHeader,
-          borderBottom: `1px solid ${c.borderSubtle}`,
+          padding: '8px 14px',
+          background: c.bgToolbar,
+          borderBottom: `1px solid ${c.borderToolbar}`,
           display: 'flex',
-          flexDirection: 'column',
-          gap: 8,
-          flexShrink: 0
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 12
         }}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-          <Space wrap size={8}>
-            <Input
-              size="small"
-              placeholder="任务名称（可选）"
-              value={jobName}
-              onChange={(e) => setJobName(e.target.value)}
-              style={{ width: 170 }}
-            />
-            <Select
-              size="small"
-              style={{ width: 200 }}
-              value={sourceAssetId}
-              onChange={setSourceAssetId}
-              options={dbAssets.map((a) => ({ value: a.id, label: `源: ${a.assetName} (${a.driverKey})` }))}
-            />
-            <SwapRightOutlined style={{ color: c.accent }} />
-            <Select
-              size="small"
-              style={{ width: 200 }}
-              value={targetAssetId}
-              onChange={setTargetAssetId}
-              options={dbAssets.map((a) => ({ value: a.id, label: `目标: ${a.assetName} (${a.driverKey})` }))}
-            />
-            <Select
-              mode="multiple"
-              maxTagCount={2}
-              size="small"
-              style={{ minWidth: 240, maxWidth: 340 }}
-              placeholder="选择要迁移的表"
-              value={selectedTables}
-              onChange={setSelectedTables}
-              options={availableTables.map((t) => ({ value: t, label: t }))}
-            />
-          </Space>
-
-          <Space size={6}>
-            <Button size="small" icon={<ReloadOutlined />} onClick={() => void loadJobs()}>
-              刷新列表
-            </Button>
-            <Button size="small" type="primary" icon={<RocketOutlined />} loading={submitting} onClick={() => void handleStart()}>
-              启动后台迁移
-            </Button>
-          </Space>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <Typography.Text strong style={{ color: c.textPrimary, fontSize: 13 }}>
+            异构迁移与评估工作台
+          </Typography.Text>
+          <Typography.Text style={{ color: c.textMuted, fontSize: 12 }}>
+            基于 Quesail Portable 方言内核与 7 阶段迁移引擎
+          </Typography.Text>
         </div>
-
-        <Space wrap size={14}>
-          <Checkbox checked={includeDdl} onChange={(e) => setIncludeDdl(e.target.checked)}>
-            生成建表 DDL
-          </Checkbox>
-          <Checkbox checked={includeData} onChange={(e) => setIncludeData(e.target.checked)}>
-            迁移表数据
-          </Checkbox>
-          <Checkbox checked={deferIndexesFk} onChange={(e) => setDeferIndexesFk(e.target.checked)}>
-            数据全部导入后延迟创建二级索引与外键
-          </Checkbox>
-          <Space size={4}>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              仅生成脚本 (Dry-Run):
-            </Typography.Text>
-            <Switch size="small" checked={dryRun} onChange={setDryRun} />
-          </Space>
-          <Space size={4}>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              单表上限行:
-            </Typography.Text>
-            <InputNumber size="small" min={10} max={2000} value={maxRowsPerTable} onChange={(v) => setMaxRowsPerTable(Number(v || 500))} />
-          </Space>
-        </Space>
+        <Segmented
+          value={studioMode}
+          onChange={(v) => setStudioMode(v as 'sql_assess' | 'live_migration')}
+          options={[
+            {
+              label: (
+                <span>
+                  <FileSearchOutlined style={{ marginRight: 6 }} />
+                  存量 SQL 批量评估与改写
+                </span>
+              ),
+              value: 'sql_assess'
+            },
+            {
+              label: (
+                <span>
+                  <CloudSyncOutlined style={{ marginRight: 6 }} />
+                  线上异构库迁移
+                </span>
+              ),
+              value: 'live_migration'
+            }
+          ]}
+        />
       </div>
 
-      <SplitPane
-        direction="horizontal"
-        storageKey="quesail_wb_migration_split_v1"
-        defaultRatio={0.4}
-        minFirstPx={260}
-        minSecondPx={380}
-        first={
-          <div className="qs-flat-pane" style={{ borderRight: `1px solid ${c.borderSubtle}`, overflow: 'auto' }}>
-            <Table
-              size="small"
-              rowKey="id"
-              pagination={{ pageSize: 15, size: 'small' }}
-              dataSource={jobs}
-              onRow={(row) => ({
-                onClick: () => setSelectedJobId(row.id),
-                style: {
-                  cursor: 'pointer',
-                  background: row.id === activeJob?.id ? c.bgSelected : undefined
-                }
-              })}
-              columns={[
-                { title: '任务名称', dataIndex: 'jobName', ellipsis: true },
-                {
-                  title: '状态',
-                  dataIndex: 'jobState',
-                  width: 84,
-                  render: (st: MigrationJobItem['jobState']) => (
-                    <Tag color={st === 'completed' ? 'green' : st === 'failed' ? 'red' : 'processing'}>
-                      {st}
-                    </Tag>
-                  )
-                },
-                {
-                  title: '进度',
-                  dataIndex: 'progressPct',
-                  width: 110,
-                  render: (pct: number) => <Progress percent={pct} size="small" />
-                },
-                {
-                  title: '表 / 行数',
-                  width: 96,
-                  render: (_, r) => (
-                    <span className="qs-mono" style={{ fontSize: 11.5 }}>
-                      {r.doneTables}/{r.totalTables} · {r.migratedRows}
-                    </span>
-                  )
-                }
-              ]}
-            />
-          </div>
-        }
-        second={
-          activeJob ? (
-            <Tabs
-              className="qs-workbench-tabs qs-workbench-tabs--inner"
-              size="small"
-              style={{ flex: 1, minHeight: 0 }}
-              items={[
-                {
-                  key: 'logs',
-                  label: `执行日志 (${activeJob.logs.length})`,
-                  children: (
-                    <div
-                      className="qs-mono"
-                      style={{
-                        flex: 1,
-                        height: '100%',
-                        overflow: 'auto',
-                        padding: 10,
-                        background: c.bgSubtle,
-                        fontSize: 12,
-                        lineHeight: 1.7
-                      }}
-                    >
-                      {activeJob.logs.map((line, i) => (
-                        <div key={i}>{line}</div>
-                      ))}
-                    </div>
-                  )
-                },
-                {
-                  key: 'sql',
-                  label: '转换与延迟约束 SQL',
-                  children: (
-                    <div className="qs-flat-pane" style={{ padding: 8, gap: 8 }}>
-                      <Space size={8}>
-                        <Button
-                          size="small"
-                          icon={<CodeOutlined />}
-                          disabled={!activeJob.generatedSql}
-                          onClick={() =>
-                            onOpenInQuery(activeJob.generatedSql || '', `迁移脚本: ${activeJob.jobName}`, activeJob.targetAssetId)
-                          }
-                        >
-                          在查询页打开
-                        </Button>
-                        <Button
-                          size="small"
-                          type="primary"
-                          icon={<SendOutlined />}
-                          disabled={!activeJob.generatedSql}
-                          onClick={() =>
-                            openTicketModal({
-                              sql: activeJob.generatedSql || '',
-                              assetId: activeJob.targetAssetId,
-                              kind: inferChangeTicketKind(activeJob.generatedSql, tgtAsset?.driverKey),
-                              title: `跨库迁移脚本: ${activeJob.jobName}`
-                            })
-                          }
-                        >
-                          转工单审批执行
-                        </Button>
-                      </Space>
-                      <div style={{ flex: '1 1 0', minHeight: 140, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-                        <CodeMirrorEditor
-                          value={activeJob.generatedSql || '-- 迁移任务执行中或未生成 SQL'}
-                          language="sql"
-                          dialect={tgtAsset?.driverKey}
-                          readOnly
-                        />
-                      </div>
-                    </div>
-                  )
-                }
-              ]}
-            />
-          ) : (
-            <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <Empty description="在上方配置源库与目标库并启动后台迁移任务，支持实时 SSE 日志流与延迟外键索引" />
-            </div>
-          )
-        }
-      />
+      <div style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+        {studioMode === 'sql_assess' ? (
+          <SqlBatchAssessmentPane dbAssets={dbAssets} onOpenInQuery={onOpenInQuery} />
+        ) : (
+          <LiveHeteroMigrationPane
+            dbAssets={dbAssets}
+            defaultSourceAssetId={defaultSourceAssetId}
+            onOpenInQuery={onOpenInQuery}
+          />
+        )}
+      </div>
     </div>
   );
 };

@@ -482,6 +482,7 @@ class QueryPane : public WorkspacePane {
     bool piiMaskedByDefault_ = false;
     bool minimalQuoting_ = false;
     bool showColumnComments_ = true;
+    bool typeColorCoding_ = false;
     bool freezeTransposedFieldColumns_ = true;
     int maxGridColumnWidth_ = 360;
     QString customPrimaryResultTitle_;
@@ -595,6 +596,8 @@ public:
     void setPiiMaskingConfig(const quesail::PiiMaskingConfig &config);
     void setMinimalIdentifierQuoting(bool minimal);
     void setShowColumnComments(bool show);
+    void setTypeColorCodingEnabled(bool enabled);
+    bool typeColorCodingEnabled() const { return typeColorCoding_; }
     void setFreezeTransposedFieldColumns(bool freeze);
     bool freezeTransposedFieldColumns() const { return freezeTransposedFieldColumns_; }
     void setMaxGridColumnWidth(int px);
@@ -857,19 +860,8 @@ public:
         const bool active=transactionState==quesail::TransactionState::Active || transactionState==quesail::TransactionState::Failed;autoCommit->setEnabled(!busy && supported);beginTransaction->setEnabled(!busy && supported && !active);commitTransaction->setEnabled(!busy && supported && transactionState==quesail::TransactionState::Active);rollbackTransaction->setEnabled(!busy && supported && active);
         transactionStatus->setText(!supported?(quesail::isRedisFamily(statementDriver_)?quesail::databaseKindName(statementDriver_)+quesail::trText(QStringLiteral(" 命令会话")):quesail::trText(QStringLiteral("HTTP 独立会话"))):transactionState==quesail::TransactionState::Failed?quesail::trText(QStringLiteral("事务已失败 · 请回滚")):active?quesail::trText(QStringLiteral("事务进行中 · 尚未提交")):autoCommit->isChecked()?quesail::trText(QStringLiteral("无活动事务")):quesail::trText(QStringLiteral("手动提交 · 等待执行")));
     }
-    void setEditorFocus(bool value) {
-        editorFocus = value && kind == quesail::WorkspaceTabKind::Query;
-        resultArea->setVisible(!editorFocus);
-        focusEditor->setChecked(editorFocus);
-    }
-    void setResultsLayout(bool horizontal) {
-        if (kind != quesail::WorkspaceTabKind::Query) return;
-        setEditorFocus(false);
-        resultsBelow->setChecked(!horizontal);
-        resultsBeside->setChecked(horizontal);
-        resultSplitter->setOrientation(horizontal ? Qt::Horizontal : Qt::Vertical);
-        resultSplitter->setSizes(horizontal ? QList<int>{600,600} : QList<int>{360,350});
-    }
+    void setEditorFocus(bool value);
+    void setResultsLayout(bool horizontal);
     QJsonObject sessionState() const override;
 private:
     AiEvidence aiEvidence_;

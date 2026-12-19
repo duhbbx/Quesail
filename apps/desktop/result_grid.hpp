@@ -33,6 +33,7 @@ void autoFitGridColumns(QTableView* grid,
                         int maxColumnWidth = kDefaultMaxGridColumnWidth,
                         int minColumnWidth = 64,
                         int maxSampleRows = 120);
+void ensureGridHeaderColumnWidths(QTableView* grid, int maxColumnWidth = -1);
 // Both browse and edit grids use the same presentation controls.
 void inspectCell(QTableView* grid, const QModelIndex& index);
 void retainResultColumnVisibility(QTableView&);

@@ -1,11 +1,9 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"regexp"
 	"sort"
@@ -130,10 +128,11 @@ type aiChatTurn struct {
 }
 
 type aiContextMeta struct {
-	TablesCount  int    `json:"tablesCount"`
-	HasExplain   bool   `json:"hasExplain"`
-	Dialect      string `json:"dialect"`
-	AutoEnriched bool   `json:"autoEnriched"`
+	TablesCount   int    `json:"tablesCount"`
+	HasExplain    bool   `json:"hasExplain"`
+	Dialect       string `json:"dialect"`
+	AutoEnriched  bool   `json:"autoEnriched"`
+	RedactedCount int    `json:"redactedCount,omitempty"`
 }
 
 var (
@@ -621,123 +620,68 @@ func buildLocalCopilotReply(mode, dialect, prompt, currentSQL, errorText, schema
 
 func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 	p, _ := rbac.FromContext(r.Context())
-	var req struct {
-		AssetID          string       `json:"assetId"`
-		Database         string       `json:"database"`
-		Schema           string       `json:"schema"`
-		Mode             string       `json:"mode"` // chat | generate_sql | explain | optimize | fix_error
-		Prompt           string       `json:"prompt"`
-		CurrentSQL       string       `json:"currentSql"`
-		ErrorText        string       `json:"errorText"`
-		SchemaSummary    string       `json:"schemaSummary"`
-		ExplainPlan      string       `json:"explainPlan"`
-		History          []aiChatTurn `json:"history"`
-		AutoFetchContext *bool        `json:"autoFetchContext"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+	prep, errStatus, errCode, errMsg := s.prepareAIChatExecution(r, p)
+	if errStatus != 0 {
+		writeError(w, errStatus, errCode, errMsg)
 		return
 	}
 
-	var assetPtr *db.Asset
-	if strings.TrimSpace(req.AssetID) != "" {
-		if asset, err := s.store.GetAssetByID(r.Context(), strings.TrimSpace(req.AssetID)); err == nil && asset.ID != "" {
-			assetPtr = &asset
+	candidates := make([]AIModelProfile, 0, 2)
+	if primary, ok := s.resolveUsableAIModel(r.Context(), p, prep.req.ModelID); ok && primary.BaseURL != "" {
+		candidates = append(candidates, primary)
+		if fb, ok := s.resolveFallbackAIModel(r.Context(), p, primary.ID, prep.policy); ok {
+			candidates = append(candidates, fb)
 		}
 	}
-	autoFetch := true
-	if req.AutoFetchContext != nil {
-		autoFetch = *req.AutoFetchContext
-	}
-	enrichedSummary, enrichedExplain, ctxMeta := s.enrichAIContext(
-		r.Context(), p, assetPtr, req.Database, req.Schema, req.Mode, req.CurrentSQL, req.Prompt, req.SchemaSummary, req.ExplainPlan, autoFetch,
-	)
 
-	cfg := s.loadAIConfig(r.Context())
-	if cfg.BaseURL != "" && (cfg.APIKeyEnc != "" || strings.Contains(strings.ToLower(cfg.BaseURL), "localhost") || strings.Contains(cfg.BaseURL, "127.0.0.1") || strings.Contains(cfg.BaseURL, "ollama")) {
+	fallbackReason := ""
+	primaryName := ""
+	for idx, profile := range candidates {
+		if idx == 0 {
+			primaryName = firstString(profile.Name, profile.Model)
+		}
 		var apiKey string
-		if cfg.APIKeyEnc != "" {
-			if rawKey, err := s.vault.Decrypt(cfg.APIKeyEnc); err == nil {
+		if profile.APIKeyEnc != "" {
+			if rawKey, err := s.vault.Decrypt(profile.APIKeyEnc); err == nil {
 				apiKey = string(rawKey)
 			}
 		}
-		sysPrompt := fmt.Sprintf("你是 Quesail 数据库平台的资深 DBA 与 SQL 助手。当前目标方言：%s，数据库：%s，Schema：%s。请用简洁中文回答；如果给出了可执行 SQL 或 DDL，请放在 ```sql 代码块中。\n已知表结构摘要：\n%s\n%s",
-			ctxMeta.Dialect,
-			firstString(req.Database, "-"),
-			firstString(req.Schema, "-"),
-			truncateStr(enrichedSummary, 3500),
-			func() string {
-				if enrichedExplain == "" {
-					return ""
-				}
-				return "\n当前 SQL 执行计划 (EXPLAIN)：\n" + truncateStr(enrichedExplain, 2500)
-			}(),
-		)
-		messages := []map[string]string{
-			{"role": "system", "content": sysPrompt},
-		}
-		hist := req.History
-		if len(hist) > 6 {
-			hist = hist[len(hist)-6:]
-		}
-		for _, turn := range hist {
-			role := strings.ToLower(strings.TrimSpace(turn.Role))
-			content := strings.TrimSpace(turn.Content)
-			if (role == "user" || role == "assistant") && content != "" {
-				messages = append(messages, map[string]string{
-					"role":    role,
-					"content": truncateStr(content, 1500),
-				})
+		customHeaders := s.decryptModelCustomHeaders(profile)
+		replyText, callErr := callLLMProviderWithRetry(r.Context(), profile, apiKey, customHeaders, prep.sysPrompt, prep.messages, profile.OutputTokens)
+		if callErr == nil && strings.TrimSpace(replyText) != "" {
+			fbFrom := ""
+			status := "ok"
+			res := map[string]any{
+				"reply":        replyText,
+				"suggestedSql": extractSQLBlock(replyText),
+				"provider":     firstString(profile.Name, profile.Model),
+				"modelId":      profile.ID,
+				"context":      prep.ctxMeta,
 			}
+			if idx > 0 && primaryName != "" {
+				fbFrom = primaryName
+				status = "fallback"
+				res["fallbackFrom"] = primaryName
+			}
+			s.recordAIChatAudit(r.Context(), p, prep, profile.ID, firstString(profile.Name, profile.Model), status, fbFrom, replyText)
+			writeJSON(w, http.StatusOK, res)
+			return
 		}
-		userPrompt := fmt.Sprintf("模式：%s\n用户需求：%s\n\n当前 SQL：\n%s\n\n报错信息：\n%s",
-			firstString(req.Mode, "chat"), req.Prompt, truncateStr(req.CurrentSQL, 3000), truncateStr(req.ErrorText, 1200))
-		messages = append(messages, map[string]string{"role": "user", "content": userPrompt})
-
-		payload, _ := json.Marshal(map[string]any{
-			"model":       firstString(cfg.Model, "gpt-4o-mini"),
-			"temperature": cfg.Temperature,
-			"messages":    messages,
-		})
-		httpReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, cfg.BaseURL+"/chat/completions", bytes.NewReader(payload))
-		if err == nil {
-			httpReq.Header.Set("Content-Type", "application/json")
-			if apiKey != "" {
-				httpReq.Header.Set("Authorization", "Bearer "+apiKey)
-			}
-			cli := &http.Client{Timeout: 35 * time.Second}
-			resp, err := cli.Do(httpReq)
-			if err == nil {
-				defer resp.Body.Close()
-				body, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
-				if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-					var llmRes struct {
-						Choices []struct {
-							Message struct {
-								Content string `json:"content"`
-							} `json:"message"`
-						} `json:"choices"`
-					}
-					if json.Unmarshal(body, &llmRes) == nil && len(llmRes.Choices) > 0 {
-						replyText := llmRes.Choices[0].Message.Content
-						writeJSON(w, http.StatusOK, map[string]any{
-							"reply":        replyText,
-							"suggestedSql": extractSQLBlock(replyText),
-							"provider":     cfg.Model,
-							"context":      ctxMeta,
-						})
-						return
-					}
-				}
-			}
+		if callErr != nil {
+			fallbackReason = callErr.Error()
 		}
 	}
 
-	reply, suggestedSQL := buildLocalCopilotReply(req.Mode, ctxMeta.Dialect, req.Prompt, req.CurrentSQL, req.ErrorText, enrichedSummary, enrichedExplain)
-	writeJSON(w, http.StatusOK, map[string]any{
+	reply, suggestedSQL := buildLocalCopilotReply(prep.req.Mode, prep.ctxMeta.Dialect, prep.req.Prompt, prep.req.CurrentSQL, prep.req.ErrorText, prep.enrichedSummary, prep.enrichedExplain)
+	s.recordAIChatAudit(r.Context(), p, prep, "", "quesail-builtin-copilot", "builtin", primaryName, reply)
+	res := map[string]any{
 		"reply":        reply,
 		"suggestedSql": suggestedSQL,
 		"provider":     "quesail-builtin-copilot",
-		"context":      ctxMeta,
-	})
+		"context":      prep.ctxMeta,
+	}
+	if fallbackReason != "" {
+		res["fallbackReason"] = fallbackReason
+	}
+	writeJSON(w, http.StatusOK, res)
 }

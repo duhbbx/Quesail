@@ -753,21 +753,55 @@ func (s *Server) handleDownloadExport(w http.ResponseWriter, r *http.Request) {
 
 // ---------------- Scheduled SQL Jobs ----------------
 
+func formatScheduledSQLItem(j db.ScheduledSQLJob) map[string]any {
+	return map[string]any{
+		"id":          j.ID,
+		"jobName":     j.JobName,
+		"name":        j.JobName,
+		"assetId":     j.AssetID,
+		"database":    j.DatabaseName,
+		"cronExpr":    j.CronExpr,
+		"sql":         j.SQLText,
+		"channelId":   j.ChannelID,
+		"enabled":     j.Enabled,
+		"isEnabled":   j.Enabled,
+		"lastRunMs":   j.LastRunMs,
+		"lastStatus":  j.LastStatus,
+		"lastSummary": j.LastSummary,
+		"lastMessage": j.LastSummary,
+		"createdBy":   j.CreatedBy,
+		"createdMs":   j.CreatedMs,
+	}
+}
+
 func (s *Server) handleListScheduledSQL(w http.ResponseWriter, r *http.Request) {
 	items, err := s.store.ListScheduledSQLJobs(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	out := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		out = append(out, formatScheduledSQLItem(item))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
 }
 
 func (s *Server) handleUpsertScheduledSQL(w http.ResponseWriter, r *http.Request) {
 	p, _ := rbac.FromContext(r.Context())
-	var req db.ScheduledSQLJob
-	if err := decodeJSON(r, &req); err != nil {
+	var raw struct {
+		db.ScheduledSQLJob
+		Name      string `json:"name"`
+		IsEnabled *bool  `json:"isEnabled"`
+	}
+	if err := decodeJSON(r, &raw); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
+	}
+	req := raw.ScheduledSQLJob
+	req.JobName = firstString(req.JobName, raw.Name)
+	if raw.IsEnabled != nil {
+		req.Enabled = *raw.IsEnabled
 	}
 	if strings.TrimSpace(req.JobName) == "" || strings.TrimSpace(req.AssetID) == "" || strings.TrimSpace(req.SQLText) == "" {
 		writeError(w, http.StatusBadRequest, "missing_fields", "任务名称、资产和 SQL 不能为空")
@@ -798,7 +832,7 @@ func (s *Server) handleUpsertScheduledSQL(w http.ResponseWriter, r *http.Request
 		"jobId": saved.ID,
 		"cron":  saved.CronExpr,
 	})
-	writeJSON(w, http.StatusCreated, map[string]any{"item": saved})
+	writeJSON(w, http.StatusCreated, map[string]any{"item": formatScheduledSQLItem(saved)})
 }
 
 func (s *Server) handleDeleteScheduledSQL(w http.ResponseWriter, r *http.Request) {
@@ -911,7 +945,8 @@ func (s *Server) handleRunScheduledSQL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"item":   updated,
-		"result": qRes,
+		"item":    formatScheduledSQLItem(updated),
+		"message": updated.LastSummary,
+		"result":  qRes,
 	})
 }

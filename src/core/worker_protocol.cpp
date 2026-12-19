@@ -1,4 +1,5 @@
 #include "quesail/worker_protocol.hpp"
+#include "worker_migration_rpc.hpp"
 
 #include "quesail/cancellation.hpp"
 #include "quesail/catalog.hpp"
@@ -270,41 +271,26 @@ QJsonObject serializeBlockingNode(const DbBlockingNode &node) {
 }
 
 bool isFastLaneMethod(const QString &method) {
-    return method == QLatin1String("worker.ping") ||
-           method == QLatin1String("worker.schema") ||
-           method == QLatin1String("worker.catalog") ||
-           method == QLatin1String("worker.table_detail") ||
-           method == QLatin1String("worker.statement_template") ||
-           method == QLatin1String("worker.table_action_sql") ||
-           method == QLatin1String("worker.table_ddl_preview") ||
-           method == QLatin1String("worker.object_source") ||
-           method == QLatin1String("worker.diagnose_sql") ||
-           method == QLatin1String("worker.complete_sql") ||
-           method == QLatin1String("worker.symbol_info") ||
-           method == QLatin1String("worker.optimize_sql") ||
-           method == QLatin1String("worker.convert_sql") ||
-           method == QLatin1String("worker.warm_metadata") ||
-           method == QLatin1String("worker.invalidate_metadata") ||
-           method == QLatin1String("worker.policy_check") ||
-           method == QLatin1String("worker.rollback_plan") ||
-           method == QLatin1String("worker.format_sql") ||
-           method == QLatin1String("worker.export_result") ||
-           method == QLatin1String("worker.server_ops_parse") ||
-           method == QLatin1String("worker.cancel");
+    return method == QLatin1String("worker.ping") || method == QLatin1String("worker.schema") ||
+           method == QLatin1String("worker.catalog") || method == QLatin1String("worker.table_detail") ||
+           method == QLatin1String("worker.statement_template") || method == QLatin1String("worker.table_action_sql") ||
+           method == QLatin1String("worker.table_ddl_preview") || method == QLatin1String("worker.object_source") ||
+           method == QLatin1String("worker.diagnose_sql") || method == QLatin1String("worker.complete_sql") ||
+           method == QLatin1String("worker.symbol_info") || method == QLatin1String("worker.optimize_sql") ||
+           method == QLatin1String("worker.convert_sql") || method == QLatin1String("worker.warm_metadata") ||
+           method == QLatin1String("worker.invalidate_metadata") || method == QLatin1String("worker.policy_check") ||
+           method == QLatin1String("worker.rollback_plan") || method == QLatin1String("worker.format_sql") ||
+           method == QLatin1String("worker.export_result") || method == QLatin1String("worker.server_ops_parse") ||
+           method == QLatin1String("worker.cancel") || isMigrationFastLaneMethod(method);
 }
 
 bool isQueryLaneMethod(const QString &method) {
-    return method == QLatin1String("worker.query") ||
-           method == QLatin1String("worker.table_data") ||
-           method == QLatin1String("worker.data_commit") ||
-           method == QLatin1String("worker.explain") ||
-           method == QLatin1String("worker.schema_compare") ||
-           method == QLatin1String("worker.data_compare") ||
-           method == QLatin1String("worker.object_dependencies") ||
-           method == QLatin1String("worker.health_inspect") ||
-           method == QLatin1String("worker.slow_sql") ||
-           method == QLatin1String("worker.db_monitor") ||
-           method == QLatin1String("worker.kill_session");
+    return method == QLatin1String("worker.query") || method == QLatin1String("worker.table_data") ||
+           method == QLatin1String("worker.data_commit") || method == QLatin1String("worker.explain") ||
+           method == QLatin1String("worker.schema_compare") || method == QLatin1String("worker.data_compare") ||
+           method == QLatin1String("worker.object_dependencies") || method == QLatin1String("worker.health_inspect") ||
+           method == QLatin1String("worker.slow_sql") || method == QLatin1String("worker.db_monitor") ||
+           method == QLatin1String("worker.kill_session") || isMigrationQueryLaneMethod(method);
 }
 
 QString catalogObjectHealthKey(CatalogObjectHealth health) {
@@ -2438,9 +2424,11 @@ QJsonObject WorkerRpcServer::Impl::executeMethod(const QString &method,
     if (method == QLatin1String("worker.cancel"))
         return handleCancel(id, params);
 
-    return makeRpcErrorObject(id,
-                              static_cast<int>(WorkerRpcErrorCode::MethodNotFound),
-                              QStringLiteral("method not found: %1").arg(method));
+    if (auto mig = dispatchMigrationWorkerRpc(method, id, params, cancel,
+            {&parseWorkerDriverKind, &parseWorkerConnectionProfile, &makeRpcSuccessObject,
+             [](const QJsonValue &i, int c, const QString &m) { return makeRpcErrorObject(i, c, m); }}))
+        return *mig;
+    return makeRpcErrorObject(id, static_cast<int>(WorkerRpcErrorCode::MethodNotFound), QStringLiteral("method not found: %1").arg(method));
 }
 
 QJsonObject WorkerRpcServer::Impl::handlePing(const QJsonValue &id) {

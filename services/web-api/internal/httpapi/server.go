@@ -31,6 +31,7 @@ import (
 	"github.com/quesail/quesail/services/web-api/internal/rbac"
 	"github.com/quesail/quesail/services/web-api/internal/recording"
 	"github.com/quesail/quesail/services/web-api/internal/sshproxy"
+	"github.com/quesail/quesail/services/web-api/internal/telemetry"
 	"github.com/quesail/quesail/services/web-api/internal/ticket"
 	"github.com/quesail/quesail/services/web-api/internal/ui"
 	"github.com/quesail/quesail/services/web-api/internal/wireproxy"
@@ -60,6 +61,9 @@ type Server struct {
 	wireProxy    *wireproxy.Service
 	guacReg      *guac.Registry
 	siem         *audit.SIEMForwarder
+	tracer        *telemetry.Tracer
+	queryGuard    *QueryConcurrencyGuard
+	ssoHTTPClient *http.Client
 	warmMu       sync.Mutex
 	warmInFlight map[string]time.Time
 	exfilMu      sync.Mutex
@@ -139,6 +143,8 @@ func NewServer(d Deps) *Server {
 		edgeHub:      edgeHub,
 		wireProxy:      wireproxy.NewService(d.Store, d.Vault, d.Audit, dialViaZoneOrTCP),
 		guacReg:        guac.NewRegistry(),
+		tracer:         telemetry.NewTracerFromEnv(),
+		queryGuard:     NewQueryConcurrencyGuard(),
 		warmInFlight:   make(map[string]time.Time),
 		mfaStepUpUntil: make(map[string]time.Time),
 		dataDir:        d.DataDir,
@@ -275,7 +281,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/workbench/saved-queries", s.rbac.Middleware("query:read", s.handleUpsertSavedQuery))
 	mux.HandleFunc("DELETE /api/v1/workbench/saved-queries/{queryId}", s.rbac.Middleware("query:read", s.handleDeleteSavedQuery))
 	mux.HandleFunc("GET /api/v1/workbench/exports", s.rbac.Middleware("query:read", s.handleListExports))
+	mux.HandleFunc("GET /api/v1/exports", s.rbac.Middleware("query:read", s.handleListExports))
 	mux.HandleFunc("GET /api/v1/workbench/exports/{exportId}/download", s.rbac.Middleware("query:read", s.handleDownloadExport))
+	mux.HandleFunc("GET /api/v1/exports/{exportId}/download", s.rbac.Middleware("query:read", s.handleDownloadExport))
 	mux.HandleFunc("POST /api/v1/exports/decode-watermark", s.rbac.Middleware("audit:read", s.handleDecodeExportWatermark))
 	mux.HandleFunc("GET /api/v1/reports", s.rbac.Middleware("query:read", s.handleListBIReports))
 	mux.HandleFunc("POST /api/v1/reports", s.rbac.Middleware("query:read", s.handleSaveBIReport))
@@ -283,9 +291,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/reports/{reportId}/run", s.rbac.Middleware("query:read", s.handleRunBIReport))
 	mux.HandleFunc("GET /api/v1/reports/shared/{shareToken}", s.rbac.Middleware("query:read", s.handleGetSharedBIReport))
 	mux.HandleFunc("GET /api/v1/workbench/scheduled-sql", s.rbac.Middleware("query:read", s.handleListScheduledSQL))
+	mux.HandleFunc("GET /api/v1/scheduled-sql", s.rbac.Middleware("query:read", s.handleListScheduledSQL))
 	mux.HandleFunc("POST /api/v1/workbench/scheduled-sql", s.rbac.Middleware("query:read", s.handleUpsertScheduledSQL))
+	mux.HandleFunc("POST /api/v1/scheduled-sql", s.rbac.Middleware("query:read", s.handleUpsertScheduledSQL))
 	mux.HandleFunc("DELETE /api/v1/workbench/scheduled-sql/{jobId}", s.rbac.Middleware("query:read", s.handleDeleteScheduledSQL))
+	mux.HandleFunc("DELETE /api/v1/scheduled-sql/{jobId}", s.rbac.Middleware("query:read", s.handleDeleteScheduledSQL))
 	mux.HandleFunc("POST /api/v1/workbench/scheduled-sql/{jobId}/run", s.rbac.Middleware("query:read", s.handleRunScheduledSQL))
+	mux.HandleFunc("POST /api/v1/scheduled-sql/{jobId}/run", s.rbac.Middleware("query:read", s.handleRunScheduledSQL))
 	mux.HandleFunc("GET /api/v1/workbench/{assetId}/schema", s.rbac.Middleware("query:read", s.handleWorkbenchSchema))
 	mux.HandleFunc("GET /api/v1/workbench/{assetId}/dependencies", s.rbac.Middleware("query:read", s.handleWorkbenchDependencies))
 	mux.HandleFunc("GET /api/v1/workbench/history", s.rbac.Middleware("query:read", s.handleWorkbenchGlobalHistory))
@@ -301,7 +313,24 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/workbench/schema-compare", s.rbac.Middleware("query:read", s.handleWorkbenchSchemaCompare))
 	mux.HandleFunc("POST /api/v1/workbench/data-compare", s.rbac.Middleware("query:read", s.handleWorkbenchDataCompare))
 	mux.HandleFunc("GET /api/v1/workbench/lsp", s.rbac.Middleware("query:read", s.handleWorkbenchLSP))
+	mux.HandleFunc("POST /api/v1/workbench/{assetId}/query", s.rbac.Middleware("query:read", s.withQueryGuard(s.handleWorkbenchQuery)))
+	mux.HandleFunc("POST /api/v1/workbench/{assetId}/lob-chunk", s.rbac.Middleware("query:read", s.handleWorkbenchLOBChunk))
 	mux.HandleFunc("POST /api/v1/workbench/{assetId}/{action}", s.rbac.Middleware("query:read", s.handleWorkbenchPostAction))
+	s.registerERModelRoutes(mux)
+	s.registerEnterpriseSSORoutes(mux)
+	s.registerEdgeTopologyRoutes(mux)
+	s.registerAIMCPRoutes(mux)
+	s.registerAIOpsRoutes(mux)
+
+	// Telemetry, Stability Concurrency Guard & JIT Auto-Revocation
+	mux.HandleFunc("GET /api/v1/telemetry/traces", s.rbac.Middleware("", s.handleListTelemetryTraces))
+	mux.HandleFunc("GET /api/v1/telemetry/config", s.rbac.Middleware("settings:manage", s.handleGetTelemetryConfig))
+	mux.HandleFunc("PUT /api/v1/telemetry/config", s.rbac.Middleware("settings:manage", s.handlePutTelemetryConfig))
+	mux.HandleFunc("GET /api/v1/stability/guard", s.rbac.Middleware("", s.handleGetStabilityGuard))
+	mux.HandleFunc("PUT /api/v1/stability/guard/config", s.rbac.Middleware("settings:manage", s.handlePutStabilityGuardConfig))
+	mux.HandleFunc("POST /api/v1/stability/guard/reset/{assetId}", s.rbac.Middleware("settings:manage", s.handleResetStabilityGuardAsset))
+	mux.HandleFunc("POST /api/v1/break-glass/reap-expired", s.rbac.Middleware("policies:manage", s.handleReapExpiredJIT))
+	mux.HandleFunc("GET /api/v1/break-glass/revocations", s.rbac.Middleware("", s.handleListJITRevocations))
 
 	// Multi-Modal (Redis / ES / Nacos / Consul / NoSQL & MQ) & AI Copilot & Background Migrations
 	mux.HandleFunc("POST /api/v1/multimodal/{assetId}/redis/keys", s.rbac.Middleware("query:read", s.handleRedisListKeys))
@@ -318,6 +347,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/migrations", s.rbac.Middleware("query:read", s.handleCreateMigration))
 	mux.HandleFunc("GET /api/v1/migrations/{jobId}", s.rbac.Middleware("query:read", s.handleGetMigration))
 	mux.HandleFunc("GET /api/v1/migrations/{jobId}/events", s.rbac.Middleware("query:read", s.handleMigrationEventsSSE))
+	s.registerMigrationStudioRoutes(mux)
 
 	// Workflows & Tickets
 	mux.HandleFunc("GET /api/v1/workflows", s.rbac.Middleware("", s.handleListWorkflows))
@@ -520,7 +550,7 @@ func (s *Server) Handler() http.Handler {
 	// SPA Static fallback
 	mux.Handle("/", s.spa)
 
-	return s.recoverMiddleware(s.metricsMiddleware(s.ipAllowlistMiddleware(mux)))
+	return s.recoverMiddleware(s.telemetryMiddleware(s.metricsMiddleware(s.ipAllowlistMiddleware(mux))))
 }
 
 type metricsResponseRecorder struct {

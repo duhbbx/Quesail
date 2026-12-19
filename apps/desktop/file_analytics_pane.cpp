@@ -489,7 +489,7 @@ void FileAnalyticsPane::chooseFiles() {
         addFiles(paths);
 }
 
-void FileAnalyticsPane::addFiles(const QStringList &paths) {
+void FileAnalyticsPane::addFiles(const QStringList &paths, bool autoRun) {
     if (paths.isEmpty())
         return;
 
@@ -498,6 +498,7 @@ void FileAnalyticsPane::addFiles(const QStringList &paths) {
         existingPaths.insert(QFileInfo(src.path).absoluteFilePath());
 
     QStringList pending;
+    QString firstExistingAlias;
     for (const QString &raw : paths) {
         const QFileInfo info(raw);
         if (!info.isFile())
@@ -505,11 +506,33 @@ void FileAnalyticsPane::addFiles(const QStringList &paths) {
         if (quesail::detectLocalFileFormat(raw) == quesail::LocalFileFormat::Auto)
             continue;
         const QString abs = info.absoluteFilePath();
-        if (!existingPaths.contains(abs) && !pending.contains(abs))
+        if (existingPaths.contains(abs)) {
+            if (firstExistingAlias.isEmpty()) {
+                for (const auto &src : sources_) {
+                    if (QFileInfo(src.path).absoluteFilePath() == abs) {
+                        firstExistingAlias = src.alias;
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if (!pending.contains(abs))
             pending.append(abs);
     }
 
     if (pending.isEmpty()) {
+        if (autoRun && !firstExistingAlias.isEmpty()) {
+            rebuildSourceViews(firstExistingAlias);
+            bool autoPopulatedSql = false;
+            if (sqlEditor_->toPlainText().trimmed().isEmpty()) {
+                sqlEditor_->setPlainText(QStringLiteral("SELECT * FROM %1 LIMIT 100").arg(firstExistingAlias));
+                autoPopulatedSql = true;
+            }
+            if (autoPopulatedSql && !querying_ && !inspecting_)
+                runQuery();
+            return;
+        }
         statusLabel_->setText(QStringLiteral("未发现新的受支持本地文件"));
         return;
     }
@@ -553,7 +576,7 @@ void FileAnalyticsPane::addFiles(const QStringList &paths) {
         [batch](const QString &err) { batch->errors.append(err); });
     inspectThread_ = thread;
 
-    connect(thread, &QThread::finished, this, [this, generation, batch] {
+    connect(thread, &QThread::finished, this, [this, generation, batch, autoRun] {
         if (generation != inspectGeneration_)
             return;
         inspecting_ = false;
@@ -581,8 +604,10 @@ void FileAnalyticsPane::addFiles(const QStringList &paths) {
         rebuildSourceViews(firstAddedAlias);
         updateEngineBadge();
 
+        bool autoPopulatedSql = false;
         if (!firstAddedAlias.isEmpty() && sqlEditor_->toPlainText().trimmed().isEmpty()) {
             sqlEditor_->setPlainText(QStringLiteral("SELECT * FROM %1 LIMIT 100").arg(firstAddedAlias));
+            autoPopulatedSql = true;
         }
 
         if (!batch->errors.isEmpty()) {
@@ -590,6 +615,8 @@ void FileAnalyticsPane::addFiles(const QStringList &paths) {
         }
         statusLabel_->setText(quesail::trText(QStringLiteral("已就绪，当前共 %1 个文件数据源")).arg(sources_.size()));
         updateActionStates();
+        if (autoRun && autoPopulatedSql && !querying_)
+            runQuery();
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     thread->start();

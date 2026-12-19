@@ -258,6 +258,8 @@ set(quesail_core_sources
     src/core/service_bus_commands.cpp
     src/core/sqs_commands.cpp
     src/core/web_workbench.cpp
+    src/core/worker_migration_rpc.hpp
+    src/core/worker_migration_rpc.cpp
     src/core/worker_protocol.cpp
     src/core/zookeeper_commands.cpp
 
@@ -280,6 +282,7 @@ set(quesail_core_sources
     src/core/er_routing.cpp
     src/core/er_svg_export.cpp
     src/core/fk_navigation.cpp
+    src/core/file_open_routing.cpp
     src/core/git_workspace.cpp
     src/core/grid_analytics.cpp
     src/core/health_inspection.cpp

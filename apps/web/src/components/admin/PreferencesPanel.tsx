@@ -1,38 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert,
-  Button,
-  Card,
-  Divider,
-  Input,
-  InputNumber,
-  Menu,
-  Popconfirm,
-  Segmented,
-  Select,
-  Space,
-  Spin,
-  Switch,
-  Tag,
-  Typography,
-  message
+  Alert, Button, Card, Divider, Input, InputNumber, Menu, Popconfirm, Segmented, Select,
+  Space, Spin, Switch, Tag, Typography, message
 } from 'antd';
 import type { MenuProps } from 'antd';
 import {
-  CodeOutlined,
-  DashboardOutlined,
-  DatabaseOutlined,
-  FolderOutlined,
-  FormatPainterOutlined,
-  ReloadOutlined,
-  SafetyOutlined,
-  SaveOutlined,
-  SearchOutlined,
-  SettingOutlined,
-  TableOutlined,
-  UndoOutlined,
-  UploadOutlined
+  CodeOutlined, DashboardOutlined, DatabaseOutlined, FolderOutlined, FormatPainterOutlined,
+  KeyOutlined, ReloadOutlined, SafetyOutlined, SaveOutlined, SearchOutlined, SettingOutlined,
+  TableOutlined, UndoOutlined, UploadOutlined
 } from '@ant-design/icons';
+import { MyMcpTokensPanel } from './MyMcpTokensPanel';
 import { api } from '../../api/client';
 import { DEFAULT_PLATFORM_PREFERENCES, useApp } from '../../contexts/AppContext';
 import { useI18n, type AppLanguage } from '../../i18n';
@@ -112,7 +89,8 @@ type PrefCategoryKey =
   | 'objectNavigation'
   | 'querySafety'
   | 'optimizer'
-  | 'ssh';
+  | 'ssh'
+  | 'mcp';
 
 const CATEGORY_ITEMS: Array<{ key: PrefCategoryKey; label: string; icon: React.ReactNode; keywords: string }> = [
   { key: 'general', label: '常规', icon: <SettingOutlined />, keywords: '主题 语言 历史 脱敏 只读 时区' },
@@ -122,7 +100,8 @@ const CATEGORY_ITEMS: Array<{ key: PrefCategoryKey; label: string; icon: React.R
   { key: 'objectNavigation', label: '对象导航', icon: <FolderOutlined />, keywords: '系统对象 注释 排序 隐藏前缀 元数据 行高' },
   { key: 'querySafety', label: 'SQL 执行安全', icon: <SafetyOutlined />, keywords: '生产 DML WHERE DDL 拦截 语句数 导出' },
   { key: 'optimizer', label: 'SQL 分析与优化', icon: <DashboardOutlined />, keywords: '优化器 内存 推下 连接 启发式' },
-  { key: 'ssh', label: 'SSH', icon: <DatabaseOutlined />, keywords: '终端 光标 心跳 超时 高亮' }
+  { key: 'ssh', label: 'SSH', icon: <DatabaseOutlined />, keywords: '终端 光标 心跳 超时 高亮' },
+  { key: 'mcp', label: '个人 MCP 令牌', icon: <KeyOutlined />, keywords: 'mcp token cursor claude codex 自助 令牌' }
 ];
 
 const RowItem: React.FC<{
@@ -228,7 +207,7 @@ export const PreferencesPanel: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scope]);
 
-  const patchSection = <K extends PrefCategoryKey>(
+  const patchSection = <K extends keyof PlatformPreferences>(
     section: K,
     patch: Partial<PlatformPreferences[K]>
   ) => {
@@ -1137,6 +1116,8 @@ export const PreferencesPanel: React.FC = () => {
             />
           </>
         );
+      case 'mcp':
+        return <MyMcpTokensPanel />;
     }
   };
 

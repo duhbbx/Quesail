@@ -973,4 +973,5 @@ type Client interface {
 	KillSession(ctx context.Context, p KillSessionParams) (KillSessionResult, error)
 	ServerOpsParse(ctx context.Context, p ServerOpsParseParams) (ServerOpsParseResult, error)
 	Cancel(ctx context.Context, requestID string) (bool, error)
+	MigrationClient
 }

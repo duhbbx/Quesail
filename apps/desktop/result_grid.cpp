@@ -25,7 +25,6 @@
 #include <QDialogButtonBox>
 #include <QFontDatabase>
 #include <QFontMetrics>
-#include <QFontMetricsF>
 #include <QHeaderView>
 #include <QItemSelectionModel>
 #include <QJsonArray>
@@ -1332,12 +1331,13 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
                     resultModel->setFilter(std::nullopt);
                 });
                 clearAct->setEnabled(resultModel->hasFilter());
-
+            }
+            const auto appendDisplayFormatActions = [&](auto* targetModel, int col, const QVariant& val) {
                 auto* formatMenu = addIconMenu(menu, Icon::Edit, "列显示格式");
-                const auto currentFmt = resultModel->columnFormat(col);
+                const auto currentFmt = targetModel->columnFormat(col);
                 const auto addFmt = [&](const QString& label, ResultModel::ColumnDisplayFormat fmt) {
-                    auto* act = formatMenu->addAction(label, grid, [resultModel, col, fmt] {
-                        resultModel->setColumnFormat(col, fmt);
+                    auto* act = formatMenu->addAction(label, grid, [targetModel, col, fmt] {
+                        targetModel->setColumnFormat(col, fmt);
                     });
                     act->setCheckable(true);
                     act->setChecked(currentFmt == fmt);
@@ -1351,58 +1351,29 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
                 addFmt("日期时间 (DD/MM/YYYY HH:mm:ss)", ResultModel::ColumnDisplayFormat::DateTimeDmy);
                 addFmt("UUID (RAW(16) / BINARY(16))", ResultModel::ColumnDisplayFormat::Uuid);
                 formatMenu->addSeparator();
-                auto* colorAct = formatMenu->addAction("按数据类型着色", grid, [resultModel](bool checked) {
-                    resultModel->setTypeColorCodingEnabled(checked);
+                auto* colorAct = formatMenu->addAction("按数据类型着色", grid, [targetModel](bool checked) {
+                    targetModel->setTypeColorCodingEnabled(checked);
                 });
                 colorAct->setCheckable(true);
-                colorAct->setChecked(resultModel->typeColorCodingEnabled());
-                auto* highlightAct = formatMenu->addAction("高亮相同值单元格", grid, [resultModel, val](bool checked) {
-                    resultModel->setHighlightMatchingValues(checked);
+                colorAct->setChecked(targetModel->typeColorCodingEnabled());
+                auto* highlightAct = formatMenu->addAction("高亮相同值单元格", grid, [targetModel, val](bool checked) {
+                    targetModel->setHighlightMatchingValues(checked);
                     if (checked)
-                        resultModel->setHighlightedMatchValue(val);
+                        targetModel->setHighlightedMatchValue(val);
                 });
                 highlightAct->setCheckable(true);
-                highlightAct->setChecked(resultModel->highlightMatchingValuesEnabled());
-                auto* invisibleAct = menu.addAction("显示零宽与不可见字符", grid, [resultModel](bool checked) {
-                    resultModel->setShowInvisibleChars(checked);
+                highlightAct->setChecked(targetModel->highlightMatchingValuesEnabled());
+                auto* invisibleAct = menu.addAction("显示零宽与不可见字符", grid, [targetModel](bool checked) {
+                    targetModel->setShowInvisibleChars(checked);
                 });
                 invisibleAct->setObjectName(QStringLiteral("gridToggleInvisibleChars"));
                 invisibleAct->setCheckable(true);
-                invisibleAct->setChecked(resultModel->showInvisibleChars());
+                invisibleAct->setChecked(targetModel->showInvisibleChars());
+            };
+            if (auto* resultModel = dynamic_cast<ResultModel*>(grid->model())) {
+                appendDisplayFormatActions(resultModel, index.column(), resultModel->data(index, Qt::UserRole));
             } else if (auto* dataModel = dynamic_cast<DataGridModel*>(grid->model())) {
-                const int col = index.column();
-                const QVariant val = dataModel->data(index, Qt::UserRole);
-                auto* formatMenu = addIconMenu(menu, Icon::Edit, "列显示格式");
-                const auto currentFmt = dataModel->columnFormat(col);
-                const auto addFmt = [&](const QString& label, ResultModel::ColumnDisplayFormat fmt) {
-                    auto* act = formatMenu->addAction(label, grid, [dataModel, col, fmt] {
-                        dataModel->setColumnFormat(col, fmt);
-                    });
-                    act->setCheckable(true);
-                    act->setChecked(currentFmt == fmt);
-                };
-                addFmt("默认格式", ResultModel::ColumnDisplayFormat::Default);
-                addFmt("Unix 时间戳 (秒 · 本地)", ResultModel::ColumnDisplayFormat::UnixSeconds);
-                addFmt("Unix 时间戳 (毫秒 · 本地)", ResultModel::ColumnDisplayFormat::UnixMilliseconds);
-                addFmt("Unix 时间戳 (秒 · UTC)", ResultModel::ColumnDisplayFormat::UnixSecondsUtc);
-                addFmt("Unix 时间戳 (毫秒 · UTC)", ResultModel::ColumnDisplayFormat::UnixMillisecondsUtc);
-                addFmt("日期 (DD/MM/YYYY)", ResultModel::ColumnDisplayFormat::DateDmy);
-                addFmt("日期时间 (DD/MM/YYYY HH:mm:ss)", ResultModel::ColumnDisplayFormat::DateTimeDmy);
-                addFmt("UUID (RAW(16) / BINARY(16))", ResultModel::ColumnDisplayFormat::Uuid);
-                formatMenu->addSeparator();
-                auto* highlightAct = formatMenu->addAction("高亮相同值单元格", grid, [dataModel, val](bool checked) {
-                    dataModel->setHighlightMatchingValues(checked);
-                    if (checked)
-                        dataModel->setHighlightedMatchValue(val);
-                });
-                highlightAct->setCheckable(true);
-                highlightAct->setChecked(dataModel->highlightMatchingValuesEnabled());
-                auto* invisibleAct = menu.addAction("显示零宽与不可见字符", grid, [dataModel](bool checked) {
-                    dataModel->setShowInvisibleChars(checked);
-                });
-                invisibleAct->setObjectName(QStringLiteral("gridToggleInvisibleChars"));
-                invisibleAct->setCheckable(true);
-                invisibleAct->setChecked(dataModel->showInvisibleChars());
+                appendDisplayFormatActions(dataModel, index.column(), dataModel->data(index, Qt::UserRole));
             }
             menu.addSeparator();
             addIconAction(menu,Icon::SelectAll,"全选",grid,&QTableView::selectAll);
@@ -3147,302 +3118,5 @@ int resolvePaginatedTableOpenLimit(int configuredPageSize) {
     if (configuredPageSize <= 0)
         return 100;
     return qBound(25, configuredPageSize, 10000);
-}
-
-namespace {
-class ResultHeaderView final : public QHeaderView {
-public:
-    explicit ResultHeaderView(QWidget* parent = nullptr)
-        : QHeaderView(Qt::Horizontal, parent) {
-        setObjectName(QStringLiteral("resultHorizontalHeader"));
-        setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-        setHighlightSections(false);
-        setTextElideMode(Qt::ElideRight);
-        bindThemeRefresh(this, [this] { refreshLayout(); });
-    }
-
-    QFont primaryFont() const {
-        QFont f = font();
-        f.setWeight(QFont::Medium);
-        return f;
-    }
-
-    QFont secondaryFont() const {
-        QFont f = font();
-        f.setWeight(QFont::Normal);
-        if (f.pixelSize() > 0)
-            f.setPixelSize(qMax(9, f.pixelSize() - 2));
-        else if (f.pointSizeF() > 0.0)
-            f.setPointSizeF(qMax<qreal>(8.0, f.pointSizeF() - 2.0));
-        else
-            f.setPixelSize(10);
-        return f;
-    }
-
-    QSize sectionSizeFromContents(int logicalIndex) const override {
-        const auto* m = model();
-        if (!m || logicalIndex < 0 || logicalIndex >= m->columnCount())
-            return QHeaderView::sectionSizeFromContents(logicalIndex);
-        const QString raw = m->headerData(logicalIndex, Qt::Horizontal, Qt::DisplayRole).toString();
-        const QStringList lines = raw.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-        const QFontMetrics pfm(primaryFont());
-        const QFontMetrics sfm(secondaryFont());
-        const QFontMetricsF pfmF(primaryFont());
-        const QFontMetricsF sfmF(secondaryFont());
-        const int line0H = qMax(13, pfm.height() - 1);
-        const int subH = qMax(11, sfm.height() - 2);
-        const int h = lines.size() <= 1
-            ? qMax(24, line0H + 6)
-            : 2 + line0H + int(lines.size() - 1) * subH + 3;
-        auto lineWidth = [](const QFontMetricsF& fm, const QString& s) {
-            return int(std::ceil(qMax(fm.horizontalAdvance(s), fm.boundingRect(s).width())));
-        };
-        int textW = lines.isEmpty() ? 0 : lineWidth(pfmF, lines[0]);
-        for (qsizetype i = 1; i < lines.size(); ++i)
-            textW = qMax(textW, lineWidth(sfmF, lines[i]));
-        const bool hasSort = isSortIndicatorShown() && sortIndicatorSection() == logicalIndex;
-        const int widthPad = 22 + (hasSort ? 14 : 0);
-        return QSize(qMax(48, textW + widthPad), h);
-    }
-
-    QSize sizeHint() const override {
-        const QFontMetrics pfm(primaryFont());
-        int maxH = qMax(24, (pfm.height() - 1) + 6);
-        const int limit = qMin(count(), 128);
-        for (int i = 0; i < limit; ++i) {
-            if (!isSectionHidden(i))
-                maxH = qMax(maxH, sectionSizeFromContents(i).height());
-        }
-        return QSize(QHeaderView::sizeHint().width(), maxH);
-    }
-
-    void setModel(QAbstractItemModel* model) override {
-        for (const auto& conn : modelConnections_)
-            QObject::disconnect(conn);
-        modelConnections_.clear();
-        QHeaderView::setModel(model);
-        if (model) {
-            modelConnections_.push_back(QObject::connect(model, &QAbstractItemModel::modelReset, this, [this] {
-                refreshLayout();
-            }));
-            modelConnections_.push_back(QObject::connect(model, &QAbstractItemModel::headerDataChanged, this,
-                [this](Qt::Orientation orientation, int, int) {
-                    if (orientation == Qt::Horizontal)
-                        refreshLayout();
-                }));
-            modelConnections_.push_back(QObject::connect(model, &QAbstractItemModel::columnsInserted, this, [this] {
-                refreshLayout();
-            }));
-            modelConnections_.push_back(QObject::connect(model, &QAbstractItemModel::columnsRemoved, this, [this] {
-                refreshLayout();
-            }));
-        }
-        refreshLayout();
-    }
-
-protected:
-    void paintSection(QPainter* painter, const QRect& rect, int logicalIndex) const override {
-        if (!painter || !rect.isValid() || logicalIndex < 0)
-            return;
-        painter->save();
-        const auto& colors = quesail::activeThemeSpec().colors;
-        const bool hovered = sectionsClickable() && isEnabled() && underMouse() && viewport() &&
-            rect.contains(viewport()->mapFromGlobal(QCursor::pos()));
-        const QColor bg(hovered ? colors.bgHover : colors.bgPanelHeader);
-        painter->fillRect(rect, bg);
-
-        painter->setPen(QColor(colors.borderSubtle));
-        painter->drawLine(rect.topRight(), rect.bottomRight());
-        painter->setPen(QColor(colors.border));
-        painter->drawLine(rect.bottomLeft(), rect.bottomRight());
-
-        const auto* m = model();
-        const QString raw = m ? m->headerData(logicalIndex, Qt::Horizontal, Qt::DisplayRole).toString() : QString{};
-        const QStringList lines = raw.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-        const bool showSort = isSortIndicatorShown() && sortIndicatorSection() == logicalIndex;
-        const QRect textRect = rect.adjusted(7, 2, -(showSort ? 20 : 7), -2);
-
-        if (!lines.isEmpty() && textRect.width() > 2 && textRect.height() > 2) {
-            const QFont pf = primaryFont();
-            const QFont sf = secondaryFont();
-            const QFontMetrics pfm(pf);
-            const QFontMetrics sfm(sf);
-            const QColor primaryColor(colors.textPrimary);
-            const QColor mutedColor(colors.textMuted);
-
-            if (lines.size() == 1) {
-                painter->setFont(pf);
-                painter->setPen(primaryColor);
-                const QString elided = pfm.elidedText(lines[0], Qt::ElideRight, textRect.width());
-                painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, elided);
-            } else {
-                const int line0H = qMax(13, pfm.height() - 1);
-                const int subH = qMax(11, sfm.height() - 2);
-                int y = textRect.top();
-                painter->setFont(pf);
-                painter->setPen(primaryColor);
-                const QString line0 = pfm.elidedText(lines[0], Qt::ElideRight, textRect.width());
-                painter->drawText(QRect(textRect.left(), y, textRect.width(), line0H),
-                                  Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, line0);
-                y += line0H;
-                painter->setFont(sf);
-                for (qsizetype i = 1; i < lines.size() && y < rect.bottom(); ++i) {
-                    QColor subColor = mutedColor;
-                    if (i >= 2)
-                        subColor.setAlphaF(0.84);
-                    painter->setPen(subColor);
-                    const QString subLine = sfm.elidedText(lines[i], Qt::ElideRight, textRect.width());
-                    painter->drawText(QRect(textRect.left(), y, textRect.width(), subH),
-                                      Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, subLine);
-                    y += subH;
-                }
-            }
-        }
-
-        if (showSort) {
-            painter->setRenderHint(QPainter::Antialiasing, true);
-            painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor(colors.textMuted));
-            const qreal cx = rect.right() - 11.0;
-            const qreal cy = rect.center().y() + 0.5;
-            QPolygonF tri;
-            if (sortIndicatorOrder() == Qt::AscendingOrder)
-                tri << QPointF(cx, cy - 2.5) << QPointF(cx - 3.5, cy + 2.0) << QPointF(cx + 3.5, cy + 2.0);
-            else
-                tri << QPointF(cx - 3.5, cy - 2.0) << QPointF(cx + 3.5, cy - 2.0) << QPointF(cx, cy + 2.5);
-            painter->drawPolygon(tri);
-        }
-        painter->restore();
-    }
-
-    void changeEvent(QEvent* event) override {
-        QHeaderView::changeEvent(event);
-        if (!event)
-            return;
-        const auto type = event->type();
-        if (type == QEvent::StyleChange || type == QEvent::FontChange || type == QEvent::Polish) {
-            refreshLayout();
-            ensureHeaderWidthsAfterFontChange();
-        } else if (type == QEvent::PaletteChange || type == QEvent::LanguageChange) {
-            refreshLayout();
-        }
-    }
-
-public:
-    void refreshLayout() {
-        updateGeometries();
-        emit geometriesChanged();
-        if (viewport())
-            viewport()->update();
-    }
-
-private:
-    void ensureHeaderWidthsAfterFontChange() {
-        if (adjustingWidths_)
-            return;
-        auto* table = qobject_cast<QTableView*>(parentWidget());
-        const auto* m = model();
-        if (!table || !m)
-            return;
-        const QVariant prop = table->property("quesailMaxGridColumnWidth");
-        if (!prop.isValid())
-            return;
-        const int maxWidth = prop.toInt();
-        if (maxWidth <= 0)
-            return;
-        adjustingWidths_ = true;
-        const int cols = qMin(m->columnCount(), count());
-        for (int col = 0; col < cols; ++col) {
-            if (isSectionHidden(col))
-                continue;
-            const int target = qMin(maxWidth, sectionSizeFromContents(col).width());
-            if (target > sectionSize(col))
-                resizeSection(col, target);
-        }
-        adjustingWidths_ = false;
-    }
-
-    QVector<QMetaObject::Connection> modelConnections_;
-    bool adjustingWidths_ = false;
-};
-} // namespace
-
-void installResultHeader(QTableView* grid) {
-    if (!grid || dynamic_cast<ResultHeaderView*>(grid->horizontalHeader()))
-        return;
-    const auto* oldHeader = grid->horizontalHeader();
-    const bool movable = oldHeader ? oldHeader->sectionsMovable() : true;
-    const bool clickable = oldHeader ? oldHeader->sectionsClickable() : true;
-    const bool stretchLast = oldHeader ? oldHeader->stretchLastSection() : false;
-    const int defaultSize = oldHeader ? oldHeader->defaultSectionSize() : 155;
-    const Qt::ContextMenuPolicy menuPolicy = oldHeader ? oldHeader->contextMenuPolicy() : Qt::CustomContextMenu;
-    auto* header = new ResultHeaderView(grid);
-    header->setSectionsMovable(movable);
-    header->setSectionsClickable(clickable);
-    header->setStretchLastSection(stretchLast);
-    header->setDefaultSectionSize(defaultSize);
-    header->setContextMenuPolicy(menuPolicy);
-    grid->setHorizontalHeader(header);
-}
-
-void autoFitGridColumns(QTableView* grid, int maxColumnWidth, int minColumnWidth, int maxSampleRows) {
-    if (!grid)
-        return;
-    const int maxWidth = qBound(kMinMaxGridColumnWidth, maxColumnWidth, kMaxMaxGridColumnWidth);
-    const int minWidth = qBound(48, minColumnWidth, maxWidth);
-    grid->setProperty("quesailMaxGridColumnWidth", maxWidth);
-    const auto* model = grid->model();
-    auto* header = grid->horizontalHeader();
-    if (!model || !header)
-        return;
-    grid->ensurePolished();
-    header->ensurePolished();
-    const int colCount = model->columnCount();
-    const int rowCount = model->rowCount();
-    if (colCount <= 0)
-        return;
-    if (header->count() < colCount)
-        header->doItemsLayout();
-    const int sampleRows = qMin(rowCount, qMax(1, maxSampleRows));
-    const QFontMetricsF cellFm(grid->font());
-    const QFontMetricsF headerFm(header->font());
-    auto* rh = dynamic_cast<ResultHeaderView*>(header);
-    for (int col = 0; col < colCount; ++col) {
-        if (header->isSectionHidden(col))
-            continue;
-        int width = header->sectionSizeHint(col);
-        if (rh) {
-            width = qMax(width, rh->sectionSizeFromContents(col).width());
-        } else {
-            const QString rawHeader = model->headerData(col, Qt::Horizontal, Qt::DisplayRole).toString();
-            const QStringList headerLines = rawHeader.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-            int headerTextW = 0;
-            for (const QString& line : headerLines)
-                headerTextW = qMax(headerTextW, int(std::ceil(qMax(headerFm.horizontalAdvance(line), headerFm.boundingRect(line).width()))));
-            const bool hasSort = header->isSortIndicatorShown() && header->sortIndicatorSection() == col;
-            width = qMax(width, headerTextW + 22 + (hasSort ? 14 : 0));
-        }
-        if (width >= maxWidth) {
-            header->resizeSection(col, maxWidth);
-            continue;
-        }
-        for (int r = 0; r < sampleRows; ++r) {
-            QString text = model->data(model->index(r, col), Qt::DisplayRole).toString();
-            const int nl = text.indexOf(QLatin1Char('\n'));
-            if (nl >= 0)
-                text.truncate(nl);
-            if (text.size() > 200)
-                text.truncate(200);
-            if (!text.isEmpty())
-                width = qMax(width, int(std::ceil(cellFm.horizontalAdvance(text))) + 22);
-            if (width >= maxWidth) {
-                width = maxWidth;
-                break;
-            }
-        }
-        header->resizeSection(col, qBound(minWidth, width, maxWidth));
-    }
-    if (rh)
-        rh->refreshLayout();
 }
 }

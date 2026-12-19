@@ -203,6 +203,7 @@ set(quesail_desktop_library_sources
     apps/desktop/cql_index_dialog.cpp
     apps/desktop/cql_table_dialog.cpp
     apps/desktop/data_generator_pane.cpp
+    apps/desktop/data_grid_model.cpp
     apps/desktop/data_pane.cpp
     apps/desktop/database_tools.cpp
     apps/desktop/db2_mqt_dialog.cpp
@@ -214,6 +215,7 @@ set(quesail_desktop_library_sources
     apps/desktop/editor_sql_tools.cpp
     apps/desktop/estimated_plan_view.cpp
     apps/desktop/etcd_key_editor.cpp
+    apps/desktop/file_open_controller.cpp
     apps/desktop/graph_workbench_pane.cpp
     apps/desktop/java_launch_dialog.cpp
     apps/desktop/kylin_actions.cpp
@@ -234,6 +236,7 @@ set(quesail_desktop_library_sources
     apps/desktop/olap_ts_workbench_pane.cpp
     apps/desktop/query_context_controller.cpp
     apps/desktop/query_pane.cpp
+    apps/desktop/query_pane_settings.cpp
     apps/desktop/query_safety_controller.cpp
     apps/desktop/query_session_controller.cpp
     apps/desktop/query_snippet_controller.cpp
@@ -294,6 +297,7 @@ if(APPLE)
     set_source_files_properties(${quesail_mac_icon} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
     target_sources(quesail PRIVATE ${quesail_mac_icon})
     set_property(TARGET quesail PROPERTY MACOSX_BUNDLE_ICON_FILE quesail.icns)
+    set_property(TARGET quesail PROPERTY MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/Info.plist.in")
 endif()
 
 # The runtime icon must exist on macOS too; an empty QIcon replaces the native
