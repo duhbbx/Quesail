@@ -1140,10 +1140,7 @@ void MainWindow::setupMenus() {
     newInstance->setShortcut(QKeySequence("Ctrl+Shift+N"));
     file->addSeparator();
     addIconAction(*file, Icon::NewQuery, "新建查询", this, [this] { newQuery(); });
-    auto *openSql =
-        addIconAction(*file, Icon::Open, "打开 SQL 文件", this, &MainWindow::openSqlFile);
-    openSql->setObjectName("menuOpenSql");
-    openSql->setShortcut(QKeySequence::Open);
+    appendLocalFileOpenActions(*file);
     auto *saveSql =
         addIconAction(*file, Icon::Save, "保存", this, [this] { saveCurrentDocument(); });
     saveSql->setObjectName("menuSaveDocument");
