@@ -44,6 +44,7 @@ enum class RexKind {
   Not,
   And,
   Or,
+  Parameter,
   ModelRef
 };
 

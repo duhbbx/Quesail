@@ -40,6 +40,7 @@ add_library(quesail_sql_ir ${_quesail_sql_optimizer_type}
     rex_algebra.cpp
     rex_equivalence.cpp
     rex_lowering.cpp
+    rex_ir_helpers.cpp
     rex_dialect_render.cpp
     ir_flat_render.cpp
     ir_rel_to_sql.cpp
@@ -73,6 +74,7 @@ add_library(quesail_sql_optimizer ${_quesail_sql_optimizer_type}
     materialized_view.cpp
     plan_sql.cpp
     plan_compare.cpp
+    explain_feedback.cpp
 )
 target_link_libraries(quesail_sql_optimizer PUBLIC quesail_sql_ir)
 quesail_configure_sql_lib(quesail_sql_optimizer)
@@ -138,4 +140,16 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
  set_target_properties(quesail-sql-arch-v2-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF)
  add_test(NAME quesail-sql-arch-v2 COMMAND quesail-sql-arch-v2-tests)
  set_tests_properties(quesail-sql-arch-v2 PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-explain-feedback-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/explain_feedback_test.cpp")
+ target_link_libraries(quesail-sql-explain-feedback-tests PRIVATE quesail_sql_optimizer)
+ set_target_properties(quesail-sql-explain-feedback-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF)
+ add_test(NAME quesail-sql-explain-feedback COMMAND quesail-sql-explain-feedback-tests)
+ set_tests_properties(quesail-sql-explain-feedback PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-dialect-plugin-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/dialect_plugin_test.cpp")
+ target_link_libraries(quesail-sql-dialect-plugin-tests PRIVATE quesail_sql_ir Threads::Threads)
+ set_target_properties(quesail-sql-dialect-plugin-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-dialect-plugin COMMAND quesail-sql-dialect-plugin-tests)
+ set_tests_properties(quesail-sql-dialect-plugin PROPERTIES TIMEOUT 30 LABELS "sql;unit")
 endif()

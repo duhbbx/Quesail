@@ -437,6 +437,7 @@ RexId RexArena::simplify(RexId id, const RexSimplifyContext &ctx, std::size_t de
   case RexKind::Double:
   case RexKind::String:
   case RexKind::InputRef:
+  case RexKind::Parameter:
   case RexKind::ModelRef:
     return id;
 

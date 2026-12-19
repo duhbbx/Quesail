@@ -7,6 +7,7 @@
 #include "quesail/local_store.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql/cst/formatter.hpp"
+#include "quesail/sql/optimizer/explain_feedback.hpp"
 #include "quesail/sql/optimizer/ir_rel_to_sql.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/plan_compare.hpp"
@@ -190,8 +191,7 @@ public:
           sc::GenerationOptions generation;
           generation.maxBytes=256*1024;
           generation.shouldStop=language.shouldStop;
-          const opt::RelId previewRoot = result.heuristicRoot ? result.heuristicRoot : result.logical.root;
-          auto preview = opt::renderMultiBlockRelSql(result.logical, previewRoot, planProfile, generation);
+          auto preview = opt::generatePlanSql(result, planProfile, generation);
           bool flatValid = preview.ok() && !preview.sql.empty();
           if (flatValid) {
             auto checkFlat = sc::compile(request.dialect, preview.sql, language,
@@ -199,7 +199,7 @@ public:
             flatValid = checkFlat && checkFlat->ok();
           }
           if (!flatValid)
-            preview = opt::generatePlanSql(result, planProfile, generation);
+            preview = opt::generatePlanSql(result, planProfile, generation, opt::PlanSqlStyle::CanonicalSubquery);
           if (preview.ok()) {
             sc::FormatOptions format;
             format.language=language;
@@ -249,8 +249,11 @@ class Dialog final : public quesail::ui::Dialog {
   QString lastPlanSql_;
   QPlainTextEdit *liveExplainInput = nullptr;
   quesail::ui::Button *compareLiveBtn = nullptr;
+  quesail::ui::Button *applyLiveFeedbackBtn = nullptr;
+  quesail::ui::Button *clearLiveFeedbackBtn = nullptr;
   QLabel *liveCompareStatus = nullptr;
   QListWidget *liveCompareFindings = nullptr;
+  std::optional<opt::LiveExplainPlan> lastLiveExplain_;
   opt::PhysicalPlan lastBestPlan;
   bool hasLastBestPlan = false;
   std::shared_ptr<std::atomic_bool> active;
@@ -285,6 +288,9 @@ class Dialog final : public quesail::ui::Dialog {
     lastBestPlan = {};
     if (compareLiveBtn)
       compareLiveBtn->setEnabled(false);
+    if (applyLiveFeedbackBtn)
+      applyLiveFeedbackBtn->setEnabled(false);
+    lastLiveExplain_.reset();
     if (liveCompareFindings)
       liveCompareFindings->clear();
     if (liveCompareStatus)
@@ -316,9 +322,13 @@ class Dialog final : public quesail::ui::Dialog {
     const auto livePlan =
         opt::parseLiveExplain(base.dialect, text.toUtf8().toStdString());
     if (!livePlan.parsed || livePlan.roots.empty()) {
+      lastLiveExplain_.reset();
+      if (applyLiveFeedbackBtn) applyLiveFeedbackBtn->setEnabled(false);
       liveCompareStatus->setText("未能解析该 EXPLAIN 输出；请确认粘贴了完整的 JSON 或文本计划。");
       return;
     }
+    lastLiveExplain_ = livePlan;
+    if (applyLiveFeedbackBtn) applyLiveFeedbackBtn->setEnabled(true);
     const auto cmp = opt::compareEstimatedAndLivePlan(lastBestPlan, livePlan);
     auto severityLabel = [](opt::PlanDiffSeverity s) -> QString {
       switch (s) {
@@ -503,7 +513,9 @@ class Dialog final : public quesail::ui::Dialog {
             (t.schema.empty() ? "" : name(t.schema) + ".") + name(t.name));
         object->setEditable(false);
         auto *origin =
-            new QStandardItem(name(opt::statisticsSourceName(t.source)));
+            new QStandardItem(t.source == opt::StatisticsSource::ExplainFeedback
+                                  ? quesail::trText(QStringLiteral("实库 EXPLAIN 校准"))
+                                  : name(opt::statisticsSourceName(t.source)));
         origin->setEditable(false);
         statistics->appendRow(
             {object, new QStandardItem(QString::number(t.rows, 'g', 15)),
@@ -561,14 +573,19 @@ class Dialog final : public quesail::ui::Dialog {
                                      ? QString{}
                                      : quesail::trText(QStringLiteral(" · %1 条改写规则"))
                                            .arg(qulonglong(result.rules.size()));
+    const QString feedbackSummary = result.feedbackCalibratedNodes == 0
+                                        ? QString{}
+                                        : quesail::trText(QStringLiteral(" · 已按实库校准 %1 个算子"))
+                                              .arg(qulonglong(result.feedbackCalibratedNodes));
     status->setText(
         quesail::trText(QStringLiteral(
-            "基线 %1 → 候选 %2（相对成本） · %3 组 / %4 个逻辑候选%5 · %6 ms%7%8"))
+            "基线 %1 → 候选 %2（相对成本） · %3 组 / %4 个逻辑候选%5%6 · %7 ms%8%9"))
             .arg(before, 0, 'g', 7)
             .arg(after, 0, 'g', 7)
             .arg(qulonglong(result.memo.groups))
             .arg(qulonglong(result.memo.logicalExpressions))
             .arg(rulesSummary)
+            .arg(feedbackSummary)
             .arg(result.elapsedMs, 0, 'f', 1)
             .arg(result.searchComplete ? QString{}
                                        : quesail::trText(QStringLiteral(" · 搜索达到预算，保留已完成方案")),
@@ -771,10 +788,16 @@ public:
     auto *liveBar = new QHBoxLayout;
     compareLiveBtn = new quesail::ui::Button("对比实库计划", "compareLiveExplainNow");
     compareLiveBtn->setEnabled(false);
+    applyLiveFeedbackBtn = new quesail::ui::Button("应用实库基数并重算计划", "applyExplainFeedbackAndReoptimize");
+    applyLiveFeedbackBtn->setEnabled(false);
+    clearLiveFeedbackBtn = new quesail::ui::Button("清除实库校准", "clearExplainFeedback");
+    clearLiveFeedbackBtn->setEnabled(base.options.explainFeedback.has_value());
     liveCompareStatus = new QLabel;
     liveCompareStatus->setWordWrap(true);
     liveCompareStatus->setObjectName("optimizationLiveCompareStatus");
     liveBar->addWidget(compareLiveBtn);
+    liveBar->addWidget(applyLiveFeedbackBtn);
+    liveBar->addWidget(clearLiveFeedbackBtn);
     liveBar->addWidget(liveCompareStatus, 1);
     liveLayout->addLayout(liveBar);
     liveCompareFindings = new QListWidget;
@@ -807,6 +830,25 @@ public:
     connect(analyze, &QToolButton::clicked, this, [this] { start(); });
     if (compareLiveBtn)
       connect(compareLiveBtn, &QToolButton::clicked, this, [this] { compareLiveExplain(); });
+    if (applyLiveFeedbackBtn)
+      connect(applyLiveFeedbackBtn, &QToolButton::clicked, this, [this] {
+        if (!lastLiveExplain_ || !lastLiveExplain_->parsed) return;
+        const auto savedLive = *lastLiveExplain_;
+        auto fb = opt::extractExplainFeedback(savedLive, hasLastBestPlan ? &lastBestPlan : nullptr);
+        base.options.explainFeedback = std::move(fb);
+        if (clearLiveFeedbackBtn) clearLiveFeedbackBtn->setEnabled(true);
+        if (liveCompareStatus)
+          liveCompareStatus->setText(
+              quesail::trText(QStringLiteral("已应用 %1 张表的实库基数并触发重算"))
+                  .arg(qulonglong(base.options.explainFeedback->tables.size())));
+        start(false);
+      });
+    if (clearLiveFeedbackBtn)
+      connect(clearLiveFeedbackBtn, &QToolButton::clicked, this, [this] {
+        base.options.explainFeedback.reset();
+        clearLiveFeedbackBtn->setEnabled(false);
+        start(false);
+      });
     if (applyPlanSql)
       connect(applyPlanSql, &QToolButton::clicked, this, [this] {
         if (lastPlanSql_.trimmed().isEmpty())

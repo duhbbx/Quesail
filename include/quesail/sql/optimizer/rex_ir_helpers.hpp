@@ -1,0 +1,55 @@
+#pragma once
+
+#include "quesail/sql/optimizer/optimizer.hpp"
+#include <cstdint>
+#include <optional>
+#include <utility>
+#include <vector>
+
+namespace quesail::sql::optimizer {
+
+struct RexNullTest {
+  RexId argument = 0;
+  bool testsNull = true;
+};
+
+std::optional<ColumnRef> rexResolveColumn(
+    const RexArena &arena, RexId id, const std::vector<ColumnRef> &inputs);
+
+std::vector<ColumnRef> rexReferencedColumns(
+    const RexArena &arena, RexId id, const std::vector<ColumnRef> &inputs,
+    std::size_t maxDepth = 48);
+
+std::optional<std::int64_t> rexExactIntegerLiteral(
+    const RexArena &arena, RexId id);
+
+std::optional<RexNullTest> rexScalarNullTest(
+    const RexArena &arena, RexId id);
+
+std::optional<std::pair<ColumnRef, ColumnRef>> rexEqualityColumns(
+    const LogicalPlan &plan, RexId id,
+    const std::vector<ColumnRef> &leftInputs,
+    const std::vector<ColumnRef> &rightInputs,
+    bool requireExactSignedInt = false);
+
+std::optional<std::pair<ColumnRef, ColumnRef>> rexNullSafeEqualityColumns(
+    const LogicalPlan &plan, RexId id,
+    const std::vector<ColumnRef> &leftInputs,
+    const std::vector<ColumnRef> &rightInputs);
+
+bool rexIsMovable(const RexArena &arena, RexId id, std::size_t maxDepth = 48);
+
+// 3-valued logic check: returns true if evaluating `id` with input `inputOrdinal`
+// set to NULL guarantees the predicate cannot evaluate to TRUE (returns FALSE or UNKNOWN).
+bool rexIsNullRejecting(
+    const RexArena &arena, RexId id, std::size_t inputOrdinal, std::size_t maxDepth = 32);
+
+// Evaluates a constant boolean Rex expression: 1 = TRUE, 0 = FALSE, -1 = UNKNOWN.
+std::optional<int> rexEvaluateConstantTruth(
+    const RexArena &arena, RexId id, const RexSimplifyContext &ctx = {});
+
+// Idempotent pass ensuring every RelNode with predicates/keys/groupingSets has
+// matching rexPredicates/rexKeys/rexGroupingSets populated in plan.rex.
+std::size_t syncMissingRexOnPlan(LogicalPlan &plan, std::size_t maxNodes = 65536);
+
+} // namespace quesail::sql::optimizer

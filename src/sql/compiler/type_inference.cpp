@@ -1,4 +1,5 @@
 #include "type_inference_internal.hpp"
+#include "quesail/sql/compiler/dialect_spec.hpp"
 
 namespace quesail::sql::compiler {
 namespace type_inference_detail {
@@ -287,13 +288,14 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
       const auto &source = operands.front();
       const bool duck = c.options.extension == SqlExtension::DuckDb;
       const bool openGauss = c.options.extension == SqlExtension::OpenGauss;
-      const bool postgresOperands = c.dialect == Dialect::PostgreSQL &&
+      const auto &trimSpec = dialectSpecFor({c.dialect, c.options.extension});
+      const bool postgresOperands = trimSpec.isFamily(DialectFamily::Postgres) &&
           (!openGauss || c.options.openGaussMode == OpenGaussMode::PostgreSql);
       const auto byteDomain = std::find_if(operands.begin(), operands.end(), [](const auto &operand) {
         return knownPgCategory(operand) == PgTypeCategory::Bytes;
       });
       const bool bytes = postgresOperands && !duck && byteDomain != operands.end();
-      if (postgresOperands || c.dialect == Dialect::SQLServer)
+      if (postgresOperands || trimSpec.isFamily(DialectFamily::SqlServer))
         for (std::size_t index = 0; index < operands.size(); ++index) {
           const auto &operand = operands[index];
           const auto category = knownPgCategory(operand);
@@ -304,13 +306,13 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
         }
       if (bytes && operands.size() == 1)
         c.report(DiagnosticCode::InvalidQueryShape, e.origin, "PostgreSQL BYTEA TRIM requires explicit trim bytes");
-      if (c.dialect == Dialect::SQLServer && operands.size() == 2) {
+      if (trimSpec.isFamily(DialectFamily::SqlServer) && operands.size() == 2) {
         const auto &flavor = operands.back().flavor;
         if (flavor == "max" || flavor == "TEXT" || flavor == "NTEXT")
           c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.back()).origin,
                    "SQL Server TRIM characters require a non-LOB character type");
       }
-      if (c.dialect == Dialect::Oracle && e.operands.size() == 2) {
+      if (trimSpec.isFamily(DialectFamily::Oracle) && e.operands.size() == 2) {
         const auto &characters = q.expressions.at(e.operands.back());
         if (characters.kind == ExprKind::String &&
             std::count_if(characters.value.begin(), characters.value.end(),
@@ -319,19 +321,19 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
                    "Oracle TRIM accepts one trim character");
       }
       if (bytes) type = *byteDomain;
-      else if (c.dialect == Dialect::PostgreSQL && !duck) {
+      else if (trimSpec.isFamily(DialectFamily::Postgres) && !duck) {
         static const auto text = catalogTypeFromText(Dialect::PostgreSQL, "text").value_or(SqlType{});
         type = text;
         type.collation = source.collation;
-      } else if (c.dialect == Dialect::SQLServer && knownPgCategory(source) == PgTypeCategory::Text) {
+      } else if (trimSpec.isFamily(DialectFamily::SqlServer) && knownPgCategory(source) == PgTypeCategory::Text) {
         type = source;
         if (type.family == TypeFamily::Character) type.family = TypeFamily::VarCharacter;
       } else {
         type = categoryType(valueCategory(source) == ValueType::Binary ? ValueType::Binary : ValueType::String);
       }
-      const bool nullableEmpty = c.dialect == Dialect::Oracle ||
-          (openGauss && (!c.options.openGaussMode || c.options.openGaussMode == OpenGaussMode::Oracle));
-      type.nullability = nullableEmpty ? Nullability::Nullable : combined(operands);
+      type.nullability = (trimSpec.supportsNullableEmptyString ||
+          (openGauss && (!c.options.openGaussMode || c.options.openGaussMode == OpenGaussMode::Oracle)))
+          ? Nullability::Nullable : combined(operands);
       break;
     }
     case ExprKind::Db2SpecialRegister: {
@@ -359,7 +361,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
       type.nullability=Nullability::NotNull;
       break;
     }
-    case ExprKind::String:
+    case ExprKind::String: {
       if (e.dialectOrEmpty().firebirdLiteralCharset) {
         type = firebirdEncodedLiteral(e);
         e.type = valueCategory(type);
@@ -376,8 +378,9 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
         type = categoryType(ValueType::String, Nullability::Unknown);
         break;
       }
-      type=categoryType(c.dialect==Dialect::Oracle && e.value.empty()?ValueType::Null:ValueType::String,Nullability::NotNull);
-      type.flavor=c.dialect==Dialect::PostgreSQL?"untyped-string-literal":"connection-string-literal";
+      const auto &strSpec = dialectSpecFor({c.dialect, c.options.extension});
+      type=categoryType(strSpec.emptyStringIsNull && e.value.empty()?ValueType::Null:ValueType::String,Nullability::NotNull);
+      type.flavor=strSpec.supportsUntypedStringLiteral?"untyped-string-literal":"connection-string-literal";
       if (const auto charset = mySqlLiteralCharset(e); !charset.empty()) {
         type.characterSet = {charset};
         type.flavor = "mysql-introduced-string-literal";
@@ -386,12 +389,12 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
           type.length = e.value.size();
           type.lengthUnit = LengthUnit::Bytes;
         }
-      } else if (c.dialect == Dialect::PostgreSQL) {
+      } else if (strSpec.supportsUntypedStringLiteral) {
         type.family = TypeFamily::Unknown;
         if (c.options.extension == SqlExtension::OpenGauss && e.value.empty() && !c.options.openGaussMode)
           type.nullability = Nullability::Unknown;
       }
-      else if (c.dialect == Dialect::SQLServer) {
+      else if (strSpec.isFamily(DialectFamily::SqlServer)) {
         type.family = TypeFamily::VarCharacter;
         type.nationalCharacter = e.extraOrEmpty().unicodeString;
         type.lengthUnit = e.extraOrEmpty().unicodeString ? LengthUnit::Utf16CodeUnits : LengthUnit::Bytes;
@@ -425,6 +428,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
         }
       }
       break;
+    }
     case ExprKind::Parameter:
       if (e.clickHouseOrEmpty().substitution) {
         type = lowerClickHouseType(e.clickHouseOrEmpty().substitution->type, depth + 1, [&](std::size_t level) {
@@ -483,49 +487,36 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
         type.nullability = Nullability::NotNull;
         break;
       }
-      if (c.dialect == Dialect::Ydb) {
-        type = sqlServerNumericLiteral(e.value);
-        if (e.value.find('.') != std::string::npos) {
-          type = categoryType(ValueType::Decimal);
-          type.family = TypeFamily::Floating;
-          type.bits = 64;
-          type.nullability = Nullability::NotNull;
-        }
+      { const auto &numSpec = dialectSpecFor({c.dialect, c.options.extension});
+      const bool digitsOnly = e.value.find_first_not_of("0123456789") == std::string::npos;
+      if (numSpec.profile.dialect == Dialect::Ydb) {
+        type = e.value.find('.') != std::string::npos ? categoryType(ValueType::Decimal) : sqlServerNumericLiteral(e.value);
+        if (e.value.find('.') != std::string::npos) { type.family = TypeFamily::Floating; type.bits = 64; type.nullability = Nullability::NotNull; }
         e.type = valueCategory(type);
-      } else if (c.dialect == Dialect::Firebird) {
-        type = firebirdNumericLiteral(e.value, false,
-            featureStatus(c.dialect, c.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available);
+      } else if (numSpec.isFamily(DialectFamily::Firebird)) {
+        type = firebirdNumericLiteral(e.value, false, featureStatus(c.dialect, c.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available);
         e.type = valueCategory(type);
-      } else if (c.dialect == Dialect::PostgreSQL ||
-          (c.dialect == Dialect::H2 && e.value.find_first_not_of("0123456789") == std::string::npos)) {
+      } else if (numSpec.isFamily(DialectFamily::Postgres) || (numSpec.profile.dialect == Dialect::H2 && digitsOnly)) {
         type = pgNumericLiteral(e.value, false, c.options.extension);
         if (type.family == TypeFamily::Decimal) e.type = ValueType::Decimal;
-      } else if (c.dialect == Dialect::SQLServer) {
-        type = sqlServerNumericLiteral(e.value);
-        e.type = valueCategory(type);
-      } else if (c.dialect == Dialect::SparkSql) {
+      } else if (numSpec.isFamily(DialectFamily::SqlServer)) {
+        type = sqlServerNumericLiteral(e.value); e.type = valueCategory(type);
+      } else if (numSpec.profile.dialect == Dialect::SparkSql) {
         auto literal = sparkNumericType(e.value, c.options.extension == SqlExtension::Hive);
         if (!literal.error.empty()) c.report(DiagnosticCode::InvalidQueryShape, e.origin, std::move(literal.error));
-        type = std::move(literal.type);
-        e.type = valueCategory(type);
-      } else if (c.dialect == Dialect::Trino && e.value.find_first_not_of("0123456789") == std::string::npos) {
+        type = std::move(literal.type); e.type = valueCategory(type);
+      } else if (numSpec.profile.dialect == Dialect::Trino && digitsOnly) {
         type = trinoIntegerLiteralType(e.value);
-      } else if (c.dialect == Dialect::GoogleSql) {
+      } else if (numSpec.profile.dialect == Dialect::GoogleSql) {
         const bool integer = googleSqlIntegerToken(e.value);
-        type.family = integer ? TypeFamily::Integer : TypeFamily::Floating;
-        type.bits = 64;
-        if (integer) {
-          type.unsignedInteger = false;
-          if (!googleSqlInteger(e.value))
-            c.report(DiagnosticCode::InvalidQueryShape, e.origin, "GoogleSQL integer literal is outside the INT64 range");
-        }
-        type.nullability = Nullability::NotNull;
-        e.type = valueCategory(type);
-      } else if (c.dialect == Dialect::MySQL) {
-        type = mysqlNumericLiteral(e.value);
-        e.type = valueCategory(type);
-      } else type.nullability=Nullability::NotNull;
-      break;
+        type.family = integer ? TypeFamily::Integer : TypeFamily::Floating; type.bits = 64;
+        if (integer && !(type.unsignedInteger = false, googleSqlInteger(e.value)))
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin, "GoogleSQL integer literal is outside the INT64 range");
+        type.nullability = Nullability::NotNull; e.type = valueCategory(type);
+      } else if (numSpec.profile.dialect == Dialect::MySQL) {
+        type = mysqlNumericLiteral(e.value); e.type = valueCategory(type);
+      } else type.nullability = Nullability::NotNull;
+      } break;
     case ExprKind::Boolean:
       if (e.extraOrEmpty().unresolvedBooleanName) type = {};
       else type.nullability=Nullability::NotNull;

@@ -194,6 +194,8 @@ bool compileRexNode(RexCompileContext &ctx, RexId id, const RelNode *input,
     if (!rn.modelRef.query || !rn.modelRef.expression || !ctx.compileFallbackModel) return false;
     ctx.compileFallbackModel(rn.modelRef, out, depth + 1);
     return true;
+  case RexKind::Parameter:
+    return false;
   default:
     return false;
   }

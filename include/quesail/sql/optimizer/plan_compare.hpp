@@ -16,6 +16,8 @@ struct LivePlanNode {
   double estimatedRows = 0.0;
   std::optional<double> actualRows;
   std::optional<double> actualTimeMs;
+  std::optional<double> rowsRemovedByFilter;
+  std::string filterCondition;
   double totalCost = 0.0;
   bool usesIndex = false;
   bool sequentialScan = false;

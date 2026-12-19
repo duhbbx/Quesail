@@ -1,6 +1,5 @@
 #include "quesail/sql/compiler/dialect_registry.hpp"
 #include <algorithm>
-#include <cctype>
 
 namespace quesail::sql::compiler {
 namespace {
@@ -13,64 +12,14 @@ std::string normalizeRegistryKey(std::string_view name) {
   return out;
 }
 
-bool isTimeSeriesDialect(Dialect dialect) noexcept {
-  return dialect == Dialect::QuestDb || dialect == Dialect::InfluxDb3 ||
-         dialect == Dialect::CnosDb || dialect == Dialect::Tdengine ||
-         dialect == Dialect::IoTDbTable || dialect == Dialect::IoTDbTree;
-}
-
-IdentifierQuoteStyle resolveQuoteStyle(DialectProfile profile) noexcept {
-  if (isMySqlDialect(profile.dialect)) return IdentifierQuoteStyle::Backtick;
-  if (profile.dialect == Dialect::SQLServer || profile.dialect == Dialect::Access ||
-      profile.dialect == Dialect::SqlAnywhere) {
-    return IdentifierQuoteStyle::Bracket;
-  }
-  if (profile.dialect == Dialect::GoogleSql || profile.dialect == Dialect::SparkSql) {
-    return IdentifierQuoteStyle::Backtick;
-  }
-  return IdentifierQuoteStyle::DoubleQuote;
-}
-
-std::string_view resolveDefaultSchema(DialectFamily family, DialectProfile profile) noexcept {
-  switch (family) {
-  case DialectFamily::Postgres:
-    return "public";
-  case DialectFamily::SqlServer:
-    return "dbo";
-  case DialectFamily::Sqlite:
-    return "main";
-  case DialectFamily::MySql:
-    return "";
-  case DialectFamily::Oracle:
-    return "";
-  default:
-    if (profile.dialect == Dialect::Snowflake || profile.dialect == Dialect::H2) return "PUBLIC";
-    if (profile.dialect == Dialect::Drill) return "dfs";
-    return "";
-  }
-}
-
 } // namespace
 
 DialectFamily dialectFamily(Dialect dialect) noexcept {
-  if (dialect == Dialect::PostgreSQL) return DialectFamily::Postgres;
-  if (isMySqlDialect(dialect)) return DialectFamily::MySql;
-  if (dialect == Dialect::Oracle) return DialectFamily::Oracle;
-  if (dialect == Dialect::SQLServer) return DialectFamily::SqlServer;
-  if (dialect == Dialect::SQLite) return DialectFamily::Sqlite;
-  if (dialect == Dialect::Db2) return DialectFamily::Db2;
-  if (dialect == Dialect::Firebird) return DialectFamily::Firebird;
-  if (isWarehouseSql(dialect)) return DialectFamily::Warehouse;
-  if (isLakehouseSql(dialect)) return DialectFamily::Lakehouse;
-  if (isMppSql(dialect)) return DialectFamily::Mpp;
-  if (isTimeSeriesDialect(dialect)) return DialectFamily::TimeSeries;
-  if (isEmbeddedJavaSql(dialect)) return DialectFamily::EmbeddedJava;
-  if (isInterSystemsSql(dialect)) return DialectFamily::InterSystems;
-  return DialectFamily::Other;
+  return dialectSpecFor(dialect).family;
 }
 
 DialectFamily dialectFamily(DialectProfile profile) noexcept {
-  return dialectFamily(profile.dialect);
+  return dialectSpecFor(profile).family;
 }
 
 bool isDialectFamily(DialectProfile profile, DialectFamily family) noexcept {
@@ -82,24 +31,20 @@ bool isDialectFamily(Dialect dialect, DialectFamily family) noexcept {
 }
 
 DialectDescriptor dialectDescriptor(DialectProfile profile) {
+  const DialectSpec &spec = dialectSpecFor(profile);
   DialectDescriptor desc;
   desc.profile = profile;
-  desc.canonicalName = dialectProfileName(profile);
-  desc.family = dialectFamily(profile);
-  desc.quoteStyle = resolveQuoteStyle(profile);
-  desc.defaultSchema = resolveDefaultSchema(desc.family, profile);
-  desc.supportsQualify = quesail::sql::compiler::supportsQualify(profile.dialect, profile.extension);
-  desc.supportsReturning = desc.family == DialectFamily::Postgres ||
-                           desc.family == DialectFamily::Sqlite ||
-                           desc.family == DialectFamily::Oracle ||
-                           desc.family == DialectFamily::Firebird ||
-                           profile.dialect == Dialect::MariaDB;
-  desc.supportsOnConflict = desc.family == DialectFamily::Postgres ||
-                            desc.family == DialectFamily::Sqlite;
-  desc.supportsOnDuplicateKey = desc.family == DialectFamily::MySql;
-  desc.caseInsensitiveIdentifiers = quesail::sql::compiler::caseInsensitiveIdentifiers(profile.dialect);
-  desc.usesCoreSqlGrammar = quesail::sql::compiler::usesCoreSqlGrammar(profile.extension);
-  desc.analysisOnly = quesail::sql::compiler::analysisOnlyProfile(profile);
+  desc.canonicalName = spec.canonicalName;
+  desc.family = spec.family;
+  desc.quoteStyle = spec.quoteStyle;
+  desc.defaultSchema = spec.defaultSchema;
+  desc.supportsQualify = spec.supportsQualify;
+  desc.supportsReturning = spec.supportsReturning;
+  desc.supportsOnConflict = spec.supportsOnConflict;
+  desc.supportsOnDuplicateKey = spec.supportsOnDuplicateKey;
+  desc.caseInsensitiveIdentifiers = spec.caseInsensitiveIdentifiers;
+  desc.usesCoreSqlGrammar = spec.usesCoreSqlGrammar;
+  desc.analysisOnly = spec.analysisOnly;
   return desc;
 }
 
@@ -108,63 +53,16 @@ DialectDescriptor dialectDescriptor(Dialect dialect) {
 }
 
 DialectSyntaxTraits dialectSyntaxTraits(DialectProfile profile) noexcept {
+  const DialectSpec &spec = dialectSpecFor(profile);
   DialectSyntaxTraits traits;
-  const Dialect d = profile.dialect;
-  const SqlExtension ext = profile.extension;
-
-  if (d == Dialect::Access || d == Dialect::CouchbaseSql) {
-    traits.preferredStringLiteralQuote = '"';
-  }
-  switch (d) {
-  case Dialect::PostgreSQL:
-  case Dialect::Snowflake:
-  case Dialect::Trino:
-  case Dialect::Vertica:
-  case Dialect::Netezza:
-  case Dialect::Databend:
-  case Dialect::SparkSql:
-    traits.supportsIlike = true;
-    break;
-  default:
-    break;
-  }
-  switch (d) {
-  case Dialect::MySQL:
-  case Dialect::MariaDB:
-  case Dialect::OceanBase:
-  case Dialect::TiDB:
-  case Dialect::SQLite:
-  case Dialect::Snowflake:
-  case Dialect::Trino:
-  case Dialect::SparkSql:
-    traits.supportsRegexp = true;
-    break;
-  default:
-    break;
-  }
-  switch (d) {
-  case Dialect::MySQL:
-  case Dialect::MariaDB:
-  case Dialect::OceanBase:
-  case Dialect::TiDB:
-  case Dialect::Snowflake:
-  case Dialect::SparkSql:
-    traits.supportsRlike = true;
-    break;
-  default:
-    break;
-  }
-  traits.supportsSimilarTo =
-      (d == Dialect::PostgreSQL && usesCoreSqlGrammar(ext)) ||
-      d == Dialect::Firebird || d == Dialect::HsqlDb;
-  traits.supportsHierarchyClauses =
-      d == Dialect::Oracle || d == Dialect::Exasol ||
-      ext == SqlExtension::EdbAdvancedServer;
-  traits.supportsPrewhere = (ext == SqlExtension::ClickHouse);
-  traits.supportsSqlJsonValueQuery =
-      (d == Dialect::PostgreSQL && usesCoreSqlGrammar(ext)) ||
-      d == Dialect::Oracle || d == Dialect::MySQL ||
-      d == Dialect::MariaDB || d == Dialect::SQLServer || d == Dialect::Db2;
+  traits.preferredStringLiteralQuote = spec.preferredStringLiteralQuote;
+  traits.supportsIlike = spec.supportsIlike;
+  traits.supportsRegexp = spec.supportsRegexp;
+  traits.supportsRlike = spec.supportsRlike;
+  traits.supportsSimilarTo = spec.supportsSimilarTo;
+  traits.supportsHierarchyClauses = spec.supportsHierarchyClauses;
+  traits.supportsPrewhere = spec.supportsPrewhere;
+  traits.supportsSqlJsonValueQuery = spec.supportsSqlJsonValueQuery;
   return traits;
 }
 
@@ -190,7 +88,7 @@ bool isPredicateClauseHead(DialectProfile profile, std::string_view upperWord) n
   if (traits.supportsPrewhere && upperWord == "PREWHERE") {
     return true;
   }
-  return false;
+  return DialectRegistry::instance().isRegisteredClauseBoundary(profile, upperWord);
 }
 
 DialectRegistry &DialectRegistry::instance() {
@@ -254,6 +152,149 @@ bool DialectRegistry::printRegisteredExtSlot(const DialectExtSlot &slot, std::os
   if (!printer) return false;
   printer(slot, out);
   return true;
+}
+
+bool DialectRegistry::registerPlugin(DialectPlugin plugin) {
+  if (plugin.id.empty()) return false;
+  plugin.spec.profile = plugin.profile;
+  auto entry = std::make_shared<PluginEntry>();
+  entry->plugin = std::move(plugin);
+  entry->stableSpec = std::make_shared<const DialectSpec>(entry->plugin.spec);
+
+  const std::string keyId = normalizeRegistryKey(entry->plugin.id);
+  const ProfileKey pkey{entry->plugin.profile.dialect, entry->plugin.profile.extension};
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (auto prevIt = pluginsById_.find(keyId); prevIt != pluginsById_.end()) {
+      const ProfileKey oldKey{prevIt->second->plugin.profile.dialect,
+                              prevIt->second->plugin.profile.extension};
+      retiredSpecs_.push_back(prevIt->second->stableSpec);
+      if (auto pit = pluginsByProfile_.find(oldKey);
+          pit != pluginsByProfile_.end() && pit->second == prevIt->second) {
+        pluginsByProfile_.erase(pit);
+      }
+    }
+    if (auto pit = pluginsByProfile_.find(pkey); pit != pluginsByProfile_.end()) {
+      retiredSpecs_.push_back(pit->second->stableSpec);
+    }
+    if (!entry->plugin.extPayloadKey.empty()) {
+      if (entry->plugin.extDumper) extDumpers_[entry->plugin.extPayloadKey] = entry->plugin.extDumper;
+      if (entry->plugin.extPrinter) extPrinters_[entry->plugin.extPayloadKey] = entry->plugin.extPrinter;
+    }
+    pluginsById_[keyId] = entry;
+    pluginsByProfile_[pkey] = entry;
+    pluginCount_.store(pluginsByProfile_.size(), std::memory_order_release);
+    pluginEpoch_.fetch_add(1, std::memory_order_release);
+  }
+  return true;
+}
+
+bool DialectRegistry::unregisterPlugin(std::string_view id) {
+  const std::string keyId = normalizeRegistryKey(id);
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto it = pluginsById_.find(keyId);
+  if (it == pluginsById_.end()) return false;
+  const auto entry = it->second;
+  retiredSpecs_.push_back(entry->stableSpec);
+  const ProfileKey pkey{entry->plugin.profile.dialect, entry->plugin.profile.extension};
+  if (auto pit = pluginsByProfile_.find(pkey); pit != pluginsByProfile_.end() && pit->second == entry) {
+    pluginsByProfile_.erase(pit);
+  }
+  if (!entry->plugin.extPayloadKey.empty()) {
+    extDumpers_.erase(entry->plugin.extPayloadKey);
+    extPrinters_.erase(entry->plugin.extPayloadKey);
+  }
+  pluginsById_.erase(it);
+  pluginCount_.store(pluginsByProfile_.size(), std::memory_order_release);
+  pluginEpoch_.fetch_add(1, std::memory_order_release);
+  return true;
+}
+
+const DialectSpec *DialectRegistry::findRegisteredSpec(DialectProfile profile) const {
+  if (pluginCount_.load(std::memory_order_acquire) == 0) return nullptr;
+  const ProfileKey pkey{profile.dialect, profile.extension};
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto it = pluginsByProfile_.find(pkey);
+  if (it == pluginsByProfile_.end()) return nullptr;
+  return it->second->stableSpec.get();
+}
+
+std::optional<DialectPlugin> DialectRegistry::findPlugin(DialectProfile profile) const {
+  if (pluginCount_.load(std::memory_order_acquire) == 0) return std::nullopt;
+  const ProfileKey pkey{profile.dialect, profile.extension};
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto it = pluginsByProfile_.find(pkey);
+  if (it == pluginsByProfile_.end()) return std::nullopt;
+  return it->second->plugin;
+}
+
+std::optional<DialectPlugin> DialectRegistry::findPluginById(std::string_view id) const {
+  const std::string keyId = normalizeRegistryKey(id);
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto it = pluginsById_.find(keyId);
+  if (it == pluginsById_.end()) return std::nullopt;
+  return it->second->plugin;
+}
+
+std::vector<std::string> DialectRegistry::registeredPluginIds() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::vector<std::string> ids;
+  ids.reserve(pluginsById_.size());
+  for (const auto &[k, v] : pluginsById_) ids.push_back(v->plugin.id);
+  std::sort(ids.begin(), ids.end());
+  return ids;
+}
+
+std::optional<std::string> DialectRegistry::mapCastTypeHook(DialectProfile profile,
+                                                            std::string_view rawType) const {
+  if (pluginCount_.load(std::memory_order_acquire) == 0) return std::nullopt;
+  std::function<std::optional<std::string>(std::string_view)> fn;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = pluginsByProfile_.find(ProfileKey{profile.dialect, profile.extension});
+    if (it == pluginsByProfile_.end() || !it->second->plugin.mapCastType) return std::nullopt;
+    fn = it->second->plugin.mapCastType;
+  }
+  return fn(rawType);
+}
+
+std::optional<std::string> DialectRegistry::mapScalarFunctionHook(DialectProfile profile,
+                                                                  std::string_view rawFn) const {
+  if (pluginCount_.load(std::memory_order_acquire) == 0) return std::nullopt;
+  std::function<std::optional<std::string>(std::string_view)> fn;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = pluginsByProfile_.find(ProfileKey{profile.dialect, profile.extension});
+    if (it == pluginsByProfile_.end() || !it->second->plugin.mapScalarFunction) return std::nullopt;
+    fn = it->second->plugin.mapScalarFunction;
+  }
+  return fn(rawFn);
+}
+
+std::optional<std::string> DialectRegistry::quoteIdentifierHook(DialectProfile profile,
+                                                                std::string_view ident) const {
+  if (pluginCount_.load(std::memory_order_acquire) == 0) return std::nullopt;
+  std::function<std::optional<std::string>(std::string_view)> fn;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = pluginsByProfile_.find(ProfileKey{profile.dialect, profile.extension});
+    if (it == pluginsByProfile_.end() || !it->second->plugin.quoteIdentifier) return std::nullopt;
+    fn = it->second->plugin.quoteIdentifier;
+  }
+  return fn(ident);
+}
+
+bool DialectRegistry::isRegisteredClauseBoundary(DialectProfile profile,
+                                                 std::string_view upperWord) const {
+  if (pluginCount_.load(std::memory_order_acquire) == 0) return false;
+  std::function<std::optional<bool>(std::string_view)> fn;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = pluginsByProfile_.find(ProfileKey{profile.dialect, profile.extension});
+    if (it == pluginsByProfile_.end() || !it->second->plugin.isClauseBoundary) return false;
+    fn = it->second->plugin.isClauseBoundary;
+  }
+  return fn(upperWord).value_or(false);
 }
 
 } // namespace quesail::sql::compiler

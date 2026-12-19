@@ -156,6 +156,12 @@ RexId RexArena::lowerModelExpression(const LogicalPlan &plan, ExpressionRef ref,
     node.kind = RexKind::Null;
     return emitTyped(std::move(node));
   }
+  case EK::Parameter: {
+    RexNode node;
+    node.kind = RexKind::Parameter;
+    node.text = e.value.empty() ? "?" : e.value;
+    return emitTyped(std::move(node));
+  }
   case EK::Boolean: {
     if (e.extraOrEmpty().unresolvedBooleanName) return makeFallback();
     RexNode node;
@@ -308,20 +314,18 @@ RexId RexArena::lowerModelExpression(const LogicalPlan &plan, ExpressionRef ref,
   case EK::Call: {
     if (e.name.size() != 1 || e.distinct || e.extraOrEmpty().window) return makeFallback();
     const auto fn = upperStr(e.name.back());
-    if (fn != "COALESCE" && fn != "ABS" && fn != "LOWER" && fn != "UPPER" &&
-        fn != "LENGTH" && fn != "CHAR_LENGTH" && fn != "NULLIF" &&
-        fn != "YEAR" && fn != "DATE")
-      return makeFallback();
+    if (!isPortableScalarOrAggregateFn(fn)) return makeFallback();
     std::vector<RexId> loweredArgs;
     loweredArgs.reserve(e.operands.size());
     for (const auto argExpr : e.operands) {
+      if (argExpr && argExpr < q.expressions.size() && q.expressions[argExpr].kind == EK::Star)
+        return makeFallback();
       const RexId a = lowerModelExpression(plan, {ref.query, argExpr}, inputOutputs, depth + 1);
       if (!a) return makeFallback();
       loweredArgs.push_back(a);
     }
     RexNode node; node.kind = RexKind::Call; node.text = fn; node.args = std::move(loweredArgs);
-    node.sqlType = e.sqlType; node.origin = e.origin;
-    return add(std::move(node));
+    return emitTyped(std::move(node));
   }
   case EK::Case: {
     if (e.operands.size() < 2 || !e.value.empty()) return makeFallback();

@@ -1,4 +1,5 @@
 #include "conversion_helpers_internal.hpp"
+#include "conversion_dialect_rules.hpp"
 
 namespace quesail::sql::compiler {
 using namespace conversion_detail;
@@ -37,141 +38,12 @@ public:
 
 bool rewriteJoinedDelete(ModelStatement &query, Dialect source, Dialect target,
                          const LanguageOptions &targetLanguage, const ConversionChanges &change) {
-  if ((source != Dialect::PostgreSQL && source != Dialect::Oracle) ||
-      (target != Dialect::PostgreSQL && target != Dialect::Oracle &&
-       target != Dialect::MySQL && target != Dialect::SQLServer) ||
-      (target == Dialect::Oracle &&
-       featureStatus(target, targetLanguage, SqlFeature::OracleDirectDelete) != FeatureStatus::Available) ||
-      !query.targetTable || !query.targetReference || !query.from ||
-      !query.ctes.empty() || query.currentOf || !query.returning.empty() || !query.returningInto.empty() ||
-      std::any_of(query.expressions.begin(), query.expressions.end(), [](const auto &expression) {
-        return expression.query != 0;
-      }))
-    return false;
-  std::set<std::string> exposedNames;
-  for (const auto &table : query.tables) {
-    if (table.rowVersion) continue;
-    if (table.name.empty() || table.query || table.pseudo || table.inheritance != TableInheritance::Default ||
-        table.oracleFlashback || table.sampling || (table.definition && table.definition->kind != ObjectKind::Table))
-      return false;
-    if (!exposedNames.insert(asciiUpper(table.alias.empty() ? table.name.back() : table.alias)).second)
-      return false;
-  }
-  auto before = source == Dialect::Oracle ? "DELETE … FROM source" : "DELETE … USING source";
-  if (target == Dialect::Oracle || target == Dialect::PostgreSQL) {
-    change(ConversionChangeKind::DeleteTarget, query.origin, before,
-           target == Dialect::Oracle ? "DELETE … FROM source" : "DELETE … USING source");
-    return true;
-  }
-  const auto &table = query.tables.at(*query.targetTable);
-  const auto &targetName = table.alias.empty() ? table.name.back() : table.alias;
-  if (target == Dialect::MySQL) {
-    query.deleteTargets = {table.alias.empty() ? table.name : std::vector<std::string>{targetName}};
-  } else {
-    ModelTable alias;
-    alias.name = table.alias.empty() ? table.name : std::vector<std::string>{targetName};
-    query.targetReference = std::move(alias);
-  }
-  // Lowering already builds the target joined to the read-only source list.
-  query.sourceFrom = query.from;
-  change(ConversionChangeKind::DeleteTarget, query.origin, before,
-         "DELETE target FROM target JOIN source");
-  return true;
+  return rewriteJoinedDeleteViaSpec(query, source, target, targetLanguage, change);
 }
 std::optional<std::string> convertSequence(ModelProgram &model, ModelStatement &query, ModelDdl &ddl,
     Dialect source, Dialect target, const LanguageOptions &targetLanguage, const ConversionChanges &change,
     bool portable = false) {
-  const auto supported = [](Dialect dialect) {
-    return dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle || dialect == Dialect::SQLServer;
-  };
-  const auto validExt = [portable](SqlExtension ext) {
-    return ext == SqlExtension::None || (portable && ext == SqlExtension::Dameng);
-  };
-  if (!supported(source) || !supported(target) || !validExt(model.sourceExtension) ||
-      !validExt(targetLanguage.extension) || query.kind != StatementKind::Create ||
-      ddl.temporary || ddl.orReplace || (ddl.ifNotExists && target == Dialect::SQLServer))
-    return "sequence conversion requires a standalone native CREATE SEQUENCE and a compatible guard";
-  using Kind = SequenceOptionKind;
-  std::optional<std::int64_t> first, step, minimum, maximum;
-  std::optional<std::size_t> cache;
-  std::set<Kind> defined;
-  for (std::size_t i = 0; i < ddl.sequenceOptions.size(); ++i) {
-    const auto [kind, expression] = ddl.sequenceOptions[i];
-    const auto group = kind == Kind::NoCache ? Kind::Cache : kind == Kind::NoCycle ? Kind::Cycle : kind;
-    if (!defined.insert(group).second)
-      return "sequence options must define a single cache and cycle policy";
-    switch (kind) {
-    case Kind::Start: first = exactSignedIntegerLiteral(query, expression); break;
-    case Kind::Increment: step = exactSignedIntegerLiteral(query, expression); break;
-    case Kind::Minimum: minimum = exactSignedIntegerLiteral(query, expression); break;
-    case Kind::Maximum: maximum = exactSignedIntegerLiteral(query, expression); break;
-    case Kind::NoMinimum:
-    case Kind::NoMaximum:
-      if (!portable) return "native sequence bounds differ; specify explicit MINVALUE and MAXVALUE";
-      break;
-    case Kind::Restart:
-      return "sequence RESTART depends on existing native sequence state";
-    case Kind::Order:
-    case Kind::NoOrder:
-      if (!portable) return "sequence ordering requires an explicit target allocation policy";
-      break;
-    case Kind::Cache:
-      if (!portable && (source != Dialect::PostgreSQL || exactSignedIntegerLiteral(query, expression) != 1))
-        return "sequence preallocation differs between engines; use CACHE 1 on PostgreSQL or NO CACHE/NOCACHE";
-      cache = i;
-      break;
-    case Kind::NoCache:
-      if (!portable && source == Dialect::PostgreSQL)
-        return "PostgreSQL sequences use CACHE 1 for single-value allocation";
-      cache = i;
-      break;
-    case Kind::Cycle:
-    case Kind::NoCycle:
-      break;
-    }
-  }
-  if (!portable) {
-    if (!first || !step || !minimum || !maximum)
-      return "sequence conversion requires explicit signed 64-bit START WITH, INCREMENT BY, MINVALUE and MAXVALUE";
-    if (!*step || *maximum <= *minimum || *first < *minimum || *first > *maximum)
-      return "sequence increment, starting point and bounds do not describe a valid sequence";
-    const auto span = static_cast<std::uint64_t>(*maximum) - static_cast<std::uint64_t>(*minimum);
-    const auto increment = static_cast<std::uint64_t>(*step);
-    const auto magnitude = *step < 0 ? std::uint64_t{0} - increment : increment;
-    if (magnitude >= span)
-      return "sequence increment must be smaller than the explicit range for portable allocation";
-    if (!cache && source != Dialect::PostgreSQL)
-      return "the source default sequence cache is engine-specific; specify NO CACHE or NOCACHE";
-  } else {
-    if (step && !*step)
-      return "sequence increment, starting point and bounds do not describe a valid sequence";
-    if (ddl.sequenceOptions.empty() || std::all_of(ddl.sequenceOptions.begin(), ddl.sequenceOptions.end(), [](const auto &opt) {
-          return opt.first != Kind::Cache && opt.first != Kind::NoCache;
-        })) {
-      return {};
-    }
-    return {};
-  }
-  const auto settingName = [](Dialect dialect) {
-    return dialect == Dialect::PostgreSQL ? "CACHE 1" : dialect == Dialect::Oracle ? "NOCACHE" : "NO CACHE";
-  };
-  const std::string oldCache = cache ? settingName(source) : "default CACHE 1";
-  std::pair<Kind, ExprId> single{Kind::NoCache, 0};
-  if (target == Dialect::PostgreSQL) {
-    if (query.expressions.size() >= targetLanguage.limits.nodes)
-      return "the target expression budget does not allow an explicit CACHE 1";
-    ModelExpression one;
-    one.kind = ExprKind::Number;
-    one.value = "1";
-    one.type = ValueType::Integer;
-    one.origin = query.origin;
-    single = {Kind::Cache, static_cast<ExprId>(query.expressions.size())};
-    query.expressions.push_back(std::move(one));
-  }
-  if (cache) ddl.sequenceOptions[*cache] = single;
-  else ddl.sequenceOptions.push_back(single);
-  change(ConversionChangeKind::SequenceCache, query.origin, oldCache, settingName(target));
-  return {};
+  return convertSequenceViaSpec(model, query, ddl, source, target, targetLanguage, change, portable);
 }
 
 bool exactSetArm(const ModelProgram &program, QueryId id, std::vector<std::optional<bool>> &memo) {
@@ -213,130 +85,13 @@ void mapName(std::vector<std::string> &name, const ConversionOptions &options) {
 }
 void mapType(BasicTypeSpec<std::vector<std::string>> &type, Dialect source,
              Dialect target, std::vector<Diagnostic> &errors) {
-  if (sameFamily(source, target))
-    return;
-  if(source==Dialect::PostgreSQL && type.name.size()==2) {
-    const auto known=resolveDeclaredType(type,source).type;
-    if(known.family==TypeFamily::Integer && known.bits && known.opaqueName.empty()) {
-      type.name={*known.bits==16?"SMALLINT":*known.bits==32?"INTEGER":"BIGINT"};type.nameQuoted={false};
-    }
-  }
-  if (type.name.size() != 1 ||
-      (!type.nameQuoted.empty() && type.nameQuoted[0])) {
-    issue(errors, type.origin,
-          "user-defined/qualified types require an explicit type mapping");
-    return;
-  }
-  auto n = asciiUpper(type.name[0]);
-  if (!type.modifiers.empty() || type.arrayDimensions || type.lengthSemantics) {
-    issue(errors, type.origin,
-          "type modifiers/arrays/length semantics need an explicit semantic "
-          "mapping");
-    return;
-  }
-  if(source==Dialect::Oracle && (n=="INT" || n=="INTEGER" || n=="SMALLINT")) {
-    issue(errors,type.origin,"Oracle integer synonyms have NUMBER(38,0) domain; mapping them to a native narrow integer requires explicit range constraints");return;
-  }
-  if (n == "INT" || n == "INTEGER") {
-    type.name = {target == Dialect::Oracle ? "NUMBER" : "INTEGER"};
-    if (target == Dialect::Oracle) {
-      issue(errors, type.origin,
-            "Oracle NUMBER has no exact built-in 32-bit INTEGER domain; add "
-            "explicit range constraints");
-      return;
-    }
-    type.arguments.clear();
-  } else if (n == "SMALLINT" || n == "BIGINT") {
-    if (target == Dialect::Oracle)
-      issue(errors, type.origin,
-            "integer range enforcement requires explicit Oracle constraints");
-    type.name = {n};
-  } else if (n == "DECIMAL" || n == "NUMERIC" || n == "NUMBER") {
-    if (source == Dialect::Firebird || target == Dialect::Firebird) {
-      issue(errors, type.origin, "Firebird fixed-point types use physical integer ranges; an explicit target domain is required");
-      return;
-    }
-    if (type.arguments.size() != 2) {
-      issue(errors, type.origin,
-            "decimal precision and scale must both be explicit for exact "
-            "conversion");
-      return;
-    }
-    if (target == Dialect::SQLite) {
-      issue(errors, type.origin,
-            "SQLite numeric affinity cannot preserve fixed decimal precision");
-      return;
-    }
-    type.name = {target == Dialect::Oracle ? "NUMBER" : "DECIMAL"};
-  } else if (n == "VARCHAR" || n == "VARCHAR2") {
-    if (source == Dialect::Oracle || target == Dialect::Oracle) {
-      issue(errors, type.origin,
-            "Oracle empty strings/length semantics differ; an explicit string "
-            "policy is required");
-      return;
-    }
-    type.name = {"VARCHAR"};
-  } else if (n == "TEXT" && source == Dialect::PostgreSQL &&
-             target == Dialect::SQLite)
-    type.name = {"TEXT"};
-  else if (n == "BOOLEAN" &&
-           (source == Dialect::PostgreSQL || source == Dialect::SQLite) &&
-           (target == Dialect::PostgreSQL || target == Dialect::SQLite))
-    type.name = {"BOOLEAN"};
-  else if(n=="DATE")
-    issue(errors,type.origin,"native DATE domains / SQL modes differ, and SQLite DATE is numeric affinity; only proved portable date constants have an automatic mapping");
-  else
-    issue(errors, type.origin,
-          "no proven equivalent mapping for type " + n +
-              "; precision/time-zone/collation/domain semantics may differ");
+  mapTypeViaSpec(type, source, target, errors);
 }
 } // namespace
 namespace {
 void convertCast(ModelProgram &program,ModelStatement &q,ModelExpression &e,Dialect source,Dialect target,
                  std::vector<Diagnostic> &errors) {
-  auto syntax=e.castType?*e.castType:BasicTypeSpec<std::vector<std::string>>{};
-  if(!e.castType){syntax.name=e.name;syntax.nameQuoted=e.nameQuoted;syntax.origin=e.origin;}
-  if(!e.value.empty() || !syntax.arguments.empty()) {issue(errors,e.origin,"parameterized casts require typed precision and rounding mapping");return;}
-  if(source==Dialect::SQLite || target==Dialect::SQLite || source==Dialect::MariaDB || target==Dialect::MariaDB || source==Dialect::OceanBase || target==Dialect::OceanBase || source==Dialect::TiDB || target==Dialect::TiDB) {
-    issue(errors,e.origin,"this engine's CAST affinity / result domain has no proved cross-product mapping");return;
-  }
-  const auto original=resolveDeclaredType(syntax,source,TypeUse::Cast);
-  if(source==Dialect::PostgreSQL && syntax.name.size()==2 && original.type.family==TypeFamily::Integer &&
-     original.type.bits && original.type.opaqueName.empty()) {
-    syntax.name={*original.type.bits==16?"SMALLINT":*original.type.bits==32?"INTEGER":"BIGINT"};syntax.nameQuoted={false};
-  }
-  const auto name=syntax.name.empty()?std::string{}:asciiUpper(syntax.name[0]);
-  if (((source == Dialect::H2 && target == Dialect::PostgreSQL) ||
-       (source == Dialect::PostgreSQL && target == Dialect::H2)) &&
-      name == "BOOLEAN" && syntax.name.size() == 1 && syntax.modifiers.empty() &&
-      !syntax.arrayDimensions && original.error.empty() && original.type.family == TypeFamily::Boolean &&
-      original.type.opaqueName.empty() && e.operands.size() == 1) {
-    const auto &input = q.expressions.at(e.operands.front());
-    if (input.kind == ExprKind::Null || (input.kind == ExprKind::Boolean && !input.extraOrEmpty().unresolvedBooleanName)) {
-      syntax.name = {"BOOLEAN"};
-      syntax.nameQuoted = {false};
-      e.name = syntax.name;
-      e.nameQuoted = syntax.nameQuoted;
-      e.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(syntax));
-      return;
-    }
-  }
-  if(source==Dialect::MySQL && name=="SIGNED" && (target==Dialect::PostgreSQL || target==Dialect::SQLServer)) {
-    syntax.name={"BIGINT"};syntax.nameQuoted={false};
-  } else if(target==Dialect::MySQL && original.type.family==TypeFamily::Integer && original.type.bits==64 && original.type.unsignedInteger==false) {
-    syntax.name={"SIGNED"};syntax.nameQuoted={false};
-  } else {
-    if(source==Dialect::PostgreSQL && name=="INT2")syntax.name={"SMALLINT"};
-    if(source==Dialect::PostgreSQL && name=="INT4")syntax.name={"INTEGER"};
-    if(source==Dialect::PostgreSQL && name=="INT8")syntax.name={"BIGINT"};
-    const auto before=errors.size();mapType(syntax,source,target,errors);if(errors.size()!=before)return;
-  }
-  const auto lowered=resolveDeclaredType(syntax,target,TypeUse::Cast);
-  if(!original.error.empty() || !lowered.error.empty()) {issue(errors,e.origin,"target CAST form is unavailable or changes the native result domain: "+lowered.error);return;}
-  if(!exactIntegerCast(program,q,e,original.type,lowered.type)) {
-    issue(errors,e.origin,"CAST input/result types do not prove identical rounding, overflow and input-conversion behavior; provide exact types or an explicit mapping policy");return;
-  }
-  e.name=syntax.name;e.nameQuoted=syntax.nameQuoted;e.castType=std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(syntax));
+  convertCastViaSpec(program, q, e, source, target, errors);
 }
 const char *postgresScalarArrayElement(const SqlType &type) {
   if (type.arrayDimensions != 1 || type.structured || !type.opaqueName.empty() || type.sqliteAffinity)
@@ -554,10 +309,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       "ROW_NUMBER", "RANK",        "DENSE_RANK",  "LAG",
       "LEAD",       "FIRST_VALUE", "LAST_VALUE", "GROUPING"};
   const auto nullFirst = [](Dialect dialect, bool descending) {
-    if (dialect == Dialect::Trino) return false;
-    const bool ascendingFirst = mysqlFamily(dialect) || dialect == Dialect::SQLite ||
-        dialect == Dialect::SQLServer || dialect == Dialect::Firebird;
-    return ascendingFirst != descending;
+    return defaultNullsFirst(dialect, descending);
   };
   auto preserveNullOrdering = [&](const ModelStatement &query, auto &ordering, SourceRange origin) {
     if (family)
@@ -589,10 +341,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           order.nulls.empty()
               ? (nullFirst(source, order.descending) ? "FIRST" : "LAST")
               : order.nulls;
-      const bool explicitNulls = target == Dialect::PostgreSQL ||
-                                 target == Dialect::Oracle ||
-                                 target == Dialect::SQLite || target == Dialect::Db2 ||
-                                 target == Dialect::Firebird || target == Dialect::Trino;
+      const bool explicitNulls = targetSupportsExplicitNullOrdering(target);
       if (explicitNulls) {
         if (!order.nulls.empty() || target == Dialect::Db2 || nullFirst(source, order.descending) != nullFirst(target, order.descending))
           order.nulls = desired;
@@ -611,7 +360,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
   };
   auto preserveExclusion=[&](WindowSpec &spec,SourceRange origin) {
-    if(spec.exclusion==WindowExclusion::None || target==Dialect::PostgreSQL || target==Dialect::SQLite)return;
+    if(spec.exclusion==WindowExclusion::None || targetSupportsWindowExclusion(target))return;
     if(spec.exclusion==WindowExclusion::NoOthers) {
       spec.exclusion=WindowExclusion::None;
       change(Change::WindowExclusion,origin,"EXCLUDE NO OTHERS","default frame exclusion");
@@ -894,8 +643,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       const auto modifier = *q.groupQuantifier;
       const auto distinct = modifier.value == GroupingQuantifier::Distinct;
       const bool sets = !q.groupingSets.empty();
-      const bool targetHasSets = target == Dialect::PostgreSQL || target == Dialect::SQLServer ||
-                                target == Dialect::Oracle;
+      const bool targetHasSets = targetSupportsGroupingSetsForConversion(target);
       const bool requiresAliasMapping = source != target && (!sets || !distinct) &&
           std::any_of(q.groupBy.begin(), q.groupBy.end(), [&](ExprId id) {
             return q.expressions.at(id).outputColumn.has_value();
@@ -1736,14 +1484,16 @@ bool lowerTarget(ModelProgram &model, Dialect target,
             "mapping");
     if (source!=target && q.outputInto)
       issue(errors,q.outputInto->origin,"OUTPUT INTO requires explicit mapping of its additional write target");
-    if ((!family || (model.sourceExtension == SqlExtension::Dameng &&
-                     targetLanguage.extension != SqlExtension::Dameng)) &&
+    const bool damengTarget = target == Dialect::Oracle && targetLanguage.extension == SqlExtension::Dameng;
+    if ((!family || dmSource != damengTarget) &&
         q.kind == StatementKind::Select && !q.setOperation) {
       if (targetCaps.requiresOneRowFrom && (target == Dialect::Oracle || target == Dialect::Firebird) &&
           !q.from && q.tables.empty()) {
         ModelTable dual;
-        dual.name = target == Dialect::Firebird ? std::vector<std::string>{std::string(targetCaps.oneRowTable)}
-                                                : std::vector<std::string>{"SYS", "DUAL"};
+        dual.name = target == Dialect::Firebird
+                        ? std::vector<std::string>{std::string(targetCaps.oneRowTable)}
+                        : (damengTarget ? std::vector<std::string>{"DUAL"}
+                                        : std::vector<std::string>{"SYS", "DUAL"});
         q.scope.tables.push_back({dual.name.back(), 0});
         q.tables.push_back(std::move(dual));
         ModelRelation leaf;
@@ -1751,7 +1501,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         q.relations.push_back(leaf);
         q.from = RelationId(q.relations.size());
         change(Change::OneRowSource, q.origin, "SELECT",
-               target == Dialect::Firebird ? "SELECT … FROM RDB$DATABASE" : "SELECT … FROM SYS.DUAL");
+               target == Dialect::Firebird ? "SELECT … FROM RDB$DATABASE"
+                                           : (damengTarget ? "SELECT … FROM DUAL" : "SELECT … FROM SYS.DUAL"));
       } else if (source == Dialect::Firebird && target != Dialect::Firebird &&
                  q.tables.size() == 1 && !q.tables.front().query &&
                  q.tables.front().name == std::vector<std::string>{"RDB$DATABASE"}) {
@@ -1763,8 +1514,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         if (!independent) {
           issue(errors, q.origin, "RDB$DATABASE references require a target system catalog mapping");
         } else if (target == Dialect::Oracle) {
-          q.tables.front().name = {"SYS", "DUAL"};
-          change(Change::OneRowSource, q.origin, "FROM RDB$DATABASE", "FROM SYS.DUAL");
+          q.tables.front().name = damengTarget ? std::vector<std::string>{"DUAL"}
+                                               : std::vector<std::string>{"SYS", "DUAL"};
+          change(Change::OneRowSource, q.origin, "FROM RDB$DATABASE",
+                 damengTarget ? "FROM DUAL" : "FROM SYS.DUAL");
         } else {
           q.tables.clear();
           q.scope.tables.clear();
@@ -1774,7 +1527,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         }
       } else if (source == Dialect::Oracle && target != Dialect::Oracle &&
                  q.tables.size() == 1 &&
-                 q.tables[0].name == std::vector<std::string>{"SYS", "DUAL"}) {
+                 (q.tables[0].name == std::vector<std::string>{"SYS", "DUAL"} ||
+                  (dmSource && q.tables[0].name == std::vector<std::string>{"DUAL"}))) {
+        const bool isUnqualifiedDual = q.tables[0].name.size() == 1;
         const bool references =
             std::any_of(q.expressions.begin(), q.expressions.end(),
                         [](const auto &e) {
@@ -1790,7 +1545,19 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           q.relations.clear();
           q.from = 0;
           q.scope.tables.clear();
-          change(Change::OneRowSource,q.origin,"FROM SYS.DUAL","SELECT without FROM");
+          change(Change::OneRowSource, q.origin,
+                 isUnqualifiedDual ? "FROM DUAL" : "FROM SYS.DUAL",
+                 "SELECT without FROM");
+        }
+      } else if (source == Dialect::Oracle && target == Dialect::Oracle && q.tables.size() == 1) {
+        if (!dmSource && damengTarget &&
+            q.tables[0].name == std::vector<std::string>{"SYS", "DUAL"}) {
+          q.tables[0].name = {"DUAL"};
+          change(Change::OneRowSource, q.origin, "FROM SYS.DUAL", "FROM DUAL");
+        } else if (dmSource && !damengTarget &&
+                   q.tables[0].name == std::vector<std::string>{"DUAL"}) {
+          q.tables[0].name = {"SYS", "DUAL"};
+          change(Change::OneRowSource, q.origin, "FROM DUAL", "FROM SYS.DUAL");
         }
       }
     }

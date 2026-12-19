@@ -95,9 +95,9 @@ void collectOptimizerRewriteQuickFixes(
   auto tryRenderCandidate = [&](bool preferFlat) -> std::string {
     GenerationOptions genOpts;
     genOpts.maxBytes = 64 * 1024;
-    GeneratedSql rendered = preferFlat
-        ? renderMultiBlockRelSql(optRes.logical, optRes.heuristicRoot, profile, genOpts)
-        : generatePlanSql(optRes.logical, optRes.heuristicRoot, profile, genOpts);
+    GeneratedSql rendered = generatePlanSql(
+        optRes.logical, optRes.heuristicRoot, profile, genOpts,
+        preferFlat ? PlanSqlStyle::MultiBlockOnly : PlanSqlStyle::CanonicalSubquery);
     if (!rendered.ok() || rendered.sql.empty())
       return {};
     std::string sql = rendered.sql;

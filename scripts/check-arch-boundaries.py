@@ -199,7 +199,7 @@ def sql_sublayer(rel_path: str) -> str | None:
         if name in {
             "conversion.hpp", "conversion_matrix.hpp", "schema_migration_pipeline.hpp",
             "script_context.hpp", "conversion_internal.hpp", "conversion_canonical.hpp",
-            "conversion_helpers_internal.hpp", "model_internal.hpp", "printer_internal.hpp",
+            "conversion_helpers_internal.hpp", "conversion_dialect_rules.hpp", "model_internal.hpp", "printer_internal.hpp",
             "dump_internal.hpp", "routine_internal.hpp", "type_inference_internal.hpp",
             "script_context_internal.hpp", "sqlserver_dynamic.hpp", "sqlserver_control_flow.hpp",
         }:
@@ -268,7 +268,7 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
             elif sublayer == "sql_syntax" and base in {
                 "conversion.hpp", "conversion_matrix.hpp", "schema_migration_pipeline.hpp",
                 "script_context.hpp", "conversion_internal.hpp", "conversion_canonical.hpp",
-                "conversion_helpers_internal.hpp", "model_internal.hpp", "printer_internal.hpp",
+                "conversion_helpers_internal.hpp", "conversion_dialect_rules.hpp", "model_internal.hpp", "printer_internal.hpp",
                 "dump_internal.hpp", "routine_internal.hpp", "type_inference_internal.hpp",
                 "script_context_internal.hpp", "sqlserver_dynamic.hpp", "sqlserver_control_flow.hpp",
             }:

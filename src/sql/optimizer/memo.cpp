@@ -1,4 +1,5 @@
 #include "memo_internal.hpp"
+#include "quesail/sql/optimizer/explain_feedback.hpp"
 
 namespace quesail::sql::optimizer {
 namespace detail {
@@ -51,6 +52,8 @@ const TableStatistics &Memo::table(QueryId id, std::size_t index) {
     out.source = StatisticsSource::Assumed;
     out.provenance = "no local statistics; configured assumptions";
   }
+  if (c.options.explainFeedback && !t.workingTableOf)
+    calibrateTableStatsFromFeedback(*c.options.explainFeedback, out);
   if (!std::isfinite(out.rows) || out.rows < 0 || out.rows > 1e15 ||
       !std::isfinite(out.averageRowBytes) || out.averageRowBytes <= 0 ||
       out.averageRowBytes > 1e9)
@@ -1253,8 +1256,7 @@ Estimate Memo::estimate(const RelNode &n) {
   switch (n.kind) {
   case RelKind::Scan: {
     const auto &t = table(n.query, *n.table);
-    return {t.rows, t.averageRowBytes,
-            (t.source == StatisticsSource::Assumed || t.rowBytesAssumed)};
+    return {t.rows, t.averageRowBytes, t.source == StatisticsSource::Assumed || t.rowBytesAssumed};
   }
   case RelKind::Values:
     return {double(n.valueCount), std::max(8.0, 16.0 * n.outputs.size()),
@@ -1295,33 +1297,29 @@ Estimate Memo::estimate(const RelNode &n) {
     if (!n.keys.empty()) out.bytes=std::max(8.,16.*n.outputs.size());
     [[fallthrough]];
   case RelKind::Filter:
+    if (c.options.explainFeedback && !n.inputs.empty() && node(n.inputs.front()).kind == RelKind::Scan && node(n.inputs.front()).table) {
+      const auto &sc = node(n.inputs.front());
+      if (const auto r = matchFilterFeedbackRows(*c.options.explainFeedback, table(sc.query, *sc.table).name, out.rows)) {
+        out.rows = bounded(*r); out.assumed = false; break;
+      }
+    }
     if (!n.rexPredicates.empty() && !n.inputs.empty()) {
       const auto &inputOutputs = node(n.inputs.front()).outputs;
-      const bool groupingHavingSpecial = [&] {
-        if (n.predicates.empty()) return false;
-        const auto &query = modelQuery(logical, n.predicates.front().query);
-        return !query.groupingSets.empty() && query.having &&
-               node(n.inputs.front()).kind == RelKind::Aggregate;
-      }();
-      if (groupingHavingSpecial) {
-        out.rows = bounded(out.rows * 0.33);
-        out.assumed = true;
-      } else {
+      const bool groupingHavingSpecial = !n.predicates.empty() && !modelQuery(logical, n.predicates.front().query).groupingSets.empty() &&
+                                         modelQuery(logical, n.predicates.front().query).having && node(n.inputs.front()).kind == RelKind::Aggregate;
+      if (groupingHavingSpecial) { out.rows = bounded(out.rows * 0.33); out.assumed = true; }
+      else {
         std::vector<RexId> allTerms;
-        for (const RexId rid : n.rexPredicates)
-          logical.rex.collectConjuncts(rid, allTerms);
+        for (const RexId rid : n.rexPredicates) logical.rex.collectConjuncts(rid, allTerms);
         const auto t = rexAndTruth(allTerms, inputOutputs, 0);
-        out.rows = bounded(out.rows * std::clamp(t.yes, 0.0, 1.0));
-        out.assumed |= t.assumed;
+        out.rows = bounded(out.rows * std::clamp(t.yes, 0.0, 1.0)); out.assumed |= t.assumed;
       }
     } else {
       for (auto p : n.predicates) {
-        const auto &query=modelQuery(logical,p.query);
-        const auto s = !query.groupingSets.empty() && query.having &&
-                       !n.inputs.empty() && node(n.inputs.front()).kind==RelKind::Aggregate
-                         ? std::make_pair(.33,true) : selectivity(p);
-        out.rows = bounded(out.rows * s.first);
-        out.assumed |= s.second;
+        const auto &query = modelQuery(logical, p.query);
+        const auto s = !query.groupingSets.empty() && query.having && !n.inputs.empty() && node(n.inputs.front()).kind == RelKind::Aggregate
+                           ? std::make_pair(.33, true) : selectivity(p);
+        out.rows = bounded(out.rows * s.first); out.assumed |= s.second;
       }
     }
     break;
@@ -1357,44 +1355,42 @@ Estimate Memo::estimate(const RelNode &n) {
   }
   case RelKind::Correlate:
   case RelKind::Join: {
-    if (in.size() < 2)
-      c.fail(n.origin, "join has fewer than two inputs");
-    out.rows = bounded(in[0].rows * in[1].rows);
-    out.bytes = in[0].bytes + in[1].bytes;
-    for (auto p : n.predicates) {
-      auto s = selectivity(p);
-      out.rows = bounded(out.rows * s.first);
-      out.assumed |= s.second;
+    if (in.size() < 2) c.fail(n.origin, "join has fewer than two inputs");
+    out.rows = bounded(in[0].rows * in[1].rows); out.bytes = in[0].bytes + in[1].bytes;
+    bool calibratedJoin = false;
+    if (c.options.explainFeedback && n.inputs.size() == 2) {
+      std::vector<std::string> names;
+      for (const auto id : tables(n.inputs[0])) names.push_back(table(id.first, id.second).name);
+      for (const auto id : tables(n.inputs[1])) names.push_back(table(id.first, id.second).name);
+      if (const auto r = matchJoinFeedbackRows(*c.options.explainFeedback, names)) {
+        out.rows = bounded(*r); out.assumed = false; calibratedJoin = true;
+      }
     }
-    if (n.distinct || n.kind == RelKind::Correlate)
-      out.assumed = true;
-    if (n.join == JoinKind::Left)
-      out.rows = std::max(out.rows, in[0].rows);
-    else if (n.join == JoinKind::Right)
-      out.rows = std::max(out.rows, in[1].rows);
-    else if (n.join == JoinKind::Full)
-      out.rows = std::max(out.rows, std::max(in[0].rows, in[1].rows));
+    if (!calibratedJoin && !n.rexPredicates.empty() && n.inputs.size() == 2) {
+      auto combined = node(n.inputs[0]).outputs; const auto &rOut = node(n.inputs[1]).outputs;
+      combined.insert(combined.end(), rOut.begin(), rOut.end());
+      std::vector<RexId> terms; for (const RexId rid : n.rexPredicates) logical.rex.collectConjuncts(rid, terms);
+      const auto t = rexAndTruth(terms, combined, 0);
+      out.rows = bounded(out.rows * std::clamp(t.yes, 0.0, 1.0)); out.assumed |= t.assumed;
+    } else if (!calibratedJoin) {
+      for (auto p : n.predicates) { auto s = selectivity(p); out.rows = bounded(out.rows * s.first); out.assumed |= s.second; }
+    }
+    if (n.distinct || n.kind == RelKind::Correlate) out.assumed = true;
+    if (n.join == JoinKind::Left) out.rows = std::max(out.rows, in[0].rows);
+    else if (n.join == JoinKind::Right) out.rows = std::max(out.rows, in[1].rows);
+    else if (n.join == JoinKind::Full) out.rows = std::max(out.rows, std::max(in[0].rows, in[1].rows));
     break;
   }
   case RelKind::SetOperation:
-    if (in.size() < 2)
-      c.fail(n.origin, "invalid set estimate input arity");
+    if (in.size() < 2) c.fail(n.origin, "invalid set estimate input arity");
     out.bytes = in.front().bytes;
     for (const auto &input : in) out.bytes = std::max(out.bytes, input.bytes);
     if (n.setKind == SetKind::Union) {
-      out.rows = 0;
-      for (const auto &input : in)
-        out.rows = bounded(out.rows + input.rows);
+      out.rows = 0; for (const auto &input : in) out.rows = bounded(out.rows + input.rows);
     } else if (n.setKind == SetKind::Intersect) {
-      out.rows = in[0].rows;
-      for (std::size_t i=1; i<in.size(); ++i)
-        out.rows = std::min(out.rows, in[i].rows) * .5;
-    } else {
-      out.rows = std::ldexp(in[0].rows,-static_cast<int>(in.size()-1));
-    }
-    if (n.distinct)
-      out.rows = std::min(
-          out.rows, std::max(1.0, std::sqrt(std::max(0.0, out.rows)) * 4));
+      out.rows = in[0].rows; for (std::size_t i=1; i<in.size(); ++i) out.rows = std::min(out.rows, in[i].rows) * .5;
+    } else out.rows = std::ldexp(in[0].rows,-static_cast<int>(in.size()-1));
+    if (n.distinct) out.rows = std::min(out.rows, std::max(1.0, std::sqrt(std::max(0.0, out.rows)) * 4));
     out.assumed |= n.distinct || n.setKind != SetKind::Union;
     break;
   case RelKind::RepeatUnion:
@@ -1649,6 +1645,8 @@ void Memo::run() {
          "物理候选达到限额",
          "回退到完整的基线计划；可缩小查询或提高分析预算。"});
   }
+  if (c.options.explainFeedback)
+    c.result.feedbackCalibratedNodes = markCalibratedPlanNodes(*c.options.explainFeedback, logical, c.result.best);
   c.result.memo.groups = groups.size() - 1;
   c.result.memo.logicalExpressions = expressionCount;
   c.result.memo.physicalExpressions = physicalCount;

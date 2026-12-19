@@ -12,7 +12,7 @@ add_library(quesail_sql_syntax ${_quesail_sql_frontend_type}
     postgres_cursor.cpp sqlserver_cursor.cpp sqlserver_bulk_insert.cpp sqlserver_local_table.cpp sqlserver_alter_index.cpp oracle_multi_insert.cpp
     transaction.cpp prepared.cpp postgres_prepared.cpp sql_literal.cpp json_table.cpp sqlite_json_rows.cpp
     postgres_json.cpp postgres_json_table.cpp operator_catalog.cpp merge.cpp query_features.cpp context.cpp
-    dialect_ext.cpp dialect_registry.cpp dialect_spec.cpp dialect_features.cpp lexical_rules.cpp lexer.cpp
+    dialect_ext.cpp dialect_registry.cpp dialect_spec.cpp dialect_spec_table.cpp dialect_features.cpp lexical_rules.cpp lexer.cpp
     parser.cpp parser_dialect_bridge.cpp stack_budget.cpp dml.cpp ddl.cpp mysql_partition.cpp
     index_hints.cpp postgres_cte.cpp joins.cpp query_extensions.cpp spark_literals.cpp postgres_generated.cpp
     db2_path.cpp sql_trim.cpp mariadb_sequences.cpp trivia.cpp cst_syntax_tree.cpp cst_green_cache.cpp
@@ -68,7 +68,7 @@ endif()
 
 add_library(quesail_sql_sema ${_quesail_sql_frontend_type}
     type_inference.cpp type_inference_rules.cpp type_inference_calls.cpp script_context.cpp script_context_observe.cpp script_context_dialects.cpp
-    semantic.cpp grouping.cpp conversion.cpp conversion_script.cpp conversion_helpers.cpp conversion_matrix.cpp
+    semantic.cpp grouping.cpp conversion.cpp conversion_dialect_rules.cpp conversion_script.cpp conversion_helpers.cpp conversion_matrix.cpp
     schema_migration_pipeline.cpp routine.cpp routine_blocks.cpp routine_semantic.cpp routine_emit.cpp routine_printer.cpp
     model.cpp model_select.cpp model_select_commands.cpp model_dml_ddl.cpp model_expr.cpp model_ddl.cpp
     dump.cpp dump_dialects.cpp dump_ddl.cpp printer.cpp printer_expr.cpp printer_query.cpp

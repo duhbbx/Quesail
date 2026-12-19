@@ -100,18 +100,9 @@ IrQueryConversionResult convertQueryViaIr(compiler::DialectProfile source,
   const RexLoweringSummary lowerSummary =
       lowerAllRelExpressionsToRex(optRes.logical, plannerOpts.maxExpressions, false, true);
 
-  const RelId selectedRoot =
-      (optRes.best.root && optRes.best.root < optRes.best.nodes.size() &&
-       optRes.best.nodes[optRes.best.root].logical)
-          ? optRes.best.nodes[optRes.best.root].logical
-          : (optRes.heuristicRoot ? optRes.heuristicRoot : optRes.logical.root);
-
   compiler::GenerationOptions genOpts = options.conversion.generation;
   genOpts.compactExpressions = true;
-  compiler::GeneratedSql rendered =
-      renderMultiBlockRelSql(optRes.logical, selectedRoot, target, genOpts);
-  if (!rendered.ok() || rendered.sql.empty())
-    rendered = optimizer::generatePlanSql(optRes, target, genOpts);
+  compiler::GeneratedSql rendered = optimizer::generatePlanSql(optRes, target, genOpts);
   if (!rendered.ok() || rendered.sql.empty())
     return fallbackWith(rendered.diagnostics.empty()
                             ? std::string("plan-SQL emitter declined query shape")

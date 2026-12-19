@@ -24,8 +24,28 @@ struct MultiBlockCtx {
   int subAliasSeq = 0;
   std::unordered_set<RelId> activeBlocks;
   std::size_t depth = 0;
+  std::size_t visits = 0;
+  const compiler::GenerationOptions *options = nullptr;
+  bool stopped = false;
+  bool resourceLimited = false;
   static constexpr std::size_t kMaxDepth = 64;
   std::string errorMsg;
+
+  bool checkBudget(std::size_t projectedBytes = 0) {
+    if (!options) return true;
+    if (options->shouldStop && options->shouldStop()) {
+      stopped = true;
+      errorMsg = "relational SQL generation cancelled";
+      return false;
+    }
+    if (++visits > options->maxVisits || projectedBytes > options->maxBytes) {
+      resourceLimited = true;
+      errorMsg = projectedBytes > options->maxBytes ? "relational SQL byte limit exceeded"
+                                                    : "relational SQL visit limit exceeded";
+      return false;
+    }
+    return true;
+  }
 
   static bool isBlockPeelableKind(RelKind kind) {
     return kind == RelKind::Limit || kind == RelKind::Sort ||
@@ -331,6 +351,10 @@ struct MultiBlockCtx {
       err = "invalid RelId";
       return {};
     }
+    if (!checkBudget()) {
+      err = errorMsg;
+      return {};
+    }
     if (depth >= kMaxDepth) {
       err = "RelToSql nesting depth limit exceeded";
       return {};
@@ -350,11 +374,55 @@ struct MultiBlockCtx {
     } blockGuard{activeBlocks, depth, blockRoot};
     ++depth;
     const RelNode &topNode = nodeAt(blockRoot);
+    if (!topNode.integerWidenings.empty() || topNode.sampling) {
+      err = "typed widening/sampling requires PlanRenderer";
+      return {};
+    }
     if (!topNode.query || topNode.query > plan.program.queries.size()) {
       err = "missing query scope";
       return {};
     }
     const auto &q = plan.program.queries[topNode.query - 1];
+    if (topNode.kind == RelKind::Rename || topNode.kind == RelKind::Coerce) {
+      if (topNode.inputs.size() == 1) return renderBlock(topNode.inputs.front(), topLevel, err);
+    }
+    if (topNode.kind == RelKind::Values && topNode.inputs.empty() && topNode.valueCount == 1 &&
+        !topNode.keys.empty() && topNode.keys.size() == topNode.outputs.size()) {
+      UnboundEnv venv;
+      venv.ctx.dialect = {plan.program.sourceDialect, plan.program.sourceExtension};
+      std::string out = "SELECT ";
+      for (std::size_t i = 0; i < topNode.keys.size(); ++i) {
+        if (i) out += ", ";
+        const std::string exprSql = renderAstCallOrWindow(q, topNode.keys[i].expression, venv, false);
+        if (exprSql.empty()) { err = "Values expression requires PlanRenderer"; return {}; }
+        out += exprSql;
+        if (!topNode.outputs[i].name.empty()) out += " AS " + policy.quoteIdentifier(topNode.outputs[i].name);
+      }
+      if (spec.requiresDualForTablelessSelect) out += " FROM DUAL";
+      return out;
+    }
+    if ((topNode.kind == RelKind::SemiJoin || topNode.kind == RelKind::AntiJoin) &&
+        topNode.inputs.size() == 2 && !topNode.predicates.empty() &&
+        q.catalogChecked && isFullySelfContainedRex(plan.rex, topNode.rexPredicates)) {
+      const std::string outerSql = renderBlock(topNode.inputs[0], topLevel, err);
+      if (outerSql.empty()) return {};
+      const std::string innerSql = renderBlock(topNode.inputs[1], false, err);
+      if (innerSql.empty()) return {};
+      std::vector<ColumnRef> combined = nodeAt(topNode.inputs[0]).outputs;
+      const auto &rOut = nodeAt(topNode.inputs[1]).outputs;
+      combined.insert(combined.end(), rOut.begin(), rOut.end());
+      std::string predSql;
+      for (std::size_t i = 0; i < topNode.rexPredicates.size(); ++i) {
+        if (i) predSql += " AND ";
+        const std::string piece = renderBoundRex(q, topNode.rexPredicates[i], combined, true);
+        if (piece.empty()) { err = "membership predicate requires PlanRenderer"; return {}; }
+        predSql += piece;
+      }
+      const std::string kw = (topNode.kind == RelKind::AntiJoin) ? "NOT EXISTS" : "EXISTS";
+      return "SELECT * FROM (" + outerSql + ")" + formatAliasSuffix(nextSubAlias()) +
+             " WHERE " + kw + " (SELECT 1 FROM (" + innerSql + ")" +
+             formatAliasSuffix(nextSubAlias()) + " WHERE " + predSql + ")";
+    }
     if (q.kind != compiler::StatementKind::Select || q.selectInto || q.valuesQuery ||
         !q.distinctOn.empty() || q.qualify || q.prewhere) {
       err = "query clause requires PlanRenderer";
@@ -371,6 +439,13 @@ struct MultiBlockCtx {
     }
 
     if (topNode.kind == RelKind::SetOperation && topNode.inputs.size() == 2) {
+      // Synthesized union-aggregate state outputs require PlanRenderer's column pruning & state aliases.
+      for (const auto &col : topNode.outputs) {
+        if (col.name.rfind("aggregate_state_", 0) == 0) {
+          err = "union aggregate state requires PlanRenderer";
+          return {};
+        }
+      }
       const auto &ln = nodeAt(topNode.inputs[0]);
       const auto &rn = nodeAt(topNode.inputs[1]);
       std::string lSql = renderBlock(topNode.inputs[0], false, err);
@@ -661,6 +736,18 @@ struct MultiBlockCtx {
           exprSql += " AS " + policy.quoteIdentifier(alias);
         selectItems.push_back(std::move(exprSql));
       }
+    } else if (!topLevel && projectNode == nullptr && !topNode.outputs.empty() &&
+               (topNode.outputs.size() != q.projections.size() || (q.tables.size() > 1 && leafCount == 1))) {
+      // Pushed-down Filter over a single Scan inside a multi-table JOIN must emit its own outputs.
+      for (const auto &outCol : topNode.outputs) {
+        if (outCol.name.empty()) { err = "derived block output lacks column name"; return {}; }
+        std::string exprSql = resolveDerivedCol(outCol);
+        if (exprSql.empty())
+          exprSql = ir_render_detail::resolveColumnRefSql(q, outCol, policy, qualifyCols && leafCount > 1);
+        if (exprSql.empty()) { err = "derived block output requires PlanRenderer"; return {}; }
+        projExprOnly.push_back(exprSql);
+        selectItems.push_back(std::move(exprSql));
+      }
     } else {
       for (std::size_t i = 0; i < q.projections.size(); ++i) {
         const auto &p = q.projections[i];
@@ -876,10 +963,11 @@ struct MultiBlockCtx {
 
 compiler::GeneratedSql renderMultiBlockRelSql(
     const LogicalPlan &plan, RelId root, compiler::DialectProfile target,
-    const compiler::GenerationOptions &) {
+    const compiler::GenerationOptions &options) {
   using compiler::DiagnosticCode;
-  auto decline = [&](const std::string &msg) -> compiler::GeneratedSql {
-    return {{}, {{DiagnosticCode::UnsupportedSyntax, {}, msg}}};
+  auto decline = [&](const std::string &msg, DiagnosticCode code = DiagnosticCode::UnsupportedSyntax)
+      -> compiler::GeneratedSql {
+    return {{}, {{code, {}, msg}}};
   };
 
   const DialectSpec &spec = dialectSpecFor(target);
@@ -887,13 +975,31 @@ compiler::GeneratedSql renderMultiBlockRelSql(
     return decline("target dialect does not support Rel/Rex SQL emission");
   if (root == 0 || root >= plan.nodes.size() || plan.program.queries.empty())
     return decline("multi-block RelToSql requires a valid plan");
+  for (const auto &pq : plan.program.queries) {
+    if (options.shouldStop && options.shouldStop())
+      return decline("relational SQL generation cancelled", DiagnosticCode::Stopped);
+    if (pq.kind != compiler::StatementKind::Select || pq.selectInto)
+      return decline("relational SQL backend only emits read-only SELECT plans");
+    if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL) {
+      for (const auto &proj : pq.projections) {
+        if (!proj.expression || proj.expression >= pq.expressions.size()) continue;
+        const auto &e = pq.expressions[proj.expression];
+        if (!e.binding || e.binding->scope != pq.id || e.binding->table >= pq.tables.size()) continue;
+        const auto &def = pq.tables[e.binding->table].definition;
+        if (def && e.binding->column < def->columns.size() &&
+            def->columns[e.binding->column].postgresGenerated == compiler::PostgresGeneratedStorage::Virtual) {
+          return decline("PostgreSQL virtual generated column requires PlanRenderer");
+        }
+      }
+    }
+  }
 
   const RelNode &rootNode = plan.nodes.at(root);
   if (!rootNode.query || rootNode.query > plan.program.queries.size())
     return decline("root relation missing query binding");
   const auto &rootQuery = plan.program.queries[rootNode.query - 1];
 
-  MultiBlockCtx ctx{plan, spec, optimizerDialectPolicy(target), {}, {}, {}, 0, {}, 0, {}};
+  MultiBlockCtx ctx{plan, spec, optimizerDialectPolicy(target), {}, {}, {}, 0, {}, 0, 0, &options, false, false, {}};
   for (const auto &cte : rootQuery.ctes) {
     if (cte.query && !cte.name.empty())
       ctx.cteNameByQuery[cte.query] = cte.name;
@@ -933,10 +1039,16 @@ compiler::GeneratedSql renderMultiBlockRelSql(
 
   std::string err;
   std::string mainSql = ctx.renderBlock(root, true, err);
-  if (mainSql.empty())
-    return decline(err.empty() ? "query shape requires PlanRenderer" : err);
-
-  return {withPrefix + mainSql + ";", {}};
+  if (mainSql.empty()) {
+    const auto code = ctx.stopped ? DiagnosticCode::Stopped
+                                  : (ctx.resourceLimited ? DiagnosticCode::ResourceLimit
+                                                         : DiagnosticCode::UnsupportedSyntax);
+    return decline(err.empty() ? "query shape requires PlanRenderer" : err, code);
+  }
+  const std::string fullSql = withPrefix + mainSql + ";";
+  if (fullSql.size() > options.maxBytes)
+    return decline("relational SQL byte limit exceeded", DiagnosticCode::ResourceLimit);
+  return {fullSql, {}};
 }
 
 } // namespace quesail::sql::optimizer

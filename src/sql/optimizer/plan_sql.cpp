@@ -1,4 +1,5 @@
 #include "quesail/sql/optimizer/plan_sql.hpp"
+#include "quesail/sql/optimizer/ir_rel_to_sql.hpp"
 #include "optimizer_internal.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
@@ -53,35 +54,20 @@ class PlanRenderer {
       fail({},"relational SQL byte limit exceeded",DiagnosticCode::ResourceLimit);
     sql.append(text);
   }
-  template <class Write>
-  std::string collectSuffix(Write emit) {
-    const auto begin=sql.size();
-    emit();
-    auto suffix=sql.substr(begin);
-    sql.resize(begin);
-    pendingBytes+=suffix.size();
-    return suffix;
+  template <class Write> std::string collectSuffix(Write emit) {
+    const auto begin=sql.size(); emit(); auto suffix=sql.substr(begin); sql.resize(begin);
+    pendingBytes+=suffix.size(); return suffix;
   }
-  void appendSuffix(const std::string &suffix) {
-    pendingBytes-=suffix.size();
-    write(suffix);
-  }
+  void appendSuffix(const std::string &suffix) { pendingBytes-=suffix.size(); write(suffix); }
   void identifier(std::string_view text) {
     if (text.empty() || text.find('\0') != std::string_view::npos)
       fail({},"invalid relational SQL identifier",DiagnosticCode::InvalidQueryShape);
     write(policy.quoteIdentifier(text));
   }
-  void tableAliasSpace() {
-    write(policy.supportsAsOnDerivedTable ? " AS " : " ");
-  }
-  static std::string slotName(std::size_t ordinal) {
-    return "c" + std::to_string(ordinal + 1);
-  }
+  void tableAliasSpace() { write(policy.supportsAsOnDerivedTable ? " AS " : " "); }
+  static std::string slotName(std::size_t ordinal) { return "c" + std::to_string(ordinal + 1); }
   void column(Input &input,std::size_t i) {
-    input.columns.at(i)=true;
-    identifier(input.alias);
-    write(".");
-    identifier(slotName(i));
+    input.columns.at(i)=true; identifier(input.alias); write("."); identifier(slotName(i));
   }
   const RelNode &node(RelId id) {
     if (!id || id>=plan.nodes.size())
@@ -1782,23 +1768,28 @@ public:
 };
 } // namespace
 
-GeneratedSql generatePlanSql(const LogicalPlan &plan,RelId root,
-                             DialectProfile target,GenerationOptions options) {
-  try {
-    return {PlanRenderer(plan,options,target).run(root),{}};
-  } catch (const RenderFailure &error) {
-    return {{},{error.diagnostic}};
-  } catch (const std::bad_alloc &) {
-    return {{},{{DiagnosticCode::ResourceLimit,{},"relational SQL allocation failed"}}};
-  } catch (const std::exception &error) {
-    return {{},{{DiagnosticCode::InvalidQueryShape,{},error.what()}}};
+GeneratedSql generatePlanSql(const LogicalPlan &plan, RelId root,
+                             DialectProfile target, GenerationOptions options,
+                             PlanSqlStyle style) {
+  if (style != PlanSqlStyle::CanonicalSubquery) {
+    auto flat = renderMultiBlockRelSql(plan, root, target, options);
+    if (style == PlanSqlStyle::MultiBlockOnly || flat.ok() ||
+        (!flat.diagnostics.empty() && flat.diagnostics.front().code == DiagnosticCode::Stopped))
+      return flat;
   }
+  try { return {PlanRenderer(plan, options, target).run(root), {}}; }
+  catch (const RenderFailure &error) { return {{}, {error.diagnostic}}; }
+  catch (const std::bad_alloc &) { return {{}, {{DiagnosticCode::ResourceLimit, {}, "relational SQL allocation failed"}}}; }
+  catch (const std::exception &error) { return {{}, {{DiagnosticCode::InvalidQueryShape, {}, error.what()}}}; }
 }
-GeneratedSql generatePlanSql(const LogicalPlan &plan,RelId root,GenerationOptions options) {
-  return generatePlanSql(plan,root,plan.program.sourceProfile(),std::move(options));
+GeneratedSql generatePlanSql(const LogicalPlan &plan, RelId root, DialectProfile target, GenerationOptions options) {
+  return generatePlanSql(plan, root, target, std::move(options), PlanSqlStyle::Auto);
+}
+GeneratedSql generatePlanSql(const LogicalPlan &plan, RelId root, GenerationOptions options) {
+  return generatePlanSql(plan, root, plan.program.sourceProfile(), std::move(options), PlanSqlStyle::Auto);
 }
 GeneratedSql generatePlanSql(const OptimizationResult &result, DialectProfile target,
-                             GenerationOptions options) {
+                             GenerationOptions options, PlanSqlStyle style) {
   if (!result.diagnostics.empty()) return {{}, result.diagnostics};
   if (!result.best.root)
     return {{}, {{DiagnosticCode::InvalidQueryShape, {}, "optimization has no selected plan"}}};
@@ -1808,20 +1799,22 @@ GeneratedSql generatePlanSql(const OptimizationResult &result, DialectProfile ta
     const auto selected = result.best.nodes[result.best.root].logical;
     if (selected && selected != fallback && selected != plan.root &&
         selected < plan.nodes.size() && fallback < plan.nodes.size()) {
-      const auto &output = plan.nodes[selected].outputs;
-      const auto &expected = plan.nodes[fallback].outputs;
+      const auto &output = plan.nodes[selected].outputs, &expected = plan.nodes[fallback].outputs;
       if (output.size() == expected.size() &&
           std::equal(output.begin(), output.end(), expected.begin(), [](const auto &a, const auto &b) {
             return a.query == b.query && a.table == b.table && a.name == b.name;
           })) {
-        auto sql = generatePlanSql(plan, selected, target, options);
+        auto sql = generatePlanSql(plan, selected, target, options, style);
         if (sql.ok() || sql.diagnostics.front().code == DiagnosticCode::Stopped) return sql;
       }
     }
   }
-  return generatePlanSql(plan, fallback, target, std::move(options));
+  return generatePlanSql(plan, fallback, target, std::move(options), style);
+}
+GeneratedSql generatePlanSql(const OptimizationResult &result, DialectProfile target, GenerationOptions options) {
+  return generatePlanSql(result, target, std::move(options), PlanSqlStyle::Auto);
 }
 GeneratedSql generatePlanSql(const OptimizationResult &result, GenerationOptions options) {
-  return generatePlanSql(result, result.logical.program.sourceProfile(), std::move(options));
+  return generatePlanSql(result, result.logical.program.sourceProfile(), std::move(options), PlanSqlStyle::Auto);
 }
 } // namespace quesail::sql::optimizer

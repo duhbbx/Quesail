@@ -1,8 +1,13 @@
 #include "quesail/sql/compiler/dialect_spec.hpp"
+#include "quesail/sql/compiler/dialect_registry.hpp"
 #include <algorithm>
 #include <cctype>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <vector>
 
 namespace quesail::sql::compiler {
 namespace {
@@ -22,304 +27,84 @@ std::string trimAsciiLocal(std::string_view s) {
   return std::string(s.substr(a, b - a));
 }
 
-DialectSpec makeSpec(DialectProfile profile) {
-  DialectSpec s;
-  s.profile = profile;
-
-  const auto isPgCompat = [](SqlExtension ext) {
-    return ext == SqlExtension::None || ext == SqlExtension::HighGo ||
-           ext == SqlExtension::Vastbase || ext == SqlExtension::PolarDbPostgres ||
-           ext == SqlExtension::IvorySql;
-  };
-
-  if (profile.dialect == Dialect::PostgreSQL &&
-      (isPgCompat(profile.extension) || profile.extension == SqlExtension::OpenGauss)) {
-    s.supportsPlanSql = true;
-    s.quoteStyle = IdentifierQuoteStyle::DoubleQuote;
-    s.pagination = PlanPaginationStyle::LimitOffset;
-    s.supportsNullsOrdering = true;
-    s.supportsCteMaterializedHint = true;
-    s.supportsRecursiveKeyword = true;
-    s.supportsAsOnDerivedTable = true;
-    s.requiresDualForTablelessSelect = false;
-    s.supportsBooleanLiterals = true;
-    s.supportsNativeValues = true;
-    s.supportsReturning = true;
-    s.supportsIlike = true;
-    s.supportsFullOuterJoin = true;
-    s.supportsLateral = true;
-    s.supportsQualify = false;
-    s.supportsDistinctOn = true;
-    s.nullsSortHighByDefault = true;
-    s.supportsParallelScan = true;
-    s.engineFamily = profile.extension == SqlExtension::OpenGauss ? "opengauss" : "postgresql";
-    return s;
+struct ProfileKey {
+  Dialect dialect;
+  SqlExtension extension;
+  bool operator==(const ProfileKey &o) const noexcept {
+    return dialect == o.dialect && extension == o.extension;
   }
+};
 
-  if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::DuckDb) {
-    // Keep supportsPlanSql = false so DuckDB does not route to the PG SQL emitter unexpectedly.
-    s.supportsPlanSql = false;
-    s.quoteStyle = IdentifierQuoteStyle::DoubleQuote;
-    s.pagination = PlanPaginationStyle::LimitOffset;
-    s.supportsNullsOrdering = true;
-    s.supportsCteMaterializedHint = true;
-    s.supportsRecursiveKeyword = true;
-    s.supportsAsOnDerivedTable = true;
-    s.requiresDualForTablelessSelect = false;
-    s.supportsBooleanLiterals = true;
-    s.supportsNativeValues = true;
-    s.supportsReturning = true;
-    s.supportsIlike = true;
-    s.supportsFullOuterJoin = true;
-    s.supportsLateral = true;
-    s.supportsQualify = true;
-    s.supportsDistinctOn = true;
-    s.nullsSortHighByDefault = true;
-    s.storageLayout = StorageLayout::Columnar;
-    s.supportsParallelScan = true;
-    s.supportsBitmapOrIndexScan = false;
-    s.scanIoMultiplier = 0.25;
-    s.hashJoinMultiplier = 0.7;
-    s.engineFamily = "duckdb";
-    return s;
+struct ProfileKeyHash {
+  std::size_t operator()(const ProfileKey &k) const noexcept {
+    return (static_cast<std::size_t>(k.dialect) * 1315423911u) ^
+           static_cast<std::size_t>(k.extension);
   }
+};
 
-  if ((profile.dialect == Dialect::MySQL || profile.dialect == Dialect::MariaDB) &&
-      profile.extension == SqlExtension::None) {
-    s.supportsPlanSql = true;
-    s.quoteStyle = IdentifierQuoteStyle::Backtick;
-    s.pagination = PlanPaginationStyle::LimitMaxOffset;
-    s.supportsNullsOrdering = false;
-    s.supportsCteMaterializedHint = false;
-    s.supportsRecursiveKeyword = true;
-    s.supportsAsOnDerivedTable = true;
-    s.requiresDualForTablelessSelect = false;
-    s.supportsBooleanLiterals = true;
-    s.supportsNativeValues = false;
-    s.concatUsesFunction = true;
-    s.distinctFromSupported = true;
-    s.distinctFromOperator = "<=>";
-    s.supportsReturning = (profile.dialect == Dialect::MariaDB);
-    s.supportsIlike = false;
-    s.supportsFullOuterJoin = false;
-    s.supportsLateral = (profile.dialect == Dialect::MySQL);
-    s.supportsQualify = false;
-    s.supportsDistinctOn = false;
-    s.nullsSortHighByDefault = false;
-    s.supportsMergeJoin = false;
-    s.engineFamily = profile.dialect == Dialect::MariaDB ? "mariadb" : "mysql";
-    return s;
-  }
-
-  if (profile.dialect == Dialect::MySQL && profile.extension == SqlExtension::ClickHouse) {
-    s.supportsPlanSql = true;
-    s.quoteStyle = IdentifierQuoteStyle::Backtick;
-    s.pagination = PlanPaginationStyle::LimitOffset;
-    s.supportsNullsOrdering = true;
-    s.supportsCteMaterializedHint = false;
-    s.supportsRecursiveKeyword = false;
-    s.supportsAsOnDerivedTable = true;
-    s.requiresDualForTablelessSelect = false;
-    s.supportsBooleanLiterals = true;
-    s.supportsNativeValues = false;
-    s.concatUsesFunction = true;
-    s.distinctFromSupported = false;
-    s.supportsReturning = false;
-    s.supportsIlike = true;
-    s.supportsFullOuterJoin = true;
-    s.supportsLateral = false;
-    s.supportsQualify = true;
-    s.supportsDistinctOn = false;
-    s.nullsSortHighByDefault = true;
-    s.storageLayout = StorageLayout::Columnar;
-    s.supportsMergeJoin = false;
-    s.supportsParallelScan = true;
-    s.supportsBitmapOrIndexScan = false;
-    s.scanIoMultiplier = 0.2;
-    s.hashJoinMultiplier = 0.75;
-    s.engineFamily = "clickhouse";
-    return s;
-  }
-
-  if (profile.dialect == Dialect::OceanBase && profile.extension == SqlExtension::None) {
-    s.supportsPlanSql = true;
-    s.quoteStyle = IdentifierQuoteStyle::Backtick;
-    s.pagination = PlanPaginationStyle::LimitMaxOffset;
-    s.supportsNullsOrdering = false;
-    s.supportsCteMaterializedHint = false;
-    s.supportsRecursiveKeyword = true;
-    s.supportsAsOnDerivedTable = true;
-    s.requiresDualForTablelessSelect = false;
-    s.supportsBooleanLiterals = true;
-    s.supportsNativeValues = false;
-    s.concatUsesFunction = true;
-    s.distinctFromSupported = true;
-    s.distinctFromOperator = "<=>";
-    s.supportsReturning = false;
-    s.supportsIlike = false;
-    s.supportsFullOuterJoin = false;
-    s.supportsLateral = true;
-    s.supportsQualify = false;
-    s.supportsDistinctOn = false;
-    s.nullsSortHighByDefault = false;
-    s.storageLayout = StorageLayout::HybridHtap;
-    s.supportsParallelScan = true;
-    s.scanIoMultiplier = 0.9;
-    s.engineFamily = "oceanbase-mysql";
-    return s;
-  }
-
-  if (profile.dialect == Dialect::TiDB && profile.extension == SqlExtension::None) {
-    s.supportsPlanSql = true;
-    s.quoteStyle = IdentifierQuoteStyle::Backtick;
-    s.pagination = PlanPaginationStyle::LimitMaxOffset;
-    s.supportsNullsOrdering = false;
-    s.supportsCteMaterializedHint = false;
-    s.supportsRecursiveKeyword = true;
-    s.supportsAsOnDerivedTable = true;
-    s.requiresDualForTablelessSelect = false;
-    s.supportsBooleanLiterals = true;
-    s.supportsNativeValues = false;
-    s.concatUsesFunction = true;
-    s.distinctFromSupported = true;
-    s.distinctFromOperator = "<=>";
-    s.supportsReturning = false;
-    s.supportsIlike = false;
-    s.supportsFullOuterJoin = false;
-    s.supportsLateral = false;
-    s.supportsQualify = false;
-    s.supportsDistinctOn = false;
-    s.nullsSortHighByDefault = false;
-    s.storageLayout = StorageLayout::HybridHtap;
-    s.supportsParallelScan = true;
-    s.scanIoMultiplier = 0.85;
-    s.engineFamily = "tidb";
-    return s;
-  }
-
-  if (profile.dialect == Dialect::SQLite && profile.extension == SqlExtension::None) {
-    s.supportsPlanSql = true;
-    s.quoteStyle = IdentifierQuoteStyle::DoubleQuote;
-    s.pagination = PlanPaginationStyle::LimitNegOneOffset;
-    s.supportsNullsOrdering = true;
-    s.supportsCteMaterializedHint = false;
-    s.supportsRecursiveKeyword = true;
-    s.supportsAsOnDerivedTable = true;
-    s.requiresDualForTablelessSelect = false;
-    s.supportsBooleanLiterals = true;
-    s.supportsNativeValues = true;
-    s.supportsReturning = true;
-    s.supportsIlike = false;
-    s.supportsFullOuterJoin = true;
-    s.supportsLateral = false;
-    s.supportsQualify = false;
-    s.supportsDistinctOn = false;
-    s.nullsSortHighByDefault = false;
-    s.supportsHashJoin = false;
-    s.supportsMergeJoin = false;
-    s.supportsPartitionPruning = false;
-    s.engineFamily = "sqlite";
-    return s;
-  }
-
-  if (profile.dialect == Dialect::Oracle &&
-      (profile.extension == SqlExtension::None || profile.extension == SqlExtension::Dameng ||
-       profile.extension == SqlExtension::OceanBaseOracle)) {
-    s.supportsPlanSql = true;
-    s.quoteStyle = IdentifierQuoteStyle::DoubleQuote;
-    s.pagination = PlanPaginationStyle::OffsetFetch;
-    s.supportsNullsOrdering = true;
-    s.supportsCteMaterializedHint = false;
-    s.supportsRecursiveKeyword = false;
-    s.supportsAsOnDerivedTable = false;
-    s.requiresDualForTablelessSelect = true;
-    s.supportsBooleanLiterals = false;
-    s.supportsNativeValues = false;
-    s.emptyStringIsNull = true;
-    s.exceptKeyword = "MINUS";
-    s.distinctFromSupported = false;
-    s.supportsReturning = true;
-    s.supportsIlike = false;
-    s.supportsFullOuterJoin = true;
-    s.supportsLateral = true;
-    s.supportsQualify = false;
-    s.supportsDistinctOn = false;
-    s.nullsSortHighByDefault = true;
-    s.supportsParallelScan = true;
-    if (profile.extension == SqlExtension::Dameng) {
-      s.engineFamily = "dameng";
-    } else if (profile.extension == SqlExtension::OceanBaseOracle) {
-      s.storageLayout = StorageLayout::HybridHtap;
-      s.scanIoMultiplier = 0.9;
-      s.engineFamily = "oceanbase-oracle";
-    } else {
-      s.engineFamily = "oracle";
+const std::vector<DialectProfile> &coreProfileCatalog() {
+  static const std::vector<DialectProfile> catalog = [] {
+    std::vector<DialectProfile> out;
+    out.reserve(static_cast<std::size_t>(Dialect::Count) + 16);
+    for (int i = 0; i < static_cast<int>(Dialect::Count); ++i) {
+      out.push_back(DialectProfile{static_cast<Dialect>(i), SqlExtension::None});
     }
-    return s;
-  }
-
-  if (profile.dialect == Dialect::SQLServer && profile.extension == SqlExtension::None) {
-    s.supportsPlanSql = true;
-    s.quoteStyle = IdentifierQuoteStyle::Bracket;
-    s.pagination = PlanPaginationStyle::TopOrOffsetFetch;
-    s.supportsNullsOrdering = false;
-    s.supportsCteMaterializedHint = false;
-    s.supportsRecursiveKeyword = false;
-    s.supportsAsOnDerivedTable = true;
-    s.requiresDualForTablelessSelect = false;
-    s.supportsBooleanLiterals = false;
-    s.supportsNativeValues = true;
-    s.concatUsesFunction = true;
-    s.distinctFromSupported = false;
-    s.supportsReturning = false;
-    s.supportsIlike = false;
-    s.supportsFullOuterJoin = true;
-    s.supportsLateral = false;
-    s.supportsQualify = false;
-    s.supportsDistinctOn = false;
-    s.nullsSortHighByDefault = false;
-    s.supportsParallelScan = true;
-    s.engineFamily = "sqlserver";
-    return s;
-  }
-
-  return s;
+    const DialectProfile extras[] = {
+        {Dialect::PostgreSQL, SqlExtension::HighGo},
+        {Dialect::PostgreSQL, SqlExtension::Vastbase},
+        {Dialect::PostgreSQL, SqlExtension::PolarDbPostgres},
+        {Dialect::PostgreSQL, SqlExtension::IvorySql},
+        {Dialect::PostgreSQL, SqlExtension::OpenGauss},
+        {Dialect::PostgreSQL, SqlExtension::DuckDb},
+        {Dialect::PostgreSQL, SqlExtension::CockroachDb},
+        {Dialect::PostgreSQL, SqlExtension::YugabyteDb},
+        {Dialect::PostgreSQL, SqlExtension::EdbAdvancedServer},
+        {Dialect::MySQL, SqlExtension::ClickHouse},
+        {Dialect::MySQL, SqlExtension::Doris},
+        {Dialect::MySQL, SqlExtension::StarRocks},
+        {Dialect::Oracle, SqlExtension::Dameng},
+        {Dialect::Oracle, SqlExtension::OceanBaseOracle},
+    };
+    for (const auto &p : extras) out.push_back(p);
+    return out;
+  }();
+  return catalog;
 }
 
-const std::vector<DialectSpec> &specTable() {
-  static const std::vector<DialectSpec> specs = {
-      makeSpec({Dialect::PostgreSQL, SqlExtension::None}),
-      makeSpec({Dialect::PostgreSQL, SqlExtension::HighGo}),
-      makeSpec({Dialect::PostgreSQL, SqlExtension::Vastbase}),
-      makeSpec({Dialect::PostgreSQL, SqlExtension::PolarDbPostgres}),
-      makeSpec({Dialect::PostgreSQL, SqlExtension::IvorySql}),
-      makeSpec({Dialect::PostgreSQL, SqlExtension::OpenGauss}),
-      makeSpec({Dialect::PostgreSQL, SqlExtension::DuckDb}),
-      makeSpec({Dialect::MySQL, SqlExtension::None}),
-      makeSpec({Dialect::MariaDB, SqlExtension::None}),
-      makeSpec({Dialect::MySQL, SqlExtension::ClickHouse}),
-      makeSpec({Dialect::OceanBase, SqlExtension::None}),
-      makeSpec({Dialect::TiDB, SqlExtension::None}),
-      makeSpec({Dialect::SQLite, SqlExtension::None}),
-      makeSpec({Dialect::Oracle, SqlExtension::None}),
-      makeSpec({Dialect::Oracle, SqlExtension::Dameng}),
-      makeSpec({Dialect::Oracle, SqlExtension::OceanBaseOracle}),
-      makeSpec({Dialect::SQLServer, SqlExtension::None}),
-  };
-  return specs;
+const DialectSpec &builtinSpecCached(DialectProfile profile) {
+  static std::mutex cacheMutex;
+  static std::unordered_map<ProfileKey, std::unique_ptr<DialectSpec>, ProfileKeyHash> cache = [] {
+    std::unordered_map<ProfileKey, std::unique_ptr<DialectSpec>, ProfileKeyHash> init;
+    for (const auto &p : coreProfileCatalog()) {
+      init.emplace(ProfileKey{p.dialect, p.extension},
+                   std::make_unique<DialectSpec>(buildBuiltinDialectSpec(p)));
+    }
+    return init;
+  }();
+
+  const ProfileKey key{profile.dialect, profile.extension};
+  {
+    std::lock_guard<std::mutex> lock(cacheMutex);
+    auto it = cache.find(key);
+    if (it != cache.end()) return *it->second;
+    auto inserted = cache.emplace(key, std::make_unique<DialectSpec>(buildBuiltinDialectSpec(profile)));
+    return *inserted.first->second;
+  }
 }
 
 } // namespace
 
 std::string DialectSpec::quoteIdentifier(std::string_view ident) const {
+  if (auto hooked = DialectRegistry::instance().quoteIdentifierHook(profile, ident)) {
+    return *hooked;
+  }
   std::string out;
   out.reserve(ident.size() + 4);
   switch (quoteStyle) {
   case IdentifierQuoteStyle::DoubleQuote:
     out.push_back('"');
     for (const char ch : ident) {
-      if (ch == '"')
-        out.push_back('"');
+      if (ch == '"') out.push_back('"');
       out.push_back(ch);
     }
     out.push_back('"');
@@ -327,8 +112,7 @@ std::string DialectSpec::quoteIdentifier(std::string_view ident) const {
   case IdentifierQuoteStyle::Backtick:
     out.push_back('`');
     for (const char ch : ident) {
-      if (ch == '`')
-        out.push_back('`');
+      if (ch == '`') out.push_back('`');
       out.push_back(ch);
     }
     out.push_back('`');
@@ -336,8 +120,7 @@ std::string DialectSpec::quoteIdentifier(std::string_view ident) const {
   case IdentifierQuoteStyle::Bracket:
     out.push_back('[');
     for (const char ch : ident) {
-      if (ch == ']')
-        out.push_back(']');
+      if (ch == ']') out.push_back(']');
       out.push_back(ch);
     }
     out.push_back(']');
@@ -347,6 +130,9 @@ std::string DialectSpec::quoteIdentifier(std::string_view ident) const {
 }
 
 std::string DialectSpec::mapCastType(std::string_view rawType) const {
+  if (auto hooked = DialectRegistry::instance().mapCastTypeHook(profile, rawType)) {
+    return *hooked;
+  }
   const std::string t = upperAsciiLocal(trimAsciiLocal(rawType));
   if (t.empty()) return "VARCHAR";
 
@@ -425,6 +211,9 @@ std::string DialectSpec::mapCastType(std::string_view rawType) const {
 }
 
 std::string DialectSpec::mapScalarFunction(std::string_view rawFn) const {
+  if (auto hooked = DialectRegistry::instance().mapScalarFunctionHook(profile, rawFn)) {
+    return *hooked;
+  }
   const std::string fn = upperAsciiLocal(rawFn);
   const bool isSqlServer = (engineFamily == "sqlserver");
   const bool isOracleOrSqlite =
@@ -446,19 +235,19 @@ std::string DialectSpec::mapScalarFunction(std::string_view rawFn) const {
 }
 
 const DialectSpec &dialectSpecFor(DialectProfile profile) {
-  for (const auto &s : specTable()) {
-    if (s.profile.dialect == profile.dialect && s.profile.extension == profile.extension)
-      return s;
+  if (const DialectSpec *pluginSpec = DialectRegistry::instance().findRegisteredSpec(profile)) {
+    return *pluginSpec;
   }
-  static const DialectSpec kFallback{};
-  return kFallback;
+  return builtinSpecCached(profile);
 }
 
 std::vector<std::string_view> registeredDialectFamilies() {
   std::vector<std::string_view> families;
-  for (const auto &s : specTable()) {
-    if (std::find(families.begin(), families.end(), s.engineFamily) == families.end())
+  for (const auto &p : coreProfileCatalog()) {
+    const auto &s = dialectSpecFor(p);
+    if (std::find(families.begin(), families.end(), s.engineFamily) == families.end()) {
       families.push_back(s.engineFamily);
+    }
   }
   return families;
 }

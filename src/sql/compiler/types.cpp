@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/mysql_numeric.hpp"
+#include "quesail/sql/compiler/dialect_spec.hpp"
 #include "doris_signature.hpp"
 #include "postgres_vector.hpp"
 #include "parser.hpp"
@@ -178,8 +179,9 @@ ValueType valueCategory(const SqlType &type) {
 TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &syntax,
                                    Dialect dialect,TypeUse use) {
   TypeResolution result;auto &type=result.type;
-  type.arrayDimensions=dialect==Dialect::PostgreSQL && syntax.arrayDimensions>0?1:syntax.arrayDimensions;
-  if (dialect == Dialect::Cassandra) type.opaqueModifiers = syntax.modifiers;
+  const auto &spec = dialectSpecFor(dialect);
+  type.arrayDimensions = spec.collapsesArrayDimensionsToOne && syntax.arrayDimensions > 0 ? 1 : syntax.arrayDimensions;
+  if (spec.preservesOpaqueTypeModifiers) type.opaqueModifiers = syntax.modifiers;
   if(syntax.name.empty())return result;
   if (dialect == Dialect::Pinot && (use == TypeUse::Declaration || use == TypeUse::Catalog))
     return resolvePinotType(syntax, use);
@@ -295,9 +297,8 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       return result;
     }
     const bool map = input.kind == StructuredTypeKind::Map;
-    const bool supported = (dialect == Dialect::MySQL && isOlapExtension(input.olapDialect)) ||
-        dialect == Dialect::Trino || dialect == Dialect::SparkSql || dialect == Dialect::Flink || dialect == Dialect::Cassandra ||
-        dialect == Dialect::GoogleSql || dialect == Dialect::Impala || dialect == Dialect::KsqlDb;
+    const bool supported = (spec.isFamily(DialectFamily::MySql) && isOlapExtension(input.olapDialect)) ||
+        spec.supportsComplexCollectionTypes;
     if (!supported || (map && (input.fields.size() != 2 || !input.names.empty())) ||
         (!map && (input.fields.size() != input.names.size() ||
                   (input.fields.empty() && dialect != Dialect::GoogleSql)))) {
@@ -325,12 +326,10 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     type.structured = std::move(fields);
     return result;
   }
-  if (syntax.sqlServerXml && (dialect != Dialect::SQLServer ||
-      sqlServerMethodOwner(syntax.name) != SqlServerMethodOwner::Xml)) {
-    result.error = "XML schema collection facets require the SQL Server XML type";
-    return result;
+  if (syntax.sqlServerXml && (!spec.supportsSqlServerXmlType || sqlServerMethodOwner(syntax.name) != SqlServerMethodOwner::Xml)) {
+    result.error = "XML schema collection facets require the SQL Server XML type"; return result;
   }
-  if (dialect == Dialect::SQLServer)
+  if (spec.supportsSqlServerXmlType)
     if (const auto owner = sqlServerMethodOwner(syntax.name)) {
       const auto name = sqlServerMethodOwnerName(*owner);
       if (!syntax.arguments.empty() || !syntax.modifiers.empty() || syntax.arrayDimensions)
@@ -349,14 +348,14 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       }
       return result;
     }
-  if (dialect == Dialect::SQLServer && (syntax.name.size() == 1 ||
+  if (spec.supportsSysQualifiedTypes && (syntax.name.size() == 1 ||
       (syntax.name.size() == 2 && upper(syntax.name.front()) == "SYS")) && upper(syntax.name.back()) == "JSON") {
     if (!syntax.arguments.empty() || !syntax.modifiers.empty() || syntax.arrayDimensions)
       result.error = "SQL Server json accepts no type parameters";
     type.opaqueName = {"json"};
     return result;
   }
-  if (dialect == Dialect::SQLServer && syntax.name.size() == 2 && upper(syntax.name.front()) == "SYS") {
+  if (spec.supportsSysQualifiedTypes && syntax.name.size() == 2 && upper(syntax.name.front()) == "SYS") {
     static const std::set<std::string> nativeTypes{
         "BIGINT", "BINARY", "BIT", "CHAR", "DATE", "DATETIME", "DATETIME2", "DATETIMEOFFSET",
         "DECIMAL", "FLOAT", "IMAGE", "INT", "MONEY", "NCHAR", "NTEXT", "NUMERIC", "NVARCHAR",
@@ -510,14 +509,14 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   };
   const bool postgresType = name=="BYTEA" || name=="TIMESTAMPTZ" || name=="TIMETZ" ||
       ((name=="INT2" || name=="INT4" || name=="INT8") && dialect!=Dialect::TiDB && dialect!=Dialect::Databend && dialect!=Dialect::Informix);
-  if((postgresType && dialect!=Dialect::PostgreSQL) ||
+  if((postgresType && !spec.isFamily(DialectFamily::Postgres)) ||
      ((name=="VARCHAR2" || name=="NVARCHAR2" || (name=="NUMBER" && dialect!=Dialect::Snowflake) ||
-       name=="RAW" || name=="PLS_INTEGER" || name=="BINARY_INTEGER" || name=="BINARY_FLOAT" || name=="BINARY_DOUBLE") && dialect!=Dialect::Oracle) ||
-     ((name=="DATETIME2" || name=="DATETIMEOFFSET") && dialect!=Dialect::SQLServer) ||
-     (name=="TINYINT" && !mysql(dialect) && dialect!=Dialect::SQLServer && dialect!=Dialect::H2 &&
-      dialect!=Dialect::Trino && dialect!=Dialect::Snowflake && !isLakehouseSql(dialect) &&
+       name=="RAW" || name=="PLS_INTEGER" || name=="BINARY_INTEGER" || name=="BINARY_FLOAT" || name=="BINARY_DOUBLE") && !spec.supportsOracleIntegerNumberMapping) ||
+     ((name=="DATETIME2" || name=="DATETIMEOFFSET") && !spec.isFamily(DialectFamily::SqlServer)) ||
+     (name=="TINYINT" && !spec.isFamily(DialectFamily::MySql) && !spec.isFamily(DialectFamily::SqlServer) && dialect!=Dialect::H2 &&
+      dialect!=Dialect::Trino && dialect!=Dialect::Snowflake && !spec.isFamily(DialectFamily::Lakehouse) &&
       dialect!=Dialect::Kylin && dialect!=Dialect::SapHana && dialect!=Dialect::Phoenix && dialect!=Dialect::VoltDb) ||
-     (name=="MEDIUMINT" && !mysql(dialect))) {opaque();return result;}
+     (name=="MEDIUMINT" && !spec.isFamily(DialectFamily::MySql))) {opaque();return result;}
   if(syntax.name.size()!=1 || (!syntax.nameQuoted.empty() && syntax.nameQuoted.front())) {opaque();return result;}
   auto has=[&](const char *modifier){return std::find(syntax.modifiers.begin(),syntax.modifiers.end(),modifier)!=syntax.modifiers.end();};
   auto arg=[&](std::size_t index)->std::optional<int>{return index<syntax.arguments.size() && syntax.arguments[index].kind==TokenKind::Number?integer(syntax.arguments[index].value):std::nullopt;};

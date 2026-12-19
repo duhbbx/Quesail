@@ -55,6 +55,8 @@ std::string renderRexDialectSql(
   case RexKind::InputRef:
     return resolveInput ? resolveInput(n.inputOrdinal)
                         : policy.quoteIdentifier(n.column ? n.column->name : "col");
+  case RexKind::Parameter:
+    return n.text.empty() ? "?" : n.text;
   case RexKind::ModelRef:
     return renderModelFallback ? renderModelFallback(n.modelRef) : "NULL";
   case RexKind::Unary:

@@ -1,6 +1,7 @@
 #include "quesail/sql/compiler/extremum.hpp"
 #include "date_function.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_spec.hpp"
 #include "local_scope.hpp"
 #include "parser.hpp"
 #include "stack_budget.hpp"
@@ -204,30 +205,32 @@ struct DepthGuard {
 };
 } // namespace
 bool needsIdentifierDelimiter(Dialect dialect, const std::string &upper) {
-  if (dialect == Dialect::PostgreSQL) {
+  const auto &spec = dialectSpecFor(dialect);
+  if (spec.isFamily(DialectFamily::Postgres)) {
     return detail::isPostgresReservedOrTypeFunctionKeyword(upper);
   }
-  if (isMySqlDialect(dialect)) {
+  if (spec.isFamily(DialectFamily::MySql)) {
     if (upper == "VALUE") return false;
     if (upper == "XOR" || upper == "UTC_DATE" || upper == "UTC_TIME" || upper == "UTC_TIMESTAMP")
       return true;
-  } else if (dialect == Dialect::SQLServer) {
+  } else if (spec.isFamily(DialectFamily::SqlServer)) {
     if (upper == "TRUE" || upper == "FALSE" || upper == "VALUE" || upper == "TYPE") return false;
     if (upper == "IDENTITYCOL" || upper == "ROWGUIDCOL") return true;
-  } else if (dialect == Dialect::Oracle) {
+  } else if (spec.isFamily(DialectFamily::Oracle)) {
     if (upper == "VALUE") return false;
     if (upper == "LEVEL" || upper == "ROWNUM") return true;
-  } else if (dialect == Dialect::SQLite) {
+  } else if (spec.isFamily(DialectFamily::Sqlite)) {
     if (upper == "VALUE" || upper == "TRUE" || upper == "FALSE") return false;
   } else {
     // Other frontends have their own contextual identifier rules.
     return false;
   }
   return upper == "INTERVAL" || reserved(upper) ||
-         timeOrSessionValue(dialect, upper, dialect == Dialect::Oracle, false);
+         timeOrSessionValue(dialect, upper, spec.isFamily(DialectFamily::Oracle), false);
 }
 void Parser::checkCaseDepth() const {
-  if (context_.dialect == Dialect::SQLServer && context_.options.extension == SqlExtension::None && caseDepth_ >= 10)
+  const std::size_t limit = dialectSpecFor(context_.dialect).maxCaseNestingDepth;
+  if (limit > 0 && context_.options.extension == SqlExtension::None && caseDepth_ >= limit)
     fail("SQL Server allows up to 10 nested CASE or IIF expressions", DiagnosticCode::ResourceLimit);
 }
 
@@ -356,20 +359,18 @@ bool Parser::nameToken() const {
           (!reserved(current().value) ||
            contextualIdentifier(current().value) ||
            (dmlGrammar().mysql && (at("VALUE") || (at("CHARSET") && at("(", 1)))) ||
-           (context_.dialect == Dialect::SQLite && (at("TRUE") || at("FALSE") || at("KEY") || at("VALUE")))));
+           (dialectSpecFor(context_.dialect).supportsSqliteLooseKeywords && (at("TRUE") || at("FALSE") || at("KEY") || at("VALUE")))));
 }
 NamePart Parser::namePart(bool qualified) {
   if (recordingExpected_ && cursor_ == expectedTokenIndex_)
     recordExpectedIdentifier();
-  // MySQL qualified identifiers and PostgreSQL attr_name admit keywords after
-  // a dot. Keep other dialects conservative until their name rules are modeled.
-  const bool qualifiedKeyword =
-      qualified && current().kind == TokenKind::Word &&
-      (dmlGrammar().mysql || context_.dialect == Dialect::PostgreSQL);
-  if (current().kind == TokenKind::Identifier && current().value.empty() && context_.dialect != Dialect::CouchbaseSql)
+  const auto &spec = dialectSpecFor({context_.dialect, context_.options.extension});
+  const bool qualifiedKeyword = qualified && current().kind == TokenKind::Word &&
+      (dmlGrammar().mysql || spec.isFamily(DialectFamily::Postgres));
+  if (current().kind == TokenKind::Identifier && current().value.empty() && !spec.allowsEmptyIdentifierName)
     fail("empty quoted identifier");
   if (!nameToken() && !qualifiedKeyword) {
-    if (qualified && context_.dialect==Dialect::SQLServer && (at("IDENTITYCOL") || at("ROWGUIDCOL")))
+    if (qualified && spec.supportsSqlServerIdentityPseudoCols && (at("IDENTITYCOL") || at("ROWGUIDCOL")))
       fail("SQL Server implicit identity/rowguid column references require attribute binding",DiagnosticCode::UnsupportedSyntax);
     fail("expected identifier (quote reserved names)", DiagnosticCode::ExpectedToken, "identifier");
   }
@@ -597,7 +598,7 @@ void Parser::groupingClause(Statement &s) {
     advanced=true;auto all=expanded.front();expanded.clear();
     for(;;){expanded.push_back(all);if(all.empty())break;all.pop_back();bound(expanded);}
   }
-  if(advanced && context_.dialect==Dialect::SQLite)fail("grouping sets are not supported by SQLite",DiagnosticCode::UnsupportedSyntax);
+  if(advanced && !dialectSpecFor(context_.dialect).supportsGroupingSets)fail("grouping sets are not supported by SQLite",DiagnosticCode::UnsupportedSyntax);
   if(advanced && family) {
     // Canonical MySQL output uses WITH ROLLUP. Other expanded grouping
     // patterns cannot be represented by that syntax without a relational rewrite.
@@ -679,7 +680,7 @@ int Parser::mysqlExpressionLevel(ExprId id) const {
   const auto &e=context_.ast.expression(id);
   if (previous().range.end>e.range.end) return 0;
   if (e.kind==ExprKind::Unary) return e.value=="NOT"?4:0;
-  if (e.kind==ExprKind::TruthTest) return context_.dialect==Dialect::MariaDB?3:4;
+  if (e.kind==ExprKind::TruthTest) return dialectSpecFor(context_.dialect).truthTestPrecedence;
   if (e.kind==ExprKind::IsNull || e.kind==ExprKind::Quantified) return 3;
   if (e.kind==ExprKind::Between || e.kind==ExprKind::In || e.kind==ExprKind::LikeEscape) return 2;
   if (e.kind!=ExprKind::Binary) return 0;
@@ -872,14 +873,14 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         continue;
       }
     }
-    const bool pgSimilar = context_.dialect == Dialect::PostgreSQL &&
-                           usesCoreSqlGrammar(context_.options.extension) && at("SIMILAR", 1);
+    const auto &predSpec = dialectSpecFor({context_.dialect, context_.options.extension});
     const bool negated =
         at("NOT") &&
         (at("IN", 1) || at("BETWEEN", 1) || at("LIKE", 1) ||
-         (dmlGrammar().mysql && (at("REGEXP",1) || at("RLIKE",1))) ||
-         (context_.dialect == Dialect::SQLite && at("GLOB",1)) ||
-         (context_.dialect == Dialect::PostgreSQL && at("ILIKE", 1)) || pgSimilar);
+         ((predSpec.supportsRegexp && at("REGEXP", 1)) || (predSpec.supportsRlike && at("RLIKE", 1))) ||
+         (predSpec.supportsSqliteLooseKeywords && at("GLOB", 1)) ||
+         (predSpec.supportsIlike && at("ILIKE", 1)) ||
+         (predSpec.supportsSimilarTo && predSpec.isFamily(DialectFamily::Postgres) && at("SIMILAR", 1)));
     // A GBase fragment condition ends at IN dbspace; IN (...) belongs to the condition.
     if (const auto native = dialectPredicate(left, minimum)) {
       left = native;
@@ -908,7 +909,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         take();
       if (eat("IS")) {
         bool negate = eat("NOT");
-        const bool sqlServer = context_.dialect == Dialect::SQLServer;
+        const bool sqlServer = predSpec.isFamily(DialectFamily::SqlServer);
         const auto distinctStatus = sqlServer
             ? featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerDistinctComparison)
             : FeatureStatus::Unavailable;
@@ -921,7 +922,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
             if (!negate) choices.emplace_back("NOT DISTINCT FROM");
           }
         }
-        if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension)) {
+        if (predSpec.isFamily(DialectFamily::Postgres) && predSpec.usesCoreSqlGrammar) {
           if (completionNameAhead() && context_.options.postgresAtLeast(16))
             nameCompletionProbe_->postgresJsonPredicate = PostgresJsonPredicateCompletion::Operator;
           if (at("JSON")) {
@@ -929,10 +930,9 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
             continue;
           }
         }
-        const bool sqlite = context_.dialect == Dialect::SQLite;
+        const bool sqlite = predSpec.isFamily(DialectFamily::Sqlite);
         const bool h2 = context_.dialect == Dialect::H2;
-        const bool portableComparison = h2 || context_.dialect == Dialect::Firebird ||
-                                        context_.dialect == Dialect::Trino;
+        const bool portableComparison = h2 || predSpec.isFamily(DialectFamily::Firebird) || context_.dialect == Dialect::Trino;
         if (h2 && completionNameAhead()) {
           auto &choices = nameCompletionProbe_->keywords;
           choices = {"NULL", "TRUE", "FALSE", "UNKNOWN", "DISTINCT FROM"};
@@ -941,7 +941,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         }
         if (sqlServer && at("DISTINCT") && distinctStatus != FeatureStatus::Available)
           fail("IS [NOT] DISTINCT FROM requires SQL Server 2022 or later", DiagnosticCode::UnsupportedVersion);
-        const bool distinctForm = (sqlite || portableComparison || context_.dialect == Dialect::PostgreSQL || sqlServer) && eat("DISTINCT");
+        const bool distinctForm = (sqlite || portableComparison || predSpec.isFamily(DialectFamily::Postgres) || sqlServer) && eat("DISTINCT");
         if (sqlite || distinctForm) {
           if (distinctForm) {
             if (completionNameAhead()) nameCompletionProbe_->keywords = {"FROM"};
@@ -1071,13 +1071,12 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
           }
           continue;
         }
-        const bool similar = pgSimilar && eat("SIMILAR");
+        const bool similar = predSpec.supportsSimilarTo && predSpec.isFamily(DialectFamily::Postgres) && eat("SIMILAR");
         if (similar) {
           if (completionNameAhead()) nameCompletionProbe_->keywords = {"TO"};
           expect("TO");
         }
-        const bool insensitive = !similar &&
-            context_.dialect == Dialect::PostgreSQL && eat("ILIKE");
+        const bool insensitive = !similar && predSpec.supportsIlike && eat("ILIKE");
         if (!similar && !insensitive)
           expect("LIKE");
         const auto patternMinimum=dmlGrammar().mysql && context_.dialect!=Dialect::MariaDB?100:predicatePower+1;

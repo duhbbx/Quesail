@@ -1,5 +1,6 @@
 #include "memo_internal.hpp"
 #include "quesail/sql/optimizer/rex_equivalence.hpp"
+#include "quesail/sql/optimizer/rex_ir_helpers.hpp"
 
 namespace quesail::sql::optimizer::detail {
 
@@ -37,13 +38,15 @@ PlanId Memo::append(PhysicalNode n) {
 
 std::vector<OrderKey> Memo::orderingKeys(const RelNode &n) {
   std::vector<OrderKey> out;
-  for (std::size_t i = 0; i < n.keys.size(); ++i) {
-    auto col = resolveColumn(logical, n.keys[i]);
-    if (!col)
-      return {};
-    const bool desc = i < n.descending.size() && n.descending[i];
-    const std::string nulls = i < n.nullOrdering.size() ? n.nullOrdering[i] : std::string{};
-    out.push_back(OrderKey{std::move(*col), desc, nulls});
+  const std::vector<ColumnRef> emptyCols;
+  const auto &inCols = n.inputs.empty() ? emptyCols : node(n.inputs.front()).outputs;
+  const std::size_t count = !n.rexKeys.empty() ? n.rexKeys.size() : n.keys.size();
+  for (std::size_t i = 0; i < count; ++i) {
+    auto col = i < n.rexKeys.size() ? rexResolveColumn(logical.rex, n.rexKeys[i], inCols) : std::nullopt;
+    if (!col && i < n.keys.size()) col = resolveColumn(logical, n.keys[i]);
+    if (!col) return {};
+    out.push_back(OrderKey{std::move(*col), i < n.descending.size() && n.descending[i],
+                           i < n.nullOrdering.size() ? n.nullOrdering[i] : std::string{}});
   }
   return out;
 }
@@ -64,22 +67,19 @@ bool Memo::ordered(const std::vector<OrderKey> &offered,
 }
 
 bool Memo::equijoin(const RelNode &n) {
-  if (n.inputs.size() != 2)
-    return false;
+  if (n.inputs.size() != 2) return false;
+  if (!n.rexPredicates.empty()) {
+    const auto &lc = node(n.inputs[0]).outputs, &rc = node(n.inputs[1]).outputs;
+    for (const RexId rid : n.rexPredicates)
+      if (rexEqualityColumns(logical, rid, lc, rc)) return true;
+  }
   auto left = tables(n.inputs[0]), right = tables(n.inputs[1]);
   for (auto p : n.predicates) {
     const auto &e = modelExpression(logical, p);
-    if (e.kind != ExprKind::Binary || e.value != "=" ||
-        e.operands.size() != 2)
-      continue;
-    auto a = resolveColumn(logical, {p.query, e.operands[0]}),
-         b = resolveColumn(logical, {p.query, e.operands[1]});
-    if (a && b &&
-        ((left.count({a->query, a->table}) &&
-          right.count({b->query, b->table})) ||
-         (right.count({a->query, a->table}) &&
-          left.count({b->query, b->table}))))
-      return true;
+    if (e.kind != ExprKind::Binary || e.value != "=" || e.operands.size() != 2) continue;
+    auto a = resolveColumn(logical, {p.query, e.operands[0]}), b = resolveColumn(logical, {p.query, e.operands[1]});
+    if (a && b && ((left.count({a->query, a->table}) && right.count({b->query, b->table})) ||
+                   (right.count({a->query, a->table}) && left.count({b->query, b->table})))) return true;
   }
   return false;
 }
@@ -909,9 +909,10 @@ PlanId Memo::implementation(GroupId group, RelId id,
           if (rn.kind == RexKind::InputRef && rn.inputOrdinal < inOutputs.size()) { collectNeededCol(inOutputs[rn.inputOrdinal]); return; }
           for (const RexId a : rn.args) self(self, a, d + 1);
         };
-        auto isLiteralOrParam = [&](const RexNode &rn) {
-          if (rn.kind == RexKind::Int64 || rn.kind == RexKind::Double || rn.kind == RexKind::String || rn.kind == RexKind::Boolean) return true;
-          return rn.kind == RexKind::ModelRef && modelExpression(logical, rn.modelRef).kind == ExprKind::Parameter;
+        auto isLiteralOrParam = [](const RexNode &rn) {
+          return rn.kind == RexKind::Int64 || rn.kind == RexKind::Double ||
+                 rn.kind == RexKind::String || rn.kind == RexKind::Boolean ||
+                 rn.kind == RexKind::Parameter;
         };
         for (const RexId cid : conjuncts) {
           collectRefs(collectRefs, cid, 0);
@@ -989,22 +990,17 @@ PlanId Memo::implementation(GroupId group, RelId id,
           }
         }
       }
-      if (atomicPreds.empty() && !n.predicates.empty()) {
+      if (atomicPreds.empty() && n.rexPredicates.empty() && !n.predicates.empty()) {
         totalConjuncts = n.predicates.size();
         for (auto p : n.predicates) {
           const auto &e = modelExpression(logical, p);
           if (e.kind == ExprKind::Binary && e.operands.size() == 2 &&
-              (e.value == "=" || e.value == "<" || e.value == ">" ||
-               e.value == "<=" || e.value == ">=")) {
-            auto a = resolveColumn(logical, {p.query, e.operands[0]}),
-                 b = resolveColumn(logical, {p.query, e.operands[1]});
-            const auto &other = modelExpression(
-                logical, {p.query, a ? e.operands[1] : e.operands[0]});
+              (e.value == "=" || e.value == "<" || e.value == ">" || e.value == "<=" || e.value == ">=")) {
+            auto a = resolveColumn(logical, {p.query, e.operands[0]}), b = resolveColumn(logical, {p.query, e.operands[1]});
+            const auto &other = modelExpression(logical, {p.query, a ? e.operands[1] : e.operands[0]});
             auto col = a ? a : b;
             if (col && col->query == scan.query && col->table == *scan.table &&
-                (other.kind == ExprKind::Number ||
-                 other.kind == ExprKind::String ||
-                 other.kind == ExprKind::Parameter)) {
+                (other.kind == ExprKind::Number || other.kind == ExprKind::String || other.kind == ExprKind::Parameter)) {
               collectNeededCol(*col);
               atomicPreds.push_back({col->name, e.value == "=", selectivity(p).first});
             }

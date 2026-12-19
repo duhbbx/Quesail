@@ -1,5 +1,6 @@
 #pragma once
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/optimizer/explain_feedback_types.hpp"
 #include "quesail/sql/optimizer/rex.hpp"
 #include <chrono>
 #include <limits>
@@ -81,7 +82,7 @@ enum class PhysicalKind {
   Pivot,
   Exchange
 };
-enum class StatisticsSource { Assumed, Manual, ServerCatalog };
+enum class StatisticsSource { Assumed, Manual, ServerCatalog, ExplainFeedback };
 struct McvEntry {
   std::string value;
   double frequency = 0.0;
@@ -245,6 +246,7 @@ struct PhysicalNode {
   std::size_t totalPartitions = 0;
   std::size_t scannedPartitions = 0;
   bool cteMaterialized = false;
+  bool calibratedByFeedback = false;
   std::optional<std::size_t> topNPerGroupLimit{};
 };
 struct PhysicalPlan {
@@ -318,6 +320,7 @@ struct PlannerOptions {
   double networkByteCost = 2.0;
   std::size_t parallelPartitions = 4;
   HepProgram heuristic;
+  std::optional<ExplainFeedback> explainFeedback;
   std::function<bool()> shouldStop;
 };
 struct OptimizationResult {
@@ -336,6 +339,7 @@ struct OptimizationResult {
   bool searchComplete = true;
   RelId heuristicRoot=0;
   std::size_t heuristicMatches=0,heuristicPasses=0;
+  std::size_t feedbackCalibratedNodes = 0;
   bool heuristicComplete=true;
   bool ok() const { return diagnostics.empty() && best.root != 0; }
 };

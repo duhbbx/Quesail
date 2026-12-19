@@ -458,6 +458,7 @@ std::string dumpOptimization(const OptimizationResult &result,
   out << "{\"version\":1,\"costUnits\":\"generic relative CPU/page-IO/bytes; "
          "not milliseconds or server COST\",\"searchComplete\":"
       << (result.searchComplete ? "true" : "false")
+      << ",\"feedbackCalibratedNodes\":" << result.feedbackCalibratedNodes
       << ",\"elapsedMs\":" << result.elapsedMs
       << ",\"accountedBytes\":" << result.accountedBytes
       << ",\"weights\":{\"cpu\":" << result.weights.cpu

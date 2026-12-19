@@ -1,5 +1,6 @@
 #include "optimizer_internal.hpp"
 #include "quesail/sql/optimizer/rex_lowering.hpp"
+#include "quesail/sql/optimizer/rex_ir_helpers.hpp"
 #include "quesail/sql/compiler/extremum.hpp"
 #include "quesail/sql/compiler/null_comparison.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
@@ -1042,9 +1043,9 @@ OptimizationResult optimize(const compiler::ModelProgram &model,
                            began +
                                std::chrono::milliseconds(options.maxTimeMs)};
     lowerLogical(context, model);
-    lowerAllRelExpressionsToRex(result.logical, options.maxExpressions, false, false);
+    syncMissingRexOnPlan(result.logical, options.maxExpressions);
     searchMemo(context);
-    lowerAllRelExpressionsToRex(result.logical, options.maxExpressions, false, true);
+    syncMissingRexOnPlan(result.logical, options.maxExpressions);
     inspectAdvice(context);
   } catch (const PlannerStopped &) {
     result.searchComplete = false;
@@ -1271,6 +1272,8 @@ const char *statisticsSourceName(StatisticsSource source) {
     return "manual";
   case StatisticsSource::ServerCatalog:
     return "server catalog estimate";
+  case StatisticsSource::ExplainFeedback:
+    return "explain-feedback";
   }
   return "unknown";
 }

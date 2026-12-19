@@ -263,6 +263,17 @@ LivePlanNode convertPgJsonNode(const JsonValue &obj, bool &hasAnalyze, int depth
     node.actualTimeMs = *at;
     hasAnalyze = true;
   }
+  if (auto rrf = obj.getNumber("Rows Removed by Filter")) {
+    const double loops = obj.getNumber("Actual Loops").value_or(1.0);
+    node.rowsRemovedByFilter = (*rrf) * std::max(1.0, loops);
+    hasAnalyze = true;
+  }
+  if (auto flt = obj.getString("Filter"))
+    node.filterCondition = *flt;
+  else if (auto ic = obj.getString("Index Cond"))
+    node.filterCondition = *ic;
+  else if (auto hc = obj.getString("Hash Cond"))
+    node.filterCondition = *hc;
   const std::string lowerType = toLowerCopy(node.nodeType);
   node.usesIndex = !node.indexName.empty() ||
                    lowerType.find("index") != std::string::npos;
@@ -371,8 +382,16 @@ void parsePgTextExplain(std::string_view explainText, LiveExplainPlan &out) {
       continue;
     const bool isOperator = (trimmed.rfind("->", 0) == 0) || stack.empty();
     if (!isOperator) {
-      if (const auto r = trimmed.find("Index Cond"); r != std::string_view::npos)
-        continue;
+      if (!stack.empty()) {
+        if (const auto pos = trimmed.find("Rows Removed by Filter:"); pos != std::string_view::npos) {
+          if (const auto removed = extractKvNumber(trimmed.substr(pos), "Rows Removed by Filter:")) {
+            stack.back().node.rowsRemovedByFilter = *removed;
+            out.analyzeData = true;
+          }
+        } else if (trimmed.rfind("Filter:", 0) == 0) {
+          stack.back().node.filterCondition = std::string(trimView(trimmed.substr(7)));
+        }
+      }
       continue;
     }
     if (trimmed.rfind("->", 0) == 0) {
@@ -442,6 +461,194 @@ void parsePgTextExplain(std::string_view explainText, LiveExplainPlan &out) {
   }
   while (!stack.empty())
     flushTop();
+  out.parsed = !out.roots.empty();
+}
+
+void parseMysqlTreeExplainAnalyze(std::string_view explainText, LiveExplainPlan &out) {
+  struct Frame {
+    int indent = 0;
+    LivePlanNode node;
+  };
+  std::vector<Frame> stack;
+  auto flushTop = [&]() {
+    auto finished = std::move(stack.back().node);
+    stack.pop_back();
+    if (stack.empty()) out.roots.push_back(std::move(finished));
+    else stack.back().node.children.push_back(std::move(finished));
+  };
+
+  std::istringstream iss{std::string(explainText)};
+  std::string line;
+  while (std::getline(iss, line)) {
+    std::string_view view(line);
+    int indent = 0;
+    while (indent < int(view.size()) && std::isspace(static_cast<unsigned char>(view[indent])))
+      ++indent;
+    auto trimmed = trimView(view);
+    if (trimmed.rfind("-> ", 0) != 0) continue;
+    trimmed.remove_prefix(3);
+    trimmed = trimView(trimmed);
+
+    LivePlanNode node;
+    const auto parenPos = trimmed.find('(');
+    const std::string_view header = trimView(trimmed.substr(0, parenPos));
+    const std::string_view metrics =
+        parenPos == std::string_view::npos ? std::string_view{} : trimmed.substr(parenPos);
+    node.nodeType = std::string(header);
+    const std::string lh = toLowerCopy(header);
+    if (lh.rfind("table scan on ", 0) == 0) {
+      node.nodeType = "Table Scan";
+      node.sequentialScan = true;
+      auto rest = trimView(header.substr(14));
+      node.relation = std::string(rest.substr(0, rest.find(' ')));
+    } else if (lh.rfind("index lookup on ", 0) == 0 || lh.rfind("index range scan on ", 0) == 0 ||
+               lh.rfind("covering index lookup on ", 0) == 0 ||
+               lh.rfind("single-row index lookup on ", 0) == 0) {
+      node.usesIndex = true;
+      const auto onPos = lh.find(" on ");
+      auto rest = trimView(header.substr(onPos + 4));
+      node.relation = std::string(rest.substr(0, rest.find(' ')));
+      const auto usingPos = lh.find(" using ");
+      if (usingPos != std::string::npos) {
+        auto idx = trimView(header.substr(usingPos + 7));
+        node.indexName = std::string(idx.substr(0, idx.find(' ')));
+      }
+      node.nodeType = "Index Scan";
+    } else if (lh.rfind("filter:", 0) == 0) {
+      node.nodeType = "Filter";
+      node.filterCondition = std::string(trimView(header.substr(7)));
+    } else if (lh.find("hash join") != std::string::npos) {
+      node.nodeType = "Hash Join";
+    } else if (lh.find("nested loop") != std::string::npos) {
+      node.nodeType = "Nested Loop";
+    }
+
+    if (!metrics.empty()) {
+      if (const auto cVal = extractKvNumber(metrics, "cost=")) node.totalCost = *cVal;
+      if (const auto estR = extractKvNumber(metrics, "rows=")) node.estimatedRows = *estR;
+      const auto actualPos = metrics.find("actual time=");
+      if (actualPos != std::string_view::npos) {
+        const auto actSlice = metrics.substr(actualPos);
+        if (const auto actR = extractKvNumber(actSlice, "rows=")) {
+          const double loops = extractKvNumber(actSlice, "loops=").value_or(1.0);
+          node.actualRows = (*actR) * std::max(1.0, loops);
+          out.analyzeData = true;
+        }
+        if (const auto dots = actSlice.find(".."); dots != std::string_view::npos) {
+          if (const auto tVal = extractKvNumber(actSlice.substr(dots), ".."))
+            node.actualTimeMs = *tVal;
+        }
+      }
+    }
+    while (!stack.empty() && stack.back().indent >= indent) flushTop();
+    stack.push_back({indent, std::move(node)});
+  }
+  while (!stack.empty()) flushTop();
+  out.parsed = !out.roots.empty();
+}
+
+void parseDbmsXplan(std::string_view explainText, LiveExplainPlan &out) {
+  auto splitCells = [](std::string_view line) {
+    std::vector<std::string_view> cells;
+    std::size_t pos = line.find('|');
+    if (pos == std::string_view::npos) return cells;
+    while (pos < line.size()) {
+      const auto next = line.find('|', pos + 1);
+      if (next == std::string_view::npos) break;
+      cells.push_back(line.substr(pos + 1, next - pos - 1));
+      pos = next;
+    }
+    return cells;
+  };
+  auto parseAbbrev = [](std::string_view s) -> std::optional<double> {
+    s = trimView(s);
+    if (s.empty()) return std::nullopt;
+    double mult = 1.0;
+    const char last = s.back();
+    if (last == 'K' || last == 'k') { mult = 1e3; s.remove_suffix(1); }
+    else if (last == 'M' || last == 'm') { mult = 1e6; s.remove_suffix(1); }
+    else if (last == 'G' || last == 'g') { mult = 1e9; s.remove_suffix(1); }
+    try {
+      std::size_t idx = 0;
+      const double v = std::stod(std::string(s), &idx);
+      if (idx == s.size() && std::isfinite(v)) return v * mult;
+    } catch (...) {}
+    return std::nullopt;
+  };
+
+  int opCol = -1, nameCol = -1, startsCol = -1, eRowsCol = -1, aRowsCol = -1;
+  struct Frame { int indent; LivePlanNode node; };
+  std::vector<Frame> stack;
+  auto flushTop = [&]() {
+    auto finished = std::move(stack.back().node);
+    stack.pop_back();
+    if (stack.empty()) out.roots.push_back(std::move(finished));
+    else stack.back().node.children.push_back(std::move(finished));
+  };
+
+  std::istringstream iss{std::string(explainText)};
+  std::string line;
+  while (std::getline(iss, line)) {
+    const auto cells = splitCells(line);
+    if (cells.size() < 4) continue;
+    if (opCol < 0) {
+      for (std::size_t i = 0; i < cells.size(); ++i) {
+        const std::string h = toLowerCopy(trimView(cells[i]));
+        if (h == "operation") opCol = int(i);
+        else if (h == "name") nameCol = int(i);
+        else if (h == "starts") startsCol = int(i);
+        else if (h == "e-rows" || h == "rows") eRowsCol = int(i);
+        else if (h == "a-rows") aRowsCol = int(i);
+      }
+      continue;
+    }
+    if (opCol >= int(cells.size())) continue;
+    const auto rawOp = cells[std::size_t(opCol)];
+    int indent = 0;
+    while (indent < int(rawOp.size()) && std::isspace(static_cast<unsigned char>(rawOp[indent])))
+      ++indent;
+    const auto opTrim = trimView(rawOp);
+    if (opTrim.empty()) continue;
+
+    LivePlanNode node;
+    node.nodeType = std::string(opTrim);
+    const std::string lOp = toLowerCopy(opTrim);
+    const std::string objName = (nameCol >= 0 && nameCol < int(cells.size()))
+                                    ? std::string(trimView(cells[std::size_t(nameCol)]))
+                                    : std::string{};
+    if (lOp.find("table access full") != std::string::npos || lOp.find("cscan") != std::string::npos) {
+      node.sequentialScan = true;
+      node.relation = objName;
+    } else if (lOp.find("index") != std::string::npos) {
+      node.usesIndex = true;
+      node.indexName = objName;
+    } else if (lOp.find("table access by index") != std::string::npos) {
+      node.usesIndex = true;
+      node.relation = objName;
+    } else if (lOp.find("hash join") != std::string::npos) {
+      node.nodeType = "Hash Join";
+    } else if (lOp.find("nested loops") != std::string::npos) {
+      node.nodeType = "Nested Loop";
+    } else if (lOp.find("merge join") != std::string::npos) {
+      node.nodeType = "Merge Join";
+    }
+    if (eRowsCol >= 0 && eRowsCol < int(cells.size())) {
+      if (const auto er = parseAbbrev(cells[std::size_t(eRowsCol)])) node.estimatedRows = *er;
+    }
+    if (aRowsCol >= 0 && aRowsCol < int(cells.size())) {
+      if (const auto ar = parseAbbrev(cells[std::size_t(aRowsCol)])) {
+        double starts = 1.0;
+        if (startsCol >= 0 && startsCol < int(cells.size())) {
+          if (const auto st = parseAbbrev(cells[std::size_t(startsCol)])) starts = std::max(1.0, *st);
+        }
+        node.actualRows = (*ar) * starts;
+        out.analyzeData = true;
+      }
+    }
+    while (!stack.empty() && stack.back().indent >= indent) flushTop();
+    stack.push_back({indent, std::move(node)});
+  }
+  while (!stack.empty()) flushTop();
   out.parsed = !out.roots.empty();
 }
 
@@ -530,6 +737,20 @@ LiveExplainPlan parseLiveExplain(compiler::Dialect dialect, std::string_view exp
         return plan;
       }
     }
+  }
+
+  if (trimmed.find("Operation") != std::string_view::npos &&
+      trimmed.find('|') != std::string_view::npos) {
+    parseDbmsXplan(trimmed, plan);
+    if (plan.parsed) return plan;
+  }
+
+  if (trimmed.rfind("-> ", 0) == 0 &&
+      (trimmed.find("actual time=") != std::string_view::npos ||
+       trimmed.find("Table scan on ") != std::string_view::npos ||
+       trimmed.find("Index lookup on ") != std::string_view::npos)) {
+    parseMysqlTreeExplainAnalyze(trimmed, plan);
+    if (plan.parsed) return plan;
   }
 
   if (dialect == compiler::Dialect::SQLite) {
