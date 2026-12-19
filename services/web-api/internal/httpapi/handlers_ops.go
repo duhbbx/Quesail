@@ -14,7 +14,35 @@ import (
 	"github.com/quesail/quesail/services/web-api/internal/rbac"
 	"github.com/quesail/quesail/services/web-api/internal/recording"
 	"github.com/quesail/quesail/services/web-api/internal/sshguard"
+	"github.com/quesail/quesail/services/web-api/internal/worker"
 )
+
+func formatInspectReportDTO(rep db.InspectReport, assetNameByID map[string]string) map[string]any {
+	var parsed worker.HealthInspectResult
+	if len(rep.ReportJSON) > 0 {
+		_ = json.Unmarshal(rep.ReportJSON, &parsed)
+	}
+	findings := parsed.Findings
+	if findings == nil {
+		findings = []worker.InspectionFinding{}
+	}
+	summaryTxt := firstString(rep.SummaryTxt, parsed.Summary)
+	assetName := firstString(assetNameByID[rep.AssetID], parsed.ConnectionName)
+	return map[string]any{
+		"id":          rep.ID,
+		"assetId":     rep.AssetID,
+		"assetName":   assetName,
+		"driver":      parsed.Driver,
+		"scheduleId":  rep.ScheduleID,
+		"score":       rep.Score,
+		"summary":     summaryTxt,
+		"summaryTxt":  summaryTxt,
+		"findings":    findings,
+		"report":      rep.ReportJSON,
+		"triggeredBy": rep.TriggeredBy,
+		"capturedMs":  rep.CapturedMs,
+	}
+}
 
 func (s *Server) handleListInspectSchedules(w http.ResponseWriter, r *http.Request) {
 	items, err := s.store.ListInspectSchedules(r.Context(), false)
@@ -59,7 +87,9 @@ func (s *Server) handleRunInspection(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "inspection_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"report": rep})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"report": formatInspectReportDTO(rep, map[string]string{asset.ID: asset.AssetName}),
+	})
 }
 
 func (s *Server) handleListInspectReports(w http.ResponseWriter, r *http.Request) {
@@ -69,7 +99,17 @@ func (s *Server) handleListInspectReports(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	assetNames := map[string]string{}
+	if assets, err := s.store.ListAssets(r.Context(), nil, ""); err == nil {
+		for _, a := range assets {
+			assetNames[a.ID] = a.AssetName
+		}
+	}
+	out := make([]map[string]any, 0, len(items))
+	for _, rep := range items {
+		out = append(out, formatInspectReportDTO(rep, assetNames))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
 }
 
 func (s *Server) handleSlowSQL(w http.ResponseWriter, r *http.Request) {
@@ -83,6 +123,9 @@ func (s *Server) handleSlowSQL(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "slow_sql_failed", err.Error())
 		return
+	}
+	if res.Entries == nil {
+		res.Entries = []worker.SlowSQLEntry{}
 	}
 	writeJSON(w, http.StatusOK, res)
 }

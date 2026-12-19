@@ -1,52 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import {
-  Alert,
-  Button,
-  Card,
-  Col,
-  Descriptions,
-  Drawer,
-  Form,
-  Input,
-  Modal,
-  Progress,
-  Row,
-  Segmented,
-  Select,
-  Space,
-  Statistic,
-  Switch,
-  Table,
-  Tabs,
-  Tag,
-  Typography,
-  message
-} from 'antd';
-import {
-  BulbOutlined,
-  CopyOutlined,
-  DownloadOutlined,
-  FileSearchOutlined,
-  PlusOutlined,
-  ReloadOutlined,
-  RocketOutlined,
-  SearchOutlined,
-  StopOutlined,
-  ThunderboltOutlined
-} from '@ant-design/icons';
+import { Alert, Button, Card, Col, Descriptions, Drawer, Empty, Form, Input, Modal, Progress, Row, Segmented, Select, Space, Statistic, Switch, Table, Tabs, Tag, Typography, message } from 'antd';
+import { BulbOutlined, CopyOutlined, DownloadOutlined, FileSearchOutlined, PlusOutlined, ReloadOutlined, RocketOutlined, SearchOutlined, StopOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { api } from '../api/client';
 import { useApp } from '../contexts/AppContext';
 import { useI18n } from '../i18n';
-import type {
-  DbMonitorSnapshot,
-  InspectionFinding,
-  InspectionReport,
-  InspectionSchedule,
-  SlowSqlEntry
-} from '../types/api';
+import type { AssetItem, DbMonitorSnapshot, InspectionFinding, InspectionReport, InspectionSchedule, SlowSqlEntry } from '../types/api';
 import { ProdWatermarkGuard } from '../components/ProdWatermarkGuard';
 import { AssetSelect } from '../components/AssetSelect';
 import { EnvBadge } from '../components/EnvBadge';
+import { showErrorModal } from '../components/ErrorDialog';
 import { CodeMirrorEditor } from '../components/CodeMirrorEditor';
 import { SchemaDriftPanel } from '../components/diagnostics/SchemaDriftPanel';
 import { DataArchivePanel } from '../components/diagnostics/DataArchivePanel';
@@ -56,13 +18,56 @@ import { AIOpsAttributionPanel } from '../components/diagnostics/AIOpsAttributio
 import { TraceWaterfallPanel } from '../components/diagnostics/TraceWaterfallPanel';
 import { StabilityGuardPanel } from '../components/diagnostics/StabilityGuardPanel';
 
-const CATEGORY_LABEL: Record<InspectionFinding['category'], string> = {
+const CATEGORY_LABEL: Record<string, string> = {
   configuration: '参数配置',
   performance: '查询性能',
   locks_sessions: '锁与会话',
   storage_bloat: '存储与膨胀',
   security_compliance: '安全合规'
 };
+
+function normalizeInspectionReport(raw: unknown, assets: AssetItem[]): InspectionReport {
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const nested = (obj.report && typeof obj.report === 'object' ? obj.report : {}) as Record<string, unknown>;
+  const rawFindings = Array.isArray(obj.findings)
+    ? obj.findings
+    : Array.isArray(nested.findings)
+      ? nested.findings
+      : [];
+  const assetId = String(obj.assetId ?? nested.connectionId ?? '');
+  const matched = assets.find((a) => a.id === assetId);
+  const summaryTxt = String(obj.summaryTxt ?? obj.summary ?? nested.summary ?? '');
+  const assetName = String(obj.assetName ?? nested.connectionName ?? matched?.assetName ?? '');
+  return {
+    id: String(obj.id ?? ''),
+    assetId,
+    assetName: assetName || undefined,
+    driver: obj.driver ? String(obj.driver) : nested.driver ? String(nested.driver) : matched?.driverKey,
+    scheduleId: (obj.scheduleId as string | null | undefined) ?? null,
+    score: Number(obj.score ?? nested.score ?? 0) || 0,
+    summaryTxt,
+    findings: rawFindings as InspectionFinding[],
+    triggeredBy: String(obj.triggeredBy ?? ''),
+    capturedMs: Number(obj.capturedMs ?? Date.now()) || Date.now()
+  };
+}
+
+function normalizeMonitorSnapshot(raw: unknown): DbMonitorSnapshot {
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const m = (obj.metrics && typeof obj.metrics === 'object' ? obj.metrics : {}) as Record<string, unknown>;
+  return {
+    metrics: {
+      activeConnections: Number(m.activeConnections ?? 0) || 0,
+      activeQueries: Number(m.activeQueries ?? 0) || 0,
+      qpsEstimate: Number(m.qpsEstimate ?? 0) || 0,
+      bufferHitRatio: Number(m.bufferHitRatio ?? 0) || 0,
+      blockedSessions: Number(m.blockedSessions ?? 0) || 0,
+      capturedAtUtcMs: Number(m.capturedAtUtcMs ?? Date.now()) || Date.now()
+    },
+    sessions: Array.isArray(obj.sessions) ? (obj.sessions as DbMonitorSnapshot['sessions']) : [],
+    lockEdges: Array.isArray(obj.lockEdges) ? (obj.lockEdges as DbMonitorSnapshot['lockEdges']) : []
+  };
+}
 
 export const DiagnosticsPage: React.FC = () => {
   const { assets, activeAssetId, setActiveAssetId, themeSpec, openTicketModal, hasCapability } = useApp();
@@ -98,19 +103,28 @@ export const DiagnosticsPage: React.FC = () => {
   } | null>(null);
 
   const loadAll = async () => {
-    const [repRes, schedRes] = await Promise.all([
+    const [repRes, schedRes] = await Promise.allSettled([
       api.listInspectionReports(),
       api.listInspectionSchedules()
     ]);
-    setReports(repRes.items);
-    setSchedules(schedRes.items);
+    if (repRes.status === 'fulfilled') {
+      const items = Array.isArray(repRes.value?.items) ? repRes.value.items : [];
+      setReports(items.map((r) => normalizeInspectionReport(r, dbAssets)));
+    }
+    if (schedRes.status === 'fulfilled') {
+      setSchedules(Array.isArray(schedRes.value?.items) ? schedRes.value.items : []);
+    }
     if (selectedAsset) {
-      const [slowRes, monRes] = await Promise.all([
+      const [slowRes, monRes] = await Promise.allSettled([
         api.listSlowSql(selectedAsset.id),
         api.getDbMonitor(selectedAsset.id)
       ]);
-      setSlowList(slowRes.entries);
-      setMonitor(monRes);
+      if (slowRes.status === 'fulfilled') {
+        setSlowList(Array.isArray(slowRes.value?.entries) ? slowRes.value.entries : []);
+      }
+      if (monRes.status === 'fulfilled') {
+        setMonitor(normalizeMonitorSnapshot(monRes.value));
+      }
     }
   };
 
@@ -124,7 +138,9 @@ export const DiagnosticsPage: React.FC = () => {
     setRefreshingMonitor(true);
     try {
       const monRes = await api.getDbMonitor(selectedAsset.id);
-      setMonitor(monRes);
+      setMonitor(normalizeMonitorSnapshot(monRes));
+    } catch (err) {
+      showErrorModal({ key: 'diag-monitor-refresh', title: '刷新实时监控失败', error: err, asset: selectedAsset });
     } finally {
       setRefreshingMonitor(false);
     }
@@ -135,7 +151,7 @@ export const DiagnosticsPage: React.FC = () => {
     const timer = window.setInterval(() => {
       void api
         .getDbMonitor(selectedAsset.id)
-        .then((monRes) => setMonitor(monRes))
+        .then((monRes) => setMonitor(normalizeMonitorSnapshot(monRes)))
         .catch(() => {
           // ignore transient poll errors
         });
@@ -174,14 +190,21 @@ export const DiagnosticsPage: React.FC = () => {
     () => reports.find((r) => !selectedAsset || r.assetId === selectedAsset.id) || reports[0] || null,
     [reports, selectedAsset]
   );
+  const latestFindings = useMemo(
+    () => (Array.isArray(latestReport?.findings) ? latestReport.findings : []),
+    [latestReport]
+  );
 
   const handleRunInspect = async () => {
     if (!selectedAsset) return;
     setRunningInspect(true);
     try {
-      const rep = await api.runInspection(selectedAsset.id);
+      const rep = normalizeInspectionReport(await api.runInspection(selectedAsset.id), dbAssets);
       message.success(`健康巡检完成，评分 ${rep.score}/100`);
+      setReports((prev) => [rep, ...prev.filter((x) => x.id !== rep.id)]);
       await loadAll();
+    } catch (err) {
+      showErrorModal({ key: 'diag-inspect-run', title: '执行健康巡检失败', error: err, asset: selectedAsset });
     } finally {
       setRunningInspect(false);
     }
@@ -212,8 +235,8 @@ export const DiagnosticsPage: React.FC = () => {
       `- 采集时间: ${new Date(latestReport.capturedMs).toISOString()}`,
       '',
       '## 巡检发现明细',
-      ...latestReport.findings.map(
-        (f) => `### [${f.severity.toUpperCase()}] (${CATEGORY_LABEL[f.category]}) ${f.title}\n- 详情: ${f.detail}\n- 建议: ${f.recommendation}\n`
+      ...latestFindings.map(
+        (f) => `### [${(f.severity || 'info').toUpperCase()}] (${CATEGORY_LABEL[f.category] || f.category || '其他'}) ${f.title}\n- 详情: ${f.detail}\n- 建议: ${f.recommendation}\n`
       )
     ].join('\n');
     const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
@@ -278,7 +301,7 @@ export const DiagnosticsPage: React.FC = () => {
             {
               key: 'health',
               label: t('diagnostics.tabHealth'),
-              children: latestReport && (
+              children: latestReport ? (
                 <Space direction="vertical" style={{ width: '100%' }} size={12}>
                   <Row gutter={12}>
                     <Col xs={24} md={7}>
@@ -304,8 +327,8 @@ export const DiagnosticsPage: React.FC = () => {
                     <Col xs={24} md={17}>
                       <Card size="small" title="五维巡检分布与历史评分趋势" style={{ height: '100%' }}>
                         <Space wrap size={10} style={{ marginBottom: 12 }}>
-                          {(Object.keys(CATEGORY_LABEL) as Array<InspectionFinding['category']>).map((cat) => {
-                            const items = latestReport.findings.filter((f) => f.category === cat);
+                          {Object.keys(CATEGORY_LABEL).map((cat) => {
+                            const items = latestFindings.filter((f) => f.category === cat);
                             const hasWarn = items.some((f) => f.severity !== 'info');
                             return (
                               <Tag key={cat} color={hasWarn ? 'orange' : 'green'} style={{ padding: '4px 10px' }}>
@@ -335,16 +358,16 @@ export const DiagnosticsPage: React.FC = () => {
 
                   <Card size="small" title="五大维度巡检明细">
                     <Table
-                      rowKey={(r) => `${r.category}-${r.title}`}
+                      rowKey={(r, idx) => `${r.category || 'other'}-${r.title || 'item'}-${idx ?? 0}`}
                       size="small"
                       pagination={false}
-                      dataSource={latestReport.findings}
+                      dataSource={latestFindings}
                       columns={[
                         {
                           title: '维度',
                           dataIndex: 'category',
                           width: 120,
-                          render: (c: InspectionFinding['category']) => <Tag>{CATEGORY_LABEL[c]}</Tag>
+                          render: (c: string) => <Tag>{CATEGORY_LABEL[c] || c || '其他'}</Tag>
                         },
                         {
                           title: '级别',
@@ -352,7 +375,7 @@ export const DiagnosticsPage: React.FC = () => {
                           width: 100,
                           render: (s: string) => (
                             <Tag color={s === 'critical' ? 'red' : s === 'warning' ? 'orange' : 'blue'}>
-                              {s.toUpperCase()}
+                              {(s || 'info').toUpperCase()}
                             </Tag>
                           )
                         },
@@ -364,6 +387,10 @@ export const DiagnosticsPage: React.FC = () => {
                     />
                   </Card>
                 </Space>
+              ) : (
+                <Card size="small">
+                  <Empty description="暂无健康巡检报告，点击右上角「立即巡检」开始采集" />
+                </Card>
               )
             },
             {

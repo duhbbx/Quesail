@@ -64,14 +64,16 @@ export const LockTopologyPanel: React.FC<LockTopologyPanelProps> = ({
     if (!monitor) {
       return { nodes: [] as LockNodeItem[], edges: [] as Array<{ from: string; to: string; lockMode: string }>, hasCycle: false };
     }
-    const byId = new Map(monitor.sessions.map((s) => [s.sessionId, s]));
+    const sessions = Array.isArray(monitor.sessions) ? monitor.sessions : [];
+    const lockEdges = Array.isArray(monitor.lockEdges) ? monitor.lockEdges : [];
+    const byId = new Map(sessions.map((s) => [s.sessionId, s]));
     const blockerOf = new Map<string, string>();
     const lockModeOf = new Map<string, string>();
 
-    monitor.sessions.forEach((s) => {
+    sessions.forEach((s) => {
       if (s.blockingSessionId) blockerOf.set(s.sessionId, s.blockingSessionId);
     });
-    monitor.lockEdges.forEach((e) => {
+    lockEdges.forEach((e) => {
       blockerOf.set(e.waitingSessionId, e.blockingSessionId);
       lockModeOf.set(e.waitingSessionId, e.lockMode);
     });
