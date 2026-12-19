@@ -253,7 +253,7 @@ export const AiComposerBox: React.FC<AiComposerBoxProps> = ({
             <Tooltip title={asset ? `${asset.assetName} (${asset.driverKey})${contextScopeText ? ` · ${contextScopeText}` : ''}` : '未选择连接'}>
               <span
                 className="qs-ai-context-btn"
-                style={{ maxWidth: 165, overflow: 'hidden', textOverflow: 'ellipsis', cursor: 'default' }}
+                style={{ maxWidth: 140, flexShrink: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', cursor: 'default' }}
               >
                 {asset ? <DbDriverIcon driverKey={asset.driverKey} assetKind={asset.assetKind} size={13} /> : <DatabaseOutlined style={{ fontSize: 12 }} />}
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -342,7 +342,7 @@ export const AiComposerBox: React.FC<AiComposerBoxProps> = ({
               size="small"
               variant="borderless"
               popupMatchSelectWidth={false}
-              style={{ minWidth: 108, maxWidth: 145 }}
+              style={{ minWidth: 96, maxWidth: 130 }}
               value={operation}
               onChange={onChangeOperation}
               options={OPERATION_OPTIONS}
@@ -356,7 +356,7 @@ export const AiComposerBox: React.FC<AiComposerBoxProps> = ({
                 variant="borderless"
                 showSearch
                 popupMatchSelectWidth={false}
-                style={{ maxWidth: 148 }}
+                style={{ maxWidth: 132 }}
                 value={selectedModelId || undefined}
                 onChange={onChangeModelId}
                 filterOption={(input, option) =>

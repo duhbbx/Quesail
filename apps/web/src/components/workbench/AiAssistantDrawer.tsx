@@ -1,12 +1,16 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Button, Collapse, Form, Input, InputNumber, Select, Space, Tag, Tooltip, Typography, message } from 'antd';
+import { Button, Collapse, Dropdown, Form, Input, InputNumber, Popover, Space, Tag, Tooltip, Typography, message } from 'antd';
+import type { MenuProps } from 'antd';
 import {
   ClearOutlined,
   CloseOutlined,
   CodeOutlined,
+  CompressOutlined,
   DeleteOutlined,
   DiffOutlined,
+  ExpandOutlined,
+  HistoryOutlined,
   PlusOutlined,
   RobotOutlined,
   SafetyCertificateOutlined,
@@ -58,6 +62,8 @@ interface AiAssistantDrawerProps {
   currentSql: string;
   schemaSummary: string;
   pendingAction?: AiPendingAction | null;
+  expanded?: boolean;
+  onToggleExpand?: () => void;
   onInsertSql: (sql: string) => void;
   onOpenInNewTab: (sql: string, title?: string) => void;
   onCreateTicket?: (sql: string, title?: string) => void;
@@ -72,6 +78,8 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   currentSql,
   schemaSummary,
   pendingAction,
+  expanded = false,
+  onToggleExpand,
   onInsertSql,
   onOpenInNewTab,
   onCreateTicket
@@ -114,6 +122,13 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   const lastActionIdRef = useRef<number | null>(null);
   const messagesRef = useRef<ChatMsg[]>(messages);
   messagesRef.current = messages;
+  const chatListRef = useRef<HTMLDivElement | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+
+  useEffect(() => {
+    const el = chatListRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [messages, loading]);
 
   const availableTables = React.useMemo(() => {
     const names: string[] = [];
@@ -360,6 +375,67 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   const canConfigure =
     canConfigureFromApi ?? (hasCapability('settings:manage') || hasCapability('ai:configure'));
 
+  const activeSessionTitle = sessions.find((s) => s.id === activeSessionId)?.title;
+  const settingsMenuItems: MenuProps['items'] = canConfigure
+    ? [
+        { key: 'admin-models', icon: <SettingOutlined />, label: '后台管理模型', onClick: () => navigate('/admin', { state: { tab: 'ai-models' } }) },
+        { key: 'quick-config', icon: <CodeOutlined />, label: '快速配置模型', onClick: () => setShowConfig((s) => !s) }
+      ]
+    : [{ key: 'readonly-info', disabled: true, label: '模型配置仅管理员可用' }];
+
+  const historyPopoverContent = (
+    <div style={{ width: 270, maxHeight: 300, overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <Typography.Text strong style={{ fontSize: 12, marginBottom: 2 }}>历史会话</Typography.Text>
+      {sessions.length === 0 ? (
+        <Typography.Text type="secondary" style={{ fontSize: 12, padding: '8px 0' }}>暂无保存的会话记录</Typography.Text>
+      ) : (
+        sessions.map((s) => (
+          <div
+            key={s.id}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 6,
+              padding: '5px 8px',
+              borderRadius: 6,
+              cursor: 'pointer',
+              background: s.id === activeSessionId ? c.accentSoft : 'transparent',
+              border: `1px solid ${s.id === activeSessionId ? c.accentBorder : 'transparent'}`
+            }}
+            onClick={() => {
+              setActiveSessionId(s.id);
+              const restored = Array.isArray(s.messages) ? (s.messages as ChatMsg[]) : [];
+              setMessages([INITIAL_WELCOME, ...restored]);
+              setHistoryOpen(false);
+            }}
+          >
+            <Typography.Text ellipsis style={{ fontSize: 12, flex: 1, minWidth: 0 }}>{s.title}</Typography.Text>
+            <button
+              type="button"
+              className="qs-ai-icon-btn"
+              style={{ width: 22, height: 22, flexShrink: 0 }}
+              title="删除此会话"
+              onClick={(e) => {
+                e.stopPropagation();
+                void (async () => {
+                  await aiMcpApi.deleteSession(s.id);
+                  if (activeSessionId === s.id) {
+                    setActiveSessionId('');
+                    setMessages([INITIAL_WELCOME]);
+                  }
+                  void refreshSessions();
+                })();
+              }}
+            >
+              <DeleteOutlined style={{ fontSize: 12, color: c.danger }} />
+            </button>
+          </div>
+        ))
+      )}
+    </div>
+  );
+
   return (
     <div
       style={{
@@ -373,12 +449,13 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
         borderLeft: `1px solid ${c.borderSubtle}`
       }}
     >
+      {/* Sleek Single-Row Desktop-Style Header */}
       <div
         style={{
           height: 38,
-          padding: '0 10px',
+          padding: '0 8px 0 12px',
           borderBottom: `1px solid ${c.borderSubtle}`,
-          background: c.bgSubtle,
+          background: c.bgPanelHeader,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
@@ -386,32 +463,77 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
           flexShrink: 0
         }}
       >
-        <Space size={6} style={{ minWidth: 0 }}>
-          <RobotOutlined style={{ color: c.accent }} />
-          <span style={{ fontWeight: 600, fontSize: 13, color: c.textPrimary }}>AI SQL 助手</span>
-          <Tag style={{ margin: 0, fontSize: 10.5 }}>{providerName}</Tag>
-        </Space>
-        <Space size={4} style={{ flexShrink: 0 }}>
-          {canConfigure ? (
-            <>
-              <Button size="small" onClick={() => navigate('/admin', { state: { tab: 'ai-models' } })}>
-                后台管理模型
-              </Button>
-              <Button size="small" icon={<SettingOutlined />} onClick={() => setShowConfig((s) => !s)}>
-                快速配置
-              </Button>
-            </>
-          ) : (
-            <Tag style={{ margin: 0 }}>仅管理员可配置</Tag>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 0, overflow: 'hidden' }}>
+          <RobotOutlined style={{ color: c.accent, fontSize: 14, flexShrink: 0 }} />
+          <span
+            title={activeSessionTitle || 'AI 助手'}
+            style={{
+              fontWeight: 600,
+              fontSize: 13,
+              color: c.textPrimary,
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis'
+            }}
+          >
+            {activeSessionTitle || 'AI 助手'}
+          </span>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+          <Tooltip title="新对话">
+            <button
+              type="button"
+              className="qs-ai-icon-btn"
+              onClick={() => {
+                setActiveSessionId('');
+                setMessages([INITIAL_WELCOME]);
+              }}
+            >
+              <PlusOutlined style={{ fontSize: 13 }} />
+            </button>
+          </Tooltip>
+          <Popover
+            trigger="click"
+            placement="bottomRight"
+            open={historyOpen}
+            onOpenChange={(v) => {
+              setHistoryOpen(v);
+              if (v) void refreshSessions();
+            }}
+            content={historyPopoverContent}
+          >
+            <Tooltip title="历史会话">
+              <button type="button" className="qs-ai-icon-btn">
+                <HistoryOutlined style={{ fontSize: 13 }} />
+              </button>
+            </Tooltip>
+          </Popover>
+          <Tooltip title="清空对话">
+            <button type="button" className="qs-ai-icon-btn" onClick={() => setMessages([INITIAL_WELCOME])}>
+              <ClearOutlined style={{ fontSize: 13 }} />
+            </button>
+          </Tooltip>
+          {onToggleExpand && (
+            <Tooltip title={expanded ? '恢复默认宽度' : '展开对话区域'}>
+              <button type="button" className="qs-ai-icon-btn" onClick={onToggleExpand}>
+                {expanded ? <CompressOutlined style={{ fontSize: 13 }} /> : <ExpandOutlined style={{ fontSize: 13 }} />}
+              </button>
+            </Tooltip>
           )}
-          <Button
-            size="small"
-            type="text"
-            icon={<CloseOutlined />}
-            onClick={onClose}
-            title="收起 AI 助手"
-          />
-        </Space>
+          <Dropdown menu={{ items: settingsMenuItems }} trigger={['click']} placement="bottomRight">
+            <Tooltip title="AI 设置">
+              <button type="button" className="qs-ai-icon-btn">
+                <SettingOutlined style={{ fontSize: 13 }} />
+              </button>
+            </Tooltip>
+          </Dropdown>
+          <Tooltip title="收起 AI 助手">
+            <button type="button" className="qs-ai-icon-btn" onClick={onClose}>
+              <CloseOutlined style={{ fontSize: 12 }} />
+            </button>
+          </Tooltip>
+        </div>
       </div>
 
       <div
@@ -420,64 +542,11 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
           minHeight: 0,
           display: 'flex',
           flexDirection: 'column',
-          gap: 10,
-          padding: '10px 12px',
+          gap: 8,
+          padding: '8px 10px 6px',
           overflow: 'hidden'
         }}
       >
-        {/* Session Selector */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-          <Select
-            size="small"
-            allowClear
-            style={{ flex: 1, minWidth: 0 }}
-            placeholder="历史会话（自动保存）"
-            value={activeSessionId || undefined}
-            onChange={(sid) => {
-              if (!sid) {
-                setActiveSessionId('');
-                setMessages([INITIAL_WELCOME]);
-                return;
-              }
-              const found = sessions.find((s) => s.id === sid);
-              if (found) {
-                setActiveSessionId(found.id);
-                const restored = Array.isArray(found.messages) ? (found.messages as ChatMsg[]) : [];
-                setMessages([INITIAL_WELCOME, ...restored]);
-              }
-            }}
-            options={sessions.map((s) => ({ value: s.id, label: s.title }))}
-          />
-          <Button
-            size="small"
-            icon={<PlusOutlined />}
-            title="新建会话"
-            onClick={() => {
-              setActiveSessionId('');
-              setMessages([INITIAL_WELCOME]);
-            }}
-          />
-          <Button
-            size="small"
-            icon={<ClearOutlined />}
-            title="清空对话"
-            onClick={() => setMessages([INITIAL_WELCOME])}
-          />
-          {activeSessionId && (
-            <Button
-              size="small"
-              danger
-              icon={<DeleteOutlined />}
-              title="删除当前会话"
-              onClick={async () => {
-                await aiMcpApi.deleteSession(activeSessionId);
-                setActiveSessionId('');
-                setMessages([INITIAL_WELCOME]);
-                void refreshSessions();
-              }}
-            />
-          )}
-        </div>
         {canConfigure && showConfig && (
           <div
             style={{
@@ -517,12 +586,13 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
         )}
 
         {/* Chat History */}
-        <div style={{ flex: 1, minHeight: 0, overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div ref={chatListRef} style={{ flex: 1, minHeight: 0, overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 8, paddingRight: 2 }}>
           {messages.map((m) => (
             <div
               key={m.id}
               style={{
-                padding: 10,
+                padding: '8px 10px',
+                borderRadius: 8,
                 border: `1px solid ${m.role === 'user' ? c.accentBorder : c.borderSubtle}`,
                 background: m.role === 'user' ? c.accentSoft : c.bgSubtle
               }}
