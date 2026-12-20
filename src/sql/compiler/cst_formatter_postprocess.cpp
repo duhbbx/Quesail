@@ -39,7 +39,7 @@ int parseDirectiveComment(std::string_view commentText) {
   const std::size_t pos = low.find(tag);
   if (pos == std::string_view::npos)
     return 0;
-  std::string_view rest = low.substr(pos + tag.size());
+  std::string_view rest = std::string_view(low).substr(pos + tag.size());
   while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t'))
     rest.remove_prefix(1);
   if (rest.size() >= 3 && rest.substr(0, 3) == "off") {
@@ -641,11 +641,10 @@ void applyTrailingCommentAlignment(std::vector<std::string> &lines) {
 bool updateFormatDirectiveState(const GreenNode &stmtNode,
                                 bool &enabledInOut,
                                 bool &sawDirectiveInStmt) {
-  const bool startedEnabled = enabledInOut;
   bool disabledAny = false;
   sawDirectiveInStmt = false;
   collectDirectiveTokens(stmtNode, enabledInOut, disabledAny, sawDirectiveInStmt);
-  return !startedEnabled || disabledAny;
+  return disabledAny || !enabledInOut;
 }
 
 std::string applyKeywordCase(std::string_view text, compiler::KeywordCase kc) {

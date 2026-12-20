@@ -100,17 +100,23 @@ CstFormatResult formatSqlCstPreservingTriviaImpl(Dialect dialect,
           res.error = "Formatting cancelled or timed out";
           return res;
         }
-        if (!seg.hasMalformedLex) {
-          const auto sub = formatSqlCstPreservingTriviaImpl(
-              dialect, seg.text, segStyle, options, useCache, depth + 1);
-          if (sub.ok && !sub.sql.empty()) {
-            segChunks.push_back(sub.sql);
-            res.formattedStatements += sub.formattedStatements;
-            res.bestEffortFormattedStatements += sub.bestEffortFormattedStatements;
-            res.verbatimErrorStatements += sub.verbatimErrorStatements;
-            res.preservedComments += sub.preservedComments;
-            continue;
+        if (seg.hasMalformedLex) {
+          std::string verbatim = trimOuterWhitespacePreservingComments(seg.text);
+          if (!verbatim.empty()) {
+            segChunks.push_back(std::move(verbatim));
+            ++res.verbatimErrorStatements;
           }
+          continue;
+        }
+        const auto sub = formatSqlCstPreservingTriviaImpl(
+            dialect, seg.text, segStyle, options, useCache, depth + 1);
+        if (sub.ok && !sub.sql.empty()) {
+          segChunks.push_back(sub.sql);
+          res.formattedStatements += sub.formattedStatements;
+          res.bestEffortFormattedStatements += sub.bestEffortFormattedStatements;
+          res.verbatimErrorStatements += sub.verbatimErrorStatements;
+          res.preservedComments += sub.preservedComments;
+          continue;
         }
         const auto rec = cst_recovery::formatBestEffortResilient(
             dialect, seg.text, segStyle, options, eol);
@@ -156,6 +162,13 @@ CstFormatResult formatSqlCstPreservingTriviaImpl(Dialect dialect,
     res.error = "Failed to build SQL CST";
     return res;
   }
+  const bool hasLexError = std::any_of(
+      parsed.diagnostics.begin(), parsed.diagnostics.end(),
+      [](const compiler::Diagnostic &d) { return d.code == compiler::DiagnosticCode::LexicalError; });
+  if (hasLexError && !options.bestEffortOnSyntaxError) {
+    res.error = "Lexical error in SQL";
+    return res;
+  }
 
   std::vector<const GreenNode *> statements;
   std::vector<const GreenToken *> eofTokens;
@@ -169,6 +182,24 @@ CstFormatResult formatSqlCstPreservingTriviaImpl(Dialect dialect,
       if (tk && tk->kind == SyntaxKind::EndOfFile) {
         eofTokens.push_back(tk.get());
       }
+    }
+  }
+
+  if (hasLexError) {
+    const bool hasErrorStmt = std::any_of(statements.begin(), statements.end(),
+        [](const GreenNode *s) { return containsErrorNodeOrFlag(*s); });
+    if (!hasErrorStmt || parsed.green->toText() != source) {
+      if (const auto rec = cst_recovery::formatBestEffortResilient(
+              dialect, source, style, options, eol);
+          rec.ok && !rec.sql.empty()) {
+        res.ok = true;
+        res.sql = rec.sql;
+        res.bestEffortFormattedStatements = 1;
+        res.formattedStatements = 1;
+        return res;
+      }
+      res.error = "Lexical error in SQL";
+      return res;
     }
   }
 

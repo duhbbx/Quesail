@@ -792,8 +792,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
     const bool hasLexError = std::any_of(diagnostics.begin(), diagnostics.end(), [](const Diagnostic &d) {
       return d.code == DiagnosticCode::LexicalError;
     });
-    if (!procedural && ((!usesScriptContext() && (!c || !c->syntaxValid)) ||
-                        (usesScriptContext() && hasLexError))) {
+    if (!procedural && hasLexError) {
       std::optional<quesail::MetadataCatalog> isoCatalog;
       if (usableCatalog) isoCatalog.emplace(snapshot, related);
       const NameResolutionContext isoScope{database.toStdString(), schema.toStdString(), dialect, {}};

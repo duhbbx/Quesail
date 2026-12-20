@@ -5,6 +5,9 @@
 #include "quesail/sql/cst/formatter.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
 #include <algorithm>
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <cassert>
 #include <iostream>
 #include <string>

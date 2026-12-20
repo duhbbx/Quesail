@@ -345,7 +345,8 @@ private:
 
   const ExternalSymbol *oracleCollectionReceiver(const std::vector<std::string> &name,
                                                   std::vector<std::string> &receiver) {
-    if (c.dialect != Dialect::Oracle || c.options.extension != SqlExtension::None ||
+    if (c.dialect != Dialect::Oracle ||
+        (c.options.extension != SqlExtension::None && c.options.extension != SqlExtension::Dameng) ||
         name.size() < 2 || name.size() > 3 ||
         (!names.localScope && names.locals.empty())) return nullptr;
     receiver.assign(name.begin(), std::prev(name.end()));

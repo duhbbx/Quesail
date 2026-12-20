@@ -34,7 +34,7 @@ bool isSqlKeywordUpper(std::string_view up) {
       "DATABASE",  "DECLARE",    "DEFAULT",   "DELETE",    "DESC",       "DISTINCT",
       "DO",        "DROP",       "ELSE",      "ELSIF",     "END",        "ENGINE",
       "ESCAPE",    "EXCEPT",     "EXCEPTION", "EXEC",      "EXECUTE",    "EXISTS",
-      "EXPLAIN",   "FALSE",      "FETCH",     "FILTER",    "FIRST",      "FOR",
+      "EXPLAIN",   "FALSE",      "FETCH",     "FILTER",    "FIRST",      "FOLLOWING", "FOR",
       "FOREIGN",   "FROM",       "FULL",      "FUNCTION",  "GLOBAL",     "GRANT",
       "GROUP",     "HAVING",     "IF",        "ILIKE",     "IMMEDIATE",  "IN",
       "INCREMENT", "INDEX",      "INNER",     "INSERT",    "INTERSECT",  "INTO",
@@ -43,7 +43,7 @@ bool isSqlKeywordUpper(std::string_view up) {
       "MAXVALUE",  "MERGE",      "MINVALUE",  "NATURAL",   "NEXT",       "NOCYCLE",
       "NOT",       "NULL",       "NULLIF",    "NULLS",     "OFFSET",     "ON",
       "ONLY",      "OPEN",       "OR",        "ORDER",     "ORGANIZATION","OUTER",
-      "OUTPUT",    "OVER",       "PARTITION", "PERCENT",   "PRIMARY",    "PRIOR",
+      "OUTPUT",    "OVER",       "PARTITION", "PERCENT",   "PRECEDING",  "PRIMARY",    "PRIOR",
       "PROCEDURE", "PROPERTIES", "QUALIFY",   "RAISE",     "RANGE",      "RECURSIVE",
       "REFERENCES","REPLACE",    "RETURNING", "RETURNS",   "RIGHT",      "ROLLBACK",
       "ROW",       "ROW_FORMAT", "ROWS",      "SCHEMA",    "SELECT",     "SEQUENCE",
@@ -194,7 +194,7 @@ std::string formatWordCase(std::string_view text,
   if (isTy) {
     const auto dc = style.dataTypeCase != compiler::KeywordCase::Preserve
                         ? style.dataTypeCase
-                        : (isKw ? style.keywordCase : compiler::KeywordCase::Preserve);
+                        : style.keywordCase;
     return fmt_post::applyKeywordCase(text, dc);
   }
   if (isKw) return fmt_post::applyKeywordCase(text, style.keywordCase);

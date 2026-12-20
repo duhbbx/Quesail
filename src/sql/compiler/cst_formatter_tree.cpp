@@ -4,7 +4,6 @@
 #include "cst_formatter_tokens.hpp"
 #include <algorithm>
 #include <cctype>
-#include <unordered_map>
 
 namespace quesail::sql::cst::fmt_tree {
 namespace {
@@ -185,10 +184,6 @@ public:
         iw_(static_cast<int>(std::clamp<unsigned>(style.indentWidth, 1, 16))),
         ciw_(static_cast<int>(std::clamp<unsigned>(style.continuationIndentWidth, 0, 16))) {
     collectPreorderTokens(stmtNode);
-    tokenIndex_.reserve(tokens_.size());
-    for (std::size_t i = 0; i < tokens_.size(); ++i) {
-      tokenIndex_[tokens_[i]] = i;
-    }
     detectStatementRole();
   }
 
@@ -231,6 +226,7 @@ private:
     SyntaxKind listKind = SyntaxKind::ErrorNode;
     std::optional<ListLayout> listLayout;
     bool insideOverWindow = false;
+    bool insideJoinClause = false;
     bool insideSubquery = false;
     bool insideValuesClause = false;
     bool insideTypeMod = false;
@@ -290,6 +286,13 @@ private:
     if (!tokens_.empty() && tokens_[0]->tokenKind == TokenKind::Word &&
         fmt_tokens::upperAscii(tokens_[0]->text) == "MERGE") {
       isMergeStmt_ = true;
+    }
+    if (tokens_.size() >= 2 &&
+        tokens_[0]->tokenKind == TokenKind::Word &&
+        tokens_[1]->tokenKind == TokenKind::Word &&
+        fmt_tokens::upperAscii(tokens_[0]->text) == "ALTER" &&
+        fmt_tokens::upperAscii(tokens_[1]->text) == "TABLE") {
+      isAlterTable_ = true;
     }
     if (!tokens_.empty() && tokens_[0]->tokenKind == TokenKind::Word &&
         fmt_tokens::upperAscii(tokens_[0]->text) == "CREATE" &&
@@ -463,20 +466,48 @@ private:
       betweenPending_ = false;
   }
 
+  std::size_t peekTokenIndex(const GreenToken *tok) const {
+    if (cursor_ < tokens_.size() && tokens_[cursor_] == tok) return cursor_;
+    for (std::size_t i = cursor_; i < tokens_.size(); ++i) {
+      if (tokens_[i] == tok) return i;
+    }
+    return tokens_.size();
+  }
+
   void emitRawToken(const GreenToken *tok,
                     int targetIndent,
                     bool forceBreakBefore,
                     bool forceSoftBreakBefore = false,
                     bool allowSpaceAfterPrev = true) {
     if (!tok || tok->kind == SyntaxKind::EndOfFile) return;
-    const auto it = tokenIndex_.find(tok);
-    if (it == tokenIndex_.end()) return;
-    const std::size_t idx = it->second;
+    const std::size_t idx = peekTokenIndex(tok);
+    if (idx >= tokens_.size()) return;
+    cursor_ = idx + 1;
     const std::string up = wordUpper(idx);
 
     const bool hadLeadingComment = emitLeadingComments(idx);
 
     if (idx > 0) {
+      if (forceBreakBefore && isRoutine() && style_.routineMaxEmptyLines > 0 &&
+          tokens_[idx - 1]->kind == SyntaxKind::Semicolon) {
+        auto countLineBreaks = [](const std::vector<GreenTrivia> &trivia) {
+          unsigned n = 0;
+          for (const auto &tr : trivia) {
+            if (tr.kind != SyntaxKind::NewlineTrivia) continue;
+            for (std::size_t k = 0; k < tr.text.size(); ++k) {
+              if (tr.text[k] == '\n') ++n;
+              else if (tr.text[k] == '\r' && (k + 1 >= tr.text.size() || tr.text[k + 1] != '\n')) ++n;
+            }
+          }
+          return n;
+        };
+        const unsigned nlCount = countLineBreaks(tokens_[idx - 1]->trailingTrivia) +
+                                 countLineBreaks(tokens_[idx]->leadingTrivia);
+        if (nlCount >= 2) {
+          const unsigned blanks = std::min<unsigned>(nlCount - 1, style_.routineMaxEmptyLines);
+          for (unsigned b = 0; b < blanks; ++b) docs_.push_back(arena_.hardLine());
+        }
+      }
       if (forceBreakBefore) {
         pendingBreak_ = false;
         pendingBreakIndent_ = 0;
@@ -517,7 +548,7 @@ private:
         !betweenPending_ && (up == "AND" || up == "OR") &&
         (parenDepth_ == 0 || style_.breakBooleanGroups)) {
       pendingBreak_ = true;
-      pendingBreakIndent_ = targetIndent;
+      pendingBreakIndent_ = targetIndent + ciw_;
     }
 
     // Handle ClauseBodyStyle::NewLineIndented
@@ -590,9 +621,8 @@ private:
 
   void formatTokenInScope(const GreenToken *tok, Scope &scope) {
     if (!tok || tok->kind == SyntaxKind::EndOfFile) return;
-    const auto it = tokenIndex_.find(tok);
-    if (it == tokenIndex_.end()) return;
-    const std::size_t idx = it->second;
+    const std::size_t idx = peekTokenIndex(tok);
+    if (idx >= tokens_.size()) return;
     const std::string up = wordUpper(idx);
     const std::string prevUp = prevWordUpper(idx);
     const std::string nextUp = nextWordUpper(idx);
@@ -605,13 +635,13 @@ private:
     int ind = scope.indent;
     consumePendingBreak(doBreak, ind);
 
-    // Handle trailing blank lines after set operators (UNION ALL / INTERSECT / EXCEPT)
-    if (afterSetOpBreak_ && style_.blankLinesAroundSetOperator > 0) {
-      afterSetOpBreak_ = false;
-      for (unsigned b = 0; b < style_.blankLinesAroundSetOperator; ++b)
-        docs_.push_back(arena_.hardLine());
+    if (hasProceduralRoot_ && parenDepth_ == 0 && idx > 0 &&
+        (up == "BEGIN" || up == "DECLARE" || up == "EXCEPTION" ||
+         up == "ELSIF" || (up == "ELSE" && unwrappedCaseDepth_ == 0 && blockDepth_ > 0) ||
+         (up == "END" && unwrappedCaseDepth_ == 0 && blockDepth_ > 0))) {
       doBreak = true;
-      ind = scope.indent;
+      if (up == "END" && blockDepth_ > 0) --blockDepth_;
+      ind = std::max(0, blockDepth_ - (up == "ELSIF" || up == "ELSE" ? 1 : 0)) * iw_;
     }
 
     if (up == "VALUES" && parenDepth_ == 0) sawValuesKw_ = true;
@@ -624,6 +654,11 @@ private:
         if (*scope.listLayout == ListLayout::Vertical) { doBreak = true; ind = scope.indent; }
         else { doSoftBreak = true; ind = scope.indent; }
       }
+    } else if (isAlterTable_ && parenDepth_ == 0 && !scope.listLayout && isComma &&
+               style_.ddlColumns == ListLayout::Vertical &&
+               style_.commaPosition == CommaPosition::Leading) {
+      doBreak = true;
+      ind = scope.indent + iw_;
     }
 
     // IN (...) list wrapping
@@ -656,7 +691,7 @@ private:
         doBreak = true;
         if (isMergeStmt_ && parenDepth_ == 0 && (up == "SET" || up == "VALUES"))
           ind = scope.indent + iw_;
-        else if (style_.indentJoin && isJoinStartWord(up, prevUp, nextUp))
+        else if (style_.indentJoin && !scope.insideJoinClause && isJoinStartWord(up, prevUp, nextUp))
           ind = scope.indent + iw_;
         else
           ind = scope.indent;
@@ -666,20 +701,13 @@ private:
         ind = scope.indent + iw_;
       } else if (style_.breakBeforeJoinOn && up == "ON" && sawJoinSinceFrom_ && !scope.insideOverWindow) {
         doBreak = true;
-        ind = scope.indent + ciw_;
+        ind = (scope.insideJoinClause && style_.indentJoin) ? scope.indent : scope.indent + ciw_;
       } else if (style_.breakBeforeBooleanOperators &&
                  style_.booleanOperatorPosition == BooleanOperatorPosition::Leading &&
                  !betweenPending_ && (up == "AND" || up == "OR") && prevUp != "WHEN" &&
                  (parenDepth_ == 0 || style_.breakBooleanGroups)) {
         doBreak = true;
         ind = scope.indent + ciw_;
-      } else if (hasProceduralRoot_ && parenDepth_ == 0 &&
-                 (up == "BEGIN" || up == "DECLARE" || up == "EXCEPTION" ||
-                  up == "ELSIF" || (up == "ELSE" && unwrappedCaseDepth_ == 0 && blockDepth_ > 0) ||
-                  (up == "END" && unwrappedCaseDepth_ == 0 && blockDepth_ > 0))) {
-        doBreak = true;
-        if (up == "END" && blockDepth_ > 0) --blockDepth_;
-        ind = std::max(0, blockDepth_ - (up == "ELSIF" || up == "ELSE" ? 1 : 0)) * iw_;
       } else if (scope.insideOverWindow && style_.breakWindowClauses &&
                  (((up == "PARTITION" || up == "ORDER") && nextUp == "BY") ||
                   up == "ROWS" || up == "RANGE" || up == "GROUPS")) {
@@ -699,6 +727,15 @@ private:
     emitRawToken(tok, ind, doBreak, doSoftBreak);
 
     // Post-token state updates for trailing-comma lists & procedural blocks
+    if (afterSetOpBreak_) {
+      afterSetOpBreak_ = false;
+      if (up == "ALL" || up == "DISTINCT") {
+        for (unsigned b = 0; b < style_.blankLinesAroundSetOperator; ++b)
+          docs_.push_back(arena_.hardLine());
+        pendingBreak_ = true;
+        pendingBreakIndent_ = scope.indent;
+      }
+    }
     if (isSetOp && style_.blankLinesAroundSetOperator > 0) {
       if (nextUp == "ALL" || nextUp == "DISTINCT") afterSetOpBreak_ = true;
       else {
@@ -723,6 +760,11 @@ private:
       } else if (*scope.listLayout == ListLayout::Fit) {
         pushSoftBreak(scope.indent);
       }
+    } else if (isAlterTable_ && parenDepth_ == 0 && !scope.listLayout && isComma &&
+               style_.ddlColumns == ListLayout::Vertical &&
+               style_.commaPosition != CommaPosition::Leading) {
+      pendingBreak_ = true;
+      pendingBreakIndent_ = scope.indent + iw_;
     }
     if (hasProceduralRoot_ && parenDepth_ == 0) {
       if (up == "DECLARE") inDeclare_ = true;
@@ -753,8 +795,12 @@ private:
   }
 
   void formatCaseExpression(const GreenNode &node, int enclosingIndent) {
-    // Discard an outer '(' break (e.g. COUNT(CASE ... END)) so WHEN doesn't break after itself.
+    // Discard an outer '(' break (e.g. COUNT(CASE ... END)) so WHEN doesn't break after itself,
+    // while keeping comma/list breaks (e.g. SELECT ..., CASE ... END).
+    const bool afterOpenParen = cursor_ > 0 && fmt_tokens::isOpenParen(tokens_[cursor_ - 1]->text);
     const bool hadOuterBreak = pendingBreak_;
+    const bool breakBeforeCase = hadOuterBreak && !afterOpenParen;
+    const int breakCaseIndent = pendingBreakIndent_;
     pendingBreak_ = false;
     pendingBreakIndent_ = 0;
     const int caseBase = (atLineStart_ || hadOuterBreak) ? enclosingIndent : currentLineIndent_;
@@ -776,7 +822,8 @@ private:
         } else if (up == "END") {
           emitRawToken(tk.get(), caseBase, indentBranches);
         } else if (!seenFirstWhenOrElse) {
-          emitRawToken(tk.get(), hdrScope.indent, false);
+          emitRawToken(tk.get(), breakBeforeCase && up == "CASE" ? breakCaseIndent : hdrScope.indent,
+                       breakBeforeCase && up == "CASE");
         } else {
           formatTokenInScope(tk.get(), branchScope);
         }
@@ -853,8 +900,12 @@ private:
     const bool singleArgCase =
         node.kind == SyntaxKind::ArgumentList && m.hasCase && !hasTopLevelComma &&
         !m.hasComment && !m.hasSubquery;
-    const bool breakParens =
-        !isTypeMod && !singleArgCase && eff == ListLayout::Vertical && m.tokenCount > 2;
+    const bool breakOpen =
+        !isTypeMod && !singleArgCase && m.tokenCount > 2 &&
+        (eff == ListLayout::Vertical || style_.breakAfterOpeningParen);
+    const bool breakClose =
+        !isTypeMod && !singleArgCase && m.tokenCount > 2 &&
+        (eff == ListLayout::Vertical || style_.breakBeforeClosingParen);
     const int itemIndent = singleArgCase ? baseIndent : baseIndent + iw_;
     Scope listScope;
     listScope.indent = itemIndent;
@@ -874,12 +925,12 @@ private:
           pendingBreak_ = false;
           pendingBreakIndent_ = 0;
           emitRawToken(tk.get(), openIndent, openBreak);
-          if (breakParens) {
+          if (breakOpen) {
             pendingBreak_ = true;
             pendingBreakIndent_ = itemIndent;
           }
         } else if (fmt_tokens::isCloseParen(tk->text)) {
-          emitRawToken(tk.get(), baseIndent, breakParens);
+          emitRawToken(tk.get(), baseIndent, breakClose);
         } else if (tk->text == "," && !isTypeMod) {
           const bool leadBreak = (style_.commaPosition == CommaPosition::Leading && eff == ListLayout::Vertical);
           emitRawToken(tk.get(), itemIndent, leadBreak);
@@ -1094,6 +1145,7 @@ private:
     case SyntaxKind::JoinClause: {
       Scope sc;
       sc.indent = style_.indentJoin ? baseIndent + iw_ : baseIndent;
+      sc.insideJoinClause = true;
       formatChildren(node, sc);
       return;
     }
@@ -1123,9 +1175,8 @@ private:
         }
       }
       if (firstTok && style_.inListItemsPerLine > 0) {
-        const auto it = tokenIndex_.find(firstTok);
-        if (it != tokenIndex_.end() && it->second > 0 &&
-            prevWordUpper(it->second) == "IN") {
+        const std::size_t idx = peekTokenIndex(firstTok);
+        if (idx > 0 && idx < tokens_.size() && prevWordUpper(idx) == "IN") {
           sc.insideInList = true;
           sc.inListLimit = style_.inListItemsPerLine;
         }
@@ -1246,11 +1297,12 @@ private:
   int ciw_ = 4;
 
   std::vector<const GreenToken *> tokens_;
-  std::unordered_map<const GreenToken *, std::size_t> tokenIndex_;
+  std::size_t cursor_ = 0;
   std::vector<int> docs_;
 
   bool hasAnyComment_ = false;
   bool isCreateDdl_ = false;
+  bool isAlterTable_ = false;
   bool isRoutineStmt_ = false;
   bool isWithCteStmt_ = false;
   bool isMergeStmt_ = false;

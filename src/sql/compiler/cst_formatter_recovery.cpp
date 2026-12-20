@@ -955,6 +955,22 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
         doBreak = true;
         ind = 0;
       }
+    } else if (atLineStart && i > 0) {
+      if (style.breakBeforeBooleanOperators &&
+          style.booleanOperatorPosition == compiler::BooleanOperatorPosition::Leading &&
+          parenDepth == 0 && !betweenPending && !isCreateOrReplace &&
+          tok.kind == RecKind::Word && (up == "AND" || up == "OR")) {
+        doBreak = true;
+        ind = curProcIndent() + ciw;
+      } else if (style.breakBeforeJoinOn && parenDepth == 0 && tok.kind == RecKind::Word &&
+                 up == "ON" && sawJoin) {
+        doBreak = true;
+        ind = curProcIndent() + ciw;
+      } else if (style.indentCaseBranches && caseDepth > 0 && tok.kind == RecKind::Word &&
+                 (up == "WHEN" || up == "ELSE" || up == "END")) {
+        doBreak = true;
+        ind = (parenDepth + caseDepth + (up == "END" ? 0 : 1)) * iw;
+      }
     }
 
     if (doBreak) {

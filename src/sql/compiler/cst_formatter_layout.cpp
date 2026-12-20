@@ -933,7 +933,12 @@ public:
           state.depth = parens.size();
           statementStart = true;
         } else {
-          newLine(0, style.blankLinesBetweenStatements);
+          const auto nextCode = nextCodeToken(i + 1);
+          const bool followedBySlashOrGo = nextCode < tokens.size() &&
+              ((pt.formatsOracleSlashTerminator && tokens[nextCode].symbol("/")) ||
+               (pt.formatsSqlServerBatchGo && tokens[nextCode].kind == TokenKind::Word && tokens[nextCode].up == "GO") ||
+               (tokens[nextCode].gaussProcedureBoundary && tokens[nextCode].symbol("/")));
+          newLine(0, followedBySlashOrGo ? 0u : style.blankLinesBetweenStatements);
           state = {};
           routine = routineHeader = routineBodyOpened = false;
           statementStart = true;
@@ -1383,7 +1388,9 @@ public:
         newLine(top() ? state.base + style.continuationIndentWidth
                       : currentBodyIndent());
       if (style.columnLimit &&
-          (parens.empty() || parens.back().kind != ParenKind::TypeModifier) &&
+          (parens.empty() ||
+           (parens.back().kind != ParenKind::TypeModifier &&
+            !(parens.back().kind == ParenKind::Arguments && !parens.back().multiline))) &&
           out.column + width(t.raw, style.tabWidth) + 1 > style.columnLimit &&
           i && (tokens[i - 1].symbol(",") || t.is("AND") || t.is("OR")))
         newLine(state.base + style.continuationIndentWidth);
