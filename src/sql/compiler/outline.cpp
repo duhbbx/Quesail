@@ -1,5 +1,6 @@
 #include "doris_signature.hpp"
 #include "olap_explain.hpp"
+#include "outline_internal.hpp"
 #include "sqlserver_alter_index.hpp"
 #include "quesail/sql/compiler/outline.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
@@ -13,97 +14,14 @@
 
 namespace quesail::sql::compiler {
 namespace {
-using Node = SqlOutlineNode;
+using namespace outline_detail;
 using Kind = ProceduralKind;
-
-SourceRange shifted(SourceRange range, std::size_t offset) {
-  return {range.begin + offset, range.end + offset};
-}
-
-std::string joinedName(const std::vector<std::string> &parts) {
-  std::string name;
-  for (const auto &part : parts) {
-    if (!name.empty()) name += '.';
-    name += part;
-  }
-  return name;
-}
 
 std::string nameOf(const ASTContext &ast, const QualifiedName &parts) {
   std::vector<std::string> names;
   for (const auto &part : parts) names.push_back(ast.identifier(part.identifier));
   return joinedName(names);
 }
-
-std::string withName(std::string label, const std::string &name) {
-  if (!name.empty()) label += " " + name;
-  return label;
-}
-
-class OutlineBuilder {
-public:
-  Dialect dialect;
-  const std::string &source;
-  const LanguageOptions &options;
-  SqlOutline result;
-  std::size_t used = 0;
-
-  bool stopped() const { return options.shouldStop && options.shouldStop(); }
-  bool room(std::size_t depth = 0) {
-    if (used < options.limits.nodes && depth < options.limits.nesting && !stopped())
-      return true;
-    result.truncated = true;
-    return false;
-  }
-
-  Node *add(std::vector<Node> &nodes, std::string label, SourceRange range,
-            std::size_t depth = 0, bool recovered = false) {
-    if (range.begin >= range.end || range.end > source.size() || !room(depth))
-      return nullptr;
-    ++used;
-    if (label.size() > 320) {
-      std::size_t end = 320;
-      while (end > 0 && (static_cast<unsigned char>(label[end]) & 0xc0) == 0x80) --end;
-      label.resize(end);
-      label += "...";
-    }
-    result.partial |= recovered;
-    nodes.push_back({std::move(label), range, {}, recovered});
-    return &nodes.back();
-  }
-
-  std::string excerpt(SourceRange range, std::size_t limit = 90) const {
-    if (range.begin >= range.end || range.end > source.size()) return {};
-    std::string label;
-    bool space = false;
-    for (auto i = range.begin; i < range.end; ++i) {
-      const auto ch = static_cast<unsigned char>(source[i]);
-      if (std::isspace(ch)) {
-        space = !label.empty();
-      } else {
-        if (label.size() >= limit && (ch & 0xc0) != 0x80) {
-          label += "...";
-          break;
-        }
-        if (space) label += ' ';
-        label += static_cast<char>(ch);
-        space = false;
-      }
-    }
-    return label;
-  }
-
-  SourceRange throughSemicolon(SourceRange range) const {
-    auto end = range.end;
-    while (end < source.size() && (source[end] == ' ' || source[end] == '\t' || source[end] == '\r'))
-      ++end;
-    if (end < source.size() && source[end] == ';') range.end = end + 1;
-    return range;
-  }
-
-  void syntax(Node &, const Compilation &, const Statement &, std::size_t offset,
-              std::size_t depth, std::size_t outerLocks = 0);
-};
 
 const char *constraintLabel(ConstraintKind kind) {
   switch (kind) {
@@ -115,8 +33,10 @@ const char *constraintLabel(ConstraintKind kind) {
   return "CONSTRAINT";
 }
 
-void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Statement &sql,
-                            std::size_t shift, std::size_t depth, std::size_t outerLocks) {
+} // namespace
+
+void outline_detail::OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Statement &sql,
+                                            std::size_t shift, std::size_t depth, std::size_t outerLocks) {
   if (!room(depth)) return;
   const auto &ast = parsed.ast;
   auto child = [&](std::string label, SourceRange range) {
@@ -609,6 +529,8 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
                    [](const auto &a, const auto &b) { return a.range.begin < b.range.begin; });
 }
 
+namespace {
+
 std::unique_ptr<Compilation> syntaxOnly(Dialect dialect, std::string input,
                                         const LanguageOptions &options) {
   auto parsed = std::make_unique<Compilation>(dialect, std::move(input), options, "<outline>");
@@ -946,415 +868,12 @@ bool addRoutine(OutlineBuilder &out, const RoutineAst &ast, std::size_t offset,
   return true;
 }
 
-bool aheadIn(const std::vector<Token> &tokens, std::size_t from, std::size_t limit,
-             std::initializer_list<std::string_view> targets,
-             std::initializer_list<std::string_view> stops,
-             const OutlineBuilder *out = nullptr) {
-  std::size_t parens = 0, cases = 0;
-  for (auto i = from; i < limit && (!out || !out->stopped()); ++i) {
-    const auto &tk = tokens[i];
-    const auto t = tk.kind == TokenKind::Word ? asciiUpper(tk.value)
-                   : tk.kind == TokenKind::Symbol ? tk.value : std::string{};
-    if (!parens && !cases) {
-      if (std::find(targets.begin(), targets.end(), t) != targets.end()) return true;
-      if (std::find(stops.begin(), stops.end(), t) != stops.end()) return false;
-    }
-    if (t == "(") ++parens;
-    else if (t == ")" && parens) --parens;
-    else if (t == "CASE") ++cases;
-    else if (t == "END" && cases) --cases;
-  }
-  return false;
-}
-
-// A bounded structural parser for procedural dialects the compiler does not
-// yet lower, and for documents being edited. It recovers navigation ranges
-// without treating recovered SQL as valid input for execution or conversion.
-class ProceduralOutline {
-  OutlineBuilder &out_;
-  const std::vector<Token> &tokens_;
-  std::size_t at_;
-  std::size_t limit_;
-
-  std::string word(std::size_t offset = 0) const {
-    if (at_ + offset >= limit_) return {};
-    const auto &t = tokens_[at_ + offset];
-    if (t.kind == TokenKind::Word) return asciiUpper(t.value);
-    return t.kind == TokenKind::Symbol ? t.value : std::string{};
-  }
-
-  bool nameAt(std::size_t offset = 0) const {
-    if (at_ + offset >= limit_) return false;
-    const auto kind = tokens_[at_ + offset].kind;
-    return kind == TokenKind::Identifier || kind == TokenKind::Word;
-  }
-
-  std::string qualified() {
-    if (!nameAt()) return {};
-    auto name = tokens_[at_++].value;
-    while (word() == "." && nameAt(1)) {
-      ++at_;
-      name += "." + tokens_[at_++].value;
-    }
-    return name;
-  }
-
-  bool oneOf(std::initializer_list<std::string_view> choices) const {
-    const auto token = word();
-    return std::find(choices.begin(), choices.end(), token) != choices.end();
-  }
-
-  bool eat(std::string_view value) {
-    if (word() != value) return false;
-    ++at_;
-    return true;
-  }
-
-  SourceRange span(std::size_t begin) const {
-    if (begin >= at_) return {};
-    return {tokens_[begin].range.begin, tokens_[at_ - 1].range.end};
-  }
-
-  bool separatorAtEnd() const {
-    const auto &token = tokens_[at_ - 1];
-    return token.kind == TokenKind::Symbol && token.value == ";";
-  }
-
-  // CASE expressions and parentheses can contain words that look like
-  // procedural delimiters. Only consider stops at the outer SQL level.
-  void seek(std::initializer_list<std::string_view> stops) {
-    std::size_t parentheses = 0, cases = 0;
-    while (at_ < limit_ && !out_.stopped()) {
-      const auto t = word();
-      if (!parentheses && !cases &&
-          std::find(stops.begin(), stops.end(), t) != stops.end()) return;
-      if (t == "(") ++parentheses;
-      else if (t == ")" && parentheses) --parentheses;
-      else if (t == "CASE") ++cases;
-      else if (t == "END" && cases) --cases;
-      ++at_;
-    }
-  }
-
-  void item(std::vector<Node> &nodes, std::size_t begin, std::string label,
-            std::size_t depth, std::vector<Node> children = {}) {
-    auto range = span(begin);
-    if (begin < at_ && separatorAtEnd() && out_.source[range.end - 1] != ';')
-      range.end = at_ - begin > 1 ? tokens_[at_ - 2].range.end : range.begin;
-    if (label.empty()) label = out_.excerpt(range);
-    if (auto *entry = out_.add(nodes, std::move(label), range, depth, true))
-      entry->children = std::move(children);
-  }
-
-  void list(std::vector<Node> &nodes, std::size_t depth,
-            std::initializer_list<std::string_view> stops) {
-    while (at_ < limit_ && !oneOf(stops) && out_.room(depth)) {
-      const auto start = at_;
-      if (!eat(";")) statement(nodes, depth, stops);
-      if (start == at_) return;
-    }
-  }
-
-  void end(std::string_view tag = {}, bool package = false) {
-    if (!eat("END")) return;
-    if (!tag.empty()) {
-      eat(tag);
-      if ((out_.dialect == Dialect::Oracle || out_.dialect == Dialect::PostgreSQL || isMySqlDialect(out_.dialect)) &&
-          nameAt() && word(1) == ";") ++at_;
-    }
-    else if (package && nameAt()) {
-      auto next=at_+1;
-      while(next+1<limit_ && tokens_[next].value=="." &&
-            (tokens_[next+1].kind==TokenKind::Identifier || tokens_[next+1].kind==TokenKind::Word))next+=2;
-      if(next<limit_ && tokens_[next].value==";")at_=next;
-    }
-    else if ((out_.dialect == Dialect::Oracle || out_.dialect == Dialect::PostgreSQL || isMySqlDialect(out_.dialect)) &&
-             nameAt() && word(1) == ";") ++at_;
-    eat(";");
-  }
-
-  void handler(std::vector<Node> &nodes, std::size_t depth) {
-    const auto start = at_++;
-    seek({"THEN", "WHEN", "END"});
-    const auto label = out_.excerpt(span(start));
-    std::vector<Node> children;
-    if (eat("THEN")) list(children, depth + 1, {"WHEN", "ELSE", "END"});
-    item(nodes, start, label, depth, std::move(children));
-  }
-
-  void block(std::vector<Node> &nodes, std::size_t depth, bool package = false) {
-    const auto start = at_++;
-    const bool attempt = out_.dialect == Dialect::SQLServer && eat("TRY");
-    std::vector<Node> children;
-    list(children, depth + 1, {"EXCEPTION", "END"});
-    if (eat("EXCEPTION")) {
-      const auto handlers = at_ - 1;
-      std::vector<Node> branches;
-      while (word() == "WHEN" && out_.room(depth + 2)) handler(branches, depth + 2);
-      item(children, handlers, "EXCEPTION", depth + 1, std::move(branches));
-    }
-    end(attempt ? "TRY" : "", package);
-    if (attempt && word() == "BEGIN" && word(1) == "CATCH") {
-      const auto catchStart = at_;
-      at_ += 2;
-      std::vector<Node> branch;
-      list(branch, depth + 2, {"END"});
-      end("CATCH");
-      item(children, catchStart, "CATCH", depth + 1, std::move(branch));
-    }
-    item(nodes, start, attempt ? "TRY … CATCH" : "BEGIN … END", depth, std::move(children));
-  }
-
-  void conditional(std::vector<Node> &nodes, std::size_t depth) {
-    const auto start = at_++;
-    const bool tsql = out_.dialect == Dialect::SQLServer;
-    if (tsql)
-      seek({"BEGIN", "SELECT", "INSERT", "UPDATE", "DELETE", "SET", "PRINT",
-            "EXEC", "EXECUTE", "RETURN", "THROW", ";"});
-    else
-      seek({"THEN", ";"});
-    const auto title = out_.excerpt(span(start));
-    std::vector<Node> children;
-    if (tsql && at_ < limit_ && !oneOf({";", "END", "ELSE"}))
-      statement(children, depth + 1);
-    else if (eat("THEN"))
-      list(children, depth + 1, {"ELSIF", "ELSEIF", "ELSE", "END"});
-    while (oneOf({"ELSIF", "ELSEIF", "ELSE"}) && out_.room(depth + 1)) {
-      const auto branch = at_;
-      const bool fallback = eat("ELSE");
-      if (!fallback) {
-        ++at_;
-        seek({"THEN", ";", "END"});
-      }
-      const auto label = out_.excerpt(span(branch));
-      std::vector<Node> body;
-      if (tsql) statement(body, depth + 2);
-      else if (fallback || eat("THEN"))
-        list(body, depth + 2, {"ELSIF", "ELSEIF", "ELSE", "END"});
-      item(children, branch, label, depth + 1, std::move(body));
-    }
-    if (!tsql) end("IF");
-    eat(";");
-    item(nodes, start, title, depth, std::move(children));
-  }
-
-  void loop(std::vector<Node> &nodes, std::size_t depth) {
-    const auto start = at_;
-    const auto type = word();
-    ++at_;
-    if (type != "LOOP" && type != "REPEAT") seek({"LOOP", "DO", "BEGIN", ";"});
-    const auto title = out_.excerpt(span(start));
-    std::vector<Node> children;
-    if (word() == "BEGIN" && out_.room(depth + 1)) block(children, depth + 1);
-    else if (eat("LOOP") || eat("DO") || type == "LOOP" || type == "REPEAT") {
-      list(children, depth + 1, {"UNTIL", "END"});
-      if (eat("UNTIL")) seek({"END"});
-      end(type == "REPEAT" ? "REPEAT" : word(1) == "WHILE" ? "WHILE" : "LOOP");
-    }
-    eat(";");
-    item(nodes, start, title, depth, std::move(children));
-  }
-
-  void declaration(std::vector<Node> &nodes, std::size_t depth) {
-    const auto start = at_;
-    if (word() == "DECLARE" && word(2) == "HANDLER") {
-      at_ += 3;
-      seek({"BEGIN", "SET", "SELECT", "INSERT", "UPDATE", "DELETE", "SIGNAL", "RESIGNAL", "CALL", ";"});
-      const auto label = out_.excerpt(span(start));
-      std::vector<Node> body;
-      if (word() != ";" && out_.room(depth + 1)) statement(body, depth + 1);
-      eat(";");
-      item(nodes, start, label, depth, std::move(body));
-      return;
-    }
-    seek({";", "BEGIN", "END"});
-    eat(";");
-    item(nodes, start, {}, depth);
-  }
-
-  void member(std::vector<Node> &nodes, std::size_t depth) {
-    const auto start = at_;
-    const auto kind = word();
-    ++at_;
-    const auto name = qualified();
-    seek({"AS", "IS", ";", "END"});
-    if (!eat("AS") && !eat("IS")) {
-      eat(";");
-      item(nodes, start, withName(kind, name), depth);
-      return;
-    }
-    std::vector<Node> children;
-    item(children, start, "HEADER", depth + 1);
-    declarations(children, depth + 1);
-    if (word() == "BEGIN" && out_.room(depth + 1)) block(children, depth + 1);
-    item(nodes, start, withName(kind, name), depth, std::move(children));
-  }
-
-  void declarations(std::vector<Node> &nodes, std::size_t depth) {
-    while (at_ < limit_ && !oneOf({"BEGIN", "END"}) && out_.room(depth)) {
-      const auto start = at_;
-      if (oneOf({"PROCEDURE", "FUNCTION"})) member(nodes, depth);
-      else declaration(nodes, depth);
-      if (at_ == start) return;
-    }
-  }
-
-public:
-  ProceduralOutline(OutlineBuilder &out, const std::vector<Token> &tokens,
-                    std::size_t begin, std::size_t end)
-      : out_(out), tokens_(tokens), at_(begin), limit_(end) {}
-
-  std::size_t position() const { return at_; }
-
-  void statement(std::vector<Node> &nodes, std::size_t depth,
-                 std::initializer_list<std::string_view> stops = {}) {
-    if (!out_.room(depth)) return;
-    const auto start = at_;
-    if (word() == "<" && word(1) == "<" && nameAt(2) && word(3) == ">" && word(4) == ">" && at_ + 5 < limit_) {
-      const auto n = word(5);
-      if (n == "BEGIN" || n == "FOR" || n == "WHILE" || n == "LOOP" || n == "REPEAT") at_ += 5;
-    }
-    if (word() == "BEGIN") block(nodes, depth);
-    else if (word() == "IF") conditional(nodes, depth);
-    else if (oneOf({"FOR", "WHILE", "LOOP", "REPEAT"})) loop(nodes, depth);
-    else if (word() == "DECLARE" && isMySqlDialect(out_.dialect)) declaration(nodes, depth);
-    else if (eat("CASE")) {
-      seek({"WHEN", ";", "END"});
-      std::vector<Node> children;
-      while (word() == "WHEN" && out_.room(depth + 1)) handler(children, depth + 1);
-      if (eat("ELSE")) {
-        const auto branch = at_ - 1;
-        std::vector<Node> otherwise;
-        list(otherwise, depth + 2, {"END"});
-        item(children, branch, "ELSE", depth + 1, std::move(otherwise));
-      }
-      end("CASE");
-      item(nodes, start, "CASE", depth, std::move(children));
-    } else {
-      const auto head = word();
-      const bool kw = head == "EXIT" || head == "CONTINUE" || head == "MERGE";
-      const bool ws = !kw && std::find(stops.begin(), stops.end(), "WHEN") != stops.end();
-      const bool us = std::find(stops.begin(), stops.end(), "UNTIL") != stops.end();
-      if (head == "MERGE") seek({";", "END", "EXCEPTION"});
-      else if (ws && us) seek({";", "END", "ELSE", "ELSIF", "ELSEIF", "EXCEPTION", "WHEN", "UNTIL"});
-      else if (ws) seek({";", "END", "ELSE", "ELSIF", "ELSEIF", "EXCEPTION", "WHEN"});
-      else if (us) seek({";", "END", "ELSE", "ELSIF", "ELSEIF", "EXCEPTION", "UNTIL"});
-      else seek({";", "END", "ELSE", "ELSIF", "ELSEIF", "EXCEPTION"});
-      if (at_ == start && at_ < limit_) { ++at_; seek({";", "END"}); }
-      eat(";");
-      item(nodes, start, {}, depth);
-    }
-  }
-
-  std::size_t definition(std::size_t start, const std::string &verb, std::string kind) {
-    ++at_; // The object type.
-    if (kind == "PACKAGE" && eat("BODY")) kind += " BODY";
-    if (eat("IF")) {
-      eat("NOT");
-      eat("EXISTS");
-    }
-    const auto name = qualified();
-    std::vector<Node> children;
-    if (verb == "DROP") {
-      seek({";"});
-      eat(";");
-    } else if (kind == "PACKAGE" || kind == "PACKAGE BODY") {
-      seek({"AS", "IS", ";"});
-      if (eat("AS") || eat("IS")) {
-        item(children, start, "HEADER", 1);
-        const bool firebird = out_.dialect == Dialect::Firebird && eat("BEGIN");
-        declarations(children, 1);
-        if (!firebird && word() == "BEGIN") block(children, 1, true);
-        else end({}, true);
-      } else eat(";");
-    } else if (kind == "TRIGGER") {
-      if (isMySqlDialect(out_.dialect)) {
-        seek({"FOR", ";"});
-        if (eat("FOR") && eat("EACH") && eat("ROW")) {
-          if (eat("FOLLOWS") || eat("PRECEDES")) qualified();
-          item(children, start, "HEADER", 1);
-          statement(children, 1);
-        }
-      } else if (out_.dialect == Dialect::PostgreSQL) {
-        seek({"EXECUTE", ";"});
-        item(children, start, "HEADER", 1);
-        const auto action = at_;
-        seek({";"});
-        eat(";");
-        item(children, action, {}, 1);
-      } else {
-        seek({"DECLARE", "BEGIN", "AS", ";"});
-        if (eat("AS") || oneOf({"DECLARE", "BEGIN"})) {
-          item(children, start, "HEADER", 1);
-          eat("DECLARE");
-          if (out_.dialect == Dialect::SQLServer) list(children, 1, {});
-          else {
-            if (out_.dialect == Dialect::Oracle && word() != "BEGIN") declarations(children, 1);
-            statement(children, 1);
-          }
-        }
-      }
-      eat(";");
-    } else {
-      seek({"AS", "IS", "DECLARE", "BEGIN", "RETURN", ";"});
-      if (word() == "RETURN" && (out_.dialect == Dialect::Oracle || aheadIn(tokens_, at_, limit_, {"AS", "IS", "DECLARE", "BEGIN"}, {";"}, &out_)))
-        seek({"AS", "IS", "DECLARE", "BEGIN", ";"});
-      const bool marker = eat("AS") || eat("IS");
-      const bool hasDeclare = eat("DECLARE");
-      item(children, start, "HEADER", 1);
-      if (out_.dialect != Dialect::SQLServer &&
-          (hasDeclare || (marker && (out_.dialect == Dialect::Oracle || word() == "DECLARE" || aheadIn(tokens_, at_, limit_, {"BEGIN"}, {"END", "CREATE"}, &out_))))) {
-        eat("DECLARE");
-        declarations(children, 1);
-      }
-      if (out_.dialect == Dialect::SQLServer) list(children, 1, {});
-      else if (at_ < limit_ && !oneOf({";", "END"})) statement(children, 1);
-      eat(";");
-    }
-    item(out_.result.roots, start, withName(verb + " " + kind, name), 0, std::move(children));
-    return at_;
-  }
-
-  std::size_t anonymousBlock() {
-    const auto start = at_;
-    std::vector<Node> children;
-    if (eat("DECLARE")) declarations(children, 1);
-    if (word() == "BEGIN" && out_.room(1)) block(children, 1);
-    item(out_.result.roots, start, "PL/SQL BLOCK", 0, std::move(children));
-    return at_;
-  }
-
-  std::size_t quotedBody(std::vector<Node> &nodes, std::size_t depth) {
-    list(nodes, depth, {});
-    return at_;
-  }
-};
-
 bool keyword(const std::vector<Token> &tokens, std::size_t i, std::string_view name) {
   return i < tokens.size() && tokens[i].kind == TokenKind::Word &&
          asciiUpper(tokens[i].value) == name;
 }
 
 bool separator(const Token &t) { return t.kind == TokenKind::Symbol && t.value == ";"; }
-
-bool isAnonymousProceduralBlock(Dialect dialect, const std::vector<Token> &tokens,
-                                std::size_t start, std::size_t limit) {
-  if (start >= limit) return false;
-  const auto verb = asciiUpper(tokens[start].value);
-  if (dialect == Dialect::Oracle) return verb == "DECLARE" || verb == "BEGIN";
-  if (dialect == Dialect::SQLServer) return false;
-  if (verb == "DECLARE")
-    return !aheadIn(tokens, start + 1, limit, {"CURSOR"}, {";"}) &&
-           aheadIn(tokens, start + 1, limit, {"BEGIN"}, {"END", "CREATE"});
-  if (verb != "BEGIN" || start + 1 >= limit) return false;
-  const auto next = tokens[start + 1].kind == TokenKind::Word ? asciiUpper(tokens[start + 1].value)
-                    : tokens[start + 1].kind == TokenKind::Symbol ? tokens[start + 1].value : std::string{};
-  static constexpr std::string_view nonBlock[] = {
-      ";", "TRANSACTION", "WORK", "TRAN", "DEFERRED", "IMMEDIATE", "EXCLUSIVE",
-      "ISOLATION", "READ", "DEFERRABLE", "NOT", "DISTRIBUTED", "TRY", "CATCH"};
-  if (std::find(std::begin(nonBlock), std::end(nonBlock), next) != std::end(nonBlock)) return false;
-  return aheadIn(tokens, start + 1, limit, {"END"}, {});
-}
 
 std::size_t definitionType(const std::vector<Token> &tokens, std::size_t start) {
   if (!keyword(tokens, start, "CREATE") && !keyword(tokens, start, "ALTER") &&
@@ -1420,8 +939,7 @@ bool addPgQuotedBody(OutlineBuilder &out, const std::vector<Token> &tokens,
       Compilation inner(out.dialect, out.source.substr(body.begin, body.end - body.begin),
                         out.options, "<outline body>");
       auto innerTokens = significant(inner, body.begin);
-      ProceduralOutline parser(out, innerTokens, 0, innerTokens.size());
-      parser.quotedBody(content->children, 2);
+      outlineProceduralQuotedBody(out, innerTokens, content->children, 2);
     }
     return true;
   }
@@ -1522,20 +1040,13 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
       }
 
       if (anonymous) {
-        ProceduralOutline parser(builder, tokens, i, batch);
-        i = parser.anonymousBlock();
+        i = outlineProceduralAnonymousBlock(builder, tokens, i, batch);
       } else if (type < tokens.size() && (routineDefinition || package || trigger)) {
         const auto kind = asciiUpper(tokens[type].value);
-        ProceduralOutline parser(builder, tokens, type, batch);
-        i = parser.definition(start, verb, kind);
+        i = outlineProceduralDefinition(builder, tokens, type, batch, start, verb, kind);
       }
-      if (i <= start && dialect != Dialect::SQLServer &&
-          ((verb == "IF" && aheadIn(tokens, start + 1, batch, {"THEN"}, {";"})) || verb == "LOOP" ||
-           ((verb == "WHILE" || verb == "FOR") && aheadIn(tokens, start + 1, batch, {"LOOP", "DO", "BEGIN"}, {";"})) ||
-           (verb == "CASE" && aheadIn(tokens, start + 1, batch, {"WHEN"}, {";"})))) {
-        ProceduralOutline parser(builder, tokens, start, batch);
-        parser.statement(builder.result.roots, 0);
-        i = parser.position();
+      if (i <= start && isStandaloneProceduralControl(dialect, verb, tokens, start, batch)) {
+        i = outlineProceduralStatement(builder, tokens, start, batch, builder.result.roots, 0);
       }
       if (i <= start) {
         auto linkType = type;
