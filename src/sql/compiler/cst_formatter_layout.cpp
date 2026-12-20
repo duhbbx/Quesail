@@ -22,6 +22,7 @@ class Layout {
   unsigned indent = 0, groups = 1;
   std::size_t visits = 0;
   bool routine = false, routineHeader = false, routinePackage = false,
+       routineBodyOpened = false,
        statementStart = true, branch = false, beginTail = false,
        endTail = false, firebirdCompoundHeader = false, trinoPrepareHeader = false,
        proceduralBody = false;
@@ -794,7 +795,7 @@ public:
         out.raw(t.raw);
         newLine(0);
         state = {};
-        routine = routineHeader = false;
+        routine = routineHeader = routineBodyOpened = false;
         statementStart = true;
         continue;
       }
@@ -802,7 +803,7 @@ public:
         emit(i, t.raw);
         newLine(0, style.blankLinesBetweenStatements);
         state = {};
-        routine = routineHeader = false;
+        routine = routineHeader = routineBodyOpened = false;
         statementStart = true;
         continue;
       }
@@ -936,7 +937,7 @@ public:
         } else {
           newLine(0, style.blankLinesBetweenStatements);
           state = {};
-          routine = routineHeader = false;
+          routine = routineHeader = routineBodyOpened = false;
           statementStart = true;
         }
         between.clear();
@@ -1224,6 +1225,7 @@ public:
         if (t.is("FUNCTION") || t.is("PROCEDURE") || t.is("PROC") ||
             t.is("PACKAGE") || t.is("TRIGGER")) {
           routine = routineHeader = true;
+          routineBodyOpened = false;
           routinePackage = t.is("PACKAGE");
           routineBase = state.base;
         }
@@ -1231,6 +1233,7 @@ public:
       if (!declarations.empty() && declarations.back().package &&
           (t.is("PROCEDURE") || t.is("FUNCTION")) && top()) {
         routine = routineHeader = true;
+        routineBodyOpened = false;
         routinePackage = false;
         routineBase = indent;
         state.ddl = t.up;
@@ -1238,8 +1241,9 @@ public:
       const bool sqlServerBodyStart = pt.isSqlServerEngine && t.is("AS") &&
           (state.ddl == "PROCEDURE" || state.ddl == "PROC" || state.ddl == "FUNCTION" || state.ddl == "TRIGGER") &&
           !is(previousCodeToken(i), "EXECUTE");
-      if (routine && (sqlServerBodyStart || t.gaussProcedureBoundary ||
-                      (pt.isOracleEngine && (t.is("AS") || t.is("IS")))) &&
+      if (routine && !routineBodyOpened &&
+          (sqlServerBodyStart || t.gaussProcedureBoundary ||
+           (pt.isOracleEngine && (t.is("AS") || t.is("IS")))) &&
           !(options.language.extension == SqlExtension::Dameng && state.ddl == "TRIGGER" && blocks.empty()) &&
           top()) {
         newLine(routineBase);
@@ -1255,6 +1259,7 @@ public:
         state.base = indent;
         state.depth = parens.size();
         routineHeader = false;
+        routineBodyOpened = true;
         continue;
       }
       if (t.kind == TokenKind::String) {
@@ -1268,7 +1273,7 @@ public:
               startsStatement(after)) {
             newLine(0, style.blankLinesBetweenStatements);
             state = {};
-            routine = routineHeader = false;
+            routine = routineHeader = routineBodyOpened = false;
             statementStart = true;
           }
           continue;

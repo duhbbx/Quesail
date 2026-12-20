@@ -779,26 +779,59 @@ compiler::FormatResult formatSqlPreferred(Dialect dialect,
                                           const FormatStyle &style,
                                           FormatOptions options,
                                           GreenNodeCache *cache) {
+  // Tier 1: strict healthy CST formatting (no syntax errors).
+  FormatOptions strictOpts = options;
+  strictOpts.bestEffortOnSyntaxError = false;
   const auto cstFmt =
-      formatSqlCstPreservingTrivia(dialect, source, style, options, cache);
-  if (cstFmt.ok &&
-      !(cstFmt.formattedStatements == 0 && cstFmt.verbatimErrorStatements > 0)) {
+      formatSqlCstPreservingTrivia(dialect, source, style, strictOpts, cache);
+  if (cstFmt.ok && cstFmt.verbatimErrorStatements == 0) {
     compiler::FormatResult out;
-    if (cstFmt.bestEffortFormattedStatements == 0)
-      out.mapping = fmt_post::buildCstTokenMapping(dialect, source, cstFmt.sql, options);
+    out.mapping = fmt_post::buildCstTokenMapping(dialect, source, cstFmt.sql, options);
     out.sql = cstFmt.sql;
-    out.syntaxSupported = options.bestEffortOnSyntaxError
-                              ? (cstFmt.verbatimErrorStatements == 0 &&
-                                 cstFmt.bestEffortFormattedStatements == 0)
-                              : true;
+    out.syntaxSupported = true;
     return out;
   }
+
+  // Tier 2: full dialect-aware layout engine (handles PL/SQL, Dameng, Oracle,
+  // SQL Server, MySQL DELIMITER, Firebird SET TERM, SQL*Plus '/', etc.).
   auto fallback = compiler::formatSql(dialect, source, style, options);
-  if (options.bestEffortOnSyntaxError && !fallback.ok() && !fallback.diagnostics.empty()) {
+  if (fallback.ok()) {
+    const bool hasExtraAlign =
+        style.alignDdlColumns || style.alignCaseWhen || style.alignDeclareVariables ||
+        (style.clauseAlignment == compiler::ClauseAlignment::RiverRight &&
+         style.breakBeforeClauses);
+    if (hasExtraAlign) {
+      std::string_view eol = (style.lineEnding == LineEnding::CRLF ||
+                              (style.lineEnding == LineEnding::Preserve &&
+                               fallback.sql.find("\r\n") != std::string::npos))
+                                 ? "\r\n"
+                                 : "\n";
+      std::string transformed = fmt_post::applyPostLayoutTransforms(fallback.sql, style, eol);
+      if (transformed != fallback.sql &&
+          cst_recovery::verifyBestEffortLossless(fallback.sql, transformed)) {
+        fallback.sql = std::move(transformed);
+      }
+    }
+    return fallback;
+  }
+
+  // Tier 3: resilient best-effort recovery ONLY when Tier 2 failed on a
+  // non-fatal (syntax/lexical) error.
+  if (options.bestEffortOnSyntaxError && !fallback.diagnostics.empty()) {
     const auto code = fallback.diagnostics.front().code;
     if (code != compiler::DiagnosticCode::Stopped &&
         code != compiler::DiagnosticCode::ResourceLimit &&
         code != compiler::DiagnosticCode::InvalidEncoding) {
+      const auto recCst =
+          formatSqlCstPreservingTrivia(dialect, source, style, options, cache);
+      if (recCst.ok && recCst.formattedStatements > 0) {
+        compiler::FormatResult out;
+        if (recCst.bestEffortFormattedStatements == 0)
+          out.mapping = fmt_post::buildCstTokenMapping(dialect, source, recCst.sql, options);
+        out.sql = recCst.sql;
+        out.syntaxSupported = false;
+        return out;
+      }
       std::string_view eol = (style.lineEnding == LineEnding::CRLF ||
                               (style.lineEnding == LineEnding::Preserve &&
                                source.find("\r\n") != std::string::npos))
@@ -814,6 +847,14 @@ compiler::FormatResult formatSqlPreferred(Dialect dialect,
       }
     }
   }
+  if (!options.bestEffortOnSyntaxError && cstFmt.ok &&
+      !(cstFmt.formattedStatements == 0 && cstFmt.verbatimErrorStatements > 0)) {
+    compiler::FormatResult out;
+    out.mapping = fmt_post::buildCstTokenMapping(dialect, source, cstFmt.sql, options);
+    out.sql = cstFmt.sql;
+    out.syntaxSupported = true;
+    return out;
+  }
   return fallback;
 }
 
@@ -823,8 +864,10 @@ compiler::FormatResult formatSqlRangePreferred(Dialect dialect,
                                                const FormatStyle &style,
                                                FormatOptions options,
                                                GreenNodeCache *cache) {
+  FormatOptions strictOpts = options;
+  strictOpts.bestEffortOnSyntaxError = false;
   const auto cstRes =
-      formatStatementRangePreservingTrivia(dialect, source, range, style, options, cache);
+      formatStatementRangePreservingTrivia(dialect, source, range, style, strictOpts, cache);
   if (cstRes.ok) {
     compiler::FormatResult out;
     out.mapping = fmt_post::buildCstTokenMapping(dialect, source, cstRes.newText, options);
@@ -832,7 +875,23 @@ compiler::FormatResult formatSqlRangePreferred(Dialect dialect,
     out.syntaxSupported = true;
     return out;
   }
-  return compiler::formatSqlRange(dialect, std::move(source), range, style, std::move(options));
+  auto fallback = compiler::formatSqlRange(dialect, source, range, style, options);
+  if (!fallback.ok() && options.bestEffortOnSyntaxError && !fallback.diagnostics.empty()) {
+    const auto code = fallback.diagnostics.front().code;
+    if (code != compiler::DiagnosticCode::Stopped &&
+        code != compiler::DiagnosticCode::ResourceLimit &&
+        code != compiler::DiagnosticCode::InvalidEncoding) {
+      const auto recRes =
+          formatStatementRangePreservingTrivia(dialect, source, range, style, options, cache);
+      if (recRes.ok) {
+        compiler::FormatResult out;
+        out.sql = recRes.newText;
+        out.syntaxSupported = false;
+        return out;
+      }
+    }
+  }
+  return fallback;
 }
 
 } // namespace quesail::sql::cst
