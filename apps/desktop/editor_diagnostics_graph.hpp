@@ -52,4 +52,40 @@ quesail::sql::optimizer::CachedScriptContextAnalysis analyzeEditorScriptWithGrap
     bool computeQuickFixes,
     quesail::sql::optimizer::CancelToken cancel = {});
 
+quesail::sql::optimizer::LintOptions buildEditorLintOptions(
+    bool staticLint,
+    const QString &lintRuleConfigJson,
+    const QStringList &disabledLintRules);
+
+bool isEditorCatalogDiagnostic(const quesail::sql::compiler::Diagnostic &d);
+
+struct IsolatedScriptDiagnostics {
+  bool ran = false;
+  bool metadataUsed = false;
+  std::vector<quesail::sql::compiler::Diagnostic> diagnostics;
+  std::vector<bool> catalogMarks;
+  std::vector<std::pair<std::size_t, quesail::sql::compiler::QuickFix>> quickFixes;
+};
+
+IsolatedScriptDiagnostics analyzeIsolatedBrokenScript(
+    const std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> &graph,
+    std::string_view source,
+    quesail::sql::compiler::Dialect dialect,
+    quesail::sql::Dialect lexicalKind,
+    const quesail::sql::compiler::LanguageOptions &options,
+    const quesail::sql::compiler::CatalogSnapshot *catalog,
+    std::uint64_t catalogVersion,
+    const quesail::sql::compiler::NameResolutionContext &names,
+    const quesail::sql::optimizer::LintOptions &lintOpts,
+    std::size_t maxDiagnostics);
+
+void mergeIsolatedScriptDiagnostics(
+    IsolatedScriptDiagnostics &&isolated,
+    std::vector<quesail::sql::compiler::Diagnostic> &diagnostics,
+    std::vector<bool> &catalogMarks,
+    std::vector<bool> &recoveredMarks,
+    std::vector<std::pair<std::size_t, quesail::sql::compiler::QuickFix>> &rawFixes,
+    bool &metadataUsed,
+    std::size_t maxDiagnostics);
+
 } // namespace quesail::desktop

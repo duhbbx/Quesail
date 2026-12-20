@@ -290,6 +290,33 @@ CstEditResult formatStatementRangePreservingTrivia(
     res.error = "No enclosing statement CST node found for target range";
     return res;
   }
+  if (targetRange.end > targetRange.begin) {
+    const SourceRange full = stmtNode->fullRange();
+    if (full.begin > targetRange.begin || full.end < targetRange.end) {
+      res.ok = false;
+      res.error = "Target range spans multiple statements";
+      return res;
+    }
+  }
+  if (!formatOptions.bestEffortOnSyntaxError && stmtNode->green) {
+    std::vector<const GreenNode *> stack{stmtNode->green.get()};
+    while (!stack.empty()) {
+      const GreenNode *cur = stack.back();
+      stack.pop_back();
+      if (cur->hasErrors || cur->kind == SyntaxKind::ErrorNode) {
+        res.ok = false;
+        res.error = "Enclosing statement contains syntax errors";
+        return res;
+      }
+      for (const auto &ch : cur->children) {
+        if (std::holds_alternative<std::shared_ptr<const GreenNode>>(ch)) {
+          if (const auto &sub = std::get<std::shared_ptr<const GreenNode>>(ch)) {
+            stack.push_back(sub.get());
+          }
+        }
+      }
+    }
+  }
 
   const SourceRange inner = stmtNode->textRange();
   if (inner.end <= inner.begin || inner.end > source.size()) {
@@ -304,7 +331,7 @@ CstEditResult formatStatementRangePreservingTrivia(
   std::string formattedSql;
   if (const auto cstFmt = formatSqlCstPreservingTrivia(dialect, innerSql, adjustedStyle,
                                                        formatOptions, useCache);
-      cstFmt.ok) {
+      cstFmt.ok && (formatOptions.bestEffortOnSyntaxError || cstFmt.verbatimErrorStatements == 0)) {
     formattedSql = cstFmt.sql;
   } else {
     auto formatted = compiler::formatSql(dialect, innerSql, adjustedStyle, formatOptions);

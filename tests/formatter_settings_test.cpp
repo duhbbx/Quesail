@@ -1,11 +1,14 @@
 #include "application_settings.hpp"
+#include "editor_diagnostics.hpp"
 #include "sql_problems_pane.hpp"
 #include <QApplication>
 #include <QClipboard>
 #include <QComboBox>
 #include <QPushButton>
+#include <QSet>
 #include <QShortcut>
 #include <QTemporaryDir>
+#include <QTextBlock>
 #include <QTextDocument>
 #include <QTreeWidget>
 #include <QtTest>
@@ -115,6 +118,83 @@ private slots:
     QVERIFY(filteredText.contains(QStringLiteral("warn two")));
     QVERIFY(!filteredText.contains(QStringLiteral("err one")));
     QVERIFY(!filteredText.contains(QStringLiteral("info three")));
+  }
+
+  void brokenMultiStatementScriptDiagnosticsIsolated() {
+    const QString script = QStringLiteral(
+        "-- 31. 全角括号混入\n"
+        "select employee_id from employees where (dept_id＝'D01'）and salary>3000;\n\n"
+        "-- 33. 反斜杠转义未处理\n"
+        "select 'C:\\path\\' || employee_name from employees;\n\n"
+        "-- 34. 多行字符串字面量跨行\n"
+        "select '第一行\n"
+        "第二行\n"
+        "第三行' as multi_line from dual;\n\n"
+        "-- 35. 十六进制字面量\n"
+        "select 0x1F, X'1F', 0b1010 from dual;\n\n"
+        "-- 45. 括号不匹配（缺少右括号）\n"
+        "select employee_id from employees where (dept_id='D01' and salary>3000;\n\n"
+        "-- 46. 括号不匹配（多出右括号）\n"
+        "select employee_id from employees where dept_id='D01' and salary>3000);\n\n"
+        "-- 47. 引号不匹配（缺少右引号）\n"
+        "select 'unclosed string from dual;\n\n"
+        "-- 50. 关键字作为标识符未加引号\n"
+        "select select, from, where from employees;\n\n"
+        "-- 64. WHERE 中聚合函数非法使用\n"
+        "select dept_id from employees where count(*)>5 group by dept_id;\n\n"
+        "-- 65. SELECT 中非聚合列未入 GROUP BY\n"
+        "select dept_id, employee_name, count(*) from employees group by dept_id;\n\n"
+        "-- 69. CROSS JOIN 后带 ON（非法）\n"
+        "select * from employees cross join departments on employees.dept_id=departments.department_id;\n\n"
+        "-- 71. 子查询返回多列但比较单值\n"
+        "select * from employees where dept_id=(select department_id,department_name from departments where parent_id is null);\n\n"
+        "-- 74. NOT IN 遇到 NULL 的语义陷阱\n"
+        "select * from employees where dept_id not in (select parent_id from departments);\n\n"
+        "-- 77. UNION 列数不匹配\n"
+        "select employee_id,employee_name from employees union select department_id from departments;\n");
+
+    auto cancel = std::make_shared<std::atomic_bool>(false);
+    const auto result = checkEditorSql(script, quesail::DatabaseKind::Dameng, {}, {}, cancel);
+    QVERIFY2(result.diagnostics.size() >= 10,
+             qPrintable(QStringLiteral("Expected >=10 diagnostics, got %1 (status: %2)")
+                            .arg(result.diagnostics.size())
+                            .arg(result.status)));
+
+    QTextDocument doc(script);
+    QSet<int> reportedLines;
+    for (const auto &d : result.diagnostics) {
+      const QTextBlock block = doc.findBlock(qBound(0, d.begin, qMax(0, doc.characterCount() - 1)));
+      if (block.isValid()) reportedLines.insert(block.blockNumber() + 1);
+    }
+
+    auto lineOf = [&](const QString &needle) {
+      const int pos = script.indexOf(needle);
+      Q_ASSERT(pos >= 0);
+      return doc.findBlock(pos).blockNumber() + 1;
+    };
+    const QList<std::pair<QString, QString>> expectedMarkers = {
+        {QStringLiteral("31"), QStringLiteral("dept_id＝'D01'）")},
+        {QStringLiteral("35"), QStringLiteral("0x1F")},
+        {QStringLiteral("45"), QStringLiteral("where (dept_id='D01'")},
+        {QStringLiteral("46"), QStringLiteral("salary>3000);")},
+        {QStringLiteral("47"), QStringLiteral("select 'unclosed string")},
+        {QStringLiteral("50"), QStringLiteral("select select, from, where")},
+        {QStringLiteral("64"), QStringLiteral("where count(*)>5")},
+        {QStringLiteral("65"), QStringLiteral("select dept_id, employee_name, count(*)")},
+        {QStringLiteral("69"), QStringLiteral("cross join departments on")},
+        {QStringLiteral("71"), QStringLiteral("dept_id=(select department_id,department_name")},
+        {QStringLiteral("74"), QStringLiteral("dept_id not in (select parent_id")},
+        {QStringLiteral("77"), QStringLiteral("union select department_id from departments")},
+    };
+    for (const auto &[tag, needle] : expectedMarkers) {
+      const int line = lineOf(needle);
+      QVERIFY2(reportedLines.contains(line),
+               qPrintable(QStringLiteral("Missing diagnostic for case -- %1 on line %2").arg(tag).arg(line)));
+    }
+
+    SqlProblemsPane pane;
+    pane.setDiagnostics(result.diagnostics, &doc, false);
+    QCOMPARE(pane.totalCount(), result.diagnostics.size());
   }
 };
 

@@ -3,7 +3,7 @@
 #include <algorithm>
 namespace quesail::sql::compiler {
 ExprId OracleParser::postfix(ExprId base) {
-  if (context_.options.extension != SqlExtension::None || !context_.names.oraclePlSql)
+  if ((context_.options.extension != SqlExtension::None && context_.options.extension != SqlExtension::Dameng) || !context_.names.oraclePlSql)
     return base;
   const auto kind = context_.ast.expression(base).kind;
   if (kind != ExprKind::Call) return base;
@@ -351,7 +351,7 @@ Parser::DmlGrammar OracleParser::dmlGrammar() const {
   return g;
 }
 bool OracleParser::nameToken() const {
-  if (context_.names.oraclePlSql && context_.options.extension == SqlExtension::None &&
+  if (context_.names.oraclePlSql && (context_.options.extension == SqlExtension::None || context_.options.extension == SqlExtension::Dameng) &&
       (at("STORED") || at("ROWS"))) return true;
   return at("VALUE") || at("KEY") || at("SEQUENCE") ||
          (!at("LEVEL") && !at("PRIOR") && Parser::nameToken());

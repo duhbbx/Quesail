@@ -1035,7 +1035,7 @@ public:
                           : !declarations.empty() && blocks.empty() ? declarations.back().base : indent;
         newLine(base);
         emit(i);
-        if (pt.isFirebirdEngine) routineHeader = false;
+        routineHeader = false;
         blocks.push_back({"BEGIN", base, !declarations.empty()});
         if (next(i, "TRY") || next(i, "CATCH"))
           beginTail = true;

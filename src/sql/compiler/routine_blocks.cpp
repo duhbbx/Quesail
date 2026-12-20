@@ -503,7 +503,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
   }
 
 auto RoutineParser::oracleIndexedFieldWrite(ProceduralAstNode &n) -> bool {
-    if (!isExactReferenceEngine({lexed.dialect, lexed.options.extension}, CoreReferenceEngine::Oracle)) return false;
+    if (!dialectRoutineTraits(lexed.dialect).isOracleEngine || (lexed.options.extension != SqlExtension::None && lexed.options.extension != SqlExtension::Dameng)) return false;
     const auto isName = [&](std::size_t i) {
       return token(i).kind == TokenKind::Word || token(i).kind == TokenKind::Identifier;
     };
@@ -546,7 +546,7 @@ auto RoutineParser::oracleIndexedFieldWrite(ProceduralAstNode &n) -> bool {
   }
 
 auto RoutineParser::oracleCollectionWrite(ProceduralAstNode &n) -> bool {
-    if (!isExactReferenceEngine({lexed.dialect, lexed.options.extension}, CoreReferenceEngine::Oracle)) return false;
+    if (!dialectRoutineTraits(lexed.dialect).isOracleEngine || (lexed.options.extension != SqlExtension::None && lexed.options.extension != SqlExtension::Dameng)) return false;
     const auto isName = [&](std::size_t index) {
       return token(index).kind == TokenKind::Word || token(index).kind == TokenKind::Identifier;
     };

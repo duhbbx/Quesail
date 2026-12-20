@@ -207,7 +207,8 @@ public:
                                  lintRuleConfigJson, queryGraph);
     if (safety.enabled && safety.warnings && !cancel->load() && source.size() <= 1024 * 1024 &&
         SqlDiagnosticController::computeMaxSqlParenNestingDepth(
-            source, SqlDiagnosticController::maxLiveDiagnosticNestingDepth + 1) <=
+            source, SqlDiagnosticController::maxLiveDiagnosticNestingDepth + 1,
+            quesail::isMySqlFamily(kind)) <=
             SqlDiagnosticController::maxLiveDiagnosticNestingDepth) {
       try {
         const auto marks = querySafetyMarks(quesail::inspectQuerySafety(kind, source, safety, cancel, quesail::scriptDialect(kind, versions)), safety);
@@ -257,7 +258,8 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
     return out;
   }
   if (SqlDiagnosticController::computeMaxSqlParenNestingDepth(
-          text, SqlDiagnosticController::maxLiveDiagnosticNestingDepth + 1) >
+          text, SqlDiagnosticController::maxLiveDiagnosticNestingDepth + 1,
+          quesail::isMySqlFamily(kind)) >
       SqlDiagnosticController::maxLiveDiagnosticNestingDepth) {
     out.status = quesail::trText(QString("SQL 括号嵌套超过 %1 层，已跳过实时语法检查"))
                      .arg(SqlDiagnosticController::maxLiveDiagnosticNestingDepth);
@@ -409,7 +411,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
     options.limits.nodes = 20000;
     options.limits.nesting = 64;
     options.limits.statements = 128;
-    options.limits.diagnostics = 32;
+    options.limits.diagnostics = 64;
     options.checkEmbeddedSql = true;
     const auto deadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
@@ -704,23 +706,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         }
       }
     auto buildLintOptions = [&]() {
-      quesail::sql::optimizer::LintOptions lintOpts;
-      if (!staticLint) {
-        lintOpts.enabled = false;
-        return lintOpts;
-      }
-      if (!lintRuleConfigJson.trimmed().isEmpty()) {
-        if (const auto parsed =
-                quesail::sql::optimizer::LintOptions::parseJsonConfig(lintRuleConfigJson.toStdString())) {
-          lintOpts = *parsed;
-        }
-      }
-      for (const QString &rule : disabledLintRules) {
-        const QString trimmed = rule.trimmed();
-        if (!trimmed.isEmpty())
-          lintOpts.disabledRules.insert(trimmed.toStdString());
-      }
-      return lintOpts;
+      return quesail::desktop::buildEditorLintOptions(staticLint, lintRuleConfigJson, disabledLintRules);
     };
     auto activeGraph = quesail::desktop::ensureEditorQueryGraph(queryGraph);
     const std::uint64_t scriptCatalogTag = usableCatalog
@@ -798,22 +784,30 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
               {database.toStdString(), schema.toStdString()}, lintOpts),
           spanBegin);
     };
-    if (usesScriptContext()) {
-      if (usableCatalog) {
-        for (std::size_t i = 0; i < diagnostics.size(); ++i) {
-          const auto &d = diagnostics[i];
-          catalogMarks[i] =
-              d.code == DiagnosticCode::UnknownTable ||
-              d.code == DiagnosticCode::UnknownRoutine ||
-              d.code == DiagnosticCode::AmbiguousColumn ||
-              d.code == DiagnosticCode::RoutineArgumentCount ||
-              d.code == DiagnosticCode::RoutineArgumentName ||
-              (d.code == DiagnosticCode::UnknownColumn &&
-               d.message.find("procedural variable") == std::string::npos);
-        }
+    if (usesScriptContext() && usableCatalog) {
+      for (std::size_t i = 0; i < diagnostics.size(); ++i)
+        catalogMarks[i] = quesail::desktop::isEditorCatalogDiagnostic(diagnostics[i]);
+    }
+    bool handledByIsolated = false;
+    const bool hasLexError = std::any_of(diagnostics.begin(), diagnostics.end(), [](const Diagnostic &d) {
+      return d.code == DiagnosticCode::LexicalError;
+    });
+    if (!procedural && ((!usesScriptContext() && (!c || !c->syntaxValid)) ||
+                        (usesScriptContext() && hasLexError))) {
+      std::optional<quesail::MetadataCatalog> isoCatalog;
+      if (usableCatalog) isoCatalog.emplace(snapshot, related);
+      const NameResolutionContext isoScope{database.toStdString(), schema.toStdString(), dialect, {}};
+      auto isolated = quesail::desktop::analyzeIsolatedBrokenScript(
+          activeGraph, source, dialect, lexicalKind, options, isoCatalog ? &*isoCatalog : nullptr,
+          scriptCatalogTag, isoScope, buildLintOptions(), options.limits.diagnostics);
+      if (isolated.ran) {
+        quesail::desktop::mergeIsolatedScriptDiagnostics(
+            std::move(isolated), diagnostics, catalogMarks, recoveredMarks,
+            rawFixes, metadataUsed, options.limits.diagnostics);
+        handledByIsolated = true;
       }
     }
-    if (!usesScriptContext() && !usableCatalog) {
+    if (!handledByIsolated && !usesScriptContext() && !usableCatalog) {
       collectUnused(*c, 0);
       if (c->ok()) collectAliases(c->model, 0);
       if (c && c->syntaxValid) {
@@ -827,7 +821,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         appendLintDiagnostics(std::move(cachedScript.diagnostics), 0);
       }
     }
-    if (!usesScriptContext() && usableCatalog) {
+    if (!handledByIsolated && !usesScriptContext() && usableCatalog) {
       const auto compilerKind = dialect;
       const auto spansPtr = matchesDocSnapshot ? docSnapshot->statementSpans() : nullptr;
       const auto spans = spansPtr ? *spansPtr : quesail::sql::splitStatements(source, lexicalKind);
@@ -1414,7 +1408,7 @@ void SqlDiagnosticController::scheduleExpiry() {
   expiry_.start(int(quesail::MetadataSnapshot::ttlMs - (now - oldest)));
 }
 
-int SqlDiagnosticController::computeMaxSqlParenNestingDepth(const QString &sql, int stopAtDepth) {
+int SqlDiagnosticController::computeMaxSqlParenNestingDepth(const QString &sql, int stopAtDepth, bool backslashEscape) {
   int depth = 0;
   int maxDepth = 0;
   bool inSingle = false;
@@ -1439,7 +1433,7 @@ int SqlDiagnosticController::computeMaxSqlParenNestingDepth(const QString &sql, 
       continue;
     }
     if (inSingle) {
-      if (ch == QLatin1Char('\\') && i + 1 < n) {
+      if (backslashEscape && ch == QLatin1Char('\\') && i + 1 < n) {
         ++i;
       } else if (ch == QLatin1Char('\'')) {
         if (next == QLatin1Char('\''))

@@ -2606,7 +2606,7 @@ auto Lowering::validateRecursiveMember(const Statement &syntax, const ModelSelec
   }
 
 auto Lowering::bindOracleCollectionSubscript(const ModelSelect &query, ModelExpression &call, bool procedural) -> bool {
-    if (!dialectSemanticTraits(activeProfile()).isNativeOracle)
+    if (!dialectSemanticTraits(activeProfile()).isNativeOracle && activeProfile().extension != SqlExtension::Dameng)
       return false;
     if (!procedural && names.environment == SemanticEnvironment::Sql &&
         builtinOperator(c.dialect, call.name, call.nameQuoted, call.argumentCount()))
@@ -2685,7 +2685,7 @@ void Lowering::bindOracleCollectionAccess(ModelSelect &query, ModelExpression &v
   }
 
 void Lowering::bindOracleExceptionStatus(const ModelSelect &query, ModelExpression &expression) {
-    if (!dialectSemanticTraits(activeProfile()).isNativeOracle ||
+    if ((!dialectSemanticTraits(activeProfile()).isNativeOracle && activeProfile().extension != SqlExtension::Dameng) ||
         names.environment == SemanticEnvironment::Sql || expression.localSymbol ||
         (expression.kind != ExprKind::Name && expression.kind != ExprKind::Call))
       return;

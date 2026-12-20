@@ -2,6 +2,7 @@
 #include "quesail/sql/compiler/formatter.hpp"
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace quesail::sql::cst::cst_recovery {
 
@@ -10,6 +11,15 @@ struct BestEffortResult {
   std::string sql;
   bool hadLexError = false;
 };
+
+struct LexicalSegment {
+  std::string_view text;
+  bool hasMalformedLex = false;
+};
+
+// Splits source into healthy segments and line-bounded malformed lexical segments
+// (e.g. unclosed quotes/comments) so a single broken line cannot poison later statements.
+std::vector<LexicalSegment> splitAroundMalformedLexLines(std::string_view source);
 
 // Fast single-pass check for unclosed '...', "...", `...`, $tag$...$tag$, or /*...*/.
 bool hasUnterminatedLexicalConstruct(std::string_view text);

@@ -483,39 +483,18 @@ void formatEditorAsync(SqlEditor *editor, sc::Dialect dialect,
           return;
         }
         int newPosition = begin;
-        const auto byte =
-            selected.left(qMax(0, originalPosition - begin)).toUtf8().size();
-        if (useCstRange && !result.mapping.empty()) {
-          if (std::size_t(byte) <= result.mapping.front().before.begin) {
-            newPosition = originalPosition;
-          } else if (std::size_t(byte) >= result.mapping.back().before.end) {
-            newPosition = originalPosition + (int(output.size()) - int(selected.size()));
-          } else {
-            for (const auto &mapping : result.mapping) {
-              if (mapping.before.end >= std::size_t(byte)) {
-                const auto offset = std::min<std::size_t>(
-                    byte > int(mapping.before.begin) ? byte - mapping.before.begin
-                                                     : 0,
-                    mapping.after.end - mapping.after.begin);
-                newPosition =
-                    begin + QString::fromUtf8(result.sql.data(),
-                                              int(mapping.after.begin + offset))
-                                .size();
-                break;
-              }
-            }
-          }
+        const auto byte = selected.left(qMax(0, originalPosition - begin)).toUtf8().size();
+        if (useCstRange && !result.mapping.empty() && std::size_t(byte) <= result.mapping.front().before.begin) {
+          newPosition = originalPosition;
+        } else if (useCstRange && !result.mapping.empty() && std::size_t(byte) >= result.mapping.back().before.end) {
+          newPosition = originalPosition + (int(output.size()) - int(selected.size()));
         } else {
           for (const auto &mapping : result.mapping) {
             if (mapping.before.end >= std::size_t(byte)) {
               const auto offset = std::min<std::size_t>(
-                  byte > int(mapping.before.begin) ? byte - mapping.before.begin
-                                                   : 0,
+                  byte > int(mapping.before.begin) ? byte - mapping.before.begin : 0,
                   mapping.after.end - mapping.after.begin);
-              newPosition =
-                  begin + QString::fromUtf8(result.sql.data(),
-                                            int(mapping.after.begin + offset))
-                              .size();
+              newPosition = begin + QString::fromUtf8(result.sql.data(), int(mapping.after.begin + offset)).size();
               break;
             }
           }
@@ -526,8 +505,22 @@ void formatEditorAsync(SqlEditor *editor, sc::Dialect dialect,
         edit.setPosition(end, QTextCursor::KeepAnchor);
         edit.insertText(output);
         edit.endEditBlock();
-        edit.setPosition(
-            qBound(begin, newPosition, begin + int(output.size())));
+        if (hasSelection) {
+          if (!useCstRange) {
+            edit.setPosition(begin);
+            edit.setPosition(begin + int(output.size()), QTextCursor::KeepAnchor);
+          } else {
+            int prefix = 0;
+            const int lim = std::min(selStart, int(output.size()));
+            while (prefix < lim && selected.at(prefix) == output.at(prefix)) ++prefix;
+            const int newSelStart = (prefix < selStart) ? prefix : selStart;
+            const int newSelEnd = qBound(newSelStart, selEnd + (int(output.size()) - int(selected.size())), int(output.size()));
+            edit.setPosition(newSelStart);
+            edit.setPosition(newSelEnd, QTextCursor::KeepAnchor);
+          }
+        } else {
+          edit.setPosition(qBound(begin, newPosition, begin + int(output.size())));
+        }
         editor->setTextCursor(edit);
         finished({});
       },

@@ -777,10 +777,10 @@ void RoutineParser::oracleCursorStatement(ProceduralAstNode &n) {
       }
     }
     if (n.kind == ProceduralKind::CursorFetch) {
-      if (lexed.options.extension == SqlExtension::None)
+      if (lexed.options.extension == SqlExtension::None || lexed.options.extension == SqlExtension::Dameng)
         completionKeywords({"INTO", "BULK COLLECT INTO"});
       if (eat("BULK")) {
-        if (lexed.options.extension != SqlExtension::None)
+        if (lexed.options.extension != SqlExtension::None && lexed.options.extension != SqlExtension::Dameng)
           fail("FETCH BULK COLLECT requires native Oracle PL/SQL", DiagnosticCode::UnsupportedSyntax);
         oracleBulkFetchTargets(n.cursor->oracleBulkFetch.emplace());
       } else {
@@ -1115,7 +1115,8 @@ void RoutineParser::selectTargets(ProceduralAstNode &n, std::size_t begin, std::
       if (firebird()) fail("Firebird PSQL SELECT requires INTO destinations");
       return;
     }
-    if (isExactReferenceEngine({lexed.dialect, lexed.options.extension}, CoreReferenceEngine::Oracle) &&
+    if (dialectRoutineTraits(lexed.dialect).isOracleEngine &&
+        (lexed.options.extension == SqlExtension::None || lexed.options.extension == SqlExtension::Dameng) &&
         into > select + 2 && structuralSpelling(tokens[into - 2]) == "BULK" &&
         structuralSpelling(tokens[into - 1]) == "COLLECT") {
       n.oracleBulkSelect = true;
