@@ -1,4 +1,5 @@
 #include "quesail/sql/optimizer/procedural_flow.hpp"
+#include "quesail/sql/ir/procedural_ir.hpp"
 #include "quesail/sql/optimizer/rex.hpp"
 #include "quesail/sql/optimizer/rex_algebra.hpp"
 #include <algorithm>
@@ -1186,6 +1187,35 @@ std::vector<Diagnostic> analyzeProceduralFlow(const RoutineCompilation &rc,
                  "lint.proc_unclosed_cursor");
   }
 
+  // Augment with the dialect-neutral procedural CFG & dataflow IR pass.
+  {
+    const auto hasDiagAt = [&](std::string_view ruleId, SourceRange range) {
+      return std::any_of(ctx.diagnostics.begin(), ctx.diagnostics.end(), [&](const Diagnostic &d) {
+        return d.ruleId == ruleId && d.range.begin == range.begin && d.range.end == range.end;
+      });
+    };
+    const ir::ProceduralCfg cfg = ir::buildProceduralCfg(rc.ast, source);
+    const ir::ProceduralDataflowReport report = ir::analyzeProceduralCfg(cfg);
+    for (const auto &f : report.findings) {
+      if (f.kind == ir::ProceduralDataflowFindingKind::UnreachableBlock &&
+          !hasDiagAt("lint.proc_unreachable_code", f.range)) {
+        ctx.emitDiag(DiagnosticSeverity::Warning, f.range,
+                     "Unreachable statement after unconditional control transfer",
+                     "lint.proc_unreachable_code");
+      } else if (f.kind == ir::ProceduralDataflowFindingKind::ImplicitCommitInLoop &&
+                 !hasDiagAt("lint.proc_commit_in_loop", f.range)) {
+        ctx.emitDiag(DiagnosticSeverity::Warning, f.range,
+                     "COMMIT inside a procedural loop increases transaction overhead and breaks atomicity; consider batching outside the loop",
+                     "lint.proc_commit_in_loop");
+      } else if (f.kind == ir::ProceduralDataflowFindingKind::UnclosedCursor &&
+                 ctx.closedCursors.count(f.cursorId) != 0) {
+        // Caught a path-sensitive unclosed cursor (e.g. early RETURN skipping CLOSE).
+        ctx.emitDiag(DiagnosticSeverity::Warning, f.range, f.message,
+                     "lint.proc_unclosed_cursor");
+      }
+    }
+  }
+
   return filterProceduralFlowDiagnostics(std::move(ctx.diagnostics), source, opts);
 }
 
@@ -1232,6 +1262,18 @@ std::vector<Diagnostic> analyzeProceduralMemberFlow(const RoutineCompilation &rc
       ctx.emitDiag(DiagnosticSeverity::Warning, range,
                    "Cursor '" + cur.name + "' is opened but never closed in this routine",
                    "lint.proc_unclosed_cursor");
+    }
+  }
+
+  {
+    const ir::ProceduralCfg cfg = ir::buildProceduralCfgFromRoot(rc.ast, member->body, source);
+    const ir::ProceduralDataflowReport report = ir::analyzeProceduralCfg(cfg);
+    for (const auto &f : report.findings) {
+      if (f.kind == ir::ProceduralDataflowFindingKind::UnclosedCursor &&
+          ctx.closedCursors.count(f.cursorId) != 0 && inMember(f.range)) {
+        ctx.emitDiag(DiagnosticSeverity::Warning, f.range, f.message,
+                     "lint.proc_unclosed_cursor");
+      }
     }
   }
 

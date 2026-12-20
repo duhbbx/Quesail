@@ -1,5 +1,5 @@
 #include "printer_internal.hpp"
-
+#include "quesail/sql/compiler/dialect_printer_traits.hpp"
 namespace quesail::sql::compiler::printer_detail {
 
 void Printer::tableName(const ModelTable &table, bool partitionAfterAlias, bool writeTarget) {
@@ -14,7 +14,7 @@ void Printer::tableName(const ModelTable &table, bool partitionAfterAlias, bool 
     } else {
       if (table.informixLocation)
         fail("Informix database and server qualifiers require the original statement");
-      const bool omittedSchema = program.sourceDialect == Dialect::SQLServer &&
+      const bool omittedSchema = program.sourceDialect == referenceEngineDialect(CoreReferenceEngine::SqlServer) &&
                                  table.name.size() == 3 && table.name[1].empty();
       if (omittedSchema && !mssql())
         fail("SQL Server database..table requires an explicit schema for a different target dialect");
@@ -102,7 +102,7 @@ void Printer::transaction(const ModelStatement &q) {
     if (mysql() && control.chain==TransactionEndOption::Yes && control.release==TransactionEndOption::Yes)
       fail("AND CHAIN cannot be combined with RELEASE",DiagnosticCode::InvalidQueryShape);
     if (control.tiDbSnapshot) {
-      if (dialect != Dialect::TiDB || control.access != TransactionAccess::ReadOnly ||
+      if (!dialectPrinterTraits(dialect).isTiDbEngine || control.access != TransactionAccess::ReadOnly ||
           (control.action != TransactionAction::Begin && control.action != TransactionAction::SetSnapshot))
         fail("invalid TiDB historical transaction control", DiagnosticCode::InvalidQueryShape);
       if (control.action == TransactionAction::Begin)
@@ -151,7 +151,7 @@ void Printer::transaction(const ModelStatement &q) {
     case TransactionAction::Begin: {
       if (oracle()) fail("Oracle does not have a standalone BEGIN transaction");
       if (control.action == TransactionAction::SetCharacteristics) put("SET TRANSACTION");
-      else put(mysql() ? "START TRANSACTION" : (mssql() || dialect == Dialect::MonetDb) ? "BEGIN TRANSACTION" : "BEGIN");
+      else put(mysql() ? "START TRANSACTION" : (mssql() || dialectPrinterTraits(dialect).isMonetDbEngine) ? "BEGIN TRANSACTION" : "BEGIN");
       switch (control.mode) {
       case TransactionStartMode::Default: break;
       case TransactionStartMode::Deferred: put(" DEFERRED"); break;
@@ -168,7 +168,7 @@ void Printer::transaction(const ModelStatement &q) {
       case TransactionIsolation::RepeatableRead: options.push_back("ISOLATION LEVEL REPEATABLE READ"); break;
       case TransactionIsolation::Serializable: options.push_back("ISOLATION LEVEL SERIALIZABLE"); break;
       case TransactionIsolation::Snapshot:
-        if (dialect != Dialect::MonetDb) fail("cannot preserve MonetDB snapshot isolation in the target dialect");
+        if (!dialectPrinterTraits(dialect).isMonetDbEngine) fail("cannot preserve MonetDB snapshot isolation in the target dialect");
         options.push_back("ISOLATION LEVEL SNAPSHOT");
         break;
       }
@@ -199,7 +199,7 @@ void Printer::transaction(const ModelStatement &q) {
       if (control.action == TransactionAction::Savepoint) put(mssql() ? "SAVE TRANSACTION " : "SAVEPOINT ");
       else if (control.action == TransactionAction::RollbackTo) {
         put("ROLLBACK");
-        if (dialect == Dialect::MonetDb && control.chain != TransactionEndOption::Default)
+        if (dialectPrinterTraits(dialect).isMonetDbEngine && control.chain != TransactionEndOption::Default)
           put(control.chain == TransactionEndOption::Yes ? " AND CHAIN" : " AND NO CHAIN");
         put(" TO SAVEPOINT ");
       }
@@ -373,7 +373,7 @@ void Printer::mySqlFactorChange(const MySqlFactorChange &change) {
   }
 
 void Printer::mySqlAccountManagement(const ModelStatement &q) {
-    if (dialect != Dialect::MySQL || program.sourceDialect != dialect || !q.mySqlAccount)
+    if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || program.sourceDialect != dialect || !q.mySqlAccount)
       fail("account changes require MySQL's native authentication and authorization semantics");
     using Action = MySqlAccountAction;
     using Tls = MySqlTlsRequirement;
@@ -466,7 +466,7 @@ void Printer::mySqlAccountManagement(const ModelStatement &q) {
   }
 
 void Printer::mySqlReplicationControl(const ModelStatement &q) {
-    if (dialect != Dialect::MySQL || program.sourceDialect != dialect || !q.mySqlReplication)
+    if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || program.sourceDialect != dialect || !q.mySqlReplication)
       fail("replication control requires MySQL's native replication semantics");
     using Action = MySqlReplicationAction;
     using Until = MySqlReplicationStopAt;
@@ -719,11 +719,11 @@ void Printer::table(const ModelStatement &q, std::size_t index) {
       }
       return;
     }
-    if (t.pivot && pg() && program.sourceDialect==Dialect::PostgreSQL) {
+    if (t.pivot && pg() && program.sourceDialect==referenceEngineDialect(CoreReferenceEngine::Postgres)) {
       postgresPivot(q,t);
       return;
     }
-    if (t.unpivot && pg() && program.sourceDialect==Dialect::PostgreSQL) {
+    if (t.unpivot && pg() && program.sourceDialect==referenceEngineDialect(CoreReferenceEngine::Postgres)) {
       postgresUnpivot(q,t);
       return;
     }
@@ -732,7 +732,7 @@ void Printer::table(const ModelStatement &q, std::size_t index) {
     if (t.derbyTableFunction)
       fail("Derby table functions require the original statement");
     if (t.firebirdProcedure) {
-      if (!firebird() || program.sourceDialect != Dialect::Firebird)
+      if (!firebird() || !dialectPrinterTraits(program.sourceDialect).isFirebirdEngine)
         fail("Firebird selectable procedures require native row-source semantics");
       name(t.name);
       if (!t.firebirdProcedure->arguments.empty()) {
@@ -750,8 +750,8 @@ void Printer::table(const ModelStatement &q, std::size_t index) {
       const auto &unnest = t.trinoUnnest->syntax;
       const auto &elementTypes = t.trinoUnnest->postgresElementTypes;
       const bool postgresZip = !elementTypes.empty() && pg() &&
-          program.sourceDialect == Dialect::PostgreSQL && usesCoreSqlGrammar(targetExtension);
-      const bool nativeUnnest = elementTypes.empty() && trino() && program.sourceDialect == Dialect::Trino;
+          program.sourceDialect == referenceEngineDialect(CoreReferenceEngine::Postgres) && usesCoreSqlGrammar(targetExtension);
+      const bool nativeUnnest = elementTypes.empty() && trino() && program.sourceDialect == referenceEngineDialect(CoreReferenceEngine::Trino);
       if (!nativeUnnest && !postgresZip)
         fail("Trino UNNEST requires native row-source semantics");
       if (unnest.arguments.empty() || (t.alias.empty() && !t.columnAliases.empty()))
@@ -797,7 +797,7 @@ void Printer::table(const ModelStatement &q, std::size_t index) {
     if (t.snowflakeFlatten)
       fail("Snowflake FLATTEN SQL generation requires native row-source support");
     if (t.h2RowFunction) {
-      if (dialect != Dialect::H2 || program.sourceDialect != dialect)
+      if (dialect != referenceEngineDialect(CoreReferenceEngine::H2) || program.sourceDialect != dialect)
         fail("H2 row functions require native row-source semantics");
       const auto &function = *t.h2RowFunction;
       if (function.rangeSchema) {
@@ -837,7 +837,7 @@ void Printer::table(const ModelStatement &q, std::size_t index) {
     }
     if (t.oracleRowSource) {
       const auto &row = t.oracleRowSource->syntax;
-      if (!oracle() || program.sourceDialect != Dialect::Oracle || program.sourceExtension != targetExtension)
+      if (!oracle() || program.sourceDialect != referenceEngineDialect(CoreReferenceEngine::Oracle) || program.sourceExtension != targetExtension)
         fail("Oracle row sources need native table function and collection semantics");
       const bool wrapper = row.form == OracleRowSource::Form::Collection;
       if (wrapper) put("TABLE(");
@@ -852,7 +852,7 @@ void Printer::table(const ModelStatement &q, std::size_t index) {
       return;
     }
     if (t.postgresTableFunction) {
-      if (!pg() || program.sourceDialect != Dialect::PostgreSQL)
+      if (!pg() || program.sourceDialect != referenceEngineDialect(CoreReferenceEngine::Postgres))
         fail("PostgreSQL functions in FROM require native row-source semantics");
       const auto &function = *t.postgresTableFunction;
       if (function.members.empty() || (!function.rowsFrom && function.members.size() != 1))
@@ -892,7 +892,7 @@ void Printer::table(const ModelStatement &q, std::size_t index) {
     }
     if (t.postgresFunction!=PostgresRowFunction::None) {
       if (t.sourceLateralKeyword) put("LATERAL ");
-      if (!pg() || program.sourceDialect!=Dialect::PostgreSQL || !t.query || t.alias.empty())
+      if (!pg() || program.sourceDialect!=referenceEngineDialect(CoreReferenceEngine::Postgres) || !t.query || t.alias.empty())
         fail("set-returning function requires compatible PostgreSQL semantics");
       const auto &rows=query(t.query);
       if (rows.projections.size()!=1 || rows.projections.front().alias.empty())
@@ -1029,7 +1029,7 @@ void Printer::table(const ModelStatement &q, std::size_t index) {
         put(")");
       }
     } else if (t.jsonTable) {
-      if (dialect != Dialect::MySQL || program.sourceDialect != dialect || t.alias.empty())
+      if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || program.sourceDialect != dialect || t.alias.empty())
         fail("JSON_TABLE requires a native MySQL document and relation alias");
       put("JSON_TABLE(");
       expr(q, t.jsonTable->document);
@@ -1072,7 +1072,7 @@ void Printer::table(const ModelStatement &q, std::size_t index) {
     if (t.snowflakeTimeTravel)
       fail("Snowflake Time Travel requires the original historical row source");
     if (t.hsqlDbHistory) {
-      if (dialect != Dialect::HsqlDb || program.sourceDialect != dialect)
+      if (!dialectPrinterTraits(dialect).isHsqlDbEngine || program.sourceDialect != dialect)
         fail("HyperSQL system-time reads need native history semantics");
       const auto &history = *t.hsqlDbHistory;
       put(" FOR SYSTEM_TIME ");
@@ -1098,7 +1098,7 @@ void Printer::table(const ModelStatement &q, std::size_t index) {
       identifier(inputAlias);
     }
     if (t.tiDbSnapshot) {
-      if (dialect != Dialect::TiDB || program.sourceDialect != dialect)
+      if (!dialectPrinterTraits(dialect).isTiDbEngine || program.sourceDialect != dialect)
         fail("TiDB stale reads require the native historical snapshot");
       put(" AS OF TIMESTAMP ");
       expr(q, t.tiDbSnapshot->timestamp);
@@ -1106,7 +1106,7 @@ void Printer::table(const ModelStatement &q, std::size_t index) {
     indexHints(t);
     sqlServerTableHints(t);
     if (!t.columnAliases.empty()) {
-      const bool namedPostgresSource = pg() && program.sourceDialect == Dialect::PostgreSQL && !t.name.empty();
+      const bool namedPostgresSource = pg() && program.sourceDialect == referenceEngineDialect(CoreReferenceEngine::Postgres) && !t.name.empty();
       if (!allowsDerivedColumnAliases(dialect) || inputAlias.empty() ||
           (!namedPostgresSource && !t.sqlServerFunction && !t.postgresJsonTable && (!t.query || !t.name.empty())))
         fail("target does not support this derived table column alias list");
@@ -1118,7 +1118,7 @@ void Printer::table(const ModelStatement &q, std::size_t index) {
       put(")");
     }
     if (t.sampling) {
-      if (!pg() || program.sourceDialect!=Dialect::PostgreSQL || t.query ||
+      if (!pg() || program.sourceDialect!=referenceEngineDialect(CoreReferenceEngine::Postgres) || t.query ||
           t.sampling->milliPercent>TableSampling::full)
         fail("TABLESAMPLE requires native PostgreSQL scan and sampling semantics");
       put(t.sampling->method == TableSamplingMethod::System ? " TABLESAMPLE SYSTEM (" : " TABLESAMPLE BERNOULLI (");
@@ -1513,9 +1513,9 @@ void Printer::relation(const ModelStatement &q, RelationId root) {
       }
       if (!r.right)
         fail("join missing right operand", DiagnosticCode::InvalidQueryShape);
-      const bool nativeTrino = trino() && program.sourceDialect == Dialect::Trino;
-      const bool nativeComma = r.comma && (nativeTrino || (pg() && program.sourceDialect == Dialect::PostgreSQL));
-      const bool sqliteSource = program.sourceDialect == Dialect::SQLite;
+      const bool nativeTrino = trino() && program.sourceDialect == referenceEngineDialect(CoreReferenceEngine::Trino);
+      const bool nativeComma = r.comma && (nativeTrino || (pg() && program.sourceDialect == referenceEngineDialect(CoreReferenceEngine::Postgres)));
+      const bool sqliteSource = dialectPrinterTraits(program.sourceDialect).isSqliteEngine;
       const bool sqliteComma = sqlite() && sqliteSource && r.comma;
       if (sqliteSource && !sqlite() && ((r.comma && (r.condition || !r.usingColumns.empty())) ||
           (!r.natural && r.join != JoinKind::Cross && !r.condition && r.usingColumns.empty())))
@@ -1526,7 +1526,7 @@ void Printer::relation(const ModelStatement &q, RelationId root) {
         work.push_back({r.right,0,{}});text(", ");work.push_back({r.left,0,{}});
         continue;
       }
-      const bool sourceInner=pg() && program.sourceDialect==Dialect::PostgreSQL &&
+      const bool sourceInner=pg() && program.sourceDialect==referenceEngineDialect(CoreReferenceEngine::Postgres) &&
           r.sourceJoinKind==JoinKind::Inner && r.join==JoinKind::Cross && r.lateral &&
           !r.implicitLateral && !r.condition && !r.natural && r.usingColumns.empty();
       std::string join;
@@ -1537,14 +1537,14 @@ void Printer::relation(const ModelStatement &q, RelationId root) {
           fail("fixed join order requires a native STRAIGHT_JOIN");
         join = "STRAIGHT_JOIN";
       } else if (r.lateral && !r.implicitLateral && !nativeTrino) {
-        const bool postgresPredicate = pg() && program.sourceDialect == Dialect::PostgreSQL;
+        const bool postgresPredicate = pg() && program.sourceDialect == referenceEngineDialect(CoreReferenceEngine::Postgres);
         if ((!mssql() && !oracle() && !pg()) ||
             (r.join != JoinKind::Cross && r.join != JoinKind::Left &&
              !(postgresPredicate && r.join == JoinKind::Inner)) ||
             (!postgresPredicate && (r.condition || r.natural || !r.usingColumns.empty())))
           fail("invalid lateral relation");
         if (pg()) {
-          const bool keyword=program.sourceDialect!=Dialect::PostgreSQL || r.sourceLateralKeyword.value_or(true);
+          const bool keyword=program.sourceDialect!=referenceEngineDialect(CoreReferenceEngine::Postgres) || r.sourceLateralKeyword.value_or(true);
           join = r.join == JoinKind::Left ? "LEFT JOIN" :
                  sourceInner || r.join == JoinKind::Inner ? "INNER JOIN" : "CROSS JOIN";
           if(keyword) join+=" LATERAL";
@@ -1554,7 +1554,7 @@ void Printer::relation(const ModelStatement &q, RelationId root) {
       case JoinKind::Inner:
         if (mysql() && isMySqlDialect(program.sourceDialect) && r.sourceJoinKind == JoinKind::Cross)
           join = "CROSS JOIN";
-        else join = r.natural && dialect==Dialect::TiDB ? "JOIN" : "INNER JOIN";
+        else join = r.natural && dialectPrinterTraits(dialect).isTiDbEngine ? "JOIN" : "INNER JOIN";
         break;
       case JoinKind::Left:
         join = "LEFT JOIN";
@@ -1610,7 +1610,7 @@ void Printer::projections(const ModelStatement &q,
       if (p.sqlServerAssignment) sqlServerAssignmentHead(*p.sqlServerAssignment);
       expr(q, p.expression, ExpressionRoot::Delimited);
       bool nativeDefault=false;
-      if(pg() && program.sourceDialect==Dialect::PostgreSQL && p.implicitAlias) {
+      if(pg() && program.sourceDialect==referenceEngineDialect(CoreReferenceEngine::Postgres) && p.implicitAlias) {
         auto field=p.expression;
         while(expression(q,field).kind==ExprKind::Subscript && !expression(q,field).operands.empty()) {
           tick();field=expression(q,field).operands.front();
@@ -1705,7 +1705,7 @@ void Printer::where(const ModelStatement &q) {
 
 void Printer::exasolSkyline(const ModelStatement &q) {
     if (!q.exasolSkyline) return;
-    if (dialect != Dialect::Exasol || program.sourceDialect != Dialect::Exasol ||
+    if (!dialectPrinterTraits(dialect).isExasolEngine || !dialectPrinterTraits(program.sourceDialect).isExasolEngine ||
         (q.kind != StatementKind::Select && q.kind != StatementKind::Update && q.kind != StatementKind::Delete))
       fail("PREFERRING requires the native Exasol Skyline semantics");
     const auto &skyline = *q.exasolSkyline;
@@ -1720,18 +1720,18 @@ void Printer::exasolSkyline(const ModelStatement &q) {
       if (token == Token::Close) { put(")"); continue; }
       if (token == Token::Plus) { put(" PLUS "); continue; }
       if (token == Token::PriorTo) { put(" PRIOR TO "); continue; }
-      if (!index || index > skyline.terms.size())
-        fail("invalid Exasol preference term", DiagnosticCode::InvalidQueryShape);
+      if (!index || index > skyline.terms.size()) fail("invalid Exasol preference term", DiagnosticCode::InvalidQueryShape);
       const auto &term = skyline.terms[index - 1];
-      if (term.left >= index || term.right >= index)
-        fail("cyclic Exasol preference term", DiagnosticCode::InvalidQueryShape);
+      if (term.left >= index || term.right >= index) fail("cyclic Exasol preference term", DiagnosticCode::InvalidQueryShape);
       switch (term.kind) {
       case Kind::Group:
-      case Kind::Inverse:
-        put(term.kind == Kind::Inverse ? "INVERSE(" : "(");
-        pending.emplace_back(Token::Close, 0);
+      case Kind::Inverse: {
+        const bool unwrap = term.kind == Kind::Group && term.left && term.left <= skyline.terms.size() &&
+            skyline.terms[term.left - 1].kind == Kind::Predicate;
+        if (!unwrap) { put(term.kind == Kind::Inverse ? "INVERSE(" : "("); pending.emplace_back(Token::Close, 0); }
         pending.emplace_back(Token::Term, term.left);
         break;
+      }
       case Kind::Plus:
       case Kind::PriorTo:
         pending.emplace_back(Token::Term, term.right);
@@ -1885,7 +1885,7 @@ void Printer::returning(const ModelStatement &q) {
     }
     if (q.returning.empty())
       return;
-    if ((dialect == Dialect::MariaDB || program.sourceDialect == Dialect::MariaDB) &&
+    if ((dialect == referenceEngineDialect(CoreReferenceEngine::MariaDb) || program.sourceDialect == referenceEngineDialect(CoreReferenceEngine::MariaDb)) &&
         dialect != program.sourceDialect)
       fail("MariaDB RETURNING requires the original write and result-set semantics");
     if (q.postgresReturning && (!pg() || dialect != program.sourceDialect))
@@ -1924,7 +1924,7 @@ void Printer::target(const ModelStatement &q, bool withAlias) {
       table(q, *q.targetTable);
       return;
     }
-    const bool partitionAfterAlias = dialect == Dialect::MySQL && q.kind == StatementKind::Delete;
+    const bool partitionAfterAlias = dialect == referenceEngineDialect(CoreReferenceEngine::MySql) && q.kind == StatementKind::Delete;
     tableName(*t, partitionAfterAlias, true);
     if (q.kind == StatementKind::Merge) sqlServerTableHints(*t);
     if (withAlias && !t->alias.empty()) {
@@ -1978,7 +1978,7 @@ void Printer::mySqlVariableDestination(const ModelStatement &q, MySqlIntoPlaceme
   }
 
 void Printer::mySqlLoadData(const ModelStatement &q) {
-    if (dialect != Dialect::MySQL || program.sourceDialect != dialect || !q.mysqlLoadData)
+    if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || program.sourceDialect != dialect || !q.mysqlLoadData)
       fail("LOAD DATA requires native MySQL file and row handling");
     const auto &load = *q.mysqlLoadData;
     put("LOAD DATA");
@@ -2035,7 +2035,7 @@ void Printer::top(const ModelStatement &q) {
 void Printer::mySqlTrailingLocks(const ModelStatement &q, std::size_t outerLocks) {
     const auto count = mySqlRowLockSuffixCount(q);
     if (!count) return;
-    if (dialect != Dialect::MySQL || program.sourceDialect != dialect || targetExtension != SqlExtension::None)
+    if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || program.sourceDialect != dialect || targetExtension != SqlExtension::None)
       fail("query tail locks require their native MySQL scope");
     const auto *leaf = &q;
     std::size_t depth = 0;
@@ -2053,7 +2053,7 @@ void Printer::mySqlTrailingLocks(const ModelStatement &q, std::size_t outerLocks
 void Printer::setQuery(const ModelStatement &q, std::size_t outerLocks, const ModelDdl *into) {
     const auto &set = *q.setOperation;
     const auto tailLocks = set.mySqlTrailingRowLocks;
-    if (set.mySqlSharedCtes && (dialect != Dialect::MySQL || targetExtension != SqlExtension::None))
+    if (set.mySqlSharedCtes && (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || targetExtension != SqlExtension::None))
       fail("shared MySQL WITH bindings between set operands require native output semantics");
     if (set.recursive && (q.limit || q.offset) && dialect != program.sourceDialect &&
         hasFeatureGrammar(program.sourceProfile(), SqlFeature::BoundedRecursiveUnion))
@@ -2086,7 +2086,7 @@ void Printer::setQuery(const ModelStatement &q, std::size_t outerLocks, const Mo
     operand(set.left, false);
     put(set.kind == SetKind::Union       ? " UNION "
         : set.kind == SetKind::Intersect ? " INTERSECT "
-        : ((oracle() && !dameng()) || dialect == Dialect::OceanBase) ? " MINUS "
+        : ((oracle() && !dameng()) || dialectPrinterTraits(dialect).isOceanBaseEngine) ? " MINUS "
                                          : " EXCEPT ");
     if (set.all)
       put("ALL ");
@@ -2108,7 +2108,7 @@ void Printer::setQuery(const ModelStatement &q, std::size_t outerLocks, const Mo
 
 void Printer::rankedDistinctSelection(const ModelStatement &q) {
     const auto &ranking = *q.distinctSelection;
-    if ((!oracle() && !mssql() && dialect != Dialect::MySQL) || !q.from ||
+    if ((!oracle() && !mssql() && dialect != referenceEngineDialect(CoreReferenceEngine::MySql)) || !q.from ||
         ranking.partitionKeys.empty() || ranking.orderKeys.empty() || ranking.orderKeys.size() != q.orderBy.size())
       fail("invalid target ranking rewrite for DISTINCT ON", DiagnosticCode::InvalidQueryShape);
     const std::string derived = "nvd_ranked_rows";
@@ -2199,7 +2199,7 @@ void Printer::selectAssignment(const ModelStatement &q) {
         fail("unbound SELECT INTO target in routine generation", DiagnosticCode::InvalidQueryShape);
       identifier(options.localNames[id].name);
       if (field != assignment.fields.end() && field->target == index) {
-        const bool mariaDbField = dialect == Dialect::MariaDB && program.sourceDialect == dialect &&
+        const bool mariaDbField = dialect == referenceEngineDialect(CoreReferenceEngine::MariaDb) && program.sourceDialect == dialect &&
                                   field->path.size() == 1;
         const bool firebirdField = firebird() && q.context.firebirdDmlTrigger && field->path.size() == 1;
         if ((!oracle() && !pg() && !mariaDbField && !firebirdField) || field->path.empty())
@@ -2222,7 +2222,7 @@ void Printer::select(const ModelStatement &q, std::size_t outerLocks, const Mode
       return;
     }
     if (q.h2TableCall) {
-      if (dialect != Dialect::H2 || program.sourceDialect != dialect || q.tables.size() != 1 ||
+      if (dialect != referenceEngineDialect(CoreReferenceEngine::H2) || program.sourceDialect != dialect || q.tables.size() != 1 ||
           !q.tables.front().h2RowFunction || !h2TypedTable(q.tables.front().h2RowFunction->kind))
         fail("H2 CALL TABLE requires native row-source semantics");
       put("CALL ");
@@ -2234,7 +2234,7 @@ void Printer::select(const ModelStatement &q, std::size_t outerLocks, const Mode
       return;
     }
     if (q.mySqlQueryGroup) {
-      if (dialect != Dialect::MySQL || program.sourceDialect != dialect || targetExtension != SqlExtension::None)
+      if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || program.sourceDialect != dialect || targetExtension != SqlExtension::None)
         fail("grouped query tails and WITH scopes require native MySQL output semantics");
       if (q.tables.size() != 1 || !q.tables.front().query || !q.rowLocks.empty())
         fail("invalid parenthesized query input or locking placement", DiagnosticCode::InvalidQueryShape);
@@ -2252,11 +2252,11 @@ void Printer::select(const ModelStatement &q, std::size_t outerLocks, const Mode
     }
     if (q.valuesQuery) {
       if (q.rows.empty() || (q.sqlServerValueConstructor && (!mssql() || q.limit || q.offset || !q.orderBy.empty())) ||
-          (!q.sqlServerValueConstructor && dialect != Dialect::MySQL && !pg() && !sqlite() && !h2() && !db2() && !trino() && dialect != Dialect::Derby))
+          (!q.sqlServerValueConstructor && dialect != referenceEngineDialect(CoreReferenceEngine::MySql) && !pg() && !sqlite() && !h2() && !db2() && !trino() && !dialectPrinterTraits(dialect).isDerbyEngine))
         fail("invalid VALUES query or dialect");
       put("VALUES ");
       separated(q.rows, [&](const auto &row) {
-        if (dialect == Dialect::MySQL) put("ROW");
+        if (dialect == referenceEngineDialect(CoreReferenceEngine::MySql)) put("ROW");
         put("(");
         separated(row, [&](auto cell) { expr(q, cell); });
         put(")");
@@ -2273,7 +2273,7 @@ void Printer::select(const ModelStatement &q, std::size_t outerLocks, const Mode
     }
     if (q.tableQuery != TableQuerySyntax::None) {
       if (q.tables.size() != 1 || q.tables.front().name.empty() ||
-          (dialect != Dialect::MySQL && !pg() && !h2() && !trino()) ||
+          (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) && !pg() && !h2() && !trino()) ||
           (!pg() && q.tableQuery != TableQuerySyntax::Table))
         fail("invalid TABLE-query relation or dialect");
       put(q.tableQuery == TableQuerySyntax::Only ? "TABLE ONLY " : "TABLE ");
@@ -2607,7 +2607,7 @@ void Printer::insert(const ModelStatement &q) {
     put(q.firebirdUpsert ? "UPDATE OR INSERT " :
         q.cockroachUpsert ? "UPSERT " : q.replaceExisting ? "REPLACE " : "INSERT ");
     if (q.mySqlDelayed) {
-      if (dialect != Dialect::MySQL || program.sourceDialect != dialect)
+      if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || program.sourceDialect != dialect)
         fail("DELAYED requires its original MySQL insert semantics");
       put("DELAYED ");
     }
@@ -2659,7 +2659,7 @@ void Printer::insert(const ModelStatement &q) {
       pagination(q);
     }
     if ((!sqlite() && q.conflicts.size() > 1) || (sqlite() && !q.conflicts.empty() &&
-        (program.sourceDialect != Dialect::SQLite || q.insertSource == InsertSource::DefaultValues)))
+        (!dialectPrinterTraits(program.sourceDialect).isSqliteEngine || q.insertSource == InsertSource::DefaultValues)))
       fail("UPSERT branches require their native dialect and a supported INSERT source");
     for (std::size_t i = 0; i < q.conflicts.size(); ++i) {
       tick();
@@ -2674,7 +2674,7 @@ void Printer::insert(const ModelStatement &q) {
 
 void Printer::conflictArm(const ModelStatement &q, const ModelConflict &conflict) {
     if (!conflict.rowAlias.empty()) {
-      if (dialect != Dialect::MySQL || q.replaceExisting ||
+      if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || q.replaceExisting ||
           (q.insertSource != InsertSource::Values && q.insertSource != InsertSource::Assignments))
         fail("incoming row aliases require native MySQL VALUES or SET");
       put(" AS ");
@@ -2800,7 +2800,7 @@ void Printer::update(const ModelStatement &q) {
 
 void Printer::deleteStatement(const ModelStatement &q) {
     const auto &deletionTarget=q.targetReference?q.targetReference:q.target;
-    if (dialect == Dialect::MariaDB && program.sourceDialect != Dialect::MariaDB &&
+    if (dialect == referenceEngineDialect(CoreReferenceEngine::MariaDb) && program.sourceDialect != referenceEngineDialect(CoreReferenceEngine::MariaDb) &&
         q.deleteTargets.empty() && deletionTarget && !deletionTarget->alias.empty())
       fail("MariaDB single-table DELETE aliases require a version-aware source");
     if (!mysql() && !q.modifiers.empty()) fail("DELETE modifiers require a MySQL-family target");
@@ -2810,7 +2810,7 @@ void Printer::deleteStatement(const ModelStatement &q) {
           modifier != "IGNORE")
         fail("unsupported DELETE modifier");
     }
-    const std::vector<std::string_view> modifierOrder=dialect==Dialect::OceanBase?
+    const std::vector<std::string_view> modifierOrder=dialectPrinterTraits(dialect).isOceanBaseEngine?
         std::vector<std::string_view>{"IGNORE","LOW_PRIORITY","QUICK"}:
         std::vector<std::string_view>{"LOW_PRIORITY","QUICK","IGNORE"};
     for (const auto modifier:modifierOrder)
@@ -2924,13 +2924,13 @@ void Printer::oracleErrorLogging(const ModelStatement &q) {
   }
 
 void Printer::merge(const ModelStatement &q) {
-    if ((dialect == Dialect::Derby || program.sourceDialect == Dialect::Derby) && dialect != program.sourceDialect)
+    if ((dialectPrinterTraits(dialect).isDerbyEngine || dialectPrinterTraits(program.sourceDialect).isDerbyEngine) && dialect != program.sourceDialect)
       fail("Derby MERGE requires native branch binding and generated column semantics");
-    if ((db2() || program.sourceDialect == Dialect::Db2) && dialect != program.sourceDialect)
+    if ((db2() || dialectPrinterTraits(program.sourceDialect).isDb2Engine) && dialect != program.sourceDialect)
       fail("Db2 MERGE requires native row matching and update semantics");
     if (q.db2MergeElseIgnore && !db2())
       fail("ELSE IGNORE is specific to Db2 LUW MERGE");
-    if ((h2() || program.sourceDialect == Dialect::H2) && dialect != program.sourceDialect)
+    if ((h2() || program.sourceDialect == referenceEngineDialect(CoreReferenceEngine::H2)) && dialect != program.sourceDialect)
       fail("H2 MERGE requires native row matching and update semantics");
     if (q.h2MergeKeys) {
       if (!h2()) fail("KEY-based MERGE requires H2");
@@ -2989,7 +2989,7 @@ void Printer::merge(const ModelStatement &q) {
         db2BusinessPortion(q, clause.db2BusinessPortion);
         break;
       case MergeAction::Nothing:
-        if (dialect != Dialect::PostgreSQL)
+        if (dialect != referenceEngineDialect(CoreReferenceEngine::Postgres))
           fail("DO NOTHING is PostgreSQL-specific");
         put("DO NOTHING");
         break;
@@ -3042,7 +3042,7 @@ void Printer::merge(const ModelStatement &q) {
 
 auto Printer::dorisCastProjection(const ModelStatement &q) -> bool {
     if (!isDorisGrammar(targetExtension) || program.sourceExtension != targetExtension ||
-        dialect != Dialect::MySQL || program.sourceDialect != dialect ||
+        dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || program.sourceDialect != dialect ||
         q.kind != StatementKind::Select || q.projections.empty() || !q.tables.empty() ||
         q.from || q.source || !q.ctes.empty() || q.selectInto || q.mysqlSelectInto ||
         q.where || q.prewhere || q.having || q.qualify || q.setOperation || q.valuesQuery ||

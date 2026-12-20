@@ -352,48 +352,47 @@ struct ClickHouseSubstitution;
 struct Expr {
   ExprKind kind = ExprKind::Null;
   SourceRange range;
-  std::string
-      value; // Original numeric spelling; decoded string; canonical operator.
+  std::string value; // Original numeric spelling; decoded string; canonical operator.
   QualifiedName name;
   std::vector<ExprId> operands;
+  // MATCH columns followed by the AGAINST search expression.
+  std::optional<MySqlFullTextMode> mySqlFullText = {};
+  std::optional<PostgresJsonPredicate> postgresJsonPredicate;
   QueryId query = 0;
+  std::uint32_t duckDbLambdaSymbol = 0;
+  std::uint32_t oracleIteratorSymbol = 0;
   bool distinct = false, explicitElse = false;
-  std::optional<WindowSpec> window = {};
+  bool duckDbLambdaBodyName = false;
+  bool openGaussIncomingValue = false;
+  bool h2IncomingValue = false;
+  ColdOptional<WindowSpec> window = {};
   // Belongs to this window invocation, independently of any named window.
-  std::optional<WindowNullTreatmentSyntax> windowNullTreatment = {};
-  std::optional<WindowValuePositionSyntax> windowValuePosition = {};
+  ColdOptional<WindowNullTreatmentSyntax> windowNullTreatment = {};
+  ColdOptional<WindowValuePositionSyntax> windowValuePosition = {};
   std::shared_ptr<const BasicTypeSpec<QualifiedName>> castType = {};
   std::shared_ptr<const IntervalSpec> interval = {};
   // Last operand is the per-row ordering argument for WITHIN GROUP.
   std::shared_ptr<const WindowOrdering> withinGroup = {};
   // JSON_OBJECT operands alternate key/value; JSON_ARRAY operands are elements.
   // Syntax policy is structured separately from the owning argument expressions.
-  std::optional<JsonConstructorSpec> jsonConstructor = {};
-  std::optional<WindowSource> windowSource = {};
+  ColdOptional<JsonConstructorSpec> jsonConstructor = {};
+  ColdOptional<WindowSource> windowSource = {};
   std::shared_ptr<const OracleListAgg> oracleListAgg = {};
   std::shared_ptr<const MySqlGroupConcat> mysqlGroupConcat = {};
   std::shared_ptr<const AggregateInputOrder> aggregateInputOrder = {};
   std::shared_ptr<const SqlServerFullTextPredicate> sqlServerFullText = {};
   std::shared_ptr<const SqlServerTriggerTest> sqlServerTriggerTest = {};
-  // MATCH columns followed by the AGAINST search expression.
-  std::optional<MySqlFullTextMode> mySqlFullText = {};
   std::shared_ptr<const DuckDbColumnSelection<Projection>> duckDbColumns = {};
   std::shared_ptr<const std::vector<DuckDbLambdaParameter<NamePart>>> duckDbLambda;
-  std::uint32_t duckDbLambdaSymbol = 0;
-  bool duckDbLambdaBodyName = false;
   std::shared_ptr<const MySqlJsonValueSpec> mySqlJsonValue = {};
   std::shared_ptr<const BasicPostgresJsonCall<NamePart>> postgresJson = {};
-  std::optional<PostgresJsonPredicate> postgresJsonPredicate;
   std::string mySqlLiteralIntroducer = {};
   std::shared_ptr<const FirebirdLiteralCharset> firebirdLiteralCharset = {};
   std::shared_ptr<const QualifiedName> oracleSequenceDatabaseLink = {};
-  bool openGaussIncomingValue = false;
-  bool h2IncomingValue = false;
   std::shared_ptr<const OracleAssociativeIteration> oracleAssociativeIteration = {};
   std::shared_ptr<const OracleIteratorCursorBinding> oracleIteratorCursor = {};
-  std::uint32_t oracleIteratorSymbol = 0;
   std::shared_ptr<const BasicInformixRelationLocation<NamePart>> informixLocation;
-  std::optional<SourceRange> exasolLocalAlias;
+  ColdOptional<SourceRange> exasolLocalAlias;
   std::shared_ptr<const SqlServerJsonClause> sqlServerJsonClause = {};
   std::shared_ptr<const OracleDatabaseLinkReference> oracleRoutineLink = {};
   std::shared_ptr<const ClickHouseSubstitution> clickHouseSubstitution = {};

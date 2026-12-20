@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <unordered_map>
 
 namespace quesail::sql::cst {
 namespace {
@@ -55,6 +56,11 @@ int syntaxKindPriority(SyntaxKind kind) noexcept {
   case SyntaxKind::UpdateClause:
   case SyntaxKind::DeleteClause:
   case SyntaxKind::MergeClause:
+  case SyntaxKind::CreateTableClause:
+  case SyntaxKind::ViewClause:
+  case SyntaxKind::TriggerClause:
+  case SyntaxKind::PackageSpec:
+  case SyntaxKind::PackageBody:
   case SyntaxKind::BeginEndBlock: return 1;
   case SyntaxKind::WithClause:
   case SyntaxKind::SelectClause:
@@ -69,9 +75,20 @@ int syntaxKindPriority(SyntaxKind kind) noexcept {
   case SyntaxKind::ReturningClause:
   case SyntaxKind::SetOperationClause:
   case SyntaxKind::ValuesClause:
+  case SyntaxKind::PartitionClause:
+  case SyntaxKind::StorageClause:
+  case SyntaxKind::IndexDef:
+  case SyntaxKind::AlterAction:
+  case SyntaxKind::RoutineHeader:
+  case SyntaxKind::DeclareSection:
+  case SyntaxKind::ExceptionBlock:
   case SyntaxKind::SetClause: return 2;
   case SyntaxKind::CteDefinition:
   case SyntaxKind::ColumnDefList:
+  case SyntaxKind::ParameterList:
+  case SyntaxKind::CursorDecl:
+  case SyntaxKind::IfStatement:
+  case SyntaxKind::LoopStatement:
   case SyntaxKind::InsertColumnList: return 3;
   case SyntaxKind::SelectItemList: return 4;
   case SyntaxKind::SelectItem:
@@ -387,6 +404,16 @@ CstParseResult buildGreenCstFromTokenStream(
       rawToks.reserve(entries.size());
       for (const auto &e : entries) rawToks.push_back(e.token);
 
+      auto insideRecordedBlock = [&](std::size_t tokIdx) {
+        for (const auto &m : mapped) {
+          if ((m.kind == SyntaxKind::DeclareSection || m.kind == SyntaxKind::BeginEndBlock ||
+               m.kind == SyntaxKind::PackageBody || m.kind == SyntaxKind::PackageSpec) &&
+              m.loTok <= tokIdx && tokIdx + 1 < m.hiTok) {
+            return true;
+          }
+        }
+        return false;
+      };
       std::size_t stmtStart = 0;
       int beginEndDepth = 0;
       int caseDepth = 0;
@@ -409,7 +436,8 @@ CstParseResult buildGreenCstFromTokenStream(
               else if (beginEndDepth > 0) --beginEndDepth;
             }
           }
-        } else if (tk->kind == SyntaxKind::Semicolon && beginEndDepth == 0) {
+        } else if (tk->kind == SyntaxKind::Semicolon && beginEndDepth == 0 &&
+                   !insideRecordedBlock(i)) {
           topStatements.emplace_back(stmtStart, i + 1);
           stmtStart = i + 1;
           caseDepth = 0;
@@ -447,6 +475,11 @@ CstParseResult buildGreenCstFromTokenStream(
       }
 
       // 2. Supplement BeginEndBlock spans for procedural BEGIN ... END blocks not directly emitted.
+      // NOTE (Coordinator integration / Subagent 3A): once RoutineParser::setCstEventRecorder
+      // is merged, wire the 3-5 line hook in parser/routine dispatch to forward RoutineParser's
+      // BEGIN...END and PACKAGE BODY member spans directly into ParserCstEventRecorder. Until
+      // then, token-level balanced BEGIN...END scanning below provides lossless block boundaries
+      // for both nested compound blocks and PACKAGE BODY member PROCEDURE/FUNCTION bodies.
       struct BlockFrame {
         bool isCase = false;
         std::size_t openTok = 0;

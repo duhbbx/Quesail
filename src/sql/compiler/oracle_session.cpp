@@ -13,6 +13,7 @@ constexpr Parameter parameters[] = {
     {"CURRENT_SCHEMA", ParameterKind::Schema}, {"TIME_ZONE", ParameterKind::TimeZone},
     {"ISOLATION_LEVEL", ParameterKind::Isolation}, {"ERROR_ON_OVERLAP_TIME", ParameterKind::Boolean},
     {"GROUP_BY_POSITION_ENABLED", ParameterKind::Boolean},
+    {"SKIP_UNUSABLE_INDEXES", ParameterKind::Boolean},
     {"DDL_LOCK_TIMEOUT", ParameterKind::UnsignedInteger}, {"NLS_LENGTH_SEMANTICS", ParameterKind::Length},
     {"NLS_NUMERIC_CHARACTERS", ParameterKind::NumericCharacters}, {"NLS_DATE_FORMAT", ParameterKind::Text},
     {"NLS_DATE_LANGUAGE", ParameterKind::Text}, {"NLS_TIMESTAMP_FORMAT", ParameterKind::Text},

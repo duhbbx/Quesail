@@ -1,4 +1,5 @@
 #include "conversion_internal.hpp"
+#include "quesail/sql/compiler/dialect_routine_traits.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "sqlserver_local_scalar.hpp"
 #include <utility>
@@ -27,13 +28,11 @@ class RoutineEmitter {
   DialectProfile targetProfile() const {
     return {target, options.targetLanguage ? options.targetLanguage->extension : SqlExtension::None};
   }
-  bool mysql() const {
-    return isMySqlDialect(target);
-  }
-  bool pg() const { return target == Dialect::PostgreSQL; }
-  bool oracle() const { return target == Dialect::Oracle; }
-  bool mssql() const { return target == Dialect::SQLServer; }
-  bool firebird() const { return target == Dialect::Firebird; }
+  bool mysql() const { return isMySqlDialect(target); }
+  bool pg() const { return dialectRoutineTraits(target).isPostgresEngine; }
+  bool oracle() const { return dialectRoutineTraits(target).isOracleEngine; }
+  bool mssql() const { return dialectRoutineTraits(target).isSqlServerEngine; }
+  bool firebird() const { return dialectRoutineTraits(target).isFirebirdEngine; }
   [[noreturn]] void fail(SourceRange range, const std::string &message,
                          DiagnosticCode code = DiagnosticCode::UnsupportedSyntax) {
     throw EmitFailure{{code, range, message}};
@@ -146,7 +145,7 @@ class RoutineEmitter {
           fail(t.origin, "invalid Firebird anchored type");
         return "TYPE OF COLUMN " + qualified(t.name);
       }
-      if (ast().dialect == Dialect::MariaDB || target == Dialect::MariaDB) {
+      if (dialectRoutineTraits(ast().dialect).isMariaDbEngine || dialectRoutineTraits(target).isMariaDbEngine) {
         if (ast().dialect != target)
           fail(t.origin, "MariaDB anchored types require their native lookup scope and row shape");
         const auto prefix = t.anchor == TypeAnchor::RowType ? "ROW TYPE OF " : "TYPE OF ";
@@ -209,7 +208,7 @@ class RoutineEmitter {
   }
   std::string assignmentValue(const ProceduralModelNode &node) {
     if (!node.syntax.mariaDbAssignmentDefault) return scalar(node);
-    if (target != Dialect::MariaDB || ast().dialect != target)
+    if (!dialectRoutineTraits(target).isMariaDbEngine || ast().dialect != target)
       fail(*node.syntax.mariaDbAssignmentDefault, "routine DEFAULT requires MariaDB runtime initialization semantics");
     return "DEFAULT";
   }
@@ -276,7 +275,7 @@ class RoutineEmitter {
     if (!q.selectInto || (sourceMySql && mysql())) return;
     if (q.selectInto->recordTarget || !q.selectInto->fields.empty())
       fail(node.syntax.origin, "record SELECT INTO requires an explicit target record mapping");
-    if (!(sourceMySql && pg()) && !(ast().dialect == Dialect::PostgreSQL && mysql()))
+    if (!(sourceMySql && pg()) && !(dialectRoutineTraits(ast().dialect).isPostgresEngine && mysql()))
       fail(node.syntax.origin, "SELECT INTO target requires an explicit assignment and row-count policy");
     if (!q.tables.empty() || !q.ctes.empty() || q.where || q.having || !q.groupBy.empty() ||
         !q.orderBy.empty() || q.limit || q.offset)
@@ -303,7 +302,7 @@ class RoutineEmitter {
     q.selectInto->mode = pg() ? SelectIntoMode::ExactlyOne : SelectIntoMode::SingleRowOrUnchanged;
   }
   void validateAndLower() {
-    if (ast().dialect == Dialect::SQLServer && mssql() &&
+    if (dialectRoutineTraits(ast().dialect).isSqlServerEngine && mssql() &&
         ast().action == RoutineDefinitionAction::CreateOrAlter &&
         featureStatus(target, options.targetLanguage.value_or(options.language), SqlFeature::SqlServerCreateOrAlter) ==
             FeatureStatus::RequiresNewerVersion)
@@ -311,7 +310,7 @@ class RoutineEmitter {
     const bool sqlServerOptions = ast().sqlServerExecuteAs || ast().sqlServerRecompile ||
         ast().sqlServerReturnsNullOnNullInput || ast().sqlServerEncryption || ast().sqlServerSchemaBinding;
     if ((ast().sqlServerTrigger || sqlServerOptions) &&
-        (ast().dialect != Dialect::SQLServer || !mssql() || ast().extension != targetProfile().extension ||
+        (!dialectRoutineTraits(ast().dialect).isSqlServerEngine || !mssql() || ast().extension != targetProfile().extension ||
          !options.qualifiers.empty()))
       fail(ast().origin, "SQL Server module options and trigger bindings require the original dialect and namespace");
     if (ast().sqlServerTrigger && ast().sqlServerTrigger->nativeCompilation)
@@ -330,7 +329,7 @@ class RoutineEmitter {
     if (const auto &trigger = ast().mySqlTrigger) {
       if (target != ast().dialect || targetProfile().extension != SqlExtension::None || !options.qualifiers.empty())
         fail(trigger->header.targetOrigin, "triggers require the source row, ordering, and schema semantics");
-      if (target == Dialect::MySQL && trigger->header.ifGuard &&
+      if (dialectRoutineTraits(target).isMySqlEngine && trigger->header.ifGuard &&
           !options.targetLanguage.value_or(options.language).mySqlAtLeast(8, 0, 29))
         fail(ast().origin, "target CREATE TRIGGER IF NOT EXISTS requires MySQL 8.0.29",
              DiagnosticCode::UnsupportedVersion);
@@ -339,7 +338,7 @@ class RoutineEmitter {
         fail(ast().origin, "target trigger event lists require MariaDB 12.0", DiagnosticCode::UnsupportedVersion);
       if (!trigger->header.updateColumns.empty() && !language.mariaDbAtLeast(11, 8))
         fail(ast().origin, "target trigger update columns require MariaDB 11.8", DiagnosticCode::UnsupportedVersion);
-      if (target == Dialect::MariaDB && !language.mariaDbAtLeast(12))
+      if (dialectRoutineTraits(target).isMariaDbEngine && !language.mariaDbAtLeast(12))
         for (const auto &step : model.nodes)
           for (const auto &query : step.code.queries)
             for (std::size_t id = 1; id < query.expressions.size(); ++id)
@@ -347,9 +346,9 @@ class RoutineEmitter {
                   expression.kind == ExprKind::MariaDbTriggerPredicate)
                 fail(step.syntax.origin, "target trigger event predicates require MariaDB 12.0", DiagnosticCode::UnsupportedVersion);
     }
-    if (target == Dialect::TiDB)
+    if (dialectRoutineTraits(target).isTiDbEngine)
       fail(ast().origin, "TiDB does not support stored procedures or stored functions");
-    if (target == Dialect::SQLite)
+    if (dialectRoutineTraits(target).isSqliteEngine)
       fail(ast().origin,
            "SQLite has no stored SQL function/procedure language equivalent");
     if (ast().anonymousBlock && target != ast().dialect)
@@ -433,18 +432,18 @@ class RoutineEmitter {
     if (mssql() && ast().securityDefiner)
       fail(ast().origin, "SQL Server EXECUTE AS requires an explicit target "
                          "principal mapping");
-    if(ast().dialect==Dialect::PostgreSQL && target!=ast().dialect) {
+    if(dialectRoutineTraits(ast().dialect).isPostgresEngine && target!=ast().dialect) {
       auto signature=[&](const auto &type) {
         if(!type.arguments.empty())fail(type.origin,"PostgreSQL routine signature type modifiers are ignored; target constraints could change argument/result semantics");
       };
       if(ast().function)signature(model.syntax.result);
       for(const auto &symbol:model.syntax.symbols)if(symbol.kind==SymbolKind::Parameter)signature(symbol.type);
     }
-    if (ast().oracleSubprograms.size() > 1 && (target != Dialect::Oracle || !options.qualifiers.empty()))
+    if (ast().oracleSubprograms.size() > 1 && (!oracle() || !options.qualifiers.empty()))
       fail(ast().origin, "local PL/SQL subprograms require their original declaration scope");
     if ((ast().oracleRefCursorTypes.size() > 1 || ast().oracleRecordTypes.size() > 1 ||
          ast().oracleCollectionTypes.size() > 1) &&
-        (target != Dialect::Oracle || !options.qualifiers.empty()))
+        (!oracle() || !options.qualifiers.empty()))
       fail(ast().origin, "Oracle local types require preserving their native declarations and scope");
     if (ast().oracleCollectionTypes.size() > 1 && targetProfile().extension != SqlExtension::None)
       fail(ast().origin, "local collection types require the native Oracle procedural type system");
@@ -549,7 +548,7 @@ class RoutineEmitter {
       if (target != ast().dialect) {
         if (node.syntax.kind == ProceduralKind::TsqlPrint)
           fail(node.syntax.origin, "PRINT requires a target message channel");
-        if (ast().dialect == Dialect::SQLServer && !ast().function &&
+        if (dialectRoutineTraits(ast().dialect).isSqlServerEngine && !ast().function &&
             node.syntax.kind == ProceduralKind::Return && !node.code.empty())
           fail(node.syntax.expression, "SQL Server procedure return status requires an explicit target mapping");
         if (node.postgresScalarQuery)
@@ -565,14 +564,14 @@ class RoutineEmitter {
             if (implicit(e.localSymbol))
               fail(e.origin, "target needs an explicit mapping for the PL/pgSQL FOUND status variable");
       }
-      if (mssql() && ast().dialect != Dialect::SQLServer &&
+      if (mssql() && !dialectRoutineTraits(ast().dialect).isSqlServerEngine &&
                      (node.syntax.kind == ProceduralKind::Repeat || node.syntax.kind == ProceduralKind::Loop ||
                       node.syntax.kind == ProceduralKind::Exit || node.syntax.kind == ProceduralKind::Continue))
         fail(node.syntax.origin, "target needs an explicit procedural loop and BREAK mapping");
       if (node.syntax.kind == ProceduralKind::Case)
         validateCase(node);
       if (node.syntax.kind == ProceduralKind::Sql && ast().function && mssql()) {
-        const bool nativeAssignment = ast().dialect == Dialect::SQLServer && node.code.roots.size() == 1 &&
+        const bool nativeAssignment = dialectRoutineTraits(ast().dialect).isSqlServerEngine && node.code.roots.size() == 1 &&
             node.code.at(node.code.roots.front() - 1).sqlServerAssignsFromSelect();
         if (!nativeAssignment)
           fail(node.syntax.origin, "SQL Server scalar functions cannot preserve arbitrary table side effects/result sets");
@@ -582,7 +581,7 @@ class RoutineEmitter {
         fail(node.syntax.origin,
              "procedure RETURN requires an outer LEAVE label rewrite in MySQL");
       if (node.syntax.kind == ProceduralKind::Sql &&
-          (ast().dialect == Dialect::Oracle || ast().dialect == Dialect::PostgreSQL)) {
+          (dialectRoutineTraits(ast().dialect).isOracleEngine || dialectRoutineTraits(ast().dialect).isPostgresEngine)) {
         for (const auto &q : node.code.queries) {
           const bool damengKnownSources = ast().extension == SqlExtension::Dameng &&
               std::all_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
@@ -590,7 +589,7 @@ class RoutineEmitter {
               });
           if (q.tables.empty() || q.catalogChecked || damengKnownSources) continue;
           std::vector<bool> proceduralScope;
-          if (ast().dialect == Dialect::Oracle) {
+          if (dialectRoutineTraits(ast().dialect).isOracleEngine) {
             // The INSERT target does not supply columns to scalar VALUES
             // expressions. Subqueries and RETURNING have separate scopes.
             // RETURNING INTO destinations also bind outside the row scope.
@@ -673,7 +672,7 @@ class RoutineEmitter {
         throw EmitFailure{errors.front()};
     }
     if (ast().function && !ast().sqlServerInlineTable && !postgresSql && !returns &&
-        !(ast().dialect == Dialect::PostgreSQL && postgresFunctionAllowsBareReturn(ast())))
+        !(dialectRoutineTraits(ast().dialect).supportsPostgresBareReturn && postgresFunctionAllowsBareReturn(ast())))
       fail(ast().origin, "scalar function has no RETURN");
     if (ast().function && mssql() && !ast().sqlServerInlineTable) {
       const auto &body = ast().nodes.at(ast().body);
@@ -708,7 +707,7 @@ class RoutineEmitter {
     names = options.generation;
     if (ast().damengTrigger) names.compactExpressions = true;
     names.localNames.resize(ast().symbols.size());
-    if (ast().dialect == Dialect::PostgreSQL)
+    if (dialectRoutineTraits(ast().dialect).isPostgresEngine)
       forEachPostgresParameter(ast(), [&](std::size_t ordinal, ProceduralSymbolId id) {
         const auto &parameter = ast().symbols[id];
         if (parameter.name.empty()) {
@@ -764,7 +763,7 @@ class RoutineEmitter {
   }
   std::vector<Diagnostic> errors;
   std::string mariaDbRowType(const MariaDbRowType &row) {
-    if (target != Dialect::MariaDB || ast().dialect != target)
+    if (!dialectRoutineTraits(target).isMariaDbEngine || ast().dialect != target)
       fail(row.origin, "MariaDB ROW types require a native record mapping");
     std::string sql = "ROW (";
     const char *separator = "";
@@ -820,7 +819,7 @@ class RoutineEmitter {
   void block(std::uint32_t id, bool outer = false) {
     const auto &block = ast().nodes.at(id);
     const auto label = blockLabel(block.scope);
-    const bool sqlServerSource = ast().dialect == Dialect::SQLServer;
+    const bool sqlServerSource = dialectRoutineTraits(ast().dialect).isSqlServerEngine;
     if (pg() || oracle())
       line("<<" + quote(label) + ">>");
     const auto isDeclaration = [&](std::uint32_t id) {
@@ -973,7 +972,7 @@ class RoutineEmitter {
       sql += value;
     };
     if (const auto &bulk = use.oracleBulkFetch) {
-      if (ast().dialect != Dialect::Oracle || ast().extension != SqlExtension::None ||
+      if (!isExactReferenceEngine({ast().dialect, ast().extension}, CoreReferenceEngine::Oracle) ||
           targetProfile().extension != SqlExtension::None || bulk->targets.empty())
         fail(node.origin, "FETCH BULK COLLECT requires native Oracle PL/SQL");
       std::string_view separator = " BULK COLLECT INTO ";
@@ -999,7 +998,7 @@ class RoutineEmitter {
   void postgresCursor(const ProceduralModelNode &node) {
     const auto &n = node.syntax;
     const auto &site = *n.cursor;
-    if (!pg() || ast().dialect != Dialect::PostgreSQL)
+    if (!pg() || !dialectRoutineTraits(ast().dialect).isPostgresEngine)
       fail(n.origin, "PL/pgSQL cursor operations require PostgreSQL");
     if (n.kind == ProceduralKind::CursorDeclare) {
       const auto &definition = ast().cursors.at(site.cursor);
@@ -1075,7 +1074,7 @@ class RoutineEmitter {
   }
   std::string oracleDynamicCommand(const ProceduralModelNode &node,
                                    std::string commandPrefix = "EXECUTE IMMEDIATE ") {
-    if (!oracle() || ast().dialect != Dialect::Oracle)
+    if (!oracle() || !dialectRoutineTraits(ast().dialect).isOracleEngine)
       fail(node.syntax.origin, "PL/SQL dynamic SQL requires Oracle runtime binding semantics");
     using Destination = OracleDynamicDestination;
     const auto &command = *node.syntax.oracleDynamicSql;
@@ -1417,7 +1416,7 @@ class RoutineEmitter {
     case ProceduralKind::Declare:
       if (mssql())
         declaration(ast().symbols[n.target], &node);
-      else if (ast().dialect == Dialect::SQLServer && !node.code.empty())
+      else if (dialectRoutineTraits(ast().dialect).isSqlServerEngine && !node.code.empty())
         line((mysql() ? "SET " : "") + variable(n.target, false) +
              (mysql() ? " = " : " := ") + scalar(node) + ";");
       break;
@@ -1551,7 +1550,7 @@ class RoutineEmitter {
       break;
     case ProceduralKind::SetNoCountOn:
     case ProceduralKind::SetNoCountOff:
-      if (!mssql() || ast().dialect != Dialect::SQLServer || ast().function)
+      if (!mssql() || !dialectRoutineTraits(ast().dialect).isSqlServerEngine || ast().function)
         fail(n.origin, "SET NOCOUNT has no equivalent routine setting in the target dialect");
       line(n.kind == ProceduralKind::SetNoCountOn ? "SET NOCOUNT ON;" : "SET NOCOUNT OFF;");
       break;
@@ -1568,7 +1567,7 @@ class RoutineEmitter {
         break;
       }
       if (n.dynamicSqlArguments) {
-        if (!pg() || ast().dialect != Dialect::PostgreSQL)
+        if (!pg() || !dialectRoutineTraits(ast().dialect).isPostgresEngine)
           fail(n.origin, "PL/pgSQL dynamic SQL requires the source dialect's runtime binding semantics");
         const auto sql = postgresDynamicCommand(node);
         line((n.kind == ProceduralKind::ReturnQuery ? "RETURN QUERY " : "") + sql + ";");
@@ -1720,8 +1719,8 @@ class RoutineEmitter {
         }
         break;
       }
-      if ((!mysql() && !oracle()) || (oracle() && ast().dialect != Dialect::Oracle) ||
-          (ast().dialect == Dialect::Oracle && !oracle()) ||
+      if ((!mysql() && !oracle()) || (oracle() && !dialectRoutineTraits(ast().dialect).isOracleEngine) ||
+          (dialectRoutineTraits(ast().dialect).isOracleEngine && !oracle()) ||
           !n.cursor || !n.cursor->cursor || n.cursor->cursor >= ast().cursors.size())
         fail(n.origin, "invalid cursor reference in the routine model");
       const auto cursor = quote(ast().cursors[n.cursor->cursor].name);
@@ -1809,7 +1808,7 @@ class RoutineEmitter {
       fail(n.origin,"SIGNAL field used outside a SIGNAL statement");
     case ProceduralKind::MySqlGetDiagnostics: {
       if (!mysql() || !n.mysqlDiagnostics || n.mysqlDiagnostics->targets.empty() ||
-          (n.mysqlDiagnostics->stacked && target==Dialect::MariaDB))
+          (n.mysqlDiagnostics->stacked && dialectRoutineTraits(target).isMariaDbEngine))
         fail(n.origin,"invalid MySQL GET DIAGNOSTICS form");
       const auto &read=*n.mysqlDiagnostics;
       std::string text=read.stacked?"GET STACKED DIAGNOSTICS ":"GET DIAGNOSTICS ";
@@ -2425,7 +2424,7 @@ public:
         break;
       case RoutineDefinitionAction::CreateOrAlter:
       case RoutineDefinitionAction::Alter:
-        if (!mssql() || ast().dialect != Dialect::SQLServer)
+        if (!mssql() || !dialectRoutineTraits(ast().dialect).isSqlServerEngine)
           fail(ast().origin, "T-SQL routine replacement requires an explicit target dependency policy");
         header = ast().action == RoutineDefinitionAction::Alter ? "ALTER " : "CREATE OR ALTER ";
         break;

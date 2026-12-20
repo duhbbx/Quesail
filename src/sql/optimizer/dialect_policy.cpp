@@ -32,6 +32,7 @@ OptimizerDialectPolicy optimizerDialectPolicy(compiler::DialectProfile profile) 
   out.supportsTopNPerGroupPushdown = s.supportsTopNPerGroupPushdown;
   out.scanIoMultiplier = s.scanIoMultiplier;
   out.hashJoinMultiplier = s.hashJoinMultiplier;
+  out.usesStrictPostgresCatalogSemantics = s.isFamily(compiler::DialectFamily::Postgres);
   out.engineFamily = s.engineFamily;
   return out;
 }

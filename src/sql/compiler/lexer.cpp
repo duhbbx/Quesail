@@ -8,6 +8,7 @@
 #include "firebird_numeric.hpp"
 #include "mysql_variables.hpp"
 #include "quesail/sql/client_line.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/warehouse_quoted_token.hpp"
 #include "sql_literal.hpp"
@@ -116,20 +117,21 @@ public:
   std::optional<std::size_t> unfinishedIdentifier;
   explicit Lexer(Compilation &c, bool opaqueComments, bool recoverSymbols)
       : c(c), s(c.source.text()),
-        mysql(isMySqlDialect(c.dialect)),
-        pg(c.dialect == Dialect::PostgreSQL),
-        oracle(c.dialect == Dialect::Oracle),
-        mssql(c.dialect == Dialect::SQLServer),
-        sqlite(c.dialect == Dialect::SQLite), opaqueComments(opaqueComments),
+        lex(lexerDialectTraits(DialectProfile{c.dialect, c.options.extension})),
+        mysql(lex.isMySql),
+        pg(lex.isPostgres),
+        oracle(lex.isOracle),
+        mssql(lex.isSqlServer),
+        sqlite(lex.isSqlite), opaqueComments(opaqueComments),
         recoverSymbols(recoverSymbols) {}
   void run() {
-    const bool nativeMySql = c.dialect == Dialect::MySQL && c.options.extension == SqlExtension::None;
-    const bool google = c.dialect == Dialect::GoogleSql;
-    const bool spark = c.dialect == Dialect::SparkSql;
-    const bool flink = c.dialect == Dialect::Flink;
-    const bool cql = c.dialect == Dialect::Cassandra;
-    const bool monetDb = c.dialect == Dialect::MonetDb;
-    const bool h2 = c.dialect == Dialect::H2;
+    const bool nativeMySql = lex.isNativeMySql;
+    const bool google = lex.isGoogleSql;
+    const bool spark = lex.isSparkSql;
+    const bool flink = lex.isFlink;
+    const bool cql = lex.isCassandra;
+    const bool monetDb = lex.isMonetDb;
+    const bool h2 = lex.isH2;
     std::optional<bool> h2IndexedParameters;
     auto h2Mode = c.options.extension;
     std::size_t h2StatementStart = 0;
@@ -152,7 +154,7 @@ public:
       if (mode.kind == TokenKind::Word || mode.kind == TokenKind::Identifier)
         if (const auto next = h2ModeExtension(mode.value)) h2Mode = *next;
     };
-    const bool ydb = c.dialect == Dialect::Ydb;
+    const bool ydb = lex.isYdb;
     const bool clickHouse = c.options.extension == SqlExtension::ClickHouse;
     const bool crate = c.options.extension == SqlExtension::CrateDb;
     const bool firebolt = isFireboltFamily(c.options.extension);
@@ -162,26 +164,23 @@ public:
     // link component. Keep @ separate and do not allow a leading #.
     const bool oracleHash = oracle && c.options.extension == SqlExtension::None;
     const bool edb = c.options.extension == SqlExtension::EdbAdvancedServer;
-    const bool drill = c.dialect == Dialect::Drill;
+    const bool drill = lex.isDrill;
     auto drillQuoting = c.options.drillQuotingState;
     std::size_t drillStatementStart = 0;
-    const bool pinot = c.dialect == Dialect::Pinot;
-    const bool cubrid = c.dialect == Dialect::Cubrid;
-    const bool sqlAnywhere = c.dialect == Dialect::SqlAnywhere;
-    const bool sapIq = c.options.extension == SqlExtension::SapIq;
-    const bool ksql = c.dialect == Dialect::KsqlDb;
-    const bool netezza = c.dialect == Dialect::Netezza;
-    const bool voltDb = c.dialect == Dialect::VoltDb;
-    const bool couchbase = c.dialect == Dialect::CouchbaseSql;
+    const bool cubrid = lex.isCubrid;
+    const bool sqlAnywhere = lex.isSqlAnywhere;
+    const bool ksql = lex.isKsqlDb;
+    const bool netezza = lex.isNetezza;
+    const bool couchbase = lex.isCouchbase;
     const bool db2z = c.options.extension == SqlExtension::Db2ForZos;
     const bool rangePunctuation = pg || oracle || c.options.extension == SqlExtension::MariaDbOracle;
     const bool db2NationalNames = isDb2ForI(c.options.extension) || db2z;
     const auto ksqlWord = [](char ch) {
       return (alpha(ch) && static_cast<unsigned char>(ch) < 128) || digit(ch) || ch == '@';
     };
-    const bool snowflake = c.dialect == Dialect::Snowflake;
-    const bool impala = c.dialect == Dialect::Impala;
-    const bool databend = c.dialect == Dialect::Databend;
+    const bool snowflake = lex.isSnowflake;
+    const bool impala = lex.isImpala;
+    const bool databend = lex.isDatabend;
     while (i < s.size() && c.diagnostics.empty()) {
       checkStop(c);
       if (space(s[i]) || ((pg || clickHouse) && s[i] == '\v')) {
@@ -288,13 +287,13 @@ public:
         tidbFeatureComment();
         continue;
       }
-      if (!opaqueComments && c.dialect == Dialect::MySQL && c.options.extension == SqlExtension::None &&
+      if (!opaqueComments && lex.isNativeMySql &&
           s.compare(i, 8, "/*!50100") == 0 && i + 8 < s.size() && space(s[i + 8])) {
         mysqlPartitionComment();
         continue;
       }
       constexpr std::string_view tiDbHiddenIndex = "/*!80000 INVISIBLE */";
-      if (!opaqueComments && c.dialect == Dialect::TiDB &&
+      if (!opaqueComments && lex.isTiDb &&
           s.compare(i, tiDbHiddenIndex.size(), tiDbHiddenIndex) == 0) {
         i += tiDbHiddenIndex.size();
         emit(TokenKind::Word, start, "INVISIBLE");
@@ -317,8 +316,8 @@ public:
           emit(TokenKind::Comment, start);
         continue;
       }
-      if (s[i] == '$' && (c.dialect == Dialect::InfluxDb3 || c.dialect == Dialect::QuestDb) &&
-          i + 1 < s.size() && (digit(s[i + 1]) || (c.dialect == Dialect::InfluxDb3 && alpha(s[i + 1])))) {
+      if (s[i] == '$' && lex.supportsDollarDigitParam &&
+          i + 1 < s.size() && (digit(s[i + 1]) || (lex.supportsDollarIdentParam && alpha(s[i + 1])))) {
         ++i;
         while (i < s.size() && (alpha(s[i]) || digit(s[i]))) ++i;
         emit(TokenKind::Parameter, start);
@@ -381,7 +380,7 @@ public:
           continue;
         }
       }
-      if (const auto delimiter = (oracle || c.dialect == Dialect::Firebird)
+      if (const auto delimiter = lex.supportsAlternativeQuote
               ? quesail::sql::detail::alternativeQuoteOffset(std::string_view(s).substr(i), oracle) : 0) {
         const char open = s[i + delimiter];
         const auto quote = quesail::sql::detail::alternativeQuote(std::string_view(s).substr(i), delimiter);
@@ -457,7 +456,7 @@ public:
           continue;
         }
       }
-      if (c.dialect == Dialect::Firebird && (s[i] == 'x' || s[i] == 'X') &&
+      if (lex.isFirebird && (s[i] == 'x' || s[i] == 'X') &&
           i + 1 < s.size() && s[i + 1] == '\'') {
         firebirdBinaryString(start);
         continue;
@@ -476,7 +475,7 @@ public:
         quoted(start, '`', TokenKind::Identifier, false);
         continue;
       }
-      if (c.dialect == Dialect::Access && s[i] == '#') {
+      if (lex.isAccess && s[i] == '#') {
         quoted(start, '#', TokenKind::AccessDateTime, false);
         continue;
       }
@@ -506,7 +505,7 @@ public:
         const bool identifier = sqlAnywhere ? c.options.sqlAnywhereQuotedIdentifier :
             cubrid ? c.options.cubridAnsiQuotes :
             ydb ? c.options.ydbAnsiLexer : mssql ? c.options.tsqlQuotedIdentifier() :
-            c.dialect != Dialect::Access && c.dialect != Dialect::IoTDbTree &&
+            lex.supportsDoubleQuoteIdentByDefault &&
                 (!mysql || c.options.mysqlAnsiIdentifiers());
         quoted(start, '"',
                identifier ? TokenKind::Identifier : TokenKind::String,
@@ -520,7 +519,7 @@ public:
         if (c.tokens.size() != count) c.tokens.back().value = asciiUpper(c.tokens.back().value);
         continue;
       }
-      if (s[i] == '`' && (mysql || sqlite || flink || ydb || cubrid || (sqlAnywhere && !sapIq) || ksql || c.dialect == Dialect::IoTDbTree)) {
+      if (s[i] == '`' && lex.supportsBacktickIdentifier) {
         quoted(start, '`', TokenKind::Identifier, ydb && !c.options.ydbAnsiLexer);
         continue;
       }
@@ -528,7 +527,7 @@ public:
         quoted(start, ']', TokenKind::Identifier, false, false);
         continue;
       }
-      if (s[i] == '[' && (mssql || sqlite || cubrid || sqlAnywhere || c.dialect == Dialect::Access)) {
+      if (s[i] == '[' && lex.supportsBracketIdentifier) {
         quoted(start, ']', TokenKind::Identifier, false);
         continue;
       }
@@ -619,7 +618,7 @@ public:
         emit(TokenKind::Parameter, start);
         continue;
       }
-      if ((s[i] == ':' && (oracle || sqlite || sqlAnywhere || c.dialect == Dialect::Db2) && i + 1 < s.size() &&
+      if ((s[i] == ':' && lex.supportsColonParameter && i + 1 < s.size() &&
            s[i + 1] != ':' && s[i + 1] != '=') ||
           (s[i] == '@' && sqlite) || (s[i] == '$' && sqlite)) {
         ++i;
@@ -639,15 +638,7 @@ public:
         emit(TokenKind::Symbol, start);
         continue;
       }
-      if (s[i] == '?' && (mysql || sqlite || c.dialect == Dialect::Firebird ||
-                           c.dialect == Dialect::Trino || c.dialect == Dialect::Db2 ||
-                           c.options.extension == SqlExtension::Dameng || google || snowflake || c.dialect == Dialect::Dremio ||
-                           c.dialect == Dialect::Kylin || c.dialect == Dialect::SapHana || c.dialect == Dialect::Phoenix ||
-                           c.dialect == Dialect::Informix || isMppSql(c.dialect) || c.dialect == Dialect::Tdengine ||
-                           isIgniteSql(c.dialect) || isInterSystemsSql(c.dialect) || c.dialect == Dialect::Access ||
-                           isEmbeddedJavaSql(c.dialect) || cql || monetDb || crate || drill || c.dialect == Dialect::Druid || pinot || cubrid ||
-                           sqlAnywhere || voltDb || isTimesTenFamily(c.options.extension) ||
-                           (spark && c.options.extension != SqlExtension::Hive))) {
+      if (s[i] == '?' && lex.supportsQuestionParam) {
         ++i;
         if (sqlite)
           while (i < s.size() && digit(s[i]))
@@ -671,7 +662,7 @@ public:
           i += 2;
           while (i < s.size() && word(s[i])) ++i;
           const auto spelling = std::string_view(s).substr(start, i - start);
-          const bool literal = !qualified && (c.dialect == Dialect::TiDB || mySqlBinaryLiteral(spelling));
+          const bool literal = !qualified && (lex.isTiDb || mySqlBinaryLiteral(spelling));
           emit(literal ? TokenKind::BinaryLiteral : TokenKind::Word, start);
           continue;
         }
@@ -688,7 +679,7 @@ public:
           continue;
         }
       }
-      if ((sqlite || h2 || c.dialect == Dialect::Trino) && (s[i] == 'x' || s[i] == 'X') && i + 1 < s.size() && s[i+1] == '\'') {
+      if (lex.supportsHexBlobXQuote && (s[i] == 'x' || s[i] == 'X') && i + 1 < s.size() && s[i+1] == '\'') {
         const auto end = s.find('\'', i + 2);
         if (end == std::string::npos) {
           i = s.size();
@@ -728,7 +719,7 @@ public:
         emit(TokenKind::BinaryLiteral, start);
         continue;
       }
-      if (c.dialect == Dialect::Firebird && (s.compare(i, 2, "0x") == 0 || s.compare(i, 2, "0X") == 0)) {
+      if (lex.isFirebird && (s.compare(i, 2, "0x") == 0 || s.compare(i, 2, "0X") == 0)) {
         i += 2;
         while (i < s.size() && word(s[i])) ++i;
         if (!firebirdHexInteger(s.substr(start, i - start))) {
@@ -742,7 +733,7 @@ public:
         emit(TokenKind::Number, start);
         continue;
       }
-      if (c.dialect == Dialect::IoTDbTree && digit(s[i])) {
+      if (lex.isIoTDbTree && digit(s[i])) {
         if (const auto length = ioTDbDateTimeLength(std::string_view(s).substr(i))) {
           i += length;
           emit(TokenKind::IoTDbTreeDateTime, start);
@@ -813,7 +804,7 @@ public:
           }
         }
         if (i < s.size() && alpha(s[i])) {
-          const bool nativeMySqlSize = c.dialect == Dialect::MySQL && c.options.extension == SqlExtension::None;
+          const bool nativeMySqlSize = lex.isNativeMySql;
           const bool ndbSize = c.options.extension == SqlExtension::MySqlNdb;
           if ((nativeMySqlSize || ndbSize) &&
               std::string_view("kKmMgG").find(s[i]) != std::string_view::npos &&
@@ -855,8 +846,7 @@ public:
             emit(TokenKind::YdbNumber, start);
             continue;
           }
-          if ((c.dialect == Dialect::QuestDb || c.dialect == Dialect::Tdengine ||
-               c.options.extension == SqlExtension::KwDb) && s.substr(start, i - start)
+          if (lex.supportsNumericDurationSuffix && s.substr(start, i - start)
                                                   .find_first_not_of("0123456789") == std::string_view::npos) {
             while (i < s.size() && word(s[i])) ++i;
             emit(TokenKind::Duration, start);
@@ -927,8 +917,8 @@ public:
         emit(TokenKind::Symbol, start);
         continue;
       }
-      if ((c.dialect == Dialect::MySQL || c.dialect == Dialect::TiDB || ksql) && s.compare(i, 2, "->") == 0) {
-        i += !ksql && s.compare(i, 3, "->>") == 0 ? 3 : 2;
+      if (lex.supportsArrowJsonOp && s.compare(i, 2, "->") == 0) {
+        i += lex.supportsDoubleArrowJsonOp && s.compare(i, 3, "->>") == 0 ? 3 : 2;
         emit(TokenKind::Symbol, start);
         continue;
       }
@@ -962,11 +952,8 @@ public:
           ((cubrid || crate || drill || c.options.extension == SqlExtension::ClickHouse ||
             (pg && c.options.extension == SqlExtension::CockroachDb)) &&
            (s[i] == '{' || s[i] == '}')) ||
-          (couchbase && s[i] == '^') || ((oracle || c.dialect == Dialect::Informix) && s[i] == '@') || (c.dialect == Dialect::Access && s[i] == '&') ||
-          (isInterSystemsSql(c.dialect) && s[i] == '[') || ((pg || google || spark || snowflake || isDataFusionSql(c.dialect) ||
-          c.dialect == Dialect::H2 || c.dialect == Dialect::Trino || c.dialect == Dialect::Firebird ||
-          c.dialect == Dialect::Ignite3 || drill || ksql || c.options.extension == SqlExtension::ClickHouse ||
-          isOlapExtension(c.options.extension)) &&
+          (couchbase && s[i] == '^') || (lex.supportsAtSymbolToken && s[i] == '@') || (lex.isAccess && s[i] == '&') ||
+          (isInterSystemsSql(c.dialect) && s[i] == '[') || (lex.supportsBracketOperatorTokens &&
           (s[i] == '[' || s[i] == ']')) ||
           std::string_view("+-*/%=<>!(),.;:").find(s[i]) !=
               std::string_view::npos) {
@@ -1192,6 +1179,7 @@ private:
   }
   Compilation &c;
   const std::string &s;
+  DialectLexerTraits lex;
   bool mysql, pg, oracle, mssql, sqlite, opaqueComments, recoverSymbols;
   enum class RolePrefix {
     Start, Set, SetDefault, Accounts, AccountAction, Create, CreateOr, Definition, DefinitionAlgorithm,
@@ -1334,7 +1322,7 @@ private:
       c.report(DiagnosticCode::UnsupportedSyntax, {begin, i},
                "TiDB feature comment needs a supported TiDB DDL option");
     };
-    if (c.dialect != Dialect::TiDB) {
+    if (!lex.isTiDb) {
       // Other MySQL-compatible servers treat TiDB feature comments as inert.
       emit(TokenKind::Comment, begin);
       return;
@@ -1376,7 +1364,7 @@ private:
     auto options = c.options;
     options.limits.tokens -= c.tokens.size() + (partition ? 1 : 0);
     Compilation fragment(c.dialect, std::string(payload), std::move(options), c.source.name());
-    lex(fragment, false, recoverSymbols);
+    compiler::lex(fragment, false, recoverSymbols);
     for (const auto &diagnostic : fragment.diagnostics)
       c.report(diagnostic.code, {body + diagnostic.range.begin, body + diagnostic.range.end},
                diagnostic.message);
@@ -1496,7 +1484,7 @@ private:
           rolePrefix = RolePrefix::Definition;
         else if (rolePrefix == RolePrefix::Start && (keyword == "DROP" || keyword == "RENAME"))
           rolePrefix = RolePrefix::AccountAction;
-        else if (c.dialect == Dialect::MySQL && rolePrefix == RolePrefix::Start && keyword == "CHANGE")
+        else if (lex.isExactMySql && rolePrefix == RolePrefix::Start && keyword == "CHANGE")
           rolePrefix = RolePrefix::Accounts;
         // Account hosts are not @ variables in any MySQL-family lexer.
         else if ((rolePrefix == RolePrefix::Create || rolePrefix == RolePrefix::Definition || rolePrefix == RolePrefix::AccountAction) &&
@@ -1519,7 +1507,7 @@ private:
           rolePrefix = RolePrefix::SetDefault;
         else if ((rolePrefix == RolePrefix::Set || rolePrefix == RolePrefix::SetDefault) && keyword == "ROLE")
           rolePrefix = RolePrefix::Accounts;
-        else if (c.dialect == Dialect::MySQL && rolePrefix == RolePrefix::Set && keyword == "PASSWORD")
+        else if (lex.isExactMySql && rolePrefix == RolePrefix::Set && keyword == "PASSWORD")
           rolePrefix = RolePrefix::Accounts;
         else if (rolePrefix == RolePrefix::Start && (keyword == "GRANT" || keyword == "REVOKE"))
           rolePrefix = RolePrefix::Accounts;
@@ -1663,7 +1651,7 @@ private:
   }
 
   std::size_t unicodeTriviaEnd(std::size_t position, bool continuingH2Text = false) {
-    const bool monetDb = c.dialect == Dialect::MonetDb;
+    const bool monetDb = lex.isMonetDb;
     while (position < s.size()) {
       if ((position & 4095u) == 0) checkStop(c);
       if (space(s[position])) {
@@ -1791,15 +1779,15 @@ private:
   void quoted(std::size_t start, char close, TokenKind kind, bool escapes, bool doubleClose = true,
               bool keepDoubledQuote = false) {
     const auto opening = i++;
-    const bool databendString = c.dialect == Dialect::Databend && kind == TokenKind::String;
+    const bool databendString = lex.isDatabend && kind == TokenKind::String;
     const bool cockroach = pg && c.options.extension == SqlExtension::CockroachDb;
     const bool postgresString = pg && (cockroach || usesCoreSqlGrammar(c.options.extension) || isFireboltFamily(c.options.extension) ||
         c.options.extension == SqlExtension::Yellowbrick) && close == '\'' &&
         kind == TokenKind::String;
-    const bool h2String = c.dialect == Dialect::H2 && close == '\'' && kind == TokenKind::String;
-    const bool firebirdString = c.dialect == Dialect::Firebird && close == '\'' && kind == TokenKind::String;
-    const bool monetDbString = c.dialect == Dialect::MonetDb && close == '\'' && kind == TokenKind::String;
-    const bool ydb = c.dialect == Dialect::Ydb;
+    const bool h2String = lex.isH2 && close == '\'' && kind == TokenKind::String;
+    const bool firebirdString = lex.isFirebird && close == '\'' && kind == TokenKind::String;
+    const bool monetDbString = lex.isMonetDb && close == '\'' && kind == TokenKind::String;
+    const bool ydb = lex.isYdb;
     std::string value;
     while (i < s.size()) {
       char ch = s[i++];
@@ -1877,9 +1865,9 @@ private:
           if (!isCanonicalMySqlUserVariable(canonical)) error(start, "invalid quoted MySQL user variable name");
           else emit(kind, start, std::move(canonical));
         } else if (kind == TokenKind::Identifier && value.empty() &&
-                   !((mssql || (c.dialect == Dialect::SqlAnywhere && c.options.extension != SqlExtension::SapIq)) && close == '"'))
+                   !((mssql || (lex.isSqlAnywhere && c.options.extension != SqlExtension::SapIq)) && close == '"'))
           error(start, "empty quoted identifier");
-        else if (kind == TokenKind::String && c.dialect == Dialect::SqlAnywhere)
+        else if (kind == TokenKind::String && lex.isSqlAnywhere)
           emit(kind, start, decodeSqlAnywhereQuoted(std::string_view(s).substr(opening, i - opening), false));
         else
           emit(kind, start, std::move(value));
@@ -1938,7 +1926,7 @@ private:
           value += '\b';
           break;
         case 'f':
-          if (pg || c.dialect == Dialect::Snowflake || databendString)
+          if (lex.supportsEscapeFormFeedAndUnicode || databendString)
             value += '\f';
           else
             value += ch;
@@ -1966,7 +1954,7 @@ private:
           value += ch;
           break;
         default:
-          if ((pg || c.dialect == Dialect::Snowflake || databendString) &&
+          if ((lex.supportsEscapeFormFeedAndUnicode || databendString) &&
               (digit(ch) || ch == 'x' || ch == 'u' || ch == 'U')) {
             error(start,
                   "numeric and Unicode escape strings are not supported yet");

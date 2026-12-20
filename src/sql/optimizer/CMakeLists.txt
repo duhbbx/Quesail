@@ -49,6 +49,7 @@ add_library(quesail_sql_ir ${_quesail_sql_optimizer_type}
     ir_rel_to_sql_advanced.cpp
     ir_rel_to_sql_canonical_expr.cpp
     ir_rel_to_sql_canonical_ops.cpp
+    procedural_ir.cpp
 )
 target_link_libraries(quesail_sql_ir PUBLIC quesail_sql_sema)
 quesail_configure_sql_lib(quesail_sql_ir)
@@ -61,6 +62,7 @@ add_library(quesail_sql_optimizer ${_quesail_sql_optimizer_type}
     memo_rules.cpp
     memo_rules_join.cpp
     memo_cost.cpp
+    cost_model.cpp
     join_order.cpp
     calc.cpp
     advice.cpp
@@ -76,6 +78,7 @@ add_library(quesail_sql_optimizer ${_quesail_sql_optimizer_type}
     hep_subquery_unnest.cpp
     hep_union.cpp
     interpreter.cpp
+    interpreter_eval.cpp
     interpreter_rex.cpp
     local_numeric.cpp
     materialized_view.cpp
@@ -95,12 +98,14 @@ add_library(quesail_sql_lint ${_quesail_sql_optimizer_type}
     procedural_flow.cpp
     compilation_cache.cpp
     query_graph.cpp
+    rewrite_rule_dsl.cpp
 )
 target_link_libraries(quesail_sql_lint PUBLIC quesail_sql_optimizer quesail_sql_ide)
 quesail_configure_sql_lib(quesail_sql_lint)
 
 add_library(quesail_sql_lsp ${_quesail_sql_optimizer_type}
     ../lsp/server.cpp
+    ../lsp/server_query_graph.cpp
     ../lsp/server_refactoring.cpp
 )
 target_link_libraries(quesail_sql_lsp PUBLIC quesail_sql_lint)
@@ -208,4 +213,22 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
  set_target_properties(quesail-sql-refactoring-query-rename-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
  add_test(NAME quesail-sql-refactoring-query-rename COMMAND quesail-sql-refactoring-query-rename-tests)
  set_tests_properties(quesail-sql-refactoring-query-rename PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-query-graph-v2 "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/query_graph_v2_test.cpp")
+ target_link_libraries(quesail-sql-query-graph-v2 PRIVATE quesail_sql_lsp Threads::Threads)
+ set_target_properties(quesail-sql-query-graph-v2 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-query-graph-v2 COMMAND quesail-sql-query-graph-v2)
+ set_tests_properties(quesail-sql-query-graph-v2 PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-procedural-ir-cost "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/procedural_ir_and_cost_model_test.cpp")
+ target_link_libraries(quesail-sql-procedural-ir-cost PRIVATE quesail_sql_lint Threads::Threads)
+ set_target_properties(quesail-sql-procedural-ir-cost PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-procedural-ir-cost COMMAND quesail-sql-procedural-ir-cost)
+ set_tests_properties(quesail-sql-procedural-ir-cost PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-dialect-manifest-rewrite "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/dialect_manifest_and_rewrite_dsl_test.cpp")
+ target_link_libraries(quesail-sql-dialect-manifest-rewrite PRIVATE quesail_sql_c quesail_sql_lint Threads::Threads)
+ set_target_properties(quesail-sql-dialect-manifest-rewrite PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-dialect-manifest-rewrite COMMAND quesail-sql-dialect-manifest-rewrite)
+ set_tests_properties(quesail-sql-dialect-manifest-rewrite PROPERTIES TIMEOUT 30 LABELS "sql;unit")
 endif()

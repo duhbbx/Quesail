@@ -2,11 +2,15 @@
 
 #include "quesail/metadata_cache.hpp"
 #include "quesail/sql/optimizer/query_graph.hpp"
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 
 namespace quesail::desktop {
+
+std::string editorDocumentUri(const void *editorPtr);
 
 std::uint64_t computeEditorCatalogTag(
     const quesail::MetadataSnapshotPtr &snapshot,
@@ -14,6 +18,24 @@ std::uint64_t computeEditorCatalogTag(
 
 std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> ensureEditorQueryGraph(
     std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> graph);
+
+quesail::sql::optimizer::CancelToken beginEditorGraphEpoch(
+    const std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> &graph,
+    const std::string &uri);
+
+void cancelEditorGraphEpoch(
+    const std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> &graph,
+    const std::string &uri);
+
+quesail::sql::cst::BlockCstReuseStats syncEditorGraphEdit(
+    const std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> &graph,
+    const std::string &uri,
+    quesail::sql::compiler::Dialect dialect,
+    const quesail::sql::compiler::LanguageOptions &options,
+    std::string_view previousText,
+    std::size_t byteBegin,
+    std::size_t byteEnd,
+    std::string_view replacement);
 
 quesail::sql::optimizer::CachedScriptContextAnalysis analyzeEditorScriptWithGraph(
     const std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> &graph,
@@ -27,6 +49,7 @@ quesail::sql::optimizer::CachedScriptContextAnalysis analyzeEditorScriptWithGrap
     const quesail::sql::optimizer::LintOptions &lintOpts,
     bool procedural,
     bool runScriptContext,
-    bool computeQuickFixes);
+    bool computeQuickFixes,
+    quesail::sql::optimizer::CancelToken cancel = {});
 
 } // namespace quesail::desktop

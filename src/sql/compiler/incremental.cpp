@@ -188,7 +188,159 @@ std::size_t IncrementalCompileCache::KeyHash::operator()(const Key &k) const noe
 
 IncrementalCompileCache::IncrementalCompileCache(std::size_t maxEntries,
                                                  std::size_t maxSourceBytes)
-    : maxEntries_(maxEntries), maxSourceBytes_(maxSourceBytes) {}
+    : maxEntries_(maxEntries),
+      maxSourceBytes_(maxSourceBytes),
+      greenCache_(std::make_shared<cst::GreenNodeCache>()),
+      blockCache_(std::make_shared<cst::BlockGreenCache>()) {}
+
+void IncrementalCompileCache::configureBlockCstCache(cst::GreenNodeCacheConfig nodeConfig,
+                                                     cst::BlockGreenCacheConfig blockConfig) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  greenCache_ = std::make_shared<cst::GreenNodeCache>(nodeConfig);
+  blockCache_ = std::make_shared<cst::BlockGreenCache>(blockConfig);
+  lastCstRoot_.reset();
+  lastCstSql_.clear();
+  lastBlockCstStats_ = {};
+}
+
+std::shared_ptr<cst::GreenNodeCache> IncrementalCompileCache::greenNodeCache() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return greenCache_;
+}
+
+std::shared_ptr<cst::BlockGreenCache> IncrementalCompileCache::blockGreenCache() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return blockCache_;
+}
+
+cst::BlockCstReuseStats IncrementalCompileCache::applySourceCstEdit(
+    Dialect dialect,
+    const std::string &oldSql,
+    const std::string &newSql,
+    const LanguageOptions &options,
+    std::shared_ptr<const cst::GreenNode> *outGreen) {
+  const cst::CstEditRange edit = cst::computeMinimalEditRange(oldSql, newSql);
+  return applySourceCstEdit(dialect, oldSql, edit, options, outGreen);
+}
+
+cst::BlockCstReuseStats IncrementalCompileCache::applySourceCstEdit(
+    Dialect dialect,
+    const std::string &oldSql,
+    const cst::CstEditRange &edit,
+    const LanguageOptions &options,
+    std::shared_ptr<const cst::GreenNode> *outGreen) {
+  const std::size_t clampedBegin = std::min(edit.oldBegin, oldSql.size());
+  const std::size_t clampedEnd = std::max(clampedBegin, std::min(edit.oldEnd, oldSql.size()));
+  const std::string_view removedSpan(oldSql.data() + clampedBegin, clampedEnd - clampedBegin);
+  const cst::CstEditRange minimized = cst::computeMinimalEditRange(removedSpan, edit.replacement);
+  const cst::CstEditRange clamped{
+      clampedBegin + minimized.oldBegin,
+      clampedBegin + minimized.oldEnd,
+      minimized.replacement};
+  std::string newSql = oldSql;
+  newSql.replace(clamped.oldBegin, clamped.oldEnd - clamped.oldBegin, clamped.replacement);
+  const std::uint64_t digest = cst::detail::computeBlockContextDigest(dialect, options);
+
+  std::shared_ptr<cst::GreenNodeCache> nodeCache;
+  std::shared_ptr<cst::BlockGreenCache> blkCache;
+  std::shared_ptr<const cst::GreenNode> prevRoot;
+  bool canReusePrev = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!greenCache_) greenCache_ = std::make_shared<cst::GreenNodeCache>();
+    if (!blockCache_) blockCache_ = std::make_shared<cst::BlockGreenCache>();
+    nodeCache = greenCache_;
+    blkCache = blockCache_;
+    if (lastCstRoot_ && lastCstDialect_ == dialect &&
+        lastCstContextDigest_ == digest && lastCstSql_ == oldSql) {
+      prevRoot = lastCstRoot_;
+      canReusePrev = true;
+    }
+  }
+
+  std::shared_ptr<const cst::GreenNode> nextRoot;
+  cst::BlockCstReuseStats st;
+
+  if (!canReusePrev) {
+    auto slice = cst::detail::parseIncrementalSlice(
+        dialect, oldSql, options, nodeCache.get(), blkCache.get(), digest);
+    std::vector<Diagnostic> initDiags;
+    prevRoot = cst::detail::assembleIncrementalScriptRoot(
+        std::move(slice.statements), std::move(slice.eofToken),
+        std::move(slice.unattributedDiagnostics), initDiags);
+  }
+
+  if (oldSql == newSql && prevRoot) {
+    nextRoot = prevRoot;
+    const std::size_t totalNodes = cst::countGreenNodes(*nextRoot);
+    st.totalGreenNodes = totalNodes;
+    st.reusedGreenNodes = totalNodes;
+    st.reparsedGreenNodes = 0;
+    const auto blocks = cst::extractReusableCstBlocks(*nextRoot, newSql);
+    st.totalBlocks = blocks.size();
+    st.reusedBlocks = blocks.size();
+  } else {
+    std::string reason;
+    const bool hazard = cst::detectBlockEditHazard(oldSql, newSql, clamped, &reason);
+    if (!hazard && prevRoot) {
+      std::vector<Diagnostic> nextDiags;
+      if (cst::detail::tryBlockLevelIncrementalUpdate(
+              dialect, options, digest, oldSql, newSql, clamped, prevRoot,
+              nodeCache.get(), blkCache.get(), nextRoot, nextDiags, st) &&
+          nextRoot && nextRoot->toText() == newSql) {
+        st.totalGreenNodes = cst::countGreenNodes(*nextRoot);
+        st.reusedGreenNodes = cst::countSharedGreenNodes(*prevRoot, *nextRoot);
+        st.reparsedGreenNodes =
+            st.totalGreenNodes >= st.reusedGreenNodes
+                ? st.totalGreenNodes - st.reusedGreenNodes
+                : 0;
+      } else {
+        reason = st.fallbackReason.empty() ? "incremental splice unavailable" : st.fallbackReason;
+        nextRoot.reset();
+      }
+    }
+    if (!nextRoot) {
+      auto slice = cst::detail::parseIncrementalSlice(
+          dialect, newSql, options, nodeCache.get(), blkCache.get(), digest);
+      std::vector<Diagnostic> fullDiags;
+      nextRoot = cst::detail::assembleIncrementalScriptRoot(
+          std::move(slice.statements), std::move(slice.eofToken),
+          std::move(slice.unattributedDiagnostics), fullDiags);
+      const std::size_t totalNodes = nextRoot ? cst::countGreenNodes(*nextRoot) : 0;
+      std::size_t blockCount = 0;
+      if (nextRoot) {
+        for (const auto &c : nextRoot->children) {
+          if (std::holds_alternative<std::shared_ptr<const cst::GreenNode>>(c)) ++blockCount;
+        }
+      }
+      st = {};
+      st.totalGreenNodes = totalNodes;
+      st.reusedGreenNodes = 0;
+      st.reparsedGreenNodes = totalNodes;
+      st.totalBlocks = blockCount;
+      st.reusedBlocks = 0;
+      st.reparsedBlocks = blockCount;
+      st.fellBackToFullReparse = true;
+      st.fallbackReason = reason.empty() ? "full reparse" : std::move(reason);
+    }
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    lastCstSql_ = std::move(newSql);
+    lastCstDialect_ = dialect;
+    lastCstContextDigest_ = digest;
+    lastCstRoot_ = nextRoot;
+    lastBlockCstStats_ = st;
+  }
+  if (outGreen) *outGreen = std::move(nextRoot);
+  return st;
+}
+
+cst::BlockCstReuseStats IncrementalCompileCache::lastBlockCstStats() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return lastBlockCstStats_;
+}
 
 std::shared_ptr<const Compilation> IncrementalCompileCache::compileStatement(
     Dialect dialect,
@@ -351,11 +503,24 @@ void IncrementalCompileCache::clear() {
   hits_ = 0;
   misses_ = 0;
   targetedInvalidations_ = 0;
+  if (greenCache_) greenCache_->clear();
+  if (blockCache_) blockCache_->clear();
+  lastCstRoot_.reset();
+  lastCstSql_.clear();
+  lastBlockCstStats_ = {};
 }
 
 IncrementalCompileStats IncrementalCompileCache::stats() const {
   std::lock_guard<std::mutex> lock(mutex_);
-  return IncrementalCompileStats{hits_, misses_, lru_.size(), totalBytes_, targetedInvalidations_};
+  return IncrementalCompileStats{hits_,
+                                 misses_,
+                                 lru_.size(),
+                                 totalBytes_,
+                                 targetedInvalidations_,
+                                 lastBlockCstStats_.reusedGreenNodes,
+                                 lastBlockCstStats_.totalGreenNodes,
+                                 lastBlockCstStats_.reusedBlocks,
+                                 lastBlockCstStats_.reparsedBlocks};
 }
 
 void IncrementalCompileCache::evictIfNeeded() {

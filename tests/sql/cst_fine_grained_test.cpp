@@ -1,0 +1,408 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "quesail/sql/cst/parser_events.hpp"
+#include "quesail/sql/cst/syntax_tree.hpp"
+#include "quesail/sql/cst/typed_nodes.hpp"
+#include "quesail/sql/compiler/outline.hpp"
+#include "../../src/sql/compiler/routine_internal.hpp"
+#include <cstdlib>
+#include <iostream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#define FG_REQUIRE(cond)                                                                           \
+  do {                                                                                             \
+    if (!(cond)) {                                                                                 \
+      std::cerr << "FG_REQUIRE failed at " << __FILE__ << ":" << __LINE__ << ": " << #cond << "\n";\
+      std::exit(1);                                                                                \
+    }                                                                                              \
+  } while (0)
+
+namespace {
+
+using namespace quesail::sql;
+using namespace quesail::sql::cst;
+using compiler::Dialect;
+using compiler::LanguageOptions;
+using compiler::SqlOutlineNode;
+using compiler::routine_detail::RoutineParser;
+
+std::shared_ptr<const RedNode> findFirstKind(const RedNode &node, SyntaxKind target) {
+  for (const auto &c : node.children()) {
+    if (!c) continue;
+    if (c->kind() == target) return c;
+    if (auto found = findFirstKind(*c, target)) return found;
+  }
+  return nullptr;
+}
+
+std::size_t countKind(const RedNode &node, SyntaxKind target) {
+  std::size_t n = (node.kind() == target) ? 1 : 0;
+  for (const auto &c : node.children()) {
+    if (c) n += countKind(*c, target);
+  }
+  return n;
+}
+
+const SqlOutlineNode *findOutlineNode(const std::vector<SqlOutlineNode> &nodes,
+                                      std::string_view prefix) {
+  for (const auto &n : nodes) {
+    if (n.label.compare(0, prefix.size(), prefix) == 0) return &n;
+    if (auto *child = findOutlineNode(n.children, prefix)) return child;
+  }
+  return nullptr;
+}
+
+void verifySpansValid(const ParserCstEventRecorder &rec, std::size_t sourceLen) {
+  for (const auto &sp : rec.spans()) {
+    if (sp.completed) {
+      FG_REQUIRE(sp.range.begin < sp.range.end);
+      FG_REQUIRE(sp.range.end <= sourceLen);
+    } else {
+      FG_REQUIRE(sp.range.end == sp.range.begin);
+    }
+  }
+}
+
+void testSyntaxKindNames() {
+  FG_REQUIRE(std::string_view(syntaxKindName(SyntaxKind::CreateTableClause)) == "CreateTableClause");
+  FG_REQUIRE(std::string_view(syntaxKindName(SyntaxKind::PartitionClause)) == "PartitionClause");
+  FG_REQUIRE(std::string_view(syntaxKindName(SyntaxKind::StorageClause)) == "StorageClause");
+  FG_REQUIRE(std::string_view(syntaxKindName(SyntaxKind::IndexDef)) == "IndexDef");
+  FG_REQUIRE(std::string_view(syntaxKindName(SyntaxKind::AlterAction)) == "AlterAction");
+  FG_REQUIRE(std::string_view(syntaxKindName(SyntaxKind::ViewClause)) == "ViewClause");
+  FG_REQUIRE(std::string_view(syntaxKindName(SyntaxKind::TriggerClause)) == "TriggerClause");
+  FG_REQUIRE(std::string_view(syntaxKindName(SyntaxKind::PackageSpec)) == "PackageSpec");
+  FG_REQUIRE(std::string_view(syntaxKindName(SyntaxKind::RoutineHeader)) == "RoutineHeader");
+  FG_REQUIRE(std::string_view(syntaxKindName(SyntaxKind::ParameterList)) == "ParameterList");
+  FG_REQUIRE(std::string_view(syntaxKindName(SyntaxKind::DeclareSection)) == "DeclareSection");
+  FG_REQUIRE(std::string_view(syntaxKindName(SyntaxKind::IfStatement)) == "IfStatement");
+  FG_REQUIRE(std::string_view(syntaxKindName(SyntaxKind::LoopStatement)) == "LoopStatement");
+  FG_REQUIRE(std::string_view(syntaxKindName(SyntaxKind::ExceptionBlock)) == "ExceptionBlock");
+  FG_REQUIRE(std::string_view(syntaxKindName(SyntaxKind::CursorDecl)) == "CursorDecl");
+  FG_REQUIRE(std::string_view(syntaxKindName(SyntaxKind::PackageBody)) == "PackageBody");
+}
+
+void testFineGrainedDml() {
+  const std::string pgInsert =
+      "INSERT INTO users (id, name) VALUES (1, 'alice'), (2, 'bob') RETURNING id, name;";
+  const auto insOut = parseSqlCstWithMainParser(Dialect::PostgreSQL, pgInsert);
+  FG_REQUIRE(insOut.cst.green && insOut.cst.green->toText() == pgInsert);
+  const auto insRed = insOut.cst.redRoot();
+  const auto insNode = findFirstKind(*insRed, SyntaxKind::InsertClause);
+  FG_REQUIRE(insNode != nullptr);
+  auto insView = SyntaxNodeView::cast<InsertClauseView>(insNode);
+  FG_REQUIRE(insView.has_value());
+  FG_REQUIRE(insView->insertToken() != nullptr);
+  FG_REQUIRE(insView->columnList().has_value());
+  FG_REQUIRE(insView->columnList()->columnTokens().size() == 2);
+  FG_REQUIRE(insView->valuesClause().has_value());
+  FG_REQUIRE(insView->valuesClause()->valuesToken() != nullptr);
+  FG_REQUIRE(findFirstKind(*insRed, SyntaxKind::ReturningClause) != nullptr);
+  auto retView = SyntaxNodeView::cast<ReturningClauseView>(
+      findFirstKind(*insRed, SyntaxKind::ReturningClause));
+  FG_REQUIRE(retView.has_value() && retView->returningToken() != nullptr);
+
+  const std::string pgUpdate = "UPDATE users SET name = 'carol', active = true WHERE id = 1 RETURNING id;";
+  const auto updOut = parseSqlCstWithMainParser(Dialect::PostgreSQL, pgUpdate);
+  FG_REQUIRE(updOut.cst.green && updOut.cst.green->toText() == pgUpdate);
+  const auto updRed = updOut.cst.redRoot();
+  auto updView = SyntaxNodeView::cast<UpdateClauseView>(findFirstKind(*updRed, SyntaxKind::UpdateClause));
+  FG_REQUIRE(updView.has_value() && updView->updateToken() != nullptr);
+  FG_REQUIRE(findFirstKind(*updRed, SyntaxKind::SetClause) != nullptr);
+  FG_REQUIRE(countKind(*updRed, SyntaxKind::Assignment) >= 2);
+  FG_REQUIRE(findFirstKind(*updRed, SyntaxKind::ReturningClause) != nullptr);
+
+  const std::string pgDelete = "DELETE FROM users WHERE id = 1 RETURNING id;";
+  const auto delOut = parseSqlCstWithMainParser(Dialect::PostgreSQL, pgDelete);
+  FG_REQUIRE(delOut.cst.green && delOut.cst.green->toText() == pgDelete);
+  const auto delRed = delOut.cst.redRoot();
+  auto delView = SyntaxNodeView::cast<DeleteClauseView>(findFirstKind(*delRed, SyntaxKind::DeleteClause));
+  FG_REQUIRE(delView.has_value() && delView->deleteToken() != nullptr);
+  FG_REQUIRE(delView->fromToken() != nullptr);
+  FG_REQUIRE(findFirstKind(*delRed, SyntaxKind::ReturningClause) != nullptr);
+
+  const std::string myInsertSet = "INSERT INTO users SET id = 1, name = 'dan';";
+  const auto myOut = parseSqlCstWithMainParser(Dialect::MySQL, myInsertSet);
+  FG_REQUIRE(myOut.cst.green && myOut.cst.green->toText() == myInsertSet);
+  FG_REQUIRE(findFirstKind(*myOut.cst.redRoot(), SyntaxKind::InsertClause) != nullptr);
+  FG_REQUIRE(findFirstKind(*myOut.cst.redRoot(), SyntaxKind::SetClause) != nullptr);
+}
+
+void testFineGrainedDdl() {
+  const std::string pgCreateTable =
+      "CREATE TABLE events (id INT NOT NULL, created_at DATE, CONSTRAINT pk_events PRIMARY KEY (id)) "
+      "PARTITION BY RANGE (created_at);";
+  const auto ctOut = parseSqlCstWithMainParser(Dialect::PostgreSQL, pgCreateTable);
+  FG_REQUIRE(ctOut.cst.green && ctOut.cst.green->toText() == pgCreateTable);
+  const auto ctRed = ctOut.cst.redRoot();
+  auto ctView = SyntaxNodeView::cast<CreateTableClauseView>(
+      findFirstKind(*ctRed, SyntaxKind::CreateTableClause));
+  FG_REQUIRE(ctView.has_value());
+  FG_REQUIRE(ctView->tableKeyword() != nullptr);
+  FG_REQUIRE(ctView->tableNameNode() != nullptr);
+  FG_REQUIRE(findFirstKind(*ctRed, SyntaxKind::ColumnDefList) != nullptr);
+  FG_REQUIRE(findFirstKind(*ctRed, SyntaxKind::PartitionClause) != nullptr);
+  auto partView = SyntaxNodeView::cast<PartitionClauseView>(
+      findFirstKind(*ctRed, SyntaxKind::PartitionClause));
+  FG_REQUIRE(partView.has_value() && partView->partitionToken() != nullptr &&
+             partView->byToken() != nullptr);
+
+  const std::string myCreateTable =
+      "CREATE TABLE logs (id INT PRIMARY KEY, body TEXT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;";
+  const auto myCtOut = parseSqlCstWithMainParser(Dialect::MySQL, myCreateTable);
+  FG_REQUIRE(myCtOut.cst.green && myCtOut.cst.green->toText() == myCreateTable);
+  FG_REQUIRE(findFirstKind(*myCtOut.cst.redRoot(), SyntaxKind::CreateTableClause) != nullptr);
+  auto stView = SyntaxNodeView::cast<StorageClauseView>(
+      findFirstKind(*myCtOut.cst.redRoot(), SyntaxKind::StorageClause));
+  FG_REQUIRE(stView.has_value() && stView->leadToken() != nullptr);
+
+  const std::string pgIndex = "CREATE INDEX idx_events_id ON events (id) WITH (fillfactor = 90);";
+  const auto idxOut = parseSqlCstWithMainParser(Dialect::PostgreSQL, pgIndex);
+  FG_REQUIRE(idxOut.cst.green && idxOut.cst.green->toText() == pgIndex);
+  auto idxView = SyntaxNodeView::cast<IndexDefView>(findFirstKind(*idxOut.cst.redRoot(), SyntaxKind::IndexDef));
+  FG_REQUIRE(idxView.has_value());
+  FG_REQUIRE(idxView->indexKeyword() != nullptr);
+  FG_REQUIRE(idxView->nameToken() != nullptr);
+  FG_REQUIRE(idxView->onToken() != nullptr);
+  FG_REQUIRE(findFirstKind(*idxOut.cst.redRoot(), SyntaxKind::StorageClause) != nullptr);
+
+  const std::string pgAlter = "ALTER TABLE events ADD COLUMN tag TEXT, DROP COLUMN old_tag;";
+  const auto altOut = parseSqlCstWithMainParser(Dialect::PostgreSQL, pgAlter);
+  FG_REQUIRE(altOut.cst.green && altOut.cst.green->toText() == pgAlter);
+  FG_REQUIRE(countKind(*altOut.cst.redRoot(), SyntaxKind::AlterAction) == 2);
+  auto actView = SyntaxNodeView::cast<AlterActionView>(
+      findFirstKind(*altOut.cst.redRoot(), SyntaxKind::AlterAction));
+  FG_REQUIRE(actView.has_value() && actView->actionToken() != nullptr);
+
+  const std::string pgView = "CREATE VIEW v_events AS SELECT id FROM events;";
+  const auto vOut = parseSqlCstWithMainParser(Dialect::PostgreSQL, pgView);
+  FG_REQUIRE(vOut.cst.green && vOut.cst.green->toText() == pgView);
+  auto viewView = SyntaxNodeView::cast<ViewClauseView>(
+      findFirstKind(*vOut.cst.redRoot(), SyntaxKind::ViewClause));
+  FG_REQUIRE(viewView.has_value() && viewView->viewKeyword() != nullptr && viewView->asToken() != nullptr);
+
+  const std::string myAltView = "ALTER VIEW v_events AS SELECT id FROM events;";
+  const auto avOut = parseSqlCstWithMainParser(Dialect::MySQL, myAltView);
+  FG_REQUIRE(avOut.cst.green && avOut.cst.green->toText() == myAltView);
+  FG_REQUIRE(findFirstKind(*avOut.cst.redRoot(), SyntaxKind::ViewClause) != nullptr);
+
+  const std::string sqliteTrig =
+      "CREATE TRIGGER tr_events AFTER INSERT ON events BEGIN SELECT 1; END;";
+  const auto trOut = parseSqlCstWithMainParser(Dialect::SQLite, sqliteTrig);
+  FG_REQUIRE(trOut.cst.green && trOut.cst.green->toText() == sqliteTrig);
+  auto trView = SyntaxNodeView::cast<TriggerClauseView>(
+      findFirstKind(*trOut.cst.redRoot(), SyntaxKind::TriggerClause));
+  FG_REQUIRE(trView.has_value() && trView->triggerKeyword() != nullptr);
+
+  const std::string oraPkgSpec =
+      "CREATE OR REPLACE PACKAGE billing AS PROCEDURE invoice(p_id IN NUMBER); END billing;";
+  const auto pkgOut = parseSqlCstWithMainParser(Dialect::Oracle, oraPkgSpec);
+  FG_REQUIRE(pkgOut.cst.green && pkgOut.cst.green->toText() == oraPkgSpec);
+  auto pkgView = SyntaxNodeView::cast<PackageSpecView>(
+      findFirstKind(*pkgOut.cst.redRoot(), SyntaxKind::PackageSpec));
+  FG_REQUIRE(pkgView.has_value() && pkgView->packageKeyword() != nullptr && pkgView->nameNode() != nullptr);
+}
+
+void testTruncatedDmlAndDdlRecovery() {
+  struct Case {
+    Dialect dialect;
+    const char *sql;
+  };
+  const std::vector<Case> cases = {
+      {Dialect::PostgreSQL, "INSERT INTO users (id, name) VALUES (1,"},
+      {Dialect::PostgreSQL, "UPDATE users SET name ="},
+      {Dialect::PostgreSQL, "DELETE FROM users WHERE"},
+      {Dialect::PostgreSQL, "CREATE TABLE broken (id INT,"},
+      {Dialect::PostgreSQL, "ALTER TABLE broken ADD COLUMN"},
+      {Dialect::PostgreSQL, "CREATE VIEW v_broken AS SELECT FROM"},
+      {Dialect::Oracle, "CREATE OR REPLACE PACKAGE broken_pkg AS PROCEDURE p("},
+      {Dialect::SQLite, "CREATE TRIGGER tr_bad AFTER INSERT ON t BEGIN"},
+  };
+  for (const auto &tc : cases) {
+    ParserCstEventRecorder rec;
+    auto comp = compiler::parseSyntaxWithCstEvents(tc.dialect, tc.sql, {}, &rec);
+    FG_REQUIRE(comp != nullptr);
+    verifySpansValid(rec, std::string_view(tc.sql).size());
+    auto cst = buildGreenCstFromParserEvents(tc.dialect, tc.sql, *comp, rec);
+    FG_REQUIRE(cst.green != nullptr);
+    FG_REQUIRE(cst.green->toText() == tc.sql);
+    FG_REQUIRE(cst.green->hasErrors);
+  }
+}
+
+void testRoutineParserCstEvents() {
+  {
+    const std::string oraProc =
+        "CREATE OR REPLACE PROCEDURE demo_proc(p_id IN NUMBER, p_name IN VARCHAR2) IS\n"
+        "  CURSOR c_items IS SELECT 1 FROM DUAL;\n"
+        "  v_count NUMBER := 0;\n"
+        "BEGIN\n"
+        "  IF p_id > 0 THEN\n"
+        "    LOOP\n"
+        "      v_count := v_count + 1;\n"
+        "      EXIT;\n"
+        "    END LOOP;\n"
+        "  END IF;\n"
+        "EXCEPTION\n"
+        "  WHEN OTHERS THEN\n"
+        "    NULL;\n"
+        "END demo_proc;";
+    ParserCstEventRecorder rec;
+    RoutineParser parser(Dialect::Oracle, oraProc, LanguageOptions{});
+    parser.setCstEventRecorder(&rec);
+    const auto compiled = parser.parse();
+    FG_REQUIRE(compiled.diagnostics.empty());
+    verifySpansValid(rec, oraProc.size());
+    const auto cst = buildGreenCstFromParserEvents(Dialect::Oracle, oraProc, rec);
+    FG_REQUIRE(cst.green && cst.green->toText() == oraProc);
+    const auto red = cst.redRoot();
+    auto hdr = SyntaxNodeView::cast<RoutineHeaderView>(findFirstKind(*red, SyntaxKind::RoutineHeader));
+    FG_REQUIRE(hdr.has_value() && hdr->kindToken() != nullptr);
+    auto params = SyntaxNodeView::cast<ParameterListView>(findFirstKind(*red, SyntaxKind::ParameterList));
+    FG_REQUIRE(params.has_value() && params->openParen() != nullptr && params->closeParen() != nullptr);
+    FG_REQUIRE(params->parameterRanges().size() == 2);
+    auto decl = SyntaxNodeView::cast<DeclareSectionView>(findFirstKind(*red, SyntaxKind::DeclareSection));
+    FG_REQUIRE(decl.has_value());
+    auto cur = SyntaxNodeView::cast<CursorDeclView>(findFirstKind(*red, SyntaxKind::CursorDecl));
+    FG_REQUIRE(cur.has_value() && cur->cursorKeyword() != nullptr);
+    auto blk = SyntaxNodeView::cast<BeginEndBlockView>(findFirstKind(*red, SyntaxKind::BeginEndBlock));
+    FG_REQUIRE(blk.has_value() && blk->beginToken() != nullptr && blk->endToken() != nullptr);
+    auto ifView = SyntaxNodeView::cast<IfStatementView>(findFirstKind(*red, SyntaxKind::IfStatement));
+    FG_REQUIRE(ifView.has_value() && ifView->ifToken() != nullptr && ifView->thenToken() != nullptr);
+    auto loopView = SyntaxNodeView::cast<LoopStatementView>(findFirstKind(*red, SyntaxKind::LoopStatement));
+    FG_REQUIRE(loopView.has_value() && loopView->leadToken() != nullptr && loopView->endToken() != nullptr);
+    auto excView = SyntaxNodeView::cast<ExceptionBlockView>(findFirstKind(*red, SyntaxKind::ExceptionBlock));
+    FG_REQUIRE(excView.has_value() && excView->exceptionToken() != nullptr && !excView->whenTokens().empty());
+  }
+
+  {
+    const std::string oraBody =
+        "CREATE OR REPLACE PACKAGE BODY orders_api AS\n"
+        "  PROCEDURE submit_order(p_id IN NUMBER) IS\n"
+        "  BEGIN\n"
+        "    IF p_id > 0 THEN\n"
+        "      NULL;\n"
+        "    END IF;\n"
+        "  EXCEPTION\n"
+        "    WHEN OTHERS THEN\n"
+        "      NULL;\n"
+        "  END submit_order;\n"
+        "  FUNCTION calc_total(p_id IN NUMBER) RETURN NUMBER IS\n"
+        "  BEGIN\n"
+        "    RETURN p_id;\n"
+        "  END calc_total;\n"
+        "BEGIN\n"
+        "  NULL;\n"
+        "END orders_api;";
+    ParserCstEventRecorder rec;
+    RoutineParser parser(Dialect::Oracle, oraBody, LanguageOptions{});
+    parser.setCstEventRecorder(&rec);
+    const auto compiled = parser.parse();
+    FG_REQUIRE(compiled.diagnostics.empty());
+    verifySpansValid(rec, oraBody.size());
+    const auto cst = buildGreenCstFromParserEvents(Dialect::Oracle, oraBody, rec);
+    FG_REQUIRE(cst.green && cst.green->toText() == oraBody);
+    const auto red = cst.redRoot();
+    auto pkgBody = SyntaxNodeView::cast<PackageBodyView>(findFirstKind(*red, SyntaxKind::PackageBody));
+    FG_REQUIRE(pkgBody.has_value() && pkgBody->packageKeyword() != nullptr && pkgBody->bodyKeyword() != nullptr);
+    FG_REQUIRE(countKind(*red, SyntaxKind::RoutineHeader) >= 2);
+    FG_REQUIRE(countKind(*red, SyntaxKind::ParameterList) >= 2);
+    FG_REQUIRE(countKind(*red, SyntaxKind::BeginEndBlock) >= 3);
+    FG_REQUIRE(findFirstKind(*red, SyntaxKind::IfStatement) != nullptr);
+    FG_REQUIRE(findFirstKind(*red, SyntaxKind::ExceptionBlock) != nullptr);
+  }
+
+  {
+    const std::string myProc =
+        "CREATE PROCEDURE my_loop(IN n INT) BEGIN "
+        "DECLARE x INT DEFAULT 0; "
+        "DECLARE c CURSOR FOR SELECT 1; "
+        "LOOP SET x = x + 1; END LOOP; END";
+    ParserCstEventRecorder rec;
+    RoutineParser parser(Dialect::MySQL, myProc, LanguageOptions{});
+    parser.setCstEventRecorder(&rec);
+    const auto compiled = parser.parse();
+    FG_REQUIRE(compiled.diagnostics.empty());
+    verifySpansValid(rec, myProc.size());
+    const auto cst = buildGreenCstFromParserEvents(Dialect::MySQL, myProc, rec);
+    FG_REQUIRE(cst.green && cst.green->toText() == myProc);
+    const auto red = cst.redRoot();
+    FG_REQUIRE(findFirstKind(*red, SyntaxKind::RoutineHeader) != nullptr);
+    FG_REQUIRE(findFirstKind(*red, SyntaxKind::ParameterList) != nullptr);
+    FG_REQUIRE(findFirstKind(*red, SyntaxKind::DeclareSection) != nullptr);
+    FG_REQUIRE(findFirstKind(*red, SyntaxKind::CursorDecl) != nullptr);
+    FG_REQUIRE(findFirstKind(*red, SyntaxKind::BeginEndBlock) != nullptr);
+    FG_REQUIRE(findFirstKind(*red, SyntaxKind::LoopStatement) != nullptr);
+  }
+
+  const std::vector<std::string> truncatedRoutines = {
+      "CREATE OR REPLACE PROCEDURE bad(p IN NUMBER) IS BEGIN IF p > 0 THEN",
+      "CREATE OR REPLACE PACKAGE BODY bad_pkg AS PROCEDURE p(x IN NUMBER) IS BEGIN",
+  };
+  for (const auto &sql : truncatedRoutines) {
+    ParserCstEventRecorder rec;
+    RoutineParser parser(Dialect::Oracle, sql, LanguageOptions{});
+    parser.setCstEventRecorder(&rec);
+    const auto compiled = parser.parse();
+    FG_REQUIRE(!compiled.diagnostics.empty());
+    verifySpansValid(rec, sql.size());
+    const auto cst = buildGreenCstFromParserEvents(Dialect::Oracle, sql, rec);
+    FG_REQUIRE(cst.green && cst.green->toText() == sql);
+  }
+}
+
+void testUnifiedPackageSpecAndBodyOutline() {
+  const std::string script =
+      "CREATE PACKAGE orders_api AS\n"
+      "  PROCEDURE submit_order(p_id IN NUMBER);\n"
+      "  FUNCTION calc_total(p_id IN NUMBER) RETURN NUMBER;\n"
+      "END orders_api;\n/\n"
+      "CREATE OR REPLACE PACKAGE BODY orders_api AS\n"
+      "  PROCEDURE submit_order(p_id IN NUMBER) IS\n"
+      "    v_ok NUMBER := 0;\n"
+      "  BEGIN\n"
+      "    IF p_id > 0 THEN v_ok := 1; END IF;\n"
+      "  EXCEPTION\n"
+      "    WHEN OTHERS THEN NULL;\n"
+      "  END submit_order;\n"
+      "  FUNCTION calc_total(p_id IN NUMBER) RETURN NUMBER IS\n"
+      "  BEGIN\n"
+      "    RETURN p_id;\n"
+      "  END calc_total;\n"
+      "BEGIN\n"
+      "  NULL;\n"
+      "END orders_api;\n/\n"
+      "DROP PACKAGE BODY orders_api;";
+  const auto outline = compiler::outlineSql(Dialect::Oracle, script);
+  FG_REQUIRE(outline.roots.size() == 3);
+  FG_REQUIRE(outline.roots[0].label == "CREATE PACKAGE orders_api");
+  const auto *specProc = findOutlineNode(outline.roots[0].children, "PROCEDURE submit_order");
+  const auto *specFunc = findOutlineNode(outline.roots[0].children, "FUNCTION calc_total");
+  FG_REQUIRE(specProc != nullptr && findOutlineNode(specProc->children, "PARAM p_id") != nullptr);
+  FG_REQUIRE(specFunc != nullptr && findOutlineNode(specFunc->children, "PARAM p_id") != nullptr);
+
+  FG_REQUIRE(outline.roots[1].label == "CREATE PACKAGE BODY orders_api");
+  FG_REQUIRE(findOutlineNode(outline.roots[1].children, "HEADER") != nullptr);
+  const auto *bodyProc = findOutlineNode(outline.roots[1].children, "PROCEDURE submit_order");
+  const auto *bodyFunc = findOutlineNode(outline.roots[1].children, "FUNCTION calc_total");
+  FG_REQUIRE(bodyProc != nullptr && findOutlineNode(bodyProc->children, "PARAM p_id") != nullptr);
+  FG_REQUIRE(bodyProc != nullptr && findOutlineNode(bodyProc->children, "WHEN OTHERS") != nullptr);
+  FG_REQUIRE(bodyFunc != nullptr && findOutlineNode(bodyFunc->children, "PARAM p_id") != nullptr);
+
+  FG_REQUIRE(outline.roots[2].label == "DROP PACKAGE BODY orders_api");
+}
+
+} // namespace
+
+int main() {
+  testSyntaxKindNames();
+  testFineGrainedDml();
+  testFineGrainedDdl();
+  testTruncatedDmlAndDdlRecovery();
+  testRoutineParserCstEvents();
+  testUnifiedPackageSpecAndBodyOutline();
+  std::cout << "cst_fine_grained_test passed\n";
+  return 0;
+}

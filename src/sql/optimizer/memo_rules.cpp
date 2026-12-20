@@ -68,7 +68,7 @@ std::optional<ColumnRef> Memo::appendPrivateField(QueryId queryId,RexId value,st
 }
 
 void Memo::pushComputedEquality(GroupId group,RelId id,const RelNode &operation) {
-  if (logical.program.sourceDialect!=Dialect::PostgreSQL || operation.rexPredicates.size()!=1 ||
+  if (!dialectPolicy.isPostgresFamily() || operation.rexPredicates.size()!=1 ||
       operation.outputs.empty() || operation.outputs.size()>64)
     return;
   const bool filter=operation.kind==RelKind::Filter && operation.inputs.size()==1;
@@ -143,7 +143,7 @@ void Memo::pushComputedEquality(GroupId group,RelId id,const RelNode &operation)
 }
 
 void Memo::groupConstantWithDummyRow(GroupId group,RelId id,const RelNode &project) {
-  if (logical.program.sourceDialect!=Dialect::PostgreSQL ||
+  if (!dialectPolicy.isPostgresFamily() ||
       project.kind!=RelKind::Project || project.inputs.size()!=1 ||
       project.rexKeys.size()!=project.outputs.size())
     return;
@@ -210,7 +210,7 @@ void Memo::groupConstantWithDummyRow(GroupId group,RelId id,const RelNode &proje
 }
 
 void Memo::expandNullSafeConditions(GroupId group,RelId id,const RelNode &relation) {
-  if (logical.program.sourceDialect!=Dialect::PostgreSQL || relation.rexPredicates.empty() ||
+  if (!dialectPolicy.isPostgresFamily() || relation.rexPredicates.empty() ||
       relation.rexPredicates.size()>32 ||
       (relation.kind!=RelKind::Filter && relation.kind!=RelKind::Join) ||
       (relation.kind==RelKind::Join && (relation.join==JoinKind::Full || relation.fixedOrder)) ||
@@ -239,7 +239,7 @@ void Memo::expandNullSafeConditions(GroupId group,RelId id,const RelNode &relati
 }
 
 void Memo::splitDisjunctiveJoin(GroupId group,RelId id,const RelNode &join) {
-  if (logical.program.sourceDialect!=Dialect::PostgreSQL || !inner(join) ||
+  if (!dialectPolicy.isPostgresFamily() || !inner(join) ||
       join.join!=JoinKind::Inner || join.rexPredicates.empty() || join.rexPredicates.size()>16 ||
       !query(join.query).catalogChecked || !query(join.query).groupingSets.empty() ||
       !orderedJoinOutputs(join))
@@ -313,7 +313,7 @@ std::vector<RexId> Memo::conjuncts(RexId ref) {
 }
 
 void Memo::inferDisjunctFilters(GroupId group,RelId id,const RelNode &owner) {
-  if (!c.options.filterPushdown || logical.program.sourceDialect!=Dialect::PostgreSQL ||
+  if (!c.options.filterPushdown || !dialectPolicy.isPostgresFamily() ||
       owner.rexPredicates.empty() || owner.rexPredicates.size()>16 || !query(owner.query).catalogChecked)
     return;
   const bool external=owner.kind==RelKind::Filter && owner.inputs.size()==1;
@@ -379,7 +379,7 @@ void Memo::inferDisjunctFilters(GroupId group,RelId id,const RelNode &owner) {
 }
 
 void Memo::splitFullJoin(GroupId group,RelId id,const RelNode &join) {
-  if (logical.program.sourceDialect!=Dialect::PostgreSQL || join.kind!=RelKind::Join ||
+  if (!dialectPolicy.isPostgresFamily() || join.kind!=RelKind::Join ||
       join.join!=JoinKind::Full || join.inputs.size()!=2 || join.distinct || join.fixedOrder ||
       join.correlated || join.rexPredicates.empty() || join.rexPredicates.size()>32 ||
       join.outputs.empty() || join.outputs.size()>64 || !orderedJoinOutputs(join))
@@ -557,7 +557,7 @@ bool Memo::directSetProjection(const RelNode &project, const RelNode &set) {
 
 void Memo::mergeSets(GroupId group, RelId id, const RelNode &set) {
   constexpr std::size_t maxArms = 64;
-  if (!c.options.unionMerge || logical.program.sourceDialect != Dialect::PostgreSQL ||
+  if (!c.options.unionMerge || !dialectPolicy.isPostgresFamily() ||
       set.kind != RelKind::SetOperation || set.setAlgorithm!=SetAlgorithm::Native ||
       set.inputs.size() < 2 || set.inputs.size() >= maxArms)
     return;
@@ -608,7 +608,7 @@ void Memo::mergeSets(GroupId group, RelId id, const RelNode &set) {
 }
 
 void Memo::reorderIntersect(GroupId group, RelId id, const RelNode &set) {
-  if (logical.program.sourceDialect != Dialect::PostgreSQL ||
+  if (!dialectPolicy.isPostgresFamily() ||
       set.kind != RelKind::SetOperation || set.setKind != SetKind::Intersect ||
       set.setAlgorithm!=SetAlgorithm::Native || set.inputs.size() != 2)
     return;
@@ -626,7 +626,7 @@ void Memo::reorderIntersect(GroupId group, RelId id, const RelNode &set) {
 }
 
 void Memo::alternateDistinctSets(GroupId group,RelId id,const RelNode &set) {
-  if (!c.options.alternateSetAlgorithms || logical.program.sourceDialect!=Dialect::PostgreSQL ||
+  if (!c.options.alternateSetAlgorithms || !dialectPolicy.isPostgresFamily() ||
       set.kind!=RelKind::SetOperation || set.setKind==SetKind::Union || !set.distinct ||
       set.setAlgorithm!=SetAlgorithm::Native || set.inputs.size()<2 || set.inputs.size()>64 ||
       set.outputs.empty() || set.outputs.size()>64)
@@ -655,7 +655,7 @@ void Memo::alternateDistinctSets(GroupId group,RelId id,const RelNode &set) {
 }
 
 void Memo::transposeSemiJoinFilter(GroupId group,RelId id,const RelNode &semi) {
-  if (!c.options.filterPushdown || logical.program.sourceDialect!=Dialect::PostgreSQL ||
+  if (!c.options.filterPushdown || !dialectPolicy.isPostgresFamily() ||
       semi.kind!=RelKind::SemiJoin || semi.inputs.size()!=2 || !membershipColumns(logical,semi))
     return;
   auto filter=node(semi.inputs.front());
@@ -676,7 +676,7 @@ void Memo::transposeSemiJoinFilter(GroupId group,RelId id,const RelNode &semi) {
 }
 
 std::optional<RelNode> Memo::membershipForJoin(const RelNode &join) {
-  if (logical.program.sourceDialect!=Dialect::PostgreSQL || !inner(join) || join.correlated ||
+  if (!dialectPolicy.isPostgresFamily() || !inner(join) || join.correlated ||
       join.join!=JoinKind::Inner || join.rexPredicates.size()!=1 ||
       !query(join.query).catalogChecked || !rexBelongsToQuery(logical,join.rexPredicates.front(),join.query) ||
       !integerEqualityColumns(logical,join.rexPredicates.front()))
@@ -698,7 +698,7 @@ std::optional<RelNode> Memo::membershipForJoin(const RelNode &join) {
 }
 
 void Memo::correlateEquijoin(GroupId group,RelId id,const RelNode &join) {
-  if (logical.program.sourceDialect!=Dialect::PostgreSQL || join.kind!=RelKind::Join ||
+  if (!dialectPolicy.isPostgresFamily() || join.kind!=RelKind::Join ||
       join.inputs.size()!=2 || (join.join!=JoinKind::Inner && join.join!=JoinKind::Left) ||
       join.fixedOrder || join.distinct || join.correlated || !orderedJoinOutputs(join))
     return;
@@ -756,7 +756,7 @@ void Memo::convertUniqueJoinToSemi(GroupId group,RelId id,const RelNode &project
 }
 
 void Memo::redundantSemiJoin(GroupId group,RelId id,const RelNode &join) {
-  if (logical.program.sourceDialect!=Dialect::PostgreSQL || !inner(join) ||
+  if (!dialectPolicy.isPostgresFamily() || !inner(join) ||
       join.join!=JoinKind::Inner || join.rexPredicates.size()!=1)
     return;
   const auto &left=node(join.inputs.front()), &right=node(join.inputs.back());
@@ -782,7 +782,7 @@ void Memo::redundantSemiJoin(GroupId group,RelId id,const RelNode &join) {
 }
 
 void Memo::transposeSemiInput(GroupId group,RelId id,const RelNode &semi) {
-  if (logical.program.sourceDialect!=Dialect::PostgreSQL || semi.kind!=RelKind::SemiJoin)
+  if (!dialectPolicy.isPostgresFamily() || semi.kind!=RelKind::SemiJoin)
     return;
   const auto keys=membershipColumns(logical,semi);
   const auto *right=semi.inputs.size()==2?properties(semi.inputs.back()):nullptr;
@@ -822,7 +822,7 @@ void Memo::transposeSemiInput(GroupId group,RelId id,const RelNode &semi) {
 }
 
 void Memo::distributeJoinOverUnion(GroupId group,RelId id,const RelNode &join) {
-  if (!c.options.joinUnionTranspose || logical.program.sourceDialect!=Dialect::PostgreSQL ||
+  if (!c.options.joinUnionTranspose || !dialectPolicy.isPostgresFamily() ||
       join.kind!=RelKind::Join || join.distinct || join.correlated || join.fixedOrder ||
       join.inputs.size()!=2 || join.outputs.empty() || join.outputs.size()>64 ||
       join.rexPredicates.empty() || join.rexPredicates.size()>16)
@@ -900,7 +900,7 @@ void Memo::distributeJoinOverUnion(GroupId group,RelId id,const RelNode &join) {
 }
 
 void Memo::unionToDistinct(GroupId group, RelId id, const RelNode &set) {
-  if (logical.program.sourceDialect != Dialect::PostgreSQL ||
+  if (!dialectPolicy.isPostgresFamily() ||
       set.kind != RelKind::SetOperation || set.setKind != SetKind::Union ||
       !set.distinct || set.inputs.size() != 2)
     return;
@@ -933,7 +933,7 @@ void Memo::unionToDistinct(GroupId group, RelId id, const RelNode &set) {
 }
 
 void Memo::pullUpUnionDistinct(GroupId group, RelId id, const RelNode &set) {
-  if (logical.program.sourceDialect != Dialect::PostgreSQL ||
+  if (!dialectPolicy.isPostgresFamily() ||
       set.kind != RelKind::SetOperation || set.setKind != SetKind::Union ||
       !set.distinct || set.inputs.size() != 2 || set.outputs.empty() ||
       set.outputs.size() > 64)
@@ -973,7 +973,7 @@ void Memo::pullUpUnionDistinct(GroupId group, RelId id, const RelNode &set) {
 }
 
 void Memo::transposeSortProject(GroupId group, RelId id, const RelNode &sort) {
-  if (logical.program.sourceDialect != Dialect::PostgreSQL ||
+  if (!dialectPolicy.isPostgresFamily() ||
       sort.kind != RelKind::Sort || sort.inputs.size() != 1 ||
       sort.rexKeys.empty())
     return;
@@ -1025,7 +1025,7 @@ void Memo::transposeSortProject(GroupId group, RelId id, const RelNode &sort) {
 }
 
 void Memo::copyJoinSort(GroupId group,RelId id,const RelNode &sort) {
-  if (logical.program.sourceDialect!=Dialect::PostgreSQL || sort.kind!=RelKind::Sort ||
+  if (!dialectPolicy.isPostgresFamily() || sort.kind!=RelKind::Sort ||
       sort.inputs.size()!=1 || sort.rexKeys.empty() || sort.rexKeys.size()>32 ||
       sort.descending.size()!=sort.rexKeys.size() || sort.nullOrdering.size()!=sort.rexKeys.size())
     return;
@@ -1118,7 +1118,7 @@ void Memo::scalarCalcAlternatives(GroupId group,RelId id,const RelNode &relation
 }
 
 void Memo::transposeAggregateFilter(GroupId group,RelId id,const RelNode &aggregate) {
-  if (logical.program.sourceDialect!=Dialect::PostgreSQL || aggregate.kind!=RelKind::Aggregate ||
+  if (!dialectPolicy.isPostgresFamily() || aggregate.kind!=RelKind::Aggregate ||
       aggregate.distinct || aggregate.inputs.size()!=1 || aggregate.rexKeys.empty() ||
       aggregate.rexKeys.size()>64 || !aggregate.rexGroupingSets.empty())
     return;
@@ -1163,7 +1163,7 @@ void Memo::transposeAggregateFilter(GroupId group,RelId id,const RelNode &aggreg
     const RexId ref=rexForModelExpr(logical,owner.id,output.expression);
     if (const auto field=boundScalarColumn(logical,ref); field && grouped(*field)) continue;
     const auto [rq,re]=rexProvenance(logical,ref); const auto &call=exprAt(logical,rq,re);
-    const auto op=builtinOperator(Dialect::PostgreSQL,call.name,call.nameQuoted,call.operands.size());
+    const auto op=builtinOperator(logical.program.sourceDialect,call.name,call.nameQuoted,call.operands.size());
     if (call.kind!=ExprKind::Call || call.distinct || call.extraOrEmpty().window || call.operands.size()!=1 ||
         !op || op->kind!=RoutineKind::Aggregate || (op->name!="MIN" && op->name!="MAX") ||
         (call.routineResolved && (call.extraOrEmpty().routineSchema!="pg_catalog" ||
@@ -1208,7 +1208,7 @@ std::optional<LiteralTuple> Memo::literalTuple(const RelNode &values, std::size_
 }
 
 void Memo::foldValuesUnion(GroupId group, RelId id, const RelNode &set) {
-  if (logical.program.sourceDialect != Dialect::PostgreSQL || set.kind != RelKind::SetOperation ||
+  if (!dialectPolicy.isPostgresFamily() || set.kind != RelKind::SetOperation ||
       set.setKind != SetKind::Union || set.inputs.size() < 2 || set.inputs.size() > 16 ||
       set.outputs.empty() || set.outputs.size() > 32) return;
   const auto width = set.outputs.size();
@@ -1353,7 +1353,7 @@ RelId Memo::materializeSharedInput(RelId producer,SourceRange origin) {
 }
 
 void Memo::shareUnionInputs(GroupId group,RelId id,const RelNode &set) {
-  if (logical.program.sourceDialect!=Dialect::PostgreSQL || !isUnionAll(set) ||
+  if (!dialectPolicy.isPostgresFamily() || !isUnionAll(set) ||
       set.inputs.size()<2 || set.inputs.size()>8 || set.outputs.empty() || set.outputs.size()>32)
     return;
   auto combined=set;
@@ -1384,7 +1384,7 @@ void Memo::shareUnionInputs(GroupId group,RelId id,const RelNode &set) {
 }
 
 void Memo::foldLiteralDistinct(GroupId group, RelId id, const RelNode &aggregate) {
-  if (logical.program.sourceDialect != Dialect::PostgreSQL || aggregate.kind != RelKind::Aggregate ||
+  if (!dialectPolicy.isPostgresFamily() || aggregate.kind != RelKind::Aggregate ||
       !aggregate.distinct || aggregate.inputs.size() != 1 || aggregate.outputs.empty() ||
       aggregate.outputs.size() > 32) return;
   const auto &query = modelQuery(logical, aggregate.query);
@@ -1441,7 +1441,7 @@ void Memo::foldLiteralDistinct(GroupId group, RelId id, const RelNode &aggregate
 }
 
 void Memo::foldEmptyAggregate(GroupId group, RelId id, const RelNode &project) {
-  if (logical.program.sourceDialect != Dialect::PostgreSQL || project.kind != RelKind::Project ||
+  if (!dialectPolicy.isPostgresFamily() || project.kind != RelKind::Project ||
       project.inputs.size() != 1 || project.rexKeys.empty() || project.rexKeys.size() != project.outputs.size())
     return;
   const auto &aggregate = node(project.inputs.front());
@@ -1559,7 +1559,7 @@ void Memo::limitExtremum(GroupId group, RelId id, const RelNode &project) {
 }
 
 std::optional<RelNode> Memo::unnestInput(const RelNode &relation) {
-  if (logical.program.sourceDialect!=Dialect::PostgreSQL || relation.kind!=RelKind::Correlate ||
+  if (!dialectPolicy.isPostgresFamily() || relation.kind!=RelKind::Correlate ||
       relation.join!=JoinKind::Cross || relation.distinct || relation.inputs.size()!=2 ||
       !relation.rexPredicates.empty())
     return {};
@@ -1629,7 +1629,7 @@ void Memo::unnestAlternatives(GroupId group,RelId id,const RelNode &n) {
 }
 
 void Memo::sampleAlternatives(GroupId group,RelId id,const RelNode &n) {
-  if (logical.program.sourceDialect!=Dialect::PostgreSQL || n.inputs.size()!=1) return;
+  if (!dialectPolicy.isPostgresFamily() || n.inputs.size()!=1) return;
   const auto deterministic=[](const RelNode &sample) {
     return sample.kind==RelKind::Sample && sample.sampling && sample.inputs.size()==1 &&
         (sample.sampling->milliPercent==0 || sample.sampling->milliPercent==TableSampling::full);
@@ -1701,7 +1701,7 @@ void Memo::rules(GroupId group, RelId id) {
   }
   if (c.options.filterPushdown && n.kind == RelKind::Filter &&
       n.inputs.size() == 1 && !n.rexPredicates.empty() &&
-      (logical.program.sourceDialect != Dialect::PostgreSQL ||
+      (!dialectPolicy.isPostgresFamily() ||
        postgresOperatorsUnshadowed(logical, n.query))) {
     bool allConstTrue = true;
     bool anyConstFalse = false;

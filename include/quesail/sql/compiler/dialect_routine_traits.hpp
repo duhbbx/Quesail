@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#pragma once
+
+#include "dialect_capability_traits.hpp"
+#include "dialect_spec.hpp"
+#include <cstdint>
+
+namespace quesail::sql::compiler {
+
+/**
+ * Orthogonal stored-routine, trigger, event, and procedural PL capability
+ * traits shared by routine.cpp, routine_blocks*.cpp, and routine_printer.cpp.
+ * Derived from DialectProfile (dialect + extension) so routine frontend and
+ * emitter logic avoid scattering Dialect:: enum checks.
+ */
+struct DialectRoutineTraits {
+  // Core routine engine categories (independent of SqlExtension)
+  bool isOracleEngine = false;
+  bool isPostgresEngine = false;
+  bool isSqlServerEngine = false;
+  bool isMySqlEngine = false;
+  bool isMariaDbEngine = false;
+  bool isFirebirdEngine = false;
+  bool isTiDbEngine = false;
+  bool isSqliteEngine = false;
+
+  // Derived routine, trigger, event, and PL capability predicates
+  bool isMySqlEventDialect = false;              // MySQL || MariaDB
+  bool allowsMySqlRoutineScope = false;          // MySQL family excluding TiDB and HighGoMySql
+  bool usesSecurityDefinerDefault = false;       // MySQL || MariaDB || Oracle
+  bool rejectsStoredRoutines = false;            // TiDB
+  bool supportsOracleCompatPackage = false;      // Oracle || EDB/HighGo/OpenGauss/MariaDbOracle
+  bool supportsPostgresAnonymousBlock = false;   // PostgreSQL with EdbAdvancedServer or OpenGauss
+  bool supportsOracleExistenceGuard = false;     // Oracle && !Dameng
+  bool supportsCreateIfNotExists = false;        // MySQL || MariaDB || Oracle
+  bool supportsStackedDiagnostics = true;        // !MariaDB
+  bool supportsMySqlReplicaKeyword = false;      // MySQL
+  bool supportsMySqlDefaultInSet = false;        // MariaDB
+  bool supportsFirebirdExecuteBlock = false;     // Firebird
+  bool supportsPostgresBareReturn = false;       // PostgreSQL
+};
+
+/**
+ * Reference dialect selector for routine-layer engines not included in
+ * CoreReferenceEngine (Firebird PSQL).
+ */
+Dialect firebirdRoutineDialect() noexcept;
+
+DialectRoutineTraits dialectRoutineTraits(DialectProfile profile) noexcept;
+DialectRoutineTraits dialectRoutineTraits(Dialect dialect) noexcept;
+
+} // namespace quesail::sql::compiler

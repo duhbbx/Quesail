@@ -3,6 +3,7 @@
 #include "quesail/sql/compiler/dameng_temporal.hpp"
 #include "quesail/sql/compiler/qualified_interval.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_script_traits.hpp"
 #include <algorithm>
 #include <array>
 #include <set>
@@ -24,12 +25,12 @@ IntervalUnit unit(std::string text) {
 const char *intervalFieldName(IntervalField f) {const auto i=static_cast<std::size_t>(f);return i<fields.size()?fields[i]:"";}
 const char *intervalUnitName(IntervalUnit u) {const auto i=static_cast<std::size_t>(u);return i<units.size()?units[i]:"";}
 std::string validateIntervalSpec(const IntervalSpec &s,Dialect d) {
+  const auto tt = dialectTemporalTraits(d);
   const bool my=isMySqlDialect(d);
-  const bool pg=d==Dialect::PostgreSQL,ora=d==Dialect::Oracle,h2=d==Dialect::H2,trino=d==Dialect::Trino;
-  const bool hsql = d == Dialect::HsqlDb;
-  const bool flink = d == Dialect::Flink;
-  const bool vertica = d == Dialect::Vertica;
-  if(!my && !pg && !ora && !h2 && !trino && !flink && !hsql && !vertica && d != Dialect::Netezza)return "interval syntax is unavailable in target dialect";
+  const bool pg=tt.isPostgres,ora=tt.isOracle,h2=tt.isH2,trino=tt.isTrino;
+  const bool hsql = tt.isHsqlDb;
+  const bool flink = tt.isFlink;
+  if(!tt.supportsStandardIntervalSpec)return "interval syntax is unavailable in target dialect";
   if(static_cast<unsigned>(s.leading)>static_cast<unsigned>(IntervalField::Second) ||
      static_cast<unsigned>(s.trailing)>static_cast<unsigned>(IntervalField::Second) ||
      static_cast<unsigned>(s.mysqlUnit)>static_cast<unsigned>(IntervalUnit::SecondMicrosecond))return "invalid interval unit";
@@ -60,9 +61,10 @@ bool validExtractField(std::string_view field,Dialect d) {
   const auto spelling=std::string(field);
   static const std::set<std::string> pg={"CENTURY","DAY","DECADE","DOW","DOY","EPOCH","HOUR","ISODOW","ISOYEAR","JULIAN","MICROSECONDS","MILLENNIUM","MILLISECONDS","MINUTE","MONTH","QUARTER","SECOND","TIMEZONE","TIMEZONE_HOUR","TIMEZONE_MINUTE","WEEK","YEAR"};
   static const std::set<std::string> oracle={"YEAR","MONTH","DAY","HOUR","MINUTE","SECOND","TIMEZONE_HOUR","TIMEZONE_MINUTE","TIMEZONE_REGION","TIMEZONE_ABBR"};
-  if(d==Dialect::PostgreSQL)return pg.count(spelling);
-  if(d==Dialect::Oracle)return oracle.count(spelling);
-  if (d == Dialect::H2) {
+  const auto tt = dialectTemporalTraits(d);
+  if(tt.isPostgres)return pg.count(spelling);
+  if(tt.isOracle)return oracle.count(spelling);
+  if (tt.isH2) {
     static constexpr std::string_view h2Fields[]{
         "YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND",
         "TIMEZONE_HOUR", "TIMEZONE_MINUTE", "TIMEZONE_SECOND",
@@ -72,12 +74,12 @@ bool validExtractField(std::string_view field,Dialect d) {
         "EPOCH", "DOW", "DOY", "ISODOW", "ISOYEAR"};
     return std::find(std::begin(h2Fields), std::end(h2Fields), field) != std::end(h2Fields);
   }
-  if (d == Dialect::MonetDb)
+  if (tt.isMonetDb)
     return field == "CENTURY" || field == "DECADE" || field == "YEAR" ||
            field == "QUARTER" || field == "MONTH" || field == "WEEK" ||
            field == "DAY" || field == "DOW" || field == "DOY" ||
            field == "HOUR" || field == "MINUTE" || field == "SECOND";
-  if (d == Dialect::Firebird)
+  if (tt.isFirebird)
     return std::find(firebirdExtractFields.begin(), firebirdExtractFields.end(), field) != firebirdExtractFields.end() ||
            std::find(firebirdTimeZoneExtractFields.begin(), firebirdTimeZoneExtractFields.end(), field) !=
                firebirdTimeZoneExtractFields.end();
@@ -136,16 +138,17 @@ IntervalSpec Parser::trinoIntervalQualifier() {
       expect(")");
     }
   }
-  if (const auto error = validateIntervalSpec(qualifier, Dialect::Trino); !error.empty()) fail(error);
+  if (const auto error = validateIntervalSpec(qualifier, referenceEngineDialect(CoreReferenceEngine::Trino)); !error.empty()) fail(error);
   return qualifier;
 }
 ExprId Parser::intervalExpression() {
   const auto begin=take().range.begin;IntervalSpec spec;
   Expr result;result.kind=ExprKind::Interval;result.range.begin=begin;
+  const auto tt = dialectTemporalTraits(context_.dialect);
   if(dmlGrammar().mysql) {
     result.operands.push_back(expression());requireScalar(result.operands.back());
     spec.mysqlUnit=mySqlIntervalUnit();
-  } else if (context_.dialect == Dialect::Trino) {
+  } else if (tt.isTrino) {
     const bool negative = eat("-");
     if (!negative) eat("+");
     if (current().kind != TokenKind::String) fail("INTERVAL literal requires a string value");
@@ -157,11 +160,11 @@ ExprId Parser::intervalExpression() {
     }
     spec = trinoIntervalQualifier();
   } else {
-    const bool h2 = context_.dialect == Dialect::H2;
-    const bool hsql = context_.dialect == Dialect::HsqlDb;
+    const bool h2 = tt.isH2;
+    const bool hsql = tt.isHsqlDb;
     const bool standardPrecision = ddlGrammar().oracle || h2 || hsql;
-    if (!ddlGrammar().postgres && !standardPrecision && context_.dialect != Dialect::Flink &&
-        context_.dialect != Dialect::Netezza && context_.dialect != Dialect::Vertica)
+    if (!ddlGrammar().postgres && !standardPrecision && !tt.isFlink &&
+        !tt.isNetezza && !tt.isVertica)
       fail("INTERVAL literals are unavailable in this dialect",DiagnosticCode::ExpectedToken);
     auto precision=[&](int maximum) {
       if(current().kind!=TokenKind::Number || current().value.empty() || current().value.size()>2 ||
@@ -220,11 +223,12 @@ ExprId Parser::intervalExpression() {
   result.range.end=previous().range.end;return node(std::move(result));
 }
 void Parser::intervalTypeTail(BasicTypeSpec<QualifiedName> &type) {
-  if (context_.dialect == Dialect::Trino) {
+  const auto tt = dialectTemporalTraits(context_.dialect);
+  if (tt.isTrino) {
     type.intervalType = std::make_shared<const IntervalSpec>(trinoIntervalQualifier());
     return;
   }
-  const bool h2 = context_.dialect == Dialect::H2;
+  const bool h2 = tt.isH2;
   const bool dm = context_.options.extension == SqlExtension::Dameng;
   const bool standardPrecision = ddlGrammar().oracle || h2;
   if(!ddlGrammar().postgres && !standardPrecision)fail("INTERVAL types are unavailable in this dialect",DiagnosticCode::ExpectedToken);
@@ -272,8 +276,9 @@ ExprId Parser::extractExpression() {
   const auto spelling=asciiUpper(part.value);
   const bool valid = context_.options.extension == SqlExtension::Dameng
       ? damengExtractField(spelling) : validExtractField(spelling, context_.dialect);
-  if(!valid || (part.kind==TokenKind::String && !ddlGrammar().postgres && context_.dialect != Dialect::H2))fail("invalid EXTRACT field for this dialect");
-  if (context_.dialect == Dialect::Firebird &&
+  const auto tt = dialectTemporalTraits(context_.dialect);
+  if(!valid || (part.kind==TokenKind::String && !ddlGrammar().postgres && !tt.isH2))fail("invalid EXTRACT field for this dialect");
+  if (tt.isFirebird &&
       (spelling == "TIMEZONE_HOUR" || spelling == "TIMEZONE_MINUTE") &&
       featureStatus(context_.dialect, context_.options, SqlFeature::AtTimeZone) != FeatureStatus::Available)
     fail("Firebird EXTRACT of a time zone field requires Firebird 4 or later", DiagnosticCode::UnsupportedVersion);

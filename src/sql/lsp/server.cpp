@@ -21,16 +21,16 @@
 #include <variant>
 
 namespace quesail::sql::lsp {
-std::vector<std::string> buildRefactoringCodeActionJsons(
-    const std::string &uri, compiler::Dialect dialect, const std::string &source,
-    const compiler::Compilation &compilation, compiler::SourceRange reqRange,
-    const compiler::LanguageOptions &langOptions, const compiler::CatalogSnapshot *catalog,
-    const compiler::SqlWorkspaceStubIndex *workspaceIndex, const compiler::NameResolutionContext &names);
-std::string buildExecuteRefactoringCommandJson(
-    std::string_view command, std::string_view argsJson, const std::string &docUri,
-    compiler::Dialect dialect, const std::string &source, const compiler::LanguageOptions &langOptions,
-    const compiler::CatalogSnapshot *catalog, const compiler::SqlWorkspaceStubIndex *workspaceIndex,
-    const compiler::NameResolutionContext &names);
+namespace detail {
+void cancelLspDocumentEpoch(optimizer::SqlQueryGraph &, const std::string &);
+cst::BlockCstReuseStats applyLspIncrementalEdit(optimizer::SqlQueryGraph &, const std::string &, compiler::Dialect, const compiler::LanguageOptions &, std::string_view, std::size_t, std::size_t, std::string_view);
+cst::BlockCstReuseStats applyLspFullTextEdit(optimizer::SqlQueryGraph &, const std::string &, compiler::Dialect, const compiler::LanguageOptions &, std::string_view, std::string_view);
+void removeLspDocumentFromGraph(optimizer::SqlQueryGraph &, const std::string &);
+std::shared_ptr<compiler::Compilation> ensureLspDocumentCompilation(const optimizer::SqlQueryGraph &, const std::string &, compiler::Dialect, const std::string &, const compiler::LanguageOptions &, const compiler::CatalogSnapshot *, const compiler::NameResolutionContext &);
+compiler::SqlOutline resolveLspDocumentOutline(optimizer::SqlQueryGraph &, const std::string &, compiler::Dialect, const std::string &, const compiler::LanguageOptions &);
+} // namespace detail
+std::vector<std::string> buildRefactoringCodeActionJsons(const std::string &, compiler::Dialect, const std::string &, const compiler::Compilation &, compiler::SourceRange, const compiler::LanguageOptions &, const compiler::CatalogSnapshot *, const compiler::SqlWorkspaceStubIndex *, const compiler::NameResolutionContext &);
+std::string buildExecuteRefactoringCommandJson(std::string_view, std::string_view, const std::string &, compiler::Dialect, const std::string &, const compiler::LanguageOptions &, const compiler::CatalogSnapshot *, const compiler::SqlWorkspaceStubIndex *, const compiler::NameResolutionContext &);
 namespace {
 
 // Minimal zero-dependency C++17 JSON DOM for LSP JSON-RPC and SARIF output.
@@ -792,6 +792,7 @@ SqlLspServer::lastAnalysisStats(std::string_view uri) const {
 void SqlLspServer::rebuildEffectiveCatalog() {
   ++catalogVersion_;
   effectiveCatalog_ = options_.catalog;
+  queryGraph_.setCatalogSnapshot(catalogVersion_, &effectiveCatalog_, options_.names);
   compiler::ScriptContext ddlCtx(options_.defaultDialect, &options_.catalog,
                                  options_.names);
   std::vector<compiler::TableDefinition> discovered;
@@ -847,13 +848,9 @@ void SqlLspServer::rebuildEffectiveCatalog() {
   }
 }
 
-const std::shared_ptr<compiler::Compilation> &
-SqlLspServer::ensureCompilation(const OpenDocument &doc) const {
-  if (!doc.compilation) {
-    doc.compilation = std::shared_ptr<compiler::Compilation>(
-        compiler::compile(doc.dialect, doc.text, options_.language,
-                          &effectiveCatalog_, options_.names, doc.uri));
-  }
+const std::shared_ptr<compiler::Compilation> &SqlLspServer::ensureCompilation(const OpenDocument &doc) const {
+  if (!doc.compilation)
+    doc.compilation = detail::ensureLspDocumentCompilation(queryGraph_, doc.uri, doc.dialect, doc.text, options_.language, &effectiveCatalog_, options_.names);
   return doc.compilation;
 }
 
@@ -1197,69 +1194,57 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
 
   if (method == "textDocument/didOpen") {
     const JsonValue *td = params ? params->find("textDocument") : nullptr;
-    if (!td)
-      return resp;
+    if (!td) return resp;
     OpenDocument doc;
     doc.uri = td->getString("uri");
-    doc.dialect = parseDialectFromLanguageId(td->getString("languageId"),
-                                             options_.defaultDialect);
+    doc.dialect = parseDialectFromLanguageId(td->getString("languageId"), options_.defaultDialect);
     doc.version = static_cast<int>(td->getInt("version").value_or(0));
     doc.text = td->getString("text");
-    doc.cstSession = std::make_unique<cst::IncrementalCstSession>(
-        doc.dialect, doc.text, options_.language, /*preferMainParserEvents=*/true);
+    doc.cstSession = std::make_unique<cst::IncrementalCstSession>(doc.dialect, doc.text, options_.language, true);
     doc.lastCstStats = doc.cstSession->lastStats();
     const bool hasDdl = containsCreateKeyword(doc.text);
     const std::string savedUri = doc.uri;
     documents_[savedUri] = std::move(doc);
-    if (hasDdl)
-      rebuildEffectiveCatalog();
+    if (hasDdl) rebuildEffectiveCatalog();
     auto &stored = documents_.at(savedUri);
     reanalyzeDocument(stored, /*cstAlreadyUpdated=*/true);
-    resp.outgoingJsonMessages.push_back(
-        buildPublishDiagnosticsNotification(stored));
+    resp.outgoingJsonMessages.push_back(buildPublishDiagnosticsNotification(stored));
     return resp;
   }
 
   if (method == "textDocument/didChange") {
     const JsonValue *td = params ? params->find("textDocument") : nullptr;
     const JsonValue *changes = params ? params->find("contentChanges") : nullptr;
-    if (!td || !changes || !changes->isArray())
-      return resp;
+    if (!td || !changes || !changes->isArray()) return resp;
     const std::string uri = td->getString("uri");
     auto it = documents_.find(uri);
-    if (it == documents_.end())
-      return resp;
+    if (it == documents_.end()) return resp;
     OpenDocument &doc = it->second;
     const bool hadDdl = containsCreateKeyword(doc.text);
-    doc.version =
-        static_cast<int>(td->getInt("version").value_or(doc.version + 1));
-    if (!doc.cstSession) {
-      doc.cstSession = std::make_unique<cst::IncrementalCstSession>(
-          doc.dialect, doc.text, options_.language, /*preferMainParserEvents=*/true);
-    }
-    const auto &arr = *changes->asArray();
-    for (const auto &ch : arr) {
+    doc.version = static_cast<int>(td->getInt("version").value_or(doc.version + 1));
+    if (!doc.cstSession) doc.cstSession = std::make_unique<cst::IncrementalCstSession>(doc.dialect, doc.text, options_.language, true);
+    detail::cancelLspDocumentEpoch(queryGraph_, doc.uri);
+    for (const auto &ch : *changes->asArray()) {
       if (const auto *rangeVal = ch.find("range")) {
         const LineIndex idx(doc.text);
         if (const auto range = extractLspRange(rangeVal, idx)) {
           const std::string newText = ch.getString("text");
+          detail::applyLspIncrementalEdit(queryGraph_, doc.uri, doc.dialect, options_.language, doc.text, range->begin, range->end, newText);
           doc.text.replace(range->begin, range->end - range->begin, newText);
-          doc.lastCstStats =
-              doc.cstSession->applyEdit(cst::TextChange{*range, newText});
+          doc.lastCstStats = doc.cstSession->applyEdit(cst::TextChange{*range, newText});
         }
       } else if (const auto *fullText = ch.find("text")) {
         if (const auto *s = fullText->asString()) {
+          detail::applyLspFullTextEdit(queryGraph_, doc.uri, doc.dialect, options_.language, doc.text, *s);
           doc.text = *s;
           doc.cstSession->reset(doc.text);
           doc.lastCstStats = doc.cstSession->lastStats();
         }
       }
     }
-    if (hadDdl || containsCreateKeyword(doc.text))
-      rebuildEffectiveCatalog();
+    if (hadDdl || containsCreateKeyword(doc.text)) rebuildEffectiveCatalog();
     reanalyzeDocument(doc, /*cstAlreadyUpdated=*/true);
-    resp.outgoingJsonMessages.push_back(
-        buildPublishDiagnosticsNotification(doc));
+    resp.outgoingJsonMessages.push_back(buildPublishDiagnosticsNotification(doc));
     return resp;
   }
 
@@ -1271,6 +1256,7 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
       if (const auto it = documents_.find(uri); it != documents_.end())
         hadDdl = containsCreateKeyword(it->second.text);
       documents_.erase(uri);
+      detail::removeLspDocumentFromGraph(queryGraph_, uri);
       workspaceIndex_.removeDocument(uri);
       if (hadDdl)
         rebuildEffectiveCatalog();
@@ -2025,8 +2011,7 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
   }
 
   if (method == "textDocument/documentSymbol") {
-    const auto outline =
-        compiler::outlineSql(doc.dialect, doc.text, options_.language);
+    const auto outline = detail::resolveLspDocumentOutline(queryGraph_, doc.uri, doc.dialect, doc.text, options_.language);
     auto symbols = JsonValue::array();
     for (const auto &root : outline.roots)
       symbols.push(outlineNodeToDocumentSymbol(idx, root));

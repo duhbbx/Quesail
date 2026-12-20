@@ -1,19 +1,14 @@
 #include "quesail/sql.hpp"
 #include "script_lines.hpp"
-#include "quesail/sql/client_line.hpp"
-#include "source_prefix.hpp"
-#include "quesail/sql/clickhouse_lexical.hpp"
-#include "quesail/sql/alternative_quote.hpp"
-#include "quesail/sql/lexical_rules.hpp"
-#include "quesail/sql/compiler/operator_catalog.hpp"
-#include "quesail/sql/warehouse_quoted_token.hpp"
-#include <algorithm>
-#include <cctype>
+#include "quesail/sql/compiler/lexer_bridge.hpp"
 #include <stdexcept>
 #include <unordered_set>
 
 namespace quesail::sql {
-static compiler::DialectProfile toCompilerProfile(Dialect dialect) {
+namespace {
+namespace lb = compiler::lexer_bridge;
+
+compiler::DialectProfile toCompilerProfile(Dialect dialect) {
     using D = compiler::Dialect;
     using E = compiler::SqlExtension;
     switch (dialect) {
@@ -53,219 +48,63 @@ static compiler::DialectProfile toCompilerProfile(Dialect dialect) {
     }
     return {D::PostgreSQL, E::None};
 }
-static bool wordStart(unsigned char c) { return std::isalpha(c) || c == '_' || c >= 128; }
-static bool wordPart(unsigned char c) { return wordStart(c) || std::isdigit(c) || c == '$'; }
-static LexResult scan(std::string_view s, Dialect dialect, const detail::ClientLineHandler *lines) {
-    LexResult out;
-    const auto first = detail::sqlTextStart(s);
-    std::size_t i = first;
-    const auto profile = toCompilerProfile(dialect);
-    const auto flags = lexical::flagsForProfile(profile);
-    const bool h2 = isH2LexicalDialect(dialect);
-    bool h2BracketIdentifiers = dialect == Dialect::H2MsSqlServer;
-    std::size_t h2Words = 0;
-    std::string_view h2Mode;
-    bool h2ModePrefix = true, h2ModeAssignment = false;
-    const auto equalWord = [](std::string_view word, std::string_view expected) {
-        return word.size() == expected.size() && std::equal(word.begin(), word.end(), expected.begin(),
-            [](unsigned char a, char b) { return std::toupper(a) == b; });
-    };
-    detail::ClickHouseNumberContext clickHouseNumbers;
-    auto emit = [&](TokenKind kind, std::size_t start) {
-        if (dialect == Dialect::ClickHouse && kind != TokenKind::Comment)
-            clickHouseNumbers.observe(kind == TokenKind::Word || kind == TokenKind::Identifier ||
-                                     kind == TokenKind::Number, kind == TokenKind::Symbol
-                                         ? s.substr(start, i - start) : std::string_view{});
-        if (!lines) out.tokens.push_back({kind, start, i, h2BracketIdentifiers});
-        if (!h2 || kind == TokenKind::Comment) return;
-        auto token = s.substr(start, i - start);
-        if (kind == TokenKind::Symbol && token == ";") {
-            if (h2ModePrefix && !h2Mode.empty()) {
-                if (const auto mode = compiler::h2ModeExtension(h2Mode))
-                    h2BracketIdentifiers = *mode == compiler::SqlExtension::H2MsSqlServer;
-            }
-            h2Words = 0;
-            h2Mode = {};
-            h2ModePrefix = true;
-            h2ModeAssignment = false;
-            return;
-        }
-        if (!h2ModePrefix) return;
-        ++h2Words;
-        if (h2Words == 1) h2ModePrefix = kind == TokenKind::Word && equalWord(token, "SET");
-        else if (h2Words == 2) h2ModePrefix = kind == TokenKind::Word && equalWord(token, "MODE");
-        else if (h2Words == 3 && ((kind == TokenKind::Symbol && token == "=") ||
-                 (kind == TokenKind::Word && equalWord(token, "TO")))) h2ModeAssignment = true;
-        else if (h2Words == (h2ModeAssignment ? 4u : 3u) &&
-                 (kind == TokenKind::Word || kind == TokenKind::Identifier)) {
-            if (kind == TokenKind::Identifier) {
-                token.remove_prefix(1);
-                if (!token.empty()) token.remove_suffix(1);
-            }
-            h2Mode = token;
-        } else h2ModePrefix = false;
-    };
-    const bool google = dialect == Dialect::GoogleSql;
-    const bool impala = dialect == Dialect::Impala;
-    const bool warehouse = google || dialect == Dialect::SparkSql || impala;
-    while (i < s.size()) {
-        if (lines && (i == first || s[i - 1] == '\n')) {
-            const auto newline = s.find('\n', i);
-            auto end = newline == std::string_view::npos ? s.size() : newline;
-            if (end > i && s[end - 1] == '\r') --end;
-            if (end > i && (*lines)(i, end)) {
-                i = newline == std::string_view::npos ? s.size() : newline + 1;
-                continue;
-            }
-        }
-        if (std::isspace(static_cast<unsigned char>(s[i]))) { ++i; continue; }
-        const auto start = i;
-        if (dialect == Dialect::ClickHouse) {
-            if (static_cast<unsigned char>(s[i]) >= 128) {
-                if (const auto width = detail::clickHouseSpaceWidth(s.substr(i))) {
-                    i += width;
-                    continue;
-                }
-            }
-            if (const auto number = detail::clickHouseNumber(s, start, clickHouseNumbers)) {
-                i = number->end;
-                emit(TokenKind::Number, start);
-                continue;
-            }
-            using Kind = detail::ClickHouseRegionKind;
-            if (const auto region = detail::clickHouseRegion(s, start)) {
-                i = region->end;
-                if (!region->closed)
-                    out.diagnostics.push_back({start, region->kind == Kind::BlockComment ? "注释缺少结束符 */" : "引号未闭合"});
-                if (region->kind == Kind::InvalidHash) {
-                    out.diagnostics.push_back({start, "ClickHouse 的 # 注释需要后接空格或 !"});
-                    emit(TokenKind::Symbol, start);
-                } else if (region->kind == Kind::Identifier) emit(TokenKind::Identifier, start);
-                else if (region->kind == Kind::String) emit(TokenKind::String, start);
-                else emit(TokenKind::Comment, start);
-                continue;
-            }
-            if (s[i] == '$') {
-                ++i;
-                while (i < s.size() && (detail::clickHouseWordByte(s[i]) || s[i] == '$')) ++i;
-                emit(i == start + 1 ? TokenKind::Symbol : TokenKind::Word, start);
-                continue;
-            }
-        }
-        if (warehouse) {
-            if (const auto quoted = detail::warehouseQuotedToken(s, i, google, !impala)) {
-                i = quoted->end;
-                if (!quoted->closed) out.diagnostics.push_back({start, "引号未闭合"});
-                emit(quoted->identifier ? TokenKind::Identifier : TokenKind::String, start);
-                continue;
-            }
-        }
-        if (const auto commentEnd = lexical::scanLineComment(s, i, flags); commentEnd > i) {
-            i = commentEnd;
-            emit(TokenKind::Comment, start);
-        } else if (const auto block = lexical::scanBlockComment(s, i, flags.nestedComments); block.matched) {
-            i = block.end;
-            if (!block.closed) out.diagnostics.push_back({start, "注释缺少结束符 */"});
-            emit(TokenKind::Comment, start);
-        } else if (const auto dollar = flags.dollarQuoting ? lexical::scanDollarQuote(s, i, flags.doubleDollarOnly) : lexical::ScanResult{};
-                   dollar.matched) {
-            i = dollar.end;
-            if (!dollar.closed) out.diagnostics.push_back({start, "美元引号字符串未结束"});
-            emit(TokenKind::String, start);
-        } else if (s[i] == '$' && flags.dollarQuoting) {
-            ++i;
-            emit(TokenKind::Symbol, start);
-        } else if (const auto quoted = lexical::scanQuotedToken(s, i, flags, h2BracketIdentifiers); quoted.matched) {
-            i = quoted.end;
-            if (!quoted.closed) out.diagnostics.push_back({start, "引号未闭合"});
-            emit(quoted.isString ? TokenKind::String : TokenKind::Identifier, start);
-        } else if (const auto delimiter = flags.alternativeQuote
-                       ? detail::alternativeQuoteOffset(s.substr(i), flags.alternativeQuoteOracle) : 0) {
-            const auto quote = detail::alternativeQuote(s.substr(i), delimiter);
-            const auto end = s.find(quote.terminator, i + quote.payloadOffset);
-            if (end == std::string_view::npos) {
-                i = s.size();
-                out.diagnostics.push_back({start, "替代引号字符串未闭合"});
-            } else {
-                i = end + quote.terminator.size();
-            }
-            emit(TokenKind::String, start);
-        } else if (dialect == Dialect::SQLServer && s[i] == '@') {
-            // A T-SQL local variable or system register is a single token.
-            // Its suffix must not open a control block or end a transaction.
-            ++i;
-            while (i < s.size() && (wordPart(s[i]) || s[i] == '@' || s[i] == '#')) ++i;
-            emit(i == start + 1 ? TokenKind::Symbol : TokenKind::Word, start);
-        } else if (dialect == Dialect::SQLServer && s[i] == '#') {
-            // Keep temp table names intact. The suffix may itself be a keyword
-            // (e.g. #end) or begin with digits.
-            ++i;
-            if (i < s.size() && s[i] == '#') ++i;
-            const auto name = i;
-            while (i < s.size() && wordPart(s[i])) ++i;
-            emit(i == name ? TokenKind::Symbol : TokenKind::Word, start);
-        } else if (dialect == Dialect::ClickHouse && static_cast<unsigned char>(s[i]) >= 128) {
-            // Do not absorb a following UTF-8 quotation mark into a word.
-            ++i;
-            while (i < s.size() && (static_cast<unsigned char>(s[i]) & 0xc0) == 0x80) ++i;
-            emit(TokenKind::Symbol, start);
-        } else if (wordStart(s[i]) || (dialect == Dialect::InterSystems && s[i] == '%' &&
-                                      i + 1 < s.size() && wordStart(s[i + 1]))) {
-            // Native identifiers and operators such as %STARTSWITH form one word.
-            ++i;
-            while (i < s.size() && (wordPart(s[i]) || (dialect == Dialect::Oracle && s[i] == '#')) &&
-                   (dialect != Dialect::ClickHouse || static_cast<unsigned char>(s[i]) < 128)) ++i;
-            emit(TokenKind::Word, start);
-        } else if (std::isdigit(static_cast<unsigned char>(s[i]))) {
-            while (i < s.size() && (std::isalnum(static_cast<unsigned char>(s[i])) || s[i] == '.')) ++i;
-            emit(TokenKind::Number, start);
-        } else {
-            i = lexical::scanMultiCharOperator(s, i, profile);
-            emit(TokenKind::Symbol, start);
-        }
+
+TokenKind toTokenKind(lb::BridgeTokenKind kind) noexcept {
+    switch (kind) {
+    case lb::BridgeTokenKind::Word: return TokenKind::Word;
+    case lb::BridgeTokenKind::Number: return TokenKind::Number;
+    case lb::BridgeTokenKind::String: return TokenKind::String;
+    case lb::BridgeTokenKind::Identifier: return TokenKind::Identifier;
+    case lb::BridgeTokenKind::Comment: return TokenKind::Comment;
+    case lb::BridgeTokenKind::Symbol: return TokenKind::Symbol;
     }
-    return out;
+    return TokenKind::Symbol;
 }
+
+const char *diagnosticMessage(lb::BridgeDiagKind kind) noexcept {
+    switch (kind) {
+    case lb::BridgeDiagKind::UnterminatedBlockComment: return "注释缺少结束符 */";
+    case lb::BridgeDiagKind::UnterminatedDollarQuote: return "美元引号字符串未结束";
+    case lb::BridgeDiagKind::UnterminatedQuote: return "引号未闭合";
+    case lb::BridgeDiagKind::UnterminatedAlternativeQuote: return "替代引号字符串未闭合";
+    case lb::BridgeDiagKind::InvalidClickHouseHash: return "ClickHouse 的 # 注释需要后接空格或 !";
+    }
+    return "引号未闭合";
+}
+
+bool lineSkipTrampoline(void *ctx, std::size_t begin, std::size_t end) {
+    return (*static_cast<const detail::ClientLineHandler *>(ctx))(begin, end);
+}
+} // namespace
+
 LexResult lex(std::string_view s, Dialect dialect) {
-    return scan(s, dialect, nullptr);
+    const auto bridge = lb::lexForClient(s, toCompilerProfile(dialect));
+    LexResult out;
+    out.tokens.reserve(bridge.tokens.size());
+    for (const auto &t : bridge.tokens)
+        out.tokens.push_back({toTokenKind(t.kind), t.begin, t.end, t.h2BracketIdentifiers});
+    out.diagnostics.reserve(bridge.diagnostics.size());
+    for (const auto &d : bridge.diagnostics)
+        out.diagnostics.push_back({d.offset, diagnosticMessage(d.kind)});
+    return out;
 }
 
 void detail::visitScriptLines(std::string_view source, Dialect dialect, const ClientLineHandler &lines) {
-    scan(source, dialect, &lines);
+    lb::lexForClient(source, toCompilerProfile(dialect), lineSkipTrampoline,
+                     const_cast<void *>(static_cast<const void *>(&lines)));
 }
 
-bool isCreateTrigger(std::string_view source,Dialect dialect) {
-    const auto parsed=lex(source,dialect);if(!parsed.diagnostics.empty())return false;
-    if (isPostgresLexicalDialect(dialect)) {
-        auto token = parsed.tokens.begin();
-        const auto eat = [&](std::string_view keyword) {
-            while (token != parsed.tokens.end() && token->kind == TokenKind::Comment) ++token;
-            if (token == parsed.tokens.end() || token->kind != TokenKind::Word) return false;
-            const auto word = source.substr(token->begin, token->end - token->begin);
-            if (word.size() != keyword.size() || !std::equal(word.begin(), word.end(), keyword.begin(),
-                    [](unsigned char a, char b) { return std::toupper(a) == b; }))
-                return false;
-            ++token;
-            return true;
-        };
-        if (!eat("CREATE") || (eat("OR") && !eat("REPLACE"))) return false;
-        if (!eat("CONSTRAINT")) eat("EVENT");
-        return eat("TRIGGER");
-    }
-    bool first=true;int count=0;
-    for(auto t:parsed.tokens){if(t.kind==TokenKind::Comment)continue;auto text=std::string(source.substr(t.begin,t.end-t.begin));std::transform(text.begin(),text.end(),text.begin(),[](unsigned char c){return std::toupper(c);});
-        if(first){if(text!="CREATE")return false;first=false;continue;}
-        if(text==";" || ++count>40)return false;
-        if(t.kind==TokenKind::Word && text=="TRIGGER")return true;
-    }return false;
+bool isCreateTrigger(std::string_view source, Dialect dialect) {
+    return lb::isCreateTrigger(source, toCompilerProfile(dialect));
 }
-bool isSingleStatement(std::string_view s, Dialect d, std::string& error) {
-    if (d==Dialect::SparkSql && isCompoundDefinition(s,d)) {
+
+bool isSingleStatement(std::string_view s, Dialect d, std::string &error) {
+    if (d == Dialect::SparkSql && isCompoundDefinition(s, d)) {
         try {
-            if (splitStatements(s,d).size()==1) return true;
-            error="每次运行一个 SQL 脚本块。";
-        } catch (const std::exception& e) {
-            error=e.what();
+            if (splitStatements(s, d).size() == 1) return true;
+            error = "每次运行一个 SQL 脚本块。";
+        } catch (const std::exception &e) {
+            error = e.what();
         }
         return false;
     }
@@ -285,6 +124,7 @@ bool isSingleStatement(std::string_view s, Dialect d, std::string& error) {
     if (!content) error = "请先输入 SQL";
     return content;
 }
+
 std::string format(std::string_view source, Dialect dialect) {
     const auto parsed = lex(source, dialect);
     if (!parsed.diagnostics.empty()) throw std::runtime_error(parsed.diagnostics.front().message);
@@ -295,9 +135,9 @@ std::string format(std::string_view source, Dialect dialect) {
     for (auto token : parsed.tokens) {
         auto text = source.substr(token.begin, token.end - token.begin);
         auto gap = source.substr(previousEnd, token.begin - previousEnd);
-        std::string upper(text); std::transform(upper.begin(), upper.end(), upper.begin(), [](unsigned char c) { return std::toupper(c); });
+        const auto upper = lb::toAsciiUpper(text);
         if (!first && !gap.empty()) {
-            if (gap.find('\n') != std::string_view::npos || (token.kind == TokenKind::Word && clauses.find(upper)!=clauses.end())) out += '\n';
+            if (gap.find('\n') != std::string_view::npos || (token.kind == TokenKind::Word && clauses.find(upper) != clauses.end())) out += '\n';
             else out += ' ';
         }
         out.append(text); previousEnd = token.end; first = false;

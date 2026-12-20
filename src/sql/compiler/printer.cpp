@@ -1,5 +1,5 @@
 #include "printer_internal.hpp"
-
+#include "quesail/sql/compiler/dialect_printer_traits.hpp"
 namespace quesail::sql::compiler::printer_detail {
 
 void Printer::arrayIndexExpression(const ModelStatement &q, const IndexElement &key) {
@@ -49,7 +49,7 @@ void Printer::indexExpression(const ModelStatement &q, const IndexElement &key, 
   }
 
 void Printer::tiDbIndexPredicate(const ModelStatement &q, ExprId predicate) {
-    if (dialect != Dialect::TiDB || program.sourceDialect != Dialect::TiDB ||
+    if (!dialectPrinterTraits(dialect).isTiDbEngine || !dialectPrinterTraits(program.sourceDialect).isTiDbEngine ||
         !hasFeatureGrammar(program.sourceProfile(), SqlFeature::TiDbPartialIndex))
       fail("TiDB partial indexes require an explicit target index mapping");
     if (!tiDbIndexPredicateParts(predicate, [&](ExprId id) -> const ModelExpression & { return expression(q, id); }))
@@ -96,7 +96,7 @@ void Printer::mysqlDdlDirectives(const ModelDdl &d) {
 
 void Printer::dorisIndexOptions(const DorisIndexOptions &index) {
     if (!isDorisGrammar(targetExtension) || program.sourceExtension != targetExtension ||
-        dialect != Dialect::MySQL || dialect != program.sourceDialect)
+        dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || dialect != program.sourceDialect)
       fail("Doris / SelectDB 索引需要原始数据库方言");
     if (index.type != DorisIndexType::Implicit) {
       const auto method = dorisIndexTypeName(index.type);
@@ -113,7 +113,7 @@ void Printer::dorisIndexOptions(const DorisIndexOptions &index) {
 
 void Printer::starRocksIndexOptions(const StarRocksIndexOptions &index) {
     if (targetExtension != SqlExtension::StarRocks || program.sourceExtension != targetExtension ||
-        dialect != Dialect::MySQL || dialect != program.sourceDialect)
+        dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || dialect != program.sourceDialect)
       fail("StarRocks indexes require the original target profile");
     if (index.type != StarRocksIndexType::Implicit) {
       const auto type = starRocksIndexTypeName(index.type);
@@ -351,7 +351,7 @@ auto Printer::sourceWindowMatches(const ModelStatement &q,const WindowSpec &reso
 auto Printer::windowSequence(const WindowSpec &spec,
                     const std::vector<ExprId> &keys,const std::string &reference) -> std::vector<ExpressionAction> {
         if (spec.frameUnit == "GROUPS" &&
-            (mysql() || mssql() || db2() || dialect == Dialect::Oracle))
+            (mysql() || mssql() || db2() || dialect == referenceEngineDialect(CoreReferenceEngine::Oracle)))
           fail("GROUPS window frames unavailable in target dialect");
         std::vector<ExpressionAction> sequence;
         if(!reference.empty()) sequence.push_back({0,quotedIdentifier(reference)+" "});
@@ -432,7 +432,7 @@ auto Printer::windowSequence(const WindowSpec &spec,
           fail("invalid window exclusion",DiagnosticCode::InvalidQueryShape);
         if(spec.exclusion!=WindowExclusion::None) {
           if(spec.frameUnit.empty())fail("window exclusion requires a frame",DiagnosticCode::InvalidQueryShape);
-          if(dialect!=Dialect::PostgreSQL && dialect!=Dialect::SQLite)fail("window EXCLUDE is unavailable in target dialect");
+          if(dialect!=referenceEngineDialect(CoreReferenceEngine::Postgres) && !dialectPrinterTraits(dialect).isSqliteEngine)fail("window EXCLUDE is unavailable in target dialect");
           sequence.push_back({0,std::string(" EXCLUDE ")+windowExclusionName(spec.exclusion)});
         }
         if (index != keys.size())
@@ -441,7 +441,7 @@ auto Printer::windowSequence(const WindowSpec &spec,
   }
 
 void Printer::namedWindowClause(const ModelStatement &q) {
-    if(!pg() || program.sourceDialect!=Dialect::PostgreSQL || q.namedWindows.empty()) return;
+    if(!pg() || program.sourceDialect!=referenceEngineDialect(CoreReferenceEngine::Postgres) || q.namedWindows.empty()) return;
     put(" WINDOW ");
     for(std::size_t i=0;i<q.namedWindows.size();++i) {
       tick();if(i) put(", ");const auto &w=q.namedWindows[i];
@@ -582,7 +582,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
            (targetExtension == SqlExtension::StarRocks && q.ddl && q.ddl->object == ObjectKind::MaterializedView &&
             q.ddl->olap && q.ddl->olap->view && (q.kind == StatementKind::Create ||
             q.kind == StatementKind::Alter || q.kind == StatementKind::RefreshMaterializedView)));
-      const bool prestoStatement = targetExtension == SqlExtension::PrestoSql && program.sourceDialect == Dialect::Trino &&
+      const bool prestoStatement = targetExtension == SqlExtension::PrestoSql && program.sourceDialect == referenceEngineDialect(CoreReferenceEngine::Trino) &&
           (q.kind == StatementKind::Select || q.kind == StatementKind::Insert || q.kind == StatementKind::Delete ||
            q.kind == StatementKind::Call || q.kind == StatementKind::Transaction || q.trinoSession ||
            q.inspection || q.trinoExplain || q.prepared || (q.ddl &&
@@ -623,8 +623,8 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       fail("target Db2 requires an explicit rewrite of this write statement");
     if (!q.rowLocks.empty() &&
         (dialect != program.sourceDialect || program.sourceExtension != targetExtension ||
-         (!mysql() && !pg() && !oracle() && !h2()) || (q.setOperation && !h2() && (!mysql() || dialect == Dialect::MySQL)) ||
-         (q.valuesQuery && dialect != Dialect::MySQL) || q.kind != StatementKind::Select))
+         (!mysql() && !pg() && !oracle() && !h2()) || (q.setOperation && !h2() && (!mysql() || dialect == referenceEngineDialect(CoreReferenceEngine::MySql))) ||
+         (q.valuesQuery && dialect != referenceEngineDialect(CoreReferenceEngine::MySql)) || q.kind != StatementKind::Select))
       fail("cannot generate row locking for the target dialect or statement");
     const auto emittedLocks = q.setOperation || q.mySqlQueryGroup ? mySqlRowLockSuffixCount(q) : q.rowLocks.size();
     if (!q.distinctOn.empty() && (!q.distinct || q.kind != StatementKind::Select ||
@@ -634,7 +634,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       fail("FOR output requires a SELECT query", DiagnosticCode::InvalidQueryShape);
     if (q.mysqlFileOutput) {
       const auto &output = *q.mysqlFileOutput;
-      if (dialect != Dialect::MySQL || program.sourceDialect != dialect)
+      if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || program.sourceDialect != dialect)
         fail("SELECT INTO file output requires native MySQL file semantics");
       if (q.kind != StatementKind::Select || q.selectInto ||
           (!q.setOperation && output.placement == MySqlFileOutputPlacement::Projection &&
@@ -645,7 +645,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
     }
     if (q.mysqlSelectInto) {
       const auto &into = *q.mysqlSelectInto;
-      if (dialect != Dialect::MySQL || program.sourceDialect != dialect)
+      if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || program.sourceDialect != dialect)
         fail("SELECT INTO variables require native MySQL assignment semantics");
       if (q.kind != StatementKind::Select || q.selectInto || q.mysqlFileOutput || into.targets.empty() ||
           (!q.setOperation && into.placement == MySqlIntoPlacement::Projection &&
@@ -658,7 +658,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       fail("Oracle hierarchical clauses require a native SELECT query block", DiagnosticCode::InvalidQueryShape);
     active.push_back(id);
     const bool mariaDbRecordFieldWidth = q.selectInto && q.selectInto->mariaDbRecordFieldWidth &&
-        dialect == Dialect::MariaDB && program.sourceDialect == dialect &&
+        dialect == referenceEngineDialect(CoreReferenceEngine::MariaDb) && program.sourceDialect == dialect &&
         q.selectInto->fields.size() == 1 && q.selectInto->fields.front().target == 0;
     if (q.selectInto && (q.kind != StatementKind::Select || q.setOperation || q.valuesQuery ||
         q.tableQuery != TableQuerySyntax::None || q.selectInto->targets.empty() ||
@@ -671,11 +671,11 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
         (!pg() && !oracle() && !mysql() && !firebird())))
       fail("invalid SELECT INTO assignment for target dialect", DiagnosticCode::InvalidQueryShape);
     if (q.limitUnit == RowLimitUnit::Percent) {
-      const bool oraclePercentage = oracle() && program.sourceDialect == Dialect::Oracle &&
+      const bool oraclePercentage = oracle() && program.sourceDialect == referenceEngineDialect(CoreReferenceEngine::Oracle) &&
           q.kind == StatementKind::Select && (q.limitSyntax == LimitSyntax::Fetch ||
           (dameng() && q.limitSyntax == LimitSyntax::Top));
       const bool sqlServerPercentage = mssql() && targetExtension == SqlExtension::None &&
-          program.sourceProfile() == DialectProfile{Dialect::SQLServer} && q.limitSyntax == LimitSyntax::Top &&
+          isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::SqlServer) && q.limitSyntax == LimitSyntax::Top &&
           !q.offset;
       if (!q.limit || (!oraclePercentage && !sqlServerPercentage))
         fail("percentage pagination requires native row-limit semantics");
@@ -688,7 +688,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       put(q.recursiveWith ? "WITH RECURSIVE " : "WITH ");
       separated(q.ctes, [&](const auto &cte) {
         if (query(cte.query).kind!=StatementKind::Select &&
-            (!pg() || program.sourceDialect!=Dialect::PostgreSQL))
+            (!pg() || program.sourceDialect!=referenceEngineDialect(CoreReferenceEngine::Postgres)))
           fail("target cannot represent a PostgreSQL data-modifying CTE");
         identifier(cte.name);
         if (!cte.columns.empty()) {
@@ -698,7 +698,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
         }
         put(" AS ");
         if (cte.materialization != CteMaterialization::Default) {
-          if (program.sourceDialect != dialect || (!pg() && dialect != Dialect::SQLite))
+          if (program.sourceDialect != dialect || (!pg() && !dialectPrinterTraits(dialect).isSqliteEngine))
             fail("target cannot preserve this CTE materialization directive");
           switch (cte.materialization) {
           case CteMaterialization::Materialized: put("MATERIALIZED "); break;
@@ -709,7 +709,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
         put("(");
         statement(cte.query);
         put(")");
-        if ((cte.search || cte.cycle) && (!pg() || program.sourceDialect != Dialect::PostgreSQL || !q.recursiveWith))
+        if ((cte.search || cte.cycle) && (!pg() || program.sourceDialect != referenceEngineDialect(CoreReferenceEngine::Postgres) || !q.recursiveWith))
           fail("CTE SEARCH and CYCLE require native PostgreSQL recursive traversal semantics");
         if (cte.search) {
           const auto &search = *cte.search;
@@ -738,7 +738,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
     }
     switch (q.kind) {
     case StatementKind::TiDbRecovery: {
-      if (dialect != Dialect::TiDB || program.sourceDialect != dialect || !q.tiDbRecovery)
+      if (!dialectPrinterTraits(dialect).isTiDbEngine || program.sourceDialect != dialect || !q.tiDbRecovery)
         fail("recovery requires the original TiDB DDL history semantics");
       using Action = TiDbRecoveryAction;
       const auto &command = *q.tiDbRecovery;
@@ -764,7 +764,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       break;
     }
     case StatementKind::TiDbIndexAdvisor: {
-      if (dialect != Dialect::TiDB || program.sourceDialect != dialect || !q.tiDbIndexAdvisor)
+      if (!dialectPrinterTraits(dialect).isTiDbEngine || program.sourceDialect != dialect || !q.tiDbIndexAdvisor)
         fail("the index advisor requires native TiDB workload and settings semantics");
       const auto &command = *q.tiDbIndexAdvisor;
       const auto action = tiDbAdvisorActionName(command.action);
@@ -831,7 +831,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
         break;
       }
       if (q.trinoExplain) {
-        if (!trino() || program.sourceDialect != Dialect::Trino || !q.source)
+        if (!trino() || program.sourceDialect != referenceEngineDialect(CoreReferenceEngine::Trino) || !q.source)
           fail("Trino EXPLAIN requires the native planner and a source statement");
         const auto &explain = *q.trinoExplain;
         if (const auto error = trinoExplainError(explain, targetExtension); !error.empty())
@@ -920,7 +920,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
         const auto &command = *q.mysqlExplain;
         const auto &plan = *command.olap;
         const auto *option = detail::olapExplainOption(plan.mode);
-        if (dialect != Dialect::MySQL || program.sourceDialect != dialect ||
+        if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || program.sourceDialect != dialect ||
             !isOlapExtension(targetExtension) || program.sourceExtension != targetExtension)
           fail("执行计划必须使用源数据库的方言");
         if (command.format || command.intoVariable || command.schema || command.connection ||
@@ -940,7 +940,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
         break;
       }
       if (q.mysqlExplain) {
-        if (dialect != Dialect::MySQL || program.sourceDialect != dialect ||
+        if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || program.sourceDialect != dialect ||
             program.sourceExtension != SqlExtension::None)
           fail("MySQL EXPLAIN requires the source MySQL plan semantics");
         const auto &explain = *q.mysqlExplain;
@@ -977,7 +977,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
         break;
       }
       if (q.tiDbExplain) {
-        if (dialect != Dialect::TiDB || program.sourceDialect != dialect)
+        if (!dialectPrinterTraits(dialect).isTiDbEngine || program.sourceDialect != dialect)
           fail("TiDB EXPLAIN requires the native plan semantics");
         const auto &explain = *q.tiDbExplain;
         put(explain.analyze ? "EXPLAIN ANALYZE " : "EXPLAIN ");
@@ -999,7 +999,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
         break;
       }
       if (q.h2Explain) {
-        if (dialect != Dialect::H2 || program.sourceDialect != dialect || !q.source)
+        if (dialect != referenceEngineDialect(CoreReferenceEngine::H2) || program.sourceDialect != dialect || !q.source)
           fail("H2 EXPLAIN requires the original dialect and explained statement");
         using Kind = StatementKind;
         const auto kind = query(q.source).kind;
@@ -1218,7 +1218,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       break;
     }
     case StatementKind::H2SetMode: {
-      if (dialect != Dialect::H2 || !q.h2SetMode || h2ModeName(q.h2SetMode->extension).empty())
+      if (dialect != referenceEngineDialect(CoreReferenceEngine::H2) || !q.h2SetMode || h2ModeName(q.h2SetMode->extension).empty())
         fail("H2 SET MODE requires a supported native compatibility mode");
       put("SET MODE ");
       put(h2ModeName(q.h2SetMode->extension));
@@ -1228,7 +1228,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       fail("Informix database session commands require native database selection");
     case StatementKind::DorisCreateIndexPolicy:
     case StatementKind::DorisDropIndexPolicy: {
-      if (!q.dorisIndexPolicy || dialect != Dialect::MySQL || dialect != program.sourceDialect ||
+      if (!q.dorisIndexPolicy || dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || dialect != program.sourceDialect ||
           targetExtension != program.sourceExtension || q.dorisIndexPolicy->name.empty() ||
           !q.dorisIndexPolicy->validFor(q.kind, targetExtension))
         fail("倒排索引组件需要保留原数据库方言和操作");
@@ -1245,7 +1245,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
     }
     case StatementKind::DorisBuildIndex:
     case StatementKind::DorisCancelBuildIndex: {
-      if (!q.dorisIndexBuild || dialect != Dialect::MySQL || dialect != program.sourceDialect ||
+      if (!q.dorisIndexBuild || dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || dialect != program.sourceDialect ||
           targetExtension != program.sourceExtension || !q.dorisIndexBuild->validFor(q.kind, targetExtension))
         fail("索引构建任务需要保留原方言和操作范围");
       const auto &build = *q.dorisIndexBuild;
@@ -1270,7 +1270,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       break;
     }
     case StatementKind::OlapMetadataRefresh: {
-      if (!q.olapRefresh || dialect != Dialect::MySQL || dialect != program.sourceDialect ||
+      if (!q.olapRefresh || dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || dialect != program.sourceDialect ||
           !isOlapExtension(targetExtension) || targetExtension != program.sourceExtension)
         fail("外部元数据刷新要求相同的源和目标方言");
       const auto &refresh = *q.olapRefresh;
@@ -1293,7 +1293,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
     case StatementKind::UseSchema:
       if (q.olapNamespace) {
         const auto &change = *q.olapNamespace;
-        if (dialect != Dialect::MySQL || dialect != program.sourceDialect ||
+        if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || dialect != program.sourceDialect ||
             !isOlapExtension(targetExtension) || targetExtension != program.sourceExtension)
           fail("目录切换要求相同的数据库方言");
         if (change.kind == OlapNamespaceKind::UseDatabase) {
@@ -1320,10 +1320,10 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
         break;
       }
       if (program.sourceDialect != dialect || !q.useSchema ||
-          (dialect != Dialect::MonetDb && ((dialect != Dialect::MySQL && dialect != Dialect::SQLServer) ||
+          (!dialectPrinterTraits(dialect).isMonetDbEngine && ((dialect != referenceEngineDialect(CoreReferenceEngine::MySql) && dialect != referenceEngineDialect(CoreReferenceEngine::SqlServer)) ||
            program.sourceExtension != SqlExtension::None || targetExtension != SqlExtension::None)))
         fail("schema selection requires native session semantics");
-      put(dialect == Dialect::MonetDb ? "SET SCHEMA " : "USE ");
+      put(dialectPrinterTraits(dialect).isMonetDbEngine ? "SET SCHEMA " : "USE ");
       identifier(*q.useSchema);
       break;
     case StatementKind::MySqlDo:
@@ -1334,7 +1334,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       projections(q, q.projections);
       break;
     case StatementKind::MySqlSignal: {
-      if ((dialect != Dialect::MySQL && dialect != Dialect::MariaDB) || program.sourceDialect != dialect ||
+      if ((dialect != referenceEngineDialect(CoreReferenceEngine::MySql) && dialect != referenceEngineDialect(CoreReferenceEngine::MariaDb)) || program.sourceDialect != dialect ||
           !q.mysqlSignal || q.mysqlSignal->resignal || q.mysqlSignal->conditionName ||
           !validMySqlSignalState(q.mysqlSignal->sqlState) || q.mysqlSignal->assignments.size() != q.arguments.size())
         fail("standalone SIGNAL requires a native MySQL-compatible diagnostic context");
@@ -1517,8 +1517,8 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       postgresReindex(q);
       break;
     case StatementKind::PostgresCluster: {
-      if (program.sourceProfile() != DialectProfile{Dialect::PostgreSQL} ||
-          dialect != Dialect::PostgreSQL || targetExtension != SqlExtension::None || !q.postgresCluster)
+      if (!isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::Postgres) ||
+          dialect != referenceEngineDialect(CoreReferenceEngine::Postgres) || targetExtension != SqlExtension::None || !q.postgresCluster)
         fail("CLUSTER requires PostgreSQL physical maintenance semantics");
       const auto &cluster = *q.postgresCluster;
       put("CLUSTER");
@@ -1548,7 +1548,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       postgresWalWait(q);
       break;
     case StatementKind::SqlServerSet: {
-      if (dialect != Dialect::SQLServer || program.sourceDialect != dialect ||
+      if (dialect != referenceEngineDialect(CoreReferenceEngine::SqlServer) || program.sourceDialect != dialect ||
           !q.sqlServerSet || q.sqlServerSet->options.empty())
         fail("the SET statement requires native SQL Server session semantics");
       const auto &setting = *q.sqlServerSet;
@@ -1778,7 +1778,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
         fail("trigger generation requires its original dialect");
       const auto &trigger = *q.trigger;
       if (const auto &native = trigger.derby) {
-        if (dialect != Dialect::Derby || trigger.name.empty())
+        if (!dialectPrinterTraits(dialect).isDerbyEngine || trigger.name.empty())
           fail("invalid Derby trigger declaration", DiagnosticCode::InvalidQueryShape);
         put(trigger.drop ? "DROP TRIGGER " : "CREATE TRIGGER ");
         name(trigger.name);
@@ -2009,7 +2009,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       break;
     }
     case StatementKind::PostgresExtension: {
-      if (!pg() || program.sourceDialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(program.sourceExtension) ||
+      if (!pg() || program.sourceDialect != referenceEngineDialect(CoreReferenceEngine::Postgres) || !usesCoreSqlGrammar(program.sourceExtension) ||
           !q.postgresExtension || q.postgresExtension->names.empty())
         fail("extension deployment requires native PostgreSQL extension semantics");
       using Action = PgExtensionAction;
@@ -2132,7 +2132,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       break;
     }
     case StatementKind::MySqlHandler: {
-      if ((dialect != Dialect::MySQL && dialect != Dialect::MariaDB) ||
+      if ((dialect != referenceEngineDialect(CoreReferenceEngine::MySql) && dialect != referenceEngineDialect(CoreReferenceEngine::MariaDb)) ||
           program.sourceDialect != dialect || !q.mysqlHandler)
         fail("HANDLER requires its original MySQL or MariaDB session");
       const auto &handler = *q.mysqlHandler;
@@ -2162,7 +2162,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       break;
     }
     case StatementKind::UnlockTables:
-      if (program.sourceDialect != dialect || (dialect != Dialect::MySQL && dialect != Dialect::MariaDB))
+      if (program.sourceDialect != dialect || (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) && dialect != referenceEngineDialect(CoreReferenceEngine::MariaDb)))
         fail("UNLOCK TABLES requires the original MySQL or MariaDB session semantics");
       put("UNLOCK TABLES");
       break;
@@ -2170,8 +2170,8 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       if (program.sourceDialect != dialect || !q.tableLock)
         fail("LOCK TABLE requires the original dialect's lock semantics");
       const auto &lock = *q.tableLock;
-      if (dialect == Dialect::MySQL || dialect == Dialect::MariaDB) {
-        const bool maria = dialect == Dialect::MariaDB;
+      if (dialect == referenceEngineDialect(CoreReferenceEngine::MySql) || dialect == referenceEngineDialect(CoreReferenceEngine::MariaDb)) {
+        const bool maria = dialect == referenceEngineDialect(CoreReferenceEngine::MariaDb);
         if (lock.targets.empty() || lock.mode || lock.waitSeconds ||
             (!maria && (lock.nowait || lock.decimalWaitSeconds)) ||
             (lock.nowait && lock.decimalWaitSeconds))
@@ -2238,8 +2238,8 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       break;
     }
     case StatementKind::PostgresCheckpoint:
-      if (program.sourceProfile() != DialectProfile{Dialect::PostgreSQL} ||
-          dialect != Dialect::PostgreSQL || targetExtension != SqlExtension::None)
+      if (!isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::Postgres) ||
+          dialect != referenceEngineDialect(CoreReferenceEngine::Postgres) || targetExtension != SqlExtension::None)
         fail("CHECKPOINT requires native PostgreSQL server semantics");
       put("CHECKPOINT");
       break;
@@ -2302,7 +2302,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       break;
     }
     case StatementKind::SqlServerUpdateStatistics: {
-      if (!mssql() || program.sourceDialect != Dialect::SQLServer || !q.sqlServerUpdateStatistics)
+      if (!mssql() || program.sourceDialect != referenceEngineDialect(CoreReferenceEngine::SqlServer) || !q.sqlServerUpdateStatistics)
         fail("UPDATE STATISTICS requires native SQL Server statistics");
       const auto &statistics = *q.sqlServerUpdateStatistics;
       if (statistics.table.empty() || statistics.table.size() > 3)
@@ -2319,7 +2319,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       break;
     }
     case StatementKind::SqlServerCreateStatistics: {
-      if (!mssql() || program.sourceDialect != Dialect::SQLServer || !q.sqlServerCreateStatistics)
+      if (!mssql() || program.sourceDialect != referenceEngineDialect(CoreReferenceEngine::SqlServer) || !q.sqlServerCreateStatistics)
         fail("CREATE STATISTICS requires native SQL Server statistics");
       const auto &statistics = *q.sqlServerCreateStatistics;
       if (statistics.table.empty() || statistics.table.size() > 3 || statistics.columns.empty())
@@ -2343,7 +2343,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       break;
     }
     case StatementKind::SqlServerDropStatistics: {
-      if (!mssql() || program.sourceDialect != Dialect::SQLServer || q.sqlServerDropStatistics.empty())
+      if (!mssql() || program.sourceDialect != referenceEngineDialect(CoreReferenceEngine::SqlServer) || q.sqlServerDropStatistics.empty())
         fail("DROP STATISTICS requires native SQL Server statistics");
       put("DROP STATISTICS ");
       separated(q.sqlServerDropStatistics, [&](const auto &statistic) {
@@ -2356,7 +2356,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       break;
     }
     case StatementKind::PostgresStatistics: {
-      if (!pg() || program.sourceDialect != Dialect::PostgreSQL || !q.postgresStatistics)
+      if (!pg() || program.sourceDialect != referenceEngineDialect(CoreReferenceEngine::Postgres) || !q.postgresStatistics)
         fail("extended statistics require PostgreSQL");
       const auto &statistics = *q.postgresStatistics;
       using Action = PostgresStatisticsAction;
@@ -2466,7 +2466,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
     }
     case StatementKind::Inspect: {
       if (targetExtension == SqlExtension::DuckDb && program.sourceExtension == targetExtension &&
-          dialect == Dialect::PostgreSQL && program.sourceDialect == dialect && q.inspection) {
+          dialect == referenceEngineDialect(CoreReferenceEngine::Postgres) && program.sourceDialect == dialect && q.inspection) {
         const auto &inspection = *q.inspection;
         if ((inspection.kind != InspectionKind::DuckDbSummarize && inspection.kind != InspectionKind::Describe) ||
             inspection.object != InspectionObject::Table || inspection.full || inspection.extended ||
@@ -2480,7 +2480,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
         else name(inspection.target);
         break;
       }
-      const bool cnosDb = dialect == Dialect::CnosDb;
+      const bool cnosDb = dialectPrinterTraits(dialect).isCnosDbEngine;
       if ((!mysql() && !trino() && !cnosDb) || program.sourceDialect != dialect || !q.inspection)
         fail("inspection statements require the source database's metadata semantics");
       const auto &inspection = *q.inspection;
@@ -2490,7 +2490,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
         fail("存储过程定义查询要求保留原数据库方言与完整对象名");
       if (inspection.dorisFunction) {
         const auto &signature = *inspection.dorisFunction;
-        if (dialect != Dialect::MySQL || !isDorisGrammar(targetExtension) ||
+        if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || !isDorisGrammar(targetExtension) ||
             targetExtension != program.sourceExtension || inspection.kind != InspectionKind::CreateDefinition ||
             inspection.object != InspectionObject::Function || inspection.target.empty() || inspection.target.size() > 2 ||
             signature.owner.size() > 2 || inspection.full || inspection.extended || inspection.dorisBrief ||
@@ -2522,7 +2522,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
         break;
       }
       if (inspection.dorisBrief || !inspection.dorisBaseTable.empty()) {
-        if (dialect != Dialect::MySQL || !isDorisGrammar(targetExtension) ||
+        if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || !isDorisGrammar(targetExtension) ||
             program.sourceExtension != targetExtension || inspection.kind != InspectionKind::CreateDefinition ||
             inspection.scope != InspectionScope::Default || inspection.extended || inspection.full ||
             inspection.ifNotExists || inspection.database || inspection.catalog || inspection.pattern ||
@@ -2621,14 +2621,14 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       }
       if (inspection.kind == InspectionKind::DdlStatus ||
           inspection.kind == InspectionKind::DdlJobs) {
-        if (dialect != Dialect::TiDB) fail("ADMIN SHOW DDL requires TiDB");
+        if (!dialectPrinterTraits(dialect).isTiDbEngine) fail("ADMIN SHOW DDL requires TiDB");
         put(inspectionKindName(inspection.kind));
         if (inspection.jobCount) put(" " + std::to_string(*inspection.jobCount));
         if (q.where) { put(" WHERE "); expr(q, q.where); }
         break;
       }
       if (inspection.kind == InspectionKind::Warnings || inspection.kind == InspectionKind::Errors) {
-        if (!inspection.diagnosticOptions || (dialect != Dialect::MySQL && dialect != Dialect::MariaDB))
+        if (!inspection.diagnosticOptions || (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) && dialect != referenceEngineDialect(CoreReferenceEngine::MariaDb)))
           fail("diagnostic inspection requires native MySQL or MariaDB diagnostics");
         const auto &options = *inspection.diagnosticOptions;
         if ((options.countOnly && options.count) || (options.offset && !options.count))
@@ -2653,7 +2653,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
         break;
       }
       if (const auto replication = mysqlReplicationInspectionName(inspection.kind, inspection.legacyReplicationTerminology)) {
-        if (dialect != Dialect::MySQL || program.sourceExtension != SqlExtension::None)
+        if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || program.sourceExtension != SqlExtension::None)
           fail("replication inspection requires native MySQL");
         put("SHOW ");
         put(replication);
@@ -2721,8 +2721,8 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
         put(")");
         break;
       }
-      if (program.sourceDialect == Dialect::Firebird || firebird()) {
-        if (!firebird() || program.sourceDialect != Dialect::Firebird)
+      if (dialectPrinterTraits(program.sourceDialect).isFirebirdEngine || firebird()) {
+        if (!firebird() || !dialectPrinterTraits(program.sourceDialect).isFirebirdEngine)
           fail("Firebird EXECUTE PROCEDURE requires a matching output parameter policy");
         if (q.routine.empty() || q.routine.size() > 2)
           fail("invalid Firebird procedure name", DiagnosticCode::InvalidQueryShape);
@@ -2860,13 +2860,13 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
         starRocksView(q, *q.ddl);
         break;
       }
-      if (trino() && program.sourceDialect == Dialect::Trino && q.ddl && !q.ddl->postgresRefresh &&
+      if (trino() && program.sourceDialect == referenceEngineDialect(CoreReferenceEngine::Trino) && q.ddl && !q.ddl->postgresRefresh &&
           q.ddl->object == ObjectKind::MaterializedView) {
         put("REFRESH MATERIALIZED VIEW ");
         name(q.ddl->name);
         break;
       }
-      if (!pg() || program.sourceDialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(program.sourceExtension) ||
+      if (!pg() || program.sourceDialect != referenceEngineDialect(CoreReferenceEngine::Postgres) || !usesCoreSqlGrammar(program.sourceExtension) ||
           !q.ddl || !q.ddl->postgresRefresh || q.ddl->object != ObjectKind::MaterializedView)
         fail("REFRESH MATERIALIZED VIEW requires native PostgreSQL materialization semantics");
       const auto &refresh = *q.ddl->postgresRefresh;
@@ -3007,14 +3007,14 @@ GeneratedSql generateSql(const ModelProgram &model, Dialect target,
 }
 GeneratedSql generateSql(const ModelProgram &model, DialectProfile target,
                          GenerationOptions options) {
-  const bool nativeDialect = target == DialectProfile{Dialect::Derby} || target == DialectProfile{Dialect::Exasol} ||
-      target == DialectProfile{Dialect::HsqlDb};
+  const bool nativeDialect = (target.extension == SqlExtension::None && dialectPrinterTraits(target.dialect).isDerbyEngine) || (target.extension == SqlExtension::None && dialectPrinterTraits(target.dialect).isExasolEngine) ||
+      (target.extension == SqlExtension::None && dialectPrinterTraits(target.dialect).isHsqlDbEngine);
   const bool verifiedNative = nativeDialect && model.sourceProfile() == target && !model.roots.empty() &&
       std::all_of(model.roots.begin(), model.roots.end(), [&](QueryId id) {
         if (!id || id > model.queries.size()) return false;
         const auto &root = model.queries[id - 1];
-        if (target.dialect == Dialect::Derby) return bool(root.trigger && root.trigger->derby);
-        if (target.dialect == Dialect::Exasol) return bool(root.exasolSkyline);
+        if (dialectPrinterTraits(target.dialect).isDerbyEngine) return bool(root.trigger && root.trigger->derby);
+        if (dialectPrinterTraits(target.dialect).isExasolEngine) return bool(root.exasolSkyline);
         return root.kind == StatementKind::Select &&
             std::any_of(root.tables.begin(), root.tables.end(), [](const auto &table) { return bool(table.hsqlDbHistory); });
       });

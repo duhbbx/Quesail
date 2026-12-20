@@ -5,6 +5,7 @@
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/compiler/conversion_matrix.hpp"
+#include "quesail/sql/compiler/dialect_manifest.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql/compiler/refactoring_engine.hpp"
@@ -17,6 +18,7 @@
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/plan_compare.hpp"
 #include "quesail/sql/optimizer/plan_sql.hpp"
+#include "quesail/sql/optimizer/rewrite_rule_dsl.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -1135,6 +1137,118 @@ char *quesail_sql_invoke(const char *op, const char *request_json) {
   }
   if (k == "refactor") return quesail_sql_refactor(request_json);
   return dupJsonString(makeErrorJson("unknown operation: " + k));
+}
+
+int quesail_sql_register_dialect_manifest(const char *manifest_json, char **out_json) {
+  if (out_json) *out_json = nullptr;
+  auto writeOut = [&](const std::string &payload) {
+    if (out_json) *out_json = dupJsonString(payload);
+  };
+  try {
+    if (!manifest_json || !*manifest_json) {
+      writeOut(makeErrorJson("manifest_json must be non-empty"));
+      return 1;
+    }
+    std::string registeredId;
+    std::string err;
+    if (!compiler::registerDialectManifestJson(manifest_json, &registeredId, &err)) {
+      writeOut(makeErrorJson(err.empty() ? "failed to register dialect manifest" : err));
+      return 3;
+    }
+    json::Value resp = json::Value::object();
+    resp.set("ok", true);
+    resp.set("abiVersion", static_cast<std::int64_t>(QUESAIL_SQL_C_ABI_VERSION));
+    resp.set("id", registeredId);
+    resp.set("registered", true);
+    writeOut(json::dump(resp));
+    return 0;
+  } catch (const std::exception &e) {
+    writeOut(makeErrorJson(e.what()));
+    return 4;
+  } catch (...) {
+    writeOut(makeErrorJson("unknown internal exception"));
+    return 4;
+  }
+}
+
+int quesail_sql_apply_rewrite_pack(const char *source_dialect,
+                                   const char *target_dialect,
+                                   const char *sql,
+                                   const char *rule_pack_json,
+                                   char **out_json) {
+  if (out_json) *out_json = nullptr;
+  auto writeOut = [&](const std::string &payload) {
+    if (out_json) *out_json = dupJsonString(payload);
+  };
+  try {
+    if (!source_dialect || !target_dialect || !sql || !rule_pack_json) {
+      writeOut(makeErrorJson("source_dialect, target_dialect, sql, and rule_pack_json are required"));
+      return 1;
+    }
+    const auto srcProf = compiler::parseDialectProfile(source_dialect);
+    if (!srcProf) {
+      writeOut(makeErrorJson(std::string("unknown source_dialect: ") + source_dialect));
+      return 2;
+    }
+    const auto dstProf = compiler::parseDialectProfile(target_dialect);
+    if (!dstProf) {
+      writeOut(makeErrorJson(std::string("unknown target_dialect: ") + target_dialect));
+      return 2;
+    }
+    optimizer::RewriteRulePack pack;
+    std::string err;
+    if (!optimizer::parseRewriteRulePackJson(rule_pack_json, pack, &err)) {
+      writeOut(makeErrorJson(err.empty() ? "invalid rewrite rule pack JSON" : err));
+      return 3;
+    }
+    const auto res = optimizer::applyRewriteRulePack(
+        srcProf->dialect, dstProf->dialect, sql, pack);
+
+    compiler::SourceBuffer src(sql, "<capi>");
+    json::Value applied = json::Value::array();
+    for (const auto &ae : res.appliedEdits) {
+      json::Value eo = json::Value::object();
+      eo.set("begin", ae.edit.range.begin);
+      eo.set("end", ae.edit.range.end);
+      eo.set("replacement", ae.edit.replacement);
+      eo.set("ruleId", ae.ruleId);
+      eo.set("title", ae.title);
+      eo.set("priority", ae.priority);
+      eo.set("note", ae.note);
+      applied.push(std::move(eo));
+    }
+    json::Value skipped = json::Value::array();
+    for (const auto &sc : res.skippedConflicts) {
+      json::Value co = json::Value::object();
+      co.set("begin", sc.range.begin);
+      co.set("end", sc.range.end);
+      co.set("ruleId", sc.ruleId);
+      co.set("title", sc.title);
+      co.set("conflictingRuleId", sc.conflictingRuleId);
+      co.set("reason", sc.reason);
+      skipped.push(std::move(co));
+    }
+    json::Value diags = json::Value::array();
+    for (const auto &d : res.diagnostics) diags.push(serializeDiagnostic(src, d));
+
+    json::Value resp = json::Value::object();
+    resp.set("ok", res.ok);
+    resp.set("abiVersion", static_cast<std::int64_t>(QUESAIL_SQL_C_ABI_VERSION));
+    resp.set("sourceDialect", compiler::dialectName(srcProf->dialect));
+    resp.set("targetDialect", compiler::dialectName(dstProf->dialect));
+    resp.set("rewrittenSql", res.rewrittenSql);
+    resp.set("appliedEdits", std::move(applied));
+    resp.set("skippedConflicts", std::move(skipped));
+    resp.set("diagnostics", std::move(diags));
+    writeOut(json::dump(resp));
+    return res.ok ? 0 : 4;
+  } catch (const std::exception &e) {
+    writeOut(makeErrorJson(e.what()));
+    return 4;
+  } catch (...) {
+    writeOut(makeErrorJson("unknown internal exception"));
+    return 4;
+  }
 }
 
 } // extern "C"

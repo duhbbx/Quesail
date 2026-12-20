@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "oracle_corpus_extensions.hpp"
+
+#include <array>
+
+namespace quesail::sql::compiler {
+namespace {
+
+bool isOracleConstraintStopWord(std::string_view upper) {
+  static constexpr std::array<std::string_view, 27> kStopWords{
+      "ENABLE", "DISABLE", "VALIDATE", "NOVALIDATE", "RELY", "NORELY",
+      "DEFERRABLE", "NOT", "INITIALLY", "EXCEPTIONS", "TABLESPACE",
+      "PCTFREE", "INITRANS", "STORAGE", "LOGGING", "NOLOGGING",
+      "LOCAL", "GLOBAL", "COMPRESS", "NOCOMPRESS", "PARALLEL",
+      "NOPARALLEL", "SORT", "NOSORT", "REVERSE", "NOREVERSE", "USING"};
+  for (const auto word : kStopWords) {
+    if (upper == word) return true;
+  }
+  return false;
+}
+
+} // namespace
+
+bool OracleCorpusExtensions::constraintTail(Parser &p, BasicConstraint<NamePart, QualifiedName> &constraint) {
+  if (p.context_.dialect != Dialect::Oracle || p.context_.options.extension != SqlExtension::None) return false;
+  if (constraint.kind != ConstraintKind::PrimaryKey && constraint.kind != ConstraintKind::Unique) return false;
+  if (!p.eat("USING")) return false;
+  p.expect("INDEX");
+  if (p.at("(")) {
+    p.syntaxNode();
+    p.take();
+    p.expect("CREATE");
+    Statement nested;
+    nested.kind = StatementKind::Create;
+    DdlSyntax nestedDdl;
+    p.createDdl(nested, nestedDdl);
+    if (nestedDdl.object != ObjectKind::Index)
+      p.fail("USING INDEX subquery must be a CREATE INDEX statement", DiagnosticCode::InvalidQueryShape);
+    p.expect(")");
+  } else if (p.current().kind == TokenKind::Identifier ||
+             (p.nameToken() && !isOracleConstraintStopWord(asciiUpper(p.current().value)))) {
+    const auto indexName = p.qualifiedName();
+    if (indexName.size() > 2)
+      p.fail("Oracle USING INDEX name allows at most a schema qualifier");
+  }
+  if (p.eat("TABLESPACE")) (void)p.namePart();
+  if (!p.eat("ENABLE")) (void)p.eat("DISABLE");
+  if (!p.eat("VALIDATE")) (void)p.eat("NOVALIDATE");
+  return true;
+}
+
+bool OracleCorpusExtensions::createMaterializedViewLog(Parser &p, Statement &s, DdlSyntax &d) {
+  if (p.context_.dialect != Dialect::Oracle || p.context_.options.extension != SqlExtension::None) return false;
+  if (!p.at("MATERIALIZED") || !p.at("VIEW", 1) || !p.at("LOG", 2)) return false;
+  if (d.orReplace || d.unique || d.temporary || d.globalTemporary)
+    p.fail("CREATE MATERIALIZED VIEW LOG does not accept OR REPLACE, UNIQUE or TEMPORARY");
+  p.syntaxNode();
+  p.expect("MATERIALIZED");
+  p.expect("VIEW");
+  p.expect("LOG");
+  p.expect("ON");
+  // Use a quiet non-relation ObjectKind so script_context_observe does not
+  // overwrite the base table or invalidate earlier schema state.
+  d.object = ObjectKind::Tablespace;
+  d.name = p.qualifiedName();
+  if (d.name.size() > 2)
+    p.fail("Oracle materialized view log target allows at most a schema qualifier");
+  for (;;) {
+    if (p.eat("TABLESPACE")) (void)p.namePart();
+    else if (p.eat("LOGGING") || p.eat("NOLOGGING") || p.eat("CACHE") || p.eat("NOCACHE") || p.eat("NOPARALLEL")) {}
+    else if (p.eat("PARALLEL")) {
+      if (p.current().kind == TokenKind::Number) (void)p.ddlUnsignedInteger();
+    } else break;
+  }
+  if (p.eat("WITH")) {
+    bool seenPk = false, seenRowId = false, seenSeq = false, seenObjId = false, seenScn = false, seenCols = false;
+    bool parsedAny = false;
+    auto parseColumns = [&] {
+      if (seenCols) p.fail("duplicate column list in CREATE MATERIALIZED VIEW LOG WITH clause");
+      seenCols = true;
+      p.columnList(d.columns);
+      parsedAny = true;
+    };
+    do {
+      if (p.eat("PRIMARY")) {
+        p.expect("KEY");
+        if (seenPk) p.fail("duplicate PRIMARY KEY in CREATE MATERIALIZED VIEW LOG");
+        seenPk = true;
+        parsedAny = true;
+      } else if (p.eat("ROWID")) {
+        if (seenRowId) p.fail("duplicate ROWID in CREATE MATERIALIZED VIEW LOG");
+        seenRowId = true;
+        parsedAny = true;
+      } else if (p.eat("SEQUENCE")) {
+        if (seenSeq) p.fail("duplicate SEQUENCE in CREATE MATERIALIZED VIEW LOG");
+        seenSeq = true;
+        parsedAny = true;
+      } else if (p.eat("OBJECT")) {
+        p.expect("ID");
+        if (seenObjId) p.fail("duplicate OBJECT ID in CREATE MATERIALIZED VIEW LOG");
+        seenObjId = true;
+        parsedAny = true;
+      } else if (p.eat("COMMIT")) {
+        p.expect("SCN");
+        if (seenScn) p.fail("duplicate COMMIT SCN in CREATE MATERIALIZED VIEW LOG");
+        seenScn = true;
+        parsedAny = true;
+      } else if (p.at("(")) {
+        parseColumns();
+      } else {
+        p.fail("expected PRIMARY KEY, ROWID, SEQUENCE, OBJECT ID, COMMIT SCN or column list in WITH clause");
+      }
+      if (p.at("(")) parseColumns();
+    } while (p.eat(","));
+    if (!parsedAny) p.fail("CREATE MATERIALIZED VIEW LOG WITH requires at least one option");
+  }
+  if (p.eat("INCLUDING") || p.eat("EXCLUDING")) {
+    p.expect("NEW");
+    p.expect("VALUES");
+  }
+  return true;
+}
+
+void OracleCorpusExtensions::viewHeader(Parser &p, DdlSyntax &d) {
+  if (p.at("NONEDITIONING")) {
+    if (!p.context_.options.oracleAtLeast(12))
+      p.fail("NONEDITIONING views require Oracle 12c or later", DiagnosticCode::UnsupportedVersion);
+    auto view = d.oracleView ? std::make_shared<OracleViewSyntax>(*d.oracleView)
+                             : std::make_shared<OracleViewSyntax>();
+    view->origin.begin = p.current().range.begin;
+    p.take();
+    view->editionable = false;
+    if (!p.at("VIEW")) p.fail("expected VIEW after NONEDITIONING");
+    view->origin.end = p.previous().range.end;
+    d.oracleView = std::move(view);
+    return;
+  }
+  p.oracleViewHeader(d);
+}
+
+void OracleCorpusExtensions::trailingViewEditioning(Parser &p, DdlSyntax &d) {
+  if (d.object != ObjectKind::View || (!p.at("EDITIONING") && !p.at("NONEDITIONING"))) return;
+  const bool nonEditioning = p.at("NONEDITIONING");
+  auto view = d.oracleView ? std::make_shared<OracleViewSyntax>(*d.oracleView)
+                           : std::make_shared<OracleViewSyntax>();
+  if (nonEditioning) {
+    if (!p.context_.options.oracleAtLeast(12))
+      p.fail("NONEDITIONING views require Oracle 12c or later", DiagnosticCode::UnsupportedVersion);
+    if (view->editioning)
+      p.fail("EDITIONING cannot be combined with NONEDITIONING");
+    p.take();
+    view->editionable = false;
+  } else {
+    if (!p.context_.options.oracleAtLeast(11))
+      p.fail("editioning views require Oracle 11g or later", DiagnosticCode::UnsupportedVersion);
+    if (view->editionable == false)
+      p.fail("NONEDITIONABLE cannot modify an editioning view");
+    p.take();
+    view->editioning = true;
+    if (p.at("NONEDITIONABLE"))
+      p.fail("NONEDITIONABLE cannot modify an editioning view");
+  }
+  view->origin.end = p.previous().range.end;
+  d.oracleView = std::move(view);
+}
+
+bool OracleCorpusExtensions::columnOption(Parser &p, BasicColumnSpec<NamePart, QualifiedName> &) {
+  if (p.context_.dialect != Dialect::Oracle || p.context_.options.extension != SqlExtension::None) return false;
+  if (p.eat("DECRYPT")) return true;
+  if (!p.eat("ENCRYPT")) return false;
+  if (p.eat("USING")) {
+    if (p.current().kind != TokenKind::String)
+      p.fail("ENCRYPT USING requires an encryption algorithm string literal");
+    p.take();
+  }
+  if (p.eat("IDENTIFIED")) {
+    p.expect("BY");
+    const auto kind = p.current().kind;
+    if (kind != TokenKind::String && kind != TokenKind::Word && kind != TokenKind::Identifier)
+      p.fail("ENCRYPT IDENTIFIED BY requires a key identifier or string literal");
+    // Do not retain credentials in AST or diagnostics.
+    p.take();
+  }
+  if (p.eat("NO")) {
+    if (!p.eat("SALT")) p.expect("MAC");
+  } else if (!p.eat("SALT")) {
+    (void)p.eat("NOMAC");
+  }
+  return true;
+}
+
+ExprId OracleCorpusExtensions::isJsonPredicate(Parser &p, ExprId left, int minimum) {
+  if (p.context_.dialect != Dialect::Oracle || p.context_.options.extension != SqlExtension::None) return 0;
+  const auto power = p.precedence("IS");
+  if (minimum > power || !p.at("IS")) return 0;
+  const bool negated = p.at("NOT", 1) && p.at("JSON", 2);
+  if (!negated && !p.at("JSON", 1)) return 0;
+  const auto begin = p.context_.ast.expression(left).range.begin;
+  p.take(); // IS
+  if (negated) p.take(); // NOT
+  p.expect("JSON");
+  PostgresJsonPredicate predicate;
+  predicate.negated = negated;
+  bool seenFormat = false, seenMode = false, seenKeys = false;
+  for (;;) {
+    if (!seenFormat && p.eat("FORMAT")) {
+      p.expect("JSON");
+      seenFormat = true;
+    } else if (!seenMode && (p.eat("STRICT") || p.eat("LAX"))) {
+      seenMode = true;
+    } else if (!seenKeys && (p.at("WITH") || p.at("WITHOUT"))) {
+      const bool withUnique = p.eat("WITH");
+      if (!withUnique) p.expect("WITHOUT");
+      p.expect("UNIQUE");
+      p.expect("KEYS");
+      predicate.keys = withUnique ? PostgresJsonKeys::WithUnique : PostgresJsonKeys::WithoutUnique;
+      seenKeys = true;
+    } else {
+      break;
+    }
+  }
+  if (p.at("FORMAT") || p.at("STRICT") || p.at("LAX"))
+    p.fail("duplicate clause in Oracle IS JSON predicate", DiagnosticCode::InvalidQueryShape);
+  Expr expr{ExprKind::PostgresJsonPredicate, {begin, p.previous().range.end},
+            negated ? "IS NOT JSON" : "IS JSON", {}, {left}};
+  expr.postgresJsonPredicate = predicate;
+  return p.node(std::move(expr));
+}
+
+ExprId OracleCorpusExtensions::parseCheckExpression(Parser &p) {
+  if (p.context_.dialect != Dialect::Oracle || p.context_.options.extension != SqlExtension::None)
+    return p.expression();
+  struct HookGuard {
+    ExprId (*&slot)(Parser &, ExprId, int);
+    ExprId (*previous)(Parser &, ExprId, int);
+    ~HookGuard() { slot = previous; }
+  } guard{p.hooks_.expr.dialectPredicate, p.hooks_.expr.dialectPredicate};
+  p.hooks_.expr.dialectPredicate = &OracleCorpusExtensions::isJsonPredicate;
+  return p.expression();
+}
+
+bool OracleCorpusExtensions::alterDatabase(Parser &p, Statement &, DdlSyntax &d) {
+  if (p.context_.dialect != Dialect::Oracle || p.context_.options.extension != SqlExtension::None) return false;
+  if (d.object != ObjectKind::Database) return false;
+  if (p.at("ADD") && (p.at("DATAFILE", 1) || p.at("TEMPFILE", 1))) {
+    p.take();
+    if (!p.eat("TEMPFILE")) p.expect("DATAFILE");
+    (void)p.oracleStorageFiles();
+    // Use Tablespace so script_context_observe does not invalidate prior tables.
+    d.object = ObjectKind::Tablespace;
+    return true;
+  }
+  if (p.at("DICTIONARY") && p.at("ENCRYPT", 1) && p.at("CREDENTIALS", 2)) {
+    p.take();
+    p.take();
+    p.take();
+    d.object = ObjectKind::Tablespace;
+    return true;
+  }
+  return false;
+}
+
+} // namespace quesail::sql::compiler

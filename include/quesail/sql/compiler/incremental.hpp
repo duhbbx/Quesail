@@ -3,6 +3,7 @@
 #pragma once
 
 #include "compiler.hpp"
+#include "quesail/sql/cst/green_cache.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <list>
@@ -31,10 +32,15 @@ struct IncrementalCompileStats {
   std::size_t entries = 0;
   std::size_t approxBytes = 0;
   std::size_t targetedInvalidations = 0;
+  std::size_t reusedGreenNodes = 0;
+  std::size_t totalGreenNodes = 0;
+  std::size_t reusedBlocks = 0;
+  std::size_t reparsedBlocks = 0;
 };
 
 /**
- * Bounded, thread-safe LRU cache for statement-level incremental compilation.
+ * Bounded, thread-safe LRU cache for statement-level incremental compilation
+ * and sub-statement block-level incremental CST reuse.
  * Keys incorporate dialect, language options, unreferenced-output limit, catalog
  * generation tag, schema context, and statement SQL text.
  */
@@ -51,6 +57,32 @@ public:
       const NameResolutionContext &names = {},
       std::uint64_t catalogTag = 0,
       const std::string &file = "<input>");
+
+  void configureBlockCstCache(cst::GreenNodeCacheConfig nodeConfig,
+                              cst::BlockGreenCacheConfig blockConfig = {});
+  std::shared_ptr<cst::GreenNodeCache> greenNodeCache() const;
+  std::shared_ptr<cst::BlockGreenCache> blockGreenCache() const;
+
+  /**
+   * Applies a block-level incremental CST update from oldSql to newSql using
+   * bounded shared green/block caches. Computes the minimal edit range
+   * automatically and guarantees exact equivalence with parseSqlCst.
+   */
+  cst::BlockCstReuseStats applySourceCstEdit(
+      Dialect dialect,
+      const std::string &oldSql,
+      const std::string &newSql,
+      const LanguageOptions &options = {},
+      std::shared_ptr<const cst::GreenNode> *outGreen = nullptr);
+
+  cst::BlockCstReuseStats applySourceCstEdit(
+      Dialect dialect,
+      const std::string &oldSql,
+      const cst::CstEditRange &edit,
+      const LanguageOptions &options = {},
+      std::shared_ptr<const cst::GreenNode> *outGreen = nullptr);
+
+  cst::BlockCstReuseStats lastBlockCstStats() const;
 
   void invalidateCatalog(std::uint64_t newCatalogTag);
   std::size_t invalidateObjects(const std::vector<std::string> &objectNames);
@@ -102,6 +134,13 @@ private:
   std::size_t hits_ = 0;
   std::size_t misses_ = 0;
   std::size_t targetedInvalidations_ = 0;
+  std::shared_ptr<cst::GreenNodeCache> greenCache_;
+  std::shared_ptr<cst::BlockGreenCache> blockCache_;
+  std::string lastCstSql_;
+  Dialect lastCstDialect_ = {};
+  std::uint64_t lastCstContextDigest_ = 0;
+  std::shared_ptr<const cst::GreenNode> lastCstRoot_;
+  cst::BlockCstReuseStats lastBlockCstStats_;
 };
 
 } // namespace quesail::sql::compiler

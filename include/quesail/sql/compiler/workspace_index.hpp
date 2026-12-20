@@ -96,6 +96,16 @@ struct WorkspaceScanStats {
   std::size_t skippedFiles = 0;
 };
 
+struct ParallelIndexBatchItem {
+  std::string uri;
+  WorkspaceDocKind docKind = WorkspaceDocKind::ScriptFile;
+  Dialect dialect = Dialect::PostgreSQL;
+  std::string sql;
+  LanguageOptions options = {};
+  std::int64_t mtimeNs = 0;
+  std::uint64_t byteSize = 0;
+};
+
 /**
  * Thread-safe, bounded workspace symbol stub index.
  * Aggregates lightweight table/view/routine/column references across open query tabs,
@@ -158,7 +168,26 @@ public:
                                    WorkspaceScanOptions scanOpts = {},
                                    LanguageOptions langOpts = {});
 
+  WorkspaceScanStats upsertDocumentsParallel(const std::vector<ParallelIndexBatchItem> &items,
+                                             std::size_t workerCount = 0);
+
+  WorkspaceScanStats indexDirectoryParallel(const std::string &rootPath,
+                                            Dialect dialect,
+                                            const LanguageOptions &options = {},
+                                            const WorkspaceScanOptions &scanOptions = {},
+                                            std::size_t workerCount = 0);
+
 private:
+  static std::uint64_t computeDocumentHash(std::string_view clampedSql,
+                                           WorkspaceDocKind docKind,
+                                           Dialect dialect,
+                                           SqlExtension ext,
+                                           const WorkspaceObjectMetadata &metadata);
+  static std::vector<WorkspaceReferenceHit> parseDocumentHits(const std::string &uri,
+                                                              WorkspaceDocKind docKind,
+                                                              Dialect dialect,
+                                                              const LanguageOptions &options,
+                                                              std::string_view clampedSql);
   struct StubEntry {
     std::string uri;
     WorkspaceDocKind docKind = WorkspaceDocKind::QueryTab;
