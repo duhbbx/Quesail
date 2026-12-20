@@ -19,7 +19,8 @@ bool updateFormatDirectiveState(const GreenNode &stmtNode,
 // preserve every lexical token and comment verbatim.
 std::string applyPostLayoutTransforms(std::string formatted,
                                       const compiler::FormatStyle &style,
-                                      std::string_view eol);
+                                      std::string_view eol,
+                                      bool insideRoutine = false);
 
 // Applies KeywordCase including Capitalize (first ASCII alpha upper, rest lower).
 std::string applyKeywordCase(std::string_view text, compiler::KeywordCase kc);

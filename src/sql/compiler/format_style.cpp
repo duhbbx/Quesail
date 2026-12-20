@@ -140,6 +140,7 @@ std::string dumpFormatStyle(const FormatStyle &s) {
   WRITE("ColumnLimit", columnLimit)
   WRITE("BlankLinesBetweenStatements", blankLinesBetweenStatements)
   WRITE("MaxEmptyLines", maxEmptyLines)
+  WRITE("RoutineMaxEmptyLines", routineMaxEmptyLines)
   WRITE("RiverWidth", riverWidth)
   WRITE("BlankLinesAroundSetOperator", blankLinesAroundSetOperator)
   WRITE("ShortStatementSingleLineLimit", shortStatementSingleLineLimit)

@@ -28,18 +28,13 @@ std::string upperFold(std::string s) {
   return s;
 }
 
-bool asciiSame(std::string_view a, std::string_view b) {
-  return upperFold(std::string(a)) == upperFold(std::string(b));
+bool validRange(const std::string &source, SourceRange r) { return r.begin < r.end && r.end <= source.size(); }
+SourceRange firstTokenRange(const std::vector<Token> &tokens, SourceRange origin) {
+  for (const auto &t : tokens) if (t.kind != TokenKind::Comment && t.kind != TokenKind::End && t.range.begin >= origin.begin && t.range.end <= origin.end && t.range.begin < t.range.end) return t.range;
+  return origin;
 }
-
-std::string sliceSource(const std::string &source, SourceRange r) {
-  if (r.begin >= r.end || r.end > source.size()) return {};
-  return source.substr(r.begin, r.end - r.begin);
-}
-
-bool validRange(const std::string &source, SourceRange r) {
-  return r.begin < r.end && r.end <= source.size();
-}
+std::string sliceSource(const std::string &source, SourceRange r) { return (r.begin >= r.end || r.end > source.size()) ? std::string{} : source.substr(r.begin, r.end - r.begin); }
+bool asciiSame(std::string_view a, std::string_view b) { return upperFold(std::string(a)) == upperFold(std::string(b)); }
 
 struct StatementRexEnv {
   LogicalPlan plan;
@@ -1769,7 +1764,7 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
     // QSQL032: lint.redundant_distinct_with_group_by
     if (allow("lint.redundant_distinct_with_group_by") && stmt.distinct &&
         (!stmt.groupBy.empty() || stmt.groupByAll)) {
-      emit({DiagnosticCode::InvalidQueryShape, stmt.origin,
+      emit({DiagnosticCode::InvalidQueryShape, firstTokenRange(compilation.tokens, stmt.origin),
             "SELECT DISTINCT is usually redundant when GROUP BY already deduplicates groups",
             {}, {}, DiagnosticSeverity::Info, "lint.redundant_distinct_with_group_by"});
     }
@@ -1828,7 +1823,7 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
     // QSQL036: lint.select_for_update_without_where
     if (allow("lint.select_for_update_without_where") && stmt.kind == StatementKind::Select &&
         !stmt.rowLocks.empty() && stmt.where == 0) {
-      emit({DiagnosticCode::InvalidQueryShape, stmt.origin,
+      emit({DiagnosticCode::InvalidQueryShape, firstTokenRange(compilation.tokens, stmt.origin),
             "SELECT ... FOR UPDATE/SHARE without WHERE locks all rows in the table",
             {}, {}, DiagnosticSeverity::Warning, "lint.select_for_update_without_where"});
     }
@@ -1883,7 +1878,8 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
     };
     for (const auto rId : compilation.model.roots) {
       if (rId >= 1 && rId <= compilation.model.queries.size() && computeDepth(rId, 0) >= 3) {
-        emit({DiagnosticCode::InvalidQueryShape, compilation.model.queries[rId - 1].origin,
+        emit({DiagnosticCode::InvalidQueryShape,
+              firstTokenRange(compilation.tokens, compilation.model.queries[rId - 1].origin),
               "Query nests subqueries >= 3 levels deep; consider extracting intermediate CTEs",
               {}, {}, DiagnosticSeverity::Info, "lint.deep_subquery_nesting"});
       }

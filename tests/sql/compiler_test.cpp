@@ -15693,7 +15693,7 @@ void configuredSectionBreaks() {
       for (unsigned limit = 0; limit <= 3; ++limit) {
         auto style = formatPreset(preset);
         style.blankLinesBetweenStatements = 1;
-        style.maxEmptyLines = limit;
+        style.maxEmptyLines = style.routineMaxEmptyLines = limit;
         const std::string eol = std::string(newline) == "\r\n" ? "\r\n" : "\n";
         const auto gap = std::string(newline) + newline + newline + newline + newline;
         const auto checkGap = [&](const std::string &source, unsigned empty) {

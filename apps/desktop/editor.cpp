@@ -1646,54 +1646,43 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
       if (!block.isVisible() || geometry.bottom() < 0 || !block.layout())
         continue;
       for (const auto &mark : diagnostics_) {
-        if (mark.end <= block.position() ||
-            mark.begin >= block.position() + block.length())
-          continue;
+        if (mark.end <= block.position() || mark.begin >= block.position() + block.length()) continue;
         using Sev = quesail::sql::compiler::DiagnosticSeverity;
         const bool severe = mark.error || mark.metadata || mark.severity == Sev::Error;
         const bool warn = !severe && (mark.warning || mark.safety || mark.severity == Sev::Warning);
         const bool hintOnly = !severe && !warn && mark.severity == Sev::Hint;
         const bool infoOnly = !severe && !warn && !hintOnly;
+        // Avoid flooding whole queries with multi-line waves for advisories or giant warnings.
+        if ((infoOnly || hintOnly || (!severe && mark.end - mark.begin > 160)) && mark.begin < block.position()) continue;
         const bool thinWave = severe || warn || infoOnly;
-        const QColor uColor(severe ? ed.errorUnderline
-                                   : warn ? ed.warningUnderline
-                                          : infoOnly ? c.accent : c.textMuted);
+        const QColor uColor(severe ? ed.errorUnderline : warn ? ed.warningUnderline : infoOnly ? c.accent : c.textMuted);
         QPen underline(uColor, hintOnly ? 1.1 : (infoOnly ? 1.15 : (thinWave ? 1.3 : 2.6)),
                        hintOnly ? Qt::DotLine : Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-        if (warn)
-          underline.setDashPattern({2.0, 0.8});
-        else if (infoOnly)
-          underline.setDashPattern({2.0, 1.0});
+        if (warn) underline.setDashPattern({2.0, 0.8});
+        else if (infoOnly) underline.setDashPattern({2.0, 1.0});
         painter.setPen(underline);
+        const QString blockText = (mark.begin < block.position()) ? block.text() : QString{};
         for (int i = 0; i < block.layout()->lineCount(); ++i) {
           const auto line = block.layout()->lineAt(i);
-          const int begin = qMax(mark.begin - block.position(), line.textStart());
-          const int end = qMin(mark.end - block.position(),
-                               line.textStart() + line.textLength());
-          if (end <= begin)
-            continue;
-          const auto a = geometry.left() + line.cursorToX(begin),
-                     b = geometry.left() + line.cursorToX(end);
-          const auto left = qMax<qreal>(-3, qMin(a, b)),
-                     right = qMin<qreal>(viewport()->width() + 3, qMax(a, b));
-          if (right <= left)
-            continue;
-          const auto offset = thinWave ? qMin(line.height() - 1.7, line.ascent() + 3.4)
-                                       : qMin(line.height() - 2.3, line.ascent() + 2.3);
+          int begin = qMax(mark.begin - block.position(), line.textStart());
+          const int end = qMin(mark.end - block.position(), line.textStart() + line.textLength());
+          while (mark.begin < block.position() && begin < end && begin < blockText.size() && blockText.at(begin).isSpace()) ++begin;
+          if (end <= begin) continue;
+          const auto a = geometry.left() + line.cursorToX(begin), b = geometry.left() + line.cursorToX(end);
+          const auto left = qMax<qreal>(-3, qMin(a, b)), right = qMin<qreal>(viewport()->width() + 3, qMax(a, b));
+          if (right <= left) continue;
+          const auto offset = thinWave ? qMin(line.height() - 1.7, line.ascent() + 3.4) : qMin(line.height() - 2.3, line.ascent() + 2.3);
           const auto y = geometry.top() + line.y() + offset;
-          if (hintOnly) {
-            painter.drawLine(QPointF(left, y), QPointF(right, y));
-          } else {
-            QPainterPath wave;
-            wave.moveTo(left, y);
-            int direction = 1;
-            for (qreal x = left; x < right; x += 4) {
-              const auto next = qMin(x + 4, right);
-              wave.quadTo((x + next) / 2, y + direction * (thinWave ? 2.0 : 3.0), next, y);
-              direction = -direction;
-            }
-            painter.drawPath(wave);
+          if (hintOnly) { painter.drawLine(QPointF(left, y), QPointF(right, y)); continue; }
+          QPainterPath wave;
+          wave.moveTo(left, y);
+          int direction = 1;
+          for (qreal x = left; x < right; x += 4) {
+            const auto next = qMin(x + 4, right);
+            wave.quadTo((x + next) / 2, y + direction * (thinWave ? 2.0 : 3.0), next, y);
+            direction = -direction;
           }
+          painter.drawPath(wave);
         }
       }
     }

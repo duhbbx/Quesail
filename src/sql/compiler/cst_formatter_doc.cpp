@@ -419,8 +419,12 @@ bool isMajorClauseLead(const std::vector<FlatToken> &tokens,
     return true;
   }
   if ((up == "GROUP" || up == "ORDER") && nextUp == "BY") {
-    return true;
+    return ft.parentKind != SyntaxKind::OverClause &&
+           ft.parentKind != SyntaxKind::ArgumentList;
   }
+  if (up == "START" && nextUp == "WITH" && !isCreateDdlHeader(tokens)) return true;
+  if (up == "CONNECT" && nextUp == "BY") return true;
+  if (up == "ORDER" && nextUp == "SIBLINGS") return true;
   if (up == "LIMIT" || up == "OFFSET" || up == "FETCH") {
     return ft.parentKind != SyntaxKind::OverClause;
   }

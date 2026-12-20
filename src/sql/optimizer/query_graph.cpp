@@ -81,6 +81,127 @@ std::uint64_t semanticTokenFingerprint(std::string_view src) {
   return h;
 }
 
+std::vector<compiler::SourceRange> collectSemanticTokenSpans(std::string_view src) {
+  std::vector<compiler::SourceRange> spans;
+  std::size_t i = 0;
+  while (i < src.size()) {
+    const unsigned char c = static_cast<unsigned char>(src[i]);
+    if (std::isspace(c)) {
+      ++i;
+      continue;
+    }
+    if (c == '-' && i + 1 < src.size() && src[i + 1] == '-') {
+      i += 2;
+      while (i < src.size() && src[i] != '\n') ++i;
+      continue;
+    }
+    if (c == '/' && i + 1 < src.size() && src[i + 1] == '*') {
+      i += 2;
+      while (i + 1 < src.size() && !(src[i] == '*' && src[i + 1] == '/')) ++i;
+      i = (i + 1 < src.size()) ? i + 2 : src.size();
+      continue;
+    }
+    const std::size_t begin = i;
+    if (c == '\'' || c == '"' || c == '`') {
+      const char quote = static_cast<char>(c);
+      ++i;
+      while (i < src.size()) {
+        const char ch = src[i++];
+        if (ch == quote) {
+          if (i < src.size() && src[i] == quote) {
+            ++i;
+          } else {
+            break;
+          }
+        }
+      }
+      spans.push_back({begin, i});
+      continue;
+    }
+    if (std::isalnum(c) || c == '_' || c == '$') {
+      while (i < src.size()) {
+        const unsigned char ch = static_cast<unsigned char>(src[i]);
+        if (!std::isalnum(ch) && ch != '_' && ch != '$') break;
+        ++i;
+      }
+      spans.push_back({begin, i});
+      continue;
+    }
+    ++i;
+    spans.push_back({begin, i});
+  }
+  return spans;
+}
+
+std::size_t remapOffsetViaTokens(const std::vector<compiler::SourceRange> &oldSpans,
+                                 const std::vector<compiler::SourceRange> &newSpans,
+                                 std::size_t off,
+                                 bool isEnd,
+                                 std::size_t newLen) {
+  if (oldSpans.empty() || newSpans.size() != oldSpans.size())
+    return std::min(off, newLen);
+  if (isEnd) {
+    auto it = std::lower_bound(
+        oldSpans.begin(), oldSpans.end(), off,
+        [](const compiler::SourceRange &s, std::size_t v) { return s.end < v; });
+    if (it != oldSpans.end()) {
+      const std::size_t idx = static_cast<std::size_t>(it - oldSpans.begin());
+      if (off > it->begin && off <= it->end) {
+        const std::size_t delta = off - it->begin;
+        return std::min(newSpans[idx].end, newSpans[idx].begin + delta);
+      }
+      if (off <= it->begin) {
+        return idx > 0 ? newSpans[idx - 1].end : std::min(off, newSpans[0].begin);
+      }
+    }
+    return newSpans.back().end;
+  }
+  auto it = std::lower_bound(
+      oldSpans.begin(), oldSpans.end(), off,
+      [](const compiler::SourceRange &s, std::size_t v) { return s.end <= v; });
+  if (it == oldSpans.end()) return newSpans.back().end;
+  const std::size_t idx = static_cast<std::size_t>(it - oldSpans.begin());
+  if (off >= it->begin && off < it->end) {
+    const std::size_t delta = off - it->begin;
+    return std::min(newSpans[idx].end, newSpans[idx].begin + delta);
+  }
+  return newSpans[idx].begin;
+}
+
+bool remapDiagnosticsAndFixes(std::string_view oldText,
+                              std::string_view newText,
+                              std::vector<compiler::Diagnostic> &diags,
+                              std::vector<compiler::QuickFix> *fixes) {
+  if (oldText == newText) return true;
+  if (diags.empty() && (!fixes || fixes->empty())) return true;
+  const auto oldSpans = collectSemanticTokenSpans(oldText);
+  const auto newSpans = collectSemanticTokenSpans(newText);
+  if (oldSpans.size() != newSpans.size()) return false;
+  const std::size_t newLen = newText.size();
+  auto remapRange = [&](compiler::SourceRange &r) {
+    if (r.begin == 0 && r.end == 0) return;
+    if (r.end < r.begin) r.end = r.begin;
+    const std::size_t nb = remapOffsetViaTokens(oldSpans, newSpans, r.begin, false, newLen);
+    const std::size_t ne = (r.end == r.begin)
+                               ? nb
+                               : remapOffsetViaTokens(oldSpans, newSpans, r.end, true, newLen);
+    r.begin = nb;
+    r.end = std::max(nb, ne);
+  };
+  for (auto &d : diags) {
+    remapRange(d.range);
+    for (auto &qf : d.quickFixes) {
+      for (auto &ed : qf.edits) remapRange(ed.range);
+    }
+  }
+  if (fixes) {
+    for (auto &qf : *fixes) {
+      for (auto &ed : qf.edits) remapRange(ed.range);
+    }
+  }
+  return true;
+}
+
 enum class SigTokKind : std::uint8_t { Word, Quoted, Punct, DollarQuote, End };
 
 struct SigTok {
@@ -884,11 +1005,18 @@ ScriptCacheAnalysis SqlQueryGraph::analyzeWithExternalCst(
   const std::uint64_t sig = computeSignatureDigest(text);
   const std::uint64_t optHash =
       computeExternalOptionsHash(dialect, lang, catalogVersion, workspaceRevision_, names, lintOpts);
-  const bool earlyCutoff =
+  const bool earlyCutoffBase =
       (doc.cstRoot != nullptr && doc.diagVerifiedAt > 0 &&
        doc.diagVerifiedAt >= doc.cstChangedAt &&
        doc.hasSemanticFp && fp == doc.lastSemanticFingerprint &&
        optHash == doc.lastExternalOptionsHash);
+  ScriptCacheAnalysis remappedHit;
+  bool earlyCutoff = earlyCutoffBase;
+  if (earlyCutoff) {
+    remappedHit = doc.cachedAnalysis;
+    if (!remapDiagnosticsAndFixes(doc.text, text, remappedHit.diagnostics, nullptr))
+      earlyCutoff = false;
+  }
   const bool signatureCutoff =
       (!earlyCutoff && doc.cstRoot != nullptr && doc.hasSignatureDigest &&
        sig == doc.signatureDigest && doc.dialect == dialect &&
@@ -903,9 +1031,9 @@ ScriptCacheAnalysis SqlQueryGraph::analyzeWithExternalCst(
   if (earlyCutoff) {
     ++stats_.cstEarlyCutoffs;
     ++stats_.lintEarlyCutoffs;
-    ScriptCacheAnalysis out = doc.cachedAnalysis;
-    out.usedEarlyCutoff = true;
-    return out;
+    doc.cachedAnalysis = remappedHit;
+    remappedHit.usedEarlyCutoff = true;
+    return remappedHit;
   }
   if (signatureCutoff) ++stats_.signatureEarlyCutoffs;
   doc.lastSemanticFingerprint = fp;
@@ -985,11 +1113,15 @@ CachedScriptContextAnalysis SqlQueryGraph::analyzeScriptContext(
       auto it = docs_.find(uri);
       if (it != docs_.end() && it->second.scriptCtxVerifiedAt > 0 &&
           it->second.scriptCtxFingerprint == fp && it->second.scriptCtxOptionsHash == optHash) {
-        ++stats_.cstEarlyCutoffs;
-        ++stats_.lintEarlyCutoffs;
         CachedScriptContextAnalysis hit = it->second.cachedScriptContext;
-        hit.usedEarlyCutoff = true;
-        return hit;
+        if (remapDiagnosticsAndFixes(it->second.text, text, hit.diagnostics, &hit.quickFixes)) {
+          it->second.text.assign(text.data(), text.size());
+          it->second.cachedScriptContext = hit;
+          ++stats_.cstEarlyCutoffs;
+          ++stats_.lintEarlyCutoffs;
+          hit.usedEarlyCutoff = true;
+          return hit;
+        }
       }
     }
   }

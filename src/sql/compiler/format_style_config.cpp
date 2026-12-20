@@ -333,6 +333,7 @@ bool applySingleOption(const std::string &key,
   UINT_OPT("ColumnLimit", columnLimit, 0, 240)
   UINT_OPT("BlankLinesBetweenStatements", blankLinesBetweenStatements, 0, 3)
   UINT_OPT("MaxEmptyLines", maxEmptyLines, 0, 3)
+  UINT_OPT("RoutineMaxEmptyLines", routineMaxEmptyLines, 0, 3)
   UINT_OPT("RiverWidth", riverWidth, 0, 24)
   UINT_OPT("BlankLinesAroundSetOperator", blankLinesAroundSetOperator, 0, 2)
   UINT_OPT("ShortStatementSingleLineLimit", shortStatementSingleLineLimit, 0, 240)
@@ -570,6 +571,9 @@ const std::vector<FormatOptionDescriptor> &formatStyleSchema() {
 
       // Routines
       {"RoutineParameters", "函数 / 过程参数", "", FormatOptionType::Enum, FormatOptionCategory::Routines, 0, 0, kListVals},
+      {"RoutineMaxEmptyLines", "函数 / 过程 / 触发器内保留空行上限",
+       "控制函数、存储过程、触发器与包体内部最多保留的连续空行数（默认 0，去除多余空行）。",
+       FormatOptionType::UInt, FormatOptionCategory::Routines, 0, 3, {}},
       {"AlignDeclareVariables", "对齐 DECLARE 变量声明", "对齐过程体 DECLARE 段中变量名、类型与初始值。",
        FormatOptionType::Bool, FormatOptionCategory::Routines, 0, 0, {}},
       {"FormatRoutineBodies", "格式化已识别的 PostgreSQL 美元引号函数体", "", FormatOptionType::Bool, FormatOptionCategory::Routines, 0, 0, {}},

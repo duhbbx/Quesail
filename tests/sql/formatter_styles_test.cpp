@@ -1,3 +1,4 @@
+#include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql/cst/editor.hpp"
 #include "quesail/sql/cst/formatter.hpp"
@@ -630,6 +631,212 @@ void checkDamengPlSqlFormatting() {
   assert(rb2.ok() && rb2.sql == rb.sql);
 }
 
+void checkRoutineMaxEmptyLines() {
+  // 1. Schema descriptor & config round-trip
+  bool found = false;
+  for (const auto &d : formatStyleSchema()) {
+    if (d.key == "RoutineMaxEmptyLines") {
+      assert(d.category == FormatOptionCategory::Routines);
+      assert(d.type == FormatOptionType::UInt);
+      assert(d.minVal == 0 && d.maxVal == 3);
+      found = true;
+    }
+  }
+  assert(found);
+  assert(FormatStyle{}.routineMaxEmptyLines == 0);
+  const auto parsed = parseFormatStyleConfig("RoutineMaxEmptyLines: 1", {}, true);
+  assert(parsed.style.routineMaxEmptyLines == 1);
+  assert(dumpFormatStyle(parsed.style).find("RoutineMaxEmptyLines: 1") != std::string::npos);
+  const auto fromJson = parseFormatStyleConfig(dumpFormatStyleJson(parsed.style), {}, true);
+  assert(fromJson.style.routineMaxEmptyLines == 1);
+
+  auto countBlankLines = [](const std::string &text) {
+    unsigned count = 0;
+    std::size_t pos = 0;
+    while ((pos = text.find("\n\n", pos)) != std::string::npos) {
+      ++count;
+      ++pos;
+    }
+    return count;
+  };
+
+  // 2. Dameng function with excessive blank lines + top-level statements after '/'
+  const std::string dmSql =
+      "CREATE OR REPLACE FUNCTION F_BLANK(p_id IN NUMBER) RETURN NUMBER AS\n"
+      "v_emp_name employees.employee_name%TYPE;\n\n\n"
+      "v_emp_sal employees.salary%TYPE;\n\n"
+      "v_emp_row employees%ROWTYPE;\n\n"
+      "BEGIN\n"
+      "FETCH c_emp INTO v_emp_row;\n\n"
+      "EXIT WHEN c_emp%NOTFOUND;\n\n"
+      "IF v_emp_sal < 0 THEN\n"
+      "RETURN -1;\n\n"
+      "END IF;\n\n"
+      "EXCEPTION\n"
+      "WHEN NO_DATA_FOUND THEN\n\n"
+      "RETURN 0;\n"
+      "END;\n/\n\n"
+      "SELECT 1 FROM dual;\n\n"
+      "SELECT 2 FROM dual;";
+  FormatOptions dmOpts;
+  dmOpts.language.extension = SqlExtension::Dameng;
+  dmOpts.bestEffortOnSyntaxError = true;
+
+  FormatStyle defStyle;
+  assert(defStyle.routineMaxEmptyLines == 0);
+  const auto dm0 = cst::formatSqlPreferred(Dialect::Oracle, dmSql, defStyle, dmOpts);
+  assert(dm0.ok());
+  const auto endSlash = dm0.sql.find("\n/");
+  assert(endSlash != std::string::npos);
+  const std::string dmBody0 = dm0.sql.substr(0, endSlash);
+  assert(dmBody0.find("\n\n") == std::string::npos);
+  // Top-level statements keep blankLinesBetweenStatements == 1
+  assert(dm0.sql.find("SELECT 1\nFROM dual;\n\nSELECT 2\nFROM dual;") != std::string::npos);
+  assert(cst::formatSqlPreferred(Dialect::Oracle, dm0.sql, defStyle, dmOpts).sql == dm0.sql);
+
+  FormatStyle oneStyle = parsed.style;
+  const auto dm1 = cst::formatSqlPreferred(Dialect::Oracle, dmSql, oneStyle, dmOpts);
+  assert(dm1.ok());
+  const auto endSlash1 = dm1.sql.find("\n/");
+  assert(endSlash1 != std::string::npos);
+  const std::string dmBody1 = dm1.sql.substr(0, endSlash1);
+  assert(dmBody1.find("employees.employee_name%TYPE;\n\nv_emp_sal") != std::string::npos);
+  assert(dmBody1.find("\n\n\n") == std::string::npos);
+  assert(cst::formatSqlPreferred(Dialect::Oracle, dm1.sql, oneStyle, dmOpts).sql == dm1.sql);
+
+  // 3. MySQL procedure & trigger
+  const std::string myProc =
+      "CREATE PROCEDURE p_blank()\nBEGIN\nSELECT 1;\n\n\nSELECT 2;\n\nSELECT 3;\nEND;";
+  const auto mp0 = cst::formatSqlPreferred(Dialect::MySQL, myProc, defStyle);
+  assert(mp0.ok() && mp0.sql.find("\n\n") == std::string::npos);
+  assert(cst::formatSqlPreferred(Dialect::MySQL, mp0.sql, defStyle).sql == mp0.sql);
+
+  const auto mp1 = cst::formatSqlPreferred(Dialect::MySQL, myProc, oneStyle);
+  assert(mp1.ok() && mp1.sql.find("\n\n") != std::string::npos &&
+         mp1.sql.find("\n\n\n") == std::string::npos);
+  assert(cst::formatSqlPreferred(Dialect::MySQL, mp1.sql, oneStyle).sql == mp1.sql);
+
+  const std::string myTrig =
+      "CREATE TRIGGER t_blank AFTER INSERT ON items FOR EACH ROW\n"
+      "BEGIN\nINSERT INTO log_a VALUES (1);\n\n\nINSERT INTO log_b VALUES (2);\nEND;";
+  const auto mt0 = cst::formatSqlPreferred(Dialect::MySQL, myTrig, defStyle);
+  assert(mt0.ok() && mt0.sql.find("\n\n") == std::string::npos);
+  assert(cst::formatSqlPreferred(Dialect::MySQL, mt0.sql, defStyle).sql == mt0.sql);
+
+  const auto mt1 = cst::formatSqlPreferred(Dialect::MySQL, myTrig, oneStyle);
+  assert(mt1.ok() && mt1.sql.find("\n\n") != std::string::npos &&
+         mt1.sql.find("\n\n\n") == std::string::npos);
+  assert(cst::formatSqlPreferred(Dialect::MySQL, mt1.sql, oneStyle).sql == mt1.sql);
+
+  // 4. PostgreSQL $$ SQL and PL/pgSQL routine bodies
+  const std::string pgSqlFunc =
+      "CREATE FUNCTION f_sql_blank() RETURNS int LANGUAGE sql AS $$\n"
+      "SELECT 1;\n\n\nSELECT 2;\n$$;";
+  const auto ps0 = cst::formatSqlPreferred(Dialect::PostgreSQL, pgSqlFunc, defStyle);
+  assert(ps0.ok() && countBlankLines(ps0.sql) == 0);
+  assert(cst::formatSqlPreferred(Dialect::PostgreSQL, ps0.sql, defStyle).sql == ps0.sql);
+
+  const auto ps1 = cst::formatSqlPreferred(Dialect::PostgreSQL, pgSqlFunc, oneStyle);
+  assert(ps1.ok() && countBlankLines(ps1.sql) == 1 &&
+         ps1.sql.find("\n\n\n") == std::string::npos);
+  assert(cst::formatSqlPreferred(Dialect::PostgreSQL, ps1.sql, oneStyle).sql == ps1.sql);
+
+  const std::string pgPlFunc =
+      "CREATE FUNCTION f_pl_blank() RETURNS int LANGUAGE plpgsql AS $$\n"
+      "BEGIN\nPERFORM 1;\n\n\nPERFORM 2;\n\nRETURN 1;\nEND;\n$$;";
+  const auto pp0 = cst::formatSqlPreferred(Dialect::PostgreSQL, pgPlFunc, defStyle);
+  assert(pp0.ok() && countBlankLines(pp0.sql) == 0);
+  assert(cst::formatSqlPreferred(Dialect::PostgreSQL, pp0.sql, defStyle).sql == pp0.sql);
+
+  const auto pp1 = cst::formatSqlPreferred(Dialect::PostgreSQL, pgPlFunc, oneStyle);
+  assert(pp1.ok() && countBlankLines(pp1.sql) >= 1 &&
+         pp1.sql.find("\n\n\n") == std::string::npos);
+  assert(cst::formatSqlPreferred(Dialect::PostgreSQL, pp1.sql, oneStyle).sql == pp1.sql);
+}
+
+void checkShortFunctionCallsAndComplexCteWindowFormatting() {
+  // 1. Short function calls stay inline on long Dameng PL/SQL lines (Tier 2)
+  const std::string dmShortFn =
+      "CREATE OR REPLACE FUNCTION F_AUDIT(p_dept_id IN VARCHAR2, p_mode IN VARCHAR2) RETURN VARCHAR2 AS\n"
+      "v_dept_name VARCHAR2(100);\n"
+      "v_emp_count NUMBER := 0;\n"
+      "v_avg_sal NUMBER := 0;\n"
+      "v_below_cnt NUMBER := 0;\n"
+      "v_above_cnt NUMBER := 0;\n"
+      "v_hist_avg NUMBER;\n"
+      "v_report CLOB := '';\n"
+      "e_bad_threshold EXCEPTION;\n"
+      "BEGIN\n"
+      "IF p_mode IS NULL THEN\n"
+      "RAISE e_bad_threshold;\n"
+      "END IF;\n"
+      "v_report := 'DEPT=' || v_dept_name || '|MODE=' || p_mode || '|CNT=' || v_emp_count || '|AVG=' || ROUND(v_avg_sal, 2) || '|BELOW=' || v_below_cnt || '|ABOVE=' || v_above_cnt || '|HIST=' || NVL(TO_CHAR(v_hist_avg), 'NULL') || '|' || v_report;\n"
+      "RETURN v_report;\n"
+      "END;\n/";
+  FormatOptions dmOpts;
+  dmOpts.language.extension = SqlExtension::Dameng;
+  dmOpts.bestEffortOnSyntaxError = true;
+  for (const auto *preset : {"Readable", "Navicat", "DataGrip"}) {
+    const FormatStyle st = formatPreset(preset);
+    const auto r1 = cst::formatSqlPreferred(Dialect::Oracle, dmShortFn, st, dmOpts);
+    assert(r1.ok());
+    assert(r1.sql.find("ROUND(v_avg_sal, 2)") != std::string::npos);
+    assert(r1.sql.find("NVL(TO_CHAR(v_hist_avg), 'NULL')") != std::string::npos);
+    assert(r1.sql.find("ROUND(\n") == std::string::npos);
+    const auto r2 = cst::formatSqlPreferred(Dialect::Oracle, r1.sql, st, dmOpts);
+    assert(r2.ok() && r2.sql == r1.sql);
+  }
+
+  // 2. Oracle/Dameng named RAISE <exception_name>; compiles cleanly
+  const std::string raiseFn =
+      "CREATE OR REPLACE FUNCTION F_RAISE(p_x IN NUMBER) RETURN NUMBER AS\n"
+      "e_bad_threshold EXCEPTION;\n"
+      "BEGIN\n"
+      "IF p_x < 0 THEN\n"
+      "RAISE e_bad_threshold;\n"
+      "END IF;\n"
+      "RETURN p_x;\n"
+      "END;";
+  const auto rc = compileRoutine(Dialect::Oracle, raiseFn, dmOpts.language);
+  if (!rc.ok()) {
+    std::cerr << "Named RAISE failed to compile:\n";
+    for (const auto &d : rc.diagnostics) std::cerr << "  " << d.message << "\n";
+    assert(false);
+  }
+
+  // 3. Complex CTE + CONNECT BY + OVER window functions (Tier 1)
+  const std::string cteSql =
+      "WITH dept_tree AS (SELECT department_id, department_name, parent_id, LEVEL AS lvl, "
+      "SYS_CONNECT_BY_PATH(department_name, '/') AS path, CONNECT_BY_ROOT department_name AS root_name, "
+      "CONNECT_BY_ISLEAF AS is_leaf FROM departments START WITH parent_id IS NULL "
+      "CONNECT BY PRIOR department_id = parent_id), "
+      "emp_stats AS (SELECT e.employee_id, e.employee_name, e.department_id, e.salary, "
+      "ROW_NUMBER() OVER (PARTITION BY e.department_id ORDER BY e.salary DESC) AS rn, "
+      "RANK() OVER (PARTITION BY e.department_id ORDER BY e.salary DESC) AS rk, "
+      "ROUND(e.salary / NULLIF(SUM(e.salary) OVER (PARTITION BY e.department_id), 0) * 100, 2) AS pct_of_dept "
+      "FROM employees e) "
+      "SELECT * FROM emp_stats JOIN dept_tree ON emp_stats.department_id = dept_tree.department_id;";
+  for (const auto *preset : {"Readable", "Navicat", "DataGrip"}) {
+    const FormatStyle st = formatPreset(preset);
+    const auto r1 = cst::formatSqlPreferred(Dialect::Oracle, cteSql, st, dmOpts);
+    assert(r1.ok());
+    if (r1.sql.find("SYS_CONNECT_BY_PATH(department_name, '/')") == std::string::npos ||
+        r1.sql.find("ORDER BY e.salary DESC)") == std::string::npos ||
+        r1.sql.find("\n  START WITH ") == std::string::npos && r1.sql.find("\n    START WITH ") == std::string::npos ||
+        r1.sql.find("\n  CONNECT BY ") == std::string::npos && r1.sql.find("\n    CONNECT BY ") == std::string::npos ||
+        r1.sql.find("),\nemp_stats AS (") == std::string::npos) {
+      std::cerr << "CTE format issue for preset " << preset << ":\n" << r1.sql << "\n";
+      assert(false);
+    }
+    const auto r2 = cst::formatSqlPreferred(Dialect::Oracle, r1.sql, st, dmOpts);
+    if (!r2.ok() || r2.sql != r1.sql) {
+      std::cerr << "CTE not idempotent for preset " << preset << ":\n--- R1 ---\n"
+                << r1.sql << "\n--- R2 ---\n" << r2.sql << "\n";
+      assert(false);
+    }
+  }
+}
+
 } // namespace
 
 int main() {
@@ -641,6 +848,8 @@ int main() {
   checkBestEffortMalformedSql();
   checkPhase2SemanticLayoutAndEditorConfig();
   checkDamengPlSqlFormatting();
+  checkRoutineMaxEmptyLines();
+  checkShortFunctionCallsAndComplexCteWindowFormatting();
   std::cout << "formatter_styles_test: all checks passed\n";
   return 0;
 }

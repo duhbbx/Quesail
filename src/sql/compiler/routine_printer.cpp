@@ -1875,19 +1875,15 @@ class RoutineEmitter {
     case ProceduralKind::PostgresDiagnosticValue:
       fail(n.origin, "diagnostic expression is emitted by its enclosing PostgreSQL statement");
     case ProceduralKind::Rethrow:
-      if (mssql()) sqlServerThrow("THROW");
+      if (!n.conditions.empty()) {
+        if (dialectRoutineTraits(target).isOracleEngine) line("RAISE " + qualified(n.conditions.front().name) + ";");
+        else fail(n.origin, "named RAISE requires an Oracle/PLSQL target");
+      } else if (mssql()) sqlServerThrow("THROW");
       else line("RAISE;");
       break;
     case ProceduralKind::TsqlTryCatch:
-      line("BEGIN TRY");
-      ++indent;
-      children(n.children);
-      --indent;
-      line("END TRY");
-      line("BEGIN CATCH");
-      ++indent;
-      children(n.otherwise);
-      --indent;
+      line("BEGIN TRY"); ++indent; children(n.children); --indent;
+      line("END TRY"); line("BEGIN CATCH"); ++indent; children(n.otherwise); --indent;
       line("END CATCH;");
       break;
     case ProceduralKind::TsqlThrow: {

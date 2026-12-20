@@ -835,7 +835,8 @@ void applyDeclareVariableAlignment(std::vector<std::string> &lines) {
 
 std::string applyPostLayoutTransforms(std::string formatted,
                                       const compiler::FormatStyle &style,
-                                      std::string_view eol) {
+                                      std::string_view eol,
+                                      bool insideRoutine) {
   if (formatted.empty())
     return formatted;
   const bool needRiver = style.clauseAlignment == compiler::ClauseAlignment::RiverRight &&
@@ -853,7 +854,8 @@ std::string applyPostLayoutTransforms(std::string formatted,
 
   auto lines = splitLines(formatted, eol);
   if (needBlankClamp)
-    clampMaxEmptyLines(lines, style.maxEmptyLines);
+    clampMaxEmptyLines(lines, insideRoutine ? style.routineMaxEmptyLines
+                                            : style.maxEmptyLines);
   if (needDeclare)
     applyDeclareVariableAlignment(lines);
   if (needDdl)
