@@ -1200,6 +1200,7 @@
     "格式化 DDL": "Formatear DDL",
     "格式化 JSON": "Formatear JSON",
     "格式化 SQL": "Formatear SQL",
+    "格式化当前语句": "Formatear sentencia actual",
     "桶排序规则": "Orden de cubos",
     "桶键格式化": "Formato de clave",
     "检查未完成（上限）": "Comprobación incompleta (límite)",

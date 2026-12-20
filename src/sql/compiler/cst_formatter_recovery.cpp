@@ -1,4 +1,5 @@
 #include "cst_formatter_recovery.hpp"
+#include "cst_formatter_tokens.hpp"
 #include "cst_formatter_postprocess.hpp"
 #include <algorithm>
 #include <cctype>
@@ -30,12 +31,7 @@ struct RecToken {
   std::size_t rawEnd = 0;
 };
 
-std::string upperAscii(std::string_view s) {
-  std::string out(s);
-  for (char &c : out)
-    c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-  return out;
-}
+std::string upperAscii(std::string_view s) { return fmt_tokens::upperAscii(s); }
 
 bool isWordStart(unsigned char c) {
   return std::isalpha(c) || c == '_' || c >= 0x80;
@@ -93,54 +89,8 @@ std::size_t matchTemplateEnd(std::string_view s, std::size_t pos) {
   return depth == 0 ? j : 0;
 }
 
-bool isSqlKeywordUpper(std::string_view up) {
-  static const std::unordered_set<std::string_view> kKw{
-      "ADD", "ALL", "ALTER", "AND", "ANY", "AS", "ASC", "BEGIN", "BETWEEN", "BY",
-      "CALL", "CASCADE", "CASE", "CAST", "CHECK", "CLOSE", "COALESCE", "COLLATE",
-      "COLUMN", "COMMIT", "CONSTRAINT", "CREATE", "CROSS", "CURRENT", "CURSOR",
-      "DATABASE", "DECLARE", "DEFAULT", "DELETE", "DESC", "DISTINCT", "DO", "DROP",
-      "ELSE", "ELSIF", "END", "ENGINE", "ESCAPE", "EXCEPT", "EXCEPTION", "EXEC",
-      "EXECUTE", "EXISTS", "EXPLAIN", "FALSE", "FETCH", "FILTER", "FIRST", "FOR",
-      "FOREIGN", "FROM", "FULL", "FUNCTION", "GLOBAL", "GRANT", "GROUP", "HAVING",
-      "IF", "ILIKE", "IMMEDIATE", "IN", "INDEX", "INNER", "INSERT", "INTERSECT",
-      "INTO", "IS", "JOIN", "KEY", "LAST", "LATERAL", "LEFT", "LIKE", "LIMIT",
-      "LOCAL", "LOOP", "MATCHED", "MATERIALIZED", "MERGE", "NATURAL", "NEXT", "NOT",
-      "NULL", "NULLIF", "NULLS", "OFFSET", "ON", "ONLY", "OPEN", "OR", "ORDER",
-      "OUTER", "OUTPUT", "OVER", "PARTITION", "PERCENT", "PRIMARY", "PROCEDURE",
-      "QUALIFY", "RAISE", "RANGE", "RECURSIVE", "REFERENCES", "REPLACE", "RETURNING",
-      "RETURNS", "RIGHT", "ROLLBACK", "ROW", "ROWS", "SCHEMA", "SELECT", "SEQUENCE",
-      "SET", "SHOW", "SOME", "START", "TABLE", "TABLESPACE", "TEMP", "TEMPORARY",
-      "THEN", "TOP", "TRUNCATE", "TRUE", "TRY", "UNBOUNDED", "UNION", "UNIQUE",
-      "UPDATE", "USE", "USING", "VALUES", "VIEW", "WHEN", "WHERE", "WHILE", "WINDOW",
-      "WITH", "WITHOUT"};
-  return kKw.count(up) != 0;
-}
-
-bool isSqlTypeUpper(std::string_view up) {
-  static const std::unordered_set<std::string_view> kTypes{
-      "BIGINT", "BINARY", "BIT", "BLOB", "BOOLEAN", "BYTEA", "CHAR", "CHARACTER",
-      "CLOB", "DATE", "DATETIME", "DATETIME2", "DECIMAL", "DEC", "DOUBLE", "ENUM",
-      "FLOAT", "INT", "INT2", "INT4", "INT8", "INTEGER", "INTERVAL", "JSON", "JSONB",
-      "MEDIUMINT", "NCHAR", "NUMBER", "NUMERIC", "NVARCHAR", "NVARCHAR2", "RAW",
-      "REAL", "SMALLINT", "STRING", "TEXT", "TIME", "TIMESTAMP", "TIMESTAMPTZ",
-      "TINYINT", "VARBINARY", "VARCHAR", "VARCHAR2", "VECTOR"};
-  return kTypes.count(up) != 0;
-}
-
-bool isExprParenPrefixUpper(std::string_view up) {
-  return up == "SELECT" || up == "WHERE" || up == "AND" || up == "OR" ||
-         up == "NOT" || up == "IN" || up == "EXISTS" || up == "VALUES" ||
-         up == "ON" || up == "USING" || up == "AS" || up == "WHEN" ||
-         up == "THEN" || up == "ELSE" || up == "OVER" || up == "FROM" ||
-         up == "JOIN" || up == "HAVING" || up == "RETURNING";
-}
-
-bool isBinaryOp(std::string_view s) {
-  return s == "=" || s == "<>" || s == "!=" || s == "<" || s == "<=" ||
-         s == ">" || s == ">=" || s == "+" || s == "-" || s == "/" ||
-         s == "%" || s == "||" || s == ":=" || s == "=>" || s == "~" ||
-         s == "!~" || s == "~*" || s == "!~*" || s == "->>" || s == "->";
-}
+bool isSqlKeywordUpper(std::string_view up) { return fmt_tokens::isSqlKeywordUpper(up); }
+bool isSqlTypeUpper(std::string_view up) { return fmt_tokens::isSqlTypeKeywordUpper(up); }
 
 bool looksLikeUnclosedQuoteBleed(std::string_view src,
                                  std::size_t start,
@@ -479,27 +429,8 @@ std::string formatWordCase(const std::vector<RecToken> &toks,
                            std::size_t idx,
                            const compiler::FormatStyle &style) {
   const auto &t = toks[idx];
-  const bool isKw = isSqlKeywordUpper(t.upper);
-  const bool isTy = isSqlTypeUpper(t.upper);
   const bool followedByParen = idx + 1 < toks.size() && toks[idx + 1].text == "(";
-  if (followedByParen && !isTy && !isExprParenPrefixUpper(t.upper) &&
-      (!isKw || t.upper == "COUNT" || t.upper == "COALESCE" || t.upper == "NULLIF" ||
-       t.upper == "CAST" || t.upper == "EXTRACT" || t.upper == "REPLACE" ||
-       t.upper == "LEFT" || t.upper == "RIGHT" || t.upper == "IF" || t.upper == "CHAR")) {
-    const auto fc = style.functionCase != compiler::KeywordCase::Preserve
-                        ? style.functionCase
-                        : (isKw ? style.keywordCase : compiler::KeywordCase::Preserve);
-    if (fc != compiler::KeywordCase::Preserve) return fmt_post::applyKeywordCase(t.text, fc);
-    return isKw ? t.text : fmt_post::applyKeywordCase(t.text, style.identifierCase);
-  }
-  if (isTy) {
-    const auto dc = style.dataTypeCase != compiler::KeywordCase::Preserve
-                        ? style.dataTypeCase
-                        : (isKw ? style.keywordCase : compiler::KeywordCase::Preserve);
-    return fmt_post::applyKeywordCase(t.text, dc);
-  }
-  if (isKw) return fmt_post::applyKeywordCase(t.text, style.keywordCase);
-  return fmt_post::applyKeywordCase(t.text, style.identifierCase);
+  return fmt_tokens::formatWordCase(t.text, t.upper, followedByParen, false, style);
 }
 
 std::string makeIndent(int spaces, const compiler::FormatStyle &style) {
@@ -510,12 +441,6 @@ std::string makeIndent(int spaces, const compiler::FormatStyle &style) {
            std::string(static_cast<std::size_t>(spaces % tw), ' ');
   }
   return std::string(static_cast<std::size_t>(spaces), ' ');
-}
-
-bool isPlSqlPercentAttribute(std::string_view up) {
-  return up == "TYPE" || up == "ROWTYPE" || up == "NOTFOUND" || up == "FOUND" ||
-         up == "ISOPEN" || up == "ROWCOUNT" || up == "BULK_ROWCOUNT" ||
-         up == "BULK_EXCEPTIONS";
 }
 
 bool isUnarySign(const std::vector<RecToken> &toks, std::size_t idx) {
@@ -544,57 +469,35 @@ bool needsSpace(const std::vector<RecToken> &toks,
   const auto &p = toks[prevIdx];
   const auto &c = toks[curIdx];
   if (p.kind == RecKind::LineComment) return false;
-  if (c.text == ";" || c.text == "," || c.text == ".") return false;
-  if (p.text == "." || p.text == "::" || c.text == "::") return false;
-  if (p.kind == RecKind::Word && c.kind == RecKind::String &&
-      p.rawEnd == c.rawStart && p.upper.size() == 1 &&
-      (p.upper[0] == 'X' || p.upper[0] == 'B' || p.upper[0] == 'N' ||
-       p.upper[0] == 'E' || p.upper[0] == 'Q'))
-    return false;
-  if (c.text == "%" && curIdx + 1 < toks.size() &&
-      toks[curIdx + 1].kind == RecKind::Word &&
-      isPlSqlPercentAttribute(toks[curIdx + 1].upper))
-    return false;
-  if (p.text == "%" && c.kind == RecKind::Word && isPlSqlPercentAttribute(c.upper))
-    return false;
-  // Keep ${schema}.table and table.#{col} glued across dot naturally (handled above),
-  // and never put spaces inside template tokens (they are atomic).
-  if (p.text == "(" || p.text == "[" || p.text == "{")
-    return style.spacesInParentheses && c.text != ")" && c.text != "]" && c.text != "}";
-  if (c.text == ")" || c.text == "]" || c.text == "}")
-    return style.spacesInParentheses && p.text != "(" && p.text != "[" && p.text != "{";
-  if (c.text == "(") {
-    if (p.kind == RecKind::Word) {
-      if (isExprParenPrefixUpper(p.upper)) return true;
-      if (isSqlTypeUpper(p.upper)) return false;
-      return style.spaceBeforeFunctionParen;
+  auto toAtom = [](const RecToken &t) -> fmt_tokens::TokenAtom {
+    fmt_tokens::AtomKind ak = fmt_tokens::AtomKind::Other;
+    switch (t.kind) {
+    case RecKind::Word: ak = fmt_tokens::AtomKind::Word; break;
+    case RecKind::QuotedIdent: ak = fmt_tokens::AtomKind::QuotedIdent; break;
+    case RecKind::String: ak = fmt_tokens::AtomKind::String; break;
+    case RecKind::Number: ak = fmt_tokens::AtomKind::Number; break;
+    case RecKind::Symbol:
+      ak = (t.text == ";") ? fmt_tokens::AtomKind::Semicolon : fmt_tokens::AtomKind::Symbol;
+      break;
+    case RecKind::Template: ak = fmt_tokens::AtomKind::Template; break;
+    default: ak = fmt_tokens::AtomKind::Other; break;
     }
-    if (p.kind == RecKind::QuotedIdent) return style.spaceBeforeFunctionParen;
-    if (p.text == ",") return style.spaceAfterComma;
-    if (p.text == ")" || p.text == "]") return true;
-    if (isBinaryOp(p.text)) return style.spacesAroundOperators;
-    return false;
+    return {ak, t.text, t.upper};
+  };
+  const auto prevAtom = toAtom(p);
+  const auto curAtom = toAtom(c);
+  fmt_tokens::TokenAtom nextAtom;
+  const fmt_tokens::TokenAtom *nextPtr = nullptr;
+  if (curIdx + 1 < toks.size()) {
+    nextAtom = toAtom(toks[curIdx + 1]);
+    nextPtr = &nextAtom;
   }
-  if (p.text == ",") return style.spaceAfterComma;
-  if (c.text == "*") {
-    if (p.text == "(") return false;
-    if (p.kind == RecKind::Word && isSqlKeywordUpper(p.upper) &&
-        p.upper != "NULL" && p.upper != "TRUE" && p.upper != "FALSE" && p.upper != "END")
-      return true;
-    if (p.kind == RecKind::Number || p.kind == RecKind::QuotedIdent ||
-        p.kind == RecKind::Word || p.text == ")")
-      return style.spacesAroundOperators;
-    return true;
-  }
-  if (p.text == "*") return true;
-  if (isUnarySign(toks, curIdx)) {
-    if (p.text == "(" || p.text == "[" || p.text == "{") return style.spacesInParentheses;
-    if (p.text == ",") return style.spaceAfterComma;
-    return true;
-  }
-  if ((p.text == "-" || p.text == "+") && isUnarySign(toks, prevIdx)) return false;
-  if (isBinaryOp(c.text) || isBinaryOp(p.text)) return style.spacesAroundOperators;
-  return true;
+  return fmt_tokens::needsSpaceBetweenAtoms(
+      prevAtom, curAtom, nextPtr,
+      isUnarySign(toks, prevIdx),
+      isUnarySign(toks, curIdx),
+      p.rawEnd == c.rawStart,
+      style);
 }
 
 bool isJoinLead(const std::vector<RecToken> &toks, std::size_t i) {
@@ -651,12 +554,6 @@ bool isDirectiveOn(std::string_view cmt) {
 }
 
 } // namespace
-
-bool hasUnterminatedLexicalConstruct(std::string_view text) {
-  bool hadErr = false;
-  (void)resilientScan(text, hadErr);
-  return hadErr;
-}
 
 std::vector<LexicalSegment> splitAroundMalformedLexLines(std::string_view source) {
   if (source.empty()) return {};
@@ -779,12 +676,13 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
 
   const int iw = static_cast<int>(std::clamp<unsigned>(style.indentWidth, 1, 16));
   const int ciw = static_cast<int>(std::clamp<unsigned>(style.continuationIndentWidth, 0, 16));
-  const unsigned blankStmts = std::min<unsigned>(style.blankLinesBetweenStatements, 2);
+  const unsigned blankStmts = std::min<unsigned>(style.blankLinesBetweenStatements, 3);
 
   std::string out;
   out.reserve(source.size() + 64);
   bool atLineStart = true;
   bool forceBreakNext = false;
+  bool pendingStmtGap = false;
   int forceBreakIndent = 0;
   int parenDepth = 0;
   int typeModDepth = -1;
@@ -834,12 +732,18 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
         if (isDirectiveOff(tok.text)) fmtEnabled = false;
         else if (isDirectiveOn(tok.text)) fmtEnabled = true;
       }
-      if (tok.hasNewlineBefore && !atLineStart) {
-        if (lastEmitIdx < tokens.size() && tokens[lastEmitIdx].kind == RecKind::MalformedLine &&
-            !(inRoutine || inDeclare || blockDepth > 0 || inException)) {
+      if (tok.hasNewlineBefore) {
+        const bool inProcNow = inRoutine || inDeclare || blockDepth > 0 || inException;
+        if (pendingStmtGap && !inProcNow) {
+          if (!atLineStart) {
+            out.append(eol);
+            atLineStart = true;
+          }
           for (unsigned b = 0; b < blankStmts; ++b) out.append(eol);
+          pendingStmtGap = false;
+        } else if (!atLineStart) {
+          emitLine(inProcNow ? curProcIndent() : 0);
         }
-        emitLine(inRoutine || inDeclare || blockDepth > 0 || inException ? curProcIndent() : 0);
       } else if (!atLineStart) {
         out.push_back(' ');
       }
@@ -879,6 +783,8 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
       lastEmitIdx = i;
       forceBreakNext = true;
       forceBreakIndent = 0;
+      if (!(inRoutine || inDeclare || blockDepth > 0 || inException))
+        pendingStmtGap = true;
       continue;
     }
     if (!fmtEnabled) {
@@ -952,7 +858,31 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
         ((isCreateTable && style.ddlColumns == compiler::ListLayout::Vertical && parenDepth == 1) ||
          (!isCreateTable && !inProc && style.selectList == compiler::ListLayout::Vertical && parenDepth == 0));
 
-    if (forceBreakNext) {
+    bool handledGap = false;
+    const bool isStandaloneSlash =
+        tok.text == "/" && !inProc && parenDepth == 0 && (atLineStart || tok.hasNewlineBefore);
+    if (pendingStmtGap && !inProc) {
+      if (tok.text == ";") {
+        // Keep consecutive empty semicolons compact.
+      } else if (isStandaloneSlash) {
+        if (!atLineStart) emitLine(0);
+        forceBreakNext = false;
+        handledGap = true;
+      } else {
+        if (!atLineStart) {
+          out.append(eol);
+          atLineStart = true;
+        }
+        for (unsigned b = 0; b < blankStmts; ++b) out.append(eol);
+        pendingStmtGap = false;
+        forceBreakNext = false;
+        handledGap = true;
+      }
+    }
+
+    if (handledGap) {
+      doBreak = false;
+    } else if (forceBreakNext) {
       doBreak = true;
       ind = forceBreakIndent;
     } else if (afterSemi && inProc) {
@@ -969,10 +899,6 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
         out.append(makeIndent(ind, style));
         doBreak = false;
       }
-    } else if (afterSemi && !atLineStart) {
-      for (unsigned b = 0; b < blankStmts; ++b) out.append(eol);
-      doBreak = true;
-      ind = 0;
     } else if (isRoutineBodyKw) {
       doBreak = !atLineStart;
       ind = 0;
@@ -1034,10 +960,6 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
     if (doBreak) {
       if (atLineStart) out.append(makeIndent(ind, style));
       else {
-        if (lastEmitIdx < tokens.size() && tokens[lastEmitIdx].kind == RecKind::MalformedLine &&
-            !inProc) {
-          for (unsigned b = 0; b < blankStmts; ++b) out.append(eol);
-        }
         emitLine(ind);
       }
     } else if (atLineStart && inProc && !isEndWord && up != "BEGIN" && up != "EXCEPTION" &&
@@ -1143,14 +1065,19 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
       if (blockDepth == 0 && !inDeclare && !inException) {
         inRoutine = false;
         routineBodyOpened = false;
+        pendingStmtGap = true;
       }
+    } else if (isStandaloneSlash) {
+      pendingStmtGap = true;
     }
   }
 
   while (!out.empty() && (out.back() == '\n' || out.back() == '\r'))
     out.pop_back();
   if (!sawOpaqueTail) {
-    out = fmt_post::applyPostLayoutTransforms(std::move(out), style, eol);
+    compiler::FormatStyle postStyle = style;
+    postStyle.maxEmptyLines = std::max(style.maxEmptyLines, style.blankLinesBetweenStatements);
+    out = fmt_post::applyPostLayoutTransforms(std::move(out), postStyle, eol);
   }
   if (style.finalNewline && !out.empty())
     out.append(eol);

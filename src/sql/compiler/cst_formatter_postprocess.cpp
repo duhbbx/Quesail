@@ -1,4 +1,5 @@
 #include "cst_formatter_postprocess.hpp"
+#include "cst_formatter_tokens.hpp"
 #include "parser.hpp"
 #include <algorithm>
 #include <cctype>
@@ -7,19 +8,8 @@
 namespace quesail::sql::cst::fmt_post {
 namespace {
 
-std::string upperAscii(std::string_view s) {
-  std::string out(s);
-  for (char &c : out)
-    c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-  return out;
-}
-
-std::string lowerAscii(std::string_view s) {
-  std::string out(s);
-  for (char &c : out)
-    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return out;
-}
+using fmt_tokens::lowerAscii;
+using fmt_tokens::upperAscii;
 
 std::size_t trimRightPos(std::string_view s) {
   std::size_t end = s.size();

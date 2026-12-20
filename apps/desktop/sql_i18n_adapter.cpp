@@ -207,6 +207,14 @@ QString localizeSqlLintMessage(const QString &ruleId, const QString &rawMessage)
        "过程体中的 SELECT INTO 未见 EXCEPTION/NO_DATA_FOUND 异常处理分支。"},
       {QStringLiteral("lint.proc_commit_in_loop"),
        "在循环体内执行 COMMIT，可能破坏事务原子性或引发快照过旧/游标失效。"},
+      {QStringLiteral("lint.left_join_right_filter"),
+       "WHERE 对 LEFT JOIN 右表使用了排空过滤条件，可能导致外连接退化为内连接。"},
+      {QStringLiteral("lint.where_aggregate_function"),
+       "WHERE 子句中不能直接使用聚合函数（如 COUNT/SUM/AVG/MIN/MAX），请改用 HAVING。"},
+      {QStringLiteral("lint.cross_join_with_on"),
+       "CROSS JOIN 不应包含 ON 连接条件，请改用 INNER JOIN。"},
+      {QStringLiteral("lint.fullwidth_punctuation"),
+       "检测到字符串或注释之外存在全角标点符号，建议替换为英文半角标点。"},
   };
   if (const auto it = kRuleMessages.constFind(ruleId.trimmed()); it != kRuleMessages.constEnd())
     return quesail::trText(QString::fromUtf8(it.value()));
@@ -217,6 +225,10 @@ QString localizeSqlQuickFixTitle(const QString &fixId, const QString &rawTitle) 
   const QString id = fixId.trimmed();
   if (id == QLatin1String("fix.replace_fullwidth_punctuation"))
     return quesail::trText(QStringLiteral("替换为英文半角标点"));
+  if (id == QLatin1String("fix.cross_join_to_inner_join"))
+    return quesail::trText(QStringLiteral("将 CROSS JOIN 改为 INNER JOIN"));
+  if (id == QLatin1String("fix.left_join_to_inner_join"))
+    return quesail::trText(QStringLiteral("将 LEFT JOIN 改为 INNER JOIN"));
   if (id == QLatin1String("fix.did_you_mean")) {
     const QString quoted = extractFirstSingleQuoted(rawTitle);
     if (!quoted.isEmpty())

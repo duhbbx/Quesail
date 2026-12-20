@@ -104,14 +104,14 @@ target_link_libraries(quesail_sql_frontend INTERFACE quesail_sql_sema)
 # IDE tooling layer placed strictly above quesail_sql_ir so completion, quick-fix,
 # refactoring, and formatters can legally reuse Rex/IR utilities without cycles.
 add_library(quesail_sql_ide ${_quesail_sql_frontend_type}
-    completion.cpp completion_clauses.cpp completion_dialects.cpp completion_ddl.cpp completion_cst_providers.cpp
+    completion.cpp completion_recovery_scopes.cpp completion_clauses.cpp completion_dialects.cpp completion_ddl.cpp completion_cst_providers.cpp
     completion_dialect_tables.cpp completion_provider_columns.cpp completion_provider_scope_symbols.cpp
     completion_provider_olap_dialects.cpp completion_provider_query_grammar.cpp completion_provider_enterprise_dialects.cpp
     completion_provider_ddl_table.cpp completion_provider_ddl_admin.cpp
     completion_provider_registry.cpp completion_builtin_providers.cpp completion_provider_expected_type.cpp
     scope_resolver.cpp outline.cpp outline_procedural.cpp signature_help.cpp symbol_info.cpp symbol_graph.cpp
     quick_fix.cpp workspace_index.cpp workspace_index_parallel.cpp refactoring_migration.cpp refactoring_engine.cpp refactoring_query_transforms.cpp
-    format_style.cpp format_style_config.cpp cst_formatter_doc.cpp cst_formatter.cpp cst_formatter_postprocess.cpp cst_formatter_recovery.cpp cst_formatter_layout.cpp cst_formatter_driver.cpp cst_editor.cpp
+    format_style.cpp format_style_config.cpp cst_formatter_tokens.cpp cst_formatter_doc.cpp cst_formatter_tree.cpp cst_formatter.cpp cst_formatter_postprocess.cpp cst_formatter_recovery.cpp cst_formatter_layout.cpp cst_formatter_driver.cpp cst_editor.cpp
 )
 target_include_directories(quesail_sql_ide PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../include"

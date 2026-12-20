@@ -203,10 +203,17 @@ func (c *Client) Lint(req LintRequest) (*LintResponse, error) {
 
 // FormatRequest formats SQL through the lossless CST formatter.
 type FormatRequest struct {
-	Dialect string `json:"dialect"`
-	SQL     string `json:"sql"`
-	Preset  string `json:"preset,omitempty"`
-	Style   string `json:"style,omitempty"`
+	Dialect                     string `json:"dialect"`
+	SQL                         string `json:"sql"`
+	Preset                      string `json:"preset,omitempty"`
+	Style                       string `json:"style,omitempty"`
+	BlankLinesBetweenStatements *int   `json:"blankLinesBetweenStatements,omitempty"`
+	RoutineMaxEmptyLines        *int   `json:"routineMaxEmptyLines,omitempty"`
+	IndentWidth                 *int   `json:"indentWidth,omitempty"`
+	KeywordCase                 string `json:"keywordCase,omitempty"`
+	CommaPosition               string `json:"commaPosition,omitempty"`
+	Cursor                      *int   `json:"cursor,omitempty"`
+	Range                       *Range `json:"range,omitempty"`
 }
 
 // FormatResponse is returned by Format.

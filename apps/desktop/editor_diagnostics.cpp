@@ -775,7 +775,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
                            const std::string &compSql,
                            std::size_t spanBegin,
                            const quesail::MetadataCatalog *cat) {
-      if (!staticLint || options.shouldStop() || !comp.syntaxValid)
+      if (!staticLint || options.shouldStop())
         return;
       const auto lintOpts = buildLintOptions();
       appendLintDiagnostics(
@@ -819,6 +819,8 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         for (auto &qf : cachedScript.quickFixes)
           rawFixes.emplace_back(0, std::move(qf));
         appendLintDiagnostics(std::move(cachedScript.diagnostics), 0);
+      } else if (c) {
+        collectLint(*c, source, 0, nullptr);
       }
     }
     if (!handledByIsolated && !usesScriptContext() && usableCatalog) {

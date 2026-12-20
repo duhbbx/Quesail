@@ -182,6 +182,10 @@ void SqlFormattingSettingsPanel::loadFromSettings(const ApplicationSettings &set
     const QSignalBlocker blocker(discoverProjectCheck);
     discoverProjectCheck->setChecked(settings.discoverProjectFormatConfig);
   }
+  if (formatOnSaveCheck) {
+    const QSignalBlocker blocker(formatOnSaveCheck);
+    formatOnSaveCheck->setChecked(settings.formatSqlOnSave);
+  }
   rebuildPresetSelect(presetSelect, customProfiles, activePreset);
   updateDeleteButton(this);
   suppressSignals = false;
@@ -196,6 +200,8 @@ void SqlFormattingSettingsPanel::commitToSettings(ApplicationSettings &settings)
   settings.activeFormatPreset = activePreset.isEmpty() ? QStringLiteral("Readable") : activePreset;
   if (discoverProjectCheck)
     settings.discoverProjectFormatConfig = discoverProjectCheck->isChecked();
+  if (formatOnSaveCheck)
+    settings.formatSqlOnSave = formatOnSaveCheck->isChecked();
 }
 
 sc::FormatStyle SqlFormattingSettingsPanel::currentEditorStyle() const {
@@ -355,6 +361,11 @@ SqlFormattingSettingsPanel *buildSqlFormattingSettingsPanel(
   panel->discoverProjectCheck->setToolTip("打开或格式化脚本时，自动向上查找项目目录中的 .quesail-format 或 .quesail-format.json。");
   forms[0]->addRow("自动读取项目格式配置", panel->discoverProjectCheck);
 
+  panel->formatOnSaveCheck = new PreferenceSwitch;
+  panel->formatOnSaveCheck->setObjectName("formatSqlOnSave");
+  panel->formatOnSaveCheck->setToolTip("保存 SQL 脚本文件前自动按当前格式风格排版。");
+  forms[0]->addRow("保存 SQL 文件时自动格式化", panel->formatOnSaveCheck);
+
   // Preview card with SQL view / Diff toggle
   auto *previewCard = new QFrame;
   previewCard->setObjectName("settingsPreviewCard");
@@ -423,6 +434,7 @@ SqlFormattingSettingsPanel *buildSqlFormattingSettingsPanel(
       QObject::connect(combo, &QComboBox::currentTextChanged, dialogOwner, triggerChange);
   }
   QObject::connect(panel->discoverProjectCheck, &QCheckBox::toggled, dialogOwner, triggerChange);
+  QObject::connect(panel->formatOnSaveCheck, &QCheckBox::toggled, dialogOwner, triggerChange);
 
   QObject::connect(panel->presetSelect, qOverload<int>(&QComboBox::currentIndexChanged),
                    dialogOwner, [panel] { updateDeleteButton(panel); });

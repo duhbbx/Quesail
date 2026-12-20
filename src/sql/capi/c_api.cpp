@@ -10,6 +10,7 @@
 #include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql/compiler/refactoring_engine.hpp"
 #include "quesail/sql/compiler/schema_migration_pipeline.hpp"
+#include "quesail/sql/cst/editor.hpp"
 #include "quesail/sql/cst/formatter.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include "quesail/sql/optimizer/explain_feedback.hpp"
@@ -563,11 +564,48 @@ std::string handleFormat(const json::Value &req) {
   }
   const std::string scriptPath = req.getString("scriptPath", "");
   layered.discoverProjectFile = !scriptPath.empty();
-  const auto style = compiler::resolveFormatStyle(ctx.dialect, layered, scriptPath, &styleWarnings);
+  auto style = compiler::resolveFormatStyle(ctx.dialect, layered, scriptPath, &styleWarnings);
+  if (const auto v = req.getInt("blankLinesBetweenStatements"); v && *v >= 0)
+    style.blankLinesBetweenStatements = static_cast<unsigned>(std::clamp<std::int64_t>(*v, 0, 3));
+  if (const auto v = req.getInt("routineMaxEmptyLines"); v && *v >= 0)
+    style.routineMaxEmptyLines = static_cast<unsigned>(std::clamp<std::int64_t>(*v, 0, 3));
+  if (const auto v = req.getInt("indentWidth"); v && *v >= 1)
+    style.indentWidth = static_cast<unsigned>(std::clamp<std::int64_t>(*v, 1, 16));
+  if (const auto *kc = req.find("keywordCase"); kc && kc->isString()) {
+    const std::string k = lowerAscii(*kc->asString());
+    if (k == "upper") style.keywordCase = compiler::KeywordCase::Upper;
+    else if (k == "lower") style.keywordCase = compiler::KeywordCase::Lower;
+    else if (k == "capitalize") style.keywordCase = compiler::KeywordCase::Capitalize;
+    else if (k == "preserve") style.keywordCase = compiler::KeywordCase::Preserve;
+  }
+  if (const auto *cp = req.find("commaPosition"); cp && cp->isString()) {
+    const std::string c = lowerAscii(*cp->asString());
+    if (c == "leading") style.commaPosition = compiler::CommaPosition::Leading;
+    else if (c == "trailing") style.commaPosition = compiler::CommaPosition::Trailing;
+  }
   compiler::FormatOptions fOpts;
   fOpts.language = ctx.lang;
   fOpts.bestEffortOnSyntaxError = req.getBool("bestEffortOnSyntaxError", true);
-  const auto formatted = cst::formatSqlPreferred(ctx.dialect, ctx.sql, style, fOpts);
+  compiler::FormatResult formatted;
+  if (const auto cursorOpt = req.getInt("cursor"); cursorOpt && *cursorOpt >= 0) {
+    const std::size_t off = std::min<std::size_t>(static_cast<std::size_t>(*cursorOpt), ctx.sql.size());
+    const auto edRes = cst::formatStatementRangePreservingTrivia(
+        ctx.dialect, ctx.sql, compiler::SourceRange{off, off}, style, fOpts);
+    if (edRes.ok) {
+      formatted.sql = edRes.newText;
+      formatted.syntaxSupported = true;
+    } else {
+      formatted = cst::formatSqlPreferred(ctx.dialect, ctx.sql, style, fOpts);
+    }
+  } else if (const auto *rng = req.find("range"); rng && rng->isObject()) {
+    const std::size_t b = std::min<std::size_t>(
+        static_cast<std::size_t>(std::max<std::int64_t>(0, rng->getInt("begin").value_or(0))), ctx.sql.size());
+    const std::size_t e = std::min<std::size_t>(
+        std::max(b, static_cast<std::size_t>(std::max<std::int64_t>(0, rng->getInt("end").value_or(0)))), ctx.sql.size());
+    formatted = cst::formatSqlRangePreferred(ctx.dialect, ctx.sql, compiler::SourceRange{b, e}, style, fOpts);
+  } else {
+    formatted = cst::formatSqlPreferred(ctx.dialect, ctx.sql, style, fOpts);
+  }
 
   compiler::SourceBuffer src(ctx.sql, "<capi>");
   json::Value diags = json::Value::array();

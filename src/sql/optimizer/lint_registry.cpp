@@ -196,6 +196,18 @@ LintRuleRegistry::LintRuleRegistry() {
       {"lint.optimizer_rewrite_available", "QSQL049", "Optimizer relational rewrite available",
        "Offer one-click SQL rewrites backed by the relational optimizer (scalar subquery unnesting, OR subquery decorrelation).",
        LintCategory::Performance, LintSeverity::Hint, true},
+      {"lint.left_join_right_filter", "QSQL050", "LEFT JOIN right-table filter in WHERE",
+       "Detect non-NULL-preserving WHERE predicates on LEFT JOIN right-hand tables that collapse the outer join into an inner join.",
+       LintCategory::Correctness, LintSeverity::Warning, true},
+      {"lint.where_aggregate_function", "QSQL051", "Aggregate function in WHERE clause",
+       "Detect aggregate functions (COUNT/SUM/AVG/MIN/MAX) used directly inside WHERE instead of HAVING.",
+       LintCategory::Correctness, LintSeverity::Warning, false},
+      {"lint.cross_join_with_on", "QSQL052", "CROSS JOIN with ON clause",
+       "Detect CROSS JOIN followed by an ON join predicate.",
+       LintCategory::Correctness, LintSeverity::Warning, true},
+      {"lint.fullwidth_punctuation", "QSQL053", "Full-width punctuation in SQL",
+       "Detect full-width punctuation copied outside string literals or comments and offer one-click ASCII replacement.",
+       LintCategory::Correctness, LintSeverity::Warning, true},
   };
 }
 

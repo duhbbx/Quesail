@@ -1200,6 +1200,7 @@
     "格式化 DDL": "DDL formatieren",
     "格式化 JSON": "JSON formatieren",
     "格式化 SQL": "SQL formatieren",
+    "格式化当前语句": "Aktuelle Anweisung formatieren",
     "桶排序规则": "Bucket-Sortierung",
     "桶键格式化": "Bucket-Schlüsselformat",
     "检查未完成（上限）": "Prüfung unvollständig (Limit)",

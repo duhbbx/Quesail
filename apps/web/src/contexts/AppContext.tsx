@@ -106,7 +106,9 @@ export const DEFAULT_PLATFORM_PREFERENCES: PlatformPreferences = {
     indentWidth: 2,
     useTabs: false,
     commaStyle: 'Trailing',
-    blankLinesBetweenStatements: 1
+    blankLinesBetweenStatements: 1,
+    routineMaxEmptyLines: 0,
+    formatOnSave: false
   },
   objectNavigation: {
     autoMetadata: true,

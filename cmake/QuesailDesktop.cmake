@@ -57,6 +57,8 @@ set(quesail_desktop_editor_sources
     apps/desktop/cell_inspector_drawer.cpp
     apps/desktop/chart_view_widget.cpp
     apps/desktop/editor.cpp
+    apps/desktop/editor_refactoring_actions.cpp
+    apps/desktop/editor_json_and_links.cpp
     apps/desktop/editor_commands.cpp
     apps/desktop/editor_completion.cpp
     apps/desktop/editor_completion_popup.cpp
@@ -244,6 +246,8 @@ set(quesail_desktop_library_sources
     apps/desktop/olap_ts_workbench_pane.cpp
     apps/desktop/query_context_controller.cpp
     apps/desktop/query_pane.cpp
+    apps/desktop/query_pane_result_tools.cpp
+    apps/desktop/query_pane_script_io.cpp
     apps/desktop/query_pane_settings.cpp
     apps/desktop/query_safety_controller.cpp
     apps/desktop/query_session_controller.cpp
@@ -257,6 +261,7 @@ set(quesail_desktop_library_sources
     apps/desktop/search_workbench_pane.cpp
     apps/desktop/source_controller.cpp
     apps/desktop/source_pane.cpp
+    apps/desktop/application_settings_editor.cpp
     apps/desktop/sql_file_dialog.cpp
     apps/desktop/sql_format_profiles_ui.cpp
     apps/desktop/sql_formatting.cpp

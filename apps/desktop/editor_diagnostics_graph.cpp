@@ -221,6 +221,11 @@ IsolatedScriptDiagnostics analyzeIsolatedBrokenScript(
       auto comp = quesail::sql::compiler::compile(dialect, stmtSql, malformedOpts, nullptr, names);
       if (comp) {
         for (const auto &d : comp->diagnostics) appendDiag(d, sl.absBegin, false);
+        if (lintOpts.enabled) {
+          auto lds = quesail::sql::optimizer::lintSql(
+              comp->dialect, stmtSql, *comp, nullptr, {names.database, names.schema}, lintOpts);
+          for (const auto &ld : lds) appendDiag(ld, sl.absBegin, true);
+        }
       }
       continue;
     }
@@ -243,9 +248,9 @@ IsolatedScriptDiagnostics analyzeIsolatedBrokenScript(
       if (comp) {
         if (catalog && comp->syntaxValid) out.metadataUsed = true;
         for (const auto &d : comp->diagnostics) appendDiag(d, sl.absBegin, false);
-        if (lintOpts.enabled && comp->syntaxValid) {
+        if (lintOpts.enabled) {
           auto lds = quesail::sql::optimizer::lintSql(
-              comp->dialect, stmtSql, *comp, catalog, {names.database, names.schema}, lintOpts);
+              comp->dialect, stmtSql, *comp, comp->syntaxValid ? catalog : nullptr, {names.database, names.schema}, lintOpts);
           for (const auto &ld : lds) appendDiag(ld, sl.absBegin, true);
         }
       }

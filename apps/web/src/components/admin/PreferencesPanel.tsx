@@ -16,6 +16,7 @@ import { useI18n, type AppLanguage } from '../../i18n';
 import type { QuesailThemeId } from '../../themes/tokens';
 import type { PlatformPreferences, UserWorkbenchPreferences } from '../../types/api';
 import { showErrorModal } from '../ErrorDialog';
+import { SQL_FORMAT_PRESETS } from '../workbench/sqlFormatPresets';
 
 type PrefScope = 'personal' | 'platform';
 
@@ -707,16 +708,7 @@ export const PreferencesPanel: React.FC = () => {
             <RowItem
               label="格式化风格预设"
               control={
-                <Select
-                  style={{ width: 160 }}
-                  value={draft.formatting.preset}
-                  onChange={(v) => patchSection('formatting', { preset: v })}
-                  options={[
-                    { value: 'Readable', label: '易读 (Readable)' },
-                    { value: 'Compact', label: '紧凑 (Compact)' },
-                    { value: 'Expanded', label: '展开 (Expanded)' }
-                  ]}
-                />
+                <Select style={{ width: 180 }} value={draft.formatting.preset} onChange={(v) => patchSection('formatting', { preset: v })} options={[...SQL_FORMAT_PRESETS]} />
               }
             />
             <RowItem
@@ -764,12 +756,14 @@ export const PreferencesPanel: React.FC = () => {
               control={
                 <InputNumber
                   min={0}
-                  max={4}
+                  max={3}
                   value={draft.formatting.blankLinesBetweenStatements}
                   onChange={(v) => patchSection('formatting', { blankLinesBetweenStatements: Number(v ?? 1) })}
                 />
               }
             />
+            <RowItem label="过程体内保留空行上限" control={<InputNumber min={0} max={3} value={draft.formatting.routineMaxEmptyLines ?? 0} onChange={(v) => patchSection('formatting', { routineMaxEmptyLines: Number(v ?? 0) })} />} />
+            <RowItem label="保存 SQL 时自动格式化" control={<Switch checked={Boolean(draft.formatting.formatOnSave)} onChange={(v) => patchSection('formatting', { formatOnSave: v })} />} />
           </>
         );
       case 'objectNavigation':

@@ -109,6 +109,13 @@ export interface SqlKernelFormatRequest {
   sql: string;
   preset?: string;
   style?: string;
+  blankLinesBetweenStatements?: number;
+  routineMaxEmptyLines?: number;
+  indentWidth?: number;
+  keywordCase?: string;
+  commaPosition?: string;
+  cursor?: number;
+  range?: SqlKernelRange;
 }
 
 export interface SqlKernelFormatResponse {
