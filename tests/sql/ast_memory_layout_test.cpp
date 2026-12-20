@@ -20,15 +20,25 @@ static_assert(sizeof(ColdOptional<int>) == sizeof(void *),
               "ColdOptional<int> must be pointer-sized");
 static_assert(sizeof(ColdOptional<std::string>) == sizeof(void *),
               "ColdOptional<std::string> must be pointer-sized");
-static_assert(sizeof(DdlSyntax) < 2500, "DdlSyntax must stay below 2500 bytes");
-static_assert(sizeof(ModelDdl) < 2500, "ModelDdl must stay below 2500 bytes");
+#if defined(_LIBCPP_VERSION)
+constexpr std::size_t kMaxDdlBytes = 2500;
+constexpr std::size_t kMaxStatementBytes = 2850;
+constexpr std::size_t kMaxExprBytes = 560;
+#else
+// libstdc++ and MSVC std::string are 32B (vs 24B on libc++), adding ~8B per inline string field.
+constexpr std::size_t kMaxDdlBytes = 2700;
+constexpr std::size_t kMaxStatementBytes = 3000;
+constexpr std::size_t kMaxExprBytes = 600;
+#endif
+static_assert(sizeof(DdlSyntax) < kMaxDdlBytes, "DdlSyntax exceeded ABI size budget");
+static_assert(sizeof(ModelDdl) < kMaxDdlBytes, "ModelDdl exceeded ABI size budget");
 // Note: Statement holds 72 std::shared_ptr (1152B), 30 std::vector (720B), and
 // 61 IndirectOptional (488B); reaching <1400B requires boxing those fields
 // (breaking direct field access in unowned src/sql/compiler/*.cpp).
-static_assert(sizeof(Statement) < 2850, "Statement must stay below 2850 bytes");
+static_assert(sizeof(Statement) < kMaxStatementBytes, "Statement exceeded ABI size budget");
 // Note: Expr holds 20 std::shared_ptr (320B) plus core inline fields; reaching
 // <450B requires boxing those shared_ptr fields into a cold side struct.
-static_assert(sizeof(Expr) < 560, "Expr must stay below 560 bytes");
+static_assert(sizeof(Expr) < kMaxExprBytes, "Expr exceeded ABI size budget");
 
 namespace {
 
