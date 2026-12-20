@@ -51,6 +51,30 @@ index 1111111..2222222 100644
             )
             self.assertTrue(run, msg=ev)
 
+    def test_tag_push_always_runs(self) -> None:
+        cmake_diff = (
+            "--- a/CMakeLists.txt\n"
+            "+++ b/CMakeLists.txt\n"
+            "-project(Quesail VERSION 0.62.0 LANGUAGES C CXX)\n"
+            "+project(Quesail VERSION 0.62.1 LANGUAGES C CXX)\n"
+        )
+        run, _ = MOD.should_run_code_ci(
+            event="push",
+            ref="refs/tags/v0.62.1",
+            push_before="0" * 40,
+            diff_files=["CMakeLists.txt", "docs/release-0.62.1.md"],
+            cmake_diff_text=cmake_diff,
+        )
+        self.assertTrue(run)
+
+        run_beta, _ = MOD.should_run_code_ci(
+            event="push",
+            ref="refs/tags/v0.62.1-beta.1",
+            push_before="0" * 40,
+            diff_files=["docs/release-0.62.1-beta.1.md"],
+        )
+        self.assertTrue(run_beta)
+
     def test_release_branch_rules(self) -> None:
         # Newly created release/* branch (all-zero before SHA) skips heavy CI.
         run, _ = MOD.should_run_code_ci(
