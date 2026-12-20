@@ -455,7 +455,8 @@ bool SnowflakeParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
       (w0 == "ADD" || w0 == "DROP" || w0 == "SET" || w0 == "UNSET") &&
       ((w1 == "ROW" && w2 == "ACCESS") || (w1 == "MASKING" && w2 == "POLICY") ||
        w1 == "TAG" || (w1 == "SEARCH" && w2 == "OPTIMIZATION") ||
-       (w1 == "CLUSTER" && w2 == "BY") || w1 == "CHANGE_TRACKING");
+       (w1 == "CLUSTER" && w2 == "BY") || w1 == "CHANGE_TRACKING" ||
+       w1 == "STAGE_COPY_OPTIONS" || w1 == "DATA_RETENTION_TIME_IN_DAYS");
   if (!handled) return false;
   s.kind = StatementKind::Inspect;
   s.ddl.reset();

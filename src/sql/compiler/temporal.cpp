@@ -17,6 +17,15 @@ IntervalField field(std::string text) {
   text=asciiUpper(text);for(std::size_t i=1;i<fields.size();++i)if(text==fields[i])return static_cast<IntervalField>(i);
   return IntervalField::None;
 }
+IntervalField fieldAllowPlural(std::string text) {
+  if (auto f = field(text); f != IntervalField::None) return f;
+  text = asciiUpper(text);
+  if (text.size() > 1 && text.back() == 'S') {
+    text.pop_back();
+    return field(text);
+  }
+  return IntervalField::None;
+}
 IntervalUnit unit(std::string text) {
   text=asciiUpper(text);for(std::size_t i=1;i<units.size();++i)if(text==units[i])return static_cast<IntervalUnit>(i);
   return IntervalUnit::None;
@@ -30,7 +39,8 @@ std::string validateIntervalSpec(const IntervalSpec &s,Dialect d) {
   const bool pg=tt.isPostgres,ora=tt.isOracle,h2=tt.isH2,trino=tt.isTrino;
   const bool hsql = tt.isHsqlDb;
   const bool flink = tt.isFlink;
-  if(!tt.supportsStandardIntervalSpec)return "interval syntax is unavailable in target dialect";
+  const bool sparkOrSnow = lexerDialectTraits(d).isSparkSql || dialectParserTraits(d).hasSnowflakeParserRules;
+  if(!tt.supportsStandardIntervalSpec && !sparkOrSnow)return "interval syntax is unavailable in target dialect";
   if(static_cast<unsigned>(s.leading)>static_cast<unsigned>(IntervalField::Second) ||
      static_cast<unsigned>(s.trailing)>static_cast<unsigned>(IntervalField::Second) ||
      static_cast<unsigned>(s.mysqlUnit)>static_cast<unsigned>(IntervalUnit::SecondMicrosecond))return "invalid interval unit";
@@ -63,6 +73,10 @@ bool validExtractField(std::string_view field,Dialect d) {
   static const std::set<std::string> oracle={"YEAR","MONTH","DAY","HOUR","MINUTE","SECOND","TIMEZONE_HOUR","TIMEZONE_MINUTE","TIMEZONE_REGION","TIMEZONE_ABBR"};
   const auto tt = dialectTemporalTraits(d);
   if(tt.isPostgres)return pg.count(spelling);
+  if (dialectParserTraits(d).hasSnowflakeParserRules || lexerDialectTraits(d).isSparkSql) {
+    static const std::set<std::string> extra={"YEAROFWEEK","YEAROFWEEKISO","WEEKOFYEAR","WEEKISO","DAYOFMONTH","DAYOFWEEK","DAYOFWEEKISO","DAYOFYEAR","MILLISECOND","MICROSECOND","NANOSECOND","EPOCH_SECOND","EPOCH_MILLISECOND","EPOCH_MICROSECOND","EPOCH_NANOSECOND","Y","M","D","H","MI","S"};
+    return pg.count(spelling) || extra.count(spelling);
+  }
   if(tt.isOracle)return oracle.count(spelling);
   if (tt.isH2) {
     static constexpr std::string_view h2Fields[]{
@@ -163,8 +177,10 @@ ExprId Parser::intervalExpression() {
     const bool h2 = tt.isH2;
     const bool hsql = tt.isHsqlDb;
     const bool standardPrecision = ddlGrammar().oracle || h2 || hsql;
+    const bool sparkOrSnowflake = lexerDialectTraits(context_.dialect).isSparkSql ||
+                                  dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
     if (!ddlGrammar().postgres && !standardPrecision && !tt.isFlink &&
-        !tt.isNetezza && !tt.isVertica)
+        !tt.isNetezza && !tt.isVertica && !sparkOrSnowflake)
       fail("INTERVAL literals are unavailable in this dialect",DiagnosticCode::ExpectedToken);
     auto precision=[&](int maximum) {
       if(current().kind!=TokenKind::Number || current().value.empty() || current().value.size()>2 ||
@@ -184,7 +200,7 @@ ExprId Parser::intervalExpression() {
       else if (!result.value.empty() && result.value.front() == '+') result.value.front() = '-';
       else result.value.insert(result.value.begin(), '-');
     }
-    spec.leading=current().kind == TokenKind::Word ? field(current().value) : IntervalField::None;
+    spec.leading=current().kind == TokenKind::Word ? (sparkOrSnowflake ? fieldAllowPlural(current().value) : field(current().value)) : IntervalField::None;
     if(spec.leading!=IntervalField::None) {
       take();
       if(standardPrecision && eat("(")) {
@@ -196,7 +212,7 @@ ExprId Parser::intervalExpression() {
         expect(")");
       }
       if(eat("TO")) {
-        spec.trailing=current().kind == TokenKind::Word ? field(current().value) : IntervalField::None;
+        spec.trailing=current().kind == TokenKind::Word ? (sparkOrSnowflake ? fieldAllowPlural(current().value) : field(current().value)) : IntervalField::None;
         if(spec.trailing==IntervalField::None)fail("expected a trailing interval field");
         take();
         const auto a=static_cast<int>(spec.leading),b=static_cast<int>(spec.trailing);
@@ -277,12 +293,15 @@ ExprId Parser::extractExpression() {
   const bool valid = context_.options.extension == SqlExtension::Dameng
       ? damengExtractField(spelling) : validExtractField(spelling, context_.dialect);
   const auto tt = dialectTemporalTraits(context_.dialect);
-  if(!valid || (part.kind==TokenKind::String && !ddlGrammar().postgres && !tt.isH2))fail("invalid EXTRACT field for this dialect");
+  const bool snowflake = dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
+  if(!valid || (part.kind==TokenKind::String && !ddlGrammar().postgres && !tt.isH2 && !snowflake))fail("invalid EXTRACT field for this dialect");
   if (tt.isFirebird &&
       (spelling == "TIMEZONE_HOUR" || spelling == "TIMEZONE_MINUTE") &&
       featureStatus(context_.dialect, context_.options, SqlFeature::AtTimeZone) != FeatureStatus::Available)
     fail("Firebird EXTRACT of a time zone field requires Firebird 4 or later", DiagnosticCode::UnsupportedVersion);
-  take();expect("FROM");auto value=expression();requireScalar(value);expect(")");
+  take();
+  if (!snowflake || !eat(",")) expect("FROM");
+  auto value=expression();requireScalar(value);expect(")");
   return node({ExprKind::Extract,{begin,previous().range.end},spelling,{}, {value}});
 }
 } // namespace quesail::sql::compiler

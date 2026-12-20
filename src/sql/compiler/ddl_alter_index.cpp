@@ -577,7 +577,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       expect("SECURITY");
     } else if (alterDialectTableAction(d, action) || postgresTableControl(d, action)) {
       // The dialect owns the native action and has recorded its details.
-    } else if (nativeMySql && mysqlTableMaintenance(action)) {
+    } else if ((nativeMySql || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isMariaDb) && mysqlTableMaintenance(action)) {
       // The MySQL frontend recorded a table-wide storage action.
     } else if (nativeMySql && (at("ALTER") || at("DROP")) && (at("CHECK", 1) || at("CONSTRAINT", 1))) {
       const bool generic = at("CONSTRAINT", 1);

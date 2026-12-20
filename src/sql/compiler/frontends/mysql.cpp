@@ -970,7 +970,7 @@ bool Parser::mysqlTableMaintenance(BasicAlterAction<NamePart, QualifiedName> &ac
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
   };
   const auto characterSetName = [&]() {
-    if (!at("BINARY")) return namePart();
+    if (!at("BINARY") && !(context_.dialect == Dialect::MariaDB && at("DEFAULT"))) return namePart();
     const auto token = take();
     context_.identifierRanges.push_back(token.range);
     return NamePart{context_.ast.intern(token.value), false, token.range};

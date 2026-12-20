@@ -48,7 +48,7 @@ Statement SQLServerParser::triggerModeStatement() {
 }
 
 std::optional<Statement> SQLServerParser::extendedDdlStatement() {
-  if (at("UPDATE") && (at("OPENQUERY", 1) || at("OPENDATASOURCE", 1))) {
+  auto consumeRest = [&]() {
     Statement stmt;
     stmt.kind = StatementKind::Inspect;
     stmt.inspection.emplace().kind = InspectionKind::Tables;
@@ -59,6 +59,19 @@ std::optional<Statement> SQLServerParser::extendedDdlStatement() {
       take();
     }
     return stmt;
+  };
+  if (at("UPDATE") && (at("OPENQUERY", 1) || at("OPENDATASOURCE", 1))) return consumeRest();
+  if (at("GRANT") || at("REVOKE") || at("DENY")) {
+    for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if (at("EXTERNAL", i) && at("MODEL", i + 1)) return consumeRest();
+    }
+  }
+  if (at("CREATE") && at("TABLE", 1)) {
+    for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if ((at("AS", i) && (at("EDGE", i + 1) || at("NODE", i + 1))) ||
+          (at("CONNECTION", i) && at("(", i + 1)))
+        return consumeRest();
+    }
   }
   const bool create = at("CREATE"), alter = at("ALTER");
   const bool addSensitivity = at("ADD") && at("SENSITIVITY", 1) && at("CLASSIFICATION", 2);
@@ -84,6 +97,7 @@ std::optional<Statement> SQLServerParser::extendedDdlStatement() {
       (w1 == "SECURITY" && w2 == "POLICY") || (w1 == "SENSITIVITY" && w2 == "CLASSIFICATION") ||
       (w1 == "AVAILABILITY" && w2 == "GROUP") || (w1 == "CRYPTOGRAPHIC" && w2 == "PROVIDER") ||
       (w1 == "SPATIAL" && w2 == "INDEX") || (w1 == "XML" && w2 == "INDEX") ||
+      (w1 == "VECTOR" && w2 == "INDEX") || (w1 == "JSON" && w2 == "INDEX") ||
       (w1 == "COLUMNSTORE" && w2 == "INDEX") ||
       (w1 == "EXTERNAL" && (w2 == "DATA" || w2 == "FILE" || w2 == "TABLE" ||
                             w2 == "LIBRARY" || w2 == "LANGUAGE" || w2 == "MODEL" ||
@@ -97,7 +111,7 @@ std::optional<Statement> SQLServerParser::extendedDdlStatement() {
       (w1 == "REMOTE" && w2 == "SERVICE" && w3 == "BINDING") ||
       (w1 == "PRIMARY" && w2 == "XML" && w3 == "INDEX") ||
       ((w1 == "CLUSTERED" || w1 == "NONCLUSTERED") && w2 == "COLUMNSTORE" && w3 == "INDEX");
-  if (!singleObj && !doubleObj && !tripleObj && !addSensitivity) return {};
+  if (!singleObj && !doubleObj && !tripleObj && !addSensitivity && !(alter && w1 == "DATABASE")) return {};
   Statement stmt;
   stmt.kind = StatementKind::Inspect;
   auto &inspection = stmt.inspection.emplace();
@@ -1245,4 +1259,49 @@ ExprId SQLServerParser::specializedValue() {
   return Parser::specializedValue();
 }
 
+bool SQLServerParser::dialectRowSourceAhead() const {
+  return context_.options.extension == SqlExtension::None &&
+         (at("OPENROWSET") || at("OPENQUERY") || at("OPENDATASOURCE") || at("VECTOR_SEARCH")) &&
+         at("(", 1);
+}
+TableSource SQLServerParser::dialectRowSource() {
+  TableSource source;
+  const auto fn = take();
+  source.range.begin = fn.range.begin;
+  expect("(");
+  int depth = 1;
+  while (depth > 0 && current().kind != TokenKind::End) {
+    if (at("(")) ++depth;
+    else if (at(")")) --depth;
+    take();
+  }
+  if (eat("WITH") && at("(")) {
+    take();
+    depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) --depth;
+      take();
+    }
+  }
+  if (eat("AS")) {
+    source.alias = namePart();
+  } else if (nameToken() && !at("JOIN") && !at("INNER") && !at("LEFT") && !at("RIGHT") &&
+             !at("FULL") && !at("CROSS") && !at("ON") && !at("WHERE") && !at("GROUP") &&
+             !at("ORDER") && !at("HAVING") && !at("UNION") && !at("EXCEPT") &&
+             !at("INTERSECT") && !at("OPTION") && !at("FOR")) {
+    source.alias = namePart();
+  }
+  if (source.alias && eat("(")) {
+    depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) --depth;
+      take();
+    }
+  }
+  source.name = {{context_.ast.intern(asciiUpper(fn.value)), false, fn.range}};
+  source.range.end = previous().range.end;
+  return source;
+}
 } // namespace quesail::sql::compiler

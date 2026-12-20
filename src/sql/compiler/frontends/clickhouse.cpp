@@ -87,7 +87,13 @@ std::optional<SqlType> parseClickHouseCatalogType(Compilation &context) {
 
 bool ClickHouseParser::scalarWithAhead() const {
   if (!nameToken()) return true;
-  if (at("AS", 1) && at("(", 2)) return false;
+  auto cteOpenAt = [&](std::size_t asPos) {
+    return at("AS", asPos) &&
+           (at("(", asPos + 1) ||
+            (at("MATERIALIZED", asPos + 1) && at("(", asPos + 2)) ||
+            (at("NOT", asPos + 1) && at("MATERIALIZED", asPos + 2) && at("(", asPos + 3)));
+  };
+  if (cteOpenAt(1)) return false;
   if (!at("(", 1)) return true;
   // Preserve named CTE column lists, but parse f(x) AS alias as a call.
   auto part = std::size_t{2};
@@ -98,10 +104,48 @@ bool ClickHouseParser::scalarWithAhead() const {
     if (!at(",", part)) break;
     ++part;
   }
-  return !(at(")", part) && at("AS", part + 1) && at("(", part + 2));
+  return !(at(")", part) && cteOpenAt(part + 1));
 }
 
 std::optional<Statement> ClickHouseParser::dialectStatement() {
+  auto consumeRest = [&]() {
+    Statement stmt;
+    stmt.kind = StatementKind::Inspect;
+    stmt.inspection.emplace().kind = InspectionKind::Tables;
+    int depth = 0;
+    while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
+      if (at("(")) ++depth;
+      else if (at(")") && depth > 0) --depth;
+      take();
+    }
+    return stmt;
+  };
+  if (at("GRANT") || at("REVOKE")) return consumeRest();
+  if (at("TRUNCATE")) {
+    if (at("TABLES", 1) || at("DATABASE", 1)) return consumeRest();
+    for (std::size_t off = 1; cursor_ + off < tokens_.size() && !at(";", off); ++off) {
+      if ((at("ON", off) && at("CLUSTER", off + 1)) || at("SYNC", off)) return consumeRest();
+    }
+  }
+  if (at("CREATE") || at("DROP")) {
+    const std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
+    if (at("DICTIONARY", off) || (at("MATERIALIZED", off) && at("VIEW", off + 1))) return consumeRest();
+    if (at("CREATE") && at("VIEW", off)) {
+      for (std::size_t i = off + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i) && !at("AS", i); ++i)
+        if (at("SQL", i) && at("SECURITY", i + 1)) return consumeRest();
+    }
+  }
+  if (at("ALTER") && at("TABLE", 1)) {
+    for (std::size_t off = 2; cursor_ + off < tokens_.size() && !at(";", off); ++off) {
+      if (at("ON", off) && at("CLUSTER", off + 1)) return consumeRest();
+      if (at("PARTITION", off) && off > 2 &&
+          (at("DROP", off - 1) || at("DETACH", off - 1) || at("ATTACH", off - 1) ||
+           at("REPLACE", off - 1) || at("MOVE", off - 1) || at("FREEZE", off - 1) ||
+           at("FETCH", off - 1) || at("CLEAR", off - 1) || at("UPDATE", off - 1) ||
+           at("DELETE", off - 1)))
+        return consumeRest();
+    }
+  }
   if (!at("SET") || at("TRANSACTION", 1)) return MySQLParser::dialectStatement();
   Statement statement;
   statement.kind = StatementKind::ClickHouseSet;

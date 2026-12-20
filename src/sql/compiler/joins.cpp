@@ -282,9 +282,9 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
   auto source = pgJson ? postgresJsonTableSource() : json ? jsonTableSource()
       : builtin ? postgresFunctionSource(function)
       : postgresFunction ? postgresTableFunctionSource()
+      : productSource ? dialectRowSource()
       : sqlServerTableFunctionAhead() ? sqlServerTableFunctionSource()
       : sqliteJsonWalkAhead() ? sqliteJsonWalkSource()
-      : productSource ? dialectRowSource()
       : table(JoinKind::First, false, false, SqlServerHintSite::From, true);
   if (lateralDerived) source.range.begin = lateralBegin;
   if (prefixAlias) {

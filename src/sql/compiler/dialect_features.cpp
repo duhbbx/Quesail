@@ -311,20 +311,20 @@ constexpr auto featureTable = [] {
   registerFeatures({D::H2, E::None}, {{F::AtTimeZone, nativeProductVersion<1, 4, 200>},
                                      {F::AtLocalTimeZone, nativeProductVersion<1, 4, 200>}, {F::Qualify}});
   registerFeatures({D::PostgreSQL, E::DuckDb}, {
-    {F::AtTimeZone}, {F::Qualify}, {F::DuckDbMacros}, {F::StandardTrim}, {F::PostgresTrimList},
+    {F::AtTimeZone}, {F::Qualify}, {F::DuckDbMacros}, {F::StandardTrim}, {F::PostgresTrimList}, {F::WindowNullTreatment},
   });
   for (const auto mode : {E::None, E::Db2ForI, E::Db2ForISystem, E::Db2ForZos})
     registerFeatures({D::Db2, mode}, {{F::WindowNullTreatment}, {F::WindowValuePosition}});
   registerFeatures({D::MySQL, E::ClickHouse}, {{F::Qualify}});
   registerFeatures({D::MySQL, E::StarRocks}, {{F::Qualify}});
-  registerFeatures({D::SparkSql, E::None}, {{F::StandardTrim}});
-  registerFeatures({D::SparkSql, E::Hive}, {{F::StandardTrim}});
-  registerFeatures({D::SparkSql, E::DatabricksSql}, {{F::Qualify}});
+  registerFeatures({D::SparkSql, E::None}, {{F::StandardTrim}, {F::WindowNullTreatment}});
+  registerFeatures({D::SparkSql, E::Hive}, {{F::StandardTrim}, {F::WindowNullTreatment}});
+  registerFeatures({D::SparkSql, E::DatabricksSql}, {{F::Qualify}, {F::WindowNullTreatment}});
   registerFeatures({D::GoogleSql, E::BigQuery}, {{F::Qualify}});
   registerFeatures({D::PostgreSQL, E::Redshift}, {{F::Qualify}});
   registerFeatures({D::SQLServer, E::FabricWarehouse}, {{F::Qualify}, {F::SqlServerNamedWindows}});
   registerFeatures({D::PostgreSQL, E::EdbAdvancedServer}, {{F::EdbGeneralizedHierarchy, nativeProductVersion<14, 1>}});
-  registerFeatures({D::Snowflake, E::None}, {{F::Qualify}});
+  registerFeatures({D::Snowflake, E::None}, {{F::Qualify}, {F::WindowNullTreatment}});
   registerFeatures({D::Dremio, E::None}, {{F::Qualify}});
   registerFeatures({D::Databend, E::None}, {{F::Qualify}});
   registerFeatures({D::Teradata, E::None}, {{F::Qualify}});
@@ -436,7 +436,8 @@ bool windowSupportsNullTreatment(Dialect dialect, std::string_view nativeName) {
 }
 bool windowSupportsIgnoringNulls(Dialect dialect) {
   return dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle ||
-         dialect == Dialect::SQLServer || dialect == Dialect::Db2;
+         dialect == Dialect::SQLServer || dialect == Dialect::Db2 ||
+         dialect == Dialect::Snowflake || dialect == Dialect::SparkSql;
 }
 bool windowSupportsLastPosition(Dialect dialect) {
   return dialect == Dialect::Oracle || dialect == Dialect::Db2;

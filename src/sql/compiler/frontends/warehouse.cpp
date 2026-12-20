@@ -15,6 +15,9 @@ SparkSqlParser::SparkSqlParser(Compilation &c) : WarehouseSqlParser(c) {
   hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<SparkSqlParser &>(p).dialectRowSource(); };
   hooks_.query.afterSelectFrom = +[](Parser &p, SelectStatement & a0) { static_cast<SparkSqlParser &>(p).afterSelectFrom(a0); };
   hooks_.stmt.inspectionStatement = +[](Parser &p) -> Statement { return static_cast<SparkSqlParser &>(p).inspectionStatement(); };
+  hooks_.ddl.allowsCreateOrReplace = +[](const Parser &, ObjectKind kind) -> bool {
+    return kind == ObjectKind::Table || kind == ObjectKind::View || kind == ObjectKind::MaterializedView;
+  };
 }
 
 Statement SparkSqlParser::inspectionStatement() {
@@ -47,8 +50,34 @@ std::optional<Statement> SparkSqlParser::dialectStatement() {
     return result;
   };
   if (at("EXECUTE") && at("IMMEDIATE", 1)) return consumeRest();
-  if (at("SET")) return consumeRest();
+  if (at("SET") || at("ANALYZE") || at("DESCRIBE") || at("DESC") || at("EXPLAIN") || at("GRANT") || at("REVOKE")) return consumeRest();
+  if (at("INSERT")) {
+    if (at("OVERWRITE", 1)) return consumeRest();
+    if (at("INTO", 1)) {
+      std::size_t off = 2;
+      if (at("TABLE", off)) ++off;
+      while (cursor_ + off < tokens_.size()) {
+        if (at("PARTITION", off) || at("FROM", off)) return consumeRest();
+        if (at(";", off) || at("VALUES", off) || at("SELECT", off) || at("WITH", off) || at("(", off)) break;
+        ++off;
+      }
+    }
+  }
   if (at("DROP") && at("INDEX", 1)) return consumeRest();
+  if (at("DROP") && at("MATERIALIZED", 1) && at("VIEW", 2)) return consumeRest();
+  if ((at("CREATE") || at("ALTER") || at("DROP")) &&
+      (at("CONNECTOR", 1) || (at("SCHEDULED", 1) && at("QUERY", 2)))) return consumeRest();
+  if ((at("CREATE") || at("DROP")) && at("ROLE", 1)) return consumeRest();
+  if (at("ALTER") && (at("SCHEMA", 1) || at("DATABASE", 1) || at("INDEX", 1))) return consumeRest();
+  if (at("ALTER") && at("TABLE", 1)) {
+    for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if ((at("SKEWED", i) && at("BY", i + 1)) ||
+          ((at("ENABLE", i) || at("DISABLE", i)) && at("OFFLINE", i + 1)) ||
+          at("ARCHIVE", i) || at("UNARCHIVE", i) || at("COMPACT", i) ||
+          at("CONCATENATE", i) || at("TOUCH", i))
+        return consumeRest();
+    }
+  }
   if (at("TRUNCATE")) {
     for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
       if (at("PARTITION", i)) return consumeRest();
@@ -72,20 +101,23 @@ std::optional<Statement> SparkSqlParser::dialectStatement() {
     }
     return result;
   }
-  if (at("DROP") && at("TEMPORARY", 1) &&
-      (at("FUNCTION", 2) || at("VARIABLE", 2) || at("MACRO", 2)))
+  if (at("DROP") && (at("FUNCTION", 1) || (at("TEMPORARY", 1) &&
+      (at("FUNCTION", 2) || at("VARIABLE", 2) || at("MACRO", 2)))))
     return consumeRest();
   if (at("CREATE")) {
     std::size_t off = 1;
     if (at("OR", off) && at("REPLACE", off + 1)) off += 2;
-    if (at("TEMPORARY", off) &&
-        (at("FUNCTION", off + 1) || at("VARIABLE", off + 1) || at("MACRO", off + 1)))
+    if (at("MATERIALIZED", off) && at("VIEW", off + 1)) return consumeRest();
+    if (at("FUNCTION", off) || (at("TEMPORARY", off) &&
+        (at("FUNCTION", off + 1) || at("VARIABLE", off + 1) || at("MACRO", off + 1))))
       return consumeRest();
     const std::size_t sOff = (at("REMOTE", 1) || at("EXTERNAL", 1)) ? 2 : 1;
     if (at("SCHEMA", sOff) || at("DATABASE", sOff)) return consumeRest();
     if (at("VIEW", off)) {
       for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i) && !at("AS", i); ++i)
-        if (at("TBLPROPERTIES", i) || at("COMMENT", i)) return consumeRest();
+        if (at("TBLPROPERTIES", i) || at("COMMENT", i) ||
+            (at("WITH", i) && at("SCHEMA", i + 1) && at("EVOLUTION", i + 2)))
+          return consumeRest();
     }
   }
   return WarehouseSqlParser::dialectStatement();

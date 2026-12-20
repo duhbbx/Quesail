@@ -496,7 +496,9 @@ void Parser::tableOptions(DdlSyntax &d) {
       eat("DEFAULT");
       if (eat("COLLATE")) {
         eat("=");
-        auto n = namePart();
+        auto n = ((syn.isMariaDb || g.mysql) && at("DEFAULT"))
+                     ? NamePart{context_.ast.intern(take().value), false, previous().range}
+                     : namePart();
         d.collation = context_.ast.identifier(n.identifier);
       } else {
         if (!eat("CHARSET")) {
@@ -504,7 +506,9 @@ void Parser::tableOptions(DdlSyntax &d) {
           expect("SET");
         }
         eat("=");
-        auto n = namePart();
+        auto n = ((syn.isMariaDb || g.mysql) && (at("DEFAULT") || at("BINARY")))
+                     ? NamePart{context_.ast.intern(take().value), false, previous().range}
+                     : namePart();
         d.characterSet = context_.ast.identifier(n.identifier);
       }
     } else if ((g.oracle || g.postgres ||

@@ -825,7 +825,7 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
           const auto &table = it->query->tables[index];
           const bool valueTable = table.googleSqlUnnest ||
               (table.query && c.model.queries.at(table.query - 1).googleSqlValueTable);
-          const auto &alias = it->query->scope.tables[index].name;
+          const std::string_view alias = index < it->query->scope.tables.size() ? std::string_view(it->query->scope.tables[index].name) : std::string_view{};
           return valueTable && !alias.empty() && relationEquals(alias, e.name.front());
         });
         if (source != it->visible.end()) {

@@ -575,7 +575,7 @@ auto Lowering::matchesTable(const ModelSelect &m, std::size_t i, const std::vect
             oracleSchemaQualifiedRelation(t, prefix)) ||
            (t.pseudo && (dialectSemanticTraits(c.dialect).isSqlServer || m.trigger) && prefix.size() == 1 &&
             asciiUpper(prefix[0]) == asciiUpper(t.alias)) ||
-           (prefix.size() == 1 &&
+           (prefix.size() == 1 && i < m.scope.tables.size() &&
             relationEquals(prefix[0], m.scope.tables[i].name)) ||
            (t.alias.empty() && prefix.size() == t.name.size() &&
             std::equal(prefix.begin(), prefix.end(), t.name.begin(),

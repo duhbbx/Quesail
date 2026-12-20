@@ -2413,7 +2413,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       input.query = m.source;
       input.definition = std::make_shared<const TableDefinition>(std::move(sourceShape));
       const auto inputIndex = m.tables.size();
-      m.tables.push_back(std::move(input));
+      m.tables.push_back(std::move(input)); m.scope.tables.push_back({{}, inputIndex});
       const Visible row{inputIndex};
       const auto scope = shapeForTables(m, row);
       for (const auto &written : s.oracleMultiInsert->branches) {

@@ -69,7 +69,7 @@ std::optional<Statement> OracleParser::dialectStatement() {
     }
     return stmt;
   };
-  if (at("FLASHBACK") && (at("TABLE", 1) || at("DATABASE", 1))) return consumeRest();
+  if (at("ANALYZE") || (at("FLASHBACK") && (at("TABLE", 1) || at("DATABASE", 1)))) return consumeRest();
   const bool create = at("CREATE"), alter = at("ALTER");
   if (!create && !alter && !at("DROP")) return std::nullopt;
   std::size_t off = (create && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;

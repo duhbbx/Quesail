@@ -141,6 +141,10 @@ SnowflakeParser::SnowflakeParser(Compilation &c) : Parser(c) {
   hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const SnowflakeParser &>(p).dialectRowSourceAhead(); };
   hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<SnowflakeParser &>(p).dialectRowSource(); };
   hooks_.stmt.inspectionStatement = +[](Parser &p) -> Statement { return static_cast<SnowflakeParser &>(p).inspectionStatement(); };
+  hooks_.ddl.allowsCreateOrReplace = +[](const Parser &, ObjectKind kind) -> bool {
+    return kind == ObjectKind::Table || kind == ObjectKind::View || kind == ObjectKind::MaterializedView ||
+           kind == ObjectKind::Sequence || kind == ObjectKind::Schema || kind == ObjectKind::Database;
+  };
 }
 
 Statement SnowflakeParser::inspectionStatement() {
@@ -159,7 +163,7 @@ Statement SnowflakeParser::inspectionStatement() {
 }
 
 std::optional<Statement> SnowflakeParser::dialectStatement() {
-  if (eat("USE") || (at("COPY") && at("INTO", 1))) {
+  if (eat("USE") || at("GRANT") || at("REVOKE") || (at("COPY") && at("INTO", 1))) {
     Statement result;
     result.kind = StatementKind::Inspect;
     auto &inspection = result.inspection.emplace();
@@ -185,8 +189,9 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
         w1 == "WAREHOUSE" || w1 == "STAGE" || w1 == "PIPE" || w1 == "STREAM" || w1 == "TASK" ||
         w1 == "SERVICE" || w1 == "INTEGRATION" || w1 == "TAG" || w1 == "SECRET" || w1 == "ALERT" ||
         w1 == "SHARE" || w1 == "STREAMLIT" || w1 == "NOTEBOOK" || w1 == "DATASET" || w1 == "MODEL" ||
-        w1 == "SNAPSHOT" || w1 == "ROLE" || w1 == "USER";
+        w1 == "SNAPSHOT" || w1 == "ROLE" || w1 == "USER" || w1 == "FUNCTION" || w1 == "PROCEDURE";
     const bool doubleObj =
+        (w1 == "INTERACTIVE" && w2 == "WAREHOUSE") ||
         (w1 == "FILE" && w2 == "FORMAT") || (w1 == "RESOURCE" && w2 == "MONITOR") ||
         (w1 == "EXTERNAL" && w2 == "TABLE") || (w1 == "JOB" && w2 == "SERVICE") ||
         (w1 == "COMPUTE" && w2 == "POOL") || (w1 == "IMAGE" && w2 == "REPOSITORY") ||
@@ -199,7 +204,12 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
         (w1 == "PACKAGES" && w2 == "POLICY") || (w1 == "GIT" && w2 == "REPOSITORY") ||
         (w1 == "EVENT" && w2 == "TABLE") || (w1 == "ICEBERG" && w2 == "TABLE") ||
         (w1 == "HYBRID" && w2 == "TABLE") || (w1 == "ROW" && w2 == "ACCESS");
-    if (!singleObj && !doubleObj) return {};
+    bool mvComment = false;
+    if (create && w1 == "MATERIALIZED" && w2 == "VIEW") {
+      for (std::size_t i = offset + 2; cursor_ + i < tokens_.size() && !at(";", i) && !at("AS", i); ++i)
+        if (at("COMMENT", i)) { mvComment = true; break; }
+    }
+    if (!singleObj && !doubleObj && !mvComment) return {};
     Statement stmt;
     stmt.kind = StatementKind::Inspect;
     auto &inspection = stmt.inspection.emplace();

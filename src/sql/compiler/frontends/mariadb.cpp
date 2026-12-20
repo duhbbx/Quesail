@@ -6,9 +6,19 @@ namespace quesail::sql::compiler {
 MariaDBParser::MariaDBParser(Compilation &c) : MySQLParser(c) {
   hooks_.ddl.sequenceOptions = +[](Parser &p, DdlSyntax & a0, bool a1) { static_cast<MariaDBParser &>(p).sequenceOptions(a0, a1); };
   hooks_.expr.precedence = +[](const Parser &p, std::string_view a0) -> int { return static_cast<const MariaDBParser &>(p).precedence(a0); };
+  hooks_.ddl.allowsCreateOrReplace = +[](const Parser &, ObjectKind kind) -> bool {
+    return kind == ObjectKind::Table || kind == ObjectKind::View || kind == ObjectKind::Sequence;
+  };
 }
 std::optional<Statement> MariaDBParser::dialectStatement() {
-  if (at("EXECUTE") && at("IMMEDIATE", 1)) {
+  const bool mariadbExplainExt =
+      (at("EXPLAIN") || at("DESCRIBE") || at("DESC")) && (at("EXTENDED", 1) || at("PARTITIONS", 1));
+  const bool mariadbUserRole =
+      (at("CREATE") || at("ALTER") || at("DROP")) &&
+      (at("USER", 1) || at("ROLE", 1) ||
+       (at("CREATE") && at("OR", 1) && at("REPLACE", 2) && (at("USER", 3) || at("ROLE", 3))));
+  if ((at("EXECUTE") && at("IMMEDIATE", 1)) || at("ANALYZE") || at("GRANT") || at("REVOKE") ||
+      mariadbExplainExt || mariadbUserRole) {
     Statement stmt;
     stmt.kind = StatementKind::Inspect;
     auto &inspection = stmt.inspection.emplace();

@@ -393,6 +393,7 @@ public:
   using PostgreSQLParser::PostgreSQLParser;
 
 private:
+  std::optional<Statement> dialectStatement() override;
   DmlGrammar dmlGrammar() const override;
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
 };

@@ -17,6 +17,8 @@ public:
     hooks_.stmt.dmlTop = +[](Parser &p, Statement & a0) { static_cast<SQLServerParser &>(p).dmlTop(a0); };
     hooks_.query.limitValue = +[](Parser &p) -> ExprId { return static_cast<SQLServerParser &>(p).limitValue(); };
     hooks_.expr.precedence = +[](const Parser &p, std::string_view a0) -> int { return static_cast<const SQLServerParser &>(p).precedence(a0); };
+    hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const SQLServerParser &>(p).dialectRowSourceAhead(); };
+    hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<SQLServerParser &>(p).dialectRowSource(); };
   }
 
 protected:
@@ -33,6 +35,8 @@ protected:
 private:
   Statement triggerModeStatement();
   std::optional<Statement> extendedDdlStatement();
+  bool dialectRowSourceAhead() const;
+  TableSource dialectRowSource();
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
   ExprId specializedValue() override;
   void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;

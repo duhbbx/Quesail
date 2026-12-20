@@ -618,6 +618,25 @@ Statement MySQLParser::inspectionStatement() {
       fail("SHOW CREATE CATALOG 需要一个目录名");
     if (out.object == InspectionObject::Database && out.target.size() != 1 && !doris)
       fail("SHOW CREATE DATABASE requires one database name");
+  } else if (dmlGrammar().mysql && !star && !doris && current().kind == TokenKind::Word) {
+    static const std::unordered_set<std::string> kExtraMySqlShows = {
+        "TRIGGERS", "EVENTS", "PLUGINS", "ENGINES", "STORAGE", "PROFILES", "PROFILE",
+        "PRIVILEGES", "GRANTS", "CHARACTER", "CHARSET", "COLLATION", "WARNINGS", "ERRORS",
+        "COUNT", "OPEN", "TABLE", "FUNCTION", "PROCEDURE", "BINLOG", "RELAYLOG", "AUTHORS",
+        "CONTRIBUTORS", "CLIENT_STATISTICS", "INDEX_STATISTICS", "TABLE_STATISTICS",
+        "USER_STATISTICS", "WSREP_STATUS", "WSREP_MEMBERSHIP", "LOCALES", "EXPLAIN",
+        "PACKAGE", "PACKAGES", "ALL", "SONAME", "SLAVES", "REPLICAS", "MASTER", "BINARY",
+        "PROCESSLIST", "SLAVE"};
+    if (!kExtraMySqlShows.count(asciiUpper(current().value)))
+      fail("this SHOW form is not implemented in the local parser", DiagnosticCode::UnsupportedSyntax);
+    out.kind = InspectionKind::Tables;
+    int depth = 0;
+    while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
+      if (at("(")) ++depth;
+      else if (at(")") && depth > 0) --depth;
+      take();
+    }
+    return s;
   } else {
     fail("this SHOW form is not implemented in the local parser",
          DiagnosticCode::UnsupportedSyntax);

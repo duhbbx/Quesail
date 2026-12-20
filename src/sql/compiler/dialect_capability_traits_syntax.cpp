@@ -128,7 +128,7 @@ DialectParserSyntaxTraits syntaxDialectTraits(DialectProfile profile) noexcept {
   t.isOracleNonDameng = t.isOracle && ext != SqlExtension::Dameng;
   t.supportsWithRecursive =
       t.isPostgres || t.isSqlite || t.isExactMySql || t.isMariaDb || t.isTiDb;
-  t.supportsCteMaterialized = t.isPostgres || t.isSqlite;
+  t.supportsCteMaterialized = t.isPostgres || t.isSqlite || ext == SqlExtension::ClickHouse;
   t.supportsPositionedCurrentOf =
       t.isOracle || t.isSqlServer || t.isFirebird || t.isDerby || t.isCorePostgres;
   t.supportsNamedWindows =

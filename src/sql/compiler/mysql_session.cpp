@@ -137,10 +137,17 @@ std::optional<Statement> MySQLParser::extendedMySqlStatement() {
     }
     return stmt;
   };
-  if (at("KILL")) return consumeRest();
+  if (at("KILL") || at("ANALYZE") || at("OPTIMIZE") || at("FLUSH") ||
+      ((at("CHECK") || at("REPAIR")) && at("TABLE", 1)) ||
+      ((at("DESCRIBE") || at("DESC") || at("EXPLAIN")) && (at("EXTENDED", 1) || at("PARTITIONS", 1))))
+    return consumeRest();
+  if (at("ALTER") && (at("PROCEDURE", 1) || at("FUNCTION", 1) || at("DATABASE", 1)))
+    return consumeRest();
   if (at("CREATE") || at("ALTER") || at("DROP")) {
     const std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
     if ((at("LOGFILE", off) && at("GROUP", off + 1)) ||
+        (at("RESOURCE", off) && at("GROUP", off + 1)) ||
+        (at("SPATIAL", off) && at("REFERENCE", off + 1) && at("SYSTEM", off + 2)) ||
         at("SERVER", off) || at("EVENT", off))
       return consumeRest();
   }

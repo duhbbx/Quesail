@@ -2062,9 +2062,9 @@ ExprId Parser::primary() {
       std::optional<WindowNullTreatmentSyntax> innerNullTreatment;
       std::vector<ExprId> orderKeys;
       if (!eat(")")) {
-        const bool oracleInnerWindow = isDialectFamily(context_.dialect, DialectFamily::Oracle) &&
-            context_.options.extension == SqlExtension::None && !distinct && !all &&
-            (nativeName == "FIRST_VALUE" || nativeName == "LAST_VALUE");
+        const bool oracleInnerWindow = !distinct && !all && ((isDialectFamily(context_.dialect, DialectFamily::Oracle) && context_.options.extension == SqlExtension::None && (nativeName == "FIRST_VALUE" || nativeName == "LAST_VALUE")) ||
+            (dialectParserTraits(context_.dialect).hasSnowflakeParserRules && (nativeName == "FIRST_VALUE" || nativeName == "LAST_VALUE")) ||
+            (context_.options.extension == SqlExtension::DuckDb && (nativeName == "FIRST_VALUE" || nativeName == "LAST_VALUE" || nativeName == "NTH_VALUE" || nativeName == "LEAD" || nativeName == "LAG")));
         struct WindowValueArgument {
           bool &active;
           bool original;
@@ -2187,7 +2187,7 @@ ExprId Parser::primary() {
             aggregateOrder->ordering.push_back({order.descending, std::move(order.nulls), order.explicitAscending});
           } while (eat(","));
         }
-        if (oracleInnerWindow && args.size() == 1) {
+        if (oracleInnerWindow && !args.empty()) {
           // Oracle accepts the SQL-standard suffix and this legacy inner form.
           if (windowProbeHere()) noteWindowModifiers({"IGNORE NULLS", "RESPECT NULLS"});
           if (windowNullTreatmentAhead()) innerNullTreatment = readWindowNullTreatment();

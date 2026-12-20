@@ -1417,14 +1417,14 @@ Statement Parser::insert(InsertVerb verb) {
     if (!g.mysql && !g.output)
       expect("INTO");
     else
-      eat("INTO");
+      eat("INTO"); if (lexerDialectTraits(context_.dialect).isSparkSql) eat("TABLE");
   }
   TableSource target;
   target.range.begin = current().range.begin;
   if (!sqlServerTableVariableName(target, NameCompletionKind::Relation))
     namedTableReference(target, false, NameCompletionKind::Relation);
   oracleDatabaseLinkReference(target);
-  mysqlPartitionSelection(target);
+  mysqlPartitionSelection(target); oraclePartitionSelection(target);
   if ((g.insertTargetAlias || syn.isOracle) && at("AS")) {
     if (!tableAliasWithAS())
       fail("AS is not allowed for Oracle table aliases");

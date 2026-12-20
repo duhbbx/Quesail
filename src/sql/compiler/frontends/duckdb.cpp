@@ -29,11 +29,23 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
     return result;
   }
   if (at("ATTACH") || at("DETACH") || at("INSTALL") || at("LOAD") ||
-      at("PRAGMA") || at("CALL") || at("CHECKPOINT") || at("COPY")) {
+      at("PRAGMA") || at("CALL") || at("CHECKPOINT") || at("COPY") || at("EXPLAIN")) {
     return consumeRest(InspectionKind::Databases);
   }
-  if (at("ALTER") && at("DATABASE", 1)) {
+  if (at("INSERT")) {
+    for (std::size_t off = 1; cursor_ + off + 1 < tokens_.size() && !at(";", off); ++off) {
+      if (at("SELECT", off) || at("VALUES", off)) break;
+      if (at("BY", off) && at("NAME", off + 1)) return consumeRest(InspectionKind::Tables);
+    }
+  }
+  if ((at("ALTER") && (at("DATABASE", 1) || at("SCHEMA", 1)))) {
     return consumeRest(InspectionKind::Databases);
+  }
+  if (at("ALTER") && at("TABLE", 1)) {
+    for (std::size_t off = 2; cursor_ + off + 1 < tokens_.size() && !at(";", off); ++off) {
+      if ((at("SET", off) || at("RESET", off)) && at("(", off + 1))
+        return consumeRest(InspectionKind::Tables);
+    }
   }
   if (at("CREATE") || at("DROP")) {
     const std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
