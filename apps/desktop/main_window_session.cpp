@@ -1,4 +1,5 @@
 #include "main_window_internal.hpp"
+#include "sql_formatting.hpp"
 #include "mongo_workbench_pane.hpp"
 #include "mq_workbench_pane.hpp"
 #include "graph_workbench_pane.hpp"
@@ -719,6 +720,11 @@ void MainWindow::saveCurrentDocument(bool saveAs) {
         return;
     }
     if (auto *pane = currentPane()) {
+        if (!saveAs || !pane->script.path.isEmpty()) {
+            maybeFormatEditorOnSave(pane->editor, pane->editor->highlightDialect(),
+                                    quesail::localStorePath(dataDirectory_),
+                                    pane->script.path);
+        }
         pane->saveSqlFile(saveAs);
         return;
     }

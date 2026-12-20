@@ -3,6 +3,7 @@
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/cst/editor.hpp"
 #include "quesail/sql/cst/formatter.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/lsp/server.hpp"
@@ -237,6 +238,8 @@ int main(int argc, char **argv) {
   std::string lintFormat = "text", lintConfigPath, cApiOp;
   std::vector<std::string> lspSchemaPaths;
   std::string stylePath, preset = "Readable";
+  std::optional<std::size_t> formatCursor;
+  std::optional<unsigned> formatBlankLines, formatRoutineEmptyLines;
   std::optional<DialectProfile> emitDialect, convertDialect;
   std::string materializationPath;
   bool verifiedMaterialization = false, allowPartialMaterialization = false;
@@ -259,7 +262,7 @@ int main(int argc, char **argv) {
                  "impala|dremio|databend|kylin|sap-hana|phoenix|informix|vertica|teradata|exasol|questdb|influxdb3|cnosdb|tdengine|iotdb-tree|iotdb-table|cloudberry|greenplum|risingwave|materialize|ignite2|ignite3|access|iris|intersystems-cache|hsqldb|derby|kwdb|yashandb|tdsql|opentenbase|polardbx|gbase8a|gbase8s|gbase8c|xugudb|goldendb|manticoresearch|inceptor|argodb|doltgres|ivorysql|sundb|oscar|vastbase|highgo|highgo-mysql|flink|cassandra|scylladb|singlestore|hologres|monetdb|ydb|druid|firebolt|firebolt-core "
                  "[--ast|--model|--emit source-dialect|--convert "
                  "target-dialect|--optimize|--emit-plan|--evaluate [--bind number|true|false|null]...|--format] [--style file] "
-                 "[--preset Readable|Compact|Expanded|River|Navicat|DataGrip|PgFormatter|OneLine] [--list-format-presets] [--dump-format-config] [--calcite-extensions] [--mysql-ignore-space] "
+                 "[--preset Readable|Compact|Expanded|River|Navicat|DataGrip|PgFormatter|OneLine] [--cursor byte] [--blank-lines 0-3] [--routine-empty-lines 0-3] [--list-format-presets] [--dump-format-config] [--calcite-extensions] [--mysql-ignore-space] "
                  "[--mariadb-version major.minor] [--mysql-version major.minor[.patch]] [--postgres-major major] [--oracle-version major.update] [--sqlserver-major major] [--sqlserver-compatibility level] [--sqlite-version major.minor[.patch]]\n"
                  "                 [--tidb-version major[.minor[.patch]]] [--oceanbase-version major[.minor[.patch[.revision]]]] "
                  "[--sqlserver-ansi-nulls on|off] [--sqlserver-quoted-identifier on|off] "
@@ -380,6 +383,25 @@ int main(int argc, char **argv) {
       stylePath = argv[++i];
     else if (arg == "--preset" && i + 1 < argc)
       preset = argv[++i];
+    else if (arg == "--cursor" && i + 1 < argc) {
+      std::size_t v = 0;
+      std::string_view sv = argv[++i];
+      auto r = std::from_chars(sv.data(), sv.data() + sv.size(), v);
+      if (r.ec != std::errc{} || r.ptr != sv.data() + sv.size()) { std::cerr << "--cursor requires a non-negative integer\n"; return 2; }
+      formatCursor = v;
+    } else if (arg == "--blank-lines" && i + 1 < argc) {
+      unsigned v = 0;
+      std::string_view sv = argv[++i];
+      auto r = std::from_chars(sv.data(), sv.data() + sv.size(), v);
+      if (r.ec != std::errc{} || r.ptr != sv.data() + sv.size() || v > 3) { std::cerr << "--blank-lines must be 0..3\n"; return 2; }
+      formatBlankLines = v;
+    } else if (arg == "--routine-empty-lines" && i + 1 < argc) {
+      unsigned v = 0;
+      std::string_view sv = argv[++i];
+      auto r = std::from_chars(sv.data(), sv.data() + sv.size(), v);
+      if (r.ec != std::errc{} || r.ptr != sv.data() + sv.size() || v > 3) { std::cerr << "--routine-empty-lines must be 0..3\n"; return 2; }
+      formatRoutineEmptyLines = v;
+    }
     else if (arg == "--ast")
       ast = true;
     else if (arg == "--model")
@@ -635,6 +657,19 @@ int main(int argc, char **argv) {
     FormatOptions formatting;
     formatting.language = options;
     formatting.bestEffortOnSyntaxError = true;
+    if (formatBlankLines) style.blankLinesBetweenStatements = *formatBlankLines;
+    if (formatRoutineEmptyLines) style.routineMaxEmptyLines = *formatRoutineEmptyLines;
+    if (formatCursor) {
+      const std::size_t off = std::min(*formatCursor, source.size());
+      const auto edRes = quesail::sql::cst::formatStatementRangePreservingTrivia(
+          *dialect, source, SourceRange{off, off}, style, formatting);
+      if (!edRes.ok) {
+        std::cerr << edRes.error << '\n';
+        return 1;
+      }
+      std::cout << edRes.newText;
+      return 0;
+    }
     auto formatted = quesail::sql::cst::formatSqlPreferred(*dialect, source, style, formatting);
     if (!formatted.ok()) {
       for (const auto &error : formatted.diagnostics)

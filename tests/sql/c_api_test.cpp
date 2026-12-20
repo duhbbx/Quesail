@@ -43,11 +43,33 @@ int main() {
   CAPI_CHECK(lintResp.find("\"blocked\":true") != std::string::npos);
   CAPI_CHECK(lintResp.find("COALESCE") != std::string::npos);
 
-  // 3. format
+  // 3. format (+ blankLinesBetweenStatements, routineMaxEmptyLines, cursor)
   const std::string fmtResp = takeString(quesail_sql_format(
       R"({"dialect":"postgresql","sql":"select a,b from t where a=1","preset":"Readable"})"));
   CAPI_CHECK(fmtResp.find("\"ok\":true") != std::string::npos);
   CAPI_CHECK(fmtResp.find("SELECT") != std::string::npos);
+
+  const std::string fmtGap = takeString(quesail_sql_format(
+      R"({"dialect":"postgresql","sql":"select 1; select 2;","blankLinesBetweenStatements":2,"routineMaxEmptyLines":0,"indentWidth":4,"commaPosition":"Trailing"})"));
+  CAPI_CHECK(fmtGap.find("\"ok\":true") != std::string::npos);
+  CAPI_CHECK(fmtGap.find("\\n\\n\\nSELECT 2;") != std::string::npos);
+
+  const std::string fmtCursor = takeString(quesail_sql_format(
+      R"({"dialect":"postgresql","sql":"select 1 from a;select 2 from b;","cursor":20})"));
+  CAPI_CHECK(fmtCursor.find("\"ok\":true") != std::string::npos);
+  CAPI_CHECK(fmtCursor.find("select 1 from a;") != std::string::npos);
+  CAPI_CHECK(fmtCursor.find("SELECT 2") != std::string::npos);
+
+  // 3b. Semantic trap lint rules (QSQL050-053) + quickFixes
+  const std::string trapResp = takeString(quesail_sql_lint(
+      R"({"dialect":"postgresql","sql":"SELECT * FROM a CROSS JOIN b ON a.id = b.id;"})"));
+  CAPI_CHECK(trapResp.find("lint.cross_join_with_on") != std::string::npos);
+  CAPI_CHECK(trapResp.find("fix.cross_join_to_inner_join") != std::string::npos);
+
+  const std::string fwResp = takeString(quesail_sql_lint(
+      "{\"dialect\":\"oracle\",\"sql\":\"select a" "\xEF\xBC\x8C" "b from t" "\xEF\xBC\x9B" "\"}"));
+  CAPI_CHECK(fwResp.find("lint.fullwidth_punctuation") != std::string::npos);
+  CAPI_CHECK(fwResp.find("fix.replace_fullwidth_punctuation") != std::string::npos);
 
   // 4. complete
   const std::string cmpResp = takeString(quesail_sql_complete(

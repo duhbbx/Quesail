@@ -428,6 +428,7 @@ private:
     std::function<QVector<WorkspaceSqlDocument>()> workspaceDocumentProvider_;
     void transformLines(int operation);
     void addSqlFormatContextMenu(QMenu &menu);
+    bool formatCurrentStatement();
     bool formatSelectionOrDocumentWithPreset(const QString &presetId);
     bool copySelectionOrDocumentAsCodeString(quesail::sql::compiler::CodeStringStyle codeStyle);
 };

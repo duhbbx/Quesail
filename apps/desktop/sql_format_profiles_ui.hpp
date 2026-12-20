@@ -24,6 +24,7 @@ struct SqlFormattingSettingsPanel {
   QToolButton *resetScopeBtn = nullptr;
   QToolButton *deleteProfileBtn = nullptr;
   QCheckBox *discoverProjectCheck = nullptr;
+  QCheckBox *formatOnSaveCheck = nullptr;
   QComboBox *previewSource = nullptr;
   QToolButton *diffToggleBtn = nullptr;
   QStackedWidget *previewStack = nullptr;

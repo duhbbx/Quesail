@@ -1,4 +1,6 @@
 #include "cst_formatter_internal.hpp"
+#include "cst_formatter_postprocess.hpp"
+#include "cst_formatter_tokens.hpp"
 #include "quesail/sql/compiler/dialect_printer_traits.hpp"
 namespace quesail::sql::compiler::cst_fmt_detail {
 class Layout {
@@ -63,22 +65,9 @@ class Layout {
   // routine call. A function name that happens to spell one of these words must
   // be quoted, so excluding them keeps calls adjacent to their parentheses.
   bool expressionParenthesisPrefix(std::size_t i) const {
-    static const std::unordered_set<std::string> words = {
-        "ALL",       "AND",       "ANY",      "AS",       "BETWEEN",
-        "BY",        "CASE",      "CHECK",    "COPY",     "CURRENT",
-        "DELETE",    "DISTINCT",  "ELSE",     "EXCEPT",   "EXISTS",
-        "EXPLAIN",   "FETCH",     "FILTER",   "FOLLOWING", "FOR",
-        "FROM",      "GROUP",     "GROUPS",   "HAVING",   "ILIKE",
-        "IN",        "INTERSECT", "INTO",     "IS",       "JOIN",
-        "LATERAL",   "LIKE",      "LIMIT",    "LOCAL",    "MATERIALIZED",
-        "NOT",       "OFFSET",    "ON",       "OR",       "ORDER",
-        "OVER",      "PARTITION", "PRECEDING", "RANGE",   "RECURSIVE",
-        "RETURNING", "ROWS",      "SELECT",   "SET",      "SIMILAR",
-        "SOME",      "STRICT",    "TABLE",    "THEN",     "UNBOUNDED",
-        "UNION",     "USING",     "VACUUM",   "VALUES",   "WHEN",
-        "WHERE",     "WITH",      "WITHIN"};
     return i < tokens.size() && tokens[i].kind == TokenKind::Word &&
-           !tokens[i].identifier && words.count(tokens[i].up) != 0;
+           !tokens[i].identifier &&
+           cst::fmt_tokens::isExpressionParenPrefixUpper(tokens[i].up);
   }
   bool next(std::size_t i, std::string_view word) const {
     auto j = i + 1;
@@ -335,18 +324,7 @@ class Layout {
          !oracleTypeKeyword && !oracleCompileKeyword && !oracleWaitKeyword && !mysqlFullTextKeyword && !mysqlIndexVisibilityKeyword && !cockroachIndexKeyword &&
          !yugabyteLayoutKeyword && !sqlServerStatisticsKeyword && !windowNullKeyword && !keywords.count(token.up)))
       return token.raw;
-    if (style.keywordCase == KeywordCase::Upper)
-      return token.up;
-    auto text = token.up;
-    for (auto &c : text)
-      if (c >= 'A' && c <= 'Z')
-        c += 32;
-    if (style.keywordCase == KeywordCase::Capitalize) {
-      for (auto &c : text) {
-        if (c >= 'a' && c <= 'z') { c -= 32; break; }
-      }
-    }
-    return text;
+    return cst::fmt_post::applyKeywordCase(token.raw, style.keywordCase);
   }
   bool nonStructuralSymbol(const FToken &t) const {
     return t.kind == TokenKind::Symbol && !t.opaque && t.raw != "(" &&

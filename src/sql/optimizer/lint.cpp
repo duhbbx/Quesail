@@ -661,8 +661,8 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
                                           const compiler::NameResolutionContext &names,
                                           const LintOptions &options) {
   std::vector<Diagnostic> out;
-  if (!options.enabled || !compilation.syntaxValid || source.empty()) return out;
-
+  if (!options.enabled || source.empty()) return out;
+  if (!compilation.syntaxValid) { std::vector<Diagnostic> traps; collectSemanticTrapDiagnostics(dialect, source, compilation, traps); for (auto &t : traps) if (options.disabledRules.count(t.ruleId) == 0 && out.size() < options.maxDiagnostics) out.push_back(std::move(t)); return out; }
   const auto &registry = LintRuleRegistry::instance();
   std::unordered_map<std::string, LintSeverity> normalizedSeverities;
   for (const auto &[k, sev] : options.ruleSeverities) {
@@ -1945,7 +1945,7 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
     if (!headTokens.empty() && compiler::isRoutineStart(dialect, headTokens, 0, compilation.options))
       for (auto &pd : analyzeProceduralSql(dialect, source, compilation.options, catalog, names, options)) emit(std::move(pd));
   }
-  {std::vector<Diagnostic> optDiags; collectOptimizerRewriteQuickFixes(dialect, source, compilation, catalog, names, optDiags); for (auto &od : optDiags) emit(std::move(od));}
+  {std::vector<Diagnostic> optDiags; collectOptimizerRewriteQuickFixes(dialect, source, compilation, catalog, names, optDiags); collectSemanticTrapDiagnostics(dialect, source, compilation, optDiags); for (auto &od : optDiags) emit(std::move(od));}
   for (auto &cd : evaluateCustomLintRules(dialect, source, compilation, options)) emit(std::move(cd));
   return out;
 }

@@ -1200,6 +1200,7 @@
     "格式化 DDL": "Format DDL",
     "格式化 JSON": "Format JSON",
     "格式化 SQL": "Format SQL",
+    "格式化当前语句": "Format current statement",
     "桶排序规则": "Bucket Ordering",
     "桶键格式化": "Bucket Key Format",
     "检查未完成（上限）": "Check Incomplete (Limit)",

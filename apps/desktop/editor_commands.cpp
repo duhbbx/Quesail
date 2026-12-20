@@ -3,6 +3,7 @@
 #include "export_paths.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
+#include "quesail/sql/cst/editor.hpp"
 #include "quesail/sql/cst/formatter.hpp"
 #include "quesail/sql_editor_helpers.hpp"
 #include "quesail/sql/client_line.hpp"
@@ -438,6 +439,45 @@ QVector<MultiCursorPasteEdit> planMultiCursorPaste(const QVector<EditorCursorRan
     return edits;
 }
 
+bool SqlEditor::formatCurrentStatement() {
+    if (isReadOnly() || largeDocument_ || isJsonContext())
+        return false;
+    auto cursor = textCursor();
+    const QString fullText = toPlainText();
+    const QByteArray fullBytes = fullText.toUtf8();
+    if (fullBytes.isEmpty() || fullBytes.size() > 1024 * 1024)
+        return false;
+    namespace sc = quesail::sql::compiler;
+    const std::size_t selBegin = static_cast<std::size_t>(
+        fullText.left(qBound(0, cursor.hasSelection() ? cursor.selectionStart() : cursor.position(), fullText.size())).toUtf8().size());
+    const std::size_t selEnd = static_cast<std::size_t>(
+        fullText.left(qBound(0, cursor.hasSelection() ? cursor.selectionEnd() : cursor.position(), fullText.size())).toUtf8().size());
+    sc::FormatStyle style;
+    sc::FormatOptions opts;
+    opts.language.extension = extension_;
+    opts.language.setServerVersions(serverVersions());
+    opts.allowIncompleteParentheses = true;
+    opts.bestEffortOnSyntaxError = true;
+    const auto res = quesail::sql::cst::formatStatementRangePreservingTrivia(
+        highlightDialect_, fullBytes.toStdString(), sc::SourceRange{selBegin, selEnd}, style, opts);
+    if (!res.ok)
+        return false;
+    const QString outText = QString::fromStdString(res.newText);
+    if (outText == fullText)
+        return true;
+    const int origPos = cursor.position();
+    const int delta = outText.size() - fullText.size();
+    const int end = qMax(0, document()->characterCount() - 1);
+    cursor.beginEditBlock();
+    cursor.setPosition(0);
+    cursor.setPosition(end, QTextCursor::KeepAnchor);
+    cursor.insertText(outText);
+    cursor.setPosition(qBound(0, origPos + (origPos > outText.size() / 2 ? delta : 0), outText.size()));
+    cursor.endEditBlock();
+    setTextCursor(cursor);
+    return true;
+}
+
 bool SqlEditor::formatSelectionOrDocumentWithPreset(const QString &presetId) {
     if (isReadOnly() || largeDocument_ || isJsonContext())
         return false;
@@ -498,6 +538,11 @@ void SqlEditor::addSqlFormatContextMenu(QMenu &menu) {
     auto *fmtMenu = quesail::ui::addIconMenu(menu, Icon::Format, "SQL 格式化");
     fmtMenu->setObjectName(QStringLiteral("editorSqlFormatMenu"));
     if (!isReadOnly()) {
+        auto *stmtAct = quesail::ui::addIconAction(*fmtMenu, Icon::Format, "格式化当前语句", this,
+                                                   [this] { formatCurrentStatement(); });
+        stmtAct->setObjectName(QStringLiteral("editorFormatCurrentStatement"));
+        stmtAct->setShortcut(QKeySequence(Qt::ALT | Qt::SHIFT | Qt::Key_F));
+        fmtMenu->addSeparator();
         auto *expAct = quesail::ui::addIconAction(*fmtMenu, Icon::Format, "按展开风格格式化", this,
                                                   [this] { formatSelectionOrDocumentWithPreset(QStringLiteral("Expanded")); });
         expAct->setObjectName(QStringLiteral("editorFormatExpanded"));

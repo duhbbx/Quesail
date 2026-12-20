@@ -148,7 +148,7 @@ def sql_sublayer(rel_path: str) -> str | None:
     norm = normalize_path(rel_path)
     name = norm.rsplit("/", 1)[-1]
     ide_sources = {
-        "completion.cpp", "completion_clauses.cpp", "completion_dialects.cpp",
+        "completion.cpp", "completion_recovery_scopes.cpp", "completion_clauses.cpp", "completion_dialects.cpp",
         "completion_ddl.cpp", "completion_cst_providers.cpp",
         "completion_dialect_tables.cpp", "completion_provider_columns.cpp",
         "completion_provider_scope_symbols.cpp", "completion_provider_olap_dialects.cpp",
@@ -161,7 +161,7 @@ def sql_sublayer(rel_path: str) -> str | None:
         "quick_fix.cpp", "workspace_index.cpp", "workspace_index_parallel.cpp", "refactoring_migration.cpp",
         "refactoring_engine.cpp", "refactoring_query_transforms.cpp", "format_style.cpp",
         "format_style_config.cpp",
-        "cst_formatter_doc.cpp", "cst_formatter.cpp", "cst_formatter_postprocess.cpp", "cst_formatter_recovery.cpp", "cst_formatter_layout.cpp",
+        "cst_formatter_tokens.cpp", "cst_formatter_doc.cpp", "cst_formatter_tree.cpp", "cst_formatter.cpp", "cst_formatter_postprocess.cpp", "cst_formatter_recovery.cpp", "cst_formatter_layout.cpp",
         "cst_formatter_driver.cpp", "cst_editor.cpp",
     }
     ide_headers = {
@@ -171,7 +171,7 @@ def sql_sublayer(rel_path: str) -> str | None:
         "signature_help.hpp", "symbol_info.hpp", "symbol_graph.hpp",
         "quick_fix.hpp", "workspace_index.hpp", "refactoring_engine.hpp",
         "refactoring_migration.hpp", "formatter.hpp", "format_style.hpp",
-        "cst_formatter_internal.hpp", "cst_formatter_doc.hpp", "cst_formatter_postprocess.hpp", "cst_formatter_recovery.hpp",
+        "cst_formatter_internal.hpp", "cst_formatter_tokens.hpp", "cst_formatter_doc.hpp", "cst_formatter_tree.hpp", "cst_formatter_postprocess.hpp", "cst_formatter_recovery.hpp",
     }
     if norm.startswith("src/sql/optimizer/") or norm.startswith("include/quesail/sql/optimizer/"):
         ir_names = {
@@ -271,6 +271,8 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
         "src/sql/compiler/printer_query.cpp",
         "src/sql/compiler/printer_expr.cpp",
         "src/sql/compiler/cst_formatter_layout.cpp",
+        "src/sql/compiler/cst_formatter_tokens.cpp",
+        "src/sql/compiler/cst_formatter_tree.cpp",
         "src/sql/optimizer/memo_rules.cpp",
         "src/sql/compiler/semantic.cpp",
         "src/sql/compiler/semantic_checks.cpp",
@@ -393,7 +395,7 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
                     "signature_help.hpp", "symbol_info.hpp", "symbol_graph.hpp",
                     "quick_fix.hpp", "workspace_index.hpp", "refactoring_engine.hpp",
                     "refactoring_migration.hpp", "formatter.hpp", "format_style.hpp",
-        "cst_formatter_internal.hpp", "cst_formatter_doc.hpp", "cst_formatter_postprocess.hpp", "cst_formatter_recovery.hpp",
+        "cst_formatter_internal.hpp", "cst_formatter_tokens.hpp", "cst_formatter_doc.hpp", "cst_formatter_tree.hpp", "cst_formatter_postprocess.hpp", "cst_formatter_recovery.hpp",
                 }
                 or header in {"quesail/sql/cst/formatter.hpp", "quesail/sql/cst/editor.hpp"}
             ):
@@ -421,7 +423,7 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
                     "signature_help.hpp", "symbol_info.hpp", "symbol_graph.hpp",
                     "quick_fix.hpp", "workspace_index.hpp", "refactoring_engine.hpp",
                     "refactoring_migration.hpp", "formatter.hpp", "format_style.hpp",
-        "cst_formatter_internal.hpp", "cst_formatter_doc.hpp", "cst_formatter_postprocess.hpp", "cst_formatter_recovery.hpp",
+        "cst_formatter_internal.hpp", "cst_formatter_tokens.hpp", "cst_formatter_doc.hpp", "cst_formatter_tree.hpp", "cst_formatter_postprocess.hpp", "cst_formatter_recovery.hpp",
                 }
                 or header in {"quesail/sql/cst/formatter.hpp", "quesail/sql/cst/editor.hpp"}
             ):

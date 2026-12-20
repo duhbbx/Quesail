@@ -2843,12 +2843,12 @@ export interface PlatformPreferences {
     lastExportFormat: 'csv' | 'json' | 'sql_insert' | 'markdown';
   };
   formatting: {
-    preset: 'Readable' | 'Compact' | 'Expanded';
-    keywordCase: 'Upper' | 'Lower' | 'Preserve';
+    preset: 'Readable' | 'Compact' | 'Expanded' | 'River' | 'Navicat' | 'DataGrip' | 'PgFormatter' | 'OneLine';
+    keywordCase: 'Upper' | 'Lower' | 'Capitalize' | 'Preserve';
     indentWidth: number;
     useTabs: boolean;
     commaStyle: 'Trailing' | 'Leading';
-    blankLinesBetweenStatements: number;
+    blankLinesBetweenStatements: number; routineMaxEmptyLines?: number; formatOnSave?: boolean;
   };
   objectNavigation: {
     autoMetadata: boolean;

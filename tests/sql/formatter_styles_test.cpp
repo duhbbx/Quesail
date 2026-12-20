@@ -1150,6 +1150,113 @@ void checkUnclosedQuoteIsolationAndLiterals() {
   }
 }
 
+void checkRecursiveTreeFormatterCases() {
+  FormatOptions dmOpts;
+  dmOpts.language.extension = SqlExtension::Dameng;
+  dmOpts.bestEffortOnSyntaxError = true;
+  const FormatStyle nav = formatPreset("Navicat");
+
+  // Nested COUNT(CASE ... END) / MAX(CASE ... END) inside multi-CTE + CONNECT BY
+  const std::string cteSql =
+      "WITH dept_tree AS ("
+      "SELECT department_id, department_name, parent_id FROM departments "
+      "START WITH parent_id IS NULL CONNECT BY PRIOR department_id = parent_id"
+      "), emp_stats AS ("
+      "SELECT e.dept_id, "
+      "COUNT(CASE WHEN e.salary < 3000 THEN 1 END) AS low_cnt, "
+      "COUNT(CASE WHEN e.salary BETWEEN 3000 AND 9999 THEN 1 END) AS mid_cnt, "
+      "MAX(CASE WHEN e.rn = 1 THEN e.employee_name END) AS top1_emp "
+      "FROM employees e GROUP BY e.dept_id"
+      ") SELECT * FROM dept_tree dt JOIN emp_stats es ON dt.department_id = es.dept_id;";
+  const auto rCte = cst::formatSqlPreferred(Dialect::Oracle, cteSql, nav, dmOpts);
+  if (!rCte.ok() ||
+      rCte.sql.find("        COUNT(CASE\n            WHEN e.salary < 3000 THEN 1\n        END) AS low_cnt,") == std::string::npos ||
+      rCte.sql.find("        MAX(CASE\n            WHEN e.rn = 1 THEN e.employee_name\n        END) AS top1_emp") == std::string::npos) {
+    std::cerr << "Recursive CTE/CASE layout unexpected:\n" << rCte.sql << "\n";
+    assert(false);
+  }
+  assert(cst::formatSqlPreferred(Dialect::Oracle, rCte.sql, nav, dmOpts).sql == rCte.sql);
+
+  // Preset idempotency on the same complex query
+  for (const char *presetName : {"Navicat", "DataGrip", "PgFormatter", "Compact", "River"}) {
+    const FormatStyle p = formatPreset(presetName);
+    const auto p1 = cst::formatSqlPreferred(Dialect::Oracle, cteSql, p, dmOpts);
+    assert(p1.ok());
+    const auto p2 = cst::formatSqlPreferred(Dialect::Oracle, p1.sql, p, dmOpts);
+    assert(p2.ok() && p2.sql == p1.sql);
+  }
+}
+
+void checkBlankLinesBetweenStatementsDefault() {
+  FormatStyle defStyle;
+  assert(defStyle.blankLinesBetweenStatements == 1);
+
+  FormatOptions dmOpts;
+  dmOpts.language.extension = SqlExtension::Dameng;
+  dmOpts.bestEffortOnSyntaxError = true;
+
+  // 1. Tier 1 healthy multi-statement SQL (no comment, leading comment, trailing comment).
+  const std::string t1NoComment = "select 1 from dual; select 2 from dual;";
+  const auto r1a = cst::formatSqlPreferred(Dialect::Oracle, t1NoComment, defStyle, dmOpts);
+  assert(r1a.ok() && r1a.sql == "SELECT 1\nFROM dual;\n\nSELECT 2\nFROM dual;");
+  assert(cst::formatSqlPreferred(Dialect::Oracle, r1a.sql, defStyle, dmOpts).sql == r1a.sql);
+
+  const std::string t1LeadComment = "select 1 from dual;\n-- next\nselect 2 from dual;";
+  const auto r1b = cst::formatSqlPreferred(Dialect::Oracle, t1LeadComment, defStyle, dmOpts);
+  assert(r1b.ok() && r1b.sql == "SELECT 1\nFROM dual;\n\n-- next\nSELECT 2\nFROM dual;");
+  assert(cst::formatSqlPreferred(Dialect::Oracle, r1b.sql, defStyle, dmOpts).sql == r1b.sql);
+
+  const std::string t1TrailComment = "select 1 from dual; -- tail\n-- next\nselect 2 from dual;";
+  const auto r1c = cst::formatSqlPreferred(Dialect::Oracle, t1TrailComment, defStyle, dmOpts);
+  assert(r1c.ok() && r1c.sql == "SELECT 1\nFROM dual;\n\n-- tail\n-- next\nSELECT 2\nFROM dual;");
+  assert(cst::formatSqlPreferred(Dialect::Oracle, r1c.sql, defStyle, dmOpts).sql == r1c.sql);
+
+  // 2. Tier 3 recovery multi-statement SQL (full-width punctuation + leading/trailing comments).
+  const std::string t3Mixed =
+      "-- 31\nselect employee_id from employees where (dept_id＝'D01'）and salary>3000;\n"
+      "-- 32\nselect \"名字\" from employees where employee_name=\"张三\";\n"
+      "-- 33\nselect 'C:\\path\\' || employee_name from employees; -- tail\n"
+      "-- 34\nselect 1 from dual;";
+  const auto r3 = cst::formatSqlPreferred(Dialect::Oracle, t3Mixed, defStyle, dmOpts);
+  assert(r3.ok());
+  assert(r3.sql.find(";\n\n-- 32\n") != std::string::npos);
+  assert(r3.sql.find(";\n\n-- 33\n") != std::string::npos);
+  assert(r3.sql.find("; -- tail\n\n-- 34\n") != std::string::npos);
+  assert(r3.sql.find("\n\n\n") == std::string::npos);
+  assert(cst::formatSqlPreferred(Dialect::Oracle, r3.sql, defStyle, dmOpts).sql == r3.sql);
+
+  // 3. Configurable 0 and 2 blank lines (even when maxEmptyLines == 1).
+  FormatStyle zeroStyle = defStyle;
+  zeroStyle.blankLinesBetweenStatements = 0;
+  const auto z1 = cst::formatSqlPreferred(Dialect::Oracle, t1NoComment, zeroStyle, dmOpts);
+  assert(z1.ok() && z1.sql == "SELECT 1\nFROM dual;\nSELECT 2\nFROM dual;");
+  const auto z3 = cst::formatSqlPreferred(Dialect::Oracle, t3Mixed, zeroStyle, dmOpts);
+  assert(z3.ok() && z3.sql.find("\n\n") == std::string::npos);
+
+  FormatStyle twoStyle = defStyle;
+  twoStyle.blankLinesBetweenStatements = 2;
+  twoStyle.maxEmptyLines = 1;
+  const auto w1 = cst::formatSqlPreferred(Dialect::Oracle, t1NoComment, twoStyle, dmOpts);
+  assert(w1.ok() && w1.sql == "SELECT 1\nFROM dual;\n\n\nSELECT 2\nFROM dual;");
+  const auto w3 = cst::formatSqlPreferred(Dialect::Oracle, t3Mixed, twoStyle, dmOpts);
+  assert(w3.ok() && w3.sql.find(";\n\n\n-- 32\n") != std::string::npos);
+  assert(w3.sql.find("; -- tail\n\n\n-- 34\n") != std::string::npos);
+
+  // 4. PL/SQL routine terminator '/' stays directly below END; with 1 blank line after '/'.
+  const std::string routineAndSelect =
+      "CREATE OR REPLACE FUNCTION f_gap RETURN NUMBER AS\n"
+      "  v NUMBER := 1;\n"
+      "BEGIN\n"
+      "  RETURN v;\n"
+      "END;\n"
+      "/\n"
+      "SELECT 1 FROM dual;";
+  const auto rs = cst::formatSqlPreferred(Dialect::Oracle, routineAndSelect, defStyle, dmOpts);
+  assert(rs.ok());
+  assert(rs.sql.find("END;\n/\n\nSELECT 1") != std::string::npos);
+  assert(cst::formatSqlPreferred(Dialect::Oracle, rs.sql, defStyle, dmOpts).sql == rs.sql);
+}
+
 } // namespace
 
 int main() {
@@ -1167,6 +1274,8 @@ int main() {
   checkDamengAssociativeArrayAndBulkCollect();
   checkInsertValuesAndDamengCompatCases();
   checkUnclosedQuoteIsolationAndLiterals();
+  checkRecursiveTreeFormatterCases();
+  checkBlankLinesBetweenStatementsDefault();
   std::cout << "formatter_styles_test: all checks passed\n";
   return 0;
 }

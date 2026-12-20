@@ -94,6 +94,7 @@ add_library(quesail_sql_lint ${_quesail_sql_optimizer_type}
     lint_custom_rules.cpp
     lint_rule_pack_parser.cpp
     lint_optimizer_fixes.cpp
+    lint_semantic_traps.cpp
     lint_registry.cpp
     procedural_flow.cpp
     compilation_cache.cpp
@@ -231,4 +232,10 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
  set_target_properties(quesail-sql-dialect-manifest-rewrite PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
  add_test(NAME quesail-sql-dialect-manifest-rewrite COMMAND quesail-sql-dialect-manifest-rewrite)
  set_tests_properties(quesail-sql-dialect-manifest-rewrite PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-formatter-corpus-80 "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/formatter_corpus_80_test.cpp")
+ target_link_libraries(quesail-sql-formatter-corpus-80 PRIVATE quesail_sql_lint Threads::Threads)
+ set_target_properties(quesail-sql-formatter-corpus-80 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-formatter-corpus-80 COMMAND quesail-sql-formatter-corpus-80)
+ set_tests_properties(quesail-sql-formatter-corpus-80 PROPERTIES TIMEOUT 30 LABELS "sql;unit")
 endif()

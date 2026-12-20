@@ -843,19 +843,15 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
     message.info('已发送停止查询请求');
   };
 
-  const handleFormatCpp = async () => {
+  const handleFormatCpp = async (opts?: { preset?: string; currentStatementOnly?: boolean }) => {
     if (!sql.trim()) return;
-    if (!asset) {
-      onChangeSql(formatSqlQuick(sql));
-      return;
-    }
+    if (!asset) { onChangeSql(formatSqlQuick(sql)); return; }
     try {
-      const res = await api.formatSql(asset.id, { driver: asset.driverKey, sql });
+      const fp = preferences.formatting;
+      const res = await api.formatSql(asset.id, { driver: asset.driverKey, sql, preset: opts?.preset ?? fp.preset, blankLinesBetweenStatements: fp.blankLinesBetweenStatements, routineMaxEmptyLines: fp.routineMaxEmptyLines ?? 0, indentWidth: fp.indentWidth, keywordCase: fp.keywordCase, commaPosition: fp.commaStyle, cursor: opts?.currentStatementOnly ? cursorOffset : undefined });
       onChangeSql(res.formattedSql || formatSqlQuick(sql));
-      message.success('已完成 SQL 格式化');
-    } catch {
-      onChangeSql(formatSqlQuick(sql));
-    }
+      message.success(opts?.currentStatementOnly ? '已格式化当前语句' : '已完成 SQL 格式化');
+    } catch { onChangeSql(formatSqlQuick(sql)); }
   };
 
   const expandableStars = useMemo(
@@ -1558,7 +1554,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           setLibDesc('');
           setSaveLibOpen(true);
         }}
-        onFormatSql={() => void handleFormatCpp()}
+        onFormatSql={(opts) => void handleFormatCpp(opts)}
         onExpandSelectStar={() => void handleExpandSelectStar()}
         onPolicyCheck={() => void handlePolicyCheck()}
         onExplain={(analyze) => void handleExplain(analyze)}

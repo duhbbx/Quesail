@@ -23,6 +23,7 @@ import {
 } from '@ant-design/icons';
 import { useApp } from '../../contexts/AppContext';
 import { useI18n } from '../../i18n';
+import { SQL_FORMAT_PRESETS } from './sqlFormatPresets';
 
 export type ResultLayoutMode = 'vertical' | 'horizontal' | 'editor_only';
 
@@ -37,7 +38,7 @@ interface QueryEditorToolbarProps {
   onOpenSqlFile: () => void;
   onSaveSqlFile: () => void;
   onOpenSaveLibrary: () => void;
-  onFormatSql: () => void;
+  onFormatSql: (opts?: { preset?: string; currentStatementOnly?: boolean }) => void;
   onExpandSelectStar: () => void;
   onPolicyCheck: () => void;
   onExplain: (analyze: boolean) => void;
@@ -75,6 +76,20 @@ export const QueryEditorToolbar: React.FC<QueryEditorToolbarProps> = ({
 }) => {
   const { themeSpec } = useApp();
   const { t } = useI18n();
+
+  const formatMenuItems = useMemo<MenuProps['items']>(
+    () => [
+      { key: 'fmt-all', label: '格式化全部 SQL', onClick: () => onFormatSql() },
+      { key: 'fmt-stmt', label: '格式化当前语句', onClick: () => onFormatSql({ currentStatementOnly: true }) },
+      { type: 'divider' as const },
+      ...SQL_FORMAT_PRESETS.map((p) => ({
+        key: `fmt-${p.value}`,
+        label: `按预设：${p.label}`,
+        onClick: () => onFormatSql({ preset: p.value })
+      }))
+    ],
+    [onFormatSql]
+  );
 
   const scriptMenuItems = useMemo<MenuProps['items']>(
     () => [
@@ -155,9 +170,15 @@ export const QueryEditorToolbar: React.FC<QueryEditorToolbarProps> = ({
         <Divider type="vertical" style={{ margin: '0 2px', height: 14, flexShrink: 0 }} />
         {supportsSqlTools && (
           <>
-            <Button size="small" icon={<FormatPainterOutlined />} onClick={onFormatSql} style={{ flexShrink: 0 }}>
+            <Dropdown.Button
+              size="small"
+              style={{ width: 'auto', flexShrink: 0 }}
+              icon={<FormatPainterOutlined />}
+              onClick={() => onFormatSql()}
+              menu={{ items: formatMenuItems }}
+            >
               {t('workbench.formatSql')}
-            </Button>
+            </Dropdown.Button>
             <Dropdown.Button
               size="small"
               style={{ width: 'auto', flexShrink: 0 }}

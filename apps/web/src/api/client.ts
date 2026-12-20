@@ -1503,10 +1503,10 @@ export const api = {
     };
   },
 
-  formatSql: async (assetId: string, payload: { driver?: string; sql: string }): Promise<FormatSqlResponse> => {
+  formatSql: async (assetId: string, payload: { driver?: string; sql: string; preset?: string; blankLinesBetweenStatements?: number; routineMaxEmptyLines?: number; indentWidth?: number; keywordCase?: string; commaPosition?: string; cursor?: number }): Promise<FormatSqlResponse> => {
     if (payload.driver && (await sqlKernelClient.isAvailable())) {
       try {
-        const res = await sqlKernelClient.format({ dialect: payload.driver, sql: payload.sql });
+        const res = await sqlKernelClient.format({ dialect: payload.driver, sql: payload.sql, preset: payload.preset, blankLinesBetweenStatements: payload.blankLinesBetweenStatements, routineMaxEmptyLines: payload.routineMaxEmptyLines, indentWidth: payload.indentWidth, keywordCase: payload.keywordCase, commaPosition: payload.commaPosition, cursor: payload.cursor });
         if (res.ok && res.sql) return { formattedSql: res.sql };
       } catch { /* fallback to workbench endpoint */ }
     }

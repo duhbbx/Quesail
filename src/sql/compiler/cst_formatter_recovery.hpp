@@ -21,9 +21,6 @@ struct LexicalSegment {
 // (e.g. unclosed quotes/comments) so a single broken line cannot poison later statements.
 std::vector<LexicalSegment> splitAroundMalformedLexLines(std::string_view source);
 
-// Fast single-pass check for unclosed '...', "...", `...`, $tag$...$tag$, or /*...*/.
-bool hasUnterminatedLexicalConstruct(std::string_view text);
-
 // Verifies that removing ASCII whitespace leaves identical non-whitespace sequences
 // (case-insensitive only for unquoted ASCII word bytes; byte-exact for strings,
 // quoted identifiers, comments, templates, symbols, and unterminated tails).

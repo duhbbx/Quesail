@@ -9,3 +9,6 @@ void formatEditorAsync(SqlEditor *, quesail::sql::compiler::Dialect,
                        const QString &globalConfig, const QString &scriptPath,
                        std::function<bool()> contextStillCurrent,
                        std::function<void(const QString &)> finished);
+bool maybeFormatEditorOnSave(SqlEditor *, quesail::sql::compiler::Dialect,
+                             const QString &globalConfig,
+                             const QString &scriptPath);
