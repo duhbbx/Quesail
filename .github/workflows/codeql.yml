@@ -2,9 +2,21 @@ name: CodeQL Security Analysis
 
 on:
   push:
-    branches: [main, 'release/*']
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - '.github/release.yml'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/PULL_REQUEST_TEMPLATE/**'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - '.github/release.yml'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/PULL_REQUEST_TEMPLATE/**'
   schedule:
     - cron: '0 4 * * 1'
   workflow_dispatch:
@@ -19,8 +31,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect code vs docs/version changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code_changed: ${{ steps.scope.outputs.code_changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: python3 scripts/detect-ci-code-change.py
+
   analyze:
     name: Analyze (${{ matrix.shard }})
+    needs: changes
+    if: needs.changes.outputs.code_changed == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
@@ -38,6 +70,12 @@ jobs:
             build-mode: manual
           - language: c-cpp
             shard: cpp-core-2
+            build-mode: manual
+          - language: c-cpp
+            shard: cpp-core-3
+            build-mode: manual
+          - language: c-cpp
+            shard: cpp-core-4
             build-mode: manual
           - language: c-cpp
             shard: cpp-sql-syntax
@@ -71,10 +109,16 @@ jobs:
           targets=()
           case "${{ matrix.shard }}" in
             cpp-core-1)
-              mapfile -t targets < <(ninja -C build-codeql -t targets all | grep -E '^CMakeFiles/quesail_core\.dir/.*\.o:' | cut -d: -f1 | LC_ALL=C sort | awk 'NR % 2 == 1')
+              mapfile -t targets < <(ninja -C build-codeql -t targets all | grep -E '^CMakeFiles/quesail_core\.dir/.*\.o:' | cut -d: -f1 | LC_ALL=C sort | awk 'NR % 4 == 1')
               ;;
             cpp-core-2)
-              mapfile -t targets < <(ninja -C build-codeql -t targets all | grep -E '^CMakeFiles/quesail_core\.dir/.*\.o:' | cut -d: -f1 | LC_ALL=C sort | awk 'NR % 2 == 0')
+              mapfile -t targets < <(ninja -C build-codeql -t targets all | grep -E '^CMakeFiles/quesail_core\.dir/.*\.o:' | cut -d: -f1 | LC_ALL=C sort | awk 'NR % 4 == 2')
+              ;;
+            cpp-core-3)
+              mapfile -t targets < <(ninja -C build-codeql -t targets all | grep -E '^CMakeFiles/quesail_core\.dir/.*\.o:' | cut -d: -f1 | LC_ALL=C sort | awk 'NR % 4 == 3')
+              ;;
+            cpp-core-4)
+              mapfile -t targets < <(ninja -C build-codeql -t targets all | grep -E '^CMakeFiles/quesail_core\.dir/.*\.o:' | cut -d: -f1 | LC_ALL=C sort | awk 'NR % 4 == 0')
               ;;
             cpp-sql-syntax)
               mapfile -t targets < <(ninja -C build-codeql -t targets all | grep -E '^src/sql/compiler/CMakeFiles/quesail_sql_syntax\.dir/.*\.o:' | cut -d: -f1 | LC_ALL=C sort)
