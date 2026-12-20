@@ -2718,7 +2718,7 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
   std::unique_ptr<QMenu> standard(createStandardContextMenu());
   quesail::ui::setTextMenuIcons(*standard);
   menu.addActions(standard->actions());
-  addFoldActions(menu, *event);
+  addFoldActions(menu, *event); addSqlFormatContextMenu(menu);
   if (isJsonContext()) {
     if (!jsonFolds_.isEmpty() || !jsonCollapsed_.isEmpty()) {
       menu.addSeparator();

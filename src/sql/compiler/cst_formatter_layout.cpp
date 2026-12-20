@@ -340,6 +340,11 @@ class Layout {
     for (auto &c : text)
       if (c >= 'A' && c <= 'Z')
         c += 32;
+    if (style.keywordCase == KeywordCase::Capitalize) {
+      for (auto &c : text) {
+        if (c >= 'a' && c <= 'z') { c -= 32; break; }
+      }
+    }
     return text;
   }
   bool nonStructuralSymbol(const FToken &t) const {
@@ -1335,8 +1340,9 @@ public:
            t.is("RETURNING") || (pt.formatsSqlServerOutputClause && t.is("OUTPUT")) ||
            (t.is("VALUES") && (state.kind == Kind::Insert ||
                                (pt.formatsH2MergeReturning && state.kind == Kind::Merge))) ||
-           (t.is("SET") && state.kind == Kind::Update) || t.is("UNION") ||
-           t.is("INTERSECT") || (t.is("EXCEPT") && !t.wildcardModifier) || (t.is("ON") && state.join) ||
+           (t.is("SET") && state.kind == Kind::Update) ||
+           (style.breakBeforeSetOperator && (t.is("UNION") || t.is("INTERSECT") ||
+            (t.is("EXCEPT") && !t.wildcardModifier))) || (t.is("ON") && state.join) ||
            (t.is("USING") && state.kind == Kind::Merge) ||
            (t.is("ON") && state.kind == Kind::Merge) ||
            (pt.formatsDb2MergeElseIgnore && state.kind == Kind::Merge && t.is("ELSE") && next(i, "IGNORE")) ||

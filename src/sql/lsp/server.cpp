@@ -1923,17 +1923,17 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
     return resp;
   }
 
-  if (method == "textDocument/formatting" ||
-      method == "textDocument/rangeFormatting") {
+  if (method == "textDocument/formatting" || method == "textDocument/rangeFormatting") {
     compiler::FormatOptions fmtOpts;
-    fmtOpts.language = options_.language;
+    fmtOpts.language = options_.language; fmtOpts.bestEffortOnSyntaxError = true;
+    const auto effStyle = compiler::resolveFormatStyleForUri(doc.dialect, options_.formatStyle, doc.uri);
     auto edits = JsonValue::array();
     if (method == "textDocument/rangeFormatting") {
       const auto reqRange =
           extractLspRange(params ? params->find("range") : nullptr, idx)
               .value_or(compiler::SourceRange{0, doc.text.size()});
       const auto cstRes = cst::formatStatementRangePreservingTrivia(
-          doc.dialect, doc.text, reqRange, options_.formatStyle, fmtOpts);
+          doc.dialect, doc.text, reqRange, effStyle, fmtOpts);
       if (cstRes.ok) {
         for (const auto &ed : cstRes.edits) {
           if (ed.range.begin < ed.range.end || !ed.replacement.empty())
@@ -1941,14 +1941,14 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
         }
       } else {
         const auto formatted = cst::formatSqlRangePreferred(
-            doc.dialect, doc.text, reqRange, options_.formatStyle, fmtOpts);
+            doc.dialect, doc.text, reqRange, effStyle, fmtOpts);
         if (formatted.ok() && formatted.sql != doc.text)
           edits.push(makeLspTextEdit(idx, {0, doc.text.size()}, formatted.sql));
       }
     }
     if (method == "textDocument/formatting") {
       const auto formatted = cst::formatSqlPreferred(
-          doc.dialect, doc.text, options_.formatStyle, fmtOpts);
+          doc.dialect, doc.text, effStyle, fmtOpts);
       if (formatted.ok() && formatted.sql != doc.text)
         edits.push(makeLspTextEdit(idx, {0, doc.text.size()}, formatted.sql));
     }

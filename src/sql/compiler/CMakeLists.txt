@@ -111,7 +111,7 @@ add_library(quesail_sql_ide ${_quesail_sql_frontend_type}
     completion_provider_registry.cpp completion_builtin_providers.cpp completion_provider_expected_type.cpp
     scope_resolver.cpp outline.cpp outline_procedural.cpp signature_help.cpp symbol_info.cpp symbol_graph.cpp
     quick_fix.cpp workspace_index.cpp workspace_index_parallel.cpp refactoring_migration.cpp refactoring_engine.cpp refactoring_query_transforms.cpp
-    format_style.cpp cst_formatter.cpp cst_formatter_layout.cpp cst_formatter_driver.cpp cst_editor.cpp
+    format_style.cpp format_style_config.cpp cst_formatter_doc.cpp cst_formatter.cpp cst_formatter_postprocess.cpp cst_formatter_recovery.cpp cst_formatter_layout.cpp cst_formatter_driver.cpp cst_editor.cpp
 )
 target_include_directories(quesail_sql_ide PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../include"
@@ -280,6 +280,11 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
     set_target_properties(quesail-sql-outline-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
     add_test(NAME quesail-sql-outline COMMAND quesail-sql-outline-tests)
     set_tests_properties(quesail-sql-outline PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-formatter-styles "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/formatter_styles_test.cpp")
+    target_link_libraries(quesail-sql-formatter-styles PRIVATE quesail_sql_ide Threads::Threads)
+    set_target_properties(quesail-sql-formatter-styles PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-formatter-styles COMMAND quesail-sql-formatter-styles)
+    set_tests_properties(quesail-sql-formatter-styles PROPERTIES TIMEOUT 30 LABELS "sql;unit")
     if(QUESAIL_ENABLE_FUZZERS AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         add_executable(quesail-sql-fuzzer "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/sql_fuzzer.cpp")
         target_link_libraries(quesail-sql-fuzzer PRIVATE quesail_sql_ide Threads::Threads)

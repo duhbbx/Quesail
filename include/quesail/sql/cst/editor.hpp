@@ -84,4 +84,16 @@ CstEditResult formatStatementRangePreservingTrivia(
     const compiler::FormatOptions &formatOptions = {},
     GreenNodeCache *cache = nullptr);
 
+/**
+ * Formats ONLY the top-level statements overlapping any range in dirtyRanges,
+ * leaving untouched sibling statements and edge trivia byte-identical.
+ */
+CstEditResult formatDirtyRangesPreservingTrivia(
+    compiler::Dialect dialect,
+    std::string_view source,
+    const std::vector<compiler::SourceRange> &dirtyRanges,
+    const compiler::FormatStyle &style = {},
+    const compiler::FormatOptions &formatOptions = {},
+    GreenNodeCache *cache = nullptr);
+
 } // namespace quesail::sql::cst

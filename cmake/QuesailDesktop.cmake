@@ -258,6 +258,7 @@ set(quesail_desktop_library_sources
     apps/desktop/source_controller.cpp
     apps/desktop/source_pane.cpp
     apps/desktop/sql_file_dialog.cpp
+    apps/desktop/sql_format_profiles_ui.cpp
     apps/desktop/sql_formatting.cpp
     apps/desktop/statement_controller.cpp
     apps/desktop/table_design_controller.cpp

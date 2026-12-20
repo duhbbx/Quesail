@@ -3,6 +3,7 @@
 #include "quesail/operation_timing.hpp"
 #include "quesail/local_store.hpp"
 #include "sql_formatting.hpp"
+#include "sql_format_profiles_ui.hpp"
 #include "application_settings.hpp"
 #include "quesail/sql/cst/editor.hpp"
 #include "quesail/sql/cst/formatter.hpp"
@@ -71,14 +72,22 @@ QByteArray readConfig(const QString &path) {
     throw std::runtime_error("无法完整读取格式配置");
   return bytes;
 }
-sc::FormatStyle styleFor(const QString &global, const QString &script) {
-  sc::FormatStyle style;
-  if ((global.endsWith("settings.json") || global.endsWith(".sqlite")))
-    style = loadApplicationSettings(global).formatting;
-  else if (QFileInfo::exists(global))
-    style = sc::parseFormatStyle(readConfig(global).toStdString());
-  Q_UNUSED(script);
-  return style;
+sc::FormatStyle styleFor(const QString &global, const QString &script, sc::Dialect dialect) {
+  sc::LayeredFormatConfig cfg;
+  if ((global.endsWith("settings.json") || global.endsWith(".sqlite"))) {
+    const auto settings = loadApplicationSettings(global);
+    cfg.base = settings.formatting;
+    cfg.discoverProjectFile = settings.discoverProjectFormatConfig;
+    for (auto it = settings.dialectFormatOverrides.begin();
+         it != settings.dialectFormatOverrides.end(); ++it) {
+      cfg.dialectOverrideConfigs[it.key().toStdString()] = it.value().toStdString();
+    }
+  } else if (QFileInfo::exists(global)) {
+    const auto parsed = sc::parseFormatStyleConfig(readConfig(global).toStdString(), {}, /*strict=*/false);
+    cfg.base = parsed.style;
+    cfg.dialectOverrideConfigs = parsed.dialectOverrides;
+  }
+  return sc::resolveFormatStyle(dialect, cfg, script.toUtf8().toStdString());
 }
 class FormatTask final : public QObject, public QRunnable {
   Q_OBJECT
@@ -97,7 +106,7 @@ public:
     sc::FormatResult result;
     try {
       auto options = sc::FormatOptions{};
-      options.allowIncompleteParentheses = editorDraft;
+      options.allowIncompleteParentheses = editorDraft; options.bestEffortOnSyntaxError = true;
       options.language.extension = extension;
       options.language.setServerVersions(versions);
       const auto deadline =
@@ -108,7 +117,7 @@ public:
       options.language.limits.sourceBytes = 1024 * 1024;
       const auto bytes = source.toUtf8();
       const std::string utf8Source = bytes.toStdString();
-      const auto styleToUse = style ? *style : styleFor(global, script);
+      const auto styleToUse = style ? *style : styleFor(global, script, dialect);
       if (selectionByteRange) {
         result = quesail::sql::cst::formatSqlRangePreferred(
             dialect, utf8Source, *selectionByteRange, styleToUse, options);
@@ -182,42 +191,6 @@ QString example(sc::Dialect dialect, int type) {
     return "create trigger update_score after insert on students begin update "
            "totals set score=score+new.score where id=new.id; end;";
   }
-}
-QString label(const QString &key) {
-  static const QMap<QString, QString> names = {
-      {"IndentWidth", "缩进宽度"},
-      {"ContinuationIndentWidth", "续行缩进"},
-      {"TabWidth", "Tab 宽度"},
-      {"ColumnLimit", "每行最长字符（0 为不限）"},
-      {"KeywordCase", "关键字大小写"},
-      {"UseTabs", "使用 Tab 缩进"},
-      {"FinalNewline", "文件末尾换行"},
-      {"LineEnding", "换行符"},
-      {"BlankLinesBetweenStatements", "语句间空行"},
-      {"MaxEmptyLines", "保留空行上限"},
-      {"SelectList", "SELECT 字段"},
-      {"InsertColumns", "INSERT 字段"},
-      {"ValuesRows", "VALUES 行"},
-      {"UpdateAssignments", "UPDATE 赋值"},
-      {"DdlColumns", "DDL 字段"},
-      {"DdlOptions", "DDL 对象选项"},
-      {"RoutineParameters", "函数 / 过程参数"},
-      {"FunctionArguments", "函数调用参数"},
-      {"CommaPosition", "逗号位置"},
-      {"BreakBeforeClauses", "子句另起一行"},
-      {"BreakBeforeJoin", "JOIN 另起一行"},
-      {"BreakBeforeBooleanOperators", "AND / OR 另起一行"},
-      {"BreakBeforeSemicolon", "分号单独换行"},
-      {"IndentSubqueries", "缩进子查询"},
-      {"IndentCaseBranches", "缩进 CASE 分支"},
-      {"SpacesAroundOperators", "运算符两侧空格"},
-      {"SpaceAfterComma", "逗号后空格"},
-      {"SpacesInParentheses", "括号内空格"},
-      {"AlignAliases", "对齐 SELECT 别名"},
-      {"AlignTrailingComments", "对齐 SELECT 列行尾注释"},
-      {"AssignmentAlignment", "等号与赋值对齐"},
-      {"FormatRoutineBodies", "格式化已识别的 PostgreSQL 美元引号函数体"}};
-  return names.value(key, key);
 }
 } // namespace
 
@@ -1292,69 +1265,19 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   catalogLimit->setSuffix(" 条");
   navigation->addRow("单目录默认加载上限", catalogLimit, "每个连接或分组还可单独覆盖此上限（最大 50,000）。");
 
-  auto *split = new quesail::ui::PreferencePreviewSplit;
-  auto *formatOptions = new QWidget;
-  auto *optionsLayout = new QVBoxLayout(formatOptions);
-  optionsLayout->setContentsMargins(0, 0, 0, 0);
-  optionsLayout->setSpacing(9);
-  auto *top = new QHBoxLayout;
-  auto *preset = new quesail::ui::Select;
-  preset->addItem("易读", "Readable");
-  preset->addItem("紧凑", "Compact");
-  preset->addItem("展开", "Expanded");
-  preset->setObjectName("formatPreset");
-  preset->setAccessibleName("格式预设");
-  top->addWidget(new QLabel("格式预设"));
-  top->addWidget(preset);
-  auto *reset = new quesail::ui::Button("应用预设", "applyFormatPreset", Icon::Check);
-  top->addWidget(reset);
-  top->addStretch();
-  optionsLayout->addLayout(top);
-  auto *pages = new QTabWidget;
-  pages->setObjectName("formatCategoryTabs");
-  pages->tabBar()->setObjectName("preferenceFormatTabs");
-  optionsLayout->addWidget(pages, 1);
-  split->addWidget(formatOptions);
-
-  QVector<PreferenceForm *> forms;
-  for (const QString &title : QStringList{"基本样式", "字段与列表", "换行与间距", "函数与存储过程"}) {
-    auto *page = new QWidget;
-    page->setObjectName("settingsPage");
-    forms.append(new PreferenceForm(page));
-    pages->addTab(quesail::ui::preferenceScroll(page), title);
-  }
-  auto *previewCard = new QFrame;
-  previewCard->setObjectName("settingsPreviewCard");
-  auto *previewLayout = new QVBoxLayout(previewCard);
-  previewLayout->setContentsMargins(10, 9, 10, 10);
-  previewLayout->setSpacing(5);
-  auto *previewHeader = new QHBoxLayout;
-  auto *previewTitle = new QLabel("SQL 预览");
-  previewTitle->setObjectName("preferenceSection");
-  auto *previewSource = new quesail::ui::Select;
-  previewSource->setObjectName("formatPreviewSource");
-  previewSource->setAccessibleName("预览内容");
-  previewSource->addItems(
-      {"当前 SQL", "查询示例", "DML / DDL 示例", "函数 / 存储过程示例"});
-  previewHeader->addWidget(previewTitle);
-  previewHeader->addStretch();
-  previewHeader->addWidget(previewSource);
-  previewLayout->addLayout(previewHeader);
-  auto *preview = new SqlReadOnlyView;
-  preview->setObjectName("formatPreview");
-  preview->setMinimumHeight(82);
-  previewLayout->addWidget(preview->withActions(), 1);
-  auto *status = new QLabel;
-  status->setObjectName("preferenceHelp");
-  status->setWordWrap(true);
-  previewLayout->addWidget(status);
-  auto *note = new QLabel("保存后应用于 SQL 格式化。预览在本地生成。");
-  note->setObjectName("preferenceHelp");
-  note->setWordWrap(true);
-  previewLayout->addWidget(note);
-  split->addWidget(previewCard);
-  split->setSizes({305, 215});
-  layout->addWidget(split, 1);
+  SqlFormattingSettingsPanel *formatPanel =
+      buildSqlFormattingSettingsPanel(formatting, &dialog, settings, [&state, settingsPages, formatting] {
+        state.debounce.stop();
+        ++state.generation;
+        if (state.cancel)
+          state.cancel->store(true);
+        if (state.profiles && settingsPages->currentWidget() == formatting)
+          state.debounce.start();
+      });
+  auto *pages = formatPanel->categoryTabs;
+  auto *previewSource = formatPanel->previewSource;
+  auto *preview = formatPanel->previewView;
+  auto *status = formatPanel->statusLabel;
 
   auto *aiScroll = quesail::ui::preferenceScroll(new QWidget);
   aiScroll->setProperty("preferenceTitle", "AI 模型配置");
@@ -1410,66 +1333,6 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   footerLayout->addStretch();
   footerLayout->addWidget(buttons);
   root->addWidget(footer);
-  QMap<QString, QWidget *> controls;
-  auto configLines =
-      QString::fromStdString(sc::dumpFormatStyle({})).split('\n');
-  for (const auto &line : configLines) {
-    if (line.startsWith('#') || !line.contains(':') ||
-        line.startsWith("BasedOnStyle:"))
-      continue;
-    const auto key = line.section(':', 0, 0),
-               value = line.section(':', 1).trimmed();
-    QWidget *control = nullptr;
-    if (value == "true" || value == "false")
-      control = new PreferenceSwitch;
-    else if (!value.isEmpty() && value.front().isDigit()) {
-      auto *spin = new quesail::ui::NumberInput;
-      spin->setRange(key == "IndentWidth" || key == "TabWidth" ? 1 : 0,
-                     key == "ColumnLimit"               ? 240
-                     : key == "ContinuationIndentWidth" ? 16
-                     : key.contains("Lines")            ? 3
-                                                        : 8);
-      control = spin;
-    } else {
-      auto *combo = new quesail::ui::Select;
-      if (key == "KeywordCase") {
-        combo->addItem("保留原样", "Preserve");
-        combo->addItem("大写", "Upper");
-        combo->addItem("小写", "Lower");
-      } else if (key == "AssignmentAlignment") {
-        combo->addItem("不补齐空格", "None");
-        combo->addItem("对齐等号", "Equals");
-        combo->addItem("对齐等号，值右对齐", "EqualsAndValues");
-      } else if (key == "CommaPosition") {
-        combo->addItem("行末", "Trailing");
-        combo->addItem("行首", "Leading");
-      } else if (key == "LineEnding") {
-        combo->addItem("保留原样", "Preserve");
-        combo->addItem("LF", "LF");
-        combo->addItem("CRLF", "CRLF");
-      } else {
-        combo->addItem("同一行", "Inline");
-        combo->addItem("按行宽换行", "Fit");
-        combo->addItem("每项一行", "Vertical");
-      }
-      control = combo;
-    }
-    if (key == "ColumnLimit")
-      control->setToolTip("在 SQL 允许换行的位置限制行宽。长字符串、标识符和其他不可拆开的内容可能超过限制。");
-    control->setObjectName("format" + key);
-    controls.insert(key, control);
-    int tab = key == "RoutineParameters" || key == "FormatRoutineBodies" ? 3
-              : (key.contains("List") || key.contains("Columns") ||
-                 key == "ValuesRows" || key == "UpdateAssignments" || key == "DdlOptions" ||
-                 key == "FunctionArguments" || key == "CommaPosition")
-                  ? 1
-              : (key.startsWith("Break") || key.startsWith("IndentS") ||
-                 key.startsWith("IndentC") || key.startsWith("Space") ||
-                 key.startsWith("Align") || key == "AssignmentAlignment")
-                  ? 2
-                  : 0;
-    forms[tab]->addRow(label(key), control);
-  }
   struct SettingMatch {
     int category;
     int formatTab;
@@ -1569,44 +1432,6 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
     search->selectAll();
   });
 
-  auto setStyle = [controls](const sc::FormatStyle &style) {
-    for (const auto &line :
-         QString::fromStdString(sc::dumpFormatStyle(style)).split('\n')) {
-      auto *c = controls.value(line.section(':', 0, 0));
-      if (!c)
-        continue;
-      auto v = line.section(':', 1).trimmed();
-      if (auto *check = qobject_cast<QCheckBox *>(c))
-        check->setChecked(v == "true");
-      else if (auto *spin = qobject_cast<QSpinBox *>(c))
-        spin->setValue(v.toInt());
-      else {
-        auto *combo = qobject_cast<QComboBox *>(c);
-        combo->setCurrentIndex(combo->findData(v));
-      }
-    }
-  };
-  auto getStyle = [controls] {
-    QString config;
-    for (auto it = controls.begin(); it != controls.end(); ++it) {
-      auto *c = it.value();
-      QString v;
-      if (auto *check = qobject_cast<QCheckBox *>(c))
-        v = check->isChecked() ? "true" : "false";
-      else if (auto *spin = qobject_cast<QSpinBox *>(c))
-        v = QString::number(spin->value());
-      else
-        v = qobject_cast<QComboBox *>(c)->currentData().toString();
-      config += it.key() + ": " + v + "\n";
-    }
-    return sc::parseFormatStyle(config.toStdString());
-  };
-  try {
-    setStyle(settings.formatting);
-  } catch (const std::exception &error) {
-    setStyle({});
-    status->setText(QString::fromUtf8(error.what()));
-  }
   state.debounce.setSingleShot(true);
   state.debounce.setInterval(200);
   const auto refresh = [&state, settingsPages, formatting] {
@@ -1619,32 +1444,36 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   };
   QObject::connect(settingsPages, &QStackedWidget::currentChanged, &dialog, refresh);
   QObject::connect(&state.debounce, &QTimer::timeout, &dialog,
-                   [&state, &dialog, getStyle, previewSource, preview, status] {
+                   [&state, &dialog, formatPanel, previewSource, preview, status] {
     try {
-      auto style = getStyle();
-      preview->setDialect(state.dialect);
+      const auto style = formatPanel->currentEditorStyle();
+      const auto effDialect = formatPanel->previewDialect(state.dialect);
+      preview->setDialect(effDialect);
       if (!formatSlots.tryAcquire()) {
         state.debounce.start();
         return;
       }
       auto *task = new FormatTask;
-      task->dialect = state.dialect;
+      task->dialect = effDialect;
       task->style = style;
       task->source = previewSource->currentIndex() == 0
                          ? (state.sample ? state.sample() : QString{}).left(12000)
-                         : example(state.dialect, previewSource->currentIndex());
+                         : example(effDialect, previewSource->currentIndex());
       if (task->source.trimmed().isEmpty())
         task->source = "select a,b from items where a=1 and b>2;";
+      const QString beforeSource = task->source;
       state.cancel = task->cancel;
       const auto current = state.generation;
       QObject::connect(
           task, &FormatTask::completed, &dialog,
-          [&state, preview, status, current, style](const sc::FormatResult &r) {
+          [&state, formatPanel, preview, status, current, style, beforeSource](const sc::FormatResult &r) {
             if (current != state.generation)
               return;
             if (r.ok()) {
+              const QString afterSql = QString::fromStdString(r.sql);
               preview->setFormatStyle(style);
-              preview->setSourceSql(QString::fromStdString(r.sql));
+              preview->setSourceSql(afterSql);
+              formatPanel->updateDiffView(beforeSource, afterSql);
               status->setText("预览已更新");
             } else
               status->setText(resultError(r));
@@ -1658,20 +1487,6 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   QObject::connect(previewSource,
                    qOverload<int>(&QComboBox::currentIndexChanged), &dialog,
                    refresh);
-  for (auto *c : controls) {
-    if (auto *check = qobject_cast<QCheckBox *>(c))
-      QObject::connect(check, &QCheckBox::toggled, &dialog, refresh);
-    else if (auto *spin = qobject_cast<QSpinBox *>(c))
-      QObject::connect(spin, qOverload<int>(&QSpinBox::valueChanged), &dialog,
-                       refresh);
-    else
-      QObject::connect(qobject_cast<QComboBox *>(c),
-                       &QComboBox::currentTextChanged, &dialog, refresh);
-  }
-  QObject::connect(reset, &QToolButton::clicked, &dialog, [setStyle, preset, refresh] {
-    setStyle(sc::formatPreset(preset->currentData().toString().toStdString()));
-    refresh();
-  });
   QList<QWidget *> generalControls;
   for (int i = 0; i < aiSettingsCategory; ++i)
     generalControls += settingsPages->widget(i)->findChildren<QWidget *>();
@@ -1929,7 +1744,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.optimizerJoinCommute = commuteRule->isChecked();
       settings.optimizerJoinAssociate = associateRule->isChecked();
       settings.optimizerHep = hepRule->isChecked();
-      settings.formatting = getStyle();
+      formatPanel->commitToSettings(settings);
       if (state.aiVisited && !state.saveAi()) {
         categories->setCurrentRow(aiSettingsCategory);
         if (auto *feedback = state.aiPage->findChild<QLabel *>("aiModelFeedback"))
@@ -1971,6 +1786,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
   state.prepare = [=, &state, &dialog](int category) {
     state.replayGuide = false;
+    formatPanel->loadFromSettings(state.settings);
     replayDebugGuide->setText("下次打开调试时重播三步引导");
     previewSource->setCurrentIndex(state.sample ? 0 : 1);
     state.committedThemeMode = state.settings.themeMode;

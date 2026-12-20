@@ -160,7 +160,8 @@ def sql_sublayer(rel_path: str) -> str | None:
         "outline.cpp", "outline_procedural.cpp", "signature_help.cpp", "symbol_info.cpp", "symbol_graph.cpp",
         "quick_fix.cpp", "workspace_index.cpp", "workspace_index_parallel.cpp", "refactoring_migration.cpp",
         "refactoring_engine.cpp", "refactoring_query_transforms.cpp", "format_style.cpp",
-        "cst_formatter.cpp", "cst_formatter_layout.cpp",
+        "format_style_config.cpp",
+        "cst_formatter_doc.cpp", "cst_formatter.cpp", "cst_formatter_postprocess.cpp", "cst_formatter_recovery.cpp", "cst_formatter_layout.cpp",
         "cst_formatter_driver.cpp", "cst_editor.cpp",
     }
     ide_headers = {
@@ -170,7 +171,7 @@ def sql_sublayer(rel_path: str) -> str | None:
         "signature_help.hpp", "symbol_info.hpp", "symbol_graph.hpp",
         "quick_fix.hpp", "workspace_index.hpp", "refactoring_engine.hpp",
         "refactoring_migration.hpp", "formatter.hpp", "format_style.hpp",
-        "cst_formatter_internal.hpp",
+        "cst_formatter_internal.hpp", "cst_formatter_doc.hpp", "cst_formatter_postprocess.hpp", "cst_formatter_recovery.hpp",
     }
     if norm.startswith("src/sql/optimizer/") or norm.startswith("include/quesail/sql/optimizer/"):
         ir_names = {
@@ -392,7 +393,7 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
                     "signature_help.hpp", "symbol_info.hpp", "symbol_graph.hpp",
                     "quick_fix.hpp", "workspace_index.hpp", "refactoring_engine.hpp",
                     "refactoring_migration.hpp", "formatter.hpp", "format_style.hpp",
-        "cst_formatter_internal.hpp",
+        "cst_formatter_internal.hpp", "cst_formatter_doc.hpp", "cst_formatter_postprocess.hpp", "cst_formatter_recovery.hpp",
                 }
                 or header in {"quesail/sql/cst/formatter.hpp", "quesail/sql/cst/editor.hpp"}
             ):
@@ -420,7 +421,7 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
                     "signature_help.hpp", "symbol_info.hpp", "symbol_graph.hpp",
                     "quick_fix.hpp", "workspace_index.hpp", "refactoring_engine.hpp",
                     "refactoring_migration.hpp", "formatter.hpp", "format_style.hpp",
-        "cst_formatter_internal.hpp",
+        "cst_formatter_internal.hpp", "cst_formatter_doc.hpp", "cst_formatter_postprocess.hpp", "cst_formatter_recovery.hpp",
                 }
                 or header in {"quesail/sql/cst/formatter.hpp", "quesail/sql/cst/editor.hpp"}
             ):
