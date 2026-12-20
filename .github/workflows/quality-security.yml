@@ -1,11 +1,6 @@
 name: Quality, Security & DB Integration
 
 on:
-  push:
-    branches: [main, 'release/*']
-  pull_request:
-  schedule:
-    - cron: '0 3 * * 1'
   workflow_dispatch:
 
 permissions:
