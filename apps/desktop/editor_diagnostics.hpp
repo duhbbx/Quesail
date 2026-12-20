@@ -80,7 +80,7 @@ class SqlDiagnosticController final : public QObject {
   Q_OBJECT
 public:
   static constexpr int maxLiveDiagnosticNestingDepth = 48;
-  static int computeMaxSqlParenNestingDepth(const QString &sql, int stopAtDepth = 64);
+  static int computeMaxSqlParenNestingDepth(const QString &sql, int stopAtDepth = 64, bool backslashEscape = true);
 
   SqlDiagnosticController(std::function<QString()> source, QObject *parent);
   ~SqlDiagnosticController() override;

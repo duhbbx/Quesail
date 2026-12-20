@@ -824,7 +824,7 @@ auto RoutineParser::oracleCollectionDeclaration(ProceduralAstNode declaration, s
       const auto &index = *collection.index;
       if (index.anchor == TypeAnchor::None) {
         const auto name = index.name.size() == 1 ? index.name.front() : std::string{};
-        const bool integer = name == "PLS_INTEGER" || name == "BINARY_INTEGER";
+        const bool integer = name == "PLS_INTEGER" || name == "BINARY_INTEGER" || (lexed.options.extension == SqlExtension::Dameng && (name == "INT" || name == "INTEGER"));
         const bool sizedString = name == "VARCHAR2" || name == "VARCHAR" || name == "STRING";
         const bool valid = integer ? index.arguments.empty() : sizedString ? index.arguments.size() == 1 :
             name == "LONG" && index.arguments.empty();
@@ -859,11 +859,11 @@ auto RoutineParser::oracleTypeDeclaration() -> std::uint32_t {
       failAt(origin, "duplicate PL/SQL identifier: " + spelling, DiagnosticCode::DuplicateAlias);
     oracleTypeKeywords({"IS"});
     need("IS");
-    if (lexed.options.extension == SqlExtension::None)
+    if (lexed.options.extension == SqlExtension::None || lexed.options.extension == SqlExtension::Dameng)
       oracleTypeKeywords({"REF CURSOR", "RECORD", "TABLE OF", "VARRAY", "VARYING ARRAY"});
     else oracleTypeKeywords({"REF CURSOR", "RECORD"});
     if (eat("RECORD")) return oracleRecordDeclaration(std::move(declaration), std::move(spelling), origin);
-    if (lexed.options.extension == SqlExtension::None && (is("VARRAY") || is("VARYING") || is("TABLE")))
+    if ((lexed.options.extension == SqlExtension::None || lexed.options.extension == SqlExtension::Dameng) && (is("VARRAY") || is("VARYING") || is("TABLE")))
       return oracleCollectionDeclaration(std::move(declaration), std::move(spelling), origin);
     declaration.kind = ProceduralKind::OracleRefCursorDeclaration;
     OracleRefCursorType definition;

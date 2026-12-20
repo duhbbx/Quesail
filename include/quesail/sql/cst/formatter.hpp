@@ -7,8 +7,22 @@
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace quesail::sql::cst {
+
+struct SqlLexicalSegment {
+  std::size_t begin = 0;
+  std::size_t end = 0;
+  bool hasMalformedLex = false;
+};
+
+/**
+ * Splits SQL source into byte-range segments separating healthy regions from
+ * line-bounded malformed lexical constructs (unclosed quotes/comments), so a
+ * single broken line never poisons diagnostics or formatting for later statements.
+ */
+std::vector<SqlLexicalSegment> splitSqlAroundMalformedLexLines(std::string_view source);
 
 struct CstFormatResult {
   bool ok = false;

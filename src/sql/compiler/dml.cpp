@@ -648,7 +648,7 @@ void Parser::projections(std::vector<Projection> &out, bool selectList, bool nes
   } while (eat(","));
 }
 bool Parser::oracleBulkSelectAhead() const {
-  return syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isNativeOracle &&
+  return (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isNativeOracle || context_.options.extension == SqlExtension::Dameng) &&
       context_.names.oracleBulkSelect && at("BULK") &&
       (at("COLLECT", 1) ||
        (nameCompletionProbe_ && tokens_.at(std::min(cursor_ + 1, tokens_.size() - 1)).range.begin ==

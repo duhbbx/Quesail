@@ -28,7 +28,7 @@ bool isSqlKeywordUpper(std::string_view up) {
       "ASC",       "BEGIN",      "BETWEEN",   "BY",        "CACHE",      "CALL",
       "CASCADE",   "CASE",       "CAST",      "CHARSET",   "CHECK",      "CLOSE",
       "COALESCE",  "COLLATE",    "COLUMN",    "COMMIT",    "COMPRESSION","CONSTRAINT",
-      "CREATE",    "CROSS",      "CURRENT",   "CURSOR",    "CYCLE",      "DATABASE",
+      "CREATE",    "CROSS",      "CONNECT",   "CONNECT_BY_ISCYCLE", "CONNECT_BY_ISLEAF", "CONNECT_BY_ROOT", "CURRENT",   "CURSOR",    "CYCLE",      "DATABASE",
       "DECLARE",   "DEFAULT",    "DELETE",    "DESC",      "DISTINCT",   "DO",
       "DROP",      "ELSE",       "ELSIF",     "END",       "ENGINE",     "ESCAPE",
       "EXCEPT",    "EXCEPTION",  "EXEC",      "EXECUTE",   "EXISTS",     "EXPLAIN",
@@ -38,13 +38,13 @@ bool isSqlKeywordUpper(std::string_view up) {
       "INDEX",     "INNER",      "INSERT",    "INTERSECT", "INTO",       "IS",
       "JOIN",      "KEY",        "LAST",      "LATERAL",   "LEFT",       "LIKE",
       "LIMIT",     "LOCAL",      "LOOP",      "MATCHED",   "MATERIALIZED","MAXVALUE",
-      "MERGE",     "MINVALUE",   "NATURAL",   "NEXT",      "NOT",        "NULL",
+      "MERGE",     "MINVALUE",   "NATURAL",   "NEXT",      "NOCYCLE",   "NOT",        "NULL",
       "NULLIF",    "NULLS",      "OFFSET",    "ON",        "ONLY",       "OPEN",
       "OR",        "ORDER",      "ORGANIZATION","OUTER",   "OUTPUT",     "OVER",
-      "PARTITION", "PERCENT",    "PRIMARY",   "PROCEDURE", "PROPERTIES", "QUALIFY",
+      "PARTITION", "PERCENT",    "PRIMARY",   "PRIOR",     "PROCEDURE", "PROPERTIES", "QUALIFY",
       "RAISE",     "RANGE",      "RECURSIVE", "REFERENCES","REPLACE",    "RETURNING",
       "RETURNS",   "RIGHT",      "ROLLBACK",  "ROW",       "ROW_FORMAT", "ROWS",
-      "SCHEMA",    "SELECT",     "SEQUENCE",  "SET",       "SHOW",       "SOME",
+      "SCHEMA",    "SELECT",     "SEQUENCE",  "SET",       "SHOW",      "SIBLINGS",  "SOME",
       "START",     "STORAGE",    "TABLE",     "TABLESPACE","TEMP",       "TEMPORARY",
       "THEN",      "TOP",        "TRUNCATE",  "TRUE",      "TRY",        "UNBOUNDED",
       "UNION",     "UNIQUE",     "UPDATE",    "USE",       "USING",      "VALUES",
@@ -326,7 +326,14 @@ std::string formatTokenSpelling(const std::vector<FlatToken> &tokens,
   const std::string up = upperAscii(tok.text);
   const bool isKw = isSqlKeywordUpper(up), isTy = isSqlTypeKeywordUpper(up);
   const bool followedByParen = idx + 1 < tokens.size() && tokens[idx + 1].token->text == "(";
-  if (followedByParen && !isTy && !isExpressionParenPrefixUpper(up) &&
+  const std::string prevUp =
+      idx > 0 && tokens[idx - 1].token->tokenKind == TokenKind::Word
+          ? upperAscii(tokens[idx - 1].token->text)
+          : std::string{};
+  const bool afterTableTargetKw =
+      prevUp == "INTO" || prevUp == "TABLE" || prevUp == "UPDATE" ||
+      prevUp == "FROM" || prevUp == "JOIN" || prevUp == "MERGE";
+  if (followedByParen && !isTy && !afterTableTargetKw && !isExpressionParenPrefixUpper(up) &&
       (!isKw || up == "COUNT" || up == "COALESCE" || up == "NULLIF" ||
        up == "CAST" || up == "EXTRACT" || up == "REPLACE" || up == "LEFT" ||
        up == "RIGHT" || up == "IF" || up == "CHAR")) {
@@ -699,6 +706,40 @@ bool needsSpaceBetween(const std::vector<FlatToken> &tokens,
   }
   if (isBinaryOpSymbol(cur->text) || isBinaryOpSymbol(prev->text)) {
     return style.spacesAroundOperators;
+  }
+  // Keep prefixed string literals glued (e.g. X'1F', B'1010', N'abc', E'\n', Q'[...]').
+  if (prev->tokenKind == TokenKind::Word && cur->tokenKind == TokenKind::String &&
+      prev->trailingTrivia.empty() && cur->leadingTrivia.empty() &&
+      prev->text.size() == 1) {
+    const unsigned char ch = static_cast<unsigned char>(std::toupper(static_cast<unsigned char>(prev->text[0])));
+    if (ch == 'X' || ch == 'B' || ch == 'N' || ch == 'E' || ch == 'Q') {
+      return false;
+    }
+  }
+  // Keep hex / binary numeric literals glued when split by non-MySQL lexers (e.g. 0x1F, 0b1010).
+  if (prev->tokenKind == TokenKind::Number && prev->text == "0" &&
+      cur->tokenKind == TokenKind::Word && prev->trailingTrivia.empty() &&
+      cur->leadingTrivia.empty() && cur->text.size() >= 2) {
+    const char pfx = cur->text[0];
+    if (pfx == 'x' || pfx == 'X') {
+      bool allHex = true;
+      for (std::size_t k = 1; k < cur->text.size(); ++k) {
+        if (!std::isxdigit(static_cast<unsigned char>(cur->text[k])) && cur->text[k] != '_') {
+          allHex = false;
+          break;
+        }
+      }
+      if (allHex) return false;
+    } else if (pfx == 'b' || pfx == 'B') {
+      bool allBin = true;
+      for (std::size_t k = 1; k < cur->text.size(); ++k) {
+        if (cur->text[k] != '0' && cur->text[k] != '1' && cur->text[k] != '_') {
+          allBin = false;
+          break;
+        }
+      }
+      if (allBin) return false;
+    }
   }
   return true;
 }

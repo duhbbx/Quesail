@@ -1,4 +1,10 @@
 #include "editor_diagnostics_graph.hpp"
+#include "quesail/sql.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/cst/formatter.hpp"
+#include "quesail/sql/optimizer/lint.hpp"
+#include <algorithm>
+#include <cctype>
 
 namespace quesail::desktop {
 
@@ -86,6 +92,201 @@ quesail::sql::optimizer::CachedScriptContextAnalysis analyzeEditorScriptWithGrap
   return active->analyzeScriptContext(uri, source, dialect, options, catalog,
                                       catalogVersion, names, lintOpts, procedural,
                                       runScriptContext, computeQuickFixes, std::move(cancel));
+}
+
+quesail::sql::optimizer::LintOptions buildEditorLintOptions(
+    bool staticLint,
+    const QString &lintRuleConfigJson,
+    const QStringList &disabledLintRules) {
+  quesail::sql::optimizer::LintOptions lintOpts;
+  if (!staticLint) {
+    lintOpts.enabled = false;
+    return lintOpts;
+  }
+  if (!lintRuleConfigJson.trimmed().isEmpty()) {
+    if (const auto parsed = quesail::sql::optimizer::LintOptions::parseJsonConfig(
+            lintRuleConfigJson.toStdString())) {
+      lintOpts = *parsed;
+    }
+  }
+  for (const QString &rule : disabledLintRules) {
+    const QString trimmed = rule.trimmed();
+    if (!trimmed.isEmpty())
+      lintOpts.disabledRules.insert(trimmed.toStdString());
+  }
+  return lintOpts;
+}
+
+bool isEditorCatalogDiagnostic(const quesail::sql::compiler::Diagnostic &d) {
+  using quesail::sql::compiler::DiagnosticCode;
+  return d.code == DiagnosticCode::UnknownTable ||
+         d.code == DiagnosticCode::UnknownRoutine ||
+         d.code == DiagnosticCode::AmbiguousColumn ||
+         d.code == DiagnosticCode::RoutineArgumentCount ||
+         d.code == DiagnosticCode::RoutineArgumentName ||
+         (d.code == DiagnosticCode::UnknownColumn &&
+          d.message.find("procedural variable") == std::string::npos);
+}
+
+IsolatedScriptDiagnostics analyzeIsolatedBrokenScript(
+    const std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> &graph,
+    std::string_view source,
+    quesail::sql::compiler::Dialect dialect,
+    quesail::sql::Dialect lexicalKind,
+    const quesail::sql::compiler::LanguageOptions &options,
+    const quesail::sql::compiler::CatalogSnapshot *catalog,
+    std::uint64_t catalogVersion,
+    const quesail::sql::compiler::NameResolutionContext &names,
+    const quesail::sql::optimizer::LintOptions &lintOpts,
+    std::size_t maxDiagnostics) {
+  using quesail::sql::compiler::Diagnostic;
+  using quesail::sql::compiler::DiagnosticCode;
+
+  IsolatedScriptDiagnostics out;
+  const auto segments = quesail::sql::cst::splitSqlAroundMalformedLexLines(source);
+
+  struct Slice {
+    std::size_t absBegin = 0;
+    std::size_t absEnd = 0;
+    bool hasMalformedLex = false;
+  };
+  auto hasStatementContent = [&](std::size_t b, std::size_t e) {
+    for (std::size_t k = b; k < e; ++k) {
+      const unsigned char ch = static_cast<unsigned char>(source[k]);
+      if (!std::isspace(ch) && ch != ';') return true;
+    }
+    return false;
+  };
+
+  std::vector<Slice> slices;
+  bool anyMalformed = false;
+  for (const auto &seg : segments) {
+    if (seg.end <= seg.begin || seg.end > source.size()) continue;
+    if (seg.hasMalformedLex) {
+      anyMalformed = true;
+      slices.push_back({seg.begin, seg.end, true});
+      continue;
+    }
+    const std::string_view segView = source.substr(seg.begin, seg.end - seg.begin);
+    const auto spans = quesail::sql::splitStatements(segView, lexicalKind);
+    for (const auto &sp : spans) {
+      const std::size_t b = seg.begin + sp.begin;
+      const std::size_t e = seg.begin + sp.end;
+      if (e > b && e <= source.size() && hasStatementContent(b, e)) {
+        slices.push_back({b, e, false});
+      }
+    }
+  }
+  if (slices.size() < 2 && !anyMalformed) return out;
+
+  out.ran = true;
+  auto activeGraph = ensureEditorQueryGraph(graph);
+  const auto appendDiag = [&](Diagnostic d, std::size_t absBegin, bool isLint) {
+    if (d.code == DiagnosticCode::Stopped || d.code == DiagnosticCode::ResourceLimit)
+      return;
+    d.range.begin += absBegin;
+    d.range.end += absBegin;
+    for (auto &f : d.quickFixes) {
+      for (auto &ed : f.edits) {
+        ed.range.begin += absBegin;
+        ed.range.end += absBegin;
+      }
+    }
+    const bool duplicate = std::any_of(
+        out.diagnostics.begin(), out.diagnostics.end(), [&](const Diagnostic &old) {
+          return old.code == d.code && old.ruleId == d.ruleId &&
+                 old.range.begin == d.range.begin && old.range.end == d.range.end &&
+                 old.message == d.message;
+        });
+    if (!duplicate && out.diagnostics.size() < maxDiagnostics) {
+      const bool isCat = !isLint && catalog != nullptr && isEditorCatalogDiagnostic(d);
+      out.diagnostics.push_back(std::move(d));
+      out.catalogMarks.push_back(isCat);
+    }
+  };
+
+  quesail::sql::compiler::LanguageOptions malformedOpts = options;
+  malformedOpts.limits.diagnostics = 8;
+  quesail::sql::compiler::LanguageOptions cacheLangOpts = options;
+  cacheLangOpts.shouldStop = {};
+  cacheLangOpts.limits.diagnostics = 16;
+
+  const std::size_t maxStatements = std::max<std::size_t>(1, options.limits.statements);
+  for (std::size_t i = 0; i < slices.size() && i < maxStatements; ++i) {
+    if (options.shouldStop && options.shouldStop()) break;
+    const Slice &sl = slices[i];
+    // Preserve exact leading bytes from sl.absBegin so offsets map 1:1.
+    const std::string stmtSql(source.substr(sl.absBegin, sl.absEnd - sl.absBegin));
+    if (sl.hasMalformedLex) {
+      auto comp = quesail::sql::compiler::compile(dialect, stmtSql, malformedOpts, nullptr, names);
+      if (comp) {
+        for (const auto &d : comp->diagnostics) appendDiag(d, sl.absBegin, false);
+      }
+      continue;
+    }
+
+    if (stmtSql.size() <= 32768) {
+      auto cached = activeGraph->analyzeSingleStatement(
+          stmtSql, dialect, cacheLangOpts, catalog, catalogVersion, names, lintOpts,
+          /*prefixStateHash=*/0, /*computeInlayHints=*/false, /*computeQuickFixes=*/true,
+          "<desktop-editor>");
+      if (cached && cached->compilation) {
+        if (catalog && cached->compilation->syntaxValid) out.metadataUsed = true;
+        for (const auto &d : cached->compilation->diagnostics) appendDiag(d, sl.absBegin, false);
+        if (lintOpts.enabled) {
+          for (const auto &ld : cached->lintDiagnostics) appendDiag(ld, sl.absBegin, true);
+        }
+        for (const auto &qf : cached->quickFixes) out.quickFixes.emplace_back(sl.absBegin, qf);
+      }
+    } else {
+      auto comp = quesail::sql::compiler::compile(dialect, stmtSql, cacheLangOpts, catalog, names);
+      if (comp) {
+        if (catalog && comp->syntaxValid) out.metadataUsed = true;
+        for (const auto &d : comp->diagnostics) appendDiag(d, sl.absBegin, false);
+        if (lintOpts.enabled && comp->syntaxValid) {
+          auto lds = quesail::sql::optimizer::lintSql(
+              comp->dialect, stmtSql, *comp, catalog, {names.database, names.schema}, lintOpts);
+          for (const auto &ld : lds) appendDiag(ld, sl.absBegin, true);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+void mergeIsolatedScriptDiagnostics(
+    IsolatedScriptDiagnostics &&isolated,
+    std::vector<quesail::sql::compiler::Diagnostic> &diagnostics,
+    std::vector<bool> &catalogMarks,
+    std::vector<bool> &recoveredMarks,
+    std::vector<std::pair<std::size_t, quesail::sql::compiler::QuickFix>> &rawFixes,
+    bool &metadataUsed,
+    std::size_t maxDiagnostics) {
+  std::vector<quesail::sql::compiler::Diagnostic> merged;
+  std::vector<bool> mergedCatalog;
+  for (const auto &d : diagnostics) {
+    if (d.message.rfind("疑似中文", 0) == 0 && merged.size() < maxDiagnostics) {
+      merged.push_back(d);
+      mergedCatalog.push_back(false);
+    }
+  }
+  for (std::size_t i = 0; i < isolated.diagnostics.size(); ++i) {
+    const auto &d = isolated.diagnostics[i];
+    const bool dup = std::any_of(merged.begin(), merged.end(), [&](const auto &old) {
+      return old.code == d.code && old.ruleId == d.ruleId &&
+             old.range.begin == d.range.begin && old.range.end == d.range.end &&
+             old.message == d.message;
+    });
+    if (!dup && merged.size() < maxDiagnostics) {
+      merged.push_back(std::move(isolated.diagnostics[i]));
+      mergedCatalog.push_back(i < isolated.catalogMarks.size() ? isolated.catalogMarks[i] : false);
+    }
+  }
+  diagnostics = std::move(merged);
+  catalogMarks = std::move(mergedCatalog);
+  recoveredMarks.assign(diagnostics.size(), false);
+  for (auto &qf : isolated.quickFixes) rawFixes.push_back(std::move(qf));
+  metadataUsed = metadataUsed || isolated.metadataUsed;
 }
 
 } // namespace quesail::desktop

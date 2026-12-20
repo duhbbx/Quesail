@@ -131,7 +131,9 @@ void checkPreviouslyUnwiredOptions() {
     st.valuesRows = ListLayout::Vertical;
     const auto r = cst::formatSqlCstPreservingTrivia(
         Dialect::PostgreSQL, "insert into t(a, b, c) values(1, 2, 3), (4, 5, 6);", st);
-    assert(r.ok && r.sql.find("a,\n") != std::string::npos && r.sql.find("1,\n") != std::string::npos);
+    assert(r.ok && r.sql.find("a,\n") != std::string::npos &&
+           r.sql.find("(1, 2, 3),\n") != std::string::npos &&
+           r.sql.find("(4, 5, 6)") != std::string::npos);
 
     FormatStyle rf;
     rf.functionArguments = ListLayout::Vertical;
@@ -837,6 +839,317 @@ void checkShortFunctionCallsAndComplexCteWindowFormatting() {
   }
 }
 
+void checkCaseInAggregateAndSelectListAlignment() {
+  const std::string q1 =
+      "SELECT COUNT(CASE WHEN er.salary < 3000 THEN 1 END) AS low_cnt, "
+      "COUNT(CASE WHEN er.salary BETWEEN 3000 AND 9999 THEN 1 END) AS mid_cnt, "
+      "COUNT(CASE WHEN er.salary >= 10000 THEN 1 END) AS high_cnt, "
+      "CASE WHEN AVG(er.salary) > 8000 THEN 'HIGH' "
+      "WHEN AVG(er.salary) > 5000 THEN 'MID' "
+      "ELSE 'LOW' END AS dept_level "
+      "FROM emp_ranked er;";
+  const std::string q2 =
+      "SELECT MAX(CASE WHEN er.rn = 1 THEN er.employee_name END) AS top1_emp, "
+      "MAX(CASE WHEN er.rn = 1 THEN er.salary END) AS top1_sal, "
+      "MAX(CASE WHEN er.rn = 2 THEN er.employee_name END) AS top2_emp, "
+      "MAX(CASE WHEN er.rn = 2 THEN er.salary END) AS top2_sal "
+      "FROM dept_tree dt;";
+  for (const auto *preset : {"Readable", "Navicat", "DataGrip"}) {
+    const FormatStyle st = formatPreset(preset);
+    const std::string ind(st.continuationIndentWidth, ' ');
+    const std::string whenInd(st.continuationIndentWidth + st.indentWidth, ' ');
+
+    const auto r1 = cst::formatSqlPreferred(Dialect::Oracle, q1, st);
+    assert(r1.ok());
+    if (r1.sql.find("END) AS low_cnt, COUNT(CASE") != std::string::npos ||
+        r1.sql.find("END) AS high_cnt, CASE") != std::string::npos ||
+        r1.sql.find("\n" + ind + "COUNT(CASE\n") == std::string::npos ||
+        r1.sql.find("\n" + ind + "CASE\n") == std::string::npos ||
+        r1.sql.find("\n" + whenInd + "WHEN er.salary BETWEEN") == std::string::npos ||
+        r1.sql.find("\n" + ind + "END) AS mid_cnt,") == std::string::npos ||
+        r1.sql.find("\n" + ind + "END AS dept_level") == std::string::npos) {
+      std::cerr << "CASE aggregate alignment issue for " << preset << " (q1):\n" << r1.sql << "\n";
+      assert(false);
+    }
+    const auto r1b = cst::formatSqlPreferred(Dialect::Oracle, r1.sql, st);
+    assert(r1b.ok() && r1b.sql == r1.sql);
+
+    const auto r2 = cst::formatSqlPreferred(Dialect::Oracle, q2, st);
+    assert(r2.ok());
+    if (r2.sql.find("END) AS top1_emp, MAX(CASE") != std::string::npos ||
+        r2.sql.find("END) AS top1_sal, MAX(CASE") != std::string::npos ||
+        r2.sql.find("\n" + ind + "MAX(CASE\n") == std::string::npos ||
+        r2.sql.find("\n" + whenInd + "WHEN er.rn = 2 THEN er.salary") == std::string::npos ||
+        r2.sql.find("\n" + ind + "END) AS top2_sal\n") == std::string::npos) {
+      std::cerr << "CASE aggregate alignment issue for " << preset << " (q2):\n" << r2.sql << "\n";
+      assert(false);
+    }
+    const auto r2b = cst::formatSqlPreferred(Dialect::Oracle, r2.sql, st);
+    assert(r2b.ok() && r2b.sql == r2.sql);
+  }
+}
+
+void checkDamengAssociativeArrayAndBulkCollect() {
+  const std::string dmCol =
+      "CREATE OR REPLACE FUNCTION F_GRADE_CNT RETURN VARCHAR2 AS\n"
+      "  TYPE t_grade_cnt IS TABLE OF NUMBER INDEX BY VARCHAR2(10);\n"
+      "  TYPE t_id_list IS TABLE OF NUMBER;\n"
+      "  v_cnt t_grade_cnt;\n"
+      "  v_ids t_id_list;\n"
+      "  v_key VARCHAR2(10);\n"
+      "  v_err VARCHAR2(200);\n"
+      "BEGIN\n"
+      "  v_cnt('A') := 1;\n"
+      "  v_cnt('B') := v_cnt('A') + 2;\n"
+      "  IF v_cnt.EXISTS('A') THEN\n"
+      "    v_key := v_cnt.FIRST;\n"
+      "  END IF;\n"
+      "  SELECT 1 BULK COLLECT INTO v_ids FROM dual;\n"
+      "  RETURN v_key || ':' || v_cnt.COUNT;\n"
+      "EXCEPTION\n"
+      "  WHEN OTHERS THEN\n"
+      "    v_err := SQLCODE || ':' || SQLERRM;\n"
+      "    RETURN v_err;\n"
+      "END;";
+  FormatOptions dmOpts;
+  dmOpts.language.extension = SqlExtension::Dameng;
+  dmOpts.bestEffortOnSyntaxError = true;
+
+  const auto rc = compileRoutine(Dialect::Oracle, dmCol, dmOpts.language);
+  if (!rc.ok()) {
+    std::cerr << "Dameng associative array failed to compile:\n";
+    for (const auto &d : rc.diagnostics) std::cerr << "  " << d.message << "\n";
+    assert(false);
+  }
+  assert(rc.ast.oracleCollectionTypes.size() == 3);
+
+  const FormatStyle st = formatPreset("Navicat");
+  const auto f1 = cst::formatSqlPreferred(Dialect::Oracle, dmCol, st, dmOpts);
+  assert(f1.ok());
+  assert(f1.sql.find("TYPE t_grade_cnt IS TABLE OF NUMBER INDEX BY VARCHAR2(10);") != std::string::npos);
+  const auto f2 = cst::formatSqlPreferred(Dialect::Oracle, f1.sql, st, dmOpts);
+  assert(f2.ok() && f2.sql == f1.sql);
+
+  // Also allow Dameng INT/INTEGER in INDEX BY
+  const std::string dmIntIdx =
+      "CREATE OR REPLACE FUNCTION F_INT_IDX RETURN NUMBER AS\n"
+      "  TYPE t_arr IS TABLE OF VARCHAR2(20) INDEX BY INT;\n"
+      "  v_arr t_arr;\n"
+      "BEGIN\n"
+      "  v_arr(1) := 'ok';\n"
+      "  RETURN v_arr.COUNT;\n"
+      "END;";
+  const auto rcInt = compileRoutine(Dialect::Oracle, dmIntIdx, dmOpts.language);
+  if (!rcInt.ok()) {
+    std::cerr << "Dameng INDEX BY INT failed to compile:\n";
+    for (const auto &d : rcInt.diagnostics) std::cerr << "  " << d.message << "\n";
+    assert(false);
+  }
+}
+
+void checkInsertValuesAndDamengCompatCases() {
+  FormatOptions dmOpts;
+  dmOpts.language.extension = SqlExtension::Dameng;
+  dmOpts.bestEffortOnSyntaxError = true;
+  const FormatStyle nav = formatPreset("Navicat");
+
+  // Case #9: CONNECT BY PRIOR / CONNECT_BY_ROOT / CONNECT_BY_ISLEAF uppercased
+  const std::string c9 =
+      "SELECT department_id, department_name, parent_id, level, "
+      "sys_connect_by_path(department_name, '/') path, "
+      "connect_by_root department_name root_name, "
+      "connect_by_isleaf is_leaf "
+      "FROM departments START WITH parent_id IS NULL "
+      "connect BY prior department_id = parent_id;";
+  const auto r9 = cst::formatSqlPreferred(Dialect::Oracle, c9, nav, dmOpts);
+  assert(r9.ok());
+  assert(r9.sql.find("CONNECT BY PRIOR") != std::string::npos);
+  assert(r9.sql.find("CONNECT_BY_ROOT") != std::string::npos);
+  assert(r9.sql.find("CONNECT_BY_ISLEAF") != std::string::npos);
+  assert(cst::formatSqlPreferred(Dialect::Oracle, r9.sql, nav, dmOpts).sql == r9.sql);
+
+  // Case #12: multi-row INSERT VALUES keeps table name casing, breaks per row, keeps row inline
+  const std::string c12 =
+      "INSERT INTO employees(employee_id, employee_name, salary, dept_id, status) "
+      "VALUES ('E101', '测试甲', 5000, 'D01', 'ACTIVE'), "
+      "('E102', '测试乙', 6000, 'D01', 'ACTIVE'), "
+      "('E103', '测试丙', 7000, 'D02', 'ACTIVE');";
+  const auto r12 = cst::formatSqlPreferred(Dialect::Oracle, c12, nav, dmOpts);
+  if (!r12.ok() || r12.sql.find("INSERT INTO employees(") == std::string::npos ||
+      r12.sql.find("VALUES\n    ('E101', '测试甲', 5000, 'D01', 'ACTIVE'),\n"
+                   "    ('E102', '测试乙', 6000, 'D01', 'ACTIVE'),\n"
+                   "    ('E103', '测试丙', 7000, 'D02', 'ACTIVE');") == std::string::npos) {
+    std::cerr << "Case #12 unexpected:\n" << r12.sql << "\n";
+    assert(false);
+  }
+  assert(cst::formatSqlPreferred(Dialect::Oracle, r12.sql, nav, dmOpts).sql == r12.sql);
+
+  // Case #18: trigger body first function call stays inline
+  const std::string c18 =
+      "create or replace trigger trg_bad before insert on employees for each row "
+      "begin if:new.salary<0 then raise_application_error(-20001,'salary negative');end if;end;\n/";
+  const auto r18 = cst::formatSqlPreferred(Dialect::Oracle, c18, nav, dmOpts);
+  assert(r18.ok());
+  assert(r18.sql.find("raise_application_error(-20001, 'salary negative');") != std::string::npos);
+  assert(cst::formatSqlPreferred(Dialect::Oracle, r18.sql, nav, dmOpts).sql == r18.sql);
+
+  // Case #25: Dameng compat backtick / double-quote / bracket identifier mix
+  const std::string c25 = "select `employee_id`,\"employee_name\",[salary] from employees where dept_id='D01';";
+  const auto r25 = cst::formatSqlPreferred(Dialect::Oracle, c25, nav, dmOpts);
+  assert(r25.ok());
+  assert(r25.sql.find("`employee_id`") != std::string::npos);
+  assert(r25.sql.find("\"employee_name\"") != std::string::npos);
+  assert(r25.sql.find("\n    [salary]") != std::string::npos);
+  assert(cst::formatSqlPreferred(Dialect::Oracle, r25.sql, nav, dmOpts).sql == r25.sql);
+
+  // Case #27: numeric literals with _ separators and scientific notation stay intact & idempotent
+  const std::string c27 = "select 1_000_000 as big_num,1.5e3 as sci_num,0.0001 as tiny from dual;";
+  const auto r27 = cst::formatSqlPreferred(Dialect::Oracle, c27, nav, dmOpts);
+  if (!r27.ok() || r27.sql.find("1_000_000") == std::string::npos ||
+      r27.sql.find("1.5e3") == std::string::npos) {
+    std::cerr << "Case #27 unexpected:\n" << r27.sql << "\n";
+    assert(false);
+  }
+  assert(cst::formatSqlPreferred(Dialect::Oracle, r27.sql, nav, dmOpts).sql == r27.sql);
+
+  // Case #28: nested CASE after subquery stays indented & idempotent
+  const std::string c28 =
+      "select employee_id,case when dept_id in(select department_id from departments where parent_id='D00')"
+      "then case when salary>(select avg(salary)from employees)then 'HIGH'else'LOW'end else'OTHER'end as flag from employees;";
+  const auto r28 = cst::formatSqlPreferred(Dialect::Oracle, c28, nav, dmOpts);
+  assert(r28.ok());
+  assert(r28.sql.find("\nEND\n") == std::string::npos);
+  assert(cst::formatSqlPreferred(Dialect::Oracle, r28.sql, nav, dmOpts).sql == r28.sql);
+
+  // Case #29: MERGE ... INSERT(...) VALUES (...) stays idempotent
+  const std::string c29 =
+      "merge into dept_audit_tree t using(select department_id,department_name from departments)s "
+      "on(t.dept_id=s.department_id)when matched then update set t.dept_name=s.department_name,t.sync_time=sysdate "
+      "when not matched then insert(t.dept_id,t.dept_name,t.sync_time)values(s.department_id,s.department_name,sysdate);";
+  const auto r29 = cst::formatSqlPreferred(Dialect::Oracle, c29, nav, dmOpts);
+  assert(r29.ok());
+  assert(cst::formatSqlPreferred(Dialect::Oracle, r29.sql, nav, dmOpts).sql == r29.sql);
+}
+
+void checkUnclosedQuoteIsolationAndLiterals() {
+  FormatOptions dmOpts;
+  dmOpts.language.extension = SqlExtension::Dameng;
+  dmOpts.bestEffortOnSyntaxError = true;
+  const FormatStyle nav = formatPreset("Navicat");
+
+  // Case #35: hex, prefixed string, and binary literals stay glued and idempotent
+  const std::string c35 = "select 0x1F, X'1F', 0b1010 from dual;";
+  const auto r35 = cst::formatSqlPreferred(Dialect::Oracle, c35, nav, dmOpts);
+  if (!r35.ok() || r35.sql.find("0x1F") == std::string::npos ||
+      r35.sql.find("X'1F'") == std::string::npos ||
+      r35.sql.find("0b1010") == std::string::npos ||
+      r35.sql.find("0 x1F") != std::string::npos ||
+      r35.sql.find("X '1F'") != std::string::npos ||
+      r35.sql.find("0 b1010") != std::string::npos) {
+    std::cerr << "Case #35 unexpected:\n" << r35.sql << "\n";
+    assert(false);
+  }
+  assert(cst::formatSqlPreferred(Dialect::Oracle, r35.sql, nav, dmOpts).sql == r35.sql);
+
+  // Multi-statement script containing valid multiline string (#34), nested block comment (#40),
+  // scientific notation (#36), trailing line comments (#41), unbalanced parens (#45/#46),
+  // and an unclosed single quote (#47) followed by #48, #49, #50, #80.
+  const std::string script =
+      "-- 31. 全角括号混入\n"
+      "select employee_id from employees where (dept_id＝'D01'）and salary>3000;\n\n"
+      "-- 34. 多行字符串字面量跨行\n"
+      "select '第一行\n第二行\n第三行' as multi_line from dual;\n\n"
+      "-- 35. 十六进制字面量\n"
+      "select 0x1F, X'1F', 0b1010 from dual;\n\n"
+      "-- 36. 科学计数法带正负号\n"
+      "select 1.5e+3, 2.5E-4, +1.0e0, -1.0e0 from dual;\n\n"
+      "-- 40. 嵌套注释\n"
+      "select /* 外层 /* 内层 */ 外层继续 */ employee_id from employees;\n\n"
+      "-- 41. 行注释\n"
+      "select employee_id from employees -- 注释\n"
+      "where dept_id='D01' -- 另一注释\n"
+      "and salary>3000;\n\n"
+      "-- 45. 缺右括号\n"
+      "select employee_id from employees where (dept_id='D01' and salary>3000;\n\n"
+      "-- 46. 多右括号\n"
+      "select employee_id from employees where dept_id='D01' and salary>3000);\n\n"
+      "-- 47. 引号不匹配（缺少右引号）\n"
+      "select 'unclosed string from dual;\n\n"
+      "-- 48. 标识符含特殊字符\n"
+      "select \"员工 编号\" from \"员工 表\" where \"部门 ID\"='D01';\n\n"
+      "-- 49. 标识符含中划线\n"
+      "select \"emp-id\" from \"emp-table\" where \"dept-id\"='D01';\n\n"
+      "-- 50. 关键字作标识符\n"
+      "select select, from, where from employees;\n\n"
+      "-- 80. INTERSECT 与 EXCEPT 混用\n"
+      "select dept_id from employees intersect select department_id from departments except select 'D99' from dual;\n";
+
+  const auto rFull = cst::formatSqlPreferred(Dialect::Oracle, script, nav, dmOpts);
+  if (!rFull.ok()) {
+    std::cerr << "Full script format failed\n";
+    assert(false);
+  }
+  // #34 multiline string preserved intact
+  assert(rFull.sql.find("'第一行\n第二行\n第三行'") != std::string::npos);
+  // #35 hex/binary literals intact
+  assert(rFull.sql.find("0x1F") != std::string::npos);
+  assert(rFull.sql.find("X'1F'") != std::string::npos);
+  assert(rFull.sql.find("0b1010") != std::string::npos);
+  // #36 signed scientific notation preserved cleanly
+  assert(rFull.sql.find("+1.0e0") != std::string::npos);
+  assert(rFull.sql.find("-1.0e0") != std::string::npos);
+  // #40 nested block comment keeps */ intact
+  assert(rFull.sql.find("* /") == std::string::npos);
+  assert(rFull.sql.find("/* 外层 /* 内层 */ 外层继续 */") != std::string::npos);
+  // #41 AND indented after line comment
+  assert(rFull.sql.find("\n    AND salary > 3000;") != std::string::npos);
+  // #47 comment stays attached without blank line
+  assert(rFull.sql.find("-- 47. 引号不匹配（缺少右引号）\nselect 'unclosed string from dual;") != std::string::npos);
+  // #48 and #80 are formatted properly and NEVER quote-inverted
+  if (rFull.sql.find("' D01 '") != std::string::npos ||
+      rFull.sql.find("' D99 '") != std::string::npos ||
+      rFull.sql.find("SELECT \"员工 编号\"\nFROM \"员工 表\"\nWHERE \"部门 ID\" = 'D01';") == std::string::npos ||
+      rFull.sql.find("INTERSECT\nSELECT department_id") == std::string::npos ||
+      rFull.sql.find("EXCEPT\nSELECT 'D99'") == std::string::npos) {
+    std::cerr << "Full script isolation failed:\n" << rFull.sql << "\n";
+    assert(false);
+  }
+  const auto rFull2 = cst::formatSqlPreferred(Dialect::Oracle, rFull.sql, nav, dmOpts);
+  if (!rFull2.ok() || rFull2.sql != rFull.sql) {
+    std::cerr << "Full script NOT idempotent!\n--- Pass 1 ---\n" << rFull.sql
+              << "\n--- Pass 2 ---\n" << rFull2.sql << "\n";
+    assert(false);
+  }
+
+  // Range formatting isolation: selecting #48 in a script containing #47 formats only #48 cleanly
+  const std::string s48 = "select \"员工 编号\" from \"员工 表\" where \"部门 ID\"='D01';";
+  const std::string s49 = "select \"emp-id\" from \"emp-table\" where \"dept-id\"='D01';";
+  const std::size_t pos48 = script.find(s48);
+  assert(pos48 != std::string::npos);
+  const auto rSel48 = cst::formatSqlRangePreferred(
+      Dialect::Oracle, script, SourceRange{pos48, pos48 + s48.size()}, nav, dmOpts);
+  if (!rSel48.ok() ||
+      rSel48.sql.find("SELECT \"员工 编号\"\nFROM \"员工 表\"\nWHERE \"部门 ID\" = 'D01';") == std::string::npos ||
+      rSel48.sql.find("select 'unclosed string from dual;") == std::string::npos ||
+      rSel48.sql.find(s49) == std::string::npos) {
+    std::cerr << "Range format isolation failed:\n" << rSel48.sql << "\n";
+    assert(false);
+  }
+
+  // Multi-statement range formatting: selecting #48 + #49 formats BOTH statements
+  const std::size_t pos49 = script.find(s49);
+  assert(pos49 != std::string::npos);
+  const auto rSelBoth = cst::formatSqlRangePreferred(
+      Dialect::Oracle, script, SourceRange{pos48, pos49 + s49.size()}, nav, dmOpts);
+  if (!rSelBoth.ok() ||
+      rSelBoth.sql.find("SELECT \"员工 编号\"\nFROM \"员工 表\"\nWHERE \"部门 ID\" = 'D01';") == std::string::npos ||
+      rSelBoth.sql.find("SELECT \"emp-id\"\nFROM \"emp-table\"\nWHERE \"dept-id\" = 'D01';") == std::string::npos ||
+      rSelBoth.sql.find("select 'unclosed string from dual;") == std::string::npos) {
+    std::cerr << "Multi-statement range format failed:\n" << rSelBoth.sql << "\n";
+    assert(false);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -850,6 +1163,10 @@ int main() {
   checkDamengPlSqlFormatting();
   checkRoutineMaxEmptyLines();
   checkShortFunctionCallsAndComplexCteWindowFormatting();
+  checkCaseInAggregateAndSelectListAlignment();
+  checkDamengAssociativeArrayAndBulkCollect();
+  checkInsertValuesAndDamengCompatCases();
+  checkUnclosedQuoteIsolationAndLiterals();
   std::cout << "formatter_styles_test: all checks passed\n";
   return 0;
 }

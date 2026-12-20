@@ -539,7 +539,7 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
   if (traits.isCouchbaseSql) validateCouchbaseInserts(c);
   if (traits.isNetezza) validateNetezzaTimeTravel(c);
   if (traits.isSnowflake) validateSnowflakeSnapshotTypes(c);
-  if (traits.isNativeOracle) {
+  if (traits.isNativeOracle || c.options.extension == SqlExtension::Dameng) {
     std::size_t visited = 0;
     for (const auto &query : c.model.queries) {
       if (query.context.localSymbols().empty() && query.context.routines.empty()) continue;

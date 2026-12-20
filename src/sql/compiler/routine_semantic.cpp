@@ -1660,7 +1660,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       context.dialect = out.ast.dialect;
       context.firebirdPsql = bool(out.ast.firebirdModule);
       context.firebirdDmlTrigger = firebirdTrigger && !firebirdTrigger->databaseEvent;
-      context.oraclePlSql = dialectSemanticTraits({out.ast.dialect, out.ast.extension}).isNativeOracle;
+      context.oraclePlSql = dialectSemanticTraits({out.ast.dialect, out.ast.extension}).isNativeOracle || dameng;
       context.edbSpl = out.ast.edbSpl;
       context.edbAutonomous = out.ast.scopes.at(node.scope).edbAutonomous;
       if (oracleIteratorCursorSupport && scalar && containsOracleIteratorClause(text))

@@ -44,7 +44,7 @@
     "apps/desktop/schema_compare_pane.cpp": 1784,
     "apps/desktop/search_workbench_pane.cpp": 1981,
     "apps/desktop/source_controller.cpp": 1664,
-    "apps/desktop/sql_formatting.cpp": 1910,
+    "apps/desktop/sql_formatting.cpp": 1903,
     "apps/desktop/ssh_pane.cpp": 2153,
     "apps/desktop/structured_code_view.cpp": 2395,
     "apps/desktop/table_pane.cpp": 2706,

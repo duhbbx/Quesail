@@ -127,12 +127,80 @@ int formatHealthyStatement(Dialect dialect,
   const bool isWithCteStmt =
       !tokens.empty() && tokens[0].token->tokenKind == TokenKind::Word &&
       upperAscii(tokens[0].token->text) == "WITH";
+  // Mark SELECT/RETURNING item spans that should break vertically in Fit mode
+  // (e.g. contains CASE with indentCaseBranches, comments, subquery, or exceeds columnLimit).
+  std::vector<bool> selectListMultiline(tokens.size(), false);
+  for (std::size_t s = 0; s < tokens.size(); ++s) {
+    if (tokens[s].token->tokenKind != TokenKind::Word) continue;
+    const std::string sw = upperAscii(tokens[s].token->text);
+    if (sw != "SELECT" && sw != "RETURNING") continue;
+    int d = 0;
+    unsigned flatWidth = static_cast<unsigned>(sw.size());
+    bool multi = false;
+    std::size_t end = s + 1;
+    for (; end < tokens.size(); ++end) {
+      const auto *tk = tokens[end].token;
+      if (d == 0 && tk->kind == SyntaxKind::Semicolon) break;
+      if (d == 0 && isCloseParen(tk->text)) break;
+      if (d == 0 && tk->tokenKind == TokenKind::Word) {
+        const std::string kw = upperAscii(tk->text);
+        if (kw == "FROM" || kw == "INTO" || kw == "WHERE" || kw == "GROUP" ||
+            kw == "HAVING" || kw == "ORDER" || kw == "WINDOW" || kw == "QUALIFY" ||
+            kw == "LIMIT" || kw == "OFFSET" || kw == "FETCH" || kw == "UNION" ||
+            kw == "INTERSECT" || kw == "EXCEPT" || kw == "FOR")
+          break;
+      }
+      if (isOpenParen(tk->text)) ++d;
+      else if (isCloseParen(tk->text) && d > 0) --d;
+      flatWidth += static_cast<unsigned>(tk->text.size()) + 1;
+      for (const auto &tr : tk->leadingTrivia) {
+        if (tr.kind == SyntaxKind::LineCommentTrivia ||
+            tr.kind == SyntaxKind::BlockCommentTrivia)
+          multi = true;
+      }
+      for (const auto &tr : tk->trailingTrivia) {
+        if (tr.kind == SyntaxKind::LineCommentTrivia ||
+            tr.kind == SyntaxKind::BlockCommentTrivia)
+          multi = true;
+      }
+      if (tk->tokenKind == TokenKind::Word) {
+        const std::string kw = upperAscii(tk->text);
+        if (style.indentCaseBranches && kw == "CASE") multi = true;
+        if (d > 0 && (kw == "SELECT" || kw == "WITH")) multi = true;
+      }
+    }
+    if (style.columnLimit > 0 && flatWidth > style.columnLimit) multi = true;
+    if (multi) {
+      for (std::size_t k = s + 1; k < end; ++k) selectListMultiline[k] = true;
+    }
+  }
+  // Precompute whether each VALUES keyword introduces multiple row tuples: VALUES (...), (...)
+  std::vector<bool> valuesIsMultiRow(tokens.size(), false);
+  for (std::size_t v = 0; v < tokens.size(); ++v) {
+    if (tokens[v].token->tokenKind != TokenKind::Word ||
+        upperAscii(tokens[v].token->text) != "VALUES")
+      continue;
+    int d = 0;
+    for (std::size_t k = v + 1; k < tokens.size(); ++k) {
+      const auto *tk = tokens[k].token;
+      if (d == 0 && tk->kind == SyntaxKind::Semicolon) break;
+      if (d == 0 && isCloseParen(tk->text)) break;
+      if (isOpenParen(tk->text)) ++d;
+      else if (isCloseParen(tk->text) && d > 0) --d;
+      else if (d == 0 && tk->text == "," && k + 1 < tokens.size() &&
+               isOpenParen(tokens[k + 1].token->text)) {
+        valuesIsMultiRow[v] = true;
+        break;
+      }
+    }
+  }
   enum class ParenKind { Other, SelectSub, InsertCols, ValuesRow, RoutineParams, FuncArgs, DdlCols, TypeMod, OverWindow, InList };
   std::vector<ParenKind> parenStack;
   std::vector<unsigned> inListCommaCount;
   std::vector<bool> overWindowHasClauses;
   std::vector<bool> parenKeepInline;
   std::vector<bool> parenWasMultiline;
+  std::vector<std::string> clauseAtDepth(1);
   auto overHasKeywords = [&](std::size_t openIdx) {
     int d = 1;
     for (std::size_t k = openIdx + 1; k < tokens.size() && d > 0; ++k) {
@@ -150,21 +218,43 @@ int formatHealthyStatement(Dialect dialect,
     if (!parenStack.empty()) {
       switch (parenStack.back()) {
       case ParenKind::InsertCols: return style.insertColumns;
-      case ParenKind::ValuesRow: return style.valuesRows;
+      case ParenKind::ValuesRow:
+        if (!parenKeepInline.empty() && parenKeepInline.back())
+          return compiler::ListLayout::Inline;
+        return style.functionArguments;
       case ParenKind::RoutineParams: return style.routineParameters;
       case ParenKind::FuncArgs:
         if (!parenKeepInline.empty() && parenKeepInline.back())
           return compiler::ListLayout::Inline;
         return style.functionArguments;
       case ParenKind::DdlCols: return style.ddlColumns;
-      case ParenKind::TypeMod: return std::nullopt;
+      case ParenKind::TypeMod:
+      case ParenKind::OverWindow:
+      case ParenKind::InList:
+        return std::nullopt;
       default: break;
+      }
+    }
+    if (parenStack.empty() || parenStack.back() == ParenKind::SelectSub) {
+      const auto pk = tokens[idx].parentKind;
+      const auto prevPk =
+          (idx > 0 && tokens[idx - 1].token->text == ",")
+              ? tokens[idx - 1].parentKind
+              : SyntaxKind::ErrorNode;
+      const std::string &curClause = clauseAtDepth.back();
+      if (pk == SyntaxKind::SelectItemList || prevPk == SyntaxKind::SelectItemList ||
+          curClause == "SELECT" || curClause == "RETURNING") {
+        if (style.selectList == compiler::ListLayout::Fit && selectListMultiline[idx])
+          return compiler::ListLayout::Vertical;
+        return style.selectList;
+      }
+      if (pk == SyntaxKind::SetClause || prevPk == SyntaxKind::SetClause ||
+          curClause == "SET") {
+        return style.updateAssignments;
       }
     }
     const auto pk = tokens[idx].parentKind;
     if (pk == SyntaxKind::ColumnDefList) return style.ddlColumns;
-    if (pk == SyntaxKind::SelectItemList) return style.selectList;
-    if (pk == SyntaxKind::SetClause) return style.updateAssignments;
     if (pk == SyntaxKind::ArgumentList) return style.functionArguments;
     return std::nullopt;
   };
@@ -185,6 +275,8 @@ int formatHealthyStatement(Dialect dialect,
   int typeModParenDepth = -1;
   bool betweenPending = false;
   int caseDepth = 0;
+  std::vector<int> caseBaseIndentStack;
+  int currentLineIndent = 0;
   int blockDepth = 0;
   bool inDeclareSection = false;
   bool sawBodyCloseParen = false;
@@ -270,9 +362,14 @@ int formatHealthyStatement(Dialect dialect,
         isOpenParen(tok->text) && i + 1 < tokens.size() && isCloseParen(tokens[i + 1].token->text);
     const bool isEmptyParenClose =
         isCloseParen(tok->text) && i > 0 && isOpenParen(tokens[i - 1].token->text);
-    const bool isValuesRowComma =
+    const bool isLeadingValuesRowComma =
+        style.commaPosition == compiler::CommaPosition::Leading &&
         tok->text == "," && sawValuesKw && parenDepth == 0 && i + 1 < tokens.size() &&
         tokens[i + 1].token->text == "(";
+    const bool isTrailingValuesRowBreak =
+        style.commaPosition != compiler::CommaPosition::Leading &&
+        sawValuesKw && parenDepth == 0 && i > 0 && tokens[i - 1].token->text == "," &&
+        tok->text == "(" && style.valuesRows != compiler::ListLayout::Inline;
     const bool isVertParenOpen =
         i > 0 && typeModParenDepth < 0 && !isEmptyParenOpen && !isEmptyParenClose &&
         tokens[i - 1].token->text == "(" && !parenStack.empty() &&
@@ -310,14 +407,26 @@ int formatHealthyStatement(Dialect dialect,
         (up == "WHEN" || up == "ELSE" || up == "END");
     const bool isSetOpBreak =
         style.breakBeforeSetOperator && parenDepth == 0 && isSetOpWord(up);
+    if (parenStack.empty() || parenStack.back() == ParenKind::SelectSub) {
+      if (up == "FROM" || up == "SELECT" || up == "RETURNING" || up == "SET" ||
+          up == "VALUES" || up == "WHERE" || up == "HAVING" || up == "ORDER" ||
+          up == "GROUP" || up == "INTO") {
+        clauseAtDepth.back() = up;
+      }
+    }
     if (up == "FROM" && parenDepth == 0) { topClause = "FROM"; sawJoinSinceFrom = false; }
     else if (up == "SELECT" && parenDepth == 0) topClause = "SELECT";
     else if (up == "SET" && parenDepth == 0) topClause = "SET";
     else if (up == "VALUES" && parenDepth == 0) { topClause = "VALUES"; sawValuesKw = true; }
     else if (up == "INSERT" && parenDepth == 0) sawInsertInto = true;
-    else if ((up == "WHERE" || up == "HAVING" || up == "ORDER" || up == "GROUP") && parenDepth == 0) {
+    else if ((up == "WHERE" || up == "HAVING" || up == "ORDER" || up == "GROUP" ||
+              up == "WHEN" || up == "ON" || up == "RETURNING") && parenDepth == 0) {
       topClause = up;
       sawValuesKw = false;
+    }
+    if (tok->kind == SyntaxKind::Semicolon && parenDepth == 0) {
+      sawValuesKw = false;
+      sawInsertInto = false;
     }
 
     // Leading comments on subsequent tokens
@@ -381,11 +490,17 @@ int formatHealthyStatement(Dialect dialect,
       if (!overWindowHasClauses.empty()) overWindowHasClauses.pop_back();
       if (!parenKeepInline.empty()) parenKeepInline.pop_back();
       if (!parenWasMultiline.empty()) parenWasMultiline.pop_back();
+      if (clauseAtDepth.size() > 1) clauseAtDepth.pop_back();
       if (typeModParenDepth == parenDepth) typeModParenDepth = -1;
       if (isCreateDdl && parenDepth == 0) sawBodyCloseParen = true;
     }
+    int caseEndIndent = 0;
     if (up == "END") {
       if (caseDepth > 0) {
+        if (!caseBaseIndentStack.empty()) {
+          caseEndIndent = caseBaseIndentStack.back();
+          caseBaseIndentStack.pop_back();
+        }
         --caseDepth;
       } else if (isProceduralEnd && blockDepth > 0) {
         --blockDepth;
@@ -422,8 +537,7 @@ int formatHealthyStatement(Dialect dialect,
       } else if (!atLineStart && isLeadingCommaTarget) {
         docs.push_back(*curList == compiler::ListLayout::Vertical ? arena.hardLine() : arena.softLine());
         atLineStart = true;
-      } else if (!atLineStart && isLeadingCommaTarget == false && isValuesRowComma &&
-                 style.commaPosition == compiler::CommaPosition::Leading &&
+      } else if (!atLineStart && !isLeadingCommaTarget && isLeadingValuesRowComma &&
                  style.valuesRows != compiler::ListLayout::Inline) {
         docs.push_back(style.valuesRows == compiler::ListLayout::Vertical ? arena.hardLine() : arena.softLine());
         atLineStart = true;
@@ -436,8 +550,8 @@ int formatHealthyStatement(Dialect dialect,
       } else if (needsSpaceBetween(tokens, i - 1, i, style)) {
         if (typeModParenDepth < 0 && tokens[i - 1].token->text == "," &&
             style.commaPosition != compiler::CommaPosition::Leading &&
-            !inListSuppressBreak && (isValuesRowComma || curList.has_value())) {
-          const compiler::ListLayout ll = isValuesRowComma ? style.valuesRows : *curList;
+            !inListSuppressBreak && (isTrailingValuesRowBreak || curList.has_value())) {
+          const compiler::ListLayout ll = isTrailingValuesRowBreak ? style.valuesRows : *curList;
           if (ll == compiler::ListLayout::Inline) {
             docs.push_back(arena.text(" "));
           } else if (ll == compiler::ListLayout::Vertical) {
@@ -478,10 +592,11 @@ int formatHealthyStatement(Dialect dialect,
       } else if (inDeclareSection || (hasProceduralRoot && blockDepth > 0)) {
         lineIndent = (inDeclareSection ? 1 : blockDepth) * iw;
       } else if (breakCaseBranch) {
-        lineIndent = (parenDepth + caseDepth + (up == "END" ? 0 : 1)) * iw;
+        const int caseBase = caseBaseIndentStack.empty() ? 0 : caseBaseIndentStack.back();
+        lineIndent = (up == "END") ? caseEndIndent : (caseBase + iw);
       } else if (isVertParenClose) {
         lineIndent = parenDepth * iw;
-      } else if (isLeadingCommaTarget || (isValuesRowComma && style.commaPosition == compiler::CommaPosition::Leading)) {
+      } else if (isLeadingCommaTarget || (isLeadingValuesRowComma && style.commaPosition == compiler::CommaPosition::Leading)) {
         lineIndent = parenDepth > 0 ? parenDepth * iw : ciw;
       } else if (style.indentJoin && parenDepth == 0 && isJoinClauseLead(tokens, i)) {
         lineIndent = iw;
@@ -541,6 +656,7 @@ int formatHealthyStatement(Dialect dialect,
                arena.nodes[docs.back()].kind == DocArena::Kind::SoftLine) {
       docs.back() = arena.indent(lineIndent, arena.softLine());
     }
+    if (atLineStart) currentLineIndent = firstTokenPending ? 0 : lineIndent;
 
     docs.push_back(arena.text(std::move(spelled)));
     atLineStart = false;
@@ -599,7 +715,19 @@ int formatHealthyStatement(Dialect dialect,
               : std::string{};
       if (prevW != "END" && prevW != "ELSIF") ++blockDepth;
     }
-    if (up == "CASE") ++caseDepth;
+    if (up == "VALUES" && parenDepth == 0 && valuesIsMultiRow[i] &&
+        style.valuesRows == compiler::ListLayout::Vertical) {
+      forceBreakNext = true;
+      forceBreakIndent = ciw;
+    }
+    if (up == "CASE") {
+      const int innerBase =
+          (caseDepth > 0 && !caseBaseIndentStack.empty() && !atLineStart)
+              ? std::max(currentLineIndent, caseBaseIndentStack.back() + iw)
+              : currentLineIndent;
+      caseBaseIndentStack.push_back(innerBase);
+      ++caseDepth;
+    }
     if (tok->text == "," && !parenStack.empty() && parenStack.back() == ParenKind::InList &&
         !inListCommaCount.empty()) {
       ++inListCommaCount.back();
@@ -638,6 +766,17 @@ int formatHealthyStatement(Dialect dialect,
         pk = ParenKind::DdlCols;
       } else if (sawValuesKw && parenDepth == 0) {
         pk = ParenKind::ValuesRow;
+        if (!parenHasCommentOrSubquery[i]) {
+          const unsigned budget =
+              style.columnLimit == 0
+                  ? 1000000u
+                  : std::max<unsigned>(
+                        style.columnLimit > static_cast<unsigned>(ciw)
+                            ? style.columnLimit - static_cast<unsigned>(ciw)
+                            : 60u,
+                        60u);
+          keepInline = parenFlatWidth[i] <= budget;
+        }
       } else if (sawInsertInto && !sawValuesKw && parenDepth == 0) {
         pk = ParenKind::InsertCols;
       } else if (i > 0 && (tokens[i - 1].token->tokenKind == TokenKind::Identifier ||
@@ -662,6 +801,7 @@ int formatHealthyStatement(Dialect dialect,
       overWindowHasClauses.push_back(ovHas);
       parenKeepInline.push_back(keepInline);
       parenWasMultiline.push_back(wasMultiline);
+      clauseAtDepth.emplace_back();
       ++parenDepth;
     }
 
@@ -723,12 +863,6 @@ CstFormatResult formatSqlCstPreservingTriviaImpl(Dialect dialect,
 
   GreenNodeCache localCache;
   GreenNodeCache *useCache = cache ? cache : &localCache;
-  const CstParseResult parsed =
-      parseSqlCst(dialect, source, options.language, useCache, /*preferMainParserEvents=*/true);
-  if (!parsed.green || parsed.green->kind != SyntaxKind::Script) {
-    res.error = "Failed to build SQL CST";
-    return res;
-  }
 
   std::string_view eol = "\n";
   if (style.lineEnding == LineEnding::CRLF) {
@@ -736,6 +870,76 @@ CstFormatResult formatSqlCstPreservingTriviaImpl(Dialect dialect,
   } else if (style.lineEnding == LineEnding::Preserve &&
              source.find("\r\n") != std::string_view::npos) {
     eol = "\r\n";
+  }
+
+  if (options.bestEffortOnSyntaxError && depth == 0) {
+    const auto segments = cst_recovery::splitAroundMalformedLexLines(source);
+    if (segments.size() > 1) {
+      const unsigned blankBetween = std::min<unsigned>(style.blankLinesBetweenStatements, 2);
+      FormatStyle segStyle = style;
+      segStyle.finalNewline = false;
+      std::vector<std::string> segChunks;
+      segChunks.reserve(segments.size());
+      for (const auto &seg : segments) {
+        if (options.shouldStop && options.shouldStop()) {
+          res.error = "Formatting cancelled or timed out";
+          return res;
+        }
+        if (!seg.hasMalformedLex) {
+          const auto sub = formatSqlCstPreservingTriviaImpl(
+              dialect, seg.text, segStyle, options, useCache, depth + 1);
+          if (sub.ok && !sub.sql.empty()) {
+            segChunks.push_back(sub.sql);
+            res.formattedStatements += sub.formattedStatements;
+            res.bestEffortFormattedStatements += sub.bestEffortFormattedStatements;
+            res.verbatimErrorStatements += sub.verbatimErrorStatements;
+            res.preservedComments += sub.preservedComments;
+            continue;
+          }
+        }
+        const auto rec = cst_recovery::formatBestEffortResilient(
+            dialect, seg.text, segStyle, options, eol);
+        if (rec.ok && !rec.sql.empty()) {
+          segChunks.push_back(rec.sql);
+          ++res.bestEffortFormattedStatements;
+          ++res.formattedStatements;
+        } else {
+          std::string verbatim = trimOuterWhitespacePreservingComments(seg.text);
+          if (!verbatim.empty()) {
+            segChunks.push_back(std::move(verbatim));
+            ++res.verbatimErrorStatements;
+          }
+        }
+      }
+      std::string assembled;
+      assembled.reserve(source.size() + 64);
+      for (std::size_t i = 0; i < segChunks.size(); ++i) {
+        if (i > 0) {
+          assembled += eol;
+          for (unsigned b = 0; b < blankBetween; ++b) assembled += eol;
+        }
+        assembled += segChunks[i];
+      }
+      if (style.finalNewline && !assembled.empty()) assembled += eol;
+      if (assembled.size() > options.maxOutputBytes) {
+        res.error = "Formatted output exceeded maxOutputBytes limit";
+        return res;
+      }
+      if (!cst_recovery::verifyBestEffortLossless(source, assembled)) {
+        res.error = "Best-effort formatter lossless check failed";
+        return res;
+      }
+      res.ok = true;
+      res.sql = std::move(assembled);
+      return res;
+    }
+  }
+
+  const CstParseResult parsed =
+      parseSqlCst(dialect, source, options.language, useCache, /*preferMainParserEvents=*/true);
+  if (!parsed.green || parsed.green->kind != SyntaxKind::Script) {
+    res.error = "Failed to build SQL CST";
+    return res;
   }
 
   std::vector<const GreenNode *> statements;
@@ -874,6 +1078,17 @@ CstFormatResult formatSqlCstPreservingTriviaImpl(Dialect dialect,
 
 } // namespace
 
+std::vector<SqlLexicalSegment> splitSqlAroundMalformedLexLines(std::string_view source) {
+  std::vector<SqlLexicalSegment> out;
+  const auto segments = cst_recovery::splitAroundMalformedLexLines(source);
+  out.reserve(segments.size());
+  for (const auto &seg : segments) {
+    const std::size_t begin = static_cast<std::size_t>(seg.text.data() - source.data());
+    out.push_back({begin, begin + seg.text.size(), seg.hasMalformedLex});
+  }
+  return out;
+}
+
 CstFormatResult formatSqlCstPreservingTrivia(Dialect dialect,
                                              std::string_view source,
                                              const FormatStyle &style,
@@ -982,6 +1197,49 @@ compiler::FormatResult formatSqlRangePreferred(Dialect dialect,
     out.sql = cstRes.newText;
     out.syntaxSupported = true;
     return out;
+  }
+  if (range.end > range.begin && range.end <= source.size()) {
+    const std::string_view slice(source.data() + range.begin, range.end - range.begin);
+    std::size_t leadEnd = 0;
+    while (leadEnd < slice.size() &&
+           (slice[leadEnd] == ' ' || slice[leadEnd] == '\t' ||
+            slice[leadEnd] == '\r' || slice[leadEnd] == '\n')) {
+      ++leadEnd;
+    }
+    std::size_t trailStart = slice.size();
+    while (trailStart > leadEnd &&
+           (slice[trailStart - 1] == ' ' || slice[trailStart - 1] == '\t' ||
+            slice[trailStart - 1] == '\r' || slice[trailStart - 1] == '\n')) {
+      --trailStart;
+    }
+    if (trailStart > leadEnd) {
+      const std::string_view leadWs = slice.substr(0, leadEnd);
+      const std::string_view inner = slice.substr(leadEnd, trailStart - leadEnd);
+      const std::string_view trailWs = slice.substr(trailStart);
+      FormatStyle sliceStyle = style;
+      sliceStyle.finalNewline = false;
+      auto sliceRes = formatSqlPreferred(dialect, std::string(inner), sliceStyle, options, cache);
+      if (sliceRes.ok()) {
+        compiler::FormatResult out;
+        out.sql.reserve(range.begin + leadWs.size() + sliceRes.sql.size() + trailWs.size() +
+                        (source.size() - range.end));
+        out.sql.append(source, 0, range.begin);
+        out.sql.append(leadWs);
+        out.sql.append(sliceRes.sql);
+        out.sql.append(trailWs);
+        out.sql.append(source, range.end, source.size() - range.end);
+        const std::size_t base = range.begin + leadWs.size();
+        for (auto &m : sliceRes.mapping) {
+          m.before.begin += base;
+          m.before.end += base;
+          m.after.begin += base;
+          m.after.end += base;
+        }
+        out.mapping = std::move(sliceRes.mapping);
+        out.syntaxSupported = sliceRes.syntaxSupported;
+        return out;
+      }
+    }
   }
   auto fallback = compiler::formatSqlRange(dialect, source, range, style, options);
   if (!fallback.ok() && options.bestEffortOnSyntaxError && !fallback.diagnostics.empty()) {

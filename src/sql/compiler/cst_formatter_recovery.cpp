@@ -17,6 +17,7 @@ enum class RecKind {
   Template,
   LineComment,
   BlockComment,
+  MalformedLine,
   OpaqueTail,
 };
 
@@ -141,9 +142,62 @@ bool isBinaryOp(std::string_view s) {
          s == "!~" || s == "~*" || s == "!~*" || s == "->>" || s == "->";
 }
 
-std::vector<RecToken> resilientScan(std::string_view src, bool &hadLexError) {
+bool looksLikeUnclosedQuoteBleed(std::string_view src,
+                                 std::size_t start,
+                                 std::size_t closeEnd,
+                                 bool globalHadLexErr) {
+  std::size_t firstNl = start;
+  while (firstNl < closeEnd && src[firstNl] != '\r' && src[firstNl] != '\n') ++firstNl;
+  if (firstNl >= closeEnd) return false;
+
+  std::size_t openTrimEnd = firstNl;
+  while (openTrimEnd > start && (src[openTrimEnd - 1] == ' ' || src[openTrimEnd - 1] == '\t'))
+    --openTrimEnd;
+  const bool openingLineEndsSemi = openTrimEnd > start && src[openTrimEnd - 1] == ';';
+
+  const bool afterCloseIsWord =
+      closeEnd < src.size() &&
+      (isWordStart(static_cast<unsigned char>(src[closeEnd])) ||
+       std::isdigit(static_cast<unsigned char>(src[closeEnd])));
+
+  static const std::unordered_set<std::string_view> kStmtStarters{
+      "SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "DROP",
+      "WITH",   "MERGE",  "GRANT",  "REVOKE", "TRUNCATE", "DECLARE", "BEGIN"};
+  bool hasStmtBoundary = false;
+  std::size_t pos = firstNl;
+  while (pos < closeEnd && !hasStmtBoundary) {
+    while (pos < closeEnd && (src[pos] == '\r' || src[pos] == '\n')) ++pos;
+    if (pos >= closeEnd) break;
+    while (pos < closeEnd && (src[pos] == ' ' || src[pos] == '\t')) ++pos;
+    if (pos >= closeEnd) break;
+    if (pos + 1 < closeEnd && src[pos] == '-' && src[pos + 1] == '-') {
+      hasStmtBoundary = true;
+      break;
+    }
+    const std::size_t ws = pos;
+    while (pos < closeEnd && std::isalpha(static_cast<unsigned char>(src[pos]))) ++pos;
+    if (pos > ws && pos < closeEnd &&
+        (src[pos] == ' ' || src[pos] == '\t' || src[pos] == '\r' || src[pos] == '\n')) {
+      const std::string wordUp = upperAscii(src.substr(ws, pos - ws));
+      if (kStmtStarters.count(wordUp) != 0) {
+        hasStmtBoundary = true;
+        break;
+      }
+    }
+    while (pos < closeEnd && src[pos] != '\r' && src[pos] != '\n') ++pos;
+  }
+
+  return (globalHadLexErr && (openingLineEndsSemi || hasStmtBoundary || afterCloseIsWord)) ||
+         (openingLineEndsSemi && afterCloseIsWord);
+}
+
+std::vector<RecToken> resilientScan(std::string_view src,
+                                    bool &hadLexError,
+                                    bool lineIsolate = false,
+                                    bool *sawCrossStmtBleed = nullptr) {
   std::vector<RecToken> out;
   hadLexError = false;
+  if (sawCrossStmtBleed) *sawCrossStmtBleed = false;
   std::size_t i = 0;
   bool sawNl = false;
 
@@ -161,22 +215,45 @@ std::vector<RecToken> resilientScan(std::string_view src, bool &hadLexError) {
       sawNl = false;
       continue;
     }
-    // Block comment /* ... */
+    // Block comment /* ... */ (supports nested comments with fallback to first */)
     if (src[i] == '/' && i + 1 < src.size() && src[i + 1] == '*') {
-      i += 2;
-      bool closed = false;
-      while (i + 1 < src.size()) {
-        if (src[i] == '*' && src[i + 1] == '/') { i += 2; closed = true; break; }
-        ++i;
+      int depth = 1;
+      std::size_t firstCloseEnd = 0;
+      std::size_t scan = i + 2;
+      while (scan + 1 < src.size() && depth > 0) {
+        if (src[scan] == '/' && src[scan + 1] == '*') { ++depth; scan += 2; continue; }
+        if (src[scan] == '*' && src[scan + 1] == '/') {
+          --depth;
+          scan += 2;
+          if (firstCloseEnd == 0) firstCloseEnd = scan;
+          continue;
+        }
+        ++scan;
       }
-      if (!closed) {
-        hadLexError = true;
-        out.push_back({RecKind::OpaqueTail, std::string(src.substr(start)), {}, sawNl, start, src.size()});
-        break;
+      if (depth == 0) {
+        i = scan;
+        out.push_back({RecKind::BlockComment, std::string(src.substr(start, i - start)), {}, sawNl, start, i});
+        sawNl = false;
+        continue;
       }
-      out.push_back({RecKind::BlockComment, std::string(src.substr(start, i - start)), {}, sawNl, start, i});
-      sawNl = false;
-      continue;
+      if (firstCloseEnd > 0) {
+        i = firstCloseEnd;
+        out.push_back({RecKind::BlockComment, std::string(src.substr(start, i - start)), {}, sawNl, start, i});
+        sawNl = false;
+        continue;
+      }
+      hadLexError = true;
+      if (lineIsolate) {
+        const std::size_t nlPos = src.find_first_of("\r\n", start);
+        if (nlPos != std::string_view::npos) {
+          i = nlPos;
+          out.push_back({RecKind::MalformedLine, std::string(src.substr(start, i - start)), {}, sawNl, start, i});
+          sawNl = false;
+          continue;
+        }
+      }
+      out.push_back({RecKind::OpaqueTail, std::string(src.substr(start)), {}, sawNl, start, src.size()});
+      break;
     }
     // Template placeholder ${...} / #{...}
     if (const std::size_t tend = matchTemplateEnd(src, i); tend > 0) {
@@ -203,7 +280,9 @@ std::vector<RecToken> resilientScan(std::string_view src, bool &hadLexError) {
     if (src[i] == '\'') {
       ++i;
       bool closed = false;
+      bool crossedNl = false;
       while (i < src.size()) {
+        if (src[i] == '\r' || src[i] == '\n') crossedNl = true;
         if (src[i] == '\'') {
           if (i + 1 < src.size() && src[i + 1] == '\'') { i += 2; continue; }
           ++i;
@@ -214,8 +293,32 @@ std::vector<RecToken> resilientScan(std::string_view src, bool &hadLexError) {
       }
       if (!closed) {
         hadLexError = true;
+        if (lineIsolate) {
+          const std::size_t nlPos = src.find_first_of("\r\n", start);
+          if (nlPos != std::string_view::npos) {
+            i = nlPos;
+            out.push_back({RecKind::MalformedLine, std::string(src.substr(start, i - start)), {}, sawNl, start, i});
+            sawNl = false;
+            continue;
+          }
+        }
         out.push_back({RecKind::OpaqueTail, std::string(src.substr(start)), {}, sawNl, start, src.size()});
         break;
+      }
+      if (crossedNl) {
+        if (!lineIsolate && sawCrossStmtBleed &&
+            looksLikeUnclosedQuoteBleed(src, start, i, /*globalHadLexErr=*/false)) {
+          *sawCrossStmtBleed = true;
+        }
+        if (lineIsolate &&
+            looksLikeUnclosedQuoteBleed(src, start, i, /*globalHadLexErr=*/true)) {
+          hadLexError = true;
+          const std::size_t nlPos = src.find_first_of("\r\n", start);
+          i = (nlPos != std::string_view::npos) ? nlPos : src.size();
+          out.push_back({RecKind::MalformedLine, std::string(src.substr(start, i - start)), {}, sawNl, start, i});
+          sawNl = false;
+          continue;
+        }
       }
       out.push_back({RecKind::String, std::string(src.substr(start, i - start)), {}, sawNl, start, i});
       sawNl = false;
@@ -225,7 +328,9 @@ std::vector<RecToken> resilientScan(std::string_view src, bool &hadLexError) {
     if (src[i] == '"' || src[i] == '`') {
       const char q = src[i++];
       bool closed = false;
+      bool crossedNl = false;
       while (i < src.size()) {
+        if (src[i] == '\r' || src[i] == '\n') crossedNl = true;
         if (src[i] == q) {
           if (i + 1 < src.size() && src[i + 1] == q) { i += 2; continue; }
           ++i;
@@ -236,17 +341,88 @@ std::vector<RecToken> resilientScan(std::string_view src, bool &hadLexError) {
       }
       if (!closed) {
         hadLexError = true;
+        if (lineIsolate) {
+          const std::size_t nlPos = src.find_first_of("\r\n", start);
+          if (nlPos != std::string_view::npos) {
+            i = nlPos;
+            out.push_back({RecKind::MalformedLine, std::string(src.substr(start, i - start)), {}, sawNl, start, i});
+            sawNl = false;
+            continue;
+          }
+        }
         out.push_back({RecKind::OpaqueTail, std::string(src.substr(start)), {}, sawNl, start, src.size()});
         break;
+      }
+      if (crossedNl) {
+        if (!lineIsolate && sawCrossStmtBleed &&
+            looksLikeUnclosedQuoteBleed(src, start, i, /*globalHadLexErr=*/false)) {
+          *sawCrossStmtBleed = true;
+        }
+        if (lineIsolate &&
+            looksLikeUnclosedQuoteBleed(src, start, i, /*globalHadLexErr=*/true)) {
+          hadLexError = true;
+          const std::size_t nlPos = src.find_first_of("\r\n", start);
+          i = (nlPos != std::string_view::npos) ? nlPos : src.size();
+          out.push_back({RecKind::MalformedLine, std::string(src.substr(start, i - start)), {}, sawNl, start, i});
+          sawNl = false;
+          continue;
+        }
       }
       out.push_back({RecKind::QuotedIdent, std::string(src.substr(start, i - start)), {}, sawNl, start, i});
       sawNl = false;
       continue;
     }
-    // Number literal
+    // Bracketed identifier [...] (SQL Server / Dameng compat)
+    if (src[i] == '[') {
+      std::size_t j = i + 1;
+      bool valid = false;
+      while (j < src.size() && src[j] != '\n' && src[j] != '\r' &&
+             src[j] != '[' && src[j] != '(') {
+        if (src[j] == ']') { valid = (j > i + 1); ++j; break; }
+        ++j;
+      }
+      if (valid) {
+        i = j;
+        out.push_back({RecKind::QuotedIdent, std::string(src.substr(start, i - start)), {}, sawNl, start, i});
+        sawNl = false;
+        continue;
+      }
+    }
+    // Number literal (supports 0x hex, 0b binary, _ digit separators, scientific notation e.g. 1.5e3)
     if (std::isdigit(c)) {
-      while (i < src.size() && (std::isdigit(static_cast<unsigned char>(src[i])) || src[i] == '.'))
+      if (src[i] == '0' && i + 2 < src.size()) {
+        if ((src[i + 1] == 'x' || src[i + 1] == 'X') &&
+            std::isxdigit(static_cast<unsigned char>(src[i + 2]))) {
+          i += 2;
+          while (i < src.size() &&
+                 (std::isxdigit(static_cast<unsigned char>(src[i])) || src[i] == '_'))
+            ++i;
+          out.push_back({RecKind::Number, std::string(src.substr(start, i - start)), {}, sawNl, start, i});
+          sawNl = false;
+          continue;
+        }
+        if ((src[i + 1] == 'b' || src[i + 1] == 'B') &&
+            (src[i + 2] == '0' || src[i + 2] == '1')) {
+          i += 2;
+          while (i < src.size() && (src[i] == '0' || src[i] == '1' || src[i] == '_'))
+            ++i;
+          out.push_back({RecKind::Number, std::string(src.substr(start, i - start)), {}, sawNl, start, i});
+          sawNl = false;
+          continue;
+        }
+      }
+      while (i < src.size() && (std::isdigit(static_cast<unsigned char>(src[i])) ||
+                                src[i] == '.' || src[i] == '_'))
         ++i;
+      if (i < src.size() && (src[i] == 'e' || src[i] == 'E')) {
+        std::size_t k = i + 1;
+        if (k < src.size() && (src[k] == '+' || src[k] == '-')) ++k;
+        if (k < src.size() && std::isdigit(static_cast<unsigned char>(src[k]))) {
+          i = k;
+          while (i < src.size() && (std::isdigit(static_cast<unsigned char>(src[i])) || src[i] == '_'))
+            ++i;
+        }
+      }
       out.push_back({RecKind::Number, std::string(src.substr(start, i - start)), {}, sawNl, start, i});
       sawNl = false;
       continue;
@@ -287,6 +463,16 @@ std::vector<RecToken> resilientScan(std::string_view src, bool &hadLexError) {
     sawNl = false;
   }
   return out;
+}
+
+std::vector<RecToken> resilientScanWithIsolation(std::string_view src, bool &hadLexError) {
+  bool sawCrossStmtBleed = false;
+  auto pass1 = resilientScan(src, hadLexError, /*lineIsolate=*/false, &sawCrossStmtBleed);
+  if (!hadLexError && !sawCrossStmtBleed) return pass1;
+  bool pass2Err = false;
+  auto pass2 = resilientScan(src, pass2Err, /*lineIsolate=*/true, nullptr);
+  hadLexError = hadLexError || pass2Err;
+  return pass2;
 }
 
 std::string formatWordCase(const std::vector<RecToken> &toks,
@@ -360,6 +546,11 @@ bool needsSpace(const std::vector<RecToken> &toks,
   if (p.kind == RecKind::LineComment) return false;
   if (c.text == ";" || c.text == "," || c.text == ".") return false;
   if (p.text == "." || p.text == "::" || c.text == "::") return false;
+  if (p.kind == RecKind::Word && c.kind == RecKind::String &&
+      p.rawEnd == c.rawStart && p.upper.size() == 1 &&
+      (p.upper[0] == 'X' || p.upper[0] == 'B' || p.upper[0] == 'N' ||
+       p.upper[0] == 'E' || p.upper[0] == 'Q'))
+    return false;
   if (c.text == "%" && curIdx + 1 < toks.size() &&
       toks[curIdx + 1].kind == RecKind::Word &&
       isPlSqlPercentAttribute(toks[curIdx + 1].upper))
@@ -467,6 +658,76 @@ bool hasUnterminatedLexicalConstruct(std::string_view text) {
   return hadErr;
 }
 
+std::vector<LexicalSegment> splitAroundMalformedLexLines(std::string_view source) {
+  if (source.empty()) return {};
+  bool hadErr = false;
+  const auto tokens = resilientScanWithIsolation(source, hadErr);
+  std::vector<std::pair<std::size_t, std::size_t>> badSpans;
+  for (const auto &tok : tokens) {
+    if (tok.kind != RecKind::MalformedLine) continue;
+    std::size_t lineStart = tok.rawStart;
+    while (lineStart > 0 && source[lineStart - 1] != '\n' && source[lineStart - 1] != '\r')
+      --lineStart;
+    std::size_t lineEnd = tok.rawEnd;
+    while (lineEnd < source.size() && source[lineEnd] != '\n' && source[lineEnd] != '\r')
+      ++lineEnd;
+    // Keep immediately adjacent preceding '--' comment lines attached to the malformed line.
+    while (lineStart > 0) {
+      std::size_t nlEnd = lineStart;
+      if (nlEnd > 0 && source[nlEnd - 1] == '\n') {
+        --nlEnd;
+        if (nlEnd > 0 && source[nlEnd - 1] == '\r') --nlEnd;
+      } else if (nlEnd > 0 && source[nlEnd - 1] == '\r') {
+        --nlEnd;
+      } else {
+        break;
+      }
+      std::size_t prevStart = nlEnd;
+      while (prevStart > 0 && source[prevStart - 1] != '\n' && source[prevStart - 1] != '\r')
+        --prevStart;
+      std::size_t p = prevStart;
+      while (p < nlEnd && (source[p] == ' ' || source[p] == '\t')) ++p;
+      if (p + 1 < nlEnd && source[p] == '-' && source[p + 1] == '-') {
+        lineStart = prevStart;
+      } else {
+        break;
+      }
+    }
+    badSpans.emplace_back(lineStart, lineEnd);
+  }
+  if (badSpans.empty()) return {{source, false}};
+
+  std::sort(badSpans.begin(), badSpans.end());
+  std::vector<std::pair<std::size_t, std::size_t>> merged;
+  for (const auto &sp : badSpans) {
+    if (!merged.empty() && sp.first <= merged.back().second) {
+      merged.back().second = std::max(merged.back().second, sp.second);
+    } else {
+      merged.push_back(sp);
+    }
+  }
+
+  auto pushTrimmed = [](std::vector<LexicalSegment> &out, std::string_view slice, bool bad) {
+    std::size_t b = 0;
+    while (b < slice.size() && (slice[b] == ' ' || slice[b] == '\t' || slice[b] == '\r' || slice[b] == '\n'))
+      ++b;
+    std::size_t e = slice.size();
+    while (e > b && (slice[e - 1] == ' ' || slice[e - 1] == '\t' || slice[e - 1] == '\r' || slice[e - 1] == '\n'))
+      --e;
+    if (e > b) out.push_back({slice.substr(b, e - b), bad});
+  };
+
+  std::vector<LexicalSegment> segments;
+  std::size_t cursor = 0;
+  for (const auto &[b, e] : merged) {
+    if (b > cursor) pushTrimmed(segments, source.substr(cursor, b - cursor), false);
+    pushTrimmed(segments, source.substr(b, e - b), true);
+    cursor = e;
+  }
+  if (cursor < source.size()) pushTrimmed(segments, source.substr(cursor), false);
+  return segments;
+}
+
 bool verifyBestEffortLossless(std::string_view input, std::string_view output) {
   // Compare non-whitespace streams byte-for-byte, allowing ASCII case folding
   // only on ASCII letters (for keyword/function/type/identifier casing).
@@ -509,7 +770,7 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
   }
 
   bool hadLexErr = false;
-  const auto tokens = resilientScan(source, hadLexErr);
+  const auto tokens = resilientScanWithIsolation(source, hadLexErr);
   res.hadLexError = hadLexErr;
   if (tokens.empty()) {
     res.ok = true;
@@ -574,6 +835,10 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
         else if (isDirectiveOn(tok.text)) fmtEnabled = true;
       }
       if (tok.hasNewlineBefore && !atLineStart) {
+        if (lastEmitIdx < tokens.size() && tokens[lastEmitIdx].kind == RecKind::MalformedLine &&
+            !(inRoutine || inDeclare || blockDepth > 0 || inException)) {
+          for (unsigned b = 0; b < blankStmts; ++b) out.append(eol);
+        }
         emitLine(inRoutine || inDeclare || blockDepth > 0 || inException ? curProcIndent() : 0);
       } else if (!atLineStart) {
         out.push_back(' ');
@@ -597,6 +862,24 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
       atLineStart = false;
       lastEmitIdx = i;
       break;
+    }
+    if (tok.kind == RecKind::MalformedLine) {
+      if (!atLineStart && lastEmitIdx < tokens.size() &&
+          needsSpace(tokens, lastEmitIdx, i, style))
+        out.push_back(' ');
+      out.append(tok.text);
+      parenDepth = 0;
+      typeModDepth = -1;
+      caseDepth = 0;
+      betweenPending = false;
+      isCreateTable = false;
+      sawJoin = false;
+      inExecuteImmediate = false;
+      atLineStart = false;
+      lastEmitIdx = i;
+      forceBreakNext = true;
+      forceBreakIndent = 0;
+      continue;
     }
     if (!fmtEnabled) {
       if (tok.hasNewlineBefore && !atLineStart) out.append(eol);
@@ -661,7 +944,8 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
         tokens[lastEmitIdx].text != "(";
     const bool isSelectVertComma =
         !isCreateTable && !inProc && style.selectList == compiler::ListLayout::Vertical &&
-        parenDepth == 0 && afterComma && tok.kind != RecKind::Symbol;
+        parenDepth == 0 && afterComma &&
+        (tok.kind != RecKind::Symbol || isUnarySign(tokens, i) || tok.text == "(");
     const bool isLeadingCommaBreak =
         style.commaPosition == compiler::CommaPosition::Leading && tok.text == "," &&
         typeModDepth < 0 &&
@@ -749,7 +1033,13 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
 
     if (doBreak) {
       if (atLineStart) out.append(makeIndent(ind, style));
-      else emitLine(ind);
+      else {
+        if (lastEmitIdx < tokens.size() && tokens[lastEmitIdx].kind == RecKind::MalformedLine &&
+            !inProc) {
+          for (unsigned b = 0; b < blankStmts; ++b) out.append(eol);
+        }
+        emitLine(ind);
+      }
     } else if (atLineStart && inProc && !isEndWord && up != "BEGIN" && up != "EXCEPTION" &&
                !isRoutineBodyKw && tok.text != "/") {
       out.append(makeIndent(curProcIndent() + (inException && up != "WHEN" ? iw : 0), style));

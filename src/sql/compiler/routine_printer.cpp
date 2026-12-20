@@ -186,7 +186,7 @@ class RoutineEmitter {
   std::string assignmentDestination(const ProceduralAstNode &node) {
     if (node.oracleAssignmentTarget) {
       const auto &destination = model.nodes.at(node.oracleAssignmentTarget);
-      if (!oracle() || targetProfile().extension != SqlExtension::None)
+      if (!oracle() || (targetProfile().extension != SqlExtension::None && targetProfile().extension != SqlExtension::Dameng))
         fail(destination.syntax.origin, "collection assignment requires native Oracle PL/SQL");
       return scalar(destination);
     }
@@ -198,7 +198,7 @@ class RoutineEmitter {
     auto destination = variable(node.target, node.targetField.has_value());
     if (node.oracleCollectionIndex) {
       const auto &index = model.nodes.at(node.oracleCollectionIndex);
-      if (!oracle() || targetProfile().extension != SqlExtension::None)
+      if (!oracle() || (targetProfile().extension != SqlExtension::None && targetProfile().extension != SqlExtension::Dameng))
         fail(index.syntax.origin, "collection assignment requires native Oracle PL/SQL");
       destination += "(" + scalar(index) + ")";
     }
@@ -445,7 +445,7 @@ class RoutineEmitter {
          ast().oracleCollectionTypes.size() > 1) &&
         (!oracle() || !options.qualifiers.empty()))
       fail(ast().origin, "Oracle local types require preserving their native declarations and scope");
-    if (ast().oracleCollectionTypes.size() > 1 && targetProfile().extension != SqlExtension::None)
+    if (ast().oracleCollectionTypes.size() > 1 && targetProfile().extension != SqlExtension::None && targetProfile().extension != SqlExtension::Dameng)
       fail(ast().origin, "local collection types require the native Oracle procedural type system");
     std::vector<bool> nestedSubprogram(ast().scopes.size());
     for (std::size_t i = 1; i < ast().oracleSubprograms.size(); ++i)
@@ -972,8 +972,8 @@ class RoutineEmitter {
       sql += value;
     };
     if (const auto &bulk = use.oracleBulkFetch) {
-      if (!isExactReferenceEngine({ast().dialect, ast().extension}, CoreReferenceEngine::Oracle) ||
-          targetProfile().extension != SqlExtension::None || bulk->targets.empty())
+      if (!oracle() || (ast().extension != SqlExtension::None && ast().extension != SqlExtension::Dameng) ||
+          (targetProfile().extension != SqlExtension::None && targetProfile().extension != SqlExtension::Dameng) || bulk->targets.empty())
         fail(node.origin, "FETCH BULK COLLECT requires native Oracle PL/SQL");
       std::string_view separator = " BULK COLLECT INTO ";
       for (const auto id : bulk->targets) {
