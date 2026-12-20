@@ -60,8 +60,10 @@ jobs:
           PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
           python3 - <<'PY'
+          import importlib.util
           import json
           import os
+          import pathlib
           import subprocess
 
           event = os.environ.get("EVENT_NAME", "")
@@ -77,55 +79,20 @@ jobs:
           else:
               mode = "fast"
 
-          def is_doc_only_path(path: str) -> bool:
-              if path.startswith("docs/"):
-                  return True
-              if "/" not in path and path.endswith(".md"):
-                  return True
-              if path in {
-                  ".github/release.yml",
-                  ".github/copilot-instructions.md",
-                  ".github/workflows/pr-title.yml",
-                  ".github/PULL_REQUEST_TEMPLATE.md",
-              }:
-                  return True
-              if path.startswith(".github/ISSUE_TEMPLATE/") or path.startswith(".github/PULL_REQUEST_TEMPLATE/"):
-                  return True
-              return False
-
-          code_changed = True
-          if mode == "fast" and event in ("push", "pull_request"):
-              base = ""
-              if event == "pull_request":
-                  base = os.environ.get("PR_BASE_SHA", "").strip()
-              else:
-                  before = os.environ.get("PUSH_BEFORE_SHA", "").strip()
-                  if before and set(before) != {"0"}:
-                      base = before
-              candidates = [base] if base else []
-              candidates.append("HEAD~1")
-              diff_files = []
-              for rev in candidates:
-                  if not rev:
-                      continue
-                  verify = subprocess.run(
-                      ["git", "cat-file", "-e", f"{rev}^{{commit}}"],
-                      stdout=subprocess.DEVNULL,
-                      stderr=subprocess.DEVNULL,
-                  )
-                  if verify.returncode != 0:
-                      continue
-                  res = subprocess.run(
-                      ["git", "diff", "--name-only", rev, "HEAD"],
-                      text=True,
-                      capture_output=True,
-                  )
-                  if res.returncode == 0:
-                      diff_files = [line.strip() for line in res.stdout.splitlines() if line.strip()]
-                      break
-              if diff_files and all(is_doc_only_path(p) for p in diff_files):
-                  code_changed = False
-              print(f"Diff files ({len(diff_files)}): {diff_files[:20]}")
+          spec = importlib.util.spec_from_file_location(
+              "detect_ci_code_change", "scripts/detect-ci-code-change.py"
+          )
+          assert spec is not None and spec.loader is not None
+          detector = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(detector)
+          code_changed, reason, diff_files = detector.evaluate_repo(
+              repo_root=pathlib.Path.cwd(),
+              event=event,
+              ref=ref,
+              pr_base_sha=os.environ.get("PR_BASE_SHA", ""),
+              push_before=os.environ.get("PUSH_BEFORE_SHA", ""),
+          )
+          print(f"code_changed={code_changed} ({reason}); Diff files ({len(diff_files)}): {diff_files[:20]}")
 
           if mode == "full":
               macos_matrix = [
