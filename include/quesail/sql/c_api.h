@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
 #ifndef QUESAIL_SQL_C_API_H
 #define QUESAIL_SQL_C_API_H
 

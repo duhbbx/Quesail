@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
 #include "quesail/analytical_jdbc.hpp"
 #include "quesail/graph_workbench.hpp"
 #include "quesail/mq_workbench.hpp"
@@ -993,7 +995,6 @@ inline bool supportsFolderBatchCompile(DatabaseKind driver, const QString& kind)
                 driver == DatabaseKind::GoldenDb);
     return false;
 }
-
 inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) {
     using A=NodeAction;
     auto actions=baseNodeActions(kind,opened,driver);
@@ -1041,7 +1042,6 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
     }
     return actions;
 }
-
 inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,DatabaseKind driver){
     using A=NodeAction;
     if (n.kind == "tableGroup" && n.object.isEmpty())

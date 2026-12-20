@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
 #pragma once
-
 #include "dialect.hpp"
 #include "ir_box.hpp"
 #include <cstddef>
@@ -14,7 +15,6 @@
 #include <unordered_set>
 #include <variant>
 #include <vector>
-
 namespace quesail::sql::compiler {
 
 enum class GroupingQuantifier { All, Distinct };

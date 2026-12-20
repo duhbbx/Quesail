@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
 #pragma once
 #include <QMetaType>
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)

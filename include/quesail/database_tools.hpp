@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
 #pragma once
 
 // Umbrella header preserved for compatibility; new code should include only
