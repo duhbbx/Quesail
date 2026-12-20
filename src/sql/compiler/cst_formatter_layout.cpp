@@ -1,9 +1,9 @@
 #include "cst_formatter_internal.hpp"
-
+#include "quesail/sql/compiler/dialect_printer_traits.hpp"
 namespace quesail::sql::compiler::cst_fmt_detail {
-
 class Layout {
   Dialect dialect;
+  DialectPrinterTraits pt;
   const std::string &source;
   const FormatStyle &style;
   FormatOptions options;
@@ -99,26 +99,26 @@ class Layout {
   }
   bool queryTailStart(std::size_t i) const {
     if (i < tokens.size() && (tokens[i].clickHouseInterpolation || tokens[i].clickHouseSettings)) return true;
-    if (dialect == Dialect::Exasol && (is(i, "PREFERRING") ||
+    if (pt.formatsExasolPreferenceClause && (is(i, "PREFERRING") ||
         (is(i, "START") && next(i, "WITH")) || (is(i, "CONNECT") && next(i, "BY")))) return true;
-    if (dialect == Dialect::Teradata && is(i, "SAMPLE")) return true;
+    if (pt.formatsTeradataSampleClause && is(i, "SAMPLE")) return true;
     if (is(i, "QUALIFY") && hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::Qualify)) return true;
     if (!usesCoreSqlGrammar(options.language.extension)) return false;
-    if (dialect == Dialect::SQLServer)
+    if (pt.isSqlServerEngine)
       return is(i, "FOR") && (next(i, "JSON") || next(i, "XML") || next(i, "BROWSE"));
     if (isMySqlDialect(dialect))
       return (is(i, "FOR") && (next(i, "UPDATE") ||
-              ((dialect == Dialect::MySQL || dialect == Dialect::TiDB) && next(i, "SHARE")))) ||
+              ((pt.isMySqlEngine || pt.isTiDbEngine) && next(i, "SHARE")))) ||
              (is(i, "LOCK") && next(i, "IN"));
-    if (dialect == Dialect::H2) return is(i, "FOR") && next(i, "UPDATE");
-    if (dialect == Dialect::Db2)
+    if (pt.isH2Engine) return is(i, "FOR") && next(i, "UPDATE");
+    if (pt.isDb2Engine)
       return (is(i, "FOR") && (next(i, "READ") || next(i, "FETCH"))) ||
              (is(i, "OPTIMIZE") && next(i, "FOR")) ||
              (is(i, "WITH") && (next(i, "UR") || next(i, "CS") || next(i, "RS") || next(i, "RR")));
-    if (dialect == Dialect::Oracle)
+    if (pt.isOracleEngine)
       return (is(i, "FOR") && next(i, "UPDATE")) || (is(i, "START") && next(i, "WITH")) ||
              (is(i, "CONNECT") && next(i, "BY")) || (is(i, "ORDER") && next(i, "SIBLINGS"));
-    return dialect == Dialect::PostgreSQL && is(i, "FOR") &&
+    return pt.isPostgresEngine && is(i, "FOR") &&
            (next(i, "UPDATE") || next(i, "SHARE") || next(i, "NO") ||
             next(i, "KEY") || next(i, "READ"));
   }
@@ -150,7 +150,7 @@ class Layout {
   // context. Recognize the declaration or block prologue so BEGIN/END still
   // indent; a transaction BEGIN is excluded by its trailing command word.
   bool barePostgresProceduralBlock() const {
-    if (dialect != Dialect::PostgreSQL || nesting || routine) return false;
+    if (!pt.isPostgresEngine || nesting || routine) return false;
     const auto codeToken = [&](std::size_t i) {
       while (i < tokens.size() && tokens[i].kind == TokenKind::Comment) ++i;
       return i;
@@ -187,8 +187,8 @@ class Layout {
   }
   bool keywordAllowed(const FToken &token) const {
     return token.kind == TokenKind::Word && !token.identifier &&
-           (supported || dialect == Dialect::PostgreSQL ||
-            dialect == Dialect::Oracle);
+           (supported || pt.isPostgresEngine ||
+            pt.isOracleEngine);
   }
   std::string spelling(const FToken &token) const {
     static const std::unordered_set<std::string> keywords = {
@@ -240,32 +240,32 @@ class Layout {
         "REPEATABLE","UNCOMMITTED", "COMMITTED", "INOUT",      "OUT", "IN",
         "OF",        "BEFORE",      "AFTER",     "INSTEAD",    "ENABLE",
         "EXTRACT", "YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "HOUR", "MINUTE", "SECOND", "MICROSECOND", "YEAR_MONTH", "DAY_HOUR", "DAY_MINUTE", "DAY_SECOND", "HOUR_MINUTE", "HOUR_SECOND", "MINUTE_SECOND", "DAY_MICROSECOND", "HOUR_MICROSECOND", "MINUTE_MICROSECOND", "SECOND_MICROSECOND", "EPOCH", "DOW", "DOY", "ISODOW", "ISOYEAR", "TIMEZONE", "TIMEZONE_HOUR", "TIMEZONE_MINUTE", "TIMEZONE_REGION", "TIMEZONE_ABBR", "DATE", "TIME", "TIMESTAMP", "INTERVAL", "ZONE", "WITHOUT", "LOCAL", "DISABLE", "SHOW", "DESCRIBE", "DATABASES", "SCHEMAS", "TABLES", "COLUMNS", "FIELDS", "INDEXES", "KEYS", "STATUS", "VARIABLES", "GLOBAL", "SESSION", "PROCESSLIST", "EXTENDED", "EVENT", "SCHEDULE", "EVERY", "STARTS", "ENDS", "COMPLETION", "PRESERVE", "REPLICA"};
-    const bool cnosDbKeyword = dialect == Dialect::CnosDb &&
+    const bool cnosDbKeyword = pt.isCnosDbEngine &&
         (token.up == "CODEC" || token.up == "FIELD" || token.up == "TAG" || token.up == "TAGS" ||
          token.up == "TTL" || token.up == "SHARD" || token.up == "VNODE_DURATION" ||
          token.up == "REPLICA" || token.up == "PRECISION" || token.up == "MAX_MEMCACHE_SIZE" ||
          token.up == "MEMCACHE_PARTITIONS" || token.up == "WAL_MAX_FILE_SIZE" ||
          token.up == "WAL_SYNC" || token.up == "STRICT_WRITE" || token.up == "MAX_CACHE_READERS" ||
          token.up == "QUERIES");
-    const bool questDbJoinKeyword = dialect == Dialect::QuestDb &&
+    const bool questDbJoinKeyword = pt.isQuestDbEngine &&
         (token.up == "ASOF" || token.up == "LT" || token.up == "SPLICE" || token.up == "TOLERANCE");
-    const bool monetDbKeyword = dialect == Dialect::MonetDb &&
+    const bool monetDbKeyword = pt.isMonetDbEngine &&
         (token.up == "IMPRINTS" || token.up == "ORDERED" || token.up == "CURRENT_SCHEMA");
     const bool arithmeticKeyword = mysql(dialect) && (token.up == "DIV" || token.up == "MOD");
-    const bool informixSession = dialect == Dialect::Informix &&
+    const bool informixSession = pt.isInformixEngine &&
         (token.up == "DATABASE" || token.up == "CLOSE" || token.up == "EXCLUSIVE" || token.up == "WORK");
-    const bool teradataSample = dialect == Dialect::Teradata &&
+    const bool teradataSample = pt.isTeradataEngine &&
         (token.up == "SAMPLE" || token.up == "SAMPLEID" || token.up == "REPLACEMENT" ||
          token.up == "RANDOMIZED" || token.up == "ALLOCATION" || token.up == "MULTISET" ||
          token.up == "VOLATILE" || token.up == "STATISTICS");
-    const bool exasolPreference = dialect == Dialect::Exasol &&
+    const bool exasolPreference = pt.isExasolEngine &&
         (token.up == "PREFERRING" || token.up == "HIGH" || token.up == "LOW" ||
          token.up == "PLUS" || token.up == "PRIOR" || token.up == "INVERSE");
     static const std::unordered_set<std::string> tidbKeywords = {
         "AUTO_RANDOM", "AUTO_RANDOM_BASE", "SHARD_ROW_ID_BITS", "PRE_SPLIT_REGIONS",
         "CLUSTERED", "NONCLUSTERED", "PLACEMENT", "POLICY", "ADMIN", "DDL", "JOBS"};
     const DialectProfile profile{dialect, options.language.extension};
-    const bool distributedKeyword = (dialect == Dialect::TiDB && tidbKeywords.count(token.up)) ||
+    const bool distributedKeyword = (pt.isTiDbEngine && tidbKeywords.count(token.up)) ||
         (token.up == "NOCHECK_CONSTRAINT" && hasFeatureGrammar(profile, SqlFeature::PolarDbSkipPartitionConstraintValidation)) ||
         (token.up == "TABLEGROUP" && hasFeatureGrammar(profile, SqlFeature::OceanBaseTableGroup)) ||
         (token.up == "TABLEGROUPS" && hasFeatureGrammar(profile, SqlFeature::OceanBaseShowTableGroups)) ||
@@ -273,43 +273,43 @@ class Layout {
             SqlFeature::OceanBaseTableGroupSharding) == FeatureStatus::Available);
     static const std::unordered_set<std::string> hierarchyKeywords = {
         "CONNECT", "NOCYCLE", "PRIOR", "CONNECT_BY_ROOT", "CONNECT_BY_ISLEAF", "CONNECT_BY_ISCYCLE", "SIBLINGS"};
-    const bool hierarchyKeyword = (dialect == Dialect::Oracle || dialect == Dialect::Exasol) &&
+    const bool hierarchyKeyword = (pt.isOracleEngine || pt.isExasolEngine) &&
                                   hierarchyKeywords.count(token.up);
-    const bool h2Keyword = dialect == Dialect::H2 && token.up == "MINUS";
+    const bool h2Keyword = pt.isH2Engine && token.up == "MINUS";
     static const std::unordered_set<std::string> db2Keywords = {
         "OPTIMIZE", "UR", "CS", "RS", "RR", "USE", "KEEP", "LOCKS", "SQLID", "RESET", "DIRTY", "STABILITY",
         "SQLSTATE", "MESSAGE_TEXT", "CONCAT"};
-    const bool db2Keyword = dialect == Dialect::Db2 && (db2Keywords.count(token.up) ||
+    const bool db2Keyword = pt.isDb2Engine && (db2Keywords.count(token.up) ||
         db2SpecialRegister(token.up) || db2SpecialRegister("CURRENT " + token.up));
-    const bool firebirdKeyword = dialect == Dialect::Firebird &&
+    const bool firebirdKeyword = pt.isFirebirdEngine &&
         (token.up == "DECFLOAT" || token.up == "INT128" || token.up == "ROUND" || token.up == "TRAPS" ||
          token.up == "RESET" || token.up == "WEEKDAY" || token.up == "YEARDAY" || token.up == "MILLISECOND" ||
          std::find(firebirdDecFloatRoundingNames.begin(), firebirdDecFloatRoundingNames.end(), token.up) != firebirdDecFloatRoundingNames.end() ||
          std::find(firebirdDecFloatTrapNames.begin(), firebirdDecFloatTrapNames.end(), token.up) != firebirdDecFloatTrapNames.end());
     const bool mysqlFullTextKeyword =
-        (dialect == Dialect::MySQL || dialect == Dialect::MariaDB) &&
+        (pt.isMySqlEngine || pt.isMariaDbEngine) &&
         options.language.extension == SqlExtension::None &&
         (token.up == "MATCH" || token.up == "AGAINST" || token.up == "EXPANSION" || token.up == "BOOLEAN");
     const bool mysqlIndexVisibilityKeyword =
         featureStatus(dialect, options.language, SqlFeature::MySqlIndexVisibility) == FeatureStatus::Available &&
-        (dialect == Dialect::MariaDB ? token.up == "IGNORED" :
+        (pt.isMariaDbEngine ? token.up == "IGNORED" :
          token.up == "VISIBLE" || token.up == "INVISIBLE");
-    const bool oracleTypeKeyword = dialect == Dialect::Oracle &&
+    const bool oracleTypeKeyword = pt.isOracleEngine &&
         (token.up == "TYPE" || token.up == "REF" || token.up == "CURSOR" || token.up == "ROWTYPE" ||
          token.up == "RECORD");
     static const std::unordered_set<std::string> oracleCompileKeywords = {
         "COMPILE", "DEBUG", "SPECIFICATION", "REUSE", "SETTINGS", "EDITIONABLE", "NONEDITIONABLE",
         "PLSQL_OPTIMIZE_LEVEL", "PLSQL_CODE_TYPE", "PLSQL_DEBUG", "PLSQL_WARNINGS",
         "PLSQL_CCFLAGS", "PLSCOPE_SETTINGS", "NLS_LENGTH_SEMANTICS", "INTERPRETED", "NATIVE"};
-    const bool oracleCompileKeyword = dialect == Dialect::Oracle && oracleCompileKeywords.count(token.up);
+    const bool oracleCompileKeyword = pt.isOracleEngine && oracleCompileKeywords.count(token.up);
     const bool oracleWaitKeyword =
         (token.up == "FOREVER" || token.up == "SECONDS" ||
          token.up == "MILLISECONDS" || token.up == "MICROSECONDS") &&
         featureStatus(dialect, options.language, SqlFeature::OracleExtendedRowLockWait) == FeatureStatus::Available;
-    const bool identityOverrideKeyword = dialect == Dialect::PostgreSQL && token.up == "OVERRIDING";
+    const bool identityOverrideKeyword = pt.isPostgresEngine && token.up == "OVERRIDING";
     const bool damengKeyword = options.language.extension == SqlExtension::Dameng &&
         (token.up == "AUTO_INCREMENT" || token.up == "DATETIME");
-    const bool postgresStatisticsKeyword = dialect == Dialect::PostgreSQL && token.up == "STATISTICS";
+    const bool postgresStatisticsKeyword = pt.isPostgresEngine && token.up == "STATISTICS";
     const bool windowNullKeyword = token.up == "RESPECT" &&
         featureStatus(dialect, options.language, SqlFeature::WindowNullTreatment) == FeatureStatus::Available;
     const bool cockroachIndexKeyword = options.language.extension == SqlExtension::CockroachDb &&
@@ -322,10 +322,10 @@ class Layout {
     static const std::unordered_set<std::string> sqlServerStatisticsKeywords = {
         "STATISTICS", "FULLSCAN", "SAMPLE", "RESAMPLE", "NORECOMPUTE",
         "PERSIST_SAMPLE_PERCENT", "INCREMENTAL", "MAXDOP", "AUTO_DROP"};
-    const bool hsqlPeriodKeyword = dialect == Dialect::HsqlDb &&
+    const bool hsqlPeriodKeyword = pt.isHsqlDbEngine &&
         (token.up == "PERIOD" || token.up == "CONTAINS" || token.up == "EQUALS" || token.up == "OVERLAPS" ||
          token.up == "PRECEDES" || token.up == "SUCCEEDS" || token.up == "IMMEDIATELY");
-    const bool sqlServerStatisticsKeyword = dialect == Dialect::SQLServer &&
+    const bool sqlServerStatisticsKeyword = pt.isSqlServerEngine &&
         sqlServerStatisticsKeywords.count(token.up);
     if (style.keywordCase == KeywordCase::Preserve || !keywordAllowed(token) ||
         (!token.contextualKeyword && !monetDbKeyword && !arithmeticKeyword && !questDbJoinKeyword &&
@@ -361,9 +361,9 @@ class Layout {
     // A standalone MySQL @ joins the user and host of an account name.
     if (mysql(dialect) && (a.symbol("@") || b.symbol("@")))
       return false;
-    if (dialect == Dialect::Oracle && (a.symbol("%") || b.symbol("%") || a.symbol("@") || b.symbol("@")))
+    if (pt.isOracleEngine && (a.symbol("%") || b.symbol("%") || a.symbol("@") || b.symbol("@")))
       return false;
-    if (dialect == Dialect::Informix && (a.symbol("@") || b.symbol("@") || a.symbol(":") || b.symbol(":")))
+    if (pt.isInformixEngine && (a.symbol("@") || b.symbol("@") || a.symbol(":") || b.symbol(":")))
       return false;
     const bool gap = b.range.begin > a.range.end;
     if (a.collectionType && b.collectionType) {
@@ -395,17 +395,17 @@ class Layout {
     }
     if (b.symbol("[") || b.symbol("]") || a.symbol("["))
       return false;
-    if (dialect==Dialect::PostgreSQL && (a.symbol(":") || b.symbol(":")))
+    if (pt.isPostgresEngine && (a.symbol(":") || b.symbol(":")))
       return false;
-    if (dialect == Dialect::Firebird && a.symbol(":")) return false;
-    if (dialect == Dialect::SparkSql && a.symbol(":") && b.kind == TokenKind::Word) return gap;
+    if (pt.isFirebirdEngine && a.symbol(":")) return false;
+    if (pt.isSparkSqlEngine && a.symbol(":") && b.kind == TokenKind::Word) return gap;
     if (a.symbol(","))
       return style.spaceAfterComma;
     if (b.wildcardModifier || a.clickHouseInterpolation) return true;
     if (b.symbol("(")) {
       if (b.inlineTypeModifier) return false;
       if (b.spaceBeforeParenthesis) return true;
-      if (dialect == Dialect::Oracle && a.is("EXISTS") && i > 1 && tokens[i - 2].symbol(".")) return false;
+      if (pt.isOracleEngine && a.is("EXISTS") && i > 1 && tokens[i - 2].symbol(".")) return false;
       if (state.kind == Kind::Merge &&
           (a.is("USING") || a.is("ON") || a.is("INSERT") || a.is("SET"))) return true;
       if (a.wildcardModifier || a.is("EXPLAIN")) return true;
@@ -413,16 +413,16 @@ class Layout {
         return true;
       if (options.language.extension == SqlExtension::CockroachDb &&
           (a.is("STORING") || a.is("COVERING"))) return true;
-      if (dialect == Dialect::PostgreSQL && a.is("ON") && is(previousCodeToken(i - 1), "DISTINCT"))
+      if (pt.isPostgresEngine && a.is("ON") && is(previousCodeToken(i - 1), "DISTINCT"))
         return true;
-      if (dialect == Dialect::SQLServer && a.is("SETS") && is(previousCodeToken(i - 1), "RESULT"))
+      if (pt.isSqlServerEngine && a.is("SETS") && is(previousCodeToken(i - 1), "RESULT"))
         return true;
       if (a.is("CONFLICT") && is(previousCodeToken(i - 1), "ON")) return true;
-      if (dialect == Dialect::PostgreSQL && a.is("WITH") && is(previousCodeToken(i - 1), "RETURNING"))
+      if (pt.isPostgresEngine && a.is("WITH") && is(previousCodeToken(i - 1), "RETURNING"))
         return true;
-      if (dialect == Dialect::MySQL && a.is("PARTITION") && a.contextualKeyword) return true;
+      if (pt.isMySqlEngine && a.is("PARTITION") && a.contextualKeyword) return true;
       if (a.tableHint && b.tableHint && (mysql(dialect) || a.is("WITH"))) return true;
-      if (dialect == Dialect::MySQL && (state.kind == Kind::Create || state.kind == Kind::Alter) &&
+      if (pt.isMySqlEngine && (state.kind == Kind::Create || state.kind == Kind::Alter) &&
           state.ddl == "TABLE" &&
           (next(i, "PARTITION") || next(i, "SUBPARTITION") || a.is("THAN") || (a.contextualKeyword &&
            (a.is("COLUMNS") || a.is("LIST") || a.is("RANGE") || a.is("KEY") || a.is("HASH")))))
@@ -527,13 +527,13 @@ class Layout {
   bool joinStart(std::size_t i) const {
     return (i < tokens.size() && tokens[i].clickHouseJoinHead) ||
            is(i, "JOIN") || (is(i, "STRAIGHT_JOIN") && state.clause != Clause::Select) ||
-           (dialect == Dialect::QuestDb && next(i, "JOIN") &&
+           (pt.isQuestDbEngine && next(i, "JOIN") &&
             (is(i, "ASOF") || is(i, "LT") || is(i, "SPLICE"))) ||
            ((is(i, "LEFT") || is(i, "RIGHT") || is(i, "FULL") ||
              is(i, "INNER") || is(i, "CROSS") || is(i, "OUTER") || is(i, "NATURAL")) &&
             (next(i, "JOIN") || next(i, "OUTER") || next(i, "LEFT") ||
              next(i, "RIGHT") || next(i, "FULL") ||
-             ((dialect == Dialect::SQLServer || dialect == Dialect::Oracle) && next(i, "APPLY"))));
+             ((pt.isSqlServerEngine || pt.isOracleEngine) && next(i, "APPLY"))));
   }
   bool joinTail(std::size_t i) const {
     if (i < tokens.size() && tokens[i].clickHouseJoinTail) return true;
@@ -541,7 +541,7 @@ class Layout {
            (is(i - 1, "LEFT") || is(i - 1, "RIGHT") || is(i - 1, "FULL") ||
             is(i - 1, "INNER") || is(i - 1, "CROSS") || is(i - 1, "NATURAL") ||
             is(i - 1, "OUTER") ||
-            (dialect == Dialect::QuestDb && (is(i - 1, "ASOF") || is(i - 1, "LT") || is(i - 1, "SPLICE"))));
+            (pt.isQuestDbEngine && (is(i - 1, "ASOF") || is(i - 1, "LT") || is(i - 1, "SPLICE"))));
   }
   void startClause(std::size_t i, Clause clause, bool multilineList = false) {
     if (style.breakBeforeClauses || clause == Clause::Select)
@@ -618,7 +618,7 @@ class Layout {
   }
   std::optional<std::string> embeddedBody(std::size_t i) {
     auto &token = tokens[i];
-    if (!style.formatRoutineBodies || dialect != Dialect::PostgreSQL ||
+    if (!style.formatRoutineBodies || !pt.formatsPostgresRoutineBodies ||
         nesting >= 2 || !routine || !token.postgresBodyLiteral ||
         token.raw.empty() || token.raw[0] != '$')
       return {};
@@ -672,7 +672,7 @@ public:
   Layout(Dialect d, const std::string &source, const FormatStyle &style,
          FormatOptions options, unsigned nesting, std::vector<FToken> &tokens,
          bool supported)
-      : dialect(d), source(source), style(style), options(std::move(options)),
+      : dialect(d), pt(dialectPrinterTraits(d)), source(source), style(style), options(std::move(options)),
         nesting(nesting), tokens(tokens),
         matching(tokens.size(), tokens.size()), flatWidths(tokens.size() + 1),
         clauseEnds(tokens.size(), tokens.size()),
@@ -853,7 +853,7 @@ public:
           t.up == "SELECT" && hasLineBreak(gap))
         newLine(state.base);
       // PostgreSQL concatenates adjacent string literals only across a newline.
-      if (dialect == Dialect::PostgreSQL && i && t.kind == TokenKind::String &&
+      if (pt.isPostgresEngine && i && t.kind == TokenKind::String &&
           tokens[i - 1].kind == TokenKind::String &&
           hasLineBreak(gap))
         newLine(indent);
@@ -922,7 +922,7 @@ public:
           newLine(blockIndent());
         emit(i);
         if (trailingComment(i)) emitTrailingComment(i);
-        if (!blocks.empty() || !declarations.empty() || (dialect == Dialect::Firebird && routineHeader)) {
+        if (!blocks.empty() || !declarations.empty() || (pt.isFirebirdEngine && routineHeader)) {
           newLine(blockIndent());
           state = {};
           state.base = indent;
@@ -939,11 +939,11 @@ public:
       }
       // Without a preceding semicolon the query parser can classify GO
       // as a projection alias. Its original line determines the batch boundary.
-      const bool go = dialect == Dialect::SQLServer && t.kind == TokenKind::Word && t.up == "GO" &&
+      const bool go = pt.formatsSqlServerBatchGo && t.kind == TokenKind::Word && t.up == "GO" &&
           (!i || gap.find_first_of("\r\n") != std::string_view::npos) &&
           ::quesail::sql::detail::sqlServerGoLine(std::string_view(source).substr(
               t.range.begin, ::quesail::sql::detail::sqlServerLineEnd(source, t.range.end) - t.range.begin));
-      const bool slash = dialect == Dialect::Oracle && t.symbol("/") &&
+      const bool slash = pt.formatsOracleSlashTerminator && t.symbol("/") &&
           (!i || gap.find_first_of("\r\n") != std::string_view::npos) &&
           ::quesail::sql::detail::oracleSlashLine(std::string_view(source).substr(
               t.range.begin, ::quesail::sql::detail::clientLineEnd(source, t.range.end) - t.range.begin),
@@ -996,19 +996,19 @@ public:
           state = {};
           state.base = indent;
         }
-        statementStart = dialect == Dialect::Firebird && routine && !expressionCase;
+        statementStart = pt.isFirebirdEngine && routine && !expressionCase;
         continue;
       }
       if (t.gaussProcedureBoundary && (t.is("DECLARE") || t.is("BEGIN"))) routine = true;
-      if (t.is("BEGIN") && (routine || nesting || dialect == Dialect::Oracle || dialect == Dialect::SQLServer ||
-                           (dialect == Dialect::MariaDB && next(i, "NOT"))) &&
+      if (t.is("BEGIN") && (routine || nesting || pt.isOracleEngine || pt.isSqlServerEngine ||
+                           (pt.isMariaDbEngine && next(i, "NOT"))) &&
           !next(i, "TRAN") && !next(i, "TRANSACTION") &&
           !next(i, "WORK") && !next(i, ";")) {
         const auto base = routineHeader && state.ddl == "TRIGGER" ? routineBase
                           : !declarations.empty() && blocks.empty() ? declarations.back().base : indent;
         newLine(base);
         emit(i);
-        if (dialect == Dialect::Firebird) routineHeader = false;
+        if (pt.isFirebirdEngine) routineHeader = false;
         blocks.push_back({"BEGIN", base, !declarations.empty()});
         if (next(i, "TRY") || next(i, "CATCH"))
           beginTail = true;
@@ -1021,8 +1021,8 @@ public:
         continue;
       }
       if (t.is("DECLARE") && blocks.empty() &&
-          (dialect == Dialect::Oracle ||
-           (dialect == Dialect::PostgreSQL && (nesting > 0 || proceduralBody || t.gaussProcedureBoundary ||
+          (pt.isOracleEngine ||
+           (pt.isPostgresEngine && (nesting > 0 || proceduralBody || t.gaussProcedureBoundary ||
             (previousCodeToken(i) < tokens.size() && tokens[previousCodeToken(i)].gaussProcedureBoundary))))) {
         newLine(indent);
         emit(i);
@@ -1032,7 +1032,7 @@ public:
         statementStart = true;
         continue;
       }
-      if (t.is("EXCEPTION") && !blocks.empty() && dialect != Dialect::Firebird) {
+      if (t.is("EXCEPTION") && !blocks.empty() && !pt.isFirebirdEngine) {
         newLine(blocks.back().base);
         emit(i);
         blocks.back().handler = true;
@@ -1041,8 +1041,8 @@ public:
         continue;
       }
       if (t.is("CASE")) {
-        const bool procedure = statementStart && !blocks.empty() && dialect != Dialect::SQLServer &&
-                               (routine || nesting || dialect == Dialect::Oracle);
+        const bool procedure = statementStart && !blocks.empty() && !pt.isSqlServerEngine &&
+                               (routine || nesting || pt.isOracleEngine);
         if (procedure)
           newLine(blockIndent());
         emit(i);
@@ -1052,7 +1052,7 @@ public:
         statementStart = false;
         continue;
       }
-      if (dialect == Dialect::Firebird && routine && !blocks.empty() &&
+      if (pt.isFirebirdEngine && routine && !blocks.empty() &&
           blocks.back().kind == "BEGIN" && t.is("WHEN") && statementStart) {
         newLine(blockIndent());
         emit(i);
@@ -1060,14 +1060,14 @@ public:
         statementStart = false;
         continue;
       }
-      if (dialect == Dialect::Firebird && routine && statementStart && t.is("IN") && next(i, "AUTONOMOUS")) {
+      if (pt.isFirebirdEngine && routine && statementStart && t.is("IN") && next(i, "AUTONOMOUS")) {
         newLine(blockIndent());
         emit(i);
         firebirdCompoundHeader = true;
         statementStart = false;
         continue;
       }
-      if (dialect == Dialect::Firebird && routine && t.symbol(":") && (next(i, "FOR") || next(i, "WHILE"))) {
+      if (pt.isFirebirdEngine && routine && t.symbol(":") && (next(i, "FOR") || next(i, "WHILE"))) {
         emit(i);
         out.space();
         statementStart = true;
@@ -1120,7 +1120,7 @@ public:
                            blocks.back().proceduralCase)) {
         emit(i);
         if (state.kind == Kind::Merge) continue;
-        if (dialect == Dialect::Firebird && routine) {
+        if (pt.isFirebirdEngine && routine) {
           if (!next(i, "BEGIN")) {
             state = {};
             state.base = indent;
@@ -1151,7 +1151,7 @@ public:
         statementStart = true;
         continue;
       }
-      if (t.is("LOOP") || (t.is("DO") && dialect != Dialect::Firebird && !statementStart && !blocks.empty()) ||
+      if (t.is("LOOP") || (t.is("DO") && !pt.isFirebirdEngine && !statementStart && !blocks.empty()) ||
           (t.is("REPEAT") && statementStart)) {
         emit(i);
         blocks.push_back({t.up, indent});
@@ -1175,7 +1175,7 @@ public:
         continue;
       }
       if (statementStart) {
-        if (dialect == Dialect::Trino && t.is("PREPARE")) trinoPrepareHeader = true;
+        if (pt.formatsTrinoPrepareHeader && t.is("PREPARE")) trinoPrepareHeader = true;
         indent = std::max(indent, blockIndent());
         state.base = indent;
         state.depth = parens.size();
@@ -1184,14 +1184,14 @@ public:
         if (t.is("SET")) standaloneSetGroup = state.group;
         if (t.is("SELECT") || t.is("WITH"))
           state.kind = Kind::Select;
-        else if (t.is("INSERT") || ((mysql(dialect) || dialect == Dialect::SQLite) && t.is("REPLACE")) ||
+        else if (t.is("INSERT") || (pt.formatsReplaceStatement && t.is("REPLACE")) ||
                  (t.is("UPSERT") && options.language.extension == SqlExtension::CockroachDb))
           state.kind = Kind::Insert;
         else if (t.is("UPDATE"))
           state.kind = Kind::Update;
         else if (t.is("DELETE"))
           state.kind = Kind::Delete;
-        else if (t.is("CREATE") || (dialect == Dialect::Firebird && t.is("RECREATE")))
+        else if (t.is("CREATE") || (pt.isFirebirdEngine && t.is("RECREATE")))
           state.kind = Kind::Create;
         else if (t.is("ALTER"))
           state.kind = Kind::Alter;
@@ -1201,14 +1201,14 @@ public:
           state.kind = Kind::Other;
           if (t.is("SET")) state.clause = Clause::Set;
         }
-        if (dialect == Dialect::Firebird && t.is("EXECUTE") && next(i, "BLOCK")) {
+        if (pt.isFirebirdEngine && t.is("EXECUTE") && next(i, "BLOCK")) {
           routine = routineHeader = true;
           routineBase = indent;
         }
-        if (dialect == Dialect::PostgreSQL && t.is("DO")) routine = true;
+        if (pt.isPostgresEngine && t.is("DO")) routine = true;
         statementStart = false;
       }
-      if (dialect == Dialect::Firebird && routineHeader && t.is("DECLARE") && blocks.empty() && top())
+      if (pt.isFirebirdEngine && routineHeader && t.is("DECLARE") && blocks.empty() && top())
         newLine(routineBase);
       if ((state.kind == Kind::Create || state.kind == Kind::Alter) &&
           (t.is("TABLE") || t.is("INDEX") || t.is("VIEW") || t.is("FUNCTION") ||
@@ -1230,11 +1230,11 @@ public:
         routineBase = indent;
         state.ddl = t.up;
       }
-      const bool sqlServerBodyStart = dialect == Dialect::SQLServer && t.is("AS") &&
+      const bool sqlServerBodyStart = pt.isSqlServerEngine && t.is("AS") &&
           (state.ddl == "PROCEDURE" || state.ddl == "PROC" || state.ddl == "FUNCTION" || state.ddl == "TRIGGER") &&
           !is(previousCodeToken(i), "EXECUTE");
       if (routine && (sqlServerBodyStart || t.gaussProcedureBoundary ||
-                      (dialect == Dialect::Oracle && (t.is("AS") || t.is("IS")))) &&
+                      (pt.isOracleEngine && (t.is("AS") || t.is("IS")))) &&
           !(options.language.extension == SqlExtension::Dameng && state.ddl == "TRIGGER" && blocks.empty()) &&
           top()) {
         newLine(routineBase);
@@ -1301,7 +1301,7 @@ public:
         startClause(i, Clause::Other);
         continue;
       }
-      const bool nativeOracle = dialect == Dialect::Oracle && options.language.extension == SqlExtension::None;
+      const bool nativeOracle = pt.isOracleEngine && options.language.extension == SqlExtension::None;
       const bool oracleMergeDelete = nativeOracle && state.kind == Kind::Merge &&
           t.is("DELETE") && next(i, "WHERE");
       if (top() && (oracleMergeDelete || (nativeOracle && t.is("LOG") && next(i, "ERRORS")))) {
@@ -1316,30 +1316,30 @@ public:
         continue;
       }
       const bool directDeleteSource = state.kind == Kind::Delete && state.clause == Clause::None &&
-          !state.join && ((t.is("USING") && (dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle)) ||
-          (dialect == Dialect::Oracle && fromClauseWord(i) && !is(previousCodeToken(i), "DELETE")));
+          !state.join && ((t.is("USING") && (pt.isPostgresEngine || pt.isOracleEngine)) ||
+          (pt.isOracleEngine && fromClauseWord(i) && !is(previousCodeToken(i), "DELETE")));
       if (top() && !t.tableHint &&
           ((fromClauseWord(i) && state.kind != Kind::Delete) || directDeleteSource || t.is("WHERE") ||
            (t.is("GROUP") && next(i, "BY")) ||
            (t.is("ORDER") && next(i, "BY")) || t.is("HAVING") || t.is("WINDOW") ||
            t.is("LIMIT") || t.is("OFFSET") || t.is("FETCH") ||
-           (dialect == Dialect::Firebird && t.is("ROWS") &&
+           (pt.isFirebirdEngine && t.is("ROWS") &&
             (state.kind == Kind::Select || state.kind == Kind::Update || state.kind == Kind::Delete) &&
             (state.clause == Clause::From || state.clause == Clause::Where || state.clause == Clause::Order ||
              state.clause == Clause::Group || state.clause == Clause::Having || state.clause == Clause::Set)) ||
-           ((state.kind == Kind::Select || (dialect == Dialect::Db2 &&
+           ((state.kind == Kind::Select || (pt.isDb2Engine &&
              (state.kind == Kind::Update || state.kind == Kind::Delete ||
               state.kind == Kind::Insert || state.kind == Kind::Merge))) &&
              queryTailStart(i)) ||
            ((state.kind == Kind::Insert || state.kind == Kind::Select) && conflictStart(i)) ||
-           t.is("RETURNING") || (dialect == Dialect::SQLServer && t.is("OUTPUT")) ||
+           t.is("RETURNING") || (pt.formatsSqlServerOutputClause && t.is("OUTPUT")) ||
            (t.is("VALUES") && (state.kind == Kind::Insert ||
-                               (dialect == Dialect::H2 && state.kind == Kind::Merge))) ||
+                               (pt.formatsH2MergeReturning && state.kind == Kind::Merge))) ||
            (t.is("SET") && state.kind == Kind::Update) || t.is("UNION") ||
            t.is("INTERSECT") || (t.is("EXCEPT") && !t.wildcardModifier) || (t.is("ON") && state.join) ||
            (t.is("USING") && state.kind == Kind::Merge) ||
            (t.is("ON") && state.kind == Kind::Merge) ||
-           (dialect == Dialect::Db2 && state.kind == Kind::Merge && t.is("ELSE") && next(i, "IGNORE")) ||
+           (pt.formatsDb2MergeElseIgnore && state.kind == Kind::Merge && t.is("ELSE") && next(i, "IGNORE")) ||
            (t.is("WHEN") && state.kind == Kind::Merge))) {
         Clause clause = t.is("FROM") || directDeleteSource ? Clause::From
                         : t.is("WHERE")  ? Clause::Where

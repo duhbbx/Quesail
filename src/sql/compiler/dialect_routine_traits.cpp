@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "quesail/sql/compiler/dialect_routine_traits.hpp"
+
+namespace quesail::sql::compiler {
+
+Dialect firebirdRoutineDialect() noexcept {
+  return Dialect::Firebird;
+}
+
+DialectRoutineTraits dialectRoutineTraits(DialectProfile profile) noexcept {
+  const DialectSpec &spec = dialectSpecFor(profile);
+  const Dialect d = spec.profile.dialect;
+  const SqlExtension ext = spec.profile.extension;
+
+  DialectRoutineTraits t;
+  t.isOracleEngine = (d == Dialect::Oracle);
+  t.isPostgresEngine = (d == Dialect::PostgreSQL);
+  t.isSqlServerEngine = (d == Dialect::SQLServer);
+  t.isMySqlEngine = (d == Dialect::MySQL);
+  t.isMariaDbEngine = (d == Dialect::MariaDB);
+  t.isFirebirdEngine = (d == Dialect::Firebird);
+  t.isTiDbEngine = (d == Dialect::TiDB);
+  t.isSqliteEngine = (d == Dialect::SQLite);
+
+  t.isMySqlEventDialect = t.isMySqlEngine || t.isMariaDbEngine;
+  t.allowsMySqlRoutineScope =
+      isMySqlDialect(d) && !t.isTiDbEngine && ext != SqlExtension::HighGoMySql;
+  t.usesSecurityDefinerDefault = t.isMySqlEventDialect || t.isOracleEngine;
+  t.rejectsStoredRoutines = t.isTiDbEngine;
+  t.supportsOracleCompatPackage =
+      t.isOracleEngine ||
+      ext == SqlExtension::EdbAdvancedServer ||
+      ext == SqlExtension::HighGo ||
+      ext == SqlExtension::OpenGauss ||
+      ext == SqlExtension::MariaDbOracle;
+  t.supportsPostgresAnonymousBlock =
+      t.isPostgresEngine &&
+      (ext == SqlExtension::EdbAdvancedServer || ext == SqlExtension::OpenGauss);
+  t.supportsOracleExistenceGuard =
+      t.isOracleEngine && ext != SqlExtension::Dameng;
+  t.supportsCreateIfNotExists = t.isMySqlEventDialect || t.isOracleEngine;
+  t.supportsStackedDiagnostics = !t.isMariaDbEngine;
+  t.supportsMySqlReplicaKeyword = t.isMySqlEngine;
+  t.supportsMySqlDefaultInSet = t.isMariaDbEngine;
+  t.supportsFirebirdExecuteBlock = t.isFirebirdEngine;
+  t.supportsPostgresBareReturn = t.isPostgresEngine;
+
+  return t;
+}
+
+DialectRoutineTraits dialectRoutineTraits(Dialect dialect) noexcept {
+  return dialectRoutineTraits(DialectProfile{dialect, SqlExtension::None});
+}
+
+} // namespace quesail::sql::compiler

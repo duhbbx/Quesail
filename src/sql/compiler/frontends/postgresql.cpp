@@ -1,4 +1,5 @@
 #include "frontends.hpp"
+#include "postgres_corpus_extensions.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include "../postgres_vector.hpp"
@@ -538,6 +539,11 @@ Statement PostgreSQLParser::triggerStatement() {
     keywords({"ROW", "STATEMENT"});
     trigger->explicitRow = eat("ROW");
     if (!trigger->explicitRow) expect("STATEMENT");
+  }
+  if (const auto order = parsePostgresTriggerOrderKeyword(current())) {
+    take();
+    trigger->order = *order;
+    trigger->relativeTrigger = namePart();
   }
   if (native->constraint && (!trigger->explicitRow || trigger->timing != TriggerTiming::After))
     invalid("constraint triggers require AFTER ... FOR EACH ROW");
@@ -1093,6 +1099,40 @@ ExprId PostgreSQLParser::paginationValue(bool restricted) {
   return value;
 }
 void PostgreSQLParser::selectPrefix(SelectStatement &s) {
+  if (!hooks_.query.dialectRowSourceAhead) {
+    hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool {
+      const auto &self = static_cast<const PostgreSQLParser &>(p);
+      return self.context_.dialect == Dialect::PostgreSQL &&
+             usesCoreSqlGrammar(self.context_.options.extension) &&
+             self.cursor_ + 1 < self.tokens_.size() &&
+             postgresGraphTableTokenAhead(self.tokens_[self.cursor_], self.tokens_[self.cursor_ + 1]);
+    };
+    hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource {
+      auto &self = static_cast<PostgreSQLParser &>(p);
+      PostgresGraphTableOps ops{
+          self.context_,
+          self.tokens_,
+          self.cursor_,
+          [&](std::string_view w, std::size_t a) { return self.at(w, a); },
+          [&](std::string_view w) { return self.eat(w); },
+          [&](std::string_view w) { self.expect(w); },
+          [&]() { return self.take(); },
+          [&]() -> const Token & { return self.current(); },
+          [&]() -> const Token & { return self.previous(); },
+          [&](const std::string &m, DiagnosticCode c) { self.fail(m, c); },
+          [&]() { return self.namePart(); },
+          [&](NameCompletionKind k) { return self.referencedName(k); },
+          [&]() { return self.expression(); },
+          [&](ExprId e) { self.requireScalar(e); },
+          [&](Expr e) { return self.node(std::move(e)); },
+          [&](Statement &&q) { return self.storeQuery(std::move(q)); },
+          [&](Statement &q, Relation r) { return self.relation(q, std::move(r)); },
+          [&](bool t) { return self.alias(t); },
+          [&]() { self.syntaxNode(); },
+      };
+      return parsePostgresGraphTable(ops);
+    };
+  }
   if (s.distinct && at("ON") && !usesCoreSqlGrammar(context_.options.extension))
     fail("DISTINCT ON requires dialect-specific row selection rules", DiagnosticCode::UnsupportedSyntax);
   distinctOnClause(s);

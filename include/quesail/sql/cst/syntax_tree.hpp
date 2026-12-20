@@ -84,6 +84,24 @@ enum class SyntaxKind {
   ValuesClause,
   SetClause,
   Assignment,
+  CreateTableClause,
+  PartitionClause,
+  StorageClause,
+  IndexDef,
+  AlterAction,
+  ViewClause,
+  TriggerClause,
+  PackageSpec,
+
+  // Routine / Procedural CST nodes
+  RoutineHeader,
+  ParameterList,
+  DeclareSection,
+  IfStatement,
+  LoopStatement,
+  ExceptionBlock,
+  CursorDecl,
+  PackageBody,
 
   // Local error recovery node preserving unexpected/unclosed spans
   ErrorNode

@@ -758,6 +758,321 @@ void registerExtendedDeclarativeRules(RelRuleRegistry &registry) {
         return appendNode(ctx, makeEmptyValuesLike(ctx.plan.nodes[m.captures[0]]));
       },
   });
+
+  // 29. DeclarativeUnionEmptyElimination: drop empty Values branches from UNION [ALL|DISTINCT]
+  registry.registerRule({
+      "DeclarativeUnionEmptyElimination",
+      "empty",
+      "Drop empty Values branches from a UNION operator, collapsing single-branch UNION ALL or all-empty UNION",
+      RelPattern::op(RelKind::SetOperation)
+          .where([](const LogicalPlan &p, RelId id) {
+            const auto &setOp = p.nodes[id];
+            if (setOp.setKind != compiler::SetKind::Union ||
+                setOp.setAlgorithm != SetAlgorithm::Native || setOp.inputs.size() < 2)
+              return false;
+            std::size_t emptyCount = 0;
+            for (const RelId br : setOp.inputs) {
+              if (!br || br >= p.nodes.size())
+                return false;
+              if (isEmptyValues(p.nodes[br]))
+                ++emptyCount;
+            }
+            if (emptyCount == 0)
+              return false;
+            const std::size_t nonEmpty = setOp.inputs.size() - emptyCount;
+            if (nonEmpty == 0)
+              return true;
+            if (!setOp.distinct) {
+              return nonEmpty >= 2 ||
+                     sameShape(p.nodes[id].outputs,
+                               p.nodes[*std::find_if(setOp.inputs.begin(), setOp.inputs.end(),
+                                                     [&](RelId br) {
+                                                       return !isEmptyValues(p.nodes[br]);
+                                                     })].outputs);
+            }
+            return nonEmpty >= 2;
+          }),
+      true,
+      [](RelRuleContext &ctx, const RelMatch &m) -> RelId {
+        RelNode setOp = ctx.plan.nodes[m.captures[0]];
+        std::vector<RelId> kept;
+        kept.reserve(setOp.inputs.size());
+        for (const RelId br : setOp.inputs) {
+          if (!isEmptyValues(ctx.plan.nodes[br]))
+            kept.push_back(br);
+        }
+        if (kept.empty())
+          return appendNode(ctx, makeEmptyValuesLike(setOp));
+        if (kept.size() == 1 && !setOp.distinct &&
+            sameShape(setOp.outputs, ctx.plan.nodes[kept.front()].outputs)) {
+          return kept.front();
+        }
+        if (kept.size() < 2)
+          return m.root;
+        setOp.inputs = std::move(kept);
+        return appendNode(ctx, std::move(setOp));
+      },
+  });
+
+  // 30. DeclarativeIntersectEmptyElimination: INTERSECT with any empty branch -> Values(empty)
+  registry.registerRule({
+      "DeclarativeIntersectEmptyElimination",
+      "empty",
+      "Collapse an INTERSECT operator to empty Values when any branch is empty",
+      RelPattern::op(RelKind::SetOperation)
+          .where([](const LogicalPlan &p, RelId id) {
+            const auto &setOp = p.nodes[id];
+            if (setOp.setKind != compiler::SetKind::Intersect ||
+                setOp.setAlgorithm != SetAlgorithm::Native || setOp.inputs.size() < 2)
+              return false;
+            return std::any_of(setOp.inputs.begin(), setOp.inputs.end(), [&](RelId br) {
+              return br && br < p.nodes.size() && isEmptyValues(p.nodes[br]);
+            });
+          }),
+      true,
+      [](RelRuleContext &ctx, const RelMatch &m) -> RelId {
+        return appendNode(ctx, makeEmptyValuesLike(ctx.plan.nodes[m.captures[0]]));
+      },
+  });
+
+  // 31. DeclarativeExceptEmptyElimination: simplify EXCEPT with empty left or right branches
+  registry.registerRule({
+      "DeclarativeExceptEmptyElimination",
+      "empty",
+      "Collapse EXCEPT with empty left branch to empty Values or drop empty right-hand branches",
+      RelPattern::op(RelKind::SetOperation)
+          .where([](const LogicalPlan &p, RelId id) {
+            const auto &setOp = p.nodes[id];
+            if (setOp.setKind != compiler::SetKind::Except ||
+                setOp.setAlgorithm != SetAlgorithm::Native || setOp.inputs.size() < 2)
+              return false;
+            if (!setOp.inputs.front() || setOp.inputs.front() >= p.nodes.size())
+              return false;
+            if (isEmptyValues(p.nodes[setOp.inputs.front()]))
+              return true;
+            std::size_t emptyRight = 0;
+            for (std::size_t i = 1; i < setOp.inputs.size(); ++i) {
+              const RelId br = setOp.inputs[i];
+              if (!br || br >= p.nodes.size())
+                return false;
+              if (isEmptyValues(p.nodes[br]))
+                ++emptyRight;
+            }
+            if (emptyRight == 0)
+              return false;
+            const std::size_t nonEmptyTotal = setOp.inputs.size() - emptyRight;
+            return nonEmptyTotal >= 2 ||
+                   (!setOp.distinct &&
+                    sameShape(setOp.outputs, p.nodes[setOp.inputs.front()].outputs));
+          }),
+      true,
+      [](RelRuleContext &ctx, const RelMatch &m) -> RelId {
+        RelNode setOp = ctx.plan.nodes[m.captures[0]];
+        if (isEmptyValues(ctx.plan.nodes[setOp.inputs.front()]))
+          return appendNode(ctx, makeEmptyValuesLike(setOp));
+        std::vector<RelId> kept{setOp.inputs.front()};
+        for (std::size_t i = 1; i < setOp.inputs.size(); ++i) {
+          if (!isEmptyValues(ctx.plan.nodes[setOp.inputs[i]]))
+            kept.push_back(setOp.inputs[i]);
+        }
+        if (kept.size() == 1 && !setOp.distinct &&
+            sameShape(setOp.outputs, ctx.plan.nodes[kept.front()].outputs)) {
+          return kept.front();
+        }
+        if (kept.size() < 2)
+          return m.root;
+        setOp.inputs = std::move(kept);
+        return appendNode(ctx, std::move(setOp));
+      },
+  });
+
+  // 32. DeclarativeInnerJoinTrueToCross: Inner Join with all constant-TRUE predicates -> Cross Join
+  registry.registerRule({
+      "DeclarativeInnerJoinTrueToCross",
+      "join",
+      "Convert an Inner Join whose pure-Rex predicates all evaluate to constant TRUE into a Cross Join",
+      RelPattern::op(RelKind::Join, {RelPattern::any(), RelPattern::any()}, true)
+          .where([](const LogicalPlan &p, RelId id) {
+            const auto &join = p.nodes[id];
+            if (join.join != compiler::JoinKind::Inner || join.rexPredicates.empty() ||
+                join.correlated || join.scalar)
+              return false;
+            RexSimplifyContext sctx;
+            sctx.unknownAsFalse = true;
+            sctx.dialect = {p.program.sourceDialect, p.program.sourceExtension};
+            return std::all_of(join.rexPredicates.begin(), join.rexPredicates.end(),
+                               [&](RexId rid) {
+                                 const auto truth = rexEvaluateConstantTruth(p.rex, rid, sctx);
+                                 return truth && *truth == 1;
+                               });
+          }),
+      true,
+      [](RelRuleContext &ctx, const RelMatch &m) -> RelId {
+        RelNode join = ctx.plan.nodes[m.captures[0]];
+        join.join = compiler::JoinKind::Cross;
+        join.rexPredicates.clear();
+        return appendNode(ctx, std::move(join));
+      },
+  });
+
+  // 33. DeclarativeJoinFalsePrune: Inner/Cross Join with constant FALSE/UNKNOWN -> Values(empty)
+  registry.registerRule({
+      "DeclarativeJoinFalsePrune",
+      "empty",
+      "Prune an Inner or Cross Join with a constant FALSE/UNKNOWN predicate to empty Values",
+      RelPattern::op(RelKind::Join, {RelPattern::any(), RelPattern::any()}, true)
+          .where([](const LogicalPlan &p, RelId id) {
+            const auto &join = p.nodes[id];
+            if ((join.join != compiler::JoinKind::Inner &&
+                 join.join != compiler::JoinKind::Cross) ||
+                join.rexPredicates.empty() || join.correlated || join.scalar)
+              return false;
+            RexSimplifyContext sctx;
+            sctx.unknownAsFalse = true;
+            sctx.dialect = {p.program.sourceDialect, p.program.sourceExtension};
+            return std::any_of(join.rexPredicates.begin(), join.rexPredicates.end(),
+                               [&](RexId rid) {
+                                 const auto truth = rexEvaluateConstantTruth(p.rex, rid, sctx);
+                                 return truth && *truth == 0;
+                               });
+          }),
+      true,
+      [](RelRuleContext &ctx, const RelMatch &m) -> RelId {
+        return appendNode(ctx, makeEmptyValuesLike(ctx.plan.nodes[m.captures[0]]));
+      },
+  });
+
+  // 34. DeclarativeSemiAntiJoinEmptyPrune: simplify SemiJoin/AntiJoin over empty inputs
+  registry.registerRule({
+      "DeclarativeSemiAntiJoinEmptyPrune",
+      "empty",
+      "Simplify SemiJoin/AntiJoin when either input is an empty Values relation",
+      RelPattern::any()
+          .where([](const LogicalPlan &p, RelId id) {
+            const auto &n = p.nodes[id];
+            if ((n.kind != RelKind::SemiJoin && n.kind != RelKind::AntiJoin) ||
+                n.inputs.size() != 2)
+              return false;
+            const bool emptyL = isEmptyValues(p.nodes[n.inputs[0]]);
+            const bool emptyR = isEmptyValues(p.nodes[n.inputs[1]]);
+            if (emptyL)
+              return true;
+            if (!emptyR)
+              return false;
+            return n.kind == RelKind::SemiJoin ||
+                   sameShape(n.outputs, p.nodes[n.inputs[0]].outputs);
+          }),
+      true,
+      [](RelRuleContext &ctx, const RelMatch &m) -> RelId {
+        const auto &n = ctx.plan.nodes[m.captures[0]];
+        if (isEmptyValues(ctx.plan.nodes[n.inputs[0]]) || n.kind == RelKind::SemiJoin)
+          return appendNode(ctx, makeEmptyValuesLike(n));
+        return n.inputs[0];
+      },
+  });
+
+  // 35. DeclarativeSortOverLimitZeroElimination: Sort(Limit(0, X)) -> Values(empty)
+  registry.registerRule({
+      "DeclarativeSortOverLimitZeroElimination",
+      "empty",
+      "Collapse Sort over a Limit(0) node directly to an empty Values relation",
+      RelPattern::op(RelKind::Sort,
+                     {RelPattern::op(RelKind::Limit, {RelPattern::any()}, true).where(
+                         [](const LogicalPlan &p, RelId id) {
+                           const auto &lim = p.nodes[id];
+                           return !lim.withTies && lim.rowLimit && *lim.rowLimit == 0.;
+                         })},
+                     true),
+      true,
+      [](RelRuleContext &ctx, const RelMatch &m) -> RelId {
+        return appendNode(ctx, makeEmptyValuesLike(ctx.plan.nodes[m.captures[0]]));
+      },
+  });
+
+  // 36. DeclarativeAggregateGroupedEmptyPrune: grouped Aggregate(Values(empty)) -> Values(empty)
+  registry.registerRule({
+      "DeclarativeAggregateGroupedEmptyPrune",
+      "empty",
+      "Collapse a grouped Aggregate (with non-empty grouping keys and no grouping sets) over empty Values",
+      RelPattern::op(RelKind::Aggregate,
+                     {RelPattern::op(RelKind::Values).where([](const LogicalPlan &p, RelId id) {
+                       return isEmptyValues(p.nodes[id]);
+                     })},
+                     true)
+          .where([](const LogicalPlan &p, RelId id) {
+            const auto &agg = p.nodes[id];
+            return !agg.rexKeys.empty() && agg.rexGroupingSets.empty();
+          }),
+      true,
+      [](RelRuleContext &ctx, const RelMatch &m) -> RelId {
+        return appendNode(ctx, makeEmptyValuesLike(ctx.plan.nodes[m.captures[0]]));
+      },
+  });
+
+  // 37. DeclarativeWindowOverEmptyPrune: Window(Values(empty)) -> Values(empty)
+  registry.registerRule({
+      "DeclarativeWindowOverEmptyPrune",
+      "empty",
+      "Collapse a Window operator over an empty Values relation to empty Values",
+      RelPattern::op(RelKind::Window,
+                     {RelPattern::op(RelKind::Values).where([](const LogicalPlan &p, RelId id) {
+                       return isEmptyValues(p.nodes[id]);
+                     })},
+                     true),
+      true,
+      [](RelRuleContext &ctx, const RelMatch &m) -> RelId {
+        return appendNode(ctx, makeEmptyValuesLike(ctx.plan.nodes[m.captures[0]]));
+      },
+  });
+
+  // 38. DeclarativeUnionAllFlatten: flatten nested native UNION ALL into a single N-ary UNION ALL
+  registry.registerRule({
+      "DeclarativeUnionAllFlatten",
+      "setop",
+      "Flatten nested native UNION ALL operators with matching output arity into a single N-ary UNION ALL",
+      RelPattern::op(RelKind::SetOperation)
+          .where([](const LogicalPlan &p, RelId id) {
+            const auto &setOp = p.nodes[id];
+            if (setOp.setKind != compiler::SetKind::Union || setOp.distinct ||
+                setOp.setAlgorithm != SetAlgorithm::Native || setOp.inputs.size() < 2)
+              return false;
+            std::size_t total = 0;
+            bool hasNested = false;
+            for (const RelId br : setOp.inputs) {
+              if (!br || br >= p.nodes.size())
+                return false;
+              const auto &child = p.nodes[br];
+              if (child.kind == RelKind::SetOperation &&
+                  child.setKind == compiler::SetKind::Union && !child.distinct &&
+                  child.setAlgorithm == SetAlgorithm::Native && !child.inputs.empty() &&
+                  child.outputs.size() == setOp.outputs.size()) {
+                hasNested = true;
+                total += child.inputs.size();
+              } else {
+                ++total;
+              }
+            }
+            return hasNested && total <= 64;
+          }),
+      true,
+      [](RelRuleContext &ctx, const RelMatch &m) -> RelId {
+        RelNode setOp = ctx.plan.nodes[m.captures[0]];
+        std::vector<RelId> flattened;
+        for (const RelId br : setOp.inputs) {
+          const auto &child = ctx.plan.nodes[br];
+          if (child.kind == RelKind::SetOperation &&
+              child.setKind == compiler::SetKind::Union && !child.distinct &&
+              child.setAlgorithm == SetAlgorithm::Native && !child.inputs.empty() &&
+              child.outputs.size() == setOp.outputs.size()) {
+            flattened.insert(flattened.end(), child.inputs.begin(), child.inputs.end());
+          } else {
+            flattened.push_back(br);
+          }
+        }
+        setOp.inputs = std::move(flattened);
+        return appendNode(ctx, std::move(setOp));
+      },
+  });
 }
 
 } // namespace quesail::sql::optimizer

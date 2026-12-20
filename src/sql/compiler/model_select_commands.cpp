@@ -1,5 +1,6 @@
 #include "model_internal.hpp"
 #include "mysql_variables.hpp"
+#include "quesail/sql/compiler/dialect_semantic_traits.hpp"
 
 namespace quesail::sql::compiler::model_detail {
 
@@ -28,7 +29,7 @@ void Lowering::lowerTriggerBlock(const SelectStatement &s, ModelSelect &m,
       lowerPostgresTrigger(syntax, *trigger, s.range);
     if (!syntax.drop) {
       std::optional<TableDefinition> table;
-      if(c.dialect==Dialect::SQLite) {
+      if(dialectSemanticTraits(c.dialect).isSqlite) {
         const bool explicitSchema = trigger->name.size() == 2;
         const auto schema = explicitSchema ? trigger->name[0] : std::string("main");
         bool temp = syntax.temporary || asciiUpper(schema) == "TEMP" ||
@@ -185,7 +186,7 @@ void Lowering::lowerTriggerBlock(const SelectStatement &s, ModelSelect &m,
     if (syntax.derby && !trigger->derby)
       trigger->derby = std::make_shared<const BasicDerbyTrigger<std::string>>();
     m.trigger = trigger;
-    m.transactionEffect = c.dialect == Dialect::SQLite || c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::Derby
+    m.transactionEffect = dialectSemanticTraits(c.dialect).isSqlite || dialectSemanticTraits(c.dialect).isPostgres || dialectSemanticTraits(c.dialect).isDerby
         ? TransactionEffect::TransactionalDdl : TransactionEffect::ImplicitCommit;
   }
 }
@@ -548,7 +549,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
       for (const auto &[name, declaration] : {std::pair{"SEQ", "NUMBER(38,0)"}, {"KEY", "VARCHAR"},
                                              {"PATH", "VARCHAR"}, {"INDEX", "NUMBER(38,0)"},
                                              {"VALUE", "VARIANT"}, {"THIS", "VARIANT"}}) {
-        auto type = catalogTypeFromText(Dialect::Snowflake, declaration).value_or(SqlType{});
+        auto type = catalogTypeFromText(referenceEngineDialect(CoreReferenceEngine::Snowflake), declaration).value_or(SqlType{});
         type.nullability = Nullability::Nullable;
         output.columns.push_back({name, valueCategory(type), std::make_shared<const SqlType>(std::move(type))});
       }
@@ -567,7 +568,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
       output.name = out.alias.empty() ? out.name.back() : out.alias;
       using Kind = H2RowFunctionKind;
       const auto newColumn = [&](std::string name, const std::string &typeText) {
-        auto type = catalogTypeFromText(Dialect::H2, typeText).value_or(SqlType{});
+        auto type = catalogTypeFromText(referenceEngineDialect(CoreReferenceEngine::H2), typeText).value_or(SqlType{});
         type.nullability = Nullability::Nullable;
         output.columns.push_back({std::move(name), valueCategory(type),
             std::make_shared<const SqlType>(std::move(type))});
@@ -824,7 +825,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
       else if (cte->recursiveOwner && cte->recursiveMember != m.id)
         c.report(DiagnosticCode::UnsupportedSyntax, t.range,
                  "recursive working table must be a direct input of the recursive SELECT");
-    } else if (c.dialect == Dialect::IoTDbTree) {
+    } else if (dialectSemanticTraits(c.dialect).isIoTDbTree) {
       // A prefix may resolve to several devices. An unmatched path legally produces no rows.
       if (catalog && t.iotDbWildcards.empty()) {
         if (auto definition = catalog->findTable(names, out.name)) {
@@ -853,7 +854,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
       const auto &lookupContext = informixDatabase ? *informixDatabase : names;
       // Keep the hole in the model for native printing. A different
       // database can assign a different default schema to the same login.
-      const bool omittedSchema = c.dialect == Dialect::SQLServer &&
+      const bool omittedSchema = dialectSemanticTraits(c.dialect).isSqlServer &&
                                  out.name.size() == 3 && out.name[1].empty();
       const auto resolved = omittedSchema ? sqlServerRelationCatalogName(out.name, names, catalog)
                                           : std::vector<std::string>{};
@@ -899,7 +900,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
         definition->name = "dual";
         definition->columns.push_back({"dummy", ValueType::String});
       }
-      if (!definition && c.dialect == Dialect::H2 && !out.name.empty()) {
+      if (!definition && dialectSemanticTraits(c.dialect).isH2 && !out.name.empty()) {
         const bool dual = out.name.size() == 1 && out.name.front() == "DUAL";
         const bool db2Dummy = supportsH2ModeFeature(c.options.extension, H2ModeFeature::DummyTable) &&
             out.name.back() == "SYSDUMMY1" &&
@@ -918,14 +919,14 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
         definition->name = "DUAL";
         definition->columns.push_back({"DUMMY", ValueType::String});
       }
-      if (!definition && c.dialect == Dialect::SapHana &&
+      if (!definition && dialectSemanticTraits(c.dialect).isSapHana &&
           !out.name.empty() && out.name.back() == "DUMMY" &&
           (out.name.size() == 1 || (out.name.size() == 2 && out.name.front() == "SYS"))) {
         definition.emplace();
         definition->name = "DUMMY";
         definition->columns.push_back({"DUMMY", ValueType::String});
       }
-      if (!definition && c.dialect == Dialect::Exasol && !out.name.empty() && out.name.back() == "DUAL" &&
+      if (!definition && dialectSemanticTraits(c.dialect).isExasol && !out.name.empty() && out.name.back() == "DUAL" &&
           (out.name.size() == 1 || (out.name.size() == 2 && out.name.front() == "SYS"))) {
         definition.emplace();
         definition->database = names.database;
@@ -933,7 +934,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
         definition->name = "DUAL";
         definition->columns.push_back({"DUMMY", ValueType::Null});
       }
-      if (!definition && c.dialect == Dialect::Firebird && out.name.size() == 1 &&
+      if (!definition && dialectSemanticTraits(c.dialect).isFirebird && out.name.size() == 1 &&
           out.name.front() == "RDB$DATABASE") {
         definition.emplace();
         definition->name = out.name.front();
@@ -941,11 +942,11 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
         definition->complete = false;
         definition->arityKnown = false;
       }
-      if (!definition && c.dialect == Dialect::Firebird && s.kind == StatementKind::Select) {
+      if (!definition && dialectSemanticTraits(c.dialect).isFirebird && s.kind == StatementKind::Select) {
         definition = firebirdProcedureOutput(out.name, 0, out.sourceNameOrigin, false);
         if (definition) out.firebirdProcedure = FirebirdProcedureSource{{}, out.sourceNameOrigin};
       }
-      if (!definition && c.dialect == Dialect::SQLite) {
+      if (!definition && dialectSemanticTraits(c.dialect).isSqlite) {
         const auto kind = sqliteJsonWalkRelation(out.name);
         if (kind && sqliteJsonWalkAvailable(c.options, *kind)) {
           out.sqliteJsonWalk = SqliteJsonWalk{*kind, {}, false, t.range};
@@ -990,7 +991,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
         c.report(DiagnosticCode::InvalidQueryShape, t.partitionSelectionRange,
                  "partition selection is unavailable on views");
     }
-    if (c.dialect == Dialect::PostgreSQL && !t.name.empty() && !t.query &&
+    if (dialectSemanticTraits(c.dialect).isPostgres && !t.name.empty() && !t.query &&
         !t.columnAliases.empty() && out.columnAliases.empty()) {
       renamePostgresRelationColumns(t, out);
       if (out.columnAliases.size() == t.columnAliases.size())
@@ -1072,7 +1073,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
           (out.definition && out.definition->kind == ObjectKind::View)))
         c.report(DiagnosticCode::InvalidQueryShape, first.origin,
                  "INDEXED BY requires a physical table with the specified index");
-      if (c.dialect == Dialect::MySQL || c.dialect == Dialect::MariaDB) {
+      if (dialectSemanticTraits(c.dialect).isMySqlOrMariaDb) {
         std::optional<IndexHintKind> access;
         for (const auto &hint : out.indexHints) {
           if (hint.kind != IndexHintKind::Use && hint.kind != IndexHintKind::Force) continue;
@@ -1112,14 +1113,14 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
       bind(m, out.couchbaseSource->keys, visible, false, ctes, outer, pendingQueries, shapeForTables(m, visible));
     }
     const auto symbol = out.alias.empty() && !out.name.empty() ? out.name.back() : out.alias;
-    if (c.dialect == Dialect::CouchbaseSql && !symbol.empty() &&
+    if (dialectSemanticTraits(c.dialect).isCouchbaseSql && !symbol.empty() &&
         couchbaseOuterName(outer, symbol))
       c.report(DiagnosticCode::DuplicateAlias, t.range,
                "Couchbase SQL++ source name is already in an enclosing scope: " + symbol);
     for (const auto &existing : m.scope.tables) {
       if (symbol.empty() || existing.name != symbol) continue;
       const auto &previous = m.tables[existing.table];
-      if (c.dialect == Dialect::Informix && distinctInformixRelations(m, previous, out)) continue;
+      if (dialectSemanticTraits(c.dialect).isInformix && distinctInformixRelations(m, previous, out)) continue;
       if (names.olapCatalogs) {
         const auto first = detail::olapTablePath(previous, &names);
         const auto second = detail::olapTablePath(out, &names);
@@ -1336,7 +1337,7 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
     const bool olapDrop = isOlapExtension(c.options.extension) && s.kind == StatementKind::Drop;
     const bool starRocksCommand = c.options.extension == SqlExtension::StarRocks &&
         (s.kind == StatementKind::Alter || s.kind == StatementKind::RefreshMaterializedView);
-    if ((c.dialect == Dialect::Trino || olapDrop || starRocksCommand) && ddl.object == ObjectKind::MaterializedView &&
+    if ((dialectSemanticTraits(c.dialect).isTrino || olapDrop || starRocksCommand) && ddl.object == ObjectKind::MaterializedView &&
         s.kind != StatementKind::Create && catalog && catalog->current()) {
       const auto &parts = s.ddl->name;
       const SourceRange range{parts.front().range.begin, parts.back().range.end};
@@ -1361,7 +1362,7 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
         }
       }
     }
-    if (ddl.object == ObjectKind::Type && c.dialect != Dialect::SQLServer) {
+    if (ddl.object == ObjectKind::Type && !dialectSemanticTraits(c.dialect).isSqlServer) {
       std::set<std::string> names;
       for (const auto &attribute : ddl.definitions) {
         checkStop(c);
@@ -1437,9 +1438,9 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
         }
     if (ddl.partitionOperation && ddl.partitionOperation->partitionMethod)
       validatePartitionAlterBounds(c, m);
-    if (c.dialect == Dialect::Teradata && !ddl.onCommit.empty() && !ddl.temporary)
+    if (dialectSemanticTraits(c.dialect).isTeradata && !ddl.onCommit.empty() && !ddl.temporary)
       c.report(DiagnosticCode::InvalidQueryShape, m.origin, "Teradata ON COMMIT requires a temporary table");
-    if (!ddl.distribution.empty() || c.dialect == Dialect::TiDB)
+    if (!ddl.distribution.empty() || dialectSemanticTraits(c.dialect).isTiDb)
       validateDistribution(ddl, s.kind);
     if (ddl.object == ObjectKind::Index && c.options.extension == SqlExtension::YugabyteDb) {
       const bool gin = !ddl.indexMethod.empty() &&
@@ -1481,17 +1482,17 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
       m.transactionEffect = TransactionEffect::ForbiddenInTransaction;
     else if (s.kind == StatementKind::DeclareTableVariable)
       m.transactionEffect = TransactionEffect::PreservesTransaction;
-    else if (c.dialect == Dialect::IoTDbTree)
+    else if (dialectSemanticTraits(c.dialect).isIoTDbTree)
       m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
-    else if (c.dialect == Dialect::SqlAnywhere)
+    else if (dialectSemanticTraits(c.dialect).isSqlAnywhere)
       m.transactionEffect = ddl.sqlAnywhereTemporaryTable &&
           ddl.sqlAnywhereTemporaryTable->scope == SqlAnywhereTemporaryScope::DeclaredLocal
           ? TransactionEffect::NonTransactionalWithoutCommit : TransactionEffect::ImplicitCommit;
-    else if (c.dialect == Dialect::Snowflake)
+    else if (dialectSemanticTraits(c.dialect).isSnowflake)
       m.transactionEffect = ddl.snowflakeDynamicTable &&
               ddl.snowflakeDynamicTable->action == SnowflakeDynamicAction::Refresh
           ? TransactionEffect::ForbiddenInTransaction : TransactionEffect::ImplicitCommit;
-    else if (c.dialect == Dialect::Oracle || c.dialect == Dialect::H2)
+    else if (dialectSemanticTraits(c.dialect).isOracle || dialectSemanticTraits(c.dialect).isH2)
       m.transactionEffect = TransactionEffect::ImplicitCommit;
     else if (isMySqlDialect(c.dialect))
       m.transactionEffect =
@@ -1500,7 +1501,7 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
               ? TransactionEffect::NonTransactionalWithoutCommit
               : TransactionEffect::ImplicitCommit;
     else if ((ddl.object == ObjectKind::Database &&
-              (c.dialect != Dialect::PostgreSQL ||
+              (!dialectSemanticTraits(c.dialect).isPostgres ||
                (c.options.extension != SqlExtension::None && c.options.extension != SqlExtension::OpenGauss) ||
                s.kind != StatementKind::Alter ||
                (ddl.postgresNamespace && ddl.postgresNamespace->action == PgNamespaceAction::Tablespace))) ||
@@ -1514,7 +1515,7 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
       m.transactionEffect = TransactionEffect::TransactionalDdl;
     const bool createsTable = (s.kind == StatementKind::Create ||
         s.kind == StatementKind::DeclareTableVariable) && (ddl.object == ObjectKind::Table ||
-        (c.dialect == Dialect::SQLServer && ddl.object == ObjectKind::Type));
+        (dialectSemanticTraits(c.dialect).isSqlServer && ddl.object == ObjectKind::Type));
     const bool namedCtasShape = s.source &&
         (usesPartialCtasNames(c.options.extension) || ddl.netezzaTable || ddl.timesTenTable || ddl.teradataCtas);
     if ((createsTable && (!ddl.definitions.empty() || !ddl.tableIndexes.empty() || ddl.lakehouseLayout || ddl.mppLayout || ddl.questDbTable || ddl.monetDbTable || ddl.postgresPartition ||
@@ -1531,22 +1532,14 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
           else def.complete = def.arityKnown = false;
         }
         def.name = local.name.back();
-        if (ddl.postgresInheritance || (c.dialect == Dialect::MySQL && c.options.extension == SqlExtension::None))
+        if (ddl.postgresInheritance || dialectSemanticTraits(activeProfile()).isNativeMySql)
           def.sessionTemporary = ddl.temporary;
-        const bool spannerPostgres = c.options.extension == SqlExtension::SpannerPostgres;
         const bool mysqlGeneration = hasFeatureGrammar(activeProfile(), SqlFeature::MySqlGeneratedColumns);
+        const auto colTraits = dialectSemanticTraits(activeProfile());
         for (const auto &col : ddl.definitions) {
-          if (isLakehouseSql(c.dialect) || isMppSql(c.dialect) || c.dialect == Dialect::Informix ||
-              c.dialect == Dialect::SapHana || c.dialect == Dialect::Phoenix ||
-              c.dialect == Dialect::QuestDb || c.dialect == Dialect::CnosDb ||
-              c.dialect == Dialect::IoTDbTable || c.dialect == Dialect::Tdengine ||
-              c.options.extension == SqlExtension::RisingWave || c.options.extension == SqlExtension::GBase8a ||
-              c.options.extension == SqlExtension::GBase8c ||
-              isIgniteSql(c.dialect) || c.dialect == Dialect::Access || isInterSystemsSql(c.dialect) || isEmbeddedJavaSql(c.dialect) ||
-              c.dialect == Dialect::Flink || spannerPostgres || ddl.postgresInheritance || mysqlGeneration ||
-              isDorisGrammar(c.options.extension))
+          if (colTraits.usesDeclaredColumnMetadata || ddl.postgresInheritance || mysqlGeneration)
             def.columns.push_back(declaredColumn(col,
-                c.dialect == Dialect::H2 || spannerPostgres || mysqlGeneration || isDorisGrammar(c.options.extension)
+                colTraits.usesActiveProfileForDeclaredColumn || mysqlGeneration
                     ? activeProfile() : DialectProfile{c.dialect}));
           else def.columns.push_back({col.name, col.type.arrayDimensions
                                                   ? ValueType::Unknown
@@ -1600,7 +1593,7 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
                    "SAP IQ index target table not found");
         }
         if (s.kind == StatementKind::Create && ddl.object == ObjectKind::Index &&
-            c.dialect == Dialect::PostgreSQL && catalog->current()) {
+            dialectSemanticTraits(c.dialect).isPostgres && catalog->current()) {
           const auto &host = s.ddl->indexedTable;
           const SourceRange origin{host.front().range.begin, host.back().range.end};
           if (!definition && catalog->tableLookupComplete(names, local.name))
@@ -1658,14 +1651,14 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
     auto &ddl = *m.ddl;
     if (const auto error = mysqlAlterDirectiveError(c.dialect, c.options, ddl.mysqlAlterDirectives))
       c.report(error->code, error->range, error->message);
-    else if (c.dialect == Dialect::TiDB) {
+    else if (dialectSemanticTraits(c.dialect).isTiDb) {
       if (const auto error = tiDbIndexAlgorithmError(ddl))
         c.report(error->code, error->range, error->message);
-    } else if (c.dialect == Dialect::MySQL && c.options.extension == SqlExtension::None) {
+    } else if (dialectSemanticTraits(activeProfile()).isNativeMySql) {
       if (const auto error = mysql_array_index::algorithmError(ddl))
         c.report(error->code, error->range, error->message);
     }
-    if (c.dialect == Dialect::MySQL &&
+    if (dialectSemanticTraits(c.dialect).isMySql &&
         std::any_of(ddl.mysqlAlterDirectives.begin(), ddl.mysqlAlterDirectives.end(), [](const auto &directive) {
           const auto *algorithm = std::get_if<MySqlAlterAlgorithm>(&directive.value);
           return algorithm && *algorithm == MySqlAlterAlgorithm::Instant;
@@ -1686,7 +1679,7 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
             !catalog->matchingTableObjects(names, ddl.name, CatalogObjectKind::Index, 1, matches).empty();
       }
     }
-    if (activeProfile() == DialectProfile{Dialect::PostgreSQL}) {
+    if (isExactReferenceEngine(activeProfile(), CoreReferenceEngine::Postgres)) {
       const auto *table = visible.empty() ? nullptr : m.tables[visible.front()].definition.get();
       for (const auto &action : ddl.actions) {
         if (action.kind != AlterKind::PostgresSetAccessMethod) continue;
@@ -1712,7 +1705,7 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
         ? shapeForTables(m, visible) : visibleShape;
     Visible generationScope = visible;
     auto generationShape = ddlShape;
-    const bool pgGeneration = c.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(c.options.extension);
+    const bool pgGeneration = dialectSemanticTraits(c.dialect).isPostgres && usesCoreSqlGrammar(c.options.extension);
     const bool mysqlGeneration = ddl.object == ObjectKind::Table &&
         hasFeatureGrammar(activeProfile(), SqlFeature::MySqlGeneratedColumns) &&
         (std::any_of(ddl.definitions.begin(), ddl.definitions.end(), [](const auto &col) { return col.generated != 0; }) ||
@@ -1871,7 +1864,7 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
                   type.family == TypeFamily::Bytes || type.family == TypeFamily::Timestamp || type.family == TypeFamily::Time)
                 c.report(DiagnosticCode::InvalidQueryShape, range,
                          "GBase 8c MODULO does not support this distribution key type");
-            } else if (partition && c.dialect == Dialect::Exasol && found->second->sqlType) {
+            } else if (partition && dialectSemanticTraits(c.dialect).isExasol && found->second->sqlType) {
               const auto &type = *found->second->sqlType;
               if (type.family == TypeFamily::Character || type.family == TypeFamily::VarCharacter ||
                   type.family == TypeFamily::String || type.family == TypeFamily::Time || type.arrayDimensions)
@@ -1911,7 +1904,7 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
           if (!partitionKeys.emplace(key.column, key.transform, key.size).second)
             c.report(DiagnosticCode::InvalidQueryShape, key.origin, "duplicate table partition key");
           const auto *column = findColumn(key.column, key.origin);
-          if (c.dialect != Dialect::Dremio || !column || !column->sqlType) continue;
+          if (!dialectSemanticTraits(c.dialect).isDremio || !column || !column->sqlType) continue;
           const auto &type = *column->sqlType;
           const bool temporal = key.transform == LakehouseTransform::Year || key.transform == LakehouseTransform::Month ||
                                 key.transform == LakehouseTransform::Day || key.transform == LakehouseTransform::Hour;
@@ -1927,7 +1920,7 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
           if (!sortKeys.insert(key).second)
             c.report(DiagnosticCode::InvalidQueryShape, layout.origin, "duplicate table local sort key");
         }
-        if (c.dialect == Dialect::Impala && m.source) {
+        if (dialectSemanticTraits(c.dialect).isImpala && m.source) {
           const auto source = output(c.model.queries.at(m.source - 1));
           if (!ddl.definitions.empty())
             c.report(DiagnosticCode::InvalidQueryShape, m.origin, "Impala CREATE TABLE AS SELECT must infer column types");
@@ -1982,7 +1975,7 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
         })) {
       Visible indexScope = visible;
       auto indexShape = ddlShape;
-      if (visible.size() == 1 && c.dialect != Dialect::TiDB &&
+      if (visible.size() == 1 && !dialectSemanticTraits(c.dialect).isTiDb &&
           std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) {
             return !mysqlIndexAlteration(action.kind);
           })) {
@@ -2107,7 +2100,7 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
         for (const auto &setting : ddl.crateTable->settings) bindDdl(setting.expression, false);
       validateCrateTable(c, m);
     }
-    if (c.dialect == Dialect::Ydb) {
+    if (dialectSemanticTraits(c.dialect).isYdb) {
       if (ddl.ydbTable)
         for (const auto &setting : ddl.ydbTable->settings) bindDdl(setting.expression, false);
       validateYdbTable(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr);
@@ -2119,7 +2112,7 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
       bindDdl(link.upper, false);
       for (auto value : link.values) bindDdl(value, false);
     }
-    if (c.dialect == Dialect::MonetDb)
+    if (dialectSemanticTraits(c.dialect).isMonetDb)
       validateMonetDbDdl(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr, catalog);
     bindDdl(ddl.commentValue, false);
     if (ddl.duckDbMacro)
@@ -2152,8 +2145,8 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
     for (const auto &opt : ddl.sequenceOptions)
       bindDdl(opt.second, false);
     validatePostgresConstraints(c, m, catalog);
-    if (c.dialect == Dialect::SQLServer) validateSqlServerLocalIndexes(c, m);
-    if (c.dialect == Dialect::MariaDB && ddl.object == ObjectKind::Table) {
+    if (dialectSemanticTraits(c.dialect).isSqlServer) validateSqlServerLocalIndexes(c, m);
+    if (dialectSemanticTraits(c.dialect).isMariaDb && ddl.object == ObjectKind::Table) {
       std::unordered_set<std::string> primaryColumns;
       for (const auto &key : ddl.constraints)
         if (key.kind == ConstraintKind::PrimaryKey)
@@ -2174,7 +2167,7 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
       for (const auto &action : ddl.actions)
         if (action.column) verify(*action.column);
     }
-    const bool tableType = c.dialect == Dialect::SQLServer && ddl.object == ObjectKind::Type;
+    const bool tableType = dialectSemanticTraits(c.dialect).isSqlServer && ddl.object == ObjectKind::Type;
     if ((s.kind == StatementKind::Create || s.kind == StatementKind::DeclareTableVariable) &&
         (ddl.object == ObjectKind::Table || tableType) && (!ddl.definitions.empty() || ddl.postgresInheritance)) {
       if (!ddl.postgresInheritance && std::all_of(ddl.definitions.begin(), ddl.definitions.end(), [](const auto &column) {
@@ -2234,7 +2227,7 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
     // them against the expanded projection and any prior view declaration.
     if (m.source && !ddl.columns.empty() &&
         !(m.derivedTableDefinition && (ddl.object == ObjectKind::View || ddl.object == ObjectKind::MaterializedView) &&
-          activeProfile() == DialectProfile{Dialect::PostgreSQL}) &&
+          isExactReferenceEngine(activeProfile(), CoreReferenceEngine::Postgres)) &&
         !(ddl.object == ObjectKind::Table && usesPartialCtasNames(c.options.extension))) {
       const auto definition = output(c.model.queries[m.source - 1]);
       if (definition.arityKnown &&

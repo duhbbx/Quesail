@@ -333,8 +333,8 @@ struct Statement {
   std::shared_ptr<const MySqlHandlerSyntax> mysqlHandler;
   std::shared_ptr<const RowPolicySyntax> rowPolicy;
   std::optional<H2ExplainMode> h2Explain = {};
-  std::optional<H2ModeSetting> h2SetMode;
-  std::optional<SourceRange> h2Replace;
+  ColdOptional<H2ModeSetting> h2SetMode;
+  ColdOptional<SourceRange> h2Replace;
   std::optional<SqlExtension> h2ActiveMode;
   std::shared_ptr<const BasicMySqlNdbDiskCommand<NamePart>> mysqlNdbDisk;
   IndirectOptional<Db2Explain> db2Explain;
@@ -343,7 +343,7 @@ struct Statement {
   IndirectOptional<BasicOceanBaseExplain<QualifiedName>> oceanBaseExplain;
   IndirectOptional<BasicDamengExplain<NamePart>> damengExplain;
   IndirectOptional<TrinoExplain> trinoExplain;
-  std::optional<SourceRange> damengReadOnly;
+  ColdOptional<SourceRange> damengReadOnly;
   IndirectOptional<CockroachExplain> cockroachExplain;
   std::shared_ptr<const TiDbIndexAdvisor> tiDbIndexAdvisor;
   bool h2TableCall = false;
@@ -370,7 +370,7 @@ struct Statement {
   std::shared_ptr<const BasicDorisIndexPolicy<NamePart>> dorisIndexPolicy = {};
   std::shared_ptr<const BasicDorisIndexBuild<NamePart>> dorisIndexBuild = {};
   std::shared_ptr<const BasicOlapRefresh<QualifiedName>> olapRefresh = {};
-  std::optional<NamePart> useSchema;
+  ColdOptional<NamePart> useSchema;
   std::shared_ptr<const InformixDatabaseSession> informixDatabaseSession = {};
   std::shared_ptr<const VitessRoutingTarget> vitessTarget;
   std::shared_ptr<const VitessVSchemaSyntax> vitessVSchema;
@@ -414,7 +414,7 @@ struct Statement {
   std::shared_ptr<const MySqlLoadData> mysqlLoadData = {};
   std::shared_ptr<const MySqlFileOutput> mysqlFileOutput = {};
   std::shared_ptr<const MySqlSelectInto> mysqlSelectInto = {};
-  std::optional<SourceRange> mariaDbDual;
+  ColdOptional<SourceRange> mariaDbDual;
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   IndirectOptional<OracleRoutineAlterSyntax> oracleRoutineAlter;
   IndirectOptional<BasicSqlServerTriggerMode<QualifiedName>> sqlServerTriggerMode = {};
@@ -425,7 +425,7 @@ struct Statement {
   std::vector<ExprId> arguments;
   ExprId mergeOn=0;
   std::vector<MergeClause> mergeClauses;
-  std::optional<SourceRange> db2MergeElseIgnore;
+  ColdOptional<SourceRange> db2MergeElseIgnore;
   IndirectOptional<BasicOracleErrorLogging<NamePart>> oracleErrorLogging = {};
   IndirectOptional<std::vector<NamePart>> h2MergeKeys;
   IndirectOptional<TableSource> target;
@@ -435,8 +435,8 @@ struct Statement {
   IdentityOverride identityOverride = IdentityOverride::None;
   bool replaceExisting = false; // MySQL REPLACE applies delete/insert semantics.
   IndirectOptional<BasicFirebirdUpsert<NamePart>> firebirdUpsert = {};
-  std::optional<SourceRange> mySqlDelayed = {};
-  std::optional<SourceRange> cockroachUpsert = {}, cockroachReturningNothing = {};
+  ColdOptional<SourceRange> mySqlDelayed = {};
+  ColdOptional<SourceRange> cockroachUpsert = {}, cockroachReturningNothing = {};
   IndirectOptional<NativeUpsert> nativeUpsert;
   std::vector<std::vector<ExprId>> rows;
   std::vector<Assignment> assignments;
@@ -446,7 +446,7 @@ struct Statement {
   bool oracleBulkReturning = false;
   std::vector<ExprId> oracleBulkSelectInto;
   IndirectOptional<PostgresReturning<NamePart>> postgresReturning;
-  std::optional<SourceRange> firebirdReturning;
+  ColdOptional<SourceRange> firebirdReturning;
   IndirectOptional<BasicOutputInto<QualifiedName,NamePart,Projection>> outputInto;
   std::vector<QualifiedName> deleteTargets;
   std::vector<std::string> modifiers;
@@ -461,10 +461,10 @@ struct Statement {
   IndirectOptional<CouchbaseInsert> couchbaseInsert;
   std::optional<CouchbaseProjectionMode> couchbaseReturning;
   bool distinct = false;
-  std::optional<GoogleSqlValueTableSyntax> googleSqlValueTable;
+  ColdOptional<GoogleSqlValueTableSyntax> googleSqlValueTable;
   bool accessDistinctRow = false;
-  std::optional<SourceRange> irisDistinctBy;
-  std::optional<SourceRange> irisNoLock;
+  ColdOptional<SourceRange> irisDistinctBy;
+  ColdOptional<SourceRange> irisNoLock;
   std::vector<ExprId> distinctOn;
   bool fixedJoinOrder = false;
   std::vector<Projection> projections;
@@ -477,11 +477,11 @@ struct Statement {
   IndirectOptional<QuestDbLatest> questDbLatest;
   IndirectOptional<QuestDbSample> questDbSample;
   IndirectOptional<TdengineWindow> tdengineWindow;
-  std::optional<SourceRange> fabricWarehouseFromFirst;
+  ColdOptional<SourceRange> fabricWarehouseFromFirst;
   IndirectOptional<FabricWarehouseOrderAll> fabricWarehouseOrderAll;
   std::shared_ptr<const FabricWarehouseSnapshot> fabricWarehouseSnapshot;
   bool groupByAll = false;
-  std::optional<GroupingSetQuantifier> groupQuantifier;
+  ColdOptional<GroupingSetQuantifier> groupQuantifier;
   std::vector<ExprId> groupBy;
   // Empty vector: ordinary GROUP BY / no explicit grouping. A member empty
   // vector is the explicit grand-total grouping set; duplicates are retained.

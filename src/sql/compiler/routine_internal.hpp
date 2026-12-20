@@ -61,6 +61,28 @@ class RoutineParser {
   Compilation lexed;
   std::vector<Token> tokens;
   std::unique_ptr<Parser> typeParser;
+  cst::ParserCstEventRecorder *cstRecorder_ = nullptr;
+  struct CstSpanGuard {
+    const RoutineParser &parser;
+    std::size_t handle = std::size_t(-1);
+    std::size_t beginByte = 0;
+    int initialUncaught = 0;
+    CstSpanGuard(const RoutineParser &p, cst::SyntaxKind kind, std::size_t begin)
+        : parser(p), beginByte(begin), initialUncaught(std::uncaught_exceptions()) {
+      if (parser.cstRecorder_) handle = parser.cstRecorder_->openSpan(kind, begin);
+    }
+    ~CstSpanGuard() {
+      if (!parser.cstRecorder_ || handle == std::size_t(-1)) return;
+      if (std::uncaught_exceptions() == initialUncaught) {
+        const std::size_t endByte = (parser.at > 0 && parser.at <= parser.tokens.size())
+                                        ? parser.tokens[parser.at - 1].range.end
+                                        : beginByte;
+        parser.cstRecorder_->finishSpan(handle, endByte);
+      } else {
+        parser.cstRecorder_->abandonSpan(handle);
+      }
+    }
+  };
   std::size_t at = 0, depth = 0;
   std::size_t handlerDepth = 0;
 
@@ -632,6 +654,7 @@ public:
   RoutineParser(Dialect d, std::string text, LanguageOptions opts, bool recovery = false,
                 RoutineCompletionSite *site = nullptr, const CatalogSnapshot *catalog = nullptr,
                 const NameResolutionContext *resolution = nullptr);
+  void setCstEventRecorder(cst::ParserCstEventRecorder *recorder) { cstRecorder_ = recorder; }
   RoutineCompilation parse(bool sqlServerBatch = false);
 };
 

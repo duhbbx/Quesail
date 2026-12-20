@@ -1,6 +1,6 @@
 #include "model_internal.hpp"
 #include "postgres_routine_inputs.hpp"
-
+#include "quesail/sql/compiler/dialect_semantic_traits.hpp"
 #include <charconv>
 #include <cstdint>
 
@@ -44,7 +44,7 @@ auto Lowering::output(const ModelSelect &m, OutputUse use, bool quiet) -> TableD
     }
     if (m.h2Explain) {
       charge(1);
-      auto type = catalogTypeFromText(Dialect::H2, "CHARACTER VARYING").value_or(SqlType{});
+      auto type = catalogTypeFromText(referenceEngineDialect(CoreReferenceEngine::H2), "CHARACTER VARYING").value_or(SqlType{});
       result.columns.push_back({"PLAN", ValueType::String, std::make_shared<const SqlType>(std::move(type))});
       return result;
     }
@@ -67,7 +67,7 @@ auto Lowering::output(const ModelSelect &m, OutputUse use, bool quiet) -> TableD
           if (const auto *selected = std::get_if<PgExplainFormat>(&option.value))
             format = *selected;
       const auto type = format == PgExplainFormat::Json ? "json" : format == PgExplainFormat::Xml ? "xml" : "text";
-      auto sql = catalogTypeFromText(Dialect::PostgreSQL, type).value_or(SqlType{});
+      auto sql = catalogTypeFromText(referenceEngineDialect(CoreReferenceEngine::Postgres), type).value_or(SqlType{});
       charge(1);
       result.columns.push_back({"QUERY PLAN", valueCategory(sql),
                                 std::make_shared<const SqlType>(std::move(sql))});
@@ -87,7 +87,7 @@ auto Lowering::output(const ModelSelect &m, OutputUse use, bool quiet) -> TableD
     std::unordered_set<std::string> questDbOutputNames;
     std::unordered_map<std::string, std::size_t> questDbOutputSuffixes;
     const auto addQuestDbName = [&](std::string &name, bool star, bool explicitAlias, SourceRange origin) {
-      if (c.dialect != Dialect::QuestDb || name.empty()) return;
+      if (!dialectSemanticTraits(c.dialect).isQuestDb || name.empty()) return;
       const auto key = asciiUpper(name);
       if (questDbOutputNames.insert(key).second) return;
       if (explicitAlias) {
@@ -183,11 +183,11 @@ auto Lowering::output(const ModelSelect &m, OutputUse use, bool quiet) -> TableD
             result.columns.push_back({col.name,col.type});
             if (col.bindings.size() == 1) inheritComment(col.bindings.front());
             addQuestDbName(result.columns.back().name, true, false, e.origin);
-            if ((returning || use == OutputUse::PostgresView || c.dialect == Dialect::QuestDb ||
+            if ((returning || use == OutputUse::PostgresView || dialectSemanticTraits(c.dialect).isQuestDb ||
                  isDorisGrammar(c.options.extension) ||
-                 c.dialect == Dialect::Teradata || c.options.extension == SqlExtension::Athena ||
+                 dialectSemanticTraits(c.dialect).isTeradata || c.options.extension == SqlExtension::Athena ||
                  c.options.extension == SqlExtension::SapAse ||
-                 c.options.extension == SqlExtension::Yellowbrick || (c.dialect == Dialect::SQLServer && m.tables.size() == 1)) && col.bindings.size() == 1) {
+                 c.options.extension == SqlExtension::Yellowbrick || (dialectSemanticTraits(c.dialect).isSqlServer && m.tables.size() == 1)) && col.bindings.size() == 1) {
               const auto &binding=col.bindings.front();
               const auto &definition=m.tables.at(binding.table).definition;
               if (definition && binding.column < definition->columns.size()) {
@@ -287,22 +287,22 @@ auto Lowering::output(const ModelSelect &m, OutputUse use, bool quiet) -> TableD
         if (name.empty() && (e.kind == ExprKind::Name || e.kind == ExprKind::PostgresCompositeField ||
                             e.kind == ExprKind::TrinoRowField)) {
           name = e.name.back();
-          if (c.dialect == Dialect::SQLite && e.binding && e.binding->scope == m.id) {
+          if (dialectSemanticTraits(c.dialect).isSqlite && e.binding && e.binding->scope == m.id) {
             const auto &table = m.tables.at(e.binding->table);
             if (table.sqliteJsonWalk) name = table.definition->columns.at(e.binding->column).name;
           }
         }
-        if (name.empty() && activeProfile() == DialectProfile{Dialect::PostgreSQL})
+        if (name.empty() && isExactReferenceEngine(activeProfile(), CoreReferenceEngine::Postgres))
           name = postgresOutputLabel(m, e, c.options.postgresAtLeast(14));
         if (name.empty() && e.kind == ExprKind::OracleSequenceValue) name = e.value;
         if (name.empty() && e.kind == ExprKind::VitessSequenceValue) name = "nextval";
         if (name.empty() && e.kind == ExprKind::PostgresSubstring) name = "substring";
-        if (name.empty() && e.kind == ExprKind::SqlTrim && c.dialect == Dialect::PostgreSQL &&
+        if (name.empty() && e.kind == ExprKind::SqlTrim && dialectSemanticTraits(c.dialect).isPostgres &&
             c.options.extension == SqlExtension::None)
           name = e.value == "LEADING" ? "ltrim" : e.value == "TRAILING" ? "rtrim" : "btrim";
         if (name.empty() && e.kind == ExprKind::MergeAction && m.postgresReturning)
           name = "merge_action";
-        if (name.empty() && c.dialect == Dialect::PostgreSQL && e.kind == ExprKind::Call && !e.name.empty())
+        if (name.empty() && dialectSemanticTraits(c.dialect).isPostgres && e.kind == ExprKind::Call && !e.name.empty())
           name = e.name.back();
         if (name.empty())
           result.complete = false;
@@ -318,27 +318,27 @@ auto Lowering::output(const ModelSelect &m, OutputUse use, bool quiet) -> TableD
           sqlType = postgresViewFieldType(m, e, c.options.postgresAtLeast(10));
         // ScriptContext needs declared widths before the final type pass, e.g.
         // when a SELECT INTO reads a projection through one or more CTEs.
-        const bool tsql = c.dialect == Dialect::SQLServer && c.options.extension == SqlExtension::None;
+        const bool tsql = dialectSemanticTraits(activeProfile()).isNativeSqlServer;
         if (!sqlType && tsql && e.castType) {
           auto cast = resolveDeclaredType(*e.castType, activeProfile(), TypeUse::Cast);
           if (cast.error.empty()) sqlType = std::make_shared<const SqlType>(std::move(cast.type));
         }
-        if (!sqlType && (c.dialect == Dialect::Teradata || c.dialect == Dialect::QuestDb ||
+        if (!sqlType && (dialectSemanticTraits(c.dialect).isTeradata || dialectSemanticTraits(c.dialect).isQuestDb ||
                          (tsql && e.kind == ExprKind::Name)) &&
             e.binding && e.binding->scope == m.id && e.binding->table < m.tables.size()) {
           const auto &table = m.tables.at(e.binding->table);
           if (table.definition && e.binding->column < table.definition->columns.size())
             sqlType = table.definition->columns[e.binding->column].sqlType;
         }
-        if (c.dialect == Dialect::SQLServer && c.options.sqlServerResultAnalysis == SqlServerResultAnalysis::Batch &&
+        if (dialectSemanticTraits(c.dialect).isSqlServer && c.options.sqlServerResultAnalysis == SqlServerResultAnalysis::Batch &&
             e.kind == ExprKind::Null) {
-          auto type = catalogTypeFromText(Dialect::SQLServer, "int").value_or(SqlType{});
+          auto type = catalogTypeFromText(referenceEngineDialect(CoreReferenceEngine::SqlServer), "int").value_or(SqlType{});
           type.nullability = Nullability::Nullable;
           sqlType = std::make_shared<const SqlType>(std::move(type));
         }
-        if (!sqlType && (c.dialect == Dialect::Trino || c.dialect == Dialect::GoogleSql ||
+        if (!sqlType && (dialectSemanticTraits(c.dialect).isTrino || dialectSemanticTraits(c.dialect).isGoogleSql ||
                          c.options.extension == SqlExtension::Redshift ||
-                         c.dialect == Dialect::SparkSql || c.options.extension == SqlExtension::SapAse ||
+                         dialectSemanticTraits(c.dialect).isSparkSql || c.options.extension == SqlExtension::SapAse ||
                          c.options.extension == SqlExtension::Yellowbrick)) {
           auto type = earlyRowSourceType(m, p.expression);
           if (type.arrayDimensions || type.structured ||
@@ -365,7 +365,7 @@ void Lowering::refreshDerivedTableDefinition(QueryId root) {
     auto &query = c.model.queries[root - 1];
     if (!query.derivedTableDefinition || !query.source || query.source > c.model.queries.size()) return;
     const auto &source = c.model.queries[query.source - 1];
-    const bool pgView = activeProfile() == DialectProfile{Dialect::PostgreSQL} &&
+    const bool pgView = isExactReferenceEngine(activeProfile(), CoreReferenceEngine::Postgres) &&
         query.ddl && (query.ddl->object == ObjectKind::View || query.ddl->object == ObjectKind::MaterializedView);
     const auto &descriptor = pgView && source.setOperation && source.setOperation->recursive
         ? c.model.queries.at(source.setOperation->left - 1) : source;
@@ -387,7 +387,7 @@ auto Lowering::lookup(const Frame &frame, const ModelExpression &e) const -> Loo
     const auto &m = *frame.query;
     const bool qualified = e.name.size() > 1;
     const std::vector<std::string> prefix(e.name.begin(), e.name.end() - 1);
-    const auto sqliteName = c.dialect == Dialect::SQLite ? asciiUpper(e.name.back()) : std::string{};
+    const auto sqliteName = dialectSemanticTraits(c.dialect).isSqlite ? asciiUpper(e.name.back()) : std::string{};
     const bool rowid = sqliteName == "ROWID" || sqliteName == "_ROWID_" || sqliteName == "OID";
     if (!qualified && frame.shape) {
       result.complete = frame.shape->complete;
@@ -422,7 +422,7 @@ auto Lowering::lookup(const Frame &frame, const ModelExpression &e) const -> Loo
         continue;
       // PostgreSQL resolves the relation name before looking up the field.
       // SQLite and MySQL can instead match the table/column pair.
-      if (qualified && result.qualifier && prefix.size() == 1 && c.dialect == Dialect::PostgreSQL &&
+      if (qualified && result.qualifier && prefix.size() == 1 && dialectSemanticTraits(c.dialect).isPostgres &&
           !detail::baseTableOwner(c.dialect, c.options.extension, t).empty())
         result.ambiguousQualifier = true;
       if (qualified && prefix.size() == 1) {
@@ -728,7 +728,7 @@ auto Lowering::bindStructuredColumnPath(const Frame &frame, ModelExpression &exp
 void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visible,
                 const Frames &outer, std::shared_ptr<const Shape> shape, bool returningColumn,
                 DorisPath *doris) {
-    if (c.dialect == Dialect::CouchbaseSql) {
+    if (dialectSemanticTraits(c.dialect).isCouchbaseSql) {
       bindCouchbaseName(m, e, visible, outer);
       return;
     }
@@ -755,7 +755,7 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
       e.routineVolatility = FunctionVolatility::Stable;
       return;
     }
-    if (c.dialect == Dialect::IoTDbTree) {
+    if (dialectSemanticTraits(c.dialect).isIoTDbTree) {
       // IoTDB aligns device paths independently; incomplete schema or an
       // absent measurement produces no matches, rather than an unknown-column error.
       if (e.kind != ExprKind::Name || e.name.size() != 1 || visible.size() != 1) return;
@@ -809,9 +809,9 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
     Frames frames = outer;
     frames.push_back({&m, visible, shape});
     const bool qualified = e.name.size() > 1, star = e.kind == ExprKind::Star;
-    const auto versionColumn = c.dialect == Dialect::Oracle && !star
+    const auto versionColumn = dialectSemanticTraits(c.dialect).isOracle && !star
         ? oracleVersionColumnType(e.name.back()) : std::optional<SqlType>{};
-    const bool oracleImplicit = c.dialect == Dialect::Oracle && !star && !local &&
+    const bool oracleImplicit = dialectSemanticTraits(c.dialect).isOracle && !star && !local &&
         (e.nameQuoted.empty() || !e.nameQuoted.back()) &&
         (m.kind == StatementKind::Select || m.kind == StatementKind::Update || m.kind == StatementKind::Delete);
     const bool returningRowid = returningColumn && e.name.back() == "ROWID";
@@ -820,7 +820,7 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
         ? std::vector<std::string>(e.name.begin(), e.name.end() - 1) : std::vector<std::string>{};
     bool sqliteQualifierFound = false;
     for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
-      if (c.dialect == Dialect::GoogleSql && e.name.size() <= 2) {
+      if (dialectSemanticTraits(c.dialect).isGoogleSql && e.name.size() <= 2) {
         const auto source = std::find_if(it->visible.begin(), it->visible.end(), [&](const auto index) {
           const auto &table = it->query->tables[index];
           const bool valueTable = table.googleSqlUnnest ||
@@ -998,7 +998,7 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
           // determines whether a column shadows it.
           const auto exact = [&](const auto &candidate) {
             return candidate.symbol == local &&
-                   (c.dialect == Dialect::SqlAnywhere ||
+                   (dialectSemanticTraits(c.dialect).isSqlAnywhere ||
                     (candidate.name == e.name && candidate.preserveUnresolvedSpelling));
           };
           if (std::any_of(m.context.localSymbols().begin(), m.context.localSymbols().end(), exact)) {
@@ -1029,7 +1029,7 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
       // SQLite applies USING/NATURAL to a shared short qualifier too.
       // Use the join's actual output (including right/full join semantics)
       // only when this qualifier names the entire visible input.
-      if (c.dialect == Dialect::SQLite && e.name.size() == 2 && found.bindings.size() > 1 &&
+      if (dialectSemanticTraits(c.dialect).isSqlite && e.name.size() == 2 && found.bindings.size() > 1 &&
           it->shape && it->shape->complete &&
           std::all_of(it->visible.begin(), it->visible.end(), [&](auto index) {
             return relationEquals(e.name.front(), it->query->scope.tables.at(index).name);
@@ -1078,7 +1078,7 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
         // SQLite looks up the qualifier and column as a pair. Even if the
         // alias exists here, the matching column may be in an outer SELECT.
         // Incomplete metadata and ambiguous matches have already stopped us.
-        if (c.dialect == Dialect::SQLite && e.name.size() == 2) {
+        if (dialectSemanticTraits(c.dialect).isSqlite && e.name.size() == 2) {
           sqliteQualifierFound = true;
           continue;
         }
@@ -1131,10 +1131,10 @@ auto Lowering::namedActualsMatch(const RoutineDefinition &routine,
       if (!named[i].empty()) {
         const auto parameter = std::find_if(formals.begin(), formals.end(), [&](const auto &formal) {
           return formal.name == named[i] || (c.options.extension == SqlExtension::DuckDb &&
-                 asciiUpper(formal.name) == asciiUpper(named[i])) || (c.dialect == Dialect::SQLServer && catalog &&
+                 asciiUpper(formal.name) == asciiUpper(named[i])) || (dialectSemanticTraits(c.dialect).isSqlServer && catalog &&
                                              catalog->columnNameEquals(formal.name, named[i]));
         });
-        if (parameter == formals.end() || (parameter->variadic && c.dialect == Dialect::PostgreSQL))
+        if (parameter == formals.end() || (parameter->variadic && dialectSemanticTraits(c.dialect).isPostgres))
           return false;
         position = std::size_t(parameter - formals.begin());
       }
@@ -1328,7 +1328,7 @@ auto Lowering::validateRoutine(const std::vector<std::string> &name,
     // The native JSON productions take precedence over unqualified stored
     // functions. A complete routine catalog need not list server built-ins.
     if (!procedure && !rowSource && call && name.size() == 1 &&
-        (c.dialect == Dialect::MySQL || c.dialect == Dialect::MariaDB) &&
+        dialectSemanticTraits(c.dialect).isMySqlOrMariaDb &&
         (call->nameQuoted.empty() || !call->nameQuoted.front())) {
       const auto spelling = asciiUpper(name.front());
       if (mySqlJsonFunction(activeProfile(), spelling) || mySqlJsonAggregate(activeProfile(), spelling) ||
@@ -1339,7 +1339,7 @@ auto Lowering::validateRoutine(const std::vector<std::string> &name,
     }
     // An unqualified PostgreSQL keyword expression cannot be shadowed
     // by a routine with the same name. Quoted and qualified calls can.
-    if (!procedure && call && c.dialect == Dialect::PostgreSQL && c.options.extension == SqlExtension::None &&
+    if (!procedure && call && dialectSemanticTraits(activeProfile()).isNativePostgres &&
         name.size() == 1 && (call->nameQuoted.empty() || !call->nameQuoted.front())) {
       const auto keyword = asciiUpper(name.front());
       if (keyword == "NULLIF" || keyword == "COALESCE" || extremumName(keyword)) return ValueType::Unknown;
@@ -1381,7 +1381,7 @@ auto Lowering::validateRoutine(const std::vector<std::string> &name,
                                         *sqlServerSignature);
     };
     auto merge = [&](const RoutineDefinition &routine) {
-      if (c.dialect == Dialect::SQLServer && owner) {
+      if (dialectSemanticTraits(c.dialect).isSqlServer && owner) {
         matchedMultiple |= bool(sqlServerSignature);
         sqlServerSignature = &routine;
       }
@@ -1435,7 +1435,7 @@ auto Lowering::validateRoutine(const std::vector<std::string> &name,
                                               : "argument count does not match the DuckDB macro signature");
           return result;
         }
-    if (c.dialect == Dialect::Oracle) {
+    if (dialectSemanticTraits(c.dialect).isOracle) {
       for (const auto &routine : names.routines) {
         if (!oracleLocalRoutineMatches(routine, name)) continue;
         localName = true;
@@ -1476,7 +1476,7 @@ auto Lowering::validateRoutine(const std::vector<std::string> &name,
     }
     for (const auto &routine : names.routines) {
       if (routine.proceduralScope || name.empty() || name.size() > 3 ||
-          (c.dialect == Dialect::Db2 && name.size() == 1) ||
+          (dialectSemanticTraits(c.dialect).isDb2 && name.size() == 1) ||
           (routine.procedure != procedure && !scalarModule(routine)))
         continue;
       const auto database = name.size() == 3 ? name[0] : names.database;
@@ -1524,7 +1524,7 @@ auto Lowering::validateRoutine(const std::vector<std::string> &name,
       if (procedure || !call || c.options.extension == SqlExtension::None) return {};
       const auto builtin = builtinOperator(activeProfile(), name, call->nameQuoted, arguments);
       if (!builtin || builtin->nativeProfile == SqlExtension::None) return {};
-      if (c.dialect != Dialect::PostgreSQL || !builtin->nativeResult) return builtin->fixedResult;
+      if (!dialectSemanticTraits(c.dialect).isPostgres || !builtin->nativeResult) return builtin->fixedResult;
       const bool catalogFirst = name.size() == 2 || postgresCatalogOperatorsFirst(names);
       if (catalogFirst &&
           arguments >= builtin->minArguments && arguments <= builtin->maxArguments) {
@@ -1575,14 +1575,14 @@ auto Lowering::validateRoutine(const std::vector<std::string> &name,
     // (e.g. one-argument aggregate max versus multi-argument scalar max).
     // Other dialects also need argument type resolution; do not guess from
     // counts alone there and hide an ambiguous aggregate/scalar category.
-    const bool fixedSqlite=names.dialect==Dialect::SQLite &&
+    const bool fixedSqlite=dialectSemanticTraits(names.dialect).isSqlite &&
       std::any_of(candidates.begin(),candidates.end(),[&](const auto &candidate){
         return !candidate.variadic && arguments>=candidate.minArguments && arguments<=candidate.maxArguments;
       });
     // A fixed zero-argument pg_catalog window function wins over a
     // variadic signature from that same schema (e.g. RANK's hypothetical
     // aggregate overload). There are no argument types to disambiguate.
-    const bool pgFixedWindow=names.dialect==Dialect::PostgreSQL && !arguments &&
+    const bool pgFixedWindow=dialectSemanticTraits(names.dialect).isPostgres && !arguments &&
       std::any_of(candidates.begin(),candidates.end(),[](const auto &candidate) {
         return candidate.schema=="pg_catalog" && !candidate.variadic &&
                !candidate.maxArguments && candidate.kind==RoutineKind::Window;
@@ -1602,7 +1602,7 @@ auto Lowering::validateRoutine(const std::vector<std::string> &name,
     if (const auto builtin = postgresBuiltin()) return *builtin;
     // A visible overload is not proof that another schema on a script
     // search path cannot supply the missing arity or named arguments.
-    if (names.dialect == Dialect::PostgreSQL && name.size() == 1 &&
+    if (dialectSemanticTraits(names.dialect).isPostgres && name.size() == 1 &&
         (names.postgresSearchPath || names.postgresSearchPathUnknown) &&
         !catalog->routineLookupComplete(names, name, procedure))
       return ValueType::Unknown;
@@ -1639,7 +1639,7 @@ auto Lowering::bindAlias(ModelSelect &m, ModelExpression &expression,
       }
     }
     const std::vector<std::string> *implicit = nullptr;
-    if (activeProfile() == DialectProfile{Dialect::PostgreSQL}) {
+    if (isExactReferenceEngine(activeProfile(), CoreReferenceEngine::Postgres)) {
       auto [it, inserted] = postgresTargetLabels.try_emplace(m.id);
       if (inserted)
         it->second = postgresExpressionLabels(m, c.options.postgresAtLeast(14), [&] { checkStop(c); });
@@ -1760,7 +1760,7 @@ void Lowering::bindOracleMacroOperands(ModelSelect &query, const ModelExpression
 
 auto Lowering::bindSqliteBooleanName(ModelSelect &m, ModelExpression &e, const Visible &visible,
                              const Frames &outer, const std::shared_ptr<const Shape> &shape) -> bool {
-    if (c.dialect != Dialect::SQLite || e.kind != ExprKind::Boolean)
+    if (!dialectSemanticTraits(c.dialect).isSqlite || e.kind != ExprKind::Boolean)
       return false;
     if (e.extraOrEmpty().unresolvedBooleanName)
       e.extraMut().unresolvedBooleanName = false;
@@ -2154,15 +2154,15 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
           arity=m.expressions[e.operands.front()].operands.size();
         if (e.kind == ExprKind::CubridCollection) continue;
         const bool valueTable = c.model.queries.at(e.query - 1).googleSqlValueTable != nullptr;
-        if (c.dialect != Dialect::CouchbaseSql && e.kind != ExprKind::Exists &&
+        if (!dialectSemanticTraits(c.dialect).isCouchbaseSql && e.kind != ExprKind::Exists &&
             (valueTable ? arity != 1 : result.arityKnown && result.columns.size() != arity))
           c.report(DiagnosticCode::InvalidQueryShape,e.origin,e.kind==ExprKind::ArrayConstructor?
                    "ARRAY subquery must return one column":"scalar/IN subquery must return one column");
-        if (e.kind == ExprKind::Subquery && activeProfile() == DialectProfile{Dialect::PostgreSQL} &&
+        if (e.kind == ExprKind::Subquery && isExactReferenceEngine(activeProfile(), CoreReferenceEngine::Postgres) &&
             result.arityKnown && result.columns.size() == 1 && !result.columns.front().name.empty())
           m.postgresScalarLabels.emplace(e.query, result.columns.front().name);
         if (!valueTable && result.columns.size() == 1) {
-          if (e.kind == ExprKind::Subquery && c.dialect != Dialect::CouchbaseSql) e.type = result.columns[0].type;
+          if (e.kind == ExprKind::Subquery && !dialectSemanticTraits(c.dialect).isCouchbaseSql) e.type = result.columns[0].type;
           if (postgresTypes && (e.kind == ExprKind::Subquery || e.kind == ExprKind::ArrayConstructor))
             bindPostgresCompositeType(e, result.columns[0].sqlType.get(), e.kind == ExprKind::ArrayConstructor);
         }
@@ -2227,10 +2227,10 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
         } else {
           e.type = validateRoutine(e.name, e.argumentCount(), false, e.origin, &e, namedActuals(m, e.operands),
                                    false, &m, rowSourceCall && id == root,
-                                   c.dialect == Dialect::Oracle ? &macroFormals : nullptr);
+                                   dialectSemanticTraits(c.dialect).isOracle ? &macroFormals : nullptr);
         }
         if (e.sqlServerOrEmpty().jsonClause && e.castType)
-          e.type = valueCategory(resolveDeclaredType(*e.castType, Dialect::SQLServer, TypeUse::Cast).type);
+          e.type = valueCategory(resolveDeclaredType(*e.castType, referenceEngineDialect(CoreReferenceEngine::SqlServer), TypeUse::Cast).type);
         if (macroFormals) bindOracleMacroOperands(m, e, *macroFormals, ctes);
       }
       // VACUUM's own expression scope has no source tables. Preserve SQLite's

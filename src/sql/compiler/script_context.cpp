@@ -1,4 +1,5 @@
 #include "script_context_internal.hpp"
+#include "quesail/sql/compiler/dialect_script_traits.hpp"
 
 namespace quesail::sql::compiler {
 namespace script_context_detail {
@@ -40,10 +41,10 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
   d->base = base;
   d->names = std::move(names);
   d->names.dialect = dialect;
-  if (dialect == Dialect::MySQL)
+  if (dialectScriptTraits(dialect).isMySql)
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
       d->mysqlTemporaryLayers = parent->d->mysqlTemporaryLayers;
-  if (dialect == Dialect::SqlAnywhere) {
+  if (dialectScriptTraits(dialect).isSqlAnywhere) {
     for (const auto &symbol : d->names.localSymbols())
       d->sqlAnywhereVariableId = std::max(d->sqlAnywhereVariableId, symbol.symbol);
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base); parent && parent->d->dialect == dialect) {
@@ -54,26 +55,26 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
       d->sqlAnywhereLimitNonKeyword = parent->d->sqlAnywhereLimitNonKeyword;
     }
   }
-  if (d->names.separateMySqlSchema || d->names.olapCatalogs || dialect == Dialect::Cassandra)
+  if (d->names.separateMySqlSchema || d->names.olapCatalogs || dialectScriptTraits(dialect).isCassandra)
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base); parent && parent->d->dialect == dialect) {
       d->selectedSchema = parent->d->selectedSchema;
       if (d->names.olapCatalogs) d->olapCatalog = parent->d->olapCatalog;
     }
-  if (dialect == Dialect::Drill)
+  if (dialectScriptTraits(dialect).isDrill)
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base); parent && parent->d->dialect == dialect)
       d->drillQuotingState = parent->d->drillQuotingState;
-  if (dialect == Dialect::SQLServer)
+  if (dialectScriptTraits(dialect).isSqlServer)
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base)) {
       d->synapseMultiColumnDistribution = parent->d->synapseMultiColumnDistribution;
       d->babelfishEstimatedPlan = parent->d->babelfishEstimatedPlan;
     }
-  if (dialect == Dialect::TiDB)
+  if (dialectScriptTraits(dialect).isTiDb)
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
       d->names.tiDbReadContext = parent->namesAtStatement({}).tiDbReadContext;
-  if (dialect == Dialect::Db2)
+  if (dialectScriptTraits(dialect).isDb2)
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
       d->names = parent->namesAtStatement(std::move(d->names));
-  if (dialect == Dialect::PostgreSQL) {
+  if (dialectScriptTraits(dialect).isPostgres) {
     d->pgDefaultRoutinePolicy = d->names.postgresRoutineNamePolicy;
     d->ivoryDefaultMode = d->names.ivorySqlMode;
     d->edbDefaults = d->names.edbCompatibility;
@@ -103,16 +104,15 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
     d->edbSession = d->edbEffective = d->names.edbCompatibility;
     d->redshiftSession = d->redshiftEffective = d->names.redshiftSuperSettings;
   }
-  d->names.sqlServerTablesComplete = dialect == Dialect::SQLServer;
-  d->insensitive = dialect != Dialect::CouchbaseSql &&
-      dialect != Dialect::Cassandra && dialect != Dialect::Druid && dialect != Dialect::Pinot &&
-      dialect != Dialect::KsqlDb && dialect != Dialect::Netezza &&
-      (dialect == Dialect::SQLite || caseInsensitiveIdentifiers(dialect) ||
-       (base ? base->relationNameEquals("A", "a") : dialect == Dialect::SQLServer));
-  if (!base && dialect == Dialect::SQLServer && d->names.sqlServerQueryCaseSensitive)
+  d->names.sqlServerTablesComplete = dialectScriptTraits(dialect).isSqlServer;
+  const auto dt = dialectScriptTraits(dialect);
+  d->insensitive = !dt.forcesCaseSensitiveIdentifiers &&
+      (dt.isSqlite || caseInsensitiveIdentifiers(dialect) ||
+       (base ? base->relationNameEquals("A", "a") : dt.isSqlServer));
+  if (!base && dialectScriptTraits(dialect).isSqlServer && d->names.sqlServerQueryCaseSensitive)
     d->insensitive = !*d->names.sqlServerQueryCaseSensitive;
   if (d->names.fabricWarehouseCaseSensitive) d->insensitive = !*d->names.fabricWarehouseCaseSensitive;
-  if (dialect == Dialect::SqlAnywhere && !d->sqlAnywhereVariables.empty()) d->rebuildSqlAnywhereScope();
+  if (dialectScriptTraits(dialect).isSqlAnywhere && !d->sqlAnywhereVariables.empty()) d->rebuildSqlAnywhereScope();
 }
 ScriptContext::~ScriptContext() = default;
 void ScriptContext::endPinotRequest() { d->names.pinotRequestOptions.reset(); }
@@ -163,9 +163,9 @@ void ScriptContext::invalidate() {
   d->oracleTablespaces.clear();
   d->names.tiDbReadContext = TiDbReadContext::Current;
   d->names.cockroachTransactionTimestamp.reset();
-  if (d->dialect == Dialect::PostgreSQL && (d->pgSessionPath.entries || d->pgSessionPath.unknown))
+  if (dialectScriptTraits(d->dialect).isPostgres && (d->pgSessionPath.entries || d->pgSessionPath.unknown))
     d->pgSessionPath = d->pgEffectivePath = {{}, true};
-  if (d->dialect == Dialect::Db2) {
+  if (dialectScriptTraits(d->dialect).isDb2) {
     d->names.schema.clear();
     d->names.db2iLibraryLookup = false;
     d->names.db2SchemaUnknown = true;
@@ -202,33 +202,33 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
   }
   if (d->selectedSchema) {
     result.schema = *d->selectedSchema;
-    if (d->dialect == Dialect::MySQL && !result.separateMySqlSchema) result.database = *d->selectedSchema;
+    if (dialectScriptTraits(d->dialect).isMySql && !result.separateMySqlSchema) result.database = *d->selectedSchema;
   }
-  if (d->dialect == Dialect::Informix &&
+  if (dialectScriptTraits(d->dialect).isInformix &&
       d->names.informixDatabaseScope != InformixDatabaseScope::Inherited) {
     result.database = d->names.database;
     result.informixDatabaseScope = d->names.informixDatabaseScope;
   }
-  if (d->dialect == Dialect::Derby && d->selectedSchema)
+  if (dialectScriptTraits(d->dialect).isDerby && d->selectedSchema)
     result.derbySchemaUnknown = d->selectedSchema->empty();
   if (d->vitessTarget) {
     result.vitessTarget = d->vitessTarget;
     result.database = result.schema = d->vitessTarget->keyspace;
   }
   if (d->drillPlugin) result.database = *d->drillPlugin;
-  if (d->dialect == Dialect::Pinot) result.pinotRequestOptions = d->names.pinotRequestOptions;
-  if (d->dialect == Dialect::SqlAnywhere) {
+  if (dialectScriptTraits(d->dialect).isPinot) result.pinotRequestOptions = d->names.pinotRequestOptions;
+  if (dialectScriptTraits(d->dialect).isSqlAnywhere) {
     result.localScope = d->sqlAnywhereVariableScope ? d->sqlAnywhereVariableScope : d->names.localScope;
     result.locals = result.localScope ? std::vector<ExternalSymbol>{} : d->names.locals;
     result.localPolicy = LocalNamePolicy::PreferColumns;
   }
   if (d->trinoCatalog) result.database = *d->trinoCatalog;
   if (d->trinoSchema) result.schema = *d->trinoSchema;
-  if (d->dialect == Dialect::Trino) result.trinoRoutinePath = d->names.trinoRoutinePath;
+  if (dialectScriptTraits(d->dialect).isTrino) result.trinoRoutinePath = d->names.trinoRoutinePath;
   if (d->names.damengIdentityInsert) result.damengIdentityInsert = d->names.damengIdentityInsert;
   if (d->oracleGroupByPosition) result.oracleGroupByPositionEnabled = *d->oracleGroupByPosition;
-  if (d->dialect == Dialect::TiDB) result.tiDbReadContext = d->names.tiDbReadContext;
-  if (d->dialect == Dialect::PostgreSQL) {
+  if (dialectScriptTraits(d->dialect).isTiDb) result.tiDbReadContext = d->names.tiDbReadContext;
+  if (dialectScriptTraits(d->dialect).isPostgres) {
     result.cockroachTransactionTimestamp = d->names.cockroachTransactionTimestamp;
     result.postgresRoutineNamePolicy = d->pgEffectiveRoutinePolicy;
     result.polarSkipPartitionValidation = d->polarEffectiveSkipPartitionValidation;
@@ -264,7 +264,7 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
       }
     }
   }
-  if (d->dialect == Dialect::Db2) {
+  if (dialectScriptTraits(d->dialect).isDb2) {
     result.schema = d->names.schema;
     result.db2iLibraryLookup = d->names.db2iLibraryLookup;
     result.db2SchemaUnknown = d->names.db2SchemaUnknown;
@@ -272,11 +272,11 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
     result.db2LockTimeoutSeconds = d->names.db2LockTimeoutSeconds;
     result.db2RoutinePath = d->names.db2RoutinePath;
   }
-  if (d->dialect == Dialect::Firebird) {
+  if (dialectScriptTraits(d->dialect).isFirebird) {
     result.firebirdDecFloat = d->names.firebirdDecFloat;
     result.firebirdTimeZone = d->names.firebirdTimeZone;
   }
-  if (d->dialect == Dialect::SQLServer) {
+  if (dialectScriptTraits(d->dialect).isSqlServer) {
     result.sqlServerTables = d->names.sqlServerTables;
     result.sqlServerTablesComplete = d->names.sqlServerTablesComplete;
     result.sqlServerScalars = d->names.sqlServerScalars;
@@ -285,7 +285,7 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
   return result;
 }
 void ScriptContext::applyLanguageOptions(LanguageOptions &options) const {
-  if (d->dialect == Dialect::Drill && d->drillQuotingState) {
+  if (dialectScriptTraits(d->dialect).isDrill && d->drillQuotingState) {
     const auto &changes = *d->drillQuotingState;
     if (changes.system) options.drillQuotingState.apply(*changes.system);
     if (changes.session) options.drillQuotingState.apply(*changes.session);
@@ -379,13 +379,13 @@ bool ScriptContext::current() const {
       !d->cqlKeyspaces.empty() || !d->couchbaseScopes.empty() || !d->dorisPolicies.empty();
 }
 std::vector<std::string> ScriptContext::sqlServerRelationPath(const NameResolutionContext &ctx) const {
-  if (d->dialect != Dialect::SQLServer || !d->baseCurrent()) return {};
+  if (!dialectScriptTraits(d->dialect).isSqlServer || !d->baseCurrent()) return {};
   return d->base->sqlServerRelationPath(ctx);
 }
 
 std::vector<std::string> ScriptContext::sqlServerOwners(
     const NameResolutionContext &ctx, const std::vector<std::string> &name, bool overlayOnly) const {
-  if (d->dialect != Dialect::SQLServer || name.size() != 1 || name.front().empty() ||
+  if (!dialectScriptTraits(d->dialect).isSqlServer || name.size() != 1 || name.front().empty() ||
       name.front().front() == '#' || name.front().front() == '@' ||
       (overlayOnly && d->relations.empty())) return {};
   auto owners = sqlServerRelationPath(ctx);
@@ -417,10 +417,10 @@ bool ScriptContext::relationNameEquals(std::string_view a,
 bool ScriptContext::columnNameEquals(std::string_view a,
                                      std::string_view b) const {
   if (d->names.fabricWarehouseCaseSensitive) return relationNameEquals(a, b);
-  if (d->base && d->dialect != Dialect::SQLite)
+  if (d->base && !dialectScriptTraits(d->dialect).isSqlite)
     return d->base->columnNameEquals(a, b);
-  if (d->dialect == Dialect::SQLServer) return relationNameEquals(a, b);
-  return mysql(d->dialect) || d->dialect == Dialect::SQLite
+  if (dialectScriptTraits(d->dialect).isSqlServer) return relationNameEquals(a, b);
+  return mysql(d->dialect) || dialectScriptTraits(d->dialect).isSqlite
              ? fold(std::string(a)) == fold(std::string(b))
              : a == b;
 }
@@ -449,7 +449,7 @@ ScriptContext::findTable(const NameResolutionContext &ctx,
   if (!informixCatalogVisible(ctx)) return {};
   if (ctx.olapCatalogs && ctx.separateMySqlSchema && ctx.schema.empty() && name.size() == 1)
     return {};
-  if (d->dialect == Dialect::IoTDbTree) {
+  if (dialectScriptTraits(d->dialect).isIoTDbTree) {
     if (name.empty()) return {};
     if (const auto found = d->iotDbDevices.find(name); found != d->iotDbDevices.end()) {
       TableDefinition device;
@@ -474,9 +474,9 @@ ScriptContext::findTable(const NameResolutionContext &ctx,
   if (const auto owners = sqlServerOwners(ctx, name); !owners.empty())
     return sqlServerPathRelation(ctx, name.front(), owners).first;
   if ((ctx.db2SchemaUnknown || ctx.derbySchemaUnknown) && name.size() == 1) return {};
-  if (d->dialect == Dialect::PostgreSQL && name.size() == 1 && (ctx.postgresSearchPath || ctx.postgresSearchPathUnknown))
+  if (dialectScriptTraits(d->dialect).isPostgres && name.size() == 1 && (ctx.postgresSearchPath || ctx.postgresSearchPathUnknown))
     return postgresPathRelation(ctx, name.front()).first;
-  if (d->dialect == Dialect::Oracle &&
+  if (dialectScriptTraits(d->dialect).isOracle &&
       name == std::vector<std::string>{"SYS", "DUAL"}) {
     TableDefinition table;
     table.database = ctx.database;
@@ -496,7 +496,7 @@ ScriptContext::findTable(const NameResolutionContext &ctx,
     auto found = base ? base->findTable(ctx, name) : std::nullopt;
     return local && found && found->sessionTemporary ? std::nullopt : found;
   }
-  if (d->dialect == Dialect::Pinot) {
+  if (dialectScriptTraits(d->dialect).isPinot) {
     if (const auto physical = d->pinotPhysicalState(key)) {
       if (*physical == State::Absent) return {};
       if (const auto found = d->relations.find(key);
@@ -528,7 +528,7 @@ ScriptContext::findTable(const NameResolutionContext &ctx,
 bool ScriptContext::mayListOracleMembers(std::string_view qualifier) const {
   // Script-local packages, routines and sequences are not in the inherited
   // index. Keep the full lookup whenever the script could add candidates.
-  if (d->dialect != Dialect::Oracle || !d->objects.empty() || !d->routines.empty() ||
+  if (!dialectScriptTraits(d->dialect).isOracle || !d->objects.empty() || !d->routines.empty() ||
       !d->packages.empty() || !d->baseCurrent()) return true;
   return d->base->mayListOracleMembers(qualifier);
 }
@@ -538,7 +538,7 @@ void ScriptContext::visitCachedColumnNames(const NameResolutionContext &ctx,
                                            const std::function<bool(std::string)> &visit) const {
   // A DROP, unresolved ALTER or local declaration is a shadow even when
   // findTable returned no definition. Do not resurrect old column names.
-  const bool oracle = d->dialect == Dialect::Oracle;
+  const bool oracle = dialectScriptTraits(d->dialect).isOracle;
   if ((!mysql(d->dialect) && !oracle) || !d->inherited || !d->base || name.empty() || name.size() > 2 ||
       d->relations.count(d->relationKey(ctx, name))) return;
   // A script-local synonym or owner change can redirect a seemingly
@@ -662,20 +662,20 @@ bool ScriptContext::tableLookupComplete(
   if (const auto owners = sqlServerOwners(ctx, name); !owners.empty())
     return sqlServerPathRelation(ctx, name.front(), owners).second;
   if ((ctx.db2SchemaUnknown || ctx.derbySchemaUnknown) && name.size() == 1) return false;
-  if (d->dialect == Dialect::PostgreSQL && name.size() == 1 && (ctx.postgresSearchPath || ctx.postgresSearchPathUnknown))
+  if (dialectScriptTraits(d->dialect).isPostgres && name.size() == 1 && (ctx.postgresSearchPath || ctx.postgresSearchPathUnknown))
     return postgresPathRelation(ctx, name.front()).second;
   auto key = d->relationKey(ctx, name);
   if (d->layeredRelation(key)) {
     if (const auto *local = d->scopedRelation(key, true)) {
       if (local->state != State::Absent) return local->state == State::Present;
-      if (d->dialect == Dialect::SqlAnywhere && !name.back().empty() && name.back().front() == '#') return true;
+      if (dialectScriptTraits(d->dialect).isSqlAnywhere && !name.back().empty() && name.back().front() == '#') return true;
     }
     if (const auto *permanent = d->scopedRelation(key, false))
       return permanent->state != State::Unknown;
     const auto *base = d->unscopedBaseCatalog();
     return base && base->tableLookupComplete(ctx, name);
   }
-  if (d->dialect == Dialect::Pinot && d->pinotPhysicalState(key)) return true;
+  if (dialectScriptTraits(d->dialect).isPinot && d->pinotPhysicalState(key)) return true;
   if (auto it = d->relations.find(key); it != d->relations.end())
     return it->second.state != State::Unknown;
   if (d->h2SchemaState(key) != State::Unknown || d->cqlShadowsBase(key.schema) || d->couchbaseShadowsBase(key)) return true;
@@ -740,7 +740,7 @@ ScriptContext::H2SequenceBinding ScriptContext::findH2Sequence(
     if (scope->h2SchemaState(std::get<1>(key)) != State::Unknown)
       return {{}, true};
     const auto *parent = scope->inherited ? dynamic_cast<const ScriptContext *>(scope->base) : nullptr;
-    scope = parent && parent->d->dialect == Dialect::H2 ? parent->d.get() : nullptr;
+    scope = parent && dialectScriptTraits(parent->d->dialect).isH2 ? parent->d.get() : nullptr;
   }
   return {};
 }
@@ -752,7 +752,7 @@ std::optional<bool> ScriptContext::cubridSerialPresence(
     if (const auto entry = scope->objects.find(key); entry != scope->objects.end())
       return entry->second.has_value();
     const auto *parent = scope->inherited ? dynamic_cast<const ScriptContext *>(scope->base) : nullptr;
-    scope = parent && parent->d->dialect == Dialect::Cubrid ? parent->d.get() : nullptr;
+    scope = parent && dialectScriptTraits(parent->d->dialect).isCubrid ? parent->d.get() : nullptr;
   }
   return {};
 }
@@ -794,7 +794,7 @@ void ScriptContext::Impl::rebuildSqlAnywhereScope() {
   }
   symbols.insert(symbols.end(), std::make_move_iterator(publicAliases.begin()), std::make_move_iterator(publicAliases.end()));
   sqlAnywhereVariableScope = std::make_shared<const LocalBindingScope>(
-      std::move(symbols), DialectProfile{Dialect::SqlAnywhere, SqlExtension::None}, [] {});
+      std::move(symbols), scriptReferenceProfile(ScriptRefEngine::SqlAnywhere), [] {});
 }
 std::optional<Diagnostic> ScriptContext::Impl::observeSqlAnywhereVariable(
     const ModelProgram &program, const ModelStatement &query, const ScriptContext &script) {
@@ -848,16 +848,16 @@ std::optional<Diagnostic> ScriptContext::Impl::observeSqlAnywhereVariable(
 }
 std::optional<SqlType> ScriptContext::findMariaDbSequenceType(const NameResolutionContext &ctx,
     const std::vector<std::string> &name) const {
-  if (d->dialect != Dialect::MariaDB || name.empty() || name.size() > 2) return {};
+  if (!dialectScriptTraits(d->dialect).isMariaDb || name.empty() || name.size() > 2) return {};
   const auto key = d->objectKey(CatalogObjectKind::Sequence, ctx, name, {});
   if (const auto found = d->objects.find(key); found != d->objects.end())
     return found->second && !found->second->detail.empty() ?
-        catalogTypeFromText(Dialect::MariaDB, found->second->detail) : std::nullopt;
+        catalogTypeFromText(referenceEngineDialect(CoreReferenceEngine::MariaDb), found->second->detail) : std::nullopt;
   return d->baseCurrent() ? d->base->findMariaDbSequenceType(ctx, name) : std::nullopt;
 }
 std::optional<CatalogObjectDefinition> ScriptContext::findSqlServerType(
     const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
-  if (ctx.dialect != Dialect::SQLServer || name.empty() || name.size() > 2) return {};
+  if (!dialectScriptTraits(ctx.dialect).isSqlServer || name.empty() || name.size() > 2) return {};
   const auto find = [&](const std::string &owner) -> std::optional<CatalogObjectDefinition> {
     const std::vector<std::string> qualified{owner, name.back()};
     const auto key = d->objectKey(CatalogObjectKind::Type, ctx, qualified, {});
@@ -872,7 +872,7 @@ std::optional<CatalogObjectDefinition> ScriptContext::findSqlServerType(
 }
 std::optional<CatalogObjectDefinition> ScriptContext::findPostgresType(
     const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
-  if (name.empty() || name.size() > 3 || ctx.dialect != Dialect::PostgreSQL) return {};
+  if (name.empty() || name.size() > 3 || !dialectScriptTraits(ctx.dialect).isPostgres) return {};
   const auto find = [&](const std::vector<std::string> &spelling) -> std::optional<CatalogObjectDefinition> {
     const auto key = d->objectKey(CatalogObjectKind::Type, ctx, spelling, {});
     const auto entry = d->objects.find(key);
@@ -1558,7 +1558,7 @@ std::vector<std::string> ScriptContext::matchingNamespaces(
     const NamespaceNameFilter &accept) const {
   const bool databases = kind == CatalogObjectKind::Database;
   if (!limit || (!databases && kind != CatalogObjectKind::Schema)) return {};
-  if (d->dialect != Dialect::SQLServer && !ctx.olapCatalogs && !(databases && mysql(d->dialect) && !ctx.separateMySqlSchema))
+  if (!dialectScriptTraits(d->dialect).isSqlServer && !ctx.olapCatalogs && !(databases && mysql(d->dialect) && !ctx.separateMySqlSchema))
     return CatalogSnapshot::matchingNamespaces(ctx, kind, limit, accept);
 
   std::vector<std::string> names;
@@ -1601,14 +1601,14 @@ std::vector<CatalogObjectDefinition> ScriptContext::matchingObjects(
     const CatalogObjectNameFilter &accept) const {
   if (!limit || (kind != CatalogObjectKind::Database && !informixCatalogVisible(ctx))) return {};
   const bool account = kind == CatalogObjectKind::MySqlAccount;
-  const bool postgresDatabase = d->dialect == Dialect::PostgreSQL && kind == CatalogObjectKind::Database;
+  const bool postgresDatabase = dialectScriptTraits(d->dialect).isPostgres && kind == CatalogObjectKind::Database;
   const bool global = kind == CatalogObjectKind::Role || kind == CatalogObjectKind::TableGroup ||
                       kind == CatalogObjectKind::Tablespace || account || postgresDatabase;
   // CQL index names are unique in the keyspace but disappear with their table.
   const bool tableScoped = d->objectNameScopedToTable(kind) ||
-      (kind == CatalogObjectKind::Index && d->dialect == Dialect::Cassandra);
+      (kind == CatalogObjectKind::Index && dialectScriptTraits(d->dialect).isCassandra);
   const auto ownerKey = [&](const std::string &database, const std::string &schema, const std::string &parent) {
-    if (d->dialect == Dialect::SQLServer && !parent.empty() && parent.front() == '#')
+    if (dialectScriptTraits(d->dialect).isSqlServer && !parent.empty() && parent.front() == '#')
       return d->relationKey(ctx, {database, schema, parent});
     return d->visibleOwner(d->key(relationNamespace(ctx, d->dialect, database, schema), {parent}));
   };
@@ -1626,7 +1626,7 @@ std::vector<CatalogObjectDefinition> ScriptContext::matchingObjects(
     if (!accept || accept(object->database, object->schema, object->name, object->parent))
       out.push_back(*object);
   }
-  if (d->dialect == Dialect::Cassandra && kind == CatalogObjectKind::Schema)
+  if (dialectScriptTraits(d->dialect).isCassandra && kind == CatalogObjectKind::Schema)
     for (const auto &[name, state] : d->cqlKeyspaces) {
       if (out.size() == limit) return out;
       if (state != State::Absent && (!accept || accept(ctx.database, {}, name, {})))
@@ -1649,7 +1649,7 @@ std::vector<CatalogObjectDefinition> ScriptContext::matchingObjects(
                            const std::string &name, const std::string &parent) {
     const auto exposed = schemaBound && !schema.empty() ? d->postgresVisibleSchema(moves, database, schema) : &schema;
     if (!exposed) return false;
-    if (d->dialect == Dialect::Cassandra) {
+    if (dialectScriptTraits(d->dialect).isCassandra) {
       if (kind == CatalogObjectKind::Schema ? d->cqlKeyspaces.count(name) != 0 : d->cqlShadowsBase(*exposed))
         return false;
     }
@@ -1712,7 +1712,7 @@ std::vector<std::string> ScriptContext::listDorisIndexPolicies(InspectionKind ki
 // transaction on the current database. Store only names and dependencies,
 // never the property values or a pointer into the preceding compilation.
 std::optional<Diagnostic> ScriptContext::observeDorisPolicy(const ModelStatement &q, SqlExtension extension) {
-  if (d->dialect != Dialect::MySQL || !q.dorisIndexPolicy ||
+  if (!dialectScriptTraits(d->dialect).isMySql || !q.dorisIndexPolicy ||
       !q.dorisIndexPolicy->validFor(q.kind, extension))
     return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "无效的倒排索引组件操作"};
   const auto &policy = *q.dorisIndexPolicy;
@@ -1800,7 +1800,7 @@ std::vector<std::string> ScriptContext::matchingTableObjects(const NameResolutio
   const auto table = findTable(ctx, name);
   const bool index = type == CatalogObjectKind::Index;
   const bool eligible = table
-      ? table->kind == ObjectKind::Table || d->dialect == Dialect::SQLServer ||
+      ? table->kind == ObjectKind::Table || dialectScriptTraits(d->dialect).isSqlServer ||
         (table->kind == ObjectKind::MaterializedView && (d->cockroachIndexes || (d->olapIndexes && index)))
       : index && (d->cockroachIndexes || d->olapIndexes);
   const auto owner = relationNamespace(ctx, d->dialect, table ? table->database : key.database,
@@ -1897,9 +1897,9 @@ ScriptContext::matchingRelations(const NameResolutionContext &ctx,std::size_t li
     const auto exposed = d->pgSchemaOrigins.empty() ? &schema
         : d->postgresVisibleSchema(moves, database, schema);
     if (!exposed || d->cqlShadowsBase(*exposed)) return false;
-    if (d->relations.empty() && d->dialect != Dialect::CouchbaseSql && d->dialect != Dialect::H2)
+    if (d->relations.empty() && !dialectScriptTraits(d->dialect).isCouchbaseSql && !dialectScriptTraits(d->dialect).isH2)
       return !accept || accept(database, *exposed, name, kind);
-    const auto key = d->dialect == Dialect::SQLServer && !name.empty() && name.front() == '#'
+    const auto key = dialectScriptTraits(d->dialect).isSqlServer && !name.empty() && name.front() == '#'
         ? d->relationKey(ctx, {database, *exposed, name})
         : d->key(relationNamespace(ctx, d->dialect, database, *exposed), {name});
     if (d->relations.count(key) || d->couchbaseShadowsBase(key) ||
@@ -1945,8 +1945,8 @@ ScriptContext::matchingRelations(const NameResolutionContext &ctx,std::size_t li
     }
     return out;
   }
-  const bool tempdb = d->dialect == Dialect::SQLServer && fold(database) == "tempdb";
-  const bool currentSqlServer = d->dialect == Dialect::SQLServer &&
+  const bool tempdb = dialectScriptTraits(d->dialect).isSqlServer && fold(database) == "tempdb";
+  const bool currentSqlServer = dialectScriptTraits(d->dialect).isSqlServer &&
       (database == d->canonical(d->currentSqlServerDatabase()) || (tempdb && fold(d->currentSqlServerDatabase()) == "tempdb"));
   for (const auto &entry : d->relations) {
     if (out.size() >= limit) break;
@@ -2083,7 +2083,7 @@ ScriptContext::Impl::observeDuckDbMacro(const ModelProgram &program, const Model
 }
 std::vector<PackageVariableDefinition> ScriptContext::findEdbPackageVariables(
     const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
-  if (d->dialect != Dialect::PostgreSQL || name.empty() || name.size() > 2) return {};
+  if (!dialectScriptTraits(d->dialect).isPostgres || name.empty() || name.size() > 2) return {};
   const auto package = d->packages.find(d->key(ctx, name));
   if (package != d->packages.end()) return package->second.variables;
   return d->baseCurrent() ? d->base->findEdbPackageVariables(ctx, name) : std::vector<PackageVariableDefinition>{};
@@ -2091,7 +2091,7 @@ std::vector<PackageVariableDefinition> ScriptContext::findEdbPackageVariables(
 
 std::vector<PackageTypeDefinition> ScriptContext::findEdbPackageTypes(
     const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
-  if (d->dialect != Dialect::PostgreSQL || name.empty() || name.size() > 2) return {};
+  if (!dialectScriptTraits(d->dialect).isPostgres || name.empty() || name.size() > 2) return {};
   const auto package = d->packages.find(d->key(ctx, name));
   if (package != d->packages.end()) return package->second.types;
   return d->baseCurrent() ? d->base->findEdbPackageTypes(ctx, name) : std::vector<PackageTypeDefinition>{};
@@ -2102,10 +2102,10 @@ ScriptContext::findRoutines(const NameResolutionContext &ctx,
                             const std::vector<std::string> &name,
                             bool procedure) const {
   if (!informixCatalogVisible(ctx)) return {};
-  if (d->dialect == Dialect::PostgreSQL && name.size() == 1 &&
+  if (dialectScriptTraits(d->dialect).isPostgres && name.size() == 1 &&
       (ctx.postgresSearchPath || ctx.postgresSearchPathUnknown))
     return postgresPathRoutines(ctx, name.front(), procedure);
-  if (d->dialect == Dialect::Db2 && name.size() == 1) {
+  if (dialectScriptTraits(d->dialect).isDb2 && name.size() == 1) {
     std::vector<RoutineDefinition> routines;
     if (!routineLookupComplete(ctx, name, procedure)) return routines;
     const auto append = [&](const std::string &schema) {
@@ -2142,13 +2142,13 @@ ScriptContext::findRoutines(const NameResolutionContext &ctx,
           ? d->canonical(routine.database) == key.database && d->canonical(std::string(*schema)) == key.schema &&
             (mysql(d->dialect) ? fold(routine.name) == fold(key.name) : relationNameEquals(routine.name, key.name))
           : oraclePackagedRoutineMatches(ctx, routine, name))) {
-      if (d->dialect == Dialect::SQLServer) out.clear();
+      if (dialectScriptTraits(d->dialect).isSqlServer) out.clear();
       if (routine.dropped || replacements.hides(routine, *schema, index + 1)) continue;
       out.push_back(routine);
       if (out.back().schema != *schema) out.back().schema = *schema;
     }
   }
-  if ((d->dialect == Dialect::Oracle || ctx.edbCompatibility) && name.size() >= 2 && name.size() <= 3) {
+  if ((dialectScriptTraits(d->dialect).isOracle || ctx.edbCompatibility) && name.size() >= 2 && name.size() <= 3) {
     const auto &owner = name.size() == 3 ? name.front() : ctx.schema;
     const auto package = d->packages.find(d->packageKey(ctx.database, owner, name[name.size() - 2]));
     if (package != d->packages.end()) {
@@ -2166,7 +2166,7 @@ bool ScriptContext::routineLookupComplete(const NameResolutionContext &ctx,
                                           const std::vector<std::string> &name,
                                           bool procedure) const {
   if (!informixCatalogVisible(ctx)) return false;
-  if (d->dialect == Dialect::PostgreSQL && name.size() == 1 &&
+  if (dialectScriptTraits(d->dialect).isPostgres && name.size() == 1 &&
       (ctx.postgresSearchPath || ctx.postgresSearchPathUnknown)) {
     const auto owners = ctx.postgresRoutinePath();
     if (owners.empty()) return false;
@@ -2179,9 +2179,9 @@ bool ScriptContext::routineLookupComplete(const NameResolutionContext &ctx,
     // A missing unqualified function can still be a built-in.
     return procedure || !findRoutines(ctx, name, false).empty();
   }
-  if (d->dialect == Dialect::Db2 && name.size() == 1) {
+  if (dialectScriptTraits(d->dialect).isDb2 && name.size() == 1) {
     if (!ctx.db2RoutinePath || !d->baseCurrent() ||
-        (!procedure && builtinOperator(Dialect::Db2, name, {}, 0))) return false;
+        (!procedure && builtinOperator(scriptReferenceDialect(ScriptRefEngine::Db2), name, {}, 0))) return false;
     const auto verified = [&](const std::string &schema) {
       return d->base->routineLookupComplete(ctx, {schema, name.front()}, procedure);
     };
@@ -2192,17 +2192,17 @@ bool ScriptContext::routineLookupComplete(const NameResolutionContext &ctx,
   }
   if (ctx.olapCatalogs && ((ctx.separateMySqlSchema && ctx.schema.empty() && name.size() == 1) ||
       d->olapRefreshed(ctx, name, Impl::OlapEvidence::Routines))) return false;
-  if (d->dialect == Dialect::H2 && d->h2SchemaState(d->key(ctx, name)) != State::Unknown)
+  if (dialectScriptTraits(d->dialect).isH2 && d->h2SchemaState(d->key(ctx, name)) != State::Unknown)
     return true;
   if (!findRoutines(ctx, name, procedure).empty())
     return true;
-  if (d->dialect == Dialect::SQLServer) {
+  if (dialectScriptTraits(d->dialect).isSqlServer) {
     const auto key = d->key(ctx, name);
     for (const auto &entry : d->routines)
       if (entry.dropped && entry.procedure == procedure && entry.database == key.database &&
           entry.schema == key.schema && relationNameEquals(entry.name, key.name)) return true;
   }
-  if (d->dialect == Dialect::Oracle && !name.empty() && name.size() <= 3) {
+  if (dialectScriptTraits(d->dialect).isOracle && !name.empty() && name.size() <= 3) {
     const auto schema = name.size() == 2 ? name.front() : ctx.schema;
     if (name.size() <= 2 && d->oracleSignatureStale(ctx.database, schema, {}, name.back(), procedure))
       return false;
@@ -2211,7 +2211,7 @@ bool ScriptContext::routineLookupComplete(const NameResolutionContext &ctx,
         d->oracleSignatureStale(ctx.database, owner, name[name.size() - 2], name.back(), procedure))
       return false;
   }
-  if ((d->dialect == Dialect::Oracle || ctx.edbCompatibility) && name.size() == 3 &&
+  if ((dialectScriptTraits(d->dialect).isOracle || ctx.edbCompatibility) && name.size() == 3 &&
       d->packages.count(d->packageKey(ctx.database, name[0], name[1])))
     return true;
   if (!d->pgSchemaOrigins.empty() && !name.empty()) {
@@ -2234,7 +2234,7 @@ ScriptContext::matchingRoutines(const NameResolutionContext &ctx,bool procedure,
   const auto replacements = d->postgresReplacements(procedure);
   const auto moves = d->postgresSchemaMoves(ctx.database);
   std::map<Key, const RoutineDefinition *> latest;
-  if (d->dialect == Dialect::SQLServer)
+  if (dialectScriptTraits(d->dialect).isSqlServer)
     for (const auto &routine : d->routines)
       if (routine.procedure == procedure)
         latest[d->key(ctx, {routine.database, routine.schema, routine.name})] = &routine;
@@ -2279,7 +2279,7 @@ ScriptContext::matchingRoutines(const NameResolutionContext &ctx,bool procedure,
     const auto visible = [&](const auto &database, const auto &schema, const auto &package, const auto &name) {
       const auto exposed = d->pgSchemaOrigins.empty() ? &schema
           : d->postgresVisibleSchema(moves, database, schema);
-      if (d->dialect == Dialect::H2 && d->h2SchemaState(d->key(ctx, {database, schema, name})) != State::Unknown)
+      if (dialectScriptTraits(d->dialect).isH2 && d->h2SchemaState(d->key(ctx, {database, schema, name})) != State::Unknown)
         return false;
       if (!latest.empty() && latest.count(d->key(ctx, {database, schema, name}))) return false;
       return exposed && (package.empty() || !d->packages.count(d->packageKey(database, *exposed, package))) &&
@@ -2318,7 +2318,7 @@ ScriptContext::declareRoutineImpl(const std::vector<std::string> &name, RoutineD
     return {};
   }
   auto target = name;
-  if (d->dialect == Dialect::PostgreSQL && name.size() == 1 &&
+  if (dialectScriptTraits(d->dialect).isPostgres && name.size() == 1 &&
       (d->pgEffectivePath.entries || d->pgEffectivePath.unknown || d->pgEffectivePrincipalUnknown)) {
     // CREATE uses the current creation namespace, not the editor's original
     // owner or the first implicit lookup namespace (pg_catalog).
@@ -2354,7 +2354,7 @@ std::optional<Diagnostic> ScriptContext::observe(const RoutineCompilation &routi
     const bool replaceFunction = replace && ast.function && postgresRoutineIdentities(ast.dialect, ast.extension);
     auto result = declareRoutineImpl(ast.name, std::move(signature), ast.origin,
                                      ast.ifNotExists && !replace, replaceFunction);
-    if (!result && d->dialect == Dialect::Oracle)
+    if (!result && dialectScriptTraits(d->dialect).isOracle)
       d->oracleTransaction = Impl::OracleTransaction::Current;
     return result;
   }

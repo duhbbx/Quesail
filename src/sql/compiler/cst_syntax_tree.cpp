@@ -696,6 +696,22 @@ const char *syntaxKindName(SyntaxKind kind) {
   case SyntaxKind::ValuesClause: return "ValuesClause";
   case SyntaxKind::SetClause: return "SetClause";
   case SyntaxKind::Assignment: return "Assignment";
+  case SyntaxKind::CreateTableClause: return "CreateTableClause";
+  case SyntaxKind::PartitionClause: return "PartitionClause";
+  case SyntaxKind::StorageClause: return "StorageClause";
+  case SyntaxKind::IndexDef: return "IndexDef";
+  case SyntaxKind::AlterAction: return "AlterAction";
+  case SyntaxKind::ViewClause: return "ViewClause";
+  case SyntaxKind::TriggerClause: return "TriggerClause";
+  case SyntaxKind::PackageSpec: return "PackageSpec";
+  case SyntaxKind::RoutineHeader: return "RoutineHeader";
+  case SyntaxKind::ParameterList: return "ParameterList";
+  case SyntaxKind::DeclareSection: return "DeclareSection";
+  case SyntaxKind::IfStatement: return "IfStatement";
+  case SyntaxKind::LoopStatement: return "LoopStatement";
+  case SyntaxKind::ExceptionBlock: return "ExceptionBlock";
+  case SyntaxKind::CursorDecl: return "CursorDecl";
+  case SyntaxKind::PackageBody: return "PackageBody";
   case SyntaxKind::ErrorNode: return "ErrorNode";
   }
   return "Unknown";
@@ -1048,6 +1064,22 @@ std::string makeBreadcrumbLabel(const RedNode &node, std::string_view source) {
   case SyntaxKind::ValuesClause: return "VALUES";
   case SyntaxKind::SetClause: return "SET";
   case SyntaxKind::Assignment: return preview.empty() ? "Assignment" : preview;
+  case SyntaxKind::CreateTableClause: return "CREATE TABLE";
+  case SyntaxKind::PartitionClause: return "PARTITION";
+  case SyntaxKind::StorageClause: return "STORAGE";
+  case SyntaxKind::IndexDef: return "INDEX";
+  case SyntaxKind::AlterAction: return preview.empty() ? "ALTER ACTION" : preview;
+  case SyntaxKind::ViewClause: return "VIEW";
+  case SyntaxKind::TriggerClause: return "TRIGGER";
+  case SyntaxKind::PackageSpec: return "PACKAGE";
+  case SyntaxKind::RoutineHeader: return "HEADER";
+  case SyntaxKind::ParameterList: return "(params)";
+  case SyntaxKind::DeclareSection: return "DECLARE";
+  case SyntaxKind::IfStatement: return "IF";
+  case SyntaxKind::LoopStatement: return "LOOP";
+  case SyntaxKind::ExceptionBlock: return "EXCEPTION";
+  case SyntaxKind::CursorDecl: return "CURSOR";
+  case SyntaxKind::PackageBody: return "PACKAGE BODY";
   case SyntaxKind::ErrorNode: return "Error";
   default: return syntaxKindName(node.kind());
   }

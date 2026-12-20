@@ -34,9 +34,11 @@ struct OptimizerDialectPolicy {
   bool supportsTopNPerGroupPushdown = true;
   double scanIoMultiplier = 1.0;
   double hashJoinMultiplier = 1.0;
+  bool usesStrictPostgresCatalogSemantics = false;
   std::string_view engineFamily = "generic";
 
   std::string quoteIdentifier(std::string_view text) const;
+  bool isPostgresFamily() const noexcept { return usesStrictPostgresCatalogSemantics; }
 };
 
 OptimizerDialectPolicy optimizerDialectPolicy(compiler::DialectProfile profile);

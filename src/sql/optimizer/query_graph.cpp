@@ -81,6 +81,324 @@ std::uint64_t semanticTokenFingerprint(std::string_view src) {
   return h;
 }
 
+enum class SigTokKind : std::uint8_t { Word, Quoted, Punct, DollarQuote, End };
+
+struct SigTok {
+  SigTokKind kind = SigTokKind::End;
+  std::string_view raw;
+};
+
+bool isIdentStartCh(unsigned char c) {
+  return std::isalpha(c) || c == '_';
+}
+
+bool isIdentCharCh(unsigned char c) {
+  return std::isalnum(c) || c == '_' || c == '$';
+}
+
+bool kwEq(const SigTok &tok, std::string_view upperKw) {
+  if (tok.kind != SigTokKind::Word || tok.raw.size() != upperKw.size()) return false;
+  for (std::size_t i = 0; i < upperKw.size(); ++i) {
+    if (static_cast<char>(std::toupper(static_cast<unsigned char>(tok.raw[i]))) != upperKw[i])
+      return false;
+  }
+  return true;
+}
+
+SigTok nextSigTok(std::string_view src, std::size_t &pos) {
+  while (pos < src.size()) {
+    const unsigned char c = static_cast<unsigned char>(src[pos]);
+    if (std::isspace(c)) {
+      ++pos;
+      continue;
+    }
+    if (c == '-' && pos + 1 < src.size() && src[pos + 1] == '-') {
+      pos += 2;
+      while (pos < src.size() && src[pos] != '\n') ++pos;
+      continue;
+    }
+    if (c == '/' && pos + 1 < src.size() && src[pos + 1] == '*') {
+      pos += 2;
+      while (pos + 1 < src.size() && !(src[pos] == '*' && src[pos + 1] == '/')) ++pos;
+      pos = (pos + 1 < src.size()) ? pos + 2 : src.size();
+      continue;
+    }
+    if (c == '\'' || c == '"' || c == '`') {
+      const std::size_t start = pos;
+      const char quote = static_cast<char>(c);
+      ++pos;
+      while (pos < src.size()) {
+        const char ch = src[pos++];
+        if (ch == quote) {
+          if (pos < src.size() && src[pos] == quote) {
+            ++pos;
+          } else {
+            break;
+          }
+        }
+      }
+      return {SigTokKind::Quoted, src.substr(start, pos - start)};
+    }
+    if (c == '$') {
+      std::size_t tagEnd = pos + 1;
+      if (tagEnd < src.size() && src[tagEnd] == '$') {
+        tagEnd += 1;
+      } else if (tagEnd < src.size() && isIdentStartCh(static_cast<unsigned char>(src[tagEnd]))) {
+        ++tagEnd;
+        while (tagEnd < src.size() && isIdentCharCh(static_cast<unsigned char>(src[tagEnd])))
+          ++tagEnd;
+        if (tagEnd < src.size() && src[tagEnd] == '$') ++tagEnd;
+        else tagEnd = pos;
+      } else {
+        tagEnd = pos;
+      }
+      if (tagEnd > pos) {
+        const std::string_view tag = src.substr(pos, tagEnd - pos);
+        const std::size_t closePos = src.find(tag, tagEnd);
+        const std::size_t start = pos;
+        pos = (closePos == std::string_view::npos) ? src.size() : (closePos + tag.size());
+        return {SigTokKind::DollarQuote, src.substr(start, pos - start)};
+      }
+    }
+    if (std::isalnum(c) || c == '_' || c == '$') {
+      const std::size_t start = pos;
+      while (pos < src.size() && isIdentCharCh(static_cast<unsigned char>(src[pos]))) ++pos;
+      return {SigTokKind::Word, src.substr(start, pos - start)};
+    }
+    return {SigTokKind::Punct, src.substr(pos++, 1)};
+  }
+  return {SigTokKind::End, {}};
+}
+
+SigTok peekSigTok(std::string_view src, std::size_t pos) {
+  std::size_t copy = pos;
+  return nextSigTok(src, copy);
+}
+
+void hashSigTok(std::uint64_t &h, const SigTok &tok) {
+  if (tok.kind == SigTokKind::Word) {
+    for (unsigned char c : tok.raw)
+      fnvStep(h, static_cast<unsigned char>(std::toupper(c)));
+    fnvStep(h, 0x1f);
+  } else if (tok.kind == SigTokKind::Quoted || tok.kind == SigTokKind::DollarQuote) {
+    for (unsigned char c : tok.raw) fnvStep(h, c);
+    fnvStep(h, 0x1e);
+  } else if (tok.kind == SigTokKind::Punct) {
+    for (unsigned char c : tok.raw) fnvStep(h, c);
+    fnvStep(h, 0x1d);
+  }
+}
+
+bool isCreateModifierKw(const SigTok &tok) {
+  return kwEq(tok, "OR") || kwEq(tok, "REPLACE") || kwEq(tok, "ALTER") ||
+         kwEq(tok, "EDITIONABLE") || kwEq(tok, "NONEDITIONABLE") ||
+         kwEq(tok, "TEMPORARY") || kwEq(tok, "TEMP") ||
+         kwEq(tok, "GLOBAL") || kwEq(tok, "LOCAL") ||
+         kwEq(tok, "AGGREGATE") || kwEq(tok, "WINDOW") ||
+         kwEq(tok, "SQL") || kwEq(tok, "SECURITY") ||
+         kwEq(tok, "DEFINER") || kwEq(tok, "INVOKER") ||
+         kwEq(tok, "EXTERNAL") || kwEq(tok, "PUBLIC") || kwEq(tok, "PRIVATE");
+}
+
+bool isEndCompoundQualifier(const SigTok &tok) {
+  return kwEq(tok, "IF") || kwEq(tok, "LOOP") || kwEq(tok, "REPEAT") ||
+         kwEq(tok, "WHILE") || kwEq(tok, "FOR") || kwEq(tok, "TRY") ||
+         kwEq(tok, "CATCH");
+}
+
+bool isPackageMemberStartKw(const SigTok &tok) {
+  return kwEq(tok, "PROCEDURE") || kwEq(tok, "FUNCTION") || kwEq(tok, "BEGIN") ||
+         kwEq(tok, "END") || kwEq(tok, "CREATE") || kwEq(tok, "TYPE") ||
+         kwEq(tok, "SUBTYPE") || kwEq(tok, "CURSOR") || kwEq(tok, "PRAGMA") ||
+         kwEq(tok, "CONSTANT");
+}
+
+// Level-2 signature digest: hashes all semantic tokens outside routine/package
+// implementation bodies, preserving CREATE [OR REPLACE] PROCEDURE/FUNCTION/PACKAGE
+// headers, parameter lists, return types, and package member signatures while
+// ignoring edits strictly inside BEGIN..END or dollar-quoted routine bodies.
+std::uint64_t computeSignatureDigest(std::string_view src) {
+  std::uint64_t h = 14695981039346656037ULL;
+  enum class Mode {
+    Normal,
+    RoutineHeader,
+    PackageBodyHeader,
+    PackageBodyMembers,
+    PackageMemberHeader,
+    RoutineBody
+  };
+
+  Mode mode = Mode::Normal;
+  Mode bodyReturnMode = Mode::Normal;
+  bool sawCreate = false;
+  int headerParenDepth = 0;
+  int pendingBegins = 0;
+  int bodyDepth = 0;
+  bool sawNestedRoutine = false;
+  int nestedParenDepth = 0;
+  std::size_t pos = 0;
+
+  while (true) {
+    const SigTok tok = nextSigTok(src, pos);
+    if (tok.kind == SigTokKind::End) break;
+
+    if (mode == Mode::Normal) {
+      hashSigTok(h, tok);
+      if (kwEq(tok, "CREATE")) {
+        sawCreate = true;
+      } else if (sawCreate) {
+        if (kwEq(tok, "PROCEDURE") || kwEq(tok, "FUNCTION") || kwEq(tok, "TRIGGER")) {
+          sawCreate = false;
+          headerParenDepth = 0;
+          mode = Mode::RoutineHeader;
+        } else if (kwEq(tok, "PACKAGE")) {
+          sawCreate = false;
+          const SigTok next = peekSigTok(src, pos);
+          if (kwEq(next, "BODY")) {
+            mode = Mode::PackageBodyHeader;
+          }
+        } else if (!isCreateModifierKw(tok) && tok.kind != SigTokKind::Punct) {
+          sawCreate = false;
+        }
+      }
+      if (tok.kind == SigTokKind::Punct && tok.raw == ";") sawCreate = false;
+      continue;
+    }
+
+    if (mode == Mode::PackageBodyHeader) {
+      hashSigTok(h, tok);
+      if (kwEq(tok, "IS") || kwEq(tok, "AS")) {
+        mode = Mode::PackageBodyMembers;
+      } else if (tok.kind == SigTokKind::Punct && tok.raw == ";") {
+        mode = Mode::Normal;
+      }
+      continue;
+    }
+
+    if (mode == Mode::PackageBodyMembers) {
+      if (kwEq(tok, "PROCEDURE") || kwEq(tok, "FUNCTION")) {
+        hashSigTok(h, tok);
+        headerParenDepth = 0;
+        mode = Mode::PackageMemberHeader;
+      } else if (kwEq(tok, "BEGIN")) {
+        bodyReturnMode = Mode::PackageBodyMembers;
+        pendingBegins = 0;
+        bodyDepth = 1;
+        sawNestedRoutine = false;
+        mode = Mode::RoutineBody;
+      } else if (kwEq(tok, "END")) {
+        hashSigTok(h, tok);
+        const SigTok next = peekSigTok(src, pos);
+        if (next.kind == SigTokKind::Word && !isPackageMemberStartKw(next))
+          nextSigTok(src, pos);
+        const SigTok semi = peekSigTok(src, pos);
+        if (semi.kind == SigTokKind::Punct && semi.raw == ";")
+          nextSigTok(src, pos);
+        mode = Mode::Normal;
+      } else {
+        hashSigTok(h, tok);
+      }
+      continue;
+    }
+
+    if (mode == Mode::RoutineHeader || mode == Mode::PackageMemberHeader) {
+      const bool isPkgMember = (mode == Mode::PackageMemberHeader);
+      if (tok.kind == SigTokKind::Punct && tok.raw == "(") {
+        ++headerParenDepth;
+        hashSigTok(h, tok);
+        continue;
+      }
+      if (tok.kind == SigTokKind::Punct && tok.raw == ")") {
+        if (headerParenDepth > 0) --headerParenDepth;
+        hashSigTok(h, tok);
+        continue;
+      }
+      if (headerParenDepth == 0) {
+        if (kwEq(tok, "IS") || kwEq(tok, "AS")) {
+          hashSigTok(h, tok);
+          const SigTok next = peekSigTok(src, pos);
+          if (!isPkgMember &&
+              (next.kind == SigTokKind::DollarQuote || next.kind == SigTokKind::Quoted)) {
+            nextSigTok(src, pos); // skip dollar/string-quoted routine body
+            mode = Mode::Normal;
+          } else {
+            bodyReturnMode = isPkgMember ? Mode::PackageBodyMembers : Mode::Normal;
+            pendingBegins = 1;
+            bodyDepth = 0;
+            sawNestedRoutine = false;
+            mode = Mode::RoutineBody;
+          }
+          continue;
+        }
+        if (kwEq(tok, "BEGIN")) {
+          bodyReturnMode = isPkgMember ? Mode::PackageBodyMembers : Mode::Normal;
+          pendingBegins = 0;
+          bodyDepth = 1;
+          sawNestedRoutine = false;
+          mode = Mode::RoutineBody;
+          continue;
+        }
+        if (tok.kind == SigTokKind::Punct && tok.raw == ";") {
+          hashSigTok(h, tok);
+          mode = isPkgMember ? Mode::PackageBodyMembers : Mode::Normal;
+          continue;
+        }
+      }
+      hashSigTok(h, tok);
+      continue;
+    }
+
+    // Mode::RoutineBody: skip implementation tokens while matching BEGIN/CASE..END
+    if (bodyDepth == 0) {
+      if (kwEq(tok, "BEGIN")) {
+        bodyDepth = 1;
+        if (pendingBegins > 0) --pendingBegins;
+      } else if (kwEq(tok, "PROCEDURE") || kwEq(tok, "FUNCTION")) {
+        sawNestedRoutine = true;
+        nestedParenDepth = 0;
+      } else if (sawNestedRoutine) {
+        if (tok.kind == SigTokKind::Punct && tok.raw == "(") {
+          ++nestedParenDepth;
+        } else if (tok.kind == SigTokKind::Punct && tok.raw == ")") {
+          if (nestedParenDepth > 0) --nestedParenDepth;
+        } else if (nestedParenDepth == 0) {
+          if (kwEq(tok, "IS") || kwEq(tok, "AS")) {
+            ++pendingBegins;
+            sawNestedRoutine = false;
+          } else if (tok.kind == SigTokKind::Punct && tok.raw == ";") {
+            sawNestedRoutine = false;
+          }
+        }
+      } else if (kwEq(tok, "END")) {
+        mode = (bodyReturnMode == Mode::PackageBodyMembers) ? Mode::Normal : bodyReturnMode;
+      }
+      continue;
+    }
+
+    if (kwEq(tok, "BEGIN") || kwEq(tok, "CASE")) {
+      ++bodyDepth;
+    } else if (kwEq(tok, "END")) {
+      const SigTok next = peekSigTok(src, pos);
+      if (isEndCompoundQualifier(next)) {
+        nextSigTok(src, pos);
+        continue;
+      }
+      if (kwEq(next, "CASE")) nextSigTok(src, pos);
+      --bodyDepth;
+      if (bodyDepth == 0 && pendingBegins == 0) {
+        const SigTok trailing = peekSigTok(src, pos);
+        if (trailing.kind == SigTokKind::Word && !isPackageMemberStartKw(trailing))
+          nextSigTok(src, pos);
+        const SigTok semi = peekSigTok(src, pos);
+        if (semi.kind == SigTokKind::Punct && semi.raw == ";")
+          nextSigTok(src, pos);
+        mode = bodyReturnMode;
+      }
+    }
+  }
+  return h;
+}
+
 std::uint64_t computeExternalOptionsHash(compiler::Dialect dialect,
                                          const compiler::LanguageOptions &lang,
                                          std::uint64_t catalogVersion,
@@ -130,6 +448,79 @@ void SqlQueryGraph::setDocumentText(std::string uri, std::string text) {
   if (doc.text == text && doc.cstRoot) return;
   doc.text = std::move(text);
   doc.inputRev = revision_;
+}
+
+cst::BlockCstReuseStats SqlQueryGraph::applyIncrementalEdit(
+    const std::string &uri,
+    std::size_t oldBegin,
+    std::size_t oldEnd,
+    std::string_view replacement) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  ++revision_;
+  auto &doc = docs_[uri];
+  if (doc.uri.empty()) doc.uri = uri;
+
+  const bool hadPrior = (doc.cstRoot != nullptr || !doc.text.empty());
+  const bool needEngineInit =
+      (!doc.blockEngine || doc.blockEngineDialect != doc.dialect ||
+       doc.blockEngineExtension != doc.langOptions.extension ||
+       doc.blockEngine->text() != doc.text);
+  if (needEngineInit) {
+    doc.blockEngine = std::make_unique<cst::IncrementalBlockCstEngine>(
+        doc.dialect, doc.text, doc.langOptions);
+    doc.blockEngineDialect = doc.dialect;
+    doc.blockEngineExtension = doc.langOptions.extension;
+    doc.cstRoot = doc.blockEngine->greenRoot();
+    if (!doc.hasSemanticFp && !doc.text.empty()) {
+      doc.lastSemanticFingerprint = semanticTokenFingerprint(doc.text);
+      doc.hasSemanticFp = true;
+    }
+    if (!doc.hasSignatureDigest && !doc.text.empty()) {
+      doc.signatureDigest = computeSignatureDigest(doc.text);
+      doc.hasSignatureDigest = true;
+    }
+  }
+
+  const std::uint64_t prevFp = doc.lastSemanticFingerprint;
+  const bool hadPrevFp = doc.hasSemanticFp;
+  const std::uint64_t prevSig = doc.signatureDigest;
+  const bool hadPrevSig = doc.hasSignatureDigest;
+
+  const std::size_t clampedBegin = std::min(oldBegin, doc.text.size());
+  const std::size_t clampedEnd = std::max(clampedBegin, std::min(oldEnd, doc.text.size()));
+  const cst::BlockCstReuseStats reuse = doc.blockEngine->applyEdit(
+      clampedBegin, clampedEnd, std::string(replacement));
+
+  ++stats_.incrementalBlockEdits;
+  stats_.incrementalBlockReusedNodes += reuse.reusedGreenNodes;
+  stats_.incrementalBlockTotalNodes += reuse.totalGreenNodes;
+  stats_.incrementalBlockReusedBlocks += reuse.reusedBlocks;
+
+  const bool sameDialect = (doc.dialectRev <= doc.cstVerifiedAt);
+  doc.text = doc.blockEngine->text();
+  doc.cstRoot = doc.blockEngine->greenRoot();
+  doc.inputRev = revision_;
+  doc.cstVerifiedAt = revision_;
+
+  const std::uint64_t newFp = semanticTokenFingerprint(doc.text);
+  const std::uint64_t newSig = computeSignatureDigest(doc.text);
+  const bool level1Cutoff = (hadPrior && hadPrevFp && newFp == prevFp && sameDialect);
+  const bool level2Cutoff =
+      (!level1Cutoff && hadPrior && hadPrevSig && newSig == prevSig && sameDialect);
+
+  doc.lastSemanticFingerprint = newFp;
+  doc.hasSemanticFp = true;
+  doc.signatureDigest = newSig;
+  doc.hasSignatureDigest = true;
+
+  if (level1Cutoff) {
+    ++stats_.cstEarlyCutoffs;
+  } else {
+    if (level2Cutoff) ++stats_.signatureEarlyCutoffs;
+    doc.cstChangedAt = revision_;
+    ++stats_.cstRecomputes;
+  }
+  return reuse;
 }
 
 void SqlQueryGraph::setDocumentDialect(std::string uri, compiler::Dialect dialect,
@@ -193,22 +584,75 @@ std::uint64_t SqlQueryGraph::workspaceRevision() const {
 void SqlQueryGraph::removeDocument(std::string_view uri) {
   std::lock_guard<std::mutex> lock(mutex_);
   auto it = docs_.find(std::string(uri));
-  if (it != docs_.end()) docs_.erase(it);
+  if (it != docs_.end()) {
+    if (it->second.activeCancel && !it->second.activeCancel->isCancelled()) {
+      it->second.activeCancel->cancel();
+      ++stats_.cancelledTasks;
+    }
+    docs_.erase(it);
+  }
+}
+
+CancelToken SqlQueryGraph::beginEpoch(const std::string &uri) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto &doc = docs_[uri];
+  if (doc.uri.empty()) doc.uri = uri;
+  if (doc.activeCancel && !doc.activeCancel->isCancelled()) {
+    doc.activeCancel->cancel();
+    ++stats_.cancelledTasks;
+  }
+  ++doc.activeEpoch;
+  doc.activeCancel = std::make_shared<CancelSource>(doc.activeEpoch);
+  return doc.activeCancel->token();
+}
+
+void SqlQueryGraph::cancelActiveEpoch(const std::string &uri) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto it = docs_.find(uri);
+  if (it == docs_.end()) return;
+  if (it->second.activeCancel && !it->second.activeCancel->isCancelled()) {
+    it->second.activeCancel->cancel();
+    ++stats_.cancelledTasks;
+  }
+}
+
+bool SqlQueryGraph::isEpochCancelled(const CancelToken &token) const noexcept {
+  return token.isCancelled();
 }
 
 void SqlQueryGraph::ensureCstLocked(DocumentState &doc) {
   if (doc.cstRoot && doc.cstVerifiedAt >= doc.inputRev) return;
-  auto parsed = cst::parseSqlCst(doc.dialect, doc.text, doc.langOptions);
+  const bool hadPrior = (doc.cstRoot != nullptr || !doc.text.empty());
+  const std::uint64_t prevFp = doc.lastSemanticFingerprint;
+  const bool hadPrevFp = doc.hasSemanticFp;
+  const std::uint64_t prevSig = doc.signatureDigest;
+  const bool hadPrevSig = doc.hasSignatureDigest;
+  const bool sameDialect = (doc.dialectRev <= doc.cstVerifiedAt);
+
+  if (!doc.blockEngine || doc.blockEngineDialect != doc.dialect ||
+      doc.blockEngineExtension != doc.langOptions.extension) {
+    doc.blockEngine = std::make_unique<cst::IncrementalBlockCstEngine>(
+        doc.dialect, doc.text, doc.langOptions);
+    doc.blockEngineDialect = doc.dialect;
+    doc.blockEngineExtension = doc.langOptions.extension;
+  } else {
+    doc.blockEngine->update(doc.text);
+  }
   const std::uint64_t fp = semanticTokenFingerprint(doc.text);
-  const bool unchangedSemantics =
-      (doc.cstRoot != nullptr && fp == doc.lastSemanticFingerprint &&
-       doc.dialectRev <= doc.cstVerifiedAt);
-  doc.cstRoot = parsed.green;
+  const std::uint64_t sig = computeSignatureDigest(doc.text);
+  const bool unchangedSemantics = (hadPrior && hadPrevFp && fp == prevFp && sameDialect);
+  const bool unchangedSignature =
+      (!unchangedSemantics && hadPrior && hadPrevSig && sig == prevSig && sameDialect);
+  doc.cstRoot = doc.blockEngine->greenRoot();
   doc.cstVerifiedAt = revision_;
+  doc.lastSemanticFingerprint = fp;
+  doc.hasSemanticFp = true;
+  doc.signatureDigest = sig;
+  doc.hasSignatureDigest = true;
   if (unchangedSemantics) {
     ++stats_.cstEarlyCutoffs;
   } else {
-    doc.lastSemanticFingerprint = fp;
+    if (unchangedSignature) ++stats_.signatureEarlyCutoffs;
     doc.cstChangedAt = revision_;
     ++stats_.cstRecomputes;
   }
@@ -260,6 +704,122 @@ std::shared_ptr<const cst::GreenNode> SqlQueryGraph::cachedCst(
   return doc.cstRoot;
 }
 
+std::shared_ptr<const compiler::Compilation> SqlQueryGraph::cachedCompilation(
+    const std::string &uri) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto it = docs_.find(uri);
+  if (it == docs_.end()) return nullptr;
+  const auto &doc = it->second;
+  if (!doc.cachedCompilationPtr ||
+      doc.compilationVerifiedAt < std::max(doc.cstChangedAt, catalogChangedAt_) ||
+      doc.inputRev > doc.cstVerifiedAt) {
+    return nullptr;
+  }
+  return doc.cachedCompilationPtr;
+}
+
+void SqlQueryGraph::storeCompilation(
+    const std::string &uri,
+    std::shared_ptr<const compiler::Compilation> compilation) {
+  if (uri.empty() || !compilation) return;
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto &doc = docs_[uri];
+  if (doc.uri.empty()) doc.uri = uri;
+  doc.cachedCompilationPtr = std::move(compilation);
+  doc.compilationVerifiedAt = revision_;
+}
+
+std::optional<compiler::SqlOutline> SqlQueryGraph::cachedOutline(
+    const std::string &uri) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto it = docs_.find(uri);
+  if (it == docs_.end()) return std::nullopt;
+  const auto &doc = it->second;
+  if (!doc.cachedOutlineData.has_value() || doc.outlineVerifiedAt < doc.inputRev ||
+      doc.outlineDialect != doc.dialect ||
+      doc.outlineExtension != doc.langOptions.extension) {
+    return std::nullopt;
+  }
+  return doc.cachedOutlineData;
+}
+
+compiler::SqlOutline SqlQueryGraph::outline(const std::string &uri) {
+  compiler::Dialect dialect = compiler::Dialect::PostgreSQL;
+  std::string text;
+  compiler::LanguageOptions lang;
+  std::uint64_t expectedRev = 0;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = docs_.find(uri);
+    if (it == docs_.end()) return {};
+    const auto &doc = it->second;
+    if (doc.cachedOutlineData.has_value() && doc.outlineVerifiedAt >= doc.inputRev &&
+        doc.outlineDialect == doc.dialect &&
+        doc.outlineExtension == doc.langOptions.extension) {
+      return *doc.cachedOutlineData;
+    }
+    dialect = doc.dialect;
+    text = doc.text;
+    lang = doc.langOptions;
+    expectedRev = doc.inputRev;
+  }
+  compiler::SqlOutline built = compiler::outlineSql(dialect, text, lang);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = docs_.find(uri);
+    if (it != docs_.end() && it->second.inputRev == expectedRev &&
+        it->second.dialect == dialect &&
+        it->second.langOptions.extension == lang.extension) {
+      it->second.cachedOutlineData = built;
+      it->second.outlineVerifiedAt = expectedRev;
+      it->second.outlineDialect = dialect;
+      it->second.outlineExtension = lang.extension;
+    }
+  }
+  return built;
+}
+
+void SqlQueryGraph::storeOutline(
+    const std::string &uri,
+    compiler::SqlOutline outlineData,
+    std::string_view text,
+    compiler::Dialect dialect,
+    const compiler::LanguageOptions &lang) {
+  if (uri.empty()) return;
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto &doc = docs_[uri];
+  if (doc.uri.empty()) doc.uri = uri;
+  if (doc.text != text) {
+    ++revision_;
+    doc.text.assign(text.data(), text.size());
+    doc.inputRev = revision_;
+  }
+  doc.dialect = dialect;
+  doc.langOptions = lang;
+  doc.cachedOutlineData = std::move(outlineData);
+  doc.outlineVerifiedAt = doc.inputRev;
+  doc.outlineDialect = dialect;
+  doc.outlineExtension = lang.extension;
+}
+
+std::uint64_t SqlQueryGraph::semanticTokenDigest(const std::string &uri) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto it = docs_.find(uri);
+  if (it == docs_.end()) return 0;
+  if (it->second.hasSemanticFp && it->second.cstVerifiedAt >= it->second.inputRev)
+    return it->second.lastSemanticFingerprint;
+  return semanticTokenFingerprint(it->second.text);
+}
+
+std::uint64_t SqlQueryGraph::signatureDigest(const std::string &uri) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto it = docs_.find(uri);
+  if (it == docs_.end()) return 0;
+  if (it->second.hasSignatureDigest && it->second.cstVerifiedAt >= it->second.inputRev)
+    return it->second.signatureDigest;
+  return computeSignatureDigest(it->second.text);
+}
+
 void SqlQueryGraph::storeExternalCst(
     const std::string &uri,
     const std::shared_ptr<const cst::GreenNode> &greenRoot,
@@ -272,15 +832,20 @@ void SqlQueryGraph::storeExternalCst(
   auto &doc = docs_[uri];
   if (doc.uri.empty()) doc.uri = uri;
   const std::uint64_t fp = semanticTokenFingerprint(text);
-  const bool sameSem = (doc.cstRoot != nullptr && fp == doc.lastSemanticFingerprint &&
+  const std::uint64_t sig = computeSignatureDigest(text);
+  const bool sameSem = (doc.cstRoot != nullptr && doc.hasSemanticFp &&
+                        fp == doc.lastSemanticFingerprint &&
                         doc.dialect == dialect && doc.langOptions.extension == lang.extension);
   doc.text.assign(text.data(), text.size());
   doc.dialect = dialect;
   doc.langOptions = lang;
   doc.cstRoot = greenRoot;
   doc.cstVerifiedAt = revision_;
+  doc.signatureDigest = sig;
+  doc.hasSignatureDigest = true;
   if (!sameSem) {
     doc.lastSemanticFingerprint = fp;
+    doc.hasSemanticFp = true;
     doc.cstChangedAt = revision_;
   }
 }
@@ -316,16 +881,25 @@ ScriptCacheAnalysis SqlQueryGraph::analyzeWithExternalCst(
   auto &doc = docs_[uri];
   if (doc.uri.empty()) doc.uri = uri;
   const std::uint64_t fp = semanticTokenFingerprint(text);
+  const std::uint64_t sig = computeSignatureDigest(text);
   const std::uint64_t optHash =
       computeExternalOptionsHash(dialect, lang, catalogVersion, workspaceRevision_, names, lintOpts);
   const bool earlyCutoff =
       (doc.cstRoot != nullptr && doc.diagVerifiedAt > 0 &&
-       fp == doc.lastSemanticFingerprint && optHash == doc.lastExternalOptionsHash);
+       doc.diagVerifiedAt >= doc.cstChangedAt &&
+       doc.hasSemanticFp && fp == doc.lastSemanticFingerprint &&
+       optHash == doc.lastExternalOptionsHash);
+  const bool signatureCutoff =
+      (!earlyCutoff && doc.cstRoot != nullptr && doc.hasSignatureDigest &&
+       sig == doc.signatureDigest && doc.dialect == dialect &&
+       doc.langOptions.extension == lang.extension);
   doc.text.assign(text.data(), text.size());
   doc.dialect = dialect;
   doc.langOptions = lang;
-  doc.cstRoot = greenRoot;
+  if (greenRoot) doc.cstRoot = greenRoot;
   doc.cstVerifiedAt = revision_;
+  doc.signatureDigest = sig;
+  doc.hasSignatureDigest = true;
   if (earlyCutoff) {
     ++stats_.cstEarlyCutoffs;
     ++stats_.lintEarlyCutoffs;
@@ -333,7 +907,9 @@ ScriptCacheAnalysis SqlQueryGraph::analyzeWithExternalCst(
     out.usedEarlyCutoff = true;
     return out;
   }
+  if (signatureCutoff) ++stats_.signatureEarlyCutoffs;
   doc.lastSemanticFingerprint = fp;
+  doc.hasSemanticFp = true;
   doc.lastExternalOptionsHash = optHash;
   doc.cstChangedAt = revision_;
   ++stats_.cstRecomputes;
@@ -385,8 +961,18 @@ CachedScriptContextAnalysis SqlQueryGraph::analyzeScriptContext(
     const LintOptions &lintOpts,
     bool procedural,
     bool runScriptContext,
-    bool computeQuickFixes) {
+    bool computeQuickFixes,
+    CancelToken cancel) {
+  auto noteCancelled = [&]() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ++stats_.cancelledTasks;
+  };
+  if (cancel.isCancelled()) {
+    noteCancelled();
+    return {};
+  }
   const std::uint64_t fp = semanticTokenFingerprint(text);
+  const std::uint64_t sig = computeSignatureDigest(text);
   const std::uint64_t flags = (procedural ? 1ULL : 0ULL) |
                               (runScriptContext ? 2ULL : 0ULL) |
                               (computeQuickFixes ? 4ULL : 0ULL);
@@ -412,7 +998,14 @@ CachedScriptContextAnalysis SqlQueryGraph::analyzeScriptContext(
   CachedScriptContextAnalysis out;
   const std::string source(text);
   compiler::LanguageOptions workLang = lang;
-  workLang.shouldStop = {};
+  if (cancel) {
+    auto prevStop = lang.shouldStop;
+    workLang.shouldStop = [cancel, prevStop]() {
+      return cancel.isCancelled() || (prevStop && prevStop());
+    };
+  } else {
+    workLang.shouldStop = {};
+  }
 
   auto appendUnique = [&](std::vector<compiler::Diagnostic> &dest,
                           std::vector<compiler::Diagnostic> incoming) {
@@ -428,6 +1021,10 @@ CachedScriptContextAnalysis SqlQueryGraph::analyzeScriptContext(
   };
 
   const auto cstParsed = cst::parseSqlCst(dialect, source, workLang);
+  if (cancel.isCancelled()) {
+    noteCancelled();
+    return {};
+  }
   if (runScriptContext) {
     compiler::NameResolutionContext scope = names;
     scope.dialect = dialect;
@@ -439,6 +1036,10 @@ CachedScriptContextAnalysis SqlQueryGraph::analyzeScriptContext(
           out.observedModels.emplace_back(
               base, std::make_shared<const compiler::ModelProgram>(model));
         });
+    if (cancel.isCancelled()) {
+      noteCancelled();
+      return {};
+    }
     out.diagnostics = std::move(checked.diagnostics);
     out.diagnostics.insert(out.diagnostics.end(), checked.runtimeDiagnostics.begin(),
                            checked.runtimeDiagnostics.end());
@@ -446,6 +1047,10 @@ CachedScriptContextAnalysis SqlQueryGraph::analyzeScriptContext(
     if (lintOpts.enabled && procedural) {
       appendUnique(out.diagnostics,
                    analyzeProceduralSql(dialect, source, workLang, catalog, procScope, lintOpts));
+    }
+    if (cancel.isCancelled()) {
+      noteCancelled();
+      return {};
     }
     auto comp = compiler::compile(dialect, source, workLang, catalog, names,
                                   uri.empty() ? "<script-ctx>" : uri);
@@ -458,16 +1063,24 @@ CachedScriptContextAnalysis SqlQueryGraph::analyzeScriptContext(
     }
     out.compilation = std::shared_ptr<const compiler::Compilation>(std::move(comp));
   }
+  if (cancel.isCancelled()) {
+    noteCancelled();
+    return {};
+  }
 
   if (out.compilation && out.compilation->syntaxValid) {
     if (computeQuickFixes) {
       out.quickFixes = compiler::computeSqlQuickFixes(
           dialect, source, *out.compilation, catalog, names, std::string::npos);
     }
-    if (lintOpts.enabled) {
+    if (lintOpts.enabled && !cancel.isCancelled()) {
       appendUnique(out.diagnostics,
                    lintSql(dialect, source, *out.compilation, catalog, names, lintOpts));
     }
+  }
+  if (cancel.isCancelled()) {
+    noteCancelled();
+    return {};
   }
 
   {
@@ -479,6 +1092,9 @@ CachedScriptContextAnalysis SqlQueryGraph::analyzeScriptContext(
     if (!uri.empty()) {
       auto &doc = docs_[uri];
       if (doc.uri.empty()) doc.uri = uri;
+      const bool sigMatch = (doc.hasSignatureDigest && sig == doc.signatureDigest);
+      if (doc.hasSemanticFp && fp != doc.lastSemanticFingerprint && sigMatch)
+        ++stats_.signatureEarlyCutoffs;
       doc.text = source;
       doc.dialect = dialect;
       doc.langOptions = lang;
@@ -486,11 +1102,18 @@ CachedScriptContextAnalysis SqlQueryGraph::analyzeScriptContext(
         doc.cstRoot = cstParsed.green;
         doc.cstVerifiedAt = revision_;
         doc.lastSemanticFingerprint = fp;
+        doc.hasSemanticFp = true;
       }
+      doc.signatureDigest = sig;
+      doc.hasSignatureDigest = true;
       doc.scriptCtxFingerprint = fp;
       doc.scriptCtxOptionsHash = optHash;
       doc.scriptCtxVerifiedAt = revision_;
       doc.cachedScriptContext = out;
+      if (out.compilation) {
+        doc.cachedCompilationPtr = out.compilation;
+        doc.compilationVerifiedAt = revision_;
+      }
     }
   }
   return out;

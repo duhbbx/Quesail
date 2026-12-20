@@ -480,12 +480,70 @@ std::optional<CreateClauseView> StatementView::createClause() const {
   return SyntaxNodeView::cast<CreateClauseView>(firstChildOfKind(SyntaxKind::CreateClause));
 }
 
+std::optional<CreateTableClauseView> StatementView::createTableClause() const {
+  if (auto direct = SyntaxNodeView::cast<CreateTableClauseView>(
+          firstChildOfKind(SyntaxKind::CreateTableClause))) {
+    return direct;
+  }
+  if (auto create = createClause()) return create->createTableClause();
+  return std::nullopt;
+}
+
+std::optional<IndexDefView> StatementView::indexDef() const {
+  if (auto direct = SyntaxNodeView::cast<IndexDefView>(firstChildOfKind(SyntaxKind::IndexDef))) {
+    return direct;
+  }
+  if (auto create = createClause()) return create->indexDef();
+  return std::nullopt;
+}
+
+std::optional<ViewClauseView> StatementView::viewClause() const {
+  if (auto direct = SyntaxNodeView::cast<ViewClauseView>(firstChildOfKind(SyntaxKind::ViewClause))) {
+    return direct;
+  }
+  if (auto create = createClause()) return create->viewClause();
+  return std::nullopt;
+}
+
+std::optional<TriggerClauseView> StatementView::triggerClause() const {
+  if (auto direct = SyntaxNodeView::cast<TriggerClauseView>(
+          firstChildOfKind(SyntaxKind::TriggerClause))) {
+    return direct;
+  }
+  if (auto create = createClause()) return create->triggerClause();
+  return std::nullopt;
+}
+
+std::optional<PackageSpecView> StatementView::packageSpec() const {
+  if (auto direct = SyntaxNodeView::cast<PackageSpecView>(firstChildOfKind(SyntaxKind::PackageSpec))) {
+    return direct;
+  }
+  if (auto create = createClause()) return create->packageSpec();
+  return std::nullopt;
+}
+
+std::optional<PackageBodyView> StatementView::packageBody() const {
+  if (auto direct = SyntaxNodeView::cast<PackageBodyView>(firstChildOfKind(SyntaxKind::PackageBody))) {
+    return direct;
+  }
+  if (auto create = createClause()) return create->packageBody();
+  return std::nullopt;
+}
+
+std::optional<BeginEndBlockView> StatementView::beginEndBlock() const {
+  return SyntaxNodeView::cast<BeginEndBlockView>(firstChildOfKind(SyntaxKind::BeginEndBlock));
+}
+
 std::optional<InsertClauseView> StatementView::insertClause() const {
   return SyntaxNodeView::cast<InsertClauseView>(firstChildOfKind(SyntaxKind::InsertClause));
 }
 
 std::optional<UpdateClauseView> StatementView::updateClause() const {
   return SyntaxNodeView::cast<UpdateClauseView>(firstChildOfKind(SyntaxKind::UpdateClause));
+}
+
+std::optional<DeleteClauseView> StatementView::deleteClause() const {
+  return SyntaxNodeView::cast<DeleteClauseView>(firstChildOfKind(SyntaxKind::DeleteClause));
 }
 
 std::shared_ptr<const RedNode> StatementView::semicolonToken() const {
@@ -581,18 +639,156 @@ std::vector<ConstraintDefView> ColumnDefListView::constraints() const {
 
 // CreateClauseView
 std::shared_ptr<const RedNode> CreateClauseView::createToken() const {
-  return firstWordToken("CREATE");
+  if (auto direct = firstWordToken("CREATE")) return direct;
+  if (auto tbl = createTableClause()) return tbl->firstWordToken("CREATE");
+  if (auto idx = indexDef()) return idx->firstWordToken("CREATE");
+  if (auto vw = viewClause()) return vw->firstWordToken("CREATE");
+  if (auto tr = triggerClause()) return tr->firstWordToken("CREATE");
+  return nullptr;
 }
 
 std::shared_ptr<const RedNode> CreateClauseView::tableKeyword() const {
-  return firstWordToken("TABLE");
+  if (auto direct = firstWordToken("TABLE")) return direct;
+  if (auto tbl = createTableClause()) return tbl->firstWordToken("TABLE");
+  return nullptr;
 }
 
 std::shared_ptr<const RedNode> CreateClauseView::tableNameNode() const {
+  auto scan = [](const std::shared_ptr<const RedNode> &root) -> std::shared_ptr<const RedNode> {
+    if (!root) return nullptr;
+    bool pastTable = false;
+    for (const auto &c : root->children()) {
+      if (!c) continue;
+      if (!pastTable) {
+        if (isWordRed(*c, "TABLE")) pastTable = true;
+        continue;
+      }
+      if (isWordRed(*c, "IF") || isWordRed(*c, "NOT") || isWordRed(*c, "EXISTS")) continue;
+      if (c->kind() == SyntaxKind::QualifiedName || isWordOrIdentToken(*c)) return c;
+      break;
+    }
+    return nullptr;
+  };
+  if (auto direct = scan(node_)) return direct;
+  if (auto tbl = firstChildOfKind(SyntaxKind::CreateTableClause)) return scan(tbl);
+  return nullptr;
+}
+
+std::optional<ColumnDefListView> CreateClauseView::columnDefList() const {
+  if (auto direct = SyntaxNodeView::cast<ColumnDefListView>(firstChildOfKind(SyntaxKind::ColumnDefList)))
+    return direct;
+  if (auto tbl = createTableClause()) return tbl->columnDefList();
+  return std::nullopt;
+}
+
+std::optional<CreateTableClauseView> CreateClauseView::createTableClause() const {
+  return SyntaxNodeView::cast<CreateTableClauseView>(
+      firstChildOfKind(SyntaxKind::CreateTableClause));
+}
+
+std::optional<IndexDefView> CreateClauseView::indexDef() const {
+  return SyntaxNodeView::cast<IndexDefView>(firstChildOfKind(SyntaxKind::IndexDef));
+}
+
+std::optional<ViewClauseView> CreateClauseView::viewClause() const {
+  return SyntaxNodeView::cast<ViewClauseView>(firstChildOfKind(SyntaxKind::ViewClause));
+}
+
+std::optional<TriggerClauseView> CreateClauseView::triggerClause() const {
+  return SyntaxNodeView::cast<TriggerClauseView>(firstChildOfKind(SyntaxKind::TriggerClause));
+}
+
+std::optional<PackageSpecView> CreateClauseView::packageSpec() const {
+  return SyntaxNodeView::cast<PackageSpecView>(firstChildOfKind(SyntaxKind::PackageSpec));
+}
+
+std::optional<PackageBodyView> CreateClauseView::packageBody() const {
+  return SyntaxNodeView::cast<PackageBodyView>(firstChildOfKind(SyntaxKind::PackageBody));
+}
+
+// DeleteClauseView
+std::shared_ptr<const RedNode> DeleteClauseView::deleteToken() const {
+  return firstWordToken("DELETE");
+}
+
+std::shared_ptr<const RedNode> DeleteClauseView::fromToken() const {
+  if (auto direct = firstWordToken("FROM")) return direct;
+  if (auto fromNode = firstChildOfKind(SyntaxKind::FromClause)) {
+    for (const auto &c : fromNode->children()) {
+      if (c && isWordRed(*c, "FROM")) {
+        return c;
+      }
+    }
+  }
+  return nullptr;
+}
+
+// PartitionClauseView
+std::shared_ptr<const RedNode> PartitionClauseView::partitionToken() const {
+  return firstWordToken("PARTITION");
+}
+
+std::shared_ptr<const RedNode> PartitionClauseView::byToken() const {
+  return firstWordToken("BY");
+}
+
+// StorageClauseView
+std::shared_ptr<const RedNode> StorageClauseView::leadToken() const {
+  return firstToken();
+}
+
+// IndexDefView
+std::shared_ptr<const RedNode> IndexDefView::indexKeyword() const {
+  if (auto idx = firstWordToken("INDEX")) return idx;
+  return firstWordToken("KEY");
+}
+
+std::shared_ptr<const RedNode> IndexDefView::nameToken() const {
   if (!node_) return nullptr;
-  const auto kids = node_->children();
+  bool pastKw = false;
+  for (const auto &c : node_->children()) {
+    if (!c) continue;
+    if (!pastKw) {
+      if (isWordRed(*c, "INDEX") || isWordRed(*c, "KEY")) pastKw = true;
+      continue;
+    }
+    if (isWordRed(*c, "IF") || isWordRed(*c, "NOT") || isWordRed(*c, "EXISTS") ||
+        isWordRed(*c, "CONCURRENTLY") || isWordRed(*c, "NONCONCURRENTLY")) {
+      continue;
+    }
+    if (isWordRed(*c, "ON") || isWordRed(*c, "USING")) return nullptr;
+    if (c->kind() == SyntaxKind::QualifiedName || isWordOrIdentToken(*c)) return c;
+    break;
+  }
+  return nullptr;
+}
+
+std::shared_ptr<const RedNode> IndexDefView::onToken() const {
+  return firstWordToken("ON");
+}
+
+std::optional<StorageClauseView> IndexDefView::storageClause() const {
+  return SyntaxNodeView::cast<StorageClauseView>(firstChildOfKind(SyntaxKind::StorageClause));
+}
+
+// AlterActionView
+std::shared_ptr<const RedNode> AlterActionView::actionToken() const {
+  return firstToken();
+}
+
+// CreateTableClauseView
+std::shared_ptr<const RedNode> CreateTableClauseView::createToken() const {
+  return firstWordToken("CREATE");
+}
+
+std::shared_ptr<const RedNode> CreateTableClauseView::tableKeyword() const {
+  return firstWordToken("TABLE");
+}
+
+std::shared_ptr<const RedNode> CreateTableClauseView::tableNameNode() const {
+  if (!node_) return nullptr;
   bool pastTable = false;
-  for (const auto &c : kids) {
+  for (const auto &c : node_->children()) {
     if (!c) continue;
     if (!pastTable) {
       if (isWordRed(*c, "TABLE")) pastTable = true;
@@ -605,8 +801,227 @@ std::shared_ptr<const RedNode> CreateClauseView::tableNameNode() const {
   return nullptr;
 }
 
-std::optional<ColumnDefListView> CreateClauseView::columnDefList() const {
+std::optional<ColumnDefListView> CreateTableClauseView::columnDefList() const {
   return SyntaxNodeView::cast<ColumnDefListView>(firstChildOfKind(SyntaxKind::ColumnDefList));
+}
+
+std::optional<PartitionClauseView> CreateTableClauseView::partitionClause() const {
+  return SyntaxNodeView::cast<PartitionClauseView>(firstChildOfKind(SyntaxKind::PartitionClause));
+}
+
+std::optional<StorageClauseView> CreateTableClauseView::storageClause() const {
+  return SyntaxNodeView::cast<StorageClauseView>(firstChildOfKind(SyntaxKind::StorageClause));
+}
+
+// ViewClauseView
+std::shared_ptr<const RedNode> ViewClauseView::viewKeyword() const {
+  return firstWordToken("VIEW");
+}
+
+std::shared_ptr<const RedNode> ViewClauseView::asToken() const {
+  return firstWordToken("AS");
+}
+
+// TriggerClauseView
+std::shared_ptr<const RedNode> TriggerClauseView::triggerKeyword() const {
+  return firstWordToken("TRIGGER");
+}
+
+// PackageSpecView
+std::shared_ptr<const RedNode> PackageSpecView::packageKeyword() const {
+  return firstWordToken("PACKAGE");
+}
+
+std::shared_ptr<const RedNode> PackageSpecView::nameNode() const {
+  if (!node_) return nullptr;
+  bool pastPkg = false;
+  for (const auto &c : node_->children()) {
+    if (!c) continue;
+    if (!pastPkg) {
+      if (isWordRed(*c, "PACKAGE")) pastPkg = true;
+      continue;
+    }
+    if (c->kind() == SyntaxKind::QualifiedName || isWordOrIdentToken(*c)) return c;
+    break;
+  }
+  return nullptr;
+}
+
+// ParameterListView
+std::shared_ptr<const RedNode> ParameterListView::openParen() const {
+  return firstSymbolToken("(");
+}
+
+std::shared_ptr<const RedNode> ParameterListView::closeParen() const {
+  if (!node_) return nullptr;
+  const auto kids = node_->children();
+  for (auto it = kids.rbegin(); it != kids.rend(); ++it) {
+    if (*it && isSymbolRed(**it, ")")) return *it;
+  }
+  return nullptr;
+}
+
+std::vector<SourceRange> ParameterListView::parameterRanges() const {
+  std::vector<SourceRange> out;
+  if (!node_) return out;
+  const auto kids = node_->children();
+  std::size_t startIdx = 0;
+  std::size_t endIdx = kids.size();
+  if (startIdx < endIdx && isSymbolRed(*kids[startIdx], "(")) ++startIdx;
+  if (endIdx > startIdx && isSymbolRed(*kids[endIdx - 1], ")")) --endIdx;
+  bool hasActive = false;
+  SourceRange active{};
+  for (std::size_t i = startIdx; i < endIdx; ++i) {
+    const auto &c = kids[i];
+    if (!c) continue;
+    if (isSymbolRed(*c, ",")) {
+      if (hasActive) out.push_back(active);
+      hasActive = false;
+      continue;
+    }
+    const SourceRange tr = c->textRange();
+    if (tr.end <= tr.begin) continue;
+    if (!hasActive) {
+      active = tr;
+      hasActive = true;
+    } else {
+      active.end = tr.end;
+    }
+  }
+  if (hasActive) out.push_back(active);
+  return out;
+}
+
+// RoutineHeaderView
+std::shared_ptr<const RedNode> RoutineHeaderView::kindToken() const {
+  if (auto fn = firstWordToken("FUNCTION")) return fn;
+  if (auto pr = firstWordToken("PROCEDURE")) return pr;
+  if (auto pc = firstWordToken("PROC")) return pc;
+  return firstWordToken("TRIGGER");
+}
+
+std::optional<ParameterListView> RoutineHeaderView::parameterList() const {
+  return SyntaxNodeView::cast<ParameterListView>(firstChildOfKind(SyntaxKind::ParameterList));
+}
+
+// DeclareSectionView
+std::shared_ptr<const RedNode> DeclareSectionView::declareToken() const {
+  return firstWordToken("DECLARE");
+}
+
+std::vector<std::shared_ptr<const RedNode>> DeclareSectionView::cursorDeclarations() const {
+  return childrenOfKind(SyntaxKind::CursorDecl);
+}
+
+// ExceptionBlockView
+std::shared_ptr<const RedNode> ExceptionBlockView::exceptionToken() const {
+  return firstWordToken("EXCEPTION");
+}
+
+std::vector<std::shared_ptr<const RedNode>> ExceptionBlockView::whenTokens() const {
+  std::vector<std::shared_ptr<const RedNode>> out;
+  if (!node_) return out;
+  for (const auto &c : node_->children()) {
+    if (c && isWordRed(*c, "WHEN")) out.push_back(c);
+  }
+  return out;
+}
+
+// BeginEndBlockView
+std::shared_ptr<const RedNode> BeginEndBlockView::beginToken() const {
+  if (auto direct = firstWordToken("BEGIN")) return direct;
+  if (auto inner = SyntaxNodeView::cast<BeginEndBlockView>(firstChildOfKind(SyntaxKind::BeginEndBlock)))
+    return inner->beginToken();
+  return nullptr;
+}
+
+std::shared_ptr<const RedNode> BeginEndBlockView::endToken() const {
+  if (!node_) return nullptr;
+  const auto kids = node_->children();
+  for (auto it = kids.rbegin(); it != kids.rend(); ++it) {
+    if (*it && isWordRed(**it, "END")) return *it;
+  }
+  if (auto inner = SyntaxNodeView::cast<BeginEndBlockView>(firstChildOfKind(SyntaxKind::BeginEndBlock)))
+    return inner->endToken();
+  return nullptr;
+}
+
+std::optional<DeclareSectionView> BeginEndBlockView::declareSection() const {
+  return SyntaxNodeView::cast<DeclareSectionView>(firstChildOfKind(SyntaxKind::DeclareSection));
+}
+
+std::optional<ExceptionBlockView> BeginEndBlockView::exceptionBlock() const {
+  return SyntaxNodeView::cast<ExceptionBlockView>(firstChildOfKind(SyntaxKind::ExceptionBlock));
+}
+
+// IfStatementView
+std::shared_ptr<const RedNode> IfStatementView::ifToken() const {
+  return firstWordToken("IF");
+}
+
+std::shared_ptr<const RedNode> IfStatementView::thenToken() const {
+  return firstWordToken("THEN");
+}
+
+std::shared_ptr<const RedNode> IfStatementView::elseToken() const {
+  return firstWordToken("ELSE");
+}
+
+std::shared_ptr<const RedNode> IfStatementView::endToken() const {
+  if (!node_) return nullptr;
+  const auto kids = node_->children();
+  for (auto it = kids.rbegin(); it != kids.rend(); ++it) {
+    if (*it && isWordRed(**it, "END")) return *it;
+  }
+  return nullptr;
+}
+
+// LoopStatementView
+std::shared_ptr<const RedNode> LoopStatementView::leadToken() const {
+  if (auto f = firstWordToken("FOR")) return f;
+  if (auto w = firstWordToken("WHILE")) return w;
+  if (auto r = firstWordToken("REPEAT")) return r;
+  return firstWordToken("LOOP");
+}
+
+std::shared_ptr<const RedNode> LoopStatementView::endToken() const {
+  if (!node_) return nullptr;
+  const auto kids = node_->children();
+  for (auto it = kids.rbegin(); it != kids.rend(); ++it) {
+    if (*it && isWordRed(**it, "END")) return *it;
+  }
+  return nullptr;
+}
+
+// CursorDeclView
+std::shared_ptr<const RedNode> CursorDeclView::cursorKeyword() const {
+  return firstWordToken("CURSOR");
+}
+
+std::shared_ptr<const RedNode> CursorDeclView::forToken() const {
+  if (auto f = firstWordToken("FOR")) return f;
+  return firstWordToken("IS");
+}
+
+// PackageBodyView
+std::shared_ptr<const RedNode> PackageBodyView::packageKeyword() const {
+  return firstWordToken("PACKAGE");
+}
+
+std::shared_ptr<const RedNode> PackageBodyView::bodyKeyword() const {
+  return firstWordToken("BODY");
+}
+
+std::vector<RoutineHeaderView> PackageBodyView::memberHeaders() const {
+  std::vector<RoutineHeaderView> out;
+  for (const auto &c : childrenOfKind(SyntaxKind::RoutineHeader)) out.emplace_back(c);
+  return out;
+}
+
+std::vector<BeginEndBlockView> PackageBodyView::blocks() const {
+  std::vector<BeginEndBlockView> out;
+  for (const auto &c : childrenOfKind(SyntaxKind::BeginEndBlock)) out.emplace_back(c);
+  return out;
 }
 
 // InsertColumnListView

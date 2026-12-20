@@ -1,0 +1,464 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "quesail/sql/cst/green_cache.hpp"
+#include "quesail/sql/cst/syntax_tree.hpp"
+#include "quesail/sql/lsp/server.hpp"
+#include "quesail/sql/optimizer/query_graph.hpp"
+#include <atomic>
+#include <cstdlib>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+
+namespace {
+
+namespace sc = quesail::sql::compiler;
+namespace cst = quesail::sql::cst;
+namespace opt = quesail::sql::optimizer;
+namespace lsp = quesail::sql::lsp;
+
+void check(bool cond, const std::string &msg) {
+  if (!cond) {
+    std::cerr << "FAIL: " << msg << "\n";
+    throw std::runtime_error(msg);
+  }
+}
+
+std::string buildLargePackageBody() {
+  std::string sql = "CREATE OR REPLACE PACKAGE BODY hr.emp_pkg AS\n";
+  for (int i = 0; i < 12; ++i) {
+    sql += "  FUNCTION calc_bonus_" + std::to_string(i) + "(p_emp_id NUMBER) RETURN NUMBER IS\n";
+    sql += "    v_base NUMBER := " + std::to_string(100 + i) + ";\n";
+    sql += "  BEGIN\n";
+    sql += "    IF p_emp_id > 0 THEN\n";
+    sql += "      v_base := v_base + " + std::to_string(10 + i) + ";\n";
+    sql += "    END IF;\n";
+    sql += "    RETURN v_base;\n";
+    sql += "  END calc_bonus_" + std::to_string(i) + ";\n\n";
+  }
+  sql += "END emp_pkg;\n";
+  return sql;
+}
+
+std::string jsonEscape(const std::string &s) {
+  std::string out;
+  out.reserve(s.size() + 16);
+  for (char c : s) {
+    switch (c) {
+    case '"': out += "\\\""; break;
+    case '\\': out += "\\\\"; break;
+    case '\n': out += "\\n"; break;
+    case '\r': out += "\\r"; break;
+    case '\t': out += "\\t"; break;
+    default: out.push_back(c); break;
+    }
+  }
+  return out;
+}
+
+void testIncrementalBlockEditPackageBody() {
+  const std::string uri = "file:///oracle_emp_pkg.sql";
+  const std::string initial = buildLargePackageBody();
+
+  opt::SqlQueryGraph graph;
+  graph.setDocumentDialect(uri, sc::Dialect::Oracle);
+  graph.setDocumentText(uri, initial);
+  const auto root0 = graph.parseCst(uri);
+  check(root0 != nullptr, "Initial package body CST must parse");
+  check(root0->toText() == initial, "Initial CST text must round-trip exactly");
+
+  const std::string needle = "v_base := v_base + 15;";
+  const std::size_t pos = initial.find(needle);
+  check(pos != std::string::npos, "Target literal must exist in package body");
+  const std::size_t numPos = initial.find("15", pos);
+  check(numPos != std::string::npos, "Target number must exist in package body");
+
+  const auto reuse = graph.applyIncrementalEdit(uri, numPos, numPos + 2, "99");
+  std::string expected = initial;
+  expected.replace(numPos, 2, "99");
+
+  const auto incRoot = graph.cachedCst(uri, expected, sc::Dialect::Oracle, {});
+  check(incRoot != nullptr, "cachedCst must return updated incremental GreenNode");
+  check(incRoot->toText() == expected, "Incremental GreenNode text must match edited SQL");
+
+  const auto full = cst::parseSqlCst(sc::Dialect::Oracle, expected);
+  check(full.green != nullptr, "Full reference parse must succeed");
+  check(cst::greenNodesEqual(*incRoot, *full.green),
+        "Incremental block CST must be structurally identical to full parse");
+
+  const auto st = graph.stats();
+  check(st.incrementalBlockEdits == 1, "Expected 1 incremental block edit");
+  check(st.incrementalBlockTotalNodes > 0, "Expected non-zero total green nodes");
+  check(reuse.totalGreenNodes > 0, "Reuse stats must report total green nodes");
+}
+
+void testLevel1WhitespaceAndCommentEarlyCutoff() {
+  const std::string uri = "file:///l1_cutoff.sql";
+  const std::string base = "SELECT id FROM t WHERE id > 10 AND id > 2;";
+
+  opt::SqlQueryGraph graph;
+  graph.setDocumentDialect(uri, sc::Dialect::PostgreSQL);
+  graph.setDocumentText(uri, base);
+  const auto d1 = graph.diagnostics(uri);
+  const auto sem1 = graph.semanticTokenDigest(uri);
+  const auto st1 = graph.stats();
+  check(st1.cstRecomputes == 1 && st1.lintRecomputes == 1,
+        "Initial diagnostics must run CST and lint once");
+
+  const std::string insertWs = "   ";
+  graph.applyIncrementalEdit(uri, 6, 6, insertWs);
+  const auto d2 = graph.diagnostics(uri);
+  const auto sem2 = graph.semanticTokenDigest(uri);
+  const auto st2 = graph.stats();
+  check(sem2 == sem1, "Whitespace edit must preserve semanticTokenDigest");
+  check(st2.cstEarlyCutoffs >= st1.cstEarlyCutoffs + 1,
+        "Whitespace incremental edit must increment cstEarlyCutoffs");
+  check(st2.compileRecomputes == st1.compileRecomputes &&
+            st2.lintRecomputes == st1.lintRecomputes,
+        "Whitespace incremental edit must skip compile and lint recomputation");
+  check(d2.size() == d1.size(), "Whitespace edit must preserve diagnostic count");
+
+  const std::string comment = "-- formatting note\n";
+  graph.applyIncrementalEdit(uri, 0, 0, comment);
+  const auto d3 = graph.diagnostics(uri);
+  const auto st3 = graph.stats();
+  check(graph.semanticTokenDigest(uri) == sem1,
+        "Comment edit must preserve semanticTokenDigest");
+  check(st3.cstEarlyCutoffs >= st2.cstEarlyCutoffs + 1,
+        "Comment incremental edit must increment cstEarlyCutoffs");
+  check(st3.compileRecomputes == st1.compileRecomputes &&
+            st3.lintRecomputes == st1.lintRecomputes,
+        "Comment incremental edit must skip compile and lint recomputation");
+  check(d3.size() == d1.size(), "Comment edit must preserve diagnostic count");
+}
+
+void testLevel2RoutineSignatureEarlyCutoff() {
+  // 1. Oracle PACKAGE BODY member edit preserves signatureDigest
+  {
+    const std::string uri = "file:///l2_pkg.sql";
+    const std::string initial = buildLargePackageBody();
+    opt::SqlQueryGraph graph;
+    graph.setDocumentDialect(uri, sc::Dialect::Oracle);
+    graph.setDocumentText(uri, initial);
+    (void)graph.parseCst(uri);
+
+    const std::uint64_t sig0 = graph.signatureDigest(uri);
+    const std::uint64_t sem0 = graph.semanticTokenDigest(uri);
+    const std::uint64_t cut0 = graph.stats().signatureEarlyCutoffs;
+
+    const std::size_t bodyLit = initial.find("v_base + 12;");
+    check(bodyLit != std::string::npos, "Fixture body literal not found");
+    const std::size_t numPos = initial.find("12", bodyLit);
+    graph.applyIncrementalEdit(uri, numPos, numPos + 2, "42");
+
+    check(graph.semanticTokenDigest(uri) != sem0,
+          "Semantic literal edit must change semanticTokenDigest");
+    check(graph.signatureDigest(uri) == sig0,
+          "Editing inside PACKAGE BODY member BEGIN..END must preserve signatureDigest");
+    check(graph.stats().signatureEarlyCutoffs == cut0 + 1,
+          "Level-2 body edit must increment signatureEarlyCutoffs");
+
+    // Changing parameter signature MUST change signatureDigest
+    const std::string cur = graph.cachedCst(uri, initial.substr(0, numPos) + "42" + initial.substr(numPos + 2),
+                                            sc::Dialect::Oracle, {})->toText();
+    const std::size_t paramPos = cur.find("(p_emp_id NUMBER)");
+    check(paramPos != std::string::npos, "Fixture parameter list not found");
+    graph.applyIncrementalEdit(uri, paramPos + 1, paramPos + 16,
+                               "p_emp_id NUMBER, p_tier NUMBER");
+    check(graph.signatureDigest(uri) != sig0,
+          "Changing PACKAGE BODY member parameter list must change signatureDigest");
+  }
+
+  // 2. Oracle standalone PROCEDURE with nested BEGIN..END, IF..END IF, CASE..END CASE
+  {
+    const std::string uri = "file:///l2_proc.sql";
+    const std::string procSql =
+        "CREATE OR REPLACE PROCEDURE adjust_pay(p_id NUMBER, p_rate NUMBER) IS\n"
+        "  v_x NUMBER := 1;\n"
+        "BEGIN\n"
+        "  BEGIN\n"
+        "    IF p_rate > 0 THEN\n"
+        "      CASE p_rate WHEN 1 THEN v_x := 10; ELSE v_x := 20; END CASE;\n"
+        "    END IF;\n"
+        "  END;\n"
+        "  v_x := v_x + 5;\n"
+        "END adjust_pay;\n";
+    opt::SqlQueryGraph graph;
+    graph.setDocumentDialect(uri, sc::Dialect::Oracle);
+    graph.setDocumentText(uri, procSql);
+    (void)graph.parseCst(uri);
+    const auto sig0 = graph.signatureDigest(uri);
+    const std::size_t p5 = procSql.find("+ 5;");
+    graph.applyIncrementalEdit(uri, p5 + 2, p5 + 3, "8");
+    check(graph.signatureDigest(uri) == sig0,
+          "Standalone Oracle PROCEDURE body edit must preserve signatureDigest");
+    check(graph.stats().signatureEarlyCutoffs >= 1,
+          "Standalone Oracle PROCEDURE body edit must increment signatureEarlyCutoffs");
+  }
+
+  // 3. PostgreSQL dollar-quoted FUNCTION body edit vs return type change
+  {
+    const std::string uri = "file:///l2_pg_fn.sql";
+    const std::string fnSql =
+        "CREATE OR REPLACE FUNCTION calc_tax(p_amt NUMERIC) RETURNS NUMERIC "
+        "LANGUAGE plpgsql AS $$\n"
+        "BEGIN\n"
+        "  RETURN p_amt * 0.10;\n"
+        "END;\n"
+        "$$;\n";
+    opt::SqlQueryGraph graph;
+    graph.setDocumentDialect(uri, sc::Dialect::PostgreSQL);
+    graph.setDocumentText(uri, fnSql);
+    (void)graph.parseCst(uri);
+    const auto sig0 = graph.signatureDigest(uri);
+    const std::size_t ratePos = fnSql.find("0.10");
+    graph.applyIncrementalEdit(uri, ratePos, ratePos + 4, "0.18");
+    check(graph.signatureDigest(uri) == sig0,
+          "PostgreSQL $$ function body edit must preserve signatureDigest");
+    check(graph.stats().signatureEarlyCutoffs >= 1,
+          "PostgreSQL $$ function body edit must increment signatureEarlyCutoffs");
+
+    const std::size_t retPos = fnSql.find("RETURNS NUMERIC");
+    graph.applyIncrementalEdit(uri, retPos + 8, retPos + 15, "INTEGER");
+    check(graph.signatureDigest(uri) != sig0,
+          "Changing RETURNS type must change signatureDigest");
+  }
+
+  // 4. Non-routine SELECT statement MUST change signatureDigest
+  {
+    const std::string uri = "file:///l2_select.sql";
+    const std::string sql = "SELECT a FROM t WHERE a = 1;";
+    opt::SqlQueryGraph graph;
+    graph.setDocumentDialect(uri, sc::Dialect::PostgreSQL);
+    graph.setDocumentText(uri, sql);
+    (void)graph.parseCst(uri);
+    const auto sig0 = graph.signatureDigest(uri);
+    const std::size_t p1 = sql.find("1;");
+    graph.applyIncrementalEdit(uri, p1, p1 + 1, "2");
+    check(graph.signatureDigest(uri) != sig0,
+          "Non-routine SELECT edit must change signatureDigest");
+  }
+
+  // 5. MySQL & SQL Server procedure body edits preserve signatureDigest
+  {
+    opt::SqlQueryGraph graph;
+    const std::string mysqlUri = "file:///l2_mysql.sql";
+    const std::string mysqlSql =
+        "CREATE PROCEDURE p_inc(IN x INT) BEGIN SET x = x + 1; END;";
+    graph.setDocumentDialect(mysqlUri, sc::Dialect::MySQL);
+    graph.setDocumentText(mysqlUri, mysqlSql);
+    (void)graph.parseCst(mysqlUri);
+    const auto mysqlSig = graph.signatureDigest(mysqlUri);
+    const std::size_t mp = mysqlSql.find("1;");
+    graph.applyIncrementalEdit(mysqlUri, mp, mp + 1, "7");
+    check(graph.signatureDigest(mysqlUri) == mysqlSig,
+          "MySQL procedure body edit must preserve signatureDigest");
+
+    const std::string mssqlUri = "file:///l2_mssql.sql";
+    const std::string mssqlSql =
+        "CREATE OR ALTER PROCEDURE dbo.p_echo @id INT AS BEGIN SELECT @id + 1; END;";
+    graph.setDocumentDialect(mssqlUri, sc::Dialect::SQLServer);
+    graph.setDocumentText(mssqlUri, mssqlSql);
+    (void)graph.parseCst(mssqlUri);
+    const auto mssqlSig = graph.signatureDigest(mssqlUri);
+    const std::size_t sp = mssqlSql.find("1;");
+    graph.applyIncrementalEdit(mssqlUri, sp, sp + 1, "9");
+    check(graph.signatureDigest(mssqlUri) == mssqlSig,
+          "SQL Server CREATE OR ALTER PROCEDURE body edit must preserve signatureDigest");
+  }
+}
+
+void testCancelTokenAndEpochPreemption() {
+  const auto none = opt::CancelToken::none();
+  check(!none && !none.isCancelled(), "CancelToken::none() must be empty and uncancelled");
+
+  opt::CancelSource src(7);
+  const auto copy1 = src.token();
+  const auto copy2 = copy1;
+  check(static_cast<bool>(copy1) && !copy1.isCancelled() && copy1.epoch() == 7,
+        "Fresh CancelToken must be active with expected epoch");
+  src.cancel();
+  check(copy1.isCancelled() && copy2.isCancelled(),
+        "CancelSource::cancel() must cancel all CancelToken copies");
+
+  opt::SqlQueryGraph graph;
+  const std::string uriA = "file:///epoch_a.sql";
+  const std::string uriB = "file:///epoch_b.sql";
+  const auto a1 = graph.beginEpoch(uriA);
+  const auto b1 = graph.beginEpoch(uriB);
+  check(!a1.isCancelled() && !b1.isCancelled(), "Initial epochs must be uncancelled");
+
+  const auto a2 = graph.beginEpoch(uriA);
+  check(a1.isCancelled() && graph.isEpochCancelled(a1),
+        "New epoch on same URI must cancel prior token");
+  check(!a2.isCancelled() && !b1.isCancelled(),
+        "New epoch on uriA must not cancel a2 or uriB");
+  check(graph.stats().cancelledTasks >= 1,
+        "Preempted epoch must increment cancelledTasks");
+
+  // Cross-thread cancellation visibility
+  std::atomic<bool> sawCancel{false};
+  std::thread worker([&] {
+    while (!a2.isCancelled()) {
+      std::this_thread::yield();
+    }
+    sawCancel.store(true, std::memory_order_release);
+  });
+  graph.cancelActiveEpoch(uriA);
+  worker.join();
+  check(sawCancel.load(std::memory_order_acquire),
+        "Worker thread must observe cancelActiveEpoch immediately");
+
+  // Pre-cancelled token short-circuits analyzeScriptContext
+  const auto cancelledBefore = graph.stats().cancelledTasks;
+  const auto aborted = graph.analyzeScriptContext(
+      uriA, "SELECT 1;", sc::Dialect::PostgreSQL, {}, nullptr, 0, {}, {},
+      false, false, false, a2);
+  check(!aborted.compilation, "Cancelled analyzeScriptContext must abort early");
+  check(graph.stats().cancelledTasks >= cancelledBefore + 1,
+        "Cancelled analyzeScriptContext must increment cancelledTasks");
+
+  // removeDocument cancels active epoch
+  graph.removeDocument(uriB);
+  check(b1.isCancelled(), "removeDocument must cancel active epoch");
+}
+
+void testCachedCompilationAndOutlineReuse() {
+  opt::SqlQueryGraph graph;
+  const std::string uri = "file:///cache_reuse.sql";
+  const std::string sql =
+      "CREATE OR REPLACE PROCEDURE demo_proc(p_id NUMBER) IS\n"
+      "BEGIN\n"
+      "  NULL;\n"
+      "END demo_proc;\n";
+
+  graph.setDocumentDialect(uri, sc::Dialect::Oracle);
+  graph.setDocumentText(uri, sql);
+  check(!graph.cachedCompilation(uri), "cachedCompilation must initially be null");
+  check(!graph.cachedOutline(uri).has_value(), "cachedOutline must initially be empty");
+
+  const auto ctx = graph.analyzeScriptContext(
+      uri, sql, sc::Dialect::Oracle, {}, nullptr, 1, {}, {}, true, false, false);
+  check(ctx.compilation != nullptr, "analyzeScriptContext must produce compilation");
+  const auto comp1 = graph.cachedCompilation(uri);
+  check(comp1 != nullptr && comp1.get() == ctx.compilation.get(),
+        "cachedCompilation must return the cached Compilation pointer");
+
+  // Level-1 whitespace edit preserves cachedCompilation
+  graph.applyIncrementalEdit(uri, 0, 0, "  ");
+  check(graph.cachedCompilation(uri).get() == comp1.get(),
+        "Level-1 whitespace edit must preserve cachedCompilation");
+
+  // Outline populates cache and returns identical outline on subsequent lookup
+  const auto out1 = graph.outline(uri);
+  check(!out1.roots.empty(), "outline() must return roots for CREATE PROCEDURE");
+  const auto outCached = graph.cachedOutline(uri);
+  check(outCached.has_value() && outCached->roots.size() == out1.roots.size(),
+        "cachedOutline must return populated outline after outline()");
+
+  // Semantic edit invalidates both cachedCompilation and cachedOutline
+  const std::size_t nullPos = sql.find("NULL;") + 2; // shifted by leading "  "
+  graph.applyIncrementalEdit(uri, nullPos, nullPos + 4, "NULL");
+  check(!graph.cachedOutline(uri).has_value(),
+        "Edit must invalidate cachedOutline (byte offsets shifted/updated)");
+  graph.applyIncrementalEdit(uri, nullPos, nullPos + 4, "SELECT 1");
+  check(!graph.cachedCompilation(uri),
+        "Semantic edit must invalidate cachedCompilation");
+}
+
+void testLspDidChangeIncrementalAndFullSync() {
+  lsp::LspServerOptions opts;
+  opts.defaultDialect = sc::Dialect::Oracle;
+  lsp::SqlLspServer server(std::move(opts));
+  server.handleMessage(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})");
+
+  const std::string uri = "file:///lsp_v2_pkg.sql";
+  const std::string initial = buildLargePackageBody();
+  server.handleMessage(
+      std::string(R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":")") +
+      uri + R"(","languageId":"oracle","version":1,"text":")" + jsonEscape(initial) + R"("}}})");
+
+  // Incremental range edit inside member body (line 6: "    v_base := v_base + 10;")
+  // Find exact line/col of "10" in line containing "v_base + 10;"
+  const std::size_t target = initial.find("v_base + 10;");
+  check(target != std::string::npos, "LSP target body literal not found");
+  const std::size_t numOff = target + std::string("v_base + ").size();
+  int line = 0;
+  int col = 0;
+  for (std::size_t i = 0; i < numOff; ++i) {
+    if (initial[i] == '\n') {
+      ++line;
+      col = 0;
+    } else {
+      ++col;
+    }
+  }
+  const std::string rangeMsg =
+      std::string(R"({"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":")") +
+      uri + R"(","version":2},"contentChanges":[{"range":{"start":{"line":)" +
+      std::to_string(line) + R"(,"character":)" + std::to_string(col) +
+      R"(},"end":{"line":)" + std::to_string(line) + R"(,"character":)" +
+      std::to_string(col + 2) + R"(}},"text":"55"}]}})";
+  server.handleMessage(rangeMsg);
+  const auto st1 = server.queryGraphStats();
+  check(st1.incrementalBlockEdits >= 1,
+        "LSP range didChange must route through SqlQueryGraph::applyIncrementalEdit");
+  check(st1.signatureEarlyCutoffs >= 1,
+        "LSP range edit inside routine body must trigger signatureEarlyCutoffs");
+
+  // Whitespace-only incremental edit triggers Level-1 early cutoff
+  const auto cutBefore = st1.cstEarlyCutoffs;
+  const std::string wsMsg =
+      std::string(R"({"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":")") +
+      uri + R"(","version":3},"contentChanges":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"text":"  "}]}})";
+  server.handleMessage(wsMsg);
+  const auto st2 = server.queryGraphStats();
+  check(st2.cstEarlyCutoffs >= cutBefore + 1,
+        "LSP whitespace range edit must trigger Level-1 cstEarlyCutoffs");
+
+  // Full-text sync didChange uses computeMinimalEditRange -> applyIncrementalEdit
+  std::string fullEdited = "  " + initial;
+  const std::size_t pos10 = fullEdited.find("v_base + 10;");
+  fullEdited.replace(pos10 + 9, 2, "88");
+  const auto editsBefore = st2.incrementalBlockEdits;
+  const std::string fullMsg =
+      std::string(R"({"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":")") +
+      uri + R"(","version":4},"contentChanges":[{"text":")" + jsonEscape(fullEdited) + R"("}]}})";
+  server.handleMessage(fullMsg);
+  const auto st3 = server.queryGraphStats();
+  check(st3.incrementalBlockEdits >= editsBefore + 1,
+        "LSP full-text didChange must route minimal diff through applyIncrementalEdit");
+
+  // documentSymbol populates and reuses cachedOutline
+  const std::string symMsg =
+      std::string(R"({"jsonrpc":"2.0","id":2,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":")") +
+      uri + R"("}}})";
+  const auto r1 = server.handleMessage(symMsg);
+  const auto r2 = server.handleMessage(symMsg);
+  check(!r1.outgoingJsonMessages.empty() && !r2.outgoingJsonMessages.empty() &&
+            r1.outgoingJsonMessages.front() == r2.outgoingJsonMessages.front(),
+        "Repeated LSP documentSymbol must return identical cached outline");
+
+  server.handleMessage(
+      std::string(R"({"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":")") +
+      uri + R"("}}})");
+}
+
+} // namespace
+
+int main() {
+  try {
+    testIncrementalBlockEditPackageBody();
+    testLevel1WhitespaceAndCommentEarlyCutoff();
+    testLevel2RoutineSignatureEarlyCutoff();
+    testCancelTokenAndEpochPreemption();
+    testCachedCompilationAndOutlineReuse();
+    testLspDidChangeIncrementalAndFullSync();
+    std::cout << "PASS query-graph-v2: IncrementalBlockCst, Two-Level Early Cutoff, CancelToken Preemption, Compilation/Outline Cache, LSP didChange\n";
+    return 0;
+  } catch (const std::exception &ex) {
+    std::cerr << "FAIL query-graph-v2: " << ex.what() << "\n";
+    return 1;
+  }
+}

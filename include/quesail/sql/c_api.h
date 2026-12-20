@@ -49,6 +49,26 @@ QUESAIL_SQL_C_API char *quesail_sql_optimize(const char *request_json);
 QUESAIL_SQL_C_API char *quesail_sql_explain_feedback(const char *request_json);
 QUESAIL_SQL_C_API char *quesail_sql_refactor(const char *request_json);
 
+/**
+ * Parses and registers a data-driven JSON dialect manifest into DialectRegistry.
+ * Returns 0 on success and non-zero on error. Writes a malloc-allocated UTF-8
+ * JSON response to *out_json (if non-NULL); caller frees it with quesail_sql_free.
+ */
+QUESAIL_SQL_C_API int quesail_sql_register_dialect_manifest(const char *manifest_json,
+                                                            char **out_json);
+
+/**
+ * Parses a declarative rewrite rule pack JSON and applies non-overlapping
+ * conflict-free rewrites from source_dialect to target_dialect.
+ * Returns 0 on success and non-zero on error. Writes a malloc-allocated UTF-8
+ * JSON response to *out_json (if non-NULL); caller frees it with quesail_sql_free.
+ */
+QUESAIL_SQL_C_API int quesail_sql_apply_rewrite_pack(const char *source_dialect,
+                                                     const char *target_dialect,
+                                                     const char *sql,
+                                                     const char *rule_pack_json,
+                                                     char **out_json);
+
 #ifdef __cplusplus
 }
 #endif

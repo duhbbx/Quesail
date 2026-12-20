@@ -7,11 +7,10 @@
 #include <limits>
 #include <unordered_set>
 #include "../mysql_variables.hpp"
+#include "mysql_corpus_extensions.hpp"
 namespace quesail::sql::compiler {
 void MySQLParser::columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName> &column) {
-  // Several analytical dialects inherit this parser for unrelated productions.
-  // Only offer these attributes in a native column definition, never a CAST,
-  // a routine signature, or an arbitrary expression ending in a type name.
+  // Only apply to native column definitions, not CAST, routines, or expressions.
   if (context_.dialect != Dialect::MariaDB &&
       !(context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None)) return;
   const auto &type = column.type;
@@ -84,8 +83,16 @@ std::optional<Statement> MySQLParser::dialectStatement() {
     if (at("REFRESH")) return olapMetadataRefresh();
     return olapNamespaceStatement();
   }
-  if (context_.dialect != Dialect::MySQL || context_.options.extension != SqlExtension::None || !eat("USE"))
-    return {};
+  if (context_.dialect != Dialect::MySQL || context_.options.extension != SqlExtension::None) return {};
+  if (auto clone = parseMySqlCloneStatement(context_, tokens_, cursor_)) {
+    if (clone->error) {
+      context_.report(clone->error->code, clone->error->range, clone->error->message);
+      throw ParseFailure{};
+    }
+    cursor_ = clone->next;
+    return std::move(clone->statement);
+  }
+  if (!eat("USE")) return {};
   Statement statement;
   statement.kind = StatementKind::UseSchema;
   const auto database = referencedName(NameCompletionKind::Database);
@@ -94,9 +101,7 @@ std::optional<Statement> MySQLParser::dialectStatement() {
   return statement;
 }
 
-// The wire dialect is MySQL, but the session has a catalog *and* a
-// database. Preserve which part the statement changes, including a USE
-// of just a database within the current catalog.
+  // Preserve catalog vs database changes separately.
 std::optional<Statement> MySQLParser::olapNamespaceStatement() {
   const bool star = context_.options.extension == SqlExtension::StarRocks;
   const bool set = star && at("SET") && at("CATALOG", 1);
@@ -123,8 +128,7 @@ std::optional<Statement> MySQLParser::olapNamespaceStatement() {
       command->catalogLiteral = true;
     } else catalogIdentifier();
   } else if (star && current().kind == TokenKind::String) {
-    // Historical StarRocks syntax: a single literal containing both
-    // the CATALOG keyword and one name. It is not a quoted database.
+    // Historical StarRocks syntax: USE 'CATALOG <name>'.
     command->kind = OlapNamespaceKind::UseCatalog;
     command->catalogRange = current().range;
     const auto text = take().value;
@@ -154,8 +158,7 @@ std::optional<Statement> MySQLParser::olapNamespaceStatement() {
   return statement;
 }
 
-// External metadata refresh does not populate or rebuild a materialized
-// view. Keep the target, selector and cache policy separate from DDL.
+  // External metadata refresh does not populate or rebuild a materialized view.
 Statement MySQLParser::olapMetadataRefresh() {
   Statement result;
   result.kind = StatementKind::OlapMetadataRefresh;
@@ -216,8 +219,7 @@ Statement MySQLParser::olapMetadataRefresh() {
   return result;
 }
 
-// Contextual OLAP keywords feed completion and formatting without reserving
-// the same words as identifiers in the rest of the MySQL expression grammar.
+  // Contextual OLAP keywords avoid reserving identifiers in MySQL expressions.
 void OlapParser::viewWords(std::initializer_list<std::string_view> words) {
   if (!completionNameAhead()) return;
   for (auto word : words) nameCompletionProbe_->keywords.emplace_back(word);
@@ -408,8 +410,7 @@ Statement DorisParser::indexPolicy(bool drop) {
   return result;
 }
 
-// Backfilling an existing index and cancelling the associated jobs never
-// define or drop the index. A missing selector must stay missing on output.
+    // Backfilling or cancelling an index job preserves missing selectors.
 Statement DorisParser::indexBuild(bool cancel) {
   Statement result;
   result.kind = cancel ? StatementKind::DorisCancelBuildIndex : StatementKind::DorisBuildIndex;
@@ -484,8 +485,7 @@ ExprId DorisParser::specializedValue() {
   expect("AS");
   if (!safe) return castType(value, start, true);
 
-  // Keep failure-to-NULL semantics in the IR. A normal Cast node may
-  // be folded or substituted on the assumption that conversion succeeds.
+    // Keep failure-to-NULL semantics distinct from a normal Cast node.
   auto target = typeSpec();
   if (!target.structured && !target.arrayDimensions) {
     if (target.name.size() != 1 || target.name.front().quoted ||
@@ -509,8 +509,7 @@ ExprId DorisParser::postfix(ExprId base) {
     const auto key = expression();
     requireScalar(key);
     expect("]");
-    // Keep each lookup separate so the next key sees the previous result
-    // type, e.g. an array of maps with different key and index domains.
+    // Keep each lookup separate for nested heterogeneous collections.
     base = node({ExprKind::Subscript, {begin, previous().range.end},
                  std::string(1, static_cast<char>(SubscriptKind::Index)), {}, {base, key}});
   }

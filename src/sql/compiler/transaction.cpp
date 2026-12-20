@@ -1,13 +1,15 @@
 #include "parser.hpp"
+#include "quesail/sql/compiler/dialect_script_traits.hpp"
 
 namespace quesail::sql::compiler {
 bool Parser::transactionAhead() const {
-  if (context_.dialect == Dialect::Snowflake)
+  const auto tx = dialectTransactionTraits(context_.dialect);
+  if (tx.usesSimplifiedBeginCommitRollback)
     return at("BEGIN") || (at("START") && at("TRANSACTION", 1)) || at("COMMIT") || at("ROLLBACK");
-  const bool mssql = context_.dialect == Dialect::SQLServer;
-  const bool pg = context_.dialect == Dialect::PostgreSQL;
-  const bool sqlite = context_.dialect == Dialect::SQLite;
-  if (context_.dialect == Dialect::TiDB && at("SET")) {
+  const bool mssql = tx.usesSqlServerTransactions;
+  const bool pg = tx.usesPostgresTransactions;
+  const bool sqlite = tx.usesSqliteTransactions;
+  if (tx.supportsTiDbSetTransactionProbe && at("SET")) {
     const std::size_t transaction = at("SESSION", 1) || at("GLOBAL", 1) ? 2 : 1;
     const auto probeAt = [&](std::size_t ahead) {
       return nameCompletionProbe_ && cursor_ + ahead < tokens_.size() &&
@@ -19,9 +21,9 @@ bool Parser::transactionAhead() const {
           (probeAt(transaction + 3) || at("AS", transaction + 3)))))))
       return true;
   }
-  if (context_.dialect == Dialect::Oracle && at("SET") && at("TRANSACTION", 1)) return true;
-  if (context_.dialect == Dialect::Informix && at("BEGIN")) return true;
-  if (context_.dialect == Dialect::MonetDb &&
+  if (tx.supportsOracleSetTransaction && at("SET") && at("TRANSACTION", 1)) return true;
+  if (tx.supportsInformixBegin && at("BEGIN")) return true;
+  if (tx.supportsMonetDbTransactions &&
       (at("START") || at("BEGIN") || at("RELEASE") ||
        (at("SET") && (at("TRANSACTION", 1) || (at("LOCAL", 1) && at("TRANSACTION", 2))))))
     return true;
@@ -30,8 +32,8 @@ bool Parser::transactionAhead() const {
          ((pg || sqlite || dmlGrammar().mysql) && at("RELEASE")) ||
          ((pg || sqlite) && at("END")) || (pg && at("ABORT")) ||
          ((pg || dmlGrammar().mysql) && at("START")) ||
-         (at("BEGIN") && (pg || sqlite || dmlGrammar().mysql || context_.dialect == Dialect::Netezza ||
-                        context_.dialect == Dialect::H2 ||
+         (at("BEGIN") && (pg || sqlite || dmlGrammar().mysql || tx.supportsNetezzaBegin ||
+                        tx.supportsH2Transactions ||
                         (mssql && (at("TRAN", 1) || at("TRANSACTION", 1)))));
 }
 
@@ -84,8 +86,9 @@ void Parser::oracleTransactionOptions(TransactionSyntax &control) {
 }
 
 void Parser::transactionCharacteristics(TransactionSyntax &control, bool start) {
-  const bool pg = context_.dialect == Dialect::PostgreSQL;
-  const bool monetDb = context_.dialect == Dialect::MonetDb;
+  const auto tx = dialectTransactionTraits(context_.dialect);
+  const bool pg = tx.usesPostgresTransactions;
+  const bool monetDb = tx.supportsMonetDbTransactions;
   const bool mysql = dmlGrammar().mysql;
   bool comma = false;
   while (true) {
@@ -95,7 +98,7 @@ void Parser::transactionCharacteristics(TransactionSyntax &control, bool start) 
         fail("transaction access mode specified more than once");
       if (eat("ONLY")) {
         control.access = TransactionAccess::ReadOnly;
-        if (context_.dialect == Dialect::TiDB && start) {
+        if (tx.supportsTiDbSetTransactionProbe && start) {
           if (completionNameAhead()) tiDbSnapshotNote(TiDbSnapshotCompletion::OptionalClause, {"AS OF TIMESTAMP"});
           if (at("AS")) {
             if (comma || control.consistentSnapshot)
@@ -144,7 +147,8 @@ Statement Parser::transactionStatement() {
   Statement statement;
   statement.kind = StatementKind::Transaction;
   auto &control = statement.transaction.emplace();
-  if (context_.dialect == Dialect::Snowflake) {
+  const auto tx = dialectTransactionTraits(context_.dialect);
+  if (tx.usesSimplifiedBeginCommitRollback) {
     if (at("BEGIN") || at("START")) {
       if (eat("START")) expect("TRANSACTION");
       else {
@@ -162,20 +166,20 @@ Statement Parser::transactionStatement() {
     }
     return statement;
   }
-  const bool mssql = context_.dialect == Dialect::SQLServer;
-  const bool pg = context_.dialect == Dialect::PostgreSQL;
-  const bool sqlite = context_.dialect == Dialect::SQLite;
+  const bool mssql = tx.usesSqlServerTransactions;
+  const bool pg = tx.usesPostgresTransactions;
+  const bool sqlite = tx.usesSqliteTransactions;
   const bool mysql = dmlGrammar().mysql;
-  const bool monetDb = context_.dialect == Dialect::MonetDb;
+  const bool monetDb = tx.supportsMonetDbTransactions;
   const auto transactionKeyword = [&] {
     if (!eat("TRAN")) expect("TRANSACTION");
   };
-  if (context_.dialect == Dialect::Oracle && eat("SET")) {
+  if (tx.supportsOracleSetTransaction && eat("SET")) {
     expect("TRANSACTION");
     oracleTransactionOptions(control);
     return statement;
   }
-  if (context_.dialect == Dialect::TiDB && eat("SET")) {
+  if (tx.supportsTiDbSetTransactionProbe && eat("SET")) {
     using Site = TiDbSnapshotCompletion;
     if (at("GLOBAL")) fail("TiDB historical transaction timestamps are session-scoped");
     control.tiDbExplicitSession = eat("SESSION");
@@ -219,10 +223,10 @@ Statement Parser::transactionStatement() {
       else if (eat("IMMEDIATE")) control.mode = TransactionStartMode::Immediate;
       else if (eat("EXCLUSIVE")) control.mode = TransactionStartMode::Exclusive;
       eat("TRANSACTION");
-    } else if (context_.dialect == Dialect::Informix) {
+    } else if (tx.supportsInformixBegin) {
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"WORK"};
       expect("WORK");
-    } else if (!eat("WORK") && (pg || context_.dialect == Dialect::H2)) {
+    } else if (!eat("WORK") && (pg || tx.supportsH2Transactions)) {
       eat("TRANSACTION");
     }
 
@@ -263,12 +267,12 @@ Statement Parser::transactionStatement() {
     control.chain = eat("NO") ? TransactionEndOption::No : TransactionEndOption::Yes;
     expect("CHAIN");
   }
-  if (context_.dialect == Dialect::Oracle && !commit && completionNameAhead()) {
+  if (tx.supportsOracleSetTransaction && !commit && completionNameAhead()) {
     nameCompletionProbe_->oracleTransactionOptions = true;
     nameCompletionProbe_->keywords = {"TO", "TO SAVEPOINT"};
   }
   if (!commit && !mssql && eat("TO")) {
-    if (context_.dialect == Dialect::Oracle && completionNameAhead()) {
+    if (tx.supportsOracleSetTransaction && completionNameAhead()) {
       nameCompletionProbe_->oracleTransactionOptions = true;
       nameCompletionProbe_->keywords = {"SAVEPOINT"};
     }

@@ -669,6 +669,26 @@ SqlWorkspaceStubIndex::SqlWorkspaceStubIndex(std::size_t maxDocuments, std::size
     : maxDocuments_(std::max<std::size_t>(1, maxDocuments)),
       maxDocBytes_(std::max<std::size_t>(1024, maxDocBytes)) {}
 
+std::uint64_t SqlWorkspaceStubIndex::computeDocumentHash(
+    std::string_view clampedSql,
+    WorkspaceDocKind docKind,
+    Dialect dialect,
+    SqlExtension ext,
+    const WorkspaceObjectMetadata &metadata) {
+  return hashMetadata(hashDocument(clampedSql, docKind, dialect, ext), metadata);
+}
+
+std::vector<WorkspaceReferenceHit> SqlWorkspaceStubIndex::parseDocumentHits(
+    const std::string &uri,
+    WorkspaceDocKind docKind,
+    Dialect dialect,
+    const LanguageOptions &options,
+    std::string_view clampedSql) {
+  const auto comp = compile(dialect, std::string(clampedSql), options, nullptr, {}, uri);
+  if (!comp) return {};
+  return indexCompiledDocument(uri, docKind, dialect, options, clampedSql, *comp);
+}
+
 bool SqlWorkspaceStubIndex::upsertDocument(std::string uri,
                                            WorkspaceDocKind docKind,
                                            Dialect dialect,

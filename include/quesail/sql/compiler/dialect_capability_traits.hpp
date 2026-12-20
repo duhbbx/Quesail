@@ -308,6 +308,122 @@ struct DialectParserTraits {
   bool supportsTrailingQualify = false;
 };
 
+/**
+ * Orthogonal lexical scanning traits used by lexer.cpp. Derived from
+ * DialectProfile so lexer.cpp avoids direct Dialect:: branching.
+ */
+struct DialectLexerTraits {
+  bool isPostgres = false;
+  bool isMySql = false;
+  bool isExactMySql = false;
+  bool isNativeMySql = false;
+  bool isTiDb = false;
+  bool isOracle = false;
+  bool isSqlServer = false;
+  bool isSqlite = false;
+  bool isGoogleSql = false;
+  bool isSparkSql = false;
+  bool isFlink = false;
+  bool isCassandra = false;
+  bool isMonetDb = false;
+  bool isH2 = false;
+  bool isYdb = false;
+  bool isDrill = false;
+  bool isPinot = false;
+  bool isCubrid = false;
+  bool isSqlAnywhere = false;
+  bool isKsqlDb = false;
+  bool isNetezza = false;
+  bool isVoltDb = false;
+  bool isCouchbase = false;
+  bool isSnowflake = false;
+  bool isImpala = false;
+  bool isDatabend = false;
+  bool isFirebird = false;
+  bool isAccess = false;
+  bool isIoTDbTree = false;
+  bool isTrino = false;
+  bool isDb2 = false;
+  bool isInformix = false;
+  bool isQuestDb = false;
+  bool isTdengine = false;
+  bool isInfluxDb3 = false;
+
+  // Derived lexical capabilities
+  bool supportsDollarDigitParam = false;
+  bool supportsDollarIdentParam = false;
+  bool supportsQuestionParam = false;
+  bool supportsHexBlobXQuote = false;
+  bool supportsNumericDurationSuffix = false;
+  bool supportsArrowJsonOp = false;
+  bool supportsDoubleArrowJsonOp = false;
+  bool supportsBacktickIdentifier = false;
+  bool supportsBracketIdentifier = false;
+  bool supportsDoubleQuoteIdentByDefault = true;
+  bool supportsColonParameter = false;
+  bool supportsAlternativeQuote = false;
+  bool supportsAtSymbolToken = false;
+  bool supportsBracketOperatorTokens = false;
+  bool supportsEscapeFormFeedAndUnicode = false;
+};
+
+/**
+ * Orthogonal DML, DDL, and query-extension syntax traits used by dml.cpp,
+ * ddl*.cpp, and query_extensions.cpp. Derived from DialectProfile so those
+ * syntax-layer files avoid direct Dialect:: branching.
+ */
+struct DialectParserSyntaxTraits {
+  bool isPostgres = false;
+  bool isMySql = false;
+  bool isExactMySql = false;
+  bool isMariaDb = false;
+  bool isTiDb = false;
+  bool isOceanBase = false;
+  bool isOracle = false;
+  bool isSqlServer = false;
+  bool isSqlite = false;
+  bool isH2 = false;
+  bool isHsqlDb = false;
+  bool isDb2 = false;
+  bool isDerby = false;
+  bool isFirebird = false;
+  bool isTrino = false;
+  bool isGoogleSql = false;
+  bool isFlink = false;
+  bool isCassandra = false;
+  bool isCubrid = false;
+  bool isImpala = false;
+  bool isDatabend = false;
+  bool isAccess = false;
+  bool isSapHana = false;
+  bool isTdengine = false;
+  bool isCnosDb = false;
+  bool isIoTDbTable = false;
+
+  // Derived profile-aware syntax capabilities (dialect + extension)
+  bool isNativePostgres = false;
+  bool isCorePostgres = false;
+  bool isNativeMySql = false;
+  bool isNativeOracle = false;
+  bool isNativeSqlServer = false;
+  bool isMySqlOrMariaDb = false;
+  bool isCoreMySqlOrMariaDb = false;
+  bool isOracleNonDameng = false;
+  bool supportsWithRecursive = false;
+  bool supportsCteMaterialized = false;
+  bool supportsPositionedCurrentOf = false;
+  bool supportsNamedWindows = false;
+  bool supportsWindowExclude = false;
+  bool supportsWindowFilter = false;
+  bool supportsTableQuery = false;
+  bool supportsValuesQuery = false;
+  bool supportsInsertConflictTargets = false;
+  bool supportsPostgresDropDatabase = false;
+  bool supportsTimeZoneTypeModifier = false;
+  bool allowsMinusOperator = false;
+  bool supportsSetOperandParens = true;
+};
+
 Dialect referenceEngineDialect(CoreReferenceEngine engine) noexcept;
 DialectProfile referenceEngineProfile(CoreReferenceEngine engine,
                                       SqlExtension ext = SqlExtension::None) noexcept;
@@ -321,5 +437,11 @@ DialectConversionTraits dialectConversionTraits(Dialect dialect) noexcept;
 
 DialectParserTraits dialectParserTraits(DialectProfile profile) noexcept;
 DialectParserTraits dialectParserTraits(Dialect dialect) noexcept;
+
+DialectLexerTraits lexerDialectTraits(DialectProfile profile) noexcept;
+DialectLexerTraits lexerDialectTraits(Dialect dialect) noexcept;
+
+DialectParserSyntaxTraits syntaxDialectTraits(DialectProfile profile) noexcept;
+DialectParserSyntaxTraits syntaxDialectTraits(Dialect dialect) noexcept;
 
 } // namespace quesail::sql::compiler

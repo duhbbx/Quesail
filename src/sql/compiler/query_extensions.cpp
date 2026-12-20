@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include <charconv>
@@ -108,14 +109,15 @@ std::string unpivotDefaultLabel(const std::vector<std::string> &columns) {
   return label;
 }
 bool Parser::pivotAhead() const {
-  const bool calcite=context_.dialect==Dialect::PostgreSQL && context_.options.calciteExtensions;
-  return (calcite || context_.dialect == Dialect::Oracle || context_.dialect == Dialect::SQLServer) &&
-      at("PIVOT") && (at("(", 1) || at("XML", 1));
+  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+  const bool calcite = syn.isPostgres && context_.options.calciteExtensions;
+  return (calcite || syn.isOracle || syn.isSqlServer) && at("PIVOT") && (at("(", 1) || at("XML", 1));
 }
 void Parser::pivotClause(TableSource &table) {
   if (!pivotAhead()) return;
-  const bool oracle = context_.dialect == Dialect::Oracle;
-  const bool calcite = context_.dialect == Dialect::PostgreSQL;
+  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+  const bool oracle = syn.isOracle;
+  const bool calcite = syn.isPostgres;
   auto pivot = std::make_shared<PivotSyntax>();
   pivot->origin.begin = take().range.begin;
   if (at("XML")) fail("PIVOT XML requires dynamic XML result types", DiagnosticCode::UnsupportedSyntax);
@@ -187,17 +189,19 @@ void Parser::pivotClause(TableSource &table) {
   table.pivot = std::move(pivot);
 }
 bool Parser::unpivotAhead() const {
-  const bool oracle=context_.dialect==Dialect::Oracle;
-  const bool calcite=context_.dialect==Dialect::PostgreSQL && context_.options.calciteExtensions;
-  if (!oracle && !calcite && context_.dialect!=Dialect::SQLServer) return false;
+  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+  const bool oracle = syn.isOracle;
+  const bool calcite = syn.isPostgres && context_.options.calciteExtensions;
+  if (!oracle && !calcite && !syn.isSqlServer) return false;
   return at("UNPIVOT") && (at("(",1) || ((oracle || calcite) && (at("INCLUDE",1) || at("EXCLUDE",1))));
 }
 void Parser::unpivotClause(TableSource &table) {
   if (!unpivotAhead()) return;
   if (table.pivot || table.rowMatch)
     fail("chaining UNPIVOT with another table transform requires a subquery",DiagnosticCode::UnsupportedSyntax);
-  const bool oracle=context_.dialect==Dialect::Oracle;
-  const bool calcite=context_.dialect==Dialect::PostgreSQL;
+  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+  const bool oracle = syn.isOracle;
+  const bool calcite = syn.isPostgres;
   auto unpivot=std::make_shared<UnpivotSyntax>();
   unpivot->origin.begin=take().range.begin;
   if ((oracle || calcite) && (at("INCLUDE") || at("EXCLUDE"))) {
@@ -302,16 +306,13 @@ QueryId Parser::nestedQuery() {
 }
 
 bool Parser::namedWindowsAllowed() const {
-  return context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::H2 ||
-         context_.dialect == Dialect::SQLite || context_.dialect == Dialect::Firebird ||
-         context_.dialect == Dialect::Kylin || context_.options.extension == SqlExtension::BigQuery ||
-         (context_.dialect == Dialect::Trino && context_.options.extension != SqlExtension::PrestoSql) ||
+  return syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).supportsNamedWindows ||
          dmlGrammar().mysql ||
          featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerNamedWindows) == FeatureStatus::Available;
 }
 void Parser::requireNamedWindows() const {
   if (namedWindowsAllowed()) return;
-  if (context_.dialect == Dialect::SQLServer)
+  if (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlServer)
     fail("named windows require SQL Server 2022 or later and database compatibility level 160 or higher",
          DiagnosticCode::UnsupportedVersion);
   if (context_.options.extension == SqlExtension::PrestoSql)
@@ -321,10 +322,11 @@ void Parser::requireNamedWindows() const {
 std::string Parser::windowName(const NamePart &part) const {
   auto value = canonicalIdentifier(
       context_.dialect, context_.ast.identifier(part.identifier), part.quoted);
-  const bool sqlServerIgnoreCase = context_.dialect == Dialect::SQLServer &&
+  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+  const bool sqlServerIgnoreCase = syn.isSqlServer &&
       !context_.options.sqlServerCaseSensitiveIdentifiers.value_or(
           context_.names.fabricWarehouseCaseSensitive.value_or(false));
-  if (dmlGrammar().mysql || context_.dialect == Dialect::SQLite || sqlServerIgnoreCase ||
+  if (dmlGrammar().mysql || syn.isSqlite || sqlServerIgnoreCase ||
       context_.options.extension == SqlExtension::BigQuery)
     for (auto &c : value)
       if (c >= 'A' && c <= 'Z')
@@ -336,7 +338,8 @@ Parser::PendingWindow Parser::windowBody() {
   PendingWindow result;
   auto &spec = result.spec;
   auto &operands = result.keys;
-  if ((namedWindowsAllowed() || context_.dialect == Dialect::SQLServer) &&
+  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+  if ((namedWindowsAllowed() || syn.isSqlServer) &&
       nameToken() && !at("PARTITION") && !at("RANGE") && !at("GROUPS") && !at("ROWS") && !at("EXCLUDE")) {
     requireNamedWindows();
     result.parent = namePart();
@@ -351,7 +354,7 @@ Parser::PendingWindow Parser::windowBody() {
   if (eat("ORDER")) {
     expect("BY");
     do {
-      if (context_.dialect == Dialect::Db2) {
+      if (syn.isDb2) {
         if (const auto inherited = db2OrderOf(true)) {
           operands.push_back(*inherited);
           spec.ordering.emplace_back();
@@ -381,7 +384,7 @@ Parser::PendingWindow Parser::windowBody() {
     spec.frameUnit = asciiUpper(take().value);
     if (spec.frameUnit == "GROUPS" &&
         (dmlGrammar().mysql || ddlGrammar().sqlserver || ddlGrammar().oracle ||
-         context_.dialect == Dialect::Db2))
+         syn.isDb2))
       fail("GROUPS window frames are not supported in this dialect baseline");
     spec.between = eat("BETWEEN");
     auto bound = [&] {
@@ -416,7 +419,7 @@ Parser::PendingWindow Parser::windowBody() {
       fail("invalid window frame bound order");
   }
   if (eat("EXCLUDE")) {
-    if(context_.dialect!=Dialect::PostgreSQL && context_.dialect!=Dialect::SQLite)
+    if (!syn.supportsWindowExclude)
       fail("EXCLUDE window frames are unavailable in this dialect baseline",DiagnosticCode::UnsupportedSyntax);
     if(spec.frameUnit.empty())fail("EXCLUDE requires an explicit window frame");
     if(eat("NO")){expect("OTHERS");spec.exclusion=WindowExclusion::NoOthers;}
@@ -426,12 +429,12 @@ Parser::PendingWindow Parser::windowBody() {
     else fail("expected NO OTHERS, CURRENT ROW, GROUP or TIES after EXCLUDE");
   }
   expect(")");
-  if(context_.dialect==Dialect::PostgreSQL)
+  if (syn.isPostgres)
     result.source=WindowSource{result.parent?windowName(*result.parent):std::string{},false,result.spec,result.keys.size()};
   return result;
 }
 bool Parser::deferWindowError(DiagnosticCode code,SourceRange range,std::string message) {
-  if(context_.dialect!=Dialect::PostgreSQL) return false;
+  if (!syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isPostgres) return false;
   if(analysisDiagnostics_.size()<std::max<std::size_t>(1,context_.options.limits.diagnostics))
     analysisDiagnostics_.push_back({code,range,std::move(message)});
   return true;
@@ -439,7 +442,7 @@ bool Parser::deferWindowError(DiagnosticCode code,SourceRange range,std::string 
 Parser::PendingWindow Parser::inheritWindow(PendingWindow child,
                                             const PendingWindow &parent) {
   const auto location=child.parent?child.parent->range:previous().range;
-  if (context_.dialect == Dialect::SQLServer) {
+  if (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlServer) {
     const char *conflict = child.spec.partitions && parent.spec.partitions ? "PARTITION BY" :
         !child.spec.ordering.empty() && !parent.spec.ordering.empty() ? "ORDER BY" :
         !child.spec.frameUnit.empty() && !parent.spec.frameUnit.empty() ? "frame" : nullptr;
@@ -495,7 +498,7 @@ Parser::PendingWindow Parser::inheritWindow(PendingWindow child,
   return out;
 }
 void Parser::rowMatchClause(TableSource &source) {
-  if (context_.dialect!=Dialect::Oracle || !eat("MATCH_RECOGNIZE")) return;
+  if (!syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isOracle || !eat("MATCH_RECOGNIZE")) return;
   if (source.alias || source.name.empty())
     fail("MATCH_RECOGNIZE requires a direct named input in this subset",DiagnosticCode::UnsupportedSyntax);
   const auto start=previous().range.begin;
@@ -610,8 +613,9 @@ Parser::windowCallModifiers(ExprId base) {
   const auto positionStatus = featureStatus(dialect, context_.options, SqlFeature::WindowValuePosition);
   const bool positioned = knownFunction && function->name == "NTH_VALUE" &&
                           positionStatus != FeatureStatus::Unavailable;
-  const bool suffixAllowed = dialect != Dialect::Db2 || isDb2ForI(context_.options.extension) || positioned;
-  if (dialect == Dialect::Db2 && function && function->kind == RoutineKind::Window && !knownFunction)
+  const auto syn = syntaxDialectTraits(DialectProfile{dialect, context_.options.extension});
+  const bool suffixAllowed = !syn.isDb2 || isDb2ForI(context_.options.extension) || positioned;
+  if (syn.isDb2 && function && function->kind == RoutineKind::Window && !knownFunction)
     noteWindowModifiers({"OVER"});
   const auto noteOptions = [&] {
     if (!windowProbeHere() || status != FeatureStatus::Available || !knownFunction) return;
@@ -644,8 +648,8 @@ Parser::windowCallModifiers(ExprId base) {
   if (windowNullTreatmentAhead()) {
     if (mode) fail("use one window NULL treatment");
     if (status == FeatureStatus::RequiresNewerVersion) {
-      const auto version = dialect == Dialect::PostgreSQL ? "PostgreSQL 19" :
-                           dialect == Dialect::SQLServer ? "SQL Server 2022" : "MySQL 8.0";
+      const auto version = syn.isPostgres ? "PostgreSQL 19" :
+                           syn.isSqlServer ? "SQL Server 2022" : "MySQL 8.0";
       fail(std::string("window NULL treatment requires ") + version + " or later", DiagnosticCode::UnsupportedVersion);
     }
     if (status == FeatureStatus::Unavailable)
@@ -665,6 +669,7 @@ Parser::windowCallModifiers(ExprId base) {
 }
 
 ExprId Parser::window(ExprId base) {
+  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   if (context_.ast.expression(base).mySqlFullText && (at("OVER") || at("FILTER") || at("WITHIN")))
     fail("MATCH AGAINST does not accept aggregate or window clauses");
   if ((context_.ast.expression(base).jsonConstructor || context_.ast.expression(base).kind==ExprKind::Convert) &&
@@ -676,12 +681,12 @@ ExprId Parser::window(ExprId base) {
       !baseExpression.name.front().quoted &&
       mySqlJsonAggregate(context_.model.sourceProfile(),
                          asciiUpper(context_.ast.identifier(baseExpression.name.front().identifier)))) {
-    if (context_.dialect == Dialect::MariaDB)
+    if (syn.isMariaDb)
       fail("MariaDB JSON aggregates cannot be used as window functions");
     if (!context_.options.mySqlAtLeast(8, 0, 14))
       fail("windowed JSON aggregates require MySQL 8.0.14 or later", DiagnosticCode::UnsupportedVersion);
   }
-  const auto sqlServerCallName = context_.dialect == Dialect::SQLServer &&
+  const auto sqlServerCallName = syn.isSqlServer &&
       baseExpression.kind == ExprKind::Call && baseExpression.name.size() == 1 && !baseExpression.name.front().quoted
       ? asciiUpper(context_.ast.identifier(baseExpression.name.front().identifier)) : std::string{};
   const bool sqlServerApprox = sqlServerApproxPercentile(sqlServerCallName);
@@ -700,7 +705,7 @@ ExprId Parser::window(ExprId base) {
       return canonicalIdentifier(context_.dialect,
           std::string(context_.ast.identifier(part.identifier)),part.quoted)==expected;
     };
-    if (!sqlServerPercentile && (context_.dialect!=Dialect::PostgreSQL || call.kind!=ExprKind::Call ||
+    if (!sqlServerPercentile && (!syn.isPostgres || call.kind!=ExprKind::Call ||
         call.name.empty() || call.name.size()>2 ||
         (call.name.size()==2 && !isName(call.name.front(),"pg_catalog"))))
       fail("WITHIN GROUP requires a supported native aggregate",DiagnosticCode::UnsupportedSyntax);
@@ -752,7 +757,7 @@ ExprId Parser::window(ExprId base) {
     call.range.end=previous().range.end;
     base=node(std::move(call));
   }
-  const bool withinDistinct=context_.dialect==Dialect::PostgreSQL &&
+  const bool withinDistinct = syn.isPostgres &&
       context_.options.calciteExtensions && at("WITHIN") && at("DISTINCT",1);
   if (withinDistinct) {
     take();
@@ -787,8 +792,7 @@ ExprId Parser::window(ExprId base) {
     base=node(std::move(call));
   }
   if (eat("FILTER")) {
-    if (context_.dialect != Dialect::PostgreSQL && context_.dialect != Dialect::H2 &&
-        context_.dialect != Dialect::SQLite)
+    if (!syn.supportsWindowFilter)
       fail("FILTER aggregate clauses are unavailable in this dialect baseline");
     if (context_.ast.expression(base).kind != ExprKind::Call)
       fail("FILTER requires an aggregate call");
@@ -827,7 +831,7 @@ ExprId Parser::window(ExprId base) {
   } else {
     requireNamedWindows();
     pending.parent = namePart();
-    if(context_.dialect==Dialect::PostgreSQL)
+    if (syn.isPostgres)
       pending.source=WindowSource{windowName(*pending.parent),true,{},0};
   }
   if (cstRecorder_ && previous().range.end > overBegin) {
@@ -868,7 +872,7 @@ void Parser::windowClause(Statement &) {
     const auto key = windowName(name);
     expect("AS");
     auto definition = windowBody();
-    if (definition.parent && !isMySqlDialect(context_.dialect) && context_.dialect != Dialect::SQLServer &&
+    if (definition.parent && !isMySqlDialect(context_.dialect) && !syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlServer &&
         !scope->definitions.count(windowName(*definition.parent))) {
       if(!deferWindowError(DiagnosticCode::InvalidQueryShape,definition.parent->range,
                           "copied window must refer to an earlier WINDOW definition"))
@@ -956,7 +960,7 @@ bool Parser::queryAhead(std::size_t ahead) const {
          valuesQueryAhead(ahead);
 }
 bool Parser::mysqlParenthesizedScalarQueryAhead() {
-  if (context_.dialect != Dialect::MySQL || context_.options.extension != SqlExtension::None ||
+  if (!syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isNativeMySql ||
       !at("(") || !queryAhead(1))
     return false;
   if (mysqlClosingParens_.empty()) mysqlClosingParens_.resize(tokens_.size());
@@ -985,15 +989,10 @@ bool Parser::mysqlParenthesizedScalarQueryAhead() {
       at("EXCEPT", next) || at("FOR", next) || at("LOCK", next);
 }
 bool Parser::tableQueryAhead(std::size_t ahead) const {
-  return (context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::MySQL ||
-          context_.dialect == Dialect::H2 || context_.dialect == Dialect::Trino) && at("TABLE", ahead);
+  return syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).supportsTableQuery && at("TABLE", ahead);
 }
 bool Parser::valuesQueryAhead(std::size_t ahead) const {
-  return (context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::SQLite ||
-          context_.dialect == Dialect::MySQL || context_.dialect == Dialect::H2 ||
-          context_.dialect == Dialect::Db2 || context_.dialect == Dialect::Derby || context_.dialect == Dialect::Trino ||
-          context_.dialect == Dialect::Kylin || context_.dialect == Dialect::Drill || context_.dialect == Dialect::Druid ||
-          context_.dialect == Dialect::Cubrid) && at("VALUES", ahead);
+  return syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).supportsValuesQuery && at("VALUES", ahead);
 }
 int Parser::setPrecedence() const {
   if (at("INTERSECT"))
@@ -1011,6 +1010,7 @@ void Parser::setTail(Statement &left, int minimum, bool mysqlOuterResult, std::s
     const auto op = asciiUpper(token.value);
     const auto dialect = context_.dialect;
     const DialectProfile profile{dialect, context_.options.extension};
+    const auto syn = syntaxDialectTraits(profile);
     const auto oracleModern = featureStatus(dialect, context_.options, SqlFeature::OracleModernSetOperators);
     const auto indicate = [&](std::string message, DiagnosticCode code) {
       context_.report(code, token.range, std::move(message));
@@ -1018,29 +1018,27 @@ void Parser::setTail(Statement &left, int minimum, bool mysqlOuterResult, std::s
     };
     if (left.mysqlFileOutput || left.mysqlSelectInto)
       indicate("INTO belongs to the final operand or end of a set query", DiagnosticCode::InvalidQueryShape);
-    if (dialect == Dialect::Firebird && op != "UNION")
+    if (syn.isFirebird && op != "UNION")
       indicate("Firebird set queries support UNION only", DiagnosticCode::ExpectedToken);
     if (op == "MINUS") {
-      if (profile.dialect == Dialect::H2 && !supportsH2ModeFeature(profile.extension, H2ModeFeature::Minus))
+      if (syn.isH2 && !supportsH2ModeFeature(profile.extension, H2ModeFeature::Minus))
         indicate("this H2 mode uses EXCEPT in place of MINUS", DiagnosticCode::UnsupportedSyntax);
       if (profile.extension == SqlExtension::MariaDbOracle) {
         if (!context_.options.mariaDbAtLeast(10, 6))
           indicate("MINUS in MariaDB Oracle mode requires MariaDB 10.6 or later", DiagnosticCode::UnsupportedVersion);
-      } else if (dialect != Dialect::Oracle && dialect != Dialect::H2 && dialect != Dialect::OceanBase &&
-                 profile.extension != SqlExtension::EdbAdvancedServer) {
+      } else if (!syn.allowsMinusOperator) {
         indicate("MINUS set operator is not enabled in this SQL dialect", DiagnosticCode::UnsupportedSyntax);
       }
     }
-    if (op == "EXCEPT" && dialect == Dialect::Oracle && profile.extension != SqlExtension::Dameng &&
-        oracleModern != FeatureStatus::Available)
+    if (op == "EXCEPT" && syn.isOracleNonDameng && oracleModern != FeatureStatus::Available)
       indicate("Oracle EXCEPT requires native Oracle 21c or later; use MINUS for distinct results",
                oracleModern == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion
                                                                   : DiagnosticCode::UnsupportedSyntax);
     const auto kind = op == "UNION" ? SetKind::Union : op == "INTERSECT" ? SetKind::Intersect : SetKind::Except;
-    if (dialect == Dialect::MySQL && kind != SetKind::Union &&
+    if (syn.isExactMySql && kind != SetKind::Union &&
         featureStatus(dialect, context_.options, SqlFeature::MySqlIntersectExcept) == FeatureStatus::RequiresNewerVersion)
       indicate("INTERSECT and EXCEPT require MySQL 8.0.31 or later", DiagnosticCode::UnsupportedVersion);
-    const bool oracleQuantifier = dialect == Dialect::Oracle && profile.extension != SqlExtension::Dameng;
+    const bool oracleQuantifier = syn.isOracleNonDameng;
     const bool edbMinus = profile.extension == SqlExtension::EdbAdvancedServer && op == "MINUS";
     const auto allowAll = !edbMinus && supportsSetAll(profile, kind) &&
         (!oracleQuantifier || kind == SetKind::Union || oracleModern == FeatureStatus::Available);
@@ -1050,11 +1048,9 @@ void Parser::setTail(Statement &left, int minimum, bool mysqlOuterResult, std::s
       if (!completionNameAhead()) return;
       auto &site = *nameCompletionProbe_;
       site.keywords = {"SELECT"};
-      if (dialect != Dialect::SQLite) site.keywords.emplace_back("(");
-      if (dialect == Dialect::MySQL || dialect == Dialect::PostgreSQL || dialect == Dialect::H2 || dialect == Dialect::Trino)
-        site.keywords.emplace_back("TABLE");
-      if (dialect == Dialect::MySQL || dialect == Dialect::PostgreSQL || dialect == Dialect::SQLite ||
-          dialect == Dialect::H2 || dialect == Dialect::Db2 || dialect == Dialect::Trino)
+      if (syn.supportsSetOperandParens) site.keywords.emplace_back("(");
+      if (syn.supportsTableQuery) site.keywords.emplace_back("TABLE");
+      if (syn.isExactMySql || syn.isPostgres || syn.isSqlite || syn.isH2 || syn.isDb2 || syn.isTrino)
         site.keywords.emplace_back("VALUES");
       if (quantifier && allowAll) site.keywords.emplace_back("ALL");
       if (quantifier && allowDistinct) site.keywords.emplace_back("DISTINCT");
@@ -1064,7 +1060,7 @@ void Parser::setTail(Statement &left, int minimum, bool mysqlOuterResult, std::s
     const bool all = eat("ALL");
     if (all && !allowAll) {
       if (edbMinus) indicate("EDB MINUS does not accept ALL", DiagnosticCode::ExpectedToken);
-      if (dialect == Dialect::H2) fail("H2 only permits ALL with UNION");
+      if (syn.isH2) fail("H2 only permits ALL with UNION");
       indicate("ALL is unavailable for this set operator on the selected server",
                oracleModern == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion
                                                                   : DiagnosticCode::UnsupportedSyntax);
@@ -1080,7 +1076,7 @@ void Parser::setTail(Statement &left, int minimum, bool mysqlOuterResult, std::s
     if (all || distinct) offer(false);
     Statement right;
     if (eat("(")) {
-      if (context_.dialect == Dialect::SQLite)
+      if (syn.isSqlite)
         fail("SQLite set operands require a SELECT/derived-query wrapper, not "
              "direct parentheses",
              DiagnosticCode::UnsupportedSyntax);
@@ -1145,8 +1141,8 @@ ExprId Parser::caseExpression(std::size_t begin) {
   // Only offer branch delimiters once the preceding operand has been parsed.
   // A nested CASE consumes its own END before the outer branch is considered.
   const auto indexCase = [&](std::initializer_list<const char *> choices) {
-    if (!nameCompletionProbe_ || !mysqlExpressionIndex_ || context_.dialect != Dialect::MySQL ||
-        context_.options.extension != SqlExtension::None ||
+    if (!nameCompletionProbe_ || !mysqlExpressionIndex_ ||
+        !syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isNativeMySql ||
         current().range.begin != nameCompletionProbe_->offset) return;
     auto &site = *nameCompletionProbe_;
     site.keywordPunctuation = true;

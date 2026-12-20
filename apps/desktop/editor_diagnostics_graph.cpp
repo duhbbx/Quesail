@@ -2,6 +2,12 @@
 
 namespace quesail::desktop {
 
+std::string editorDocumentUri(const void *editorPtr) {
+  return QStringLiteral("editor://%1")
+      .arg(reinterpret_cast<quintptr>(editorPtr), 0, 16)
+      .toStdString();
+}
+
 std::uint64_t computeEditorCatalogTag(
     const quesail::MetadataSnapshotPtr &snapshot,
     const QVector<quesail::MetadataSnapshotPtr> &related) {
@@ -31,6 +37,36 @@ std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> ensureEditorQueryGraph(
       quesail::sql::optimizer::StatementCompilationCacheConfig{64});
 }
 
+quesail::sql::optimizer::CancelToken beginEditorGraphEpoch(
+    const std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> &graph,
+    const std::string &uri) {
+  if (!graph || uri.empty()) return {};
+  return graph->beginEpoch(uri);
+}
+
+void cancelEditorGraphEpoch(
+    const std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> &graph,
+    const std::string &uri) {
+  if (!graph || uri.empty()) return;
+  graph->cancelActiveEpoch(uri);
+}
+
+quesail::sql::cst::BlockCstReuseStats syncEditorGraphEdit(
+    const std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> &graph,
+    const std::string &uri,
+    quesail::sql::compiler::Dialect dialect,
+    const quesail::sql::compiler::LanguageOptions &options,
+    std::string_view previousText,
+    std::size_t byteBegin,
+    std::size_t byteEnd,
+    std::string_view replacement) {
+  if (!graph || uri.empty()) return {};
+  graph->cancelActiveEpoch(uri);
+  graph->setDocumentDialect(uri, dialect, options);
+  graph->setDocumentText(uri, std::string(previousText));
+  return graph->applyIncrementalEdit(uri, byteBegin, byteEnd, replacement);
+}
+
 quesail::sql::optimizer::CachedScriptContextAnalysis analyzeEditorScriptWithGraph(
     const std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> &graph,
     const std::string &uri,
@@ -43,11 +79,13 @@ quesail::sql::optimizer::CachedScriptContextAnalysis analyzeEditorScriptWithGrap
     const quesail::sql::optimizer::LintOptions &lintOpts,
     bool procedural,
     bool runScriptContext,
-    bool computeQuickFixes) {
+    bool computeQuickFixes,
+    quesail::sql::optimizer::CancelToken cancel) {
   auto active = ensureEditorQueryGraph(graph);
+  if (!cancel && !uri.empty()) cancel = active->beginEpoch(uri);
   return active->analyzeScriptContext(uri, source, dialect, options, catalog,
                                       catalogVersion, names, lintOpts, procedural,
-                                      runScriptContext, computeQuickFixes);
+                                      runScriptContext, computeQuickFixes, std::move(cancel));
 }
 
 } // namespace quesail::desktop

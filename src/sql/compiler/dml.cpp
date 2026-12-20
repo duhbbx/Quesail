@@ -1,3 +1,4 @@
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "parser.hpp"
 #include <algorithm>
@@ -15,7 +16,7 @@ bool sqlServerImplicitStatementStart(const Token &token) {
 }
 void Parser::endStatement(bool nested) {
   if (at("=>")) fail("named argument association is available only inside a routine call");
-  if (!nested && context_.dialect == Dialect::SQLServer && current().kind == TokenKind::Word) {
+  if (!nested && syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlServer && current().kind == TokenKind::Word) {
     if (sqlServerImplicitStatementStart(current())) return;
     if (at("WITH")) fail("a SQL Server CTE must begin the batch or follow a semicolon");
   }
@@ -34,10 +35,9 @@ std::vector<CommonTableExpression> Parser::withClause(bool &recursive, std::size
       (start == 0 || (tokens_[start - 1].kind == TokenKind::Symbol && tokens_[start - 1].value == ";"));
   if (mySqlCteBase != std::string::npos)
     completionCtes_.resize(mySqlCteBase);
+  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   recursive = eat("RECURSIVE");
-  if (recursive && context_.dialect != Dialect::PostgreSQL &&
-      context_.dialect != Dialect::SQLite && context_.dialect != Dialect::MySQL &&
-      context_.dialect != Dialect::MariaDB && context_.dialect != Dialect::TiDB)
+  if (recursive && !syn.supportsWithRecursive)
     fail("this dialect has no WITH RECURSIVE support in the local grammar",
          DiagnosticCode::UnsupportedSyntax);
   do {
@@ -69,7 +69,7 @@ std::vector<CommonTableExpression> Parser::withClause(bool &recursive, std::size
       }
     }
     expect("AS");
-    if (context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::SQLite) {
+    if (syn.supportsCteMaterialized) {
       if (eat("MATERIALIZED")) cte.materialization = CteMaterialization::Materialized;
       else if (eat("NOT")) {
         expect("MATERIALIZED");
@@ -122,15 +122,16 @@ Statement Parser::statement(bool nested) {
   // Return directly into one result slot. Assigning every branch to a
   // local reserves a separate Statement temporary per branch in debug
   // builds, even while withClause recursively parses a nested CTE.
+  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   const auto parseBody = [&]() -> Statement {
     if (queryAhead()) {
-      if (!ctes.empty() && context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None)
+      if (!ctes.empty() && syn.isNativeMySql)
         return select(nested, false, false, false, completionCtes.size,
                       SelectWith{begin, std::exchange(recursive, false), std::exchange(ctes, {})});
       return select(nested);
     }
     if (!ctes.empty() && !dmlGrammar().leadingWith) {
-      if (context_.dialect == Dialect::H2)
+      if (syn.isH2)
         fail("H2 accepts WITH before a query, including a source query after the write target");
       fail("this dialect does not accept a leading WITH on DML",
            DiagnosticCode::UnsupportedSyntax);
@@ -138,7 +139,7 @@ Statement Parser::statement(bool nested) {
     if (auto native = dialectStatement()) {
       if (!ctes.empty() || nested) fail("this dialect command requires a standalone statement");
       return std::move(*native);
-    } else if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
+    } else if (syn.isCorePostgres &&
         (at("CREATE") || at("ALTER") || at("DROP")) && at("EXTENSION", 1)) {
       if (!ctes.empty() || nested) fail("PostgreSQL extension changes require a standalone statement");
       return postgresExtensionStatement();
@@ -160,7 +161,7 @@ Statement Parser::statement(bool nested) {
       expect("DO");
       Statement s;
       s.kind = StatementKind::MySqlDo;
-      if (context_.dialect == Dialect::MySQL) {
+      if (syn.isExactMySql) {
         // MySQL's DO uses the select item list, including aliases.
         projections(s.projections, true);
       } else {
@@ -180,12 +181,10 @@ Statement Parser::statement(bool nested) {
     } else if (dialectPreparedAhead()) {
       if (!ctes.empty()) fail("WITH cannot precede a prepared statement control");
       return dialectPrepared();
-    } else if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
-               (at("PREPARE") || at("EXECUTE") || at("DEALLOCATE"))) {
+    } else if (syn.isCorePostgres && (at("PREPARE") || at("EXECUTE") || at("DEALLOCATE"))) {
       if (!ctes.empty()) fail("WITH cannot precede a prepared statement control");
       return postgresPrepared();
-    } else if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
-               (at("DECLARE") || at("FETCH") || at("MOVE") || at("CLOSE"))) {
+    } else if (syn.isCorePostgres && (at("DECLARE") || at("FETCH") || at("MOVE") || at("CLOSE"))) {
       if (!ctes.empty()) fail("WITH cannot precede cursor control");
       return postgresCursor();
     } else if (sqlServerTableDeclarationAhead()) {
@@ -218,55 +217,54 @@ Statement Parser::statement(bool nested) {
     } else if (mySqlAccountAhead()) {
       if (!ctes.empty() || nested) fail("MySQL account changes require a standalone statement");
       return mySqlAccountStatement();
-    } else if (context_.dialect == Dialect::SQLServer && at("UPDATE") && at("STATISTICS", 1)) {
+    } else if (syn.isSqlServer && at("UPDATE") && at("STATISTICS", 1)) {
       if (!ctes.empty()) fail("WITH cannot precede UPDATE STATISTICS");
       return sqlServerUpdateStatistics();
-    } else if (context_.dialect == Dialect::SQLServer && at("STATISTICS", 1) &&
+    } else if (syn.isSqlServer && at("STATISTICS", 1) &&
                (at("CREATE") || at("DROP"))) {
       if (!ctes.empty()) fail("WITH cannot precede statistics DDL");
       return at("CREATE") ? sqlServerCreateStatistics() : sqlServerDropStatistics();
-    } else if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
+    } else if (syn.isCorePostgres &&
                (at("CREATE") || at("ALTER") || at("DROP")) && (at("PUBLICATION", 1) || at("SUBSCRIPTION", 1))) {
       if (!ctes.empty() || nested) fail("PostgreSQL replication commands require a standalone statement");
       return at("PUBLICATION", 1) ? postgresPublicationStatement() : postgresSubscriptionStatement();
-    } else if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
+    } else if (syn.isCorePostgres &&
                (at("CREATE") || at("ALTER") || at("DROP")) && at("STATISTICS", 1)) {
       if (!ctes.empty()) fail("WITH cannot precede PostgreSQL statistics commands");
       return postgresStatisticsStatement();
-    } else if (context_.dialect == Dialect::MySQL && at("SET") &&
+    } else if (syn.isExactMySql && at("SET") &&
                (at("ROLE", 1) || (at("DEFAULT", 1) && at("ROLE", 2)))) {
       if (!ctes.empty()) fail("WITH cannot precede a role statement");
       return roleStatement();
-    } else if ((context_.dialect == Dialect::MySQL || context_.dialect == Dialect::MariaDB) &&
-               (at("SIGNAL") || at("RESIGNAL"))) {
+    } else if (syn.isMySqlOrMariaDb && (at("SIGNAL") || at("RESIGNAL"))) {
       if (!ctes.empty() || nested) fail("MySQL SIGNAL requires a standalone statement or a stored program");
       return mysqlSignalStatement();
     } else if (dmlGrammar().mysql && mysqlSetVariablesAhead()) {
       if (!ctes.empty() || nested) fail("MySQL variable assignment requires a standalone statement");
       return mysqlSetVariables();
-    } else if (context_.dialect == Dialect::MySQL && at("LOAD") && at("DATA", 1)) {
+    } else if (syn.isExactMySql && at("LOAD") && at("DATA", 1)) {
       if (!ctes.empty() || nested) fail("LOAD DATA requires a standalone MySQL statement");
       return mysqlLoadStatement();
-    } else if (context_.dialect == Dialect::Oracle && at("ALTER") && at("SESSION", 1)) {
+    } else if (syn.isOracle && at("ALTER") && at("SESSION", 1)) {
       if (!ctes.empty() || nested) fail("ALTER SESSION is a standalone Oracle statement");
       return oracleSessionStatement();
     } else if (at("PRAGMA")) {
       if (!ctes.empty()) fail("WITH cannot precede a PRAGMA statement");
       return pragmaStatement();
-    } else if (context_.dialect == Dialect::SQLite && (at("VACUUM") || at("ANALYZE") || at("REINDEX"))) {
+    } else if (syn.isSqlite && (at("VACUUM") || at("ANALYZE") || at("REINDEX"))) {
       if (!ctes.empty()) fail("WITH cannot precede a SQLite maintenance statement");
       return sqliteMaintenanceStatement();
     } else if (at("REFRESH") &&
-               ((context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension)) ||
+               (syn.isCorePostgres ||
                 hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::TrinoMaterializedViews))) {
       if (!ctes.empty() || nested) fail("REFRESH MATERIALIZED VIEW requires a standalone statement");
       return refreshMaterializedView();
-    } else if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
+    } else if (syn.isCorePostgres &&
                (at("REPACK") || at("REINDEX") || at("WAIT") ||
                 (context_.options.extension == SqlExtension::None && at("CLUSTER")))) {
       if (!ctes.empty() || nested) fail("PostgreSQL maintenance commands require a standalone statement");
       return postgresMaintenanceStatement();
-    } else if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+    } else if (syn.isNativePostgres &&
                at("CHECKPOINT")) {
       if (!ctes.empty() || nested) fail("CHECKPOINT requires a standalone statement");
       take();
@@ -275,22 +273,17 @@ Statement Parser::statement(bool nested) {
       Statement s;
       s.kind = StatementKind::PostgresCheckpoint;
       return s;
-    } else if (at("VACUUM") || (context_.dialect == Dialect::PostgreSQL &&
-               context_.options.extension == SqlExtension::None && (at("ANALYZE") || at("ANALYSE")))) {
+    } else if (at("VACUUM") || (syn.isNativePostgres && (at("ANALYZE") || at("ANALYSE")))) {
       if (!ctes.empty() || nested) fail("VACUUM and ANALYZE require standalone statements");
       return vacuumStatement();
     } else if ((at("LOCK") || at("UNLOCK")) && !at("INSTANCE", 1) &&
-               (context_.dialect == Dialect::MySQL || context_.dialect == Dialect::MariaDB) &&
-               context_.options.extension == SqlExtension::None) {
+               syn.isCoreMySqlOrMariaDb) {
       if (!ctes.empty()) fail("WITH cannot precede a session table lock statement");
       return mysqlSessionLocks();
-    } else if (at("HANDLER") && (context_.dialect == Dialect::MySQL || context_.dialect == Dialect::MariaDB) &&
-               context_.options.extension == SqlExtension::None) {
+    } else if (at("HANDLER") && syn.isCoreMySqlOrMariaDb) {
       if (!ctes.empty() || nested) fail("HANDLER is a standalone session command");
       return mysqlHandler();
-    } else if (at("LOCK") && (context_.dialect == Dialect::Oracle || context_.dialect == Dialect::Db2 ||
-                            (context_.dialect == Dialect::PostgreSQL &&
-                             usesCoreSqlGrammar(context_.options.extension)))) {
+    } else if (at("LOCK") && (syn.isOracle || syn.isDb2 || syn.isCorePostgres)) {
       if (!ctes.empty()) fail("WITH cannot precede a table lock statement");
       return tableLockStatement();
     } else if (at("COPY")) {
@@ -299,11 +292,10 @@ Statement Parser::statement(bool nested) {
     } else if (dialectExplainAhead()) {
       if (!ctes.empty() || nested) fail("EXPLAIN requires a standalone statement");
       return dialectExplain();
-    } else if (context_.dialect == Dialect::H2 && at("EXPLAIN")) {
+    } else if (syn.isH2 && at("EXPLAIN")) {
       if (!ctes.empty() || nested) fail("EXPLAIN is a standalone H2 statement");
       return h2Explain();
-    } else if (context_.dialect == Dialect::PostgreSQL && at("EXPLAIN") &&
-               usesCoreSqlGrammar(context_.options.extension)) {
+    } else if (syn.isCorePostgres && at("EXPLAIN")) {
       if (!ctes.empty()) fail("WITH cannot precede EXPLAIN");
       return postgresExplain();
     } else if (mysqlExplainAhead()) {
@@ -312,33 +304,33 @@ Statement Parser::statement(bool nested) {
     } else if (tiDbExplainAhead()) {
       if (!ctes.empty() || nested) fail("EXPLAIN is a standalone TiDB statement");
       return tiDbExplain();
-    } else if (context_.dialect == Dialect::TiDB && at("RECOMMEND")) {
+    } else if (syn.isTiDb && at("RECOMMEND")) {
       if (!ctes.empty() || nested) fail("RECOMMEND INDEX is a standalone TiDB statement");
       return tiDbIndexAdvisor();
-    } else if (context_.dialect == Dialect::TiDB && (at("RECOVER") || at("FLASHBACK"))) {
+    } else if (syn.isTiDb && (at("RECOVER") || at("FLASHBACK"))) {
       if (!ctes.empty() || nested) fail("TiDB recovery is a standalone statement");
       return tiDbRecovery();
     } else if (at("SHOW") || at("DESCRIBE") || at("DESC") ||
                (dmlGrammar().mysql && at("EXPLAIN")) ||
-               (context_.dialect == Dialect::TiDB && at("ADMIN"))) {
+               (syn.isTiDb && at("ADMIN"))) {
       if (!ctes.empty()) fail("WITH cannot precede an inspection statement");
       return inspectionStatement();
-    } else if (context_.dialect == Dialect::SQLServer && (at("EXEC") || at("EXECUTE"))) {
+    } else if (syn.isSqlServer && (at("EXEC") || at("EXECUTE"))) {
       if (!ctes.empty()) fail("WITH cannot precede an EXECUTE statement");
       return sqlServerExecuteStatement();
-    } else if (context_.dialect == Dialect::H2 && at("CALL") &&
+    } else if (syn.isH2 && at("CALL") &&
                at("(", 2) && (at("TABLE", 1) || at("TABLE_DISTINCT", 1))) {
       return h2CallTable();
     } else if (callAhead()) {
       if (context_.options.extension == SqlExtension::Dameng && (nested || !ctes.empty()))
         fail("a Dameng module invocation requires a standalone statement");
-      if (context_.dialect == Dialect::Firebird && !ctes.empty())
+      if (syn.isFirebird && !ctes.empty())
         fail("Firebird EXECUTE PROCEDURE is a standalone statement");
       return callStatement();
     } else if (at("MERGE")) {
-      if (context_.dialect == Dialect::Derby && !ctes.empty())
+      if (syn.isDerby && !ctes.empty())
         fail("Derby MERGE does not accept a leading WITH clause");
-      return context_.dialect == Dialect::H2 && !h2MergeUsingAhead() ? h2MergeInto() : merge();
+      return syn.isH2 && !h2MergeUsingAhead() ? h2MergeInto() : merge();
     } else if (at("INSERT"))
       return insert();
     else if (nativeUpsertMode())
@@ -347,13 +339,13 @@ Statement Parser::statement(bool nested) {
       if (!dmlGrammar().cockroachUpsert)
         fail("UPSERT is unavailable in this dialect profile", DiagnosticCode::UnsupportedSyntax);
       return insert(InsertVerb::CockroachUpsert);
-    } else if ((dmlGrammar().mysql || context_.dialect == Dialect::SQLite) && at("REPLACE"))
+    } else if ((dmlGrammar().mysql || syn.isSqlite) && at("REPLACE"))
       return insert(InsertVerb::Replace);
     else if (at("UPDATE"))
       return update();
     else if (at("DELETE"))
       return deleteStatement();
-    else if (context_.dialect == Dialect::PostgreSQL &&
+    else if (syn.isPostgres &&
              usesCoreSqlGrammar(context_.options.extension) && at("POLICY", 1) &&
              (at("CREATE") || at("ALTER") || at("DROP"))) {
       if (!ctes.empty()) fail("WITH cannot precede a row policy statement");
@@ -409,11 +401,11 @@ Statement Parser::statement(bool nested) {
   }
   if (s.kind == StatementKind::Insert || s.kind == StatementKind::Update ||
       s.kind == StatementKind::Delete) {
-    if (context_.dialect == Dialect::Oracle) oracleErrorLogging(s);
+    if (syn.isOracle) oracleErrorLogging(s);
     writeStatementTail(s);
     if (!nested) sqlServerQueryHints(s);
   }
-  if (recursive && s.kind == StatementKind::Merge && context_.dialect == Dialect::PostgreSQL)
+  if (recursive && s.kind == StatementKind::Merge && syn.isPostgres)
     fail("PostgreSQL MERGE does not allow WITH RECURSIVE", DiagnosticCode::InvalidQueryShape);
   if (!ctes.empty() || !scalars.empty()) {
     if (!s.ctes.empty() || !s.clickHouseScalars.empty())
@@ -486,17 +478,17 @@ Statement Parser::roleStatement() {
   return result;
 }
 Statement Parser::defaultCallStatement() {
-  if (context_.dialect == Dialect::TiDB)
+  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+  if (syn.isTiDb)
     fail("TiDB does not support stored procedure CALL", DiagnosticCode::UnsupportedSyntax);
-  if (context_.dialect == Dialect::SQLite ||
-      context_.dialect == Dialect::SQLServer)
+  if (syn.isSqlite || syn.isSqlServer)
     fail("CALL is not available in this dialect baseline",
          DiagnosticCode::UnsupportedSyntax);
   Statement s;
   s.kind = StatementKind::Call;
   expect("CALL");
   s.routine = referencedName(NameCompletionKind::Procedure);
-  if (context_.dialect == Dialect::Oracle && context_.options.extension == SqlExtension::None && at("@")) {
+  if (syn.isNativeOracle && at("@")) {
     s.oracleRoutineLink = oracleRemoteInvocation(s.routine, s.arguments, true);
     return s;
   }
@@ -518,8 +510,8 @@ QueryId Parser::storeQuery(Statement &&s) {
   return context_.ast.addQuery(std::move(s));
 }
 void Parser::projections(std::vector<Projection> &out, bool selectList, bool nested) {
-  const bool oracleReturning = !selectList && context_.dialect == Dialect::Oracle &&
-      context_.options.extension == SqlExtension::None;
+  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+  const bool oracleReturning = !selectList && syn.isNativeOracle;
   std::optional<CstSpanGuard> listGuard;
   if (selectList)
     listGuard.emplace(*this, cst::SyntaxKind::SelectItemList, current().range.begin);
@@ -545,7 +537,7 @@ void Parser::projections(std::vector<Projection> &out, bool selectList, bool nes
       assignedAlias = declaredAlias();
       expect(":");
     }
-    if (!scalarAssignment && selectList && context_.dialect==Dialect::SQLServer && at("=",1)) {
+    if (!scalarAssignment && selectList && syn.isSqlServer && at("=",1)) {
       if (current().kind==TokenKind::String) {
         const auto token=take();
         if (token.value.empty()) fail("empty projection aliases cannot be represented by this output model",DiagnosticCode::UnsupportedSyntax);
@@ -656,7 +648,7 @@ void Parser::projections(std::vector<Projection> &out, bool selectList, bool nes
   } while (eat(","));
 }
 bool Parser::oracleBulkSelectAhead() const {
-  return context_.dialect == Dialect::Oracle && context_.options.extension == SqlExtension::None &&
+  return syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isNativeOracle &&
       context_.names.oracleBulkSelect && at("BULK") &&
       (at("COLLECT", 1) ||
        (nameCompletionProbe_ && tokens_.at(std::min(cursor_ + 1, tokens_.size() - 1)).range.begin ==
@@ -690,6 +682,7 @@ ExprId Parser::assignmentValue() {
 }
 void Parser::assignments(std::vector<Assignment> &out, bool qualified, const TableSource *target,
                          bool updateSet) {
+  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   do {
     const auto assignBegin = current().range.begin;
     Assignment assignment;
@@ -736,8 +729,7 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
       const auto begin = current().range.begin;
       if (target && !target->oracleDatabaseLink) noteTableColumn(*target);
       auto name = qualifiedName();
-      if (nameCompletionProbe_ && !tuple && context_.dialect == Dialect::Oracle &&
-          context_.options.extension == SqlExtension::None &&
+      if (nameCompletionProbe_ && !tuple && syn.isNativeOracle &&
           nameCompletionProbe_->kind == NameCompletionKind::TableColumn &&
           name.back().range.begin == nameCompletionProbe_->offset)
         nameCompletionProbe_->oracleAssignmentTarget = true;
@@ -749,7 +741,7 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
         fail("assignment target must be an unqualified column");
       const auto base=node({ExprKind::Name,{begin,previous().range.end},{},std::move(name),{}});
       auto target=base;
-      if (context_.dialect==Dialect::PostgreSQL && at("[")) {
+      if (syn.isPostgres && at("[")) {
         target=postfix(target);
         const auto &subscript=context_.ast.expression(target);
         if (subscript.kind!=ExprKind::Subscript || subscript.operands.front()!=base)
@@ -759,7 +751,7 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
     } while (tuple && eat(","));
     if (tuple)
       expect(")");
-    const auto operation = context_.dialect == Dialect::SQLServer ? sqlServerScalarOperatorAhead(0) : std::nullopt;
+    const auto operation = syn.isSqlServer ? sqlServerScalarOperatorAhead(0) : std::nullopt;
     if (operation) {
       assignment.sqlServerOperation = *operation;
       take();
@@ -827,7 +819,8 @@ void Parser::defaultDmlTop(Statement &s) {
 }
 void Parser::returning(Statement &s) {
   const auto g = dmlGrammar();
-  const bool mariaDb = context_.dialect == Dialect::MariaDB;
+  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+  const bool mariaDb = syn.isMariaDb;
   const bool multiTable = (s.kind == StatementKind::Update && s.tables.size() > 1) ||
                           (s.kind == StatementKind::Delete && !s.deleteTargets.empty());
   const bool modernWrite = (s.kind != StatementKind::Update || context_.options.mariaDbAtLeast(13)) &&
@@ -853,15 +846,11 @@ void Parser::returning(Statement &s) {
     }
     if (atContinuation) nameCompletionProbe_->keywords.emplace_back("RETURNING");
   }
-  const bool nativeOracle = context_.dialect == Dialect::Oracle && context_.options.extension == SqlExtension::None;
+  const bool nativeOracle = syn.isNativeOracle;
   if (eat(g.output ? "OUTPUT" : "RETURNING") || (nativeOracle && eat("RETURN"))) {
-    const auto retBegin = previous().range.begin;
+    CstSpanGuard returningGuard(*this, cst::SyntaxKind::ReturningClause, previous().range.begin);
     if (g.returningNothing && at("NOTHING")) {
       s.cockroachReturningNothing = SourceRange{previous().range.begin, take().range.end};
-      if (cstRecorder_ && previous().range.end > retBegin) {
-        cstRecorder_->recordSpan(cst::SyntaxKind::ReturningClause,
-                                 {retBegin, previous().range.end});
-      }
       return;
     }
     struct RestoreOutputScope {
@@ -873,7 +862,7 @@ void Parser::returning(Statement &s) {
       bool oldOracle;
       ~RestoreOutputScope() { merge=oldMerge; postgres=oldPostgres; oracle=oldOracle; }
     } restore{mergeOutput_,mergeOutput_,postgresReturning_,postgresReturning_,oracleReturning_,oracleReturning_};
-    postgresReturning_ = context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension);
+    postgresReturning_ = syn.isCorePostgres;
     mergeOutput_=(g.output || (postgresReturning_ && context_.options.postgresAtLeast(17))) && s.kind==StatementKind::Merge;
     const auto start=previous().range.begin;
     if (!g.output && !g.returning)
@@ -920,7 +909,7 @@ void Parser::returning(Statement &s) {
     oracleReturning_ = restore.oldOracle;
     if (mariaDb && at("INTO")) fail("MariaDB RETURNING does not accept INTO");
     if (s.postgresReturning) s.postgresReturning->origin.end = previous().range.end;
-    if (context_.dialect == Dialect::Firebird && (s.kind == StatementKind::Update || s.firebirdUpsert))
+    if (syn.isFirebird && (s.kind == StatementKind::Update || s.firebirdUpsert))
       s.firebirdReturning = SourceRange{start, previous().range.end};
     if (g.output && eat("INTO")) {
       auto &sink=s.outputInto.emplace();
@@ -976,10 +965,6 @@ void Parser::returning(Statement &s) {
           fail("RETURNING/INTO counts differ");
       }
     }
-    if (cstRecorder_ && previous().range.end > start) {
-      cstRecorder_->recordSpan(cst::SyntaxKind::ReturningClause,
-                               {start, previous().range.end});
-    }
   }
 }
 OrderItem Parser::orderItem() {
@@ -1004,7 +989,7 @@ void Parser::orderBy(Statement &s) {
   if (eat("ORDER")) {
     const auto begin = previous().range.begin;
     const bool edb = context_.options.extension == SqlExtension::EdbAdvancedServer;
-    const bool siblings = (context_.dialect == Dialect::Oracle || edb) && eat("SIBLINGS");
+    const bool siblings = (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isOracle || edb) && eat("SIBLINGS");
     if (edb && s.hierarchy && s.hierarchy->orderSiblingsRange.end)
       fail("EDB hierarchy has already specified ORDER SIBLINGS BY");
     const bool clickHouse = context_.options.extension == SqlExtension::ClickHouse && s.kind == StatementKind::Select;
@@ -1033,7 +1018,7 @@ void Parser::orderBy(Statement &s) {
         continue;
       }
       try {
-        if (context_.dialect == Dialect::Db2 && s.kind == StatementKind::Select) {
+        if (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isDb2 && s.kind == StatementKind::Select) {
           if (const auto inherited = db2OrderOf(false)) {
             if (s.setOperation || s.valuesQuery)
               fail("Db2 ORDER OF requires the FROM scope of a single subselect", DiagnosticCode::InvalidQueryShape);
@@ -1068,9 +1053,8 @@ void Parser::orderBy(Statement &s) {
 void Parser::dmlTail(Statement &s, bool allowLimit) {
   if (eat("WHERE")) {
     const auto whereBegin = previous().range.begin;
-    const auto dialect = context_.dialect;
-    const bool positioned = dialect == Dialect::Oracle || dialect == Dialect::SQLServer || dialect == Dialect::Firebird ||
-        dialect == Dialect::Derby || (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension));
+    const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+    const bool positioned = syn.supportsPositionedCurrentOf;
     if (positioned && at("CURRENT") && (at("OF", 1) ||
         (nameCompletionProbe_ && tokens_[cursor_ + 1].range.begin == nameCompletionProbe_->offset))) {
       const auto begin = take().range.begin;
@@ -1081,15 +1065,15 @@ void Parser::dmlTail(Statement &s, bool allowLimit) {
       using Kind = CursorReferenceKind;
       if (nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset) {
         nameCompletionProbe_->cursorName = true;
-        if (dialect == Dialect::SQLServer) nameCompletionProbe_->keywords = {"GLOBAL"};
+        if (syn.isSqlServer) nameCompletionProbe_->keywords = {"GLOBAL"};
       }
-      if (dialect == Dialect::SQLServer && eat("GLOBAL")) {
+      if (syn.isSqlServer && eat("GLOBAL")) {
         clause.kind = Kind::Global;
         if (nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset)
           nameCompletionProbe_->cursorName = true;
       }
       clause.nameOrigin = current().range;
-      if (dialect == Dialect::SQLServer && current().kind == TokenKind::Parameter &&
+      if (syn.isSqlServer && current().kind == TokenKind::Parameter &&
           !current().value.empty() && current().value.front() == '@') {
         if (clause.kind == Kind::Global)
           fail("GLOBAL requires a cursor name, not a cursor variable");
@@ -1185,7 +1169,8 @@ void Parser::conflict(Statement &s) {
     return;
   }
   if (!at("ON")) return;
-  const bool sqlite = context_.dialect == Dialect::SQLite;
+  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+  const bool sqlite = syn.isSqlite;
   if (sqlite && s.insertSource == InsertSource::DefaultValues)
     fail("SQLite DEFAULT VALUES cannot have an UPSERT clause");
   if (sqlite && s.source) {
@@ -1264,6 +1249,7 @@ void Parser::conflict(Statement &s) {
   } while (true);
 }
 void Parser::conflictArm(ConflictClause &arm) {
+  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   expect("ON");
   arm.origin.begin = previous().range.begin;
   expect("CONFLICT");
@@ -1271,7 +1257,7 @@ void Parser::conflictArm(ConflictClause &arm) {
     do {
       syntaxNode();
       auto &target = arm.targets.emplace_back();
-      const bool pg = context_.dialect == Dialect::PostgreSQL;
+      const bool pg = syn.isPostgres;
       target.parenthesized = pg && at("(");
       target.expression = expression(0, false, true);
       requireScalar(target.expression);
@@ -1286,7 +1272,7 @@ void Parser::conflictArm(ConflictClause &arm) {
           if (at("(")) target.operatorClassOptions = postgresIndexOptions(false);
         }
         if (at("ASC") || at("DESC") || at("NULLS")) fail("ordering is not allowed on a PostgreSQL conflict target");
-      } else if (context_.dialect == Dialect::SQLite) {
+      } else if (syn.isSqlite) {
         if (eat("COLLATE")) target.collation = collationName();
         if (eat("ASC")) target.sort = ConflictSort::Ascending;
         else if (eat("DESC")) target.sort = ConflictSort::Descending;
@@ -1299,7 +1285,7 @@ void Parser::conflictArm(ConflictClause &arm) {
       requireScalar(arm.targetWhere);
     }
   } else if (eat("ON")) {
-    if (context_.dialect != Dialect::PostgreSQL)
+    if (!syn.isPostgres)
       fail("ON CONSTRAINT is PostgreSQL-specific");
     expect("CONSTRAINT");
     arm.constraint = namePart();
@@ -1320,7 +1306,7 @@ void Parser::conflictArm(ConflictClause &arm) {
       arm.actionRange.begin = previous().range.begin;
       expect("SET");
       arm.action = ConflictClause::Action::Update;
-      if (context_.dialect == Dialect::PostgreSQL && arm.targets.empty() && !arm.constraint)
+      if (syn.isPostgres && arm.targets.empty() && !arm.constraint)
         fail("PostgreSQL DO UPDATE requires a conflict target");
       assignments(arm.assignments, false);
     }
@@ -1347,17 +1333,17 @@ RowLockStrength Parser::postgresRowLockStrength() {
   return RowLockStrength::Update;
 }
 IdentityOverride Parser::identityOverrideClause() {
+  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   if (!at("OVERRIDING") || !usesCoreSqlGrammar(context_.options.extension) ||
-      (context_.dialect != Dialect::PostgreSQL && context_.dialect != Dialect::Firebird &&
-       context_.dialect != Dialect::HsqlDb))
+      !syn.supportsInsertConflictTargets)
     return IdentityOverride::None;
-  if (context_.dialect == Dialect::PostgreSQL && !context_.options.postgresAtLeast(10))
+  if (syn.isPostgres && !context_.options.postgresAtLeast(10))
     fail("OVERRIDING requires PostgreSQL 10 or later", DiagnosticCode::UnsupportedVersion);
   take();
   const bool system = eat("SYSTEM");
   if (!system) expect("USER");
   expect("VALUE");
-  if (context_.dialect == Dialect::HsqlDb && !at("VALUES"))
+  if (syn.isHsqlDb && !at("VALUES"))
     fail("HyperSQL OVERRIDING requires an INSERT VALUES source");
   if (at("DEFAULT")) fail("OVERRIDING requires VALUES or an INSERT source query");
   return system ? IdentityOverride::System : IdentityOverride::User;
@@ -1387,8 +1373,9 @@ bool Parser::mysqlInsertRowQueryAhead() const {
 Statement Parser::insert(InsertVerb verb) {
   Statement s;
   s.kind = StatementKind::Insert;
-  const auto insertBegin = current().range.begin;
-  const bool sqlite = context_.dialect == Dialect::SQLite;
+  CstSpanGuard insertGuard(*this, cst::SyntaxKind::InsertClause, current().range.begin);
+  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+  const bool sqlite = syn.isSqlite;
   const bool replaceExisting = verb == InsertVerb::Replace;
   const bool cockroachUpsert = verb == InsertVerb::CockroachUpsert;
   s.replaceExisting = replaceExisting && !sqlite;
@@ -1400,11 +1387,11 @@ Statement Parser::insert(InsertVerb verb) {
     expect(cockroachUpsert ? "UPSERT" : replaceExisting ? "REPLACE" : "INSERT");
   }
   if (cockroachUpsert) s.cockroachUpsert = previous().range;
-  if (context_.dialect == Dialect::Oracle && (at("ALL") || at("FIRST") || at("WHEN")))
+  if (syn.isOracle && (at("ALL") || at("FIRST") || at("WHEN")))
     return oracleMultiInsert();
   const auto g = dmlGrammar();
   if (g.mysql) {
-    if (context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None &&
+    if (syn.isNativeMySql &&
         eat("DELAYED"))
       s.mySqlDelayed = previous().range;
     else if (eat("LOW_PRIORITY"))
@@ -1438,26 +1425,26 @@ Statement Parser::insert(InsertVerb verb) {
     namedTableReference(target, false, NameCompletionKind::Relation);
   oracleDatabaseLinkReference(target);
   mysqlPartitionSelection(target);
-  if ((g.insertTargetAlias || context_.dialect == Dialect::Oracle) && at("AS")) {
+  if ((g.insertTargetAlias || syn.isOracle) && at("AS")) {
     if (!tableAliasWithAS())
       fail("AS is not allowed for Oracle table aliases");
     take();
     target.alias = namePart();
-  } else if (context_.dialect == Dialect::Oracle &&
+  } else if (syn.isOracle &&
              nameToken())
     target.alias = namePart();
   sqlServerTableHints(target, SqlServerHintSite::Insert);
   target.range.end = previous().range.end;
   s.target = target;
-  if (context_.dialect == Dialect::SapHana && s.nativeUpsert && eat("PARTITION")) {
+  if (syn.isSapHana && s.nativeUpsert && eat("PARTITION")) {
     expect("(");
     s.nativeUpsert->partition = ddlUnsignedInteger();
     expect(")");
   }
   bool explicitColumns = false;
-  if (at("(") && !((g.mysql || context_.dialect == Dialect::H2) && queryAhead(1))) {
+  if (at("(") && !((g.mysql || syn.isH2) && queryAhead(1))) {
     explicitColumns = true;
-    const auto colListBegin = current().range.begin;
+    CstSpanGuard colListGuard(*this, cst::SyntaxKind::InsertColumnList, current().range.begin);
     take();
     if (!g.mysql || !eat(")")) {
       do {
@@ -1465,10 +1452,6 @@ Statement Parser::insert(InsertVerb verb) {
         s.columns.push_back(namePart());
       } while (eat(","));
       expect(")");
-    }
-    if (cstRecorder_ && previous().range.end > colListBegin) {
-      cstRecorder_->recordSpan(cst::SyntaxKind::InsertColumnList,
-                               {colListBegin, previous().range.end});
     }
   }
   if (g.output)
@@ -1493,46 +1476,35 @@ Statement Parser::insert(InsertVerb verb) {
     s.source = storeQuery(select(false, true));
   } else if (at("VALUES") || (g.mysql && at("VALUE"))) {
     const bool offerRow = explicitRowAvailable && at("VALUES");
-    const auto valuesBegin = current().range.begin;
+    CstSpanGuard valuesGuard(*this, cst::SyntaxKind::ValuesClause, current().range.begin);
     take();
     if (offerRow && completionNameAhead()) {
       nameCompletionProbe_->keywords = {"ROW", "("};
       nameCompletionProbe_->keywordPunctuation = true;
     }
     if (!dialectInsertValues(s)) writeValues(s, g.mysql, g.multiValues, explicitRow);
-    if (cstRecorder_ && previous().range.end > valuesBegin) {
-      cstRecorder_->recordSpan(cst::SyntaxKind::ValuesClause,
-                               {valuesBegin, previous().range.end});
-    }
-  } else if ((g.mysql || context_.dialect == Dialect::H2) && eat("SET")) {
-    const auto setBegin = previous().range.begin;
+  } else if ((g.mysql || syn.isH2) && eat("SET")) {
+    CstSpanGuard setGuard(*this, cst::SyntaxKind::SetClause, previous().range.begin);
     if (explicitColumns) fail("INSERT SET cannot be combined with an explicit column list");
     s.insertSource = InsertSource::Assignments;
-    if (context_.dialect == Dialect::H2) {
+    if (syn.isH2) {
       do {
         syntaxNode();
         noteTableColumn(*s.target);
-        const auto assignBegin = current().range.begin;
+        CstSpanGuard assignGuard(*this, cst::SyntaxKind::Assignment, current().range.begin);
         const auto column = namePart();
         Assignment assignment;
         assignment.targets.push_back(node({ExprKind::Name, column.range, {}, {column}, {}}));
         expect("=");
         assignment.value = assignmentValue();
         s.assignments.push_back(std::move(assignment));
-        if (cstRecorder_ && previous().range.end > assignBegin) {
-          cstRecorder_->recordSpan(cst::SyntaxKind::Assignment,
-                                   {assignBegin, previous().range.end});
-        }
       } while (eat(","));
     } else {
       assignments(s.assignments, false);
     }
-    if (cstRecorder_ && previous().range.end > setBegin) {
-      cstRecorder_->recordSpan(cst::SyntaxKind::SetClause, {setBegin, previous().range.end});
-    }
   } else if (queryAhead()) {
     s.insertSource = InsertSource::Query;
-    const bool parens = context_.dialect != Dialect::MySQL && eat("(");
+    const bool parens = !syn.isExactMySql && eat("(");
     s.source = storeQuery(select(parens, true));
     if (parens)
       expect(")");
@@ -1542,7 +1514,7 @@ Statement Parser::insert(InsertVerb verb) {
       (s.insertSource == InsertSource::Values || s.insertSource == InsertSource::Assignments) &&
       eat("AS")) {
     if (explicitRow) fail("MySQL row aliases use VALUES (...) or SET");
-    if (context_.dialect != Dialect::MySQL)
+    if (!syn.isExactMySql)
       fail("VALUES/SET row aliases require the MySQL dialect", DiagnosticCode::UnsupportedSyntax);
     auto &incoming = s.conflicts.emplace_back();
     incoming.rowAlias = declaredAlias();
@@ -1569,9 +1541,6 @@ Statement Parser::insert(InsertVerb verb) {
     conflict(s);
   if (!g.output)
     returning(s);
-  if (cstRecorder_ && previous().range.end > insertBegin) {
-    cstRecorder_->recordSpan(cst::SyntaxKind::InsertClause, {insertBegin, previous().range.end});
-  }
   return s;
 }
 void Parser::writeValues(Statement &statement, bool allowEmpty, bool multiple, bool explicitRow) {
@@ -1580,10 +1549,10 @@ void Parser::writeValues(Statement &statement, bool allowEmpty, bool multiple, b
     if (explicitRow) {
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"ROW"};
       expect("ROW");
-    } else if (context_.dialect == Dialect::H2) {
+    } else if (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isH2) {
       eat("ROW");
     }
-    const auto rowBegin = current().range.begin;
+    CstSpanGuard rowGuard(*this, cst::SyntaxKind::ParenthesizedGroup, current().range.begin);
     expect("(");
     std::vector<ExprId> row;
     if (!eat(")")) {
@@ -1594,17 +1563,14 @@ void Parser::writeValues(Statement &statement, bool allowEmpty, bool multiple, b
       } while (eat(","));
       expect(")");
     }
-    if (cstRecorder_ && previous().range.end > rowBegin) {
-      cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup,
-                               {rowBegin, previous().range.end});
-    }
     if (row.empty() && !allowEmpty)
       fail("empty VALUES row is only available in MySQL mode");
     statement.rows.push_back(std::move(row));
     if (at(",") && !multiple) {
-      if (context_.dialect == Dialect::Firebird)
+      const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+      if (syn.isFirebird)
         fail("Firebird INSERT VALUES requires a single row");
-      if (context_.dialect == Dialect::Oracle)
+      if (syn.isOracle)
         fail("multi-row VALUES is unavailable in the Oracle 19c baseline", DiagnosticCode::UnsupportedSyntax);
       fail("this VALUES statement requires a single row", DiagnosticCode::UnsupportedSyntax);
     }
@@ -1613,7 +1579,7 @@ void Parser::writeValues(Statement &statement, bool allowEmpty, bool multiple, b
 Statement Parser::defaultUpdate() {
   Statement s;
   s.kind = StatementKind::Update;
-  const auto updateBegin = current().range.begin;
+  CstSpanGuard updateGuard(*this, cst::SyntaxKind::UpdateClause, current().range.begin);
   expect("UPDATE");
   const auto g = dmlGrammar();
   if (g.mysql) {
@@ -1622,7 +1588,8 @@ Statement Parser::defaultUpdate() {
     if (eat("IGNORE"))
       s.modifiers.push_back("IGNORE");
   }
-  if (context_.dialect == Dialect::SQLite && eat("OR")) {
+  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+  if (syn.isSqlite && eat("OR")) {
     if (!at("ROLLBACK") && !at("ABORT") && !at("REPLACE") && !at("FAIL") &&
         !at("IGNORE"))
       fail("expected SQLite conflict algorithm");
@@ -1635,56 +1602,52 @@ Statement Parser::defaultUpdate() {
     s.targetInTables = true;
   } else
     s.target = table(JoinKind::First,true,false,SqlServerHintSite::Update);
-  if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
+  if (syn.isCorePostgres &&
       at("FOR") && at("PORTION", 1))
     fail("PostgreSQL does not support FOR PORTION OF in released versions", DiagnosticCode::UnsupportedSyntax);
   s.db2BusinessPortion = db2WritePortion();
   expect("SET");
-  const auto setBegin = previous().range.begin;
-  const bool oracle = context_.dialect == Dialect::Oracle;
-  assignments(s.assignments, g.qualifiedAssignment, oracle ? &*s.target : nullptr, /*updateSet=*/true);
-  if (cstRecorder_ && previous().range.end > setBegin) {
-    cstRecorder_->recordSpan(cst::SyntaxKind::SetClause, {setBegin, previous().range.end});
+  const bool oracle = syn.isOracle;
+  {
+    CstSpanGuard setGuard(*this, cst::SyntaxKind::SetClause, previous().range.begin);
+    assignments(s.assignments, g.qualifiedAssignment, oracle ? &*s.target : nullptr, /*updateSet=*/true);
   }
   if (g.output)
     returning(s);
   if (g.updateFrom && at("FROM")) {
     if (oracle && !context_.options.oracleAtLeast(23))
       fail("UPDATE FROM requires Oracle Database 23ai or later", DiagnosticCode::UnsupportedVersion);
-    const auto fromBegin = current().range.begin;
-    take();
-    fromClause(s);
-    if (cstRecorder_ && previous().range.end > fromBegin) {
-      cstRecorder_->recordSpan(cst::SyntaxKind::FromClause, {fromBegin, previous().range.end});
+    {
+      CstSpanGuard fromGuard(*this, cst::SyntaxKind::FromClause, current().range.begin);
+      take();
+      fromClause(s);
     }
     if (context_.options.extension == SqlExtension::H2Postgres && s.tables.size() != 1)
       fail("H2 PostgreSQL mode UPDATE FROM supports only one source", DiagnosticCode::UnsupportedSyntax);
   }
   dmlTail(s, s.tables.size() <= 1);
-  if (cstRecorder_ && previous().range.end > updateBegin) {
-    cstRecorder_->recordSpan(cst::SyntaxKind::UpdateClause, {updateBegin, previous().range.end});
-  }
   return s;
 }
 Statement Parser::deleteStatement() {
   Statement s;
   s.kind = StatementKind::Delete;
-  const auto deleteBegin = current().range.begin;
+  CstSpanGuard deleteGuard(*this, cst::SyntaxKind::DeleteClause, current().range.begin);
   expect("DELETE");
   const auto g = dmlGrammar();
-  const bool oracle = context_.dialect == Dialect::Oracle;
+  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+  const bool oracle = syn.isOracle;
   if (g.mysql) {
     bool low=false,quick=false,ignore=false;
-    if (context_.dialect==Dialect::TiDB) {
+    if (syn.isTiDb) {
       low=eat("LOW_PRIORITY");
       quick=eat("QUICK");
       ignore=eat("IGNORE");
     } else {
       // MySQL/MariaDB accept these flags in any order, including duplicates.
       // OceanBase places IGNORE before its repeatable QUICK/LOW_PRIORITY list.
-      if (context_.dialect==Dialect::OceanBase) ignore=eat("IGNORE");
+      if (syn.isOceanBase) ignore=eat("IGNORE");
       while (at("LOW_PRIORITY") || at("QUICK") ||
-             (context_.dialect!=Dialect::OceanBase && at("IGNORE"))) {
+             (!syn.isOceanBase && at("IGNORE"))) {
         if (eat("LOW_PRIORITY")) low=true;
         else if (eat("QUICK")) quick=true;
         else { expect("IGNORE"); ignore=true; }
@@ -1695,7 +1658,7 @@ Statement Parser::deleteStatement() {
     if (ignore) s.modifiers.push_back("IGNORE");
   }
   dmlTop(s);
-  if (context_.dialect == Dialect::Access && eat("*")) s.modifiers.push_back("ACCESS DELETE STAR");
+  if (syn.isAccess && eat("*")) s.modifiers.push_back("ACCESS DELETE STAR");
   if (g.mysql && !at("FROM")) {
     do {
       auto target = qualifiedName(true);
@@ -1714,17 +1677,14 @@ Statement Parser::deleteStatement() {
     target.range={target.name.front().range.begin,target.name.back().range.end};
     s.target = target;
   } else {
-    const auto fromBegin = current().range.begin;
-    if (!g.output && !oracle && !g.deleteFromOptional)
-      expect("FROM");
-    else
-      eat("FROM");
-    if (g.mysql && at("(")) fail("DELETE requires a named target table");
-    s.target = table(JoinKind::First,false,g.mysql,SqlServerHintSite::Delete);
-    if (cstRecorder_ && previous().range.end > fromBegin) {
-      cstRecorder_->recordSpan(cst::SyntaxKind::FromClause, {fromBegin, previous().range.end});
+    {
+      CstSpanGuard fromGuard(*this, cst::SyntaxKind::FromClause, current().range.begin);
+      if (!g.output && !oracle && !g.deleteFromOptional) expect("FROM");
+      else eat("FROM");
+      if (g.mysql && at("(")) fail("DELETE requires a named target table");
+      s.target = table(JoinKind::First,false,g.mysql,SqlServerHintSite::Delete);
     }
-    if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
+    if (syn.isCorePostgres &&
         at("FOR") && at("PORTION", 1))
       fail("PostgreSQL does not support FOR PORTION OF in released versions", DiagnosticCode::UnsupportedSyntax);
     s.db2BusinessPortion = db2WritePortion();
@@ -1775,7 +1735,7 @@ Statement Parser::deleteStatement() {
       fromClause(s);
       s.targetInTables = true;
     }
-    if (context_.dialect == Dialect::MariaDB && s.deleteTargets.empty() && s.target->alias &&
+    if (syn.isMariaDb && s.deleteTargets.empty() && s.target->alias &&
         !context_.options.mariaDbAtLeast(11, 6)) {
       if (nameCompletionProbe_ && s.target->alias->range.begin == nameCompletionProbe_->offset &&
           previous().range.begin == nameCompletionProbe_->offset)
@@ -1784,9 +1744,6 @@ Statement Parser::deleteStatement() {
     }
   }
   dmlTail(s, s.deleteTargets.empty());
-  if (cstRecorder_ && previous().range.end > deleteBegin) {
-    cstRecorder_->recordSpan(cst::SyntaxKind::DeleteClause, {deleteBegin, previous().range.end});
-  }
   return s;
 }
 } // namespace quesail::sql::compiler

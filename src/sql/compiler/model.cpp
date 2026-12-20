@@ -1,5 +1,6 @@
 #include "model_internal.hpp"
 #include "postgres_routine_inputs.hpp"
+#include "quesail/sql/compiler/dialect_semantic_traits.hpp"
 
 namespace quesail::sql::compiler {
 std::vector<std::string> CatalogSnapshot::matchingTableObjects(const NameResolutionContext &ctx,
@@ -34,7 +35,7 @@ std::vector<std::string> MemoryCatalog::matchingTableObjects(const NameResolutio
   if (!limit || (kind != CatalogObjectKind::Index && kind != CatalogObjectKind::Statistic)) return {};
   const auto table = findTable(ctx, name);
   if (!table || (kind == CatalogObjectKind::Index && table->kind != ObjectKind::Table &&
-                 ctx.dialect != Dialect::SQLServer)) return {};
+                 !dialectSemanticTraits(ctx.dialect).isSqlServer)) return {};
   std::vector<std::string> out;
   for (const auto &object : objects) {
     if (object.kind != kind || object.database != table->database || object.schema != table->schema ||
@@ -77,7 +78,7 @@ std::vector<std::string> CatalogSnapshot::matchingNamespaces(
   auto matches = matchingObjects(context, kind, limit,
       [&](const auto &, const auto &, const auto &name, const auto &) { return eligible(name); });
   for (auto &object : matches) names.push_back(std::move(object.name));
-  if (context.dialect == Dialect::SQLServer && kind == CatalogObjectKind::Schema && names.size() < limit) {
+  if (dialectSemanticTraits(context.dialect).isSqlServer && kind == CatalogObjectKind::Schema && names.size() < limit) {
     // Some providers expose owner names only on their relation entries.
     const auto owners = matchingRelations(context, limit - names.size(),
         [&](const auto &database, const auto &schema, const auto &, ObjectKind) {
@@ -109,7 +110,7 @@ std::vector<std::string> MemoryCatalog::matchingNamespaces(
   }
   // Offline completion snapshots may have routine/table records only.
   // Never infer a foreign database where the dialect cannot address it.
-  if (context.dialect == Dialect::SQLServer || context.olapCatalogs ||
+  if (dialectSemanticTraits(context.dialect).isSqlServer || context.olapCatalogs ||
       (databases && isMySqlDialect(context.dialect) && !context.separateMySqlSchema)) {
     const auto visit = [&](const auto &entries) {
       for (const auto &entry : entries) {
@@ -143,12 +144,12 @@ std::vector<CatalogObjectDefinition> MemoryCatalog::matchingObjects(
 }
 std::optional<SqlType> MemoryCatalog::findMariaDbSequenceType(const NameResolutionContext &ctx,
     const std::vector<std::string> &name) const {
-  if (ctx.dialect != Dialect::MariaDB || name.empty() || name.size() > 2) return {};
+  if (!dialectSemanticTraits(ctx.dialect).isMariaDb || name.empty() || name.size() > 2) return {};
   const auto &database = name.size() == 2 ? name.front() : ctx.database;
   for (const auto &object : objects)
     if (object.kind == CatalogObjectKind::Sequence && relationNameEquals(object.database, database) &&
         relationNameEquals(object.name, name.back()) && !object.detail.empty())
-      return catalogTypeFromText(Dialect::MariaDB, object.detail);
+      return catalogTypeFromText(referenceEngineDialect(CoreReferenceEngine::MariaDb), object.detail);
   return {};
 }
 std::optional<CatalogObjectDefinition> MemoryCatalog::findOracleSynonym(
@@ -173,7 +174,7 @@ CatalogSnapshot::matchingRelations(const NameResolutionContext &context,std::siz
 bool oraclePackagedRoutineMatches(const NameResolutionContext &context,
                                   const RoutineDefinition &routine,
                                   const std::vector<std::string> &name) {
-  if ((context.dialect != Dialect::Oracle && !context.edbCompatibility) || routine.packageName.empty() ||
+  if ((!dialectSemanticTraits(context.dialect).isOracle && !context.edbCompatibility) || routine.packageName.empty() ||
       name.size() < 2 || name.size() > 3 || routine.database != context.database)
     return false;
   const auto &owner = name.size() == 3 ? name.front() : context.schema;
@@ -240,13 +241,13 @@ MemoryCatalog::findTable(const NameResolutionContext &ctx,
     if (isMySqlDialect(ctx.dialect) && !ctx.separateMySqlSchema) {
       database = name[0];
       if (!ctx.database.empty() && ctx.schema == ctx.database) schema = database;
-    } else if (ctx.dialect == Dialect::CnosDb) database = name[0];
+    } else if (dialectSemanticTraits(ctx.dialect).isCnosDb) database = name[0];
     else schema = name[0];
   }
   // A SQLite qualifier denotes a schema (main/temp/attached), not a
   // different connection. Keep the database identity exact.
   const auto matches = [&](const std::string &a, const std::string &b) {
-    return a == b || (ctx.dialect == Dialect::SQLite && asciiUpper(a) == asciiUpper(b));
+    return a == b || (dialectSemanticTraits(ctx.dialect).isSqlite && asciiUpper(a) == asciiUpper(b));
   };
   for (const auto &t : tables)
     if (t.database == database && matches(t.schema, schema) && matches(t.name, name.back()))
@@ -254,7 +255,7 @@ MemoryCatalog::findTable(const NameResolutionContext &ctx,
   return {};
 }
 std::vector<std::string> NameResolutionContext::postgresRoutinePath() const {
-  if (dialect != Dialect::PostgreSQL || postgresSearchPathUnknown ||
+  if (!dialectSemanticTraits(dialect).isPostgres || postgresSearchPathUnknown ||
       !postgresSearchPath || postgresSearchPath->size() > 64) return {};
   std::vector<std::string> owners;
   owners.reserve(postgresSearchPath->size() + 1);
@@ -299,7 +300,7 @@ std::vector<RoutineDefinition>
 MemoryCatalog::findRoutines(const NameResolutionContext &ctx,
                             const std::vector<std::string> &name,
                             bool procedure) const {
-  if (ctx.dialect == Dialect::PostgreSQL && name.size() == 1 &&
+  if (dialectSemanticTraits(ctx.dialect).isPostgres && name.size() == 1 &&
       (ctx.postgresSearchPath || ctx.postgresSearchPathUnknown))
     return postgresPathRoutines(ctx, name.front(), procedure);
   std::vector<RoutineDefinition> found;
@@ -432,12 +433,13 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
   names.configureMySqlNamespaces(c.options.extension);
   if (c.options.extension == SqlExtension::Db2ForISystem && names.schema.empty() && !names.db2SchemaUnknown)
     names.db2iLibraryLookup = true;
-  if (c.dialect == Dialect::Druid && names.schema.empty()) names.schema = "druid";
+  const auto traits = dialectSemanticTraits({c.dialect, c.options.extension});
+  if (traits.isDruid && names.schema.empty()) names.schema = "druid";
   if (c.options.extension == SqlExtension::SpannerPostgres && names.schema.empty()) names.schema = "public";
   ScriptContext script(c.dialect, catalog, names);
   std::vector<QueryId> bindingOrder;
   Lowering lower(c, &script, names, bindingOrder);
-  const bool describeEmbedded = c.dialect == Dialect::SQLServer &&
+  const bool describeEmbedded = traits.isSqlServer &&
       c.options.sqlServerResultAnalysis == SqlServerResultAnalysis::EmbeddedBatches;
   auto remainingEmbeddedBytes = std::min<std::size_t>(c.options.limits.sourceBytes, 192 * 1024);
   const auto initialExtension = c.options.extension;
@@ -462,15 +464,15 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
       return lower.run(statement);
     }();
     c.model.roots.push_back(root);
-    if (c.dialect == Dialect::Cubrid && c.diagnostics.size() == errors)
+    if (traits.isCubrid && c.diagnostics.size() == errors)
       validateCubrid(c, root, script);
-    if (c.dialect == Dialect::CnosDb)
+    if (traits.isCnosDb)
       validateCnosDbDdl(c, c.model.at(root - 1));
-    if (c.dialect == Dialect::SqlAnywhere && c.diagnostics.size() == errors)
+    if (traits.isSqlAnywhere && c.diagnostics.size() == errors)
       validateSqlAnywhere(c, root, script);
-    if (c.dialect == Dialect::KsqlDb && c.diagnostics.size() == errors)
+    if (traits.isKsqlDb && c.diagnostics.size() == errors)
       validateKsqlDb(c, root, script);
-    if (c.model.sourceProfile() == DialectProfile{Dialect::PostgreSQL} && c.diagnostics.size() == errors)
+    if (isExactReferenceEngine(c.model.sourceProfile(), CoreReferenceEngine::Postgres) && c.diagnostics.size() == errors)
       validatePostgresVectorIndex(c, c.model.at(root - 1));
     if (c.options.extension == SqlExtension::CockroachDb && c.diagnostics.size() == errors)
       validateCockroachIndex(c, c.model.at(root - 1));
@@ -478,13 +480,13 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
       validateAlloyDbIndex(c, c.model.queries.at(root - 1));
     if (c.options.extension == SqlExtension::MySqlNdb && c.diagnostics.size() == errors)
       validateMySqlNdbDdl(c, c.model.queries.at(root - 1), script);
-    if (c.dialect == Dialect::Netezza && c.diagnostics.size() == errors)
+    if (traits.isNetezza && c.diagnostics.size() == errors)
       validateNetezza(c, c.model.at(root - 1), script);
     if (isTimesTenFamily(c.options.extension) && c.diagnostics.size() == errors)
       validateTimesTen(c, c.model.at(root - 1));
-    if (c.dialect == Dialect::VoltDb && c.diagnostics.size() == errors)
+    if (traits.isVoltDb && c.diagnostics.size() == errors)
       validateVoltDb(c, root, script);
-    if (c.dialect == Dialect::Pinot) {
+    if (traits.isPinot) {
       if (c.diagnostics.size() == errors) validatePinotRequest(c, root);
       if (c.diagnostics.size() != errors) script.endPinotRequest();
     }
@@ -498,9 +500,9 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
     if (c.options.describeSelectArity && c.statements.size() == 1 &&
         c.diagnostics.size() == errors)
       c.selectArity = lower.selectArity(root);
-    if (c.dialect == Dialect::TiDB && c.diagnostics.size() == errors)
+    if (traits.isTiDb && c.diagnostics.size() == errors)
       validateTiDbTtlAmount(c, c.model.at(root - 1));
-    if (c.dialect == Dialect::IoTDbTree && c.diagnostics.size() == errors)
+    if (traits.isIoTDbTree && c.diagnostics.size() == errors)
       validateIoTDbTree(c, statement, c.model.at(root - 1));
     if (describeEmbedded && c.diagnostics.size() == errors) {
       auto &query = c.model.queries.at(root - 1);
@@ -520,9 +522,9 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
       }
   }
   validateModelSemantics(c, bindingOrder);
-  if (c.dialect == Dialect::SQLServer) validateSqlServerSwitchPartitions(c);
-  if (c.dialect == Dialect::QuestDb) validateQuestDbTimeJoins(c, bindingOrder);
-  if (c.dialect == Dialect::Db2 && c.options.extension == SqlExtension::None)
+  if (traits.isSqlServer) validateSqlServerSwitchPartitions(c);
+  if (traits.isQuestDb) validateQuestDbTimeJoins(c, bindingOrder);
+  if (traits.isNativeDb2)
     validateDb2BusinessPortionTypes(c);
   if (c.options.extension == SqlExtension::FabricWarehouse)
     for (auto &query : c.model.queries) {
@@ -534,10 +536,10 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
         query.derivedTableDefinition = std::move(source);
       }
     }
-  if (c.dialect == Dialect::CouchbaseSql) validateCouchbaseInserts(c);
-  if (c.dialect == Dialect::Netezza) validateNetezzaTimeTravel(c);
-  if (c.dialect == Dialect::Snowflake) validateSnowflakeSnapshotTypes(c);
-  if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None) {
+  if (traits.isCouchbaseSql) validateCouchbaseInserts(c);
+  if (traits.isNetezza) validateNetezzaTimeTravel(c);
+  if (traits.isSnowflake) validateSnowflakeSnapshotTypes(c);
+  if (traits.isNativeOracle) {
     std::size_t visited = 0;
     for (const auto &query : c.model.queries) {
       if (query.context.localSymbols().empty() && query.context.routines.empty()) continue;
@@ -581,7 +583,7 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
   }
   if (c.options.describeQueryOutput && c.model.roots.size() == 1 && c.diagnostics.empty())
     c.queryOutput = lower.queryOutput(c.model.roots.front());
-  if (c.dialect == Dialect::SQLServer && c.options.sqlServerResultAnalysis == SqlServerResultAnalysis::Batch &&
+  if (traits.isSqlServer && c.options.sqlServerResultAnalysis == SqlServerResultAnalysis::Batch &&
       c.diagnostics.empty())
     c.sqlServerBatch = lower.sqlServerBatchResults();
   lower.finishOutputUsage();

@@ -6,10 +6,10 @@
 #include "quesail/sql/compiler/workspace_index.hpp"
 #include "quesail/sql/compiler/symbol_graph.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
-#include "quesail/sql/optimizer/query_graph.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include "editor.hpp"
+#include "editor_diagnostics_graph.hpp"
 #include "application_settings.hpp"
 #include "editor_completion_popup.hpp"
 #include "editor_offsets.hpp"
@@ -4061,7 +4061,7 @@ void SqlEditor::refreshInlayHints() {
       if (cstRoot && cstSession_ && cstSession_->text() == utf8) {
         quesail::sql::optimizer::LintOptions noLintOpts;
         noLintOpts.enabled = false;
-        const std::string editorUri = QStringLiteral("editor://%1").arg(reinterpret_cast<quintptr>(this), 0, 16).toStdString();
+        const std::string editorUri = quesail::desktop::editorDocumentUri(this);
         const auto analysis = queryGraph_->analyzeWithExternalCst(editorUri, cstSession_->greenRoot(), utf8, dialect, lang, usableCat ? &cat : nullptr, catalogVersion_, ctx, noLintOpts);
         emitInlay(analysis.inlayHints);
       } else if (const auto comp = quesail::sql::compiler::compile(
@@ -4653,8 +4653,7 @@ QPair<QString, QString> SqlEditor::workspaceSymbolTargetAtCursor() const {
 }
 
 void SqlEditor::syncCstEdit(int position, int removed, int added) {
-  if (!cstSession_)
-    return;
+  if (!cstSession_) return;
   if (largeDocument_ || document()->characterCount() > 262144 || isJsonContext()) {
     cstSession_.reset();
     cstTrackedText_.clear();
@@ -4663,11 +4662,9 @@ void SqlEditor::syncCstEdit(int position, int removed, int added) {
   const int prevLen = cstTrackedText_.size();
   const int clampedPos = qBound(0, position, prevLen);
   const int clampedRemoved = qBound(0, removed, prevLen - clampedPos);
-  const std::size_t byteBegin =
-      std::size_t(cstTrackedText_.left(clampedPos).toUtf8().size());
-  const std::size_t byteEnd =
-      std::size_t(cstTrackedText_.left(clampedPos + clampedRemoved).toUtf8().size());
-
+  const QByteArray prevUtf8 = cstTrackedText_.toUtf8();
+  const std::size_t byteBegin = std::size_t(cstTrackedText_.left(clampedPos).toUtf8().size());
+  const std::size_t byteEnd = std::size_t(cstTrackedText_.left(clampedPos + clampedRemoved).toUtf8().size());
   const int docLen = document()->characterCount();
   QString inserted;
   if (added > 0 && position >= 0 && position < docLen) {
@@ -4677,8 +4674,10 @@ void SqlEditor::syncCstEdit(int position, int removed, int added) {
     inserted = slice.selectedText().replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
   }
   const QByteArray repBytes = inserted.toUtf8();
-  lastCstStats_ = cstSession_->applyEdit(
-      {{byteBegin, byteEnd}, std::string(repBytes.constData(), std::size_t(repBytes.size()))});
+  const std::string_view repView(repBytes.constData(), std::size_t(repBytes.size()));
+  lastCstStats_ = cstSession_->applyEdit({{byteBegin, byteEnd}, std::string(repView)});
+  const auto [dialect, lang] = editorCompilerContext();
+  quesail::desktop::syncEditorGraphEdit(queryGraph_, quesail::desktop::editorDocumentUri(this), dialect, lang, std::string_view(prevUtf8.constData(), std::size_t(prevUtf8.size())), byteBegin, byteEnd, repView);
   cstTrackedText_.replace(clampedPos, clampedRemoved, inserted);
   if (cstSession_->text().size() != std::size_t(cstTrackedText_.toUtf8().size())) {
     cstSession_.reset();

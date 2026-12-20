@@ -3,19 +3,68 @@
 #pragma once
 
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/outline.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
+#include "quesail/sql/cst/green_cache.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include "quesail/sql/optimizer/compilation_cache.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
 
 namespace quesail::sql::optimizer {
+
+/**
+ * Cooperative cancellation token bound to a document revision epoch.
+ * Cheap to copy, lock-free to poll inside parser/sema/lint pipelines.
+ */
+class CancelToken {
+public:
+  CancelToken() = default;
+  CancelToken(std::shared_ptr<const std::atomic<bool>> flag,
+              std::uint64_t epoch) noexcept
+      : flag_(std::move(flag)), epoch_(epoch) {}
+
+  bool isCancelled() const noexcept {
+    return flag_ != nullptr && flag_->load(std::memory_order_acquire);
+  }
+  explicit operator bool() const noexcept { return flag_ != nullptr; }
+  std::uint64_t epoch() const noexcept { return epoch_; }
+  static CancelToken none() noexcept { return {}; }
+
+private:
+  std::shared_ptr<const std::atomic<bool>> flag_;
+  std::uint64_t epoch_ = 0;
+};
+
+/**
+ * Owning cancellation handle that preempts all issued CancelToken copies.
+ */
+class CancelSource {
+public:
+  explicit CancelSource(std::uint64_t epoch = 1)
+      : flag_(std::make_shared<std::atomic<bool>>(false)), epoch_(epoch) {}
+
+  CancelToken token() const { return CancelToken(flag_, epoch_); }
+  void cancel() noexcept {
+    if (flag_) flag_->store(true, std::memory_order_release);
+  }
+  bool isCancelled() const noexcept {
+    return flag_ != nullptr && flag_->load(std::memory_order_acquire);
+  }
+  std::uint64_t epoch() const noexcept { return epoch_; }
+
+private:
+  std::shared_ptr<std::atomic<bool>> flag_;
+  std::uint64_t epoch_ = 0;
+};
 
 struct QueryGraphStats {
   std::uint64_t revision = 0;
@@ -24,6 +73,12 @@ struct QueryGraphStats {
   std::uint64_t compileRecomputes = 0;
   std::uint64_t lintRecomputes = 0;
   std::uint64_t lintEarlyCutoffs = 0;
+  std::uint64_t signatureEarlyCutoffs = 0;
+  std::uint64_t incrementalBlockEdits = 0;
+  std::uint64_t incrementalBlockReusedNodes = 0;
+  std::uint64_t incrementalBlockTotalNodes = 0;
+  std::uint64_t incrementalBlockReusedBlocks = 0;
+  std::uint64_t cancelledTasks = 0;
 };
 
 struct CachedScriptContextAnalysis {
@@ -48,6 +103,11 @@ public:
   SqlQueryGraph &operator=(const SqlQueryGraph &) = delete;
 
   void setDocumentText(std::string uri, std::string text);
+  cst::BlockCstReuseStats applyIncrementalEdit(
+      const std::string &uri,
+      std::size_t oldBegin,
+      std::size_t oldEnd,
+      std::string_view replacement);
   void setDocumentDialect(std::string uri, compiler::Dialect dialect,
                           compiler::LanguageOptions lang = {});
   void setCatalogSnapshot(std::uint64_t catalogVersion,
@@ -59,12 +119,32 @@ public:
   std::uint64_t workspaceRevision() const;
   void removeDocument(std::string_view uri);
 
+  CancelToken beginEpoch(const std::string &uri);
+  void cancelActiveEpoch(const std::string &uri);
+  bool isEpochCancelled(const CancelToken &token) const noexcept;
+
   std::shared_ptr<const cst::GreenNode> parseCst(const std::string &uri);
   std::shared_ptr<const cst::GreenNode> cachedCst(
       const std::string &uri,
       std::string_view expectedText,
       compiler::Dialect dialect,
       const compiler::LanguageOptions &lang) const;
+  std::shared_ptr<const compiler::Compilation> cachedCompilation(
+      const std::string &uri) const;
+  void storeCompilation(
+      const std::string &uri,
+      std::shared_ptr<const compiler::Compilation> compilation);
+  std::optional<compiler::SqlOutline> cachedOutline(
+      const std::string &uri) const;
+  compiler::SqlOutline outline(const std::string &uri);
+  void storeOutline(
+      const std::string &uri,
+      compiler::SqlOutline outline,
+      std::string_view text,
+      compiler::Dialect dialect,
+      const compiler::LanguageOptions &lang);
+  std::uint64_t semanticTokenDigest(const std::string &uri) const;
+  std::uint64_t signatureDigest(const std::string &uri) const;
   void storeExternalCst(
       const std::string &uri,
       const std::shared_ptr<const cst::GreenNode> &greenRoot,
@@ -109,7 +189,8 @@ public:
       const LintOptions &lintOpts,
       bool procedural,
       bool runScriptContext,
-      bool computeQuickFixes = true);
+      bool computeQuickFixes = true,
+      CancelToken cancel = {});
 
   const StatementCompilationCache &cache() const { return cache_; }
   QueryGraphStats stats() const;
@@ -125,12 +206,29 @@ private:
     std::uint64_t cstVerifiedAt = 0;
     std::uint64_t cstChangedAt = 0;
     std::uint64_t lastSemanticFingerprint = 0;
+    bool hasSemanticFp = false;
+    std::uint64_t signatureDigest = 0;
+    bool hasSignatureDigest = false;
     std::uint64_t lastExternalOptionsHash = 0;
     std::shared_ptr<const cst::GreenNode> cstRoot;
+    std::unique_ptr<cst::IncrementalBlockCstEngine> blockEngine;
+    compiler::Dialect blockEngineDialect = compiler::Dialect::PostgreSQL;
+    compiler::SqlExtension blockEngineExtension = compiler::SqlExtension::None;
+
+    std::uint64_t activeEpoch = 0;
+    std::shared_ptr<CancelSource> activeCancel;
 
     std::uint64_t diagVerifiedAt = 0;
     std::uint64_t inlayVerifiedAt = 0;
     ScriptCacheAnalysis cachedAnalysis;
+
+    std::shared_ptr<const compiler::Compilation> cachedCompilationPtr;
+    std::uint64_t compilationVerifiedAt = 0;
+
+    std::optional<compiler::SqlOutline> cachedOutlineData;
+    std::uint64_t outlineVerifiedAt = 0;
+    compiler::Dialect outlineDialect = compiler::Dialect::PostgreSQL;
+    compiler::SqlExtension outlineExtension = compiler::SqlExtension::None;
 
     std::uint64_t scriptCtxFingerprint = 0;
     std::uint64_t scriptCtxOptionsHash = 0;

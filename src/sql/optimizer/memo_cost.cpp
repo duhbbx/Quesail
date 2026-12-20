@@ -1,4 +1,5 @@
 #include "memo_internal.hpp"
+#include "quesail/sql/optimizer/cost_model.hpp"
 #include "quesail/sql/optimizer/rex_equivalence.hpp"
 #include "quesail/sql/optimizer/rex_ir_helpers.hpp"
 #include "quesail/sql/optimizer/rex_semantic.hpp"
@@ -181,10 +182,10 @@ PhysicalNode Memo::mergeJoin(const RelNode &join,PhysicalNode base,const MergeJo
   const bool unique=oneOrKey(innerFacts,order.keys[inner]);
   const auto runRows=single || unique ? std::min(1.0,build.rows)
       : std::clamp(build.rows/distinct,0.0,build.rows);
-  const auto bytes=bounded(left.rowBytes+right.rowBytes+runRows*build.rowBytes);
-  base.self.cpu=bounded((left.rows+right.rows)*join.rexPredicates.size()+base.rows);
-  base.self.memory=std::min(bytes,c.options.memoryBytes);
-  base.self.io=bytes>c.options.memoryBytes?bounded(2*bytes/c.options.pageBytes):0;
+  const auto cm=CostModelRegistry::instance().resolveCostModel(dialectPolicy.profile);
+  base.self=cm->estimateJoin(CostModelContext::fromOptions(c.options,dialectPolicy),
+      PhysicalKind::MergeJoin,left.rows,left.rowBytes,right.rows,right.rowBytes,
+      base.rows,join.rexPredicates.size(),base.buildLeft,runRows);
   base.description=base.self.io>0
       ?"merge ordered integer keys; estimated duplicate run spills"
       :"merge ordered integer keys; retain only the current duplicate run";
@@ -471,11 +472,9 @@ PlanId Memo::enforce(PlanId input, const std::vector<OrderKey> &required) {
   sort.distribution = original.distribution;
   sort.assumedStatistics = original.assumedStatistics;
   assignNodeOrdering(sort, required);
-  sort.self.cpu = sort.rows * std::log2(std::max(2.0, sort.rows));
-  sort.self.memory = bounded(sort.rows * sort.rowBytes);
-  sort.self.io = sort.self.memory > c.options.memoryBytes
-                     ? 2 * sort.self.memory / c.options.pageBytes
-                     : 0;
+  const auto cm = CostModelRegistry::instance().resolveCostModel(dialectPolicy.profile);
+  sort.self = cm->estimateSort(CostModelContext::fromOptions(c.options, dialectPolicy),
+                               sort.rows, sort.rowBytes, false);
   sort.description = "ordering trait enforcer";
   return append(std::move(sort));
 }
@@ -726,6 +725,8 @@ PlanId Memo::implementation(GroupId group, RelId id,
   base.rowBytes = estimate.bytes;
   base.assumedStatistics = estimate.assumed;
   base.rexPredicates = n.rexPredicates;
+  const auto costModel = CostModelRegistry::instance().resolveCostModel(dialectPolicy.profile);
+  const auto costCtx = CostModelContext::fromOptions(c.options, dialectPolicy);
   const auto inputRows =
       children.empty() ? 0 : physical->nodes[children[0]].rows;
   auto choose = [&](PlanId a, PlanId b) {
@@ -742,6 +743,7 @@ PlanId Memo::implementation(GroupId group, RelId id,
       base.self.io =
           bounded(base.self.io + sub.total.io * std::max(0.0, inputRows - 1));
     }
+  const Cost correlatedSelf = base.self;
   switch (n.kind) {
   case RelKind::Values:
     base.rows=double(n.valueCount);
@@ -767,10 +769,9 @@ PlanId Memo::implementation(GroupId group, RelId id,
     base.object = (t.schema.empty() ? "" : t.schema + ".") + t.name;
     base.description =
         std::string(statisticsSourceName(t.source)) + ": " + t.provenance;
-    base.self.cpu = base.rows * .1;
-    base.self.io = std::max(
-        1.0, std::ceil(base.rows * base.rowBytes / c.options.pageBytes) *
-                 dialectPolicy.scanIoMultiplier);
+    auto scanCtx = costCtx;
+    scanCtx.relationName = base.object;
+    base.self = costModel->estimateScan(scanCtx, base.rows, base.rowBytes);
     if (t.partitioning && t.partitioning->totalPartitions > 0) {
       base.totalPartitions = t.partitioning->totalPartitions;
       base.scannedPartitions = t.partitioning->totalPartitions;
@@ -879,7 +880,8 @@ PlanId Memo::implementation(GroupId group, RelId id,
     base.rows=std::min(base.rows,inputRows);
     base.kind = PhysicalKind::Filter;
     const std::size_t filterTermsCount = std::max<std::size_t>(1, n.rexPredicates.size());
-    base.self.cpu = bounded(base.self.cpu + inputRows * filterTermsCount);
+    const auto filterSelf = costModel->estimateFilter(costCtx, inputRows, filterTermsCount);
+    base.self = plus(base.self, filterSelf);
     copyNodeOrdering(base, physical->nodes[children[0]]);
     if (c.options.enableDistributionPlanning)
       base.distribution = physical->nodes[children[0]].distribution;
@@ -1023,12 +1025,10 @@ PlanId Memo::implementation(GroupId group, RelId id,
         prunedScan.object = (t.schema.empty() ? "" : t.schema + ".") + t.name;
         prunedScan.totalPartitions = totalParts;
         prunedScan.scannedPartitions = prunedParts;
-        prunedScan.self.cpu = bounded(t.rows * partitionRatio * (.1 + filterTermsCount));
-        prunedScan.self.io = prunedParts == 0
-            ? 0.0
-            : std::max(1.0, std::ceil(t.rows * t.averageRowBytes * partitionRatio /
-                                      c.options.pageBytes) *
-                                dialectPolicy.scanIoMultiplier);
+        auto prunedCtx = costCtx;
+        prunedCtx.relationName = prunedScan.object;
+        prunedScan.self = costModel->estimateScan(prunedCtx, t.rows, t.averageRowBytes, partitionRatio);
+        prunedScan.self.cpu = bounded(prunedScan.self.cpu + t.rows * partitionRatio * filterTermsCount);
         prunedScan.description =
             std::string(statisticsSourceName(t.source)) + ": " + t.provenance +
             "; partition pruning (" + std::to_string(prunedParts) + "/" +
@@ -1095,27 +1095,14 @@ PlanId Memo::implementation(GroupId group, RelId id,
             candidate.totalPartitions = totalParts;
             candidate.scannedPartitions = partitionPruned ? prunedParts : totalParts;
           }
-          if (covering) {
-            candidate.description = backward
-                ? "backward ordered index-only covering scan"
-                : "index-only covering scan";
-            candidate.self.cpu = std::max(1.0, std::log2(t.rows + 1)) +
-                                 accessRows * (0.6 + residualCount);
-            const double indexLeafPages = std::max(
-                1.0, std::ceil(accessRows * 24.0 / c.options.pageBytes));
-            candidate.self.io =
-                std::max(1.0, std::log2(std::max(2.0, t.rows)) / 4.0) +
-                indexLeafPages;
-          } else {
-            candidate.description = backward
-                ? "backward ordered index access + residual filter; selectivity estimate"
-                : "index access + residual filter; selectivity estimate";
-            candidate.self.cpu = std::max(1.0, std::log2(t.rows + 1)) +
-                                 accessRows * (1.2 + filterTermsCount);
-            candidate.self.io =
-                std::max(1.0, std::log2(std::max(2.0, t.rows)) / 4.0) +
-                accessRows * 2;
-          }
+          auto idxCtx = costCtx;
+          idxCtx.relationName = candidate.object;
+          candidate.self = costModel->estimateIndexLookup(idxCtx, t.rows, accessRows,
+                                                          filterTermsCount, residualCount, covering);
+          candidate.description = covering
+              ? (backward ? "backward ordered index-only covering scan" : "index-only covering scan")
+              : (backward ? "backward ordered index access + residual filter; selectivity estimate"
+                          : "index access + residual filter; selectivity estimate");
           clearNodeOrdering(candidate);
           if (index.ordered) {
             std::vector<OrderKey> keys;
@@ -1209,14 +1196,8 @@ PlanId Memo::implementation(GroupId group, RelId id,
     else if(n.join==JoinKind::Full) {if(left.rows==0)base.rows=right.rows;else if(right.rows==0)base.rows=left.rows;}
     if (!membership) base.kind = PhysicalKind::NestedLoopJoin;
     if (n.fixedOrder) base.description = "source relation preserves the left-to-right evaluation order";
-    base.self.cpu = bounded(left.rows * right.rows *
-                            std::max<std::size_t>(1, n.rexPredicates.size()));
-    base.self.memory =
-        std::min(c.options.memoryBytes, right.rows * right.rowBytes);
-    if (right.rows * right.rowBytes > c.options.memoryBytes)
-      base.self.io =
-          bounded(left.rows * std::ceil(right.rows * right.rowBytes /
-                                        c.options.pageBytes));
+    base.self = plus(correlatedSelf, costModel->estimateJoin(costCtx, base.kind, left.rows,
+        left.rowBytes, right.rows, right.rowBytes, base.rows, n.rexPredicates.size()));
     copyNodeOrdering(base, left);
     auto best = addPlan(base);
     if (!n.fixedOrder && (membership || equijoin(n))) {
@@ -1262,19 +1243,10 @@ PlanId Memo::implementation(GroupId group, RelId id,
         hash.inputs = {lPlan, rPlan};
         hash.distribution = std::move(outDist);
         clearNodeOrdering(hash);
-        const auto &build = buildLeft ? leftNode : rightNode;
-        const auto &probe = buildLeft ? rightNode : leftNode;
-        const auto bytes = bounded(build.rows * build.rowBytes * 1.3);
-        hash.self.memory = bytes;
-        hash.self.cpu = bounded(
-            ((leftNode.rows + rightNode.rows) * 3 +
-             base.rows * std::max<std::size_t>(1, n.rexPredicates.size())) *
-            dialectPolicy.hashJoinMultiplier);
-        hash.self.io = 0;
-        if (bytes > c.options.memoryBytes) {
-          const auto passes = 1 + std::ceil(std::log2(bytes / c.options.memoryBytes));
-          hash.self.io = bounded(2 * passes * (bytes + probe.rows * probe.rowBytes) /
-                                 c.options.pageBytes);
+        hash.self = plus(correlatedSelf, costModel->estimateJoin(costCtx, hash.kind, leftNode.rows,
+            leftNode.rowBytes, rightNode.rows, rightNode.rowBytes, base.rows,
+            n.rexPredicates.size(), buildLeft));
+        if (hash.self.io > 0) {
           hash.description = "estimated partition spill; build side exceeds the configured memory budget";
         } else {
           hash.description = buildLeft ? "hash build left" : "hash build right";
@@ -1442,13 +1414,8 @@ PlanId Memo::implementation(GroupId group, RelId id,
       else base.rows=n.rexKeys.empty() && !n.distinct?1:0;
     }
     base.kind = PhysicalKind::HashAggregate;
-    base.self.cpu = bounded(inputRows * 2 * std::max<std::size_t>(1,n.rexGroupingSets.size()) + n.rexGroupingSets.size());
-    const auto keyCpu = inputRows * .15 * n.rexKeys.size();
-    if (n.rexGroupingSets.empty()) base.self.cpu = bounded(base.self.cpu + keyCpu);
-    base.self.memory =
-        bounded(base.rows * std::max(32.0, base.rowBytes) * 1.5);
-    if (base.self.memory > c.options.memoryBytes)
-      base.self.io = 2 * base.self.memory / c.options.pageBytes;
+    base.self = plus(correlatedSelf, costModel->estimateAggregate(costCtx, PhysicalKind::HashAggregate,
+        inputRows, base.rows, base.rowBytes, n.rexKeys.size(), n.rexGroupingSets.size(), false));
     if (!n.rexGroupingSets.empty()) {
       base.description="hash states for "+std::to_string(n.rexGroupingSets.size())+" ordered grouping sets (estimate)";
       clearNodeOrdering(base);
@@ -1491,13 +1458,8 @@ PlanId Memo::implementation(GroupId group, RelId id,
         ready = true;
       }
     }
-    sorted.self.cpu =
-        inputRows + keyCpu +
-        (ready ? 0 : inputRows * std::log2(std::max(2.0, inputRows)));
-    sorted.self.memory = ready ? base.rowBytes : inputRows * base.rowBytes;
-    sorted.self.io = sorted.self.memory > c.options.memoryBytes
-                         ? 2 * sorted.self.memory / c.options.pageBytes
-                         : 0;
+    sorted.self = plus(correlatedSelf, costModel->estimateAggregate(costCtx, PhysicalKind::SortAggregate,
+        inputRows, base.rows, base.rowBytes, n.rexKeys.size(), 0, ready));
     assignNodeOrdering(sorted, keys);
     return choose(best, addPlan(sorted));
   }
@@ -1571,12 +1533,7 @@ PlanId Memo::implementation(GroupId group, RelId id,
     assignNodeOrdering(base, orderingKeys(n));
     const bool ready =
         ordered(physical->nodes[children[0]].orderKeys, base.orderKeys);
-    base.self.cpu =
-        ready ? 0 : inputRows * std::log2(std::max(2.0, inputRows));
-    base.self.memory = ready ? 0 : bounded(inputRows * base.rowBytes);
-    base.self.io = base.self.memory > c.options.memoryBytes
-                       ? 2 * base.self.memory / c.options.pageBytes
-                       : 0;
+    base.self = plus(correlatedSelf, costModel->estimateSort(costCtx, inputRows, base.rowBytes, ready));
     if (ready)
       base.description = "required ordering already provided by the input";
     return addPlan(base);
@@ -1588,7 +1545,7 @@ PlanId Memo::implementation(GroupId group, RelId id,
     } else if(n.rowOffset && n.rowLimit)base.rows=std::min(std::max(0.,inputRows-*n.rowOffset),*n.rowLimit);
     else base.rows=std::min(base.rows,inputRows);
     base.kind = PhysicalKind::Limit;
-    base.self.cpu = base.rows * .01;
+    base.self = plus(correlatedSelf, costModel->estimateLimit(costCtx, base.rows));
     copyNodeOrdering(base, physical->nodes[children[0]]);
     auto best = addPlan(base);
     const auto sort = node(n.inputs[0]);
@@ -1601,12 +1558,7 @@ PlanId Memo::implementation(GroupId group, RelId id,
       top.inputs = {child};
       const auto capacity =
           std::max(1.0, std::min(input.rows, *n.rowLimit + *n.rowOffset));
-      top.self.cpu = input.rows * std::log2(std::max(2.0, capacity));
-      top.self.memory = capacity * input.rowBytes;
-      top.self.io =
-          top.self.memory > c.options.memoryBytes
-              ? 2 * input.rows * input.rowBytes / c.options.pageBytes
-              : 0;
+      top.self = costModel->estimateSort(costCtx, input.rows, input.rowBytes, false, capacity);
       assignNodeOrdering(top, orderingKeys(sort));
       top.description = "bounded top-N heap; input still fully inspected";
       best = choose(best, addPlan(top));

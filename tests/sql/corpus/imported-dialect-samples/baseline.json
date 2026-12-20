@@ -6,21 +6,21 @@
       "dialect": "mysql",
       "min_total_cases": 616,
       "min_valid_cases": 196,
-      "min_valid_passed": 174
+      "min_valid_passed": 175
     },
     {
       "path": "oracle/yangxu-oracle.sqltest",
       "dialect": "oracle",
       "min_total_cases": 1620,
       "min_valid_cases": 755,
-      "min_valid_passed": 369
+      "min_valid_passed": 388
     },
     {
       "path": "postgresql/yangxu-postgresql.sqltest",
       "dialect": "postgresql",
       "min_total_cases": 2042,
       "min_valid_cases": 1470,
-      "min_valid_passed": 1158
+      "min_valid_passed": 1198
     }
   ]
 }

@@ -322,11 +322,22 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
       if (!pkg.declarations.empty())
         child("HEADER", {sql.range.begin, pkg.declarations.front().origin.begin});
       // The package AST stores each declaration including its terminator.
-      for (const auto &decl : pkg.declarations)
-        if (auto *entry = child(excerpt(shifted(decl.origin, shift)), decl.origin))
+      for (const auto &decl : pkg.declarations) {
+        const std::string label =
+            decl.kind == PackageDeclarationKind::Procedure
+                ? withName("PROCEDURE", ast.identifier(decl.name.identifier))
+                : decl.kind == PackageDeclarationKind::Function
+                      ? withName("FUNCTION", ast.identifier(decl.name.identifier))
+                      : excerpt(shifted(decl.origin, shift));
+        if (auto *entry = child(label, decl.origin)) {
           for (const auto &parameter : decl.parameters)
             add(entry->children, withName("PARAM", ast.identifier(parameter.name.identifier)),
                 shifted(parameter.origin, shift), depth + 1);
+          for (const auto &field : decl.recordFields)
+            add(entry->children, ast.identifier(field.name.identifier),
+                shifted(field.origin, shift), depth + 1);
+        }
+      }
     }
   }
   if (sql.trigger && !sql.trigger->drop) {
@@ -796,20 +807,78 @@ void routineNodes(OutlineBuilder &out, std::vector<Node> &nodes, const RoutineAs
     append(handlers->children, entry.handlers, depth + 2);
 }
 
-bool addEdbPackageBody(OutlineBuilder &builder, const RoutineAst &ast, std::size_t offset) {
+std::string originalCaseSegment(std::string_view source, SourceRange range,
+                                std::string_view fallback) {
+  if (fallback.empty() || range.end > source.size() || range.begin >= range.end)
+    return std::string(fallback);
+  const auto upperTarget = asciiUpper(std::string(fallback));
+  const auto slice = source.substr(range.begin, range.end - range.begin);
+  if (upperTarget.size() > slice.size()) return std::string(fallback);
+  for (std::size_t i = 0; i + upperTarget.size() <= slice.size(); ++i) {
+    bool match = true;
+    for (std::size_t j = 0; j < upperTarget.size(); ++j) {
+      unsigned char ch = static_cast<unsigned char>(slice[i + j]);
+      if (ch >= 'a' && ch <= 'z') ch = static_cast<unsigned char>(ch - ('a' - 'A'));
+      if (static_cast<char>(ch) != upperTarget[j]) { match = false; break; }
+    }
+    if (!match) continue;
+    const auto isIdent = [](unsigned char c) {
+      return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+             (c >= '0' && c <= '9') || c == '_' || c == '$';
+    };
+    const bool leftOk = (i == 0) || !isIdent(static_cast<unsigned char>(slice[i - 1]));
+    const bool rightOk = (i + upperTarget.size() == slice.size()) ||
+                         !isIdent(static_cast<unsigned char>(slice[i + upperTarget.size()]));
+    if (leftOk && rightOk) return std::string(slice.substr(i, upperTarget.size()));
+  }
+  return std::string(fallback);
+}
+
+bool addOraclePackageBody(OutlineBuilder &builder, const RoutineAst &ast, std::size_t offset) {
   const auto &package = *ast.oraclePackageBody;
-  auto *root = builder.add(builder.result.roots, withName("CREATE PACKAGE BODY", joinedName(ast.name)),
-                           shifted(ast.origin, offset));
+  const auto rootRange = shifted(ast.origin, offset);
+  const auto rawName = joinedName(ast.name);
+  std::string displayPkgName = rawName;
+  if (rootRange.end <= builder.source.size() && rootRange.begin < rootRange.end) {
+    const auto bodyPos = asciiUpper(builder.source.substr(rootRange.begin, rootRange.end - rootRange.begin)).find("BODY");
+    const auto searchStart = bodyPos == std::string::npos ? rootRange.begin : rootRange.begin + bodyPos + 4;
+    displayPkgName = originalCaseSegment(builder.source, {searchStart, rootRange.end}, rawName);
+  }
+  auto *root = builder.add(builder.result.roots, withName("CREATE PACKAGE BODY", displayPkgName),
+                           rootRange);
   if (!root) return true;
+  std::size_t headerEnd = ast.origin.end;
+  if (!package.declarations.empty()) {
+    const auto &front = package.declarations.front();
+    if (const auto *decl = std::get_if<std::uint32_t>(&front)) {
+      if (*decl && *decl < ast.nodes.size()) headerEnd = ast.nodes[*decl].origin.begin;
+    } else {
+      headerEnd = std::get<OraclePackageMember>(front).origin.begin;
+    }
+  } else if (package.initialization && *package.initialization && *package.initialization < ast.nodes.size()) {
+    headerEnd = ast.nodes[*package.initialization].origin.begin;
+  }
+  if (headerEnd > ast.origin.begin)
+    builder.add(root->children, "HEADER", shifted({ast.origin.begin, headerEnd}, offset), 1);
   for (const auto &entry : package.declarations) {
     if (const auto *declaration = std::get_if<std::uint32_t>(&entry)) {
       routineNodes(builder, root->children, ast, *declaration, offset, 1);
     } else {
       const auto &member = std::get<OraclePackageMember>(entry);
-      auto *node = builder.add(root->children, withName(member.function ? "FUNCTION" : "PROCEDURE", member.name),
+      const auto memberHeader = shifted(member.header, offset);
+      const auto memberLabelName = originalCaseSegment(builder.source, memberHeader, member.name);
+      auto *node = builder.add(root->children, withName(member.function ? "FUNCTION" : "PROCEDURE", memberLabelName),
                                shifted(member.origin, offset), 1);
       if (!node) continue;
-      builder.add(node->children, "HEADER", shifted(member.header, offset), 2);
+      builder.add(node->children, "HEADER", memberHeader, 2);
+      for (const auto paramId : member.parameters) {
+        if (paramId && paramId < ast.symbols.size()) {
+          const auto &param = ast.symbols[paramId];
+          const auto paramRange = shifted(param.origin, offset);
+          const auto paramLabelName = originalCaseSegment(builder.source, paramRange, param.name);
+          builder.add(node->children, withName("PARAM", paramLabelName), paramRange, 2);
+        }
+      }
       if (member.body) routineNodes(builder, node->children, ast, member.body, offset, 2);
     }
   }
@@ -821,9 +890,9 @@ bool addEdbPackageBody(OutlineBuilder &builder, const RoutineAst &ast, std::size
 bool addRoutine(OutlineBuilder &out, const RoutineAst &ast, std::size_t offset,
                 const std::string &normalized, const std::vector<Token> &tokens,
                 std::size_t tokenIndex) {
-  if (ast.edbSpl && ast.oraclePackageBody && ast.origin.end && !ast.name.empty() &&
+  if (ast.oraclePackageBody && ast.origin.end && !ast.name.empty() &&
       ast.origin.end <= normalized.size() - offset)
-    return addEdbPackageBody(out, ast, offset);
+    return addOraclePackageBody(out, ast, offset);
   const bool trigger = ast.mySqlTrigger || ast.damengTrigger || ast.sqlServerTrigger ||
                        (ast.firebirdModule && ast.firebirdModule->trigger);
   if (ast.oraclePackageBody || (!ast.body && !ast.mysqlEvent && !trigger) ||
