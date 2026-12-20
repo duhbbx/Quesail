@@ -326,6 +326,31 @@ std::string makeIndent(int spaces, const compiler::FormatStyle &style) {
   return std::string(static_cast<std::size_t>(spaces), ' ');
 }
 
+bool isPlSqlPercentAttribute(std::string_view up) {
+  return up == "TYPE" || up == "ROWTYPE" || up == "NOTFOUND" || up == "FOUND" ||
+         up == "ISOPEN" || up == "ROWCOUNT" || up == "BULK_ROWCOUNT" ||
+         up == "BULK_EXCEPTIONS";
+}
+
+bool isUnarySign(const std::vector<RecToken> &toks, std::size_t idx) {
+  const auto &t = toks[idx];
+  if (t.text != "-" && t.text != "+") return false;
+  if (idx == 0) return true;
+  std::size_t p = idx;
+  while (p > 0 && (toks[p - 1].kind == RecKind::LineComment || toks[p - 1].kind == RecKind::BlockComment))
+    --p;
+  if (p == 0) return true;
+  const auto &prev = toks[p - 1];
+  if (prev.kind == RecKind::Symbol) {
+    return prev.text != ")" && prev.text != "]" && prev.text != "}";
+  }
+  if (prev.kind == RecKind::Word && isSqlKeywordUpper(prev.upper)) {
+    return prev.upper != "NULL" && prev.upper != "TRUE" &&
+           prev.upper != "FALSE" && prev.upper != "END";
+  }
+  return false;
+}
+
 bool needsSpace(const std::vector<RecToken> &toks,
                 std::size_t prevIdx,
                 std::size_t curIdx,
@@ -335,6 +360,12 @@ bool needsSpace(const std::vector<RecToken> &toks,
   if (p.kind == RecKind::LineComment) return false;
   if (c.text == ";" || c.text == "," || c.text == ".") return false;
   if (p.text == "." || p.text == "::" || c.text == "::") return false;
+  if (c.text == "%" && curIdx + 1 < toks.size() &&
+      toks[curIdx + 1].kind == RecKind::Word &&
+      isPlSqlPercentAttribute(toks[curIdx + 1].upper))
+    return false;
+  if (p.text == "%" && c.kind == RecKind::Word && isPlSqlPercentAttribute(c.upper))
+    return false;
   // Keep ${schema}.table and table.#{col} glued across dot naturally (handled above),
   // and never put spaces inside template tokens (they are atomic).
   if (p.text == "(" || p.text == "[" || p.text == "{")
@@ -365,6 +396,12 @@ bool needsSpace(const std::vector<RecToken> &toks,
     return true;
   }
   if (p.text == "*") return true;
+  if (isUnarySign(toks, curIdx)) {
+    if (p.text == "(" || p.text == "[" || p.text == "{") return style.spacesInParentheses;
+    if (p.text == ",") return style.spaceAfterComma;
+    return true;
+  }
+  if ((p.text == "-" || p.text == "+") && isUnarySign(toks, prevIdx)) return false;
   if (isBinaryOp(c.text) || isBinaryOp(p.text)) return style.spacesAroundOperators;
   return true;
 }
@@ -492,12 +529,34 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
   int typeModDepth = -1;
   int caseDepth = 0;
   int blockDepth = 0;
+  bool inRoutine = false;
+  bool routineBodyOpened = false;
+  bool inDeclare = false;
+  bool inException = false;
+  bool inExecuteImmediate = false;
   bool betweenPending = false;
   bool isCreateTable = false;
   bool sawJoin = false;
   bool sawOpaqueTail = false;
   bool fmtEnabled = true;
 
+  auto prevCodeIdx = [&](std::size_t idx) -> std::size_t {
+    while (idx > 0 && (tokens[idx - 1].kind == RecKind::LineComment ||
+                       tokens[idx - 1].kind == RecKind::BlockComment))
+      --idx;
+    return idx > 0 ? idx - 1 : tokens.size();
+  };
+  auto nextCodeIdx = [&](std::size_t idx) -> std::size_t {
+    while (idx < tokens.size() && (tokens[idx].kind == RecKind::LineComment ||
+                                   tokens[idx].kind == RecKind::BlockComment))
+      ++idx;
+    return idx;
+  };
+  auto curProcIndent = [&]() -> int {
+    if (inException) return std::max(0, blockDepth) * iw;
+    if (inDeclare) return iw;
+    return std::max(0, blockDepth) * iw;
+  };
   auto emitLine = [&](int indentSpaces) {
     out.append(eol);
     out.append(makeIndent(indentSpaces, style));
@@ -514,7 +573,11 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
         if (isDirectiveOff(tok.text)) fmtEnabled = false;
         else if (isDirectiveOn(tok.text)) fmtEnabled = true;
       }
-      if (!atLineStart) out.push_back(' ');
+      if (tok.hasNewlineBefore && !atLineStart) {
+        emitLine(inRoutine || inDeclare || blockDepth > 0 || inException ? curProcIndent() : 0);
+      } else if (!atLineStart) {
+        out.push_back(' ');
+      }
       out.append(tok.text);
       if (tok.kind == RecKind::LineComment) {
         out.append(eol);
@@ -546,24 +609,47 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
     }
 
     const std::string &up = tok.upper;
+    const std::size_t pCode = prevCodeIdx(i);
+    const std::size_t nCode = nextCodeIdx(i + 1);
+    const std::string prevCodeUp =
+        (pCode < tokens.size() && tokens[pCode].kind == RecKind::Word) ? tokens[pCode].upper : "";
+    const std::string nextCodeUp =
+        (nCode < tokens.size() && tokens[nCode].kind == RecKind::Word) ? tokens[nCode].upper : "";
+    const bool isCreateOrReplace =
+        tok.kind == RecKind::Word && up == "OR" &&
+        (prevCodeUp == "CREATE" || nextCodeUp == "REPLACE");
     if (tok.text == ")" || tok.text == "]") {
       if (parenDepth > 0) --parenDepth;
       if (typeModDepth == parenDepth) typeModDepth = -1;
     }
-    if (tok.kind == RecKind::Word && up == "END") {
+    const bool isEndWord = tok.kind == RecKind::Word && up == "END";
+    if (isEndWord) {
       if (caseDepth > 0) --caseDepth;
       else if (blockDepth > 0) --blockDepth;
+      if (blockDepth == 0 && (nextCodeUp.empty() || nextCodeUp != "IF" &&
+          nextCodeUp != "LOOP" && nextCodeUp != "CASE")) {
+        inException = false;
+      }
     }
 
     // Determine whether to break before this token
     bool doBreak = false;
     int ind = 0;
+    const bool inProc = inRoutine || inDeclare || blockDepth > 0 || inException;
     const bool afterSemi =
-        lastEmitIdx < tokens.size() && tokens[lastEmitIdx].text == ";";
+        pCode < tokens.size() && tokens[pCode].text == ";";
     const bool afterComma =
         lastEmitIdx < tokens.size() && tokens[lastEmitIdx].text == ",";
     const bool isSetOp =
         tok.kind == RecKind::Word && (up == "UNION" || up == "INTERSECT" || up == "EXCEPT");
+    const bool isProcBoundary =
+        inProc && parenDepth == 0 && tok.kind == RecKind::Word &&
+        (up == "BEGIN" || up == "EXCEPTION" || up == "ELSIF" ||
+         (up == "ELSE" && caseDepth == 0) || isEndWord ||
+         (inException && up == "WHEN"));
+    const bool isRoutineBodyKw =
+        inRoutine && !routineBodyOpened && parenDepth == 0 &&
+        tok.kind == RecKind::Word && (up == "AS" || up == "IS");
     const bool isVertDdl =
         isCreateTable && style.ddlColumns == compiler::ListLayout::Vertical &&
         typeModDepth < 0 && parenDepth == 1 &&
@@ -574,43 +660,71 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
         tok.text == ")" && parenDepth == 0 && lastEmitIdx < tokens.size() &&
         tokens[lastEmitIdx].text != "(";
     const bool isSelectVertComma =
-        !isCreateTable && style.selectList == compiler::ListLayout::Vertical &&
+        !isCreateTable && !inProc && style.selectList == compiler::ListLayout::Vertical &&
         parenDepth == 0 && afterComma && tok.kind != RecKind::Symbol;
     const bool isLeadingCommaBreak =
         style.commaPosition == compiler::CommaPosition::Leading && tok.text == "," &&
         typeModDepth < 0 &&
         ((isCreateTable && style.ddlColumns == compiler::ListLayout::Vertical && parenDepth == 1) ||
-         (!isCreateTable && style.selectList == compiler::ListLayout::Vertical && parenDepth == 0));
+         (!isCreateTable && !inProc && style.selectList == compiler::ListLayout::Vertical && parenDepth == 0));
 
     if (forceBreakNext) {
-      doBreak = !atLineStart;
+      doBreak = true;
       ind = forceBreakIndent;
+    } else if (afterSemi && inProc) {
+      doBreak = true;
+      if (isEndWord || up == "EXCEPTION" || up == "BEGIN")
+        ind = std::max(0, blockDepth - (up == "BEGIN" ? 0 : 0)) * iw;
+      else if (up == "ELSIF" || (up == "ELSE" && caseDepth == 0))
+        ind = std::max(0, blockDepth - 1) * iw;
+      else if (inException && up == "WHEN")
+        ind = std::max(1, blockDepth) * iw;
+      else
+        ind = curProcIndent() + (inException && up != "WHEN" ? iw : 0);
+      if (atLineStart) {
+        out.append(makeIndent(ind, style));
+        doBreak = false;
+      }
     } else if (afterSemi && !atLineStart) {
       for (unsigned b = 0; b < blankStmts; ++b) out.append(eol);
       doBreak = true;
       ind = 0;
+    } else if (isRoutineBodyKw) {
+      doBreak = !atLineStart;
+      ind = 0;
+    } else if (isProcBoundary && !atLineStart) {
+      doBreak = true;
+      if (up == "BEGIN" || up == "EXCEPTION")
+        ind = std::max(0, inDeclare ? 0 : blockDepth - (up == "EXCEPTION" ? 1 : 0)) * iw;
+      else if (isEndWord)
+        ind = std::max(0, blockDepth) * iw;
+      else if (up == "ELSIF" || up == "ELSE")
+        ind = std::max(0, blockDepth - 1) * iw;
+      else if (inException && up == "WHEN")
+        ind = std::max(1, blockDepth) * iw;
     } else if (!atLineStart && i > 0) {
       if (isSetOp && style.breakBeforeSetOperator && parenDepth == 0) {
         for (unsigned b = 0; b < style.blankLinesAroundSetOperator; ++b) out.append(eol);
         doBreak = true;
-        ind = 0;
+        ind = curProcIndent();
       } else if (style.breakBeforeClauses && isMajorClause(tokens, i, style) &&
+                 !(up == "USING" && inExecuteImmediate) &&
                  !(up == "SELECT" && lastEmitIdx < tokens.size() &&
                    tokens[lastEmitIdx].text == "(")) {
         doBreak = true;
         ind = (style.indentJoin && parenDepth == 0 && isJoinLead(tokens, i))
-                  ? iw
-                  : (style.indentSubqueries ? parenDepth * iw : 0);
+                  ? curProcIndent() + iw
+                  : (style.indentSubqueries ? curProcIndent() + parenDepth * iw : curProcIndent());
       } else if (style.breakBeforeJoinOn && parenDepth == 0 && tok.kind == RecKind::Word &&
                  up == "ON" && sawJoin) {
         doBreak = true;
-        ind = ciw;
+        ind = curProcIndent() + ciw;
       } else if (style.breakBeforeBooleanOperators &&
                  style.booleanOperatorPosition == compiler::BooleanOperatorPosition::Leading &&
-                 parenDepth == 0 && !betweenPending && tok.kind == RecKind::Word &&
-                 (up == "AND" || up == "OR")) {
+                 parenDepth == 0 && !betweenPending && !isCreateOrReplace &&
+                 tok.kind == RecKind::Word && (up == "AND" || up == "OR")) {
         doBreak = true;
-        ind = ciw;
+        ind = curProcIndent() + ciw;
       } else if (isVertDdl) {
         doBreak = true;
         ind = ciw;
@@ -634,26 +748,34 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
     }
 
     if (doBreak) {
-      emitLine(ind);
+      if (atLineStart) out.append(makeIndent(ind, style));
+      else emitLine(ind);
+    } else if (atLineStart && inProc && !isEndWord && up != "BEGIN" && up != "EXCEPTION" &&
+               !isRoutineBodyKw && tok.text != "/") {
+      out.append(makeIndent(curProcIndent() + (inException && up != "WHEN" ? iw : 0), style));
     } else if (!atLineStart && lastEmitIdx < tokens.size() &&
                needsSpace(tokens, lastEmitIdx, i, style)) {
       out.push_back(' ');
-    } else if (atLineStart && afterSemi) {
-      // Keep blank lines between statements when previous line ended in a comment
     }
     forceBreakNext = false;
     forceBreakIndent = 0;
 
     if (tok.kind == RecKind::Word) {
       if (up == "CREATE") {
-        // Peek ahead for TABLE
-        for (std::size_t k = i + 1; k < std::min(tokens.size(), i + 5); ++k) {
-          if (tokens[k].kind == RecKind::Word && tokens[k].upper == "TABLE") {
-            isCreateTable = true;
+        isCreateTable = false;
+        for (std::size_t k = i + 1; k < std::min(tokens.size(), i + 6); ++k) {
+          if (tokens[k].kind != RecKind::Word) continue;
+          if (tokens[k].upper == "TABLE") { isCreateTable = true; break; }
+          if (tokens[k].upper == "FUNCTION" || tokens[k].upper == "PROCEDURE" ||
+              tokens[k].upper == "PROC" || tokens[k].upper == "TRIGGER" ||
+              tokens[k].upper == "PACKAGE") {
+            inRoutine = true;
+            routineBodyOpened = false;
             break;
           }
         }
       }
+      if (up == "EXECUTE" && nextCodeUp == "IMMEDIATE") inExecuteImmediate = true;
       if (up == "FROM" && parenDepth == 0) sawJoin = false;
       if (isJoinLead(tokens, i) && parenDepth == 0) sawJoin = true;
       if (up == "BETWEEN") betweenPending = true;
@@ -667,11 +789,40 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
     atLineStart = false;
     lastEmitIdx = i;
 
+    if (isRoutineBodyKw) {
+      routineBodyOpened = true;
+      inDeclare = true;
+      forceBreakNext = true;
+      forceBreakIndent = iw;
+    } else if (tok.kind == RecKind::Word && up == "DECLARE" && parenDepth == 0) {
+      inDeclare = true;
+      forceBreakNext = true;
+      forceBreakIndent = iw;
+    } else if (tok.kind == RecKind::Word && up == "BEGIN" && parenDepth == 0) {
+      inDeclare = false;
+      inException = false;
+      ++blockDepth;
+      forceBreakNext = true;
+      forceBreakIndent = blockDepth * iw;
+    } else if (tok.kind == RecKind::Word && up == "EXCEPTION" && inProc && parenDepth == 0 &&
+               nextCodeUp != ";") {
+      inException = true;
+      forceBreakNext = true;
+      forceBreakIndent = std::max(1, blockDepth) * iw;
+    } else if (inProc && parenDepth == 0 && tok.kind == RecKind::Word &&
+               (up == "THEN" || up == "LOOP" || (up == "ELSE" && caseDepth == 0))) {
+      if (up == "LOOP" && prevCodeUp != "END") ++blockDepth;
+      forceBreakNext = true;
+      forceBreakIndent = std::max(1, blockDepth) * iw;
+    } else if (inProc && parenDepth == 0 && tok.kind == RecKind::Word &&
+               up == "IF" && prevCodeUp != "END" && prevCodeUp != "ELSIF") {
+      ++blockDepth;
+    }
     if (tok.kind == RecKind::Word && style.breakBeforeBooleanOperators &&
         style.booleanOperatorPosition == compiler::BooleanOperatorPosition::Trailing &&
-        parenDepth == 0 && !betweenPending && (up == "AND" || up == "OR")) {
+        parenDepth == 0 && !betweenPending && !isCreateOrReplace && (up == "AND" || up == "OR")) {
       forceBreakNext = true;
-      forceBreakIndent = ciw;
+      forceBreakIndent = curProcIndent() + ciw;
     }
     if (tok.kind == RecKind::Word &&
         style.clauseBodyStyle == compiler::ClauseBodyStyle::NewLineIndented &&
@@ -679,10 +830,9 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
         (up == "SELECT" || up == "FROM" || up == "WHERE" || up == "HAVING" ||
          up == "SET" || up == "VALUES")) {
       forceBreakNext = true;
-      forceBreakIndent = ciw;
+      forceBreakIndent = curProcIndent() + ciw;
     }
     if (tok.kind == RecKind::Word && up == "CASE") ++caseDepth;
-    if (tok.kind == RecKind::Word && up == "BEGIN") ++blockDepth;
     if (tok.text == "(" || tok.text == "[") {
       if (typeModDepth < 0 && i > 0 && tokens[i - 1].kind == RecKind::Word &&
           isSqlTypeUpper(tokens[i - 1].upper)) {
@@ -699,6 +849,11 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
       betweenPending = false;
       isCreateTable = false;
       sawJoin = false;
+      inExecuteImmediate = false;
+      if (blockDepth == 0 && !inDeclare && !inException) {
+        inRoutine = false;
+        routineBodyOpened = false;
+      }
     }
   }
 

@@ -542,6 +542,94 @@ void checkPhase2SemanticLayoutAndEditorConfig() {
   }
 }
 
+void checkDamengPlSqlFormatting() {
+  const std::string dmFunc =
+      "CREATE OR REPLACE FUNCTION COMPLEX_AUDIT_FUNC(p_dept_id IN VARCHAR2, p_mode IN VARCHAR2 DEFAULT 'STAT') RETURN VARCHAR2 AS\n"
+      "-- 1. 变量声明\n"
+      "v_summary VARCHAR2(4000) := '';\n"
+      "v_emp_count NUMBER := 0;\n"
+      "v_emp_name employees.employee_name%TYPE;\n"
+      "v_emp_row employees%ROWTYPE;\n"
+      "e_invalid_mode EXCEPTION;\n"
+      "-- 2. 显式游标\n"
+      "CURSOR c_emp(p_dept VARCHAR2) IS\n"
+      "SELECT employee_id, employee_name, salary FROM employees WHERE dept_id = p_dept ORDER BY employee_id;\n"
+      "BEGIN\n"
+      "IF p_mode NOT IN ('STAT', 'RAISE') THEN\n"
+      "RAISE e_invalid_mode;\n"
+      "END IF;\n"
+      "OPEN c_emp(p_dept_id);\n"
+      "LOOP\n"
+      "FETCH c_emp INTO v_emp_row;\n"
+      "EXIT WHEN c_emp%NOTFOUND;\n"
+      "IF p_mode = 'RAISE' AND v_emp_sal < 3000 THEN\n"
+      "-- 低薪触发异常\n"
+      "RAISE_APPLICATION_ERROR(-20001, '低薪: ' || v_emp_sal);\n"
+      "END IF;\n"
+      "IF c_emp%ROWCOUNT > 100 THEN\n"
+      "EXIT;\n"
+      "END IF;\n"
+      "END LOOP;\n"
+      "CLOSE c_emp;\n"
+      "EXECUTE IMMEDIATE v_dynamic_sql INTO v_dynamic_cnt USING p_dept_id, v_avg_sal;\n"
+      "IF SQL%ROWCOUNT > 0 THEN\n"
+      "v_summary := 'ok';\n"
+      "END IF;\n"
+      "RETURN v_summary;\n"
+      "EXCEPTION\n"
+      "WHEN NO_DATA_FOUND THEN\n"
+      "RETURN 'ERR:NO_DATA_FOUND';\n"
+      "WHEN OTHERS THEN\n"
+      "RETURN 'ERR:' || SQLCODE;\n"
+      "END;\n"
+      "/";
+
+  FormatStyle nav = formatPreset("Navicat");
+  FormatOptions dmOpts;
+  dmOpts.language.extension = SqlExtension::Dameng;
+  dmOpts.bestEffortOnSyntaxError = true;
+
+  const auto r1 = cst::formatSqlPreferred(Dialect::Oracle, dmFunc, nav, dmOpts);
+  assert(r1.ok());
+  assert(r1.sql.find("CREATE OR REPLACE FUNCTION") != std::string::npos);
+  assert(r1.sql.find("employees.employee_name%TYPE;") != std::string::npos);
+  assert(r1.sql.find("employees%ROWTYPE;") != std::string::npos);
+  assert(r1.sql.find("c_emp%NOTFOUND;") != std::string::npos);
+  assert(r1.sql.find("c_emp%ROWCOUNT") != std::string::npos);
+  assert(r1.sql.find("SQL%ROWCOUNT") != std::string::npos);
+  assert(r1.sql.find("-20001") != std::string::npos);
+  assert(r1.sql.find("\n    CURSOR c_emp(p_dept VARCHAR2) IS\n") != std::string::npos);
+  assert(r1.sql.find("\nIS\n") == std::string::npos);
+  assert(r1.sql.find("AS -- 1. 变量声明") == std::string::npos);
+  assert(r1.sql.find("\n    -- 1. 变量声明\n") != std::string::npos);
+  assert(r1.sql.find("v_summary VARCHAR2(4000) := '';\n    v_emp_count") != std::string::npos);
+  const auto r2 = cst::formatSqlPreferred(Dialect::Oracle, r1.sql, nav, dmOpts);
+  if (!r2.ok() || r2.sql != r1.sql) {
+    std::cerr << "Dameng PL/SQL not idempotent:\n--- R1 ---\n" << r1.sql << "\n--- R2 ---\n" << r2.sql << "\n";
+    assert(false);
+  }
+
+  // Tier 3 recovery on genuinely broken Dameng PL/SQL (unclosed paren + missing END IF)
+  const std::string brokenDm =
+      "CREATE OR REPLACE FUNCTION BROKEN_F(p_id IN NUMBER) RETURN NUMBER AS\n"
+      "-- 声明\n"
+      "v_x employees.employee_name%TYPE;\n"
+      "BEGIN\n"
+      "IF c_emp%NOTFOUND THEN\n"
+      "RAISE_APPLICATION_ERROR(-20001, 'bad'\n"
+      "END;\n/";
+  const auto rb = cst::formatSqlPreferred(Dialect::Oracle, brokenDm, nav, dmOpts);
+  assert(rb.ok());
+  assert(rb.sql.find("CREATE OR REPLACE FUNCTION") != std::string::npos);
+  assert(rb.sql.find("employees.employee_name%TYPE;") != std::string::npos);
+  assert(rb.sql.find("c_emp%NOTFOUND") != std::string::npos);
+  assert(rb.sql.find("-20001") != std::string::npos);
+  assert(rb.sql.find("AS -- 声明") == std::string::npos);
+  assert(rb.sql.find("\n    -- 声明\n") != std::string::npos);
+  const auto rb2 = cst::formatSqlPreferred(Dialect::Oracle, rb.sql, nav, dmOpts);
+  assert(rb2.ok() && rb2.sql == rb.sql);
+}
+
 } // namespace
 
 int main() {
@@ -552,6 +640,7 @@ int main() {
   checkSchemaConfigAndLayeredResolution();
   checkBestEffortMalformedSql();
   checkPhase2SemanticLayoutAndEditorConfig();
+  checkDamengPlSqlFormatting();
   std::cout << "formatter_styles_test: all checks passed\n";
   return 0;
 }

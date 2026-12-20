@@ -658,8 +658,23 @@ bool needsSpaceBetween(const std::vector<FlatToken> &tokens,
     if (isBinaryOpSymbol(prev->text)) return style.spacesAroundOperators;
     return false;
   }
-  if (prev->text == ",") {
+  if (prev->text == "," ) {
     return style.spaceAfterComma;
+  }
+  if (cur->text == "%" && curIdx + 1 < tokens.size() &&
+      tokens[curIdx + 1].token->tokenKind == TokenKind::Word) {
+    const std::string nx = upperAscii(tokens[curIdx + 1].token->text);
+    if (nx == "TYPE" || nx == "ROWTYPE" || nx == "NOTFOUND" || nx == "FOUND" ||
+        nx == "ISOPEN" || nx == "ROWCOUNT" || nx == "BULK_ROWCOUNT" ||
+        nx == "BULK_EXCEPTIONS")
+      return false;
+  }
+  if (prev->text == "%" && cur->tokenKind == TokenKind::Word) {
+    const std::string cu = upperAscii(cur->text);
+    if (cu == "TYPE" || cu == "ROWTYPE" || cu == "NOTFOUND" || cu == "FOUND" ||
+        cu == "ISOPEN" || cu == "ROWCOUNT" || cu == "BULK_ROWCOUNT" ||
+        cu == "BULK_EXCEPTIONS")
+      return false;
   }
   if (cur->text == "*") {
     if (prev->text == "(") return false;
