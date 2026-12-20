@@ -27,7 +27,9 @@ public:
 
 protected:
   ExprId postfix(ExprId) override;
+  ExprId specializedValue() override;
   std::optional<Statement> dialectStatement() override;
+  std::optional<Statement> extendedDdlStatement();
   std::pair<std::string, int> binaryOperator() const override;
   DmlGrammar dmlGrammar() const override;
   void lockingRead(SelectStatement &);
@@ -70,6 +72,7 @@ private:
   bool functionNameToken() const;
   DdlGrammar ddlGrammar() const override;
   void materializedViewOptions(DdlSyntax &);
+  bool customTableOption(DdlSyntax &) override;
   void selectPrefix(SelectStatement &) override;
   void pagination(SelectStatement &) override;
   void queryTail(SelectStatement &) override;
@@ -137,6 +140,10 @@ public:
 
 private:
   std::optional<Statement> dialectStatement() override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  bool customTableElement(DdlSyntax &) override;
+  ExprId specializedValue() override;
+  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
   std::pair<std::string, int> binaryOperator() const override;
 };
 class TimescaleDbParser final : public PostgreSQLParser {
@@ -387,6 +394,7 @@ public:
 
 private:
   DmlGrammar dmlGrammar() const override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
 };
 class VastbaseParser final : public PostgreSQLParser {
 public:

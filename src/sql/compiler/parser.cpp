@@ -428,7 +428,7 @@ QualifiedName Parser::qualifiedName(bool allowStar, NameCompletionKind kind, boo
       name.push_back({context_.ast.intern("*"), false, previous().range});
       break;
     }
-    if (isDialectFamily(context_.dialect, DialectFamily::Oracle) && context_.options.extension == SqlExtension::None &&
+    if (isDialectFamily(context_.dialect, DialectFamily::Oracle) && (context_.options.extension == SqlExtension::None || context_.options.extension == SqlExtension::Dameng) &&
         name.size() <= 2 && current().kind == TokenKind::Word && !nameToken() &&
         detail::hasOracleCollectionMethod(asciiUpper(current().value))) {
       std::vector<std::string> receiver;
@@ -631,7 +631,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
     if (cstRecorder_) {
       cstRecorder_->recordSpan(cst::SyntaxKind::UnaryExpression, {begin, previous().range.end});
     }
-  } else if (at("+") || at("-") ||
+  } else if (at("+") || at("-") || (dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary && (at("!") || at("~"))) ||
              ((dialectParserTraits(context_.dialect).supportsPriorConnectByPrefix ||
                context_.options.extension == SqlExtension::EdbAdvancedServer) &&
               !at(".", 1) && (at("PRIOR") || at("CONNECT_BY_ROOT")))) {
@@ -748,7 +748,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         expect("(");
         note(Completion::Document);
         const auto document = expression(100);
-        expect(")");
+    expect(")");
         left = node({ExprKind::Binary, {begin, previous().range.end}, "MEMBER OF", {}, {left, document}});
         continue;
       }
@@ -821,7 +821,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         }
         if (sqlServer && at("DISTINCT") && distinctStatus != FeatureStatus::Available)
           fail("IS [NOT] DISTINCT FROM requires SQL Server 2022 or later", DiagnosticCode::UnsupportedVersion);
-        const bool distinctForm = (sqlite || portableComparison || predSpec.isFamily(DialectFamily::Postgres) || sqlServer) && eat("DISTINCT");
+        const bool distinctForm = (sqlite || portableComparison || predSpec.isFamily(DialectFamily::Postgres) || sqlServer || dialectParserTraits(context_.dialect).hasSnowflakeParserRules) && eat("DISTINCT");
         if (sqlite || distinctForm) {
           if (distinctForm) {
             if (completionNameAhead()) nameCompletionProbe_->keywords = {"FROM"};
@@ -898,7 +898,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         expect("(");
         if (queryAhead()) {
           const auto query = nestedQuery();
-          expect(")");
+    expect(")");
           if (cstRecorder_ && previous().range.end > groupBegin) {
             cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression, {groupBegin, previous().range.end});
           }
@@ -920,7 +920,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
              supportsH2ModeFeature(context_.options.extension, H2ModeFeature::EmptyIn));
         if (!emptyAllowed || !at(")"))
           do { args.push_back(expression()); } while (eat(","));
-        expect(")");
+    expect(")");
         if (cstRecorder_ && previous().range.end > groupBegin) {
           cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup, {groupBegin, previous().range.end});
         }
@@ -1025,7 +1025,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         operands.push_back(expression());
       else
         query=nestedQuery();
-      expect(")");
+    expect(")");
       if (cstRecorder_ && previous().range.end > groupBegin) {
         cstRecorder_->recordSpan(
             query != 0 ? cst::SyntaxKind::SubqueryExpression : cst::SyntaxKind::ParenthesizedGroup,
@@ -1064,7 +1064,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
   return left;
 }
 const RoutineDefinition *Parser::oracleAssociativeType(const QualifiedName &type) const {
-  if (!isDialectFamily(context_.dialect, DialectFamily::Oracle) || context_.options.extension != SqlExtension::None ||
+  if (!isDialectFamily(context_.dialect, DialectFamily::Oracle) || (context_.options.extension != SqlExtension::None && context_.options.extension != SqlExtension::Dameng) ||
       context_.names.environment == SemanticEnvironment::Sql || type.size() > 2 ||
       context_.names.routines.empty()) return nullptr;
   std::vector<std::string> spelling;
@@ -1554,7 +1554,7 @@ ExprId Parser::primary() {
           fail("row constructor field count exceeds the list limit", DiagnosticCode::ResourceLimit);
         fields.push_back(expression());
       } while (eat(","));
-      expect(")");
+    expect(")");
     }
     if (cstRecorder_ && previous().range.end > groupBegin) {
       cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup, {groupBegin, previous().range.end});
@@ -1590,7 +1590,7 @@ ExprId Parser::primary() {
     const auto groupBegin = previous().range.begin;
     if (at("SELECT") || at("WITH") || mysqlParenthesizedScalarQueryAhead()) {
       const auto query = nestedQuery();
-      expect(")");
+    expect(")");
       Expr e{ExprKind::Subquery,
              {token.range.begin, previous().range.end},
              "",
@@ -1609,7 +1609,7 @@ ExprId Parser::primary() {
       do {
         row.push_back(expression());
       } while (eat(","));
-      expect(")");
+    expect(")");
       if (cstRecorder_ && previous().range.end > groupBegin) {
         cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup,
                                  {groupBegin, previous().range.end});
@@ -1620,6 +1620,7 @@ ExprId Parser::primary() {
                    {},
                    std::move(row)});
     }
+    if (context_.options.extension == SqlExtension::ClickHouse && eat("AS")) (void)namePart(true);
     expect(")");
     if (cstRecorder_ && previous().range.end > groupBegin) {
       cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup,
@@ -1670,7 +1671,7 @@ ExprId Parser::primary() {
   if (token.kind == TokenKind::Number || token.kind == TokenKind::String ||
       token.kind == TokenKind::Parameter || token.kind == TokenKind::Variable) {
     take();
-    if (dialectParserTraits(context_.dialect).supportsColonAssign && context_.options.extension == SqlExtension::None &&
+    if (dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary && context_.options.extension == SqlExtension::None &&
         token.kind == TokenKind::Variable && detail::isMySqlCanonicalUserVariable(token.value) && eat(":=")) {
       // MySQL parses this at a user-variable reference, then reads a full
       // expression on its right, even inside another operator's operand.
@@ -1808,7 +1809,7 @@ ExprId Parser::primary() {
       ? builtinOperator(context_.model.sourceProfile(), {asciiUpper(current().value)}, {}, 0) : std::nullopt;
   const bool redshiftNativeCall = redshiftFunction && redshiftFunction->nativeProfile == SqlExtension::Redshift;
   const bool postgresFunction=isDialectFamily(context_.dialect, DialectFamily::Postgres) &&
-      (functionNameToken() || redshiftNativeCall) && at("(",1);
+      (functionNameToken() || redshiftNativeCall || (context_.options.extension == SqlExtension::DuckDb && at("CURRENT_CATALOG"))) && at("(",1);
   const bool sqlServerKeywordFunction=isDialectFamily(context_.dialect, DialectFamily::SqlServer) && current().kind==TokenKind::Word &&
       !nameToken() && functionNameToken() && at("(",1);
   const bool postgresSpecial=isDialectFamily(context_.dialect, DialectFamily::Postgres) && !redshiftNativeCall && nameToken() &&
@@ -1872,7 +1873,7 @@ ExprId Parser::primary() {
         if (!exceptions || at("(")) {
           expect("(");
           operands.push_back(expression());
-          expect(")");
+    expect(")");
         }
         if (exceptions) {
           expect(".");
@@ -1909,8 +1910,8 @@ ExprId Parser::primary() {
       if (postgresSpecial) {
         const auto word=asciiUpper(context_.ast.identifier(name.front().identifier));
         static const std::unordered_set<std::string> calls={"COALESCE","NULLIF","GREATEST","LEAST","GROUPING","SUBSTRING","TRIM"};
-        if (!calls.count(word))
-          fail("this PostgreSQL keyword function requires a specialized expression grammar",DiagnosticCode::UnsupportedSyntax);
+        if (word == "NORMALIZE" || word == "OVERLAY" || word == "POSITION" || word == "JSON_ARRAYAGG" || word == "JSON_OBJECTAGG" || word == "JSON_OBJECT" || word == "JSON_ARRAY") return postgresKeywordFunction(std::move(name), token.range.begin, word);
+        if (!calls.count(word)) fail("this PostgreSQL keyword function requires a specialized expression grammar",DiagnosticCode::UnsupportedSyntax);
       }
       if (!name.back().quoted &&
           context_.ast.identifier(name.back().identifier) == "*")
@@ -1923,7 +1924,7 @@ ExprId Parser::primary() {
           name.size() == 1 && !name.front().quoted &&
           asciiUpper(context_.ast.identifier(name.front().identifier)) == "GROUP_CONCAT")
         return mysqlOrderedAggregate(std::move(name), token.range.begin, false);
-      if (dialectParserTraits(context_.dialect).supportsColonAssign && context_.options.extension == SqlExtension::None &&
+      if (dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary && context_.options.extension == SqlExtension::None &&
           name.size() == 1 && !name.front().quoted &&
           asciiUpper(context_.ast.identifier(name.front().identifier)) == "CONVERT") {
         const auto base = expression();
@@ -1985,7 +1986,7 @@ ExprId Parser::primary() {
             if (i) expect(",");
             terms.push_back(expression());
           }
-          expect(")");
+    expect(")");
           // Retain the source spelling for the change report. A searched CASE
           // already models the false branch for both FALSE and UNKNOWN.
           Expr result;
@@ -2085,12 +2086,8 @@ ExprId Parser::primary() {
           }
           const auto stmtByteBegin = current().range.begin;
     try {
-            if (firstArg && arrayLambda) {
-              if (all || distinct) fail("an array lambda does not allow an aggregate quantifier");
-              args.push_back(lambdaExpression());
-            } else {
-              args.push_back(callArgument(name, args.size(), namedArguments, false));
-            }
+            if (firstArg && arrayLambda) { if (all || distinct) fail("an array lambda does not allow an aggregate quantifier"); args.push_back(lambdaExpression()); }
+            else { args.push_back(callArgument(name, args.size(), namedArguments, false)); if (context_.options.extension == SqlExtension::ClickHouse && eat("AS")) (void)namePart(true); }
           } catch (const ParseFailure &) {
             if (!recoveryEnabled_ || !recoveryBudgetRemaining()) throw;
             argRecovered = true;
@@ -2134,7 +2131,7 @@ ExprId Parser::primary() {
               if (count) args.push_back(count);
             }
             for (const auto argument : args) requireScalar(argument);
-            expect(")");
+    expect(")");
             return node({ExprKind::PostgresSubstring, {token.range.begin, previous().range.end},
                          std::move(form), std::move(name), std::move(args)});
           }
@@ -2195,7 +2192,7 @@ ExprId Parser::primary() {
           if (windowProbeHere()) noteWindowModifiers({"IGNORE NULLS", "RESPECT NULLS"});
           if (windowNullTreatmentAhead()) innerNullTreatment = readWindowNullTreatment();
         }
-        expect(")");
+    expect(")");
         if (!namedArguments.empty() && isDialectFamily(context_.dialect, DialectFamily::Oracle) &&
             name.size() == 1 && !name.front().quoted &&
             builtinOperator({context_.dialect, context_.options.extension}, {nativeName}, {false}, args.size()))
@@ -2437,7 +2434,7 @@ ExprId Parser::castType(ExprId base, std::size_t begin, bool closeParenthesis) {
   if(dmlGrammar().mysql && (at("SIGNED") || at("UNSIGNED"))) {
     const auto token=take();type.origin=token.range;
     type.name.push_back({context_.ast.intern(asciiUpper(token.value)),false,token.range});
-    explicitInteger = eat("INTEGER");
+    explicitInteger = eat("INTEGER") || eat("INT");
     if (explicitInteger) type.origin.end = previous().range.end;
     else if (mysqlIndexCast_ && mysqlIndexCast_->begin == begin && completionNameAhead() && !at("INTEGER", 1))
       nameCompletionProbe_->keywords = {"INTEGER"};

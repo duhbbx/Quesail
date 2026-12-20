@@ -9,6 +9,8 @@ public:
     hooks_.stmt.privilegeStatementAhead = +[](const Parser &p) -> bool { return static_cast<const MySQLParser &>(p).privilegeStatementAhead(); };
     hooks_.stmt.privilegeStatement = +[](Parser &p) -> Statement { return static_cast<MySQLParser &>(p).privilegeStatement(); };
     hooks_.stmt.inspectionStatement = +[](Parser &p) -> Statement { return static_cast<MySQLParser &>(p).inspectionStatement(); };
+    hooks_.stmt.sessionStatementAhead = +[](const Parser &p) -> bool { return static_cast<const MySQLParser &>(p).sessionStatementAhead(); };
+    hooks_.stmt.sessionStatement = +[](Parser &p) -> Statement { return static_cast<MySQLParser &>(p).sessionStatement(); };
     hooks_.stmt.triggerStatement = +[](Parser &p) -> Statement { return static_cast<MySQLParser &>(p).triggerStatement(); };
     hooks_.ddl.columnTypeOptions = +[](Parser &p, BasicColumnSpec<NamePart, QualifiedName> & a0) { static_cast<MySQLParser &>(p).columnTypeOptions(a0); };
     hooks_.query.lockingRead = +[](Parser &p, SelectStatement & a0) { static_cast<MySQLParser &>(p).lockingRead(a0); };
@@ -19,11 +21,16 @@ public:
 
 protected:
   std::optional<Statement> dialectStatement() override;
+  std::optional<Statement> extendedMySqlStatement();
+  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  ExprId specializedValue() override;
   Statement olapMetadataRefresh();
   std::optional<Statement> olapNamespaceStatement();
   bool privilegeStatementAhead() const;
   Statement privilegeStatement();
   Statement inspectionStatement();
+  bool sessionStatementAhead() const;
+  Statement sessionStatement();
   Statement triggerStatement();
   DmlGrammar dmlGrammar() const override;
   DdlGrammar ddlGrammar() const override;
@@ -33,7 +40,7 @@ protected:
   RowLockSyntax rowLockPrefix(bool forShare, bool tableTargets);
   std::pair<std::string, int> binaryOperator() const override;
   int precedence(std::string_view op) const;
-  bool contextualIdentifier(std::string_view word) const { return word=="QUICK"; }
+  bool contextualIdentifier(std::string_view word) const { const auto u = asciiUpper(word); return u == "QUICK" || u == "ZONE" || u == "TIME" || u == "MAXVALUE"; }
 };
 template <class Derived>
 class MySqlFamilyMixin : public MySqlFamilyMixinBase<Derived, MySQLParser> {
@@ -130,6 +137,7 @@ public:
     hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<ClickHouseParser &>(p).dialectRowSource(); };
     hooks_.query.dialectJoinOperator = +[](Parser &p, Relation & a0) -> std::optional<JoinKind> { return static_cast<ClickHouseParser &>(p).dialectJoinOperator(a0); };
     hooks_.query.dialectJoinCondition = +[](Parser &p, Relation & a0) -> bool { return static_cast<ClickHouseParser &>(p).dialectJoinCondition(a0); };
+    hooks_.expr.dialectPredicate = +[](Parser &p, ExprId a0, int a1) -> ExprId { return static_cast<ClickHouseParser &>(p).dialectPredicate(a0, a1); };
   }
 
 private:
@@ -152,6 +160,12 @@ private:
   bool dialectRowSourceAhead() const;
   TableSource dialectRowSource();
   bool customAliasBoundary() const override;
+  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  bool customTableOption(DdlSyntax &) override;
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  ExprId dialectPredicate(ExprId left, int minimum);
+  std::pair<std::string, int> binaryOperator() const override;
   bool modifiedJoinAhead() const;
   std::optional<JoinKind> dialectJoinOperator(Relation &);
   bool dialectJoinCondition(Relation &);
@@ -301,6 +315,7 @@ class MariaDBParser : public MySQLParser {
 public:
   explicit MariaDBParser(Compilation &);
 protected:
+  std::optional<Statement> dialectStatement() override;
   ExprId specializedValue() override;
   void sequenceOptions(DdlSyntax &, bool alter);
   DmlGrammar dmlGrammar() const override;

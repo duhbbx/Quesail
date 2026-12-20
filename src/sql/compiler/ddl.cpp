@@ -46,7 +46,7 @@ ObjectKind Parser::objectKind() {
   if (eat("VIEW")) return ObjectKind::View;
   if (eat("MATERIALIZED")) {
     expect("VIEW");
-    if (!ddlGrammar().postgres && !ddlGrammar().oracle &&
+    if (!ddlGrammar().postgres && !ddlGrammar().oracle && !dialectParserTraits(context_.dialect).hasSnowflakeParserRules &&
         !hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::TrinoMaterializedViews))
       fail("materialized views are unavailable in this dialect",DiagnosticCode::UnsupportedSyntax);
     return ObjectKind::MaterializedView;
@@ -74,8 +74,8 @@ void Parser::ifNotExists(DdlSyntax &d) {
   if (!at("IF"))
     return;
   const bool xuguTableGuard = context_.options.extension == SqlExtension::XuguDb && d.object == ObjectKind::Table;
-  const bool damengIndexGuard = context_.options.extension == SqlExtension::Dameng && d.object == ObjectKind::Index;
-  if (ddlGrammar().oracle && !xuguTableGuard && !damengIndexGuard) requireOracleExistenceGuard(d.object);
+  const bool damengGuard = context_.options.extension == SqlExtension::Dameng && oracleExistenceGuardObject(d.object);
+  if (ddlGrammar().oracle && !xuguTableGuard && !damengGuard) requireOracleExistenceGuard(d.object);
   if (ddlGrammar().sqlserver)
     fail("IF NOT EXISTS is unavailable in this DDL grammar baseline",
          DiagnosticCode::UnsupportedSyntax);
@@ -96,7 +96,7 @@ void Parser::ifExists(DdlSyntax &d) {
   if (offerGuard && completionNameAhead()) nameCompletionProbe_->keywords = {"IF EXISTS"};
   if (!at("IF"))
     return;
-  if (ddlGrammar().oracle) requireOracleExistenceGuard(d.object);
+  if (ddlGrammar().oracle && !(context_.options.extension == SqlExtension::Dameng && oracleExistenceGuardObject(d.object))) requireOracleExistenceGuard(d.object);
   take();
   if (offerGuard && completionNameAhead()) nameCompletionProbe_->keywords = {"EXISTS"};
   expect("EXISTS");
@@ -211,7 +211,7 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
     do {
       syntaxNode();
       const auto &token = current();
-      if (token.kind != TokenKind::String) fail("MySQL ENUM and SET members must be string literals");
+      if (token.kind != TokenKind::String && token.kind != TokenKind::BinaryLiteral) fail("MySQL ENUM and SET members must be string literals");
       if (base == "SET" && token.value.find(',') != std::string::npos)
         fail("MySQL SET members cannot contain a comma", DiagnosticCode::InvalidQueryShape);
       if (context_.options.mySqlAtLeast(8, 0, 2)) {
@@ -244,7 +244,7 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
       syntaxNode();
       auto token = take();
       type.arguments.push_back({token.kind, sign+token.value});
-      if ((ddlGrammar().oracle || context_.options.extension == SqlExtension::H2Oracle) && (at("CHAR") || at("BYTE")))
+      if ((ddlGrammar().oracle || context_.options.extension == SqlExtension::H2Oracle || context_.options.extension == SqlExtension::OpenGauss) && (at("CHAR") || at("BYTE")))
         type.lengthSemantics = asciiUpper(take().value);
     } while (eat(","));
     expect(")");
@@ -1104,14 +1104,14 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     fail("IF NOT EXISTS is unavailable for this object in this dialect");
   if (d.orReplace && !allowsCreateOrReplace(d.object) && !(dameng && d.object == ObjectKind::Index) &&
       (d.object != ObjectKind::View || (!g.mysql && !g.oracle && !g.postgres)) &&
-      !(syn.isMariaDb && d.object == ObjectKind::Sequence))
+      !(syn.isMariaDb && d.object == ObjectKind::Sequence) && !(context_.options.extension == SqlExtension::DuckDb && d.object == ObjectKind::Table))
     fail("OR REPLACE is unsupported for this DDL object");
   if (d.unique && d.object != ObjectKind::Index)
     fail("UNIQUE prefix requires INDEX");
   const bool pgTemporaryView = d.object == ObjectKind::View && d.temporary && !d.globalTemporary &&
       syn.isNativePostgres;
   if ((d.temporary || d.unlogged) && d.object != ObjectKind::Table && !pgTemporaryView &&
-      !(g.sqlite && d.object == ObjectKind::View))
+      !(g.sqlite && d.object == ObjectKind::View) && !(lexerDialectTraits(context_.dialect).isSparkSql && d.object == ObjectKind::View))
     fail("temporary/unlogged prefix is unsupported for this object");
   if (d.object == ObjectKind::Type) {
     if (d.ifNotExists) fail("CREATE TYPE does not support IF NOT EXISTS");
@@ -1147,11 +1147,11 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     if (partitionChild) postgresPartitionLink(d, true);
     bool definitionList = false;
     if (!partitionChild && eat("LIKE")) {
-      if (!g.mysql)
-        fail("CREATE TABLE LIKE is MySQL-specific in this grammar");
+      const bool sparkLike = lexerDialectTraits(context_.dialect).isSparkSql;
+      if (!g.mysql && !sparkLike) fail("CREATE TABLE LIKE is MySQL-specific in this grammar");
       d.likeTable = referencedName(NameCompletionKind::Table);
-      return;
-    }
+      if (sparkLike) while (customTableOption(d)) {}
+      return; }
     if (!partitionChild && eat("(")) {
       CstSpanGuard colListGuard(*this, cst::SyntaxKind::ColumnDefList, previous().range.begin);
       definitionList=true;
@@ -1217,7 +1217,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       if (versionedPartition) expect("*/");
     }
     if (partitionChild) return;
-    if (g.postgres && definitionList && (at("AS") || at("SELECT") || at("WITH")))
+    if (g.postgres && definitionList && (at("AS") || at("SELECT") || (at("WITH") && !at("(", 1))))
       fail("PostgreSQL CREATE TABLE AS uses an optional name list, not typed column definitions");
     if (eat("AS") || at("SELECT") || at("WITH")) {
       if (g.sqlserver)
@@ -1341,7 +1341,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       return;
     }
     if (d.mysqlSpecialIndex) mysqlSpecialIndexOptions(*d.mysqlSpecialIndex);
-    if (g.oceanbase && (at("LOCAL") || at("GLOBAL"))) {
+    if ((g.oceanbase || context_.options.extension == SqlExtension::OpenGauss) && (at("LOCAL") || at("GLOBAL"))) {
       d.indexScope = eat("LOCAL") ? IndexScope::Local : IndexScope::Global;
       if (d.indexScope == IndexScope::Global) expect("GLOBAL");
     }
@@ -1673,7 +1673,7 @@ void Parser::dropDdl(DdlSyntax &d) {
   } else if (eat("RESTRICT"))
     d.dropBehavior = DropBehavior::Restrict;
   if (eat("PURGE")) {
-    if (!g.oracle || d.object != ObjectKind::Table)
+    if ((!g.oracle && !lexerDialectTraits(context_.dialect).isSparkSql) || d.object != ObjectKind::Table)
       fail("PURGE is Oracle DROP TABLE-specific");
     d.purge = true;
   }

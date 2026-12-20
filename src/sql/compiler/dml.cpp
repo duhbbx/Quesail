@@ -22,24 +22,24 @@ void Parser::endStatement(bool nested) {
   }
   if (current().kind != TokenKind::End && !at(";") && !(nested && at(")")))
     fail("unsupported or misplaced clause: " + current().value,
-         current().kind == TokenKind::Number || current().kind == TokenKind::String
-             ? DiagnosticCode::ExpectedToken : DiagnosticCode::UnsupportedSyntax);
+         current().kind == TokenKind::Number || current().kind == TokenKind::String ? DiagnosticCode::ExpectedToken : DiagnosticCode::UnsupportedSyntax);
 }
 std::vector<CommonTableExpression> Parser::withClause(bool &recursive, std::size_t mySqlCteBase,
                                                        ClickHouseScalars *scalars) {
   std::vector<CommonTableExpression> result;
   const auto start = cursor_;
-  if (!eat("WITH"))
-    return result;
+  if (!eat("WITH")) return result;
+  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+  if (syn.isSqlServer && eat("XMLNAMESPACES") && eat("(")) {
+    for (int d = 1; d > 0 && current().kind != TokenKind::End; take()) { if (at("(")) ++d; else if (at(")")) --d; }
+    if (!eat(",")) return result;
+  }
   const bool statementWith = nameCompletionProbe_ && previous().range.begin <= nameCompletionProbe_->offset &&
       (start == 0 || (tokens_[start - 1].kind == TokenKind::Symbol && tokens_[start - 1].value == ";"));
-  if (mySqlCteBase != std::string::npos)
-    completionCtes_.resize(mySqlCteBase);
-  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+  if (mySqlCteBase != std::string::npos) completionCtes_.resize(mySqlCteBase);
   recursive = eat("RECURSIVE");
   if (recursive && !syn.supportsWithRecursive)
-    fail("this dialect has no WITH RECURSIVE support in the local grammar",
-         DiagnosticCode::UnsupportedSyntax);
+    fail("this dialect has no WITH RECURSIVE support in the local grammar", DiagnosticCode::UnsupportedSyntax);
   do {
     if (scalars && scalarWithAhead()) {
       if (scalars->size() >= context_.options.limits.columnsPerQuery)
@@ -181,7 +181,7 @@ Statement Parser::statement(bool nested) {
     } else if (dialectPreparedAhead()) {
       if (!ctes.empty()) fail("WITH cannot precede a prepared statement control");
       return dialectPrepared();
-    } else if (syn.isCorePostgres && (at("PREPARE") || at("EXECUTE") || at("DEALLOCATE"))) {
+    } else if ((syn.isCorePostgres || context_.options.extension == SqlExtension::OpenGauss) && (at("PREPARE") || at("EXECUTE") || at("DEALLOCATE"))) {
       if (!ctes.empty()) fail("WITH cannot precede a prepared statement control");
       return postgresPrepared();
     } else if (syn.isCorePostgres && (at("DECLARE") || at("FETCH") || at("MOVE") || at("CLOSE"))) {
@@ -259,7 +259,7 @@ Statement Parser::statement(bool nested) {
                 hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::TrinoMaterializedViews))) {
       if (!ctes.empty() || nested) fail("REFRESH MATERIALIZED VIEW requires a standalone statement");
       return refreshMaterializedView();
-    } else if (syn.isCorePostgres &&
+    } else if ((syn.isCorePostgres || context_.options.extension == SqlExtension::OpenGauss) &&
                (at("REPACK") || at("REINDEX") || at("WAIT") ||
                 (context_.options.extension == SqlExtension::None && at("CLUSTER")))) {
       if (!ctes.empty() || nested) fail("PostgreSQL maintenance commands require a standalone statement");
@@ -295,7 +295,7 @@ Statement Parser::statement(bool nested) {
     } else if (syn.isH2 && at("EXPLAIN")) {
       if (!ctes.empty() || nested) fail("EXPLAIN is a standalone H2 statement");
       return h2Explain();
-    } else if (syn.isCorePostgres && at("EXPLAIN")) {
+    } else if ((syn.isCorePostgres || context_.options.extension == SqlExtension::OpenGauss) && at("EXPLAIN")) {
       if (!ctes.empty()) fail("WITH cannot precede EXPLAIN");
       return postgresExplain();
     } else if (mysqlExplainAhead()) {
@@ -997,7 +997,7 @@ void Parser::orderBy(Statement &s) {
       syncToClauseBoundary(/*stopAtComma=*/false, /*stopAtCloseParen=*/false);
       return;
     }
-    if (context_.options.extension == SqlExtension::FabricWarehouse && s.kind == StatementKind::Select) {
+    if ((context_.options.extension == SqlExtension::FabricWarehouse || context_.options.extension == SqlExtension::DuckDb || context_.options.extension == SqlExtension::ClickHouse || dialectParserTraits(context_.dialect).hasSparkSqlSignedLiterals) && s.kind == StatementKind::Select) {
       if (completionNameAhead()) nameCompletionProbe_->keywords.push_back("ALL");
       if (eat("ALL")) {
         auto &all = s.fabricWarehouseOrderAll.emplace();

@@ -15,6 +15,7 @@
 #include <set>
 namespace quesail::sql::compiler {
 std::optional<Statement> PostgreSQLParser::dialectStatement() {
+  if (auto ext = extendedDdlStatement()) return ext;
   const bool allowPackages = context_.options.extension == SqlExtension::HighGo ||
                              context_.options.extension == SqlExtension::OpenGauss ||
                              context_.options.postgresPackages;
@@ -48,7 +49,9 @@ std::optional<bool> partitionValidationSwitch(const PgSettingValue &value) {
 } // namespace
 
 bool PostgreSQLParser::sessionStatementAhead() const {
-  if (!usesCoreSqlGrammar(context_.options.extension)) return false;
+  if (!usesCoreSqlGrammar(context_.options.extension) &&
+      context_.options.extension != SqlExtension::OpenGauss &&
+      context_.options.extension != SqlExtension::DuckDb) return false;
   if (at("ALTER") && at("SYSTEM", 1)) return true;
   if (at("LISTEN") || at("NOTIFY") || at("UNLISTEN")) return true;
   if (!at("SET") && !at("SHOW") && !at("RESET"))
@@ -967,10 +970,14 @@ bool PostgreSQLParser::functionNameToken() const {
 bool PostgreSQLParser::typeNameToken() const {
   if (Parser::functionNameToken()) return true;
   if (current().kind!=TokenKind::Word) return false;
+  const auto word = asciiUpper(current().value);
+  if (context_.options.extension == SqlExtension::DuckDb &&
+      (word == "ROW" || word == "MAP" || word == "STRUCT" || word == "UNION" || word == "LIST" || word == "ENUM"))
+    return true;
   static const std::set<std::string> systemTypes={
       "BIGINT","BIT","BOOLEAN","CHAR","CHARACTER","DEC","DECIMAL","FLOAT","INT",
       "INTEGER","INTERVAL","JSON","NCHAR","NUMERIC","REAL","SMALLINT","TIME","TIMESTAMP","VARCHAR"};
-  return systemTypes.count(asciiUpper(current().value));
+  return systemTypes.count(word);
 }
 bool PostgreSQLParser::bareProjectionAliasToken() const {
   if (current().kind==TokenKind::Identifier) return true;
@@ -983,6 +990,28 @@ Parser::DdlGrammar PostgreSQLParser::ddlGrammar() const {
   DdlGrammar g;
   g.postgres = true;
   return g;
+}
+bool PostgreSQLParser::customTableOption(DdlSyntax &ddl) {
+  if (context_.options.extension == SqlExtension::OpenGauss && at("PARTITION") && at("BY", 1) &&
+      (at("RANGE", 2) || at("LIST", 2) || at("HASH", 2))) {
+    take(); take(); take();
+    for (int g = 0; g < 2 && eat("("); ++g) {
+      int depth = 1;
+      while (depth > 0 && current().kind != TokenKind::End) {
+        if (at("(")) ++depth;
+        else if (at(")")) --depth;
+        take();
+      }
+    }
+    return true;
+  }
+  if (!at("WITH") || !at("(", 1)) return false;
+  if (!usesCoreSqlGrammar(context_.options.extension) &&
+      context_.options.extension != SqlExtension::OpenGauss &&
+      context_.options.extension != SqlExtension::DuckDb) return false;
+  take();
+  ddl.postgresIndexStorage = postgresIndexOptions(true);
+  return true;
 }
 void PostgreSQLParser::materializedViewOptions(DdlSyntax &ddl) {
   // CREATE MATERIALIZED VIEW places its storage clauses between the column
@@ -1400,6 +1429,7 @@ PostgresVectorLiteral postgresVectorLiteral(Compilation &c, const std::string &v
 }
 
 std::pair<std::string, int> PostgreSQLParser::binaryOperator() const {
+  if (context_.options.extension == SqlExtension::OpenGauss && (at("<&>") || at("<<") || at(">>"))) return {current().value, 70};
   if (current().kind == TokenKind::Symbol &&
       postgresDistanceOperator(context_.model.sourceProfile(), current().value) != PostgresDistance::None)
     return {current().value, 70};

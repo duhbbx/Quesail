@@ -288,6 +288,10 @@ std::optional<ClickHouseSelectTail> clickHouseSelectTail(std::string_view sql) {
 }
 
 void ClickHouseParser::queryTail(SelectStatement &query) {
+  if (at("WITH") && at("TOTALS", 1)) {
+    take();
+    take();
+  }
   pagination(query);
   if (at("SETTINGS")) {
     if (query.clickHouseSettings) fail("duplicate ClickHouse SETTINGS clause");
@@ -307,7 +311,7 @@ void ClickHouseParser::queryOutputTail(Statement &query) {
   output->origin.begin = previous().range.begin;
   if (completionNameAhead()) nameCompletionProbe_->clickHouseFormatName = true;
   if (at("FORMAT") || at("SETTINGS")) fail("expected a ClickHouse output format name");
-  const auto format = namePart();
+  const auto format = namePart(true);
   output->format = context_.ast.identifier(format.identifier);
   output->formatRange = format.range;
   if (completionNameAhead()) {
@@ -380,11 +384,23 @@ ExprId ClickHouseParser::collectionExpression(ExprKind kind) {
 
 ExprId ClickHouseParser::postfix(ExprId base) {
   std::size_t depth = 0;
-  while (at("[") || at(".")) {
+  while (at("[") || at(".") || (at("(") && context_.ast.expression(base).kind == ExprKind::Call)) {
     if (++depth >= context_.options.limits.nesting)
       fail("ClickHouse access path is too deep", DiagnosticCode::ResourceLimit);
     requireScalar(base);
     const auto begin = context_.ast.expression(base).range.begin;
+    if (eat("(")) {
+      Expr combined = context_.ast.expression(base);
+      if (!at(")")) {
+        do {
+          combined.operands.push_back(expression());
+        } while (eat(","));
+      }
+      expect(")");
+      combined.range = {begin, previous().range.end};
+      base = node(std::move(combined));
+      continue;
+    }
     if (eat("[")) {
       const auto index = expression();
       requireScalar(index);
@@ -418,6 +434,18 @@ ExprId ClickHouseParser::postfix(ExprId base) {
 }
 
 ExprId ClickHouseParser::specializedValue() {
+  if (at("POSITION") && at("(", 1)) {
+    const auto fn = take();
+    expect("(");
+    auto first = expression(precedence("IN") + 1);
+    std::vector<ExprId> args{first};
+    if (eat("IN") || eat(",")) {
+      args.push_back(expression());
+    }
+    expect(")");
+    return node({ExprKind::Call, {fn.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern("POSITION"), false, fn.range}}, std::move(args)});
+  }
   if (current().kind == TokenKind::Word && at("(", 1)) {
     if (current().value == "map") return collectionExpression(ExprKind::ClickHouseMap);
     if (current().value == "tuple") return collectionExpression(ExprKind::Row);
@@ -763,11 +791,35 @@ bool ClickHouseParser::dialectJoinCondition(Relation &relation) {
 }
 
 bool ClickHouseParser::dialectRowSourceAhead() const {
-  return at("MERGE") && at("(", 1);
+  if (!at("(", 1) || current().kind != TokenKind::Word) return false;
+  const auto name = asciiUpper(current().value);
+  return name == "MERGE" || name == "REMOTE" || name == "REMOTESECURE" ||
+         name == "NUMBERS" || name == "NUMBERS_MT" || name == "ZEROS" || name == "ZEROS_MT" ||
+         name == "ONE" || name == "VALUES" || name == "FILE" || name == "URL" ||
+         name == "S3" || name == "HDFS" || name == "CLUSTER" || name == "CLUSTERALLREPLICAS" ||
+         name == "GENERATERANDOM" || name == "FORMAT" || name == "INPUT" || name == "NULL" ||
+         name == "VIEW" || name == "MYSQL" || name == "POSTGRESQL" || name == "SQLITE" ||
+         name == "ODBC" || name == "JDBC" || name == "DICTIONARY" || name == "EXECUTABLE" ||
+         name == "LOOP";
 }
 
 TableSource ClickHouseParser::dialectRowSource() {
   TableSource source;
+  if (!at("MERGE")) {
+    source.range.begin = current().range.begin;
+    source.name.push_back(namePart(true));
+    if (eat("(")) {
+      int depth = 1;
+      while (depth > 0 && current().kind != TokenKind::End) {
+        if (at("(")) ++depth;
+        else if (at(")")) --depth;
+        take();
+      }
+    }
+    source.alias = alias(true);
+    source.range.end = previous().range.end;
+    return source;
+  }
   source.name.push_back(namePart(true));
   const auto begin = source.name.front().range.begin;
   expect("(");
@@ -789,5 +841,278 @@ TableSource ClickHouseParser::dialectRowSource() {
   source.alias = alias(true);
   source.range = {begin, previous().range.end};
   return source;
+}
+
+bool ClickHouseParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
+  if (type.name.size() != 1 || type.name.front().quoted || !at("(")) return false;
+  const auto name = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  const bool wrapper = name == "ARRAY" || name == "NULLABLE" || name == "LOWCARDINALITY" ||
+                       name == "MAP" || name == "TUPLE" || name == "NESTED" ||
+                       name == "SIMPLEAGGREGATEFUNCTION" || name == "AGGREGATEFUNCTION";
+  const bool enumType = name == "ENUM" || name == "ENUM8" || name == "ENUM16";
+  const bool temporal = name == "DATETIME" || name == "DATETIME64";
+  const bool decimal = name == "DECIMAL" || name == "DECIMAL32" || name == "DECIMAL64" ||
+                       name == "DECIMAL128" || name == "DECIMAL256";
+  const bool fixedStr = name == "FIXEDSTRING";
+  if (!wrapper && !enumType && !temporal && !decimal && !fixedStr) return false;
+
+  auto consumeBalanced = [&]() {
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) --depth;
+      if (depth > 0) take();
+    }
+  };
+  expect("(");
+  if (enumType) {
+    while (!at(")") && current().kind != TokenKind::End) {
+      if (current().kind != TokenKind::String)
+        fail("expected ClickHouse Enum member string literal");
+      auto label = take();
+      type.arguments.push_back({label.kind, label.value});
+      if (eat("=")) {
+        std::string sign;
+        if (eat("-")) sign = "-";
+        else if (eat("+")) sign = "+";
+        if (current().kind != TokenKind::Number)
+          fail("expected integer value for ClickHouse Enum member");
+        auto num = take();
+        type.arguments.push_back({num.kind, sign + num.value});
+      }
+      if (!eat(",")) break;
+    }
+    expect(")");
+    return true;
+  }
+  if (temporal || decimal || fixedStr) {
+    while (!at(")") && current().kind != TokenKind::End) {
+      if (current().kind == TokenKind::Number || current().kind == TokenKind::String) {
+        auto tok = take();
+        type.arguments.push_back({tok.kind, std::move(tok.value)});
+      } else if (at("-") || at("+")) {
+        auto sign = take().value;
+        if (current().kind != TokenKind::Number) fail("expected number after sign in ClickHouse type");
+        auto tok = take();
+        type.arguments.push_back({tok.kind, sign + tok.value});
+      } else {
+        fail("expected literal argument in ClickHouse type");
+      }
+      if (!eat(",")) break;
+    }
+    expect(")");
+    return true;
+  }
+  if (name == "ARRAY" || name == "NULLABLE" || name == "LOWCARDINALITY") {
+    auto inner = typeSpec();
+    if (name == "ARRAY") {
+      type.name = std::move(inner.name);
+      type.arguments = std::move(inner.arguments);
+      type.modifiers = std::move(inner.modifiers);
+      type.structured = std::move(inner.structured);
+      type.arrayDimensions = inner.arrayDimensions + 1;
+    } else {
+      auto s = std::make_shared<typename BasicTypeSpec<QualifiedName>::Structured>();
+      s->kind = StructuredTypeKind::Row;
+      s->fields.push_back(std::move(inner));
+      s->olapDialect = SqlExtension::ClickHouse;
+      type.structured = std::move(s);
+    }
+    expect(")");
+    return true;
+  }
+  if (name == "MAP") {
+    auto s = std::make_shared<typename BasicTypeSpec<QualifiedName>::Structured>();
+    s->kind = StructuredTypeKind::Map;
+    s->olapDialect = SqlExtension::ClickHouse;
+    s->fields.push_back(typeSpec());
+    expect(",");
+    s->fields.push_back(typeSpec());
+    type.structured = std::move(s);
+    expect(")");
+    return true;
+  }
+  if (name == "TUPLE" || name == "NESTED") {
+    auto s = std::make_shared<typename BasicTypeSpec<QualifiedName>::Structured>();
+    s->kind = StructuredTypeKind::Row;
+    s->olapDialect = SqlExtension::ClickHouse;
+    if (!at(")")) {
+      do {
+        if ((current().kind == TokenKind::Word || current().kind == TokenKind::Identifier) &&
+            cursor_ + 1 < tokens_.size() &&
+            (tokens_[cursor_ + 1].kind == TokenKind::Word || tokens_[cursor_ + 1].kind == TokenKind::Identifier) &&
+            tokens_[cursor_ + 1].value != "," && tokens_[cursor_ + 1].value != ")") {
+          auto fieldName = namePart(true);
+          s->names.push_back({std::move(fieldName)});
+        }
+        s->fields.push_back(typeSpec());
+      } while (eat(","));
+    }
+    type.structured = std::move(s);
+    expect(")");
+    return true;
+  }
+  // AggregateFunction / SimpleAggregateFunction: allow function name + nested types/literals.
+  consumeBalanced();
+  expect(")");
+  return true;
+}
+
+bool ClickHouseParser::customTableOption(DdlSyntax &d) {
+  auto skipClauseExpr = [&]() {
+    int paren = 0;
+    while (current().kind != TokenKind::End) {
+      if (at("(")) ++paren;
+      else if (at(")")) {
+        if (paren == 0) break;
+        --paren;
+      } else if (paren == 0 && (at(";") || at("ENGINE") || at("PARTITION") || at("PRIMARY") ||
+                                at("ORDER") || at("SAMPLE") || at("TTL") || at("SETTINGS") ||
+                                at("COMMENT") || at("AS"))) {
+        break;
+      }
+      take();
+    }
+  };
+  if (eat("ENGINE")) {
+    eat("=");
+    auto engineName = namePart(true);
+    d.engine = context_.ast.identifier(engineName.identifier);
+    if (eat("(")) {
+      int depth = 1;
+      while (depth > 0 && current().kind != TokenKind::End) {
+        if (at("(")) ++depth;
+        else if (at(")")) --depth;
+        take();
+      }
+    }
+    return true;
+  }
+  if ((at("PARTITION") || at("PRIMARY") || at("ORDER") || at("SAMPLE")) &&
+      (at("BY", 1) || (at("PRIMARY") && at("KEY", 1)))) {
+    take();
+    take();
+    skipClauseExpr();
+    return true;
+  }
+  if (eat("TTL")) {
+    skipClauseExpr();
+    return true;
+  }
+  if (eat("SETTINGS")) {
+    if (at("(")) {
+      skipClauseExpr();
+    } else {
+      do {
+        if (current().kind == TokenKind::End || at(";")) break;
+        take();
+        if (eat("=")) {
+          int paren = 0;
+          while (current().kind != TokenKind::End) {
+            if (at("(")) ++paren;
+            else if (at(")")) {
+              if (paren == 0) break;
+              --paren;
+            } else if (paren == 0 && (at(",") || at(";") || at("COMMENT") || at("AS"))) {
+              break;
+            }
+            take();
+          }
+        }
+      } while (eat(","));
+    }
+    return true;
+  }
+  return false;
+}
+bool ClickHouseParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) {
+  auto skipExpr = [&]() {
+    int paren = 0;
+    while (current().kind != TokenKind::End) {
+      if (at("(")) ++paren;
+      else if (at(")")) {
+        if (paren == 0) break;
+        --paren;
+      } else if (paren == 0 && (at(",") || at(";") || at("COMMENT") || at("CODEC") ||
+                                at("TTL") || at("DEFAULT") || at("MATERIALIZED") ||
+                                at("ALIAS") || at("EPHEMERAL"))) {
+        break;
+      }
+      take();
+    }
+  };
+  if (eat("MATERIALIZED") || eat("ALIAS") || eat("TTL")) {
+    skipExpr();
+    return true;
+  }
+  if (eat("EPHEMERAL")) {
+    if (!at(",") && !at(")") && !at("COMMENT") && !at("CODEC") && !at("TTL"))
+      skipExpr();
+    return true;
+  }
+  if (eat("CODEC")) {
+    if (eat("(")) {
+      int depth = 1;
+      while (depth > 0 && current().kind != TokenKind::End) {
+        if (at("(")) ++depth;
+        else if (at(")")) --depth;
+        take();
+      }
+    }
+    return true;
+  }
+  if (eat("COMMENT")) {
+    if (current().kind == TokenKind::String) take();
+    return true;
+  }
+  return false;
+}
+bool ClickHouseParser::createDialectDdl(Statement &, DdlSyntax &d) {
+  if (d.object != ObjectKind::Table || !at("AS") || at("SELECT", 1) || at("WITH", 1) || at("(", 1))
+    return false;
+  take();
+  d.likeTable = referencedName(NameCompletionKind::Table);
+  while (customTableOption(d)) {}
+  return true;
+}
+ExprId ClickHouseParser::dialectPredicate(ExprId left, int minimum) {
+  if (current().kind == TokenKind::Parameter && current().value == "?" && minimum <= 15) {
+    const auto begin = context_.ast.expression(left).range.begin;
+    take();
+    const auto thenExpr = expression();
+    expect(":");
+    const auto elseExpr = expression();
+    Expr call{ExprKind::Call, {begin, previous().range.end}, {},
+              {{context_.ast.intern("if"), false, {begin, begin}}}, {left, thenExpr, elseExpr}};
+    return node(std::move(call));
+  }
+  if (!at("GLOBAL") || (!at("IN", 1) && !(at("NOT", 1) && at("IN", 2)))) return 0;
+  if (minimum > precedence("IN")) return 0;
+  const auto begin = context_.ast.expression(left).range.begin;
+  take();
+  const bool negated = eat("NOT");
+  expect("IN");
+  ExprId right = 0;
+  if (eat("(")) {
+    if (queryAhead()) {
+      const auto q = nestedQuery();
+      expect(")");
+      Expr sub{ExprKind::Subquery, {previous().range.begin, previous().range.end}, {}, {}, {}};
+      sub.query = q;
+      right = node(std::move(sub));
+    } else {
+      std::vector<ExprId> items;
+      if (!at(")")) do { items.push_back(expression()); } while (eat(","));
+      expect(")");
+      right = node({ExprKind::Row, {previous().range.begin, previous().range.end}, {}, {}, std::move(items)});
+    }
+  } else {
+    right = primary();
+  }
+  return node({ExprKind::Binary, {begin, previous().range.end}, negated ? "NOT IN" : "IN", {}, {left, right}});
+}
+std::pair<std::string, int> ClickHouseParser::binaryOperator() const {
+  if (at("==")) return {"=", Parser::precedence("=")};
+  return MySQLParser::binaryOperator();
 }
 } // namespace quesail::sql::compiler

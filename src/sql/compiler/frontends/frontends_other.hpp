@@ -435,18 +435,22 @@ private:
 };
 class SparkSqlParser : public WarehouseSqlParser {
 public:
-  explicit SparkSqlParser(Compilation &c) : WarehouseSqlParser(c) {
-    hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const SparkSqlParser &>(p).dialectRowSourceAhead(); };
-    hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<SparkSqlParser &>(p).dialectRowSource(); };
-    hooks_.query.afterSelectFrom = +[](Parser &p, SelectStatement & a0) { static_cast<SparkSqlParser &>(p).afterSelectFrom(a0); };
-  }
+  explicit SparkSqlParser(Compilation &c);
 
 private:
+  std::optional<Statement> dialectStatement() override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  bool customAliasBoundary() const override { return at("TABLESAMPLE") && at("(", 1); }
+  ExprId postfix(ExprId base) override;
+  ExprId specializedValue() override;
   bool nameToken() const override;
   bool dialectRowSourceAhead() const;
   TableSource dialectRowSource();
   void afterSelectFrom(SelectStatement &);
   void queryTail(SelectStatement &) override;
+  Statement inspectionStatement();
+  void tableStorePrefix(DdlSyntax &) override;
+  bool customTableOption(DdlSyntax &) override;
   std::shared_ptr<BasicSparkGenerator<QualifiedName>> readGenerator(SparkGeneratorSite, std::size_t begin);
   std::pair<std::string, int> binaryOperator() const override;
 };
@@ -501,18 +505,14 @@ private:
 };
 class SnowflakeParser final : public Parser {
 public:
-  explicit SnowflakeParser(Compilation &c) : Parser(c) {
-    hooks_.query.tableRevision = +[](Parser &p, TableSource & a0, bool a1) { static_cast<SnowflakeParser &>(p).tableRevision(a0, a1); };
-    hooks_.query.tableRevisionAfterAlias = +[](Parser &p, TableSource & a0, bool a1) { static_cast<SnowflakeParser &>(p).tableRevisionAfterAlias(a0, a1); };
-    hooks_.query.historicalReadAhead = +[](const Parser &p) -> bool { return static_cast<const SnowflakeParser &>(p).historicalReadAhead(); };
-    caps_.nullOrdering = true;
-    hooks_.expr.contextualIdentifier = +[](const Parser &p, std::string_view a0) -> bool { return static_cast<const SnowflakeParser &>(p).contextualIdentifier(a0); };
-    hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const SnowflakeParser &>(p).dialectRowSourceAhead(); };
-    hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<SnowflakeParser &>(p).dialectRowSource(); };
-  }
+  explicit SnowflakeParser(Compilation &c);
 
 private:
+  Statement inspectionStatement();
   DmlGrammar dmlGrammar() const override;
+  bool customAliasBoundary() const override { return (at("PIVOT") || at("UNPIVOT")) && at("(", 1); }
+  ExprId specializedValue() override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
   void tableRevision(TableSource &, bool rowSource);
   void tableRevisionAfterAlias(TableSource &, bool rowSource);
   bool historicalReadAhead() const;

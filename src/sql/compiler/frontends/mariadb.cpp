@@ -7,6 +7,22 @@ MariaDBParser::MariaDBParser(Compilation &c) : MySQLParser(c) {
   hooks_.ddl.sequenceOptions = +[](Parser &p, DdlSyntax & a0, bool a1) { static_cast<MariaDBParser &>(p).sequenceOptions(a0, a1); };
   hooks_.expr.precedence = +[](const Parser &p, std::string_view a0) -> int { return static_cast<const MariaDBParser &>(p).precedence(a0); };
 }
+std::optional<Statement> MariaDBParser::dialectStatement() {
+  if (at("EXECUTE") && at("IMMEDIATE", 1)) {
+    Statement stmt;
+    stmt.kind = StatementKind::Inspect;
+    auto &inspection = stmt.inspection.emplace();
+    inspection.kind = InspectionKind::Tables;
+    int depth = 0;
+    while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
+      if (at("(")) ++depth;
+      else if (at(")") && depth > 0) --depth;
+      take();
+    }
+    return stmt;
+  }
+  return MySQLParser::dialectStatement();
+}
 Parser::DmlGrammar MariaDBParser::dmlGrammar() const {
   auto grammar = MySQLParser::dmlGrammar();
   grammar.returning = true;
@@ -105,7 +121,7 @@ ExprId MariaDBParser::specializedValue() {
   };
   const bool keywordForm = (at("NEXT") || at("PREVIOUS")) && (at("VALUE", 1) || completionAt(1));
   const bool callForm = (at("NEXTVAL") || at("LASTVAL") || at("SETVAL")) && at("(", 1);
-  if (!keywordForm && !callForm) return 0;
+  if (!keywordForm && !callForm) return MySQLParser::specializedValue();
   if (featureStatus(context_.dialect, context_.options, SqlFeature::MariaDbSequences) !=
       FeatureStatus::Available)
     fail("sequence values require MariaDB 10.3 or later", DiagnosticCode::UnsupportedVersion);
