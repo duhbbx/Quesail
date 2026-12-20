@@ -235,7 +235,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
         (!plLoop && !my && is("LOOP")) || (!my && (is("REPEAT") || is("LEAVE") || is("ITERATE"))) ||
         (!prepared && !tsqlExec && !pgExecute && !oracleExecute && !firebirdExecuteProcedure &&
          (is("EXECUTE") || is("EXEC"))) || (!cursor && !tsqlCursor && (is("OPEN") || is("FETCH") || is("CLOSE"))) ||
-        (!dialectRoutineTraits(lexed.dialect).isPostgresEngine && !mariaPl && is("RAISE") && !is(";", 1)) ||
+        (!dialectRoutineTraits(lexed.dialect).isPostgresEngine && !dialectRoutineTraits(lexed.dialect).isOracleEngine && !mariaPl && is("RAISE") && !is(";", 1)) ||
         (!signal && (is("SIGNAL") || is("RESIGNAL"))) ||
         (!transaction && (is("COMMIT") || is("ROLLBACK"))))
       fail("procedural construct " + token().value +
@@ -320,25 +320,21 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
     } else if (dialectRoutineTraits(lexed.dialect).isPostgresEngine && is("GET") &&
                (is("DIAGNOSTICS", 1) || is("CURRENT", 1) || is("STACKED", 1))) {
       getDiagnostics(n);
-    } else if (postgresDiagnosticWord("ASSERT")) {
-      take();
-      postgresAssert(n);
+    } else if (postgresDiagnosticWord("ASSERT")) { take(); postgresAssert(n);
     } else if (mariaPl && eat("RAISE")) {
-      if (is(";")) {
-        n.kind = ProceduralKind::Rethrow;
-      } else {
-        n.kind = ProceduralKind::MySqlSignal;
-        n.conditions.push_back(mariaPlCondition(false));
-      }
+      if (is(";")) n.kind = ProceduralKind::Rethrow;
+      else { n.kind = ProceduralKind::MySqlSignal; n.conditions.push_back(mariaPlCondition(false)); }
       need(";");
     } else if (postgresDiagnosticWord("RAISE") || (dialectRoutineTraits(lexed.dialect).isOracleEngine && is("RAISE"))) {
       take();
-      if (dialectRoutineTraits(lexed.dialect).isPostgresEngine && !is(";")) {
-        postgresRaise(n);
+      if (dialectRoutineTraits(lexed.dialect).isPostgresEngine && !is(";")) postgresRaise(n);
+      else if (dialectRoutineTraits(lexed.dialect).isOracleEngine && !is(";")) {
+        const auto origin = token().range;
+        n.conditions.push_back({ExceptionConditionKind::Named, qualified(), {}, origin});
+        n.kind = ProceduralKind::Rethrow; need(";");
       } else {
         if (!handlerDepth) fail("bare RAISE requires an active exception handler", DiagnosticCode::InvalidQueryShape);
-        n.kind = ProceduralKind::Rethrow;
-        need(";");
+        n.kind = ProceduralKind::Rethrow; need(";");
       }
     } else if (dialectRoutineTraits(lexed.dialect).isSqlServerEngine && token().kind == TokenKind::Word && eat("PRINT")) {
       if (out.ast.function)

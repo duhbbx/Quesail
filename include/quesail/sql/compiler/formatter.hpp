@@ -23,7 +23,8 @@ struct FormatStyle {
        spaceAfterComma = true, spacesInParentheses = false,
        alignAliases = false, alignTrailingComments = false,
        formatRoutineBodies = true, finalNewline = false, breakBeforeSemicolon = false;
-  unsigned blankLinesBetweenStatements = 1, maxEmptyLines = 1;
+  unsigned blankLinesBetweenStatements = 1, maxEmptyLines = 1,
+           routineMaxEmptyLines = 0;
   KeywordCase keywordCase = KeywordCase::Upper;
   ListLayout selectList = ListLayout::Fit, insertColumns = ListLayout::Fit,
              valuesRows = ListLayout::Vertical,

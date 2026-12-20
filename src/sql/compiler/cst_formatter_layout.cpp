@@ -599,10 +599,23 @@ class Layout {
         std::any_of(tokens.begin() + static_cast<std::ptrdiff_t>(i + 1),
                     tokens.begin() + static_cast<std::ptrdiff_t>(end),
                     [](const FToken &tok) { return tok.kind == TokenKind::Comment; });
+    bool hasArgComma = false, hasArgComment = false;
+    if (kind == ParenKind::Arguments && layout == ListLayout::Fit) {
+      for (std::size_t k = i + 1; k < end; ++k) {
+        if (tokens[k].kind == TokenKind::Comment) {
+          hasArgComment = true;
+          break;
+        }
+        if (tokens[k].symbol(",")) hasArgComma = true;
+      }
+    }
     const bool multi = end == i + 1
                            ? false
                            : query ? style.indentSubqueries
-                                   : (inListComments || vertical(layout, i, end + 1, out.column + 1));
+                                   : (kind == ParenKind::Arguments && layout == ListLayout::Fit)
+                                         ? (hasArgComment ||
+                                            (hasArgComma && vertical(layout, i, end + 1, indent)))
+                                         : (inListComments || vertical(layout, i, end + 1, out.column + 1));
     const auto base = indent;
     emit(i);
     Paren frame{kind, multi, base, {}};
@@ -661,7 +674,10 @@ class Layout {
         token.raw.substr(token.raw.size() - tag.size()) != tag)
       return {};
     auto body = token.raw.substr(tag.size(), token.raw.size() - 2 * tag.size());
-    auto formatted = runFormat(dialect, body, style, options, nesting + 1, plpgsql);
+    FormatStyle bodyStyle = style;
+    bodyStyle.blankLinesBetweenStatements = style.routineMaxEmptyLines;
+    bodyStyle.maxEmptyLines = style.routineMaxEmptyLines;
+    auto formatted = runFormat(dialect, body, bodyStyle, options, nesting + 1, plpgsql);
     if (!formatted.ok() || formatted.sql.find(tag) != std::string::npos)
       return {};
     auto text = tag + out.eol + formatted.sql;
@@ -813,10 +829,14 @@ public:
       }
       // Preserve user section breaks before comments and clauses too.
       // Layout may already have supplied some or all of the separation.
-      if (style.maxEmptyLines && hasLineBreak(gap) && !t.inlineTypeModifier &&
+      const bool insideRoutine = !blocks.empty() || !declarations.empty() ||
+                                 routine || proceduralBody || nesting > 0;
+      const unsigned emptyLimit =
+          insideRoutine ? style.routineMaxEmptyLines : style.maxEmptyLines;
+      if (emptyLimit && hasLineBreak(gap) && !t.inlineTypeModifier &&
           (parens.empty() || parens.back().kind != ParenKind::TypeModifier)) {
         unsigned lines = 0;
-        for (std::size_t n = 0; n < gap.size() && lines <= style.maxEmptyLines; ++n)
+        for (std::size_t n = 0; n < gap.size() && lines <= emptyLimit; ++n)
           if (gap[n] == '\r' || (gap[n] == '\n' && (!n || gap[n - 1] != '\r'))) ++lines;
         if (lines > 1) {
           if (!out.atStart)
@@ -965,6 +985,7 @@ public:
         } else if (trailingComment(i)) emitTrailingComment(i);
         newLine(0, style.blankLinesBetweenStatements);
         state = {};
+        routine = routineHeader = routineBodyOpened = false;
         statementStart = true;
         continue;
       }

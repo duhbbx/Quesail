@@ -3,6 +3,7 @@
 #include "quesail/sql/cst/green_cache.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include "quesail/sql/lsp/server.hpp"
+#include "quesail/sql/optimizer/lint.hpp"
 #include "quesail/sql/optimizer/query_graph.hpp"
 #include <atomic>
 #include <cstdlib>
@@ -445,6 +446,52 @@ void testLspDidChangeIncrementalAndFullSync() {
       uri + R"("}}})");
 }
 
+void testEarlyCutoffDiagnosticRemapAndDeepNestingSpan() {
+  using namespace quesail::sql;
+  optimizer::SqlQueryGraph graph;
+  const std::string uri = "file:///early_cutoff_remap.sql";
+  const std::string v1 = "SELECT DISTINCT a FROM t GROUP BY a;";
+  optimizer::LintOptions lintOpts;
+  lintOpts.enabled = true;
+  const auto r1 = graph.analyzeScriptContext(
+      uri, v1, compiler::Dialect::PostgreSQL, {}, nullptr, 0, {}, lintOpts,
+      /*procedural=*/false, /*runScriptContext=*/false, /*computeQuickFixes=*/true);
+  check(!r1.diagnostics.empty(), "Initial query must produce lint.redundant_distinct_with_group_by");
+  const auto d1 = r1.diagnostics.front();
+  const auto selPos1 = v1.find("SELECT");
+  check(d1.range.begin == selPos1 && (d1.range.end - d1.range.begin) <= 10,
+        "lint.redundant_distinct_with_group_by must point to first token only");
+
+  // Insert leading newlines and Chinese comment (semantic tokens unchanged -> Early Cutoff!)
+  const std::string prefix = "-- 头部中文注释\n\n    ";
+  const std::string v2 = prefix + v1;
+  const auto r2 = graph.analyzeScriptContext(
+      uri, v2, compiler::Dialect::PostgreSQL, {}, nullptr, 0, {}, lintOpts,
+      /*procedural=*/false, /*runScriptContext=*/false, /*computeQuickFixes=*/true);
+  check(r2.usedEarlyCutoff, "Leading comment + whitespace edit must hit Early Cutoff");
+  check(!r2.diagnostics.empty(), "Remapped Early Cutoff must retain diagnostics");
+  const auto d2 = r2.diagnostics.front();
+  const auto selPos2 = v2.find("SELECT");
+  check(d2.range.begin == selPos2 && d2.range.end == selPos2 + 6,
+        "Early Cutoff must remap diagnostic range to exact shifted byte offset");
+
+  // Deep subquery nesting (>= 3 levels) must underline only the leading token, not the whole query
+  const std::string deep =
+      "SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT 1 AS x) t3) t2) t1;";
+  const auto deepComp = compiler::compile(compiler::Dialect::PostgreSQL, deep);
+  const auto deepDiags =
+      optimizer::lintSql(compiler::Dialect::PostgreSQL, deep, *deepComp, nullptr, {}, lintOpts);
+  bool sawDeep = false;
+  for (const auto &d : deepDiags) {
+    if (d.ruleId == "lint.deep_subquery_nesting") {
+      sawDeep = true;
+      check(d.range.end - d.range.begin <= 16,
+            "lint.deep_subquery_nesting must highlight only the leading token, not the entire query");
+    }
+  }
+  check(sawDeep, "Expected lint.deep_subquery_nesting diagnostic on 3-level nested subquery");
+}
+
 } // namespace
 
 int main() {
@@ -455,6 +502,7 @@ int main() {
     testCancelTokenAndEpochPreemption();
     testCachedCompilationAndOutlineReuse();
     testLspDidChangeIncrementalAndFullSync();
+    testEarlyCutoffDiagnosticRemapAndDeepNestingSpan();
     std::cout << "PASS query-graph-v2: IncrementalBlockCst, Two-Level Early Cutoff, CancelToken Preemption, Compilation/Outline Cache, LSP didChange\n";
     return 0;
   } catch (const std::exception &ex) {
