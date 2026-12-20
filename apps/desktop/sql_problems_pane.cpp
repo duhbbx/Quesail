@@ -41,6 +41,11 @@ SqlProblemsPane::SqlProblemsPane(QWidget *parent) : QWidget(parent) {
   summaryLabel_->setObjectName("problemsSummaryLabel");
   barLayout->addWidget(summaryLabel_, 1);
 
+  copyAllButton_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("复制全部")), toolbar);
+  copyAllButton_->setObjectName("problemsCopyAllBtn");
+  copyAllButton_->setEnabled(false);
+  barLayout->addWidget(copyAllButton_);
+
   fixSelectedButton_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("修复选中项")), toolbar);
   fixSelectedButton_->setObjectName("problemsFixSelectedBtn");
   fixSelectedButton_->setEnabled(false);
@@ -59,7 +64,7 @@ SqlProblemsPane::SqlProblemsPane(QWidget *parent) : QWidget(parent) {
   tree_->setUniformRowHeights(true);
   tree_->setAlternatingRowColors(true);
   tree_->setAllColumnsShowFocus(true);
-  tree_->setSelectionMode(QAbstractItemView::SingleSelection);
+  tree_->setSelectionMode(QAbstractItemView::ExtendedSelection);
   tree_->setContextMenuPolicy(Qt::CustomContextMenu);
   tree_->setHeaderLabels({
       quesail::trText(QStringLiteral("级别")),
@@ -120,52 +125,60 @@ SqlProblemsPane::SqlProblemsPane(QWidget *parent) : QWidget(parent) {
     }
     menu.exec(fixSelectedButton_->mapToGlobal(QPoint(0, fixSelectedButton_->height())));
   });
+  connect(copyAllButton_, &QPushButton::clicked, this, [this] { copyAllVisibleDiagnostics(); });
   connect(fixAllButton_, &QPushButton::clicked, this, &SqlProblemsPane::fixAllRequested);
   connect(tree_, &QTreeWidget::itemClicked, this,
           [this](QTreeWidgetItem *item, int) { navigateToItem(item); });
   connect(tree_, &QTreeWidget::itemActivated, this,
           [this](QTreeWidgetItem *item, int) { navigateToItem(item); });
-  auto copyDiagnostic = [this](int idx) {
-    if (idx < 0 || idx >= diagnostics_.size())
-      return;
-    const auto &d = diagnostics_.at(idx);
-    const QString loc = locations_.value(idx, QStringLiteral("1:1"));
-    const QString rule = d.ruleId.isEmpty() ? QString() : QStringLiteral(" [%1]").arg(d.ruleId);
-    const QString text = QStringLiteral("[%1] %2%3 %4").arg(severityLabel(d), loc, rule, d.message);
-    if (auto *clipboard = QApplication::clipboard())
-      clipboard->setText(text);
-  };
   auto *copyShortcut = new QShortcut(QKeySequence::Copy, tree_, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
-  connect(copyShortcut, &QShortcut::activated, this, [this, copyDiagnostic] {
-    QTreeWidgetItem *item = tree_ ? tree_->currentItem() : nullptr;
-    if (item)
-      copyDiagnostic(item->data(0, Qt::UserRole).toInt());
-  });
-  connect(tree_, &QWidget::customContextMenuRequested, this, [this, copyDiagnostic](const QPoint &pos) {
+  connect(copyShortcut, &QShortcut::activated, this, [this] { copySelectedDiagnostics(); });
+  connect(tree_, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
     QTreeWidgetItem *item = tree_->itemAt(pos);
-    if (!item)
+    const int visibleCount = tree_->topLevelItemCount();
+    if (!item && visibleCount == 0)
       return;
-    const int idx = item->data(0, Qt::UserRole).toInt();
-    if (idx < 0 || idx >= diagnostics_.size())
-      return;
-    const auto &diag = diagnostics_.at(idx);
     quesail::ui::ContextMenu menu(this);
-    auto *jumpAct = quesail::ui::addIconAction(
-        menu, quesail::ui::QuickActionIcon::Locate, "跳转到位置", this,
-        [this, diag] { emit navigateRequested(diag.begin, diag.end); });
-    jumpAct->setObjectName("problemJumpToLocation");
-    auto *copyAct = quesail::ui::addIconAction(
-        menu, quesail::ui::QuickActionIcon::Copy, "复制诊断信息", this,
-        [copyDiagnostic, idx] { copyDiagnostic(idx); });
-    copyAct->setObjectName("problemCopyDiagnostic");
-    if (!readOnly_ && !diag.quickFixes.isEmpty()) {
-      menu.addSeparator();
-      for (const auto &fix : diag.quickFixes) {
-        auto *act = quesail::ui::addIconAction(
-            menu, quesail::ui::QuickActionIcon::Edit, fix.title, this,
-            [this, fix] { emit applyQuickFixRequested(fix); });
-        act->setProperty("i18nSkip", true);
+    if (item) {
+      const int idx = item->data(0, Qt::UserRole).toInt();
+      if (idx >= 0 && idx < diagnostics_.size()) {
+        const auto &diag = diagnostics_.at(idx);
+        auto *jumpAct = quesail::ui::addIconAction(
+            menu, quesail::ui::QuickActionIcon::Locate, "跳转到位置", this,
+            [this, diag] { emit navigateRequested(diag.begin, diag.end); });
+        jumpAct->setObjectName("problemJumpToLocation");
+        if (tree_->selectedItems().size() > 1) {
+          auto *copyAct = quesail::ui::addIconAction(
+              menu, quesail::ui::QuickActionIcon::Copy, "复制选中问题", this,
+              [this] { copySelectedDiagnostics(); });
+          copyAct->setObjectName("problemCopyDiagnostic");
+        } else {
+          auto *copyAct = quesail::ui::addIconAction(
+              menu, quesail::ui::QuickActionIcon::Copy, "复制诊断信息", this,
+              [this, idx] { copyDiagnosticIndices({idx}); });
+          copyAct->setObjectName("problemCopyDiagnostic");
+        }
+        if (visibleCount > 0) {
+          auto *copyAllAct = quesail::ui::addIconAction(
+              menu, quesail::ui::QuickActionIcon::Copy, "复制全部问题", this,
+              [this] { copyAllVisibleDiagnostics(); });
+          copyAllAct->setObjectName("problemCopyAll");
+        }
+        if (!readOnly_ && !diag.quickFixes.isEmpty()) {
+          menu.addSeparator();
+          for (const auto &fix : diag.quickFixes) {
+            auto *act = quesail::ui::addIconAction(
+                menu, quesail::ui::QuickActionIcon::Edit, fix.title, this,
+                [this, fix] { emit applyQuickFixRequested(fix); });
+            act->setProperty("i18nSkip", true);
+          }
+        }
       }
+    } else {
+      auto *copyAllAct = quesail::ui::addIconAction(
+          menu, quesail::ui::QuickActionIcon::Copy, "复制全部问题", this,
+          [this] { copyAllVisibleDiagnostics(); });
+      copyAllAct->setObjectName("problemCopyAll");
     }
     if (!readOnly_ && fixableCount_ > 0) {
       menu.addSeparator();
@@ -309,6 +322,59 @@ void SqlProblemsPane::rebuildTree() {
     item->setForeground(0, severityColor(key));
     item->setForeground(4, QColor(!d.quickFixes.isEmpty() ? colors.accentText : colors.textMuted));
   }
+  if (copyAllButton_)
+    copyAllButton_->setEnabled(tree_->topLevelItemCount() > 0);
+}
+
+QString SqlProblemsPane::formatDiagnosticLine(int idx) const {
+  if (idx < 0 || idx >= diagnostics_.size())
+    return {};
+  const auto &d = diagnostics_.at(idx);
+  const QString loc = locations_.value(idx, QStringLiteral("1:1"));
+  const QString rule = d.ruleId.isEmpty() ? QString() : QStringLiteral(" [%1]").arg(d.ruleId);
+  return QStringLiteral("[%1] %2%3 %4").arg(severityLabel(d), loc, rule, d.message);
+}
+
+void SqlProblemsPane::copyDiagnosticIndices(const QVector<int> &indices) const {
+  QStringList lines;
+  lines.reserve(indices.size());
+  for (int idx : indices) {
+    const QString line = formatDiagnosticLine(idx);
+    if (!line.isEmpty())
+      lines.push_back(line);
+  }
+  if (!lines.isEmpty()) {
+    if (auto *clipboard = QApplication::clipboard())
+      clipboard->setText(lines.join(QLatin1Char('\n')));
+  }
+}
+
+void SqlProblemsPane::copySelectedDiagnostics() const {
+  if (!tree_)
+    return;
+  QVector<int> indices;
+  for (int i = 0; i < tree_->topLevelItemCount(); ++i) {
+    QTreeWidgetItem *item = tree_->topLevelItem(i);
+    if (item && item->isSelected())
+      indices.push_back(item->data(0, Qt::UserRole).toInt());
+  }
+  if (indices.isEmpty()) {
+    if (QTreeWidgetItem *cur = tree_->currentItem())
+      indices.push_back(cur->data(0, Qt::UserRole).toInt());
+  }
+  copyDiagnosticIndices(indices);
+}
+
+void SqlProblemsPane::copyAllVisibleDiagnostics() const {
+  if (!tree_)
+    return;
+  QVector<int> indices;
+  indices.reserve(tree_->topLevelItemCount());
+  for (int i = 0; i < tree_->topLevelItemCount(); ++i) {
+    if (QTreeWidgetItem *item = tree_->topLevelItem(i))
+      indices.push_back(item->data(0, Qt::UserRole).toInt());
+  }
+  copyDiagnosticIndices(indices);
 }
 
 void SqlProblemsPane::navigateToItem(QTreeWidgetItem *item) {

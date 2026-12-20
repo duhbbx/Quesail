@@ -39,12 +39,17 @@ protected:
 private:
   void rebuildTree();
   void navigateToItem(QTreeWidgetItem *item);
+  QString formatDiagnosticLine(int idx) const;
+  void copyDiagnosticIndices(const QVector<int> &indices) const;
+  void copySelectedDiagnostics() const;
+  void copyAllVisibleDiagnostics() const;
   QString severityKey(const SqlEditorDiagnostic &d) const;
   QString severityLabel(const SqlEditorDiagnostic &d) const;
   QColor severityColor(const QString &key) const;
 
   quesail::ui::Select *severityFilter_ = nullptr;
   QLabel *summaryLabel_ = nullptr;
+  quesail::ui::PushButton *copyAllButton_ = nullptr;
   quesail::ui::PushButton *fixSelectedButton_ = nullptr;
   quesail::ui::PushButton *fixAllButton_ = nullptr;
   QTreeWidget *tree_ = nullptr;
