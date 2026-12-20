@@ -411,7 +411,32 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     if (!format.isUndefined()) {
         if (!format.isString())
             throw std::runtime_error("格式化设置无效");
-        s.formatting = quesail::sql::compiler::parseFormatStyle(format.toString().toStdString());
+        s.formatting = quesail::sql::compiler::parseFormatStyleConfig(
+                           format.toString().toStdString(), {}, /*strict=*/false)
+                           .style;
+    }
+    if (root.value("activeFormatPreset").isString())
+        s.activeFormatPreset = root.value("activeFormatPreset").toString().trimmed();
+    if (s.activeFormatPreset.isEmpty())
+        s.activeFormatPreset = QStringLiteral("Readable");
+    s.discoverProjectFormatConfig = flag("discoverProjectFormatConfig", true);
+    if (root.value("customFormatProfiles").isArray()) {
+        const auto arr = root.value("customFormatProfiles").toArray();
+        for (const auto &item : arr) {
+            if (!item.isObject()) continue;
+            const auto o = item.toObject();
+            const QString name = o.value("name").toString().trimmed();
+            const QString cfg = o.value("config").toString();
+            if (!name.isEmpty() && cfg.size() <= 65536)
+                s.customFormatProfiles.push_back({name, cfg});
+        }
+    }
+    if (root.value("dialectFormatOverrides").isObject()) {
+        const auto obj = root.value("dialectFormatOverrides").toObject();
+        for (auto it = obj.begin(); it != obj.end(); ++it) {
+            if (it.value().isString() && it.value().toString().size() <= 65536)
+                s.dialectFormatOverrides.insert(it.key().trimmed().toLower(), it.value().toString());
+        }
     }
     return s;
 }
@@ -651,7 +676,25 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"sqlSafetyPercentThreshold", safety.percentThreshold},
                      {"sqlSafetyTimeoutMs", safety.timeoutMs},
                      {"sqlSafetyDdlGuard", int(safety.ddlGuard)},
-                     {"formatting", QString::fromStdString(format)}};
+                     {"formatting", QString::fromStdString(format)},
+                     {"activeFormatPreset", s.activeFormatPreset.trimmed().isEmpty() ? QStringLiteral("Readable") : s.activeFormatPreset.trimmed()},
+                     {"discoverProjectFormatConfig", s.discoverProjectFormatConfig},
+                     {"customFormatProfiles", [&] {
+                          QJsonArray arr;
+                          for (const auto &p : s.customFormatProfiles) {
+                              if (!p.name.trimmed().isEmpty() && p.config.size() <= 65536)
+                                  arr.append(QJsonObject{{"name", p.name.trimmed()}, {"config", p.config}});
+                          }
+                          return arr;
+                      }()},
+                     {"dialectFormatOverrides", [&] {
+                          QJsonObject obj;
+                          for (auto it = s.dialectFormatOverrides.begin(); it != s.dialectFormatOverrides.end(); ++it) {
+                              if (!it.value().trimmed().isEmpty() && it.value().size() <= 65536)
+                                  obj.insert(it.key().trimmed().toLower(), it.value());
+                          }
+                          return obj;
+                      }()}};
     auto bytes = QJsonDocument(root).toJson();
     if (path.endsWith(".sqlite")) {
         quesail::LocalStore db(path);
@@ -749,6 +792,25 @@ QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
     obj.insert(QStringLiteral("freezeTransposedFieldColumns"), settings.freezeTransposedFieldColumns);
     obj.insert(QStringLiteral("allowExplicitColumnQueryEditing"), settings.allowExplicitColumnQueryEditing);
     obj.insert(QStringLiteral("formatSqlOnSave"), settings.formatSqlOnSave);
+    obj.insert(QStringLiteral("activeFormatPreset"), settings.activeFormatPreset);
+    obj.insert(QStringLiteral("discoverProjectFormatConfig"), settings.discoverProjectFormatConfig);
+    {
+        QJsonArray arr;
+        for (const auto &p : settings.customFormatProfiles) {
+            if (!p.name.trimmed().isEmpty() && p.config.size() <= 65536)
+                arr.append(QJsonObject{{QStringLiteral("name"), p.name.trimmed()},
+                                       {QStringLiteral("config"), p.config}});
+        }
+        obj.insert(QStringLiteral("customFormatProfiles"), arr);
+    }
+    {
+        QJsonObject ov;
+        for (auto it = settings.dialectFormatOverrides.begin(); it != settings.dialectFormatOverrides.end(); ++it) {
+            if (!it.value().trimmed().isEmpty() && it.value().size() <= 65536)
+                ov.insert(it.key().trimmed().toLower(), it.value());
+        }
+        obj.insert(QStringLiteral("dialectFormatOverrides"), ov);
+    }
     obj.insert(QStringLiteral("autoReloadExternalScripts"), settings.autoReloadExternalScripts);
     obj.insert(QStringLiteral("advanceCursorOnLineComment"), settings.advanceCursorOnLineComment);
     obj.insert(QStringLiteral("showResultTabTooltips"), settings.showResultTabTooltips);
@@ -918,6 +980,29 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
         target.allowExplicitColumnQueryEditing = obj.value(QStringLiteral("allowExplicitColumnQueryEditing")).toBool(target.allowExplicitColumnQueryEditing);
     if (obj.contains(QStringLiteral("formatSqlOnSave")))
         target.formatSqlOnSave = obj.value(QStringLiteral("formatSqlOnSave")).toBool(target.formatSqlOnSave);
+    if (obj.contains(QStringLiteral("activeFormatPreset")) && obj.value(QStringLiteral("activeFormatPreset")).isString())
+        target.activeFormatPreset = obj.value(QStringLiteral("activeFormatPreset")).toString().trimmed();
+    if (obj.contains(QStringLiteral("discoverProjectFormatConfig")))
+        target.discoverProjectFormatConfig = obj.value(QStringLiteral("discoverProjectFormatConfig")).toBool(target.discoverProjectFormatConfig);
+    if (obj.contains(QStringLiteral("customFormatProfiles")) && obj.value(QStringLiteral("customFormatProfiles")).isArray()) {
+        target.customFormatProfiles.clear();
+        for (const auto &item : obj.value(QStringLiteral("customFormatProfiles")).toArray()) {
+            if (!item.isObject()) continue;
+            const auto o = item.toObject();
+            const QString name = o.value(QStringLiteral("name")).toString().trimmed();
+            const QString cfg = o.value(QStringLiteral("config")).toString();
+            if (!name.isEmpty() && cfg.size() <= 65536)
+                target.customFormatProfiles.push_back({name, cfg});
+        }
+    }
+    if (obj.contains(QStringLiteral("dialectFormatOverrides")) && obj.value(QStringLiteral("dialectFormatOverrides")).isObject()) {
+        target.dialectFormatOverrides.clear();
+        const auto ov = obj.value(QStringLiteral("dialectFormatOverrides")).toObject();
+        for (auto it = ov.begin(); it != ov.end(); ++it) {
+            if (it.value().isString() && it.value().toString().size() <= 65536)
+                target.dialectFormatOverrides.insert(it.key().trimmed().toLower(), it.value().toString());
+        }
+    }
     if (obj.contains(QStringLiteral("autoReloadExternalScripts")))
         target.autoReloadExternalScripts = obj.value(QStringLiteral("autoReloadExternalScripts")).toBool(target.autoReloadExternalScripts);
     if (obj.contains(QStringLiteral("advanceCursorOnLineComment")))

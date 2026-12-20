@@ -1,23 +1,41 @@
 #include "quesail/sql/compiler/formatter.hpp"
 #include <sstream>
 #include <stdexcept>
-#include <unordered_set>
 namespace quesail::sql::compiler {
 namespace {
-std::string trim(std::string_view value) {
-  const auto first = value.find_first_not_of(" \t\r");
-  if (first == std::string_view::npos)
-    return {};
-  return std::string(
-      value.substr(first, value.find_last_not_of(" \t\r") - first + 1));
-}
 std::string boolean(bool value) { return value ? "true" : "false"; }
 std::string list(ListLayout value) {
   return value == ListLayout::Inline     ? "Inline"
          : value == ListLayout::Vertical ? "Vertical"
                                          : "Fit";
 }
+std::string kwCaseStr(KeywordCase value) {
+  switch (value) {
+  case KeywordCase::Upper:
+    return "Upper";
+  case KeywordCase::Lower:
+    return "Lower";
+  case KeywordCase::Capitalize:
+    return "Capitalize";
+  case KeywordCase::Preserve:
+  default:
+    return "Preserve";
+  }
+}
 } // namespace
+const std::vector<FormatPresetInfo> &formatPresets() {
+  static const std::vector<FormatPresetInfo> presets = {
+      {"Readable", "易读", "默认平衡风格，关键字大写、2 空格缩进、列表按行宽自动换行"},
+      {"Compact", "紧凑", "较宽行限，减少子句换行与空行，适合短查询浏览"},
+      {"Expanded", "展开", "4 空格缩进、列表逐项换行，对齐别名与行尾注释"},
+      {"River", "河流对齐", "经典右对齐子句中轴线风格，ON 换行并对齐 DDL 列定义"},
+      {"Navicat", "Navicat", "贴近 Navicat 默认排版，关键字/函数/类型大写、4 空格缩进"},
+      {"DataGrip", "DataGrip", "贴近 DataGrip，关键字大写、函数/类型小写、JOIN 缩进与 DDL 对齐"},
+      {"PgFormatter", "pgFormatter", "PostgreSQL 社区风格，4 空格缩进、函数/类型小写、列对齐"},
+      {"OneLine", "单行压缩", "将无行注释语句压缩为单行，适合日志、脚本与命令行粘贴"},
+  };
+  return presets;
+}
 FormatStyle formatPreset(std::string_view name) {
   FormatStyle style;
   if (name == "Readable" || name == "Default")
@@ -43,180 +61,73 @@ FormatStyle formatPreset(std::string_view name) {
     style.alignTrailingComments = true;
     return style;
   }
+  if (name == "River") {
+    style.clauseAlignment = ClauseAlignment::RiverRight;
+    style.indentWidth = 2;
+    style.continuationIndentWidth = 2;
+    style.selectList = ListLayout::Vertical;
+    style.ddlColumns = ListLayout::Vertical;
+    style.alignDdlColumns = true;
+    style.breakBeforeJoinOn = true;
+    return style;
+  }
+  if (name == "Navicat") {
+    style.indentWidth = 4;
+    style.continuationIndentWidth = 4;
+    style.keywordCase = KeywordCase::Upper;
+    style.functionCase = KeywordCase::Upper;
+    style.dataTypeCase = KeywordCase::Upper;
+    style.selectList = ListLayout::Vertical;
+    style.ddlColumns = ListLayout::Vertical;
+    style.breakBeforeJoin = true;
+    style.breakBeforeBooleanOperators = true;
+    return style;
+  }
+  if (name == "DataGrip") {
+    style.indentWidth = 4;
+    style.continuationIndentWidth = 4;
+    style.columnLimit = 120;
+    style.keywordCase = KeywordCase::Upper;
+    style.functionCase = KeywordCase::Lower;
+    style.dataTypeCase = KeywordCase::Lower;
+    style.selectList = ListLayout::Fit;
+    style.indentJoin = true;
+    style.breakBeforeJoinOn = true;
+    style.alignDdlColumns = true;
+    return style;
+  }
+  if (name == "PgFormatter") {
+    style.indentWidth = 4;
+    style.continuationIndentWidth = 4;
+    style.keywordCase = KeywordCase::Upper;
+    style.functionCase = KeywordCase::Lower;
+    style.dataTypeCase = KeywordCase::Lower;
+    style.selectList = ListLayout::Vertical;
+    style.ddlColumns = ListLayout::Vertical;
+    style.alignDdlColumns = true;
+    style.blankLinesBetweenStatements = 1;
+    return style;
+  }
+  if (name == "OneLine") {
+    style.columnLimit = 0;
+    style.breakBeforeClauses = false;
+    style.breakBeforeJoin = false;
+    style.breakBeforeBooleanOperators = false;
+    style.breakBeforeSetOperator = false;
+    style.indentSubqueries = false;
+    style.indentCaseBranches = false;
+    style.selectList = style.insertColumns = style.valuesRows =
+        style.updateAssignments = style.ddlColumns = style.ddlOptions =
+        style.routineParameters = style.functionArguments = ListLayout::Inline;
+    style.assignmentAlignment = AssignmentAlignment::None;
+    style.blankLinesBetweenStatements = 0;
+    return style;
+  }
   throw std::invalid_argument("unknown SQL format preset: " +
                               std::string(name));
 }
 FormatStyle parseFormatStyle(std::string_view config, FormatStyle style) {
-  if (config.size() > 65536)
-    throw std::invalid_argument("SQL format config exceeds 64 KiB");
-  std::istringstream input{std::string(config)};
-  std::vector<std::pair<std::string, std::string>> entries;
-  std::unordered_set<std::string> seen;
-  for (std::string line; std::getline(input, line);) {
-    auto text = trim(line);
-    if (text.empty() || text[0] == '#' || text == "---" || text == "...")
-      continue;
-    auto colon = text.find(':');
-    if (colon == std::string::npos)
-      throw std::invalid_argument("expected Key: Value in SQL format config");
-    auto key = trim(text.substr(0, colon)),
-         value = trim(text.substr(colon + 1));
-    if (auto hash = value.find(" #"); hash != std::string::npos)
-      value = trim(value.substr(0, hash));
-    if (!seen.insert(key).second)
-      throw std::invalid_argument("duplicate SQL format option: " + key);
-    entries.push_back({key, value});
-  }
-  for (const auto &entry : entries)
-    if (entry.first == "BasedOnStyle")
-      style = formatPreset(entry.second);
-  auto unsignedValue = [&](const std::string &value, unsigned max,
-                           unsigned min) {
-    if (value.empty() ||
-        value.find_first_not_of("0123456789") != std::string::npos)
-      throw std::invalid_argument(
-          "expected unsigned integer in SQL format config");
-    const auto number = std::stoul(value);
-    if (number < min || number > max)
-      throw std::invalid_argument("SQL format option is out of range");
-    return unsigned(number);
-  };
-  auto boolValue = [](const std::string &value) {
-    if (value == "true")
-      return true;
-    if (value == "false")
-      return false;
-    throw std::invalid_argument("expected true or false in SQL format config");
-  };
-  auto listValue = [](const std::string &value) {
-    if (value == "Inline")
-      return ListLayout::Inline;
-    if (value == "Fit")
-      return ListLayout::Fit;
-    if (value == "Vertical")
-      return ListLayout::Vertical;
-    throw std::invalid_argument("expected Inline, Fit or Vertical");
-  };
-  for (const auto &[key, value] : entries) {
-    if (key == "BasedOnStyle")
-      continue;
-    if (key == "AlignAssignments") {
-      const bool align = boolValue(value);
-      if (!seen.count("AssignmentAlignment"))
-        style.assignmentAlignment = align ? AssignmentAlignment::Equals : AssignmentAlignment::None;
-      continue;
-    }
-    if (key == "AssignmentAlignment") {
-      if (value == "None") style.assignmentAlignment = AssignmentAlignment::None;
-      else if (value == "Equals") style.assignmentAlignment = AssignmentAlignment::Equals;
-      else if (value == "EqualsAndValues") style.assignmentAlignment = AssignmentAlignment::EqualsAndValues;
-      else throw std::invalid_argument("expected None, Equals or EqualsAndValues");
-      continue;
-    }
-    if (key == "DdlOptions") {
-      style.ddlOptions = listValue(value);
-      continue;
-    }
-#define UINT_OPTION(name, field, min, max)                                     \
-  if (key == name) {                                                           \
-    style.field = unsignedValue(value, max, min);                              \
-    continue;                                                                  \
-  }
-    UINT_OPTION("IndentWidth", indentWidth, 1, 8)
-    UINT_OPTION("ContinuationIndentWidth", continuationIndentWidth, 0,
-                16) UINT_OPTION("TabWidth", tabWidth, 1, 8)
-        UINT_OPTION("ColumnLimit", columnLimit, 0, 240) UINT_OPTION(
-            "BlankLinesBetweenStatements", blankLinesBetweenStatements, 0,
-            3) UINT_OPTION("MaxEmptyLines", maxEmptyLines, 0, 3)
-#undef UINT_OPTION
-#define BOOL_OPTION(name, field)                                               \
-  if (key == name) {                                                           \
-    style.field = boolValue(value);                                            \
-    continue;                                                                  \
-  }
-            BOOL_OPTION("UseTabs", useTabs) BOOL_OPTION("BreakBeforeClauses",
-                                                        breakBeforeClauses)
-                BOOL_OPTION("BreakBeforeJoin", breakBeforeJoin) BOOL_OPTION(
-                    "BreakBeforeBooleanOperators",
-                    breakBeforeBooleanOperators) BOOL_OPTION("IndentSubqueries",
-                                                             indentSubqueries)
-                    BOOL_OPTION(
-                        "IndentCaseBranches",
-                        indentCaseBranches) BOOL_OPTION("SpacesAroundOperators",
-                                                        spacesAroundOperators)
-                        BOOL_OPTION(
-                            "SpaceAfterComma",
-                            spaceAfterComma) BOOL_OPTION("SpacesInParentheses",
-                                                         spacesInParentheses)
-                            BOOL_OPTION(
-                                "AlignAliases",
-                                alignAliases)
-                            BOOL_OPTION("AlignTrailingComments", alignTrailingComments)
-                                BOOL_OPTION(
-                                    "FormatRoutineBodies",
-                                    formatRoutineBodies) BOOL_OPTION("FinalNewl"
-                                                                     "ine",
-                                                                     finalNewline)
-                            BOOL_OPTION("BreakBeforeSemicolon", breakBeforeSemicolon)
-#undef BOOL_OPTION
-#define LIST_OPTION(name, field)                                               \
-  if (key == name) {                                                           \
-    style.field = listValue(value);                                            \
-    continue;                                                                  \
-  }
-                                    LIST_OPTION(
-                                        "SelectList",
-                                        selectList) LIST_OPTION("InsertColumns",
-                                                                insertColumns)
-                                        LIST_OPTION("ValuesRows", valuesRows)
-                                            LIST_OPTION("UpdateAssignments",
-                                                        updateAssignments)
-                                                LIST_OPTION("DdlColumns",
-                                                            ddlColumns)
-                                                    LIST_OPTION(
-                                                        "RoutineParameters",
-                                                        routineParameters)
-                                                        LIST_OPTION(
-                                                            "FunctionArguments",
-                                                            functionArguments)
-#undef LIST_OPTION
-                                                            if (key ==
-                                                                "KeywordCase") {
-      if (value == "Upper")
-        style.keywordCase = KeywordCase::Upper;
-      else if (value == "Lower")
-        style.keywordCase = KeywordCase::Lower;
-      else if (value == "Preserve")
-        style.keywordCase = KeywordCase::Preserve;
-      else
-        throw std::invalid_argument("invalid KeywordCase");
-      continue;
-    }
-    if (key == "CommaPosition") {
-      if (value == "Trailing")
-        style.commaPosition = CommaPosition::Trailing;
-      else if (value == "Leading")
-        style.commaPosition = CommaPosition::Leading;
-      else
-        throw std::invalid_argument("invalid CommaPosition");
-      continue;
-    }
-    if (key == "LineEnding") {
-      if (value == "Preserve")
-        style.lineEnding = LineEnding::Preserve;
-      else if (value == "LF")
-        style.lineEnding = LineEnding::LF;
-      else if (value == "CRLF")
-        style.lineEnding = LineEnding::CRLF;
-      else
-        throw std::invalid_argument("invalid LineEnding");
-      continue;
-    }
-    throw std::invalid_argument("unknown SQL format option: " + key);
-  }
-  if (style.columnLimit != 0 && style.columnLimit < 40)
-    throw std::invalid_argument("ColumnLimit must be 0 or 40..240");
-  return style;
+  return parseFormatStyleConfig(config, style, /*strict=*/true).style;
 }
 std::string dumpFormatStyle(const FormatStyle &s) {
   std::ostringstream out;
@@ -224,51 +135,77 @@ std::string dumpFormatStyle(const FormatStyle &s) {
          "configuration\nBasedOnStyle: Readable\n";
 #define WRITE(name, field) out << name << ": " << s.field << '\n';
   WRITE("IndentWidth", indentWidth)
-      WRITE("ContinuationIndentWidth", continuationIndentWidth)
-          WRITE("TabWidth", tabWidth) WRITE("ColumnLimit", columnLimit) WRITE(
-              "BlankLinesBetweenStatements",
-              blankLinesBetweenStatements) WRITE("MaxEmptyLines", maxEmptyLines)
+  WRITE("ContinuationIndentWidth", continuationIndentWidth)
+  WRITE("TabWidth", tabWidth)
+  WRITE("ColumnLimit", columnLimit)
+  WRITE("BlankLinesBetweenStatements", blankLinesBetweenStatements)
+  WRITE("MaxEmptyLines", maxEmptyLines)
+  WRITE("RiverWidth", riverWidth)
+  WRITE("BlankLinesAroundSetOperator", blankLinesAroundSetOperator)
+  WRITE("ShortStatementSingleLineLimit", shortStatementSingleLineLimit)
+  WRITE("InListItemsPerLine", inListItemsPerLine)
 #undef WRITE
 #define WRITE(name, field) out << name << ": " << boolean(s.field) << '\n';
-              WRITE("UseTabs", useTabs) WRITE("BreakBeforeClauses",
-                                              breakBeforeClauses)
-                  WRITE("BreakBeforeJoin", breakBeforeJoin) WRITE(
-                      "BreakBeforeBooleanOperators",
-                      breakBeforeBooleanOperators) WRITE("IndentSubqueries",
-                                                         indentSubqueries)
-                      WRITE("IndentCaseBranches", indentCaseBranches) WRITE(
-                          "SpacesAroundOperators", spacesAroundOperators)
-                          WRITE("SpaceAfterComma", spaceAfterComma) WRITE(
-                              "SpacesInParentheses", spacesInParentheses)
-                              WRITE("AlignAliases", alignAliases)
-                              WRITE("AlignTrailingComments", alignTrailingComments)
-                              WRITE("FormatRoutineBodies",
-                                                          formatRoutineBodies)
-                                  WRITE("FinalNewline", finalNewline)
-                                  WRITE("BreakBeforeSemicolon", breakBeforeSemicolon)
+  WRITE("UseTabs", useTabs)
+  WRITE("BreakBeforeClauses", breakBeforeClauses)
+  WRITE("BreakBeforeJoin", breakBeforeJoin)
+  WRITE("BreakBeforeJoinOn", breakBeforeJoinOn)
+  WRITE("IndentJoin", indentJoin)
+  WRITE("BreakBeforeBooleanOperators", breakBeforeBooleanOperators)
+  WRITE("BreakBeforeSetOperator", breakBeforeSetOperator)
+  WRITE("IndentSubqueries", indentSubqueries)
+  WRITE("IndentCaseBranches", indentCaseBranches)
+  WRITE("SpacesAroundOperators", spacesAroundOperators)
+  WRITE("SpaceAfterComma", spaceAfterComma)
+  WRITE("SpacesInParentheses", spacesInParentheses)
+  WRITE("SpaceBeforeFunctionParen", spaceBeforeFunctionParen)
+  WRITE("BreakAfterOpeningParen", breakAfterOpeningParen)
+  WRITE("BreakBeforeClosingParen", breakBeforeClosingParen)
+  WRITE("AlignAliases", alignAliases)
+  WRITE("AlignDdlColumns", alignDdlColumns)
+  WRITE("AlignCaseWhen", alignCaseWhen)
+  WRITE("AlignDeclareVariables", alignDeclareVariables)
+  WRITE("BreakWindowClauses", breakWindowClauses)
+  WRITE("BreakBooleanGroups", breakBooleanGroups)
+  WRITE("AlignTrailingComments", alignTrailingComments)
+  WRITE("FormatRoutineBodies", formatRoutineBodies)
+  WRITE("RespectFormatDirectives", respectFormatDirectives)
+  WRITE("FinalNewline", finalNewline)
+  WRITE("BreakBeforeSemicolon", breakBeforeSemicolon)
 #undef WRITE
 #define WRITE(name, field) out << name << ": " << list(s.field) << '\n';
-                                      WRITE("SelectList", selectList) WRITE(
-                                          "InsertColumns", insertColumns)
-                                          WRITE("ValuesRows", valuesRows) WRITE(
-                                              "UpdateAssignments",
-                                              updateAssignments)
-                                              WRITE("DdlColumns", ddlColumns)
-                                                  WRITE("RoutineParameters",
-                                                        routineParameters)
-                                                      WRITE("FunctionArguments",
-                                                            functionArguments)
+  WRITE("SelectList", selectList)
+  WRITE("InsertColumns", insertColumns)
+  WRITE("ValuesRows", valuesRows)
+  WRITE("UpdateAssignments", updateAssignments)
+  WRITE("DdlColumns", ddlColumns)
+  WRITE("DdlOptions", ddlOptions)
+  WRITE("RoutineParameters", routineParameters)
+  WRITE("FunctionArguments", functionArguments)
 #undef WRITE
-  out << "DdlOptions: " << list(s.ddlOptions) << '\n'
-      << "AssignmentAlignment: "
-      << (s.assignmentAlignment == AssignmentAlignment::None ? "None" :
-          s.assignmentAlignment == AssignmentAlignment::Equals ? "Equals" : "EqualsAndValues")
+  out << "AssignmentAlignment: "
+      << (s.assignmentAlignment == AssignmentAlignment::None
+              ? "None"
+              : s.assignmentAlignment == AssignmentAlignment::Equals
+                    ? "Equals"
+                    : "EqualsAndValues")
       << '\n';
-  out
-      << "KeywordCase: "
-      << (s.keywordCase == KeywordCase::Upper   ? "Upper"
-          : s.keywordCase == KeywordCase::Lower ? "Lower"
-                                                : "Preserve")
+  out << "KeywordCase: " << kwCaseStr(s.keywordCase) << '\n'
+      << "FunctionCase: " << kwCaseStr(s.functionCase) << '\n'
+      << "DataTypeCase: " << kwCaseStr(s.dataTypeCase) << '\n'
+      << "IdentifierCase: " << kwCaseStr(s.identifierCase) << '\n'
+      << "ClauseAlignment: "
+      << (s.clauseAlignment == ClauseAlignment::RiverRight ? "RiverRight" : "Left")
+      << '\n'
+      << "ClauseBodyStyle: "
+      << (s.clauseBodyStyle == ClauseBodyStyle::NewLineIndented
+              ? "NewLineIndented"
+              : "SameLine")
+      << '\n'
+      << "BooleanOperatorPosition: "
+      << (s.booleanOperatorPosition == BooleanOperatorPosition::Trailing
+              ? "Trailing"
+              : "Leading")
       << "\nCommaPosition: "
       << (s.commaPosition == CommaPosition::Leading ? "Leading" : "Trailing")
       << "\nLineEnding: "

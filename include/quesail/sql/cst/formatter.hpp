@@ -16,6 +16,7 @@ struct CstFormatResult {
   std::size_t preservedComments = 0;
   std::size_t formattedStatements = 0;
   std::size_t verbatimErrorStatements = 0;
+  std::size_t bestEffortFormattedStatements = 0;
   std::string error;
 };
 

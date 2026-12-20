@@ -259,7 +259,7 @@ int main(int argc, char **argv) {
                  "impala|dremio|databend|kylin|sap-hana|phoenix|informix|vertica|teradata|exasol|questdb|influxdb3|cnosdb|tdengine|iotdb-tree|iotdb-table|cloudberry|greenplum|risingwave|materialize|ignite2|ignite3|access|iris|intersystems-cache|hsqldb|derby|kwdb|yashandb|tdsql|opentenbase|polardbx|gbase8a|gbase8s|gbase8c|xugudb|goldendb|manticoresearch|inceptor|argodb|doltgres|ivorysql|sundb|oscar|vastbase|highgo|highgo-mysql|flink|cassandra|scylladb|singlestore|hologres|monetdb|ydb|druid|firebolt|firebolt-core "
                  "[--ast|--model|--emit source-dialect|--convert "
                  "target-dialect|--optimize|--emit-plan|--evaluate [--bind number|true|false|null]...|--format] [--style file] "
-                 "[--preset Readable|Compact|Expanded] [--dump-format-config] [--calcite-extensions] [--mysql-ignore-space] "
+                 "[--preset Readable|Compact|Expanded|River|Navicat|DataGrip|PgFormatter|OneLine] [--list-format-presets] [--dump-format-config] [--calcite-extensions] [--mysql-ignore-space] "
                  "[--mariadb-version major.minor] [--mysql-version major.minor[.patch]] [--postgres-major major] [--oracle-version major.update] [--sqlserver-major major] [--sqlserver-compatibility level] [--sqlite-version major.minor[.patch]]\n"
                  "                 [--tidb-version major[.minor[.patch]]] [--oceanbase-version major[.minor[.patch[.revision]]]] "
                  "[--sqlserver-ansi-nulls on|off] [--sqlserver-quoted-identifier on|off] "
@@ -371,6 +371,11 @@ int main(int argc, char **argv) {
       format = true;
     else if (arg == "--dump-format-config")
       dumpStyle = true;
+    else if (arg == "--list-format-presets") {
+      for (const auto &p : formatPresets())
+        std::cout << p.id << '\t' << p.displayName << '\t' << p.description << '\n';
+      return 0;
+    }
     else if (arg == "--style" && i + 1 < argc)
       stylePath = argv[++i];
     else if (arg == "--preset" && i + 1 < argc)
@@ -509,6 +514,11 @@ int main(int argc, char **argv) {
           throw std::runtime_error("Format style exceeds 64 KiB");
       }
       style = parseFormatStyle(bytes, style);
+    } else if (format && !path.empty() && path != "-") {
+      LayeredFormatConfig layered;
+      layered.base = style;
+      layered.discoverProjectFile = true;
+      style = resolveFormatStyle(*dialect, layered, path);
     }
     if (dumpStyle) {
       std::cout << dumpFormatStyle(style);
@@ -624,6 +634,7 @@ int main(int argc, char **argv) {
     }
     FormatOptions formatting;
     formatting.language = options;
+    formatting.bestEffortOnSyntaxError = true;
     auto formatted = quesail::sql::cst::formatSqlPreferred(*dialect, source, style, formatting);
     if (!formatted.ok()) {
       for (const auto &error : formatted.diagnostics)

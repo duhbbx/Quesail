@@ -163,6 +163,14 @@ struct ApplicationSettings {
     bool optimizerHep = true;
 
     quesail::sql::compiler::FormatStyle formatting;
+    struct CustomFormatProfile {
+        QString name;
+        QString config;
+    };
+    QString activeFormatPreset = QStringLiteral("Readable");
+    QVector<CustomFormatProfile> customFormatProfiles;
+    QHash<QString, QString> dialectFormatOverrides;
+    bool discoverProjectFormatConfig = true;
 };
 
 quesail::sql::optimizer::PlannerOptions

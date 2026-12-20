@@ -329,4 +329,85 @@ CstEditResult formatStatementRangePreservingTrivia(
   return editor.commit(/*rebuildCst=*/cache != nullptr);
 }
 
+CstEditResult formatDirtyRangesPreservingTrivia(
+    compiler::Dialect dialect,
+    std::string_view source,
+    const std::vector<compiler::SourceRange> &dirtyRanges,
+    const compiler::FormatStyle &style,
+    const compiler::FormatOptions &formatOptions,
+    GreenNodeCache *cache) {
+  CstEditResult res;
+  if (dirtyRanges.empty() || source.empty()) {
+    res.ok = true;
+    res.newText = std::string(source);
+    return res;
+  }
+
+  GreenNodeCache localCache;
+  GreenNodeCache *useCache = cache ? cache : &localCache;
+  const CstParseResult cst = parseSqlCst(dialect, source, formatOptions.language, useCache);
+  const auto root = cst.redRoot();
+  if (!root) {
+    res.ok = false;
+    res.error = "Failed to parse CST root";
+    return res;
+  }
+
+  auto overlapsAny = [&](const SourceRange &stmtFull) {
+    for (const auto &dr : dirtyRanges) {
+      if (dr.end < dr.begin) continue;
+      if (dr.begin == dr.end) {
+        if (dr.begin >= stmtFull.begin && dr.begin <= stmtFull.end) return true;
+      } else if (!(stmtFull.end <= dr.begin || stmtFull.begin >= dr.end)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  compiler::FormatStyle adjustedStyle = style;
+  adjustedStyle.finalNewline = false;
+  CstEditor editor(dialect, source, root, formatOptions.language, useCache);
+  bool queuedAny = false;
+
+  for (const auto &child : root->children()) {
+    if (!child || child->kind() != SyntaxKind::Statement) continue;
+    if (!overlapsAny(child->fullRange())) continue;
+    const SourceRange inner = child->textRange();
+    if (inner.end <= inner.begin || inner.end > source.size()) continue;
+    const std::string innerSql(source.substr(inner.begin, inner.end - inner.begin));
+    std::string formattedSql;
+    if (const auto cstFmt = formatSqlCstPreservingTrivia(
+            dialect, innerSql, adjustedStyle, formatOptions, useCache);
+        cstFmt.ok) {
+      formattedSql = cstFmt.sql;
+    } else {
+      auto formatted = compiler::formatSql(dialect, innerSql, adjustedStyle, formatOptions);
+      if (!formatted.ok()) {
+        if (formatOptions.bestEffortOnSyntaxError) continue;
+        res.ok = false;
+        res.error = formatted.diagnostics.front().message;
+        return res;
+      }
+      formattedSql = std::move(formatted.sql);
+    }
+    while (!formattedSql.empty() &&
+           (formattedSql.back() == '\n' || formattedSql.back() == '\r')) {
+      formattedSql.pop_back();
+    }
+    if (formattedSql != innerSql) {
+      if (editor.replaceInnerContentPreservingEdgeTrivia(*child, std::move(formattedSql))) {
+        queuedAny = true;
+      }
+    }
+  }
+
+  if (!queuedAny) {
+    res.ok = true;
+    res.newText = std::string(source);
+    return res;
+  }
+  return editor.commit(/*rebuildCst=*/cache != nullptr);
+}
+
 } // namespace quesail::sql::cst

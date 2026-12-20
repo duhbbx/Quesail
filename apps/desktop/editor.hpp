@@ -427,6 +427,9 @@ private:
     QWidget* replaceRow_=nullptr;
     std::function<QVector<WorkspaceSqlDocument>()> workspaceDocumentProvider_;
     void transformLines(int operation);
+    void addSqlFormatContextMenu(QMenu &menu);
+    bool formatSelectionOrDocumentWithPreset(const QString &presetId);
+    bool copySelectionOrDocumentAsCodeString(quesail::sql::compiler::CodeStringStyle codeStyle);
 };
 
 struct CommentFoldRegion {

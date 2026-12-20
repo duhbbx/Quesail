@@ -552,12 +552,21 @@ std::string handleFormat(const json::Value &req) {
   std::string err;
   if (!loadCommonContext(req, ctx, err)) return makeErrorJson(err);
 
-  compiler::FormatStyle style = compiler::formatPreset(req.getString("preset", "Readable"));
+  compiler::LayeredFormatConfig layered;
+  layered.base = compiler::formatPreset(req.getString("preset", "Readable"));
+  std::vector<std::string> styleWarnings;
   if (const auto *styleText = req.find("style"); styleText && styleText->isString() && !styleText->asString()->empty()) {
-    style = compiler::parseFormatStyle(*styleText->asString(), style);
+    const auto parsed = compiler::parseFormatStyleConfig(*styleText->asString(), layered.base, /*strict=*/false);
+    layered.base = parsed.style;
+    layered.dialectOverrideConfigs = parsed.dialectOverrides;
+    styleWarnings = parsed.warnings;
   }
+  const std::string scriptPath = req.getString("scriptPath", "");
+  layered.discoverProjectFile = !scriptPath.empty();
+  const auto style = compiler::resolveFormatStyle(ctx.dialect, layered, scriptPath, &styleWarnings);
   compiler::FormatOptions fOpts;
   fOpts.language = ctx.lang;
+  fOpts.bestEffortOnSyntaxError = req.getBool("bestEffortOnSyntaxError", true);
   const auto formatted = cst::formatSqlPreferred(ctx.dialect, ctx.sql, style, fOpts);
 
   compiler::SourceBuffer src(ctx.sql, "<capi>");
@@ -570,6 +579,22 @@ std::string handleFormat(const json::Value &req) {
   resp.set("dialect", compiler::dialectName(ctx.dialect));
   resp.set("sql", formatted.sql);
   resp.set("diagnostics", std::move(diags));
+  if (!styleWarnings.empty()) {
+    json::Value warns = json::Value::array();
+    for (const auto &w : styleWarnings) warns.push(w);
+    resp.set("warnings", std::move(warns));
+  }
+  if (req.getBool("includePresets", false)) {
+    json::Value presetsArr = json::Value::array();
+    for (const auto &p : compiler::formatPresets()) {
+      json::Value po = json::Value::object();
+      po.set("id", p.id);
+      po.set("displayName", p.displayName);
+      po.set("description", p.description);
+      presetsArr.push(std::move(po));
+    }
+    resp.set("presets", std::move(presetsArr));
+  }
   return json::dump(resp);
 }
 

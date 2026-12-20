@@ -1,7 +1,9 @@
 #include "editor.hpp"
+#include "components.hpp"
 #include "export_paths.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
+#include "quesail/sql/cst/formatter.hpp"
 #include "quesail/sql_editor_helpers.hpp"
 #include "quesail/sql/client_line.hpp"
 #include <QApplication>
@@ -434,4 +436,91 @@ QVector<MultiCursorPasteEdit> planMultiCursorPaste(const QVector<EditorCursorRan
         edits.push_back({merged.at(i).start, merged.at(i).end, payload});
     }
     return edits;
+}
+
+bool SqlEditor::formatSelectionOrDocumentWithPreset(const QString &presetId) {
+    if (isReadOnly() || largeDocument_ || isJsonContext())
+        return false;
+    auto cursor = textCursor();
+    const bool hasSel = cursor.hasSelection();
+    const int begin = hasSel ? cursor.selectionStart() : 0;
+    const int end = hasSel ? cursor.selectionEnd() : qMax(0, document()->characterCount() - 1);
+    QString raw = hasSel ? cursor.selectedText() : toPlainText();
+    raw.replace(QChar::ParagraphSeparator, QLatin1Char('\n'))
+        .replace(QChar::LineSeparator, QLatin1Char('\n'));
+    if (raw.trimmed().isEmpty())
+        return false;
+    namespace sc = quesail::sql::compiler;
+    sc::FormatStyle style;
+    try {
+        style = sc::formatPreset(presetId.toStdString());
+    } catch (const std::exception &) {
+        return false;
+    }
+    sc::FormatOptions opts;
+    opts.language.extension = extension_;
+    opts.language.setServerVersions(serverVersions());
+    opts.allowIncompleteParentheses = true;
+    opts.bestEffortOnSyntaxError = true;
+    const auto formatted = quesail::sql::cst::formatSqlPreferred(
+        highlightDialect_, raw.toStdString(), style, opts);
+    if (!formatted.ok())
+        return false;
+    const QString outText = QString::fromStdString(formatted.sql);
+    if (outText == raw)
+        return true;
+    cursor.beginEditBlock();
+    cursor.setPosition(begin);
+    cursor.setPosition(end, QTextCursor::KeepAnchor);
+    cursor.insertText(outText);
+    cursor.endEditBlock();
+    return true;
+}
+
+bool SqlEditor::copySelectionOrDocumentAsCodeString(
+    quesail::sql::compiler::CodeStringStyle codeStyle) {
+    const QString sql = selectedSqlOrAll();
+    if (sql.trimmed().isEmpty())
+        return false;
+    const std::string encoded =
+        quesail::sql::compiler::formatSqlAsCodeString(sql.toStdString(), codeStyle);
+    if (auto *cb = QApplication::clipboard())
+        cb->setText(QString::fromStdString(encoded));
+    return true;
+}
+
+void SqlEditor::addSqlFormatContextMenu(QMenu &menu) {
+    if (isJsonContext() || largeDocument_)
+        return;
+    using Icon = quesail::ui::QuickActionIcon;
+    using CS = quesail::sql::compiler::CodeStringStyle;
+    menu.addSeparator();
+    auto *fmtMenu = quesail::ui::addIconMenu(menu, Icon::Format, "SQL 格式化");
+    fmtMenu->setObjectName(QStringLiteral("editorSqlFormatMenu"));
+    if (!isReadOnly()) {
+        auto *expAct = quesail::ui::addIconAction(*fmtMenu, Icon::Format, "按展开风格格式化", this,
+                                                  [this] { formatSelectionOrDocumentWithPreset(QStringLiteral("Expanded")); });
+        expAct->setObjectName(QStringLiteral("editorFormatExpanded"));
+        auto *rivAct = quesail::ui::addIconAction(*fmtMenu, Icon::Format, "按河流风格格式化", this,
+                                                  [this] { formatSelectionOrDocumentWithPreset(QStringLiteral("River")); });
+        rivAct->setObjectName(QStringLiteral("editorFormatRiver"));
+        auto *cmpAct = quesail::ui::addIconAction(*fmtMenu, Icon::Format, "按紧凑风格格式化", this,
+                                                  [this] { formatSelectionOrDocumentWithPreset(QStringLiteral("Compact")); });
+        cmpAct->setObjectName(QStringLiteral("editorFormatCompact"));
+        auto *oneAct = quesail::ui::addIconAction(*fmtMenu, Icon::Edit, "压缩为单行 SQL", this,
+                                                  [this] { formatSelectionOrDocumentWithPreset(QStringLiteral("OneLine")); });
+        oneAct->setObjectName(QStringLiteral("editorFormatOneLine"));
+        fmtMenu->addSeparator();
+    }
+    auto *codeMenu = quesail::ui::addIconMenu(*fmtMenu, Icon::Copy, "复制为代码字符串");
+    codeMenu->setObjectName(QStringLiteral("editorCopyAsCodeStringMenu"));
+    auto *quotedAct = quesail::ui::addIconAction(*codeMenu, Icon::Copy, "双引号拼接（Java / C# / Go / C++）", this,
+                                                 [this] { copySelectionOrDocumentAsCodeString(CS::QuotedConcat); });
+    quotedAct->setObjectName(QStringLiteral("editorCopyCodeQuoted"));
+    auto *tripleAct = quesail::ui::addIconAction(*codeMenu, Icon::Copy, "多行文本块（Java / Python / Rust）", this,
+                                                 [this] { copySelectionOrDocumentAsCodeString(CS::TripleQuoteBlock); });
+    tripleAct->setObjectName(QStringLiteral("editorCopyCodeTriple"));
+    auto *tickAct = quesail::ui::addIconAction(*codeMenu, Icon::Copy, "模板字符串（JS / TS / Go 反引号）", this,
+                                               [this] { copySelectionOrDocumentAsCodeString(CS::BacktickTemplate); });
+    tickAct->setObjectName(QStringLiteral("editorCopyCodeBacktick"));
 }
