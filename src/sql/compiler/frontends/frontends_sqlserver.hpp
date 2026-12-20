@@ -32,6 +32,9 @@ protected:
 
 private:
   Statement triggerModeStatement();
+  std::optional<Statement> extendedDdlStatement();
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  ExprId specializedValue() override;
   void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
   ExprId postfix(ExprId base) override;
   bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;

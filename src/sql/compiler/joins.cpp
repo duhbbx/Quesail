@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include <algorithm>
 
 namespace quesail::sql::compiler {
@@ -242,7 +243,16 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
     } guard(depth_);
     take();
     std::unordered_set<std::string> groupAliases;
-    const auto root = joinedTable(s, aliases ? 0 : preceding, aliases ? &groupAliases : nullptr);
+    auto root = joinedTable(s, aliases ? 0 : preceding, aliases ? &groupAliases : nullptr);
+    while (eat(",")) {
+      const auto next = tableFactor(s, preceding, aliases ? &groupAliases : nullptr);
+      Relation cross;
+      cross.left = root;
+      cross.right = next;
+      cross.join = JoinKind::Cross;
+      s.relations.push_back(std::move(cross));
+      root = s.relations.size();
+    }
     if (aliases) aliases->merge(groupAliases);
     expect(")");
     if (!historicalReadAhead() && (at("AS") || nameToken()))
@@ -251,7 +261,7 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
     return root;
   }
   const auto lateralBegin = current().range.begin;
-  const bool lateralKeyword = context_.dialect == Dialect::PostgreSQL && eat("LATERAL");
+  const bool lateralKeyword = (context_.dialect == Dialect::PostgreSQL || dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary) && eat("LATERAL");
   const bool lateralDerived = lateralKeyword && derivedTableAhead();
   if (lateralKeyword && !lateralDerived) noteReferencedName(NameCompletionKind::RowFunction);
   const bool json = at("JSON_TABLE") && at("(", 1);
@@ -373,7 +383,11 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         apply = true;
         kind = JoinKind::Left;
       } else if (eat("LEFT")) {
-        eat("OUTER");
+        const bool hiveSemiOrAnti =
+            (context_.options.extension == SqlExtension::Hive ||
+             lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql) &&
+            (eat("SEMI") || eat("ANTI"));
+        if (!hiveSemiOrAnti) eat("OUTER");
         expect("JOIN");
         kind = JoinKind::Left;
       } else if (eat("RIGHT")) {
@@ -393,7 +407,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         break;
       }
     }
-    const bool lateralKeyword = context_.dialect == Dialect::PostgreSQL && eat("LATERAL");
+    const bool lateralKeyword = (context_.dialect == Dialect::PostgreSQL || dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary) && eat("LATERAL");
     const bool lateral = apply || lateralKeyword;
     if (lateral && (context_.dialect == Dialect::SQLServer || context_.dialect == Dialect::PostgreSQL))
       noteReferencedName(NameCompletionKind::RowFunction);

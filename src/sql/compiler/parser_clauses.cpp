@@ -291,6 +291,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
     // A completion probe can use the output of a derived source while
     // the alias is still unwritten. Normal parsing keeps the dialect rule.
     if (!source.alias && !(rowSource && nameCompletionProbe_) &&
+        context_.options.extension != SqlExtension::ClickHouse &&
         dialectParserTraits(context_.dialect).requiresDerivedTableAlias &&
         !(aliasAfterTransform && (pivotAhead() || unpivotAhead())))
       fail("derived tables require an alias in this supported subset");
@@ -369,6 +370,17 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
         fail("SAMPLE accepts a numeric literal or ratio, not an arithmetic expression");
       source.clickHouseSampling = std::move(sampling);
     }
+  }
+  if (!updateTarget && lexerDialectTraits(context_.dialect).isSparkSql && at("TABLESAMPLE") && at("(", 1)) {
+    take();
+    expect("(");
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) --depth;
+      take();
+    }
+    if (!source.alias) source.alias = relationAlias();
   }
   if (isDialectFamily(context_.dialect, DialectFamily::Postgres) && eat("TABLESAMPLE")) {
     const auto method = eat("SYSTEM") ? TableSamplingMethod::System : TableSamplingMethod::Bernoulli;
@@ -725,7 +737,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
             fail("GROUP BY ALL requires Oracle 26ai", DiagnosticCode::UnsupportedVersion);
           s.groupByAll = eat("ALL");
         } else {
-          s.groupByAll = (extension == SqlExtension::DuckDb || extension == SqlExtension::ClickHouse || fabric) && eat("ALL");
+          s.groupByAll = (extension == SqlExtension::DuckDb || extension == SqlExtension::ClickHouse || fabric || dialectParserTraits(context_.dialect).hasSnowflakeParserRules) && eat("ALL");
         }
         const bool pgGroupAll = !s.groupByAll && handlePostgresGroupingQuantifier(
             context_, s, tokens_, cursor_,
@@ -919,6 +931,56 @@ ExprId Parser::makeErrorExpr(SourceRange range) {
     cstRecorder_->recordSpan(cst::SyntaxKind::ErrorNode, range);
   }
   return node({ExprKind::Error, range, {}, {}, {}});
+}
+ExprId Parser::postgresKeywordFunction(QualifiedName name, std::size_t begin, std::string_view word) {
+  std::vector<ExprId> operands;
+  if (word == "NORMALIZE") {
+    operands.push_back(expression());
+    if (eat(",")) {
+      if (at("NFC") || at("NFD") || at("NFKC") || at("NFKD")) {
+        auto form = take();
+        operands.push_back(node({ExprKind::Name, form.range, {},
+                                 {{context_.ast.intern(asciiUpper(form.value)), false, form.range}}, {}}));
+      } else {
+        fail("NORMALIZE form must be NFC, NFD, NFKC or NFKD");
+      }
+    }
+    expect(")");
+    return node({ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(operands)});
+  }
+  if (word == "POSITION") {
+    operands.push_back(expression(precedence("IN") + 1));
+    expect("IN");
+    operands.push_back(expression());
+    expect(")");
+    return node({ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(operands)});
+  }
+  if (word == "JSON_ARRAYAGG" || word == "JSON_OBJECTAGG" || word == "JSON_OBJECT" || word == "JSON_ARRAY") {
+    if (word != "JSON_OBJECT" && word != "JSON_ARRAY") {
+      operands.push_back(expression());
+      if (word == "JSON_OBJECTAGG") {
+        if (!eat("VALUE")) expect(":");
+        operands.push_back(expression());
+      }
+    }
+    int depth = 0;
+    while (current().kind != TokenKind::End && !(depth == 0 && at(")"))) {
+      if (at("(")) ++depth;
+      else if (at(")") && depth > 0) --depth;
+      take();
+    }
+    expect(")");
+    return node({ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(operands)});
+  }
+  // OVERLAY(string PLACING replacement FROM start [FOR length])
+  operands.push_back(expression());
+  expect("PLACING");
+  operands.push_back(expression());
+  expect("FROM");
+  operands.push_back(expression());
+  if (eat("FOR")) operands.push_back(expression());
+  expect(")");
+  return node({ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(operands)});
 }
 bool Parser::expectRecoverable(std::string_view spelling) {
   if (eat(spelling))

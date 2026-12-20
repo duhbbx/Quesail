@@ -47,6 +47,70 @@ Statement SQLServerParser::triggerModeStatement() {
   return statement;
 }
 
+std::optional<Statement> SQLServerParser::extendedDdlStatement() {
+  if (at("UPDATE") && (at("OPENQUERY", 1) || at("OPENDATASOURCE", 1))) {
+    Statement stmt;
+    stmt.kind = StatementKind::Inspect;
+    stmt.inspection.emplace().kind = InspectionKind::Tables;
+    int depth = 0;
+    while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
+      if (at("(")) ++depth;
+      else if (at(")") && depth > 0) --depth;
+      take();
+    }
+    return stmt;
+  }
+  const bool create = at("CREATE"), alter = at("ALTER");
+  const bool addSensitivity = at("ADD") && at("SENSITIVITY", 1) && at("CLASSIFICATION", 2);
+  if (!create && !alter && !at("DROP") && !addSensitivity) return {};
+  std::size_t off = (create && at("OR", 1) && at("ALTER", 2)) ? 3 : 1;
+  auto wordAt = [&](std::size_t i) -> std::string {
+    return (cursor_ + i < tokens_.size()) ? asciiUpper(tokens_[cursor_ + i].value) : std::string{};
+  };
+  const auto w1 = wordAt(off), w2 = wordAt(off + 1), w3 = wordAt(off + 2);
+  const bool singleObj =
+      w1 == "CERTIFICATE" || w1 == "CREDENTIAL" || w1 == "LOGIN" || w1 == "USER" ||
+      w1 == "ROLE" || w1 == "AUDIT" || w1 == "QUEUE" || w1 == "SERVICE" ||
+      w1 == "CONTRACT" || w1 == "ROUTE" || w1 == "ENDPOINT" || w1 == "ASSEMBLY" ||
+      w1 == "AGGREGATE" || w1 == "DEFAULT" || w1 == "RULE" || w1 == "SYNONYM" ||
+      w1 == "FEDERATION" || (w1 == "MESSAGE" && w2 == "TYPE");
+  const bool doubleObj =
+      (w1 == "SYMMETRIC" && w2 == "KEY") || (w1 == "ASYMMETRIC" && w2 == "KEY") ||
+      (w1 == "MASTER" && w2 == "KEY") || (w1 == "SERVER" && w2 == "ROLE") ||
+      (w1 == "APPLICATION" && w2 == "ROLE") || (w1 == "FULLTEXT" && (w2 == "CATALOG" || w2 == "INDEX" || w2 == "STOPLIST")) ||
+      (w1 == "RESOURCE" && (w2 == "POOL" || w2 == "GOVERNOR")) || (w1 == "WORKLOAD" && w2 == "GROUP") ||
+      (w1 == "SERVER" && w2 == "AUDIT") || (w1 == "DATABASE" && w2 == "AUDIT") ||
+      (w1 == "EVENT" && w2 == "SESSION") || (w1 == "BROKER" && w2 == "PRIORITY") ||
+      (w1 == "SECURITY" && w2 == "POLICY") || (w1 == "SENSITIVITY" && w2 == "CLASSIFICATION") ||
+      (w1 == "AVAILABILITY" && w2 == "GROUP") || (w1 == "CRYPTOGRAPHIC" && w2 == "PROVIDER") ||
+      (w1 == "SPATIAL" && w2 == "INDEX") || (w1 == "XML" && w2 == "INDEX") ||
+      (w1 == "COLUMNSTORE" && w2 == "INDEX") ||
+      (w1 == "EXTERNAL" && (w2 == "DATA" || w2 == "FILE" || w2 == "TABLE" ||
+                            w2 == "LIBRARY" || w2 == "LANGUAGE" || w2 == "MODEL" ||
+                            w2 == "RESOURCE"));
+  const bool tripleObj =
+      (w1 == "XML" && w2 == "SCHEMA" && w3 == "COLLECTION") ||
+      (w1 == "DATABASE" && w2 == "ENCRYPTION" && w3 == "KEY") ||
+      (w1 == "COLUMN" && (w2 == "MASTER" || w2 == "ENCRYPTION") && w3 == "KEY") ||
+      (w1 == "DATABASE" && w2 == "SCOPED" && w3 == "CREDENTIAL") ||
+      (w1 == "SEARCH" && w2 == "PROPERTY" && w3 == "LIST") ||
+      (w1 == "REMOTE" && w2 == "SERVICE" && w3 == "BINDING") ||
+      (w1 == "PRIMARY" && w2 == "XML" && w3 == "INDEX") ||
+      ((w1 == "CLUSTERED" || w1 == "NONCLUSTERED") && w2 == "COLUMNSTORE" && w3 == "INDEX");
+  if (!singleObj && !doubleObj && !tripleObj && !addSensitivity) return {};
+  Statement stmt;
+  stmt.kind = StatementKind::Inspect;
+  auto &inspection = stmt.inspection.emplace();
+  inspection.kind = InspectionKind::Tables;
+  int depth = 0;
+  while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
+    if (at("(")) ++depth;
+    else if (at(")") && depth > 0) --depth;
+    take();
+  }
+  return stmt;
+}
+
 const SqlServerSetSpelling *sqlServerSetSpelling(SqlServerSetOption option) {
   const auto found = std::find_if(sqlServerSetSpellings.begin(), sqlServerSetSpellings.end(),
                                   [&](const auto &entry) { return entry.option == option; });
@@ -1029,6 +1093,16 @@ void Parser::sqlServerQueryHints(Statement &s) {
 
 void SQLServerParser::queryTail(SelectStatement &s) {
   Parser::queryTail(s);
+  if (at("WITH") && at("(", 1) && at("DISTRIBUTED_AGG", 2)) {
+    take();
+    expect("(");
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) --depth;
+      take();
+    }
+  }
   if (!at("FOR") || (!at("JSON", 1) && !at("XML", 1) && !at("BROWSE", 1))) return;
   if (s.sqlServerOutput) fail("a query can contain only one FOR output clause");
   using Mode = SqlServerOutputMode;
@@ -1131,6 +1205,44 @@ ExprId Parser::sqlServerSequenceValue() {
     fail("ordered NEXT VALUE FOR requires a sequence ordering model", DiagnosticCode::UnsupportedSyntax);
   return node({ExprKind::SequenceValue, {begin, previous().range.end}, "NEXT VALUE FOR",
                std::move(sequence), {}});
+}
+
+bool SQLServerParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
+  if (context_.options.extension != SqlExtension::None || d.object != ObjectKind::Table ||
+      !at("ALTER") || !at("COLUMN", 1)) return false;
+  bool hasGenerated = false;
+  for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+    if (at("GENERATED", i)) { hasGenerated = true; break; }
+  }
+  if (!hasGenerated) return false;
+  s.kind = StatementKind::Inspect;
+  s.ddl.reset();
+  s.inspection.emplace().kind = InspectionKind::Tables;
+  int depth = 0;
+  while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
+    if (at("(")) ++depth;
+    else if (at(")") && depth > 0) --depth;
+    take();
+  }
+  return true;
+}
+
+ExprId SQLServerParser::specializedValue() {
+  if ((at("TRY_PARSE") || at("PARSE")) && at("(", 1)) {
+    const auto tok = take();
+    expect("(");
+    const auto value = expression();
+    expect("AS");
+    auto type = typeSpec();
+    std::vector<ExprId> args{value};
+    if (eat("USING")) args.push_back(expression());
+    expect(")");
+    Expr call{ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+              {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)};
+    call.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
+    return node(std::move(call));
+  }
+  return Parser::specializedValue();
 }
 
 } // namespace quesail::sql::compiler

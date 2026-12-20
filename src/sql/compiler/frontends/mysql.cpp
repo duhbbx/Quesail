@@ -84,6 +84,7 @@ std::optional<Statement> MySQLParser::dialectStatement() {
     return olapNamespaceStatement();
   }
   if (context_.dialect != Dialect::MySQL || context_.options.extension != SqlExtension::None) return {};
+  if (auto ext = extendedMySqlStatement()) return ext;
   if (auto clone = parseMySqlCloneStatement(context_, tokens_, cursor_)) {
     if (clone->error) {
       context_.report(clone->error->code, clone->error->range, clone->error->message);
@@ -1528,22 +1529,18 @@ Statement MySQLParser::triggerStatement() {
   return result;
 }
 std::pair<std::string, int> MySQLParser::binaryOperator() const {
-  if (at("REGEXP") || at("RLIKE"))
-    return {"REGEXP",Parser::precedence("LIKE")};
-  if (at("XOR"))
-    return {"XOR",15};
-  if (at("&&"))
-    return {"AND", 20};
-  if (at("||"))
-    return context_.options.mysqlPipesAsConcat
-               ? std::make_pair(std::string("CONCAT"), 100)
-               : std::make_pair(std::string("OR"), 10);
-  if (at("<=>"))
-    return {"NULL_SAFE_EQUAL", 50};
-  if (at("%") || at("MOD"))
-    return {"%", 90};
-  if (at("DIV"))
-    return {"DIV", 90};
+  if (at("REGEXP") || at("RLIKE")) return {"REGEXP", Parser::precedence("LIKE")};
+  if (at("XOR")) return {"XOR", 15};
+  if (at("&&")) return {"AND", 20};
+  if (at("||")) return context_.options.mysqlPipesAsConcat ? std::make_pair(std::string("CONCAT"), 100) : std::make_pair(std::string("OR"), 10);
+  if (at("<=>")) return {"NULL_SAFE_EQUAL", 50};
+  if (at("%") || at("MOD")) return {"%", 90};
+  if (at("DIV")) return {"DIV", 90};
+  if (at("|")) return {"|", 55};
+  if (at("&")) return {"&", 65};
+  if (at("^")) return {"^", 60};
+  if (at("<<")) return {"<<", 75};
+  if (at(">>")) return {">>", 75};
   return Parser::binaryOperator();
 }
 int MySQLParser::precedence(std::string_view op) const {

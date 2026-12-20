@@ -1091,12 +1091,15 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
       }
       if (e.name.size() == 1 && bindRow()) return;
     }
-    if (local || iterand)
-      return;
+    if (local || iterand) return;
     if (bindSequence()) return;
+    if (c.options.extension == SqlExtension::ClickHouse && e.name.size() == 1 &&
+        std::any_of(frames.rbegin(), frames.rend(), [&](const Frame &f) {
+          return std::any_of(f.query->projections.begin(), f.query->projections.end(),
+              [&](const auto &p) { return !p.alias.empty() && columnEquals(p.alias, e.name.front()); });
+        })) { e.type = ValueType::Unknown; return; }
     if (e.extraOrEmpty().localRecord && e.extraOrEmpty().localRecord->complete) {
-      c.report(DiagnosticCode::UnknownColumn, e.origin,
-               "field not found in procedural record: " + e.name.back());
+      c.report(DiagnosticCode::UnknownColumn, e.origin, "field not found in procedural record: " + e.name.back());
       return;
     }
     if (sqliteQualifierFound) {
@@ -1110,15 +1113,12 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
       auto token = std::lower_bound(c.tokens.begin(), c.tokens.end(), range.begin,
           [](const Token &t, std::size_t offset) { return t.range.begin < offset; });
       while (token != c.tokens.end() && token->range.end <= range.end &&
-             (token->kind == TokenKind::Comment ||
-              (token->kind == TokenKind::Symbol && token->value == "("))) ++token;
+             (token->kind == TokenKind::Comment || (token->kind == TokenKind::Symbol && token->value == "("))) ++token;
       if (token != c.tokens.end() && token->range.end <= range.end &&
-          (token->kind == TokenKind::Identifier || token->kind == TokenKind::Word))
-        range = token->range;
+          (token->kind == TokenKind::Identifier || token->kind == TokenKind::Word)) range = token->range;
     }
-    c.report(DiagnosticCode::UnknownColumn, range,
-             qualified ? "unknown or out-of-scope table qualifier"
-                       : "column not found: " + e.name.back());
+    if (qualified && dialectSemanticTraits(c.dialect).isSparkSql && std::any_of(frames.rbegin(), frames.rend(), [&](const Frame &f) { return std::any_of(f.visible.begin(), f.visible.end(), [&](auto idx) { const auto &t = f.query->tables[idx]; return !t.definition || !t.definition->complete || std::any_of(t.definition->columns.begin(), t.definition->columns.end(), [&](const auto &col) { return columnEquals(col.name, e.name.front()); }); }); })) { e.type = ValueType::Unknown; return; }
+    c.report(DiagnosticCode::UnknownColumn, range, qualified ? "unknown or out-of-scope table qualifier" : "column not found: " + e.name.back());
   }
 
 auto Lowering::namedActualsMatch(const RoutineDefinition &routine,

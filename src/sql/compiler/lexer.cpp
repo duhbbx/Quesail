@@ -300,7 +300,7 @@ public:
         continue;
       }
       if (s.compare(i, 2, "/*") == 0) {
-        if (!opaqueComments && !sqlAnywhere && !polarDbHintAt(c, start) && i + 2 < s.size() &&
+        if (!opaqueComments && !sqlAnywhere && !polarDbHintAt(c, start) && !(c.options.extension == SqlExtension::OpenGauss && i + 2 < s.size() && s[i + 2] == '+') && i + 2 < s.size() &&
             (s[i + 2] == '!' || s[i + 2] == '+' ||
              (s[i + 2] == 'M' && i + 3 < s.size() && s[i + 3] == '!'))) {
           c.report(
@@ -638,6 +638,7 @@ public:
         emit(TokenKind::Symbol, start);
         continue;
       }
+      if (mysql && s[i] == '\\' && i + 1 < s.size() && s[i + 1] == 'N') { i += 2; emit(TokenKind::Word, start, "NULL"); continue; }
       if (s[i] == '?' && lex.supportsQuestionParam) {
         ++i;
         if (sqlite)
@@ -933,11 +934,10 @@ public:
         emit(TokenKind::Symbol, start);
         continue;
       }
-      if (pg && c.options.extension == SqlExtension::CockroachDb && s.compare(i, 3, ":::") == 0) {
-        i += 3;
-        emit(TokenKind::Symbol, start);
-        continue;
-      }
+      if (pg && c.options.extension == SqlExtension::CockroachDb && s.compare(i, 3, ":::") == 0) { i += 3; emit(TokenKind::Symbol, start); continue; }
+      if (c.options.extension == SqlExtension::OpenGauss && s.compare(i, 3, "<&>") == 0) { i += 3; emit(TokenKind::Symbol, start); continue; }
+      if ((c.options.extension == SqlExtension::ClickHouse || spark) && s.compare(i, 2, "==") == 0) { i += 2; emit(TokenKind::Symbol, start); continue; }
+      if ((mysql || c.options.extension == SqlExtension::OpenGauss) && (s.compare(i, 2, "<<") == 0 || s.compare(i, 2, ">>") == 0)) { i += 2; emit(TokenKind::Symbol, start); continue; }
       for (auto op : {"<=>", "::", "<=", ">=", "<>", "!=", "||", "&&", ":="}) {
         if (s.compare(i, std::char_traits<char>::length(op), op) == 0) {
           i += std::char_traits<char>::length(op);
@@ -946,15 +946,14 @@ public:
           break;
         }
       }
-      if (combined)
-        continue;
+      if (combined) continue;
       if (((cql || couchbase) && std::string_view("{}[]").find(s[i]) != std::string_view::npos) ||
           ((cubrid || crate || drill || c.options.extension == SqlExtension::ClickHouse ||
-            (pg && c.options.extension == SqlExtension::CockroachDb)) &&
+            c.options.extension == SqlExtension::DuckDb || (pg && c.options.extension == SqlExtension::CockroachDb)) &&
            (s[i] == '{' || s[i] == '}')) ||
           (couchbase && s[i] == '^') || (lex.supportsAtSymbolToken && s[i] == '@') || (lex.isAccess && s[i] == '&') ||
           (isInterSystemsSql(c.dialect) && s[i] == '[') || (lex.supportsBracketOperatorTokens &&
-          (s[i] == '[' || s[i] == ']')) ||
+          (s[i] == '[' || s[i] == ']')) || (mysql && std::string_view("|&^~").find(s[i]) != std::string_view::npos) ||
           std::string_view("+-*/%=<>!(),.;:").find(s[i]) !=
               std::string_view::npos) {
         ++i;

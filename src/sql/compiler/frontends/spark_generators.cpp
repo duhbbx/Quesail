@@ -47,6 +47,7 @@ SqlType commonSparkMember(const std::vector<SqlType> &arguments, std::size_t fir
 } // namespace
 
 bool SparkSqlParser::dialectRowSourceAhead() const {
+  if (at("VALUES") && at("(", 1)) return true;
   const auto extension = context_.options.extension;
   if (extension != SqlExtension::None && extension != SqlExtension::DatabricksSql) return false;
   std::size_t ahead = at("LATERAL") ? 1 : 0;
@@ -120,6 +121,22 @@ std::shared_ptr<BasicSparkGenerator<QualifiedName>> SparkSqlParser::readGenerato
 
 TableSource SparkSqlParser::dialectRowSource() {
   TableSource source;
+  if (at("VALUES") && at("(", 1)) {
+    Statement values;
+    source.range.begin = values.range.begin = current().range.begin;
+    valueRows(values);
+    values.range.end = previous().range.end;
+    source.query = storeQuery(std::move(values));
+    source.alias = alias(true);
+    if (source.alias && eat("(")) {
+      do {
+        source.columnAliases.push_back(namePart(true));
+      } while (eat(","));
+      expect(")");
+    }
+    source.range.end = previous().range.end;
+    return source;
+  }
   const auto begin = current().range.begin;
   source.sourceLateralKeyword = eat("LATERAL");
   source.sparkGenerator = readGenerator(SparkGeneratorSite::TableReference, begin);

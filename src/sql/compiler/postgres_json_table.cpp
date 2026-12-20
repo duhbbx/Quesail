@@ -44,6 +44,17 @@ TableSource Parser::postgresJsonTableSource() {
   }
   std::size_t count = 0;
   syntax->columns = postgresJsonTableColumns(count);
+  if (eat("PLAN")) {
+    eat("DEFAULT");
+    if (eat("(")) {
+      int depth = 1;
+      while (depth > 0 && current().kind != TokenKind::End) {
+        if (at("(")) ++depth;
+        else if (at(")")) --depth;
+        take();
+      }
+    }
+  }
   notePostgresJson(Site::Clauses, {"ERROR ON ERROR", "EMPTY ARRAY ON ERROR"});
   if (postgresJsonBehaviorAhead()) {
     syntax->onError = postgresJsonBehavior();

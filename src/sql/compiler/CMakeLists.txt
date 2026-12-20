@@ -7,7 +7,7 @@ find_package(Threads REQUIRED)
 add_library(quesail_sql_syntax ${_quesail_sql_frontend_type}
     time_zone_expression.cpp temporal.cpp qualified_interval.cpp dameng_temporal.cpp mysql_temporal.cpp oracle_calendar.cpp
     postgres_calendar.cpp sqlserver_constructors.cpp sqlserver_temporal.cpp firebird_temporal.cpp types.cpp inspection.cpp
-    table_lock.cpp oracle_flashback.cpp oracle_session.cpp oracle_routine_alter.cpp oracle_constraint_alter.cpp oracle_synonym.cpp
+    table_lock.cpp oracle_flashback.cpp oracle_session.cpp mysql_session.cpp oracle_routine_alter.cpp oracle_constraint_alter.cpp oracle_synonym.cpp
     oracle_database_link.cpp tidb_snapshot.cpp tidb_explain.cpp mysql_handler.cpp row_policy.cpp postgres_explain.cpp
     postgres_cursor.cpp sqlserver_cursor.cpp sqlserver_bulk_insert.cpp sqlserver_local_table.cpp sqlserver_alter_index.cpp oracle_multi_insert.cpp
     transaction.cpp prepared.cpp postgres_prepared.cpp sql_literal.cpp json_table.cpp sqlite_json_rows.cpp
@@ -17,7 +17,7 @@ add_library(quesail_sql_syntax ${_quesail_sql_frontend_type}
     index_hints.cpp postgres_cte.cpp joins.cpp query_extensions.cpp spark_literals.cpp postgres_generated.cpp
     db2_path.cpp sql_trim.cpp mariadb_sequences.cpp trivia.cpp cst_syntax_tree.cpp cst_green_cache.cpp
     cst_typed_nodes.cpp cst_syntax_map.cpp cst_parser_events.cpp cst_incremental_block.cpp cst_green_arena.cpp frontends/registry.cpp frontends/mysql.cpp frontends/mysql_corpus_extensions.cpp frontends/clickhouse.cpp
-    frontends/postgresql.cpp frontends/postgres_corpus_extensions.cpp frontends/postgres_graph_table.cpp frontends/oracle.cpp frontends/oracle_corpus_extensions.cpp frontends/sqlite.cpp frontends/sqlserver.cpp frontends/h2.cpp frontends/db2.cpp
+    frontends/postgresql.cpp frontends/postgres_extended_ddl.cpp frontends/postgres_corpus_extensions.cpp frontends/postgres_graph_table.cpp frontends/oracle.cpp frontends/oracle_corpus_extensions.cpp frontends/sqlite.cpp frontends/sqlserver.cpp frontends/h2.cpp frontends/db2.cpp
     frontends/db2i.cpp db2i_semantic.cpp db2i_label.cpp frontends/db2z.cpp frontends/db2z_tablespace.cpp frontends/db2z_table.cpp
     db2z_storage.cpp db2z_tablespace.cpp frontends/firebird.cpp frontends/dameng.cpp frontends/trino.cpp frontends/trino_ddl.cpp
     frontends/warehouse.cpp frontends/spark_generators.cpp frontends/cloud.cpp frontends/snowflake_dynamic.cpp frontends/spanner.cpp frontends/lakehouse.cpp
@@ -245,6 +245,41 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
     set_target_properties(quesail-sql-corpus PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
     add_test(NAME quesail-sql-corpus COMMAND quesail-sql-corpus "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/samples")
     set_tests_properties(quesail-sql-corpus PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-lab-wave1 "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/sql_lab_wave1_test.cpp")
+    target_link_libraries(quesail-sql-lab-wave1 PRIVATE quesail_sql_ide Threads::Threads)
+    set_target_properties(quesail-sql-lab-wave1 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-lab-wave1 COMMAND quesail-sql-lab-wave1)
+    set_tests_properties(quesail-sql-lab-wave1 PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-lab-wave2 "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/sql_lab_wave2_test.cpp")
+    target_link_libraries(quesail-sql-lab-wave2 PRIVATE quesail_sql_ide Threads::Threads)
+    set_target_properties(quesail-sql-lab-wave2 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-lab-wave2 COMMAND quesail-sql-lab-wave2)
+    set_tests_properties(quesail-sql-lab-wave2 PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-lab-wave3 "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/sql_lab_wave3_test.cpp")
+    target_link_libraries(quesail-sql-lab-wave3 PRIVATE quesail_sql_ide Threads::Threads)
+    set_target_properties(quesail-sql-lab-wave3 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-lab-wave3 COMMAND quesail-sql-lab-wave3)
+    set_tests_properties(quesail-sql-lab-wave3 PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-lab-wave4 "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/sql_lab_wave4_test.cpp")
+    target_link_libraries(quesail-sql-lab-wave4 PRIVATE quesail_sql_ide Threads::Threads)
+    set_target_properties(quesail-sql-lab-wave4 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-lab-wave4 COMMAND quesail-sql-lab-wave4)
+    set_tests_properties(quesail-sql-lab-wave4 PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-lab-wave5 "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/sql_lab_wave5_test.cpp")
+    target_link_libraries(quesail-sql-lab-wave5 PRIVATE quesail_sql_ide Threads::Threads)
+    set_target_properties(quesail-sql-lab-wave5 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-lab-wave5 COMMAND quesail-sql-lab-wave5)
+    set_tests_properties(quesail-sql-lab-wave5 PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-lab-wave6 "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/sql_lab_wave6_test.cpp")
+    target_link_libraries(quesail-sql-lab-wave6 PRIVATE quesail_sql_ide Threads::Threads)
+    set_target_properties(quesail-sql-lab-wave6 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-lab-wave6 COMMAND quesail-sql-lab-wave6)
+    set_tests_properties(quesail-sql-lab-wave6 PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-lab-wave7 "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/sql_lab_wave7_test.cpp")
+    target_link_libraries(quesail-sql-lab-wave7 PRIVATE quesail_sql_ide Threads::Threads)
+    set_target_properties(quesail-sql-lab-wave7 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-lab-wave7 COMMAND quesail-sql-lab-wave7)
+    set_tests_properties(quesail-sql-lab-wave7 PROPERTIES TIMEOUT 30 LABELS "sql;unit")
     add_executable(quesail-sql-corpus-probes "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/corpus_probes_test.cpp")
     target_link_libraries(quesail-sql-corpus-probes PRIVATE quesail_sql_ide Threads::Threads)
     set_target_properties(quesail-sql-corpus-probes PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)

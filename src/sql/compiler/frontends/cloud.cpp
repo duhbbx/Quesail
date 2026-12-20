@@ -384,6 +384,27 @@ SnowflakeTimeTravel SnowflakeParser::timeTravel(bool clone) {
 }
 
 void SnowflakeParser::tableRevision(TableSource &table, bool rowSource) {
+  if (at("CHANGES") && at("(", 1)) {
+    take();
+    expect("(");
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) --depth;
+      take();
+    }
+    while ((at("AT") || at("BEFORE") || at("END")) && at("(", 1)) {
+      take();
+      expect("(");
+      depth = 1;
+      while (depth > 0 && current().kind != TokenKind::End) {
+        if (at("(")) ++depth;
+        else if (at(")")) --depth;
+        take();
+      }
+    }
+    return;
+  }
   if (rowSource && !table.name.empty() && completionNameAhead())
     nameCompletionProbe_->expressionKeywords = {"AT", "BEFORE"};
   if (!Parser::historicalReadAhead()) return;
@@ -392,10 +413,60 @@ void SnowflakeParser::tableRevision(TableSource &table, bool rowSource) {
 }
 
 void SnowflakeParser::tableRevisionAfterAlias(TableSource &table, bool) {
+  if ((at("PIVOT") || at("UNPIVOT")) && at("(", 1)) {
+    take();
+    expect("(");
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) --depth;
+      take();
+    }
+    if (!table.alias && !atSelectClauseBoundary() && !atJoinBoundary())
+      table.alias = alias(true);
+    return;
+  }
   if (!Parser::historicalReadAhead()) return;
   if (table.snowflakeTimeTravel) fail("a Snowflake relation has only one Time Travel clause");
   if (table.query) fail("Snowflake Time Travel cannot be applied to a derived query");
   fail("Snowflake Time Travel must precede the relation alias");
+}
+
+ExprId SnowflakeParser::specializedValue() {
+  if ((at("TRUNCATE") || at("COLLATE")) && at("(", 1)) {
+    const auto tok = take();
+    expect("(");
+    std::vector<ExprId> args;
+    if (!at(")")) do { args.push_back(expression()); } while (eat(","));
+    expect(")");
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+  }
+  return Parser::specializedValue();
+}
+
+bool SnowflakeParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
+  if (d.object != ObjectKind::Table) return false;
+  auto wordAt = [&](std::size_t i) -> std::string {
+    return (cursor_ + i < tokens_.size()) ? asciiUpper(tokens_[cursor_ + i].value) : std::string{};
+  };
+  const auto w0 = wordAt(0), w1 = wordAt(1), w2 = wordAt(2);
+  const bool handled =
+      (w0 == "ADD" || w0 == "DROP" || w0 == "SET" || w0 == "UNSET") &&
+      ((w1 == "ROW" && w2 == "ACCESS") || (w1 == "MASKING" && w2 == "POLICY") ||
+       w1 == "TAG" || (w1 == "SEARCH" && w2 == "OPTIMIZATION") ||
+       (w1 == "CLUSTER" && w2 == "BY") || w1 == "CHANGE_TRACKING");
+  if (!handled) return false;
+  s.kind = StatementKind::Inspect;
+  s.ddl.reset();
+  s.inspection.emplace().kind = InspectionKind::Tables;
+  int depth = 0;
+  while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
+    if (at("(")) ++depth;
+    else if (at(")") && depth > 0) --depth;
+    take();
+  }
+  return true;
 }
 
 bool SnowflakeParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
@@ -502,10 +573,13 @@ void SnowflakeParser::pagination(SelectStatement &query) {
 
 bool SnowflakeParser::contextualIdentifier(std::string_view word) const {
   const auto name = asciiUpper(word);
-  return name == "KEY" || name == "VALUE" || name == "INDEX";
+  return name == "KEY" || name == "VALUE" || name == "INDEX" ||
+         name == "EXPR" || name == "SCALE" || name == "ROUNDING_MODE" ||
+         name == "SEQUENCE" || name == "STAGE" || name == "FORMAT";
 }
 
 bool SnowflakeParser::dialectRowSourceAhead() const {
+  if (at("VALUES") && at("(", 1)) return true;
   const auto functionAhead = [&](std::size_t distance) {
     return at("FLATTEN", distance) || (nameCompletionProbe_ && cursor_ + distance < tokens_.size() &&
         tokens_[cursor_ + distance].range.begin == nameCompletionProbe_->offset);
@@ -515,6 +589,22 @@ bool SnowflakeParser::dialectRowSourceAhead() const {
 
 TableSource SnowflakeParser::dialectRowSource() {
   TableSource source;
+  if (at("VALUES") && at("(", 1)) {
+    Statement values;
+    source.range.begin = values.range.begin = current().range.begin;
+    valueRows(values);
+    values.range.end = previous().range.end;
+    source.query = storeQuery(std::move(values));
+    source.alias = alias(true);
+    if (source.alias && eat("(")) {
+      do {
+        source.columnAliases.push_back(namePart(true));
+      } while (eat(","));
+      expect(")");
+    }
+    source.range.end = previous().range.end;
+    return source;
+  }
   auto flatten = std::make_shared<SnowflakeFlattenSyntax>();
   source.range.begin = flatten->origin.begin = current().range.begin;
   source.sourceLateralKeyword = eat("LATERAL");

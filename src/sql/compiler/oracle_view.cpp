@@ -65,12 +65,16 @@ void Parser::oracleViewHeader(DdlSyntax &ddl) {
   offerOracleViewKeywords({"FORCE VIEW", "NOFORCE VIEW"});
   if (context_.options.oracleAtLeast(11)) offerOracleViewKeywords({"EDITIONING VIEW"});
   if (context_.options.oracleAtLeast(12)) offerOracleViewKeywords({"EDITIONABLE VIEW", "NONEDITIONABLE VIEW"});
-  if (!at("FORCE") && !at("NOFORCE") && !at("EDITIONING") &&
+  if (!at("FORCE") && !at("NOFORCE") && !(at("NO") && at("FORCE", 1)) && !at("EDITIONING") &&
       !at("EDITIONABLE") && !at("NONEDITIONABLE")) return;
   auto view = std::make_shared<OracleViewSyntax>();
   view->origin.begin = current().range.begin;
   if (eat("FORCE")) view->force = true;
   else if (eat("NOFORCE")) view->force = false;
+  else if (eat("NO")) {
+    expect("FORCE");
+    view->force = false;
+  }
   if (view->force) {
     offerOracleViewKeywords({"VIEW"});
     if (context_.options.oracleAtLeast(11)) offerOracleViewKeywords({"EDITIONING VIEW"});

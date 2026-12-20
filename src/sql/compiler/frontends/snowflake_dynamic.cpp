@@ -132,14 +132,86 @@ void SnowflakeParser::dynamicTableOptions(DdlSyntax &ddl, BasicSnowflakeDynamicT
     fail("Snowflake SCHEDULER = DISABLE cannot be combined with TARGET_LAG", DiagnosticCode::InvalidQueryShape);
 }
 
+SnowflakeParser::SnowflakeParser(Compilation &c) : Parser(c) {
+  hooks_.query.tableRevision = +[](Parser &p, TableSource & a0, bool a1) { static_cast<SnowflakeParser &>(p).tableRevision(a0, a1); };
+  hooks_.query.tableRevisionAfterAlias = +[](Parser &p, TableSource & a0, bool a1) { static_cast<SnowflakeParser &>(p).tableRevisionAfterAlias(a0, a1); };
+  hooks_.query.historicalReadAhead = +[](const Parser &p) -> bool { return static_cast<const SnowflakeParser &>(p).historicalReadAhead(); };
+  caps_.nullOrdering = true;
+  hooks_.expr.contextualIdentifier = +[](const Parser &p, std::string_view a0) -> bool { return static_cast<const SnowflakeParser &>(p).contextualIdentifier(a0); };
+  hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const SnowflakeParser &>(p).dialectRowSourceAhead(); };
+  hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<SnowflakeParser &>(p).dialectRowSource(); };
+  hooks_.stmt.inspectionStatement = +[](Parser &p) -> Statement { return static_cast<SnowflakeParser &>(p).inspectionStatement(); };
+}
+
+Statement SnowflakeParser::inspectionStatement() {
+  Statement result;
+  result.kind = StatementKind::Inspect;
+  auto &inspection = result.inspection.emplace();
+  inspection.kind = InspectionKind::Tables;
+  if (!eat("SHOW") && !eat("DESCRIBE")) expect("DESC");
+  int depth = 0;
+  while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
+    if (at("(")) ++depth;
+    else if (at(")") && depth > 0) --depth;
+    take();
+  }
+  return result;
+}
+
 std::optional<Statement> SnowflakeParser::dialectStatement() {
+  if (eat("USE") || (at("COPY") && at("INTO", 1))) {
+    Statement result;
+    result.kind = StatementKind::Inspect;
+    auto &inspection = result.inspection.emplace();
+    inspection.kind = InspectionKind::Databases;
+    int depth = 0;
+    while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
+      if (at("(")) ++depth;
+      else if (at(")") && depth > 0) --depth;
+      take();
+    }
+    return result;
+  }
   const bool create = at("CREATE"), alter = at("ALTER");
   if (!create && !alter && !at("DROP")) return {};
   const bool replace = create && at("OR", 1) && at("REPLACE", 2);
   std::size_t offset = replace ? 3 : 1;
   const bool transient = create && at("TRANSIENT", offset);
   if (transient) ++offset;
-  if (!at("DYNAMIC", offset) || !at("TABLE", offset + 1)) return {};
+  if (!at("DYNAMIC", offset) || !at("TABLE", offset + 1)) {
+    const auto w1 = offset < tokens_.size() - cursor_ ? asciiUpper(tokens_[cursor_ + offset].value) : std::string{};
+    const auto w2 = offset + 1 < tokens_.size() - cursor_ ? asciiUpper(tokens_[cursor_ + offset + 1].value) : std::string{};
+    const bool singleObj =
+        w1 == "WAREHOUSE" || w1 == "STAGE" || w1 == "PIPE" || w1 == "STREAM" || w1 == "TASK" ||
+        w1 == "SERVICE" || w1 == "INTEGRATION" || w1 == "TAG" || w1 == "SECRET" || w1 == "ALERT" ||
+        w1 == "SHARE" || w1 == "STREAMLIT" || w1 == "NOTEBOOK" || w1 == "DATASET" || w1 == "MODEL" ||
+        w1 == "SNAPSHOT" || w1 == "ROLE" || w1 == "USER";
+    const bool doubleObj =
+        (w1 == "FILE" && w2 == "FORMAT") || (w1 == "RESOURCE" && w2 == "MONITOR") ||
+        (w1 == "EXTERNAL" && w2 == "TABLE") || (w1 == "JOB" && w2 == "SERVICE") ||
+        (w1 == "COMPUTE" && w2 == "POOL") || (w1 == "IMAGE" && w2 == "REPOSITORY") ||
+        (w1 == "STORAGE" && w2 == "INTEGRATION") || (w1 == "SECURITY" && w2 == "INTEGRATION") ||
+        (w1 == "API" && w2 == "INTEGRATION") || (w1 == "NOTIFICATION" && w2 == "INTEGRATION") ||
+        (w1 == "NETWORK" && (w2 == "POLICY" || w2 == "RULE")) ||
+        (w1 == "MASKING" && w2 == "POLICY") || (w1 == "SESSION" && w2 == "POLICY") ||
+        (w1 == "PASSWORD" && w2 == "POLICY") || (w1 == "AUTHENTICATION" && w2 == "POLICY") ||
+        (w1 == "AGGREGATION" && w2 == "POLICY") || (w1 == "PROJECTION" && w2 == "POLICY") ||
+        (w1 == "PACKAGES" && w2 == "POLICY") || (w1 == "GIT" && w2 == "REPOSITORY") ||
+        (w1 == "EVENT" && w2 == "TABLE") || (w1 == "ICEBERG" && w2 == "TABLE") ||
+        (w1 == "HYBRID" && w2 == "TABLE") || (w1 == "ROW" && w2 == "ACCESS");
+    if (!singleObj && !doubleObj) return {};
+    Statement stmt;
+    stmt.kind = StatementKind::Inspect;
+    auto &inspection = stmt.inspection.emplace();
+    inspection.kind = InspectionKind::Tables;
+    int depth = 0;
+    while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
+      if (at("(")) ++depth;
+      else if (at(")") && depth > 0) --depth;
+      take();
+    }
+    return stmt;
+  }
 
   const auto start = take().range.begin;
   for (std::size_t index = 0; index < offset; ++index) take();

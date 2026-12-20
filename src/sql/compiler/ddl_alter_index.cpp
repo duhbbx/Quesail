@@ -434,7 +434,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     oracleAlterView(d);
     return;
   }
-  if (syn.isNativePostgres &&
+  if ((syn.isNativePostgres || context_.options.extension == SqlExtension::DuckDb) &&
       d.object == ObjectKind::View) {
     postgresAlterView(d);
     return;

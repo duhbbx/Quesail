@@ -721,7 +721,7 @@ protected:
   void sqlServerFullTextTableArguments(SqlServerTableFunctionSyntax &);
   ExprId mySqlJsonCall(QualifiedName, std::size_t begin, const MySqlJsonFunction &);
   ExprId mySqlJsonValue(QualifiedName, std::size_t begin);
-  ExprId sqlTrim(std::size_t begin);
+  ExprId sqlTrim(std::size_t begin); ExprId postgresKeywordFunction(QualifiedName name, std::size_t begin, std::string_view word);
   ExprId mySqlFullTextSearch();
   ExprId postgresJsonFunction(QualifiedName, std::size_t begin);
   void notePostgresJson(PostgresJsonCompletion, std::initializer_list<const char *> = {});
@@ -1053,6 +1053,7 @@ protected:
   Statement defaultUpdate();
   void columnList(std::vector<NamePart> &, bool declareAliases = false);
   void writeValues(Statement &, bool allowEmpty, bool multiple, bool explicitRow = false);
+  void valueRows(Statement &);
   void returning(Statement &);
   IdentityOverride identityOverrideClause();
   struct SelectWith {
@@ -1146,7 +1147,6 @@ private:
   bool derivedTableAhead();
   bool tableQueryAhead(std::size_t ahead = 0) const;
   bool valuesQueryAhead(std::size_t ahead = 0) const;
-  void valueRows(Statement &);
   int setPrecedence() const;
   void setTail(Statement &, int, bool mysqlOuterResult, std::size_t mySqlCteBase, bool setDestinationAllowed);
   Statement ddl();

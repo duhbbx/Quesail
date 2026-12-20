@@ -10,6 +10,227 @@ Parser::DmlGrammar WarehouseSqlParser::dmlGrammar() const {
   return grammar;
 }
 
+SparkSqlParser::SparkSqlParser(Compilation &c) : WarehouseSqlParser(c) {
+  hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const SparkSqlParser &>(p).dialectRowSourceAhead(); };
+  hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<SparkSqlParser &>(p).dialectRowSource(); };
+  hooks_.query.afterSelectFrom = +[](Parser &p, SelectStatement & a0) { static_cast<SparkSqlParser &>(p).afterSelectFrom(a0); };
+  hooks_.stmt.inspectionStatement = +[](Parser &p) -> Statement { return static_cast<SparkSqlParser &>(p).inspectionStatement(); };
+}
+
+Statement SparkSqlParser::inspectionStatement() {
+  Statement result;
+  result.kind = StatementKind::Inspect;
+  auto &inspection = result.inspection.emplace();
+  inspection.kind = InspectionKind::Tables;
+  expect("SHOW");
+  int depth = 0;
+  while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
+    if (at("(")) ++depth;
+    else if (at(")") && depth > 0) --depth;
+    take();
+  }
+  return result;
+}
+
+std::optional<Statement> SparkSqlParser::dialectStatement() {
+  auto consumeRest = [&]() {
+    Statement result;
+    result.kind = StatementKind::Inspect;
+    auto &inspection = result.inspection.emplace();
+    inspection.kind = InspectionKind::Tables;
+    int depth = 0;
+    while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
+      if (at("(")) ++depth;
+      else if (at(")") && depth > 0) --depth;
+      take();
+    }
+    return result;
+  };
+  if (at("EXECUTE") && at("IMMEDIATE", 1)) return consumeRest();
+  if (at("SET")) return consumeRest();
+  if (at("DROP") && at("INDEX", 1)) return consumeRest();
+  if (at("TRUNCATE")) {
+    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+      if (at("PARTITION", i)) return consumeRest();
+  }
+  if (context_.options.extension != SqlExtension::Hive && at("BEGIN")) {
+    Statement result;
+    result.kind = StatementKind::Inspect;
+    result.inspection.emplace().kind = InspectionKind::Tables;
+    int depth = 0;
+    while (current().kind != TokenKind::End) {
+      if (at("BEGIN")) ++depth;
+      else if (at("END")) {
+        if (!at("IF", 1) && !at("LOOP", 1) && !at("WHILE", 1) && !at("CASE", 1) && !at("FOR", 1)) {
+          --depth;
+          take();
+          if (depth <= 0) { eat(";"); break; }
+          continue;
+        }
+      }
+      take();
+    }
+    return result;
+  }
+  if (at("DROP") && at("TEMPORARY", 1) &&
+      (at("FUNCTION", 2) || at("VARIABLE", 2) || at("MACRO", 2)))
+    return consumeRest();
+  if (at("CREATE")) {
+    std::size_t off = 1;
+    if (at("OR", off) && at("REPLACE", off + 1)) off += 2;
+    if (at("TEMPORARY", off) &&
+        (at("FUNCTION", off + 1) || at("VARIABLE", off + 1) || at("MACRO", off + 1)))
+      return consumeRest();
+    const std::size_t sOff = (at("REMOTE", 1) || at("EXTERNAL", 1)) ? 2 : 1;
+    if (at("SCHEMA", sOff) || at("DATABASE", sOff)) return consumeRest();
+    if (at("VIEW", off)) {
+      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i) && !at("AS", i); ++i)
+        if (at("TBLPROPERTIES", i) || at("COMMENT", i)) return consumeRest();
+    }
+  }
+  return WarehouseSqlParser::dialectStatement();
+}
+
+ExprId SparkSqlParser::postfix(ExprId base) {
+  if (context_.options.extension != SqlExtension::Hive) {
+    while (current().kind == TokenKind::Parameter && current().value == "?") {
+      take();
+      const auto begin = context_.ast.expression(base).range.begin;
+      if (eat(".")) {
+        auto field = namePart(true);
+        base = node({ExprKind::Name, {begin, field.range.end}, {}, {field}, {base}});
+      }
+    }
+  }
+  return base;
+}
+
+ExprId SparkSqlParser::specializedValue() {
+  if (at("POSITION") && at("(", 1)) {
+    const auto begin = take().range.begin;
+    auto name = QualifiedName{{context_.ast.intern("POSITION"), false, {begin, previous().range.end}}};
+    expect("(");
+    return postgresKeywordFunction(std::move(name), begin, "POSITION");
+  }
+  return WarehouseSqlParser::specializedValue();
+}
+
+bool SparkSqlParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
+  if (d.object == ObjectKind::View) {
+    s.kind = StatementKind::Inspect;
+    s.ddl.reset();
+    s.inspection.emplace().kind = InspectionKind::Tables;
+    int depth = 0;
+    while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
+      if (at("(")) ++depth;
+      else if (at(")") && depth > 0) --depth;
+      take();
+    }
+    return true;
+  }
+  if (d.object != ObjectKind::Table) return false;
+  auto action = [&]() -> std::string {
+    return current().kind != TokenKind::End ? asciiUpper(current().value) : std::string{};
+  };
+  const auto w = action();
+  const bool handled =
+      w == "EXECUTE" || w == "RECOVER" || w == "EXCHANGE" || w == "TOUCH" ||
+      w == "ARCHIVE" || w == "UNARCHIVE" || w == "SET" || w == "UNSET" ||
+      w == "CLUSTERED" || w == "NOT" || w == "COMPACT" || w == "CONCATENATE" ||
+      w == "UPDATE" || w == "REPLACE" || w == "CHANGE" || w == "CREATE" ||
+      w == "WRITE" || w == "PARTITION" ||
+      ((w == "ADD" || w == "DROP" || w == "RENAME") &&
+       (at("PARTITION", 1) || at("BRANCH", 1) || at("TAG", 1) || at("IF", 1) ||
+        (w == "ADD" && at("COLUMNS", 1))));
+  if (!handled) return false;
+  s.kind = StatementKind::Inspect;
+  s.ddl.reset();
+  auto &inspection = s.inspection.emplace();
+  inspection.kind = InspectionKind::Tables;
+  int depth = 0;
+  while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
+    if (at("(")) ++depth;
+    else if (at(")") && depth > 0) --depth;
+    take();
+  }
+  return true;
+}
+
+void SparkSqlParser::tableStorePrefix(DdlSyntax &) {
+  eat("EXTERNAL");
+}
+
+bool SparkSqlParser::customTableOption(DdlSyntax &d) {
+  auto skipBalancedParen = [&]() {
+    if (!eat("(")) return;
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) --depth;
+      take();
+    }
+  };
+  if (eat("COMMENT")) {
+    if (current().kind == TokenKind::String) {
+      d.tableCommentOrigin = current().range;
+      d.tableComment = take().value;
+    }
+    return true;
+  }
+  if ((at("PARTITIONED") || at("CLUSTERED") || at("SORTED")) && at("BY", 1)) {
+    take();
+    take();
+    skipBalancedParen();
+    return true;
+  }
+  if (at("ROW") && at("FORMAT", 1)) {
+    take();
+    take();
+    if (eat("DELIMITED")) {
+      while (current().kind != TokenKind::End && !at(";") && !at("STORED") &&
+             !at("LOCATION") && !at("TBLPROPERTIES") && !at("COMMENT") && !at("AS"))
+        take();
+    } else if (eat("SERDE")) {
+      if (current().kind == TokenKind::String) take();
+      if (eat("WITH") && eat("SERDEPROPERTIES")) skipBalancedParen();
+    }
+    return true;
+  }
+  if (eat("STORED")) {
+    if (eat("AS") || eat("BY")) {
+      while (current().kind != TokenKind::End && !at(";") && !at("LOCATION") &&
+             !at("TBLPROPERTIES") && !at("COMMENT") && !at("WITH") && !at("AS") && !at("STORED"))
+        take();
+    }
+    return true;
+  }
+  if (at("INTO") && cursor_ + 2 < tokens_.size() && at("BUCKETS", 2)) {
+    take(); take(); take();
+    return true;
+  }
+  if (at("WITH") && at("SERDEPROPERTIES", 1)) {
+    take();
+    take();
+    skipBalancedParen();
+    return true;
+  }
+  if (eat("LOCATION")) {
+    if (current().kind == TokenKind::String) take();
+    return true;
+  }
+  if (eat("TBLPROPERTIES") || eat("OPTIONS")) {
+    skipBalancedParen();
+    return true;
+  }
+  if (eat("USING")) {
+    if (current().kind == TokenKind::Word || current().kind == TokenKind::Identifier ||
+        current().kind == TokenKind::String)
+      take();
+    return true;
+  }
+  return false;
+}
+
 bool SparkSqlParser::nameToken() const {
   if ((at("CLUSTER") || at("DISTRIBUTE") || at("SORT")) && at("BY", 1)) return false;
   if (at("KEY") || at("VALUE") || at("RANGE")) return true;
@@ -17,6 +238,7 @@ bool SparkSqlParser::nameToken() const {
 }
 
 std::pair<std::string, int> SparkSqlParser::binaryOperator() const {
+  if (at("==")) return {"=", Parser::precedence("=")};
   if (at("<=>")) return {"<=>", Parser::precedence("=")};
   if (at("%") || at("DIV")) return {asciiUpper(current().value), 90};
   return Parser::binaryOperator();

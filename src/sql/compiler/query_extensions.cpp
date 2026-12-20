@@ -140,7 +140,7 @@ void Parser::pivotClause(TableSource &table) {
     pivot->aggregateAlias = namePart();
   expect("FOR");
   pivot->axisOrigin.begin = current().range.begin;
-  const bool parenthesized=calcite && eat("(");
+  const bool parenthesized=(calcite || oracle) && eat("(");
   do {
     if (pivot->axes.size()>=context_.options.limits.columnsPerQuery)
       fail("PIVOT axis width limit exceeded",DiagnosticCode::ResourceLimit);
@@ -705,13 +705,14 @@ ExprId Parser::window(ExprId base) {
       return canonicalIdentifier(context_.dialect,
           std::string(context_.ast.identifier(part.identifier)),part.quoted)==expected;
     };
-    if (!sqlServerPercentile && (!syn.isPostgres || call.kind!=ExprKind::Call ||
+    const bool oracleWithinGroup = syn.isOracle && call.kind == ExprKind::Call && !call.name.empty();
+    if (!sqlServerPercentile && !oracleWithinGroup && (!syn.isPostgres || call.kind!=ExprKind::Call ||
         call.name.empty() || call.name.size()>2 ||
         (call.name.size()==2 && !isName(call.name.front(),"pg_catalog"))))
       fail("WITHIN GROUP requires a supported native aggregate",DiagnosticCode::UnsupportedSyntax);
     const auto &name=call.name.back();
     const bool mode=isName(name,"mode");
-    if (!sqlServerPercentile && !mode && !isName(name,"percentile_disc") && !isName(name,"percentile_cont"))
+    if (!sqlServerPercentile && !oracleWithinGroup && !mode && !isName(name,"percentile_disc") && !isName(name,"percentile_cont"))
       fail("unknown PostgreSQL ordered-set aggregate in this frontend",DiagnosticCode::UnsupportedSyntax);
     const bool star=call.operands.size()==1 &&
         context_.ast.expression(call.operands.front()).kind==ExprKind::Star &&
@@ -720,10 +721,12 @@ ExprId Parser::window(ExprId base) {
       fail("WITHIN GROUP cannot be combined with aggregate ORDER BY");
     if (call.distinct)
       fail("ordered-set aggregates do not accept DISTINCT");
-    if (mode && !call.operands.empty() && !star)
-      fail("MODE takes no direct arguments before WITHIN GROUP");
-    if (!mode && (call.operands.size()!=1 || star))
-      fail("percentile requires one direct fraction argument");
+    if (!oracleWithinGroup) {
+      if (mode && !call.operands.empty() && !star)
+        fail("MODE takes no direct arguments before WITHIN GROUP");
+      if (!mode && (call.operands.size()!=1 || star))
+        fail("percentile requires one direct fraction argument");
+    }
     if (sqlServerPercentile) {
       const auto &fraction = context_.ast.expression(call.operands.front());
       const bool signedLiteral = fraction.kind == ExprKind::Unary && fraction.operands.size() == 1 &&
@@ -750,6 +753,7 @@ ExprId Parser::window(ExprId base) {
       if (eat("FIRST")) ordering.nulls="FIRST";
       else { expect("LAST"); ordering.nulls="LAST"; }
     }
+    while (oracleWithinGroup && eat(",")) (void)orderItem();
     expect(")");
     if (mode) call.operands.clear();
     call.operands.push_back(key);
@@ -797,7 +801,8 @@ ExprId Parser::window(ExprId base) {
     if (context_.ast.expression(base).kind != ExprKind::Call)
       fail("FILTER requires an aggregate call");
     expect("(");
-    expect("WHERE");
+    if (context_.options.extension == SqlExtension::DuckDb) eat("WHERE");
+    else expect("WHERE");
     auto predicate = expression();
     expect(")");
     base =
@@ -808,6 +813,15 @@ ExprId Parser::window(ExprId base) {
               {base, predicate}});
   }
   auto [nullTreatment, valuePosition] = windowCallModifiers(base);
+  if (syn.isOracle && eat("KEEP")) {
+    expect("(");
+    expect("DENSE_RANK");
+    if (!eat("FIRST")) expect("LAST");
+    expect("ORDER");
+    expect("BY");
+    do { (void)orderItem(); } while (eat(","));
+    expect(")");
+  }
   if (!eat("OVER")) {
     if (sqlServerExact) fail("SQL Server PERCENTILE_CONT/DISC requires OVER after WITHIN GROUP");
     return base;

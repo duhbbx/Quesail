@@ -45,8 +45,8 @@ DialectLexerTraits lexerDialectTraits(DialectProfile profile) noexcept {
   t.isTdengine = d == Dialect::Tdengine;
   t.isInfluxDb3 = d == Dialect::InfluxDb3;
 
-  t.supportsDollarDigitParam = t.isInfluxDb3 || t.isQuestDb;
-  t.supportsDollarIdentParam = t.isInfluxDb3;
+  t.supportsDollarDigitParam = t.isInfluxDb3 || t.isQuestDb || t.isSnowflake;
+  t.supportsDollarIdentParam = t.isInfluxDb3 || t.isSnowflake;
   t.supportsQuestionParam =
       t.isMySql || t.isSqlite || t.isFirebird || t.isTrino || t.isDb2 ||
       ext == SqlExtension::Dameng || t.isGoogleSql || t.isSnowflake ||
@@ -56,7 +56,7 @@ DialectLexerTraits lexerDialectTraits(DialectProfile profile) noexcept {
       isEmbeddedJavaSql(d) || t.isCassandra || t.isMonetDb ||
       ext == SqlExtension::CrateDb || t.isDrill || d == Dialect::Druid ||
       t.isPinot || t.isCubrid || t.isSqlAnywhere || t.isVoltDb ||
-      isTimesTenFamily(ext) || (t.isSparkSql && ext != SqlExtension::Hive);
+      isTimesTenFamily(ext) || t.isSparkSql || (t.isSqlServer && ext == SqlExtension::None);
   t.supportsHexBlobXQuote = t.isSqlite || t.isH2 || t.isTrino;
   t.supportsNumericDurationSuffix =
       t.isQuestDb || t.isTdengine || ext == SqlExtension::KwDb;
@@ -72,7 +72,7 @@ DialectLexerTraits lexerDialectTraits(DialectProfile profile) noexcept {
   t.supportsColonParameter =
       t.isOracle || t.isSqlite || t.isSqlAnywhere || t.isDb2;
   t.supportsAlternativeQuote = t.isOracle || t.isFirebird;
-  t.supportsAtSymbolToken = t.isOracle || t.isInformix;
+  t.supportsAtSymbolToken = t.isOracle || t.isInformix || t.isSnowflake;
   t.supportsBracketOperatorTokens =
       t.isPostgres || t.isGoogleSql || t.isSparkSql || t.isSnowflake ||
       isDataFusionSql(d) || t.isH2 || t.isTrino || t.isFirebird ||
@@ -133,14 +133,14 @@ DialectParserSyntaxTraits syntaxDialectTraits(DialectProfile profile) noexcept {
       t.isOracle || t.isSqlServer || t.isFirebird || t.isDerby || t.isCorePostgres;
   t.supportsNamedWindows =
       t.isPostgres || t.isH2 || t.isSqlite || t.isFirebird ||
-      d == Dialect::Kylin || ext == SqlExtension::BigQuery ||
+      d == Dialect::Kylin || d == Dialect::SparkSql || ext == SqlExtension::BigQuery ||
       (t.isTrino && ext != SqlExtension::PrestoSql);
   t.supportsWindowExclude = t.isPostgres || t.isSqlite;
   t.supportsWindowFilter = t.isPostgres || t.isH2 || t.isSqlite;
   t.supportsTableQuery = t.isPostgres || t.isExactMySql || t.isH2 || t.isTrino;
   t.supportsValuesQuery =
       t.isPostgres || t.isSqlite || t.isExactMySql || t.isH2 || t.isDb2 ||
-      t.isDerby || t.isTrino || d == Dialect::Kylin || d == Dialect::Drill ||
+      t.isDerby || t.isTrino || d == Dialect::Snowflake || d == Dialect::Kylin || d == Dialect::Drill ||
       d == Dialect::Druid || t.isCubrid;
   t.supportsInsertConflictTargets = t.isPostgres || t.isFirebird || t.isHsqlDb;
   t.supportsPostgresDropDatabase =

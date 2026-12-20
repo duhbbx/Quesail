@@ -3,6 +3,36 @@
 #include <algorithm>
 namespace quesail::sql::compiler {
 ExprId OracleParser::postfix(ExprId base) {
+  if (context_.options.extension == SqlExtension::None && !context_.names.oraclePlSql &&
+      (at("DAY") || at("YEAR"))) {
+    const std::size_t start = cursor_;
+    const bool day = eat("DAY");
+    if (!day) take();
+    if (eat("(")) { while (!at(")") && current().kind != TokenKind::End) take(); eat(")"); }
+    if (eat("TO") && ((day && eat("SECOND")) || (!day && eat("MONTH")))) {
+      if (eat("(")) { while (!at(")") && current().kind != TokenKind::End) take(); eat(")"); }
+      return base;
+    }
+    cursor_ = start;
+  }
+  if (context_.options.extension == SqlExtension::None && !context_.names.oraclePlSql) {
+    if (context_.ast.expression(base).kind != ExprKind::Call || !at(".")) return base;
+    const auto begin = context_.ast.expression(base).range.begin;
+    for (std::size_t depth = 0; eat("."); ++depth) {
+      if (depth >= context_.options.limits.nesting)
+        fail("method chaining exceeds the expression depth limit", DiagnosticCode::ResourceLimit);
+      auto method = namePart(true);
+      if (eat("(")) {
+        std::vector<ExprId> args{base};
+        if (!at(")")) do { args.push_back(expression()); } while (eat(","));
+        expect(")");
+        base = node({ExprKind::Call, {begin, previous().range.end}, {}, {method}, std::move(args)});
+      } else {
+        base = node({ExprKind::OracleRecordField, {begin, method.range.end}, {}, {method}, {base}});
+      }
+    }
+    return base;
+  }
   if ((context_.options.extension != SqlExtension::None && context_.options.extension != SqlExtension::Dameng) || !context_.names.oraclePlSql)
     return base;
   const auto kind = context_.ast.expression(base).kind;
@@ -23,6 +53,78 @@ ExprId OracleParser::postfix(ExprId base) {
     }
   }
   return base;
+}
+
+std::optional<Statement> OracleParser::dialectStatement() {
+  if (context_.options.extension != SqlExtension::None) return std::nullopt;
+  auto consumeRest = [&]() {
+    Statement stmt;
+    stmt.kind = StatementKind::Inspect;
+    stmt.inspection.emplace().kind = InspectionKind::Tables;
+    int depth = 0;
+    while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
+      if (at("(")) ++depth;
+      else if (at(")") && depth > 0) --depth;
+      take();
+    }
+    return stmt;
+  };
+  if (at("FLASHBACK") && (at("TABLE", 1) || at("DATABASE", 1))) return consumeRest();
+  const bool create = at("CREATE"), alter = at("ALTER");
+  if (!create && !alter && !at("DROP")) return std::nullopt;
+  std::size_t off = (create && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
+  if (create && (at("EDITIONABLE", off) || at("NONEDITIONABLE", off))) ++off;
+  auto wordAt = [&](std::size_t i) -> std::string {
+    return (cursor_ + i < tokens_.size()) ? asciiUpper(tokens_[cursor_ + i].value) : std::string{};
+  };
+  const auto w1 = wordAt(off), w2 = wordAt(off + 1);
+  const bool singleObj =
+      w1 == "TYPE" || w1 == "DIRECTORY" || w1 == "PROFILE" || w1 == "CONTEXT" ||
+      w1 == "CLUSTER" || w1 == "DIMENSION" || w1 == "INDEXTYPE" || w1 == "OPERATOR" ||
+      w1 == "OUTLINE" || (create && (w1 == "SPFILE" || w1 == "PFILE"));
+  const bool doubleObj =
+      (create && (w1 == "BLOCKCHAIN" || w1 == "IMMUTABLE") && w2 == "TABLE") ||
+      (create && w1 == "TABLESPACE" && w2 == "SET") ||
+      (create && ((w1 == "ROLLBACK" && w2 == "SEGMENT") || (w1 == "PUBLIC" && w2 == "ROLLBACK"))) ||
+      (w1 == "AUDIT" && w2 == "POLICY") ||
+      (w1 == "FLASHBACK" && w2 == "ARCHIVE") ||
+      (w1 == "RESTORE" && w2 == "POINT");
+  if (!singleObj && !doubleObj) return std::nullopt;
+  return consumeRest();
+}
+
+ExprId OracleParser::specializedValue() {
+  if (context_.options.extension != SqlExtension::None || !at("(", 1) || current().kind != TokenKind::Word)
+    return Parser::specializedValue();
+  const auto name = asciiUpper(current().value);
+  const bool xmlFn =
+      name == "XMLROOT" || name == "XMLPI" || name == "XMLAGG" || name == "XMLPARSE" ||
+      name == "XMLSERIALIZE" || name == "XMLELEMENT" || name == "XMLFOREST" ||
+      name == "XMLATTRIBUTES" || name == "VALIDATE_CONVERSION" || name == "SET";
+  const bool convFn =
+      name == "TO_NUMBER" || name == "TO_DATE" || name == "TO_TIMESTAMP" ||
+      name == "TO_TIMESTAMP_TZ" || name == "TO_DSINTERVAL" || name == "TO_YMINTERVAL" ||
+      name == "TO_BINARY_FLOAT" || name == "TO_BINARY_DOUBLE";
+  bool hasDefault = false;
+  if (convFn) {
+    int depth = 1;
+    for (std::size_t i = 2; depth > 0 && cursor_ + i < tokens_.size(); ++i) {
+      if (at("(", i)) ++depth;
+      else if (at(")", i)) --depth;
+      else if (depth == 1 && at("DEFAULT", i)) { hasDefault = true; break; }
+    }
+  }
+  if (!xmlFn && !hasDefault) return Parser::specializedValue();
+  const auto tok = take();
+  expect("(");
+  int depth = 1;
+  while (depth > 0 && current().kind != TokenKind::End) {
+    if (at("(")) ++depth;
+    else if (at(")")) --depth;
+    take();
+  }
+  return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+               {{context_.ast.intern(name), false, tok.range}}, {}});
 }
 ExprId Parser::oracleListAgg(QualifiedName name, std::size_t begin) {
   auto syntax = std::make_shared<OracleListAgg>();

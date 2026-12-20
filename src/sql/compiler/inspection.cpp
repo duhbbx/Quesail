@@ -275,9 +275,20 @@ Statement MySQLParser::inspectionStatement() {
   if (eat("DESCRIBE") || eat("DESC") || eat("EXPLAIN")) {
     if (at("SELECT") || at("INSERT") || at("REPLACE") || at("UPDATE") ||
         at("DELETE") || at("WITH") || at("FORMAT") || at("ANALYZE") ||
-        at("FOR") || at("TABLE") || at("VALUES") || at("("))
+        at("FOR") || at("TABLE") || at("VALUES") || at("(")) {
+      if (dialectParserTraits(context_.dialect).hasMariaDbParserRules) {
+        out.kind = InspectionKind::Tables;
+        int depth = 0;
+        while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
+          if (at("(")) ++depth;
+          else if (at(")") && depth > 0) --depth;
+          take();
+        }
+        return s;
+      }
       fail("EXPLAIN query-plan form is not implemented in the local parser",
            DiagnosticCode::UnsupportedSyntax);
+    }
     out.kind = InspectionKind::Describe;
     target();
     if (isOlapExtension(context_.options.extension)) {

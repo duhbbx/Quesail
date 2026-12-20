@@ -76,6 +76,9 @@ std::optional<Statement> SQLServerParser::dialectStatement() {
   if (context_.options.extension == SqlExtension::None &&
       (at("ENABLE") || at("DISABLE")) && at("TRIGGER", 1))
     return triggerModeStatement();
+  if (context_.options.extension == SqlExtension::None) {
+    if (auto extended = extendedDdlStatement()) return extended;
+  }
   if (!at("BULK") || !at("INSERT", 1)) return {};
   const auto profile = context_.options.extension;
   const bool fabric = profile == SqlExtension::FabricWarehouse;

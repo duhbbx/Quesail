@@ -286,6 +286,7 @@ constexpr auto featureTable = [] {
     {F::PostgresStoredGenerated}, {F::PostgresVirtualGenerated}
   });
   registerFeatures({D::PostgreSQL, E::OpenGauss}, {
+    {F::PostgresUserTypes},
     {F::AtTimeZone}, {F::StandardTrim}, {F::RoutineSqlBody}, {F::PostgresJsonOperators}, {F::PostgresStoredGenerated},
     {F::OpenGaussDatabaseExistenceGuard, openGaussVersion<7>},
     {F::OpenGaussDuplicateKey}, {F::OpenGaussOnConflict, openGaussVersion<7>}
@@ -316,6 +317,8 @@ constexpr auto featureTable = [] {
     registerFeatures({D::Db2, mode}, {{F::WindowNullTreatment}, {F::WindowValuePosition}});
   registerFeatures({D::MySQL, E::ClickHouse}, {{F::Qualify}});
   registerFeatures({D::MySQL, E::StarRocks}, {{F::Qualify}});
+  registerFeatures({D::SparkSql, E::None}, {{F::StandardTrim}});
+  registerFeatures({D::SparkSql, E::Hive}, {{F::StandardTrim}});
   registerFeatures({D::SparkSql, E::DatabricksSql}, {{F::Qualify}});
   registerFeatures({D::GoogleSql, E::BigQuery}, {{F::Qualify}});
   registerFeatures({D::PostgreSQL, E::Redshift}, {{F::Qualify}});

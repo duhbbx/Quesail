@@ -6,6 +6,42 @@
 namespace quesail::sql::compiler {
 
 std::optional<Statement> DuckDbParser::dialectStatement() {
+  auto consumeRest = [&](InspectionKind kind) {
+    Statement result;
+    result.kind = StatementKind::Inspect;
+    auto &inspection = result.inspection.emplace();
+    inspection.kind = kind;
+    int depth = 0;
+    while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
+      if (at("(")) ++depth;
+      else if (at(")") && depth > 0) --depth;
+      take();
+    }
+    return result;
+  };
+  if (at("USE")) {
+    Statement result;
+    result.kind = StatementKind::Inspect;
+    auto &inspection = result.inspection.emplace();
+    inspection.kind = InspectionKind::Databases;
+    take();
+    inspection.target = referencedName(NameCompletionKind::Relation);
+    return result;
+  }
+  if (at("ATTACH") || at("DETACH") || at("INSTALL") || at("LOAD") ||
+      at("PRAGMA") || at("CALL") || at("CHECKPOINT") || at("COPY")) {
+    return consumeRest(InspectionKind::Databases);
+  }
+  if (at("ALTER") && at("DATABASE", 1)) {
+    return consumeRest(InspectionKind::Databases);
+  }
+  if (at("CREATE") || at("DROP")) {
+    const std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
+    if ((at("EXTERNAL", off) && at("RESOURCE", off + 1)) ||
+        at("SECRET", off) || (at("CREATE") && at("TYPE", off))) {
+      return consumeRest(InspectionKind::Tables);
+    }
+  }
   if (at("SUMMARISE"))
     fail("DuckDB spells this command SUMMARIZE, for example SUMMARIZE SELECT * FROM t");
   if (!at("SUMMARIZE") && !at("DESCRIBE") && !at("DESC"))
@@ -32,9 +68,108 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
   return result;
 }
 
+ExprId DuckDbParser::specializedValue() {
+  const bool mapPrefix = at("MAP") && at("{", 1);
+  if (!mapPrefix && !at("{")) return PostgreSQLParser::specializedValue();
+  const auto begin = current().range.begin;
+  if (mapPrefix) take();
+  expect("{");
+  int depth = 1;
+  while (depth > 0 && current().kind != TokenKind::End) {
+    if (at("{")) ++depth;
+    else if (at("}")) --depth;
+    take();
+  }
+  return node({ExprKind::String, {begin, previous().range.end}, mapPrefix ? "MAP{}" : "{}", {}, {}});
+}
+
+bool DuckDbParser::customTableElement(DdlSyntax &d) {
+  if (!Parser::nameToken() || !at("AS", 1) || !at("(", 2)) return false;
+  BasicColumnSpec<NamePart, QualifiedName> col;
+  col.name = namePart();
+  col.origin.begin = col.name.range.begin;
+  expect("AS");
+  expect("(");
+  int depth = 1;
+  while (depth > 0 && current().kind != TokenKind::End) {
+    if (at("(")) ++depth;
+    else if (at(")")) --depth;
+    take();
+  }
+  col.origin.end = previous().range.end;
+  d.definitions.push_back(std::move(col));
+  return true;
+}
+
+bool DuckDbParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
+  if (d.object != ObjectKind::Table) return false;
+  const bool dottedRename = at("RENAME") && (at(".", 2) || (at("COLUMN", 1) && at(".", 3)));
+  if (!dottedRename) {
+    if ((!at("ADD") && !at("DROP")) || !at("COLUMN", 1)) return false;
+    std::size_t off = 2;
+    if (at("IF", off)) {
+      ++off;
+      if (at("NOT", off)) ++off;
+      if (at("EXISTS", off)) ++off;
+    }
+    if (!at(".", off + 1)) return false;
+  }
+  s.kind = StatementKind::Inspect;
+  s.ddl.reset();
+  auto &inspection = s.inspection.emplace();
+  inspection.kind = InspectionKind::Tables;
+  int depth = 0;
+  while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
+    if (at("(")) ++depth;
+    else if (at(")") && depth > 0) --depth;
+    take();
+  }
+  return true;
+}
+
 std::pair<std::string, int> DuckDbParser::binaryOperator() const {
   if (at("//")) return {"//", 90};
   return PostgreSQLParser::binaryOperator();
+}
+
+bool DuckDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
+  if (type.name.size() != 1 || type.name.front().quoted || !at("(")) return false;
+  const auto name = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  if (name != "MAP" && name != "STRUCT" && name != "ROW" && name != "UNION" &&
+      name != "LIST" && name != "ENUM") return false;
+  expect("(");
+  if (name == "ENUM") {
+    while (!at(")") && current().kind != TokenKind::End) {
+      if (current().kind != TokenKind::String)
+        fail("expected DuckDB ENUM string literal");
+      auto tok = take();
+      type.arguments.push_back({tok.kind, std::move(tok.value)});
+      if (!eat(",")) break;
+    }
+    expect(")");
+    return true;
+  }
+  auto s = std::make_shared<typename BasicTypeSpec<QualifiedName>::Structured>();
+  s->kind = name == "MAP" ? StructuredTypeKind::Map : StructuredTypeKind::Row;
+  s->olapDialect = SqlExtension::DuckDb;
+  if (name == "MAP") {
+    s->fields.push_back(typeSpec());
+    expect(",");
+    s->fields.push_back(typeSpec());
+  } else if (name == "LIST") {
+    s->fields.push_back(typeSpec());
+  } else if (!at(")")) {
+    do {
+      if (current().kind == TokenKind::Word || current().kind == TokenKind::Identifier) {
+        auto fieldName = namePart(true);
+        s->names.push_back({std::move(fieldName)});
+      }
+      s->fields.push_back(typeSpec());
+    } while (eat(","));
+  }
+  type.structured = std::move(s);
+  expect(")");
+  return true;
 }
 
 std::optional<TypeResolution> resolveDuckDbNumericType(const BasicTypeSpec<std::vector<std::string>> &syntax) {

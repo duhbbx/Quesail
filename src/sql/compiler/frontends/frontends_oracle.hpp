@@ -32,6 +32,8 @@ private:
   DdlGrammar ddlGrammar() const override;
 
 protected:
+  std::optional<Statement> dialectStatement() override;
+  ExprId specializedValue() override;
   bool nameToken() const override;
   DmlGrammar dmlGrammar() const override;
   void pagination(SelectStatement &) override;
