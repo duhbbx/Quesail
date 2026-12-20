@@ -118,6 +118,9 @@ def should_run_code_ci(
     if event in ("workflow_call", "workflow_dispatch", "schedule"):
         return True, f"event={event}"
 
+    if ref.startswith("refs/tags/"):
+        return True, "release/tag ref"
+
     if event == "push" and ref.startswith("refs/heads/release/"):
         before_clean = push_before.strip()
         if not before_clean or set(before_clean) == {"0"}:
