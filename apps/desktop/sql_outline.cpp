@@ -43,6 +43,7 @@ class OutlineTask final : public QObject, public QRunnable {
 public:
     QString source;
     sc::Dialect dialect;
+    sc::SqlExtension extension = sc::SqlExtension::None;
     SqlDocumentSnapshotPtr docSnapshot;
     std::shared_ptr<std::atomic_bool> cancel;
     std::shared_ptr<OutlineResult> result = std::make_shared<OutlineResult>();
@@ -51,12 +52,16 @@ public:
         try {
             const bool useDocSnap = docSnapshot &&
                                     docSnapshot->dialect() == dialect &&
+                                    docSnapshot->extension() == extension &&
                                     docSnapshot->text() == source;
             const QByteArray bytes = useDocSnap ? docSnapshot->utf8() : source.toUtf8();
             if (bytes.size() > outlineBytes) {
                 result->outline.truncated = true;
             } else if (!cancel->load()) {
                 sc::LanguageOptions options;
+                options.extension = useDocSnap ? docSnapshot->extension() : extension;
+                if (useDocSnap)
+                    static_cast<sc::ServerVersionOptions &>(options) = docSnapshot->versions();
                 options.limits.sourceBytes = outlineBytes;
                 options.limits.nodes = outlineNodes;
                 options.limits.tokens = 60000;
@@ -137,7 +142,7 @@ void populateTree(QTreeWidgetItem &parent, const std::vector<sc::SqlOutlineNode>
             .arg(document.findBlock(begin).blockNumber() + 1)
             .arg(node.recovered ? QString("已识别的结构") : QString("点击定位并选中 SQL")));
         populateTree(*item, node.children, offsets, document, key, expanded, depth + 1, first);
-        if (item->childCount() && ((first && depth <= 1) || expanded.contains(key)))
+        if (item->childCount() && ((first && depth <= 2) || expanded.contains(key)))
             item->setExpanded(true);
     }
 }
@@ -394,6 +399,7 @@ void SqlEditorArea::launch() {
     if (running_ || !outlineOpen() || !isVisible() || !unavailableReason().isEmpty()) return;
     auto *task = new OutlineTask;
     task->dialect = editor_->highlightDialect();
+    task->extension = editor_->sqlExtension();
     task->cancel = std::make_shared<std::atomic_bool>(false);
     task->docSnapshot = editor_->documentSnapshot();
     task->source = task->docSnapshot ? task->docSnapshot->text() : editor_->textSnapshot();

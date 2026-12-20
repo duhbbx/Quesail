@@ -877,6 +877,27 @@ bool addRoutine(OutlineBuilder &out, const RoutineAst &ast, std::size_t offset,
   return true;
 }
 
+bool aheadIn(const std::vector<Token> &tokens, std::size_t from, std::size_t limit,
+             std::initializer_list<std::string_view> targets,
+             std::initializer_list<std::string_view> stops,
+             const OutlineBuilder *out = nullptr) {
+  std::size_t parens = 0, cases = 0;
+  for (auto i = from; i < limit && (!out || !out->stopped()); ++i) {
+    const auto &tk = tokens[i];
+    const auto t = tk.kind == TokenKind::Word ? asciiUpper(tk.value)
+                   : tk.kind == TokenKind::Symbol ? tk.value : std::string{};
+    if (!parens && !cases) {
+      if (std::find(targets.begin(), targets.end(), t) != targets.end()) return true;
+      if (std::find(stops.begin(), stops.end(), t) != stops.end()) return false;
+    }
+    if (t == "(") ++parens;
+    else if (t == ")" && parens) --parens;
+    else if (t == "CASE") ++cases;
+    else if (t == "END" && cases) --cases;
+  }
+  return false;
+}
+
 // A bounded structural parser for procedural dialects the compiler does not
 // yet lower, and for documents being edited. It recovers navigation ranges
 // without treating recovered SQL as valid input for execution or conversion.
@@ -960,14 +981,18 @@ class ProceduralOutline {
             std::initializer_list<std::string_view> stops) {
     while (at_ < limit_ && !oneOf(stops) && out_.room(depth)) {
       const auto start = at_;
-      if (!eat(";")) statement(nodes, depth);
+      if (!eat(";")) statement(nodes, depth, stops);
       if (start == at_) return;
     }
   }
 
   void end(std::string_view tag = {}, bool package = false) {
     if (!eat("END")) return;
-    if (!tag.empty()) eat(tag);
+    if (!tag.empty()) {
+      eat(tag);
+      if ((out_.dialect == Dialect::Oracle || out_.dialect == Dialect::PostgreSQL || isMySqlDialect(out_.dialect)) &&
+          nameAt() && word(1) == ";") ++at_;
+    }
     else if (package && nameAt()) {
       auto next=at_+1;
       while(next+1<limit_ && tokens_[next].value=="." &&
@@ -1110,9 +1135,16 @@ public:
                     std::size_t begin, std::size_t end)
       : out_(out), tokens_(tokens), at_(begin), limit_(end) {}
 
-  void statement(std::vector<Node> &nodes, std::size_t depth) {
+  std::size_t position() const { return at_; }
+
+  void statement(std::vector<Node> &nodes, std::size_t depth,
+                 std::initializer_list<std::string_view> stops = {}) {
     if (!out_.room(depth)) return;
     const auto start = at_;
+    if (word() == "<" && word(1) == "<" && nameAt(2) && word(3) == ">" && word(4) == ">" && at_ + 5 < limit_) {
+      const auto n = word(5);
+      if (n == "BEGIN" || n == "FOR" || n == "WHILE" || n == "LOOP" || n == "REPEAT") at_ += 5;
+    }
     if (word() == "BEGIN") block(nodes, depth);
     else if (word() == "IF") conditional(nodes, depth);
     else if (oneOf({"FOR", "WHILE", "LOOP", "REPEAT"})) loop(nodes, depth);
@@ -1130,7 +1162,16 @@ public:
       end("CASE");
       item(nodes, start, "CASE", depth, std::move(children));
     } else {
-      seek({";", "END", "ELSE", "ELSIF", "ELSEIF", "EXCEPTION", "WHEN"});
+      const auto head = word();
+      const bool kw = head == "EXIT" || head == "CONTINUE" || head == "MERGE";
+      const bool ws = !kw && std::find(stops.begin(), stops.end(), "WHEN") != stops.end();
+      const bool us = std::find(stops.begin(), stops.end(), "UNTIL") != stops.end();
+      if (head == "MERGE") seek({";", "END", "EXCEPTION"});
+      else if (ws && us) seek({";", "END", "ELSE", "ELSIF", "ELSEIF", "EXCEPTION", "WHEN", "UNTIL"});
+      else if (ws) seek({";", "END", "ELSE", "ELSIF", "ELSEIF", "EXCEPTION", "WHEN"});
+      else if (us) seek({";", "END", "ELSE", "ELSIF", "ELSEIF", "EXCEPTION", "UNTIL"});
+      else seek({";", "END", "ELSE", "ELSIF", "ELSEIF", "EXCEPTION"});
+      if (at_ == start && at_ < limit_) { ++at_; seek({";", "END"}); }
       eat(";");
       item(nodes, start, {}, depth);
     }
@@ -1186,13 +1227,17 @@ public:
       }
       eat(";");
     } else {
-      seek({"AS", "IS", "BEGIN", "RETURN", ";"});
-      // Oracle RETURN belongs to the function signature.
-      if (word() == "RETURN" && out_.dialect == Dialect::Oracle)
-        seek({"AS", "IS", ";"});
+      seek({"AS", "IS", "DECLARE", "BEGIN", "RETURN", ";"});
+      if (word() == "RETURN" && (out_.dialect == Dialect::Oracle || aheadIn(tokens_, at_, limit_, {"AS", "IS", "DECLARE", "BEGIN"}, {";"}, &out_)))
+        seek({"AS", "IS", "DECLARE", "BEGIN", ";"});
       const bool marker = eat("AS") || eat("IS");
+      const bool hasDeclare = eat("DECLARE");
       item(children, start, "HEADER", 1);
-      if (marker && out_.dialect == Dialect::Oracle) declarations(children, 1);
+      if (out_.dialect != Dialect::SQLServer &&
+          (hasDeclare || (marker && (out_.dialect == Dialect::Oracle || word() == "DECLARE" || aheadIn(tokens_, at_, limit_, {"BEGIN"}, {"END", "CREATE"}, &out_))))) {
+        eat("DECLARE");
+        declarations(children, 1);
+      }
       if (out_.dialect == Dialect::SQLServer) list(children, 1, {});
       else if (at_ < limit_ && !oneOf({";", "END"})) statement(children, 1);
       eat(";");
@@ -1222,6 +1267,25 @@ bool keyword(const std::vector<Token> &tokens, std::size_t i, std::string_view n
 }
 
 bool separator(const Token &t) { return t.kind == TokenKind::Symbol && t.value == ";"; }
+
+bool isAnonymousProceduralBlock(Dialect dialect, const std::vector<Token> &tokens,
+                                std::size_t start, std::size_t limit) {
+  if (start >= limit) return false;
+  const auto verb = asciiUpper(tokens[start].value);
+  if (dialect == Dialect::Oracle) return verb == "DECLARE" || verb == "BEGIN";
+  if (dialect == Dialect::SQLServer) return false;
+  if (verb == "DECLARE")
+    return !aheadIn(tokens, start + 1, limit, {"CURSOR"}, {";"}) &&
+           aheadIn(tokens, start + 1, limit, {"BEGIN"}, {"END", "CREATE"});
+  if (verb != "BEGIN" || start + 1 >= limit) return false;
+  const auto next = tokens[start + 1].kind == TokenKind::Word ? asciiUpper(tokens[start + 1].value)
+                    : tokens[start + 1].kind == TokenKind::Symbol ? tokens[start + 1].value : std::string{};
+  static constexpr std::string_view nonBlock[] = {
+      ";", "TRANSACTION", "WORK", "TRAN", "DEFERRED", "IMMEDIATE", "EXCLUSIVE",
+      "ISOLATION", "READ", "DEFERRABLE", "NOT", "DISTRIBUTED", "TRY", "CATCH"};
+  if (std::find(std::begin(nonBlock), std::end(nonBlock), next) != std::end(nonBlock)) return false;
+  return aheadIn(tokens, start + 1, limit, {"END"}, {});
+}
 
 std::size_t definitionType(const std::vector<Token> &tokens, std::size_t start) {
   if (!keyword(tokens, start, "CREATE") && !keyword(tokens, start, "ALTER") &&
@@ -1335,10 +1399,10 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
       const bool package = keyword(tokens, type, "PACKAGE");
       const bool packageBody = package && keyword(tokens, type + 1, "BODY");
       const bool trigger = keyword(tokens, type, "TRIGGER");
-      const bool anonymous = dialect == Dialect::Oracle && (verb == "DECLARE" || verb == "BEGIN");
       const bool firstInSqlServerBatch = dialect == Dialect::SQLServer && i >= sqlServerBatch;
       if (firstInSqlServerBatch) sqlServerBatch = batchEnd(tokens, i, source);
       const auto batch = dialect == Dialect::SQLServer ? sqlServerBatch : tokens.size();
+      const bool anonymous = isAnonymousProceduralBlock(dialect, tokens, i, batch);
       const auto end = batch < tokens.size() ? tokens[batch].range.begin : normalized.size();
       const bool controlBatch = firstInSqlServerBatch && !routine &&
           sqlServerControlSyntax(tokens, i, end, options);
@@ -1389,12 +1453,20 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
       }
 
       if (anonymous) {
-        ProceduralOutline parser(builder, tokens, i, tokens.size());
+        ProceduralOutline parser(builder, tokens, i, batch);
         i = parser.anonymousBlock();
       } else if (type < tokens.size() && (routineDefinition || package || trigger)) {
         const auto kind = asciiUpper(tokens[type].value);
         ProceduralOutline parser(builder, tokens, type, batch);
         i = parser.definition(start, verb, kind);
+      }
+      if (i <= start && dialect != Dialect::SQLServer &&
+          ((verb == "IF" && aheadIn(tokens, start + 1, batch, {"THEN"}, {";"})) || verb == "LOOP" ||
+           ((verb == "WHILE" || verb == "FOR") && aheadIn(tokens, start + 1, batch, {"LOOP", "DO", "BEGIN"}, {";"})) ||
+           (verb == "CASE" && aheadIn(tokens, start + 1, batch, {"WHEN"}, {";"})))) {
+        ProceduralOutline parser(builder, tokens, start, batch);
+        parser.statement(builder.result.roots, 0);
+        i = parser.position();
       }
       if (i <= start) {
         auto linkType = type;
