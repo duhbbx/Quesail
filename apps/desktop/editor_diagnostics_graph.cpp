@@ -159,16 +159,20 @@ IsolatedScriptDiagnostics analyzeIsolatedBrokenScript(
   };
 
   std::vector<Slice> slices;
-  bool anyMalformed = false;
   for (const auto &seg : segments) {
     if (seg.end <= seg.begin || seg.end > source.size()) continue;
     if (seg.hasMalformedLex) {
-      anyMalformed = true;
       slices.push_back({seg.begin, seg.end, true});
       continue;
     }
     const std::string_view segView = source.substr(seg.begin, seg.end - seg.begin);
-    const auto spans = quesail::sql::splitStatements(segView, lexicalKind);
+    std::vector<quesail::sql::StatementSpan> spans;
+    try {
+      spans = quesail::sql::splitStatements(segView, lexicalKind);
+    } catch (const std::exception &) {
+      slices.push_back({seg.begin, seg.end, true});
+      continue;
+    }
     for (const auto &sp : spans) {
       const std::size_t b = seg.begin + sp.begin;
       const std::size_t e = seg.begin + sp.end;
@@ -177,7 +181,7 @@ IsolatedScriptDiagnostics analyzeIsolatedBrokenScript(
       }
     }
   }
-  if (slices.size() < 2 && !anyMalformed) return out;
+  if (slices.size() < 2) return out;
 
   out.ran = true;
   auto activeGraph = ensureEditorQueryGraph(graph);
@@ -212,12 +216,14 @@ IsolatedScriptDiagnostics analyzeIsolatedBrokenScript(
   cacheLangOpts.limits.diagnostics = 16;
 
   const std::size_t maxStatements = std::max<std::size_t>(1, options.limits.statements);
+  bool catalogBarrier = false;
   for (std::size_t i = 0; i < slices.size() && i < maxStatements; ++i) {
     if (options.shouldStop && options.shouldStop()) break;
     const Slice &sl = slices[i];
     // Preserve exact leading bytes from sl.absBegin so offsets map 1:1.
     const std::string stmtSql(source.substr(sl.absBegin, sl.absEnd - sl.absBegin));
     if (sl.hasMalformedLex) {
+      catalogBarrier = true;
       auto comp = quesail::sql::compiler::compile(dialect, stmtSql, malformedOpts, nullptr, names);
       if (comp) {
         for (const auto &d : comp->diagnostics) appendDiag(d, sl.absBegin, false);
@@ -230,29 +236,36 @@ IsolatedScriptDiagnostics analyzeIsolatedBrokenScript(
       continue;
     }
 
+    const auto *activeCatalog = catalogBarrier ? nullptr : catalog;
     if (stmtSql.size() <= 32768) {
       auto cached = activeGraph->analyzeSingleStatement(
-          stmtSql, dialect, cacheLangOpts, catalog, catalogVersion, names, lintOpts,
+          stmtSql, dialect, cacheLangOpts, activeCatalog, catalogVersion, names, lintOpts,
           /*prefixStateHash=*/0, /*computeInlayHints=*/false, /*computeQuickFixes=*/true,
           "<desktop-editor>");
       if (cached && cached->compilation) {
-        if (catalog && cached->compilation->syntaxValid) out.metadataUsed = true;
+        if (activeCatalog && cached->compilation->syntaxValid) out.metadataUsed = true;
+        if (!cached->compilation->syntaxValid) catalogBarrier = true;
         for (const auto &d : cached->compilation->diagnostics) appendDiag(d, sl.absBegin, false);
         if (lintOpts.enabled) {
           for (const auto &ld : cached->lintDiagnostics) appendDiag(ld, sl.absBegin, true);
         }
         for (const auto &qf : cached->quickFixes) out.quickFixes.emplace_back(sl.absBegin, qf);
+      } else {
+        catalogBarrier = true;
       }
     } else {
-      auto comp = quesail::sql::compiler::compile(dialect, stmtSql, cacheLangOpts, catalog, names);
+      auto comp = quesail::sql::compiler::compile(dialect, stmtSql, cacheLangOpts, activeCatalog, names);
       if (comp) {
-        if (catalog && comp->syntaxValid) out.metadataUsed = true;
+        if (activeCatalog && comp->syntaxValid) out.metadataUsed = true;
+        if (!comp->syntaxValid) catalogBarrier = true;
         for (const auto &d : comp->diagnostics) appendDiag(d, sl.absBegin, false);
         if (lintOpts.enabled) {
           auto lds = quesail::sql::optimizer::lintSql(
-              comp->dialect, stmtSql, *comp, comp->syntaxValid ? catalog : nullptr, {names.database, names.schema}, lintOpts);
+              comp->dialect, stmtSql, *comp, comp->syntaxValid ? activeCatalog : nullptr, {names.database, names.schema}, lintOpts);
           for (const auto &ld : lds) appendDiag(ld, sl.absBegin, true);
         }
+      } else {
+        catalogBarrier = true;
       }
     }
   }

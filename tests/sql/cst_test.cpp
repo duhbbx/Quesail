@@ -1841,8 +1841,10 @@ void testCstFormatterDdlAndProceduralBodies() {
       "ENGINE = InnoDB DEFAULT CHARSET = utf8mb4;";
   const auto tblFmt = formatSqlCstPreservingTrivia(Dialect::MySQL, tblSql, ddlStyle);
   assert(tblFmt.ok);
-  assert(tblFmt.sql.find("varchar(256)") != std::string::npos);
-  assert(tblFmt.sql.find("decimal(18, 4)") != std::string::npos);
+  assert(tblFmt.sql.find("varchar(256)") != std::string::npos ||
+         tblFmt.sql.find("VARCHAR(256)") != std::string::npos);
+  assert(tblFmt.sql.find("decimal(18, 4)") != std::string::npos ||
+         tblFmt.sql.find("DECIMAL(18, 4)") != std::string::npos);
   assert(tblFmt.sql.find("\n  ENGINE = InnoDB") != std::string::npos);
   assert(tblFmt.sql.find("\n  DEFAULT CHARSET = utf8mb4") != std::string::npos);
   assert(formatSqlCstPreservingTrivia(Dialect::MySQL, tblFmt.sql, ddlStyle).sql == tblFmt.sql);

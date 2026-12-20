@@ -1,7 +1,20 @@
 #include "quesail/sql/compiler/formatter.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
+#include <cstdio>
+#if defined(__MINGW32__) && defined(__GNUC__) && __GNUC__ < 9
+#define QUESAIL_SQL_NO_STD_FILESYSTEM 1
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <filesystem>
+#endif
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -463,12 +476,114 @@ std::string decodeFileUri(std::string_view uri) {
   return out;
 }
 
-std::optional<std::string> readBoundedFile(const std::string &path) {
+#ifdef QUESAIL_SQL_NO_STD_FILESYSTEM
+std::wstring fsUtf8ToWide(std::string_view utf8) {
+  if (utf8.empty()) return {};
+  const int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()),
+                                         nullptr, 0);
+  if (needed <= 0) return {};
+  std::wstring wide(static_cast<std::size_t>(needed), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), &wide[0], needed);
+  return wide;
+}
+
+bool fsIsRegularFile(std::string_view path) {
+  const std::wstring wp = fsUtf8ToWide(path);
+  if (wp.empty()) return false;
+  const DWORD attrs = GetFileAttributesW(wp.c_str());
+  return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+bool fsIsDirectory(std::string_view path) {
+  const std::wstring wp = fsUtf8ToWide(path);
+  if (wp.empty()) return false;
+  const DWORD attrs = GetFileAttributesW(wp.c_str());
+  return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+bool fsExists(std::string_view path) {
+  const std::wstring wp = fsUtf8ToWide(path);
+  if (wp.empty()) return false;
+  return GetFileAttributesW(wp.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+std::optional<std::uintmax_t> fsFileSize(std::string_view path) {
+  const std::wstring wp = fsUtf8ToWide(path);
+  if (wp.empty()) return std::nullopt;
+  WIN32_FILE_ATTRIBUTE_DATA data{};
+  if (!GetFileAttributesExW(wp.c_str(), GetFileExInfoStandard, &data)) return std::nullopt;
+  if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) return std::nullopt;
+  return (static_cast<std::uintmax_t>(data.nFileSizeHigh) << 32) |
+         static_cast<std::uintmax_t>(data.nFileSizeLow);
+}
+
+std::string fsParentPath(std::string_view path) {
+  std::size_t end = path.size();
+  while (end > 0 && (path[end - 1] == '/' || path[end - 1] == '\\')) {
+    if (end == 1 || (end == 3 && path[1] == ':')) break;
+    --end;
+  }
+  const std::string_view trimmed = path.substr(0, end);
+  const std::size_t sep = trimmed.find_last_of("/\\");
+  if (sep == std::string_view::npos) return {};
+  if (sep == 0) return std::string(trimmed.substr(0, 1));
+  if (sep == 2 && trimmed[1] == ':') return std::string(trimmed.substr(0, 3));
+  return std::string(trimmed.substr(0, sep));
+}
+
+std::string fsFilename(std::string_view path) {
+  const std::size_t sep = path.find_last_of("/\\");
+  return std::string(sep == std::string_view::npos ? path : path.substr(sep + 1));
+}
+
+std::string fsJoinPath(std::string_view dir, std::string_view name) {
+  if (dir.empty()) return std::string(name);
+  std::string out(dir);
+  if (out.back() != '/' && out.back() != '\\') out.push_back('\\');
+  out.append(name);
+  return out;
+}
+#else
+bool fsIsRegularFile(std::string_view path) {
   std::error_code ec;
-  if (!std::filesystem::is_regular_file(path, ec))
+  return std::filesystem::is_regular_file(std::filesystem::path(path), ec) && !ec;
+}
+
+bool fsIsDirectory(std::string_view path) {
+  std::error_code ec;
+  return std::filesystem::is_directory(std::filesystem::path(path), ec) && !ec;
+}
+
+bool fsExists(std::string_view path) {
+  std::error_code ec;
+  return std::filesystem::exists(std::filesystem::path(path), ec) && !ec;
+}
+
+std::optional<std::uintmax_t> fsFileSize(std::string_view path) {
+  std::error_code ec;
+  const auto sz = std::filesystem::file_size(std::filesystem::path(path), ec);
+  if (ec) return std::nullopt;
+  return sz;
+}
+
+std::string fsParentPath(std::string_view path) {
+  return std::filesystem::path(path).parent_path().string();
+}
+
+std::string fsFilename(std::string_view path) {
+  return std::filesystem::path(path).filename().string();
+}
+
+std::string fsJoinPath(std::string_view dir, std::string_view name) {
+  return (std::filesystem::path(dir) / name).string();
+}
+#endif
+
+std::optional<std::string> readBoundedFile(const std::string &path) {
+  if (!fsIsRegularFile(path))
     return std::nullopt;
-  const auto sz = std::filesystem::file_size(path, ec);
-  if (ec || sz > 65536)
+  const auto sz = fsFileSize(path);
+  if (!sz || *sz > 65536)
     return std::nullopt;
   std::ifstream in(path, std::ios::binary);
   if (!in)
@@ -740,28 +855,25 @@ std::string dumpFormatStyleJson(const FormatStyle &style) {
 std::optional<std::string> findProjectFormatConfig(std::string_view scriptOrDirPath) {
   if (scriptOrDirPath.empty())
     return std::nullopt;
-  std::error_code ec;
-  std::filesystem::path dir(scriptOrDirPath);
-  if (!std::filesystem::is_directory(dir, ec)) {
-    dir = dir.parent_path();
-  }
+  std::string dir = fsIsDirectory(scriptOrDirPath) ? std::string(scriptOrDirPath)
+                                                   : fsParentPath(scriptOrDirPath);
   if (dir.empty())
     return std::nullopt;
   for (int level = 0; level < 32; ++level) {
-    const auto plain = dir / ".quesail-format";
-    if (std::filesystem::is_regular_file(plain, ec) &&
-        std::filesystem::file_size(plain, ec) <= 65536 && !ec) {
-      return plain.string();
+    const std::string plain = fsJoinPath(dir, ".quesail-format");
+    if (fsIsRegularFile(plain)) {
+      if (const auto sz = fsFileSize(plain); sz && *sz <= 65536)
+        return plain;
     }
-    const auto json = dir / ".quesail-format.json";
-    if (std::filesystem::is_regular_file(json, ec) &&
-        std::filesystem::file_size(json, ec) <= 65536 && !ec) {
-      return json.string();
+    const std::string json = fsJoinPath(dir, ".quesail-format.json");
+    if (fsIsRegularFile(json)) {
+      if (const auto sz = fsFileSize(json); sz && *sz <= 65536)
+        return json;
     }
-    if (std::filesystem::exists(dir / ".git", ec)) {
+    if (fsExists(fsJoinPath(dir, ".git"))) {
       break;
     }
-    const auto parent = dir.parent_path();
+    const std::string parent = fsParentPath(dir);
     if (parent.empty() || parent == dir)
       break;
     dir = parent;
@@ -795,16 +907,15 @@ bool matchesEditorConfigSection(std::string_view section, std::string_view fileN
 
 void applyEditorConfigForPath(std::string_view scriptPath, FormatStyle &style) {
   if (scriptPath.empty()) return;
-  std::error_code ec;
-  std::filesystem::path full(scriptPath);
-  const std::string fileName = full.filename().string().empty() ? "query.sql" : full.filename().string();
-  std::filesystem::path dir = std::filesystem::is_directory(full, ec) ? full : full.parent_path();
+  const std::string rawName = fsFilename(scriptPath);
+  const std::string fileName = rawName.empty() ? "query.sql" : rawName;
+  std::string dir = fsIsDirectory(scriptPath) ? std::string(scriptPath) : fsParentPath(scriptPath);
   if (dir.empty()) return;
   std::vector<std::string> contents;
   for (int level = 0; level < 32; ++level) {
-    const auto ecPath = dir / ".editorconfig";
-    if (std::filesystem::is_regular_file(ecPath, ec) && !ec) {
-      if (const auto txt = readBoundedFile(ecPath.string())) {
+    const std::string ecPath = fsJoinPath(dir, ".editorconfig");
+    if (fsIsRegularFile(ecPath)) {
+      if (const auto txt = readBoundedFile(ecPath)) {
         contents.push_back(*txt);
         std::istringstream check(*txt);
         bool isRoot = false;
@@ -822,8 +933,8 @@ void applyEditorConfigForPath(std::string_view scriptPath, FormatStyle &style) {
         if (isRoot) break;
       }
     }
-    if (std::filesystem::exists(dir / ".git", ec)) break;
-    const auto parent = dir.parent_path();
+    if (fsExists(fsJoinPath(dir, ".git"))) break;
+    const std::string parent = fsParentPath(dir);
     if (parent.empty() || parent == dir) break;
     dir = parent;
   }
