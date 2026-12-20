@@ -33,7 +33,7 @@ std::optional<std::size_t> columnOrdinal(const RelNode &node, const ColumnRef &c
   }
   return result;
 }
-using ColumnKey = std::tuple<compiler::QueryId, std::size_t, std::string_view>;
+using ColumnKey = std::tuple<compiler::QueryId, std::size_t, std::string>;
 using ColumnSet = std::set<ColumnKey>;
 void intersectColumns(ColumnSet &columns, const ColumnSet &other) {
   for (auto c = columns.begin(); c != columns.end();) c = other.count(*c) ? std::next(c) : columns.erase(c);
