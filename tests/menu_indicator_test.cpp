@@ -497,13 +497,16 @@ private slots:
 
         ConnectionPasswordDialog dialog(profile, true);
         dialog.show();
+        QApplication::processEvents();
+        auto *infoCard = dialog.findChild<QFrame *>(QStringLiteral("connectionPasswordInfoCard"));
         auto *titleLbl = dialog.findChild<QLabel *>(QStringLiteral("connectionPasswordTitle"));
         auto *hostLbl = dialog.findChild<QLabel *>(QStringLiteral("connectionPasswordHost"));
         auto *portLbl = dialog.findChild<QLabel *>(QStringLiteral("connectionPasswordPort"));
         auto *userLbl = dialog.findChild<QLabel *>(QStringLiteral("connectionPasswordUser"));
+        auto *pwLbl = dialog.findChild<QLabel *>(QStringLiteral("connectionPasswordLabel"));
         auto *pwInput = dialog.findChild<QLineEdit *>(QStringLiteral("connectionPasswordInput"));
         auto *rememberCheck = dialog.findChild<QCheckBox *>(QStringLiteral("connectionPasswordRemember"));
-        QVERIFY(titleLbl && hostLbl && portLbl && userLbl && pwInput && rememberCheck);
+        QVERIFY(infoCard && titleLbl && hostLbl && portLbl && userLbl && pwLbl && pwInput && rememberCheck);
         QCOMPARE(titleLbl->text(), QStringLiteral("OrbStack MongoDB 8 (Local)"));
         QCOMPARE(hostLbl->text(), QStringLiteral("127.0.0.1"));
         QCOMPARE(portLbl->text(), QStringLiteral("27017"));
@@ -511,6 +514,20 @@ private slots:
         QCOMPARE(pwInput->echoMode(), QLineEdit::Password);
         QVERIFY(rememberCheck->isVisible());
         QVERIFY(!rememberCheck->isChecked());
+        // Host metadata stays left-aligned rather than centered.
+        QVERIFY2(hostLbl->geometry().left() < infoCard->width() / 2,
+                 qPrintable(QStringLiteral("hostLbl not left-aligned: left=%1 cardWidth=%2")
+                                .arg(hostLbl->geometry().left())
+                                .arg(infoCard->width())));
+        // Password label and input sit on the same horizontally aligned row.
+        QVERIFY2(pwLbl->geometry().right() < pwInput->geometry().left(),
+                 qPrintable(QStringLiteral("pwLbl not left of pwInput: lblRight=%1 inputLeft=%2")
+                                .arg(pwLbl->geometry().right())
+                                .arg(pwInput->geometry().left())));
+        QVERIFY2(qAbs(pwLbl->geometry().center().y() - pwInput->geometry().center().y()) <= 4,
+                 qPrintable(QStringLiteral("pwLbl and pwInput not vertically centered: lblY=%1 inputY=%2")
+                                .arg(pwLbl->geometry().center().y())
+                                .arg(pwInput->geometry().center().y())));
 
         quesail::QueryService service;
         QWidget owner;

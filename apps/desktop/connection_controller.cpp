@@ -11,7 +11,7 @@
 #include "quick_action_icons.hpp"
 #include <QFile>
 #include <QFileInfo>
-#include <QFormLayout>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
@@ -94,21 +94,27 @@ ConnectionPasswordDialog::ConnectionPasswordDialog(const quesail::ConnectionProf
     auto *infoCard = new QFrame(this);
     infoCard->setObjectName(QStringLiteral("connectionPasswordInfoCard"));
     quesail::ui::styleCardPanel(infoCard);
-    auto *form = new QFormLayout(infoCard);
-    form->setContentsMargins(14, 10, 14, 10);
-    form->setHorizontalSpacing(14);
-    form->setVerticalSpacing(6);
-    form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    auto *grid = new QGridLayout(infoCard);
+    grid->setContentsMargins(14, 10, 14, 10);
+    grid->setHorizontalSpacing(14);
+    grid->setVerticalSpacing(6);
+    grid->setColumnStretch(0, 0);
+    grid->setColumnStretch(1, 1);
 
+    int infoRow = 0;
     auto makeRow = [&](const QString &labelText, const QString &valueText, const QString &objName) {
         auto *keyLbl = new QLabel(quesail::trText(labelText), infoCard);
         keyLbl->setObjectName(QStringLiteral("muted"));
+        keyLbl->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         auto *valLbl = new QLabel(valueText, infoCard);
         valLbl->setObjectName(objName);
         valLbl->setProperty("i18nSkip", true);
         valLbl->setTextFormat(Qt::PlainText);
+        valLbl->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         valLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        form->addRow(keyLbl, valLbl);
+        grid->addWidget(keyLbl, infoRow, 0, Qt::AlignLeft | Qt::AlignVCenter);
+        grid->addWidget(valLbl, infoRow, 1, Qt::AlignLeft | Qt::AlignVCenter);
+        ++infoRow;
     };
     const QString hostText = !profile.host.trimmed().isEmpty()
         ? profile.host.trimmed()
@@ -121,24 +127,26 @@ ConnectionPasswordDialog::ConnectionPasswordDialog(const quesail::ConnectionProf
     root->addWidget(infoCard);
 
     // Password input
-    auto *pwCol = new QVBoxLayout;
-    pwCol->setSpacing(6);
+    auto *pwRow = new QHBoxLayout;
+    pwRow->setSpacing(10);
     auto *pwLbl = new QLabel(quesail::trText(QStringLiteral("密码")), this);
-    pwCol->addWidget(pwLbl);
+    pwLbl->setObjectName(QStringLiteral("connectionPasswordLabel"));
+    pwLbl->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     passwordInput_ = new quesail::ui::connectionForm::PasswordInput(this);
     passwordInput_->setObjectName(QStringLiteral("connectionPasswordInput"));
     passwordInput_->setPlaceholderText(quesail::trText(QStringLiteral("请输入连接密码")));
     passwordInput_->setMinimumHeight(34);
-    pwCol->addWidget(passwordInput_);
-    root->addLayout(pwCol);
+    pwRow->addWidget(pwLbl, 0, Qt::AlignVCenter);
+    pwRow->addWidget(passwordInput_, 1);
+    root->addLayout(pwRow);
 
     // Remember password checkbox
     rememberCheck_ = new quesail::ui::CheckBox(quesail::trText(QStringLiteral("记住密码")), this);
     rememberCheck_->setObjectName(QStringLiteral("connectionPasswordRemember"));
     rememberCheck_->setToolTip(quesail::trText(QStringLiteral("加密保存密码到本地工作区，并在连接设置中记住密码，下次连接无需再次输入")));
     rememberCheck_->setChecked(allowRemember && profile.savePassword);
-    rememberCheck_->setVisible(allowRemember);
     root->addWidget(rememberCheck_);
+    rememberCheck_->setVisible(allowRemember);
 
     // Action buttons
     auto *footer = new QHBoxLayout;
