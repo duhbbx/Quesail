@@ -2237,7 +2237,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       }
       break;
     }
-    case StatementKind::OpaqueDialectCommand: fail("opaque dialect command is syntax-only pass-through and cannot be regenerated", DiagnosticCode::UnsupportedSyntax);
+    case StatementKind::DialectAdminDdl: case StatementKind::DialectGrant: case StatementKind::DialectMaintenance: case StatementKind::DialectSession: case StatementKind::DialectDataTransfer: case StatementKind::DialectDml: case StatementKind::DialectDynamicExec: case StatementKind::DialectExplain: case StatementKind::RoutineBlock: printDialectAstStatement(q); break;
     case StatementKind::PostgresCheckpoint:
       if (!isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::Postgres) ||
           dialect != referenceEngineDialect(CoreReferenceEngine::Postgres) || targetExtension != SqlExtension::None)

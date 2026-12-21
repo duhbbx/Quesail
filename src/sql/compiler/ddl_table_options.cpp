@@ -496,7 +496,7 @@ void Parser::tableOptions(DdlSyntax &d) {
       eat("DEFAULT");
       if (eat("COLLATE")) {
         eat("=");
-        auto n = ((syn.isMariaDb || g.mysql) && at("DEFAULT"))
+        auto n = ((syn.isMariaDb || g.mysql) && (at("DEFAULT") || current().kind == TokenKind::String))
                      ? NamePart{context_.ast.intern(take().value), false, previous().range}
                      : namePart();
         d.collation = context_.ast.identifier(n.identifier);
@@ -506,7 +506,7 @@ void Parser::tableOptions(DdlSyntax &d) {
           expect("SET");
         }
         eat("=");
-        auto n = ((syn.isMariaDb || g.mysql) && (at("DEFAULT") || at("BINARY")))
+        auto n = ((syn.isMariaDb || g.mysql) && (at("DEFAULT") || at("BINARY") || current().kind == TokenKind::String))
                      ? NamePart{context_.ast.intern(take().value), false, previous().range}
                      : namePart();
         d.characterSet = context_.ast.identifier(n.identifier);

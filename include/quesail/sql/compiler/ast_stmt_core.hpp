@@ -80,7 +80,8 @@ enum class StatementKind {
   ClickHouseSet,
   OlapMetadataRefresh,
   DorisBuildIndex, DorisCancelBuildIndex, DorisCreateIndexPolicy, DorisDropIndexPolicy,
-  OpaqueDialectCommand
+  DialectAdminDdl, DialectGrant, DialectMaintenance, DialectSession,
+  DialectDataTransfer, DialectDml, DialectDynamicExec, DialectExplain, RoutineBlock
 };
 
 enum class SqlServerSetOption {

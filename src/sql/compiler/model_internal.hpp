@@ -674,4 +674,6 @@ private:
                         PendingExpressions &pendingQueries);
 };
 
+void lowerDialectStatement(Compilation &c, const SelectStatement &s, ModelSelect &m);
+
 } // namespace quesail::sql::compiler::model_detail

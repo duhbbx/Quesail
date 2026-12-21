@@ -419,8 +419,24 @@ const char *statementKindName(StatementKind k) {
     return "PRAGMA";
   case StatementKind::Inspect:
     return "INSPECT";
-  case StatementKind::OpaqueDialectCommand:
-    return "OPAQUE_DIALECT_COMMAND";
+  case StatementKind::DialectAdminDdl:
+    return "DIALECT_ADMIN_DDL";
+  case StatementKind::DialectGrant:
+    return "DIALECT_GRANT";
+  case StatementKind::DialectMaintenance:
+    return "DIALECT_MAINTENANCE";
+  case StatementKind::DialectSession:
+    return "DIALECT_SESSION";
+  case StatementKind::DialectDataTransfer:
+    return "DIALECT_DATA_TRANSFER";
+  case StatementKind::DialectDml:
+    return "DIALECT_DML";
+  case StatementKind::DialectDynamicExec:
+    return "DIALECT_DYNAMIC_EXEC";
+  case StatementKind::DialectExplain:
+    return "DIALECT_EXPLAIN";
+  case StatementKind::RoutineBlock:
+    return "ROUTINE_BLOCK";
   case StatementKind::Transaction:
     return "TRANSACTION";
   case StatementKind::Prepared:

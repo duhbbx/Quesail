@@ -188,7 +188,7 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
              (syn.isCubrid && (at("SET") || at("SEQUENCE"))) || (ddlGrammar().sqlserver && at("DOUBLE")) ||
              (syn.isTrino && at("ROW") && at("(", 1)) ||
              (syn.isFlink && at("ROW") && at("<", 1)) ||
-             (isOlapExtension(context_.options.extension) && at("<", 1) &&
+             ((isOlapExtension(context_.options.extension) || lexerDialectTraits(context_.dialect).isSparkSql) && at("<", 1) &&
               (at("ARRAY") || at("MAP") || at("STRUCT"))) ||
              (syn.isCassandra && at("SET") && at("<", 1))) {
     auto token = take();
@@ -238,8 +238,8 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
       std::string sign;
       if(eat("-")) sign="-"; else if(eat("+")) sign="+";
       if(!sign.empty() && current().kind!=TokenKind::Number)fail("type argument sign requires a number");
-      if (current().kind != TokenKind::Number &&
-          current().kind != TokenKind::String && !at("MAX") && !at("*"))
+      if (current().kind != TokenKind::Number && current().kind != TokenKind::String &&
+          !(ddlGrammar().mysql && current().kind == TokenKind::BinaryLiteral) && !at("MAX") && !at("*"))
         fail("expected type length, precision, MAX or enum literal");
       syntaxNode();
       auto token = take();
@@ -799,11 +799,11 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
           fail("this PostgreSQL version requires STORED for a generated expression", DiagnosticCode::UnsupportedVersion);
       }
     } else if (eat("COLLATE"))
-      col.collation = collationPrecedence() >= 0 ? collationName() : qualifiedName();
+      col.collation = (ddlGrammar().mysql && (current().kind == TokenKind::String || at("DEFAULT"))) ? QualifiedName{{context_.ast.intern(take().value), true, previous().range}} : (collationPrecedence() >= 0 ? collationName() : qualifiedName());
     else if (ddlGrammar().mysql && eat("CHARACTER")) {
       expect("SET");
-      col.characterSet = qualifiedName();
-    } else if ((ddlGrammar().mysql || syn.isImpala || syn.isDatabend) && eat("COMMENT")) {
+      col.characterSet = current().kind == TokenKind::String ? QualifiedName{{context_.ast.intern(take().value), true, previous().range}} : qualifiedName();
+    } else if ((ddlGrammar().mysql || syn.isImpala || syn.isDatabend || lexerDialectTraits(context_.dialect).isSparkSql) && eat("COMMENT")) {
       if (current().kind != TokenKind::String)
         fail("column COMMENT requires a string literal");
       if (col.comment && isDorisGrammar(context_.options.extension)) fail("duplicate Doris column comment");
@@ -1193,7 +1193,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"ON"};
       if (at("ON")) sqlServerTablePlacement(d);
     }
-    tableOptions(d);
+    const auto optsBegin = cursor_; tableOptions(d);
     if (syn.isOracle && definitionList) {
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"PARTITION BY"};
       if (completionNameAhead() && context_.options.extension == SqlExtension::OceanBaseOracle &&
@@ -1220,13 +1220,10 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     if (g.postgres && definitionList && (at("AS") || at("SELECT") || (at("WITH") && !at("(", 1))))
       fail("PostgreSQL CREATE TABLE AS uses an optional name list, not typed column definitions");
     if (eat("AS") || at("SELECT") || at("WITH")) {
-      if (g.sqlserver)
-        fail("CREATE TABLE AS SELECT is unavailable in this SQL Server grammar",
-             DiagnosticCode::UnsupportedSyntax);
+      if (g.sqlserver) fail("CREATE TABLE AS SELECT is unavailable in this SQL Server grammar", DiagnosticCode::UnsupportedSyntax);
       s.source = storeQuery(select(false, true));
       createTableQueryTail(d);
-    } else if (d.definitions.empty() && d.constraints.empty() &&
-               !((g.postgres || syn.isIoTDbTable) && definitionList))
+    } else if (d.definitions.empty() && d.constraints.empty() && !((g.postgres || syn.isIoTDbTable || context_.options.extension == SqlExtension::Hive) && definitionList) && !(lexerDialectTraits(context_.dialect).isSparkSql && cursor_ > optsBegin))
       fail("CREATE TABLE requires a definition or SELECT");
     return;
   }
@@ -1838,7 +1835,7 @@ Statement Parser::ddl() {
       fail("COMMENT requires a literal string or NULL");
     d.commentValue = primary();
   }
-  s.ddl = std::move(d);
+  if (s.kind != StatementKind::DialectAdminDdl) s.ddl = std::move(d);
   return s;
 }
 } // namespace quesail::sql::compiler

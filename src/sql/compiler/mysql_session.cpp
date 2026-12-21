@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "frontends/frontends_mysql.hpp"
+#include "dialect_ast_parser.hpp"
 
 namespace quesail::sql::compiler {
 
@@ -125,20 +126,20 @@ ExprId MySQLParser::specializedValue() {
 
 std::optional<Statement> MySQLParser::extendedMySqlStatement() {
   if (context_.options.extension != SqlExtension::None) return std::nullopt;
-  auto consumeRest = [&]() { return consumeOpaqueDialectCommand(); };
   if (at("KILL") || at("ANALYZE") || at("OPTIMIZE") || (at("FLUSH") && !mySqlReplicationAhead()) ||
-      ((at("CHECK") || at("REPAIR")) && at("TABLE", 1)) ||
-      ((at("DESCRIBE") || at("DESC") || at("EXPLAIN")) && (at("EXTENDED", 1) || at("PARTITIONS", 1))))
-    return consumeRest();
+      ((at("CHECK") || at("REPAIR")) && at("TABLE", 1)))
+    return DialectAstParser::parseMaintenance(*this);
+  if ((at("DESCRIBE") || at("DESC") || at("EXPLAIN")) && (at("EXTENDED", 1) || at("PARTITIONS", 1)))
+    return DialectAstParser::parseDialectExplain(*this);
   if (at("ALTER") && (at("PROCEDURE", 1) || at("FUNCTION", 1) || at("DATABASE", 1)))
-    return consumeRest();
+    return DialectAstParser::parseAdminDdl(*this);
   if (at("CREATE") || at("ALTER") || at("DROP")) {
     const std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
     if ((at("LOGFILE", off) && at("GROUP", off + 1)) ||
         (at("RESOURCE", off) && at("GROUP", off + 1)) ||
         (at("SPATIAL", off) && at("REFERENCE", off + 1) && at("SYSTEM", off + 2)) ||
         at("SERVER", off) || at("EVENT", off))
-      return consumeRest();
+      return DialectAstParser::parseAdminDdl(*this);
   }
   return std::nullopt;
 }

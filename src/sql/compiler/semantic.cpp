@@ -461,7 +461,7 @@ class Semantics {
     if (dialectSemanticTraits(c.dialect).isPostgresOrDb2 && e.distinct && op->kind==RoutineKind::Scalar &&
         (!e.routineResolved || e.routineKind==RoutineKind::Scalar))
       report(e,"DISTINCT requires an aggregate rather than a scalar function");
-    if (op->requiresWithinGroup && !e.extraOrEmpty().withinGroup) {
+    if (op->requiresWithinGroup && !e.extraOrEmpty().withinGroup && !(c.options.extension == SqlExtension::DuckDb && op->name == "MODE" && !e.operands.empty())) {
       report(e,op->name+" requires WITHIN GROUP (ORDER BY …)");
       return;
     }

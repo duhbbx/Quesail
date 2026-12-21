@@ -1,4 +1,5 @@
 #include "frontends_mysql.hpp"
+#include "../dialect_ast_parser.hpp"
 #include "../stack_budget.hpp"
 #include <charconv>
 #include <unordered_set>
@@ -108,31 +109,43 @@ bool ClickHouseParser::scalarWithAhead() const {
 }
 
 std::optional<Statement> ClickHouseParser::dialectStatement() {
-  auto consumeRest = [&]() { return consumeOpaqueDialectCommand(); };
-  if (at("GRANT") || at("REVOKE")) return consumeRest();
+  if (at("GRANT") || at("REVOKE")) return DialectAstParser::parseGrantRevoke(*this);
+  if (at("DELETE")) {
+    for (std::size_t off = 1; cursor_ + off + 1 < tokens_.size() && !at(";", off); ++off) {
+      if (at("ON", off) && at("CLUSTER", off + 1)) return DialectAstParser::parseDialectDelete(*this);
+    }
+  }
   if (at("TRUNCATE")) {
-    if (at("TABLES", 1) || at("DATABASE", 1)) return consumeRest();
+    if (at("TABLES", 1) || at("DATABASE", 1)) return DialectAstParser::parseMaintenance(*this);
     for (std::size_t off = 1; cursor_ + off < tokens_.size() && !at(";", off); ++off) {
-      if ((at("ON", off) && at("CLUSTER", off + 1)) || at("SYNC", off)) return consumeRest();
+      if ((at("ON", off) && at("CLUSTER", off + 1)) || at("SYNC", off))
+        return DialectAstParser::parseMaintenance(*this);
+    }
+  }
+  if (at("DROP")) {
+    for (std::size_t off = 1; cursor_ + off + 1 < tokens_.size() && !at(";", off); ++off) {
+      if (at("ON", off) && at("CLUSTER", off + 1)) return DialectAstParser::parseAdminDdl(*this);
     }
   }
   if (at("CREATE") || at("DROP")) {
     const std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
-    if (at("DICTIONARY", off) || (at("MATERIALIZED", off) && at("VIEW", off + 1))) return consumeRest();
+    if (at("DICTIONARY", off) || at("FUNCTION", off) ||
+        (at("MATERIALIZED", off) && at("VIEW", off + 1)))
+      return DialectAstParser::parseAdminDdl(*this);
     if (at("CREATE") && at("VIEW", off)) {
       for (std::size_t i = off + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i) && !at("AS", i); ++i)
-        if (at("SQL", i) && at("SECURITY", i + 1)) return consumeRest();
+        if (at("SQL", i) && at("SECURITY", i + 1)) return DialectAstParser::parseAdminDdl(*this);
     }
   }
   if (at("ALTER") && at("TABLE", 1)) {
     for (std::size_t off = 2; cursor_ + off < tokens_.size() && !at(";", off); ++off) {
-      if (at("ON", off) && at("CLUSTER", off + 1)) return consumeRest();
+      if (at("ON", off) && at("CLUSTER", off + 1)) return DialectAstParser::parseAdminDdl(*this);
       if (at("PARTITION", off) && off > 2 &&
           (at("DROP", off - 1) || at("DETACH", off - 1) || at("ATTACH", off - 1) ||
            at("REPLACE", off - 1) || at("MOVE", off - 1) || at("FREEZE", off - 1) ||
            at("FETCH", off - 1) || at("CLEAR", off - 1) || at("UPDATE", off - 1) ||
            at("DELETE", off - 1)))
-        return consumeRest();
+        return DialectAstParser::parseAdminDdl(*this);
     }
   }
   if (!at("SET") || at("TRANSACTION", 1)) return MySQLParser::dialectStatement();
@@ -468,6 +481,15 @@ ExprId ClickHouseParser::postfix(ExprId base) {
 }
 
 ExprId ClickHouseParser::specializedValue() {
+  if ((at("AND") || at("OR") || at("NOT") || at("IDENTITY")) && at("(", 1)) {
+    const auto fn = take();
+    expect("(");
+    std::vector<ExprId> args;
+    if (!at(")")) do { args.push_back(expression()); } while (eat(","));
+    expect(")");
+    return node({ExprKind::Call, {fn.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern(asciiUpper(fn.value)), false, fn.range}}, std::move(args)});
+  }
   if (at("POSITION") && at("(", 1)) {
     const auto fn = take();
     expect("(");
@@ -780,19 +802,21 @@ void ClickHouseParser::afterSelectFrom(SelectStatement &) {
 bool ClickHouseParser::modifiedJoinAhead() const {
   // GLOBAL is also a legal alias. Reserve it only before a join operator.
   const auto offset = at("GLOBAL") ? 1u : 0u;
-  if (at("ANY", offset) || at("ALL", offset)) {
+  if (at("ANY", offset) || at("ALL", offset) || at("ASOF", offset)) {
     const auto next = offset + 1;
     return at("JOIN", next) || at("INNER", next) || at("LEFT", next) ||
            at("RIGHT", next) || at("FULL", next) || at("CROSS", next);
   }
+  if (at("LEFT", offset) && at("ASOF", offset + 1)) return true;
   return offset && (at("JOIN", offset) || at("INNER", offset) || at("LEFT", offset) ||
-                    at("RIGHT", offset) || at("FULL", offset) || at("CROSS", offset));
+                    at("RIGHT", offset) || at("FULL", offset) || at("CROSS", offset) ||
+                    at("ASOF", offset));
 }
 
 std::optional<JoinKind> ClickHouseParser::dialectJoinOperator(Relation &relation) {
   using Strictness = ClickHouseJoinModifiers::Strictness;
   if (!modifiedJoinAhead() && !at("LEFT") && !at("RIGHT") && !at("FULL") &&
-      !at("INNER") && !at("CROSS")) return std::nullopt;
+      !at("INNER") && !at("CROSS") && !at("ASOF")) return std::nullopt;
   auto &modifiers = relation.clickHouseJoin.emplace();
   modifiers.origin.begin = current().range.begin;
   modifiers.global = eat("GLOBAL");
@@ -801,23 +825,29 @@ std::optional<JoinKind> ClickHouseParser::dialectJoinOperator(Relation &relation
     if (eat("ALL")) return Strictness::All;
     return Strictness::Default;
   };
+  bool asof = false;
   modifiers.strictness = strictness();
+  if (eat("ASOF")) asof = true;
   auto kind = JoinKind::Inner;
   if (eat("LEFT")) kind = JoinKind::Left;
   else if (eat("RIGHT")) kind = JoinKind::Right;
   else if (eat("FULL")) kind = JoinKind::Full;
   else if (eat("CROSS")) kind = JoinKind::Cross;
   else eat("INNER");
+  if (!asof && eat("ASOF")) asof = true;
   if (kind == JoinKind::Left || kind == JoinKind::Right || kind == JoinKind::Full)
     eat("OUTER");
   if (modifiers.strictness == Strictness::Default) modifiers.strictness = strictness();
+  if (kind == JoinKind::Left || kind == JoinKind::Right || kind == JoinKind::Full)
+    eat("OUTER");
   if (kind == JoinKind::Full && modifiers.strictness == Strictness::Any)
     fail("ClickHouse FULL JOIN does not support ANY");
   if (kind == JoinKind::Cross && modifiers.strictness != Strictness::Default)
     fail("ClickHouse CROSS JOIN does not take a strictness modifier");
   expect("JOIN");
+  if (asof && kind == JoinKind::Inner) kind = JoinKind::Left;
   modifiers.origin.end = previous().range.end;
-  if (!modifiers.global && modifiers.strictness == Strictness::Default && kind != JoinKind::Full)
+  if (!modifiers.global && modifiers.strictness == Strictness::Default && kind != JoinKind::Full && !asof)
     relation.clickHouseJoin.reset();
   return kind;
 }

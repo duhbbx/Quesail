@@ -633,6 +633,8 @@ protected:
   void recordExpectedTypeName() const;
   std::size_t projectionExpressionDepth_ = 0;
   std::size_t postgresSubstringInputDepth_ = 0;
+  bool clickHouseLambdaAhead() const;
+  ExprId lambdaExpression();
   const Token &current() const;
   void seek(std::size_t byteOffset);
   TriggerSyntax mySqlTriggerHeader(bool drop);
@@ -997,8 +999,7 @@ protected:
   void validateColumnType(const BasicTypeSpec<QualifiedName> & type) { if (hooks_.ddl.validateColumnType) hooks_.ddl.validateColumnType(*this, type); }
   Statement statement(bool nested = false);
   virtual std::optional<Statement> dialectStatement() { return std::nullopt; }
-  void consumeOpaqueDialectCommandInto(Statement &statement, bool trackBeginEndBlocks = false, bool isPackageBlock = false);
-  Statement consumeOpaqueDialectCommand(bool trackBeginEndBlocks = false, bool isPackageBlock = false);
+  friend struct DialectAstParser;
   void ifNotExists(DdlSyntax &); void ifExists(DdlSyntax &);
   std::uint64_t ddlUnsignedInteger(); ExprId sequenceIntegerLiteral(bool allowSign);
   bool damengAutoIncrementOption(DdlSyntax &); ExprId quantifiedLikePatterns(std::size_t begin, ExprId left, const std::string &op, bool negated);
@@ -1131,9 +1132,7 @@ private:
   std::vector<CommonTableExpression> withClause(bool &recursive, std::size_t mySqlCteBase = std::string::npos,
                                                 ClickHouseScalars *scalars = nullptr);
   void postgresCteTraversal(CommonTableExpression &);
-  bool clickHouseLambdaAhead() const;
   bool duckDbLambdaAhead() const;
-  ExprId lambdaExpression();
   std::uint32_t lambdaReference(const QualifiedName &) const;
   void noteLambdaLocals();
   using LambdaScope = std::vector<DuckDbLambdaParameter<NamePart>>;

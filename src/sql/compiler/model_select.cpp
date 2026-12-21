@@ -1749,8 +1749,8 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       m.vacuum = std::move(vacuum);
       m.transactionEffect = analyzeStatement ? TransactionEffect::TransactionalDdl : TransactionEffect::ForbiddenInTransaction;
     }
-    if (s.kind == StatementKind::PostgresCheckpoint || s.kind == StatementKind::OpaqueDialectCommand)
-      m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
+    if (s.kind == StatementKind::PostgresCheckpoint) m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
+    else lowerDialectStatement(c, s, m);
     if (s.mysqlHandler) {
       const auto &input = *s.mysqlHandler;
       auto command = std::make_shared<ModelMySqlHandler>();

@@ -136,10 +136,12 @@ private:
 };
 class DuckDbParser final : public PostgreSQLParser {
 public:
-  using PostgreSQLParser::PostgreSQLParser;
+  explicit DuckDbParser(Compilation &c);
 
 private:
   std::optional<Statement> dialectStatement() override;
+  bool dialectRowSourceAhead() const;
+  TableSource dialectRowSource();
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
   bool customTableElement(DdlSyntax &) override;
   ExprId specializedValue() override;
@@ -396,6 +398,7 @@ private:
   std::optional<Statement> dialectStatement() override;
   DmlGrammar dmlGrammar() const override;
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  ExprId specializedValue() override;
 };
 class VastbaseParser final : public PostgreSQLParser {
 public:

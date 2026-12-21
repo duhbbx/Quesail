@@ -19,6 +19,7 @@ public:
     hooks_.expr.precedence = +[](const Parser &p, std::string_view a0) -> int { return static_cast<const SQLServerParser &>(p).precedence(a0); };
     hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const SQLServerParser &>(p).dialectRowSourceAhead(); };
     hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<SQLServerParser &>(p).dialectRowSource(); };
+    hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<NamePart, QualifiedName> &a0) { static_cast<SQLServerParser &>(p).customConstraintTail(a0); };
   }
 
 protected:
@@ -40,6 +41,7 @@ private:
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
   ExprId specializedValue() override;
   void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
+  void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &);
   ExprId postfix(ExprId base) override;
   bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
   bool privilegeStatementAhead() const;

@@ -1,4 +1,5 @@
 #include "frontends/frontends.hpp"
+#include "dialect_ast_parser.hpp"
 
 #include <algorithm>
 #include <array>
@@ -78,7 +79,7 @@ std::optional<Statement> SQLServerParser::dialectStatement() {
     return triggerModeStatement();
   if (context_.options.extension == SqlExtension::None) {
     if ((at("CREATE") || at("DROP")) && at("MATERIALIZED", 1) && at("VIEW", 2))
-      return consumeOpaqueDialectCommand();
+      return DialectAstParser::parseAdminDdl(*this);
     if (auto extended = extendedDdlStatement()) return extended;
   }
   if (!at("BULK") || !at("INSERT", 1)) return {};

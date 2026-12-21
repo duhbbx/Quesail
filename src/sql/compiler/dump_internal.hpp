@@ -221,5 +221,7 @@ void fabricWarehouseSnapshotJson(std::ostream &out, const std::shared_ptr<const 
 void explainJson(std::ostream &out, const std::shared_ptr<const PostgresExplain> &explain, QueryId query);
 void pinotOptionsJson(std::ostream &out, std::string_view name,
                       const PinotQueryOptions *options);
+void dumpDialectAstStatements(std::ostream &out, const Compilation &c, const Statement &s);
+void dumpDialectAstStatements(std::ostream &out, const Compilation &c, const ModelStatement &m);
 
 } // namespace quesail::sql::compiler::dump_detail

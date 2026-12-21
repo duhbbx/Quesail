@@ -184,7 +184,10 @@ bool Parser::trailingProjectionAlias() const {
 std::optional<NamePart> Parser::alias(bool isTable) {
   const auto extension = context_.options.extension;
   if ((extension == SqlExtension::ClickHouse && (at("PREWHERE") || (isTable && (at("FINAL") || at("SAMPLE"))))) ||
-      (extension == SqlExtension::DuckDb && isTable && at("POSITIONAL") && at("JOIN", 1)) ||
+      (extension == SqlExtension::DuckDb && isTable &&
+       ((at("POSITIONAL") || at("ANTI") || at("SEMI")) && at("JOIN", 1))) ||
+      (lexerDialectTraits(context_.dialect).isSparkSql && isTable &&
+       at("ASOF") && at("JOIN", 1)) ||
       ((extension == SqlExtension::EdbAdvancedServer || extension == SqlExtension::OpenGauss) && at("MINUS")) ||
       (at("QUALIFY") && hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::Qualify)) ||
       (isTable && historicalReadAhead()) || customAliasBoundary()) return {};
@@ -400,6 +403,40 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       if (at("(")) ++depth;
       else if (at(")")) --depth;
       take();
+    }
+    if (!source.alias) source.alias = relationAlias();
+  }
+  if (!updateTarget && dialectParserTraits(context_.dialect).hasSnowflakeParserRules &&
+      (at("TABLESAMPLE") || at("SAMPLE"))) {
+    take();
+    const bool system = eat("SYSTEM") || eat("BLOCK");
+    if (!system) (void)(eat("BERNOULLI") || eat("ROW"));
+    if (eat("(")) {
+      std::uint32_t rate = 0;
+      if (current().kind == TokenKind::Number) {
+        const auto token = take();
+        const auto point = token.value.find('.');
+        const auto whole = token.value.substr(0, point);
+        auto fraction = point == std::string::npos ? std::string{} : token.value.substr(point + 1);
+        if (whole.size() <= 3 && whole.find_first_not_of("0123456789") == std::string::npos &&
+            fraction.find_first_not_of("0123456789") == std::string::npos) {
+          fraction.resize(3, '0');
+          const auto parsed = static_cast<std::uint64_t>((whole.empty() ? 0 : std::stoi(whole)) * 1000 + std::stoi(fraction));
+          rate = static_cast<std::uint32_t>(std::min<std::uint64_t>(parsed, TableSampling::full));
+        }
+      }
+      (void)eat("ROWS");
+      expect(")");
+      source.sampling = TableSampling{rate, {}, system ? TableSamplingMethod::System : TableSamplingMethod::Bernoulli};
+      if (eat("REPEATABLE") || eat("SEED")) {
+        expect("(");
+        int depth = 1;
+        while (depth > 0 && current().kind != TokenKind::End) {
+          if (at("(")) ++depth;
+          else if (at(")")) --depth;
+          take();
+        }
+      }
     }
     if (!source.alias) source.alias = relationAlias();
   }

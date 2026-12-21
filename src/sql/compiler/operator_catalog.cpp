@@ -590,6 +590,8 @@ const std::unordered_map<std::string, Entries> &registry() {
     for (const auto name : {"DATEADD", "TIMESTAMPADD"})
       addProfile(dameng, name, scalar, 3, 3, FunctionVolatility::Stable, {}, false);
     addProfile(dameng, "TIMESTAMPDIFF", scalar, 3, 3, FunctionVolatility::Stable, int32, false);
+    addProfile({Dialect::PostgreSQL, SqlExtension::OpenGauss}, "TIMESTAMPDIFF", scalar, 3, 3,
+               FunctionVolatility::Stable, int32, false);
     addProfile(dameng, "DATEDIFF", scalar, 2, 3, FunctionVolatility::Stable, int32, false);
     addProfile(dameng, "BIGDATEDIFF", scalar, 3, 3, FunctionVolatility::Stable, integer, false);
     for (const auto name : {"DATEPART", "DATE_PART"})

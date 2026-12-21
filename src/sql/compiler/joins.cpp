@@ -392,16 +392,28 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         expect("APPLY");
         apply = true;
         kind = JoinKind::Left;
+      } else if (context_.options.extension == SqlExtension::DuckDb && (eat("SEMI") || eat("ANTI"))) {
+        expect("JOIN");
+        kind = JoinKind::Left;
+      } else if (lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql &&
+                 eat("ASOF")) {
+        expect("JOIN");
+        kind = JoinKind::Left;
       } else if (eat("LEFT")) {
-        const bool hiveSemiOrAnti =
+        const bool sparkAsof =
+            lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql &&
+            eat("ASOF");
+        const bool hiveOrDuckDbSemiOrAnti =
+            !sparkAsof &&
             (context_.options.extension == SqlExtension::Hive ||
+             context_.options.extension == SqlExtension::DuckDb ||
              lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql) &&
             (eat("SEMI") || eat("ANTI"));
-        if (!hiveSemiOrAnti) eat("OUTER");
+        if (!sparkAsof && !hiveOrDuckDbSemiOrAnti) eat("OUTER");
         expect("JOIN");
         kind = JoinKind::Left;
       } else if (eat("RIGHT")) {
-        eat("OUTER");
+        if (!(context_.options.extension == SqlExtension::DuckDb && (eat("SEMI") || eat("ANTI")))) eat("OUTER");
         expect("JOIN");
         kind = JoinKind::Right;
       } else if (context_.options.extension == SqlExtension::DuckDb && eat("POSITIONAL")) {
@@ -485,6 +497,13 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
     r.fixedOrder = fixedOrder;
     r.comma = comma;
     beforeJoinCondition(r);
+    if (lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql &&
+        eat("MATCH_CONDITION")) {
+      expect("(");
+      r.condition = expression();
+      requireScalar(r.condition);
+      expect(")");
+    }
     const bool mergeOwnsOn = context_.dialect == Dialect::Db2 &&
         s.kind == StatementKind::Merge && kind == JoinKind::Cross;
     if (dialectJoinCondition(r)) {
@@ -526,7 +545,8 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
       } while (eat(","));
       expect(")");
     } else if (!sqlite && !apply && !natural && !positional && kind != JoinKind::Cross &&
-               !snowflakeFlatten && !(dmlGrammar().mysql && kind == JoinKind::Inner)) {
+               !snowflakeFlatten && !(dmlGrammar().mysql && kind == JoinKind::Inner) &&
+               !r.condition) {
       if (recoveryEnabled_ && recoveryBudgetRemaining() &&
           (atJoinBoundary() || atSelectClauseBoundary() || at(","))) {
         reportDiagnostic(DiagnosticCode::ExpectedToken, current().range,

@@ -565,6 +565,7 @@ public:
   void tableOptions(const ModelStatement &, const ModelDdl &);
   void trinoDdl(const ModelStatement &, const ModelDdl &);
   void tiDbTtlOptions(const ModelStatement &, const BasicTiDbTtl<std::string> &);
+  void printDialectAstStatement(const ModelStatement &q);
 };
 
 } // namespace quesail::sql::compiler::printer_detail

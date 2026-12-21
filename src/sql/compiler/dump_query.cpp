@@ -1449,6 +1449,7 @@ void dumpStatementMiscObjects(std::ostream &out, const Compilation &c, const Sta
       [&](const NamePart &n) { out << json(c.ast.identifier(n.identifier)); });
   sqlServerBulkInsertJson(out, s.sqlServerBulkInsert,
       [&](const NamePart &n) { out << json(c.ast.identifier(n.identifier)); });
+  dumpDialectAstStatements(out, c, s);
 }
 void dumpStatementMiscObjects(std::ostream &out, const Compilation &c, const ModelStatement &m) {
   emitMiscObjects(out, c, m,
@@ -1461,6 +1462,7 @@ void dumpStatementMiscObjects(std::ostream &out, const Compilation &c, const Mod
       [&](const std::string &n) { out << json(n); });
   sqlServerBulkInsertJson(out, m.sqlServerBulkInsert,
       [&](const std::string &n) { out << json(n); });
+  dumpDialectAstStatements(out, c, m);
 }
 
 } // namespace quesail::sql::compiler::dump_detail

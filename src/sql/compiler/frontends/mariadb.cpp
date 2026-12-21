@@ -1,4 +1,5 @@
 #include "frontends.hpp"
+#include "../dialect_ast_parser.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 #include <array>
@@ -15,12 +16,34 @@ std::optional<Statement> MariaDBParser::dialectStatement() {
       (at("EXPLAIN") || at("DESCRIBE") || at("DESC")) && (at("EXTENDED", 1) || at("PARTITIONS", 1));
   const bool mariadbUserRole =
       (at("CREATE") || at("ALTER") || at("DROP")) &&
-      (at("USER", 1) || at("ROLE", 1) ||
+      (at("USER", 1) || at("ROLE", 1) || at("SERVER", 1) || at("EVENT", 1) ||
+       (at("LOGFILE", 1) && at("GROUP", 2)) ||
        (at("CREATE") && at("OR", 1) && at("REPLACE", 2) && (at("USER", 3) || at("ROLE", 3))));
-  if ((at("EXECUTE") && at("IMMEDIATE", 1)) || at("ANALYZE") || at("GRANT") || at("REVOKE") ||
-      mariadbExplainExt || mariadbUserRole) {
-    return consumeOpaqueDialectCommand();
+  if (at("ALTER") && at("TABLE", 1)) {
+    for (std::size_t i = 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if ((at("PARTITION", i) && at("BY", i + 1)) ||
+          ((at("REBUILD", i) || at("OPTIMIZE", i) || at("CHECK", i) || at("REPAIR", i) ||
+            at("ANALYZE", i) || at("COALESCE", i) || at("REORGANIZE", i) || at("REMOVE", i) ||
+            at("EXCHANGE", i) || at("DISCARD", i) || at("IMPORT", i) || at("TRUNCATE", i)) &&
+           (at("PARTITION", i + 1) || at("PARTITIONS", i + 1) || at("PARTITIONING", i + 1))))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
   }
+  if (!cstRecorder_ && (at("CREATE") || at("DROP"))) {
+    const std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
+    if (at("PROCEDURE", off) || at("FUNCTION", off)) {
+      bool loadableUdf = false;
+      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+        if (at("SONAME", i)) { loadableUdf = true; break; }
+      }
+      if (!loadableUdf) return DialectAstParser::parseRoutineBlock(*this, false);
+    }
+  }
+  if (at("EXECUTE") && at("IMMEDIATE", 1)) return DialectAstParser::parseDynamicExec(*this);
+  if (at("ANALYZE")) return DialectAstParser::parseMaintenance(*this);
+  if (at("GRANT") || at("REVOKE")) return DialectAstParser::parseGrantRevoke(*this);
+  if (mariadbExplainExt) return DialectAstParser::parseDialectExplain(*this);
+  if (mariadbUserRole) return DialectAstParser::parseAdminDdl(*this);
   return MySQLParser::dialectStatement();
 }
 Parser::DmlGrammar MariaDBParser::dmlGrammar() const {

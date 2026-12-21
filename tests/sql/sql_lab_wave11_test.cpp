@@ -65,16 +65,16 @@ int main() {
                 "REFRESH MATERIALIZED VIEW mv_demo;", sql::StatementKind::RefreshMaterializedView);
   checkRootKind("dameng create function script", sql::Dialect::Oracle, sql::SqlExtension::Dameng,
                 "CREATE OR REPLACE FUNCTION f_dm(p INT) RETURN INT AS BEGIN RETURN p; END;\n/",
-                sql::StatementKind::OpaqueDialectCommand);
+                sql::StatementKind::RoutineBlock);
   checkRootKind("dameng create package spec", sql::Dialect::Oracle, sql::SqlExtension::Dameng,
                 "CREATE OR REPLACE PACKAGE pkg_dm AS PROCEDURE p1; END pkg_dm;\n/",
-                sql::StatementKind::OpaqueDialectCommand);
+                sql::StatementKind::RoutineBlock);
   checkRootKind("dameng create package body", sql::Dialect::Oracle, sql::SqlExtension::Dameng,
                 "CREATE OR REPLACE PACKAGE BODY pkg_dm AS PROCEDURE p1 AS BEGIN NULL; END; END pkg_dm;\n/",
-                sql::StatementKind::OpaqueDialectCommand);
+                sql::StatementKind::RoutineBlock);
   checkRootKind("dameng anonymous declare block", sql::Dialect::Oracle, sql::SqlExtension::Dameng,
                 "DECLARE v INT := 1; BEGIN NULL; END;\n/",
-                sql::StatementKind::OpaqueDialectCommand);
+                sql::StatementKind::RoutineBlock);
 
   // 2. OpenGauss: ||?|| concat param, MINUS, LIMIT offset, count, CMK/CEK privileges
   checkRootKind("opengauss concat placeholder", sql::Dialect::PostgreSQL, sql::SqlExtension::OpenGauss,
@@ -88,7 +88,7 @@ int main() {
                 sql::StatementKind::Select);
   checkRootKind("opengauss revoke client_master_key", sql::Dialect::PostgreSQL, sql::SqlExtension::OpenGauss,
                 "REVOKE USAGE ON CLIENT_MASTER_KEY my_cmk FROM user1;",
-                sql::StatementKind::OpaqueDialectCommand);
+                sql::StatementKind::DialectGrant);
 
   // 3. SQL Server: db..t + ON fg, GROUP BY ALL c1, c2, IS DISTINCT FROM SOME, PREDICT
   checkSyntax("sqlserver select into db..t on fg", sql::Dialect::SQLServer, sql::SqlExtension::None,

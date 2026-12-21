@@ -1,4 +1,5 @@
 #include "../sqlserver_query_hints.hpp"
+#include "../dialect_ast_parser.hpp"
 #include "frontends.hpp"
 #include "../sqlserver_keywords.hpp"
 #include "../sqlserver_type_methods.hpp"
@@ -48,18 +49,19 @@ Statement SQLServerParser::triggerModeStatement() {
 }
 
 std::optional<Statement> SQLServerParser::extendedDdlStatement() {
-  auto consumeRest = [&]() { return consumeOpaqueDialectCommand(); };
-  if (at("UPDATE") && (at("OPENQUERY", 1) || at("OPENDATASOURCE", 1))) return consumeRest();
+  if (at("UPDATE") && (at("OPENQUERY", 1) || at("OPENDATASOURCE", 1)))
+    return DialectAstParser::parseExtendedUpdate(*this);
   if (at("GRANT") || at("REVOKE") || at("DENY")) {
     for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
-      if (at("EXTERNAL", i) && at("MODEL", i + 1)) return consumeRest();
+      if (at("EXTERNAL", i) && at("MODEL", i + 1))
+        return DialectAstParser::parseGrantRevoke(*this);
     }
   }
   if (at("CREATE") && at("TABLE", 1)) {
     for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
       if ((at("AS", i) && (at("EDGE", i + 1) || at("NODE", i + 1))) ||
           (at("CONNECTION", i) && at("(", i + 1)))
-        return consumeRest();
+        return DialectAstParser::parseAdminDdl(*this);
     }
   }
   const bool create = at("CREATE"), alter = at("ALTER");
@@ -101,7 +103,7 @@ std::optional<Statement> SQLServerParser::extendedDdlStatement() {
       (w1 == "PRIMARY" && w2 == "XML" && w3 == "INDEX") ||
       ((w1 == "CLUSTERED" || w1 == "NONCLUSTERED") && w2 == "COLUMNSTORE" && w3 == "INDEX");
   if (!singleObj && !doubleObj && !tripleObj && !addSensitivity && !(alter && w1 == "DATABASE")) return {};
-  return consumeOpaqueDialectCommand();
+  return DialectAstParser::parseAdminDdl(*this);
 }
 
 const SqlServerSetSpelling *sqlServerSetSpelling(SqlServerSetOption option) {
@@ -792,6 +794,22 @@ void SQLServerParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) 
     throw ParseFailure{};
   }
 }
+void SQLServerParser::customConstraintTail(BasicConstraint<NamePart, QualifiedName> &) {
+  if (at("WITH") && at("(", 1)) {
+    take();
+    expect("(");
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) --depth;
+      take();
+    }
+  }
+  if (eat("ON") && current().kind != TokenKind::End && !at(",") && !at(")") && !at(";")) {
+    take();
+  }
+}
+
 bool SQLServerParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   if (nameCompletionProbe_ && context_.options.extension == SqlExtension::None && at("(") &&
       cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].range.begin == nameCompletionProbe_->offset &&
@@ -1218,7 +1236,7 @@ bool SQLServerParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
     if (at("GENERATED", i)) { hasGenerated = true; break; }
   }
   if (!hasGenerated) return false;
-  consumeOpaqueDialectCommandInto(s);
+  DialectAstParser::parseAlterDialectDdl(*this, s, d);
   return true;
 }
 

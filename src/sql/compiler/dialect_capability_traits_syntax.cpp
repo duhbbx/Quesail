@@ -60,7 +60,8 @@ DialectLexerTraits lexerDialectTraits(DialectProfile profile) noexcept {
   t.supportsHexBlobXQuote = t.isSqlite || t.isH2 || t.isTrino;
   t.supportsNumericDurationSuffix =
       t.isQuestDb || t.isTdengine || ext == SqlExtension::KwDb;
-  t.supportsArrowJsonOp = t.isExactMySql || t.isTiDb || t.isKsqlDb;
+  t.supportsArrowJsonOp = t.isExactMySql || t.isTiDb || t.isKsqlDb ||
+                          (t.isSparkSql && ext != SqlExtension::Hive);
   t.supportsDoubleArrowJsonOp = t.isExactMySql || t.isTiDb;
   t.supportsBacktickIdentifier =
       t.isMySql || t.isSqlite || t.isFlink || t.isYdb || t.isCubrid ||
@@ -141,7 +142,7 @@ DialectParserSyntaxTraits syntaxDialectTraits(DialectProfile profile) noexcept {
   t.supportsValuesQuery =
       t.isPostgres || t.isSqlite || t.isExactMySql || t.isH2 || t.isDb2 ||
       t.isDerby || t.isTrino || d == Dialect::Snowflake || d == Dialect::Kylin || d == Dialect::Drill ||
-      d == Dialect::Druid || t.isCubrid;
+      d == Dialect::Druid || d == Dialect::SparkSql || t.isCubrid;
   t.supportsInsertConflictTargets = t.isPostgres || t.isFirebird || t.isHsqlDb;
   t.supportsPostgresDropDatabase =
       t.isPostgres && (usesCoreSqlGrammar(ext) || ext == SqlExtension::OpenGauss);

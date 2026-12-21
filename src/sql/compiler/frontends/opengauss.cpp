@@ -1,4 +1,5 @@
 #include "frontends.hpp"
+#include "../dialect_ast_parser.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 
 namespace quesail::sql::compiler {
@@ -12,34 +13,48 @@ Parser::DmlGrammar OpenGaussParser::dmlGrammar() const {
 }
 
 std::optional<Statement> OpenGaussParser::dialectStatement() {
-  auto consumeRest = [&]() { return consumeOpaqueDialectCommand(); };
+  if (!cstRecorder_) {
+    if (at("DECLARE")) return DialectAstParser::parseRoutineBlock(*this, false);
+    if (at("BEGIN") && !at("TRANSACTION", 1) && !at("WORK", 1) && !at("ISOLATION", 1) &&
+        !at("READ", 1) && !at("DEFERRABLE", 1) && !at("NOT", 1) && !at(";", 1) &&
+        cursor_ + 1 < tokens_.size()) {
+      return DialectAstParser::parseRoutineBlock(*this, false);
+    }
+  }
   if (at("GRANT") || at("REVOKE")) {
     for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
-      if (at("CLIENT_MASTER_KEY", i) || at("COLUMN_ENCRYPTION_KEY", i)) return consumeRest();
+      if (at("CLIENT_MASTER_KEY", i) || at("COLUMN_ENCRYPTION_KEY", i))
+        return DialectAstParser::parseGrantRevoke(*this);
   }
   const bool create = at("CREATE"), alter = at("ALTER"), drop = at("DROP");
   if (create || alter || drop) {
     const std::size_t off = (create && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
-    if ((at("PROCEDURE", off) || at("FUNCTION", off) || at("PACKAGE", off)) && !alter) {
-      if (!create) return consumeRest();
-      return consumeOpaqueDialectCommand(true, at("PACKAGE", off));
+    if (at("PROCEDURE", off) || at("FUNCTION", off) || at("PACKAGE", off)) {
+      if (alter) return DialectAstParser::parseAdminDdl(*this);
+      return DialectAstParser::parseRoutineBlock(*this, at("PACKAGE", off));
     }
     if (create || alter) {
       for (std::size_t i = off; cursor_ + i < tokens_.size() && !at(";", i) && !at("AS", i); ++i) {
         if (at("DEFINER", i) || (at("SQL", i) && at("SECURITY", i + 1))) {
           for (std::size_t j = i; cursor_ + j < tokens_.size() && !at(";", j) && !at("AS", j); ++j)
-            if (at("VIEW", j)) return consumeRest();
+            if (at("VIEW", j)) return DialectAstParser::parseAdminDdl(*this);
           break;
         }
       }
     }
     if (alter && at("INDEX", 1)) {
       for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i)
-        if (at("SET", i) && at("(", i + 1)) return consumeRest();
+        if (at("SET", i) && at("(", i + 1)) return DialectAstParser::parseAdminDdl(*this);
     }
     if (alter && at("VIEW", 1)) {
       for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i)
-        if (at("AS", i)) return consumeRest();
+        if (at("AS", i)) return DialectAstParser::parseAdminDdl(*this);
+    }
+    if (create && (at("INDEX", 1) || (at("UNIQUE", 1) && at("INDEX", 2)))) {
+      for (std::size_t i = 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+        if (at("COMMENT", i) && tokens_[cursor_ + i + 1].kind == TokenKind::String)
+          return DialectAstParser::parseAdminDdl(*this);
+      }
     }
   }
   return PostgreSQLParser::dialectStatement();
@@ -49,11 +64,41 @@ bool OpenGaussParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
   if (d.object != ObjectKind::Table) return false;
   const bool partAction =
       at("COMMENT") ||
+      at("CHANGE") ||
+      (at(",") && at("CHANGE", 1)) ||
       (at("MERGE") && at("PARTITIONS", 1)) ||
-      ((at("SPLIT") || at("ADD") || at("DROP") || at("EXCHANGE") || at("TRUNCATE")) &&
+      ((at("SPLIT") || at("ADD") || at("DROP") || at("EXCHANGE") || at("TRUNCATE") || at("MODIFY")) &&
        at("PARTITION", 1));
   if (!partAction) return false;
-  consumeOpaqueDialectCommandInto(s);
+  DialectAstParser::parseAlterDialectDdl(*this, s, d);
   return true;
+}
+
+ExprId OpenGaussParser::specializedValue() {
+  if (at("TIMESTAMPDIFF") && at("(", 1)) {
+    const auto tok = take();
+    expect("(");
+    std::vector<ExprId> args;
+    if (current().kind == TokenKind::Word) {
+      const auto unit = asciiUpper(current().value);
+      const bool isUnit =
+          unit == "YEAR" || unit == "QUARTER" || unit == "MONTH" || unit == "WEEK" ||
+          unit == "DAY" || unit == "HOUR" || unit == "MINUTE" || unit == "SECOND" ||
+          unit == "MICROSECOND" || unit.rfind("SQL_TSI_", 0) == 0;
+      if (isUnit && at(",", 1)) {
+        const auto unitTok = take();
+        args.push_back(node({ExprKind::String, unitTok.range, unit, {}, {}}));
+      } else {
+        args.push_back(expression());
+      }
+    } else {
+      args.push_back(expression());
+    }
+    while (eat(",")) args.push_back(expression());
+    expect(")");
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern("TIMESTAMPDIFF"), false, tok.range}}, std::move(args)});
+  }
+  return PostgreSQLParser::specializedValue();
 }
 } // namespace quesail::sql::compiler

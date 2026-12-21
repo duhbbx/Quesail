@@ -1,12 +1,34 @@
 #include "frontends_postgres.hpp"
+#include "../dialect_ast_parser.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cstdlib>
 
 namespace quesail::sql::compiler {
 
+DuckDbParser::DuckDbParser(Compilation &c) : PostgreSQLParser(c) {
+  hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool {
+    return static_cast<const DuckDbParser &>(p).dialectRowSourceAhead();
+  };
+  hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource {
+    return static_cast<DuckDbParser &>(p).dialectRowSource();
+  };
+}
+
+bool DuckDbParser::dialectRowSourceAhead() const {
+  return current().kind == TokenKind::String;
+}
+
+TableSource DuckDbParser::dialectRowSource() {
+  const auto tok = take();
+  TableSource source;
+  source.range = tok.range;
+  source.name.push_back({context_.ast.intern(tok.value), true, tok.range});
+  source.alias = alias(true);
+  return source;
+}
+
 std::optional<Statement> DuckDbParser::dialectStatement() {
-  auto consumeRest = [&](InspectionKind) { return consumeOpaqueDialectCommand(); };
   if (at("USE")) {
     Statement result;
     result.kind = StatementKind::Inspect;
@@ -17,29 +39,32 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
     return result;
   }
   if (at("ATTACH") || at("DETACH") || at("INSTALL") || at("LOAD") ||
-      at("PRAGMA") || at("CALL") || at("CHECKPOINT") || at("COPY") || at("EXPLAIN")) {
-    return consumeRest(InspectionKind::Databases);
+      at("PRAGMA") || at("CALL")) {
+    return DialectAstParser::parseSession(*this);
   }
+  if (at("CHECKPOINT")) return DialectAstParser::parseMaintenance(*this);
+  if (at("COPY")) return DialectAstParser::parseDataTransfer(*this);
+  if (at("EXPLAIN")) return DialectAstParser::parseDialectExplain(*this);
   if (at("INSERT")) {
     for (std::size_t off = 1; cursor_ + off + 1 < tokens_.size() && !at(";", off); ++off) {
       if (at("SELECT", off) || at("VALUES", off)) break;
-      if (at("BY", off) && at("NAME", off + 1)) return consumeRest(InspectionKind::Tables);
+      if (at("BY", off) && at("NAME", off + 1)) return DialectAstParser::parseExtendedInsert(*this);
     }
   }
   if ((at("ALTER") && (at("DATABASE", 1) || at("SCHEMA", 1)))) {
-    return consumeRest(InspectionKind::Databases);
+    return DialectAstParser::parseAdminDdl(*this);
   }
   if (at("ALTER") && at("TABLE", 1)) {
     for (std::size_t off = 2; cursor_ + off + 1 < tokens_.size() && !at(";", off); ++off) {
       if ((at("SET", off) || at("RESET", off)) && at("(", off + 1))
-        return consumeRest(InspectionKind::Tables);
+        return DialectAstParser::parseAdminDdl(*this);
     }
   }
   if (at("CREATE") || at("DROP")) {
     const std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
     if ((at("EXTERNAL", off) && at("RESOURCE", off + 1)) ||
         at("SECRET", off) || (at("CREATE") && at("TYPE", off))) {
-      return consumeRest(InspectionKind::Tables);
+      return DialectAstParser::parseAdminDdl(*this);
     }
   }
   if (at("SUMMARISE"))
@@ -119,7 +144,7 @@ bool DuckDbParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
     }
     if (!at(".", off + 1)) return false;
   }
-  consumeOpaqueDialectCommandInto(s);
+  DialectAstParser::parseAlterDialectDdl(*this, s, d);
   return true;
 }
 

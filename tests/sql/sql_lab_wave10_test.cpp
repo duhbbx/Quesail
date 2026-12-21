@@ -27,8 +27,8 @@ std::string formatDiagnostics(const std::vector<sql::Diagnostic> &diags) {
   return out;
 }
 
-void checkOpaque(std::string_view name, sql::Dialect dialect, sql::SqlExtension ext,
-                 const std::string &query) {
+void checkDialectStmt(std::string_view name, sql::Dialect dialect, sql::SqlExtension ext,
+                      const std::string &query, sql::StatementKind expectedKind) {
   sql::LanguageOptions options;
   options.extension = ext;
   const auto res = sql::compile(dialect, query, options);
@@ -41,12 +41,12 @@ void checkOpaque(std::string_view name, sql::Dialect dialect, sql::SqlExtension 
     return;
   }
   const auto &root = res->model.at(res->model.roots.front() - 1);
-  if (root.kind != sql::StatementKind::OpaqueDialectCommand) {
-    fail(name, "expected StatementKind::OpaqueDialectCommand");
+  if (root.kind != expectedKind) {
+    fail(name, "unexpected StatementKind");
     return;
   }
   if (root.inspection.has_value()) {
-    fail(name, "opaque command must not masquerade as StatementKind::Inspect");
+    fail(name, "dialect statement must not masquerade as StatementKind::Inspect");
     return;
   }
   const auto target = dialect == sql::Dialect::PostgreSQL
@@ -56,7 +56,7 @@ void checkOpaque(std::string_view name, sql::Dialect dialect, sql::SqlExtension 
   convOpts.language.extension = ext;
   const auto conv = sql::convertSql(dialect, target, query, convOpts);
   if (conv.ok() || conv.diagnostics.empty()) {
-    fail(name, "opaque command conversion must be explicitly rejected");
+    fail(name, "dialect-specific statement conversion must be explicitly rejected");
   }
 }
 
@@ -81,25 +81,25 @@ void checkSelect(std::string_view name, sql::Dialect dialect, sql::SqlExtension 
 } // namespace
 
 int main() {
-  // 1. OpaqueDialectCommand contract & explicit conversion rejection
-  checkOpaque("clickhouse truncate on cluster opaque", sql::Dialect::MySQL, sql::SqlExtension::ClickHouse,
-              "TRUNCATE TABLE t ON CLUSTER c1");
-  checkOpaque("hive create role opaque", sql::Dialect::SparkSql, sql::SqlExtension::Hive,
-              "CREATE ROLE analyst_role");
-  checkOpaque("mysql flush opaque", sql::Dialect::MySQL, sql::SqlExtension::None,
-              "FLUSH TABLES");
-  checkOpaque("mariadb analyze opaque", sql::Dialect::MariaDB, sql::SqlExtension::None,
-              "ANALYZE TABLE t");
-  checkOpaque("oracle flashback table opaque", sql::Dialect::Oracle, sql::SqlExtension::None,
-              "FLASHBACK TABLE t TO BEFORE DROP");
-  checkOpaque("opengauss create procedure opaque", sql::Dialect::PostgreSQL, sql::SqlExtension::OpenGauss,
-              "CREATE OR REPLACE PROCEDURE p1() AS BEGIN NULL; END;");
-  checkOpaque("sqlserver alter database opaque", sql::Dialect::SQLServer, sql::SqlExtension::None,
-              "ALTER DATABASE db1 SET RECOVERY SIMPLE");
-  checkOpaque("duckdb attach opaque", sql::Dialect::PostgreSQL, sql::SqlExtension::DuckDb,
-              "ATTACH 'test.db' AS db1");
-  checkOpaque("snowflake create warehouse opaque", sql::Dialect::Snowflake, sql::SqlExtension::None,
-              "CREATE WAREHOUSE wh1 WITH WAREHOUSE_SIZE = 'SMALL'");
+  // 1. Dedicated typed AST contract & explicit conversion rejection
+  checkDialectStmt("clickhouse truncate on cluster", sql::Dialect::MySQL, sql::SqlExtension::ClickHouse,
+                   "TRUNCATE TABLE t ON CLUSTER c1", sql::StatementKind::DialectMaintenance);
+  checkDialectStmt("hive create role", sql::Dialect::SparkSql, sql::SqlExtension::Hive,
+                   "CREATE ROLE analyst_role", sql::StatementKind::DialectAdminDdl);
+  checkDialectStmt("mysql flush", sql::Dialect::MySQL, sql::SqlExtension::None,
+                   "FLUSH TABLES", sql::StatementKind::DialectMaintenance);
+  checkDialectStmt("mariadb analyze", sql::Dialect::MariaDB, sql::SqlExtension::None,
+                   "ANALYZE TABLE t", sql::StatementKind::DialectMaintenance);
+  checkDialectStmt("oracle flashback table", sql::Dialect::Oracle, sql::SqlExtension::None,
+                   "FLASHBACK TABLE t TO BEFORE DROP", sql::StatementKind::DialectMaintenance);
+  checkDialectStmt("opengauss create procedure", sql::Dialect::PostgreSQL, sql::SqlExtension::OpenGauss,
+                   "CREATE OR REPLACE PROCEDURE p1() AS BEGIN NULL; END;", sql::StatementKind::RoutineBlock);
+  checkDialectStmt("sqlserver alter database", sql::Dialect::SQLServer, sql::SqlExtension::None,
+                   "ALTER DATABASE db1 SET RECOVERY SIMPLE", sql::StatementKind::DialectAdminDdl);
+  checkDialectStmt("duckdb attach", sql::Dialect::PostgreSQL, sql::SqlExtension::DuckDb,
+                   "ATTACH 'test.db' AS db1", sql::StatementKind::DialectSession);
+  checkDialectStmt("snowflake create warehouse", sql::Dialect::Snowflake, sql::SqlExtension::None,
+                   "CREATE WAREHOUSE wh1 WITH WAREHOUSE_SIZE = 'SMALL'", sql::StatementKind::DialectAdminDdl);
 
   // 2. Wave 10 pure-AST DQL / Expression checks (zero consumeRest)
   checkSelect("duckdb json ->> operator", sql::Dialect::PostgreSQL, sql::SqlExtension::DuckDb,

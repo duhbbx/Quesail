@@ -1,4 +1,5 @@
 #include "frontends.hpp"
+#include "../dialect_ast_parser.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -163,8 +164,9 @@ Statement SnowflakeParser::inspectionStatement() {
 }
 
 std::optional<Statement> SnowflakeParser::dialectStatement() {
-  if (eat("USE") || at("GRANT") || at("REVOKE") || (at("COPY") && at("INTO", 1)))
-    return consumeOpaqueDialectCommand();
+  if (at("USE")) return DialectAstParser::parseSession(*this);
+  if (at("GRANT") || at("REVOKE")) return DialectAstParser::parseGrantRevoke(*this);
+  if (at("COPY") && at("INTO", 1)) return DialectAstParser::parseDataTransfer(*this);
   const bool create = at("CREATE"), alter = at("ALTER");
   if (!create && !alter && !at("DROP")) return {};
   const bool replace = create && at("OR", 1) && at("REPLACE", 2);
@@ -199,7 +201,7 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
         if (at("COMMENT", i)) { mvComment = true; break; }
     }
     if (!singleObj && !doubleObj && !mvComment) return {};
-    return consumeOpaqueDialectCommand();
+    return DialectAstParser::parseAdminDdl(*this);
   }
 
   const auto start = take().range.begin;

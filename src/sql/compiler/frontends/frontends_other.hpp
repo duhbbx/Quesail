@@ -436,11 +436,11 @@ private:
 class SparkSqlParser : public WarehouseSqlParser {
 public:
   explicit SparkSqlParser(Compilation &c);
-
 private:
   std::optional<Statement> dialectStatement() override;
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
-  bool customAliasBoundary() const override { return at("TABLESAMPLE") && at("(", 1); }
+  bool customAliasBoundary() const override { return (at("TABLESAMPLE") && at("(", 1)) || (at("ASOF") && at("JOIN", 1)) || (at("MATCH_CONDITION") && at("(", 1)); }
+  void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &);
   ExprId postfix(ExprId base) override;
   ExprId specializedValue() override;
   bool nameToken() const override;
@@ -451,6 +451,7 @@ private:
   Statement inspectionStatement();
   void tableStorePrefix(DdlSyntax &) override;
   bool customTableOption(DdlSyntax &) override;
+  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
   std::shared_ptr<BasicSparkGenerator<QualifiedName>> readGenerator(SparkGeneratorSite, std::size_t begin);
   std::pair<std::string, int> binaryOperator() const override;
 };
@@ -510,7 +511,7 @@ public:
 private:
   Statement inspectionStatement();
   DmlGrammar dmlGrammar() const override;
-  bool customAliasBoundary() const override { return (at("PIVOT") || at("UNPIVOT")) && at("(", 1); }
+  bool customAliasBoundary() const override { return ((at("PIVOT") || at("UNPIVOT")) && at("(", 1)) || at("TABLESAMPLE") || at("SAMPLE"); }
   ExprId specializedValue() override;
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
   void tableRevision(TableSource &, bool rowSource);
@@ -525,13 +526,14 @@ private:
   bool contextualIdentifier(std::string_view word) const;
   bool dialectRowSourceAhead() const;
   TableSource dialectRowSource();
+  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
   std::optional<Statement> dialectStatement() override;
   void dynamicTableOptions(DdlSyntax &, BasicSnowflakeDynamicTable<NamePart> &, bool create);
 };
 class ImpalaParser final : public WarehouseSqlParser {
 public:
   using WarehouseSqlParser::WarehouseSqlParser;
-
 private:
   DmlGrammar dmlGrammar() const override;
   void pagination(SelectStatement &) override;
@@ -540,7 +542,6 @@ private:
 class DremioParser final : public WarehouseSqlParser {
 public:
   using WarehouseSqlParser::WarehouseSqlParser;
-
 private:
   DmlGrammar dmlGrammar() const override;
   void pagination(SelectStatement &) override;
@@ -549,7 +550,6 @@ private:
 class DatabendParser final : public WarehouseSqlParser {
 public:
   using WarehouseSqlParser::WarehouseSqlParser;
-
 private:
   DmlGrammar dmlGrammar() const override;
   void pagination(SelectStatement &) override;

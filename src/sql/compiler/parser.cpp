@@ -822,7 +822,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         }
         if (sqlServer && at("DISTINCT") && distinctStatus != FeatureStatus::Available)
           fail("IS [NOT] DISTINCT FROM requires SQL Server 2022 or later", DiagnosticCode::UnsupportedVersion);
-        const bool distinctForm = (sqlite || portableComparison || predSpec.isFamily(DialectFamily::Postgres) || sqlServer || dialectParserTraits(context_.dialect).hasSnowflakeParserRules) && eat("DISTINCT");
+        const bool distinctForm = (sqlite || portableComparison || predSpec.isFamily(DialectFamily::Postgres) || sqlServer || dialectParserTraits(context_.dialect).hasSnowflakeParserRules || lexerDialectTraits(context_.dialect).isSparkSql) && eat("DISTINCT");
         if (sqlite || distinctForm) {
           if (distinctForm) {
             if (completionNameAhead()) nameCompletionProbe_->keywords = {"FROM"};
@@ -1126,7 +1126,7 @@ ExprId Parser::callArgument(const QualifiedName &routine, std::size_t index,
   const bool postgres = isDialectFamily(context_.dialect, DialectFamily::Postgres);
   const bool oracle = isDialectFamily(context_.dialect, DialectFamily::Oracle);
   if (isPostgresVariadicArgToken(postgres, current(), tokens_[std::min(cursor_ + 1, tokens_.size() - 1)])) take();
-  const bool association = (postgres || oracle) && nameToken() &&
+  const bool association = (postgres || oracle || dialectParserTraits(context_.dialect).hasSnowflakeParserRules || (lexerDialectTraits(context_.dialect).isSparkSql && context_.options.extension != SqlExtension::Hive)) && nameToken() &&
       (at("=>", 1) || (postgres && at(":=", 1)));
   const bool sqlServerFunction = isDialectFamily(context_.dialect, DialectFamily::SqlServer) && !procedure && routine.size() >= 2;
   if (!remote && (postgres || oracle || sqlServerFunction) && completionNameAhead()) {
@@ -2072,7 +2072,7 @@ ExprId Parser::primary() {
         } windowArgument{oracleWindowValueArgument_, oracleWindowValueArgument_};
         oracleWindowValueArgument_ |= oracleInnerWindow;
         std::unordered_set<std::string> namedArguments;
-        const bool postgresSubstring = postgresSpecial && usesCoreSqlGrammar(context_.options.extension) &&
+        const bool postgresSubstring = postgresSpecial && (usesCoreSqlGrammar(context_.options.extension) || context_.options.extension == SqlExtension::OpenGauss) &&
                                        nativeName == "SUBSTRING" && !distinct && !all;
         bool argRecovered = false;
         const auto parseNextArg = [&](bool firstArg) {

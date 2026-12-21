@@ -85,7 +85,8 @@ DialectSemanticTraits dialectSemanticTraits(DialectProfile profile) noexcept {
       t.isFirebird || t.isDrill || t.isCassandra || t.isPinot ||
       t.isSqlAnywhere || t.isH2 || t.isInformix || t.isMonetDb ||
       ext == SqlExtension::Vitess;
-  t.supportsNamedArguments = t.isPostgres || t.isOracle || t.isSqlServer;
+  t.supportsNamedArguments =
+      t.isPostgres || t.isOracle || t.isSqlServer || t.isSnowflake || isWarehouseSql(d);
   t.usesStrictDmlAssignments = t.isPostgres || t.isOracle || t.isSqlServer;
   t.usesCaseSensitiveCtasKeys =
       isLakehouseSql(d) || t.isExasol || t.isNetezza ||

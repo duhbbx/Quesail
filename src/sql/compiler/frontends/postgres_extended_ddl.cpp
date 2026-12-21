@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "frontends_postgres.hpp"
+#include "../dialect_ast_parser.hpp"
 
 namespace quesail::sql::compiler {
 
@@ -10,7 +11,7 @@ std::optional<Statement> PostgreSQLParser::extendedDdlStatement() {
     return std::nullopt;
   if (context_.options.extension == SqlExtension::OpenGauss && at("SET") && at("ROLE", 1)) {
     for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
-      if (at("PASSWORD", i)) return consumeOpaqueDialectCommand();
+      if (at("PASSWORD", i)) return DialectAstParser::parseSession(*this);
     }
   }
   const bool create = at("CREATE"), alter = at("ALTER");
@@ -47,7 +48,7 @@ std::optional<Statement> PostgreSQLParser::extendedDdlStatement() {
       (w1 == "CLIENT" && w2 == "MASTER" && w3 == "KEY") ||
       (w1 == "COLUMN" && w2 == "ENCRYPTION" && w3 == "KEY");
   if (!singleObj && !doubleObj && !tripleObj) return std::nullopt;
-  return consumeOpaqueDialectCommand();
+  return DialectAstParser::parseAdminDdl(*this);
 }
 
 ExprId PostgreSQLParser::specializedValue() {

@@ -1162,7 +1162,8 @@ void PostgreSQLParser::selectPrefix(SelectStatement &s) {
       return parsePostgresGraphTable(ops);
     };
   }
-  if (s.distinct && at("ON") && !usesCoreSqlGrammar(context_.options.extension))
+  if (s.distinct && at("ON") && !usesCoreSqlGrammar(context_.options.extension) &&
+      context_.options.extension != SqlExtension::DuckDb)
     fail("DISTINCT ON requires dialect-specific row selection rules", DiagnosticCode::UnsupportedSyntax);
   distinctOnClause(s);
 }

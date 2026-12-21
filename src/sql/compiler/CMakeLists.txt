@@ -7,7 +7,7 @@ find_package(Threads REQUIRED)
 add_library(quesail_sql_syntax ${_quesail_sql_frontend_type}
     time_zone_expression.cpp temporal.cpp qualified_interval.cpp dameng_temporal.cpp mysql_temporal.cpp oracle_calendar.cpp
     postgres_calendar.cpp sqlserver_constructors.cpp sqlserver_temporal.cpp firebird_temporal.cpp types.cpp inspection.cpp
-    table_lock.cpp oracle_flashback.cpp oracle_session.cpp mysql_session.cpp opaque_command.cpp oracle_routine_alter.cpp oracle_constraint_alter.cpp oracle_synonym.cpp
+    table_lock.cpp oracle_flashback.cpp oracle_session.cpp mysql_session.cpp dialect_ast_parser_ddl.cpp dialect_ast_parser_cmds.cpp oracle_routine_alter.cpp oracle_constraint_alter.cpp oracle_synonym.cpp
     oracle_database_link.cpp tidb_snapshot.cpp tidb_explain.cpp mysql_handler.cpp row_policy.cpp postgres_explain.cpp
     postgres_cursor.cpp sqlserver_cursor.cpp sqlserver_bulk_insert.cpp sqlserver_local_table.cpp sqlserver_alter_index.cpp oracle_multi_insert.cpp
     transaction.cpp prepared.cpp postgres_prepared.cpp sql_literal.cpp json_table.cpp sqlite_json_rows.cpp
@@ -70,8 +70,8 @@ add_library(quesail_sql_sema ${_quesail_sql_frontend_type}
     type_inference.cpp type_inference_rules.cpp type_inference_calls.cpp script_context.cpp script_context_observe.cpp script_context_observe_ddl.cpp script_context_dialects.cpp
     semantic.cpp semantic_checks.cpp grouping.cpp conversion.cpp conversion_ddl_rewrite.cpp conversion_dialect_rules.cpp conversion_script.cpp conversion_helpers.cpp conversion_matrix.cpp
     schema_migration_pipeline.cpp procedural_portable_converter.cpp procedural_portable_transforms.cpp procedural_advanced_transforms.cpp routine.cpp routine_blocks.cpp routine_blocks_control.cpp routine_corpus_extensions.cpp routine_semantic.cpp routine_semantic_checks.cpp routine_emit.cpp routine_printer.cpp
-    model.cpp model_select.cpp model_select_clauses.cpp model_select_commands.cpp model_dml_ddl.cpp model_ddl_lowering.cpp model_expr.cpp model_ddl.cpp
-    dump.cpp dump_query.cpp dump_dialects.cpp dump_ddl.cpp dump_ddl_objects.cpp printer.cpp printer_expr.cpp printer_query.cpp
+    model.cpp model_select.cpp model_select_clauses.cpp model_select_commands.cpp model_dialect_statements.cpp model_dml_ddl.cpp model_ddl_lowering.cpp model_expr.cpp model_ddl.cpp
+    dump.cpp dump_query.cpp dump_dialects.cpp dump_dialect_ast.cpp dump_ddl.cpp dump_ddl_objects.cpp printer.cpp printer_dialect_ast.cpp printer_expr.cpp printer_query.cpp
     printer_ddl.cpp printer_ddl_objects.cpp incremental.cpp sqlserver_dynamic.cpp sqlserver_control_flow.cpp compile_driver.cpp embedded_sql_literal_check.cpp
     sema_dialect_checks.cpp postgres_distinct_on.cpp)
 target_include_directories(quesail_sql_sema PUBLIC
@@ -305,6 +305,21 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
     set_target_properties(quesail-sql-lab-wave12 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
     add_test(NAME quesail-sql-lab-wave12 COMMAND quesail-sql-lab-wave12)
     set_tests_properties(quesail-sql-lab-wave12 PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-dialect-ast-completeness "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/dialect_ast_completeness_test.cpp")
+    target_link_libraries(quesail-sql-dialect-ast-completeness PRIVATE quesail_sql_ide Threads::Threads)
+    set_target_properties(quesail-sql-dialect-ast-completeness PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-dialect-ast-completeness COMMAND quesail-sql-dialect-ast-completeness)
+    set_tests_properties(quesail-sql-dialect-ast-completeness PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-lab-wave13 "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/sql_lab_wave13_test.cpp")
+    target_link_libraries(quesail-sql-lab-wave13 PRIVATE quesail_sql_ide Threads::Threads)
+    set_target_properties(quesail-sql-lab-wave13 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-lab-wave13 COMMAND quesail-sql-lab-wave13)
+    set_tests_properties(quesail-sql-lab-wave13 PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-lab-wave14 "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/sql_lab_wave14_test.cpp")
+    target_link_libraries(quesail-sql-lab-wave14 PRIVATE quesail_sql_ide Threads::Threads)
+    set_target_properties(quesail-sql-lab-wave14 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-lab-wave14 COMMAND quesail-sql-lab-wave14)
+    set_tests_properties(quesail-sql-lab-wave14 PROPERTIES TIMEOUT 30 LABELS "sql;unit")
     add_executable(quesail-sql-corpus-probes "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/corpus_probes_test.cpp")
     target_link_libraries(quesail-sql-corpus-probes PRIVATE quesail_sql_ide Threads::Threads)
     set_target_properties(quesail-sql-corpus-probes PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)

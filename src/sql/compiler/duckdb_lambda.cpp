@@ -57,7 +57,8 @@ void Parser::noteLambdaLocals() {
 }
 ExprId Parser::lambdaExpression() {
   // Share lexical scopes and IR symbols, not the dialect-specific introducer.
-  const bool arrow = context_.options.extension == SqlExtension::ClickHouse;
+  const bool arrow = context_.options.extension == SqlExtension::ClickHouse ||
+      (context_.dialect == Dialect::SparkSql && context_.options.extension != SqlExtension::Hive);
   const auto start = arrow ? current().range.begin : take().range.begin;
   const bool grouped = arrow && eat("(");
   LambdaScope scope;

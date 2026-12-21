@@ -703,7 +703,7 @@ void applyParserOverrides(DialectParserTraits &p, const DialectSpec &spec) noexc
   p.allowsFirebirdOrMonetDbHexLiteral =
       (spec.isFamily(DialectFamily::Firebird) || d == Dialect::MonetDb);
   p.allowsRowTupleConstructor =
-      (d == Dialect::Trino || d == Dialect::MariaDB || d == Dialect::HsqlDb);
+      (d == Dialect::Trino || d == Dialect::MariaDB || d == Dialect::MySQL || d == Dialect::HsqlDb);
   p.allowsBracketArrayConstructor = (d == Dialect::Trino || d == Dialect::Snowflake);
   p.allowsPortableComparisonPredicates =
       (d == Dialect::H2 || spec.isFamily(DialectFamily::Firebird) || d == Dialect::Trino);

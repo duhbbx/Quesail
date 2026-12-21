@@ -1,4 +1,5 @@
 #include "frontends_oracle.hpp"
+#include "../dialect_ast_parser.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 namespace quesail::sql::compiler {
@@ -57,8 +58,8 @@ ExprId OracleParser::postfix(ExprId base) {
 
 std::optional<Statement> OracleParser::dialectStatement() {
   if (context_.options.extension != SqlExtension::None) return std::nullopt;
-  auto consumeRest = [&]() { return consumeOpaqueDialectCommand(); };
-  if (at("ANALYZE") || (at("FLASHBACK") && (at("TABLE", 1) || at("DATABASE", 1)))) return consumeRest();
+  if (at("ANALYZE") || (at("FLASHBACK") && (at("TABLE", 1) || at("DATABASE", 1))))
+    return DialectAstParser::parseMaintenance(*this);
   const bool create = at("CREATE"), alter = at("ALTER");
   if (!create && !alter && !at("DROP")) return std::nullopt;
   std::size_t off = (create && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
@@ -79,7 +80,7 @@ std::optional<Statement> OracleParser::dialectStatement() {
       (w1 == "FLASHBACK" && w2 == "ARCHIVE") ||
       (w1 == "RESTORE" && w2 == "POINT");
   if (!singleObj && !doubleObj) return std::nullopt;
-  return consumeRest();
+  return DialectAstParser::parseAdminDdl(*this);
 }
 
 ExprId OracleParser::specializedValue() {

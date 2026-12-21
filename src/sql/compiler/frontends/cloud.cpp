@@ -1,4 +1,5 @@
 #include "frontends.hpp"
+#include "../dialect_ast_parser.hpp"
 #include "quesail/sql/compiler/literal_facts.hpp"
 #include <algorithm>
 #include <array>
@@ -447,6 +448,10 @@ ExprId SnowflakeParser::specializedValue() {
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
                  {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
   }
+  if (at("LATERAL") && !at("(", 1) && !at("VIEW", 1) && !at("FLATTEN", 1)) {
+    const auto tok = take();
+    return node({ExprKind::Name, tok.range, {}, {{context_.ast.intern(tok.value), false, tok.range}}, {}});
+  }
   return Parser::specializedValue();
 }
 
@@ -463,7 +468,7 @@ bool SnowflakeParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
        (w1 == "CLUSTER" && w2 == "BY") || w1 == "CHANGE_TRACKING" ||
        w1 == "STAGE_COPY_OPTIONS" || w1 == "DATA_RETENTION_TIME_IN_DAYS");
   if (!handled) return false;
-  consumeOpaqueDialectCommandInto(s);
+  DialectAstParser::parseAlterDialectDdl(*this, s, d);
   return true;
 }
 
@@ -573,7 +578,8 @@ bool SnowflakeParser::contextualIdentifier(std::string_view word) const {
   const auto name = asciiUpper(word);
   return name == "KEY" || name == "VALUE" || name == "INDEX" ||
          name == "EXPR" || name == "SCALE" || name == "ROUNDING_MODE" ||
-         name == "SEQUENCE" || name == "STAGE" || name == "FORMAT";
+         name == "SEQUENCE" || name == "STAGE" || name == "FORMAT" ||
+         name == "LATERAL";
 }
 
 bool SnowflakeParser::dialectRowSourceAhead() const {
@@ -664,6 +670,80 @@ TableSource SnowflakeParser::dialectRowSource() {
   source.range.end = previous().range.end;
   source.snowflakeFlatten = std::move(flatten);
   return source;
+}
+
+bool SnowflakeParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) {
+  auto skipBalancedParen = [&]() {
+    if (!eat("(")) return;
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) --depth;
+      take();
+    }
+  };
+  if (at("WITH") && (at("TAG", 1) || (at("MASKING", 1) && at("POLICY", 2)))) take();
+  if (eat("TAG")) {
+    skipBalancedParen();
+    return true;
+  }
+  if (at("MASKING") && at("POLICY", 1)) {
+    take();
+    take();
+    (void)qualifiedName();
+    if (eat("USING")) skipBalancedParen();
+    return true;
+  }
+  return false;
+}
+
+bool SnowflakeParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
+  if (!at("(") || type.name.size() != 1 || type.name.front().quoted) return false;
+  const auto name = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  if (name != "ARRAY" && name != "MAP" && name != "OBJECT") return false;
+  if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
+    fail("Snowflake structured type nesting limit exceeded", DiagnosticCode::ResourceLimit);
+  struct Nesting { std::size_t &depth; ~Nesting() { --depth; } } nesting{depth_};
+  ++depth_;
+  expect("(");
+  if (name == "ARRAY") {
+    if (!at(")")) {
+      auto elem = typeSpec();
+      elem.origin.begin = type.origin.begin;
+      if (++elem.arrayDimensions > 32)
+        fail("Snowflake array type nesting limit exceeded", DiagnosticCode::ResourceLimit);
+      expect(")");
+      elem.origin.end = previous().range.end;
+      type = std::move(elem);
+      return true;
+    }
+    expect(")");
+    ++type.arrayDimensions;
+    type.origin.end = previous().range.end;
+    return true;
+  }
+  auto complex = std::make_shared<BasicTypeSpec<QualifiedName>::Structured>();
+  if (name == "MAP") {
+    complex->kind = StructuredTypeKind::Map;
+    complex->fields.push_back(typeSpec());
+    expect(",");
+    complex->fields.push_back(typeSpec());
+  } else {
+    complex->kind = StructuredTypeKind::Row;
+    if (!at(")")) {
+      do {
+        if (complex->fields.size() >= context_.options.limits.columnsPerQuery)
+          fail("Snowflake OBJECT field count exceeds the limit", DiagnosticCode::ResourceLimit);
+        complex->names.push_back({namePart()});
+        complex->fields.push_back(typeSpec());
+        if (at("NOT") && at("NULL", 1)) { take(); take(); }
+      } while (eat(","));
+    }
+  }
+  expect(")");
+  type.origin.end = previous().range.end;
+  type.structured = std::move(complex);
+  return true;
 }
 
 ExprId SnowflakeParser::postfix(ExprId base) {
