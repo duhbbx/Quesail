@@ -114,6 +114,27 @@ QVersionNumber stableVersion(const QString &text) {
     return version.segmentCount() == 3 ? version : QVersionNumber{};
 }
 
+struct ParsedAppVersion {
+    QVersionNumber base;
+    bool hasPrerelease = false;
+};
+
+ParsedAppVersion parsedCurrentVersion(const QString &text) {
+    static const QRegularExpression pattern(
+        QStringLiteral("\\Av?([0-9]+\\.[0-9]+\\.[0-9]+)(?:-([0-9A-Za-z.-]+))?(?:\\+[0-9A-Za-z.-]+)?\\z"));
+    const auto match = pattern.match(text.trimmed());
+    if (!match.hasMatch())
+        return {};
+    const auto version = QVersionNumber::fromString(match.captured(1));
+    if (version.segmentCount() != 3)
+        return {};
+    return {version, !match.captured(2).isEmpty()};
+}
+
+bool isNewerStableRelease(const QVersionNumber &latest, const ParsedAppVersion &current) {
+    return latest > current.base || (latest == current.base && current.hasPrerelease);
+}
+
 QString alignedTimingLog(const QString &text, int columns) {
     auto lines = text.split('\n');
     QVector<qsizetype> widths(columns - 1, 0);
@@ -308,15 +329,17 @@ void ReleaseChecker::check() {
                        status >= 300 && status < 400 && reply->error() == QNetworkReply::NoError &&
                        !location.isEmpty()) {
                 // GitHub's public latest-release URL points directly at the latest stable tag.
-                const auto tag = location.path().section('/', -1);
+                const auto resolved = endpoint_.resolved(location);
+                const auto tag = resolved.path().section('/', -1);
                 const auto latest = stableVersion(tag);
-                const auto current = stableVersion(currentVersion_);
-                if (latest.isNull() || current.isNull() || location != QUrl(QString::fromLatin1(releasePages) + tag)) {
+                const auto current = parsedCurrentVersion(currentVersion_);
+                if (latest.isNull() || current.base.isNull() ||
+                    resolved != QUrl(QString::fromLatin1(releasePages) + tag)) {
                     result.error = "无法识别 GitHub 发布页返回的正式版本。";
                 } else {
                     result.latestVersion = latest.toString();
-                    if (latest > current)
-                        result.releasePage = location;
+                    if (isNewerStableRelease(latest, current))
+                        result.releasePage = resolved;
                 }
             } else if (status != 200 || reply->error() != QNetworkReply::NoError) {
                 result.error = status ? quesail::trText(QString("GitHub 请求失败（HTTP %1）。")).arg(status)
@@ -325,13 +348,13 @@ void ReleaseChecker::check() {
                 const auto object = QJsonDocument::fromJson(body).object();
                 const auto tag = object.value("tag_name").toString();
                 const auto latest = stableVersion(tag);
-                const auto current = stableVersion(currentVersion_);
-                if (latest.isNull() || current.isNull() || object.value("draft").toBool() ||
+                const auto current = parsedCurrentVersion(currentVersion_);
+                if (latest.isNull() || current.base.isNull() || object.value("draft").toBool() ||
                     object.value("prerelease").toBool()) {
                     result.error = "无法识别 GitHub 返回的正式版本。";
                 } else {
                     result.latestVersion = latest.toString();
-                    if (latest > current)
+                    if (isNewerStableRelease(latest, current))
                         result.releasePage = QUrl(QString::fromLatin1(releasePages) + tag);
                 }
             }

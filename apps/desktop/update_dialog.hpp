@@ -18,6 +18,7 @@ class QTextBrowser;
 class QTimer;
 
 namespace quesail::ui {
+class Button;
 class PushButton;
 class Select;
 class TextInput;
@@ -57,6 +58,7 @@ private:
     void toggleAdvancedPanel();
 
     void applyManifestBytes(const QByteArray &bytes, const QString &sourceLabel);
+    void renderReleaseNotes();
     void updateCheckBanner();
     void updateSafetyBadge();
     void updateActionButtons();
@@ -105,7 +107,12 @@ private:
     QLabel *safetyDetailLabel_ = nullptr;
 
     // Release notes & direct download/install controls
+    quesail::ui::Button *toggleFullNotesButton_ = nullptr;
     QTextBrowser *releaseNotesView_ = nullptr;
+    QString fullReleaseNotes_;
+    QString summaryReleaseNotes_;
+    QString renderedReleaseNotes_;
+    bool showFullReleaseNotes_ = false;
     QLabel *artifactInfoLabel_ = nullptr;
     QProgressBar *downloadProgressBar_ = nullptr;
     QLabel *downloadStatusLabel_ = nullptr;

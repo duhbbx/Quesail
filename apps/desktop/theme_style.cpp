@@ -609,8 +609,14 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QSplitter::handle:hover { background:%12; }
         QLabel[sqlSeverity="error"] { color:%24; font-weight:600; }
         QLabel[sqlSeverity="warning"] { color:%38; }
-        QStatusBar { background:%35; border-top:1px solid %6; color:%8; }
+        QStatusBar { background:%35; border-top:1px solid %17; color:%8; min-height:24px; }
         QStatusBar::item { border:0; }
+        QStatusBar QLabel { background:transparent; color:%8; padding:0 4px; }
+        QStatusBar QWidget#statusConnections { background:transparent; }
+        QStatusBar QPushButton#taskCenterButton { background:transparent; border:1px solid transparent; border-radius:4px; color:%8; padding:1px 8px; min-height:18px; }
+        QStatusBar QPushButton#taskCenterButton:hover { background:%5; border-color:%6; color:%7; }
+        QStatusBar QPushButton#taskCenterButton[tasksActive="true"] { background:%21; border-color:%22; color:%23; font-weight:600; }
+        QStatusBar QPushButton#taskCenterButton[tasksActive="true"]:hover { background:%13; border-color:%12; color:%23; }
         QLabel#muted { color:%9; }
         QLabel#brand { font-size:%41px; font-weight:600; letter-spacing:-0.2px; }
         QLabel#sectionTitle { font-weight:600; }

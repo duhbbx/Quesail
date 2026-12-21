@@ -15,6 +15,7 @@
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStatusBar>
+#include <QStyle>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -138,9 +139,15 @@ TaskCenter::TaskCenter(BackgroundTasks& tasks, QStatusBar& status, QWidget& wind
     setObjectName("taskCenterController");
     entry_ = new PushButton("任务", &status);
     entry_->setObjectName("taskCenterButton");
-    entry_->setIcon(quickActionIcon(QuickActionIcon::Tasks, false));
+    entry_->setProperty("tasksActive", false);
     entry_->setIconSize(QSize(15, 15));
     entry_->setFlat(true);
+    bindThemeRefresh(entry_, [this] {
+        const auto c = quesail::activeThemeSpec().colors;
+        const bool active = tasks_.activeCount() > 0;
+        entry_->setIcon(quickActionIcon(QuickActionIcon::Tasks, false,
+                                        QColor(active ? c.accentText : c.textSecondary)));
+    });
     status.addPermanentWidget(entry_);
 
     dialog_ = new Dialog(&window);
@@ -297,6 +304,15 @@ QString TaskCenter::selectedId() const { return model_->idAt(grid_->currentIndex
 
 void TaskCenter::refresh(const QString& id) {
     const int active = tasks_.activeCount();
+    const bool hasActive = active > 0;
+    if (entry_->property("tasksActive").toBool() != hasActive) {
+        entry_->setProperty("tasksActive", hasActive);
+        entry_->style()->unpolish(entry_);
+        entry_->style()->polish(entry_);
+        const auto c = quesail::activeThemeSpec().colors;
+        entry_->setIcon(quickActionIcon(QuickActionIcon::Tasks, false,
+                                        QColor(hasActive ? c.accentText : c.textSecondary)));
+    }
     entry_->setText(active ? quesail::trText(QString("任务 · %1")).arg(active) : quesail::trText(QStringLiteral("任务")));
     entry_->setToolTip(active ? quesail::trText(QString("%1 项后台任务正在处理")).arg(active) : quesail::trText(QStringLiteral("查看后台任务")));
 

@@ -28,6 +28,8 @@
 #include <QStandardPaths>
 #include <QStyle>
 #include <QTextBrowser>
+#include <QTextCursor>
+#include <QTextDocument>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -42,6 +44,49 @@ constexpr auto kDefaultManifestUrl =
     "https://github.com/duhbbx/Quesail/releases/latest/download/quesail-release-manifest.json";
 constexpr auto kDefaultReleasesPageUrl =
     "https://github.com/duhbbx/Quesail/releases/latest";
+
+QString splitReleaseNotesSummary(const QString &markdown) {
+    QString normalized = markdown;
+    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+
+    const QStringList lines = normalized.split(QLatin1Char('\n'));
+    bool inFence = false;
+    int highlightsIdx = -1;
+    int nextSectionIdx = -1;
+    for (int i = 0; i < lines.size(); ++i) {
+        const QString trimmed = lines.at(i).trimmed();
+        if (trimmed.startsWith(QStringLiteral("```"))) {
+            inFence = !inFence;
+            continue;
+        }
+        if (inFence)
+            continue;
+        if (trimmed.startsWith(QStringLiteral("## "))) {
+            if (highlightsIdx < 0) {
+                if (trimmed.contains(QStringLiteral("重点更新")) ||
+                    trimmed.contains(QStringLiteral("Highlights"), Qt::CaseInsensitive)) {
+                    highlightsIdx = i;
+                }
+            } else {
+                nextSectionIdx = i;
+                break;
+            }
+        }
+    }
+    if (highlightsIdx < 0 || nextSectionIdx < 0)
+        return {};
+    bool hasTail = false;
+    for (int i = nextSectionIdx; i < lines.size(); ++i) {
+        if (!lines.at(i).trimmed().isEmpty()) {
+            hasTail = true;
+            break;
+        }
+    }
+    if (!hasTail)
+        return {};
+    return lines.mid(0, nextSectionIdx).join(QLatin1Char('\n')).trimmed();
+}
 
 QString formatByteCount(qint64 bytes) {
     if (bytes <= 0)
@@ -203,10 +248,21 @@ UpdateDialog::UpdateDialog(const QString &currentVersion,
     notesTitleRow->setSpacing(8);
     auto *notesTitle = new QLabel(QStringLiteral("版本更新说明"), notesCard);
     notesTitle->setStyleSheet(QStringLiteral("font-weight:600; color:%1;").arg(palette.textPrimary));
+    toggleFullNotesButton_ = new quesail::ui::Button(
+        quesail::trText(QStringLiteral("展开完整变更")),
+        QStringLiteral("updateToggleFullNotes"),
+        notesCard);
+    toggleFullNotesButton_->setProperty("i18nKey", QStringLiteral("展开完整变更"));
     artifactInfoLabel_ = new QLabel(QStringLiteral("尚未加载发布清单"), notesCard);
     artifactInfoLabel_->setObjectName(QStringLiteral("updateArtifactInfo"));
     artifactInfoLabel_->setStyleSheet(QStringLiteral("color:%1;").arg(palette.textSecondary));
     notesTitleRow->addWidget(notesTitle);
+    notesTitleRow->addWidget(toggleFullNotesButton_);
+    toggleFullNotesButton_->setVisible(false);
+    connect(toggleFullNotesButton_, &QToolButton::clicked, this, [this] {
+        showFullReleaseNotes_ = !showFullReleaseNotes_;
+        renderReleaseNotes();
+    });
     notesTitleRow->addStretch();
     notesTitleRow->addWidget(artifactInfoLabel_);
     notesLayout->addLayout(notesTitleRow);
@@ -727,12 +783,29 @@ void UpdateDialog::updateCheckBanner() {
     }
 
     if (!checkResult_.manifest.releaseNotes.trimmed().isEmpty()) {
-        releaseNotesView_->setMarkdown(checkResult_.manifest.releaseNotes);
+        if (checkResult_.manifest.releaseNotes != fullReleaseNotes_) {
+            fullReleaseNotes_ = checkResult_.manifest.releaseNotes;
+            summaryReleaseNotes_ = splitReleaseNotesSummary(fullReleaseNotes_);
+            showFullReleaseNotes_ = false;
+        }
+        renderReleaseNotes();
     } else if (!checkResult_.latestVersion.isEmpty()) {
+        fullReleaseNotes_.clear();
+        summaryReleaseNotes_.clear();
+        renderedReleaseNotes_.clear();
+        showFullReleaseNotes_ = false;
+        if (toggleFullNotesButton_)
+            toggleFullNotesButton_->setVisible(false);
         releaseNotesView_->setPlainText(
             quesail::trText(QStringLiteral("版本 %1（%2）未附带发布说明。"))
                 .arg(checkResult_.latestVersion, checkResult_.manifest.publishedAtIso));
     } else {
+        fullReleaseNotes_.clear();
+        summaryReleaseNotes_.clear();
+        renderedReleaseNotes_.clear();
+        showFullReleaseNotes_ = false;
+        if (toggleFullNotesButton_)
+            toggleFullNotesButton_->setVisible(false);
         releaseNotesView_->clear();
     }
 
@@ -759,6 +832,30 @@ void UpdateDialog::updateCheckBanner() {
         }
     }
     updateActionButtons();
+}
+
+void UpdateDialog::renderReleaseNotes() {
+    if (!releaseNotesView_)
+        return;
+    const bool hasDetails =
+        !summaryReleaseNotes_.isEmpty() && summaryReleaseNotes_ != fullReleaseNotes_;
+    if (toggleFullNotesButton_) {
+        toggleFullNotesButton_->setVisible(hasDetails);
+        const QString key = showFullReleaseNotes_
+                                ? QStringLiteral("收起详细变更")
+                                : QStringLiteral("展开完整变更");
+        toggleFullNotesButton_->setProperty("i18nKey", key);
+        toggleFullNotesButton_->setText(quesail::trText(key));
+    }
+    const QString targetText =
+        (hasDetails && !showFullReleaseNotes_) ? summaryReleaseNotes_ : fullReleaseNotes_;
+    if (targetText == renderedReleaseNotes_)
+        return;
+    renderedReleaseNotes_ = targetText;
+    releaseNotesView_->document()->setMarkdown(
+        targetText,
+        QTextDocument::MarkdownFeatures(QTextDocument::MarkdownDialectGitHub | QTextDocument::MarkdownNoHTML));
+    releaseNotesView_->moveCursor(QTextCursor::Start);
 }
 
 void UpdateDialog::downloadMatchedArtifact() {

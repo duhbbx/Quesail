@@ -1,3 +1,4 @@
+#include "application_help.hpp"
 #include "chrome_buttons.hpp"
 #include "data_transfer_pane.hpp"
 #include "editor.hpp"
@@ -31,8 +32,11 @@
 #include <QMenu>
 #include <QPushButton>
 #include <QScopeGuard>
+#include <QStatusBar>
 #include <QTabBar>
 #include <QTabWidget>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QToolButton>
@@ -69,6 +73,8 @@ private slots:
     void sqlOutlineExpandAndCollapseAllButtons();
     void olapTableDesignPaneIsPerEngineTabEnteredFromNavigation();
     void migrationStepperUsesReadableThemeStyles();
+    void releaseCheckerHandlesDevAndPrereleaseCurrentVersions();
+    void statusBarAndToolsBackgroundTasksEntryAreVisibleAndThemed();
 };
 
 void TableDdlPaneTest::nativeAndSynthesizedDdlStates() {
@@ -880,6 +886,104 @@ void TableDdlPaneTest::migrationStepperUsesReadableThemeStyles() {
         QVERIFY(!qss.contains(QStringLiteral(
             "QFrame#transferStepperCard QToolButton:checked { background:%1; color:%2;")
                                   .arg(spec.colors.accent, spec.colors.accentText)));
+    }
+}
+
+void TableDdlPaneTest::releaseCheckerHandlesDevAndPrereleaseCurrentVersions() {
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost));
+    QByteArray location;
+    connect(&server, &QTcpServer::newConnection, &server, [&] {
+        auto *socket = server.nextPendingConnection();
+        auto buffer = std::make_shared<QByteArray>();
+        connect(socket, &QTcpSocket::readyRead, socket, [&, socket, buffer] {
+            *buffer += socket->readAll();
+            if (!buffer->contains("\r\n\r\n"))
+                return;
+            socket->write("HTTP/1.1 302 Found\r\nLocation: " + location +
+                          "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            socket->disconnectFromHost();
+        });
+    });
+
+    const QUrl endpoint(QStringLiteral("http://127.0.0.1:%1/releases/latest").arg(server.serverPort()));
+    auto checkCase = [&](const QString &current, const QByteArray &tagUrl) {
+        location = tagUrl;
+        ReleaseChecker checker(current, endpoint, {}, ReleaseChecker::Source::PublicPage);
+        std::optional<ReleaseCheckResult> result;
+        connect(&checker, &ReleaseChecker::finished, this,
+                [&](const ReleaseCheckResult &value) { result = value; });
+        checker.check();
+        QTest::qWait(0);
+        const bool ok = QTest::qWaitFor([&] { return result.has_value(); }, 5000);
+        Q_ASSERT(ok);
+        return *result;
+    };
+
+    {
+        const auto res = checkCase(QStringLiteral("0.63.0-dev"),
+                                   "https://github.com/duhbbx/Quesail/releases/tag/v0.62.0");
+        QVERIFY2(res.error.isEmpty(), qPrintable(res.error));
+        QCOMPARE(res.latestVersion, QStringLiteral("0.62.0"));
+        QVERIFY(res.releasePage.isEmpty());
+    }
+    {
+        const QByteArray url = "https://github.com/duhbbx/Quesail/releases/tag/v0.63.0";
+        const auto res = checkCase(QStringLiteral("0.63.0-dev"), url);
+        QVERIFY2(res.error.isEmpty(), qPrintable(res.error));
+        QCOMPARE(res.latestVersion, QStringLiteral("0.63.0"));
+        QCOMPARE(res.releasePage, QUrl(QString::fromLatin1(url)));
+    }
+    {
+        const QByteArray url = "https://github.com/duhbbx/Quesail/releases/tag/v0.63.0";
+        const auto res = checkCase(QStringLiteral("0.63.0-beta.1"), url);
+        QVERIFY2(res.error.isEmpty(), qPrintable(res.error));
+        QCOMPARE(res.latestVersion, QStringLiteral("0.63.0"));
+        QCOMPARE(res.releasePage, QUrl(QString::fromLatin1(url)));
+    }
+    {
+        const auto res = checkCase(QStringLiteral("0.63.0-dev"),
+                                   "https://github.com/duhbbx/Quesail/releases/tag/v0.63.0-beta.2");
+        QVERIFY(!res.error.isEmpty());
+        QVERIFY(res.releasePage.isEmpty());
+    }
+}
+
+void TableDdlPaneTest::statusBarAndToolsBackgroundTasksEntryAreVisibleAndThemed() {
+    QTemporaryDir dir;
+    MainWindow window(withSqliteFixture(dir.path()));
+    QVERIFY(window.statusBar());
+    QVERIFY(!window.statusBar()->isHidden());
+
+    auto *menuTasks = window.findChild<QAction *>(QStringLiteral("menuBackgroundTasks"));
+    QVERIFY(menuTasks != nullptr);
+    auto *taskBtn = window.findChild<QPushButton *>(QStringLiteral("taskCenterButton"));
+    QVERIFY(taskBtn != nullptr);
+
+    menuTasks->trigger();
+    QApplication::processEvents();
+    auto *taskDialog = window.findChild<QDialog *>(QStringLiteral("taskCenter"));
+    QVERIFY(taskDialog != nullptr);
+    QVERIFY(taskDialog->isVisible());
+    taskDialog->close();
+
+    const quesail::ThemeSpec original = quesail::activeThemeSpec();
+    const auto restore = qScopeGuard([&] { quesail::ui::applyTheme(&window, original); });
+    for (const QString &themeId : {QStringLiteral("light"), QStringLiteral("dark"),
+                                   QStringLiteral("light-yellow"), QStringLiteral("light-green")}) {
+        const quesail::ThemeSpec spec = quesail::themeSpecById(themeId);
+        quesail::ui::applyTheme(&window, spec);
+        const QString qss = qApp->styleSheet();
+        const QString barRule = QStringLiteral(
+            "QStatusBar { background:%1; border-top:1px solid %2; color:%3;")
+                                    .arg(spec.colors.bgPanelHeader, spec.colors.borderSubtle,
+                                         spec.colors.textSecondary);
+        const QString activeBtnRule = QStringLiteral(
+            "QStatusBar QPushButton#taskCenterButton[tasksActive=\"true\"] { background:%1; border-color:%2; color:%3;")
+                                          .arg(spec.colors.accentSoft, spec.colors.accentBorder,
+                                               spec.colors.accentText);
+        QVERIFY2(qss.contains(barRule), qPrintable(themeId));
+        QVERIFY2(qss.contains(activeBtnRule), qPrintable(themeId));
     }
 }
 

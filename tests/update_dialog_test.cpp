@@ -11,6 +11,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTextBrowser>
+#include <QToolButton>
 #include <QtTest>
 
 class UpdateDialogTest : public QObject {
@@ -171,6 +172,58 @@ private slots:
         QVERIFY(downloadBtn->isEnabled());
         QCOMPARE(shaInput->text(), expectedSha);
         QVERIFY(artifactInfo->text().contains(QStringLiteral("DMG")));
+    }
+
+    void releaseNotesDisableHtmlSwallowingAndToggleFullDetails() {
+        UpdateDialog dialog(QStringLiteral("0.62.0"), 0, 0);
+        dialog.resize(740, 560);
+        dialog.show();
+        QTest::qWait(20);
+
+        const QString notes = QStringLiteral(
+            "# Quesail 0.62.0\n\n"
+            "> **Stable Release / 正式版**\n\n"
+            "## 重点更新 / Highlights\n\n"
+            "- **核心修复**: 优化发布说明渲染与对比度。\n\n"
+            "## 问题修复 / Bug Fixes\n\n"
+            "- **core,desktop**: fix Qt 5.15 QVector<QVariant> row type and explicit includes for PCH=OFF builds (`26043a2fb`)\n"
+            "- **ci,core,desktop**: fix Qt 5.15 QStringList assign, MSVC QLabel include, and CodeQL build speed (`a07639837`)\n"
+            "- **sql**: include <stdexcept> in plan_sql.cpp for GCC builds (`da8c774e5`)\n");
+
+        QJsonObject manifest;
+        manifest.insert(QStringLiteral("version"), QStringLiteral("0.62.0"));
+        manifest.insert(QStringLiteral("channel"), QStringLiteral("stable"));
+        manifest.insert(QStringLiteral("publishedAtIso"), QStringLiteral("2026-12-20T00:00:00Z"));
+        manifest.insert(QStringLiteral("releaseNotes"), notes);
+        manifest.insert(QStringLiteral("artifacts"), QJsonArray{});
+
+        dialog.loadManifestBytes(QJsonDocument(manifest).toJson(QJsonDocument::Compact),
+                                 QStringLiteral("release-0.62.0.json"));
+        QApplication::processEvents();
+
+        auto *toggleBtn = dialog.findChild<QToolButton *>(QStringLiteral("updateToggleFullNotes"));
+        auto *notesView = dialog.findChild<QTextBrowser *>(QStringLiteral("updateReleaseNotesView"));
+        QVERIFY(toggleBtn && notesView);
+        QVERIFY(!toggleBtn->isHidden());
+
+        // Collapsed by default: shows Highlights only.
+        const QString summaryText = notesView->toPlainText();
+        QVERIFY(summaryText.contains(QStringLiteral("优化发布说明渲染与对比度")));
+        QVERIFY(!summaryText.contains(QStringLiteral("a07639837")));
+
+        // Expanded: shows angle brackets literally without swallowing following text.
+        toggleBtn->click();
+        QApplication::processEvents();
+        const QString fullText = notesView->toPlainText();
+        QVERIFY2(fullText.contains(QStringLiteral("QVector<QVariant> row type")), qPrintable(fullText));
+        QVERIFY2(fullText.contains(QStringLiteral("fix Qt 5.15 QStringList assign")), qPrintable(fullText));
+        QVERIFY2(fullText.contains(QStringLiteral("include <stdexcept> in plan_sql.cpp")), qPrintable(fullText));
+        QVERIFY(!fullText.contains(QStringLiteral("QVector26043a2fb")));
+
+        // Clicking again collapses back to Highlights.
+        toggleBtn->click();
+        QApplication::processEvents();
+        QVERIFY(!notesView->toPlainText().contains(QStringLiteral("a07639837")));
     }
 };
 

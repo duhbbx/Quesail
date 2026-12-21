@@ -244,21 +244,20 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     status_ = new QLabel("就绪");
     status_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     statusBar()->addWidget(status_, 1);
-    auto* connectionsStatus = new QWidget;
-    auto* connectionsLayout = new QHBoxLayout(connectionsStatus);
-    connectionsLayout->setContentsMargins(0, 0, 0, 0);
-    connectionsLayout->setSpacing(5);
+    auto* connectionsStatus = new QWidget; connectionsStatus->setObjectName(QStringLiteral("statusConnections"));
+    auto* connectionsLayout = new QHBoxLayout(connectionsStatus); connectionsLayout->setContentsMargins(0, 0, 0, 0); connectionsLayout->setSpacing(5);
     auto* connectionsIcon = new QLabel;
-    connectionsIcon->setPixmap(quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Plug, false)
-                                   .pixmap(QSize(15, 15)));
+    quesail::ui::bindThemeRefresh(connectionsIcon, [connectionsIcon] {
+        connectionsIcon->setPixmap(quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Plug, false, QColor(quesail::activeThemeSpec().colors.textSecondary)).pixmap(QSize(15, 15)));
+    });
     connectionsLayout->addWidget(connectionsIcon);
     connectionCount_ = new QLabel;
     connectionsLayout->addWidget(connectionCount_);
     statusBar()->addPermanentWidget(connectionsStatus);
     tasks_ = new quesail::BackgroundTasks(this);
     taskCenter_ = new quesail::ui::TaskCenter(*tasks_, *statusBar(), *this);
+    statusBar()->setContentsMargins(6, 0, 6, 0);
     statusBar()->setSizeGripEnabled(false);
-    statusBar()->hide();
     connectionController_ = new ConnectionController(
         service_, store_, profiles_, quesail::localStorePath(dataDirectory_),
         {[this] { return navigation_->connectionGroups(); },

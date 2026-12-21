@@ -1434,8 +1434,8 @@ void MainWindow::setupMenus() {
     })->setObjectName("menuSendSelectionToAi");
     addIconAction(*tools, Icon::Plug, "驱动与运行时", this, [this] { openDriverManager(); })
         ->setObjectName("menuDriverStatus");
-    addIconAction(*tools, Icon::Bi, "内存监控", this, [this] { openMemoryMonitor(); })
-        ->setObjectName("menuMemoryMonitor");
+    addIconAction(*tools, Icon::Bi, "内存监控", this, [this] { openMemoryMonitor(); })->setObjectName("menuMemoryMonitor");
+    addIconAction(*tools, Icon::Tasks, "后台任务", taskCenter_, &quesail::ui::TaskCenter::show)->setObjectName("menuBackgroundTasks");
     tools->addSeparator();
     addIconAction(*tools, Icon::Compare, "结构比对", this, [this] { openSchemaCompare(); })
         ->setObjectName("menuSchemaCompare");

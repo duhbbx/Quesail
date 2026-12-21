@@ -155,9 +155,47 @@ def classify_commits(
     return buckets
 
 
+def escape_markdown_angles(text: str) -> str:
+    """Escape '<' and '>' outside inline backtick spans so Markdown/Qt never treat them as HTML tags."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    in_code = False
+    fence_len = 0
+    while i < n:
+        if text[i] == "`":
+            j = i
+            while j < n and text[j] == "`":
+                j += 1
+            tick_len = j - i
+            out.append(text[i:j])
+            if not in_code:
+                in_code = True
+                fence_len = tick_len
+            elif tick_len == fence_len:
+                in_code = False
+                fence_len = 0
+            i = j
+            continue
+        ch = text[i]
+        if not in_code and ch in ("<", ">"):
+            prev_bs = 0
+            k = len(out) - 1
+            while k >= 0 and out[k] == "\\":
+                prev_bs += 1
+                k -= 1
+            if prev_bs % 2 == 0:
+                out.append("\\")
+            out.append(ch)
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def format_entry(sha: str, desc: str, scope: str | None) -> str:
     prefix = f"**{scope}**: " if scope else ""
-    return f"- {prefix}{desc} (`{sha}`)"
+    return f"- {prefix}{escape_markdown_angles(desc)} (`{sha}`)"
 
 
 def render_release_notes(
