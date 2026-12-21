@@ -3659,7 +3659,7 @@ bool SqlEditor::triggerDefinitionJump() {
       QTextCursor target = cursor;
       target.setPosition(qBound(0, sym.defBegin, qMax(0, document()->characterCount() - 1)));
       setTextCursor(target);
-      ensureCursorVisible();
+      centerCursor();
       diagnosticCard_->hide();
       QToolTip::hideText();
       return true;
@@ -3768,7 +3768,7 @@ bool SqlEditor::viewportEvent(QEvent *event) {
           QTextCursor target = textCursor();
           target.setPosition(qBound(0, sym.defBegin, qMax(0, document()->characterCount() - 1)));
           setTextCursor(target);
-          ensureCursorVisible();
+          centerCursor();
           diagnosticCard_->hide();
           QToolTip::hideText();
           event->accept();

@@ -74,6 +74,9 @@ private slots:
         // StructuredCodeEdit backward compatibility with JsonCodeEdit & multi-format folding
         StructuredCodeEdit edit;
         QVERIFY(qobject_cast<JsonCodeEdit *>(&edit) != nullptr);
+        QVERIFY(!edit.jsonFeaturesEnabled());
+        edit.setPlainText(QStringLiteral("-> Nested loop left join  (cost=1.95 rows=0)"));
+        QVERIFY(edit.document()->findBlockByNumber(0).layout()->formats().isEmpty());
         edit.resize(600, 400);
         edit.show();
 

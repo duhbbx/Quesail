@@ -1,6 +1,7 @@
 #include "editor_diagnostics_graph.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/cst/formatter.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
 #include <algorithm>
@@ -217,54 +218,134 @@ IsolatedScriptDiagnostics analyzeIsolatedBrokenScript(
 
   const std::size_t maxStatements = std::max<std::size_t>(1, options.limits.statements);
   bool catalogBarrier = false;
+  bool scriptDirty = false;
+  std::optional<quesail::sql::compiler::ScriptContext> scriptCtx;
+  if (catalog) scriptCtx.emplace(dialect, catalog, names);
+  const auto markUnparsedCreate = [&](std::string_view sqlText,
+                                      const quesail::sql::compiler::NameResolutionContext &ctx) {
+    if (!scriptCtx) return;
+    const auto lx = quesail::sql::lex(sqlText, lexicalKind);
+    std::vector<quesail::sql::Token> toks;
+    for (const auto &tk : lx.tokens)
+      if (tk.kind != quesail::sql::TokenKind::Comment) toks.push_back(tk);
+    auto tokText = [&](const quesail::sql::Token &tk) {
+      return std::string(sqlText.substr(tk.begin, tk.end - tk.begin));
+    };
+    auto kw = [&](std::size_t idx, std::string_view w) {
+      if (idx >= toks.size() || toks[idx].kind != quesail::sql::TokenKind::Word) return false;
+      std::string up = tokText(toks[idx]);
+      std::transform(up.begin(), up.end(), up.begin(), [](unsigned char c) { return char(std::toupper(c)); });
+      return up == w;
+    };
+    std::size_t k = 0;
+    if (!kw(k, "CREATE")) return;
+    ++k;
+    if (kw(k, "OR") && kw(k + 1, "REPLACE")) k += 2;
+    if (kw(k, "TEMPORARY") || kw(k, "TEMP")) ++k;
+    if (kw(k, "MATERIALIZED")) ++k;
+    if (!kw(k, "TABLE") && !kw(k, "VIEW")) return;
+    ++k;
+    if (kw(k, "IF") && kw(k + 1, "NOT") && kw(k + 2, "EXISTS")) k += 3;
+    std::vector<std::string> relName;
+    while (k < toks.size() && relName.size() < 3 &&
+           (toks[k].kind == quesail::sql::TokenKind::Word ||
+            toks[k].kind == quesail::sql::TokenKind::Identifier)) {
+      std::string part = tokText(toks[k]);
+      if (toks[k].kind == quesail::sql::TokenKind::Identifier && part.size() >= 2 &&
+          (part.front() == '`' || part.front() == '"' || part.front() == '[') &&
+          (part.back() == '`' || part.back() == '"' || part.back() == ']'))
+        part = part.substr(1, part.size() - 2);
+      relName.push_back(std::move(part));
+      ++k;
+      if (k < toks.size() && toks[k].kind == quesail::sql::TokenKind::Symbol &&
+          tokText(toks[k]) == ".")
+        ++k;
+      else
+        break;
+    }
+    if (!relName.empty()) {
+      scriptCtx->markUnparsedRelation(ctx, relName);
+      scriptDirty = true;
+    }
+  };
+  const auto observeSliceModel = [&](const quesail::sql::compiler::Compilation &comp) {
+    if (!scriptCtx || !comp.syntaxValid) return;
+    for (const auto root : comp.model.roots) {
+      if (!root || root > comp.model.queries.size()) continue;
+      const auto &q = comp.model.queries[root - 1];
+      const bool isDdl = q.ddl && (q.kind == quesail::sql::compiler::StatementKind::Create ||
+                                   q.kind == quesail::sql::compiler::StatementKind::Alter ||
+                                   q.kind == quesail::sql::compiler::StatementKind::Drop ||
+                                   q.kind == quesail::sql::compiler::StatementKind::Rename);
+      if (isDdl || q.useSchema.has_value()) {
+        (void)scriptCtx->observe(comp.model, root);
+        scriptDirty = true;
+      }
+    }
+  };
   for (std::size_t i = 0; i < slices.size() && i < maxStatements; ++i) {
     if (options.shouldStop && options.shouldStop()) break;
     const Slice &sl = slices[i];
     // Preserve exact leading bytes from sl.absBegin so offsets map 1:1.
     const std::string stmtSql(source.substr(sl.absBegin, sl.absEnd - sl.absBegin));
+    const auto activeNames = scriptCtx ? scriptCtx->namesAtStatement(names) : names;
     if (sl.hasMalformedLex) {
       catalogBarrier = true;
-      auto comp = quesail::sql::compiler::compile(dialect, stmtSql, malformedOpts, nullptr, names);
+      auto comp = quesail::sql::compiler::compile(dialect, stmtSql, malformedOpts, nullptr, activeNames);
       if (comp) {
         for (const auto &d : comp->diagnostics) appendDiag(d, sl.absBegin, false);
         if (lintOpts.enabled) {
           auto lds = quesail::sql::optimizer::lintSql(
-              comp->dialect, stmtSql, *comp, nullptr, {names.database, names.schema}, lintOpts);
+              comp->dialect, stmtSql, *comp, nullptr, {activeNames.database, activeNames.schema}, lintOpts);
           for (const auto &ld : lds) appendDiag(ld, sl.absBegin, true);
         }
       }
+      markUnparsedCreate(stmtSql, activeNames);
       continue;
     }
 
-    const auto *activeCatalog = catalogBarrier ? nullptr : catalog;
-    if (stmtSql.size() <= 32768) {
+    const quesail::sql::compiler::CatalogSnapshot *activeCatalog =
+        catalogBarrier ? nullptr : (scriptCtx ? static_cast<const quesail::sql::compiler::CatalogSnapshot *>(&*scriptCtx) : catalog);
+    if (!scriptDirty && stmtSql.size() <= 32768) {
       auto cached = activeGraph->analyzeSingleStatement(
-          stmtSql, dialect, cacheLangOpts, activeCatalog, catalogVersion, names, lintOpts,
+          stmtSql, dialect, cacheLangOpts, catalogBarrier ? nullptr : catalog, catalogVersion, activeNames, lintOpts,
           /*prefixStateHash=*/0, /*computeInlayHints=*/false, /*computeQuickFixes=*/true,
           "<desktop-editor>");
       if (cached && cached->compilation) {
         if (activeCatalog && cached->compilation->syntaxValid) out.metadataUsed = true;
-        if (!cached->compilation->syntaxValid) catalogBarrier = true;
+        if (!cached->compilation->syntaxValid) {
+          markUnparsedCreate(stmtSql, activeNames);
+          catalogBarrier = true;
+        } else {
+          observeSliceModel(*cached->compilation);
+        }
         for (const auto &d : cached->compilation->diagnostics) appendDiag(d, sl.absBegin, false);
         if (lintOpts.enabled) {
           for (const auto &ld : cached->lintDiagnostics) appendDiag(ld, sl.absBegin, true);
         }
         for (const auto &qf : cached->quickFixes) out.quickFixes.emplace_back(sl.absBegin, qf);
       } else {
+        markUnparsedCreate(stmtSql, activeNames);
         catalogBarrier = true;
       }
     } else {
-      auto comp = quesail::sql::compiler::compile(dialect, stmtSql, cacheLangOpts, activeCatalog, names);
+      auto comp = quesail::sql::compiler::compile(dialect, stmtSql, cacheLangOpts, activeCatalog, activeNames);
       if (comp) {
         if (activeCatalog && comp->syntaxValid) out.metadataUsed = true;
-        if (!comp->syntaxValid) catalogBarrier = true;
+        if (!comp->syntaxValid) {
+          markUnparsedCreate(stmtSql, activeNames);
+          catalogBarrier = true;
+        } else {
+          observeSliceModel(*comp);
+        }
         for (const auto &d : comp->diagnostics) appendDiag(d, sl.absBegin, false);
         if (lintOpts.enabled) {
           auto lds = quesail::sql::optimizer::lintSql(
-              comp->dialect, stmtSql, *comp, comp->syntaxValid ? activeCatalog : nullptr, {names.database, names.schema}, lintOpts);
+              comp->dialect, stmtSql, *comp, comp->syntaxValid ? activeCatalog : nullptr, {activeNames.database, activeNames.schema}, lintOpts);
           for (const auto &ld : lds) appendDiag(ld, sl.absBegin, true);
         }
       } else {
+        markUnparsedCreate(stmtSql, activeNames);
         catalogBarrier = true;
       }
     }

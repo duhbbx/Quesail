@@ -421,7 +421,7 @@ void SqlEditorArea::refreshBreadcrumbsNow() {
             tc.setPosition(b);
             if (e > b) tc.setPosition(e, QTextCursor::KeepAnchor);
             editor_->setTextCursor(tc);
-            editor_->ensureCursorVisible();
+            editor_->centerCursor();
             editor_->setFocus();
         });
         lay->addWidget(btn);
@@ -532,7 +532,7 @@ void SqlEditorArea::locate(QTreeWidgetItem *item, bool select) {
     if (select) cursor.setPosition(begin, QTextCursor::KeepAnchor);
     editor_->setTextCursor(cursor);
     editor_->setFocus();
-    editor_->ensureCursorVisible();
+    editor_->centerCursor();
 }
 
 void SqlEditorArea::copy(QTreeWidgetItem *item) {

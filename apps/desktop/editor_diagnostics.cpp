@@ -410,7 +410,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
     options.limits.tokens = 40000;
     options.limits.nodes = 20000;
     options.limits.nesting = 64;
-    options.limits.statements = 128;
+    options.limits.statements = 256;
     options.limits.diagnostics = 64;
     options.checkEmbeddedSql = true;
     const auto deadline =

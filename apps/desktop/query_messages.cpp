@@ -39,6 +39,8 @@ void QueryMessages::appendSql(const QString& heading, const QString& displaySql,
         }
         label += quesail::trText(QStringLiteral(" · 定位 SQL"));
     }
+    if (!document()->isEmpty())
+        appendPlainText(QString{});
     appendPlainText(label);
     const auto header = document()->lastBlock();
     if (linked) {
@@ -51,7 +53,21 @@ void QueryMessages::appendSql(const QString& heading, const QString& displaySql,
         appearance.setFontUnderline(true);
         cursor.mergeCharFormat(appearance);
     }
-    appendSqlToLog(*this, displaySql, kind_);
+    QString cleanedSql = displaySql;
+    cleanedSql.replace(QStringLiteral("\r\n"), QStringLiteral("\n")).replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    while (true) {
+        const int nl = cleanedSql.indexOf(QLatin1Char('\n'));
+        if (nl < 0) break;
+        bool blankLine = true;
+        for (int i = 0; i < nl; ++i) {
+            if (!cleanedSql.at(i).isSpace()) { blankLine = false; break; }
+        }
+        if (!blankLine) break;
+        cleanedSql.remove(0, nl + 1);
+    }
+    while (!cleanedSql.isEmpty() && cleanedSql.back().isSpace())
+        cleanedSql.chop(1);
+    appendSqlToLog(*this, cleanedSql, kind_);
 }
 
 void QueryMessages::appendOutcome(const QString &summary, bool failed) {
@@ -78,7 +94,7 @@ bool QueryMessages::locate(const QTextBlock& block) {
     cursor.setPosition(start, QTextCursor::KeepAnchor);
     editor_.setTextCursor(cursor);
     editor_.setFocus();
-    editor_.ensureCursorVisible();
+    editor_.centerCursor();
     return true;
 }
 

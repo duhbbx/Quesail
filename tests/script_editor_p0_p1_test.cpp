@@ -596,6 +596,74 @@ private slots:
             QVERIFY(hasDiagnosticCode(badRes.diagnostics, DiagnosticCode::UnknownTable));
         }
     }
+
+    void testMySqlScriptContextTablesAndOperatorColumn() {
+        auto snap = makeSnapshot(quesail::DatabaseKind::MySQL, QStringLiteral("test"), QStringLiteral("test"));
+        snap->tablesComplete = true;
+        quesail::MetadataCatalog catalog(snap);
+        const auto opts = langFor(quesail::DatabaseKind::MySQL);
+        NameResolutionContext scope{"test", "test", Dialect::MySQL, {}};
+
+        const std::string script =
+            "CREATE TABLE IF NOT EXISTS ec_customer (\n"
+            "    customer_id BIGINT PRIMARY KEY\n"
+            ") ENGINE=InnoDB;\n"
+            "CREATE TABLE IF NOT EXISTS ec_order (\n"
+            "    order_id BIGINT PRIMARY KEY,\n"
+            "    customer_id BIGINT NOT NULL,\n"
+            "    pay_amount DECIMAL(14,2) NOT NULL DEFAULT 0.00,\n"
+            "    order_status VARCHAR(20) NOT NULL,\n"
+            "    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,\n"
+            "    CONSTRAINT fk_ec_order_cust FOREIGN KEY (customer_id) REFERENCES ec_customer(customer_id)\n"
+            ") ENGINE=InnoDB;\n"
+            "CREATE TABLE IF NOT EXISTS log_track (\n"
+            "    track_id BIGINT AUTO_INCREMENT PRIMARY KEY,\n"
+            "    waybill_id BIGINT NOT NULL,\n"
+            "    operator VARCHAR(100)\n"
+            ") ENGINE=InnoDB;\n"
+            "CREATE OR REPLACE VIEW v_ec_customer_profile AS\n"
+            "WITH order_agg AS (\n"
+            "    SELECT customer_id, COUNT(*) AS order_cnt, SUM(pay_amount) AS total_pay\n"
+            "    FROM ec_order\n"
+            "    WHERE order_status <> 'CANCELLED'\n"
+            "    GROUP BY customer_id\n"
+            ")\n"
+            "SELECT * FROM order_agg;\n"
+            "DELIMITER //\n"
+            "CREATE FUNCTION IF NOT EXISTS fn_ec_customer_tier(p_total DECIMAL(14,2))\n"
+            "RETURNS VARCHAR(20)\n"
+            "DETERMINISTIC\n"
+            "BEGIN\n"
+            "    IF p_total > 100000 THEN RETURN 'DIAMOND'; END IF;\n"
+            "    RETURN 'NORMAL';\n"
+            "END //\n"
+            "DELIMITER ;\n"
+            "CREATE EVENT IF NOT EXISTS ev_iot_cleanup\n"
+            "ON SCHEDULE EVERY 1 DAY\n"
+            "STARTS CURRENT_TIMESTAMP + INTERVAL 1 HOUR\n"
+            "DO\n"
+            "    DELETE FROM ec_order WHERE created_at < DATE_SUB(NOW(), INTERVAL 30 DAY);\n"
+            "ANALYZE TABLE ec_order;\n"
+            "EXPLAIN SELECT * FROM ec_order WHERE customer_id = 1;\n"
+            "EXPLAIN ANALYZE SELECT * FROM v_ec_customer_profile;\n";
+
+        const auto okRes = checkSqlScript(Dialect::MySQL, script, opts, &catalog, scope);
+        QVERIFY2(!hasDiagnosticCode(okRes.diagnostics, DiagnosticCode::UnknownTable),
+                 qPrintable(QString::fromStdString(okRes.diagnostics.empty() ? std::string() : okRes.diagnostics.front().message)));
+        QVERIFY2(okRes.diagnostics.empty(),
+                 qPrintable(QString::fromStdString(okRes.diagnostics.empty() ? std::string() : okRes.diagnostics.front().message)));
+
+        const auto missingRes = checkSqlScript(Dialect::MySQL, "SELECT * FROM missing_tbl;", opts, &catalog, scope);
+        QVERIFY(hasDiagnosticCode(missingRes.diagnostics, DiagnosticCode::UnknownTable));
+
+        // Broken CREATE TABLE must not trigger cascading UnknownTable on later SELECT.
+        const std::string brokenScript =
+            "CREATE TABLE IF NOT EXISTS broken_tbl (id INT, INVALID SYNTAX %%%);\n"
+            "SELECT * FROM broken_tbl;\n";
+        const auto brokenRes = checkSqlScript(Dialect::MySQL, brokenScript, opts, &catalog, scope);
+        QVERIFY(!brokenRes.diagnostics.empty());
+        QVERIFY(!hasDiagnosticCode(brokenRes.diagnostics, DiagnosticCode::UnknownTable));
+    }
 };
 
 QTEST_MAIN(ScriptEditorP0P1Test)

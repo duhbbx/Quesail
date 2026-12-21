@@ -1603,7 +1603,7 @@ StructuredCodeEdit::StructuredCodeEdit(QWidget *parent) : JsonCodeEdit(parent) {
             });
 
     quesail::ui::bindThemeRefresh(this, [this] { refreshStructuredTheme(); });
-    setFormat(StructuredCodeFormat::Plain);
+    setJsonFeaturesEnabled(false); if (structuredHighlighter_) structuredHighlighter_->setCodeFormat(StructuredCodeFormat::Plain);
 }
 
 StructuredCodeEdit::~StructuredCodeEdit() = default;
@@ -1613,7 +1613,7 @@ bool StructuredCodeEdit::usesStructuredMode() const {
 }
 
 void StructuredCodeEdit::setFormat(StructuredCodeFormat format) {
-    if (format_ == format)
+    if (format_ == format && (format == StructuredCodeFormat::Json) == jsonFeaturesEnabled())
         return;
     unfoldAll();
     format_ = format;
