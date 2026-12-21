@@ -14,6 +14,7 @@
 #include "migration_procedural_lower_checks.hpp"
 #include "migration_sequence_emulation_checks.hpp"
 #include "migration_step3_semantic_checks.hpp"
+#include "migration_realworld_dm_mysql_checks.hpp"
 
 #include <QComboBox>
 #include <QPlainTextEdit>
@@ -1898,6 +1899,10 @@ private slots:
 
     void step3SemanticLoweringAndPackages() {
         verifyStep3SemanticLoweringAndPackages();
+    }
+
+    void realWorldDamengToMySqlFixes() {
+        verifyRealWorldDamengToMySqlFixes();
     }
 };
 

@@ -243,6 +243,7 @@ QString renderCustomTypeIr(const CustomTypeSpecIR &spec, DatabaseKind targetKind
 TriggerHeaderIR parseTriggerHeaderToIr(const QString &ddl, DatabaseKind sourceKind);
 QString renderTriggerFromIr(const TriggerHeaderIR &ir, DatabaseKind targetKind,
                             QStringList &notes, DdlConversionStatus &status);
+QString renderRoutineBody(const RoutineBodyIR &body, DatabaseKind targetKind);
 
 RoutineHeaderIR parseRoutineHeaderToIr(const QString &ddl, DatabaseKind sourceKind, bool isFunction);
 QString renderRoutineFromIr(const RoutineHeaderIR &ir, DatabaseKind targetKind,

@@ -46,6 +46,7 @@ struct MigrationDialectCapabilities {
     bool supportsPackages = false;
     bool usesPlPgSqlProceduralFamily = false;
     bool usesTsqlProceduralFamily = false;
+    bool constraintNamesCaseSensitive = true;
 };
 
 MigrationDialectCapabilities capabilitiesFor(DatabaseKind kind);

@@ -43,5 +43,13 @@ QString lowerProceduralBodyForPlPgSql(const QString &body,
                                       QStringList &notes,
                                       DdlConversionStatus &status);
 
+/**
+ * Hoists non-trivial expressions in SQL-PSM `SIGNAL ... SET MESSAGE_TEXT = <expr>;`
+ * into a local VARCHAR(128) variable using `LEFT(COALESCE(<expr>, ''), 128)`.
+ */
+QString hoistComplexSignalExpressionsForSqlPsm(const QString &body,
+                                               DatabaseKind targetKind,
+                                               QStringList &extraVars);
+
 } // namespace migration_proc_ctrl
 } // namespace quesail

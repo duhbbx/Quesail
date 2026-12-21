@@ -2,6 +2,7 @@
 #include "migration_dialect_caps.hpp"
 #include "migration_package_decompose.hpp"
 #include "migration_procedural_lower.hpp"
+#include "migration_query_rewrite.hpp"
 #include "migration_sequence_emulation.hpp"
 #include "quesail/sql/optimizer/ir_conversion.hpp"
 
@@ -1971,6 +1972,7 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
     QHash<const MigrationObjectPlan *, QHash<QString, QString>> ownFoldedColMaps;
     QHash<const MigrationObjectPlan *, QHash<QString, QString>> previousColumnMaps;
     KnownMigratedObjects knownObjects;
+    QHash<QString, QSet<QString>> seenFkNamesBySchema;
 
     for (auto &obj : plan.objects) {
         obj.targetName = computeAlignedObjectTargetName(obj, plan.objectConflict, casePolicy, target.driver);
@@ -2187,27 +2189,17 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
                     if (!rawRefTable.isEmpty()) {
                         const QString refKey = keyFor(rawRefTable);
                         const bool hasExactRef = exactTableNameMap.contains(rawRefTable);
-                        const QString nextRefTable = hasExactRef
-                                                         ? exactTableNameMap.value(rawRefTable)
-                                                         : (tableNameMap.contains(refKey)
-                                                                ? tableNameMap.value(refKey)
-                                                                : transformIdentifierCase(rawRefTable, casePolicy, target.driver));
+                        const QString nextRefTable = hasExactRef ? exactTableNameMap.value(rawRefTable) : (tableNameMap.contains(refKey) ? tableNameMap.value(refKey) : transformIdentifierCase(rawRefTable, casePolicy, target.driver));
                         const QHash<QString, QString> refExactColMap = exactTableColMaps.value(rawRefTable);
                         const QHash<QString, QString> refColMap = tableColMaps.value(refKey);
                         for (QString &rc : tobj.referenceColumns) {
-                            if (hasExactRef && refExactColMap.contains(rc)) {
-                                rc = refExactColMap.value(rc);
-                            } else {
-                                const QString rck = keyFor(rc);
-                                rc = refColMap.contains(rck)
-                                         ? refColMap.value(rck)
-                                         : transformIdentifierCase(rc, casePolicy, target.driver);
-                            }
+                            if (hasExactRef && refExactColMap.contains(rc)) rc = refExactColMap.value(rc);
+                            else { const QString rck = keyFor(rc); rc = refColMap.contains(rck) ? refColMap.value(rck) : transformIdentifierCase(rc, casePolicy, target.driver); }
                         }
                         tobj.referenceTable = nextRefTable;
                     }
-                    normalizeForeignKeyReferenceTarget(tobj, target.driver, effTargetSchema,
-                                                       scopedDst.database, objQuals, cs);
+                    normalizeForeignKeyReferenceTarget(tobj, target.driver, effTargetSchema, scopedDst.database, objQuals, cs);
+                    migration_qrw::disambiguateForeignKeyName(tobj, effTargetSchema, target.driver, seenFkNamesBySchema, obj.conversionNotes, obj.conversionStatus, obj.manuallyEdited);
                 }
             }
 
@@ -3029,8 +3021,12 @@ QString convertObjectDdlWithContext(const QString &sourceDdl, MigrationObjectKin
                 if (!queryOk) {
                     const QString normalizedQuery = lowerPortableQueryFunctionsForCompilerIr(
                         view.query, sourceKind, targetKind, notes, status);
-                    if (!normalizedQuery.isEmpty() && normalizedQuery != view.query.trimmed())
+                    if (!normalizedQuery.isEmpty() && normalizedQuery != view.query.trimmed()) {
                         queryOk = convertThroughCompilerIr(normalizedQuery, true, true);
+                        if (!queryOk && migration_qrw::canEmitLoweredHierarchicalView(normalizedQuery, targetKind)) {
+                            candidate = normalizedQuery; queryOk = true;
+                        }
+                    }
                 }
                 if (queryOk) {
                     candidate = renderViewFromIr(view, candidate, targetKind);

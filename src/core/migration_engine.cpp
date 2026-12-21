@@ -690,6 +690,7 @@ MigrationErrorCategory classifyMigrationError(const QString &rawError) {
         code.startsWith(QLatin1String("SQLITE_CONSTRAINT_PRIMARYKEY")) ||
         lower.contains(QStringLiteral("duplicate entry")) ||
         lower.contains(QStringLiteral("duplicate key")) ||
+        lower.contains(QStringLiteral("duplicate foreign key constraint name")) ||
         lower.contains(QStringLiteral("unique constraint")) ||
         lower.contains(QStringLiteral("violates unique")) ||
         lower.contains(QStringLiteral("primary key constraint")) ||

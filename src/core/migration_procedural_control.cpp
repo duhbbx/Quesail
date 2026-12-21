@@ -604,12 +604,79 @@ QString rewriteNumericForLoops(const QString &sql, DatabaseKind sourceKind,
 struct CursorInfo {
     QString name;
     QStringList paramVars;
+    QStringList selectCols;
+    QString fromTable;
 };
 
+void extractCursorSelectMeta(const QString &selectSql, QStringList &outCols, QString &outTable) {
+    outCols.clear();
+    outTable.clear();
+    static const QRegularExpression selFromRx(
+        QStringLiteral("(?is)^\\s*SELECT\\s+(?:DISTINCT\\s+)?(.+?)\\s+FROM\\s+([A-Za-z0-9_.\"`\\[\\]]+)"));
+    const auto m = selFromRx.match(selectSql);
+    if (!m.hasMatch())
+        return;
+    outTable = m.captured(2).trimmed();
+    outTable.remove(QLatin1Char('"'));
+    outTable.remove(QLatin1Char('`'));
+    const int tDot = outTable.lastIndexOf(QLatin1Char('.'));
+    if (tDot >= 0) outTable = outTable.mid(tDot + 1);
+
+    const QString colsRaw = m.captured(1);
+    int d = 0;
+    int start = 0;
+    auto pushCol = [&](const QString &raw) {
+        const QString t = raw.trimmed();
+        if (t.isEmpty() || t == QLatin1String("*"))
+            return;
+        static const QRegularExpression aliasRx(QStringLiteral("(?i)(?:\\s+AS\\s+|\\s+)([A-Za-z_][A-Za-z0-9_]*)\\s*$"));
+        const auto am = aliasRx.match(t);
+        if (am.hasMatch()) {
+            outCols.append(am.captured(1));
+        } else {
+            QString c = t;
+            const int cDot = c.lastIndexOf(QLatin1Char('.'));
+            if (cDot >= 0) c = c.mid(cDot + 1);
+            c.remove(QLatin1Char('"'));
+            c.remove(QLatin1Char('`'));
+            if (QRegularExpression(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]*$")).match(c).hasMatch())
+                outCols.append(c);
+        }
+    };
+    for (int i = 0; i < colsRaw.size(); ++i) {
+        if (colsRaw[i] == QLatin1Char('(')) ++d;
+        else if (colsRaw[i] == QLatin1Char(')')) d = qMax(0, d - 1);
+        else if (colsRaw[i] == QLatin1Char(',') && d == 0) {
+            pushCol(colsRaw.mid(start, i - start));
+            start = i + 1;
+        }
+    }
+    pushCol(colsRaw.mid(start));
+}
+
+QString lookupColumnTypeForTarget(const QString &tableName, const QString &colName,
+                                  DatabaseKind sourceKind, DatabaseKind targetKind,
+                                  const migration_proc::ProceduralConversionContext *ctx) {
+    if (ctx && !tableName.isEmpty()) {
+        const QString tFold = tableName.toCaseFolded();
+        const QString cFold = colName.toCaseFolded();
+        const auto it = ctx->sourceColumnTypes.constFind(tFold);
+        if (it != ctx->sourceColumnTypes.cend()) {
+            const auto cit = it.value().constFind(cFold);
+            if (cit != it.value().cend() && !cit.value().isEmpty())
+                return mapTypeForTarget(cit.value(), sourceKind, targetKind);
+        }
+    }
+    return QStringLiteral("VARCHAR(255)");
+}
+
 QString rewriteExplicitCursors(const QString &sql, DatabaseKind sourceKind, DatabaseKind targetKind,
+                               const migration_proc::ProceduralConversionContext *ctx,
                                QStringList &extraVars, QStringList &extraCursors, QStringList &extraHandlers,
-                               int &cursorCount) {
+                               int &cursorCount, bool &strippedForUpdate, int &namedForCount) {
     cursorCount = 0;
+    strippedForUpdate = false;
+    namedForCount = 0;
     QHash<QString, CursorInfo> cursors;
     const TokView tv(sql, sourceKind);
     std::vector<ByteEdit> edits;
@@ -653,12 +720,22 @@ QString rewriteExplicitCursors(const QString &sql, DatabaseKind sourceKind, Data
         QString selectSql = tv.sliceBytes(tv.sig[k].end, tv.sig[semi].begin).trimmed();
         if (selectSql.isEmpty())
             continue;
+        static const QRegularExpression forUpdateRx(
+            QStringLiteral("(?is)\\s+FOR\\s+UPDATE(?:\\s+OF\\s+[A-Za-z0-9_.,\"`\\s]+)?(?:\\s+NOWAIT|\\s+WAIT\\s+[0-9]+|\\s+SKIP\\s+LOCKED)?\\s*$"));
+        if (forUpdateRx.match(selectSql).hasMatch()) {
+            selectSql.remove(forUpdateRx);
+            strippedForUpdate = true;
+        }
         if (!paramRename.isEmpty())
             selectSql = replaceWordOutsideStrings(selectSql, sourceKind, paramRename);
 
+        QStringList selCols;
+        QString fromTbl;
+        extractCursorSelectMeta(selectSql, selCols, fromTbl);
+
         extraCursors.append(QStringLiteral("DECLARE %1 CURSOR FOR %2;").arg(curName, selectSql));
         ensureNotFoundHandler(extraVars, extraHandlers);
-        cursors.insert(curName.toCaseFolded(), {curName, paramVars});
+        cursors.insert(curName.toCaseFolded(), {curName, paramVars, selCols, fromTbl});
         edits.push_back({tv.sig[i].begin, tv.sig[semi].end, {}});
         ++cursorCount;
         i = semi;
@@ -709,7 +786,97 @@ QString rewriteExplicitCursors(const QString &sql, DatabaseKind sourceKind, Data
         openEdits.push_back({tvOpen.sig[i].begin, tvOpen.sig[endIdx].end, stmts.join(QLatin1Char(' ')).toUtf8()});
         i = endIdx;
     }
-    return applyEdits(tvOpen.bytes, std::move(openEdits));
+    work = applyEdits(tvOpen.bytes, std::move(openEdits));
+
+    // Rewrite FOR rec IN named_cursor[(args)] LOOP ... END LOOP;
+    for (int iter = 0; iter < 16; ++iter) {
+        const TokView tvf(work, sourceKind);
+        bool didOne = false;
+        for (size_t i = 0; i + 4 < tvf.size(); ++i) {
+            if (!tvf.isWord(i, "FOR") || !tvf.isIdentLike(i + 1) || !tvf.isWord(i + 2, "IN") || !tvf.isIdentLike(i + 3))
+                continue;
+            const auto cit = cursors.constFind(tvf.raw(i + 3).toCaseFolded());
+            if (cit == cursors.cend() || cit->selectCols.isEmpty())
+                continue;
+            const QString recName = tvf.raw(i + 1);
+            size_t loopKw = i + 4;
+            QStringList bindArgs;
+            if (loopKw < tvf.size() && tvf.isSymbol(loopKw, "(")) {
+                const size_t cp = tvf.skipParen(loopKw);
+                if (cp >= tvf.size())
+                    continue;
+                const QString argText = tvf.sliceBytes(tvf.sig[loopKw].end, tvf.sig[cp].begin).trimmed();
+                for (const QString &a : argText.split(QLatin1Char(','), Qt::SkipEmptyParts))
+                    bindArgs.append(a.trimmed());
+                loopKw = cp + 1;
+            }
+            if (loopKw >= tvf.size() || !tvf.isWord(loopKw, "LOOP"))
+                continue;
+            int depth = 1;
+            size_t endIdx = tvf.size();
+            for (size_t j = loopKw + 1; j < tvf.size(); ++j) {
+                if (tvf.isWord(j, "LOOP") && !(j > 0 && tvf.isWord(j - 1, "END"))) ++depth;
+                else if (j + 1 < tvf.size() && tvf.isWord(j, "END") && tvf.isWord(j + 1, "LOOP")) {
+                    if (--depth == 0) { endIdx = j + 1; break; }
+                    ++j;
+                }
+            }
+            if (endIdx == tvf.size())
+                continue;
+            size_t tailEnd = endIdx;
+            if (tailEnd + 1 < tvf.size() && tvf.isSymbol(tailEnd + 1, ";")) ++tailEnd;
+
+            QString inner = tvf.sliceBytes(tvf.sig[loopKw].end, tvf.sig[endIdx - 1].begin).trimmed();
+            QStringList fetchVars;
+            QHash<QString, QString> recFieldMap;
+            for (const QString &col : cit->selectCols) {
+                const QString fVar = QStringLiteral("_q_r_%1_%2").arg(recName, col);
+                const QString fType = lookupColumnTypeForTarget(cit->fromTable, col, sourceKind, targetKind, ctx);
+                addUniqueDecl(extraVars, QStringLiteral("DECLARE %1 %2;").arg(fVar, fType));
+                fetchVars.append(fVar);
+                recFieldMap.insert(col.toCaseFolded(), fVar);
+            }
+            // Replace rec.<col> outside strings/comments
+            {
+                const TokView itv(inner, sourceKind);
+                std::vector<ByteEdit> rEdits;
+                const QString recFold = recName.toCaseFolded();
+                for (size_t r = 0; r + 2 < itv.size(); ++r) {
+                    if (itv.isIdentLike(r) && itv.raw(r).toCaseFolded() == recFold &&
+                        itv.isSymbol(r + 1, ".") && itv.isIdentLike(r + 2)) {
+                        const auto fm = recFieldMap.constFind(itv.raw(r + 2).toCaseFolded());
+                        if (fm != recFieldMap.cend()) {
+                            rEdits.push_back({itv.sig[r].begin, itv.sig[r + 2].end, fm.value().toUtf8()});
+                            r += 2;
+                        }
+                    }
+                }
+                inner = applyEdits(itv.bytes, std::move(rEdits));
+            }
+            const QString lbl = QStringLiteral("_q_cloop_%1").arg(++namedForCount);
+            inner.replace(QRegularExpression(QStringLiteral("(?i)\\bEXIT\\s+WHEN\\s+([^;]+);")),
+                          QStringLiteral("IF (\\1) THEN LEAVE %1; END IF;").arg(lbl));
+            inner.replace(QRegularExpression(QStringLiteral("(?i)\\bEXIT\\s*;")), QStringLiteral("LEAVE %1;").arg(lbl));
+            inner.replace(QRegularExpression(QStringLiteral("(?i)\\bCONTINUE\\s+WHEN\\s+([^;]+);")),
+                          QStringLiteral("IF (\\1) THEN ITERATE %1; END IF;").arg(lbl));
+            inner.replace(QRegularExpression(QStringLiteral("(?i)\\bCONTINUE\\s*;")), QStringLiteral("ITERATE %1;").arg(lbl));
+
+            QStringList openStmts = {QStringLiteral("SET %1 = 0;").arg(doneVar)};
+            for (int p = 0; p < cit->paramVars.size() && p < bindArgs.size(); ++p)
+                openStmts.append(QStringLiteral("SET %1 = %2;").arg(cit->paramVars[p], bindArgs[p]));
+            openStmts.append(QStringLiteral("OPEN %1;").arg(cit->name));
+            const QString repl = QStringLiteral(
+                "%1\n%2: LOOP\n  FETCH %3 INTO %4;\n  IF %5 = 1 THEN LEAVE %2; END IF;\n  %6\nEND LOOP %2;\nCLOSE %3;")
+                .arg(openStmts.join(QLatin1Char(' ')), lbl, cit->name,
+                     fetchVars.join(QStringLiteral(", ")), doneVar, inner);
+            work = applyEdits(tvf.bytes, {{tvf.sig[i].begin, tvf.sig[tailEnd].end, repl.toUtf8()}});
+            didOne = true;
+            break;
+        }
+        if (!didOne)
+            break;
+    }
+    return work;
 }
 
 QString rewriteLoopExitContinue(const QString &sql, DatabaseKind sourceKind,
@@ -785,27 +952,69 @@ QString rewriteLoopExitContinue(const QString &sql, DatabaseKind sourceKind,
 
 QString rewriteNoDataFoundException(const QString &sql, QStringList &extraVars, QStringList &extraHandlers, bool &changed) {
     changed = false;
+    // Scope tightly to the nearest EXCEPTION ... WHEN NO_DATA_FOUND THEN <stmt>; stopping at next WHEN or END;
     static const QRegularExpression ndfRx(
-        QStringLiteral("(?is)\\bWHEN\\s+NO_DATA_FOUND\\s+THEN\\s+(.+?)(?=\\bWHEN\\b|\\bEND\\s*;?\\s*$)"));
+        QStringLiteral("(?is)\\bWHEN\\s+NO_DATA_FOUND\\s+THEN\\s+([^;]+;|NULL\\s*;)"));
     const auto m = ndfRx.match(sql);
     if (!m.hasMatch())
         return sql;
+    const int ndfPos = m.capturedStart();
+    // Locate enclosing BEGIN ... EXCEPTION before ndfPos so we ONLY wrap SELECT ... INTO in the SAME block.
+    int excPos = sql.lastIndexOf(QRegularExpression(QStringLiteral("(?i)\\bEXCEPTION\\b")), ndfPos);
+    int blockBegin = (excPos > 0) ? sql.lastIndexOf(QRegularExpression(QStringLiteral("(?i)\\bBEGIN\\b")), excPos) : -1;
+    if (excPos < 0 || blockBegin < 0)
+        return sql;
+
     QString handlerBody = m.captured(1).trimmed();
     if (!handlerBody.endsWith(QLatin1Char(';')))
         handlerBody += QLatin1Char(';');
+    if (handlerBody.compare(QStringLiteral("NULL;"), Qt::CaseInsensitive) == 0)
+        handlerBody = QStringLiteral("BEGIN END;");
     const QString doneVar = ensureNotFoundHandler(extraVars, extraHandlers);
 
-    QString work = sql;
-    work.remove(m.capturedStart(), m.capturedLength());
-    // Remove bare EXCEPTION keyword if no WHEN clauses remain
-    static const QRegularExpression emptyExcRx(QStringLiteral("(?is)\\bEXCEPTION\\s*(?=\\bEND\\s*;?\\s*$)"));
-    work.remove(emptyExcRx);
+    QString before = sql.left(excPos);
+    const QString mid = sql.mid(excPos, ndfPos - excPos);
+    QString after = sql.mid(m.capturedEnd());
+    const QString prefix = before.left(blockBegin);
+    QString blockBody = before.mid(blockBegin);
 
-    // Wrap SELECT ... INTO ...; with SET doneVar = 0; ... IF doneVar = 1 THEN <handlerBody> END IF;
     static const QRegularExpression selIntoRx(QStringLiteral("(?is)(\\bSELECT\\b[^;]*?\\bINTO\\b[^;]*;)"));
-    work.replace(selIntoRx, QStringLiteral("SET %1 = 0; \\1 IF %1 = 1 THEN %2 END IF;").arg(doneVar, handlerBody));
+    blockBody.replace(selIntoRx, QStringLiteral("SET %1 = 0; \\1 IF %1 = 1 THEN %2 END IF;").arg(doneVar, handlerBody));
+
+    QString tail = mid + after;
+    static const QRegularExpression emptyExcRx(QStringLiteral("(?is)\\bEXCEPTION\\s*(?=\\bEND\\b)"));
+    tail.remove(emptyExcRx);
     changed = true;
-    return work;
+    return prefix + blockBody + tail;
+}
+
+QString rewriteAddMonthsToDateAdd(const QString &sql, DatabaseKind sourceKind, bool &changed) {
+    changed = false;
+    const TokView tv(sql, sourceKind);
+    std::vector<ByteEdit> edits;
+    for (size_t i = 0; i + 1 < tv.size(); ++i) {
+        if (!tv.isWord(i, "ADD_MONTHS") || !tv.isSymbol(i + 1, "("))
+            continue;
+        const size_t cp = tv.skipParen(i + 1);
+        if (cp >= tv.size())
+            continue;
+        int d = 0;
+        size_t comma = tv.size();
+        for (size_t k = i + 2; k < cp; ++k) {
+            if (tv.isSymbol(k, "(")) ++d;
+            else if (tv.isSymbol(k, ")") && d > 0) --d;
+            else if (d == 0 && tv.isSymbol(k, ",")) { comma = k; break; }
+        }
+        if (comma >= cp)
+            continue;
+        const QString dtExpr = tv.sliceBytes(tv.sig[i + 1].end, tv.sig[comma].begin).trimmed();
+        const QString moExpr = tv.sliceBytes(tv.sig[comma].end, tv.sig[cp].begin).trimmed();
+        const QString repl = QStringLiteral("DATE_ADD(%1, INTERVAL (%2) MONTH)").arg(dtExpr, moExpr);
+        edits.push_back({tv.sig[i].begin, tv.sig[cp].end, repl.toUtf8()});
+        changed = true;
+        i = cp;
+    }
+    return applyEdits(tv.bytes, std::move(edits));
 }
 
 QString hoistInnerDeclareIntoPlPgSql(const QString &body, bool &changed) {
@@ -916,12 +1125,30 @@ QString lowerControlFlowAndCursorsForSqlPsm(const QString &body,
         escalateStatus(status, DdlConversionStatus::Warning);
     }
 
-    // 5. Explicit (including parameterized) CURSOR declarations & OPEN
+    // 5. Explicit (including parameterized) CURSOR declarations, OPEN, and FOR rec IN cur LOOP
     int cursorCount = 0;
-    work = rewriteExplicitCursors(work, sourceKind, targetKind, extraVars, extraCursors, extraHandlers, cursorCount);
+    bool strippedForUpdate = false;
+    int namedForCount = 0;
+    work = rewriteExplicitCursors(work, sourceKind, targetKind, ctx, extraVars, extraCursors, extraHandlers,
+                                  cursorCount, strippedForUpdate, namedForCount);
     if (cursorCount > 0) {
         addUniqueNote(notes, quesail::trText(
             QStringLiteral("已将 %1 处显式/带参 CURSOR 声明与 OPEN 调用降级为 SQL-PSM 游标结构")).arg(cursorCount));
+        escalateStatus(status, DdlConversionStatus::Warning);
+    }
+    if (strippedForUpdate) {
+        addUniqueNote(notes, QStringLiteral("目标库游标为只读，已移除 CURSOR 中的 FOR UPDATE/NOWAIT 子句，请核验并发锁语义"));
+        escalateStatus(status, DdlConversionStatus::Warning);
+    }
+    if (namedForCount > 0) {
+        addUniqueNote(notes, quesail::trText(
+            QStringLiteral("已将 %1 处命名游标 FOR ... IN cur LOOP 展开为 SQL-PSM OPEN/FETCH/LOOP/CLOSE 结构")).arg(namedForCount));
+        escalateStatus(status, DdlConversionStatus::Warning);
+    }
+    bool addMoChanged = false;
+    work = rewriteAddMonthsToDateAdd(work, sourceKind, addMoChanged);
+    if (addMoChanged) {
+        addUniqueNote(notes, QStringLiteral("已将 ADD_MONTHS 改写为 SQL-PSM DATE_ADD(..., INTERVAL ... MONTH)"));
         escalateStatus(status, DdlConversionStatus::Warning);
     }
 
@@ -970,6 +1197,7 @@ QString lowerProceduralBodyForPlPgSql(const QString &body,
         });
         work.replace(QRegularExpression(QStringLiteral("(?i)\\bSYSDATE\\b")), QStringLiteral("CURRENT_TIMESTAMP"));
         work.replace(QRegularExpression(QStringLiteral("(?i)\\bSYSTIMESTAMP\\b")), QStringLiteral("CURRENT_TIMESTAMP"));
+        work.replace(QRegularExpression(QStringLiteral("(?i)\\bDBMS_LOB\\s*\\.\\s*GETLENGTH\\s*\\(")), QStringLiteral("LENGTH("));
         work.replace(QRegularExpression(QStringLiteral("(?i)\\s+FROM\\s+DUAL\\b")), QString{});
         work.replace(QRegularExpression(QStringLiteral("(?i)\\bSYS_CONTEXT\\s*\\(\\s*'USERENV'\\s*,\\s*'SESSION_USER'\\s*\\)")),
                      QStringLiteral("CURRENT_USER"));
@@ -1057,6 +1285,99 @@ QString lowerProceduralBodyForPlPgSql(const QString &body,
         escalateStatus(status, DdlConversionStatus::Warning);
     }
     return work;
+}
+
+QString hoistComplexSignalExpressionsForSqlPsm(const QString &body,
+                                               DatabaseKind targetKind,
+                                               QStringList &extraVars) {
+    if (!body.contains(QLatin1String("SIGNAL"), Qt::CaseInsensitive))
+        return body;
+
+    const TokView tv(body, targetKind);
+    std::vector<ByteEdit> edits;
+
+    for (size_t i = 0; i < tv.size(); ++i) {
+        if (!tv.isWord(i, "SIGNAL"))
+            continue;
+
+        // Find SET and statement-ending ';' at paren depth 0.
+        size_t setIdx = tv.size();
+        size_t stmtEnd = tv.size();
+        int depth = 0;
+        for (size_t k = i + 1; k < tv.size(); ++k) {
+            if (tv.isSymbol(k, "(")) {
+                ++depth;
+            } else if (tv.isSymbol(k, ")") && depth > 0) {
+                --depth;
+            } else if (depth == 0) {
+                if (setIdx == tv.size() && tv.isWord(k, "SET"))
+                    setIdx = k;
+                if (tv.isSymbol(k, ";")) {
+                    stmtEnd = k;
+                    break;
+                }
+            }
+        }
+        if (stmtEnd >= tv.size())
+            break;
+        if (setIdx >= stmtEnd) {
+            i = stmtEnd;
+            continue;
+        }
+
+        // Scan SET items for MESSAGE_TEXT = <expr>
+        size_t k = setIdx + 1;
+        while (k < stmtEnd) {
+            if (tv.isWord(k, "MESSAGE_TEXT") && k + 1 < stmtEnd && tv.isSymbol(k + 1, "=")) {
+                const size_t valStart = k + 2;
+                size_t valEnd = valStart;
+                int vDepth = 0;
+                while (valEnd < stmtEnd) {
+                    if (tv.isSymbol(valEnd, "(")) {
+                        ++vDepth;
+                    } else if (tv.isSymbol(valEnd, ")") && vDepth > 0) {
+                        --vDepth;
+                    } else if (vDepth == 0 && tv.isSymbol(valEnd, ",")) {
+                        break;
+                    }
+                    ++valEnd;
+                }
+                if (valStart < valEnd) {
+                    const bool isSimpleSingle =
+                        (valEnd == valStart + 1) &&
+                        (tv.sig[valStart].kind == sql::TokenKind::String ||
+                         tv.sig[valStart].kind == sql::TokenKind::Number ||
+                         (tv.isIdentLike(valStart) && !tv.isWord(valStart, "NULL")));
+                    const bool isSimpleUserVar =
+                        (valEnd == valStart + 2) &&
+                        tv.isSymbol(valStart, "@") &&
+                        tv.isIdentLike(valStart + 1);
+                    if (!isSimpleSingle && !isSimpleUserVar) {
+                        const QString exprText =
+                            tv.sliceBytes(tv.sig[valStart].begin, tv.sig[valEnd - 1].end).trimmed();
+                        if (!exprText.isEmpty()) {
+                            addUniqueDecl(extraVars, QStringLiteral("DECLARE _q_err_msg VARCHAR(128);"));
+                            edits.push_back({
+                                tv.sig[i].begin,
+                                tv.sig[i].begin,
+                                QStringLiteral("SET _q_err_msg = LEFT(COALESCE(%1, ''), 128); ")
+                                    .arg(exprText)
+                                    .toUtf8()});
+                            edits.push_back({
+                                tv.sig[valStart].begin,
+                                tv.sig[valEnd - 1].end,
+                                QByteArray("_q_err_msg")});
+                        }
+                    }
+                }
+                k = valEnd;
+            }
+            ++k;
+        }
+        i = stmtEnd;
+    }
+
+    return applyEdits(tv.bytes, std::move(edits));
 }
 
 } // namespace migration_proc_ctrl

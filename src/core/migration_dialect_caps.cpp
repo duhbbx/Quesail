@@ -448,10 +448,12 @@ QString hoistDeclarationsInsideBegin(const QString &body, DatabaseKind sourceKin
     return QStringLiteral("BEGIN\n%1\n%2").arg(hoistedLines.join(QLatin1Char('\n')), afterBegin.trimmed());
 }
 
-QStringList detectUntranslatedPlSqlConstructs(const QString &sql, DatabaseKind targetKind) {
+QStringList detectUntranslatedPlSqlConstructs(const QString &sql, DatabaseKind targetKind, MigrationObjectKind kind) {
     QStringList found;
     if (!capabilitiesFor(targetKind).usesSqlPsmProceduralFamily)
         return found;
+
+    const bool forbidTxControl = (kind == MigrationObjectKind::Trigger || kind == MigrationObjectKind::Function);
 
     const TokView tv(sql, K::Oracle);
     auto add = [&](const QString &label) {
@@ -490,7 +492,7 @@ QStringList detectUntranslatedPlSqlConstructs(const QString &sql, DatabaseKind t
             add(tv.upper(i));
         else if (tv.isWord(i, "EXECUTE") && tv.isWord(i + 1, "IMMEDIATE"))
             add(QStringLiteral("EXECUTE IMMEDIATE"));
-        else if (tv.isWord(i, "COMMIT") || tv.isWord(i, "ROLLBACK"))
+        else if (forbidTxControl && (tv.isWord(i, "COMMIT") || tv.isWord(i, "ROLLBACK")))
             add(tv.upper(i));
         else if (tv.isWord(i, "DUAL") && i > 0 && tv.isWord(i - 1, "FROM"))
             add(QStringLiteral("FROM DUAL"));
@@ -642,6 +644,7 @@ MigrationDialectCapabilities capabilitiesFor(DatabaseKind kind) {
     caps.supportsPackages = supportsPackages(kind);
     caps.usesPlPgSqlProceduralFamily = usesPostgresStyleDdl(kind);
     caps.usesTsqlProceduralFamily = (kind == K::SQLServer);
+    caps.constraintNamesCaseSensitive = !isMySqlFamily(kind);
     return caps;
 }
 
@@ -810,16 +813,8 @@ QString renderRoutineFromIrWithCapabilities(const RoutineHeaderIR &ir,
     const QString qName = formatQualified(ir.schema, ir.name, targetKind);
     const QString kindWord = ir.isFunction ? QStringLiteral("FUNCTION") : QStringLiteral("PROCEDURE");
 
-    // Render body from IR temporal spans (or reuse caller's pre-normalized body)
-    QString body = preRenderedBody;
-    if (body.isEmpty()) {
-        body = ir.body.sql;
-        for (auto it = ir.body.temporalCalls.crbegin(); it != ir.body.temporalCalls.crend(); ++it) {
-            const QString rendered = renderDefaultExprFromIr(it->expression, targetKind);
-            if (!rendered.isEmpty())
-                body.replace(it->offset, it->length, rendered);
-        }
-    }
+    // Render body from IR temporal spans and normalize identifier quotes (e.g. "ident" -> `ident`)
+    QString body = preRenderedBody.isEmpty() ? renderRoutineBody(ir.body, targetKind) : preRenderedBody;
 
     QSet<QString> paramNames;
     for (const auto &p : ir.params)
@@ -932,7 +927,7 @@ QString renderRoutineFromIrWithCapabilities(const RoutineHeaderIR &ir,
     }
 
     const QStringList untranslated = (ir.sourceKind != targetKind)
-                                         ? detectUntranslatedPlSqlConstructs(body, targetKind)
+                                         ? detectUntranslatedPlSqlConstructs(body, targetKind, objKind)
                                          : QStringList{};
     const QStringList hardLimits = (ir.sourceKind != targetKind)
                                        ? migration_proc::detectTargetKernelHardLimits(body, objKind, targetKind)
@@ -1198,7 +1193,7 @@ QString sanitizeTriggerForTargetCapabilities(const QString &ddl,
                                        bodyPart, MigrationObjectKind::Trigger, sourceKind, targetKind, procCtx, evUpper, notes, status)
                                  : bodyPart;
             const QStringList evHard = migration_proc::detectTargetKernelHardLimits(evBody, MigrationObjectKind::Trigger, targetKind);
-            const QStringList evUntrans = (sourceKind != targetKind) ? detectUntranslatedPlSqlConstructs(evBody, targetKind) : QStringList{};
+            const QStringList evUntrans = (sourceKind != targetKind) ? detectUntranslatedPlSqlConstructs(evBody, targetKind, MigrationObjectKind::Trigger) : QStringList{};
             if (!evHard.isEmpty()) {
                 addUniqueNote(notes, quesail::trText(
                     QStringLiteral("命中目标库内核硬限制或暂未等价建模特性（%1），需人工重构"))
@@ -1239,7 +1234,7 @@ QString sanitizeTriggerForTargetCapabilities(const QString &ddl,
                 .arg(hardLimits.join(QStringLiteral(", "))));
             escalateStatus(status, DdlConversionStatus::ManualRequired);
         }
-        const QStringList untranslated = detectUntranslatedPlSqlConstructs(bodyPart, targetKind);
+        const QStringList untranslated = detectUntranslatedPlSqlConstructs(bodyPart, targetKind, MigrationObjectKind::Trigger);
         if (!untranslated.isEmpty()) {
             addUniqueNote(notes, quesail::trText(
                 QStringLiteral("触发器体仍包含未转换的源方言过程化语法（%1），需人工改写后在目标库编译"))
@@ -1270,12 +1265,7 @@ QString renderTriggerSqlPsmWithContext(const TriggerHeaderIR &ir,
         return {};
     const QString qTrg = formatQualified(ir.schema, ir.name, targetKind);
     const QString qTbl = formatQualified(ir.tableSchema, ir.tableName, targetKind);
-    QString body = ir.body.sql;
-    for (auto it = ir.body.temporalCalls.crbegin(); it != ir.body.temporalCalls.crend(); ++it) {
-        const QString rendered = renderDefaultExprFromIr(it->expression, targetKind);
-        if (!rendered.isEmpty())
-            body.replace(it->offset, it->length, rendered);
-    }
+    QString body = renderRoutineBody(ir.body, targetKind);
     if (ir.usesOracleNewOld)
         body = rewriteColonNewOldToBare(body, targetKind);
     if (!ir.rowLevel || ir.usesRowSetPseudoTables) {
@@ -1347,7 +1337,7 @@ bool tryConvertProceduralViaCompiler(const QString &sourceDdl,
             converted = sanitizeTriggerForTargetCapabilities(
                 converted, trigIr.parsed ? &trigIr : nullptr, sourceKind, targetKind, notes, status);
         } else if (kind == MigrationObjectKind::Procedure || kind == MigrationObjectKind::Function) {
-            const QStringList untranslated = detectUntranslatedPlSqlConstructs(converted, targetKind);
+            const QStringList untranslated = detectUntranslatedPlSqlConstructs(converted, targetKind, kind);
             if (!untranslated.isEmpty()) {
                 addUniqueNote(notes, quesail::trText(
                     QStringLiteral("例程体仍包含未转换的源方言过程化语法（%1），需人工改写后在目标库编译"))

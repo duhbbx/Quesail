@@ -1,6 +1,7 @@
 #include "quesail/migration_ir.hpp"
 #include "migration_dialect_caps.hpp"
 #include "migration_procedural_control.hpp"
+#include "migration_query_rewrite.hpp"
 #include "quesail/i18n.hpp"
 
 #include "quesail/database_sql.hpp"
@@ -837,16 +838,6 @@ RoutineBodyIR lowerRoutineBody(QString text, DatabaseKind sourceKind) {
     return body;
 }
 
-QString renderRoutineBody(const RoutineBodyIR &body, DatabaseKind targetKind) {
-    QString sql = body.sql;
-    for (auto it = body.temporalCalls.crbegin(); it != body.temporalCalls.crend(); ++it) {
-        const QString rendered = renderDefaultExprFromIr(it->expression, targetKind);
-        if (!rendered.isEmpty())
-            sql.replace(it->offset, it->length, rendered);
-    }
-    return normalizeBracketAndBacktickIdentsOutsideStrings(sql, targetKind);
-}
-
 QString terminateDmsqlBlock(QString body) {
     const LexView lv(body, K::Dameng);
     if (!lv.empty()) {
@@ -943,6 +934,16 @@ QString ensurePgTriggerFunctionBody(QString body, bool rowLevel, const QStringLi
 }
 
 } // namespace
+
+QString renderRoutineBody(const RoutineBodyIR &body, DatabaseKind targetKind) {
+    QString sql = body.sql;
+    for (auto it = body.temporalCalls.crbegin(); it != body.temporalCalls.crend(); ++it) {
+        const QString rendered = renderDefaultExprFromIr(it->expression, targetKind);
+        if (!rendered.isEmpty())
+            sql.replace(it->offset, it->length, rendered);
+    }
+    return normalizeBracketAndBacktickIdentsOutsideStrings(sql, targetKind);
+}
 
 // ============================================================================
 // 1. DefaultExprIR: Source (M) -> IR -> Target (N)
@@ -3007,6 +3008,7 @@ QString lowerPortableQueryFunctionsForCompilerIr(const QString &querySql,
     QString sql = querySql.trimmed();
     if (sql.isEmpty())
         return {};
+    sql = migration_qrw::rewriteConnectByToRecursiveCte(sql, sourceKind, targetKind, notes, status);
     if (isMySqlFamily(sourceKind) || isSqliteFamily(sourceKind)) {
         const LexView lv(sql, sourceKind);
         std::vector<ByteEdit> edits;

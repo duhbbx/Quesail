@@ -921,21 +921,26 @@ QString lowerConcatPipes(const QString &body,
             size_t opStart = startTok;
             size_t k = i;
             depth = 0;
+            int caseDepth = 0;
             while (k < tv.size()) {
                 size_t pLen = 0;
-                if (depth == 0 && isPipeAt(tv, k, pLen)) {
+                if (depth == 0 && caseDepth == 0 && isPipeAt(tv, k, pLen)) {
                     operands.append(tv.sliceBytes(tv.sig[opStart].begin, tv.sig[k].begin).trimmed());
                     k += pLen;
                     opStart = k;
                     continue;
                 }
-                if (tv.isSymbol(k, "(")) {
+                if (tv.isWord(k, "CASE")) {
+                    ++caseDepth;
+                } else if (tv.isWord(k, "END") && caseDepth > 0) {
+                    --caseDepth;
+                } else if (tv.isSymbol(k, "(")) {
                     ++depth;
                 } else if (tv.isSymbol(k, ")")) {
-                    if (depth == 0)
+                    if (depth == 0 && caseDepth == 0)
                         break;
-                    --depth;
-                } else if (depth == 0 && isBoundaryRight(tv, k)) {
+                    if (depth > 0) --depth;
+                } else if (depth == 0 && caseDepth == 0 && isBoundaryRight(tv, k)) {
                     break;
                 }
                 ++k;
@@ -1033,6 +1038,23 @@ QString lowerProceduralStatements(const QString &body,
         work = applyEdits(tv.bytes, std::move(edits));
     }
 
+    // DBMS_LOB.GETLENGTH(x) -> CHAR_LENGTH(x) and standalone USER -> CURRENT_USER()
+    {
+        const TokView tv(work, sourceKind);
+        std::vector<ByteEdit> edits;
+        for (size_t i = 0; i < tv.size(); ++i) {
+            if (i + 3 < tv.size() && tv.isWord(i, "DBMS_LOB") && tv.isSymbol(i + 1, ".") &&
+                tv.isWord(i + 2, "GETLENGTH") && tv.isSymbol(i + 3, "(")) {
+                edits.push_back({tv.sig[i].begin, tv.sig[i + 3].end, QStringLiteral("CHAR_LENGTH(")});
+                i += 3;
+            } else if (tv.isWord(i, "USER") && (i == 0 || (!tv.isSymbol(i - 1, ".") && !tv.isWord(i - 1, "AS"))) &&
+                       (i + 1 >= tv.size() || !tv.isSymbol(i + 1, "("))) {
+                edits.push_back({tv.sig[i].begin, tv.sig[i].end, QStringLiteral("CURRENT_USER()")});
+            }
+        }
+        work = applyEdits(tv.bytes, std::move(edits));
+    }
+
     // String concat || -> CONCAT(COALESCE(...))
     bool concatChanged = false;
     work = lowerConcatPipes(work, sourceKind, concatChanged);
@@ -1079,6 +1101,16 @@ QString lowerProceduralStatements(const QString &body,
                     extraVars.append(QStringLiteral("DECLARE __q_sqlerrm TEXT DEFAULT '';"));
                     handlerBody = QStringLiteral(
                         "GET DIAGNOSTICS CONDITION 1 __q_sqlcode = MYSQL_ERRNO, __q_sqlerrm = MESSAGE_TEXT;\n    ") + handlerBody;
+                }
+                // Bare RAISE; inside SQL-PSM handler -> RESIGNAL;
+                {
+                    const TokView rtv(handlerBody, targetKind);
+                    std::vector<ByteEdit> rEdits;
+                    for (size_t r = 0; r + 1 < rtv.size(); ++r) {
+                        if (rtv.isWord(r, "RAISE") && rtv.isSymbol(r + 1, ";"))
+                            rEdits.push_back({rtv.sig[r].begin, rtv.sig[r].end, QStringLiteral("RESIGNAL")});
+                    }
+                    handlerBody = applyEdits(rtv.bytes, std::move(rEdits));
                 }
                 if (!handlerBody.endsWith(QLatin1Char(';')))
                     handlerBody += QLatin1Char(';');
@@ -1374,6 +1406,9 @@ QString lowerProceduralBodyForTarget(const QString &body,
 
     // Pass 5: Procedural statement & expression lowering (ELSIF, RAISE_APPLICATION_ERROR, :=, ||, EXCEPTION WHEN OTHERS).
     work = lowerProceduralStatements(work, sourceKind, targetKind, extraVars, extraHandlers, notes, status);
+    work = migration_proc_ctrl::hoistComplexSignalExpressionsForSqlPsm(work, targetKind, extraVars);
+    for (QString &h : extraHandlers)
+        h = migration_proc_ctrl::hoistComplexSignalExpressionsForSqlPsm(h, targetKind, extraVars);
 
     // Pass 6 (opt-in): Rewrite sequence invocations when table-backed sequence emulation is enabled.
     if (ctx && ctx->emulateSequencesWithTable && migration_seq::supportsEmulatedSequenceFunctions(targetKind)) {
@@ -1389,6 +1424,36 @@ QString lowerProceduralBodyForTarget(const QString &body,
 
     // Insert hoisted declarations in strict SQL-PSM order (vars -> cursors -> handlers).
     work = insertOrderedDeclarationsIntoBegin(work, extraVars, extraCursors, extraHandlers, targetKind);
+
+    // Lower bare `RETURN;` in SQL-PSM PROCEDURE to `_q_proc: BEGIN ... LEAVE _q_proc; ... END _q_proc;`
+    if (kind == MigrationObjectKind::Procedure && work.contains(QRegularExpression(QStringLiteral("(?i)\\bRETURN\\s*;")))) {
+        const TokView tv(work, targetKind);
+        std::vector<ByteEdit> rEdits;
+        bool hasBareReturn = false;
+        size_t beginIdx = tv.size();
+        size_t endIdx = tv.size();
+        for (size_t i = 0; i < tv.size(); ++i) {
+            if (beginIdx == tv.size() && tv.isWord(i, "BEGIN"))
+                beginIdx = i;
+            if (tv.isWord(i, "RETURN") && i + 1 < tv.size() && tv.isSymbol(i + 1, ";")) {
+                rEdits.push_back({tv.sig[i].begin, tv.sig[i].end, QStringLiteral("LEAVE _q_proc")});
+                hasBareReturn = true;
+            }
+        }
+        for (size_t i = tv.size(); i > 0; --i) {
+            if (tv.isWord(i - 1, "END")) {
+                endIdx = i - 1;
+                break;
+            }
+        }
+        if (hasBareReturn && beginIdx < endIdx && (beginIdx == 0 || !tv.isSymbol(beginIdx - 1, ":"))) {
+            rEdits.push_back({tv.sig[beginIdx].begin, tv.sig[beginIdx].begin, QStringLiteral("_q_proc: ")});
+            rEdits.push_back({tv.sig[endIdx].end, tv.sig[endIdx].end, QStringLiteral(" _q_proc")});
+            work = applyEdits(tv.bytes, std::move(rEdits));
+            addUniqueNote(notes, QStringLiteral("已将存储过程内的早期 RETURN; 改写为 _q_proc: BEGIN ... LEAVE _q_proc;"));
+            escalateStatus(status, DdlConversionStatus::Warning);
+        }
+    }
     return work;
 }
 
