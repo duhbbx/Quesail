@@ -7,7 +7,7 @@
 #include <QVersionNumber>
 #include "quesail/database_sql.hpp"
 #include "quesail/native_wire_profiles.hpp"
-
+#include "quesail/source_design.hpp"
 #include <QJsonArray>
 #include <QRegularExpression>
 #include <QSet>
@@ -998,7 +998,7 @@ SourceDefinition readSequenceDefinition(Database &db,
         if (r.columns[i].contains("create", Qt::CaseInsensitive) ||
             r.columns[i].compare("sql", Qt::CaseInsensitive) == 0) {
             const auto value = r.rows.front().value(i).toString();
-            if (value.trimmed().startsWith("CREATE", Qt::CaseInsensitive)) {
+            if (sqlStartsWithKeyword(value, QLatin1String("CREATE"))) {
                 ddl = value;
                 break;
             }

@@ -141,6 +141,38 @@ int engineMaxInlineVarchar(DatabaseKind targetKind, bool isNational);
 QString targetLargeTextType(DatabaseKind targetKind);
 QString resolveBaseMappedTypeForPolicy(const ColumnTypeMapping &cm, const TableColumn &col, DatabaseKind targetKind);
 QString fallbackSplitObjectSql(const ConnectionProfile &target, const TableDefinition &def, const TableObject &obj);
+bool isEngineReservedConstraintName(DatabaseKind kind, const QString &name);
+QString formatAddPrimaryKeySql(DatabaseKind kind, const QString &qualTable, const QString &rawPkName,
+                               bool pkSystemGenerated, const QString &tableObjectName, const QStringList &pkCols);
+QString formatSplitConstraintFallbackSql(const ConnectionProfile &target, const TableDefinition &def,
+                                         const TableObject &obj);
+QString qualifyUnqualifiedCreateObjectHeader(const QString &ddl, MigrationObjectKind kind,
+                                             const QString &targetSchema, DatabaseKind targetKind);
+struct ScopedTargetConnection {
+    std::unique_ptr<Database> db;
+    QString schemaSwitchWarning;
+};
+ScopedTargetConnection openScopedTargetDatabase(const ConnectionProfile &target,
+                                                const QString &targetSchema,
+                                                const Cancellation &cancel);
+QString buildExportSessionContextSql(DatabaseKind targetDriver,
+                                     const QString &targetSchema,
+                                     const QString &targetDatabase = {});
+bool planHasCaseCollidingObjects(const MigrationTaskPlan &plan);
+struct KnownMigratedObjects {
+    QHash<QString, QString> exactRelations;
+    QHash<QString, QString> foldedRelations;
+    QHash<QString, QString> exactSequences;
+    QHash<QString, QString> foldedSequences;
+};
+QString rewriteNonTableBodyKnownReferences(const QString &ddl,
+                                           MigrationObjectKind kind,
+                                           const QString &effTargetSchema,
+                                           const QStringList &sourceQualifiers,
+                                           DatabaseKind sourceKind,
+                                           DatabaseKind targetKind,
+                                           bool caseSensitiveMatching,
+                                           const KnownMigratedObjects &known);
 QString renderSourceIndexFallbackSql(const ConnectionProfile &source, const TableDefinition &def, const TableObject &obj);
 QString normalizeTimestampLikeString(const QString &raw);
 qint64 measureSchemaStorageBytes(const ConnectionProfile &profile, const QString &schemaName,

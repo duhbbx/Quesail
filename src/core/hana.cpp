@@ -173,7 +173,7 @@ QString readHanaViewDefinition(Database& db,const ConnectionProfile& profile,con
     if (rows.rows.size()!=1) fail("SAP HANA 视图定义不可用。");
     auto definition=rows.rows.front().value(0).toString().trimmed();
     if (definition.isEmpty()) fail("SAP HANA 未返回完整视图定义。");
-    if (!definition.startsWith("CREATE",Qt::CaseInsensitive) && !definition.startsWith("ALTER",Qt::CaseInsensitive))
+    if (!sqlStartsWithKeyword(definition, QLatin1String("CREATE")) && !sqlStartsWithKeyword(definition, QLatin1String("ALTER")))
         definition="CREATE VIEW "+tableQualifiedName(profile,node)+" AS\n"+definition;
     return definition;
 }

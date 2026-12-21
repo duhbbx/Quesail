@@ -16,6 +16,62 @@ QString postgresSchemaSearchPathSql(DatabaseKind driver, const QString& schema) 
     return QStringLiteral("SET search_path TO ") + quoteIdentifier(schema, identifierKind);
 }
 
+QString formatSessionSchemaSwitchSql(DatabaseKind driver, const QString& schema, const QString& database) {
+    const QString s = schema.trimmed();
+    const QString db = database.trimmed();
+    if (s.isEmpty() || s.size() > 512 || s.contains(QChar(0)))
+        return {};
+    if (isMySqlFamily(driver))
+        return QStringLiteral("USE ") + quoteIdentifier(s, driver);
+    if (driver == DatabaseKind::Cache || isSpanner(driver) || driver == DatabaseKind::SQLite ||
+        usesRemoteSqliteDialect(driver) || driver == DatabaseKind::SQLServer ||
+        driver == DatabaseKind::Firebird || driver == DatabaseKind::Unknown)
+        return {};
+    if (driver == DatabaseKind::Iris) {
+        QString name = s;
+        name.replace(QLatin1Char('\''), QStringLiteral("''"));
+        return QStringLiteral("SET OPTION DEFAULT_SCHEMA = '") + name + QLatin1Char('\'');
+    }
+    if (driver == DatabaseKind::DuckDb) {
+        if (db.isEmpty())
+            return QStringLiteral("SET schema = ") + quoteIdentifier(s, driver);
+        return QStringLiteral("USE ") + quoteIdentifier(db, driver) + QLatin1Char('.') + quoteIdentifier(s, driver);
+    }
+    if (isTrinoFamily(driver)) {
+        if (db.isEmpty())
+            return {};
+        return QStringLiteral("USE ") + quoteIdentifier(db, driver) + QLatin1Char('.') + quoteIdentifier(s, driver);
+    }
+    if (driver == DatabaseKind::Snowflake || driver == DatabaseKind::DatabricksSql) {
+        if (db.isEmpty())
+            return QStringLiteral("USE SCHEMA ") + quoteIdentifier(s, driver);
+        return QStringLiteral("USE SCHEMA ") + quoteIdentifier(db, driver) + QLatin1Char('.') + quoteIdentifier(s, driver);
+    }
+    if (isHiveThrift(driver) || usesTranswarpWarehouse(driver) || driver == DatabaseKind::Impala ||
+        driver == DatabaseKind::Phoenix)
+        return QStringLiteral("USE ") + quoteIdentifier(s, driver);
+    if (driver == DatabaseKind::Exasol)
+        return QStringLiteral("OPEN SCHEMA ") + quoteIdentifier(s, driver);
+    if (driver == DatabaseKind::Vertica)
+        return QStringLiteral("SET SEARCH_PATH TO ") + quoteIdentifier(s, driver);
+    if (driver == DatabaseKind::Oscar) {
+        QString sql = QStringLiteral("SET search_path TO ") + quoteIdentifier(s, driver);
+        if (s != QLatin1String("PUBLIC"))
+            sql += QStringLiteral(", \"PUBLIC\"");
+        return sql;
+    }
+    if (usesPostgresCompatibleSql(driver) || isStreamingSql(driver) || isDistributedPostgres(driver) ||
+        usesPostgresCatalogDdl(driver) || driver == DatabaseKind::Doltgres || driver == DatabaseKind::Redshift)
+        return postgresSchemaSearchPathSql(driver, s);
+    if (usesJdbcCatalog(driver) || driver == DatabaseKind::Dameng || driver == DatabaseKind::SunDb ||
+        driver == DatabaseKind::XuguDb || driver == DatabaseKind::Db2 || driver == DatabaseKind::Derby ||
+        isH2Family(driver) || driver == DatabaseKind::HsqlDb)
+        return QStringLiteral("SET SCHEMA ") + quoteIdentifier(s, driver);
+    if (usesOracleSql(driver) || driver == DatabaseKind::YashanDb)
+        return QStringLiteral("ALTER SESSION SET CURRENT_SCHEMA = ") + quoteIdentifier(s, driver);
+    return {};
+}
+
 void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QString& schema,const Cancellation& token){
     if(schema.isEmpty())return;
     if (isGenericJdbc(profile.driver)) {

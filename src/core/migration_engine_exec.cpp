@@ -492,7 +492,6 @@ qint64 measureSchemaStorageBytes(const ConnectionProfile &profile, const QString
     return 0;
 }
 
-
 MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, const ConnectionProfile &target,
                                              MigrationTaskPlan &plan, const MigrationExecutionOptions &options,
                                              const QSet<QString> *filterKeys,
@@ -987,10 +986,11 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
     std::atomic<qint64> migratedPayloadBytes{0};
 
     try {
-        dstDbHandle = connectDatabase(scopedDst);
+        auto dstConn = openScopedTargetDatabase(target, plan.targetSchema, cancel);
+        dstDbHandle = std::move(dstConn.db);
         Database &dstDb = *dstDbHandle;
-        if (report.targetVersion.isEmpty())
-            report.targetVersion = dstDb.serverVersion().trimmed();
+        if (!dstConn.schemaSwitchWarning.isEmpty()) { QMutexLocker lock(&stateMutex); emitProgressLocked({}, QStringLiteral("[WARN] ") + dstConn.schemaSwitchWarning); }
+        if (report.targetVersion.isEmpty()) report.targetVersion = dstDb.serverVersion().trimmed();
 
         if ((plan.objectConflict == ObjectConflictPolicy::Overwrite || options.splitTableConstraints) &&
             isSqliteFamily(target.driver)) {
@@ -1010,14 +1010,10 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                    (skipSchemaKeys && skipSchemaKeys->contains(obj.objectKey));
         };
 
+        const bool effectiveTargetExistsCs = plan.caseSensitiveMatching || planHasCaseCollidingObjects(plan);
         auto safeTargetExists = [&](MigrationObjectKind kind, const QString &name) -> bool {
-            try {
-                return targetObjectExists(dstDb, scopedDst, kind, plan.targetSchema, name, cancel, plan.caseSensitiveMatching);
-            } catch (const std::exception &) {
-                if (cancel && cancel->load())
-                    throw;
-                return false;
-            }
+            try { return targetObjectExists(dstDb, scopedDst, kind, plan.targetSchema, name, cancel, effectiveTargetExistsCs); }
+            catch (const std::exception &) { if (cancel && cancel->load()) throw; return false; }
         };
 
         auto safeDropObject = [&](MigrationObjectKind kind, const QString &name) {
@@ -2026,7 +2022,8 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                         } guard{activeWorkers};
 
                         try {
-                            std::unique_ptr<Database> wDst = connectDatabase(scopedDst);
+                            auto wDstConn = openScopedTargetDatabase(target, plan.targetSchema, cancel);
+                            std::unique_ptr<Database> wDst = std::move(wDstConn.db);
                             QHash<QString, std::shared_ptr<Database>> wSrcMap;
                             auto wGetSrc = [&](const QString &schemaName) -> Database & {
                                 const QString eff = effectiveSchemaName(source, schemaName);
@@ -2798,9 +2795,9 @@ MigrationTaskReport remigrateSingleTable(const ConnectionProfile &source, const 
     QSet<QString> skipSchemaKeys;
     bool tableExists = false;
     try {
-        auto dstDb = connectDatabase(scopedDst);
-        tableExists = targetObjectExists(*dstDb, scopedDst, MigrationObjectKind::Table, plan.targetSchema, tgtName, cancel,
-                                         plan.caseSensitiveMatching);
+        auto dstConn = openScopedTargetDatabase(target, plan.targetSchema, cancel);
+        auto dstDb = std::move(dstConn.db);
+        tableExists = targetObjectExists(*dstDb, scopedDst, MigrationObjectKind::Table, plan.targetSchema, tgtName, cancel, plan.caseSensitiveMatching || planHasCaseCollidingObjects(plan));
         if (tableExists) {
             skipSchemaKeys.insert(effectiveKey);
             CatalogNode tblNode = obj.tablePlan.targetTable;
@@ -2935,7 +2932,7 @@ MigrationTaskReport retryFailedMigrationObjects(const ConnectionProfile &source,
             }
             try {
                 if (!dstDbHandle)
-                    dstDbHandle = connectDatabase(scopedDst);
+                    dstDbHandle = openScopedTargetDatabase(target, plan.targetSchema, cancel).db;
                 CatalogNode tblNode = obj.tablePlan.targetTable;
                 const QString tgtName = obj.targetName.trimmed().isEmpty() ? obj.name : obj.targetName.trimmed();
                 if (tblNode.object.isEmpty()) {
@@ -2987,33 +2984,25 @@ SingleObjectExecutionResult executeSingleObjectDdl(const ConnectionProfile &targ
 
     const ConnectionProfile scopedDst = scopedProfileForSchema(target, targetSchema);
     try {
-        auto db = connectDatabase(scopedDst);
+        auto dstConn = openScopedTargetDatabase(target, targetSchema, cancel);
+        auto db = std::move(dstConn.db);
         if (conflict == ObjectConflictPolicy::Overwrite && !objectName.trimmed().isEmpty()) {
             if (targetObjectExists(*db, scopedDst, kind, targetSchema, objectName, cancel)) {
                 const QString dropSql = buildDropObjectSql(scopedDst, kind, targetSchema, objectName);
-                if (!dropSql.isEmpty())
-                    db->executeDefinition(dropSql, {}, cancel);
+                if (!dropSql.isEmpty()) db->executeDefinition(dropSql, {}, cancel);
             }
         }
-
         const QStringList stmts = splitExecutableStatements(ddl, kind, target.driver);
-        if (stmts.isEmpty()) {
-            res.errorMessage = QStringLiteral("目标 DDL 不包含可执行 SQL 语句");
-            return res;
-        }
+        if (stmts.isEmpty()) { res.errorMessage = QStringLiteral("目标 DDL 不包含可执行 SQL 语句"); return res; }
         QStringList executed;
         for (const QString &stmt : stmts) {
             executed.append(stmt);
             const QueryResult qr = db->executeDefinition(stmt, {}, cancel);
-            if (qr.cancelled || (cancel && cancel->load())) {
-                res.executedSql = executed.join(QStringLiteral(";\n"));
-                res.errorMessage = QStringLiteral("执行已取消");
-                return res;
-            }
+            if (qr.cancelled || (cancel && cancel->load())) { res.executedSql = executed.join(QStringLiteral(";\n")); res.errorMessage = QStringLiteral("执行已取消"); return res; }
             if (!qr.error.isEmpty()) {
                 res.executedSql = stmt;
                 res.errorCode = extractMigrationErrorCode(qr.error);
-                res.errorMessage = qr.error;
+                res.errorMessage = dstConn.schemaSwitchWarning.isEmpty() ? qr.error : (qr.error + QStringLiteral("\n[WARN] ") + dstConn.schemaSwitchWarning);
                 return res;
             }
         }

@@ -151,7 +151,7 @@ QString impalaDefinitionText(Database& db,const ConnectionProfile& profile,const
     QStringList lines;
     for (const auto& row:query(db,statement,cancel).rows) lines<<row.value(0).toString();
     const auto ddl=lines.join('\n').trimmed();
-    if (!ddl.startsWith("CREATE",Qt::CaseInsensitive)) fail("Impala 未返回完整 CREATE 定义。");
+    if (!sqlStartsWithKeyword(ddl, QLatin1String("CREATE"))) fail("Impala 未返回完整 CREATE 定义。");
     return ddl;
 }
 
@@ -338,7 +338,7 @@ SourceDefinition readImpalaSource(Database& db,const ConnectionProfile& profile,
             const auto function=std::find_if(tokens.cbegin(),tokens.cend(),[&](const auto& token) {
                 return token.kind==sql::TokenKind::Word && word(token).compare("FUNCTION",Qt::CaseInsensitive)==0;
             });
-            if (function==tokens.cend() || !definition.startsWith("CREATE",Qt::CaseInsensitive)) continue;
+            if (function==tokens.cend() || !sqlStartsWithKeyword(definition, QLatin1String("CREATE"))) continue;
             auto cursor=function+1;
             for (;cursor!=tokens.cend();++cursor) {
                 const auto text=word(*cursor).toUpper();

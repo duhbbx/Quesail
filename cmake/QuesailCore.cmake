@@ -299,6 +299,7 @@ set(quesail_core_sources
     src/core/migration_agent.cpp
     src/core/migration_assessment.cpp
     src/core/migration_engine.cpp
+    src/core/migration_engine_context.cpp
     src/core/migration_engine_exec.cpp
     src/core/migration_engine_sql.cpp
     src/core/migration_engine_verify.cpp

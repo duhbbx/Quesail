@@ -2140,7 +2140,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             const auto definition=bytes.mid(span.begin,span.end-span.begin);
             const auto found=target(definition,p.driver);
             if (p.driver==K::Phoenix && !(before.exists && node.kind=="view") &&
-                !QString::fromUtf8(definition).trimmed().startsWith("CREATE",Qt::CaseInsensitive))
+                !sqlStartsWithKeyword(QString::fromUtf8(definition), QLatin1String("CREATE")))
                 fail("请提交 Phoenix 的 CREATE 定义。");
             if(isSourceRelation(node.kind) && found.ifNotExists)fail("保存对象请移除 IF NOT EXISTS，以免误认或跳过已有对象");
             auto schema=(analyticalJdbcDatabaseScope(p.driver) || mysql(p.driver) || isAnalyticalMySql(p.driver) || p.driver==K::ClickHouse || p.driver==K::Databend || p.driver==K::Impala)?(node.database.isEmpty()?p.database:node.database):(p.driver==K::Dremio ? dremioQualifiedPath(dremioPathParts(node.schema)) : node.schema);const auto matches=[&](const QString& a,const QString& b){return a==b || ((original.driver==K::DatabricksSql || original.driver==K::Hive || usesTranswarpWarehouse(original.driver) || usesSparkObjectDialect(original.driver) || original.driver==K::Impala) && a.compare(b,Qt::CaseInsensitive)==0) || (original.driver==K::IvorySql && a==ivorySqlIdentifierCase(b));};if(found.kind!=node.kind || !matches(found.name,node.object) || (!found.schema.isEmpty() && !matches(found.schema,schema)) || (!found.database.isEmpty() && !matches(found.database,(p.driver==K::BigQuery ? p.database.section('.',0,0) : isTrinoFamily(p.driver) && node.database.isEmpty()?p.database:node.database))))fail("定义中的对象名称 / 类型与当前对象不一致，请在新建对象时填写对应名称");

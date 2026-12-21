@@ -674,7 +674,7 @@ TableDefinition readGenericJdbcTable(Database& db,const CatalogNode& node,const 
             positions.insert(position);
             field->primaryKey=position;
             field->nullable=false;
-            table.primaryKeyName=keys.get(row,"PK_NAME").toString();
+            table.primaryKeyName=keys.get(row,"PK_NAME").toString(); table.primaryKeySystemGenerated=isSystemGeneratedConstraintName(genericJdbcTableDesignDialect(table.node),table.primaryKeyName);
         }
     }
     table.detailsLoaded=details;
@@ -1240,7 +1240,7 @@ TableDefinition readJdbcTable(Database& db, const CatalogNode& node, const Cance
     for (const auto& row : keys.result.rows) {
         if (filterKeysExact && !matchesExact(keys, row, exactScope)) continue;
         primary.insert(keys.get(row, "COLUMN_NAME").toString(), keys.get(row, "KEY_SEQ").toInt());
-        out.primaryKeyName = keys.get(row, "PK_NAME").toString();
+        out.primaryKeyName = keys.get(row, "PK_NAME").toString(); out.primaryKeySystemGenerated = isSystemGeneratedConstraintName(genericJdbcTableDesignDialect(out.node), out.primaryKeyName);
     }
     for (const auto& row : columns.result.rows) {
         if (filterColsExact && !matchesExact(columns, row, exactScope)) continue;

@@ -115,6 +115,7 @@ TableDefinition readFirebirdTable(Database& db, const CatalogNode& node,
             " ORDER BY s.RDB$FIELD_POSITION", cancel);
         for (const auto& row : keys.rows) {
             table.primaryKeyName = row[0].toString();
+            table.primaryKeySystemGenerated = isSystemGeneratedConstraintName(K::Firebird, table.primaryKeyName);
             for (auto& column : table.columns) if (column.name == row[1].toString()) {
                 column.primaryKey = row[2].toInt() + 1;
                 column.nullable = false;
@@ -139,6 +140,7 @@ void readFirebirdTableDetails(Database& db, TableDefinition& table, const Cancel
         const auto name = row[0].toString();
         auto& object = catalogObject(table, positions, "U:" + name, name, O::Index);
         object.unique = object.constraint = true;
+        object.systemGenerated = isSystemGeneratedConstraintName(K::Firebird, name);
         object.columns << row[1].toString();
         addTerm(object, quoteIdentifier(row[1].toString(), K::Firebird));
         if (row[2].toInt() != 0) object.protectedReason = "请通过 SQL 修改使用降序索引的唯一约束";
@@ -156,6 +158,7 @@ void readFirebirdTableDetails(Database& db, TableDefinition& table, const Cancel
     for (const auto& row : rows.rows) {
         const auto name = row[0].toString();
         auto& object = catalogObject(table, positions, "F:" + name, name, O::ForeignKey);
+        object.systemGenerated = isSystemGeneratedConstraintName(K::Firebird, name);
         object.columns << row[1].toString();
         object.referenceTable = row[2].toString();
         object.referenceColumns << row[3].toString();
@@ -169,6 +172,7 @@ void readFirebirdTableDetails(Database& db, TableDefinition& table, const Cancel
     for (const auto& row : rows.rows) {
         const auto name = row[0].toString();
         auto& object = catalogObject(table, positions, "C:" + name, name, O::Check);
+        object.systemGenerated = isSystemGeneratedConstraintName(K::Firebird, name);
         if (!row[1].toString().isEmpty()) object.expression = prefixedCheck(row[1].toString());
     }
     for (auto& object : table.objects)
@@ -254,10 +258,12 @@ void readDb2TableDetails(Database& db, TableDefinition& table, const Cancellatio
         const auto name = row[0].toString();
         if (row[1].toString() == "P") {
             table.primaryKeyName = name;
+            table.primaryKeySystemGenerated = isSystemGeneratedConstraintName(K::Db2, name);
             continue;
         }
         auto& object = catalogObject(table, positions, "U:" + name, name, O::Index);
         object.constraint = object.unique = true;
+        object.systemGenerated = isSystemGeneratedConstraintName(K::Db2, name);
         object.columns << row[3].toString();
         addTerm(object, quoteIdentifier(row[3].toString(), K::Db2));
         if (row[2].toString() != "Y") object.protectedReason = "请通过 SQL 修改未强制执行的约束";
@@ -272,6 +278,7 @@ void readDb2TableDetails(Database& db, TableDefinition& table, const Cancellatio
     for (const auto& row : rows.rows) {
         const auto name = row[0].toString();
         auto& object = catalogObject(table, positions, "F:" + name, name, O::ForeignKey);
+        object.systemGenerated = isSystemGeneratedConstraintName(K::Db2, name);
         object.columns << row[1].toString();
         object.referenceSchema = row[2].toString();
         object.referenceTable = row[3].toString();
@@ -286,6 +293,7 @@ void readDb2TableDetails(Database& db, TableDefinition& table, const Cancellatio
         "WHERE x.TABSCHEMA=" + schema + " AND x.TABNAME=" + name + " AND c.TYPE='K' ORDER BY x.CONSTNAME", cancel);
     for (const auto& row : rows.rows) {
         auto& object = catalogObject(table, positions, "C:" + row[0].toString(), row[0].toString(), O::Check);
+        object.systemGenerated = isSystemGeneratedConstraintName(K::Db2, row[0].toString());
         object.expression = row[1].toString().trimmed();
         object.enabled = row[2].toString() == "Y";
         if (!object.enabled || object.expression.isEmpty())

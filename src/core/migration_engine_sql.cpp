@@ -1052,41 +1052,7 @@ QString resolveBaseMappedTypeForPolicy(const ColumnTypeMapping &cm, const TableC
 }
 
 QString fallbackSplitObjectSql(const ConnectionProfile &target, const TableDefinition &def, const TableObject &obj) {
-    const K k = target.driver;
-    const QString qualTable = tableQualifiedName(target, def.node);
-    if (obj.kind == TableObjectKind::Check) {
-        if (obj.expression.trimmed().isEmpty())
-            return {};
-        return QStringLiteral("ALTER TABLE %1 ADD CONSTRAINT %2 CHECK (%3)")
-            .arg(qualTable, quoteIdentifier(obj.name, k), obj.expression.trimmed());
-    }
-    if (obj.kind == TableObjectKind::ForeignKey) {
-        if (obj.columns.isEmpty() || obj.referenceTable.isEmpty() || obj.referenceColumns.isEmpty())
-            return {};
-        CatalogNode refNode;
-        refNode.kind = QStringLiteral("table");
-        refNode.object = refNode.name = obj.referenceTable;
-        if (isMySqlFamily(k)) {
-            refNode.database = obj.referenceSchema.isEmpty()
-                                   ? (obj.referenceDatabase.isEmpty() ? def.node.database : obj.referenceDatabase)
-                                   : obj.referenceSchema;
-        } else if (!isSqliteFamily(k)) {
-            refNode.schema = obj.referenceSchema.isEmpty() ? def.node.schema : obj.referenceSchema;
-        }
-        QString sql = QStringLiteral("ALTER TABLE %1 ADD CONSTRAINT %2 FOREIGN KEY (%3) REFERENCES %4 (%5)")
-                          .arg(qualTable, quoteIdentifier(obj.name, k),
-                               formatIdentifierList(obj.columns, k),
-                               tableQualifiedName(target, refNode),
-                               formatIdentifierList(obj.referenceColumns, k));
-        const QString del = obj.onDelete.trimmed().toUpper();
-        const QString upd = obj.onUpdate.trimmed().toUpper();
-        if (!del.isEmpty() && del != QLatin1String("NO ACTION"))
-            sql += QStringLiteral(" ON DELETE ") + del;
-        if (!upd.isEmpty() && upd != QLatin1String("NO ACTION") && !isOracleFamily(k))
-            sql += QStringLiteral(" ON UPDATE ") + upd;
-        return sql;
-    }
-    return {};
+    return formatSplitConstraintFallbackSql(target, def, obj);
 }
 
 QString renderSourceIndexFallbackSql(const ConnectionProfile &source, const TableDefinition &def, const TableObject &obj) {
@@ -1557,51 +1523,29 @@ static bool needsQuotingForTargetCase(const QString &ident, DatabaseKind targetK
 
 static bool isCommonSqlKeywordUpper(const QString &upperWord) {
     static const QSet<QString> kw = {
-        QStringLiteral("SELECT"),     QStringLiteral("FROM"),      QStringLiteral("WHERE"),     QStringLiteral("ORDER"),
-        QStringLiteral("BY"),         QStringLiteral("GROUP"),     QStringLiteral("HAVING"),    QStringLiteral("TOP"),
-        QStringLiteral("AS"),         QStringLiteral("IS"),        QStringLiteral("IN"),        QStringLiteral("OUT"),
-        QStringLiteral("INOUT"),      QStringLiteral("DEFAULT"),   QStringLiteral("BEGIN"),     QStringLiteral("END"),
-        QStringLiteral("DECLARE"),    QStringLiteral("RETURN"),    QStringLiteral("RETURNS"),   QStringLiteral("IF"),
-        QStringLiteral("THEN"),       QStringLiteral("ELSE"),      QStringLiteral("ELSIF"),     QStringLiteral("ELSEIF"),
-        QStringLiteral("LOOP"),       QStringLiteral("FOR"),       QStringLiteral("WHILE"),     QStringLiteral("NULL"),
-        QStringLiteral("NOT"),        QStringLiteral("AND"),       QStringLiteral("OR"),        QStringLiteral("ASC"),
-        QStringLiteral("DESC"),       QStringLiteral("LIMIT"),     QStringLiteral("OFFSET"),    QStringLiteral("FETCH"),
-        QStringLiteral("FIRST"),      QStringLiteral("NEXT"),      QStringLiteral("ROW"),       QStringLiteral("ROWS"),
-        QStringLiteral("ONLY"),       QStringLiteral("INTO"),      QStringLiteral("VALUES"),    QStringLiteral("SET"),
-        QStringLiteral("INSERT"),     QStringLiteral("UPDATE"),    QStringLiteral("DELETE"),    QStringLiteral("MERGE"),
-        QStringLiteral("CREATE"),     QStringLiteral("REPLACE"),   QStringLiteral("ALTER"),     QStringLiteral("DROP"),
-        QStringLiteral("PROCEDURE"),  QStringLiteral("PROC"),      QStringLiteral("FUNCTION"),  QStringLiteral("TRIGGER"),
-        QStringLiteral("VIEW"),       QStringLiteral("MATERIALIZED"), QStringLiteral("TABLE"),  QStringLiteral("INDEX"),
-        QStringLiteral("SEQUENCE"),   QStringLiteral("TYPE"),      QStringLiteral("PACKAGE"),   QStringLiteral("BODY"),
-        QStringLiteral("OBJECT"),     QStringLiteral("RECORD"),    QStringLiteral("INT"),       QStringLiteral("INTEGER"),
-        QStringLiteral("BIGINT"),     QStringLiteral("SMALLINT"),  QStringLiteral("DECIMAL"),   QStringLiteral("NUMERIC"),
-        QStringLiteral("NUMBER"),     QStringLiteral("FLOAT"),     QStringLiteral("DOUBLE"),    QStringLiteral("VARCHAR"),
-        QStringLiteral("VARCHAR2"),   QStringLiteral("NVARCHAR"),  QStringLiteral("NVARCHAR2"), QStringLiteral("CHAR"),
-        QStringLiteral("NCHAR"),      QStringLiteral("TEXT"),      QStringLiteral("CLOB"),      QStringLiteral("NCLOB"),
-        QStringLiteral("BLOB"),       QStringLiteral("DATE"),      QStringLiteral("DATETIME"),  QStringLiteral("DATETIME2"),
-        QStringLiteral("TIMESTAMP"),  QStringLiteral("BIT"),       QStringLiteral("BOOLEAN"),   QStringLiteral("BOOL"),
-        QStringLiteral("ON"),         QStringLiteral("AFTER"),     QStringLiteral("BEFORE"),    QStringLiteral("INSTEAD"),
-        QStringLiteral("OF"),         QStringLiteral("EACH"),      QStringLiteral("STATEMENT"), QStringLiteral("PRIMARY"),
-        QStringLiteral("KEY"),        QStringLiteral("FOREIGN"),   QStringLiteral("REFERENCES"), QStringLiteral("CHECK"),
-        QStringLiteral("UNIQUE"),     QStringLiteral("CONSTRAINT"), QStringLiteral("JOIN"),     QStringLiteral("INNER"),
-        QStringLiteral("LEFT"),       QStringLiteral("RIGHT"),     QStringLiteral("FULL"),      QStringLiteral("CROSS"),
-        QStringLiteral("OUTER"),      QStringLiteral("UNION"),     QStringLiteral("ALL"),       QStringLiteral("DISTINCT"),
-        QStringLiteral("EXISTS"),     QStringLiteral("BETWEEN"),   QStringLiteral("LIKE"),      QStringLiteral("ILIKE"),
-        QStringLiteral("CASE"),       QStringLiteral("WHEN"),      QStringLiteral("CAST"),      QStringLiteral("CONVERT"),
-        QStringLiteral("COALESCE"),   QStringLiteral("NVL"),       QStringLiteral("COUNT"),     QStringLiteral("SUM"),
-        QStringLiteral("AVG"),        QStringLiteral("MIN"),       QStringLiteral("MAX"),       QStringLiteral("OVER"),
-        QStringLiteral("PARTITION"),  QStringLiteral("WITH"),      QStringLiteral("IDENTITY"),  QStringLiteral("COMMIT"),
-        QStringLiteral("ROLLBACK"),   QStringLiteral("SAVEPOINT"), QStringLiteral("EXCEPTION"), QStringLiteral("RAISE"),
-        QStringLiteral("PRAGMA"),     QStringLiteral("NOCOUNT"),   QStringLiteral("NOCACHE"),   QStringLiteral("NOCYCLE"),
-        QStringLiteral("CYCLE"),      QStringLiteral("CACHE"),     QStringLiteral("START"),     QStringLiteral("INCREMENT"),
-        QStringLiteral("MINVALUE"),   QStringLiteral("MAXVALUE"),  QStringLiteral("CURRENT_TIMESTAMP"), QStringLiteral("SYSDATE"),
-        QStringLiteral("SYSTIMESTAMP"), QStringLiteral("DUAL"),    QStringLiteral("NEW"),       QStringLiteral("OLD"),
-        QStringLiteral("NEXTVAL"),    QStringLiteral("CURRVAL"),   QStringLiteral("USING"),     QStringLiteral("OPEN"),
-        QStringLiteral("CLOSE"),      QStringLiteral("CURSOR"),    QStringLiteral("BULK"),      QStringLiteral("COLLECT"),
-        QStringLiteral("FORALL"),     QStringLiteral("EXIT"),      QStringLiteral("CONTINUE"),  QStringLiteral("GOTO"),
-        QStringLiteral("READONLY"),   QStringLiteral("OUTPUT"),    QStringLiteral("EXEC"),      QStringLiteral("EXECUTE"),
-        QStringLiteral("CALL"),       QStringLiteral("GRANT"),     QStringLiteral("TRUE"),      QStringLiteral("FALSE"),
-        QStringLiteral("ROWNUM"),     QStringLiteral("ROWID"),     QStringLiteral("LEVEL")};
+        QStringLiteral("SELECT"), QStringLiteral("FROM"), QStringLiteral("WHERE"), QStringLiteral("ORDER"), QStringLiteral("BY"), QStringLiteral("GROUP"), QStringLiteral("HAVING"), QStringLiteral("TOP"),
+        QStringLiteral("AS"), QStringLiteral("IS"), QStringLiteral("IN"), QStringLiteral("OUT"), QStringLiteral("INOUT"), QStringLiteral("DEFAULT"), QStringLiteral("BEGIN"), QStringLiteral("END"),
+        QStringLiteral("DECLARE"), QStringLiteral("RETURN"), QStringLiteral("RETURNS"), QStringLiteral("IF"), QStringLiteral("THEN"), QStringLiteral("ELSE"), QStringLiteral("ELSIF"), QStringLiteral("ELSEIF"),
+        QStringLiteral("LOOP"), QStringLiteral("FOR"), QStringLiteral("WHILE"), QStringLiteral("NULL"), QStringLiteral("NOT"), QStringLiteral("AND"), QStringLiteral("OR"), QStringLiteral("ASC"),
+        QStringLiteral("DESC"), QStringLiteral("LIMIT"), QStringLiteral("OFFSET"), QStringLiteral("FETCH"), QStringLiteral("FIRST"), QStringLiteral("NEXT"), QStringLiteral("ROW"), QStringLiteral("ROWS"),
+        QStringLiteral("ONLY"), QStringLiteral("INTO"), QStringLiteral("VALUES"), QStringLiteral("SET"), QStringLiteral("INSERT"), QStringLiteral("UPDATE"), QStringLiteral("DELETE"), QStringLiteral("MERGE"),
+        QStringLiteral("CREATE"), QStringLiteral("REPLACE"), QStringLiteral("ALTER"), QStringLiteral("DROP"), QStringLiteral("PROCEDURE"), QStringLiteral("PROC"), QStringLiteral("FUNCTION"), QStringLiteral("TRIGGER"),
+        QStringLiteral("VIEW"), QStringLiteral("MATERIALIZED"), QStringLiteral("TABLE"), QStringLiteral("INDEX"), QStringLiteral("SEQUENCE"), QStringLiteral("TYPE"), QStringLiteral("PACKAGE"), QStringLiteral("BODY"),
+        QStringLiteral("OBJECT"), QStringLiteral("RECORD"), QStringLiteral("INT"), QStringLiteral("INTEGER"), QStringLiteral("BIGINT"), QStringLiteral("SMALLINT"), QStringLiteral("DECIMAL"), QStringLiteral("NUMERIC"),
+        QStringLiteral("NUMBER"), QStringLiteral("FLOAT"), QStringLiteral("DOUBLE"), QStringLiteral("VARCHAR"), QStringLiteral("VARCHAR2"), QStringLiteral("NVARCHAR"), QStringLiteral("NVARCHAR2"), QStringLiteral("CHAR"),
+        QStringLiteral("NCHAR"), QStringLiteral("TEXT"), QStringLiteral("CLOB"), QStringLiteral("NCLOB"), QStringLiteral("BLOB"), QStringLiteral("DATE"), QStringLiteral("DATETIME"), QStringLiteral("DATETIME2"),
+        QStringLiteral("TIMESTAMP"), QStringLiteral("BIT"), QStringLiteral("BOOLEAN"), QStringLiteral("BOOL"), QStringLiteral("ON"), QStringLiteral("AFTER"), QStringLiteral("BEFORE"), QStringLiteral("INSTEAD"),
+        QStringLiteral("OF"), QStringLiteral("EACH"), QStringLiteral("STATEMENT"), QStringLiteral("PRIMARY"), QStringLiteral("KEY"), QStringLiteral("FOREIGN"), QStringLiteral("REFERENCES"), QStringLiteral("CHECK"),
+        QStringLiteral("UNIQUE"), QStringLiteral("CONSTRAINT"), QStringLiteral("JOIN"), QStringLiteral("INNER"), QStringLiteral("LEFT"), QStringLiteral("RIGHT"), QStringLiteral("FULL"), QStringLiteral("CROSS"),
+        QStringLiteral("OUTER"), QStringLiteral("UNION"), QStringLiteral("ALL"), QStringLiteral("DISTINCT"), QStringLiteral("EXISTS"), QStringLiteral("BETWEEN"), QStringLiteral("LIKE"), QStringLiteral("ILIKE"),
+        QStringLiteral("CASE"), QStringLiteral("WHEN"), QStringLiteral("CAST"), QStringLiteral("CONVERT"), QStringLiteral("COALESCE"), QStringLiteral("NVL"), QStringLiteral("COUNT"), QStringLiteral("SUM"),
+        QStringLiteral("AVG"), QStringLiteral("MIN"), QStringLiteral("MAX"), QStringLiteral("OVER"), QStringLiteral("PARTITION"), QStringLiteral("WITH"), QStringLiteral("IDENTITY"), QStringLiteral("COMMIT"),
+        QStringLiteral("ROLLBACK"), QStringLiteral("SAVEPOINT"), QStringLiteral("EXCEPTION"), QStringLiteral("RAISE"), QStringLiteral("PRAGMA"), QStringLiteral("NOCOUNT"), QStringLiteral("NOCACHE"), QStringLiteral("NOCYCLE"),
+        QStringLiteral("CYCLE"), QStringLiteral("CACHE"), QStringLiteral("START"), QStringLiteral("INCREMENT"), QStringLiteral("MINVALUE"), QStringLiteral("MAXVALUE"), QStringLiteral("CURRENT_TIMESTAMP"), QStringLiteral("SYSDATE"),
+        QStringLiteral("SYSTIMESTAMP"), QStringLiteral("DUAL"), QStringLiteral("NEW"), QStringLiteral("OLD"), QStringLiteral("NEXTVAL"), QStringLiteral("CURRVAL"), QStringLiteral("USING"), QStringLiteral("OPEN"),
+        QStringLiteral("CLOSE"), QStringLiteral("CURSOR"), QStringLiteral("BULK"), QStringLiteral("COLLECT"), QStringLiteral("FORALL"), QStringLiteral("EXIT"), QStringLiteral("CONTINUE"), QStringLiteral("GOTO"),
+        QStringLiteral("READONLY"), QStringLiteral("OUTPUT"), QStringLiteral("EXEC"), QStringLiteral("EXECUTE"), QStringLiteral("CALL"), QStringLiteral("GRANT"), QStringLiteral("TRUE"), QStringLiteral("FALSE"),
+        QStringLiteral("ROWNUM"), QStringLiteral("ROWID"), QStringLiteral("LEVEL")};
     return kw.contains(upperWord);
 }
 
@@ -1878,6 +1822,16 @@ static QStringList buildAlignmentSourceQualifiers(const ConnectionProfile &sourc
     return srcQuals;
 }
 
+static void registerKnownMigratedObject(const MigrationObjectPlan &obj, const QString &tgt, KnownMigratedObjects &known) {
+    if (obj.kind == MigrationObjectKind::Table || obj.kind == MigrationObjectKind::View || obj.kind == MigrationObjectKind::MaterializedView) {
+        known.exactRelations.insert(obj.name, tgt); known.exactRelations.insert(tgt, tgt);
+        known.foldedRelations.insert(obj.name.toCaseFolded(), tgt); known.foldedRelations.insert(tgt.toCaseFolded(), tgt);
+    } else if (obj.kind == MigrationObjectKind::Sequence) {
+        known.exactSequences.insert(obj.name, tgt); known.exactSequences.insert(tgt, tgt);
+        known.foldedSequences.insert(obj.name.toCaseFolded(), tgt); known.foldedSequences.insert(tgt.toCaseFolded(), tgt);
+    }
+}
+
 static void rewriteNonTableObjectWithPolicy(const ConnectionProfile &source,
                                           const ConnectionProfile &target,
                                           const QString &effTargetSchema,
@@ -1886,6 +1840,7 @@ static void rewriteNonTableObjectWithPolicy(const ConnectionProfile &source,
                                           bool caseSensitiveMatching,
                                           const QHash<QString, QString> &objectTargetNameMap,
                                           const QHash<QString, QString> &globalColumnTargetNameMap,
+                                          const KnownMigratedObjects &known,
                                           MigrationObjectPlan &obj) {
     if (obj.manuallyEdited)
         return;
@@ -1900,10 +1855,15 @@ static void rewriteNonTableObjectWithPolicy(const ConnectionProfile &source,
     obj.convertedDdl = rewriteSchemaAndDatabaseReferences(
         obj.convertedDdl, objQuals, effTargetSchema,
         source.driver, target.driver, caseSensitiveMatching);
+    obj.convertedDdl = qualifyUnqualifiedCreateObjectHeader(
+        obj.convertedDdl, obj.kind, effTargetSchema, target.driver);
     if (obj.targetName.compare(obj.name, Qt::CaseSensitive) != 0) {
         obj.convertedDdl = rewriteObjectNameInDdl(
             obj.convertedDdl, obj.kind, obj.name, obj.targetName, target.driver);
     }
+    obj.convertedDdl = rewriteNonTableBodyKnownReferences(
+        obj.convertedDdl, obj.kind, effTargetSchema, objQuals,
+        source.driver, target.driver, caseSensitiveMatching, known);
     if (source.driver != target.driver) {
         obj.convertedDdl = alignBodyIdentifiersToTargetCase(
             obj.convertedDdl, target.driver, effTargetSchema,
@@ -1923,11 +1883,13 @@ void alignSingleObjectIdentifierCaseAndSchema(const ConnectionProfile &source,
 
     QHash<QString, QString> objectTargetNameMap;
     QHash<QString, QString> globalColumnTargetNameMap;
+    KnownMigratedObjects knownObjects;
 
     for (const auto &ctxObj : contextPlan.objects) {
         const QString tgt = computeAlignedObjectTargetName(ctxObj, contextPlan.objectConflict, casePolicy, target.driver);
         objectTargetNameMap.insert(ctxObj.name.toCaseFolded(), tgt);
         objectTargetNameMap.insert(tgt.toCaseFolded(), tgt);
+        registerKnownMigratedObject(ctxObj, tgt, knownObjects);
         collectViewAliasesForAlignment(ctxObj, casePolicy, target.driver, globalColumnTargetNameMap);
         if (ctxObj.kind != MigrationObjectKind::Table)
             continue;
@@ -1953,13 +1915,14 @@ void alignSingleObjectIdentifierCaseAndSchema(const ConnectionProfile &source,
     obj.targetName = computeAlignedObjectTargetName(obj, contextPlan.objectConflict, casePolicy, target.driver);
     objectTargetNameMap.insert(obj.name.toCaseFolded(), obj.targetName);
     objectTargetNameMap.insert(obj.targetName.toCaseFolded(), obj.targetName);
+    registerKnownMigratedObject(obj, obj.targetName, knownObjects);
     collectViewAliasesForAlignment(obj, casePolicy, target.driver, globalColumnTargetNameMap);
 
     const QStringList objQuals = buildAlignmentSourceQualifiers(source, contextPlan, obj.schema);
     if (obj.kind != MigrationObjectKind::Table) {
         rewriteNonTableObjectWithPolicy(source, target, effTargetSchema, objQuals, casePolicy,
                                         caseSensitiveMatching, objectTargetNameMap,
-                                        globalColumnTargetNameMap, obj);
+                                        globalColumnTargetNameMap, knownObjects, obj);
     } else if (!obj.manuallyEdited) {
         obj.convertedDdl = rewriteSchemaAndDatabaseReferences(
             obj.convertedDdl, objQuals, effTargetSchema,
@@ -1996,15 +1959,21 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
 
     // Pass 1: Update targetName and column names across all objects, collecting table/column rename maps for FKs and bodies.
     QHash<QString, QString> tableNameMap;
+    QHash<QString, QString> exactTableNameMap;
     QHash<QString, QString> objectTargetNameMap;
     QHash<QString, QString> globalColumnTargetNameMap;
     QHash<QString, QHash<QString, QString>> tableColMaps;
+    QHash<QString, QHash<QString, QString>> exactTableColMaps;
+    QHash<const MigrationObjectPlan *, QHash<QString, QString>> ownExactColMaps;
+    QHash<const MigrationObjectPlan *, QHash<QString, QString>> ownFoldedColMaps;
     QHash<const MigrationObjectPlan *, QHash<QString, QString>> previousColumnMaps;
+    KnownMigratedObjects knownObjects;
 
     for (auto &obj : plan.objects) {
         obj.targetName = computeAlignedObjectTargetName(obj, plan.objectConflict, casePolicy, target.driver);
         objectTargetNameMap.insert(obj.name.toCaseFolded(), obj.targetName);
         objectTargetNameMap.insert(obj.targetName.toCaseFolded(), obj.targetName);
+        registerKnownMigratedObject(obj, obj.targetName, knownObjects);
         collectViewAliasesForAlignment(obj, casePolicy, target.driver, globalColumnTargetNameMap);
 
         if (obj.kind != MigrationObjectKind::Table)
@@ -2044,6 +2013,7 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
         }
 
         QHash<QString, QString> colMap;
+        QHash<QString, QString> exactColMap;
         auto &previousColumns = previousColumnMaps[&obj];
         QVector<QPair<int, QString>> pkPairs;
         for (int i = 0; i < tp.targetDefinition.columns.size(); ++i) {
@@ -2068,6 +2038,8 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
             const QString nextColName = transformIdentifierCase(baseCol, casePolicy, target.driver);
             colMap.insert(keyFor(srcColName), nextColName);
             colMap.insert(keyFor(col.name), nextColName);
+            exactColMap.insert(srcColName, nextColName);
+            exactColMap.insert(col.name, nextColName);
             globalColumnTargetNameMap.insert(srcColName.toCaseFolded(), nextColName);
             globalColumnTargetNameMap.insert(col.name.toCaseFolded(), nextColName);
             previousColumns.insert(keyFor(col.name), nextColName);
@@ -2086,6 +2058,12 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
 
         tableNameMap.insert(keyFor(obj.name), obj.targetName);
         tableNameMap.insert(keyFor(obj.targetName), obj.targetName);
+        exactTableNameMap.insert(obj.name, obj.targetName);
+        exactTableNameMap.insert(obj.targetName, obj.targetName);
+        ownExactColMaps.insert(&obj, exactColMap);
+        ownFoldedColMaps.insert(&obj, colMap);
+        exactTableColMaps.insert(obj.name, exactColMap);
+        exactTableColMaps.insert(obj.targetName, std::move(exactColMap));
         tableColMaps.insert(keyFor(obj.name), colMap);
         tableColMaps.insert(keyFor(obj.targetName), std::move(colMap));
     }
@@ -2098,7 +2076,8 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
 
         if (obj.kind == MigrationObjectKind::Table) {
             auto &tp = obj.tablePlan;
-            const QHash<QString, QString> ownColMap = tableColMaps.value(keyFor(obj.name));
+            const QHash<QString, QString> ownExactColMap = ownExactColMaps.value(&obj);
+            const QHash<QString, QString> ownColMap = ownFoldedColMaps.value(&obj);
 
             for (auto &col : tp.targetDefinition.columns) {
                 if (col.autoIncrement && !col.defaultExpression.trimmed().isEmpty()) {
@@ -2154,6 +2133,8 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
                 }
 
                 auto mappedColumn = [&](const QString &c) {
+                    if (ownExactColMap.contains(c))
+                        return ownExactColMap.value(c);
                     const QString ck = keyFor(c);
                     return ownColMap.contains(ck) ? ownColMap.value(ck)
                                                   : transformIdentifierCase(c, casePolicy, target.driver);
@@ -2197,15 +2178,23 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
                     const QString rawRefTable = tobj.referenceTable.trimmed();
                     if (!rawRefTable.isEmpty()) {
                         const QString refKey = keyFor(rawRefTable);
-                        const QString nextRefTable = tableNameMap.contains(refKey)
-                                                         ? tableNameMap.value(refKey)
-                                                         : transformIdentifierCase(rawRefTable, casePolicy, target.driver);
+                        const bool hasExactRef = exactTableNameMap.contains(rawRefTable);
+                        const QString nextRefTable = hasExactRef
+                                                         ? exactTableNameMap.value(rawRefTable)
+                                                         : (tableNameMap.contains(refKey)
+                                                                ? tableNameMap.value(refKey)
+                                                                : transformIdentifierCase(rawRefTable, casePolicy, target.driver));
+                        const QHash<QString, QString> refExactColMap = exactTableColMaps.value(rawRefTable);
                         const QHash<QString, QString> refColMap = tableColMaps.value(refKey);
                         for (QString &rc : tobj.referenceColumns) {
-                            const QString rck = keyFor(rc);
-                            rc = refColMap.contains(rck)
-                                     ? refColMap.value(rck)
-                                     : transformIdentifierCase(rc, casePolicy, target.driver);
+                            if (hasExactRef && refExactColMap.contains(rc)) {
+                                rc = refExactColMap.value(rc);
+                            } else {
+                                const QString rck = keyFor(rc);
+                                rc = refColMap.contains(rck)
+                                         ? refColMap.value(rck)
+                                         : transformIdentifierCase(rc, casePolicy, target.driver);
+                            }
                         }
                         tobj.referenceTable = nextRefTable;
                     }
@@ -2216,7 +2205,11 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
 
             if (!tp.targetDefinition.columns.isEmpty()) {
                 try {
-                    tp.createTableDdl = createTableSql(scopedDst, tp.targetDefinition);
+                    TableDefinition createDef = tp.targetDefinition;
+                    if (createDef.primaryKeySystemGenerated ||
+                        isSystemGeneratedConstraintName(target.driver, createDef.primaryKeyName))
+                        createDef.primaryKeyName.clear();
+                    tp.createTableDdl = createTableSql(scopedDst, createDef);
                 } catch (const std::exception &) {
                 }
 
@@ -2259,7 +2252,7 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
         } else if (!obj.manuallyEdited) {
             rewriteNonTableObjectWithPolicy(source, target, effTargetSchema, objQuals, casePolicy,
                                             caseSensitiveMatching, objectTargetNameMap,
-                                            globalColumnTargetNameMap, obj);
+                                            globalColumnTargetNameMap, knownObjects, obj);
         }
     }
 }
@@ -3344,13 +3337,9 @@ TableSplitDdl buildSplitTableDdl(const ConnectionProfile &target, const TableDef
             for (const auto &p : pkPairs)
                 pkCols.append(p.second);
             const QString qualTable = tableQualifiedName(target, workDef.node);
-            const QString pkName = !workDef.primaryKeyName.trimmed().isEmpty()
-                                       ? workDef.primaryKeyName.trimmed()
-                                       : QStringLiteral("pk_%1").arg(workDef.node.object);
-            split.primaryKeySql = QStringLiteral("ALTER TABLE %1 ADD CONSTRAINT %2 PRIMARY KEY (%3)")
-                                      .arg(qualTable,
-                                           quoteIdentifier(pkName, k),
-                                           formatIdentifierList(pkCols, k));
+            split.primaryKeySql = formatAddPrimaryKeySql(k, qualTable, workDef.primaryKeyName,
+                                                         workDef.primaryKeySystemGenerated,
+                                                         workDef.node.object, pkCols);
         }
     }
 
@@ -3392,14 +3381,18 @@ TableSplitDdl buildSplitTableDdl(const ConnectionProfile &target, const TableDef
                 obj.expression = formatIdentifierList(obj.columns, k);
             }
             QStringList stmts;
-            try {
-                TableDefinition singleDef = existingStub;
-                singleDef.objects = {obj};
-                stmts = tableObjectCreates(target, existingStub, singleDef);
-            } catch (const std::exception &) {
+            if (obj.systemGenerated || isSystemGeneratedConstraintName(k, obj.name)) {
                 const QString fb = fallbackSplitObjectSql(target, workDef, obj);
-                if (!fb.isEmpty())
-                    stmts.append(fb);
+                if (!fb.isEmpty()) stmts.append(fb);
+            } else {
+                try {
+                    TableDefinition singleDef = existingStub;
+                    singleDef.objects = {obj};
+                    stmts = tableObjectCreates(target, existingStub, singleDef);
+                } catch (const std::exception &) {
+                    const QString fb = fallbackSplitObjectSql(target, workDef, obj);
+                    if (!fb.isEmpty()) stmts.append(fb);
+                }
             }
             for (const QString &s : stmts) {
                 if (s.trimmed().isEmpty())
@@ -3500,18 +3493,22 @@ void populateTableSubObjects(const ConnectionProfile &source,
             normObj.expression = formatIdentifierList(normObj.columns, prof.driver);
         }
         QStringList stmts;
-        try {
-            TableDefinition singleDef = stub;
-            singleDef.objects = {normObj};
-            stmts = tableObjectCreates(prof, stub, singleDef);
-        } catch (const std::exception &error) {
-            if (renderIssue)
-                *renderIssue = QString::fromUtf8(error.what());
-        }
-        if (stmts.isEmpty() && (normObj.kind != TableObjectKind::Index || normObj.constraint)) {
+        if ((normObj.kind != TableObjectKind::Index || normObj.constraint) &&
+            (normObj.systemGenerated || isSystemGeneratedConstraintName(prof.driver, normObj.name))) {
             const QString fb = fallbackSplitObjectSql(prof, fullDef, normObj);
-            if (!fb.trimmed().isEmpty())
-                stmts.append(fb.trimmed());
+            if (!fb.trimmed().isEmpty()) stmts.append(fb.trimmed());
+        } else {
+            try {
+                TableDefinition singleDef = stub;
+                singleDef.objects = {normObj};
+                stmts = tableObjectCreates(prof, stub, singleDef);
+            } catch (const std::exception &error) {
+                if (renderIssue) *renderIssue = QString::fromUtf8(error.what());
+            }
+            if (stmts.isEmpty() && (normObj.kind != TableObjectKind::Index || normObj.constraint)) {
+                const QString fb = fallbackSplitObjectSql(prof, fullDef, normObj);
+                if (!fb.trimmed().isEmpty()) stmts.append(fb.trimmed());
+            }
         }
         return stmts.join(QStringLiteral(";\n")).trimmed();
     };
@@ -4550,6 +4547,8 @@ QString exportFailedObjectsSql(const MigrationTaskPlan &plan, const QVector<Migr
     header << quesail::trText(QStringLiteral("-- 目标库类型与版本: %1")).arg(dstDesc);
     header << QStringLiteral("-- ======================================================================");
     blocks.append(header.join(QLatin1Char('\n')));
+    if (const QString ctxSql = buildExportSessionContextSql(context.targetDriver, plan.targetSchema, plan.targetDatabase); !ctxSql.isEmpty())
+        blocks.append(ctxSql + QLatin1Char(';'));
 
     for (int i = 0; i < entries.size(); ++i) {
         const auto &item = entries[i];

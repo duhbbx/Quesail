@@ -438,6 +438,149 @@ QString formatDbTypeAndVersion(DatabaseKind kind, const QString &version) {
                          : QStringLiteral("%1 %2").arg(name, ver);
 }
 
+bool isEngineReservedConstraintName(DatabaseKind kind, const QString &name) {
+    return isSystemGeneratedConstraintName(kind, name);
+}
+
+QString formatAddPrimaryKeySql(DatabaseKind kind, const QString &qualTable, const QString &rawPkName,
+                               bool pkSystemGenerated, const QString &tableObjectName, const QStringList &pkCols) {
+    if (pkSystemGenerated || isSystemGeneratedConstraintName(kind, rawPkName)) {
+        return QStringLiteral("ALTER TABLE %1 ADD PRIMARY KEY (%2)")
+            .arg(qualTable, formatIdentifierList(pkCols, kind));
+    }
+    const QString pkName = !rawPkName.trimmed().isEmpty()
+                               ? rawPkName.trimmed()
+                               : QStringLiteral("pk_%1").arg(tableObjectName);
+    return QStringLiteral("ALTER TABLE %1 ADD CONSTRAINT %2 PRIMARY KEY (%3)")
+        .arg(qualTable, quoteIdentifier(pkName, kind), formatIdentifierList(pkCols, kind));
+}
+
+QString formatSplitConstraintFallbackSql(const ConnectionProfile &target, const TableDefinition &def,
+                                         const TableObject &obj) {
+    const K k = target.driver;
+    const QString qualTable = tableQualifiedName(target, def.node);
+    const bool omitName = obj.systemGenerated || obj.name.trimmed().isEmpty() ||
+                          isSystemGeneratedConstraintName(k, obj.name);
+    const QString constraintClause = omitName
+                                         ? QString{}
+                                         : (QStringLiteral("CONSTRAINT ") +
+                                            quoteIdentifier(obj.name.trimmed(), k) + QLatin1Char(' '));
+    if (obj.kind == TableObjectKind::Check) {
+        if (obj.expression.trimmed().isEmpty())
+            return {};
+        return QStringLiteral("ALTER TABLE %1 ADD %2CHECK (%3)")
+            .arg(qualTable, constraintClause, obj.expression.trimmed());
+    }
+    if (obj.kind == TableObjectKind::Index && obj.constraint) {
+        const QString cols = !obj.expression.trimmed().isEmpty()
+                                 ? obj.expression.trimmed()
+                                 : formatIdentifierList(obj.columns, k);
+        if (cols.isEmpty())
+            return {};
+        return QStringLiteral("ALTER TABLE %1 ADD %2UNIQUE (%3)")
+            .arg(qualTable, constraintClause, cols);
+    }
+    if (obj.kind == TableObjectKind::ForeignKey) {
+        if (obj.columns.isEmpty() || obj.referenceTable.isEmpty() || obj.referenceColumns.isEmpty())
+            return {};
+        CatalogNode refNode;
+        refNode.kind = QStringLiteral("table");
+        refNode.object = refNode.name = obj.referenceTable;
+        if (isMySqlFamily(k)) {
+            refNode.database = obj.referenceSchema.isEmpty()
+                                   ? (obj.referenceDatabase.isEmpty() ? def.node.database : obj.referenceDatabase)
+                                   : obj.referenceSchema;
+        } else if (!isSqliteFamily(k)) {
+            refNode.schema = obj.referenceSchema.isEmpty() ? def.node.schema : obj.referenceSchema;
+        }
+        QString sql = QStringLiteral("ALTER TABLE %1 ADD %2FOREIGN KEY (%3) REFERENCES %4 (%5)")
+                          .arg(qualTable, constraintClause,
+                               formatIdentifierList(obj.columns, k),
+                               tableQualifiedName(target, refNode),
+                               formatIdentifierList(obj.referenceColumns, k));
+        const QString del = obj.onDelete.trimmed().toUpper();
+        const QString upd = obj.onUpdate.trimmed().toUpper();
+        if (!del.isEmpty() && del != QLatin1String("NO ACTION"))
+            sql += QStringLiteral(" ON DELETE ") + del;
+        if (!upd.isEmpty() && upd != QLatin1String("NO ACTION") && !isOracleFamily(k))
+            sql += QStringLiteral(" ON UPDATE ") + upd;
+        return sql;
+    }
+    return {};
+}
+
+QString qualifyUnqualifiedCreateObjectHeader(const QString &ddl, MigrationObjectKind kind,
+                                             const QString &targetSchema, DatabaseKind targetKind) {
+    const QString trimmedSchema = targetSchema.trimmed();
+    if (ddl.trimmed().isEmpty() || trimmedSchema.isEmpty() || isSqliteFamily(targetKind))
+        return ddl;
+
+    QString kindPattern;
+    switch (kind) {
+    case MigrationObjectKind::View: kindPattern = QStringLiteral("VIEW"); break;
+    case MigrationObjectKind::MaterializedView: kindPattern = QStringLiteral("MATERIALIZED\\s+VIEW"); break;
+    case MigrationObjectKind::Trigger: kindPattern = QStringLiteral("TRIGGER"); break;
+    case MigrationObjectKind::Function: kindPattern = QStringLiteral("FUNCTION"); break;
+    case MigrationObjectKind::Procedure: kindPattern = QStringLiteral("PROCEDURE"); break;
+    case MigrationObjectKind::Package: kindPattern = QStringLiteral("PACKAGE(?:\\s+BODY)?"); break;
+    case MigrationObjectKind::Sequence: kindPattern = QStringLiteral("SEQUENCE"); break;
+    case MigrationObjectKind::Type: kindPattern = QStringLiteral("TYPE(?:\\s+BODY)?"); break;
+    default:
+        return ddl;
+    }
+
+    // Skip leading whitespace and SQL comments (-- line, /* block */) to reach the first keyword.
+    const int n = ddl.size();
+    int stmtStart = 0;
+    while (stmtStart < n) {
+        while (stmtStart < n && ddl.at(stmtStart).isSpace())
+            ++stmtStart;
+        if (stmtStart + 1 < n && ddl.at(stmtStart) == QLatin1Char('-') &&
+            ddl.at(stmtStart + 1) == QLatin1Char('-')) {
+            const int nl = ddl.indexOf(QLatin1Char('\n'), stmtStart + 2);
+            stmtStart = (nl < 0) ? n : (nl + 1);
+            continue;
+        }
+        if (stmtStart + 1 < n && ddl.at(stmtStart) == QLatin1Char('/') &&
+            ddl.at(stmtStart + 1) == QLatin1Char('*')) {
+            const int close = ddl.indexOf(QLatin1String("*/"), stmtStart + 2);
+            if (close < 0)
+                return ddl;
+            stmtStart = close + 2;
+            continue;
+        }
+        break;
+    }
+    if (stmtStart >= n)
+        return ddl;
+
+    const QRegularExpression hdrRx(
+        QStringLiteral("CREATE\\s+(?:OR\\s+(?:REPLACE|ALTER)\\s+)?(?:(?:NO\\s+)?FORCE\\s+)?"
+                       "(?:(?:NON)?EDITIONABLE\\s+)?(?:(?:GLOBAL\\s+|LOCAL\\s+)?TEMP(?:ORARY)?\\s+)?") +
+            kindPattern + QStringLiteral("\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto m = hdrRx.match(ddl, stmtStart, QRegularExpression::NormalMatch,
+                               QRegularExpression::AnchorAtOffsetMatchOption);
+    if (!m.hasMatch())
+        return ddl;
+
+    const int nameStart = static_cast<int>(m.capturedEnd());
+    int nameEnd = nameStart;
+    SqlIdentToken tok;
+    if (!parseSqlIdentAt(ddl, nameStart, nameEnd, tok))
+        return ddl;
+
+    int after = nameEnd;
+    while (after < n && ddl.at(after).isSpace())
+        ++after;
+    if (after < n && ddl.at(after) == QLatin1Char('.'))
+        return ddl;
+
+    QString out = ddl;
+    out.insert(nameStart, quoteIdentifier(trimmedSchema, targetKind) + QLatin1Char('.'));
+    return out;
+}
+
 } // namespace migration_detail
 
 using namespace quesail::migration_detail;
@@ -519,6 +662,12 @@ QString extractMigrationErrorCode(const QString &rawError) {
     if (const auto m = dmBracketRx.match(rawError); m.hasMatch())
         return m.captured(1);
 
+    static const QRegularExpression dmLabeledRx(
+        QStringLiteral("(?:DM|错误码|error\\s*code)\\s*[:=\\[]?\\s*(-\\d{4,5})"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (const auto m = dmLabeledRx.match(rawError); m.hasMatch())
+        return m.captured(1);
+
     static const QRegularExpression codeParenRx(QStringLiteral("\\(code\\s+(\\d+)\\)"),
                                                 QRegularExpression::CaseInsensitiveOption);
     if (const auto m = codeParenRx.match(rawError); m.hasMatch())
@@ -533,6 +682,7 @@ MigrationErrorCategory classifyMigrationError(const QString &rawError) {
 
     // Unique / Primary Key Conflict
     if (code == QLatin1String("23505") || code == QLatin1String("ORA-00001") ||
+        code == QLatin1String("-6602") || code == QLatin1String("-6603") ||
         code == QLatin1String("1062") || code == QLatin1String("1586") ||
         code == QLatin1String("2627") || code == QLatin1String("2601") ||
         code.startsWith(QLatin1String("SQLITE_CONSTRAINT_UNIQUE")) ||
@@ -548,6 +698,7 @@ MigrationErrorCategory classifyMigrationError(const QString &rawError) {
 
     // Timeout / Lock wait
     if (code == QLatin1String("57014") || code == QLatin1String("55P03") || code == QLatin1String("40P01") ||
+        code == QLatin1String("-6407") || code == QLatin1String("-6408") || code == QLatin1String("-6102") ||
         code == QLatin1String("1205") || code == QLatin1String("1213") ||
         code == QLatin1String("ORA-01013") || code == QLatin1String("ORA-00054") || code == QLatin1String("ORA-00060") ||
         code == QLatin1String("SQLITE_BUSY") || code == QLatin1String("SQLITE_LOCKED") || code == QLatin1String("1222") ||
@@ -561,6 +712,7 @@ MigrationErrorCategory classifyMigrationError(const QString &rawError) {
 
     // Permission
     if (code == QLatin1String("42501") || code == QLatin1String("1044") || code == QLatin1String("1045") ||
+        code == QLatin1String("-5504") || code == QLatin1String("-5510") ||
         code == QLatin1String("1142") || code == QLatin1String("1143") || code == QLatin1String("1227") ||
         code == QLatin1String("ORA-01031") || code == QLatin1String("ORA-01950") ||
         code == QLatin1String("229") || code == QLatin1String("230") || code == QLatin1String("262") ||
@@ -577,6 +729,9 @@ MigrationErrorCategory classifyMigrationError(const QString &rawError) {
 
     // Missing Dependency
     if (code == QLatin1String("42P01") || code == QLatin1String("42704") || code == QLatin1String("42883") ||
+        code == QLatin1String("-2103") || code == QLatin1String("-2106") || code == QLatin1String("-2107") ||
+        code == QLatin1String("-2108") || code == QLatin1String("-2111") || code == QLatin1String("-2116") ||
+        code == QLatin1String("-6606") || code == QLatin1String("-6607") ||
         code == QLatin1String("3F000") || code == QLatin1String("1146") || code == QLatin1String("1305") ||
         code == QLatin1String("ORA-00942") || code == QLatin1String("ORA-02289") || code == QLatin1String("ORA-04043") ||
         code == QLatin1String("208") || code == QLatin1String("2812") || code == QLatin1String("3701") ||
@@ -587,6 +742,11 @@ MigrationErrorCategory classifyMigrationError(const QString &rawError) {
         lower.contains(QStringLiteral("table or view does not exist")) ||
         lower.contains(QStringLiteral("undefined table")) || lower.contains(QStringLiteral("invalid object name")) ||
         lower.contains(QStringLiteral("foreign key constraint")) || lower.contains(QStringLiteral("referenced table")) ||
+        lower.contains(QStringLiteral("无效的表或视图名")) || lower.contains(QStringLiteral("无效的列名")) ||
+        lower.contains(QStringLiteral("无效的模式名")) ||
+        lower.contains(QStringLiteral("invalid table or view name")) ||
+        lower.contains(QStringLiteral("invalid column name")) ||
+        lower.contains(QStringLiteral("invalid schema name")) ||
         lower.contains(QStringLiteral("不存在"))) {
         return MigrationErrorCategory::MissingDependency;
     }
@@ -595,6 +755,7 @@ MigrationErrorCategory classifyMigrationError(const QString &rawError) {
     if (code == QLatin1String("22021") || code == QLatin1String("22P05") || code == QLatin1String("1366") ||
         code == QLatin1String("1267") || code == QLatin1String("1273") || code == QLatin1String("1115") ||
         code == QLatin1String("ORA-01401") || code == QLatin1String("ORA-12899") || code == QLatin1String("ORA-29275") ||
+        code == QLatin1String("-6169") || code == QLatin1String("-6170") ||
         code == QLatin1String("3850") ||
         lower.contains(QStringLiteral("charset")) || lower.contains(QStringLiteral("character set")) ||
         lower.contains(QStringLiteral("incorrect string value")) ||
@@ -610,6 +771,8 @@ MigrationErrorCategory classifyMigrationError(const QString &rawError) {
     if (code == QLatin1String("42804") || code == QLatin1String("22P02") || code == QLatin1String("22001") ||
         code == QLatin1String("22003") || code == QLatin1String("22007") || code == QLatin1String("22008") ||
         code == QLatin1String("42703") || code == QLatin1String("1264") || code == QLatin1String("1265") ||
+        code == QLatin1String("-6108") || code == QLatin1String("-6111") ||
+        code == QLatin1String("-6116") || code == QLatin1String("-6120") ||
         code == QLatin1String("1292") || code == QLatin1String("1406") ||
         code == QLatin1String("ORA-01438") || code == QLatin1String("ORA-01722") ||
         code == QLatin1String("ORA-01843") || code == QLatin1String("ORA-01861") || code == QLatin1String("ORA-00902") ||
@@ -627,6 +790,8 @@ MigrationErrorCategory classifyMigrationError(const QString &rawError) {
 
     // Syntax
     if (code == QLatin1String("42601") || code == QLatin1String("1064") ||
+        code == QLatin1String("-2007") || code == QLatin1String("-2124") ||
+        code == QLatin1String("-2128") || code == QLatin1String("-2206") ||
         code == QLatin1String("ORA-00900") || code == QLatin1String("ORA-00904") ||
         code == QLatin1String("ORA-00905") || code == QLatin1String("ORA-00907") ||
         code == QLatin1String("ORA-00933") || code == QLatin1String("ORA-00936") ||
@@ -638,6 +803,8 @@ MigrationErrorCategory classifyMigrationError(const QString &rawError) {
         lower.contains(QStringLiteral("command not properly ended")) ||
         lower.contains(QStringLiteral("unrecognized token")) || lower.contains(QStringLiteral("语法错误")) ||
         lower.contains(QStringLiteral("语法分析出错")) ||
+        lower.contains(QStringLiteral("无效的约束名")) ||
+        lower.contains(QStringLiteral("invalid constraint name")) ||
         lower.contains(QStringLiteral("无法解析的成员访问表达式")) ||
         lower.contains(QStringLiteral("default约束表达式无效"))) {
         return MigrationErrorCategory::Syntax;
@@ -831,7 +998,11 @@ MigrationTaskPlan planMigrationTask(const ConnectionProfile &source, const QStri
             TableDefinition targetDefForDdl = tp.targetDefinition;
             if (!targetDefForDdl.columns.isEmpty()) {
                 try {
-                    tp.createTableDdl = createTableSql(scopedDst, targetDefForDdl);
+                    TableDefinition createDef = targetDefForDdl;
+                    if (createDef.primaryKeySystemGenerated ||
+                        isSystemGeneratedConstraintName(target.driver, createDef.primaryKeyName))
+                        createDef.primaryKeyName.clear();
+                    tp.createTableDdl = createTableSql(scopedDst, createDef);
                 } catch (const std::exception &) {
                 }
             }
@@ -939,6 +1110,8 @@ MigrationTaskPlan planMigrationTask(const ConnectionProfile &source, const QStri
                 obj.convertedDdl = rewriteSchemaAndDatabaseReferences(
                     obj.convertedDdl, nonTblSrcQuals, plan.targetSchema,
                     source.driver, target.driver, plan.caseSensitiveMatching);
+                obj.convertedDdl = qualifyUnqualifiedCreateObjectHeader(
+                    obj.convertedDdl, objKind, plan.targetSchema, target.driver);
                 if (objectConflict == ObjectConflictPolicy::Rename) {
                     obj.convertedDdl = rewriteObjectNameInDdl(
                         obj.convertedDdl, objKind, obj.name, obj.targetName, target.driver);

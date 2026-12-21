@@ -5,8 +5,11 @@
 #include "quesail/database.hpp"
 #include "quesail/migration_engine.hpp"
 #include "quesail/migration_ir.hpp"
+#include "quesail/query_context.hpp"
 #include "quesail/schema_compare.hpp"
+#include "quesail/source_design.hpp"
 #include "quesail/table_design.hpp"
+#include "../src/core/migration_engine_internal.hpp"
 
 #include <QPlainTextEdit>
 #include <QToolButton>
@@ -661,6 +664,432 @@ private slots:
         QVERIFY(!dcCopyRb->isEnabled());
         QVERIFY(!dcExportRb->isEnabled());
         QVERIFY(!dcReport->isEnabled());
+    }
+
+    void damengSameEngineMigrationFixes() {
+        quesail::ConnectionProfile dmSrc;
+        dmSrc.driver = quesail::DatabaseKind::Dameng;
+        dmSrc.database = QStringLiteral("SYSDBA");
+        quesail::ConnectionProfile dmDst = dmSrc;
+
+        // 1. Root Cause 1: Dameng system-generated CONS134218xxx constraint names must be omitted
+        //    on PK, CHECK, FK, and UNIQUE, while user-named constraints keep their explicit name.
+        auto makeTablePlan = [&](const QString &name, const QStringList &colNames,
+                                 const QString &pkName = {},
+                                 const QVector<quesail::TableObject> &objs = {}) {
+            quesail::MigrationObjectPlan p;
+            p.kind = quesail::MigrationObjectKind::Table;
+            p.schema = QStringLiteral("testaaa");
+            p.name = name;
+            p.targetName = name;
+            p.objectKey = QStringLiteral("table:testaaa:") + name;
+            p.selected = true;
+            p.tablePlan.sourceTable.kind = QStringLiteral("table");
+            p.tablePlan.sourceTable.schema = QStringLiteral("testaaa");
+            p.tablePlan.sourceTable.name = p.tablePlan.sourceTable.object = name;
+            p.tablePlan.targetTable = p.tablePlan.sourceTable;
+            p.tablePlan.targetTable.schema = QStringLiteral("testaaa_migrated");
+            p.tablePlan.targetDefinition.node = p.tablePlan.targetTable;
+            p.tablePlan.targetDefinition.primaryKeyName = pkName;
+            for (int i = 0; i < colNames.size(); ++i) {
+                quesail::TableColumn c;
+                c.name = c.originalName = colNames[i];
+                c.type = (i == 0) ? QStringLiteral("NUMBER(10,0)") : QStringLiteral("VARCHAR2(30)");
+                c.nullable = (i != 0);
+                c.primaryKey = (i == 0) ? 1 : 0;
+                p.tablePlan.targetDefinition.columns.push_back(c);
+
+                quesail::ColumnTypeMapping cm;
+                cm.columnName = cm.targetColumnName = colNames[i];
+                cm.sourceType = cm.targetType = c.type;
+                cm.nullable = c.nullable;
+                cm.primaryKey = c.primaryKey;
+                p.tablePlan.columnMappings.push_back(cm);
+            }
+            p.tablePlan.targetDefinition.objects = objs;
+            return p;
+        };
+
+        quesail::TableObject sysCheck;
+        sysCheck.kind = quesail::TableObjectKind::Check;
+        sysCheck.name = sysCheck.originalName = QStringLiteral("CONS134218985");
+        sysCheck.expression = QStringLiteral("SALARY > 0");
+
+        quesail::TableObject sysFk;
+        sysFk.kind = quesail::TableObjectKind::ForeignKey;
+        sysFk.name = sysFk.originalName = QStringLiteral("CONS134218984");
+        sysFk.columns = {QStringLiteral("DEPT_ID")};
+        sysFk.referenceSchema = QStringLiteral("testaaa");
+        sysFk.referenceTable = QStringLiteral("DEPT");
+        sysFk.referenceColumns = {QStringLiteral("DEPT_ID")};
+
+        quesail::TableObject sysUnique;
+        sysUnique.kind = quesail::TableObjectKind::Index;
+        sysUnique.unique = true;
+        sysUnique.constraint = true;
+        sysUnique.name = sysUnique.originalName = QStringLiteral("CONS134218990");
+        sysUnique.columns = {QStringLiteral("NAME")};
+
+        quesail::TableObject namedFk;
+        namedFk.kind = quesail::TableObjectKind::ForeignKey;
+        namedFk.name = namedFk.originalName = QStringLiteral("FK_ORDERS_CUSTOMERS");
+        namedFk.columns = {QStringLiteral("CUSTOMER_ID")};
+        namedFk.referenceSchema = QStringLiteral("testaaa");
+        namedFk.referenceTable = QStringLiteral("CUSTOMERS");
+        namedFk.referenceColumns = {QStringLiteral("CUSTOMER_ID")};
+
+        quesail::TableDefinition aaaDef = makeTablePlan(
+            QStringLiteral("AAA"), {QStringLiteral("ID"), QStringLiteral("NAME"), QStringLiteral("DEPT_ID"), QStringLiteral("SALARY")},
+            QStringLiteral("CONS134218976"), {sysCheck, sysFk, sysUnique, namedFk}).tablePlan.targetDefinition;
+        aaaDef.columns[3].name = aaaDef.columns[3].originalName = QStringLiteral("SALARY");
+        const quesail::TableSplitDdl split = quesail::buildSplitTableDdl(dmDst, aaaDef);
+        QCOMPARE(split.primaryKeySql,
+                 QStringLiteral("ALTER TABLE \"testaaa_migrated\".\"AAA\" ADD PRIMARY KEY (\"ID\")"));
+        QVERIFY(!split.primaryKeySql.contains(QStringLiteral("CONS134218976")));
+        QVERIFY(!split.constraintSqls.isEmpty());
+        bool sawCheck = false;
+        bool sawUnique = false;
+        for (const QString &sql : split.constraintSqls) {
+            QVERIFY(!sql.contains(QStringLiteral("CONS134218985")));
+            QVERIFY(!sql.contains(QStringLiteral("CONS134218990")));
+            if (sql.contains(QStringLiteral("ADD CHECK")))
+                sawCheck = true;
+            if (sql.contains(QStringLiteral("ADD UNIQUE")))
+                sawUnique = true;
+        }
+        QVERIFY(sawCheck);
+        QVERIFY(sawUnique);
+        QVERIFY(split.foreignKeySqls.size() >= 2);
+        bool sawSysFk = false;
+        bool sawNamedFk = false;
+        for (const QString &sql : split.foreignKeySqls) {
+            if (sql.contains(QStringLiteral("CONS134218984")))
+                QFAIL("Dameng system-generated FK constraint name CONS134218984 must be omitted");
+            if (sql.contains(QStringLiteral("ADD FOREIGN KEY")))
+                sawSysFk = true;
+            if (sql.contains(QStringLiteral("ADD CONSTRAINT \"FK_ORDERS_CUSTOMERS\" FOREIGN KEY")))
+                sawNamedFk = true;
+        }
+        QVERIFY(sawSysFk);
+        QVERIFY(sawNamedFk);
+
+        // 2. Root Cause 2: Case-sensitive sibling tables (ORDERS/orders & CUSTOMERS/customers)
+        //    must keep exact FK column/table casing even when caseSensitiveMatching = false.
+        quesail::TableObject upperFk;
+        upperFk.kind = quesail::TableObjectKind::ForeignKey;
+        upperFk.name = upperFk.originalName = QStringLiteral("FK_ORDERS_CUSTOMERS");
+        upperFk.columns = {QStringLiteral("CUSTOMER_ID")};
+        upperFk.referenceSchema = QStringLiteral("testaaa");
+        upperFk.referenceTable = QStringLiteral("CUSTOMERS");
+        upperFk.referenceColumns = {QStringLiteral("CUSTOMER_ID")};
+
+        quesail::TableObject lowerFk;
+        lowerFk.kind = quesail::TableObjectKind::ForeignKey;
+        lowerFk.name = lowerFk.originalName = QStringLiteral("fk_orders_customers");
+        lowerFk.columns = {QStringLiteral("customer_id")};
+        lowerFk.referenceSchema = QStringLiteral("testaaa");
+        lowerFk.referenceTable = QStringLiteral("customers");
+        lowerFk.referenceColumns = {QStringLiteral("customer_id")};
+
+        quesail::MigrationTaskPlan plan;
+        plan.sourceSchemas = {QStringLiteral("testaaa")};
+        plan.targetSchema = QStringLiteral("testaaa_migrated");
+        plan.objects.push_back(makeTablePlan(QStringLiteral("CUSTOMERS"), {QStringLiteral("CUSTOMER_ID")}, QStringLiteral("CONS134218970")));
+        plan.objects.push_back(makeTablePlan(QStringLiteral("customers"), {QStringLiteral("customer_id")}, QStringLiteral("CONS134218971")));
+        plan.objects.push_back(makeTablePlan(QStringLiteral("ORDERS"), {QStringLiteral("ORDER_ID"), QStringLiteral("CUSTOMER_ID")}, QStringLiteral("CONS134218972"), {upperFk}));
+        plan.objects.push_back(makeTablePlan(QStringLiteral("orders"), {QStringLiteral("order_id"), QStringLiteral("customer_id")}, QStringLiteral("CONS134218973"), {lowerFk}));
+
+        // 3. Root Cause 3 & 4: Unqualified view/trigger headers must get target schema qualifier,
+        //    leading comments must not cause duplicate CREATE OR REPLACE, and already-qualified headers
+        //    must rewrite cleanly without double-qualification.
+        auto makeNonTable = [](quesail::MigrationObjectKind kind, const QString &name, const QString &ddl) {
+            quesail::MigrationObjectPlan p;
+            p.kind = kind;
+            p.schema = QStringLiteral("testaaa");
+            p.name = name;
+            p.targetName = name;
+            p.objectKey = QStringLiteral("obj:testaaa:") + name;
+            p.sourceDdl = ddl;
+            p.convertedDdl = ddl;
+            p.selected = true;
+            return p;
+        };
+
+        const QString unqualView = QStringLiteral("CREATE OR REPLACE  VIEW object_name AS\nSELECT  ID, NAME, AGE\nFROM AAA");
+        const QString commentView = QStringLiteral(
+            "-- ------------------------------------------------------------\n"
+            "-- 12. 视图\n"
+            "-- ------------------------------------------------------------\n"
+            "CREATE OR REPLACE VIEW v_test_emp_dept AS\n"
+            "SELECT * FROM t_test_emp");
+        const QString commentTrigger = QStringLiteral(
+            "-- ------------------------------------------------------------\n"
+            "-- 6. 触发器\n"
+            "-- ------------------------------------------------------------\n"
+            "CREATE OR REPLACE TRIGGER TRG_SALARY_AUDIT\n"
+            "AFTER UPDATE OF salary ON employees\n"
+            "FOR EACH ROW\n"
+            "BEGIN NULL; END;");
+        const QString qualView = QStringLiteral("CREATE OR REPLACE VIEW \"testaaa\".\"ALREADY_QUAL\" AS SELECT 1");
+
+        plan.objects.push_back(makeNonTable(quesail::MigrationObjectKind::View, QStringLiteral("OBJECT_NAME"), unqualView));
+        plan.objects.push_back(makeNonTable(quesail::MigrationObjectKind::View, QStringLiteral("V_TEST_EMP_DEPT"), commentView));
+        plan.objects.push_back(makeNonTable(quesail::MigrationObjectKind::Trigger, QStringLiteral("TRG_SALARY_AUDIT"), commentTrigger));
+        plan.objects.push_back(makeNonTable(quesail::MigrationObjectKind::View, QStringLiteral("ALREADY_QUAL"), qualView));
+
+        quesail::applyIdentifierCaseAndSchemaPolicy(
+            dmSrc, dmDst, plan, quesail::IdentifierCasePolicy::Preserve, false);
+
+        const auto findObj = [&](const QString &name) -> const quesail::MigrationObjectPlan * {
+            for (const auto &o : plan.objects) {
+                if (o.name == name)
+                    return &o;
+            }
+            return nullptr;
+        };
+
+        const auto *upperOrders = findObj(QStringLiteral("ORDERS"));
+        const auto *lowerOrders = findObj(QStringLiteral("orders"));
+        QVERIFY(upperOrders != nullptr && lowerOrders != nullptr);
+        QVERIFY(!upperOrders->subObjects.isEmpty());
+        QVERIFY(!lowerOrders->subObjects.isEmpty());
+        QVERIFY2(upperOrders->subObjects.first().convertedDdl.contains(
+                     QStringLiteral("FOREIGN KEY (\"CUSTOMER_ID\") REFERENCES \"testaaa_migrated\".\"CUSTOMERS\" (\"CUSTOMER_ID\")")),
+                 qPrintable(upperOrders->subObjects.first().convertedDdl));
+        QVERIFY2(lowerOrders->subObjects.first().convertedDdl.contains(
+                     QStringLiteral("FOREIGN KEY (\"customer_id\") REFERENCES \"testaaa_migrated\".\"customers\" (\"customer_id\")")),
+                 qPrintable(lowerOrders->subObjects.first().convertedDdl));
+
+        const auto *objNameView = findObj(QStringLiteral("OBJECT_NAME"));
+        const auto *cmtView = findObj(QStringLiteral("V_TEST_EMP_DEPT"));
+        const auto *cmtTrig = findObj(QStringLiteral("TRG_SALARY_AUDIT"));
+        const auto *alreadyQual = findObj(QStringLiteral("ALREADY_QUAL"));
+        QVERIFY(objNameView && cmtView && cmtTrig && alreadyQual);
+        QVERIFY2(objNameView->convertedDdl.contains(QStringLiteral("VIEW \"testaaa_migrated\".object_name AS")),
+                 qPrintable(objNameView->convertedDdl));
+        QVERIFY2(cmtView->convertedDdl.startsWith(QStringLiteral("-- ")),
+                 qPrintable(cmtView->convertedDdl));
+        QVERIFY2(cmtView->convertedDdl.contains(QStringLiteral("VIEW \"testaaa_migrated\".v_test_emp_dept AS")),
+                 qPrintable(cmtView->convertedDdl));
+        QCOMPARE(cmtView->convertedDdl.count(QStringLiteral("CREATE OR REPLACE"), Qt::CaseInsensitive), 1);
+        QVERIFY2(cmtTrig->convertedDdl.startsWith(QStringLiteral("-- ")),
+                 qPrintable(cmtTrig->convertedDdl));
+        QVERIFY2(cmtTrig->convertedDdl.contains(QStringLiteral("TRIGGER \"testaaa_migrated\".TRG_SALARY_AUDIT")),
+                 qPrintable(cmtTrig->convertedDdl));
+        QCOMPARE(cmtTrig->convertedDdl.count(QStringLiteral("CREATE OR REPLACE"), Qt::CaseInsensitive), 1);
+        QVERIFY2(alreadyQual->convertedDdl.contains(QStringLiteral("\"testaaa_migrated\".\"ALREADY_QUAL\"")),
+                 qPrintable(alreadyQual->convertedDdl));
+        QVERIFY(!alreadyQual->convertedDdl.contains(QStringLiteral("\"testaaa_migrated\".\"testaaa_migrated\"")));
+
+        const QString prefixedView = quesail::ensureCreateDdlPrefix(
+            commentView, QStringLiteral("CREATE OR REPLACE VIEW \"testaaa_migrated\".\"V_TEST_EMP_DEPT\" AS\n"));
+        const QString prefixedTrig = quesail::ensureCreateDdlPrefix(commentTrigger);
+        QCOMPARE(prefixedView.count(QStringLiteral("CREATE OR REPLACE"), Qt::CaseInsensitive), 1);
+        QCOMPARE(prefixedTrig.count(QStringLiteral("CREATE OR REPLACE"), Qt::CaseInsensitive), 1);
+
+        // 4. Dameng error classification (text fallback)
+        QCOMPARE(quesail::classifyMigrationError(QStringLiteral("第3 行附近出现错误:\n无效的表或视图名[AAA]")),
+                 quesail::MigrationErrorCategory::MissingDependency);
+        QCOMPARE(quesail::classifyMigrationError(QStringLiteral("第1 行附近出现错误:\n无效的约束名[CONS134218976]")),
+                 quesail::MigrationErrorCategory::Syntax);
+    }
+
+    void migrationArchitecturalPillars() {
+        using K = quesail::DatabaseKind;
+
+        // Pillar 1: cross-engine systemGenerated constraint detection + JSON round-trip + DDL omission
+        QVERIFY(quesail::isSystemGeneratedConstraintName(K::Dameng, QStringLiteral("CONS134218976")));
+        QVERIFY(!quesail::isSystemGeneratedConstraintName(K::Dameng, QStringLiteral("CONS123")));
+        QVERIFY(quesail::isSystemGeneratedConstraintName(K::Oracle, QStringLiteral("SYS_C0012345")));
+        QVERIFY(quesail::isSystemGeneratedConstraintName(K::SQLServer, QStringLiteral("PK__Orders__3214EC07A1B2C3D4")));
+        QVERIFY(quesail::isSystemGeneratedConstraintName(K::SQLServer, QStringLiteral("FK__Orders__Cust__4D94879B")));
+        QVERIFY(quesail::isSystemGeneratedConstraintName(K::Db2, QStringLiteral("SQL260101123456780")));
+        QVERIFY(quesail::isSystemGeneratedConstraintName(K::Firebird, QStringLiteral("INTEG_42")));
+        QVERIFY(quesail::isSystemGeneratedConstraintName(K::H2, QStringLiteral("CONSTRAINT_4A")));
+        QVERIFY(quesail::isSystemGeneratedConstraintName(K::HsqlDb, QStringLiteral("SYS_PK_10092")));
+        QVERIFY(!quesail::isSystemGeneratedConstraintName(K::Dameng, QStringLiteral("FK_ORDERS_CUSTOMERS")));
+        QVERIFY(!quesail::isSystemGeneratedConstraintName(K::Oracle, QStringLiteral("PK_USERS")));
+        QVERIFY(!quesail::isSystemGeneratedConstraintName(K::SQLServer, QStringLiteral("PK_Orders")));
+
+        quesail::TableDefinition customSysDef;
+        customSysDef.node.kind = QStringLiteral("table");
+        customSysDef.node.schema = QStringLiteral("dbo");
+        customSysDef.node.name = customSysDef.node.object = QStringLiteral("orders");
+        customSysDef.primaryKeyName = QStringLiteral("arbitrary_pk_name");
+        customSysDef.primaryKeySystemGenerated = true;
+        quesail::TableColumn idCol;
+        idCol.name = idCol.originalName = QStringLiteral("id");
+        idCol.type = QStringLiteral("INT");
+        idCol.primaryKey = 1;
+        idCol.nullable = false;
+        customSysDef.columns.push_back(idCol);
+        quesail::TableObject sysChk;
+        sysChk.kind = quesail::TableObjectKind::Check;
+        sysChk.name = sysChk.originalName = QStringLiteral("arbitrary_chk_name");
+        sysChk.expression = QStringLiteral("id > 0");
+        sysChk.systemGenerated = true;
+        customSysDef.objects.push_back(sysChk);
+
+        const quesail::TableDefinition roundTripped =
+            quesail::tableDefinitionFromJson(quesail::tableDefinitionJson(customSysDef));
+        QVERIFY(roundTripped.primaryKeySystemGenerated);
+        QCOMPARE(roundTripped.objects.size(), 1);
+        QVERIFY(roundTripped.objects.first().systemGenerated);
+
+        quesail::ConnectionProfile pgProf;
+        pgProf.driver = K::PostgreSQL;
+        pgProf.database = QStringLiteral("app");
+        quesail::TableDefinition pgTarget = roundTripped;
+        pgTarget.node.schema = QStringLiteral("public");
+        pgTarget.node.name = pgTarget.node.object = QStringLiteral("orders");
+        const quesail::TableSplitDdl pgSplit = quesail::buildSplitTableDdl(pgProf, pgTarget);
+        QCOMPARE(pgSplit.primaryKeySql,
+                 QStringLiteral("ALTER TABLE \"public\".\"orders\" ADD PRIMARY KEY (\"id\")"));
+        QVERIFY(!pgSplit.primaryKeySql.contains(QStringLiteral("arbitrary_pk_name")));
+        QVERIFY(!pgSplit.constraintSqls.isEmpty());
+        QVERIFY(!pgSplit.constraintSqls.first().contains(QStringLiteral("arbitrary_chk_name")));
+        QVERIFY(pgSplit.constraintSqls.first().contains(QStringLiteral("ADD CHECK")));
+
+        // Pillar 2: formatSessionSchemaSwitchSql + exportFailedObjectsSql session context header
+        QCOMPARE(quesail::formatSessionSchemaSwitchSql(K::Dameng, QStringLiteral("testaaa_migrated")),
+                 QStringLiteral("SET SCHEMA \"testaaa_migrated\""));
+        QCOMPARE(quesail::formatSessionSchemaSwitchSql(K::Oracle, QStringLiteral("TARGET")),
+                 QStringLiteral("ALTER SESSION SET CURRENT_SCHEMA = \"TARGET\""));
+        QCOMPARE(quesail::formatSessionSchemaSwitchSql(K::PostgreSQL, QStringLiteral("target")),
+                 QStringLiteral("SET search_path TO \"target\""));
+        QCOMPARE(quesail::formatSessionSchemaSwitchSql(K::MySQL, QStringLiteral("target")),
+                 QStringLiteral("USE `target`"));
+        QCOMPARE(quesail::formatSessionSchemaSwitchSql(K::Db2, QStringLiteral("TARGET")),
+                 QStringLiteral("SET SCHEMA \"TARGET\""));
+        QVERIFY(quesail::formatSessionSchemaSwitchSql(K::SQLite, QStringLiteral("main")).isEmpty());
+
+        quesail::MigrationTaskPlan expPlan;
+        expPlan.targetSchema = QStringLiteral("testaaa_migrated");
+        quesail::FailedObjectExportContext expCtx;
+        expCtx.sourceDriver = K::Dameng;
+        expCtx.targetDriver = K::Dameng;
+        quesail::MigrationErrorRecord errRec;
+        errRec.objectKey = QStringLiteral("view:testaaa:OBJECT_NAME");
+        errRec.schema = QStringLiteral("testaaa");
+        errRec.objectName = QStringLiteral("OBJECT_NAME");
+        errRec.kind = quesail::MigrationObjectKind::View;
+        errRec.rawMessage = QStringLiteral("[-2106] Invalid table or view name");
+        const QString exportedDm = quesail::exportFailedObjectsSql(expPlan, {errRec}, {}, expCtx);
+        QVERIFY2(exportedDm.contains(QStringLiteral("SET SCHEMA \"testaaa_migrated\";")),
+                 qPrintable(exportedDm));
+
+        expCtx.sourceDriver = K::Oracle;
+        expCtx.targetDriver = K::Oracle;
+        expPlan.targetSchema = QStringLiteral("TARGET_ORA");
+        const QString exportedOra = quesail::exportFailedObjectsSql(expPlan, {errRec}, {}, expCtx);
+        QVERIFY2(exportedOra.contains(QStringLiteral("ALTER SESSION SET CURRENT_SCHEMA = \"TARGET_ORA\";")),
+                 qPrintable(exportedOra));
+
+        // Pillar 3: lexical body-reference rewriting (cross-schema, sequences, CTE exclusion, case folding, rename)
+        quesail::ConnectionProfile dmProf;
+        dmProf.driver = K::Dameng;
+        dmProf.database = QStringLiteral("SYSDBA");
+        auto makeRel = [](quesail::MigrationObjectKind kind, const QString &name, const QString &ddl = {}) {
+            quesail::MigrationObjectPlan p;
+            p.kind = kind;
+            p.schema = QStringLiteral("testaaa");
+            p.name = p.targetName = name;
+            p.objectKey = QStringLiteral("obj:") + name;
+            p.sourceDdl = p.convertedDdl = ddl;
+            p.selected = true;
+            return p;
+        };
+
+        quesail::MigrationTaskPlan bodyPlan;
+        bodyPlan.sourceSchemas = {QStringLiteral("testaaa")};
+        bodyPlan.targetSchema = QStringLiteral("testaaa_migrated");
+        bodyPlan.objects.push_back(makeRel(quesail::MigrationObjectKind::Table, QStringLiteral("AAA")));
+        bodyPlan.objects.push_back(makeRel(quesail::MigrationObjectKind::Table, QStringLiteral("T_TEST_EMP")));
+        bodyPlan.objects.push_back(makeRel(quesail::MigrationObjectKind::Table, QStringLiteral("T_TEST_DEPT")));
+        bodyPlan.objects.push_back(makeRel(quesail::MigrationObjectKind::Table, QStringLiteral("EMPLOYEES")));
+        bodyPlan.objects.push_back(makeRel(quesail::MigrationObjectKind::Table, QStringLiteral("SALARY_AUDIT_LOG")));
+        bodyPlan.objects.push_back(makeRel(quesail::MigrationObjectKind::Table, QStringLiteral("ORDERS")));
+        bodyPlan.objects.push_back(makeRel(quesail::MigrationObjectKind::Table, QStringLiteral("orders")));
+        bodyPlan.objects.push_back(makeRel(quesail::MigrationObjectKind::Sequence, QStringLiteral("SEQ_SALARY_AUDIT")));
+        bodyPlan.objects.push_back(makeRel(
+            quesail::MigrationObjectKind::View, QStringLiteral("OBJECT_NAME"),
+            QStringLiteral("CREATE OR REPLACE VIEW object_name AS\nSELECT ID FROM AAA")));
+        bodyPlan.objects.push_back(makeRel(
+            quesail::MigrationObjectKind::View, QStringLiteral("V_EMP_DEPT"),
+            QStringLiteral("-- leading comment\nCREATE OR REPLACE VIEW v_emp_dept AS\n"
+                           "WITH tmp AS (SELECT * FROM AAA)\n"
+                           "SELECT * FROM tmp JOIN t_test_emp e ON e.id = tmp.id JOIN t_test_dept d ON d.id = e.dept_id")));
+        bodyPlan.objects.push_back(makeRel(
+            quesail::MigrationObjectKind::Trigger, QStringLiteral("TRG_SALARY_AUDIT"),
+            QStringLiteral("-- trigger comment\nCREATE OR REPLACE TRIGGER TRG_SALARY_AUDIT\n"
+                           "AFTER UPDATE OF salary ON employees\nFOR EACH ROW\nBEGIN\n"
+                           "INSERT INTO salary_audit_log VALUES (seq_salary_audit.NEXTVAL);\nEND;")));
+        bodyPlan.objects.push_back(makeRel(
+            quesail::MigrationObjectKind::View, QStringLiteral("V_CASE_UNQUOTED"),
+            QStringLiteral("CREATE OR REPLACE VIEW v_case_unquoted AS SELECT * FROM orders")));
+        bodyPlan.objects.push_back(makeRel(
+            quesail::MigrationObjectKind::View, QStringLiteral("V_CASE_QUOTED"),
+            QStringLiteral("CREATE OR REPLACE VIEW v_case_quoted AS SELECT * FROM \"orders\"")));
+
+        QVERIFY(quesail::migration_detail::planHasCaseCollidingObjects(bodyPlan));
+        quesail::applyIdentifierCaseAndSchemaPolicy(
+            dmProf, dmProf, bodyPlan, quesail::IdentifierCasePolicy::Preserve, false);
+
+        auto getDdl = [&](const QString &name) -> QString {
+            for (const auto &o : bodyPlan.objects) {
+                if (o.name == name) return o.convertedDdl;
+            }
+            return {};
+        };
+        QVERIFY2(getDdl(QStringLiteral("OBJECT_NAME")).contains(QStringLiteral("FROM \"testaaa_migrated\".\"AAA\"")),
+                 qPrintable(getDdl(QStringLiteral("OBJECT_NAME"))));
+        const QString vEmpDept = getDdl(QStringLiteral("V_EMP_DEPT"));
+        QVERIFY2(vEmpDept.contains(QStringLiteral("FROM \"testaaa_migrated\".\"AAA\"")), qPrintable(vEmpDept));
+        QVERIFY2(vEmpDept.contains(QStringLiteral("FROM tmp ")), qPrintable(vEmpDept));
+        QVERIFY2(!vEmpDept.contains(QStringLiteral("\"testaaa_migrated\".\"tmp\"")), qPrintable(vEmpDept));
+        QVERIFY2(vEmpDept.contains(QStringLiteral("JOIN \"testaaa_migrated\".\"T_TEST_EMP\"")), qPrintable(vEmpDept));
+        QVERIFY2(vEmpDept.contains(QStringLiteral("JOIN \"testaaa_migrated\".\"T_TEST_DEPT\"")), qPrintable(vEmpDept));
+        const QString trg = getDdl(QStringLiteral("TRG_SALARY_AUDIT"));
+        QVERIFY2(trg.contains(QStringLiteral("ON \"testaaa_migrated\".\"EMPLOYEES\"")), qPrintable(trg));
+        QVERIFY2(trg.contains(QStringLiteral("INTO \"testaaa_migrated\".\"SALARY_AUDIT_LOG\"")), qPrintable(trg));
+        QVERIFY2(trg.contains(QStringLiteral("\"testaaa_migrated\".\"SEQ_SALARY_AUDIT\".NEXTVAL")), qPrintable(trg));
+        // Unquoted `orders` in Dameng folds to UPPER -> ORDERS; quoted `"orders"` stays lowercase -> orders
+        QVERIFY2(getDdl(QStringLiteral("V_CASE_UNQUOTED")).contains(QStringLiteral("FROM \"testaaa_migrated\".\"ORDERS\"")),
+                 qPrintable(getDdl(QStringLiteral("V_CASE_UNQUOTED"))));
+        QVERIFY2(getDdl(QStringLiteral("V_CASE_QUOTED")).contains(QStringLiteral("FROM \"testaaa_migrated\".\"orders\"")),
+                 qPrintable(getDdl(QStringLiteral("V_CASE_QUOTED"))));
+
+        // Rename policy rewrites referenced table names in view body
+        quesail::MigrationTaskPlan renamePlan;
+        renamePlan.sourceSchemas = {QStringLiteral("testaaa")};
+        renamePlan.targetSchema = QStringLiteral("testaaa_migrated");
+        renamePlan.objectConflict = quesail::ObjectConflictPolicy::Rename;
+        renamePlan.objects.push_back(makeRel(quesail::MigrationObjectKind::Table, QStringLiteral("AAA")));
+        renamePlan.objects.push_back(makeRel(
+            quesail::MigrationObjectKind::View, QStringLiteral("V_RENAMED"),
+            QStringLiteral("CREATE OR REPLACE VIEW V_RENAMED AS SELECT * FROM AAA")));
+        QVERIFY(!quesail::migration_detail::planHasCaseCollidingObjects(renamePlan));
+        quesail::applyIdentifierCaseAndSchemaPolicy(
+            dmProf, dmProf, renamePlan, quesail::IdentifierCasePolicy::Preserve, false);
+        QVERIFY2(renamePlan.objects[1].convertedDdl.contains(QStringLiteral("FROM \"testaaa_migrated\".\"AAA_migrated\"")),
+                 qPrintable(renamePlan.objects[1].convertedDdl));
+
+        // Pillar 4: comment-safe sqlStartsWithKeyword + error-code-first Dameng classification
+        QVERIFY(quesail::sqlStartsWithKeyword(QStringLiteral("/* c */ -- l\nCREATE VIEW v AS SELECT 1"), QLatin1String("CREATE")));
+        QVERIFY(quesail::sqlStartsWithKeyword(QStringLiteral("-- header\nALTER VIEW v AS SELECT 1"), QLatin1String("ALTER")));
+        QVERIFY(!quesail::sqlStartsWithKeyword(QStringLiteral("SELECT 1"), QLatin1String("CREATE")));
+
+        QCOMPARE(quesail::extractMigrationErrorCode(QStringLiteral("Error [-2106]: object missing")), QStringLiteral("-2106"));
+        QCOMPARE(quesail::extractMigrationErrorCode(QStringLiteral("DM -2206 bad constraint")), QStringLiteral("-2206"));
+        QCOMPARE(quesail::classifyMigrationError(QStringLiteral("[-2106] Invalid object")), quesail::MigrationErrorCategory::MissingDependency);
+        QCOMPARE(quesail::classifyMigrationError(QStringLiteral("[-2111] Invalid col")), quesail::MigrationErrorCategory::MissingDependency);
+        QCOMPARE(quesail::classifyMigrationError(QStringLiteral("[-2206] Bad name")), quesail::MigrationErrorCategory::Syntax);
+        QCOMPARE(quesail::classifyMigrationError(QStringLiteral("[-2007] Parse fail")), quesail::MigrationErrorCategory::Syntax);
+        QCOMPARE(quesail::classifyMigrationError(QStringLiteral("[-5504] Denied")), quesail::MigrationErrorCategory::Permission);
+        QCOMPARE(quesail::classifyMigrationError(QStringLiteral("[-6602] Dup")), quesail::MigrationErrorCategory::UniqueOrPkConflict);
+        QCOMPARE(quesail::classifyMigrationError(QStringLiteral("[-6407] Timeout")), quesail::MigrationErrorCategory::Timeout);
+        QCOMPARE(quesail::classifyMigrationError(QStringLiteral("[-6108] Bad type")), quesail::MigrationErrorCategory::DataTypeIncompatible);
+        QCOMPARE(quesail::classifyMigrationError(QStringLiteral("[-6169] Encoding")), quesail::MigrationErrorCategory::Charset);
     }
 };
 

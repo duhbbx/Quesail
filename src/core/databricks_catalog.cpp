@@ -501,7 +501,7 @@ SourceDefinition readDatabricksSource(Database& db,const ConnectionProfile& prof
             result.parameters<<std::move(argument);
         }
     }
-    if (!result.sql.startsWith("CREATE",Qt::CaseInsensitive)) {
+    if (!sqlStartsWithKeyword(result.sql, QLatin1String("CREATE"))) {
         result.creationContext["readOnlyDefinition"]=true;
         result.creationContext["readOnlyReason"]="当前权限未返回可重新执行的完整定义。";
     }
@@ -671,7 +671,7 @@ MetadataSnapshot collectDatabricksMetadata(Database& db,const ConnectionProfile&
                 const auto result=checked(*connection,databricksDefinitionSql(scoped,object),task.cancel,2,1024*1024);
                 if (result.rows.size()==1) ddl=result.rows.front().value(0).toString().trimmed();
             }
-            if (!ddl.startsWith("CREATE",Qt::CaseInsensitive))
+            if (!sqlStartsWithKeyword(ddl, QLatin1String("CREATE")))
                 fail(quesail::trText(QStringLiteral("无法导出对象 %1 的完整定义。"))
                          .arg(databricksQualifiedName(scoped,object)));
             const auto key=nameKey(object.schema,object.object);

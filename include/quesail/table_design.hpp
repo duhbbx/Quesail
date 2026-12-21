@@ -37,8 +37,9 @@ struct TableObject {
     QStringList includedColumns;
     QString indexStorageParameters;
     bool nullsNotDistinct = false;
+    bool systemGenerated = false;
     bool operator==(const TableObject& o)const {
-        return std::tie(kind,originalName,name,expression,method,predicate,comment,columns,referenceColumns,referenceDatabase,referenceSchema,referenceTable,onDelete,onUpdate,sql,sqlMode,protectedReason,unique,constraint,deferrable,initiallyDeferred,enabled,tablespace,tablespaceMovable,migrationIssue,includedColumns,indexStorageParameters,nullsNotDistinct)==std::tie(o.kind,o.originalName,o.name,o.expression,o.method,o.predicate,o.comment,o.columns,o.referenceColumns,o.referenceDatabase,o.referenceSchema,o.referenceTable,o.onDelete,o.onUpdate,o.sql,o.sqlMode,o.protectedReason,o.unique,o.constraint,o.deferrable,o.initiallyDeferred,o.enabled,o.tablespace,o.tablespaceMovable,o.migrationIssue,o.includedColumns,o.indexStorageParameters,o.nullsNotDistinct);
+        return std::tie(kind,originalName,name,expression,method,predicate,comment,columns,referenceColumns,referenceDatabase,referenceSchema,referenceTable,onDelete,onUpdate,sql,sqlMode,protectedReason,unique,constraint,deferrable,initiallyDeferred,enabled,tablespace,tablespaceMovable,migrationIssue,includedColumns,indexStorageParameters,nullsNotDistinct,systemGenerated)==std::tie(o.kind,o.originalName,o.name,o.expression,o.method,o.predicate,o.comment,o.columns,o.referenceColumns,o.referenceDatabase,o.referenceSchema,o.referenceTable,o.onDelete,o.onUpdate,o.sql,o.sqlMode,o.protectedReason,o.unique,o.constraint,o.deferrable,o.initiallyDeferred,o.enabled,o.tablespace,o.tablespaceMovable,o.migrationIssue,o.includedColumns,o.indexStorageParameters,o.nullsNotDistinct,o.systemGenerated);
     }
     bool operator!=(const TableObject& o)const{return !(*this==o);}
 };
@@ -68,7 +69,9 @@ struct TableDefinition {
     QString damengVarcharUnit = QStringLiteral("auto");
     QStringList goldenDbShardKeys, goldenDbGroups;
     bool exists=false,withoutRowid=false,strict=false,detailsLoaded=false;
+    bool primaryKeySystemGenerated=false;
 };
+bool isSystemGeneratedConstraintName(DatabaseKind kind, const QString& name);
 struct EditableQuerySnapshot {
     TableDefinition table;
     QVector<QString> versions;

@@ -278,7 +278,7 @@ QString sparkDefinitionText(Database& db,const ConnectionProfile& profile,const 
     for (const auto& row:query(db,"SHOW CREATE TABLE "+sparkQualifiedName(profile,node),cancel,10000).rows)
         ddl<<row.value(0).toString();
     const auto text=ddl.join('\n').trimmed();
-    if (!text.startsWith("CREATE",Qt::CaseInsensitive)) fail("Spark 没有返回原生 CREATE 定义。");
+    if (!sqlStartsWithKeyword(text, QLatin1String("CREATE"))) fail("Spark 没有返回原生 CREATE 定义。");
     return text;
 }
 
