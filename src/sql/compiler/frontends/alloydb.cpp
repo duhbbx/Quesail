@@ -74,7 +74,7 @@ void validateAlloyDbIndex(Compilation &c, ModelStatement &statement) {
     return;
   auto &index = *statement.ddl;
   if (index.indexMethod != std::vector<std::string>{"scann"}) return;
-  auto &scann = index.alloyDbScann.emplace();
+  auto &scann = index.emplaceExt<AlloyDbScannIndex>();
   scann.origin = statement.origin;
   const auto report = [&](SourceRange range, std::string message) {
     c.report(DiagnosticCode::InvalidQueryShape, range, std::move(message));

@@ -704,7 +704,7 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
         (source != target || model.sourceExtension != targetLanguage.extension ||
          !hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::DuckDbMacros)))
       issue(errors, q.origin, "a DuckDB macro requires a target with the same macro expansion semantics");
-    if (q.ddl && q.ddl->mysqlLoadableFunction && source != target)
+    if (q.ddl && q.ddl->hasExt<MySqlLoadableFunction>() && source != target)
       issue(errors,q.origin,"loadable functions require a target library and deployment mapping");
     if (q.ddl && q.ddl->virtualTable && source != target)
       issue(errors, q.origin, "SQLite virtual tables require matching target modules and argument semantics");

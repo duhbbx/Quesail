@@ -36,8 +36,8 @@ void emitDdlObjects(
     for (const auto &v : values) { if (comma) out << ','; comma = true; value(v); }
     out << ']';
   };
-    if (d.spannerViewSecurity) {
-      const auto &security = *d.spannerViewSecurity;
+    if (const auto *securityPtr = d.template getExt<SpannerViewSecurity>()) {
+      const auto &security = *securityPtr;
       key("spannerViewSecurity"); out << "{\"mode\":";
       value(std::string(security.mode == SpannerViewSecurityMode::Invoker ? "INVOKER" : "DEFINER"));
       key("explicitClause"); out << (security.explicitClause ? "true" : "false");
@@ -93,14 +93,14 @@ void emitDdlObjects(
       }
       out << "]}";
     }
-    if (d.iotDbTtl) {
+    if (const auto *ttl = d.template getExt<IoTDbTtl>()) {
       key("iotDbTtl");
       out << "{\"range\":";
-      range(d.iotDbTtl->origin);
-      if (d.iotDbTtl->kind == IoTDbTtlKind::Default)
+      range(ttl->origin);
+      if (ttl->kind == IoTDbTtlKind::Default)
         out << ",\"default\":true";
       else
-        out << ",\"milliseconds\":" << d.iotDbTtl->milliseconds;
+        out << ",\"milliseconds\":" << ttl->milliseconds;
       out << '}';
     }
     if (d.questDbTable) {
@@ -356,8 +356,8 @@ void emitDdlObjects(
       key("range"); range(spec.origin);
       out << '}';
     }
-    if (d.cqlKeyspace) {
-      const auto &spec = *d.cqlKeyspace;
+    if (const auto *specPtr = d.template getExt<CqlKeyspaceSpec>()) {
+      const auto &spec = *specPtr;
       key("cqlKeyspace");
       out << "{\"range\":";
       range(spec.origin);
@@ -650,8 +650,8 @@ void emitDdlObjects(
       }
       out << "]}";
     }
-    if (d.gbase8cStorage) {
-      const auto &storage = *d.gbase8cStorage;
+    if (const auto *storagePtr = d.template getExt<GBase8cStorage>()) {
+      const auto &storage = *storagePtr;
       key("gbase8cStorage");
       out << "{\"range\":";
       range(storage.origin);
@@ -861,7 +861,7 @@ void emitDdlObjects(
       key("range"); range(layout.origin);
       out << '}';
     }
-    if (const auto &rowIds = d.edbTableRowIds) {
+    if (const auto *rowIds = d.template getExt<EdbTableRowIds>()) {
       key("edbTableRowIds");
       out << "{\"enabled\":" << (rowIds->enabled ? "true" : "false");
       if (rowIds->origin) {
@@ -1046,8 +1046,8 @@ void emitDdlObjects(
       }
       out << '}';
     }
-    if (d.netezzaTable) {
-      const auto &table = *d.netezzaTable;
+    if (const auto *tablePtr = d.template getExt<NetezzaTableOptions>()) {
+      const auto &table = *tablePtr;
       key("netezzaTable"); out << "{\"range\":"; range(table.origin);
       if (table.backup) {
         constexpr const char *options[]{"on", "off", "data-off"};
@@ -1061,8 +1061,8 @@ void emitDdlObjects(
       key("rowSecurity"); value(table.rowSecurity);
       out << '}';
     }
-    if (d.alloyDbScann) {
-      const auto &index = *d.alloyDbScann;
+    if (const auto *indexPtr = d.template getExt<AlloyDbScannIndex>()) {
+      const auto &index = *indexPtr;
       const auto &putInteger = [&](const char *name, const std::optional<std::uint64_t> &n) {
         if (n) { key(name); out << *n; }
       };
@@ -1214,9 +1214,9 @@ void emitDdlObjects(
       }
       out << '}';
     }
-    if (d.monetDbIndex) {
+    if (const auto *indexPtr = d.template getExt<MonetDbIndexSyntax>()) {
       constexpr const char *kinds[]{"declared", "imprints", "ordered"};
-      const auto &index = *d.monetDbIndex;
+      const auto &index = *indexPtr;
       key("monetDbIndex");
       out << "{\"kind\":";
       value(std::string(kinds[static_cast<std::size_t>(index.kind)]));
@@ -1224,11 +1224,11 @@ void emitDdlObjects(
       key("origin"); range(index.origin);
       out << '}';
     }
-    if (d.monetDbTableAccess) {
+    if (const auto *accessPtr = d.template getExt<MonetDbTableAccess>()) {
       constexpr const char *modes[]{"read-write", "read-only", "insert-only"};
       key("monetDbTableAccess");
-      value(std::string(modes[static_cast<std::size_t>(d.monetDbTableAccess->mode)]));
-      key("monetDbTableAccessRange"); range(d.monetDbTableAccess->origin);
+      value(std::string(modes[static_cast<std::size_t>(accessPtr->mode)]));
+      key("monetDbTableAccessRange"); range(accessPtr->origin);
     }
     if (d.monetDbLink) {
       constexpr const char *actions[]{"add", "set", "drop"};
@@ -1368,8 +1368,8 @@ void emitDdlObjects(
       range(spec->origin);
       out << '}';
     };
-    if (d.kwDbTimeSeriesDatabase) {
-      const auto &database = *d.kwDbTimeSeriesDatabase;
+    if (const auto *databasePtr = d.template getExt<KwDbTimeSeriesDatabase>()) {
+      const auto &database = *databasePtr;
       key("kwDbTimeSeriesDatabase");
       out << "{\"range\":";
       range(database.origin);
@@ -1424,16 +1424,16 @@ void emitDdlObjects(
       value(std::string(storage == HsqlTableStorage::Memory ? "MEMORY" :
                         storage == HsqlTableStorage::Cached ? "CACHED" : "TEXT"));
     }
-    if (d.derbyTemporaryTable) {
+    if (const auto *temporaryPtr = d.template getExt<DerbyTemporaryTable>()) {
       key("derbyTemporaryTable");
-      const auto &temporary = *d.derbyTemporaryTable;
+      const auto &temporary = *temporaryPtr;
       out << "{\"preserveRowsOnCommit\":" << (temporary.preserveRowsOnCommit.value_or(false) ? "true" : "false")
           << ",\"explicitCommit\":" << (temporary.preserveRowsOnCommit ? "true" : "false")
           << ",\"explicitRollback\":" << (temporary.explicitRollback ? "true" : "false")
           << ",\"origin\":[" << temporary.origin.begin << ',' << temporary.origin.end << "]}";
     }
-    if (d.igniteIndex) {
-      const auto &index = *d.igniteIndex;
+    if (const auto *indexPtr = d.template getExt<IgniteSecondaryIndex>()) {
+      const auto &index = *indexPtr;
       key("igniteIndex");
       out << "{\"kind\":";
       constexpr const char *kinds[]{"SORTED", "HASH", "SPATIAL"};

@@ -76,7 +76,7 @@ std::optional<Statement> IgniteParser::dialectStatement() {
   expect("ON");
   ddl.indexedTable = referencedName(NameCompletionKind::Table);
 
-  auto &layout = ddl.igniteIndex.emplace();
+  auto &layout = ddl.emplaceExt<IgniteSecondaryIndex>();
   layout.origin.begin = current().range.begin;
   if (spatial) layout.kind = IgniteSecondaryIndexKind::Spatial;
   if (!legacy && eat("USING")) {

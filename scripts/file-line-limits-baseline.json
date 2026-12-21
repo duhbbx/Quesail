@@ -1,12 +1,4 @@
 {
-  "version": 1,
-  "limits": {
-    "cpp_header": 800,
-    "cpp_source": 1500,
-    "cpp_test": 2000,
-    "web_ts": 1000,
-    "go": 1000
-  },
   "allowlist": {},
   "baseline": {
     "apps/desktop/agent_mcp_settings.cpp": 1829,
@@ -140,7 +132,7 @@
     "src/sql/compiler/frontends/mysql.cpp": 1555,
     "src/sql/compiler/frontends/spanner.cpp": 1568,
     "src/sql/compiler/lexer.cpp": 2016,
-    "src/sql/compiler/model_ddl.cpp": 1816,
+    "src/sql/compiler/model_ddl.cpp": 1803,
     "src/sql/compiler/model_dml_ddl.cpp": 2885,
     "src/sql/compiler/model_expr.cpp": 2344,
     "src/sql/compiler/model_select.cpp": 3573,
@@ -152,7 +144,6 @@
     "src/sql/compiler/printer_expr.cpp": 2028,
     "src/sql/compiler/printer_query.cpp": 3092,
     "src/sql/compiler/routine.cpp": 2565,
-    "src/sql/compiler/routine_blocks.cpp": 2479,
     "src/sql/compiler/routine_printer.cpp": 2575,
     "src/sql/compiler/routine_semantic.cpp": 2824,
     "src/sql/compiler/script_context.cpp": 2391,
@@ -180,8 +171,6 @@
     "tests/package_test.cpp": 3110,
     "tests/postgres_test.cpp": 9562,
     "tests/result_export_test.cpp": 9273,
-    "tests/sql/compiler_test.cpp": 16841,
-    "tests/sql/completion_test.cpp": 11692,
     "tests/sql/conversion_test.cpp": 7156,
     "tests/sql/optimizer_test.cpp": 3251,
     "tests/sql/type_test.cpp": 2290,
@@ -195,5 +184,13 @@
     "tests/workbench_regression_test_part2.cpp": 6544,
     "tests/workbench_regression_test_part3.cpp": 4040,
     "tests/workbench_regression_test_part4.cpp": 5953
-  }
+  },
+  "limits": {
+    "cpp_header": 800,
+    "cpp_source": 1500,
+    "cpp_test": 2000,
+    "go": 1000,
+    "web_ts": 1000
+  },
+  "version": 1
 }

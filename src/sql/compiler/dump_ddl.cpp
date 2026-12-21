@@ -2246,8 +2246,8 @@ public:
       }
       out << '}';
     }
-    if (d.mysqlLoadableFunction) {
-      const auto &function=*d.mysqlLoadableFunction;
+    if (const auto *fn = d.template getExt<MySqlLoadableFunction>()) {
+      const auto &function=*fn;
       key("mysqlLoadableFunction");
       out << "{\"result\":";
       value(std::string(mysqlLoadableResultName(function.result)));
@@ -2419,16 +2419,16 @@ public:
       key("sapIqRlvStore");
       value(*d.sapIqRlvStore);
     }
-    if (d.sapAseTableLock) {
+    if (const auto *lock = d.template getExt<SapAseTableLock>()) {
       key("sapAseTableLock");
       out << "{\"scheme\":";
-      switch (d.sapAseTableLock->scheme) {
+      switch (lock->scheme) {
       case SapAseLockScheme::AllPages: value(std::string("ALLPAGES")); break;
       case SapAseLockScheme::DataPages: value(std::string("DATAPAGES")); break;
       case SapAseLockScheme::DataRows: value(std::string("DATAROWS")); break;
       }
       out << ",\"range\":";
-      range(d.sapAseTableLock->origin);
+      range(lock->origin);
       out << '}';
     }
     if (d.athenaPartitionChange) {
@@ -2818,8 +2818,8 @@ public:
       }
       out << '}';
     }
-    if (d.hanaStorage) {
-      const auto &storage = *d.hanaStorage;
+    if (const auto *storagePtr = d.template getExt<HanaTableStorage>()) {
+      const auto &storage = *storagePtr;
       key("hanaStorage");
       out << '{';
       if (storage.store) {

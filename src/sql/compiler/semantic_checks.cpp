@@ -357,7 +357,7 @@ void validateEmbeddedJavaTables(Compilation &c) {
     }
     if (query.kind != StatementKind::Create || !query.ddl || query.ddl->object != ObjectKind::Table) continue;
     const auto &ddl = *query.ddl;
-    if (ddl.derbyTemporaryTable) {
+    if (ddl.hasExt<DerbyTemporaryTable>()) {
       if (ddl.name.size() != 2 || ddl.name.front() != "SESSION")
         c.report(DiagnosticCode::InvalidQueryShape, query.origin,
                  "Derby declared temporary tables must use the SESSION schema");
@@ -492,7 +492,7 @@ void validateIgniteTables(Compilation &c) {
   for (const auto &query : c.model.queries) {
     checkStop(c);
     if (query.ddl && query.ddl->igniteZone) validateIgniteZone(c, query);
-    if (query.ddl && query.ddl->igniteIndex) validateIgniteIndex(c, query);
+    if (query.ddl && query.ddl->hasExt<IgniteSecondaryIndex>()) validateIgniteIndex(c, query);
     if (query.kind != StatementKind::Create || !query.ddl || query.ddl->object != ObjectKind::Table) continue;
     const auto &ddl = *query.ddl;
     using Constraint = BasicConstraint<std::string, std::vector<std::string>>;

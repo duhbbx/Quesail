@@ -570,7 +570,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
   }
   if (q.ddl && q.ddl->couchbaseNamespace) return d->observeCouchbaseNamespace(q, *this);
   if (q.ddl && q.ddl->couchbaseIndex) return d->observeCouchbaseIndex(q);
-  if (q.ddl && q.ddl->cqlKeyspace) return d->observeCqlKeyspace(q);
+  if (q.ddl && q.ddl->hasExt<CqlKeyspaceSpec>()) return d->observeCqlKeyspace(q);
   if (q.trinoSession) {
     const auto &setting = *q.trinoSession;
     if (setting.action == TrinoSessionAction::Use && !setting.name.empty()) {
@@ -2237,7 +2237,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       key.localTemporary = true;
     }
   }
-  if (ddl.derbyTemporaryTable) {
+  if (ddl.hasExt<DerbyTemporaryTable>()) {
     key.localTemporary = true;
     const auto *local = d->scopedRelation(key, true);
     if (local && local->state == State::Present)
@@ -2554,7 +2554,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     const bool nativeOracleView = dialectScriptTraits(program.sourceDialect).isOracle &&
         usesCoreSqlGrammar(program.sourceExtension) && ddl.object == ObjectKind::View;
     const bool onPrebuilt = oracleView && oracleView->build == OracleMaterializedBuild::Prebuilt;
-    if (ddl.spannerViewSecurity) {
+    if (ddl.hasExt<SpannerViewSecurity>()) {
       const auto target = findTable(q.context, ddl.name);
       if (target && (!ddl.orReplace || (target->kindKnown && target->kind != ObjectKind::View)))
         return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
@@ -2771,8 +2771,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       d->bytes += charge;
       return {};
     }
-    if (ddl.edbTableRowIds && ddl.edbTableRowIds->enabled) {
-      const auto origin = ddl.edbTableRowIds->origin.value_or(q.origin);
+    if (const auto *rowIds = ddl.getExt<EdbTableRowIds>(); rowIds && rowIds->enabled) {
+      const auto origin = rowIds->origin.value_or(q.origin);
       if (std::any_of(table.columns.begin(), table.columns.end(),
                       [](const auto &column) { return column.name == "rowid"; }))
         return Diagnostic{DiagnosticCode::InvalidQueryShape, origin,
@@ -2935,11 +2935,11 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       if (ddl.voltDbTable->ttl || ddl.voltDbTable->dropTtl) descriptor->ttlPresent = !ddl.voltDbTable->dropTtl;
       table.voltDb = std::move(descriptor);
     }
-    if (ddl.netezzaTable && ddl.netezzaTable->retentionDays) {
+    if (const auto *nt = ddl.getExt<NetezzaTableOptions>(); nt && nt->retentionDays) {
       if (table.sessionTemporary)
-        return Diagnostic{DiagnosticCode::InvalidQueryShape, ddl.netezzaTable->origin,
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, nt->origin,
                           "Netezza temporary tables do not have historical retention"};
-      table.netezzaRetentionDays = ddl.netezzaTable->retentionDays;
+      table.netezzaRetentionDays = nt->retentionDays;
     }
     if (dialectScriptTraits(d->dialect).isTrino && ddl.object == ObjectKind::MaterializedView) {
       if (ddl.renames.empty()) return {};

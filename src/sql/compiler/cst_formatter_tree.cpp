@@ -266,17 +266,34 @@ private:
         }
       }
     }
-    if (!tokens_.empty() && tokens_[0]->tokenKind == TokenKind::Word &&
-        fmt_tokens::upperAscii(tokens_[0]->text) == "CREATE") {
-      for (std::size_t i = 1; i < std::min<std::size_t>(tokens_.size(), 6); ++i) {
-        if (tokens_[i]->tokenKind != TokenKind::Word) continue;
-        const std::string w = fmt_tokens::upperAscii(tokens_[i]->text);
-        if (w == "TABLE" || w == "SEQUENCE") { isCreateDdl_ = true; break; }
-        if (w == "FUNCTION" || w == "PROCEDURE" || w == "TRIGGER") {
-          isRoutineStmt_ = true;
-          break;
+    if (!tokens_.empty() && tokens_[0]->tokenKind == TokenKind::Word) {
+      const std::string head = fmt_tokens::upperAscii(tokens_[0]->text);
+      if (head == "CREATE") {
+        for (std::size_t i = 1; i < std::min<std::size_t>(tokens_.size(), 6); ++i) {
+          if (tokens_[i]->tokenKind != TokenKind::Word) continue;
+          const std::string w = fmt_tokens::upperAscii(tokens_[i]->text);
+          if (w == "TABLE" || w == "SEQUENCE") { isCreateDdl_ = true; break; }
+          if (w == "FUNCTION" || w == "PROCEDURE" || w == "TRIGGER") {
+            isRoutineStmt_ = true;
+            break;
+          }
+          if (w == "VIEW") { isViewStmt_ = true; break; }
         }
-        if (w == "VIEW") break;
+      }
+      if (!isViewStmt_ && !isCreateDdl_ && !isRoutineStmt_ &&
+          (head == "CREATE" || head == "ALTER")) {
+        int localDepth = 0;
+        const std::size_t limit = std::min<std::size_t>(tokens_.size(), 64);
+        for (std::size_t i = 1; i < limit; ++i) {
+          if (tokens_[i]->text == "(") { ++localDepth; continue; }
+          if (tokens_[i]->text == ")") { if (localDepth > 0) --localDepth; continue; }
+          if (localDepth > 0) continue;
+          if (tokens_[i]->kind == SyntaxKind::Semicolon) break;
+          if (tokens_[i]->tokenKind != TokenKind::Word) continue;
+          const std::string w = fmt_tokens::upperAscii(tokens_[i]->text);
+          if (w == "VIEW") { isViewStmt_ = true; break; }
+          if (w == "AS" || w == "IS" || w == "SELECT" || w == "WITH" || w == "BEGIN") break;
+        }
       }
     }
     if (!tokens_.empty() && tokens_[0]->tokenKind == TokenKind::Word &&
@@ -343,6 +360,7 @@ private:
     const GreenToken *tok = tokens_[idx];
     if (tok->tokenKind != TokenKind::Word) return tok->text;
     const std::string up = fmt_tokens::upperAscii(tok->text);
+    if (up == "OFFSET" && !isPaginationOffsetToken(idx, nullptr)) return tok->text;
     const bool followedByParen = idx + 1 < tokens_.size() && tokens_[idx + 1]->text == "(";
     const bool afterTableTarget = isAfterTableTargetKeyword(prevWordUpper(idx));
     return fmt_tokens::formatWordCase(tok->text, up, followedByParen, afterTableTarget, style_);
@@ -589,13 +607,50 @@ private:
     }
   }
 
-  bool isMajorBreakWord(std::size_t idx, bool insideOverWindow) const {
+  bool isPaginationOffsetToken(std::size_t idx, const Scope *scope) const {
+    if (scope && (scope->listKind == SyntaxKind::ColumnDefList ||
+                  scope->listKind == SyntaxKind::SelectItemList ||
+                  scope->listKind == SyntaxKind::InsertColumnList))
+      return false;
+    if (idx == 0 || idx + 1 >= tokens_.size()) return false;
+    const std::string_view prevTxt = tokens_[idx - 1]->text;
+    if (prevTxt == "," || prevTxt == "(" || prevTxt == "." || prevTxt == "=" ||
+        prevTxt == "<>" || prevTxt == "!=" || prevTxt == "<" || prevTxt == ">" ||
+        prevTxt == "<=" || prevTxt == ">=" || prevTxt == "+" || prevTxt == "-" ||
+        prevTxt == "*" || prevTxt == "/" || prevTxt == "||")
+      return false;
+    const std::string prevUp = prevWordUpper(idx);
+    if (prevUp == "SELECT" || prevUp == "DISTINCT" || prevUp == "ALL" ||
+        prevUp == "WHERE" || prevUp == "AND" || prevUp == "OR" || prevUp == "NOT" ||
+        prevUp == "ON" || prevUp == "BY" || prevUp == "SET" || prevUp == "AS" ||
+        prevUp == "FROM" || prevUp == "JOIN" || prevUp == "INTO" || prevUp == "TABLE" ||
+        prevUp == "CASE" || prevUp == "WHEN" || prevUp == "THEN" || prevUp == "ELSE" ||
+        prevUp == "UPDATE" || prevUp == "GROUP" || prevUp == "ORDER" ||
+        prevUp == "HAVING" || prevUp == "VALUES")
+      return false;
+    const std::string_view nextTxt = tokens_[idx + 1]->text;
+    if (nextTxt == "," || nextTxt == ")" || nextTxt == ";" || nextTxt == "=" ||
+        nextTxt == "<>" || nextTxt == "!=" || nextTxt == "<" || nextTxt == ">" ||
+        nextTxt == "<=" || nextTxt == ">=" || nextTxt == "+" || nextTxt == "-" ||
+        nextTxt == "*" || nextTxt == "/")
+      return false;
+    const std::string nextUp = nextWordUpper(idx);
+    if (nextUp == "FROM" || nextUp == "WHERE" || nextUp == "GROUP" || nextUp == "ORDER" ||
+        nextUp == "HAVING" || nextUp == "LIMIT" || nextUp == "UNION" ||
+        nextUp == "INTERSECT" || nextUp == "EXCEPT" || nextUp == "AS" ||
+        nextUp == "IN" || nextUp == "IS" || nextUp == "LIKE" || nextUp == "BETWEEN" ||
+        nextUp == "AND" || nextUp == "OR")
+      return false;
+    return true;
+  }
+
+  bool isMajorBreakWord(std::size_t idx, const Scope &scope) const {
     if (idx == 0 || idx >= tokens_.size() || tokens_[idx]->tokenKind != TokenKind::Word)
       return false;
     const std::string up = wordUpper(idx);
     const std::string prevUp = prevWordUpper(idx);
     const std::string nextUp = nextWordUpper(idx);
-    if (insideOverWindow) return false;
+    if (scope.insideOverWindow) return false;
     if (up == "SELECT") {
       return !(tokens_[idx - 1]->text == "(" && parenDepth_ <= 1);
     }
@@ -612,7 +667,8 @@ private:
     if (up == "START" && nextUp == "WITH" && !isCreateDdl_) return true;
     if (up == "CONNECT" && nextUp == "BY") return true;
     if (up == "ORDER" && nextUp == "SIBLINGS") return true;
-    if (up == "LIMIT" || up == "OFFSET" || up == "FETCH") return true;
+    if (up == "LIMIT" || up == "FETCH") return true;
+    if (up == "OFFSET") return isPaginationOffsetToken(idx, &scope);
     if (isSetOpWord(up)) return style_.breakBeforeSetOperator;
     if (style_.breakBeforeJoin && isJoinStartWord(up, prevUp, nextUp)) return true;
     if (up == "WHEN" && (nextUp == "MATCHED" || nextUp == "NOT")) return true;
@@ -687,7 +743,7 @@ private:
         if (style_.ddlOptions == ListLayout::Vertical) { doBreak = true; ind = scope.indent + iw_; }
         else if (style_.ddlOptions == ListLayout::Fit) { doSoftBreak = true; ind = scope.indent + iw_; }
       } else if (style_.breakBeforeClauses && !scope.insideOverWindow &&
-                 isMajorBreakWord(idx, scope.insideOverWindow)) {
+                 isMajorBreakWord(idx, scope)) {
         doBreak = true;
         if (isMergeStmt_ && parenDepth_ == 0 && (up == "SET" || up == "VALUES"))
           ind = scope.indent + iw_;
@@ -725,6 +781,19 @@ private:
 
     // Emit token
     emitRawToken(tok, ind, doBreak, doSoftBreak);
+
+    if (isViewStmt_ && !sawViewBodyBoundary_ && parenDepth_ == 0 && (up == "AS" || up == "IS") &&
+        idx + 1 < tokens_.size()) {
+      const std::string nx = nextWordUpper(idx);
+      const bool nextOpensQuery =
+          nx == "SELECT" || nx == "WITH" || nx == "VALUES" || nx == "TABLE" ||
+          tokens_[idx + 1]->text == "(";
+      if (nextOpensQuery) {
+        sawViewBodyBoundary_ = true;
+        pendingBreak_ = true;
+        pendingBreakIndent_ = scope.indent;
+      }
+    }
 
     // Post-token state updates for trailing-comma lists & procedural blocks
     if (afterSetOpBreak_) {
@@ -1024,7 +1093,11 @@ private:
         const auto &tk = std::get<std::shared_ptr<const GreenToken>>(ch);
         if (!tk || tk->kind == SyntaxKind::EndOfFile) continue;
         if (fmt_tokens::isOpenParen(tk->text)) {
-          emitRawToken(tk.get(), baseIndent, false);
+          const bool openBreak = pendingBreak_;
+          const int openIndent = openBreak ? pendingBreakIndent_ : baseIndent;
+          pendingBreak_ = false;
+          pendingBreakIndent_ = 0;
+          emitRawToken(tk.get(), openIndent, openBreak);
           if (wrap) { pendingBreak_ = true; pendingBreakIndent_ = innerIndent; }
         } else if (fmt_tokens::isCloseParen(tk->text)) {
           emitRawToken(tk.get(), baseIndent, wrap);
@@ -1051,7 +1124,11 @@ private:
         if (!tk || tk->kind == SyntaxKind::EndOfFile) continue;
         const std::string up = tk->tokenKind == TokenKind::Word ? fmt_tokens::upperAscii(tk->text) : std::string{};
         if (up == "VALUES") {
-          emitRawToken(tk.get(), baseIndent, style_.breakBeforeClauses);
+          bool valBreak = false;
+          int valIndent = baseIndent;
+          consumePendingBreak(valBreak, valIndent);
+          emitRawToken(tk.get(), valBreak ? valIndent : baseIndent,
+                       valBreak || style_.breakBeforeClauses);
           if (multiRow && rowLayout == ListLayout::Vertical) {
             pendingBreak_ = true;
             pendingBreakIndent_ = rowIndent;
@@ -1304,6 +1381,8 @@ private:
   bool isCreateDdl_ = false;
   bool isAlterTable_ = false;
   bool isRoutineStmt_ = false;
+  bool isViewStmt_ = false;
+  bool sawViewBodyBoundary_ = false;
   bool isWithCteStmt_ = false;
   bool isMergeStmt_ = false;
   bool hasProceduralRoot_ = false;

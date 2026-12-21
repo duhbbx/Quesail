@@ -84,7 +84,7 @@ ExprId MonetDbParser::postfix(ExprId base) {
 void MonetDbParser::tableStorePrefix(DdlSyntax &ddl) {
   if ((at("ORDERED") || at("IMPRINTS")) && at("INDEX", 1)) {
     if (ddl.unique) fail("MonetDB UNIQUE is available only for unqualified CREATE INDEX");
-    auto &index = ddl.monetDbIndex.emplace();
+    auto &index = ddl.emplaceExt<MonetDbIndexSyntax>();
     index.kind = at("ORDERED") ? MonetDbIndexKind::Ordered : MonetDbIndexKind::Imprints;
     index.origin = take().range;
     return;
@@ -100,7 +100,7 @@ bool MonetDbParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Index) return false;
   if (ddl.name.size() != 1 || ddl.orReplace || ddl.temporary || ddl.unlogged)
     fail("MonetDB index names are unqualified and inherit the table schema");
-  auto &index = ddl.monetDbIndex ? *ddl.monetDbIndex : ddl.monetDbIndex.emplace();
+  auto &index = ddl.ensureExt<MonetDbIndexSyntax>();
   if (index.kind == MonetDbIndexKind::Declared) index.origin = ddl.name.front().range;
   index.uniqueSpelling = ddl.unique;
   ddl.unique = false;
@@ -192,7 +192,7 @@ bool MonetDbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
         mode = MonetDbAccessMode::ReadWrite;
       }
     }
-    ddl.monetDbTableAccess = {mode, {begin, previous().range.end}};
+    ddl.setExt(MonetDbTableAccess{mode, {begin, previous().range.end}});
     return true;
   }
   if (!at("TABLE", 1)) return false;
@@ -255,8 +255,8 @@ bool MonetDbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
 void validateMonetDbDdl(Compilation &c, const ModelStatement &query, const TableDefinition *table,
                          const CatalogSnapshot *catalog) {
   const auto &ddl = *query.ddl;
-  if (ddl.monetDbIndex) {
-    const auto &index = *ddl.monetDbIndex;
+  if (const auto *indexPtr = ddl.getExt<MonetDbIndexSyntax>()) {
+    const auto &index = *indexPtr;
     if (!table) {
       if (catalog && catalog->tableLookupComplete(query.context, ddl.indexedTable))
         c.report(DiagnosticCode::UnknownTable, index.tableOrigin, "MonetDB index target table does not exist");

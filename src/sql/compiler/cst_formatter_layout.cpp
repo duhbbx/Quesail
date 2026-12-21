@@ -24,7 +24,7 @@ class Layout {
   unsigned indent = 0, groups = 1;
   std::size_t visits = 0;
   bool routine = false, routineHeader = false, routinePackage = false,
-       routineBodyOpened = false,
+       routineBodyOpened = false, viewBodyOpened = false,
        statementStart = true, branch = false, beginTail = false,
        endTail = false, firebirdCompoundHeader = false, trinoPrepareHeader = false,
        proceduralBody = false;
@@ -789,7 +789,7 @@ public:
         out.raw(t.raw);
         newLine(0);
         state = {};
-        routine = routineHeader = routineBodyOpened = false;
+        routine = routineHeader = routineBodyOpened = viewBodyOpened = false;
         statementStart = true;
         continue;
       }
@@ -797,7 +797,7 @@ public:
         emit(i, t.raw);
         newLine(0, style.blankLinesBetweenStatements);
         state = {};
-        routine = routineHeader = routineBodyOpened = false;
+        routine = routineHeader = routineBodyOpened = viewBodyOpened = false;
         statementStart = true;
         continue;
       }
@@ -940,7 +940,7 @@ public:
                (tokens[nextCode].gaussProcedureBoundary && tokens[nextCode].symbol("/")));
           newLine(0, followedBySlashOrGo ? 0u : style.blankLinesBetweenStatements);
           state = {};
-          routine = routineHeader = routineBodyOpened = false;
+          routine = routineHeader = routineBodyOpened = viewBodyOpened = false;
           statementStart = true;
         }
         between.clear();
@@ -968,7 +968,7 @@ public:
         } else if (trailingComment(i)) emitTrailingComment(i);
         newLine(0, style.blankLinesBetweenStatements);
         state = {};
-        routine = routineHeader = routineBodyOpened = false;
+        routine = routineHeader = routineBodyOpened = viewBodyOpened = false;
         statementStart = true;
         continue;
       }
@@ -1266,6 +1266,20 @@ public:
         routineBodyOpened = true;
         continue;
       }
+      if ((state.kind == Kind::Create || state.kind == Kind::Alter) &&
+          state.ddl == "VIEW" && !viewBodyOpened && top() &&
+          (t.is("AS") || t.is("IS"))) {
+        const auto nextIdx = nextCodeToken(i + 1);
+        if (nextIdx < tokens.size() &&
+            (tokens[nextIdx].is("SELECT") || tokens[nextIdx].is("WITH") ||
+             tokens[nextIdx].is("VALUES") || tokens[nextIdx].is("TABLE") ||
+             tokens[nextIdx].symbol("("))) {
+          emit(i);
+          viewBodyOpened = true;
+          newLine(state.base);
+          continue;
+        }
+      }
       if (t.kind == TokenKind::String) {
         if (auto body = embeddedBody(i)) {
           if (!out.atStart)
@@ -1277,7 +1291,7 @@ public:
               startsStatement(after)) {
             newLine(0, style.blankLinesBetweenStatements);
             state = {};
-            routine = routineHeader = routineBodyOpened = false;
+            routine = routineHeader = routineBodyOpened = viewBodyOpened = false;
             statementStart = true;
           }
           continue;
@@ -1332,11 +1346,42 @@ public:
       const bool directDeleteSource = state.kind == Kind::Delete && state.clause == Clause::None &&
           !state.join && ((t.is("USING") && (pt.isPostgresEngine || pt.isOracleEngine)) ||
           (pt.isOracleEngine && fromClauseWord(i) && !is(previousCodeToken(i), "DELETE")));
+      const bool paginationOffset = [&] {
+        if (!t.is("OFFSET")) return false;
+        const auto prevIdx = previousCodeToken(i);
+        const auto nextIdx = nextCodeToken(i + 1);
+        if (prevIdx >= tokens.size() || nextIdx >= tokens.size()) return false;
+        const auto &pv = tokens[prevIdx];
+        const auto &nx = tokens[nextIdx];
+        if (pv.symbol(",") || pv.symbol("(") || pv.symbol(".") || pv.symbol("=") ||
+            pv.symbol("<>") || pv.symbol("!=") || pv.symbol("<") || pv.symbol(">") ||
+            pv.symbol("<=") || pv.symbol(">=") || pv.symbol("+") || pv.symbol("-") ||
+            pv.symbol("*") || pv.symbol("/") || pv.symbol("||"))
+          return false;
+        if (pv.is("SELECT") || pv.is("DISTINCT") || pv.is("ALL") || pv.is("WHERE") ||
+            pv.is("AND") || pv.is("OR") || pv.is("NOT") || pv.is("ON") || pv.is("BY") ||
+            pv.is("SET") || pv.is("AS") || pv.is("FROM") || pv.is("JOIN") ||
+            pv.is("INTO") || pv.is("TABLE") || pv.is("CASE") || pv.is("WHEN") ||
+            pv.is("THEN") || pv.is("ELSE") || pv.is("UPDATE") || pv.is("GROUP") ||
+            pv.is("ORDER") || pv.is("HAVING") || pv.is("VALUES"))
+          return false;
+        if (nx.symbol(",") || nx.symbol(")") || nx.symbol(";") || nx.symbol("=") ||
+            nx.symbol("<>") || nx.symbol("!=") || nx.symbol("<") || nx.symbol(">") ||
+            nx.symbol("<=") || nx.symbol(">=") || nx.symbol("+") || nx.symbol("-") ||
+            nx.symbol("*") || nx.symbol("/"))
+          return false;
+        if (nx.is("FROM") || nx.is("WHERE") || nx.is("GROUP") || nx.is("ORDER") ||
+            nx.is("HAVING") || nx.is("LIMIT") || nx.is("UNION") || nx.is("INTERSECT") ||
+            nx.is("EXCEPT") || nx.is("AS") || nx.is("IN") || nx.is("IS") ||
+            nx.is("LIKE") || nx.is("BETWEEN") || nx.is("AND") || nx.is("OR"))
+          return false;
+        return true;
+      }();
       if (top() && !t.tableHint &&
           ((fromClauseWord(i) && state.kind != Kind::Delete) || directDeleteSource || t.is("WHERE") ||
            (t.is("GROUP") && next(i, "BY")) ||
            (t.is("ORDER") && next(i, "BY")) || t.is("HAVING") || t.is("WINDOW") ||
-           t.is("LIMIT") || t.is("OFFSET") || t.is("FETCH") ||
+           t.is("LIMIT") || paginationOffset || t.is("FETCH") ||
            (pt.isFirebirdEngine && t.is("ROWS") &&
             (state.kind == Kind::Select || state.kind == Kind::Update || state.kind == Kind::Delete) &&
             (state.clause == Clause::From || state.clause == Clause::Where || state.clause == Clause::Order ||

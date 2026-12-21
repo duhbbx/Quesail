@@ -701,7 +701,7 @@ std::optional<Statement> DerbyParser::dialectStatement() {
   auto &ddl = statement.ddl.emplace();
   ddl.object = ObjectKind::Table;
   ddl.temporary = ddl.globalTemporary = ddl.unlogged = true;
-  auto &temporary = ddl.derbyTemporaryTable.emplace();
+  auto &temporary = ddl.emplaceExt<DerbyTemporaryTable>();
   ddl.name = qualifiedName();
   expect("(");
   do {

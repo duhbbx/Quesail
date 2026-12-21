@@ -977,7 +977,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     if (d.orReplace && !syn.isMariaDb)
       fail("OR REPLACE for loadable functions is MariaDB-specific");
     d.object=ObjectKind::LoadableFunction;
-    auto &function=d.mysqlLoadableFunction.emplace();
+    auto &function=d.emplaceExt<MySqlLoadableFunction>();
     function.aggregate=eat("AGGREGATE");
     expect("FUNCTION");
     ifNotExists(d);

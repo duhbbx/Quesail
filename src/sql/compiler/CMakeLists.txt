@@ -69,7 +69,7 @@ endif()
 add_library(quesail_sql_sema ${_quesail_sql_frontend_type}
     type_inference.cpp type_inference_rules.cpp type_inference_calls.cpp script_context.cpp script_context_observe.cpp script_context_observe_ddl.cpp script_context_dialects.cpp
     semantic.cpp semantic_checks.cpp grouping.cpp conversion.cpp conversion_ddl_rewrite.cpp conversion_dialect_rules.cpp conversion_script.cpp conversion_helpers.cpp conversion_matrix.cpp
-    schema_migration_pipeline.cpp procedural_portable_converter.cpp procedural_portable_transforms.cpp procedural_advanced_transforms.cpp routine.cpp routine_blocks.cpp routine_blocks_control.cpp routine_corpus_extensions.cpp routine_semantic.cpp routine_semantic_checks.cpp routine_emit.cpp routine_printer.cpp
+    schema_migration_pipeline.cpp procedural_portable_converter.cpp procedural_portable_transforms.cpp procedural_advanced_transforms.cpp routine.cpp routine_blocks.cpp routine_blocks_control.cpp routine_mysql.cpp routine_plpgsql.cpp routine_plsql.cpp routine_tsql.cpp routine_firebird.cpp routine_corpus_extensions.cpp routine_semantic.cpp routine_semantic_checks.cpp routine_emit.cpp routine_printer.cpp
     model.cpp model_select.cpp model_select_clauses.cpp model_select_commands.cpp model_dialect_statements.cpp model_dml_ddl.cpp model_ddl_lowering.cpp model_expr.cpp model_ddl.cpp
     dump.cpp dump_query.cpp dump_dialects.cpp dump_dialect_ast.cpp dump_ddl.cpp dump_ddl_objects.cpp printer.cpp printer_dialect_ast.cpp printer_expr.cpp printer_query.cpp
     printer_ddl.cpp printer_ddl_objects.cpp incremental.cpp sqlserver_dynamic.cpp sqlserver_control_flow.cpp compile_driver.cpp embedded_sql_literal_check.cpp
@@ -104,7 +104,7 @@ target_link_libraries(quesail_sql_frontend INTERFACE quesail_sql_sema)
 # IDE tooling layer placed strictly above quesail_sql_ir so completion, quick-fix,
 # refactoring, and formatters can legally reuse Rex/IR utilities without cycles.
 add_library(quesail_sql_ide ${_quesail_sql_frontend_type}
-    completion.cpp completion_recovery_scopes.cpp completion_clauses.cpp completion_dialects.cpp completion_ddl.cpp completion_cst_providers.cpp
+    completion.cpp completion_recovery_scopes.cpp completion_terminator.cpp completion_clauses.cpp completion_dialects.cpp completion_ddl.cpp completion_cst_providers.cpp
     completion_dialect_tables.cpp completion_provider_columns.cpp completion_provider_scope_symbols.cpp
     completion_provider_olap_dialects.cpp completion_provider_query_grammar.cpp completion_provider_enterprise_dialects.cpp
     completion_provider_ddl_table.cpp completion_provider_ddl_admin.cpp
@@ -152,7 +152,17 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
     set_target_properties(quesail-sql-syntax-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
     add_test(NAME quesail-sql-syntax COMMAND quesail-sql-syntax-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/syntax")
     set_tests_properties(quesail-sql-syntax PROPERTIES TIMEOUT 30 LABELS "sql;unit")
-    add_executable(quesail-sql-completion-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/completion_test.cpp")
+    add_executable(quesail-sql-completion-tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/completion_test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/completion_test_part01.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/completion_test_part02.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/completion_test_part03.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/completion_test_part04.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/completion_test_part05.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/completion_test_part06.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/completion_test_part07.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/completion_test_part08.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/completion_test_part09.cpp")
     target_link_libraries(quesail-sql-completion-tests PRIVATE quesail_sql_ide)
     set_target_properties(quesail-sql-completion-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF)
     add_test(NAME quesail-sql-completion COMMAND quesail-sql-completion-tests)
@@ -172,7 +182,18 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
     set_target_properties(quesail-sql-type-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF)
     add_test(NAME quesail-sql-types COMMAND quesail-sql-type-tests)
     set_tests_properties(quesail-sql-types PROPERTIES TIMEOUT 30 LABELS "sql;unit")
-    add_executable(quesail-sql-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/compiler_test.cpp")
+    add_executable(quesail-sql-tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/compiler_test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/compiler_test_part01.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/compiler_test_part02.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/compiler_test_part03.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/compiler_test_part04.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/compiler_test_part05.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/compiler_test_part06.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/compiler_test_part07.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/compiler_test_part08.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/compiler_test_part09.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/compiler_test_part10.cpp")
     target_link_libraries(quesail-sql-tests PRIVATE quesail_sql_ide Threads::Threads)
     set_target_properties(quesail-sql-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
     add_test(NAME quesail-sql-foundation COMMAND quesail-sql-tests)
@@ -460,6 +481,11 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
     set_target_properties(quesail-sql-lab-wave42 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
     add_test(NAME quesail-sql-lab-wave42 COMMAND quesail-sql-lab-wave42)
     set_tests_properties(quesail-sql-lab-wave42 PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-e2e-closure-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/dialect_e2e_closure_test.cpp")
+    target_link_libraries(quesail-sql-e2e-closure-tests PRIVATE quesail_sql_ide Threads::Threads)
+    set_target_properties(quesail-sql-e2e-closure-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-e2e-closure COMMAND quesail-sql-e2e-closure-tests)
+    set_tests_properties(quesail-sql-e2e-closure PROPERTIES TIMEOUT 30 LABELS "sql;unit")
     add_executable(quesail-sql-corpus-probes "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/corpus_probes_test.cpp")
     target_link_libraries(quesail-sql-corpus-probes PRIVATE quesail_sql_ide Threads::Threads)
     set_target_properties(quesail-sql-corpus-probes PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)

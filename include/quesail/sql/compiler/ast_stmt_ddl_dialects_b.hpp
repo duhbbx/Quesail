@@ -3,6 +3,8 @@
 #pragma once
 
 #include "ast_stmt_ddl_dialects_a.hpp"
+#include "dialect_ext.hpp"
+#include "ir_box.hpp"
 
 namespace quesail::sql::compiler {
 
@@ -573,10 +575,34 @@ struct PgViewOptions {
   std::optional<PgViewCheck> check;
 };
 
+QUESAIL_DECLARE_DIALECT_EXT(AlloyDbScannIndex, "ddl.alloydb.scann", Dialect::PostgreSQL);
+QUESAIL_DECLARE_DIALECT_EXT(IgniteSecondaryIndex, "ddl.ignite.index", Dialect::Ignite3);
+QUESAIL_DECLARE_DIALECT_EXT(KwDbTimeSeriesDatabase, "ddl.kwdb.ts_database", Dialect::PostgreSQL);
+QUESAIL_DECLARE_DIALECT_EXT(SpannerViewSecurity, "ddl.spanner.view_security", Dialect::GoogleSql);
+QUESAIL_DECLARE_DIALECT_EXT(IoTDbTtl, "ddl.iotdb.ttl", Dialect::IoTDbTable);
+QUESAIL_DECLARE_DIALECT_EXT(MonetDbTableAccess, "ddl.monetdb.table_access", Dialect::MonetDb);
+QUESAIL_DECLARE_DIALECT_EXT(DerbyTemporaryTable, "ddl.derby.temp_table", Dialect::Derby);
+QUESAIL_DECLARE_DIALECT_EXT(MySqlLoadableFunction, "ddl.mysql.loadable_function", Dialect::MySQL);
+QUESAIL_DECLARE_DIALECT_EXT(CqlKeyspaceSpec, "ddl.cql.keyspace", Dialect::Cassandra);
+QUESAIL_DECLARE_DIALECT_EXT(MonetDbIndexSyntax, "ddl.monetdb.index", Dialect::MonetDb);
+QUESAIL_DECLARE_DIALECT_EXT(GBase8cStorage, "ddl.gbase8c.storage", Dialect::PostgreSQL);
+QUESAIL_DECLARE_DIALECT_EXT(EdbTableRowIds, "ddl.edb.table_row_ids", Dialect::PostgreSQL);
+QUESAIL_DECLARE_DIALECT_EXT(HanaTableStorage, "ddl.hana.storage", Dialect::SapHana);
+QUESAIL_DECLARE_DIALECT_EXT(SapAseTableLock, "ddl.sap_ase.table_lock", Dialect::SQLServer);
+QUESAIL_DECLARE_DIALECT_EXT(NetezzaTableOptions, "ddl.netezza.table", Dialect::Netezza);
+
 template <class Name, class Qualified> struct BasicDdl {
+  CopyableBox<DialectExtBag> dialectExts;
+  template <class T> const std::decay_t<T> *ext() const noexcept { return dialectExts ? dialectExts->template get<T>() : nullptr; }
+  template <class T> const std::decay_t<T> *getExt() const noexcept { return ext<T>(); }
+  template <class T> std::decay_t<T> &extMut() { return dialectExts.ensure().template ensure<T>(); }
+  template <class T> std::decay_t<T> &ensureExt() { return extMut<T>(); }
+  template <class T> void setExt(T value) { dialectExts.ensure().template set<T>(std::move(value)); }
+  template <class T, class... Args> std::decay_t<T> &emplaceExt(Args &&...args) { return dialectExts.ensure().template emplace<T>(std::forward<Args>(args)...); }
+  template <class T> bool hasExt() const noexcept { return dialectExts && dialectExts->template has<T>(); }
+  template <class T> bool eraseExt() noexcept { return dialectExts && dialectExts->template erase<T>(); }
   std::shared_ptr<const BasicHsqlDbTemporal<Name>> hsqlDbTemporal;
   std::shared_ptr<const BasicVerticaProjection<Name>> verticaProjection;
-  ColdOptional<EdbTableRowIds> edbTableRowIds;
   std::shared_ptr<const BasicSnowflakeDynamicTable<Name>> snowflakeDynamicTable;
   std::shared_ptr<const BasicSnowflakeClone<Qualified>> snowflakeClone;
   std::shared_ptr<const Db2iObjectOptions> db2iObject = {};
@@ -585,7 +611,6 @@ template <class Name, class Qualified> struct BasicDdl {
   ColdOptional<BasicCouchbaseNamespace<Name>> couchbaseNamespace;
   ColdOptional<BasicCouchbaseIndex<Name>> couchbaseIndex;
   ColdOptional<BasicCqlLayout<Name>> cqlLayout;
-  ColdOptional<CqlKeyspaceSpec> cqlKeyspace;
   ColdOptional<BasicCqlIndex<Name>> cqlIndex;
   ColdOptional<BasicFlinkLayout<Name>> flinkLayout;
   ColdOptional<BasicVastbaseLayout<Name>> vastbaseLayout;
@@ -595,7 +620,6 @@ template <class Name, class Qualified> struct BasicDdl {
   ColdOptional<BasicGoldenDistribution<Name>> goldenDistribution;
   std::vector<ManticoreTableOption> manticoreTableOptions;
   ColdOptional<BasicXuguPartitionLayout<Name>> xuguPartitions;
-  ColdOptional<GBase8cStorage> gbase8cStorage;
   ColdOptional<BasicIoTDbTreeDdl<Name>> iotDbTree;
   ColdOptional<BasicGBase8sLayout<Name>> gbase8sLayout;
   ColdOptional<BasicShardLayout<Name>> sharding;
@@ -611,21 +635,15 @@ template <class Name, class Qualified> struct BasicDdl {
   ColdOptional<BasicFireboltTable<Name>> fireboltTable;
   ColdOptional<BasicCrateTable<Name>> crateTable;
   ColdOptional<MonetDbTableLayout> monetDbTable;
-  ColdOptional<MonetDbIndexSyntax> monetDbIndex;
-  ColdOptional<MonetDbTableAccess> monetDbTableAccess;
   ColdOptional<BasicMonetDbTableLink<Qualified>> monetDbLink;
   std::shared_ptr<const PolarDbXDatabaseOptions> polarDbXDatabase = {};
   std::shared_ptr<const BasicPolarDbXIndex<Name>> polarDbXIndex = {};
   ColdOptional<BasicYashanTable<Name>> yashanTable;
-  ColdOptional<KwDbTimeSeriesDatabase> kwDbTimeSeriesDatabase;
   ColdOptional<BasicKwDbTimeSeriesTable<Name, Qualified>> kwDbTimeSeriesTable;
-  ColdOptional<DerbyTemporaryTable> derbyTemporaryTable;
   ColdOptional<BasicIgniteTable<Name>> igniteTable;
   std::shared_ptr<const BasicIgniteZone<Name>> igniteZone = {};
-  ColdOptional<IgniteSecondaryIndex> igniteIndex;
   std::vector<BasicColumnSpec<Name, Qualified>> tdengineTags;
   ColdOptional<BasicTdengineSubtable<Name>> tdengineSubtable;
-  ColdOptional<IoTDbTtl> iotDbTtl;
   ColdOptional<BasicMppTableLayout<Name>> mppLayout;
   ColdOptional<BasicMppTableStorage<Name, Qualified>> mppStorage;
   ColdOptional<BasicRisingWaveWatermark<Name>> risingWaveWatermark;
@@ -635,7 +653,6 @@ template <class Name, class Qualified> struct BasicDdl {
   std::vector<CnosDbDatabaseOption> cnosDbDatabaseOptions;
   ColdOptional<TeradataCtas> teradataCtas;
   ColdOptional<SourceRange> informixNoLog;
-  ColdOptional<HanaTableStorage> hanaStorage;
   ColdOptional<PhoenixTableLayout> phoenixLayout;
   Qualified name, indexedTable, likeTable, indexMethod;
   std::vector<Qualified> names;
@@ -679,7 +696,6 @@ template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const BasicPgForeignTable<Name, Qualified>> postgresForeignTable;
   std::shared_ptr<const BasicPgInheritance<Qualified>> postgresInheritance;
   std::vector<SqlServerViewAttribute> sqlServerViewAttributes;
-  ColdOptional<MySqlLoadableFunction> mysqlLoadableFunction;
   std::shared_ptr<const BasicDuckDbMacro<Name, Qualified>> duckDbMacro;
   std::vector<MySqlTableStorageOption> mysqlStorageOptions;
   std::optional<std::string> tableComment;
@@ -692,7 +708,6 @@ template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const BasicTrinoDdl<Name, Qualified>> trino;
   std::shared_ptr<const BasicAthenaTable<Name>> athenaTable;
   std::shared_ptr<const BasicAthenaPartitionChange<Name>> athenaPartitionChange;
-  ColdOptional<SapAseTableLock> sapAseTableLock;
   ColdOptional<SapIqIndex> sapIqIndex;
   ColdOptional<SourceRange> auroraDsqlAsync;
   ColdOptional<SourceRange> sqlServerSelectInto;
@@ -702,7 +717,6 @@ template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const BasicRedshiftLayout<Name>> redshiftLayout;
   ColdOptional<BasicSpannerInterleave<Qualified>> spannerInterleave, spannerIndexInterleave;
   ColdOptional<BasicSpannerTtl<Name>> spannerTtl;
-  ColdOptional<SpannerViewSecurity> spannerViewSecurity;
   ColdOptional<BasicLakehouseLayout<Name>> lakehouseLayout;
   std::vector<YugabyteSplitPoint> yugabyteSplitPoints;
   SourceRange yugabyteSplitOrigin;
@@ -745,8 +759,6 @@ template <class Name, class Qualified> struct BasicDdl {
   ColdOptional<Name> cubridSerialOwner;
   ColdOptional<SqlAnywhereTemporaryTable> sqlAnywhereTemporaryTable;
   ColdOptional<KsqlSource> ksqlSource;
-  ColdOptional<AlloyDbScannIndex> alloyDbScann;
-  ColdOptional<NetezzaTableOptions> netezzaTable;
   ColdOptional<BasicTimesTenTable<Name>> timesTenTable;
   ColdOptional<BasicVoltTable<Name>> voltDbTable;
   std::shared_ptr<const BasicTypeSpec<Qualified>> mariaDbSequenceType = {};

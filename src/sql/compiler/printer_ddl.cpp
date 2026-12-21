@@ -1576,10 +1576,10 @@ void Printer::ddl(const ModelStatement &q) {
   if (d.object==ObjectKind::LoadableFunction) {
     if (dialect!=program.sourceDialect || (dialect!=referenceEngineDialect(CoreReferenceEngine::MySql) && dialect!=referenceEngineDialect(CoreReferenceEngine::MariaDb)))
       fail("loadable functions require a target library and deployment mapping");
-    if (!d.mysqlLoadableFunction || d.name.size()!=1 || q.kind!=StatementKind::Create ||
+    if (!d.hasExt<MySqlLoadableFunction>() || d.name.size()!=1 || q.kind!=StatementKind::Create ||
         (d.orReplace && (dialect!=referenceEngineDialect(CoreReferenceEngine::MariaDb) || d.ifNotExists)))
       fail("invalid loadable function DDL",DiagnosticCode::InvalidQueryShape);
-    const auto &function=*d.mysqlLoadableFunction;
+    const auto &function=*d.getExt<MySqlLoadableFunction>();
     const std::string_view result=mysqlLoadableResultName(function.result);
     if (result.empty()) fail("invalid loadable function result",DiagnosticCode::InvalidQueryShape);
     put("CREATE ");

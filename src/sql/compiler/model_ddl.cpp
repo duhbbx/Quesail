@@ -317,6 +317,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     return out;
   };
   ModelDdl out;
+  out.dialectExts = in.dialectExts;
   out.object = in.object;
   if (in.verticaProjection) {
     const auto &written = *in.verticaProjection;
@@ -340,7 +341,6 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   out.db2zTable = in.db2zTable;
   out.mysqlAlterDirectives = in.mysqlAlterDirectives;
   out.name = qualified(in.name);
-  out.edbTableRowIds = in.edbTableRowIds;
   if (in.hsqlDbTemporal) {
     const auto &written = *in.hsqlDbTemporal;
     auto temporal = std::make_shared<BasicHsqlDbTemporal<std::string>>();
@@ -444,7 +444,6 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
       entry.iotDbRole = IoTDbColumnRole::Field;
   }
   out.tdengineSuperTable = in.tdengineSuperTable;
-  out.iotDbTtl = in.iotDbTtl;
   for (const auto &tag : in.tdengineTags) out.tdengineTags.push_back(column(tag));
   if (in.tdengineSubtable) {
     const auto &source = *in.tdengineSubtable;
@@ -954,7 +953,6 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   }
   out.onCommit = in.onCommit;
   out.viewCheck = in.viewCheck;
-  out.spannerViewSecurity = in.spannerViewSecurity;
   out.postgresEnumLabels = in.postgresEnumLabels;
   if (in.postgresTypeAlter) {
     using Names = std::vector<std::string>;
@@ -1057,7 +1055,6 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   out.sqlServerCreateOrAlter = in.sqlServerCreateOrAlter;
   out.sqlServerViewAttributes = in.sqlServerViewAttributes;
   out.mysqlViewOptions = in.mysqlViewOptions;
-  out.mysqlLoadableFunction = in.mysqlLoadableFunction;
   if (in.duckDbMacro) {
     auto macro = std::make_shared<BasicDuckDbMacro<std::string, std::vector<std::string>>>();
     macro->functionKeyword = in.duckDbMacro->functionKeyword;
@@ -1184,7 +1181,6 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     ttl.intervalOrigin = source.intervalOrigin;
     ttl.columnOrigin = source.columnOrigin;
   }
-  out.igniteIndex = in.igniteIndex;
   if (in.igniteZone) {
     const auto &source = *in.igniteZone;
     auto zone = std::make_shared<BasicIgniteZone<std::string>>();
@@ -1328,7 +1324,6 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   out.sapIqIndex = in.sapIqIndex;
   out.auroraDsqlAsync = in.auroraDsqlAsync;
   out.ksqlSource = in.ksqlSource;
-  out.netezzaTable = in.netezzaTable;
   if (in.timesTenTable) {
     const auto &source = *in.timesTenTable;
     auto &table = out.timesTenTable.emplace();
@@ -1386,7 +1381,6 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
                                    partition.nulls, partition.origin});
     out.yellowbrickLayout = std::move(layout);
   }
-  out.sapAseTableLock = in.sapAseTableLock;
   out.sqlServerSelectInto = in.sqlServerSelectInto;
   if (in.sapAseSelectInto) {
     const auto &source = *in.sapAseSelectInto;
@@ -1481,8 +1475,6 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.monetDbTable = in.monetDbTable;
     out.monetDbTable->key = id(in.monetDbTable->key);
   }
-  out.monetDbIndex = in.monetDbIndex;
-  out.monetDbTableAccess = in.monetDbTableAccess;
   if (in.monetDbLink) {
     const auto &source = *in.monetDbLink;
     auto &link = out.monetDbLink.emplace();
@@ -1514,7 +1506,6 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     table.sortOrigin = source.sortOrigin;
     table.maintenance = source.maintenance;
   }
-  out.kwDbTimeSeriesDatabase = in.kwDbTimeSeriesDatabase;
   if (in.kwDbTimeSeriesTable) {
     const auto &source = *in.kwDbTimeSeriesTable;
     auto &table = out.kwDbTimeSeriesTable.emplace();
@@ -1546,7 +1537,6 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.transwarpSecondaryIndex = BasicTranswarpSecondaryIndex<std::string>{
         name(source.column), source.add, source.origin};
   }
-  out.cqlKeyspace = in.cqlKeyspace;
   if (in.couchbaseNamespace) {
     const auto &native = *in.couchbaseNamespace;
     auto &command = out.couchbaseNamespace.emplace();
@@ -1673,7 +1663,6 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     lowerLevel(in.xuguPartitions->primary, layout.primary);
     if (in.xuguPartitions->secondary) lowerLevel(*in.xuguPartitions->secondary, layout.secondary.emplace());
   }
-  out.gbase8cStorage = in.gbase8cStorage;
   if (in.mppStorage) {
     const auto &parsed = *in.mppStorage;
     auto &storage = out.mppStorage.emplace();
@@ -1723,8 +1712,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     }
   }
   out.hsqlTableStorage = in.hsqlTableStorage;
-  out.derbyTemporaryTable = in.derbyTemporaryTable;
-  if (out.derbyTemporaryTable && out.name.size() == 1)
+  if (out.hasExt<DerbyTemporaryTable>() && out.name.size() == 1)
     out.name.insert(out.name.begin(), "SESSION");
   out.informixNoLog = in.informixNoLog;
   out.teradataMultiset = in.teradataMultiset;
@@ -1763,7 +1751,6 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     lowerColumns(source.assertNotNull, view.assertNotNull);
     lowerColumns(source.partitionBy, view.partitionBy);
   }
-  out.hanaStorage = in.hanaStorage;
   if (in.phoenixLayout) {
     out.phoenixLayout = in.phoenixLayout;
     for (auto &point : out.phoenixLayout->splitPoints) point = id(point);

@@ -41,8 +41,8 @@ void HanaParser::pagination(SelectStatement &query) {
 
 void HanaParser::tableStorePrefix(DdlSyntax &ddl) {
   if (!at("TABLE", 1)) return;
-  if (eat("ROW")) ddl.hanaStorage.emplace().store = HanaTableStore::Row;
-  else if (eat("COLUMN")) ddl.hanaStorage.emplace().store = HanaTableStore::Column;
+  if (eat("ROW")) ddl.emplaceExt<HanaTableStorage>().store = HanaTableStore::Row;
+  else if (eat("COLUMN")) ddl.emplaceExt<HanaTableStorage>().store = HanaTableStore::Column;
 }
 
 bool HanaParser::customTableOption(DdlSyntax &ddl) {
@@ -51,14 +51,14 @@ bool HanaParser::customTableOption(DdlSyntax &ddl) {
       : at("COLUMN") ? std::optional{HanaLoadUnit::Column}
       : at("DEFAULT") ? std::optional{HanaLoadUnit::Default} : std::nullopt;
   if (!unit) return false;
-  if (!ddl.hanaStorage) ddl.hanaStorage.emplace();
-  if (ddl.hanaStorage->loadUnit)
+  auto &hana = ddl.ensureExt<HanaTableStorage>();
+  if (hana.loadUnit)
     fail("duplicate SAP HANA table load unit");
-  if (ddl.hanaStorage->store == HanaTableStore::Row)
+  if (hana.store == HanaTableStore::Row)
     fail("SAP HANA load units apply to column-store tables", DiagnosticCode::InvalidQueryShape);
   take();
   expect("LOADABLE");
-  ddl.hanaStorage->loadUnit = *unit;
+  hana.loadUnit = *unit;
   return true;
 }
 

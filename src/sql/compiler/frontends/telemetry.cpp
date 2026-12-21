@@ -169,12 +169,12 @@ bool IoTDbTableParser::customTableOption(DdlSyntax &ddl) {
     return true;
   }
   if (!at("WITH") || !at("(", 1)) return false;
-  if (ddl.iotDbTtl) fail("duplicate IoTDB table property clause");
+  if (ddl.hasExt<IoTDbTtl>()) fail("duplicate IoTDB table property clause");
   const auto begin = take().range.begin;
   expect("(");
   expect("TTL");
   expect("=");
-  auto &ttl = ddl.iotDbTtl.emplace();
+  auto &ttl = ddl.emplaceExt<IoTDbTtl>();
   if (eat("DEFAULT")) ttl.kind = IoTDbTtlKind::Default;
   else {
     ttl.kind = IoTDbTtlKind::Milliseconds;

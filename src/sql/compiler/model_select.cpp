@@ -2347,7 +2347,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
                            s.cockroachExplain || s.oceanBaseExplain || s.damengExplain || s.trinoExplain ||
                            s.vitessExplain || createAs || prepared || (dialectSemanticTraits(c.dialect).isTrino && m.prepared), oracleSequenceSource);
       }
-      if (m.ddl && m.ddl->spannerViewSecurity) validateSpannerViewQuery(c, m);
+      if (m.ddl && m.ddl->hasExt<SpannerViewSecurity>()) validateSpannerViewQuery(c, m);
       if (dialectSemanticTraits(c.dialect).isDerby && m.ddl && m.ddl->object == ObjectKind::View)
         validateDerbyPersistentTables(c, m.source - 1);
       if (m.vitessExplain && m.vitessExplain->executes()) {
@@ -2451,7 +2451,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
     }
     if (m.source && m.ddl && (!m.ddl->tableIndexes.empty() || m.ddl->lakehouseLayout || m.ddl->mppLayout ||
                              m.ddl->questDbTable || m.ddl->monetDbTable || m.ddl->teradataCtas ||
-                             ((usesPartialCtasNames(c.options.extension) || m.ddl->netezzaTable || m.ddl->timesTenTable) &&
+                             ((usesPartialCtasNames(c.options.extension) || m.ddl->hasExt<NetezzaTableOptions>() || m.ddl->timesTenTable) &&
                               m.ddl->object == ObjectKind::Table))) {
       auto &table=m.tables.front();
       auto combined=*table.definition;
@@ -2469,7 +2469,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
                      "Teradata cannot copy a volatile source table with WITH NO DATA");
         }
       }
-      if (usesPartialCtasNames(c.options.extension) || m.ddl->netezzaTable || m.ddl->timesTenTable ||
+      if (usesPartialCtasNames(c.options.extension) || m.ddl->hasExt<NetezzaTableOptions>() || m.ddl->timesTenTable ||
           m.ddl->teradataCtas) {
         const auto &declared = m.ddl->columns;
         if (source.arityKnown && declared.size() > source.columns.size())

@@ -39,6 +39,7 @@ struct DialectExtOps {
   std::string_view key;
   std::uint64_t hash = 0;
   Dialect ownerDialect = Dialect::Count;
+  std::size_t approxBytes = 0;
   std::shared_ptr<void> (*clone)(const void *) = nullptr;
 };
 
@@ -53,6 +54,7 @@ public:
         DialectExtTag<Value>::key,
         DialectExtTag<Value>::hash,
         DialectExtTag<Value>::ownerDialect,
+        sizeof(Value),
         +[](const void *src) -> std::shared_ptr<void> {
           return std::make_shared<Value>(*static_cast<const Value *>(src));
         },
@@ -63,6 +65,7 @@ public:
   std::string_view key() const noexcept { return ops_ ? ops_->key : std::string_view{}; }
   std::uint64_t hash() const noexcept { return ops_ ? ops_->hash : 0; }
   Dialect ownerDialect() const noexcept { return ops_ ? ops_->ownerDialect : Dialect::Count; }
+  std::size_t approxBytes() const noexcept { return ops_ ? ops_->approxBytes : 0; }
   bool empty() const noexcept { return ops_ == nullptr || !data_; }
   const void *rawData() const noexcept { return data_.get(); }
 
@@ -146,6 +149,7 @@ public:
 
   bool empty() const noexcept { return slots_.empty(); }
   std::size_t size() const noexcept { return slots_.size(); }
+  std::size_t approxBytes() const noexcept;
   bool hasOwnerOutside(Dialect allowed) const noexcept;
   std::vector<std::string_view> keys() const;
   const std::vector<DialectExtSlot> &slotEntries() const noexcept { return slots_; }

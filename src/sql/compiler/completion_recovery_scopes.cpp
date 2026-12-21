@@ -1352,6 +1352,7 @@ auto Completer::run() -> CompletionResult {
         const auto expectedHint = registry.inferExpectedType(rankCtx);
         if (expectedHint.hasHint()) registry.rankCandidates(expectedHint, result.items, prefix);
       }
+      suggestStatementTerminator();
       std::stable_sort(result.items.begin(), result.items.end(), betterCandidate);
       if (result.items.size() > options.maxItems) {
         result.truncated = true;

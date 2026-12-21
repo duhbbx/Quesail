@@ -31,12 +31,12 @@ std::optional<Diagnostic> applyTableAlterations(
         });
     if (metadataOnly) return {};
   }
-  if (ddl.sapAseTableLock) {
-    table.sapAseLockScheme = ddl.sapAseTableLock->scheme;
+  if (const auto *lock = ddl.getExt<SapAseTableLock>()) {
+    table.sapAseLockScheme = lock->scheme;
     if (ddl.actions.empty()) return {};
   }
-  if (ddl.monetDbTableAccess) {
-    const auto &access = *ddl.monetDbTableAccess;
+  if (const auto *accessPtr = ddl.getExt<MonetDbTableAccess>()) {
+    const auto &access = *accessPtr;
     if ((table.kindKnown && table.kind != ObjectKind::Table) ||
         (table.monetDbTableKind && *table.monetDbTableKind != MonetDbTableKind::Regular))
       return Diagnostic{DiagnosticCode::InvalidQueryShape, access.origin,
@@ -502,7 +502,7 @@ std::optional<Diagnostic> populateCreatedTableDefinition(
     const ModelDdl &ddl, const Key &key, bool nativeOracleView, bool onPrebuilt,
     const std::shared_ptr<const BasicOracleView<std::string>> &oracleView,
     const CreateTableHost &host) {
-    if (ddl.sapAseTableLock) table.sapAseLockScheme = ddl.sapAseTableLock->scheme;
+    if (const auto *lock = ddl.getExt<SapAseTableLock>()) table.sapAseLockScheme = lock->scheme;
     if (dialectScriptTraits(host.dialect).isTdengine && ddl.tdengineSuperTable) {
       table.tdengineTagNames.emplace();
       for (const auto &tag : ddl.tdengineTags) table.tdengineTagNames->push_back(tag.name);
@@ -771,9 +771,9 @@ std::optional<Diagnostic> populateCreatedTableDefinition(
       addKeys(ddl.constraints, nullptr);
       table.voltDb = std::move(descriptor);
     }
-    if (ddl.netezzaTable) {
+    if (const auto *nt = ddl.getExt<NetezzaTableOptions>()) {
       if (ddl.mppLayout) table.netezzaDistribution = ddl.mppLayout->distributionColumns;
-      table.netezzaRetentionDays = ddl.temporary ? std::optional<std::uint64_t>{0} : ddl.netezzaTable->retentionDays;
+      table.netezzaRetentionDays = ddl.temporary ? std::optional<std::uint64_t>{0} : nt->retentionDays;
     }
     if (ddl.ksqlSource) {
       table.ksqlSource = static_cast<const KsqlSourceCatalog &>(*ddl.ksqlSource);

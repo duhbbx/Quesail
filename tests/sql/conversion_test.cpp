@@ -5088,9 +5088,9 @@ END;
     for (const auto dialect : {my,Dialect::MariaDB}) {
       const std::string definition="create aggregate function if not exists `sum_udf` returns int soname 'demo''lib.so';";
       const auto parsed=compile(dialect,definition);
-      require(parsed->ok() && parsed->model.front().ddl && parsed->model.front().ddl->mysqlLoadableFunction,
+      require(parsed->ok() && parsed->model.front().ddl && parsed->model.front().ddl->hasExt<MySqlLoadableFunction>(),
               "loadable function was not lowered to DDL");
-      const auto &function=*parsed->model.front().ddl->mysqlLoadableFunction;
+      const auto &function=*parsed->model.front().ddl->getExt<MySqlLoadableFunction>();
       require(function.result==MySqlLoadableResult::Integer && function.aggregate && function.library=="demo'lib.so",
               "loadable function metadata did not preserve its SQL values");
       const auto canonical=good(dialect,dialect,definition+" SELECT 1;");

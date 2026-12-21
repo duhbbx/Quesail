@@ -101,17 +101,17 @@ std::optional<Statement> CqlParser::dialectStatement() {
     ddl.ifExists = true;
   }
   ddl.name.push_back(keyspaceName(create ? NameCompletionKind::None : NameCompletionKind::Schema));
-  if (statement.kind == StatementKind::Drop) ddl.cqlKeyspace.emplace();
+  if (statement.kind == StatementKind::Drop) ddl.emplaceExt<CqlKeyspaceSpec>();
   else {
     const auto version = context_.options.nativeProductVersion;
     const bool defaultReplication = context_.options.extension == SqlExtension::ScyllaDb &&
         version && version->couldMeet(2026, 4);
     if (!create || !defaultReplication || at("WITH")) {
       expect("WITH");
-      ddl.cqlKeyspace = keyspaceOptions(create && !defaultReplication);
-    } else ddl.cqlKeyspace.emplace();
+      ddl.setExt<CqlKeyspaceSpec>(keyspaceOptions(create && !defaultReplication));
+    } else ddl.emplaceExt<CqlKeyspaceSpec>();
   }
-  ddl.cqlKeyspace->origin = {begin, previous().range.end};
+  ddl.ensureExt<CqlKeyspaceSpec>().origin = {begin, previous().range.end};
   return statement;
 }
 

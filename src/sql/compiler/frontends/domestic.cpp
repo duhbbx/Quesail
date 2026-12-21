@@ -81,15 +81,15 @@ bool YashanParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
 }
 
 void KwDbParser::tableStorePrefix(DdlSyntax &ddl) {
-  if (at("TS") && at("DATABASE", 1)) ddl.kwDbTimeSeriesDatabase.emplace().origin = take().range;
+  if (at("TS") && at("DATABASE", 1)) ddl.emplaceExt<KwDbTimeSeriesDatabase>().origin = take().range;
 }
 
 bool KwDbParser::createDialectNamespace(DdlSyntax &ddl) {
-  if (!ddl.kwDbTimeSeriesDatabase) return false;
+  if (!ddl.hasExt<KwDbTimeSeriesDatabase>()) return false;
   if (ddl.orReplace || ddl.unique || ddl.temporary || ddl.unlogged)
     fail("invalid KWDB time-series database modifier");
   ddl.name.push_back(namePart());
-  auto &database = *ddl.kwDbTimeSeriesDatabase;
+  auto &database = ddl.ensureExt<KwDbTimeSeriesDatabase>();
   if (eat("RETENTIONS")) database.retention = retention();
   if (eat("PARTITION")) {
     expect("INTERVAL");

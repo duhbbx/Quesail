@@ -1330,6 +1330,56 @@ void checkAtAccountAndLinkSpacing() {
   assert(pgBinary.ok() && pgBinary.sql.find("p @ b") != std::string::npos);
 }
 
+void checkViewBodyNewLineAndMysqlOffset() {
+  const FormatStyle style{};
+  const auto checkViewCase = [&](Dialect d, const std::string &sql, const std::string &expectedAfter) {
+    const auto r = cst::formatSqlPreferred(d, sql, style);
+    assert(r.ok());
+    assert(r.sql.find(expectedAfter) != std::string::npos);
+    assert(cst::formatSqlPreferred(d, r.sql, style).sql == r.sql);
+  };
+  checkViewCase(Dialect::MySQL, "CREATE VIEW v AS SELECT id, name FROM users;", "AS\nSELECT");
+  checkViewCase(Dialect::MySQL,
+                "CREATE OR REPLACE VIEW v AS WITH cte AS (SELECT id FROM users) SELECT * FROM cte;",
+                "AS\nWITH");
+  checkViewCase(Dialect::PostgreSQL,
+                "CREATE MATERIALIZED VIEW mv AS SELECT id FROM users;",
+                "AS\nSELECT");
+  checkViewCase(Dialect::MySQL,
+                "CREATE VIEW v AS (SELECT 1 UNION SELECT 2);",
+                "AS\n(");
+  checkViewCase(Dialect::Oracle, "CREATE VIEW v IS SELECT 1;", "IS\nSELECT");
+
+  // Long MySQL view header (>6 tokens before VIEW) preserves `root`@`%` and breaks after AS
+  const std::string userViewSql =
+      "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `OBJECT_NAME` AS "
+      "select `AAA`.`ID` AS `ID`,`AAA`.`NAME` AS `NAME`,`AAA`.`AGE` AS `AGE` from `AAA`";
+  const auto uv = cst::formatSqlPreferred(Dialect::MySQL, userViewSql, style);
+  assert(uv.ok());
+  assert(uv.sql.find("`root`@`%`") != std::string::npos);
+  assert(uv.sql.find("AS\nSELECT") != std::string::npos);
+  assert(cst::formatSqlPreferred(Dialect::MySQL, uv.sql, style).sql == uv.sql);
+
+  // MySQL unquoted column named Offset must not break like a pagination clause
+  const std::string offsetDdl =
+      "CREATE TABLE MyTable (Id binary(16) NOT NULL, Offset int(11) DEFAULT NULL);\n"
+      "SELECT Id, Offset from MyTable;";
+  const auto offFmt = cst::formatSqlPreferred(Dialect::MySQL, offsetDdl, style);
+  assert(offFmt.ok());
+  assert(offFmt.sql.find("Id, Offset") != std::string::npos);
+  assert(offFmt.sql.find(",\nOffset FROM") == std::string::npos);
+  assert(cst::formatSqlPreferred(Dialect::MySQL, offFmt.sql, style).sql == offFmt.sql);
+
+  // Real pagination OFFSET continues to format as a clause break
+  const std::string pageSql =
+      "SELECT Id, Offset FROM MyTable WHERE Offset > 0 ORDER BY Offset LIMIT 10 OFFSET 5;";
+  const auto pageFmt = cst::formatSqlPreferred(Dialect::MySQL, pageSql, style);
+  assert(pageFmt.ok());
+  assert(pageFmt.sql.find("Id, Offset") != std::string::npos);
+  assert(pageFmt.sql.find("\nOFFSET 5") != std::string::npos);
+  assert(cst::formatSqlPreferred(Dialect::MySQL, pageFmt.sql, style).sql == pageFmt.sql);
+}
+
 } // namespace
 
 int main() {
@@ -1350,6 +1400,7 @@ int main() {
   checkRecursiveTreeFormatterCases();
   checkBlankLinesBetweenStatementsDefault();
   checkAtAccountAndLinkSpacing();
+  checkViewBodyNewLineAndMysqlOffset();
   std::cout << "formatter_styles_test: all checks passed\n";
   return 0;
 }

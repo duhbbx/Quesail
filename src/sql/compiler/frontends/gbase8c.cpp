@@ -45,11 +45,8 @@ bool GBase8cParser::storageOption(DdlSyntax &ddl) {
   const bool with = at("WITH") && at("(", 1) &&
       (at("ORIENTATION", 2) || at("FILLFACTOR", 2));
   if (!with && !at("COMPRESS") && !at("NOCOMPRESS")) return false;
-  if (!ddl.gbase8cStorage) {
-    ddl.gbase8cStorage.emplace();
-    ddl.gbase8cStorage->origin.begin = current().range.begin;
-  }
-  auto &storage = *ddl.gbase8cStorage;
+  if (!ddl.hasExt<GBase8cStorage>()) ddl.emplaceExt<GBase8cStorage>().origin.begin = current().range.begin;
+  auto &storage = ddl.ensureExt<GBase8cStorage>();
   if (with) {
     expect("WITH");
     expect("(");

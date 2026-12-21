@@ -27,6 +27,14 @@ bool DialectExtBag::eraseSlot(std::uint64_t hash, std::string_view key) noexcept
   return false;
 }
 
+std::size_t DialectExtBag::approxBytes() const noexcept {
+  std::size_t bytes = 0;
+  for (const auto &slot : slots_) {
+    bytes += sizeof(DialectExtSlot) + slot.approxBytes();
+  }
+  return bytes;
+}
+
 bool DialectExtBag::hasOwnerOutside(Dialect allowed) const noexcept {
   for (const auto &slot : slots_) {
     if (!slot.empty() && slot.ownerDialect() != allowed) return true;

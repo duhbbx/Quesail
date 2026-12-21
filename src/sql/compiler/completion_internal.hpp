@@ -91,7 +91,7 @@ struct VisibleRelation {
 
 class Completer {
   Dialect dialect;
-  std::string source, code, prefix, missingBodyDelimiter, bodyDelimiter;
+  std::string originalSource, source, code, prefix, missingBodyDelimiter, bodyDelimiter;
   std::size_t cursor, base = 0;
   const CatalogSnapshot *catalog;
   NameResolutionContext names;
@@ -1152,14 +1152,14 @@ class Completer {
   void projectionSnippet();
   void groupingSnippet();
   void postgresDistanceSnippet();
-  void snippets();
+  void snippets(); void suggestStatementTerminator();
 
 
 public:
   Completer(Dialect d, std::string text, std::size_t at,
             const CatalogSnapshot *c, NameResolutionContext context,
             CompletionOptions o, bool allowEmbedded = true, bool recover = true)
-      : dialect(d), source(std::move(text)), cursor(at), catalog(c),
+      : dialect(d), originalSource(text), source(std::move(text)), cursor(at), catalog(c),
         names(std::move(context)), options(std::move(o)),
         allowEmbeddedSql(allowEmbedded), recoverLiteral(recover) {
     names.dialect = d;

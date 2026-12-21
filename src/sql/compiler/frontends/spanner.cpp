@@ -730,7 +730,7 @@ void Parser::spannerViewDefinition(Statement &statement, DdlSyntax &ddl) {
   const auto offer = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
   };
-  auto &security = ddl.spannerViewSecurity.emplace();
+  auto &security = ddl.emplaceExt<SpannerViewSecurity>();
   security.origin = {current().range.begin, current().range.begin};
   if (postgres) offer({"SQL SECURITY", "WITH", "AS"});
   else offer({"SQL SECURITY"});

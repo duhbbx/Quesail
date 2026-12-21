@@ -168,7 +168,7 @@ bool EdbAdvancedServerParser::customTableOption(DdlSyntax &ddl) {
   const auto begin = take().range.begin;
   take();
   take();
-  if (ddl.edbTableRowIds) fail("EDB WITH (ROWIDS) can be specified only once");
+  if (ddl.hasExt<EdbTableRowIds>()) fail("EDB WITH (ROWIDS) can be specified only once");
   if (!context_.options.postgresAtLeast(12))
     fail("sequence-backed ROWID requires EDB Postgres Advanced Server 12 or later", DiagnosticCode::UnsupportedVersion);
   bool enabled = true;
@@ -180,7 +180,7 @@ bool EdbAdvancedServerParser::customTableOption(DdlSyntax &ddl) {
     else fail("EDB ROWIDS requires TRUE, ON, 1, FALSE, OFF or 0");
   }
   expect(")");
-  ddl.edbTableRowIds = EdbTableRowIds{enabled, SourceRange{begin, previous().range.end}};
+  ddl.setExt(EdbTableRowIds{enabled, SourceRange{begin, previous().range.end}});
   return true;
 }
 

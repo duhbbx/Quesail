@@ -135,13 +135,13 @@ void SapAseParser::queryTail(SelectStatement &query) {
 
 bool SapAseParser::customTableOption(DdlSyntax &ddl) {
   if (!eat("LOCK")) return false;
-  if (ddl.sapAseTableLock) fail("duplicate SAP ASE table locking scheme");
+  if (ddl.hasExt<SapAseTableLock>()) fail("duplicate SAP ASE table locking scheme");
   const auto begin = previous().range.begin;
   auto scheme = SapAseLockScheme::AllPages;
   if (eat("DATAPAGES")) scheme = SapAseLockScheme::DataPages;
   else if (eat("DATAROWS")) scheme = SapAseLockScheme::DataRows;
   else expect("ALLPAGES");
-  ddl.sapAseTableLock = SapAseTableLock{scheme, {begin, previous().range.end}};
+  ddl.setExt(SapAseTableLock{scheme, {begin, previous().range.end}});
   return true;
 }
 

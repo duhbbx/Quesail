@@ -110,7 +110,7 @@ bool NetezzaParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
     fail("Netezza CREATE TABLE requires column definitions or AS SELECT");
   }
 
-  auto &spec = ddl.netezzaTable.emplace();
+  auto &spec = ddl.emplaceExt<NetezzaTableOptions>();
   if (at("DISTRIBUTE")) placement(ddl, true);
   if (at("ORGANIZE")) placement(ddl, false);
   if (at("BACKUP")) spec.backup = backup();
@@ -146,7 +146,7 @@ void NetezzaParser::placement(DdlSyntax &ddl, bool distribution) {
     layout.placement = MppPlacement::Random;
     if (at("(")) fail("Netezza random distribution does not take a key list");
   } else if (!distribution && eat("NONE")) {
-    ddl.netezzaTable->organizeNone = true;
+    ddl.ensureExt<NetezzaTableOptions>().organizeNone = true;
   } else {
     if (distribution) {
       layout.placement = MppPlacement::Hash;
@@ -185,7 +185,7 @@ std::uint64_t NetezzaParser::retention(bool temporary) {
 bool NetezzaParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table ||
       !(at("ORGANIZE") || at("BACKUP") || at("DATA_VERSION_RETENTION_TIME"))) return false;
-  auto &spec = ddl.netezzaTable.emplace();
+  auto &spec = ddl.emplaceExt<NetezzaTableOptions>();
   const auto start = current().range.begin;
   if (at("ORGANIZE")) placement(ddl, false);
   else if (at("BACKUP")) spec.backup = backup();

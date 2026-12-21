@@ -1170,8 +1170,8 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
     if (m.context.edbCompatibility && c.options.postgresAtLeast(12) &&
         m.kind == StatementKind::Create && m.ddl->object == ObjectKind::Table &&
         !s.source && m.ddl->likeTable.empty() && !m.ddl->postgresForeignTable &&
-        !m.ddl->postgresPartitionLink && !m.ddl->edbTableRowIds) {
-      m.ddl->edbTableRowIds = EdbTableRowIds{m.context.edbCompatibility->defaultWithRowIds, std::nullopt};
+        !m.ddl->postgresPartitionLink && !m.ddl->hasExt<EdbTableRowIds>()) {
+      m.ddl->setExt(EdbTableRowIds{m.context.edbCompatibility->defaultWithRowIds, std::nullopt});
     }
     if (m.context.edbCompatibility && m.context.edbCompatibility->dateColumnsTimestamp) {
       const auto storeDateWithTime = [](auto &type) {
@@ -1263,7 +1263,7 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
     if (ddl.db2BusinessPeriod) validateDb2BusinessPeriod(c, *s.ddl, ddl);
     if (ddl.athenaTable) validateAthenaTable(c, ddl);
     if (ddl.athenaPartitionChange) validateAthenaPartitionChange(c, m, catalog);
-    if (ddl.sapAseTableLock && s.kind == StatementKind::Alter && catalog) {
+    if (ddl.hasExt<SapAseTableLock>() && s.kind == StatementKind::Alter && catalog) {
       const auto relation = catalog->findTable(names, ddl.name);
       const auto &target = s.ddl->name;
       const SourceRange origin{target.front().range.begin, target.back().range.end};
@@ -1517,7 +1517,7 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
         s.kind == StatementKind::DeclareTableVariable) && (ddl.object == ObjectKind::Table ||
         (dialectSemanticTraits(c.dialect).isSqlServer && ddl.object == ObjectKind::Type));
     const bool namedCtasShape = s.source &&
-        (usesPartialCtasNames(c.options.extension) || ddl.netezzaTable || ddl.timesTenTable || ddl.teradataCtas);
+        (usesPartialCtasNames(c.options.extension) || ddl.hasExt<NetezzaTableOptions>() || ddl.timesTenTable || ddl.teradataCtas);
     if ((createsTable && (!ddl.definitions.empty() || !ddl.tableIndexes.empty() || ddl.lakehouseLayout || ddl.mppLayout || ddl.questDbTable || ddl.monetDbTable || ddl.postgresPartition ||
                           ddl.postgresPartitionLink || ddl.postgresInheritance || namedCtasShape)) ||
         (s.kind == StatementKind::Alter && ddl.object != ObjectKind::View) || ddl.object == ObjectKind::Index) {
@@ -1812,8 +1812,8 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
         }
       }
     }
-    if (ddl.gbase8cStorage) {
-      const auto &storage = *ddl.gbase8cStorage;
+    if (const auto *storagePtr = ddl.getExt<GBase8cStorage>()) {
+      const auto &storage = *storagePtr;
       if (storage.fillFactor && (*storage.fillFactor < 10 || *storage.fillFactor > 100))
         c.report(DiagnosticCode::InvalidQueryShape, storage.origin, "GBase 8c FILLFACTOR must be between 10 and 100");
       if (storage.fillFactor && storage.orientation == GBase8cOrientation::Column)
