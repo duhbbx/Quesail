@@ -1,7 +1,11 @@
 #include "cell_inspector_drawer.hpp"
+#include "editor.hpp"
 #include "env_watermark_overlay.hpp"
 #include "hex_viewer.hpp"
 #include "json_code_view.hpp"
+#include "main_window.hpp"
+#include "query_pane.hpp"
+#include "quesail/profile_store.hpp"
 #include "quesail/ui_theme.hpp"
 #include "ssh_command_guard.hpp"
 #include "ssh_terminal.hpp"
@@ -14,6 +18,7 @@
 #include <QComboBox>
 #include <QPlainTextEdit>
 #include <QTabWidget>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QTextBlock>
 #include <QTextLayout>
@@ -314,6 +319,118 @@ private slots:
         auto *hexViewer = drawer.findChild<HexViewerWidget *>(QStringLiteral("cellInspectorHexViewer"));
         QVERIFY(hexViewer != nullptr);
         QCOMPARE(hexViewer->displayedByteCount(), 7);
+    }
+
+    void newQueryStartsBlankAndCreatedNamespaceOpensScopedBlankQuery() {
+        using namespace quesail;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ProfileStore store(dir.filePath(QStringLiteral("quesail.sqlite")));
+        auto workspace = store.loadWorkspace();
+
+        auto makeProfile = [](const QString &id, const QString &name, DatabaseKind driver,
+                              const QString &db = {}) {
+            ConnectionProfile p;
+            p.id = id;
+            p.name = name;
+            p.driver = driver;
+            p.host = QStringLiteral("127.0.0.1");
+            p.database = db;
+            p.credentialSource = CredentialSource::Passwordless;
+            return p;
+        };
+        const auto sqlite = makeProfile(QStringLiteral("sqlite-1"), QStringLiteral("SQLite"),
+                                        DatabaseKind::SQLite, dir.filePath(QStringLiteral("sample.db")));
+        const auto mysql = makeProfile(QStringLiteral("mysql-1"), QStringLiteral("MySQL"), DatabaseKind::MySQL);
+        const auto pg = makeProfile(QStringLiteral("pg-1"), QStringLiteral("PostgreSQL"),
+                                    DatabaseKind::PostgreSQL, QStringLiteral("postgres"));
+        const auto ora = makeProfile(QStringLiteral("ora-1"), QStringLiteral("Oracle"),
+                                     DatabaseKind::Oracle, QStringLiteral("ORCL"));
+        const auto dm = makeProfile(QStringLiteral("dm-1"), QStringLiteral("Dameng"), DatabaseKind::Dameng);
+        const auto es = makeProfile(QStringLiteral("es-1"), QStringLiteral("Elasticsearch"),
+                                    DatabaseKind::Elasticsearch);
+        workspace.connections = {sqlite, mysql, pg, ora, dm, es};
+        store.saveWorkspace(workspace);
+
+        MainWindow window(dir.path(), nullptr, nullptr, false);
+        auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
+        QVERIFY(tabs);
+
+        // Initial tab starts completely blank
+        auto *initial = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(initial && initial->editor->toPlainText().isEmpty());
+
+        // Toolbar "新建查询" button opens a blank tab
+        auto *newQueryBtn = window.findChild<QToolButton *>(QStringLiteral("newQuery"));
+        QVERIFY(newQueryBtn);
+        newQueryBtn->click();
+        auto *afterBtn = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(afterBtn && afterBtn != initial && afterBtn->editor->toPlainText().isEmpty());
+
+        // Direct newQuery calls for Elasticsearch and Oracle start blank
+        window.newQuery({}, es.id, {});
+        auto *esPane = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(esPane && esPane->editor->toPlainText().isEmpty());
+        window.newQuery({}, ora.id, {});
+        auto *oraPane = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(oraPane && oraPane->editor->toPlainText().isEmpty());
+
+        // Created MySQL database opens blank tab scoped to shop_db
+        CatalogNode connNode;
+        connNode.kind = QStringLiteral("connection");
+        window.openQueryForCreatedNamespace(mysql, connNode, NamespaceKind::Database, QStringLiteral("shop_db"));
+        auto *mysqlPane = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(mysqlPane);
+        QCOMPARE(mysqlPane->profileId, mysql.id);
+        QCOMPARE(mysqlPane->database, QStringLiteral("shop_db"));
+        QVERIFY(mysqlPane->schema.isEmpty());
+        QVERIFY(mysqlPane->editor->toPlainText().isEmpty());
+        QCOMPARE(mysqlPane->databaseContext->currentText(), QStringLiteral("shop_db"));
+        QCOMPARE(tabs->tabText(tabs->currentIndex()), QStringLiteral("shop_db · 查询"));
+
+        // Created PostgreSQL database opens blank tab scoped to app_db
+        window.openQueryForCreatedNamespace(pg, connNode, NamespaceKind::Database, QStringLiteral("app_db"));
+        auto *pgDbPane = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(pgDbPane);
+        QCOMPARE(pgDbPane->profileId, pg.id);
+        QCOMPARE(pgDbPane->database, QStringLiteral("app_db"));
+        QVERIFY(pgDbPane->schema.isEmpty());
+        QVERIFY(pgDbPane->editor->toPlainText().isEmpty());
+        QCOMPARE(tabs->tabText(tabs->currentIndex()), QStringLiteral("app_db · 查询"));
+
+        // Created PostgreSQL schema under app_db opens blank tab scoped to app_db.analytics
+        auto pgApp = pg;
+        pgApp.database = QStringLiteral("app_db");
+        CatalogNode dbNode;
+        dbNode.kind = QStringLiteral("database");
+        dbNode.database = QStringLiteral("app_db");
+        window.openQueryForCreatedNamespace(pgApp, dbNode, NamespaceKind::Schema, QStringLiteral("analytics"));
+        auto *pgSchemaPane = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(pgSchemaPane);
+        QCOMPARE(pgSchemaPane->profileId, pg.id);
+        QCOMPARE(pgSchemaPane->database, QStringLiteral("app_db"));
+        QCOMPARE(pgSchemaPane->schema, QStringLiteral("analytics"));
+        QVERIFY(pgSchemaPane->editor->toPlainText().isEmpty());
+        QCOMPARE(pgSchemaPane->schemaContext->currentText(), QStringLiteral("analytics"));
+        QCOMPARE(tabs->tabText(tabs->currentIndex()), QStringLiteral("app_db.analytics · 查询"));
+
+        // Created Dameng schema opens blank tab scoped to APP_DM
+        window.openQueryForCreatedNamespace(dm, connNode, NamespaceKind::Schema, QStringLiteral("APP_DM"));
+        auto *dmPane = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(dmPane);
+        QCOMPARE(dmPane->profileId, dm.id);
+        QCOMPARE(dmPane->schema, QStringLiteral("APP_DM"));
+        QVERIFY(dmPane->editor->toPlainText().isEmpty());
+        QCOMPARE(tabs->tabText(tabs->currentIndex()), QStringLiteral("APP_DM · 查询"));
+
+        // Created Oracle schema opens blank tab scoped to HR_NEW
+        window.openQueryForCreatedNamespace(ora, connNode, NamespaceKind::Schema, QStringLiteral("HR_NEW"));
+        auto *oraSchemaPane = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(oraSchemaPane);
+        QCOMPARE(oraSchemaPane->profileId, ora.id);
+        QCOMPARE(oraSchemaPane->schema, QStringLiteral("HR_NEW"));
+        QVERIFY(oraSchemaPane->editor->toPlainText().isEmpty());
+        QCOMPARE(tabs->tabText(tabs->currentIndex()), QStringLiteral("HR_NEW · 查询"));
     }
 };
 

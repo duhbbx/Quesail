@@ -1153,23 +1153,14 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     connect(pane, &QueryPane::resultEditActivityChanged, this, &MainWindow::refreshWorkspaceActivity);
     auto profile = std::find_if(profiles_.begin(), profiles_.end(),
                                 [&](const auto &p) { return p.id == id; });
-    const auto defaultSql =
-        profile != profiles_.end() && quesail::supportsSearchIndexManagement(profile->driver) ? "{\n  \"operation\": \"indices\"\n}" :
-        profile != profiles_.end() && profile->driver==quesail::DatabaseKind::ZooKeeper ? R"({"operation":"children"})" :
-        profile != profiles_.end() && profile->driver==quesail::DatabaseKind::Kafka ? R"({"operation":"topics"})" :
-        profile != profiles_.end() && profile->driver==quesail::DatabaseKind::Pulsar ? R"({"operation":"tenants"})" :
-        profile != profiles_.end() && profile->driver==quesail::DatabaseKind::RocketMq ? R"({"op":"topics"})" :
-        profile != profiles_.end() && profile->driver==quesail::DatabaseKind::Nacos ? R"({"operation":"configs"})" :
-        profile != profiles_.end() && profile->driver==quesail::DatabaseKind::Consul ? R"({"operation":"keys"})" :
-        profile != profiles_.end() && quesail::isEtcd(profile->driver) ? R"({"operation":"prefix"})" :
-        profile != profiles_.end() && profile->driver==quesail::DatabaseKind::RabbitMq ? R"({"resource":"overview"})" :
-        profile != profiles_.end() && quesail::isRedisFamily(profile->driver) ? "PING" :
-        profile != profiles_.end() && quesail::isMongoFamily(profile->driver) ? "{\"ping\":1}" :
-        profile != profiles_.end() && (quesail::usesOracleSql(profile->driver) || profile->driver==quesail::DatabaseKind::Dameng)
-            ? "SELECT 1 FROM dual" : "SELECT 1;";
-    pane->editor->setPlainText(sql.isEmpty() ? defaultSql : sql);
-    const auto namespaceName = profile != profiles_.end() && profile->driver == quesail::DatabaseKind::Dameng
-        ? pane->schema : database;
+    pane->editor->setPlainText(sql);
+    const auto namespaceName =
+        profile != profiles_.end() &&
+                (quesail::usesSchemaOnlyJdbc(profile->driver) || profile->driver == quesail::DatabaseKind::Dameng)
+            ? pane->schema
+            : (!pane->schema.isEmpty() && !database.isEmpty()
+                   ? database + QStringLiteral(".") + pane->schema
+                   : (!pane->schema.isEmpty() ? pane->schema : database));
     const int autoQueryTabIndex = namespaceName.isEmpty() ? (tabs_->count() + 1) : 0;
     auto label = namespaceName.isEmpty() ? quesail::trText(QString("查询 %1")).arg(autoQueryTabIndex)
                                         : namespaceName + QStringLiteral(" · ") + quesail::trText(QStringLiteral("查询"));

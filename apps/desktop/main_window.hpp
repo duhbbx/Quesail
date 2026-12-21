@@ -91,6 +91,7 @@ namespace quesail::desktop { class SqlWorkspaceCoordinator; }
 class MainWindow final : public QMainWindow {
     Q_OBJECT
     friend class UiTest;
+    friend class DesktopTrack1SecurityTest;
     friend class ThemeSystemTest;
     friend class FileOpenTest;
   public:
@@ -418,6 +419,11 @@ class MainWindow final : public QMainWindow {
     void editConnection();
     void handleConnectionSaved(const QString &id, bool edited, bool endpointChanged);
     void namespaceDialog(QTreeWidgetItem *, quesail::NamespaceKind);
+    void openQueryForCreatedNamespace(const quesail::ConnectionProfile &target,
+                                      const quesail::CatalogNode &sourceNode,
+                                      quesail::NamespaceKind kind,
+                                      const QString &createdName,
+                                      const QString &createdProfileId = {});
     void cqlTableDialog(const QString&, const quesail::CatalogNode&, quesail::CqlTableAction);
     CqlViewPane *openCqlViewPane(const QString &, const quesail::CatalogNode &, bool edit,
                                  const QJsonObject &restore = {});

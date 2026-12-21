@@ -385,3 +385,28 @@ void MainWindow::handleQueryCatalog(const QString &request,
                    : result.error.isEmpty() ? "查询上下文列表已更新"
                                             : "读取列表失败；可重新展开重试");
 }
+
+void MainWindow::openQueryForCreatedNamespace(const quesail::ConnectionProfile &target,
+                                              const quesail::CatalogNode &sourceNode,
+                                              quesail::NamespaceKind kind,
+                                              const QString &createdName,
+                                              const QString &createdProfileId) {
+  if (!createdProfileId.isEmpty()) {
+    newQuery({}, createdProfileId, {}, quesail::WorkspaceTabKind::Query, {}, true, false);
+    return;
+  }
+  const QString name = createdName.trimmed();
+  if (name.isEmpty())
+    return;
+  if (kind == quesail::NamespaceKind::Database) {
+    newQuery({}, target.id, name, quesail::WorkspaceTabKind::Query, {}, true, false);
+    return;
+  }
+  const QString database =
+      (quesail::usesSchemaAtConnection(target.driver) ||
+       target.driver == quesail::DatabaseKind::DuckDb ||
+       quesail::isSpanner(target.driver))
+          ? sourceNode.database
+          : target.database;
+  newQuery({}, target.id, database, quesail::WorkspaceTabKind::Query, name, true, false);
+}

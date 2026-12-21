@@ -721,6 +721,7 @@ void MainWindow::namespaceDialog(QTreeWidgetItem *item,
         return;
     const auto draft = dialog.draft();
     const bool firebird = target.driver == quesail::DatabaseKind::Firebird;
+    QString createdProfileId;
     if (target.driver == quesail::DatabaseKind::SQLite || firebird) {
         auto created = firebird ? target : quesail::ConnectionProfile{};
         created.id = QUuid::createUuid().toString(QUuid::Id128);
@@ -746,17 +747,14 @@ void MainWindow::namespaceDialog(QTreeWidgetItem *item,
         profiles_.push_back(created);
         if (!saveWorkspace()) {
             profiles_.pop_back();
-            showError(
-                "数据库已创建",
-                quesail::trText(QString("数据库文件已保存到 "
-                        "%1，但连接配置保存失败。可通过新建连接打开该文件。"))
-                    .arg(created.database));
+            showError("数据库已创建", quesail::trText(QString("数据库文件已保存到 %1，但连接配置保存失败。可通过新建连接打开该文件。")).arg(created.database));
             return;
         }
         connection_->addItem(created.name, created.id);
         syncConnections();
         navigation_->rebuild();
         navigation_->selectItem(navigation_->connectionItem(created.id), true);
+        createdProfileId = created.id;
     } else {
         auto *targetItem =
             kind == quesail::NamespaceKind::Database ||
@@ -772,6 +770,7 @@ void MainWindow::namespaceDialog(QTreeWidgetItem *item,
             targetItem->setExpanded(true);
         }
     }
+    openQueryForCreatedNamespace(target, node, kind, draft.name, createdProfileId);
     status_->setText(
         dialog.partialResult()
             ? quesail::trText(QStringLiteral("用户已创建，后续授权未完成：%1")).arg(draft.name)

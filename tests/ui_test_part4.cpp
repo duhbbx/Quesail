@@ -151,6 +151,8 @@ void UiTest::namespaceDialogCreatesFileAndConnectionAndKeepsFailureDraft() {
     });
     QTest::mouseClick(tree->viewport(),Qt::RightButton,Qt::NoModifier,tree->visualItemRect(root).center());QTRY_VERIFY(requested);QTRY_VERIFY(created);
     quesail::ProfileStore store(directory.filePath("quesail.sqlite"));auto profiles=store.load();auto found=std::find_if(profiles.begin(),profiles.end(),[](const auto& p){return p.name=="Owned database";});QVERIFY(found!=profiles.end());QCOMPARE(found->database,directory.filePath("created.db"));auto db=quesail::connectDatabase(*found);QVERIFY(db->tables().isEmpty());QCOMPARE(tree->topLevelItemCount(),2);
+    auto* createdTab=qobject_cast<QueryPane*>(window.findChild<QTabWidget*>("queryTabs")->currentWidget());
+    QVERIFY(createdTab && createdTab->profileId==found->id && createdTab->editor->toPlainText().isEmpty());
     quesail::QueryService service;quesail::ConnectionProfile p;NamespaceDialog failure(p,quesail::NamespaceKind::Database,service,&window);failure.findChild<QLineEdit*>("namespaceName")->setText("Existing");failure.findChild<QLineEdit*>("namespaceFile")->setText(found->database);failure.show();
     QTimer dismiss;connect(&dismiss,&QTimer::timeout,&failure,[]{if(auto* box=qobject_cast<quesail::ui::MessageDialog*>(QApplication::activeModalWidget()))box->accept();});dismiss.start(20);
     failure.accept();QTRY_VERIFY_WITH_TIMEOUT(!service.busy(),3000);QVERIFY(failure.isVisible());QCOMPARE(failure.findChild<QLineEdit*>("namespaceName")->text(),QString("Existing"));QVERIFY(failure.findChild<QLabel*>("namespaceMessage")->text().contains("已存在"));
@@ -4470,9 +4472,7 @@ void UiTest::elasticsearchQueryModeAndConnectionReadOnlyView() {
     window.newQuery({}, es.id, {});
     auto* esPane = qobject_cast<QueryPane*>(tabs->currentWidget());
     QVERIFY(esPane);
-    QVERIFY(esPane->editor->toPlainText().contains("\"operation\""));
-    QVERIFY(esPane->editor->toPlainText().contains("\"indices\""));
-    QVERIFY(!esPane->editor->toPlainText().contains("SELECT 1"));
+    QVERIFY(esPane->editor->toPlainText().isEmpty());
     QVERIFY(!esPane->findChild<QWidget*>("queryTransactionToolbar")->isVisibleTo(esPane));
     QVERIFY(!esPane->parseAst->isVisibleTo(esPane));
     QVERIFY(!esPane->conversion->isVisibleTo(esPane));
