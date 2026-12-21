@@ -1270,6 +1270,66 @@ void checkBlankLinesBetweenStatementsDefault() {
   assert(cst::formatSqlPreferred(Dialect::Oracle, rs.sql, defStyle, dmOpts).sql == rs.sql);
 }
 
+void checkAtAccountAndLinkSpacing() {
+  const std::string userViewSql =
+      "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `OBJECT_NAME` AS "
+      "select `AAA`.`ID` AS `ID`,`AAA`.`NAME` AS `NAME`,`AAA`.`AGE` AS `AGE` from `AAA`";
+  for (const auto *preset : {"", "Readable", "Compact", "Expanded"}) {
+    const FormatStyle style = (*preset == '\0') ? FormatStyle{} : formatPreset(preset);
+    const auto r = cst::formatSqlPreferred(Dialect::MySQL, userViewSql, style);
+    assert(r.ok());
+    assert(r.sql.find("`root`@`%`") != std::string::npos);
+    assert(r.sql.find("`root` @ `%`") == std::string::npos);
+    assert(cst::formatSqlPreferred(Dialect::MySQL, r.sql, style).sql == r.sql);
+  }
+
+  // Spaced MySQL definer & account specifications
+  const auto fnRes = cst::formatSqlPreferred(
+      Dialect::MySQL,
+      "CREATE DEFINER = `root` @ `localhost` FUNCTION f() RETURNS INT DETERMINISTIC RETURN 1;",
+      FormatStyle{});
+  assert(fnRes.ok() && fnRes.sql.find("`root`@`localhost`") != std::string::npos);
+  assert(fnRes.sql.find("`root` @ `localhost`") == std::string::npos);
+
+  const auto viewRes = cst::formatSqlPreferred(
+      Dialect::MySQL,
+      "CREATE DEFINER = 'admin' @ 'localhost' VIEW v AS SELECT 1;",
+      FormatStyle{});
+  assert(viewRes.ok() && viewRes.sql.find("'admin'@'localhost'") != std::string::npos);
+
+  const auto grantRes = cst::formatSqlPreferred(
+      Dialect::MySQL,
+      "GRANT SELECT ON *.* TO root@localhost, 'app'@'%', `svc`@'127.0.0.1';",
+      FormatStyle{});
+  assert(grantRes.ok());
+  assert(grantRes.sql.find("root@localhost") != std::string::npos);
+  assert(grantRes.sql.find("'app'@'%'") != std::string::npos);
+  assert(grantRes.sql.find("`svc`@'127.0.0.1'") != std::string::npos);
+
+  // Recovery-mode malformed SQL keeps account spec intact
+  const auto recRes = cst::formatSqlPreferred(
+      Dialect::MySQL,
+      "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `v` AS SELECT a，b FROM t；",
+      FormatStyle{});
+  assert(recRes.ok());
+  assert(recRes.sql.find("`root`@`%`") != std::string::npos);
+  assert(recRes.sql.find("`root` @ `%`") == std::string::npos);
+
+  // Oracle DBLink keeps @ compact
+  const auto oraRes = cst::formatSqlPreferred(
+      Dialect::Oracle, "SELECT * FROM emp@remote_db;", FormatStyle{});
+  assert(oraRes.ok() && oraRes.sql.find("emp@remote_db") != std::string::npos);
+
+  // PostgreSQL unary and spaced binary @ operators keep spaces
+  const auto pgUnary = cst::formatSqlPreferred(
+      Dialect::PostgreSQL, "SELECT @ -5;", FormatStyle{});
+  assert(pgUnary.ok() && pgUnary.sql.find("@ -5") != std::string::npos);
+
+  const auto pgBinary = cst::formatSqlPreferred(
+      Dialect::PostgreSQL, "SELECT p @ b FROM geom;", FormatStyle{});
+  assert(pgBinary.ok() && pgBinary.sql.find("p @ b") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
@@ -1289,6 +1349,7 @@ int main() {
   checkUnclosedQuoteIsolationAndLiterals();
   checkRecursiveTreeFormatterCases();
   checkBlankLinesBetweenStatementsDefault();
+  checkAtAccountAndLinkSpacing();
   std::cout << "formatter_styles_test: all checks passed\n";
   return 0;
 }

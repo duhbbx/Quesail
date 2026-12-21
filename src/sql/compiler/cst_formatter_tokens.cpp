@@ -214,6 +214,36 @@ bool needsSpaceBetweenAtoms(const TokenAtom &prev,
   if (prev.text == "." || prev.text == "::" || cur.text == "::") {
     return false;
   }
+  // Account specs (`root`@`%`, 'admin'@'localhost', root@localhost),
+  // Oracle/Informix DBLinks (emp@remote_db), CockroachDB hints (tbl@idx, tbl@{...}),
+  // Snowflake stages (@stage, @~), and recovery-mode @var / @@sys.var.
+  auto isAtJoinAtom = [](const TokenAtom &a) {
+    if (a.kind == AtomKind::QuotedIdent || a.kind == AtomKind::String ||
+        a.kind == AtomKind::Number)
+      return true;
+    if (a.kind == AtomKind::Word)
+      return !isSqlKeywordUpper(a.upper) || a.upper == "LOCAL" || a.upper == "GLOBAL";
+    return false;
+  };
+  if (cur.text == "@") {
+    if (prev.text == "@" && originallyAdjacent) return false;
+    if (isAtJoinAtom(prev) && nextAfterCur &&
+        (isAtJoinAtom(*nextAfterCur) ||
+         (originallyAdjacent && (nextAfterCur->text == "{" || nextAfterCur->text == "%")))) {
+      if (originallyAdjacent ||
+          prev.kind == AtomKind::QuotedIdent || prev.kind == AtomKind::String ||
+          nextAfterCur->kind == AtomKind::QuotedIdent || nextAfterCur->kind == AtomKind::String)
+        return false;
+    }
+  }
+  if (prev.text == "@") {
+    if (cur.kind == AtomKind::QuotedIdent || cur.kind == AtomKind::String)
+      return false;
+    if (originallyAdjacent &&
+        (isAtJoinAtom(cur) || cur.text == "{" || cur.text == "%" ||
+         cur.text == "@" || cur.text == "~"))
+      return false;
+  }
   // OLAP collection types: ARRAY<INT>, MAP<K, V>, STRUCT<id: INT>, NESTED<...>, TUPLE<...>.
   auto isCollectionKw = [](std::string_view u) {
     return u == "ARRAY" || u == "MAP" || u == "STRUCT" || u == "TUPLE" || u == "NESTED";
