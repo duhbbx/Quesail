@@ -681,9 +681,10 @@ Parser::windowCallModifiers(ExprId base) {
     if (positionStatus == FeatureStatus::RequiresNewerVersion)
       fail("NTH_VALUE position requires MySQL 8.0 or later", DiagnosticCode::UnsupportedVersion);
     const auto start = take().range.begin;
-    if (windowSupportsLastPosition(dialect)) noteWindowModifiers({"FIRST", "LAST"});
+    const bool allowsLast = windowSupportsLastPosition(dialect) || context_.options.extension == SqlExtension::OpenGauss;
+    if (allowsLast) noteWindowModifiers({"FIRST", "LAST"});
     else noteWindowModifiers({"FIRST"});
-    if (at("LAST") && !windowSupportsLastPosition(dialect))
+    if (at("LAST") && !allowsLast)
       fail("this dialect does not support NTH_VALUE FROM LAST", DiagnosticCode::UnsupportedSyntax);
     const auto direction = eat("LAST") ? WindowValuePosition::Last : WindowValuePosition::First;
     if (direction == WindowValuePosition::First) expect("FIRST");

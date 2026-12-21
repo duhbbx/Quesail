@@ -25,7 +25,9 @@ private:
   bool dialectRowSourceAhead() const;
   TableSource dialectRowSource();
   bool customAliasBoundary() const override {
-    return context_.options.extension == SqlExtension::None && at("LOG") && at("ERRORS", 1);
+    return context_.options.extension == SqlExtension::None &&
+           ((at("LOG") && at("ERRORS", 1)) ||
+            (at("SAMPLE") && (at("(", 1) || (at("BLOCK", 1) && at("(", 2)))));
   }
   void hierarchyClause(SelectStatement &);
   Statement packageStatement();

@@ -68,17 +68,22 @@ std::optional<Statement> OracleParser::dialectStatement() {
     return (cursor_ + i < tokens_.size()) ? asciiUpper(tokens_[cursor_ + i].value) : std::string{};
   };
   const auto w1 = wordAt(off), w2 = wordAt(off + 1);
+  if (!cstRecorder_ && w1 == "TRIGGER" && (create || !alter))
+    return DialectAstParser::parseRoutineBlock(*this, false);
   const bool singleObj =
       w1 == "TYPE" || w1 == "DIRECTORY" || w1 == "PROFILE" || w1 == "CONTEXT" ||
       w1 == "CLUSTER" || w1 == "DIMENSION" || w1 == "INDEXTYPE" || w1 == "OPERATOR" ||
-      w1 == "OUTLINE" || (create && (w1 == "SPFILE" || w1 == "PFILE"));
+      w1 == "OUTLINE" || w1 == "ROLE" || w1 == "USER" || w1 == "HIERARCHY" ||
+      (create && (w1 == "SPFILE" || w1 == "PFILE"));
   const bool doubleObj =
-      (create && (w1 == "BLOCKCHAIN" || w1 == "IMMUTABLE") && w2 == "TABLE") ||
+      (create && (w1 == "BLOCKCHAIN" || w1 == "IMMUTABLE" || w1 == "PRIVATE") &&
+       (w2 == "TABLE" || w2 == "TEMPORARY")) ||
       (create && w1 == "TABLESPACE" && w2 == "SET") ||
       (create && ((w1 == "ROLLBACK" && w2 == "SEGMENT") || (w1 == "PUBLIC" && w2 == "ROLLBACK"))) ||
       (w1 == "AUDIT" && w2 == "POLICY") ||
       (w1 == "FLASHBACK" && w2 == "ARCHIVE") ||
-      (w1 == "RESTORE" && w2 == "POINT");
+      (w1 == "RESTORE" && w2 == "POINT") ||
+      (w1 == "PMEM" && w2 == "FILESTORE");
   if (!singleObj && !doubleObj) return std::nullopt;
   return DialectAstParser::parseAdminDdl(*this);
 }
@@ -123,11 +128,34 @@ ExprId OracleParser::specializedValue() {
                    {{context_.ast.intern("CHR"), false, tok.range}}, {arg}});
     }
   }
+  if (name == "JSON_OBJECTAGG" || name == "JSON_ARRAYAGG") {
+    const auto tok = take();
+    expect("(");
+    std::vector<ExprId> args;
+    if (name == "JSON_OBJECTAGG") {
+      eat("KEY");
+      args.push_back(expression());
+      eat("VALUE");
+      args.push_back(expression());
+    } else {
+      args.push_back(expression());
+    }
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) { if (--depth == 0) break; }
+      take();
+    }
+    expect(")");
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern(name), false, tok.range}}, std::move(args)});
+  }
   if (name == "JSON_VALUE" || name == "JSON_QUERY" || name == "JSON_EXISTS") {
     const auto tok = take();
     expect("(");
     std::vector<ExprId> args;
     args.push_back(expression());
+    if (eat("FORMAT")) eat("JSON");
     expect(",");
     args.push_back(expression());
     while (!at(")") && current().kind != TokenKind::End) {

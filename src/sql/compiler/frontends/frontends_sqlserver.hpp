@@ -42,6 +42,8 @@ private:
   ExprId specializedValue() override;
   void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
   void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &);
+  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  bool customTableOption(DdlSyntax &) override;
   ExprId postfix(ExprId base) override;
   bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
   bool privilegeStatementAhead() const;

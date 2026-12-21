@@ -39,6 +39,7 @@ enum class DialectObjectKind {
   Index,
   Schema,
   Database,
+  Catalog,
   Dictionary,
   ExternalTable,
   EventTable,

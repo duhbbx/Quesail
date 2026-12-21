@@ -83,7 +83,7 @@ std::optional<Statement> MySQLParser::dialectStatement() {
     if (at("REFRESH")) return olapMetadataRefresh();
     return olapNamespaceStatement();
   }
-  if (context_.dialect != Dialect::MySQL || context_.options.extension != SqlExtension::None) return {};
+  if (context_.options.extension != SqlExtension::None || (context_.dialect != Dialect::MySQL && !(context_.dialect == Dialect::MariaDB && at("BACKUP")))) return {};
   if (auto ext = extendedMySqlStatement()) return ext;
   if (auto clone = parseMySqlCloneStatement(context_, tokens_, cursor_)) {
     if (clone->error) {

@@ -40,7 +40,7 @@ protected:
   RowLockSyntax rowLockPrefix(bool forShare, bool tableTargets);
   std::pair<std::string, int> binaryOperator() const override;
   int precedence(std::string_view op) const;
-  bool contextualIdentifier(std::string_view word) const { const auto u = asciiUpper(word); return u == "QUICK" || u == "ZONE" || u == "TIME" || u == "MAXVALUE"; }
+  bool contextualIdentifier(std::string_view word) const { const auto u = asciiUpper(word); return u == "QUICK" || u == "ZONE" || u == "TIME" || u == "MAXVALUE" || u == "COMMENT"; }
 };
 template <class Derived>
 class MySqlFamilyMixin : public MySqlFamilyMixinBase<Derived, MySQLParser> {
@@ -165,6 +165,7 @@ private:
   bool contextualIdentifier(std::string_view) const;
   bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
   bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  bool customTableElement(DdlSyntax &) override;
   bool customTableOption(DdlSyntax &) override;
   bool createDialectDdl(Statement &, DdlSyntax &) override;
   ExprId dialectPredicate(ExprId left, int minimum);

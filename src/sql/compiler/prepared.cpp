@@ -22,9 +22,13 @@ Statement Parser::preparedStatement() {
     prepared.name = namePart();
     if (eat("USING")) {
       do {
-        if (!userVariable())
-          fail("EXECUTE USING in this MySQL baseline requires session user variables");
-        prepared.arguments.push_back(primary());
+        if (context_.dialect == Dialect::MariaDB) {
+          prepared.arguments.push_back(expression());
+        } else {
+          if (!userVariable())
+            fail("EXECUTE USING in this MySQL baseline requires session user variables");
+          prepared.arguments.push_back(primary());
+        }
       } while (eat(","));
     }
   } else {

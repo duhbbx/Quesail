@@ -238,10 +238,29 @@ Statement DialectAstParser::parseMaintenance(Parser &p) {
     if (p.eat("DATABASE")) ast.command = DialectMaintenanceCommand::FlashbackDatabase;
     else { p.eat("TABLE"); ast.command = DialectMaintenanceCommand::FlashbackTable; }
   } else if (p.eat("TRUNCATE")) {
+    p.eat("ALL");
     if (p.eat("TABLES")) ast.command = DialectMaintenanceCommand::TruncateTables;
     else if (p.eat("DATABASE")) ast.command = DialectMaintenanceCommand::TruncateDatabase;
     else { p.eat("TABLE"); ast.command = DialectMaintenanceCommand::TruncateTable; }
+    p.eat("FROM");
     if (p.at("IF") && p.at("EXISTS", 1)) { p.take(); p.take(); }
+  } else if (p.eat("BACKUP") || p.eat("RESTORE")) {
+    ast.command = DialectMaintenanceCommand::Checkpoint;
+    DialectDdlClause kindClause;
+    kindClause.kind = DialectClauseKind::KeywordClause;
+    kindClause.keyword = wordUpper(p.previous());
+    kindClause.origin = p.previous().range;
+    if (p.eat("DATABASE") || p.eat("LOG") || p.eat("LOCK") || p.eat("UNLOCK") || p.eat("STAGE")) {
+      kindClause.value = wordUpper(p.previous());
+      kindClause.origin.end = p.previous().range.end;
+    }
+    ast.clauses.push_back(std::move(kindClause));
+    auto more = parseStructuredClauses(p);
+    ast.clauses.insert(ast.clauses.end(), more.begin(), more.end());
+    ast.origin.end = p.previous().range.end;
+    stmt.range = ast.origin;
+    stmt.setExt<DialectMaintenanceSyntax>(std::move(ast));
+    return stmt;
   }
 
   // Parse targets when applicable
@@ -292,7 +311,21 @@ Statement DialectAstParser::parseSession(Parser &p) {
     p.eat("SET");
   } else if (p.eat("SET")) {
     if (p.eat("ROLE")) ast.command = DialectSessionCommand::SetRole;
-    else ast.command = DialectSessionCommand::Set;
+    else {
+      ast.command = DialectSessionCommand::Set;
+      if (p.eat("GLOBAL") || p.eat("LOCAL") || p.eat("SESSION")) {
+        ast.scopeKind = wordUpper(p.previous());
+        if (p.eat("VARIABLE")) ast.scopeKind += " VARIABLE";
+      } else if (p.eat("VARIABLE")) {
+        ast.scopeKind = "VARIABLE";
+      }
+    }
+  } else if (p.eat("RESET")) {
+    ast.command = DialectSessionCommand::Set;
+    ast.scopeKind = "RESET";
+  } else if (p.eat("PREPARE") || p.eat("DEALLOCATE")) {
+    ast.command = DialectSessionCommand::Call;
+    ast.scopeKind = wordUpper(p.previous());
   } else if (p.eat("USE")) {
     ast.command = DialectSessionCommand::Use;
     if (p.at("WAREHOUSE") || p.at("ROLE") || p.at("DATABASE") || p.at("SCHEMA") ||
@@ -326,8 +359,8 @@ Statement DialectAstParser::parseSession(Parser &p) {
   if (ast.command != DialectSessionCommand::Attach) {
     ast.target = parseQualifiedTarget(p);
   }
-  if (p.eat("=") && p.current().kind != TokenKind::End && !p.at(";")) {
-    ast.assignedValue = tokenText(p.take());
+  if ((p.eat("=") || p.eat("TO")) && p.current().kind != TokenKind::End && !p.at(";")) {
+    ast.assignedValue = p.at("(") ? collectParenText(p) : tokenText(p.take());
   }
   ast.clauses = parseStructuredClauses(p);
   ast.origin.end = p.previous().range.end;

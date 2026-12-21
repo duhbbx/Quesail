@@ -626,7 +626,7 @@ Statement MySQLParser::inspectionStatement() {
         "CONTRIBUTORS", "CLIENT_STATISTICS", "INDEX_STATISTICS", "TABLE_STATISTICS",
         "USER_STATISTICS", "WSREP_STATUS", "WSREP_MEMBERSHIP", "LOCALES", "EXPLAIN",
         "PACKAGE", "PACKAGES", "ALL", "SONAME", "SLAVES", "REPLICAS", "MASTER", "BINARY",
-        "PROCESSLIST", "SLAVE"};
+        "PROCESSLIST", "SLAVE", "REPLICA", "INNODB", "QUERY_RESPONSE_TIME"};
     if (!kExtraMySqlShows.count(asciiUpper(current().value)))
       fail("this SHOW form is not implemented in the local parser", DiagnosticCode::UnsupportedSyntax);
     out.kind = InspectionKind::Tables;

@@ -118,6 +118,7 @@ std::string_view dialectObjectKindName(DialectObjectKind kind) {
   case DialectObjectKind::Index: return "INDEX";
   case DialectObjectKind::Schema: return "SCHEMA";
   case DialectObjectKind::Database: return "DATABASE";
+  case DialectObjectKind::Catalog: return "CATALOG";
   case DialectObjectKind::Dictionary: return "DICTIONARY";
   case DialectObjectKind::ExternalTable: return "EXTERNAL_TABLE";
   case DialectObjectKind::EventTable: return "EVENT_TABLE";
@@ -502,6 +503,7 @@ DialectObjectKind DialectAstParser::classifyObjectWords(std::string_view w1,
   if (w1 == "INDEX") return set(DialectObjectKind::Index, 1, "INDEX");
   if (w1 == "SCHEMA") return set(DialectObjectKind::Schema, 1, "SCHEMA");
   if (w1 == "DATABASE") return set(DialectObjectKind::Database, 1, "DATABASE");
+  if (w1 == "CATALOG") return set(DialectObjectKind::Catalog, 1, "CATALOG");
   if (w1 == "DICTIONARY") return set(DialectObjectKind::Dictionary, 1, "DICTIONARY");
   if (w1 == "WAREHOUSE") return set(DialectObjectKind::Warehouse, 1, "WAREHOUSE");
   if (w1 == "STAGE") return set(DialectObjectKind::Stage, 1, "STAGE");
@@ -793,6 +795,7 @@ bool DialectAstParser::tryMatchPrefixModifier(Parser &p, DialectAdminDdlSyntax &
   if (p.eat("PUBLIC")) { ast.publicScope = true; return true; }
   if (p.eat("REMOTE")) { ast.remote = true; return true; }
   if (p.eat("GLOBAL")) { return true; }
+  if (p.eat("PRIVATE")) { return true; }
   if (p.eat("DEFINER")) {
     p.eat("=");
     std::string def;

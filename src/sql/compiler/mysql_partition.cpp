@@ -184,12 +184,21 @@ void Parser::mysqlPartitionDefinitions(std::vector<PartitionDefinition<NamePart>
     return values;
   };
   const auto readStorage = [&](auto &definition) {
-    while (at("ENGINE") || at("STORAGE") || at("COMMENT")) {
+    while (at("ENGINE") || at("STORAGE") || at("COMMENT") ||
+           ((at("DATA") || at("INDEX")) && at("DIRECTORY", 1)) ||
+           at("MAX_ROWS") || at("MIN_ROWS") || at("NODEGROUP") || at("TABLESPACE")) {
       if (eat("COMMENT")) {
         if (definition.comment) fail("duplicate partition COMMENT");
         eat("=");
         if (current().kind != TokenKind::String) fail("partition COMMENT requires a string literal");
         definition.comment = take().value;
+      } else if (eat("DATA") || eat("INDEX")) {
+        expect("DIRECTORY");
+        eat("=");
+        if (current().kind == TokenKind::String) take();
+      } else if (eat("MAX_ROWS") || eat("MIN_ROWS") || eat("NODEGROUP") || eat("TABLESPACE")) {
+        eat("=");
+        if (current().kind != TokenKind::End && !at(",") && !at(")")) take();
       } else {
         eat("STORAGE");
         expect("ENGINE");

@@ -49,10 +49,28 @@ Statement SQLServerParser::triggerModeStatement() {
 }
 
 std::optional<Statement> SQLServerParser::extendedDdlStatement() {
+  if (at("BACKUP") || at("RESTORE")) return DialectAstParser::parseMaintenance(*this);
   if (at("TRUNCATE") && at("TABLE", 1)) {
     for (std::size_t i = 2; cursor_ + i + 2 < tokens_.size() && !at(";", i); ++i) {
       if (at("WITH", i) && at("(", i + 1) && at("PARTITIONS", i + 2))
         return DialectAstParser::parseMaintenance(*this);
+    }
+  }
+  if (at("DROP") && at("INDEX", 1)) {
+    for (std::size_t i = 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if (at("WITH", i) && at("(", i + 1))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
+  if (at("CREATE")) {
+    std::size_t i = 1;
+    if (at("UNIQUE", i)) ++i;
+    if (at("CLUSTERED", i) || at("NONCLUSTERED", i)) ++i;
+    if (at("INDEX", i)) {
+      for (std::size_t j = i + 1; cursor_ + j + 1 < tokens_.size() && !at(";", j); ++j) {
+        if (at("WITH", j) && at("(", j + 1))
+          return DialectAstParser::parseAdminDdl(*this);
+      }
     }
   }
   if (at("SET") && !sessionStatementAhead()) {
@@ -85,6 +103,8 @@ std::optional<Statement> SQLServerParser::extendedDdlStatement() {
     return (cursor_ + i < tokens_.size()) ? asciiUpper(tokens_[cursor_ + i].value) : std::string{};
   };
   const auto w1 = wordAt(off), w2 = wordAt(off + 1), w3 = wordAt(off + 2);
+  if (!cstRecorder_ && w1 == "TRIGGER" && (create || alter || at("DROP")))
+    return DialectAstParser::parseRoutineBlock(*this, false);
   const bool singleObj =
       w1 == "CERTIFICATE" || w1 == "CREDENTIAL" || w1 == "LOGIN" || w1 == "USER" ||
       w1 == "ROLE" || w1 == "AUDIT" || w1 == "QUEUE" || w1 == "SERVICE" ||
@@ -807,6 +827,47 @@ void SQLServerParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) 
     throw ParseFailure{};
   }
 }
+bool SQLServerParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) {
+  if (at("GENERATED") && at("ALWAYS", 1) && at("AS", 2) && at("ROW", 3)) {
+    take(); take(); take(); take();
+    (void)(eat("START") || eat("END"));
+    eat("HIDDEN");
+    return true;
+  }
+  if (eat("SPARSE") || eat("FILESTREAM") || eat("ROWGUIDCOL") || eat("HIDDEN")) return true;
+  if (at("NOT") && at("FOR", 1) && at("REPLICATION", 2)) {
+    take(); take(); take();
+    return true;
+  }
+  if (at("MASKED") && at("WITH", 1) && at("(", 2)) {
+    take(); take(); expect("(");
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) { if (--depth == 0) break; }
+      take();
+    }
+    expect(")");
+    return true;
+  }
+  return false;
+}
+
+bool SQLServerParser::customTableOption(DdlSyntax &) {
+  if (!at("WITH") || !at("(", 1) || at("DISTRIBUTION", 2)) return false;
+  take();
+  expect("(");
+  int depth = 1;
+  while (depth > 0 && current().kind != TokenKind::End) {
+    if (at("(")) ++depth;
+    else if (at(")")) { if (--depth == 0) break; }
+    take();
+  }
+  expect(")");
+  if (eat("ON") && current().kind != TokenKind::End && !at(";")) take();
+  return true;
+}
+
 void SQLServerParser::customConstraintTail(BasicConstraint<NamePart, QualifiedName> &) {
   if (at("WITH") && at("FILLFACTOR", 1)) {
     take();
@@ -881,7 +942,25 @@ ExprId SQLServerParser::postfix(ExprId base) {
       for (const auto &part : input.name) owner.push_back(context_.ast.identifier(part.identifier));
       typeOwner = sqlServerMethodOwner(owner);
       if (!typeOwner || std::none_of(sqlServerTypeMethods.begin(), sqlServerTypeMethods.end(),
-              [&](const auto &method) { return method.owner == *typeOwner && method.staticMethod; })) return base;
+              [&](const auto &method) { return method.owner == *typeOwner && method.staticMethod; })) {
+        if (methodProbe) return base;
+        take();
+        auto member = namePart(true);
+        name = input.name;
+        name.push_back(member);
+        if (eat("(")) {
+          std::vector<ExprId> args;
+          if (!at(")")) do {
+            if (eat("DEFAULT")) args.push_back(node({ExprKind::Default, previous().range, {}, {}, {}}));
+            else args.push_back(expression());
+          } while (eat(","));
+          expect(")");
+          base = node({ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(args)});
+        } else {
+          base = node({ExprKind::Name, {begin, member.range.end}, {}, std::move(name), {}});
+        }
+        continue;
+      }
       name = input.name;
       scoped = true;
     } else if (!(at(".") && (at("(", 2) || methodProbe) &&
@@ -1260,6 +1339,19 @@ bool SQLServerParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
 }
 
 ExprId SQLServerParser::specializedValue() {
+  if (at("MATCH") && at("(", 1)) {
+    const auto tok = take();
+    expect("(");
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) { if (--depth == 0) break; }
+      take();
+    }
+    expect(")");
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern("MATCH"), false, tok.range}}, {}});
+  }
   if ((at("TRY_PARSE") || at("PARSE")) && at("(", 1)) {
     const auto tok = take();
     expect("(");

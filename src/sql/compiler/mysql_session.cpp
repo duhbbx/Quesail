@@ -119,6 +119,63 @@ ExprId MySQLParser::specializedValue() {
       return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
                    {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
     }
+    if ((at("MID") || at("SUBSTR")) && at("(", 1)) {
+      bool hasFrom = false;
+      int depth = 1;
+      for (std::size_t i = 2; depth > 0 && cursor_ + i < tokens_.size(); ++i) {
+        if (at("(", i)) ++depth;
+        else if (at(")", i)) --depth;
+        else if (depth == 1 && at("FROM", i)) { hasFrom = true; break; }
+      }
+      if (hasFrom) {
+        const auto tok = take();
+        expect("(");
+        std::vector<ExprId> args;
+        args.push_back(expression());
+        expect("FROM");
+        args.push_back(expression());
+        if (eat("FOR")) args.push_back(expression());
+        expect(")");
+        return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                     {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+      }
+    }
+    if (at("CHAR") && at("(", 1)) {
+      bool hasUsing = false;
+      int depth = 1;
+      for (std::size_t i = 2; depth > 0 && cursor_ + i < tokens_.size(); ++i) {
+        if (at("(", i)) ++depth;
+        else if (at(")", i)) --depth;
+        else if (depth == 1 && at("USING", i)) { hasUsing = true; break; }
+      }
+      if (hasUsing) {
+        const auto tok = take();
+        expect("(");
+        std::vector<ExprId> args;
+        do { args.push_back(expression()); } while (eat(","));
+        expect("USING");
+        if (current().kind == TokenKind::Word || current().kind == TokenKind::Identifier ||
+            current().kind == TokenKind::String) take();
+        expect(")");
+        return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                     {{context_.ast.intern("CHAR"), false, tok.range}}, std::move(args)});
+      }
+    }
+    if (at("WEIGHT_STRING") && at("(", 1)) {
+      const auto tok = take();
+      expect("(");
+      std::vector<ExprId> args;
+      args.push_back(expression());
+      int depth = 1;
+      while (depth > 0 && current().kind != TokenKind::End) {
+        if (at("(")) ++depth;
+        else if (at(")")) { if (--depth == 0) break; }
+        take();
+      }
+      expect(")");
+      return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                   {{context_.ast.intern("WEIGHT_STRING"), false, tok.range}}, std::move(args)});
+    }
     if (at("BINARY") && !at("(", 1)) {
       const auto tok = take();
       const auto operand = expression(precedence("UNARY"));
@@ -130,6 +187,34 @@ ExprId MySQLParser::specializedValue() {
 
 std::optional<Statement> MySQLParser::extendedMySqlStatement() {
   if (context_.options.extension != SqlExtension::None) return std::nullopt;
+  if (context_.dialect == Dialect::MariaDB && at("BACKUP"))
+    return DialectAstParser::parseMaintenance(*this);
+  if (at("GRANT") || at("REVOKE")) {
+    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if ((at("ON", i) && (at("PROCEDURE", i + 1) || at("FUNCTION", i + 1))) ||
+          (at("AS", i) && cursor_ + i + 3 < tokens_.size() &&
+           tokens_[cursor_ + i + 1].kind == TokenKind::String &&
+           at("WITH", i + 2) && at("ROLE", i + 3)))
+        return DialectAstParser::parseGrantRevoke(*this);
+    }
+  }
+  if (at("LOAD") && at("INDEX", 1)) return DialectAstParser::parseMaintenance(*this);
+  if (at("LOAD") && at("XML", 1)) return DialectAstParser::parseDataTransfer(*this);
+  if (at("ALTER") && at("TABLE", 1)) {
+    std::size_t off = 2;
+    while (cursor_ + off + 1 < tokens_.size() && at(".", off + 1)) off += 2;
+    ++off;
+    if (cursor_ + off < tokens_.size()) {
+      const auto w = asciiUpper(tokens_[cursor_ + off].value);
+      if (w == "STORAGE" || w == "AUTO_INCREMENT" || w == "ROW_FORMAT" || w == "PACK_KEYS" ||
+          w == "KEY_BLOCK_SIZE" || w == "STATS_PERSISTENT" || w == "STATS_AUTO_RECALC" ||
+          w == "STATS_SAMPLE_PAGES" || w == "CHECKSUM" || w == "DELAY_KEY_WRITE" ||
+          w == "INSERT_METHOD" || w == "AVG_ROW_LENGTH" || w == "MAX_ROWS" || w == "MIN_ROWS" ||
+          w == "COMPRESSION" || w == "ENCRYPTION" ||
+          ((w == "DATA" || w == "INDEX") && at("DIRECTORY", off + 1)))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
   if (at("KILL") || at("ANALYZE") || at("OPTIMIZE") || (at("FLUSH") && !mySqlReplicationAhead()) ||
       ((at("CHECK") || at("REPAIR")) && at("TABLE", 1)))
     return DialectAstParser::parseMaintenance(*this);

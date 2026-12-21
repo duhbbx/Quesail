@@ -267,7 +267,8 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
   const bool lateralKeyword = sparkDerivedLateral
       ? (take(), true)
       : ((context_.dialect == Dialect::PostgreSQL ||
-          dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary) &&
+          dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary ||
+          (dialectParserTraits(context_.dialect).hasSnowflakeParserRules && at("LATERAL") && at("(", 1))) &&
          eat("LATERAL"));
   const bool lateralDerived = lateralKeyword && derivedTableAhead();
   if (lateralKeyword && !lateralDerived) noteReferencedName(NameCompletionKind::RowFunction);
@@ -358,6 +359,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
     bool fixedOrder = false;
     bool natural = false;
     bool comma = false;
+    bool sparkSemiOrAnti = false;
     if (context_.options.extension == SqlExtension::ClickHouse &&
         (at("LEFT") || at("INNER")) && at("ARRAY", 1) && at("JOIN", 2)) break;
     if (sqlite) {
@@ -409,6 +411,8 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
              context_.options.extension == SqlExtension::DuckDb ||
              lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql) &&
             (eat("SEMI") || eat("ANTI"));
+        sparkSemiOrAnti = hiveOrDuckDbSemiOrAnti &&
+            lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql;
         if (!sparkAsof && !hiveOrDuckDbSemiOrAnti) eat("OUTER");
         expect("JOIN");
         kind = JoinKind::Left;
@@ -439,7 +443,8 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
   const bool lateralKeyword = sparkDerivedLateral
       ? (take(), true)
       : ((context_.dialect == Dialect::PostgreSQL ||
-          dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary) &&
+          dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary ||
+          (dialectParserTraits(context_.dialect).hasSnowflakeParserRules && at("LATERAL") && at("(", 1))) &&
          eat("LATERAL"));
     const bool lateral = apply || lateralKeyword;
     if (lateral && (context_.dialect == Dialect::SQLServer || context_.dialect == Dialect::PostgreSQL))
@@ -547,7 +552,8 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
     } else if (!sqlite && !apply && !natural && !positional && kind != JoinKind::Cross &&
                !snowflakeFlatten && !(dmlGrammar().mysql && kind == JoinKind::Inner) &&
                !(lexerDialectTraits(context_.dialect).isSparkSql && kind == JoinKind::Inner) &&
-               !r.condition) {
+               !(dialectParserTraits(context_.dialect).hasSnowflakeParserRules && kind == JoinKind::Inner) &&
+               !sparkSemiOrAnti && !r.condition) {
       if (recoveryEnabled_ && recoveryBudgetRemaining() &&
           (atJoinBoundary() || atSelectClauseBoundary() || at(","))) {
         reportDiagnostic(DiagnosticCode::ExpectedToken, current().range,

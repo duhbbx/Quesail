@@ -289,7 +289,8 @@ constexpr auto featureTable = [] {
     {F::PostgresUserTypes},
     {F::AtTimeZone}, {F::StandardTrim}, {F::RoutineSqlBody}, {F::PostgresJsonOperators}, {F::PostgresStoredGenerated},
     {F::OpenGaussDatabaseExistenceGuard, openGaussVersion<7>},
-    {F::OpenGaussDuplicateKey}, {F::OpenGaussOnConflict, openGaussVersion<7>}
+    {F::OpenGaussDuplicateKey}, {F::OpenGaussOnConflict, openGaussVersion<7>},
+    {F::WindowNullTreatment}, {F::WindowValuePosition}
   });
   registerFeatures({D::Trino, E::None}, {{F::TrinoExecuteImmediate, nativeProductVersion<418, 0>},
                                        {F::TrinoColumnDefault, nativeProductVersion<477, 0>},

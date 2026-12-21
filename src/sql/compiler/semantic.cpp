@@ -561,7 +561,7 @@ class Semantics {
           (e.nameQuoted.empty() || !e.nameQuoted[0])) {
         const auto name = asciiUpper(e.name.back());
         predicateCall = dialectSemanticTraits(c.dialect).isSqlServer
-                            ? (name == "CONTAINS" || name == "FREETEXT" || name == "REGEXP_LIKE")
+                            ? (name == "CONTAINS" || name == "FREETEXT" || name == "REGEXP_LIKE" || name == "MATCH")
                             : (name == "REGEXP_LIKE" || (name == "LNNVL" && !e.routineResolved) ||
                                name == "JSON_EXISTS" || name == "XMLEXISTS");
       }

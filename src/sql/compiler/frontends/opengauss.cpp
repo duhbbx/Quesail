@@ -23,6 +23,10 @@ std::optional<Statement> OpenGaussParser::dialectStatement() {
   }
   if (at("SET") && at("CURRENT_SCHEMA", 1)) return DialectAstParser::parseSession(*this);
   if (at("ALTER") && at("TRIGGER", 1)) return DialectAstParser::parseAdminDdl(*this);
+  if ((at("CREATE") || at("ALTER") || at("DROP")) &&
+      (at("ROLE", 1) ||
+       (at("ROW", 1) && at("LEVEL", 2) && at("SECURITY", 3) && at("POLICY", 4))))
+    return DialectAstParser::parseAdminDdl(*this);
   if (at("GRANT") || at("REVOKE")) {
     for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
       if (at("CLIENT_MASTER_KEY", i) || at("COLUMN_ENCRYPTION_KEY", i))
@@ -64,7 +68,26 @@ std::optional<Statement> OpenGaussParser::dialectStatement() {
 
 bool OpenGaussParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
   if (d.object != ObjectKind::Table) return false;
+  bool addConstraintUsingIndex = false;
+  if (at("ADD") && at("CONSTRAINT", 1)) {
+    for (std::size_t i = 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if (at("USING", i) && (at("INDEX", i + 1) || at("UBTREE", i + 1) || at("BTREE", i + 1) ||
+                             at("HASH", i + 1) || at("GIST", i + 1) || at("GIN", i + 1) ||
+                             at("PSORT", i + 1) || at("CBTREE", i + 1))) {
+        addConstraintUsingIndex = true;
+        break;
+      }
+    }
+  }
+  bool clusterOn = at("CLUSTER") && at("ON", 1);
+  if (!clusterOn) {
+    for (std::size_t i = 0; cursor_ + i + 2 < tokens_.size() && !at(";", i); ++i) {
+      if (at(",", i) && at("CLUSTER", i + 1) && at("ON", i + 2)) { clusterOn = true; break; }
+    }
+  }
   const bool partAction =
+      addConstraintUsingIndex ||
+      clusterOn ||
       at("COMMENT") ||
       at("CHANGE") ||
       (at(",") && at("CHANGE", 1)) ||

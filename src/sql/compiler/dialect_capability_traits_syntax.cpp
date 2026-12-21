@@ -57,7 +57,7 @@ DialectLexerTraits lexerDialectTraits(DialectProfile profile) noexcept {
       ext == SqlExtension::CrateDb || t.isDrill || d == Dialect::Druid ||
       t.isPinot || t.isCubrid || t.isSqlAnywhere || t.isVoltDb ||
       isTimesTenFamily(ext) || t.isSparkSql || (t.isSqlServer && ext == SqlExtension::None);
-  t.supportsHexBlobXQuote = t.isSqlite || t.isH2 || t.isTrino;
+  t.supportsHexBlobXQuote = t.isSqlite || t.isH2 || t.isTrino || d == Dialect::Snowflake;
   t.supportsNumericDurationSuffix =
       t.isQuestDb || t.isTdengine || ext == SqlExtension::KwDb;
   t.supportsArrowJsonOp = t.isExactMySql || t.isTiDb || t.isKsqlDb ||

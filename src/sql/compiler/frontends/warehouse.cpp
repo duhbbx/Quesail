@@ -73,6 +73,10 @@ std::optional<Statement> SparkSqlParser::dialectStatement() {
   if (at("DROP") && at("INDEX", 1)) return DialectAstParser::parseAdminDdl(*this);
   if (at("DROP") && at("MATERIALIZED", 1) && at("VIEW", 2)) return DialectAstParser::parseAdminDdl(*this);
   if ((at("CREATE") || at("ALTER") || at("DROP")) &&
+      (at("CATALOG", 1) || at("TRIGGER", 1) || at("POOL", 1) || at("MAPPING", 1) ||
+       (at("RESOURCE", 1) && at("PLAN", 2))))
+    return DialectAstParser::parseAdminDdl(*this);
+  if ((at("CREATE") || at("ALTER") || at("DROP")) &&
       (at("CONNECTOR", 1) || (at("SCHEDULED", 1) && at("QUERY", 2))))
     return DialectAstParser::parseAdminDdl(*this);
   if ((at("CREATE") || at("DROP")) && at("ROLE", 1)) return DialectAstParser::parseAdminDdl(*this);
@@ -99,6 +103,14 @@ std::optional<Statement> SparkSqlParser::dialectStatement() {
   if (at("CREATE")) {
     std::size_t off = 1;
     if (at("OR", off) && at("REPLACE", off + 1)) off += 2;
+    if (at("INDEX", off)) {
+      if (context_.options.extension == SqlExtension::Hive)
+        return DialectAstParser::parseAdminDdl(*this);
+      for (std::size_t i = off + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+        if (at("ON", i) && at("TABLE", i + 1))
+          return DialectAstParser::parseAdminDdl(*this);
+      }
+    }
     if (at("MATERIALIZED", off) && at("VIEW", off + 1)) return DialectAstParser::parseAdminDdl(*this);
     if (at("FUNCTION", off) || (at("TEMPORARY", off) &&
         (at("FUNCTION", off + 1) || at("VARIABLE", off + 1) || at("MACRO", off + 1))))
@@ -278,7 +290,7 @@ bool SparkSqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type
   if (!at("<") || type.name.size() != 1 || type.name.front().quoted)
     return WarehouseSqlParser::specializedTypeArguments(type);
   const auto name = asciiUpper(context_.ast.identifier(type.name.front().identifier));
-  if (name != "ARRAY" && name != "MAP" && name != "STRUCT")
+  if (name != "ARRAY" && name != "MAP" && name != "STRUCT" && name != "UNIONTYPE")
     return WarehouseSqlParser::specializedTypeArguments(type);
   if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
     fail("Spark/Hive complex type nesting limit exceeded", DiagnosticCode::ResourceLimit);
@@ -310,6 +322,11 @@ bool SparkSqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type
     complex->fields.push_back(typeSpec());
     expect(",");
     complex->fields.push_back(typeSpec());
+  } else if (name == "UNIONTYPE") {
+    complex->kind = StructuredTypeKind::Row;
+    do {
+      complex->fields.push_back(typeSpec());
+    } while (eat(","));
   } else {
     complex->kind = StructuredTypeKind::Row;
     do {
@@ -330,6 +347,10 @@ bool SparkSqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type
 
 bool SparkSqlParser::nameToken() const {
   if ((at("CLUSTER") || at("DISTRIBUTE") || at("SORT")) && at("BY", 1)) return false;
+  if (at("FILTER") && at("(", 1)) return true;
+  if (cursor_ > 0 && tokens_[cursor_ - 1].value == "." &&
+      (at("TABLE") || at("SYSTEM") || at("VALUES") || at("CHANGES") ||
+       at("PARTITIONS") || at("MANIFESTS") || at("SNAPSHOTS") || at("FILES") || at("HISTORY"))) return true;
   if (at("KEY") || at("VALUE") || at("RANGE")) return true;
   return Parser::nameToken();
 }

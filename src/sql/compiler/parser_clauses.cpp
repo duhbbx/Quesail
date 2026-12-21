@@ -187,7 +187,7 @@ std::optional<NamePart> Parser::alias(bool isTable) {
       (extension == SqlExtension::DuckDb && isTable &&
        ((at("POSITIONAL") || at("ANTI") || at("SEMI")) && at("JOIN", 1))) ||
       (lexerDialectTraits(context_.dialect).isSparkSql && isTable &&
-       at("ASOF") && at("JOIN", 1)) ||
+       ((at("ASOF") && at("JOIN", 1)) || ((at("VERSION") || at("TIMESTAMP")) && at("AS", 1) && at("OF", 2)))) ||
       ((extension == SqlExtension::EdbAdvancedServer || extension == SqlExtension::OpenGauss) && at("MINUS")) ||
       (at("QUALIFY") && hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::Qualify)) ||
       (isTable && historicalReadAhead()) || customAliasBoundary()) return {};
@@ -395,6 +395,12 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       source.clickHouseSampling = std::move(sampling);
     }
   }
+  if (!updateTarget && lexerDialectTraits(context_.dialect).isSparkSql &&
+      (at("VERSION") || at("TIMESTAMP")) && at("AS", 1) && at("OF", 2)) {
+    take(); take(); take();
+    (void)expression();
+    if (!source.alias) source.alias = relationAlias();
+  }
   if (!updateTarget && lexerDialectTraits(context_.dialect).isSparkSql && at("TABLESAMPLE") && at("(", 1)) {
     take();
     expect("(");
@@ -406,7 +412,9 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
     }
     if (!source.alias) source.alias = relationAlias();
   }
-  if (!updateTarget && dialectParserTraits(context_.dialect).hasSnowflakeParserRules &&
+  if (!updateTarget && (dialectParserTraits(context_.dialect).hasSnowflakeParserRules ||
+                        (isDialectFamily(context_.dialect, DialectFamily::Oracle) && at("SAMPLE") &&
+                         (at("(", 1) || (at("BLOCK", 1) && at("(", 2))))) &&
       (at("TABLESAMPLE") || at("SAMPLE"))) {
     take();
     const bool system = eat("SYSTEM") || eat("BLOCK");
@@ -423,6 +431,13 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
           fraction.resize(3, '0');
           const auto parsed = static_cast<std::uint64_t>((whole.empty() ? 0 : std::stoi(whole)) * 1000 + std::stoi(fraction));
           rate = static_cast<std::uint32_t>(std::min<std::uint64_t>(parsed, TableSampling::full));
+        }
+      } else if (!at(")")) {
+        int depth = 1;
+        while (depth > 0 && current().kind != TokenKind::End) {
+          if (at("(")) ++depth;
+          else if (at(")")) { if (--depth == 0) break; }
+          take();
         }
       }
       (void)eat("ROWS");
@@ -673,7 +688,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       expect("SELECT");
       const auto selectClauseBegin = previous().range.begin;
       selectBeforeQuantifier(s);
-      s.distinct = s.distinct || eat("DISTINCT") || (context_.options.extension == SqlExtension::Dameng && eat("UNIQUE"));
+      s.distinct = s.distinct || eat("DISTINCT") || (isDialectFamily(context_.dialect, DialectFamily::Oracle) && eat("UNIQUE"));
       if (!s.distinct) eat("ALL");
       s.fixedJoinOrder = false;
       if (dmlGrammar().mysql) {
@@ -802,7 +817,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
             fail("GROUP BY ALL requires Oracle 26ai", DiagnosticCode::UnsupportedVersion);
           s.groupByAll = eat("ALL");
         } else {
-          s.groupByAll = (extension == SqlExtension::DuckDb || extension == SqlExtension::ClickHouse || fabric || dialectParserTraits(context_.dialect).hasSnowflakeParserRules) && eat("ALL");
+          s.groupByAll = (extension == SqlExtension::DuckDb || extension == SqlExtension::ClickHouse || fabric || dialectParserTraits(context_.dialect).hasSnowflakeParserRules || lexerDialectTraits(context_.dialect).isSparkSql) && eat("ALL");
         }
         const bool sqlServerGroupAll = !s.groupByAll && isDialectFamily(context_.dialect, DialectFamily::SqlServer) && !fabric && eat("ALL") && !at(",") && !at(";") && current().kind != TokenKind::End;
         const bool pgGroupAll = !s.groupByAll && handlePostgresGroupingQuantifier(

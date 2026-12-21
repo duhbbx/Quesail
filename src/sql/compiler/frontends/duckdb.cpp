@@ -39,7 +39,11 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
     return result;
   }
   if (at("ATTACH") || at("DETACH") || at("INSTALL") || at("LOAD") ||
-      at("PRAGMA") || at("CALL")) {
+      at("PRAGMA") || at("CALL") || at("PREPARE") || at("DEALLOCATE")) {
+    return DialectAstParser::parseSession(*this);
+  }
+  if ((at("SET") && !sessionStatementAhead() && !at("TRANSACTION", 1) && !at("CONSTRAINTS", 1)) ||
+      (at("RESET") && !sessionStatementAhead())) {
     return DialectAstParser::parseSession(*this);
   }
   if (at("CHECKPOINT")) return DialectAstParser::parseMaintenance(*this);
@@ -61,9 +65,10 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
     }
   }
   if (at("CREATE") || at("DROP")) {
-    const std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
+    std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
+    if (at("PERSISTENT", off) || at("TEMPORARY", off) || at("TEMP", off)) ++off;
     if ((at("EXTERNAL", off) && at("RESOURCE", off + 1)) ||
-        at("SECRET", off) || (at("CREATE") && at("TYPE", off))) {
+        at("SECRET", off) || at("TYPE", off)) {
       return DialectAstParser::parseAdminDdl(*this);
     }
   }
@@ -94,6 +99,21 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
 }
 
 ExprId DuckDbParser::specializedValue() {
+  if (at("TRY_CAST") && at("(", 1)) {
+    const auto begin = take().range.begin;
+    expect("(");
+    return sqlServerConversion("TRY_CAST", begin);
+  }
+  if (at("*") && at("COLUMNS", 1) && at("(", 2)) {
+    const auto starBegin = take().range.begin;
+    const auto fn = take();
+    expect("(");
+    std::vector<ExprId> args;
+    if (!at(")")) do { args.push_back(expression()); } while (eat(","));
+    expect(")");
+    return node({ExprKind::Call, {starBegin, previous().range.end}, {},
+                 {{context_.ast.intern("COLUMNS"), false, fn.range}}, std::move(args)});
+  }
   if (at("@")) {
     const auto begin = take().range.begin;
     const auto operand = expression(100);

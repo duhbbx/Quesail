@@ -438,7 +438,7 @@ Parser::constraintSpec(std::optional<NamePart> column) {
   if (localKey && constraint.clustering == PrimaryKeyClustering::Nonclustered &&
       context_.options.sqlServerAtLeast(12) && completionNameAhead())
     nameCompletionProbe_->keywords.push_back("HASH");
-  const bool hash = localKey && eat("HASH");
+  const bool hash = sqlServerKey && eat("HASH");
   if (hash && constraint.clustering != PrimaryKeyClustering::Nonclustered)
     fail("a SQL Server hash constraint requires NONCLUSTERED", DiagnosticCode::InvalidQueryShape);
   if (constraint.kind != ConstraintKind::Check) {
@@ -466,8 +466,7 @@ Parser::constraintSpec(std::optional<NamePart> column) {
     } else if (nativePostgres) {
       const bool foreign = constraint.kind == ConstraintKind::ForeignKey;
       postgresKeyColumns(constraint.columns, foreign ? postgres.period : postgres.withoutOverlaps, foreign);
-    } else
-      columnList(constraint.columns);
+    } else { if (ddlGrammar().mysql && constraint.kind == ConstraintKind::PrimaryKey && !at("(") && (nameToken() || current().kind == TokenKind::Identifier)) take(); columnList(constraint.columns); }
   }
   if (hash) {
     constraint.sqlServerHashBuckets = sqlServerHashBuckets();
@@ -766,7 +765,8 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
         take();
         col.identity = mode;
         if (!customIdentityOptions(col)) identityOptions(false);
-      } else {
+      } else if (ddlGrammar().sqlserver && eat("ROW")) { (void)(eat("START") || eat("END")); eat("HIDDEN"); }
+      else {
         if (postgres && mode != IdentityKind::GeneratedAlways)
           fail("PostgreSQL generated expressions require GENERATED ALWAYS");
         if (storedStatus == FeatureStatus::RequiresNewerVersion)
@@ -803,7 +803,7 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
     else if (ddlGrammar().mysql && eat("CHARACTER")) {
       expect("SET");
       col.characterSet = current().kind == TokenKind::String ? QualifiedName{{context_.ast.intern(take().value), true, previous().range}} : qualifiedName();
-    } else if ((ddlGrammar().mysql || syn.isImpala || syn.isDatabend || lexerDialectTraits(context_.dialect).isSparkSql) && eat("COMMENT")) {
+    } else if ((ddlGrammar().mysql || syn.isImpala || syn.isDatabend || lexerDialectTraits(context_.dialect).isSparkSql || context_.options.extension == SqlExtension::OpenGauss) && eat("COMMENT")) {
       if (current().kind != TokenKind::String)
         fail("column COMMENT requires a string literal");
       if (col.comment && isDorisGrammar(context_.options.extension)) fail("duplicate Doris column comment");
@@ -1001,10 +1001,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     d.temporary = d.globalTemporary = true;
     if (!g.oracle && !g.postgres && !g.h2 && !allowsGlobalTemporaryTables())
       fail("GLOBAL TEMPORARY is unavailable in this dialect");
-  } else if (eat("TEMPORARY") || eat("TEMP")) {
-    d.temporary = true;
-    if (g.sqlserver || g.oracle)
-      fail("temporary object keyword is unavailable in this dialect baseline");
+  } else if ((eat("TEMPORARY") || eat("TEMP")) || (g.postgres && eat("LOCAL") && (eat("TEMPORARY") || eat("TEMP")))) { d.temporary = true; if (g.sqlserver || g.oracle) fail("temporary object keyword is unavailable in this dialect baseline");
   } else if (eat("UNLOGGED")) {
     if (!g.postgres)
       fail("UNLOGGED is PostgreSQL-specific");
@@ -1153,6 +1150,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       if (sparkLike) while (customTableOption(d)) {}
       return; }
     if (!partitionChild && eat("(")) {
+      if (g.mysql && queryAhead()) { s.source = storeQuery(select(true, true)); expect(")"); return; }
       CstSpanGuard colListGuard(*this, cst::SyntaxKind::ColumnDefList, previous().range.begin);
       definitionList=true;
       if (at(")") && !g.postgres && !syn.isIoTDbTable)

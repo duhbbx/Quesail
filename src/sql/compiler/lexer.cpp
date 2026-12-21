@@ -757,8 +757,8 @@ public:
         continue;
       }
       if (digit(s[i]) || (!spark && !ydb && leadingFraction && !mysqlBinaryName(i + 1))) {
-        while (i < s.size() && digit(s[i]))
-          ++i;
+        const auto scanNumDigits = [&]() { while (i < s.size() && digit(s[i])) { ++i; if (c.options.extension == SqlExtension::DuckDb && i + 1 < s.size() && s[i] == '_' && digit(s[i + 1])) ++i; } };
+        scanNumDigits();
         if (ksql && i > start && i < s.size() && ksqlWord(s[i])) {
           const auto endDigits = i;
           auto identifierEnd = i;
@@ -789,16 +789,14 @@ public:
         }
         if (i < s.size() && s[i] == '.' && (!rangePunctuation || s.compare(i, 2, "..") != 0)) {
           ++i;
-          while (i < s.size() && digit(s[i]))
-            ++i;
+          scanNumDigits();
         }
         if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
           ++i;
           if (i < s.size() && (s[i] == '+' || s[i] == '-'))
             ++i;
           auto digits = i;
-          while (i < s.size() && digit(s[i]))
-            ++i;
+          scanNumDigits();
           if (digits == i) {
             error(start, "expected exponent digits");
             continue;
@@ -856,7 +854,7 @@ public:
           error(start, "unsupported numeric literal suffix");
           continue;
         }
-        emit(TokenKind::Number, start);
+        if (c.options.extension == SqlExtension::DuckDb && s.substr(start, i - start).find('_') != std::string::npos) { auto v = s.substr(start, i - start); v.erase(std::remove(v.begin(), v.end(), '_'), v.end()); emit(TokenKind::Number, start, std::move(v)); } else emit(TokenKind::Number, start);
         continue;
       }
       if (mssql && s[i]=='$') {
@@ -948,7 +946,7 @@ public:
       }
       if (combined) continue;
       if (((cql || couchbase) && std::string_view("{}[]").find(s[i]) != std::string_view::npos) ||
-          ((cubrid || crate || drill || c.options.extension == SqlExtension::ClickHouse ||
+          ((cubrid || crate || drill || snowflake || c.options.extension == SqlExtension::ClickHouse ||
             c.options.extension == SqlExtension::DuckDb || (pg && c.options.extension == SqlExtension::CockroachDb)) &&
            (s[i] == '{' || s[i] == '}')) ||
           (couchbase && s[i] == '^') || (lex.supportsAtSymbolToken && s[i] == '@') || (lex.isAccess && s[i] == '&') ||
