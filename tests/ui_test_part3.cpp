@@ -1335,12 +1335,12 @@ void UiTest::sqlGoToLineUsesDocumentBoundsWithoutEditing(){
 }
 
 void UiTest::sqlFindReplaceWrapsHonorsIdentifiersAndUndoesAsOneEdit(){
-    SqlEditor editor;editor.show();editor.setPlainText("foo Foo foo_bar $foo foo$\nfoo");editor.moveCursor(QTextCursor::Start);editor.showFind(true);
-    auto* find=editor.findChild<QLineEdit*>("sqlFindText");auto* replacement=editor.findChild<QLineEdit*>("sqlReplaceText");auto* whole=editor.findChild<QCheckBox*>("sqlFindWord");QVERIFY(find && replacement && whole);
-    find->setText("foo");whole->setChecked(true);QVERIFY(editor.findNext());QCOMPARE(editor.textCursor().selectionStart(),0);QVERIFY(editor.findNext());QCOMPARE(editor.textCursor().selectedText(),QString("Foo"));QVERIFY(editor.findNext());QCOMPARE(editor.textCursor().selectionStart(),26);QVERIFY(editor.findNext());QCOMPARE(editor.textCursor().selectionStart(),0);QVERIFY(editor.findNext(true));QCOMPARE(editor.textCursor().selectionStart(),26);
+    SqlEditor editor;editor.show();editor.setPlainText("foo Foo foo_bar $foo foo$\nfoo");editor.moveCursor(QTextCursor::Start);editor.showFind(true);QVERIFY(!editor.findChild<QDialog*>("sqlFindDialog"));
+    auto* bar=editor.findChild<QWidget*>("sqlFindBar");QVERIFY(bar && bar->isVisible());auto* find=editor.findChild<QLineEdit*>("sqlFindText");auto* replacement=editor.findChild<QLineEdit*>("sqlReplaceText");auto* whole=editor.findChild<QAbstractButton*>("sqlFindWord");QVERIFY(find && replacement && whole);
+    find->setText("foo");whole->setChecked(true);QCOMPARE(editor.textCursor().selectionStart(),0);QVERIFY(editor.findNext());QCOMPARE(editor.textCursor().selectedText(),QString("Foo"));QVERIFY(editor.findNext());QCOMPARE(editor.textCursor().selectionStart(),26);QVERIFY(editor.findNext());QCOMPARE(editor.textCursor().selectionStart(),0);QVERIFY(editor.findNext(true));QCOMPARE(editor.textCursor().selectionStart(),26);
     replacement->setText("\\1$literal");editor.replaceAll();QCOMPARE(editor.toPlainText(),QString("\\1$literal \\1$literal foo_bar $foo foo$\n\\1$literal"));editor.undo();QCOMPARE(editor.toPlainText(),QString("foo Foo foo_bar $foo foo$\nfoo"));
-    editor.findChild<QCheckBox*>("sqlFindCase")->setChecked(true);editor.moveCursor(QTextCursor::Start);editor.findNext();replacement->setText("done");editor.replaceCurrent();QVERIFY(editor.toPlainText().startsWith("done Foo"));editor.undo();QVERIFY(editor.toPlainText().startsWith("foo Foo"));
-    editor.setReadOnly(true);editor.replaceAll();QVERIFY(editor.toPlainText().startsWith("foo Foo"));editor.hide();QVERIFY(!editor.findChild<QDialog*>("sqlFindDialog")->isVisible());
+    editor.findChild<QAbstractButton*>("sqlFindCase")->setChecked(true);editor.moveCursor(QTextCursor::Start);editor.findNext();replacement->setText("done");editor.replaceCurrent();QVERIFY(editor.toPlainText().startsWith("done Foo"));editor.undo();QVERIFY(editor.toPlainText().startsWith("foo Foo"));
+    editor.setReadOnly(true);editor.replaceAll();QVERIFY(editor.toPlainText().startsWith("foo Foo"));editor.hide();QVERIFY(!bar->isVisible());
 }
 
 void UiTest::sqlReplaceAllRefusesOversizedChangesWithoutPartialEdits(){
@@ -1350,7 +1350,7 @@ void UiTest::sqlReplaceAllRefusesOversizedChangesWithoutPartialEdits(){
 }
 
 void UiTest::findMenuTargetsCurrentSqlTabAndHidesOnTabChange(){
-    QTemporaryDir dir;MainWindow window(withSqliteFixture(dir.path()));window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* original=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(original);QTest::mouseClick(window.findChild<QToolButton*>("newQuery"),Qt::LeftButton);auto* current=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(current && current!=original);current->editor->setPlainText("SELECT owned_token");current->editor->moveCursor(QTextCursor::Start);window.findChild<QAction*>("menuFindSql")->trigger();auto* dialog=current->editor->findChild<QDialog*>("sqlFindDialog");QVERIFY(dialog && dialog->isVisible());QVERIFY(!original->editor->findChild<QDialog*>("sqlFindDialog"));dialog->findChild<QLineEdit*>("sqlFindText")->setText("owned_token");current->editor->findNext();QCOMPARE(current->editor->textCursor().selectedText(),QString("owned_token"));tabs->setCurrentWidget(original);QVERIFY(!dialog->isVisible());
+    QTemporaryDir dir;MainWindow window(withSqliteFixture(dir.path()));window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* original=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(original);QTest::mouseClick(window.findChild<QToolButton*>("newQuery"),Qt::LeftButton);auto* current=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(current && current!=original);current->editor->setPlainText("SELECT owned_token");current->editor->moveCursor(QTextCursor::Start);window.findChild<QAction*>("menuFindSql")->trigger();auto* bar=current->editor->findChild<QWidget*>("sqlFindBar");QVERIFY(bar && bar->isVisible());QVERIFY(!current->editor->findChild<QDialog*>("sqlFindDialog"));QVERIFY(!original->editor->findChild<QWidget*>("sqlFindBar"));bar->findChild<QLineEdit*>("sqlFindText")->setText("owned_token");current->editor->findNext();QCOMPARE(current->editor->textCursor().selectedText(),QString("owned_token"));tabs->setCurrentWidget(original);QVERIFY(!bar->isVisible());
 }
 
 void UiTest::resultCellInspectionWaitsForMouseRelease() {
@@ -1950,7 +1950,7 @@ void UiTest::explainButtonUsesPlanResultsWithoutExecutingSubmittedDelete() {
 void UiTest::queryTabsExecuteConcurrentlyRouteResultsAndStopOnlyTheirOwnWork(){
     QTemporaryDir directory;MainWindow window(withSqliteFixture(directory.path()));window.show();QSignalSpy finished(&window,&MainWindow::queryFinished);auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* first=tabs->currentWidget();first->findChild<SqlEditor*>("sqlEditor")->setPlainText("WITH RECURSIVE t(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM t WHERE x<1000000000) SELECT sum(x) FROM t");QTest::mouseClick(first->findChild<QToolButton*>("runQuery"),Qt::LeftButton);QVERIFY(first->findChild<QToolButton*>("stopQuery")->isEnabled());QVERIFY(!first->findChild<QToolButton*>("runStatement")->isEnabled());
     QTest::mouseClick(window.findChild<QToolButton*>("newQuery"),Qt::LeftButton);auto* second=tabs->currentWidget();QVERIFY(first!=second);auto* run=second->findChild<QToolButton*>("runQuery");QVERIFY(run->isEnabled());second->findChild<SqlEditor*>("sqlEditor")->setPlainText("SELECT 47 AS owned_result");QTest::mouseClick(run,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(finished.count(),1,3000);auto* grid=second->findChild<QTableView*>("resultTable");QCOMPARE(grid->model()->index(0,0).data().toInt(),47);QVERIFY(first->findChild<QToolButton*>("stopQuery")->isEnabled());
-    tabs->setCurrentWidget(first);QTest::mouseClick(first->findChild<QToolButton*>("stopQuery"),Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(finished.count(),2,3000);QVERIFY(first->findChild<QPlainTextEdit*>("queryMessages")->toPlainText().contains("停止"));QCOMPARE(grid->model()->index(0,0).data().toInt(),47);QVERIFY(second->findChild<QToolButton*>("runQuery")->isEnabled());
+    tabs->setCurrentWidget(first);QTest::mouseClick(first->findChild<QToolButton*>("stopQuery"),Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(finished.count(),2,3000);QVERIFY(first->findChild<QueryMessages*>("queryMessages")->toPlainText().contains("停止"));QCOMPARE(grid->model()->index(0,0).data().toInt(),47);QVERIFY(second->findChild<QToolButton*>("runQuery")->isEnabled());
 }
 
 void UiTest::objectBrowserFiltersOpensDesignsAndRestoresWithoutConnecting(){
@@ -2352,7 +2352,7 @@ void UiTest::runRealQueryAndOpenTable() {
     QTest::mouseClick(tabs->currentWidget()->findChild<QToolButton*>("formatQuery"), Qt::LeftButton); QTRY_VERIFY(editor->toPlainText().contains('\n'));
     editor->setPlainText("SELECT * FROM not_a_table"); QTest::mouseClick(run, Qt::LeftButton);
     QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 3, 3000);
-    auto* messages = tabs->currentWidget()->findChild<QPlainTextEdit*>("queryMessages"); QVERIFY(messages->toPlainText().contains("执行失败"));
+    auto* messages = tabs->currentWidget()->findChild<QueryMessages*>("queryMessages"); QVERIFY(messages->toPlainText().contains("执行失败"));
     auto* error=window.findChild<QDialog*>("databaseErrorDialog");QVERIFY(error);QVERIFY(error->isVisible());QVERIFY(error->findChild<QPlainTextEdit*>("databaseErrorDetails")->toPlainText().contains("not_a_table"));
     auto* copy=error->findChild<QPushButton*>("copyDatabaseError");QVERIFY(copy);copy->click();
     QTRY_VERIFY(QApplication::clipboard()->text().contains("not_a_table"));

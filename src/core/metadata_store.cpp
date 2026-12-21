@@ -193,7 +193,7 @@ MetadataStore::MetadataStore(const QString &path)
   }
   if (pageSize < 512 || pageSize > 65536)
     throw std::runtime_error("invalid metadata cache page size");
-  const auto pageLimit = (64 * 1024 * 1024) / pageSize;
+  const auto pageLimit = (128 * 1024 * 1024) / pageSize;
   {
     Stmt pages(d->db, "PRAGMA page_count");
     pages.row();

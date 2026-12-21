@@ -64,5 +64,5 @@ private:
     std::shared_ptr<std::atomic_bool> cancel_;
     quint64 generation_ = 0, shownGeneration_ = 0;
     bool running_ = false;
-    bool breadcrumbsEnabled_ = true;
+    bool breadcrumbsEnabled_ = false;
 };

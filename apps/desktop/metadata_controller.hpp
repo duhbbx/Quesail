@@ -38,6 +38,9 @@ public:
   };
   MemoryStats memoryStats() const;
   int clearMemoryCache();
+  static QStringList referencedDatabasesForSql(const QString &sql,
+                                               quesail::DatabaseKind driver,
+                                               const quesail::MetadataSnapshot &primarySnapshot);
 
 private:
   struct Context {
@@ -78,6 +81,7 @@ private:
   void publish(const QString &key, const QString &profileId,
                const quesail::MetadataResult *refreshResult = nullptr);
   void updateEditorSnapshots(const Context &);
+  void ensureRelatedSnapshots(const Context &, const quesail::MetadataSnapshot &primary);
   QVector<quesail::MetadataSnapshotPtr> relatedSnapshots(const Context &) const;
   void editorChanged();
   void scheduleRefresh();

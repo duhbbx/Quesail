@@ -3,12 +3,16 @@
 #include "chrome_buttons.hpp"
 #include "data_transfer_pane.hpp"
 #include "editor.hpp"
+#include "editor_diagnostics.hpp"
 #include "editor_hover_preview.hpp"
 #include "main_window.hpp"
+#include "mysql_event_dialog.hpp"
 #include "olap_table_design_pane.hpp"
+#include "query_messages.hpp"
 #include "query_pane.hpp"
 #include "sqlite_fixture.hpp"
 #include "sql_outline.hpp"
+#include "sql_problems_pane.hpp"
 #include "table_ddl_pane.hpp"
 #include "theme_style.hpp"
 #include "quesail/ui_theme.hpp"
@@ -18,6 +22,7 @@
 #include "quesail/metadata_cache.hpp"
 #include "quesail/node_actions.hpp"
 #include "quesail/profile_store.hpp"
+#include "quesail/query_safety.hpp"
 #include "quesail/query_service.hpp"
 #include "quesail/sql/compiler/outline.hpp"
 #include "quesail/table_copy_diagnostics.hpp"
@@ -32,9 +37,11 @@
 #include <QHelpEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListView>
 #include <QMenu>
 #include <QPushButton>
 #include <QScopeGuard>
+#include <QScrollBar>
 #include <QStatusBar>
 #include <QTabBar>
 #include <QTabWidget>
@@ -43,6 +50,7 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QToolButton>
+#include <QTreeWidget>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
 #include <QtTest>
@@ -79,6 +87,8 @@ private slots:
     void releaseCheckerHandlesDevAndPrereleaseCurrentVersions();
     void statusBarAndToolsBackgroundTasksEntryAreVisibleAndThemed();
     void queryContinueOnErrorPreferencePerPaneAndExecution();
+    void inlineFindBarMessagesFiltersAndCenteredLocate();
+    void mysqlEventEditorLayoutMetadataAndTemplate();
 };
 
 void TableDdlPaneTest::nativeAndSynthesizedDdlStates() {
@@ -401,6 +411,9 @@ void TableDdlPaneTest::cstBreadcrumbThemeAndHoverHighlight() {
 
     auto *bar = area.findChild<QWidget *>(QStringLiteral("sqlBreadcrumbsBar"));
     QVERIFY(bar);
+    QVERIFY(!area.breadcrumbsEnabled());
+    QVERIFY(!bar->isVisible());
+    area.setBreadcrumbsEnabled(true);
     for (const QString &themeId : {QStringLiteral("light"), QStringLiteral("dark"),
                                    QStringLiteral("light-yellow"), QStringLiteral("light-green")}) {
         quesail::setCurrentThemeId(themeId);
@@ -1101,6 +1114,532 @@ void TableDdlPaneTest::queryContinueOnErrorPreferencePerPaneAndExecution() {
     QVERIFY(pane2->sessionState().value(QStringLiteral("continueOnError")).toBool());
     QVERIFY(!pane1->continueOnErrorEnabled());
     QVERIFY(!pane1->sessionState().value(QStringLiteral("continueOnError")).toBool());
+}
+
+void TableDdlPaneTest::inlineFindBarMessagesFiltersAndCenteredLocate() {
+    // 1. Preferences no longer expose settingsShowSqlBreadcrumbs.
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ApplicationSettings settings;
+        QVERIFY(!exportSanitizedSettingsBundle(settings).contains("showSqlBreadcrumbs"));
+        QWidget host;
+        bool sawDialog = false;
+        bool hasBreadcrumbsSwitch = true;
+        bool hasInlaySwitch = false;
+        QTimer::singleShot(30, &host, [&] {
+            if (auto *dlg = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+                sawDialog = true;
+                hasBreadcrumbsSwitch = (dlg->findChild<QWidget *>(QStringLiteral("settingsShowSqlBreadcrumbs")) != nullptr);
+                hasInlaySwitch = (dlg->findChild<QWidget *>(QStringLiteral("settingsSqlInlayHints")) != nullptr);
+                dlg->reject();
+            }
+        });
+        editApplicationSettings(&host, dir.filePath(QStringLiteral("settings.json")),
+                                quesail::sql::compiler::Dialect::PostgreSQL, {});
+        QVERIFY(sawDialog);
+        QVERIFY(!hasBreadcrumbsSwitch);
+        QVERIFY(hasInlaySwitch);
+    }
+
+    // 2. VS Code-style InlineFindBar in SqlEditor: no dialog popup, regex capture, in-selection, match counts.
+    {
+        SqlEditor editor;
+        editor.resize(760, 320);
+        editor.show();
+        editor.setPlainText(QStringLiteral("alpha_1 beta_2\nalpha_3 gamma_4\nalpha_5 delta_6\n"));
+        editor.moveCursor(QTextCursor::Start);
+        editor.showFind(true);
+        QVERIFY(!editor.findChild<QDialog *>(QStringLiteral("sqlFindDialog")));
+        auto *bar = editor.findChild<QWidget *>(QStringLiteral("sqlFindBar"));
+        QVERIFY(bar && bar->isVisible());
+        auto *findInput = bar->findChild<QLineEdit *>(QStringLiteral("sqlFindText"));
+        auto *replaceInput = bar->findChild<QLineEdit *>(QStringLiteral("sqlReplaceText"));
+        auto *regexBtn = bar->findChild<QToolButton *>(QStringLiteral("sqlFindRegex"));
+        auto *selBtn = bar->findChild<QToolButton *>(QStringLiteral("sqlFindInSelection"));
+        auto *status = bar->findChild<QLabel *>(QStringLiteral("sqlFindStatus"));
+        QVERIFY(findInput && replaceInput && regexBtn && selBtn && status);
+
+        findInput->setText(QStringLiteral("alpha_([0-9]+)"));
+        regexBtn->setChecked(true);
+        QCOMPARE(status->text(), QStringLiteral("1/3"));
+        QVERIFY(editor.findNext());
+        QCOMPARE(status->text(), QStringLiteral("2/3"));
+
+        // Invalid regex reports error clearly.
+        findInput->setText(QStringLiteral("alpha_["));
+        QVERIFY(status->text().contains(QStringLiteral("正则")));
+
+        // Regex capture replace in selection only touches selected lines.
+        findInput->setText(QStringLiteral("alpha_([0-9]+)"));
+        replaceInput->setText(QStringLiteral("row_$1"));
+        QTextCursor sel = editor.textCursor();
+        sel.setPosition(0);
+        sel.setPosition(editor.toPlainText().indexOf(QStringLiteral("\nalpha_5")), QTextCursor::KeepAnchor);
+        editor.setTextCursor(sel);
+        selBtn->setChecked(true);
+        QCOMPARE(status->text(), QStringLiteral("1/2"));
+        editor.replaceAll();
+        QVERIFY(editor.toPlainText().contains(QStringLiteral("row_1")));
+        QVERIFY(editor.toPlainText().contains(QStringLiteral("row_3")));
+        QVERIFY(editor.toPlainText().contains(QStringLiteral("alpha_5")));
+    }
+
+    // 3. QueryMessages: filter All/Success/Failed, VS Code InlineFindBar search, centered locate, no duplicate progress.
+    {
+        SqlEditor editor;
+        editor.resize(760, 200);
+        editor.show();
+        QStringList lines;
+        for (int i = 0; i < 60; ++i)
+            lines << QStringLiteral("SELECT %1 AS col_%1;").arg(i);
+        const QString fullSql = lines.join(QLatin1Char('\n'));
+        editor.setPlainText(fullSql);
+        editor.moveCursor(QTextCursor::Start);
+
+        QueryMessages messages(editor);
+        messages.resize(760, 260);
+        messages.show();
+
+        quesail::StatementExecutionProgress p1;
+        p1.completed = true;
+        p1.succeeded = true;
+        p1.statementIndex = 1;
+        p1.totalStatements = 2;
+        p1.elapsedMs = 3;
+        p1.rowOrAffectedCount = 1;
+        p1.sqlPreview = lines[30];
+        messages.recordStatementProgress(p1);
+
+        quesail::StatementExecutionProgress p2;
+        p2.completed = true;
+        p2.succeeded = false;
+        p2.statementIndex = 2;
+        p2.totalStatements = 2;
+        p2.elapsedMs = 5;
+        p2.rowOrAffectedCount = 0;
+        p2.sqlPreview = lines[35];
+        p2.error = QStringLiteral("syntax error near col_35");
+        messages.recordStatementProgress(p2);
+        // Re-reporting same statementIndex updates in place (no duplicate row).
+        messages.recordStatementProgress(p2);
+        QCOMPARE(messages.totalMessageCount(), 2);
+
+        QueryMessageSource src;
+        src.document = editor.document();
+        src.revision = editor.document()->revision();
+        src.length = int(fullSql.size());
+        const int targetPos = int(fullSql.indexOf(lines[30]));
+        QVector<quesail::QueryStatementTrace> traces{
+            {0, targetPos, targetPos + int(lines[30].size()), lines[30]},
+            {1, int(fullSql.indexOf(lines[35])), int(fullSql.indexOf(lines[35])) + int(lines[35].size()), lines[35]}
+        };
+        messages.attachStatementTraces(traces, src, {}, {}, 1);
+        QCOMPARE(messages.totalMessageCount(), 2);
+
+        auto *okBtn = messages.findChild<QToolButton *>(QStringLiteral("queryMessagesFilterSuccess"));
+        auto *failBtn = messages.findChild<QToolButton *>(QStringLiteral("queryMessagesFilterFailed"));
+        auto *allBtn = messages.findChild<QToolButton *>(QStringLiteral("queryMessagesFilterAll"));
+        QVERIFY(okBtn && failBtn && allBtn);
+        okBtn->click();
+        QCOMPARE(messages.visibleMessageCount(), 1);
+        failBtn->click();
+        QCOMPARE(messages.visibleMessageCount(), 1);
+        QVERIFY(messages.toPlainText().contains(QStringLiteral("syntax error")));
+        allBtn->click();
+        QCOMPARE(messages.visibleMessageCount(), 2);
+
+        messages.showFind();
+        auto *msgBar = messages.findChild<QWidget *>(QStringLiteral("queryMessagesFindBar"));
+        QVERIFY(msgBar && msgBar->isVisible());
+        auto *msgInput = msgBar->findChild<QLineEdit *>(QStringLiteral("sqlFindText"));
+        auto *msgStatus = msgBar->findChild<QLabel *>(QStringLiteral("sqlFindStatus"));
+        msgInput->setText(QStringLiteral("col_35"));
+        QCOMPARE(msgStatus->text(), QStringLiteral("1/2"));
+        QVERIFY(messages.findNext());
+        QCOMPARE(msgStatus->text(), QStringLiteral("2/2"));
+
+        // Clicking row 0 locates line 30 near the vertical center of editor viewport.
+        auto *list = messages.findChild<QListView *>(QStringLiteral("queryMessagesList"));
+        QVERIFY(list);
+        emit list->clicked(list->model()->index(0, 0));
+        QApplication::processEvents();
+        const QRect hitRect = editor.cursorRect();
+        const int vpCenterY = editor.viewport()->height() / 2;
+        QVERIFY2(qAbs(hitRect.center().y() - vpCenterY) <= editor.fontMetrics().lineSpacing() * 2,
+                 qPrintable(QStringLiteral("Expected centered cursor near %1, got %2")
+                                .arg(vpCenterY).arg(hitRect.center().y())));
+    }
+
+    // 4. QueryService emits completion progress exactly once per statement when continueOnError hits an error.
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        quesail::ConnectionProfile sqlite;
+        sqlite.id = QStringLiteral("sqlite-progress-once");
+        sqlite.name = QStringLiteral("Progress Once");
+        sqlite.driver = quesail::DatabaseKind::SQLite;
+        sqlite.database = quesail::test::sqliteFixture(dir.path());
+        quesail::QueryService service;
+        QHash<int, int> completionCounts;
+        QObject::connect(&service, &quesail::QueryService::statementProgress, &service,
+                         [&completionCounts](const quesail::StatementExecutionProgress &p) {
+                             if (p.completed)
+                                 completionCounts[p.statementIndex] += 1;
+                         });
+        quesail::QueryExecutionOptions opts;
+        opts.sessionId = QStringLiteral("once-session");
+        opts.continueOnError = true;
+        std::optional<quesail::QueryOutcome> out;
+        QObject::connect(&service, &quesail::QueryService::completed, &service,
+                         [&](const quesail::QueryOutcome &o) { out = o; });
+        const bool started = service.run(
+            sqlite,
+            QStringLiteral("CREATE TABLE once_t(id INT); INSERT INTO once_t VALUES (1); SELECT * FROM missing_tbl; INSERT INTO once_t VALUES (2);"),
+            {}, opts);
+        QVERIFY(started);
+        QVERIFY(QTest::qWaitFor([&] { return out.has_value(); }, 10000));
+        QCOMPARE(out->failedStatements, 1);
+        QCOMPARE(completionCounts.value(1), 1);
+        QCOMPARE(completionCounts.value(2), 1);
+        QCOMPARE(completionCounts.value(3), 1);
+        QCOMPARE(completionCounts.value(4), 1);
+    }
+
+    // 5. QueryPane resultSplitter allows VS Code-style full collapse / drag without min-height clamps.
+    {
+        quesail::ConnectionProfile p;
+        p.id = QStringLiteral("sqlite-split-test");
+        p.name = QStringLiteral("SQLite Split Test");
+        p.driver = quesail::DatabaseKind::SQLite;
+        p.database = QStringLiteral(":memory:");
+        QueryPane pane({p}, quesail::WorkspaceTabKind::Query);
+        pane.resize(960, 720);
+        pane.show();
+        QApplication::processEvents();
+
+        auto *splitter = pane.findChild<QSplitter *>(QStringLiteral("queryResultSplitter"));
+        QVERIFY(splitter);
+        QVERIFY(splitter->childrenCollapsible());
+        QCOMPARE(pane.editor->minimumHeight(), 0);
+        QCOMPARE(pane.resultArea->minimumHeight(), 0);
+        const int totalH = splitter->height();
+        QVERIFY(totalH >= 200);
+
+        splitter->setSizes({0, totalH});
+        QApplication::processEvents();
+        QCOMPARE(splitter->sizes().at(0), 0);
+        QVERIFY(splitter->sizes().at(1) >= totalH - splitter->handleWidth());
+
+        splitter->setSizes({totalH, 0});
+        QApplication::processEvents();
+        QVERIFY(splitter->sizes().at(0) >= totalH - splitter->handleWidth());
+        QCOMPARE(splitter->sizes().at(1), 0);
+
+        splitter->setSizes({30, totalH - 30});
+        QApplication::processEvents();
+        QVERIFY2(splitter->sizes().at(0) <= 35, qPrintable(QString::number(splitter->sizes().at(0))));
+
+        splitter->setSizes({totalH - 30, 30});
+        QApplication::processEvents();
+        QVERIFY2(splitter->sizes().at(1) <= 35, qPrintable(QString::number(splitter->sizes().at(1))));
+
+        // 6. Query tab hides top-toolbar exportCsv; each result page keeps exportResultFooter.
+        QVERIFY(pane.exportButton);
+        QVERIFY(!pane.exportButton->isVisible());
+        QVERIFY(pane.findChild<QToolButton *>(QStringLiteral("exportResultFooter")));
+    }
+
+    // 7. Risky SQL (DROP TABLE IF EXISTS) is a Warning (orange), never an Error (red).
+    {
+        quesail::QuerySafetyPolicy policy;
+        policy.enabled = true;
+        policy.warnings = true;
+        const QString sql = QStringLiteral("DROP TABLE IF EXISTS users;");
+        const auto findings = quesail::inspectQuerySafety(quesail::DatabaseKind::MySQL, sql, policy);
+        const auto marks = querySafetyMarks(findings, policy);
+        QVERIFY(!marks.isEmpty());
+        for (const auto &m : marks) {
+            QVERIFY(m.safety);
+            QVERIFY(!m.error);
+            QVERIFY(m.warning);
+            QCOMPARE(m.severity, quesail::sql::compiler::DiagnosticSeverity::Warning);
+        }
+        QTextDocument doc(sql);
+        SqlProblemsPane problems;
+        problems.setDiagnostics(marks, &doc, false);
+        QCOMPARE(problems.errorCount(), 0);
+        QCOMPARE(problems.warningCount(), int(marks.size()));
+    }
+
+    // 8. Multi-select + Copy shortcut works in both QueryMessages and SqlProblemsPane without stealing focus.
+    {
+        SqlEditor editor;
+        QueryMessages messages(editor);
+        messages.resize(700, 260);
+        messages.show();
+        messages.appendPlainText(QStringLiteral("first msg line"));
+        messages.appendPlainText(QStringLiteral("second msg line"));
+        messages.appendPlainText(QStringLiteral("third msg line"));
+        auto *list = messages.findChild<QListView *>(QStringLiteral("queryMessagesList"));
+        QVERIFY(list && list->selectionMode() == QAbstractItemView::ExtendedSelection);
+        list->setFocus();
+        list->selectionModel()->select(list->model()->index(0, 0), QItemSelectionModel::Select);
+        list->selectionModel()->select(list->model()->index(2, 0), QItemSelectionModel::Select);
+        QApplication::clipboard()->clear();
+        QTest::keyClick(list, Qt::Key_C, Qt::ControlModifier);
+        const QString copiedMsgs = QApplication::clipboard()->text();
+        QVERIFY(copiedMsgs.contains(QStringLiteral("first msg line")));
+        QVERIFY(!copiedMsgs.contains(QStringLiteral("second msg line")));
+        QVERIFY(copiedMsgs.contains(QStringLiteral("third msg line")));
+
+        SqlProblemsPane problems;
+        problems.resize(700, 240);
+        problems.show();
+        QTextDocument doc(QStringLiteral("SELECT 1;\nSELECT 2;\nSELECT 3;\n"));
+        QVector<SqlEditorDiagnostic> diags;
+        for (int i = 0; i < 3; ++i) {
+            SqlEditorDiagnostic d;
+            d.begin = i * 10;
+            d.end = d.begin + 9;
+            d.message = QStringLiteral("diag %1").arg(i + 1);
+            d.error = false;
+            d.warning = true;
+            d.severity = quesail::sql::compiler::DiagnosticSeverity::Warning;
+            diags.append(d);
+        }
+        problems.setDiagnostics(diags, &doc, false);
+        auto *tree = problems.findChild<QTreeWidget *>(QStringLiteral("problemsTree"));
+        QVERIFY(tree);
+        tree->setFocus();
+        tree->topLevelItem(0)->setSelected(true);
+        tree->topLevelItem(2)->setSelected(true);
+        QApplication::clipboard()->clear();
+        QTest::keyClick(tree, Qt::Key_C, Qt::ControlModifier);
+        const QString copiedDiags = QApplication::clipboard()->text();
+        QVERIFY(copiedDiags.contains(QStringLiteral("diag 1")));
+        QVERIFY(!copiedDiags.contains(QStringLiteral("diag 2")));
+        QVERIFY(copiedDiags.contains(QStringLiteral("diag 3")));
+    }
+
+    // 9. Stray LeftButton MouseMove and activation-click drag do not create unwanted selection in SqlEditor.
+    {
+        SqlEditor editor;
+        editor.resize(600, 200);
+        editor.show();
+        editor.activateWindow();
+        editor.setPlainText(QStringLiteral("SELECT alpha, beta, gamma FROM users;"));
+        editor.moveCursor(QTextCursor::Start);
+        QApplication::processEvents();
+
+        auto *vp = editor.viewport();
+        const QPoint p1 = editor.cursorRect().center() + QPoint(4, 0);
+        const QPoint p2 = p1 + QPoint(140, 0);
+
+        // (a) Stray MouseMove with LeftButton without prior press does not select text.
+        QMouseEvent strayMove(QEvent::MouseMove, p2, vp->mapToGlobal(p2),
+                              Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(vp, &strayMove);
+        QVERIFY(!editor.textCursor().hasSelection());
+
+        // (b) WindowDeactivate -> WindowActivate -> click+drag does not drag-select text.
+        QEvent deactivate(QEvent::WindowDeactivate);
+        QApplication::sendEvent(&editor, &deactivate);
+        QEvent activate(QEvent::WindowActivate);
+        QApplication::sendEvent(&editor, &activate);
+        QMouseEvent actPress(QEvent::MouseButtonPress, p1, vp->mapToGlobal(p1),
+                             Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent actMove(QEvent::MouseMove, p2, vp->mapToGlobal(p2),
+                            Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent actRelease(QEvent::MouseButtonRelease, p2, vp->mapToGlobal(p2),
+                               Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(vp, &actPress);
+        QApplication::sendEvent(vp, &actMove);
+        QApplication::sendEvent(vp, &actRelease);
+        QVERIFY(!editor.textCursor().hasSelection());
+
+        // (c) Normal active drag after activation window elapses selects text as expected.
+        QTest::qWait(220);
+        QMouseEvent press(QEvent::MouseButtonPress, p1, vp->mapToGlobal(p1),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent move(QEvent::MouseMove, p2, vp->mapToGlobal(p2),
+                         Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, p2, vp->mapToGlobal(p2),
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(vp, &press);
+        QApplication::sendEvent(vp, &move);
+        QApplication::sendEvent(vp, &release);
+        QVERIFY(editor.textCursor().hasSelection());
+    }
+
+    // 10. DatabaseErrorDialog supports clickable jump chips, clickable error header lines, and centered viewport navigation.
+    {
+        QWidget host;
+        host.resize(700, 400);
+        SqlEditor editor(&host);
+        editor.resize(640, 220);
+        QStringList lines;
+        lines.reserve(60);
+        for (int i = 0; i < 60; ++i)
+            lines << QStringLiteral("-- filler line %1").arg(i);
+        lines[10] = QStringLiteral("SELECT * FROM missing_error_tbl_one;");
+        lines[45] = QStringLiteral("SELECT * FROM missing_error_tbl_two;");
+        const QString fullSql = lines.join(QLatin1Char('\n'));
+        editor.setPlainText(fullSql);
+        editor.moveCursor(QTextCursor::Start);
+        host.show();
+        QApplication::processEvents();
+
+        auto makeJump = [&editor, &fullSql](const QString &stmtText, int stmtNumber) {
+            const int begin = int(fullSql.indexOf(stmtText));
+            const int end = begin + int(stmtText.size());
+            quesail::ui::DatabaseErrorJumpTarget t;
+            t.statementNumber = stmtNumber;
+            t.lineNumber = editor.document()->findBlock(begin).blockNumber() + 1;
+            t.jump = [&editor, begin, end] {
+                editor.centerRangeInViewport(begin, end, true);
+                editor.setFocus();
+            };
+            return t;
+        };
+
+        quesail::ui::DatabaseErrorDialog dialog(&host);
+        QVector<quesail::ui::DatabaseErrorJumpTarget> targets{
+            makeJump(lines[10], 1),
+            makeJump(lines[45], 2)
+        };
+        const QString detail = QStringLiteral("第 1 条语句失败：no such table: missing_error_tbl_one\n\n"
+                                              "第 2 条语句失败：no such table: missing_error_tbl_two");
+        dialog.setError(QStringLiteral("SQL 执行失败"), detail, targets);
+        dialog.show();
+        QApplication::processEvents();
+
+        auto *jumpBar = dialog.findChild<QWidget *>(QStringLiteral("databaseErrorJumpBar"));
+        auto *locateBtn = dialog.findChild<QPushButton *>(QStringLiteral("locateDatabaseError"));
+        auto *chip0 = dialog.findChild<QPushButton *>(QStringLiteral("databaseErrorJumpChip_0"));
+        auto *chip1 = dialog.findChild<QPushButton *>(QStringLiteral("databaseErrorJumpChip_1"));
+        auto *details = dialog.findChild<QPlainTextEdit *>(QStringLiteral("databaseErrorDetails"));
+        QVERIFY(jumpBar && jumpBar->isVisible());
+        QVERIFY(locateBtn && locateBtn->isVisible());
+        QVERIFY(chip0 && chip1 && details);
+
+        // Multi-target chip click keeps the non-modal dialog open and centers target statement.
+        chip1->click();
+        QApplication::processEvents();
+        QVERIFY(dialog.isVisible());
+        QCOMPARE(editor.textCursor().selectedText(), lines[45]);
+        {
+            const int vpCenterY = editor.viewport()->height() / 2;
+            const int curY = editor.cursorRect().center().y();
+            QVERIFY2(qAbs(curY - vpCenterY) <= editor.fontMetrics().lineSpacing() * 2,
+                     qPrintable(QStringLiteral("Expected centered cursor near %1, got %2").arg(vpCenterY).arg(curY)));
+        }
+
+        // Clicking the first error header line inside details jumps to statement 1 and keeps dialog open.
+        QTextCursor firstBlock(details->document()->findBlockByNumber(0));
+        const QPoint clickPos = details->cursorRect(firstBlock).center();
+        QMouseEvent release(QEvent::MouseButtonRelease, clickPos, details->viewport()->mapToGlobal(clickPos),
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(details->viewport(), &release);
+        QApplication::processEvents();
+        QVERIFY(dialog.isVisible());
+        QCOMPARE(editor.textCursor().selectedText(), lines[10]);
+
+        // Footer locate button jumps to target 0 and closes the dialog.
+        chip1->click();
+        QApplication::processEvents();
+        locateBtn->click();
+        QApplication::processEvents();
+        QVERIFY(!dialog.isVisible());
+        QCOMPARE(editor.textCursor().selectedText(), lines[10]);
+
+        // Non-SQL error hides both jump bar and locate button.
+        dialog.setError(QStringLiteral("普通错误"), QStringLiteral("无定位"));
+        dialog.show();
+        QApplication::processEvents();
+        QVERIFY(!jumpBar->isVisible());
+        QVERIFY(!locateBtn->isVisible());
+        dialog.accept();
+    }
+}
+
+void TableDdlPaneTest::mysqlEventEditorLayoutMetadataAndTemplate() {
+    quesail::ConnectionProfile profile;
+    profile.id = QStringLiteral("mysql-event-ui");
+    profile.name = QStringLiteral("local-mysql");
+    profile.driver = quesail::DatabaseKind::MySQL;
+    profile.database = QStringLiteral("test_db");
+
+    quesail::MysqlEventDefinition original;
+    original.database = QStringLiteral("test_db");
+    original.schema = QStringLiteral("test_db");
+
+    quesail::QueryService service;
+    MysqlEventPane pane(profile, original, service);
+    pane.resize(960, 640);
+    pane.show();
+    QApplication::processEvents();
+
+    // Connection name + database displayed in identity bar context pill.
+    auto *ctxLabel = pane.findChild<QLabel *>(QStringLiteral("eventDesignContextText"));
+    QVERIFY(ctxLabel);
+    QVERIFY(ctxLabel->text().contains(QStringLiteral("local-mysql")));
+    QVERIFY(ctxLabel->text().contains(QStringLiteral("test_db")));
+
+    // MetadataEditor hook exposes body editor + database + schema.
+    const auto metaEditor = pane.metadataEditor();
+    QVERIFY(metaEditor.editor);
+    QCOMPARE(metaEditor.editor->objectName(), QStringLiteral("mysqlEventBody"));
+    QCOMPARE(metaEditor.database, QStringLiteral("test_db"));
+    QCOMPARE(metaEditor.schema, QStringLiteral("test_db"));
+
+    // Attaching a MetadataSnapshot provides table/column metadata context to the editor.
+    auto snap = std::make_shared<quesail::MetadataSnapshot>();
+    snap->database = QStringLiteral("test_db");
+    snap->verified = true;
+    quesail::MetadataObject tbl;
+    tbl.kind = QStringLiteral("table");
+    tbl.database = QStringLiteral("test_db");
+    tbl.schema = QStringLiteral("test_db");
+    tbl.name = QStringLiteral("event_orders");
+    tbl.columns = {{QStringLiteral("order_id"), QStringLiteral("BIGINT"), {}, 1, false, false, false},
+                   {QStringLiteral("status"), QStringLiteral("VARCHAR(32)"), {}, 0, true, false, false}};
+    snap->objects.append(tbl);
+    metaEditor.editor->setMetadataSnapshot(snap);
+    QVERIFY(metaEditor.editor->compilerMetadataSnapshot());
+    QCOMPARE(metaEditor.editor->compilerMetadataSnapshot()->objects.size(), 1);
+
+    // Default timezone fallback text when server timeZone is empty.
+    auto *tzLabel = pane.findChild<QLabel *>(QStringLiteral("eventTimeZoneValue"));
+    QVERIFY(tzLabel);
+    QCOMPARE(tzLabel->text(), quesail::trText(QStringLiteral("使用会话默认时区")));
+
+    // Schedule mode toggles interval vs executeAt rows cleanly.
+    auto *tabs = pane.findChild<QTabWidget *>(QStringLiteral("mysqlEventTabs"));
+    auto *schedule = pane.findChild<QComboBox *>(QStringLiteral("mysqlEventSchedule"));
+    auto *interval = pane.findChild<QLineEdit *>(QStringLiteral("mysqlEventInterval"));
+    auto *executeAt = pane.findChild<QLineEdit *>(QStringLiteral("mysqlEventExecuteAt"));
+    QVERIFY(tabs && schedule && interval && executeAt);
+    tabs->setCurrentIndex(1);
+    QApplication::processEvents();
+    QVERIFY(interval->isVisible());
+    QVERIFY(!executeAt->isVisible());
+    schedule->setCurrentIndex(schedule->findData(int(quesail::MysqlEventSchedule::Once)));
+    QApplication::processEvents();
+    QVERIFY(!interval->isVisible());
+    QVERIFY(executeAt->isVisible());
+    schedule->setCurrentIndex(schedule->findData(int(quesail::MysqlEventSchedule::Recurring)));
+    QApplication::processEvents();
+    QVERIFY(interval->isVisible());
+    QVERIFY(!executeAt->isVisible());
+
+    // Block template button switches to Definition tab and inserts BEGIN ... END;.
+    auto *insertBlock = pane.findChild<QToolButton *>(QStringLiteral("insertMysqlEventBlock"));
+    QVERIFY(insertBlock);
+    insertBlock->click();
+    QApplication::processEvents();
+    QCOMPARE(tabs->currentIndex(), 0);
+    QCOMPARE(metaEditor.editor->toPlainText(), QStringLiteral("BEGIN\n    \nEND;"));
 }
 
 QTEST_MAIN(TableDdlPaneTest)

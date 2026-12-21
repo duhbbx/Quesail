@@ -229,7 +229,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
   if (isMySqlFamily(p.driver)) {
     auto settings = query("SELECT @@lower_case_table_names", 1);
     out.caseSensitive =
-        settings.rows.isEmpty() || settings.rows[0][0].toInt() == 0;
+        p.database.compare(QLatin1String("information_schema"), Qt::CaseInsensitive) != 0 && (settings.rows.isEmpty() || settings.rows[0][0].toInt() == 0);
     out.searchPath = QStringList{p.database};
     tables = "SELECT table_schema,table_name,CASE WHEN table_type='VIEW' THEN "
              "'view' ELSE 'table' END,CASE WHEN table_type='VIEW' THEN NULL ELSE table_comment END "

@@ -2,6 +2,7 @@
 #include "sql_text_view.hpp"
 #include "sql_document_snapshot.hpp"
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QHash>
 #include <QMap>
 #include <QPointer>
@@ -15,6 +16,7 @@
 #include <functional>
 #include <optional>
 namespace quesail { struct ObjectIdentifierAtCursor; }
+namespace quesail::ui { class InlineFindBar; }
 namespace quesail::sql::compiler { enum class RefactoringKind; }
 namespace quesail::sql::optimizer { class SqlQueryGraph; }
 struct ApplicationSettings;
@@ -145,6 +147,7 @@ public:
     int debugLineAt(int y)const;
 
     void showFind(bool replace=false);
+    void centerRangeInViewport(int start, int end, bool skipLeadingComments = false);
     void showCompletion(){if(!isReadOnly() && !largeDocument_){setFocus();completionController_->request(SqlCompletionController::Activation::Manual);}}
     void showSignatureHelp();
     void dismissSignatureHelp();
@@ -203,7 +206,6 @@ public:
     void setQuerySafetyPolicy(const quesail::QuerySafetyPolicy&);
     void setStaticLintEnabled(bool enabled);
     bool staticLintEnabled() const;
-    bool showSqlBreadcrumbs() const { return showSqlBreadcrumbs_; }
     void setDisabledLintRules(const QStringList &rules);
     QStringList disabledLintRules() const;
     void setInlayHintsEnabled(bool enabled);
@@ -284,7 +286,6 @@ signals:
     void debugWatchRequested();
     void debugAssistRequested(int action);
     void workspaceUsagesRequested(const QString &objectName, const QString &columnName);
-    void breadcrumbsEnabledChanged(bool enabled);
 
 protected:
     bool eventFilter(QObject*,QEvent*) override;
@@ -330,7 +331,6 @@ private:
     bool uppercaseKeywordsOnSpace_ = false;
     bool smartFullwidthPunctuation_ = true;
     bool autoCloseBracketsAndQuotes_ = true;
-    bool showSqlBreadcrumbs_ = true;
     bool applyingAstSelection_ = false;
     QVector<QPair<int, int>> astSelectionStack_;
     std::pair<quesail::sql::compiler::Dialect, quesail::sql::compiler::LanguageOptions> editorCompilerContext() const;
@@ -426,11 +426,23 @@ private:
     QLabel *completionLoading_ = nullptr;
     void setCompletionWaiting(bool);
     void dismissCompletion();
-    QDialog* findDialog_=nullptr;
-    QLineEdit *findText_=nullptr,*replaceText_=nullptr;
-    QCheckBox *findCase_=nullptr,*findWord_=nullptr;
-    QLabel* findStatus_=nullptr;
-    QWidget* replaceRow_=nullptr;
+    quesail::ui::InlineFindBar *findBar_ = nullptr;
+    QVector<QPair<int, int>> findMatches_;
+    int activeFindMatch_ = -1;
+    bool findMatchesCapped_ = false;
+    QPair<int, int> findSelectionBounds_{-1, -1};
+    bool findSelectionDirty_ = false;
+    bool editorMouseDown_ = false;
+    bool windowWasInactive_ = false;
+    bool suppressActivationDrag_ = false;
+    bool resettingMousePress_ = false;
+    QElapsedTimer lastWindowActivate_;
+    void handleEditorActivationEvent(QEvent *event);
+    bool filterViewportMouseSelection(QEvent *event);
+    void repositionFindBar();
+    bool closeFindBar();
+    void refreshFindMatches(bool jumpToNearest);
+    void appendFindHighlightSelections(int maxDocPos, QList<QTextEdit::ExtraSelection> &selections) const;
     std::function<QVector<WorkspaceSqlDocument>()> workspaceDocumentProvider_;
     void transformLines(int operation);
     void addSqlFormatContextMenu(QMenu &menu);

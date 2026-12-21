@@ -484,8 +484,8 @@ public:
                         } else result = span.compound ? active.db->executeDefinition(text, current, cancel)
                                                       : active.db->execute(text, current, cancel);
                     } catch (const std::exception &error) {
-                        result.error = QString::fromUtf8(error.what()); result.cancelled = cancel->load(); result.elapsedMs = statementTimer.elapsed(); reportCompletion(result);
-                        if (!scriptErrors.enabled || result.cancelled || cancel->load() || !active.db->healthy()) throw;
+                        result.error = QString::fromUtf8(error.what()); result.cancelled = cancel->load(); result.elapsedMs = statementTimer.elapsed();
+                        if (!scriptErrors.enabled || result.cancelled || cancel->load() || !active.db->healthy()) { reportCompletion(result); throw; }
                     }
                     result.elapsedMs = statementTimer.elapsed();
                     reportCompletion(result);

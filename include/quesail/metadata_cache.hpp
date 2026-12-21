@@ -104,9 +104,26 @@ struct MetadataSnapshot {
   bool commentsRead = false, commentsComplete = false;
   bool caseSensitive = true, invalidated = false, verified = false;
   static constexpr qint64 ttlMs = 5 * 60 * 1000;
+  static constexpr qint64 systemTtlMs = 60 * 60 * 1000;
+  bool isSystemDatabaseSnapshot() const {
+    if (isMySqlFamily(driver))
+      return database.compare(QLatin1String("information_schema"), Qt::CaseInsensitive) == 0 ||
+             database.compare(QLatin1String("performance_schema"), Qt::CaseInsensitive) == 0 ||
+             database.compare(QLatin1String("sys"), Qt::CaseInsensitive) == 0 ||
+             database.compare(QLatin1String("mysql"), Qt::CaseInsensitive) == 0;
+    if (driver == DatabaseKind::SQLServer)
+      return database.compare(QLatin1String("master"), Qt::CaseInsensitive) == 0 ||
+             database.compare(QLatin1String("msdb"), Qt::CaseInsensitive) == 0 ||
+             database.compare(QLatin1String("model"), Qt::CaseInsensitive) == 0 ||
+             database.compare(QLatin1String("tempdb"), Qt::CaseInsensitive) == 0;
+    return false;
+  }
+  qint64 effectiveTtlMs() const {
+    return isSystemDatabaseSnapshot() ? systemTtlMs : ttlMs;
+  }
   bool usable(qint64 now = QDateTime::currentMSecsSinceEpoch()) const {
     return verified && !invalidated && refreshedMs <= now &&
-           now - refreshedMs < ttlMs;
+           now - refreshedMs < effectiveTtlMs();
   }
 };
 using MetadataSnapshotPtr = std::shared_ptr<const MetadataSnapshot>;

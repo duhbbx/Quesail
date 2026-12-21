@@ -589,13 +589,12 @@ bool looksLikeYamlText(const QString &text) {
             hasUrlFalsePositive = true;
             continue;
         }
-        if (isTomlHeaderLine(line))
+        if (line.startsWith(QStringLiteral("->")) || isTomlHeaderLine(line))
             return false;
         if (yamlKeyRe.match(line).hasMatch() || yamlListRe.match(line).hasMatch()) {
             ++yamlLines;
-            if (leadingIndentSpaces(rawLine) > 0)
-                ++indentedLines;
-        } else if (line.contains(QLatin1Char('=')) && !line.contains(QLatin1Char(':'))) {
+            if (leadingIndentSpaces(rawLine) > 0) ++indentedLines;
+        } else if (leadingIndentSpaces(rawLine) == 0 || (line.contains(QLatin1Char('=')) && !line.contains(QLatin1Char(':')))) {
             return false;
         }
     }

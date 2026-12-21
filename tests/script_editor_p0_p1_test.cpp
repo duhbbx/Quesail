@@ -664,6 +664,236 @@ private slots:
         QVERIFY(!brokenRes.diagnostics.empty());
         QVERIFY(!hasDiagnosticCode(brokenRes.diagnostics, DiagnosticCode::UnknownTable));
     }
+
+    void testMySqlInformationSchemaCaseInsensitiveLookup() {
+        using namespace quesail;
+        using namespace quesail::sql::compiler;
+
+        auto makeObject = [](const QString &db, const QString &schema, const QString &name,
+                             const QStringList &cols) {
+            MetadataObject obj;
+            obj.database = db;
+            obj.schema = schema;
+            obj.name = name;
+            obj.key = schema + QLatin1Char('.') + name;
+            obj.kind = QStringLiteral("view");
+            int ordinal = 1;
+            for (const auto &col : cols)
+                obj.columns.push_back({col, QStringLiteral("varchar(64)"), {}, ordinal++});
+            return obj;
+        };
+
+        auto app = makeSnapshot(DatabaseKind::MySQL, QStringLiteral("app"),
+                                QStringLiteral("app"), /*caseSensitive=*/true);
+        app->profileId = QStringLiteral("p1");
+        app->objects.push_back(makeObject(QStringLiteral("app"), QStringLiteral("app"),
+                                          QStringLiteral("orders"), {QStringLiteral("id")}));
+        app->objects.back().kind = QStringLiteral("table");
+
+        auto info = makeSnapshot(DatabaseKind::MySQL,
+                                 QStringLiteral("information_schema"),
+                                 QStringLiteral("information_schema"), /*caseSensitive=*/true);
+        info->profileId = QStringLiteral("p1");
+        info->objects.push_back(makeObject(QStringLiteral("information_schema"),
+                                           QStringLiteral("INFORMATION_SCHEMA"),
+                                           QStringLiteral("TABLES"),
+                                           {QStringLiteral("TABLE_SCHEMA"), QStringLiteral("TABLE_NAME"),
+                                            QStringLiteral("AUTO_INCREMENT")}));
+        info->objects.push_back(makeObject(QStringLiteral("information_schema"),
+                                           QStringLiteral("information_schema"),
+                                           QStringLiteral("COLUMNS"),
+                                           {QStringLiteral("TABLE_SCHEMA"), QStringLiteral("TABLE_NAME"),
+                                            QStringLiteral("COLUMN_NAME"), QStringLiteral("EXTRA")}));
+        info->objects.push_back(makeObject(QStringLiteral("information_schema"),
+                                           QStringLiteral("INFORMATION_SCHEMA"),
+                                           QStringLiteral("TABLE_CONSTRAINTS"),
+                                           {QStringLiteral("TABLE_SCHEMA"), QStringLiteral("TABLE_NAME"),
+                                            QStringLiteral("CONSTRAINT_TYPE"), QStringLiteral("CONSTRAINT_NAME")}));
+        info->objects.push_back(makeObject(QStringLiteral("information_schema"),
+                                           QStringLiteral("INFORMATION_SCHEMA"),
+                                           QStringLiteral("INNODB_TRX"),
+                                           {QStringLiteral("trx_id")}));
+
+        auto archive = makeSnapshot(DatabaseKind::MySQL,
+                                    QStringLiteral("ARCHIVE"), QStringLiteral("ARCHIVE"),
+                                    /*caseSensitive=*/true);
+        archive->profileId = QStringLiteral("p1");
+        archive->objects.push_back(makeObject(QStringLiteral("ARCHIVE"), QStringLiteral("ARCHIVE"),
+                                              QStringLiteral("events"), {QStringLiteral("id")}));
+        archive->objects.back().kind = QStringLiteral("table");
+
+        MetadataCatalog catalog(app, {info, archive});
+        const NameResolutionContext local{"app", "app", Dialect::MySQL};
+
+        const auto tablesOk = compile(
+            Dialect::MySQL,
+            "SELECT table_schema, table_name, auto_increment FROM information_schema.tables;",
+            {}, &catalog, local);
+        QVERIFY(!hasDiagnosticCode(tablesOk->diagnostics, DiagnosticCode::UnknownTable));
+        QVERIFY(tablesOk->ok());
+
+        const auto tablesUpperOk = compile(
+            Dialect::MySQL,
+            "SELECT table_schema, table_name FROM INFORMATION_SCHEMA.tables;",
+            {}, &catalog, local);
+        QVERIFY(!hasDiagnosticCode(tablesUpperOk->diagnostics, DiagnosticCode::UnknownTable));
+        QVERIFY(tablesUpperOk->ok());
+
+        const auto tcAndTrxOk = compile(
+            Dialect::MySQL,
+            "SELECT c.constraint_name FROM information_schema.table_constraints c "
+            "JOIN information_schema.innodb_trx t ON t.trx_id = c.constraint_name;",
+            {}, &catalog, local);
+        QVERIFY(!hasDiagnosticCode(tcAndTrxOk->diagnostics, DiagnosticCode::UnknownTable));
+        QVERIFY(tcAndTrxOk->ok());
+
+        const auto colBad = compile(
+            Dialect::MySQL,
+            "SELECT table_schema, table_name, column_name, auto_increment "
+            "FROM information_schema.columns WHERE extra = 'auto_increment';",
+            {}, &catalog, local);
+        QVERIFY(!hasDiagnosticCode(colBad->diagnostics, DiagnosticCode::UnknownTable));
+        QVERIFY(hasDiagnosticCode(colBad->diagnostics, DiagnosticCode::UnknownColumn));
+
+        // Regular user databases with caseSensitive = true remain case-sensitive.
+        QVERIFY(catalog.findTable(local, {"ARCHIVE", "events"}).has_value());
+        QVERIFY(!catalog.findTable(local, {"archive", "events"}).has_value());
+    }
+
+    void testSystemDatabaseTieredTtl() {
+        using namespace quesail;
+        const auto now = QDateTime::currentMSecsSinceEpoch();
+        const qint64 min = 60 * 1000;
+
+        auto make = [&](DatabaseKind driver, const QString &db, qint64 ageMs) {
+            auto s = makeSnapshot(driver, db, db, false);
+            s->refreshedMs = now - ageMs;
+            return s;
+        };
+
+        for (const auto &db : {QStringLiteral("information_schema"), QStringLiteral("performance_schema"),
+                               QStringLiteral("sys"), QStringLiteral("mysql")}) {
+            const auto fresh = make(DatabaseKind::MySQL, db, 30 * min);
+            QVERIFY(fresh->isSystemDatabaseSnapshot());
+            QVERIFY(fresh->usable(now));
+            const auto expired = make(DatabaseKind::MySQL, db, 61 * min);
+            QVERIFY(!expired->usable(now));
+        }
+        const auto mssqlMaster = make(DatabaseKind::SQLServer, QStringLiteral("master"), 30 * min);
+        QVERIFY(mssqlMaster->isSystemDatabaseSnapshot());
+        QVERIFY(mssqlMaster->usable(now));
+        QVERIFY(!make(DatabaseKind::SQLServer, QStringLiteral("master"), 61 * min)->usable(now));
+
+        const auto userFresh = make(DatabaseKind::MySQL, QStringLiteral("app"), 4 * min);
+        QVERIFY(!userFresh->isSystemDatabaseSnapshot());
+        QVERIFY(userFresh->usable(now));
+        QVERIFY(!make(DatabaseKind::MySQL, QStringLiteral("app"), 6 * min)->usable(now));
+    }
+
+    void testReferencedDatabasesExtraction() {
+        using namespace quesail;
+        auto addDb = [](MetadataSnapshot &snap, const QString &name) {
+            MetadataObject obj;
+            obj.kind = QStringLiteral("database");
+            obj.name = name;
+            obj.key = QStringLiteral("db:") + name;
+            snap.objects.push_back(std::move(obj));
+        };
+
+        auto primary = makeSnapshot(DatabaseKind::MySQL, QStringLiteral("app"),
+                                    QStringLiteral("app"), /*caseSensitive=*/true);
+        for (const auto &db : {QStringLiteral("app"), QStringLiteral("information_schema"),
+                               QStringLiteral("performance_schema"), QStringLiteral("sys"),
+                               QStringLiteral("order_db"), QStringLiteral("ARCHIVE"),
+                               QStringLiteral("extra_db")})
+            addDb(*primary, db);
+
+        const QString sql = QStringLiteral(
+            "SELECT o.id, t.table_name FROM performance_schema.threads p "
+            "JOIN sys.innodb_lock_waits w ON w.wait_pid = p.thread_id "
+            "JOIN order_db.orders o ON o.id = 1 "
+            "JOIN ghost_db.missing g ON g.id = 1 "
+            "JOIN archive.ignored ig ON ig.id = 1 "
+            "JOIN INFORMATION_SCHEMA.tables t ON t.table_name = 'x'; "
+            "USE ARCHIVE; "
+            "SELECT * FROM extra_db.items;");
+        const auto refs = MetadataController::referencedDatabasesForSql(sql, DatabaseKind::MySQL, *primary);
+        // Deduplicated and capped at 4; ignores aliases (o, t), ghost_db, and lowercase archive when caseSensitive=true.
+        QCOMPARE(refs.size(), 4);
+        QCOMPARE(refs.at(0), QStringLiteral("performance_schema"));
+        QCOMPARE(refs.at(1), QStringLiteral("sys"));
+        QCOMPARE(refs.at(2), QStringLiteral("order_db"));
+        QCOMPARE(refs.at(3), QStringLiteral("information_schema"));
+
+        auto mssql = makeSnapshot(DatabaseKind::SQLServer, QStringLiteral("app"),
+                                  QStringLiteral("dbo"), /*caseSensitive=*/false);
+        addDb(*mssql, QStringLiteral("app"));
+        addDb(*mssql, QStringLiteral("archive"));
+        addDb(*mssql, QStringLiteral("master"));
+        const auto msRefs = MetadataController::referencedDatabasesForSql(
+            QStringLiteral("SELECT * FROM archive.dbo.orders; SELECT name FROM master.sys.databases;"),
+            DatabaseKind::SQLServer, *mssql);
+        QCOMPARE(msRefs, (QStringList{QStringLiteral("archive"), QStringLiteral("master")}));
+    }
+
+    void testMySqlEditorDiagnosticsUseRelatedSnapshots() {
+        using namespace quesail;
+        auto makeObj = [](const QString &db, const QString &schema, const QString &name,
+                          const QString &kind, const QStringList &cols) {
+            MetadataObject obj;
+            obj.database = db;
+            obj.schema = schema;
+            obj.name = name;
+            obj.key = schema + QLatin1Char('.') + name;
+            obj.kind = kind;
+            int ord = 1;
+            for (const auto &c : cols)
+                obj.columns.push_back({c, QStringLiteral("varchar(64)"), {}, ord++});
+            return obj;
+        };
+        auto app = makeSnapshot(DatabaseKind::MySQL, QStringLiteral("app"),
+                                QString{}, /*caseSensitive=*/true);
+        app->profileId = QStringLiteral("p1");
+        app->searchPath = {QStringLiteral("app")};
+        app->objects.push_back(makeObj(QStringLiteral("app"), QStringLiteral("app"),
+                                       QStringLiteral("orders"), QStringLiteral("table"),
+                                       {QStringLiteral("id")}));
+        auto info = makeSnapshot(DatabaseKind::MySQL, QStringLiteral("information_schema"),
+                                 QString{}, /*caseSensitive=*/true);
+        info->profileId = QStringLiteral("p1");
+        info->searchPath = {QStringLiteral("information_schema")};
+        info->objects.push_back(makeObj(QStringLiteral("information_schema"),
+                                        QStringLiteral("INFORMATION_SCHEMA"),
+                                        QStringLiteral("TABLES"), QStringLiteral("view"),
+                                        {QStringLiteral("TABLE_SCHEMA"), QStringLiteral("TABLE_NAME"),
+                                         QStringLiteral("AUTO_INCREMENT")}));
+        info->objects.push_back(makeObj(QStringLiteral("information_schema"),
+                                        QStringLiteral("INFORMATION_SCHEMA"),
+                                        QStringLiteral("COLUMNS"), QStringLiteral("view"),
+                                        {QStringLiteral("TABLE_SCHEMA"), QStringLiteral("TABLE_NAME"),
+                                         QStringLiteral("COLUMN_NAME"), QStringLiteral("EXTRA")}));
+
+        SqlEditor editor;
+        editor.setDiagnosticContext(DatabaseKind::MySQL, QStringLiteral("app"), {});
+        editor.setMetadataSnapshot(app, {info});
+
+        editor.setPlainText(QStringLiteral(
+            "SELECT table_schema, table_name, auto_increment FROM information_schema.tables;"));
+        QTRY_VERIFY_WITH_TIMEOUT(editor.diagnostics().isEmpty(), 4000);
+
+        const QString badSql = QStringLiteral(
+            "SELECT table_schema, table_name, column_name, auto_increment "
+            "FROM information_schema.columns WHERE extra = 'auto_increment';");
+        editor.setPlainText(badSql);
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.diagnostics().isEmpty(), 4000);
+        const auto &marks = editor.diagnostics();
+        QVERIFY(std::any_of(marks.cbegin(), marks.cend(), [&](const auto &m) {
+            return m.metadata && badSql.mid(m.begin, m.end - m.begin) == QLatin1String("auto_increment");
+        }));
+        QVERIFY(std::none_of(marks.cbegin(), marks.cend(), [&](const auto &m) {
+            return m.message.contains(QStringLiteral("未找到该表"));
+        }));
+    }
 };
 
 QTEST_MAIN(ScriptEditorP0P1Test)

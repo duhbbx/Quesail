@@ -237,7 +237,7 @@ QVector<SqlEditorDiagnostic> querySafetyMarks(const QVector<quesail::QuerySafety
       if (!message.isEmpty()) message += '\n';
       message += quesail::queryImpactMessage(finding.impact);
     }
-    marks << SqlEditorDiagnostic{finding.begin, finding.end, message, false, false, true};
+    marks << SqlEditorDiagnostic{finding.begin, finding.end, message, false, false, true, true, quesail::sql::compiler::DiagnosticSeverity::Warning};
   }
   return marks;
 }
@@ -888,7 +888,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         LanguageOptions cacheLangOpts = options;
         cacheLangOpts.shouldStop = {};
         cacheLangOpts.unreferencedOutputLimit = maxUnused;
-        const NameResolutionContext scope{database.toStdString(), schema.toStdString()};
+        const NameResolutionContext scope{database.toStdString(), schema.toStdString(), dialect};
         for (std::size_t i = 0; i < spans.size(); ++i) {
           if (options.shouldStop())
             break;
@@ -1388,10 +1388,14 @@ void SqlDiagnosticController::launch() {
 }
 void SqlDiagnosticController::setMetadataSnapshot(
     quesail::MetadataSnapshotPtr snapshot, QVector<quesail::MetadataSnapshotPtr> related) {
-  if (!snapshot || kind_ != quesail::DatabaseKind::SQLServer)
+  if (!snapshot || (kind_ != quesail::DatabaseKind::SQLServer && !quesail::isMySqlFamily(kind_)))
     related.clear();
-  if (snapshot_ == snapshot && related_ == related)
-    return;
+  else
+    related.erase(std::remove_if(related.begin(), related.end(), [&](const auto &c) {
+      return !c || c->invalidated || c->driver != kind_ || c->database == snapshot->database ||
+             c->profileId != snapshot->profileId || c->identity != snapshot->identity;
+    }), related.end());
+  if (snapshot_ == snapshot && related_ == related) return;
   snapshot_ = std::move(snapshot);
   related_ = std::move(related);
   scheduleExpiry();
@@ -1401,12 +1405,12 @@ void SqlDiagnosticController::scheduleExpiry() {
   expiry_.stop();
   const auto now = QDateTime::currentMSecsSinceEpoch();
   if (!snapshot_ || !snapshot_->usable(now)) return;
-  // A USE or a three-part name can depend on an older snapshot. Drop
-  // its diagnostics when it expires even if the user hasn't typed again.
-  auto oldest = snapshot_->refreshedMs;
+  // A USE or qualified cross-DB name can depend on an older peer snapshot.
+  auto soonest = snapshot_->refreshedMs + snapshot_->effectiveTtlMs();
   for (const auto &peer : related_)
-    if (peer && peer->usable(now)) oldest = std::min(oldest, peer->refreshedMs);
-  expiry_.start(int(quesail::MetadataSnapshot::ttlMs - (now - oldest)));
+    if (peer && peer->usable(now)) soonest = std::min(soonest, peer->refreshedMs + peer->effectiveTtlMs());
+  const auto remaining = std::max<qint64>(1000, std::min<qint64>(soonest - now, 0x7fffffffLL));
+  expiry_.start(int(remaining));
 }
 
 int SqlDiagnosticController::computeMaxSqlParenNestingDepth(const QString &sql, int stopAtDepth, bool backslashEscape) {

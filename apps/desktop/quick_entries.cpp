@@ -7,6 +7,7 @@
 #include "export_paths.hpp"
 #include "navigation_pane.hpp"
 #include "data_pane.hpp"
+#include "editor.hpp"
 #include "metadata_controller.hpp"
 #include "query_pane.hpp"
 #include "mysql_event_dialog.hpp"
@@ -990,6 +991,15 @@ MySqlAccountsPane *MainWindow::openMySqlAccounts(const QString &id, bool readNow
 void MainWindow::attachEventEditor(EventEditorPane *pane, const QString &title, WorkspacePane *list,
                                    std::function<void()> refresh) {
     tabs_->setCurrentIndex(addWorkspaceTab(pane, title, quesail::ui::objectIcon("events")));
+    setSqlTextAppearance(*pane, preferences_.editorFontFamily,
+                         preferences_.editorFontSize, preferences_.editorIndentWidth);
+    if (auto *editor = pane->metadataEditor().editor) {
+        editor->setQuerySafetyPolicy(preferences_.querySafety);
+        editor->setHoverDdlPreviewEnabled(preferences_.hoverDdlPreview);
+        editor->setEmacsKeybindingsEnabled(keymapProfile_.preset == quesail::KeymapPreset::Emacs);
+        editor->applyPreferences(preferences_);
+    }
+    metadata_->updateContext(*pane);
     pane->closeRequested = [this, pane] { requestCloseWorkspaceTab(pane); };
     pane->saved = [this, pane, list = QPointer<WorkspacePane>(list), refresh = std::move(refresh)] {
         const bool active = tabs_->currentWidget() == pane;

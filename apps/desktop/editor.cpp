@@ -1526,6 +1526,7 @@ void SqlEditor::resizeEvent(QResizeEvent *event) {
   if (completionList_ && completionList_->isVisible()) showCompletionList();
   if (signaturePopup_ && signaturePopup_->isVisible()) positionSignaturePopup();
   if (completionLoading_ && completionLoading_->isVisible()) setCompletionWaiting(true);
+  repositionFindBar();
 }
 
 QColor SqlEditor::paintLineMarker(QPainter &painter, const QTextBlock &block, int top) {
@@ -1535,8 +1536,8 @@ QColor SqlEditor::paintLineMarker(QPainter &painter, const QTextBlock &block, in
   bool problem = false, warn = false, safety = false, info = false, hint = false;
   for (const auto &mark : diagnostics_)
     if (mark.end > block.position() && mark.begin < block.position() + block.length()) {
-      const bool sevErr = mark.error || mark.metadata ||
-          mark.severity == quesail::sql::compiler::DiagnosticSeverity::Error;
+      const bool sevErr = !mark.safety && (mark.error || mark.metadata ||
+          mark.severity == quesail::sql::compiler::DiagnosticSeverity::Error);
       const bool sevWarn = !sevErr &&
           (mark.warning || mark.safety ||
            mark.severity == quesail::sql::compiler::DiagnosticSeverity::Warning);
@@ -1650,7 +1651,7 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
       for (const auto &mark : diagnostics_) {
         if (mark.end <= block.position() || mark.begin >= block.position() + block.length()) continue;
         using Sev = quesail::sql::compiler::DiagnosticSeverity;
-        const bool severe = mark.error || mark.metadata || mark.severity == Sev::Error;
+        const bool severe = !mark.safety && (mark.error || mark.metadata || mark.severity == Sev::Error);
         const bool warn = !severe && (mark.warning || mark.safety || mark.severity == Sev::Warning);
         const bool hintOnly = !severe && !warn && mark.severity == Sev::Hint;
         const bool infoOnly = !severe && !warn && !hintOnly;
@@ -1816,6 +1817,7 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
     findNext(true);
     return;
   }
+  if (event->key() == Qt::Key_Escape && closeFindBar()) { event->accept(); return; }
   if (event->key() == Qt::Key_F &&
       event->modifiers() == (Qt::AltModifier | Qt::ShiftModifier)) {
     if (formatCurrentStatement()) {
@@ -2695,9 +2697,8 @@ bool SqlEditor::eventFilter(QObject *watched, QEvent *event) {
     diagnosticCard_->hide();
   // QAbstractScrollArea also filters its scrollbars. Their transient
   // Hide events during relayout must not cancel a fresh manual request.
-  if (event->type() == QEvent::FocusOut || event->type() == QEvent::WindowDeactivate ||
-      (watched == this && (event->type() == QEvent::Hide || event->type() == QEvent::ReadOnlyChange)))
-    dismissCompletion();
+  handleEditorActivationEvent(event);
+  if (event->type() == QEvent::FocusOut || event->type() == QEvent::WindowDeactivate || (watched == this && (event->type() == QEvent::Hide || event->type() == QEvent::ReadOnlyChange))) dismissCompletion();
   return QPlainTextEdit::eventFilter(watched, event);
 }
 
@@ -3168,6 +3169,7 @@ void SqlEditor::updateEditorSelections() {
   }
   const int maxDocPos = qMax(0, document()->characterCount() - 1);
   appendHoverHighlightSelection(maxDocPos, selections);
+  appendFindHighlightSelections(maxDocPos, selections);
   // Ephemeral selections; edits invalidate them with the local analysis snapshot.
   if (!largeDocument_) {
     for (const auto &range : unreferencedOutputs_) {
@@ -3732,6 +3734,7 @@ QString SqlEditor::diagnosticAtPosition(int position) const {
   return messages.join("\n\n");
 }
 bool SqlEditor::viewportEvent(QEvent *event) {
+  if (filterViewportMouseSelection(event)) return true;
   if (event->type() == QEvent::MouseMove) {
     const auto *mouse = static_cast<QMouseEvent *>(event);
     bool wantHand = false;
@@ -3873,10 +3876,6 @@ void SqlEditor::applyPreferences(const ApplicationSettings &settings, int fontSi
   diagnosticController_->setDisabledLintRules(settings.sqlLintDisabledRules);
   diagnosticController_->setLintRuleConfigJson(settings.sqlLintRuleConfigJson);
   setInlayHintsEnabled(settings.sqlInlayHintsEnabled);
-  if (showSqlBreadcrumbs_ != settings.showSqlBreadcrumbs) {
-    showSqlBreadcrumbs_ = settings.showSqlBreadcrumbs;
-    emit breadcrumbsEnabledChanged(showSqlBreadcrumbs_);
-  }
   applyPreferences(fontSizeOverride > 0 ? fontSizeOverride : settings.editorFontSize,
                    settings.editorIndentWidth, settings.editorWordWrap, settings.editorCompletion,
                    settings.completionMinPrefix, settings.completionTriggerDelayMs, settings.editorLineSpacing);

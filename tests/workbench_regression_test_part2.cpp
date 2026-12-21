@@ -2093,7 +2093,7 @@ void WorkbenchRegressionTest::testSprintOMultiSqlProgressHighlightFreqFavoritesX
 
         QueryPane pane({sqlite}, quesail::WorkspaceTabKind::Query);
         pane.summary->setText(QStringLiteral("1 条 · 999 ms"));
-        pane.messages->setPlainText(QStringLiteral("stale line"));
+        pane.messages->appendPlainText(QStringLiteral("stale line"));
         pane.startExecution(false, quesail::TransactionAction::None);
         QCOMPARE(pane.summary->text(), QStringLiteral("正在执行…"));
         QVERIFY(pane.messages->toPlainText().isEmpty());
@@ -6471,7 +6471,7 @@ void WorkbenchRegressionTest::testSprintABBugFixesAndRegressions() {
         QTextCursor innerCur = editor->textCursor();
         innerCur.setPosition(int(cteSql.indexOf(QStringLiteral("active = 1"))));
         editor->setTextCursor(innerCur);
-        area.refreshBreadcrumbsNow();
+        area.setBreadcrumbsEnabled(true); area.refreshBreadcrumbsNow();
         const QStringList crumbs = area.breadcrumbLabels();
         QVERIFY(crumbs.size() >= 4);
         QVERIFY(crumbs.contains(QStringLiteral("WITH")));
@@ -6503,7 +6503,7 @@ void WorkbenchRegressionTest::testSprintABBugFixesAndRegressions() {
         editor->setTextCursor(editCur);
         const auto cstStats = editor->lastCstEditStats();
         QVERIFY(cstStats.reusedSubtrees >= 3);
-        area.refreshBreadcrumbsNow();
+        area.setBreadcrumbsEnabled(true); area.refreshBreadcrumbsNow();
         QVERIFY(!area.breadcrumbLabels().isEmpty());
 
         const QString inlaySql = QStringLiteral(

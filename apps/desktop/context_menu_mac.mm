@@ -13,6 +13,8 @@
 
 namespace quesail::ui {
 namespace {
+bool syncNativeMouseButtonsImpl(QWidget* anchor, bool flushEvents);
+
 bool hasStaleNativeButtons(NSUInteger osButtons) {
     const Qt::MouseButtons qtButtons = QGuiApplication::mouseButtons();
     if (qtButtons == Qt::NoButton)
@@ -70,13 +72,14 @@ protected:
         if (QGuiApplication::mouseButtons() == Qt::NoButton)
             return false;
         switch (event->type()) {
-        case QEvent::MouseButtonPress:
         case QEvent::MouseMove:
+            return syncNativeMouseButtonsImpl(qobject_cast<QWidget*>(watched), false);
+        case QEvent::MouseButtonPress:
         case QEvent::HoverMove:
         case QEvent::Wheel:
         case QEvent::ApplicationActivate:
         case QEvent::WindowActivate:
-            syncNativeMouseButtons(qobject_cast<QWidget*>(watched), false);
+            (void)syncNativeMouseButtonsImpl(qobject_cast<QWidget*>(watched), false);
             break;
         default:
             break;
@@ -84,22 +87,21 @@ protected:
         return false;
     }
 };
-} // namespace
-
-void syncNativeMouseButtons(QWidget* anchor, bool flushEvents) {
+bool syncNativeMouseButtonsImpl(QWidget* anchor, bool flushEvents) {
     static bool syncing = false;
     if (syncing)
-        return;
+        return false;
     if (QGuiApplication::platformName() != QLatin1String("cocoa"))
-        return;
+        return false;
     if (QGuiApplication::mouseButtons() == Qt::NoButton)
-        return;
+        return false;
     syncing = true;
     const auto reset = qScopeGuard([] { syncing = false; });
 
+    bool cleared = false;
     @autoreleasepool {
         if (!hasStaleNativeButtons([NSEvent pressedMouseButtons]))
-            return;
+            return false;
 
         NSView* targetView = nil;
         if (anchor && anchor->window() && anchor->window()->testAttribute(Qt::WA_WState_Created))
@@ -111,6 +113,7 @@ void syncNativeMouseButtons(QWidget* anchor, bool flushEvents) {
             targetView = [keyOrMain contentView];
 
         const bool dispatchedPrimary = dispatchStaleReleases(targetView);
+        cleared |= dispatchedPrimary;
         if (dispatchedPrimary && flushEvents)
             QCoreApplication::processEvents();
 
@@ -118,13 +121,22 @@ void syncNativeMouseButtons(QWidget* anchor, bool flushEvents) {
             for (NSWindow* window in [NSApp windows]) {
                 if (![window isVisible])
                     continue;
-                if (dispatchStaleReleases([window contentView]) && flushEvents)
-                    QCoreApplication::processEvents();
+                if (dispatchStaleReleases([window contentView])) {
+                    cleared = true;
+                    if (flushEvents)
+                        QCoreApplication::processEvents();
+                }
                 if (!hasStaleNativeButtons([NSEvent pressedMouseButtons]))
                     break;
             }
         }
     }
+    return cleared;
+}
+} // namespace
+
+void syncNativeMouseButtons(QWidget* anchor, bool flushEvents) {
+    (void)syncNativeMouseButtonsImpl(anchor, flushEvents);
 }
 
 void installNativeMouseSyncFilter(QCoreApplication* app) {

@@ -1083,4 +1083,16 @@ void MainWindow::loadTableDdl(TableDdlPane *pane) {
     refreshWorkspaceActivity();
 }
 
+void MainWindow::showErrorWithJumps(const QString &title, const QString &detail,
+                                    const QVector<quesail::ui::DatabaseErrorJumpTarget> &targets) {
+    auto *box = dynamic_cast<quesail::ui::DatabaseErrorDialog *>(
+        findChild<QDialog *>("databaseErrorDialog"));
+    if (!box)
+        box = new quesail::ui::DatabaseErrorDialog(this);
+    box->setError(title, detail, targets);
+    box->show();
+    box->raise();
+    box->activateWindow();
+}
+
 

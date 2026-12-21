@@ -175,9 +175,16 @@ struct MetadataLookupIndex {
   std::unordered_map<std::size_t, std::shared_ptr<const sql::compiler::PostgresTypeDefinition>> postgresTypes;
   std::unordered_map<std::size_t, std::shared_ptr<const sql::compiler::TableDefinition>> sqlServerTableTypes;
 };
+static bool isMySqlInformationSchema(DatabaseKind driver, std::string_view database) {
+  return isMySqlFamily(driver) && folded(std::string(database)) == "information_schema";
+}
+static bool effectiveCaseSensitive(const MetadataSnapshot &snapshot) {
+  return snapshot.caseSensitive &&
+         !isMySqlInformationSchema(snapshot.driver, snapshot.database.toStdString());
+}
 static bool matchesSnapshot(const std::shared_ptr<const MetadataLookupIndex> &index,
                             const MetadataSnapshot &snapshot) {
-  return index && index->driver == snapshot.driver && index->caseSensitive == snapshot.caseSensitive &&
+  return index && index->driver == snapshot.driver && index->caseSensitive == effectiveCaseSensitive(snapshot) &&
          index->objects.constData() == snapshot.objects.constData() &&
          index->objects.size() == snapshot.objects.size();
 }
@@ -201,7 +208,7 @@ std::optional<MetadataObject> MetadataCatalog::exactCachedRelation(
     best = rank;
     hit = &object;
   };
-  if (snapshot.caseSensitive && matchesSnapshot(index, snapshot)) {
+  if (effectiveCaseSensitive(snapshot) && matchesSnapshot(index, snapshot)) {
     const auto key = name.toStdString();
     for (const auto &owner : owners) {
       const auto it = index->names.find(indexKey("table", owner.toStdString(), key));
@@ -227,7 +234,7 @@ MetadataCatalog::MetadataCatalog(MetadataSnapshotPtr snapshot, QVector<MetadataS
   // before republication detaches it, so a new reader sees a new index.
   lookup->objects=snapshot_->objects;
   lookup->driver=snapshot_->driver;
-  lookup->caseSensitive=snapshot_->caseSensitive;
+  lookup->caseSensitive=effectiveCaseSensitive(*snapshot_);
   for (const auto &type:snapshot_->typeFacts)
     lookup->types.emplace(type.first,std::make_shared<const sql::compiler::SqlType>(type.second));
   const bool sqlServer = snapshot_->driver == DatabaseKind::SQLServer;
@@ -384,8 +391,10 @@ static bool compatibleSnapshot(const MetadataSnapshotPtr &current, const Metadat
 static bool matchesDatabase(const MetadataSnapshot &snapshot, std::string_view requested,
                             bool allowFolding = true) {
   const auto stored = snapshot.database.toStdString();
-  return requested == stored || (allowFolding && !snapshot.caseSensitive && isMySqlFamily(snapshot.driver) &&
-      folded(std::string(requested)) == folded(stored));
+  const bool foldInfoSchema = isMySqlInformationSchema(snapshot.driver, stored);
+  return requested == stored ||
+         (((allowFolding && !effectiveCaseSensitive(snapshot) && isMySqlFamily(snapshot.driver)) || foldInfoSchema) &&
+          folded(std::string(requested)) == folded(stored));
 }
 MetadataSnapshotPtr MetadataCatalog::relatedSnapshot(std::string_view database) const {
   if (database.empty() || (snapshot_ && matchesDatabase(*snapshot_, database)))
@@ -801,7 +810,7 @@ MetadataCatalog::matchingRoutines(const sql::compiler::NameResolutionContext &ct
   return out;
 }
 std::string MetadataCatalog::normalized(const std::string &value) const {
-  return snapshot_ && !snapshot_->caseSensitive ? folded(value) : value;
+  return snapshot_ && !effectiveCaseSensitive(*snapshot_) ? folded(value) : value;
 }
 bool MetadataCatalog::relationNameEquals(std::string_view a,
                                          std::string_view b) const {
@@ -935,7 +944,7 @@ void MetadataCatalog::visitCachedColumnNames(const sql::compiler::NameResolution
   // an invalidated cache, a clock jump or a verified miss as a known table.
   const auto now = QDateTime::currentMSecsSinceEpoch();
   if (!lookup_ || !snapshot_ || snapshot_->invalidated || snapshot_->usable(now) ||
-      snapshot_->refreshedMs > now || snapshot_->refreshedMs <= now - 2 * MetadataSnapshot::ttlMs ||
+      snapshot_->refreshedMs > now || snapshot_->refreshedMs <= now - 2 * snapshot_->effectiveTtlMs() ||
       !matchesDatabase(*snapshot_, lookupDatabase(ctx, name))) return;
   std::string owner;
   if (oracle) {
@@ -1092,7 +1101,7 @@ MetadataCatalog::findTable(const sql::compiler::NameResolutionContext &ctx,
       if (snapshot_->statistics) {
         auto sameId = [&](const std::string &a, const QString &b) {
           const auto bs = b.toStdString();
-          return snapshot_->caseSensitive ? a == bs : folded(a) == folded(bs);
+          return effectiveCaseSensitive(*snapshot_) ? a == bs : folded(a) == folded(bs);
         };
         for (const auto &ts : snapshot_->statistics->tables) {
           if (!sameId(ts.name, object.name)) continue;
@@ -1121,7 +1130,7 @@ bool MetadataCatalog::tableLookupComplete(
     return false; // Synonyms / database links need their own resolution layer.
   if (!snapshot_ || !snapshot_->usable() || !snapshot_->tablesComplete)
     return false;
-  if (!snapshot_->caseSensitive)
+  if (!effectiveCaseSensitive(*snapshot_))
     for (const auto &part : name)
       if (!ascii(part))
         return false;

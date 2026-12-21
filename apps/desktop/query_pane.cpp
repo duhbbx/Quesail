@@ -278,15 +278,12 @@ void QueryPane::connectControls() {
                                                   : quesail::trText(QStringLiteral("问题")));
             }
         });
-        connect(problemsPane, &SqlProblemsPane::navigateRequested, this, [this](int begin, int) {
+        connect(problemsPane, &SqlProblemsPane::navigateRequested, this, [this](int begin, int end, bool focusEditor) {
             if (!editor || !editor->document())
                 return;
-            const int maxPos = qMax(0, editor->document()->characterCount() - 1);
-            QTextCursor tc(editor->document());
-            tc.setPosition(qBound(0, begin, maxPos));
-            editor->setTextCursor(tc);
-            editor->centerCursor();
-            editor->setFocus();
+            editor->centerRangeInViewport(begin, qMax(begin, end), false);
+            if (focusEditor)
+                editor->setFocus();
         });
         connect(problemsPane, &SqlProblemsPane::fixAllRequested, this, [this] {
             if (editor)
@@ -1645,7 +1642,7 @@ void QueryPane::updateResultColumnActions() {
     const bool cleanInlineEditor = activePage && activePage->editor &&
         !pageHasResultEdits(activePage) && !pageCommittingResultEdits(activePage);
     if (kind == quesail::WorkspaceTabKind::Query)
-        exportButton->setEnabled(!activePage || !activePage->editor || cleanInlineEditor);
+        exportButton->setVisible(false);
     else {
         exportButton->setVisible(activeGridAvailable);
         exportButton->setEnabled(activeGridAvailable && !executing && !previewing_);
@@ -3443,21 +3440,12 @@ void QueryPane::onStatementProgress(const quesail::StatementExecutionProgress &p
         return;
     }
     executedStatements_.append(progress);
-    const QString statusLabel = quesail::trText(progress.cancelled ? QStringLiteral("已取消")
-        : progress.succeeded ? QStringLiteral("成功") : QStringLiteral("失败"));
     if (progress.totalStatements > 1) {
         summary->setText(quesail::trText(QStringLiteral("已执行 %1 / %2 条 SQL（最近 %3 ms）"))
             .arg(progress.statementIndex).arg(progress.totalStatements).arg(progress.elapsedMs));
     }
-    if (kind == quesail::WorkspaceTabKind::Query && messages && progress.totalStatements > 1) {
-        messages->appendPlainText(quesail::trText(QStringLiteral("#%1/%2 [%3] %4 ms · 影响/返回 %5 · %6"))
-            .arg(progress.statementIndex)
-            .arg(progress.totalStatements)
-            .arg(statusLabel)
-            .arg(progress.elapsedMs)
-            .arg(progress.rowOrAffectedCount)
-            .arg(progress.sqlPreview));
-    }
+    if (kind == quesail::WorkspaceTabKind::Query && messages && progress.totalStatements > 1)
+        messages->recordStatementProgress(progress);
 }
 
 void QueryPane::showReturnedDefinition(const quesail::QueryOutcome &outcome) {
@@ -3552,9 +3540,7 @@ void QueryPane::applyOutcome(const quesail::QueryOutcome &outcome,
     }
     const bool query = kind == quesail::WorkspaceTabKind::Query;
     if (query) {
-        for (const auto& statement : outcome.statementTrace)
-            messages->appendSql(quesail::trText(QString("执行 SQL · 第 %1 条")).arg(statement.index + 1),
-                                statement.sql, source, statement.begin, statement.end);
+        messages->attachStatementTraces(outcome.statementTrace, source, outcome.results, outcome.result, outcome.failedStatement);
         if (outcome.explained) {
             for (const auto& command : outcome.estimatedPlan.request.commands)
                 messages->appendSql(quesail::trText(QStringLiteral("执行计划请求")), quesail::queryTraceText(command), source, 0, source.length);

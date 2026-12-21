@@ -643,7 +643,7 @@ void JsonCodeEdit::refreshTheme() {
     pal.setColor(QPalette::HighlightedText, tokenColor(ed.selectionFg, spec.colors.textSelected));
     setPalette(pal);
 
-    if (highlighter_)
+    if (jsonEnabled_ && highlighter_)
         highlighter_->rehighlight();
     updateBracketMatchSelections();
     if (gutter_)
@@ -659,7 +659,7 @@ void JsonCodeEdit::changeEvent(QEvent *event) {
         updateMargins();
         if (gutter_)
             gutter_->update();
-        if (event->type() == QEvent::PaletteChange && highlighter_)
+        if (event->type() == QEvent::PaletteChange && jsonEnabled_ && highlighter_)
             highlighter_->rehighlight();
     }
 }

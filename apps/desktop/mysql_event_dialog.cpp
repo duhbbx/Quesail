@@ -1,17 +1,22 @@
 #include "mysql_event_dialog.hpp"
-#include "quesail/i18n.hpp"
+#include "connection_form.hpp"
 #include "editor.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/query_service.hpp"
 
 #include <QDateTimeEdit>
+#include <QFontMetrics>
 #include <QFormLayout>
-#include <QGridLayout>
-#include <QStackedWidget>
+#include <QFrame>
+#include <QScrollArea>
+#include <QStyle>
+#include <QTextCursor>
 #include <QUuid>
 #include <exception>
 
 using namespace quesail;
 namespace ui = quesail::ui;
+namespace formStyle = quesail::ui::connectionForm;
 
 namespace {
 
@@ -29,17 +34,9 @@ ui::Select *selection(const char *name) {
     return field;
 }
 
-QVBoxLayout *pageLayout(QWidget *page) {
-    auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(16, 16, 16, 12);
-    layout->setSpacing(12);
-    return layout;
-}
-
 QWidget *eventTimeField(ui::TextInput *input, const QString &label) {
     auto *row = new QWidget;
-    auto *layout = new QHBoxLayout(row);
-    layout->setContentsMargins(0, 0, 0, 0);
+    auto *layout = formStyle::inlineRow(row);
     layout->addWidget(input, 1);
     row->setFocusProxy(input);
     input->setAccessibleName(label);
@@ -65,15 +62,44 @@ QWidget *eventTimeField(ui::TextInput *input, const QString &label) {
         QObject::connect(buttons, &QDialogButtonBox::accepted, &picker, &QDialog::accept);
         QObject::connect(buttons, &QDialogButtonBox::rejected, &picker, &QDialog::reject);
         if (picker.exec() == QDialog::Accepted)
-            input->setText(dateEdit->date().toString(Qt::ISODate) + ' ' + timeEdit->time().toString("HH:mm:ss"));
+            input->setText(dateEdit->date().toString(Qt::ISODate) + QLatin1Char(' ') +
+                           timeEdit->time().toString("HH:mm:ss"));
     });
     return row;
+}
+
+QWidget *optionsScrollPage(QVBoxLayout *&cardsColumn, QWidget *&bodyOut) {
+    auto *scroll = new QScrollArea;
+    scroll->setObjectName("eventOptionsScroll");
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+
+    auto *canvas = new QWidget;
+    canvas->setObjectName("eventOptionsPage");
+    auto *outer = new QHBoxLayout(canvas);
+    outer->setContentsMargins(18, 18, 18, 18);
+    outer->setSpacing(0);
+
+    auto *body = new QWidget(canvas);
+    body->setMaximumWidth(680);
+    body->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    cardsColumn = new QVBoxLayout(body);
+    cardsColumn->setContentsMargins(0, 0, 0, 0);
+    cardsColumn->setSpacing(12);
+    cardsColumn->setAlignment(Qt::AlignTop);
+
+    outer->addWidget(body, 1, Qt::AlignTop);
+    outer->addStretch();
+    scroll->setWidget(canvas);
+    bodyOut = body;
+    return scroll;
 }
 
 } // namespace
 
 MysqlEventPane::MysqlEventPane(ConnectionProfile profile, MysqlEventDefinition original,
-                                   QueryService &service, EventProfileProvider auth, QWidget *parent)
+                               QueryService &service, EventProfileProvider auth, QWidget *parent)
     : EventEditorPane(parent), profile_(std::move(profile)), original_(std::move(original)), service_(service),
       authenticate_(std::move(auth)),
       requestId_(QUuid::createUuid().toString(QUuid::WithoutBraces)) {
@@ -82,88 +108,217 @@ MysqlEventPane::MysqlEventPane(ConnectionProfile profile, MysqlEventDefinition o
     database = original_.database;
     setObjectName("mysqlEventPane");
 
+    ui::bindThemeRefresh(this, [this] {
+        const auto spec = activeThemeSpec();
+        const auto &c = spec.colors;
+        setStyleSheet(
+            QStringLiteral(R"(
+                QWidget#eventDesignIdentity { background:%1; border-bottom:1px solid %2; }
+                QFrame#eventDesignContext { background:%3; border:1px solid %4; border-radius:6px; }
+                QLabel#eventDesignContextText { color:%5; background:transparent; border:0; }
+                QTabWidget#mysqlEventTabs, QTabBar#eventDesignTabs, QWidget#eventOptionsPage,
+                QScrollArea#eventOptionsScroll { background:%6; }
+                QTabWidget#mysqlEventTabs::pane { border:0; border-top:1px solid %2; background:%7; }
+                QTabBar#eventDesignTabs::tab { background:transparent; border:0; border-bottom:2px solid transparent;
+                                               padding:7px 12px 5px; min-width:0; color:%5; }
+                QTabBar#eventDesignTabs::tab:selected { background:%7; border-color:%8; color:%9; }
+                QTabBar#eventDesignTabs::tab:!selected:hover { background:%10; }
+            )")
+                .arg(c.bgPanelHeader, c.borderSubtle, c.bgSubtle, c.border, c.textSecondary,
+                     c.bgCanvas, c.bgSurface, c.accentBorder, c.accentText)
+                .arg(c.bgHover) +
+            QStringLiteral(R"(
+                QFrame#connectionSection { background:%1; border:1px solid %2; border-radius:9px; }
+                QLabel#connectionSectionTitle, QLabel#eventNameLabel, QLabel#eventBodyTitle {
+                    font-weight:600; color:%3; background:transparent; border:0;
+                }
+                QWidget#eventBodyHeader { background:%4; border-bottom:1px solid %2; }
+                QLabel#eventBodyHint, QLabel#eventFieldHint { color:%5; font-size:12px; background:transparent; border:0; }
+                QLabel#eventTimeZoneValue { color:%6; background:transparent; border:0; }
+                QWidget#eventOptionsPage QLineEdit {
+                    background:%1; border:1px solid %7; color:%3;
+                    border-radius:6px; padding:5px 9px; min-height:22px;
+                }
+                QWidget#eventOptionsPage QLineEdit:focus { border-color:%8; }
+            )")
+                .arg(c.bgSurface, c.borderSubtle, c.textPrimary, c.bgPanelHeader,
+                     c.textMuted, c.textSecondary, c.border, c.borderFocus) +
+            QStringLiteral(R"(
+                QFrame#eventDesignFeedback { background:%1; border:1px solid %2; border-radius:7px; }
+                QLabel#mysqlEventFeedback { color:%3; background:transparent; border:0; }
+                QFrame#eventDesignFeedback[level="warning"] { background:%4; border-color:%5; }
+                QLabel#mysqlEventFeedback[level="warning"] { color:%5; }
+                QFrame#eventDesignFeedback[level="error"] { background:%6; border-color:%7; }
+                QLabel#mysqlEventFeedback[level="error"] { color:%7; }
+            )")
+                .arg(c.accentSoft, c.accentBorder, c.textSecondary,
+                     c.badgeTestBg, c.badgeTestFg, c.badgeProdBg, c.badgeProdFg));
+        if (feedbackBar_ && feedbackIcon_) {
+            const auto level = feedback_->property("level").toString();
+            const Feedback fb = level == QLatin1String("error") ? Feedback::Error
+                              : level == QLatin1String("warning") ? Feedback::Warning
+                                                                  : Feedback::Info;
+            const auto icon = fb == Feedback::Error ? ui::QuickActionIcon::Close : ui::QuickActionIcon::Info;
+            const QColor iconColor(fb == Feedback::Error ? c.danger : fb == Feedback::Warning ? c.warning : c.accentText);
+            feedbackIcon_->setPixmap(ui::quickActionIcon(icon, false, iconColor).pixmap(16, 16));
+        }
+    });
+
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(18, 16, 18, 14);
-    layout->setSpacing(12);
-    auto *target = new QLabel(this);
-    target->setTextFormat(Qt::PlainText);
-    target->setText(original_.schema.isEmpty() ? quesail::trText(QString("数据库  %1")).arg(original_.database)
-                                               : quesail::trText(QString("数据库  %1 / %2")).arg(original_.database, original_.schema));
-    layout->addWidget(target);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+
+    // 1. Top Toolbar (Table-Designer style)
+    auto *toolbar = new QWidget(this);
+    toolbar->setObjectName("mysqlEventToolbar");
+    auto *tools = new QHBoxLayout(toolbar);
+    ui::compactToolbarRow(tools, 4, 4);
+    saveBtn_ = new ui::Button("保存", "saveMysqlEvent", toolbar);
+    saveBtn_->setProperty("primary", true);
+    ui::setButtonIcon(saveBtn_, ui::QuickActionIcon::Save, Qt::white);
+    insertBlockBtn_ = new ui::Button("插入块模板", "insertMysqlEventBlock", ui::QuickActionIcon::Add, toolbar);
+    copy_ = new ui::Button("复制 SQL", "copyMysqlEventSql", ui::QuickActionIcon::Copy, toolbar);
+    closeBtn_ = new ui::Button("关闭", "closeMysqlEvent", ui::QuickActionIcon::Close, toolbar);
+    tools->addWidget(saveBtn_);
+    tools->addWidget(insertBlockBtn_);
+    tools->addWidget(copy_);
+    tools->addWidget(closeBtn_);
+    tools->addStretch();
+    layout->addWidget(toolbar);
+
+    // 2. Identity Bar with event name and connection / database context pill
+    auto *identityBar = new QWidget(this);
+    identityBar->setObjectName("eventDesignIdentity");
+    auto *identityLayout = new QHBoxLayout(identityBar);
+    identityLayout->setContentsMargins(14, 8, 14, 8);
+    identityLayout->setSpacing(9);
+
+    auto *eventIcon = new QLabel(identityBar);
+    eventIcon->setPixmap(ui::quickActionIcon(ui::QuickActionIcon::Events, false).pixmap(17, 17));
+    identityLayout->addWidget(eventIcon);
+
+    auto *nameLabel = new QLabel(quesail::trText(QStringLiteral("事件名")), identityBar);
+    nameLabel->setObjectName("eventNameLabel");
+    identityLayout->addWidget(nameLabel);
+
+    name_ = textInput("mysqlEventName", initial.name, quesail::trText(QStringLiteral("输入事件名称，最多 64 个字符")));
+    name_->setMaximumWidth(480);
+    nameLabel->setBuddy(name_);
+    identityLayout->addWidget(name_, 1);
+    identityLayout->addStretch();
+
+    QStringList scopeParts;
+    if (!profile_.name.isEmpty())
+        scopeParts << profile_.name;
+    if (!original_.database.isEmpty())
+        scopeParts << original_.database;
+    if (!original_.schema.isEmpty() && original_.schema != original_.database)
+        scopeParts << original_.schema;
+    if (!scopeParts.isEmpty()) {
+        const QString scopeText = scopeParts.join(QStringLiteral(" / "));
+        auto *contextPill = new QFrame(identityBar);
+        contextPill->setObjectName("eventDesignContext");
+        auto *contextLayout = new QHBoxLayout(contextPill);
+        contextLayout->setContentsMargins(8, 4, 8, 4);
+        contextLayout->setSpacing(6);
+        auto *dbIcon = new QLabel(contextPill);
+        dbIcon->setPixmap(ui::databaseIcon(profile_.driver).pixmap(15, 15));
+        contextLayout->addWidget(dbIcon);
+        auto *contextText = new QLabel(contextPill);
+        contextText->setObjectName("eventDesignContextText");
+        contextText->setProperty("i18nSkip", true);
+        contextText->setTextFormat(Qt::PlainText);
+        contextText->setWordWrap(false);
+        contextText->setText(QFontMetrics(contextText->font()).elidedText(scopeText, Qt::ElideRight, 380));
+        contextPill->setToolTip(scopeText);
+        contextLayout->addWidget(contextText);
+        identityLayout->addWidget(contextPill);
+    }
+    layout->addWidget(identityBar);
+
+    // 3. Section Tabs
     tabs_ = new QTabWidget(this);
     tabs_->setObjectName("mysqlEventTabs");
+    tabs_->tabBar()->setObjectName("eventDesignTabs");
+    tabs_->tabBar()->setDrawBase(false);
+    tabs_->tabBar()->setExpanding(false);
+    tabs_->setUsesScrollButtons(true);
+    tabs_->setIconSize(QSize(16, 16));
     layout->addWidget(tabs_, 1);
 
-    auto *definition = new QWidget;
-    auto *definitionLayout = pageLayout(definition);
-    auto *identity = new QFormLayout;
-    name_ = textInput("mysqlEventName", initial.name);
-    identity->addRow("事件名称", name_);
-    definitionLayout->addLayout(identity);
-    body_ = new SqlEditor;
+    // Tab 0: Definition (with full SQL editor + metadata completion)
+    auto *definition = new QWidget(tabs_);
+    auto *definitionLayout = new QVBoxLayout(definition);
+    definitionLayout->setContentsMargins(0, 0, 0, 0);
+    definitionLayout->setSpacing(0);
+
+    auto *bodyHeader = new QWidget(definition);
+    bodyHeader->setObjectName("eventBodyHeader");
+    auto *bodyHeaderLayout = new QHBoxLayout(bodyHeader);
+    bodyHeaderLayout->setContentsMargins(14, 7, 14, 7);
+    bodyHeaderLayout->setSpacing(10);
+    auto *bodyTitle = new QLabel(quesail::trText(QStringLiteral("事件体 SQL")), bodyHeader);
+    bodyTitle->setObjectName("eventBodyTitle");
+    auto *bodyHint = new QLabel(
+        quesail::trText(QStringLiteral("支持单条语句或 BEGIN ... END 复合语句，自动提供表与列元数据补全")),
+        bodyHeader);
+    bodyHint->setObjectName("eventBodyHint");
+    bodyHint->setTextFormat(Qt::PlainText);
+    bodyHeaderLayout->addWidget(bodyTitle);
+    bodyHeaderLayout->addWidget(bodyHint, 1);
+    definitionLayout->addWidget(bodyHeader);
+
+    body_ = new SqlEditor(definition);
     body_->setObjectName("mysqlEventBody");
-    body_->setDiagnosticContext(profile_.driver, profile_.database, original_.schema, false);
+    body_->setDatabaseContext(profile_, original_.database, original_.schema);
     body_->setSqlToolsEnabled(false, false);
     body_->setPlainText(initial.body);
-    body_->setPlaceholderText("例如 CALL refresh_daily_summary();");
-    auto *bodyLabel = new QLabel("事件内容");
-    bodyLabel->setBuddy(body_);
-    definitionLayout->addWidget(bodyLabel);
+    body_->setPlaceholderText(quesail::trText(QStringLiteral("例如 CALL refresh_daily_summary(); 或 BEGIN ... END;")));
+    bodyTitle->setBuddy(body_);
     definitionLayout->addWidget(body_, 1);
-    tabs_->addTab(definition, "定义");
+    tabs_->addTab(definition, formStyle::icon("file-code"), "定义");
 
-    auto *schedulePage = new QWidget;
-    auto *scheduleLayout = pageLayout(schedulePage);
-    auto *scheduleOptions = new QFormLayout;
+    // Tab 1: Schedule (compact left-aligned cards)
+    QVBoxLayout *scheduleCards = nullptr;
+    QWidget *scheduleBody = nullptr;
+    auto *schedulePage = optionsScrollPage(scheduleCards, scheduleBody);
+
+    scheduleForm_ = formStyle::section(scheduleCards, quesail::trText(QStringLiteral("执行计划")), "timer");
     schedule_ = selection("mysqlEventSchedule");
     schedule_->addItem("定期执行（EVERY）", int(MysqlEventSchedule::Recurring));
     schedule_->addItem("执行一次（AT）", int(MysqlEventSchedule::Once));
     schedule_->setCurrentIndex(schedule_->findData(int(initial.schedule)));
-    scheduleOptions->addRow("调度方式", schedule_);
-    scheduleLayout->addLayout(scheduleOptions);
-    scheduleFields_ = new QStackedWidget;
-    auto *recurring = new QWidget;
-    auto *fields = new QGridLayout(recurring);
-    fields->setContentsMargins(0, 0, 0, 0);
-    fields->setColumnStretch(0, 1);
-    fields->setColumnStretch(1, 1);
-    fields->setHorizontalSpacing(18);
-    const auto addField = [fields](const QString &label, QWidget *field, int row, int column) {
-        auto *name = new QLabel(label);
-        name->setBuddy(field);
-        fields->addWidget(name, row, column);
-        fields->addWidget(field, row + 1, column);
-    };
+    scheduleForm_->addRow("调度方式", schedule_);
+
+    intervalRow_ = new QWidget;
+    auto *intervalLayout = formStyle::inlineRow(intervalRow_);
     interval_ = textInput("mysqlEventInterval", initial.interval);
+    interval_->setFixedWidth(110);
     unit_ = selection("mysqlEventUnit");
     unit_->addItems(mysqlEventUnits(profile_.driver));
     if (!initial.unit.isEmpty() && unit_->findText(initial.unit) < 0)
         unit_->addItem(initial.unit);
     unit_->setCurrentText(initial.unit);
-    addField("间隔值", interval_, 0, 0);
-    addField("间隔单位", unit_, 0, 1);
-    const QString dateFormat = "YYYY-MM-DD HH:mm:ss";
-    starts_ = textInput("mysqlEventStarts", initial.starts, dateFormat);
-    ends_ = textInput("mysqlEventEnds", initial.ends, dateFormat);
-    addField("开始时间（可选）", eventTimeField(starts_, "开始时间"), 2, 0);
-    addField("结束时间（可选）", eventTimeField(ends_, "结束时间"), 2, 1);
-    scheduleFields_->addWidget(recurring);
+    unit_->setMinimumWidth(160);
+    intervalLayout->addWidget(interval_);
+    intervalLayout->addWidget(unit_);
+    intervalLayout->addStretch();
+    intervalRow_->setFocusProxy(interval_);
+    scheduleForm_->addRow(quesail::trText(QStringLiteral("执行间隔")), intervalRow_);
 
-    auto *once = new QWidget;
-    auto *onceLayout = new QFormLayout(once);
-    onceLayout->setContentsMargins(0, 0, 0, 0);
-    executeAt_ = textInput("mysqlEventExecuteAt", initial.executeAt, dateFormat);
-    onceLayout->addRow("执行时间", eventTimeField(executeAt_, "执行时间"));
-    scheduleFields_->addWidget(once);
-    scheduleFields_->setCurrentIndex(schedule_->currentIndex());
-    scheduleLayout->addWidget(scheduleFields_);
+    const QString optDateFormat = quesail::trText(QStringLiteral("可选，YYYY-MM-DD HH:mm:ss"));
+    const QString reqDateFormat = QStringLiteral("YYYY-MM-DD HH:mm:ss");
+    starts_ = textInput("mysqlEventStarts", initial.starts, optDateFormat);
+    ends_ = textInput("mysqlEventEnds", initial.ends, optDateFormat);
+    executeAt_ = textInput("mysqlEventExecuteAt", initial.executeAt, reqDateFormat);
+    startsRow_ = eventTimeField(starts_, "开始时间");
+    endsRow_ = eventTimeField(ends_, "结束时间");
+    executeAtRow_ = eventTimeField(executeAt_, "执行时间");
+    scheduleForm_->addRow("开始时间", startsRow_);
+    scheduleForm_->addRow("结束时间", endsRow_);
+    scheduleForm_->addRow("执行时间", executeAtRow_);
 
-    auto *policy = new QFormLayout;
-    completion_ = selection("mysqlEventCompletion");
-    completion_->addItem("执行完后保留", true);
-    completion_->addItem("执行完后删除", false);
-    completion_->setCurrentIndex(completion_->findData(initial.preserve));
-    policy->addRow("完成策略", completion_);
+    auto *policyForm = formStyle::section(scheduleCards, quesail::trText(QStringLiteral("状态与策略")), "sliders-horizontal");
     status_ = selection("mysqlEventStatus");
     status_->addItem("启用", int(MysqlEventStatus::Enabled));
     status_->addItem("停用", int(MysqlEventStatus::Disabled));
@@ -172,64 +327,114 @@ MysqlEventPane::MysqlEventPane(ConnectionProfile profile, MysqlEventDefinition o
         initial.status == MysqlEventStatus::ReplicaDisabled)
         status_->addItem("在副本上停用", int(MysqlEventStatus::ReplicaDisabled));
     status_->setCurrentIndex(status_->findData(int(initial.status)));
-    policy->addRow("状态", status_);
+    policyForm->addRow("状态", status_);
+
+    completion_ = selection("mysqlEventCompletion");
+    completion_->addItem("执行完后保留", true);
+    completion_->addItem("执行完后删除", false);
+    completion_->setCurrentIndex(completion_->findData(initial.preserve));
+    policyForm->addRow("完成策略", completion_);
+
     auto *zone = new QLabel;
+    zone->setObjectName("eventTimeZoneValue");
     zone->setTextFormat(Qt::PlainText);
-    zone->setText(original_.timeZone);
-    policy->addRow("时区", zone);
-    scheduleLayout->addLayout(policy);
-    scheduleLayout->addStretch();
-    tabs_->addTab(schedulePage, "计划");
+    if (original_.timeZone.isEmpty()) {
+        zone->setText(quesail::trText(QStringLiteral("使用会话默认时区")));
+    } else {
+        zone->setProperty("i18nSkip", true);
+        zone->setText(original_.timeZone);
+    }
+    policyForm->addRow("时区", zone);
 
-    auto *commentPage = new QWidget;
-    auto *commentLayout = pageLayout(commentPage);
-    auto *commentForm = new QFormLayout;
+    if (!original_.definer.isEmpty()) {
+        auto *definerLabel = new QLabel;
+        definerLabel->setObjectName("eventTimeZoneValue");
+        definerLabel->setProperty("i18nSkip", true);
+        definerLabel->setTextFormat(Qt::PlainText);
+        definerLabel->setText(original_.definer);
+        policyForm->addRow(quesail::trText(QStringLiteral("定义者")), definerLabel);
+    }
+
+    formStyle::alignLabels(scheduleBody);
+    tabs_->addTab(schedulePage, formStyle::icon("timer"), "计划");
+
+    // Tab 2: Comment (compact left-aligned card with character counter)
+    QVBoxLayout *commentCards = nullptr;
+    QWidget *commentBody = nullptr;
+    auto *commentPage = optionsScrollPage(commentCards, commentBody);
+    auto *commentForm = formStyle::section(commentCards, "事件注释", "sticky-note");
     comment_ = textInput("mysqlEventComment", initial.comment, "可选，最多 64 个字符");
-    commentForm->addRow("事件注释", comment_);
-    commentLayout->addLayout(commentForm);
-    commentLayout->addStretch();
-    tabs_->addTab(commentPage, "注释");
+    comment_->setMaxLength(64);
+    commentForm->addRow(quesail::trText(QStringLiteral("注释内容")), comment_);
 
-    auto *previewPage = new QWidget;
-    auto *previewLayout = pageLayout(previewPage);
-    auto *previewTools = new QHBoxLayout;
-    copy_ = new ui::Button("复制 SQL", "copyMysqlEventSql");
-    previewTools->addStretch();
-    previewTools->addWidget(copy_);
-    previewLayout->addLayout(previewTools);
-    preview_ = new SqlReadOnlyView;
+    auto *hintRow = new QWidget;
+    auto *hintLayout = formStyle::inlineRow(hintRow);
+    auto *commentHint = new QLabel(quesail::trText(QStringLiteral("用于说明事件用途，最多 64 个字符。")), hintRow);
+    commentHint->setObjectName("eventFieldHint");
+    commentHint->setTextFormat(Qt::PlainText);
+    commentCount_ = new QLabel(hintRow);
+    commentCount_->setObjectName("eventFieldHint");
+    commentCount_->setProperty("i18nSkip", true);
+    commentCount_->setTextFormat(Qt::PlainText);
+    hintLayout->addWidget(commentHint, 1);
+    hintLayout->addWidget(commentCount_);
+    commentForm->addRow(QString{}, hintRow);
+    formStyle::alignLabels(commentBody);
+    tabs_->addTab(commentPage, formStyle::icon("sticky-note"), "注释");
+
+    // Tab 3: SQL Preview (full bleed)
+    preview_ = new SqlReadOnlyView(tabs_);
     preview_->setObjectName("mysqlEventSqlPreview");
     preview_->setDatabaseKind(profile_.driver);
     preview_->setFormattingEnabled(false);
     preview_->setPlaceholderText("填写事件定义和计划后预览 SQL。");
-    previewLayout->addWidget(preview_, 1);
-    tabs_->addTab(previewPage, "SQL 预览");
-    connect(copy_, &QToolButton::clicked, preview_, &SqlReadOnlyView::copySql);
+    tabs_->addTab(preview_, formStyle::icon("file-code"), "SQL 预览");
 
-    feedback_ = new QLabel(this);
+    // 4. Bottom Feedback Bar (Table-Designer style)
+    auto *footer = new QVBoxLayout;
+    footer->setContentsMargins(12, 8, 12, 9);
+    feedbackBar_ = new QFrame(this);
+    feedbackBar_->setObjectName("eventDesignFeedback");
+    auto *feedbackLayout = new QHBoxLayout(feedbackBar_);
+    feedbackLayout->setContentsMargins(10, 6, 10, 6);
+    feedbackLayout->setSpacing(8);
+    feedbackIcon_ = new QLabel(feedbackBar_);
+    feedbackIcon_->setObjectName("eventDesignFeedbackIcon");
+    feedbackLayout->addWidget(feedbackIcon_, 0, Qt::AlignTop);
+    feedback_ = new QLabel(feedbackBar_);
     feedback_->setObjectName("mysqlEventFeedback");
     feedback_->setTextFormat(Qt::PlainText);
-    feedback_->setStyleSheet("QLabel { color: #a4313f; }");
     feedback_->setWordWrap(true);
     feedback_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    layout->addWidget(feedback_);
-    buttons_ = new ui::FormButtons(this);
-    buttons_->button(QDialogButtonBox::Save)->setObjectName("saveMysqlEvent");
-    layout->addWidget(buttons_);
-    connect(buttons_, &QDialogButtonBox::accepted, this, &MysqlEventPane::save);
-    connect(buttons_, &QDialogButtonBox::rejected, this, [this] { if (closeRequested) closeRequested(); });
-    connect(schedule_, qOverload<int>(&QComboBox::currentIndexChanged), scheduleFields_, &QStackedWidget::setCurrentIndex);
+    feedbackLayout->addWidget(feedback_, 1);
+    footer->addWidget(feedbackBar_);
+    layout->addLayout(footer);
+
+    // Sync schedule row visibility after widgets are attached to this pane.
+    syncScheduleFields();
+
+    connect(saveBtn_, &QToolButton::clicked, this, &MysqlEventPane::save);
+    connect(insertBlockBtn_, &QToolButton::clicked, this, &MysqlEventPane::insertBlockTemplate);
+    connect(copy_, &QToolButton::clicked, preview_, &SqlReadOnlyView::copySql);
+    connect(closeBtn_, &QToolButton::clicked, this, [this] { if (closeRequested) closeRequested(); });
+    connect(schedule_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
+        syncScheduleFields();
+        updatePreview();
+    });
     for (auto *field : {name_, comment_, interval_, starts_, ends_, executeAt_})
         connect(field, &QLineEdit::textChanged, this, &MysqlEventPane::updatePreview);
-    for (auto *field : {schedule_, unit_, completion_, status_})
+    for (auto *field : {unit_, completion_, status_})
         connect(field, qOverload<int>(&QComboBox::currentIndexChanged), this, &MysqlEventPane::updatePreview);
     connect(body_, &QPlainTextEdit::textChanged, this, &MysqlEventPane::updatePreview);
+
     if (profile_.readOnly) {
-        schedulePage->setEnabled(false);
+        scheduleBody->setEnabled(false);
+        insertBlockBtn_->setEnabled(false);
         for (auto *field : {name_, comment_})
             field->setReadOnly(true);
         body_->setReadOnly(true);
     }
+
     connect(&service_, &QueryService::mysqlEventCompleted, this, [this](const QString &id, const MysqlEventResult &result) {
         if (id != requestId_ || !saving_)
             return;
@@ -240,12 +445,76 @@ MysqlEventPane::MysqlEventPane(ConnectionProfile profile, MysqlEventDefinition o
             return;
         }
         tabs_->setEnabled(true);
-        buttons_->button(QDialogButtonBox::Cancel)->setEnabled(true);
+        name_->setEnabled(true);
+        insertBlockBtn_->setEnabled(!profile_.readOnly);
+        closeBtn_->setEnabled(true);
         updatePreview();
-        feedback_->setText(result.cancelled ? "事件保存已停止。" : result.error);
+        setFeedback(result.cancelled ? "事件保存已停止。" : result.error,
+                    result.cancelled ? Feedback::Warning : Feedback::Error);
     });
+
     updatePreview();
     name_->setFocus();
+}
+
+WorkspacePane::MetadataEditor MysqlEventPane::metadataEditor() const {
+    if (!body_)
+        return {};
+    return {body_, original_.schema, false, original_.database};
+}
+
+void MysqlEventPane::setFeedback(const QString &text, Feedback level) {
+    const auto state = level == Feedback::Error ? "error" : level == Feedback::Warning ? "warning" : "info";
+    if (feedbackBar_->property("level").toString() != QLatin1String(state)) {
+        for (auto *widget : {static_cast<QWidget *>(feedbackBar_), static_cast<QWidget *>(feedback_)}) {
+            widget->setProperty("level", state);
+            widget->style()->unpolish(widget);
+            widget->style()->polish(widget);
+        }
+    }
+    const auto &tc = activeThemeSpec().colors;
+    const auto icon = level == Feedback::Error ? ui::QuickActionIcon::Close : ui::QuickActionIcon::Info;
+    const QColor iconColor(level == Feedback::Error ? tc.danger : level == Feedback::Warning ? tc.warning : tc.accentText);
+    feedbackIcon_->setPixmap(ui::quickActionIcon(icon, false, iconColor).pixmap(16, 16));
+    feedback_->setText(quesail::trText(text));
+}
+
+void MysqlEventPane::syncScheduleFields() {
+    if (!scheduleForm_ || !schedule_)
+        return;
+    const bool recurring = static_cast<MysqlEventSchedule>(schedule_->currentData().toInt()) ==
+                           MysqlEventSchedule::Recurring;
+    formStyle::showRow(scheduleForm_, intervalRow_, recurring);
+    formStyle::showRow(scheduleForm_, startsRow_, recurring);
+    formStyle::showRow(scheduleForm_, endsRow_, recurring);
+    formStyle::showRow(scheduleForm_, executeAtRow_, !recurring);
+}
+
+void MysqlEventPane::insertBlockTemplate() {
+    if (!body_ || profile_.readOnly)
+        return;
+    tabs_->setCurrentIndex(0);
+    if (body_->toPlainText().trimmed().isEmpty()) {
+        body_->setPlainText(QStringLiteral("BEGIN\n    \nEND;"));
+        QTextCursor cursor = body_->textCursor();
+        cursor.setPosition(int(QStringLiteral("BEGIN\n    ").size()));
+        body_->setTextCursor(cursor);
+    } else {
+        QTextCursor cursor = body_->textCursor();
+        const QString selected = cursor.selectedText().replace(QChar::ParagraphSeparator, QLatin1Char('\n')).trimmed();
+        if (!selected.isEmpty()) {
+            const QString wrapped = QStringLiteral("BEGIN\n    ") +
+                                    QString(selected).replace(QLatin1Char('\n'), QStringLiteral("\n    ")) +
+                                    QStringLiteral("\nEND;");
+            cursor.insertText(wrapped);
+        } else {
+            const int start = cursor.position();
+            cursor.insertText(QStringLiteral("BEGIN\n    \nEND;"));
+            cursor.setPosition(start + int(QStringLiteral("BEGIN\n    ").size()));
+            body_->setTextCursor(cursor);
+        }
+    }
+    body_->setFocus();
 }
 
 MysqlEventDraft MysqlEventPane::draft() const {
@@ -265,6 +534,8 @@ MysqlEventDraft MysqlEventPane::draft() const {
 }
 
 void MysqlEventPane::updatePreview() {
+    if (commentCount_)
+        commentCount_->setText(QStringLiteral("%1 / 64").arg(comment_->text().size()));
     if (saving_)
         return;
     QString sql, error;
@@ -282,25 +553,36 @@ void MysqlEventPane::updatePreview() {
     preview_->setPlaceholderText(!original_.draft.name.isEmpty() && error.isEmpty()
         ? "修改事件后预览 ALTER EVENT。" : "填写事件定义和计划后预览 SQL。");
     copy_->setEnabled(!sql.isEmpty());
-    buttons_->button(QDialogButtonBox::Save)->setEnabled(!profile_.readOnly && !sql.isEmpty());
-    feedback_->setText(error);
+    saveBtn_->setEnabled(!profile_.readOnly && !sql.isEmpty());
+    if (!error.isEmpty()) {
+        setFeedback(error, Feedback::Error);
+    } else if (!sql.isEmpty()) {
+        setFeedback(original_.draft.name.isEmpty()
+                        ? quesail::trText(QStringLiteral("事件定义已就绪，点击「保存」创建事件。"))
+                        : quesail::trText(QStringLiteral("已生成变更 SQL，点击「保存」更新事件。")),
+                    Feedback::Info);
+    } else {
+        setFeedback("没有待保存的修改", Feedback::Info);
+    }
 }
 
 void MysqlEventPane::save() {
-    if (saving_ || !buttons_->button(QDialogButtonBox::Save)->isEnabled())
+    if (saving_ || !saveBtn_->isEnabled())
         return;
     const auto target = authenticate_ ? authenticate_() : std::optional<ConnectionProfile>(profile_);
     if (!target)
         return;
     if (!service_.saveMysqlEvent(*target, original_, draft(), requestId_)) {
-        feedback_->setText("此时有数据库操作正在运行，请稍后重试。");
+        setFeedback("此时有数据库操作正在运行，请稍后重试。", Feedback::Warning);
         return;
     }
     saving_ = true;
     tabs_->setEnabled(false);
-    buttons_->button(QDialogButtonBox::Save)->setEnabled(false);
-    buttons_->button(QDialogButtonBox::Cancel)->setEnabled(false);
-    feedback_->setText("正在保存事件…");
+    name_->setEnabled(false);
+    saveBtn_->setEnabled(false);
+    insertBlockBtn_->setEnabled(false);
+    closeBtn_->setEnabled(false);
+    setFeedback("正在保存事件…", Feedback::Info);
 }
 
 namespace {
@@ -327,7 +609,7 @@ MysqlEventDraft readEventDraft(const QJsonObject &o) {
         d.status = static_cast<MysqlEventStatus>(status);
     return d;
 }
-}
+} // namespace
 
 QJsonObject MysqlEventPane::sessionState() const {
     return {{"kind", "mysqlEventEditor"}, {"profileId", profileId}, {"database", database}, {"schema", original_.schema},
@@ -362,6 +644,7 @@ void MysqlEventPane::restoreDraft(const QJsonObject &state) {
     completion_->setCurrentIndex(completion_->findData(d.preserve));
     status_->setCurrentIndex(status_->findData(int(d.status)));
     tabs_->setCurrentIndex(qBound(0, state["selectedPage"].toInt(), tabs_->count() - 1));
+    syncScheduleFields();
     updatePreview();
 }
 

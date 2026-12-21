@@ -556,9 +556,11 @@ class ChartViewWidget::ChartCanvas final : public QWidget {
 public:
     explicit ChartCanvas(QWidget *parent = nullptr) : QWidget(parent) {
         setMouseTracking(true);
-        setMinimumSize(320, 220);
+        setMinimumSize(0, 0);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     }
+
+    QSize sizeHint() const override { return {480, 260}; }
 
     void setData(const quesail::ChartSeriesData &data, const quesail::ChartSpec &spec) {
         data_ = data;

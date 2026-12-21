@@ -26,22 +26,23 @@ public:
   int errorCount() const { return errorCount_; }
   int warningCount() const { return warningCount_; }
   int infoCount() const { return infoCount_; }
+  void copySelectedDiagnostics() const;
   void refreshTheme();
 
 signals:
-  void navigateRequested(int begin, int end);
+  void navigateRequested(int begin, int end, bool focusEditor = true);
   void fixAllRequested();
   void applyQuickFixRequested(const SqlQuickFix &fix);
 
 protected:
   void changeEvent(QEvent *event) override;
+  bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
   void rebuildTree();
-  void navigateToItem(QTreeWidgetItem *item);
+  void navigateToItem(QTreeWidgetItem *item, bool focusEditor = true);
   QString formatDiagnosticLine(int idx) const;
   void copyDiagnosticIndices(const QVector<int> &indices) const;
-  void copySelectedDiagnostics() const;
   void copyAllVisibleDiagnostics() const;
   QString severityKey(const SqlEditorDiagnostic &d) const;
   QString severityLabel(const SqlEditorDiagnostic &d) const;

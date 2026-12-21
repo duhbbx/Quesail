@@ -218,9 +218,9 @@ SqlEditorArea::SqlEditorArea(SqlEditor *editor, QToolButton *outlineToggle, bool
     crumbLayout->setContentsMargins(8, 1, 8, 1);
     crumbLayout->setSpacing(2);
     crumbLayout->addStretch(1);
-    breadcrumbsEnabled_ = editor_->showSqlBreadcrumbs();
+    breadcrumbsEnabled_ = false;
     editorBox->addWidget(breadcrumbsBar_);
-    breadcrumbsBar_->setVisible(breadcrumbsEnabled_ && !editor_->largeDocument() && !editor_->isJsonContext());
+    breadcrumbsBar_->setVisible(false);
     addWidget(editorContainer_);
     setStretchFactor(0, 0);
     setStretchFactor(1, 1);
@@ -231,7 +231,6 @@ SqlEditorArea::SqlEditorArea(SqlEditor *editor, QToolButton *outlineToggle, bool
     connect(editor_, &QPlainTextEdit::cursorPositionChanged, this, &SqlEditorArea::scheduleBreadcrumbs);
     connect(editor_, &SqlEditor::highlightDialectChanged, this, &SqlEditorArea::scheduleBreadcrumbs);
     connect(editor_, &SqlEditor::largeDocumentChanged, this, &SqlEditorArea::scheduleBreadcrumbs);
-    connect(editor_, &SqlEditor::breadcrumbsEnabledChanged, this, &SqlEditorArea::setBreadcrumbsEnabled);
     quesail::ui::bindThemeRefresh(this, [this] {
         refreshBreadcrumbsNow();
         if (expandAllBtn_)

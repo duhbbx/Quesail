@@ -7,6 +7,7 @@
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
 #include <QPalette>
@@ -128,9 +129,16 @@ SqlProblemsPane::SqlProblemsPane(QWidget *parent) : QWidget(parent) {
   connect(copyAllButton_, &QPushButton::clicked, this, [this] { copyAllVisibleDiagnostics(); });
   connect(fixAllButton_, &QPushButton::clicked, this, &SqlProblemsPane::fixAllRequested);
   connect(tree_, &QTreeWidget::itemClicked, this,
-          [this](QTreeWidgetItem *item, int) { navigateToItem(item); });
+          [this](QTreeWidgetItem *item, int) {
+            if ((QApplication::keyboardModifiers() &
+                 (Qt::ShiftModifier | Qt::ControlModifier | Qt::MetaModifier)) ||
+                tree_->selectedItems().size() > 1)
+              return;
+            navigateToItem(item, false);
+          });
   connect(tree_, &QTreeWidget::itemActivated, this,
-          [this](QTreeWidgetItem *item, int) { navigateToItem(item); });
+          [this](QTreeWidgetItem *item, int) { navigateToItem(item, true); });
+  tree_->installEventFilter(this);
   auto *copyShortcut = new QShortcut(QKeySequence::Copy, tree_, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
   connect(copyShortcut, &QShortcut::activated, this, [this] { copySelectedDiagnostics(); });
   connect(tree_, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
@@ -199,11 +207,29 @@ void SqlProblemsPane::changeEvent(QEvent *event) {
     refreshTheme();
 }
 
+bool SqlProblemsPane::eventFilter(QObject *watched, QEvent *event) {
+  if (watched == tree_) {
+    if (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress) {
+      auto *key = static_cast<QKeyEvent *>(event);
+      if (key->matches(QKeySequence::Copy)) {
+        if (event->type() == QEvent::ShortcutOverride)
+          event->accept();
+        else
+          copySelectedDiagnostics();
+        return true;
+      }
+    }
+  }
+  return QWidget::eventFilter(watched, event);
+}
+
 QString SqlProblemsPane::severityKey(const SqlEditorDiagnostic &d) const {
   using Sev = quesail::sql::compiler::DiagnosticSeverity;
+  if (d.safety)
+    return QStringLiteral("warning");
   if (d.error || d.metadata || d.severity == Sev::Error)
     return QStringLiteral("error");
-  if (d.warning || d.safety || d.severity == Sev::Warning)
+  if (d.warning || d.severity == Sev::Warning)
     return QStringLiteral("warning");
   return QStringLiteral("info");
 }
@@ -377,14 +403,14 @@ void SqlProblemsPane::copyAllVisibleDiagnostics() const {
   copyDiagnosticIndices(indices);
 }
 
-void SqlProblemsPane::navigateToItem(QTreeWidgetItem *item) {
+void SqlProblemsPane::navigateToItem(QTreeWidgetItem *item, bool focusEditor) {
   if (!item)
     return;
   const int idx = item->data(0, Qt::UserRole).toInt();
   if (idx < 0 || idx >= diagnostics_.size())
     return;
   const auto &d = diagnostics_.at(idx);
-  emit navigateRequested(d.begin, d.end);
+  emit navigateRequested(d.begin, d.end, focusEditor);
 }
 
 void SqlProblemsPane::refreshTheme() {

@@ -73,6 +73,7 @@ class QDropEvent;
 class QThread;
 class QTimer;
 namespace quesail::ui {
+struct DatabaseErrorJumpTarget;
 class QuickEntryBar;
 }
 class MySqlAccountsPane;
@@ -353,6 +354,8 @@ class MainWindow final : public QMainWindow {
     void dropSource(QTreeWidgetItem *);
     void callSource(SourcePane *, bool trace = false);
     void showError(const QString &, const QString &);
+    void showErrorWithJumps(const QString &title, const QString &detail,
+                            const QVector<quesail::ui::DatabaseErrorJumpTarget> &targets);
     bool promptPassword(quesail::ConnectionProfile &);
     void syncConnections();
     void closeConnection(QTreeWidgetItem *);

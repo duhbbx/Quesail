@@ -11,10 +11,15 @@
 #include <QHBoxLayout>
 #include <QHash>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QRegularExpression>
 #include <QScreen>
 #include <QStyleOptionToolButton>
+#include <QTextBlock>
+#include <QTextCharFormat>
+#include <QTextCursor>
 #include <QVBoxLayout>
 
 namespace quesail::ui {
@@ -938,20 +943,24 @@ QPixmap DatabaseErrorDialog::errorIcon() {
     return tile;
 }
 
-DatabaseErrorDialog::DatabaseErrorDialog(QWidget *parent) : Dialog(parent) {
-    setObjectName("databaseErrorDialog");
-    setWindowModality(Qt::NonModal);
-    setWindowFlag(Qt::WindowContextHelpButtonHint, false);
-    resize(620, 320);
-    setMinimumSize(490, 250);
+void DatabaseErrorDialog::applyErrorTheme() {
     const auto spec = activeThemeSpec();
     const auto &c = spec.colors;
     const auto &ed = spec.editor;
+    const QString sig = spec.id + QLatin1Char('|') + c.bgSurface + QLatin1Char('|') +
+                        c.textPrimary + QLatin1Char('|') + c.accent + QLatin1Char('|') +
+                        c.accentSoft + QLatin1Char('|') + c.borderSubtle + QLatin1Char('|') +
+                        ed.selectionBg;
+    if (appliedThemeSig_ == sig)
+        return;
+    appliedThemeSig_ = sig;
     setStyleSheet(QStringLiteral(R"(
         QDialog#databaseErrorDialog { color:%1; background:%2; }
         QWidget#databaseErrorHeader, QWidget#databaseErrorBody { background:%2; }
+        QWidget#databaseErrorJumpBar { background:%2; }
         QLabel#databaseErrorTitle { font-size:16px; font-weight:600; color:%1; background:transparent; border:0; }
         QLabel#databaseErrorSubtitle { font-size:12px; color:%3; background:transparent; border:0; }
+        QLabel#databaseErrorJumpMore { font-size:12px; color:%3; background:transparent; border:0; }
         QLabel#databaseErrorCopied { font-size:12px; color:%4; background:transparent; border:0; }
         QPlainTextEdit#databaseErrorDetails {
             background:%5; border:1px solid %6; border-radius:7px;
@@ -972,11 +981,131 @@ DatabaseErrorDialog::DatabaseErrorDialog(QWidget *parent) : Dialog(parent) {
         QDialog#databaseErrorDialog QPushButton[primary="true"]:hover {
             background:%15; border-color:%15;
         }
+        QDialog#databaseErrorDialog QPushButton[jumpChip="true"] {
+            background:%16; border:1px solid %17; border-radius:10px;
+            min-height:18px; min-width:0px; padding:2px 9px;
+            font-size:12px; color:%4;
+        }
+        QDialog#databaseErrorDialog QPushButton[jumpChip="true"]:hover {
+            background:%11; border-color:%12;
+        }
+        QDialog#databaseErrorDialog QPushButton[jumpChip="true"]:focus {
+            border:1px solid %12; padding:2px 9px;
+        }
     )")
                       .arg(c.textPrimary, c.bgSurface, c.textSecondary, c.accentText,
                            c.bgCanvas, c.borderSubtle, ed.selectionBg, ed.selectionFg,
                            c.bgPanelHeader, c.border, c.bgHover, c.borderFocus,
-                           c.bgPressed, c.accent, c.accentHover));
+                           c.bgPressed, c.accent, c.accentHover,
+                           c.accentSoft, c.accentBorder));
+    highlightMappedBlocks();
+}
+
+void DatabaseErrorDialog::clearJumpControls() {
+    jumpTargets_.clear();
+    blockTargetIndex_.clear();
+    if (jumpLayout_) {
+        while (auto *item = jumpLayout_->takeAt(0)) {
+            if (auto *widget = item->widget())
+                widget->deleteLater();
+            delete item;
+        }
+    }
+    if (jumpBar_)
+        jumpBar_->hide();
+    if (locateButton_)
+        locateButton_->hide();
+    if (details_ && details_->viewport())
+        details_->viewport()->setCursor(Qt::IBeamCursor);
+}
+
+void DatabaseErrorDialog::highlightMappedBlocks() {
+    if (!details_ || !details_->document() || blockTargetIndex_.isEmpty())
+        return;
+    const auto &c = activeThemeSpec().colors;
+    QTextCharFormat linkFmt;
+    linkFmt.setForeground(QColor(c.accent));
+    linkFmt.setFontUnderline(true);
+    QTextDocument *doc = details_->document();
+    for (auto it = blockTargetIndex_.cbegin(); it != blockTargetIndex_.cend(); ++it) {
+        const QTextBlock block = doc->findBlockByNumber(it.key());
+        if (!block.isValid() || block.length() <= 1)
+            continue;
+        QTextCursor cursor(block);
+        cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+        cursor.mergeCharFormat(linkFmt);
+    }
+}
+
+void DatabaseErrorDialog::triggerJump(int targetIndex, bool closeDialog) {
+    if (targetIndex < 0 || targetIndex >= jumpTargets_.size())
+        return;
+    auto callback = jumpTargets_.at(targetIndex).jump;
+    if (!callback)
+        return;
+    if (closeDialog)
+        accept();
+    callback();
+}
+
+int DatabaseErrorDialog::targetIndexAtViewportPos(const QPoint &pos) const {
+    if (!details_ || blockTargetIndex_.isEmpty())
+        return -1;
+    const QTextCursor cursor = details_->cursorForPosition(pos);
+    const QTextBlock block = cursor.block();
+    if (!block.isValid())
+        return -1;
+    const auto it = blockTargetIndex_.constFind(block.blockNumber());
+    if (it == blockTargetIndex_.cend())
+        return -1;
+    const QRect cr = details_->cursorRect(cursor);
+    if (pos.y() < cr.top() - 4 || pos.y() > cr.bottom() + 4)
+        return -1;
+    return it.value();
+}
+
+bool DatabaseErrorDialog::eventFilter(QObject *watched, QEvent *event) {
+    if (details_ && watched == details_->viewport() && !blockTargetIndex_.isEmpty()) {
+        if (event->type() == QEvent::MouseMove) {
+            auto *mouse = static_cast<QMouseEvent *>(event);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+            const QPoint vpPos = mouse->position().toPoint();
+#else
+            const QPoint vpPos = mouse->pos();
+#endif
+            details_->viewport()->setCursor(targetIndexAtViewportPos(vpPos) >= 0 ? Qt::PointingHandCursor
+                                                                                : Qt::IBeamCursor);
+        } else if (event->type() == QEvent::MouseButtonRelease) {
+            auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() == Qt::LeftButton && !details_->textCursor().hasSelection()) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+                const QPoint vpPos = mouse->position().toPoint();
+#else
+                const QPoint vpPos = mouse->pos();
+#endif
+                const int targetIdx = targetIndexAtViewportPos(vpPos);
+                if (targetIdx >= 0) {
+                    triggerJump(targetIdx, jumpTargets_.size() == 1);
+                    return true;
+                }
+            }
+        }
+    }
+    return Dialog::eventFilter(watched, event);
+}
+
+void DatabaseErrorDialog::changeEvent(QEvent *event) {
+    Dialog::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange)
+        applyErrorTheme();
+}
+
+DatabaseErrorDialog::DatabaseErrorDialog(QWidget *parent) : Dialog(parent) {
+    setObjectName("databaseErrorDialog");
+    setWindowModality(Qt::NonModal);
+    setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+    resize(620, 320);
+    setMinimumSize(490, 250);
 
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -997,12 +1126,12 @@ DatabaseErrorDialog::DatabaseErrorDialog(QWidget *parent) : Dialog(parent) {
     titleLabel_->setObjectName("databaseErrorTitle");
     titleLabel_->setTextFormat(Qt::PlainText);
     titleLabel_->setWordWrap(true);
-    auto *subtitle = new QLabel("操作未能完成，可查看下方详细信息或复制完整错误。", header);
-    subtitle->setObjectName("databaseErrorSubtitle");
-    subtitle->setTextFormat(Qt::PlainText);
-    subtitle->setWordWrap(true);
+    subtitleLabel_ = new QLabel(quesail::trText(QStringLiteral("操作未能完成，可查看下方详细信息或复制完整错误。")), header);
+    subtitleLabel_->setObjectName("databaseErrorSubtitle");
+    subtitleLabel_->setTextFormat(Qt::PlainText);
+    subtitleLabel_->setWordWrap(true);
     titleColumn->addWidget(titleLabel_);
-    titleColumn->addWidget(subtitle);
+    titleColumn->addWidget(subtitleLabel_);
     heading->addLayout(titleColumn, 1);
     layout->addWidget(header);
 
@@ -1010,12 +1139,25 @@ DatabaseErrorDialog::DatabaseErrorDialog(QWidget *parent) : Dialog(parent) {
     body->setObjectName("databaseErrorBody");
     auto *bodyLayout = new QVBoxLayout(body);
     bodyLayout->setContentsMargins(20, 0, 20, 16);
+    bodyLayout->setSpacing(8);
+
+    jumpBar_ = new QWidget(body);
+    jumpBar_->setObjectName("databaseErrorJumpBar");
+    jumpLayout_ = new QGridLayout(jumpBar_);
+    jumpLayout_->setContentsMargins(0, 0, 0, 0);
+    jumpLayout_->setHorizontalSpacing(6);
+    jumpLayout_->setVerticalSpacing(6);
+    jumpBar_->hide();
+    bodyLayout->addWidget(jumpBar_);
+
     details_ = new QPlainTextEdit(body);
     details_->setObjectName("databaseErrorDetails");
-    details_->setAccessibleName("错误详情");
+    details_->setAccessibleName(quesail::trText(QStringLiteral("错误详情")));
     details_->setReadOnly(true);
     details_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
     details_->setMinimumHeight(110);
+    details_->viewport()->setMouseTracking(true);
+    details_->viewport()->installEventFilter(this);
     bodyLayout->addWidget(details_, 1);
     layout->addWidget(body, 1);
 
@@ -1025,29 +1167,40 @@ DatabaseErrorDialog::DatabaseErrorDialog(QWidget *parent) : Dialog(parent) {
     auto *actions = new QHBoxLayout(footer);
     actions->setContentsMargins(16, 11, 16, 11);
     actions->setSpacing(10);
-    auto *copy = new PushButton("复制完整错误", footer);
+    locateButton_ = new PushButton(quesail::trText(QStringLiteral("定位到语句")), footer);
+    locateButton_->setObjectName("locateDatabaseError");
+    locateButton_->setAutoDefault(false);
+    locateButton_->hide();
+    auto *copy = new PushButton(quesail::trText(QStringLiteral("复制完整错误")), footer);
     copy->setObjectName("copyDatabaseError");
     copy->setAutoDefault(false);
-    copiedHint_ = new QLabel("已复制", footer);
+    copiedHint_ = new QLabel(quesail::trText(QStringLiteral("已复制")), footer);
     copiedHint_->setObjectName("databaseErrorCopied");
     copiedHint_->setTextFormat(Qt::PlainText);
     copiedHint_->hide();
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok, footer);
     if (auto *ok = buttons->button(QDialogButtonBox::Ok)) {
-        ok->setText("确定");
+        ok->setText(quesail::trText(QStringLiteral("确定")));
         ok->setProperty("primary", true);
         ok->setDefault(true);
     }
+    actions->addWidget(locateButton_);
     actions->addWidget(copy);
     actions->addWidget(copiedHint_);
     actions->addStretch();
     actions->addWidget(buttons);
     layout->addWidget(footer);
 
+    applyErrorTheme();
+
+    connect(locateButton_, &QPushButton::clicked, this, [this] {
+        triggerJump(0, true);
+    });
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(this, &QDialog::finished, this, [this] {
         details_->clear();
         copiedHint_->hide();
+        clearJumpControls();
     });
     connect(copy, &QPushButton::clicked, this, [this] {
         QApplication::clipboard()->setText(details_->toPlainText());
@@ -1055,12 +1208,119 @@ DatabaseErrorDialog::DatabaseErrorDialog(QWidget *parent) : Dialog(parent) {
     });
 }
 
-void DatabaseErrorDialog::setError(const QString &title, const QString &detail) {
+void DatabaseErrorDialog::setError(const QString &title, const QString &detail,
+                                   QVector<DatabaseErrorJumpTarget> jumpTargets) {
+    applyErrorTheme();
+    clearJumpControls();
     const QString translatedTitle = quesail::trText(title);
     setWindowTitle(translatedTitle);
     titleLabel_->setText(translatedTitle);
     copiedHint_->hide();
     details_->setPlainText(translateErrorText(detail));
+
+    for (auto &target : jumpTargets) {
+        if (target.jump)
+            jumpTargets_.append(std::move(target));
+    }
+    const bool hasJumps = !jumpTargets_.isEmpty();
+    subtitleLabel_->setText(hasJumps
+                                ? quesail::trText(QStringLiteral("点击报错行或下方按钮可直接定位到对应 SQL 语句。"))
+                                : quesail::trText(QStringLiteral("操作未能完成，可查看下方详细信息或复制完整错误。")));
+    locateButton_->setVisible(hasJumps);
+
+    if (jumpTargets_.size() > 1) {
+        constexpr int kMaxChips = 12;
+        constexpr int kCols = 4;
+        const int visibleChips = qMin(int(jumpTargets_.size()), kMaxChips);
+        for (int i = 0; i < visibleChips; ++i) {
+            const auto &t = jumpTargets_.at(i);
+            QString label;
+            if (t.statementNumber > 0 && t.lineNumber > 0)
+                label = quesail::trText(QStringLiteral("#%1 · 第 %2 行")).arg(t.statementNumber).arg(t.lineNumber);
+            else if (t.statementNumber > 0)
+                label = QStringLiteral("#%1").arg(t.statementNumber);
+            else if (t.lineNumber > 0)
+                label = quesail::trText(QStringLiteral("第 %1 行")).arg(t.lineNumber);
+            else
+                label = QStringLiteral("#%1").arg(i + 1);
+            auto *chip = new PushButton(label, jumpBar_);
+            chip->setObjectName(QStringLiteral("databaseErrorJumpChip_%1").arg(i));
+            chip->setProperty("jumpChip", true);
+            chip->setCursor(Qt::PointingHandCursor);
+            chip->setAutoDefault(false);
+            connect(chip, &QPushButton::clicked, this, [this, i] {
+                triggerJump(i, false);
+            });
+            jumpLayout_->addWidget(chip, i / kCols, i % kCols);
+        }
+        if (jumpTargets_.size() > kMaxChips) {
+            auto *more = new QLabel(
+                quesail::trText(QStringLiteral("其余 %1 条可在下方点击")).arg(jumpTargets_.size() - kMaxChips),
+                jumpBar_);
+            more->setObjectName("databaseErrorJumpMore");
+            more->setTextFormat(Qt::PlainText);
+            const int row = (visibleChips + kCols - 1) / kCols;
+            jumpLayout_->addWidget(more, row, 0, 1, kCols);
+        }
+        jumpLayout_->setColumnStretch(kCols, 1);
+        jumpBar_->show();
+    }
+
+    if (hasJumps) {
+        QVector<QRegularExpression> patterns;
+        const auto addTemplatePattern = [&patterns](const QString &rawTemplate) {
+            const QString trimmed = rawTemplate.trimmed();
+            const int p1 = trimmed.indexOf(QStringLiteral("%1"));
+            if (p1 < 0)
+                return;
+            const QString prefix = trimmed.left(p1);
+            QString suffix = trimmed.mid(p1 + 2);
+            const int p2 = suffix.indexOf(QStringLiteral("%2"));
+            if (p2 >= 0)
+                suffix = suffix.left(p2);
+            const QString pattern = QStringLiteral("^") + QRegularExpression::escape(prefix) +
+                                    QStringLiteral("(\\d+)") + QRegularExpression::escape(suffix);
+            patterns.append(QRegularExpression(pattern, QRegularExpression::CaseInsensitiveOption));
+        };
+        addTemplatePattern(quesail::trText(QStringLiteral("第 %1 条语句失败：\n")));
+        addTemplatePattern(quesail::trText(QStringLiteral("第 %1 条语句失败：%2")));
+        addTemplatePattern(QStringLiteral("第 %1 条语句失败：\n"));
+        addTemplatePattern(QStringLiteral("第 %1 条语句失败：%2"));
+        patterns.append(QRegularExpression(QStringLiteral("^Statement\\s+(\\d+)\\s+failed"),
+                                           QRegularExpression::CaseInsensitiveOption));
+
+        QHash<int, int> stmtToTarget;
+        for (int i = 0; i < jumpTargets_.size(); ++i) {
+            if (jumpTargets_.at(i).statementNumber > 0)
+                stmtToTarget.insert(jumpTargets_.at(i).statementNumber, i);
+        }
+
+        QTextBlock block = details_->document()->begin();
+        int firstNonEmptyBlock = -1;
+        while (block.isValid()) {
+            const QString line = block.text().trimmed();
+            if (!line.isEmpty()) {
+                if (firstNonEmptyBlock < 0)
+                    firstNonEmptyBlock = block.blockNumber();
+                for (const auto &re : patterns) {
+                    const auto match = re.match(line);
+                    if (!match.hasMatch())
+                        continue;
+                    const int stmtNum = match.captured(1).toInt();
+                    const auto it = stmtToTarget.constFind(stmtNum);
+                    if (it != stmtToTarget.cend()) {
+                        blockTargetIndex_.insert(block.blockNumber(), it.value());
+                        break;
+                    }
+                }
+            }
+            block = block.next();
+        }
+        if (blockTargetIndex_.isEmpty() && jumpTargets_.size() == 1 && firstNonEmptyBlock >= 0)
+            blockTargetIndex_.insert(firstNonEmptyBlock, 0);
+        highlightMappedBlocks();
+    }
+
     details_->moveCursor(QTextCursor::Start);
 }
 

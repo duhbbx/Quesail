@@ -9,6 +9,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QHash>
 #include <QIcon>
 #include <QLineEdit>
 #include <QListWidget>
@@ -20,6 +21,7 @@
 #include <QStyledItemDelegate>
 #include <QTimer>
 #include <QToolButton>
+#include <QVector>
 #include <functional>
 #include <utility>
 
@@ -176,15 +178,39 @@ public:
     explicit Dialog(QWidget *parent = nullptr) : QDialog(parent) { setMinimumWidth(490); }
 };
 
+struct DatabaseErrorJumpTarget {
+    int statementNumber = 0;
+    int lineNumber = 0;
+    std::function<void()> jump;
+};
+
 class DatabaseErrorDialog final : public Dialog {
-    QPlainTextEdit *details_;
-    QLabel *titleLabel_, *copiedHint_;
+    QPlainTextEdit *details_ = nullptr;
+    QLabel *titleLabel_ = nullptr;
+    QLabel *subtitleLabel_ = nullptr;
+    QLabel *copiedHint_ = nullptr;
+    QWidget *jumpBar_ = nullptr;
+    QGridLayout *jumpLayout_ = nullptr;
+    PushButton *locateButton_ = nullptr;
+    QString appliedThemeSig_;
+    QVector<DatabaseErrorJumpTarget> jumpTargets_;
+    QHash<int, int> blockTargetIndex_;
 
     static QPixmap errorIcon();
+    void applyErrorTheme();
+    void clearJumpControls();
+    void highlightMappedBlocks();
+    void triggerJump(int targetIndex, bool closeDialog);
+    int targetIndexAtViewportPos(const QPoint &pos) const;
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+    void changeEvent(QEvent *event) override;
 
 public:
     explicit DatabaseErrorDialog(QWidget *parent);
-    void setError(const QString &title, const QString &detail);
+    void setError(const QString &title, const QString &detail,
+                  QVector<DatabaseErrorJumpTarget> jumpTargets = {});
 };
 
 class FormButtons : public QDialogButtonBox {

@@ -4,6 +4,7 @@
 #include "quesail/types.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "quesail/query_history.hpp"
+#include "chrome_buttons.hpp"
 #include "query_safety_controller.hpp"
 #include "query_messages.hpp"
 #include <QHash>
@@ -61,6 +62,8 @@ signals:
     void operationFinished();
     void statusChanged(const QString &);
     void errorOccurred(const QString &title, const QString &detail);
+    void queryErrorOccurred(const QString &title, const QString &detail,
+                            const QVector<quesail::ui::DatabaseErrorJumpTarget> &targets);
     void serverInfoReceived(const QString &profileId, const QString &version,
                             quesail::DatabaseVersion);
     void catalogChanged(const QString &profileId);

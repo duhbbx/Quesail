@@ -131,7 +131,6 @@ struct ApplicationSettings {
     bool completionAcceptOnEnter = true;
     bool sqlStaticLintEnabled = true;
     bool sqlInlayHintsEnabled = true;
-    bool showSqlBreadcrumbs = true;
     QStringList sqlLintDisabledRules;
     QString sqlLintRuleConfigJson;
     bool uppercaseKeywordsOnSpace = false;

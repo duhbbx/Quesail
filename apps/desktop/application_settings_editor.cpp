@@ -453,10 +453,6 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   sqlInlayHints->setObjectName("settingsSqlInlayHints");
   sqlInlayHints->setChecked(settings.sqlInlayHintsEnabled);
   editor->addRow(sqlInlayHints, "在行尾以轻量标签显示可展开的列清单或 INSERT 参数位置提示。");
-  auto *showSqlBreadcrumbs = new PreferenceSwitch("在编辑器底部显示 SQL 语法面包屑");
-  showSqlBreadcrumbs->setObjectName("settingsShowSqlBreadcrumbs");
-  showSqlBreadcrumbs->setChecked(settings.showSqlBreadcrumbs);
-  editor->addRow(showSqlBreadcrumbs, "在编辑器底部固定栏显示当前光标所在的语法节点路径并支持点击定位。");
   auto *sqlLintDisabledRules = new quesail::ui::TextInput;
   sqlLintDisabledRules->setObjectName("settingsSqlLintDisabledRules");
   sqlLintDisabledRules->setPlaceholderText("例如 lint.select_star, lint.missing_where");
@@ -1194,7 +1190,6 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.hoverDdlPreview = hoverDdlPreview->isChecked();
       settings.sqlStaticLintEnabled = sqlStaticLint->isChecked();
       settings.sqlInlayHintsEnabled = sqlInlayHints->isChecked();
-      settings.showSqlBreadcrumbs = showSqlBreadcrumbs->isChecked();
       {
         QStringList rules;
         for (const QString &part : sqlLintDisabledRules->text().split(QLatin1Char(','), Qt::SkipEmptyParts)) {

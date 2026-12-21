@@ -1174,25 +1174,24 @@ void MainWindow::setupMenus() {
         return widget ? widget->findChild<SqlEditor *>() : nullptr;
     };
     auto *find = addIconAction(*edit, Icon::Search, "查找", this, [searchEditor] {
-        if (auto *editor = searchEditor())
-            editor->showFind();
+        if (auto *msgs = focusedQueryMessages()) { msgs->showFind(); return; }
+        if (auto *editor = searchEditor()) editor->showFind();
     });
     find->setObjectName("menuFindSql");
     find->setShortcut(QKeySequence::Find);
     auto *replace = addIconAction(*edit, Icon::Compare, "替换", this, [searchEditor] {
-        if (auto *editor = searchEditor())
-            editor->showFind(true);
+        if (auto *editor = searchEditor()) editor->showFind(true);
     });
     replace->setObjectName("menuReplaceSql");
     replace->setShortcut(QKeySequence::Replace);
     auto *next = addIconAction(*edit, Icon::Next, "查找下一个", this, [searchEditor] {
-        if (auto *editor = searchEditor())
-            editor->findNext();
+        if (auto *msgs = focusedQueryMessages()) { msgs->findNext(); return; }
+        if (auto *editor = searchEditor()) editor->findNext();
     });
     next->setShortcut(QKeySequence::FindNext);
     auto *previous = addIconAction(*edit, Icon::Previous, "查找上一个", this, [searchEditor] {
-        if (auto *editor = searchEditor())
-            editor->findNext(true);
+        if (auto *msgs = focusedQueryMessages()) { msgs->findNext(true); return; }
+        if (auto *editor = searchEditor()) editor->findNext(true);
     });
     previous->setShortcut(QKeySequence::FindPrevious);
     auto searchActions = [searchEditor, find, replace, next, previous] {

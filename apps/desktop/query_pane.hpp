@@ -742,7 +742,7 @@ public:
         formatDdlButton_->setCheckable(true);
         tools->addWidget(formatDdlButton_);
         formatDdlButton_->setVisible(definition);
-        exportButton=button("导出","exportCsv", quesail::ui::QuickActionIcon::Export);tools->addWidget(exportButton);layout->addWidget(toolbar);
+        exportButton=button("导出","exportCsv", quesail::ui::QuickActionIcon::Export); if(!query) tools->addWidget(exportButton); else { exportButton->setParent(toolbar); exportButton->hide(); } layout->addWidget(toolbar);
         auto* transactionTools=new QWidget;transactionTools_=transactionTools;transactionTools->setObjectName("queryTransactionToolbar");transactionTools->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);auto* transactionLayout=new QHBoxLayout(transactionTools);quesail::ui::compactToolbarRow(transactionLayout,3,4);autoCommit=new quesail::ui::CheckBox("自动提交");autoCommit->setObjectName("queryAutoCommit");autoCommit->setChecked(true);transactionLayout->addWidget(autoCommit);transactionLayout->addSpacing(3);beginTransaction=button("开始事务","beginTransaction", quesail::ui::QuickActionIcon::Events);commitTransaction=button("提交","commitTransaction",Icon::Check);rollbackTransaction=button("回滚","rollbackTransaction", quesail::ui::QuickActionIcon::Undo);transactionLayout->addWidget(beginTransaction);transactionLayout->addWidget(commitTransaction);transactionLayout->addWidget(rollbackTransaction);transactionLayout->addSpacing(8);continueOnError=new quesail::ui::CheckBox("出错继续");continueOnError->setObjectName("queryContinueOnError");continueOnError->setToolTip("执行多条 SQL 时，某条语句出错后继续执行后续语句（默认出错停止）");transactionLayout->addWidget(continueOnError);transactionStatus=new QLabel("无活动事务");transactionStatus->setObjectName("queryTransactionStatus");transactionLayout->addStretch();transactionLayout->addWidget(transactionStatus);layout->addWidget(transactionTools);transactionTools->setVisible(kind==quesail::WorkspaceTabKind::Query);
         scriptPolicy_ = new QLabel;
         scriptPolicy_->setObjectName("sqlScriptPolicy");
@@ -752,8 +752,8 @@ public:
         scriptPolicy_->setStyleSheet("QLabel#sqlScriptPolicy { background: palette(alternate-base); color: palette(text); }");
         scriptPolicy_->hide();
         layout->addWidget(scriptPolicy_);
-        auto* split = new QSplitter(Qt::Vertical);resultSplitter=split;split->setObjectName("queryResultSplitter");split->setChildrenCollapsible(false);split->setHandleWidth(1);
-        editor = new SqlEditor; editor->setSqlToolsEnabled(kind==quesail::WorkspaceTabKind::Query,kind==quesail::WorkspaceTabKind::Query); editor->setMinimumHeight(140); editorArea_ = new SqlEditorArea(editor, outlineToggle, false); split->addWidget(editorArea_);connect(editor,&QPlainTextEdit::textChanged,this,[this]{if(scriptReady())emit documentChanged();});connect(editor,&QPlainTextEdit::modificationChanged,this,[this]{if(scriptReady())emit documentChanged();});
+        auto* split = new QSplitter(Qt::Vertical);resultSplitter=split;split->setObjectName("queryResultSplitter");split->setChildrenCollapsible(true);split->setHandleWidth(1);
+        editor = new SqlEditor; editor->setSqlToolsEnabled(kind==quesail::WorkspaceTabKind::Query,kind==quesail::WorkspaceTabKind::Query); editor->setMinimumHeight(0); editorArea_ = new SqlEditorArea(editor, outlineToggle, false); editorArea_->setMinimumHeight(0); editorArea_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored); split->addWidget(editorArea_);connect(editor,&QPlainTextEdit::textChanged,this,[this]{if(scriptReady())emit documentChanged();});connect(editor,&QPlainTextEdit::modificationChanged,this,[this]{if(scriptReady())emit documentChanged();});
         auto* checkStatus=new QLabel(quesail::trText(QStringLiteral("等待检查…")));checkStatus_=checkStatus;checkStatus->setObjectName("sqlCheckStatus");
         checkStatus->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
         checkStatus->setMinimumWidth(0);
@@ -762,7 +762,7 @@ public:
         viewToolbar->complete({openScript,saveScript,saveToLibrary,format,searchCommands_,searchWorkbench_,mongoWorkbench_,mqWorkbench_,graphWorkbench_,olapTsWorkbench_,conversion,optimize,parseAst,findSql,outlineToggle,explain,resultsBelow,resultsBeside,focusEditor},checkStatus);
         editorArea_->setVisible(kind==quesail::WorkspaceTabKind::Query);editor->setReadOnly(kind!=quesail::WorkspaceTabKind::Query);
         auto* results = new QWidget;resultArea=results;results->setObjectName("queryResultArea");auto* resultLayout = new QVBoxLayout(results); resultLayout->setContentsMargins(0, 0, 0, 0); resultLayout->setSpacing(0);
-        resultTabs = new QTabWidget; resultTabs->setObjectName("resultTabs");
+        resultTabs = new QTabWidget; resultTabs->setObjectName("resultTabs"); resultTabs->setMinimumHeight(0); resultTabs->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
         if (auto* bar = resultTabs->tabBar()) {
             bar->setExpanding(false);
             bar->setUsesScrollButtons(true);
@@ -806,7 +806,7 @@ public:
         }
         resultLayout->addWidget(resultTabs, 1);
 
-        results->setMinimumHeight(180); split->addWidget(results); split->setSizes({360, 350}); layout->addWidget(split,1);
+        results->setMinimumHeight(0); results->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored); split->addWidget(results); split->setSizes({360, 350}); layout->addWidget(split,1);
         connectControls();
         {
             QHash<QString, quesail::DatabaseKind> driverById;

@@ -16,6 +16,7 @@
 #include <QRunnable>
 #include <QScopeGuard>
 #include <QTabWidget>
+#include <QTextBlock>
 #include <QUuid>
 #include <algorithm>
 #include <utility>
@@ -631,8 +632,70 @@ void QuerySessionController::complete(const quesail::QueryOutcome &outcome) {
         }
     }
     emit activityChanged();
-    if (!inlineError && !request.authorization && !outcome.analyzedOnly && !result.error.isEmpty() && !result.cancelled)
-        emit errorOccurred("SQL 执行失败", result.error);
+    if (!inlineError && !request.authorization && !outcome.analyzedOnly && !result.error.isEmpty() && !result.cancelled) {
+        QVector<quesail::ui::DatabaseErrorJumpTarget> targets;
+        if (request.pane && request.source.document && request.pane->editor &&
+            request.pane->editor->document() == request.source.document) {
+            auto addTraceTarget = [&](const quesail::QueryStatementTrace &trace) {
+                const int docStart = request.source.start + trace.begin;
+                const int docEnd = request.source.start + trace.end;
+                if (docStart < 0 || docEnd <= docStart || docStart >= request.source.document->characterCount())
+                    return;
+                quesail::ui::DatabaseErrorJumpTarget target;
+                target.statementNumber = trace.index + 1;
+                const auto block = request.source.document->findBlock(docStart);
+                if (block.isValid())
+                    target.lineNumber = block.blockNumber() + 1;
+                QPointer<QuerySessionController> self(this);
+                QPointer<QueryPane> pane(request.pane);
+                QPointer<QTabWidget> tabs(&tabs_);
+                const QueryMessageSource source = request.source;
+                const int begin = trace.begin;
+                const int end = trace.end;
+                target.jump = [self, pane, tabs, source, begin, end] {
+                    if (!pane || !pane->editor || !source.document)
+                        return;
+                    if (tabs && tabs->indexOf(pane) >= 0)
+                        tabs->setCurrentWidget(pane);
+                    auto *doc = pane->editor->document();
+                    const int start = source.start + begin;
+                    const int finish = source.start + end;
+                    if (source.document != doc || source.revision != doc->revision() ||
+                        start < 0 || finish <= start || start >= doc->characterCount()) {
+                        if (self)
+                            emit self->statusChanged(quesail::trText(
+                                QStringLiteral("SQL 编辑器内容已变化，请重新执行或在编辑器中查找该语句。")));
+                        return;
+                    }
+                    pane->editor->centerRangeInViewport(start, qMin(finish, doc->characterCount() - 1), true);
+                    pane->editor->setFocus();
+                    if (auto *win = pane->window()) {
+                        win->raise();
+                        win->activateWindow();
+                    }
+                };
+                targets.append(std::move(target));
+            };
+            for (const auto &trace : outcome.statementTrace) {
+                if (trace.index >= 0 && trace.index < outcome.results.size()) {
+                    const auto &part = outcome.results.at(trace.index);
+                    if (!part.error.isEmpty() && !part.cancelled)
+                        addTraceTarget(trace);
+                }
+            }
+            if (targets.isEmpty() && outcome.failedStatement >= 0) {
+                for (const auto &trace : outcome.statementTrace) {
+                    if (trace.index == outcome.failedStatement) {
+                        addTraceTarget(trace);
+                        break;
+                    }
+                }
+            }
+            if (targets.isEmpty() && outcome.statementTrace.size() == 1)
+                addTraceTarget(outcome.statementTrace.first());
+        }
+        emit queryErrorOccurred("SQL 执行失败", result.error, targets);
+    }
     emit operationFinished();
 }
 

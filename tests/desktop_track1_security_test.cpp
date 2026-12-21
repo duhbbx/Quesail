@@ -80,8 +80,33 @@ private slots:
         StructuredCodeEdit edit;
         QVERIFY(qobject_cast<JsonCodeEdit *>(&edit) != nullptr);
         QVERIFY(!edit.jsonFeaturesEnabled());
-        edit.setPlainText(QStringLiteral("-> Nested loop left join  (cost=1.95 rows=0)"));
-        QVERIFY(edit.document()->findBlockByNumber(0).layout()->formats().isEmpty());
+        const QString explainAnalyze = QStringLiteral(
+            "-> Nested loop left join  (cost=1.95 rows=0) (actual time=0.00846..0.00846 rows=0 loops=1)\n"
+            "    -> Filter: ((case when (coalesce(o.total_pay,0) > 100000) then 'DIAMOND' end) = 'DIAMOND')  (cost=0.95 rows=1)\n"
+            "        -> Table scan on c  (cost=0.35 rows=1) (actual time=0.00483..0.00483 rows=0 loops=1)\n"
+            "    -> Materialize CTE order_agg  (cost=1.3..1.3 rows=1) (never executed)\n"
+            "        -> Group aggregate: count(0), sum(ec_order.pay_amount)  (cost=1.2 rows=1) (never executed)\n"
+            "            -> Sort: o.customer_id  (never executed)");
+        QVERIFY(!looksLikeJsonText(explainAnalyze));
+        QVERIFY(!looksLikeXmlText(explainAnalyze));
+        QVERIFY(!looksLikeTomlText(explainAnalyze));
+        QVERIFY(!looksLikeYamlText(explainAnalyze));
+        QCOMPARE(detectStructuredCodeFormat(explainAnalyze), StructuredCodeFormat::Plain);
+        edit.setPlainText(explainAnalyze);
+        for (QTextBlock b = edit.document()->begin(); b.isValid(); b = b.next())
+            QVERIFY(b.layout()->formats().isEmpty());
+        edit.setFormat(StructuredCodeFormat::Json);
+        edit.setFormat(StructuredCodeFormat::Plain);
+        edit.refreshStructuredTheme();
+        for (QTextBlock b = edit.document()->begin(); b.isValid(); b = b.next())
+            QVERIFY(b.layout()->formats().isEmpty());
+
+        const QString pgExplain = QStringLiteral(
+            "Seq Scan on users\n"
+            "  Filter: (status = 'active')\n"
+            "  Output: id, name");
+        QVERIFY(!looksLikeYamlText(pgExplain));
+        QCOMPARE(detectStructuredCodeFormat(pgExplain), StructuredCodeFormat::Plain);
         edit.resize(600, 400);
         edit.show();
 

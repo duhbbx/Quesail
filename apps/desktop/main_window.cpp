@@ -386,6 +386,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     });
     connect(querySessions_, &QuerySessionController::statusChanged, status_, &QLabel::setText);
     connect(querySessions_, &QuerySessionController::errorOccurred, this, &MainWindow::showError);
+    connect(querySessions_, &QuerySessionController::queryErrorOccurred, this, &MainWindow::showErrorWithJumps);
     connect(querySessions_, &QuerySessionController::serverInfoReceived, this, &MainWindow::updateServerInfo);
     connect(querySessions_, &QuerySessionController::catalogChanged, navigation_,
             &NavigationPane::queueRefresh);
@@ -1552,14 +1553,7 @@ bool MainWindow::promptPassword(quesail::ConnectionProfile &profile) {
     return connectionController_->promptPassword(profile);
 }
 void MainWindow::showError(const QString &title, const QString &detail) {
-    auto *box = dynamic_cast<quesail::ui::DatabaseErrorDialog *>(
-        findChild<QDialog *>("databaseErrorDialog"));
-    if (!box)
-        box = new quesail::ui::DatabaseErrorDialog(this);
-    box->setError(title, detail);
-    box->show();
-    box->raise();
-    box->activateWindow();
+    showErrorWithJumps(title, detail, {});
 }
 
 void MainWindow::syncConnections() {
@@ -2505,6 +2499,14 @@ void MainWindow::editFocused(int operation) {
                 } catch (const std::exception &e) {
                     showError("复制失败", QString::fromUtf8(e.what()));
                 }
+            return;
+        }
+        if (auto *problems = qobject_cast<SqlProblemsPane *>(target)) {
+            if (operation == 3) problems->copySelectedDiagnostics();
+            return;
+        }
+        if (auto *msgs = qobject_cast<QueryMessages *>(target)) {
+            if (operation == 3) msgs->copySelectedMessages();
             return;
         }
     }

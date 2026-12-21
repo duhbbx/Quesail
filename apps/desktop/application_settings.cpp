@@ -301,7 +301,6 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     s.completionAcceptOnEnter = flag("completionAcceptOnEnter", true);
     s.sqlStaticLintEnabled = flag("sqlStaticLintEnabled", true);
     s.sqlInlayHintsEnabled = flag("sqlInlayHintsEnabled", true);
-    s.showSqlBreadcrumbs = flag("showSqlBreadcrumbs", true);
     {
         s.sqlLintDisabledRules.clear();
         const auto arrVal = root.value("sqlLintDisabledRules");
@@ -642,7 +641,6 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"completionAcceptOnEnter", s.completionAcceptOnEnter},
                      {"sqlStaticLintEnabled", s.sqlStaticLintEnabled},
                      {"sqlInlayHintsEnabled", s.sqlInlayHintsEnabled},
-                     {"showSqlBreadcrumbs", s.showSqlBreadcrumbs},
                      {"sqlLintDisabledRules", QJsonArray::fromStringList(s.sqlLintDisabledRules)},
                      {"sqlLintRuleConfigJson", s.sqlLintRuleConfigJson},
                      {"uppercaseKeywordsOnSpace", s.uppercaseKeywordsOnSpace},
@@ -899,7 +897,6 @@ QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
     obj.insert(QStringLiteral("appLockIdleMinutes"), settings.appLockIdleMinutes);
     obj.insert(QStringLiteral("sqlStaticLintEnabled"), settings.sqlStaticLintEnabled);
     obj.insert(QStringLiteral("sqlInlayHintsEnabled"), settings.sqlInlayHintsEnabled);
-    obj.insert(QStringLiteral("showSqlBreadcrumbs"), settings.showSqlBreadcrumbs);
     obj.insert(QStringLiteral("sqlLintDisabledRules"), QJsonArray::fromStringList(settings.sqlLintDisabledRules));
     return QJsonDocument(obj).toJson(QJsonDocument::Indented);
 }
@@ -1212,8 +1209,6 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
         target.sqlStaticLintEnabled = obj.value(QStringLiteral("sqlStaticLintEnabled")).toBool(target.sqlStaticLintEnabled);
     if (obj.contains(QStringLiteral("sqlInlayHintsEnabled")))
         target.sqlInlayHintsEnabled = obj.value(QStringLiteral("sqlInlayHintsEnabled")).toBool(target.sqlInlayHintsEnabled);
-    if (obj.contains(QStringLiteral("showSqlBreadcrumbs")))
-        target.showSqlBreadcrumbs = obj.value(QStringLiteral("showSqlBreadcrumbs")).toBool(target.showSqlBreadcrumbs);
     if (obj.contains(QStringLiteral("sqlLintDisabledRules"))) {
         QStringList rules;
         const auto rv = obj.value(QStringLiteral("sqlLintDisabledRules"));

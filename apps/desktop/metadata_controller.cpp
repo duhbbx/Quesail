@@ -1,10 +1,13 @@
 #include "metadata_controller.hpp"
-#include <QFileInfo>
+#include "quesail/database_sql.hpp"
 #include "quesail/query_service.hpp"
+#include "quesail/sql.hpp"
 #include "query_pane.hpp"
 #include "query_snippet_controller.hpp"
 #include "source_pane.hpp"
 #include "table_pane.hpp"
+#include <QFileInfo>
+#include <QSet>
 #include <QTabWidget>
 #include <QUuid>
 #include <algorithm>
@@ -331,7 +334,7 @@ void MetadataController::complete(const QString &requestId, const quesail::Metad
     snapshotOrder_.removeAll(request.key);
     snapshotOrder_ << request.key;
   }
-  if (!request.refresh) {
+  if (!request.refresh || (result.snapshot && result.snapshot->usable())) {
     scheduleRefresh();
   } else if (!result.error.isEmpty() || result.cancelled || !result.snapshot) {
     entry.failures = std::min(5, entry.failures + 1);
@@ -362,11 +365,34 @@ void MetadataController::invalidate(const QString &id, const QString &database) 
 }
 
 void MetadataController::evictSnapshots() {
+  constexpr int kMaxSnapshots = 32;
+  constexpr qint64 kMaxBytes = 64 * 1024 * 1024;
+  QSet<QString> pinned;
+  for (int i = 0; i < tabs_.count(); ++i) {
+    if (auto *pane = dynamic_cast<WorkspacePane *>(tabs_.widget(i))) {
+      const auto ctx = contextFor(*pane);
+      if (!ctx.profile) continue;
+      pinned.insert(ctx.key);
+      if (quesail::isMySqlFamily(ctx.profile->driver))
+        pinned.insert(quesail::metadataKey(*ctx.profile, QStringLiteral("information_schema"), {}));
+    }
+  }
   qint64 bytes = 0;
   for (const auto &key : snapshotOrder_)
     bytes += snapshotBytes(*snapshot(key));
-  while (snapshotOrder_.size() > 4 || bytes > 32 * 1024 * 1024) {
-    const auto key = snapshotOrder_.takeFirst();
+  while (snapshotOrder_.size() > kMaxSnapshots || bytes > kMaxBytes) {
+    int victim = -1;
+    for (int i = 0; i < snapshotOrder_.size(); ++i) {
+      if (!pinned.contains(snapshotOrder_.at(i))) {
+        victim = i;
+        break;
+      }
+    }
+    if (victim < 0) {
+      if (bytes <= kMaxBytes) break;
+      victim = 0;
+    }
+    const auto key = snapshotOrder_.takeAt(victim);
     const auto entry = cache_.take(key);
     bytes -= snapshotBytes(*entry.snapshot);
     publish(key, entry.profileId);
@@ -414,6 +440,141 @@ void MetadataController::scheduleRefresh() {
     refreshDelay_.start();
 }
 
+QStringList MetadataController::referencedDatabasesForSql(
+    const QString &sql, quesail::DatabaseKind driver,
+    const quesail::MetadataSnapshot &primarySnapshot) {
+  if (!supportsRelatedDatabaseMetadata(driver) || sql.isEmpty() || sql.size() > 256 * 1024)
+    return {};
+  const bool mysql = quesail::isMySqlFamily(driver);
+  const bool foldUserDb = !mysql || !primarySnapshot.caseSensitive;
+  QStringList known;
+  QSet<QString> knownFolded, knownExact;
+  auto addKnown = [&](const QString &name) {
+    if (name.isEmpty()) return;
+    if (!knownExact.contains(name)) { knownExact.insert(name); known.push_back(name); }
+    knownFolded.insert(name.toLower());
+  };
+  for (const auto &obj : primarySnapshot.objects)
+    if (obj.kind == QLatin1String("database")) addKnown(obj.name);
+  if (mysql) addKnown(QStringLiteral("information_schema"));
+
+  const auto matchKnown = [&](const QString &raw) -> QString {
+    if (raw.isEmpty()) return {};
+    const auto lower = raw.toLower();
+    if (mysql && lower == QLatin1String("information_schema")) {
+      for (const auto &name : known)
+        if (name.compare(raw, Qt::CaseInsensitive) == 0) return name;
+      return QStringLiteral("information_schema");
+    }
+    if (foldUserDb) {
+      if (!knownFolded.contains(lower)) return {};
+      for (const auto &name : known)
+        if (name.compare(raw, Qt::CaseInsensitive) == 0) return name;
+      return {};
+    }
+    return knownExact.contains(raw) ? raw : QString{};
+  };
+
+  const auto unquote = [](const QByteArray &token) -> QString {
+    QString text = QString::fromUtf8(token).trimmed();
+    if (text.size() >= 2 &&
+        ((text.front() == QLatin1Char('`') && text.back() == QLatin1Char('`')) ||
+         (text.front() == QLatin1Char('"') && text.back() == QLatin1Char('"')) ||
+         (text.front() == QLatin1Char('[') && text.back() == QLatin1Char(']')))) {
+      text = text.mid(1, text.size() - 2);
+      text.replace(QStringLiteral("``"), QStringLiteral("`"));
+      text.replace(QStringLiteral("\"\""), QStringLiteral("\""));
+      text.replace(QStringLiteral("]]"), QStringLiteral("]"));
+    }
+    return text;
+  };
+
+  const auto utf8 = sql.toUtf8();
+  const auto lexed = quesail::sql::lex(
+      std::string_view(utf8.constData(), static_cast<std::size_t>(utf8.size())),
+      quesail::scriptDialect(driver));
+  struct Tok { quesail::sql::TokenKind kind; QByteArray text; };
+  QVector<Tok> toks;
+  toks.reserve(int(lexed.tokens.size()));
+  for (const auto &t : lexed.tokens) {
+    if (t.kind == quesail::sql::TokenKind::Comment)
+      continue;
+    toks.push_back({t.kind, QByteArray(utf8.constData() + int(t.begin), int(t.end - t.begin))});
+  }
+
+  auto isName = [](quesail::sql::TokenKind k) {
+    return k == quesail::sql::TokenKind::Word || k == quesail::sql::TokenKind::Identifier;
+  };
+  auto isDot = [](const Tok &t) {
+    return t.kind == quesail::sql::TokenKind::Symbol && t.text == ".";
+  };
+  auto sameAsPrimary = [&](const QString &db) {
+    if (mysql && db.compare(QLatin1String("information_schema"), Qt::CaseInsensitive) == 0 &&
+        primarySnapshot.database.compare(QLatin1String("information_schema"), Qt::CaseInsensitive) == 0)
+      return true;
+    return foldUserDb ? db.compare(primarySnapshot.database, Qt::CaseInsensitive) == 0
+                      : db == primarySnapshot.database;
+  };
+
+  QStringList result;
+  QSet<QString> seen;
+  auto pushCandidate = [&](const QByteArray &rawBytes) {
+    if (result.size() >= 4) return;
+    const QString matched = matchKnown(unquote(rawBytes));
+    if (matched.isEmpty() || sameAsPrimary(matched)) return;
+    const QString dedupKey = foldUserDb ? matched.toLower() : matched;
+    if (!seen.contains(dedupKey)) { seen.insert(dedupKey); result.push_back(matched); }
+  };
+
+  for (int i = 0; i < toks.size() && result.size() < 4; ++i) {
+    if (isName(toks[i].kind) && i + 1 < toks.size() && isDot(toks[i + 1]) &&
+        (i == 0 || !isDot(toks[i - 1]))) {
+      pushCandidate(toks[i].text);
+    } else if (toks[i].kind == quesail::sql::TokenKind::Word &&
+               toks[i].text.compare("USE", Qt::CaseInsensitive) == 0 &&
+               i + 1 < toks.size() && isName(toks[i + 1].kind)) {
+      pushCandidate(toks[i + 1].text);
+    }
+  }
+  return result;
+}
+
+void MetadataController::ensureRelatedSnapshots(
+    const Context &context, const quesail::MetadataSnapshot &primary) {
+  if (!context.profile || !supportsRelatedDatabaseMetadata(context.profile->driver) || service_.busy())
+    return;
+  QStringList candidates;
+  if (quesail::isMySqlFamily(context.profile->driver) &&
+      context.database.compare(QStringLiteral("information_schema"), Qt::CaseInsensitive) != 0)
+    candidates.push_back(QStringLiteral("information_schema"));
+  if (!context.editors.isEmpty() && context.editors.first()) {
+    for (const auto &db : referencedDatabasesForSql(
+             context.editors.first()->toPlainText(), context.profile->driver, primary)) {
+      const bool dup = std::any_of(candidates.cbegin(), candidates.cend(), [&](const auto &existing) {
+        return existing.compare(db, Qt::CaseInsensitive) == 0;
+      });
+      if (!dup) candidates.push_back(db);
+    }
+  }
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  for (const auto &db : candidates) {
+    if (transactionOpen(context.profile->id, db)) continue;
+    Context refCtx;
+    refCtx.profile = context.profile;
+    refCtx.database = db;
+    refCtx.key = quesail::metadataKey(*context.profile, db, {});
+    const auto refEntry = cache_.constFind(refCtx.key);
+    if (refEntry == cache_.cend()) {
+      request(refCtx, false);
+      return;
+    }
+    if (refEntry->retryAt <= now && !(refEntry->snapshot && refEntry->snapshot->usable(now))) {
+      request(refCtx, true);
+      return;
+    }
+  }
+}
+
 void MetadataController::refreshCurrent() {
   auto *pane = currentPane();
   if (!autoRefresh_ || !pane || pane->property("closingWorkspace").toBool())
@@ -437,6 +598,7 @@ void MetadataController::refreshCurrent() {
       updateEditorSnapshots(context);
       for (auto *editor : context.editors)
         editor->setMetadataSyncState({});
+      ensureRelatedSnapshots(context, *entry->snapshot);
       return;
     }
   }
