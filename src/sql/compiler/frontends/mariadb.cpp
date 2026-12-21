@@ -11,6 +11,11 @@ MariaDBParser::MariaDBParser(Compilation &c) : MySQLParser(c) {
     return kind == ObjectKind::Table || kind == ObjectKind::View || kind == ObjectKind::Sequence ||
            kind == ObjectKind::Database || kind == ObjectKind::Schema || kind == ObjectKind::Index;
   };
+  hooks_.expr.contextualIdentifier = +[](const Parser &p, std::string_view word) -> bool {
+    const auto &m = static_cast<const MariaDBParser &>(p);
+    return m.MySQLParser::contextualIdentifier(word) ||
+           (asciiUpper(word) == "ROW" && !m.at("(", 1));
+  };
 }
 std::optional<Statement> MariaDBParser::dialectStatement() {
   const bool mariadbExplainExt =
@@ -21,19 +26,28 @@ std::optional<Statement> MariaDBParser::dialectStatement() {
        (at("USER", 1) || at("ROLE", 1) || at("SERVER", 1) || at("EVENT", 1) ||
         (at("LOGFILE", 1) && at("GROUP", 2)) ||
         (at("CREATE") && at("OR", 1) && at("REPLACE", 2) && (at("USER", 3) || at("ROLE", 3) || at("SERVER", 3) || at("EVENT", 3)))));
-  if (at("ALTER") && at("IGNORE", 1) && at("TABLE", 2))
+  if (at("ALTER") && ((at("IGNORE", 1) && at("TABLE", 2)) ||
+                      (at("ONLINE", 1) && (at("TABLE", 2) || (at("IGNORE", 2) && at("TABLE", 3))))))
     return DialectAstParser::parseAdminDdl(*this);
   if (at("CREATE")) {
     std::size_t off = (at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
     if (at("TEMPORARY", off)) ++off;
     if (at("TABLE", off)) {
+      std::size_t tblEnd = off + 1;
+      if (at("IF", tblEnd) && at("NOT", tblEnd + 1) && at("EXISTS", tblEnd + 2)) tblEnd += 3;
+      if (cursor_ + tblEnd < tokens_.size()) ++tblEnd;
+      while (cursor_ + tblEnd + 1 < tokens_.size() && at(".", tblEnd)) tblEnd += 2;
+      if (cursor_ + tblEnd < tokens_.size() && at("VALUES", tblEnd))
+        return DialectAstParser::parseAdminDdl(*this);
       int pDepth = 0;
       bool sawCols = false;
       for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
         if (at("(", i)) { ++pDepth; sawCols = true; }
         else if (at(")", i) && pDepth > 0) --pDepth;
-        else if (sawCols && pDepth == 0 && (at("TRANSACTIONAL", i) || at("PAGE_CHECKSUM", i) ||
-                 (at("WITH", i) && at("SYSTEM", i + 1) && at("VERSIONING", i + 2))))
+        else if ((sawCols && pDepth == 0 && (at("TRANSACTIONAL", i) || at("PAGE_CHECKSUM", i) ||
+                  (at("WITH", i) && at("SYSTEM", i + 1) && at("VERSIONING", i + 2)))) ||
+                 (sawCols && pDepth == 1 && ((at("PERIOD", i) && at("FOR", i + 1)) ||
+                                             (at("VECTOR", i) && at("INDEX", i + 1)))))
           return DialectAstParser::parseAdminDdl(*this);
       }
     }
@@ -76,6 +90,12 @@ std::optional<Statement> MariaDBParser::dialectStatement() {
       if (!loadableUdf) return DialectAstParser::parseRoutineBlock(*this, false);
     }
   }
+  if (at("SET") && (at("ROLE", 1) || (at("DEFAULT", 1) && at("ROLE", 2))))
+    return DialectAstParser::parseSession(*this);
+  if (at("RESET") && (at("SLAVE", 1) || at("REPLICA", 1) || at("MASTER", 1) || at("QUERY", 1)))
+    return DialectAstParser::parseMaintenance(*this);
+  if (at("LOAD") && (at("DATA", 1) || at("XML", 1)))
+    return DialectAstParser::parseDataTransfer(*this);
   if (at("SET") && at("STATEMENT", 1)) return DialectAstParser::parseSession(*this);
   if (at("SET") && (at("TRANSACTION", 1) ||
                     ((at("GLOBAL", 1) || at("SESSION", 1)) && at("TRANSACTION", 2))))
@@ -90,6 +110,14 @@ std::optional<Statement> MariaDBParser::dialectStatement() {
   if (at("GRANT") || at("REVOKE")) return DialectAstParser::parseGrantRevoke(*this);
   if (mariadbExplainExt) return DialectAstParser::parseDialectExplain(*this);
   if (mariadbUserRole) return DialectAstParser::parseAdminDdl(*this);
+  if (eat("USE")) {
+    Statement statement;
+    statement.kind = StatementKind::UseSchema;
+    const auto database = referencedName(NameCompletionKind::Database);
+    if (database.size() != 1) fail("MariaDB USE requires one database name");
+    statement.useSchema = database.front();
+    return statement;
+  }
   return MySQLParser::dialectStatement();
 }
 Parser::DmlGrammar MariaDBParser::dmlGrammar() const {

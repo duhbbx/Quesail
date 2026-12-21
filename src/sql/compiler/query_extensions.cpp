@@ -1041,7 +1041,8 @@ bool Parser::queryAhead(std::size_t ahead) const {
          valuesQueryAhead(ahead);
 }
 bool Parser::mysqlParenthesizedScalarQueryAhead() {
-  if (!syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isNativeMySql ||
+  const auto traits = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+  if (!(traits.isNativeMySql || traits.isMariaDb) ||
       !at("(") || !queryAhead(1))
     return false;
   if (mysqlClosingParens_.empty()) mysqlClosingParens_.resize(tokens_.size());

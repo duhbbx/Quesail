@@ -103,6 +103,11 @@ bool MySQLParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &)
     if (current().kind == TokenKind::Word) take();
     return true;
   }
+  if (eat("ENGINE_ATTRIBUTE") || eat("SECONDARY_ENGINE_ATTRIBUTE")) {
+    eat("=");
+    if (current().kind == TokenKind::String) take();
+    return true;
+  }
   if (eat("CHARSET") || (eat("CHARACTER") && eat("SET")) || (at("CHAR") && at("SET", 1) && (take(), take(), true))) {
     if (current().kind == TokenKind::Word || current().kind == TokenKind::Identifier ||
         current().kind == TokenKind::String)
@@ -204,6 +209,13 @@ ExprId MySQLParser::specializedValue() {
       const auto operand = expression(precedence("UNARY"));
       return node({ExprKind::Unary, {tok.range.begin, previous().range.end}, "BINARY", {}, {operand}});
     }
+    if (at("{") && (at("FN", 1) || at("D", 1) || at("T", 1) || at("TS", 1))) {
+      (void)take(); // {
+      (void)take(); // FN / D / T / TS
+      const auto inner = expression();
+      expect("}");
+      return inner;
+    }
   }
   return Parser::specializedValue();
 }
@@ -243,9 +255,16 @@ std::optional<Statement> MySQLParser::extendedMySqlStatement() {
           ((w == "DATA" || w == "INDEX") && at("DIRECTORY", off + 1)))
         return DialectAstParser::parseAdminDdl(*this);
       bool hasForce = false, hasPartition = false, hasTrailingTableOpt = false;
+      bool hasStorage = false, hasDistinctOptAfterComment = false;
       for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
         if (at("FORCE", i)) hasForce = true;
         if (at("PARTITION", i) || at("PARTITIONS", i) || at("PARTITIONING", i)) hasPartition = true;
+        if (at("STORAGE", i)) hasStorage = true;
+        const auto wu = asciiUpper(tokens_[cursor_ + i].value);
+        if (w == "COMMENT" && (wu == "AUTO_INCREMENT" || wu == "COMPRESSION" || wu == "ENGINE" ||
+            wu == "ROW_FORMAT" || wu == "ENCRYPTION" || wu == "KEY_BLOCK_SIZE" ||
+            wu == "PACK_KEYS" || wu == "CHECKSUM"))
+          hasDistinctOptAfterComment = true;
         if (at(",", i) && cursor_ + i + 1 < tokens_.size()) {
           const auto wn = asciiUpper(tokens_[cursor_ + i + 1].value);
           if (wn == "ENGINE" || wn == "ROW_FORMAT" || wn == "AUTO_INCREMENT" ||
@@ -254,22 +273,27 @@ std::optional<Statement> MySQLParser::extendedMySqlStatement() {
             hasTrailingTableOpt = true;
         }
       }
-      if (!hasForce && !hasPartition && hasTrailingTableOpt)
+      if (!hasForce && !hasPartition &&
+          (hasTrailingTableOpt || (w == "TABLESPACE" && hasStorage) ||
+           (w == "COMMENT" && hasDistinctOptAfterComment)))
         return DialectAstParser::parseAdminDdl(*this);
     }
   }
+  if (at("RESET") && at("PERSIST", 1)) return DialectAstParser::parseSession(*this);
   if (at("KILL") || at("ANALYZE") || at("OPTIMIZE") || (at("FLUSH") && !mySqlReplicationAhead()) ||
       ((at("CHECK") || at("REPAIR")) && (at("TABLE", 1) || at("NO_WRITE_TO_BINLOG", 1) || at("LOCAL", 1))))
     return DialectAstParser::parseMaintenance(*this);
   if ((at("DESCRIBE") || at("DESC") || at("EXPLAIN")) && (at("EXTENDED", 1) || at("PARTITIONS", 1)))
     return DialectAstParser::parseDialectExplain(*this);
-  if (at("ALTER") && (at("PROCEDURE", 1) || at("FUNCTION", 1) || at("DATABASE", 1)))
+  if (at("ALTER") && (at("PROCEDURE", 1) || at("FUNCTION", 1) || at("DATABASE", 1) || at("SCHEMA", 1)))
     return DialectAstParser::parseAdminDdl(*this);
   if ((at("START") || at("STOP")) && at("GROUP_REPLICATION", 1))
     return DialectAstParser::parseSession(*this);
   if (at("CREATE") && at("USER", 1)) {
     for (std::size_t i = 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
-      if (at("INITIAL", i) && at("AUTHENTICATION", i + 1))
+      if ((at("INITIAL", i) && at("AUTHENTICATION", i + 1)) ||
+          (at("AND", i) && at("IDENTIFIED", i + 1) && at("WITH", i + 2) &&
+           cursor_ + i + 3 < tokens_.size() && tokens_[cursor_ + i + 3].kind == TokenKind::String))
         return DialectAstParser::parseAdminDdl(*this);
     }
   }

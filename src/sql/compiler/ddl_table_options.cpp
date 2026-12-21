@@ -458,7 +458,9 @@ bool Parser::mysqlStorageOption(DdlSyntax &d) {
   const bool boolean = oceanBase && (option == "USE_BLOOM_FILTER" ||
       option == "ENABLE_MACRO_BLOCK_BLOOM_FILTER");
   const bool organization = oceanBase && option == "ORGANIZATION";
-  if (!numeric && !boolean && !organization && option != "ROW_FORMAT" && option != "COMPRESSION" && option != "INSERT_METHOD")
+  const bool stringOption = syn.isMySqlOrMariaDb &&
+      (option == "ENGINE_ATTRIBUTE" || option == "SECONDARY_ENGINE_ATTRIBUTE");
+  if (!numeric && !boolean && !organization && !stringOption && option != "ROW_FORMAT" && option != "COMPRESSION" && option != "INSERT_METHOD")
     return false;
   take();
   if (!organization) eat("=");
@@ -467,6 +469,8 @@ bool Parser::mysqlStorageOption(DdlSyntax &d) {
   bool valid = false;
   if (numeric)
     valid = token.kind == TokenKind::Number && token.value.find_first_not_of("0123456789") == std::string::npos;
+  else if (stringOption)
+    valid = token.kind == TokenKind::String;
   else if (option == "COMPRESSION")
     valid = token.kind == TokenKind::String || (oceanBase && token.kind == TokenKind::Word);
   else if (boolean)
@@ -478,7 +482,7 @@ bool Parser::mysqlStorageOption(DdlSyntax &d) {
   else
     valid = token.kind == TokenKind::Word && (value == "DEFAULT" || value == "DYNAMIC" ||
       value == "COMPRESSED" || value == "REDUNDANT" || value == "COMPACT" ||
-      value == "FIXED" || value == "PAGED");
+      value == "FIXED" || value == "PAGED" || (syn.isMariaDb && value == "PAGE"));
   if (!valid) fail("invalid value for table option " + option);
   take();
   if (token.kind == TokenKind::Word && option != "COMPRESSION")
@@ -503,8 +507,12 @@ void Parser::tableOptions(DdlSyntax &d) {
       // The option was recorded with its source range.
     } else if (g.mysql && (mysqlEngineOrCommentOption(d) || mysqlStorageOption(d))) {
       // The storage engine or comment was recorded.
+    } else if (g.mysql && (at("DATA") || at("INDEX")) && at("DIRECTORY", 1)) {
+      take(); take(); eat("=");
+      if (current().kind != TokenKind::String) fail("DIRECTORY option requires a string literal");
+      take();
     } else if (g.mysql && (at("DEFAULT") || at("CHARACTER") || at("CHARSET") ||
-                           at("COLLATE"))) {
+                           (at("CHAR") && at("SET", 1)) || at("COLLATE"))) {
       eat("DEFAULT");
       if (eat("COLLATE")) {
         eat("=");
@@ -514,7 +522,7 @@ void Parser::tableOptions(DdlSyntax &d) {
         d.collation = context_.ast.identifier(n.identifier);
       } else {
         if (!eat("CHARSET")) {
-          expect("CHARACTER");
+          if (!eat("CHAR")) expect("CHARACTER");
           expect("SET");
         }
         eat("=");
@@ -532,6 +540,7 @@ void Parser::tableOptions(DdlSyntax &d) {
       }
       auto n = namePart();
       d.tablespace = context_.ast.identifier(n.identifier);
+      if (syn.isExactMySql && eat("STORAGE") && (at("DISK") || at("MEMORY") || at("DEFAULT"))) take();
     } else if (g.oracle && context_.options.extension == SqlExtension::None &&
                (at("LOGGING") || at("NOLOGGING") || at("CACHE") || at("NOCACHE") ||
                 at("COMPRESS") || at("NOCOMPRESS") || at("NOPARALLEL") ||
@@ -660,6 +669,10 @@ void Parser::defaultSequenceOptions(DdlSyntax &d, bool alter) {
       else if (eat("INTEGER") || eat("INT") || eat("INT4")) d.postgresSequenceType = "INTEGER";
       else if (eat("BIGINT") || eat("INT8")) d.postgresSequenceType = "BIGINT";
       else fail("PostgreSQL sequence type must be SMALLINT, INTEGER, or BIGINT");
+      continue;
+    }
+    if (g.sqlserver && !alter && eat("AS")) {
+      (void)typeSpec();
       continue;
     }
     SequenceOptionKind kind;

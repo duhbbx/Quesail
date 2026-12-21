@@ -1504,7 +1504,7 @@ Statement Parser::insert(InsertVerb verb) {
     SelectStatement q; TableSource src; src.range.begin = current().range.begin; src.name = referencedName(NameCompletionKind::Relation); src.range.end = previous().range.end; q.projections.push_back({node({ExprKind::Star, src.range, "*", {}, {}}), {}}); q.tables.push_back(std::move(src)); Relation rel; rel.table = 0; rel.range = q.tables[0].range; q.relations.push_back(std::move(rel)); q.from = 1; s.insertSource = InsertSource::Query; s.source = storeQuery(std::move(q));
   } else if (queryAhead()) {
     s.insertSource = InsertSource::Query;
-    const bool parens = !syn.isExactMySql && eat("(");
+    const bool parens = !syn.isMySqlOrMariaDb && eat("(");
     s.source = storeQuery(select(parens, true));
     if (parens)
       expect(")");
@@ -1743,7 +1743,7 @@ Statement Parser::deleteStatement() {
       fail("single-table DELETE aliases require MariaDB 11.6 or later");
     }
   }
-  dmlTail(s, s.deleteTargets.empty());
+  dmlTail(s, s.deleteTargets.empty() || syn.isMariaDb);
   return s;
 }
 } // namespace quesail::sql::compiler

@@ -568,7 +568,7 @@ int Parser::mysqlExpressionLevel(ExprId id) const {
   if (e.value=="AND" || e.value=="OR" || e.value=="XOR") return 4;
   if (e.value=="=" || e.value=="<>" || e.value=="<" || e.value==">" ||
       e.value=="<=" || e.value==">=" || e.value=="NULL_SAFE_EQUAL") return 3;
-  if (e.value=="LIKE" || e.value=="NOT LIKE" || e.value=="REGEXP" || e.value=="NOT REGEXP" ||
+  if (e.value=="LIKE" || e.value=="NOT LIKE" || e.value=="REGEXP" || e.value=="NOT REGEXP" || e.value=="SOUNDS LIKE" ||
       e.value=="MEMBER OF") return 2;
   return e.value=="CONCAT"?0:1;
 }
@@ -997,16 +997,16 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
     if (dmlGrammar().mysql && op!="AND" && op!="OR" && op!="XOR") {
       const bool comparison=op=="=" || op=="<>" || op=="<" || op==">" ||
           op=="<=" || op==">=" || op=="NULL_SAFE_EQUAL";
-      const bool predicate=op=="LIKE" || op=="REGEXP";
+      const bool predicate=op=="LIKE" || op=="REGEXP" || op=="SOUNDS LIKE";
       const bool simpleConcat = op == "CONCAT" && context_.options.extension != SqlExtension::MariaDbOracle;
       const auto maximum = comparison ? 3 : predicate && dialectParserTraits(context_.dialect).hasMariaDbParserRules ? 2 : simpleConcat ? 0 : 1;
       if (mysqlExpressionLevel(left)>maximum)
         fail("this operator operand requires parentheses in this dialect");
     }
     take();
-    if (op == "SIMILAR TO") {
-      if (completionNameAhead()) nameCompletionProbe_->keywords = {"TO"};
-      expect("TO");
+    if (op == "SIMILAR TO" || op == "SOUNDS LIKE") {
+      if (op == "SIMILAR TO" && completionNameAhead()) nameCompletionProbe_->keywords = {"TO"};
+      expect(op == "SIMILAR TO" ? "TO" : "LIKE");
     }
     if ((op == "=" || op == "<>" || op == "<" || op == ">" || op == "<=" ||
          op == ">=" || (isDialectFamily(context_.dialect, DialectFamily::Postgres) && postgresRegexMatchOperator(op))) &&

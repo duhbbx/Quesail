@@ -5,11 +5,27 @@
 
 namespace quesail::sql::compiler {
 bool Parser::oracleFlashbackAhead() const {
-  return context_.dialect == Dialect::Oracle &&
-         ((at("AS") && at("OF", 1)) || (at("VERSIONS") && at("BETWEEN", 1)));
+  return (context_.dialect == Dialect::Oracle &&
+          ((at("AS") && at("OF", 1)) || (at("VERSIONS") && at("BETWEEN", 1)))) ||
+         (context_.options.extension == SqlExtension::Dameng &&
+          at("WHEN") && (at("TIMESTAMP", 1) || at("TRXID", 1)));
 }
 void Parser::oracleFlashbackClause(TableSource &table, bool readable) {
   if (context_.dialect != Dialect::Oracle) return;
+  if (context_.options.extension == SqlExtension::Dameng &&
+      at("WHEN") && (at("TIMESTAMP", 1) || at("TRXID", 1))) {
+    if (!readable)
+      fail("Dameng flashback syntax requires a read-only row source", DiagnosticCode::InvalidQueryShape);
+    const auto start = take().range.begin;
+    const auto kind = eat("TRXID") ? OracleFlashbackUnit::Scn : (expect("TIMESTAMP"), OracleFlashbackUnit::Timestamp);
+    const auto value = expression(precedence("AND") + 1);
+    requireScalar(value);
+    OracleFlashback specification;
+    specification.origin = {start, previous().range.end};
+    specification.asOf = OracleFlashbackPoint{kind, value, specification.origin};
+    table.oracleFlashback = specification;
+    return;
+  }
   using Site = OracleFlashbackCompletion;
   using Unit = OracleFlashbackUnit;
   const auto note = [&](std::initializer_list<const char *> phrases, Site site = Site::Clause) {

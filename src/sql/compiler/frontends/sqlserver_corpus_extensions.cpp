@@ -7,6 +7,12 @@ namespace quesail::sql::compiler {
 
 void SqlServerCorpusExtensions::tableRevision(Parser &p, TableSource &table, bool rowSource) {
   if (!rowSource || p.context_.options.extension != SqlExtension::None) return;
+  if (p.at("FOR") && p.at("PATH", 1)) {
+    p.take();
+    p.take();
+    table.range.end = p.previous().range.end;
+    return;
+  }
   if (!p.at("FOR") || !p.at("SYSTEM_TIME", 1)) return;
   p.take(); // FOR
   p.take(); // SYSTEM_TIME
@@ -87,14 +93,73 @@ BasicTableIndex<NamePart> SqlServerCorpusExtensions::inlineIndex(Parser &p, cons
 }
 
 bool SqlServerCorpusExtensions::extendedDdl(Parser &p, std::optional<Statement> &out) {
+  if (p.at("KILL")) {
+    out = DialectAstParser::parseMaintenance(p);
+    return true;
+  }
+  if (p.at("DROP") && p.at("INDEX", 1)) {
+    bool hasDot = false;
+    bool hasOn = false;
+    for (std::size_t i = 2; p.cursor_ + i < p.tokens_.size() && !p.at(";", i); ++i) {
+      if (p.at(".", i)) hasDot = true;
+      if (p.at("ON", i)) hasOn = true;
+    }
+    if (hasDot && !hasOn) {
+      out = DialectAstParser::parseAdminDdl(p);
+      return true;
+    }
+  }
+  if (!p.cstRecorder_ && !p.nameCompletionProbe_) {
+    const std::size_t procOff = (p.at("CREATE") && p.at("OR", 1) && p.at("ALTER", 2)) ? 3 : 1;
+    if ((p.at("CREATE") || p.at("ALTER")) && (p.at("PROCEDURE", procOff) || p.at("PROC", procOff))) {
+      for (std::size_t i = procOff + 1; p.cursor_ + i + 2 < p.tokens_.size() && !p.at("GO", i); ++i) {
+        if (p.at("WINDOW", i) && p.at("AS", i + 2)) {
+          out = DialectAstParser::parseRoutineBlock(p, false);
+          return true;
+        }
+      }
+    }
+  }
   if (p.at("ALTER") && p.at("AUTHORIZATION", 1)) {
     out = DialectAstParser::parseAdminDdl(p);
     return true;
   }
   if (p.at("CREATE") && p.at("TYPE", 1)) {
-    for (std::size_t i = 2; p.cursor_ + i + 1 < p.tokens_.size() && !p.at(";", i); ++i) {
-      if (p.at("EXTERNAL", i) && p.at("NAME", i + 1)) {
+    for (std::size_t i = 2; p.cursor_ + i < p.tokens_.size() && !p.at(";", i); ++i) {
+      if (p.at("AS", i) && p.at("TABLE", i + 1)) break;
+      if ((p.at("EXTERNAL", i) && p.at("NAME", i + 1)) || p.at("FROM", i)) {
         out = DialectAstParser::parseAdminDdl(p);
+        return true;
+      }
+    }
+  }
+  if (p.at("CREATE")) {
+    const std::size_t fnOff = (p.at("OR", 1) && p.at("ALTER", 2)) ? 3 : 1;
+    if (p.at("SELECTIVE", fnOff) && p.at("XML", fnOff + 1) && p.at("INDEX", fnOff + 2)) {
+      out = DialectAstParser::parseAdminDdl(p);
+      return true;
+    }
+    if (p.at("FUNCTION", fnOff)) {
+      bool external = false;
+      bool nativeAtomic = false;
+      for (std::size_t i = fnOff + 1; p.cursor_ + i < p.tokens_.size() && !p.at(";", i); ++i) {
+        if (p.at("EXTERNAL", i) && (p.at("FUNCTION", i + 1) || p.at("NAME", i + 1))) {
+          external = true;
+          break;
+        }
+        if (p.at("NATIVE_COMPILATION", i) || (p.at("BEGIN", i) && p.at("ATOMIC", i + 1)) ||
+            (!p.cstRecorder_ && !p.nameCompletionProbe_ &&
+             ((p.at("INLINE", i) && p.at("=", i + 1)) ||
+              (p.at("RETURNS", i) && p.at("NULL", i + 1) && p.at("ON", i + 2)) ||
+              (p.at("CALLED", i) && p.at("ON", i + 1) && p.at("NULL", i + 2)))))
+          nativeAtomic = true;
+      }
+      if (external) {
+        out = DialectAstParser::parseAdminDdl(p);
+        return true;
+      }
+      if (nativeAtomic && !p.cstRecorder_) {
+        out = DialectAstParser::parseRoutineBlock(p, false);
         return true;
       }
     }
@@ -123,6 +188,84 @@ bool SqlServerCorpusExtensions::extendedDdl(Parser &p, std::optional<Statement> 
         }
       }
     }
+  }
+  return false;
+}
+
+void SqlServerCorpusExtensions::constraintTail(Parser &p, BasicConstraint<NamePart, QualifiedName> &) {
+  auto isIndexWithOption = [](std::string_view word) {
+    const auto u = asciiUpper(word);
+    return u == "FILLFACTOR" || u == "SORTED_DATA" || u == "SORTED_DATA_REORG" ||
+           u == "PAD_INDEX" || u == "IGNORE_DUP_KEY" || u == "STATISTICS_NORECOMPUTE" ||
+           u == "ALLOW_ROW_LOCKS" || u == "ALLOW_PAGE_LOCKS" || u == "STATISTICS_INCREMENTAL" ||
+           u == "OPTIMIZE_FOR_SEQUENTIAL_KEY" || u == "RESUMABLE" || u == "MAXDOP" ||
+           u == "ONLINE" || u == "COMPRESSION_DELAY" || u == "DATA_COMPRESSION" ||
+           u == "XML_COMPRESSION";
+  };
+  if (p.at("WITH") && p.at("(", 1)) {
+    p.take();
+    p.expect("(");
+    int depth = 1;
+    while (depth > 0 && p.current().kind != TokenKind::End) {
+      if (p.at("(")) ++depth;
+      else if (p.at(")")) --depth;
+      p.take();
+    }
+  } else if (p.at("WITH") && p.cursor_ + 1 < p.tokens_.size() &&
+             p.tokens_[p.cursor_ + 1].kind == TokenKind::Word &&
+             isIndexWithOption(p.tokens_[p.cursor_ + 1].value)) {
+    p.take(); // WITH
+    while (p.current().kind == TokenKind::Word && isIndexWithOption(p.current().value)) {
+      p.take();
+      if (p.eat("=")) {
+        if (p.current().kind == TokenKind::Number || p.current().kind == TokenKind::Word ||
+            p.current().kind == TokenKind::String)
+          p.take();
+      }
+      (void)p.eat(",");
+    }
+  }
+  if (p.eat("ON") && p.current().kind != TokenKind::End &&
+      !p.at(",") && !p.at(")") && !p.at(";")) {
+    p.take();
+    if (p.eat("(")) {
+      int depth = 1;
+      while (depth > 0 && p.current().kind != TokenKind::End) {
+        if (p.at("(")) ++depth;
+        else if (p.at(")")) --depth;
+        p.take();
+      }
+    }
+  }
+}
+
+bool SqlServerCorpusExtensions::tableOption(Parser &p, DdlSyntax &) {
+  bool consumed = false;
+  while (p.eat("TEXTIMAGE_ON") || p.eat("FILESTREAM_ON")) {
+    if (p.current().kind != TokenKind::End && !p.at(";")) {
+      if (p.current().kind == TokenKind::String) (void)p.take();
+      else (void)p.namePart(true);
+    }
+    consumed = true;
+  }
+  return consumed;
+}
+
+bool SqlServerCorpusExtensions::extraQueryHint(Parser &p) {
+  if ((p.at("KEEP") && p.at("UNION", 1)) ||
+      (p.at("CHECKCONSTRAINTS") && p.at("PLAN", 1)) ||
+      (p.at("BYPASS") && p.at("OPTIMIZER_QUEUE", 1)) ||
+      (p.at("SHRINKDB") && p.at("PLAN", 1))) {
+    p.take(); p.take();
+    return true;
+  }
+  if (p.at("USEPLAN") && p.cursor_ + 1 < p.tokens_.size() && p.tokens_[p.cursor_ + 1].kind == TokenKind::Number) {
+    p.take(); p.take();
+    return true;
+  }
+  if (p.at("OPTIMIZE") && p.at("CORRELATED", 1) && p.at("UNION", 2) && p.at("ALL", 3)) {
+    p.take(); p.take(); p.take(); p.take();
+    return true;
   }
   return false;
 }

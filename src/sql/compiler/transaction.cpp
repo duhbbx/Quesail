@@ -254,7 +254,11 @@ Statement Parser::transactionStatement() {
   control.action = commit ? TransactionAction::Commit : TransactionAction::Rollback;
   if (mssql && (at("TRAN") || at("TRANSACTION"))) {
     transactionKeyword();
-    if (nameToken()) {
+    if (current().kind == TokenKind::Variable || current().kind == TokenKind::Parameter) {
+      const auto tok = take();
+      control.name = NamePart{context_.ast.intern(tok.value), false, tok.range};
+      if (!commit) control.action = TransactionAction::NamedRollback;
+    } else if (nameToken()) {
       control.name = namePart();
       if (!commit) control.action = TransactionAction::NamedRollback;
     }
@@ -264,6 +268,8 @@ Statement Parser::transactionStatement() {
       if (!eat("ON")) expect("OFF");
       expect(")");
     }
+  } else if (mssql && eat("WORK")) {
+    // SQL Server accepts ROLLBACK WORK and COMMIT WORK.
   } else if (sqlite) {
     eat("TRANSACTION");
   } else if (!mssql && !eat("WORK") && pg) {

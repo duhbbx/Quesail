@@ -17,6 +17,7 @@ public:
     caps_.fullJoin = false;
     hooks_.expr.precedence = +[](const Parser &p, std::string_view a0) -> int { return static_cast<const MySQLParser &>(p).precedence(a0); };
     hooks_.expr.contextualIdentifier = +[](const Parser &p, std::string_view a0) -> bool { return static_cast<const MySQLParser &>(p).contextualIdentifier(a0); };
+    hooks_.ddl.customConstraintColumns = +[](Parser &p, BasicConstraint<NamePart, QualifiedName> &a0) -> bool { return static_cast<MySQLParser &>(p).customConstraintColumns(a0); };
   }
 
 protected:
@@ -40,7 +41,8 @@ protected:
   RowLockSyntax rowLockPrefix(bool forShare, bool tableTargets);
   std::pair<std::string, int> binaryOperator() const override;
   int precedence(std::string_view op) const;
-  bool contextualIdentifier(std::string_view word) const { const auto u = asciiUpper(word); return u == "QUICK" || u == "ZONE" || u == "TIME" || u == "MAXVALUE" || u == "COMMENT" || u == "OPERATOR"; }
+  bool customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &);
+  bool contextualIdentifier(std::string_view word) const { const auto u = asciiUpper(word); return u == "QUICK" || u == "ZONE" || u == "TIME" || u == "MAXVALUE" || u == "COMMENT" || u == "OPERATOR" || u == "AUTO_INCREMENT" || u == "ENGINE" || u == "TABLESPACE" || u == "CHARSET" || u == "START" || u == "VIEW"; }
 };
 template <class Derived>
 class MySqlFamilyMixin : public MySqlFamilyMixinBase<Derived, MySQLParser> {

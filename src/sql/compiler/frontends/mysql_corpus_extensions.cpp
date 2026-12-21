@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "mysql_corpus_extensions.hpp"
+#include "frontends_mysql.hpp"
 #include "../mysql_variables.hpp"
 #include <cctype>
 #include <cstdint>
@@ -196,6 +197,46 @@ std::optional<MySqlCloneParseResult> parseMySqlCloneStatement(
   result.statement = std::move(statement);
   result.next = p.pos();
   return result;
+}
+
+struct MySqlCorpusExtensions {
+  static bool constraintColumns(Parser &p, BasicConstraint<NamePart, QualifiedName> &constraint) {
+    if (p.context_.dialect != Dialect::MySQL || p.context_.options.extension != SqlExtension::None ||
+        (constraint.kind != ConstraintKind::PrimaryKey && constraint.kind != ConstraintKind::Unique))
+      return false;
+    std::size_t off = 0;
+    if (!p.at("(", off) && !p.at("USING", off) &&
+        (p.tokens_.size() > p.cursor_ + off &&
+         (p.tokens_[p.cursor_ + off].kind == TokenKind::Word ||
+          p.tokens_[p.cursor_ + off].kind == TokenKind::Identifier ||
+          p.tokens_[p.cursor_ + off].kind == TokenKind::String)))
+      ++off;
+    if (p.at("USING", off) && (p.at("BTREE", off + 1) || p.at("HASH", off + 1))) off += 2;
+    if (!p.at("(", off) || !p.at("(", off + 1)) return false;
+    // Consume optional index name and USING clause, then parse functional/multi-valued key parts.
+    if (!p.at("(") && !p.at("USING")) p.take();
+    if (p.at("USING") && (p.at("BTREE", 1) || p.at("HASH", 1))) { p.take(); p.take(); }
+    p.expect("(");
+    DdlSyntax owner;
+    owner.object = ObjectKind::Table;
+    bool seenMultiValued = false;
+    do {
+      auto key = p.defaultMysqlIndexKey(owner, false, false, seenMultiValued);
+      if (key.mysqlArray) seenMultiValued = true;
+      const auto &expr = p.context_.ast.expression(key.expression);
+      if (expr.kind == ExprKind::Name && !expr.name.empty())
+        constraint.columns.push_back(expr.name.back());
+      else
+        constraint.columns.push_back(NamePart{
+            p.context_.ast.intern(std::string(p.context_.source.slice(expr.range))), true, expr.range});
+    } while (p.eat(","));
+    p.expect(")");
+    return true;
+  }
+};
+
+bool MySQLParser::customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &constraint) {
+  return MySqlCorpusExtensions::constraintColumns(*this, constraint);
 }
 
 } // namespace quesail::sql::compiler

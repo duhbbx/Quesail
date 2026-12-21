@@ -11,6 +11,9 @@ struct SqlServerCorpusExtensions {
   static bool inlineIndexAhead(const Parser &p, std::size_t offset);
   static BasicTableIndex<NamePart> inlineIndex(Parser &p, const DdlSyntax &ddl);
   static bool extendedDdl(Parser &p, std::optional<Statement> &out);
+  static void constraintTail(Parser &p, BasicConstraint<NamePart, QualifiedName> &constraint);
+  static bool tableOption(Parser &p, DdlSyntax &ddl);
+  static bool extraQueryHint(Parser &p);
 };
 
 } // namespace quesail::sql::compiler

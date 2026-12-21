@@ -787,7 +787,10 @@ const TableDefinition *postgresCompositeDefinition(const ModelProgram &program,
   return nullptr;
 }
 bool postgresOverlapOrRangeOperator(std::string_view op) {
-  return op == "&&" || op == "&<" || op == "&>" || op == "-|-";
+  return op == "&&" || op == "&<" || op == "&>" || op == "-|-" ||
+         op == "<<=" || op == ">>=" || op == "<<" || op == ">>" ||
+         op == "<<|" || op == "|>>" || op == "&<|" || op == "|&>" ||
+         op == "?-" || op == "?-|" || op == "?||";
 }
 TypeResolution resolveAggregateType(Dialect dialect, std::string_view function, const SqlType &input,
                                     const Db2AggregateOptions &db2) {

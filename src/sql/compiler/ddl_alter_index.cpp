@@ -472,6 +472,10 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     postgresPartitionLink(d, false);
     return;
   }
+  if (syn.isMariaDb) {
+    if (eat("NOWAIT")) {}
+    else if (eat("WAIT")) (void)ddlUnsignedInteger();
+  }
   if (syn.isOracle && oraclePartitionAlter(d)) return;
   if (distributionOption(d, true)) return;
   if (tiDbTtlOption(d, true)) {
@@ -615,6 +619,25 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       if (nativeMySql && context_.options.extension == SqlExtension::None && at("ENGINE"))
         mysqlEngineOrCommentOption(d);
       // The MySQL frontend recorded a table-wide storage action.
+    } else if ((nativeMySql || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isMariaDb) &&
+               at("ORDER") && at("BY", 1)) {
+      take();
+      take();
+      action.kind = AlterKind::MySqlTableRebuild;
+      do {
+        (void)namePart();
+        (void)(eat("ASC") || eat("DESC"));
+      } while (eat(","));
+    } else if (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isMariaDb &&
+               at("DROP") && at("CONSTRAINT", 1)) {
+      take();
+      take();
+      action.kind = AlterKind::DropConstraint;
+      if (eat("IF")) {
+        expect("EXISTS");
+        action.ifExists = true;
+      }
+      action.name = namePart();
     } else if (nativeMySql && (at("ALTER") || at("DROP")) && (at("CHECK", 1) || at("CONSTRAINT", 1))) {
       const bool generic = at("CONSTRAINT", 1);
       if (!context_.options.mySqlAtLeast(8, 0, generic ? 19 : 16))

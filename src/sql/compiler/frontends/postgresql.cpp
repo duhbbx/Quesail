@@ -779,6 +779,7 @@ Statement PostgreSQLParser::copyStatement() {
           else if (name == "FORCE_NOT_NULL") copy->forceNotNull = std::move(names);
           else copy->forceNull = std::move(names);
         }
+      } else if (extraCopyOption(name, from, optionRange)) {
       } else fail("COPY option is not supported by the PostgreSQL frontend", DiagnosticCode::UnsupportedSyntax);
     } while (eat(","));
     expect(")");
@@ -1139,11 +1140,13 @@ void PostgreSQLParser::selectPrefix(SelectStatement &s) {
       const auto &self = static_cast<const PostgreSQLParser &>(p);
       return self.context_.dialect == Dialect::PostgreSQL &&
              usesCoreSqlGrammar(self.context_.options.extension) &&
-             self.cursor_ + 1 < self.tokens_.size() &&
-             postgresGraphTableTokenAhead(self.tokens_[self.cursor_], self.tokens_[self.cursor_ + 1]);
+             ((self.at("XMLTABLE") && self.at("(", 1)) ||
+              (self.cursor_ + 1 < self.tokens_.size() &&
+               postgresGraphTableTokenAhead(self.tokens_[self.cursor_], self.tokens_[self.cursor_ + 1])));
     };
     hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource {
       auto &self = static_cast<PostgreSQLParser &>(p);
+      if (self.at("XMLTABLE")) return self.xmlTableRowSource();
       PostgresGraphTableOps ops{
           self.context_,
           self.tokens_,
@@ -1452,6 +1455,7 @@ PostgresVectorLiteral postgresVectorLiteral(Compilation &c, const std::string &v
 
 std::pair<std::string, int> PostgreSQLParser::binaryOperator() const {
   if (context_.options.extension == SqlExtension::OpenGauss && (at("<&>") || at("<<") || at(">>") || at("~="))) return {current().value, 70};
+  if (usesCoreSqlGrammar(context_.options.extension) && (at("<<=") || at(">>=") || at("<<") || at(">>"))) return {current().value, 70};
   if (current().kind == TokenKind::Symbol &&
       postgresDistanceOperator(context_.model.sourceProfile(), current().value) != PostgresDistance::None)
     return {current().value, 70};

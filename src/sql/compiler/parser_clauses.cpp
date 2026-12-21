@@ -331,6 +331,10 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
     }
     oracleFlashbackClause(source, rowSource);
     source.alias = relationAlias();
+    if (!source.alias && isDialectFamily(context_.dialect, DialectFamily::SqlServer) && at("FOR") && at("PATH", 1)) {
+      take(); take();
+      source.alias = relationAlias();
+    }
     tableRevisionAfterAlias(source, rowSource);
     if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules && rowSource &&
         (at("SAMPLE") || at("TABLESAMPLE"))) {
@@ -1127,6 +1131,8 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
                       "INTO belongs to the outer SELECT result");
       throw ParseFailure{};
     }
+  } else if (mariaDbLayered && mySqlSelectIntoAhead()) {
+    mySqlSelectDestination(s, MySqlIntoPlacement::Trailing);
   } else if (isDialectFamily(context_.dialect, DialectFamily::Db2) && embedded) {
     pagination(s); // An INSERT source's isolation suffix belongs to the INSERT.
   } else {
@@ -1448,14 +1454,13 @@ void Parser::offsetFetch(SelectStatement &s, bool requireOrder) {
     s.limit.syntax = LimitSyntax::Fetch;
   }
   if (eat("FETCH")) {
-    if (requireOrder && !s.limit.offset)
+    const bool approx = requireOrder && (eat("APPROX") || eat("APPROXIMATE"));
+    if (requireOrder && !approx && !s.limit.offset)
       fail("FETCH requires OFFSET in SQL Server");
-    if (!eat("FIRST"))
-      expect("NEXT");
+    if (!eat("FIRST")) expect("NEXT");
     if (!requireOrder && (at("ROW") || at("ROWS")))
       s.limit.count = node({ExprKind::Number, current().range, "1", {}, {}});
-    else
-      s.limit.count = limitValue();
+    else s.limit.count = limitValue();
     if (!eat("ROW"))
       expect("ROWS");
     if (!requireOrder && eat("WITH")) {

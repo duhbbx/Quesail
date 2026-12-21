@@ -30,6 +30,8 @@ protected:
   ExprId specializedValue() override;
   std::optional<Statement> dialectStatement() override;
   std::optional<Statement> extendedDdlStatement();
+  bool extraCopyOption(std::string_view name, bool from, SourceRange optionRange);
+  TableSource xmlTableRowSource();
   std::pair<std::string, int> binaryOperator() const override;
   DmlGrammar dmlGrammar() const override;
   void lockingRead(SelectStatement &);

@@ -268,9 +268,20 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
     if (!historicalReadAhead() && !customAliasBoundary() && !atJoinBoundary() &&
         !(dialectParserTraits(context_.dialect).hasSnowflakeParserRules &&
           ((at("ASOF") && at("JOIN", 1)) || (at("MATCH_CONDITION") && at("(", 1)))) &&
-        (at("AS") || nameToken()))
+        (at("AS") || nameToken())) {
+      if (context_.dialect == Dialect::PostgreSQL) {
+        if (eat("AS")) (void)namePart();
+        else (void)namePart();
+        if (at("(")) {
+          expect("(");
+          do { (void)namePart(); } while (eat(","));
+          expect(")");
+        }
+        return root;
+      }
       fail("aliases on joined table groups require a separate namespace",
            DiagnosticCode::UnsupportedSyntax);
+    }
     return root;
   }
   const auto lateralBegin = current().range.begin;
@@ -405,10 +416,11 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
           expect(")");
         }
         kind = JoinKind::Inner;
-      }
-      else if (eat("INNER")) {
+      } else if (eat("INNER")) {
         if (natural && context_.dialect==Dialect::TiDB)
           fail("TiDB NATURAL JOIN does not accept an explicit INNER keyword");
+        if (context_.dialect == Dialect::SQLServer && context_.options.extension == SqlExtension::None)
+          (void)(eat("LOOP") || eat("HASH") || eat("MERGE") || eat("REMOTE"));
         expect("JOIN");
         kind = JoinKind::Inner;
       } else if (eat("CROSS")) {
@@ -443,10 +455,14 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         sparkSemiOrAnti = hiveOrDuckDbSemiOrAnti &&
             lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql;
         if (!sparkAsof && !hiveOrDuckDbSemiOrAnti) eat("OUTER");
+        if (context_.dialect == Dialect::SQLServer && context_.options.extension == SqlExtension::None)
+          (void)(eat("LOOP") || eat("HASH") || eat("MERGE") || eat("REMOTE"));
         expect("JOIN");
         kind = JoinKind::Left;
       } else if (eat("RIGHT")) {
         if (!(context_.options.extension == SqlExtension::DuckDb && (eat("SEMI") || eat("ANTI")))) eat("OUTER");
+        if (context_.dialect == Dialect::SQLServer && context_.options.extension == SqlExtension::None)
+          (void)(eat("LOOP") || eat("HASH") || eat("MERGE") || eat("REMOTE"));
         expect("JOIN");
         kind = JoinKind::Right;
       } else if ((context_.options.extension == SqlExtension::DuckDb && eat("POSITIONAL")) ||
@@ -459,6 +475,8 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
           fail("FULL JOIN is unavailable in this dialect",
                DiagnosticCode::UnsupportedSyntax);
         eat("OUTER");
+        if (context_.dialect == Dialect::SQLServer && context_.options.extension == SqlExtension::None)
+          (void)(eat("LOOP") || eat("HASH") || eat("MERGE") || eat("REMOTE"));
         expect("JOIN");
         kind = JoinKind::Full;
       } else {
@@ -485,7 +503,8 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         usesCoreSqlGrammar(context_.options.extension) && at("JSON_TABLE") && at("(", 1);
     const bool genericPostgresAhead = pgJsonAhead || (postgresTableFunctionAhead() &&
         (s.kind != StatementKind::Select || postgresRowFunctionAhead() == PostgresRowFunction::None));
-    if (lateral && !genericPostgresAhead && (s.kind != StatementKind::Select || natural ||
+    if (lateral && !genericPostgresAhead && !(apply && !nameCompletionProbe_ && context_.dialect == Dialect::SQLServer && context_.options.extension == SqlExtension::None) &&
+        (s.kind != StatementKind::Select || natural ||
         (!(at("(") && derivedTableAhead()) && !postgresTableFunctionAhead() &&
          !sqlServerTableFunctionAhead() && !dialectRowSourceAhead()) ||
         (kind != JoinKind::Cross && kind != JoinKind::Inner && kind != JoinKind::Left)))
@@ -493,6 +512,57 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
            DiagnosticCode::UnsupportedSyntax);
     r.left = left;
     r.right = tableFactor(s, preceding, aliases);
+    const bool nativePgRightNested =
+        context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
+        !natural && (kind == JoinKind::Inner || kind == JoinKind::Left || kind == JoinKind::Right || kind == JoinKind::Full);
+    if (((dmlGrammar().mysql && (kind == JoinKind::Left || kind == JoinKind::Right || fixedOrder) && !natural) ||
+         nativePgRightNested)) {
+      const auto nextJoinAhead = [&] {
+        return at("JOIN") || (at("INNER") && at("JOIN", 1)) || at("STRAIGHT_JOIN") ||
+               (at("CROSS") && at("JOIN", 1)) ||
+               ((at("LEFT") || at("RIGHT") || (nativePgRightNested && at("FULL"))) &&
+                (at("JOIN", 1) || (at("OUTER", 1) && at("JOIN", 2))));
+      };
+      if (nextJoinAhead()) {
+        struct RightGuard {
+          std::size_t &d;
+          explicit RightGuard(std::size_t &n) : d(n) { ++d; }
+          ~RightGuard() { --d; }
+        } rightGuard(depth_);
+        if (depth_ >= context_.options.limits.nesting)
+          fail("query nesting limit exceeded", DiagnosticCode::ResourceLimit);
+        auto &rightRel = s.relations[r.right - 1];
+        auto nestedJoinStart = [&]() -> std::optional<JoinKind> {
+          if (eat("STRAIGHT_JOIN")) return JoinKind::Inner;
+          if (eat("JOIN")) return JoinKind::Inner;
+          if (eat("INNER")) { expect("JOIN"); return JoinKind::Inner; }
+          if (eat("CROSS")) { expect("JOIN"); return JoinKind::Cross; }
+          if (eat("LEFT")) { eat("OUTER"); expect("JOIN"); return JoinKind::Left; }
+          if (eat("RIGHT")) { eat("OUTER"); expect("JOIN"); return JoinKind::Right; }
+          if (nativePgRightNested && eat("FULL")) { eat("OUTER"); expect("JOIN"); return JoinKind::Full; }
+          return std::nullopt;
+        };
+        while (auto innerKind = nestedJoinStart()) {
+          Relation inner;
+          inner.left = r.right;
+          inner.right = tableFactor(s, preceding, aliases);
+          inner.join = *innerKind;
+          inner.range.begin = rightRel.range.begin;
+          if (eat("ON")) {
+            inner.condition = expression();
+            requireScalar(inner.condition);
+          } else if (eat("USING")) {
+            expect("(");
+            do { inner.usingColumns.push_back(namePart()); } while (eat(","));
+            expect(")");
+          } else if (*innerKind != JoinKind::Inner && *innerKind != JoinKind::Cross) {
+            fail("expected ON or USING join condition");
+          }
+          inner.range.end = previous().range.end;
+          r.right = relation(s, std::move(inner));
+        }
+      }
+    }
     if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules &&
         (at("LIMIT") || at("OFFSET")) && at("MATCH_CONDITION", 1)) {
       auto &rightTable = s.tables.at(s.relations.at(r.right - 1).table);

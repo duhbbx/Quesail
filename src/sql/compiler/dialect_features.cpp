@@ -259,7 +259,7 @@ constexpr auto featureTable = [] {
   for (const auto mode : {E::YashanDb, E::Oscar, E::SunDb, E::XuguDb})
     registerFeatures({D::Oracle, mode}, {{F::RoutineSqlBody}});
   registerFeatures({D::Oracle, E::Dameng}, {{F::RoutineSqlBody}, {F::NativeRoutineEmission},
-                                           {F::StandardTrim}, {F::DamengIdentity}});
+                                           {F::StandardTrim}, {F::DamengIdentity}, {F::OracleSynonym}});
   registerFeatures({D::MonetDb, E::None}, {
     {F::MonetDbUnicodeQuoted, nativeProductVersion<11, 33>},
     {F::MonetDbIndexExistenceGuard, nativeProductVersion<11, 55>}});

@@ -229,7 +229,8 @@ void Parser::mysqlPartitionDefinitions(std::vector<PartitionDefinition<NamePart>
       expect("VALUES");
       expect("LESS");
       expect("THAN");
-      if (!columnList && width.value_or(1) == 1 && at("MAXVALUE")) {
+      const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+      if ((!columnList || syn.isMariaDb) && width.value_or(1) == 1 && at("MAXVALUE")) {
         definition.values.push_back({mysqlPartitionValue(true)});
         width = 1;
       } else {

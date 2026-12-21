@@ -300,7 +300,7 @@ public:
         continue;
       }
       if (s.compare(i, 2, "/*") == 0) {
-        if (!opaqueComments && !sqlAnywhere && !polarDbHintAt(c, start) && !(c.options.extension == SqlExtension::OpenGauss && i + 2 < s.size() && s[i + 2] == '+') && !(spark && i + 2 < s.size() && s[i + 2] == '+') && !((lex.isNativeMySql || dameng) && i + 2 < s.size() && s[i + 2] == '+') && !(syntaxDialectTraits(c.dialect).isMariaDb && i + 3 < s.size() && s[i + 2] == 'M' && s[i + 3] == '!') && i + 2 < s.size() &&
+        if (!opaqueComments && !sqlAnywhere && !polarDbHintAt(c, start) && !(c.options.extension == SqlExtension::OpenGauss && i + 2 < s.size() && s[i + 2] == '+') && !(spark && i + 2 < s.size() && s[i + 2] == '+') && !((lex.isNativeMySql || dameng || syntaxDialectTraits(c.dialect).isMariaDb) && i + 2 < s.size() && s[i + 2] == '+') && !(syntaxDialectTraits(c.dialect).isMariaDb && i + 3 < s.size() && s[i + 2] == 'M' && s[i + 3] == '!') && i + 2 < s.size() &&
             (s[i + 2] == '!' || s[i + 2] == '+' ||
              (s[i + 2] == 'M' && i + 3 < s.size() && s[i + 3] == '!'))) {
           c.report(
@@ -935,7 +935,7 @@ public:
       if (pg && c.options.extension == SqlExtension::CockroachDb && s.compare(i, 3, ":::") == 0) { i += 3; emit(TokenKind::Symbol, start); continue; }
       if (c.options.extension == SqlExtension::OpenGauss && s.compare(i, 3, "<&>") == 0) { i += 3; emit(TokenKind::Symbol, start); continue; }
       if ((c.options.extension == SqlExtension::ClickHouse || spark) && s.compare(i, 2, "==") == 0) { i += 2; emit(TokenKind::Symbol, start); continue; }
-      if ((mysql || c.options.extension == SqlExtension::OpenGauss) && (s.compare(i, 2, "<<") == 0 || s.compare(i, 2, ">>") == 0)) { i += 2; emit(TokenKind::Symbol, start); continue; }
+      if (pg && (s.compare(i, 3, "<<=") == 0 || s.compare(i, 3, ">>=") == 0)) { i += 3; emit(TokenKind::Symbol, start); continue; } if ((pg || mysql || c.options.extension == SqlExtension::OpenGauss) && (s.compare(i, 2, "<<") == 0 || s.compare(i, 2, ">>") == 0)) { i += 2; emit(TokenKind::Symbol, start); continue; }
       for (auto op : {"<=>", "::", "<=", ">=", "<>", "!=", "||", "&&", ":="}) {
         if (s.compare(i, std::char_traits<char>::length(op), op) == 0) {
           i += std::char_traits<char>::length(op);

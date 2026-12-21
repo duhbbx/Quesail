@@ -540,12 +540,13 @@ Parser::constraintSpec(std::optional<NamePart> column) {
   if (postgres.temporal() || postgres.nullsNotDistinct || !postgres.includedColumns.empty() ||
       postgres.match != PgForeignKeyMatch::Default)
     constraint.postgres = std::make_shared<const BasicPgConstraintDetails<NamePart>>(std::move(postgres));
-  const bool mysqlCheck = syn.isNativeMySql && constraint.kind == ConstraintKind::Check;
+  const bool mysqlCheck = (syn.isNativeMySql && constraint.kind == ConstraintKind::Check) ||
+      (nativePostgres && (constraint.kind == ConstraintKind::Check || constraint.kind == ConstraintKind::ForeignKey));
   if (mysqlCheck) {
-    if (context_.options.mySqlAtLeast(8, 0, 16) && completionNameAhead())
+    if (syn.isNativeMySql && context_.options.mySqlAtLeast(8, 0, 16) && completionNameAhead())
       nameCompletionProbe_->keywords = {"ENFORCED", "NOT ENFORCED"};
     if (at("ENFORCED") || (at("NOT") && at("ENFORCED", 1))) {
-      if (!context_.options.mySqlAtLeast(8, 0, 16))
+      if (syn.isNativeMySql && !context_.options.mySqlAtLeast(8, 0, 16))
         fail("CHECK enforcement requires MySQL 8.0.16 or later", DiagnosticCode::UnsupportedVersion);
       constraint.notEnforced = eat("NOT");
       expect("ENFORCED");
@@ -765,7 +766,7 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
         take();
         col.identity = mode;
         if (!customIdentityOptions(col)) identityOptions(false);
-      } else if (ddlGrammar().sqlserver && (eat("ROW") || eat("TRANSACTION_ID") || eat("SEQUENCE_NUMBER"))) { (void)(eat("START") || eat("END")); eat("HIDDEN"); }
+      } else if ((ddlGrammar().sqlserver || syn.isMariaDb) && (eat("ROW") || eat("TRANSACTION_ID") || eat("SEQUENCE_NUMBER"))) { (void)(eat("START") || eat("END")); eat("HIDDEN"); }
       else {
         if (postgres && mode != IdentityKind::GeneratedAlways)
           fail("PostgreSQL generated expressions require GENERATED ALWAYS");
@@ -1148,7 +1149,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       d.likeTable = referencedName(NameCompletionKind::Table);
       if (sparkLike) while (customTableOption(d)) {}
       return; }
-    if (!partitionChild && eat("(")) {
+    if (!partitionChild && !(syn.isMySqlOrMariaDb && at("(") && queryAhead(1)) && eat("(")) {
       if (g.mysql && queryAhead()) { s.source = storeQuery(select(true, true)); expect(")"); return; }
       CstSpanGuard colListGuard(*this, cst::SyntaxKind::ColumnDefList, previous().range.begin);
       definitionList=true;
@@ -1215,7 +1216,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     if (partitionChild) return;
     if (g.postgres && definitionList && (at("AS") || at("SELECT") || (at("WITH") && !at("(", 1))))
       fail("PostgreSQL CREATE TABLE AS uses an optional name list, not typed column definitions");
-    if (eat("AS") || at("SELECT") || at("WITH")) {
+    if (eat("AS") || at("SELECT") || at("WITH") || (syn.isMySqlOrMariaDb && at("(") && queryAhead())) {
       if (g.sqlserver) fail("CREATE TABLE AS SELECT is unavailable in this SQL Server grammar", DiagnosticCode::UnsupportedSyntax);
       s.source = storeQuery(select(false, true));
       createTableQueryTail(d);

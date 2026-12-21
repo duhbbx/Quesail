@@ -158,6 +158,17 @@ OraclePartitionDescriptor<NamePart> Parser::oraclePartitionDescriptor(const Orac
     expect(")");
   }
   if (eat("TABLESPACE")) part.tablespace = namePart();
+  if (context_.options.extension == SqlExtension::Dameng && at("STORAGE") && at("(", 1)) {
+    take();
+    expect("(");
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) { if (--depth == 0) break; }
+      take();
+    }
+    expect(")");
+  }
   part.origin.end = previous().range.end;
   return part;
 }

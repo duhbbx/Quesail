@@ -961,7 +961,7 @@ bool Parser::mysqlTableMaintenance(BasicAlterAction<NamePart, QualifiedName> &ac
   }
   const bool convert = at("CONVERT");
   const auto option = at("DEFAULT") ? 1u : 0u;
-  if (!convert && !at("CHARACTER", option) && !at("CHARSET", option) &&
+  if (!convert && !at("CHARACTER", option) && !(at("CHAR", option) && at("SET", option + 1)) && !at("CHARSET", option) &&
       !at("COLLATE", option)) return false;
   action.kind = AlterKind::MySqlTableCharacterSet;
   auto &change = action.mysqlTableCharacterSet.emplace();
@@ -970,38 +970,32 @@ bool Parser::mysqlTableMaintenance(BasicAlterAction<NamePart, QualifiedName> &ac
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
   };
   const auto characterSetName = [&]() {
+    if (current().kind == TokenKind::String) { const auto t = take(); return NamePart{context_.ast.intern(t.value), true, t.range}; }
     if (!at("BINARY") && !(context_.dialect == Dialect::MariaDB && at("DEFAULT"))) return namePart();
     const auto token = take();
     context_.identifierRanges.push_back(token.range);
     return NamePart{context_.ast.intern(token.value), false, token.range};
   };
+  const auto collationName = [&]() {
+    return current().kind == TokenKind::String ? (take(), NamePart{context_.ast.intern(previous().value), true, previous().range}) : namePart();
+  };
   if (convert) {
-    expect("CONVERT");
-    suggest({"TO CHARACTER SET"});
-    expect("TO");
-    suggest({"CHARACTER SET"});
-    if (!eat("CHARSET")) { expect("CHARACTER"); expect("SET"); }
+    expect("CONVERT"); suggest({"TO CHARACTER SET"}); expect("TO"); suggest({"CHARACTER SET"});
+    if (!eat("CHARSET")) { if (!eat("CHAR")) expect("CHARACTER"); expect("SET"); }
     suggest({"DEFAULT", "BINARY"});
     change.databaseDefault = eat("DEFAULT");
     if (!change.databaseDefault) change.characterSet = characterSetName();
     suggest({"COLLATE"});
-    if (eat("COLLATE")) change.collation = namePart();
+    if (eat("COLLATE")) change.collation = collationName();
   } else {
     eat("DEFAULT");
     if (!at("COLLATE")) {
-      if (!eat("CHARSET")) {
-        expect("CHARACTER");
-        expect("SET");
-      }
-      eat("=");
-      suggest({"BINARY"});
+      if (!eat("CHARSET")) { if (!eat("CHAR")) expect("CHARACTER"); expect("SET"); }
+      eat("="); suggest({"BINARY"});
       change.characterSet = characterSetName();
     }
     suggest({"COLLATE"});
-    if (eat("COLLATE")) {
-      eat("=");
-      change.collation = namePart();
-    }
+    if (eat("COLLATE")) { eat("="); change.collation = collationName(); }
   }
   return true;
 }
@@ -1529,6 +1523,7 @@ Statement MySQLParser::triggerStatement() {
 }
 std::pair<std::string, int> MySQLParser::binaryOperator() const {
   if (at("REGEXP") || at("RLIKE")) return {"REGEXP", Parser::precedence("LIKE")};
+  if (at("SOUNDS") && at("LIKE", 1)) return {"SOUNDS LIKE", 50};
   if (at("XOR")) return {"XOR", 15};
   if (at("&&")) return {"AND", 20};
   if (at("||")) return context_.options.mysqlPipesAsConcat ? std::make_pair(std::string("CONCAT"), 100) : std::make_pair(std::string("OR"), 10);

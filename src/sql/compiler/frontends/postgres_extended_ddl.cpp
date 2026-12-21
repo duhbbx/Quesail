@@ -14,6 +14,14 @@ std::optional<Statement> PostgreSQLParser::extendedDdlStatement() {
       if (at("PASSWORD", i)) return DialectAstParser::parseSession(*this);
     }
   }
+  if (at("SECURITY") && at("LABEL", 1)) return DialectAstParser::parseAdminDdl(*this);
+  if (at("DISCARD") && (at("ALL", 1) || at("PLANS", 1) || at("SEQUENCES", 1) ||
+                        at("TEMP", 1) || at("TEMPORARY", 1)))
+    return DialectAstParser::parseSession(*this);
+  if (at("LOAD") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String)
+    return DialectAstParser::parseMaintenance(*this);
+  if ((at("REASSIGN") || at("DROP")) && at("OWNED", 1))
+    return DialectAstParser::parseAdminDdl(*this);
   const bool create = at("CREATE"), alter = at("ALTER");
   if (!create && !alter && !at("DROP")) return std::nullopt;
   std::size_t off = (create && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
@@ -59,6 +67,98 @@ ExprId PostgreSQLParser::specializedValue() {
     return node({ExprKind::Parameter, tok.range, "?", {}, {}});
   }
   return Parser::specializedValue();
+}
+
+bool PostgreSQLParser::extraCopyOption(std::string_view name, bool from, SourceRange) {
+  auto optionWord = [&]() {
+    if (current().kind != TokenKind::Word && current().kind != TokenKind::String)
+      fail("expected a COPY option value");
+    return asciiUpper(take().value);
+  };
+  if (name == "ON_ERROR") {
+    if (!from) fail("COPY ON_ERROR requires COPY FROM", DiagnosticCode::InvalidQueryShape);
+    const auto mode = optionWord();
+    if (mode != "STOP" && mode != "IGNORE")
+      fail("unknown PostgreSQL COPY ON_ERROR value", DiagnosticCode::InvalidQueryShape);
+    return true;
+  }
+  if (name == "LOG_VERBOSITY") {
+    if (!from) fail("COPY LOG_VERBOSITY requires COPY FROM", DiagnosticCode::InvalidQueryShape);
+    const auto mode = optionWord();
+    if (mode != "DEFAULT" && mode != "VERBOSE" && mode != "SILENT")
+      fail("unknown PostgreSQL COPY LOG_VERBOSITY value", DiagnosticCode::InvalidQueryShape);
+    return true;
+  }
+  if (name == "REJECT_LIMIT") {
+    if (!from) fail("COPY REJECT_LIMIT requires COPY FROM", DiagnosticCode::InvalidQueryShape);
+    if (current().kind != TokenKind::Number || current().value == "0")
+      fail("COPY REJECT_LIMIT requires a positive integer", DiagnosticCode::InvalidQueryShape);
+    (void)take();
+    return true;
+  }
+  if (name == "DEFAULT") {
+    if (current().kind != TokenKind::String)
+      fail("COPY DEFAULT requires a string literal");
+    (void)take();
+    return true;
+  }
+  return false;
+}
+
+TableSource PostgreSQLParser::xmlTableRowSource() {
+  const auto start = current().range.begin;
+  expect("XMLTABLE");
+  syntaxNode();
+  expect("(");
+  auto skipBalanced = [&]() {
+    expect("(");
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) --depth;
+      take();
+    }
+  };
+  if (eat("XMLNAMESPACES")) skipBalanced(), expect(",");
+  (void)expression();
+  expect("PASSING");
+  if (eat("BY")) {
+    if (!eat("REF")) expect("VALUE");
+  }
+  (void)expression();
+  if (eat("AS")) (void)namePart();
+  expect("COLUMNS");
+  Statement inner;
+  inner.kind = StatementKind::Select;
+  inner.range.begin = start;
+  do {
+    const auto colName = namePart();
+    if (eat("FOR")) {
+      expect("ORDINALITY");
+    } else {
+      (void)typeSpec();
+      while (!at(",") && !at(")") && current().kind != TokenKind::End) {
+        if (eat("PATH") || eat("DEFAULT")) {
+          (void)expression();
+        } else if (eat("NOT")) {
+          expect("NULL");
+        } else if (eat("NULL")) {
+        } else {
+          fail("expected PATH, DEFAULT, NOT NULL, or NULL in XMLTABLE column definition");
+        }
+      }
+    }
+    const auto placeholder = node({ExprKind::Null, colName.range, "NULL", {}, {}});
+    inner.projections.push_back(Projection{placeholder, colName});
+  } while (eat(","));
+  expect(")");
+  inner.range.end = previous().range.end;
+  TableSource source;
+  source.query = storeQuery(std::move(inner));
+  source.range = {start, previous().range.end};
+  source.alias = alias(true);
+  if (source.alias) source.range.end = previous().range.end;
+  return source;
 }
 
 } // namespace quesail::sql::compiler

@@ -868,7 +868,17 @@ bool SQLServerParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName
     take(); take(); take();
     return true;
   }
-  if (at("MASKED") && at("WITH", 1) && at("(", 2)) {
+  if (at("COLUMN_SET") && at("FOR", 1) && at("ALL_SPARSE_COLUMNS", 2)) {
+    take(); take(); take();
+    return true;
+  }
+  if (at("CONSTRAINT") && at("DEFAULT", 2)) {
+    take(); (void)namePart(true); take();
+    (void)expression(0, false, false);
+    if (at("WITH") && at("VALUES", 1)) { take(); take(); }
+    return true;
+  }
+  if ((at("MASKED") || at("ENCRYPTED")) && at("WITH", 1) && at("(", 2)) {
     take(); take(); expect("(");
     int depth = 1;
     while (depth > 0 && current().kind != TokenKind::End) {
@@ -889,7 +899,8 @@ bool SQLServerParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName
   return false;
 }
 
-bool SQLServerParser::customTableOption(DdlSyntax &) {
+bool SQLServerParser::customTableOption(DdlSyntax &ddl) {
+  if (SqlServerCorpusExtensions::tableOption(*this, ddl)) return true;
   if (!at("WITH") || !at("(", 1) || at("DISTRIBUTION", 2)) return false;
   take();
   expect("(");
@@ -901,29 +912,12 @@ bool SQLServerParser::customTableOption(DdlSyntax &) {
   }
   expect(")");
   if (eat("ON") && current().kind != TokenKind::End && !at(";")) take();
+  (void)SqlServerCorpusExtensions::tableOption(*this, ddl);
   return true;
 }
 
-void SQLServerParser::customConstraintTail(BasicConstraint<NamePart, QualifiedName> &) {
-  if (at("WITH") && at("FILLFACTOR", 1)) {
-    take();
-    take();
-    eat("=");
-    if (current().kind == TokenKind::Number) take();
-  }
-  if (at("WITH") && at("(", 1)) {
-    take();
-    expect("(");
-    int depth = 1;
-    while (depth > 0 && current().kind != TokenKind::End) {
-      if (at("(")) ++depth;
-      else if (at(")")) --depth;
-      take();
-    }
-  }
-  if (eat("ON") && current().kind != TokenKind::End && !at(",") && !at(")") && !at(";")) {
-    take();
-  }
+void SQLServerParser::customConstraintTail(BasicConstraint<NamePart, QualifiedName> &constraint) {
+  SqlServerCorpusExtensions::constraintTail(*this, constraint);
 }
 
 bool SQLServerParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
@@ -1127,7 +1121,7 @@ RowLimit SQLServerParser::sqlServerTopLimit(bool select) {
     limit.unit = RowLimitUnit::Percent;
   }
   if (select && native && completionNameAhead()) nameCompletionProbe_->expressionKeywords.push_back("WITH TIES");
-  if ((select || at("TIES", 1) || at("APPROXIMATE", 1)) && eat("WITH")) {
+  if ((select || at("TIES", 1) || at("APPROX", 1) || at("APPROXIMATE", 1)) && eat("WITH")) {
     if (!eat("TIES") && !eat("APPROX")) expect("APPROXIMATE");
     if (!select) fail("TOP WITH TIES requires a SELECT statement", DiagnosticCode::InvalidQueryShape);
     limit.withTies = true;
@@ -1241,6 +1235,7 @@ void Parser::sqlServerQueryHints(Statement &s) {
       if (at("IGNORE_NONCLUSTERED_COLUMNSTORE_INDEX") || at("NO_PERFORMANCE_SPOOL") || at("DISABLE_OPTIMIZED_PLAN_FORCING")) { take(); continue; }
       if (at("QUERYTRACEON") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::Number) { take(); take(); continue; }
       if ((at("OPTIMIZE") && at("FOR", 1) && at("(", 2)) || (at("TABLE") && at("HINT", 1) && at("(", 2))) { take(); take(); (void)skipHintParen(); continue; }
+      if (SqlServerCorpusExtensions::extraQueryHint(*this)) continue;
       if (at(")") || at(",") || current().kind == TokenKind::End)
         fail("expected a query hint");
       fail("unsupported SQL Server query hint", DiagnosticCode::UnsupportedSyntax);
@@ -1466,7 +1461,7 @@ TableSource SQLServerParser::dialectRowSource() {
     }
   }
   if (eat("AS")) {
-    source.alias = namePart();
+    source.alias = at("ROWS") ? NamePart{context_.ast.intern(take().value), false, previous().range} : namePart();
   } else if (nameToken() && !at("JOIN") && !at("INNER") && !at("LEFT") && !at("RIGHT") &&
              !at("FULL") && !at("CROSS") && !at("ON") && !at("WHERE") && !at("GROUP") &&
              !at("ORDER") && !at("HAVING") && !at("UNION") && !at("EXCEPT") &&
