@@ -952,6 +952,7 @@ std::optional<OperatorInfo> builtinOperator(DialectProfile profile,
   if(out.name=="ROUND") {out.maxArguments=(dialect==Dialect::SQLServer || dialect==Dialect::Snowflake)?3:2;if(dialect==Dialect::SQLServer)out.minArguments=2;}
   if (profile.extension == SqlExtension::DuckDb && out.name == "STRING_AGG") out.minArguments = 1;
   if (dialect == Dialect::MariaDB && out.name == "DATE_FORMAT") out.maxArguments = 3;
+  if (dialect == Dialect::SparkSql && (out.name == "FIRST_VALUE" || out.name == "LAST_VALUE")) out.maxArguments = 2;
   if(dialect==Dialect::PostgreSQL && out.name=="NOW")out.maxArguments=0;
   if(dialect==Dialect::PostgreSQL && out.name=="RANDOM")out.maxArguments=2;
   if(dialect==Dialect::SQLServer && out.name=="AVG") {out.fixedResult=ValueType::Unknown;out.resultFromFirst=true;}

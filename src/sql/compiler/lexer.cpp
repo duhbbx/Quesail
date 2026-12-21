@@ -851,7 +851,7 @@ public:
             emit(TokenKind::Duration, start);
             continue;
           }
-          error(start, "unsupported numeric literal suffix");
+          if (lex.isNativeMySql && s[start] == '.' && i > start + 1 && s.substr(start + 1, i - start - 1).find_first_not_of("0123456789") == std::string_view::npos) { i = start + 1; emit(TokenKind::Symbol, start); continue; } if (lex.isNativeMySql && s.substr(start, i - start).find_first_not_of("0123456789") == std::string_view::npos) { while (i < s.size() && (word(s[i]) || s[i] == '$')) ++i; emit(TokenKind::Word, start); continue; } error(start, "unsupported numeric literal suffix");
           continue;
         }
         if (c.options.extension == SqlExtension::DuckDb && s.substr(start, i - start).find('_') != std::string::npos) { auto v = s.substr(start, i - start); v.erase(std::remove(v.begin(), v.end(), '_'), v.end()); emit(TokenKind::Number, start, std::move(v)); } else emit(TokenKind::Number, start);
@@ -1158,7 +1158,7 @@ private:
         case 'v': value += 'v'; break;
         case '\\': case '\'': case '"': case '`': case '?': value += escape; break;
         default:
-          if (escape == 'u' || escape == 'U' || digit(escape)) {
+          if (c.options.extension == SqlExtension::Hive && escape >= '0' && escape <= '7') { unsigned oct = unsigned(escape - '0'); for (int n = 0; n < 2 && pos < body.size() && body[pos] >= '0' && body[pos] <= '7'; ++n) oct = oct * 8 + unsigned(body[pos++] - '0'); value += static_cast<char>(oct & 0xffu); break; } if (escape == 'u' || escape == 'U' || digit(escape)) {
             c.report(DiagnosticCode::UnsupportedSyntax, {literal.payloadBegin + pos - 2, literal.payloadBegin + pos},
                      "this SQL escape is not modeled by the local lexer");
             return;

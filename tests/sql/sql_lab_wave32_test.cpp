@@ -115,13 +115,13 @@ int main() {
               "UNION ALL SELECT t2.*, CONCAT(tree_of_a.path, ',', t2.id) FROM t2 "
               "JOIN tree_of_a ON t2.parent = tree_of_a.id) SELECT * FROM tree_of_a");
   checkRootKind("mariadb show table types", sql::Dialect::MariaDB, sql::SqlExtension::None,
-                "SHOW TABLE TYPES", sql::StatementKind::DialectSession);
+                "SHOW TABLE TYPES", sql::StatementKind::Inspect);
   checkRootKind("mariadb show create package", sql::Dialect::MariaDB, sql::SqlExtension::None,
                 "SHOW CREATE PACKAGE employee_tools", sql::StatementKind::Inspect);
   checkRootKind("mariadb show create package body", sql::Dialect::MariaDB, sql::SqlExtension::None,
                 "SHOW CREATE PACKAGE BODY employee_tools", sql::StatementKind::Inspect);
   checkRootKind("mariadb show engine rocksdb status", sql::Dialect::MariaDB, sql::SqlExtension::None,
-                "SHOW ENGINE ROCKSDB STATUS", sql::StatementKind::DialectSession);
+                "SHOW ENGINE ROCKSDB STATUS", sql::StatementKind::Inspect);
 
   // 3. DuckDB multi-dim fixed arrays & $foo named params (preserving $tag$...$tag$)
   checkOk("duckdb multi-dim array cast", sql::Dialect::PostgreSQL, sql::SqlExtension::DuckDb,

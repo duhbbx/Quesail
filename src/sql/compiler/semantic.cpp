@@ -286,7 +286,7 @@ class Semantics {
       report(e,
              "this window function requires ORDER BY in the current dialect");
     if (call.distinct) {
-      if (dialectSemanticTraits(c.dialect).isOracle) {
+      if (dialectSemanticTraits(c.dialect).isOracle || c.options.extension == SqlExtension::Hive) {
         if (!spec.ordering.empty() || !spec.frameUnit.empty())
           report(e, "Oracle DISTINCT analytic aggregates cannot specify ORDER "
                     "BY or a frame");
@@ -581,7 +581,7 @@ class Semantics {
         e.type == ValueType::Boolean)
       return;
     // Untyped PG string literals can acquire boolean type from context.
-    if (dialectSemanticTraits(c.dialect).isPostgres && e.kind == ExprKind::String)
+    if ((dialectSemanticTraits(c.dialect).isPostgres && e.kind == ExprKind::String) || (c.options.extension == SqlExtension::DuckDb && e.kind == ExprKind::Subquery))
       return;
     report(e,
            "condition requires a boolean/predicate expression in this dialect");

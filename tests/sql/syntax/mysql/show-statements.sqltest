@@ -1,0 +1,103 @@
+case mysql-show-engine valid <<SQL
+SHOW ENGINE INNODB STATUS;
+SHOW ENGINE INNODB MUTEX;
+SHOW ENGINE INNODB LOGS;
+SHOW ENGINE PERFORMANCE_SCHEMA STATUS;
+SHOW ENGINE NDB STATUS;
+SQL
+
+case mysql-show-engines-and-misc valid <<SQL
+SHOW ENGINES;
+SHOW STORAGE ENGINES;
+SHOW PLUGINS;
+SHOW PRIVILEGES;
+SHOW PROFILES;
+SQL
+
+case mysql-show-profile valid <<SQL
+SHOW PROFILE;
+SHOW PROFILE CPU, BLOCK IO FOR QUERY 1;
+SHOW PROFILE ALL LIMIT 5 OFFSET 2;
+SHOW PROFILE PAGE FAULTS, CONTEXT SWITCHES, IPC, MEMORY, SOURCE, SWAPS FOR QUERY 3 LIMIT 1, 10;
+SQL
+
+case mysql-show-open-tables-triggers-events valid <<SQL
+SHOW OPEN TABLES;
+SHOW OPEN TABLES FROM app LIKE 'ord%';
+SHOW OPEN TABLES IN app WHERE In_use > 0;
+SHOW TRIGGERS;
+SHOW TRIGGERS FROM app LIKE 'trg%';
+SHOW TRIGGERS IN app WHERE Event = 'INSERT';
+SHOW EVENTS;
+SHOW EVENTS FROM app LIKE 'ev%';
+SHOW EVENTS IN app WHERE Status = 'ENABLED';
+SQL
+
+case mysql-show-charset-and-collation valid <<SQL
+SHOW CHARACTER SET;
+SHOW CHARACTER SET LIKE 'utf8%';
+SHOW CHARSET WHERE Maxlen = 4;
+SHOW COLLATION;
+SHOW COLLATION LIKE 'utf8mb4%';
+SHOW COLLATION WHERE `Default` = 'Yes';
+SQL
+
+case mysql-show-routine-status-and-code valid <<SQL
+SHOW FUNCTION STATUS;
+SHOW FUNCTION STATUS LIKE 'fn%';
+SHOW PROCEDURE STATUS WHERE Db = 'app';
+SHOW FUNCTION CODE app.calc_tax;
+SHOW PROCEDURE CODE app.refresh_stats;
+SQL
+
+case mysql-show-grants-and-create-user valid <<SQL
+SHOW GRANTS;
+SHOW GRANTS FOR CURRENT_USER;
+SHOW GRANTS FOR CURRENT_USER();
+SHOW GRANTS FOR 'admin'@'localhost';
+SHOW GRANTS FOR 'app'@'%' USING 'r_read', 'r_write'@'%';
+SHOW CREATE USER 'admin'@'localhost';
+SHOW CREATE USER CURRENT_USER();
+SQL
+
+case mysql-show-binlog-and-relaylog-events valid <<SQL
+SHOW BINLOG EVENTS;
+SHOW BINLOG EVENTS IN 'mysql-bin.000001' FROM 4 LIMIT 0, 10;
+SHOW RELAYLOG EVENTS IN 'relay-bin.000001' FROM 120 LIMIT 5 OFFSET 1 FOR CHANNEL 'ch1';
+SQL
+
+case mysql-show-engine-invalid-action syntax-error ExpectedToken <<SQL
+SHOW ENGINE INNODB INVALID_ACTION;
+SQL
+
+case mysql-show-engine-rejects-full syntax-error ExpectedToken <<SQL
+SHOW FULL ENGINE INNODB STATUS;
+SQL
+
+case mysql-show-storage-requires-engines syntax-error ExpectedToken <<SQL
+SHOW STORAGE TABLES;
+SQL
+
+case mysql-show-plugins-rejects-trailing unsupported <<SQL
+SHOW PLUGINS EXTRA;
+SQL
+
+case mysql-show-profile-invalid-metric syntax-error ExpectedToken <<SQL
+SHOW PROFILE INVALID_METRIC;
+SQL
+
+case mysql-show-binlog-requires-events syntax-error ExpectedToken <<SQL
+SHOW BINLOG STATUS;
+SQL
+
+case mysql-show-open-tables-rejects-like-and-where unsupported <<SQL
+SHOW OPEN TABLES LIKE 'a' WHERE In_use > 0;
+SQL
+
+case mysql-show-function-invalid-subcommand syntax-error ExpectedToken <<SQL
+SHOW FUNCTION INVALID;
+SQL
+
+case mysql-show-unknown-widget unsupported <<SQL
+SHOW UNKNOWN_WIDGET;
+SQL

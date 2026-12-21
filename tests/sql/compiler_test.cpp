@@ -13138,7 +13138,7 @@ void mysqlInspectionStatements() {
                     "SHOW CREATE DATABASE app.other;", "SHOW COLUMNS FROM app.items FROM other;",
                     "WITH x AS (SELECT 1) SHOW TABLES;", "SHOW TABLES junk;"})
     CHECK(!compile(Dialect::MySQL, text)->ok());
-  CHECK(has(*compile(Dialect::MySQL, "SHOW ENGINE INNODB STATUS;"), DiagnosticCode::UnsupportedSyntax));
+  success(*compile(Dialect::MySQL, "SHOW ENGINE INNODB STATUS;")); CHECK(formatSql(Dialect::MySQL, "SHOW ENGINE INNODB STATUS;").ok()); CHECK(has(*compile(Dialect::MySQL, "SHOW UNKNOWN_WIDGET;"), DiagnosticCode::UnsupportedSyntax));
   for (const auto *text : {"DESCRIBE SELECT 1;", "EXPLAIN FORMAT=JSON SELECT 1;", "EXPLAIN FOR CONNECTION 2;"}) {
     const auto result = compile(Dialect::MySQL, text);
     CHECK(result->ok() && result->statements.front().mysqlExplain.has_value());

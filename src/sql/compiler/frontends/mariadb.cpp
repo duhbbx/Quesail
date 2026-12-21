@@ -80,9 +80,6 @@ std::optional<Statement> MariaDBParser::dialectStatement() {
   if (at("SET") && (at("TRANSACTION", 1) ||
                     ((at("GLOBAL", 1) || at("SESSION", 1)) && at("TRANSACTION", 2))))
     return DialectAstParser::parseSession(*this);
-  if (at("SHOW") && ((at("TABLE", 1) && at("TYPES", 2)) ||
-                     (at("ENGINE", 1) && !at("INNODB", 2) && (at("STATUS", 3) || at("MUTEX", 3)))))
-    return DialectAstParser::parseSession(*this);
   if (at("EXECUTE") && at("IMMEDIATE", 1)) return DialectAstParser::parseDynamicExec(*this);
   if (at("ANALYZE") || at("OPTIMIZE") || at("KILL") ||
       ((at("CHECK") || at("REPAIR")) && (at("TABLE", 1) || at("VIEW", 1) ||

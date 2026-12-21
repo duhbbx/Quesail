@@ -272,6 +272,33 @@ Statement MySQLParser::inspectionStatement() {
       fail(olapRelation ? "对象名称最多包含目录、数据库和对象名" :
                           "MySQL inspection names accept at most database.object");
   };
+  auto rejectModifiers = [&] {
+    if (out.full) fail("FULL is only accepted for SHOW TABLES, COLUMNS and PROCESSLIST");
+    if (out.extended) fail("EXTENDED is only accepted for SHOW TABLES, COLUMNS and INDEX");
+    if (out.scope != InspectionScope::Default)
+      fail("GLOBAL / SESSION is only accepted for SHOW VARIABLES and STATUS");
+  };
+  auto mySqlUserOrRole = [&] {
+    if (eat("CURRENT_USER")) {
+      if (eat("(")) expect(")");
+      return;
+    }
+    if (current().kind == TokenKind::String || current().kind == TokenKind::Word ||
+        current().kind == TokenKind::Identifier) {
+      take();
+      if (current().kind == TokenKind::Variable && !current().value.empty() &&
+          current().value.front() == '@' && current().value.size() > 1) {
+        take();
+      } else if (eat("@")) {
+        if (current().kind != TokenKind::String && current().kind != TokenKind::Word &&
+            current().kind != TokenKind::Identifier)
+          fail("expected host name after '@' in MySQL user specification");
+        take();
+      }
+      return;
+    }
+    fail("expected a MySQL user or role name");
+  };
   if (eat("DESCRIBE") || eat("DESC") || eat("EXPLAIN")) {
     if (at("SELECT") || at("INSERT") || at("REPLACE") || at("UPDATE") ||
         at("DELETE") || at("WITH") || at("FORMAT") || at("ANALYZE") ||
@@ -503,6 +530,11 @@ Statement MySQLParser::inspectionStatement() {
     if (!eat("FROM") && !eat("IN")) fail("expected FROM or IN before table name");
     target();
   } else if (eat("TABLE")) {
+    if (context_.dialect == Dialect::MariaDB && eat("TYPES")) {
+      rejectModifiers();
+      out.kind = InspectionKind::SessionProperties;
+      return s;
+    }
     expect("STATUS"); out.kind = InspectionKind::TableStatus; filter = database = true;
   } else if (eat("VARIABLES")) {
     out.kind = InspectionKind::Variables; filter = true;
@@ -585,7 +617,7 @@ Statement MySQLParser::inspectionStatement() {
     }
     else if (dmlGrammar().mysql && !star && !doris && eat("USER")) {
       out.object = InspectionObject::Table;
-      while (current().kind != TokenKind::End && !at(";")) take();
+      mySqlUserOrRole();
       return s;
     }
     else fail("this SHOW CREATE object is not implemented", DiagnosticCode::UnsupportedSyntax);
@@ -628,24 +660,137 @@ Statement MySQLParser::inspectionStatement() {
     if (out.object == InspectionObject::Database && out.target.size() != 1 && !doris)
       fail("SHOW CREATE DATABASE requires one database name");
   } else if (dmlGrammar().mysql && !star && !doris && current().kind == TokenKind::Word) {
-    static const std::unordered_set<std::string> kExtraMySqlShows = {
-        "TRIGGERS", "EVENTS", "PLUGINS", "ENGINES", "STORAGE", "PROFILES", "PROFILE",
-        "PRIVILEGES", "GRANTS", "CHARACTER", "CHARSET", "COLLATION", "WARNINGS", "ERRORS",
-        "COUNT", "OPEN", "TABLE", "FUNCTION", "PROCEDURE", "BINLOG", "RELAYLOG", "AUTHORS",
-        "CONTRIBUTORS", "CLIENT_STATISTICS", "INDEX_STATISTICS", "TABLE_STATISTICS",
-        "USER_STATISTICS", "WSREP_STATUS", "WSREP_MEMBERSHIP", "LOCALES", "EXPLAIN",
-        "PACKAGE", "PACKAGES", "ALL", "SONAME", "SLAVES", "REPLICAS", "MASTER", "BINARY",
-        "PROCESSLIST", "SLAVE", "REPLICA", "INNODB", "QUERY_RESPONSE_TIME"};
-    if (!kExtraMySqlShows.count(asciiUpper(current().value)))
-      fail("this SHOW form is not implemented in the local parser", DiagnosticCode::UnsupportedSyntax);
-    out.kind = InspectionKind::Tables;
-    int depth = 0;
-    while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
-      if (at("(")) ++depth;
-      else if (at(")") && depth > 0) --depth;
-      take();
+    const auto showWord = asciiUpper(current().value);
+    if (eat("ENGINE")) {
+      rejectModifiers();
+      out.kind = InspectionKind::SessionProperties;
+      if (current().kind != TokenKind::Word && current().kind != TokenKind::Identifier)
+        fail("expected storage engine name after SHOW ENGINE");
+      out.target.push_back(namePart(true));
+      if (!eat("STATUS") && !eat("MUTEX") && !eat("LOGS"))
+        fail("expected STATUS, MUTEX, or LOGS after SHOW ENGINE name");
+      return s;
     }
-    return s;
+    if (eat("ENGINES") || (eat("STORAGE") && (expect("ENGINES"), true))) {
+      rejectModifiers();
+      out.kind = InspectionKind::SessionProperties;
+      return s;
+    }
+    if (eat("OPEN")) {
+      rejectModifiers();
+      expect("TABLES");
+      out.kind = InspectionKind::SessionProperties;
+      filter = database = true;
+    } else if (eat("TRIGGERS") || eat("EVENTS")) {
+      rejectModifiers();
+      out.kind = InspectionKind::SessionProperties;
+      filter = database = true;
+    } else if (eat("CHARSET") || (eat("CHARACTER") && (expect("SET"), true)) || eat("COLLATION")) {
+      rejectModifiers();
+      out.kind = InspectionKind::SessionProperties;
+      filter = true;
+    } else if (eat("FUNCTION") || eat("PROCEDURE")) {
+      const bool isFunc = showWord == "FUNCTION";
+      rejectModifiers();
+      out.kind = InspectionKind::Functions;
+      if (eat("CODE")) {
+        out.object = isFunc ? InspectionObject::Function : InspectionObject::Procedure;
+        target(isFunc ? NameCompletionKind::FunctionObject : NameCompletionKind::ProcedureObject);
+      } else {
+        expect("STATUS");
+        filter = true;
+      }
+    } else if (eat("PLUGINS")) {
+      rejectModifiers();
+      out.kind = InspectionKind::SessionProperties;
+      if (context_.dialect == Dialect::MariaDB && eat("SONAME")) {
+        if (current().kind == TokenKind::String) take();
+      }
+      return s;
+    } else if (eat("PRIVILEGES") || eat("PROFILES")) {
+      rejectModifiers();
+      out.kind = InspectionKind::SessionProperties;
+      return s;
+    } else if (eat("PROFILE")) {
+      rejectModifiers();
+      out.kind = InspectionKind::SessionProperties;
+      auto isProfileType = [&]() -> bool {
+        if (eat("ALL") || eat("CPU") || eat("IPC") || eat("MEMORY") || eat("SOURCE") || eat("SWAPS"))
+          return true;
+        if (eat("BLOCK")) { expect("IO"); return true; }
+        if (eat("CONTEXT")) { expect("SWITCHES"); return true; }
+        if (eat("PAGE")) { expect("FAULTS"); return true; }
+        return false;
+      };
+      if (isProfileType()) {
+        while (eat(",")) {
+          if (!isProfileType()) fail("expected a valid MySQL SHOW PROFILE type");
+        }
+      } else if (current().kind != TokenKind::End && !at(";") && !at("FOR") && !at("LIMIT")) {
+        fail("expected a valid MySQL SHOW PROFILE type");
+      }
+      if (eat("FOR")) {
+        expect("QUERY");
+        (void)ddlUnsignedInteger();
+      }
+      if (eat("LIMIT")) {
+        (void)ddlUnsignedInteger();
+        if (eat(",") || eat("OFFSET")) (void)ddlUnsignedInteger();
+      }
+      return s;
+    } else if (at("BINLOG") || at("RELAYLOG")) {
+      rejectModifiers();
+      const bool relay = eat("RELAYLOG");
+      if (!relay) take();
+      expect("EVENTS");
+      out.kind = InspectionKind::SessionProperties;
+      if (eat("IN")) {
+        if (current().kind != TokenKind::String)
+          fail("SHOW BINLOG/RELAYLOG EVENTS IN requires a string log file name");
+        take();
+      }
+      if (eat("FROM")) (void)ddlUnsignedInteger();
+      if (eat("LIMIT")) {
+        (void)ddlUnsignedInteger();
+        if (eat(",") || eat("OFFSET")) (void)ddlUnsignedInteger();
+      }
+      if (relay && eat("FOR")) {
+        expect("CHANNEL");
+        if (current().kind != TokenKind::String)
+          fail("SHOW RELAYLOG EVENTS FOR CHANNEL requires a string channel name");
+        take();
+      }
+      return s;
+    } else if (eat("GRANTS")) {
+      rejectModifiers();
+      out.kind = InspectionKind::Grants;
+      if (eat("FOR")) {
+        mySqlUserOrRole();
+        if (eat("USING")) {
+          do { mySqlUserOrRole(); } while (eat(","));
+        }
+      }
+      return s;
+    } else {
+      static const std::unordered_set<std::string> kLegacyShows = {
+          "AUTHORS", "CONTRIBUTORS", "CLIENT_STATISTICS", "INDEX_STATISTICS",
+          "TABLE_STATISTICS", "USER_STATISTICS", "WSREP_STATUS", "WSREP_MEMBERSHIP",
+          "LOCALES", "EXPLAIN", "PACKAGE", "PACKAGES", "ALL", "INNODB", "MUTEX",
+          "QUERY_RESPONSE_TIME", "PARSE_TREE"};
+      const bool mariaRepl = context_.dialect == Dialect::MariaDB &&
+          (showWord == "SLAVE" || showWord == "SLAVES" || showWord == "REPLICA" ||
+           showWord == "REPLICAS" || showWord == "MASTER" || showWord == "BINARY");
+      if (!kLegacyShows.count(showWord) && !mariaRepl)
+        fail("this SHOW form is not implemented in the local parser", DiagnosticCode::UnsupportedSyntax);
+      out.kind = InspectionKind::Tables;
+      int depth = 0;
+      while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
+        if (at("(")) ++depth;
+        else if (at(")") && depth > 0) --depth;
+        take();
+      }
+      return s;
+    }
   } else {
     fail("this SHOW form is not implemented in the local parser",
          DiagnosticCode::UnsupportedSyntax);

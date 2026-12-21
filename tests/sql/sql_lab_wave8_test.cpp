@@ -91,8 +91,10 @@ int main() {
                     "SHOW TRIGGERS WHERE age = 18;");
   expectSyntaxValid("mysql show events", sql::Dialect::MySQL, sql::SqlExtension::None,
                     "SHOW EVENTS;");
-  expectSyntaxInvalid("mysql show engine innodb status remains unsupported", sql::Dialect::MySQL, sql::SqlExtension::None,
-                      "SHOW ENGINE INNODB STATUS;");
+  expectSyntaxValid("mysql show engine innodb status", sql::Dialect::MySQL, sql::SqlExtension::None,
+                    "SHOW ENGINE INNODB STATUS;");
+  expectSyntaxInvalid("mysql show unknown widget remains unsupported", sql::Dialect::MySQL, sql::SqlExtension::None,
+                      "SHOW UNKNOWN_WIDGET;");
   expectSyntaxValid("mariadb show wsrep_status", sql::Dialect::MariaDB, sql::SqlExtension::None,
                     "SHOW WSREP_STATUS;");
 
