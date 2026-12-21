@@ -166,6 +166,10 @@ ExprId DuckDbParser::specializedValue() {
     const auto operand = expression(100);
     return node({ExprKind::Unary, {begin, previous().range.end}, "@", {}, {operand}});
   }
+  if (current().kind == TokenKind::Parameter && current().value == "?") {
+    const auto tok = take();
+    return node({ExprKind::Parameter, tok.range, tok.value, {}, {}});
+  }
   if (at(":") && cursor_ + 1 < tokens_.size() &&
       (tokens_[cursor_ + 1].kind == TokenKind::Word ||
        tokens_[cursor_ + 1].kind == TokenKind::Identifier ||

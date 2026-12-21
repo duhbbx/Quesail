@@ -23,9 +23,20 @@ bool isOracleConstraintStopWord(std::string_view upper) {
 } // namespace
 
 bool OracleCorpusExtensions::constraintTail(Parser &p, BasicConstraint<NamePart, QualifiedName> &constraint) {
-  if (p.context_.dialect != Dialect::Oracle || p.context_.options.extension != SqlExtension::None) return false;
+  if (p.context_.dialect != Dialect::Oracle ||
+      (p.context_.options.extension != SqlExtension::None &&
+       p.context_.options.extension != SqlExtension::Dameng)) return false;
+  if (constraint.kind != ConstraintKind::PrimaryKey && constraint.kind != ConstraintKind::Unique &&
+      constraint.kind != ConstraintKind::Check && constraint.kind != ConstraintKind::ForeignKey) return false;
+  if (!p.eat("USING")) {
+    bool consumed = false;
+    while (p.eat("ENABLE") || p.eat("DISABLE") || p.eat("VALIDATE") ||
+           p.eat("NOVALIDATE") || p.eat("RELY") || p.eat("NORELY")) {
+      consumed = true;
+    }
+    return consumed;
+  }
   if (constraint.kind != ConstraintKind::PrimaryKey && constraint.kind != ConstraintKind::Unique) return false;
-  if (!p.eat("USING")) return false;
   p.expect("INDEX");
   if (p.at("(")) {
     p.syntaxNode();

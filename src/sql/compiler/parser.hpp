@@ -547,7 +547,7 @@ std::optional<Diagnostic> declareSqlServerLocalTable(NameResolutionContext &, co
 
 namespace quesail::sql::compiler {
 class Parser {
-  friend struct OracleCorpusExtensions;
+  friend struct OracleCorpusExtensions; friend struct SqlServerCorpusExtensions;
 public:
   explicit Parser(Compilation &context);
   virtual ~Parser() = default;

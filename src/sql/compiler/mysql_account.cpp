@@ -189,7 +189,7 @@ Statement Parser::mySqlAccountStatement() {
     } else if (!auth.plugin || initial) {
       fail("expected BY for a password or AS for a plugin credential");
     }
-    if (modifyPrimary && (auth.method == Method::Password || auth.method == Method::RandomPassword))
+    if (modifyPrimary && (auth.method == Method::Password || auth.method == Method::RandomPassword || auth.method == Method::PluginCredential))
       passwordChangeOptions(auth);
     auth.origin.end = previous().range.end;
     return auth;

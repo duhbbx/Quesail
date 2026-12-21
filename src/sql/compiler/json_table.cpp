@@ -478,7 +478,11 @@ Parser::jsonTableColumns(std::size_t &count) {
         expect("ORDINALITY");
         column.kind = JsonTableColumnKind::Ordinality;
       } else {
-        column.type = typeSpec();
+        const bool oracleOmittedType =
+            context_.dialect == Dialect::Oracle && at("PATH");
+        if (!oracleOmittedType) column.type = typeSpec();
+        if (context_.dialect == Dialect::Oracle && eat("FORMAT"))
+          expect("JSON");
         if (eat("EXISTS")) column.kind = JsonTableColumnKind::Exists;
         expect("PATH");
         if (current().kind != TokenKind::String)

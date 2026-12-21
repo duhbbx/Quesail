@@ -1,11 +1,16 @@
 #pragma once
 #include "../parser.hpp"
 #include "family_mixins.hpp"
+#include "sqlserver_corpus_extensions.hpp"
 
 namespace quesail::sql::compiler {
 class SQLServerParser : public Parser {
 public:
   explicit SQLServerParser(Compilation &c) : Parser(c) {
+    hooks_.query.tableRevision = &SqlServerCorpusExtensions::tableRevision;
+    hooks_.query.tableRevisionAfterAlias = &SqlServerCorpusExtensions::tableRevision;
+    hooks_.ddl.customInlineIndexAhead = &SqlServerCorpusExtensions::inlineIndexAhead;
+    hooks_.ddl.customInlineIndex = &SqlServerCorpusExtensions::inlineIndex;
     hooks_.stmt.sessionStatementAhead = +[](const Parser &p) -> bool { return static_cast<const SQLServerParser &>(p).sessionStatementAhead(); };
     hooks_.stmt.sessionStatement = +[](Parser &p) -> Statement { return static_cast<SQLServerParser &>(p).sessionStatement(); };
     hooks_.query.selectAfterProjections = +[](Parser &p, SelectStatement & a0, bool a1) { static_cast<SQLServerParser &>(p).selectAfterProjections(a0, a1); };

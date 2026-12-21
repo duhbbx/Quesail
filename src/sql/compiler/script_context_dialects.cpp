@@ -703,4 +703,12 @@ std::optional<Diagnostic> ScriptContext::Impl::observeMySqlTablespace(const Mode
   return {};
 }
 
+void ScriptContext::markUnparsedRelation(const NameResolutionContext &ctx,
+                                         const std::vector<std::string> &name) {
+  if (name.empty() || name.size() > 3 || d->relations.size() >= 1024) return;
+  auto identity = d->relationKey(ctx, name);
+  if (d->relations.find(identity) == d->relations.end())
+    (void)d->put(std::move(identity), {State::Unknown, {}}, {});
+}
+
 } // namespace quesail::sql::compiler

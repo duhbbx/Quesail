@@ -185,6 +185,20 @@ void MariaDBParser::sequenceOptions(DdlSyntax &ddl, bool alter) {
 }
 
 ExprId MariaDBParser::specializedValue() {
+  if ((at("COLUMN_GET") || at("COLUMN_CREATE") || at("COLUMN_ADD")) && at("(", 1)) {
+    const auto fn = take();
+    expect("(");
+    std::vector<ExprId> args;
+    if (!at(")")) {
+      do {
+        args.push_back(expression());
+        if (eat("AS")) (void)typeSpec();
+      } while (eat(","));
+    }
+    expect(")");
+    return node({ExprKind::Call, {fn.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern(asciiUpper(fn.value)), false, fn.range}}, std::move(args)});
+  }
   const auto completionAt = [&](std::size_t ahead) {
     return nameCompletionProbe_ && cursor_ + ahead < tokens_.size() &&
         tokens_[cursor_ + ahead].range.begin == nameCompletionProbe_->offset;

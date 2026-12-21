@@ -81,11 +81,47 @@ Statement DamengParser::sessionStatement() {
 }
 
 bool DamengParser::customTableOption(DdlSyntax &ddl) {
-  return damengStorageOption(ddl);
+  if (damengStorageOption(ddl)) return true;
+  if (at("COMPRESS")) {
+    take();
+    if (eat("FOR")) { (void)eat("QUERY"); (void)eat("ARCHIVE"); (void)eat("HIGH"); (void)eat("LOW"); (void)eat("OLTP"); }
+    return true;
+  }
+  if (at("DISTRIBUTED") && at("BY", 1)) {
+    take(); take();
+    if (eat("FULLY") || eat("RANDOM") || eat("REPLICATED")) return true;
+    if (eat("HASH")) {
+      expect("(");
+      do { (void)namePart(); } while (eat(","));
+      expect(")");
+      return true;
+    }
+    if (at("(")) {
+      take();
+      do { (void)namePart(); } while (eat(","));
+      expect(")");
+      return true;
+    }
+  }
+  return false;
 }
 
 void DamengParser::customIndexTail(DdlSyntax &ddl) {
   damengStorageOption(ddl);
+  while (at("LEXER") || at("SYNC")) {
+    if (eat("LEXER")) { (void)namePart(); }
+    else if (eat("SYNC")) {
+      if (eat("(")) {
+        int depth = 1;
+        while (depth > 0 && current().kind != TokenKind::End) {
+          if (at("(")) ++depth;
+          else if (at(")")) { if (--depth == 0) break; }
+          take();
+        }
+        expect(")");
+      }
+    }
+  }
 }
 
 bool DamengParser::damengStorageOption(DdlSyntax &ddl) {
@@ -379,6 +415,12 @@ std::optional<Statement> DamengParser::dialectStatement() {
       return DialectAstParser::parseRoutineBlock(*this, false);
     if (at("PACKAGE", off))
       return DialectAstParser::parseRoutineBlock(*this, true);
+    if (at("HUGE", off) && at("TABLE", off + 1))
+      return DialectAstParser::parseAdminDdl(*this);
+    if (at("CONTEXT", off) && at("INDEX", off + 1))
+      return DialectAstParser::parseAdminDdl(*this);
+    if (at("CLUSTER", off) && (at("INDEX", off + 1) || (at("UNIQUE", off + 1) && at("INDEX", off + 2))))
+      return DialectAstParser::parseAdminDdl(*this);
   }
   return OracleParser::dialectStatement();
 }

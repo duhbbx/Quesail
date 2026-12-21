@@ -1155,6 +1155,7 @@ void Parser::setTail(Statement &left, int minimum, bool mysqlOuterResult, std::s
       take();
     }
     if (all || distinct) offer(false);
+    if (profile.extension == SqlExtension::DuckDb && at("BY") && at("NAME", 1)) { take(); take(); }
     Statement right;
     if (eat("(")) {
       if (syn.isSqlite)

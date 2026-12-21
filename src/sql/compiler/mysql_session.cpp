@@ -214,7 +214,8 @@ std::optional<Statement> MySQLParser::extendedMySqlStatement() {
     return DialectAstParser::parseMaintenance(*this);
   if (at("XA")) return DialectAstParser::parseSession(*this);
   if (at("SET") && (at("TRANSACTION", 1) ||
-                    ((at("GLOBAL", 1) || at("SESSION", 1)) && at("TRANSACTION", 2))))
+                    ((at("GLOBAL", 1) || at("SESSION", 1)) && at("TRANSACTION", 2)) ||
+                    (at("RESOURCE", 1) && at("GROUP", 2))))
     return DialectAstParser::parseSession(*this);
   if (at("GRANT") || at("REVOKE")) {
     for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {

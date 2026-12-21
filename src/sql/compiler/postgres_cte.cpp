@@ -1,18 +1,24 @@
 #include "parser.hpp"
+#include "quesail/sql/compiler/dialect_registry.hpp"
 
 namespace quesail::sql::compiler {
 void Parser::postgresCteTraversal(CommonTableExpression &cte) {
-  if (context_.dialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(context_.options.extension) ||
-      (!at("SEARCH") && !at("CYCLE"))) return;
-  if (!context_.options.postgresAtLeast(14))
+  const bool oracle = isDialectFamily(context_.dialect, DialectFamily::Oracle);
+  const bool corePg = context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension);
+  if ((!corePg && !oracle) || (!at("SEARCH") && !at("CYCLE"))) return;
+  if (corePg && !context_.options.postgresAtLeast(14))
     fail("recursive CTE SEARCH and CYCLE require PostgreSQL 14 or later", DiagnosticCode::UnsupportedVersion);
-  const auto readKeys = [&]() {
+  const auto readKeys = [&](bool allowOrder = false) {
     std::vector<NamePart> keys;
     do {
       if (keys.size() >= context_.options.limits.columnsPerQuery)
         fail("recursive CTE key count limit exceeded", DiagnosticCode::ResourceLimit);
       syntaxNode();
       keys.push_back(namePart());
+      if (oracle && allowOrder) {
+        (void)(eat("ASC") || eat("DESC"));
+        if (eat("NULLS") && !eat("FIRST")) expect("LAST");
+      }
     } while (eat(","));
     return keys;
   };
@@ -22,7 +28,7 @@ void Parser::postgresCteTraversal(CommonTableExpression &cte) {
     if (order == CteSearchOrder::BreadthFirst) expect("BREADTH");
     expect("FIRST");
     expect("BY");
-    auto keys = readKeys();
+    auto keys = readKeys(true);
     expect("SET");
     const auto sequence = namePart();
     cte.search = BasicCteSearch<NamePart>{order, std::move(keys), sequence, {begin, previous().range.end}};
@@ -44,8 +50,9 @@ void Parser::postgresCteTraversal(CommonTableExpression &cte) {
       expect("DEFAULT");
       normal = constant();
     }
-    expect("USING");
-    const auto path = namePart();
+    NamePart path{};
+    if (eat("USING")) path = namePart();
+    else if (!oracle) expect("USING");
     cte.cycle = BasicCteCycle<NamePart>{std::move(keys), mark, path, marked, normal, {begin, previous().range.end}};
   }
 }

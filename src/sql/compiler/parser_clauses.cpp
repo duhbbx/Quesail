@@ -570,6 +570,8 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
           take();
         }
       }
+      if (isDialectFamily(context_.dialect, DialectFamily::Oracle) && eat(","))
+        while (!at(")") && current().kind != TokenKind::End) take();
       (void)eat("ROWS");
       expect(")");
       source.sampling = TableSampling{rate, {}, system ? TableSamplingMethod::System : TableSamplingMethod::Bernoulli};
@@ -987,6 +989,23 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     recoverClause([&] { windowClause(s); });
     if (!dialectParserTraits(context_.dialect).hasGoogleSqlParserRules) qualifyClause();
     recoverClause([&] { selectAfterBody(s); });
+    if (isDialectFamily(context_.dialect, DialectFamily::Oracle) && at("MODEL")) {
+      recoverClause([&] {
+        take();
+        while (current().kind != TokenKind::End && !at(";") && !at(")") && !(at("ORDER") && at("BY", 1)) &&
+               !at("UNION") && !at("INTERSECT") && !at("EXCEPT") && !at("MINUS") &&
+               !at("FETCH") && !at("OFFSET") && !at("FOR")) {
+          if (at("(") || at("[")) {
+            const char *open = at("(") ? "(" : "[", *close = at("(") ? ")" : "]";
+            take();
+            for (int d = 1; d > 0 && current().kind != TokenKind::End; take()) {
+              if (at(open)) ++d;
+              else if (at(close)) --d;
+            }
+          } else take();
+        }
+      });
+    }
   }
   s.range.begin = begin;
   s.range.end = previous().range.end;
@@ -1241,7 +1260,10 @@ bool Parser::atSelectClauseBoundary() const {
   return at("FROM") || at("WHERE") || at("GROUP") || at("HAVING") ||
          at("WINDOW") || at("QUALIFY") || at("ORDER") || at("LIMIT") ||
          at("OFFSET") || at("FETCH") || at("UNION") || at("INTERSECT") ||
-         at("EXCEPT") || at("FOR") || at("INTO");
+         at("EXCEPT") || at("FOR") || at("INTO") ||
+         (isDialectFamily(context_.dialect, DialectFamily::Oracle) && at("MODEL") &&
+          (at("PARTITION", 1) || at("DIMENSION", 1) || at("REFERENCE", 1) || at("MAIN", 1) ||
+           at("RETURN", 1) || at("IGNORE", 1) || at("KEEP", 1) || at("UNIQUE", 1) || at("RULES", 1)));
 }
 void Parser::syncToClauseBoundary(bool stopAtComma, bool stopAtCloseParen) {
   std::size_t parenDepth = 0;

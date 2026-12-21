@@ -544,11 +544,12 @@ void Lowering::bindCteTraversal(const CommonTableExpression &syntax, const Model
                         TableDefinition &definition, const std::unordered_map<ExprId, ExprId> &ids) {
     const auto &query = c.model.queries.at(cte.query - 1);
     const auto range = syntax.search ? syntax.search->origin : syntax.cycle->origin;
-    if (!query.setOperation || !query.setOperation->recursive)
-      c.report(DiagnosticCode::InvalidQueryShape, range, "SEARCH and CYCLE require a recursive UNION CTE");
-    else if (c.model.queries.at(query.setOperation->left - 1).setOperation ||
-             c.model.queries.at(query.setOperation->right - 1).setOperation)
-      c.report(DiagnosticCode::InvalidQueryShape, range, "SEARCH and CYCLE require two SELECT operands without nested set operations");
+    if (!dialectSemanticTraits(c.dialect).isOracle) {
+      if (!query.setOperation || !query.setOperation->recursive)
+        c.report(DiagnosticCode::InvalidQueryShape, range, "SEARCH and CYCLE require a recursive UNION CTE");
+      else if (c.model.queries.at(query.setOperation->left - 1).setOperation || c.model.queries.at(query.setOperation->right - 1).setOperation)
+        c.report(DiagnosticCode::InvalidQueryShape, range, "SEARCH and CYCLE require two SELECT operands without nested set operations");
+    }
     std::set<std::string> original, generated;
     for (const auto &column : definition.columns) original.insert(column.name);
     const auto keys = [&](const std::vector<NamePart> &written) {
@@ -589,8 +590,7 @@ void Lowering::bindCteTraversal(const CommonTableExpression &syntax, const Model
       const auto marked = ids.at(entry.markValue), normal = ids.at(entry.defaultValue);
       auto type = marked && normal ? postgresCycleMarkType(c, owner.expressions.at(marked), owner.expressions.at(normal)) :
           categoryType(ValueType::Boolean, Nullability::NotNull);
-      cte.cycle = BasicCteCycle<std::string>{keys(entry.keys), add(entry.markColumn, std::move(type)),
-          add(entry.pathColumn, record(true)), marked, normal, entry.origin};
+      cte.cycle = BasicCteCycle<std::string>{keys(entry.keys), add(entry.markColumn, std::move(type)), entry.pathColumn.identifier ? add(entry.pathColumn, record(true)) : std::string{}, marked, normal, entry.origin};
     }
   }
 

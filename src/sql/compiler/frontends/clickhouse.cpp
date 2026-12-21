@@ -613,15 +613,21 @@ ExprId ClickHouseParser::postfix(ExprId base) {
     ExprId key = 0;
     const auto keyBegin = current().range.begin;
     const bool negative = eat("-");
-    if (current().kind == TokenKind::Number) {
-      if (current().value.find_first_not_of("0123456789") != std::string::npos)
-        fail("expected an integer tuple position");
+    if (eat(":")) {
+      std::string tag = current().kind == TokenKind::Identifier || current().kind == TokenKind::String || current().kind == TokenKind::Word ? take().value : "";
+      if (tag.empty()) { const auto t = typeSpec(); tag = t.name.empty() ? std::string{} : context_.ast.identifier(t.name.back().identifier); }
+      else if (eat("(")) { for (int d = 1; d > 0 && current().kind != TokenKind::End; take()) { if (at("(")) ++d; else if (at(")")) --d; } }
+      key = node({ExprKind::String, {keyBegin, previous().range.end}, ":" + tag, {}, {}});
+    } else if (eat("^")) {
+      const auto field = namePart(true);
+      key = node({ExprKind::String, {keyBegin, field.range.end}, "^" + context_.ast.identifier(field.identifier), {}, {}});
+    } else if (current().kind == TokenKind::Number) {
+      if (current().value.find_first_not_of("0123456789") != std::string::npos) fail("expected an integer tuple position");
       const auto token = take();
       key = node({ExprKind::Number, token.range, token.value, {}, {}});
       if (negative) key = node({ExprKind::Unary, {keyBegin, token.range.end}, "-", {}, {key}});
     } else {
-      if (negative || (current().kind != TokenKind::Word && current().kind != TokenKind::Identifier))
-        fail("expected a tuple field name or integer position");
+      if (negative || (current().kind != TokenKind::Word && current().kind != TokenKind::Identifier)) fail("expected a tuple field name or integer position");
       const auto field = namePart(true);
       key = node({ExprKind::String, field.range, context_.ast.identifier(field.identifier), {}, {}});
     }

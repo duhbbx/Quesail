@@ -68,9 +68,10 @@ Statement Parser::mySqlInnoDbTablespace() {
     expect("ENGINE");
     eat("=");
     suggest({"InnoDB"});
-    const auto value = namePart();
-    if (asciiUpper(context_.ast.identifier(value.identifier)) != "INNODB") {
-      context_.report(DiagnosticCode::InvalidQueryShape, value.range, "this tablespace DDL requires the InnoDB engine");
+    const auto tok = current();
+    const auto eng = tok.kind == TokenKind::String ? take().value : context_.ast.identifier(namePart().identifier);
+    if (asciiUpper(eng) != "INNODB") {
+      context_.report(DiagnosticCode::InvalidQueryShape, tok.range, "this tablespace DDL requires the InnoDB engine");
       throw ParseFailure{};
     }
     space->engineWritten = true;
@@ -120,10 +121,15 @@ Statement Parser::mySqlInnoDbTablespace() {
     if (at(".")) fail("tablespace names are not qualified");
   } else if (create || alter) {
     if (create) suggest({"ADD DATAFILE", "AUTOEXTEND_SIZE", "FILE_BLOCK_SIZE", "ENCRYPTION", "ENGINE"});
-    else suggest({"RENAME TO", "AUTOEXTEND_SIZE", "ENCRYPTION", "ENGINE_ATTRIBUTE"});
-    if (create && at("ADD")) datafile();
+    else suggest({"RENAME TO", "ADD DATAFILE", "DROP DATAFILE", "AUTOEXTEND_SIZE", "ENCRYPTION", "ENGINE_ATTRIBUTE"});
+    if (at("ADD")) datafile();
+    else if (alter && eat("DROP")) {
+      expect("DATAFILE");
+      space->file = stringValue().value;
+    }
     if (create && !context_.options.mySqlAtLeast(8, 0, 14) && !space->file)
       fail("this version requires ADD DATAFILE for a general tablespace");
+    bool hasAlterOption = false;
 
     while (true) {
       if (eat("AUTOEXTEND_SIZE")) {
@@ -138,6 +144,10 @@ Statement Parser::mySqlInnoDbTablespace() {
         if (space->blockSize) fail("duplicate tablespace FILE_BLOCK_SIZE option");
         eat("=");
         space->blockSize = mySqlStorageParameter(true);
+      } else if (eat("INITIAL_SIZE")) {
+        eat("=");
+        (void)mySqlStorageParameter(true);
+        hasAlterOption = true;
       } else if (eat("ENCRYPTION")) {
         if (!context_.options.mySqlAtLeast(8, 0, 13))
           fail("general tablespace encryption requires MySQL 8.0.13 or later", DiagnosticCode::UnsupportedVersion);
@@ -146,7 +156,7 @@ Statement Parser::mySqlInnoDbTablespace() {
         const auto flag = asciiUpper(stringValue().value);
         if (flag != "Y" && flag != "N") fail("ENCRYPTION accepts 'Y' or 'N'");
         space->encrypted = flag == "Y";
-      } else if (create && at("ENGINE")) {
+      } else if (at("ENGINE")) {
         if (space->engineWritten) fail("duplicate tablespace ENGINE option");
         engine();
       } else if (create && eat("COMMENT")) {
@@ -157,12 +167,16 @@ Statement Parser::mySqlInnoDbTablespace() {
         if (space->engineAttribute) fail("duplicate tablespace ENGINE_ATTRIBUTE option");
         eat("=");
         space->engineAttribute = stringValue().value;
-      } else if (create && eat("WAIT")) {
+      } else if (eat("WAIT")) {
         if (space->waitWritten) fail("duplicate tablespace WAIT option");
         space->waitWritten = true;
+      } else if (alter && eat("SET")) {
+        if (eat("ACTIVE")) space->active = true;
+        else { expect("INACTIVE"); space->active = false; }
       } else break;
     }
-    if (alter && !space->autoextend && !space->encrypted && !space->engineAttribute)
+    if (alter && !space->autoextend && !space->encrypted && !space->engineAttribute &&
+        !space->file && !space->engineWritten && !space->waitWritten && !space->active && !hasAlterOption)
       fail("expected RENAME, AUTOEXTEND_SIZE, ENCRYPTION or ENGINE_ATTRIBUTE for the tablespace");
   }
   space->origin = {begin, previous().range.end};

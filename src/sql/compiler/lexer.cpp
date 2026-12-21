@@ -300,7 +300,7 @@ public:
         continue;
       }
       if (s.compare(i, 2, "/*") == 0) {
-        if (!opaqueComments && !sqlAnywhere && !polarDbHintAt(c, start) && !(c.options.extension == SqlExtension::OpenGauss && i + 2 < s.size() && s[i + 2] == '+') && !(spark && i + 2 < s.size() && s[i + 2] == '+') && !(lex.isNativeMySql && i + 2 < s.size() && s[i + 2] == '+') && !(syntaxDialectTraits(c.dialect).isMariaDb && i + 3 < s.size() && s[i + 2] == 'M' && s[i + 3] == '!') && i + 2 < s.size() &&
+        if (!opaqueComments && !sqlAnywhere && !polarDbHintAt(c, start) && !(c.options.extension == SqlExtension::OpenGauss && i + 2 < s.size() && s[i + 2] == '+') && !(spark && i + 2 < s.size() && s[i + 2] == '+') && !((lex.isNativeMySql || dameng) && i + 2 < s.size() && s[i + 2] == '+') && !(syntaxDialectTraits(c.dialect).isMariaDb && i + 3 < s.size() && s[i + 2] == 'M' && s[i + 3] == '!') && i + 2 < s.size() &&
             (s[i + 2] == '!' || s[i + 2] == '+' ||
              (s[i + 2] == 'M' && i + 3 < s.size() && s[i + 3] == '!'))) {
           c.report(
@@ -639,7 +639,7 @@ public:
         continue;
       }
       if (mysql && s[i] == '\\' && i + 1 < s.size() && s[i + 1] == 'N') { i += 2; emit(TokenKind::Word, start, "NULL"); continue; }
-      if (s[i] == '?' && lex.supportsQuestionParam) {
+      if (s[i] == '?' && (lex.supportsQuestionParam || c.options.extension == SqlExtension::DuckDb)) {
         ++i;
         if (sqlite)
           while (i < s.size() && digit(s[i]))
@@ -946,12 +946,12 @@ public:
       }
       if (combined) continue;
       if (((cql || couchbase) && std::string_view("{}[]").find(s[i]) != std::string_view::npos) ||
-          ((cubrid || crate || drill || snowflake || c.options.extension == SqlExtension::ClickHouse ||
+          ((mysql || cubrid || crate || drill || snowflake || c.options.extension == SqlExtension::ClickHouse ||
             c.options.extension == SqlExtension::DuckDb || (pg && c.options.extension == SqlExtension::CockroachDb)) &&
            (s[i] == '{' || s[i] == '}')) ||
           (couchbase && s[i] == '^') || (lex.supportsAtSymbolToken && s[i] == '@') || (lex.isAccess && s[i] == '&') ||
-          (isInterSystemsSql(c.dialect) && s[i] == '[') || (lex.supportsBracketOperatorTokens &&
-          (s[i] == '[' || s[i] == ']')) || (mysql && std::string_view("|&^~").find(s[i]) != std::string_view::npos) ||
+          (isInterSystemsSql(c.dialect) && s[i] == '[') || ((lex.supportsBracketOperatorTokens || oracle) &&
+          (s[i] == '[' || s[i] == ']')) || (snowflake && s[i] == '~') || (mysql && std::string_view("|&^~").find(s[i]) != std::string_view::npos) ||
           std::string_view("+-*/%=<>!(),.;:").find(s[i]) !=
               std::string_view::npos) {
         ++i;

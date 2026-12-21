@@ -161,6 +161,12 @@ void Parser::sqlServerStatisticsOptions(std::vector<SqlServerStatisticsOption> &
       }
       nameCompletionProbe_->keywordPunctuation = true;
     }
+    if (at("STATS_STREAM") || at("ROWCOUNT") || at("PAGECOUNT")) {
+      take();
+      expect("=");
+      (void)expression();
+      continue;
+    }
     const auto selected = std::find_if(statisticsOptions.begin(), statisticsOptions.end(),
                                        [&](auto option) { return at(option); });
     if (selected == statisticsOptions.end())

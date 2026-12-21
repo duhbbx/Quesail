@@ -33,7 +33,7 @@ add_library(quesail_sql_syntax ${_quesail_sql_frontend_type}
     frontends/golden.cpp frontends/manticore.cpp frontends/transwarp.cpp frontends/doltgres.cpp frontends/ivorysql.cpp frontends/sundb.cpp
     frontends/oscar.cpp frontends/vastbase.cpp frontends/highgo.cpp frontends/flink.cpp frontends/cql.cpp frontends/cql_keyspace.cpp
     frontends/cql_index.cpp frontends/mysql_ndb.cpp mysql_ndb.cpp sqlserver_table_switch.cpp sqlserver_partition_ddl.cpp mysql_tablespace.cpp
-    sqlserver_statistics.cpp sqlserver_fulltext.cpp sqlserver_local_scalar.cpp oracle_qualified_iterator.cpp sqlserver_type_methods.cpp frontends/sqlserver_json.cpp
+    sqlserver_statistics.cpp sqlserver_fulltext.cpp sqlserver_local_scalar.cpp oracle_qualified_iterator.cpp sqlserver_type_methods.cpp frontends/sqlserver_json.cpp frontends/sqlserver_corpus_extensions.cpp
     postgres_statistics.cpp postgres_privileges.cpp postgres_role.cpp postgres_maintenance.cpp postgres_publication.cpp postgres_subscription.cpp
     postgres_extension.cpp postgres_partition.cpp postgres_table_controls.cpp postgres_inheritance.cpp postgres_temporal_constraints.cpp sqlserver_permissions.cpp
     oracle_grouping.cpp oracle_partition.cpp oracle_partition_alter.cpp oracle_domain_index.cpp oracle_index.cpp oracle_view.cpp
@@ -425,6 +425,16 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
     set_target_properties(quesail-sql-lab-wave35 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
     add_test(NAME quesail-sql-lab-wave35 COMMAND quesail-sql-lab-wave35)
     set_tests_properties(quesail-sql-lab-wave35 PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-lab-wave36 "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/sql_lab_wave36_test.cpp")
+    target_link_libraries(quesail-sql-lab-wave36 PRIVATE quesail_sql_ide Threads::Threads)
+    set_target_properties(quesail-sql-lab-wave36 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-lab-wave36 COMMAND quesail-sql-lab-wave36)
+    set_tests_properties(quesail-sql-lab-wave36 PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-lab-wave37 "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/sql_lab_wave37_test.cpp")
+    target_link_libraries(quesail-sql-lab-wave37 PRIVATE quesail_sql_ide Threads::Threads)
+    set_target_properties(quesail-sql-lab-wave37 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-lab-wave37 COMMAND quesail-sql-lab-wave37)
+    set_tests_properties(quesail-sql-lab-wave37 PROPERTIES TIMEOUT 30 LABELS "sql;unit")
     add_executable(quesail-sql-corpus-probes "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/corpus_probes_test.cpp")
     target_link_libraries(quesail-sql-corpus-probes PRIVATE quesail_sql_ide Threads::Threads)
     set_target_properties(quesail-sql-corpus-probes PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)

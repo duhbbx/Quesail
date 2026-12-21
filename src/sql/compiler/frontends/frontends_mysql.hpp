@@ -40,7 +40,7 @@ protected:
   RowLockSyntax rowLockPrefix(bool forShare, bool tableTargets);
   std::pair<std::string, int> binaryOperator() const override;
   int precedence(std::string_view op) const;
-  bool contextualIdentifier(std::string_view word) const { const auto u = asciiUpper(word); return u == "QUICK" || u == "ZONE" || u == "TIME" || u == "MAXVALUE" || u == "COMMENT"; }
+  bool contextualIdentifier(std::string_view word) const { const auto u = asciiUpper(word); return u == "QUICK" || u == "ZONE" || u == "TIME" || u == "MAXVALUE" || u == "COMMENT" || u == "OPERATOR"; }
 };
 template <class Derived>
 class MySqlFamilyMixin : public MySqlFamilyMixinBase<Derived, MySQLParser> {

@@ -232,6 +232,14 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
     expect(":");
     if (nameToken() && at(":", 1)) fail("a table reference cannot have two prefix aliases");
   }
+  if (dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary && at("{") && at("OJ", 1)) {
+    if (depth_ >= context_.options.limits.nesting) fail("join nesting limit exceeded", DiagnosticCode::ResourceLimit);
+    struct Guard { std::size_t &d; Guard(std::size_t &n) : d(n) { ++d; } ~Guard() { --d; } } guard(depth_);
+    take(); take();
+    auto root = joinedTable(s, preceding, aliases);
+    expect("}");
+    return root;
+  }
   if (at("(") && !derivedTableAhead() && !dialectRowSourceAhead()) {
     if (prefixAlias)
       fail("aliases on joined table groups require a separate namespace",
@@ -280,7 +288,9 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
   const bool json = at("JSON_TABLE") && at("(", 1);
   const bool pgJson = json && context_.dialect == Dialect::PostgreSQL &&
                       usesCoreSqlGrammar(context_.options.extension);
-  if (json && !pgJson && (context_.dialect != Dialect::MySQL || s.kind != StatementKind::Select))
+  if (json && !pgJson &&
+      ((context_.dialect != Dialect::MySQL && context_.dialect != Dialect::Oracle) ||
+       s.kind != StatementKind::Select))
     fail("JSON_TABLE is unavailable in this statement or dialect", DiagnosticCode::UnsupportedSyntax);
   const bool productSource = dialectRowSourceAhead();
   if (productSource && context_.options.extension == SqlExtension::ClickHouse && s.kind != StatementKind::Select)
@@ -439,12 +449,13 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         if (!(context_.options.extension == SqlExtension::DuckDb && (eat("SEMI") || eat("ANTI")))) eat("OUTER");
         expect("JOIN");
         kind = JoinKind::Right;
-      } else if (context_.options.extension == SqlExtension::DuckDb && eat("POSITIONAL")) {
+      } else if ((context_.options.extension == SqlExtension::DuckDb && eat("POSITIONAL")) ||
+                 (context_.options.extension == SqlExtension::ClickHouse && eat("PASTE"))) {
         expect("JOIN");
         kind = JoinKind::Full;
         positional = true;
       } else if (eat("FULL")) {
-        if (!fullJoin())
+        if (!fullJoin() && context_.options.extension != SqlExtension::ClickHouse)
           fail("FULL JOIN is unavailable in this dialect",
                DiagnosticCode::UnsupportedSyntax);
         eat("OUTER");

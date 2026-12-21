@@ -532,6 +532,29 @@ void Parser::tableOptions(DdlSyntax &d) {
       }
       auto n = namePart();
       d.tablespace = context_.ast.identifier(n.identifier);
+    } else if (g.oracle && context_.options.extension == SqlExtension::None &&
+               (at("LOGGING") || at("NOLOGGING") || at("CACHE") || at("NOCACHE") ||
+                at("COMPRESS") || at("NOCOMPRESS") || at("NOPARALLEL") ||
+                at("PARALLEL") || at("PCTFREE") || at("PCTUSED") ||
+                at("INITRANS") || at("MAXTRANS") || (at("STORAGE") && at("(", 1)))) {
+      if (eat("LOGGING") || eat("NOLOGGING") || eat("CACHE") || eat("NOCACHE") ||
+          eat("NOCOMPRESS") || eat("NOPARALLEL")) {
+      } else if (eat("COMPRESS")) {
+        if (eat("FOR")) { (void)eat("QUERY"); (void)eat("ARCHIVE"); (void)eat("HIGH"); (void)eat("LOW"); (void)eat("OLTP"); }
+      } else if (eat("PARALLEL")) {
+        if (current().kind == TokenKind::Number) (void)take();
+      } else if (eat("PCTFREE") || eat("PCTUSED") || eat("INITRANS") || eat("MAXTRANS")) {
+        if (current().kind == TokenKind::Number) (void)take();
+      } else if (eat("STORAGE")) {
+        expect("(");
+        int depth = 1;
+        while (depth > 0 && current().kind != TokenKind::End) {
+          if (at("(")) ++depth;
+          else if (at(")")) { if (--depth == 0) break; }
+          take();
+        }
+        expect(")");
+      }
     } else if ((g.oracle || g.postgres) && eat("ON")) {
       expect("COMMIT");
       if (eat("PRESERVE")) {

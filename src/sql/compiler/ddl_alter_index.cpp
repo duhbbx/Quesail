@@ -386,6 +386,8 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     take();
     d.postgresForeignTable = std::make_shared<BasicPgForeignTable<NamePart, QualifiedName>>();
   }
+  if (maria && (at("ONLINE") || at("OFFLINE")) && (at("TABLE", 1) || (at("IGNORE", 1) && at("TABLE", 2)))) take();
+  if (maria && at("IGNORE") && at("TABLE", 1)) take();
   d.object = objectKind();
   if (OracleCorpusExtensions::alterDatabase(*this, s, d)) return;
   if (syn.isNativePostgres &&
@@ -556,7 +558,10 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
   do {
     {
       CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, current().range.begin);
-      if (mysqlPartitionAlter(d, !d.actions.empty() || !d.mysqlAlterDirectives.empty())) return;
+      if (mysqlPartitionAlter(d, !d.actions.empty() || !d.mysqlAlterDirectives.empty())) {
+        if (eat(",")) continue;
+        return;
+      }
     }
     syntaxNode();
     if (mysqlAlterDirective(d)) continue;
@@ -565,8 +570,22 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       mysqlEngineOrCommentOption(d);
       continue;
     }
+    if (g.mysql && at("ENGINE") && context_.options.extension == SqlExtension::None) {
+      mysqlEngineOrCommentOption(d);
+      if (syn.isMySqlOrMariaDb && at("PARTITION") && at("BY", 1)) {
+        CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, current().range.begin);
+        mysqlPartition(d);
+        return;
+      }
+      continue;
+    }
     if (alterDialectTableOption(d)) {
       while (alterDialectTableOption(d)) {}
+      if (syn.isMySqlOrMariaDb && at("PARTITION") && at("BY", 1)) {
+        CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, current().range.begin);
+        mysqlPartition(d);
+        return;
+      }
       continue;
     }
     BasicAlterAction<NamePart, QualifiedName> action;
@@ -593,6 +612,8 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     } else if (alterDialectTableAction(d, action) || postgresTableControl(d, action)) {
       // The dialect owns the native action and has recorded its details.
     } else if ((nativeMySql || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isMariaDb) && mysqlTableMaintenance(action)) {
+      if (nativeMySql && context_.options.extension == SqlExtension::None && at("ENGINE"))
+        mysqlEngineOrCommentOption(d);
       // The MySQL frontend recorded a table-wide storage action.
     } else if (nativeMySql && (at("ALTER") || at("DROP")) && (at("CHECK", 1) || at("CONSTRAINT", 1))) {
       const bool generic = at("CONSTRAINT", 1);
@@ -833,6 +854,20 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
           key.kind = ConstraintKind::Unique;
           columnList(key.columns);
         }
+      } else if (lexerDialectTraits(context_.dialect).isSparkSql && eat("COLUMNS")) {
+        const bool dropIfExists = eat("IF") && (expect("EXISTS"), true);
+        const bool paren = eat("(");
+        bool first = true;
+        do {
+          BasicAlterAction<NamePart, QualifiedName> dropCol;
+          dropCol.kind = AlterKind::DropColumn;
+          dropCol.ifExists = dropIfExists;
+          dropCol.name = namePart();
+          while (eat(".")) dropCol.name = namePart();
+          if (first) { action = std::move(dropCol); first = false; }
+          else d.actions.push_back(std::move(dropCol));
+        } while (eat(","));
+        if (paren) expect(")");
       } else {
         eat("COLUMN");
         action.kind = AlterKind::DropColumn;
@@ -1086,12 +1121,12 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       }
     } else if (eat("CASCADE")) {
       if (!(g.postgres && (action.kind == AlterKind::DropColumn || action.kind == AlterKind::DropConstraint)) &&
-          !(damengTableMaintenance && action.kind == AlterKind::DropColumn))
+          !((damengTableMaintenance || g.mysql) && action.kind == AlterKind::DropColumn))
         fail("CASCADE is unavailable for this ALTER action");
       action.dropBehavior = DropBehavior::Cascade;
     } else if (eat("RESTRICT")) {
       if (!(g.postgres && (action.kind == AlterKind::DropColumn || action.kind == AlterKind::DropConstraint)) &&
-          !(damengTableMaintenance && action.kind == AlterKind::DropColumn))
+          !((damengTableMaintenance || g.mysql) && action.kind == AlterKind::DropColumn))
         fail("RESTRICT is unavailable for this ALTER action");
       action.dropBehavior = DropBehavior::Restrict;
     }

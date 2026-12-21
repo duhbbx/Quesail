@@ -23,6 +23,7 @@ public:
                                            bool ifNotExists = false);
   // Unmodeled namespace or transaction changes remove assumptions.
   void invalidate();
+  void markUnparsedRelation(const NameResolutionContext &, const std::vector<std::string> &);
   // Only visible handles consume the caller's suggestion budget.
   using NameFilter = std::function<bool(const std::string &)>;
   std::vector<std::string> preparedNames(std::size_t limit, const NameFilter &accept = {}) const;

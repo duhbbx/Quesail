@@ -271,6 +271,7 @@ const std::unordered_map<std::string, Entries> &registry() {
     add("SYS_CONNECT_BY_PATH",scalar,ORA,2,2,ValueType::String,false,false,false,
         FunctionVolatility::Stable);
     add("ISNULL",scalar,SS,2,2,ValueType::Unknown,true);
+    add("ISNULL",scalar,MY,1,1,ValueType::Boolean,true);
     for(auto name:{"TO_CHAR","TO_DATE","TO_NUMBER"})add(name,scalar,PG|ORA,1,3);
     for(auto name:{"GREATEST","LEAST"})add(name,scalar,PG|ORA|MY|H2|SS,1,many,ValueType::Unknown,false,true,false);
     for(auto name:{"EXTRACT","SPLIT_PART"})add(name,scalar,PG,1,3);

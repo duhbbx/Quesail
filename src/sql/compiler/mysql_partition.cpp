@@ -299,7 +299,10 @@ bool Parser::mysqlPartitionAlter(DdlSyntax &ddl, bool afterComma) {
   if (!kind) return false;
   const bool hasDirectives = !ddl.mysqlAlterDirectives.empty();
   const bool addOrDrop = *kind == Kind::Add || *kind == Kind::Drop;
-  if (afterComma && !(hasDirectives && ddl.actions.empty() && addOrDrop))
+  const bool maintenance = *kind == Kind::Analyze || *kind == Kind::Check || *kind == Kind::Optimize ||
+                           *kind == Kind::Rebuild || *kind == Kind::Repair || *kind == Kind::Truncate ||
+                           *kind == Kind::DiscardTablespace || *kind == Kind::ImportTablespace;
+  if (afterComma && !(hasDirectives && ddl.actions.empty() && addOrDrop) && !(ddl.actions.empty() && maintenance))
     fail("only ADD or DROP PARTITION can follow standalone online ALTER options and a comma");
   if (!afterComma && hasDirectives && *kind != Kind::Remove)
     fail("this partition operation requires its own ALTER TABLE statement or a preceding comma");
@@ -358,6 +361,12 @@ bool Parser::mysqlPartitionAlter(DdlSyntax &ddl, bool afterComma) {
         if (operation.targets.size() >= 8192)
           fail("partition list exceeds 8192 names", DiagnosticCode::ResourceLimit);
         operation.targets.push_back(namePart());
+        if (at(",") &&
+            (at("ANALYZE", 1) || at("CHECK", 1) || at("OPTIMIZE", 1) ||
+             at("REBUILD", 1) || at("REPAIR", 1) || at("TRUNCATE", 1) ||
+             at("DISCARD", 1) || at("IMPORT", 1)) &&
+            at("PARTITION", 2))
+          break;
       } while (eat(","));
     }
     if (*kind == Kind::DiscardTablespace || *kind == Kind::ImportTablespace) expect("TABLESPACE");

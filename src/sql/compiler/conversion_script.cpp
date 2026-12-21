@@ -562,6 +562,45 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
             errors.push_back(*error);
         if (visitModel && errors.empty()) visitModel(c->model, begin);
       } else {
+        if (c->syntaxValid) {
+          for (auto root : c->model.roots) {
+            if (!root || root > c->model.queries.size()) continue;
+            const auto &q = c->model.queries[root - 1];
+            if (q.kind == StatementKind::Create && q.ddl &&
+                (q.ddl->object == ObjectKind::Table || q.ddl->object == ObjectKind::View ||
+                 q.ddl->object == ObjectKind::MaterializedView))
+              (void)context.observe(c->model, root);
+          }
+        } else {
+          auto k = i;
+          const auto kw = [&](std::size_t idx, std::string_view w) {
+            return idx < tokens.size() && tokens[idx].range.begin < end &&
+                   tokens[idx].kind == TokenKind::Word && asciiUpper(tokens[idx].value) == w;
+          };
+          if (kw(k, "CREATE")) {
+            ++k;
+            if (kw(k, "OR") && kw(k + 1, "REPLACE")) k += 2;
+            if (kw(k, "TEMPORARY") || kw(k, "TEMP")) ++k;
+            if (kw(k, "MATERIALIZED")) ++k;
+            if (kw(k, "TABLE") || kw(k, "VIEW")) {
+              ++k;
+              if (kw(k, "IF") && kw(k + 1, "NOT") && kw(k + 2, "EXISTS")) k += 3;
+              std::vector<std::string> relName;
+              while (k < tokens.size() && tokens[k].range.begin < end && relName.size() < 3 &&
+                     (tokens[k].kind == TokenKind::Word || tokens[k].kind == TokenKind::Identifier)) {
+                relName.push_back(tokens[k].value);
+                ++k;
+                if (k < tokens.size() && tokens[k].range.begin < end &&
+                    tokens[k].kind == TokenKind::Symbol && tokens[k].value == ".")
+                  ++k;
+                else
+                  break;
+              }
+              if (!relName.empty())
+                context.markUnparsedRelation(context.namesAtStatement(names), relName);
+            }
+          }
+        }
         const auto word = asciiUpper(tokens[i].value);
         if (dialectConversionTraits(dialect).endsPinotRequestBatch) context.endPinotRequest();
         else if ((isDialectFamily(dialect, DialectFamily::SqlServer) && word == "DECLARE") ||

@@ -800,10 +800,9 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
       }
     } else if (eat("COLLATE"))
       col.collation = (ddlGrammar().mysql && (current().kind == TokenKind::String || at("DEFAULT") || (syn.isMariaDb && at("BINARY")))) ? QualifiedName{{context_.ast.intern(take().value), true, previous().range}} : (collationPrecedence() >= 0 ? collationName() : qualifiedName());
-    else if (ddlGrammar().mysql && eat("CHARACTER")) {
-      expect("SET");
+    else if (ddlGrammar().mysql && (eat("CHARACTER") ? (expect("SET"), true) : eat("CHARSET"))) {
       col.characterSet = current().kind == TokenKind::String ? QualifiedName{{context_.ast.intern(take().value), true, previous().range}} : qualifiedName();
-    } else if ((ddlGrammar().mysql || syn.isImpala || syn.isDatabend || lexerDialectTraits(context_.dialect).isSparkSql || context_.options.extension == SqlExtension::OpenGauss) && eat("COMMENT")) {
+    } else if ((ddlGrammar().mysql || syn.isImpala || syn.isDatabend || lexerDialectTraits(context_.dialect).isSparkSql || context_.options.extension == SqlExtension::OpenGauss || context_.options.extension == SqlExtension::Dameng) && eat("COMMENT")) {
       if (current().kind != TokenKind::String)
         fail("column COMMENT requires a string literal");
       if (col.comment && isDorisGrammar(context_.options.extension)) fail("duplicate Doris column comment");
