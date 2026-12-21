@@ -286,7 +286,11 @@ Statement DialectAstParser::parseSession(Parser &p) {
   DialectSessionSyntax ast;
   ast.origin.begin = p.current().range.begin;
 
-  if (p.eat("SET")) {
+  if (p.eat("ALTER") && p.eat("SESSION")) {
+    ast.scopeKind = "SESSION";
+    ast.command = DialectSessionCommand::Set;
+    p.eat("SET");
+  } else if (p.eat("SET")) {
     if (p.eat("ROLE")) ast.command = DialectSessionCommand::SetRole;
     else ast.command = DialectSessionCommand::Set;
   } else if (p.eat("USE")) {

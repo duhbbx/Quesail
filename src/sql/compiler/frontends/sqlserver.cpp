@@ -49,6 +49,19 @@ Statement SQLServerParser::triggerModeStatement() {
 }
 
 std::optional<Statement> SQLServerParser::extendedDdlStatement() {
+  if (at("TRUNCATE") && at("TABLE", 1)) {
+    for (std::size_t i = 2; cursor_ + i + 2 < tokens_.size() && !at(";", i); ++i) {
+      if (at("WITH", i) && at("(", i + 1) && at("PARTITIONS", i + 2))
+        return DialectAstParser::parseMaintenance(*this);
+    }
+  }
+  if (at("SET") && !sessionStatementAhead()) {
+    if (at("ROWCOUNT", 1) || at("SHOWPLAN_XML", 1) || at("SHOWPLAN_ALL", 1) ||
+        at("SHOWPLAN_TEXT", 1) || at("DISABLE_DEF_CNST_CHK", 1) || at("DATEFORMAT", 1) ||
+        at("DATEFIRST", 1) || at("DEADLOCK_PRIORITY", 1) || at("LOCK_TIMEOUT", 1) ||
+        at("TEXTSIZE", 1) || at("QUERY_GOVERNOR_COST_LIMIT", 1))
+      return DialectAstParser::parseSession(*this);
+  }
   if (at("UPDATE") && (at("OPENQUERY", 1) || at("OPENDATASOURCE", 1)))
     return DialectAstParser::parseExtendedUpdate(*this);
   if (at("GRANT") || at("REVOKE") || at("DENY")) {
@@ -795,6 +808,12 @@ void SQLServerParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) 
   }
 }
 void SQLServerParser::customConstraintTail(BasicConstraint<NamePart, QualifiedName> &) {
+  if (at("WITH") && at("FILLFACTOR", 1)) {
+    take();
+    take();
+    eat("=");
+    if (current().kind == TokenKind::Number) take();
+  }
   if (at("WITH") && at("(", 1)) {
     take();
     expect("(");

@@ -104,6 +104,7 @@ std::string_view dialectDdlVerbName(DialectDdlVerb verb) {
   case DialectDdlVerb::Add: return "ADD";
   case DialectDdlVerb::Enable: return "ENABLE";
   case DialectDdlVerb::Disable: return "DISABLE";
+  case DialectDdlVerb::Rename: return "RENAME";
   }
   return "CREATE";
 }
@@ -850,6 +851,7 @@ Statement DialectAstParser::parseAdminDdl(Parser &p) {
   else if (p.eat("ADD")) ast.verb = DialectDdlVerb::Add;
   else if (p.eat("ENABLE")) ast.verb = DialectDdlVerb::Enable;
   else if (p.eat("DISABLE")) ast.verb = DialectDdlVerb::Disable;
+  else if (p.eat("RENAME")) ast.verb = DialectDdlVerb::Rename;
   else if (p.current().kind != TokenKind::End) {
     p.take();
   }

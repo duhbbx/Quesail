@@ -29,7 +29,7 @@ struct DialectDdlClause {
   SourceRange origin;
 };
 
-enum class DialectDdlVerb { Create, Alter, Drop, Add, Enable, Disable };
+enum class DialectDdlVerb { Create, Alter, Drop, Add, Enable, Disable, Rename };
 
 enum class DialectObjectKind {
   Unknown,

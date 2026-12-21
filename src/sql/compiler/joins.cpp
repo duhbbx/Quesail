@@ -546,6 +546,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
       expect(")");
     } else if (!sqlite && !apply && !natural && !positional && kind != JoinKind::Cross &&
                !snowflakeFlatten && !(dmlGrammar().mysql && kind == JoinKind::Inner) &&
+               !(lexerDialectTraits(context_.dialect).isSparkSql && kind == JoinKind::Inner) &&
                !r.condition) {
       if (recoveryEnabled_ && recoveryBudgetRemaining() &&
           (atJoinBoundary() || atSelectClauseBoundary() || at(","))) {

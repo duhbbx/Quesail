@@ -165,6 +165,9 @@ Statement SnowflakeParser::inspectionStatement() {
 
 std::optional<Statement> SnowflakeParser::dialectStatement() {
   if (at("USE")) return DialectAstParser::parseSession(*this);
+  if (at("ALTER") && at("SESSION", 1)) return DialectAstParser::parseSession(*this);
+  if (at("INSERT") && (at("OVERWRITE", 1) || at("ALL", 1) || at("FIRST", 1)))
+    return DialectAstParser::parseExtendedInsert(*this);
   if (at("GRANT") || at("REVOKE")) return DialectAstParser::parseGrantRevoke(*this);
   if (at("COPY") && at("INTO", 1)) return DialectAstParser::parseDataTransfer(*this);
   const bool create = at("CREATE"), alter = at("ALTER");

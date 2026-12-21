@@ -675,7 +675,14 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       selectBeforeQuantifier(s);
       s.distinct = s.distinct || eat("DISTINCT") || (context_.options.extension == SqlExtension::Dameng && eat("UNIQUE"));
       if (!s.distinct) eat("ALL");
-      s.fixedJoinOrder = dmlGrammar().mysql && eat("STRAIGHT_JOIN");
+      s.fixedJoinOrder = false;
+      if (dmlGrammar().mysql) {
+        while (eat("HIGH_PRIORITY") || eat("SQL_SMALL_RESULT") || eat("SQL_BIG_RESULT") ||
+               eat("SQL_BUFFER_RESULT") || eat("SQL_CACHE") || eat("SQL_NO_CACHE") ||
+               eat("SQL_CALC_FOUND_ROWS") || eat("ALL") ||
+               (eat("STRAIGHT_JOIN") && (s.fixedJoinOrder = true)) ||
+               ((eat("DISTINCT") || eat("DISTINCTROW")) && (s.distinct = true))) {}
+      }
       selectPrefix(s);
       const bool emptyPostgresTarget=isDialectFamily(context_.dialect, DialectFamily::Postgres) &&
         extension != SqlExtension::DuckDb && !s.distinct &&

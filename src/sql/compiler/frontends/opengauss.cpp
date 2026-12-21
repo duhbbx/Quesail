@@ -21,6 +21,8 @@ std::optional<Statement> OpenGaussParser::dialectStatement() {
       return DialectAstParser::parseRoutineBlock(*this, false);
     }
   }
+  if (at("SET") && at("CURRENT_SCHEMA", 1)) return DialectAstParser::parseSession(*this);
+  if (at("ALTER") && at("TRIGGER", 1)) return DialectAstParser::parseAdminDdl(*this);
   if (at("GRANT") || at("REVOKE")) {
     for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
       if (at("CLIENT_MASTER_KEY", i) || at("COLUMN_ENCRYPTION_KEY", i))
@@ -67,7 +69,8 @@ bool OpenGaussParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
       at("CHANGE") ||
       (at(",") && at("CHANGE", 1)) ||
       (at("MERGE") && at("PARTITIONS", 1)) ||
-      ((at("SPLIT") || at("ADD") || at("DROP") || at("EXCHANGE") || at("TRUNCATE") || at("MODIFY")) &&
+      at("MODIFY") ||
+      ((at("SPLIT") || at("ADD") || at("DROP") || at("EXCHANGE") || at("TRUNCATE")) &&
        at("PARTITION", 1));
   if (!partAction) return false;
   DialectAstParser::parseAlterDialectDdl(*this, s, d);

@@ -103,7 +103,7 @@ bool validExtractField(std::string_view field,Dialect d) {
 bool Parser::intervalAhead() const {
   if(!at("INTERVAL"))return false;
   if (ddlGrammar().postgres)
-    return at("(",1) || (cursor_+1<tokens_.size() && tokens_[cursor_+1].kind==TokenKind::String);
+    return at("(",1) || (cursor_+1<tokens_.size() && (tokens_[cursor_+1].kind==TokenKind::String || (context_.options.extension==SqlExtension::DuckDb && tokens_[cursor_+1].kind==TokenKind::Number)));
   if(!dmlGrammar().mysql)return true;
   // INTERVAL(a,b,...) is also a MySQL scalar function. An expression followed
   // by a unit belongs to the temporal grammar instead of the function grammar.
@@ -178,7 +178,8 @@ ExprId Parser::intervalExpression() {
     const bool hsql = tt.isHsqlDb;
     const bool standardPrecision = ddlGrammar().oracle || h2 || hsql;
     const bool sparkOrSnowflake = lexerDialectTraits(context_.dialect).isSparkSql ||
-                                  dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
+                                  dialectParserTraits(context_.dialect).hasSnowflakeParserRules ||
+                                  context_.options.extension == SqlExtension::DuckDb;
     if (!ddlGrammar().postgres && !standardPrecision && !tt.isFlink &&
         !tt.isNetezza && !tt.isVertica && !sparkOrSnowflake)
       fail("INTERVAL literals are unavailable in this dialect",DiagnosticCode::ExpectedToken);
@@ -188,6 +189,20 @@ ExprId Parser::intervalExpression() {
         fail("expected an integer interval precision");
       const auto p=std::stoi(take().value);if(p>maximum)fail("interval precision is outside this dialect's supported range");return p;
     };
+    if (context_.options.extension == SqlExtension::DuckDb && at("(")) {
+      take();
+      result.operands.push_back(expression());
+      requireScalar(result.operands.back());
+      expect(")");
+      const auto unit = current().kind == TokenKind::Word ? fieldAllowPlural(current().value) : IntervalField::None;
+      if (unit == IntervalField::None) fail("expected a DuckDB interval unit after parenthesized expression");
+      take();
+      spec.leading = unit;
+      result.value = "1";
+      result.interval = std::make_shared<const IntervalSpec>(std::move(spec));
+      result.range.end = previous().range.end;
+      return node(std::move(result));
+    }
     if(ddlGrammar().postgres && eat("(")) {
       spec.prefixPrecision=true;spec.fractionalPrecision=precision(6);expect(")");
     }

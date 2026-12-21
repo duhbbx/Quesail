@@ -528,6 +528,7 @@ private:
   TableSource dialectRowSource();
   bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
   bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  void tableStorePrefix(DdlSyntax &) override;
   std::optional<Statement> dialectStatement() override;
   void dynamicTableOptions(DdlSyntax &, BasicSnowflakeDynamicTable<NamePart> &, bool create);
 };
@@ -561,7 +562,6 @@ public:
   explicit KylinParser(Compilation &c) : Parser(c) {
     caps_.nullOrdering = true;
   }
-
 private:
   DmlGrammar dmlGrammar() const override { return {}; }
   DdlGrammar ddlGrammar() const override { return {}; }

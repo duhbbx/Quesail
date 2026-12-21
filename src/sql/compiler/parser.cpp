@@ -847,7 +847,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
             choices.insert(choices.end(), {"NOT NULL", "NOT TRUE", "NOT FALSE", "NOT UNKNOWN"});
           }
         }
-        if ((h2 || hsql || isDialectFamily(context_.dialect, DialectFamily::Postgres) || isDialectFamily(context_.dialect, DialectFamily::Firebird) || dmlGrammar().mysql) &&
+        if ((h2 || hsql || isDialectFamily(context_.dialect, DialectFamily::Postgres) || isDialectFamily(context_.dialect, DialectFamily::Firebird) || dmlGrammar().mysql || lexerDialectTraits(context_.dialect).isSparkSql) &&
             (at("TRUE") || at("FALSE") || at("UNKNOWN"))) {
           const auto test = asciiUpper(take().value);
           left = node({ExprKind::TruthTest, {begin, previous().range.end},
@@ -2276,7 +2276,7 @@ ExprId Parser::primary() {
         if (const auto &argument = context_.ast.expression(arg);
             argument.kind == ExprKind::Star && argument.value != "POSTGRES_WHOLE_ROW" &&
             !(postgresReturning_ && !argument.name.empty()) &&
-            (distinct || args.size() != 1 || (!argument.name.empty() && !snowflakeObjectConstructor)))
+            (distinct || args.size() != 1 || (!argument.name.empty() && !snowflakeObjectConstructor && context_.options.extension != SqlExtension::DuckDb)))
           fail("only a bare sole wildcard argument is supported",
                DiagnosticCode::UnsupportedSyntax);
       if (distinct && args.empty())
@@ -2439,9 +2439,9 @@ ExprId Parser::castType(ExprId base, std::size_t begin, bool closeParenthesis) {
     else if (mysqlIndexCast_ && mysqlIndexCast_->begin == begin && completionNameAhead() && !at("INTEGER", 1))
       nameCompletionProbe_->keywords = {"INTEGER"};
   } else type=typeSpec();
-  if (closeParenthesis && dialectParserTraits(context_.dialect).supportsColonAssign && context_.options.extension == SqlExtension::None &&
-      type.name.size() == 1 && !type.name.front().quoted &&
+  if (closeParenthesis && dmlGrammar().mysql && type.name.size() == 1 && !type.name.front().quoted &&
       asciiUpper(context_.ast.identifier(type.name.front().identifier)) == "CHAR") {
+    while (eat("BINARY") || eat("UNICODE") || eat("ASCII")) {}
     if (completionNameAhead()) nameCompletionProbe_->keywords = {"CHARACTER SET", "CHARSET"};
     if (eat("CHARACTER")) {
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"SET"};

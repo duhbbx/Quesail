@@ -109,6 +109,8 @@ bool ClickHouseParser::scalarWithAhead() const {
 }
 
 std::optional<Statement> ClickHouseParser::dialectStatement() {
+  if (at("RENAME") && (at("TABLE", 1) || at("DATABASE", 1) || at("DICTIONARY", 1)))
+    return DialectAstParser::parseAdminDdl(*this);
   if (at("GRANT") || at("REVOKE")) return DialectAstParser::parseGrantRevoke(*this);
   if (at("DELETE")) {
     for (std::size_t off = 1; cursor_ + off + 1 < tokens_.size() && !at(";", off); ++off) {
@@ -123,8 +125,17 @@ std::optional<Statement> ClickHouseParser::dialectStatement() {
     }
   }
   if (at("DROP")) {
+    if ((at("HYPOTHETICAL", 1) && (at("PROJECTION", 2) || at("PROJECTIONS", 2))) ||
+        (at("ALL", 1) && at("HYPOTHETICAL", 2)))
+      return DialectAstParser::parseAdminDdl(*this);
     for (std::size_t off = 1; cursor_ + off + 1 < tokens_.size() && !at(";", off); ++off) {
       if (at("ON", off) && at("CLUSTER", off + 1)) return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
+  if (at("CREATE") && at("DATABASE", 1)) {
+    for (std::size_t off = 2; cursor_ + off < tokens_.size() && !at(";", off); ++off) {
+      if ((at("ON", off) && at("CLUSTER", off + 1)) || at("ENGINE", off))
+        return DialectAstParser::parseAdminDdl(*this);
     }
   }
   if (at("CREATE") || at("DROP")) {
@@ -925,11 +936,17 @@ TableSource ClickHouseParser::dialectRowSource() {
   return source;
 }
 
+bool ClickHouseParser::contextualIdentifier(std::string_view word) const {
+  const auto u = asciiUpper(word);
+  return MySQLParser::contextualIdentifier(word) || u == "TABLE" || u == "COLUMN";
+}
+
 bool ClickHouseParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   if (type.name.size() != 1 || type.name.front().quoted || !at("(")) return false;
   const auto name = asciiUpper(context_.ast.identifier(type.name.front().identifier));
   const bool wrapper = name == "ARRAY" || name == "NULLABLE" || name == "LOWCARDINALITY" ||
                        name == "MAP" || name == "TUPLE" || name == "NESTED" ||
+                       name == "DYNAMIC" || name == "JSON" ||
                        name == "SIMPLEAGGREGATEFUNCTION" || name == "AGGREGATEFUNCTION";
   const bool enumType = name == "ENUM" || name == "ENUM8" || name == "ENUM16";
   const bool temporal = name == "DATETIME" || name == "DATETIME64";

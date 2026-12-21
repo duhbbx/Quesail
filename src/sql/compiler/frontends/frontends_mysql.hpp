@@ -139,6 +139,7 @@ public:
     hooks_.query.dialectJoinCondition = +[](Parser &p, Relation & a0) -> bool { return static_cast<ClickHouseParser &>(p).dialectJoinCondition(a0); };
     hooks_.expr.dialectPredicate = +[](Parser &p, ExprId a0, int a1) -> ExprId { return static_cast<ClickHouseParser &>(p).dialectPredicate(a0, a1); };
     hooks_.query.afterSelectFrom = +[](Parser &p, SelectStatement &a0) { static_cast<ClickHouseParser &>(p).afterSelectFrom(a0); };
+    hooks_.expr.contextualIdentifier = +[](const Parser &p, std::string_view a0) -> bool { return static_cast<const ClickHouseParser &>(p).contextualIdentifier(a0); };
   }
 
 private:
@@ -161,6 +162,7 @@ private:
   bool dialectRowSourceAhead() const;
   TableSource dialectRowSource();
   bool customAliasBoundary() const override;
+  bool contextualIdentifier(std::string_view) const;
   bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
   bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
   bool customTableOption(DdlSyntax &) override;

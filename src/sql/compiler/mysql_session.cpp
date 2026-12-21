@@ -86,6 +86,10 @@ Statement MySQLParser::sessionStatement() {
 bool MySQLParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) {
   if (context_.options.extension != SqlExtension::None) return false;
   if (eat("BINARY") || eat("BYTE") || eat("UNICODE") || eat("ASCII")) return true;
+  if (eat("STORAGE") || eat("COLUMN_FORMAT")) {
+    if (current().kind == TokenKind::Word) take();
+    return true;
+  }
   if (eat("CHARSET") || (eat("CHARACTER") && eat("SET"))) {
     if (current().kind == TokenKind::Word || current().kind == TokenKind::Identifier ||
         current().kind == TokenKind::String)

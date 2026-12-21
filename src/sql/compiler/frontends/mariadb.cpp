@@ -39,6 +39,7 @@ std::optional<Statement> MariaDBParser::dialectStatement() {
       if (!loadableUdf) return DialectAstParser::parseRoutineBlock(*this, false);
     }
   }
+  if (at("SET") && at("STATEMENT", 1)) return DialectAstParser::parseSession(*this);
   if (at("EXECUTE") && at("IMMEDIATE", 1)) return DialectAstParser::parseDynamicExec(*this);
   if (at("ANALYZE")) return DialectAstParser::parseMaintenance(*this);
   if (at("GRANT") || at("REVOKE")) return DialectAstParser::parseGrantRevoke(*this);

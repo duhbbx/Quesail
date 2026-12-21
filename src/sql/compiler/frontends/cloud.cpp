@@ -434,6 +434,18 @@ void SnowflakeParser::tableRevisionAfterAlias(TableSource &table, bool) {
 }
 
 ExprId SnowflakeParser::specializedValue() {
+  if (at("DATE_PART") && at("(", 1) && cursor_ + 3 < tokens_.size() &&
+      tokens_[cursor_ + 2].kind == TokenKind::Word && at("FROM", 3)) {
+    const auto tok = take();
+    expect("(");
+    const auto unitTok = take();
+    expect("FROM");
+    const auto arg = expression();
+    expect(")");
+    const auto unitExpr = node({ExprKind::String, unitTok.range, asciiUpper(unitTok.value), {}, {}});
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern("DATE_PART"), false, tok.range}}, {unitExpr, arg}});
+  }
   if (at("TRY_CAST") && at("(", 1)) {
     const auto begin = take().range.begin;
     expect("(");
@@ -579,11 +591,15 @@ bool SnowflakeParser::contextualIdentifier(std::string_view word) const {
   return name == "KEY" || name == "VALUE" || name == "INDEX" ||
          name == "EXPR" || name == "SCALE" || name == "ROUNDING_MODE" ||
          name == "SEQUENCE" || name == "STAGE" || name == "FORMAT" ||
-         name == "LATERAL";
+         name == "LATERAL" || name == "GLOB";
 }
 
 bool SnowflakeParser::dialectRowSourceAhead() const {
   if (at("VALUES") && at("(", 1)) return true;
+  if (at("DIRECTORY") && at("(", 1)) return true;
+  if (at("TABLE") && at("(", 1) && cursor_ + 2 < tokens_.size() &&
+      tokens_[cursor_ + 2].kind == TokenKind::String)
+    return true;
   const auto functionAhead = [&](std::size_t distance) {
     return at("FLATTEN", distance) || (nameCompletionProbe_ && cursor_ + distance < tokens_.size() &&
         tokens_[cursor_ + distance].range.begin == nameCompletionProbe_->offset);
@@ -593,6 +609,32 @@ bool SnowflakeParser::dialectRowSourceAhead() const {
 
 TableSource SnowflakeParser::dialectRowSource() {
   TableSource source;
+  if (at("DIRECTORY") && at("(", 1)) {
+    const auto begin = take().range.begin;
+    source.name.push_back({context_.ast.intern("DIRECTORY"), false, previous().range});
+    expect("(");
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) { if (--depth == 0) break; }
+      take();
+    }
+    expect(")");
+    source.alias = alias(true);
+    source.range = {begin, previous().range.end};
+    return source;
+  }
+  if (at("TABLE") && at("(", 1) && cursor_ + 2 < tokens_.size() &&
+      tokens_[cursor_ + 2].kind == TokenKind::String) {
+    const auto begin = take().range.begin;
+    expect("(");
+    const auto tok = take();
+    source.name.push_back({context_.ast.intern(tok.value), true, tok.range});
+    expect(")");
+    source.alias = alias(true);
+    source.range = {begin, previous().range.end};
+    return source;
+  }
   if (at("VALUES") && at("(", 1)) {
     Statement values;
     source.range.begin = values.range.begin = current().range.begin;
@@ -667,9 +709,25 @@ TableSource SnowflakeParser::dialectRowSource() {
   if (!source.sourceLateralKeyword) expect(")");
   flatten->origin.end = previous().range.end;
   source.alias = alias(true);
+  if (source.alias && eat("(")) {
+    do {
+      if (source.columnAliases.size() >= context_.options.limits.columnsPerQuery)
+        fail("table function column alias limit exceeded", DiagnosticCode::ResourceLimit);
+      source.columnAliases.push_back(declaredAlias());
+    } while (eat(","));
+    expect(")");
+  }
   source.range.end = previous().range.end;
   source.snowflakeFlatten = std::move(flatten);
   return source;
+}
+
+void SnowflakeParser::tableStorePrefix(DdlSyntax &d) {
+  while (eat("TRANSIENT") || eat("SCOPED") || eat("VOLATILE") ||
+         eat("LOCAL") || eat("GLOBAL") || eat("TEMP") || eat("TEMPORARY")) {
+    const auto w = asciiUpper(previous().value);
+    if (w == "TEMP" || w == "TEMPORARY" || w == "VOLATILE") d.temporary = true;
+  }
 }
 
 bool SnowflakeParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) {
@@ -682,12 +740,12 @@ bool SnowflakeParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName
       take();
     }
   };
-  if (at("WITH") && (at("TAG", 1) || (at("MASKING", 1) && at("POLICY", 2)))) take();
+  if (at("WITH") && (at("TAG", 1) || ((at("MASKING", 1) || at("PROJECTION", 1)) && at("POLICY", 2)))) take();
   if (eat("TAG")) {
     skipBalancedParen();
     return true;
   }
-  if (at("MASKING") && at("POLICY", 1)) {
+  if ((at("MASKING") || at("PROJECTION")) && at("POLICY", 1)) {
     take();
     take();
     (void)qualifiedName();

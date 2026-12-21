@@ -49,6 +49,7 @@ std::optional<Statement> SparkSqlParser::dialectStatement() {
     d.name = referencedName(NameCompletionKind::MaterializedView);
     return s;
   }
+  if (at("CALL")) return DialectAstParser::parseSession(*this);
   if (at("LOAD") && at("DATA", 1)) return DialectAstParser::parseDataTransfer(*this);
   if (at("REFRESH") || at("LOCK") || at("UNLOCK")) return DialectAstParser::parseMaintenance(*this);
   if (at("EXECUTE") && at("IMMEDIATE", 1)) return DialectAstParser::parseDynamicExec(*this);
@@ -188,8 +189,12 @@ bool SparkSqlParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
   return true;
 }
 
-void SparkSqlParser::tableStorePrefix(DdlSyntax &) {
-  eat("EXTERNAL");
+void SparkSqlParser::tableStorePrefix(DdlSyntax &d) {
+  while (eat("EXTERNAL") || eat("MANAGED") || eat("TRANSACTIONAL") ||
+         eat("TEMPORARY") || eat("TEMP")) {
+    if (asciiUpper(previous().value) == "TEMPORARY" || asciiUpper(previous().value) == "TEMP")
+      d.temporary = true;
+  }
 }
 
 bool SparkSqlParser::customTableOption(DdlSyntax &d) {

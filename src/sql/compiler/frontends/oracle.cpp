@@ -123,6 +123,47 @@ ExprId OracleParser::specializedValue() {
                    {{context_.ast.intern("CHR"), false, tok.range}}, {arg}});
     }
   }
+  if (name == "JSON_VALUE" || name == "JSON_QUERY" || name == "JSON_EXISTS") {
+    const auto tok = take();
+    expect("(");
+    std::vector<ExprId> args;
+    args.push_back(expression());
+    expect(",");
+    args.push_back(expression());
+    while (!at(")") && current().kind != TokenKind::End) {
+      if (eat("PASSING")) {
+        do {
+          (void)expression();
+          eat("AS");
+          if (current().kind == TokenKind::Word || current().kind == TokenKind::Identifier) take();
+        } while (eat(","));
+      } else if (eat("RETURNING")) {
+        (void)typeSpec();
+      } else if (eat("FORMAT")) {
+        eat("JSON");
+      } else if (eat("PRETTY") || eat("ASCII") || eat("TRUNCATE") || eat("WRAPPER")) {
+      } else if (eat("ALLOW") || eat("DISALLOW")) {
+        eat("SCALARS");
+      } else if (eat("WITH") || eat("WITHOUT")) {
+        (void)(eat("CONDITIONAL") || eat("UNCONDITIONAL"));
+        eat("ARRAY");
+        eat("WRAPPER");
+      } else if (eat("DEFAULT")) {
+        args.push_back(expression());
+        if (eat("ON")) (void)(eat("EMPTY") || eat("ERROR"));
+      } else if (eat("NULL") || eat("ERROR") || eat("TRUE") || eat("FALSE")) {
+        if (eat("ON")) (void)(eat("EMPTY") || eat("ERROR"));
+      } else if (eat("EMPTY")) {
+        (void)(eat("ARRAY") || eat("OBJECT"));
+        if (eat("ON")) (void)(eat("EMPTY") || eat("ERROR"));
+      } else {
+        break;
+      }
+    }
+    expect(")");
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern(name), false, tok.range}}, std::move(args)});
+  }
   if (!xmlFn && !hasDefault) return Parser::specializedValue();
   const auto tok = take();
   expect("(");
