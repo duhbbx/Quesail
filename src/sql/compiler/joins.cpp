@@ -18,6 +18,8 @@ RelationId Parser::relation(Statement &s, Relation r) {
 bool Parser::derivedTableAhead() {
   if (context_.dialect == Dialect::SQLServer && at("VALUES", 1))
     return true;
+  if (context_.options.extension == SqlExtension::DuckDb && (at("PIVOT", 1) || at("UNPIVOT", 1)))
+    return true;
   if (!queryAhead(1))
     return false;
   if (!at("(", 1))
@@ -380,8 +382,20 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
           fail("STRAIGHT_JOIN requires a non-NATURAL MySQL-family join", DiagnosticCode::UnsupportedSyntax);
         kind = JoinKind::Inner;
         fixedOrder = true;
-      } else if (eat("JOIN"))
+      } else if (eat("JOIN")) {
+        if (context_.options.extension == SqlExtension::DuckDb && at("BY") && at("(", 1)) {
+          take();
+          expect("(");
+          int d = 1;
+          while (d > 0 && current().kind != TokenKind::End) {
+            if (at("(")) ++d;
+            else if (at(")")) { if (--d == 0) break; }
+            take();
+          }
+          expect(")");
+        }
         kind = JoinKind::Inner;
+      }
       else if (eat("INNER")) {
         if (natural && context_.dialect==Dialect::TiDB)
           fail("TiDB NATURAL JOIN does not accept an explicit INNER keyword");
@@ -468,6 +482,14 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
            DiagnosticCode::UnsupportedSyntax);
     r.left = left;
     r.right = tableFactor(s, preceding, aliases);
+    if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules &&
+        (at("LIMIT") || at("OFFSET")) && at("MATCH_CONDITION", 1)) {
+      auto &rightTable = s.tables.at(s.relations.at(r.right - 1).table);
+      if (!rightTable.alias) {
+        const auto tok = take();
+        rightTable.alias = NamePart{context_.ast.intern(tok.value), false, tok.range};
+      }
+    }
     const auto &rightRelation = s.relations[r.right - 1];
     const auto *rightTable = rightRelation.left ? nullptr : &s.tables[rightRelation.table];
     const bool genericPostgresFunction = rightTable &&
@@ -515,6 +537,16 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
       requireScalar(r.condition);
       expect(")");
     }
+    if ((context_.options.extension == SqlExtension::DuckDb || lexerDialectTraits(context_.dialect).isSparkSql) &&
+        ((at("APPROX") && at("NEAREST", 1)) || at("NEAREST"))) {
+      eat("APPROX");
+      expect("NEAREST");
+      if (!at("BY")) (void)primary();
+      expect("BY");
+      (void)(eat("DISTANCE") || eat("SIMILARITY"));
+      r.condition = expression();
+      requireScalar(r.condition);
+    }
     const bool mergeOwnsOn = context_.dialect == Dialect::Db2 &&
         s.kind == StatementKind::Merge && kind == JoinKind::Cross;
     if (dialectJoinCondition(r)) {
@@ -557,8 +589,11 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
       expect(")");
     } else if (!sqlite && !apply && !natural && !positional && kind != JoinKind::Cross &&
                !snowflakeFlatten && !(dmlGrammar().mysql && kind == JoinKind::Inner) &&
-               !(lexerDialectTraits(context_.dialect).isSparkSql && (kind == JoinKind::Inner || kind == JoinKind::Full)) &&
-               !(dialectParserTraits(context_.dialect).hasSnowflakeParserRules && kind == JoinKind::Inner) &&
+               !(lexerDialectTraits(context_.dialect).isSparkSql && (kind == JoinKind::Inner || kind == JoinKind::Full || r.lateral)) &&
+               !(dialectParserTraits(context_.dialect).hasSnowflakeParserRules &&
+                 (kind == JoinKind::Inner ||
+                  ((kind == JoinKind::Left || kind == JoinKind::Right || kind == JoinKind::Full) &&
+                   (atSelectClauseBoundary() || atJoinBoundary() || at(";") || at(")") || current().kind == TokenKind::End)))) &&
                !sparkSemiOrAnti && !r.condition) {
       if (recoveryEnabled_ && recoveryBudgetRemaining() &&
           (atJoinBoundary() || atSelectClauseBoundary() || at(","))) {

@@ -85,7 +85,20 @@ Statement MySQLParser::sessionStatement() {
 
 bool MySQLParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) {
   if (context_.options.extension != SqlExtension::None) return false;
-  if (eat("BINARY") || eat("BYTE") || eat("UNICODE") || eat("ASCII") || eat("COMPRESSED")) return true;
+  if (eat("BINARY") || eat("BYTE") || eat("UNICODE") || eat("ASCII") || eat("COMPRESSED") || eat("KEY")) return true;
+  if (eat("SRID")) {
+    if (current().kind == TokenKind::Number) take();
+    return true;
+  }
+  if (at("WITHOUT") && at("SYSTEM", 1) && at("VERSIONING", 2)) {
+    take(); take(); take();
+    return true;
+  }
+  if (at("ON") && at("UPDATE", 1)) {
+    take(); take();
+    (void)expression();
+    return true;
+  }
   if (eat("STORAGE") || eat("COLUMN_FORMAT")) {
     if (current().kind == TokenKind::Word) take();
     return true;
@@ -101,6 +114,10 @@ bool MySQLParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &)
 
 ExprId MySQLParser::specializedValue() {
   if (context_.options.extension == SqlExtension::None) {
+    if (at("TYPE") && !at("(", 1)) {
+      const auto tok = take();
+      return node({ExprKind::Name, tok.range, {}, {{context_.ast.intern(tok.value), false, tok.range}}, {}});
+    }
     if (at("POSITION") && at("(", 1)) {
       const auto tok = take();
       expect("(");
@@ -224,6 +241,20 @@ std::optional<Statement> MySQLParser::extendedMySqlStatement() {
           w == "COMPRESSION" || w == "ENCRYPTION" ||
           ((w == "DATA" || w == "INDEX") && at("DIRECTORY", off + 1)))
         return DialectAstParser::parseAdminDdl(*this);
+      bool hasForce = false, hasPartition = false, hasTrailingTableOpt = false;
+      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+        if (at("FORCE", i)) hasForce = true;
+        if (at("PARTITION", i) || at("PARTITIONS", i) || at("PARTITIONING", i)) hasPartition = true;
+        if (at(",", i) && cursor_ + i + 1 < tokens_.size()) {
+          const auto wn = asciiUpper(tokens_[cursor_ + i + 1].value);
+          if (wn == "ENGINE" || wn == "ROW_FORMAT" || wn == "AUTO_INCREMENT" ||
+              wn == "KEY_BLOCK_SIZE" || wn == "PACK_KEYS" || wn == "CHECKSUM" ||
+              wn == "COMPRESSION" || wn == "ENCRYPTION")
+            hasTrailingTableOpt = true;
+        }
+      }
+      if (!hasForce && !hasPartition && hasTrailingTableOpt)
+        return DialectAstParser::parseAdminDdl(*this);
     }
   }
   if (at("KILL") || at("ANALYZE") || at("OPTIMIZE") || (at("FLUSH") && !mySqlReplicationAhead()) ||
@@ -238,6 +269,10 @@ std::optional<Statement> MySQLParser::extendedMySqlStatement() {
       if (at("ENCRYPTION", i)) return DialectAstParser::parseAdminDdl(*this);
   }
   if (at("CREATE") || at("ALTER") || at("DROP")) {
+    const std::size_t tsOff = at("UNDO", 1) ? 2u : 1u;
+    if (at("TABLESPACE", tsOff) && cursor_ + tsOff + 1 < tokens_.size() &&
+        tokens_[cursor_ + tsOff + 1].kind == TokenKind::String)
+      return DialectAstParser::parseAdminDdl(*this);
     const std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
     if ((at("LOGFILE", off) && at("GROUP", off + 1)) ||
         (at("RESOURCE", off) && at("GROUP", off + 1)) ||

@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include <algorithm>
 #include <unordered_set>
 
@@ -16,7 +17,19 @@ std::optional<DuckDbLambdaFunction> duckDbLambdaFunction(const std::vector<std::
   return {};
 }
 bool Parser::clickHouseLambdaAhead() const {
-  if (!at("(")) return at("->", 1);
+  if (!at("(")) {
+    if (at("->", 1)) return true;
+    if (context_.options.extension != SqlExtension::ClickHouse) return false;
+    std::size_t off = 0;
+    while (cursor_ + off + 1 < tokens_.size()) {
+      const auto kind = tokens_[cursor_ + off].kind;
+      if (kind != TokenKind::Word && kind != TokenKind::Identifier) return false;
+      if (at("->", off + 1)) return off > 0;
+      if (!at(",", off + 1)) return false;
+      off += 2;
+    }
+    return false;
+  }
   // Look only through a flat identifier list. A nested expression such as
   // (f(a, b)) is an ordinary first argument, not a parameter declaration.
   std::size_t offset = 1;
@@ -58,7 +71,7 @@ void Parser::noteLambdaLocals() {
 ExprId Parser::lambdaExpression() {
   // Share lexical scopes and IR symbols, not the dialect-specific introducer.
   const bool arrow = context_.options.extension == SqlExtension::ClickHouse ||
-      (context_.dialect == Dialect::SparkSql && context_.options.extension != SqlExtension::Hive);
+      lexerDialectTraits(context_.dialect).isSparkSql;
   const auto start = arrow ? current().range.begin : take().range.begin;
   const bool grouped = arrow && eat("(");
   LambdaScope scope;
@@ -75,7 +88,7 @@ ExprId Parser::lambdaExpression() {
       throw ParseFailure{};
     }
     scope.push_back({name, ++nextLambdaSymbol_});
-  } while ((!arrow || grouped) && eat(","));
+  } while ((!arrow || grouped || context_.options.extension == SqlExtension::ClickHouse) && eat(","));
   if (grouped) expect(")");
   expect(arrow ? "->" : ":");
   lambdaScopes_.push_back(scope);

@@ -186,13 +186,18 @@ std::optional<NamePart> Parser::alias(bool isTable) {
   if ((extension == SqlExtension::ClickHouse && (at("PREWHERE") || (isTable && (at("FINAL") || at("SAMPLE"))))) ||
       (extension == SqlExtension::DuckDb && isTable &&
        (((at("POSITIONAL") || at("ANTI") || at("SEMI")) && at("JOIN", 1)) ||
-        (at("USING") && at("SAMPLE", 1)))) ||
+        (at("USING") && at("SAMPLE", 1)) || ((at("PIVOT") || at("UNPIVOT")) && at("(", 1)) ||
+        (at("APPROX") && at("NEAREST", 1)) || at("NEAREST"))) ||
       (dialectParserTraits(context_.dialect).hasSnowflakeParserRules && isTable &&
-       ((at("ASOF") && at("JOIN", 1)) || (at("MATCH_CONDITION") && at("(", 1)))) ||
+       ((at("ASOF") && at("JOIN", 1)) || (at("MATCH_CONDITION") && at("(", 1)) ||
+        ((at("SAMPLE") || at("TABLESAMPLE")) && (at("(", 1) || at("SYSTEM", 1) || at("BERNOULLI", 1) || at("BLOCK", 1) || at("ROW", 1))))) ||
       (lexerDialectTraits(context_.dialect).isSparkSql && isTable &&
        ((at("ASOF") && at("JOIN", 1)) ||
         ((at("VERSION") || at("TIMESTAMP")) && at("AS", 1) && at("OF", 2)) ||
-        (at("FOR") && (at("SYSTEM_VERSION", 1) || at("SYSTEM_TIME", 1)) && at("AS", 2) && at("OF", 3)))) ||
+        (at("FOR") && (at("SYSTEM_VERSION", 1) || at("SYSTEM_TIME", 1)) && at("AS", 2) && at("OF", 3)) ||
+        ((at("PIVOT") || at("UNPIVOT")) && at("(", 1)) ||
+        (at("APPROX") && at("NEAREST", 1)) || at("NEAREST"))) ||
+      (isDialectFamily(context_.dialect, DialectFamily::SqlServer) && at("GO")) ||
       ((extension == SqlExtension::EdbAdvancedServer || extension == SqlExtension::OpenGauss) && at("MINUS")) ||
       (at("QUALIFY") && hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::Qualify)) ||
       (isTable && historicalReadAhead()) || customAliasBoundary()) return {};
@@ -302,6 +307,19 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       valueRows(values);
       values.range.end = previous().range.end;
       source.query = storeQuery(std::move(values));
+    } else if (context_.options.extension == SqlExtension::DuckDb && (at("PIVOT") || at("UNPIVOT"))) {
+      const auto pivotBegin = current().range.begin;
+      int pDepth = 0;
+      while (current().kind != TokenKind::End) {
+        if (at("(")) ++pDepth;
+        else if (at(")")) { if (pDepth == 0) break; --pDepth; }
+        take();
+      }
+      Statement pivotQuery;
+      pivotQuery.kind = StatementKind::Select;
+      pivotQuery.range = {pivotBegin, previous().range.end};
+      pivotQuery.projections.push_back({node({ExprKind::Star, pivotQuery.range, "", {}, {}}), {}});
+      source.query = storeQuery(std::move(pivotQuery));
     } else {
       source.query = nestedQuery();
     }
@@ -314,6 +332,45 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
     oracleFlashbackClause(source, rowSource);
     source.alias = relationAlias();
     tableRevisionAfterAlias(source, rowSource);
+    if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules && rowSource &&
+        (at("SAMPLE") || at("TABLESAMPLE"))) {
+      take();
+      (void)(eat("SYSTEM") || eat("BLOCK") || eat("BERNOULLI") || eat("ROW"));
+      if (at("(")) {
+        expect("(");
+        int depth = 1;
+        while (depth > 0 && current().kind != TokenKind::End) {
+          if (at("(")) ++depth;
+          else if (at(")")) --depth;
+          take();
+        }
+      }
+      if (eat("REPEATABLE") || eat("SEED")) {
+        if (at("(")) {
+          expect("(");
+          int depth = 1;
+          while (depth > 0 && current().kind != TokenKind::End) {
+            if (at("(")) ++depth;
+            else if (at(")")) --depth;
+            take();
+          }
+        }
+      }
+      if (!source.alias) source.alias = relationAlias();
+    }
+    if ((context_.options.extension == SqlExtension::DuckDb || lexerDialectTraits(context_.dialect).isSparkSql) &&
+        !updateTarget && (at("PIVOT") || at("UNPIVOT")) && at("(", 1)) {
+      take();
+      expect("(");
+      int depth = 1;
+      while (depth > 0 && current().kind != TokenKind::End) {
+        if (at("(")) ++depth;
+        else if (at(")")) --depth;
+        take();
+      }
+      if (!source.alias && !atSelectClauseBoundary() && !atJoinBoundary())
+        source.alias = relationAlias();
+    }
   if (context_.options.extension == SqlExtension::DuckDb && rowSource && at("USING") && at("SAMPLE", 1)) {
     take(); take();
     while (current().kind != TokenKind::End && !at(";") && !at(",") && !at(")") && !atSelectClauseBoundary() && !atJoinBoundary()) {
@@ -368,6 +425,17 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       context_.options.extension == SqlExtension::None;
   if (!deletePartitionAfterAlias) mysqlPartitionSelection(source);
   oraclePartitionSelection(source);
+  if (context_.options.extension == SqlExtension::DuckDb && rowSource && at("AT") && at("(", 1)) {
+    take();
+    expect("(");
+    int d = 1;
+    while (d > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++d;
+      else if (at(")")) { if (--d == 0) break; }
+      take();
+    }
+    expect(")");
+  }
   if (parenthesized)
     expect(")");
   if (only)
@@ -422,7 +490,30 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
     if (!source.sqlServerHints.empty() && at("AS")) fail("SQL Server aliases precede WITH table hints");
   }
   if (hintSite == SqlServerHintSite::From || hintSite == SqlServerHintSite::Update) dialectTableHints();
+  if ((context_.options.extension == SqlExtension::DuckDb || lexerDialectTraits(context_.dialect).isSparkSql) &&
+      !updateTarget && (at("PIVOT") || at("UNPIVOT")) && at("(", 1)) {
+    take();
+    expect("(");
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) --depth;
+      take();
+    }
+    if (!source.alias && !atSelectClauseBoundary() && !atJoinBoundary())
+      source.alias = relationAlias();
+  }
   if (!updateTarget && context_.options.extension == SqlExtension::ClickHouse) {
+    if (at("(")) {
+      expect("(");
+      int depth = 1;
+      while (depth > 0 && current().kind != TokenKind::End) {
+        if (at("(")) ++depth;
+        else if (at(")")) --depth;
+        take();
+      }
+      if (!source.alias) source.alias = relationAlias();
+    }
     source.finalRead = eat("FINAL");
     if (eat("SAMPLE")) {
       ClickHouseSampling sampling{clickHouseSampleRatio(), {}};
@@ -548,7 +639,7 @@ void Parser::valueRows(Statement &s) {
   expect("VALUES");
   s.valuesQuery = true;
   do {
-    if (dialectParserTraits(context_.dialect).supportsColonAssign) expect("ROW");
+    if (dialectParserTraits(context_.dialect).supportsColonAssign && context_.options.extension != SqlExtension::ClickHouse) expect("ROW");
     const auto rowBegin = current().range.begin;
     const bool enclosed = eat("(");
     if (!enclosed && !dialectParserTraits(context_.dialect).allowsUnparenthesizedValuesRow)
@@ -616,6 +707,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
   if (nested && !prefix && at("WITH") && context_.options.extension == SqlExtension::FabricWarehouse)
     fail("a Fabric Warehouse nested WITH belongs inside another CTE", DiagnosticCode::UnsupportedSyntax);
   const bool nativeMysql = dialectParserTraits(context_.dialect).supportsColonAssign && context_.options.extension == SqlExtension::None;
+  const bool mariaDbLayered = syntaxDialectTraits(context_.dialect).isMariaDb && context_.options.extension == SqlExtension::None;
   const bool mysqlOuterResult = (!nested && !embedded) || mysqlParenthesizedResult;
   SelectStatement s;
   bool recursive = prefix && prefix->recursive;
@@ -647,10 +739,10 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     const bool outsideLock = at("FOR") || at("LOCK");
     const bool withBoundary = !outerCtes.empty() && !s.ctes.empty();
     const bool tailBoundary = layeredTail || outsideLock || (supportsLayeredTail && mySqlSelectIntoAhead());
-    if (nativeMysql && (withBoundary || tailBoundary)) {
-      if (tailBoundary && !supportsLayeredTail)
+    if ((nativeMysql || mariaDbLayered) && (withBoundary || tailBoundary)) {
+      if (nativeMysql && tailBoundary && !supportsLayeredTail)
         fail("defined semantics for layered query tails require MySQL 8.0.31", DiagnosticCode::UnsupportedVersion);
-      if (withBoundary && !context_.options.mySqlAtLeast(8, 0, 22))
+      if (nativeMysql && withBoundary && !context_.options.mySqlAtLeast(8, 0, 22))
         fail("nested WITH on a parenthesized query requires MySQL 8.0.22", DiagnosticCode::UnsupportedVersion);
       const auto into = s.mysqlSelectInto;
       const auto file = s.mysqlFileOutput;
@@ -898,6 +990,31 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
   }
   s.range.begin = begin;
   s.range.end = previous().range.end;
+  if (context_.options.extension == SqlExtension::ClickHouse && !parenthesized &&
+      (at("ORDER") || at("LIMIT") || at("SETTINGS"))) {
+    int pDepth = 0;
+    bool hasSetOp = false;
+    for (std::size_t off = 0; cursor_ + off < tokens_.size(); ++off) {
+      if (at(";", off)) break;
+      if (at("(", off)) ++pDepth;
+      else if (at(")", off)) { if (pDepth == 0) break; --pDepth; }
+      else if (pDepth == 0 && (at("UNION", off) || at("INTERSECT", off) || at("EXCEPT", off))) {
+        hasSetOp = true;
+        break;
+      }
+    }
+    if (hasSetOp) {
+      const auto recoverChTail = [&](auto &&body) {
+        try { body(); } catch (const ParseFailure &) {
+          if (!recoveryEnabled_ || !recoveryBudgetRemaining()) throw;
+          statementRecovered_ = true;
+          syncToClauseBoundary(/*stopAtComma=*/false, /*stopAtCloseParen=*/nested);
+        }
+      };
+      recoverChTail([&] { orderBy(s); });
+      recoverChTail([&] { queryTail(s); });
+    }
+  }
   const bool compound = !setOperand && setPrecedence() != 0;
   if (isDialectFamily(context_.dialect, DialectFamily::Firebird) && (setOperand || compound) &&
       s.limit.syntax == LimitSyntax::FirebirdRows)
@@ -923,7 +1040,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     resolveWindows(s);
     return s;
   }
-  if (!nativeMysql && parenthesized && !compound &&
+  if (!nativeMysql && !mariaDbLayered && parenthesized && !compound &&
       (!s.orderBy.empty() || s.fabricWarehouseOrderAll || s.limit.count || s.limit.offset || s.limit.rowNumberRange ||
        (dialectParserTraits(context_.dialect).supportsColonAssign && !s.rowLocks.empty())) &&
       (at("ORDER") || at("LIMIT") || at("OFFSET") || at("FETCH") ||
@@ -1250,6 +1367,7 @@ ExprId Parser::defaultLimitValue() {
     return e;
   }
   if (dmlGrammar().mysql && current().kind == TokenKind::Variable) return primary();
+  if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules && (at("NULL") || current().kind == TokenKind::String)) return primary();
   if (current().kind != TokenKind::Number &&
       current().kind != TokenKind::Parameter)
     fail("expected nonnegative integer or parameter for row limit");
@@ -1263,6 +1381,7 @@ void Parser::limitOffset(SelectStatement &s, bool comma, bool all) {
     s.limit.syntax = LimitSyntax::LimitOffset;
     if (!(all && eat("ALL")))
       s.limit.count = limitValue();
+    if (context_.options.extension == SqlExtension::DuckDb) (void)(eat("%") || eat("PERCENT"));
     if (comma && eat(",")) {
       s.limit.offset = s.limit.count;
       s.limit.count = limitValue();
@@ -1335,10 +1454,15 @@ ExprId Parser::quantifiedLikePatterns(std::size_t begin, ExprId left, const std:
     patterns.push_back(expression());
   } while (eat(","));
   expect(")");
+  const ExprId escape = eat("ESCAPE") ? expression(precedence("LIKE") + 1) : 0;
   const std::string combiner = (isAll != negated) ? "AND" : "OR";
-  ExprId result = node({ExprKind::Binary, {begin, previous().range.end}, op, {}, {left, patterns.front()}});
+  const auto makeTerm = [&](ExprId pat) {
+    if (escape) return node({ExprKind::LikeEscape, {begin, previous().range.end}, op, {}, {left, pat, escape}});
+    return node({ExprKind::Binary, {begin, previous().range.end}, op, {}, {left, pat}});
+  };
+  ExprId result = makeTerm(patterns.front());
   for (std::size_t i = 1; i < patterns.size(); ++i) {
-    const auto term = node({ExprKind::Binary, {begin, previous().range.end}, op, {}, {left, patterns[i]}});
+    const auto term = makeTerm(patterns[i]);
     result = node({ExprKind::Binary, {begin, previous().range.end}, combiner, {}, {result, term}});
   }
   return result;

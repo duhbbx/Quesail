@@ -76,7 +76,8 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
   }
   if (at("ALTER") && at("TABLE", 1)) {
     for (std::size_t off = 2; cursor_ + off + 1 < tokens_.size() && !at(";", off); ++off) {
-      if ((at("SET", off) || at("RESET", off)) && at("(", off + 1))
+      if (((at("SET", off) || at("RESET", off)) && at("(", off + 1)) ||
+          (at("TYPE", off) && at("USING", off + 1)))
         return DialectAstParser::parseAdminDdl(*this);
     }
   }
@@ -84,8 +85,14 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
     std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
     if (at("PERSISTENT", off) || at("TEMPORARY", off) || at("TEMP", off)) ++off;
     if ((at("EXTERNAL", off) && at("RESOURCE", off + 1)) ||
-        at("SECRET", off) || at("TYPE", off)) {
+        at("SECRET", off) || at("TYPE", off) || (at("CREATE") && at("TRIGGER", off))) {
       return DialectAstParser::parseAdminDdl(*this);
+    }
+    if (at("CREATE") && at("TABLE", off)) {
+      for (std::size_t i = off + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+        if (at("USING", i) && at("ICEBERG", i + 1))
+          return DialectAstParser::parseAdminDdl(*this);
+      }
     }
     if (at("CREATE") && at("VIEW", off)) {
       for (std::size_t i = off + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i) && !at("AS", i); ++i) {
@@ -141,6 +148,15 @@ ExprId DuckDbParser::specializedValue() {
     const auto operand = expression(100);
     return node({ExprKind::Unary, {begin, previous().range.end}, "@", {}, {operand}});
   }
+  if (at(":") && cursor_ + 1 < tokens_.size() &&
+      (tokens_[cursor_ + 1].kind == TokenKind::Word ||
+       tokens_[cursor_ + 1].kind == TokenKind::Identifier ||
+       tokens_[cursor_ + 1].kind == TokenKind::Number ||
+       (tokens_[cursor_ + 1].kind == TokenKind::Parameter && tokens_[cursor_ + 1].value == "?"))) {
+    const auto begin = take().range.begin;
+    const auto name = take();
+    return node({ExprKind::Parameter, {begin, name.range.end}, ":" + name.value, {}, {}});
+  }
   const bool mapPrefix = at("MAP") && at("{", 1);
   if (!mapPrefix && !at("{")) return PostgreSQLParser::specializedValue();
   const auto begin = current().range.begin;
@@ -192,6 +208,7 @@ bool DuckDbParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
 
 std::pair<std::string, int> DuckDbParser::binaryOperator() const {
   if (at("//")) return {"//", 90};
+  if (at("==")) return {"=", Parser::precedence("=")};
   return PostgreSQLParser::binaryOperator();
 }
 

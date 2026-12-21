@@ -534,7 +534,7 @@ std::pair<std::string, int> Parser::binaryOperator() const {
   for (auto op : {"=", "!=", "<>", "<", ">", "<=", ">=", "LIKE"})
     if (at(op))
       return {std::string(op) == "!=" ? "<>" : op, precedence(op)};
-  if (at("+") || at("-"))
+  if (at("+") || at("-") || (lexerDialectTraits(context_.dialect).isSparkSql && (at("||") || at("->") || at("->>"))))
     return {current().value, 80};
   if (at("*") || at("/"))
     return {current().value, 90};
@@ -587,7 +587,7 @@ int Parser::postgresqlNonAssociativeLevel(ExprId id) const {
 }
 int Parser::collationPrecedence() const {
   if (dmlGrammar().mysql || isDialectFamily(context_.dialect, DialectFamily::SqlServer)) return 120;
-  if (isDialectFamily(context_.dialect, DialectFamily::Postgres) || isDialectFamily(context_.dialect, DialectFamily::Sqlite)) return 105;
+  if (isDialectFamily(context_.dialect, DialectFamily::Postgres) || isDialectFamily(context_.dialect, DialectFamily::Sqlite) || lexerDialectTraits(context_.dialect).isSparkSql) return 105;
   return -1;
 }
 QualifiedName Parser::collationName() {
@@ -962,7 +962,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
           expect("LIKE");
         const auto patternMinimum=dmlGrammar().mysql && dialectParserTraits(context_.dialect).requiresStrictMysqlLikeOrRegExp?100:predicatePower+1;
         const std::string notOp = similar ? "NOT SIMILAR TO" : insensitive ? "NOT ILIKE" : "NOT LIKE";
-        if (!similar && lexerDialectTraits({context_.dialect, context_.options.extension}).isSparkSql &&
+        if (!similar && (lexerDialectTraits({context_.dialect, context_.options.extension}).isSparkSql || dialectParserTraits(context_.dialect).hasSnowflakeParserRules) &&
             (at("ANY") || at("SOME") || at("ALL")) && at("(", 1)) {
           left = quantifiedLikePatterns(begin, left, notOp, true);
           if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
@@ -1046,7 +1046,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
     const auto operandMinimum=dmlGrammar().mysql &&
         ((op=="LIKE" && dialectParserTraits(context_.dialect).requiresStrictMysqlLikeOrRegExp) ||
          (op=="REGEXP" && dialectParserTraits(context_.dialect).hasTiDbParserRules))?100:precedence+1;
-    if ((op == "LIKE" || op == "ILIKE") && lexerDialectTraits({context_.dialect, context_.options.extension}).isSparkSql &&
+    if ((op == "LIKE" || op == "ILIKE") && (lexerDialectTraits({context_.dialect, context_.options.extension}).isSparkSql || dialectParserTraits(context_.dialect).hasSnowflakeParserRules) &&
         (at("ANY") || at("SOME") || at("ALL")) && at("(", 1)) {
       left = quantifiedLikePatterns(begin, left, op, false);
       if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
@@ -1588,7 +1588,7 @@ ExprId Parser::primary() {
   }
   if (eat("(")) {
     const auto groupBegin = previous().range.begin;
-    if (at("SELECT") || at("WITH") || mysqlParenthesizedScalarQueryAhead()) {
+    if (at("SELECT") || at("WITH") || mysqlParenthesizedScalarQueryAhead() || ((dialectParserTraits(context_.dialect).hasMariaDbParserRules || context_.options.extension == SqlExtension::DuckDb) && valuesQueryAhead()) || (context_.options.extension == SqlExtension::DuckDb && at("(") && queryAhead())) {
       const auto query = nestedQuery();
     expect(")");
       Expr e{ExprKind::Subquery,
@@ -1904,6 +1904,7 @@ ExprId Parser::primary() {
                    asciiUpper(attribute.value), std::move(name), {}});
     }
     if (eat("(")) {
+      if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules && at("+") && at(")", 1)) { take(); take(); return node({ExprKind::Name, {token.range.begin, previous().range.end}, {}, std::move(name), {}}); }
       const auto argsBegin = previous().range.begin;
       if (const auto *type = oracleAssociativeType(name))
         return oracleAssociativeExpression(std::move(name), token.range.begin, *type);
@@ -1913,8 +1914,7 @@ ExprId Parser::primary() {
         if (word == "NORMALIZE" || word == "OVERLAY" || word == "POSITION" || word == "JSON_ARRAYAGG" || word == "JSON_OBJECTAGG" || word == "JSON_OBJECT" || word == "JSON_ARRAY") return postgresKeywordFunction(std::move(name), token.range.begin, word);
         if (!calls.count(word)) fail("this PostgreSQL keyword function requires a specialized expression grammar",DiagnosticCode::UnsupportedSyntax);
       }
-      if (!name.back().quoted &&
-          context_.ast.identifier(name.back().identifier) == "*")
+      if (!name.back().quoted && context_.ast.identifier(name.back().identifier) == "*")
         fail("wildcard cannot be called");
       if (name.size() == 1 && !name.front().quoted &&
           asciiUpper(context_.ast.identifier(name.front().identifier)) == "TRIM" &&
@@ -2454,7 +2454,7 @@ ExprId Parser::castType(ExprId base, std::size_t begin, bool closeParenthesis) {
   // Keep the compatibility name field, but the structured syntax owns modifiers,
   // lengths, signed scales and arrays. No SQL fragment is hidden in a string.
   auto name = type.name;
-  if (closeParenthesis) expect(")");
+  if (closeParenthesis) { if (lexerDialectTraits(context_.dialect).isSparkSql) { if (eat("COLLATE")) (void)namePart(); if (eat("FORMAT") && current().kind == TokenKind::String) take(); } expect(")"); }
   Expr result{ExprKind::Cast,{begin,previous().range.end},{},std::move(name),{base}};
   result.castType=std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
   return node(std::move(result));
@@ -2653,7 +2653,7 @@ void Parser::parse() {
           std::max<std::size_t>(1, context_.options.limits.diagnostics))
         break;
     }
-    eat(";"); if (context_.options.extension == SqlExtension::Dameng) eat("/");
+    eat(";"); if (context_.options.extension == SqlExtension::Dameng) eat("/"); if (!batchExclusive && isDialectFamily(context_.dialect, DialectFamily::SqlServer) && at("GO")) take();
     if (cstRecorder_ && previous().range.end > stmtByteBegin) {
       cstRecorder_->recordSpan(cst::SyntaxKind::Statement, {stmtByteBegin, previous().range.end});
     }

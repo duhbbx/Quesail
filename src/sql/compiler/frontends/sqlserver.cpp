@@ -140,7 +140,16 @@ std::optional<Statement> SQLServerParser::extendedDdlStatement() {
       (w1 == "REMOTE" && w2 == "SERVICE" && w3 == "BINDING") ||
       (w1 == "PRIMARY" && w2 == "XML" && w3 == "INDEX") ||
       ((w1 == "CLUSTERED" || w1 == "NONCLUSTERED") && w2 == "COLUMNSTORE" && w3 == "INDEX");
-  if (!singleObj && !doubleObj && !tripleObj && !addSensitivity && !(alter && w1 == "DATABASE")) return {};
+  bool createDbExt = false;
+  if (create && w1 == "DATABASE") {
+    for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+      if (at("WITH", i) || at("CONTAINMENT", i) || at("COLLATE", i) ||
+          (at("AS", i) && (at("SNAPSHOT", i + 1) || at("COPY", i + 1)))) {
+        createDbExt = true;
+        break;
+      }
+  }
+  if (!singleObj && !doubleObj && !tripleObj && !addSensitivity && !(alter && w1 == "DATABASE") && !createDbExt) return {};
   return DialectAstParser::parseAdminDdl(*this);
 }
 
@@ -664,7 +673,7 @@ bool Parser::sqlServerTableFunctionAhead() const {
   if (current().kind == TokenKind::Parameter && at(".", 1) &&
       (at("(", 3) || (nameCompletionProbe_ && cursor_ + 2 < tokens_.size() &&
        tokens_[cursor_ + 2].range.begin == nameCompletionProbe_->offset))) return true;
-  if ((at("CONTAINSTABLE") || at("FREETEXTTABLE")) && at("(", 1)) return true;
+  if ((at("CONTAINSTABLE") || at("FREETEXTTABLE") || at("CHANGETABLE")) && at("(", 1)) return true;
   if (!nameToken()) return false;
   auto end = std::size_t{1};
   while (at(".", end) && end < 9) end += 2;
@@ -697,6 +706,17 @@ TableSource Parser::sqlServerTableFunctionSource() {
     source.name = {method};
     function->kind = SqlServerRowFunction::XmlNodes;
     function->xmlReceiver = node({ExprKind::Parameter, variable.range, variable.value, {}, {}});
+  } else if (at("CHANGETABLE")) {
+    const auto tok = take();
+    source.name = {{context_.ast.intern(tok.value), false, tok.range}};
+    expect("(");
+    int d = 1;
+    while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) { if (--d == 0) break; } take(); }
+    expect(")");
+    source.alias = alias(true);
+    if (source.alias && eat("(")) { do { source.columnAliases.push_back(declaredAlias()); } while (eat(",")); expect(")"); }
+    source.range = {start, previous().range.end};
+    return source;
   } else if (at("CONTAINSTABLE") || at("FREETEXTTABLE")) {
     const auto token = take();
     source.name = {{context_.ast.intern(token.value), false, token.range}};
@@ -772,7 +792,7 @@ TableSource Parser::sqlServerTableFunctionSource() {
       SqlServerTableFunctionSyntax::Column column;
       column.origin.begin = current().range.begin;
       column.name = namePart();
-      column.type = typeSpec();
+      column.type = typeSpec(); if (eat("COLLATE")) (void)collationName();
       if (current().kind == TokenKind::String) column.path = primary();
       const bool jsonTarget = nameCompletionProbe_ && sqlServerJsonFragmentType(lowerTypeSpec(context_, column.type));
       if (completionNameAhead()) {
@@ -853,6 +873,13 @@ bool SQLServerParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName
       take();
     }
     expect(")");
+    return true;
+  }
+  if (!sqlServerLocalTableDefinition_ && eat("INDEX")) {
+    (void)namePart(true); (void)(eat("CLUSTERED") || eat("NONCLUSTERED")); eat("HASH");
+    auto skipP = [&]() { if (!eat("(")) return; int d = 1; while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) { if (--d == 0) break; } take(); } expect(")"); };
+    skipP(); if (eat("INCLUDE")) skipP(); if (eat("WITH")) skipP();
+    if (eat("ON") && current().kind != TokenKind::End && !at(",") && !at(")") && !at(";")) take();
     return true;
   }
   return false;
@@ -1095,8 +1122,8 @@ RowLimit SQLServerParser::sqlServerTopLimit(bool select) {
     limit.unit = RowLimitUnit::Percent;
   }
   if (select && native && completionNameAhead()) nameCompletionProbe_->expressionKeywords.push_back("WITH TIES");
-  if ((select || at("TIES", 1)) && eat("WITH")) {
-    expect("TIES");
+  if ((select || at("TIES", 1) || at("APPROXIMATE", 1)) && eat("WITH")) {
+    if (!eat("TIES")) expect("APPROXIMATE");
     if (!select) fail("TOP WITH TIES requires a SELECT statement", DiagnosticCode::InvalidQueryShape);
     limit.withTies = true;
   }
@@ -1181,6 +1208,44 @@ void Parser::sqlServerQueryHints(Statement &s) {
       break;
     }
     if (!match) {
+      auto skipHintParen = [&]() {
+        if (!eat("(")) return false;
+        int d = 1;
+        while (d > 0 && current().kind != TokenKind::End) {
+          if (at("(")) ++d;
+          else if (at(")")) --d;
+          take();
+        }
+        return true;
+      };
+      if (at("PARAMETERIZATION") && (at("SIMPLE", 1) || at("FORCED", 1))) {
+        take(); take(); continue;
+      }
+      if (at("USE") && at("PLAN", 1) && cursor_ + 2 < tokens_.size() &&
+          tokens_[cursor_ + 2].kind == TokenKind::String) {
+        take(); take(); take(); continue;
+      }
+      if ((at("LABEL") || at("MIN_GRANT_PERCENT") || at("MAX_GRANT_PERCENT")) && at("=", 1)) {
+        take(); take();
+        if (current().kind == TokenKind::String || current().kind == TokenKind::Number) take();
+        continue;
+      }
+      if ((at("EXPAND") && at("VIEWS", 1)) || (at("ROBUST") && at("PLAN", 1)) ||
+          ((at("FORCE") || at("DISABLE")) && (at("EXTERNALPUSHDOWN", 1) || at("SCALEOUTEXECUTION", 1)))) {
+        take(); take(); continue;
+      }
+      if (at("IGNORE_NONCLUSTERED_COLUMNSTORE_INDEX") || at("NO_PERFORMANCE_SPOOL") ||
+          at("DISABLE_OPTIMIZED_PLAN_FORCING")) {
+        take(); continue;
+      }
+      if (at("QUERYTRACEON") && cursor_ + 1 < tokens_.size() &&
+          tokens_[cursor_ + 1].kind == TokenKind::Number) {
+        take(); take(); continue;
+      }
+      if ((at("OPTIMIZE") && at("FOR", 1) && at("(", 2)) ||
+          (at("TABLE") && at("HINT", 1) && at("(", 2))) {
+        take(); take(); (void)skipHintParen(); continue;
+      }
       if (at(")") || at(",") || current().kind == TokenKind::End)
         fail("expected a query hint");
       fail("unsupported SQL Server query hint", DiagnosticCode::UnsupportedSyntax);

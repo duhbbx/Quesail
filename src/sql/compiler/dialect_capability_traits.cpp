@@ -624,6 +624,7 @@ void applyParserFamilyDefaults(DialectParserTraits &p, const DialectSpec &spec) 
     p.supportsBracketIdent = (d == Dialect::Access || d == Dialect::SqlAnywhere);
     p.supportsBacktickIdent = (d == Dialect::Cubrid || d == Dialect::Drill);
     p.supportsDollarQuotes = (d == Dialect::Snowflake);
+    p.supportsTrailingComma = (d == Dialect::Snowflake);
     p.supportsDoubleColonCast = (d == Dialect::Snowflake);
     p.supportsPipeConcat = (d != Dialect::Access && d != Dialect::SqlAnywhere);
     p.supportsTopPercent = (d == Dialect::Access || d == Dialect::SqlAnywhere);

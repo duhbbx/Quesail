@@ -112,13 +112,21 @@ std::optional<Statement> ClickHouseParser::dialectStatement() {
   if (at("RENAME") && (at("TABLE", 1) || at("DATABASE", 1) || at("DICTIONARY", 1)))
     return DialectAstParser::parseAdminDdl(*this);
   if (at("GRANT") || at("REVOKE")) return DialectAstParser::parseGrantRevoke(*this);
+  if (at("UPDATE")) {
+    for (std::size_t off = 1; cursor_ + off < tokens_.size() && !at(";", off); ++off) {
+      if (at("SETTINGS", off)) return DialectAstParser::parseExtendedUpdate(*this);
+    }
+  }
   if (at("DELETE")) {
-    for (std::size_t off = 1; cursor_ + off + 1 < tokens_.size() && !at(";", off); ++off) {
-      if (at("ON", off) && at("CLUSTER", off + 1)) return DialectAstParser::parseDialectDelete(*this);
+    for (std::size_t off = 1; cursor_ + off < tokens_.size() && !at(";", off); ++off) {
+      if ((at("ON", off) && at("CLUSTER", off + 1)) || at("SETTINGS", off))
+        return DialectAstParser::parseDialectDelete(*this);
     }
   }
   if (at("TRUNCATE")) {
-    if (at("TABLES", 1) || at("DATABASE", 1) || (at("ALL", 1) && at("TABLES", 2)))
+    if (at("TABLES", 1) || at("DATABASE", 1) || (at("ALL", 1) && at("TABLES", 2)) ||
+        (at("IF", 1) && at("EXISTS", 2)) ||
+        (at("TABLE", 1) && at("IF", 2) && at("EXISTS", 3)))
       return DialectAstParser::parseMaintenance(*this);
     for (std::size_t off = 1; cursor_ + off < tokens_.size() && !at(";", off); ++off) {
       if ((at("ON", off) && at("CLUSTER", off + 1)) || at("SYNC", off))
@@ -126,11 +134,14 @@ std::optional<Statement> ClickHouseParser::dialectStatement() {
     }
   }
   if (at("DROP")) {
+    if (at("ROLE", 1) || at("USER", 1))
+      return DialectAstParser::parseAdminDdl(*this);
     if ((at("HYPOTHETICAL", 1) && (at("PROJECTION", 2) || at("PROJECTIONS", 2))) ||
         (at("ALL", 1) && at("HYPOTHETICAL", 2)))
       return DialectAstParser::parseAdminDdl(*this);
-    for (std::size_t off = 1; cursor_ + off + 1 < tokens_.size() && !at(";", off); ++off) {
-      if (at("ON", off) && at("CLUSTER", off + 1)) return DialectAstParser::parseAdminDdl(*this);
+    for (std::size_t off = 1; cursor_ + off < tokens_.size() && !at(";", off); ++off) {
+      if ((at("ON", off) && at("CLUSTER", off + 1)) || at("SYNC", off))
+        return DialectAstParser::parseAdminDdl(*this);
     }
   }
   if (at("CREATE") && at("DATABASE", 1)) {
@@ -144,14 +155,21 @@ std::optional<Statement> ClickHouseParser::dialectStatement() {
     if (at("TEMPORARY", off)) ++off;
     if (at("TABLE", off)) {
       for (std::size_t i = off + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i)
-        if (at("ON", i) && at("CLUSTER", i + 1)) return DialectAstParser::parseAdminDdl(*this);
+        if ((at("ON", i) && at("CLUSTER", i + 1)) || (at("CLONE", i) && at("AS", i + 1)) ||
+            (at("CONSTRAINT", i) && cursor_ + i + 2 < tokens_.size() &&
+             (at("ASSUME", i + 2) || (at("CHECK", i + 2) && at("(", i + 3) && at("SELECT", i + 4)))))
+          return DialectAstParser::parseAdminDdl(*this);
     }
   }
   if (at("INSERT") && at("INTO", 1)) {
     const std::size_t off = at("TABLE", 2) ? 3u : 2u;
     if (at("FUNCTION", off)) return DialectAstParser::parseExtendedInsert(*this);
+    int pDepth = 0;
     for (std::size_t i = off; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
-      if (at("VALUES", i) || at("SELECT", i)) break;
+      if (at("(", i)) ++pDepth;
+      else if (at(")", i) && pDepth > 0) --pDepth;
+      else if (pDepth > 0 && at(".", i)) return DialectAstParser::parseExtendedInsert(*this);
+      else if (pDepth == 0 && (at("VALUES", i) || at("SELECT", i))) break;
       if (at("FORMAT", i)) return DialectAstParser::parseExtendedInsert(*this);
     }
   }
@@ -160,6 +178,7 @@ std::optional<Statement> ClickHouseParser::dialectStatement() {
     if (at("SETTINGS", off) && (at("PROFILE", off + 1) || at("PROFILES", off + 1)))
       return DialectAstParser::parseAdminDdl(*this);
     if (at("PROFILE", off) || at("PROFILES", off) || at("QUOTA", off) ||
+        at("USER", off) || at("ROLE", off) ||
         (at("ROW", off) && at("POLICY", off + 1)))
       return DialectAstParser::parseAdminDdl(*this);
     if (at("DROP") && cursor_ + 3 < tokens_.size() && at("PROFILE", 2))
@@ -188,16 +207,25 @@ std::optional<Statement> ClickHouseParser::dialectStatement() {
   }
   if (at("ALTER") && at("TABLE", 1)) {
     for (std::size_t off = 2; cursor_ + off < tokens_.size() && !at(";", off); ++off) {
+      if (off >= 2 && at("UPDATE", off)) {
+        for (std::size_t k = off + 1; cursor_ + k < tokens_.size() && !at(";", k); ++k)
+          if (at("WHERE", k)) return DialectAstParser::parseAdminDdl(*this);
+      }
       if ((at("ON", off) && at("CLUSTER", off + 1)) ||
           (at("DELETE", off) && at("WHERE", off + 1)) ||
-          (at("UPDATE", off) && off >= 2 && at("WHERE", off + 1)) ||
           (at("MODIFY", off) && (at("COMMENT", off + 1) || at("TTL", off + 1) ||
                                  at("SETTING", off + 1) || at("QUERY", off + 1) ||
+                                 (at("COLUMN", off + 1) && at("IF", off + 2) && at("EXISTS", off + 3)) ||
                                  (at("ORDER", off + 1) && at("BY", off + 2)))) ||
-          ((at("CLEAR", off) || at("MATERIALIZE", off) || at("ADD", off) || at("DROP", off)) &&
-           (at("PROJECTION", off + 1) || at("INDEX", off + 1))) ||
+          (at("COMMENT", off) && at("COLUMN", off + 1)) ||
+          at("SETTINGS", off) ||
+          (((at("CLEAR", off) || at("MATERIALIZE", off) || at("ADD", off) || at("DROP", off)) &&
+            (at("PROJECTION", off + 1) || at("INDEX", off + 1))) ||
+           ((at("CLEAR", off) || at("MATERIALIZE", off)) &&
+            (at("COLUMN", off + 1) || at("STATISTICS", off + 1)))) ||
           (at("RESET", off) && at("SETTING", off + 1)) ||
-          (at("REMOVE", off) && at("TTL", off + 1)))
+          (at("REMOVE", off) && at("TTL", off + 1)) ||
+          at("AFTER", off) || at("FIRST", off) || (at("CODEC", off) && at("(", off + 1)))
         return DialectAstParser::parseAdminDdl(*this);
       if (at("PARTITION", off) && off > 2 &&
           (at("DROP", off - 1) || at("DETACH", off - 1) || at("ATTACH", off - 1) ||
@@ -411,6 +439,17 @@ void ClickHouseParser::queryOutputTail(Statement &query) {
     nameCompletionProbe_->clickHouseSourceSlot = true;
     nameCompletionProbe_->keywords = {"FORMAT"};
   }
+  auto eatIntoOutfile = [&]() {
+    if (!(at("INTO") && at("OUTFILE", 1))) return;
+    take(); take();
+    if (current().kind == TokenKind::String) take();
+    (void)(eat("TRUNCATE") || eat("APPEND"));
+    if (eat("COMPRESSION")) {
+      if (current().kind == TokenKind::String) take();
+      if (eat("LEVEL") && current().kind == TokenKind::Number) take();
+    }
+  };
+  eatIntoOutfile();
   if (!eat("FORMAT")) return;
   auto output = std::make_shared<ClickHouseOutput>();
   output->origin.begin = previous().range.begin;
@@ -424,6 +463,7 @@ void ClickHouseParser::queryOutputTail(Statement &query) {
     nameCompletionProbe_->keywords = {"SETTINGS"};
   }
   if (at("SETTINGS")) output->settings = settingsClause(false);
+  eatIntoOutfile();
   output->origin.end = previous().range.end;
   query.clickHouseOutput = std::move(output);
 }
@@ -471,6 +511,7 @@ ExprId ClickHouseParser::collectionExpression(ExprKind kind) {
         fail("tupleElement accepts two or three arguments");
       arguments.push_back(expression());
       requireScalar(arguments.back());
+      if (kind == ExprKind::Row && eat("AS")) (void)namePart(true);
     } while (eat(","));
   }
   if (kind == ExprKind::ClickHouseMap && arguments.size() % 2 != 0)
@@ -974,7 +1015,11 @@ bool ClickHouseParser::dialectJoinCondition(Relation &relation) {
   }
   if (at("ON")) return false; // Let the shared parser bind the predicate.
   if (!at("USING")) {
-    if (relation.clickHouseJoin) fail("expected ON or USING for ClickHouse join");
+    if (relation.clickHouseJoin) {
+      if (atSelectClauseBoundary() || atJoinBoundary() || at(";") || at(")") || current().kind == TokenKind::End)
+        return true;
+      fail("expected ON or USING for ClickHouse join");
+    }
     return false;
   }
   if (at("(", 1)) return false;
@@ -997,7 +1042,9 @@ bool ClickHouseParser::dialectRowSourceAhead() const {
          name == "GENERATERANDOM" || name == "FORMAT" || name == "INPUT" || name == "NULL" ||
          name == "VIEW" || name == "MYSQL" || name == "POSTGRESQL" || name == "SQLITE" ||
          name == "ODBC" || name == "JDBC" || name == "DICTIONARY" || name == "EXECUTABLE" ||
-         name == "LOOP";
+         name == "LOOP" || name == "GENERATE_SERIES" || name == "GENERATESERIES" ||
+         name == "ICEBERG" || name == "DELTALAKE" || name == "HUDI" || name == "GCS" ||
+         name == "AZUREBLOBSTORAGE";
 }
 
 TableSource ClickHouseParser::dialectRowSource() {
@@ -1014,6 +1061,12 @@ TableSource ClickHouseParser::dialectRowSource() {
       }
     }
     source.alias = alias(true);
+    if (source.alias && eat("(")) {
+      do {
+        source.columnAliases.push_back(namePart(true));
+      } while (eat(","));
+      expect(")");
+    }
     source.range.end = previous().range.end;
     return source;
   }
@@ -1047,8 +1100,26 @@ bool ClickHouseParser::contextualIdentifier(std::string_view word) const {
          u == "DATABASE" || u == "DEFAULT";
 }
 
-bool ClickHouseParser::customTableElement(DdlSyntax &) {
-  if (!at("PROJECTION") && !(at("INDEX") && cursor_ + 3 < tokens_.size())) return false;
+bool ClickHouseParser::customTableElement(DdlSyntax &d) {
+  if (!at("PROJECTION") && !(at("INDEX") && cursor_ + 3 < tokens_.size())) {
+    const bool isWord = current().kind == TokenKind::Word || current().kind == TokenKind::Identifier;
+    if (isWord && (at("DEFAULT", 1) || at("MATERIALIZED", 1) || at("ALIAS", 1) || at("EPHEMERAL", 1))) {
+      const auto u = asciiUpper(current().value);
+      if (u != "CONSTRAINT" && u != "PRIMARY" && u != "UNIQUE" && u != "INDEX" &&
+          u != "PROJECTION" && u != "FOREIGN" && u != "CHECK") {
+        BasicColumnSpec<NamePart, QualifiedName> col;
+        col.name = namePart(true);
+        col.origin.begin = col.name.range.begin;
+        if (eat("DEFAULT")) col.defaultValue = expression();
+        else (void)customColumnOption(col);
+        while (customColumnOption(col)) {}
+        col.origin.end = previous().range.end;
+        d.definitions.push_back(std::move(col));
+        return true;
+      }
+    }
+    return false;
+  }
   if (eat("PROJECTION")) {
     if (current().kind != TokenKind::End && !at("(")) take();
     if (eat("(")) {
@@ -1059,6 +1130,14 @@ bool ClickHouseParser::customTableElement(DdlSyntax &) {
         take();
       }
       expect(")");
+    } else if (eat("INDEX")) {
+      int depth = 0;
+      while (current().kind != TokenKind::End) {
+        if (at("(")) ++depth;
+        else if (at(")")) { if (depth == 0) break; --depth; }
+        else if (depth == 0 && (at(",") || (at("WITH") && at("SETTINGS", 1)))) break;
+        take();
+      }
     }
     if (at("WITH") && at("SETTINGS", 1)) {
       take(); take();

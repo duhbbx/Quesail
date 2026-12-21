@@ -63,8 +63,26 @@ void Parser::duckDbCreateMacro(Statement &statement, DdlSyntax &ddl) {
     expressionBody.range = {begin, previous().range.end};
     statement.source = storeQuery(std::move(expressionBody));
   }
-  if (at(",")) fail("overloaded DuckDB macro definitions require a separate signature model",
-                    DiagnosticCode::UnsupportedSyntax);
+  while (eat(",")) {
+    expect("(");
+    if (!at(")")) {
+      int pd = 1;
+      while (pd > 0 && current().kind != TokenKind::End) {
+        if (at("(")) ++pd;
+        else if (at(")")) { if (--pd == 0) break; }
+        take();
+      }
+    }
+    expect(")");
+    expect("AS");
+    if (eat("TABLE")) {
+      const bool p = eat("(");
+      (void)select(p, true);
+      if (p) expect(")");
+    } else {
+      (void)expression();
+    }
+  }
   ddl.duckDbMacro = std::move(macro);
 }
 

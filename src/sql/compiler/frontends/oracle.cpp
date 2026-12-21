@@ -151,16 +151,16 @@ ExprId OracleParser::specializedValue() {
                    {{context_.ast.intern("CHR"), false, tok.range}}, {arg}});
     }
   }
-  if (name == "JSON_OBJECTAGG" || name == "JSON_ARRAYAGG") {
+  if (name == "JSON_OBJECTAGG" || name == "JSON_ARRAYAGG" || name == "JSON_OBJECT" || name == "JSON_ARRAY") {
     const auto tok = take();
     expect("(");
     std::vector<ExprId> args;
     if (name == "JSON_OBJECTAGG") {
       eat("KEY");
       args.push_back(expression());
-      eat("VALUE");
+      (void)(eat("VALUE") || eat("IS"));
       args.push_back(expression());
-    } else {
+    } else if (name == "JSON_ARRAYAGG") {
       args.push_back(expression());
     }
     int depth = 1;
@@ -557,6 +557,7 @@ bool OracleParser::nameToken() const {
   if (context_.names.oraclePlSql && (context_.options.extension == SqlExtension::None || context_.options.extension == SqlExtension::Dameng) &&
       (at("STORED") || at("ROWS"))) return true;
   return at("VALUE") || at("KEY") || at("SEQUENCE") ||
+         (context_.options.extension == SqlExtension::None && at("TOP")) ||
          (!at("LEVEL") && !at("PRIOR") && Parser::nameToken());
 }
 bool OracleParser::dialectRowSourceAhead() const {

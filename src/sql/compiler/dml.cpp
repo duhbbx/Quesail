@@ -17,7 +17,7 @@ bool sqlServerImplicitStatementStart(const Token &token) {
 void Parser::endStatement(bool nested) {
   if (at("=>")) fail("named argument association is available only inside a routine call");
   if (!nested && syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlServer && current().kind == TokenKind::Word) {
-    if (sqlServerImplicitStatementStart(current())) return;
+    if (sqlServerImplicitStatementStart(current()) || at("GO")) return;
     if (at("WITH")) fail("a SQL Server CTE must begin the batch or follow a semicolon");
   }
   if (current().kind != TokenKind::End && !at(";") && !(nested && at(")")))
@@ -84,7 +84,7 @@ std::vector<CommonTableExpression> Parser::withClause(bool &recursive, std::size
       cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression,
                                {subBegin, previous().range.end});
     }
-    postgresCteTraversal(cte);
+    postgresCteTraversal(cte); if (syn.isMariaDb && recursive && eat("CYCLE")) { do { (void)namePart(); } while (eat(",")); expect("RESTRICT"); }
     cte.range.end = previous().range.end;
     if (cstRecorder_ && cte.range.end > cte.range.begin) {
       cstRecorder_->recordSpan(cst::SyntaxKind::CteDefinition, cte.range);
@@ -643,7 +643,7 @@ void Parser::projections(std::vector<Projection> &out, bool selectList, bool nes
       syncToClauseBoundary(/*stopAtComma=*/true, /*stopAtCloseParen=*/nested);
       if (!at(",")) break;
     }
-  } while (eat(","));
+  } while (eat(",") && !(selectList && dialectParserTraits(DialectProfile{context_.dialect, context_.options.extension}).supportsTrailingComma && (at("FROM") || at("WHERE") || at("GROUP") || at("HAVING") || at("WINDOW") || at("QUALIFY") || at("ORDER") || at("LIMIT") || at("UNION") || at("INTERSECT") || at("EXCEPT") || at(";") || at(")") || current().kind == TokenKind::End)));
 }
 bool Parser::oracleBulkSelectAhead() const {
   return (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isNativeOracle || context_.options.extension == SqlExtension::Dameng) &&
@@ -995,12 +995,12 @@ void Parser::orderBy(Statement &s) {
       syncToClauseBoundary(/*stopAtComma=*/false, /*stopAtCloseParen=*/false);
       return;
     }
-    if ((context_.options.extension == SqlExtension::FabricWarehouse || context_.options.extension == SqlExtension::DuckDb || context_.options.extension == SqlExtension::ClickHouse || dialectParserTraits(context_.dialect).hasSparkSqlSignedLiterals) && s.kind == StatementKind::Select) {
-      if (completionNameAhead()) nameCompletionProbe_->keywords.push_back("ALL");
+    if ((context_.options.extension == SqlExtension::FabricWarehouse || context_.options.extension == SqlExtension::DuckDb || context_.options.extension == SqlExtension::ClickHouse || dialectParserTraits(context_.dialect).hasSparkSqlSignedLiterals || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlServer) && s.kind == StatementKind::Select) {
+      if (!syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlServer && completionNameAhead()) nameCompletionProbe_->keywords.push_back("ALL");
       if (eat("ALL")) {
         auto &all = s.fabricWarehouseOrderAll.emplace();
-        if (eat("ASC")) all.descending = false;
-        else if (eat("DESC")) all.descending = true;
+        if (eat("ASC")) all.descending = false; else if (eat("DESC")) all.descending = true;
+        if (eat("NULLS")) { if (!eat("FIRST")) expect("LAST"); }
         all.origin = {begin, previous().range.end};
         if (at(",")) fail("Fabric Warehouse ORDER BY ALL cannot include explicit sort keys");
         return;
@@ -1447,7 +1447,7 @@ Statement Parser::insert(InsertVerb verb) {
     if (!g.mysql || !eat(")")) {
       do {
         if (s.target->informixLocation) noteTableColumn(*s.target);
-        s.columns.push_back(namePart());
+        s.columns.push_back(namePart()); if ((syn.isOracle || g.mysql) && eat(".")) s.columns.back() = namePart(); if (lexerDialectTraits(context_.dialect).isSparkSql && current().kind == TokenKind::Parameter && current().value == "?") take(); while (context_.options.extension == SqlExtension::OpenGauss && (at("[") || at("."))) { if (eat(".")) (void)namePart(true); else { expect("["); (void)expression(); if (eat(",")) (void)expression(); expect("]"); } }
       } while (eat(","));
       expect(")");
     }

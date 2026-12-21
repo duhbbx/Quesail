@@ -1072,9 +1072,14 @@ ExprId PostgreSQLParser::postfix(ExprId base) {
       const bool lower=!at(":");
       if (lower) access.operands.push_back(expression());
       auto axis=SubscriptKind::Index;
-      if (eat(":")) {
-        const bool upper=!at("]");
+      if (context_.options.extension == SqlExtension::OpenGauss && eat(",")) {
+        access.operands.push_back(expression());
+        axis=SubscriptKind::Range;
+      } else if (eat(":")) {
+        bool upper=!at("]") && !at(":");
+        if (context_.options.extension == SqlExtension::DuckDb && at("-") && (at("]", 1) || at(":", 1))) { take(); upper = false; }
         if (upper) access.operands.push_back(expression());
+        if (context_.options.extension == SqlExtension::DuckDb && eat(":") && !at("]")) (void)expression();
         axis=lower?(upper?SubscriptKind::Range:SubscriptKind::Lower):
                    (upper?SubscriptKind::Upper:SubscriptKind::Full);
       }
@@ -1180,7 +1185,16 @@ void PostgreSQLParser::pagination(SelectStatement &s) {
     if (!eat("LIMIT")) return false;
     if (nameCompletionProbe_) note(true, {"ALL", "NULL"});
     if (!eat("ALL")) {
-      s.limit.count = paginationValue();
+      if (context_.options.extension == SqlExtension::DuckDb && current().kind == TokenKind::Number &&
+          at("%", 1) && (cursor_ + 2 >= tokens_.size() || tokens_[cursor_ + 2].kind == TokenKind::End ||
+                         at(";", 2) || at(")", 2) || at("OFFSET", 2) ||
+                         at("UNION", 2) || at("INTERSECT", 2) || at("EXCEPT", 2) || at("ORDER", 2))) {
+        s.limit.count = primary();
+        take();
+      } else {
+        s.limit.count = paginationValue();
+      }
+      if (context_.options.extension == SqlExtension::DuckDb) (void)(eat("%") || eat("PERCENT"));
       if (context_.options.extension == SqlExtension::OpenGauss && eat(",")) {
         s.limit.offset = s.limit.count;
         s.limit.count = paginationValue();
@@ -1436,7 +1450,7 @@ PostgresVectorLiteral postgresVectorLiteral(Compilation &c, const std::string &v
 }
 
 std::pair<std::string, int> PostgreSQLParser::binaryOperator() const {
-  if (context_.options.extension == SqlExtension::OpenGauss && (at("<&>") || at("<<") || at(">>"))) return {current().value, 70};
+  if (context_.options.extension == SqlExtension::OpenGauss && (at("<&>") || at("<<") || at(">>") || at("~="))) return {current().value, 70};
   if (current().kind == TokenKind::Symbol &&
       postgresDistanceOperator(context_.model.sourceProfile(), current().value) != PostgresDistance::None)
     return {current().value, 70};

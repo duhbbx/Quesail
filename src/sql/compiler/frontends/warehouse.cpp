@@ -53,7 +53,7 @@ std::optional<Statement> SparkSqlParser::dialectStatement() {
   if (at("LOAD") && at("DATA", 1)) return DialectAstParser::parseDataTransfer(*this);
   if (at("REFRESH") || at("LOCK") || at("UNLOCK") || (at("REPAIR") && at("TABLE", 1))) return DialectAstParser::parseMaintenance(*this);
   if (at("EXECUTE") && at("IMMEDIATE", 1)) return DialectAstParser::parseDynamicExec(*this);
-  if (at("SET") || at("RESET")) return DialectAstParser::parseSession(*this);
+  if (at("SET") || at("RESET") || at("USE")) return DialectAstParser::parseSession(*this);
   if (at("DECLARE") && (at("VARIABLE", 1) || (at("OR", 1) && at("REPLACE", 2) && at("VARIABLE", 3))))
     return DialectAstParser::parseSession(*this);
   if (at("ANALYZE")) return DialectAstParser::parseMaintenance(*this);
@@ -65,7 +65,9 @@ std::optional<Statement> SparkSqlParser::dialectStatement() {
       std::size_t off = 2;
       if (at("TABLE", off)) ++off;
       while (cursor_ + off < tokens_.size()) {
-        if (at("PARTITION", off) || at("FROM", off))
+        if (at("PARTITION", off) || at("FROM", off) ||
+            (at("REPLACE", off) && at("WHERE", off + 1)) ||
+            (at("BY", off) && at("NAME", off + 1)))
           return DialectAstParser::parseExtendedInsert(*this);
         if (at(";", off) || at("VALUES", off) || at("SELECT", off) || at("WITH", off) || at("(", off)) break;
         ++off;
@@ -80,7 +82,8 @@ std::optional<Statement> SparkSqlParser::dialectStatement() {
        (at("RESOURCE", 1) && at("PLAN", 2))))
     return DialectAstParser::parseAdminDdl(*this);
   if ((at("CREATE") || at("ALTER") || at("DROP")) &&
-      (at("CONNECTOR", 1) || (at("SCHEDULED", 1) && at("QUERY", 2))))
+      (at("CONNECTOR", 1) || (at("SCHEDULED", 1) && at("QUERY", 2)) ||
+       (at("USER", 1) && at("MAPPING", 2))))
     return DialectAstParser::parseAdminDdl(*this);
   if ((at("CREATE") || at("DROP")) && at("ROLE", 1)) return DialectAstParser::parseAdminDdl(*this);
   if (at("ALTER") && (at("SCHEMA", 1) || at("DATABASE", 1) || at("INDEX", 1)))
@@ -89,6 +92,9 @@ std::optional<Statement> SparkSqlParser::dialectStatement() {
     for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
       if ((at("SKEWED", i) && at("BY", i + 1)) ||
           ((at("ENABLE", i) || at("DISABLE", i)) && (at("OFFLINE", i + 1) || at("NO_DROP", i + 1))) ||
+          (at("ADD", i) && (at("COLUMN", i + 1) || at("COLUMNS", i + 1)) &&
+           cursor_ + i + 3 < tokens_.size() && (at(".", i + 3) || at("COMMENT", i + 2))) ||
+          (at("PARTITION", i) && at("(", i + 1)) ||
           at("ARCHIVE", i) || at("UNARCHIVE", i) || at("COMPACT", i) ||
           at("CONCATENATE", i) || at("TOUCH", i))
         return DialectAstParser::parseAdminDdl(*this);
@@ -120,6 +126,16 @@ std::optional<Statement> SparkSqlParser::dialectStatement() {
       return DialectAstParser::parseAdminDdl(*this);
     const std::size_t sOff = (at("REMOTE", 1) || at("EXTERNAL", 1)) ? 2 : 1;
     if (at("SCHEMA", sOff) || at("DATABASE", sOff)) return DialectAstParser::parseAdminDdl(*this);
+    std::size_t tOff = off;
+    while (at("TEMPORARY", tOff) || at("TEMP", tOff) || at("EXTERNAL", tOff)) ++tOff;
+    if (at("TABLE", tOff)) {
+      for (std::size_t i = tOff + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+        if ((at("SKEWED", i) && at("BY", i + 1)) ||
+            (at("NULL", i) && at("DEFINED", i + 1) && at("AS", i + 2)) ||
+            (at("AS", i) && at("VALUES", i + 1)))
+          return DialectAstParser::parseAdminDdl(*this);
+      }
+    }
     if (at("VIEW", off)) {
       for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i) && !at("AS", i); ++i)
         if (at("TBLPROPERTIES", i) || at("COMMENT", i) ||
@@ -131,21 +147,41 @@ std::optional<Statement> SparkSqlParser::dialectStatement() {
 }
 
 ExprId SparkSqlParser::postfix(ExprId base) {
-  if (context_.options.extension != SqlExtension::Hive) {
-    while (current().kind == TokenKind::Parameter && current().value == "?") {
+  for (;;) {
+    const auto begin = context_.ast.expression(base).range.begin;
+    if (context_.options.extension != SqlExtension::Hive &&
+        current().kind == TokenKind::Parameter && current().value == "?") {
       take();
-      const auto begin = context_.ast.expression(base).range.begin;
       if (eat(".")) {
+        auto field = namePart(true);
+        if (asciiUpper(context_.ast.identifier(field.identifier)) == "IDENTIFIER" && eat("(")) {
+          int depth = 1;
+          while (depth > 0 && current().kind != TokenKind::End) {
+            if (at("(")) ++depth;
+            else if (at(")")) { if (--depth == 0) break; }
+            take();
+          }
+          expect(")");
+        }
+        base = node({ExprKind::Name, {begin, previous().range.end}, {}, {field}, {base}});
+      }
+    } else if (eat("[")) {
+      const auto idx = expression();
+      requireScalar(idx);
+      expect("]");
+      base = node({ExprKind::Subscript, {begin, previous().range.end}, "[]", {}, {base, idx}});
+      while (eat(".")) {
         auto field = namePart(true);
         base = node({ExprKind::Name, {begin, field.range.end}, {}, {field}, {base}});
       }
+    } else {
+      return base;
     }
   }
-  return base;
 }
 
 ExprId SparkSqlParser::specializedValue() {
-  if (context_.options.extension != SqlExtension::Hive && clickHouseLambdaAhead()) {
+  if (clickHouseLambdaAhead()) {
     return lambdaExpression();
   }
   if (context_.options.extension != SqlExtension::Hive && at("!")) {
@@ -201,6 +237,36 @@ ExprId SparkSqlParser::specializedValue() {
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
                  {{context_.ast.intern("JSON_OBJECT"), false, tok.range}}, std::move(args)});
   }
+  if ((at("JSON_ARRAY") || at("JSON_OBJECT")) && at("(", 1)) {
+    const auto tok = take();
+    const auto fnName = asciiUpper(tok.value);
+    expect("(");
+    std::vector<ExprId> args;
+    while (!at(")") && current().kind != TokenKind::End) {
+      if (eat("KEY")) { args.push_back(expression()); (void)(eat("VALUE") || eat(":")); }
+      else if (eat("FORMAT")) { eat("JSON"); continue; }
+      else if (eat("RETURNING")) { (void)typeSpec(); continue; }
+      else if ((eat("NULL") || eat("ABSENT")) && eat("ON")) { eat("NULL"); continue; }
+      else if (eat("STRICT") || eat("WITH") || eat("WITHOUT")) { (void)(eat("UNIQUE") || eat("KEYS")); continue; }
+      if (!at(")") && !at(",")) {
+        args.push_back(expression());
+        if (eat("FORMAT")) eat("JSON");
+        if (fnName == "JSON_OBJECT" && (eat(":") || eat("VALUE") || eat("IS"))) args.push_back(expression());
+        if ((eat("NULL") || eat("ABSENT")) && eat("ON")) eat("NULL");
+      }
+      if (!eat(",")) continue;
+    }
+    expect(")");
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern(fnName), false, tok.range}}, std::move(args)});
+  }
+  if (context_.options.extension != SqlExtension::Hive && at("DEFAULT") && at(".", 1)) {
+    const auto tok = take();
+    expect(".");
+    auto field = namePart(true);
+    return node({ExprKind::Name, {tok.range.begin, field.range.end}, {},
+                 {{context_.ast.intern("default"), false, tok.range}, std::move(field)}, {}});
+  }
   if ((at("JSON_QUERY") || at("JSON_VALUE") || at("JSON_EXISTS")) && at("(", 1)) {
     const auto tok = take();
     const auto fnName = asciiUpper(tok.value);
@@ -242,6 +308,31 @@ ExprId SparkSqlParser::specializedValue() {
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
                  {{context_.ast.intern(fnName), false, tok.range}}, std::move(args)});
   }
+  if (at("TRANSFORM") && at("(", 1)) {
+    const auto tok = take();
+    expect("(");
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) { if (--depth == 0) break; }
+      take();
+    }
+    expect(")");
+    if (eat("USING") && current().kind == TokenKind::String) take();
+    if (at("AS") && at("(", 1)) {
+      take();
+      expect("(");
+      int ad = 1;
+      while (ad > 0 && current().kind != TokenKind::End) {
+        if (at("(")) ++ad;
+        else if (at(")")) { if (--ad == 0) break; }
+        take();
+      }
+      expect(")");
+    }
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern("TRANSFORM"), false, tok.range}}, {}});
+  }
   if (at("POSITION") && at("(", 1)) {
     const auto begin = take().range.begin;
     auto name = QualifiedName{{context_.ast.intern("POSITION"), false, {begin, previous().range.end}}};
@@ -269,7 +360,9 @@ bool SparkSqlParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
       w == "WRITE" || w == "PARTITION" ||
       ((w == "ADD" || w == "DROP" || w == "RENAME") &&
        (at("PARTITION", 1) || at("BRANCH", 1) || at("TAG", 1) || at("IF", 1) ||
-        (w == "ADD" && at("COLUMNS", 1))));
+        (w == "ADD" && at("COLUMNS", 1)) ||
+        (w == "DROP" && at("COLUMN", 1) && at(".", 3)) ||
+        (w == "RENAME" && at("TO", 1) && at(".", 3))));
   if (!handled) return false;
   DialectAstParser::parseAlterDialectDdl(*this, s, d);
   return true;
@@ -399,6 +492,7 @@ bool SparkSqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type
   } else if (name == "UNIONTYPE") {
     complex->kind = StructuredTypeKind::Row;
     do {
+      complex->names.push_back({NamePart{context_.ast.intern("u" + std::to_string(complex->names.size())), false, type.origin}});
       complex->fields.push_back(typeSpec());
     } while (eat(","));
   } else {

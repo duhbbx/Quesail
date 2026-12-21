@@ -106,7 +106,7 @@ void Parser::columnList(std::vector<NamePart> &columns, bool declareAliases) {
   expect("(");
   do {
     syntaxNode();
-    columns.push_back(declareAliases ? declaredAlias() : namePart());
+    columns.push_back(declareAliases ? declaredAlias() : namePart()); if (!declareAliases && ddlGrammar().mysql) { if (at("(") && cursor_ + 2 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::Number && at(")", 2)) { take(); take(); take(); } (void)(eat("ASC") || eat("DESC")); }
   } while (eat(","));
   expect(")");
 }
@@ -275,8 +275,8 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
   }
   if (mysqlChoices && (at("UNSIGNED") || at("ZEROFILL")))
     fail("MySQL ENUM and SET do not accept numeric type modifiers");
-  for (auto word : {"UNSIGNED", "ZEROFILL"})
-    if (eat(word)) {
+  for (auto word : {"UNSIGNED", "ZEROFILL", "SIGNED"})
+    if ((std::string_view(word) != "SIGNED" || ddlGrammar().mysql) && eat(word)) {
       if (!ddlGrammar().mysql && !(syn.isCnosDb && std::string_view(word) == "UNSIGNED") &&
           !allowsNumericTypeModifier(type, word))
         fail("numeric type modifier is unavailable in this dialect");
@@ -390,8 +390,8 @@ Parser::constraintSpec(std::optional<NamePart> column) {
   const bool nativePostgres = ddlGrammar().postgres && usesCoreSqlGrammar(context_.options.extension);
   constraint.origin.begin = current().range.begin;
   if (eat("CONSTRAINT")) {
-    const bool unnamedUnique = !column && syn.isNativeMySql && at("UNIQUE");
-    if (!unnamedUnique && !(ddlGrammar().tidb && (at("PRIMARY") || at("UNIQUE") || at("FOREIGN") || at("CHECK"))))
+    const bool unnamedMySql = syn.isMySqlOrMariaDb && (at("PRIMARY") || at("UNIQUE") || at("FOREIGN") || at("CHECK"));
+    if (!unnamedMySql && !(ddlGrammar().tidb && (at("PRIMARY") || at("UNIQUE") || at("FOREIGN") || at("CHECK"))))
       constraint.name = namePart();
     if (column && ddlGrammar().tidb && !at("CHECK"))
       fail("TiDB inline CONSTRAINT names apply only to CHECK constraints");
@@ -466,7 +466,7 @@ Parser::constraintSpec(std::optional<NamePart> column) {
     } else if (nativePostgres) {
       const bool foreign = constraint.kind == ConstraintKind::ForeignKey;
       postgresKeyColumns(constraint.columns, foreign ? postgres.period : postgres.withoutOverlaps, foreign);
-    } else { if (ddlGrammar().mysql && constraint.kind == ConstraintKind::PrimaryKey && !at("(") && (nameToken() || current().kind == TokenKind::Identifier)) take(); columnList(constraint.columns); }
+    } else { if (ddlGrammar().mysql && (constraint.kind == ConstraintKind::PrimaryKey || constraint.kind == ConstraintKind::ForeignKey || constraint.kind == ConstraintKind::Unique) && !at("(") && (nameToken() || current().kind == TokenKind::Identifier || current().kind == TokenKind::String)) take(); if (ddlGrammar().mysql && at("USING") && (at("BTREE", 1) || at("HASH", 1))) { take(); take(); } columnList(constraint.columns); }
   }
   if (hash) {
     constraint.sqlServerHashBuckets = sqlServerHashBuckets();
@@ -551,7 +551,7 @@ Parser::constraintSpec(std::optional<NamePart> column) {
       expect("ENFORCED");
     }
   }
-  if (!OracleCorpusExtensions::constraintTail(*this, constraint)) customConstraintTail(constraint);
+  if (!OracleCorpusExtensions::constraintTail(*this, constraint)) { if (!column && syn.isMySqlOrMariaDb && (constraint.kind == ConstraintKind::PrimaryKey || constraint.kind == ConstraintKind::Unique)) { BasicTableIndex<NamePart> opts; mysqlKeyOptions(opts); } customConstraintTail(constraint); }
   constraint.origin.end = previous().range.end;
   return constraint;
 }
@@ -1094,14 +1094,14 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       context_.ast.identifier(d.name.back().identifier).find('#')==0)
     fail("SQL Server views cannot have temporary names");
   if (createDialectDdl(s, d)) return;
-  if (d.ifNotExists && ((d.object == ObjectKind::View && !g.sqlite && !g.oracle) ||
+  if (d.ifNotExists && ((d.object == ObjectKind::View && !g.sqlite && !g.oracle && !lexerDialectTraits(context_.dialect).isSparkSql) ||
                         (d.object == ObjectKind::Index && g.mysql && !isDorisGrammar(context_.options.extension) &&
                          !syn.isMariaDb) ||
                         (d.object == ObjectKind::Database && g.postgres)))
     fail("IF NOT EXISTS is unavailable for this object in this dialect");
   if (d.orReplace && !allowsCreateOrReplace(d.object) && !(dameng && d.object == ObjectKind::Index) &&
       (d.object != ObjectKind::View || (!g.mysql && !g.oracle && !g.postgres)) &&
-      !(syn.isMariaDb && d.object == ObjectKind::Sequence) && !(context_.options.extension == SqlExtension::DuckDb && d.object == ObjectKind::Table))
+      !(syn.isMariaDb && d.object == ObjectKind::Sequence) && !((context_.options.extension == SqlExtension::DuckDb || context_.options.extension == SqlExtension::ClickHouse) && d.object == ObjectKind::Table))
     fail("OR REPLACE is unsupported for this DDL object");
   if (d.unique && d.object != ObjectKind::Index)
     fail("UNIQUE prefix requires INDEX");

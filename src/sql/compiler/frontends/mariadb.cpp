@@ -8,33 +8,58 @@ MariaDBParser::MariaDBParser(Compilation &c) : MySQLParser(c) {
   hooks_.ddl.sequenceOptions = +[](Parser &p, DdlSyntax & a0, bool a1) { static_cast<MariaDBParser &>(p).sequenceOptions(a0, a1); };
   hooks_.expr.precedence = +[](const Parser &p, std::string_view a0) -> int { return static_cast<const MariaDBParser &>(p).precedence(a0); };
   hooks_.ddl.allowsCreateOrReplace = +[](const Parser &, ObjectKind kind) -> bool {
-    return kind == ObjectKind::Table || kind == ObjectKind::View || kind == ObjectKind::Sequence;
+    return kind == ObjectKind::Table || kind == ObjectKind::View || kind == ObjectKind::Sequence ||
+           kind == ObjectKind::Database || kind == ObjectKind::Schema || kind == ObjectKind::Index;
   };
 }
 std::optional<Statement> MariaDBParser::dialectStatement() {
   const bool mariadbExplainExt =
       (at("EXPLAIN") || at("DESCRIBE") || at("DESC")) && (at("EXTENDED", 1) || at("PARTITIONS", 1));
   const bool mariadbUserRole =
-      (at("CREATE") || at("ALTER") || at("DROP")) &&
-      (at("USER", 1) || at("ROLE", 1) || at("SERVER", 1) || at("EVENT", 1) ||
-       (at("LOGFILE", 1) && at("GROUP", 2)) ||
-       (at("CREATE") && at("OR", 1) && at("REPLACE", 2) && (at("USER", 3) || at("ROLE", 3) || at("SERVER", 3) || at("EVENT", 3))));
+      (at("ALTER") && (at("DATABASE", 1) || at("SCHEMA", 1))) ||
+      ((at("CREATE") || at("ALTER") || at("DROP")) &&
+       (at("USER", 1) || at("ROLE", 1) || at("SERVER", 1) || at("EVENT", 1) ||
+        (at("LOGFILE", 1) && at("GROUP", 2)) ||
+        (at("CREATE") && at("OR", 1) && at("REPLACE", 2) && (at("USER", 3) || at("ROLE", 3) || at("SERVER", 3) || at("EVENT", 3)))));
   if (at("ALTER") && at("IGNORE", 1) && at("TABLE", 2))
     return DialectAstParser::parseAdminDdl(*this);
+  if (at("CREATE")) {
+    std::size_t off = (at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
+    if (at("TEMPORARY", off)) ++off;
+    if (at("TABLE", off)) {
+      int pDepth = 0;
+      bool sawCols = false;
+      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+        if (at("(", i)) { ++pDepth; sawCols = true; }
+        else if (at(")", i) && pDepth > 0) --pDepth;
+        else if (sawCols && pDepth == 0 && (at("TRANSACTIONAL", i) || at("PAGE_CHECKSUM", i) ||
+                 (at("WITH", i) && at("SYSTEM", i + 1) && at("VERSIONING", i + 2))))
+          return DialectAstParser::parseAdminDdl(*this);
+      }
+    }
+  }
   if (at("ALTER") && at("TABLE", 1)) {
     std::size_t tOff = 2;
     while (cursor_ + tOff + 1 < tokens_.size() && at(".", tOff + 1)) tOff += 2;
     ++tOff;
     if (cursor_ + tOff < tokens_.size()) {
       const auto w = asciiUpper(tokens_[cursor_ + tOff].value);
-      if (w == "ENGINE" || w == "AUTO_INCREMENT" || w == "ROW_FORMAT" ||
+      if (w == ";" || w.empty() || w == "ENGINE" || w == "AUTO_INCREMENT" || w == "ROW_FORMAT" ||
           w == "CHARSET" || w == "COLLATE" || (w == "CHARACTER" && at("SET", tOff + 1)) ||
           (w == "DEFAULT" && (at("CHARACTER", tOff + 1) || at("CHARSET", tOff + 1) || at("COLLATE", tOff + 1))))
         return DialectAstParser::parseAdminDdl(*this);
     }
+    if (cursor_ + tOff >= tokens_.size() || tokens_[cursor_ + tOff].kind == TokenKind::End || at(";", tOff))
+      return DialectAstParser::parseAdminDdl(*this);
+    for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (at("RENAME", i) && at("TO", i + 1)) {
+        for (std::size_t j = i + 2; cursor_ + j < tokens_.size() && !at(";", j); ++j)
+          if (at(",", j)) return DialectAstParser::parseAdminDdl(*this);
+      }
+    }
     for (std::size_t i = 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
       if ((at("PARTITION", i) && at("BY", i + 1)) ||
-          ((at("REBUILD", i) || at("OPTIMIZE", i) || at("CHECK", i) || at("REPAIR", i) ||
+          ((at("ADD", i) || at("DROP", i) || at("REBUILD", i) || at("OPTIMIZE", i) || at("CHECK", i) || at("REPAIR", i) ||
             at("ANALYZE", i) || at("COALESCE", i) || at("REORGANIZE", i) || at("REMOVE", i) ||
             at("EXCHANGE", i) || at("DISCARD", i) || at("IMPORT", i) || at("TRUNCATE", i)) &&
            (at("PARTITION", i + 1) || at("PARTITIONS", i + 1) || at("PARTITIONING", i + 1))))
@@ -91,7 +116,8 @@ void MariaDBParser::sequenceOptions(DdlSyntax &ddl, bool alter) {
     if (type.name.size() != 1 || type.name.front().quoted || !type.arguments.empty() ||
         (base != "TINYINT" && base != "SMALLINT" && base != "MEDIUMINT" && base != "INT" &&
          base != "INTEGER" && base != "BIGINT") ||
-         (!type.modifiers.empty() && type.modifiers != std::vector<std::string>{"UNSIGNED"}))
+         (!type.modifiers.empty() && type.modifiers != std::vector<std::string>{"UNSIGNED"} &&
+          type.modifiers != std::vector<std::string>{"SIGNED"}))
       fail("a MariaDB sequence requires an unqualified integer type without a display width");
     if (type.modifiers.empty() && eat("SIGNED")) {
       type.modifiers.push_back("SIGNED");

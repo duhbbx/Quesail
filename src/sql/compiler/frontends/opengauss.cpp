@@ -22,7 +22,8 @@ std::optional<Statement> OpenGaussParser::dialectStatement() {
     }
   }
   if (at("ANALYZE") || at("ANALYSE")) return DialectAstParser::parseMaintenance(*this);
-  if (at("SET") && at("CURRENT_SCHEMA", 1)) return DialectAstParser::parseSession(*this);
+  if ((at("SET") && at("CURRENT_SCHEMA", 1)) || (at("PREPARE") && at("TRANSACTION", 1)))
+    return DialectAstParser::parseSession(*this);
   if (at("ALTER") && at("TRIGGER", 1)) return DialectAstParser::parseAdminDdl(*this);
   if ((at("CREATE") || at("ALTER") || at("DROP")) &&
       (at("ROLE", 1) ||
@@ -45,11 +46,23 @@ std::optional<Statement> OpenGaussParser::dialectStatement() {
       std::size_t tOff = off;
       while (at("TEMP", tOff) || at("TEMPORARY", tOff) || at("LOCAL", tOff) || at("GLOBAL", tOff) || at("UNLOGGED", tOff)) ++tOff;
       if (at("TABLE", tOff)) {
-        for (std::size_t i = tOff + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
-          if (at("SUBPARTITION", i)) return DialectAstParser::parseAdminDdl(*this);
+        for (std::size_t i = tOff + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+          if (at("SUBPARTITION", i) ||
+              (at("COMMENT", i) && cursor_ + i + 1 < tokens_.size() &&
+               (tokens_[cursor_ + i + 1].kind == TokenKind::String ||
+                (at("=", i + 1) && cursor_ + i + 2 < tokens_.size() &&
+                 tokens_[cursor_ + i + 2].kind == TokenKind::String))))
+            return DialectAstParser::parseAdminDdl(*this);
+        }
       }
     }
     if (create || alter) {
+      std::size_t vOff = off;
+      while (at("TEMP", vOff) || at("TEMPORARY", vOff)) ++vOff;
+      if (create && at("VIEW", vOff)) {
+        for (std::size_t i = vOff + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i) && !at("AS", i); ++i)
+          if (at("WITH", i) && at("(", i + 1)) return DialectAstParser::parseAdminDdl(*this);
+      }
       for (std::size_t i = off; cursor_ + i < tokens_.size() && !at(";", i) && !at("AS", i); ++i) {
         if (at("DEFINER", i) || (at("SQL", i) && at("SECURITY", i + 1))) {
           for (std::size_t j = i; cursor_ + j < tokens_.size() && !at(";", j) && !at("AS", j); ++j)
@@ -104,7 +117,12 @@ bool OpenGaussParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
   }
   bool bModeAction = false;
   for (std::size_t i = 0; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
-    if (at("AFTER", i) || at("AUTO_INCREMENT", i)) { bModeAction = true; break; }
+    if (at("AFTER", i) || at("AUTO_INCREMENT", i) ||
+        (at("COMMENT", i) && cursor_ + i + 1 < tokens_.size() &&
+         (tokens_[cursor_ + i + 1].kind == TokenKind::String || at("=", i + 1)))) {
+      bModeAction = true;
+      break;
+    }
   }
   const bool partAction =
       addConstraintUsingIndex ||
@@ -123,6 +141,11 @@ bool OpenGaussParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
 }
 
 ExprId OpenGaussParser::specializedValue() {
+  if (at("@@")) {
+    const auto begin = take().range.begin;
+    const auto op = expression(100);
+    return node({ExprKind::Unary, {begin, previous().range.end}, "@@", {}, {op}});
+  }
   if (at("TIMESTAMPDIFF") && at("(", 1)) {
     const auto tok = take();
     expect("(");

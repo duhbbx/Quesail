@@ -433,7 +433,9 @@ bool Parser::mysqlEngineOrCommentOption(DdlSyntax &d) {
   }
   if (!eat("COMMENT")) return false;
   eat("=");
-  if (current().kind != TokenKind::String) fail("table COMMENT requires a string literal");
+  if (current().kind != TokenKind::String &&
+      !(context_.options.extension == SqlExtension::ClickHouse && current().kind == TokenKind::Identifier))
+    fail("table COMMENT requires a string literal");
   d.tableCommentOrigin = current().range;
   d.tableComment = take().value;
   return true;
@@ -442,13 +444,21 @@ bool Parser::mysqlEngineOrCommentOption(DdlSyntax &d) {
 bool Parser::mysqlStorageOption(DdlSyntax &d) {
   const auto option = asciiUpper(current().value);
   if (current().kind != TokenKind::Word) return false;
-  const bool oceanBase = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isOceanBase;
-  const bool numeric = oceanBase && (option == "REPLICA_NUM" || option == "BLOCK_SIZE" ||
-      option == "TABLET_SIZE" || option == "PCTFREE");
+  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+  const bool oceanBase = syn.isOceanBase;
+  const bool numeric =
+      (oceanBase && (option == "REPLICA_NUM" || option == "BLOCK_SIZE" ||
+                     option == "TABLET_SIZE" || option == "PCTFREE")) ||
+      (syn.isMySqlOrMariaDb &&
+       (option == "KEY_BLOCK_SIZE" || option == "PACK_KEYS" || option == "CHECKSUM" ||
+        option == "DELAY_KEY_WRITE" || option == "STATS_PERSISTENT" ||
+        option == "STATS_AUTO_RECALC" || option == "STATS_SAMPLE_PAGES" ||
+        option == "MAX_ROWS" || option == "MIN_ROWS" || option == "AVG_ROW_LENGTH" ||
+        option == "AUTOEXTEND_SIZE" || option == "AUTO_INCREMENT"));
   const bool boolean = oceanBase && (option == "USE_BLOOM_FILTER" ||
       option == "ENABLE_MACRO_BLOCK_BLOOM_FILTER");
   const bool organization = oceanBase && option == "ORGANIZATION";
-  if (!numeric && !boolean && !organization && option != "ROW_FORMAT" && option != "COMPRESSION")
+  if (!numeric && !boolean && !organization && option != "ROW_FORMAT" && option != "COMPRESSION" && option != "INSERT_METHOD")
     return false;
   take();
   if (!organization) eat("=");
@@ -463,6 +473,8 @@ bool Parser::mysqlStorageOption(DdlSyntax &d) {
     valid = token.kind == TokenKind::Word && (value == "TRUE" || value == "FALSE");
   else if (organization)
     valid = token.kind == TokenKind::Word && (value == "INDEX" || value == "HEAP");
+  else if (option == "INSERT_METHOD")
+    valid = token.kind == TokenKind::Word && (value == "NO" || value == "FIRST" || value == "LAST");
   else
     valid = token.kind == TokenKind::Word && (value == "DEFAULT" || value == "DYNAMIC" ||
       value == "COMPRESSED" || value == "REDUNDANT" || value == "COMPACT" ||
@@ -539,7 +551,7 @@ void Parser::tableOptions(DdlSyntax &d) {
       if (afterComma) fail("expected table option after ','");
       break;
     }
-    afterComma = g.tidb && eat(",");
+    afterComma = (g.tidb || syn.isMySqlOrMariaDb) && eat(",");
     options.push_back({begin, previous().range.end});
   }
   if (!options.empty()) context_.ddlOptionLists.push_back(std::move(options));

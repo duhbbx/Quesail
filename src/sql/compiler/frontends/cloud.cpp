@@ -488,13 +488,30 @@ bool SnowflakeParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
     return (cursor_ + i < tokens_.size()) ? asciiUpper(tokens_[cursor_ + i].value) : std::string{};
   };
   const auto w0 = wordAt(0), w1 = wordAt(1), w2 = wordAt(2);
+  bool multiDropCol = false;
+  if (w0 == "DROP" && (w1 == "COLUMN" || w1 == "COLUMNS")) {
+    for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+      if (at(",", i)) { multiDropCol = true; break; }
+  }
+  bool multiAddCol = false;
+  if (w0 == "ADD" && w1 != "CONSTRAINT" && w1 != "PRIMARY" && w1 != "UNIQUE" && w1 != "FOREIGN") {
+    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if ((at("TAG", i) && at("(", i + 1)) ||
+          (at("IF", i) && at("NOT", i + 1) && at("EXISTS", i + 2)) ||
+          at(",", i)) {
+        multiAddCol = true;
+        break;
+      }
+    }
+  }
   const bool handled =
-      (w0 == "ADD" || w0 == "DROP" || w0 == "SET" || w0 == "UNSET") &&
-      ((w1 == "ROW" && w2 == "ACCESS") || (w1 == "MASKING" && w2 == "POLICY") ||
-       w1 == "TAG" || (w1 == "SEARCH" && w2 == "OPTIMIZATION") ||
-       (w1 == "CLUSTER" && w2 == "BY") || w1 == "CHANGE_TRACKING" ||
-       w1 == "STAGE_COPY_OPTIONS" || w1 == "STAGE_FILE_FORMAT" ||
-       w1 == "DEFAULT_DDL_COLLATION" || w1 == "DATA_RETENTION_TIME_IN_DAYS");
+      multiDropCol || multiAddCol ||
+      ((w0 == "ADD" || w0 == "DROP" || w0 == "SET" || w0 == "UNSET") &&
+       ((w1 == "ROW" && w2 == "ACCESS") || (w1 == "MASKING" && w2 == "POLICY") ||
+        w1 == "TAG" || w1 == "COMMENT" || (w1 == "SEARCH" && w2 == "OPTIMIZATION") ||
+        (w1 == "CLUSTER" && w2 == "BY") || w1 == "CHANGE_TRACKING" ||
+        w1 == "STAGE_COPY_OPTIONS" || w1 == "STAGE_FILE_FORMAT" ||
+        w1 == "DEFAULT_DDL_COLLATION" || w1 == "DATA_RETENTION_TIME_IN_DAYS"));
   if (!handled) return false;
   DialectAstParser::parseAlterDialectDdl(*this, s, d);
   return true;
@@ -577,7 +594,11 @@ bool SnowflakeParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
 }
 
 void SnowflakeParser::selectPrefix(SelectStatement &query) {
-  if (!eat("TOP")) return;
+  if (!at("TOP")) return;
+  if (at("(", 1) || at(":", 1) || at(".", 1) || at(",", 1) || at("FROM", 1) || at("AS", 1) ||
+      at(";", 1) || at(")", 1) || cursor_ + 1 >= tokens_.size() || tokens_[cursor_ + 1].kind == TokenKind::End)
+    return;
+  take();
   if (current().kind != TokenKind::Number) fail("Snowflake TOP requires a nonnegative integer");
   query.limit.count = Parser::limitValue();
   query.limit.syntax = LimitSyntax::Top;
@@ -607,14 +628,18 @@ bool SnowflakeParser::contextualIdentifier(std::string_view word) const {
   return name == "KEY" || name == "VALUE" || name == "INDEX" ||
          name == "EXPR" || name == "SCALE" || name == "ROUNDING_MODE" ||
          name == "SEQUENCE" || name == "STAGE" || name == "FORMAT" ||
-         name == "LATERAL" || name == "GLOB" || name == "RETURNING";
+         name == "LATERAL" || name == "GLOB" || name == "RETURNING" || name == "TOP";
 }
 
 bool SnowflakeParser::dialectRowSourceAhead() const {
   if (at("@") || (current().kind == TokenKind::String && !current().value.empty() && current().value.front() == '@'))
     return true;
   if (at("VALUES") && at("(", 1)) return true;
-  if ((at("DIRECTORY") || at("IDENTIFIER")) && at("(", 1)) return true;
+  if ((at("DIRECTORY") || at("IDENTIFIER") || at("UNNEST")) && at("(", 1)) return true;
+  if (at("LATERAL") && cursor_ + 2 < tokens_.size() &&
+      (tokens_[cursor_ + 1].kind == TokenKind::Word || tokens_[cursor_ + 1].kind == TokenKind::Identifier) &&
+      !at("FLATTEN", 1) && at("(", 2))
+    return true;
   if (at("TABLE") && at("(", 1) && cursor_ + 2 < tokens_.size() &&
       (tokens_[cursor_ + 2].kind == TokenKind::String ||
        tokens_[cursor_ + 2].kind == TokenKind::Parameter ||
@@ -681,7 +706,7 @@ TableSource SnowflakeParser::dialectRowSource() {
     source.range = {begin, previous().range.end};
     return source;
   }
-  if ((at("DIRECTORY") || at("IDENTIFIER")) && at("(", 1)) {
+  if ((at("DIRECTORY") || at("IDENTIFIER") || at("UNNEST")) && at("(", 1)) {
     const auto tok = take();
     source.name.push_back({context_.ast.intern(asciiUpper(tok.value)), false, tok.range});
     expect("(");
@@ -692,8 +717,36 @@ TableSource SnowflakeParser::dialectRowSource() {
       take();
     }
     expect(")");
+    if (asciiUpper(tok.value) == "UNNEST" && at("WITH") && at("ORDINALITY", 1)) { take(); take(); }
     source.alias = alias(true);
+    if (source.alias && eat("(")) {
+      do { source.columnAliases.push_back(declaredAlias()); } while (eat(","));
+      expect(")");
+    }
     source.range = {tok.range.begin, previous().range.end};
+    return source;
+  }
+  if (at("LATERAL") && cursor_ + 2 < tokens_.size() &&
+      (tokens_[cursor_ + 1].kind == TokenKind::Word || tokens_[cursor_ + 1].kind == TokenKind::Identifier) &&
+      !at("FLATTEN", 1) && at("(", 2)) {
+    source.range.begin = current().range.begin;
+    source.sourceLateralKeyword = eat("LATERAL");
+    const auto fn = take();
+    source.name.push_back({context_.ast.intern(asciiUpper(fn.value)), false, fn.range});
+    expect("(");
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) { if (--depth == 0) break; }
+      take();
+    }
+    expect(")");
+    source.alias = alias(true);
+    if (source.alias && eat("(")) {
+      do { source.columnAliases.push_back(declaredAlias()); } while (eat(","));
+      expect(")");
+    }
+    source.range.end = previous().range.end;
     return source;
   }
   if (at("TABLE") && at("(", 1) && cursor_ + 2 < tokens_.size() &&
@@ -843,10 +896,18 @@ bool SnowflakeParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName
     if (at("(")) {
       skipBalancedParen();
     } else {
-      if (eat("START")) { eat("="); if (at("-") || at("+")) take(); if (current().kind == TokenKind::Number) take(); }
-      if (eat("INCREMENT")) { eat("="); if (at("-") || at("+")) take(); if (current().kind == TokenKind::Number) take(); }
+      while (at("START") || at("INCREMENT")) {
+        take();
+        eat("=");
+        if (at("-") || at("+")) take();
+        if (current().kind == TokenKind::Number) take();
+      }
     }
     (void)(eat("ORDER") || eat("NOORDER"));
+    return true;
+  }
+  if (eat("COMMENT")) {
+    if (current().kind == TokenKind::String) take();
     return true;
   }
   return false;
@@ -864,6 +925,7 @@ bool SnowflakeParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &typ
   if (name == "ARRAY") {
     if (!at(")")) {
       auto elem = typeSpec();
+      if (at("NOT") && at("NULL", 1)) { take(); take(); }
       elem.origin.begin = type.origin.begin;
       if (++elem.arrayDimensions > 32)
         fail("Snowflake array type nesting limit exceeded", DiagnosticCode::ResourceLimit);
@@ -881,8 +943,10 @@ bool SnowflakeParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &typ
   if (name == "MAP") {
     complex->kind = StructuredTypeKind::Map;
     complex->fields.push_back(typeSpec());
+    if (at("NOT") && at("NULL", 1)) { take(); take(); }
     expect(",");
     complex->fields.push_back(typeSpec());
+    if (at("NOT") && at("NULL", 1)) { take(); take(); }
   } else {
     complex->kind = StructuredTypeKind::Row;
     if (!at(")")) {
@@ -896,6 +960,10 @@ bool SnowflakeParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &typ
     }
   }
   expect(")");
+  if (name == "OBJECT" && (at("ADD") || at("RENAME") || at("IGNORE")) && at("FIELDS", 1)) {
+    take();
+    take();
+  }
   type.origin.end = previous().range.end;
   type.structured = std::move(complex);
   return true;
@@ -943,8 +1011,16 @@ ExprId SnowflakeParser::postfix(ExprId base) {
     if (eat("::")) {
       base = castType(base, begin);
       path = false;
-    } else if (at(":") || (path && at("."))) {
+    } else if (at(":") || ((path || context_.ast.expression(base).kind == ExprKind::Parameter ||
+               (context_.ast.expression(base).kind == ExprKind::Call &&
+                !context_.ast.expression(base).name.empty() &&
+                asciiUpper(context_.ast.identifier(context_.ast.expression(base).name.back().identifier)) == "IDENTIFIER")) && at("."))) {
       const auto op = take().value;
+      if (op == "." && eat("*")) {
+        base = node({ExprKind::Star, {begin, previous().range.end}, "*", {}, {base}});
+        path = false;
+        continue;
+      }
       if (current().kind != TokenKind::Identifier && current().kind != TokenKind::Word)
         fail("expected a Snowflake object key");
       auto key = take();
@@ -958,6 +1034,16 @@ ExprId SnowflakeParser::postfix(ExprId base) {
       expect("]");
       base = node({ExprKind::Subscript, {begin, previous().range.end}, "[]", {}, {base, key}});
       path = true;
+    } else if (at("(") && context_.ast.expression(base).kind == ExprKind::Call &&
+               !context_.ast.expression(base).name.empty() &&
+               asciiUpper(context_.ast.identifier(context_.ast.expression(base).name.back().identifier)) == "IDENTIFIER") {
+      expect("(");
+      std::vector<ExprId> args;
+      if (!at(")")) do { args.push_back(expression()); } while (eat(","));
+      expect(")");
+      base = node({ExprKind::Call, {begin, previous().range.end}, {},
+                   {{context_.ast.intern("IDENTIFIER_CALL"), false, {begin, begin}}}, std::move(args)});
+      path = false;
     } else {
       return base;
     }

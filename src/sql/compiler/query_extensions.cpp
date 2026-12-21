@@ -228,7 +228,9 @@ void Parser::unpivotClause(TableSource &table) {
       if (result.size()>=context_.options.limits.columnsPerQuery)
         fail("UNPIVOT tuple width limit exceeded",DiagnosticCode::ResourceLimit);
       syntaxNode();
-      result.push_back(namePart());
+      auto part=namePart();
+      if (oracle && eat(".")) part=namePart();
+      result.push_back(std::move(part));
     } while (tuple && eat(","));
     if (tuple) expect(")");
     return result;
@@ -755,23 +757,25 @@ ExprId Parser::window(ExprId base) {
       return canonicalIdentifier(context_.dialect,
           std::string(context_.ast.identifier(part.identifier)),part.quoted)==expected;
     };
-    const bool oracleWithinGroup = syn.isOracle && call.kind == ExprKind::Call && !call.name.empty();
-    if (!sqlServerPercentile && !oracleWithinGroup && (!syn.isPostgres || call.kind!=ExprKind::Call ||
+    const bool isSparkWithin = lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql;
+    const bool isSnowflakeWithin = dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
+    const bool dialectWithinGroup = (syn.isOracle || isSparkWithin || isSnowflakeWithin) && call.kind == ExprKind::Call && !call.name.empty();
+    if (!sqlServerPercentile && !dialectWithinGroup && (!syn.isPostgres || call.kind!=ExprKind::Call ||
         call.name.empty() || call.name.size()>2 ||
         (call.name.size()==2 && !isName(call.name.front(),"pg_catalog"))))
       fail("WITHIN GROUP requires a supported native aggregate",DiagnosticCode::UnsupportedSyntax);
     const auto &name=call.name.back();
     const bool mode=isName(name,"mode");
-    if (!sqlServerPercentile && !oracleWithinGroup && !mode && !isName(name,"percentile_disc") && !isName(name,"percentile_cont"))
+    if (!sqlServerPercentile && !dialectWithinGroup && !mode && !isName(name,"percentile_disc") && !isName(name,"percentile_cont"))
       fail("unknown PostgreSQL ordered-set aggregate in this frontend",DiagnosticCode::UnsupportedSyntax);
     const bool star=call.operands.size()==1 &&
         context_.ast.expression(call.operands.front()).kind==ExprKind::Star &&
         context_.ast.expression(call.operands.front()).name.empty();
     if (call.aggregateInputOrder)
       fail("WITHIN GROUP cannot be combined with aggregate ORDER BY");
-    if (call.distinct)
+    if (call.distinct && !isSparkWithin && !isSnowflakeWithin)
       fail("ordered-set aggregates do not accept DISTINCT");
-    if (!oracleWithinGroup) {
+    if (!dialectWithinGroup) {
       if (mode && !call.operands.empty() && !star)
         fail("MODE takes no direct arguments before WITHIN GROUP");
       if (!mode && (call.operands.size()!=1 || star))
@@ -803,7 +807,7 @@ ExprId Parser::window(ExprId base) {
       if (eat("FIRST")) ordering.nulls="FIRST";
       else { expect("LAST"); ordering.nulls="LAST"; }
     }
-    while (oracleWithinGroup && eat(",")) (void)orderItem();
+    while (dialectWithinGroup && eat(",")) (void)orderItem();
     expect(")");
     if (mode) call.operands.clear();
     call.operands.push_back(key);
@@ -846,7 +850,7 @@ ExprId Parser::window(ExprId base) {
     base=node(std::move(call));
   }
   if (eat("FILTER")) {
-    if (!syn.supportsWindowFilter)
+    if (!syn.supportsWindowFilter && !lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql)
       fail("FILTER aggregate clauses are unavailable in this dialect baseline");
     if (context_.ast.expression(base).kind != ExprKind::Call)
       fail("FILTER requires an aggregate call");

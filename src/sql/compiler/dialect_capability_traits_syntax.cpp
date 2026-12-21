@@ -60,9 +60,8 @@ DialectLexerTraits lexerDialectTraits(DialectProfile profile) noexcept {
   t.supportsHexBlobXQuote = t.isSqlite || t.isH2 || t.isTrino || d == Dialect::Snowflake;
   t.supportsNumericDurationSuffix =
       t.isQuestDb || t.isTdengine || ext == SqlExtension::KwDb;
-  t.supportsArrowJsonOp = t.isExactMySql || t.isTiDb || t.isKsqlDb ||
-                          (t.isSparkSql && ext != SqlExtension::Hive);
-  t.supportsDoubleArrowJsonOp = t.isExactMySql || t.isTiDb;
+  t.supportsArrowJsonOp = t.isExactMySql || t.isTiDb || t.isKsqlDb || t.isSparkSql;
+  t.supportsDoubleArrowJsonOp = t.isExactMySql || t.isTiDb || t.isSparkSql;
   t.supportsBacktickIdentifier =
       t.isMySql || t.isSqlite || t.isFlink || t.isYdb || t.isCubrid ||
       (t.isSqlAnywhere && ext != SqlExtension::SapIq) || t.isKsqlDb ||

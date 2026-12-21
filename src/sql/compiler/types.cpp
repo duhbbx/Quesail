@@ -299,9 +299,9 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     }
     const bool map = input.kind == StructuredTypeKind::Map;
     const bool duckOrCh = input.olapDialect == SqlExtension::DuckDb || input.olapDialect == SqlExtension::ClickHouse;
-    const bool supported = (spec.isFamily(DialectFamily::MySql) && isOlapExtension(input.olapDialect)) || duckOrCh || spec.supportsComplexCollectionTypes;
-    if (!supported || (map && (input.fields.size() != 2 || !input.names.empty())) ||
-        (!map && ((!duckOrCh && input.fields.size() != input.names.size()) || (input.fields.empty() && !dialectTypeTraits(dialect).hasGoogleSqlTypeSystem)))) {
+    const bool sfStruct = dialectTypeTraits(dialect).hasSnowflakeTypeSystem;
+    const bool supported = (spec.isFamily(DialectFamily::MySql) && isOlapExtension(input.olapDialect)) || duckOrCh || sfStruct || spec.supportsComplexCollectionTypes;
+    if (!supported || (map && (input.fields.size() != 2 || !input.names.empty())) || (!map && ((!duckOrCh && input.fields.size() != input.names.size()) || (input.fields.empty() && !sfStruct && !dialectTypeTraits(dialect).hasGoogleSqlTypeSystem)))) {
       result.error = "invalid structured SQL type";
       return result;
     }

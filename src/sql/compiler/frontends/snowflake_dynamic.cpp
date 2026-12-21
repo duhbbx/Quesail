@@ -164,6 +164,11 @@ Statement SnowflakeParser::inspectionStatement() {
 }
 
 std::optional<Statement> SnowflakeParser::dialectStatement() {
+  if (!cstRecorder_ && at("BEGIN") && !at("TRANSACTION", 1) && !at("WORK", 1) &&
+      !at("NAME", 1) && !at(";", 1) && cursor_ + 1 < tokens_.size() &&
+      tokens_[cursor_ + 1].kind != TokenKind::End) {
+    return DialectAstParser::parseRoutineBlock(*this, false);
+  }
   if (at("USE")) return DialectAstParser::parseSession(*this);
   if (at("ALTER") && at("SESSION", 1)) return DialectAstParser::parseSession(*this);
   if (at("INSERT") && (at("OVERWRITE", 1) || at("ALL", 1) || at("FIRST", 1)))
@@ -174,8 +179,11 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
   if (!create && !alter && !at("DROP")) return {};
   const bool replace = create && at("OR", 1) && at("REPLACE", 2);
   std::size_t offset = replace ? 3 : 1;
-  const bool transient = create && at("TRANSIENT", offset);
-  if (transient) ++offset;
+  bool transient = false;
+  while (create && (at("TRANSIENT", offset) || at("TEMPORARY", offset) || at("TEMP", offset))) {
+    if (at("TRANSIENT", offset)) transient = true;
+    ++offset;
+  }
   if (!at("DYNAMIC", offset) || !at("TABLE", offset + 1)) {
     const auto w1 = offset < tokens_.size() - cursor_ ? asciiUpper(tokens_[cursor_ + offset].value) : std::string{};
     const auto w2 = offset + 1 < tokens_.size() - cursor_ ? asciiUpper(tokens_[cursor_ + offset + 1].value) : std::string{};
@@ -204,6 +212,11 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
         if (at("COMMENT", i)) { mvComment = true; break; }
     }
     bool tableExt = false;
+    if (create && (w1 == "DATABASE" || w1 == "SCHEMA")) {
+      std::size_t sIdx = offset + 1;
+      if (at("IF", sIdx) && at("NOT", sIdx + 1) && at("EXISTS", sIdx + 2)) sIdx += 3;
+      if (at("IDENTIFIER", sIdx) && at("(", sIdx + 1)) tableExt = true;
+    }
     if (create && w1 == "TABLE") {
       std::size_t tIdx = offset + 1;
       if (at("IF", tIdx) && at("NOT", tIdx + 1) && at("EXISTS", tIdx + 2)) tIdx += 3;
@@ -212,7 +225,13 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
       } else {
         while (cursor_ + tIdx + 1 < tokens_.size() && at(".", tIdx + 1)) tIdx += 2;
         ++tIdx;
-        if (at("TAG", tIdx) && at("(", tIdx + 1)) tableExt = true;
+        if ((at("TAG", tIdx) && at("(", tIdx + 1)) ||
+            at("CHANGE_TRACKING", tIdx) || at("DATA_RETENTION_TIME_IN_DAYS", tIdx) ||
+            (at("CLUSTER", tIdx) && at("BY", tIdx + 1)))
+          tableExt = true;
+        for (std::size_t i = tIdx; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+          if (at("USING", i) && at("TEMPLATE", i + 1)) { tableExt = true; break; }
+        }
       }
     }
     bool viewExt = false;
@@ -223,7 +242,8 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
         if (at("(", i)) ++pDepth;
         else if (at(")", i) && pDepth > 0) --pDepth;
         else if (pDepth == 0 && at("AS", i)) break;
-        if (at("COMMENT", i) || (pDepth == 0 && at("WITH", i) && at("(", i + 1))) {
+        if (at("COMMENT", i) || (pDepth == 0 && at("WITH", i) && at("(", i + 1)) ||
+            (pDepth == 0 && at("COPY", i) && at("GRANTS", i + 1))) {
           viewExt = true;
           break;
         }
@@ -248,7 +268,8 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
   auto table = std::make_shared<BasicSnowflakeDynamicTable<NamePart>>();
   table->transient = transient;
   if (create) {
-    if (eat("(")) {
+    auto parseDynamicCols = [&]() {
+      if (!eat("(")) return;
       std::optional<bool> typed;
       do {
         syntaxNode();
@@ -275,8 +296,10 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
         table->columnComments.push_back(std::move(comment));
       } while (eat(","));
       expect(")");
-    }
+    };
+    parseDynamicCols();
     dynamicTableOptions(ddl, *table, true);
+    if (ddl.columns.empty()) parseDynamicCols();
     if (!table->warehouse) fail("Snowflake dynamic table definition requires WAREHOUSE", DiagnosticCode::InvalidQueryShape);
     if (!table->lag && table->schedulerEnabled != false)
       fail("Snowflake dynamic table definition requires TARGET_LAG unless scheduling is disabled", DiagnosticCode::InvalidQueryShape);

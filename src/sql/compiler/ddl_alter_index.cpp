@@ -236,6 +236,16 @@ void Parser::mysqlKeyOptions(BasicTableIndex<NamePart> &index) {
       if (index.comment) fail("索引注释不能重复", DiagnosticCode::InvalidQueryShape);
       if (current().kind != TokenKind::String) fail("索引注释需要字符串");
       index.comment = take().value;
+    } else if (eat("KEY_BLOCK_SIZE")) {
+      eat("=");
+      if (current().kind == TokenKind::Number) take();
+    } else if (at("WITH") && at("PARSER", 1)) {
+      take();
+      take();
+      (void)namePart(true);
+    } else if (eat("ENGINE_ATTRIBUTE") || eat("SECONDARY_ENGINE_ATTRIBUTE")) {
+      eat("=");
+      if (current().kind == TokenKind::String) take();
     } else {
       const auto visibility = mysqlIndexVisibility(false, !index.visibility);
       if (!visibility) break;
@@ -310,7 +320,7 @@ BasicTableIndex<NamePart> Parser::tableIndex(const DdlSyntax &owner, bool *ifNot
       *ifNotExists = true;
     }
   }
-  if (!at("USING") && nameToken()) index.name = namePart();
+  if (!at("USING") && (nameToken() || (syn.isMySqlOrMariaDb && (at("INDEX") || at("KEY")) && (at("(", 1) || at("USING", 1))))) index.name = namePart(true);
   else if (index.mysqlConstraintName) {
     // Explicit index names win over the optional constraint symbol.
     index.name = index.mysqlConstraintName;
@@ -391,7 +401,8 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
   if (d.ifExists && !g.postgres && !g.oracle &&
       !(g.h2 && (d.object == ObjectKind::Table || d.object == ObjectKind::Sequence)) &&
       !(syn.isTrino && d.object == ObjectKind::MaterializedView) &&
-      !(maria && (d.object == ObjectKind::Table || d.object == ObjectKind::Sequence)))
+      !(maria && (d.object == ObjectKind::Table || d.object == ObjectKind::Sequence)) &&
+      !dialectParserTraits(context_.dialect).hasSnowflakeParserRules)
     fail("ALTER IF EXISTS is unavailable for this object in this dialect");
   if (syn.isPostgres &&
       ((usesCoreSqlGrammar(context_.options.extension) &&
@@ -557,7 +568,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     BasicAlterAction<NamePart, QualifiedName> action;
     action.origin.begin = current().range.begin;
     CstSpanGuard actionGuard(*this, cst::SyntaxKind::AlterAction, action.origin.begin);
-    const bool rowSecurity = g.postgres && usesCoreSqlGrammar(context_.options.extension) &&
+    const bool rowSecurity = g.postgres && (usesCoreSqlGrammar(context_.options.extension) || context_.options.extension == SqlExtension::OpenGauss) &&
         (((at("ENABLE") || at("DISABLE") || at("FORCE")) && at("ROW", 1)) ||
          (at("NO") && at("FORCE", 1) && at("ROW", 2)));
     if (foreignTable && at("OPTIONS")) {

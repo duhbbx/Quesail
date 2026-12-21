@@ -258,6 +258,12 @@ Statement Parser::transactionStatement() {
       control.name = namePart();
       if (!commit) control.action = TransactionAction::NamedRollback;
     }
+    if (commit && at("WITH") && at("(", 1)) {
+      take(); expect("(");
+      expect("DELAYED_DURABILITY"); expect("=");
+      if (!eat("ON")) expect("OFF");
+      expect(")");
+    }
   } else if (sqlite) {
     eat("TRANSACTION");
   } else if (!mssql && !eat("WORK") && pg) {

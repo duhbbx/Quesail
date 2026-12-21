@@ -74,11 +74,12 @@ Statement Parser::merge() {
   const auto grammar = ddlGrammar();
   const bool db2 = context_.dialect == Dialect::Db2;
   const bool spark = lexerDialectTraits(context_.dialect).isSparkSql;
+  const bool snowflake = dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
   const bool nativeOracle = context_.dialect == Dialect::Oracle && context_.options.extension == SqlExtension::None;
   const bool derby = context_.dialect == Dialect::Derby;
   const bool postgresModern = grammar.postgres && usesCoreSqlGrammar(context_.options.extension);
   const bool h2MergeWhere = grammar.h2 && supportsH2ModeFeature(context_.options.extension, H2ModeFeature::MergeWhere);
-  if (!grammar.postgres && !grammar.oracle && !grammar.sqlserver && !grammar.h2 && !db2 && !derby && !spark)
+  if (!grammar.postgres && !grammar.oracle && !grammar.sqlserver && !grammar.h2 && !db2 && !derby && !spark && !snowflake)
     fail("MERGE is unavailable in this dialect baseline");
   Statement s;
   s.kind = StatementKind::Merge;
