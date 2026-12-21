@@ -49,6 +49,17 @@
 
 
 namespace quesail {
+namespace migration_proc {
+struct ProceduralConversionContext;
+}
+
+QString convertObjectDdlWithContext(const QString &sourceDdl,
+                                    MigrationObjectKind kind,
+                                    DatabaseKind sourceKind,
+                                    DatabaseKind targetKind,
+                                    const migration_proc::ProceduralConversionContext *procCtx,
+                                    QStringList &notes,
+                                    DdlConversionStatus &status);
 
 void populateTableSubObjects(const ConnectionProfile &source,
                              const ConnectionProfile &target,

@@ -1,5 +1,6 @@
 #include "migration_engine_internal.hpp"
 #include "migration_dialect_caps.hpp"
+#include "migration_procedural_lower.hpp"
 #include "quesail/sql/optimizer/ir_conversion.hpp"
 
 namespace quesail {
@@ -1842,6 +1843,7 @@ static void rewriteNonTableObjectWithPolicy(const ConnectionProfile &source,
                                           const QHash<QString, QString> &objectTargetNameMap,
                                           const QHash<QString, QString> &globalColumnTargetNameMap,
                                           const KnownMigratedObjects &known,
+                                          const migration_proc::ProceduralConversionContext *procCtx,
                                           MigrationObjectPlan &obj) {
     if (obj.manuallyEdited)
         return;
@@ -1850,8 +1852,8 @@ static void rewriteNonTableObjectWithPolicy(const ConnectionProfile &source,
     if (!obj.aiPreConverted &&
         (source.driver != target.driver || obj.convertedDdl.trimmed().isEmpty()) &&
         !obj.sourceDdl.trimmed().isEmpty()) {
-        obj.convertedDdl = convertObjectDdl(obj.sourceDdl, obj.kind, source.driver, target.driver,
-                                            obj.conversionNotes, obj.conversionStatus);
+        obj.convertedDdl = convertObjectDdlWithContext(obj.sourceDdl, obj.kind, source.driver, target.driver,
+                                                       procCtx, obj.conversionNotes, obj.conversionStatus);
     }
     obj.convertedDdl = rewriteSchemaAndDatabaseReferences(
         obj.convertedDdl, objQuals, effTargetSchema,
@@ -1921,9 +1923,10 @@ void alignSingleObjectIdentifierCaseAndSchema(const ConnectionProfile &source,
 
     const QStringList objQuals = buildAlignmentSourceQualifiers(source, contextPlan, obj.schema);
     if (obj.kind != MigrationObjectKind::Table) {
+        const auto procCtx = migration_proc::buildProceduralConversionContext(contextPlan, source.driver);
         rewriteNonTableObjectWithPolicy(source, target, effTargetSchema, objQuals, casePolicy,
                                         caseSensitiveMatching, objectTargetNameMap,
-                                        globalColumnTargetNameMap, knownObjects, obj);
+                                        globalColumnTargetNameMap, knownObjects, &procCtx, obj);
     } else if (!obj.manuallyEdited) {
         obj.convertedDdl = rewriteSchemaAndDatabaseReferences(
             obj.convertedDdl, objQuals, effTargetSchema,
@@ -2070,6 +2073,7 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
     }
 
     // Pass 2: Update table objects (indexes/constraints/FKs), regenerate DDLs/splitDdl/previews, and rewrite non-table DDLs.
+    const auto procCtx = migration_proc::buildProceduralConversionContext(plan, source.driver);
     for (auto &obj : plan.objects) {
         QStringList objQuals = srcQuals;
         if (!obj.schema.trimmed().isEmpty() && !objQuals.contains(obj.schema.trimmed()))
@@ -2252,7 +2256,7 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
         } else if (!obj.manuallyEdited) {
             rewriteNonTableObjectWithPolicy(source, target, effTargetSchema, objQuals, casePolicy,
                                             caseSensitiveMatching, objectTargetNameMap,
-                                            globalColumnTargetNameMap, knownObjects, obj);
+                                            globalColumnTargetNameMap, knownObjects, &procCtx, obj);
         }
     }
 }
@@ -2702,6 +2706,13 @@ QString buildPartitionDegradedTableDdl(const QString &baseTableDdl,
 QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
                          DatabaseKind sourceKind, DatabaseKind targetKind,
                          QStringList &notes, DdlConversionStatus &status) {
+    return convertObjectDdlWithContext(sourceDdl, kind, sourceKind, targetKind, nullptr, notes, status);
+}
+
+QString convertObjectDdlWithContext(const QString &sourceDdl, MigrationObjectKind kind,
+                                    DatabaseKind sourceKind, DatabaseKind targetKind,
+                                    const migration_proc::ProceduralConversionContext *procCtx,
+                                    QStringList &notes, DdlConversionStatus &status) {
     notes.clear();
     status = DdlConversionStatus::AutoSuccess;
 
@@ -2770,22 +2781,34 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
     }
 
     if (kind == MigrationObjectKind::Trigger) {
+        QString compiledSql;
+        if (sourceKind != K::SQLServer &&
+            migration_proc::tryConvertProceduralStrictViaCompiler(trimmed, kind, sourceKind, targetKind, procCtx, compiledSql, notes, status)) {
+            return compiledSql;
+        }
         const auto ir = parseTriggerHeaderToIr(trimmed, sourceKind);
         if (ir.parsed) {
-            const QString rendered = renderTriggerFromIr(ir, targetKind, notes, status);
+            const QString rendered = migration_caps::capabilitiesFor(targetKind).usesSqlPsmProceduralFamily
+                                         ? migration_caps::renderTriggerSqlPsmWithContext(ir, targetKind, procCtx, notes, status)
+                                         : renderTriggerFromIr(ir, targetKind, notes, status);
             return hasExecutableSqlTokens(rendered, targetKind) ? rendered : QString{};
         }
-        QString compiledSql;
         if (migration_caps::tryConvertProceduralViaCompiler(trimmed, kind, sourceKind, targetKind, compiledSql, notes, status))
             return compiledSql;
     }
     if (kind == MigrationObjectKind::Procedure || kind == MigrationObjectKind::Function) {
+        QString compiledSql;
+        if (sourceKind != K::SQLServer &&
+            migration_proc::tryConvertProceduralStrictViaCompiler(trimmed, kind, sourceKind, targetKind, procCtx, compiledSql, notes, status)) {
+            return compiledSql;
+        }
         const auto ir = parseRoutineHeaderToIr(trimmed, sourceKind, kind == MigrationObjectKind::Function);
         if (ir.parsed) {
-            const QString rendered = renderRoutineFromIr(ir, targetKind, notes, status);
+            const QString rendered = migration_caps::capabilitiesFor(targetKind).usesSqlPsmProceduralFamily
+                                         ? migration_caps::renderRoutineFromIrWithCapabilities(ir, targetKind, notes, status, {}, procCtx)
+                                         : renderRoutineFromIr(ir, targetKind, notes, status);
             return hasExecutableSqlTokens(rendered, targetKind) ? rendered : QString{};
         }
-        QString compiledSql;
         if (migration_caps::tryConvertProceduralViaCompiler(trimmed, kind, sourceKind, targetKind, compiledSql, notes, status))
             return compiledSql;
     }

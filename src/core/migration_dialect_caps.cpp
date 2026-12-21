@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "migration_dialect_caps.hpp"
+#include "migration_procedural_lower.hpp"
 
 #include "quesail/data_transfer.hpp"
 #include "quesail/database_sql.hpp"
@@ -792,7 +793,8 @@ QString renderRoutineFromIrWithCapabilities(const RoutineHeaderIR &ir,
                                             DatabaseKind targetKind,
                                             QStringList &notes,
                                             DdlConversionStatus &status,
-                                            const QString &preRenderedBody) {
+                                            const QString &preRenderedBody,
+                                            const migration_proc::ProceduralConversionContext *procCtx) {
     if (!ir.parsed || ir.name.trimmed().isEmpty())
         return {};
 
@@ -894,17 +896,45 @@ QString renderRoutineFromIrWithCapabilities(const RoutineHeaderIR &ir,
         }
     }
 
+    if (caps.usesSqlPsmProceduralFamily && ir.sourceKind != targetKind && procCtx) {
+        int preTypeExpanded = 0;
+        body = migration_proc::expandAnchoredTypesForTarget(body, ir.sourceKind, targetKind, procCtx, preTypeExpanded);
+        if (preTypeExpanded > 0) {
+            addUniqueNote(notes, quesail::trText(
+                QStringLiteral("已依据源库表元数据静态展开 %1 处 %TYPE 类型引用（后续改表结构不会自动联动）"))
+                .arg(preTypeExpanded));
+            escalateStatus(status, DdlConversionStatus::Warning);
+        }
+    }
     if (caps.triggerDeclareInsideBegin)
         body = hoistDeclarationsInsideBegin(body, ir.sourceKind, targetKind);
+
+    const MigrationObjectKind objKind = ir.isFunction ? MigrationObjectKind::Function : MigrationObjectKind::Procedure;
+    if (caps.usesSqlPsmProceduralFamily && ir.sourceKind != targetKind) {
+        if (!startsWithBeginOrDeclare(body, targetKind))
+            body = QStringLiteral("BEGIN\n  %1\nEND;").arg(body);
+        body = migration_proc::lowerProceduralBodyForTarget(
+            body, objKind, ir.sourceKind, targetKind, procCtx, {}, notes, status);
+    }
 
     const QStringList untranslated = (ir.sourceKind != targetKind)
                                          ? detectUntranslatedPlSqlConstructs(body, targetKind)
                                          : QStringList{};
+    const QStringList hardLimits = (ir.sourceKind != targetKind)
+                                       ? migration_proc::detectTargetKernelHardLimits(body, objKind, targetKind)
+                                       : QStringList{};
+
+    if (!hardLimits.isEmpty()) {
+        addUniqueNote(notes, quesail::trText(
+            QStringLiteral("命中目标库内核硬限制或暂未等价建模特性（%1），需人工重构"))
+            .arg(hardLimits.join(QStringLiteral(", "))));
+        escalateStatus(status, DdlConversionStatus::ManualRequired);
+    }
 
     if (ir.sourceKind != targetKind && ir.hasComplexControlFlow) {
         if (std::any_of(ir.params.cbegin(), ir.params.cend(), [](const auto &param) { return param.readOnly; }))
             addUniqueNote(notes, QStringLiteral("表值参数 TVP READONLY 需要目标端行集输入及调用接口映射"));
-        if (ir.body.usesExceptionHandling || ir.body.usesTransactionControl)
+        if (!caps.usesSqlPsmProceduralFamily && (ir.body.usesExceptionHandling || ir.body.usesTransactionControl))
             addUniqueNote(notes, QStringLiteral("例程的异常传播和事务回滚边界需要目标库映射"));
         if (ir.body.readsGeneratedIdentity)
             addUniqueNote(notes, QStringLiteral("生成主键必须绑定到当前 INSERT，需保留作用域及并发语义"));
@@ -913,7 +943,7 @@ QString renderRoutineFromIrWithCapabilities(const RoutineHeaderIR &ir,
         if (notes.isEmpty())
             addUniqueNote(notes, QStringLiteral("例程包含需要目标库映射的控制流或参数声明"));
         escalateStatus(status, DdlConversionStatus::ManualRequired);
-        if (ir.body.usesExceptionHandling || ir.body.usesTransactionControl ||
+        if ((!caps.usesSqlPsmProceduralFamily && (ir.body.usesExceptionHandling || ir.body.usesTransactionControl)) ||
             ir.body.readsGeneratedIdentity || ir.body.usesJsonRowSerialization) {
             return {};
         }
@@ -922,7 +952,7 @@ QString renderRoutineFromIrWithCapabilities(const RoutineHeaderIR &ir,
             QStringLiteral("例程体仍包含未转换的源方言过程化语法（%1），需人工改写后在目标库编译"))
             .arg(untranslated.join(QStringLiteral(", "))));
         escalateStatus(status, DdlConversionStatus::ManualRequired);
-    } else if (ir.sourceKind != targetKind) {
+    } else if (ir.sourceKind != targetKind && hardLimits.isEmpty()) {
         addUniqueNote(notes, QStringLiteral("已通过例程 IR 转换参数签名与基础表达式，请在目标库编译验证"));
         escalateStatus(status, DdlConversionStatus::Warning);
     }
@@ -973,7 +1003,19 @@ QString renderRoutineFromIrWithCapabilities(const RoutineHeaderIR &ir,
         const QString mappedRet = mapColumnTypeBetweenDialects(ir.returnType, ir.sourceKind, targetKind);
         retClause = QStringLiteral("\nRETURNS %1\nREADS SQL DATA").arg(mappedRet);
     }
-    return QStringLiteral("CREATE %1 %2%3%4\n%5").arg(kindWord, qName, paramBlock, retClause, body);
+    const QString result = QStringLiteral("CREATE %1 %2%3%4\n%5").arg(kindWord, qName, paramBlock, retClause, body);
+    if (ir.sourceKind != targetKind && caps.usesSqlPsmProceduralFamily) {
+        QString valErr;
+        if (!migration_proc::validateTargetRoutineDdl(result, targetKind, &valErr)) {
+            if (!valErr.isEmpty()) {
+                addUniqueNote(notes, quesail::trText(
+                    QStringLiteral("目标方言语法回检未通过：%1"))
+                    .arg(valErr));
+            }
+            escalateStatus(status, DdlConversionStatus::ManualRequired);
+        }
+    }
+    return result;
 }
 
 QString sanitizeTriggerForTargetCapabilities(const QString &ddl,
@@ -981,7 +1023,8 @@ QString sanitizeTriggerForTargetCapabilities(const QString &ddl,
                                              DatabaseKind sourceKind,
                                              DatabaseKind targetKind,
                                              QStringList &notes,
-                                             DdlConversionStatus &status) {
+                                             DdlConversionStatus &status,
+                                             const migration_proc::ProceduralConversionContext *procCtx) {
     QString work = ddl.trimmed();
     if (work.isEmpty())
         return work;
@@ -1078,7 +1121,17 @@ QString sanitizeTriggerForTargetCapabilities(const QString &ddl,
     if (!hasHeaderBoundary)
         return work;
 
-    // 2. Hoist DECLARE inside BEGIN ... END; when target requires SQL-PSM block order.
+    // 2. Expand %TYPE before hoisting DECLARE inside BEGIN ... END; when target requires SQL-PSM block order.
+    if (caps.usesSqlPsmProceduralFamily && sourceKind != targetKind && procCtx) {
+        int preTypeExpanded = 0;
+        bodyPart = migration_proc::expandAnchoredTypesForTarget(bodyPart, sourceKind, targetKind, procCtx, preTypeExpanded);
+        if (preTypeExpanded > 0) {
+            addUniqueNote(notes, quesail::trText(
+                QStringLiteral("已依据源库表元数据静态展开 %1 处 %TYPE 类型引用（后续改表结构不会自动联动）"))
+                .arg(preTypeExpanded));
+            escalateStatus(status, DdlConversionStatus::Warning);
+        }
+    }
     if (caps.triggerDeclareInsideBegin)
         bodyPart = hoistDeclarationsInsideBegin(bodyPart, sourceKind, targetKind);
 
@@ -1108,8 +1161,65 @@ QString sanitizeTriggerForTargetCapabilities(const QString &ddl,
         bodyPart = wrapTriggerExecBodyWithGuard(bodyPart, guardTerms.join(QStringLiteral(" AND ")), targetKind);
     }
 
-    // 4. Honest check for remaining untranslated PL/SQL constructs in cross-dialect triggers.
+    // 4. Split multi-event triggers (with per-event constant folding) or lower single-event trigger body.
+    const QStringList events = (irOpt && irOpt->events.size() > 1) ? irOpt->events : headerEvents;
+    if (!caps.triggerSupportsMultiEvent && events.size() > 1 && !headerTiming.isEmpty() && !headerTablePart.isEmpty()) {
+        QStringList splitTriggers;
+        bool anyResidual = false;
+        for (const QString &ev : events) {
+            const QString evUpper = ev.trimmed().toUpper();
+            const QString evSuffix = QLatin1Char('_') + evUpper.toLower();
+            QString singleHdr = QStringLiteral("%1 %2 %3")
+                                    .arg(headerPart.left(headerPart.indexOf(headerTiming, 0, Qt::CaseInsensitive)).trimmed(),
+                                         headerTiming,
+                                         evUpper);
+            singleHdr = appendTriggerSuffixToHeaderName(singleHdr, evSuffix, targetKind);
+            QString evBody = (sourceKind != targetKind)
+                                 ? migration_proc::lowerProceduralBodyForTarget(
+                                       bodyPart, MigrationObjectKind::Trigger, sourceKind, targetKind, procCtx, evUpper, notes, status)
+                                 : bodyPart;
+            const QStringList evHard = migration_proc::detectTargetKernelHardLimits(evBody, MigrationObjectKind::Trigger, targetKind);
+            const QStringList evUntrans = (sourceKind != targetKind) ? detectUntranslatedPlSqlConstructs(evBody, targetKind) : QStringList{};
+            if (!evHard.isEmpty()) {
+                addUniqueNote(notes, quesail::trText(
+                    QStringLiteral("命中目标库内核硬限制或暂未等价建模特性（%1），需人工重构"))
+                    .arg(evHard.join(QStringLiteral(", "))));
+                anyResidual = true;
+            }
+            if (!evUntrans.isEmpty()) {
+                addUniqueNote(notes, quesail::trText(
+                    QStringLiteral("触发器体仍包含未转换的源方言过程化语法（%1），需人工改写后在目标库编译"))
+                    .arg(evUntrans.join(QStringLiteral(", "))));
+                anyResidual = true;
+            }
+            splitTriggers.append(QStringLiteral("%1 %2\n%3").arg(singleHdr, headerTablePart, evBody));
+        }
+        const QString joined = splitTriggers.join(QStringLiteral("\n\n"));
+        addUniqueNote(notes, quesail::trText(
+            QStringLiteral("目标方言单条 CREATE TRIGGER 仅支持单一 DML 事件（%1），已拆分为 %2 个独立触发器"))
+            .arg(events.join(QStringLiteral(", ")))
+            .arg(splitTriggers.size()));
+        QString valErr;
+        const bool targetValid = (sourceKind == targetKind) ||
+                                 migration_proc::validateTargetRoutineDdl(joined, targetKind, &valErr);
+        if (!targetValid && !valErr.isEmpty()) {
+            addUniqueNote(notes, quesail::trText(QStringLiteral("目标方言语法回检未通过：%1")).arg(valErr));
+        }
+        escalateStatus(status, (anyResidual || !targetValid) ? DdlConversionStatus::ManualRequired : DdlConversionStatus::Warning);
+        return joined;
+    }
+
     if (sourceKind != targetKind) {
+        const QString singleEvent = events.isEmpty() ? QString{} : events.first().trimmed().toUpper();
+        bodyPart = migration_proc::lowerProceduralBodyForTarget(
+            bodyPart, MigrationObjectKind::Trigger, sourceKind, targetKind, procCtx, singleEvent, notes, status);
+        const QStringList hardLimits = migration_proc::detectTargetKernelHardLimits(bodyPart, MigrationObjectKind::Trigger, targetKind);
+        if (!hardLimits.isEmpty()) {
+            addUniqueNote(notes, quesail::trText(
+                QStringLiteral("命中目标库内核硬限制或暂未等价建模特性（%1），需人工重构"))
+                .arg(hardLimits.join(QStringLiteral(", "))));
+            escalateStatus(status, DdlConversionStatus::ManualRequired);
+        }
         const QStringList untranslated = detectUntranslatedPlSqlConstructs(bodyPart, targetKind);
         if (!untranslated.isEmpty()) {
             addUniqueNote(notes, quesail::trText(
@@ -1119,29 +1229,44 @@ QString sanitizeTriggerForTargetCapabilities(const QString &ddl,
         }
     }
 
-    // 5. Split multi-event triggers when target dialect allows only one DML event per CREATE TRIGGER.
-    const QStringList events = (irOpt && irOpt->events.size() > 1) ? irOpt->events : headerEvents;
-    if (!caps.triggerSupportsMultiEvent && events.size() > 1 && !headerTiming.isEmpty() && !headerTablePart.isEmpty()) {
-        QStringList splitTriggers;
-        for (const QString &ev : events) {
-            const QString evUpper = ev.trimmed().toUpper();
-            const QString evSuffix = QLatin1Char('_') + evUpper.toLower();
-            QString singleHdr = QStringLiteral("%1 %2 %3")
-                                    .arg(headerPart.left(headerPart.indexOf(headerTiming, 0, Qt::CaseInsensitive)).trimmed(),
-                                         headerTiming,
-                                         evUpper);
-            singleHdr = appendTriggerSuffixToHeaderName(singleHdr, evSuffix, targetKind);
-            splitTriggers.append(QStringLiteral("%1 %2\n%3").arg(singleHdr, headerTablePart, bodyPart));
+    const QString finalTrg = QStringLiteral("%1\n%2").arg(headerPart, bodyPart);
+    if (sourceKind != targetKind) {
+        QString valErr;
+        if (!migration_proc::validateTargetRoutineDdl(finalTrg, targetKind, &valErr)) {
+            if (!valErr.isEmpty()) {
+                addUniqueNote(notes, quesail::trText(QStringLiteral("目标方言语法回检未通过：%1")).arg(valErr));
+            }
+            escalateStatus(status, DdlConversionStatus::ManualRequired);
         }
-        addUniqueNote(notes, quesail::trText(
-            QStringLiteral("目标方言单条 CREATE TRIGGER 仅支持单一 DML 事件（%1），已拆分为 %2 个独立触发器；如触发体含 INSERTING/UPDATING/DELETING 分支请按对应事件裁剪"))
-            .arg(events.join(QStringLiteral(", ")))
-            .arg(splitTriggers.size()));
-        escalateStatus(status, DdlConversionStatus::ManualRequired);
-        return splitTriggers.join(QStringLiteral("\n\n"));
     }
+    return finalTrg;
+}
 
-    return QStringLiteral("%1\n%2").arg(headerPart, bodyPart);
+QString renderTriggerSqlPsmWithContext(const TriggerHeaderIR &ir,
+                                       DatabaseKind targetKind,
+                                       const migration_proc::ProceduralConversionContext *procCtx,
+                                       QStringList &notes,
+                                       DdlConversionStatus &status) {
+    if (!ir.parsed)
+        return {};
+    const QString qTrg = formatQualified(ir.schema, ir.name, targetKind);
+    const QString qTbl = formatQualified(ir.tableSchema, ir.tableName, targetKind);
+    QString body = ir.body.sql;
+    for (auto it = ir.body.temporalCalls.crbegin(); it != ir.body.temporalCalls.crend(); ++it)
+        body.replace(it->offset, it->length, renderDefaultExprFromIr(it->expression, targetKind));
+    if (ir.usesOracleNewOld)
+        body = rewriteColonNewOldToBare(body, targetKind);
+    if (!ir.rowLevel || ir.usesRowSetPseudoTables) {
+        addUniqueNote(notes, QStringLiteral("MySQL / OceanBase (MySQL 模式) 仅支持行级触发器 (FOR EACH ROW) 与 NEW/OLD 行变量，不支持语句级 INSERTED / DELETED 过渡表"));
+        escalateStatus(status, DdlConversionStatus::ManualRequired);
+    }
+    if (ir.timing == QLatin1String("INSTEAD OF")) {
+        addUniqueNote(notes, QStringLiteral("目标方言不支持 INSTEAD OF 触发器，请改写为 BEFORE/AFTER 行级触发器"));
+        escalateStatus(status, DdlConversionStatus::ManualRequired);
+    }
+    const QString rawTrig = QStringLiteral("CREATE TRIGGER %1\n%2 %3 ON %4\nFOR EACH ROW\n%5")
+                                .arg(qTrg, ir.timing, ir.events.join(QStringLiteral(" OR ")), qTbl, body);
+    return sanitizeTriggerForTargetCapabilities(rawTrig, &ir, ir.sourceKind, targetKind, notes, status, procCtx);
 }
 
 bool tryConvertProceduralViaCompiler(const QString &sourceDdl,

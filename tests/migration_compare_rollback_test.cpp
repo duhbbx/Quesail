@@ -11,6 +11,7 @@
 #include "quesail/source_design.hpp"
 #include "quesail/table_design.hpp"
 #include "../src/core/migration_engine_internal.hpp"
+#include "migration_procedural_lower_checks.hpp"
 
 #include <QComboBox>
 #include <QPlainTextEdit>
@@ -1883,6 +1884,10 @@ private slots:
         QCOMPARE(quesail::classifyMigrationError(
                      QStringLiteral("Invalid default value for 'CHANGE_TIME'")),
                  quesail::MigrationErrorCategory::DataTypeIncompatible);
+    }
+
+    void semanticProceduralLoweringMatrix() {
+        verifySemanticProceduralLoweringMatrix();
     }
 };
 

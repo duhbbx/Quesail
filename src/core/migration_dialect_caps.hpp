@@ -10,6 +10,9 @@
 #include <QStringList>
 
 namespace quesail {
+namespace migration_proc {
+struct ProceduralConversionContext;
+}
 namespace migration_caps {
 
 enum class ParamModeStyle {
@@ -63,14 +66,22 @@ QString renderRoutineFromIrWithCapabilities(const RoutineHeaderIR &ir,
                                             DatabaseKind targetKind,
                                             QStringList &notes,
                                             DdlConversionStatus &status,
-                                            const QString &preRenderedBody = {});
+                                            const QString &preRenderedBody = {},
+                                            const migration_proc::ProceduralConversionContext *procCtx = nullptr);
 
 QString sanitizeTriggerForTargetCapabilities(const QString &ddl,
                                              const TriggerHeaderIR *irOpt,
                                              DatabaseKind sourceKind,
                                              DatabaseKind targetKind,
                                              QStringList &notes,
-                                             DdlConversionStatus &status);
+                                             DdlConversionStatus &status,
+                                             const migration_proc::ProceduralConversionContext *procCtx = nullptr);
+
+QString renderTriggerSqlPsmWithContext(const TriggerHeaderIR &ir,
+                                       DatabaseKind targetKind,
+                                       const migration_proc::ProceduralConversionContext *procCtx,
+                                       QStringList &notes,
+                                       DdlConversionStatus &status);
 
 bool tryConvertProceduralViaCompiler(const QString &sourceDdl,
                                      MigrationObjectKind kind,

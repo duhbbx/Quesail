@@ -1,4 +1,5 @@
 #include "migration_engine_internal.hpp"
+#include "migration_procedural_lower.hpp"
 
 namespace quesail {
 namespace migration_detail {
@@ -1109,8 +1110,15 @@ MigrationTaskPlan planMigrationTask(const ConnectionProfile &source, const QStri
                 obj.sourceDdl = readSourceObjectDdl(*srcDb, scopedSrc, node, objKind, cancel);
                 if (objKind == MigrationObjectKind::View || objKind == MigrationObjectKind::MaterializedView)
                     obj.semanticAudit = assessViewSemantics(obj.sourceDdl, source.driver, target.driver);
-                obj.convertedDdl = convertObjectDdl(obj.sourceDdl, objKind, source.driver, target.driver,
-                                                    obj.conversionNotes, obj.conversionStatus);
+                const auto procCtx = (objKind == MigrationObjectKind::Function ||
+                                      objKind == MigrationObjectKind::Procedure ||
+                                      objKind == MigrationObjectKind::Trigger)
+                                         ? std::optional<migration_proc::ProceduralConversionContext>(
+                                               migration_proc::buildProceduralConversionContext(allObjects, effSrcSchema, source.driver))
+                                         : std::nullopt;
+                obj.convertedDdl = convertObjectDdlWithContext(obj.sourceDdl, objKind, source.driver, target.driver,
+                                                               procCtx ? &(*procCtx) : nullptr,
+                                                               obj.conversionNotes, obj.conversionStatus);
                 const QStringList nonTblSrcQuals = collectSourceQualifiers(source, plan.sourceSchemas, obj.schema);
                 obj.convertedDdl = rewriteSchemaAndDatabaseReferences(
                     obj.convertedDdl, nonTblSrcQuals, plan.targetSchema,
