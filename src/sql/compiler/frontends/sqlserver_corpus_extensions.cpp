@@ -132,6 +132,15 @@ bool SqlServerCorpusExtensions::extendedDdl(Parser &p, std::optional<Statement> 
       }
     }
   }
+  if (p.at("ALTER") && p.at("TABLE", 1)) {
+    std::size_t off = 2;
+    while (p.cursor_ + off + 1 < p.tokens_.size() && p.at(".", off + 1)) off += 2;
+    ++off;
+    if (p.cursor_ + off + 1 < p.tokens_.size() && p.at("SET", off) && p.at("(", off + 1)) {
+      out = DialectAstParser::parseAdminDdl(p);
+      return true;
+    }
+  }
   if (p.at("ALTER") && p.at("AUTHORIZATION", 1)) {
     out = DialectAstParser::parseAdminDdl(p);
     return true;

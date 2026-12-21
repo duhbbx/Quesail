@@ -15,6 +15,7 @@ public:
     hooks_.query.lockingRead = +[](Parser &p, SelectStatement & a0) { static_cast<OracleParser &>(p).lockingRead(a0); };
     caps_.tableAliasWithAS = false;
     hooks_.query.requiredFromMessage = +[](const Parser &p) -> std::string_view { return static_cast<const OracleParser &>(p).requiredFromMessage(); };
+    hooks_.ddl.customIndexTail = +[](Parser &p, DdlSyntax &d) { static_cast<OracleParser &>(p).customIndexTail(d); };
     caps_.nullOrdering = true;
   }
 
@@ -35,6 +36,8 @@ private:
 
 protected:
   std::optional<Statement> dialectStatement() override;
+  bool customTableOption(DdlSyntax &) override;
+  void customIndexTail(DdlSyntax &);
   ExprId specializedValue() override;
   bool nameToken() const override;
   DmlGrammar dmlGrammar() const override;

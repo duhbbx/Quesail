@@ -52,6 +52,19 @@ std::optional<Statement> PostgreSQLParser::extendedDdlStatement() {
         return DialectAstParser::parseAdminDdl(*this);
     }
   }
+  if (at("CREATE")) {
+    std::size_t tOff = 1;
+    if (at("GLOBAL", tOff) || at("LOCAL", tOff)) ++tOff;
+    if (at("TEMP", tOff) || at("TEMPORARY", tOff) || at("UNLOGGED", tOff)) ++tOff;
+    if (at("TABLE", tOff)) {
+      ++tOff;
+      if (at("IF", tOff) && at("NOT", tOff + 1) && at("EXISTS", tOff + 2)) tOff += 3;
+      while (cursor_ + tOff + 1 < tokens_.size() && at(".", tOff + 1)) tOff += 2;
+      ++tOff;
+      if (cursor_ + tOff < tokens_.size() && at("OF", tOff))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
   const bool create = at("CREATE"), alter = at("ALTER");
   if (!create && !alter && !at("DROP")) return std::nullopt;
   std::size_t off = (create && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;

@@ -187,7 +187,10 @@ void Parser::sqlServerTableHints(TableSource &table, SqlServerHintSite site) {
     table.sqlServerHints.push_back({SqlServerTableHintKind::HoldLock, {}, {}, {}, token.range});
     return;
   }
-  if (!modern && (site != SqlServerHintSite::From || !sqlServerLegacyHintAhead())) return;
+  const bool allowLegacySite =
+      site == SqlServerHintSite::From ||
+      ((site == SqlServerHintSite::Update || site == SqlServerHintSite::Delete) && !table.alias);
+  if (!modern && (!allowLegacySite || !sqlServerLegacyHintAhead())) return;
   if (modern) take();
   expect("(");
   const auto number = [&]() -> std::uint32_t {

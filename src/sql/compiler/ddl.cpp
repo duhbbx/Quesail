@@ -502,13 +502,12 @@ Parser::constraintSpec(std::optional<NamePart> column) {
     if (!constraint.referencedColumns.empty() &&
         constraint.columns.size() != constraint.referencedColumns.size())
       fail("foreign key local/referenced column counts differ");
-    if (nativePostgres && eat("MATCH")) {
-      if (eat("FULL")) postgres.match = PgForeignKeyMatch::Full;
-      else if (at("PARTIAL")) fail("PostgreSQL does not implement MATCH PARTIAL", DiagnosticCode::UnsupportedSyntax);
-      else {
-        expect("SIMPLE");
-        postgres.match = PgForeignKeyMatch::Simple;
-      }
+    if ((nativePostgres || syn.isMySqlOrMariaDb) && eat("MATCH")) {
+      if (eat("FULL")) { if (nativePostgres) postgres.match = PgForeignKeyMatch::Full; }
+      else if (at("PARTIAL")) {
+        if (nativePostgres) fail("PostgreSQL does not implement MATCH PARTIAL", DiagnosticCode::UnsupportedSyntax);
+        take();
+      } else { expect("SIMPLE"); if (nativePostgres) postgres.match = PgForeignKeyMatch::Simple; }
     }
     referenceTail(constraint);
   }
@@ -1149,7 +1148,8 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       d.likeTable = referencedName(NameCompletionKind::Table);
       if (sparkLike) while (customTableOption(d)) {}
       return; }
-    if (!partitionChild && !(syn.isMySqlOrMariaDb && at("(") && queryAhead(1)) && eat("(")) {
+    if (nativePg && !partitionChild && postgresCtasColumnListAhead()) columnList(d.columns);
+    else if (!partitionChild && !(syn.isMySqlOrMariaDb && at("(") && queryAhead(1)) && eat("(")) {
       if (g.mysql && queryAhead()) { s.source = storeQuery(select(true, true)); expect(")"); return; }
       CstSpanGuard colListGuard(*this, cst::SyntaxKind::ColumnDefList, previous().range.begin);
       definitionList=true;
@@ -1331,7 +1331,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
         oracleDomainIndex(d);
         return;
       }
-      oracleIndexDdl(d, OracleIndexOperation::Create);
+      if (bitmap && at("FROM")) customIndexTail(d); else oracleIndexDdl(d, OracleIndexOperation::Create);
       return;
     }
     if (d.mysqlSpecialIndex) mysqlSpecialIndexOptions(*d.mysqlSpecialIndex);
@@ -1646,8 +1646,8 @@ void Parser::dropDdl(DdlSyntax &d) {
     }
     expect("ON");
     d.indexedTable = referencedName(NameCompletionKind::Table);
-    if (syn.isNativeMySql) {
-      if (d.names.front().size() != 1 || d.ifExists || d.indexedTable.size() > 2)
+    if (syn.isNativeMySql || syn.isMariaDb) {
+      if (d.names.front().size() != 1 || (syn.isNativeMySql && d.ifExists) || d.indexedTable.size() > 2)
         fail("MySQL 删除索引需要 DROP INDEX 索引名 ON [库名.]表名");
       mysqlIndexDirectives(d);
       if (at("CASCADE") || at("RESTRICT")) fail("MySQL DROP INDEX 不支持 CASCADE 或 RESTRICT");

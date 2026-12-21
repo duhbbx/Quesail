@@ -1155,7 +1155,7 @@ private:
   void postgresCreateType(DdlSyntax &);
   ColumnVisibility columnVisibility();
   void referenceTail(BasicConstraint<NamePart, QualifiedName> &);
-  void postgresKeyColumns(std::vector<NamePart> &, std::optional<SourceRange> &temporal, bool foreign);
+  void postgresKeyColumns(std::vector<NamePart> &, std::optional<SourceRange> &temporal, bool foreign); bool postgresCtasColumnListAhead() const;
   void oracleDomainIndex(DdlSyntax &);
   void oracleModifyConstraint(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &);
   void oracleIndexDdl(DdlSyntax &, OracleIndexOperation);

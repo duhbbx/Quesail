@@ -915,8 +915,15 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         action.newName = namePart();
       } else {
         action.kind = AlterKind::RenameTable;
-        if (g.mysql) { if (!eat("TO")) eat("AS"); } else expect("TO");
-        action.newName = namePart();
+        if (g.mysql) {
+          if (!eat("TO")) eat("AS");
+          auto target = referencedName(NameCompletionKind::Table);
+          if (target.size() > 2) fail("ALTER TABLE RENAME accepts at most [database.]table");
+          action.newName = target.back();
+        } else {
+          expect("TO");
+          action.newName = namePart();
+        }
       }
     } else if (eat("MODIFY")) {
       if (oracleTableMaintenance && completionNameAhead()) {
@@ -974,6 +981,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       } else if (g.sqlserver) {
         action.kind = AlterKind::AlterType;
         action.type = typeSpec();
+        if (eat("COLLATE")) (void)collationName();
         if (eat("NOT")) {
           expect("NULL");
           action.nullable = false;

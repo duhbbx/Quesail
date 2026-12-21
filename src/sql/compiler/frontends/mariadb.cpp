@@ -123,8 +123,22 @@ std::optional<Statement> MariaDBParser::dialectStatement() {
   return MySQLParser::dialectStatement();
 }
 void MariaDBParser::tableRevision(TableSource &table, bool rowSource) {
-  if (!rowSource || context_.options.extension != SqlExtension::None) return;
-  if (!at("FOR") || !at("SYSTEM_TIME", 1)) return;
+  if (context_.options.extension != SqlExtension::None) return;
+  if (at("FOR") && at("PORTION", 1)) {
+    take(); // FOR
+    take(); // PORTION
+    expect("OF");
+    (void)namePart();
+    expect("FROM");
+    const auto from = expression();
+    requireScalar(from);
+    expect("TO");
+    const auto to = expression();
+    requireScalar(to);
+    table.range.end = previous().range.end;
+    return;
+  }
+  if (!rowSource || !at("FOR") || !at("SYSTEM_TIME", 1)) return;
   take(); // FOR
   take(); // SYSTEM_TIME
   if (eat("AS")) {

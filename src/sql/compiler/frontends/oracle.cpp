@@ -60,6 +60,8 @@ std::optional<Statement> OracleParser::dialectStatement() {
   if (context_.options.extension != SqlExtension::None) return std::nullopt;
   if (at("ANALYZE") || (at("FLASHBACK") && (at("TABLE", 1) || at("DATABASE", 1))))
     return DialectAstParser::parseMaintenance(*this);
+  if ((at("CREATE") || at("ALTER") || at("DROP")) && at("DISKGROUP", 1))
+    return DialectAstParser::parseAdminDdl(*this);
   if (at("GRANT") || at("REVOKE")) {
     for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
       if ((at("ON", i) && at("TABLE", i + 1)) ||
@@ -557,7 +559,8 @@ bool OracleParser::nameToken() const {
   if (context_.names.oraclePlSql && (context_.options.extension == SqlExtension::None || context_.options.extension == SqlExtension::Dameng) &&
       (at("STORED") || at("ROWS"))) return true;
   return at("VALUE") || at("KEY") || at("SEQUENCE") ||
-         (context_.options.extension == SqlExtension::None && at("TOP")) ||
+         (context_.options.extension == SqlExtension::None &&
+          (at("TOP") || (at("OVER") && !at("(", 1)))) ||
          (!at("LEVEL") && !at("PRIOR") && Parser::nameToken());
 }
 bool OracleParser::dialectRowSourceAhead() const {
@@ -742,5 +745,83 @@ std::pair<std::string, int> OracleParser::binaryOperator() const {
   if (at("||"))
     return {"CONCAT", 80};
   return Parser::binaryOperator();
+}
+bool OracleParser::customTableOption(DdlSyntax &) {
+  bool consumed = false;
+  auto skipBalanced = [&] {
+    expect("(");
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) { if (--depth == 0) break; }
+      take();
+    }
+    expect(")");
+  };
+  for (;;) {
+    if (eat("PCTFREE") || eat("PCTUSED") || eat("INITRANS") || eat("MAXTRANS")) {
+      (void)ddlUnsignedInteger();
+      consumed = true;
+    } else if (eat("LOGGING") || eat("NOLOGGING") || eat("CACHE") || eat("NOCACHE") ||
+               eat("NOCOMPRESS") || eat("NOPARALLEL")) {
+      consumed = true;
+    } else if (eat("PARALLEL")) {
+      if (current().kind == TokenKind::Number) (void)ddlUnsignedInteger();
+      consumed = true;
+    } else if (eat("COMPRESS")) {
+      if (eat("BASIC")) {}
+      else if (eat("FOR")) {
+        if (eat("OLTP")) {}
+        else if (eat("QUERY") || eat("ARCHIVE")) { (void)(eat("LOW") || eat("HIGH")); }
+        else if (eat("DIRECT_LOAD") || eat("ALL")) { expect("OPERATIONS"); }
+      }
+      consumed = true;
+    } else if (eat("TABLESPACE")) {
+      (void)namePart();
+      consumed = true;
+    } else if (eat("SEGMENT")) {
+      expect("CREATION");
+      if (!eat("IMMEDIATE")) expect("DEFERRED");
+      consumed = true;
+    } else if (at("STORAGE") && at("(", 1)) {
+      take();
+      skipBalanced();
+      consumed = true;
+    } else {
+      break;
+    }
+  }
+  return consumed;
+}
+void OracleParser::customIndexTail(DdlSyntax &d) {
+  if (context_.options.extension != SqlExtension::None) return;
+  if (d.oracleIndex && d.oracleIndex->bitmap && eat("FROM")) {
+    do {
+      (void)referencedName(NameCompletionKind::Table);
+      if (!at(",") && !at("WHERE") && !at("LOCAL") && !at("GLOBAL") &&
+          !at("TABLESPACE") && !at("LOGGING") && !at("NOLOGGING") &&
+          !at("PCTFREE") && !at("INITRANS") && !at("PARALLEL") &&
+          !at("NOPARALLEL") && !at("COMPRESS") && !at("NOCOMPRESS") &&
+          !at("REVERSE") && !at("ONLINE") && !at("UNUSABLE") &&
+          !at("VISIBLE") && !at("INVISIBLE") && nameToken()) {
+        (void)namePart();
+      }
+    } while (eat(","));
+    if (eat("WHERE")) (void)expression();
+  }
+  for (;;) {
+    if (eat("LOCAL") || eat("GLOBAL") || eat("LOGGING") || eat("NOLOGGING") ||
+        eat("NOCOMPRESS") || eat("NOPARALLEL") || eat("REVERSE") ||
+        eat("ONLINE") || eat("UNUSABLE") || eat("VISIBLE") || eat("INVISIBLE")) {
+    } else if (eat("TABLESPACE")) {
+      (void)namePart();
+    } else if (eat("PCTFREE") || eat("INITRANS")) {
+      (void)ddlUnsignedInteger();
+    } else if (eat("PARALLEL") || eat("COMPRESS")) {
+      if (current().kind == TokenKind::Number) (void)ddlUnsignedInteger();
+    } else {
+      break;
+    }
+  }
 }
 } // namespace quesail::sql::compiler

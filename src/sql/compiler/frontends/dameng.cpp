@@ -103,7 +103,7 @@ bool DamengParser::customTableOption(DdlSyntax &ddl) {
       return true;
     }
   }
-  return false;
+  return OracleParser::customTableOption(ddl);
 }
 
 void DamengParser::customIndexTail(DdlSyntax &ddl) {
@@ -449,6 +449,19 @@ std::optional<Statement> DamengParser::dialectStatement() {
        (at("DATABASE", 1) && at("LINK", 2)) ||
        (at("PUBLIC", 1) && at("DATABASE", 2) && at("LINK", 3))))
     return DialectAstParser::parseAdminDdl(*this);
+  if (at("CREATE") || at("DROP")) {
+    const std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
+    if ((at("PUBLIC", off) && (at("SYNONYM", off + 1) || at("LINK", off + 1))) ||
+        at("SYNONYM", off) || at("LINK", off))
+      return DialectAstParser::parseAdminDdl(*this);
+  }
+  if (at("ALTER") && at("TABLE", 1)) {
+    std::size_t off = 2;
+    while (cursor_ + off + 1 < tokens_.size() && at(".", off + 1)) off += 2;
+    ++off;
+    if (cursor_ + off < tokens_.size() && at("MOVE", off))
+      return DialectAstParser::parseAdminDdl(*this);
+  }
   if (at("TRUNCATE") && at("TABLE", 1)) {
     for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i)
       if (at("PARTITION", i) || at("SUBPARTITION", i))

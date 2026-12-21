@@ -588,6 +588,25 @@ void Parser::tableOptions(DdlSyntax &d) {
   }
   if (!options.empty()) context_.ddlOptionLists.push_back(std::move(options));
 }
+bool Parser::postgresCtasColumnListAhead() const {
+  if (!at("(")) return false;
+  std::size_t i = 1;
+  bool any = false;
+  while (cursor_ + i < tokens_.size()) {
+    const auto &tok = tokens_[cursor_ + i];
+    if (tok.kind == TokenKind::Word || tok.kind == TokenKind::Identifier) {
+      any = true;
+      ++i;
+      if (at(",", i)) { ++i; continue; }
+      if (at(")", i)) { ++i; break; }
+      return false;
+    }
+    return false;
+  }
+  if (!any || cursor_ + i >= tokens_.size()) return false;
+  return at("AS", i) || (at("ON", i) && at("COMMIT", i + 1)) ||
+         at("WITH", i) || at("TABLESPACE", i) || at("USING", i);
+}
 ExprId Parser::sequenceIntegerLiteral(bool allowSign) {
   std::optional<Token> sign;
   if (allowSign && (at("+") || at("-"))) sign = take();

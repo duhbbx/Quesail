@@ -1040,7 +1040,8 @@ bool SQLServerParser::contextualIdentifier(std::string_view word) const {
   // boolean literals. This also admits them as projection alias names.
   return spelling=="RETURNING" || spelling=="TRUE" || spelling=="FALSE" ||
          spelling=="VALUE" || spelling=="TYPE" || spelling=="PIVOT" ||
-         spelling=="UNPIVOT" || spelling=="REVERT" || spelling=="TABLESAMPLE";
+         spelling=="UNPIVOT" || spelling=="REVERT" || spelling=="TABLESAMPLE" ||
+         spelling=="START";
 }
 Parser::DdlGrammar SQLServerParser::ddlGrammar() const {
   DdlGrammar g;
