@@ -1,4 +1,5 @@
 #include "data_compare_pane.hpp"
+#include "data_transfer_internal.hpp"
 #include "schema_compare_pane.hpp"
 
 #include "quesail/data_compare.hpp"
@@ -11,7 +12,10 @@
 #include "quesail/table_design.hpp"
 #include "../src/core/migration_engine_internal.hpp"
 
+#include <QComboBox>
 #include <QPlainTextEdit>
+#include <QSizePolicy>
+#include <QTemporaryDir>
 #include <QToolButton>
 #include <QtTest>
 
@@ -1090,6 +1094,795 @@ private slots:
         QCOMPARE(quesail::classifyMigrationError(QStringLiteral("[-6407] Timeout")), quesail::MigrationErrorCategory::Timeout);
         QCOMPARE(quesail::classifyMigrationError(QStringLiteral("[-6108] Bad type")), quesail::MigrationErrorCategory::DataTypeIncompatible);
         QCOMPARE(quesail::classifyMigrationError(QStringLiteral("[-6169] Encoding")), quesail::MigrationErrorCategory::Charset);
+    }
+
+    void desktopDataTransferLayoutIconsAndAutoDiscoverSchemas() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        auto makeSqlite = [&](const QString &id, const QString &name, const QString &fileName) {
+            const QString dbPath = dir.filePath(fileName);
+            QFile file(dbPath);
+            if (!file.exists()) {
+                (void)file.open(QIODevice::WriteOnly);
+                file.close();
+            }
+            quesail::ConnectionProfile p;
+            p.id = id;
+            p.name = name;
+            p.driver = quesail::DatabaseKind::SQLite;
+            p.database = dbPath;
+            p.credentialSource = quesail::CredentialSource::Passwordless;
+            return p;
+        };
+
+        const QString longSrcName = QStringLiteral("source-sqlite-connection-with-very-long-display-name-for-elision-verification-0123456789");
+        const auto src1 = makeSqlite(QStringLiteral("dt-ui-src1"), longSrcName, QStringLiteral("src1.sqlite"));
+        const auto src2 = makeSqlite(QStringLiteral("dt-ui-src2"), QStringLiteral("Secondary SQLite Source"), QStringLiteral("src2.sqlite"));
+        const auto dst = makeSqlite(QStringLiteral("dt-ui-dst"), QStringLiteral("Target SQLite"), QStringLiteral("dst.sqlite"));
+
+        auto initDb = [](const quesail::ConnectionProfile &p, const QString &tableName) {
+            auto db = quesail::connectDatabase(p);
+            QVERIFY(db != nullptr);
+            const auto res = db->executeDefinition(
+                QStringLiteral("CREATE TABLE %1(id INTEGER PRIMARY KEY, val TEXT)").arg(tableName),
+                {1000, 16 * 1024 * 1024, 1048576},
+                quesail::cancellation());
+            QVERIFY2(res.error.isEmpty(), qPrintable(res.error));
+        };
+        initDb(src1, QStringLiteral("alpha_tbl"));
+        initDb(src2, QStringLiteral("beta_tbl"));
+        initDb(dst, QStringLiteral("gamma_tbl"));
+
+        quesail::ConnectionProfile sshProf;
+        sshProf.id = QStringLiteral("dt-ui-ssh");
+        sshProf.name = QStringLiteral("SSH Bastion");
+        sshProf.driver = quesail::DatabaseKind::Ssh;
+
+        QVector<quesail::ConnectionProfile> profiles = {src1, src2, dst, sshProf};
+        auto auth = [&profiles](const QString &id) -> std::optional<quesail::ConnectionProfile> {
+            for (const auto &p : profiles) {
+                if (p.id == id) return p;
+            }
+            return std::nullopt;
+        };
+
+        // Dialog connection combo helper adds database-type icons and skips non-database profiles.
+        quesail::ui::Select dlgSrc;
+        quesail::ui::Select dlgDst;
+        quesail::desktop::data_transfer_detail::populateDialogConnectionSelect(&dlgSrc, &dlgDst, &profiles);
+        QCOMPARE(dlgSrc.count(), 4); // "稍后选择" + 3 SQLite (SSH excluded)
+        QCOMPARE(dlgDst.count(), 4);
+        for (int i = 1; i < dlgSrc.count(); ++i)
+            QVERIFY2(!dlgSrc.itemIcon(i).isNull(), qPrintable(dlgSrc.itemText(i)));
+        for (int i = 1; i < dlgDst.count(); ++i)
+            QVERIFY2(!dlgDst.itemIcon(i).isNull(), qPrintable(dlgDst.itemText(i)));
+
+        DataTransferPane pane(&profiles, auth, dir.path());
+        pane.resize(1280, 820);
+        pane.show();
+        QCoreApplication::processEvents();
+
+        // 1. Stepper buttons must NOT stretch horizontally.
+        for (int i = 0; i < 5; ++i) {
+            auto *btn = pane.findChild<QToolButton *>(QStringLiteral("transferStep%1").arg(i));
+            QVERIFY2(btn != nullptr, qPrintable(QStringLiteral("transferStep%1").arg(i)));
+            QCOMPARE(btn->sizePolicy().horizontalPolicy(), QSizePolicy::Fixed);
+        }
+
+        // 2. Connection, schema, task, and checkpoint selects must be fixed-width, elided, with tooltip sync.
+        const QStringList fixedSelectNames = {
+            QStringLiteral("transferSourceConnection"),
+            QStringLiteral("transferTargetConnection"),
+            QStringLiteral("transferSourceSchemaSelect"),
+            QStringLiteral("transferTargetSchemaSelect"),
+            QStringLiteral("transferTaskSelect"),
+            QStringLiteral("transferCheckpointSelect"),
+        };
+        for (const QString &name : fixedSelectNames) {
+            auto *sel = pane.findChild<QComboBox *>(name);
+            QVERIFY2(sel != nullptr, qPrintable(name));
+            QVERIFY2(sel->property("elideCurrentText").toBool(), qPrintable(name));
+            QCOMPARE(sel->sizePolicy().horizontalPolicy(), QSizePolicy::Fixed);
+            QCOMPARE(sel->minimumWidth(), sel->maximumWidth());
+            QVERIFY2(sel->minimumWidth() > 0, qPrintable(name));
+        }
+
+        // Connection dropdown items carry database-type icons.
+        auto *srcConn = pane.findChild<QComboBox *>(QStringLiteral("transferSourceConnection"));
+        auto *dstConn = pane.findChild<QComboBox *>(QStringLiteral("transferTargetConnection"));
+        QVERIFY(srcConn && dstConn);
+        QVERIFY(srcConn->count() == 3);
+        for (int i = 0; i < srcConn->count(); ++i)
+            QVERIFY(!srcConn->itemIcon(i).isNull());
+        QCOMPARE(srcConn->toolTip(), longSrcName);
+
+        // 3. Opening/creating a task with source & target auto-discovers schemas without clicking "加载 Schema".
+        QString createErr;
+        const QString taskId = pane.createTaskWithTitle(
+            QStringLiteral("Auto Discover UI Test"), src1.id, dst.id, &createErr);
+        QVERIFY2(!taskId.isEmpty(), qPrintable(createErr));
+
+        auto *srcSchema = pane.findChild<QComboBox *>(QStringLiteral("transferSourceSchemaSelect"));
+        auto *dstSchema = pane.findChild<QComboBox *>(QStringLiteral("transferTargetSchemaSelect"));
+        QVERIFY(srcSchema && dstSchema);
+        QTRY_VERIFY_WITH_TIMEOUT(srcSchema->findData(QStringLiteral("main")) >= 0 && srcSchema->isEnabled(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(dstSchema->findData(QStringLiteral("main")) >= 0 && dstSchema->isEnabled(), 5000);
+        QVERIFY(!srcSchema->toolTip().isEmpty());
+        QVERIFY(!dstSchema->toolTip().isEmpty());
+
+        // Switching source connection triggers silent auto-discovery without blocking UI.
+        const int src2Idx = srcConn->findData(src2.id);
+        QVERIFY(src2Idx >= 0);
+        srcConn->setCurrentIndex(src2Idx);
+        QCOMPARE(srcConn->toolTip(), QStringLiteral("Secondary SQLite Source"));
+        QTRY_VERIFY_WITH_TIMEOUT(srcSchema->findData(QStringLiteral("main")) >= 0 && srcSchema->isEnabled(), 5000);
+    }
+
+    void desktopDataTransferMandatoryAssessmentGate() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        auto makeSqlite = [&](const QString &id, const QString &name, const QString &fileName, bool readOnly = false) {
+            const QString dbPath = dir.filePath(fileName);
+            QFile file(dbPath);
+            if (!file.exists()) {
+                (void)file.open(QIODevice::WriteOnly);
+                file.close();
+            }
+            quesail::ConnectionProfile p;
+            p.id = id;
+            p.name = name;
+            p.driver = quesail::DatabaseKind::SQLite;
+            p.database = dbPath;
+            p.credentialSource = quesail::CredentialSource::Passwordless;
+            p.readOnly = readOnly;
+            return p;
+        };
+
+        const auto src1 = makeSqlite(QStringLiteral("gate-src1"), QStringLiteral("Gate Src 1"), QStringLiteral("g_src1.sqlite"));
+        const auto src2 = makeSqlite(QStringLiteral("gate-src2"), QStringLiteral("Gate Src 2"), QStringLiteral("g_src2.sqlite"));
+        const auto dstOk = makeSqlite(QStringLiteral("gate-dst-ok"), QStringLiteral("Gate Dst RW"), QStringLiteral("g_dst_ok.sqlite"));
+        const auto dstRo = makeSqlite(QStringLiteral("gate-dst-ro"), QStringLiteral("Gate Dst RO"), QStringLiteral("g_dst_ro.sqlite"), true);
+
+        for (const auto &p : {src1, src2}) {
+            auto db = quesail::connectDatabase(p);
+            QVERIFY(db != nullptr);
+            const auto r = db->executeDefinition(
+                QStringLiteral("CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT)"),
+                {1000, 16 * 1024 * 1024, 1048576}, quesail::cancellation());
+            QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        }
+
+        QVector<quesail::ConnectionProfile> profiles = {src1, src2, dstOk, dstRo};
+        auto auth = [&profiles](const QString &id) -> std::optional<quesail::ConnectionProfile> {
+            for (const auto &p : profiles) {
+                if (p.id == id) return p;
+            }
+            return std::nullopt;
+        };
+
+        DataTransferPane pane(&profiles, auth, dir.path());
+        pane.resize(1280, 820);
+        pane.show();
+        QCoreApplication::processEvents();
+
+        QString createErr;
+        QVERIFY2(!pane.createTaskWithTitle(QStringLiteral("Mandatory Gate Task"), src1.id, dstOk.id, &createErr).isEmpty(),
+                 qPrintable(createErr));
+
+        // 1. Skip button removed; Steps 2-5 locked before portrait + pre-checks.
+        QVERIFY(pane.findChild<QToolButton *>(QStringLiteral("transferSkipAssess")) == nullptr);
+        auto *preBadge = pane.findChild<QLabel *>(QStringLiteral("transferPreCheckStatusBadge"));
+        QVERIFY(preBadge != nullptr);
+        QCOMPARE(preBadge->text(), QStringLiteral("预检：未执行"));
+        for (int i = 1; i < 5; ++i) {
+            auto *btn = pane.findChild<QToolButton *>(QStringLiteral("transferStep%1").arg(i));
+            QVERIFY(btn && !btn->isEnabled() && !btn->toolTip().isEmpty());
+        }
+
+        pane.setSourceSelection(src1.id, QStringLiteral("main"));
+        pane.setTargetSelection(dstOk.id, QStringLiteral("main"));
+        auto *portraitBtn = pane.findChild<QToolButton *>(QStringLiteral("transferCollectPortrait"));
+        auto *preCheckBtn = pane.findChild<QToolButton *>(QStringLiteral("transferRunPreChecks"));
+        auto *step1Btn = pane.findChild<QToolButton *>(QStringLiteral("transferStep1"));
+        QVERIFY(portraitBtn && preCheckBtn && step1Btn);
+
+        // 2. Portrait alone MUST NOT unlock Steps 2-5.
+        portraitBtn->click();
+        QTRY_VERIFY_WITH_TIMEOUT(preCheckBtn->isEnabled() &&
+                                     step1Btn->toolTip().contains(QStringLiteral("执行迁移前检查")) &&
+                                     !step1Btn->toolTip().contains(QStringLiteral("采集源库画像")),
+                                 10000);
+        QVERIFY(!step1Btn->isEnabled());
+
+        // 3. Pre-checks on writable SQLite->SQLite unlock Steps 2-5.
+        preCheckBtn->click();
+        QTRY_VERIFY_WITH_TIMEOUT(step1Btn->isEnabled(), 10000);
+        QVERIFY(preBadge->text().contains(QStringLiteral("已通过")) || preBadge->text().contains(QStringLiteral("警告")));
+
+        // 4. Changing source connection invalidates portrait + pre-checks and re-locks Steps 2-5.
+        auto *srcConn = pane.findChild<QComboBox *>(QStringLiteral("transferSourceConnection"));
+        QVERIFY(srcConn != nullptr);
+        srcConn->setCurrentIndex(srcConn->findData(src2.id));
+        QCoreApplication::processEvents();
+        QVERIFY(!step1Btn->isEnabled());
+        QCOMPARE(preBadge->text(), QStringLiteral("预检：未执行"));
+
+        // 5. Read-only target produces a Blocker and keeps Steps 2-5 locked.
+        pane.setSourceSelection(src2.id, QStringLiteral("main"));
+        pane.setTargetSelection(dstRo.id, QStringLiteral("main"));
+        QTRY_VERIFY_WITH_TIMEOUT(portraitBtn->isEnabled(), 5000);
+        portraitBtn->click();
+        QTRY_VERIFY_WITH_TIMEOUT(preCheckBtn->isEnabled() &&
+                                     step1Btn->toolTip().contains(QStringLiteral("执行迁移前检查")) &&
+                                     !step1Btn->toolTip().contains(QStringLiteral("采集源库画像")),
+                                 10000);
+        preCheckBtn->click();
+        QTRY_VERIFY_WITH_TIMEOUT(preBadge->text().contains(QStringLiteral("阻断")), 10000);
+        QVERIFY(!step1Btn->isEnabled());
+    }
+
+    void desktopDataTransferPreviewToolbarGroupingAndOverflow() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        DataTransferPane pane(nullptr, nullptr, dir.path());
+        pane.resize(1280, 820);
+        pane.show();
+        QCoreApplication::processEvents();
+
+        auto *strip = dynamic_cast<quesail::ui::OverflowStrip *>(
+            pane.findChild<QWidget *>(QStringLiteral("transferPreviewToolbarStrip")));
+        QVERIFY(strip != nullptr);
+
+        auto *aiMenuBtn = pane.findChild<QToolButton *>(QStringLiteral("transferPreviewAiToolsBtn"));
+        auto *moreMenuBtn = pane.findChild<QToolButton *>(QStringLiteral("transferPreviewMoreToolsBtn"));
+        QVERIFY(aiMenuBtn && aiMenuBtn->menu());
+        QVERIFY(moreMenuBtn && moreMenuBtn->menu());
+
+        // Primary controls remain directly on the strip.
+        for (const QString &name : {QStringLiteral("transferSaveDdlEdit"),
+                                    QStringLiteral("transferTestCompile"),
+                                    QStringLiteral("transferToggleAiPanel")}) {
+            auto *btn = pane.findChild<QToolButton *>(name);
+            QVERIFY2(btn != nullptr && btn->parentWidget() == strip, qPrintable(name));
+        }
+
+        // Delegate buttons remain addressable by objectName and stay hidden.
+        const QStringList aiDelegates = {
+            QStringLiteral("transferAiSuggest"),
+            QStringLiteral("transferAdversarialRefineBtn"),
+            QStringLiteral("transferAiPreConvertBtn"),
+        };
+        const QStringList moreDelegates = {
+            QStringLiteral("transferRevertDdl"),
+            QStringLiteral("transferCopyDdl"),
+            QStringLiteral("transferCopyPreviewDiagnostic"),
+        };
+        for (const QString &name : aiDelegates + moreDelegates) {
+            auto *btn = pane.findChild<QToolButton *>(name);
+            QVERIFY2(btn != nullptr && btn->isHidden(), qPrintable(name));
+        }
+
+        // Menus dynamically mirror delegate labels and enabled state.
+        emit aiMenuBtn->menu()->aboutToShow();
+        const auto aiActions = aiMenuBtn->menu()->actions();
+        QCOMPARE(aiActions.size(), 3);
+        for (int i = 0; i < aiDelegates.size(); ++i) {
+            auto *btn = pane.findChild<QToolButton *>(aiDelegates[i]);
+            QCOMPARE(aiActions[i]->text(), btn->text());
+            QCOMPARE(aiActions[i]->isEnabled(), btn->isEnabled());
+        }
+
+        emit moreMenuBtn->menu()->aboutToShow();
+        const auto moreActions = moreMenuBtn->menu()->actions();
+        QCOMPARE(moreActions.size(), 3);
+        for (int i = 0; i < moreDelegates.size(); ++i) {
+            auto *btn = pane.findChild<QToolButton *>(moreDelegates[i]);
+            QCOMPARE(moreActions[i]->text(), btn->text());
+            QCOMPARE(moreActions[i]->isEnabled(), btn->isEnabled());
+        }
+    }
+
+    void desktopDataTransferExecutionMonitorResetOnTaskSwitch() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        DataTransferPane pane(nullptr, nullptr, dir.path());
+        pane.resize(1280, 820);
+        pane.show();
+        QCoreApplication::processEvents();
+
+        const QStringList barNames = {
+            QStringLiteral("transferTotalProgress"),
+            QStringLiteral("transferS4Progress"),
+            QStringLiteral("transferS5Progress"),
+            QStringLiteral("transferS6Progress"),
+            QStringLiteral("transferTableProgress"),
+            QStringLiteral("transferViewProgress"),
+            QStringLiteral("transferRoutineProgress"),
+            QStringLiteral("transferOtherProgress"),
+        };
+
+        // 1. Seed dirty state as if a previous task finished at 100%.
+        QString err;
+        const QString taskAId = pane.createTaskWithTitle(QStringLiteral("Exec Monitor Task A"), {}, {}, &err);
+        QVERIFY2(!taskAId.isEmpty(), qPrintable(err));
+        for (const QString &name : barNames) {
+            auto *bar = pane.findChild<QProgressBar *>(name);
+            QVERIFY(bar != nullptr);
+            bar->setRange(0, 5);
+            bar->setValue(5);
+        }
+        auto *stepLbl = pane.findChild<QLabel *>(QStringLiteral("transferCurrentStepLabel"));
+        auto *threadsLbl = pane.findChild<QLabel *>(QStringLiteral("transferKpiActiveThreads"));
+        auto *etaLbl = pane.findChild<QLabel *>(QStringLiteral("transferKpiElapsedEta"));
+        auto *errJumpBtn = pane.findChild<QToolButton *>(QStringLiteral("transferLiveErrorJump"));
+        auto *liveSearch = pane.findChild<QLineEdit *>(QStringLiteral("transferLiveSearch"));
+        auto *liveTable = pane.findChild<QTableView *>(QStringLiteral("transferLiveObjectTable"));
+        QVERIFY(stepLbl && threadsLbl && etaLbl && errJumpBtn && liveSearch && liveTable);
+        stepLbl->setText(QStringLiteral("当前步骤：S7 结果校验"));
+        threadsLbl->setText(QStringLiteral("活跃线程：4"));
+        etaLbl->setText(QStringLiteral("已耗时：1 分 30 秒 / 预计剩余：0 ms"));
+        errJumpBtn->show();
+        liveSearch->setText(QStringLiteral("AAA"));
+
+        // 2. Creating a fresh Task B must clear ALL execution-monitor widgets.
+        const QString taskBId = pane.createTaskWithTitle(QStringLiteral("Fresh Task B"), {}, {}, &err);
+        QVERIFY2(!taskBId.isEmpty(), qPrintable(err));
+        for (const QString &name : barNames) {
+            auto *bar = pane.findChild<QProgressBar *>(name);
+            QVERIFY2(bar && bar->value() == 0 && bar->maximum() == 100, qPrintable(name));
+        }
+        QCOMPARE(stepLbl->text(), QStringLiteral("当前步骤：就绪"));
+        QCOMPARE(threadsLbl->text(), QStringLiteral("活跃线程：0"));
+        QCOMPARE(etaLbl->text(), QStringLiteral("已耗时：0 ms / 预计剩余：未知"));
+        QVERIFY(errJumpBtn->isHidden());
+        QVERIFY(liveSearch->text().isEmpty());
+        QCOMPARE(liveTable->model()->rowCount(), 0);
+
+        // 3. Opening a saved completed Task C restores C's own metrics, and switching back to B clears them again.
+        quesail::MigrationTaskRecord taskC;
+        taskC.taskId = QStringLiteral("mig_completed_c");
+        taskC.title = QStringLiteral("Completed Task C");
+        taskC.status = quesail::MigrationTaskStatus::CompletedWithErrors;
+        taskC.report.taskId = taskC.taskId;
+        taskC.report.elapsedMs = 4500;
+        taskC.report.totalMigratedRows = 120;
+        quesail::MigrationObjectResult o1;
+        o1.objectKey = QStringLiteral("table:main.t1");
+        o1.objectName = QStringLiteral("t1");
+        o1.kind = quesail::MigrationObjectKind::Table;
+        o1.stageOrder = 2;
+        o1.status = QStringLiteral("success");
+        quesail::MigrationObjectResult o2;
+        o2.objectKey = QStringLiteral("data:main.t1");
+        o2.objectName = QStringLiteral("t1");
+        o2.kind = quesail::MigrationObjectKind::TableData;
+        o2.stageOrder = 3;
+        o2.status = QStringLiteral("failed");
+        taskC.report.objects = {o1, o2};
+        quesail::MigrationErrorRecord e1;
+        e1.objectKey = o2.objectKey;
+        e1.objectName = o2.objectName;
+        e1.rawMessage = QStringLiteral("boom");
+        taskC.report.errors = {e1};
+        const QString taskDir = QDir(dir.path()).filePath(QStringLiteral("migration-tasks"));
+        QVERIFY2(quesail::saveMigrationTask(taskDir, taskC, &err), qPrintable(err));
+
+        pane.openTaskDetailById(taskC.taskId);
+        QCOMPARE(pane.findChild<QProgressBar *>(QStringLiteral("transferTotalProgress"))->value(), 100);
+        QVERIFY(!errJumpBtn->isHidden());
+        QVERIFY2(etaLbl->text().contains(QStringLiteral("4.5 s")), qPrintable(etaLbl->text()));
+        QCOMPARE(liveTable->model()->rowCount(), 2);
+
+        pane.openTaskDetailById(taskBId);
+        for (const QString &name : barNames) {
+            auto *bar = pane.findChild<QProgressBar *>(name);
+            QVERIFY2(bar && bar->value() == 0 && bar->maximum() == 100, qPrintable(name));
+        }
+        QCOMPARE(stepLbl->text(), QStringLiteral("当前步骤：就绪"));
+        QVERIFY(errJumpBtn->isHidden());
+        QCOMPARE(liveTable->model()->rowCount(), 0);
+    }
+
+    void desktopDataTransferAdaptiveTableColumnWidths() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        DataTransferPane pane(nullptr, nullptr, dir.path());
+        pane.resize(1280, 820);
+        pane.show();
+        QCoreApplication::processEvents();
+
+        const QStringList tableNames = {
+            QStringLiteral("transferTaskListTable"),
+            QStringLiteral("transferPortraitTable"),
+            QStringLiteral("transferPreCheckTable"),
+            QStringLiteral("transferObjectTable"),
+            QStringLiteral("transferPreviewObjectList"),
+            QStringLiteral("transferMappingTable"),
+            QStringLiteral("transferAiChangesTable"),
+            QStringLiteral("transferLiveObjectTable"),
+            QStringLiteral("transferReportTable"),
+            QStringLiteral("transferPendingErrorTable"),
+            QStringLiteral("transferVerifyObjectCountTable"),
+            QStringLiteral("transferVerifyRowCountTable"),
+            QStringLiteral("transferVerifyRoutineTable"),
+            QStringLiteral("transferVerifyFkTable"),
+            QStringLiteral("transferVerifySampleTable"),
+        };
+        for (const QString &name : tableNames) {
+            auto *tv = pane.findChild<QTableView *>(name);
+            QVERIFY2(tv != nullptr && tv->horizontalHeader() != nullptr, qPrintable(name));
+            QCOMPARE(tv->horizontalHeader()->sectionResizeMode(0), QHeaderView::Interactive);
+            QVERIFY2(tv->property("_adaptiveMaxColWidth").toInt() > 0, qPrintable(name));
+        }
+
+        // Save a task with a long title and long object name; verify columns adapt cleanly and remain bounded.
+        quesail::MigrationTaskRecord task;
+        task.taskId = QStringLiteral("mig_adaptive_cols");
+        task.title = QStringLiteral("Long_Production_Dameng_To_MySQL_Core_Ledger_Migration_Task_2026");
+        task.status = quesail::MigrationTaskStatus::Completed;
+        quesail::MigrationObjectResult obj;
+        obj.objectKey = QStringLiteral("table:main.DEPT_AUDIT_SUMMARY_HISTORY_2026");
+        obj.schema = QStringLiteral("main");
+        obj.objectName = QStringLiteral("DEPT_AUDIT_SUMMARY_HISTORY_2026");
+        obj.targetName = QStringLiteral("DEPT_AUDIT_SUMMARY_HISTORY_2026");
+        obj.kind = quesail::MigrationObjectKind::Table;
+        obj.stageOrder = 2;
+        obj.status = QStringLiteral("success");
+        task.report.taskId = task.taskId;
+        task.report.objects = {obj};
+        const QString taskDir = QDir(dir.path()).filePath(QStringLiteral("migration-tasks"));
+        QString err;
+        QVERIFY2(quesail::saveMigrationTask(taskDir, task, &err), qPrintable(err));
+
+        pane.showTaskList();
+        pane.openTaskDetailById(task.taskId);
+        QCoreApplication::processEvents();
+        QCoreApplication::processEvents();
+
+        auto *taskTable = pane.findChild<QTableView *>(QStringLiteral("transferTaskListTable"));
+        auto *liveTable = pane.findChild<QTableView *>(QStringLiteral("transferLiveObjectTable"));
+        QVERIFY(taskTable && liveTable);
+        QVERIFY2(taskTable->columnWidth(0) > 100 && taskTable->columnWidth(0) <= quesail::ui::kDefaultMaxGridColumnWidth,
+                 qPrintable(QString::number(taskTable->columnWidth(0))));
+        QVERIFY2(liveTable->columnWidth(2) > 100 && liveTable->columnWidth(2) <= quesail::ui::kDefaultMaxGridColumnWidth,
+                 qPrintable(QString::number(liveTable->columnWidth(2))));
+    }
+
+    void desktopDataTransferAiAssistOptInDefaultOff() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString taskDir = QDir(dir.path()).filePath(QStringLiteral("migration-tasks"));
+
+        // 1. Default option is false and round-trips cleanly through task JSON persistence.
+        quesail::MigrationExecutionOptions defaultOpts;
+        QVERIFY(!defaultOpts.enableAiAssist);
+        quesail::MigrationTaskRecord saved;
+        saved.taskId = QStringLiteral("mig_ai_opt_in");
+        saved.title = QStringLiteral("AI Opt-In Task");
+        saved.options.enableAiAssist = true;
+        QString err;
+        QVERIFY2(quesail::saveMigrationTask(taskDir, saved, &err), qPrintable(err));
+        quesail::MigrationTaskRecord reloaded;
+        QVERIFY(quesail::loadMigrationTask(taskDir, saved.taskId, reloaded));
+        QVERIFY(reloaded.options.enableAiAssist);
+
+        // 2. Pane defaults to AI OFF: checkbox unchecked, panels hidden, AI actions disabled.
+        DataTransferPane pane(nullptr, nullptr, dir.path());
+        pane.resize(1280, 820);
+        pane.show();
+        QCoreApplication::processEvents();
+
+        auto *aiCheck = pane.findChild<QCheckBox *>(QStringLiteral("transferEnableAiCheck"));
+        auto *copilotPanel = pane.findChild<QWidget *>(QStringLiteral("migrationCopilotPanel"));
+        auto *aiPanel = pane.findChild<QWidget *>(QStringLiteral("transferAiPanel"));
+        auto *copilotBtn = pane.findChild<QToolButton *>(QStringLiteral("transferToggleCopilotBtn"));
+        auto *aiAssessBtn = pane.findChild<QToolButton *>(QStringLiteral("transferAiAssess"));
+        auto *aiToolsBtn = pane.findChild<QToolButton *>(QStringLiteral("transferPreviewAiToolsBtn"));
+        auto *aiSuggestBtn = pane.findChild<QToolButton *>(QStringLiteral("transferAiSuggest"));
+        auto *aiFixBtn = pane.findChild<QToolButton *>(QStringLiteral("transferAiFixPending"));
+        auto *aiReportBtn = pane.findChild<QToolButton *>(QStringLiteral("transferGenerateAiReportSummary"));
+        QVERIFY(aiCheck && copilotPanel && aiPanel && copilotBtn && aiAssessBtn && aiToolsBtn &&
+                aiSuggestBtn && aiFixBtn && aiReportBtn);
+
+        const QString defaultTaskId = pane.createTaskWithTitle(QStringLiteral("Default No-AI Task"), {}, {}, &err);
+        QVERIFY2(!defaultTaskId.isEmpty(), qPrintable(err));
+        QVERIFY(!aiCheck->isChecked());
+        QVERIFY(copilotPanel->isHidden());
+        QVERIFY(aiPanel->isHidden());
+        QVERIFY(!copilotBtn->isEnabled());
+        QVERIFY(!aiAssessBtn->isEnabled());
+        QVERIFY(!aiToolsBtn->isEnabled());
+        QVERIFY(!aiSuggestBtn->isEnabled());
+        QVERIFY(!aiFixBtn->isEnabled());
+        QVERIFY(!aiReportBtn->isEnabled());
+
+        // 3. Opting in shows panels & enables toggle; unchecking hides & disables again.
+        aiCheck->setChecked(true);
+        QCoreApplication::processEvents();
+        QVERIFY(!copilotPanel->isHidden());
+        QVERIFY(!aiPanel->isHidden());
+        QVERIFY(copilotBtn->isEnabled());
+
+        aiCheck->setChecked(false);
+        QCoreApplication::processEvents();
+        QVERIFY(copilotPanel->isHidden());
+        QVERIFY(aiPanel->isHidden());
+        QVERIFY(!copilotBtn->isEnabled());
+
+        // 4. Switching to saved AI-enabled task restores checked state; switching back resets to unchecked.
+        pane.openTaskDetailById(saved.taskId);
+        QCoreApplication::processEvents();
+        QVERIFY(aiCheck->isChecked());
+        QVERIFY(!copilotPanel->isHidden());
+
+        pane.openTaskDetailById(defaultTaskId);
+        QCoreApplication::processEvents();
+        QVERIFY(!aiCheck->isChecked());
+        QVERIFY(copilotPanel->isHidden());
+        QVERIFY(aiPanel->isHidden());
+    }
+
+    void abstractDialectCapabilitiesAndIrFixes() {
+        using K = quesail::DatabaseKind;
+
+        // 1. Sequence capability gate: non-sequence targets return empty DDL + ManualRequired;
+        //    native-sequence targets emit CREATE SEQUENCE.
+        {
+            const auto seqIr = quesail::parseSequenceDdlToIr(
+                QStringLiteral("CREATE SEQUENCE \"HR\".\"EMP_SEQ\" START WITH 10 INCREMENT BY 1 CACHE 20 NOCYCLE;"),
+                K::Dameng);
+            QVERIFY(seqIr.parsed);
+
+            for (K unsupported : {K::MySQL, K::SQLite, K::OceanBase}) {
+                QStringList notes;
+                auto status = quesail::DdlConversionStatus::AutoSuccess;
+                const QString rendered = quesail::renderSequenceIr(seqIr, unsupported, notes, status);
+                QVERIFY2(rendered.isEmpty(), qPrintable(rendered));
+                QCOMPARE(status, quesail::DdlConversionStatus::ManualRequired);
+                QVERIFY(!notes.isEmpty());
+            }
+
+            for (K supported : {K::MariaDB, K::TiDB, K::PostgreSQL, K::Dameng}) {
+                QStringList notes;
+                auto status = quesail::DdlConversionStatus::AutoSuccess;
+                const QString rendered = quesail::renderSequenceIr(seqIr, supported, notes, status);
+                QVERIFY2(rendered.contains(QStringLiteral("CREATE SEQUENCE"), Qt::CaseInsensitive), qPrintable(rendered));
+            }
+        }
+
+        // 2. Index IR dialect-safe re-parsing: backtick/bracket quoted plain column keys must NOT
+        //    be falsely classified as expression indexes across source->target dialect pairs.
+        {
+            quesail::TableColumn cAge, cId;
+            cAge.name = QStringLiteral("AGE");
+            cAge.type = QStringLiteral("INT");
+            cId.name = QStringLiteral("ID");
+            cId.type = QStringLiteral("INT");
+
+            quesail::TableObject mysqlQuotedIdx;
+            mysqlQuotedIdx.kind = quesail::TableObjectKind::Index;
+            mysqlQuotedIdx.name = QStringLiteral("IDX_AGE_ID");
+            mysqlQuotedIdx.columns = {QStringLiteral("AGE"), QStringLiteral("ID")};
+            mysqlQuotedIdx.expression = QStringLiteral("(`AGE` ASC, `ID` ASC)");
+            const auto dmToMysql = quesail::evaluateIndexMigration(mysqlQuotedIdx, K::Dameng, K::MySQL, {cAge, cId});
+            QVERIFY(!dmToMysql.ir.hasExpressionKeys);
+            QCOMPARE(dmToMysql.disposition, quesail::ConversionDisposition::Equivalent);
+
+            quesail::TableObject tsqlQuotedIdx = mysqlQuotedIdx;
+            tsqlQuotedIdx.expression = QStringLiteral("[AGE] ASC, [ID] DESC");
+            const auto pgToMssql = quesail::evaluateIndexMigration(tsqlQuotedIdx, K::PostgreSQL, K::SQLServer, {cAge, cId});
+            QVERIFY(!pgToMssql.ir.hasExpressionKeys);
+            QCOMPARE(pgToMssql.disposition, quesail::ConversionDisposition::Equivalent);
+        }
+
+        // 3. Auto-increment inline PK preservation in buildSplitTableDdl.
+        {
+            auto makeTableDef = [](const QString &tableName, bool autoInc, bool compositeSecondAuto) {
+                quesail::TableDefinition def;
+                def.node.kind = QStringLiteral("table");
+                def.node.name = def.node.object = tableName;
+                def.node.database = QStringLiteral("sales");
+                def.node.schema = QStringLiteral("sales");
+                quesail::TableColumn c1, c2;
+                c1.name = QStringLiteral("id");
+                c1.type = QStringLiteral("INT");
+                c1.nullable = false;
+                c2.name = QStringLiteral("tenant_id");
+                c2.type = QStringLiteral("INT");
+                c2.nullable = false;
+                if (compositeSecondAuto) {
+                    c2.primaryKey = 1;
+                    c1.primaryKey = 2;
+                    c1.autoIncrement = true;
+                } else {
+                    c1.primaryKey = 1;
+                    c1.autoIncrement = autoInc;
+                }
+                def.columns = {c1, c2};
+                return def;
+            };
+
+            for (K inlineKeyKind : {K::MySQL, K::TiDB, K::OceanBase}) {
+                quesail::ConnectionProfile target;
+                target.driver = inlineKeyKind;
+                target.database = QStringLiteral("sales");
+
+                const auto splitAuto = quesail::buildSplitTableDdl(target, makeTableDef(QStringLiteral("orders"), true, false));
+                QVERIFY2(splitAuto.baseTableSql.contains(QStringLiteral("PRIMARY KEY"), Qt::CaseInsensitive), qPrintable(splitAuto.baseTableSql));
+                QVERIFY2(splitAuto.primaryKeySql.isEmpty(), qPrintable(splitAuto.primaryKeySql));
+
+                const auto splitNoAuto = quesail::buildSplitTableDdl(target, makeTableDef(QStringLiteral("plain"), false, false));
+                QVERIFY2(!splitNoAuto.baseTableSql.contains(QStringLiteral("PRIMARY KEY"), Qt::CaseInsensitive), qPrintable(splitNoAuto.baseTableSql));
+                QVERIFY2(splitNoAuto.primaryKeySql.contains(QStringLiteral("PRIMARY KEY"), Qt::CaseInsensitive), qPrintable(splitNoAuto.primaryKeySql));
+
+                const auto splitComp = quesail::buildSplitTableDdl(target, makeTableDef(QStringLiteral("comp"), true, true));
+                QVERIFY2(splitComp.baseTableSql.contains(QStringLiteral("KEY `id` (`id`)"), Qt::CaseInsensitive), qPrintable(splitComp.baseTableSql));
+            }
+
+            quesail::ConnectionProfile pgTarget;
+            pgTarget.driver = K::PostgreSQL;
+            pgTarget.database = QStringLiteral("sales");
+            const auto pgSplit = quesail::buildSplitTableDdl(pgTarget, makeTableDef(QStringLiteral("orders"), true, false));
+            QVERIFY2(!pgSplit.baseTableSql.contains(QStringLiteral("PRIMARY KEY"), Qt::CaseInsensitive), qPrintable(pgSplit.baseTableSql));
+            QVERIFY2(pgSplit.primaryKeySql.contains(QStringLiteral("PRIMARY KEY"), Qt::CaseInsensitive), qPrintable(pgSplit.primaryKeySql));
+        }
+
+        // 4. Default expression IR + DATE/timestamp reconciliation across dialects.
+        {
+            const auto oraUtc = quesail::parseDefaultExprToIr(QStringLiteral("SYS_EXTRACT_UTC(SYSTIMESTAMP)"), K::Dameng);
+            QCOMPARE(oraUtc.kind, quesail::DefaultExprKind::CurrentUtcTimestamp);
+            const auto pgUtc = quesail::parseDefaultExprToIr(QStringLiteral("TIMEZONE('UTC', CURRENT_TIMESTAMP)"), K::PostgreSQL);
+            QCOMPARE(pgUtc.kind, quesail::DefaultExprKind::CurrentUtcTimestamp);
+
+            quesail::ConnectionProfile src, dst;
+            src.driver = K::Dameng;
+            dst.driver = K::MySQL;
+            quesail::MigrationTaskPlan plan;
+            plan.sourceSchemas = {QStringLiteral("testaaa")};
+            plan.targetSchema = QStringLiteral("testaaa_migrated");
+
+            quesail::MigrationObjectPlan tbl;
+            tbl.kind = quesail::MigrationObjectKind::Table;
+            tbl.schema = QStringLiteral("testaaa");
+            tbl.name = QStringLiteral("events");
+            tbl.objectKey = QStringLiteral("table:testaaa:events");
+            quesail::TableColumn cUtc, cDateSys, cCurDate;
+            cUtc.name = QStringLiteral("archived_at");
+            cUtc.type = QStringLiteral("DATETIME");
+            cUtc.defaultExpression = QStringLiteral("SYS_EXTRACT_UTC(SYSTIMESTAMP)");
+            cDateSys.name = QStringLiteral("change_time");
+            cDateSys.type = QStringLiteral("DATE");
+            cDateSys.defaultExpression = QStringLiteral("SYSDATE");
+            cCurDate.name = QStringLiteral("biz_date");
+            cCurDate.type = QStringLiteral("DATE");
+            cCurDate.defaultExpression = QStringLiteral("CURRENT_DATE");
+            tbl.tablePlan.targetDefinition.columns = {cUtc, cDateSys, cCurDate};
+            plan.objects = {tbl};
+
+            quesail::applyIdentifierCaseAndSchemaPolicy(src, dst, plan, quesail::IdentifierCasePolicy::Preserve, false);
+            const auto &cols = plan.objects[0].tablePlan.targetDefinition.columns;
+            QCOMPARE(cols[0].defaultExpression, QStringLiteral("(UTC_TIMESTAMP())"));
+            QCOMPARE(cols[1].type, QStringLiteral("DATETIME"));
+            QCOMPARE(cols[1].defaultExpression, QStringLiteral("CURRENT_TIMESTAMP"));
+            QCOMPARE(cols[2].type, QStringLiteral("DATE"));
+            QCOMPARE(cols[2].defaultExpression, QStringLiteral("(CURRENT_DATE)"));
+            QCOMPARE(plan.objects[0].tablePlan.columnMappings[1].targetType, QStringLiteral("DATETIME"));
+        }
+
+        // 5. Routine IR capability rendering for MySQL FUNCTION / PROCEDURE & PG PROCEDURE.
+        {
+            const QString fnSql = QStringLiteral(
+                "CREATE OR REPLACE FUNCTION calc_grade(\n"
+                "  p_dept_id IN VARCHAR2,\n"
+                "  p_levels IN NUMBER DEFAULT 4\n"
+                ") RETURN VARCHAR2 AS\n"
+                "  v_cnt NUMBER := 0;\n"
+                "BEGIN\n"
+                "  RETURN p_dept_id;\n"
+                "END;");
+            const auto fnIr = quesail::parseRoutineHeaderToIr(fnSql, K::Dameng, true);
+            QVERIFY(fnIr.parsed);
+            QStringList fnNotes;
+            auto fnStatus = quesail::DdlConversionStatus::AutoSuccess;
+            const QString mysqlFn = quesail::renderRoutineFromIr(fnIr, K::MySQL, fnNotes, fnStatus);
+            QVERIFY2(mysqlFn.contains(QStringLiteral("`p_dept_id` VARCHAR(255)"), Qt::CaseInsensitive), qPrintable(mysqlFn));
+            QVERIFY2(!mysqlFn.contains(QStringLiteral("`p_dept_id` IN "), Qt::CaseInsensitive), qPrintable(mysqlFn));
+            QVERIFY2(!mysqlFn.contains(QStringLiteral("DEFAULT 4"), Qt::CaseInsensitive), qPrintable(mysqlFn));
+            QVERIFY2(mysqlFn.contains(QStringLiteral("RETURNS VARCHAR(255)"), Qt::CaseInsensitive), qPrintable(mysqlFn));
+            QVERIFY2(mysqlFn.contains(QStringLiteral("READS SQL DATA"), Qt::CaseInsensitive), qPrintable(mysqlFn));
+            QVERIFY2(mysqlFn.contains(QStringLiteral("BEGIN\n  DECLARE v_cnt"), Qt::CaseInsensitive), qPrintable(mysqlFn));
+            QCOMPARE(fnStatus, quesail::DdlConversionStatus::Warning);
+
+            const QString complexFnSql = QStringLiteral(
+                "CREATE OR REPLACE FUNCTION deep_audit(p_dept_id IN VARCHAR2) RETURN VARCHAR2 AS\n"
+                "  v_row employees%ROWTYPE;\n"
+                "BEGIN\n"
+                "  RAISE_APPLICATION_ERROR(-20001, 'err');\n"
+                "END;");
+            const auto complexFnIr = quesail::parseRoutineHeaderToIr(complexFnSql, K::Dameng, true);
+            QVERIFY(complexFnIr.parsed);
+            QStringList complexFnNotes;
+            auto complexFnStatus = quesail::DdlConversionStatus::AutoSuccess;
+            (void)quesail::renderRoutineFromIr(complexFnIr, K::MySQL, complexFnNotes, complexFnStatus);
+            QCOMPARE(complexFnStatus, quesail::DdlConversionStatus::ManualRequired);
+            QVERIFY(!complexFnNotes.isEmpty());
+
+            const QString procSql = QStringLiteral(
+                "CREATE OR REPLACE PROCEDURE sp_adj(\n"
+                "  p_dept_id IN VARCHAR2,\n"
+                "  p_pct IN NUMBER DEFAULT 5,\n"
+                "  p_result OUT VARCHAR2\n"
+                ") AS\nBEGIN\n  NULL;\nEND;");
+            const auto procIr = quesail::parseRoutineHeaderToIr(procSql, K::Oracle, false);
+            QVERIFY(procIr.parsed);
+            QStringList pNotes;
+            auto pStatus = quesail::DdlConversionStatus::AutoSuccess;
+            const QString mysqlProc = quesail::renderRoutineFromIr(procIr, K::MySQL, pNotes, pStatus);
+            QVERIFY2(mysqlProc.contains(QStringLiteral("IN `p_dept_id` VARCHAR(255)"), Qt::CaseInsensitive), qPrintable(mysqlProc));
+            QVERIFY2(mysqlProc.contains(QStringLiteral("OUT `p_result` VARCHAR(255)"), Qt::CaseInsensitive), qPrintable(mysqlProc));
+            QVERIFY2(!mysqlProc.contains(QStringLiteral("DEFAULT 5"), Qt::CaseInsensitive), qPrintable(mysqlProc));
+
+            QStringList pgNotes;
+            auto pgStatus = quesail::DdlConversionStatus::AutoSuccess;
+            const QString pgProc = quesail::renderRoutineFromIr(procIr, K::PostgreSQL, pgNotes, pgStatus);
+            QVERIFY2(pgProc.contains(QStringLiteral("IN \"p_dept_id\""), Qt::CaseInsensitive), qPrintable(pgProc));
+        }
+
+        // 6. Trigger capability lowering: UPDATE OF, WHEN, DECLARE hoisting, multi-event split.
+        {
+            const QString updTrg = QStringLiteral(
+                "CREATE OR REPLACE TRIGGER trg_sal_log\n"
+                "AFTER UPDATE OF salary ON employees\n"
+                "FOR EACH ROW\n"
+                "WHEN (NEW.salary <> OLD.salary)\n"
+                "DECLARE\n"
+                "  v_note VARCHAR2(50) := 'chg';\n"
+                "BEGIN\n"
+                "  INSERT INTO salary_log(emp_id) VALUES (:OLD.emp_id);\n"
+                "END;");
+            const auto updIr = quesail::parseTriggerHeaderToIr(updTrg, K::Dameng);
+            QVERIFY(updIr.parsed);
+            QCOMPARE(updIr.updateOfColumns, QStringList{QStringLiteral("salary")});
+            QVERIFY(updIr.whenCondition.contains(QStringLiteral("NEW.salary")));
+
+            QStringList notes;
+            auto status = quesail::DdlConversionStatus::AutoSuccess;
+            const QString mysqlTrg = quesail::renderTriggerFromIr(updIr, K::MySQL, notes, status);
+            QVERIFY2(!mysqlTrg.contains(QStringLiteral("UPDATE OF"), Qt::CaseInsensitive), qPrintable(mysqlTrg));
+            QVERIFY2(mysqlTrg.contains(QStringLiteral("AFTER UPDATE ON"), Qt::CaseInsensitive), qPrintable(mysqlTrg));
+            QVERIFY2(mysqlTrg.contains(QStringLiteral("DECLARE v_note"), Qt::CaseInsensitive), qPrintable(mysqlTrg));
+            const int declPos = mysqlTrg.indexOf(QStringLiteral("DECLARE v_note"), 0, Qt::CaseInsensitive);
+            const int ifPos = mysqlTrg.indexOf(QStringLiteral("IF ("), 0, Qt::CaseInsensitive);
+            QVERIFY2(declPos > 0 && ifPos > declPos, qPrintable(mysqlTrg));
+            QVERIFY2(mysqlTrg.contains(QStringLiteral("OLD.`salary` <=> NEW.`salary`"), Qt::CaseInsensitive), qPrintable(mysqlTrg));
+
+            const QString multiTrg = QStringLiteral(
+                "CREATE OR REPLACE TRIGGER trg_audit\n"
+                "AFTER INSERT OR UPDATE OR DELETE ON order_items\n"
+                "FOR EACH ROW\n"
+                "BEGIN\n"
+                "  INSERT INTO audit_log(tbl) VALUES ('order_items');\n"
+                "END;");
+            const auto multiIr = quesail::parseTriggerHeaderToIr(multiTrg, K::Dameng);
+            QVERIFY(multiIr.parsed);
+            QStringList mNotes;
+            auto mStatus = quesail::DdlConversionStatus::AutoSuccess;
+            const QString mysqlMulti = quesail::renderTriggerFromIr(multiIr, K::MySQL, mNotes, mStatus);
+            QVERIFY2(!mysqlMulti.contains(QStringLiteral("INSERT OR UPDATE OR DELETE"), Qt::CaseInsensitive), qPrintable(mysqlMulti));
+            QVERIFY2(mysqlMulti.contains(QStringLiteral("trg_audit_insert"), Qt::CaseInsensitive), qPrintable(mysqlMulti));
+            QVERIFY2(mysqlMulti.contains(QStringLiteral("trg_audit_update"), Qt::CaseInsensitive), qPrintable(mysqlMulti));
+            QVERIFY2(mysqlMulti.contains(QStringLiteral("trg_audit_delete"), Qt::CaseInsensitive), qPrintable(mysqlMulti));
+        }
+
+        // 7. Error classification for MySQL auto-column and invalid-default errors.
+        QCOMPARE(quesail::classifyMigrationError(
+                     QStringLiteral("Incorrect table definition; there can be only one auto column and it must be defined as a key")),
+                 quesail::MigrationErrorCategory::Syntax);
+        QCOMPARE(quesail::classifyMigrationError(
+                     QStringLiteral("Invalid default value for 'CHANGE_TIME'")),
+                 quesail::MigrationErrorCategory::DataTypeIncompatible);
     }
 };
 

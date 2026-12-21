@@ -665,7 +665,7 @@ void DataTransferPane::requestAiSuggestion(bool iterativeAutoRetry,
                                            const QString &compileError,
                                            const QString &previousAttemptDdl,
                                            int remainingAutoRounds) {
-    if (isTaskArchived())
+    if (!isAiAssistEnabled() || isTaskArchived())
         return;
     const QString targetObjectKey = activePreviewObjectKey_;
     quesail::AiConversionContext ctx;
@@ -967,7 +967,7 @@ void DataTransferPane::testExecuteTargetObjectDdl() {
     setProperty("pendingAutoCompileRounds", QVariant{});
     const int remainingAutoRounds = pendingVar.isValid()
                                         ? pendingVar.toInt()
-                                        : (aiAutoRetryCheck_->isChecked() ? aiMaxRoundsInput_->value() : 0);
+                                        : (isAiAssistEnabled() && aiAutoRetryCheck_->isChecked() ? aiMaxRoundsInput_->value() : 0);
 
     const QString targetObjectKey = activePreviewObjectKey_;
     const auto *obj = findObjectPlanConst(currentPlan_, targetObjectKey);
@@ -1010,7 +1010,7 @@ void DataTransferPane::testExecuteTargetObjectDdl() {
         if (copilotPanel_)
             copilotPanel_->appendActivityLine(quesail::trText(QStringLiteral("安全护栏拦截 %1：%2")).arg(targetName, guardReason));
 
-        if (targetObjectKey == activePreviewObjectKey_ && aiAutoRetryCheck_->isChecked() &&
+        if (targetObjectKey == activePreviewObjectKey_ && isAiAssistEnabled() && aiAutoRetryCheck_->isChecked() &&
             remainingAutoRounds > 0 && !guard.duplicateAttempt) {
             aiRisksLabel_->setText(quesail::trText(QStringLiteral("本地预检拦截：%1 · 正在自动修正")).arg(guardReason));
             requestAiSuggestion(true, guardReason, ddl, remainingAutoRounds - 1);
@@ -1083,7 +1083,7 @@ void DataTransferPane::testExecuteTargetObjectDdl() {
         saveCurrentTaskMemory();
         syncCopilotSummary();
 
-        if (targetObjectKey == activePreviewObjectKey_ && aiAutoRetryCheck_->isChecked() && remainingAutoRounds > 0) {
+        if (targetObjectKey == activePreviewObjectKey_ && isAiAssistEnabled() && aiAutoRetryCheck_->isChecked() && remainingAutoRounds > 0) {
             aiRisksLabel_->setText(
                 quesail::trText(QStringLiteral("目标库编译报错：%1 · 正在触发 AI 自动修复（剩余 %2 轮）"))
                     .arg(truncateBounded(out->errorMessage, 180))
@@ -1273,7 +1273,7 @@ void DataTransferPane::savePendingDdlRewrite() {
 void DataTransferPane::triggerAiFixForPendingError() {
     const auto idx = pendingErrorTableView_->currentIndex();
     const auto *err = idx.isValid() ? pendingErrorModel_->errorAtVisibleRow(idx.row()) : nullptr;
-    if (!err || busy_ || externalBusy_ || isTaskArchived())
+    if (!isAiAssistEnabled() || !err || busy_ || externalBusy_ || isTaskArchived())
         return;
 
     const auto *obj = findObjectPlanConst(currentPlan_, err->objectKey);

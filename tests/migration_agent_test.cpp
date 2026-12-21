@@ -470,6 +470,10 @@ private slots:
         DataTransferPane pane(nullptr, nullptr, dir.path());
         auto *panel = pane.findChild<MigrationCopilotPanel *>(QStringLiteral("migrationCopilotPanel"));
         QVERIFY(panel != nullptr);
+        auto *aiCheck = pane.findChild<QCheckBox *>(QStringLiteral("transferEnableAiCheck"));
+        QVERIFY(aiCheck != nullptr && !aiCheck->isChecked() && panel->isHidden());
+        aiCheck->setChecked(true);
+        QVERIFY(!panel->isHidden());
 
         auto *modeSelect = panel->findChild<QComboBox *>(QStringLiteral("copilotAutonomyModeSelect"));
         auto *roundsSpin = panel->findChild<QSpinBox *>(QStringLiteral("copilotMaxRoundsSpin"));
@@ -1313,6 +1317,10 @@ private slots:
         DataTransferPane pane(nullptr, nullptr, dir.path());
         auto *panel = pane.findChild<MigrationCopilotPanel *>(QStringLiteral("migrationCopilotPanel"));
         QVERIFY(panel != nullptr);
+        auto *aiCheck = pane.findChild<QCheckBox *>(QStringLiteral("transferEnableAiCheck"));
+        QVERIFY(aiCheck != nullptr && !aiCheck->isChecked() && panel->isHidden());
+        aiCheck->setChecked(true);
+        QVERIFY(!panel->isHidden());
 
         auto *parallelSpin = panel->findChild<QSpinBox *>(QStringLiteral("copilotParallelAgentsSpin"));
         auto *advCheck = panel->findChild<QCheckBox *>(QStringLiteral("copilotAdversarialCheck"));

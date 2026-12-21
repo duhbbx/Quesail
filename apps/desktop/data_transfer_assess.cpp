@@ -37,6 +37,8 @@ void DataTransferPane::populateConnections() {
 
     onConnectionChanged(Side::Source);
     onConnectionChanged(Side::Target);
+    syncSelectToolTip(sourceConnSelect_);
+    syncSelectToolTip(targetConnSelect_);
 }
 
 void DataTransferPane::onConnectionChanged(Side side) {
@@ -96,6 +98,7 @@ void DataTransferPane::onConnectionChanged(Side side) {
             applyBadgeStyle(targetStatusBadge_, QStringLiteral("未选择"), QStringLiteral("neutral"));
         }
     }
+    syncSelectToolTip(side == Side::Source ? sourceSchemaSelect_ : targetSchemaSelect_);
     updateActionStates();
 }
 
@@ -109,195 +112,173 @@ void DataTransferPane::loadSourceSchemas(bool autoAssess) {
 
     std::optional<quesail::ConnectionProfile> dstProfile;
     const QString dstId = currentProfileId(Side::Target);
-    if (!dstId.isEmpty()) {
-        if (const auto rawDst = findProfile(dstId);
-            rawDst && (rawDst->secretsLoaded || rawDst->savePassword ||
-                       rawDst->credentialSource != quesail::CredentialSource::Prompt ||
-                       quesail::isFileDatabase(rawDst->driver))) {
-            dstProfile = authenticateProfile(dstId);
-        }
-    }
+    if (canAutoLoadMigrationProfileSilently(findProfile(dstId)))
+        dstProfile = authenticateProfile(dstId);
 
+    cancelBackgroundSchemaDiscovery();
     setTaskBusy(true);
     activeCancel_ = quesail::cancellation();
     const auto cancel = activeCancel_;
-
-    struct Outcome {
-        QVector<quesail::MigrationSchemaSummary> srcSchemas;
-        QVector<quesail::MigrationSchemaSummary> dstSchemas;
-        QString error;
-    };
+    struct Outcome { QVector<quesail::MigrationSchemaSummary> srcSchemas, dstSchemas; QString error; };
     auto out = std::make_shared<Outcome>();
     QPointer<DataTransferPane> guarded(this);
-
     auto *thread = QThread::create([src = *srcProfile, dstProfile, cancel, out] {
         try {
             out->srcSchemas = quesail::discoverMigrationSchemas(src, cancel);
             if (dstProfile && !(cancel && cancel->load()))
-                out->dstSchemas = quesail::discoverMigrationSchemas(*dstProfile, cancel);
-        } catch (const std::exception &e) {
-            out->error = QString::fromUtf8(e.what());
-        } catch (...) {
-            out->error = quesail::trText(QStringLiteral("未知内部异常"));
-        }
+                out->dstSchemas = (dstProfile->id == src.id) ? out->srcSchemas
+                                                             : quesail::discoverMigrationSchemas(*dstProfile, cancel);
+        } catch (const std::exception &e) { out->error = QString::fromUtf8(e.what()); }
+        catch (...) { out->error = quesail::trText(QStringLiteral("未知内部异常")); }
     });
     activeThread_ = thread;
-
-    connect(thread, &QThread::finished, this, [this, guarded, out, autoAssess, srcId = srcProfile->id, dstProfile] {
-        if (!guarded)
-            return;
-        setTaskBusy(false);
-        activeCancel_.reset();
-        activeThread_.clear();
-
+    connect(thread, &QThread::finished, this, [this, guarded, out, autoAssess, dstProfile] {
+        if (!guarded) return;
+        setTaskBusy(false); activeCancel_.reset(); activeThread_.clear();
         if (!out->error.isEmpty()) {
             quesail::ui::MessageDialog::warning(this, QStringLiteral("加载 Schema 失败"), out->error);
-            updateActionStates();
-            return;
+            updateActionStates(); return;
         }
-
         sourceSchemaSummaries_ = out->srcSchemas;
-        discoveredSourceSchemas_.clear();
-        const QString prevSelected = sourceSchemaSelect_->currentData().toString();
-        {
-            QSignalBlocker b(sourceSchemaSelect_);
-            sourceSchemaSelect_->clear();
-            for (const auto &s : sourceSchemaSummaries_) {
-                discoveredSourceSchemas_ << s.name;
-                const QString label = quesail::trText(QStringLiteral("%1 (%2 对象 · %3)"))
-                                          .arg(s.name)
-                                          .arg(s.objectCount)
-                                          .arg(quesail::formatMigrationBytes(s.estimatedBytes));
-                sourceSchemaSelect_->addItem(quesail::ui::objectIcon(QStringLiteral("schema")), label, s.name);
-                sourceSchemaSelect_->setItemData(
-                    sourceSchemaSelect_->count() - 1,
-                    quesail::trText(QStringLiteral("%1 个对象 · 约 %2"))
-                        .arg(s.objectCount)
-                        .arg(quesail::formatMigrationBytes(s.estimatedBytes)),
-                    Qt::ToolTipRole);
-            }
-            if (!prevSelected.isEmpty()) {
-                const int idx = sourceSchemaSelect_->findData(prevSelected);
-                if (idx >= 0)
-                    sourceSchemaSelect_->setCurrentIndex(idx);
-            }
-        }
-        if (checkedSourceSchemas_.isEmpty() && !sourceSchemaSelect_->currentData().toString().isEmpty()) {
-            checkedSourceSchemas_.insert(sourceSchemaSelect_->currentData().toString());
-        }
-        rebuildMultiSchemaMenu();
-        syncMultiSchemaButtonLabel();
-
+        populateSourceSchemaSelector(sourceSchemaSelect_, sourceSchemaSummaries_,
+                                     discoveredSourceSchemas_, checkedSourceSchemas_);
+        rebuildMultiSchemaMenu(); syncMultiSchemaButtonLabel();
         if (dstProfile) {
             discoveredTargetSchemas_.clear();
-            for (const auto &s : out->dstSchemas)
-                discoveredTargetSchemas_ << s.name;
-            QString preferred = selectedTargetSchema();
-            if (preferred.isEmpty())
-                preferred = sourceSchemaSelect_->currentData().toString();
-            {
-                QSignalBlocker b(targetSchemaSelect_);
-                targetSchemaSelect_->clear();
-                for (const auto &name : discoveredTargetSchemas_)
-                    targetSchemaSelect_->addItem(quesail::ui::objectIcon(QStringLiteral("schema")), name, name);
-                auto ensureCandidate = [&](const QString &cand) {
-                    if (cand.isEmpty() || targetSchemaSelect_->findData(cand) >= 0)
-                        return;
-                    targetSchemaSelect_->addItem(
-                        quesail::ui::objectIcon(QStringLiteral("schema")),
-                        quesail::trText(QStringLiteral("%1 (待新建 · 将自动创建)")).arg(cand),
-                        cand);
-                };
-                for (const QString &srcSchema : selectedSourceSchemas())
-                    ensureCandidate(srcSchema);
-                ensureCandidate(customTargetSchema_);
-                if (!preferred.isEmpty()) {
-                    const int idx = targetSchemaSelect_->findData(preferred);
-                    if (idx >= 0)
-                        targetSchemaSelect_->setCurrentIndex(idx);
-                }
-            }
+            for (const auto &s : out->dstSchemas) discoveredTargetSchemas_ << s.name;
+            const QString preferred = selectedTargetSchema().isEmpty()
+                                          ? sourceSchemaSelect_->currentData().toString() : selectedTargetSchema();
+            populateTargetSchemaSelector(targetSchemaSelect_, discoveredTargetSchemas_,
+                                         selectedSourceSchemas(), customTargetSchema_, preferred);
         }
-        refreshTargetInspection();
-        updateActionStates();
-        if (autoAssess)
-            collectPortraitAndStrategy(false);
+        refreshTargetInspection(); updateActionStates();
+        if (autoAssess) collectPortraitAndStrategy(false);
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     startSizedWorkerThread(thread);
 }
 
 void DataTransferPane::loadTargetSchemas(const QString &preferredSchema) {
-    if (busy_ || externalBusy_)
-        return;
-
+    if (busy_ || externalBusy_) return;
     const auto dstProfile = authenticateProfile(currentProfileId(Side::Target));
-    if (!dstProfile)
-        return;
-
+    if (!dstProfile) return;
+    cancelBackgroundSchemaDiscovery();
     setTaskBusy(true);
     activeCancel_ = quesail::cancellation();
     const auto cancel = activeCancel_;
+    struct Outcome { QVector<quesail::MigrationSchemaSummary> schemas; QString error; };
+    auto out = std::make_shared<Outcome>();
+    QPointer<DataTransferPane> guarded(this);
+    auto *thread = QThread::create([dst = *dstProfile, cancel, out] {
+        try { out->schemas = quesail::discoverMigrationSchemas(dst, cancel); }
+        catch (const std::exception &e) { out->error = QString::fromUtf8(e.what()); }
+        catch (...) { out->error = quesail::trText(QStringLiteral("未知内部异常")); }
+    });
+    activeThread_ = thread;
+    connect(thread, &QThread::finished, this, [this, guarded, out, preferredSchema] {
+        if (!guarded) return;
+        setTaskBusy(false); activeCancel_.reset(); activeThread_.clear();
+        if (!out->error.isEmpty()) {
+            quesail::ui::MessageDialog::warning(this, QStringLiteral("加载目标 Schema 失败"), out->error);
+            updateActionStates(); return;
+        }
+        discoveredTargetSchemas_.clear();
+        for (const auto &s : out->schemas) discoveredTargetSchemas_ << s.name;
+        populateTargetSchemaSelector(targetSchemaSelect_, discoveredTargetSchemas_,
+                                     selectedSourceSchemas(), customTargetSchema_,
+                                     !preferredSchema.isEmpty() ? preferredSchema : selectedTargetSchema());
+        refreshTargetInspection(); updateActionStates();
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    startSizedWorkerThread(thread);
+}
 
+void DataTransferPane::cancelBackgroundSchemaDiscovery() {
+    ++schemaDiscoveryGeneration_;
+    if (schemaDiscoveryCancel_)
+        schemaDiscoveryCancel_->store(true);
+}
+
+void DataTransferPane::scheduleAutoLoadSchemasIfReady(SchemaDiscoveryScope scope) {
+    if (isShowingTaskList() || isTaskArchived() || busy_ || externalBusy_)
+        return;
+    if (schemaAutoLoadScheduled_) {
+        if (pendingAutoLoadScope_ != scope)
+            pendingAutoLoadScope_ = SchemaDiscoveryScope::Both;
+        return;
+    }
+    schemaAutoLoadScheduled_ = true;
+    pendingAutoLoadScope_ = scope;
+    QTimer::singleShot(0, this, [this] {
+        schemaAutoLoadScheduled_ = false;
+        startBackgroundSchemaDiscovery(pendingAutoLoadScope_);
+    });
+}
+
+void DataTransferPane::startBackgroundSchemaDiscovery(SchemaDiscoveryScope scope) {
+    if (isShowingTaskList() || isTaskArchived() || busy_ || externalBusy_)
+        return;
+    const bool wantSrc = (scope != SchemaDiscoveryScope::TargetOnly);
+    const bool wantDst = (scope != SchemaDiscoveryScope::SourceOnly);
+    std::optional<quesail::ConnectionProfile> srcProfile;
+    std::optional<quesail::ConnectionProfile> dstProfile;
+    if (wantSrc && canAutoLoadMigrationProfileSilently(findProfile(currentProfileId(Side::Source))))
+        srcProfile = authenticateProfile(currentProfileId(Side::Source));
+    if (wantDst && canAutoLoadMigrationProfileSilently(findProfile(currentProfileId(Side::Target))))
+        dstProfile = authenticateProfile(currentProfileId(Side::Target));
+    if (!srcProfile && !dstProfile)
+        return;
+    cancelBackgroundSchemaDiscovery();
+    const quint64 gen = schemaDiscoveryGeneration_;
+    schemaDiscoveryCancel_ = quesail::cancellation();
+    const auto cancel = schemaDiscoveryCancel_;
     struct Outcome {
-        QVector<quesail::MigrationSchemaSummary> schemas;
-        QString error;
+        QVector<quesail::MigrationSchemaSummary> srcSchemas;
+        QVector<quesail::MigrationSchemaSummary> dstSchemas;
     };
     auto out = std::make_shared<Outcome>();
     QPointer<DataTransferPane> guarded(this);
-
-    auto *thread = QThread::create([dst = *dstProfile, cancel, out] {
+    const QString srcId = srcProfile ? srcProfile->id : QString{};
+    const QString dstId = dstProfile ? dstProfile->id : QString{};
+    auto *thread = QThread::create([srcProfile, dstProfile, cancel, out] {
         try {
-            out->schemas = quesail::discoverMigrationSchemas(dst, cancel);
-        } catch (const std::exception &e) {
-            out->error = QString::fromUtf8(e.what());
-        } catch (...) {
-            out->error = quesail::trText(QStringLiteral("未知内部异常"));
-        }
+            if (srcProfile && !(cancel && cancel->load()))
+                out->srcSchemas = quesail::discoverMigrationSchemas(*srcProfile, cancel);
+            if (dstProfile && !(cancel && cancel->load()))
+                out->dstSchemas = (srcProfile && dstProfile->id == srcProfile->id)
+                                      ? out->srcSchemas
+                                      : quesail::discoverMigrationSchemas(*dstProfile, cancel);
+        } catch (...) {}
     });
-    activeThread_ = thread;
-
-    connect(thread, &QThread::finished, this, [this, guarded, out, preferredSchema] {
+    schemaDiscoveryThread_ = thread;
+    connect(thread, &QThread::finished, this, [this, guarded, gen, thread, out, srcId, dstId] {
         if (!guarded)
             return;
-        setTaskBusy(false);
-        activeCancel_.reset();
-        activeThread_.clear();
-
-        if (!out->error.isEmpty()) {
-            quesail::ui::MessageDialog::warning(this, QStringLiteral("加载目标 Schema 失败"), out->error);
-            updateActionStates();
+        if (schemaDiscoveryThread_ == thread) {
+            schemaDiscoveryThread_.clear();
+            schemaDiscoveryCancel_.reset();
+        }
+        if (gen != schemaDiscoveryGeneration_)
             return;
+        if (!srcId.isEmpty() && currentProfileId(Side::Source) == srcId && !out->srcSchemas.isEmpty()) {
+            sourceSchemaSummaries_ = out->srcSchemas;
+            populateSourceSchemaSelector(sourceSchemaSelect_, sourceSchemaSummaries_,
+                                         discoveredSourceSchemas_, checkedSourceSchemas_);
+            rebuildMultiSchemaMenu();
+            syncMultiSchemaButtonLabel();
         }
-
-        discoveredTargetSchemas_.clear();
-        for (const auto &s : out->schemas)
-            discoveredTargetSchemas_ << s.name;
-
-        const QString targetChoice = !preferredSchema.isEmpty() ? preferredSchema : selectedTargetSchema();
-        {
-            QSignalBlocker b(targetSchemaSelect_);
-            targetSchemaSelect_->clear();
-            for (const auto &name : discoveredTargetSchemas_)
-                targetSchemaSelect_->addItem(quesail::ui::objectIcon(QStringLiteral("schema")), name, name);
-            auto ensureCandidate = [&](const QString &cand) {
-                if (cand.isEmpty() || targetSchemaSelect_->findData(cand) >= 0)
-                    return;
-                targetSchemaSelect_->addItem(
-                    quesail::ui::objectIcon(QStringLiteral("schema")),
-                    quesail::trText(QStringLiteral("%1 (待新建 · 将自动创建)")).arg(cand),
-                    cand);
-            };
-            for (const QString &srcSchema : selectedSourceSchemas())
-                ensureCandidate(srcSchema);
-            ensureCandidate(customTargetSchema_);
-            if (!targetChoice.isEmpty()) {
-                const int idx = targetSchemaSelect_->findData(targetChoice);
-                if (idx >= 0)
-                    targetSchemaSelect_->setCurrentIndex(idx);
-            }
+        if (!dstId.isEmpty() && currentProfileId(Side::Target) == dstId && !out->dstSchemas.isEmpty()) {
+            discoveredTargetSchemas_.clear();
+            for (const auto &s : out->dstSchemas)
+                discoveredTargetSchemas_ << s.name;
+            const QString preferred = selectedTargetSchema().isEmpty()
+                                          ? sourceSchemaSelect_->currentData().toString()
+                                          : selectedTargetSchema();
+            populateTargetSchemaSelector(targetSchemaSelect_, discoveredTargetSchemas_,
+                                         selectedSourceSchemas(), customTargetSchema_, preferred);
         }
-        refreshTargetInspection();
+        if (!busy_ && !externalBusy_ && !selectedTargetSchema().isEmpty())
+            refreshTargetInspection();
         updateActionStates();
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
@@ -313,9 +294,7 @@ void DataTransferPane::refreshTargetInspection() {
         return;
     }
 
-    const bool canInspectSilently = dstProfileOpt->secretsLoaded || dstProfileOpt->savePassword ||
-                                    dstProfileOpt->credentialSource != quesail::CredentialSource::Prompt ||
-                                    quesail::isFileDatabase(dstProfileOpt->driver);
+    const bool canInspectSilently = canAutoLoadMigrationProfileSilently(dstProfileOpt);
 
     if (!canInspectSilently || busy_ || externalBusy_) {
         const bool exists = discoveredTargetSchemas_.contains(targetSchema, Qt::CaseInsensitive);
@@ -453,6 +432,7 @@ void DataTransferPane::rebuildMultiSchemaMenu() {
             else
                 checkedSourceSchemas_.remove(schema);
             syncMultiSchemaButtonLabel();
+            invalidateAssessmentResults();
             updateActionStates();
         });
         schemaActions.push_back(act);
@@ -465,6 +445,7 @@ void DataTransferPane::rebuildMultiSchemaMenu() {
             checkedSourceSchemas_.insert(s);
         rebuildMultiSchemaMenu();
         syncMultiSchemaButtonLabel();
+        invalidateAssessmentResults();
         updateActionStates();
     });
     auto *clearAct = multiSchemaMenu_->addAction(QStringLiteral("清空多选"));
@@ -475,6 +456,7 @@ void DataTransferPane::rebuildMultiSchemaMenu() {
             checkedSourceSchemas_.insert(single);
         rebuildMultiSchemaMenu();
         syncMultiSchemaButtonLabel();
+        invalidateAssessmentResults();
         updateActionStates();
     });
 
@@ -538,53 +520,88 @@ void DataTransferPane::swapSides() {
         setSourceSelection(dstId, dstSchema);
     if (!srcSchema.isEmpty())
         setTargetSelection(srcId, srcSchema);
+    invalidateAssessmentResults();
     updateActionStates();
+    scheduleAutoLoadSchemasIfReady(SchemaDiscoveryScope::Both);
 }
 
 // ============================================================================
 // Page 1 Actions: Portrait, Strategy, Pre-Checks, Checkpoints, PDF
 // ============================================================================
-void DataTransferPane::collectPortraitAndStrategy(bool advanceToPage2) {
-    if (busy_ || externalBusy_ || isTaskArchived())
+bool DataTransferPane::hasSourcePortrait() const {
+    return currentPortrait_.databaseKind != quesail::DatabaseKind::Unknown;
+}
+bool DataTransferPane::hasPreChecks() const { return !currentPreChecks_.isEmpty(); }
+int DataTransferPane::unresolvedPreCheckBlockerCount() const {
+    return countUnresolvedPreCheckBlockers(currentPreChecks_);
+}
+bool DataTransferPane::isAssessmentGateSatisfied() const {
+    return isTaskArchived() || !lastReport_.objects.isEmpty() || !currentCheckpoint_.taskId.isEmpty() ||
+           (hasSourcePortrait() && hasPreChecks() && unresolvedPreCheckBlockerCount() == 0);
+}
+QString DataTransferPane::assessmentGateBlockReason() const {
+    return assessmentGateBlockReasonText(hasSourcePortrait(), hasPreChecks(), unresolvedPreCheckBlockerCount());
+}
+void DataTransferPane::invalidateAssessmentResults() {
+    if (!hasSourcePortrait() && !hasPreChecks() && currentTargetPortrait_.databaseKind == quesail::DatabaseKind::Unknown)
         return;
+    currentPortrait_ = {}; currentTargetPortrait_ = {}; currentStrategy_ = {};
+    currentPreChecks_.clear(); lastAiAssessAdvice_.reset();
+    if (preCheckModel_) preCheckModel_->refresh();
+    if (preCheckDetailText_) preCheckDetailText_->clear();
+    refreshPortraitView(); refreshTargetPortraitView(); updatePage2SummaryBadges();
+    updateActionStates();
+}
+void DataTransferPane::focusFirstPreCheckBlockerWithWarning() {
+    if (assessTabs_ && preCheckTab_) assessTabs_->setCurrentWidget(preCheckTab_);
+    const int row = firstUnresolvedPreCheckBlockerRow(currentPreChecks_);
+    if (preCheckTableView_ && row >= 0) preCheckTableView_->selectRow(row);
+    quesail::ui::MessageDialog::warning(this, QStringLiteral("迁移前检查"), assessmentGateBlockReason());
+}
+void DataTransferPane::handleAssessNextClicked() {
+    if (busy_ || externalBusy_ || isTaskArchived()) return;
+    if (!hasSourcePortrait()) { collectPortraitAndStrategy(true); return; }
+    if (!hasPreChecks()) { runPreChecksAsync(true); return; }
+    if (unresolvedPreCheckBlockerCount() > 0) { focusFirstPreCheckBlockerWithWarning(); return; }
+    setCurrentPageIndex(PageObjectsPolicy);
+    if (currentPlan_.objects.isEmpty()) planObjectsAsync(false);
+}
 
+void DataTransferPane::collectPortraitAndStrategy(bool advanceToPage2) {
+    if (busy_ || externalBusy_ || isTaskArchived()) return;
     const auto srcProfile = authenticateProfile(currentProfileId(Side::Source));
-    if (!srcProfile)
-        return;
+    if (!srcProfile) return;
     const auto dstProfileOpt = findProfile(currentProfileId(Side::Target));
     const quesail::DatabaseKind targetKind = dstProfileOpt ? dstProfileOpt->driver : srcProfile->driver;
-
     std::optional<quesail::ConnectionProfile> dstAuthProfile;
-    if (dstProfileOpt &&
-        (dstProfileOpt->secretsLoaded || dstProfileOpt->savePassword ||
-         dstProfileOpt->credentialSource != quesail::CredentialSource::Prompt ||
-         quesail::isFileDatabase(dstProfileOpt->driver))) {
+    if (advanceToPage2) {
+        if (!dstProfileOpt) return;
+        dstAuthProfile = authenticateProfile(dstProfileOpt->id);
+        if (!dstAuthProfile) return;
+    } else if (canAutoLoadMigrationProfileSilently(dstProfileOpt)) {
         dstAuthProfile = authenticateProfile(dstProfileOpt->id);
     }
-
     const QStringList schemas = selectedSourceSchemas();
     const QString targetSchema = selectedTargetSchema();
     const double indexOverhead = indexOverheadSpin_ ? indexOverheadSpin_->value() : 1.3;
-
+    const bool caseSensitive = currentCaseSensitiveMatchingFromUi();
     currentTask_.status = quesail::MigrationTaskStatus::Profiling;
     updateTaskStatusBadge();
-
     setTaskBusy(true);
     activeCancel_ = quesail::cancellation();
     const auto cancel = activeCancel_;
-
     struct Outcome {
         quesail::SourceDatabasePortrait portrait;
         quesail::TargetDatabasePortrait targetPortrait;
-        bool hasTargetPortrait = false;
         quesail::MigrationStrategy strategy;
+        QVector<quesail::PreCheckItem> checks;
+        bool hasTargetPortrait = false, hasPreChecks = false;
         QString error;
     };
     auto out = std::make_shared<Outcome>();
     QPointer<DataTransferPane> guarded(this);
-
     auto *thread = QThread::create([src = *srcProfile, schemas, targetKind, dstAuthProfile,
-                                    targetSchema, indexOverhead, cancel, out] {
+                                    targetSchema, indexOverhead, caseSensitive, advanceToPage2, cancel, out] {
         try {
             out->portrait = quesail::collectSourcePortrait(src, schemas, targetKind, cancel);
             if (!(cancel && cancel->load()))
@@ -594,35 +611,36 @@ void DataTransferPane::collectPortraitAndStrategy(bool advanceToPage2) {
                     *dstAuthProfile, targetSchema, &out->portrait, indexOverhead, cancel);
                 out->hasTargetPortrait = true;
             }
-        } catch (const std::exception &e) {
-            out->error = QString::fromUtf8(e.what());
-        } catch (...) {
-            out->error = quesail::trText(QStringLiteral("未知内部异常"));
-        }
+            if (advanceToPage2 && dstAuthProfile && !(cancel && cancel->load())) {
+                out->checks = quesail::runMigrationPreChecks(
+                    src, schemas, *dstAuthProfile, targetSchema, &out->portrait, true,
+                    cancel, indexOverhead, caseSensitive);
+                out->hasPreChecks = true;
+            }
+        } catch (const std::exception &e) { out->error = QString::fromUtf8(e.what()); }
+        catch (...) { out->error = quesail::trText(QStringLiteral("未知内部异常")); }
     });
     activeThread_ = thread;
-
     connect(thread, &QThread::finished, this, [this, guarded, out, advanceToPage2] {
-        if (!guarded)
-            return;
-        setTaskBusy(false);
-        activeCancel_.reset();
-        activeThread_.clear();
-
+        if (!guarded) return;
+        setTaskBusy(false); activeCancel_.reset(); activeThread_.clear();
         if (!out->error.isEmpty()) {
             currentTask_.status = quesail::MigrationTaskStatus::Pending;
             updateTaskStatusBadge();
             appendTaskLog(QStringLiteral("S1"), QStringLiteral("ERROR"), {}, out->error);
             quesail::ui::MessageDialog::warning(this, QStringLiteral("采集源库画像失败"), out->error);
-            updateActionStates();
-            return;
+            updateActionStates(); return;
         }
-
         currentPortrait_ = std::move(out->portrait);
         currentStrategy_ = std::move(out->strategy);
-        if (out->hasTargetPortrait)
-            currentTargetPortrait_ = std::move(out->targetPortrait);
-
+        if (out->hasTargetPortrait) currentTargetPortrait_ = std::move(out->targetPortrait);
+        if (out->hasPreChecks) {
+            currentPreChecks_ = std::move(out->checks);
+            preCheckModel_->refresh();
+            if (!currentPreChecks_.isEmpty()) preCheckTableView_->selectRow(0);
+            appendTaskLog(QStringLiteral("S3"), QStringLiteral("INFO"), selectedTargetSchema(),
+                          quesail::trText(QStringLiteral("迁移前检查完成（共 %1 项）")).arg(currentPreChecks_.size()));
+        }
         currentTask_.status = quesail::MigrationTaskStatus::Pending;
         appendTaskLog(QStringLiteral("S1"), QStringLiteral("INFO"),
                       selectedSourceSchemas().join(QStringLiteral(",")),
@@ -630,25 +648,19 @@ void DataTransferPane::collectPortraitAndStrategy(bool advanceToPage2) {
                           .arg(currentStrategy_.totalObjects)
                           .arg(quesail::formatMigrationBytes(currentPortrait_.totalEstimatedBytes)));
         if (out->hasTargetPortrait) {
-            appendTaskLog(QStringLiteral("S2"), QStringLiteral("INFO"),
-                          selectedTargetSchema(),
+            appendTaskLog(QStringLiteral("S2"), QStringLiteral("INFO"), selectedTargetSchema(),
                           quesail::trText(QStringLiteral("采集目标库画像完成（空间状态：%1）"))
                               .arg(currentTargetPortrait_.spaceStatus));
         }
-
-        refreshPortraitView();
-        refreshTargetPortraitView();
-        updatePage2SummaryBadges();
-        syncCurrentTaskSnapshot();
-        persistCurrentTask();
-        refreshTaskSelector();
-        updateTaskStatusBadge();
-        updateActionStates();
-
+        refreshPortraitView(); refreshTargetPortraitView(); updatePage2SummaryBadges();
+        syncCurrentTaskSnapshot(); persistCurrentTask();
+        refreshTaskSelector(); updateTaskStatusBadge(); updateActionStates();
         if (advanceToPage2) {
-            setCurrentPageIndex(PageObjectsPolicy);
-            if (currentPlan_.objects.isEmpty())
-                planObjectsAsync(false);
+            if (unresolvedPreCheckBlockerCount() > 0) focusFirstPreCheckBlockerWithWarning();
+            else if (isAssessmentGateSatisfied()) {
+                setCurrentPageIndex(PageObjectsPolicy);
+                if (currentPlan_.objects.isEmpty()) planObjectsAsync(false);
+            }
         }
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
@@ -748,31 +760,23 @@ void DataTransferPane::onIndexOverheadChanged() {
     }
 }
 
-void DataTransferPane::runPreChecksAsync() {
-    if (busy_ || externalBusy_ || isTaskArchived())
-        return;
-
+void DataTransferPane::runPreChecksAsync(bool advanceToPage2) {
+    if (busy_ || externalBusy_ || isTaskArchived()) return;
     const auto srcProfile = authenticateProfile(currentProfileId(Side::Source));
-    if (!srcProfile)
-        return;
+    if (!srcProfile) return;
     const auto dstProfile = authenticateProfile(currentProfileId(Side::Target));
-    if (!dstProfile)
-        return;
-
+    if (!dstProfile) return;
     const QStringList srcSchemas = selectedSourceSchemas();
     const QString dstSchema = selectedTargetSchema();
     const auto portraitCopy = currentPortrait_;
-    const bool hasPortrait = (portraitCopy.databaseKind != quesail::DatabaseKind::Unknown);
+    const bool hasPortrait = hasSourcePortrait();
     const double indexOverhead = indexOverheadSpin_ ? indexOverheadSpin_->value() : 1.3;
     const bool caseSensitive = currentCaseSensitiveMatchingFromUi();
-
     currentTask_.status = quesail::MigrationTaskStatus::PreChecking;
     updateTaskStatusBadge();
-
     setTaskBusy(true);
     activeCancel_ = quesail::cancellation();
     const auto cancel = activeCancel_;
-
     struct Outcome {
         QVector<quesail::PreCheckItem> checks;
         quesail::TargetDatabasePortrait targetPortrait;
@@ -781,7 +785,6 @@ void DataTransferPane::runPreChecksAsync() {
     };
     auto out = std::make_shared<Outcome>();
     QPointer<DataTransferPane> guarded(this);
-
     auto *thread = QThread::create([src = *srcProfile, srcSchemas, dst = *dstProfile, dstSchema,
                                     portraitCopy, hasPortrait, indexOverhead, caseSensitive, cancel, out] {
         try {
@@ -793,48 +796,37 @@ void DataTransferPane::runPreChecksAsync() {
                     dst, dstSchema, hasPortrait ? &portraitCopy : nullptr, indexOverhead, cancel);
                 out->hasTargetPortrait = true;
             }
-        } catch (const std::exception &e) {
-            out->error = QString::fromUtf8(e.what());
-        } catch (...) {
-            out->error = quesail::trText(QStringLiteral("未知内部异常"));
-        }
+        } catch (const std::exception &e) { out->error = QString::fromUtf8(e.what()); }
+        catch (...) { out->error = quesail::trText(QStringLiteral("未知内部异常")); }
     });
     activeThread_ = thread;
-
-    connect(thread, &QThread::finished, this, [this, guarded, out, dstSchema] {
-        if (!guarded)
-            return;
-        setTaskBusy(false);
-        activeCancel_.reset();
-        activeThread_.clear();
-
+    connect(thread, &QThread::finished, this, [this, guarded, out, dstSchema, advanceToPage2] {
+        if (!guarded) return;
+        setTaskBusy(false); activeCancel_.reset(); activeThread_.clear();
         if (!out->error.isEmpty()) {
             currentTask_.status = quesail::MigrationTaskStatus::Pending;
             updateTaskStatusBadge();
             appendTaskLog(QStringLiteral("S3"), QStringLiteral("ERROR"), dstSchema, out->error);
             quesail::ui::MessageDialog::warning(this, QStringLiteral("迁移前检查失败"), out->error);
-            updateActionStates();
-            return;
+            updateActionStates(); return;
         }
-
         currentPreChecks_ = std::move(out->checks);
-        if (out->hasTargetPortrait) {
-            currentTargetPortrait_ = std::move(out->targetPortrait);
-            refreshTargetPortraitView();
-        }
+        if (out->hasTargetPortrait) { currentTargetPortrait_ = std::move(out->targetPortrait); refreshTargetPortraitView(); }
         currentTask_.status = quesail::MigrationTaskStatus::Pending;
         appendTaskLog(QStringLiteral("S3"), QStringLiteral("INFO"), dstSchema,
                       quesail::trText(QStringLiteral("迁移前检查完成（共 %1 项）")).arg(currentPreChecks_.size()));
         preCheckModel_->refresh();
-        if (preCheckTab_)
-            assessTabs_->setCurrentWidget(preCheckTab_);
-        if (!currentPreChecks_.isEmpty())
-            preCheckTableView_->selectRow(0);
-        syncCurrentTaskSnapshot();
-        persistCurrentTask();
-        refreshTaskSelector();
-        updateTaskStatusBadge();
-        updateActionStates();
+        if (preCheckTab_) assessTabs_->setCurrentWidget(preCheckTab_);
+        if (!currentPreChecks_.isEmpty()) preCheckTableView_->selectRow(0);
+        syncCurrentTaskSnapshot(); persistCurrentTask();
+        refreshTaskSelector(); updateTaskStatusBadge(); updateActionStates();
+        if (advanceToPage2) {
+            if (unresolvedPreCheckBlockerCount() > 0) focusFirstPreCheckBlockerWithWarning();
+            else if (isAssessmentGateSatisfied()) {
+                setCurrentPageIndex(PageObjectsPolicy);
+                if (currentPlan_.objects.isEmpty()) planObjectsAsync(false);
+            }
+        }
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     startSizedWorkerThread(thread);
@@ -1358,19 +1350,17 @@ void DataTransferPane::planObjectsAsync(bool advanceToPreview) {
         const bool caseSensitive = currentCaseSensitiveMatchingFromUi();
         quesail::applyIdentifierCaseAndSchemaPolicy(src, dst, currentPlan_, casePolicy, caseSensitive);
 
-        // Phase 3: Mount & pre-apply verified L4 dialect KB rules before any execution retry
-        quesail::loadMigrationKnowledgeBase(workspaceDataDirectory(), knowledgeBase_);
-        quesail::syncMigrationMemoryL1(currentMemory_, currentTask_, &currentPlan_);
-        const auto l4Res = quesail::applyKnowledgeBaseToMigrationPlan(
-            currentPlan_, currentMemory_, knowledgeBase_, src.driver, dst.driver, taskDirectory());
-        if (copilotPanel_) {
-            copilotPanel_->setKnowledgeBase(knowledgeBase_);
-            copilotPanel_->setMemory(currentMemory_);
-            if (l4Res.objectsUpdated > 0) {
-                copilotPanel_->appendActivityLine(
-                    quesail::trText(QStringLiteral("新任务规划自动命中 L4 跨任务方言知识库，已在零重试前预优化 %1 个对象 DDL（应用 %2 条规则）"))
-                        .arg(l4Res.objectsUpdated)
-                        .arg(l4Res.rulesAppliedCount));
+        // Phase 3: Mount & pre-apply verified L4 dialect KB rules only when AI assist is enabled
+        if (isAiAssistEnabled()) {
+            quesail::loadMigrationKnowledgeBase(workspaceDataDirectory(), knowledgeBase_);
+            quesail::syncMigrationMemoryL1(currentMemory_, currentTask_, &currentPlan_);
+            const auto l4Res = quesail::applyKnowledgeBaseToMigrationPlan(
+                currentPlan_, currentMemory_, knowledgeBase_, src.driver, dst.driver, taskDirectory());
+            if (copilotPanel_) {
+                copilotPanel_->setKnowledgeBase(knowledgeBase_);
+                copilotPanel_->setMemory(currentMemory_);
+                if (l4Res.objectsUpdated > 0)
+                    copilotPanel_->appendActivityLine(quesail::trText(QStringLiteral("新任务规划自动命中 L4 跨任务方言知识库，已在零重试前预优化 %1 个对象 DDL（应用 %2 条规则）")).arg(l4Res.objectsUpdated).arg(l4Res.rulesAppliedCount));
             }
         }
         for (auto &obj : currentPlan_.objects) {
@@ -1502,7 +1492,7 @@ void DataTransferPane::syncCopilotSummary() {
 }
 
 void DataTransferPane::askCopilotQuestionAsync(const QString &question) {
-    if (busy_ || externalBusy_ || question.trimmed().isEmpty())
+    if (!isAiAssistEnabled() || busy_ || externalBusy_ || question.trimmed().isEmpty())
         return;
 
     const auto remoteReq = resolveRemoteAiRequest(dataDirectory_);
@@ -1551,7 +1541,7 @@ void DataTransferPane::askCopilotQuestionAsync(const QString &question) {
 }
 
 void DataTransferPane::runAiAssessmentAnalysisAsync() {
-    if (busy_ || externalBusy_ || isTaskArchived())
+    if (!isAiAssistEnabled() || busy_ || externalBusy_ || isTaskArchived())
         return;
     if (currentPortrait_.databaseKind == quesail::DatabaseKind::Unknown && currentPreChecks_.isEmpty()) {
         quesail::ui::MessageDialog::information(
@@ -1638,7 +1628,7 @@ void DataTransferPane::runAiAssessmentAnalysisAsync() {
 }
 
 void DataTransferPane::applyLastAiStrategyPatch() {
-    if (busy_ || externalBusy_ || isTaskArchived() || !lastAiAssessAdvice_.has_value())
+    if (!isAiAssistEnabled() || busy_ || externalBusy_ || isTaskArchived() || !lastAiAssessAdvice_.has_value())
         return;
 
     quesail::ColumnLengthPolicy lenPol = currentLengthPolicyFromUi();
@@ -1691,7 +1681,7 @@ void DataTransferPane::applyLastAiStrategyPatch() {
 }
 
 void DataTransferPane::runAiVerificationAttributionAsync() {
-    if (busy_ || externalBusy_)
+    if (!isAiAssistEnabled() || busy_ || externalBusy_)
         return;
 
     if (copilotPanel_ && !copilotPanel_->isVisible()) {
@@ -1770,7 +1760,7 @@ void DataTransferPane::runAiVerificationAttributionAsync() {
 }
 
 void DataTransferPane::ensureOfflineAiSummaryOnReport() {
-    if (!lastReport_.aiHealthSummary.trimmed().isEmpty() || lastReport_.objects.isEmpty())
+    if (!isAiAssistEnabled() || !lastReport_.aiHealthSummary.trimmed().isEmpty() || lastReport_.objects.isEmpty())
         return;
     quesail::syncMigrationMemoryL1(currentMemory_, currentTask_, &currentPlan_);
     const auto analysis = quesail::analyzeMigrationReport(lastReport_);
@@ -1782,7 +1772,7 @@ void DataTransferPane::ensureOfflineAiSummaryOnReport() {
 }
 
 void DataTransferPane::generateAiReportSummaryAsync() {
-    if (busy_ || externalBusy_ || lastReport_.objects.isEmpty())
+    if (!isAiAssistEnabled() || busy_ || externalBusy_ || lastReport_.objects.isEmpty())
         return;
 
     if (copilotPanel_ && !copilotPanel_->isVisible()) {
@@ -1837,7 +1827,7 @@ void DataTransferPane::generateAiReportSummaryAsync() {
 }
 
 void DataTransferPane::runAiBatchAutoHealAsync(bool automaticAfterMigration) {
-    if (busy_ || externalBusy_ || isTaskArchived())
+    if (!isAiAssistEnabled() || busy_ || externalBusy_ || isTaskArchived())
         return;
 
     QVector<quesail::MigrationErrorRecord> unresolved;
@@ -2031,7 +2021,7 @@ void DataTransferPane::runAiBatchAutoHealAsync(bool automaticAfterMigration) {
 }
 
 void DataTransferPane::runAdversarialRefineForActiveObjectAsync() {
-    if (busy_ || externalBusy_ || isTaskArchived() || activePreviewObjectKey_.trimmed().isEmpty())
+    if (!isAiAssistEnabled() || busy_ || externalBusy_ || isTaskArchived() || activePreviewObjectKey_.trimmed().isEmpty())
         return;
 
     const auto srcOpt = lastSourceProfile_ ? lastSourceProfile_ : findProfile(currentProfileId(Side::Source));
@@ -2142,7 +2132,7 @@ void DataTransferPane::runAdversarialRefineForActiveObjectAsync() {
 }
 
 void DataTransferPane::runAiPreConvertManualObjectsAsync() {
-    if (busy_ || externalBusy_ || isTaskArchived())
+    if (!isAiAssistEnabled() || busy_ || externalBusy_ || isTaskArchived())
         return;
 
     const auto srcOpt = lastSourceProfile_ ? lastSourceProfile_ : findProfile(currentProfileId(Side::Source));

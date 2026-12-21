@@ -298,6 +298,7 @@ set(quesail_core_sources
     src/core/memory_diagnostics.cpp
     src/core/migration_agent.cpp
     src/core/migration_assessment.cpp
+    src/core/migration_dialect_caps.cpp
     src/core/migration_engine.cpp
     src/core/migration_engine_context.cpp
     src/core/migration_engine_exec.cpp

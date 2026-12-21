@@ -770,7 +770,7 @@ MigrationErrorCategory classifyMigrationError(const QString &rawError) {
     // DataType Incompatible / Truncation
     if (code == QLatin1String("42804") || code == QLatin1String("22P02") || code == QLatin1String("22001") ||
         code == QLatin1String("22003") || code == QLatin1String("22007") || code == QLatin1String("22008") ||
-        code == QLatin1String("42703") || code == QLatin1String("1264") || code == QLatin1String("1265") ||
+        code == QLatin1String("42703") || code == QLatin1String("1067") || code == QLatin1String("1264") || code == QLatin1String("1265") ||
         code == QLatin1String("-6108") || code == QLatin1String("-6111") ||
         code == QLatin1String("-6116") || code == QLatin1String("-6120") ||
         code == QLatin1String("1292") || code == QLatin1String("1406") ||
@@ -784,12 +784,14 @@ MigrationErrorCategory classifyMigrationError(const QString &rawError) {
         lower.contains(QStringLiteral("cannot cast")) || lower.contains(QStringLiteral("cannot be cast")) ||
         lower.contains(QStringLiteral("incompatible")) || lower.contains(QStringLiteral("conversion failed")) ||
         lower.contains(QStringLiteral("invalid data type")) || lower.contains(QStringLiteral("unknown data type")) ||
+        lower.contains(QStringLiteral("invalid default value")) || lower.contains(QStringLiteral("invalid default")) ||
         lower.contains(QStringLiteral("类型不兼容"))) {
         return MigrationErrorCategory::DataTypeIncompatible;
     }
 
     // Syntax
     if (code == QLatin1String("42601") || code == QLatin1String("1064") ||
+        code == QLatin1String("1068") || code == QLatin1String("1075") ||
         code == QLatin1String("-2007") || code == QLatin1String("-2124") ||
         code == QLatin1String("-2128") || code == QLatin1String("-2206") ||
         code == QLatin1String("ORA-00900") || code == QLatin1String("ORA-00904") ||
@@ -803,6 +805,9 @@ MigrationErrorCategory classifyMigrationError(const QString &rawError) {
         lower.contains(QStringLiteral("command not properly ended")) ||
         lower.contains(QStringLiteral("unrecognized token")) || lower.contains(QStringLiteral("语法错误")) ||
         lower.contains(QStringLiteral("语法分析出错")) ||
+        lower.contains(QStringLiteral("incorrect table definition")) ||
+        lower.contains(QStringLiteral("must be defined as a key")) ||
+        lower.contains(QStringLiteral("multiple primary key")) ||
         lower.contains(QStringLiteral("无效的约束名")) ||
         lower.contains(QStringLiteral("invalid constraint name")) ||
         lower.contains(QStringLiteral("无法解析的成员访问表达式")) ||

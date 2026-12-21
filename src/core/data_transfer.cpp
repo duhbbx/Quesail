@@ -5,6 +5,7 @@
 #include "quesail/data_edit.hpp"
 #include "quesail/database.hpp"
 #include "quesail/migration_ir.hpp"
+#include "migration_dialect_caps.hpp"
 #include "quesail/sql.hpp"
 #include "table_design_internal.hpp"
 
@@ -240,17 +241,6 @@ QString formatDecimal(const QString &keyword, int precision, int scale, int defa
     if (defaultPrecision > 0)
         return QStringLiteral("%1(%2,%3)").arg(keyword).arg(defaultPrecision).arg(defaultScale);
     return keyword;
-}
-
-QString sanitizeDefaultExpression(const QString &expr, DatabaseKind sourceKind, DatabaseKind targetKind,
-                                  const QString &colName, QStringList &warnings) {
-    const QString trimmed = expr.trimmed();
-    if (trimmed.isEmpty())
-        return {};
-    if (sourceKind == targetKind)
-        return trimmed;
-    const DefaultExprIR ir = parseDefaultExprToIr(trimmed, sourceKind);
-    return renderDefaultExprFromIr(ir, targetKind, colName, &warnings);
 }
 
 QStringList extractForeignKeyTargets(const TableDefinition &table) {
@@ -1419,9 +1409,10 @@ DataTransferPlan planDataTransfer(const ConnectionProfile &source, const QString
                 if (col.autoIncrement) {
                     col.defaultExpression.clear();
                 } else if (!col.defaultExpression.trimmed().isEmpty()) {
-                    col.defaultExpression = sanitizeDefaultExpression(col.defaultExpression, source.driver,
-                                                                      target.driver, srcDef.node.object + QLatin1Char('.') + col.name,
-                                                                      plan.warnings);
+                    migration_caps::reconcileColumnTypeAndDefaultForTarget(
+                        col, source.driver, target.driver,
+                        srcDef.node.object + QLatin1Char('.') + col.name, plan.warnings);
+                    mappedType = col.type;
                 }
             } else if (col.autoIncrement && (isPostgresFamily(target.driver) || isOracleFamily(target.driver))) {
                 col.generation = QStringLiteral("BY DEFAULT");

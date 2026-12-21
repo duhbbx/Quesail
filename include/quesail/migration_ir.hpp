@@ -196,6 +196,8 @@ struct TriggerHeaderIR {
     QString tableName;
     QString timing;    // "BEFORE" / "AFTER" / "INSTEAD OF"
     QStringList events; // e.g. {"INSERT", "UPDATE", "DELETE"}
+    QStringList updateOfColumns; // e.g. {"salary"} from UPDATE OF salary
+    QString whenCondition;       // e.g. "NEW.salary <> OLD.salary" from WHEN (...)
     RoutineBodyIR body;
     bool rowLevel = true;
     bool usesRowSetPseudoTables = false; // e.g. SQL Server INSERTED/DELETED

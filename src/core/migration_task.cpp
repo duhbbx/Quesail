@@ -511,6 +511,7 @@ QJsonObject executionOptionsToJson(const MigrationExecutionOptions &options) {
     obj.insert(QStringLiteral("notifyOnComplete"), options.notifyOnComplete);
     obj.insert(QStringLiteral("notifyOnFailure"), options.notifyOnFailure);
     obj.insert(QStringLiteral("notifyOnPause"), options.notifyOnPause);
+    obj.insert(QStringLiteral("enableAiAssist"), options.enableAiAssist);
     return obj;
 }
 
@@ -540,6 +541,7 @@ MigrationExecutionOptions executionOptionsFromJson(const QJsonObject &obj) {
     options.notifyOnComplete = obj.value(QStringLiteral("notifyOnComplete")).toBool(false);
     options.notifyOnFailure = obj.value(QStringLiteral("notifyOnFailure")).toBool(false);
     options.notifyOnPause = obj.value(QStringLiteral("notifyOnPause")).toBool(false);
+    options.enableAiAssist = obj.value(QStringLiteral("enableAiAssist")).toBool(false);
     return options;
 }
 

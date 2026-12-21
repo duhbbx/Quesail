@@ -1,4 +1,5 @@
 #include "quesail/migration_ir.hpp"
+#include "migration_dialect_caps.hpp"
 #include "quesail/i18n.hpp"
 
 #include "quesail/database_sql.hpp"
@@ -1082,6 +1083,10 @@ DefaultExprIR parseDefaultExprToIr(const QString &expr, DatabaseKind sourceKind)
         ir.kind = DefaultExprKind::CurrentUtcTimestamp;
         return ir;
     }
+    if (migration_caps::isCanonicalUtcTimestampExpr(work, sourceKind)) {
+        ir.kind = DefaultExprKind::CurrentUtcTimestamp;
+        return ir;
+    }
     if ((lv.size() == 1 || emptyZeroArgCall) &&
         (headWord == QLatin1String("CURRENT_TIMESTAMP") || headWord == QLatin1String("NOW") ||
          headWord == QLatin1String("GETDATE") || headWord == QLatin1String("SYSDATETIME") ||
@@ -1421,6 +1426,11 @@ QString renderSequenceIr(const SequenceSpecIR &spec, DatabaseKind targetKind,
                          QStringList &notes, DdlConversionStatus &status) {
     if (!spec.parsed || spec.name.trimmed().isEmpty())
         return {};
+    if (!migration_caps::capabilitiesFor(targetKind).supportsNativeSequences) {
+        addIrNote(notes, migration_caps::renderSequenceUnsupportedNote(targetKind));
+        escalateIrStatus(status, DdlConversionStatus::ManualRequired);
+        return {};
+    }
 
     const QString qName = formatQualifiedIdent(spec.schema, spec.name, targetKind);
     QStringList parts;
@@ -1503,10 +1513,6 @@ QString renderSequenceIr(const SequenceSpecIR &spec, DatabaseKind targetKind,
             parts << QStringLiteral("  CACHE ") + *spec.cacheSize;
         else if (spec.noCache)
             parts << QStringLiteral("  NO CACHE");
-    } else if (targetKind == K::OceanBase) {
-        addIrNote(notes, QStringLiteral("OceanBase (MySQL 模式) 不支持独立 CREATE SEQUENCE 对象，建议改用 AUTO_INCREMENT 自增列或切换 OceanBase Oracle 模式"));
-        escalateIrStatus(status, DdlConversionStatus::ManualRequired);
-        return {};
     } else {
         if (spec.startWith)
             parts << QStringLiteral("  START WITH ") + *spec.startWith;
@@ -1839,7 +1845,8 @@ std::optional<QVector<IndexKeyIR>> parseIndexKeysToIr(const TableObject &object,
             keys.append({column});
         return keys.isEmpty() ? std::nullopt : std::make_optional(keys);
     }
-    const auto bytes = object.expression.toUtf8();
+    const QString exprText = stripOuterBalancedParens(object.expression.trimmed());
+    const auto bytes = exprText.toUtf8();
     const auto lexed = sql::lex({bytes.constData(), size_t(bytes.size())}, scriptDialect(sourceKind));
     if (!lexed.diagnostics.empty())
         return std::nullopt;
@@ -2053,6 +2060,12 @@ IndexMigrationDecision evaluateIndexMigration(const TableObject &index,
                                               const QVector<TableColumn> &targetColumns) {
     IndexMigrationDecision out;
     out.ir = parseIndexToIr(index, sourceKind);
+    if (out.ir.hasExpressionKeys && targetKind != K::Unknown && targetKind != sourceKind) {
+        if (auto targetKeys = parseIndexKeysToIr(index, targetKind)) {
+            out.ir.keyColumns = *targetKeys;
+            out.ir.hasExpressionKeys = false;
+        }
+    }
     out.storageLabel = indexStorageTypeLabel(out.ir.storageKind, out.ir.clustered);
 
     auto validateBoundKeys = [&](QString *errorOut) -> bool {
@@ -2512,7 +2525,21 @@ TriggerHeaderIR parseTriggerHeaderToIr(const QString &ddl, DatabaseKind sourceKi
         QStringList evs;
         while (idx < lv.size()) {
             if (lv.isWord(idx, "INSERT") || lv.isWord(idx, "UPDATE") || lv.isWord(idx, "DELETE")) {
-                evs.append(lv.upper(idx++));
+                const QString ev = lv.upper(idx++);
+                evs.append(ev);
+                if (ev == QLatin1String("UPDATE") && lv.isWord(idx, "OF")) {
+                    ++idx;
+                    while (idx < lv.size() && lv.isIdentLike(idx)) {
+                        const QString col = lv.identText(idx++);
+                        if (!col.isEmpty() && !ir.updateOfColumns.contains(col))
+                            ir.updateOfColumns.append(col);
+                        if (lv.isSymbol(idx, ",")) {
+                            ++idx;
+                            continue;
+                        }
+                        break;
+                    }
+                }
                 if (lv.isSymbol(idx, ",") || lv.isWord(idx, "OR")) {
                     ++idx;
                     continue;
@@ -2561,6 +2588,13 @@ TriggerHeaderIR parseTriggerHeaderToIr(const QString &ddl, DatabaseKind sourceKi
         explicitRowLevel = true;
         rowLevelVal = lv.isWord(i + 2, "ROW");
         i += 3;
+    }
+    if (lv.isWord(i, "WHEN") && i + 1 < lv.size() && lv.isSymbol(i + 1, "(")) {
+        const size_t closeIdx = lv.skipParen(i + 1);
+        if (closeIdx < lv.size()) {
+            ir.whenCondition = lv.sliceTokens(i + 2, closeIdx).trimmed();
+            i = closeIdx + 1;
+        }
     }
     if (i >= lv.size())
         return ir;
@@ -2705,11 +2739,6 @@ QString renderTriggerFromIr(const TriggerHeaderIR &ir, DatabaseKind targetKind,
             addIrNote(notes, QStringLiteral("MySQL / OceanBase (MySQL 模式) 仅支持行级触发器 (FOR EACH ROW) 与 NEW/OLD 行变量，不支持语句级 INSERTED / DELETED 过渡表"));
             escalateIrStatus(status, DdlConversionStatus::ManualRequired);
         }
-        if (ir.events.size() > 1) {
-            addIrNote(notes, quesail::trText(QStringLiteral("目标方言单条 CREATE TRIGGER 仅支持单一 DML 事件（当前为 %1），请拆分为独立触发器"))
-                                 .arg(ir.events.join(QStringLiteral(", "))));
-            escalateIrStatus(status, DdlConversionStatus::ManualRequired);
-        }
         if (ir.timing == QLatin1String("INSTEAD OF")) {
             addIrNote(notes, QStringLiteral("目标方言不支持 INSTEAD OF 触发器，请改写为 BEFORE/AFTER 行级触发器"));
             escalateIrStatus(status, DdlConversionStatus::ManualRequired);
@@ -2719,6 +2748,10 @@ QString renderTriggerFromIr(const TriggerHeaderIR &ir, DatabaseKind targetKind,
                                  .arg(bodyStmtCount));
             escalateIrStatus(status, DdlConversionStatus::Warning);
         }
+        const QString rawTrig = QStringLiteral("CREATE TRIGGER %1\n%2 %3 ON %4\nFOR EACH ROW\n%5")
+                                    .arg(qTrg, ir.timing, ir.events.join(QStringLiteral(" OR ")), qTbl, body);
+        return migration_caps::sanitizeTriggerForTargetCapabilities(
+            rawTrig, &ir, ir.sourceKind, targetKind, notes, status);
     }
     if (ir.sourceKind != targetKind && status == DdlConversionStatus::AutoSuccess) {
         addIrNote(notes, QStringLiteral("跨方言触发器已通过统一 IR 转换头部结构，请在目标库编译验证"));
@@ -2953,134 +2986,8 @@ RoutineHeaderIR parseRoutineHeaderToIr(const QString &ddl, DatabaseKind sourceKi
 
 QString renderRoutineFromIr(const RoutineHeaderIR &ir, DatabaseKind targetKind,
                             QStringList &notes, DdlConversionStatus &status) {
-    if (!ir.parsed || ir.name.trimmed().isEmpty())
-        return {};
-
-    const QString qName = formatQualifiedIdent(ir.schema, ir.name, targetKind);
-    const QString kindWord = ir.isFunction ? QStringLiteral("FUNCTION") : QStringLiteral("PROCEDURE");
-    QString body = renderRoutineBody(ir.body, targetKind);
-
-    QSet<QString> paramNames;
-    for (const auto &p : ir.params)
-        paramNames.insert(p.name.toLower());
-
-    if (ir.sourceKind == K::SQLServer && targetKind != K::SQLServer) {
-        {
-            const LexView lv(body, K::SQLServer);
-            std::vector<ByteEdit> edits;
-            for (size_t i = 0; i < lv.size(); ++i) {
-                const QString tok = lv.raw(i);
-                if (tok.size() >= 2 && tok.startsWith(QLatin1Char('@')) && tok[1] != QLatin1Char('@') &&
-                    (tok[1].isLetter() || tok[1] == QLatin1Char('_'))) {
-                    const QString n = tok.mid(1);
-                    const QString rep = (paramNames.contains(n.toLower()) ? QStringLiteral("p_") : QStringLiteral("v_")) + n;
-                    edits.push_back({lv.sig[i].begin, lv.sig[i].end, rep});
-                }
-            }
-            body = applyByteEdits(lv.bytes, std::move(edits));
-        }
-        {
-            const LexView lv(body, targetKind);
-            std::vector<ByteEdit> edits;
-            for (size_t i = 0; i + 2 < lv.size(); ++i) {
-                if (lv.isWord(i, "SET") && lv.sig[i + 1].kind == sql::TokenKind::Word &&
-                    lv.isSymbol(i + 2, "=")) {
-                    const QString varName = lv.raw(i + 1);
-                    if (varName.startsWith(QStringLiteral("v_"), Qt::CaseInsensitive) ||
-                        varName.startsWith(QStringLiteral("p_"), Qt::CaseInsensitive)) {
-                        edits.push_back({lv.sig[i].begin, lv.sig[i + 2].end,
-                                         varName + QStringLiteral(" :=")});
-                        i += 2;
-                    }
-                }
-            }
-            body = applyByteEdits(lv.bytes, std::move(edits));
-        }
-    }
-
-    QStringList renderedParams;
-    for (const auto &p : ir.params) {
-        const QString mappedType = mapColumnTypeBetweenDialects(p.sourceType, ir.sourceKind, targetKind);
-        const QString paramIdent = (targetKind == K::SQLServer)
-                                       ? (QStringLiteral("@") + p.name)
-                                       : ((ir.sourceKind == K::SQLServer) ? (QStringLiteral("p_") + p.name) : quoteIdentifier(p.name, targetKind));
-        QString defClause;
-        if (!p.defaultValue.isEmpty()) {
-            const QString renderedDef = renderDefaultExprFromIr(parseDefaultExprToIr(p.defaultValue, ir.sourceKind), targetKind);
-            if (!renderedDef.isEmpty())
-                defClause = (targetKind == K::SQLServer ? QStringLiteral(" = ") : QStringLiteral(" DEFAULT ")) + renderedDef;
-        }
-        if (targetKind == K::SQLServer) {
-            const QString mod = (p.mode == QLatin1String("IN")) ? QString{} : QStringLiteral(" OUTPUT");
-            renderedParams.append(QStringLiteral("  %1 %2%3%4").arg(paramIdent, mappedType, defClause, mod));
-        } else {
-            const QString mod = isMySqlFamily(targetKind)
-                                    ? (p.mode == QLatin1String("IN OUT") ? QStringLiteral("INOUT") : p.mode)
-                                    : p.mode;
-            renderedParams.append(QStringLiteral("  %1 %2 %3%4").arg(paramIdent, mod, mappedType, defClause));
-        }
-    }
-
-    if (ir.sourceKind != targetKind && ir.hasComplexControlFlow) {
-        if (std::any_of(ir.params.cbegin(), ir.params.cend(), [](const auto &param) { return param.readOnly; }))
-            addIrNote(notes, QStringLiteral("表值参数 TVP READONLY 需要目标端行集输入及调用接口映射"));
-        if (ir.body.usesExceptionHandling || ir.body.usesTransactionControl)
-            addIrNote(notes, QStringLiteral("例程的异常传播和事务回滚边界需要目标库映射"));
-        if (ir.body.readsGeneratedIdentity)
-            addIrNote(notes, QStringLiteral("生成主键必须绑定到当前 INSERT，需保留作用域及并发语义"));
-        if (ir.body.usesJsonRowSerialization)
-            addIrNote(notes, QStringLiteral("FOR JSON 的序列化语义需要目标库映射"));
-        if (notes.isEmpty())
-            addIrNote(notes, QStringLiteral("例程包含需要目标库映射的控制流或参数声明"));
-        escalateIrStatus(status, DdlConversionStatus::ManualRequired);
-        if (ir.body.usesExceptionHandling || ir.body.usesTransactionControl ||
-            ir.body.readsGeneratedIdentity || ir.body.usesJsonRowSerialization)
-            return {};
-    } else if (ir.sourceKind != targetKind) {
-        addIrNote(notes, QStringLiteral("已通过例程 IR 转换参数签名与基础表达式，请在目标库编译验证"));
-        escalateIrStatus(status, DdlConversionStatus::Warning);
-    }
-
-    if (!startsWithBeginOrDeclare(body, targetKind))
-        body = QStringLiteral("BEGIN\n  %1\nEND;").arg(body);
-
-    const QString paramBlock = renderedParams.isEmpty()
-                                   ? QString{}
-                                   : QStringLiteral(" (\n%1\n)").arg(renderedParams.join(QStringLiteral(",\n")));
-
-    if (usesOracleStyleDdl(targetKind)) {
-        const QString retClause = (ir.isFunction && !ir.returnType.isEmpty())
-                                      ? QStringLiteral(" RETURN %1").arg(mapColumnTypeBetweenDialects(ir.returnType, ir.sourceKind, targetKind))
-                                      : QString{};
-        if (targetKind == K::Dameng) {
-            const LexView lv(body, targetKind);
-            std::vector<ByteEdit> edits;
-            for (size_t i = 0; i + 3 < lv.size(); ++i) {
-                if (lv.isWord(i, "TOP") && lv.isSymbol(i + 1, "(") &&
-                    lv.sig[i + 2].kind == sql::TokenKind::Word && lv.isSymbol(i + 3, ")")) {
-                    edits.push_back({lv.sig[i].begin, lv.sig[i + 3].end,
-                                     QStringLiteral("TOP ") + lv.raw(i + 2)});
-                    i += 3;
-                }
-            }
-            body = applyByteEdits(lv.bytes, std::move(edits));
-            body = terminateDmsqlBlock(body);
-        }
-        return QStringLiteral("CREATE OR REPLACE %1 %2%3%4\nAS\n%5").arg(kindWord, qName, paramBlock, retClause, body);
-    }
-    if (usesPostgresStyleDdl(targetKind)) {
-        const QString retClause = (ir.isFunction && !ir.returnType.isEmpty())
-                                      ? QStringLiteral(" RETURNS %1").arg(mapColumnTypeBetweenDialects(ir.returnType, ir.sourceKind, targetKind))
-                                      : QString{};
-        return QStringLiteral("CREATE OR REPLACE %1 %2%3%4\nLANGUAGE plpgsql\nAS $$\n%5\n$$;").arg(kindWord, qName, paramBlock, retClause, body);
-    }
-    if (targetKind == K::SQLServer) {
-        const QString retClause = (ir.isFunction && !ir.returnType.isEmpty())
-                                      ? QStringLiteral(" RETURNS %1").arg(mapColumnTypeBetweenDialects(ir.returnType, ir.sourceKind, targetKind))
-                                      : QString{};
-        return QStringLiteral("CREATE OR ALTER %1 %2%3%4\nAS\n%5").arg(kindWord, qName, paramBlock, retClause, body);
-    }
-    return QStringLiteral("CREATE %1 %2%3\n%4").arg(kindWord, qName, paramBlock, body);
+    return migration_caps::renderRoutineFromIrWithCapabilities(
+        ir, targetKind, notes, status, renderRoutineBody(ir.body, targetKind));
 }
 
 QString lowerPortableQueryFunctionsForCompilerIr(const QString &querySql,

@@ -115,11 +115,6 @@ void DataTransferPane::buildTaskListView() {
     taskListTableView_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     taskListTableView_->verticalHeader()->setVisible(false);
     taskListTableView_->horizontalHeader()->setStretchLastSection(true);
-    taskListTableView_->setColumnWidth(0, 220);
-    taskListTableView_->setColumnWidth(1, 240);
-    taskListTableView_->setColumnWidth(2, 110);
-    taskListTableView_->setColumnWidth(3, 120);
-    taskListTableView_->setColumnWidth(4, 150);
     taskListTableView_->setContextMenuPolicy(Qt::CustomContextMenu);
 
     auto *hintLbl = new QLabel(
@@ -207,6 +202,7 @@ void DataTransferPane::buildTaskDetailView() {
     detailContentSplitter_->addWidget(pageStack_);
 
     copilotPanel_ = new MigrationCopilotPanel(detailContentSplitter_);
+    copilotPanel_->hide();
     detailContentSplitter_->addWidget(copilotPanel_);
     detailContentSplitter_->setStretchFactor(0, 3);
     detailContentSplitter_->setStretchFactor(1, 1);
@@ -271,6 +267,10 @@ void DataTransferPane::buildTaskDetailView() {
         }
     });
 
+    for (auto *tv : findChildren<QTableView *>()) {
+        const int maxW = (tv == previewObjectListView_) ? 220 : quesail::ui::kDefaultMaxGridColumnWidth;
+        installAdaptiveTableColumns(tv, maxW);
+    }
     setCurrentPageIndex(PageConnectAssess);
 }
 
@@ -300,8 +300,7 @@ void DataTransferPane::buildTopTaskBar(QVBoxLayout *root) {
     taskLabel->setStyleSheet(QStringLiteral("font-weight:600;"));
     taskSelect_ = new quesail::ui::Select(topTaskCard_);
     taskSelect_->setObjectName(QStringLiteral("transferTaskSelect"));
-    taskSelect_->setProperty("elideCurrentText", true);
-    taskSelect_->setMinimumWidth(200);
+    configureFixedElidedSelect(taskSelect_, 260);
     taskSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
 
     newTaskButton_ = new quesail::ui::Button(QStringLiteral("新建任务"),
@@ -323,24 +322,29 @@ void DataTransferPane::buildTopTaskBar(QVBoxLayout *root) {
                                                  QStringLiteral("transferArchiveTask"),
                                                  quesail::ui::QuickActionIcon::Save,
                                                  topTaskCard_);
+    enableAiAssistCheck_ = new quesail::ui::CheckBox(QStringLiteral("启用 AI 辅助"), topTaskCard_);
+    enableAiAssistCheck_->setObjectName(QStringLiteral("transferEnableAiCheck"));
+    enableAiAssistCheck_->setChecked(false);
+    enableAiAssistCheck_->setToolTip(QStringLiteral("勾选后启用 AI 评估、方言转换、编译自修复、自动自愈与副驾驶助手；默认不勾选，不使用 AI。"));
     toggleCopilotButton_ = new quesail::ui::Button(QStringLiteral("AI 副驾驶"),
                                                    QStringLiteral("transferToggleCopilotBtn"),
                                                    quesail::ui::QuickActionIcon::Sidebar,
                                                    topTaskCard_);
     toggleCopilotButton_->setCheckable(true);
-    toggleCopilotButton_->setChecked(true);
+    toggleCopilotButton_->setChecked(false);
 
     row->addWidget(backToTaskListButton_);
     row->addWidget(taskTitleLabel_);
     row->addWidget(renameTaskButton_);
     row->addSpacing(6);
     row->addWidget(taskLabel);
-    row->addWidget(taskSelect_, 1);
+    row->addWidget(taskSelect_);
     row->addWidget(newTaskButton_);
     row->addWidget(taskStatusBadge_);
     row->addStretch();
     row->addWidget(confirmTaskButton_);
     row->addWidget(archiveTaskButton_);
+    row->addWidget(enableAiAssistCheck_);
     row->addWidget(toggleCopilotButton_);
 
     root->addWidget(topTaskCard_);
@@ -352,9 +356,13 @@ void DataTransferPane::buildTopTaskBar(QVBoxLayout *root) {
     connect(newTaskButton_, &QToolButton::clicked, this, &DataTransferPane::promptCreateTaskDialog);
     connect(confirmTaskButton_, &QToolButton::clicked, this, &DataTransferPane::confirmCurrentTask);
     connect(archiveTaskButton_, &QToolButton::clicked, this, &DataTransferPane::archiveCurrentTask);
+    connect(enableAiAssistCheck_, &QCheckBox::toggled, this, [this](bool enabled) {
+        currentTask_.options.enableAiAssist = enabled;
+        applyAiAssistEnabledToUi(enabled);
+        updateActionStates();
+    });
     connect(toggleCopilotButton_, &QToolButton::toggled, this, [this](bool visible) {
-        if (copilotPanel_)
-            copilotPanel_->setVisible(visible);
+        if (copilotPanel_) copilotPanel_->setVisible(visible && isAiAssistEnabled());
     });
 }
 
@@ -388,13 +396,19 @@ void DataTransferPane::buildStepperBar(QVBoxLayout *root) {
                                             stepperCard_);
         btn->setProperty("stepKey", steps[i].key);
         btn->setCheckable(true);
-        btn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        btn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         stepButtonGroup_->addButton(btn, i);
         stepButtons_.push_back(btn);
         row->addWidget(btn);
     }
+    row->addStretch(1);
 
     connect(stepButtonGroup_, &QButtonGroup::idClicked, this, [this](int id) {
+        if (id > PageConnectAssess && !isAssessmentGateSatisfied()) {
+            quesail::ui::MessageDialog::information(this, QStringLiteral("连接与评估"), assessmentGateBlockReason());
+            updateActionStates();
+            return;
+        }
         setCurrentPageIndex(id);
     });
 
@@ -421,8 +435,7 @@ void DataTransferPane::buildPageConnectAssess() {
     srcConnLbl->setStyleSheet(QStringLiteral("font-weight:600;"));
     sourceConnSelect_ = new quesail::ui::Select(endpointCard);
     sourceConnSelect_->setObjectName(QStringLiteral("transferSourceConnection"));
-    sourceConnSelect_->setProperty("elideCurrentText", true);
-    sourceConnSelect_->setMinimumWidth(160);
+    configureFixedElidedSelect(sourceConnSelect_, 220);
     sourceConnSelect_->enableTextFilter();
     sourceConnSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
 
@@ -431,7 +444,7 @@ void DataTransferPane::buildPageConnectAssess() {
     sourceSchemaSelect_->setObjectName(QStringLiteral("transferSourceSchemaSelect"));
     sourceSchemaSelect_->setEditable(false);
     sourceSchemaSelect_->setSearchPlaceholder(QStringLiteral("搜索 Schema"));
-    sourceSchemaSelect_->setMinimumWidth(160);
+    configureFixedElidedSelect(sourceSchemaSelect_, 200);
 
     multiSchemaButton_ = new quesail::ui::Button(QStringLiteral("多 Schema (0)"),
                                                  QStringLiteral("transferMultiSchemaBtn"),
@@ -452,8 +465,7 @@ void DataTransferPane::buildPageConnectAssess() {
     dstConnLbl->setStyleSheet(QStringLiteral("font-weight:600;"));
     targetConnSelect_ = new quesail::ui::Select(endpointCard);
     targetConnSelect_->setObjectName(QStringLiteral("transferTargetConnection"));
-    targetConnSelect_->setProperty("elideCurrentText", true);
-    targetConnSelect_->setMinimumWidth(160);
+    configureFixedElidedSelect(targetConnSelect_, 220);
     targetConnSelect_->enableTextFilter();
     targetConnSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
 
@@ -462,7 +474,7 @@ void DataTransferPane::buildPageConnectAssess() {
     targetSchemaSelect_->setObjectName(QStringLiteral("transferTargetSchemaSelect"));
     targetSchemaSelect_->setEditable(false);
     targetSchemaSelect_->setSearchPlaceholder(QStringLiteral("搜索 Schema"));
-    targetSchemaSelect_->setMinimumWidth(160);
+    configureFixedElidedSelect(targetSchemaSelect_, 200);
 
     newTargetSchemaButton_ = new quesail::ui::Button(QStringLiteral("新建目标 Schema"),
                                                      QStringLiteral("transferNewTargetSchema"),
@@ -491,8 +503,7 @@ void DataTransferPane::buildPageConnectAssess() {
     dstRight->addWidget(swapButton_);
     grid->addLayout(dstRight, 1, 5);
 
-    grid->setColumnStretch(1, 1);
-    grid->setColumnStretch(3, 1);
+    grid->setColumnStretch(6, 1);
     layout->addWidget(endpointCard);
 
     // 2. Checkpoint Resume Card
@@ -507,7 +518,7 @@ void DataTransferPane::buildPageConnectAssess() {
     ckptLbl->setStyleSheet(QStringLiteral("font-weight:600;"));
     checkpointSelect_ = new quesail::ui::Select(checkpointCard_);
     checkpointSelect_->setObjectName(QStringLiteral("transferCheckpointSelect"));
-    checkpointSelect_->setProperty("elideCurrentText", true);
+    configureFixedElidedSelect(checkpointSelect_, 420);
     resumeCheckpointButton_ = new quesail::ui::Button(QStringLiteral("恢复断点"),
                                                       QStringLiteral("transferResumeCheckpoint"),
                                                       quesail::ui::QuickActionIcon::Run,
@@ -517,9 +528,10 @@ void DataTransferPane::buildPageConnectAssess() {
                                                       quesail::ui::QuickActionIcon::Remove,
                                                       checkpointCard_);
     ckptRow->addWidget(ckptLbl);
-    ckptRow->addWidget(checkpointSelect_, 1);
+    ckptRow->addWidget(checkpointSelect_);
     ckptRow->addWidget(resumeCheckpointButton_);
     ckptRow->addWidget(deleteCheckpointButton_);
+    ckptRow->addStretch(1);
     layout->addWidget(checkpointCard_);
 
     // 3. Assessment Tabs Card
@@ -536,6 +548,8 @@ void DataTransferPane::buildPageConnectAssess() {
     portraitCharsetBadge_ = quesail::ui::makeBadgeLabel(QStringLiteral("字符集：-"), QStringLiteral("neutral"), assessCard);
     portraitInstanceBadge_ = quesail::ui::makeBadgeLabel(QStringLiteral("实例：-"), QStringLiteral("neutral"), assessCard);
     portraitSizeBadge_ = quesail::ui::makeBadgeLabel(QStringLiteral("规模：-"), QStringLiteral("neutral"), assessCard);
+    preCheckStatusBadge_ = quesail::ui::makeBadgeLabel(QStringLiteral("预检：未执行"), QStringLiteral("neutral"), assessCard);
+    preCheckStatusBadge_->setObjectName(QStringLiteral("transferPreCheckStatusBadge"));
 
     portraitFilterSelect_ = new quesail::ui::Select(assessCard);
     portraitFilterSelect_->setObjectName(QStringLiteral("transferPortraitFilter"));
@@ -552,6 +566,7 @@ void DataTransferPane::buildPageConnectAssess() {
     badgeRow->addWidget(portraitCharsetBadge_);
     badgeRow->addWidget(portraitInstanceBadge_);
     badgeRow->addWidget(portraitSizeBadge_);
+    badgeRow->addWidget(preCheckStatusBadge_);
     badgeRow->addStretch();
     badgeRow->addWidget(new QLabel(QStringLiteral("筛选"), assessCard));
     badgeRow->addWidget(portraitFilterSelect_);
@@ -681,10 +696,6 @@ void DataTransferPane::buildPageConnectAssess() {
                                                      QStringLiteral("transferApplyAiStrategy"),
                                                      quesail::ui::QuickActionIcon::Check,
                                                      page);
-    skipAssessButton_ = new quesail::ui::Button(QStringLiteral("跳过评估进入选表"),
-                                                QStringLiteral("transferSkipAssess"),
-                                                quesail::ui::QuickActionIcon::Next,
-                                                page);
     assessNextButton_ = new quesail::ui::PushButton(QStringLiteral("生成策略并下一步"), page);
     assessNextButton_->setObjectName(QStringLiteral("transferAssessNext"));
     assessNextButton_->setProperty("primary", true);
@@ -696,7 +707,6 @@ void DataTransferPane::buildPageConnectAssess() {
     actionRow->addWidget(exportAssessmentPdfButton_);
     actionRow->addWidget(exportAssessmentDocxButton_);
     actionRow->addStretch();
-    actionRow->addWidget(skipAssessButton_);
     actionRow->addWidget(assessNextButton_);
     layout->addLayout(actionRow);
 
@@ -705,17 +715,17 @@ void DataTransferPane::buildPageConnectAssess() {
     // Signals for Page 1
     connect(sourceConnSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
         onConnectionChanged(Side::Source);
+        invalidateAssessmentResults();
+        scheduleAutoLoadSchemasIfReady(discoveredTargetSchemas_.isEmpty() ? SchemaDiscoveryScope::Both
+                                                                          : SchemaDiscoveryScope::SourceOnly);
     });
     connect(targetConnSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
         onConnectionChanged(Side::Target);
-        if (const auto dst = findProfile(currentProfileId(Side::Target));
-            dst && (dst->secretsLoaded || dst->savePassword ||
-                    dst->credentialSource != quesail::CredentialSource::Prompt ||
-                    quesail::isFileDatabase(dst->driver))) {
-            loadTargetSchemas();
-        } else {
+        invalidateAssessmentResults();
+        if (canAutoLoadMigrationProfileSilently(findProfile(currentProfileId(Side::Target))))
+            scheduleAutoLoadSchemasIfReady(SchemaDiscoveryScope::TargetOnly);
+        else
             refreshTargetInspection();
-        }
     });
     connect(sourceSchemaSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
         const QString schema = sourceSchemaSelect_->currentData().toString();
@@ -732,9 +742,11 @@ void DataTransferPane::buildPageConnectAssess() {
                 quesail::trText(QStringLiteral("%1 (待新建 · 将自动创建)")).arg(schema),
                 schema);
         }
+        invalidateAssessmentResults();
         updateActionStates();
     });
     connect(targetSchemaSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+        invalidateAssessmentResults();
         refreshTargetInspection();
         updateActionStates();
     });
@@ -758,17 +770,12 @@ void DataTransferPane::buildPageConnectAssess() {
     });
     connect(overridePreCheckButton_, &QToolButton::clicked, this, &DataTransferPane::forceOverrideSelectedPreCheck);
     connect(collectPortraitButton_, &QToolButton::clicked, this, [this] { collectPortraitAndStrategy(false); });
-    connect(preCheckButton_, &QToolButton::clicked, this, &DataTransferPane::runPreChecksAsync);
+    connect(preCheckButton_, &QToolButton::clicked, this, [this] { runPreChecksAsync(false); });
     connect(aiAssessButton_, &QToolButton::clicked, this, &DataTransferPane::runAiAssessmentAnalysisAsync);
     connect(applyAiStrategyButton_, &QToolButton::clicked, this, &DataTransferPane::applyLastAiStrategyPatch);
     connect(exportAssessmentPdfButton_, &QToolButton::clicked, this, &DataTransferPane::exportAssessmentPdf);
     connect(exportAssessmentDocxButton_, &QToolButton::clicked, this, &DataTransferPane::exportAssessmentDocx);
-    connect(skipAssessButton_, &QToolButton::clicked, this, [this] {
-        setCurrentPageIndex(PageObjectsPolicy);
-        if (currentPlan_.objects.isEmpty())
-            planObjectsAsync(false);
-    });
-    connect(assessNextButton_, &QPushButton::clicked, this, [this] { collectPortraitAndStrategy(true); });
+    connect(assessNextButton_, &QPushButton::clicked, this, &DataTransferPane::handleAssessNextClicked);
 }
 
 void DataTransferPane::buildPageObjectsPolicy() {
@@ -948,13 +955,6 @@ void DataTransferPane::buildPageObjectsPolicy() {
     objectTableView_->setSelectionMode(QAbstractItemView::SingleSelection);
     objectTableView_->verticalHeader()->setVisible(false);
     objectTableView_->horizontalHeader()->setStretchLastSection(true);
-    objectTableView_->setColumnWidth(0, 46);
-    objectTableView_->setColumnWidth(1, 128);
-    objectTableView_->setColumnWidth(2, 92);
-    objectTableView_->setColumnWidth(3, 170);
-    objectTableView_->setColumnWidth(4, 86);
-    objectTableView_->setColumnWidth(5, 150);
-    objectTableView_->setColumnWidth(6, 130);
     tableLayout->addWidget(objectTableView_, 1);
     rightLayout->addWidget(tableCard, 1);
 
@@ -1122,23 +1122,26 @@ void DataTransferPane::buildPageSqlPreviewAi() {
 
     auto *toolbarCard = new QFrame(rightPane);
     quesail::ui::styleCardPanel(toolbarCard);
-    auto *tbLayout = new QHBoxLayout(toolbarCard);
-    tbLayout->setContentsMargins(10, 6, 10, 6);
+    auto *tbCardLayout = new QHBoxLayout(toolbarCard);
+    tbCardLayout->setContentsMargins(6, 4, 6, 4);
+    tbCardLayout->setSpacing(0);
+    auto *tbStrip = new quesail::ui::OverflowStrip(toolbarCard);
+    tbStrip->setObjectName(QStringLiteral("transferPreviewToolbarStrip"));
+    auto *tbLayout = tbStrip->row();
     tbLayout->setSpacing(6);
 
-    previewDialectBadge_ = quesail::ui::makeBadgeLabel(QStringLiteral("方言待定"), QStringLiteral("neutral"), toolbarCard);
-    previewStatusBadge_ = quesail::ui::makeBadgeLabel(QStringLiteral("未选择对象"), QStringLiteral("neutral"), toolbarCard);
+    previewDialectBadge_ = quesail::ui::makeBadgeLabel(QStringLiteral("方言待定"), QStringLiteral("neutral"), tbStrip);
+    previewStatusBadge_ = quesail::ui::makeBadgeLabel(QStringLiteral("未选择对象"), QStringLiteral("neutral"), tbStrip);
     saveDdlEditButton_ = new quesail::ui::Button(QStringLiteral("保存 DDL 修改"), QStringLiteral("transferSaveDdlEdit"),
-                                                 quesail::ui::QuickActionIcon::Save, toolbarCard);
+                                                 quesail::ui::QuickActionIcon::Save, tbStrip);
     applyDegradedButton_ = new quesail::ui::Button(QStringLiteral("采用降级方案"), QStringLiteral("transferApplyDegraded"),
-                                                   quesail::ui::QuickActionIcon::Check, toolbarCard);
+                                                   quesail::ui::QuickActionIcon::Check, tbStrip);
     applyDegradedButton_->hide();
     revertDdlButton_ = new quesail::ui::Button(QStringLiteral("还原自动转换"), QStringLiteral("transferRevertDdl"),
                                                quesail::ui::QuickActionIcon::Undo, toolbarCard);
     copyDdlButton_ = new quesail::ui::Button(QStringLiteral("复制目标 DDL"), QStringLiteral("transferCopyDdl"),
                                              quesail::ui::QuickActionIcon::Copy, toolbarCard);
-    copyPreviewDiagnosticButton_ = new quesail::ui::Button(QStringLiteral("复制完整诊断"),
-                                                           QStringLiteral("transferCopyPreviewDiagnostic"),
+    copyPreviewDiagnosticButton_ = new quesail::ui::Button(QStringLiteral("复制完整诊断"), QStringLiteral("transferCopyPreviewDiagnostic"),
                                                            quesail::ui::QuickActionIcon::Copy, toolbarCard);
     aiSuggestButton_ = new quesail::ui::Button(QStringLiteral("获取 AI 建议"), QStringLiteral("transferAiSuggest"),
                                                quesail::ui::QuickActionIcon::Repair, toolbarCard);
@@ -1147,23 +1150,22 @@ void DataTransferPane::buildPageSqlPreviewAi() {
     aiPreConvertButton_ = new quesail::ui::Button(QStringLiteral("AI 预转换需人工对象"), QStringLiteral("transferAiPreConvertBtn"),
                                                   quesail::ui::QuickActionIcon::Repair, toolbarCard);
     testCompileButton_ = new quesail::ui::Button(QStringLiteral("在目标库执行测试"), QStringLiteral("transferTestCompile"),
-                                                 quesail::ui::QuickActionIcon::Run, toolbarCard);
-    toggleAiPanelButton_ = new quesail::ui::Button(QStringLiteral("折叠 AI 面板"), QStringLiteral("transferToggleAiPanel"),
-                                                   quesail::ui::QuickActionIcon::Fold, toolbarCard);
+                                                 quesail::ui::QuickActionIcon::Run, tbStrip);
+    previewAiToolsButton_ = new quesail::ui::Button(QStringLiteral("AI 工具"), QStringLiteral("transferPreviewAiToolsBtn"),
+                                                    quesail::ui::QuickActionIcon::Repair, tbStrip);
+    attachDelegateToolMenu(previewAiToolsButton_, {aiSuggestButton_, adversarialRefineButton_, aiPreConvertButton_});
+    previewMoreToolsButton_ = new quesail::ui::Button(QStringLiteral("工具"), QStringLiteral("transferPreviewMoreToolsBtn"),
+                                                      quesail::ui::QuickActionIcon::Settings, tbStrip);
+    attachDelegateToolMenu(previewMoreToolsButton_, {revertDdlButton_, copyDdlButton_, copyPreviewDiagnosticButton_});
+    toggleAiPanelButton_ = new quesail::ui::Button(QStringLiteral("展开 AI 面板"), QStringLiteral("transferToggleAiPanel"),
+                                                   quesail::ui::QuickActionIcon::Fold, tbStrip);
 
-    tbLayout->addWidget(previewDialectBadge_);
-    tbLayout->addWidget(previewStatusBadge_);
-    tbLayout->addStretch();
-    tbLayout->addWidget(saveDdlEditButton_);
-    tbLayout->addWidget(applyDegradedButton_);
-    tbLayout->addWidget(revertDdlButton_);
-    tbLayout->addWidget(copyDdlButton_);
-    tbLayout->addWidget(copyPreviewDiagnosticButton_);
-    tbLayout->addWidget(aiSuggestButton_);
-    tbLayout->addWidget(adversarialRefineButton_);
-    tbLayout->addWidget(aiPreConvertButton_);
-    tbLayout->addWidget(testCompileButton_);
-    tbLayout->addWidget(toggleAiPanelButton_);
+    tbLayout->addWidget(previewDialectBadge_); tbLayout->addWidget(previewStatusBadge_); tbLayout->addSpacing(6);
+    tbLayout->addWidget(saveDdlEditButton_); tbLayout->addWidget(applyDegradedButton_); tbLayout->addWidget(testCompileButton_);
+    tbLayout->addWidget(previewAiToolsButton_); tbLayout->addWidget(previewMoreToolsButton_); tbLayout->addWidget(toggleAiPanelButton_);
+    tbStrip->complete({saveDdlEditButton_, testCompileButton_, previewAiToolsButton_, previewMoreToolsButton_, toggleAiPanelButton_});
+    tbLayout->addStretch(1);
+    tbCardLayout->addWidget(tbStrip);
     rightLayout->addWidget(toolbarCard);
 
     previewNotesView_ = new QPlainTextEdit(rightPane);
@@ -1347,10 +1349,8 @@ void DataTransferPane::buildPageSqlPreviewAi() {
     aiChangesTableView_->verticalHeader()->setVisible(false);
     aiChangesTableView_->horizontalHeader()->setStretchLastSection(true);
     aiChangesTableView_->setMinimumHeight(100);
-    aiChangesTableView_->setColumnWidth(0, 48);
-    aiChangesTableView_->setColumnWidth(1, 200);
-    aiChangesTableView_->setColumnWidth(2, 200);
     aiLayout->addWidget(aiChangesTableView_, 1);
+    aiPanel_->hide();
 
     rightVSplitter->setStretchFactor(0, 3);
     rightVSplitter->setStretchFactor(1, 2);
@@ -1408,6 +1408,7 @@ void DataTransferPane::buildPageSqlPreviewAi() {
         testExecuteTargetObjectDdl();
     });
     connect(toggleAiPanelButton_, &QToolButton::clicked, this, [this] {
+        if (!isAiAssistEnabled()) return;
         const bool show = !aiPanel_->isVisible();
         aiPanel_->setVisible(show);
         toggleAiPanelButton_->setText(show ? QStringLiteral("折叠 AI 面板") : QStringLiteral("展开 AI 面板"));
@@ -1981,7 +1982,6 @@ void DataTransferPane::buildPageResultPending() {
     pendingErrorTableView_->setSelectionMode(QAbstractItemView::SingleSelection);
     pendingErrorTableView_->verticalHeader()->setVisible(false);
     pendingErrorTableView_->horizontalHeader()->setStretchLastSection(true);
-    pendingErrorTableView_->setColumnWidth(0, 44);
 
     auto *pendingRight = new QWidget(pendingSplitter);
     auto *pendingRightLayout = new QVBoxLayout(pendingRight);
@@ -2328,14 +2328,10 @@ void DataTransferPane::updateActionStates() {
         refreshTaskListButton_->setEnabled(!locked);
 
     // Top Task Bar
-    if (backToTaskListButton_)
-        backToTaskListButton_->setEnabled(true);
-    if (renameTaskButton_)
-        renameTaskButton_->setEnabled(editable && !currentTask_.taskId.isEmpty());
-    if (taskSelect_)
-        taskSelect_->setEnabled(!locked);
-    if (newTaskButton_)
-        newTaskButton_->setEnabled(!locked);
+    if (backToTaskListButton_) backToTaskListButton_->setEnabled(true);
+    if (renameTaskButton_) renameTaskButton_->setEnabled(editable && !currentTask_.taskId.isEmpty());
+    if (taskSelect_) taskSelect_->setEnabled(!locked);
+    if (newTaskButton_) newTaskButton_->setEnabled(!locked);
     if (confirmTaskButton_) {
         const bool canConfirm = editable &&
                                 currentTask_.status != quesail::MigrationTaskStatus::Confirmed &&
@@ -2344,24 +2340,29 @@ void DataTransferPane::updateActionStates() {
                                  currentTask_.status == quesail::MigrationTaskStatus::CompletedWithErrors);
         confirmTaskButton_->setEnabled(canConfirm);
     }
-    if (archiveTaskButton_)
-        archiveTaskButton_->setEnabled(editable && !currentTask_.taskId.isEmpty());
+    if (archiveTaskButton_) archiveTaskButton_->setEnabled(editable && !currentTask_.taskId.isEmpty());
 
     // Stepper
-    for (auto *btn : stepButtons_) {
-        if (btn)
-            btn->setEnabled(!locked || btn->isChecked());
+    const bool gateOk = isAssessmentGateSatisfied();
+    const QString gateTip = gateOk ? QString{} : assessmentGateBlockReason();
+    for (int i = 0; i < stepButtons_.size(); ++i) {
+        if (auto *btn = stepButtons_[i]) {
+            const bool ok = (i == PageConnectAssess) || gateOk;
+            btn->setEnabled((!locked && ok) || btn->isChecked());
+            btn->setToolTip(ok ? QString{} : gateTip);
+        }
     }
+    refreshPreCheckStatusBadge(preCheckStatusBadge_, currentPreChecks_);
 
     // Page 1
-    sourceConnSelect_->setEnabled(editable);
-    sourceSchemaSelect_->setEnabled(editable && sourceSchemaSelect_->count() > 0);
-    multiSchemaButton_->setEnabled(editable && hasSource);
-    loadSchemasButton_->setEnabled(editable && hasSource);
-    targetConnSelect_->setEnabled(editable);
-    targetSchemaSelect_->setEnabled(editable && targetSchemaSelect_->count() > 0);
-    newTargetSchemaButton_->setEnabled(editable && hasTarget);
-    swapButton_->setEnabled(editable && hasEndpoints);
+    if (sourceConnSelect_) sourceConnSelect_->setEnabled(editable);
+    if (sourceSchemaSelect_) sourceSchemaSelect_->setEnabled(editable && sourceSchemaSelect_->count() > 0);
+    if (multiSchemaButton_) multiSchemaButton_->setEnabled(editable && hasSource);
+    if (loadSchemasButton_) loadSchemasButton_->setEnabled(editable && hasSource);
+    if (targetConnSelect_) targetConnSelect_->setEnabled(editable);
+    if (targetSchemaSelect_) targetSchemaSelect_->setEnabled(editable && targetSchemaSelect_->count() > 0);
+    if (newTargetSchemaButton_) newTargetSchemaButton_->setEnabled(editable && hasTarget);
+    if (swapButton_) swapButton_->setEnabled(editable && hasEndpoints);
 
     const bool hasCkpt = !checkpointSelect_->currentData().toString().isEmpty();
     checkpointSelect_->setEnabled(editable && hasCkpt);
@@ -2371,21 +2372,18 @@ void DataTransferPane::updateActionStates() {
     const auto preIdx = preCheckTableView_->currentIndex();
     const auto *preItem = preIdx.isValid() ? preCheckModel_->itemAt(preIdx.row()) : nullptr;
     overridePreCheckButton_->setEnabled(editable && preItem && preItem->canForceOverride);
-    if (indexOverheadSpin_)
-        indexOverheadSpin_->setEnabled(editable);
-    if (collectTargetPortraitButton_)
-        collectTargetPortraitButton_->setEnabled(editable && hasTarget);
+    if (indexOverheadSpin_) indexOverheadSpin_->setEnabled(editable);
+    if (collectTargetPortraitButton_) collectTargetPortraitButton_->setEnabled(editable && hasTarget);
     collectPortraitButton_->setEnabled(editable && hasSource);
     preCheckButton_->setEnabled(editable && hasEndpoints);
-    const bool hasPortraitOrChecks = currentPortrait_.databaseKind != quesail::DatabaseKind::Unknown || !currentPreChecks_.isEmpty();
-    if (aiAssessButton_)
-        aiAssessButton_->setEnabled(editable && hasPortraitOrChecks);
-    if (applyAiStrategyButton_)
-        applyAiStrategyButton_->setEnabled(editable && lastAiAssessAdvice_.has_value());
+    const bool hasPortraitOrChecks = hasSourcePortrait() || hasPreChecks();
+    const bool aiEnabled = isAiAssistEnabled();
+    if (enableAiAssistCheck_) enableAiAssistCheck_->setEnabled(editable);
+    if (toggleCopilotButton_) toggleCopilotButton_->setEnabled(aiEnabled);
+    if (aiAssessButton_) aiAssessButton_->setEnabled(editable && aiEnabled && hasPortraitOrChecks);
+    if (applyAiStrategyButton_) applyAiStrategyButton_->setEnabled(editable && aiEnabled && lastAiAssessAdvice_.has_value());
     exportAssessmentPdfButton_->setEnabled(!locked && hasPortraitOrChecks);
-    if (exportAssessmentDocxButton_)
-        exportAssessmentDocxButton_->setEnabled(!locked && hasPortraitOrChecks);
-    skipAssessButton_->setEnabled(editable && hasEndpoints);
+    if (exportAssessmentDocxButton_) exportAssessmentDocxButton_->setEnabled(!locked && hasPortraitOrChecks);
     assessNextButton_->setEnabled(editable && hasEndpoints);
 
     // Page 2
@@ -2444,43 +2442,38 @@ void DataTransferPane::updateActionStates() {
     }
     revertDdlButton_->setEnabled(editable && hasActivePreview && !isPreviewDataRow);
     copyDdlButton_->setEnabled(hasActivePreview && !targetDdlEditor_->textSnapshot().trimmed().isEmpty());
-    if (copyPreviewDiagnosticButton_)
-        copyPreviewDiagnosticButton_->setEnabled(hasActivePreview);
-    aiSuggestButton_->setEnabled(editable && hasActivePreview && !isPreviewDataRow && previewAllowsAi);
-    if (adversarialRefineButton_)
-        adversarialRefineButton_->setEnabled(editable && hasActivePreview && !isPreviewDataRow && previewAllowsAi);
-    if (aiPreConvertButton_)
-        aiPreConvertButton_->setEnabled(editable && hasSelectedObjects);
+    if (copyPreviewDiagnosticButton_) copyPreviewDiagnosticButton_->setEnabled(hasActivePreview);
+    aiSuggestButton_->setEnabled(editable && aiEnabled && hasActivePreview && !isPreviewDataRow && previewAllowsAi);
+    if (adversarialRefineButton_) adversarialRefineButton_->setEnabled(editable && aiEnabled && hasActivePreview && !isPreviewDataRow && previewAllowsAi);
+    if (aiPreConvertButton_) aiPreConvertButton_->setEnabled(editable && aiEnabled && hasSelectedObjects);
+    if (previewAiToolsButton_) previewAiToolsButton_->setEnabled(editable && aiEnabled && (hasActivePreview || hasSelectedObjects));
+    if (previewMoreToolsButton_) previewMoreToolsButton_->setEnabled(!locked && hasActivePreview);
+    if (toggleAiPanelButton_) toggleAiPanelButton_->setEnabled(aiEnabled);
+    if (aiAutoRetryCheck_) aiAutoRetryCheck_->setEnabled(editable && aiEnabled);
+    if (aiMaxRoundsInput_) aiMaxRoundsInput_->setEnabled(editable && aiEnabled);
     testCompileButton_->setEnabled(editable && hasActivePreview && !isPreviewDataRow && hasTarget);
-    applyAiChangesButton_->setEnabled(editable && hasActivePreview && !currentAiSuggestion_.changes.isEmpty());
-    copyAiSqlButton_->setEnabled(!currentAiSuggestion_.convertedCode.trimmed().isEmpty());
-    exportAiSqlButton_->setEnabled(!currentAiSuggestion_.convertedCode.trimmed().isEmpty());
+    applyAiChangesButton_->setEnabled(editable && aiEnabled && hasActivePreview && !currentAiSuggestion_.changes.isEmpty());
+    copyAiSqlButton_->setEnabled(aiEnabled && !currentAiSuggestion_.convertedCode.trimmed().isEmpty());
+    exportAiSqlButton_->setEnabled(aiEnabled && !currentAiSuggestion_.convertedCode.trimmed().isEmpty());
     exportAllSqlButton_->setEnabled(!locked && hasSelectedObjects);
     toExecuteButton_->setEnabled(editable && hasEndpoints);
 
     // Page 4
-    batchSizeInput_->setEnabled(editable);
-    if (workerThreadsInput_)
-        workerThreadsInput_->setEnabled(editable);
-    chunkTxCheck_->setEnabled(editable);
-    continueOnErrorCheck_->setEnabled(editable);
-    rateRowsInput_->setEnabled(editable);
-    rateMbInput_->setEnabled(editable);
-    sampleVerifyRowsInput_->setEnabled(editable);
-    if (webhookUrlInput_)
-        webhookUrlInput_->setEnabled(editable);
-    if (notifyCompleteCheck_)
-        notifyCompleteCheck_->setEnabled(editable);
-    if (notifyFailureCheck_)
-        notifyFailureCheck_->setEnabled(editable);
-    if (notifyPauseCheck_)
-        notifyPauseCheck_->setEnabled(editable);
+    if (batchSizeInput_) batchSizeInput_->setEnabled(editable);
+    if (workerThreadsInput_) workerThreadsInput_->setEnabled(editable);
+    if (chunkTxCheck_) chunkTxCheck_->setEnabled(editable);
+    if (continueOnErrorCheck_) continueOnErrorCheck_->setEnabled(editable);
+    if (rateRowsInput_) rateRowsInput_->setEnabled(editable);
+    if (rateMbInput_) rateMbInput_->setEnabled(editable);
+    if (sampleVerifyRowsInput_) sampleVerifyRowsInput_->setEnabled(editable);
+    if (webhookUrlInput_) webhookUrlInput_->setEnabled(editable);
+    if (notifyCompleteCheck_) notifyCompleteCheck_->setEnabled(editable);
+    if (notifyFailureCheck_) notifyFailureCheck_->setEnabled(editable);
+    if (notifyPauseCheck_) notifyPauseCheck_->setEnabled(editable);
 
     const bool hasRemigrateTable = remigrateTableSelect_ && !remigrateTableSelect_->currentData().toString().isEmpty();
-    if (remigrateTableSelect_)
-        remigrateTableSelect_->setEnabled(editable && hasRemigrateTable);
-    if (remigrateTableButton_)
-        remigrateTableButton_->setEnabled(editable && hasRemigrateTable && hasEndpoints);
+    if (remigrateTableSelect_) remigrateTableSelect_->setEnabled(editable && hasRemigrateTable);
+    if (remigrateTableButton_) remigrateTableButton_->setEnabled(editable && hasRemigrateTable && hasEndpoints);
 
     runMigrationButton_->setEnabled(editable && hasEndpoints);
     pauseMigrationButton_->setEnabled(isRunningPauseable && !isPaused);
@@ -2495,28 +2488,23 @@ void DataTransferPane::updateActionStates() {
     batchRetryButton_->setEnabled(editable && hasErrors && hasEndpoints);
     markResolvedButton_->setEnabled(editable && hasErrors);
     savePendingFixButton_->setEnabled(editable && hasPendingSelected);
-    if (copyPendingDiagnosticButton_)
-        copyPendingDiagnosticButton_->setEnabled(hasPendingSelected);
-    if (exportSingleFailedSqlButton_)
-        exportSingleFailedSqlButton_->setEnabled(!locked && hasPendingSelected);
-    aiFixPendingButton_->setEnabled(editable && hasPendingSelected);
+    if (copyPendingDiagnosticButton_) copyPendingDiagnosticButton_->setEnabled(hasPendingSelected);
+    if (exportSingleFailedSqlButton_) exportSingleFailedSqlButton_->setEnabled(!locked && hasPendingSelected);
+    aiFixPendingButton_->setEnabled(editable && aiEnabled && hasPendingSelected);
     retrySingleButton_->setEnabled(editable && hasPendingSelected && hasEndpoints);
     runVerifyButton_->setEnabled(editable && hasEndpoints);
     const bool hasVerifyDiffs = !lastReport_.verification.sampledDiffs.isEmpty() ||
                                 !lastReport_.verification.rowCounts.isEmpty() ||
                                 !lastReport_.verification.routineChecks.isEmpty() ||
                                 !lastReport_.verification.foreignKeyChecks.isEmpty();
-    if (aiVerifyAttributionButton_)
-        aiVerifyAttributionButton_->setEnabled(!locked && hasVerifyDiffs);
+    if (aiVerifyAttributionButton_) aiVerifyAttributionButton_->setEnabled(!locked && aiEnabled && hasVerifyDiffs);
     jumpInvalidFixButton_->setEnabled(!locked && hasErrors);
     const bool hasSampleDiffs = !lastReport_.verification.sampledDiffs.isEmpty();
     const bool hasSampleSelected = verifySampleTable_ && verifySampleTable_->currentIndex().isValid();
     if (copySampleDiffButton_)
         copySampleDiffButton_->setEnabled(hasSampleSelected && verifySampleDetailView_ && !verifySampleDetailView_->toPlainText().trimmed().isEmpty());
-    if (exportSingleSampleDiffButton_)
-        exportSingleSampleDiffButton_->setEnabled(!locked && hasSampleDiffs && hasSampleSelected);
-    if (exportAllSampleDiffButton_)
-        exportAllSampleDiffButton_->setEnabled(!locked && hasSampleDiffs);
+    if (exportSingleSampleDiffButton_) exportSingleSampleDiffButton_->setEnabled(!locked && hasSampleDiffs && hasSampleSelected);
+    if (exportAllSampleDiffButton_) exportAllSampleDiffButton_->setEnabled(!locked && hasSampleDiffs);
     if (reportJumpErrorButton_) {
         const auto repIdx = reportTableView_ ? reportTableView_->currentIndex() : QModelIndex{};
         const auto *repObj = (repIdx.isValid() && reportModel_) ? reportModel_->objectAtVisibleRow(repIdx.row()) : nullptr;
@@ -2535,8 +2523,7 @@ void DataTransferPane::updateActionStates() {
         const auto repIdx = reportTableView_ ? reportTableView_->currentIndex() : QModelIndex{};
         copyReportDiagnosticButton_->setEnabled(repIdx.isValid());
     }
-    if (generateAiReportButton_)
-        generateAiReportButton_->setEnabled(!locked && !lastReport_.objects.isEmpty());
+    if (generateAiReportButton_) generateAiReportButton_->setEnabled(!locked && aiEnabled && !lastReport_.objects.isEmpty());
     exportReportPdfButton_->setEnabled(!locked && !lastReport_.objects.isEmpty());
     if (exportReportDocxButton_)
         exportReportDocxButton_->setEnabled(!locked && !lastReport_.objects.isEmpty());
@@ -2577,6 +2564,7 @@ void DataTransferPane::openTaskDetailById(const QString &taskId) {
         rootStack_->setCurrentWidget(taskDetailPage_);
     updateTaskStatusBadge();
     updateActionStates();
+    scheduleAutoLoadSchemasIfReady(SchemaDiscoveryScope::Both);
 }
 
 bool DataTransferPane::isShowingTaskList() const {
@@ -2643,7 +2631,8 @@ void DataTransferPane::setAllVisibleTasksChecked(bool checked) {
 QString DataTransferPane::createTaskWithTitle(const QString &title,
                                               const QString &sourceProfileId,
                                               const QString &targetProfileId,
-                                              QString *errorOut) {
+                                              QString *errorOut,
+                                              bool enableAiAssist) {
     const QString cleanTitle = title.trimmed();
     if (cleanTitle.isEmpty()) {
         if (errorOut)
@@ -2663,6 +2652,7 @@ QString DataTransferPane::createTaskWithTitle(const QString &title,
     fresh.steps = quesail::defaultMigrationTaskSteps();
     fresh.createdAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
     fresh.updatedAt = fresh.createdAt;
+    fresh.options.enableAiAssist = enableAiAssist;
     if (const auto srcOpt = findProfile(sourceProfileId)) {
         fresh.sourceProfileId = srcOpt->id;
         fresh.sourceName = srcOpt->name.isEmpty() ? srcOpt->database : srcOpt->name;
@@ -2793,25 +2783,24 @@ void DataTransferPane::promptCreateTaskDialog() {
 
     auto *nameInput = new quesail::ui::TextInput(&dlg);
     nameInput->setObjectName(QStringLiteral("transferDialogTaskName"));
+    nameInput->setFixedWidth(320);
     nameInput->setText(quesail::generateUniqueMigrationTaskTitle(taskDirectory()));
     nameInput->selectAll();
-
     auto *srcCombo = new quesail::ui::Select(&dlg);
-    srcCombo->addItem(QStringLiteral("稍后选择"), QString{});
+    configureFixedElidedSelect(srcCombo, 320);
+    srcCombo->enableTextFilter();
     auto *dstCombo = new quesail::ui::Select(&dlg);
-    dstCombo->addItem(QStringLiteral("稍后选择"), QString{});
-    if (profiles_) {
-        for (const auto &p : *profiles_) {
-            const QString label = QStringLiteral("%1 (%2)").arg(p.name, quesail::databaseKindName(p.driver));
-            srcCombo->addItem(label, p.id);
-            if (!p.readOnly)
-                dstCombo->addItem(label, p.id);
-        }
-    }
+    configureFixedElidedSelect(dstCombo, 320);
+    dstCombo->enableTextFilter();
+    populateDialogConnectionSelect(srcCombo, dstCombo, profiles_);
 
+    auto *aiCheck = new quesail::ui::CheckBox(QStringLiteral("启用 AI 辅助"), &dlg);
+    aiCheck->setObjectName(QStringLiteral("transferDialogEnableAiCheck"));
+    aiCheck->setChecked(false);
     form->addRow(QStringLiteral("任务名称"), nameInput);
     form->addRow(QStringLiteral("源数据库连接"), srcCombo);
     form->addRow(QStringLiteral("目标数据库连接"), dstCombo);
+    form->addRow(QString{}, aiCheck);
     vbox->addLayout(form);
 
     auto *errLbl = new QLabel(&dlg);
@@ -2845,10 +2834,8 @@ void DataTransferPane::promptCreateTaskDialog() {
         return;
 
     QString err;
-    if (createTaskWithTitle(nameInput->text().trimmed(),
-                            srcCombo->currentData().toString(),
-                            dstCombo->currentData().toString(),
-                            &err).isEmpty() && !err.isEmpty()) {
+    if (createTaskWithTitle(nameInput->text().trimmed(), srcCombo->currentData().toString(),
+                            dstCombo->currentData().toString(), &err, aiCheck->isChecked()).isEmpty() && !err.isEmpty()) {
         quesail::ui::MessageDialog::warning(this, QStringLiteral("新建任务失败"), err);
     }
 }
@@ -3040,6 +3027,7 @@ void DataTransferPane::refreshTaskSelector() {
     const int idx = taskSelect_->findData(currentTask_.taskId);
     if (idx >= 0)
         taskSelect_->setCurrentIndex(idx);
+    syncSelectToolTip(taskSelect_);
 }
 
 void DataTransferPane::onTaskSelected(int index) {
@@ -3053,6 +3041,7 @@ void DataTransferPane::onTaskSelected(int index) {
     if (!quesail::loadMigrationTask(taskDirectory(), taskId, loaded))
         return;
     loadTaskRecordIntoUi(loaded);
+    scheduleAutoLoadSchemasIfReady(SchemaDiscoveryScope::Both);
 }
 
 void DataTransferPane::createNewTask() {
@@ -3176,29 +3165,30 @@ void DataTransferPane::loadTaskRecordIntoUi(const quesail::MigrationTaskRecord &
         notifyFailureCheck_->setChecked(record.options.notifyOnFailure);
     if (notifyPauseCheck_)
         notifyPauseCheck_->setChecked(record.options.notifyOnPause);
+    if (enableAiAssistCheck_) {
+        QSignalBlocker b(enableAiAssistCheck_);
+        enableAiAssistCheck_->setChecked(record.options.enableAiAssist);
+    }
+    applyAiAssistEnabledToUi(record.options.enableAiAssist);
 
     currentPlan_ = quesail::MigrationTaskPlan{};
     currentPlan_.taskId = record.taskId;
     currentPlan_.identifierCasePolicy = record.options.identifierCasePolicy;
     currentPlan_.caseSensitiveMatching = record.options.caseSensitiveMatching;
     currentCheckpoint_ = quesail::MigrationCheckpoint{};
+    lastSourceProfile_.reset(); lastTargetProfile_.reset();
     activePreviewObjectKey_.clear();
     lastAiAssessAdvice_.reset();
     clearAiSuggestions();
     objectModel_->setPlan(&currentPlan_);
-    rebuildObjectTree();
-    applyObjectFilters();
-    refreshPreviewObjectList();
-    refreshRemigrateTableSelector();
-
+    rebuildObjectTree(); applyObjectFilters(); refreshPreviewObjectList(); refreshRemigrateTableSelector();
+    resetExecutionMonitorUi(record.report);
     if (liveObjectModel_) {
         liveObjectModel_->setAllObjects(record.report.objects);
         applyLiveObjectFilters();
         updateLiveProgressTabTitle(record.report.objects.size());
     }
-    if (execBottomTabs_)
-        execBottomTabs_->setCurrentIndex(0);
-
+    if (execBottomTabs_) execBottomTabs_->setCurrentIndex(0);
     currentTaskLogs_ = record.logs;
     refreshFilteredLogs();
 
@@ -3209,6 +3199,8 @@ void DataTransferPane::loadTaskRecordIntoUi(const quesail::MigrationTaskRecord &
     syncCopilotSummary();
     refreshTaskSelector();
     updateTaskStatusBadge();
+    syncSelectToolTip(sourceConnSelect_); syncSelectToolTip(sourceSchemaSelect_);
+    syncSelectToolTip(targetConnSelect_); syncSelectToolTip(targetSchemaSelect_);
     updateActionStates();
 }
 

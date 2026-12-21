@@ -72,7 +72,8 @@ public:
     QString createTaskWithTitle(const QString &title,
                                 const QString &sourceProfileId = {},
                                 const QString &targetProfileId = {},
-                                QString *errorOut = nullptr);
+                                QString *errorOut = nullptr,
+                                bool enableAiAssist = false);
     bool renameTaskTitle(const QString &taskId, const QString &newTitle, QString *errorOut = nullptr);
     bool deleteTaskById(const QString &taskId, QString *errorOut = nullptr);
     int deleteTasksByIds(const QStringList &taskIds, QString *errorOut = nullptr);
@@ -112,9 +113,13 @@ private:
     void buildPageResultPending();
 
     void populateConnections();
+    enum class SchemaDiscoveryScope { Both, SourceOnly, TargetOnly };
     void onConnectionChanged(Side side);
     void loadSourceSchemas(bool autoAssess = false);
     void loadTargetSchemas(const QString &preferredSchema = {});
+    void scheduleAutoLoadSchemasIfReady(SchemaDiscoveryScope scope = SchemaDiscoveryScope::Both);
+    void startBackgroundSchemaDiscovery(SchemaDiscoveryScope scope);
+    void cancelBackgroundSchemaDiscovery();
     void refreshTargetInspection();
     void promptCustomTargetSchema();
     void rebuildMultiSchemaMenu();
@@ -127,8 +132,16 @@ private:
     void collectPortraitAndStrategy(bool advanceToPage2);
     void collectTargetPortraitAsync();
     void onIndexOverheadChanged();
-    void runPreChecksAsync();
+    void runPreChecksAsync(bool advanceToPage2 = false);
     void forceOverrideSelectedPreCheck();
+    bool hasSourcePortrait() const;
+    bool hasPreChecks() const;
+    int unresolvedPreCheckBlockerCount() const;
+    bool isAssessmentGateSatisfied() const;
+    QString assessmentGateBlockReason() const;
+    void invalidateAssessmentResults();
+    void handleAssessNextClicked();
+    void focusFirstPreCheckBlockerWithWarning();
     void refreshPortraitView();
     void refreshTargetPortraitView();
     void exportAssessmentPdf();
@@ -194,6 +207,7 @@ private:
     void updateLiveProgressTabTitle(int totalHint = -1);
     void refreshRemigrateTableSelector();
     void remigrateSelectedTable();
+    void resetExecutionMonitorUi(const quesail::MigrationTaskReport &report);
     void applyProgressUpdateToUi(const quesail::MigrationProgressUpdate &u);
     void triggerWebhookNotificationIfNeeded(const quesail::MigrationTaskReport &report);
 
@@ -257,6 +271,8 @@ private:
     void archiveCurrentTask();
     void updateTaskStatusBadge();
     bool isTaskArchived() const;
+    bool isAiAssistEnabled() const;
+    void applyAiAssistEnabledToUi(bool enabled);
     quesail::ColumnLengthPolicy currentLengthPolicyFromUi() const;
     quesail::IdentifierCasePolicy currentIdentifierCasePolicyFromUi() const;
     bool currentCaseSensitiveMatchingFromUi() const;
@@ -307,6 +323,7 @@ private:
     QLabel *taskStatusBadge_ = nullptr;
     quesail::ui::Button *confirmTaskButton_ = nullptr;
     quesail::ui::Button *archiveTaskButton_ = nullptr;
+    quesail::ui::CheckBox *enableAiAssistCheck_ = nullptr;
     quesail::ui::Button *toggleCopilotButton_ = nullptr;
 
     // Header stepper & stacked pages
@@ -345,6 +362,7 @@ private:
     QLabel *portraitCharsetBadge_ = nullptr;
     QLabel *portraitInstanceBadge_ = nullptr;
     QLabel *portraitSizeBadge_ = nullptr;
+    QLabel *preCheckStatusBadge_ = nullptr;
     quesail::ui::Select *portraitFilterSelect_ = nullptr;
     QTabWidget *assessTabs_ = nullptr;
     QTableView *portraitTableView_ = nullptr;
@@ -367,7 +385,6 @@ private:
     quesail::ui::Button *aiAssessButton_ = nullptr;
     quesail::ui::Button *applyAiStrategyButton_ = nullptr;
     std::optional<quesail::MigrationAssessmentAiAdvice> lastAiAssessAdvice_;
-    quesail::ui::Button *skipAssessButton_ = nullptr;
     quesail::ui::PushButton *assessNextButton_ = nullptr;
 
     // Page 2: Objects & Policy
@@ -433,6 +450,8 @@ private:
     ColumnMappingModel *mappingModel_ = nullptr;
 
     QFrame *aiPanel_ = nullptr;
+    quesail::ui::Button *previewAiToolsButton_ = nullptr;
+    quesail::ui::Button *previewMoreToolsButton_ = nullptr;
     quesail::ui::Button *toggleAiPanelButton_ = nullptr;
     QLabel *aiConfidenceBadge_ = nullptr;
     QLabel *aiRisksLabel_ = nullptr;
@@ -572,6 +591,11 @@ private:
     quesail::Cancellation activeCancel_;
     std::shared_ptr<std::atomic_bool> activePause_;
     QPointer<QThread> activeThread_;
+    quesail::Cancellation schemaDiscoveryCancel_;
+    QPointer<QThread> schemaDiscoveryThread_;
+    quint64 schemaDiscoveryGeneration_ = 0;
+    bool schemaAutoLoadScheduled_ = false;
+    SchemaDiscoveryScope pendingAutoLoadScope_ = SchemaDiscoveryScope::Both;
     QPointer<QThread> webhookThread_;
 
     quesail::SourceDatabasePortrait currentPortrait_;

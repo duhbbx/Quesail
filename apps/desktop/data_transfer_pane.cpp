@@ -32,17 +32,12 @@ DataTransferPane::DataTransferPane(
 }
 
 DataTransferPane::~DataTransferPane() {
+    cancelBackgroundSchemaDiscovery();
     stopOperation();
-    if (activeAiCompletion_) {
-        activeAiCompletion_->cancel();
-    }
-    if (activeThread_) {
-        activeThread_->disconnect(this);
-        activeThread_->wait();
-    }
-    if (webhookThread_) {
-        webhookThread_->disconnect(this);
-    }
+    if (activeAiCompletion_) activeAiCompletion_->cancel();
+    if (schemaDiscoveryThread_) { schemaDiscoveryThread_->disconnect(this); schemaDiscoveryThread_->wait(); }
+    if (activeThread_) { activeThread_->disconnect(this); activeThread_->wait(); }
+    if (webhookThread_) webhookThread_->disconnect(this);
 }
 
 void DataTransferPane::setBusy(bool busy) {
@@ -76,6 +71,7 @@ void DataTransferPane::setSourceSelection(const QString &profileId, const QStrin
     } else {
         onConnectionChanged(Side::Source);
     }
+    syncSelectToolTip(sourceConnSelect_); syncSelectToolTip(sourceSchemaSelect_);
     updateActionStates();
 }
 
@@ -104,6 +100,7 @@ void DataTransferPane::setTargetSelection(const QString &profileId, const QStrin
     } else {
         onConnectionChanged(Side::Target);
     }
+    syncSelectToolTip(targetConnSelect_); syncSelectToolTip(targetSchemaSelect_);
     updateActionStates();
 }
 
@@ -154,6 +151,11 @@ void DataTransferPane::startMigration(bool fromCheckpoint) {
                                             QStringLiteral("目标连接处于只读模式，禁止执行数据迁移。"));
         return;
     }
+    if (!fromCheckpoint && !isAssessmentGateSatisfied()) {
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("开始迁移"), assessmentGateBlockReason());
+        setCurrentPageIndex(PageConnectAssess);
+        return;
+    }
 
     quesail::MigrationTaskPlan snapshot = buildTaskSnapshotFromUi();
     if (fromCheckpoint && !currentCheckpoint_.taskId.isEmpty()) {
@@ -197,19 +199,9 @@ void DataTransferPane::startMigration(bool fromCheckpoint) {
 
     const quesail::MigrationExecutionOptions opts = buildExecutionOptionsFromUi();
 
-    totalProgressBar_->setRange(0, 100);
-    totalProgressBar_->setValue(0);
-    s4ProgressBar_->setValue(0);
-    s5ProgressBar_->setValue(0);
-    s6ProgressBar_->setValue(0);
-    tableProgressBar_->setValue(0);
-    viewProgressBar_->setValue(0);
-    routineProgressBar_->setValue(0);
-    otherProgressBar_->setValue(0);
+    resetExecutionMonitorUi(quesail::MigrationTaskReport{});
     currentStepLabel_->setText(QStringLiteral("当前步骤：S4 对象定义"));
-    kpiActiveThreadsLabel_->setText(QStringLiteral("活跃线程：0"));
     kpiElapsedEtaLabel_->setText(QStringLiteral("已耗时：0 ms / 预计剩余：计算中"));
-    liveErrorJumpButton_->hide();
 
     currentTaskLogs_.clear();
     execLogView_->clear();
@@ -313,7 +305,7 @@ void DataTransferPane::startMigration(bool fromCheckpoint) {
     const auto cancel = activeCancel_;
     const auto pauseFlag = activePause_;
 
-    const auto remoteReq = resolveRemoteAiRequest(dataDirectory_);
+    const auto remoteReq = opts.enableAiAssist ? resolveRemoteAiRequest(dataDirectory_) : std::nullopt;
     quesail::syncMigrationMemoryL1(currentMemory_, currentTask_, &snapshot);
     auto memPtr = std::make_shared<quesail::MigrationTaskMemory>(currentMemory_);
     auto kbCopy = knowledgeBase_;
@@ -507,7 +499,7 @@ void DataTransferPane::startMigration(bool fromCheckpoint) {
     activeThread_ = thread;
 
     connect(thread, &QThread::finished, this, [this, guarded, planPtr, ckptPtr, reportPtr, preConvPtr, memPtr,
-                                               src = *srcProfile, dst = *dstProfile] {
+                                               enableAi = opts.enableAiAssist, src = *srcProfile, dst = *dstProfile] {
         if (!guarded)
             return;
         setTaskBusy(false);
@@ -595,13 +587,23 @@ void DataTransferPane::startMigration(bool fromCheckpoint) {
         setCurrentPageIndex(PageResultPending);
         updateActionStates();
 
-        if (!reportPtr->paused && !reportPtr->cancelled && !reportPtr->errors.isEmpty() &&
+        if (enableAi && !reportPtr->paused && !reportPtr->cancelled && !reportPtr->errors.isEmpty() &&
             currentMemory_.autonomyMode == quesail::MigrationAiAutonomyMode::GuardedAutoHeal) {
             runAiBatchAutoHealAsync(true);
         }
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     startSizedWorkerThread(thread);
+}
+
+void DataTransferPane::resetExecutionMonitorUi(const quesail::MigrationTaskReport &report) {
+    resetExecutionMonitorWidgets(
+        {currentStepLabel_, kpiActiveThreadsLabel_, kpiElapsedEtaLabel_, kpiRowsLabel_,
+         kpiCurrentObjLabel_, kpiSpeedLabel_, liveErrorJumpButton_, totalProgressBar_,
+         s4ProgressBar_, s5ProgressBar_, s6ProgressBar_, tableProgressBar_, viewProgressBar_,
+         routineProgressBar_, otherProgressBar_, liveStatusFilter_, liveSearchInput_,
+         logStepFilter_, logLevelFilter_, logSearchInput_},
+        report, currentTask_.status);
 }
 
 void DataTransferPane::applyProgressUpdateToUi(const quesail::MigrationProgressUpdate &u) {
@@ -1384,7 +1386,6 @@ void DataTransferPane::setTaskBusy(bool busy) {
     updateActionStates();
 }
 
-
 QString DataTransferPane::workspaceDataDirectory() const {
     return dataDirectory_.trimmed().isEmpty()
                ? QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
@@ -1395,22 +1396,20 @@ QString DataTransferPane::taskDirectory() const {
     return QDir(workspaceDataDirectory()).filePath(QStringLiteral("migration-tasks"));
 }
 
-bool DataTransferPane::isTaskArchived() const {
-    return currentTask_.status == quesail::MigrationTaskStatus::Archived;
+bool DataTransferPane::isTaskArchived() const { return currentTask_.status == quesail::MigrationTaskStatus::Archived; }
+bool DataTransferPane::isAiAssistEnabled() const { return enableAiAssistCheck_ && enableAiAssistCheck_->isChecked(); }
+void DataTransferPane::applyAiAssistEnabledToUi(bool enabled) {
+    if (copilotPanel_) copilotPanel_->setVisible(enabled);
+    if (toggleCopilotButton_) { QSignalBlocker b(toggleCopilotButton_); toggleCopilotButton_->setChecked(enabled); }
+    if (aiPanel_) aiPanel_->setVisible(enabled);
+    if (toggleAiPanelButton_) toggleAiPanelButton_->setText(enabled ? QStringLiteral("折叠 AI 面板") : QStringLiteral("展开 AI 面板"));
 }
 
 void DataTransferPane::updateTaskStatusBadge() {
-    if (taskTitleLabel_) {
-        const QString title = currentTask_.title.trimmed().isEmpty()
-                                  ? currentTask_.taskId
-                                  : currentTask_.title.trimmed();
-        taskTitleLabel_->setText(title);
-    }
-    if (!taskStatusBadge_)
-        return;
-    applyBadgeStyle(taskStatusBadge_,
-                    quesail::migrationTaskStatusLabel(currentTask_.status),
-                    taskStatusBadgeKind(currentTask_.status));
+    if (taskTitleLabel_)
+        taskTitleLabel_->setText(currentTask_.title.trimmed().isEmpty() ? currentTask_.taskId : currentTask_.title.trimmed());
+    if (!taskStatusBadge_) return;
+    applyBadgeStyle(taskStatusBadge_, quesail::migrationTaskStatusLabel(currentTask_.status), taskStatusBadgeKind(currentTask_.status));
 }
 
 quesail::ColumnLengthPolicy DataTransferPane::currentLengthPolicyFromUi() const {
@@ -1457,6 +1456,7 @@ quesail::MigrationExecutionOptions DataTransferPane::buildExecutionOptionsFromUi
     opts.notifyOnComplete = notifyCompleteCheck_ && notifyCompleteCheck_->isChecked();
     opts.notifyOnFailure = notifyFailureCheck_ && notifyFailureCheck_->isChecked();
     opts.notifyOnPause = notifyPauseCheck_ && notifyPauseCheck_->isChecked();
+    opts.enableAiAssist = isAiAssistEnabled();
     return opts;
 }
 
@@ -1585,7 +1585,6 @@ void DataTransferPane::saveCurrentTaskMemory() {
         copilotPanel_->setMemory(currentMemory_);
 }
 
-
 std::optional<quesail::ConnectionProfile> DataTransferPane::findProfile(const QString &profileId) const {
     if (!profiles_ || profileId.isEmpty())
         return std::nullopt;
@@ -1640,15 +1639,15 @@ quesail::MigrationTaskPlan DataTransferPane::buildTaskSnapshotFromUi() const {
 void DataTransferPane::changeEvent(QEvent *event) {
     WorkspacePane::changeEvent(event);
     if (event && event->type() == QEvent::LanguageChange) {
-        if (portraitTableModel_ && portraitFilterSelect_)
-            refreshPortraitView();
+        if (portraitTableModel_ && portraitFilterSelect_) refreshPortraitView();
         for (auto *view : findChildren<QAbstractItemView *>()) {
-            if (!view)
-                continue;
-            if (auto *tv = qobject_cast<QTableView *>(view); tv && tv->horizontalHeader() && tv->horizontalHeader()->viewport())
-                tv->horizontalHeader()->viewport()->update();
-            if (view->viewport())
-                view->viewport()->update();
+            if (!view) continue;
+            if (auto *tv = qobject_cast<QTableView *>(view)) {
+                const int maxW = tv->property("_adaptiveMaxColWidth").toInt(), minW = tv->property("_adaptiveMinColWidth").toInt();
+                if (maxW > 0) autoFitMigrationTableColumns(tv, maxW, minW > 0 ? minW : 56);
+                if (auto *hh = tv->horizontalHeader(); hh && hh->viewport()) hh->viewport()->update();
+            }
+            if (view->viewport()) view->viewport()->update();
         }
     }
 }

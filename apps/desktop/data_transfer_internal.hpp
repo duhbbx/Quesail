@@ -4,6 +4,7 @@
 #include "background_job.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
+#include "result_grid.hpp"
 #include "editor.hpp"
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
@@ -53,6 +54,7 @@
 #include <QTabWidget>
 #include <QTableView>
 #include <QThread>
+#include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
@@ -112,6 +114,410 @@ QString inferLogLevel(const QString &msg, int errorCount);
 QString formatTaskLogLine(const quesail::MigrationTaskLogEntry &entry);
 QString taskStatusBadgeKind(quesail::MigrationTaskStatus status);
 QString generateUniqueTaskId(const QVector<quesail::MigrationTaskRecord> &existing);
+
+inline void syncSelectToolTip(QComboBox *combo) {
+    if (combo)
+        combo->setToolTip(combo->currentText());
+}
+
+inline void configureFixedElidedSelect(quesail::ui::Select *combo, int fixedWidth) {
+    if (!combo)
+        return;
+    combo->setProperty("elideCurrentText", true);
+    combo->setFixedWidth(fixedWidth);
+    combo->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    QObject::connect(combo, &QComboBox::currentTextChanged, combo, [combo](const QString &text) {
+        combo->setToolTip(text);
+    });
+    syncSelectToolTip(combo);
+}
+
+inline bool canAutoLoadMigrationProfileSilently(const std::optional<quesail::ConnectionProfile> &prof) {
+    if (!prof)
+        return false;
+    const bool hasSilentCreds = prof->secretsLoaded || prof->savePassword ||
+                                prof->credentialSource != quesail::CredentialSource::Prompt ||
+                                quesail::isFileDatabase(prof->driver);
+    if (!hasSilentCreds)
+        return false;
+    return quesail::isFileDatabase(prof->driver) || !prof->host.trimmed().isEmpty() ||
+           !prof->jdbcConnectionUrl.trimmed().isEmpty() || !prof->http.url.trimmed().isEmpty();
+}
+
+inline void populateSourceSchemaSelector(quesail::ui::ContextSelect *sourceSelect,
+                                         const QVector<quesail::MigrationSchemaSummary> &summaries,
+                                         QStringList &discoveredSourceSchemas,
+                                         QSet<QString> &checkedSourceSchemas) {
+    if (!sourceSelect)
+        return;
+    discoveredSourceSchemas.clear();
+    const QString prevSelected = sourceSelect->currentData().toString();
+    {
+        QSignalBlocker b(sourceSelect);
+        sourceSelect->clear();
+        for (const auto &s : summaries) {
+            discoveredSourceSchemas << s.name;
+            const QString label = quesail::trText(QStringLiteral("%1 (%2 对象 · %3)"))
+                                      .arg(s.name)
+                                      .arg(s.objectCount)
+                                      .arg(quesail::formatMigrationBytes(s.estimatedBytes));
+            sourceSelect->addItem(quesail::ui::objectIcon(QStringLiteral("schema")), label, s.name);
+            sourceSelect->setItemData(
+                sourceSelect->count() - 1,
+                quesail::trText(QStringLiteral("%1 个对象 · 约 %2"))
+                    .arg(s.objectCount)
+                    .arg(quesail::formatMigrationBytes(s.estimatedBytes)),
+                Qt::ToolTipRole);
+        }
+        if (!prevSelected.isEmpty()) {
+            const int idx = sourceSelect->findData(prevSelected);
+            if (idx >= 0)
+                sourceSelect->setCurrentIndex(idx);
+        } else if (sourceSelect->count() > 0) {
+            sourceSelect->setCurrentIndex(0);
+        }
+    }
+    if (checkedSourceSchemas.isEmpty() && !sourceSelect->currentData().toString().isEmpty())
+        checkedSourceSchemas.insert(sourceSelect->currentData().toString());
+    syncSelectToolTip(sourceSelect);
+}
+
+inline void populateTargetSchemaSelector(quesail::ui::ContextSelect *targetSelect,
+                                         const QStringList &discoveredTargetSchemas,
+                                         const QStringList &sourceSchemas,
+                                         const QString &customTargetSchema,
+                                         const QString &preferredSchema) {
+    if (!targetSelect)
+        return;
+    {
+        QSignalBlocker b(targetSelect);
+        targetSelect->clear();
+        for (const QString &name : discoveredTargetSchemas)
+            targetSelect->addItem(quesail::ui::objectIcon(QStringLiteral("schema")), name, name);
+        auto ensureCandidate = [&](const QString &cand) {
+            if (cand.isEmpty() || targetSelect->findData(cand) >= 0)
+                return;
+            targetSelect->addItem(
+                quesail::ui::objectIcon(QStringLiteral("schema")),
+                quesail::trText(QStringLiteral("%1 (待新建 · 将自动创建)")).arg(cand),
+                cand);
+        };
+        for (const QString &srcSchema : sourceSchemas)
+            ensureCandidate(srcSchema);
+        ensureCandidate(customTargetSchema);
+        if (!preferredSchema.isEmpty()) {
+            const int idx = targetSelect->findData(preferredSchema);
+            if (idx >= 0)
+                targetSelect->setCurrentIndex(idx);
+        } else if (targetSelect->count() > 0) {
+            targetSelect->setCurrentIndex(0);
+        }
+    }
+    syncSelectToolTip(targetSelect);
+}
+
+inline void populateDialogConnectionSelect(quesail::ui::Select *srcCombo,
+                                           quesail::ui::Select *dstCombo,
+                                           const QVector<quesail::ConnectionProfile> *profiles) {
+    if (srcCombo) {
+        srcCombo->clear();
+        srcCombo->addItem(QStringLiteral("稍后选择"), QString{});
+    }
+    if (dstCombo) {
+        dstCombo->clear();
+        dstCombo->addItem(QStringLiteral("稍后选择"), QString{});
+    }
+    if (profiles) {
+        for (const auto &p : *profiles) {
+            if (quesail::isCommandDatabase(p.driver) || quesail::isNonDatabaseConnection(p.driver))
+                continue;
+            const QIcon icon = quesail::ui::connectionListIcon(p.driver);
+            const QString name = p.name.isEmpty() ? p.database : p.name;
+            const QString label = QStringLiteral("%1 (%2)").arg(name, quesail::databaseKindName(p.driver));
+            if (srcCombo)
+                srcCombo->addItem(icon, label, p.id);
+            if (dstCombo && !p.readOnly)
+                dstCombo->addItem(icon, label, p.id);
+        }
+    }
+    syncSelectToolTip(srcCombo);
+    syncSelectToolTip(dstCombo);
+}
+
+inline int countUnresolvedPreCheckBlockers(const QVector<quesail::PreCheckItem> &items) {
+    int count = 0;
+    for (const auto &item : items) {
+        if (item.severity == quesail::PreCheckSeverity::Blocker && !item.userOverridden)
+            ++count;
+    }
+    return count;
+}
+
+inline int firstUnresolvedPreCheckBlockerRow(const QVector<quesail::PreCheckItem> &items) {
+    for (int i = 0; i < items.size(); ++i) {
+        if (items[i].severity == quesail::PreCheckSeverity::Blocker && !items[i].userOverridden)
+            return i;
+    }
+    return -1;
+}
+
+inline QString assessmentGateBlockReasonText(bool hasPortrait, bool hasPreChecks, int unresolvedBlockers) {
+    if (!hasPortrait && !hasPreChecks)
+        return QStringLiteral("请先完成「采集源库画像」和「执行迁移前检查」后再进入下一步。");
+    if (!hasPortrait)
+        return QStringLiteral("请先完成「采集源库画像」后再进入下一步。");
+    if (!hasPreChecks)
+        return QStringLiteral("请先完成「执行迁移前检查」后再进入下一步。");
+    if (unresolvedBlockers > 0) {
+        return quesail::trText(QStringLiteral("迁移前检查存在 %1 项阻断问题未解决，请先处理或对允许强制放行的项确认放行后再继续。"))
+            .arg(unresolvedBlockers);
+    }
+    return {};
+}
+
+inline void refreshPreCheckStatusBadge(QLabel *badge, const QVector<quesail::PreCheckItem> &items) {
+    if (!badge)
+        return;
+    if (items.isEmpty()) {
+        applyBadgeStyle(badge, QStringLiteral("预检：未执行"), QStringLiteral("neutral"));
+        return;
+    }
+    const int blockers = countUnresolvedPreCheckBlockers(items);
+    int warnings = 0;
+    for (const auto &item : items) {
+        if (item.severity == quesail::PreCheckSeverity::Warning && !item.userOverridden)
+            ++warnings;
+    }
+    if (blockers > 0)
+        applyBadgeStyle(badge, quesail::trText(QStringLiteral("预检：阻断 %1 项")).arg(blockers), QStringLiteral("danger"));
+    else if (warnings > 0)
+        applyBadgeStyle(badge, quesail::trText(QStringLiteral("预检：警告 %1 项")).arg(warnings), QStringLiteral("warning"));
+    else
+        applyBadgeStyle(badge, QStringLiteral("预检：已通过"), QStringLiteral("success"));
+}
+
+inline QMenu *attachDelegateToolMenu(quesail::ui::Button *menuButton, QList<QToolButton *> delegates) {
+    for (QToolButton *btn : delegates) {
+        if (btn)
+            btn->hide();
+    }
+    QMenu *menu = quesail::ui::attachToolbarMenu(menuButton, Qt::AlignLeft);
+    QObject::connect(menu, &QMenu::aboutToShow, menu, [menu, delegates] {
+        menu->clear();
+        for (QToolButton *btn : delegates) {
+            if (!btn)
+                continue;
+            QAction *act = menu->addAction(btn->icon(), quesail::trText(btn->text()));
+            act->setIconVisibleInMenu(true);
+            act->setEnabled(btn->isEnabled());
+            act->setToolTip(quesail::trText(btn->toolTip()));
+            QPointer<QToolButton> target(btn);
+            QObject::connect(act, &QAction::triggered, menu, [target] {
+                if (target)
+                    target->click();
+            });
+        }
+    });
+    return menu;
+}
+
+struct ExecutionMonitorWidgets {
+    QLabel *currentStepLabel = nullptr;
+    QLabel *kpiActiveThreadsLabel = nullptr;
+    QLabel *kpiElapsedEtaLabel = nullptr;
+    QLabel *kpiRowsLabel = nullptr;
+    QLabel *kpiCurrentObjLabel = nullptr;
+    QLabel *kpiSpeedLabel = nullptr;
+    quesail::ui::Button *liveErrorJumpButton = nullptr;
+    QProgressBar *totalBar = nullptr;
+    QProgressBar *s4Bar = nullptr;
+    QProgressBar *s5Bar = nullptr;
+    QProgressBar *s6Bar = nullptr;
+    QProgressBar *tableBar = nullptr;
+    QProgressBar *viewBar = nullptr;
+    QProgressBar *routineBar = nullptr;
+    QProgressBar *otherBar = nullptr;
+    quesail::ui::Select *liveStatusFilter = nullptr;
+    quesail::ui::TextInput *liveSearchInput = nullptr;
+    quesail::ui::Select *logStepFilter = nullptr;
+    quesail::ui::Select *logLevelFilter = nullptr;
+    quesail::ui::TextInput *logSearchInput = nullptr;
+};
+
+inline void resetExecutionMonitorWidgets(const ExecutionMonitorWidgets &w,
+                                         const quesail::MigrationTaskReport &report,
+                                         quesail::MigrationTaskStatus status) {
+    auto resetBar = [](QProgressBar *bar) {
+        if (bar) {
+            bar->setRange(0, 100);
+            bar->setValue(0);
+        }
+    };
+    resetBar(w.totalBar);
+    resetBar(w.s4Bar);
+    resetBar(w.s5Bar);
+    resetBar(w.s6Bar);
+    resetBar(w.tableBar);
+    resetBar(w.viewBar);
+    resetBar(w.routineBar);
+    resetBar(w.otherBar);
+
+    if (w.liveStatusFilter) { QSignalBlocker b(w.liveStatusFilter); w.liveStatusFilter->setCurrentIndex(0); }
+    if (w.liveSearchInput) { QSignalBlocker b(w.liveSearchInput); w.liveSearchInput->clear(); }
+    if (w.logStepFilter) { QSignalBlocker b(w.logStepFilter); w.logStepFilter->setCurrentIndex(0); }
+    if (w.logLevelFilter) { QSignalBlocker b(w.logLevelFilter); w.logLevelFilter->setCurrentIndex(0); }
+    if (w.logSearchInput) { QSignalBlocker b(w.logSearchInput); w.logSearchInput->clear(); }
+
+    if (w.kpiActiveThreadsLabel)
+        w.kpiActiveThreadsLabel->setText(QStringLiteral("活跃线程：0"));
+    if (w.kpiCurrentObjLabel)
+        w.kpiCurrentObjLabel->setText(QStringLiteral("当前对象：就绪"));
+    if (w.kpiSpeedLabel)
+        w.kpiSpeedLabel->setText(QStringLiteral("实时吞吐：0 行/秒 · 0.00 MB/秒"));
+
+    if (report.objects.isEmpty()) {
+        if (w.currentStepLabel)
+            w.currentStepLabel->setText(QStringLiteral("当前步骤：就绪"));
+        if (w.kpiElapsedEtaLabel)
+            w.kpiElapsedEtaLabel->setText(QStringLiteral("已耗时：0 ms / 预计剩余：未知"));
+        if (w.kpiRowsLabel)
+            w.kpiRowsLabel->setText(QStringLiteral("已迁移：0 / 0 行"));
+        if (w.liveErrorJumpButton)
+            w.liveErrorJumpButton->hide();
+        return;
+    }
+
+    auto isDoneStatus = [](const QString &st) {
+        return st == QLatin1String("success") || st == QLatin1String("resolved") ||
+               st == QLatin1String("warning") || st == QLatin1String("failed") ||
+               st == QLatin1String("skipped");
+    };
+    int doneAll = 0, s4Done = 0, s4Tot = 0, s5Done = 0, s5Tot = 0, s6Done = 0, s6Tot = 0;
+    int tblDone = 0, tblTot = 0, vwDone = 0, vwTot = 0, rtnDone = 0, rtnTot = 0, othDone = 0, othTot = 0;
+    for (const auto &obj : report.objects) {
+        const bool done = isDoneStatus(obj.status);
+        if (done) ++doneAll;
+        if (obj.kind == quesail::MigrationObjectKind::TableData) { ++s5Tot; if (done) ++s5Done; }
+        else if (obj.stageOrder <= 2) { ++s4Tot; if (done) ++s4Done; }
+        else if (obj.stageOrder >= 4) { ++s6Tot; if (done) ++s6Done; }
+
+        switch (obj.kind) {
+        case quesail::MigrationObjectKind::Table:
+        case quesail::MigrationObjectKind::TableData:
+            ++tblTot; if (done) ++tblDone; break;
+        case quesail::MigrationObjectKind::View:
+        case quesail::MigrationObjectKind::MaterializedView:
+            ++vwTot; if (done) ++vwDone; break;
+        case quesail::MigrationObjectKind::Function:
+        case quesail::MigrationObjectKind::Procedure:
+        case quesail::MigrationObjectKind::Package:
+        case quesail::MigrationObjectKind::Trigger:
+            ++rtnTot; if (done) ++rtnDone; break;
+        default:
+            ++othTot; if (done) ++othDone; break;
+        }
+    }
+    auto applyBar = [](QProgressBar *bar, int done, int total) {
+        if (bar && total > 0) {
+            bar->setRange(0, total);
+            bar->setValue(qBound(0, done, total));
+        }
+    };
+    if (w.totalBar) {
+        w.totalBar->setRange(0, 100);
+        w.totalBar->setValue(qBound(0, doneAll * 100 / report.objects.size(), 100));
+    }
+    applyBar(w.s4Bar, s4Done, s4Tot);
+    applyBar(w.s5Bar, s5Done, s5Tot);
+    applyBar(w.s6Bar, s6Done, s6Tot);
+    applyBar(w.tableBar, tblDone, tblTot);
+    applyBar(w.viewBar, vwDone, vwTot);
+    applyBar(w.routineBar, rtnDone, rtnTot);
+    applyBar(w.otherBar, othDone, othTot);
+
+    if (w.currentStepLabel) {
+        w.currentStepLabel->setText(
+            quesail::trText(QStringLiteral("当前步骤：%1")).arg(quesail::migrationTaskStatusLabel(status)));
+    }
+    if (w.kpiElapsedEtaLabel) {
+        w.kpiElapsedEtaLabel->setText(
+            quesail::trText(QStringLiteral("已耗时：%1 / 预计剩余：%2"))
+                .arg(formatDurationMs(report.elapsedMs), formatDurationMs(0)));
+    }
+    if (w.kpiRowsLabel) {
+        w.kpiRowsLabel->setText(
+            quesail::trText(QStringLiteral("已迁移：%1 / %2 行"))
+                .arg(report.totalMigratedRows)
+                .arg(report.totalMigratedRows));
+    }
+    if (w.liveErrorJumpButton)
+        w.liveErrorJumpButton->setVisible(!report.errors.isEmpty());
+}
+
+inline void autoFitMigrationTableColumns(QTableView *view,
+                                         int maxColumnWidth = quesail::ui::kDefaultMaxGridColumnWidth,
+                                         int minColumnWidth = 56) {
+    if (!view || !view->model() || !view->horizontalHeader())
+        return;
+    quesail::ui::autoFitGridColumns(view, maxColumnWidth, minColumnWidth, 120);
+    auto *model = view->model();
+    auto *header = view->horizontalHeader();
+    if (model->rowCount() <= 0)
+        return;
+    const int cols = model->columnCount();
+    for (int col = 0; col < cols; ++col) {
+        if (header->isSectionHidden(col))
+            continue;
+        const QModelIndex idx0 = model->index(0, col);
+        const bool hasCheck = model->data(idx0, Qt::CheckStateRole).isValid();
+        const bool hasText = !model->data(idx0, Qt::DisplayRole).toString().isEmpty();
+        const bool hasIcon = !model->data(idx0, Qt::DecorationRole).isNull();
+        if (hasCheck && !hasText) {
+            header->resizeSection(col, qBound(48, header->sectionSize(col), 72));
+        } else if (hasIcon || (hasCheck && hasText)) {
+            const int extra = (hasIcon ? 20 : 0) + (hasCheck ? 24 : 0);
+            header->resizeSection(col, qMin(maxColumnWidth, header->sectionSize(col) + extra));
+        }
+    }
+}
+
+inline void installAdaptiveTableColumns(QTableView *view,
+                                        int maxColumnWidth = quesail::ui::kDefaultMaxGridColumnWidth,
+                                        int minColumnWidth = 56) {
+    if (!view || !view->model() || !view->horizontalHeader())
+        return;
+    auto *header = view->horizontalHeader();
+    header->setSectionResizeMode(QHeaderView::Interactive);
+    header->setStretchLastSection(true);
+    header->setTextElideMode(Qt::ElideRight);
+    view->setProperty("_adaptiveMaxColWidth", maxColumnWidth);
+    view->setProperty("_adaptiveMinColWidth", minColumnWidth);
+    autoFitMigrationTableColumns(view, maxColumnWidth, minColumnWidth);
+
+    QPointer<QTableView> guarded(view);
+    auto scheduleFit = [guarded, maxColumnWidth, minColumnWidth] {
+        if (!guarded || guarded->property("_adaptiveFitPending").toBool())
+            return;
+        guarded->setProperty("_adaptiveFitPending", true);
+        QTimer::singleShot(0, guarded, [guarded, maxColumnWidth, minColumnWidth] {
+            if (!guarded)
+                return;
+            guarded->setProperty("_adaptiveFitPending", false);
+            autoFitMigrationTableColumns(guarded, maxColumnWidth, minColumnWidth);
+        });
+    };
+    auto *model = view->model();
+    QObject::connect(model, &QAbstractItemModel::modelReset, view, scheduleFit);
+    QObject::connect(model, &QAbstractItemModel::layoutChanged, view, scheduleFit);
+    QObject::connect(model, &QAbstractItemModel::headerDataChanged, view,
+                     [scheduleFit](Qt::Orientation o, int, int) {
+                         if (o == Qt::Horizontal) scheduleFit();
+                     });
+    QObject::connect(model, &QAbstractItemModel::rowsInserted, view,
+                     [scheduleFit](const QModelIndex &, int first, int) {
+                         if (first == 0) scheduleFit();
+                     });
+}
 
 } // namespace quesail::desktop::data_transfer_detail
 

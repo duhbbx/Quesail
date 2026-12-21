@@ -185,6 +185,7 @@ struct MigrationExecutionOptions {
     bool notifyOnComplete = false;
     bool notifyOnFailure = false;
     bool notifyOnPause = false;
+    bool enableAiAssist = false;
 
     /** Optional hook invoked right before S4 executes a ManualRequired object, allowing background AI conversion to run concurrently with Stages 1-5 and join just-in-time. */
     std::function<void(MigrationObjectPlan &)> prepareObjectBeforeExecute;

@@ -1115,65 +1115,40 @@ private slots:
         pane.openTaskDetailById(createdId1);
         QVERIFY(!pane.isShowingTaskList());
 
-        // 1. pageStack has 5 pages (0..4) and stepper switches pages.
+        // 1. pageStack has 5 pages (0..4); skip-assess is removed and steps 1..4 stay locked until portrait + pre-checks pass.
         auto *pageStack = pane.findChild<QStackedWidget *>(QStringLiteral("transferPageStack"));
-        QVERIFY(pageStack != nullptr);
-        QCOMPARE(pageStack->count(), 5);
-        QCOMPARE(pane.currentPageIndex(), 0);
+        QVERIFY(pageStack != nullptr && pageStack->count() == 5 && pane.currentPageIndex() == 0);
+        QVERIFY(pane.findChild<QToolButton *>(QStringLiteral("transferSkipAssess")) == nullptr);
 
         auto *stepGroup = pane.findChild<QButtonGroup *>();
-        if (stepGroup && stepGroup->buttons().size() == 5) {
-            for (int page = 1; page < 5; ++page) {
-                QAbstractButton *btn = stepGroup->button(page);
-                QVERIFY(btn != nullptr);
-                btn->click();
-                QCoreApplication::processEvents();
-                QCOMPARE(pane.currentPageIndex(), page);
-                QCOMPARE(pageStack->currentIndex(), page);
-            }
-            stepGroup->button(0)->click();
-            QCoreApplication::processEvents();
-            QCOMPARE(pane.currentPageIndex(), 0);
-        } else {
-            const auto toolButtons = pane.findChildren<QToolButton *>();
-            QVector<QToolButton *> steppers;
-            for (QToolButton *tb : toolButtons) {
-                if (tb->isCheckable()) {
-                    steppers.push_back(tb);
-                }
-            }
-            if (steppers.size() == 5) {
-                for (int page = 1; page < 5; ++page) {
-                    steppers[page]->click();
-                    QCoreApplication::processEvents();
-                    QCOMPARE(pane.currentPageIndex(), page);
-                    QCOMPARE(pageStack->currentIndex(), page);
-                }
-                steppers[0]->click();
-                QCoreApplication::processEvents();
-                QCOMPARE(pane.currentPageIndex(), 0);
-            } else {
-                for (int page = 0; page < 5; ++page) {
-                    pane.setCurrentPageIndex(page);
-                    QCOMPARE(pane.currentPageIndex(), page);
-                    QCOMPARE(pageStack->currentIndex(), page);
-                }
-                pane.setCurrentPageIndex(0);
-            }
-        }
+        QVERIFY(stepGroup != nullptr && stepGroup->buttons().size() == 5);
+        QVERIFY(stepGroup->button(0)->isEnabled());
+        for (int page = 1; page < 5; ++page)
+            QVERIFY(!stepGroup->button(page)->isEnabled());
 
         // 2. transferSourceSchemaSelect (QComboBox) has !isEditable().
         auto *srcSchemaSelect = pane.findChild<QComboBox *>(QStringLiteral("transferSourceSchemaSelect"));
-        QVERIFY(srcSchemaSelect != nullptr);
-        QVERIFY(!srcSchemaSelect->isEditable());
+        QVERIFY(srcSchemaSelect != nullptr && !srcSchemaSelect->isEditable());
 
-        // 3. Select fixtures, load schemas, plan objects, and inspect Page 3 DDL editors & diff highlights.
+        // 3. Select fixtures, run mandatory portrait + pre-checks via assessNext, then verify stepper unlocks.
         pane.setSourceSelection(srcProfile.id, QStringLiteral("main"));
         pane.setTargetSelection(dstProfile.id, QStringLiteral("main"));
         QTRY_VERIFY_WITH_TIMEOUT(srcSchemaSelect->count() > 0, 5000);
+        auto *assessNextBtn = pane.findChild<QPushButton *>(QStringLiteral("transferAssessNext"));
+        QVERIFY(assessNextBtn != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(assessNextBtn->isEnabled(), 5000);
+        assessNextBtn->click();
+        QTRY_VERIFY_WITH_TIMEOUT(stepGroup->button(1)->isEnabled() && pane.currentPageIndex() == 1, 10000);
 
-        pane.setCurrentPageIndex(1);
+        for (int page = 2; page < 5; ++page) {
+            stepGroup->button(page)->click();
+            QCoreApplication::processEvents();
+            QCOMPARE(pane.currentPageIndex(), page);
+            QCOMPARE(pageStack->currentIndex(), page);
+        }
+        stepGroup->button(1)->click();
         QCoreApplication::processEvents();
+        QCOMPARE(pane.currentPageIndex(), 1);
 
         QWidget *page2 = pageStack->widget(1);
         QVERIFY(page2 != nullptr);
@@ -3656,13 +3631,17 @@ private slots:
         QVERIFY(previewList != nullptr);
         QTRY_VERIFY_WITH_TIMEOUT(previewList->model() && previewList->model()->rowCount() >= 3, 5000);
 
+        auto *aiCheck = pane.findChild<QCheckBox *>(QStringLiteral("transferEnableAiCheck"));
         auto *aiSuggestBtn = pane.findChild<QToolButton *>(QStringLiteral("transferAiSuggest"));
         auto *copyAiBtn = pane.findChild<QToolButton *>(QStringLiteral("transferCopyAiSql"));
         auto *applyAiBtn = pane.findChild<QToolButton *>(QStringLiteral("transferApplyAiChanges"));
         auto *aiConfidence = pane.findChild<QLabel *>(QStringLiteral("transferAiConfidenceBadge"));
         auto *aiRisks = pane.findChild<QLabel *>(QStringLiteral("transferAiRisksLabel"));
         auto *aiChangesTable = pane.findChild<QTableView *>(QStringLiteral("transferAiChangesTable"));
-        QVERIFY(aiSuggestBtn && copyAiBtn && applyAiBtn && aiConfidence && aiRisks && aiChangesTable);
+        QVERIFY(aiCheck && aiSuggestBtn && copyAiBtn && applyAiBtn && aiConfidence && aiRisks && aiChangesTable);
+        QVERIFY(!aiCheck->isChecked() && !aiSuggestBtn->isEnabled());
+        aiCheck->setChecked(true);
+        QCoreApplication::processEvents();
 
         // Request AI suggestion for row 0
         previewList->selectRow(0);

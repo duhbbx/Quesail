@@ -1,4 +1,5 @@
 #include "migration_engine_internal.hpp"
+#include "migration_dialect_caps.hpp"
 #include "quesail/sql/optimizer/ir_conversion.hpp"
 
 namespace quesail {
@@ -2079,7 +2080,8 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
             const QHash<QString, QString> ownExactColMap = ownExactColMaps.value(&obj);
             const QHash<QString, QString> ownColMap = ownFoldedColMaps.value(&obj);
 
-            for (auto &col : tp.targetDefinition.columns) {
+            for (int colIdx = 0; colIdx < tp.targetDefinition.columns.size(); ++colIdx) {
+                auto &col = tp.targetDefinition.columns[colIdx];
                 if (col.autoIncrement && !col.defaultExpression.trimmed().isEmpty()) {
                     DefaultExprIR autoIr = parseDefaultExprToIr(col.defaultExpression, source.driver);
                     if (autoIr.kind != DefaultExprKind::SequenceNextVal)
@@ -2087,38 +2089,36 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
                     if (autoIr.kind == DefaultExprKind::SequenceNextVal)
                         col.defaultExpression.clear();
                 }
-                if (!col.defaultExpression.trimmed().isEmpty()) {
-                    DefaultExprIR defIr = parseDefaultExprToIr(col.defaultExpression, target.driver);
-                    if (defIr.kind == DefaultExprKind::RawExpression && source.driver != target.driver &&
-                        !obj.manuallyEdited) {
-                        defIr = parseDefaultExprToIr(col.defaultExpression, source.driver);
+                if (col.defaultExpression.trimmed().isEmpty()) continue;
+                DefaultExprIR defIr = parseDefaultExprToIr(col.defaultExpression, target.driver);
+                if (defIr.kind == DefaultExprKind::RawExpression && source.driver != target.driver && !obj.manuallyEdited)
+                    defIr = parseDefaultExprToIr(col.defaultExpression, source.driver);
+                if (defIr.kind == DefaultExprKind::SequenceNextVal) {
+                    if (!effTargetSchema.trimmed().isEmpty())
+                        defIr.sequenceSchema = effTargetSchema.trimmed();
+                    defIr.sequenceName = transformIdentifierCase(defIr.sequenceName, casePolicy, target.driver);
+                    QStringList defWarnings;
+                    col.defaultExpression = renderDefaultExprFromIr(
+                        defIr, target.driver, obj.name + QLatin1Char('.') + col.name, &defWarnings);
+                    for (const QString &dw : defWarnings) {
+                        addUniqueNote(obj.conversionNotes, dw);
+                        if (!obj.manuallyEdited) escalateStatus(obj.conversionStatus, DdlConversionStatus::Warning);
                     }
-                    if (defIr.kind == DefaultExprKind::SequenceNextVal) {
-                        if (!effTargetSchema.trimmed().isEmpty())
-                            defIr.sequenceSchema = effTargetSchema.trimmed();
-                        defIr.sequenceName = transformIdentifierCase(defIr.sequenceName, casePolicy, target.driver);
-                        QStringList defWarnings;
-                        col.defaultExpression = renderDefaultExprFromIr(
-                            defIr, target.driver, obj.name + QLatin1Char('.') + col.name, &defWarnings);
-                        for (const QString &dw : defWarnings) {
-                            addUniqueNote(obj.conversionNotes, dw);
-                            if (!obj.manuallyEdited)
-                                escalateStatus(obj.conversionStatus, DdlConversionStatus::Warning);
-                        }
-                    } else if (!obj.manuallyEdited && source.driver != target.driver &&
-                               defIr.kind != DefaultExprKind::RawExpression) {
-                        QStringList defWarnings;
-                        col.defaultExpression = renderDefaultExprFromIr(
-                            defIr, target.driver, obj.name + QLatin1Char('.') + col.name, &defWarnings);
-                        for (const QString &dw : defWarnings) {
-                            addUniqueNote(obj.conversionNotes, dw);
-                            escalateStatus(obj.conversionStatus, DdlConversionStatus::Warning);
-                        }
-                    } else {
-                        col.defaultExpression = rewriteSchemaAndDatabaseReferences(
-                            col.defaultExpression, objQuals, effTargetSchema,
-                            source.driver, target.driver, caseSensitiveMatching);
+                } else if (!obj.manuallyEdited && source.driver != target.driver &&
+                           defIr.kind != DefaultExprKind::RawExpression) {
+                    QStringList defWarnings;
+                    migration_caps::reconcileColumnTypeAndDefaultForTarget(
+                        col, source.driver, target.driver, obj.name + QLatin1Char('.') + col.name, defWarnings);
+                    if (colIdx < tp.columnMappings.size() && tp.columnMappings[colIdx].targetType != col.type)
+                        tp.columnMappings[colIdx].targetType = col.type;
+                    for (const QString &dw : defWarnings) {
+                        addUniqueNote(obj.conversionNotes, dw);
+                        escalateStatus(obj.conversionStatus, DdlConversionStatus::Warning);
                     }
+                } else {
+                    col.defaultExpression = rewriteSchemaAndDatabaseReferences(
+                        col.defaultExpression, objQuals, effTargetSchema,
+                        source.driver, target.driver, caseSensitiveMatching);
                 }
             }
 
@@ -2775,6 +2775,9 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
             const QString rendered = renderTriggerFromIr(ir, targetKind, notes, status);
             return hasExecutableSqlTokens(rendered, targetKind) ? rendered : QString{};
         }
+        QString compiledSql;
+        if (migration_caps::tryConvertProceduralViaCompiler(trimmed, kind, sourceKind, targetKind, compiledSql, notes, status))
+            return compiledSql;
     }
     if (kind == MigrationObjectKind::Procedure || kind == MigrationObjectKind::Function) {
         const auto ir = parseRoutineHeaderToIr(trimmed, sourceKind, kind == MigrationObjectKind::Function);
@@ -2782,51 +2785,9 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
             const QString rendered = renderRoutineFromIr(ir, targetKind, notes, status);
             return hasExecutableSqlTokens(rendered, targetKind) ? rendered : QString{};
         }
-        if (const auto srcD = compilerDialectFor(sourceKind), dstD = compilerDialectFor(targetKind);
-            srcD && dstD) {
-            try {
-                sql::compiler::ConversionOptions pOpts;
-                if (const auto sp = compilerProfileFor(sourceKind))
-                    pOpts.language.extension = sp->extension;
-                sql::compiler::LanguageOptions pTl;
-                pTl.extension = compilerExtensionFor(targetKind);
-                pOpts.targetLanguage = pTl;
-                pOpts.mode = sql::compiler::ConversionMode::Portable;
-                pOpts.enableCanonicalFunctionMatrix = true;
-                pOpts.allowDdlTransactionChange = true;
-                pOpts.maxModelBytes = 0;
-                const auto pConv = sql::compiler::convertSql(*srcD, *dstD, trimmed.toStdString(), pOpts);
-                if (pConv.ok() && !pConv.sql.empty()) {
-                    const QString converted = QString::fromStdString(pConv.sql).trimmed();
-                    if (hasExecutableSqlTokens(converted, targetKind)) {
-                        for (const auto &n : pConv.notes) {
-                            if (notes.size() < 20 && !n.empty())
-                                addUniqueNote(notes, QString::fromStdString(n));
-                        }
-                        if (!pConv.notes.empty() ||
-                            pConv.fidelity.approximateCount > 0 ||
-                            pConv.fidelity.manualReviewCount > 0 ||
-                            pConv.fidelity.unsupportedCount > 0) {
-                            escalateStatus(status, DdlConversionStatus::Warning);
-                        }
-                        for (const auto &entry : pConv.fidelity.entries) {
-                            if (notes.size() >= 20)
-                                break;
-                            if (entry.level == sql::compiler::FidelityLevel::Approximate ||
-                                entry.level == sql::compiler::FidelityLevel::ManualReviewRequired ||
-                                entry.level == sql::compiler::FidelityLevel::Unsupported) {
-                                addUniqueNote(notes, quesail::trText(QStringLiteral("%1 -> %2：%3"))
-                                    .arg(QString::fromStdString(entry.sourceConstruct),
-                                         QString::fromStdString(entry.targetConstruct),
-                                         QString::fromStdString(entry.detail)));
-                            }
-                        }
-                        return converted;
-                    }
-                }
-            } catch (const std::exception &) {
-            }
-        }
+        QString compiledSql;
+        if (migration_caps::tryConvertProceduralViaCompiler(trimmed, kind, sourceKind, targetKind, compiledSql, notes, status))
+            return compiledSql;
     }
 
     // Convert query and table DDL through the SQL compiler IR.
@@ -3274,7 +3235,9 @@ TableSplitDdl buildSplitTableDdl(const ConnectionProfile &target, const TableDef
     workDef.node.kind = QStringLiteral("table");
 
     const K k = target.driver;
-    const bool inlineConstraintsOnly = isSqliteFamily(k) || k == K::DuckDb;
+    const auto caps = migration_caps::capabilitiesFor(k);
+    const bool inlineConstraintsOnly = caps.inlineConstraintsOnly;
+    const bool keepPkInline = migration_caps::splitTableShouldKeepPrimaryKeyInline(workDef, k);
 
     for (auto &obj : workDef.objects) {
         if (obj.kind == TableObjectKind::ForeignKey) {
@@ -3311,35 +3274,43 @@ TableSplitDdl buildSplitTableDdl(const ConnectionProfile &target, const TableDef
         }
     } else {
         baseDef.objects.clear();
-        baseDef.primaryKeyName.clear();
-        for (auto &col : baseDef.columns) {
-            if (col.primaryKey > 0) {
-                col.nullable = false;
-                col.primaryKey = 0;
+        if (keepPkInline) {
+            if (baseDef.primaryKeySystemGenerated || isSystemGeneratedConstraintName(k, baseDef.primaryKeyName))
+                baseDef.primaryKeyName.clear();
+        } else {
+            baseDef.primaryKeyName.clear();
+            for (auto &col : baseDef.columns) {
+                if (col.primaryKey > 0) {
+                    col.nullable = false;
+                    col.primaryKey = 0;
+                }
             }
         }
         try {
             split.baseTableSql = createTableSql(target, baseDef).trimmed();
         } catch (const std::exception &) {
         }
+        if (!keepPkInline) {
+            migration_caps::ensureInlineAutoIncrementKeySql(split.baseTableSql, workDef, k);
 
-        // 2. Build S4-b primaryKeySql
-        QVector<QPair<int, QString>> pkPairs;
-        for (const auto &col : workDef.columns) {
-            if (col.primaryKey > 0)
-                pkPairs.append({col.primaryKey, col.name});
-        }
-        std::stable_sort(pkPairs.begin(), pkPairs.end(),
-                         [](const auto &a, const auto &b) { return a.first < b.first; });
-        if (!pkPairs.isEmpty()) {
-            QStringList pkCols;
-            pkCols.reserve(pkPairs.size());
-            for (const auto &p : pkPairs)
-                pkCols.append(p.second);
-            const QString qualTable = tableQualifiedName(target, workDef.node);
-            split.primaryKeySql = formatAddPrimaryKeySql(k, qualTable, workDef.primaryKeyName,
-                                                         workDef.primaryKeySystemGenerated,
-                                                         workDef.node.object, pkCols);
+            // 2. Build S4-b primaryKeySql
+            QVector<QPair<int, QString>> pkPairs;
+            for (const auto &col : workDef.columns) {
+                if (col.primaryKey > 0)
+                    pkPairs.append({col.primaryKey, col.name});
+            }
+            std::stable_sort(pkPairs.begin(), pkPairs.end(),
+                             [](const auto &a, const auto &b) { return a.first < b.first; });
+            if (!pkPairs.isEmpty()) {
+                QStringList pkCols;
+                pkCols.reserve(pkPairs.size());
+                for (const auto &p : pkPairs)
+                    pkCols.append(p.second);
+                const QString qualTable = tableQualifiedName(target, workDef.node);
+                split.primaryKeySql = formatAddPrimaryKeySql(k, qualTable, workDef.primaryKeyName,
+                                                             workDef.primaryKeySystemGenerated,
+                                                             workDef.node.object, pkCols);
+            }
         }
     }
 
