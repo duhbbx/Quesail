@@ -126,7 +126,7 @@ jobs:
             fi
           done
       - name: Attest build provenance for uploaded release assets
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             ${{ runner.temp }}/quesail-release-attach/upload/*
