@@ -207,6 +207,7 @@
     "丢弃尚未保存的修改并重新读取？": "Discard unsaved changes and reload?",
     "中间表名已存在": "Junction table name already exists",
     "中间表引用列同时属于主键，不能使用 SET NULL": "The junction table's referencing column is also part of the primary key; SET NULL cannot be used",
+    "临时表": "Temporary Table",
     "主键列表中的前若干项作为分区字段，其余为聚簇字段。": "The leading entries in the primary key list are used as partition columns; the rest are clustering columns.",
     "主键字段顺序": "Primary Key Column Order",
     "主键字段，顺序 %1。右键可调整顺序。": "Primary key column, order %1. Right-click to adjust the order.",

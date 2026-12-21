@@ -11,6 +11,15 @@ namespace quesail::sql::compiler {
 
 enum class SqlSymbolKind { None, Table, View, Cte, Alias, Column, Function, Parameter };
 
+struct SymbolColumnInfo {
+  std::string name;
+  std::string type;
+  bool notNull = false;
+  bool primaryKey = false;
+  std::string defaultValue;
+  std::string comment;
+};
+
 struct SymbolInfo {
   SqlSymbolKind kind = SqlSymbolKind::None;
   std::string name;
@@ -21,6 +30,8 @@ struct SymbolInfo {
   SourceRange symbolRange = {};
   SourceRange definitionRange = {};
   bool canJumpToDefinition = false;
+  bool temporary = false;
+  std::vector<SymbolColumnInfo> columns;
 };
 
 SymbolInfo inspectSqlSymbol(Dialect dialect,
@@ -29,6 +40,13 @@ SymbolInfo inspectSqlSymbol(Dialect dialect,
                             const CatalogSnapshot *catalog,
                             const NameResolutionContext &names,
                             std::size_t offset);
+
+SymbolInfo inspectSqlSymbolInScript(Dialect dialect,
+                                    const std::string &source,
+                                    const LanguageOptions &options,
+                                    const CatalogSnapshot *catalog,
+                                    const NameResolutionContext &names,
+                                    std::size_t offset);
 
 std::vector<SourceRange> collectSymbolOccurrences(Dialect dialect,
                                                   const std::string &source,

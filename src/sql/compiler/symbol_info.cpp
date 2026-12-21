@@ -1,6 +1,10 @@
 #include "quesail/sql/compiler/symbol_info.hpp"
 #include "quesail/sql/compiler/symbol_graph.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/script_context.hpp"
+#include "conversion_internal.hpp"
+#include "parser.hpp"
 #include <algorithm>
 #include <cctype>
 #include <set>
@@ -164,6 +168,239 @@ const ModelStatement *innermostStatementAt(const ModelProgram &program, SourceRa
     if (root >= 1 && root <= program.size()) return &program.at(root - 1);
   }
   return best;
+}
+
+std::string trimSlice(std::string_view src, SourceRange r) {
+  if (r.end <= r.begin || r.end > src.size()) return {};
+  auto b = r.begin;
+  auto e = r.end;
+  while (b < e && std::isspace(static_cast<unsigned char>(src[b]))) ++b;
+  while (e > b && std::isspace(static_cast<unsigned char>(src[e - 1]))) --e;
+  return std::string(src.substr(b, e - b));
+}
+
+SourceRange shiftRange(SourceRange r, std::size_t base) {
+  if (r.end <= r.begin) return {};
+  return {r.begin + base, r.end + base};
+}
+
+SourceRange findDdlTableNameRange(const std::vector<Token> &tokens,
+                                  SourceRange stmtOrigin,
+                                  const std::vector<std::string> &name,
+                                  Dialect dialect) {
+  if (name.empty()) return {};
+  SourceRange lastMatch{};
+  bool seenTableOrView = false;
+  for (const auto &t : tokens) {
+    if (t.kind == TokenKind::Comment) continue;
+    if (t.range.begin < stmtOrigin.begin) continue;
+    if (stmtOrigin.end > stmtOrigin.begin && t.range.begin >= stmtOrigin.end) break;
+    if (t.kind == TokenKind::Word) {
+      const auto up = foldUpper(t.value);
+      if (up == "TABLE" || up == "TABLES" || up == "VIEW") {
+        seenTableOrView = true;
+        continue;
+      }
+      if (seenTableOrView && (up == "AS" || up == "LIKE" || up == "COMMENT")) break;
+    }
+    if (t.kind == TokenKind::Symbol && (t.value == "(" || t.value == ";")) {
+      if (seenTableOrView) break;
+    }
+    if (seenTableOrView && isIdentToken(t) && sameName(dialect, t.value, name.back())) {
+      lastMatch = t.range;
+    }
+  }
+  return lastMatch;
+}
+
+SourceRange findFirstIdentInRange(const std::vector<Token> &tokens,
+                                  SourceRange range,
+                                  std::string_view name,
+                                  Dialect dialect) {
+  if (range.end <= range.begin) return {};
+  for (const auto &t : tokens) {
+    if (t.range.begin < range.begin) continue;
+    if (t.range.end > range.end) break;
+    if (isIdentToken(t) && sameName(dialect, t.value, name)) return t.range;
+  }
+  return {};
+}
+
+struct LocalTableDef {
+  std::string name;
+  std::string qualifiedName;
+  bool temporary = false;
+  SourceRange nameRange = {};
+  std::vector<SymbolColumnInfo> columns;
+  std::vector<SourceRange> columnRanges;
+  std::vector<std::string> primaryKey;
+};
+
+void extractLocalTableDefs(const Compilation &comp, std::size_t baseOffset,
+                           std::vector<LocalTableDef> &out) {
+  const auto src = comp.source.text();
+  for (auto rootId : comp.model.roots) {
+    if (rootId < 1 || rootId > comp.model.size()) continue;
+    const auto &stmt = comp.model.at(rootId - 1);
+    if (stmt.kind != StatementKind::Create || !stmt.ddl ||
+        stmt.ddl->object != ObjectKind::Table || stmt.ddl->name.empty())
+      continue;
+    LocalTableDef def;
+    def.name = stmt.ddl->name.back();
+    def.qualifiedName = joinParts(stmt.ddl->name);
+    def.temporary = stmt.ddl->temporary || stmt.ddl->globalTemporary;
+    def.nameRange = shiftRange(findDdlTableNameRange(comp.tokens, stmt.origin, stmt.ddl->name, comp.dialect), baseOffset);
+    for (const auto &constraint : stmt.ddl->constraints) {
+      if (constraint.kind != ConstraintKind::PrimaryKey) continue;
+      for (const auto &pkCol : constraint.columns) def.primaryKey.push_back(pkCol);
+    }
+    def.columns.reserve(stmt.ddl->definitions.size());
+    def.columnRanges.reserve(stmt.ddl->definitions.size());
+    for (const auto &c : stmt.ddl->definitions) {
+      SymbolColumnInfo col;
+      col.name = c.name;
+      col.type = trimSlice(src, c.type.origin);
+      col.notNull = c.nullable.has_value() && !*c.nullable;
+      for (const auto &cc : c.constraints) {
+        if (cc.kind == ConstraintKind::PrimaryKey) {
+          col.primaryKey = true;
+          if (std::none_of(def.primaryKey.begin(), def.primaryKey.end(),
+                           [&](const std::string &p) { return sameName(comp.dialect, p, col.name); }))
+            def.primaryKey.push_back(col.name);
+        }
+      }
+      if (!col.primaryKey &&
+          std::any_of(def.primaryKey.begin(), def.primaryKey.end(),
+                      [&](const std::string &p) { return sameName(comp.dialect, p, col.name); }))
+        col.primaryKey = true;
+      if (c.defaultValue >= 1 && c.defaultValue < stmt.expressions.size())
+        col.defaultValue = trimSlice(src, stmt.expressions[c.defaultValue].origin);
+      if (c.comment) col.comment = *c.comment;
+      def.columnRanges.push_back(shiftRange(findFirstIdentInRange(comp.tokens, c.origin, col.name, comp.dialect), baseOffset));
+      def.columns.push_back(std::move(col));
+    }
+    out.push_back(std::move(def));
+  }
+}
+
+std::string summarizeLocalTableDetail(const LocalTableDef &def) {
+  std::string d = std::string(def.temporary ? "temporary table" : "table") +
+      " (" + std::to_string(def.columns.size()) + " cols)";
+  if (!def.primaryKey.empty()) {
+    d += " · PK(";
+    for (std::size_t i = 0; i < def.primaryKey.size(); ++i) {
+      if (i > 0) d += ", ";
+      d += def.primaryKey[i];
+    }
+    d += ")";
+  }
+  return d;
+}
+
+std::string formatLocalTableDocumentation(const LocalTableDef &def) {
+  std::string doc;
+  for (const auto &col : def.columns) {
+    if (!doc.empty()) doc += '\n';
+    doc += col.name;
+    if (!col.type.empty()) doc += " " + col.type;
+    if (col.notNull) doc += " NOT NULL";
+    if (!col.defaultValue.empty()) doc += " DEFAULT " + col.defaultValue;
+    if (!col.comment.empty()) doc += " -- " + col.comment;
+  }
+  return doc;
+}
+
+const LocalTableDef *findBestLocalTable(Dialect dialect,
+                                        const std::vector<LocalTableDef> &tables,
+                                        std::string_view name,
+                                        std::size_t refOffset) {
+  const LocalTableDef *before = nullptr;
+  const LocalTableDef *first = nullptr;
+  for (const auto &t : tables) {
+    if (!sameName(dialect, t.name, name)) continue;
+    if (!first) first = &t;
+    if (t.nameRange.begin <= refOffset) before = &t;
+  }
+  return before ? before : first;
+}
+
+void applyLocalTableDef(SymbolInfo &info, const LocalTableDef &def) {
+  info.kind = SqlSymbolKind::Table;
+  info.temporary = def.temporary;
+  info.name = def.name;
+  info.qualifiedName = def.qualifiedName;
+  info.columns = def.columns;
+  info.detail = summarizeLocalTableDetail(def);
+  info.documentation = formatLocalTableDocumentation(def);
+  info.definitionRange = def.nameRange;
+  info.canJumpToDefinition = (def.nameRange.end > def.nameRange.begin &&
+                              (info.symbolRange.begin != def.nameRange.begin ||
+                               info.symbolRange.end != def.nameRange.end));
+}
+
+std::string leadingSqlVerb(std::string_view sql) {
+  std::size_t pos = 0;
+  while (pos < sql.size()) {
+    const unsigned char ch = static_cast<unsigned char>(sql[pos]);
+    if (ch <= ' ') {
+      ++pos;
+    } else if (sql[pos] == '-' && pos + 1 < sql.size() && sql[pos + 1] == '-') {
+      pos += 2;
+      while (pos < sql.size() && sql[pos] != '\n') ++pos;
+    } else if (sql[pos] == '/' && pos + 1 < sql.size() && sql[pos + 1] == '*') {
+      pos += 2;
+      while (pos + 1 < sql.size() && !(sql[pos] == '*' && sql[pos + 1] == '/')) ++pos;
+      pos = std::min(sql.size(), pos + 2);
+    } else {
+      break;
+    }
+  }
+  std::size_t end = pos;
+  while (end < sql.size() && std::isalpha(static_cast<unsigned char>(sql[end]))) ++end;
+  return foldUpper(std::string(sql.substr(pos, end - pos)));
+}
+
+void observeDdlIntoContext(ScriptContext &script, const Compilation &comp) {
+  for (auto rootId : comp.model.roots) {
+    if (rootId < 1 || rootId > comp.model.size()) continue;
+    const auto &stmt = comp.model.at(rootId - 1);
+    if (stmt.ddl && stmt.ddl->object == ObjectKind::Table &&
+        (stmt.kind == StatementKind::Create || stmt.kind == StatementKind::Drop ||
+         stmt.kind == StatementKind::Alter)) {
+      (void)script.observe(comp.model, rootId);
+    }
+  }
+}
+
+void enrichSymbolFromTables(Dialect dialect,
+                            SymbolInfo &info,
+                            std::size_t absOffset,
+                            const std::vector<LocalTableDef> &primary,
+                            const std::vector<LocalTableDef> &fallback) {
+  const auto lookupTable = [&](std::string_view tblName) -> const LocalTableDef * {
+    if (const auto *hit = findBestLocalTable(dialect, primary, tblName, absOffset)) return hit;
+    return findBestLocalTable(dialect, fallback, tblName, absOffset);
+  };
+  if (info.kind == SqlSymbolKind::Table && !info.name.empty()) {
+    if (const auto *def = lookupTable(info.name)) applyLocalTableDef(info, *def);
+  } else if (info.kind == SqlSymbolKind::Column && !info.qualifiedName.empty()) {
+    const auto dot = info.qualifiedName.rfind('.');
+    if (dot != std::string::npos) {
+      const auto ownerPart = info.qualifiedName.substr(0, dot);
+      const auto ownerDot = ownerPart.rfind('.');
+      const auto tblName = ownerDot == std::string::npos ? ownerPart : ownerPart.substr(ownerDot + 1);
+      if (const auto *def = lookupTable(tblName)) {
+        for (std::size_t i = 0; i < def->columns.size() && i < def->columnRanges.size(); ++i) {
+          if (sameName(dialect, def->columns[i].name, info.name) &&
+              def->columnRanges[i].end > def->columnRanges[i].begin) {
+            info.definitionRange = def->columnRanges[i];
+            info.canJumpToDefinition = (info.symbolRange.begin != def->columnRanges[i].begin);
+            break;
+          }
+        }
+      }
+    }
+  }
 }
 
 } // namespace
@@ -467,6 +704,37 @@ SymbolInfo inspectSqlSymbol(Dialect dialect,
         return info;
       }
     }
+    // Check DML target table (INSERT/REPLACE/UPDATE/DELETE) and DDL target table (CREATE/DROP/ALTER TABLE).
+    if (stmt.target && rangeContains(stmt.target->sourceNameOrigin, tok->range) && !stmt.target->name.empty()) {
+      SymbolInfo info;
+      info.kind = SqlSymbolKind::Table;
+      info.name = stmt.target->name.back();
+      info.qualifiedName = joinParts(stmt.target->name);
+      info.symbolRange = tok->range;
+      info.definitionRange = stmt.target->sourceNameOrigin;
+      if (stmt.target->definition) {
+        info.temporary = stmt.target->definition->sessionTemporary;
+        info.detail = summarizeTableDetail(*stmt.target->definition, info.temporary ? "temporary table" : "table");
+        info.documentation = stmt.target->definition->comment;
+      } else {
+        info.detail = "table";
+      }
+      return info;
+    }
+    if (stmt.ddl && stmt.ddl->object == ObjectKind::Table && !stmt.ddl->name.empty()) {
+      const auto ddlNameRange = findDdlTableNameRange(compilation.tokens, stmt.origin, stmt.ddl->name, dialect);
+      if (rangeContains(ddlNameRange, tok->range)) {
+        SymbolInfo info;
+        info.kind = SqlSymbolKind::Table;
+        info.name = stmt.ddl->name.back();
+        info.qualifiedName = joinParts(stmt.ddl->name);
+        info.temporary = stmt.ddl->temporary || stmt.ddl->globalTemporary;
+        info.symbolRange = tok->range;
+        info.definitionRange = ddlNameRange;
+        info.detail = info.temporary ? "temporary table" : "table";
+        return info;
+      }
+    }
   }
 
   // Fallback for built-in function keywords (e.g. COALESCE/NULLIF/CAST) whose lowered AST/model expression span might differ:
@@ -505,6 +773,118 @@ SymbolInfo inspectSqlSymbol(Dialect dialect,
     }
   }
   (void)enclosing;
+  return {};
+}
+
+SymbolInfo inspectSqlSymbolInScript(Dialect dialect,
+                                    const std::string &source,
+                                    const LanguageOptions &options,
+                                    const CatalogSnapshot *catalog,
+                                    const NameResolutionContext &names,
+                                    std::size_t offset) {
+  if (source.empty() || source.size() > options.limits.sourceBytes || offset > source.size())
+    return {};
+  std::vector<Diagnostic> normErrors;
+  auto normalized = normalizeConversionScript(dialect, source, options, normErrors);
+  if (!normErrors.empty()) normalized = source;
+
+  Compilation scriptLex(dialect, normalized, options, "<symbol script>");
+  lex(scriptLex, true);
+  std::vector<Token> tokens;
+  tokens.reserve(scriptLex.tokens.size());
+  for (const auto &t : scriptLex.tokens)
+    if (t.kind != TokenKind::Comment && t.kind != TokenKind::End) tokens.push_back(t);
+  if (tokens.empty()) return {};
+
+  auto isSep = [](const Token &t) { return t.kind == TokenKind::Symbol && t.value == ";"; };
+  ScriptContext scriptCtx(dialect, catalog, names);
+  std::vector<LocalTableDef> scriptTables;
+  std::size_t i = 0;
+  std::size_t stmtCount = 0;
+  while (i < tokens.size() && stmtCount < options.limits.statements) {
+    if (isSep(tokens[i])) {
+      ++i;
+      continue;
+    }
+    ++stmtCount;
+    const std::size_t begin = tokens[i].range.begin;
+    const bool routine = isRoutineStart(dialect, tokens, i, options);
+    if (routine) {
+      const auto routineText = normalized.substr(begin);
+      const auto rc = compileRoutine(dialect, routineText, options, &scriptCtx, names);
+      const std::size_t scriptEnd = rc.ast.scriptEnd();
+      const std::size_t routineEnd = scriptEnd > 0 ? std::min(normalized.size(), begin + scriptEnd) : normalized.size();
+      if (offset >= begin && offset <= routineEnd && rc.ast.nodes.size() > 1) {
+        const std::size_t localOffset = offset - begin;
+        ScriptContext localCtx(dialect, &scriptCtx, names);
+        std::vector<LocalTableDef> routineTables;
+        SymbolInfo hit;
+        const ProceduralAstNode *hitNode = nullptr;
+        std::size_t hitBase = 0;
+        for (const auto &node : rc.ast.nodes) {
+          if (node.kind != ProceduralKind::Sql || node.expression.end <= node.expression.begin ||
+              node.expression.end > routineText.size())
+            continue;
+          const std::size_t nodeBase = begin + node.expression.begin;
+          const std::string nodeSql = routineText.substr(node.expression.begin,
+                                                         node.expression.end - node.expression.begin);
+          const std::string verb = leadingSqlVerb(nodeSql);
+          const bool isActive = (node.expression.begin <= localOffset && localOffset <= node.expression.end);
+          const bool isDdl = (verb == "CREATE" || verb == "DROP" || verb == "ALTER");
+          if (!isActive && !isDdl) continue;
+          auto nodeComp = compile(dialect, nodeSql, options, &localCtx, names);
+          if (!nodeComp) continue;
+          if (isActive) {
+            hit = inspectSqlSymbol(dialect, nodeSql, *nodeComp, &localCtx, names, localOffset - node.expression.begin);
+            hit.symbolRange = shiftRange(hit.symbolRange, nodeBase);
+            hit.definitionRange = shiftRange(hit.definitionRange, nodeBase);
+            hitNode = &node;
+            hitBase = nodeBase;
+          }
+          if (isDdl && nodeComp->syntaxValid) {
+            extractLocalTableDefs(*nodeComp, nodeBase, routineTables);
+            observeDdlIntoContext(localCtx, *nodeComp);
+          }
+        }
+        if (hitNode) {
+          enrichSymbolFromTables(dialect, hit, offset, routineTables, scriptTables);
+          (void)hitBase;
+          return hit;
+        }
+        return {};
+      }
+      if (scriptEnd > 0) {
+        while (i < tokens.size() && tokens[i].range.begin < routineEnd) ++i;
+        continue;
+      }
+    }
+
+    const std::size_t next = statementEndIndex({dialect, options.extension}, tokens, i);
+    const std::size_t last = std::min(next, tokens.size() - 1);
+    const std::size_t end = tokens[last].range.end;
+    const bool inside = (offset >= begin && offset <= end);
+    const std::string stmtSql = normalized.substr(begin, end - begin);
+    const std::string verb = leadingSqlVerb(stmtSql);
+    const bool isDdl = (verb == "CREATE" || verb == "DROP" || verb == "ALTER");
+    if (inside) {
+      auto stmtComp = compile(dialect, stmtSql, options, &scriptCtx, names);
+      if (!stmtComp) return {};
+      if (isDdl && stmtComp->syntaxValid) extractLocalTableDefs(*stmtComp, begin, scriptTables);
+      auto info = inspectSqlSymbol(dialect, stmtSql, *stmtComp, &scriptCtx, names, offset - begin);
+      info.symbolRange = shiftRange(info.symbolRange, begin);
+      info.definitionRange = shiftRange(info.definitionRange, begin);
+      enrichSymbolFromTables(dialect, info, offset, scriptTables, {});
+      return info;
+    }
+    if (isDdl && begin < offset) {
+      auto stmtComp = compile(dialect, stmtSql, options, &scriptCtx, names);
+      if (stmtComp && stmtComp->syntaxValid) {
+        extractLocalTableDefs(*stmtComp, begin, scriptTables);
+        observeDdlIntoContext(scriptCtx, *stmtComp);
+      }
+    }
+    i = last + 1;
+  }
   return {};
 }
 

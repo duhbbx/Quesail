@@ -1413,17 +1413,17 @@ void lower(RoutineCompilation &out, const std::string &source,
       stable.owner = block.symbols.empty() ? parent.owner : scope;
     }
   }
+  auto routineScriptCatalog = dialectSemanticTraits(out.ast.dialect).isMySqlOrMariaDb ? std::make_unique<ScriptContext>(out.ast.dialect, catalog, names) : nullptr;
   for (const auto &node : out.ast.nodes) {
-    const bool triggerCondition = node.kind == ProceduralKind::DamengTriggerCondition;
-    const bool queryLoopSource = node.kind == ProceduralKind::QueryForSource;
-    const bool arrayLoopSource = node.kind == ProceduralKind::ArrayForSource;
-    const bool cursorQuery = node.kind == ProceduralKind::CursorDeclare;
-    const bool cursorOpenQuery = node.kind == ProceduralKind::CursorOpen && node.cursor &&
-        node.cursor->variable && !node.cursor->cursor &&
-        !node.dynamicSqlArguments && !node.oracleDynamicSql;
+    const bool triggerCondition = node.kind == ProceduralKind::DamengTriggerCondition, queryLoopSource = node.kind == ProceduralKind::QueryForSource;
+    const bool arrayLoopSource = node.kind == ProceduralKind::ArrayForSource, cursorQuery = node.kind == ProceduralKind::CursorDeclare;
+    const bool cursorOpenQuery = node.kind == ProceduralKind::CursorOpen && node.cursor && node.cursor->variable && !node.cursor->cursor && !node.dynamicSqlArguments && !node.oracleDynamicSql;
     if (completionAt && (node.expression.begin > *completionAt || node.expression.end <= *completionAt) &&
-        !activeLoop(node, *completionAt) && !(cursorQuery && node.cursor && neededCursors.count(node.cursor->cursor)))
+        !activeLoop(node, *completionAt) && !(cursorQuery && node.cursor && neededCursors.count(node.cursor->cursor))) {
+      if (routineScriptCatalog && node.kind == ProceduralKind::Sql && node.expression.end <= *completionAt)
+        observeRoutineNodeDdl(*routineScriptCatalog, out.ast.dialect, source, node.expression, opts, names);
       continue;
+    }
     if (out.ast.damengCalculate && !completionAt &&
         (node.kind == ProceduralKind::Sql || node.kind == ProceduralKind::ExecuteDynamic ||
          node.kind == ProceduralKind::ReturnQuery || queryLoopSource || node.cursor))
@@ -1791,7 +1791,7 @@ void lower(RoutineCompilation &out, const std::string &source,
         text += ';';
       const bool schedule = node.kind == ProceduralKind::EventScheduleExpression;
       if (schedule) context.routines.clear();
-      const auto *queryCatalog = schedule ? nullptr : catalog;
+      const auto *queryCatalog = schedule ? nullptr : (routineScriptCatalog ? routineScriptCatalog.get() : catalog);
       auto queryOptions = opts;
       if (sqlServerLeafResults)
         queryOptions.sqlServerResultAnalysis = node.kind == ProceduralKind::Sql
@@ -1841,9 +1841,8 @@ void lower(RoutineCompilation &out, const std::string &source,
           expressionProbe.offset = probe->offset;
           *probe = std::move(expressionProbe);
         }
-      } else {
-        c = compile(out.ast.dialect, prefix + text + suffix, queryOptions, queryCatalog, context);
-      }
+      } else { c = compile(out.ast.dialect, prefix + text + suffix, queryOptions, queryCatalog, context); }
+      if (routineScriptCatalog && node.kind == ProceduralKind::Sql && c && c->ok()) observeRoutineLocalTableDdl(*routineScriptCatalog, *c);
       if (sqlServerLeafResults && c->ok() && c->sqlServerBatch)
         sqlServerLeafResults->at(&node - out.ast.nodes.data()) = c->sqlServerBatch;
       if (dialectSemanticTraits(out.ast.dialect).isSqlServer && c->syntaxValid && !completionAt && !sqlServerLeafResults) {

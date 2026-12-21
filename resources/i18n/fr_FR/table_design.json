@@ -207,6 +207,7 @@
     "丢弃尚未保存的修改并重新读取？": "Ignorer les modifications non enregistrées et recharger ?",
     "中间表名已存在": "Le nom de la table de jonction existe déjà",
     "中间表引用列同时属于主键，不能使用 SET NULL": "La colonne de référence de la table de jonction fait également partie de la clé primaire ; SET NULL ne peut pas être utilisé",
+    "临时表": "Table temporaire",
     "主键列表中的前若干项作为分区字段，其余为聚簇字段。": "Les premières entrées de la liste de clés primaires servent de colonnes de partitionnement, et les autres de colonnes de clustering.",
     "主键字段顺序": "Ordre des colonnes de la clé primaire",
     "主键字段，顺序 %1。右键可调整顺序。": "Colonne de clé primaire, ordre %1. Faites un clic droit pour ajuster l'ordre.",

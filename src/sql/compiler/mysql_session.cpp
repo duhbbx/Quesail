@@ -280,6 +280,10 @@ std::optional<Statement> MySQLParser::extendedMySqlStatement() {
     }
   }
   if (at("RESET") && at("PERSIST", 1)) return DialectAstParser::parseSession(*this);
+  if (at("ALTER") && at("INSTANCE", 1)) return DialectAstParser::parseMaintenance(*this);
+  if (at("IMPORT") && at("TABLE", 1)) return DialectAstParser::parseDataTransfer(*this);
+  if (at("RESTART") && (cursor_ + 1 >= tokens_.size() || at(";", 1))) return DialectAstParser::parseMaintenance(*this);
+  if (at("CHANGE") && at("REPLICATION", 1) && at("FILTER", 2)) return DialectAstParser::parseSession(*this);
   if (at("KILL") || at("ANALYZE") || at("OPTIMIZE") || (at("FLUSH") && !mySqlReplicationAhead()) ||
       ((at("CHECK") || at("REPAIR")) && (at("TABLE", 1) || at("NO_WRITE_TO_BINLOG", 1) || at("LOCAL", 1))))
     return DialectAstParser::parseMaintenance(*this);

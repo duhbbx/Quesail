@@ -207,6 +207,7 @@
     "丢弃尚未保存的修改并重新读取？": "Nicht gespeicherte Änderungen verwerfen und neu laden?",
     "中间表名已存在": "Name der Verknüpfungstabelle existiert bereits",
     "中间表引用列同时属于主键，不能使用 SET NULL": "Die Referenzspalte der Verknüpfungstabelle gehört auch zum Primärschlüssel; SET NULL kann nicht verwendet werden",
+    "临时表": "Temporäre Tabelle",
     "主键列表中的前若干项作为分区字段，其余为聚簇字段。": "Die ersten Einträge der Primärschlüsselliste dienen als Partitionsspalten, die übrigen als Clustering-Spalten.",
     "主键字段顺序": "Reihenfolge der Primärschlüsselspalten",
     "主键字段，顺序 %1。右键可调整顺序。": "Primärschlüsselspalte, Reihenfolge %1. Rechtsklick zum Anpassen der Reihenfolge.",

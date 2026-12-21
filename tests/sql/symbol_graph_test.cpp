@@ -1,4 +1,6 @@
 #include "quesail/sql/compiler/symbol_graph.hpp"
+#include "quesail/sql/compiler/symbol_info.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -212,7 +214,120 @@ int main() {
             "Keyword token must not expose rename edits");
     }
 
-    std::cout << "PASS SqlSymbolGraph (scopes, shadowing, correlation, CTEs, DDL index, safe rename)\n";
+    // 6. MySQL stored procedure CREATE/DROP TEMPORARY TABLE semantics, Go-to-Definition & Hover
+    {
+      const std::string procScript =
+          "DELIMITER $$\n"
+          "\n"
+          "DROP PROCEDURE IF EXISTS sp_temp_table_demo$$\n"
+          "\n"
+          "CREATE PROCEDURE sp_temp_table_demo()\n"
+          "BEGIN\n"
+          "    -- 1. 先清理同名临时表（避免重复调用时冲突）\n"
+          "    DROP TEMPORARY TABLE IF EXISTS tmp_order_summary;\n"
+          "\n"
+          "    -- 2. 创建临时表：注意不要加库名前缀\n"
+          "    CREATE TEMPORARY TABLE tmp_order_summary (\n"
+          "        user_id INT NOT NULL,\n"
+          "        order_count INT NOT NULL DEFAULT 0,\n"
+          "        total_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00\n"
+          "    ) ENGINE=InnoDB;\n"
+          "\n"
+          "    -- 3. 向临时表写入数据（引用时表名与创建时完全一致）\n"
+          "    INSERT INTO tmp_order_summary (user_id, order_count, total_amount)\n"
+          "    SELECT user_id, COUNT(*), SUM(total_price)\n"
+          "    FROM orders\n"
+          "    GROUP BY user_id;\n"
+          "\n"
+          "    -- 4. 在存储过程内查询临时表\n"
+          "    SELECT * FROM tmp_order_summary;\n"
+          "\n"
+          "    -- 5. 可选：用完后清理（会话结束时也会自动删除）\n"
+          "    DROP TEMPORARY TABLE IF EXISTS tmp_order_summary;\n"
+          "END$$\n"
+          "\n"
+          "DELIMITER ;\n";
+
+      MemoryCatalog myCat;
+      myCat.tables.push_back({"app", "app", "orders",
+                              {{"user_id", ValueType::Integer},
+                               {"total_price", ValueType::Decimal}},
+                              true, true});
+      const NameResolutionContext myCtx{"app", "app", Dialect::MySQL};
+
+      // 6a. Routine compiles cleanly with zero diagnostics (no false 'use SET' or UnknownTable).
+      const auto procBegin = procScript.find("CREATE PROCEDURE");
+      const auto procEnd = procScript.find("END$$") + 3;
+      const auto procSql = procScript.substr(procBegin, procEnd - procBegin);
+      const auto rc = compileRoutine(Dialect::MySQL, procSql, {}, &myCat, myCtx);
+      check(rc.ok() && rc.diagnostics.empty(),
+            "MySQL procedure with CREATE/DROP TEMPORARY TABLE must compile cleanly: " +
+                (rc.diagnostics.empty() ? std::string{} : rc.diagnostics.front().message));
+
+      // 6b. Negative semantic check: unknown column on in-procedure temp table is still caught.
+      std::string badProcSql = procSql;
+      const auto starPos = badProcSql.find("SELECT * FROM tmp_order_summary");
+      check(starPos != std::string::npos, "missing SELECT * FROM tmp_order_summary");
+      badProcSql.replace(starPos, std::string("SELECT * FROM tmp_order_summary").size(),
+                         "SELECT bad_col FROM tmp_order_summary");
+      const auto badRc = compileRoutine(Dialect::MySQL, badProcSql, {}, &myCat, myCtx);
+      check(!badRc.ok() && std::any_of(badRc.diagnostics.begin(), badRc.diagnostics.end(),
+                                       [](const Diagnostic &d) { return d.code == DiagnosticCode::UnknownColumn; }),
+            "Unknown column on in-procedure temporary table must report UnknownColumn");
+
+      // 6c. Go-to-Definition & Hover across all references in the full DELIMITER $$ script.
+      const auto createDefPos = procScript.find("tmp_order_summary", procScript.find("CREATE TEMPORARY TABLE"));
+      const auto dropBeforePos = procScript.find("tmp_order_summary", procScript.find("DROP TEMPORARY TABLE"));
+      const auto insertUsePos = procScript.find("tmp_order_summary", procScript.find("INSERT INTO"));
+      const auto selectUsePos = procScript.find("tmp_order_summary", procScript.find("SELECT * FROM"));
+      const auto dropAfterPos = procScript.rfind("tmp_order_summary");
+
+      auto verifyTempTableColumns = [&](const SymbolInfo &info, const std::string &label) {
+        check(info.kind == SqlSymbolKind::Table && info.temporary, label + " must be a temporary table");
+        check(info.columns.size() == 3, label + " must expose 3 columns, got " + std::to_string(info.columns.size()));
+        check(info.columns[0].name == "user_id" && info.columns[0].type == "INT" && info.columns[0].notNull,
+              label + " col 0 mismatch");
+        check(info.columns[1].name == "order_count" && info.columns[1].type == "INT" &&
+                  info.columns[1].notNull && info.columns[1].defaultValue == "0",
+              label + " col 1 mismatch");
+        check(info.columns[2].name == "total_amount" && info.columns[2].type == "DECIMAL(12,2)" &&
+                  info.columns[2].notNull && info.columns[2].defaultValue == "0.00",
+              label + " col 2 mismatch");
+        check(info.documentation.find("user_id") != std::string::npos &&
+                  info.documentation.find("order_count") != std::string::npos &&
+                  info.documentation.find("total_amount") != std::string::npos &&
+                  info.documentation.find("DECIMAL(12,2)") != std::string::npos,
+              label + " hover documentation missing column details");
+      };
+
+      for (const auto &[label, pos] : std::vector<std::pair<std::string, std::size_t>>{
+               {"DROP before", dropBeforePos},
+               {"INSERT INTO", insertUsePos},
+               {"SELECT FROM", selectUsePos},
+               {"DROP after", dropAfterPos}}) {
+        const auto info = inspectSqlSymbolInScript(Dialect::MySQL, procScript, {}, &myCat, myCtx, pos);
+        check(info.canJumpToDefinition && info.definitionRange.begin == createDefPos,
+              label + " must jump to CREATE TEMPORARY TABLE tmp_order_summary");
+        verifyTempTableColumns(info, label);
+      }
+
+      const auto defInfo = inspectSqlSymbolInScript(Dialect::MySQL, procScript, {}, &myCat, myCtx, createDefPos);
+      check(!defInfo.canJumpToDefinition, "CREATE definition site should not jump to itself");
+      verifyTempTableColumns(defInfo, "CREATE def");
+
+      // 6d. Top-level script temp table Go-to-Definition & Hover.
+      const std::string topScript =
+          "CREATE TEMPORARY TABLE t_top (id INT NOT NULL);\n"
+          "SELECT * FROM t_top;\n";
+      const auto topDefPos = topScript.find("t_top");
+      const auto topUsePos = topScript.rfind("t_top");
+      const auto topInfo = inspectSqlSymbolInScript(Dialect::MySQL, topScript, {}, &myCat, myCtx, topUsePos);
+      check(topInfo.canJumpToDefinition && topInfo.definitionRange.begin == topDefPos &&
+                topInfo.temporary && topInfo.columns.size() == 1 && topInfo.columns[0].name == "id",
+            "Top-level script temporary table must resolve Go-to-Definition and Hover columns");
+    }
+
+    std::cout << "PASS SqlSymbolGraph (scopes, shadowing, correlation, CTEs, DDL index, safe rename, temp table routines)\n";
     return 0;
   } catch (const std::exception &e) {
     std::cerr << "FAIL symbol_graph: " << e.what() << '\n';

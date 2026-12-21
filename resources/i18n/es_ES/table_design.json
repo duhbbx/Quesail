@@ -207,6 +207,7 @@
     "丢弃尚未保存的修改并重新读取？": "¿Descartar los cambios sin guardar y volver a cargar?",
     "中间表名已存在": "El nombre de la tabla intermedia ya existe",
     "中间表引用列同时属于主键，不能使用 SET NULL": "La columna de referencia de la tabla intermedia también forma parte de la clave primaria; no se puede usar SET NULL",
+    "临时表": "Tabla temporal",
     "主键列表中的前若干项作为分区字段，其余为聚簇字段。": "Las primeras entradas de la lista de claves primarias se utilizan como columnas de partición y el resto como columnas de agrupación.",
     "主键字段顺序": "Orden de las columnas de clave primaria",
     "主键字段，顺序 %1。右键可调整顺序。": "Columna de clave primaria, orden %1. Haga clic derecho para ajustar el orden.",

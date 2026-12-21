@@ -432,14 +432,16 @@ std::optional<Statement> DamengParser::dialectStatement() {
     return DialectAstParser::parseGrantRevoke(*this);
   if (at("SET") && at("SCHEMA", 1))
     return DialectAstParser::parseSession(*this);
-  if (at("ALTER") && at("INDEX", 1))
+  if (at("AUDIT") || at("NOAUDIT"))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (at("ALTER") && (at("INDEX", 1) || at("VIEW", 1) || (at("MATERIALIZED", 1) && at("VIEW", 2))))
     return DialectAstParser::parseAdminDdl(*this);
   if ((at("CREATE") || at("ALTER") || at("DROP")) &&
       (at("TABLESPACE", 1) || at("SCHEMA", 1) || at("ROLE", 1) || at("PROFILE", 1) || at("USER", 1)))
     return DialectAstParser::parseAdminDdl(*this);
   if (at("CREATE") || at("DROP")) {
     const std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
-    if (at("CONTEXT", off) || at("DIRECTORY", off) || at("TYPE", off))
+    if (at("CONTEXT", off) || at("DIRECTORY", off) || at("TYPE", off) || at("DOMAIN", off))
       return DialectAstParser::parseAdminDdl(*this);
   }
   if ((at("CREATE") || at("DROP")) &&

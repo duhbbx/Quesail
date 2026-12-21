@@ -22,6 +22,36 @@ std::optional<Statement> PostgreSQLParser::extendedDdlStatement() {
     return DialectAstParser::parseMaintenance(*this);
   if ((at("REASSIGN") || at("DROP")) && at("OWNED", 1))
     return DialectAstParser::parseAdminDdl(*this);
+  if (at("COMMENT") && at("ON", 1) && cursor_ + 2 < tokens_.size()) {
+    const auto obj = asciiUpper(tokens_[cursor_ + 2].value);
+    if (obj == "EXTENSION" || obj == "POLICY" || obj == "CONSTRAINT" || obj == "RULE" ||
+        obj == "TRIGGER" || obj == "TYPE" || obj == "DOMAIN" || obj == "FUNCTION" ||
+        obj == "PROCEDURE" || obj == "AGGREGATE" || obj == "OPERATOR" || obj == "TABLESPACE" ||
+        obj == "ROLE" || obj == "PUBLICATION" || obj == "SUBSCRIPTION" || obj == "STATISTICS" ||
+        obj == "SERVER" || obj == "FOREIGN" || obj == "EVENT" || obj == "CAST" ||
+        obj == "COLLATION" || obj == "CONVERSION" || obj == "LANGUAGE" || obj == "TEXT" ||
+        obj == "TRANSFORM" || obj == "ACCESS")
+      return DialectAstParser::parseAdminDdl(*this);
+  }
+  if (at("ALTER") && at("INDEX", 1)) {
+    for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (at("SET", i) || at("RESET", i) || at("ATTACH", i) || at("ALTER", i) || at("DEPENDS", i))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
+  if (at("ALTER") && at("TABLE", 1)) {
+    std::size_t off = 2;
+    if (at("IF", off) && at("EXISTS", off + 1)) off += 2;
+    if (at("ONLY", off)) ++off;
+    while (cursor_ + off + 1 < tokens_.size() && at(".", off + 1)) off += 2;
+    ++off;
+    if (cursor_ + off < tokens_.size()) {
+      const bool relOpt = (at("SET", off) || at("RESET", off)) && at("(", off + 1);
+      const bool inherit = at("INHERIT", off) || (at("NO", off) && at("INHERIT", off + 1));
+      if (relOpt || inherit)
+        return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
   const bool create = at("CREATE"), alter = at("ALTER");
   if (!create && !alter && !at("DROP")) return std::nullopt;
   std::size_t off = (create && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;

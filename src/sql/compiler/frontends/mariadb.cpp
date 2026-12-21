@@ -6,6 +6,8 @@
 namespace quesail::sql::compiler {
 MariaDBParser::MariaDBParser(Compilation &c) : MySQLParser(c) {
   hooks_.ddl.sequenceOptions = +[](Parser &p, DdlSyntax & a0, bool a1) { static_cast<MariaDBParser &>(p).sequenceOptions(a0, a1); };
+  hooks_.query.tableRevision = +[](Parser &p, TableSource &t, bool rowSource) { static_cast<MariaDBParser &>(p).tableRevision(t, rowSource); };
+  hooks_.query.tableRevisionAfterAlias = +[](Parser &p, TableSource &t, bool rowSource) { static_cast<MariaDBParser &>(p).tableRevision(t, rowSource); };
   hooks_.expr.precedence = +[](const Parser &p, std::string_view a0) -> int { return static_cast<const MariaDBParser &>(p).precedence(a0); };
   hooks_.ddl.allowsCreateOrReplace = +[](const Parser &, ObjectKind kind) -> bool {
     return kind == ObjectKind::Table || kind == ObjectKind::View || kind == ObjectKind::Sequence ||
@@ -119,6 +121,29 @@ std::optional<Statement> MariaDBParser::dialectStatement() {
     return statement;
   }
   return MySQLParser::dialectStatement();
+}
+void MariaDBParser::tableRevision(TableSource &table, bool rowSource) {
+  if (!rowSource || context_.options.extension != SqlExtension::None) return;
+  if (!at("FOR") || !at("SYSTEM_TIME", 1)) return;
+  take(); // FOR
+  take(); // SYSTEM_TIME
+  if (eat("AS")) {
+    expect("OF");
+    (void)expression();
+  } else if (eat("BETWEEN")) {
+    (void)expression(precedence("AND") + 1);
+    expect("AND");
+    (void)expression();
+  } else if (eat("FROM")) {
+    (void)expression();
+    expect("TO");
+    (void)expression();
+  } else if (eat("ALL")) {
+    // FOR SYSTEM_TIME ALL
+  } else {
+    fail("MariaDB FOR SYSTEM_TIME requires AS OF, BETWEEN ... AND, FROM ... TO, or ALL");
+  }
+  table.range.end = previous().range.end;
 }
 Parser::DmlGrammar MariaDBParser::dmlGrammar() const {
   auto grammar = MySQLParser::dmlGrammar();

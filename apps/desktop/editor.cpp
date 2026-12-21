@@ -3496,37 +3496,32 @@ LocalSymbolResolution resolveLocalSymbol(const QString &sourceText,
   const auto byteOffset = std::size_t(sourceText.left(utf16Pos).toUtf8().size());
   quesail::MetadataCatalog cat(metadata);
   quesail::sql::compiler::NameResolutionContext ctx{database.toStdString(), schema.toStdString(), profile.dialect};
-  const auto comp = quesail::sql::compiler::compile(
-      profile.dialect, bytes.toStdString(), lang, metadata ? &cat : nullptr, ctx);
-  if (!comp) return out;
-  out.info = quesail::sql::compiler::inspectSqlSymbol(
-      profile.dialect, bytes.toStdString(), *comp, metadata ? &cat : nullptr, ctx, byteOffset);
-  if (out.info.kind == quesail::sql::compiler::SqlSymbolKind::Column && comp->syntaxValid &&
-      !comp->model.queries.empty()) {
-    std::optional<std::string> lineage;
-    for (const auto &q : comp->model.queries) {
-      for (std::size_t p = 0; p < q.projections.size(); ++p) {
-        const auto &proj = q.projections[p];
-        const bool byOffset = proj.expression < q.expressions.size() &&
-            q.expressions[proj.expression].origin.begin <= byteOffset &&
-            byteOffset <= q.expressions[proj.expression].origin.end;
-        const bool byName = !proj.alias.empty() && proj.alias == out.info.name;
-        const bool byExprName = !byName && proj.expression < q.expressions.size() &&
-            !q.expressions[proj.expression].name.empty() &&
-            q.expressions[proj.expression].name.back() == out.info.name;
-        if (byOffset || byName || byExprName) {
-          lineage = quesail::sql::optimizer::formatColumnLineage(q, p, comp->model);
-          if (lineage && !lineage->empty())
-            break;
+  const auto utf8 = bytes.toStdString();
+  out.info = quesail::sql::compiler::inspectSqlSymbolInScript(
+      profile.dialect, utf8, lang, metadata ? &cat : nullptr, ctx, byteOffset);
+  if (out.info.kind == quesail::sql::compiler::SqlSymbolKind::Column &&
+      !sourceText.contains(QLatin1String("DELIMITER"), Qt::CaseInsensitive)) {
+    if (const auto comp = quesail::sql::compiler::compile(
+            profile.dialect, utf8, lang, metadata ? &cat : nullptr, ctx);
+        comp && comp->syntaxValid && !comp->model.queries.empty()) {
+      std::optional<std::string> lineage;
+      for (const auto &q : comp->model.queries) {
+        for (std::size_t p = 0; p < q.projections.size() && (!lineage || lineage->empty()); ++p) {
+          const auto &proj = q.projections[p];
+          const bool hit = (proj.expression < q.expressions.size() &&
+                            q.expressions[proj.expression].origin.begin <= byteOffset &&
+                            byteOffset <= q.expressions[proj.expression].origin.end) ||
+              (!proj.alias.empty() && proj.alias == out.info.name) ||
+              (proj.expression < q.expressions.size() && !q.expressions[proj.expression].name.empty() &&
+               q.expressions[proj.expression].name.back() == out.info.name);
+          if (hit) lineage = quesail::sql::optimizer::formatColumnLineage(q, p, comp->model);
         }
+        if (lineage && !lineage->empty()) break;
       }
-      if (lineage && !lineage->empty())
-        break;
-    }
-    if (lineage && !lineage->empty()) {
-      if (!out.info.documentation.empty())
-        out.info.documentation += '\n';
-      out.info.documentation += "Lineage: " + *lineage;
+      if (lineage && !lineage->empty()) {
+        if (!out.info.documentation.empty()) out.info.documentation += '\n';
+        out.info.documentation += "Lineage: " + *lineage;
+      }
     }
   }
   if (out.info.definitionRange.end > out.info.definitionRange.begin &&
@@ -3753,30 +3748,26 @@ bool SqlEditor::viewportEvent(QEvent *event) {
     if (mouse->button() == Qt::LeftButton &&
         mouse->modifiers().testFlag(Qt::ControlModifier) && !largeDocument_) {
       const auto cursor = cursorForPosition(mouse->pos());
-      QString navSchema, navObject, navKind;
-      if (resolveNavigationTarget(cursor.position(), navSchema, navObject, &navKind)) {
-        diagnosticCard_->hide();
-        QToolTip::hideText();
-        const bool showDefinition = navKind == "view" || navKind == "materializedView" ||
-                                    mouse->modifiers().testFlag(Qt::ShiftModifier);
-        emit objectNavigationRequested(navSchema, navObject, showDefinition, navKind);
-        event->accept();
-        return true;
-      }
       if (document()->characterCount() <= 65536) {
         const auto sym = resolveLocalSymbol(textSnapshot(), cursor.position(), diagnosticKind_,
                                             diagnosticDatabase_, diagnosticSchema_, false,
                                             serverVersions_, compilerMetadata_);
-        if (sym.info.canJumpToDefinition && sym.defBegin >= 0) {
+        if (sym.info.canJumpToDefinition && sym.defBegin >= 0 &&
+            (sym.info.temporary || !metadataObjectAt(cursor.position()))) {
           QTextCursor target = textCursor();
           target.setPosition(qBound(0, sym.defBegin, qMax(0, document()->characterCount() - 1)));
-          setTextCursor(target);
-          centerCursor();
-          diagnosticCard_->hide();
-          QToolTip::hideText();
-          event->accept();
-          return true;
+          setTextCursor(target); centerCursor();
+          diagnosticCard_->hide(); QToolTip::hideText();
+          event->accept(); return true;
         }
+      }
+      QString navSchema, navObject, navKind;
+      if (resolveNavigationTarget(cursor.position(), navSchema, navObject, &navKind)) {
+        diagnosticCard_->hide(); QToolTip::hideText();
+        const bool showDefinition = navKind == "view" || navKind == "materializedView" ||
+                                    mouse->modifiers().testFlag(Qt::ShiftModifier);
+        emit objectNavigationRequested(navSchema, navObject, showDefinition, navKind);
+        event->accept(); return true;
       }
     }
   }
@@ -3825,18 +3816,22 @@ bool SqlEditor::viewportEvent(QEvent *event) {
                                             diagnosticDatabase_, diagnosticSchema_, false,
                                             serverVersions_, compilerMetadata_);
         if (sym.info.kind != quesail::sql::compiler::SqlSymbolKind::None) {
-          const QString heading = QString::fromStdString(
-              sym.info.qualifiedName.empty() ? sym.info.name : sym.info.qualifiedName);
-          QString body = QString::fromStdString(sym.info.detail);
-          if (!sym.info.documentation.empty()) {
-            if (!body.isEmpty()) body += QLatin1Char('\n');
-            body += QString::fromStdString(sym.info.documentation);
+          using SK = quesail::sql::compiler::SqlSymbolKind;
+          const auto anchor = QRect(viewport()->mapToGlobal(rect.topLeft()), rect.size());
+          if (!sym.info.columns.empty() &&
+              (sym.info.kind == SK::Table || sym.info.kind == SK::View || sym.info.kind == SK::Cte)) {
+            diagnosticCard_->presentObject(quesail::ui::buildLocalSymbolObjectHoverPreview(sym.info), anchor);
+          } else {
+            const QString heading = QString::fromStdString(
+                sym.info.qualifiedName.empty() ? sym.info.name : sym.info.qualifiedName);
+            QString body = QString::fromStdString(sym.info.detail);
+            if (!sym.info.documentation.empty())
+              body += (body.isEmpty() ? QString{} : QStringLiteral("\n")) + QString::fromStdString(sym.info.documentation);
+            const QString footer = sym.info.canJumpToDefinition
+                ? quesail::trText(QStringLiteral("按 F12 跳转到定义"))
+                : quesail::trText(QString("第 %1 行 · 第 %2 列")).arg(cursor.blockNumber() + 1).arg(cursor.positionInBlock() + 1);
+            diagnosticCard_->present(heading, body, footer, false, anchor);
           }
-          const QString footer = sym.info.canJumpToDefinition
-              ? quesail::trText(QStringLiteral("按 F12 跳转到定义"))
-              : quesail::trText(QString("第 %1 行 · 第 %2 列")).arg(cursor.blockNumber() + 1).arg(cursor.positionInBlock() + 1);
-          diagnosticCard_->present(heading, body, footer, false,
-                                   QRect(viewport()->mapToGlobal(rect.topLeft()), rect.size()));
         } else {
           diagnosticCard_->hide();
         }

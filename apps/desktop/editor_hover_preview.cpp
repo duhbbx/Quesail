@@ -3,6 +3,7 @@
 #include "editor_hover_preview.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/metadata_cache.hpp"
+#include "quesail/sql/compiler/symbol_info.hpp"
 #include <QSet>
 #include <QStringList>
 
@@ -19,6 +20,8 @@ QString truncateText(const QString &text, int maxLen) {
 }
 
 QString objectKindLabel(const QString &kind) {
+    if (kind == QLatin1String("tempTable"))
+        return quesail::trText(QStringLiteral("临时表"));
     if (kind == QLatin1String("view"))
         return quesail::trText(QStringLiteral("视图"));
     if (kind == QLatin1String("materializedView"))
@@ -109,6 +112,71 @@ DiagnosticCard::ObjectPreview buildMetadataObjectHoverPreview(const quesail::Met
     copyLines << preview.title;
     if (!preview.comment.isEmpty())
         copyLines << preview.comment;
+    if (!preview.primaryKey.isEmpty()) {
+        copyLines << quesail::trText(QStringLiteral("主键")) + QStringLiteral(": ") +
+                         preview.primaryKey.join(QStringLiteral(", "));
+    }
+    if (!preview.columns.isEmpty()) {
+        copyLines << quesail::trText(QStringLiteral("字段名")) + QLatin1Char('\t') +
+                         quesail::trText(QStringLiteral("类型")) + QLatin1Char('\t') +
+                         quesail::trText(QStringLiteral("注释"));
+        for (const auto &col : preview.columns) {
+            const QString colName = col.primaryKey ? col.name + QStringLiteral(" [PK]") : col.name;
+            copyLines << colName + QLatin1Char('\t') + col.type + QLatin1Char('\t') + col.comment;
+        }
+    }
+    if (!preview.body.isEmpty())
+        copyLines << preview.body;
+    preview.copyText = copyLines.join(QLatin1Char('\n'));
+    return preview;
+}
+
+DiagnosticCard::ObjectPreview buildLocalSymbolObjectHoverPreview(const quesail::sql::compiler::SymbolInfo &info) {
+    using SK = quesail::sql::compiler::SqlSymbolKind;
+    DiagnosticCard::ObjectPreview preview;
+    const QString qualified = QString::fromStdString(info.qualifiedName.empty() ? info.name : info.qualifiedName);
+    const QString kindLabel = info.temporary ? quesail::trText(QStringLiteral("临时表"))
+        : info.kind == SK::View ? quesail::trText(QStringLiteral("视图"))
+        : info.kind == SK::Cte ? QStringLiteral("CTE")
+        : quesail::trText(QStringLiteral("表"));
+    preview.title = qualified + QStringLiteral(" (%1)").arg(kindLabel);
+
+    constexpr int kTablePreviewLimit = 12;
+    const int totalCols = static_cast<int>(info.columns.size());
+    const int previewCount = qMin(totalCols, kTablePreviewLimit);
+    preview.columns.reserve(previewCount);
+    for (int i = 0; i < totalCols; ++i) {
+        const auto &col = info.columns[static_cast<std::size_t>(i)];
+        const QString colName = QString::fromStdString(col.name);
+        if (col.primaryKey && !colName.isEmpty())
+            preview.primaryKey.push_back(colName);
+        if (i >= previewCount)
+            continue;
+        DiagnosticCard::ColumnPreview row;
+        row.name = colName;
+        row.type = QString::fromStdString(col.type);
+        row.primaryKey = col.primaryKey;
+        QStringList attrs;
+        if (col.notNull)
+            attrs << QStringLiteral("NOT NULL");
+        if (!col.defaultValue.empty())
+            attrs << QStringLiteral("DEFAULT ") + QString::fromStdString(col.defaultValue);
+        if (!col.comment.empty())
+            attrs << QString::fromStdString(col.comment).simplified();
+        row.comment = truncateText(attrs.join(QStringLiteral(" · ")), 80);
+        preview.columns.push_back(std::move(row));
+    }
+
+    if (totalCols > previewCount) {
+        preview.body = quesail::trText(QString("… 另有 %1 个字段")).arg(totalCols - previewCount);
+    } else if (preview.columns.isEmpty() && !info.documentation.empty()) {
+        preview.body = QString::fromStdString(info.documentation);
+    }
+    if (info.canJumpToDefinition)
+        preview.footer = quesail::trText(QStringLiteral("按 F12 跳转到定义"));
+
+    QStringList copyLines;
+    copyLines << preview.title;
     if (!preview.primaryKey.isEmpty()) {
         copyLines << quesail::trText(QStringLiteral("主键")) + QStringLiteral(": ") +
                          preview.primaryKey.join(QStringLiteral(", "));

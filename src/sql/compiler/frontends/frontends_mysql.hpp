@@ -325,6 +325,7 @@ protected:
   std::optional<Statement> dialectStatement() override;
   ExprId specializedValue() override;
   void sequenceOptions(DdlSyntax &, bool alter);
+  void tableRevision(TableSource &, bool rowSource);
   DmlGrammar dmlGrammar() const override;
   int precedence(std::string_view op) const;
 };

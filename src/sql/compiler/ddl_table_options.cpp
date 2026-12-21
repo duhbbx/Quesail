@@ -459,7 +459,7 @@ bool Parser::mysqlStorageOption(DdlSyntax &d) {
       option == "ENABLE_MACRO_BLOCK_BLOOM_FILTER");
   const bool organization = oceanBase && option == "ORGANIZATION";
   const bool stringOption = syn.isMySqlOrMariaDb &&
-      (option == "ENGINE_ATTRIBUTE" || option == "SECONDARY_ENGINE_ATTRIBUTE");
+      (option == "ENGINE_ATTRIBUTE" || option == "SECONDARY_ENGINE_ATTRIBUTE" || option == "ENCRYPTION");
   if (!numeric && !boolean && !organization && !stringOption && option != "ROW_FORMAT" && option != "COMPRESSION" && option != "INSERT_METHOD")
     return false;
   take();

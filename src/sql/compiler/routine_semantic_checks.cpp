@@ -249,4 +249,48 @@ void checkPreparedRuntime(RoutineCompilation &out,const LanguageOptions &options
   };
   visit(visit,out.ast.body);
 }
+
+void observeRoutineLocalTableDdl(ScriptContext &script, const Compilation &compilation) {
+  for (auto root : compilation.model.roots) {
+    if (root < 1 || root > compilation.model.size()) continue;
+    const auto &stmt = compilation.model.at(root - 1);
+    if (stmt.ddl && stmt.ddl->object == ObjectKind::Table &&
+        (stmt.ddl->temporary || stmt.ddl->globalTemporary) &&
+        (stmt.kind == StatementKind::Create || stmt.kind == StatementKind::Drop)) {
+      (void)script.observe(compilation.model, root);
+    }
+  }
+}
+
+void observeRoutineNodeDdl(ScriptContext &script, Dialect dialect, const std::string &source,
+                           SourceRange expression, const LanguageOptions &opts,
+                           const NameResolutionContext &names) {
+  if (expression.end <= expression.begin || expression.end > source.size()) return;
+  std::size_t pos = expression.begin;
+  while (pos < expression.end) {
+    const unsigned char ch = static_cast<unsigned char>(source[pos]);
+    if (ch <= ' ') {
+      ++pos;
+    } else if (source[pos] == '-' && pos + 1 < expression.end && source[pos + 1] == '-') {
+      pos += 2;
+      while (pos < expression.end && source[pos] != '\n') ++pos;
+    } else if (source[pos] == '/' && pos + 1 < expression.end && source[pos + 1] == '*') {
+      pos += 2;
+      while (pos + 1 < expression.end && !(source[pos] == '*' && source[pos + 1] == '/')) ++pos;
+      pos = std::min(expression.end, pos + 2);
+    } else {
+      break;
+    }
+  }
+  std::size_t end = pos;
+  while (end < expression.end && std::isalpha(static_cast<unsigned char>(source[end]))) ++end;
+  std::string word = source.substr(pos, end - pos);
+  for (char &ch : word) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+  if (word != "CREATE" && word != "DROP") return;
+  auto ddlOpts = opts;
+  ddlOpts.limits.diagnostics = 1;
+  auto c = compile(dialect, source.substr(expression.begin, expression.end - expression.begin),
+                   ddlOpts, &script, names);
+  if (c && c->ok()) observeRoutineLocalTableDdl(script, *c);
+}
 } // namespace quesail::sql::compiler::routine_detail

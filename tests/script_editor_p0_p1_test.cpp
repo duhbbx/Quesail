@@ -1,15 +1,18 @@
 #include "editor.hpp"
 #include "editor_diagnostics.hpp"
+#include "editor_hover_preview.hpp"
 #include "metadata_controller.hpp"
 #include "source_pane.hpp"
 #include "table_pane.hpp"
 
 #include "quesail/database_sql.hpp"
 #include "quesail/metadata_cache.hpp"
+#include "quesail/query_analysis.hpp"
 #include "quesail/query_service.hpp"
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/symbol_info.hpp"
 
 #include <QApplication>
 #include <QDateTime>
@@ -893,6 +896,94 @@ private slots:
         QVERIFY(std::none_of(marks.cbegin(), marks.cend(), [&](const auto &m) {
             return m.message.contains(QStringLiteral("未找到该表"));
         }));
+    }
+
+    void mysqlProcedureTempTableJumpAndHover() {
+        const QString script = QStringLiteral(
+            "DELIMITER $$\n"
+            "\n"
+            "DROP PROCEDURE IF EXISTS sp_temp_table_demo$$\n"
+            "\n"
+            "CREATE PROCEDURE sp_temp_table_demo()\n"
+            "BEGIN\n"
+            "    -- 1. 先清理同名临时表（避免重复调用时冲突）\n"
+            "    DROP TEMPORARY TABLE IF EXISTS tmp_order_summary;\n"
+            "\n"
+            "    -- 2. 创建临时表：注意不要加库名前缀\n"
+            "    CREATE TEMPORARY TABLE tmp_order_summary (\n"
+            "        user_id INT NOT NULL,\n"
+            "        order_count INT NOT NULL DEFAULT 0,\n"
+            "        total_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00\n"
+            "    ) ENGINE=InnoDB;\n"
+            "\n"
+            "    -- 3. 向临时表写入数据（引用时表名与创建时完全一致）\n"
+            "    INSERT INTO tmp_order_summary (user_id, order_count, total_amount)\n"
+            "    SELECT user_id, COUNT(*), SUM(total_price)\n"
+            "    FROM orders\n"
+            "    GROUP BY user_id;\n"
+            "\n"
+            "    -- 4. 在存储过程内查询临时表\n"
+            "    SELECT * FROM tmp_order_summary;\n"
+            "\n"
+            "    -- 5. 可选：用完后清理（会话结束时也会自动删除）\n"
+            "    DROP TEMPORARY TABLE IF EXISTS tmp_order_summary;\n"
+            "END$$\n"
+            "\n"
+            "DELIMITER ;\n");
+
+        auto snap = makeSnapshot(quesail::DatabaseKind::MySQL, QStringLiteral("app"), QStringLiteral("app"));
+        snap->objects << makeTableObject(QStringLiteral("app"), QStringLiteral("app"), QStringLiteral("orders"),
+                                         {{QStringLiteral("user_id"), QStringLiteral("INT")},
+                                          {QStringLiteral("total_price"), QStringLiteral("DECIMAL(12,2)")}});
+
+        quesail::ConnectionProfile profile;
+        profile.driver = quesail::DatabaseKind::MySQL;
+        profile.database = QStringLiteral("app");
+        const QByteArray utf8 = script.toUtf8();
+        const auto spans = quesail::sql::splitStatements(
+            std::string_view(utf8.constData(), static_cast<std::size_t>(utf8.size())), quesail::sql::Dialect::MySQL);
+        const auto analysis = quesail::analyzeQueryScript(
+            profile, QStringLiteral("app"),
+            std::string_view(utf8.constData(), static_cast<std::size_t>(utf8.size())), spans, {});
+        for (const auto &st : analysis.statements) {
+            QVERIFY2(st.state == quesail::SqlAnalysisState::Parsed,
+                     qPrintable(QStringLiteral("Statement %1 failed: %2").arg(st.index).arg(st.detail)));
+        }
+
+        SqlEditor editor;
+        editor.setDiagnosticContext(quesail::DatabaseKind::MySQL, QStringLiteral("app"), QStringLiteral("app"));
+        editor.setMetadataSnapshot(snap, {});
+        editor.setPlainText(script);
+
+        const int defPos = script.indexOf(QStringLiteral("tmp_order_summary"),
+                                          script.indexOf(QStringLiteral("CREATE TEMPORARY TABLE")));
+        const int usePos = script.indexOf(QStringLiteral("tmp_order_summary"),
+                                          script.indexOf(QStringLiteral("SELECT * FROM")));
+        QVERIFY(defPos >= 0 && usePos > defPos);
+
+        QTextCursor c = editor.textCursor();
+        c.setPosition(usePos + 2);
+        editor.setTextCursor(c);
+        QVERIFY(editor.triggerDefinitionJump());
+        QCOMPARE(editor.textCursor().position(), defPos);
+
+        const std::size_t useByte = static_cast<std::size_t>(script.left(usePos + 2).toUtf8().size());
+        quesail::MetadataCatalog cat(snap);
+        const NameResolutionContext ctx{"app", "app", Dialect::MySQL};
+        const auto sym = inspectSqlSymbolInScript(Dialect::MySQL, utf8.toStdString(), {}, &cat, ctx, useByte);
+        const auto preview = quesail::ui::buildLocalSymbolObjectHoverPreview(sym);
+        QVERIFY(preview.title.contains(QStringLiteral("tmp_order_summary")));
+        QVERIFY(preview.title.contains(QStringLiteral("临时表")));
+        QCOMPARE(preview.columns.size(), 3);
+        QCOMPARE(preview.columns[0].name, QStringLiteral("user_id"));
+        QCOMPARE(preview.columns[0].type, QStringLiteral("INT"));
+        QVERIFY(preview.columns[0].comment.contains(QStringLiteral("NOT NULL")));
+        QCOMPARE(preview.columns[1].name, QStringLiteral("order_count"));
+        QVERIFY(preview.columns[1].comment.contains(QStringLiteral("DEFAULT 0")));
+        QCOMPARE(preview.columns[2].name, QStringLiteral("total_amount"));
+        QCOMPARE(preview.columns[2].type, QStringLiteral("DECIMAL(12,2)"));
+        QVERIFY(preview.columns[2].comment.contains(QStringLiteral("DEFAULT 0.00")));
+        QVERIFY(preview.footer.contains(QStringLiteral("F12")));
     }
 };
 

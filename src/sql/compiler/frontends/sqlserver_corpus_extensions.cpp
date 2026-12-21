@@ -93,6 +93,18 @@ BasicTableIndex<NamePart> SqlServerCorpusExtensions::inlineIndex(Parser &p, cons
 }
 
 bool SqlServerCorpusExtensions::extendedDdl(Parser &p, std::optional<Statement> &out) {
+  if (p.at("DBCC")) {
+    out = DialectAstParser::parseMaintenance(p);
+    return true;
+  }
+  if (p.at("WAITFOR") && (p.at("DELAY", 1) || p.at("TIME", 1))) {
+    out = DialectAstParser::parseSession(p);
+    return true;
+  }
+  if (p.at("RAISERROR") && p.at("(", 1)) {
+    out = DialectAstParser::parseSession(p);
+    return true;
+  }
   if (p.at("KILL")) {
     out = DialectAstParser::parseMaintenance(p);
     return true;

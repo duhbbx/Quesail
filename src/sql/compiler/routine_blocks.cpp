@@ -175,12 +175,11 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
                         (is("LOAD") && (is("DATA", 1) || is("XML", 1)))))
       fail(token().value + " is unavailable in MySQL-family stored programs", DiagnosticCode::InvalidQueryShape);
     const bool mysqlAlterTable = nativeMySql && is("ALTER") && is("TABLE", 1);
-    const bool triggerDdl = out.ast.mySqlTrigger &&
-        (((is("CREATE") || (is("DROP") && !is("PREPARE", 1))) && !is("TEMPORARY", 1)) ||
-         is("ALTER") || is("RENAME"));
+    const bool mysqlTempTableDdl = nativeMySql && ((is("CREATE") && is("TEMPORARY", 1) && is("TABLE", 2)) || (is("DROP") && is("TEMPORARY", 1) && (is("TABLE", 2) || is("TABLES", 2))));
+    const bool mysqlTableDdl = mysqlTempTableDdl || (nativeMySql && !restrictedMySql && ((is("CREATE") && is("TABLE", 1)) || (is("DROP") && (is("TABLE", 1) || is("TABLES", 1))) || (is("RENAME") && is("TABLE", 1))));
+    const bool triggerDdl = out.ast.mySqlTrigger && (((is("CREATE") || (is("DROP") && !is("PREPARE", 1))) && !is("TEMPORARY", 1)) || is("ALTER") || is("RENAME"));
     if (restrictedMySql && (is("TRUNCATE") || is("FLUSH") || mysqlAlterTable || triggerDdl))
-      fail("implicit commit is unavailable inside a MySQL-family stored function or trigger",
-           DiagnosticCode::InvalidQueryShape);
+      fail("implicit commit is unavailable inside a MySQL-family stored function or trigger", DiagnosticCode::InvalidQueryShape);
     const bool mysqlInspection = nativeMySql && (is("SHOW") || is("DESCRIBE") || is("DESC") || is("EXPLAIN"));
     const bool mysqlDo = is("DO") &&
         hasFeatureGrammar({lexed.dialect, lexed.options.extension}, SqlFeature::MySqlDo);
@@ -443,7 +442,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
     } else if (is("SELECT") || is("INSERT") || is("UPDATE") || is("DELETE") ||
                (mysql(lexed.dialect) && is("REPLACE")) ||
                ((out.ast.mysqlEvent || nativeMySql) && is("TRUNCATE")) || mysqlDo || mysqlInspection ||
-               mysqlStandaloneQuery || mysqlAlterTable ||
+               mysqlStandaloneQuery || mysqlAlterTable || mysqlTableDdl ||
                is("WITH") || is("CALL") || is("MERGE") || firebirdExecuteProcedure || firebirdSession ||
                (dialectRoutineTraits(lexed.dialect).isPostgresEngine &&
                 ((is("WAIT") && is("FOR", 1)) ||

@@ -56,6 +56,10 @@ void lower(RoutineCompilation &out, const std::string &source,
            std::vector<std::shared_ptr<const SqlServerBatchAnalysis>> *sqlServerLeafResults = nullptr);
 void checkCursorRuntime(RoutineCompilation &out, const LanguageOptions &options);
 void checkPreparedRuntime(RoutineCompilation &out, const LanguageOptions &options);
+void observeRoutineLocalTableDdl(ScriptContext &script, const Compilation &compilation);
+void observeRoutineNodeDdl(ScriptContext &script, Dialect dialect, const std::string &source,
+                           SourceRange expression, const LanguageOptions &opts,
+                           const NameResolutionContext &names);
 
 class RoutineParser {
   Compilation lexed;

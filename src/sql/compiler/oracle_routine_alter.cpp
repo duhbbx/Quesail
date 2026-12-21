@@ -60,8 +60,9 @@ std::optional<std::string> validateOracleCompilerSetting(const OracleSessionSett
   return "unsupported Oracle PL/SQL compiler parameter: " + parameter;
 }
 Statement Parser::oracleRoutineAlter() {
-  const bool damengTrigger = context_.options.extension == SqlExtension::Dameng && at("TRIGGER", 1);
-  if (context_.options.extension != SqlExtension::None && !damengTrigger)
+  const bool dameng = context_.options.extension == SqlExtension::Dameng;
+  const bool damengTrigger = dameng && at("TRIGGER", 1);
+  if (context_.options.extension != SqlExtension::None && !dameng)
     fail("Oracle routine compilation requires a native Oracle connection profile", DiagnosticCode::UnsupportedSyntax);
   Statement statement;
   statement.kind = StatementKind::Alter;
