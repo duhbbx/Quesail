@@ -1,6 +1,7 @@
 #include "cell_inspector_drawer.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
+#include "search_highlights.hpp"
 #include "export_paths.hpp"
 #include "hex_viewer.hpp"
 #include "json_code_view.hpp"
@@ -288,6 +289,7 @@ CellInspectorDrawer::CellInspectorDrawer(QWidget *parent) : QWidget(parent) {
     transposeTable_ = new QTableView(transposeTab);
     transposeTable_->setObjectName(QStringLiteral("cellInspectorTransposeTable"));
     transposeTable_->setModel(filterModel_);
+    bindViewSearchHighlight(transposeTable_, filterInput_);
     transposeTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     transposeTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
     transposeTable_->setSelectionMode(QAbstractItemView::SingleSelection);

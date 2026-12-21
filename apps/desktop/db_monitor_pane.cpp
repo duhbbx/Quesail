@@ -3,6 +3,7 @@
 #include "background_job.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
+#include "search_highlights.hpp"
 #include "message_dialog.hpp"
 
 #include <QAbstractTableModel>
@@ -592,6 +593,7 @@ DbMonitorPane::DbMonitorPane(const QVector<quesail::ConnectionProfile> *profiles
     sessionTable_ = new ObjectGrid(sessionSplitter);
     sessionTable_->setObjectName(QStringLiteral("dbMonitorSessionTable"));
     sessionTable_->setModel(sessionModel_);
+    bindViewSearchHighlight(sessionTable_, sessionFilterEdit_);
     sessionTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
     sessionTable_->setSelectionMode(QAbstractItemView::SingleSelection);
     sessionTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);

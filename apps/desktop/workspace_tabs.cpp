@@ -1,6 +1,7 @@
 #include "workspace_tabs.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
+#include "search_highlights.hpp"
 
 #include <QCursor>
 #include <QDir>
@@ -74,6 +75,27 @@ public:
         painter->setPen(QPen(QColor(option->state & QStyle::State_Enabled?c.textSecondary:c.textDisabled),1.4,Qt::SolidLine,Qt::RoundCap));
         painter->drawLine(center+QPointF(-3.5,-3.5),center+QPointF(3.5,3.5));
         painter->drawLine(center+QPointF(-3.5,3.5),center+QPointF(3.5,-3.5));painter->restore();
+    }
+    void drawControl(ControlElement element, const QStyleOption* option, QPainter* painter, const QWidget* widget = nullptr) const override {
+        if (element == QStyle::CE_TabBarTabLabel && option && painter && widget) {
+            const QString filter = widget->property("workspaceTabFilterText").toString().trimmed();
+            if (!filter.isEmpty()) {
+                if (const auto* tabOpt = qstyleoption_cast<const QStyleOptionTab*>(option)) {
+                    QStyleOptionTab bgOpt(*tabOpt);
+                    bgOpt.text.clear();
+                    QProxyStyle::drawControl(element, &bgOpt, painter, widget);
+                    const QRect textRect = subElementRect(QStyle::SE_TabBarTabText, tabOpt, widget);
+                    const QColor fg = tabOpt->palette.color(
+                        (tabOpt->state & QStyle::State_Enabled) ? QPalette::Active : QPalette::Disabled,
+                        QPalette::WindowText);
+                    drawHighlightedLabelText(painter, textRect, widget->font(), fg, tabOpt->text,
+                                             Qt::AlignLeft | Qt::AlignVCenter, filter, false,
+                                             Qt::CaseInsensitive, Qt::ElideMiddle);
+                    return;
+                }
+            }
+        }
+        QProxyStyle::drawControl(element, option, painter, widget);
     }
 };
 class WorkspaceTabBar final : public QTabBar {
@@ -563,6 +585,10 @@ void WorkspaceTabs::setTabFilterText(const QString& text) {
         }
     }
     fitTabs();
+    if (tabBar()) {
+        tabBar()->setProperty("workspaceTabFilterText", text.trimmed());
+        tabBar()->update();
+    }
 }
 
 QString WorkspaceTabs::tabFilterText() const {
@@ -883,6 +909,7 @@ void WorkspaceTabs::showTabPicker(bool allTabs) {
     choices_->header()->resizeSection(1, 32);
     layout->addWidget(choices_, 1);
     connect(search_, &QLineEdit::textChanged, picker_, [this] { rebuildPicker(); });
+    bindViewSearchHighlight(choices_, search_, true);
     connect(search_, &QLineEdit::returnPressed, picker_, [this] { choosePickerRow(false); });
     connect(choices_, &QTreeWidget::itemActivated, picker_, [this](QTreeWidgetItem*, int column) {
         if (column == 0) choosePickerRow(false);

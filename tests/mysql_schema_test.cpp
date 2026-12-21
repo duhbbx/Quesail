@@ -1389,7 +1389,7 @@ private slots:
             definitions.push_back("CREATE OR REPLACE FUNCTION owned_loader RETURNS REAL SONAME '"+library+"'");
         for (const auto &sql:definitions) {
             const auto model=compile(dialect,sql);
-            QVERIFY(model->ok() && model->model.front().ddl->mysqlLoadableFunction);
+            QVERIFY(model->ok() && model->model.front().ddl->hasExt<MySqlLoadableFunction>());
             const auto canonical=convertSql(dialect,dialect,sql);
             QVERIFY(canonical.ok());
             for (const auto &candidate:{sql,canonical.sql}) {

@@ -1,4 +1,5 @@
 #include "result_model.hpp"
+#include "search_highlights.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
 #include <QApplication>
@@ -268,6 +269,17 @@ void ResultModel::rebuildColumnCache() {
 }
 
 QVariant ResultModel::data(const QModelIndex& index, int role) const {
+    if (role == quesail::ui::searchHighlightQueryRole)
+        return searchHighlightQuery_.isEmpty() ? QVariant{} : QVariant(searchHighlightQuery_);
+    if (role == quesail::ui::searchHighlightCaseRole)
+        return searchCaseSensitive_;
+    if (role == quesail::ui::searchHighlightFocusedRole) {
+        if (searchHighlightQuery_.isEmpty() || currentSearchMatchIndex_ < 0 ||
+            currentSearchMatchIndex_ >= searchMatches_.size())
+            return false;
+        const auto &m = searchMatches_.at(currentSearchMatchIndex_);
+        return m.row == index.row() && m.column == index.column();
+    }
     if (role != Qt::DisplayRole && role != Qt::ToolTipRole && role != Qt::ForegroundRole &&
         role != Qt::BackgroundRole && role != Qt::TextAlignmentRole && role != Qt::UserRole) {
         return {};

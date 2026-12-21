@@ -1923,7 +1923,10 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
                                 o.referenceSchema + "." + o.referenceTable
                       : !o.expression.isEmpty() ? o.expression
                                                 : o.sql.left(200);
-        out.nodes << child(n, tableObjectKindKey(type), o.name, false, detail);
+        auto item = child(n, tableObjectKindKey(type), o.name, false, detail);
+        if (o.constraint) item.tableProperties["tableObjectConstraint"] = true;
+        if (!o.method.isEmpty()) item.tableProperties["tableObjectMethod"] = o.method;
+        out.nodes << std::move(item);
       }
   } else if (n.kind == "function" || n.kind == "procedure") {
     if (p.driver != DatabaseKind::Dameng) {
@@ -1931,9 +1934,6 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       if (mysql(p) && p.driver != DatabaseKind::TiDB)
         out.nodes.back().tableProperties["routineType"] = n.kind.toUpper();
     }
-    auto note = child(n, "note", "局部变量需查看例程定义", false);
-    note.detail = "数据库目录通常不记录例程内部局部变量。右键查看定义。";
-    out.nodes << note;
   } else if (p.driver == quesail::DatabaseKind::SQLite) {
     if (n.kind == "tables")
       query("SELECT name FROM main.sqlite_schema WHERE type='table' "

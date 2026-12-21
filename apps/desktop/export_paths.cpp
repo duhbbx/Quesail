@@ -3,6 +3,7 @@
 #include "quesail/olap_workbench.hpp"
 #include "quesail/table_design.hpp"
 #include "export_paths.hpp"
+#include "result_export_dialog.hpp"
 #include "quesail/iotdb.hpp"
 #include "task_center.hpp"
 #include "quesail/result_export.hpp"
@@ -307,35 +308,65 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
       : isRedisFamily(kind) || (generic && cachedSqlDialect(kind,result)==DatabaseKind::Unknown)
       ? QStringLiteral("CSV (*.csv);;JSON (*.json)")
       : QStringLiteral("CSV (*.csv);;JSON (*.json);;SQL INSERT (*.sql)")) + extra;
-  QString filter = loadLastResultExportFilter(filters);
-  const auto path = chooseExportFile(parent, "导出当前缓存结果", context, purpose,
-                                     filters, &filter);
-  if (path.isEmpty())
+  const QString initialFilter = loadLastResultExportFilter(filters);
+
+  QString schema=(isTrinoFamily(kind) || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || quesail::usesSparkObjectDialect(kind) || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Phoenix) ? context.schema : QString{};
+  const auto database=(isTrinoFamily(kind) || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || quesail::usesSparkObjectDialect(kind)) ? context.database : QString{};
+  if (kind==DatabaseKind::CnosDb || kind==DatabaseKind::Tdengine || kind==DatabaseKind::Impala || kind==DatabaseKind::ClickHouse || kind==DatabaseKind::Databend || hasOlapWorkbench(kind) || analyticalJdbcDatabaseScope(kind)) schema=context.database;
+  if (generic) schema=context.schema;
+  if (tableDefinition)
+    schema = kind==DatabaseKind::CnosDb || kind==DatabaseKind::Tdengine || kind==DatabaseKind::Impala || kind==DatabaseKind::ClickHouse || kind==DatabaseKind::Databend || hasOlapWorkbench(kind) || analyticalJdbcDatabaseScope(kind) ? tableDefinition->node.database : tableDefinition->node.schema;
+
+  QSettings settings;
+  quesail::ExportOptions initialOpts;
+  initialOpts.minimalIdentifierQuoting = parent &&
+      (parent->property("quesailMinimalQuoting").toBool() ||
+       (parent->window() && parent->window()->property("quesailMinimalQuoting").toBool()));
+  const QVariant csvNullProp = parent
+      ? (parent->property("quesailCsvNullText").isValid()
+             ? parent->property("quesailCsvNullText")
+             : (parent->window() ? parent->window()->property("quesailCsvNullText") : QVariant{}))
+      : QVariant{};
+  initialOpts.csvNullText = csvNullProp.isValid()
+      ? csvNullProp.toString()
+      : settings.value(QStringLiteral("exports/lastCsvNullText")).toString();
+
+  if (tableDefinition) {
+    QHash<QString, QString> commentMap;
+    for (const auto &col : tableDefinition->columns)
+      commentMap.insert(col.name, col.comment);
+    for (const auto &colName : result.columns)
+      initialOpts.columnComments << commentMap.value(colName);
+  } else if (!context.columnComments.isEmpty()) {
+    initialOpts.columnComments = context.columnComments;
+  } else if (parent && parent->property("quesailExportColumnComments").isValid()) {
+    initialOpts.columnComments = parent->property("quesailExportColumnComments").toStringList();
+  }
+
+  const int defaultHeaderMode = (parent && parent->property("quesailXlsxHeaderMode").isValid())
+      ? parent->property("quesailXlsxHeaderMode").toInt()
+      : settings.value(QStringLiteral("exports/lastXlsxHeaderMode"), 0).toInt();
+  initialOpts.xlsxHeaderMode = static_cast<quesail::XlsxHeaderMode>(qBound(0, defaultHeaderMode, 2));
+
+  const QString defaultTargetName = (kind == DatabaseKind::IoTDb && tableDefinition)
+      ? tableDefinition->node.object : tableName;
+  ResultExportDialog dialog(result, context, purpose, kind, defaultTargetName, schema,
+                            filters, initialFilter, initialOpts, parent);
+  if (dialog.exec() != QDialog::Accepted)
     return {};
-  saveLastResultExportFilter(filter);
-  const auto format = filter.startsWith("Excel") ? ResultExportFormat::Xlsx
-                    : filter.startsWith("Markdown") ? ResultExportFormat::Markdown
-                    : filter.startsWith("HTML") ? ResultExportFormat::Html
-                    : filter.startsWith("NDJSON") ? ResultExportFormat::Ndjson
-                    : filter.startsWith("JSON") ? ResultExportFormat::Json
-                    : filter.startsWith("SQL") ? ResultExportFormat::Sql
-                                                : ResultExportFormat::Csv;
+  const ResultExportRequest req = dialog.request();
+  const QString path = req.path;
+  const ResultExportFormat format = req.format;
+  quesail::ExportOptions exportOpts = req.options;
+
   if (format==ResultExportFormat::Sql && kind==DatabaseKind::IoTDb) {
     ConnectionProfile profile;
     profile.driver=kind;
     profile.iotdbTable=context.iotdbTable;
     CatalogNode target;
     if (tableDefinition) target=tableDefinition->node;
-    target.database=context.database;
-    bool accepted=false;
-    if (profile.iotdbTable && target.database.isEmpty()) {
-      target.database=QInputDialog::getText(parent,"IoTDB 目标数据库","数据库名称：",QLineEdit::Normal,{},&accepted);
-      if (!accepted) return {};
-    }
-    target.object=QInputDialog::getText(parent,profile.iotdbTable?"IoTDB 目标表":"IoTDB 目标设备",
-        profile.iotdbTable?"表名称：":"设备完整路径（root.…）：",QLineEdit::Normal,
-        tableDefinition?tableDefinition->node.object:tableName,&accepted);
-    if (!accepted) return {};
+    target.database=req.iotdbDatabase.isEmpty() ? context.database : req.iotdbDatabase;
+    target.object=req.iotdbTarget;
     const auto definition=tableDefinition?std::optional<TableDefinition>(*tableDefinition):std::nullopt;
     auto work=[profile,target,result,definition,path](const TaskContext& task) {
         return exportIoTDbCachedSql(path,profile,target,result,definition?&*definition:nullptr,task);
@@ -347,65 +378,20 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
     } else work({cancellation(),{}});
     return path;
   }
-  QString schema=(isTrinoFamily(kind) || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || quesail::usesSparkObjectDialect(kind) || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Phoenix) ? context.schema : QString{};
-  const auto database=(isTrinoFamily(kind) || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || quesail::usesSparkObjectDialect(kind)) ? context.database : QString{};
-  if (kind==DatabaseKind::CnosDb || kind==DatabaseKind::Tdengine || kind==DatabaseKind::Impala || kind==DatabaseKind::ClickHouse || kind==DatabaseKind::Databend || hasOlapWorkbench(kind) || analyticalJdbcDatabaseScope(kind)) schema=context.database;
+
   bool identityInsert = false;
   QueryResult exported = result;
-  if (format == ResultExportFormat::Sql) {
-    if (generic) schema=context.schema;
-    if (tableDefinition) {
-      schema = kind==DatabaseKind::CnosDb || kind==DatabaseKind::Tdengine || kind==DatabaseKind::Impala || kind==DatabaseKind::ClickHouse || kind==DatabaseKind::Databend || hasOlapWorkbench(kind) || analyticalJdbcDatabaseScope(kind) ? tableDefinition->node.database : tableDefinition->node.schema;
-      auto complete = projectTableInsert(result, *tableDefinition, kind);
-      exported = std::move(complete.result);
-      identityInsert = complete.identityInsert;
-    }
-    bool accepted = false;
-    tableName = QInputDialog::getText(parent, "SQL 目标表",
-        schema.isEmpty() ? QString("目标表名称（不含 Schema，按当前数据库方言生成）：")
-                         : quesail::trText(QString("目标表名称（Schema 为 %1）：")).arg(schema),
-        QLineEdit::Normal, tableName, &accepted);
-    if (!accepted)
-      return {};
-  }
-  quesail::ExportOptions exportOpts;
-  exportOpts.minimalIdentifierQuoting = parent &&
-      (parent->property("quesailMinimalQuoting").toBool() ||
-       (parent->window() && parent->window()->property("quesailMinimalQuoting").toBool()));
-  if (format == ResultExportFormat::Csv && parent) {
-    const QVariant csvNullProp = parent->property("quesailCsvNullText").isValid()
-        ? parent->property("quesailCsvNullText")
-        : (parent->window() ? parent->window()->property("quesailCsvNullText") : QVariant{});
-    if (csvNullProp.isValid())
-      exportOpts.csvNullText = csvNullProp.toString();
-  }
-  if (format == ResultExportFormat::Xlsx) {
-    if (tableDefinition) {
-      QHash<QString, QString> commentMap;
-      for (const auto &col : tableDefinition->columns)
-        commentMap.insert(col.name, col.comment);
-      for (const auto &colName : exported.columns)
-        exportOpts.columnComments << commentMap.value(colName);
-    } else if (parent && parent->property("quesailExportColumnComments").isValid()) {
-      exportOpts.columnComments = parent->property("quesailExportColumnComments").toStringList();
-    }
-    if (parent && parent->property("quesailXlsxHeaderMode").isValid()) {
-      const int mode = qBound(0, parent->property("quesailXlsxHeaderMode").toInt(), 2);
-      exportOpts.xlsxHeaderMode = static_cast<quesail::XlsxHeaderMode>(mode);
-    } else {
-      const QStringList headerChoices{
-          QStringLiteral("仅字段名"),
-          QStringLiteral("字段名（注释）"),
-          QStringLiteral("两行表头（字段名 + 注释）")};
-      bool accepted = false;
-      const QString picked = QInputDialog::getItem(
-          parent, QStringLiteral("Excel 表头样式"),
-          QStringLiteral("选择导出的表头格式："), headerChoices, 0, false, &accepted);
-      if (!accepted)
-        return {};
-      const int idx = headerChoices.indexOf(picked);
-      exportOpts.xlsxHeaderMode = static_cast<quesail::XlsxHeaderMode>(qMax(0, idx));
-    }
+  tableName = req.tableName;
+  if (format == ResultExportFormat::Sql && tableDefinition) {
+    auto complete = projectTableInsert(result, *tableDefinition, kind);
+    exported = std::move(complete.result);
+    identityInsert = complete.identityInsert;
+    exportOpts.columnComments.clear();
+    QHash<QString, QString> commentMap;
+    for (const auto &col : tableDefinition->columns)
+      commentMap.insert(col.name, col.comment);
+    for (const auto &colName : exported.columns)
+      exportOpts.columnComments << commentMap.value(colName);
   }
   if (auto* tasks = backgroundTasksFor(parent)) {
     QString rejection;

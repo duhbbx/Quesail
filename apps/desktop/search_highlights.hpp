@@ -1,61 +1,93 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
 #pragma once
 
-#include <QPainter>
-#include <QStyle>
-#include <QStyleOptionViewItem>
-#include <QTextLayout>
+#include <QColor>
+#include <QList>
+#include <QPair>
+#include <QString>
+#include <QStyledItemDelegate>
+#include <QTextEdit>
 #include <QVariant>
+#include <QVector>
+
+class QAbstractItemView;
+class QApplication;
+class QLineEdit;
+class QPainter;
+class QStyle;
+class QStyleOptionViewItem;
+class QTextDocument;
 
 namespace quesail::ui {
 
 inline constexpr int searchHighlightRole = Qt::UserRole + 1;
+inline constexpr int searchHighlightQueryRole = Qt::UserRole + 291;
+inline constexpr int searchHighlightCaseRole = Qt::UserRole + 292;
+inline constexpr int searchHighlightFocusedRole = Qt::UserRole + 293;
 
-inline bool paintSearchHighlights(QPainter *painter, const QStyle &style,
-                                  const QStyleOptionViewItem &option, const QVariantList &highlights) {
-    if (highlights.isEmpty())
-        return false;
-    const auto textRect = style.subElementRect(QStyle::SE_ItemViewItemText, &option, option.widget)
-                               .adjusted(3, 0, -3, 0);
-    if (textRect.isEmpty())
-        return false;
-    const auto text = option.fontMetrics.elidedText(option.text, Qt::ElideRight, textRect.width());
-    const int visibleLength = int(text.size()) -
-        (text != option.text && text.endsWith(QChar(0x2026)) ? 1 : 0);
+struct SearchHighlightPalette {
+    QColor matchBg;
+    QColor matchFg;
+    QColor activeBg;
+    QColor activeFg;
+};
 
-    QTextCharFormat match;
-    match.setBackground(QColor("#ffe2a7"));
-    match.setForeground(QColor("#543508"));
-    QVector<QTextLayout::FormatRange> formats;
-    for (const auto &value : highlights) {
-        const auto range = value.toPoint();
-        if (range.x() >= 0 && range.x() < visibleLength && range.y() > 0)
-            formats.append({range.x(), qMin(range.y(), visibleLength - range.x()), match});
-    }
-    if (formats.isEmpty())
-        return false;
+SearchHighlightPalette searchHighlightPalette();
 
-    QTextLayout line(text, option.font);
-    line.setFormats(formats);
-    line.beginLayout();
-    auto row = line.createLine();
-    if (row.isValid())
-        row.setLineWidth(textRect.width());
-    line.endLayout();
-    if (!row.isValid())
-        return false;
+QVector<QPair<int, int>> findSearchHighlightRanges(
+    const QString &text,
+    const QString &query,
+    Qt::CaseSensitivity cs = Qt::CaseInsensitive,
+    bool wildcardOrMultiToken = false);
 
-    auto background = option;
-    background.text.clear();
-    style.drawControl(QStyle::CE_ItemViewItem, &background, painter, background.widget);
-    const auto group = !(option.state & QStyle::State_Enabled) ? QPalette::Disabled
-        : (option.state & QStyle::State_Active) ? QPalette::Active : QPalette::Inactive;
-    const auto role = (option.state & QStyle::State_Selected) ? QPalette::HighlightedText : QPalette::Text;
-    painter->save();
-    painter->setClipRect(textRect, Qt::IntersectClip);
-    painter->setPen(option.palette.color(group, role));
-    line.draw(painter, QPointF(textRect.left(), textRect.top() + (textRect.height() - row.height()) / 2));
-    painter->restore();
-    return true;
-}
+QVector<QPair<int, int>> findSubsequenceHighlightRanges(
+    const QString &text,
+    const QString &query);
+
+bool paintSearchHighlights(QPainter *painter, const QStyle &style,
+                           const QStyleOptionViewItem &option,
+                           const QVariantList &highlights);
+
+bool paintQuerySearchHighlights(QPainter *painter, const QStyle &style,
+                                const QStyleOptionViewItem &option,
+                                const QString &query,
+                                Qt::CaseSensitivity cs = Qt::CaseInsensitive,
+                                bool wildcardOrMultiToken = false,
+                                bool active = false);
+
+bool paintViewSearchHighlights(QPainter *painter, const QStyle &style,
+                               const QStyleOptionViewItem &option,
+                               const QModelIndex &index);
+
+void drawHighlightedLabelText(QPainter *painter, const QRect &rect,
+                              const QFont &font, const QColor &textColor,
+                              const QString &text, Qt::Alignment alignment,
+                              const QString &query, bool subsequence = false,
+                              Qt::CaseSensitivity cs = Qt::CaseInsensitive,
+                              Qt::TextElideMode elide = Qt::ElideRight);
+
+class SearchHighlightDelegate : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option,
+               const QModelIndex &index) const override;
+};
+
+void setViewSearchHighlight(QAbstractItemView *view, const QString &query,
+                            Qt::CaseSensitivity cs = Qt::CaseInsensitive,
+                            bool wildcardOrMultiToken = false);
+
+void bindViewSearchHighlight(QAbstractItemView *view, QLineEdit *input,
+                             bool wildcardOrMultiToken = false);
+
+int appendPlainTextSearchSelections(QTextDocument *doc, const QString &query,
+                                    int activeStartPos,
+                                    QList<QTextEdit::ExtraSelection> &out,
+                                    Qt::CaseSensitivity cs = Qt::CaseInsensitive,
+                                    int maxMatches = 10000);
+
+void installGlobalSearchHighlight(QApplication *app);
 
 } // namespace quesail::ui

@@ -126,6 +126,14 @@ void XlsxCodecTest::roundTripMultiSheetAndTypes() {
     QCOMPARE(streamed[0][0].toString(), QStringLiteral("code"));
     QCOMPARE(streamed[1][0].toString(), QStringLiteral("00123"));
     QCOMPARE(streamed[3][6].toString(), QStringLiteral("tail"));
+
+    // Verify WPS Office / Excel compatibility markers in the raw XLSX zip archive
+    QFile rawFile(path);
+    QVERIFY(rawFile.open(QIODevice::ReadOnly));
+    const QByteArray zipBytes = rawFile.readAll();
+    QVERIFY(zipBytes.contains("xl/sharedStrings.xml"));
+    QVERIFY(zipBytes.contains("xl/workbook.xml"));
+    QVERIFY(zipBytes.contains("xl/worksheets/sheet1.xml"));
 }
 
 void XlsxCodecTest::previewTruncationAndCancellation() {

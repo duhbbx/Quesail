@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 #include "editor.hpp"
 #include "components.hpp"
+#include "search_highlights.hpp"
 #include "result_grid.hpp"
 #include <QAbstractTableModel>
 #include <QApplication>
@@ -173,6 +174,8 @@ EstimatedPlanView::EstimatedPlanView(QWidget *parent):QWidget(parent) {
   split_->addWidget(pages_);
   details_=new QPlainTextEdit;details_->setReadOnly(true);details_->setObjectName("estimatedPlanDetails");details_->setPlaceholderText("选择算子查看服务端属性；节点 ID 是本界面编号，服务端 ID 单独保留。");split_->addWidget(details_);split_->setStretchFactor(0,3);split_->setStretchFactor(1,2);details_->hide();layout->addWidget(split_,1);
   connect(search_,&QLineEdit::textChanged,this,[this](const QString &text){proxy_->setFilterFixedString(text);flatProxy_->setFilterFixedString(text);if(!text.isEmpty())tree_->expandAll();});
+  quesail::ui::bindViewSearchHighlight(tree_, search_);
+  quesail::ui::bindViewSearchHighlight(table_, search_);
   connect(expand_,&QToolButton::clicked,tree_,&QTreeView::expandAll);connect(collapse_,&QToolButton::clicked,tree_,&QTreeView::collapseAll);
   connect(tree_->selectionModel(),&QItemSelectionModel::currentChanged,this,[this](const QModelIndex &i){if(pages_->currentIndex()==0)showNode(i.isValid()?i.sibling(i.row(),0).data(Qt::UserRole).toInt():-1);});
   connect(table_->selectionModel(),&QItemSelectionModel::currentChanged,this,[this](const QModelIndex &i){if(pages_->currentIndex()==1)showNode(i.isValid()?i.data(nodeRole).toInt():-1);});

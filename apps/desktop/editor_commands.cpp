@@ -11,11 +11,13 @@
 #include <QClipboard>
 #include <QFileDialog>
 #include <QFontMetrics>
+#include <QFontMetricsF>
 #include <QImage>
 #include <QInputDialog>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPalette>
+#include <QtMath>
 #include "message_dialog.hpp"
 #include <QTextBlock>
 #include <algorithm>
@@ -234,11 +236,24 @@ QImage renderSqlCodeScreenshot(const QString &code, quesail::DatabaseKind kind, 
     for (const auto &line : rawLines)
         maxCodeW = qMax(maxCodeW, fm.horizontalAdvance(line));
 
+    QFont markFont = QApplication::instance() ? QApplication::font() : font;
+    markFont.setPixelSize(11);
+    markFont.setWeight(QFont::Medium);
+    markFont.setLetterSpacing(QFont::AbsoluteSpacing, 0.2);
+    const QFontMetricsF markFm(markFont);
+    const QString markText = QStringLiteral("Quesail@github");
+    constexpr double iconSize = 13.0;
+    constexpr double iconGap = 5.0;
+    const double markTextW = markFm.horizontalAdvance(markText);
+
     const int padX = 22;
     const int padY = 18;
     const int headerH = 34;
-    const int cardW = qBound(320, padX * 2 + gutterW + 12 + maxCodeW, 1280);
-    const int cardH = headerH + padY + rawLines.size() * lineH + padY;
+    constexpr int footerH = 30;
+    constexpr int codeBottomGap = 12;
+    const int minMarkW = qCeil(markTextW + iconGap + iconSize) + padX * 2;
+    const int cardW = qBound(qMax(320, minMarkW), padX * 2 + gutterW + 12 + maxCodeW, 1280);
+    const int cardH = headerH + padY + rawLines.size() * lineH + codeBottomGap + footerH;
     const int margin = 18;
     const int imgW = cardW + margin * 2;
     const int imgH = cardH + margin * 2;
@@ -306,6 +321,37 @@ QImage renderSqlCodeScreenshot(const QString &code, quesail::DatabaseKind kind, 
             runStart = runEnd;
         }
         y += lineH;
+    }
+
+    const double footerTop = margin + cardH - footerH;
+    QColor divider = cardBorder;
+    divider.setAlphaF(darkTheme ? 0.55 : 0.65);
+    p.setPen(QPen(divider, 1.0));
+    p.drawLine(QPointF(margin + padX, footerTop), QPointF(margin + cardW - padX, footerTop));
+
+    QColor markColor = defaultText;
+    markColor.setAlphaF(darkTheme ? 0.52 : 0.46);
+    const double markX = margin + padX;
+    p.setFont(markFont);
+    p.setPen(markColor);
+    p.drawText(QRectF(markX, footerTop, markTextW + 4.0, footerH),
+               Qt::AlignLeft | Qt::AlignVCenter, markText);
+
+    const QImage githubRaw(QStringLiteral(":/action-icons/github.png"));
+    if (!githubRaw.isNull()) {
+        const int px = qRound(iconSize * dpr);
+        QImage tinted = githubRaw.scaled(px, px, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+                                 .convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        {
+            QPainter ip(&tinted);
+            ip.setCompositionMode(QPainter::CompositionMode_SourceIn);
+            ip.fillRect(tinted.rect(), markColor);
+        }
+        tinted.setDevicePixelRatio(dpr);
+        const double iconX = markX + markTextW + iconGap;
+        const double iconY = footerTop + (footerH - iconSize) / 2.0;
+        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        p.drawImage(QPointF(iconX, iconY), tinted);
     }
     return image;
 }

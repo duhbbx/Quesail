@@ -1,20 +1,38 @@
 #include "application_settings.hpp"
 #include "data_pane.hpp"
+#include "main_window.hpp"
+#include "navigation_pane.hpp"
 #include "object_tree.hpp"
+#include "objects_pane.hpp"
+#include "query_messages.hpp"
+#include "query_pane.hpp"
+#include "quesail/local_store.hpp"
+#include "quesail/profile_store.hpp"
+#include "result_export_dialog.hpp"
 #include "result_grid.hpp"
+#include "quesail/xlsx_codec.hpp"
 #include "result_model.hpp"
 #include "theme_style.hpp"
 #include "quesail/cancellation.hpp"
 #include "quesail/database.hpp"
 #include "quesail/query_service.hpp"
 #include "quesail/ui_theme.hpp"
+#include "sqlite_fixture.hpp"
 
 #include <QApplication>
+#include <QComboBox>
 #include <QFile>
 #include <QHeaderView>
+#include <QLineEdit>
+#include <QMenu>
+#include <QRegularExpression>
+#include <QSignalSpy>
 #include <QTableView>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
+#include <QToolButton>
+#include <QTreeWidget>
 #include <QWidget>
 #include <optional>
 
@@ -278,6 +296,343 @@ private slots:
             QVERIFY(editor.model());
             QCOMPARE(editor.model()->typeColorCodingEnabled(), enabled);
         }
+    }
+
+    void queryMessagesSingleStatementHasOneCardAndBatchSummaryNotCounted() {
+        const QRegularExpression timeRx(QStringLiteral("\\b\\d{2}:\\d{2}:\\d{2}\\b"));
+        QVector<quesail::ConnectionProfile> profiles;
+        quesail::ConnectionProfile p;
+        p.id = QStringLiteral("msg-dedup-sqlite");
+        p.name = QStringLiteral("Msg Dedup");
+        p.driver = quesail::DatabaseKind::SQLite;
+        profiles.append(p);
+
+        QueryPane pane(profiles, quesail::WorkspaceTabKind::Query);
+        auto* msgs = pane.messages;
+        QVERIFY(msgs);
+        auto* allBtn = msgs->findChild<QToolButton*>(QStringLiteral("queryMessagesFilterAll"));
+        auto* okBtn = msgs->findChild<QToolButton*>(QStringLiteral("queryMessagesFilterSuccess"));
+        auto* failBtn = msgs->findChild<QToolButton*>(QStringLiteral("queryMessagesFilterFailed"));
+        QVERIFY(allBtn && okBtn && failBtn);
+
+        auto makeSource = [&pane](const QString& sql) {
+            pane.editor->setPlainText(sql);
+            QueryMessageSource src;
+            src.document = pane.editor->document();
+            src.revision = pane.editor->document()->revision();
+            src.length = int(sql.size());
+            return src;
+        };
+
+        // 1. Single-statement success -> exactly 1 card with timestamp
+        {
+            msgs->clear();
+            const QString sql = QStringLiteral("SELECT * FROM demo");
+            const auto src = makeSource(sql);
+            quesail::QueryOutcome out;
+            out.statementTrace = {{0, 0, int(sql.size()), sql}};
+            quesail::QueryResult r;
+            r.columns = {QStringLiteral("id")};
+            r.elapsedMs = 5;
+            r.affectedRows = 0;
+            out.result = r;
+            out.results = {r};
+            out.executedStatements = 1;
+            pane.applyOutcome(out, QueryPane::resultSummary(out.result), &p, src);
+            QCOMPARE(msgs->totalMessageCount(), 1);
+            QVERIFY(allBtn->text().contains(QStringLiteral("(1)")));
+            QVERIFY(okBtn->text().contains(QStringLiteral("(1)")));
+            QVERIFY(!failBtn->text().contains(QLatin1Char('(')));
+            const QString txt = msgs->toPlainText();
+            QVERIFY(txt.contains(QStringLiteral("执行 SQL · 第 1 条")));
+            QVERIFY(txt.contains(QStringLiteral("5 ms")));
+            QVERIFY(txt.contains(QStringLiteral("SELECT * FROM demo")));
+            QVERIFY(timeRx.match(txt).hasMatch());
+        }
+
+        // 2. Single-statement failure -> exactly 1 card with timestamp
+        {
+            msgs->clear();
+            const QString sql = QStringLiteral("SELECT * FROM missing");
+            const auto src = makeSource(sql);
+            quesail::QueryOutcome out;
+            out.statementTrace = {{0, 0, int(sql.size()), sql}};
+            out.failedStatement = 0;
+            quesail::QueryResult r;
+            r.elapsedMs = 3;
+            r.error = QStringLiteral("第 1 条语句失败：no such table: missing");
+            out.result = r;
+            out.results = {r};
+            out.executedStatements = 1;
+            pane.applyOutcome(out, QueryPane::resultSummary(out.result), &p, src);
+            QCOMPARE(msgs->totalMessageCount(), 1);
+            QVERIFY(failBtn->text().contains(QStringLiteral("(1)")));
+            QVERIFY(!okBtn->text().contains(QLatin1Char('(')));
+            const QString txt = msgs->toPlainText();
+            QVERIFY(txt.contains(QStringLiteral("执行失败")));
+            QVERIFY(txt.contains(QStringLiteral("第 1 条语句失败")));
+            QVERIFY(txt.contains(QStringLiteral("missing")));
+            QVERIFY(timeRx.match(txt).hasMatch());
+        }
+
+        // 3. No-trace connection error -> still emits outcome card
+        {
+            msgs->clear();
+            const auto src = makeSource(QStringLiteral("SELECT 1"));
+            quesail::QueryOutcome out;
+            out.result.error = QStringLiteral("connection lost");
+            pane.applyOutcome(out, QueryPane::resultSummary(out.result), &p, src);
+            QCOMPARE(msgs->totalMessageCount(), 1);
+            QVERIFY(failBtn->text().contains(QStringLiteral("(1)")));
+        }
+
+        // 4. Multi-statement batch -> summary card not counted in success/failed
+        {
+            msgs->clear();
+            const QString s1 = QStringLiteral("SELECT 1;");
+            const QString s2 = QStringLiteral("SELECT * FROM bad;");
+            const QString full = s1 + QLatin1Char('\n') + s2;
+            const auto src = makeSource(full);
+            quesail::QueryOutcome out;
+            out.statementTrace = {
+                {0, 0, int(s1.size()), s1},
+                {1, int(s1.size()) + 1, int(full.size()), s2},
+            };
+            quesail::QueryResult r1;
+            r1.columns = {QStringLiteral("x")};
+            r1.rows = {{1}};
+            r1.elapsedMs = 2;
+            quesail::QueryResult r2;
+            r2.elapsedMs = 4;
+            r2.error = QStringLiteral("no such table: bad");
+            out.results = {r1, r2};
+            out.result = r2;
+            out.failedStatement = 1;
+            out.executedStatements = 2;
+            pane.applyOutcome(out, QueryPane::resultSummary(out.result), &p, src);
+            QVERIFY(msgs->totalMessageCount() >= 3);
+            QVERIFY(okBtn->text().contains(QStringLiteral("(1)")));
+            QVERIFY(failBtn->text().contains(QStringLiteral("(1)")));
+            okBtn->click();
+            QCOMPARE(msgs->visibleMessageCount(), 1);
+            failBtn->click();
+            QCOMPARE(msgs->visibleMessageCount(), 1);
+            allBtn->click();
+        }
+    }
+
+    void resultExportDialogUpdatesOptionsAndPreservesColumnComments() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        quesail::QueryResult res;
+        res.columns = {QStringLiteral("id"), QStringLiteral("name")};
+        res.rows = {{1, QStringLiteral("Alice")}, {2, QStringLiteral("Bob")}};
+
+        quesail::ui::ExportContext ctx;
+        ctx.connection = QStringLiteral("conn");
+        ctx.database = QStringLiteral("shop");
+        ctx.columnComments = {QStringLiteral("编号"), QStringLiteral("姓名")};
+
+        quesail::ExportOptions opts;
+        opts.xlsxHeaderMode = quesail::XlsxHeaderMode::TwoRowNameAndComment;
+        opts.columnComments = ctx.columnComments;
+        const QString filters = QStringLiteral(
+            "CSV (*.csv);;JSON (*.json);;SQL INSERT (*.sql);;Excel (*.xlsx)");
+
+        QWidget host;
+        quesail::ui::setExportDirectory(host, dir.path());
+        quesail::ui::ResultExportDialog dlg(
+            res, ctx, QStringLiteral("查询结果"), quesail::DatabaseKind::MySQL,
+            QStringLiteral("orders"), QStringLiteral("shop"), filters,
+            QStringLiteral("CSV (*.csv)"), opts, &host);
+
+        auto* fmtBox = dlg.findChild<QComboBox*>(QStringLiteral("resultExportFormat"));
+        auto* pathInput = dlg.findChild<QLineEdit*>(QStringLiteral("resultExportPath"));
+        auto* xlsxGroup = dlg.findChild<QWidget*>(QStringLiteral("resultExportXlsxGroup"));
+        auto* csvGroup = dlg.findChild<QWidget*>(QStringLiteral("resultExportCsvGroup"));
+        auto* sqlGroup = dlg.findChild<QWidget*>(QStringLiteral("resultExportSqlGroup"));
+        auto* xlsxHeader = dlg.findChild<QComboBox*>(QStringLiteral("resultExportXlsxHeader"));
+        auto* sheetInput = dlg.findChild<QLineEdit*>(QStringLiteral("resultExportSheetName"));
+        auto* csvNull = dlg.findChild<QLineEdit*>(QStringLiteral("resultExportCsvNull"));
+        auto* sqlTable = dlg.findChild<QLineEdit*>(QStringLiteral("resultExportSqlTable"));
+        auto* minQuote = dlg.findChild<QWidget*>(QStringLiteral("resultExportMinimalQuoting"));
+        QVERIFY(fmtBox && pathInput && xlsxGroup && csvGroup && sqlGroup &&
+                xlsxHeader && sheetInput && csvNull && sqlTable && minQuote);
+
+        QVERIFY(pathInput->text().startsWith(dir.path()));
+        QVERIFY(pathInput->text().endsWith(QStringLiteral(".csv")));
+        QVERIFY(!csvGroup->isHidden() && xlsxGroup->isHidden() && sqlGroup->isHidden());
+
+        // Switch to SQL
+        fmtBox->setCurrentIndex(fmtBox->findData(QStringLiteral("SQL INSERT (*.sql)")));
+        QVERIFY(pathInput->text().endsWith(QStringLiteral(".sql")));
+        QVERIFY(!sqlGroup->isHidden() && xlsxGroup->isHidden() && csvGroup->isHidden());
+
+        // Switch to Excel and verify TwoRowNameAndComment export preserves comments
+        fmtBox->setCurrentIndex(fmtBox->findData(QStringLiteral("Excel (*.xlsx)")));
+        QVERIFY(pathInput->text().endsWith(QStringLiteral(".xlsx")));
+        QVERIFY(!xlsxGroup->isHidden() && csvGroup->isHidden() && sqlGroup->isHidden());
+        QCOMPARE(xlsxHeader->currentData().toInt(), int(quesail::XlsxHeaderMode::TwoRowNameAndComment));
+        QCOMPARE(sheetInput->text(), QStringLiteral("orders"));
+
+        QMetaObject::invokeMethod(&dlg, "accept", Qt::DirectConnection);
+        const auto req = dlg.request();
+        QCOMPARE(req.format, quesail::ResultExportFormat::Xlsx);
+        QCOMPARE(req.options.columnComments, ctx.columnComments);
+
+        const auto taskRes = quesail::exportResultFile(
+            req.path, res, req.format, quesail::DatabaseKind::MySQL,
+            req.tableName, {quesail::cancellation(), {}}, QStringLiteral("shop"), false, {}, req.options);
+        QVERIFY2(taskRes.error.isEmpty(), qPrintable(taskRes.error));
+
+        const auto preview = quesail::readXlsxPreview(req.path, 0);
+        QCOMPARE(preview.columns, res.columns);
+        QCOMPARE(preview.rows.size(), 3);
+        QCOMPARE(preview.rows[0][0].toString(), QStringLiteral("编号"));
+        QCOMPARE(preview.rows[0][1].toString(), QStringLiteral("姓名"));
+        QCOMPARE(preview.rows[1][1].toString(), QStringLiteral("Alice"));
+        QCOMPARE(preview.rows[2][1].toString(), QStringLiteral("Bob"));
+
+        QFile f(req.path);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QVERIFY(f.readAll().contains("xl/sharedStrings.xml"));
+    }
+
+    void indexMultiSelectMenusAndObjectsPaneExtendedSelection() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = quesail::test::sqliteFixture(dir.path());
+        quesail::ConnectionProfile profile;
+        profile.id = QStringLiteral("sqlite-idx-ui");
+        profile.name = QStringLiteral("SQLite Idx UI");
+        profile.driver = quesail::DatabaseKind::SQLite;
+        profile.database = dbPath;
+        {
+            auto db = quesail::connectDatabase(profile);
+            const auto cancel = quesail::cancellation();
+            QVERIFY(db->execute(QStringLiteral("CREATE TABLE items (id INTEGER PRIMARY KEY, a TEXT, b TEXT)"), {}, cancel).error.isEmpty());
+            QVERIFY(db->execute(QStringLiteral("CREATE INDEX idx_a ON items (a)"), {}, cancel).error.isEmpty());
+            QVERIFY(db->execute(QStringLiteral("CREATE INDEX idx_b ON items (b)"), {}, cancel).error.isEmpty());
+        }
+        quesail::ProfileStore(quesail::localStorePath(dir.path())).save({profile});
+
+        MainWindow window(dir.path());
+        window.resize(1100, 760);
+        window.show();
+        auto* tree = window.findChild<QTreeWidget*>(QStringLiteral("connectionTree"));
+        auto* navigation = window.findChild<NavigationPane*>();
+        auto* tabs = window.findChild<QTabWidget*>(QStringLiteral("queryTabs"));
+        QVERIFY(tree && navigation && tabs);
+        auto* connItem = navigation->connectionItem(profile.id);
+        QVERIFY(connItem);
+        connItem->setExpanded(true);
+        QTRY_COMPARE(connItem->childCount(), 1);
+        connItem->child(0)->setExpanded(true);
+        auto* tablesFolder = navigation->findCatalogItem(profile.id, [](const quesail::CatalogNode& n) { return n.kind == QStringLiteral("tables"); });
+        QTRY_VERIFY((tablesFolder = navigation->findCatalogItem(profile.id, [](const quesail::CatalogNode& n) { return n.kind == QStringLiteral("tables"); })) != nullptr);
+        tablesFolder->setExpanded(true);
+        QTreeWidgetItem* tableItem = nullptr;
+        QTRY_VERIFY((tableItem = navigation->findCatalogItem(profile.id, [](const quesail::CatalogNode& n) { return n.kind == QStringLiteral("table") && n.object == QStringLiteral("items"); })) != nullptr);
+        tableItem->setExpanded(true);
+        QTreeWidgetItem* indexesFolder = nullptr;
+        QTRY_VERIFY((indexesFolder = navigation->findCatalogItem(profile.id, [](const quesail::CatalogNode& n) { return n.kind == QStringLiteral("indexes") && n.object == QStringLiteral("items"); })) != nullptr);
+        indexesFolder->setExpanded(true);
+        QTreeWidgetItem* idxA = nullptr;
+        QTreeWidgetItem* idxB = nullptr;
+        QTRY_VERIFY((idxA = navigation->findCatalogItem(profile.id, [](const quesail::CatalogNode& n) { return n.kind == QStringLiteral("index") && n.name == QStringLiteral("idx_a"); })) != nullptr &&
+                    (idxB = navigation->findCatalogItem(profile.id, [](const quesail::CatalogNode& n) { return n.kind == QStringLiteral("index") && n.name == QStringLiteral("idx_b"); })) != nullptr);
+
+        // 1. Single index contextGenerateSql has CREATE, ALTER, DROP
+        tree->setCurrentItem(idxA);
+        QStringList singleActions;
+        QTimer::singleShot(30, &window, [&] {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            if (!menu) return;
+            if (auto* gen = menu->findChild<QMenu*>(QStringLiteral("contextGenerateSql"))) {
+                for (auto* a : gen->actions())
+                    if (!a->isSeparator()) singleActions << a->text();
+            }
+            menu->close();
+        });
+        tree->scrollToItem(idxA);
+        QMetaObject::invokeMethod(tree, "customContextMenuRequested", Qt::DirectConnection,
+                                  Q_ARG(QPoint, tree->visualItemRect(idxA).center()));
+        QCOMPARE(singleActions, QStringList({QStringLiteral("CREATE"), QStringLiteral("ALTER"), QStringLiteral("DROP")}));
+
+        // 2. Folder contextFolderGenerateBatchSql has CREATE, ALTER, DROP
+        tree->setCurrentItem(indexesFolder);
+        QStringList folderActions;
+        QTimer::singleShot(30, &window, [&] {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            if (!menu) return;
+            if (auto* gen = menu->findChild<QMenu*>(QStringLiteral("contextFolderGenerateBatchSql"))) {
+                for (auto* a : gen->actions())
+                    if (!a->isSeparator()) folderActions << a->text();
+            }
+            menu->close();
+        });
+        tree->scrollToItem(indexesFolder);
+        QMetaObject::invokeMethod(tree, "customContextMenuRequested", Qt::DirectConnection,
+                                  Q_ARG(QPoint, tree->visualItemRect(indexesFolder).center()));
+        QCOMPARE(folderActions, QStringList({QStringLiteral("CREATE"), QStringLiteral("ALTER"), QStringLiteral("DROP")}));
+
+        // 3. Multi-select idx_a + idx_b shows batch generate, export, drop; triggering DROP generates SQL draft
+        tree->scrollToItem(idxA);
+        QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, tree->visualItemRect(idxA).center());
+        tree->scrollToItem(idxB);
+        QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::ControlModifier, tree->visualItemRect(idxB).center());
+        QCOMPARE(tree->selectedItems().size(), 2);
+
+        QStringList batchActions;
+        bool hasExport = false;
+        bool hasDrop = false;
+        QTimer::singleShot(30, &window, [&] {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            if (!menu) return;
+            hasExport = menu->findChild<QMenu*>(QStringLiteral("contextExportBatchSql")) != nullptr;
+            hasDrop = menu->findChild<QAction*>(QStringLiteral("contextBatchDrop")) != nullptr;
+            if (auto* gen = menu->findChild<QMenu*>(QStringLiteral("contextGenerateBatchSql"))) {
+                for (auto* a : gen->actions()) {
+                    if (!a->isSeparator()) batchActions << a->text();
+                    if (a->text() == QStringLiteral("DROP")) a->trigger();
+                }
+            }
+            menu->close();
+        });
+        QMetaObject::invokeMethod(tree, "customContextMenuRequested", Qt::DirectConnection,
+                                  Q_ARG(QPoint, tree->visualItemRect(idxB).center()));
+        QCOMPARE(batchActions, QStringList({QStringLiteral("CREATE"), QStringLiteral("ALTER"), QStringLiteral("DROP")}));
+        QVERIFY(hasExport);
+        QVERIFY(hasDrop);
+        QTRY_VERIFY(qobject_cast<QueryPane*>(tabs->currentWidget()) &&
+                    qobject_cast<QueryPane*>(tabs->currentWidget())->editor->toPlainText().contains(QStringLiteral("DROP INDEX")) &&
+                    qobject_cast<QueryPane*>(tabs->currentWidget())->editor->toPlainText().contains(QStringLiteral("idx_b")));
+
+        // 4. ObjectsPane ExtendedSelection emits batchContextRequested for 2 selected rows
+        ObjectsPane pane;
+        pane.resize(900, 500);
+        quesail::CatalogNode folder;
+        folder.kind = QStringLiteral("tables");
+        folder.database = QStringLiteral("main");
+        pane.setContext(profile, folder);
+        quesail::CatalogNode t1, t2;
+        t1.kind = t2.kind = QStringLiteral("table");
+        t1.database = t2.database = QStringLiteral("main");
+        t1.object = t1.name = QStringLiteral("t1");
+        t2.object = t2.name = QStringLiteral("t2");
+        pane.setNodes({t1, t2}, true, false);
+        auto* list = pane.findChild<QTableView*>(QStringLiteral("objectList"));
+        QVERIFY(list);
+        QCOMPARE(list->selectionMode(), QAbstractItemView::ExtendedSelection);
+        pane.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&pane));
+        list->selectAll();
+        QCOMPARE(pane.selectedNodes().size(), 2);
+        QSignalSpy batchSpy(&pane, &ObjectsPane::batchContextRequested);
+        QMetaObject::invokeMethod(list, "customContextMenuRequested", Qt::DirectConnection,
+                                  Q_ARG(QPoint, list->visualRect(list->model()->index(0, 0)).center()));
+        QCOMPARE(batchSpy.count(), 1);
+        QCOMPARE(batchSpy.first().first().value<QVector<quesail::CatalogNode>>().size(), 2);
     }
 };
 

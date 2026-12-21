@@ -3,6 +3,7 @@
 #include "../../src/core/jdbc_catalog.hpp"
 #include "server_accounts_pane.hpp"
 #include "components.hpp"
+#include "search_highlights.hpp"
 #include <QApplication>
 #include <QClipboard>
 #include <QCoreApplication>
@@ -206,6 +207,7 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     view_=new QTreeView;
     view_->setObjectName("serverAccountsList");
     view_->setModel(model_);
+    bindViewSearchHighlight(view_, filter_);
     view_->setRootIsDecorated(false);
     view_->setUniformRowHeights(true);
     view_->setAlternatingRowColors(true);

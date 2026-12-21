@@ -1,21 +1,30 @@
 #include "application_help.hpp"
 #include "application_settings.hpp"
 #include "chrome_buttons.hpp"
+#include "data_pane.hpp"
 #include "data_transfer_pane.hpp"
 #include "editor.hpp"
 #include "editor_diagnostics.hpp"
 #include "editor_hover_preview.hpp"
+#include "json_code_view.hpp"
 #include "main_window.hpp"
 #include "mysql_event_dialog.hpp"
+#include "object_dialogs.hpp"
 #include "olap_table_design_pane.hpp"
 #include "query_messages.hpp"
 #include "query_pane.hpp"
+#include "result_grid.hpp"
+#include "result_model.hpp"
+#include "search_highlights.hpp"
+#include "source_pane.hpp"
 #include "sqlite_fixture.hpp"
 #include "sql_outline.hpp"
 #include "sql_problems_pane.hpp"
+#include "structured_code_view.hpp"
 #include "table_ddl_pane.hpp"
 #include "theme_style.hpp"
 #include "quesail/ui_theme.hpp"
+#include "quesail/catalog.hpp"
 #include "quesail/database.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/local_store.hpp"
@@ -42,6 +51,7 @@
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QScrollBar>
+#include <QStandardItemModel>
 #include <QStatusBar>
 #include <QTabBar>
 #include <QTabWidget>
@@ -89,6 +99,11 @@ private slots:
     void queryContinueOnErrorPreferencePerPaneAndExecution();
     void inlineFindBarMessagesFiltersAndCenteredLocate();
     void mysqlEventEditorLayoutMetadataAndTemplate();
+    void universalSearchHighlightsAcrossViewsAndEditors();
+    void objectDetailsDialogAutoFitsPropertyColumns();
+    void sqlCodeScreenshotIncludesBottomLeftGithubMark();
+    void routineCatalogOmitsLocalVariableNoteNode();
+    void sourcePaneModifiedLineHighlightsDisabledByDefault();
 };
 
 void TableDdlPaneTest::nativeAndSynthesizedDdlStates() {
@@ -1159,6 +1174,15 @@ void TableDdlPaneTest::inlineFindBarMessagesFiltersAndCenteredLocate() {
         auto *selBtn = bar->findChild<QToolButton *>(QStringLiteral("sqlFindInSelection"));
         auto *status = bar->findChild<QLabel *>(QStringLiteral("sqlFindStatus"));
         QVERIFY(findInput && replaceInput && regexBtn && selBtn && status);
+        for (const QString &name : {
+                 QStringLiteral("sqlFindCase"), QStringLiteral("sqlFindWord"),
+                 QStringLiteral("sqlFindRegex"), QStringLiteral("sqlFindInSelection"),
+                 QStringLiteral("sqlFindToggleReplace"), QStringLiteral("sqlFindPrevious"),
+                 QStringLiteral("sqlFindNext"), QStringLiteral("sqlFindClose")}) {
+            auto *btn = bar->findChild<QToolButton *>(name);
+            QVERIFY2(btn && !btn->icon().isNull(), qPrintable(name));
+            QCOMPARE(btn->toolButtonStyle(), Qt::ToolButtonIconOnly);
+        }
 
         findInput->setText(QStringLiteral("alpha_([0-9]+)"));
         regexBtn->setChecked(true);
@@ -1640,6 +1664,324 @@ void TableDdlPaneTest::mysqlEventEditorLayoutMetadataAndTemplate() {
     QApplication::processEvents();
     QCOMPARE(tabs->currentIndex(), 0);
     QCOMPARE(metaEditor.editor->toPlainText(), QStringLiteral("BEGIN\n    \nEND;"));
+}
+
+void TableDdlPaneTest::universalSearchHighlightsAcrossViewsAndEditors() {
+    using namespace quesail::ui;
+
+    // 1. Range matching helpers (literal, case-insensitive, wildcard, negation, subsequence).
+    {
+        const auto lit = findSearchHighlightRanges(QStringLiteral("order_id, ORDER_NAME"), QStringLiteral("order"));
+        QCOMPARE(lit.size(), 2);
+        QCOMPARE(lit[0], qMakePair(0, 5));
+        QCOMPARE(lit[1], qMakePair(10, 5));
+
+        const auto wild = findSearchHighlightRanges(QStringLiteral("user_orders_archive"), QStringLiteral("user*arch !tmp"), Qt::CaseInsensitive, true);
+        QCOMPARE(wild.size(), 2);
+        QCOMPARE(wild[0], qMakePair(0, 4));
+        QCOMPARE(wild[1], qMakePair(12, 4));
+
+        const auto sub = findSubsequenceHighlightRanges(QStringLiteral("customer_orders"), QStringLiteral("cmr"));
+        QVERIFY(!sub.isEmpty());
+        QCOMPARE(sub.first().first, 0);
+    }
+
+    // 2. SearchHighlightDelegate + bindViewSearchHighlight on QTableView/ObjectGrid paints without error.
+    {
+        QWidget host;
+        auto *layout = new QVBoxLayout(&host);
+        auto *input = new QLineEdit(&host);
+        auto *table = new ObjectGrid(&host);
+        auto *model = new QStandardItemModel(2, 2, table);
+        model->setItem(0, 0, new QStandardItem(QStringLiteral("alpha_orders")));
+        model->setItem(0, 1, new QStandardItem(QStringLiteral("beta_users")));
+        model->setItem(1, 0, new QStandardItem(QStringLiteral("gamma_items")));
+        model->setItem(1, 1, new QStandardItem(QStringLiteral("delta_orders")));
+        table->setModel(model);
+        layout->addWidget(input);
+        layout->addWidget(table);
+        bindViewSearchHighlight(table, input);
+        host.resize(480, 260);
+        host.show();
+        QApplication::processEvents();
+        const QImage before = table->viewport()->grab().toImage();
+        input->setText(QStringLiteral("orders"));
+        QApplication::processEvents();
+        QCOMPARE(table->property("quesailSearchHighlightQuery").toString(), QStringLiteral("orders"));
+        const QImage after = table->viewport()->grab().toImage();
+        QVERIFY(before != after);
+    }
+
+    // 3. ResultModel and DataGridModel expose searchHighlightQuery/Case/Focused roles.
+    {
+        quesail::QueryResult res;
+        res.columns = {QStringLiteral("name"), QStringLiteral("note")};
+        res.rows = {{QStringLiteral("hello_world"), QStringLiteral("other")},
+                    {QStringLiteral("foo"), QStringLiteral("hello_again")}};
+        ResultModel rmodel;
+        rmodel.setResult(res);
+        rmodel.setSearchHighlight(QStringLiteral("hello"), false);
+        QCOMPARE(rmodel.data(rmodel.index(0, 0), searchHighlightQueryRole).toString(), QStringLiteral("hello"));
+        QCOMPARE(rmodel.data(rmodel.index(0, 0), searchHighlightCaseRole).toBool(), false);
+        QCOMPARE(rmodel.data(rmodel.index(0, 0), searchHighlightFocusedRole).toBool(), true);
+        QCOMPARE(rmodel.data(rmodel.index(1, 1), searchHighlightFocusedRole).toBool(), false);
+
+        quesail::DataPageResult page;
+        quesail::TableColumn col;
+        col.name = QStringLiteral("name");
+        col.type = QStringLiteral("TEXT");
+        page.schema.columns = {col};
+        page.result.columns = {col.name};
+        page.result.rows = {{QStringLiteral("hello_data")}};
+        DataGridModel dmodel;
+        dmodel.setPage(page);
+        dmodel.setSearchHighlight(QStringLiteral("hello"), true);
+        QCOMPARE(dmodel.data(dmodel.index(0, 0), searchHighlightQueryRole).toString(), QStringLiteral("hello"));
+        QCOMPARE(dmodel.data(dmodel.index(0, 0), searchHighlightCaseRole).toBool(), true);
+        QCOMPARE(dmodel.data(dmodel.index(0, 0), searchHighlightFocusedRole).toBool(), true);
+    }
+
+    // 4. JsonViewerWidget and StructuredCodeViewerWidget highlight all matches and clear on close.
+    {
+        JsonViewerWidget jv;
+        jv.setPlainText(QStringLiteral("{\"alpha\": 1, \"beta\": \"alpha_val\"}"));
+        jv.resize(500, 240);
+        jv.show();
+        jv.openFindBar();
+        auto *jInput = jv.findChild<QLineEdit *>(QStringLiteral("jsonViewerFindInput"));
+        auto *jClose = jv.findChild<QToolButton *>(QStringLiteral("jsonViewerFindClose"));
+        QVERIFY(jInput && jClose);
+        const int jBase = int(jv.editor()->extraSelections().size());
+        jInput->setText(QStringLiteral("alpha"));
+        QApplication::processEvents();
+        QVERIFY(jv.editor()->extraSelections().size() >= jBase + 2);
+        jClose->click();
+        QApplication::processEvents();
+        QCOMPARE(jv.editor()->extraSelections().size(), jBase);
+
+        StructuredCodeViewerWidget sv;
+        sv.setFormat(StructuredCodeFormat::Yaml);
+        sv.setPlainText(QStringLiteral("name: sample\nchild: sample_two\n"));
+        sv.resize(500, 240);
+        sv.show();
+        sv.openFindBar();
+        auto *sInput = sv.findChild<QLineEdit *>(QStringLiteral("structuredViewerFindInput"));
+        auto *sClose = sv.findChild<QToolButton *>(QStringLiteral("structuredViewerFindClose"));
+        QVERIFY(sInput && sClose);
+        sInput->setText(QStringLiteral("sample"));
+        QApplication::processEvents();
+        QVERIFY(sv.editor()->extraSelections().size() >= 2);
+        sClose->click();
+        QApplication::processEvents();
+        QVERIFY(sv.editor()->extraSelections().isEmpty());
+    }
+
+    // 5. Global auto-search highlight binds a standalone search QLineEdit to its sibling QTableView.
+    {
+        installGlobalSearchHighlight(qApp);
+        QWidget box;
+        auto *lay = new QVBoxLayout(&box);
+        auto *search = new QLineEdit(&box);
+        search->setPlaceholderText(QStringLiteral("搜索用户"));
+        auto *tv = new QTableView(&box);
+        auto *m = new QStandardItemModel(1, 1, tv);
+        m->setItem(0, 0, new QStandardItem(QStringLiteral("alice_admin")));
+        tv->setModel(m);
+        lay->addWidget(search);
+        lay->addWidget(tv);
+        box.show();
+        QApplication::processEvents();
+        search->setText(QStringLiteral("alice"));
+        QApplication::processEvents();
+        QCOMPARE(tv->property("quesailSearchHighlightQuery").toString(), QStringLiteral("alice"));
+    }
+}
+
+void TableDdlPaneTest::objectDetailsDialogAutoFitsPropertyColumns() {
+    quesail::ConnectionProfile profile;
+    profile.id = QStringLiteral("mysql-props-autofit");
+    profile.name = QStringLiteral("local-mysql");
+    profile.driver = quesail::DatabaseKind::MySQL;
+    profile.database = QStringLiteral("mysql");
+
+    // 1. Object properties (tabbed view)
+    {
+        quesail::CatalogNode node;
+        node.kind = QStringLiteral("tablespace");
+        node.name = node.object = QStringLiteral("mysql");
+        auto *dialog = new quesail::ui::ObjectDetailsDialog(profile, node, nullptr);
+        dialog->show();
+        QApplication::processEvents();
+
+        auto *grid = dialog->findChild<QTableView *>(QStringLiteral("objectPropertiesGrid"));
+        QVERIFY(grid);
+        QCOMPARE(grid->horizontalHeader()->sectionResizeMode(0), QHeaderView::Interactive);
+        QVERIFY(grid->horizontalHeader()->stretchLastSection());
+        const int initialWidth = grid->columnWidth(0);
+
+        quesail::CatalogObjectDetails details;
+        details.properties = {
+            {QStringLiteral("名称"), QStringLiteral("mysql")},
+            {QStringLiteral("自动扩展步长与存储引擎参数"), QStringLiteral("服务器默认")},
+        };
+        dialog->showDetails(details);
+        QApplication::processEvents();
+        const int fittedWidth = grid->columnWidth(0);
+        QVERIFY2(fittedWidth > initialWidth,
+                 qPrintable(QStringLiteral("Expected col 0 width to grow from %1, got %2")
+                                .arg(initialWidth).arg(fittedWidth)));
+        QVERIFY(fittedWidth <= quesail::ui::kDefaultMaxGridColumnWidth);
+
+        details.properties = {
+            {QStringLiteral("这是一个超级超级超级超级超级超级超级超级长的属性名称用于验证最大宽度限制"), QStringLiteral("v")},
+        };
+        dialog->showDetails(details);
+        QApplication::processEvents();
+        QCOMPARE(grid->columnWidth(0), quesail::ui::kDefaultMaxGridColumnWidth);
+        dialog->close();
+        QApplication::processEvents();
+    }
+
+    // 2. Namespace properties (database/schema view)
+    {
+        quesail::CatalogNode dbNode;
+        dbNode.kind = QStringLiteral("database");
+        dbNode.name = dbNode.database = QStringLiteral("workbench_dev");
+        auto *dialog = new quesail::ui::ObjectDetailsDialog(profile, dbNode, nullptr);
+        dialog->show();
+        QApplication::processEvents();
+
+        auto *grid = dialog->findChild<QTableView *>(QStringLiteral("objectPropertiesGrid"));
+        QVERIFY(grid);
+        QCOMPARE(grid->horizontalHeader()->sectionResizeMode(0), QHeaderView::Interactive);
+        QVERIFY(grid->horizontalHeader()->stretchLastSection());
+        const int initialWidth = grid->columnWidth(0);
+
+        quesail::CatalogObjectDetails details;
+        details.properties = {
+            {QStringLiteral("DEFAULT_CHARACTER_SET_NAME"), QStringLiteral("utf8mb4")},
+            {QStringLiteral("DEFAULT_COLLATION_NAME_WITH_LONG_DESC"), QStringLiteral("utf8mb4_unicode_ci")},
+        };
+        dialog->showDetails(details);
+        QApplication::processEvents();
+        QVERIFY(grid->columnWidth(0) > initialWidth);
+        QVERIFY(grid->columnWidth(0) <= quesail::ui::kDefaultMaxGridColumnWidth);
+        dialog->close();
+        QApplication::processEvents();
+    }
+}
+
+void TableDdlPaneTest::sqlCodeScreenshotIncludesBottomLeftGithubMark() {
+    QVERIFY(!QImage(QStringLiteral(":/action-icons/github.png")).isNull());
+
+    constexpr int margin = 18;
+    constexpr int padX = 22;
+    for (const bool darkTheme : {false, true}) {
+        const QImage img = renderSqlCodeScreenshot(
+            QStringLiteral("SELECT id, name\nFROM orders;"),
+            quesail::DatabaseKind::MySQL, darkTheme);
+        QVERIFY(!img.isNull());
+        const qreal dpr = img.devicePixelRatio();
+        QVERIFY(qFuzzyCompare(dpr, 2.0));
+
+        const int imgW = qRound(img.deviceIndependentSize().width());
+        const int imgH = qRound(img.deviceIndependentSize().height());
+        const QRgb bg = img.pixel(qRound((imgW - margin - 30) * dpr),
+                                  qRound((imgH - margin - 15) * dpr));
+        auto countDiffPixels = [&](int x0, int x1, int y0, int y1) {
+            int count = 0;
+            const int px0 = qMax(0, qRound(x0 * dpr));
+            const int px1 = qMin(img.width(), qRound(x1 * dpr));
+            const int py0 = qMax(0, qRound(y0 * dpr));
+            const int py1 = qMin(img.height(), qRound(y1 * dpr));
+            for (int py = py0; py < py1; ++py) {
+                for (int px = px0; px < px1; ++px) {
+                    if (img.pixel(px, py) != bg)
+                        ++count;
+                }
+            }
+            return count;
+        };
+
+        const int y0 = imgH - margin - 25;
+        const int y1 = imgH - margin - 5;
+        const int markPixels = countDiffPixels(margin + padX, margin + padX + 150, y0, y1);
+        const int tailPixels = countDiffPixels(margin + padX + 70, margin + padX + 150, y0, y1);
+        const int rightPixels = countDiffPixels(imgW - margin - 80, imgW - margin - 24, y0, y1);
+        QVERIFY2(markPixels > 80,
+                 qPrintable(QStringLiteral("Expected >80 mark pixels (dark=%1), got %2").arg(darkTheme).arg(markPixels)));
+        QVERIFY2(tailPixels > 20,
+                 qPrintable(QStringLiteral("Expected >20 trailing icon pixels (dark=%1), got %2").arg(darkTheme).arg(tailPixels)));
+        QCOMPARE(rightPixels, 0);
+    }
+}
+
+void TableDdlPaneTest::routineCatalogOmitsLocalVariableNoteNode() {
+    QTemporaryDir dir;
+    auto token = quesail::cancellation();
+    quesail::ConnectionProfile sqliteProfile;
+    sqliteProfile.driver = quesail::DatabaseKind::SQLite;
+    sqliteProfile.database = quesail::test::sqliteFixture(dir.path());
+    auto db = quesail::connectDatabase(sqliteProfile);
+    QVERIFY(db);
+
+    quesail::CatalogNode node;
+    node.database = QStringLiteral("app");
+    node.schema = QStringLiteral("app");
+    node.name = node.object = QStringLiteral("sp_demo");
+
+    for (const auto driver : {quesail::DatabaseKind::MySQL,
+                              quesail::DatabaseKind::PostgreSQL,
+                              quesail::DatabaseKind::Dameng}) {
+        quesail::ConnectionProfile profile;
+        profile.driver = driver;
+        for (const QString kind : {QStringLiteral("procedure"), QStringLiteral("function")}) {
+            node.kind = kind;
+            const auto res = quesail::loadCatalog(*db, profile, node, token);
+            QVERIFY2(res.error.isEmpty(), qPrintable(res.error));
+            QCOMPARE(res.nodes.size(), 1);
+            QCOMPARE(res.nodes.front().kind, QStringLiteral("parameters"));
+            for (const auto &child : res.nodes)
+                QVERIFY(child.kind != QLatin1String("note"));
+        }
+    }
+}
+
+void TableDdlPaneTest::sourcePaneModifiedLineHighlightsDisabledByDefault() {
+    quesail::ConnectionProfile profile;
+    profile.driver = quesail::DatabaseKind::MySQL;
+    quesail::CatalogNode node;
+    node.kind = QStringLiteral("view");
+    node.database = QStringLiteral("app");
+    node.name = node.object = QStringLiteral("v_demo");
+
+    SourcePane pane(profile, node, true);
+    quesail::SourceDefinition def;
+    def.exists = true;
+    def.node = node;
+    def.sql = QStringLiteral("CREATE VIEW v_demo AS SELECT 1;");
+    pane.acceptDefinition(def);
+    QVERIFY(!pane.showModifiedLineHighlights());
+
+    auto fullWidthCount = [&pane] {
+        int count = 0;
+        for (const auto &sel : pane.editor->extraSelections())
+            if (sel.format.boolProperty(QTextFormat::FullWidthSelection)) ++count;
+        return count;
+    };
+
+    pane.editor->setPlainText(QStringLiteral("CREATE VIEW v_demo AS\nSELECT 1\nFROM dual;"));
+    QTest::qWait(250);
+    QApplication::processEvents();
+    QVERIFY(fullWidthCount() <= 1);
+
+    pane.setShowModifiedLineHighlights(true);
+    QApplication::processEvents();
+    QVERIFY(fullWidthCount() > 1);
+
+    pane.setShowModifiedLineHighlights(false);
+    QApplication::processEvents();
+    QVERIFY(fullWidthCount() <= 1);
 }
 
 QTEST_MAIN(TableDdlPaneTest)

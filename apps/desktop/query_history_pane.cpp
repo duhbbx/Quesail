@@ -3,6 +3,7 @@
 #include "quesail/i18n.hpp"
 
 #include "components.hpp"
+#include "search_highlights.hpp"
 #include "message_dialog.hpp"
 #include "quesail/database_types.hpp"
 
@@ -333,6 +334,7 @@ QueryHistoryPane::QueryHistoryPane(const QString &dataDirectory,
     tableView_ = new QTableView(splitter_);
     tableView_->setObjectName(QStringLiteral("historyTableView"));
     tableView_->setModel(model_);
+    quesail::ui::bindViewSearchHighlight(tableView_, searchInput_);
     tableView_->setSelectionBehavior(QAbstractItemView::SelectRows);
     tableView_->setSelectionMode(QAbstractItemView::SingleSelection);
     tableView_->setAlternatingRowColors(true);

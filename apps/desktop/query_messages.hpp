@@ -48,7 +48,7 @@ public:
     void appendPlainText(const QString &text);
     void appendSql(const QString &heading, const QString &displaySql,
                    const QueryMessageSource & = {}, int begin = 0, int end = 0);
-    void appendOutcome(const QString &summary, bool failed);
+    void appendOutcome(const QString &summary, bool failed, bool summaryOnly = false);
     void recordStatementProgress(const quesail::StatementExecutionProgress &progress);
     void attachStatementTraces(const QVector<quesail::QueryStatementTrace> &traces,
                                const QueryMessageSource &source,
@@ -91,6 +91,7 @@ private:
         int begin = 0;
         int end = 0;
         int lineNumber = 0; // 1-based cached line number
+        bool isSummary = false;
 
         bool hasLink() const;
         QString displayMeta() const;

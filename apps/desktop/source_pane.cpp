@@ -238,7 +238,7 @@ SourcePane::SourcePane(const quesail::ConnectionProfile& p,const quesail::Catalo
     diffHighlightTimer_->setSingleShot(true);
     diffHighlightTimer_->setInterval(200);
     connect(diffHighlightTimer_, &QTimer::timeout, this, &SourcePane::refreshModifiedLineHighlights);
-    connect(save,&QToolButton::clicked,this,&SourcePane::saveRequested);connect(reload,&QToolButton::clicked,this,&SourcePane::reloadRequested);connect(stop,&QToolButton::clicked,this,&SourcePane::stopRequested);connect(run,&QToolButton::clicked,this,&SourcePane::callRequested);connect(saveLocal,&QToolButton::clicked,this,[this]{saveSourceToLocalFile();});connect(copy,&QToolButton::clicked,this,[this]{QApplication::clipboard()->setText(exportableSourceSql());});connect(editor,&QPlainTextEdit::textChanged,this,[this]{if(routineOutlineTimer_)routineOutlineTimer_->start();if(diffHighlightTimer_)diffHighlightTimer_->start();setBusy(serviceBusy_);emit draftChanged();});connect(name,&QLineEdit::textChanged,this,[this]{node.object=node.name=name->text().trimmed();if(!baseline.exists){try{auto text=quesail::rewriteSourceTarget(editor->toPlainText(),profile,node);QSignalBlocker blocker(editor);editor->setPlainText(text);refreshRoutineOutline();}catch(...){} }setBusy(serviceBusy_);emit draftChanged();});setBusy(false);
+    connect(save,&QToolButton::clicked,this,&SourcePane::saveRequested);connect(reload,&QToolButton::clicked,this,&SourcePane::reloadRequested);connect(stop,&QToolButton::clicked,this,&SourcePane::stopRequested);connect(run,&QToolButton::clicked,this,&SourcePane::callRequested);connect(saveLocal,&QToolButton::clicked,this,[this]{saveSourceToLocalFile();});connect(copy,&QToolButton::clicked,this,[this]{QApplication::clipboard()->setText(exportableSourceSql());});connect(editor,&QPlainTextEdit::textChanged,this,[this]{if(routineOutlineTimer_)routineOutlineTimer_->start();if(showModifiedLineHighlights_ && diffHighlightTimer_)diffHighlightTimer_->start();setBusy(serviceBusy_);emit draftChanged();});connect(name,&QLineEdit::textChanged,this,[this]{node.object=node.name=name->text().trimmed();if(!baseline.exists){try{auto text=quesail::rewriteSourceTarget(editor->toPlainText(),profile,node);QSignalBlocker blocker(editor);editor->setPlainText(text);refreshRoutineOutline();}catch(...){} }setBusy(serviceBusy_);emit draftChanged();});setBusy(false);
 }
 bool SourcePane::dirty() const {
     const auto sql = editor->toPlainText();
@@ -342,10 +342,19 @@ QVector<QPair<int, QColor>> SourcePane::computeModifiedLineHighlights(
     return marks;
 }
 
+void SourcePane::setShowModifiedLineHighlights(bool enabled) {
+    if (showModifiedLineHighlights_ == enabled)
+        return;
+    showModifiedLineHighlights_ = enabled;
+    if (!enabled && diffHighlightTimer_)
+        diffHighlightTimer_->stop();
+    refreshModifiedLineHighlights();
+}
+
 void SourcePane::refreshModifiedLineHighlights() {
     if (!editor)
         return;
-    if (!baseline.exists) {
+    if (!showModifiedLineHighlights_ || !baseline.exists) {
         editor->setDiffLineHighlights({});
         return;
     }

@@ -1240,6 +1240,7 @@
     "现有 DBGroup，例如 g1, g2": "기존 DBGroup (예: g1, g2)",
     "琥珀橙": "앰버 오렌지",
     "生成": "생성",
+    "生成 ALTER 语句": "ALTER 문 생성",
     "生成 CREATE 语句": "CREATE 문 생성",
     "生成 DROP 语句": "DROP 문 생성",
     "生成 SQL 失败": "SQL 생성 실패",

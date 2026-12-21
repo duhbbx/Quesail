@@ -64,11 +64,13 @@ public:
   void requestRefresh();
   void showDetails(const QString &request, const quesail::CatalogObjectDetails &);
   quesail::CatalogNode selectedNode() const;
+  QVector<quesail::CatalogNode> selectedNodes() const;
   QJsonObject sessionState() const override;
 signals:
   void connectionRequested(const QString &id);
   void scopeRequested(const quesail::CatalogNode &);
   void actionRequested(const QString &, const quesail::CatalogNode &);
   void contextRequested(const quesail::CatalogNode &, const QPoint &);
+  void batchContextRequested(const QVector<quesail::CatalogNode> &, const QPoint &);
   void detailsRequested(const quesail::CatalogNode &, const QString &request);
 };

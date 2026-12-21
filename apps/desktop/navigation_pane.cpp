@@ -398,7 +398,7 @@ QString catalogItemTooltip(const quesail::CatalogNode &node) {
 bool batchSelectable(const QModelIndex& index) {
     const auto kind = index.data(CatalogRole).value<quesail::CatalogNode>().kind;
     return kind == "table" || quesail::isSourceRelation(kind) || quesail::isRoutineObject(kind) ||
-           kind == "trigger" || quesail::isPackageObject(kind);
+           kind == "trigger" || quesail::isPackageObject(kind) || kind == "index" || kind == "foreignKey";
 }
 
 class NavigationTree final : public quesail::ui::ObjectTree {

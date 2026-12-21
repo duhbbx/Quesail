@@ -3,6 +3,7 @@
 #include "components.hpp"
 
 #include <QAbstractTableModel>
+#include <QApplication>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
@@ -77,6 +78,11 @@ BackgroundTasks* backgroundTasksFor(const QWidget* widget) {
     for (; widget; widget = widget->parentWidget())
         if (auto* manager = widget->findChild<BackgroundTasks*>("backgroundTasks", Qt::FindDirectChildrenOnly))
             return manager;
+    if (QApplication::instance()) {
+        for (QWidget* top : QApplication::topLevelWidgets())
+            if (auto* manager = top->findChild<BackgroundTasks*>("backgroundTasks", Qt::FindDirectChildrenOnly))
+                return manager;
+    }
     return nullptr;
 }
 

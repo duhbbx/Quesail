@@ -8,6 +8,7 @@ set(quesail_desktop_ui_sources
     apps/desktop/editor_perf_helpers.cpp
     apps/desktop/env_watermark_overlay.cpp
     apps/desktop/export_paths.cpp
+    apps/desktop/result_export_dialog.cpp
     apps/desktop/hex_viewer.cpp
     apps/desktop/hover_details.cpp
     apps/desktop/item_view_delegates.cpp
@@ -19,6 +20,7 @@ set(quesail_desktop_ui_sources
     apps/desktop/operation_monitor.cpp
     apps/desktop/plugin_manager_dialog.cpp
     apps/desktop/quick_action_icons.cpp
+    apps/desktop/search_highlights.cpp
     apps/desktop/select.cpp
     apps/desktop/structured_code_view.cpp
     apps/desktop/task_center.cpp

@@ -4,6 +4,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
 #include "quick_action_icons.hpp"
+#include "search_highlights.hpp"
 
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
@@ -850,35 +851,43 @@ void JsonCodeEdit::applyFolds() {
     viewport()->update();
 }
 
-void JsonCodeEdit::updateBracketMatchSelections() {
-    if (!jsonEnabled_) {
-        setExtraSelections({});
-        return;
-    }
-    const QString text = toPlainText();
-    if (text.size() > kMaxFoldScanBytes) {
-        setExtraSelections({});
-        return;
-    }
+int JsonCodeEdit::appendSearchHighlightSelections(QList<QTextEdit::ExtraSelection> &extras) const {
+    if (searchHighlightQuery_.isEmpty())
+        return 0;
+    return appendPlainTextSearchSelections(document(), searchHighlightQuery_, searchActivePos_, extras);
+}
 
-    const QPair<int, int> matched = findMatchingBracket(text, textCursor().position());
-    if (matched.first < 0 || matched.second < 0) {
-        setExtraSelections({});
-        return;
-    }
-
-    const auto spec = quesail::activeThemeSpec();
-    const QColor pairBg = tokenColor(spec.editor.pairBg, spec.colors.bgSelected);
+int JsonCodeEdit::setSearchHighlight(const QString &query, int activePos) {
+    searchHighlightQuery_ = query;
+    searchActivePos_ = activePos;
     QList<QTextEdit::ExtraSelection> extras;
-    for (int pos : {matched.first, matched.second}) {
-        QTextEdit::ExtraSelection sel;
-        sel.format.setBackground(pairBg);
-        QTextCursor c(document());
-        c.setPosition(pos);
-        c.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
-        sel.cursor = c;
-        extras.push_back(sel);
+    const int count = appendSearchHighlightSelections(extras);
+    updateBracketMatchSelections();
+    return count;
+}
+
+void JsonCodeEdit::updateBracketMatchSelections() {
+    QList<QTextEdit::ExtraSelection> extras;
+    if (jsonEnabled_) {
+        const QString text = toPlainText();
+        if (text.size() <= kMaxFoldScanBytes) {
+            const QPair<int, int> matched = findMatchingBracket(text, textCursor().position());
+            if (matched.first >= 0 && matched.second >= 0) {
+                const auto spec = quesail::activeThemeSpec();
+                const QColor pairBg = tokenColor(spec.editor.pairBg, spec.colors.bgSelected);
+                for (int pos : {matched.first, matched.second}) {
+                    QTextEdit::ExtraSelection sel;
+                    sel.format.setBackground(pairBg);
+                    QTextCursor c(document());
+                    c.setPosition(pos);
+                    c.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+                    sel.cursor = c;
+                    extras.push_back(sel);
+                }
+            }
+        }
     }
+    appendSearchHighlightSelections(extras);
     setExtraSelections(extras);
 }
 
@@ -1047,8 +1056,21 @@ JsonViewerWidget::JsonViewerWidget(QWidget *parent) : QWidget(parent) {
     });
     connect(findNextBtn_, &QToolButton::clicked, this, [this] { findMatch(false); });
     connect(findPrevBtn_, &QToolButton::clicked, this, [this] { findMatch(true); });
+    connect(findInput_, &QLineEdit::textChanged, this, [this](const QString &query) {
+        const int count = editor_->setSearchHighlight(query, -1);
+        if (query.isEmpty())
+            updateStatus(QString{});
+        else
+            updateStatus(count > 0 ? quesail::trText(QStringLiteral("%1 项")).arg(count)
+                                   : quesail::trText(QStringLiteral("未找到匹配项")),
+                         count == 0);
+    });
     connect(findInput_, &QLineEdit::returnPressed, this, [this] { findMatch(false); });
-    connect(findCloseBtn_, &QToolButton::clicked, findBar_, &QWidget::hide);
+    connect(findCloseBtn_, &QToolButton::clicked, this, [this] {
+        findBar_->hide();
+        editor_->setSearchHighlight({}, -1);
+        updateStatus(QString{});
+    });
 
     auto *findShortcut = new QShortcut(QKeySequence::Find, this);
     findShortcut->setContext(Qt::WidgetWithChildrenShortcut);
@@ -1058,6 +1080,7 @@ JsonViewerWidget::JsonViewerWidget(QWidget *parent) : QWidget(parent) {
 void JsonViewerWidget::setPlainText(const QString &text) {
     statusLabel_->clear();
     editor_->setPlainText(text);
+    editor_->setSearchHighlight(findBar_->isVisible() ? findInput_->text() : QString{}, -1);
 }
 
 QString JsonViewerWidget::toPlainText() const {
@@ -1092,6 +1115,8 @@ void JsonViewerWidget::openFindBar() {
     findBar_->show();
     findInput_->setFocus();
     findInput_->selectAll();
+    if (!findInput_->text().isEmpty())
+        editor_->setSearchHighlight(findInput_->text(), -1);
 }
 
 void JsonViewerWidget::runFormat(bool compact) {
@@ -1107,8 +1132,11 @@ void JsonViewerWidget::runFormat(bool compact) {
 
 void JsonViewerWidget::findMatch(bool backward) {
     const QString query = findInput_->text();
-    if (query.isEmpty())
+    if (query.isEmpty()) {
+        editor_->setSearchHighlight({}, -1);
+        updateStatus(QString{});
         return;
+    }
     const QTextDocument::FindFlags flags =
         backward ? QTextDocument::FindBackward : QTextDocument::FindFlags{};
     bool found = editor_->find(query, flags);
@@ -1118,7 +1146,12 @@ void JsonViewerWidget::findMatch(bool backward) {
         editor_->setTextCursor(wrap);
         found = editor_->find(query, flags);
     }
-    updateStatus(found ? QString{} : quesail::trText(QStringLiteral("未找到匹配项")), !found);
+    const int activePos = found ? editor_->textCursor().selectionStart() : -1;
+    const int count = editor_->setSearchHighlight(query, activePos);
+    if (!found)
+        updateStatus(quesail::trText(QStringLiteral("未找到匹配项")), true);
+    else
+        updateStatus(count > 0 ? quesail::trText(QStringLiteral("%1 项")).arg(count) : QString{}, false);
 }
 
 void JsonViewerWidget::updateStatus(const QString &text, bool isError) {

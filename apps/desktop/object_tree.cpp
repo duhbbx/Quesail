@@ -1,4 +1,5 @@
 #include "object_tree.hpp"
+#include "search_highlights.hpp"
 
 #include <QAbstractItemModel>
 #include <QContextMenuEvent>
@@ -103,6 +104,7 @@ void ObjectTree::showKeyboardMenu() {
 }
 
 ObjectGrid::ObjectGrid(QWidget *parent) : DeferredItemView<QTableView>(parent) {
+    setItemDelegate(new SearchHighlightDelegate(this));
     if (auto *header = horizontalHeader())
         header->setHighlightSections(false);
 }

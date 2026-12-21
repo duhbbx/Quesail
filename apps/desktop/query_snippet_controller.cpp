@@ -3,6 +3,7 @@
 #include "navigation_pane.hpp"
 #include "query_pane.hpp"
 #include "components.hpp"
+#include "search_highlights.hpp"
 #include "editor_sql_tools.hpp"
 #include "export_paths.hpp"
 #include "sql_outline.hpp"
@@ -100,6 +101,7 @@ void QuerySnippetController::bindEditor(WorkspacePane &pane, SqlEditor &editor) 
         auto *filter = new quesail::ui::TextInput;
         filter->setPlaceholderText("搜索名称或描述"); layout->addWidget(filter);
         auto *list = new QListWidget; layout->addWidget(list);
+        quesail::ui::bindViewSearchHighlight(list, filter);
         const auto fill = [&] {
             list->clear();
             for (const auto &s : library_.snippets) if (!s.archived && s.profileId == profile && s.database == database &&

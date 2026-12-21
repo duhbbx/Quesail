@@ -3,6 +3,7 @@
 #include "message_dialog.hpp"
 #include "operation_monitor.hpp"
 #include "popup_surface.hpp"
+#include "search_highlights.hpp"
 #include "quesail/agent_access.hpp"
 #include "quesail/agent_desktop.hpp"
 #include "quesail/app_logger.hpp"
@@ -170,6 +171,7 @@ int main(int argc, char **argv) {
     // 或者统一拦截/调整某些事件，来应用一致的 popup 样式与行为（例如 macOS 上的阴影、圆角、定位）。
     app.installEventFilter(&menuPopupStyle);
     quesail::ui::installUiAutoTranslator(&app);
+    quesail::ui::installGlobalSearchHighlight(&app);
     quesail::ui::UiPerfMonitor::instance().install(&app);
     QTimer::singleShot(400, &app, [] {
         const auto active = quesail::currentUiLanguage();

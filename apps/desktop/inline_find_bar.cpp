@@ -12,20 +12,125 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPixmap>
 #include <QShortcut>
 #include <QStyle>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <cmath>
 
 namespace quesail::ui {
 
 namespace {
 
-QToolButton *makeInlineToggle(const QString &objectName, const QString &text,
-                              const QString &tip, QWidget *parent) {
+enum class FindGlyph {
+    CaseSensitive,
+    WholeWord,
+    Regex,
+    FindInSelection,
+    ChevronRight,
+    ChevronDown
+};
+
+QPixmap renderFindGlyph(FindGlyph kind, const QColor &color, int logicalSize = 18) {
+    constexpr qreal kScale = 2.0;
+    QPixmap pm(int(logicalSize * kScale), int(logicalSize * kScale));
+    pm.setDevicePixelRatio(kScale);
+    pm.fill(Qt::transparent);
+
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setRenderHint(QPainter::TextAntialiasing, true);
+    p.setPen(QPen(color, 1.35, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+
+    switch (kind) {
+    case FindGlyph::CaseSensitive: {
+        QFont f;
+        f.setPixelSize(11);
+        f.setWeight(QFont::Medium);
+        p.setFont(f);
+        p.setPen(color);
+        p.drawText(QRectF(0.0, 0.0, logicalSize, logicalSize), Qt::AlignCenter, QStringLiteral("Aa"));
+        break;
+    }
+    case FindGlyph::WholeWord: {
+        QFont f;
+        f.setPixelSize(10);
+        f.setWeight(QFont::Medium);
+        p.setFont(f);
+        p.setPen(color);
+        p.drawText(QRectF(1.0, 0.0, logicalSize - 2.0, 12.5), Qt::AlignCenter, QStringLiteral("ab"));
+        p.setPen(QPen(color, 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        QPainterPath bracket;
+        bracket.moveTo(2.5, 13.0);
+        bracket.lineTo(2.5, 14.8);
+        bracket.quadTo(2.5, 15.8, 3.5, 15.8);
+        bracket.lineTo(14.5, 15.8);
+        bracket.quadTo(15.5, 15.8, 15.5, 14.8);
+        bracket.lineTo(15.5, 13.0);
+        p.drawPath(bracket);
+        break;
+    }
+    case FindGlyph::Regex: {
+        p.setPen(Qt::NoPen);
+        p.setBrush(color);
+        p.drawEllipse(QPointF(4.2, 13.2), 1.4, 1.4);
+        p.setPen(QPen(color, 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        const QPointF center(11.6, 7.6);
+        constexpr qreal r = 3.6;
+        for (int i = 0; i < 3; ++i) {
+            const qreal angle = (i * 60.0 + 90.0) * 3.14159265358979323846 / 180.0;
+            const qreal dx = r * std::cos(angle);
+            const qreal dy = r * std::sin(angle);
+            p.drawLine(QPointF(center.x() - dx, center.y() - dy),
+                       QPointF(center.x() + dx, center.y() + dy));
+        }
+        break;
+    }
+    case FindGlyph::FindInSelection: {
+        p.setPen(QPen(color, 1.4, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(QPointF(3.0, 4.5), QPointF(15.0, 4.5));
+        p.drawLine(QPointF(3.0, 9.0), QPointF(12.5, 9.0));
+        p.drawLine(QPointF(3.0, 13.5), QPointF(10.0, 13.5));
+        break;
+    }
+    case FindGlyph::ChevronRight: {
+        p.setPen(QPen(color, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawLine(QPointF(7.0, 5.0), QPointF(11.5, 9.0));
+        p.drawLine(QPointF(11.5, 9.0), QPointF(7.0, 13.0));
+        break;
+    }
+    case FindGlyph::ChevronDown: {
+        p.setPen(QPen(color, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawLine(QPointF(5.0, 7.0), QPointF(9.0, 11.5));
+        p.drawLine(QPointF(9.0, 11.5), QPointF(13.0, 7.0));
+        break;
+    }
+    }
+    return pm;
+}
+
+QIcon makeFindGlyphIcon(FindGlyph kind, const QColor &normal, const QColor &hover,
+                        const QColor &checked, const QColor &disabled, int logicalSize = 18) {
+    QIcon icon;
+    icon.addPixmap(renderFindGlyph(kind, normal, logicalSize), QIcon::Normal, QIcon::Off);
+    icon.addPixmap(renderFindGlyph(kind, hover, logicalSize), QIcon::Active, QIcon::Off);
+    icon.addPixmap(renderFindGlyph(kind, checked, logicalSize), QIcon::Normal, QIcon::On);
+    icon.addPixmap(renderFindGlyph(kind, checked, logicalSize), QIcon::Active, QIcon::On);
+    icon.addPixmap(renderFindGlyph(kind, disabled, logicalSize), QIcon::Disabled, QIcon::Off);
+    icon.addPixmap(renderFindGlyph(kind, disabled, logicalSize), QIcon::Disabled, QIcon::On);
+    return icon;
+}
+
+QToolButton *makeInlineToggle(const QString &objectName, const QString &tip, QWidget *parent) {
     auto *btn = new QToolButton(parent);
     btn->setObjectName(objectName);
-    btn->setText(text);
+    btn->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    btn->setProperty("inlineIconOnly", true);
+    btn->setIconSize(QSize(18, 18));
     btn->setCheckable(true);
     btn->setAutoRaise(true);
     btn->setToolTip(tip);
@@ -40,6 +145,9 @@ QToolButton *makeActionButton(const QString &objectName, const QString &tip,
                               QWidget *parent, int size = 24) {
     auto *btn = new QToolButton(parent);
     btn->setObjectName(objectName);
+    btn->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    btn->setProperty("inlineIconOnly", true);
+    btn->setIconSize(QSize(16, 16));
     btn->setAutoRaise(true);
     btn->setToolTip(tip);
     btn->setAccessibleName(tip);
@@ -70,19 +178,18 @@ InlineFindBar::InlineFindBar(bool allowReplace, QWidget *parent)
 
     toggleReplaceBtn_ = makeActionButton(QStringLiteral("sqlFindToggleReplace"),
                                          quesail::trText(QStringLiteral("切换替换")), this, 20);
-    toggleReplaceBtn_->setText(QStringLiteral("›"));
     findRow->addWidget(toggleReplaceBtn_);
 
     findInputBox_ = new QFrame(this);
     findInputBox_->setObjectName(QStringLiteral("inlineFindInputBox"));
     findInputBox_->setAttribute(Qt::WA_StyledBackground, true);
     findInputBox_->setFrameShape(QFrame::NoFrame);
-    findInputBox_->setMinimumWidth(210);
-    findInputBox_->setMaximumWidth(280);
+    findInputBox_->setMinimumWidth(220);
+    findInputBox_->setMaximumWidth(300);
     findInputBox_->setFixedHeight(26);
     auto *inputLayout = new QHBoxLayout(findInputBox_);
-    inputLayout->setContentsMargins(6, 1, 2, 1);
-    inputLayout->setSpacing(1);
+    inputLayout->setContentsMargins(6, 1, 3, 1);
+    inputLayout->setSpacing(2);
 
     findInput_ = new QLineEdit(findInputBox_);
     findInput_->setObjectName(QStringLiteral("sqlFindText"));
@@ -93,16 +200,11 @@ InlineFindBar::InlineFindBar(bool allowReplace, QWidget *parent)
     findInput_->installEventFilter(this);
     inputLayout->addWidget(findInput_, 1);
 
-    caseBtn_ = makeInlineToggle(QStringLiteral("sqlFindCase"), QStringLiteral("Aa"),
+    caseBtn_ = makeInlineToggle(QStringLiteral("sqlFindCase"),
                                 quesail::trText(QStringLiteral("区分大小写")), findInputBox_);
-    wordBtn_ = makeInlineToggle(QStringLiteral("sqlFindWord"), QStringLiteral("ab"),
+    wordBtn_ = makeInlineToggle(QStringLiteral("sqlFindWord"),
                                 quesail::trText(QStringLiteral("全字匹配")), findInputBox_);
-    {
-        QFont wf = wordBtn_->font();
-        wf.setUnderline(true);
-        wordBtn_->setFont(wf);
-    }
-    regexBtn_ = makeInlineToggle(QStringLiteral("sqlFindRegex"), QStringLiteral(".*"),
+    regexBtn_ = makeInlineToggle(QStringLiteral("sqlFindRegex"),
                                  quesail::trText(QStringLiteral("使用正则表达式")), findInputBox_);
     inputLayout->addWidget(caseBtn_);
     inputLayout->addWidget(wordBtn_);
@@ -126,7 +228,6 @@ InlineFindBar::InlineFindBar(bool allowReplace, QWidget *parent)
     selectionBtn_ = makeActionButton(QStringLiteral("sqlFindInSelection"),
                                      quesail::trText(QStringLiteral("在选中区域中查找")), this);
     selectionBtn_->setCheckable(true);
-    selectionBtn_->setText(QStringLiteral("≡"));
     closeBtn_ = makeActionButton(QStringLiteral("sqlFindClose"),
                                  quesail::trText(QStringLiteral("关闭")), this);
     findRow->addWidget(prevBtn_);
@@ -225,13 +326,25 @@ InlineFindBar::InlineFindBar(bool allowReplace, QWidget *parent)
 }
 
 void InlineFindBar::refreshIcons() {
-    prevBtn_->setIcon(quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Previous, false));
-    nextBtn_->setIcon(quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Next, false));
+    const auto &c = quesail::activeThemeSpec().colors;
+    const QColor normal(c.textSecondary);
+    const QColor hover(c.textPrimary);
+    const QColor checked(c.accentText);
+    const QColor disabled(c.textDisabled);
+    caseBtn_->setIcon(makeFindGlyphIcon(FindGlyph::CaseSensitive, normal, hover, checked, disabled, 18));
+    wordBtn_->setIcon(makeFindGlyphIcon(FindGlyph::WholeWord, normal, hover, checked, disabled, 18));
+    regexBtn_->setIcon(makeFindGlyphIcon(FindGlyph::Regex, normal, hover, checked, disabled, 18));
+    selectionBtn_->setIcon(makeFindGlyphIcon(FindGlyph::FindInSelection, normal, hover, checked, disabled, 18));
+    toggleReplaceBtn_->setIcon(makeFindGlyphIcon(
+        replaceVisible_ ? FindGlyph::ChevronDown : FindGlyph::ChevronRight,
+        normal, hover, checked, disabled, 16));
+    prevBtn_->setIcon(quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Up, false));
+    nextBtn_->setIcon(quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Down, false));
     closeBtn_->setIcon(quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Close, false));
 }
 
 void InlineFindBar::updateToggleVisuals() {
-    toggleReplaceBtn_->setText(replaceVisible_ ? QStringLiteral("⌄") : QStringLiteral("›"));
+    refreshIcons();
     if (findInputBox_) {
         findInputBox_->style()->unpolish(findInputBox_);
         findInputBox_->style()->polish(findInputBox_);

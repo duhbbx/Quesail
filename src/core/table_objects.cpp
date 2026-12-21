@@ -816,6 +816,72 @@ QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition&
             if (k==K::Snowflake && o.kind==TableObjectKind::Check) definition+=" ENABLE NOVALIDATE";
             out<<"ALTER TABLE "+table+(k==K::SQLServer && !o.enabled?" WITH NOCHECK ADD ":" ADD ")+definition;if(k==K::SQLServer && !o.enabled)out<<"ALTER TABLE "+table+" NOCHECK CONSTRAINT "+tableDdlIdentifier(o.name,k);}
     }return out;}
+QString tableObjectAlterSql(const ConnectionProfile& p, const TableDefinition& d, const TableObject& o) {
+    const auto k = p.driver;
+    const auto buildViaCreates = [&] {
+        TableDefinition existing;
+        existing.exists = true;
+        TableDefinition target = d;
+        target.objects = {o};
+        return tableObjectCreates(p, existing, target).join(QStringLiteral(";\n"));
+    };
+    if (o.kind == TableObjectKind::ForeignKey) {
+        if (k == K::SQLite || k == K::DuckDb)
+            fail("此引擎不支持通过 ALTER TABLE 为已有表添加外键");
+        return buildViaCreates();
+    }
+    if (o.kind == TableObjectKind::Index) {
+        if (o.constraint) {
+            if (k == K::SQLite || k == K::DuckDb)
+                fail("此引擎不支持通过 ALTER TABLE 为已有表添加唯一约束");
+            return buildViaCreates();
+        }
+        if (mysql(k) && !o.expression.trimmed().isEmpty()) {
+            auto method = o.method.trimmed().toUpper();
+            if (!(k == K::GoldenDb && method == QLatin1String("GLOBAL"))) {
+                name(o.name);
+                expression(QStringLiteral("(") + o.expression + QLatin1Char(')'), k);
+                if (const QString dup = findDuplicateColumnName(extractIndexKeyColumnNames(o.expression, k), k); !dup.isEmpty())
+                    fail(quesail::trText(QStringLiteral("索引字段重复：%1")).arg(dup));
+                QString clause;
+                if (method == QLatin1String("FULLTEXT") || method == QLatin1String("SPATIAL")) {
+                    if (o.unique) fail("FULLTEXT / SPATIAL 索引不能为 UNIQUE");
+                    clause = method + QStringLiteral(" INDEX ");
+                    method.clear();
+                } else {
+                    if (!method.isEmpty() && !QRegularExpression(QStringLiteral("^[A-Z][A-Z0-9_]*$")).match(method).hasMatch())
+                        fail("索引方法格式无效");
+                    clause = o.unique ? QStringLiteral("UNIQUE INDEX ") : QStringLiteral("INDEX ");
+                }
+                QString out = QStringLiteral("ALTER TABLE ") + tableDdlName(p, d.node) + QStringLiteral(" ADD ") +
+                              clause + tableDdlIdentifier(o.name, k) + QStringLiteral(" (") + o.expression + QLatin1Char(')');
+                if (!method.isEmpty()) out += QStringLiteral(" USING ") + method;
+                if ((k == K::TiDB || k == K::OceanBase || k == K::PolarDbMySql || k == K::PolarDbXStandard || k == K::GreatSql) && !o.enabled)
+                    out += QStringLiteral(" INVISIBLE");
+                if (!o.comment.isEmpty()) out += QStringLiteral(" COMMENT ") + ddlLiteral(o.comment, k);
+                return out;
+            }
+        }
+        return buildViaCreates();
+    }
+    fail("此表对象不支持生成 ALTER 语句");
+}
+QString tableObjectDropPreviewSql(const ConnectionProfile& p, const CatalogNode& node) {
+    if (node.object.isEmpty() || node.name.isEmpty() ||
+        (node.kind != QLatin1String("index") && node.kind != QLatin1String("foreignKey")))
+        fail("请选择有效的索引或外键对象");
+    TableDefinition td;
+    td.node = node;
+    td.node.kind = QStringLiteral("table");
+    td.node.name = node.object;
+    td.node.key.clear();
+    TableObject obj;
+    obj.kind = node.kind == QLatin1String("foreignKey") ? TableObjectKind::ForeignKey : TableObjectKind::Index;
+    obj.name = node.name;
+    obj.constraint = node.tableProperties.value(QStringLiteral("tableObjectConstraint")).toBool();
+    obj.method = node.tableProperties.value(QStringLiteral("tableObjectMethod")).toString();
+    return dropObject(p, td, obj);
+}
 bool supportsIndexTablespace(DatabaseKind kind) {
     return usesPostgresCatalogDdl(kind) || kind == K::YugabyteDb ||
         usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || kind == K::YashanDb || kind == K::Db2;

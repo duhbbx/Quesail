@@ -43,6 +43,8 @@ public:
     static QString suggestedLocalSqlFilename(const quesail::CatalogNode &node);
     static QVector<QPair<int, QColor>> computeModifiedLineHighlights(
         const QString &baselineSql, const QString &currentSql, bool dark);
+    bool showModifiedLineHighlights() const { return showModifiedLineHighlights_; }
+    void setShowModifiedLineHighlights(bool enabled);
     QString exportableSourceSql() const;
     bool saveSourceToLocalFile(const QString &path = {});
     QString tabTitle() const;
@@ -94,6 +96,7 @@ private:
     quesail::ui::Select* routineOutline_ = nullptr;
     QTimer* routineOutlineTimer_ = nullptr;
     QTimer* diffHighlightTimer_ = nullptr;
+    bool showModifiedLineHighlights_ = false;
     quesail::DatabaseKind syntaxDriver_ = quesail::DatabaseKind::Unknown;
     bool outlineBeforeSplit_ = false;
     bool packageBodyNameEditable_ = false;

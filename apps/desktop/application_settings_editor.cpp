@@ -8,6 +8,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
 #include "components.hpp"
+#include "search_highlights.hpp"
 #include "preferences_widgets.hpp"
 #include "editor.hpp"
 #include "ui_i18n_filter.hpp"
@@ -174,6 +175,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   searchResults->setAccessibleName("设置搜索结果");
   searchResults->setIconSize({16, 16});
   searchResults->setTextElideMode(Qt::ElideRight);
+  quesail::ui::bindViewSearchHighlight(searchResults, search);
   contentPages->addWidget(searchResults);
   auto *emptyResults = new QLabel("未找到匹配的设置");
   emptyResults->setObjectName("preferenceHelp");

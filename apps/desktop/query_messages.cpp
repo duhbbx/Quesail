@@ -705,8 +705,9 @@ void QueryMessages::appendSql(const QString &heading, const QString &displaySql,
     appendEntry(std::move(e));
 }
 
-void QueryMessages::appendOutcome(const QString &summary, bool failed) {
+void QueryMessages::appendOutcome(const QString &summary, bool failed, bool summaryOnly) {
     Entry e;
+    e.isSummary = summaryOnly;
     if (failed) {
         e.status = Status::Failed;
         e.heading = quesail::trText(QStringLiteral("执行失败"));
@@ -761,6 +762,7 @@ void QueryMessages::attachStatementTraces(const QVector<quesail::QueryStatementT
                                           int failedStatement) {
     if (traces.isEmpty())
         return;
+    const QString now = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss"));
     bool matchedAnyExisting = false;
     const int total = int(traces.size());
     for (const auto &trace : traces) {
@@ -772,6 +774,8 @@ void QueryMessages::attachStatementTraces(const QVector<quesail::QueryStatementT
         for (int i = int(entries_.size()) - 1; i >= 0; --i) {
             if (entries_[i].statementIndex == oneBased && entries_[i].totalStatements == total) {
                 Entry &e = entries_[i];
+                if (e.timestamp.isEmpty())
+                    e.timestamp = now;
                 e.sql = cleanSqlDisplay(trace.sql);
                 e.source = source;
                 e.begin = trace.begin;
@@ -800,26 +804,37 @@ void QueryMessages::attachStatementTraces(const QVector<quesail::QueryStatementT
         }
         if (!updated && !matchedAnyExisting) {
             Entry e;
+            e.timestamp = now;
             e.statementIndex = total > 1 ? oneBased : 0;
             e.totalStatements = total > 1 ? total : 0;
-            e.heading = total > 1
-                            ? QStringLiteral("#%1/%2").arg(oneBased).arg(total)
-                            : quesail::trText(QString("执行 SQL · 第 %1 条")).arg(oneBased);
             e.sql = cleanSqlDisplay(trace.sql);
             e.source = source;
             e.begin = trace.begin;
             e.end = trace.end;
+            const bool matchesFinalFailure = (failedStatement == trace.index) || (total == 1 && failedStatement < 0);
             const bool isFailed = (res && !res->error.isEmpty() && !res->cancelled) ||
-                                  (!res && failedStatement == trace.index && !finalResult.error.isEmpty() && !finalResult.cancelled);
-            const bool isCancelled = (res && res->cancelled) || (!res && finalResult.cancelled);
+                                  (matchesFinalFailure && !finalResult.error.isEmpty() && !finalResult.cancelled);
+            const bool isCancelled = (res && res->cancelled) || (!res && finalResult.cancelled) ||
+                                     (total == 1 && finalResult.cancelled);
             e.status = isCancelled ? Status::Cancelled : isFailed ? Status::Failed : Status::Success;
+            e.heading = total > 1
+                            ? QStringLiteral("#%1/%2").arg(oneBased).arg(total)
+                            : isCancelled ? quesail::trText(QStringLiteral("查询已停止"))
+                            : isFailed    ? quesail::trText(QStringLiteral("执行失败"))
+                                          : quesail::trText(QString("执行 SQL · 第 %1 条")).arg(oneBased);
             if (res) {
                 e.elapsedMs = res->elapsedMs;
                 e.rowOrAffectedCount = res->rows.isEmpty() ? res->affectedRows : res->rows.size();
-                if (!res->error.isEmpty())
-                    e.error = res->error;
-            } else if (isFailed) {
-                e.error = finalResult.error;
+            } else if (total == 1) {
+                e.elapsedMs = finalResult.elapsedMs;
+                e.rowOrAffectedCount = finalResult.rows.isEmpty() ? finalResult.affectedRows : finalResult.rows.size();
+            }
+            if (isFailed) {
+                const QString resErr = res ? res->error : QString{};
+                e.error = (!finalResult.error.isEmpty() &&
+                           (resErr.isEmpty() || finalResult.error.contains(resErr)))
+                              ? finalResult.error
+                              : resErr;
             }
             if (source.document == editor_.document() &&
                 source.revision == editor_.document()->revision() &&
@@ -853,10 +868,11 @@ void QueryMessages::setFilterMode(FilterMode mode) {
 void QueryMessages::rebuildFilter() {
     visibleRows_.clear();
     for (int i = 0; i < entries_.size(); ++i) {
-        const Status st = entries_[i].status;
+        const auto &e = entries_[i];
+        const Status st = e.status;
         const bool keep = (filterMode_ == FilterMode::All) ||
-                          (filterMode_ == FilterMode::Success && st == Status::Success) ||
-                          (filterMode_ == FilterMode::Failed && st == Status::Failed);
+                          (filterMode_ == FilterMode::Success && !e.isSummary && st == Status::Success) ||
+                          (filterMode_ == FilterMode::Failed && !e.isSummary && st == Status::Failed);
         if (keep)
             visibleRows_.append(i);
     }
@@ -872,6 +888,8 @@ void QueryMessages::updateFilterButtons() {
     int okCount = 0;
     int failCount = 0;
     for (const auto &e : entries_) {
+        if (e.isSummary)
+            continue;
         if (e.status == Status::Success)
             ++okCount;
         else if (e.status == Status::Failed)

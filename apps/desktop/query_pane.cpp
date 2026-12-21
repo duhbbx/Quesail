@@ -3556,7 +3556,11 @@ void QueryPane::applyOutcome(const quesail::QueryOutcome &outcome,
                 }
             }
         }
-        messages->appendOutcome(summaryText, !outcome.result.cancelled && !outcome.result.error.isEmpty());
+        const bool singleStatementTraced = outcome.statementTrace.size() == 1 && !outcome.explained;
+        if (!singleStatementTraced) {
+            messages->appendOutcome(summaryText, !outcome.result.cancelled && !outcome.result.error.isEmpty(),
+                                    !outcome.statementTrace.isEmpty());
+        }
     } else {
         summary->setWordWrap(!outcome.result.error.isEmpty());
     }

@@ -88,6 +88,8 @@ bool sameTableStructure(const TableDefinition&,const TableDefinition&);
 void readTableDetails(Database&,const ConnectionProfile&,TableDefinition&,const Cancellation&);
 QStringList tableObjectDrops(const ConnectionProfile&,const TableDefinition&,const TableDefinition&);
 QStringList tableObjectCreates(const ConnectionProfile&,const TableDefinition&,const TableDefinition&);
+QString tableObjectAlterSql(const ConnectionProfile&,const TableDefinition&,const TableObject&);
+QString tableObjectDropPreviewSql(const ConnectionProfile&,const CatalogNode& node);
 QStringList tableConstraints(const ConnectionProfile&,const TableDefinition&);
 QStringList tablePropertySql(const ConnectionProfile&,const TableDefinition&,const TableDefinition&);
 QString tableOptionsSql(const ConnectionProfile&,const TableDefinition&);

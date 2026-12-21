@@ -1,6 +1,7 @@
 #include "select.hpp"
 #include "chrome_buttons.hpp"
 #include "popup_surface.hpp"
+#include "search_highlights.hpp"
 #include "theme_style.hpp"
 #include "quesail/ui_theme.hpp"
 #include <QApplication>
@@ -139,22 +140,25 @@ public:
         }
         const int trailing = showCopy ? copyWidth : treeRow ? 24 : 0;
         QRect text(x, row.top(), qMax(0, row.right() - x - 7 - trailing), row.height());
+        const QString filterNeedle = index.model() ? index.model()->property("quesailFilterNeedle").toString() : QString{};
         const auto detail = index.data(TreeDetailRole).toString();
         if (!detail.isEmpty()) {
             auto detailFont = option.font;
             detailFont.setPixelSize(qMax(10, option.fontMetrics.height() - 5));
             const QFontMetrics metrics(detailFont);
             const int width = qMin(text.width() / 2, metrics.horizontalAdvance(detail));
-            painter->setFont(detailFont);
-            painter->setPen(QColor(c.textSecondary));
-            painter->drawText(QRect(text.right() - width, text.y(), width, text.height()),
-                              Qt::AlignRight | Qt::AlignVCenter, metrics.elidedText(detail, Qt::ElideRight, width));
+            drawHighlightedLabelText(painter, QRect(text.right() - width, text.y(), width, text.height()),
+                                     detailFont, QColor(c.textSecondary), detail,
+                                     Qt::AlignRight | Qt::AlignVCenter, filterNeedle, true,
+                                     Qt::CaseInsensitive, Qt::ElideRight);
             text.setWidth(qMax(0, text.width() - width - 9));
             painter->setFont(item.font);
             painter->setPen(QColor(!enabled ? c.textDisabled : current ? c.textSelected : c.textPrimary));
         }
-        painter->drawText(text, Qt::AlignLeft | Qt::AlignVCenter,
-                          QFontMetrics(item.font).elidedText(item.text, Qt::ElideMiddle, text.width()));
+        drawHighlightedLabelText(painter, text, item.font,
+                                 QColor(!enabled ? c.textDisabled : current ? c.textSelected : c.textPrimary),
+                                 item.text, Qt::AlignLeft | Qt::AlignVCenter, filterNeedle, true,
+                                 Qt::CaseInsensitive, Qt::ElideMiddle);
         painter->restore();
     }
 
@@ -186,6 +190,7 @@ public:
         if (needle_ == next)
             return;
         needle_ = next;
+        setProperty("quesailFilterNeedle", needle_);
         invalidateFilter();
     }
 

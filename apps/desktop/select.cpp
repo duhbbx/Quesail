@@ -1,6 +1,7 @@
 #include "select.hpp"
 #include "chrome_buttons.hpp"
 #include "popup_surface.hpp"
+#include "search_highlights.hpp"
 #include "theme_style.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
@@ -135,6 +136,7 @@ public:
         if (needle_ == text)
             return;
         needle_ = text;
+        setProperty("quesailFilterNeedle", needle_);
         invalidateFilter();
     }
 
@@ -250,10 +252,14 @@ public:
         painter->setPen(QColor(!enabled ? c.textDisabled
                                         : current ? c.accentText
                                                   : usingPlaceholder ? c.textSecondary : c.textPrimary));
+        const QString filterNeedle = (index.model() && !usingPlaceholder)
+            ? index.model()->property("quesailFilterNeedle").toString() : QString{};
         const QRect label(left, row.top(), qMax(0, row.right() - trailingSpace - left + 1), row.height());
-        const auto text = QFontMetrics(item.font).elidedText(displayText, Qt::ElideRight, label.width());
-        painter->drawText(QStyle::visualRect(item.direction, row, label),
-                          QStyle::visualAlignment(item.direction, Qt::AlignLeft | Qt::AlignVCenter), text);
+        drawHighlightedLabelText(
+            painter, QStyle::visualRect(item.direction, row, label), item.font,
+            QColor(!enabled ? c.textDisabled : current ? c.accentText : usingPlaceholder ? c.textSecondary : c.textPrimary),
+            displayText, QStyle::visualAlignment(item.direction, Qt::AlignLeft | Qt::AlignVCenter),
+            filterNeedle, true, Qt::CaseInsensitive, Qt::ElideRight);
         if (current) {
             const QRect mark(row.right() - 22, center - 7, 14, 14);
             const auto position = QStyle::visualRect(item.direction, row, mark).center();

@@ -4,6 +4,7 @@
 #include "quesail/sequence_design.hpp"
 #include "quesail/source_design.hpp"
 #include "components.hpp"
+#include "search_highlights.hpp"
 #include "editor.hpp"
 #include <QApplication>
 #include <QClipboard>
@@ -240,8 +241,9 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   proxy_->setFilterKeyColumn(-1);
   proxy_->setFilterCaseSensitivity(Qt::CaseInsensitive);
   list_->setModel(proxy_);
+  quesail::ui::bindViewSearchHighlight(list_, filter, true);
   list_->setSelectionBehavior(QAbstractItemView::SelectRows);
-  list_->setSelectionMode(QAbstractItemView::SingleSelection);
+  list_->setSelectionMode(QAbstractItemView::ExtendedSelection);
   list_->setEditTriggers(QAbstractItemView::NoEditTriggers);
   list_->setAlternatingRowColors(true);
   list_->setSortingEnabled(true);
@@ -336,6 +338,8 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   });
   connect(list_->selectionModel(), &QItemSelectionModel::currentChanged, this,
           [this] { updateSelection(); });
+  connect(list_->selectionModel(), &QItemSelectionModel::selectionChanged, this,
+          [this] { updateSelection(); });
   connect(list_, &QTableView::doubleClicked, this,
           [this](const QModelIndex &index) {
             list_->afterDoubleClick(
@@ -366,16 +370,27 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   connect(list_, &QWidget::customContextMenuRequested, this,
           [this](QPoint position) {
             auto index = list_->indexAt(position);
-            if (index.isValid())
-              list_->setCurrentIndex(index);
-            emit contextRequested(index.isValid() ? selectedNode() : folder,
-                                  list_->viewport()->mapToGlobal(position));
+            if (index.isValid() && !list_->selectionModel()->isSelected(index))
+              list_->selectionModel()->setCurrentIndex(
+                  index, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+            const auto selected = index.isValid() ? selectedNodes() : QVector<quesail::CatalogNode>{};
+            const auto global = list_->viewport()->mapToGlobal(position);
+            if (selected.size() > 1)
+              emit batchContextRequested(selected, global);
+            else
+              emit contextRequested(index.isValid() ? selectedNode() : folder, global);
           });
   auto *copy = new QShortcut(QKeySequence::Copy, list_);
   connect(copy, &QShortcut::activated, this, [this] {
-    auto n = selectedNode();
-    if (!n.object.isEmpty())
-      QApplication::clipboard()->setText(n.object);
+    const auto nodes = selectedNodes();
+    QStringList names;
+    for (const auto &n : nodes) {
+      const QString label = n.name.isEmpty() ? n.object : n.name;
+      if (!label.isEmpty())
+        names << label;
+    }
+    if (!names.isEmpty())
+      QApplication::clipboard()->setText(names.join(QLatin1Char('\n')));
   });
   auto *enter = new QShortcut(QKeySequence(Qt::Key_Return), list_);
   connect(enter, &QShortcut::activated, this, [this] {
@@ -590,6 +605,23 @@ quesail::CatalogNode ObjectsPane::selectedNode() const {
   return model_->index(source.row(), 0)
       .data(Qt::UserRole)
       .value<quesail::CatalogNode>();
+}
+QVector<quesail::CatalogNode> ObjectsPane::selectedNodes() const {
+  QVector<quesail::CatalogNode> out;
+  if (!list_->selectionModel())
+    return out;
+  auto rows = list_->selectionModel()->selectedRows(0);
+  std::sort(rows.begin(), rows.end(), [](const QModelIndex &a, const QModelIndex &b) {
+    return a.row() < b.row();
+  });
+  out.reserve(rows.size());
+  for (const auto &index : rows) {
+    const auto source = proxy_->mapToSource(index);
+    const auto node = model_->index(source.row(), 0).data(Qt::UserRole).value<quesail::CatalogNode>();
+    if (!node.object.isEmpty() || !node.name.isEmpty())
+      out << node;
+  }
+  return out;
 }
 void ObjectsPane::setBusy(bool value) {
   busy_ = value;

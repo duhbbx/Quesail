@@ -17,8 +17,8 @@
 #include "quesail/query_service.hpp"
 #include "result_grid.hpp"
 #include "result_model.hpp"
+#include "search_highlights.hpp"
 #include <QActionGroup>
-#include <QAbstractItemView>
 #include <QTableView>
 #include <QHeaderView>
 #include <QVBoxLayout>
@@ -27,7 +27,6 @@
 #include <QColor>
 #include <QFont>
 #include <QFontDatabase>
-#include <QStyledItemDelegate>
 #include <QMenu>
 #include "message_dialog.hpp"
 #include <QPlainTextEdit>
@@ -431,10 +430,10 @@ private:
     }
 };
 
-class CellDelegate final : public QStyledItemDelegate {
+class CellDelegate final : public quesail::ui::SearchHighlightDelegate {
 public:
     explicit CellDelegate(QAbstractItemView *view, QObject *parent = nullptr)
-        : QStyledItemDelegate(parent) {
+        : quesail::ui::SearchHighlightDelegate(parent) {
         if (view && view->viewport()) {
             watchedViewport_ = view->viewport();
             watchedViewport_->installEventFilter(this);
@@ -463,18 +462,13 @@ public:
         return editor;
     }
 
-    void setEditorData(QWidget* editor, const QModelIndex& index) const override {
-        static_cast<QLineEdit*>(editor)->setText(index.data(Qt::EditRole).toString());
-    }
+    void setEditorData(QWidget* editor, const QModelIndex& index) const override { static_cast<QLineEdit*>(editor)->setText(index.data(Qt::EditRole).toString()); }
 
     void setModelData(QWidget* editor, QAbstractItemModel* model, const QModelIndex& index) const override {
-        if (editor == activeEditor_)
-            activeCommitted_ = true;
+        if (editor == activeEditor_) activeCommitted_ = true;
         auto *lineEdit = qobject_cast<QLineEdit*>(editor);
-        if (!lineEdit || !model || !index.isValid())
-            return;
-        if (!lineEdit->isModified() && lineEdit->text() == index.data(Qt::EditRole).toString())
-            return;
+        if (!lineEdit || !model || !index.isValid()) return;
+        if (!lineEdit->isModified() && lineEdit->text() == index.data(Qt::EditRole).toString()) return;
         model->setData(index, lineEdit->text());
     }
 
@@ -503,7 +497,7 @@ public:
             if (static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape)
                 activeReverted_ = true;
         }
-        return QStyledItemDelegate::eventFilter(object, event);
+        return quesail::ui::SearchHighlightDelegate::eventFilter(object, event);
     }
 
     void commitActiveEditor() const {
@@ -984,6 +978,9 @@ void CachedQueryRowsEditor::changeEvent(QEvent* event) {
 }
 
 QVariant DataGridModel::data(const QModelIndex& i,int role)const {
+    if(role==quesail::ui::searchHighlightQueryRole)return searchHighlightQuery_.isEmpty()?QVariant{}:QVariant(searchHighlightQuery_);
+    if(role==quesail::ui::searchHighlightCaseRole)return searchCaseSensitive_;
+    if(role==quesail::ui::searchHighlightFocusedRole)return !searchHighlightQuery_.isEmpty() && currentSearchMatchIndex_>=0 && currentSearchMatchIndex_<searchMatches_.size() && searchMatches_.at(currentSearchMatchIndex_).row==i.row() && searchMatches_.at(currentSearchMatchIndex_).column==i.column();
     if(role!=Qt::DisplayRole && role!=Qt::ToolTipRole && role!=Qt::EditRole && role!=Qt::BackgroundRole && role!=Qt::ForegroundRole && role!=Qt::FontRole && role!=Qt::UserRole)return {};
     if(!i.isValid() || i.row()>=rows.size() || i.column()>=schema.columns.size())return {};const auto& row=rows[i.row()];const auto& value=row.values[i.column()];bool defaultValue=row.defaulted.contains(i.column()) || (row.state==quesail::DataRowState::Inserted && !row.touched.contains(i.column()));
     if(role==Qt::UserRole)return defaultValue ? QVariant(QStringLiteral("DEFAULT")) : value;

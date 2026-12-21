@@ -1631,15 +1631,11 @@ void StructuredCodeEdit::setFormat(StructuredCodeFormat format) {
     setJsonFeaturesEnabled(false);
 
     if (format_ == StructuredCodeFormat::Plain) {
-        if (structuredHighlighter_)
-            structuredHighlighter_->setCodeFormat(StructuredCodeFormat::Plain);
-        if (structuredGutter_)
-            structuredGutter_->hide();
-        structuredFolds_.clear();
-        structuredCollapsedEnds_.clear();
-        setExtraSelections({});
-        viewport()->update();
-        return;
+        if (structuredHighlighter_) structuredHighlighter_->setCodeFormat(StructuredCodeFormat::Plain);
+        if (structuredGutter_) structuredGutter_->hide();
+        structuredFolds_.clear(); structuredCollapsedEnds_.clear();
+        QList<QTextEdit::ExtraSelection> extras; appendSearchHighlightSelections(extras); setExtraSelections(extras);
+        viewport()->update(); return;
     }
 
     if (structuredHighlighter_)
@@ -2068,34 +2064,24 @@ void StructuredCodeEdit::applyStructuredFolds() {
 }
 
 void StructuredCodeEdit::updateStructuredMatchSelections() {
-    if (!usesStructuredMode())
-        return;
-    if (format_ != StructuredCodeFormat::Xml) {
-        setExtraSelections({});
-        return;
-    }
-    const QString text = toPlainText();
-    if (text.size() > kMaxFoldScanBytes) {
-        setExtraSelections({});
-        return;
-    }
-    const auto matched = findMatchingXmlTagPair(text, textCursor().position());
-    if (matched.openRange.first < 0 || matched.closeRange.first < 0) {
-        setExtraSelections({});
-        return;
-    }
-    const auto spec = quesail::activeThemeSpec();
-    const QColor pairBg = tokenColor(spec.editor.pairBg, spec.colors.bgSelected);
+    if (!usesStructuredMode()) return;
     QList<QTextEdit::ExtraSelection> extras;
-    for (const auto &range : {matched.openRange, matched.closeRange}) {
-        QTextEdit::ExtraSelection sel;
-        sel.format.setBackground(pairBg);
-        QTextCursor c(document());
-        c.setPosition(range.first);
-        c.setPosition(range.second, QTextCursor::KeepAnchor);
-        sel.cursor = c;
-        extras.push_back(sel);
+    if (format_ == StructuredCodeFormat::Xml) {
+        const QString text = toPlainText();
+        if (text.size() <= kMaxFoldScanBytes) {
+            const auto matched = findMatchingXmlTagPair(text, textCursor().position());
+            if (matched.openRange.first >= 0 && matched.closeRange.first >= 0) {
+                const auto spec = quesail::activeThemeSpec();
+                const QColor pairBg = tokenColor(spec.editor.pairBg, spec.colors.bgSelected);
+                for (const auto &range : {matched.openRange, matched.closeRange}) {
+                    QTextEdit::ExtraSelection sel; sel.format.setBackground(pairBg);
+                    QTextCursor c(document()); c.setPosition(range.first); c.setPosition(range.second, QTextCursor::KeepAnchor);
+                    sel.cursor = c; extras.push_back(sel);
+                }
+            }
+        }
     }
+    appendSearchHighlightSelections(extras);
     setExtraSelections(extras);
 }
 
@@ -2287,8 +2273,12 @@ StructuredCodeViewerWidget::StructuredCodeViewerWidget(QWidget *parent) : QWidge
     });
     connect(findNextBtn_, &QToolButton::clicked, this, [this] { findMatch(false); });
     connect(findPrevBtn_, &QToolButton::clicked, this, [this] { findMatch(true); });
+    connect(findInput_, &QLineEdit::textChanged, this, [this](const QString &q) {
+        const int n = editor_->setSearchHighlight(q, -1);
+        updateStatus(q.isEmpty() ? QString{} : n > 0 ? quesail::trText(QStringLiteral("%1 项")).arg(n) : quesail::trText(QStringLiteral("未找到匹配项")), !q.isEmpty() && n == 0);
+    });
     connect(findInput_, &QLineEdit::returnPressed, this, [this] { findMatch(false); });
-    connect(findCloseBtn_, &QToolButton::clicked, findBar_, &QWidget::hide);
+    connect(findCloseBtn_, &QToolButton::clicked, this, [this] { findBar_->hide(); editor_->setSearchHighlight({}, -1); updateStatus(QString{}); });
 
     auto *findShortcut = new QShortcut(QKeySequence::Find, this);
     findShortcut->setContext(Qt::WidgetWithChildrenShortcut);
@@ -2315,10 +2305,7 @@ void StructuredCodeViewerWidget::setFormatSelectorVisible(bool visible) {
     formatSelect_->setVisible(visible);
 }
 
-void StructuredCodeViewerWidget::setPlainText(const QString &text) {
-    statusLabel_->clear();
-    editor_->setPlainText(text);
-}
+void StructuredCodeViewerWidget::setPlainText(const QString &text) { statusLabel_->clear(); editor_->setPlainText(text); editor_->setSearchHighlight(findBar_->isVisible() ? findInput_->text() : QString{}, -1); }
 
 QString StructuredCodeViewerWidget::toPlainText() const {
     return editor_->toPlainText();
@@ -2340,11 +2327,7 @@ void StructuredCodeViewerWidget::setEditorObjectName(const QString &objectName) 
     editor_->setObjectName(objectName);
 }
 
-void StructuredCodeViewerWidget::openFindBar() {
-    findBar_->show();
-    findInput_->setFocus();
-    findInput_->selectAll();
-}
+void StructuredCodeViewerWidget::openFindBar() { findBar_->show(); findInput_->setFocus(); findInput_->selectAll(); if (!findInput_->text().isEmpty()) editor_->setSearchHighlight(findInput_->text(), -1); }
 
 void StructuredCodeViewerWidget::syncToolbarButtons() {
     const bool structured = editor_->format() != StructuredCodeFormat::Plain;
@@ -2368,18 +2351,12 @@ void StructuredCodeViewerWidget::runFormat(bool compact) {
 
 void StructuredCodeViewerWidget::findMatch(bool backward) {
     const QString query = findInput_->text();
-    if (query.isEmpty())
-        return;
-    const QTextDocument::FindFlags flags =
-        backward ? QTextDocument::FindBackward : QTextDocument::FindFlags{};
+    if (query.isEmpty()) { editor_->setSearchHighlight({}, -1); updateStatus(QString{}); return; }
+    const QTextDocument::FindFlags flags = backward ? QTextDocument::FindBackward : QTextDocument::FindFlags{};
     bool found = editor_->find(query, flags);
-    if (!found) {
-        QTextCursor wrap = editor_->textCursor();
-        wrap.movePosition(backward ? QTextCursor::End : QTextCursor::Start);
-        editor_->setTextCursor(wrap);
-        found = editor_->find(query, flags);
-    }
-    updateStatus(found ? QString{} : quesail::trText(QStringLiteral("未找到匹配项")), !found);
+    if (!found) { QTextCursor wrap = editor_->textCursor(); wrap.movePosition(backward ? QTextCursor::End : QTextCursor::Start); editor_->setTextCursor(wrap); found = editor_->find(query, flags); }
+    const int n = editor_->setSearchHighlight(query, found ? editor_->textCursor().selectionStart() : -1);
+    updateStatus(found ? (n > 0 ? quesail::trText(QStringLiteral("%1 项")).arg(n) : QString{}) : quesail::trText(QStringLiteral("未找到匹配项")), !found);
 }
 
 void StructuredCodeViewerWidget::updateStatus(const QString &text, bool isError) {

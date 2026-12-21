@@ -990,6 +990,7 @@ void MainWindow::exportCurrent() {
         if (model)
             result = model->displayedResult();
         context = pane->resultExportContext;
+        if (model) context.columnComments = model->columnComments();
         kind = pane->resultExportDriver;
     }
     if (result.columns.isEmpty()) {

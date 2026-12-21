@@ -118,6 +118,9 @@ quesail_add_core_test(quesail-snippet-tests quesail-query-snippets SOURCES tests
 quesail_add_core_test(quesail-table-design-impact-tests quesail-table-design-impact
     SOURCES tests/table_design_impact_test.cpp
     TIMEOUT 30)
+quesail_add_core_test(quesail-table-child-batch-tests quesail-table-child-batch
+    SOURCES tests/table_child_batch_test.cpp
+    TIMEOUT 30)
 
 # Core tests with optional driver / JDBC / DuckDB dependencies
 quesail_add_core_test(quesail-routine-tests quesail-routines

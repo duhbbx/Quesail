@@ -10,6 +10,7 @@ class QStandardItemModel;
 class QTreeWidget;
 class SqlReadOnlyView;
 namespace quesail::ui {
+class ObjectGrid;
 class ObjectDetailsDialog final : public Dialog {
 public:
     ObjectDetailsDialog(const ConnectionProfile &, const CatalogNode &, QWidget *parent,
@@ -28,6 +29,7 @@ private:
     bool namespaceDetails_;
     QString objectName_;
     QStandardItemModel *properties_;
+    ObjectGrid *propertiesGrid_ = nullptr;
     SqlReadOnlyView *sql_;
     QLabel *status_;
     QTabWidget *sections_ = nullptr;

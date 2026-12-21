@@ -50,6 +50,7 @@
 #include "quesail/sequence_design.hpp"
 #include "quesail/trigger_design.hpp"
 #include "quesail/object_management.hpp"
+#include "table_child_batch_internal.hpp"
 #include "dameng_utils.hpp"
 #include "ignite3_objects.hpp"
 #include "ignite2_objects.hpp"
@@ -1130,6 +1131,7 @@ QString materializedViewSettingKey(Change option) {
 }
 
 bool supportsObjectBatchDrop(K driver, const QString& kind) {
+    if (isBatchableTableChildKind(kind)) return supportsTableChildBatchDrop(driver,kind);
     if (driver==K::ManticoreSearch || driver==K::Access) return kind=="table";
     if (driver==K::OpenTenBase && kind=="packageBody") return false;
     if(kind=="packageBody" && !supportsPackageBodyDrop(driver))return false;
@@ -3702,6 +3704,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
     return result;
 }
 QStringList catalogBatchDropSql(const ConnectionProfile& profile, const QVector<CatalogNode>& nodes, bool cascade) {
+    if (!nodes.isEmpty() && isBatchableTableChildKind(nodes.front().kind)) return tableChildBatchDropPreviewSql(profile,nodes);
     checkBatch(nodes);
     const auto kind = nodes.front().kind;
     if (!supportsObjectBatchDrop(profile.driver,kind)) fail("此对象暂不支持批量删除");
@@ -3723,6 +3726,7 @@ QStringList catalogBatchDropSql(const ConnectionProfile& profile, const QVector<
 
 CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const QVector<CatalogNode>& nodes,
                                         bool cascade, const TaskContext& context) {
+    if (!nodes.isEmpty() && isBatchableTableChildKind(nodes.front().kind)) return dropTableChildBatch(profile,nodes,context);
     CatalogBatchDropResult result;
     std::unique_ptr<Database> db;
     bool transaction = false;
@@ -3899,10 +3903,8 @@ bool supportsCatalogDdl(K driver, const CatalogNode& node, CatalogDdl action) {
         return tablespaceFamily(driver)==TablespaceFamily::PostgreSql &&
             !node.tableProperties.value("location").toString().isEmpty();
     }
-    if (scriptTableChild(node)) {
-        if (driver==K::SQLite && node.kind!="index") return false;
-        return tableMetadataSupported(driver) && supportsObjectProperties(driver,node.kind);
-    }
+    if (scriptTableChild(node)) return supportsTableChildDdl(driver,node.kind,action);
+    if (action==CatalogDdl::Alter) return false;
     if (node.object.isEmpty()) return false;
     if (isGenericJdbc(driver)) return supportsSourceDesign(driver,node);
     if (drop) return supportsObjectBatchDrop(driver,node.kind) ||
@@ -3945,21 +3947,8 @@ QString readCatalogDdl(Database& db, const ConnectionProfile& original, const Ca
         request.location=node.tableProperties.value("location").toString();
         request.owner=node.tableProperties.value("owner").toString();
         sql=tablespaceSql(syntax,node,request);
-    } else if (drop && scriptTableChild(node) && supportsObjectProperties(syntax.driver,node.kind)) {
-        auto table=node;
-        table.kind="table";
-        table.name=table.object;
-        table.key.clear();
-        const auto definition=readTableDefinition(db,original,table,cancel);
-        const auto item=std::find_if(definition.objects.cbegin(),definition.objects.cend(),[&](const auto& entry) {
-            return tableObjectKindKey(entry.kind)==node.kind && entry.name==node.name;
-        });
-        if (item==definition.objects.cend()) fail("表对象已变化，请刷新导航树。");
-        auto before=definition;
-        before.objects={*item};
-        auto after=before;
-        after.objects.clear();
-        sql=tableObjectDrops(syntax,before,after).join(";\n");
+    } else if (scriptTableChild(node) && (action==CatalogDdl::Drop || action==CatalogDdl::Alter)) {
+        return readTableChildDdl(db,original,node,action,cancel);
     } else if (drop) {
         verifyRoutineIdentity(db,original,node,cancel);
         sql=catalogObjectChangeSql(syntax,node,CatalogObjectChange::Drop);
@@ -4005,4 +3994,5 @@ void writeCatalogBatchSql(const ConnectionProfile& profile, const QVector<Catalo
     }
 }
 
+bool objectTableMetadataSupported(DatabaseKind kind) { return tableMetadataSupported(kind); }
 }

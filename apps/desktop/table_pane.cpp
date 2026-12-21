@@ -14,6 +14,7 @@
 #include "sql_outline.hpp"
 #include "components.hpp"
 #include "connection_form.hpp"
+#include "search_highlights.hpp"
 #include <QTableView>
 #include <QHeaderView>
 #include <QVBoxLayout>
@@ -22,7 +23,6 @@
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QSplitter>
-#include <QStyledItemDelegate>
 #include <QApplication>
 #include <QClipboard>
 #include <QJsonArray>
@@ -106,14 +106,14 @@ bool supportsScale(quesail::DatabaseKind driver, const QString& type) {
         (quesail::isMySqlFamily(driver) && mysqlFloating.match(type).hasMatch());
 }
 
-class FieldDelegate final : public QStyledItemDelegate {
+class FieldDelegate final : public quesail::ui::SearchHighlightDelegate {
     std::function<QComboBox*(QWidget*)> collationPicker_;
 
 public:
     quesail::DatabaseKind kind;
     FieldDelegate(quesail::DatabaseKind k, QObject* parent,
                   std::function<QComboBox*(QWidget*)> collationPicker)
-        : QStyledItemDelegate(parent), collationPicker_(std::move(collationPicker)), kind(k) {}
+        : quesail::ui::SearchHighlightDelegate(parent), collationPicker_(std::move(collationPicker)), kind(k) {}
     QWidget* createEditor(QWidget* p,const QStyleOptionViewItem&,const QModelIndex& index)const override {
         if (index.column()==9 && collationPicker_) return collationPicker_(p);
         if (index.column()==5 && kind==quesail::DatabaseKind::ManticoreSearch) {
@@ -1101,8 +1101,7 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
             fields->setRowHidden(r, !match);
             if (match) {
                 ++visibleCount;
-                if (firstVisible < 0)
-                    firstVisible = r;
+                if (firstVisible < 0) firstVisible = r;
             }
         }
         fieldFilterCount->setText(query.isEmpty()
@@ -1115,6 +1114,7 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
             else
                 fields->setCurrentIndex(QModelIndex{});
         }
+        quesail::ui::setViewSearchHighlight(fields, query);
     };
     connect(fieldFilterInput, &QLineEdit::textChanged, this, [applyFieldFilter] { applyFieldFilter(-1); });
     connect(model, &QAbstractItemModel::modelReset, this, [applyFieldFilter] { applyFieldFilter(-1); });

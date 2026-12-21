@@ -1,4 +1,5 @@
 #include "main_window_internal.hpp"
+#include "search_highlights.hpp"
 #include "editor_workspace_sync.hpp"
 #include "sql_workspace_usages_dialog.hpp"
 #include "quesail/workspace_index_store.hpp"
@@ -2272,6 +2273,7 @@ QString MainWindow::chooseSshConnection(const QString &current) {
     list->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     list->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     layout->addWidget(list, 1);
+    bindViewSearchHighlight(list, search);
     auto *actions = new QHBoxLayout;
     auto *favorite = new Button("收藏", "sshFavorite", QuickActionIcon::Save);
     actions->addWidget(favorite);

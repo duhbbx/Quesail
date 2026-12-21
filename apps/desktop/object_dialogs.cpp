@@ -5,6 +5,7 @@
 #include "components.hpp"
 #include "editor.hpp"
 #include "database_action_form.hpp"
+#include "result_grid.hpp"
 #include <QSet>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -84,27 +85,29 @@ ObjectDetailsDialog::ObjectDetailsDialog(const ConnectionProfile& profile, const
         layout->addWidget(sections_, 1);
     }
     auto* grid = new ObjectGrid(sections_ ? static_cast<QWidget*>(sections_) : this);
+    propertiesGrid_ = grid;
     grid->setObjectName("objectPropertiesGrid");
     properties_ = new QStandardItemModel(grid);
     properties_->setHorizontalHeaderLabels({"属性", "值"});
     grid->setModel(properties_);
     grid->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    grid->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    grid->horizontalHeader()->setStretchLastSection(true);
+    auto* propHeader = grid->horizontalHeader();
+    propHeader->setSectionResizeMode(0, QHeaderView::Interactive);
+    propHeader->setSectionResizeMode(1, QHeaderView::Interactive);
+    propHeader->setStretchLastSection(true);
+    propHeader->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    propHeader->setMinimumSectionSize(80);
     grid->verticalHeader()->hide();
     grid->setAlternatingRowColors(true);
     grid->setShowGrid(false);
     grid->verticalHeader()->setMinimumSectionSize(30);
     if (!namespaceDetails_) properties_->appendRow({new QStandardItem(quesail::trText(QStringLiteral("名称"))), new QStandardItem(name)});
     properties_->appendRow({new QStandardItem(quesail::trText(QStringLiteral("对象类型"))), new QStandardItem(quesail::trText(catalogObjectTypeName(node.kind)))});
+    autoFitGridColumns(propertiesGrid_, kDefaultMaxGridColumnWidth, 96, 200);
     if (sections_) {
         propertiesPage_ = grid;
         sections_->addTab(grid, "属性");
     } else {
-        grid->horizontalHeader()->setMinimumSectionSize(156);
-        grid->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
-        grid->setColumnWidth(0, 178);
-        grid->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         grid->verticalHeader()->setMinimumSectionSize(32);
         grid->verticalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
         grid->setWordWrap(true);
@@ -184,6 +187,7 @@ void ObjectDetailsDialog::showDetails(const CatalogObjectDetails& details) {
             value->setToolTip(valueText);
             properties_->appendRow({label, value});
         }
+        autoFitGridColumns(propertiesGrid_, kDefaultMaxGridColumnWidth, 96, 200);
     }
     sql_->setSourceSql(details.sql);
     sql_->setPlaceholderText(quesail::trText(QStringLiteral("服务器目录未提供此对象的独立 SQL 定义")));

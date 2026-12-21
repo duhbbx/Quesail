@@ -27,6 +27,16 @@ MainWindow::createObjectsPane(const quesail::ConnectionProfile &profile,
             if (auto *item = navigation_->catalogItem(pane->profileId, node))
               navigation_->showContextMenu(item, global);
           });
+  connect(pane, &ObjectsPane::batchContextRequested, this,
+          [this, pane](const QVector<quesail::CatalogNode> &nodes, const QPoint &global) {
+            if (nodes.size() < 2)
+              return;
+            quesail::ui::ContextMenu menu(this);
+            menu.setObjectName(QStringLiteral("nodeContextMenu"));
+            populateBatchObjectMenu(&menu, pane->profileId, nodes);
+            if (!menu.isEmpty())
+              menu.execAt(global, this);
+          });
   connect(&service_, &quesail::QueryService::objectDetailsCompleted,
           pane, &ObjectsPane::showDetails);
   connect(pane, &ObjectsPane::detailsRequested, this,

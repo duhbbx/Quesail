@@ -338,10 +338,15 @@ class MainWindow final : public QMainWindow {
     void saveSource(SourcePane *);
     void populateBatchObjectMenu(QMenu *, const QString &, const QVector<quesail::CatalogNode> &);
     void appendFolderBatchSqlMenu(QMenu &, const QString &, const quesail::CatalogNode &);
+    void appendCatalogDdlActions(QMenu &, const QString &, const quesail::CatalogNode &, quesail::DatabaseKind);
     void submitBatchObjectSql(const QString &, const QVector<quesail::CatalogNode> &,
                               std::optional<quesail::StatementTemplate>, bool saveFile);
+    void submitBatchObjectDdl(const QString &, const QVector<quesail::CatalogNode> &,
+                              quesail::CatalogDdl, bool saveFile);
     void submitFolderBatchSql(const QString &, const quesail::CatalogNode &, const QString &,
                                std::optional<quesail::StatementTemplate>, bool saveFile);
+    void submitFolderBatchDdl(const QString &, const quesail::CatalogNode &, const QString &,
+                              quesail::CatalogDdl, bool saveFile);
     void compileSelectedObjects(const QString &, const QVector<quesail::CatalogNode> &,
                                 const std::function<void()> &onDone = {});
     void submitCatalogDdl(const QString &, const quesail::CatalogNode &, quesail::CatalogDdl);

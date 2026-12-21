@@ -960,17 +960,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           if (driver != quesail::DatabaseKind::QuestDb) add("DELETE", quesail::StatementTemplate::Delete);
         }
       }
-      const bool create = quesail::supportsCatalogDdl(driver,actionNode,quesail::CatalogDdl::Create);
-      const bool drop = quesail::supportsCatalogDdl(driver,actionNode,quesail::CatalogDdl::Drop);
-      if (!generate->isEmpty() && (create || drop)) generate->addSeparator();
-      if (create)
-        addIconAction(*generate,Icon::NewQuery,"CREATE",this,[this,id,actionNode] {
-          submitCatalogDdl(id,actionNode,quesail::CatalogDdl::Create);
-        })->setObjectName("contextGenerateCreateSql");
-      if (drop)
-        addIconAction(*generate,Icon::Remove,"DROP",this,[this,id,actionNode] {
-          submitCatalogDdl(id,actionNode,quesail::CatalogDdl::Drop);
-        })->setObjectName("contextGenerateDropSql");
+      appendCatalogDdlActions(*generate, id, actionNode, driver);
       break;
     }
     case A::Separator:

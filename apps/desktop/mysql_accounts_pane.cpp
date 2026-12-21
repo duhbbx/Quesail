@@ -1,6 +1,7 @@
 #include "mysql_accounts_pane.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
+#include "search_highlights.hpp"
 #include <QAbstractItemView>
 #include <QCompleter>
 #include <QDialogButtonBox>
@@ -143,6 +144,7 @@ MySqlAccountsPane::MySqlAccountsPane(const quesail::ConnectionProfile &profile,
     accountsView_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     accountsView_->header()->setSectionResizeMode(
         1, QHeaderView::ResizeToContents);
+    bindViewSearchHighlight(accountsView_, accountFilter_);
     list->addWidget(accountsView_, 1);
     accountCount_ = plain("尚未读取账号");
     list->addWidget(accountCount_);

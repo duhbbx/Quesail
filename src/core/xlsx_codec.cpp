@@ -621,6 +621,11 @@ QByteArray buildContentTypesXml(int sheetCount) {
     w.writeAttribute(QStringLiteral("ContentType"),
                      QStringLiteral("application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"));
 
+    w.writeEmptyElement(QStringLiteral("Override"));
+    w.writeAttribute(QStringLiteral("PartName"), QStringLiteral("/xl/sharedStrings.xml"));
+    w.writeAttribute(QStringLiteral("ContentType"),
+                     QStringLiteral("application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"));
+
     for (int i = 0; i < sheetCount; ++i) {
         w.writeEmptyElement(QStringLiteral("Override"));
         w.writeAttribute(QStringLiteral("PartName"), QStringLiteral("/xl/worksheets/sheet%1.xml").arg(i + 1));
@@ -657,6 +662,13 @@ QByteArray buildWorkbookXml(const QStringList &sheetNames) {
     w.writeDefaultNamespace(QStringLiteral("http://schemas.openxmlformats.org/spreadsheetml/2006/main"));
     w.writeNamespace(QStringLiteral("http://schemas.openxmlformats.org/officeDocument/2006/relationships"),
                      QStringLiteral("r"));
+    w.writeStartElement(QStringLiteral("bookViews"));
+    w.writeEmptyElement(QStringLiteral("workbookView"));
+    w.writeAttribute(QStringLiteral("xWindow"), QStringLiteral("0"));
+    w.writeAttribute(QStringLiteral("yWindow"), QStringLiteral("0"));
+    w.writeAttribute(QStringLiteral("windowWidth"), QStringLiteral("24000"));
+    w.writeAttribute(QStringLiteral("windowHeight"), QStringLiteral("15000"));
+    w.writeEndElement();
     w.writeStartElement(QStringLiteral("sheets"));
     for (int i = 0; i < sheetNames.size(); ++i) {
         w.writeEmptyElement(QStringLiteral("sheet"));
@@ -689,6 +701,11 @@ QByteArray buildWorkbookRelsXml(int sheetCount) {
     w.writeAttribute(QStringLiteral("Type"),
                      QStringLiteral("http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles"));
     w.writeAttribute(QStringLiteral("Target"), QStringLiteral("styles.xml"));
+    w.writeEmptyElement(QStringLiteral("Relationship"));
+    w.writeAttribute(QStringLiteral("Id"), QStringLiteral("rId%1").arg(sheetCount + 2));
+    w.writeAttribute(QStringLiteral("Type"),
+                     QStringLiteral("http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings"));
+    w.writeAttribute(QStringLiteral("Target"), QStringLiteral("sharedStrings.xml"));
     w.writeEndElement();
     w.writeEndDocument();
     return xml;
@@ -798,24 +815,39 @@ void appendEscapedXmlText(QByteArray &out, QStringView text) {
         out.append(data + chunkStart, len - chunkStart);
 }
 
-void appendInlineStringCellXml(QByteArray &xml, const QByteArray &colLetters, const QByteArray &rowStr,
-                               const QString &text, bool bold = false) {
-    xml.append("<c r=\"");
-    xml.append(colLetters);
-    xml.append(rowStr);
-    xml.append(bold ? "\" t=\"inlineStr\" s=\"1\"><is><t" : "\" t=\"inlineStr\"><is><t");
-    bool preserveSpace = false;
-    if (!text.isEmpty() && (text.front().isSpace() || text.back().isSpace()))
-        preserveSpace = true;
-    if (preserveSpace)
-        xml.append(" xml:space=\"preserve\">");
-    else
-        xml.append(">");
-    appendEscapedXmlText(xml, text);
-    xml.append("</t></is></c>");
+struct SharedStringTable {
+    QHash<QString, int> indexByText;
+    QVector<QString> strings;
+    qint64 totalRefs = 0;
+    int intern(const QString &raw) {
+        ++totalRefs;
+        if (const auto it = indexByText.constFind(raw); it != indexByText.cend()) return *it;
+        const int idx = int(strings.size());
+        indexByText.insert(raw, idx); strings.push_back(raw);
+        return idx;
+    }
+};
+QByteArray buildSharedStringsXml(const SharedStringTable &sst) {
+    QByteArray xml;
+    xml.reserve(qMax<qsizetype>(256, qsizetype(sst.strings.size()) * 24 + 128));
+    xml.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+               "<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" count=\"" +
+               QByteArray::number(sst.totalRefs) + "\" uniqueCount=\"" + QByteArray::number(sst.strings.size()) + "\">");
+    for (const QString &s : sst.strings) {
+        xml.append(!s.isEmpty() && (s.front().isSpace() || s.back().isSpace()) ? "<si><t xml:space=\"preserve\">" : "<si><t>");
+        appendEscapedXmlText(xml, s);
+        xml.append("</t></si>");
+    }
+    return xml.append("</sst>");
+}
+void appendSharedStringCellXml(QByteArray &xml, const QByteArray &colLetters, const QByteArray &rowStr,
+                               const QString &text, SharedStringTable &sst, bool bold = false) {
+    xml.append("<c r=\"" + colLetters + rowStr + (bold ? "\" t=\"s\" s=\"1\"><v>" : "\" t=\"s\"><v>") +
+               QByteArray::number(sst.intern(text)) + "</v></c>");
 }
 
-void appendCellXml(QByteArray &xml, const QByteArray &colLetters, const QByteArray &rowStr, const QVariant &value) {
+void appendCellXml(QByteArray &xml, const QByteArray &colLetters, const QByteArray &rowStr,
+                   const QVariant &value, SharedStringTable &sst) {
     if (!value.isValid() || value.isNull())
         return;
 
@@ -857,18 +889,20 @@ void appendCellXml(QByteArray &xml, const QByteArray &colLetters, const QByteArr
     }
 
     if (type == QMetaType::QByteArray) {
-        appendInlineStringCellXml(xml, colLetters, rowStr, QString::fromLatin1(value.toByteArray().toHex()));
+        appendSharedStringCellXml(xml, colLetters, rowStr, QString::fromLatin1(value.toByteArray().toHex()), sst);
         return;
     }
 
-    appendInlineStringCellXml(xml, colLetters, rowStr, value.toString());
+    appendSharedStringCellXml(xml, colLetters, rowStr, value.toString(), sst);
 }
 
 QByteArray buildSheetXml(const XlsxSheetData &sheet,
                          const Cancellation &cancel,
                          const TaskProgressCallback &progress,
                          qint64 &doneRows,
-                         qint64 totalRows) {
+                         qint64 totalRows,
+                         int sheetIndex,
+                         SharedStringTable &sst) {
     int maxCols = sheet.columns.size();
     for (const auto &row : sheet.rows)
         maxCols = qMax(maxCols, int(row.size()));
@@ -884,8 +918,13 @@ QByteArray buildSheetXml(const XlsxSheetData &sheet,
         qsizetype(64 * 1024 * 1024));
     xml.reserve(estBytes);
     xml.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
-               "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
-               "<sheetData>");
+               "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">");
+    const int totalSheetRows = (sheet.columns.isEmpty() ? 0 : 1) + int(sheet.rows.size());
+    if (maxCols > 0 && totalSheetRows > 0)
+        xml.append("<dimension ref=\"A1:" + colNames.last() + QByteArray::number(totalSheetRows) + "\"/>");
+    xml.append(sheetIndex == 0 ? "<sheetViews><sheetView tabSelected=\"1\" workbookViewId=\"0\"/></sheetViews>"
+                               : "<sheetViews><sheetView workbookViewId=\"0\"/></sheetViews>");
+    xml.append("<sheetFormatPr defaultRowHeight=\"15\"/><sheetData>");
 
     int rowNum = 1;
     if (!sheet.columns.isEmpty()) {
@@ -894,7 +933,7 @@ QByteArray buildSheetXml(const XlsxSheetData &sheet,
         xml.append(rowStr);
         xml.append("\">");
         for (int col = 0; col < sheet.columns.size(); ++col)
-            appendInlineStringCellXml(xml, colNames.at(col), rowStr, sheet.columns.at(col), true);
+            appendSharedStringCellXml(xml, colNames.at(col), rowStr, sheet.columns.at(col), sst, true);
         xml.append("</row>");
         ++rowNum;
     }
@@ -909,7 +948,7 @@ QByteArray buildSheetXml(const XlsxSheetData &sheet,
         xml.append(rowStr);
         xml.append("\">");
         for (int col = 0; col < row.size(); ++col)
-            appendCellXml(xml, colNames.at(col), rowStr, row.at(col));
+            appendCellXml(xml, colNames.at(col), rowStr, row.at(col), sst);
         xml.append("</row>");
         ++rowNum;
         ++doneRows;
@@ -947,13 +986,15 @@ void writeWorkbookToDevice(QIODevice &device,
     zip.addEntry(QByteArrayLiteral("xl/_rels/workbook.xml.rels"), buildWorkbookRelsXml(sheets.size()));
     zip.addEntry(QByteArrayLiteral("xl/styles.xml"), buildStylesXml());
 
+    SharedStringTable sst;
     for (int i = 0; i < sheets.size(); ++i) {
         if (cancel && cancel->load())
             fail(QStringLiteral("导出已停止"));
         const QByteArray sheetPath = QStringLiteral("xl/worksheets/sheet%1.xml").arg(i + 1).toUtf8();
-        const QByteArray sheetXml = buildSheetXml(sheets.at(i), cancel, progress, doneRows, totalRows);
+        const QByteArray sheetXml = buildSheetXml(sheets.at(i), cancel, progress, doneRows, totalRows, i, sst);
         zip.addEntry(sheetPath, sheetXml);
     }
+    zip.addEntry(QByteArrayLiteral("xl/sharedStrings.xml"), buildSharedStringsXml(sst));
     zip.finish();
 }
 

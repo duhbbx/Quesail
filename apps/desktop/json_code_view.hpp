@@ -60,6 +60,7 @@ public:
     int foldableBlockCount() const { return folds_.size(); }
     int collapsedBlockCount() const { return collapsed_.size(); }
     int gutterWidth() const;
+    int setSearchHighlight(const QString &query, int activePos = -1);
 
 public slots:
     void refreshTheme();
@@ -70,6 +71,9 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
     void mouseDoubleClickEvent(QMouseEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
+    int appendSearchHighlightSelections(QList<QTextEdit::ExtraSelection> &extras) const;
+    const QString &searchHighlightQuery() const { return searchHighlightQuery_; }
+    int searchHighlightActivePos() const { return searchActivePos_; }
 
 private:
     class Gutter;
@@ -97,6 +101,8 @@ private:
     QVector<CollapsedRange> collapsed_;
     bool jsonEnabled_ = true;
     bool updatingVisibility_ = false;
+    QString searchHighlightQuery_;
+    int searchActivePos_ = -1;
 };
 
 /**

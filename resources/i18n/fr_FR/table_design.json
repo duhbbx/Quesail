@@ -1240,6 +1240,7 @@
     "现有 DBGroup，例如 g1, g2": "DBGroup existant, par ex. g1, g2",
     "琥珀橙": "Orange ambre",
     "生成": "Générer",
+    "生成 ALTER 语句": "Générer l’instruction ALTER",
     "生成 CREATE 语句": "Générer l'instruction CREATE",
     "生成 DROP 语句": "Générer l'instruction DROP",
     "生成 SQL 失败": "Échec de la génération du SQL",

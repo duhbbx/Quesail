@@ -1240,6 +1240,7 @@
     "现有 DBGroup，例如 g1, g2": "Existing DBGroup, e.g., g1, g2",
     "琥珀橙": "Amber Orange",
     "生成": "Generate",
+    "生成 ALTER 语句": "Generate ALTER Statement",
     "生成 CREATE 语句": "Generate CREATE Statement",
     "生成 DROP 语句": "Generate DROP Statement",
     "生成 SQL 失败": "Failed to generate SQL",

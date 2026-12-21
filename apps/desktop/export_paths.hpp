@@ -14,6 +14,7 @@ namespace ui {
 struct ExportContext {
   QString connection, database, schema;
   bool iotdbTable = false;
+  QStringList columnComments;
 };
 
 ExportContext exportContext(const ConnectionProfile &, QString database = {}, QString schema = {});

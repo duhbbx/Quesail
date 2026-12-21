@@ -1,6 +1,7 @@
 #include "main_window.hpp"
 #include "quesail/i18n.hpp"
 #include "mysql_accounts_pane.hpp"
+#include "search_highlights.hpp"
 #include "server_accounts_pane.hpp"
 #include "query_session_controller.hpp"
 #include "query_snippet_controller.hpp"
@@ -735,6 +736,7 @@ void MainWindow::openQueryLibrary(const QString& requestedId, const QString& req
         quesail::trText(QStringLiteral("修改时间")),
         QStringLiteral("SQL")});
     pane->grid->setModel(pane->model);
+    quesail::ui::bindViewSearchHighlight(pane->grid, pane->filter);
     pane->grid->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     pane->grid->setColumnWidth(1, 98);
     pane->grid->setColumnWidth(2, 158);

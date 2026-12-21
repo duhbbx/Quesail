@@ -4537,13 +4537,18 @@ void UiTest::exportPreferencesApplyToOpenQueryAndFileFormat() {
     QTRY_COMPARE_WITH_TIMEOUT(complete.size(), 1, 4000);
     QString suggested, initialDirectory;
     QTimer::singleShot(0, &window, [&] {
-        auto *picker = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
-        if (!picker) picker = window.findChild<QFileDialog *>();
-        if (!picker) return;
-        initialDirectory = picker->directory().absolutePath();
-        suggested = QFileInfo(picker->selectedFiles().value(0)).fileName();
-        picker->selectNameFilter("JSON (*.json)");
-        QMetaObject::invokeMethod(picker, "accept", Qt::DirectConnection);
+        auto *dlg = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dlg) dlg = window.findChild<QDialog *>(QStringLiteral("resultExportDialog"));
+        if (!dlg) return;
+        auto *pathInput = dlg->findChild<QLineEdit *>(QStringLiteral("resultExportPath"));
+        auto *fmtBox = dlg->findChild<QComboBox *>(QStringLiteral("resultExportFormat"));
+        if (!pathInput || !fmtBox) return;
+        const QFileInfo fi(pathInput->text());
+        initialDirectory = fi.absolutePath();
+        suggested = fi.fileName();
+        if (const int idx = fmtBox->findData(QStringLiteral("JSON (*.json)")); idx >= 0)
+            fmtBox->setCurrentIndex(idx);
+        QMetaObject::invokeMethod(dlg, "accept", Qt::DirectConnection);
     });
     auto *footerExport = pane->findChild<QToolButton *>(QStringLiteral("exportResultFooter")); QVERIFY(footerExport); footerExport->click();
     QCOMPARE(initialDirectory, folder);

@@ -685,7 +685,8 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QFrame#inlineFindInputBox QLineEdit { background:transparent; border:0; color:%5; padding:0; }
         QFrame#inlineFindBar QLineEdit#sqlReplaceText, QFrame#sqlFindBar QLineEdit#sqlReplaceText { background:%3; border:1px solid %2; border-radius:5px; color:%5; padding:1px 6px; }
         QFrame#inlineFindBar QLineEdit#sqlReplaceText:focus, QFrame#sqlFindBar QLineEdit#sqlReplaceText:focus { border-color:%4; }
-        QFrame#inlineFindBar QToolButton, QFrame#sqlFindBar QToolButton, QFrame#queryMessagesFindBar QToolButton { background:transparent; border:1px solid transparent; border-radius:4px; color:%6; padding:0 4px; }
+        QFrame#inlineFindBar QToolButton, QFrame#sqlFindBar QToolButton, QFrame#queryMessagesFindBar QToolButton { background:transparent; border:1px solid transparent; border-radius:4px; color:%6; padding:0 6px; }
+        QFrame#inlineFindBar QToolButton[inlineIconOnly="true"], QFrame#sqlFindBar QToolButton[inlineIconOnly="true"], QFrame#queryMessagesFindBar QToolButton[inlineIconOnly="true"] { padding:0; }
         QFrame#inlineFindBar QToolButton:hover, QFrame#sqlFindBar QToolButton:hover, QFrame#queryMessagesFindBar QToolButton:hover { background:%7; color:%5; }
         QFrame#inlineFindBar QToolButton:checked, QFrame#sqlFindBar QToolButton:checked, QFrame#queryMessagesFindBar QToolButton:checked { background:%8; border-color:%9; color:%10; font-weight:600; }
         QLabel#sqlFindStatus { color:%11; background:transparent; padding:0 2px; }

@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 
 #include "components.hpp"
+#include "search_highlights.hpp"
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
 
@@ -254,6 +255,7 @@ KeymapDialog::KeymapDialog(const quesail::KeymapProfile &initial, QWidget *paren
 
     tableView_ = new QTableView(this);
     tableView_->setModel(proxyModel_);
+    quesail::ui::bindViewSearchHighlight(tableView_, filterInput_);
     tableView_->setItemDelegateForColumn(3, new ShortcutDelegate(tableView_));
     tableView_->setSelectionBehavior(QAbstractItemView::SelectRows);
     tableView_->setSelectionMode(QAbstractItemView::SingleSelection);
