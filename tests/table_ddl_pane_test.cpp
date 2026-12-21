@@ -1,4 +1,5 @@
 #include "chrome_buttons.hpp"
+#include "data_transfer_pane.hpp"
 #include "editor.hpp"
 #include "editor_hover_preview.hpp"
 #include "main_window.hpp"
@@ -7,6 +8,7 @@
 #include "sqlite_fixture.hpp"
 #include "sql_outline.hpp"
 #include "table_ddl_pane.hpp"
+#include "theme_style.hpp"
 #include "quesail/ui_theme.hpp"
 #include "quesail/database.hpp"
 #include "quesail/i18n.hpp"
@@ -66,6 +68,7 @@ private slots:
     void outlineExcerptPreservesUtf8With0xA0Bytes();
     void sqlOutlineExpandAndCollapseAllButtons();
     void olapTableDesignPaneIsPerEngineTabEnteredFromNavigation();
+    void migrationStepperUsesReadableThemeStyles();
 };
 
 void TableDdlPaneTest::nativeAndSynthesizedDdlStates() {
@@ -850,6 +853,34 @@ void TableDdlPaneTest::olapTableDesignPaneIsPerEngineTabEnteredFromNavigation() 
     QTemporaryDir dir;
     MainWindow window(withSqliteFixture(dir.path()));
     QVERIFY(!window.findChild<QAction *>(QStringLiteral("menuOlapDesigner")));
+}
+
+void TableDdlPaneTest::migrationStepperUsesReadableThemeStyles() {
+    QTemporaryDir dir;
+    DataTransferPane pane(nullptr, nullptr, dir.path());
+    for (int i = 0; i < 5; ++i) {
+        auto *btn = pane.findChild<QToolButton *>(QStringLiteral("transferStep%1").arg(i));
+        QVERIFY(btn);
+        QVERIFY(btn->styleSheet().isEmpty());
+    }
+
+    const quesail::ThemeSpec original = quesail::activeThemeSpec();
+    const auto restore = qScopeGuard([&] { quesail::ui::applyTheme(&pane, original); });
+
+    for (const QString &themeId : {QStringLiteral("light"), QStringLiteral("dark"),
+                                   QStringLiteral("light-yellow"), QStringLiteral("light-green")}) {
+        QVERIFY(quesail::hasTheme(themeId));
+        const quesail::ThemeSpec spec = quesail::themeSpecById(themeId);
+        quesail::ui::applyTheme(&pane, spec);
+        const QString qss = qApp->styleSheet();
+        const QString checkedRule = QStringLiteral(
+            "QFrame#transferStepperCard QToolButton:checked { background:%1; border-color:%1; color:white; font-weight:600; }")
+                                        .arg(spec.colors.accent);
+        QVERIFY2(qss.contains(checkedRule), qPrintable(themeId));
+        QVERIFY(!qss.contains(QStringLiteral(
+            "QFrame#transferStepperCard QToolButton:checked { background:%1; color:%2;")
+                                  .arg(spec.colors.accent, spec.colors.accentText)));
+    }
 }
 
 QTEST_MAIN(TableDdlPaneTest)

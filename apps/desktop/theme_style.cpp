@@ -638,6 +638,11 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QWidget#sqlBreadcrumbsBar QToolButton:hover { background:%5; color:%7; }
         QWidget#sqlBreadcrumbsBar QLabel { background:transparent; color:%9; }
         QWidget#sqlOutline QToolButton { padding:2px; border-radius:4px; }
+        QFrame#transferStepperCard QToolButton { padding:5px 10px; border-radius:6px; font-weight:500; color:%7; }
+        QFrame#transferStepperCard QToolButton:hover { background:%5; color:%7; }
+        QFrame#transferStepperCard QToolButton:checked { background:%10; border-color:%10; color:white; font-weight:600; }
+        QFrame#transferStepperCard QToolButton:checked:hover { background:%11; border-color:%11; color:white; }
+        QFrame#transferStepperCard QToolButton:checked:disabled { background:%18; border-color:%18; color:%19; }
         QLabel#objectInspectorName { font-size:%40px; font-weight:650; color:%7; }
         QLabel#objectInspectorScope, QLabel#objectDefinitionStatus, QLabel#objectPropertyKey { color:%8; }
         QLabel#objectPropertySection { font-weight:650; color:%26; padding-top:6px; }

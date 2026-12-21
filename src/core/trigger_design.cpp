@@ -62,49 +62,6 @@ QueryResult run(Database &db, const QString &sql, const Cancellation &c, int row
     return r;
 }
 
-QString extractLeadingCommentText(const QString &source) {
-    int pos = 0;
-    const int n = int(source.size());
-    while (pos < n && source.at(pos).isSpace())
-        ++pos;
-    if (pos + 1 >= n)
-        return {};
-    QStringList lines;
-    while (pos + 1 < n) {
-        if (source.at(pos) == QLatin1Char('-') && source.at(pos + 1) == QLatin1Char('-')) {
-            int end = source.indexOf(QLatin1Char('\n'), pos + 2);
-            if (end < 0)
-                end = n;
-            const QString line = source.mid(pos + 2, end - pos - 2).trimmed();
-            if (!line.isEmpty())
-                lines << line;
-            pos = end;
-            while (pos < n && source.at(pos).isSpace())
-                ++pos;
-            continue;
-        }
-        if (source.at(pos) == QLatin1Char('/') && source.at(pos + 1) == QLatin1Char('*')) {
-            const int close = source.indexOf(QStringLiteral("*/"), pos + 2);
-            if (close < 0)
-                break;
-            for (QString rawLine : source.mid(pos + 2, close - pos - 2).split(QLatin1Char('\n'))) {
-                rawLine = rawLine.trimmed();
-                while (rawLine.startsWith(QLatin1Char('*')))
-                    rawLine.remove(0, 1);
-                rawLine = rawLine.trimmed();
-                if (!rawLine.isEmpty())
-                    lines << rawLine;
-            }
-            break;
-        }
-        break;
-    }
-    QString result = lines.join(QLatin1Char(' ')).simplified();
-    if (result.size() > 240)
-        result = result.left(240).trimmed();
-    return result;
-}
-
 QString extractTriggerActionFromDdl(const QString &sql, bool defaultAfter) {
     QString header = sql.left(512);
     header.replace(QRegularExpression(QStringLiteral("--[^\\n]*")), QStringLiteral(" "));
@@ -745,17 +702,49 @@ QString triggerDefinitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     return "SELECT text FROM all_source WHERE owner=" + lit(scope, k) +
            " AND name=" + lit(n.object, k) + " AND type='TRIGGER' ORDER BY line";
 }
-QString extractLeadingTriggerComment(const QString &sql) {
-    if (sql.isEmpty())
-        return {};
-    if (const QString top = extractLeadingCommentText(sql); !top.isEmpty())
-        return top;
-    static const QRegularExpression kBegin(QStringLiteral("\\bBEGIN\\b"),
-                                           QRegularExpression::CaseInsensitiveOption);
-    const auto match = kBegin.match(sql.left(1024));
-    if (!match.hasMatch())
-        return {};
-    return extractLeadingCommentText(sql.mid(match.capturedEnd()));
+qsizetype firstSqlTokenOffset(const QString &sql) {
+    const qsizetype n = sql.size();
+    qsizetype pos = 0;
+    while (pos < n) {
+        while (pos < n && sql.at(pos).isSpace())
+            ++pos;
+        if (pos + 1 < n && sql.at(pos) == QLatin1Char('-') && sql.at(pos + 1) == QLatin1Char('-')) {
+            const qsizetype end = sql.indexOf(QLatin1Char('\n'), pos + 2);
+            pos = (end < 0) ? n : (end + 1);
+            continue;
+        }
+        if (pos + 1 < n && sql.at(pos) == QLatin1Char('/') && sql.at(pos + 1) == QLatin1Char('*')) {
+            const qsizetype close = sql.indexOf(QLatin1String("*/"), pos + 2);
+            if (close < 0)
+                return n;
+            pos = close + 2;
+            continue;
+        }
+        break;
+    }
+    return pos;
+}
+bool sqlStartsWithKeyword(const QString &sql, QLatin1String keyword) {
+    if (keyword.size() == 0)
+        return false;
+    const qsizetype pos = firstSqlTokenOffset(sql);
+    const qsizetype end = pos + keyword.size();
+    if (end > sql.size())
+        return false;
+    if (sql.mid(pos, keyword.size()).compare(keyword, Qt::CaseInsensitive) != 0)
+        return false;
+    if (end == sql.size())
+        return true;
+    const QChar next = sql.at(end);
+    return !(next.isLetterOrNumber() || next == QLatin1Char('_') || next == QLatin1Char('$'));
+}
+QString ensureCreateDdlPrefix(QString sql, const QString &prefix) {
+    sql = sql.trimmed();
+    const qsizetype pos = firstSqlTokenOffset(sql);
+    if (pos >= sql.size() || sqlStartsWithKeyword(sql, QLatin1String("CREATE")))
+        return sql;
+    sql.insert(pos, prefix);
+    return sql;
 }
 
 void populateTriggerNodeMetadata(CatalogNode &node, const QString &tableName,
@@ -923,16 +912,12 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
               (table.isEmpty() ? QString{} : " AND table_name=" + lit(table, k)) +
               " ORDER BY table_name,trigger_name";
     const auto result = run(db, sql, c);
-    QHash<QString, QString> damengActions, damengComments;
+    QHash<QString, QString> damengActions;
     if (k == K::Dameng && !result.rows.isEmpty() && !c->load()) {
         auto collectHeader = [&](const QString &name, const QString &ddl) {
             if (!damengActions.contains(name)) {
                 const QString act = extractTriggerActionFromDdl(ddl, false);
                 if (!act.isEmpty()) damengActions.insert(name, act);
-            }
-            if (!damengComments.contains(name)) {
-                const QString cmt = extractLeadingTriggerComment(ddl);
-                if (!cmt.isEmpty()) damengComments.insert(name, cmt);
             }
         };
         try {
@@ -944,7 +929,7 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
             }
         } catch (...) {}
         bool missing = false;
-        for (const auto &r : result.rows) if (!damengActions.contains(r.value(0).toString()) || !damengComments.contains(r.value(0).toString())) { missing = true; break; }
+        for (const auto &r : result.rows) if (!damengActions.contains(r.value(0).toString())) { missing = true; break; }
         if (missing && !c->load()) {
             try {
                 const auto bodyRes = db.execute("SELECT trigger_name,trigger_body FROM SYS.ALL_TRIGGERS WHERE owner=" + lit(scope, k) + " AND table_name IS NOT NULL" + (table.isEmpty() ? QString{} : " AND table_name=" + lit(table, k)), {4096, 2 * 1024 * 1024, 4096}, c);
@@ -972,7 +957,6 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
         if (k == K::SQLite) {
             const QString ddl = row.value(7).toString();
             actionText = extractTriggerActionFromDdl(ddl, true);
-            commentText = extractLeadingTriggerComment(ddl);
         } else if (usesPostgresTriggers(k)) {
             bool ok = false;
             const int tgtype = row.value(5).toString().toInt(&ok);
@@ -987,7 +971,6 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
             commentText = row.value(7).toString().trimmed();
         } else if (k == K::Dameng) {
             actionText = damengActions.value(n.name);
-            commentText = damengComments.value(n.name);
         } else if (row.size() > 6) {
             actionText = formatTriggerActionText(row.value(5).toString(), row.value(6).toString());
             commentText = row.value(7).toString().trimmed();
@@ -1103,7 +1086,7 @@ SourceDefinition readTriggerDefinition(Database &db, const ConnectionProfile &p,
         const auto body=row[1].toString().trimmed(),condition=row[8].toString().trimmed();
         if(body.isEmpty())fail("无权读取完整触发器源码");
         d.node.key=row[3].toString();d.creationContext={{"tableSchema",row[2].toString()},{"table",row[3].toString()},{"enabled",row[4].toString()=="ENABLED"},{"timing",row[5].toString()},{"event",row[6].toString()}};
-        if(body.startsWith("CREATE",Qt::CaseInsensitive))d.sql=body;
+        if(sqlStartsWithKeyword(body,QLatin1String("CREATE")))d.sql=body;
         else {
             const auto timing=row[5].toString().trimmed().toUpper();auto event=row[6].toString().trimmed().toUpper();
             if(!QStringList{"BEFORE EACH ROW","AFTER EACH ROW","BEFORE STATEMENT","AFTER STATEMENT"}.contains(timing) || !QRegularExpression("^(INSERT|UPDATE|DELETE)( OR (INSERT|UPDATE|DELETE))*$").match(event).hasMatch())fail("此神通触发器类型无法完整还原，请使用专用 SQL 管理");
@@ -1158,8 +1141,7 @@ SourceDefinition readTriggerDefinition(Database &db, const ConnectionProfile &p,
                 d.sql += '\n';
             d.sql += part;
         }
-        if (!d.sql.trimmed().startsWith("CREATE", Qt::CaseInsensitive))
-            d.sql = "CREATE OR REPLACE " + d.sql.trimmed();
+        d.sql = ensureCreateDdlPrefix(d.sql);
     } else if ((k == K::H2 || k == K::H2Legacy)) {
         for (const auto &row : rows.rows) {
             const auto text = row[0].toString();

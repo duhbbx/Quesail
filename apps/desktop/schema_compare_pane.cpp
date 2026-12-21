@@ -88,8 +88,8 @@ QString filterButtonStyle() {
                "QToolButton[filterPill=\"true\"] { background:%1; border:1px solid %2; border-radius:12px; "
                "padding:3px 10px; color:%3; font-weight:500; }"
                "QToolButton[filterPill=\"true\"]:hover { background:%4; }"
-               "QToolButton[filterPill=\"true\"]:checked { background:%5; border-color:%5; color:%6; }")
-        .arg(p.bgSubtle, p.border, p.textSecondary, p.bgHover, p.accent, c.accentText);
+               "QToolButton[filterPill=\"true\"]:checked { background:%5; border-color:%6; color:%7; }")
+        .arg(p.bgSubtle, p.border, p.textSecondary, p.bgHover, c.accentSoft, c.accentBorder, c.accentText);
 }
 
 QString effectiveSchemaForCompareDest(const quesail::ConnectionProfile &dest, const QString &schemaRaw) {

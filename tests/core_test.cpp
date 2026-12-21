@@ -1972,7 +1972,7 @@ private slots:
         QCOMPARE(commentTrg->tableProperties.value(QStringLiteral("triggerTable")).toString(), QStringLiteral("items"));
         QCOMPARE(commentTrg->tableProperties.value(QStringLiteral("triggerAction")).toString(), QStringLiteral("AFTER INSERT"));
         QCOMPARE(commentTrg->tableProperties.value(QStringLiteral("triggerStatus")).toString(), QStringLiteral("已启用"));
-        QCOMPARE(commentTrg->comment, QStringLiteral("audit inserts"));
+        QVERIFY(commentTrg->comment.isEmpty());
 
         request.mode = DatabaseSearchMode::Regex;
         request.text="[";

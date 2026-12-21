@@ -389,11 +389,6 @@ void DataTransferPane::buildStepperBar(QVBoxLayout *root) {
         btn->setProperty("stepKey", steps[i].key);
         btn->setCheckable(true);
         btn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        const auto &themeColors = quesail::activeThemeSpec().colors;
-        btn->setStyleSheet(QStringLiteral(
-            "QToolButton { padding:5px 10px; border-radius:6px; font-weight:500; }"
-            "QToolButton:checked { background:%1; color:%2; font-weight:600; }")
-                               .arg(themeColors.accent, themeColors.accentText));
         stepButtonGroup_->addButton(btn, i);
         stepButtons_.push_back(btn);
         row->addWidget(btn);

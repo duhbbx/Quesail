@@ -153,6 +153,9 @@ QString formatStoredProcedureCallSql(DatabaseKind kind,
                                      const QString &procName,
                                      const QStringList &argExpressions);
 QString buildGBase8aProceduresCatalogSql(const QString &schema);
+qsizetype firstSqlTokenOffset(const QString &sql);
+bool sqlStartsWithKeyword(const QString &sql, QLatin1String keyword);
+QString ensureCreateDdlPrefix(QString sql, const QString &prefix = QStringLiteral("CREATE OR REPLACE "));
 }
 Q_DECLARE_METATYPE(quesail::SourceCompileError)
 Q_DECLARE_METATYPE(quesail::SourceDesignResult)

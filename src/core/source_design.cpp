@@ -1582,9 +1582,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
             if (!fallback.truncated && !fallback.cellTruncated && fallback.rows.size() == 1) {
                 const auto query = fallback.rows.value(0).value(0).toString().trimmed();
                 if (!query.isEmpty()) {
-                    definition = query.startsWith("CREATE", Qt::CaseInsensitive)
-                        ? query
-                        : ("CREATE MATERIALIZED VIEW " + qualified(p, node) + " AS\n" + query);
+                    definition = ensureCreateDdlPrefix(query, "CREATE MATERIALIZED VIEW " + qualified(p, node) + " AS\n");
                 }
             }
         }
@@ -1618,9 +1616,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
                     " AND type="+literal(node.kind.toUpper(),p.driver)+" ORDER BY line",
                     cancel,{50000,4*1024*1024,1024*1024});
                 if (fallback.truncated || fallback.cellTruncated) fail("未能完整读取例程源码");
-                d.sql=joinDamengSourceRows(fallback);
-                if (!d.sql.trimmed().isEmpty() && !d.sql.trimmed().startsWith("CREATE", Qt::CaseInsensitive))
-                    d.sql="CREATE OR REPLACE "+d.sql.trimmed();
+                d.sql=ensureCreateDdlPrefix(joinDamengSourceRows(fallback));
             }
         } else {
             const auto r=checked(db,"SELECT DBMS_METADATA.GET_DDL("+literal(node.kind.toUpper(),p.driver)+","+literal(node.object,p.driver)+","+literal(node.schema,p.driver)+") FROM dual",cancel,{2,4*1024*1024,1024*1024});
@@ -1786,10 +1782,8 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     }
     if(column>=result.rows[0].size())fail("服务器未返回完整 CREATE 定义");
     out.sql=result.rows[0][column].toString();
-    if (p.driver == K::Dameng && node.kind == "view" &&
-        !out.sql.trimmed().isEmpty() && !out.sql.trimmed().startsWith("CREATE", Qt::CaseInsensitive)) {
-        out.sql = "CREATE OR REPLACE VIEW " + qualified(p, node) + " AS\n" + out.sql.trimmed();
-    }
+    if (p.driver == K::Dameng && node.kind == "view")
+        out.sql = ensureCreateDdlPrefix(out.sql, "CREATE OR REPLACE VIEW " + qualified(p, node) + " AS\n");
     if (usesGaussRoutines(original.driver) && isRoutineObject(node.kind))
         out.sql = normalizeGaussDbRoutineSlashes(out.sql);
     if (p.driver==K::Teradata && node.kind=="view") {

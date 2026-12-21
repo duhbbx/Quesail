@@ -7,6 +7,7 @@
 #include "quesail/migration_assessment.hpp"
 #include "quesail/migration_memory.hpp"
 #include "quesail/query_analysis.hpp"
+#include "quesail/sql/compiler/outline.hpp"
 #include "quesail/trigger_design.hpp"
 
 #include <QDir>
@@ -106,6 +107,7 @@ private slots:
     void queryAnalysisTextEnglishAndObjectList();
     void versionedWindowTitleTranslations();
     void damengTriggerCatalogSkipsInvalidTriggerTypeColumn();
+    void damengTriggerDefinitionPreservesLeadingCommentsWithoutDuplicateCreate();
 };
 
 #ifndef Q_MOC_RUN
@@ -674,10 +676,11 @@ void I18nFkTest::damengTriggerCatalogSkipsInvalidTriggerTypeColumn() {
     QCOMPARE(resOk.nodes[0].name, QStringLiteral("TRG_ORDERS_AUDIT"));
     QCOMPARE(resOk.nodes[0].tableProperties.value(QStringLiteral("triggerAction")).toString(),
              QStringLiteral("BEFORE INSERT"));
-    QCOMPARE(resOk.nodes[0].comment, QStringLiteral("audit comment"));
+    QVERIFY(resOk.nodes[0].comment.isEmpty());
     for (const QString &q : okDb.seenSql) {
         QVERIFY(!q.contains(QLatin1String("TRIGGER_TYPE"), Qt::CaseInsensitive));
         QVERIFY(!q.contains(QLatin1String("TRIGGERING_EVENT"), Qt::CaseInsensitive));
+        QVERIFY(!q.contains(QLatin1String("SYS.ALL_TRIGGERS"), Qt::CaseInsensitive));
     }
 
     MockDamengDb deniedDb;
@@ -693,6 +696,93 @@ void I18nFkTest::damengTriggerCatalogSkipsInvalidTriggerTypeColumn() {
     QVERIFY(!fallbackSql.contains(QLatin1String("TRIGGER_TYPE")));
     QVERIFY(!fallbackSql.contains(QLatin1String("TRIGGERING_EVENT")));
     QVERIFY(!fallbackSql.contains(QLatin1String("WHEN_CLAUSE")));
+}
+
+void I18nFkTest::damengTriggerDefinitionPreservesLeadingCommentsWithoutDuplicateCreate() {
+    const QString banner = QStringLiteral(
+        "-- -------------------------------------------------------------\n"
+        "-- 16. 触发器\n"
+        "-- -------------------------------------------------------------\n");
+    const QString body = QStringLiteral(
+        "CREATE OR REPLACE TRIGGER trg_test_salary_log\n"
+        "AFTER UPDATE OF salary ON t_test_emp\n"
+        "FOR EACH ROW\n"
+        "WHEN (NEW.salary <> OLD.salary)\n"
+        "BEGIN\n"
+        "    INSERT INTO t_test_salary_log(log_id, emp_id, old_salary, new_salary, change_time)\n"
+        "    VALUES (seq_test_salary_log.NEXTVAL, :OLD.emp_id, :OLD.salary, :NEW.salary, SYSDATE);\n"
+        "END;");
+    const QString fullDdl = banner + body;
+
+    QVERIFY(sqlStartsWithKeyword(fullDdl, QLatin1String("CREATE")));
+    QVERIFY(!sqlStartsWithKeyword(QStringLiteral("CREATE_FOO x"), QLatin1String("CREATE")));
+    QVERIFY(!sqlStartsWithKeyword(QStringLiteral("/* unclosed"), QLatin1String("CREATE")));
+    QCOMPARE(ensureCreateDdlPrefix(fullDdl), fullDdl);
+    QCOMPARE(ensureCreateDdlPrefix(QStringLiteral("/* c1 */\n-- c2\nTRIGGER t1 BEGIN NULL; END;")),
+             QStringLiteral("/* c1 */\n-- c2\nCREATE OR REPLACE TRIGGER t1 BEGIN NULL; END;"));
+    QCOMPARE(ensureCreateDdlPrefix(QStringLiteral("TRIGGER t1 BEGIN NULL; END;")),
+             QStringLiteral("CREATE OR REPLACE TRIGGER t1 BEGIN NULL; END;"));
+    QCOMPARE(ensureCreateDdlPrefix(QStringLiteral("   -- only comment\n")),
+             QStringLiteral("-- only comment"));
+    QCOMPARE(ensureCreateDdlPrefix(QStringLiteral("   \n")), QString());
+
+    struct MockDamengTriggerDefDb final : Database {
+        QString ddl;
+        bool useSourceRows = false;
+        QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+            QueryResult r;
+            if (sql.contains(QLatin1String("DBMS_METADATA.GET_DDL"), Qt::CaseInsensitive)) {
+                r.columns = {"DDL"};
+                r.rows.push_back({ddl});
+                return r;
+            }
+            if (sql.contains(QLatin1String("SYS.ALL_SOURCE"), Qt::CaseInsensitive)) {
+                r.columns = {"TEXT"};
+                for (const QString &line : ddl.split(QLatin1Char('\n')))
+                    r.rows.push_back({line});
+                return r;
+            }
+            if (sql.contains(QLatin1String("all_triggers"), Qt::CaseInsensitive)) {
+                r.columns = {"TABLE_NAME", "TABLE_OWNER", "STATUS", "T", "E"};
+                r.rows.push_back({"t_test_emp", "testaaa", "ENABLED", "", ""});
+                return r;
+            }
+            return r;
+        }
+        QStringList tables() override { return {}; }
+        QString serverVersion() override { return QStringLiteral("DM8"); }
+    };
+
+    for (const bool readOnly : {false, true}) {
+        MockDamengTriggerDefDb db;
+        db.ddl = fullDdl;
+        db.useSourceRows = readOnly;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Dameng;
+        profile.readOnly = readOnly;
+        profile.user = QStringLiteral("testaaa");
+
+        CatalogNode node;
+        node.kind = QStringLiteral("trigger");
+        node.schema = QStringLiteral("testaaa");
+        node.name = node.object = QStringLiteral("trg_test_salary_log");
+
+        const auto def = readTriggerDefinition(db, profile, node, cancellation());
+        QVERIFY(def.sql.startsWith(QStringLiteral("-- ---")));
+        QVERIFY(!def.sql.startsWith(QStringLiteral("CREATE OR REPLACE --"), Qt::CaseInsensitive));
+        QCOMPARE(def.sql.count(QStringLiteral("CREATE OR REPLACE"), Qt::CaseInsensitive), 1);
+
+        quesail::sql::compiler::LanguageOptions opts;
+        opts.extension = quesail::sql::compiler::SqlExtension::Dameng;
+        const auto outline = quesail::sql::compiler::outlineSql(
+            quesail::sql::compiler::Dialect::Oracle, def.sql.toStdString(), opts);
+        QVERIFY(!outline.partial);
+        QCOMPARE(outline.roots.size(), std::size_t{1});
+        const QString rootLabel = QString::fromStdString(outline.roots.front().label);
+        QVERIFY2(rootLabel.contains(QStringLiteral("TRIGGER"), Qt::CaseInsensitive) &&
+                     rootLabel.contains(QStringLiteral("trg_test_salary_log"), Qt::CaseInsensitive),
+                 qPrintable(rootLabel));
+    }
 }
 
 #endif
