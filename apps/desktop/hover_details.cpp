@@ -115,12 +115,15 @@ bool HoverDetails::present(const Content& content, const QPoint& cursor) {
     if (!screen) return false;
     const auto bounds = screen->availableGeometry().adjusted(8, 8, -8, -8);
 
+    constexpr int kRowIconSize = 14;
+    constexpr int kRowIconSpacing = 6;
     const QFontMetrics metrics(font());
     int keyWidth = 0;
     int valueWidth = 0;
     for (const auto& row : content.rows) {
-        keyWidth = qMax(keyWidth, metrics.horizontalAdvance(row.first));
-        valueWidth = qMax(valueWidth, metrics.horizontalAdvance(row.second.simplified()));
+        keyWidth = qMax(keyWidth, metrics.horizontalAdvance(row.key));
+        const int extra = row.icon.isNull() ? 0 : (kRowIconSize + kRowIconSpacing);
+        valueWidth = qMax(valueWidth, metrics.horizontalAdvance(row.value.simplified()) + extra);
     }
     const int idealWidth = qMax(metrics.horizontalAdvance(content.title) + 65,
                                 keyWidth + valueWidth + 48);
@@ -158,16 +161,33 @@ bool HoverDetails::present(const Content& content, const QPoint& cursor) {
         rows->setColumnStretch(1, 1);
         int rowIndex = 0;
         for (const auto& row : content.rows) {
-            auto* key = new QLabel(row.first, body);
+            auto* key = new QLabel(row.key, body);
             key->setObjectName("hoverDetailsKey");
             key->setTextFormat(Qt::PlainText);
-            auto* value = new QLabel(body);
+            key->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+            const bool hasIcon = !row.icon.isNull();
+            const int avail = qMax(0, width - keyWidth - 48 - (hasIcon ? (kRowIconSize + kRowIconSpacing) : 0));
+            QWidget* parentForValue = hasIcon ? new QWidget(body) : body;
+            auto* value = new QLabel(parentForValue);
             value->setTextFormat(Qt::PlainText);
-            value->setText(value->fontMetrics().elidedText(row.second.simplified(), Qt::ElideMiddle,
-                                                          qMax(0, width - keyWidth - 48)));
-            value->setAccessibleDescription(row.second);
+            value->setText(value->fontMetrics().elidedText(row.value.simplified(), Qt::ElideMiddle, avail));
+            value->setAccessibleDescription(row.value);
             rows->addWidget(key, rowIndex, 0);
-            rows->addWidget(value, rowIndex++, 1);
+            if (hasIcon) {
+                auto* valueLayout = new QHBoxLayout(parentForValue);
+                valueLayout->setContentsMargins(0, 0, 0, 0);
+                valueLayout->setSpacing(kRowIconSpacing);
+                auto* rowIcon = new QLabel(parentForValue);
+                rowIcon->setObjectName("hoverDetailsRowIcon");
+                rowIcon->setFixedSize(kRowIconSize, kRowIconSize);
+                rowIcon->setAlignment(Qt::AlignCenter);
+                rowIcon->setPixmap(row.icon.pixmap(kRowIconSize, kRowIconSize));
+                valueLayout->addWidget(rowIcon);
+                valueLayout->addWidget(value, 1);
+                rows->addWidget(parentForValue, rowIndex++, 1);
+            } else {
+                rows->addWidget(value, rowIndex++, 1);
+            }
         }
         layout_->addWidget(body);
     }

@@ -159,7 +159,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
                 [pane](const auto& entry) { return entry.id == pane->profileId; });
             auto& rows = content.rows;
-            if (profile != profiles_.cend()) rows.push_back({"连接", profile->name});
+            if (profile != profiles_.cend()) rows.push_back({"连接", profile->name, quesail::ui::databaseIcon(profile->driver)});
             if (!pane->database.isEmpty()) rows.push_back({"数据库", pane->database});
             if (const auto* query = dynamic_cast<const QueryPane*>(pane)) {
                 if (!query->schema.isEmpty()) rows.push_back({"Schema", query->schema});

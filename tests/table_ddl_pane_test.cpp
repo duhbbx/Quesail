@@ -9,8 +9,11 @@
 #include "quesail/profile_store.hpp"
 
 #include <QApplication>
+#include <QFrame>
+#include <QHelpEvent>
 #include <QLabel>
 #include <QMenu>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -38,6 +41,7 @@ private slots:
     void nativeAndSynthesizedDdlStates();
     void errorAndCancelledStates();
     void mainWindowOpensAndDeduplicatesTableDdl();
+    void workspaceTabHoverShowsDatabaseIconOnConnectionRow();
 };
 
 void TableDdlPaneTest::nativeAndSynthesizedDdlStates() {
@@ -227,6 +231,34 @@ void TableDdlPaneTest::mainWindowOpensAndDeduplicatesTableDdl() {
     QVERIFY(queryPane && queryPane->kind == quesail::WorkspaceTabKind::Query);
     QVERIFY(!queryPane->editor->isReadOnly());
     QVERIFY(queryPane->editor->toPlainText().contains(QStringLiteral("CREATE TABLE ddl_demo")));
+}
+
+void TableDdlPaneTest::workspaceTabHoverShowsDatabaseIconOnConnectionRow() {
+    QTemporaryDir dir;
+    MainWindow window(withSqliteFixture(dir.path()));
+    window.show();
+    auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
+    QVERIFY(tabs && tabs->count() > 0);
+    auto *tabBar = tabs->tabBar();
+    QVERIFY(tabBar);
+    const QPoint localPos = tabBar->tabRect(0).center();
+    QHelpEvent help(QEvent::ToolTip, localPos, tabBar->mapToGlobal(localPos));
+    QApplication::sendEvent(tabBar, &help);
+
+    auto *card = tabBar->findChild<QFrame *>(QStringLiteral("hoverDetailsCard"));
+    QVERIFY(card && card->isVisible());
+    auto *rowIcon = card->findChild<QLabel *>(QStringLiteral("hoverDetailsRowIcon"));
+    QVERIFY(rowIcon);
+    QVERIFY(!rowIcon->pixmap().isNull());
+    bool foundConnectionName = false;
+    for (auto *label : card->findChildren<QLabel *>()) {
+        if (label->text().contains(QStringLiteral("SQLite DDL Fixture")) ||
+            label->accessibleDescription().contains(QStringLiteral("SQLite DDL Fixture"))) {
+            foundConnectionName = true;
+            break;
+        }
+    }
+    QVERIFY(foundConnectionName);
 }
 
 QTEST_MAIN(TableDdlPaneTest)

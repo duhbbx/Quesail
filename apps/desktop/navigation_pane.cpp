@@ -884,7 +884,7 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
             if (!connection) {
                 const QString status = namespaceOpen(item) ? "已打开" : "已关闭";
                 HoverDetails::Content content{anchor, item->icon(0), item->text(0),
-                    {{"类型", schema ? "Schema" : "数据库"}, {"连接", profile->name}, {"状态", status}}};
+                    {{"类型", schema ? "Schema" : "数据库"}, {"连接", profile->name, quesail::ui::databaseIcon(profile->driver)}, {"状态", status}}};
                 if (schema && !node.database.isEmpty())
                     content.rows.insert(2, {"数据库", node.database});
                 const auto detail = item->toolTip(0);

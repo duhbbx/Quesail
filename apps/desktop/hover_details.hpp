@@ -3,7 +3,6 @@
 #include "popup_surface.hpp"
 #include <QIcon>
 #include <QList>
-#include <QPair>
 #include <QPointer>
 #include <QTimer>
 #include <functional>
@@ -15,11 +14,16 @@ namespace quesail::ui {
 class HoverDetails final : public PopupSurface {
 public:
     enum class Placement { FollowCursor, Below };
+    struct Row {
+        QString key;
+        QString value;
+        QIcon icon = {};
+    };
     struct Content {
         QRect anchor;
         QIcon icon;
         QString title;
-        QList<QPair<QString, QString>> rows;
+        QList<Row> rows;
     };
     using Resolve = std::function<Content(const QPoint&)>;
 
