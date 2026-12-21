@@ -139,6 +139,14 @@ std::optional<Statement> ClickHouseParser::dialectStatement() {
         return DialectAstParser::parseAdminDdl(*this);
     }
   }
+  if (at("CREATE")) {
+    std::size_t off = (at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
+    if (at("TEMPORARY", off)) ++off;
+    if (at("TABLE", off)) {
+      for (std::size_t i = off + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i)
+        if (at("ON", i) && at("CLUSTER", i + 1)) return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
   if (at("INSERT") && at("INTO", 1)) {
     const std::size_t off = at("TABLE", 2) ? 3u : 2u;
     if (at("FUNCTION", off)) return DialectAstParser::parseExtendedInsert(*this);
@@ -480,6 +488,22 @@ ExprId ClickHouseParser::collectionExpression(ExprKind kind) {
 }
 
 ExprId ClickHouseParser::postfix(ExprId base) {
+  if (context_.ast.expression(base).kind == ExprKind::Star) {
+    while (at("APPLY") && at("(", 1)) {
+      take(); expect("(");
+      int pDepth = 1;
+      while (pDepth > 0 && current().kind != TokenKind::End) {
+        if (at("(")) ++pDepth;
+        else if (at(")")) { if (--pDepth == 0) break; }
+        take();
+      }
+      expect(")");
+      Expr updated = context_.ast.expression(base);
+      updated.range.end = previous().range.end;
+      base = node(std::move(updated));
+    }
+    return base;
+  }
   std::size_t depth = 0;
   while (at("[") || at(".") || at("::") ||
          ((at("(") || (at("APPLY") && at("(", 1))) && context_.ast.expression(base).kind == ExprKind::Call)) {
@@ -520,6 +544,12 @@ ExprId ClickHouseParser::postfix(ExprId base) {
       continue;
     }
     if (eat("[")) {
+      if (eat("]")) {
+        const auto key = node({ExprKind::String, previous().range, "", {}, {}});
+        base = node({ExprKind::Subscript, {begin, previous().range.end},
+                     std::string(1, static_cast<char>(SubscriptKind::Index)), {}, {base, key}});
+        continue;
+      }
       const auto index = expression();
       requireScalar(index);
       expect("]");
@@ -552,7 +582,7 @@ ExprId ClickHouseParser::postfix(ExprId base) {
 }
 
 ExprId ClickHouseParser::specializedValue() {
-  if ((at("AND") || at("OR") || at("NOT") || at("IDENTITY") || at("ILIKE") || at("LIKE") || at("ANY")) && at("(", 1)) {
+  if ((at("AND") || at("OR") || at("NOT") || at("XOR") || at("MATCH") || at("IDENTITY") || at("ILIKE") || at("LIKE") || at("ANY")) && at("(", 1)) {
     const auto fn = take();
     expect("(");
     std::vector<ExprId> args;
@@ -1030,6 +1060,18 @@ bool ClickHouseParser::customTableElement(DdlSyntax &) {
       }
       expect(")");
     }
+    if (at("WITH") && at("SETTINGS", 1)) {
+      take(); take();
+      if (eat("(")) {
+        int sDepth = 1;
+        while (sDepth > 0 && current().kind != TokenKind::End) {
+          if (at("(")) ++sDepth;
+          else if (at(")")) { if (--sDepth == 0) break; }
+          take();
+        }
+        expect(")");
+      }
+    }
     return true;
   }
   return false;
@@ -1292,6 +1334,14 @@ ExprId ClickHouseParser::dialectPredicate(ExprId left, int minimum) {
     }
     return node({ExprKind::Binary, {begin, previous().range.end},
                  negated ? "NOT ILIKE" : "ILIKE", {}, std::move(args)});
+  }
+  if (((at("IN") && !at("(", 1)) || (at("NOT") && at("IN", 1) && !at("(", 2))) &&
+      minimum <= precedence("IN")) {
+    const auto begin = context_.ast.expression(left).range.begin;
+    const bool negated = eat("NOT");
+    expect("IN");
+    const auto right = primary();
+    return node({ExprKind::Binary, {begin, previous().range.end}, negated ? "NOT IN" : "IN", {}, {left, right}});
   }
   if (!at("GLOBAL") || (!at("IN", 1) && !(at("NOT", 1) && at("IN", 2)))) return 0;
   if (minimum > precedence("IN")) return 0;

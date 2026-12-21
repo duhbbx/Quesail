@@ -21,6 +21,7 @@ std::optional<Statement> OpenGaussParser::dialectStatement() {
       return DialectAstParser::parseRoutineBlock(*this, false);
     }
   }
+  if (at("ANALYZE") || at("ANALYSE")) return DialectAstParser::parseMaintenance(*this);
   if (at("SET") && at("CURRENT_SCHEMA", 1)) return DialectAstParser::parseSession(*this);
   if (at("ALTER") && at("TRIGGER", 1)) return DialectAstParser::parseAdminDdl(*this);
   if ((at("CREATE") || at("ALTER") || at("DROP")) &&
@@ -38,6 +39,15 @@ std::optional<Statement> OpenGaussParser::dialectStatement() {
     if (at("PROCEDURE", off) || at("FUNCTION", off) || at("PACKAGE", off)) {
       if (alter) return DialectAstParser::parseAdminDdl(*this);
       return DialectAstParser::parseRoutineBlock(*this, at("PACKAGE", off));
+    }
+    if (create && at("TYPE", off)) return DialectAstParser::parseAdminDdl(*this);
+    if (create) {
+      std::size_t tOff = off;
+      while (at("TEMP", tOff) || at("TEMPORARY", tOff) || at("LOCAL", tOff) || at("GLOBAL", tOff) || at("UNLOGGED", tOff)) ++tOff;
+      if (at("TABLE", tOff)) {
+        for (std::size_t i = tOff + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+          if (at("SUBPARTITION", i)) return DialectAstParser::parseAdminDdl(*this);
+      }
     }
     if (create || alter) {
       for (std::size_t i = off; cursor_ + i < tokens_.size() && !at(";", i) && !at("AS", i); ++i) {
@@ -57,8 +67,15 @@ std::optional<Statement> OpenGaussParser::dialectStatement() {
         if (at("AS", i)) return DialectAstParser::parseAdminDdl(*this);
     }
     if (create && (at("INDEX", 1) || (at("UNIQUE", 1) && at("INDEX", 2)))) {
+      bool seenCloseParen = false;
       for (std::size_t i = 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+        if (at(")", i)) seenCloseParen = true;
         if (at("COMMENT", i) && tokens_[cursor_ + i + 1].kind == TokenKind::String)
+          return DialectAstParser::parseAdminDdl(*this);
+        if (seenCloseParen && at("USING", i) &&
+            (at("UBTREE", i + 1) || at("BTREE", i + 1) || at("HASH", i + 1) ||
+             at("GIST", i + 1) || at("GIN", i + 1) || at("PSORT", i + 1) ||
+             at("CBTREE", i + 1)))
           return DialectAstParser::parseAdminDdl(*this);
       }
     }
@@ -85,9 +102,14 @@ bool OpenGaussParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
       if (at(",", i) && at("CLUSTER", i + 1) && at("ON", i + 2)) { clusterOn = true; break; }
     }
   }
+  bool bModeAction = false;
+  for (std::size_t i = 0; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+    if (at("AFTER", i) || at("AUTO_INCREMENT", i)) { bModeAction = true; break; }
+  }
   const bool partAction =
       addConstraintUsingIndex ||
       clusterOn ||
+      bModeAction ||
       at("COMMENT") ||
       at("CHANGE") ||
       (at(",") && at("CHANGE", 1)) ||

@@ -765,7 +765,7 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
         take();
         col.identity = mode;
         if (!customIdentityOptions(col)) identityOptions(false);
-      } else if (ddlGrammar().sqlserver && eat("ROW")) { (void)(eat("START") || eat("END")); eat("HIDDEN"); }
+      } else if (ddlGrammar().sqlserver && (eat("ROW") || eat("TRANSACTION_ID") || eat("SEQUENCE_NUMBER"))) { (void)(eat("START") || eat("END")); eat("HIDDEN"); }
       else {
         if (postgres && mode != IdentityKind::GeneratedAlways)
           fail("PostgreSQL generated expressions require GENERATED ALWAYS");
@@ -1160,11 +1160,10 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
         bool elemIsConstraint = false;
         if (customInlineIndexAhead()) d.tableIndexes.push_back(customInlineIndex(d));
         else if (g.mysql && (at("INDEX") || at("KEY") || at("FULLTEXT") || at("SPATIAL") || mysqlUniqueIndexAhead() ||
-                        (at("UNIQUE") && (at("INDEX",1) || at("KEY",1))))) {
-          elemIsConstraint = true;
-          d.tableIndexes.push_back(tableIndex(d));
-        } else if (!customTableElement(d)) {
+                        (at("UNIQUE") && (at("INDEX",1) || at("KEY",1))))) { elemIsConstraint = true; d.tableIndexes.push_back(tableIndex(d)); }
+        else if (!customTableElement(d)) {
           if (constraintStart()) { elemIsConstraint = true; d.constraints.push_back(constraintSpec()); }
+          else if (g.sqlserver && at("PERIOD") && at("FOR", 1) && at("SYSTEM_TIME", 2)) { take(); take(); take(); expect("("); (void)namePart(); expect(","); (void)namePart(); expect(")"); }
           else d.definitions.push_back(columnSpec());
         }
         if (cstRecorder_ && previous().range.end > elemBegin)
@@ -1208,7 +1207,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       }
     }
     const bool versionedPartition = syn.isExactMySql && eat("/*!50100");
-    if (versionedPartition || ((syn.isExactMySql || g.tidb || g.oceanbase) && at("PARTITION"))) {
+    if (versionedPartition || ((syn.isMySqlOrMariaDb || g.tidb || g.oceanbase) && at("PARTITION"))) {
       if (d.definitions.empty())
         fail("partitioned CREATE TABLE needs declared columns", DiagnosticCode::UnsupportedSyntax);
       { CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, current().range.begin); mysqlPartition(d); }

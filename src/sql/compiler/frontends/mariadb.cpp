@@ -18,8 +18,20 @@ std::optional<Statement> MariaDBParser::dialectStatement() {
       (at("CREATE") || at("ALTER") || at("DROP")) &&
       (at("USER", 1) || at("ROLE", 1) || at("SERVER", 1) || at("EVENT", 1) ||
        (at("LOGFILE", 1) && at("GROUP", 2)) ||
-       (at("CREATE") && at("OR", 1) && at("REPLACE", 2) && (at("USER", 3) || at("ROLE", 3))));
+       (at("CREATE") && at("OR", 1) && at("REPLACE", 2) && (at("USER", 3) || at("ROLE", 3) || at("SERVER", 3) || at("EVENT", 3))));
+  if (at("ALTER") && at("IGNORE", 1) && at("TABLE", 2))
+    return DialectAstParser::parseAdminDdl(*this);
   if (at("ALTER") && at("TABLE", 1)) {
+    std::size_t tOff = 2;
+    while (cursor_ + tOff + 1 < tokens_.size() && at(".", tOff + 1)) tOff += 2;
+    ++tOff;
+    if (cursor_ + tOff < tokens_.size()) {
+      const auto w = asciiUpper(tokens_[cursor_ + tOff].value);
+      if (w == "ENGINE" || w == "AUTO_INCREMENT" || w == "ROW_FORMAT" ||
+          w == "CHARSET" || w == "COLLATE" || (w == "CHARACTER" && at("SET", tOff + 1)) ||
+          (w == "DEFAULT" && (at("CHARACTER", tOff + 1) || at("CHARSET", tOff + 1) || at("COLLATE", tOff + 1))))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
     for (std::size_t i = 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
       if ((at("PARTITION", i) && at("BY", i + 1)) ||
           ((at("REBUILD", i) || at("OPTIMIZE", i) || at("CHECK", i) || at("REPAIR", i) ||
@@ -41,7 +53,12 @@ std::optional<Statement> MariaDBParser::dialectStatement() {
   }
   if (at("SET") && at("STATEMENT", 1)) return DialectAstParser::parseSession(*this);
   if (at("EXECUTE") && at("IMMEDIATE", 1)) return DialectAstParser::parseDynamicExec(*this);
-  if (at("ANALYZE")) return DialectAstParser::parseMaintenance(*this);
+  if (at("ANALYZE") || at("OPTIMIZE") || at("KILL") ||
+      ((at("CHECK") || at("REPAIR")) && (at("TABLE", 1) || at("VIEW", 1) ||
+                                         at("NO_WRITE_TO_BINLOG", 1) || at("LOCAL", 1))))
+    return DialectAstParser::parseMaintenance(*this);
+  if (at("FLUSH")) return DialectAstParser::parseMaintenance(*this);
+  if (at("XA")) return DialectAstParser::parseSession(*this);
   if (at("GRANT") || at("REVOKE")) return DialectAstParser::parseGrantRevoke(*this);
   if (mariadbExplainExt) return DialectAstParser::parseDialectExplain(*this);
   if (mariadbUserRole) return DialectAstParser::parseAdminDdl(*this);

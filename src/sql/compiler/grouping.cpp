@@ -296,6 +296,7 @@ class Grouping {
     if (c.dialect != Dialect::PostgreSQL || !q.distinct || q.orderBy.empty())
       return;
     if (!q.distinctOn.empty()) {
+      if (c.options.extension == SqlExtension::DuckDb) return;
       std::map<std::size_t, ExprId> keys;
       for (const auto key : q.distinctOn) {
         // '*' expansion does not assign an AST expression to every output position.

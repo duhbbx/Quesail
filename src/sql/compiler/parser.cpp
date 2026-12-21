@@ -1649,7 +1649,7 @@ ExprId Parser::primary() {
     return castType(base, token.range.begin, true);
   }
   if (eat("*"))
-    return node({ExprKind::Star, token.range, "", {}, {}});
+    return postfix(node({ExprKind::Star, token.range, "", {}, {}}));
   if (isDialectFamily(context_.dialect, DialectFamily::Firebird) && context_.names.firebirdPsql && eat(":")) {
     auto name = qualifiedName();
     if (name.size() > 2) fail("Firebird PSQL variable needs a name or one cursor field");

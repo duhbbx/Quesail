@@ -77,7 +77,11 @@ std::optional<Statement> SQLServerParser::extendedDdlStatement() {
     if (at("ROWCOUNT", 1) || at("SHOWPLAN_XML", 1) || at("SHOWPLAN_ALL", 1) ||
         at("SHOWPLAN_TEXT", 1) || at("DISABLE_DEF_CNST_CHK", 1) || at("DATEFORMAT", 1) ||
         at("DATEFIRST", 1) || at("DEADLOCK_PRIORITY", 1) || at("LOCK_TIMEOUT", 1) ||
-        at("TEXTSIZE", 1) || at("QUERY_GOVERNOR_COST_LIMIT", 1))
+        at("TEXTSIZE", 1) || at("QUERY_GOVERNOR_COST_LIMIT", 1) ||
+        at("NOEXEC", 1) || at("LANGUAGE", 1) || at("FIPS_FLAGGER", 1) ||
+        at("FMTONLY", 1) || at("PARSEONLY", 1) || at("IDENTITY_INSERT", 1) ||
+        at("CONTEXT_INFO", 1) || at("OFFSETS", 1) || at("REMOTE_PROC_TRANSACTIONS", 1) ||
+        at("FORCEPLAN", 1))
       return DialectAstParser::parseSession(*this);
   }
   if (at("UPDATE") && (at("OPENQUERY", 1) || at("OPENDATASOURCE", 1)))
@@ -90,7 +94,7 @@ std::optional<Statement> SQLServerParser::extendedDdlStatement() {
   }
   if (at("CREATE") && at("TABLE", 1)) {
     for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
-      if ((at("AS", i) && (at("EDGE", i + 1) || at("NODE", i + 1))) ||
+      if ((at("AS", i) && (at("EDGE", i + 1) || at("NODE", i + 1) || at("CLONE", i + 1))) ||
           (at("CONNECTION", i) && at("(", i + 1)))
         return DialectAstParser::parseAdminDdl(*this);
     }
@@ -115,12 +119,13 @@ std::optional<Statement> SQLServerParser::extendedDdlStatement() {
       (w1 == "SYMMETRIC" && w2 == "KEY") || (w1 == "ASYMMETRIC" && w2 == "KEY") ||
       (w1 == "MASTER" && w2 == "KEY") || (w1 == "SERVER" && w2 == "ROLE") ||
       (w1 == "APPLICATION" && w2 == "ROLE") || (w1 == "FULLTEXT" && (w2 == "CATALOG" || w2 == "INDEX" || w2 == "STOPLIST")) ||
-      (w1 == "RESOURCE" && (w2 == "POOL" || w2 == "GOVERNOR")) || (w1 == "WORKLOAD" && w2 == "GROUP") ||
+      (w1 == "RESOURCE" && (w2 == "POOL" || w2 == "GOVERNOR")) || (w1 == "WORKLOAD" && (w2 == "GROUP" || w2 == "CLASSIFIER")) ||
       (w1 == "SERVER" && w2 == "AUDIT") || (w1 == "DATABASE" && w2 == "AUDIT") ||
-      (w1 == "EVENT" && w2 == "SESSION") || (w1 == "BROKER" && w2 == "PRIORITY") ||
+      (w1 == "EVENT" && (w2 == "SESSION" || w2 == "NOTIFICATION")) || (w1 == "BROKER" && w2 == "PRIORITY") ||
       (w1 == "SECURITY" && w2 == "POLICY") || (w1 == "SENSITIVITY" && w2 == "CLASSIFICATION") ||
       (w1 == "AVAILABILITY" && w2 == "GROUP") || (w1 == "CRYPTOGRAPHIC" && w2 == "PROVIDER") ||
       (w1 == "SPATIAL" && w2 == "INDEX") || (w1 == "XML" && w2 == "INDEX") ||
+      (w1 == "SEMANTIC" && w2 == "INDEX") ||
       (w1 == "VECTOR" && w2 == "INDEX") || (w1 == "JSON" && w2 == "INDEX") ||
       (w1 == "COLUMNSTORE" && w2 == "INDEX") ||
       (w1 == "EXTERNAL" && (w2 == "DATA" || w2 == "FILE" || w2 == "TABLE" ||
@@ -1327,13 +1332,19 @@ ExprId Parser::sqlServerSequenceValue() {
 }
 
 bool SQLServerParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
-  if (context_.options.extension != SqlExtension::None || d.object != ObjectKind::Table ||
-      !at("ALTER") || !at("COLUMN", 1)) return false;
-  bool hasGenerated = false;
-  for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
-    if (at("GENERATED", i)) { hasGenerated = true; break; }
+  if (context_.options.extension != SqlExtension::None || d.object != ObjectKind::Table) return false;
+  bool matched = false;
+  if (at("ALTER") && at("COLUMN", 1)) {
+    for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (at("GENERATED", i)) { matched = true; break; }
+    }
   }
-  if (!hasGenerated) return false;
+  if (!matched) {
+    for (std::size_t i = 0; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if (at("CONNECTION", i) && at("(", i + 1)) { matched = true; break; }
+    }
+  }
+  if (!matched) return false;
   DialectAstParser::parseAlterDialectDdl(*this, s, d);
   return true;
 }

@@ -493,7 +493,8 @@ bool SnowflakeParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
       ((w1 == "ROW" && w2 == "ACCESS") || (w1 == "MASKING" && w2 == "POLICY") ||
        w1 == "TAG" || (w1 == "SEARCH" && w2 == "OPTIMIZATION") ||
        (w1 == "CLUSTER" && w2 == "BY") || w1 == "CHANGE_TRACKING" ||
-       w1 == "STAGE_COPY_OPTIONS" || w1 == "DATA_RETENTION_TIME_IN_DAYS");
+       w1 == "STAGE_COPY_OPTIONS" || w1 == "STAGE_FILE_FORMAT" ||
+       w1 == "DEFAULT_DDL_COLLATION" || w1 == "DATA_RETENTION_TIME_IN_DAYS");
   if (!handled) return false;
   DialectAstParser::parseAlterDialectDdl(*this, s, d);
   return true;
@@ -613,7 +614,7 @@ bool SnowflakeParser::dialectRowSourceAhead() const {
   if (at("@") || (current().kind == TokenKind::String && !current().value.empty() && current().value.front() == '@'))
     return true;
   if (at("VALUES") && at("(", 1)) return true;
-  if (at("DIRECTORY") && at("(", 1)) return true;
+  if ((at("DIRECTORY") || at("IDENTIFIER")) && at("(", 1)) return true;
   if (at("TABLE") && at("(", 1) && cursor_ + 2 < tokens_.size() &&
       (tokens_[cursor_ + 2].kind == TokenKind::String ||
        tokens_[cursor_ + 2].kind == TokenKind::Parameter ||
@@ -680,9 +681,9 @@ TableSource SnowflakeParser::dialectRowSource() {
     source.range = {begin, previous().range.end};
     return source;
   }
-  if (at("DIRECTORY") && at("(", 1)) {
-    const auto begin = take().range.begin;
-    source.name.push_back({context_.ast.intern("DIRECTORY"), false, previous().range});
+  if ((at("DIRECTORY") || at("IDENTIFIER")) && at("(", 1)) {
+    const auto tok = take();
+    source.name.push_back({context_.ast.intern(asciiUpper(tok.value)), false, tok.range});
     expect("(");
     int depth = 1;
     while (depth > 0 && current().kind != TokenKind::End) {
@@ -692,7 +693,7 @@ TableSource SnowflakeParser::dialectRowSource() {
     }
     expect(")");
     source.alias = alias(true);
-    source.range = {begin, previous().range.end};
+    source.range = {tok.range.begin, previous().range.end};
     return source;
   }
   if (at("TABLE") && at("(", 1) && cursor_ + 2 < tokens_.size() &&
@@ -901,6 +902,41 @@ bool SnowflakeParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &typ
 }
 
 ExprId SnowflakeParser::postfix(ExprId base) {
+  if (context_.ast.expression(base).kind == ExprKind::Star) {
+    auto skipBalanced = [&]() {
+      expect("(");
+      int d = 1;
+      while (d > 0 && current().kind != TokenKind::End) {
+        if (at("(")) ++d;
+        else if (at(")")) { if (--d == 0) break; }
+        take();
+      }
+      expect(")");
+    };
+    bool matched = false;
+    while (at("ILIKE") || at("EXCLUDE") || at("RENAME") || at("REPLACE")) {
+      matched = true;
+      if (eat("ILIKE")) {
+        if (current().kind == TokenKind::String) take();
+        else break;
+      } else if (eat("EXCLUDE")) {
+        if (at("(")) skipBalanced();
+        else (void)namePart(true);
+      } else if (eat("RENAME")) {
+        if (at("(")) skipBalanced();
+        else { (void)namePart(true); expect("AS"); (void)namePart(true); }
+      } else if (eat("REPLACE")) {
+        if (at("(")) skipBalanced();
+        else break;
+      }
+    }
+    if (matched) {
+      Expr updated = context_.ast.expression(base);
+      updated.range.end = previous().range.end;
+      base = node(std::move(updated));
+    }
+    return base;
+  }
   bool path = false;
   for (;;) {
     const auto begin = context_.ast.expression(base).range.begin;

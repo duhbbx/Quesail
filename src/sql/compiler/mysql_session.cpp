@@ -85,12 +85,12 @@ Statement MySQLParser::sessionStatement() {
 
 bool MySQLParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) {
   if (context_.options.extension != SqlExtension::None) return false;
-  if (eat("BINARY") || eat("BYTE") || eat("UNICODE") || eat("ASCII")) return true;
+  if (eat("BINARY") || eat("BYTE") || eat("UNICODE") || eat("ASCII") || eat("COMPRESSED")) return true;
   if (eat("STORAGE") || eat("COLUMN_FORMAT")) {
     if (current().kind == TokenKind::Word) take();
     return true;
   }
-  if (eat("CHARSET") || (eat("CHARACTER") && eat("SET"))) {
+  if (eat("CHARSET") || (eat("CHARACTER") && eat("SET")) || (at("CHAR") && at("SET", 1) && (take(), take(), true))) {
     if (current().kind == TokenKind::Word || current().kind == TokenKind::Identifier ||
         current().kind == TokenKind::String)
       take();
@@ -101,6 +101,12 @@ bool MySQLParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &)
 
 ExprId MySQLParser::specializedValue() {
   if (context_.options.extension == SqlExtension::None) {
+    if (at("POSITION") && at("(", 1)) {
+      const auto tok = take();
+      expect("(");
+      return postgresKeywordFunction(
+          QualifiedName{{context_.ast.intern("POSITION"), false, tok.range}}, tok.range.begin, "POSITION");
+    }
     if (at("MOD") && at("(", 1)) {
       const auto tok = take();
       expect("(");
@@ -189,9 +195,14 @@ std::optional<Statement> MySQLParser::extendedMySqlStatement() {
   if (context_.options.extension != SqlExtension::None) return std::nullopt;
   if (context_.dialect == Dialect::MariaDB && at("BACKUP"))
     return DialectAstParser::parseMaintenance(*this);
+  if (at("XA")) return DialectAstParser::parseSession(*this);
+  if (at("SET") && (at("TRANSACTION", 1) ||
+                    ((at("GLOBAL", 1) || at("SESSION", 1)) && at("TRANSACTION", 2))))
+    return DialectAstParser::parseSession(*this);
   if (at("GRANT") || at("REVOKE")) {
     for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
       if ((at("ON", i) && (at("PROCEDURE", i + 1) || at("FUNCTION", i + 1))) ||
+          (at("IDENTIFIED", i) && at("BY", i + 1)) ||
           (at("AS", i) && cursor_ + i + 3 < tokens_.size() &&
            tokens_[cursor_ + i + 1].kind == TokenKind::String &&
            at("WITH", i + 2) && at("ROLE", i + 3)))
@@ -216,12 +227,16 @@ std::optional<Statement> MySQLParser::extendedMySqlStatement() {
     }
   }
   if (at("KILL") || at("ANALYZE") || at("OPTIMIZE") || (at("FLUSH") && !mySqlReplicationAhead()) ||
-      ((at("CHECK") || at("REPAIR")) && at("TABLE", 1)))
+      ((at("CHECK") || at("REPAIR")) && (at("TABLE", 1) || at("NO_WRITE_TO_BINLOG", 1) || at("LOCAL", 1))))
     return DialectAstParser::parseMaintenance(*this);
   if ((at("DESCRIBE") || at("DESC") || at("EXPLAIN")) && (at("EXTENDED", 1) || at("PARTITIONS", 1)))
     return DialectAstParser::parseDialectExplain(*this);
   if (at("ALTER") && (at("PROCEDURE", 1) || at("FUNCTION", 1) || at("DATABASE", 1)))
     return DialectAstParser::parseAdminDdl(*this);
+  if (at("CREATE") && (at("DATABASE", 1) || at("SCHEMA", 1))) {
+    for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+      if (at("ENCRYPTION", i)) return DialectAstParser::parseAdminDdl(*this);
+  }
   if (at("CREATE") || at("ALTER") || at("DROP")) {
     const std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
     if ((at("LOGFILE", off) && at("GROUP", off + 1)) ||

@@ -185,7 +185,7 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
         w1 == "SHARE" || w1 == "STREAMLIT" || w1 == "NOTEBOOK" || w1 == "DATASET" || w1 == "MODEL" ||
         w1 == "SNAPSHOT" || w1 == "ROLE" || w1 == "USER" || w1 == "FUNCTION" || w1 == "PROCEDURE";
     const bool doubleObj =
-        (w1 == "INTERACTIVE" && w2 == "WAREHOUSE") ||
+        (w1 == "INTERACTIVE" && (w2 == "WAREHOUSE" || w2 == "TABLE")) ||
         (w1 == "FILE" && w2 == "FORMAT") || (w1 == "RESOURCE" && w2 == "MONITOR") ||
         (w1 == "EXTERNAL" && w2 == "TABLE") || (w1 == "JOB" && w2 == "SERVICE") ||
         (w1 == "COMPUTE" && w2 == "POOL") || (w1 == "IMAGE" && w2 == "REPOSITORY") ||
@@ -203,7 +203,33 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
       for (std::size_t i = offset + 2; cursor_ + i < tokens_.size() && !at(";", i) && !at("AS", i); ++i)
         if (at("COMMENT", i)) { mvComment = true; break; }
     }
-    if (!singleObj && !doubleObj && !mvComment) return {};
+    bool tableExt = false;
+    if (create && w1 == "TABLE") {
+      std::size_t tIdx = offset + 1;
+      if (at("IF", tIdx) && at("NOT", tIdx + 1) && at("EXISTS", tIdx + 2)) tIdx += 3;
+      if (at("IDENTIFIER", tIdx) && at("(", tIdx + 1)) {
+        tableExt = true;
+      } else {
+        while (cursor_ + tIdx + 1 < tokens_.size() && at(".", tIdx + 1)) tIdx += 2;
+        ++tIdx;
+        if (at("TAG", tIdx) && at("(", tIdx + 1)) tableExt = true;
+      }
+    }
+    bool viewExt = false;
+    if (create && (w1 == "VIEW" || (w1 == "SECURE" && w2 == "VIEW"))) {
+      const std::size_t vStart = (w1 == "SECURE") ? offset + 2 : offset + 1;
+      int pDepth = 0;
+      for (std::size_t i = vStart; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+        if (at("(", i)) ++pDepth;
+        else if (at(")", i) && pDepth > 0) --pDepth;
+        else if (pDepth == 0 && at("AS", i)) break;
+        if (at("COMMENT", i) || (pDepth == 0 && at("WITH", i) && at("(", i + 1))) {
+          viewExt = true;
+          break;
+        }
+      }
+    }
+    if (!singleObj && !doubleObj && !mvComment && !tableExt && !viewExt) return {};
     return DialectAstParser::parseAdminDdl(*this);
   }
 

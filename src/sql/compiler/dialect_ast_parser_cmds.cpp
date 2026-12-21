@@ -323,7 +323,12 @@ Statement DialectAstParser::parseSession(Parser &p) {
   } else if (p.eat("RESET")) {
     ast.command = DialectSessionCommand::Set;
     ast.scopeKind = "RESET";
-  } else if (p.eat("PREPARE") || p.eat("DEALLOCATE")) {
+  } else if (p.eat("DECLARE")) {
+    ast.command = DialectSessionCommand::Set;
+    ast.scopeKind = "DECLARE";
+    if (p.at("OR") && p.at("REPLACE", 1)) { p.take(); p.take(); }
+    p.eat("VARIABLE");
+  } else if (p.eat("PREPARE") || p.eat("DEALLOCATE") || p.eat("EXECUTE") || p.eat("XA")) {
     ast.command = DialectSessionCommand::Call;
     ast.scopeKind = wordUpper(p.previous());
   } else if (p.eat("USE")) {

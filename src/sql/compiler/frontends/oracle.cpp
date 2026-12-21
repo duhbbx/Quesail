@@ -60,6 +60,13 @@ std::optional<Statement> OracleParser::dialectStatement() {
   if (context_.options.extension != SqlExtension::None) return std::nullopt;
   if (at("ANALYZE") || (at("FLASHBACK") && (at("TABLE", 1) || at("DATABASE", 1))))
     return DialectAstParser::parseMaintenance(*this);
+  if (at("GRANT") || at("REVOKE")) {
+    for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if ((at("ON", i) && at("TABLE", i + 1)) ||
+          (at("USAGE", i) && at("ON", i + 1) && at("SEQUENCE", i + 2)))
+        return DialectAstParser::parseGrantRevoke(*this);
+    }
+  }
   const bool create = at("CREATE"), alter = at("ALTER");
   if (!create && !alter && !at("DROP")) return std::nullopt;
   std::size_t off = (create && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
@@ -68,6 +75,22 @@ std::optional<Statement> OracleParser::dialectStatement() {
     return (cursor_ + i < tokens_.size()) ? asciiUpper(tokens_[cursor_ + i].value) : std::string{};
   };
   const auto w1 = wordAt(off), w2 = wordAt(off + 1);
+  if (create && w1 == "MATERIALIZED" && w2 == "VIEW") {
+    for (std::size_t i = off + 2; cursor_ + i < tokens_.size() && !at(";", i) && !at("AS", i); ++i) {
+      if (at("ENCRYPT", i))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
+  if (create && w1 == "TABLE") {
+    int pDepth = 0;
+    bool sawCols = false;
+    for (std::size_t i = off + 1; cursor_ + i + 2 < tokens_.size() && !at(";", i); ++i) {
+      if (at("(", i)) { ++pDepth; sawCols = true; }
+      else if (at(")", i) && pDepth > 0) --pDepth;
+      else if (sawCols && pDepth == 0 && at("STORAGE", i) && at("(", i + 1) && !at("ON", i + 2))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
   if (!cstRecorder_ && w1 == "TRIGGER" && (create || !alter))
     return DialectAstParser::parseRoutineBlock(*this, false);
   const bool singleObj =

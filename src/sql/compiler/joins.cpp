@@ -255,7 +255,10 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
     }
     if (aliases) aliases->merge(groupAliases);
     expect(")");
-    if (!historicalReadAhead() && (at("AS") || nameToken()))
+    if (!historicalReadAhead() && !customAliasBoundary() && !atJoinBoundary() &&
+        !(dialectParserTraits(context_.dialect).hasSnowflakeParserRules &&
+          ((at("ASOF") && at("JOIN", 1)) || (at("MATCH_CONDITION") && at("(", 1)))) &&
+        (at("AS") || nameToken()))
       fail("aliases on joined table groups require a separate namespace",
            DiagnosticCode::UnsupportedSyntax);
     return root;
@@ -397,13 +400,15 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
       } else if (context_.options.extension == SqlExtension::DuckDb && (eat("SEMI") || eat("ANTI"))) {
         expect("JOIN");
         kind = JoinKind::Left;
-      } else if (lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql &&
+      } else if ((lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql ||
+                  dialectParserTraits(context_.dialect).hasSnowflakeParserRules) &&
                  eat("ASOF")) {
         expect("JOIN");
         kind = JoinKind::Left;
       } else if (eat("LEFT")) {
         const bool sparkAsof =
-            lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql &&
+            (lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql ||
+             dialectParserTraits(context_.dialect).hasSnowflakeParserRules) &&
             eat("ASOF");
         const bool hiveOrDuckDbSemiOrAnti =
             !sparkAsof &&
@@ -502,7 +507,8 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
     r.fixedOrder = fixedOrder;
     r.comma = comma;
     beforeJoinCondition(r);
-    if (lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql &&
+    if ((lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql ||
+         dialectParserTraits(context_.dialect).hasSnowflakeParserRules) &&
         eat("MATCH_CONDITION")) {
       expect("(");
       r.condition = expression();
@@ -551,7 +557,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
       expect(")");
     } else if (!sqlite && !apply && !natural && !positional && kind != JoinKind::Cross &&
                !snowflakeFlatten && !(dmlGrammar().mysql && kind == JoinKind::Inner) &&
-               !(lexerDialectTraits(context_.dialect).isSparkSql && kind == JoinKind::Inner) &&
+               !(lexerDialectTraits(context_.dialect).isSparkSql && (kind == JoinKind::Inner || kind == JoinKind::Full)) &&
                !(dialectParserTraits(context_.dialect).hasSnowflakeParserRules && kind == JoinKind::Inner) &&
                !sparkSemiOrAnti && !r.condition) {
       if (recoveryEnabled_ && recoveryBudgetRemaining() &&

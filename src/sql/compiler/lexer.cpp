@@ -300,7 +300,7 @@ public:
         continue;
       }
       if (s.compare(i, 2, "/*") == 0) {
-        if (!opaqueComments && !sqlAnywhere && !polarDbHintAt(c, start) && !(c.options.extension == SqlExtension::OpenGauss && i + 2 < s.size() && s[i + 2] == '+') && !(spark && i + 2 < s.size() && s[i + 2] == '+') && !(lex.isNativeMySql && i + 2 < s.size() && s[i + 2] == '+') && i + 2 < s.size() &&
+        if (!opaqueComments && !sqlAnywhere && !polarDbHintAt(c, start) && !(c.options.extension == SqlExtension::OpenGauss && i + 2 < s.size() && s[i + 2] == '+') && !(spark && i + 2 < s.size() && s[i + 2] == '+') && !(lex.isNativeMySql && i + 2 < s.size() && s[i + 2] == '+') && !(syntaxDialectTraits(c.dialect).isMariaDb && i + 3 < s.size() && s[i + 2] == 'M' && s[i + 3] == '!') && i + 2 < s.size() &&
             (s[i + 2] == '!' || s[i + 2] == '+' ||
              (s[i + 2] == 'M' && i + 3 < s.size() && s[i + 3] == '!'))) {
           c.report(

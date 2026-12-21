@@ -185,9 +185,14 @@ std::optional<NamePart> Parser::alias(bool isTable) {
   const auto extension = context_.options.extension;
   if ((extension == SqlExtension::ClickHouse && (at("PREWHERE") || (isTable && (at("FINAL") || at("SAMPLE"))))) ||
       (extension == SqlExtension::DuckDb && isTable &&
-       ((at("POSITIONAL") || at("ANTI") || at("SEMI")) && at("JOIN", 1))) ||
+       (((at("POSITIONAL") || at("ANTI") || at("SEMI")) && at("JOIN", 1)) ||
+        (at("USING") && at("SAMPLE", 1)))) ||
+      (dialectParserTraits(context_.dialect).hasSnowflakeParserRules && isTable &&
+       ((at("ASOF") && at("JOIN", 1)) || (at("MATCH_CONDITION") && at("(", 1)))) ||
       (lexerDialectTraits(context_.dialect).isSparkSql && isTable &&
-       ((at("ASOF") && at("JOIN", 1)) || ((at("VERSION") || at("TIMESTAMP")) && at("AS", 1) && at("OF", 2)))) ||
+       ((at("ASOF") && at("JOIN", 1)) ||
+        ((at("VERSION") || at("TIMESTAMP")) && at("AS", 1) && at("OF", 2)) ||
+        (at("FOR") && (at("SYSTEM_VERSION", 1) || at("SYSTEM_TIME", 1)) && at("AS", 2) && at("OF", 3)))) ||
       ((extension == SqlExtension::EdbAdvancedServer || extension == SqlExtension::OpenGauss) && at("MINUS")) ||
       (at("QUALIFY") && hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::Qualify)) ||
       (isTable && historicalReadAhead()) || customAliasBoundary()) return {};
@@ -309,6 +314,22 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
     oracleFlashbackClause(source, rowSource);
     source.alias = relationAlias();
     tableRevisionAfterAlias(source, rowSource);
+  if (context_.options.extension == SqlExtension::DuckDb && rowSource && at("USING") && at("SAMPLE", 1)) {
+    take(); take();
+    while (current().kind != TokenKind::End && !at(";") && !at(",") && !at(")") && !atSelectClauseBoundary() && !atJoinBoundary()) {
+      if (at("(")) {
+        take();
+        int depth = 1;
+        while (depth > 0 && current().kind != TokenKind::End) {
+          if (at("(")) ++depth;
+          else if (at(")")) { if (--depth == 0) break; }
+          take();
+        }
+        expect(")");
+      } else take();
+    }
+    source.range.end = previous().range.end;
+  }
     const bool aliasAfterTransform=isDialectFamily(context_.dialect, DialectFamily::Oracle) ||
         (isDialectFamily(context_.dialect, DialectFamily::Postgres) && context_.options.calciteExtensions);
     // A completion probe can use the output of a derived source while
@@ -369,6 +390,22 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       source.alias && at("("))
     readColumnAliases();
   tableRevisionAfterAlias(source, rowSource);
+  if (context_.options.extension == SqlExtension::DuckDb && rowSource && at("USING") && at("SAMPLE", 1)) {
+    take(); take();
+    while (current().kind != TokenKind::End && !at(";") && !at(",") && !at(")") && !atSelectClauseBoundary() && !atJoinBoundary()) {
+      if (at("(")) {
+        take();
+        int depth = 1;
+        while (depth > 0 && current().kind != TokenKind::End) {
+          if (at("(")) ++depth;
+          else if (at(")")) { if (--depth == 0) break; }
+          take();
+        }
+        expect(")");
+      } else take();
+    }
+    source.range.end = previous().range.end;
+  }
   if (rowSource) tiDbTableSnapshot(source, false);
   if (deletePartitionAfterAlias) {
     mysqlPartitionSelection(source);
@@ -396,7 +433,9 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
     }
   }
   if (!updateTarget && lexerDialectTraits(context_.dialect).isSparkSql &&
-      (at("VERSION") || at("TIMESTAMP")) && at("AS", 1) && at("OF", 2)) {
+      (((at("VERSION") || at("TIMESTAMP")) && at("AS", 1) && at("OF", 2)) ||
+       (at("FOR") && (at("SYSTEM_VERSION", 1) || at("SYSTEM_TIME", 1)) && at("AS", 2) && at("OF", 3)))) {
+    if (at("FOR")) take();
     take(); take(); take();
     (void)expression();
     if (!source.alias) source.alias = relationAlias();
@@ -699,6 +738,8 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
                ((eat("DISTINCT") || eat("DISTINCTROW")) && (s.distinct = true))) {}
       }
       selectPrefix(s);
+      if (extension == SqlExtension::ClickHouse && s.distinct && at("ON") && at("(", 1))
+        distinctOnClause(s);
       const bool emptyPostgresTarget=isDialectFamily(context_.dialect, DialectFamily::Postgres) &&
         extension != SqlExtension::DuckDb && !s.distinct &&
         (at("FROM") || at("WHERE") || at("GROUP") || at("HAVING") || at("WINDOW") ||
@@ -1203,6 +1244,12 @@ void Parser::syncInsideParens(bool stopAtComma) {
   }
 }
 ExprId Parser::defaultLimitValue() {
+  if (lexerDialectTraits(context_.dialect).isSparkSql) {
+    const auto e = expression();
+    requireScalar(e);
+    return e;
+  }
+  if (dmlGrammar().mysql && current().kind == TokenKind::Variable) return primary();
   if (current().kind != TokenKind::Number &&
       current().kind != TokenKind::Parameter)
     fail("expected nonnegative integer or parameter for row limit");

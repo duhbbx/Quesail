@@ -579,6 +579,11 @@ Statement MySQLParser::inspectionStatement() {
         fail("SHOW CREATE SEQUENCE requires MariaDB 10.3 or later", DiagnosticCode::UnsupportedVersion);
       out.object = InspectionObject::Sequence;
     }
+    else if (dmlGrammar().mysql && !star && !doris && eat("USER")) {
+      out.object = InspectionObject::Table;
+      while (current().kind != TokenKind::End && !at(";")) take();
+      return s;
+    }
     else fail("this SHOW CREATE object is not implemented", DiagnosticCode::UnsupportedSyntax);
     if (out.object == InspectionObject::Database && !star && !doris && eat("IF")) {
       expect("NOT"); expect("EXISTS"); out.ifNotExists = true;

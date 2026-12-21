@@ -51,9 +51,11 @@ std::optional<Statement> SparkSqlParser::dialectStatement() {
   }
   if (at("CALL")) return DialectAstParser::parseSession(*this);
   if (at("LOAD") && at("DATA", 1)) return DialectAstParser::parseDataTransfer(*this);
-  if (at("REFRESH") || at("LOCK") || at("UNLOCK")) return DialectAstParser::parseMaintenance(*this);
+  if (at("REFRESH") || at("LOCK") || at("UNLOCK") || (at("REPAIR") && at("TABLE", 1))) return DialectAstParser::parseMaintenance(*this);
   if (at("EXECUTE") && at("IMMEDIATE", 1)) return DialectAstParser::parseDynamicExec(*this);
-  if (at("SET")) return DialectAstParser::parseSession(*this);
+  if (at("SET") || at("RESET")) return DialectAstParser::parseSession(*this);
+  if (at("DECLARE") && (at("VARIABLE", 1) || (at("OR", 1) && at("REPLACE", 2) && at("VARIABLE", 3))))
+    return DialectAstParser::parseSession(*this);
   if (at("ANALYZE")) return DialectAstParser::parseMaintenance(*this);
   if (at("DESCRIBE") || at("DESC") || at("EXPLAIN")) return DialectAstParser::parseDialectExplain(*this);
   if (at("GRANT") || at("REVOKE")) return DialectAstParser::parseGrantRevoke(*this);
@@ -72,6 +74,7 @@ std::optional<Statement> SparkSqlParser::dialectStatement() {
   }
   if (at("DROP") && at("INDEX", 1)) return DialectAstParser::parseAdminDdl(*this);
   if (at("DROP") && at("MATERIALIZED", 1) && at("VIEW", 2)) return DialectAstParser::parseAdminDdl(*this);
+  if (at("ALTER") && at("MATERIALIZED", 1) && at("VIEW", 2)) return DialectAstParser::parseAdminDdl(*this);
   if ((at("CREATE") || at("ALTER") || at("DROP")) &&
       (at("CATALOG", 1) || at("TRIGGER", 1) || at("POOL", 1) || at("MAPPING", 1) ||
        (at("RESOURCE", 1) && at("PLAN", 2))))
@@ -85,7 +88,7 @@ std::optional<Statement> SparkSqlParser::dialectStatement() {
   if (at("ALTER") && at("TABLE", 1)) {
     for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
       if ((at("SKEWED", i) && at("BY", i + 1)) ||
-          ((at("ENABLE", i) || at("DISABLE", i)) && at("OFFLINE", i + 1)) ||
+          ((at("ENABLE", i) || at("DISABLE", i)) && (at("OFFLINE", i + 1) || at("NO_DROP", i + 1))) ||
           at("ARCHIVE", i) || at("UNARCHIVE", i) || at("COMPACT", i) ||
           at("CONCATENATE", i) || at("TOUCH", i))
         return DialectAstParser::parseAdminDdl(*this);
@@ -150,6 +153,15 @@ ExprId SparkSqlParser::specializedValue() {
     const auto operand = expression(80);
     return node({ExprKind::Unary, {tok.range.begin, previous().range.end}, "NOT", {}, {operand}});
   }
+  if (at("EXISTS") && at("(", 1) && !queryAhead(2)) {
+    const auto tok = take();
+    expect("(");
+    std::vector<ExprId> args;
+    if (!at(")")) do { args.push_back(expression()); } while (eat(","));
+    expect(")");
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern("EXISTS"), false, tok.range}}, std::move(args)});
+  }
   if ((at("FIRST") || at("LAST")) && at("(", 1)) {
     const auto tok = take();
     expect("(");
@@ -167,6 +179,68 @@ ExprId SparkSqlParser::specializedValue() {
     expect(")");
     call.range.end = previous().range.end;
     return node(std::move(call));
+  }
+  if (at("JSON_OBJECT") && at("(", 1)) {
+    const auto tok = take();
+    expect("(");
+    std::vector<ExprId> args;
+    while (!at(")") && current().kind != TokenKind::End) {
+      if ((at("NULL") || at("ABSENT")) && at("ON", 1) && at("NULL", 2)) {
+        take(); take(); take();
+        continue;
+      }
+      if (eat("RETURNING")) { (void)typeSpec(); continue; }
+      args.push_back(expression());
+      if (eat("VALUE") || eat(":")) {
+        args.push_back(expression());
+        if (eat("FORMAT")) eat("JSON");
+      }
+      eat(",");
+    }
+    expect(")");
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern("JSON_OBJECT"), false, tok.range}}, std::move(args)});
+  }
+  if ((at("JSON_QUERY") || at("JSON_VALUE") || at("JSON_EXISTS")) && at("(", 1)) {
+    const auto tok = take();
+    const auto fnName = asciiUpper(tok.value);
+    expect("(");
+    std::vector<ExprId> args;
+    args.push_back(expression());
+    if (eat("FORMAT")) eat("JSON");
+    expect(",");
+    args.push_back(expression());
+    while (!at(")") && current().kind != TokenKind::End) {
+      if (eat("PASSING")) {
+        do {
+          (void)expression();
+          eat("AS");
+          if (current().kind == TokenKind::Word || current().kind == TokenKind::Identifier) take();
+        } while (eat(","));
+      } else if (eat("RETURNING")) {
+        (void)typeSpec();
+      } else if (eat("FORMAT")) {
+        eat("JSON");
+      } else if ((eat("OMIT") || eat("KEEP")) && eat("QUOTES")) {
+      } else if (eat("WITH") || eat("WITHOUT")) {
+        (void)(eat("CONDITIONAL") || eat("UNCONDITIONAL"));
+        eat("ARRAY");
+        eat("WRAPPER");
+      } else if (eat("DEFAULT")) {
+        args.push_back(expression());
+        if (eat("ON")) (void)(eat("EMPTY") || eat("ERROR"));
+      } else if (eat("NULL") || eat("ERROR") || eat("TRUE") || eat("FALSE")) {
+        if (eat("ON")) (void)(eat("EMPTY") || eat("ERROR"));
+      } else if (eat("EMPTY")) {
+        (void)(eat("ARRAY") || eat("OBJECT"));
+        if (eat("ON")) (void)(eat("EMPTY") || eat("ERROR"));
+      } else {
+        break;
+      }
+    }
+    expect(")");
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern(fnName), false, tok.range}}, std::move(args)});
   }
   if (at("POSITION") && at("(", 1)) {
     const auto begin = take().range.begin;
@@ -392,7 +466,7 @@ void SparkSqlParser::queryTail(SelectStatement &query) {
     partition->origin = {begin, previous().range.end};
     query.sparkPartitioning = std::move(partition);
   }
-  limitOffset(query, false, false);
+  limitOffset(query, false, true);
 }
 
 bool GoogleSqlParser::nameToken() const {
@@ -474,7 +548,7 @@ void GoogleSqlParser::selectPrefix(SelectStatement &query) {
 }
 
 void GoogleSqlParser::pagination(SelectStatement &query) {
-  limitOffset(query, false, false);
+  limitOffset(query, false, true);
 }
 
 void GoogleSqlParser::tableRevision(TableSource &source, bool) {

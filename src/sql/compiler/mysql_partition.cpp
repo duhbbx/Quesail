@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include <algorithm>
 #include <charconv>
 #include <set>
@@ -46,7 +47,7 @@ void Parser::mysqlPartition(DdlSyntax &ddl) {
 
 BasicTablePartition<NamePart> Parser::mysqlPartitionSpec(bool temporary) {
   constexpr std::uint32_t maximumPartitions = 8192;
-  const bool mysql = context_.dialect == Dialect::MySQL;
+  const bool mysql = syntaxDialectTraits(context_.dialect).isMySqlOrMariaDb;
   BasicTablePartition<NamePart> partition;
   partition.origin.begin = current().range.begin;
   expect("PARTITION");
@@ -126,7 +127,8 @@ BasicTablePartition<NamePart> Parser::mysqlPartitionSpec(bool temporary) {
 }
 
 void Parser::mysqlPartitionSelection(TableSource &table) {
-  if ((context_.dialect != Dialect::MySQL && context_.dialect != Dialect::TiDB) ||
+  const auto syn = syntaxDialectTraits(context_.dialect);
+  if ((!syn.isMySqlOrMariaDb && !syn.isTiDb) ||
       (context_.options.extension != SqlExtension::None && context_.options.extension != SqlExtension::MySqlNdb) ||
       !at("PARTITION")) return;
   table.partitionSelectionRange.begin = take().range.begin;

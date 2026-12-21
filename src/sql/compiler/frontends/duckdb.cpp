@@ -16,12 +16,28 @@ DuckDbParser::DuckDbParser(Compilation &c) : PostgreSQLParser(c) {
 }
 
 bool DuckDbParser::dialectRowSourceAhead() const {
-  return current().kind == TokenKind::String;
+  return current().kind == TokenKind::String || (at("VALUES") && at("(", 1));
 }
 
 TableSource DuckDbParser::dialectRowSource() {
-  const auto tok = take();
   TableSource source;
+  if (at("VALUES") && at("(", 1)) {
+    Statement values;
+    source.range.begin = values.range.begin = current().range.begin;
+    valueRows(values);
+    values.range.end = previous().range.end;
+    source.query = storeQuery(std::move(values));
+    source.alias = alias(true);
+    if (source.alias && eat("(")) {
+      do {
+        source.columnAliases.push_back(namePart(true));
+      } while (eat(","));
+      expect(")");
+    }
+    source.range.end = previous().range.end;
+    return source;
+  }
+  const auto tok = take();
   source.range = tok.range;
   source.name.push_back({context_.ast.intern(tok.value), true, tok.range});
   source.alias = alias(true);
@@ -39,7 +55,7 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
     return result;
   }
   if (at("ATTACH") || at("DETACH") || at("INSTALL") || at("LOAD") ||
-      at("PRAGMA") || at("CALL") || at("PREPARE") || at("DEALLOCATE")) {
+      at("PRAGMA") || at("CALL") || at("PREPARE") || at("DEALLOCATE") || at("EXECUTE")) {
     return DialectAstParser::parseSession(*this);
   }
   if ((at("SET") && !sessionStatementAhead() && !at("TRANSACTION", 1) && !at("CONSTRAINTS", 1)) ||
@@ -70,6 +86,12 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
     if ((at("EXTERNAL", off) && at("RESOURCE", off + 1)) ||
         at("SECRET", off) || at("TYPE", off)) {
       return DialectAstParser::parseAdminDdl(*this);
+    }
+    if (at("CREATE") && at("VIEW", off)) {
+      for (std::size_t i = off + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i) && !at("AS", i); ++i) {
+        if (at("WITH", i) && at("(", i + 1))
+          return DialectAstParser::parseAdminDdl(*this);
+      }
     }
   }
   if (at("SUMMARISE"))
